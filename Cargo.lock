@@ -2789,6 +2789,7 @@ dependencies = [
  "subtle",
  "time",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
  "tunnel-device-identity",

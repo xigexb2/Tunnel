@@ -3,12 +3,14 @@
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     net::SocketAddr,
     path::{Path, PathBuf},
 };
 use tokio::{net::TcpListener, task::JoinSet};
-use tunnel_client_runtime::plugins::{StaticFile, StaticFileAuth};
+use tunnel_client_runtime::plugins::{
+    ReverseHttp, ReverseHttpTls, StaticFile, StaticFileAuth, UnixDomainSocket,
+};
 
 const MAX_PLUGINS: usize = 16;
 
@@ -23,10 +25,84 @@ pub enum Plugin {
         http_user: Option<String>,
         http_password_file: Option<PathBuf>,
     },
+    UnixDomainSocket {
+        listen: SocketAddr,
+        unix_path: PathBuf,
+    },
+    Http2http {
+        listen: SocketAddr,
+        upstream: SocketAddr,
+        rewrite_host: Option<String>,
+        #[serde(default)]
+        request_headers: BTreeMap<String, String>,
+    },
+    Http2https {
+        listen: SocketAddr,
+        upstream: SocketAddr,
+        tls_server_name: String,
+        tls_ca_file: PathBuf,
+        rewrite_host: Option<String>,
+        #[serde(default)]
+        request_headers: BTreeMap<String, String>,
+    },
+}
+
+impl Plugin {
+    fn listen(&self) -> SocketAddr {
+        match self {
+            Self::StaticFile { listen, .. }
+            | Self::UnixDomainSocket { listen, .. }
+            | Self::Http2http { listen, .. }
+            | Self::Http2https { listen, .. } => *listen,
+        }
+    }
+
+    fn resolve_paths(&mut self, base: &Path) {
+        match self {
+            Self::StaticFile {
+                local_path,
+                http_password_file,
+                ..
+            } => {
+                *local_path = base.join(&*local_path);
+                if let Some(path) = http_password_file {
+                    *path = base.join(&*path);
+                }
+            }
+            Self::UnixDomainSocket { unix_path, .. } => *unix_path = base.join(&*unix_path),
+            Self::Http2https { tls_ca_file, .. } => *tls_ca_file = base.join(&*tls_ca_file),
+            Self::Http2http { .. } => {}
+        }
+    }
+
+    fn upstream(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Http2http { upstream, .. } | Self::Http2https { upstream, .. } => Some(
+                SocketAddr::new(upstream.ip().to_canonical(), upstream.port()),
+            ),
+            _ => None,
+        }
+    }
+}
+
+pub enum PreparedPlugin {
+    StaticFile(StaticFile),
+    UnixDomainSocket(UnixDomainSocket),
+    ReverseHttp(ReverseHttp),
+}
+
+impl PreparedPlugin {
+    async fn serve(self, listener: TcpListener) -> Result<()> {
+        match self {
+            Self::StaticFile(plugin) => plugin.serve(listener).await,
+            Self::UnixDomainSocket(plugin) => plugin.serve(listener).await,
+            Self::ReverseHttp(plugin) => plugin.serve(listener).await,
+        }
+    }
 }
 
 #[derive(Default)]
-pub struct Plugins(Vec<(SocketAddr, StaticFile)>);
+pub struct Plugins(Vec<(SocketAddr, PreparedPlugin)>);
 
 impl Plugins {
     pub async fn prepare(
@@ -41,23 +117,23 @@ impl Plugins {
         );
         let mut addresses = HashSet::new();
         for plugin in plugins.iter_mut() {
-            let Plugin::StaticFile {
-                listen,
-                local_path,
-                http_password_file,
-                ..
-            } = plugin;
+            let listen = plugin.listen();
             ensure!(
                 listen.ip().is_loopback() && listen.port() != 0,
                 "插件仅允许监听非零回环端口"
             );
             ensure!(
-                addresses.insert(*listen) && !visitors.contains(&("tcp", *listen)),
+                addresses.insert(listen) && !visitors.contains(&("tcp", listen)),
                 "插件 TCP 监听地址 {listen} 已使用"
             );
-            *local_path = base.join(&*local_path);
-            if let Some(path) = http_password_file {
-                *path = base.join(&*path);
+            plugin.resolve_paths(base);
+        }
+        for plugin in plugins.iter() {
+            if let Some(upstream) = plugin.upstream() {
+                ensure!(
+                    !addresses.contains(&upstream) && !visitors.contains(&("tcp", upstream)),
+                    "HTTP 插件不能把其他插件或访问者监听端口作为上游"
+                );
             }
         }
         if plugins.is_empty() {
@@ -73,23 +149,64 @@ impl Plugins {
             .iter()
             .filter_map(|path| path.canonicalize().ok())
             .collect();
-        for Plugin::StaticFile {
-            http_password_file, ..
-        } in plugins
-        {
-            if let Some(path) = http_password_file {
+        for plugin in plugins {
+            if let Plugin::StaticFile {
+                http_password_file: Some(path),
+                ..
+            } = plugin
+            {
                 protected.push(path.canonicalize().context("解析静态插件密码文件")?);
             }
         }
         let mut result = Vec::with_capacity(plugins.len());
         for plugin in plugins {
             let Plugin::StaticFile {
-                listen,
                 local_path,
                 strip_prefix,
                 http_user,
                 http_password_file,
-            } = plugin;
+                ..
+            } = plugin
+            else {
+                let prepared = match plugin {
+                    Plugin::UnixDomainSocket { unix_path, .. } => {
+                        PreparedPlugin::UnixDomainSocket(UnixDomainSocket::prepare(unix_path)?)
+                    }
+                    Plugin::Http2http {
+                        upstream,
+                        rewrite_host,
+                        request_headers,
+                        ..
+                    } => PreparedPlugin::ReverseHttp(ReverseHttp::prepare(
+                        *upstream,
+                        None,
+                        rewrite_host.as_deref(),
+                        request_headers,
+                    )?),
+                    Plugin::Http2https {
+                        upstream,
+                        tls_server_name,
+                        tls_ca_file,
+                        rewrite_host,
+                        request_headers,
+                        ..
+                    } => {
+                        let tls = ReverseHttpTls {
+                            server_name: tls_server_name,
+                            ca_file: tls_ca_file,
+                        };
+                        PreparedPlugin::ReverseHttp(ReverseHttp::prepare(
+                            *upstream,
+                            Some(tls),
+                            rewrite_host.as_deref(),
+                            request_headers,
+                        )?)
+                    }
+                    Plugin::StaticFile { .. } => unreachable!("已在当前分支处理静态插件"),
+                };
+                result.push((plugin.listen(), prepared));
+                continue;
+            };
             ensure!(
                 http_user.is_some() == http_password_file.is_some(),
                 "静态插件需要同时设置 HTTP 用户和密码文件"
@@ -107,9 +224,10 @@ impl Plugins {
                     password_file,
                 },
             );
+            let listen = plugin.listen();
             let file = StaticFile::prepare(&root, strip_prefix, auth)
                 .with_context(|| format!("静态插件 {listen} 配置无效"))?;
-            result.push((*listen, file));
+            result.push((listen, PreparedPlugin::StaticFile(file)));
         }
         Ok(Self(result))
     }
@@ -119,18 +237,18 @@ impl Plugins {
     }
 
     /// 所有监听成功后才允许客户端上线
-    pub async fn bind(self) -> Result<Vec<(TcpListener, StaticFile)>> {
+    pub async fn bind(self) -> Result<Vec<(TcpListener, PreparedPlugin)>> {
         let mut bound = Vec::with_capacity(self.0.len());
         for (address, file) in self.0 {
             let listener = TcpListener::bind(address)
                 .await
-                .with_context(|| format!("绑定静态插件 {address}"))?;
+                .with_context(|| format!("绑定本地插件 {address}"))?;
             bound.push((listener, file));
         }
         Ok(bound)
     }
 
-    pub async fn serve(bound: Vec<(TcpListener, StaticFile)>) -> Result<()> {
+    pub async fn serve(bound: Vec<(TcpListener, PreparedPlugin)>) -> Result<()> {
         if bound.is_empty() {
             return std::future::pending().await;
         }
@@ -139,6 +257,6 @@ impl Plugins {
             jobs.spawn(file.serve(listener));
         }
         // 任一监听退出时主动结束客户端，避免对服务端报告插件仍可用
-        jobs.join_next().await.context("静态插件任务意外退出")??
+        jobs.join_next().await.context("本地插件任务意外退出")??
     }
 }
