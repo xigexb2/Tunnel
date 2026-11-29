@@ -1,0 +1,4 @@
+interface:
+  display_name: "xigexb Coding"
+  short_description: "Engineering standards for code, design, security, and delivery"
+  default_prompt: "Use $xigexb-coding to design, implement, and verify this task for the current repository and platform, reporting verification boundaries."
