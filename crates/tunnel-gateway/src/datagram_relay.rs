@@ -58,7 +58,7 @@ impl RelayListeners {
             })
             .transpose()?;
         let kcp = if let Some(address) = kcp {
-            let listener = KcpListener::bind(wire::kcp_config(), address)
+            let listener = wire::kcp_listener(address)
                 .await
                 .context("绑定 KCP 中继入口")?;
             tracing::info!(address = %listener.local_addr()?, "KCP 中继已绑定");

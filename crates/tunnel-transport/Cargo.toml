@@ -15,6 +15,7 @@ quinn.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+socket2 = "0.6"
 subtle = "2.6"
 tokio.workspace = true
 tokio-rustls.workspace = true
@@ -22,3 +23,6 @@ tokio_kcp.workspace = true
 tokio-tungstenite.workspace = true
 tunnel-pki = { path = "../tunnel-pki" }
 tunnel-protocol = { path = "../tunnel-protocol" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }

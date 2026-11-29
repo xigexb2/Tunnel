@@ -1,5 +1,7 @@
 //! QUIC 和 KCP 承载已有中继协商。每代设备证书管理独立连接。
 
+mod kcp_socket;
+
 use super::{ClientConnector, Socket, connect, upgrade_client};
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{
@@ -20,7 +22,7 @@ use tokio::{
     sync::{Mutex, Semaphore},
     time::{sleep, timeout},
 };
-use tokio_kcp::{KcpConfig, KcpNoDelayConfig, KcpStream};
+use tokio_kcp::{KcpConfig, KcpListener, KcpNoDelayConfig, KcpStream};
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::http::Uri;
 use tunnel_protocol::{IO_TIMEOUT_SECS, RELAY};
@@ -118,7 +120,8 @@ async fn dial_kcp(
     let mut error = None;
     for address in lookup_host((hostname, port)).await? {
         let handshake = async {
-            let stream = KcpStream::connect(&kcp_config(), address).await?;
+            let socket = kcp_socket::bind(kcp_socket::client_address(address)).await?;
+            let stream = KcpStream::connect_with_socket(&kcp_config(), socket, address).await?;
             tls.connect(name.clone(), KcpIo::new(stream))
                 .await
                 .context("建立 KCP 中继 TLS")
@@ -203,18 +206,25 @@ fn quic_transport(server: bool) -> Arc<TransportConfig> {
     Arc::new(config)
 }
 
+pub async fn kcp_listener(address: SocketAddr) -> Result<KcpListener> {
+    let socket = kcp_socket::bind(address).await?;
+    kcp_socket::configure_listener(&socket)?;
+    Ok(KcpListener::from_socket(kcp_config(), socket).await?)
+}
+
 pub fn kcp_config() -> KcpConfig {
     KcpConfig {
         mtu: 1200,
         nodelay: KcpNoDelayConfig {
             nodelay: true,
-            interval: 20,
+            interval: 10,
             resend: 2,
             nc: false,
         },
-        wnd_size: (64, 64),
+        wnd_size: (128, 256),
         session_expire: Duration::from_secs(300),
         flush_write: true,
+        flush_acks_input: true,
         stream: true,
         ..KcpConfig::default()
     }

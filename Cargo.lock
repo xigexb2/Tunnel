@@ -2993,6 +2993,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "socket2",
  "subtle",
  "tokio",
  "tokio-rustls",
@@ -3001,6 +3002,7 @@ dependencies = [
  "tracing",
  "tunnel-pki",
  "tunnel-protocol",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

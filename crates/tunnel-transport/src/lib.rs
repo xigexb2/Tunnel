@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! WebSocket 负责封装，TLS 负责双向身份与传输保护
 
@@ -38,7 +38,9 @@ pub struct ClientConnector {
 use tunnel_protocol::{IO_TIMEOUT_SECS, MAX_FRAME, SUBPROTOCOL, UDP_SESSION_HEADER, frame::Frame};
 
 mod relay_transport;
-pub use relay_transport::{KcpIo, QuicStream, RelayConnector, kcp_config, quic_server_config};
+pub use relay_transport::{
+    KcpIo, QuicStream, RelayConnector, kcp_config, kcp_listener, quic_server_config,
+};
 
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
