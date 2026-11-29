@@ -72,6 +72,21 @@ XTCP 直连需要服务端启用 UDP 探测，例如 `--p2p-probe 127.0.0.1:7004
 
 管理端保存前试绑定新端口。同端口更换内网目标时，现有 TCP 连接和 UDP 会话保留原目标，新连接和新会话使用新目标。更换外部端口时，TCP 已有连接可继续使用原目标，UDP 则在新端口建立新会话。停用及删除会关闭关联会话。停用释放系统监听并保留分配，删除释放分配。重启时恢复已启用的监听，绑定失败的映射可在详情页重试。每个 UDP 来源有独立会话，空闲 60 秒回收。队列满或响应超过按请求字节计算的额度时丢弃数据报。
 
+## 迁移 FRP 的 TCP 和 UDP 配置
+
+先在 xigexb-tunnel 中注册提供端，取得设备 ID 和本地身份目录。以下命令使用新的控制入口和设备证书转换 `frpc.toml`，要求输出目录尚不存在。
+
+```powershell
+$providerId = '替换为提供端设备 ID'
+.\target\release\client.exe import-frp --config .\frpc.toml --endpoint wss://127.0.0.1:8989 --root .\pki\root.pem --identity .\provider --provider $providerId --output-dir .\frp-migration
+.\target\release\client.exe verify --config .\frp-migration\client.json
+.\target\release\client.exe run --config .\frp-migration\client.json
+```
+
+检查 `mappings.json` 中的公网端口、目标地址和启停状态，再在控制台创建原生端口映射，或将数组中的每个对象作为请求体提交到 `POST /api/v1/mappings`。服务端仍按当前账号、端口池和监听状态校验每条记录。生成的客户端配置只允许启用映射对应的目标。之后需要启用迁移时停用的映射，先把它的目标加入客户端的 `allow`。
+
+支持 FRP 现代 TOML 中的 `tcp` 和 `udp` 代理、`user` 命名空间、`start` 筛选及单项 `enabled`。代理名称和命名空间使用字母、数字、短横线及下划线，目标使用数字 IP。旧地址、端口和令牌认证由命令参数中的入口和设备证书取代。INI、包含项、访问者、其他代理类型、插件及自定义传输设置会明确报错。
+
 ## 数据库与账号
 
 | 数据库 | 启动方式 |
