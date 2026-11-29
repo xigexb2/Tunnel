@@ -1,0 +1,13 @@
+FROM scratch AS runtime
+WORKDIR /opt/xigexb
+USER 10001:10001
+
+FROM runtime AS server
+COPY server /usr/local/bin/server
+COPY console/ /opt/xigexb/web/console/dist/
+EXPOSE 8989/tcp
+ENTRYPOINT ["/usr/local/bin/server"]
+
+FROM runtime AS client
+COPY client /usr/local/bin/client
+ENTRYPOINT ["/usr/local/bin/client"]

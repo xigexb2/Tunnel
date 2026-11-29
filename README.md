@@ -1,0 +1,24 @@
+# xigexb-tunnel
+
+xigexb-tunnel 是用 Rust 编写的内网穿透与集中管理平台，覆盖 FRP 与中微子代理中的常用转发和运维场景。部署由 `server`、`client` 和随服务端提供的 Web 管理台组成。
+
+- **公网接入**。TCP 和 UDP 支持独立端口与 WSS 路径。HTTP 按域名、路径或用户分流，HTTPS 支持 SNI 透传和 TLS 终止，TCPMUX 支持 HTTP CONNECT。
+- **私有访问**。STCP 和 SUDP 按访问设备和映射密钥授权。XTCP 尝试通过 QUIC 直连，协商失败时自动使用服务端中继。
+- **通信与中继**。一个 WSS 端口可承载设备通信及多条业务路径。分端口部署可为提供端工作连接选择 WSS、QUIC 或 KCP。原生通道使用双向证书认证。
+- **集中运维**。控制台管理设备、访问者、端口池、端口组、域名、安全组和证书轮换，并提供代理诊断、历史流量、任务调度和审计记录。告警可通过钉钉、企业微信、飞书、Webhook 和 SMTP 发送。
+
+默认数据库为 SQLite，也可选择 PostgreSQL 或 MySQL。服务端和客户端 Docker 镜像分别为 `xigexb-tunnels` 与 `xigexb-tunnelc`。
+
+## 开始使用
+
+在本机启动服务端后，从管理台注册提供端与访问设备，再为已有服务创建映射。构建、首次登录、设备注册和监听示例见 [运行指南](docs/12-running.md)。
+
+客户端与服务端使用 [Xigexb Tunnel Protocol v1](docs/11-protocol-v1.md)。上游配置迁移及原版客户端互通按各自兼容里程碑推进，范围见 [功能对齐矩阵](docs/03-feature-parity.md)。
+
+## 设计文档
+
+- [总体架构](docs/01-architecture.md)
+- [端口、业务协议与传输](docs/06-ports-and-transports.md)
+- [告警与通知](docs/07-notifications.md)
+- [证书与通信安全](docs/08-certificates-and-security.md)
+- [自动与手动轮换](docs/10-rotation-management.md)
