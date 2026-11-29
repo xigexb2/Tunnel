@@ -1,85 +1,218 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import type { Device } from '../api'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { ApiError, type Device } from '../api'
 import { loadDiagnostics, type ProxyDiagnostic } from './api'
 
 const props = defineProps<{ devices: Device[] }>()
-const rows = ref<ProxyDiagnostic[]>([])
+const rows = ref<ProxyDiagnostic[]>()
 const filter = ref('')
+const ingress = ref<'all' | 'native' | 'visitor'>('all')
+const status = ref<'all' | 'attention' | 'active' | 'disabled'>('all')
 const busy = ref(false)
 const error = ref('')
-const checked = ref('')
-const labels: Record<string, [string, string]> = {
-  disabled: ['已停用', 'default'],
-  listen_unavailable: ['监听未就绪', 'red'],
-  provider_offline: ['提供端离线', 'orange'],
-  provider_unsupported: ['提供端版本不支持', 'orange'],
-  visitor_required: ['缺少访问授权', 'orange'],
-  active: ['正在转发', 'green'],
-  past_failures: ['曾有连接失败', 'orange'],
-  ready: ['就绪', 'green'],
+const checked = ref<number>()
+const detailPath = ref<string>()
+const detail = computed(() => rows.value?.find(row => row.path === detailPath.value))
+const devices = computed(() => new Map(props.devices.map(device => [device.id, device])))
+const checkedTime = computed(() => checked.value && new Date(checked.value).toLocaleTimeString('zh-CN'))
+let disposed = false
+
+const ingressOptions = [
+  { label: '所有入口', value: 'all' },
+  { label: '原生端口', value: 'native' },
+  { label: '访问端业务 WSS', value: 'visitor' },
+]
+const statusOptions = [
+  { label: '所有状态', value: 'all' },
+  { label: '待排查', value: 'attention' },
+  { label: '有活跃会话', value: 'active' },
+  { label: '已停用', value: 'disabled' },
+]
+const states: Record<string, { label: string; color: string; next: string }> = {
+  disabled: { label: '已停用', color: 'default', next: '在穿透映射中启用该映射后刷新。' },
+  listen_unavailable: {
+    label: '监听未就绪', color: 'red',
+    next: '在穿透映射中检查监听状态，并确认原生入口已开启、端口已分配且未被专用入口或其他进程占用。',
+  },
+  provider_offline: {
+    label: '提供端离线', color: 'orange',
+    next: '检查提供端进程、控制入口地址和设备证书。提供端配置中的控制入口与工作中继入口分别使用各自的地址。',
+  },
+  provider_unsupported: {
+    label: '提供端能力不足', color: 'orange',
+    next: '检查提供端版本并升级到支持 UDP 多报文会话的版本。',
+  },
+  visitor_required: {
+    label: '缺少访问授权', color: 'orange',
+    next: '在访问者页为该映射启用对应访问端，并加载最新的客户端配置。',
+  },
+  active: {
+    label: '正在转发', color: 'green',
+    next: '可在连接统计中查看中继与 XTCP 直连各自的活跃会话。',
+  },
+  past_failures: {
+    label: '曾有建连失败', color: 'orange',
+    next: '检查提供端目标许可列表、目标服务监听和工作中继入口，并查看提供端日志定位该次失败。',
+  },
+  ready: {
+    label: '入口就绪', color: 'green',
+    next: '从实际访问网络连接该业务入口，确认外部端口发布、访问授权和内网服务。',
+  },
 }
-const names = computed(() => new Map(props.devices.map(device => [device.id, device.label])))
+
+function entry(row: ProxyDiagnostic) {
+  return row.port == null ? row.path : `${row.protocol.toUpperCase()}/${row.port}`
+}
+
+function attention(row: ProxyDiagnostic) {
+  return !['disabled', 'active', 'ready'].includes(row.state)
+}
+
 const visible = computed(() => {
   const term = filter.value.trim().toLowerCase()
-  return rows.value.filter(row => [row.path, row.label, row.target, names.value.get(row.provider) ?? '']
-    .some(value => value.toLowerCase().includes(term)))
+  return (rows.value ?? []).filter(row => {
+    if (ingress.value === 'native' && row.port == null) return false
+    if (ingress.value === 'visitor' && row.port != null) return false
+    if (status.value === 'attention' && !attention(row)) return false
+    if (status.value === 'active' && !row.active && !row.p2p?.active) return false
+    if (status.value === 'disabled' && row.state !== 'disabled') return false
+    return [row.path, row.label, row.target, row.protocol, String(row.port ?? ''), devices.value.get(row.provider)?.label ?? '']
+      .some(value => value.toLowerCase().includes(term))
+  })
 })
+const filtered = computed(() => filter.value.trim() || ingress.value !== 'all' || status.value !== 'all')
+const countAttention = computed(() => rows.value?.filter(attention).length ?? 0)
+const emptyText = computed(() => error.value ? '诊断暂不可用，请刷新重试'
+  : !rows.value ? '正在加载诊断'
+    : filtered.value ? '没有符合筛选条件的映射' : '创建原生端口或 WSS 映射后可查看诊断')
+
+function clearFilters() {
+  filter.value = ''
+  ingress.value = 'all'
+  status.value = 'all'
+}
 
 async function refresh() {
   if (busy.value) return
   busy.value = true
   error.value = ''
   try {
-    rows.value = await loadDiagnostics()
-    checked.value = new Date().toLocaleTimeString('zh-CN')
+    const result = await loadDiagnostics()
+    if (disposed) return
+    rows.value = result
+    checked.value = Date.now()
+    if (detailPath.value && !detail.value) detailPath.value = undefined
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '获取诊断失败'
+    if (disposed) return
+    if (reason instanceof ApiError && [401, 403].includes(reason.status)) {
+      rows.value = undefined
+      checked.value = undefined
+      detailPath.value = undefined
+      error.value = reason.status === 401 ? '登录已过期，请重新登录以查看诊断。' : '当前账号无权查看代理诊断。'
+    } else {
+      error.value = reason instanceof Error ? reason.message : '获取诊断失败'
+    }
   } finally {
-    busy.value = false
+    if (!disposed) busy.value = false
   }
 }
 
 onMounted(refresh)
+onUnmounted(() => { disposed = true })
 </script>
 
 <template>
-  <section class="table-panel">
-    <div class="tools diagnostics-tools">
-      <a-input-search v-model:value="filter" aria-label="筛选诊断" placeholder="搜索映射、目标或提供端" allow-clear />
+  <section class="table-panel diagnostics-panel" aria-label="代理诊断" :aria-busy="busy">
+    <div class="diagnostics-tools">
+      <a-input-search v-model:value="filter" aria-label="筛选诊断" placeholder="搜索名称、路径、端口或目标" allow-clear />
+      <a-select v-model:value="ingress" aria-label="入口类型" :options="ingressOptions" class="ingress-filter" />
+      <a-select v-model:value="status" aria-label="诊断状态" :options="statusOptions" class="status-filter" />
       <a-button :loading="busy" @click="refresh">刷新诊断</a-button>
-      <span v-if="checked" class="checked" aria-live="polite">更新于 {{ checked }}</span>
+      <a-button v-if="filtered" type="link" @click="clearFilters">清除筛选</a-button>
     </div>
-    <a-alert v-if="error" :message="error" type="error" show-icon />
-    <vxe-table :data="visible" :loading="busy" stripe :row-config="{ keyField: 'path' }" empty-text="暂无映射诊断">
-      <vxe-column title="映射" min-width="150" show-overflow>
-        <template #default="{ row }">{{ row.label }} <code>{{ row.port ?? row.path }}</code></template>
-      </vxe-column>
-      <vxe-column title="提供端 / 目标" min-width="195" show-overflow>
-        <template #default="{ row }">{{ names.get(row.provider) ?? row.provider }} / {{ row.target }}</template>
-      </vxe-column>
-      <vxe-column title="状态" min-width="135">
-        <template #default="{ row }"><a-tag :color="labels[row.state]?.[1]">{{ labels[row.state]?.[0] ?? row.state }}</a-tag></template>
-      </vxe-column>
-      <vxe-column title="连接（活跃 / 成功 / 失败）" min-width="193">
-        <template #default="{ row }">{{ row.active }} / {{ row.established }} / {{ row.failed }}</template>
-      </vxe-column>
-      <vxe-column title="诊断详情" min-width="250" show-overflow>
+    <p class="diagnostics-summary" role="status">
+      <template v-if="rows">
+        {{ filtered ? `显示 ${visible.length} / ${rows.length} 条` : `${rows.length} 条映射` }}
+        · {{ countAttention }} 条待排查 · {{ error ? '上次更新' : '更新于' }} {{ checkedTime }}
+      </template>
+      <template v-else>原生端口和访问端业务 WSS 映射</template>
+    </p>
+    <a-alert v-if="error" :message="error" :description="rows ? '下方保留上次载入的记录。' : undefined" type="error" show-icon />
+    <p class="hint">HTTP、HTTPS 和 TCPMUX 路由的配置与监听状态在「公网域名与路由」查看。</p>
+    <vxe-table :data="visible" :loading="busy" stripe :row-config="{ keyField: 'path' }" :empty-text="emptyText">
+      <vxe-column title="映射 / 业务入口" min-width="175" show-overflow>
         <template #default="{ row }">
-          <span>{{ row.detail }}</span>
-          <div v-if="row.p2p" class="checked">
-            <template v-if="!row.p2p.enabled">未启用 UDP 探测，使用中继</template>
-            <template v-else-if="!row.p2p.provider_ready">提供端直连能力未就绪，可用时走中继</template>
-            <template v-else>直连活跃 {{ row.p2p.active }}，成功 {{ row.p2p.established }}，协商失败 {{ row.p2p.failed }}</template>
-          </div>
+          <div>{{ row.label }}</div>
+          <div class="hint"><code>{{ entry(row) }}</code><span v-if="row.port == null"> · {{ row.protocol.toUpperCase() }} / WSS</span></div>
         </template>
+      </vxe-column>
+      <vxe-column title="提供端 / 内网目标" min-width="172" show-overflow>
+        <template #default="{ row }">
+          <div>{{ devices.get(row.provider)?.label ?? row.provider }}</div>
+          <code class="hint">{{ row.target }}</code>
+        </template>
+      </vxe-column>
+      <vxe-column title="服务端状态" min-width="140">
+        <template #default="{ row }"><a-tag :color="states[row.state]?.color">{{ states[row.state]?.label ?? row.state }}</a-tag></template>
+      </vxe-column>
+      <vxe-column title="活跃会话" min-width="100" align="right">
+        <template #default="{ row }">
+          {{ row.active }}
+          <div v-if="row.p2p" class="hint">直连 {{ row.p2p.active }}</div>
+        </template>
+      </vxe-column>
+      <vxe-column title="操作" width="82">
+        <template #default="{ row }"><a-button type="link" :aria-label="`查看 ${row.label} 的诊断详情`" @click="detailPath = row.path">详情</a-button></template>
       </vxe-column>
     </vxe-table>
   </section>
+
+  <a-modal :open="Boolean(detail)" :title="detail ? `${detail.label} · 诊断详情` : '诊断详情'" :footer="null" @cancel="detailPath = undefined">
+    <template v-if="detail">
+      <p v-if="error" class="hint">上次更新于 {{ checkedTime }}</p>
+      <a-alert :message="detail.detail" :type="attention(detail) ? 'warning' : 'info'" show-icon />
+      <p class="next-step">{{ states[detail.state]?.next }}</p>
+      <a-descriptions :column="1" size="small" bordered>
+        <a-descriptions-item label="业务类型">{{ detail.protocol.toUpperCase() }}</a-descriptions-item>
+        <a-descriptions-item label="入口">
+          <template v-if="detail.port == null">
+            访问端业务 WSS · <code>{{ detail.path }}</code>
+            <div class="hint">使用访问端的业务入口地址与此路径。注册、控制和工作中继各有专用入口。</div>
+          </template>
+          <template v-else><code>{{ entry(detail) }}</code></template>
+        </a-descriptions-item>
+        <a-descriptions-item label="内网目标">
+          {{ devices.get(detail.provider)?.label ?? detail.provider }} · <code>{{ detail.target }}</code>
+        </a-descriptions-item>
+        <a-descriptions-item v-if="detail.visitor_count != null" label="启用的访问授权">{{ detail.visitor_count }} 个</a-descriptions-item>
+        <a-descriptions-item label="中继 / 转发会话">
+          活跃 {{ detail.active }} · 已建立 {{ detail.established }} · 工作连接准备失败 {{ detail.failed }}
+          <div class="hint">这些数据统计进入工作连接阶段的请求。证书、映射授权和来源安全组在接入阶段校验。</div>
+        </a-descriptions-item>
+        <a-descriptions-item v-if="detail.p2p" label="XTCP 直连">
+          <div v-if="!detail.p2p.enabled">服务端未启用 UDP 探测，直连请求使用中继。</div>
+          <div v-else-if="!detail.p2p.provider_ready">提供端直连能力未就绪，符合条件的请求可使用中继。</div>
+          <div v-else>双方支持直连时先尝试探测，协商失败后回落至中继。</div>
+          <div class="hint">活跃 {{ detail.p2p.active }} · 已建立 {{ detail.p2p.established }} · 协商失败 {{ detail.p2p.failed }}</div>
+        </a-descriptions-item>
+        <a-descriptions-item label="访问遭拒时">
+          <div v-if="detail.port == null">检查访问端证书、业务入口地址、访问端设备授权和来源安全组。</div>
+          <div v-else>在「安全组」预览实际来源地址，确认公网端口发布与转发规则。</div>
+          <div v-if="['stcp', 'sudp', 'xtcp'].includes(detail.protocol)">确认访问端已加载当前映射的私有访问配置。</div>
+        </a-descriptions-item>
+      </a-descriptions>
+    </template>
+  </a-modal>
 </template>
 
 <style scoped>
-.diagnostics-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 0.625rem; }
+.diagnostics-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .diagnostics-tools :deep(.ant-input-search) { width: min(100%, 21rem); }
-.checked { color: var(--muted, #59677b); font-size: 0.875rem; }
+.ingress-filter { min-width: 10rem; }
+.status-filter { min-width: 8rem; }
+.diagnostics-summary { margin: 10px 0 8px; color: #526173; }
+.hint { color: #526173; font-size: 0.875rem; }
+.diagnostics-panel .ant-alert { margin: 8px 0; }
+.next-step { margin: 10px 0 12px; }
+:deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; }
 </style>
