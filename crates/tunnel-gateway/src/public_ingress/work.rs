@@ -87,6 +87,7 @@ impl PublicIngress {
             let result = tokio::select! {
                 biased;
                 _ = revoked.changed() => return,
+                _ = bound.device_use.cancelled() => return,
                 result = timeout(lifetime(bound.expires), wire::stream_bridge_metered(
                     bound.socket, read, write, |len| metrics.record(len, false, true),
                     |len| metrics.record(len, false, false),

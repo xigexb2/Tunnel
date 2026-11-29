@@ -25,7 +25,9 @@ use time::{Duration, OffsetDateTime};
 use x509_parser::prelude::parse_x509_certificate;
 
 mod server_certificate;
+mod trust_directory;
 pub use server_certificate::{ServerCertificate, verify_server, verify_server_at};
+pub use trust_directory::{TrustStage, TrustStageResult, issue_successor, prepare_trust_stage};
 
 #[derive(Deserialize, Serialize)]
 pub struct Identity {
@@ -39,6 +41,7 @@ pub struct Issuer {
     key: KeyPair,
     chain: String,
     expires_at: i64,
+    fingerprint: String,
 }
 
 pub fn random_secret() -> String {
@@ -68,6 +71,22 @@ fn named(name: &str, days: i64) -> CertificateParams {
     params
 }
 
+fn named_ca(name: &str, days: i64, key: &KeyPair) -> CertificateParams {
+    // 重叠信任包中，不同公钥的 CA 使用不同主题名称。
+    named(
+        &format!("{name} {}", fingerprint(&key.public_key_der())),
+        days,
+    )
+}
+
+fn issuer_params(key: &KeyPair) -> CertificateParams {
+    let mut issuer = named_ca("xigexb Issuer", 180, key);
+    issuer.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    issuer.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    issuer.use_authority_key_identifier_extension = true;
+    issuer
+}
+
 /// 首次配置须使用两个独立目录，根私钥只写入离线目录
 pub fn initialize(online: &Path, offline: &Path) -> Result<()> {
     ensure!(
@@ -77,15 +96,12 @@ pub fn initialize(online: &Path, offline: &Path) -> Result<()> {
     fs::create_dir(online)?;
     fs::create_dir(offline)?;
     let root_key = KeyPair::generate()?;
-    let mut root = named("xigexb Offline Root", 3650);
+    let mut root = named_ca("xigexb Offline Root", 3650, &root_key);
     root.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
     root.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     let root = root.self_signed(&root_key)?;
     let issuer_key = KeyPair::generate()?;
-    let mut issuer = named("xigexb Issuer", 180);
-    issuer.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-    issuer.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let issuer = issuer.signed_by(&issuer_key, &root, &root_key)?;
+    let issuer = issuer_params(&issuer_key).signed_by(&issuer_key, &root, &root_key)?;
     write_new(
         &offline.join("root.key"),
         root_key.serialize_pem().as_bytes(),
@@ -121,42 +137,12 @@ fn roots(pem: &str) -> Result<RootCertStore> {
 
 impl Issuer {
     pub fn load(dir: &Path) -> Result<Self> {
-        let chain = fs::read_to_string(dir.join("issuer.pem"))?;
-        let key = KeyPair::from_pem(&fs::read_to_string(dir.join("issuer.key"))?)?;
-        let certs = certificates(&chain)?;
-        let (_, cert) =
-            parse_x509_certificate(certs[0].as_ref()).map_err(|_| anyhow!("中间 CA 证书无效"))?;
-        let root_pem = fs::read_to_string(dir.join("root.pem"))?;
-        let root_certs = certificates(&root_pem)?;
-        let (_, root) =
-            parse_x509_certificate(root_certs[0].as_ref()).map_err(|_| anyhow!("根证书无效"))?;
-        cert.verify_signature(Some(root.public_key()))?;
-        ensure!(
-            cert.issuer() == root.subject()
-                && cert.is_ca()
-                && root.validity().is_valid()
-                && cert.validity().is_valid(),
-            "签发链无效或已过期"
-        );
-        let params = CertificateParams::from_ca_cert_pem(&chain)?;
-        let certificate = params.self_signed(&key)?;
-        let generated = certificate.der();
-        let (_, generated) =
-            parse_x509_certificate(generated.as_ref()).map_err(|_| anyhow!("签发密钥无法验证"))?;
-        ensure!(
-            generated.public_key().raw == cert.public_key().raw,
-            "中间 CA 私钥与证书不匹配"
-        );
-        Ok(Self {
-            certificate,
-            key,
-            expires_at: cert
-                .validity()
-                .not_after
-                .timestamp()
-                .min(root.validity().not_after.timestamp()),
-            chain,
-        })
+        trust_directory::read(dir)?.into_issuer()
+    }
+
+    /// 网关用签发证书指纹比较磁盘叶证书和当前签发者的代次
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
     }
 
     fn leaf(
@@ -171,6 +157,7 @@ impl Issuer {
         params.serial_number = Some(rcgen::SerialNumber::from_slice(&rand::random::<[u8; 16]>()));
         params.extended_key_usages = vec![usage];
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.use_authority_key_identifier_extension = true;
         Ok(params)
     }
 
@@ -260,14 +247,40 @@ pub fn verify_device(root: &str, identity: &Identity) -> Result<()> {
     Ok(())
 }
 
-pub fn server_tls(root: &str, identity: &Identity, enrollment: bool) -> Result<ServerConfig> {
-    let verifier = WebPkiClientVerifier::builder(Arc::new(roots(root)?));
-    let verifier = if enrollment {
-        verifier.allow_unauthenticated()
-    } else {
-        verifier
+/// 注册信任包使用独立根，且不能复用设备根或当前签发者的公钥。
+pub fn ensure_separate_client_ca(
+    device_ca: &str,
+    gateway_chain: &str,
+    enrollment_ca: &str,
+) -> Result<()> {
+    let mut device_ca_keys = std::collections::HashSet::new();
+    for cert in certificates(device_ca)?
+        .into_iter()
+        .chain(certificates(gateway_chain)?.into_iter().skip(1))
+    {
+        let (_, parsed) =
+            parse_x509_certificate(cert.as_ref()).map_err(|_| anyhow!("正式设备 CA 证书无效"))?;
+        device_ca_keys.insert(fingerprint(parsed.public_key().raw));
     }
-    .build()?;
+    for cert in certificates(enrollment_ca)? {
+        let (_, parsed) =
+            parse_x509_certificate(cert.as_ref()).map_err(|_| anyhow!("注册入口 CA 证书无效"))?;
+        ensure!(
+            parsed.is_ca()
+                && parsed.subject() == parsed.issuer()
+                && parsed.verify_signature(None).is_ok(),
+            "注册入口信任文件必须包含自签名根 CA 证书"
+        );
+        ensure!(
+            !device_ca_keys.contains(&fingerprint(parsed.public_key().raw)),
+            "注册入口 CA 必须独立于正式设备 CA"
+        );
+    }
+    Ok(())
+}
+
+pub fn server_tls(root: &str, identity: &Identity) -> Result<ServerConfig> {
+    let verifier = WebPkiClientVerifier::builder(Arc::new(roots(root)?)).build()?;
     let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_client_cert_verifier(verifier)
         .with_single_cert(certificates(&identity.chain)?, key(&identity.key)?)?;

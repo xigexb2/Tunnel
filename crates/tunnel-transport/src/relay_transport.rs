@@ -1,6 +1,6 @@
 //! QUIC 和 KCP 承载已有中继协商。每代设备证书管理独立连接。
 
-use super::{Socket, connect, upgrade_client};
+use super::{ClientConnector, Socket, connect, upgrade_client};
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{
     Connection, Endpoint, RecvStream, SendStream, TransportConfig,
@@ -30,7 +30,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(IO_TIMEOUT_SECS);
 
 pub struct RelayConnector {
     endpoint: String,
-    tls: TlsConnector,
+    tls: ClientConnector,
     mode: RelayMode,
 }
 
@@ -51,7 +51,7 @@ struct QuicPeer {
 }
 
 impl RelayConnector {
-    pub fn new(endpoint: &str, tls: &TlsConnector) -> Result<Self> {
+    pub fn new(endpoint: &str, tls: &ClientConnector) -> Result<Self> {
         let uri: Uri = endpoint.parse().context("无效中继地址")?;
         ensure!(
             uri.authority()
@@ -63,7 +63,7 @@ impl RelayConnector {
         let mode = match uri.scheme_str() {
             Some("wss") => RelayMode::Wss,
             Some("quic") => {
-                let mut crypto = (**tls.config()).clone();
+                let mut crypto = (**tls.tls.config()).clone();
                 crypto.alpn_protocols = vec![QUIC_ALPN.to_vec()];
                 let mut config =
                     quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(crypto)?));
@@ -98,11 +98,11 @@ impl RelayConnector {
         let ws: Uri = format!("wss://{authority}{RELAY}").parse()?;
         timeout(CONNECT_TIMEOUT, async {
             let stream: Box<dyn super::Io> = match &self.mode {
-                RelayMode::Kcp => Box::new(dial_kcp(&self.tls, hostname, port).await?),
+                RelayMode::Kcp => Box::new(dial_kcp(&self.tls.tls, hostname, port).await?),
                 RelayMode::Quic(dialer) => Box::new(dialer.stream(hostname, port).await?),
                 RelayMode::Wss => unreachable!(),
             };
-            upgrade_client(&ws, stream, false).await
+            upgrade_client(&ws, stream, &self.tls.token).await
         })
         .await
         .context("数据中继连接超时")?

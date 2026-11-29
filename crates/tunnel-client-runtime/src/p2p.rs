@@ -2,6 +2,7 @@
 
 mod identity;
 mod probe;
+mod traffic;
 
 use anyhow::{Context, Result, bail, ensure};
 use identity::{Identity, SERVER_NAME};
@@ -14,7 +15,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpStream, UdpSocket},
-    time::{Instant, interval, sleep_until, timeout},
+    time::{Instant, timeout},
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
 use tunnel_pki as pki;
@@ -29,7 +30,6 @@ const STREAM_REQUEST: u8 = 1;
 const STREAM_READY: u8 = 2;
 const STREAM_ACTIVATE: u8 = 3;
 const RETRY_COOLDOWN: Duration = Duration::from_secs(15);
-const CLOCK_CHECK: Duration = Duration::from_millis(250);
 type StreamAcknowledged = std::pin::Pin<
     Box<dyn Future<Output = Result<Option<quinn::VarInt>, quinn::StoppedError>> + Send>,
 >;
@@ -41,6 +41,7 @@ pub(super) struct Direct {
     stopped: StreamAcknowledged,
     expires: i64,
     provider: bool,
+    report: bool,
 }
 
 /// 单个访问监听的重试预算，短期失败期间新连接优先使用中继。
@@ -77,10 +78,12 @@ pub(super) async fn visit(
     identity: &ActiveIdentity,
     path: &str,
     secret: &str,
+    attempt: &str,
 ) -> Result<Direct> {
     timeout(NEGOTIATION_BUDGET, async {
         let local = Identity::generate(false)?;
-        let mut control = wire::connect(&config.endpoint, path, &identity.tls).await?;
+        let (mut control, report) =
+            wire::connect_p2p_visit(&config.endpoint, path, &identity.tls, attempt).await?;
         wire::send(
             &mut control,
             &Request::P2pVisit {
@@ -99,7 +102,7 @@ pub(super) async fn visit(
             rx.read_u8().await? == STREAM_READY,
             "直连提供端未确认目标就绪"
         );
-        commit(endpoint, control, tx, rx, id, false).await
+        commit(endpoint, control, tx, rx, id, false, report).await
     })
     .await
     .context("XTCP 访问协商超时")?
@@ -148,7 +151,7 @@ pub(super) async fn provide(
             .context("直连目标拨号失败")?;
         wire::tune_tcp(&tcp);
         tx.write_all(&[STREAM_READY]).await?;
-        let direct = commit(endpoint, control, tx, rx, id, true).await?;
+        let direct = commit(endpoint, control, tx, rx, id, true, false).await?;
         Ok::<_, anyhow::Error>((direct, tcp))
     })
     .await
@@ -184,6 +187,7 @@ async fn commit(
     rx: quinn::RecvStream,
     access_id: Uuid,
     provider: bool,
+    report: bool,
 ) -> Result<Direct> {
     wire::send(&mut control, &Request::P2pReady).await?;
     let Response::P2pCommitted { expires_at } = wire::receive(&mut control).await? else {
@@ -198,6 +202,7 @@ async fn commit(
         stream: QuicStream::new(tx, rx),
         expires: expires_at,
         provider,
+        report,
     })
 }
 
@@ -205,65 +210,57 @@ impl Direct {
     pub(super) async fn bridge(self, mut tcp: TcpStream) -> Result<()> {
         let Direct {
             endpoint,
-            control,
+            mut control,
             mut stream,
             stopped,
             expires,
             provider,
+            report,
         } = self;
-        let signal = lease(control, expires);
-        tokio::pin!(signal);
-        let result = tokio::select! {
-            biased;
-            result = &mut signal => result,
-            result = async {
-                timeout(NEGOTIATION_BUDGET, async {
-                    // 访问端收到服务器提交后才允许提供端转发目标的业务字节。
-                    if provider {
-                        ensure!(stream.read_u8().await? == STREAM_ACTIVATE, "XTCP 直连未激活");
-                    } else {
-                        stream.write_u8(STREAM_ACTIVATE).await?;
-                    }
-                    Ok::<_, anyhow::Error>(())
-                }).await??;
-                copy_bidirectional(&mut tcp, &mut stream).await?;
-                // 等待对端确认本方向的 FIN，避免关闭端点时丢弃尚在途的数据。
-                let _ = timeout(Duration::from_secs(2), stopped).await?;
-                Ok(())
-            } => result,
-        };
-        endpoint.close(0_u8.into(), b"closed");
-        result
-    }
-}
-
-async fn lease(mut control: Socket, mut expires: i64) -> Result<()> {
-    let mut until = deadline(expires)?;
-    let mut wall_clock = interval(CLOCK_CHECK);
-    loop {
-        let received = wire::receive(&mut control);
-        tokio::pin!(received);
-        let message = loop {
+        let counters = traffic::Counts::default();
+        let sending = report.then_some(&counters);
+        let result = {
+            let signal = traffic::signal(&mut control, expires, sending);
+            tokio::pin!(signal);
             tokio::select! {
                 biased;
-                _ = sleep_until(until) => bail!("XTCP 直连租约已过期"),
-                _ = wall_clock.tick() => {
-                    ensure!(expires > pki::now(), "XTCP 直连租约已过期");
-                }
-                result = &mut received => break result?,
+                result = &mut signal => result,
+                result = async {
+                    timeout(NEGOTIATION_BUDGET, async {
+                        // 访问端收到服务器提交后才允许提供端转发目标的业务字节。
+                        if provider {
+                            ensure!(stream.read_u8().await? == STREAM_ACTIVATE, "XTCP 直连未激活");
+                        } else {
+                            stream.write_u8(STREAM_ACTIVATE).await?;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    }).await??;
+                    if report {
+                        copy_bidirectional(
+                            &mut traffic::Meter::new(&mut tcp, &counters.down),
+                            &mut traffic::Meter::new(&mut stream, &counters.up),
+                        ).await?;
+                    } else {
+                        copy_bidirectional(&mut tcp, &mut stream).await?;
+                    }
+                    // 等待对端确认本方向的 FIN，避免关闭端点时丢弃尚在途的数据。
+                    let _ = timeout(Duration::from_secs(2), stopped).await?;
+                    Ok(())
+                } => result,
             }
         };
-        let Response::P2pLease { expires_at } = message else {
-            bail!("XTCP 续租响应无效");
-        };
-        ensure!(
-            expires_at >= expires && expires > pki::now(),
-            "XTCP 续租代次无效"
-        );
-        if expires_at > expires {
-            until = deadline(expires_at)?;
-            expires = expires_at;
+        if result.is_ok()
+            && report
+            && let Err(error) = traffic::finish(&mut control, &counters).await
+        {
+            tracing::debug!(%error, "XTCP 末次流量未确认");
         }
+        if result.is_ok() && provider {
+            // 仅正常流结束时发送明确关闭帧，区分提供端掉线或被吊销。
+            let _ = timeout(Duration::from_secs(1), control.close(None)).await;
+        }
+        endpoint.close(0_u8.into(), b"closed");
+        result
     }
 }
 

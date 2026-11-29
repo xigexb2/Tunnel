@@ -1,0 +1,277 @@
+//! PKI 轮换通过独立目录准备完整签发材料，服务端按指定目录启动
+
+use super::{Issuer, certificates, fingerprint, issuer_params, now, verify_server, write_new};
+use anyhow::{Context, Result, anyhow, ensure};
+use rcgen::{CertificateParams, KeyPair};
+use rustls::pki_types::CertificateDer;
+use serde::Serialize;
+use std::{fs, path::Path};
+use x509_parser::prelude::{X509Certificate, parse_x509_certificate};
+
+pub enum TrustStage {
+    Trust,
+    Activate,
+    Retire,
+}
+
+#[derive(Serialize)]
+pub struct TrustStageResult {
+    pub issuer: String,
+    pub signing_root: String,
+    pub trusted_roots: Vec<String>,
+}
+
+pub(super) struct Material {
+    issuer_cert: String,
+    issuer_key: String,
+    roots: Vec<CertificateDer<'static>>,
+}
+
+pub(super) fn read(dir: &Path) -> Result<Material> {
+    let issuer_cert = fs::read_to_string(dir.join("issuer.pem"))?;
+    let issuer_key = fs::read_to_string(dir.join("issuer.key"))?;
+    let roots = certificates(&fs::read_to_string(dir.join("root.pem"))?)?;
+    ensure!(
+        (1..=2).contains(&roots.len()),
+        "信任包必须有一个或两个根证书"
+    );
+    Ok(Material {
+        issuer_cert,
+        issuer_key,
+        roots,
+    })
+}
+
+/// 使用离线根生成独立后继中间 CA，输出目录只保存在线签发材料
+pub fn issue_successor(offline: &Path, output: &Path) -> Result<TrustStageResult> {
+    let roots = certificates(&fs::read_to_string(offline.join("root.pem"))?)?;
+    let [root_der] = &roots[..] else {
+        anyhow::bail!("离线根目录必须只包含一个根证书");
+    };
+    let root = parse(root_der)?;
+    ca(&root, true)?;
+    ensure!(
+        root.validity().is_valid()
+            && root.issuer() == root.subject()
+            && root.verify_signature(None).is_ok(),
+        "离线根证书签名或有效期无效"
+    );
+    let root_key = KeyPair::from_pem(&fs::read_to_string(offline.join("root.key"))?)?;
+    ensure!(
+        root_key.public_key_der() == root.public_key().raw,
+        "离线根私钥与证书不匹配"
+    );
+    let root_issuer = CertificateParams::from_ca_cert_der(root_der)?.self_signed(&root_key)?;
+    let issuer_key = KeyPair::generate()?;
+    let mut params = issuer_params(&issuer_key);
+    params.not_before = params
+        .not_before
+        .max(root.validity().not_before.to_datetime());
+    params.not_after = params
+        .not_after
+        .min(root.validity().not_after.to_datetime());
+    ensure!(
+        params.not_after.unix_timestamp() >= now() + 3600,
+        "离线根剩余有效期不足一小时"
+    );
+    let issuer = params.signed_by(&issuer_key, &root_issuer, &root_key)?;
+    let signing_root = fingerprint(root_der.as_ref());
+    let result = TrustStageResult {
+        issuer: fingerprint(issuer.der().as_ref()),
+        trusted_roots: vec![signing_root.clone()],
+        signing_root,
+    };
+    write_stage(
+        output,
+        &pem_cert(root_der),
+        &issuer.pem(),
+        &issuer_key.serialize_pem(),
+    )?;
+    Ok(result)
+}
+
+impl Material {
+    fn signing_root(&self) -> Result<&CertificateDer<'static>> {
+        if let [first, second] = &self.roots[..] {
+            ensure!(
+                parse(first)?.subject() != parse(second)?.subject(),
+                "重叠信任包中的两个根证书主题名称相同，请使用当前版本重新生成后继签发材料"
+            );
+        }
+        let certs = certificates(&self.issuer_cert)?;
+        ensure!(certs.len() == 1, "签发材料必须仅含一个中间 CA 证书");
+        let cert = parse(&certs[0])?;
+        ensure!(cert.validity().is_valid(), "中间 CA 未生效或已到期");
+        ca(&cert, false)?;
+        let mut signing = None;
+        for root_der in &self.roots {
+            let root = parse(root_der)?;
+            ca(&root, true)?;
+            ensure!(
+                root.issuer() == root.subject() && root.verify_signature(None).is_ok(),
+                "根证书自签名无效"
+            );
+            if root.validity().is_valid()
+                && cert.issuer() == root.subject()
+                && cert.verify_signature(Some(root.public_key())).is_ok()
+            {
+                ensure!(signing.is_none(), "中间 CA 签发根无法唯一确定");
+                signing = Some(root_der);
+            }
+        }
+        signing.context("信任包没有有效的签发根证书")
+    }
+
+    pub(super) fn into_issuer(self) -> Result<Issuer> {
+        let root = parse(self.signing_root()?)?;
+        let certs = certificates(&self.issuer_cert)?;
+        let cert = parse(&certs[0])?;
+        let expires_at = cert
+            .validity()
+            .not_after
+            .timestamp()
+            .min(root.validity().not_after.timestamp());
+        let key = KeyPair::from_pem(&self.issuer_key)?;
+        ensure!(
+            key.public_key_der() == cert.public_key().raw,
+            "中间 CA 私钥与证书不匹配"
+        );
+        let certificate =
+            CertificateParams::from_ca_cert_pem(&self.issuer_cert)?.self_signed(&key)?;
+        let chain = pem_cert(&certs[0]);
+        Ok(Issuer {
+            certificate,
+            key,
+            chain,
+            expires_at,
+            fingerprint: fingerprint(certs[0].as_ref()),
+        })
+    }
+}
+
+/// 生成尚不存在的新目录并验证本机服务端可用的叶证书
+pub fn prepare_trust_stage(
+    current: &Path,
+    successor: Option<&Path>,
+    output: &Path,
+    host: &str,
+    phase: TrustStage,
+) -> Result<TrustStageResult> {
+    let mut material = read(current)?;
+    let current_root = material.signing_root()?.clone();
+    let current_issuer = material.issuer_cert.clone();
+    match phase {
+        TrustStage::Trust | TrustStage::Activate => {
+            let successor = read(successor.context("本阶段必须提供后继签发目录")?)?;
+            ensure!(successor.roots.len() == 1, "后继签发目录必须只包含其签发根");
+            let new_root = successor.signing_root()?.clone();
+            if matches!(phase, TrustStage::Trust) {
+                ensure!(
+                    material.roots.len() == 1,
+                    "当前已有重叠信任包，请先完成现有轮换"
+                );
+                if new_root != current_root {
+                    material.roots.push(new_root);
+                }
+                successor.into_issuer()?.server(host)?;
+            } else {
+                ensure!(
+                    material.roots.contains(&new_root),
+                    "部署包含后继根的重叠信任包后才能启用签发"
+                );
+                ensure!(
+                    certificates(&current_issuer)? != certificates(&successor.issuer_cert)?,
+                    "后继中间 CA 必须使用新证书"
+                );
+                material.issuer_cert = successor.issuer_cert;
+                material.issuer_key = successor.issuer_key;
+            }
+        }
+        TrustStage::Retire => {
+            ensure!(successor.is_none(), "撤旧阶段只接受当前签发目录");
+            ensure!(
+                material.roots.len() == 2 && material.roots.last() == Some(&current_root),
+                "只能从已启用后继签发的重叠信任包撤旧"
+            );
+            material.roots = vec![current_root];
+        }
+    }
+    let signing_root = fingerprint(material.signing_root()?.as_ref());
+    let trusted_roots = material
+        .roots
+        .iter()
+        .map(|root| fingerprint(root.as_ref()))
+        .collect();
+    let root_pem = material.roots.iter().map(pem_cert).collect::<String>();
+    let issuer_cert = material.issuer_cert.clone();
+    let issuer_key = material.issuer_key.clone();
+    let issuer = material.into_issuer()?;
+    ensure!(
+        issuer.expires_at >= now() + 3600,
+        "签发材料剩余有效期不足一小时"
+    );
+    verify_server(&root_pem, host, &issuer.server(host)?)?;
+    write_stage(output, &root_pem, &issuer_cert, &issuer_key)?;
+    Ok(TrustStageResult {
+        issuer: issuer.fingerprint().to_owned(),
+        signing_root,
+        trusted_roots,
+    })
+}
+
+fn write_stage(output: &Path, roots: &str, issuer_cert: &str, issuer_key: &str) -> Result<()> {
+    ensure!(!output.exists(), "输出签发目录必须尚不存在");
+    let output_name = output
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("输出目录名称无效")?;
+    let staging = output.with_file_name(format!(".{output_name}.{}", super::random_secret()));
+    fs::create_dir(&staging).context("创建暂存签发目录")?;
+    let result = (|| {
+        write_new(&staging.join("root.pem"), roots.as_bytes())?;
+        let certs = certificates(issuer_cert)?;
+        write_new(&staging.join("issuer.pem"), pem_cert(&certs[0]).as_bytes())?;
+        write_new(&staging.join("issuer.key"), issuer_key.as_bytes())?;
+        fs::rename(&staging, output).context("发布签发目录")
+    })();
+    if result.is_err() {
+        for name in ["root.pem", "issuer.pem", "issuer.key"] {
+            let _ = fs::remove_file(staging.join(name));
+        }
+        let _ = fs::remove_dir(&staging);
+    }
+    result
+}
+
+fn pem_cert(cert: &CertificateDer<'_>) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+    let encoded = STANDARD.encode(cert.as_ref());
+    for chunk in encoded.as_bytes().chunks(64) {
+        pem.push_str(std::str::from_utf8(chunk).expect("Base64 文本始终为 ASCII"));
+        pem.push('\n');
+    }
+    pem.push_str("-----END CERTIFICATE-----\n");
+    pem
+}
+
+fn parse<'a>(cert: &'a CertificateDer<'_>) -> Result<X509Certificate<'a>> {
+    parse_x509_certificate(cert.as_ref())
+        .map(|(_, cert)| cert)
+        .map_err(|_| anyhow!("CA 证书无效"))
+}
+
+fn ca(cert: &X509Certificate<'_>, root: bool) -> Result<()> {
+    let constraints = cert.basic_constraints()?.context("签发证书缺少基本约束")?;
+    let usage = cert.key_usage()?.context("签发证书缺少密钥用途")?;
+    let valid_depth = if root {
+        constraints.value.path_len_constraint != Some(0)
+    } else {
+        constraints.value.path_len_constraint == Some(0)
+    };
+    ensure!(
+        constraints.value.ca && valid_depth && usage.value.key_cert_sign(),
+        "CA 签发用途或目录层级无效"
+    );
+    Ok(())
+}

@@ -1,0 +1,110 @@
+//! 紧急吊销按稳定设备编号生效，覆盖现有证书、候选代次及注册授权。
+
+use super::*;
+
+#[derive(FromRow, Serialize)]
+pub struct DeviceRevocation {
+    pub actor: String,
+    pub revoked_at: i64,
+    pub generation: i64,
+    pub fingerprint: Option<String>,
+}
+
+impl Database {
+    /// 在 TLS 已验证证书的前提下定位设备，用于登记在途字节流。
+    pub async fn certificate_device(&self, fingerprint: &str) -> Result<String> {
+        Ok(sqlx::query_scalar(
+            &self.sql("SELECT device FROM certificates WHERE fingerprint=? AND expires>?"),
+        )
+        .bind(fingerprint)
+        .bind(pki::now())
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// 以持久状态判定设备是否已被永久吊销。
+    pub async fn device_revoked(&self, device: &str) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, i64>(
+            &self.sql("SELECT revoked_at FROM device_revocations WHERE device=?"),
+        )
+        .bind(device)
+        .fetch_optional(&self.pool)
+        .await?
+        .is_some())
+    }
+
+    pub(super) async fn device_revocation(
+        &self,
+        tx: &mut Tx<'_>,
+        device: &str,
+    ) -> Result<Option<DeviceRevocation>> {
+        Ok(
+            sqlx::query_as(&self.sql("SELECT * FROM device_revocations WHERE device=?"))
+                .bind(device)
+                .fetch_optional(&mut **tx)
+                .await?,
+        )
+    }
+
+    pub(crate) async fn ensure_device_usable(&self, tx: &mut Tx<'_>, device: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.device_revocation(tx, device).await?.is_none(),
+            "设备已吊销"
+        );
+        Ok(())
+    }
+
+    pub(super) async fn ensure_manageable(&self, tx: &mut Tx<'_>, device: &str) -> Mutation<()> {
+        if self.device_revocation(tx, device).await?.is_some() {
+            return Err(DeviceRotationError::Conflict("设备已吊销，需要重新注册"));
+        }
+        Ok(())
+    }
+
+    /// 串行化同设备签发和吊销。再次提交时返回首次吊销记录。
+    pub async fn revoke_device(&self, owner: &str, device: &str) -> Mutation<DeviceRevocation> {
+        let mut tx = self.pool.begin().await?;
+        self.lock_device(&mut tx, device).await?;
+        self.owner_matches(&mut tx, owner, device).await?;
+        if let Some(record) = self.device_revocation(&mut tx, device).await? {
+            tx.commit().await?;
+            return Ok(record);
+        }
+        let identity = self.identity_for_management(&mut tx, device).await?;
+        let record = DeviceRevocation {
+            actor: owner.to_owned(),
+            revoked_at: pki::now(),
+            generation: identity.as_ref().map_or(0, |identity| identity.generation),
+            fingerprint: identity.map(|identity| identity.fingerprint),
+        };
+        sqlx::query(&self.sql(
+            "INSERT INTO device_revocations (device,actor,revoked_at,generation,fingerprint) VALUES (?,?,?,?,?)",
+        ))
+        .bind(device).bind(&record.actor).bind(record.revoked_at)
+        .bind(record.generation).bind(&record.fingerprint)
+        .execute(&mut *tx).await?;
+        sqlx::query(&self.sql("DELETE FROM enrollment WHERE device=?"))
+            .bind(device)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(&self.sql("UPDATE devices SET rotate=0 WHERE id=?"))
+            .bind(device)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(&self.sql(
+            "UPDATE device_rotation_operations SET status='failed',updated_at=?,error='设备已紧急吊销' \
+             WHERE device=? AND status IN ('waiting_client','verifying','draining','needs_attention')",
+        ))
+        .bind(record.revoked_at).bind(device).execute(&mut *tx).await?;
+        self.audit_rotation(
+            &mut tx,
+            device,
+            record.generation,
+            "device_revoked",
+            "emergency",
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(record)
+    }
+}

@@ -1,8 +1,10 @@
 //! 设备叶证书的持久化代次、策略和轮换操作。
 
 mod operations;
+mod revocation;
 mod runtime;
 pub use operations::RotationAction;
+pub use revocation::DeviceRevocation;
 
 use crate::{Database, pki};
 use anyhow::{Context, Result};
@@ -34,6 +36,11 @@ CREATE TABLE IF NOT EXISTS device_rotation_requests (
     device VARCHAR(36) NOT NULL, request_key VARCHAR(36) NOT NULL, operation_id VARCHAR(36) NOT NULL,
     expected_generation BIGINT NOT NULL, PRIMARY KEY(device,request_key),
     FOREIGN KEY(operation_id) REFERENCES device_rotation_operations(id)
+);
+CREATE TABLE IF NOT EXISTS device_revocations (
+    device VARCHAR(36) PRIMARY KEY, actor VARCHAR(40) NOT NULL, revoked_at BIGINT NOT NULL,
+    generation BIGINT NOT NULL, fingerprint VARCHAR(64),
+    FOREIGN KEY(device) REFERENCES devices(id), FOREIGN KEY(actor) REFERENCES accounts(username)
 );
 "#;
 
@@ -119,6 +126,7 @@ pub struct DeviceRotationView {
     pub expires_at: Option<i64>,
     pub policy: DeviceRotationPolicy,
     pub operations: Vec<DeviceRotation>,
+    pub revocation: Option<DeviceRevocation>,
 }
 
 #[derive(Debug)]

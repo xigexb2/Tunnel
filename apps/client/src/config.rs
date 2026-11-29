@@ -1,7 +1,6 @@
 //! 客户端配置支持 JSON、TOML 和逐文件校验的包含项。
 
 use anyhow::{Context, Result, bail, ensure};
-use axum::http::Uri;
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -11,7 +10,13 @@ use std::{
 };
 use tokio::{fs::File, io::AsyncReadExt};
 use tunnel_client_runtime::{PrivateVisit, VisitRoute};
+use tunnel_device_identity::TransportToken;
 use tunnel_protocol::{self as protocol, Kind, PrivateKind};
+
+mod endpoints;
+pub mod plugins;
+pub use endpoints::{ensure_separate_endpoints, validate_endpoint};
+use plugins::{Plugin, Plugins};
 
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 const MAX_INCLUDES: usize = 32;
@@ -23,8 +28,10 @@ pub struct Startup {
     pub endpoint: String,
     pub root: PathBuf,
     pub identity: PathBuf,
+    pub transport_token: TransportToken,
     pub relay_endpoint: Option<String>,
     pub gateway_endpoint: Option<String>,
+    pub plugins: Vec<Plugin>,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +40,7 @@ struct MainFile {
     endpoint: String,
     root: PathBuf,
     identity: PathBuf,
+    transport_token_file: PathBuf,
     relay_endpoint: Option<String>,
     gateway_endpoint: Option<String>,
     #[serde(default)]
@@ -41,6 +49,8 @@ struct MainFile {
     allow: Vec<SocketAddr>,
     #[serde(default)]
     visitors: Vec<VisitorInput>,
+    #[serde(default)]
+    plugins: Vec<Plugin>,
 }
 
 #[derive(Default, Deserialize)]
@@ -120,38 +130,33 @@ pub struct Snapshot {
     pub startup: Startup,
     pub allow: HashSet<SocketAddr>,
     pub visitors: Vec<Visitor>,
-}
-
-pub fn validate_endpoint(endpoint: &str, relay: bool) -> Result<()> {
-    let uri: Uri = endpoint.parse().context("入口地址格式无效")?;
-    let Some((_, address)) = endpoint.split_once("://") else {
-        bail!("入口必须包含传输协议和主机");
-    };
-    ensure!(
-        !address.is_empty()
-            && !address.contains(['/', '?', '#', '@'])
-            && uri.host().is_some_and(|host| !host.is_empty())
-            && match uri.scheme_str() {
-                Some("wss") => uri.port_u16() != Some(0),
-                Some("quic" | "kcp") if relay => uri.port_u16().is_some_and(|port| port != 0),
-                _ => false,
-            },
-        "入口需要 wss://主机[:端口]，或独立中继地址 quic://主机:端口、kcp://主机:端口"
-    );
-    Ok(())
+    pub plugins: Plugins,
 }
 
 pub async fn read(path: &Path) -> Result<Snapshot> {
+    read_with_admin_token(path, None).await
+}
+
+pub async fn read_with_admin_token(path: &Path, admin_token: Option<&Path>) -> Result<Snapshot> {
     let mut main: MainFile = parse(path).await?;
     validate_endpoint(&main.endpoint, false)?;
     if let Some(endpoint) = &main.gateway_endpoint {
         validate_endpoint(endpoint, false)?;
+        ensure_separate_endpoints(&main.endpoint, endpoint)?;
     }
     if let Some(endpoint) = &main.relay_endpoint {
         validate_endpoint(endpoint, true)?;
+        ensure_separate_endpoints(&main.endpoint, endpoint)?;
+        if let Some(gateway) = &main.gateway_endpoint {
+            ensure_separate_endpoints(gateway, endpoint)?;
+        }
     }
     ensure!(main.includes.len() <= MAX_INCLUDES, "包含文件数超过 32");
     let directory = path.parent().context("配置文件缺少父目录")?;
+    let transport_token_file = directory.join(&main.transport_token_file);
+    let transport_token = TransportToken::load(&transport_token_file)
+        .await
+        .context("校验传输口令文件")?;
     resolve_secrets(&mut main.visitors, directory);
     let canonical_main = tokio::fs::canonicalize(path).await?;
     let mut seen = HashSet::from([canonical_main]);
@@ -228,16 +233,38 @@ pub async fn read(path: &Path) -> Result<Snapshot> {
             enabled: visitor.enabled,
         });
     }
+    let identity = directory.join(&main.identity);
+    let mut protected = vec![identity.clone(), transport_token_file];
+    protected.extend(admin_token.map(Path::to_path_buf));
+    protected.extend(
+        main.visitors
+            .iter()
+            .filter_map(|visitor| visitor.secret_file.clone()),
+    );
+    let plugins = Plugins::prepare(&mut main.plugins, directory, &listeners, &protected).await?;
+    allow.extend(plugins.addresses());
+    ensure!(allow.len() <= MAX_TARGETS, "目标数量超过 4096");
+    ensure!(
+        allow.is_empty() || main.relay_endpoint.is_some(),
+        "提供端需要配置独立 relay_endpoint"
+    );
+    ensure!(
+        !visitors.iter().any(|visitor| visitor.enabled) || main.gateway_endpoint.is_some(),
+        "启用的访问者需要配置独立 gateway_endpoint"
+    );
     Ok(Snapshot {
         startup: Startup {
             endpoint: main.endpoint,
             root: directory.join(main.root),
-            identity: directory.join(main.identity),
+            identity,
+            transport_token,
             relay_endpoint: main.relay_endpoint,
             gateway_endpoint: main.gateway_endpoint,
+            plugins: main.plugins,
         },
         allow,
         visitors,
+        plugins,
     })
 }
 

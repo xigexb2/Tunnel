@@ -4,6 +4,7 @@ export type Period = 'minute' | 'hour' | 'day' | 'month'
 export type ReportQuery = {
   period: Period
   dimension: 'account' | 'device'
+  source: 'relay' | 'direct'
   from: number
   until: number
   owner?: string
@@ -13,10 +14,11 @@ export type ReportRow = {
   owner: string
   device: string
   bucket: number
-  bytes_up: string
-  bytes_down: string
+  bytes_up: string | null
+  bytes_down: string | null
   datagrams_up: string
   datagrams_down: string
+  unsettled?: string | null
 }
 export type Report = { timezone: string; truncated: boolean; rows: ReportRow[] }
 export type AuditCategory = 'login' | 'connection' | 'operation'
@@ -49,6 +51,7 @@ export function reportPath(query: ReportQuery, csv = false) {
   const params = new URLSearchParams({
     period: query.period,
     dimension: query.dimension,
+    source: query.source,
     from: String(query.from),
     until: String(query.until),
   })
@@ -66,7 +69,7 @@ export async function exportReport(query: ReportQuery) {
   const url = URL.createObjectURL(await response.blob())
   const link = document.createElement('a')
   link.href = url
-  link.download = 'traffic-history.csv'
+  link.download = query.source === 'direct' ? 'direct-traffic-history.csv' : 'traffic-history.csv'
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

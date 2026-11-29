@@ -1,6 +1,6 @@
 //! 独立的 QUIC 和 KCP 监听仅允许提供端绑定一次性工作票据。
 
-use crate::{Tls, bind};
+use crate::{Tls, bind, transport_authorized};
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{Connection, Endpoint};
 use rustls::pki_types::CertificateDer;
@@ -30,9 +30,9 @@ use tokio_tungstenite::{
 };
 use tunnel_pki as pki;
 use tunnel_protocol::{RELAY, Request, SUBPROTOCOL};
-use tunnel_session::State;
+use tunnel_session::{DeviceUse, State};
 use tunnel_storage as store;
-use tunnel_transport::{self as wire, Io, KcpIo, QuicStream};
+use tunnel_transport::{self as wire, Io, KcpIo, QuicStream, TransportToken};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_QUIC_CONNECTIONS: usize = 512;
@@ -69,11 +69,22 @@ impl RelayListeners {
         Ok(Self { quic, kcp })
     }
 
-    pub async fn run(self, state: Arc<State>, tls: watch::Receiver<Tls>) -> Result<()> {
+    pub async fn run(
+        self,
+        state: Arc<State>,
+        tls: watch::Receiver<Tls>,
+        token: TransportToken,
+    ) -> Result<()> {
         let streams = Arc::new(Semaphore::new(MAX_RELAY_STREAMS));
         tokio::try_join!(
-            run_quic(self.quic, state.clone(), tls.clone(), streams.clone()),
-            run_kcp(self.kcp, state, tls, streams),
+            run_quic(
+                self.quic,
+                state.clone(),
+                tls.clone(),
+                streams.clone(),
+                token.clone()
+            ),
+            run_kcp(self.kcp, state, tls, streams, token),
         )?;
         Ok(())
     }
@@ -84,6 +95,7 @@ async fn run_quic(
     state: Arc<State>,
     mut tls: watch::Receiver<Tls>,
     streams: Arc<Semaphore>,
+    token: TransportToken,
 ) -> Result<()> {
     let Some(endpoint) = endpoint else {
         return pending().await;
@@ -115,12 +127,13 @@ async fn run_quic(
                 };
                 let state = state.clone();
                 let streams = streams.clone();
+                let token = token.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
                     let result = async {
                         ensure!(expires > pki::now(), "服务端证书已过期");
                         let connection = timeout(HANDSHAKE_TIMEOUT, incoming).await??;
-                        quic_connection(connection, state, expires, streams).await
+                        quic_connection(connection, state, expires, streams, token).await
                     }.await;
                     if let Err(error) = result {
                         tracing::debug!(%error, "QUIC 中继连接已结束");
@@ -139,6 +152,7 @@ async fn quic_connection(
     state: Arc<State>,
     expires: i64,
     slots: Arc<Semaphore>,
+    token: TransportToken,
 ) -> Result<()> {
     let certificates = connection
         .peer_identity()
@@ -146,18 +160,26 @@ async fn quic_connection(
         .downcast::<Vec<CertificateDer<'static>>>()
         .map_err(|_| anyhow::anyhow!("QUIC 提供端证书类型无效"))?;
     let fingerprint = pki::fingerprint(certificates.first().context("QUIC 证书链为空")?.as_ref());
+    let device_use = super::device_stream::certificate_use(&state, &fingerprint).await?;
     let fingerprint = Arc::<str>::from(fingerprint);
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
+            biased;
+            _ = device_use.cancelled() => {
+                connection.close(0_u8.into(), "设备已吊销".as_bytes());
+                return Ok(());
+            }
             stream = connection.accept_bi() => {
                 let (send, recv) = stream?;
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                 let state = state.clone();
                 let fingerprint = fingerprint.clone();
+                let device_use = device_use.clone();
+                let token = token.clone();
                 tasks.spawn(async move {
                     let stream = Box::new(RelayStream::new(QuicStream::new(send, recv), permit));
-                    if let Err(error) = bind_stream(stream, state, &fingerprint, expires).await {
+                    if let Err(error) = bind_stream(stream, state, &fingerprint, expires, device_use, &token).await {
                         tracing::debug!(%error, "QUIC 工作流已结束");
                     }
                 });
@@ -174,6 +196,7 @@ async fn run_kcp(
     state: Arc<State>,
     tls: watch::Receiver<Tls>,
     slots: Arc<Semaphore>,
+    token: TransportToken,
 ) -> Result<()> {
     let Some(mut listener) = listener else {
         return pending().await;
@@ -186,6 +209,7 @@ async fn run_kcp(
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                 let config = tls.borrow().clone();
                 let state = state.clone();
+                let token = token.clone();
                 tasks.spawn(async move {
                     let result = async {
                         ensure!(config.expires_at > pki::now(), "服务端证书已过期");
@@ -193,7 +217,8 @@ async fn run_kcp(
                         let peer = tls.get_ref().1.peer_certificates().and_then(|chain| chain.first())
                             .context("KCP 缺少提供端证书")?;
                         let fingerprint = pki::fingerprint(peer.as_ref());
-                        bind_stream(Box::new(RelayStream::new(tls, permit)), state, &fingerprint, config.expires_at).await
+                        let device_use = super::device_stream::certificate_use(&state, &fingerprint).await?;
+                        bind_stream(Box::new(RelayStream::new(tls, permit)), state, &fingerprint, config.expires_at, device_use, &token).await
                     }.await;
                     if let Err(error) = result {
                         tracing::debug!(%error, "KCP 工作连接已结束");
@@ -255,18 +280,19 @@ async fn bind_stream(
     state: Arc<State>,
     fingerprint: &str,
     server_expires: i64,
+    device_use: DeviceUse,
+    token: &TransportToken,
 ) -> Result<()> {
     ensure!(server_expires > pki::now(), "服务端证书已过期");
+    let stream: Box<dyn Io> = Box::new(super::device_stream::DeviceStream::new(
+        stream,
+        device_use.clone(),
+    ));
     #[expect(clippy::result_large_err)]
-    fn handshake(
-        req: &HttpRequest,
-        mut res: HttpResponse,
-    ) -> std::result::Result<
-        HttpResponse,
-        tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
-    > {
+    let handshake = |req: &HttpRequest, mut res: HttpResponse| {
         if req.uri().path() != RELAY
             || req.uri().query().is_some()
+            || !transport_authorized(req, token)
             || req
                 .headers()
                 .get("sec-websocket-protocol")
@@ -281,7 +307,7 @@ async fn bind_stream(
             HeaderValue::from_static(SUBPROTOCOL),
         );
         Ok(res)
-    }
+    };
 
     let mut socket = timeout(
         HANDSHAKE_TIMEOUT,
@@ -298,7 +324,7 @@ async fn bind_stream(
         device,
         fingerprint,
         ticket,
-        expires.min(server_expires),
+        (expires.min(server_expires), device_use),
     )
     .await
 }

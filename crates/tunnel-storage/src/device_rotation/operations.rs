@@ -18,6 +18,7 @@ impl Database {
         let now = pki::now();
         self.refresh_rotation(&mut tx, device, now).await?;
         let identity = self.identity_for_management(&mut tx, device).await?;
+        let revocation = self.device_revocation(&mut tx, device).await?;
         let policy = self.policy(&mut tx, device).await?;
         let operations = sqlx::query_as::<_, DeviceRotation>(&self.sql(
             "SELECT * FROM device_rotation_operations WHERE device=? ORDER BY created_at DESC,updated_at DESC,id DESC LIMIT 50",
@@ -30,8 +31,9 @@ impl Database {
             policy,
             operations: operations
                 .into_iter()
-                .map(|op| op.with_actions(identity.as_ref(), now))
+                .map(|op| op.with_actions(identity.as_ref().filter(|_| revocation.is_none()), now))
                 .collect(),
+            revocation,
         })
     }
 
@@ -52,6 +54,7 @@ impl Database {
         let mut tx = self.pool.begin().await?;
         self.lock_device(&mut tx, device).await?;
         self.owner_matches(&mut tx, owner, device).await?;
+        self.ensure_manageable(&mut tx, device).await?;
         let previous = self.policy(&mut tx, device).await?;
         if expected != previous.version {
             return Err(DeviceRotationError::Conflict("策略已经更新，请刷新后重试"));
@@ -91,6 +94,7 @@ impl Database {
         let mut tx = self.pool.begin().await?;
         self.lock_device(&mut tx, device).await?;
         self.owner_matches(&mut tx, owner, device).await?;
+        self.ensure_manageable(&mut tx, device).await?;
         let now = pki::now();
         self.refresh_rotation(&mut tx, device, now).await?;
         let identity = self.identity_for_management(&mut tx, device).await?;
@@ -147,6 +151,7 @@ impl Database {
         let mut tx = self.pool.begin().await?;
         self.lock_device(&mut tx, device).await?;
         self.owner_matches(&mut tx, owner, device).await?;
+        self.ensure_manageable(&mut tx, device).await?;
         let now = pki::now();
         self.refresh_rotation(&mut tx, device, now).await?;
         let identity = self.identity(&mut tx, device).await?;

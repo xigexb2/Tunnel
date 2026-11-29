@@ -21,12 +21,14 @@ export type DeviceOperation = RotationOperation & {
 }
 
 export type DevicePolicy = { enabled: boolean; renew_before_seconds: number; version: number }
+export type DeviceRevocation = { actor: string; revoked_at: number; generation: number; fingerprint: string | null }
 export type DeviceRotation = {
   generation: number
   fingerprint: string | null
   expires_at: number | null
   policy: DevicePolicy
   operations: DeviceOperation[]
+  revocation: DeviceRevocation | null
 }
 
 export type GatewayOperation = RotationOperation & {

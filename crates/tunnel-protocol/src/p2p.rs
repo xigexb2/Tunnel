@@ -4,6 +4,11 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub const CAPABILITY_HEADER: &str = "x-xigexb-p2p";
+/// 在访问方的直连协商连接上协商流量自报能力。
+pub const TRAFFIC_HEADER: &str = "x-xigexb-p2p-traffic";
+/// 用同一连接标识关联直连尝试与它的中继请求。
+pub const ATTEMPT_HEADER: &str = "x-xigexb-p2p-attempt";
+pub const TRAFFIC_INTERVAL: Duration = Duration::from_secs(15);
 pub const PROBE_LEN: usize = 36;
 pub const TRUST_MAX: usize = 2048;
 pub const NEGOTIATION_BUDGET: Duration = Duration::from_secs(3);

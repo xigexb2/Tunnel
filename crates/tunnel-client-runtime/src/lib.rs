@@ -17,6 +17,7 @@ use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
 mod p2p;
+pub mod plugins;
 mod udp;
 
 /// 新接入的本地连接从同一快照读取路由与授权密钥。
@@ -52,7 +53,7 @@ pub async fn service(
     config: Config,
     identity: watch::Sender<Arc<ActiveIdentity>>,
     allowed: Vec<SocketAddr>,
-    relay_endpoint: String,
+    relay_endpoint: Option<String>,
 ) -> Result<()> {
     let (_tx, rx) = watch::channel(Arc::new(allowed.into_iter().collect()));
     service_with_reload(config, identity, rx, relay_endpoint, None).await
@@ -63,21 +64,24 @@ pub async fn service_with_reload(
     config: Config,
     identity: watch::Sender<Arc<ActiveIdentity>>,
     allowed: watch::Receiver<Arc<HashSet<SocketAddr>>>,
-    relay_endpoint: String,
+    relay_endpoint: Option<String>,
     online: Option<watch::Sender<bool>>,
 ) -> Result<()> {
     let mut jobs = JoinSet::new();
     let slots = Arc::new(Semaphore::new(256));
     loop {
         let old = identity.borrow().clone();
-        let relay = Arc::new(wire::RelayConnector::new(&relay_endpoint, &old.tls)?);
+        let relay = relay_endpoint
+            .as_deref()
+            .map(|endpoint| wire::RelayConnector::new(endpoint, &old.tls).map(Arc::new))
+            .transpose()?;
         let outcome = control(
             &config,
             &old,
             &allowed,
             &slots,
             &mut jobs,
-            &relay,
+            relay.as_ref(),
             online.as_ref(),
         )
         .await;
@@ -105,7 +109,7 @@ async fn control(
     allowed: &watch::Receiver<Arc<HashSet<SocketAddr>>>,
     slots: &Arc<Semaphore>,
     jobs: &mut JoinSet<()>,
-    relay: &Arc<wire::RelayConnector>,
+    relay: Option<&Arc<wire::RelayConnector>>,
     online: Option<&watch::Sender<bool>>,
 ) -> Result<ActiveIdentity> {
     let mut socket = wire::connect_control(&config.endpoint, &id.tls, true).await?;
@@ -180,7 +184,10 @@ async fn control(
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             continue;
         };
-        let relay = relay.clone();
+        let Some(relay) = relay.cloned() else {
+            tracing::warn!("客户端未配置独立工作中继入口");
+            continue;
+        };
         jobs.spawn(async move {
             let _permit = permit;
             if let Err(error) = work(&relay, ticket, target, kind, udp_session).await {
@@ -235,8 +242,14 @@ async fn open_visit(
     id: &ActiveIdentity,
     route: &VisitRoute,
     kind: Kind,
+    attempt: Option<&str>,
 ) -> Result<Socket> {
-    let mut socket = wire::connect(&config.endpoint, &route.path, &id.tls).await?;
+    let mut socket = match attempt {
+        Some(attempt) => {
+            wire::connect_p2p_fallback(&config.endpoint, &route.path, &id.tls, attempt).await?
+        }
+        None => wire::connect(&config.endpoint, &route.path, &id.tls).await?,
+    };
     wire::send(&mut socket, &route.request(kind)?).await?;
     expect_ready(&mut socket).await?;
     Ok(socket)
@@ -304,10 +317,12 @@ async fn visit_tcp(
                     let _permit = permit;
                     let result = async {
                         wire::tune_tcp(&tcp);
+                        let mut fallback = None;
                         if let Some(private) = route.private.as_ref().filter(|entry| entry.kind == PrivateKind::Xtcp)
                             && backoff.try_direct()
                         {
-                            match p2p::visit(&config, &id, &route.path, &private.secret).await {
+                            let attempt = Uuid::new_v4().to_string();
+                            match p2p::visit(&config, &id, &route.path, &private.secret, &attempt).await {
                                 Ok(direct) => {
                                     backoff.record(false);
                                     let result = direct.bridge(tcp).await;
@@ -317,12 +332,13 @@ async fn visit_tcp(
                                     return result;
                                 }
                                 Err(error) => {
+                                    fallback = Some(attempt);
                                     backoff.record(true);
                                     tracing::info!(%error, "XTCP 协商结束，使用授权中继");
                                 }
                             }
                         }
-                        let socket = open_visit(&config, &id, &route, Kind::Tcp)
+                        let socket = open_visit(&config, &id, &route, Kind::Tcp, fallback.as_deref())
                             .await.context("打开 TCP 业务隧道")?;
                         wire::tcp_bridge(socket, tcp).await
                     }.await;

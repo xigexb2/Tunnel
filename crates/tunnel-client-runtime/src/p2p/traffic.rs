@@ -1,0 +1,147 @@
+//! 访问端只采集成功写入对侧的应用字节，提供端不重复上报
+
+use super::deadline;
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    io,
+    pin::Pin,
+    sync::atomic::{AtomicU64, Ordering},
+    task::{Context as PollContext, Poll},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    time::{Instant, MissedTickBehavior, interval, interval_at, sleep_until, timeout},
+};
+use tunnel_pki as pki;
+use tunnel_protocol::{Request, Response, p2p::TRAFFIC_INTERVAL};
+use tunnel_transport::{self as wire, Socket};
+
+const CLOCK_CHECK: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+pub(super) struct Counts {
+    pub(super) up: AtomicU64,
+    pub(super) down: AtomicU64,
+}
+
+impl Counts {
+    fn snapshot(&self) -> (u64, u64) {
+        (
+            self.up.load(Ordering::Relaxed),
+            self.down.load(Ordering::Relaxed),
+        )
+    }
+}
+
+pub(super) struct Meter<'a, T> {
+    stream: &'a mut T,
+    written: &'a AtomicU64,
+}
+
+impl<'a, T> Meter<'a, T> {
+    pub(super) fn new(stream: &'a mut T, written: &'a AtomicU64) -> Self {
+        Self { stream, written }
+    }
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for Meter<'_, T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut PollContext<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for Meter<'_, T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut PollContext<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut *self.stream).poll_write(cx, buffer);
+        if let Poll::Ready(Ok(len)) = result {
+            self.written.fetch_add(len as u64, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut PollContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut PollContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.stream).poll_shutdown(cx)
+    }
+}
+
+pub(super) async fn signal(
+    control: &mut Socket,
+    mut expires: i64,
+    counters: Option<&Counts>,
+) -> Result<()> {
+    let mut until = deadline(expires)?;
+    let mut wall_clock = interval(CLOCK_CHECK);
+    let mut sample = interval_at(Instant::now() + TRAFFIC_INTERVAL, TRAFFIC_INTERVAL);
+    sample.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut last = (0, 0);
+    loop {
+        tokio::select! {
+            biased;
+            _ = sleep_until(until) => bail!("XTCP 直连租约已过期"),
+            _ = wall_clock.tick() => {
+                ensure!(expires > pki::now(), "XTCP 直连租约已过期");
+            }
+            message = wire::control_value(control) => {
+                let Some(Response::P2pLease { expires_at }) = message? else {
+                    bail!("XTCP 续租信令已结束");
+                };
+                ensure!(expires_at >= expires && expires > pki::now(), "XTCP 续租代次无效");
+                if expires_at > expires {
+                    expires = expires_at;
+                    until = deadline(expires_at)?;
+                }
+            }
+            _ = sample.tick(), if counters.is_some() => {
+                let current = counters.map_or(last, Counts::snapshot);
+                if current != last {
+                    timeout(Duration::from_secs(1), submit(control, current, false)).await??;
+                    last = current;
+                }
+            }
+        }
+    }
+}
+
+pub(super) async fn finish(control: &mut Socket, counters: &Counts) -> Result<()> {
+    timeout(Duration::from_secs(3), async {
+        submit(control, counters.snapshot(), true).await?;
+        loop {
+            match wire::control_value(control).await? {
+                Some(Response::P2pLease { .. }) => (),
+                Some(Response::P2pTrafficRecorded) => return Ok(()),
+                _ => bail!("服务端未确认 XTCP 流量入库"),
+            }
+        }
+    })
+    .await
+    .context("XTCP 末次流量确认超时")?
+}
+
+async fn submit(
+    control: &mut Socket,
+    (bytes_up, bytes_down): (u64, u64),
+    final_sample: bool,
+) -> Result<()> {
+    wire::send(
+        control,
+        &Request::P2pTraffic {
+            bytes_up,
+            bytes_down,
+            final_sample,
+        },
+    )
+    .await
+}

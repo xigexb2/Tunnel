@@ -16,21 +16,24 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>) {
     let mut devices = Cursor::default();
     let mut certificates = Cursor::default();
     let mut mappings = Cursor::default();
+    let mut xtcp = Cursor::default();
     let mut jobs = None;
     let mut gateway = [None, None];
     loop {
         timer.tick().await;
         let now = tunnel_pki::now();
-        let (devices, certificates, mappings, jobs, gateway) = tokio::join!(
+        let (devices, certificates, mappings, xtcp, jobs, gateway) = tokio::join!(
             observe_devices(&state, "device_offline", &mut devices, now),
             observe_devices(&state, "certificate_expiry", &mut certificates, now),
             observe_mappings(&state, &native, &mut mappings, now),
+            observe_xtcp(&state, &mut xtcp, now),
             observe_jobs(&state, &mut jobs, now),
             observe_gateway(&state, &mut gateway, now),
         );
         if devices.is_err()
             || certificates.is_err()
             || mappings.is_err()
+            || xtcp.is_err()
             || jobs.is_err()
             || gateway.is_err()
         {
@@ -159,6 +162,52 @@ async fn observe_mappings(
                 "原生映射监听故障已解除",
             );
             state.db.observe_alert(&rule, &observation).await?;
+            cursor.after_resource = Some(path);
+        }
+        if count >= remaining {
+            return Ok(());
+        }
+        cursor.finish(rule);
+        remaining -= count;
+    }
+    Ok(())
+}
+
+async fn observe_xtcp(state: &State, cursor: &mut Cursor, now: i64) -> Result<()> {
+    let rules = cursor.rules(state, "p2p_fallback").await?;
+    let mut remaining = BATCH;
+    for rule in rules {
+        cursor.unfinished = Some(rule.clone());
+        let observations = {
+            let _guard = state.mapping_gate.read().await;
+            let rows = state
+                .db
+                .notification_xtcp_routes(&rule, cursor.after_resource.as_deref(), remaining)
+                .await?;
+            let mut observations = Vec::with_capacity(rows.len());
+            for (path, enabled) in rows {
+                let active = if enabled == 1 {
+                    state.p2p_fallback_health(&rule.owner, &path).await
+                } else {
+                    Some(false)
+                };
+                observations.push((path, active));
+            }
+            observations
+        };
+        let count = observations.len() as i64;
+        for (path, active) in observations {
+            if let Some(active) = active {
+                let observation = event_record(
+                    &rule,
+                    &path,
+                    active,
+                    now,
+                    "XTCP 直连失败，已切换中继",
+                    "XTCP 回落告警已解除",
+                );
+                state.db.observe_alert(&rule, &observation).await?;
+            }
             cursor.after_resource = Some(path);
         }
         if count >= remaining {

@@ -17,12 +17,14 @@ const loading = ref(false)
 const selectedId = ref('')
 const issue = ref('')
 const formError = ref('')
+const revokePassword = ref('')
 const draft = reactive({ enabled: true, lead: undefined as number | undefined, version: 0 })
-type Dialog = { mode: 'policy' } | { mode: 'start'; key: string; generation: number } | { mode: RotationAction; id: string }
+type Dialog = { mode: 'policy' } | { mode: 'revoke' } | { mode: 'start'; key: string; generation: number } | { mode: RotationAction; id: string }
 const dialog = ref<Dialog>()
 const title = computed(() => dialog.value?.mode === 'policy' ? '修改设备自动轮换'
   : dialog.value?.mode === 'cancel' ? '取消轮换？'
-    : dialog.value?.mode === 'retry' ? '重试轮换？' : '轮换设备证书和私钥？')
+    : dialog.value?.mode === 'retry' ? '重试轮换？'
+      : dialog.value?.mode === 'revoke' ? '紧急吊销设备' : '轮换设备证书和私钥？')
 let timer: ReturnType<typeof setInterval> | undefined
 let request = 0
 
@@ -58,21 +60,29 @@ watch(current, () => {
   info.value = undefined
   details.value = undefined
   issue.value = ''
-  dialog.value = undefined
+  closeDialog()
   void load()
 })
 watch(options, rows => {
   if (!rows.some(row => row.value === current.value)) current.value = rows[0]?.value
 })
 
-function open(mode: 'policy' | 'start') {
+function closeDialog() {
+  dialog.value = undefined
+  revokePassword.value = ''
+}
+
+function open(mode: 'policy' | 'start' | 'revoke') {
   if (!info.value) return
   if (mode === 'policy') {
     const policy = info.value.policy
     Object.assign(draft, { enabled: policy.enabled, lead: policy.renew_before_seconds, version: policy.version })
     dialog.value = { mode }
-  } else {
+  } else if (mode === 'start') {
     dialog.value = { mode, key: newRequestId(), generation: info.value.generation }
+  } else {
+    revokePassword.value = ''
+    dialog.value = { mode }
   }
   formError.value = ''
 }
@@ -101,6 +111,10 @@ async function submit() {
         enabled: draft.enabled, renew_before_seconds: draft.lead, expected_version: draft.version,
       })
       message.success('设备轮换策略已保存')
+    } else if (selected.mode === 'revoke') {
+      if (!revokePassword.value) throw new Error('请输入当前登录密码')
+      await api(path + '/revoke', 'POST', { password: revokePassword.value })
+      message.success('设备证书和注册授权已吊销')
     } else {
       const result = selected.mode === 'start'
         ? await api<{ operation: DeviceOperation }>(path + '/rotate', 'POST', {
@@ -112,7 +126,7 @@ async function submit() {
       message.success(selected.mode === 'cancel' ? '轮换操作已取消' : '轮换请求已受理，可在记录中查看进度')
       details.value = result.operation.id
     }
-    dialog.value = undefined
+    closeDialog()
   } catch (error) {
     formError.value = error instanceof Error ? error.message : '操作未完成，请重试'
     if (!(error instanceof ApiError) || error.status !== 409) return
@@ -143,17 +157,20 @@ onUnmounted(() => {
           class="device-select" show-search option-filter-prop="label" />
         <a-space wrap>
           <a-button :loading="loading" :disabled="!current || busy" @click="load()">刷新</a-button>
-          <a-button v-if="canConfigure && info" :disabled="busy || Boolean(issue)" @click="open('policy')">自动策略</a-button>
-          <a-button v-if="canConfigure && info" type="primary" :disabled="busy || active || !info.fingerprint || Boolean(issue)" @click="open('start')">立即轮换</a-button>
+          <a-button v-if="canConfigure && info && !info.revocation" :disabled="busy || Boolean(issue)" @click="open('policy')">自动策略</a-button>
+          <a-button v-if="canConfigure && info && !info.revocation" type="primary" :disabled="busy || active || !info.fingerprint || Boolean(issue)" @click="open('start')">立即轮换</a-button>
+          <a-button v-if="canConfigure && info && !info.revocation" danger :disabled="busy || Boolean(issue)" @click="open('revoke')">紧急吊销</a-button>
         </a-space>
       </div>
       <a-alert v-if="issue" :message="issue" type="error" show-icon />
+      <a-alert v-if="info?.revocation" :message="'设备已吊销 · ' + seconds(info.revocation.revoked_at)"
+        description="此设备的全部证书和注册授权均已失效。恢复接入需要重新创建设备并注册。" type="warning" show-icon />
       <p v-if="!devices.length">注册设备后可查看它的证书和轮换记录。</p>
       <a-spin v-if="!info && loading" />
       <a-descriptions v-if="info" :column="{ xs: 1, sm: 2 }" size="small" bordered>
         <a-descriptions-item label="当前代次">{{ info.generation || '尚未签发' }}</a-descriptions-item>
         <a-descriptions-item label="证书到期">{{ seconds(info.expires_at) }}</a-descriptions-item>
-        <a-descriptions-item label="控制连接">{{ picked?.online ? '在线' : '离线' }}</a-descriptions-item>
+        <a-descriptions-item label="控制连接">{{ !info.revocation && picked?.online ? '在线' : '离线' }}</a-descriptions-item>
         <a-descriptions-item label="自动策略">{{ info.policy.enabled ? '到期前 ' + info.policy.renew_before_seconds.toLocaleString('zh-CN') + ' 秒轮换' : '仅手动轮换' }}</a-descriptions-item>
         <a-descriptions-item label="指纹"><code>{{ info.fingerprint || '—' }}</code></a-descriptions-item>
       </a-descriptions>
@@ -174,8 +191,10 @@ onUnmounted(() => {
         </vxe-column>
       </vxe-table>
     </section>
-    <a-modal :open="Boolean(dialog)" :title="title" :ok-text="dialog?.mode === 'policy' ? '保存策略' : '确认操作'" :confirm-loading="busy"
-      :cancel-button-props="{ disabled: busy }" :keyboard="!busy" :closable="!busy" :mask-closable="false" @ok="submit" @cancel="dialog = undefined">
+    <a-modal :open="Boolean(dialog)" :title="title"
+      :ok-text="dialog?.mode === 'policy' ? '保存策略' : dialog?.mode === 'revoke' ? '吊销设备' : '确认操作'"
+      :ok-button-props="{ danger: dialog?.mode === 'revoke' }" :confirm-loading="busy"
+      :cancel-button-props="{ disabled: busy }" :keyboard="!busy" :closable="!busy" :mask-closable="false" @ok="submit" @cancel="closeDialog()">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form v-if="dialog?.mode === 'policy'" :model="draft" layout="vertical" @finish="submit">
         <a-form-item><Checkbox v-model:checked="draft.enabled">启用自动轮换</Checkbox></a-form-item>
@@ -185,6 +204,12 @@ onUnmounted(() => {
       </a-form>
       <p v-else-if="dialog?.mode === 'start'">{{ picked?.label }} 将在设备本机生成新私钥。轮换可能重建控制连接；离线设备须在操作期限内上线。</p>
       <p v-else-if="dialog?.mode === 'cancel'">将停止该轮换操作，当前证书保持有效。</p>
+      <a-form v-else-if="dialog?.mode === 'revoke'" layout="vertical" @finish="submit">
+        <p>将立即断开设备 {{ picked?.label }} 的连接，并永久吊销全部证书和注册授权。</p>
+        <a-form-item label="当前登录密码">
+          <a-input-password v-model:value="revokePassword" aria-label="当前登录密码" autocomplete="current-password" :maxlength="256" />
+        </a-form-item>
+      </a-form>
       <p v-else>服务端将确认当前代次和操作期限后开始重试。</p>
     </a-modal>
     <a-modal :open="Boolean(operation)" title="设备轮换详情" :footer="null" @cancel="details = undefined">

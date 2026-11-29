@@ -1,0 +1,162 @@
+//! 在已提交的访问端控制连接上接收累计字节和结算状态
+
+use super::{
+    RENEW_AFTER,
+    signal::{ControlIdentity, SIGNAL_TIMEOUT, announce, authorize_lease, send},
+};
+use anyhow::{Result, bail, ensure};
+use std::time::Duration;
+use tokio::time::{Instant, sleep_until, timeout};
+use tunnel_pki as pki;
+use tunnel_protocol::{Request, Response, p2p::TRAFFIC_INTERVAL};
+use tunnel_session::{State, history::now_ms};
+use tunnel_storage::history::DirectTransfer;
+use tunnel_transport::{self as wire, Socket};
+use uuid::Uuid;
+
+const FINISH_GRACE: Duration = Duration::from_secs(4);
+const MIN_SAMPLE_GAP: Duration = TRAFFIC_INTERVAL.saturating_sub(Duration::from_secs(2));
+
+pub(super) struct Report<'a> {
+    transfer: DirectTransfer<'a>,
+    supported: bool,
+    last: Option<Instant>,
+    opened: bool,
+}
+
+enum Recorded {
+    Partial,
+    Finished,
+    FinishUnconfirmed,
+}
+
+impl<'a> Report<'a> {
+    pub(super) fn new(owner: &'a str, access_id: Uuid, provider: &'a str, supported: bool) -> Self {
+        Self {
+            transfer: DirectTransfer {
+                access_id,
+                owner,
+                provider,
+                started_at: now_ms(),
+            },
+            supported,
+            last: None,
+            opened: false,
+        }
+    }
+
+    async fn open(&mut self, state: &State) -> Result<()> {
+        if !self.opened {
+            timeout(
+                SIGNAL_TIMEOUT,
+                state.db.open_direct_transfer(&self.transfer),
+            )
+            .await??;
+            self.opened = true;
+        }
+        Ok(())
+    }
+
+    async fn record(&mut self, state: &State, request: Request) -> Result<Recorded> {
+        let Request::P2pTraffic {
+            bytes_up,
+            bytes_down,
+            final_sample,
+        } = request
+        else {
+            bail!("直连信令消息无效");
+        };
+        let now = Instant::now();
+        if !final_sample {
+            // 间隔允许少量网络延迟抖动。过密的累计值由后续样本覆盖。
+            if self
+                .last
+                .is_some_and(|previous| now.duration_since(previous) < MIN_SAMPLE_GAP)
+            {
+                return Ok(Recorded::Partial);
+            }
+            self.last = Some(now);
+        }
+        // 累计值以单流的运行期限限制在可汇总范围，避免恶意值使报表溢出。
+        const MAX_BYTES: u64 = 128 * 1024 * 1024 * 1024 * 1024;
+        ensure!(
+            bytes_up <= MAX_BYTES && bytes_down <= MAX_BYTES,
+            "单条直连流量超出范围"
+        );
+        let persisted = async {
+            self.open(state).await?;
+            timeout(
+                SIGNAL_TIMEOUT,
+                state.db.record_direct_traffic(
+                    &self.transfer,
+                    now_ms(),
+                    bytes_up as i64,
+                    bytes_down as i64,
+                    final_sample,
+                ),
+            )
+            .await?
+        }
+        .await;
+        match persisted {
+            Ok(()) if final_sample => Ok(Recorded::Finished),
+            Ok(()) => Ok(Recorded::Partial),
+            Err(error) => {
+                tracing::warn!(%error, access_id = %self.transfer.access_id, "XTCP 流量上报未入库");
+                Ok(if final_sample {
+                    Recorded::FinishUnconfirmed
+                } else {
+                    Recorded::Partial
+                })
+            }
+        }
+    }
+}
+
+pub(super) async fn run(
+    state: &State,
+    visitor: &mut Socket,
+    provider: &mut Socket,
+    peers: &[ControlIdentity; 2],
+    limit: i64,
+    mut expires_at: i64,
+    mut report: Report<'_>,
+) -> Result<()> {
+    if let Err(error) = report.open(state).await {
+        tracing::warn!(%error, access_id = %report.transfer.access_id, "XTCP 流量水位未建立");
+    }
+    let mut renew_at = Instant::now() + RENEW_AFTER;
+    let mut provider_closed = false;
+    loop {
+        tokio::select! {
+            biased;
+            _ = sleep_until(renew_at) => {
+                if provider_closed { return Ok(()); }
+                expires_at = timeout(SIGNAL_TIMEOUT, authorize_lease(state, peers, limit)).await??;
+                announce(visitor, provider, Response::P2pLease { expires_at }).await?;
+                renew_at = Instant::now() + RENEW_AFTER;
+            }
+            request = wire::control_value(visitor) => {
+                let Some(request) = request? else { return Ok(()); };
+                ensure!(report.supported, "未协商直连流量上报");
+                ensure!(expires_at > pki::now(), "直连授权已结束");
+                match report.record(state, request).await? {
+                    Recorded::Partial => (),
+                    Recorded::Finished => {
+                        send(visitor, &Response::P2pTrafficRecorded).await?;
+                        return Ok(());
+                    }
+                    Recorded::FinishUnconfirmed => return Ok(()),
+                }
+            }
+            result = wire::control_peer(provider), if !provider_closed => {
+                // 提供端可能先完成 FIN。停止续租并留短暂窗口给访问端发送末次样本。
+                if !result? {
+                    if !report.supported { return Ok(()); }
+                    provider_closed = true;
+                    renew_at = Instant::now() + FINISH_GRACE;
+                }
+            }
+        }
+    }
+}

@@ -35,10 +35,21 @@ const REPORT_LIMIT: usize = 5_000;
 struct ReportQuery {
     period: String,
     dimension: Option<String>,
+    source: Option<String>,
     owner: Option<String>,
     device: Option<Uuid>,
     from: i64,
     until: i64,
+}
+
+impl ReportQuery {
+    fn is_direct(&self) -> Result<bool, ApiError> {
+        match self.source.as_deref() {
+            Some("direct") => Ok(true),
+            Some("relay") | None => Ok(false),
+            _ => Err(ApiError(StatusCode::BAD_REQUEST, "无效的流量来源")),
+        }
+    }
 }
 
 async fn report_rows(
@@ -88,6 +99,7 @@ async fn report_rows(
             scope,
             device: device.as_deref(),
             by_device,
+            direct: query.is_direct()?,
             from: query.from,
             until: query.until,
         })
@@ -100,15 +112,22 @@ async fn report(
     headers: HeaderMap,
     Query(query): Query<ReportQuery>,
 ) -> Api {
+    let direct = query.is_direct()?;
     let rows = report_rows(&state, &headers, &query).await?;
     let truncated = rows.len() > REPORT_LIMIT;
-    let rows: Vec<_> = rows.into_iter().take(REPORT_LIMIT).map(|row| json!({
-        "owner":row.owner, "device":row.device, "bucket":row.bucket,
-        "bytes_up":row.bytes_up.to_string(), "bytes_down":row.bytes_down.to_string(),
-        "datagrams_up":row.datagrams_up.to_string(), "datagrams_down":row.datagrams_down.to_string(),
-    })).collect();
+    let rows: Vec<_> = rows.into_iter().take(REPORT_LIMIT).map(|row| {
+        let recorded = row.has_recorded_bytes(direct);
+        json!({
+            "owner":row.owner, "device":row.device, "bucket":row.bucket,
+            "bytes_up":recorded.then(|| row.bytes_up.to_string()),
+            "bytes_down":recorded.then(|| row.bytes_down.to_string()),
+            "datagrams_up":row.datagrams_up.to_string(), "datagrams_down":row.datagrams_down.to_string(),
+            "unsettled":direct.then(|| row.unsettled.to_string()),
+        })
+    }).collect();
+    let source = if direct { "direct" } else { "relay" };
     Ok(Json(
-        json!({"timezone": REPORT_ZONE, "truncated":truncated, "rows":rows}),
+        json!({"timezone": REPORT_ZONE, "source":source, "truncated":truncated, "rows":rows}),
     ))
 }
 
@@ -127,6 +146,7 @@ async fn export_report(
     headers: HeaderMap,
     Query(query): Query<ReportQuery>,
 ) -> Result<Response, ApiError> {
+    let direct = query.is_direct()?;
     let rows = report_rows(&state, &headers, &query).await?;
     if rows.len() > REPORT_LIMIT {
         return Err(ApiError(
@@ -134,22 +154,35 @@ async fn export_report(
             "导出超过 5000 条记录，请缩小查询范围",
         ));
     }
-    let mut csv = String::from(
-        "\u{feff}时间桶起点(UTC毫秒),账号,设备ID,请求字节,响应字节,请求报文,响应报文\r\n",
-    );
+    let mut csv = String::from(if direct {
+        "\u{feff}时间桶起点(UTC毫秒),账号,提供端设备ID,客户端自报请求字节,客户端自报响应字节,该时间桶建立且未结算的直连数\r\n"
+    } else {
+        "\u{feff}时间桶起点(UTC毫秒),账号,设备ID,请求字节,响应字节,请求报文,响应报文\r\n"
+    });
     for row in rows {
         write!(
             csv,
-            "{},{},{},{},{},{},{}\r\n",
+            "{},{},{}",
             row.bucket,
             csv_identifier(&row.owner),
             csv_identifier(&row.device),
-            row.bytes_up,
-            row.bytes_down,
-            row.datagrams_up,
-            row.datagrams_down
         )
         .map_err(failure)?;
+        if direct {
+            if row.has_recorded_bytes(true) {
+                write!(csv, ",{},{}", row.bytes_up, row.bytes_down).map_err(failure)?;
+            } else {
+                csv.push_str(",,");
+            }
+            write!(csv, ",{}\r\n", row.unsettled).map_err(failure)?;
+        } else {
+            write!(
+                csv,
+                ",{},{},{},{}\r\n",
+                row.bytes_up, row.bytes_down, row.datagrams_up, row.datagrams_down
+            )
+            .map_err(failure)?;
+        }
     }
     Ok((
         [

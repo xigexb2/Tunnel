@@ -20,12 +20,13 @@ use tunnel_pki as pki;
 use tunnel_protocol::{
     CONTROL, ENROLL, Kind, PrivateKind, RELAY, Request, Response, SUBPROTOCOL, UDP_SESSION_HEADER,
 };
-use tunnel_session::{Bound, Control, Pending, State, matches_provider};
+use tunnel_session::{Bound, Control, DeviceUse, Pending, State, matches_provider};
 use tunnel_storage::{self as store, Device, Mapping};
 use tunnel_transport::{self as wire, Io, Socket};
 use uuid::Uuid;
 
 mod datagram_relay;
+mod device_stream;
 mod native;
 mod p2p;
 mod private_access;
@@ -40,7 +41,7 @@ use relay::{FlowMetrics, Mode, relay};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Role {
-    Shared,
+    Enroll,
     Control,
     Relay,
     Visit,
@@ -49,11 +50,8 @@ pub enum Role {
 impl Role {
     fn allows(self, path: &str) -> bool {
         match self {
-            Self::Shared => {
-                matches!(path, ENROLL | CONTROL | RELAY)
-                    || tunnel_protocol::validate_path(path).is_ok()
-            }
-            Self::Control => matches!(path, ENROLL | CONTROL),
+            Self::Enroll => path == ENROLL,
+            Self::Control => path == CONTROL,
             Self::Relay => path == RELAY,
             Self::Visit => tunnel_protocol::validate_path(path).is_ok(),
         }
@@ -62,16 +60,26 @@ impl Role {
 
 #[derive(Clone)]
 pub struct Tls {
-    enrollment: Arc<ServerConfig>,
+    enrollment: Option<Arc<ServerConfig>>,
     authenticated: Arc<ServerConfig>,
     pub expires_at: i64,
 }
 
 impl Tls {
-    pub fn new(root: &str, identity: &pki::Identity) -> Result<Self> {
+    pub fn new(
+        root: &str,
+        identity: &pki::Identity,
+        enrollment_client_ca: Option<&str>,
+    ) -> Result<Self> {
+        let enrollment = enrollment_client_ca
+            .map(|ca| {
+                pki::ensure_separate_client_ca(root, &identity.chain, ca)?;
+                pki::server_tls(ca, identity).map(Arc::new)
+            })
+            .transpose()?;
         Ok(Self {
-            enrollment: Arc::new(pki::server_tls(root, identity, true)?),
-            authenticated: Arc::new(pki::server_tls(root, identity, false)?),
+            enrollment,
+            authenticated: Arc::new(pki::server_tls(root, identity)?),
             expires_at: identity.expires_at,
         })
     }
@@ -82,9 +90,10 @@ pub async fn run(
     state: Arc<State>,
     tls: watch::Receiver<Tls>,
     role: Role,
+    token: wire::TransportToken,
 ) -> Result<()> {
     let (p2p, _) = P2pIngress::bind(None, None).await?;
-    run_with_p2p(listener, state, tls, role, p2p).await
+    run_with_p2p(listener, state, tls, role, p2p, token).await
 }
 
 pub async fn run_with_p2p(
@@ -93,6 +102,7 @@ pub async fn run_with_p2p(
     tls: watch::Receiver<Tls>,
     role: Role,
     p2p: Arc<P2pIngress>,
+    token: wire::TransportToken,
 ) -> Result<()> {
     let slots = Arc::new(Semaphore::new(1024));
     let mut tasks = JoinSet::new();
@@ -104,9 +114,10 @@ pub async fn run_with_p2p(
                 let state = state.clone();
                 let p2p = p2p.clone();
                 let config = tls.borrow().clone();
+                let token = token.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = accept(tcp, state, config, role, &p2p).await {
+                    if let Err(error) = accept(tcp, state, config, role, &p2p, &token).await {
                         tracing::debug!(%error, "网关连接已结束");
                     }
                 });
@@ -122,6 +133,8 @@ pub async fn run_with_p2p(
 struct ControlCapabilities {
     udp_session: bool,
     p2p: bool,
+    p2p_traffic: bool,
+    p2p_attempt: Option<Uuid>,
     rotation: bool,
 }
 
@@ -131,14 +144,15 @@ async fn accept(
     config: Tls,
     role: Role,
     p2p: &P2pIngress,
+    token: &wire::TransportToken,
 ) -> Result<()> {
     let source = tcp.peer_addr()?;
     let server_expires = config.expires_at;
     ensure!(server_expires > pki::now(), "服务端证书已过期");
-    // 仅含注册路径的入口可在握手阶段接受无客户端证书的连接。
+    // 报名使用独立 CA，证书不作为正式设备身份查询。
     let config = match role {
-        Role::Shared | Role::Control => config.enrollment,
-        Role::Relay | Role::Visit => config.authenticated,
+        Role::Enroll => config.enrollment.context("注册入口未启用")?,
+        Role::Control | Role::Relay | Role::Visit => config.authenticated,
     };
     wire::tune_tcp(&tcp);
     let tls = timeout(
@@ -146,15 +160,27 @@ async fn accept(
         TlsAcceptor::from(config).accept(tcp),
     )
     .await??;
-    let fingerprint = tls
+    let certificate = tls
         .get_ref()
         .1
         .peer_certificates()
         .and_then(|chain| chain.first())
-        .map(|cert| pki::fingerprint(cert.as_ref()));
+        .context("缺少客户端证书")?;
+    let fingerprint =
+        (!matches!(role, Role::Enroll)).then(|| pki::fingerprint(certificate.as_ref()));
     let mut path = String::new();
     let mut capabilities = ControlCapabilities::default();
-    let stream: Box<dyn Io> = Box::new(tls);
+    let device_use = match &fingerprint {
+        Some(fingerprint) => Some(device_stream::certificate_use(&state, fingerprint).await?),
+        None => None,
+    };
+    let stream: Box<dyn Io> = match &device_use {
+        Some(device) => Box::new(device_stream::DeviceStream::new(
+            Box::new(tls),
+            device.clone(),
+        )),
+        None => Box::new(tls),
+    };
     // 握手回调的错误响应类型由 Tungstenite 接口指定。
     #[expect(clippy::result_large_err)]
     let callback = |req: &HttpRequest, mut res: HttpResponse| {
@@ -166,11 +192,11 @@ async fn accept(
         let valid = req.uri().query().is_none()
             && protocol == Some(SUBPROTOCOL)
             && role.allows(request_path)
+            && transport_authorized(req, token)
             && (request_path == ENROLL || fingerprint.is_some());
         if !valid {
-            let mut error = tokio_tungstenite::tungstenite::http::Response::new(Some(
-                "无效的路径、协议或证书".into(),
-            ));
+            let mut error =
+                tokio_tungstenite::tungstenite::http::Response::new(Some("入口认证失败".into()));
             *error.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
             return Err(error);
         }
@@ -183,6 +209,21 @@ async fn accept(
             .headers()
             .get(tunnel_protocol::p2p::CAPABILITY_HEADER)
             .is_some_and(|value| value == "1");
+        capabilities.p2p_traffic = !matches!(request_path, CONTROL | ENROLL | RELAY)
+            && req
+                .headers()
+                .get(tunnel_protocol::p2p::TRAFFIC_HEADER)
+                .is_some_and(|value| value == "1");
+        capabilities.p2p_attempt = req
+            .headers()
+            .get(tunnel_protocol::p2p::ATTEMPT_HEADER)
+            .and_then(|value| Uuid::try_parse_ascii(value.as_bytes()).ok());
+        if capabilities.p2p_traffic {
+            res.headers_mut().insert(
+                tunnel_protocol::p2p::TRAFFIC_HEADER,
+                tokio_tungstenite::tungstenite::http::HeaderValue::from_static("1"),
+            );
+        }
         capabilities.rotation = req
             .headers()
             .get(tunnel_protocol::ROTATION_HEADER)
@@ -209,6 +250,7 @@ async fn accept(
         return finish_issue(socket, result).await;
     }
     let fingerprint = fingerprint.context("缺少客户端证书")?;
+    let device_use = device_use.context("缺少设备吊销信号")?;
     let (device, expires) = if path == CONTROL && matches!(request, Request::Control) {
         store::authorize_control(&state.db, &fingerprint).await?
     } else {
@@ -243,7 +285,7 @@ async fn accept(
                 device,
                 fingerprint,
                 expires,
-                capabilities,
+                (capabilities, device_use),
                 source,
             )
             .await
@@ -266,17 +308,35 @@ async fn accept(
                 expires,
                 source: source.ip(),
             };
-            p2p.visitor(&state, peer, &path, secret, trust).await
+            p2p.visitor(
+                &state,
+                peer,
+                &path,
+                secret,
+                trust,
+                (capabilities.p2p_traffic, capabilities.p2p_attempt),
+            )
+            .await
         }
         Request::Bind { ticket } if path == RELAY => {
-            bind(state, socket, device, &fingerprint, ticket, expires).await
+            bind(
+                state,
+                socket,
+                device,
+                &fingerprint,
+                ticket,
+                (expires, device_use),
+            )
+            .await
         }
         Request::Visit { kind } if !matches!(path.as_str(), CONTROL | RELAY) => {
             let options = VisitOptions {
                 request: VisitRequest::Public(kind),
                 expires,
+                device_use,
                 udp_session: capabilities.udp_session,
                 source: source.ip(),
+                fallback: None,
             };
             visit(state, socket, device, &path, options).await
         }
@@ -284,13 +344,28 @@ async fn accept(
             let options = VisitOptions {
                 request: VisitRequest::Private { kind, secret },
                 expires,
+                device_use,
                 udp_session: capabilities.udp_session,
                 source: source.ip(),
+                fallback: capabilities
+                    .p2p_attempt
+                    .filter(|_| kind == PrivateKind::Xtcp)
+                    .map(|attempt| (p2p, attempt, fingerprint.as_str())),
             };
             visit(state, socket, device, &path, options).await
         }
         _ => bail!("请求与路由角色不匹配"),
     }
+}
+
+/// 每条加密连接仅接受一个通信口令，统一处理所有中继方式。
+fn transport_authorized(request: &HttpRequest, token: &wire::TransportToken) -> bool {
+    let mut values = request
+        .headers()
+        .get_all(tokio_tungstenite::tungstenite::http::header::AUTHORIZATION)
+        .iter();
+    let value = values.next();
+    values.next().is_none() && value.is_some_and(|value| token.matches_bearer(value))
 }
 
 async fn finish_issue(mut socket: Socket, result: Result<store::Issued>) -> Result<()> {
@@ -315,7 +390,7 @@ async fn control(
     device: Device,
     fingerprint: String,
     expires: i64,
-    capabilities: ControlCapabilities,
+    (capabilities, device_use): (ControlCapabilities, DeviceUse),
     source: std::net::SocketAddr,
 ) -> Result<()> {
     let (tx, mut rx) = mpsc::channel(32);
@@ -336,6 +411,7 @@ async fn control(
     let mut end_reason = "peer_closed";
     {
         let mut controls = state.controls.lock().await;
+        ensure!(!device_use.is_revoked(), "设备已吊销");
         ensure!(
             controls
                 .get(&device.id)
@@ -384,7 +460,9 @@ async fn control(
         Ok(())
     }
     .await;
-    audit.reason(if pki::now() >= expires {
+    audit.reason(if device_use.is_revoked() {
+        "certificate_revoked"
+    } else if pki::now() >= expires {
         "certificate_expired"
     } else if result.is_err() {
         "connection_error"
@@ -407,7 +485,7 @@ async fn bind(
     device: Device,
     fingerprint: &str,
     ticket: Uuid,
-    expires: i64,
+    (expires, device_use): (i64, DeviceUse),
 ) -> Result<()> {
     ensure!(device.role == "provider", "设备不能绑定工作连接");
     let pending = {
@@ -429,15 +507,21 @@ async fn bind(
     wire::send(&mut socket, &Response::Ready).await?;
     pending
         .ready
-        .send(Bound { socket, expires })
+        .send(Bound {
+            socket,
+            expires,
+            device_use,
+        })
         .map_err(|_| anyhow!("访问方已结束"))
 }
 
-struct VisitOptions {
+struct VisitOptions<'a> {
     request: VisitRequest,
     expires: i64,
+    device_use: DeviceUse,
     udp_session: bool,
     source: IpAddr,
+    fallback: Option<(&'a P2pIngress, Uuid, &'a str)>,
 }
 
 async fn visit(
@@ -445,13 +529,15 @@ async fn visit(
     mut socket: Socket,
     device: Device,
     path: &str,
-    options: VisitOptions,
+    options: VisitOptions<'_>,
 ) -> Result<()> {
     let VisitOptions {
         request,
         expires,
         udp_session,
         source,
+        device_use,
+        fallback,
     } = options;
     let guard = state.mapping_gate.read().await;
     let (mapping, owner) = match authorize_visit(&state, &device, path, &request, source).await? {
@@ -486,6 +572,7 @@ async fn visit(
     tokio::select! {
         biased;
         _ = route.cancelled() => Ok(()),
+        _ = device_use.cancelled() => Ok(()),
         result = async {
             let (provider, mode) = match request_work(&state, &mapping, kind, udp_session, require_udp_session).await {
                 Ok(value) => value,
@@ -499,7 +586,14 @@ async fn visit(
             };
             let ready = if mode == Mode::UdpSession { Response::ReadyDatagrams } else { Response::Ready };
             wire::send(&mut socket, &ready).await?;
-            relay(metrics, socket, provider.socket, mode, expires.min(provider.expires)).await
+            if let Some((p2p, attempt, fingerprint)) = fallback {
+                p2p.relay_ready(attempt, &owner, path, &device.id, fingerprint);
+            }
+            tokio::select! {
+                biased;
+                _ = provider.device_use.cancelled() => Ok(()),
+                result = relay(metrics, socket, provider.socket, mode, expires.min(provider.expires)) => result,
+            }
         } => result,
     }
 }

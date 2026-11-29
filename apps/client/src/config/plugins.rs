@@ -1,0 +1,144 @@
+//! 加载并校验提供端插件配置
+
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use std::{
+    collections::HashSet,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+use tokio::{net::TcpListener, task::JoinSet};
+use tunnel_client_runtime::plugins::{StaticFile, StaticFileAuth};
+
+const MAX_PLUGINS: usize = 16;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", tag = "type", deny_unknown_fields)]
+pub enum Plugin {
+    StaticFile {
+        listen: SocketAddr,
+        local_path: PathBuf,
+        #[serde(default)]
+        strip_prefix: String,
+        http_user: Option<String>,
+        http_password_file: Option<PathBuf>,
+    },
+}
+
+#[derive(Default)]
+pub struct Plugins(Vec<(SocketAddr, StaticFile)>);
+
+impl Plugins {
+    pub async fn prepare(
+        plugins: &mut [Plugin],
+        base: &Path,
+        visitors: &HashSet<(&'static str, SocketAddr)>,
+        protected: &[PathBuf],
+    ) -> Result<Self> {
+        ensure!(
+            plugins.len() <= MAX_PLUGINS,
+            "本地插件不能超过 {MAX_PLUGINS} 个"
+        );
+        let mut addresses = HashSet::new();
+        for plugin in plugins.iter_mut() {
+            let Plugin::StaticFile {
+                listen,
+                local_path,
+                http_password_file,
+                ..
+            } = plugin;
+            ensure!(
+                listen.ip().is_loopback() && listen.port() != 0,
+                "插件仅允许监听非零回环端口"
+            );
+            ensure!(
+                addresses.insert(*listen) && !visitors.contains(&("tcp", *listen)),
+                "插件 TCP 监听地址 {listen} 已使用"
+            );
+            *local_path = base.join(&*local_path);
+            if let Some(path) = http_password_file {
+                *path = base.join(&*path);
+            }
+        }
+        if plugins.is_empty() {
+            return Ok(Self(Vec::new()));
+        }
+        let plugins = plugins.to_vec();
+        let protected = protected.to_vec();
+        tokio::task::spawn_blocking(move || Self::open(&plugins, &protected)).await?
+    }
+
+    fn open(plugins: &[Plugin], protected: &[PathBuf]) -> Result<Self> {
+        let mut protected: Vec<PathBuf> = protected
+            .iter()
+            .filter_map(|path| path.canonicalize().ok())
+            .collect();
+        for Plugin::StaticFile {
+            http_password_file, ..
+        } in plugins
+        {
+            if let Some(path) = http_password_file {
+                protected.push(path.canonicalize().context("解析静态插件密码文件")?);
+            }
+        }
+        let mut result = Vec::with_capacity(plugins.len());
+        for plugin in plugins {
+            let Plugin::StaticFile {
+                listen,
+                local_path,
+                strip_prefix,
+                http_user,
+                http_password_file,
+            } = plugin;
+            ensure!(
+                http_user.is_some() == http_password_file.is_some(),
+                "静态插件需要同时设置 HTTP 用户和密码文件"
+            );
+            let root = local_path
+                .canonicalize()
+                .context("解析静态插件发布根目录")?;
+            ensure!(
+                protected.iter().all(|path| !path.starts_with(&root)),
+                "静态插件发布目录不得包含设备身份或凭据文件"
+            );
+            let auth = http_user.as_deref().zip(http_password_file.as_deref()).map(
+                |(user, password_file)| StaticFileAuth {
+                    user,
+                    password_file,
+                },
+            );
+            let file = StaticFile::prepare(&root, strip_prefix, auth)
+                .with_context(|| format!("静态插件 {listen} 配置无效"))?;
+            result.push((*listen, file));
+        }
+        Ok(Self(result))
+    }
+
+    pub fn addresses(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        self.0.iter().map(|(listen, _)| *listen)
+    }
+
+    /// 所有监听成功后才允许客户端上线
+    pub async fn bind(self) -> Result<Vec<(TcpListener, StaticFile)>> {
+        let mut bound = Vec::with_capacity(self.0.len());
+        for (address, file) in self.0 {
+            let listener = TcpListener::bind(address)
+                .await
+                .with_context(|| format!("绑定静态插件 {address}"))?;
+            bound.push((listener, file));
+        }
+        Ok(bound)
+    }
+
+    pub async fn serve(bound: Vec<(TcpListener, StaticFile)>) -> Result<()> {
+        if bound.is_empty() {
+            return std::future::pending().await;
+        }
+        let mut jobs = JoinSet::new();
+        for (listener, file) in bound {
+            jobs.spawn(file.serve(listener));
+        }
+        // 任一监听退出时主动结束客户端，避免对服务端报告插件仍可用
+        jobs.join_next().await.context("静态插件任务意外退出")??
+    }
+}

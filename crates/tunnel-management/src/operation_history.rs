@@ -3,8 +3,8 @@
 mod api;
 
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, Datelike, TimeZone};
-use chrono_tz::{Asia::Shanghai, Tz};
+use chrono::DateTime;
+use chrono_tz::Tz;
 use croner::{
     Cron,
     parser::{CronParser, Seconds, Year},
@@ -12,14 +12,12 @@ use croner::{
 use std::{sync::Arc, time::Duration};
 use tokio::time::{MissedTickBehavior, interval};
 use tunnel_session::{State, history::now_ms};
-use tunnel_storage::history::{FlowBatch, JobRun, OperationJob};
+use tunnel_storage::history::{FlowBatch, JobRun, OperationJob, flow_buckets};
 use uuid::Uuid;
 
 pub(super) use api::routes;
 
 const REPORT_ZONE: &str = "Asia/Shanghai";
-const MINUTE_MS: i64 = 60_000;
-const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DEFINITIONS: [(&str, &str); 2] = [("collect", "0 */1 * * * ?"), ("retention", "0 0 1 * * ?")];
 
 fn parse_schedule(expression: &str, timezone: &str) -> Result<(Cron, Tz)> {
@@ -69,28 +67,6 @@ fn next_due(expression: &str, zone: &str, after: i64) -> Result<i64> {
         .into_iter()
         .next()
         .unwrap_or(0))
-}
-
-fn buckets(at: i64) -> Result<[(&'static str, i64); 4]> {
-    let local = DateTime::from_timestamp_millis(at)
-        .context("采样时间超出范围")?
-        .with_timezone(&Shanghai);
-    let month = Shanghai
-        .with_ymd_and_hms(local.year(), local.month(), 1, 0, 0, 0)
-        .single()
-        .context("无法确定月初")?
-        .timestamp_millis();
-    let day = Shanghai
-        .with_ymd_and_hms(local.year(), local.month(), local.day(), 0, 0, 0)
-        .single()
-        .context("无法确定日初")?
-        .timestamp_millis();
-    Ok([
-        ("minute", at.div_euclid(MINUTE_MS) * MINUTE_MS),
-        ("hour", at.div_euclid(HOUR_MS) * HOUR_MS),
-        ("day", day),
-        ("month", month),
-    ])
 }
 
 pub async fn initialize(state: &State) -> Result<()> {
@@ -158,7 +134,7 @@ async fn collect(state: &State) -> Result<()> {
         *pending = None;
     }
     let now = now_ms();
-    let buckets = buckets(now)?;
+    let buckets = flow_buckets(now)?;
     let samples = state.history.take_samples().await;
     if !samples.is_empty() {
         let batch = pending.insert(FlowBatch {

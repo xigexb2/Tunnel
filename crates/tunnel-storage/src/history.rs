@@ -6,12 +6,26 @@ use serde::Serialize;
 use sqlx::{Any, Execute, FromRow, QueryBuilder};
 use uuid::Uuid;
 
+mod direct;
+pub use direct::{DirectTransfer, flow_buckets};
+
 pub(crate) const HISTORY_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS flow_batches (id VARCHAR(36) PRIMARY KEY, sampled_at BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS flow_history (
     period VARCHAR(8) NOT NULL, owner VARCHAR(40) NOT NULL, device VARCHAR(36) NOT NULL,
     bucket BIGINT NOT NULL, bytes_up BIGINT NOT NULL, bytes_down BIGINT NOT NULL,
     datagrams_up BIGINT NOT NULL, datagrams_down BIGINT NOT NULL,
+    PRIMARY KEY(period,owner,device,bucket)
+);
+CREATE TABLE IF NOT EXISTS flow_direct_transfers (
+    access_id VARCHAR(36) PRIMARY KEY, owner VARCHAR(40) NOT NULL, device VARCHAR(36) NOT NULL,
+    started_at BIGINT NOT NULL, bytes_up BIGINT NOT NULL, bytes_down BIGINT NOT NULL,
+    finished BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS flow_direct_history (
+    period VARCHAR(8) NOT NULL, owner VARCHAR(40) NOT NULL, device VARCHAR(36) NOT NULL,
+    bucket BIGINT NOT NULL, bytes_up BIGINT NOT NULL, bytes_down BIGINT NOT NULL,
+    starts BIGINT NOT NULL, finishes BIGINT NOT NULL,
     PRIMARY KEY(period,owner,device,bucket)
 );
 CREATE TABLE IF NOT EXISTS operation_audit (
@@ -71,6 +85,13 @@ pub struct ReportRow {
     pub bytes_down: i64,
     pub datagrams_up: i64,
     pub datagrams_down: i64,
+    pub unsettled: i64,
+}
+
+impl ReportRow {
+    pub fn has_recorded_bytes(&self, direct: bool) -> bool {
+        !direct || self.unsettled == 0 || self.bytes_up != 0 || self.bytes_down != 0
+    }
 }
 
 pub struct ReportFilter<'a> {
@@ -78,6 +99,7 @@ pub struct ReportFilter<'a> {
     pub scope: Option<&'a str>,
     pub device: Option<&'a str>,
     pub by_device: bool,
+    pub direct: bool,
     pub from: i64,
     pub until: i64,
 }
@@ -181,9 +203,12 @@ impl Database {
     }
 
     pub async fn flow_report(&self, input: ReportFilter<'_>) -> Result<Vec<ReportRow>> {
-        let mut query = QueryBuilder::<Any>::new(
-            "SELECT owner,device,bucket,bytes_up,bytes_down,datagrams_up,datagrams_down FROM flow_history WHERE period=",
-        );
+        let statement = if input.direct {
+            "SELECT owner,device,bucket,bytes_up,bytes_down,bytes_up-bytes_up AS datagrams_up,bytes_down-bytes_down AS datagrams_down,starts-finishes AS unsettled FROM flow_direct_history WHERE period="
+        } else {
+            "SELECT owner,device,bucket,bytes_up,bytes_down,datagrams_up,datagrams_down,bytes_up-bytes_up AS unsettled FROM flow_history WHERE period="
+        };
+        let mut query = QueryBuilder::<Any>::new(statement);
         query.push_bind(input.period);
         match input.device {
             Some(device) => {
@@ -406,7 +431,9 @@ impl Database {
                 .rows_affected();
             }
             tx.commit().await?;
+            count += self.clean_direct_buckets(period, cutoff).await?;
         }
+        count += self.clean_direct_transfers(now - 7 * DAY).await?;
         let audit_keys: Vec<(i64, String)> = sqlx::query_as(
             &self.sql("SELECT happened_at,id FROM operation_audit WHERE happened_at<? LIMIT 500"),
         )

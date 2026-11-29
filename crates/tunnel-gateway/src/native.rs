@@ -395,14 +395,17 @@ async fn forward_tcp(tcp: TcpStream, route: Arc<Route>) -> Result<()> {
                 .await.inspect_err(|_| route.traffic.record_failed_attempt())?;
             let metrics = route.metrics();
             let _active = metrics.route.track_session();
-            timeout(
-                lifetime(bound.expires),
-                wire::tcp_bridge_metered(bound.socket, tcp,
-                    |len| metrics.record(len, false, true),
-                    |len| metrics.record(len, false, false),
-                ),
-            ).await??;
-            Ok(())
+            tokio::select! {
+                biased;
+                _ = bound.device_use.cancelled() => Ok(()),
+                result = timeout(
+                    lifetime(bound.expires),
+                    wire::tcp_bridge_metered(bound.socket, tcp,
+                        |len| metrics.record(len, false, true),
+                        |len| metrics.record(len, false, false),
+                    ),
+                ) => result?,
+            }
         } => result,
     }
 }

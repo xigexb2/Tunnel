@@ -282,14 +282,14 @@ pub async fn invite(
 }
 
 pub async fn authorize(db: &Database, fingerprint: &str) -> Result<(Device, i64)> {
-    let row = sqlx::query(&db.sql("SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? AND (i.device IS NULL OR i.fingerprint=c.fingerprint)"))
+    let row = sqlx::query(&db.sql("SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? AND (i.device IS NULL OR i.fingerprint=c.fingerprint) AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)"))
         .bind(fingerprint).bind(pki::now()).fetch_one(&db.pool).await?;
     Ok((Device::from_row(&row)?, row.try_get("expires")?))
 }
 
 /// 只为设备的候选证书开放控制客户端持钥确认。
 pub async fn authorize_control(db: &Database, fingerprint: &str) -> Result<(Device, i64)> {
-    let row = sqlx::query(&db.sql("SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? AND (i.device IS NULL OR i.fingerprint=c.fingerprint OR EXISTS(SELECT 1 FROM device_rotation_operations o WHERE o.device=d.id AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=i.generation AND o.status IN ('verifying','needs_attention')))"))
+    let row = sqlx::query(&db.sql("SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? AND (i.device IS NULL OR i.fingerprint=c.fingerprint OR EXISTS(SELECT 1 FROM device_rotation_operations o WHERE o.device=d.id AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=i.generation AND o.status IN ('verifying','needs_attention'))) AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)"))
         .bind(fingerprint).bind(pki::now()).fetch_one(&db.pool).await?;
     Ok((Device::from_row(&row)?, row.try_get("expires")?))
 }
@@ -321,6 +321,7 @@ pub async fn enroll_device(
     let fingerprint = pki::fingerprint(pki::certificates(&chain)?[0].as_ref());
     let mut tx = db.pool.begin().await?;
     db.lock_device(&mut tx, &device).await?;
+    db.ensure_device_usable(&mut tx, &device).await?;
     let affected = sqlx::query(
         &db.sql("UPDATE enrollment SET csr=? WHERE digest=? AND expires>? AND csr IS NULL"),
     )

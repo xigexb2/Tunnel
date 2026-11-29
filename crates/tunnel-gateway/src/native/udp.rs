@@ -183,6 +183,8 @@ async fn forward_session(
     };
     timeout(lifetime(bound.expires), async {
         tokio::select! {
+            biased;
+            _ = bound.device_use.cancelled() => Ok(()),
             result = upload => result,
             result = download => result,
             _ = activity.idle() => Ok(()),
@@ -217,7 +219,11 @@ async fn forward_queries(
         let _active = metrics.route.track_session();
         let _udp = metrics.account.track_udp();
         let len = raw.len() - 1;
-        timeout(ttl, wire::write_data(&mut out, raw)).await??;
+        tokio::select! {
+            biased;
+            _ = bound.device_use.cancelled() => return Ok(()),
+            result = timeout(ttl, wire::write_data(&mut out, raw)) => result??,
+        }
         metrics.record(len, true, true);
         if policy.responses == 0 || policy.timeout_ms == 0 {
             continue;
@@ -225,7 +231,7 @@ async fn forward_queries(
 
         let mut credit = ((len + HEADER_BUDGET) * RESPONSE_MULTIPLIER).min(MAX_CREDIT);
         let window = Duration::from_millis(u64::from(policy.timeout_ms)).min(ttl);
-        let response = timeout(window, async {
+        let download = async {
             for _ in 0..policy.responses {
                 let Some(raw) = wire::read_data(&mut input).await? else {
                     break;
@@ -240,8 +246,12 @@ async fn forward_queries(
                 }
             }
             Ok(())
-        })
-        .await;
+        };
+        let response = tokio::select! {
+            biased;
+            _ = bound.device_use.cancelled() => return Ok(()),
+            result = timeout(window, download) => result,
+        };
         if let Ok(result) = response {
             result?;
         }

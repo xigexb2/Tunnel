@@ -20,10 +20,53 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route("/api/v1/devices/{id}/rotation", get(inspect))
         .route("/api/v1/devices/{id}/rotate", post(start))
         .route("/api/v1/devices/{id}/rotation-policy", patch(policy))
+        .route("/api/v1/devices/{id}/revoke", post(revoke))
         .route(
             "/api/v1/devices/{id}/rotation/{operation}/actions",
             post(action),
         )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revoke {
+    password: String,
+}
+
+async fn revoke(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Revoke>,
+) -> Api {
+    write_guard(&headers)?;
+    let id = id.to_string();
+    // 请求断开后仍须把已提交的吊销通知到数据面。
+    let record = tokio::spawn(async move {
+        let _permit = state
+            .login_gate
+            .try_acquire()
+            .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "请稍后重试"))?;
+        let account = auth(&state, &headers, Permission::Configure).await?;
+        let valid = tokio::task::spawn_blocking(move || {
+            super::accounts::verify(&account.password, &input.password)
+        })
+        .await
+        .map_err(failure)?;
+        if !valid {
+            return Err(ApiError(StatusCode::FORBIDDEN, "当前密码不正确"));
+        }
+        let record = state
+            .db
+            .revoke_device(&account.username, &id)
+            .await
+            .map_err(error)?;
+        state.stop_device(&id).await;
+        Ok::<_, ApiError>(record)
+    })
+    .await
+    .map_err(failure)??;
+    Ok(Json(json!(record)))
 }
 
 async fn inspect(

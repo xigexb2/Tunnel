@@ -7,11 +7,11 @@ use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::sync::watch;
+use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use tunnel_protocol as protocol;
 
 mod config;
 mod configured;
-mod frp_import;
 
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 客户端")]
@@ -22,6 +22,9 @@ struct Cli {
     root: Option<PathBuf>,
     #[arg(long)]
     identity: Option<PathBuf>,
+    /// 原生传输口令文件
+    #[arg(long)]
+    transport_token_file: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -42,8 +45,6 @@ enum Command {
         #[arg(short, long)]
         config: PathBuf,
     },
-    /// 从 FRP TOML 生成客户端配置和原生端口映射清单
-    ImportFrp(frp_import::Import),
     /// 让正在运行的本地客户端重新读取配置
     Reload {
         #[arg(long)]
@@ -62,6 +63,12 @@ enum Command {
     Enroll {
         #[arg(long)]
         token_file: PathBuf,
+        /// 独立报名 CA 签发的客户端证书链
+        #[arg(long)]
+        bootstrap_cert: PathBuf,
+        /// 报名证书对应的私钥
+        #[arg(long)]
+        bootstrap_key: PathBuf,
     },
     /// 转发到明示允许的内网目标
     Provider {
@@ -69,7 +76,7 @@ enum Command {
         allow: Vec<SocketAddr>,
         /// 独立中继地址，支持 WSS、QUIC 或 KCP
         #[arg(long)]
-        relay_endpoint: Option<String>,
+        relay_endpoint: String,
     },
     /// 将本地应用转发到一条业务路径
     Visit {
@@ -84,17 +91,27 @@ enum Command {
         secret_file: Option<PathBuf>,
         /// 独立业务入口的 WSS 地址
         #[arg(long)]
-        gateway_endpoint: Option<String>,
+        gateway_endpoint: String,
     },
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let log_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "info".into())
-        // KCP 会话日志可能记录完整数据报，入口错误由本项目记录。
-        .add_directive("tokio_kcp::session=off".parse()?);
-    tracing_subscriber::fmt().with_env_filter(log_filter).init();
+    let level =
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    // 第三方协议日志可能包含口令和业务数据，环境日志级别不能开启这些目标。
+    let output = tracing_subscriber::fmt::layer().with_filter(
+        tracing_subscriber::filter::filter_fn(|metadata| {
+            let target = metadata.target();
+            !target.starts_with("tokio_kcp::session")
+                && !target.starts_with("tungstenite::handshake")
+                && !target.starts_with("tungstenite::protocol")
+        }),
+    );
+    tracing_subscriber::registry()
+        .with(level)
+        .with(output)
+        .init();
     let cli = Cli::parse();
     match &cli.command {
         Command::Run {
@@ -114,10 +131,6 @@ async fn main() -> Result<()> {
                 snapshot.visitors.len()
             );
             return Ok(());
-        }
-        Command::ImportFrp(input) => {
-            verify_file_mode(&cli)?;
-            return frp_import::run(input).await;
         }
         Command::Reload {
             admin,
@@ -142,25 +155,37 @@ async fn main() -> Result<()> {
         _ => {}
     }
 
-    let config = match (cli.endpoint, cli.root, cli.identity) {
-        (Some(endpoint), Some(root), Some(directory)) => {
+    let config = match (
+        cli.endpoint,
+        cli.root,
+        cli.identity,
+        cli.transport_token_file,
+    ) {
+        (Some(endpoint), Some(root), Some(directory), Some(token_file)) => {
             config::validate_endpoint(&endpoint, false)?;
             identity::Config {
                 endpoint,
                 root: std::fs::read_to_string(root)?,
                 directory,
+                transport_token: identity::TransportToken::load(&token_file).await?,
             }
         }
-        _ => anyhow::bail!("请设置 --endpoint、--root 和 --identity"),
+        _ => anyhow::bail!("请设置 --endpoint、--root、--identity 和 --transport-token-file"),
     };
     match cli.command {
-        Command::Enroll { token_file } => {
+        Command::Enroll {
+            token_file,
+            bootstrap_cert,
+            bootstrap_key,
+        } => {
             ensure!(
                 !config.directory.join("current.json").exists(),
                 "目录已有设备身份"
             );
             let token = std::fs::read_to_string(token_file)?;
-            config.issue(None, Some(token.trim().to_owned())).await?;
+            config
+                .enroll(token.trim().to_owned(), &bootstrap_cert, &bootstrap_key)
+                .await?;
             tracing::info!("设备已注册");
             Ok(())
         }
@@ -168,14 +193,14 @@ async fn main() -> Result<()> {
             allow,
             relay_endpoint,
         } => {
-            let relay_endpoint = relay_endpoint.unwrap_or_else(|| config.endpoint.clone());
             config::validate_endpoint(&relay_endpoint, true)?;
+            config::ensure_separate_endpoints(&config.endpoint, &relay_endpoint)?;
             for target in &allow {
                 protocol::validate_target(*target)?;
             }
             let (tx, _rx) = watch::channel(Arc::new(config.load()?));
             tokio::select! {
-                result = forward::service(config, tx, allow, relay_endpoint) => result,
+                result = forward::service(config, tx, allow, Some(relay_endpoint)) => result,
                 result = tokio::signal::ctrl_c() => Ok(result?),
             }
         }
@@ -190,15 +215,13 @@ async fn main() -> Result<()> {
             ensure!(listen.ip().is_loopback(), "访问代理仅允许绑定本机回环地址");
             let (tx, rx) = watch::channel(Arc::new(config.load()?));
             let mut business = config.clone();
-            if let Some(endpoint) = gateway_endpoint {
-                config::validate_endpoint(&endpoint, false)?;
-                business.endpoint = endpoint;
-            }
-            let relay_endpoint = config.endpoint.clone();
+            config::validate_endpoint(&gateway_endpoint, false)?;
+            config::ensure_separate_endpoints(&config.endpoint, &gateway_endpoint)?;
+            business.endpoint = gateway_endpoint;
             let kind = transport.transport();
             let route = transport.route(path, secret_file.as_deref()).await?;
             tokio::select! {
-                result = forward::service(config, tx, Vec::new(), relay_endpoint) => result,
+                result = forward::service(config, tx, Vec::new(), None) => result,
                 result = forward::visit(business, rx, listen, route, kind) => result,
                 result = tokio::signal::ctrl_c() => Ok(result?),
             }
@@ -209,7 +232,10 @@ async fn main() -> Result<()> {
 
 fn verify_file_mode(cli: &Cli) -> Result<()> {
     ensure!(
-        cli.endpoint.is_none() && cli.root.is_none() && cli.identity.is_none(),
+        cli.endpoint.is_none()
+            && cli.root.is_none()
+            && cli.identity.is_none()
+            && cli.transport_token_file.is_none(),
         "配置模式请从配置文件设置设备身份与入口"
     );
     Ok(())

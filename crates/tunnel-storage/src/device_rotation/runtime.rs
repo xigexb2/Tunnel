@@ -10,6 +10,7 @@ impl Database {
     pub async fn confirm_device_identity(&self, device: &str, certificate: &str) -> Result<i64> {
         let mut tx = self.pool.begin().await?;
         self.lock_device(&mut tx, device).await?;
+        self.ensure_device_usable(&mut tx, device).await?;
         let now = pki::now();
         let current = self
             .adopt_device_identity(&mut tx, device, certificate)
@@ -66,7 +67,8 @@ impl Database {
         let (fingerprint, expires, enabled, renew_before, legacy, requested): (String, i64, i64, i64, i64, i64) = sqlx::query_as(&self.sql(
             "SELECT i.fingerprint,i.expires_at,COALESCE(p.enabled,1),COALESCE(p.renew_before_seconds,43200),d.rotate,\
              COALESCE((SELECT o.updated_at FROM device_rotation_operations o WHERE o.device=i.device AND o.status IN ('waiting_client','verifying','draining','needs_attention') LIMIT 1),0) \
-             FROM device_identities i JOIN devices d ON d.id=i.device LEFT JOIN device_rotation_policies p ON p.device=i.device WHERE i.device=?",
+             FROM device_identities i JOIN devices d ON d.id=i.device LEFT JOIN device_rotation_policies p ON p.device=i.device \
+             WHERE i.device=? AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=i.device)",
         )).bind(device).fetch_one(&self.pool).await?;
         ensure!(
             fingerprint == certificate && expires > now,
@@ -77,6 +79,7 @@ impl Database {
         }
         let mut tx = self.pool.begin().await?;
         self.lock_device(&mut tx, device).await?;
+        self.ensure_device_usable(&mut tx, device).await?;
         let now = pki::now();
         let identity = self
             .identity(&mut tx, device)
@@ -220,6 +223,7 @@ impl Database {
         old: &str,
         operation_id: Option<Uuid>,
     ) -> Result<DeviceRotation> {
+        self.ensure_device_usable(tx, device).await?;
         let now = pki::now();
         self.refresh_rotation(tx, device, now).await?;
         let identity = self

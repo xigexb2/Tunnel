@@ -15,7 +15,9 @@ use std::{
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::watch};
+use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use tunnel_pki as pki;
+use tunnel_transport::TransportToken;
 
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 服务端")]
@@ -33,6 +35,39 @@ enum Command {
         #[arg(long)]
         offline_root: PathBuf,
     },
+    /// 在离线环境下签发接续的在线中间 CA
+    IssuePkiSuccessor {
+        #[arg(long)]
+        offline_root: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// 在新目录准备单机 CA 和根证书切换材料
+    StagePki {
+        #[arg(long, value_enum)]
+        phase: PkiPhase,
+        #[arg(long)]
+        current: PathBuf,
+        #[arg(long)]
+        successor: Option<PathBuf>,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+    },
+    /// 分批重加密通知渠道并预检旧包装密钥是否可撤下
+    RewrapNotificationKeys {
+        #[command(flatten)]
+        database: DatabaseArgs,
+        #[arg(long)]
+        keyring: PathBuf,
+        #[arg(long)]
+        after_id: Option<String>,
+        #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(i64).range(1..=128))]
+        limit: i64,
+        #[arg(long)]
+        verify_only: bool,
+    },
     /// 通过交互输入初始化本机管理员
     InitAdmin {
         #[command(flatten)]
@@ -44,6 +79,13 @@ enum Command {
     Run(Box<RunArgs>),
 }
 
+#[derive(Clone, ValueEnum)]
+enum PkiPhase {
+    Trust,
+    Activate,
+    Retire,
+}
+
 #[derive(Args)]
 struct RunArgs {
     #[command(flatten)]
@@ -52,14 +94,24 @@ struct RunArgs {
     pki: PathBuf,
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
+    /// WSS 访问端业务入口
     #[arg(long, default_value = "127.0.0.1:8989")]
     gateway: SocketAddr,
-    /// 独立控制入口，与独立中继入口一起启用
-    #[arg(long, requires = "relay")]
-    control: Option<SocketAddr>,
-    /// 独立的提供端工作连接入口
-    #[arg(long, requires = "control")]
-    relay: Option<SocketAddr>,
+    /// 设备控制入口
+    #[arg(long, default_value = "127.0.0.1:8990")]
+    control: SocketAddr,
+    /// WSS 提供端工作连接入口
+    #[arg(long, default_value = "127.0.0.1:8991")]
+    relay: SocketAddr,
+    /// 可选的独立设备注册入口
+    #[arg(long, requires = "enrollment_client_ca")]
+    enroll: Option<SocketAddr>,
+    /// 注册入口专用客户端根 CA 的 PEM 文件
+    #[arg(long, requires = "enroll")]
+    enrollment_client_ca: Option<PathBuf>,
+    /// 隧道入口口令文件
+    #[arg(long)]
+    transport_token_file: PathBuf,
     /// 独立 QUIC 工作连接监听地址
     #[arg(long)]
     quic_relay: Option<SocketAddr>,
@@ -104,13 +156,79 @@ struct RunArgs {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let log_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "info".into())
-        // KCP 会话日志可能记录完整数据报，入口错误由本项目记录。
-        .add_directive("tokio_kcp::session=off".parse()?);
-    tracing_subscriber::fmt().with_env_filter(log_filter).init();
+    let level =
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    // 第三方协议日志可能包含口令和业务数据，环境日志级别不能开启这些目标。
+    let output = tracing_subscriber::fmt::layer().with_filter(
+        tracing_subscriber::filter::filter_fn(|metadata| {
+            let target = metadata.target();
+            !target.starts_with("tokio_kcp::session")
+                && !target.starts_with("tungstenite::handshake")
+                && !target.starts_with("tungstenite::protocol")
+        }),
+    );
+    tracing_subscriber::registry()
+        .with(level)
+        .with(output)
+        .init();
     match Cli::parse().command {
         Command::InitPki { pki, offline_root } => pki::initialize(&pki, &offline_root),
+        Command::IssuePkiSuccessor {
+            offline_root,
+            output,
+        } => {
+            let prepared = pki::issue_successor(&offline_root, &output)?;
+            println!(
+                "后继中间 CA [{}]，签发根 [{}]",
+                prepared.issuer, prepared.signing_root
+            );
+            Ok(())
+        }
+        Command::StagePki {
+            phase,
+            current,
+            successor,
+            output,
+            host,
+        } => {
+            let stage = match phase {
+                PkiPhase::Trust => pki::TrustStage::Trust,
+                PkiPhase::Activate => pki::TrustStage::Activate,
+                PkiPhase::Retire => pki::TrustStage::Retire,
+            };
+            let prepared =
+                pki::prepare_trust_stage(&current, successor.as_deref(), &output, &host, stage)?;
+            println!(
+                "预检通过。签发 CA [{}]，签发根 [{}]，信任根 [{}]",
+                prepared.issuer,
+                prepared.signing_root,
+                prepared.trusted_roots.join(", ")
+            );
+            Ok(())
+        }
+        Command::RewrapNotificationKeys {
+            database,
+            keyring,
+            after_id,
+            limit,
+            verify_only,
+        } => {
+            let cipher = tunnel_storage::notifications::NotificationCipher::from_keyring(&keyring)?;
+            let result = database
+                .open()
+                .await?
+                .rewrap_notification_keys(&cipher, after_id.as_deref(), limit, verify_only)
+                .await?;
+            println!(
+                "当前密钥 [{}]，扫描 [{}]，更新 [{}]，冲突 [{}]，后续游标 [{}]",
+                result.active_key_id,
+                result.scanned,
+                result.updated,
+                result.conflicts,
+                result.next_after_id.as_deref().unwrap_or("无")
+            );
+            Ok(())
+        }
         Command::InitAdmin {
             database,
             password_file,
@@ -141,6 +259,9 @@ async fn main() -> Result<()> {
                 gateway: gateway_addr,
                 control,
                 relay,
+                enroll,
+                enrollment_client_ca,
+                transport_token_file,
                 quic_relay,
                 kcp_relay,
                 p2p_probe,
@@ -157,16 +278,38 @@ async fn main() -> Result<()> {
                 web,
             } = *args;
             ensure!(admin_addr.ip().is_loopback(), "管理后台只能绑定回环地址");
+            let endpoints = [
+                ("业务访问", Some(gateway_addr)),
+                ("控制", Some(control)),
+                ("WSS 中继", Some(relay)),
+                ("注册", enroll),
+                ("管理", Some(admin_addr)),
+                ("QUIC 中继", quic_relay),
+                ("KCP 中继", kcp_relay),
+                ("P2P 探测", p2p_probe),
+                ("HTTP 代理", http_proxy),
+                ("HTTPS 透传", https_proxy),
+                ("HTTP CONNECT", tcpmux_proxy),
+                ("HTTPS 终止", https_terminate),
+            ];
+            let reserved_ports = dedicated_ports(&endpoints)?;
+            let token = TransportToken::load(&transport_token_file).await?;
+            let enrollment_client_ca = match enrollment_client_ca {
+                Some(path) => Some(
+                    tokio::fs::read_to_string(path)
+                        .await
+                        .context("读取注册入口客户端 CA")?,
+                ),
+                None => None,
+            };
             let listener = TcpListener::bind(gateway_addr)
                 .await
                 .context("绑定业务入口")?;
-            let split = match (control, relay) {
-                (Some(control), Some(relay)) => Some((
-                    TcpListener::bind(control).await.context("绑定控制入口")?,
-                    TcpListener::bind(relay).await.context("绑定中继入口")?,
-                )),
-                (None, None) => None,
-                _ => anyhow::bail!("必须同时配置控制入口和中继入口"),
+            let control = TcpListener::bind(control).await.context("绑定控制入口")?;
+            let relay = TcpListener::bind(relay).await.context("绑定中继入口")?;
+            let enrollment = match enroll {
+                Some(address) => Some(TcpListener::bind(address).await.context("绑定注册入口")?),
+                None => None,
             };
             let management = TcpListener::bind(admin_addr)
                 .await
@@ -191,8 +334,14 @@ async fn main() -> Result<()> {
                 .transpose()?;
             let issuer = Arc::new(pki::Issuer::load(&pki)?);
             let root = std::fs::read_to_string(pki.join("root.pem"))?;
-            let rotation =
-                admin::GatewayRotation::load(gateway_identity, host, root, issuer.clone()).await?;
+            let rotation = admin::GatewayRotation::load(
+                gateway_identity,
+                host,
+                root,
+                issuer.clone(),
+                enrollment_client_ca,
+            )
+            .await?;
             let rx = rotation.subscribe();
             let relay_tls = rx.borrow().clone();
             let relay_listeners =
@@ -205,24 +354,26 @@ async fn main() -> Result<()> {
             let native = Arc::new(gateway::NativeIngress::new(native_bind.map(|ip| {
                 gateway::NativeConfig {
                     ip,
-                    ports: if native_ports.is_empty() {
-                        std::iter::once(1024..=u16::MAX).collect()
-                    } else {
-                        native_ports
-                    },
+                    ports: native_port_ranges(native_ports, &reserved_ports),
                     max_ports_per_provider: native_max_ports_per_provider.unwrap_or(0),
                 }
             })));
             native.restore(&state).await?;
             admin::initialize_history(&state).await?;
-            if let Some((control, relay)) = &split {
-                tracing::info!(control = %control.local_addr()?, relay = %relay.local_addr()?, "独立入口已启动");
+            if let Some(enrollment) = &enrollment {
+                tracing::info!(enroll = %enrollment.local_addr()?, "注册入口已启动");
             }
-            tracing::info!(gateway = %listener.local_addr()?, admin = %management.local_addr()?, "服务已启动");
+            tracing::info!(gateway = %listener.local_addr()?, control = %control.local_addr()?, relay = %relay.local_addr()?, admin = %management.local_addr()?, "服务已启动");
+            let ingress = IngressListeners {
+                visitor: listener,
+                control,
+                relay,
+                enrollment,
+            };
             let result = tokio::select! {
-                result = run_ingress(listener, split, state.clone(), rx.clone(), p2p.clone()) => result,
+                result = ingress.run(state.clone(), rx.clone(), p2p.clone(), token.clone()) => result,
                 result = p2p.run(probe_socket) => result,
-                result = relay_listeners.run(state.clone(), rx) => result,
+                result = relay_listeners.run(state.clone(), rx, token) => result,
                 result = public.run(state.clone()) => result,
                 result = axum::serve(management, admin::router(state.clone(), native.clone(), web).layer(axum::Extension(notification_cipher)).layer(axum::Extension(rotation.clone())).layer(axum::Extension(public_endpoints)).into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
                 _ = admin::run_history(state.clone()) => Ok(()),
@@ -245,28 +396,104 @@ fn parse_native_ports(value: &str) -> Result<RangeInclusive<u16>> {
     Ok(first..=last)
 }
 
-async fn run_ingress(
+fn dedicated_ports(endpoints: &[(&str, Option<SocketAddr>)]) -> Result<Vec<u16>> {
+    let mut reserved = std::collections::BTreeMap::new();
+    for (name, address) in endpoints
+        .iter()
+        .filter_map(|(name, address)| address.map(|address| (name, address)))
+    {
+        ensure!(address.port() > 0, "{name}入口必须配置固定的非零端口");
+        if let Some(first) = reserved.insert(address.port(), name) {
+            anyhow::bail!("{first}入口与{name}入口不能共用端口 {}", address.port());
+        }
+    }
+    Ok(reserved.into_keys().collect())
+}
+
+fn native_port_ranges(
+    mut configured: Vec<RangeInclusive<u16>>,
+    reserved: &[u16],
+) -> Vec<RangeInclusive<u16>> {
+    if configured.is_empty() {
+        configured.push(1024..=u16::MAX);
+    }
+    // 从原生端口白名单移除全部专用入口，避免后续映射占用其他角色的端口。
+    let mut allowed = Vec::new();
+    for range in configured {
+        let mut start = u32::from(*range.start());
+        let end = u32::from(*range.end());
+        for port in reserved.iter().copied().filter(|port| range.contains(port)) {
+            let port = u32::from(port);
+            if start < port {
+                allowed.push(start as u16..=(port - 1) as u16);
+            }
+            start = port + 1;
+        }
+        if start <= end {
+            allowed.push(start as u16..=end as u16);
+        }
+    }
+    allowed
+}
+
+struct IngressListeners {
     visitor: TcpListener,
-    split: Option<(TcpListener, TcpListener)>,
-    state: Arc<state::State>,
-    tls: watch::Receiver<gateway::Tls>,
-    p2p: Arc<gateway::P2pIngress>,
-) -> Result<()> {
-    use gateway::Role;
-    match split {
-        Some((control, relay)) => tokio::try_join!(
+    control: TcpListener,
+    relay: TcpListener,
+    enrollment: Option<TcpListener>,
+}
+
+impl IngressListeners {
+    async fn run(
+        self,
+        state: Arc<state::State>,
+        tls: watch::Receiver<gateway::Tls>,
+        p2p: Arc<gateway::P2pIngress>,
+        token: TransportToken,
+    ) -> Result<()> {
+        use gateway::Role;
+        let registration = async {
+            match self.enrollment {
+                Some(listener) => {
+                    gateway::run(
+                        listener,
+                        state.clone(),
+                        tls.clone(),
+                        Role::Enroll,
+                        token.clone(),
+                    )
+                    .await
+                }
+                None => std::future::pending().await,
+            }
+        };
+        tokio::try_join!(
+            registration,
             gateway::run_with_p2p(
-                control,
+                self.control,
                 state.clone(),
                 tls.clone(),
                 Role::Control,
-                p2p.clone()
+                p2p.clone(),
+                token.clone()
             ),
-            gateway::run(relay, state.clone(), tls.clone(), Role::Relay),
-            gateway::run_with_p2p(visitor, state, tls, Role::Visit, p2p),
+            gateway::run(
+                self.relay,
+                state.clone(),
+                tls.clone(),
+                Role::Relay,
+                token.clone()
+            ),
+            gateway::run_with_p2p(
+                self.visitor,
+                state.clone(),
+                tls.clone(),
+                Role::Visit,
+                p2p,
+                token.clone()
+            ),
         )
-        .map(|_| ()),
-        None => gateway::run_with_p2p(visitor, state, tls, Role::Shared, p2p).await,
+        .map(|_| ())
     }
 }
 

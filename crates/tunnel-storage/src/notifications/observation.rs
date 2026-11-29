@@ -79,6 +79,42 @@ impl Database {
         .await?)
     }
 
+    /// 已停用或删除的 XTCP 映射仍可结束告警，不再观察其历史直连状态。
+    pub async fn notification_xtcp_routes(
+        &self,
+        rule: &AlertRule,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<(String, i64)>> {
+        let exact = rule.resource.as_deref().unwrap_or("");
+        let after = after.unwrap_or("");
+        Ok(sqlx::query_as(&self.sql(
+            "SELECT candidates.path, COALESCE(routes.enabled, 0)
+             FROM (
+                SELECT path FROM account_routes WHERE owner=? AND kind='xtcp' AND enabled=1
+                    AND path>? AND (?='' OR path=?)
+                UNION
+                SELECT resource FROM notification_alerts
+                WHERE owner=? AND rule_id=? AND status<>'resolved' AND resource>? AND (?='' OR resource=?)
+             ) candidates
+             LEFT JOIN account_routes routes ON routes.owner=? AND routes.path=candidates.path AND routes.kind='xtcp'
+             ORDER BY candidates.path LIMIT ?",
+        ))
+        .bind(&rule.owner)
+        .bind(after)
+        .bind(exact)
+        .bind(exact)
+        .bind(&rule.owner)
+        .bind(&rule.id)
+        .bind(after)
+        .bind(exact)
+        .bind(exact)
+        .bind(&rule.owner)
+        .bind(limit.clamp(1, 100))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn notification_certificate_expiry(
         &self,
         owner: &str,

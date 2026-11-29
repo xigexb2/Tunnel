@@ -81,16 +81,42 @@ pub fn valid_private_secret(secret: &str) -> bool {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Enroll { token: String, csr: String },
-    Renew { csr: String },
-    RenewIdentity { operation_id: Uuid, csr: String },
+    Enroll {
+        token: String,
+        csr: String,
+    },
+    Renew {
+        csr: String,
+    },
+    RenewIdentity {
+        operation_id: Uuid,
+        csr: String,
+    },
     Control,
-    Bind { ticket: Uuid },
-    Visit { kind: Kind },
-    VisitPrivate { kind: PrivateKind, secret: String },
-    P2pVisit { secret: String, trust: Vec<u8> },
-    P2pProvider { access_id: Uuid, trust: Vec<u8> },
+    Bind {
+        ticket: Uuid,
+    },
+    Visit {
+        kind: Kind,
+    },
+    VisitPrivate {
+        kind: PrivateKind,
+        secret: String,
+    },
+    P2pVisit {
+        secret: String,
+        trust: Vec<u8>,
+    },
+    P2pProvider {
+        access_id: Uuid,
+        trust: Vec<u8>,
+    },
     P2pReady,
+    P2pTraffic {
+        bytes_up: u64,
+        bytes_down: u64,
+        final_sample: bool,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -136,6 +162,7 @@ pub enum Response {
     P2pLease {
         expires_at: i64,
     },
+    P2pTrafficRecorded,
     Error {
         message: String,
     },

@@ -20,11 +20,13 @@ const draft = reactive({
 const initialMute = draft.mute_minutes
 const permittedEvents = Object.entries(eventLabels)
   .filter(([value]) => value !== 'channel_test' && (props.isAdmin ||
-    ['device_offline', 'certificate_expiry', 'mapping_apply_failed'].includes(value)))
+    ['device_offline', 'certificate_expiry', 'mapping_apply_failed', 'p2p_fallback'].includes(value)))
   .map(([value, label]) => ({ value, label }))
 const needsDevice = computed(() => ['device_offline', 'certificate_expiry'].includes(draft.event_type))
 const deviceOptions = computed(() => props.devices.map(device => ({ value: device.id, label: device.label })))
-const mappingOptions = computed(() => props.mappings.filter(mapping => mapping.port !== undefined)
+const isXtcp = computed(() => draft.event_type === 'p2p_fallback')
+const needsMapping = computed(() => isXtcp.value || draft.event_type === 'mapping_apply_failed')
+const mappingOptions = computed(() => props.mappings.filter(mapping => isXtcp.value ? mapping.kind === 'xtcp' : mapping.port !== undefined)
   .map(mapping => ({ value: mapping.path, label: `${mapping.label} · ${mapping.path}` })))
 const channelOptions = computed(() => props.channels.map(channel => ({
   value: channel.id, label: channel.enabled ? channel.name : channel.name + '（已停用）',
@@ -45,7 +47,7 @@ async function save() {
   }
   let resource: string | null = null
   if (needsDevice.value) resource = draft.device || null
-  if (draft.event_type === 'mapping_apply_failed') resource = draft.mapping || null
+  if (needsMapping.value) resource = draft.mapping || null
   if (draft.event_type === 'job_failed') resource = draft.job.trim() || null
   const muteUntil = draft.mute_minutes === 0 ? 0
     : current && draft.mute_minutes === initialMute ? current.mute_until
@@ -73,14 +75,14 @@ async function save() {
     <a-form layout="vertical" :model="draft" @finish="save">
       <a-form-item label="规则名称" name="name" required><a-input v-model:value="draft.name" :maxlength="120" /></a-form-item>
       <a-form-item label="告警事件" name="event_type" required>
-        <a-select v-model:value="draft.event_type" :options="permittedEvents" />
+        <a-select v-model:value="draft.event_type" :options="permittedEvents" @change="draft.mapping = undefined" />
       </a-form-item>
       <a-form-item v-if="needsDevice" label="设备范围" name="device" extra="留空时适用于当前账号的所有设备。">
         <a-select v-model:value="draft.device" :options="deviceOptions" placeholder="所有设备" allow-clear />
       </a-form-item>
-      <a-form-item v-else-if="draft.event_type === 'mapping_apply_failed'" label="原生映射范围" name="mapping"
-        extra="留空时监控当前账号的所有原生映射，只在启用的映射没有发布监听时告警。">
-        <a-select v-model:value="draft.mapping" :options="mappingOptions" placeholder="所有原生映射"
+      <a-form-item v-else-if="needsMapping" :label="isXtcp ? 'XTCP 映射范围' : '原生映射范围'" name="mapping"
+        :extra="isXtcp ? '留空时监控当前账号的所有 XTCP 映射，直连失败并成功切换到中继时告警。' : '留空时监控当前账号的所有原生映射，只在启用的映射没有发布监听时告警。'">
+        <a-select v-model:value="draft.mapping" :options="mappingOptions" :placeholder="isXtcp ? '所有 XTCP 映射' : '所有原生映射'"
           option-filter-prop="label" show-search allow-clear />
       </a-form-item>
       <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务 ID" name="job" extra="留空时适用于所有定时任务。">

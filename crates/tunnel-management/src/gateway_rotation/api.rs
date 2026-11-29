@@ -71,10 +71,10 @@ async fn status(
         "policy": policy_view(&policy, &cert),
         "operations": operations.iter().map(|op| operation_view(op, &cert)).collect::<Vec<_>>(),
         "capabilities": [
-            {"resource": "gateway_leaf", "mode": "automatic_and_manual", "reason": "本地 CA 签发，控制与工作连接的新握手使用新证书"},
-            {"resource": "intermediate_ca", "mode": "manual_external", "reason": "需受控导入由离线根签署的后继中间 CA"},
-            {"resource": "trust_root", "mode": "manual_external", "reason": "需通过可信渠道布置信任根并协调设备切换"},
-            {"resource": "wrapping_key", "mode": "unavailable", "reason": "未配置支持版本化迁移的密钥存储"},
+            {"resource": "gateway_leaf", "mode": "automatic_and_manual", "reason": "本地 CA 签发，新建立的网关连接使用新证书"},
+            {"resource": "intermediate_ca", "mode": "manual_external", "reason": "使用 server stage-pki 导入后继中间 CA，再重启服务端切换签发"},
+            {"resource": "trust_root", "mode": "manual_external", "reason": "使用 server stage-pki 准备重叠信任包，分发后协调设备切换"},
+            {"resource": "wrapping_key", "mode": "manual_external", "reason": "部署版本化密钥环后，使用 server rewrap-notification-keys 分批迁移并预检撤旧"},
             {"resource": "external_credentials", "mode": "manual_external", "reason": "依赖外部服务的凭据更换和验证能力"},
             {"resource": "console_password", "mode": "self_service", "reason": "可在账号页手动改密，自动改密需要独立登录或恢复渠道"}
         ]

@@ -11,6 +11,7 @@ const day = 86_400_000
 const filters = reactive({
   period: 'day' as Period,
   dimension: 'account' as ReportQuery['dimension'],
+  source: 'relay' as ReportQuery['source'],
   owner: undefined as string | undefined,
   device: undefined as string | undefined,
   from: shanghaiDate.format(now - 6 * day),
@@ -21,6 +22,7 @@ const periods = [
   { label: '日', value: 'day' }, { label: '月', value: 'month' },
 ]
 const dimensions = [{ label: '账号', value: 'account' }, { label: '设备', value: 'device' }]
+const sources = [{ label: '服务端中继', value: 'relay' }, { label: '客户端直连', value: 'direct' }]
 const ownerOptions = computed(() => props.accounts.map(row => ({ label: row.username, value: row.username })))
 const deviceOptions = computed(() => props.devices.map(row => ({ label: row.label, value: row.id })))
 const showDevices = computed(() => filters.dimension === 'device' && (!filters.owner || filters.owner === props.account.username))
@@ -33,8 +35,9 @@ const page = ref(1)
 const size = 40
 const rows = computed(() => report.value?.rows ?? [])
 const visible = computed(() => rows.value.slice((page.value - 1) * size, page.value * size))
+const directReport = computed(() => lastQuery.value?.source === 'direct')
 const number = new Intl.NumberFormat('zh-CN')
-const formatCount = (value: string) => number.format(BigInt(value))
+const formatCount = (value: string | null) => value === null ? '未收到' : number.format(BigInt(value))
 
 function query(): ReportQuery {
   let from = Date.parse(filters.from + 'T00:00:00+08:00')
@@ -52,6 +55,7 @@ function query(): ReportQuery {
   return {
     period: filters.period,
     dimension: filters.dimension,
+    source: filters.source,
     owner: filters.owner,
     device: showDevices.value ? filters.device : undefined,
     from,
@@ -98,6 +102,9 @@ onMounted(load)
       <a-form-item label="统计维度">
         <a-select v-model:value="filters.dimension" aria-label="统计维度" :options="dimensions" />
       </a-form-item>
+      <a-form-item label="流量来源">
+        <a-select v-model:value="filters.source" aria-label="流量来源" :options="sources" />
+      </a-form-item>
       <a-form-item label="统计周期">
         <a-select v-model:value="filters.period" aria-label="统计周期" :options="periods" />
       </a-form-item>
@@ -123,6 +130,12 @@ onMounted(load)
       <template v-if="lastQuery?.period === 'month'"> · 按日期范围覆盖的整月统计</template>
     </p>
     <a-alert v-if="report?.truncated" message="结果超过 5,000 条，请缩短时间范围或调整周期后导出。" type="warning" show-icon />
+    <a-alert
+      v-if="directReport"
+      message="直连流量由访问端自报，按提供端设备归属，不用于计费或强制配额。未结算表示在该时间桶内建立、尚未收到完整收尾上报的连接。"
+      type="info"
+      show-icon
+    />
     <vxe-table :data="visible" stripe empty-text="当前范围暂无流量记录">
       <vxe-column title="时间桶起点" min-width="180">
         <template #default="{ row }">{{ dateTime(row.bucket, report?.timezone) }}</template>
@@ -133,8 +146,11 @@ onMounted(load)
       </vxe-column>
       <vxe-column title="上行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_up) }}</template></vxe-column>
       <vxe-column title="下行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_down) }}</template></vxe-column>
-      <vxe-column title="上行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_up) }}</template></vxe-column>
-      <vxe-column title="下行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_down) }}</template></vxe-column>
+      <vxe-column v-if="directReport" title="未结算连接" min-width="110" align="right">
+        <template #default="{ row }">{{ formatCount(row.unsettled ?? null) }}</template>
+      </vxe-column>
+      <vxe-column v-if="!directReport" title="上行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_up) }}</template></vxe-column>
+      <vxe-column v-if="!directReport" title="下行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_down) }}</template></vxe-column>
     </vxe-table>
     <Pagination v-if="rows.length > size" v-model:current="page" :page-size="size" :total="rows.length" :show-size-changer="false" />
   </section>

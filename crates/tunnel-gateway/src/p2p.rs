@@ -1,7 +1,9 @@
 //! 在认证入口协调 XTCP，服务端不接触直连应用数据
 
+mod fallback;
 mod probe;
 mod signal;
+mod traffic;
 
 use crate::private_access::{VisitRequest, authorize_visit};
 use anyhow::{Context, Result, ensure};
@@ -19,7 +21,7 @@ use std::{
 use tokio::{
     net::UdpSocket,
     sync::{Semaphore, oneshot},
-    time::{sleep, timeout},
+    time::timeout,
 };
 use tunnel_pki as pki;
 use tunnel_protocol::{
@@ -28,7 +30,7 @@ use tunnel_protocol::{
 };
 use tunnel_session::{State, Traffic};
 use tunnel_storage::{Device, Mapping};
-use tunnel_transport::{self as wire, Socket};
+use tunnel_transport::Socket;
 use uuid::Uuid;
 
 const MAX_ACCESSES: usize = 256;
@@ -39,6 +41,7 @@ pub struct P2pIngress {
     probes: Arc<Probes>,
     slots: Semaphore,
     pending: Mutex<HashMap<Uuid, PendingProvider>>,
+    attempts: fallback::Attempts,
 }
 
 pub(super) struct Peer {
@@ -63,13 +66,20 @@ struct Access<'a> {
 
 struct Negotiation<'a> {
     metrics: &'a Traffic,
+    owner: &'a str,
+    report_traffic: bool,
     committed: bool,
+    attempt: Option<(&'a fallback::Attempts, Uuid)>,
+    generation: u64,
 }
 
 impl Drop for Negotiation<'_> {
     fn drop(&mut self) {
         if !self.committed {
             self.metrics.record_p2p_failure();
+        }
+        if let Some((attempts, id)) = self.attempt {
+            attempts.negotiation_finished(id, !self.committed);
         }
     }
 }
@@ -127,6 +137,7 @@ impl P2pIngress {
                 probes: Arc::default(),
                 slots: Semaphore::new(MAX_ACCESSES),
                 pending: Mutex::default(),
+                attempts: fallback::Attempts::default(),
             }),
             socket,
         ))
@@ -181,6 +192,7 @@ impl P2pIngress {
         path: &str,
         secret: String,
         trust: Vec<u8>,
+        (report_traffic, attempt): (bool, Option<Uuid>),
     ) -> Result<()> {
         let request = VisitRequest::Private {
             kind: PrivateKind::Xtcp,
@@ -195,23 +207,60 @@ impl P2pIngress {
         let (mut access, metrics) = state
             .watch_visitor_route(&owner, path, &visitor.device.id)
             .await;
+        let generation = metrics.p2p_path_generation();
         drop(guard);
         let Some(endpoint) = self.endpoint else {
             return reject(&mut visitor.socket, "未启用 XTCP UDP 探测，使用中继").await;
         };
-        let Ok(_permit) = self.slots.try_acquire() else {
-            metrics.record_p2p_failure();
-            return reject(&mut visitor.socket, "XTCP 直连繁忙，使用中继").await;
-        };
+        let attempt = attempt.filter(|id| {
+            self.attempts.begin(
+                *id,
+                fallback::RouteKey {
+                    owner: &owner,
+                    path,
+                    device: &visitor.device.id,
+                    certificate: &visitor.certificate,
+                },
+                access.clone(),
+                metrics.clone(),
+                generation,
+            )
+        });
         let negotiation = Negotiation {
             metrics: &metrics,
+            owner: &owner,
+            report_traffic,
             committed: false,
+            attempt: attempt.map(|id| (&self.attempts, id)),
+            generation,
+        };
+        let Ok(_permit) = self.slots.try_acquire() else {
+            return reject(&mut visitor.socket, "XTCP 直连繁忙，使用中继").await;
         };
         tokio::select! {
             biased;
             _ = access.cancelled() => Ok(()),
             result = self.negotiate(state, visitor, endpoint, mapping, trust, negotiation) => result,
         }
+    }
+
+    pub(super) fn relay_ready(
+        &self,
+        id: Uuid,
+        owner: &str,
+        path: &str,
+        device: &str,
+        certificate: &str,
+    ) {
+        self.attempts.relayed(
+            id,
+            fallback::RouteKey {
+                owner,
+                path,
+                device,
+                certificate,
+            },
+        );
     }
 
     async fn negotiate(
@@ -312,22 +361,29 @@ impl P2pIngress {
         )
         .await?;
         negotiation.committed = true;
-        let _active = negotiation.metrics.track_p2p();
-        tracing::info!(access_id = %id, "XTCP 直连已提交");
-        loop {
-            tokio::select! {
-                biased;
-                result = wire::control_peer(&mut visitor.socket) => {
-                    if !result? { return Ok(()); }
-                }
-                result = wire::control_peer(&mut provider.socket) => {
-                    if !result? { return Ok(()); }
-                }
-                _ = sleep(RENEW_AFTER) => {
-                    let expires_at = timeout(SIGNAL_TIMEOUT, authorize_lease(state, &peers, limit)).await??;
-                    announce(&mut visitor.socket, &mut provider.socket, Response::P2pLease { expires_at }).await?;
-                }
-            }
+        if let Some((attempts, id)) = negotiation.attempt.take() {
+            attempts.negotiation_finished(id, false);
         }
+        negotiation
+            .metrics
+            .record_p2p_path(negotiation.generation, false);
+        let _active = negotiation.metrics.track_p2p();
+        let reporting = traffic::Report::new(
+            negotiation.owner,
+            id,
+            &mapping.provider,
+            negotiation.report_traffic,
+        );
+        tracing::info!(access_id = %id, "XTCP 直连已提交");
+        traffic::run(
+            state,
+            &mut visitor.socket,
+            &mut provider.socket,
+            &peers,
+            limit,
+            expires_at,
+            reporting,
+        )
+        .await
     }
 }

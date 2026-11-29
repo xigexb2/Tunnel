@@ -7,9 +7,11 @@ mod delivery;
 mod health;
 mod observation;
 mod queue;
+mod rewrap;
 mod schema;
 
 pub use cipher::NotificationCipher;
+pub use rewrap::RewrapBatch;
 pub(super) use schema::SCHEMA;
 
 use crate::{Backend, Database};

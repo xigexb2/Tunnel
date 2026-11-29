@@ -18,7 +18,9 @@ use tunnel_storage::Device;
 use tunnel_transport::Socket;
 use uuid::Uuid;
 
+mod device_uses;
 pub mod history;
+pub use device_uses::DeviceUse;
 
 type Routes = HashMap<String, HashMap<String, Route>>;
 
@@ -37,6 +39,12 @@ pub struct VisitorRoute {
 }
 
 impl VisitorRoute {
+    /// 检查持有的映射及设备授权是否仍有效，不消费取消信号。
+    pub fn is_current(&self) -> bool {
+        matches!(self.route.has_changed(), Ok(false))
+            && matches!(self.visitor.has_changed(), Ok(false))
+    }
+
     pub async fn cancelled(&mut self) {
         tokio::select! {
             _ = self.route.changed() => (),
@@ -56,6 +64,7 @@ pub struct State {
     pub mapping_gate: RwLock<()>,
     pub p2p_enabled: AtomicBool,
     pub history: history::History,
+    device_uses: device_uses::DeviceUses,
     routes: Mutex<Routes>,
 }
 
@@ -72,6 +81,7 @@ impl State {
             mapping_gate: RwLock::default(),
             p2p_enabled: AtomicBool::default(),
             history: history::History::default(),
+            device_uses: device_uses::DeviceUses::default(),
             routes: Mutex::default(),
         }
     }
@@ -81,6 +91,19 @@ impl State {
         self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// 调用方登记后须读取持久吊销状态。
+    pub fn register_device_use(&self, device: &str) -> DeviceUse {
+        self.device_uses.register(device)
+    }
+
+    /// 持久提交吊销后终止同设备的控制连接及未领取票据。
+    pub async fn stop_device(&self, device: &str) {
+        self.device_uses.revoke(device);
+        let mut controls = self.controls.lock().await;
+        controls.remove(device);
+        self.pending().retain(|_, work| work.device != device);
     }
 
     /// 在建连时取一次账户计数器，数据帧不访问共享索引。
@@ -166,6 +189,7 @@ impl State {
             .and_then(|routes| routes.get(path))
         {
             route.cancel.send_replace(());
+            route.traffic.clear_p2p_path();
         }
     }
 
@@ -208,6 +232,17 @@ impl State {
             })
             .collect()
     }
+
+    /// 返回最近一次完成的直连或回落状态。没有观测时不推断恢复。
+    pub async fn p2p_fallback_health(&self, owner: &str, path: &str) -> Option<bool> {
+        let routes = self.routes.lock().await;
+        let traffic = &routes.get(owner)?.get(path)?.traffic;
+        match traffic.p2p_fallback.load(Ordering::Relaxed) & 3 {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
 }
 
 pub struct RouteMetrics {
@@ -241,9 +276,33 @@ pub struct Traffic {
     p2p_active: AtomicU64,
     p2p_established: AtomicU64,
     p2p_failed: AtomicU64,
+    p2p_fallback: AtomicU64,
 }
 
 impl Traffic {
+    /// 低两位保存接入结果，高位标识映射授权代次。
+    pub fn p2p_path_generation(&self) -> u64 {
+        self.p2p_fallback.load(Ordering::Relaxed) & !3
+    }
+
+    /// 只接收已提交的直连或已确认就绪的中继结果。
+    pub fn record_p2p_path(&self, generation: u64, fallback: bool) {
+        let result = if fallback { 2 } else { 1 };
+        let _ = self
+            .p2p_fallback
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
+                (state & !3 == generation).then_some(generation | result)
+            });
+    }
+
+    fn clear_p2p_path(&self) {
+        let _ = self
+            .p2p_fallback
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
+                Some((state & !3).wrapping_add(4))
+            });
+    }
+
     pub fn track_p2p(&self) -> ActiveSession<'_> {
         self.p2p_established.fetch_add(1, Ordering::Relaxed);
         self.p2p_active.fetch_add(1, Ordering::Relaxed);
@@ -296,6 +355,7 @@ pub struct Pending {
 pub struct Bound {
     pub socket: Socket,
     pub expires: i64,
+    pub device_use: DeviceUse,
 }
 
 pub fn matches_provider(ticket: &Pending, device: &Device, generation: Option<Uuid>) -> bool {
