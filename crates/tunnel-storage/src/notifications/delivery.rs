@@ -144,7 +144,8 @@ impl Database {
             }
         });
         let final_at = (status != "retry_wait").then_some(finished_at);
-        let mut tx = self.pool.begin().await?;
+        // 与过期扫描按同一顺序获取写锁，避免行锁和状态索引范围锁互相等待
+        let mut tx = self.lock_notifications().await?;
         let updated = sqlx::query(&self.sql(
             "UPDATE notification_deliveries SET status=?,next_at=?,finished_at=?,elapsed_ms=?,result_code=?,attempt_id=NULL,lease_until=NULL
              WHERE id=? AND attempt_id=? AND status='sending' AND lease_until>?",
@@ -174,6 +175,7 @@ impl Database {
     }
 
     pub async fn defer_notification(&self, lease: &ClaimedDelivery, next_at: i64) -> Result<bool> {
+        let mut tx = self.lock_notifications().await?;
         let now = tunnel_pki::now();
         let next_at = next_at.max(now.saturating_add(1));
         let changed = sqlx::query(&self.sql(
@@ -181,7 +183,8 @@ impl Database {
              WHERE id=? AND attempt_id=? AND status='sending' AND lease_until>?",
         ))
         .bind(next_at.min(lease.delivery.expires_at)).bind(&lease.delivery.id).bind(&lease.attempt_id).bind(now)
-        .execute(&self.pool).await?;
+        .execute(&mut *tx).await?;
+        tx.commit().await?;
         Ok(changed.rows_affected() == 1)
     }
 
