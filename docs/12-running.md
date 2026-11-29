@@ -160,6 +160,21 @@ tls_key_file = "service-key.pem"
 
 每个插件监听最多处理 128 个连接，TLS 握手和上游拨号各限时 5 秒。证书和私钥的相对路径以主配置目录为准，私钥应放在静态文件发布目录之外。修改配置或替换证书后重启客户端。
 
+## HTTP CONNECT 插件
+
+`http_proxy` 在客户端的回环端口接收 HTTP/1.1 CONNECT。它先校验 Basic 凭据，再按 `allowed_targets` 中的请求地址查找并连接固定的目标。目标只允许私网或回环地址。通过穿透访问时，将受授权的私有 TCP 映射指向插件的监听地址。
+
+```toml
+[[plugins]]
+type = "http_proxy"
+listen = "127.0.0.1:18087"
+http_user = "reader"
+http_password_file = "connect.password"
+allowed_targets = { "inventory.internal:443" = "192.168.1.20:8443" }
+```
+
+密码文件路径相对于主配置目录。更新配置后需重启客户端。
+
 ## 静态文件插件
 
 在提供端的主 TOML 配置中添加以下条目。JSON 主配置使用同名字段组成的 `plugins` 数组。相对路径以主配置所在的目录为准。

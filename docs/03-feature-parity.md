@@ -68,7 +68,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | P02 | F | http2https | plugins/reverse_http | P4 | 固定内网上游、显式 CA、证书名称与 SNI、Header |
 | P03 | F | https2http | plugins/reverse_http | P4 | 回环 TLS 1.3 终止、HTTP/1.1 转发、监听证书 |
 | P04 | F | https2https | plugins/reverse_http | P4 | 回环 TLS 1.3 终止、上游 SNI 与证书校验、超时 |
-| P05 | F | http_proxy | plugins/http-proxy | P4 | CONNECT、认证、目标授权 |
+| P05 | F | http_proxy | plugins/http_proxy | P4 | CONNECT、认证、目标授权 |
 | P06 | F | socks5 | plugins/socks5 | P4 | 认证、地址类型、支持的命令与 UDP 行为 |
 | P07 | F | static_file | plugins/static-file | P4 | 目录、权限、路径穿越、符号链接 |
 | P08 | F | unix_domain_socket | plugins/unix_domain_socket | P4 | Linux / macOS 本地路径、半关闭与权限，Windows 明确拒绝 |
@@ -169,5 +169,6 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | N09 | 公网和原生入口按真实来源、协议与监听端口执行 IPv4 / IPv6 规则。优先级、命中预览、停用整组和撤销旧连接已验证。 | 操作系统防火墙的规则编排 |
 | N10 | 原生 TCP、UDP 和 WSS 每映射支持双向聚合限速，热更新覆盖已有连接。SQLite 容器及 PostgreSQL、MySQL、MariaDB 进程复验通过。 | 单连接限速、凭据级继承、XTCP 直连限速 |
 | F13 | 双侧 NAT 环境验证 XTCP 直连、探测或协商失败后经授权中继、恢复直连及路径计数。 | 外部 STUN、辅助候选和显式备用访问者 |
+| P05 | 客户端 HTTP CONNECT 通过 Basic 认证和固定目标白名单。容器复验覆盖正常转发、超限请求头、预读数据和半关闭。 | 普通 HTTP 正向代理 |
 | T15 | 两端默认输出到标准输出。文件模式支持错误双写、四级日志、UTC 日切、100 MiB 轮换和 30 份 gzip 归档。 | 独立 metrics 入口 |
 | U28 | 独立 WSS、KCP、QUIC 工作流验证通信口令热轮换、限时兼容旧口令和管理员只读状态。 | 自动生成与分发通信口令 |

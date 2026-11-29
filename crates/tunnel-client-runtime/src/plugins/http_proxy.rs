@@ -1,0 +1,164 @@
+//! 允许已认证的 HTTP CONNECT 访问配置中登记的固定 TCP 上游
+
+mod credentials;
+mod target;
+
+use anyhow::{Context, Result, ensure};
+use axum::body::Body;
+use hyper::{
+    Method, Request, Response, StatusCode, Version,
+    body::Incoming,
+    header::{self, HeaderValue},
+    server::conn::http1,
+    service::service_fn,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use std::{
+    collections::BTreeMap, convert::Infallible, net::SocketAddr, path::Path, sync::Arc,
+    sync::OnceLock, time::Duration,
+};
+use tokio::{
+    io::{AsyncWriteExt, copy_bidirectional},
+    net::{TcpListener, TcpStream},
+    task::JoinSet,
+    time::timeout,
+};
+use tunnel_transport::tune_tcp;
+
+const MAX_CONNECTIONS: usize = 128;
+const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
+const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
+const TRANSITION_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 认证和允许的目标在启动时固定，运行时不解析 DNS
+pub struct HttpProxy {
+    authentication: credentials::Credentials,
+    targets: target::Targets,
+}
+
+impl HttpProxy {
+    pub fn prepare(
+        user: &str,
+        password_file: &Path,
+        allowed_targets: &BTreeMap<String, SocketAddr>,
+    ) -> Result<Self> {
+        Ok(Self {
+            authentication: credentials::Credentials::prepare(user, password_file)?,
+            targets: target::Targets::prepare(allowed_targets)?,
+        })
+    }
+
+    pub async fn serve(self, listener: TcpListener) -> Result<()> {
+        let local = listener.local_addr()?;
+        ensure!(
+            local.ip().is_loopback() && local.port() != 0,
+            "HTTP CONNECT 插件仅允许监听非零回环端口"
+        );
+        ensure!(
+            !self.targets.contains(local),
+            "HTTP CONNECT 插件不能把自身作为上游"
+        );
+        let state = Arc::new(self);
+        let mut connections = JoinSet::new();
+        loop {
+            tokio::select! {
+                completed = connections.join_next(), if !connections.is_empty() => {
+                    if let Some(Err(error)) = completed {
+                        tracing::error!(%error, "HTTP CONNECT 会话任务异常退出");
+                    }
+                }
+                accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+                    let (socket, _) = accepted?;
+                    let state = state.clone();
+                    connections.spawn(async move {
+                        if let Err(error) = state.serve_connection(socket).await {
+                            tracing::debug!(%error, "HTTP CONNECT 会话已关闭");
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    async fn serve_connection(&self, socket: TcpStream) -> Result<()> {
+        tune_tcp(&socket);
+        let upstream = OnceLock::new();
+        let destination = &upstream;
+        let service = service_fn(|request| async move {
+            let status = match self.connect(request).await {
+                Ok(socket) => match destination.set(socket) {
+                    Ok(()) => StatusCode::OK,
+                    Err(_) => StatusCode::BAD_REQUEST,
+                },
+                Err(status) => status,
+            };
+            Ok::<_, Infallible>(response(status))
+        });
+        let http1::Parts { io, read_buf, .. } = timeout(
+            TRANSITION_TIMEOUT,
+            http1::Builder::new()
+                .max_headers(64)
+                .max_buf_size(16 * 1024)
+                .timer(TokioTimer::new())
+                .header_read_timeout(HEADER_TIMEOUT)
+                .serve_connection(TokioIo::new(socket), service)
+                .without_shutdown(),
+        )
+        .await
+        .context("等待 HTTP CONNECT 建连响应超时")??;
+        let Some(mut upstream) = upstream.into_inner() else {
+            return Ok(());
+        };
+        let mut client = io.into_inner();
+        // HTTP 响应已经写出。保留解析器提前读取的业务字节，并独立传播两侧 EOF。
+        timeout(DIAL_TIMEOUT, upstream.write_all(&read_buf))
+            .await
+            .context("转发 CONNECT 预读数据超时")??;
+        copy_bidirectional(&mut client, &mut upstream).await?;
+        Ok(())
+    }
+
+    async fn connect(&self, request: Request<Incoming>) -> Result<TcpStream, StatusCode> {
+        if request.method() != Method::CONNECT {
+            return Err(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        let authority = target::request_authority(&request).ok_or(StatusCode::BAD_REQUEST)?;
+        if !self.authentication.matches(request.headers()) {
+            return Err(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
+        }
+        let target = self.targets.get(&authority).ok_or(StatusCode::FORBIDDEN)?;
+        // 请求目标只用于索引。拨号地址始终来自操作员预先配置的白名单。
+        let stream = timeout(DIAL_TIMEOUT, TcpStream::connect(target))
+            .await
+            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        tune_tcp(&stream);
+        Ok(stream)
+    }
+}
+
+fn response(status: StatusCode) -> Response<Body> {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = status;
+    *response.version_mut() = Version::HTTP_11;
+    if status != StatusCode::OK {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    match status {
+        StatusCode::METHOD_NOT_ALLOWED => {
+            response
+                .headers_mut()
+                .insert(header::ALLOW, HeaderValue::from_static("CONNECT"));
+        }
+        StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
+            response.headers_mut().insert(
+                header::PROXY_AUTHENTICATE,
+                HeaderValue::from_static("Basic realm=\"CONNECT\", charset=\"UTF-8\""),
+            );
+        }
+        _ => {}
+    }
+    response
+}

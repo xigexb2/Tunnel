@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::{net::TcpListener, task::JoinSet};
 use tunnel_client_runtime::plugins::{
-    ReverseHttp, StaticFile, StaticFileAuth, TlsRaw, UnixDomainSocket,
+    HttpProxy, ReverseHttp, StaticFile, StaticFileAuth, TlsRaw, UnixDomainSocket,
 };
 
 mod reverse;
@@ -30,6 +30,12 @@ pub enum Plugin {
     UnixDomainSocket {
         listen: SocketAddr,
         unix_path: PathBuf,
+    },
+    HttpProxy {
+        listen: SocketAddr,
+        http_user: String,
+        http_password_file: PathBuf,
+        allowed_targets: BTreeMap<String, SocketAddr>,
     },
     Http2http {
         listen: SocketAddr,
@@ -80,6 +86,7 @@ impl Plugin {
         match self {
             Self::StaticFile { listen, .. }
             | Self::UnixDomainSocket { listen, .. }
+            | Self::HttpProxy { listen, .. }
             | Self::Http2http { listen, .. }
             | Self::Http2https { listen, .. }
             | Self::Https2http { listen, .. }
@@ -101,6 +108,11 @@ impl Plugin {
                 }
             }
             Self::UnixDomainSocket { unix_path, .. } => *unix_path = base.join(&*unix_path),
+            Self::HttpProxy {
+                http_password_file, ..
+            } => {
+                *http_password_file = base.join(&*http_password_file);
+            }
             Self::Http2https { tls_ca_file, .. } => *tls_ca_file = base.join(&*tls_ca_file),
             Self::Https2http {
                 tls_cert_file,
@@ -129,24 +141,32 @@ impl Plugin {
         }
     }
 
-    fn upstream(&self) -> Option<SocketAddr> {
-        match self {
+    fn upstreams(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        let single = match self {
             Self::Http2http { upstream, .. }
             | Self::Http2https { upstream, .. }
             | Self::Https2http { upstream, .. }
             | Self::Https2https { upstream, .. }
-            | Self::Tls2raw { upstream, .. } => Some(SocketAddr::new(
-                upstream.ip().to_canonical(),
-                upstream.port(),
-            )),
+            | Self::Tls2raw { upstream, .. } => Some(*upstream),
             _ => None,
-        }
+        };
+        let allowed = match self {
+            Self::HttpProxy {
+                allowed_targets, ..
+            } => Some(allowed_targets),
+            _ => None,
+        };
+        single
+            .into_iter()
+            .chain(allowed.into_iter().flat_map(BTreeMap::values).copied())
+            .map(|address| SocketAddr::new(address.ip().to_canonical(), address.port()))
     }
 }
 
 pub enum PreparedPlugin {
     StaticFile(StaticFile),
     UnixDomainSocket(UnixDomainSocket),
+    HttpProxy(HttpProxy),
     ReverseHttp(ReverseHttp),
     TlsRaw(TlsRaw),
 }
@@ -156,6 +176,7 @@ impl PreparedPlugin {
         match self {
             Self::StaticFile(plugin) => plugin.serve(listener).await,
             Self::UnixDomainSocket(plugin) => plugin.serve(listener).await,
+            Self::HttpProxy(plugin) => plugin.serve(listener).await,
             Self::ReverseHttp(plugin) => plugin.serve(listener).await,
             Self::TlsRaw(plugin) => plugin.serve(listener).await,
         }
@@ -190,7 +211,7 @@ impl Plugins {
             plugin.resolve_paths(base);
         }
         for plugin in plugins.iter() {
-            if let Some(upstream) = plugin.upstream() {
+            for upstream in plugin.upstreams() {
                 ensure!(
                     !addresses.contains(&upstream) && !visitors.contains(&("tcp", upstream)),
                     "本地插件不能把其他插件或访问者监听端口作为上游"
@@ -215,8 +236,12 @@ impl Plugins {
                 Plugin::StaticFile {
                     http_password_file: Some(path),
                     ..
+                }
+                | Plugin::HttpProxy {
+                    http_password_file: path,
+                    ..
                 } => {
-                    protected.push(path.canonicalize().context("解析静态插件密码文件")?);
+                    protected.push(path.canonicalize().context("解析 HTTP 插件密码文件")?);
                 }
                 Plugin::Https2http { tls_key_file, .. }
                 | Plugin::Https2https { tls_key_file, .. }
@@ -244,6 +269,16 @@ impl Plugins {
                     Plugin::UnixDomainSocket { unix_path, .. } => {
                         PreparedPlugin::UnixDomainSocket(UnixDomainSocket::prepare(unix_path)?)
                     }
+                    Plugin::HttpProxy {
+                        http_user,
+                        http_password_file,
+                        allowed_targets,
+                        ..
+                    } => PreparedPlugin::HttpProxy(HttpProxy::prepare(
+                        http_user,
+                        http_password_file,
+                        allowed_targets,
+                    )?),
                     Plugin::Tls2raw {
                         upstream,
                         tls_cert_file,
