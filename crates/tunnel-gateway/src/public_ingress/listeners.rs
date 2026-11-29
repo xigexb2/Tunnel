@@ -1,17 +1,44 @@
 //! 显式绑定每种公共监听，停机时一并取消所有入口任务
 
-use super::{PublicIngress, http, https, tcpmux};
+use super::{HealthSnapshot, PublicIngress, health::HealthChecks, http, https, tcpmux};
 use anyhow::{Context, Result};
 use std::{future::pending, net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
 use tunnel_session::State;
+use tunnel_storage::{PublicKind, PublicRoute};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct PublicEndpoints {
     pub http: Option<SocketAddr>,
     pub https: Option<SocketAddr>,
     pub tcpmux: Option<SocketAddr>,
     pub https_terminate: Option<SocketAddr>,
+    health: Arc<HealthChecks>,
+}
+
+impl PublicEndpoints {
+    pub(super) fn any_listening(&self) -> bool {
+        self.http.is_some()
+            || self.https.is_some()
+            || self.tcpmux.is_some()
+            || self.https_terminate.is_some()
+    }
+
+    pub fn listens(&self, kind: PublicKind) -> bool {
+        match kind {
+            PublicKind::Http => self.http.is_some() || self.https_terminate.is_some(),
+            PublicKind::Https => self.https.is_some(),
+            PublicKind::Tcpmux => self.tcpmux.is_some(),
+        }
+    }
+
+    pub fn health(&self, route: &PublicRoute) -> HealthSnapshot {
+        self.health.snapshot(route, self.listens(route.config.kind))
+    }
+
+    pub fn invalidate_health(&self, id: &str) {
+        self.health.invalidate(id);
+    }
 }
 
 pub struct PublicListeners {
@@ -43,6 +70,7 @@ impl PublicListeners {
             https: https_addr,
             tcpmux: tcpmux_addr,
             https_terminate: termination_addr,
+            health: Arc::default(),
         };
         Ok(Self {
             http,
@@ -54,8 +82,10 @@ impl PublicListeners {
     }
 
     pub async fn run(self, state: Arc<State>) -> Result<()> {
+        let health = self.endpoints.health.clone();
         let routing = PublicIngress::new(state, self.endpoints);
         tokio::try_join!(
+            health.run(routing.clone()),
             async {
                 match self.http {
                     Some(listener) => http::run(listener, routing.clone()).await,

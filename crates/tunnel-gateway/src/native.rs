@@ -21,7 +21,7 @@ use tokio::{
 };
 use tunnel_protocol::Kind;
 use tunnel_session::{State, Traffic};
-use tunnel_storage::{AccessPolicy, Mapping};
+use tunnel_storage::{AccessPolicy, Mapping, SecurityProtocol};
 use tunnel_transport as wire;
 
 mod udp;
@@ -56,10 +56,11 @@ struct Running {
     task: JoinHandle<()>,
 }
 
+#[derive(Clone)]
 struct Route {
     state: Arc<State>,
     mapping: Mapping,
-    access: Option<AccessPolicy>,
+    access: Option<Arc<AccessPolicy>>,
     revoked: watch::Receiver<()>,
     account_traffic: Arc<Traffic>,
     device_traffic: Arc<Traffic>,
@@ -74,7 +75,7 @@ struct Endpoint {
 
 pub struct PortChange {
     reserved: Option<Reserved>,
-    access: Option<AccessPolicy>,
+    access: Option<Arc<AccessPolicy>>,
 }
 
 struct Reserved {
@@ -185,31 +186,44 @@ impl NativeIngress {
                 .db
                 .route_access(owner, &row.path)
                 .await
-                .map_err(PortError::Storage)?;
+                .map_err(PortError::Storage)?
+                .map(Arc::new);
             change.reserved = self.prepare(owner, row).await?;
         }
         Ok(change)
     }
 
-    pub async fn refresh_access(&self, state: &Arc<State>, owner: &str, path: &str) -> Result<()> {
-        let row = state.db.mapping(owner, path).await?;
-        let access = state.db.route_access(owner, path).await;
-        state.stop_route(owner, path).await;
-        let Some(row) = row.filter(|row| row.port.is_some() && row.enabled) else {
-            return Ok(());
-        };
-        let access = access?;
-        self.publish(
-            state,
-            owner,
-            row,
-            PortChange {
-                reserved: None,
-                access,
-            },
-        )
-        .await;
-        Ok(())
+    /// 在映射写锁内撤销旧代次，再为已运行的入口发布编译后的规则。
+    pub async fn refresh_access(
+        &self,
+        state: &State,
+        owner: &str,
+        paths: &[String],
+        access: Option<AccessPolicy>,
+    ) {
+        let access = access.map(Arc::new);
+        state
+            .stop_routes(owner, paths.iter().map(String::as_str))
+            .await;
+        for path in paths {
+            let key = (owner.to_owned(), path.clone());
+            let previous = self
+                .listeners
+                .lock()
+                .await
+                .get(&key)
+                .map(|entry| Arc::clone(&entry.route.borrow()));
+            let Some(previous) = previous else { continue };
+            let (revoked, _) = state.watch_route(owner, path).await;
+            let route = Route {
+                access: access.clone(),
+                revoked,
+                ..(*previous).clone()
+            };
+            if let Some(entry) = self.listeners.lock().await.get(&key) {
+                entry.route.send_replace(Arc::new(route));
+            }
+        }
     }
 
     /// 调用方串行处理映射更新。只预留套接字，提交前不启动转发任务。
@@ -342,8 +356,10 @@ impl Running {
 }
 
 impl Route {
-    fn allows_peer(&self, ip: IpAddr) -> bool {
-        self.access.as_ref().is_none_or(|access| access.allows(ip))
+    fn allows_peer(&self, ip: IpAddr, protocol: SecurityProtocol) -> bool {
+        self.access
+            .as_ref()
+            .is_none_or(|access| access.allows_for(ip, Some(protocol), self.mapping.port))
     }
 
     fn metrics(&self) -> FlowMetrics<'_> {
@@ -363,7 +379,7 @@ async fn run_tcp(
             accepted = listener.accept() => match accepted {
                 Ok((tcp, peer)) => {
                     let current = route.borrow().clone();
-                    if !current.allows_peer(peer.ip()) { continue; }
+                    if !current.allows_peer(peer.ip(), SecurityProtocol::Tcp) { continue; }
                     let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                     tokio::spawn(async move {
                         let _permit = permit;

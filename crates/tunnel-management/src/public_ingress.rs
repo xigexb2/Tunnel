@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_gateway::PublicEndpoints;
 use tunnel_session::State;
-use tunnel_storage::{PublicKind, PublicRoute, PublicRouteConfig};
+use tunnel_storage::{PublicRoute, PublicRouteConfig};
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
@@ -108,16 +108,17 @@ async fn routes(
         .map(|route| {
             let path = route.runtime_path();
             let stats = metrics.get(&path);
-            let listening = route.config.enabled
-                && match route.config.kind {
-                    PublicKind::Http => {
-                        endpoints.http.is_some() || endpoints.https_terminate.is_some()
-                    }
-                    PublicKind::Https => endpoints.https.is_some(),
-                    PublicKind::Tcpmux => endpoints.tcpmux.is_some(),
-                };
+            let listening = route.config.enabled && endpoints.listens(route.config.kind);
+            let health = endpoints.health(&route);
             json!({
                 "route": route, "listening": listening, "security_group_id": bindings.get(&path),
+                "health": {
+                    "status": health.status,
+                    "checked_at_ms": health.checked_at_ms,
+                    "consecutive_failures": health.consecutive_failures,
+                    "reason": health.reason,
+                    "http_status": health.http_status
+                },
                 "metrics": {
                     "active": stats.map_or(0, |row| row.active),
                     "established": stats.map_or(0, |row| row.established).to_string(),
@@ -192,6 +193,7 @@ async fn create_route(
 
 async fn update_route(
     AppState(state): AppState<Arc<State>>,
+    Extension(endpoints): Extension<PublicEndpoints>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(input): Json<RouteUpdate>,
@@ -217,6 +219,7 @@ async fn update_route(
         .await
         .map_err(failure)?
         .ok_or_else(conflict)?;
+    endpoints.invalidate_health(&id);
     if requires_revocation(&old, &updated) {
         state.stop_route(owner, &updated.runtime_path()).await;
     }
@@ -239,6 +242,7 @@ fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
 
 async fn delete_route(
     AppState(state): AppState<Arc<State>>,
+    Extension(endpoints): Extension<PublicEndpoints>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Api {
@@ -255,6 +259,7 @@ async fn delete_route(
     {
         return Err(not_found("公网路由不存在"));
     }
+    endpoints.invalidate_health(&id);
     state.forget_route(owner, &route.runtime_path()).await;
     Ok(Json(json!({"deleted": true})))
 }

@@ -61,7 +61,7 @@ pub struct State {
     pub sessions: Mutex<HashMap<String, LoginSession>>,
     pub login_gate: tokio::sync::Semaphore,
     pub account_traffic: RwLock<HashMap<String, Arc<Traffic>>>,
-    pub mapping_gate: RwLock<()>,
+    pub mapping_gate: Arc<RwLock<()>>,
     pub p2p_enabled: AtomicBool,
     pub history: history::History,
     device_uses: device_uses::DeviceUses,
@@ -78,7 +78,7 @@ impl State {
             sessions: Mutex::default(),
             login_gate: tokio::sync::Semaphore::new(1),
             account_traffic: RwLock::default(),
-            mapping_gate: RwLock::default(),
+            mapping_gate: Arc::default(),
             p2p_enabled: AtomicBool::default(),
             history: history::History::default(),
             device_uses: device_uses::DeviceUses::default(),
@@ -181,15 +181,19 @@ impl State {
 
     /// 停用仅中止已登记的连接，同一路径重新启用后继续累计。
     pub async fn stop_route(&self, owner: &str, path: &str) {
-        if let Some(route) = self
-            .routes
-            .lock()
-            .await
-            .get(owner)
-            .and_then(|routes| routes.get(path))
-        {
-            route.cancel.send_replace(());
-            route.traffic.clear_p2p_path();
+        self.stop_routes(owner, [path]).await;
+    }
+
+    /// 在同一临界区内撤销一组映射的连接。
+    pub async fn stop_routes<'a>(&self, owner: &str, paths: impl IntoIterator<Item = &'a str>) {
+        let routes = self.routes.lock().await;
+        if let Some(routes) = routes.get(owner) {
+            for path in paths {
+                if let Some(route) = routes.get(path) {
+                    route.cancel.send_replace(());
+                    route.traffic.clear_p2p_path();
+                }
+            }
         }
     }
 

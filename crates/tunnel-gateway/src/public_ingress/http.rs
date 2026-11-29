@@ -1,6 +1,6 @@
 //! HTTP 入口按请求解析映射，并通过独立工作连接流式转发
 
-use super::{PublicIngress, basic};
+use super::{IngressPeer, PublicIngress, basic};
 use anyhow::{Context, Result, ensure};
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
@@ -13,7 +13,6 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
     convert::Infallible,
-    net::IpAddr,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -24,7 +23,7 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
-use tunnel_storage::normalize_public_host;
+use tunnel_storage::{SecurityProtocol, normalize_public_host};
 
 mod body;
 mod headers;
@@ -40,6 +39,7 @@ type ProxyBody = UnsyncBoxBody<Bytes, hyper::Error>;
 type ProxyResponse = Response<ProxyBody>;
 
 pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> Result<()> {
+    let local_port = listener.local_addr()?.port();
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut tasks = JoinSet::new();
     loop {
@@ -51,7 +51,8 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
                 tasks.spawn(async move {
                     let _permit = permit;
                     tunnel_transport::tune_tcp(&stream);
-                    if let Err(error) = serve(stream, peer.ip(), routing, None).await {
+                    let peer = IngressPeer { ip: peer.ip(), local_port, protocol: SecurityProtocol::Http };
+                    if let Err(error) = serve(stream, peer, routing, None).await {
                         tracing::debug!(%error, "HTTP 业务连接已结束");
                     }
                 });
@@ -66,7 +67,7 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
 /// TLS 终止传入握手的 SNI，后续每个请求都必须使用同一规范域名
 pub(super) async fn serve<I>(
     io: I,
-    source: IpAddr,
+    peer: IngressPeer,
     routing: Arc<PublicIngress>,
     tls_host: Option<&str>,
 ) -> Result<()>
@@ -84,7 +85,7 @@ where
         let tls_host = tls_host.clone();
         async move {
             Ok::<_, Infallible>(
-                proxy(request, source, &routing, tls_host.as_deref(), &switched).await,
+                proxy(request, peer, &routing, tls_host.as_deref(), &switched).await,
             )
         }
     });
@@ -109,7 +110,7 @@ where
 
 async fn proxy(
     mut request: Request<Incoming>,
-    source: IpAddr,
+    peer: IngressPeer,
     routing: &PublicIngress,
     tls_host: Option<&str>,
     switched: &Mutex<Option<Switched>>,
@@ -141,7 +142,7 @@ async fn proxy(
             &host,
             &path,
             credentials.as_ref().map(|claim| claim.username.as_str()),
-            source,
+            peer,
         )
         .await;
     let route = match route {
@@ -173,6 +174,9 @@ async fn proxy(
             return unavailable();
         }
     }
+    if routing.endpoints.health(&route).status == "unhealthy" {
+        return unavailable();
+    }
     let frontend_upgrade = client_ws.map(|expected| (upgrade::on(&mut request), expected));
     if request.uri().path() != "*" && request.uri().path() != path {
         let mut canonical = path;
@@ -195,13 +199,13 @@ async fn proxy(
         request_headers,
         &route.config,
         frontend_upgrade.is_some(),
-        source,
+        peer.ip,
         tls_host.is_some(),
     ) {
         tracing::debug!(%error, "HTTP 请求头无法转发");
         return unavailable();
     }
-    let work = match routing.open_tcp(&route, source).await {
+    let work = match routing.open_tcp(&route).await {
         Ok(work) => work,
         Err(error) => {
             tracing::debug!(%error, "HTTP 业务目标当前不可用");

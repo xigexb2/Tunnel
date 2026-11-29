@@ -1,6 +1,7 @@
 //! 公共域名入口以访问地址及当前路由配置授权，目标仍由提供端白名单限制
 
 mod basic;
+mod health;
 mod http;
 mod https;
 mod listeners;
@@ -11,8 +12,9 @@ use anyhow::Result;
 use std::{net::IpAddr, ops::Deref, sync::Arc};
 use tokio::sync::Semaphore;
 use tunnel_session::State;
-use tunnel_storage::{PublicKind, PublicRoute, normalize_public_host};
+use tunnel_storage::{PublicKind, PublicRoute, SecurityProtocol, normalize_public_host};
 
+pub use health::HealthSnapshot;
 pub use listeners::{PublicEndpoints, PublicListeners};
 
 const MAX_WORK_STREAMS: usize = 1024;
@@ -28,6 +30,14 @@ struct ResolvedRoute {
     host: String,
     path: String,
     user: Option<String>,
+    peer: IngressPeer,
+}
+
+#[derive(Clone, Copy)]
+struct IngressPeer {
+    ip: IpAddr,
+    local_port: u16,
+    protocol: SecurityProtocol,
 }
 
 impl Deref for ResolvedRoute {
@@ -56,10 +66,9 @@ impl PublicIngress {
         host: &str,
         path: &str,
         user: Option<&str>,
-        source: IpAddr,
+        peer: IngressPeer,
     ) -> Result<Option<ResolvedRoute>> {
-        self.resolve(PublicKind::Http, host, path, user, source)
-            .await
+        self.resolve(PublicKind::Http, host, path, user, peer).await
     }
 
     async fn resolve_stream(
@@ -67,9 +76,9 @@ impl PublicIngress {
         kind: PublicKind,
         host: &str,
         user: Option<&str>,
-        source: IpAddr,
+        peer: IngressPeer,
     ) -> Result<Option<ResolvedRoute>> {
-        self.resolve(kind, host, "/", user, source).await
+        self.resolve(kind, host, "/", user, peer).await
     }
 
     async fn resolve(
@@ -78,13 +87,13 @@ impl PublicIngress {
         host: &str,
         path: &str,
         user: Option<&str>,
-        source: IpAddr,
+        peer: IngressPeer,
     ) -> Result<Option<ResolvedRoute>> {
         let Ok(host) = normalize_public_host(host) else {
             return Ok(None);
         };
         let _guard = self.state.mapping_gate.read().await;
-        let Some(route) = self.select(kind, &host, path, user, source).await? else {
+        let Some(route) = self.select(kind, &host, path, user, peer).await? else {
             return Ok(None);
         };
         Ok(Some(ResolvedRoute {
@@ -92,6 +101,7 @@ impl PublicIngress {
             host,
             path: path.to_owned(),
             user: user.map(str::to_owned),
+            peer,
         }))
     }
 
@@ -102,7 +112,7 @@ impl PublicIngress {
         host: &str,
         path: &str,
         user: Option<&str>,
-        source: IpAddr,
+        peer: IngressPeer,
     ) -> Result<Option<PublicRoute>> {
         let mut candidates = Vec::with_capacity(4);
         if host.parse::<IpAddr>().is_err() {
@@ -141,18 +151,20 @@ impl PublicIngress {
                 })
                 .max_by_key(|route| (route.config.route_user.is_some(), route.config.path.len()));
             if let Some(route) = route {
-                return Ok(self.permits(&route, source).await?.then_some(route));
+                return Ok(self.permits(&route, peer).await?.then_some(route));
             }
         }
         Ok(None)
     }
 
-    async fn permits(&self, route: &PublicRoute, source: IpAddr) -> Result<bool> {
+    async fn permits(&self, route: &PublicRoute, peer: IngressPeer) -> Result<bool> {
         Ok(self
             .state
             .db
             .route_access(&route.owner, &route.runtime_path())
             .await?
-            .is_none_or(|access| access.allows(source)))
+            .is_none_or(|access| {
+                access.allows_for(peer.ip, Some(peer.protocol), Some(peer.local_port))
+            }))
     }
 }

@@ -26,7 +26,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | F12 | F/U | server 辅助 NAT 探测 / 打洞 | nathole；P2P 页 | P4 | server 信令、授权候选、辅助地址策略、失败原因 |
 | F13 | F/U | XTCP 保活 / 自动 server 中继回退 | visitor/xtcp | P4 | 打洞超时自动中继、迟到成功去重、断流后新连接回退、重试间隔 |
 | F14 | F | 负载均衡组 | domain / forwarding；组配置 | P3 | 组密钥、成员变更、目标分配与失效 |
-| F15 | F | TCP / HTTP 健康检查 | client/health | P3 | 超时、失败阈值、间隔、Path / Header |
+| F15 | F | TCP / HTTP 健康检查 | public_ingress/health | P3 | 公网路由的超时、失败阈值、间隔、路径与请求头 |
 | F16 | F | PROXY protocol v1 / v2 | transport/proxy-protocol | P3 | 目标收到正确来源，非可信上游拒绝 |
 | F17 | F | SSH 反向隧道网关 | ssh-gateway；接入页 | P4 | 标准 SSH 客户端、公钥、主机密钥、资源归属 |
 | F18 | F | 虚拟网络 provider / visitor | virtual-net；网络页 | P4 | Linux / macOS 路由、接口、权限、清理 |
@@ -64,14 +64,14 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 
 | ID | 来源 | 功能 | Rust 落点 | 阶段 | 必须验证 |
 | --- | --- | --- | --- | --- | --- |
-| P01 | F | http2http | plugins/http | P4 | Header / Host 设置、背压、目标故障 |
-| P02 | F | http2https | plugins/http | P4 | 上游证书、SNI 与 Header |
+| P01 | F | http2http | plugins/reverse_http | P4 | 固定内网上游、Header / Host 设置、流式转发、目标故障 |
+| P02 | F | http2https | plugins/reverse_http | P4 | 固定内网上游、显式 CA、证书名称与 SNI、Header |
 | P03 | F | https2http | plugins/tls-http | P4 | TLS 终止、HTTP2 选项、证书 |
 | P04 | F | https2https | plugins/tls-http | P4 | 双侧 TLS、SNI、校验与超时 |
 | P05 | F | http_proxy | plugins/http-proxy | P4 | CONNECT、认证、目标授权 |
 | P06 | F | socks5 | plugins/socks5 | P4 | 认证、地址类型、支持的命令与 UDP 行为 |
 | P07 | F | static_file | plugins/static-file | P4 | 目录、权限、路径穿越、符号链接 |
-| P08 | F | unix_domain_socket | plugins/unix | P4 | 路径授权、权限、平台差异 |
+| P08 | F | unix_domain_socket | plugins/unix_domain_socket | P4 | Linux / macOS 本地路径、半关闭与权限，Windows 明确拒绝 |
 | P09 | F | tls2raw | plugins/tls-raw | P4 | TLS 握手与原始流转换 |
 | P10 | F | virtual_net 客户端插件 | virtual-net | P4 | 地址、接口、路由和资源清理 |
 | P11 | F | virtual_net visitor 插件 | visitor / virtual-net | P4 | destinationIP、授权与返回路径 |
@@ -93,7 +93,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | N06 | N | 端口组 | port-group；端口页 | P2 | 分组授权、变更与关联 |
 | N07 | N | 协议管理 | protocol catalog；协议页 | P2 | 支持类型、展示、自定义标签，不伪装任意协议解析能力 |
 | N08 | N | 域名 / 子域名 / HTTPS 策略 | domain / route；域名页 | P2 | 归属、唯一、禁用、强制 HTTPS |
-| N09 | N | 安全组与规则 | policy；安全页 | P2 | 优先级、IPv4/IPv6、默认动作、缓存失效 |
+| N09 | N | 安全组与规则 | policy；安全页 | P2 | IPv4 / IPv6 白名单和黑名单、协议、入口端口、默认动作、命中预览和存量撤权 |
 | N10 | N | 上下行限速 | limiter；映射 / 凭据页 | P2 | 单连接与聚合、热更新、继承规则 |
 | N11 | N | 首页指标与图表 | telemetry / API；概览 | P1/P2 | 在线、连接、流量、异常、延迟提示 |
 | N12 | N | 用户流量报表 / 月报 | reporting；报表页 | P2 | 时间、用户权限、汇总与导出 |

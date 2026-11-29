@@ -6,7 +6,7 @@ import { getSecurity, type SecurityGroup } from './api'
 import PublicRouteEditor from './PublicRouteEditor.vue'
 import {
   bindPublicGroup, getPublicDomains, getPublicRoutes, removePublicDomain, removePublicRoute,
-  savePublicDomain, savePublicRoute, type PublicDomain, type PublicEndpoints, type PublicRouteConfig,
+  savePublicDomain, savePublicRoute, type PublicDomain, type PublicEndpoints, type PublicHealth, type PublicRouteConfig,
   type PublicRouteInfo,
 } from './public-api'
 
@@ -45,6 +45,34 @@ const groupOptions = computed(() => [
   { value: '', label: '无安全组' },
   ...groups.value.map(group => ({ value: group.id, label: group.name + (group.enabled ? '' : '（已停用）') })),
 ])
+const healthLabels: Record<PublicHealth['status'], { title: string; color?: string }> = {
+  disabled: { title: '未启用' },
+  paused: { title: '已暂停' },
+  waiting_for_listener: { title: '等待监听' },
+  pending: { title: '待检查', color: 'processing' },
+  healthy: { title: '健康', color: 'success' },
+  degraded: { title: '探测失败', color: 'warning' },
+  unhealthy: { title: '暂停接入', color: 'error' },
+}
+const healthReasons: Record<NonNullable<PublicHealth['reason']>, string> = {
+  timeout: '健康检查超时',
+  backend_connection_failed: '提供端离线或无法连接配置的目标',
+  invalid_http_response: '目标未返回有效的 HTTP 响应',
+  unexpected_http_status: '目标返回非 2xx 状态码',
+}
+const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' })
+
+function healthLabel(state: PublicHealth['status']) {
+  return healthLabels[state]
+}
+
+function healthDetails(health: PublicHealth) {
+  if (health.checked_at_ms == null) return undefined
+  const details = [`最近检查 ${dateTime.format(health.checked_at_ms)}`]
+  if (health.reason) details.push(healthReasons[health.reason], `连续失败 ${health.consecutive_failures} 次`)
+  if (health.http_status != null) details.push(`HTTP ${health.http_status}`)
+  return details.join(' · ')
+}
 
 async function refresh() {
   const [updatedDomains, snapshot, security] = await Promise.all([getPublicDomains(), getPublicRoutes(), getSecurity()])
@@ -163,6 +191,11 @@ onMounted(() => void run(refresh))
         <vxe-column title="协议" width="102"><template #default="{ row }">{{ row.route.config.kind.toUpperCase() }}</template></vxe-column>
         <vxe-column title="接入状态" width="118"><template #default="{ row }">
           <a-tag :color="row.listening ? 'green' : undefined">{{ row.listening ? '监听就绪' : row.route.config.enabled ? '未监听' : '已停用' }}</a-tag>
+        </template></vxe-column>
+        <vxe-column title="健康检查" width="126"><template #default="{ row }">
+          <a-tooltip :title="healthDetails(row.health)">
+            <a-tag :color="healthLabel(row.health.status).color">{{ healthLabel(row.health.status).title }}</a-tag>
+          </a-tooltip>
         </template></vxe-column>
         <vxe-column title="实时连接" width="100" field="metrics.active" />
         <vxe-column title="安全组" min-width="128"><template #default="{ row }">{{ groupNames.get(row.security_group_id) ?? '未绑定' }}</template></vxe-column>

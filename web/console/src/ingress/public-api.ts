@@ -1,6 +1,21 @@
 import { api } from '../api'
 
 export type PublicKind = 'http' | 'https' | 'tcpmux'
+export type PublicHealthCheck = {
+  kind: 'tcp' | 'http'
+  interval_seconds: number
+  timeout_seconds: number
+  failure_threshold: number
+  path?: string
+  headers?: Record<string, string>
+}
+export type PublicHealth = {
+  status: 'disabled' | 'paused' | 'waiting_for_listener' | 'pending' | 'healthy' | 'degraded' | 'unhealthy'
+  checked_at_ms: number | null
+  consecutive_failures: number
+  reason: 'timeout' | 'backend_connection_failed' | 'invalid_http_response' | 'unexpected_http_status' | null
+  http_status: number | null
+}
 export type PublicDomain = { host: string; owner: string }
 export type PublicRouteConfig = {
   label: string
@@ -17,6 +32,7 @@ export type PublicRouteConfig = {
   response_headers?: Record<string, string>
   force_https?: boolean
   connect_passthrough?: boolean
+  health_check?: PublicHealthCheck | null
 }
 export type PublicRoute = {
   id: string
@@ -29,6 +45,7 @@ export type PublicRouteInfo = {
   route: PublicRoute
   listening: boolean
   security_group_id: string | null
+  health: PublicHealth
   metrics: { active: number; established: string; failed: string; upload: string; download: string }
 }
 export type PublicEndpoints = Record<PublicKind | 'https_terminate', string | null>

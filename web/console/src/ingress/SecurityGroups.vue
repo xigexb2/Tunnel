@@ -3,9 +3,10 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { Checkbox, Modal, message } from 'ant-design-vue'
 import { api, type Mapping } from '../api'
 import {
-  bindSecurity, getDecision, getSecurity,
-  type AccessAction, type SecurityDraft, type SecurityGroup, type SecurityResources,
+  bindSecurity, getDecision, getSecurity, securityProtocols,
+  type AccessAction, type SecurityDraft, type SecurityGroup, type SecurityProbe, type SecurityResources,
 } from './api'
+import SecurityRuleEditor from './SecurityRuleEditor.vue'
 
 const props = defineProps<{ canConfigure: boolean; mappings: Mapping[] }>()
 const resources = ref<SecurityResources>()
@@ -15,11 +16,16 @@ const pageError = ref('')
 const formError = ref('')
 const groupId = ref('')
 const groupName = ref('')
-const testIp = ref('')
+const probe = reactive<SecurityProbe>({ ip: '', protocol: 'tcp', localPort: undefined })
+const protocolOptions = securityProtocols.map(value => ({ value, label: value.toUpperCase() }))
 const decision = ref<Awaited<ReturnType<typeof getDecision>>>()
 const binding = reactive({ path: '', group: '' })
 const draft = reactive<SecurityDraft>({ name: '', description: '', enabled: true, default_action: 'deny', rules: [] })
 const actions = [{ value: 'allow', label: '允许' }, { value: 'deny', label: '拒绝' }]
+const presets = [
+  { value: 'deny', label: '白名单 · 默认拒绝' },
+  { value: 'allow', label: '黑名单 · 默认允许' },
+]
 const actionLabel = (action: AccessAction) => action === 'allow' ? '允许' : '拒绝'
 const groupOptions = computed(() => [
   { value: '', label: '解除绑定' },
@@ -34,8 +40,6 @@ const bindingRows = computed(() => (resources.value?.bindings ?? []).map(row => 
   mapping: props.mappings.find(mapping => mapping.path === row.path)?.label ?? '',
   group: resources.value?.groups.find(group => group.id === row.group_id)?.name ?? row.group_id,
 })))
-let nextRule = 0
-const ruleKeys = ref<number[]>([])
 
 async function refresh() {
   resources.value = await getSecurity()
@@ -65,23 +69,12 @@ function openGroup(row?: SecurityGroup) {
     enabled: row?.enabled ?? true, default_action: row?.default_action ?? 'deny',
     rules: row?.rules.map(rule => ({ ...rule })) ?? [],
   })
-  ruleKeys.value = draft.rules.map(() => ++nextRule)
   open('edit')
 }
 
 function open(kind: NonNullable<typeof dialog.value>) {
   formError.value = ''
   dialog.value = kind
-}
-
-function addRule() {
-  draft.rules.push({ cidr: '', priority: 100, action: 'allow', enabled: true })
-  ruleKeys.value.push(++nextRule)
-}
-
-function removeRule(index: number) {
-  draft.rules.splice(index, 1)
-  ruleKeys.value.splice(index, 1)
 }
 
 function updatePath(path: string) {
@@ -97,7 +90,7 @@ function openBinding(path = '') {
 function openPreview(row: SecurityGroup) {
   groupId.value = row.id
   groupName.value = row.name
-  testIp.value = ''
+  Object.assign(probe, { ip: '', protocol: 'tcp', localPort: undefined })
   decision.value = undefined
   open('preview')
 }
@@ -111,7 +104,20 @@ async function saveGroup() {
     if (!rule.cidr.trim() || !Number.isInteger(rule.priority) || rule.priority < 0 || rule.priority > 65535) {
       throw new Error('请检查第 ' + (index + 1) + ' 条规则的地址和优先级')
     }
-    return { ...rule, cidr: rule.cidr.trim() }
+    const start = rule.port_start ?? undefined
+    const end = rule.port_end ?? undefined
+    if ((start != null && (!Number.isInteger(start) || start < 1 || start > 65535))
+      || (end != null && (start == null || !Number.isInteger(end) || end < start || end > 65535))) {
+      throw new Error('请检查第 ' + (index + 1) + ' 条规则的端口范围')
+    }
+    const remark = rule.remark?.trim()
+    if (remark && (encoder.encode(remark).byteLength > 120 || /\p{Cc}/u.test(remark))) {
+      throw new Error('第 ' + (index + 1) + ' 条规则的备注最多 120 字节，且不能包含控制字符')
+    }
+    return {
+      ...rule, cidr: rule.cidr.trim(), protocol: rule.protocol ?? undefined,
+      port_start: start, port_end: end, remark: remark || undefined,
+    }
   })
   const base = '/security-groups'
   await api(groupId.value ? base + '/' + encodeURIComponent(groupId.value) : base,
@@ -123,8 +129,12 @@ function submit() {
   return run(async () => {
     if (dialog.value === 'preview') {
       decision.value = undefined
-      if (!testIp.value.trim()) throw new Error('请输入要预览的来源 IP')
-      decision.value = await getDecision(groupId.value, testIp.value.trim())
+      if (!probe.ip.trim()) throw new Error('请输入要预览的来源 IP')
+      const port = probe.localPort
+      if (port != null && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+        throw new Error('本地端口须在 1 到 65,535 之间')
+      }
+      decision.value = await getDecision(groupId.value, { ...probe, ip: probe.ip.trim() })
       return
     }
     if (dialog.value === 'binding') {
@@ -169,6 +179,7 @@ function removeGroup(row: SecurityGroup) {
           <a-button v-if="canConfigure" type="primary" :disabled="busy" @click="openGroup()">新建安全组</a-button>
         </a-space>
       </div>
+      <p class="hint">安全组按来源地址、业务协议和网关入口的本地端口判断。绑定到原生映射时，按接入 TCP 或 UDP 数据的来源地址检查。</p>
       <vxe-table :data="resources?.groups ?? []" stripe :row-config="{ keyField: 'id' }" empty-text="暂无安全组">
         <vxe-column field="name" title="名称" min-width="140" show-overflow />
         <vxe-column field="description" title="说明" min-width="160" show-overflow />
@@ -207,7 +218,7 @@ function removeGroup(row: SecurityGroup) {
     <a-modal
       :open="dialog !== undefined"
       :title="dialog === 'preview' ? '预览 ' + groupName : dialog === 'binding' ? '修改映射绑定' : groupId ? '编辑安全组' : '新建安全组'"
-      :width="dialog === 'edit' ? 720 : 500"
+      :width="dialog === 'edit' ? 820 : 520"
       :confirm-loading="busy"
       :closable="!busy"
       :mask-closable="!busy"
@@ -221,48 +232,35 @@ function removeGroup(row: SecurityGroup) {
       <a-form v-if="dialog === 'edit'" :model="draft" layout="vertical" @finish="submit">
         <a-form-item label="名称"><a-input v-model:value="draft.name" aria-label="安全组名称" :maxlength="120" /></a-form-item>
         <a-form-item label="说明"><a-textarea v-model:value="draft.description" aria-label="安全组说明" :maxlength="360" /></a-form-item>
-        <a-form-item label="未命中时的动作"><a-select v-model:value="draft.default_action" aria-label="默认动作" :options="actions" /></a-form-item>
+        <a-form-item label="未命中时的动作" html-for="security-default-action" extra="白名单允许指定来源，黑名单拒绝指定来源。两种方式都可混合添加例外规则。">
+          <a-select id="security-default-action" v-model:value="draft.default_action" :options="presets" :disabled="busy" />
+        </a-form-item>
         <Checkbox v-model:checked="draft.enabled">启用安全组</Checkbox>
         <a-alert v-if="!draft.enabled" message="停用后，绑定的映射将不再由此安全组限制来源地址。" type="warning" show-icon />
-        <div class="section-bar rules-title">
-          <h2>匹配规则</h2>
-          <a-button :disabled="draft.rules.length >= 128" @click="addRule">添加规则</a-button>
-        </div>
-        <p class="hint">优先级数字越小越先匹配。同优先级按表单顺序执行。</p>
-        <div v-for="(rule, index) in draft.rules" :key="ruleKeys[index]" class="rule">
-          <label>
-            来源 IP 或 CIDR
-            <a-input v-model:value="rule.cidr" :aria-label="'规则 ' + (index + 1) + ' 的地址'" placeholder="192.0.2.0/24 或 2001:db8::/32" />
-          </label>
-          <label>
-            优先级
-            <a-input-number v-model:value="rule.priority" :aria-label="'规则 ' + (index + 1) + ' 的优先级'" :min="0" :max="65535" :precision="0" />
-          </label>
-          <label>
-            命中动作
-            <a-select v-model:value="rule.action" :aria-label="'规则 ' + (index + 1) + ' 的动作'" :options="actions" />
-          </label>
-          <a-space>
-            <Checkbox v-model:checked="rule.enabled" :aria-label="'启用第 ' + (index + 1) + ' 条规则'">启用</Checkbox>
-            <a-button danger type="text" :aria-label="'移除第 ' + (index + 1) + ' 条规则'" @click="removeRule(index)">移除</a-button>
-          </a-space>
-        </div>
+        <SecurityRuleEditor v-model="draft.rules" :disabled="busy" :default-action="draft.default_action" />
       </a-form>
-      <a-form v-else-if="dialog === 'preview'" layout="vertical" @submit="submit">
+      <a-form v-else-if="dialog === 'preview'" :model="probe" layout="vertical" @finish="submit">
         <a-form-item label="来源 IP">
-          <a-input v-model:value="testIp" aria-label="要预览的来源 IP" placeholder="192.0.2.10" @update:value="decision = undefined" />
+          <a-input v-model:value="probe.ip" aria-label="要预览的来源 IP" placeholder="192.0.2.10" :disabled="busy" @update:value="decision = undefined" />
+        </a-form-item>
+        <a-form-item label="业务协议" html-for="security-preview-protocol">
+          <a-select id="security-preview-protocol" v-model:value="probe.protocol" :options="protocolOptions" :disabled="busy" @update:value="decision = undefined" />
+        </a-form-item>
+        <a-form-item label="网关入口的本地端口" extra="填写网关实际收到连接的端口。留空时，仅按协议和来源判断，不匹配端口限定规则。">
+          <a-input-number v-model:value="probe.localPort" aria-label="要预览的网关入口端口"
+            :min="1" :max="65535" :precision="0" :disabled="busy" @update:value="decision = undefined" />
         </a-form-item>
         <p v-if="decision" role="status">
           <a-tag :color="decision.action === 'allow' ? 'green' : 'red'">{{ actionLabel(decision.action) }}</a-tag>
-          {{ decision.rule_index == null ? '无规则命中' : '命中第 ' + (decision.rule_index + 1) + ' 条规则' }}
+          {{ !decision.group_enabled ? '安全组已停用' : decision.rule_index == null ? '未命中规则，采用默认动作' : '命中第 ' + (decision.rule_index + 1) + ' 条规则' }}
         </p>
       </a-form>
       <a-form v-else-if="dialog === 'binding'" :model="binding" layout="vertical" @finish="submit">
-        <a-form-item label="映射">
-          <a-select :value="binding.path || undefined" aria-label="选择映射" :options="mappingOptions" show-search option-filter-prop="label" @update:value="updatePath" />
+        <a-form-item label="映射" html-for="security-binding-mapping">
+          <a-select id="security-binding-mapping" :value="binding.path || undefined" :options="mappingOptions" show-search option-filter-prop="label" @update:value="updatePath" />
         </a-form-item>
-        <a-form-item label="安全组">
-          <a-select v-model:value="binding.group" aria-label="选择安全组" :options="groupOptions" />
+        <a-form-item label="安全组" html-for="security-binding-group">
+          <a-select id="security-binding-group" v-model:value="binding.group" :options="groupOptions" />
         </a-form-item>
         <a-alert v-if="binding.path && !binding.group && boundGroups.has(binding.path)" message="解除绑定后，此映射不再由该安全组限制来源地址。" type="warning" show-icon />
       </a-form>
@@ -274,14 +272,6 @@ function removeGroup(row: SecurityGroup) {
 .security-page { display: grid; gap: 16px; }
 .section-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 h2 { margin: 0; font-size: 16px; }
-.rules-title { margin-top: 18px; }
 .hint { color: #526173; }
-.rule { display: grid; grid-template-columns: minmax(190px, 2fr) 100px 112px auto; gap: 12px; align-items: end; padding: 12px 0; border-top: 1px solid #e1e7ef; }
-.rule label { display: grid; gap: 4px; }
-.rule .ant-input-number { width: 100%; }
 .ant-alert { margin-bottom: 8px; }
-@media (max-width: 650px) {
-  .rule { grid-template-columns: 1fr 1fr; }
-  .rule label:first-child { grid-column: 1 / -1; }
-}
 </style>

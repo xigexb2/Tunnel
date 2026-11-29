@@ -25,6 +25,76 @@ impl PublicKind {
     }
 }
 
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PublicHealthKind {
+    Tcp,
+    Http,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicHealthCheck {
+    pub kind: PublicHealthKind,
+    pub interval_seconds: u32,
+    pub timeout_seconds: u32,
+    pub failure_threshold: u16,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+impl PublicHealthCheck {
+    fn normalize(&mut self, route_kind: PublicKind) -> Result<()> {
+        ensure!(
+            (1..=3600).contains(&self.interval_seconds),
+            "健康检查间隔需要 1–3600 秒"
+        );
+        ensure!(
+            (1..=30).contains(&self.timeout_seconds)
+                && self.timeout_seconds <= self.interval_seconds,
+            "健康检查超时需要 1–30 秒且不能超过检查间隔"
+        );
+        ensure!(
+            (1..=20).contains(&self.failure_threshold),
+            "健康检查失败阈值需要 1–20 次"
+        );
+        if self.kind == PublicHealthKind::Tcp {
+            ensure!(
+                self.path.is_none() && self.headers.is_empty(),
+                "TCP 健康检查不支持请求路径和请求头"
+            );
+            return Ok(());
+        }
+        ensure!(
+            route_kind == PublicKind::Http,
+            "HTTP 健康检查需要 HTTP 路由"
+        );
+        let path = self.path.get_or_insert_with(root_path);
+        ensure!(
+            path.starts_with('/')
+                && !path.starts_with("//")
+                && path.len() <= 512
+                && path
+                    .bytes()
+                    .all(|byte| byte.is_ascii_graphic() && byte != b'#')
+                && path.parse::<http::uri::PathAndQuery>().is_ok(),
+            "健康检查路径需要有效的绝对路径，最多 512 字节"
+        );
+        normalize_headers(&mut self.headers)?;
+        ensure!(
+            self.headers
+                .iter()
+                .map(|(name, value)| name.len() + value.len())
+                .sum::<usize>()
+                <= 8192,
+            "健康检查请求头总长度超过 8192 字节"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicRouteConfig {
@@ -50,6 +120,8 @@ pub struct PublicRouteConfig {
     pub force_https: bool,
     #[serde(default)]
     pub connect_passthrough: bool,
+    #[serde(default)]
+    pub health_check: Option<PublicHealthCheck>,
 }
 
 fn root_path() -> String {
@@ -131,7 +203,11 @@ impl PublicRouteConfig {
             };
         }
         normalize_headers(&mut self.request_headers)?;
-        normalize_headers(&mut self.response_headers)
+        normalize_headers(&mut self.response_headers)?;
+        if let Some(check) = &mut self.health_check {
+            check.normalize(self.kind)?;
+        }
+        Ok(())
     }
 }
 

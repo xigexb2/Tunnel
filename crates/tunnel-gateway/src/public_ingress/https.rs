@@ -1,9 +1,9 @@
 //! HTTPS 透传保留 TLS 记录，独立的终止入口按 SNI 提供业务证书
 
-use super::{PublicIngress, http};
+use super::{IngressPeer, PublicIngress, http};
 use anyhow::{Context, Result, ensure};
 use rustls::server::Acceptor;
-use std::{future::Future, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream},
@@ -13,7 +13,7 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 use tunnel_pki as pki;
-use tunnel_storage::PublicKind;
+use tunnel_storage::{PublicKind, SecurityProtocol};
 use tunnel_transport as wire;
 
 mod identity;
@@ -58,7 +58,7 @@ pub(super) async fn run_termination(
             let lifetime = generation.expires_at.saturating_sub(pki::now()).max(0) as u64;
             timeout(
                 Duration::from_secs(lifetime),
-                http::serve(tls, peer.ip(), routing, Some(&name)),
+                http::serve(tls, peer, routing, Some(&name)),
             )
             .await
             .context("当前业务证书代次已到期")?
@@ -72,9 +72,10 @@ pub(super) async fn run_termination(
 
 async fn serve<F, S>(listener: TcpListener, handle: F) -> Result<()>
 where
-    F: Fn(TcpStream, SocketAddr) -> S,
+    F: Fn(TcpStream, IngressPeer) -> S,
     S: Future<Output = Result<()>> + Send + 'static,
 {
+    let local_port = listener.local_addr()?.port();
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut tasks = JoinSet::new();
     loop {
@@ -83,6 +84,7 @@ where
                 let (socket, peer) = result.context("接受 HTTPS 业务连接")?;
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                 wire::tune_tcp(&socket);
+                let peer = IngressPeer { ip: peer.ip(), local_port, protocol: SecurityProtocol::Https };
                 let connection = handle(socket, peer);
                 tasks.spawn(async move {
                     let _permit = permit;
@@ -100,7 +102,7 @@ where
 
 async fn passthrough(
     mut socket: TcpStream,
-    peer: SocketAddr,
+    peer: IngressPeer,
     routing: Arc<PublicIngress>,
 ) -> Result<()> {
     let (name, prefix) = timeout(HANDSHAKE_TIMEOUT, read_hello(&mut socket))
@@ -109,7 +111,7 @@ async fn passthrough(
     let route = match name {
         Some(name) => {
             routing
-                .resolve_stream(PublicKind::Https, &name, None, peer.ip())
+                .resolve_stream(PublicKind::Https, &name, None, peer)
                 .await?
         }
         None => None,
@@ -119,7 +121,7 @@ async fn passthrough(
         timeout(Duration::from_secs(1), socket.write_all(&UNRECOGNIZED_NAME)).await??;
         return Ok(());
     };
-    let mut target = routing.open_tcp(&route, peer.ip()).await?;
+    let mut target = routing.open_tcp(&route).await?;
     timeout(HANDSHAKE_TIMEOUT, target.write_all(&prefix))
         .await
         .context("转发 TLS ClientHello 超时")??;

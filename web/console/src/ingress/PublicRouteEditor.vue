@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { Checkbox } from 'ant-design-vue'
 import type { Device } from '../api'
-import type { PublicEndpoints, PublicKind, PublicRoute, PublicRouteConfig } from './public-api'
+import type { PublicEndpoints, PublicHealthCheck, PublicKind, PublicRoute, PublicRouteConfig } from './public-api'
 
 const props = defineProps<{
   route?: PublicRoute
@@ -25,6 +25,12 @@ const draft = reactive({
   rewriteHost: original?.rewrite_host ?? '', password: '',
   forceHttps: original?.force_https ?? false, passthrough: original?.connect_passthrough ?? false,
   requestHeaders: lines(original?.request_headers), responseHeaders: lines(original?.response_headers),
+  healthKind: original?.health_check?.kind ?? 'off' as 'off' | PublicHealthCheck['kind'],
+  healthInterval: original?.health_check?.interval_seconds ?? 10 as number | null,
+  healthTimeout: original?.health_check?.timeout_seconds ?? 3 as number | null,
+  healthThreshold: original?.health_check?.failure_threshold ?? 3 as number | null,
+  healthPath: original?.health_check?.path ?? '/',
+  healthHeaders: lines(original?.health_check?.headers),
 })
 const validation = ref('')
 const domainOptions = computed(() => props.domains.map(host => ({ label: host, value: host })))
@@ -36,22 +42,52 @@ const protocols: { label: string; value: PublicKind }[] = [
 ]
 const hasListener = computed(() => Boolean(props.endpoints[draft.kind]
   || (draft.kind === 'http' && props.endpoints.https_terminate)))
+const healthOptions = computed(() => [
+  { label: '不启用', value: 'off' },
+  { label: 'TCP 连接', value: 'tcp' },
+  ...(draft.kind === 'http' ? [{ label: 'HTTP 请求', value: 'http' }] : []),
+])
+watch(() => draft.kind, kind => {
+  if (kind !== 'http' && draft.healthKind === 'http') draft.healthKind = 'tcp'
+})
 
 function lines(headers?: Record<string, string>) {
   return Object.entries(headers ?? {}).map(([name, value]) => `${name}: ${value}`).join('\n')
 }
 
-function parseHeaders(raw: string) {
+function parseHeaders(raw: string, label = '改写头') {
   const result: Record<string, string> = Object.create(null)
   for (const line of raw.split('\n')) {
     if (!line.trim()) continue
     const split = line.indexOf(':')
-    if (split <= 0) throw new Error('改写头每行填写一个名称和值，使用冒号分隔')
+    if (split <= 0) throw new Error(`${label}每行填写一个名称和值，使用冒号分隔`)
     const name = line.slice(0, split).trim().toLowerCase()
-    if (!name || Object.hasOwn(result, name)) throw new Error('改写头名称不能为空或重复')
+    if (!name || Object.hasOwn(result, name)) throw new Error(`${label}名称不能为空或重复`)
     result[name] = line.slice(split + 1).trim()
   }
   return result
+}
+
+function healthSettings(): PublicHealthCheck | null {
+  if (draft.healthKind === 'off') return null
+  const { healthKind, healthInterval, healthTimeout, healthThreshold } = draft
+  if (healthInterval == null || healthTimeout == null || healthThreshold == null
+    || ![healthInterval, healthTimeout, healthThreshold].every(Number.isInteger)
+    || healthInterval < 1 || healthInterval > 3600
+    || healthTimeout < 1 || healthTimeout > 30 || healthTimeout > healthInterval
+    || healthThreshold < 1 || healthThreshold > 20) {
+    throw new Error('健康检查间隔、超时和失败阈值须在允许范围内，且超时不能超过间隔')
+  }
+  return {
+    kind: healthKind,
+    interval_seconds: healthInterval,
+    timeout_seconds: healthTimeout,
+    failure_threshold: healthThreshold,
+    ...(healthKind === 'http' ? {
+      path: draft.healthPath.trim() || '/',
+      headers: parseHeaders(draft.healthHeaders, '健康检查请求头'),
+    } : {}),
+  }
 }
 
 function save() {
@@ -79,6 +115,7 @@ function save() {
       force_https: http && draft.forceHttps, connect_passthrough: draft.kind === 'tcpmux' && draft.passthrough,
       request_headers: http ? parseHeaders(draft.requestHeaders) : {},
       response_headers: http ? parseHeaders(draft.responseHeaders) : {},
+      health_check: healthSettings(),
     }, password)
   } catch (reason) {
     validation.value = reason instanceof Error ? reason.message : '表单格式有误'
@@ -155,6 +192,34 @@ function save() {
           </a-form-item>
         </div>
       </template>
+      <a-form-item label="健康检查" html-for="public-health-kind">
+        <a-select id="public-health-kind" v-model:value="draft.healthKind" :options="healthOptions" />
+      </a-form-item>
+      <template v-if="draft.healthKind !== 'off'">
+        <div class="form-trio">
+          <a-form-item label="检查间隔（秒）" html-for="public-health-interval">
+            <a-input-number id="public-health-interval" v-model:value="draft.healthInterval"
+              :min="1" :max="3600" :precision="0" />
+          </a-form-item>
+          <a-form-item label="检查超时（秒）" html-for="public-health-timeout">
+            <a-input-number id="public-health-timeout" v-model:value="draft.healthTimeout"
+              :min="1" :max="30" :precision="0" />
+          </a-form-item>
+          <a-form-item label="连续失败阈值" html-for="public-health-threshold">
+            <a-input-number id="public-health-threshold" v-model:value="draft.healthThreshold"
+              :min="1" :max="20" :precision="0" />
+          </a-form-item>
+        </div>
+        <div v-if="draft.healthKind === 'http'" class="form-pair">
+          <a-form-item label="检查路径" html-for="public-health-path">
+            <a-input id="public-health-path" v-model:value="draft.healthPath" :maxlength="512" placeholder="/health" />
+          </a-form-item>
+          <a-form-item label="检查请求头" html-for="public-health-headers">
+            <a-textarea id="public-health-headers" v-model:value="draft.healthHeaders" :rows="2"
+              placeholder="每行一个，填写名称: 值" />
+          </a-form-item>
+        </div>
+      </template>
       <Checkbox v-model:checked="draft.enabled">启用路由</Checkbox>
     </a-form>
   </a-modal>
@@ -163,5 +228,7 @@ function save() {
 <style scoped>
 .public-route-form { margin-top: 12px; }
 .form-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
-@media (max-width: 560px) { .form-pair { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+.form-trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.form-trio :deep(.ant-input-number) { width: 100%; }
+@media (max-width: 560px) { .form-pair, .form-trio { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 </style>

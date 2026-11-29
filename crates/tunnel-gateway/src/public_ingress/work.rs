@@ -8,7 +8,6 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io,
-    net::IpAddr,
     pin::Pin,
     task::{Context as TaskContext, Poll},
 };
@@ -18,18 +17,14 @@ use tokio::{
     time::timeout,
 };
 use tunnel_protocol::Kind;
-use tunnel_storage::Mapping;
+use tunnel_storage::{Mapping, PublicRoute};
 use tunnel_transport as wire;
 
 const PIPE_CAPACITY: usize = 16 * 1024;
 
 impl PublicIngress {
     /// 等到已认证提供端确认目标可用，再把字节流交给公共入口
-    pub(super) async fn open_tcp(
-        &self,
-        route: &ResolvedRoute,
-        source: IpAddr,
-    ) -> Result<PublicStream> {
+    pub(super) async fn open_tcp(&self, route: &ResolvedRoute) -> Result<PublicStream> {
         let slot = self
             .work_slots
             .clone()
@@ -42,7 +37,7 @@ impl PublicIngress {
                 &route.host,
                 &route.path,
                 route.user.as_deref(),
-                source,
+                route.peer,
             )
             .await?
             .context("公共路由不可用或来源不在安全组允许范围内")?;
@@ -50,27 +45,20 @@ impl PublicIngress {
             persisted.id == route.id && persisted.revision == route.revision,
             "公共路由配置已变更"
         );
+        ensure!(
+            self.endpoints.health(&persisted).status != "unhealthy",
+            "公共路由未通过健康检查"
+        );
         let path = route.runtime_path();
         let (mut revoked, traffic) = self.state.watch_route(&route.owner, &path).await;
         drop(guard);
         let account = self.state.traffic(&route.owner).await;
-        let (name, provider) = (persisted.config.label, persisted.config.provider);
+        let mapping = tcp_mapping(&persisted);
         let device = self
             .state
             .history
-            .device_traffic(&route.owner, &provider)
+            .device_traffic(&route.owner, &mapping.provider)
             .await;
-        let mapping = Mapping {
-            path,
-            label: name,
-            kind: Kind::Tcp.name().into(),
-            provider,
-            visitor: None,
-            port: None,
-            udp_policy: None,
-            target: persisted.config.target.to_string(),
-            enabled: true,
-        };
         let (bound, _) = tokio::select! {
             biased;
             _ = revoked.changed() => bail!("公共路由访问权限已变更"),
@@ -101,6 +89,20 @@ impl PublicIngress {
             }
         });
         Ok(PublicStream { stream, task })
+    }
+}
+
+pub(super) fn tcp_mapping(route: &PublicRoute) -> Mapping {
+    Mapping {
+        path: route.runtime_path(),
+        label: route.config.label.clone(),
+        kind: Kind::Tcp.name().into(),
+        provider: route.config.provider.clone(),
+        visitor: None,
+        port: None,
+        udp_policy: None,
+        target: route.config.target.to_string(),
+        enabled: true,
     }
 }
 

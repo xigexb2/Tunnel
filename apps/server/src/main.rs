@@ -321,7 +321,7 @@ async fn main() -> Result<()> {
                 https_terminate.zip(https_identity_pem),
             )
             .await?;
-            let public_endpoints = public.endpoints;
+            let public_endpoints = public.endpoints.clone();
             let gateway_identity = database.data.join("gateway");
             let db = database.open().await?;
             let default_hash = tokio::task::spawn_blocking(admin::default_password_hash).await??;

@@ -4,7 +4,7 @@ use anyhow::Result;
 use std::net::IpAddr;
 use tunnel_protocol::{Kind, PrivateKind};
 use tunnel_session::State;
-use tunnel_storage::{self as store, Device, Mapping};
+use tunnel_storage::{self as store, Device, Mapping, SecurityProtocol};
 
 pub(super) enum VisitRequest {
     Public(Kind),
@@ -34,6 +34,7 @@ pub(super) async fn authorize_visit(
     path: &str,
     request: &VisitRequest,
     source: IpAddr,
+    local_port: u16,
 ) -> Result<Result<(Mapping, String), &'static str>> {
     const DENIED: &str = "映射不存在、已停用或未授权";
     if device.role != "visitor" {
@@ -55,7 +56,13 @@ pub(super) async fn authorize_visit(
         .db
         .route_access(&owner, path)
         .await?
-        .is_some_and(|access| !access.allows(source))
+        .is_some_and(|access| {
+            let protocol = match request {
+                VisitRequest::Public(kind) => SecurityProtocol::from(*kind),
+                VisitRequest::Private { kind, .. } => SecurityProtocol::from(*kind),
+            };
+            !access.allows_for(source, Some(protocol), Some(local_port))
+        })
     {
         return Ok(Err("来源地址不在安全组允许范围内"));
     }

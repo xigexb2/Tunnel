@@ -38,6 +38,7 @@ const HEADER_BUDGET: usize = 48;
 struct Peer {
     task: Id,
     queue: mpsc::Sender<Vec<u8>>,
+    revoked: watch::Receiver<()>,
 }
 
 pub(super) async fn run(
@@ -76,10 +77,15 @@ pub(super) async fn run(
                 if len > MAX_UDP || peer.port() == 0 || peer.ip().is_multicast() {
                     continue;
                 }
-                if !route.borrow().allows_peer(peer.ip()) {
+                // 来源判定、取消信号与新会话共享同一代路由
+                let current = route.borrow().clone();
+                if !current.allows_peer(peer.ip(), tunnel_storage::SecurityProtocol::Udp) {
                     continue;
                 }
-                if let Some(entry) = peers.get(&peer) {
+                // 已撤销的会话不能接收新规则允许的首包。
+                if let Some(entry) = peers.get(&peer).filter(|entry| {
+                    matches!(entry.revoked.has_changed(), Ok(false))
+                }) {
                     match entry.queue.try_reserve() {
                         Ok(slot) => {
                             slot.send(Frame::Datagram(&buffer[..len]).encode());
@@ -88,8 +94,8 @@ pub(super) async fn run(
                         Err(mpsc::error::TrySendError::Full(())) => continue,
                         Err(mpsc::error::TrySendError::Closed(())) => {}
                     }
-                    peers.remove(&peer);
                 }
+                peers.remove(&peer);
                 if tasks.len() >= PER_PORT_PEERS {
                     continue;
                 }
@@ -98,8 +104,8 @@ pub(super) async fn run(
                 if queue.try_send(Frame::Datagram(&buffer[..len]).encode()).is_err() {
                     continue;
                 }
-                let current = route.borrow().clone();
                 let socket = listener.clone();
+                let revoked = current.revoked.clone();
                 let task = tasks.spawn(async move {
                     let _permit = permit;
                     if let Err(error) = forward(&socket, peer, current, receiver).await {
@@ -107,7 +113,7 @@ pub(super) async fn run(
                     }
                     peer
                 });
-                peers.insert(peer, Peer { task: task.id(), queue });
+                peers.insert(peer, Peer { task: task.id(), queue, revoked });
             }
         }
     }

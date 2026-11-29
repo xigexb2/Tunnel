@@ -43,6 +43,17 @@ impl Database {
         )).bind(owner).bind(id).fetch_optional(&self.pool).await?)
     }
 
+    /// 按主键分页扫描启用的路由，避免调度器一次读取全部账号的配置。
+    pub async fn public_routes_for_health(&self, after_id: &str) -> Result<Vec<PublicRoute>> {
+        Ok(sqlx::query_as(&self.sql(
+            "SELECT id,owner,revision,settings,password_hash FROM public_routes \
+             WHERE id>? AND enabled=1 ORDER BY id LIMIT 128",
+        ))
+        .bind(after_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// 域名授权是外键，查询主机时最多取一个账号的 128 条已启用路由
     pub async fn public_routes_for_host(
         &self,

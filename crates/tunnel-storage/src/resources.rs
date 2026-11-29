@@ -3,7 +3,9 @@
 mod ports;
 mod security;
 pub use ports::{PortAvailability, PortGroup, PortGroupInput, PortPoolEntry, PortScope};
-pub use security::{AccessAction, AccessPolicy, SecurityGroup, SecurityGroupInput, SecurityRule};
+pub use security::{
+    AccessAction, AccessPolicy, SecurityGroup, SecurityGroupInput, SecurityProtocol, SecurityRule,
+};
 
 pub(super) const RESOURCE_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS ingress_port_groups (

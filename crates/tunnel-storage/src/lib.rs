@@ -17,12 +17,12 @@ mod schema;
 mod visitor_operations;
 pub use accounts::Account;
 pub use public_ingress::{
-    PublicDomain, PublicKind, PublicRoute, PublicRouteConfig, normalize_public_domain,
-    normalize_public_host,
+    PublicDomain, PublicHealthCheck, PublicHealthKind, PublicKind, PublicRoute, PublicRouteConfig,
+    normalize_public_domain, normalize_public_host,
 };
 pub use resources::{
     AccessAction, AccessPolicy, PortAvailability, PortGroup, PortGroupInput, PortPoolEntry,
-    PortScope, SecurityGroup, SecurityGroupInput, SecurityRule,
+    PortScope, SecurityGroup, SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
 use schema::SCHEMA;
 pub use visitor_operations::{VisitorAccess, VisitorInput};

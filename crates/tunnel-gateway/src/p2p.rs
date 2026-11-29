@@ -50,6 +50,7 @@ pub(super) struct Peer {
     pub(super) certificate: String,
     pub(super) expires: i64,
     pub(super) source: IpAddr,
+    pub(super) local_port: u16,
 }
 
 struct PendingProvider {
@@ -199,11 +200,19 @@ impl P2pIngress {
             secret,
         };
         let guard = state.mapping_gate.read().await;
-        let (mapping, owner) =
-            match authorize_visit(state, &visitor.device, path, &request, visitor.source).await? {
-                Ok(route) => route,
-                Err(message) => return reject(&mut visitor.socket, message).await,
-            };
+        let (mapping, owner) = match authorize_visit(
+            state,
+            &visitor.device,
+            path,
+            &request,
+            visitor.source,
+            visitor.local_port,
+        )
+        .await?
+        {
+            Ok(route) => route,
+            Err(message) => return reject(&mut visitor.socket, message).await,
+        };
         let (mut access, metrics) = state
             .watch_visitor_route(&owner, path, &visitor.device.id)
             .await;

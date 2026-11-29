@@ -1,14 +1,17 @@
-//! 来源规则按优先级计算，默认动作直接参与决策。
+//! 按来源、业务协议和本地目的端口匹配安全组规则。
 
-use crate::{Database, row};
+use crate::{Database, PublicKind, row};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Row, any::AnyRow};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use tunnel_protocol::{Kind, PrivateKind};
 use uuid::Uuid;
 
 const MAX_SECURITY_GROUPS: i64 = 256;
 const MAX_RULES: usize = 128;
+const MAX_REMARK_BYTES: usize = 120;
+const MAX_RULES_JSON_BYTES: usize = 65_535;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +37,49 @@ impl AccessAction {
     }
 }
 
+/// 匹配映射的业务类别，同一个类别可经不同入口承载。
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SecurityProtocol {
+    Tcp,
+    Udp,
+    Http,
+    Https,
+    Tcpmux,
+    Stcp,
+    Sudp,
+    Xtcp,
+}
+
+impl From<Kind> for SecurityProtocol {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Tcp => Self::Tcp,
+            Kind::Udp => Self::Udp,
+        }
+    }
+}
+
+impl From<PrivateKind> for SecurityProtocol {
+    fn from(kind: PrivateKind) -> Self {
+        match kind {
+            PrivateKind::Stcp => Self::Stcp,
+            PrivateKind::Sudp => Self::Sudp,
+            PrivateKind::Xtcp => Self::Xtcp,
+        }
+    }
+}
+
+impl From<PublicKind> for SecurityProtocol {
+    fn from(kind: PublicKind) -> Self {
+        match kind {
+            PublicKind::Http => Self::Http,
+            PublicKind::Https => Self::Https,
+            PublicKind::Tcpmux => Self::Tcpmux,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecurityRule {
@@ -41,6 +87,14 @@ pub struct SecurityRule {
     pub priority: u16,
     pub action: AccessAction,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<SecurityProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_start: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_end: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remark: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -64,11 +118,13 @@ pub struct SecurityGroup {
 
 impl FromRow<'_, AnyRow> for SecurityGroup {
     fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        let rules = serde_json::from_str(&row::utf8(row, "rules")?).map_err(|source| {
-            sqlx::Error::ColumnDecode {
-                index: "rules".into(),
-                source: Box::new(source),
-            }
+        let raw = row::utf8(row, "rules")?;
+        if raw.len() > MAX_RULES_JSON_BYTES {
+            return Err(sqlx::Error::Protocol("安全组规则超过存储上限".into()));
+        }
+        let rules = serde_json::from_str(&raw).map_err(|source| sqlx::Error::ColumnDecode {
+            index: "rules".into(),
+            source: Box::new(source),
         })?;
         Ok(Self {
             id: row.try_get("id")?,
@@ -92,6 +148,7 @@ enum Network {
 impl Network {
     fn parse(cidr: &str) -> Result<Self> {
         let cidr = cidr.trim();
+        ensure!(cidr.len() <= 64, "CIDR 地址过长");
         let (ip, prefix) = match cidr.split_once('/') {
             Some((ip, prefix)) => (ip, Some(prefix.parse::<u8>().context("CIDR 前缀无效")?)),
             None => (cidr, None),
@@ -127,9 +184,78 @@ impl Network {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DestinationPorts {
+    start: u16,
+    end: u16,
+}
+
+impl DestinationPorts {
+    fn parse(start: Option<u16>, end: Option<u16>) -> Result<Option<Self>> {
+        let Some(start) = start else {
+            ensure!(end.is_none(), "设置结束端口前须指定起始端口");
+            return Ok(None);
+        };
+        let end = end.unwrap_or(start);
+        ensure!(
+            start != 0 && end >= start,
+            "端口范围须在 1–65535 且结束端口不小于起始端口"
+        );
+        Ok(Some(Self { start, end }))
+    }
+
+    fn contains(self, port: u16) -> bool {
+        (self.start..=self.end).contains(&port)
+    }
+}
+
+#[derive(Clone)]
+struct CompiledRule {
+    index: usize,
+    priority: u16,
+    network: Network,
+    protocol: Option<SecurityProtocol>,
+    ports: Option<DestinationPorts>,
+    action: AccessAction,
+}
+
+impl CompiledRule {
+    fn compile(index: usize, rule: &SecurityRule) -> Result<Self> {
+        ensure!(
+            rule.remark.as_ref().is_none_or(|remark| {
+                remark.len() <= MAX_REMARK_BYTES && !remark.chars().any(char::is_control)
+            }),
+            "规则备注最多 120 字节，且不能包含控制字符"
+        );
+        Ok(Self {
+            index,
+            priority: rule.priority,
+            network: Network::parse(&rule.cidr)?,
+            protocol: rule.protocol,
+            ports: DestinationPorts::parse(rule.port_start, rule.port_end)?,
+            action: rule.action,
+        })
+    }
+
+    fn matches(
+        &self,
+        ip: IpAddr,
+        protocol: Option<SecurityProtocol>,
+        local_port: Option<u16>,
+    ) -> bool {
+        self.network.contains(ip)
+            && self
+                .protocol
+                .is_none_or(|expected| protocol == Some(expected))
+            && self
+                .ports
+                .is_none_or(|ports| local_port.is_some_and(|port| ports.contains(port)))
+    }
+}
+
 #[derive(Clone)]
 pub struct AccessPolicy {
-    rules: Vec<(usize, Network, AccessAction)>,
+    rules: Vec<CompiledRule>,
     default: AccessAction,
 }
 
@@ -143,13 +269,14 @@ impl AccessPolicy {
         ensure!(config.rules.len() <= MAX_RULES, "每个安全组最多 128 条规则");
         let mut rules = Vec::with_capacity(config.rules.len());
         for (index, rule) in config.rules.iter().enumerate() {
-            let network = Network::parse(&rule.cidr)?;
+            let compiled = CompiledRule::compile(index, rule)
+                .with_context(|| format!("第 {} 条安全组规则无效", index + 1))?;
             if config.enabled && rule.enabled {
-                rules.push((index, network, rule.action));
+                rules.push(compiled);
             }
         }
-        // 稳定排序让同优先级规则按页面顺序生效。
-        rules.sort_by_key(|(index, _, _)| config.rules[*index].priority);
+        // 优先级数值较小的规则优先，同优先级按配置顺序生效。
+        rules.sort_unstable_by_key(|rule| (rule.priority, rule.index));
         Ok(Self {
             rules,
             default: if config.enabled {
@@ -160,19 +287,38 @@ impl AccessPolicy {
         })
     }
 
-    pub fn decision(&self, ip: IpAddr) -> (AccessAction, Option<usize>) {
+    /// 返回动作和首条命中规则在原配置中的索引，未知协议或端口仅匹配不限规则。
+    pub fn decision_for(
+        &self,
+        ip: IpAddr,
+        protocol: Option<SecurityProtocol>,
+        local_port: Option<u16>,
+    ) -> (AccessAction, Option<usize>) {
         let ip = ip.to_canonical();
         self.rules
             .iter()
-            .find(|(_, network, _)| network.contains(ip))
-            .map_or((self.default, None), |(index, _, action)| {
-                (*action, Some(*index))
-            })
+            .find(|rule| rule.matches(ip, protocol, local_port))
+            .map_or((self.default, None), |rule| (rule.action, Some(rule.index)))
     }
 
-    pub fn allows(&self, ip: IpAddr) -> bool {
-        self.decision(ip).0 == AccessAction::Allow
+    pub fn allows_for(
+        &self,
+        ip: IpAddr,
+        protocol: Option<SecurityProtocol>,
+        local_port: Option<u16>,
+    ) -> bool {
+        self.decision_for(ip, protocol, local_port).0 == AccessAction::Allow
     }
+}
+
+fn validate_and_encode(config: &SecurityGroupInput) -> Result<String> {
+    AccessPolicy::compile(config)?;
+    let encoded = serde_json::to_string(&config.rules)?;
+    ensure!(
+        encoded.len() <= MAX_RULES_JSON_BYTES,
+        "安全组规则超过存储上限"
+    );
+    Ok(encoded)
 }
 
 #[derive(FromRow, Serialize)]
@@ -199,7 +345,7 @@ impl Database {
         owner: &str,
         config: SecurityGroupInput,
     ) -> Result<SecurityGroup> {
-        AccessPolicy::compile(&config)?;
+        let rules = validate_and_encode(&config)?;
         let count: i64 = sqlx::query_scalar(
             &self.sql("SELECT COUNT(*) FROM ingress_security_groups WHERE owner=?"),
         )
@@ -212,7 +358,7 @@ impl Database {
             "INSERT INTO ingress_security_groups(owner,id,name,description,enabled,default_action,rules)              VALUES(?,?,?,?,?,?,?)",
         )).bind(owner).bind(&id).bind(config.name.trim()).bind(&config.description)
             .bind(i64::from(config.enabled)).bind(config.default_action.name())
-            .bind(serde_json::to_string(&config.rules)?).execute(&self.pool).await?;
+            .bind(rules).execute(&self.pool).await?;
         Ok(SecurityGroup { id, config })
     }
 
@@ -222,14 +368,14 @@ impl Database {
         id: &str,
         config: &SecurityGroupInput,
     ) -> Result<bool> {
-        AccessPolicy::compile(config)?;
+        let rules = validate_and_encode(config)?;
         let Some(_) = self.security_group(owner, id).await? else {
             return Ok(false);
         };
         sqlx::query(&self.sql(
             "UPDATE ingress_security_groups SET name=?,description=?,enabled=?,default_action=?,rules=?              WHERE owner=? AND id=?",
         )).bind(config.name.trim()).bind(&config.description).bind(i64::from(config.enabled))
-            .bind(config.default_action.name()).bind(serde_json::to_string(&config.rules)?)
+            .bind(config.default_action.name()).bind(rules)
             .bind(owner).bind(id).execute(&self.pool).await?;
         Ok(true)
     }

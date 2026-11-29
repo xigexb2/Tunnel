@@ -36,7 +36,7 @@ pub use datagram_relay::RelayListeners;
 pub use native::{NativeConfig, NativeIngress, PortChange, PortError};
 pub use p2p::P2pIngress;
 use private_access::{VisitRequest, authorize_visit};
-pub use public_ingress::{PublicEndpoints, PublicListeners};
+pub use public_ingress::{HealthSnapshot, PublicEndpoints, PublicListeners};
 use relay::{FlowMetrics, Mode, relay};
 
 #[derive(Clone, Copy, Debug)]
@@ -147,6 +147,7 @@ async fn accept(
     token: &wire::TransportToken,
 ) -> Result<()> {
     let source = tcp.peer_addr()?;
+    let local_port = tcp.local_addr()?.port();
     let server_expires = config.expires_at;
     ensure!(server_expires > pki::now(), "服务端证书已过期");
     // 报名使用独立 CA，证书不作为正式设备身份查询。
@@ -297,6 +298,7 @@ async fn accept(
                 certificate: fingerprint,
                 expires,
                 source: source.ip(),
+                local_port,
             };
             p2p.provider(&state, access_id, trust, peer).await
         }
@@ -307,6 +309,7 @@ async fn accept(
                 certificate: fingerprint,
                 expires,
                 source: source.ip(),
+                local_port,
             };
             p2p.visitor(
                 &state,
@@ -336,6 +339,7 @@ async fn accept(
                 device_use,
                 udp_session: capabilities.udp_session,
                 source: source.ip(),
+                local_port,
                 fallback: None,
             };
             visit(state, socket, device, &path, options).await
@@ -347,6 +351,7 @@ async fn accept(
                 device_use,
                 udp_session: capabilities.udp_session,
                 source: source.ip(),
+                local_port,
                 fallback: capabilities
                     .p2p_attempt
                     .filter(|_| kind == PrivateKind::Xtcp)
@@ -521,6 +526,7 @@ struct VisitOptions<'a> {
     device_use: DeviceUse,
     udp_session: bool,
     source: IpAddr,
+    local_port: u16,
     fallback: Option<(&'a P2pIngress, Uuid, &'a str)>,
 }
 
@@ -536,23 +542,25 @@ async fn visit(
         expires,
         udp_session,
         source,
+        local_port,
         device_use,
         fallback,
     } = options;
     let guard = state.mapping_gate.read().await;
-    let (mapping, owner) = match authorize_visit(&state, &device, path, &request, source).await? {
-        Ok(route) => route,
-        Err(message) => {
-            drop(guard);
-            return wire::send(
-                &mut socket,
-                &Response::Error {
-                    message: message.into(),
-                },
-            )
-            .await;
-        }
-    };
+    let (mapping, owner) =
+        match authorize_visit(&state, &device, path, &request, source, local_port).await? {
+            Ok(route) => route,
+            Err(message) => {
+                drop(guard);
+                return wire::send(
+                    &mut socket,
+                    &Response::Error {
+                        message: message.into(),
+                    },
+                )
+                .await;
+            }
+        };
     let require_udp_session = matches!(
         &request,
         VisitRequest::Private {

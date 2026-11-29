@@ -13,7 +13,7 @@ use std::{net::IpAddr, sync::Arc};
 use tunnel_authorization::Permission;
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
-use tunnel_storage::{AccessPolicy, PortGroupInput, SecurityGroupInput};
+use tunnel_storage::{AccessPolicy, PortGroupInput, SecurityGroupInput, SecurityProtocol};
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
@@ -293,23 +293,32 @@ async fn update_security_group(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    let owner = &account.username;
-    let _guard = state.mapping_gate.write().await;
-    let paths = state
-        .db
-        .security_group_routes(owner, &id)
-        .await
-        .map_err(failure)?;
-    if !state
-        .db
-        .update_security_group(owner, &id, &input)
-        .await
-        .map_err(failure)?
-    {
-        return Err(not_found("安全组不存在"));
-    }
-    refresh_access(&state, &native, owner, paths).await?;
-    Ok(Json(json!({ "updated": true })))
+    let access = AccessPolicy::compile(&input).map_err(failure)?;
+    let guard = state.mapping_gate.clone().write_owned().await;
+    // HTTP 请求断开后仍需完成已经开始的持久化和运行态发布。
+    tokio::spawn(async move {
+        let _guard = guard;
+        let owner = &account.username;
+        let paths = state
+            .db
+            .security_group_routes(owner, &id)
+            .await
+            .map_err(failure)?;
+        if !state
+            .db
+            .update_security_group(owner, &id, &input)
+            .await
+            .map_err(failure)?
+        {
+            return Err(not_found("安全组不存在"));
+        }
+        native
+            .refresh_access(&state, owner, &paths, Some(access))
+            .await;
+        Ok(Json(json!({ "updated": true })))
+    })
+    .await
+    .map_err(failure)?
 }
 
 async fn delete_security_group(
@@ -320,43 +329,35 @@ async fn delete_security_group(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    let owner = &account.username;
-    let _guard = state.mapping_gate.write().await;
-    let paths = state
-        .db
-        .security_group_routes(owner, &id)
-        .await
-        .map_err(failure)?;
-    if !state
-        .db
-        .delete_security_group(owner, &id)
-        .await
-        .map_err(failure)?
-    {
-        return Err(not_found("安全组不存在"));
-    }
-    refresh_access(&state, &native, owner, paths).await?;
-    Ok(Json(json!({ "deleted": true })))
-}
-
-async fn refresh_access(
-    state: &Arc<State>,
-    native: &NativeIngress,
-    owner: &str,
-    paths: Vec<String>,
-) -> Result<(), ApiError> {
-    let mut first_error = None;
-    for path in paths {
-        if let Err(error) = native.refresh_access(state, owner, &path).await {
-            first_error.get_or_insert_with(|| failure(error));
+    let guard = state.mapping_gate.clone().write_owned().await;
+    tokio::spawn(async move {
+        let _guard = guard;
+        let owner = &account.username;
+        let paths = state
+            .db
+            .security_group_routes(owner, &id)
+            .await
+            .map_err(failure)?;
+        if !state
+            .db
+            .delete_security_group(owner, &id)
+            .await
+            .map_err(failure)?
+        {
+            return Err(not_found("安全组不存在"));
         }
-    }
-    first_error.map_or(Ok(()), Err)
+        native.refresh_access(&state, owner, &paths, None).await;
+        Ok(Json(json!({ "deleted": true })))
+    })
+    .await
+    .map_err(failure)?
 }
 
 #[derive(Deserialize)]
 struct ScanAddress {
     ip: IpAddr,
+    protocol: Option<SecurityProtocol>,
+    local_port: Option<u16>,
 }
 
 async fn preview(
@@ -366,6 +367,13 @@ async fn preview(
     Query(address): Query<ScanAddress>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    if address.local_port == Some(0) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "入口端口必须为 1 至 65535",
+        ));
+    }
+    let _guard = state.mapping_gate.read().await;
     let row = state
         .db
         .security_group(&account.username, &id)
@@ -373,8 +381,13 @@ async fn preview(
         .map_err(failure)?
         .ok_or_else(|| not_found("安全组不存在"))?;
     let policy = AccessPolicy::compile(&row.config).map_err(failure)?;
-    let (action, rule) = policy.decision(address.ip);
-    Ok(Json(json!({ "action": action, "rule_index": rule })))
+    let (action, rule) = policy.decision_for(address.ip, address.protocol, address.local_port);
+    Ok(Json(json!({
+        "action": action,
+        "rule_index": rule,
+        "matched_rule": rule.and_then(|index| row.config.rules.get(index)),
+        "group_enabled": row.config.enabled,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -392,38 +405,41 @@ async fn bind_security_group(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    let owner = &account.username;
     let path = format!("/{path}");
-    let _guard = state.mapping_gate.write().await;
-    if state
-        .db
-        .mapping(owner, &path)
-        .await
-        .map_err(failure)?
-        .is_none()
-    {
-        return Err(not_found("映射不存在"));
-    }
-    if let Some(id) = input.group_id.as_deref()
-        && state
+    let guard = state.mapping_gate.clone().write_owned().await;
+    tokio::spawn(async move {
+        let _guard = guard;
+        let owner = &account.username;
+        if state
             .db
-            .security_group(owner, id)
+            .mapping(owner, &path)
             .await
             .map_err(failure)?
             .is_none()
-    {
-        return Err(not_found("安全组不存在"));
-    }
-    state
-        .db
-        .update_security_binding(owner, &path, input.group_id.as_deref())
-        .await
-        .map_err(failure)?;
-    native
-        .refresh_access(&state, owner, &path)
-        .await
-        .map_err(failure)?;
-    Ok(Json(json!({ "group_id": input.group_id })))
+        {
+            return Err(not_found("映射不存在"));
+        }
+        let access = if let Some(id) = input.group_id.as_deref() {
+            let group = state
+                .db
+                .security_group(owner, id)
+                .await
+                .map_err(failure)?
+                .ok_or_else(|| not_found("安全组不存在"))?;
+            Some(AccessPolicy::compile(&group.config).map_err(failure)?)
+        } else {
+            None
+        };
+        state
+            .db
+            .update_security_binding(owner, &path, input.group_id.as_deref())
+            .await
+            .map_err(failure)?;
+        native.refresh_access(&state, owner, &[path], access).await;
+        Ok(Json(json!({ "group_id": input.group_id })))
+    })
+    .await
+    .map_err(failure)?
 }
 
 fn not_found(message: &'static str) -> ApiError {

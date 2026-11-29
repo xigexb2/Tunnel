@@ -1,6 +1,6 @@
 //! TCPMUX 入口使用 CONNECT 目标和代理用户名选择已注册的转发路由
 
-use std::{io, net::IpAddr, sync::Arc, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use tokio::{
@@ -11,10 +11,10 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tokio_tungstenite::tungstenite::http::uri::Authority;
-use tunnel_storage::PublicKind;
+use tunnel_storage::{PublicKind, SecurityProtocol};
 use tunnel_transport::tune_tcp;
 
-use super::{PublicIngress, basic};
+use super::{IngressPeer, PublicIngress, basic};
 
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
@@ -35,6 +35,7 @@ const UNAVAILABLE: &[u8] =
     b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 
 pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> Result<()> {
+    let local_port = listener.local_addr()?.port();
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut tasks = JoinSet::new();
     loop {
@@ -45,7 +46,8 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
                     let routing = routing.clone();
                     tasks.spawn(async move {
                         let _permit = permit;
-                        if let Err(error) = connect(tcp, peer.ip(), &routing).await {
+                        let peer = IngressPeer { ip: peer.ip(), local_port, protocol: SecurityProtocol::Tcpmux };
+                        if let Err(error) = connect(tcp, peer, &routing).await {
                             tracing::debug!(%error, "TCPMUX 连接已结束");
                         }
                     });
@@ -62,7 +64,7 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
     }
 }
 
-async fn connect(mut tcp: TcpStream, source: IpAddr, routing: &PublicIngress) -> Result<()> {
+async fn connect(mut tcp: TcpStream, peer: IngressPeer, routing: &PublicIngress) -> Result<()> {
     tune_tcp(&tcp);
     let (bytes, head_end) = match timeout(HANDSHAKE_TIMEOUT, read_head(&mut tcp)).await {
         Ok(Ok(head)) => head,
@@ -83,7 +85,7 @@ async fn connect(mut tcp: TcpStream, source: IpAddr, routing: &PublicIngress) ->
                 .credentials
                 .as_ref()
                 .map(|claim| claim.username.as_str()),
-            source,
+            peer,
         )
         .await;
     let route = match route {
@@ -102,7 +104,7 @@ async fn connect(mut tcp: TcpStream, source: IpAddr, routing: &PublicIngress) ->
             return reply(&mut tcp, UNAVAILABLE).await;
         }
     }
-    let mut work = match routing.open_tcp(&route, source).await {
+    let mut work = match routing.open_tcp(&route).await {
         Ok(work) => work,
         Err(error) => {
             tracing::debug!(%error, "TCPMUX 目标当前不可用");

@@ -19,7 +19,19 @@ export type PortResources = {
   providers: { id: string; owner: string; label: string }[]
 }
 export type AccessAction = 'allow' | 'deny'
-export type Rule = { cidr: string; priority: number; action: AccessAction; enabled: boolean }
+export const securityProtocols = ['tcp', 'udp', 'http', 'https', 'tcpmux', 'stcp', 'sudp', 'xtcp'] as const
+export type SecurityProtocol = typeof securityProtocols[number]
+export type Rule = {
+  cidr: string
+  priority: number
+  action: AccessAction
+  enabled: boolean
+  protocol?: SecurityProtocol | null
+  port_start?: number | null
+  port_end?: number | null
+  remark?: string | null
+}
+export type SecurityProbe = { ip: string; protocol: SecurityProtocol; localPort?: number | null }
 export type SecurityDraft = {
   name: string
   description: string
@@ -36,9 +48,10 @@ export const getPortOptions = (provider: string, kind: string) => {
   const query = new URLSearchParams({ provider, kind, include_policy: 'true' })
   return api<{ required: boolean; ports: { port: number; group_name: string }[] }>(`/port-resources/available?${query}`)
 }
-export const getDecision = (id: string, ip: string) => {
-  const query = new URLSearchParams({ ip })
-  return api<{ action: AccessAction; rule_index: number | null }>(`/security-groups/${id}/preview?${query}`)
+export const getDecision = (id: string, probe: SecurityProbe) => {
+  const query = new URLSearchParams({ ip: probe.ip, protocol: probe.protocol })
+  if (probe.localPort != null) query.set('local_port', String(probe.localPort))
+  return api<{ action: AccessAction; rule_index: number | null; group_enabled: boolean }>(`/security-groups/${encodeURIComponent(id)}/preview?${query}`)
 }
 export const bindSecurity = (path: string, groupId: string | null) => {
   const encodedPath = path.split('/').map(encodeURIComponent).join('/')
