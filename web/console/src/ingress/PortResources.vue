@@ -1,0 +1,325 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { Checkbox, Modal, Pagination, message } from 'ant-design-vue'
+import { api, type Account } from '../api'
+import { getPorts, type PortGroup, type PortGroupDraft, type PortResources } from './api'
+
+const props = defineProps<{ accounts: Account[]; nativeEnabled: boolean }>()
+const resources = ref<PortResources>()
+const busy = ref(false)
+const readyError = ref('')
+const formError = ref('')
+const groupDialog = ref(false)
+const entriesDialog = ref<'add' | 'move' | null>(null)
+const groupId = ref('')
+const batchGroup = ref('')
+const batchText = ref('')
+const filter = ref('')
+const filterGroup = ref<string>()
+const page = ref(1)
+const selected = ref<number[]>([])
+const pageSize = 40
+const draft = reactive<PortGroupDraft>({ name: '', enabled: true, scope: 'global', assignee: '' })
+const scopeOptions = [
+  { value: 'global', label: '所有账号' },
+  { value: 'account', label: '指定账号' },
+  { value: 'provider', label: '指定提供端设备' },
+]
+const groupOptions = computed(() => resources.value?.groups.map(row => ({ value: row.id, label: row.name })) ?? [])
+const assignees = computed(() => draft.scope === 'account'
+  ? props.accounts.map(row => ({ value: row.username, label: row.username }))
+  : resources.value?.providers.map(row => ({ value: row.id, label: `${row.label}（${row.owner}）` })) ?? [])
+const filtered = computed(() => resources.value?.entries.filter(row =>
+  (!filterGroup.value || row.group_id === filterGroup.value)
+  && String(row.port).includes(filter.value.trim()),
+) ?? [])
+const pageRows = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const selectedSet = computed(() => new Set(selected.value))
+
+function explain(reason: unknown) {
+  return reason instanceof Error ? reason.message : '操作失败，请重试'
+}
+
+async function refresh() {
+  resources.value = await getPorts()
+  const existing = new Set(resources.value.entries.map(row => row.port))
+  selected.value = selected.value.filter(port => existing.has(port))
+  page.value = Math.min(page.value, Math.max(1, Math.ceil(filtered.value.length / pageSize)))
+}
+
+async function run(action: () => Promise<void>, dialog = false) {
+  if (busy.value) return
+  const error = dialog ? formError : readyError
+  error.value = ''
+  busy.value = true
+  try {
+    await action()
+  } catch (reason) {
+    error.value = explain(reason)
+  } finally {
+    busy.value = false
+  }
+}
+
+onMounted(() => void run(refresh))
+
+function openGroup(row?: PortGroup) {
+  groupId.value = row?.id ?? ''
+  Object.assign(draft, {
+    name: row?.name ?? '', enabled: row?.enabled ?? true,
+    scope: row?.scope ?? 'global', assignee: row?.assignee ?? '',
+  })
+  formError.value = ''
+  groupDialog.value = true
+}
+
+function saveGroup() {
+  return run(async () => {
+    const name = draft.name.trim()
+    const assignee = draft.scope === 'global' ? '' : draft.assignee
+    if (!name || (draft.scope !== 'global' && !assignee)) {
+      throw new Error('请填写组名，并选择授权目标')
+    }
+    await api('/port-resources/groups' + (groupId.value ? '/' + groupId.value : ''), groupId.value ? 'PUT' : 'POST', {
+      ...draft, name, assignee,
+    })
+    groupDialog.value = false
+    await refresh()
+    message.success('端口组已保存')
+  }, true)
+}
+
+function removeGroup(row: PortGroup) {
+  Modal.confirm({
+    title: `删除「${row.name}」？`,
+    content: '组内端口将移到默认全局组，所有账号都可使用其中已启用且未占用的端口。',
+    okText: '删除', okType: 'danger',
+    onOk: () => run(async () => {
+      await api('/port-resources/groups/' + row.id, 'DELETE')
+      if (filterGroup.value === row.id) filterGroup.value = undefined
+      await refresh()
+      message.success('端口组已删除')
+    }),
+  })
+}
+
+function changeRequired() {
+  const required = !resources.value?.required
+  Modal.confirm({
+    title: required ? '启用端口池约束？' : '允许使用池外端口？',
+    content: required
+      ? '池外映射会停止监听，已有会话将断开。'
+      : '可使用服务端白名单内的池外端口，端口池内的分组限制仍然生效。',
+    onOk: () => run(async () => {
+      await api('/port-resources/required', 'PUT', { required })
+      await refresh()
+      message.success('端口池策略已更新')
+    }),
+  })
+}
+
+function selectPort(port: number, checked: boolean) {
+  if (checked && selected.value.length === 2048) {
+    message.warning('每次最多操作 2048 个端口')
+    return
+  }
+  selected.value = checked ? [...selected.value, port] : selected.value.filter(value => value !== port)
+}
+
+function openBatch(mode: 'add' | 'move') {
+  batchGroup.value = mode === 'add' ? resources.value?.groups.find(row => row.builtin)?.id ?? '' : ''
+  batchText.value = ''
+  formError.value = ''
+  entriesDialog.value = mode
+}
+
+function parsePorts(input: string) {
+  const ports = new Set<number>()
+  for (const token of input.trim().split(/[\s,，]+/)) {
+    const match = /^(\d{1,5})(?:\s*-\s*(\d{1,5}))?$/.exec(token)
+    if (!match) throw new Error('请输入端口或范围，例如 8080, 9000-9010')
+    const first = Number(match[1])
+    const last = Number(match[2] ?? match[1])
+    if (first < 1 || last < first || last > 65535 || ports.size + last - first + 1 > 2048) {
+      throw new Error('仅支持 1 至 65535，每次最多添加 2048 个端口')
+    }
+    for (let port = first; port <= last; port += 1) {
+      if (ports.has(port)) throw new Error(`端口 ${port} 重复`)
+      ports.add(port)
+    }
+  }
+  return [...ports]
+}
+
+function saveBatch() {
+  return run(async () => {
+    if (!batchGroup.value) throw new Error('请选择目标端口组')
+    const adding = entriesDialog.value === 'add'
+    const ports = adding ? parsePorts(batchText.value) : selected.value
+    if (!ports.length) throw new Error('请选择端口')
+    await api('/port-resources/entries', adding ? 'POST' : 'PATCH', { ports, group_id: batchGroup.value })
+    entriesDialog.value = null
+    selected.value = []
+    await refresh()
+    message.success(adding ? '端口已加入端口池' : '所选端口已移动')
+  }, true)
+}
+
+function updateSelected(enabled: boolean) {
+  Modal.confirm({
+    title: enabled ? '启用所选端口？' : '停用所选端口？',
+    content: enabled ? '端口组授权通过后，关联映射将恢复监听。' : '关联映射将停止监听，已有会话将断开。',
+    onOk: () => run(async () => {
+      await api('/port-resources/entries', 'PATCH', { ports: selected.value, enabled })
+      selected.value = []
+      await refresh()
+      message.success(enabled ? '选中端口已启用' : '选中端口已停用')
+    }),
+  })
+}
+
+function removeSelected() {
+  Modal.confirm({
+    title: `从端口池删除 ${selected.value.length} 个端口？`,
+    content: '请先删除或移走占用这些端口的映射。',
+    okText: '删除', okType: 'danger',
+    onOk: () => run(async () => {
+      await api('/port-resources/entries', 'DELETE', { ports: selected.value })
+      selected.value = []
+      await refresh()
+      message.success('选中端口已删除')
+    }),
+  })
+}
+
+function scopeLabel(row: PortGroup) {
+  if (row.scope === 'global') return '所有账号'
+  if (row.scope === 'account') return row.assignee
+  const provider = resources.value?.providers.find(value => value.id === row.assignee)
+  return provider ? `${provider.label}（${provider.owner}）` : row.assignee
+}
+</script>
+
+<template>
+  <div class="resource-stack">
+    <a-alert v-if="readyError" :message="readyError" type="error" show-icon />
+    <a-alert v-if="!nativeEnabled" message="服务端未开启原生端口入口" type="info" show-icon />
+    <section class="table-panel">
+      <div class="resource-toolbar">
+        <h2>端口池</h2>
+        <a-space wrap>
+          <a-tag v-if="resources" :color="resources.required ? 'blue' : 'default'">
+            {{ resources.required ? '仅允许池内端口' : '允许使用池外端口' }}
+          </a-tag>
+          <a-button :loading="busy" @click="run(refresh)">刷新</a-button>
+          <a-button :disabled="busy || !resources" @click="changeRequired">调整约束</a-button>
+          <a-button type="primary" :disabled="busy || !resources || !nativeEnabled" @click="openBatch('add')">添加端口</a-button>
+        </a-space>
+      </div>
+      <div class="resource-toolbar resource-filters">
+        <a-space wrap>
+          <a-input-search v-model:value="filter" aria-label="筛选端口号" placeholder="搜索端口号" allow-clear @change="page = 1" />
+          <a-select v-model:value="filterGroup" aria-label="筛选端口组" placeholder="全部端口组" style="min-width: 160px" :options="groupOptions" allow-clear @change="page = 1" />
+        </a-space>
+        <a-space v-if="selected.length" wrap>
+          <span>已选 {{ selected.length }} 个</span>
+          <a-button size="small" :disabled="busy" @click="openBatch('move')">移动到组</a-button>
+          <a-button size="small" :disabled="busy" @click="updateSelected(true)">启用</a-button>
+          <a-button size="small" :disabled="busy" @click="updateSelected(false)">停用</a-button>
+          <a-button size="small" danger :disabled="busy" @click="removeSelected">删除</a-button>
+          <a-button size="small" type="link" :disabled="busy" @click="selected = []">清除选择</a-button>
+        </a-space>
+      </div>
+      <vxe-table :data="pageRows" :loading="busy" :row-config="{ keyField: 'port' }" empty-text="暂无匹配的端口">
+        <vxe-column title="选择" width="66">
+          <template #default="{ row }">
+            <Checkbox :aria-label="`选择端口 ${row.port}`" :checked="selectedSet.has(row.port)" :disabled="busy"
+              @update:checked="selectPort(row.port, Boolean($event))" />
+          </template>
+        </vxe-column>
+        <vxe-column field="port" title="端口" width="94" />
+        <vxe-column field="group_name" title="端口组" min-width="130" />
+        <vxe-column title="状态" width="105">
+          <template #default="{ row }">
+            <a-tag :color="row.enabled && row.group_enabled ? 'green' : 'default'">
+              {{ !row.group_enabled ? '组已停用' : row.enabled ? '已启用' : '已停用' }}
+            </a-tag>
+          </template>
+        </vxe-column>
+        <vxe-column title="占用" width="140">
+          <template #default="{ row }">
+            <a-space v-if="row.tcp_allocated || row.udp_allocated" :size="1">
+              <a-tag v-if="row.tcp_allocated" color="blue">TCP</a-tag>
+              <a-tag v-if="row.udp_allocated" color="purple">UDP</a-tag>
+            </a-space>
+            <span v-else>空闲</span>
+          </template>
+        </vxe-column>
+      </vxe-table>
+      <Pagination v-if="filtered.length > pageSize" v-model:current="page" class="resource-pages" :page-size="pageSize"
+        :total="filtered.length" :show-size-changer="false" size="small" />
+    </section>
+    <section class="table-panel">
+      <div class="resource-toolbar">
+        <h2>端口组</h2>
+        <a-button :disabled="busy || !resources" @click="openGroup()">新建端口组</a-button>
+      </div>
+      <vxe-table :data="resources?.groups ?? []" :loading="busy" :row-config="{ keyField: 'id' }" empty-text="暂无端口组">
+        <vxe-column field="name" title="组名" min-width="140" />
+        <vxe-column title="授权目标" min-width="140">
+          <template #default="{ row }">{{ scopeLabel(row) }}</template>
+        </vxe-column>
+        <vxe-column title="状态" width="100">
+          <template #default="{ row }">
+            <a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
+          </template>
+        </vxe-column>
+        <vxe-column title="操作" width="140">
+          <template #default="{ row }">
+            <template v-if="!row.builtin">
+              <a-button size="small" type="link" :disabled="busy" @click="openGroup(row)">编辑</a-button>
+              <a-button size="small" type="link" danger :disabled="busy" @click="removeGroup(row)">删除</a-button>
+            </template>
+            <span v-else>内置组</span>
+          </template>
+        </vxe-column>
+      </vxe-table>
+    </section>
+    <a-modal :open="groupDialog" :title="groupId ? '编辑端口组' : '新建端口组'" ok-text="保存" :confirm-loading="busy"
+      :mask-closable="!busy" :closable="!busy" :cancel-button-props="{ disabled: busy }" @cancel="groupDialog = false" @ok="saveGroup">
+      <a-alert v-if="formError" :message="formError" type="error" show-icon />
+      <a-form layout="vertical" :model="draft" @finish="saveGroup">
+        <a-form-item label="组名" name="name"><a-input v-model:value="draft.name" maxlength="40" /></a-form-item>
+        <a-form-item label="授权范围" name="scope">
+          <a-select v-model:value="draft.scope" :options="scopeOptions" @change="draft.assignee = ''" />
+        </a-form-item>
+        <a-form-item v-if="draft.scope !== 'global'" label="授权目标" name="assignee">
+          <a-select v-model:value="draft.assignee" :options="assignees" show-search option-filter-prop="label" />
+        </a-form-item>
+        <a-form-item label="状态" name="enabled">
+          <a-select v-model:value="draft.enabled" :options="[{ value: true, label: '启用' }, { value: false, label: '停用' }]" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
+    <a-modal :open="entriesDialog !== null" :title="entriesDialog === 'add' ? '添加端口' : `移动 ${selected.length} 个端口`"
+      ok-text="保存" :confirm-loading="busy" :mask-closable="!busy" :closable="!busy" :cancel-button-props="{ disabled: busy }"
+      @cancel="entriesDialog = null" @ok="saveBatch">
+      <a-alert v-if="formError" :message="formError" type="error" show-icon />
+      <a-form layout="vertical" :model="{ batchText, batchGroup }" @finish="saveBatch">
+        <a-form-item v-if="entriesDialog === 'add'" label="端口或端口范围" name="batchText">
+          <a-textarea v-model:value="batchText" placeholder="8080, 9000-9010" :rows="3" maxlength="16000" />
+        </a-form-item>
+        <a-form-item label="目标端口组" name="batchGroup">
+          <a-select v-model:value="batchGroup" :options="groupOptions" show-search option-filter-prop="label" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
+  </div>
+</template>
+
+<style scoped>
+.resource-stack { display: grid; gap: 16px; }
+.resource-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.resource-toolbar h2 { margin: 0; font-size: 18px; font-weight: 650; }
+.resource-pages { margin-top: 12px; text-align: end; }
+</style>

@@ -1,0 +1,63 @@
+export type Device = {
+  id: string
+  label: string
+  role: 'provider' | 'visitor'
+  rotate: boolean
+  online: boolean
+}
+
+export type Mapping = {
+  path: string
+  label: string
+  kind: 'tcp' | 'udp' | 'stcp' | 'sudp' | 'xtcp'
+  provider: string
+  visitor?: string
+  port?: number
+  udp_policy?: { responses: number; timeout_ms: number }
+  target: string
+  enabled: boolean
+  listening?: boolean
+}
+
+export type RouteMetrics = {
+  active: number
+  established: string
+  failed: string
+  upload: string
+  download: string
+  datagrams_up: string
+  datagrams_down: string
+}
+
+export type Status = {
+  online: number
+  upload: string
+  download: string
+  udp_active?: number
+  datagrams_up?: string
+  datagrams_down?: string
+  native?: { address: string; ports: [number, number][]; max_ports_per_provider: number } | null
+  route_metrics?: Record<string, RouteMetrics>
+}
+export type Account = { username: string; role: 'admin' | 'operator' | 'viewer'; must_change: boolean }
+
+export class ApiError extends Error {
+  constructor(public status: number, text: string) {
+    super(text)
+  }
+}
+
+export async function api<T>(path: string, method = 'GET', data?: unknown): Promise<T> {
+  const response = await fetch('/api/v1' + path, {
+    method,
+    signal: AbortSignal.timeout(12_000),
+    headers: { 'Content-Type': 'application/json', 'X-Xigexb-Request': '1' },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  })
+  if (!response.ok) {
+    const payload = await response.json().catch((): null => null) as { error?: string } | null
+    throw new ApiError(response.status, payload?.error ?? '请求失败，请稍后重试')
+  }
+  if (response.status === 204) return undefined as T
+  return await response.json() as T
+}

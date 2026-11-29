@@ -1,0 +1,223 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { Checkbox, message } from 'ant-design-vue'
+import { api, ApiError } from '../api'
+import { brief, inProgress, newRequestId, seconds, stateColor, stateLabel, type GatewayOperation, type GatewayRotation, type RotationAction } from './api'
+
+type Change = 'renew' | 'rekey'
+type Dialog = { mode: 'policy' } | { mode: 'start'; action: Change; generation: string; key: string }
+  | { mode: 'operation'; action: RotationAction; id: string; key: string }
+const panel = ref<GatewayRotation>()
+const selected = ref<Dialog>()
+const selectedId = ref<string>()
+const detail = computed(() => panel.value?.operations.find(row => selectedId.value === row.id))
+const progress = computed(() => panel.value?.operations.some(row => inProgress(row.status)) ?? false)
+const loading = ref(false)
+const busy = ref(false)
+const error = ref('')
+const formError = ref('')
+const password = ref('')
+const draft = reactive({ enabled: true, interval: undefined as number | undefined, version: 0 })
+const resources: Record<string, string> = {
+  gateway_leaf: '网关叶证书', intermediate_ca: '中间 CA', trust_root: '根信任',
+  wrapping_key: '包装密钥', external_credentials: '外部服务凭据', console_password: '控制台登录密码',
+}
+const modes: Record<string, string> = {
+  automatic_and_manual: '自动及手动', manual_external: '需要外部操作', unavailable: '当前不可用', self_service: '账号自助',
+}
+const actionName = (action: Change) => action === 'renew' ? '续签证书' : '轮换证书与私钥'
+const base = '/gateway-rotation'
+const title = computed(() => {
+  if (selected.value?.mode === 'policy') return '修改网关自动轮换策略'
+  if (selected.value?.mode === 'start') return actionName(selected.value.action) + '？'
+  return selected.value?.action === 'retry' ? '重试网关轮换？' : '取消网关轮换？'
+})
+const submitLabel = computed(() => selected.value?.mode === 'policy' ? '保存策略'
+  : selected.value?.mode === 'operation' && selected.value.action === 'cancel' ? '取消轮换' : '提交轮换')
+let timer: ReturnType<typeof setInterval> | undefined
+let reading = false
+let generation = 0
+let disposed = false
+
+async function load(spinner = true) {
+  if (reading || disposed) return
+  const request = ++generation
+  reading = true
+  if (spinner) loading.value = true
+  try {
+    const result = await api<GatewayRotation>(base)
+    if (!disposed && request === generation) {
+      panel.value = result
+      error.value = ''
+    }
+  } catch (reason) {
+    if (!disposed && request === generation) error.value = reason instanceof Error ? reason.message : '无法读取网关证书'
+  } finally {
+    if (request === generation) {
+      reading = false
+      loading.value = false
+    }
+  }
+}
+
+function open(action: Change | 'policy') {
+  const state = panel.value
+  if (!state) return
+  if (action === 'policy') {
+    Object.assign(draft, { enabled: state.policy.enabled, interval: state.policy.interval_secs, version: state.policy.version })
+    selected.value = { mode: 'policy' }
+  } else {
+    selected.value = { mode: 'start', action, generation: state.active.generation, key: newRequestId() }
+  }
+  formError.value = ''
+}
+
+function openAction(action: RotationAction, operation: GatewayOperation) {
+  selected.value = { mode: 'operation', action, id: operation.id, key: newRequestId() }
+  formError.value = ''
+}
+
+function close() {
+  password.value = ''
+  selected.value = undefined
+}
+
+async function submit() {
+  const dialog = selected.value
+  const secret = password.value
+  if (!dialog || busy.value || !secret) return
+  password.value = ''
+  busy.value = true
+  generation++
+  reading = false
+  loading.value = false
+  formError.value = ''
+  try {
+    if (dialog.mode === 'policy') {
+      const interval = draft.interval
+      if (interval == null || !Number.isInteger(interval) || interval < 3600 || interval > 43200) {
+        throw new Error('请填写 3,600 至 43,200 秒的整数')
+      }
+      await api(base + '/policy', 'PATCH', { enabled: draft.enabled, interval_secs: interval, version: draft.version, password: secret })
+      message.success('网关自动轮换策略已保存')
+    } else {
+      const result = dialog.mode === 'start'
+        ? await api<{ operation_id: string }>(base, 'POST', {
+          expected_generation: dialog.generation, idempotency_key: dialog.key, action: dialog.action, password: secret,
+        })
+        : await api<{ operation_id: string }>(base + '/' + encodeURIComponent(dialog.id) + '/actions', 'POST', {
+          action: dialog.action, idempotency_key: dialog.action === 'retry' ? dialog.key : undefined, password: secret,
+        })
+      message.success(dialog.action === 'cancel' ? '轮换操作已取消' : '轮换请求已受理，可在记录中查看进度')
+      selectedId.value = result.operation_id
+    }
+    close()
+  } catch (reason) {
+    formError.value = reason instanceof Error ? reason.message : '操作未完成，请重试'
+    if (!(reason instanceof ApiError) || reason.status !== 409) return
+    formError.value += '。请关闭此窗口，查看刷新后的状态再操作。'
+  } finally {
+    busy.value = false
+  }
+  await load()
+}
+
+onMounted(() => {
+  void load()
+  timer = setInterval(() => {
+    if (!busy.value && document.visibilityState === 'visible') void load(false)
+  }, 5000)
+})
+onUnmounted(() => {
+  disposed = true
+  clearInterval(timer)
+  password.value = ''
+})
+</script>
+
+<template>
+  <div class="rotation-stack">
+    <section class="table-panel" :aria-busy="loading">
+      <div class="section-bar">
+        <h2>当前网关证书</h2>
+        <a-space wrap>
+          <a-button :loading="loading" :disabled="busy" @click="load()">刷新</a-button>
+          <a-button v-if="panel" :disabled="busy || Boolean(error)" @click="open('policy')">自动策略</a-button>
+          <a-button v-if="panel" :disabled="busy || progress || Boolean(error)" @click="open('renew')">立即续签</a-button>
+          <a-button v-if="panel" type="primary" :disabled="busy || progress || Boolean(error)" @click="open('rekey')">轮换证书与私钥</a-button>
+        </a-space>
+      </div>
+      <a-alert v-if="error" :message="error" type="error" show-icon />
+      <a-spin v-if="!panel && loading" />
+      <a-descriptions v-if="panel" :column="{ xs: 1, sm: 2 }" size="small" bordered>
+        <a-descriptions-item label="证书主机">{{ panel.active.host }}</a-descriptions-item>
+        <a-descriptions-item label="当前代次"><code>{{ panel.active.generation }}</code></a-descriptions-item>
+        <a-descriptions-item label="生效时间">{{ seconds(panel.active.not_before) }}</a-descriptions-item>
+        <a-descriptions-item label="到期时间">{{ seconds(panel.active.expires_at) }}</a-descriptions-item>
+        <a-descriptions-item label="自动策略">{{ panel.policy.enabled ? '每 ' + panel.policy.interval_secs.toLocaleString('zh-CN') + ' 秒钟检查轮换' : '仅手动轮换' }}</a-descriptions-item>
+        <a-descriptions-item label="下次计划">{{ seconds(panel.policy.next_at) }}</a-descriptions-item>
+      </a-descriptions>
+    </section>
+    <section v-if="panel" class="table-panel">
+      <h2>网关轮换记录</h2>
+      <vxe-table :data="panel.operations" stripe :row-config="{ keyField: 'id' }" empty-text="暂无网关轮换记录">
+        <vxe-column title="触发" width="85"><template #default="{ row }">{{ row.trigger === 'automatic' ? '自动' : '手动' }}</template></vxe-column>
+        <vxe-column title="动作" min-width="140"><template #default="{ row }">{{ actionName(row.action) }}</template></vxe-column>
+        <vxe-column title="阶段" min-width="125"><template #default="{ row }"><a-tag :color="stateColor(row.status)">{{ stateLabel(row.status) }}</a-tag></template></vxe-column>
+        <vxe-column title="更新时间（北京时间）" min-width="185"><template #default="{ row }">{{ seconds(row.updated_at) }}</template></vxe-column>
+        <vxe-column title="操作" min-width="130">
+          <template #default="{ row }">
+            <a-button type="link" @click="selectedId = row.id">详情</a-button>
+            <a-button v-if="row.can_cancel" type="link" danger :disabled="busy || Boolean(error)" @click="openAction('cancel', row)">取消</a-button>
+            <a-button v-if="row.can_retry" type="link" :disabled="busy || Boolean(error)" @click="openAction('retry', row)">重试</a-button>
+          </template>
+        </vxe-column>
+      </vxe-table>
+    </section>
+    <section v-if="panel" class="table-panel">
+      <h2>证书与凭据能力</h2>
+      <vxe-table :data="panel.capabilities" :row-config="{ keyField: 'resource' }" stripe>
+        <vxe-column title="资源" min-width="130"><template #default="{ row }">{{ resources[row.resource] ?? row.resource }}</template></vxe-column>
+        <vxe-column title="方式" min-width="130"><template #default="{ row }">{{ modes[row.mode] ?? row.mode }}</template></vxe-column>
+        <vxe-column field="reason" title="操作与限制" min-width="290" />
+      </vxe-table>
+    </section>
+    <a-modal :open="Boolean(selected)" :title="title" :ok-text="submitLabel" :confirm-loading="busy"
+      :ok-button-props="{ disabled: !password, danger: selected?.mode === 'operation' && selected.action === 'cancel' }"
+      :cancel-button-props="{ disabled: busy }" :closable="!busy" :keyboard="!busy" :mask-closable="false" @ok="submit" @cancel="close">
+      <a-alert v-if="formError" :message="formError" type="error" show-icon />
+      <p v-if="selected?.mode === 'start'">切换后，新握手会使用新证书。现有连接遵循原证书有效期。</p>
+      <a-form :model="draft" name="gateway-rotation-confirm" layout="vertical" @finish="submit">
+        <template v-if="selected?.mode === 'policy'">
+          <a-form-item><Checkbox v-model:checked="draft.enabled">启用自动轮换</Checkbox></a-form-item>
+          <a-form-item label="轮换周期（秒）" extra="范围 3,600–43,200 秒。">
+            <a-input-number v-model:value="draft.interval" aria-label="轮换周期，单位秒" :min="3600" :max="43200" :precision="0" />
+          </a-form-item>
+        </template>
+        <a-form-item label="管理员当前密码">
+          <a-input-password v-model:value="password" aria-label="管理员当前密码" autocomplete="current-password" />
+        </a-form-item>
+        <button type="submit" hidden />
+      </a-form>
+    </a-modal>
+    <a-modal :open="Boolean(detail)" title="网关轮换详情" :footer="null" @cancel="selectedId = undefined">
+      <a-descriptions v-if="detail" :column="1" size="small" bordered>
+        <a-descriptions-item label="阶段">{{ stateLabel(detail.status) }}</a-descriptions-item>
+        <a-descriptions-item label="操作 ID">{{ detail.id }}</a-descriptions-item>
+        <a-descriptions-item label="操作人">{{ detail.actor }}</a-descriptions-item>
+        <a-descriptions-item label="预期 / 新代次">{{ brief(detail.expected_generation) }} / {{ brief(detail.generation) }}</a-descriptions-item>
+        <a-descriptions-item label="发起时间">{{ seconds(detail.requested_at) }}</a-descriptions-item>
+        <a-descriptions-item v-if="detail.error" label="错误">{{ detail.error }}</a-descriptions-item>
+      </a-descriptions>
+    </a-modal>
+  </div>
+</template>
+
+<style scoped>
+.rotation-stack { display: grid; gap: 16px; }
+.section-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+h2 { margin: 0 0 12px; font-size: 16px; }
+.section-bar h2 { margin: 0; }
+.ant-alert { margin-bottom: 12px; }
+:deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; }
+</style>

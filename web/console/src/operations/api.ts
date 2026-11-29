@@ -1,0 +1,44 @@
+import { api } from '../api'
+
+export type VisitorAccess = {
+  path: string
+  label: string
+  kind: string
+  device: string
+  enabled: boolean
+  primary: boolean
+  mapping_enabled: boolean
+  listen: string | null
+}
+
+export type VisitorDraft = Pick<VisitorAccess, 'path' | 'device' | 'enabled' | 'listen'>
+
+export type ProxyDiagnostic = {
+  path: string
+  label: string
+  protocol: string
+  port: number | null
+  provider: string
+  target: string
+  visitor_count: number | null
+  state: string
+  detail: string
+  active: number
+  established: string
+  failed: string
+  p2p: {
+    enabled: boolean
+    provider_ready: boolean
+    active: number
+    established: string
+    failed: string
+  } | null
+}
+
+export const listVisitors = () => api<VisitorAccess[]>('/visitors')
+export const saveVisitor = (draft: VisitorDraft) => api<{ enabled: boolean }>('/visitors', 'PUT', draft)
+export const removeVisitor = (row: VisitorAccess) =>
+  api<{ deleted: boolean }>('/visitors', 'DELETE', { path: row.path, device: row.device })
+export const exportVisitors = (device: string) =>
+  api<{ visitors: Record<string, unknown>[] }>(`/visitors/config?${new URLSearchParams({ device })}`)
+export const loadDiagnostics = () => api<ProxyDiagnostic[]>('/proxy-diagnostics')

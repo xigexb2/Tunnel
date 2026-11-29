@@ -1,0 +1,33 @@
+:root{font-family:Inter,system-ui,"Microsoft YaHei",sans-serif;color:#16253b;background:#f4f7fb}
+body{min-width:300px;margin:0}
+.brand{display:flex;align-items:center;gap:12px;font-weight:700;letter-spacing:.02em}
+.mark{display:inline-grid;place-items:center;width:32px;height:32px;border-radius:9px;background:#1767db;color:#fff}
+.entry{min-height:100dvh;display:grid;place-items:center;padding:20px}
+.login{width:min(100%,400px);padding:30px;background:white;border:1px solid #dfe7f2;border-radius:15px}
+.login h1,.page-title h1{margin:16px 0;color:#14263e;font-size:26px;font-weight:660}
+.login .ant-alert,.content>.ant-alert{margin:0 0 16px}
+.shell{display:grid;grid-template-columns:222px minmax(0,1fr);min-height:100dvh}
+aside{border-right:1px solid #e1e7ef;background:white}
+aside .brand{padding:22px 17px}
+aside .ant-menu{border-inline-end:0!important}
+.topbar{min-height:64px;background:white;border-bottom:1px solid #e1e7ef;display:flex;justify-content:space-between;align-items:center;padding:0 24px}
+.content{padding:20px 24px 32px;max-width:1540px;margin:auto}
+.page-title{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:4px 0 16px}
+.metrics .ant-statistic,.table-panel{background:white;border:1px solid #e1e7ef;border-radius:10px;padding:14px}
+.metrics .ant-statistic{min-width:0;font-variant-numeric:tabular-nums}
+.metrics .ant-statistic-content{overflow-wrap:anywhere}
+.table-panel{overflow:auto}
+.tools{max-width:320px;margin-bottom:12px}
+ .udp-budget{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.udp-budget .ant-input-number{width:100%}
+@media(max-width:870px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width: 720px) {
+  .shell { display: block; }
+  .topbar, .content { padding-inline: 12px; }
+  .table-panel { padding: 8px; }
+  aside { border-right: 0; }
+  aside .brand { padding: 12px; }
+  aside .ant-menu { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 8px; }
+  aside .ant-menu .ant-menu-item { width: auto; height: 36px; margin: 0; padding-inline: 10px !important; line-height: 36px; }
+}

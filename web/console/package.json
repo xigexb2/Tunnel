@@ -1,0 +1,26 @@
+{
+  "name": "@xigexb/console",
+  "private": true,
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "@vxe-ui/core": "4.5.11",
+    "ant-design-vue": "^4.2.6",
+    "pinia": "^3.0.3",
+    "vue": "^3.5.17",
+    "vxe-table": "4.24.5",
+    "xe-utils": "4.3.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.0.0",
+    "typescript": "~5.8.3",
+    "vite": "^7.0.0",
+    "vue-tsc": "^3.0.0"
+  },
+  "packageManager": "pnpm@12.23.0"
+}

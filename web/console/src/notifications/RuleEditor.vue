@@ -1,0 +1,99 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import { Switch as ASwitch } from 'ant-design-vue'
+import { api, type Device } from '../api'
+import { eventLabels, severityOptions, type Channel, type EventKind, type Rule } from './api'
+
+const props = defineProps<{ existing: Rule | null; channels: Channel[]; devices: Device[]; isAdmin: boolean }>()
+const emit = defineEmits<{ close: []; saved: [] }>()
+const current = props.existing
+const busy = ref(false)
+const error = ref('')
+const draft = reactive({
+  name: current?.name ?? '', event_type: current?.event_type ?? 'device_offline' as EventKind,
+  severity: current?.severity ?? 'warning', device: current?.resource ?? undefined, job: current?.resource ?? '',
+  channel_ids: [...(current?.channel_ids ?? [])], enabled: current?.enabled ?? true,
+  fire_after_secs: current?.fire_after_secs ?? 15, recover_after_secs: current?.recover_after_secs ?? 5,
+  mute_minutes: current?.mute_until ? Math.max(0, Math.ceil((current.mute_until * 1000 - Date.now()) / 60_000)) : 0,
+})
+const initialMute = draft.mute_minutes
+const permittedEvents = Object.entries(eventLabels)
+  .filter(([value]) => value !== 'channel_test' && (props.isAdmin || ['device_offline', 'certificate_expiry'].includes(value)))
+  .map(([value, label]) => ({ value, label }))
+const needsDevice = computed(() => ['device_offline', 'certificate_expiry'].includes(draft.event_type))
+const deviceOptions = computed(() => props.devices.map(device => ({ value: device.id, label: device.label })))
+const channelOptions = computed(() => props.channels.map(channel => ({
+  value: channel.id, label: channel.enabled ? channel.name : channel.name + '（已停用）',
+})))
+
+async function save() {
+  if (busy.value) return
+  error.value = ''
+  if (!draft.name.trim() || !draft.channel_ids.length || draft.channel_ids.length > 8) {
+    error.value = '请输入规则名称，并选择一至八个渠道'
+    return
+  }
+  const integers = [draft.fire_after_secs, draft.recover_after_secs, draft.mute_minutes]
+  if (integers.some(value => !Number.isInteger(value) || value < 0) ||
+    draft.fire_after_secs > 86_400 || draft.recover_after_secs > 86_400 || draft.mute_minutes > 10_080) {
+    error.value = '请填写有效的等待时间和静默时长'
+    return
+  }
+  const resource = needsDevice.value ? draft.device || null : draft.event_type === 'job_failed' ? draft.job.trim() || null : null
+  const muteUntil = draft.mute_minutes === 0 ? 0
+    : current && draft.mute_minutes === initialMute ? current.mute_until
+    : Math.floor(Date.now() / 1000) + draft.mute_minutes * 60
+  busy.value = true
+  try {
+    await api('/alert-rules' + (current ? '/' + encodeURIComponent(current.id) : ''), current ? 'PUT' : 'POST', {
+      name: draft.name.trim(), event_type: draft.event_type, severity: draft.severity, resource,
+      channel_ids: draft.channel_ids, enabled: draft.enabled, fire_after_secs: draft.fire_after_secs,
+      recover_after_secs: draft.recover_after_secs, mute_until: muteUntil, revision: current?.revision,
+    })
+    emit('saved')
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '无法保存告警规则'
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <a-modal :open="true" :title="current ? '编辑告警规则' : '新建告警规则'" :confirm-loading="busy"
+    :mask-closable="!busy" @ok="save" @cancel="emit('close')">
+    <a-alert v-if="error" :message="error" type="error" show-icon />
+    <a-form layout="vertical" :model="draft" @finish="save">
+      <a-form-item label="规则名称" name="name" required><a-input v-model:value="draft.name" :maxlength="120" /></a-form-item>
+      <a-form-item label="告警事件" name="event_type" required>
+        <a-select v-model:value="draft.event_type" :options="permittedEvents" />
+      </a-form-item>
+      <a-form-item v-if="needsDevice" label="设备范围" name="device" extra="留空时适用于当前账号的所有设备。">
+        <a-select v-model:value="draft.device" :options="deviceOptions" placeholder="所有设备" allow-clear />
+      </a-form-item>
+      <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务 ID" name="job" extra="留空时适用于所有定时任务。">
+        <a-input v-model:value="draft.job" :maxlength="40" />
+      </a-form-item>
+      <a-form-item label="严重级别" name="severity"><a-select v-model:value="draft.severity" :options="severityOptions" /></a-form-item>
+      <a-form-item label="投递渠道" name="channel_ids" required>
+        <a-select v-model:value="draft.channel_ids" :options="channelOptions" mode="multiple" placeholder="选择一至八个渠道" />
+      </a-form-item>
+      <div class="times">
+        <a-form-item label="触发等待（秒）" name="fire_after_secs">
+          <a-input-number v-model:value="draft.fire_after_secs" :min="0" :max="86400" :precision="0" />
+        </a-form-item>
+        <a-form-item label="恢复等待（秒）" name="recover_after_secs">
+          <a-input-number v-model:value="draft.recover_after_secs" :min="0" :max="86400" :precision="0" />
+        </a-form-item>
+      </div>
+      <a-form-item label="静默时长（分钟）" name="mute_minutes" extra="静默期间仍记录告警，设置为 0 可立即解除静默。">
+        <a-input-number v-model:value="draft.mute_minutes" :min="0" :max="10080" :precision="0" />
+      </a-form-item>
+      <a-form-item label="启用规则" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
+    </a-form>
+  </a-modal>
+</template>
+
+<style scoped>
+.times { display: grid; grid-template-columns: repeat(auto-fit, minmax(146px, 1fr)); gap: 12px; }
+</style>

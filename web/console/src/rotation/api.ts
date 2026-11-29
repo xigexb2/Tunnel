@@ -1,0 +1,80 @@
+export type RotationAction = 'cancel' | 'retry'
+
+export type RotationOperation = {
+  id: string
+  status: string
+  updated_at: number
+  error: string | null
+  can_cancel: boolean
+  can_retry: boolean
+}
+
+export type DeviceOperation = RotationOperation & {
+  source: 'manual' | 'automatic'
+  expected_generation: number
+  target_generation: number
+  old_fingerprint: string | null
+  candidate_fingerprint: string | null
+  created_at: number
+  deadline: number
+  drain_until: number | null
+}
+
+export type DevicePolicy = { enabled: boolean; renew_before_seconds: number; version: number }
+export type DeviceRotation = {
+  generation: number
+  fingerprint: string | null
+  expires_at: number | null
+  policy: DevicePolicy
+  operations: DeviceOperation[]
+}
+
+export type GatewayOperation = RotationOperation & {
+  expected_generation: string
+  generation: string | null
+  trigger: 'manual' | 'automatic'
+  actor: string
+  action: 'renew' | 'rekey'
+  requested_at: number
+}
+
+export type GatewayPolicy = { enabled: boolean; interval_secs: number; version: number; next_at: number | null }
+export type GatewayRotation = {
+  active: { generation: string; host: string; not_before: number; expires_at: number }
+  policy: GatewayPolicy
+  operations: GatewayOperation[]
+  capabilities: { resource: string; mode: string; reason: string }[]
+}
+
+const states: Record<string, [string, string]> = {
+  queued: ['已排队', 'blue'],
+  preparing: ['正在准备', 'blue'],
+  waiting_external: ['等待外部操作', 'orange'],
+  waiting_client: ['等待设备', 'orange'],
+  verifying: ['等待确认', 'blue'],
+  activating: ['正在切换', 'blue'],
+  draining: ['旧连接排空中', 'blue'],
+  succeeded: ['已完成', 'green'],
+  failed: ['失败', 'red'],
+  cancelled: ['已取消', 'default'],
+  needs_attention: ['待人工处理', 'orange'],
+}
+export const stateLabel = (status: string) => states[status]?.[0] ?? status
+export const stateColor = (status: string) => states[status]?.[1] ?? 'default'
+export const inProgress = (status: string) => [
+  'queued', 'preparing', 'waiting_external', 'waiting_client', 'verifying', 'activating', 'draining',
+].includes(status)
+
+const date = new Intl.DateTimeFormat('zh-CN', {
+  dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Shanghai',
+})
+export const seconds = (value?: number | null) => value ? date.format(value * 1000) : '—'
+export const brief = (value?: string | null) => value ? value.slice(0, 12) + '…' : '—'
+
+export function newRequestId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6]! & 15) | 64
+  bytes[8] = (bytes[8]! & 63) | 128
+  const raw = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')
+  return [raw.slice(0, 8), raw.slice(8, 12), raw.slice(12, 16), raw.slice(16, 20), raw.slice(20)].join('-')
+}
