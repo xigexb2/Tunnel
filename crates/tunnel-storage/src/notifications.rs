@@ -1,0 +1,210 @@
+//! 通知渠道、告警观察与带租约的投递仓储
+
+mod alerts;
+mod catalog;
+mod cipher;
+mod delivery;
+mod health;
+mod observation;
+mod queue;
+mod schema;
+
+pub use cipher::NotificationCipher;
+pub(super) use schema::SCHEMA;
+
+use crate::{Backend, Database};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use sqlx::{Any, FromRow, Transaction};
+use std::{error::Error, fmt};
+
+const MAX_CHANNELS: i64 = 32;
+const MAX_RULES: i64 = 100;
+const MAX_CHANNELS_PER_RULE: usize = 8;
+const MAX_DELIVERIES: i64 = 20_000;
+const MAX_ACTIVE_DELIVERIES: i64 = 2_000;
+const MAX_OWNER_DELIVERIES: i64 = 250;
+const MAX_ATTEMPTS: i64 = 6;
+const DELIVERY_TTL: i64 = 3600;
+const RETENTION_SECS: i64 = 30 * 86_400;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationStoreError {
+    NotFound,
+    Conflict,
+    Capacity,
+    RateLimited,
+    Invalid,
+}
+
+impl fmt::Display for NotificationStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotFound => "通知资源不存在",
+            Self::Conflict => "通知资源已变更或仍被引用",
+            Self::Capacity => "通知存储容量已满",
+            Self::RateLimited => "通知操作过于频繁",
+            Self::Invalid => "通知参数无效",
+        })
+    }
+}
+
+impl Error for NotificationStoreError {}
+
+/// 完整渠道配置仅供服务层解密，不实现调试或网络序列化。
+#[derive(FromRow)]
+pub struct NotificationChannel {
+    pub owner: String,
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub sealed_config: String,
+    pub enabled: i64,
+    pub revision: i64,
+}
+
+#[derive(Clone, Serialize)]
+pub struct AlertRule {
+    pub id: String,
+    pub owner: String,
+    pub name: String,
+    pub event_type: String,
+    pub severity: String,
+    pub resource: Option<String>,
+    pub channel_ids: Vec<String>,
+    pub enabled: i64,
+    pub fire_after_secs: i64,
+    pub recover_after_secs: i64,
+    pub mute_until: i64,
+    pub revision: i64,
+}
+
+pub struct AlertObservation {
+    pub owner: String,
+    pub resource: String,
+    pub event_type: String,
+    pub active: bool,
+    /// 观测时间以 UTC 秒计。
+    pub at: i64,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(FromRow, Serialize)]
+pub struct AlertInstance {
+    pub id: String,
+    pub owner: String,
+    pub rule_id: String,
+    pub resource: String,
+    pub event_type: String,
+    pub severity: String,
+    pub status: String,
+    pub revision: i64,
+    pub last_observed_at: i64,
+    pub changed_at: i64,
+    pub suppressed: i64,
+}
+
+#[derive(FromRow, Serialize)]
+pub struct NotificationDelivery {
+    pub id: String,
+    pub owner: String,
+    pub channel_id: String,
+    pub channel_name: String,
+    pub alert_id: Option<String>,
+    pub event_type: String,
+    pub severity: String,
+    pub status: String,
+    pub source: String,
+    pub attempts: i64,
+    pub max_attempts: i64,
+    pub created_at: i64,
+    pub next_at: i64,
+    pub expires_at: i64,
+    pub finished_at: Option<i64>,
+    pub elapsed_ms: Option<i64>,
+    pub result_code: Option<String>,
+    pub parent_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct NotificationMessage {
+    pub title: String,
+    pub body: String,
+    pub resource: String,
+    pub event_type: String,
+    pub severity: String,
+}
+
+impl NotificationMessage {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            valid_code(&self.event_type, 40)
+                && matches!(self.severity.as_str(), "info" | "warning" | "critical")
+                && !self.title.trim().is_empty()
+                && self.title.len() <= 160
+                && self.body.len() <= 4000
+                && self.resource.len() <= 128
+                && !self.title.chars().any(char::is_control)
+                && !self.resource.chars().any(char::is_control)
+                && !self
+                    .body
+                    .chars()
+                    .any(|c| c.is_control() && c != '\n' && c != '\t'),
+            NotificationStoreError::Invalid
+        );
+        Ok(())
+    }
+}
+
+pub struct ClaimedDelivery {
+    pub delivery: NotificationDelivery,
+    pub attempt_id: String,
+    pub channel: NotificationChannel,
+    pub message: NotificationMessage,
+    pub smtp: SmtpProgress,
+}
+
+/// 各位对应当前渠道版本内的收件人序号，不保存地址。
+#[derive(Clone, Copy, Default, FromRow)]
+pub struct SmtpProgress {
+    pub accepted: i64,
+    pub refused: i64,
+}
+
+pub enum DeliveryOutcome {
+    Succeeded,
+    Retry { at: i64, code: &'static str },
+    Failed { code: &'static str },
+    Uncertain { code: &'static str },
+    Suppressed { code: &'static str },
+}
+
+impl Database {
+    pub(super) async fn seed_notifications(&self) -> Result<()> {
+        let statement = if matches!(self.backend, Backend::Mysql) {
+            "INSERT INTO notification_gate (id,epoch) VALUES(1,0) ON DUPLICATE KEY UPDATE id=id"
+        } else {
+            "INSERT INTO notification_gate (id,epoch) VALUES(1,0) ON CONFLICT(id) DO NOTHING"
+        };
+        sqlx::query(statement).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// 在分配容量或修改关联之前取得数据库写锁，跨实例保持同一顺序。
+    async fn lock_notifications(&self) -> Result<Transaction<'_, Any>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE notification_gate SET epoch=1-epoch WHERE id=1")
+            .execute(&mut *tx)
+            .await?;
+        Ok(tx)
+    }
+}
+
+fn valid_code(value: &str, limit: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= limit
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}

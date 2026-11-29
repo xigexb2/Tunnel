@@ -1,0 +1,239 @@
+//! 流量与审计后台写入，任务通过固定处理器执行。
+
+mod api;
+
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, Datelike, TimeZone};
+use chrono_tz::{Asia::Shanghai, Tz};
+use croner::{
+    Cron,
+    parser::{CronParser, Seconds, Year},
+};
+use std::{sync::Arc, time::Duration};
+use tokio::time::{MissedTickBehavior, interval};
+use tunnel_session::{State, history::now_ms};
+use tunnel_storage::history::{FlowBatch, JobRun, OperationJob};
+use uuid::Uuid;
+
+pub(super) use api::routes;
+
+const REPORT_ZONE: &str = "Asia/Shanghai";
+const MINUTE_MS: i64 = 60_000;
+const HOUR_MS: i64 = 60 * MINUTE_MS;
+const DEFINITIONS: [(&str, &str); 2] = [("collect", "0 */1 * * * ?"), ("retention", "0 0 1 * * ?")];
+
+fn parse_schedule(expression: &str, timezone: &str) -> Result<(Cron, Tz)> {
+    ensure!(
+        expression.len() <= 140 && timezone.len() <= 64,
+        "表达式或时区过长"
+    );
+    let fields: Vec<_> = expression.split_ascii_whitespace().collect();
+    ensure!(matches!(fields.len(), 6 | 7), "Quartz 需要 6 或 7 个字段");
+    ensure!(
+        (fields[3] == "?") ^ (fields[5] == "?"),
+        "日期和星期必须有且仅有一个字段为问号"
+    );
+    let schedule = CronParser::builder()
+        .seconds(Seconds::Required)
+        .year(Year::Optional)
+        .alternative_weekdays(true)
+        .sloppy_ranges(true)
+        .build()
+        .parse(expression)?;
+    let zone = timezone
+        .parse::<Tz>()
+        .map_err(|_| anyhow::anyhow!("时区名称无效"))?;
+    Ok((schedule, zone))
+}
+
+fn next_times(expression: &str, timezone: &str, after: i64, count: usize) -> Result<Vec<i64>> {
+    let (schedule, zone) = parse_schedule(expression, timezone)?;
+    let mut time = DateTime::from_timestamp_millis(after)
+        .context("调度时间超出范围")?
+        .with_timezone(&zone);
+    let mut next = Vec::with_capacity(count);
+    for _ in 0..count {
+        match schedule.find_next_occurrence(&time, false) {
+            Ok(value) => {
+                time = value;
+                next.push(time.timestamp_millis());
+            }
+            Err(_) => break,
+        }
+    }
+    Ok(next)
+}
+
+fn next_due(expression: &str, zone: &str, after: i64) -> Result<i64> {
+    Ok(next_times(expression, zone, after, 1)?
+        .into_iter()
+        .next()
+        .unwrap_or(0))
+}
+
+fn buckets(at: i64) -> Result<[(&'static str, i64); 4]> {
+    let local = DateTime::from_timestamp_millis(at)
+        .context("采样时间超出范围")?
+        .with_timezone(&Shanghai);
+    let month = Shanghai
+        .with_ymd_and_hms(local.year(), local.month(), 1, 0, 0, 0)
+        .single()
+        .context("无法确定月初")?
+        .timestamp_millis();
+    let day = Shanghai
+        .with_ymd_and_hms(local.year(), local.month(), local.day(), 0, 0, 0)
+        .single()
+        .context("无法确定日初")?
+        .timestamp_millis();
+    Ok([
+        ("minute", at.div_euclid(MINUTE_MS) * MINUTE_MS),
+        ("hour", at.div_euclid(HOUR_MS) * HOUR_MS),
+        ("day", day),
+        ("month", month),
+    ])
+}
+
+pub async fn initialize(state: &State) -> Result<()> {
+    let now = now_ms();
+    state.db.recover_jobs(now).await?;
+    for (id, cron) in DEFINITIONS {
+        state
+            .db
+            .seed_job(&OperationJob {
+                id: id.into(),
+                cron: cron.into(),
+                timezone: REPORT_ZONE.into(),
+                enabled: 1,
+                next_at: next_due(cron, REPORT_ZONE, now)?,
+                revision: 1,
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+pub async fn run(state: Arc<State>) {
+    let mut timer = interval(Duration::from_secs(1));
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        if let Err(error) = flush_audit(&state).await {
+            tracing::warn!(%error, "审计数据库暂时不可写");
+        }
+        let dropped = state
+            .history
+            .audit_dropped
+            .swap(0, std::sync::atomic::Ordering::Relaxed);
+        if dropped != 0 {
+            tracing::warn!(dropped, "审计队列达到容量上限");
+        }
+        if let Err(error) = run_due(&state).await {
+            tracing::warn!(%error, "无法调度后台任务");
+        }
+    }
+}
+
+pub async fn flush(state: &State) {
+    if let Err(error) = tokio::try_join!(flush_audit(state), collect(state)) {
+        tracing::warn!(%error, "关机时历史数据写入失败");
+    }
+}
+
+async fn flush_audit(state: &State) -> Result<()> {
+    let mut pending = state.history.pending_audit.lock().await;
+    if pending.is_empty() {
+        *pending = state.history.take_audit();
+    }
+    if !pending.is_empty() {
+        state.db.save_audit(&pending).await?;
+        pending.clear();
+    }
+    Ok(())
+}
+
+async fn collect(state: &State) -> Result<()> {
+    let mut pending = state.history.pending_flow.lock().await;
+    if let Some(batch) = pending.as_ref() {
+        state.db.save_flow_batch(batch).await?;
+        *pending = None;
+    }
+    let now = now_ms();
+    let buckets = buckets(now)?;
+    let samples = state.history.take_samples().await;
+    if !samples.is_empty() {
+        let batch = pending.insert(FlowBatch {
+            id: Uuid::new_v4(),
+            at: now,
+            buckets,
+            data: samples,
+        });
+        state.db.save_flow_batch(batch).await?;
+        *pending = None;
+    }
+    Ok(())
+}
+
+async fn run_due(state: &State) -> Result<()> {
+    let Ok(_guard) = state.history.jobs.try_lock() else {
+        return Ok(());
+    };
+    let now = now_ms();
+    for job in state
+        .db
+        .jobs()
+        .await?
+        .into_iter()
+        .filter(|job| job.enabled == 1 && job.next_at > 0 && job.next_at <= now)
+    {
+        // 停机期间错过的时间点合并执行一次，下一次从当前时刻计算。
+        let next = next_due(&job.cron, &job.timezone, now)?;
+        execute(state, &job, Some(next)).await?;
+    }
+    Ok(())
+}
+
+async fn execute(state: &State, job: &OperationJob, next: Option<i64>) -> Result<Option<JobRun>> {
+    let now = now_ms();
+    let id = Uuid::new_v4().to_string();
+    let mut run = JobRun {
+        id,
+        job_id: job.id.clone(),
+        trigger_type: if next.is_some() {
+            "scheduled"
+        } else {
+            "manual"
+        }
+        .into(),
+        scheduled_at: if next.is_some() { job.next_at } else { now },
+        started_at: now,
+        finished_at: 0,
+        status: "running".into(),
+        result_text: String::new(),
+    };
+    if !state.db.start_job(job, &run, next).await? {
+        return Ok(None);
+    }
+    let result = match job.id.as_str() {
+        "collect" => collect(state).await.map(|_| "流量统计已提交".to_owned()),
+        "retention" => state
+            .db
+            .clean_history(now)
+            .await
+            .map(|count| format!("已清理 {count} 条历史记录")),
+        _ => Err(anyhow::anyhow!("任务处理器不存在")),
+    };
+    run.finished_at = now_ms();
+    match result {
+        Ok(text) => {
+            run.status = "success".into();
+            run.result_text = text;
+        }
+        Err(error) => {
+            tracing::warn!(job_id = %job.id, %error, "后台任务失败");
+            run.status = "failed".into();
+            run.result_text = "任务执行失败，请检查服务日志".into();
+        }
+    }
+    state.db.finish_job(&run).await?;
+    Ok(Some(run))
+}

@@ -1,0 +1,335 @@
+#![forbid(unsafe_code)]
+
+//! provider 验证本地目标白名单，visitor 将本地连接封装到业务路径
+
+use anyhow::{Context, Result, bail, ensure};
+use std::{collections::HashSet, future::pending, net::SocketAddr, sync::Arc, time::Duration};
+use tokio::{
+    net::{TcpListener, TcpStream, UdpSocket},
+    sync::{Semaphore, watch},
+    task::JoinSet,
+    time::{Instant, sleep, timeout},
+};
+use tunnel_device_identity::{ActiveIdentity, Config};
+use tunnel_pki as pki;
+use tunnel_protocol::{Kind, PrivateKind, Request, Response};
+use tunnel_transport::{self as wire, Socket};
+use uuid::Uuid;
+
+mod p2p;
+mod udp;
+
+/// 新接入的本地连接从同一快照读取路由与授权密钥。
+#[derive(Clone, PartialEq, Eq)]
+pub struct VisitRoute {
+    pub path: String,
+    pub private: Option<PrivateVisit>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PrivateVisit {
+    pub kind: PrivateKind,
+    pub secret: String,
+}
+
+impl VisitRoute {
+    fn request(&self, transport: Kind) -> Result<Request> {
+        let Some(private) = &self.private else {
+            return Ok(Request::Visit { kind: transport });
+        };
+        ensure!(
+            private.kind.transport() == transport,
+            "本地监听与私有映射的协议不一致"
+        );
+        Ok(Request::VisitPrivate {
+            kind: private.kind,
+            secret: private.secret.clone(),
+        })
+    }
+}
+
+pub async fn service(
+    config: Config,
+    identity: watch::Sender<Arc<ActiveIdentity>>,
+    allowed: Vec<SocketAddr>,
+    relay_endpoint: String,
+) -> Result<()> {
+    let (_tx, rx) = watch::channel(Arc::new(allowed.into_iter().collect()));
+    service_with_reload(config, identity, rx, relay_endpoint, None).await
+}
+
+/// 许可更新只影响接下来收到的工作命令，已建立会话继续使用原目标。
+pub async fn service_with_reload(
+    config: Config,
+    identity: watch::Sender<Arc<ActiveIdentity>>,
+    allowed: watch::Receiver<Arc<HashSet<SocketAddr>>>,
+    relay_endpoint: String,
+    online: Option<watch::Sender<bool>>,
+) -> Result<()> {
+    let mut jobs = JoinSet::new();
+    let slots = Arc::new(Semaphore::new(256));
+    loop {
+        let old = identity.borrow().clone();
+        let relay = Arc::new(wire::RelayConnector::new(&relay_endpoint, &old.tls)?);
+        let outcome = control(
+            &config,
+            &old,
+            &allowed,
+            &slots,
+            &mut jobs,
+            &relay,
+            online.as_ref(),
+        )
+        .await;
+        if let Some(online) = &online {
+            online.send_replace(false);
+        }
+        match outcome {
+            Ok(new) => {
+                identity.send_replace(Arc::new(new));
+                continue;
+            }
+            Err(error) => tracing::warn!(%error, "控制连接已断开，将重连"),
+        }
+        ensure!(
+            identity.borrow().identity.expires_at > pki::now(),
+            "设备身份已过期"
+        );
+        sleep(Duration::from_secs(2)).await;
+    }
+}
+
+async fn control(
+    config: &Config,
+    id: &Arc<ActiveIdentity>,
+    allowed: &watch::Receiver<Arc<HashSet<SocketAddr>>>,
+    slots: &Arc<Semaphore>,
+    jobs: &mut JoinSet<()>,
+    relay: &Arc<wire::RelayConnector>,
+    online: Option<&watch::Sender<bool>>,
+) -> Result<ActiveIdentity> {
+    let mut socket = wire::connect_control(&config.endpoint, &id.tls, true).await?;
+    wire::send(&mut socket, &Request::Control).await?;
+    expect_ready(&mut socket).await?;
+    tracing::info!("控制连接已就绪");
+    if let Some(online) = online {
+        online.send_replace(true);
+    }
+    let mut rotation: Option<std::pin::Pin<Box<_>>> = None;
+    let mut retry_at = Instant::now();
+    loop {
+        while jobs.try_join_next().is_some() {}
+        // 换证在独立连接进行，签发慢或失败时保持原控制连接正常收发。
+        let response = tokio::select! {
+            response = wire::receive(&mut socket) => response?,
+            renewed = async {
+                match &mut rotation {
+                    Some(job) => job.await,
+                    None => pending().await,
+                }
+            } => {
+                match renewed {
+                    Ok(new) => return Ok(new),
+                    Err(error) => tracing::warn!(%error, "设备轮换失败，将重试"),
+                }
+                rotation = None;
+                retry_at = Instant::now() + Duration::from_secs(15);
+                continue;
+            }
+        };
+        let (ticket, target, kind, udp_session) = match response {
+            Response::RotateIdentity { operation_id } => {
+                if rotation.is_none() && Instant::now() >= retry_at {
+                    rotation = Some(Box::pin(config.rotate(id, Some(operation_id))));
+                }
+                continue;
+            }
+            Response::Heartbeat { rotate: true } => {
+                if rotation.is_none() && Instant::now() >= retry_at {
+                    rotation = Some(Box::pin(config.rotate(id, None)));
+                }
+                continue;
+            }
+            Response::Heartbeat { .. } => continue,
+            Response::Open {
+                ticket,
+                target,
+                kind,
+            } => (ticket, target, kind, false),
+            Response::OpenDatagrams { ticket, target } => (ticket, target, Kind::Udp, true),
+            Response::OpenP2p { access_id, target } => {
+                if allowed.borrow().contains(&target)
+                    && let Ok(permit) = slots.clone().try_acquire_owned()
+                {
+                    let (config, id) = (config.clone(), id.clone());
+                    jobs.spawn(async move {
+                        let _permit = permit;
+                        if let Err(error) = p2p::provide(&config, &id, access_id, target).await {
+                            tracing::debug!(%error, "XTCP 提供端直连已结束");
+                        }
+                    });
+                }
+                continue;
+            }
+            _ => bail!("控制响应无效"),
+        };
+        if !allowed.borrow().contains(&target) {
+            tracing::warn!("目标不在本地许可列表中");
+            continue;
+        }
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
+        let relay = relay.clone();
+        jobs.spawn(async move {
+            let _permit = permit;
+            if let Err(error) = work(&relay, ticket, target, kind, udp_session).await {
+                tracing::debug!(%error, "工作连接已结束");
+            }
+        });
+    }
+}
+
+async fn work(
+    relay: &wire::RelayConnector,
+    ticket: Uuid,
+    target: SocketAddr,
+    kind: Kind,
+    udp_session: bool,
+) -> Result<()> {
+    let mut socket = relay.connect().await?;
+    wire::send(&mut socket, &Request::Bind { ticket }).await?;
+    expect_ready(&mut socket).await?;
+    match kind {
+        Kind::Tcp => {
+            let tcp = match timeout(Duration::from_secs(5), TcpStream::connect(target)).await {
+                Ok(Ok(tcp)) => tcp,
+                _ => {
+                    return wire::send(
+                        &mut socket,
+                        &Response::Error {
+                            message: "目标连接失败".into(),
+                        },
+                    )
+                    .await;
+                }
+            };
+            wire::tune_tcp(&tcp);
+            wire::send(&mut socket, &Response::Ready).await?;
+            wire::tcp_bridge(socket, tcp).await
+        }
+        Kind::Udp => udp::provide(socket, target, udp_session).await,
+    }
+}
+
+async fn expect_ready(socket: &mut Socket) -> Result<()> {
+    match wire::receive(socket).await? {
+        Response::Ready => Ok(()),
+        Response::Error { message } => bail!("{message}"),
+        _ => bail!("服务端未确认就绪"),
+    }
+}
+
+async fn open_visit(
+    config: &Config,
+    id: &ActiveIdentity,
+    route: &VisitRoute,
+    kind: Kind,
+) -> Result<Socket> {
+    let mut socket = wire::connect(&config.endpoint, &route.path, &id.tls).await?;
+    wire::send(&mut socket, &route.request(kind)?).await?;
+    expect_ready(&mut socket).await?;
+    Ok(socket)
+}
+
+pub async fn visit(
+    config: Config,
+    id: watch::Receiver<Arc<ActiveIdentity>>,
+    listen: SocketAddr,
+    route: VisitRoute,
+    kind: Kind,
+) -> Result<()> {
+    let binding = VisitorListener::bind(listen, kind).await?;
+    let (_tx, rx) = watch::channel(Arc::new(route));
+    binding.serve(config, id, rx).await
+}
+
+/// 预留套接字供配置重载使用，成功提交前不处理业务。
+pub enum VisitorListener {
+    Tcp(TcpListener),
+    Udp(UdpSocket),
+}
+
+impl VisitorListener {
+    pub async fn bind(listen: SocketAddr, kind: Kind) -> Result<Self> {
+        ensure!(listen.ip().is_loopback(), "访问端需要回环监听地址");
+        match kind {
+            Kind::Tcp => Ok(Self::Tcp(TcpListener::bind(listen).await?)),
+            Kind::Udp => Ok(Self::Udp(UdpSocket::bind(listen).await?)),
+        }
+    }
+
+    pub async fn serve(
+        self,
+        config: Config,
+        identity: watch::Receiver<Arc<ActiveIdentity>>,
+        route: watch::Receiver<Arc<VisitRoute>>,
+    ) -> Result<()> {
+        match self {
+            Self::Tcp(listener) => visit_tcp(listener, config, identity, route).await,
+            Self::Udp(listener) => udp::visit(listener, config, identity, route).await,
+        }
+    }
+}
+
+async fn visit_tcp(
+    listener: TcpListener,
+    config: Config,
+    id: watch::Receiver<Arc<ActiveIdentity>>,
+    route: watch::Receiver<Arc<VisitRoute>>,
+) -> Result<()> {
+    let config = Arc::new(config);
+    let slots = Arc::new(Semaphore::new(256));
+    let backoff = Arc::new(p2p::Backoff::default());
+    let mut tasks = JoinSet::new();
+    tracing::info!(addr = %listener.local_addr()?, "本地 TCP 访问端口已就绪");
+    loop {
+        tokio::select! {
+            next = listener.accept() => {
+                let (tcp, _) = next?;
+                let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };
+                let (config, route, id) = (config.clone(), route.borrow().clone(), id.borrow().clone());
+                let backoff = backoff.clone();
+                tasks.spawn(async move {
+                    let _permit = permit;
+                    let result = async {
+                        wire::tune_tcp(&tcp);
+                        if let Some(private) = route.private.as_ref().filter(|entry| entry.kind == PrivateKind::Xtcp)
+                            && backoff.try_direct()
+                        {
+                            match p2p::visit(&config, &id, &route.path, &private.secret).await {
+                                Ok(direct) => {
+                                    backoff.record(false);
+                                    let result = direct.bridge(tcp).await;
+                                    if result.is_err() {
+                                        backoff.record(true);
+                                    }
+                                    return result;
+                                }
+                                Err(error) => {
+                                    backoff.record(true);
+                                    tracing::info!(%error, "XTCP 协商结束，使用授权中继");
+                                }
+                            }
+                        }
+                        let socket = open_visit(&config, &id, &route, Kind::Tcp)
+                            .await.context("打开 TCP 业务隧道")?;
+                        wire::tcp_bridge(socket, tcp).await
+                    }.await;
+                    if let Err(error) = result { tracing::debug!(error = %format_args!("{error:#}"), "TCP 访问已结束"); }
+                });
+            }
+            Some(_) = tasks.join_next() => {}
+        }
+    }
+}

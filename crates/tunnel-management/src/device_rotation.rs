@@ -1,0 +1,150 @@
+//! 设备轮换管理接口，所有操作由所属账号按资源权限访问。
+
+use super::{Api, ApiError, accounts::auth, failure, write_guard};
+use axum::{
+    Json, Router,
+    extract::{Path, State as AppState},
+    http::{HeaderMap, StatusCode},
+    routing::{get, patch, post},
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::Arc;
+use tunnel_authorization::Permission;
+use tunnel_session::State;
+use tunnel_storage::device_rotation::{DeviceRotationError, RotationAction};
+use uuid::Uuid;
+
+pub(super) fn router() -> Router<Arc<State>> {
+    Router::new()
+        .route("/api/v1/devices/{id}/rotation", get(inspect))
+        .route("/api/v1/devices/{id}/rotate", post(start))
+        .route("/api/v1/devices/{id}/rotation-policy", patch(policy))
+        .route(
+            "/api/v1/devices/{id}/rotation/{operation}/actions",
+            post(action),
+        )
+}
+
+async fn inspect(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    let view = state
+        .db
+        .device_rotation(&account.username, &id.to_string())
+        .await
+        .map_err(error)?;
+    Ok(Json(json!(view)))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    expected_generation: Option<i64>,
+    idempotency_key: Option<Uuid>,
+}
+
+async fn start(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    input: Option<Json<Start>>,
+) -> Api {
+    write_guard(&headers)?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
+    let input = input.map(|Json(input)| input).unwrap_or_default();
+    let operation = state
+        .db
+        .start_device_rotation(
+            &account.username,
+            &id.to_string(),
+            input.expected_generation,
+            input.idempotency_key,
+        )
+        .await
+        .map_err(error)?;
+    Ok(Json(
+        json!({"pending":operation.pending(), "operation":operation}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    enabled: bool,
+    renew_before_seconds: i64,
+    expected_version: i64,
+}
+
+async fn policy(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Policy>,
+) -> Api {
+    write_guard(&headers)?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
+    let policy = state
+        .db
+        .update_device_rotation_policy(
+            &account.username,
+            &id.to_string(),
+            input.enabled,
+            input.renew_before_seconds,
+            input.expected_version,
+        )
+        .await
+        .map_err(error)?;
+    Ok(Json(json!(policy)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Cancel,
+    Retry,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionInput {
+    action: Action,
+}
+
+async fn action(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path((id, operation)): Path<(Uuid, Uuid)>,
+    Json(input): Json<ActionInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
+    let action = match input.action {
+        Action::Cancel => RotationAction::Cancel,
+        Action::Retry => RotationAction::Retry,
+    };
+    let operation = state
+        .db
+        .device_rotation_action(
+            &account.username,
+            &id.to_string(),
+            &operation.to_string(),
+            action,
+        )
+        .await
+        .map_err(error)?;
+    Ok(Json(
+        json!({"pending":operation.pending(), "operation":operation}),
+    ))
+}
+
+fn error(error: DeviceRotationError) -> ApiError {
+    match error {
+        DeviceRotationError::Missing => ApiError(StatusCode::NOT_FOUND, "设备或轮换操作不存在"),
+        DeviceRotationError::Conflict(message) => ApiError(StatusCode::CONFLICT, message),
+        DeviceRotationError::Storage(error) => failure(error),
+    }
+}

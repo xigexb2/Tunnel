@@ -1,0 +1,213 @@
+//! 规则修改使用版本校验并验证事件范围和资源归属
+
+use super::*;
+use tunnel_storage::notifications::AlertRule;
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Change {
+    name: String,
+    event_type: String,
+    severity: String,
+    resource: Option<String>,
+    channel_ids: Vec<String>,
+    enabled: bool,
+    fire_after_secs: i64,
+    recover_after_secs: i64,
+    mute_until: i64,
+    revision: Option<i64>,
+}
+
+pub(super) async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    let rows = state
+        .db
+        .alert_rules(&account.username)
+        .await
+        .map_err(store_error)?;
+    Ok(Json(
+        json!({ "rules": rows.iter().map(summary).collect::<Vec<_>>() }),
+    ))
+}
+
+pub(super) async fn get_one(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    let rule = required(&state, &account.username, &id).await?;
+    Ok(Json(summary(&rule)))
+}
+
+pub(super) async fn create(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Json(change): Json<Change>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    write_guard(&headers)?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
+    validate_scope(&state, &account, &change).await?;
+    let rule = updated(account.username, Uuid::new_v4().to_string(), 1, change);
+    state
+        .db
+        .create_alert_rule(&rule)
+        .await
+        .map_err(store_error)?;
+    Ok((StatusCode::CREATED, Json(summary(&rule))))
+}
+
+pub(super) async fn update(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(change): Json<Change>,
+) -> Api {
+    write_guard(&headers)?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
+    required(&state, &account.username, &id).await?;
+    validate_scope(&state, &account, &change).await?;
+    let revision = change
+        .revision
+        .ok_or_else(|| bad_request("需提供规则版本"))?;
+    let mut rule = updated(account.username, id, revision, change);
+    if !state
+        .db
+        .update_alert_rule(&rule)
+        .await
+        .map_err(store_error)?
+    {
+        return Err(store_error(NotificationStoreError::Conflict.into()));
+    }
+    rule.revision += 1;
+    Ok(Json(summary(&rule)))
+}
+
+pub(super) async fn delete(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(version): Query<Revision>,
+) -> Result<StatusCode, ApiError> {
+    write_guard(&headers)?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
+    required(&state, &account.username, &id).await?;
+    if !state
+        .db
+        .delete_alert_rule(&account.username, &id, version.revision)
+        .await
+        .map_err(store_error)?
+    {
+        return Err(store_error(NotificationStoreError::Conflict.into()));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn required(state: &State, owner: &str, id: &str) -> Result<AlertRule, ApiError> {
+    validate_id(id)?;
+    state
+        .db
+        .alert_rule(owner, id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| store_error(NotificationStoreError::NotFound.into()))
+}
+
+async fn validate_scope(
+    state: &State,
+    account: &tunnel_storage::Account,
+    change: &Change,
+) -> Result<(), ApiError> {
+    match change.event_type.as_str() {
+        "device_offline" | "certificate_expiry" => {
+            if let Some(id) = &change.resource {
+                validate_id(id)?;
+                let devices = state
+                    .db
+                    .notification_devices(&account.username, Some(id), None, 1)
+                    .await
+                    .map_err(store_error)?;
+                if devices.is_empty() {
+                    return Err(bad_request("设备不存在或不属于当前账号"));
+                }
+            }
+        }
+        "job_failed" => {
+            if !tunnel_authorization::allows(
+                &account.role,
+                account.must_change,
+                Permission::Accounts,
+            ) {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "当前角色不能配置全局任务告警",
+                ));
+            }
+            if let Some(id) = &change.resource
+                && state.db.job(id).await.map_err(store_error)?.is_none()
+            {
+                return Err(bad_request("指定任务不存在"));
+            }
+        }
+        "gateway_certificate_expiry" | "gateway_rotation_failed" => {
+            if !tunnel_authorization::allows(
+                &account.role,
+                account.must_change,
+                Permission::Accounts,
+            ) {
+                return Err(ApiError(StatusCode::FORBIDDEN, "当前角色不能配置网关告警"));
+            }
+            if change.resource.as_deref().is_some_and(|id| id != "gateway") {
+                return Err(bad_request("网关告警资源须为 gateway"));
+            }
+        }
+        "database_unavailable" => {
+            if !tunnel_authorization::allows(
+                &account.role,
+                account.must_change,
+                Permission::Accounts,
+            ) {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "当前角色不能配置数据库告警",
+                ));
+            }
+            if change
+                .resource
+                .as_deref()
+                .is_some_and(|id| id != "database")
+            {
+                return Err(bad_request("数据库告警资源须为 database"));
+            }
+        }
+        _ => return Err(bad_request("当前版本未接入该告警事件")),
+    }
+    Ok(())
+}
+
+fn updated(owner: String, id: String, revision: i64, change: Change) -> AlertRule {
+    AlertRule {
+        owner,
+        id,
+        revision,
+        name: change.name.trim().into(),
+        event_type: change.event_type,
+        severity: change.severity,
+        resource: change.resource,
+        channel_ids: change.channel_ids,
+        enabled: i64::from(change.enabled),
+        fire_after_secs: change.fire_after_secs,
+        recover_after_secs: change.recover_after_secs,
+        mute_until: change.mute_until,
+    }
+}
+
+fn summary(rule: &AlertRule) -> Value {
+    json!({
+        "id": rule.id, "name": rule.name, "event_type": rule.event_type, "severity": rule.severity,
+        "resource": rule.resource, "channel_ids": rule.channel_ids, "enabled": rule.enabled == 1,
+        "fire_after_secs": rule.fire_after_secs, "recover_after_secs": rule.recover_after_secs,
+        "mute_until": rule.mute_until, "revision": rule.revision,
+    })
+}

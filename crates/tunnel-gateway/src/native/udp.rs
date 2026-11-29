@@ -1,0 +1,250 @@
+//! 原生 UDP 保留来源和报文边界，每个来源使用独立的工作连接。
+
+use super::Route;
+use crate::{
+    relay::{Activity, lifetime},
+    request_work,
+};
+use anyhow::{Result, bail};
+use std::{
+    collections::HashMap,
+    io,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    net::UdpSocket,
+    sync::{Semaphore, mpsc, watch},
+    task::{Id, JoinSet},
+    time::timeout,
+};
+use tunnel_protocol::{
+    Kind,
+    frame::{Frame, MAX_UDP},
+};
+use tunnel_storage::UdpPolicy;
+use tunnel_transport as wire;
+
+const PER_PORT_PEERS: usize = 128;
+const PEER_QUEUE: usize = 4;
+const MAX_CREDIT: usize = 512 * 1024;
+const RESPONSE_MULTIPLIER: usize = 16;
+const HEADER_BUDGET: usize = 48;
+
+struct Peer {
+    task: Id,
+    queue: mpsc::Sender<Vec<u8>>,
+}
+
+pub(super) async fn run(
+    listener: UdpSocket,
+    mut route: watch::Receiver<Arc<Route>>,
+    slots: Arc<Semaphore>,
+) {
+    let listener = Arc::new(listener);
+    let mut peers = HashMap::<SocketAddr, Peer>::new();
+    let mut tasks = JoinSet::new();
+    let mut buffer = vec![0; u16::MAX as usize];
+    loop {
+        tokio::select! {
+            biased;
+            changed = route.changed() => if changed.is_err() { break; },
+            Some(result) = tasks.join_next_with_id() => match result {
+                Ok((id, peer)) => {
+                    if peers.get(&peer).is_some_and(|entry| entry.task == id) {
+                        peers.remove(&peer);
+                    }
+                }
+                Err(error) => {
+                    peers.retain(|_, entry| entry.task != error.id());
+                    tracing::error!(%error, "原生 UDP 会话任务异常退出");
+                }
+            },
+            packet = listener.recv_from(&mut buffer) => {
+                let (len, peer) = match packet {
+                    Ok(packet) => packet,
+                    Err(error) if matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionRefused) => continue,
+                    Err(error) => {
+                        tracing::error!(%error, "原生 UDP 监听退出");
+                        break;
+                    }
+                };
+                if len > MAX_UDP || peer.port() == 0 || peer.ip().is_multicast() {
+                    continue;
+                }
+                if !route.borrow().allows_peer(peer.ip()) {
+                    continue;
+                }
+                if let Some(entry) = peers.get(&peer) {
+                    match entry.queue.try_reserve() {
+                        Ok(slot) => {
+                            slot.send(Frame::Datagram(&buffer[..len]).encode());
+                            continue;
+                        }
+                        Err(mpsc::error::TrySendError::Full(())) => continue,
+                        Err(mpsc::error::TrySendError::Closed(())) => {}
+                    }
+                    peers.remove(&peer);
+                }
+                if tasks.len() >= PER_PORT_PEERS {
+                    continue;
+                }
+                let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
+                let (queue, receiver) = mpsc::channel(PEER_QUEUE);
+                if queue.try_send(Frame::Datagram(&buffer[..len]).encode()).is_err() {
+                    continue;
+                }
+                let current = route.borrow().clone();
+                let socket = listener.clone();
+                let task = tasks.spawn(async move {
+                    let _permit = permit;
+                    if let Err(error) = forward(&socket, peer, current, receiver).await {
+                        tracing::debug!(%error, "原生 UDP 会话已结束");
+                    }
+                    peer
+                });
+                peers.insert(peer, Peer { task: task.id(), queue });
+            }
+        }
+    }
+    // 先结束持有套接字的会话，再允许管理端复用此端口。
+    tasks.shutdown().await;
+}
+
+async fn forward(
+    listener: &UdpSocket,
+    peer: SocketAddr,
+    route: Arc<Route>,
+    mut queue: mpsc::Receiver<Vec<u8>>,
+) -> Result<()> {
+    let mut revoked = route.revoked.clone();
+    tokio::select! {
+        biased;
+        _ = revoked.changed() => Ok(()),
+        result = async {
+            match route.mapping.udp_policy {
+                Some(policy) => forward_queries(listener, peer, &route, policy, &mut queue).await,
+                None => forward_session(listener, peer, &route, &mut queue).await,
+            }
+        } => result,
+    }
+}
+
+async fn forward_session(
+    listener: &UdpSocket,
+    peer: SocketAddr,
+    route: &Route,
+    queue: &mut mpsc::Receiver<Vec<u8>>,
+) -> Result<()> {
+    let bound = open_work(route).await?;
+    let (mut out, mut input) = wire::split(bound.socket);
+    let metrics = route.metrics();
+    let _active = metrics.route.track_session();
+    let _udp = metrics.account.track_udp();
+    let activity = Activity::new();
+    let budget = AtomicUsize::new(0);
+    let upload = async {
+        while let Some(raw) = queue.recv().await {
+            let len = raw.len() - 1;
+            // 只使用本来源已收到的请求获得回包额度，同时限制额度累积。
+            budget
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |credit| {
+                    Some((credit + (len + HEADER_BUDGET) * RESPONSE_MULTIPLIER).min(MAX_CREDIT))
+                })
+                .ok();
+            wire::write_data(&mut out, raw).await?;
+            metrics.record(len, true, true);
+            activity.mark();
+        }
+        Ok(())
+    };
+    let download = async {
+        while let Some(raw) = wire::read_data(&mut input).await? {
+            let Frame::Datagram(bytes) = Frame::decode(&raw)? else {
+                bail!("原生 UDP 入口收到不匹配的数据帧");
+            };
+            if budget
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |credit| {
+                    credit.checked_sub(bytes.len() + HEADER_BUDGET)
+                })
+                .is_err()
+            {
+                continue;
+            }
+            listener.send_to(bytes, peer).await?;
+            metrics.record(bytes.len(), true, false);
+            activity.mark();
+        }
+        Ok(())
+    };
+    timeout(lifetime(bound.expires), async {
+        tokio::select! {
+            result = upload => result,
+            result = download => result,
+            _ = activity.idle() => Ok(()),
+        }
+    })
+    .await?
+}
+
+async fn open_work(route: &Route) -> Result<tunnel_session::Bound> {
+    request_work(&route.state, &route.mapping, Kind::Udp, true, true)
+        .await
+        .map(|(bound, _)| bound)
+        .inspect_err(|_| route.traffic.record_failed_attempt())
+}
+
+async fn forward_queries(
+    listener: &UdpSocket,
+    peer: SocketAddr,
+    route: &Route,
+    policy: UdpPolicy,
+    queue: &mut mpsc::Receiver<Vec<u8>>,
+) -> Result<()> {
+    // 每条请求使用独立目标套接字，迟到响应不会被计入下一条请求。
+    while let Ok(Some(raw)) = timeout(Duration::from_secs(60), queue.recv()).await {
+        let bound = open_work(route).await?;
+        let ttl = lifetime(bound.expires);
+        if ttl.is_zero() {
+            return Ok(());
+        }
+        let (mut out, mut input) = wire::split(bound.socket);
+        let metrics = route.metrics();
+        let _active = metrics.route.track_session();
+        let _udp = metrics.account.track_udp();
+        let len = raw.len() - 1;
+        timeout(ttl, wire::write_data(&mut out, raw)).await??;
+        metrics.record(len, true, true);
+        if policy.responses == 0 || policy.timeout_ms == 0 {
+            continue;
+        }
+
+        let mut credit = ((len + HEADER_BUDGET) * RESPONSE_MULTIPLIER).min(MAX_CREDIT);
+        let window = Duration::from_millis(u64::from(policy.timeout_ms)).min(ttl);
+        let response = timeout(window, async {
+            for _ in 0..policy.responses {
+                let Some(raw) = wire::read_data(&mut input).await? else {
+                    break;
+                };
+                let Frame::Datagram(bytes) = Frame::decode(&raw)? else {
+                    bail!("原生 UDP 入口收到不匹配的数据帧");
+                };
+                if let Some(remaining) = credit.checked_sub(bytes.len() + HEADER_BUDGET) {
+                    listener.send_to(bytes, peer).await?;
+                    credit = remaining;
+                    metrics.record(bytes.len(), true, false);
+                }
+            }
+            Ok(())
+        })
+        .await;
+        if let Ok(result) = response {
+            result?;
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,179 @@
+#![forbid(unsafe_code)]
+
+//! 管理端点仅绑定本机，使用 HttpOnly 会话和写入来源隔离
+
+use anyhow::Result;
+use axum::{
+    Extension, Json, Router,
+    extract::State as AppState,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, patch, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::Ordering},
+};
+use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
+use tunnel_authorization::Permission;
+use tunnel_gateway::NativeIngress;
+use tunnel_session::State;
+use tunnel_storage as store;
+
+mod accounts;
+mod device_rotation;
+mod gateway_rotation;
+mod notifications;
+pub use gateway_rotation::GatewayRotation;
+mod operation_history;
+pub use operation_history::{
+    flush as flush_history, initialize as initialize_history, run as run_history,
+};
+mod mappings;
+mod operations;
+mod private_access;
+mod public_ingress;
+mod resources;
+use accounts::{accounts, auth, change_password, create_account, login, logout, profile};
+pub use accounts::{default_password_hash, hash};
+use mappings::{create_mapping, delete_mapping, mappings, toggle, update_mapping};
+
+pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Router {
+    Router::new().route("/api/v1/login", post(login))
+        .route("/api/v1/logout", post(logout))
+        .route("/api/v1/me", get(profile))
+        .route("/api/v1/accounts", get(accounts).post(create_account))
+        .route("/api/v1/status", get(status))
+        .route("/api/v1/devices", get(devices).post(invite))
+        .merge(device_rotation::router())
+        .route("/api/v1/mappings", get(mappings).post(create_mapping))
+        .route("/api/v1/mappings/{*path}", patch(toggle).put(update_mapping).delete(delete_mapping))
+        .route("/api/v1/password", post(change_password))
+        .merge(resources::router())
+        .merge(notifications::router())
+        .merge(gateway_rotation::router())
+        .merge(operations::router())
+        .merge(private_access::router())
+        .merge(public_ingress::router())
+        .merge(operation_history::routes())
+        .fallback_service(ServeDir::new(web))
+        .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
+        .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
+        .layer(SetResponseHeaderLayer::overriding(header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")))
+        .layer(Extension(native))
+        .with_state(state)
+}
+
+#[derive(Deserialize)]
+struct Invite {
+    label: String,
+    role: String,
+}
+
+type Api = std::result::Result<Json<Value>, ApiError>;
+struct ApiError(StatusCode, &'static str);
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+fn failure(error: impl std::fmt::Display) -> ApiError {
+    tracing::debug!(%error, "管理操作失败");
+    ApiError(StatusCode::BAD_REQUEST, "操作失败，检查输入或现有记录")
+}
+
+fn write_guard(headers: &HeaderMap) -> Result<(), ApiError> {
+    if headers.get("x-xigexb-request").is_some_and(|v| v == "1") {
+        return Ok(());
+    }
+    Err(ApiError(StatusCode::FORBIDDEN, "请求缺少安全校验"))
+}
+
+async fn status(
+    AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
+    headers: HeaderMap,
+) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    let devices = state.db.devices(&account.username).await.map_err(failure)?;
+    let controls = state.controls.lock().await;
+    let online = devices
+        .iter()
+        .filter(|device| controls.contains_key(&device.id))
+        .count();
+    drop(controls);
+    let traffic = state.traffic(&account.username).await;
+    let route_metrics: serde_json::Map<String, Value> = state
+        .route_metrics(&account.username)
+        .await
+        .into_iter()
+        .map(|(path, metrics)| {
+            (
+                path,
+                json!({
+                    "active": metrics.active,
+                    "established": metrics.established.to_string(),
+                    "failed": metrics.failed.to_string(),
+                    "upload": metrics.bytes_up.to_string(),
+                    "download": metrics.bytes_down.to_string(),
+                    "datagrams_up": metrics.datagrams_up.to_string(),
+                    "datagrams_down": metrics.datagrams_down.to_string(),
+                }),
+            )
+        })
+        .collect();
+    let native_config = native.config().map(|config| {
+        json!({
+            "address": config.ip,
+            "ports": config.ports.iter().map(|range| [*range.start(), *range.end()]).collect::<Vec<_>>(),
+            "max_ports_per_provider": config.max_ports_per_provider,
+        })
+    });
+    Ok(Json(json!({
+        "online": online,
+        "native": native_config,
+        "route_metrics": route_metrics,
+        "upload": traffic.bytes_up.load(Ordering::Relaxed).to_string(),
+        "download": traffic.bytes_down.load(Ordering::Relaxed).to_string(),
+        "udp_active": traffic.udp_active.load(Ordering::Relaxed),
+        "datagrams_up": traffic.datagrams_up.load(Ordering::Relaxed).to_string(),
+        "datagrams_down": traffic.datagrams_down.load(Ordering::Relaxed).to_string(),
+    })))
+}
+
+async fn devices(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    let rows = state.db.devices(&account.username).await.map_err(failure)?;
+    let online = state.controls.lock().await;
+    let response: Vec<_> = rows
+        .into_iter()
+        .map(|device| {
+            let active = online.get(&device.id);
+            json!({
+                "id": device.id,
+                "label": device.label,
+                "role": device.role,
+                "rotate": device.rotate != 0,
+                "online": active.is_some(),
+                "certificate": active.map(|control| &control.certificate),
+            })
+        })
+        .collect();
+    Ok(Json(json!(response)))
+}
+
+async fn invite(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Json(input): Json<Invite>,
+) -> Api {
+    write_guard(&headers)?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
+    let (id, token) = store::invite(&state.db, &account.username, &input.label, &input.role)
+        .await
+        .map_err(failure)?;
+    Ok(Json(json!({"id":id,"token":token})))
+}

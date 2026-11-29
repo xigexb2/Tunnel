@@ -1,0 +1,183 @@
+//! 公共路由按域名、协议、规范路径和用户选择，写入受乐观代次约束
+
+use super::{PublicKind, PublicRoute, PublicRouteConfig};
+use crate::{Database, row};
+use anyhow::{Context, Result, ensure};
+use sqlx::{FromRow, Row, any::AnyRow};
+use tunnel_pki as pki;
+use uuid::Uuid;
+
+const MAX_ROUTES_PER_OWNER: i64 = 500;
+const MAX_ROUTES_PER_DOMAIN: i64 = 128;
+
+impl FromRow<'_, AnyRow> for PublicRoute {
+    fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
+        let config = serde_json::from_str(&row::utf8(row, "settings")?).map_err(|source| {
+            sqlx::Error::ColumnDecode {
+                index: "settings".into(),
+                source: Box::new(source),
+            }
+        })?;
+        let password: String = row.try_get("password_hash")?;
+        Ok(Self {
+            id: row.try_get("id")?,
+            owner: row.try_get("owner")?,
+            revision: row.try_get("revision")?,
+            config,
+            requires_password: !password.is_empty(),
+            password_hash: (!password.is_empty()).then_some(password),
+        })
+    }
+}
+
+impl Database {
+    pub async fn public_routes(&self, owner: &str) -> Result<Vec<PublicRoute>> {
+        Ok(sqlx::query_as(&self.sql(
+            "SELECT id,owner,revision,settings,password_hash FROM public_routes WHERE owner=? ORDER BY host,id LIMIT 500",
+        )).bind(owner).fetch_all(&self.pool).await?)
+    }
+
+    pub async fn public_route(&self, owner: &str, id: &str) -> Result<Option<PublicRoute>> {
+        Ok(sqlx::query_as(&self.sql(
+            "SELECT id,owner,revision,settings,password_hash FROM public_routes WHERE owner=? AND id=?",
+        )).bind(owner).bind(id).fetch_optional(&self.pool).await?)
+    }
+
+    /// 域名授权是外键，查询主机时最多取一个账号的 128 条已启用路由
+    pub async fn public_routes_for_host(
+        &self,
+        host: &str,
+        kind: PublicKind,
+    ) -> Result<Vec<PublicRoute>> {
+        Ok(sqlx::query_as(&self.sql(
+            "SELECT id,owner,revision,settings,password_hash FROM public_routes \
+             WHERE host=? AND kind=? AND enabled=1 LIMIT 128",
+        ))
+        .bind(host)
+        .bind(kind.name())
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn public_domain_owner(&self, host: &str) -> Result<Option<String>> {
+        Ok(
+            sqlx::query_scalar(&self.sql("SELECT owner FROM public_domains WHERE host=?"))
+                .bind(host)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn create_public_route(
+        &self,
+        owner: &str,
+        mut config: PublicRouteConfig,
+        password_hash: Option<String>,
+    ) -> Result<PublicRoute> {
+        let key = prepare(&mut config, password_hash.as_deref())?;
+        let count: i64 =
+            sqlx::query_scalar(&self.sql("SELECT COUNT(*) FROM public_routes WHERE owner=?"))
+                .bind(owner)
+                .fetch_one(&self.pool)
+                .await?;
+        ensure!(count < MAX_ROUTES_PER_OWNER, "账号路由数量已达上限");
+        self.check_public_domain_limit(owner, &config.host, "")
+            .await?;
+        let id = Uuid::new_v4().to_string();
+        let added = sqlx::query(&self.sql(
+            "INSERT INTO public_routes(id,owner,host,kind,provider,target,enabled,revision,route_key,password_hash,settings) \
+             SELECT ?,?,?,?,?,?,?,1,?,?,? FROM devices d JOIN device_owners o ON d.id=o.device \
+             WHERE o.owner=? AND d.id=? AND d.role='provider'",
+        )).bind(&id).bind(owner).bind(&config.host).bind(config.kind.name())
+            .bind(&config.provider).bind(config.target.to_string()).bind(i64::from(config.enabled))
+            .bind(key).bind(password_hash.as_deref().unwrap_or_default()).bind(serde_json::to_string(&config)?)
+            .bind(owner).bind(&config.provider).execute(&self.pool).await?.rows_affected();
+        ensure!(added == 1, "提供端不存在或不属于当前账号");
+        Ok(make_route(id, owner, 1, config, password_hash))
+    }
+
+    pub async fn update_public_route(
+        &self,
+        owner: &str,
+        id: &str,
+        revision: i64,
+        mut config: PublicRouteConfig,
+        password_hash: Option<String>,
+    ) -> Result<Option<PublicRoute>> {
+        let key = prepare(&mut config, password_hash.as_deref())?;
+        let next = revision.checked_add(1).context("路由配置代次超出范围")?;
+        ensure!(revision > 0, "路由配置代次无效");
+        self.check_public_domain_limit(owner, &config.host, id)
+            .await?;
+        let changed = sqlx::query(&self.sql(
+            "UPDATE public_routes SET host=?,kind=?,provider=?,target=?,enabled=?,revision=?,route_key=?,password_hash=?,settings=? \
+             WHERE owner=? AND id=? AND revision=? AND EXISTS \
+             (SELECT 1 FROM devices d JOIN device_owners o ON d.id=o.device \
+              WHERE o.owner=? AND d.id=? AND d.role='provider')",
+        )).bind(&config.host).bind(config.kind.name()).bind(&config.provider).bind(config.target.to_string())
+            .bind(i64::from(config.enabled)).bind(next).bind(key)
+            .bind(password_hash.as_deref().unwrap_or_default()).bind(serde_json::to_string(&config)?)
+            .bind(owner).bind(id).bind(revision).bind(owner).bind(&config.provider)
+            .execute(&self.pool).await?.rows_affected() == 1;
+        Ok(changed.then(|| make_route(id.to_owned(), owner, next, config, password_hash)))
+    }
+
+    pub async fn delete_public_route(&self, route: &PublicRoute) -> Result<bool> {
+        self.delete_route_with_binding_key(
+            "DELETE FROM public_routes WHERE owner=? AND id=?",
+            &route.owner,
+            &route.id,
+            &route.runtime_path(),
+        )
+        .await
+    }
+
+    async fn check_public_domain_limit(
+        &self,
+        owner: &str,
+        host: &str,
+        except_id: &str,
+    ) -> Result<()> {
+        ensure!(
+            self.public_domain_owner(host).await?.as_deref() == Some(owner),
+            "域名未授权给当前账号"
+        );
+        let count: i64 = sqlx::query_scalar(
+            &self.sql("SELECT COUNT(*) FROM public_routes WHERE host=? AND owner=? AND id<>?"),
+        )
+        .bind(host)
+        .bind(owner)
+        .bind(except_id)
+        .fetch_one(&self.pool)
+        .await?;
+        ensure!(count < MAX_ROUTES_PER_DOMAIN, "同一域名最多 128 条公网路由");
+        Ok(())
+    }
+}
+
+fn prepare(config: &mut PublicRouteConfig, password_hash: Option<&str>) -> Result<String> {
+    config.normalize()?;
+    ensure!(
+        config.username.is_some() == password_hash.is_some_and(|hash| !hash.is_empty()),
+        "配置 Basic 用户名时必须配置密码"
+    );
+    let key = serde_json::to_vec(&(&config.path, &config.route_user))?;
+    Ok(pki::fingerprint(&key))
+}
+
+fn make_route(
+    id: String,
+    owner: &str,
+    revision: i64,
+    config: PublicRouteConfig,
+    password_hash: Option<String>,
+) -> PublicRoute {
+    PublicRoute {
+        id,
+        owner: owner.to_owned(),
+        revision,
+        config,
+        requires_password: password_hash.is_some(),
+        password_hash,
+    }
+}

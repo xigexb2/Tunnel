@@ -1,0 +1,141 @@
+//! 有界字节流桥与业务路由共同释放中继资源
+
+use super::{PublicIngress, ResolvedRoute};
+use crate::{
+    relay::{FlowMetrics, lifetime},
+    request_work,
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    io,
+    net::IpAddr,
+    pin::Pin,
+    task::{Context as TaskContext, Poll},
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex, split},
+    task::JoinHandle,
+    time::timeout,
+};
+use tunnel_protocol::Kind;
+use tunnel_storage::Mapping;
+use tunnel_transport as wire;
+
+const PIPE_CAPACITY: usize = 16 * 1024;
+
+impl PublicIngress {
+    /// 等到已认证提供端确认目标可用，再把字节流交给公共入口
+    pub(super) async fn open_tcp(
+        &self,
+        route: &ResolvedRoute,
+        source: IpAddr,
+    ) -> Result<PublicStream> {
+        let slot = self
+            .work_slots
+            .clone()
+            .try_acquire_owned()
+            .context("公共入口中继已满")?;
+        let guard = self.state.mapping_gate.read().await;
+        let persisted = self
+            .select(
+                route.config.kind,
+                &route.host,
+                &route.path,
+                route.user.as_deref(),
+                source,
+            )
+            .await?
+            .context("公共路由不可用或来源不在安全组允许范围内")?;
+        ensure!(
+            persisted.id == route.id && persisted.revision == route.revision,
+            "公共路由配置已变更"
+        );
+        let path = route.runtime_path();
+        let (mut revoked, traffic) = self.state.watch_route(&route.owner, &path).await;
+        drop(guard);
+        let account = self.state.traffic(&route.owner).await;
+        let (name, provider) = (persisted.config.label, persisted.config.provider);
+        let device = self
+            .state
+            .history
+            .device_traffic(&route.owner, &provider)
+            .await;
+        let mapping = Mapping {
+            path,
+            label: name,
+            kind: Kind::Tcp.name().into(),
+            provider,
+            visitor: None,
+            port: None,
+            udp_policy: None,
+            target: persisted.config.target.to_string(),
+            enabled: true,
+        };
+        let (bound, _) = tokio::select! {
+            biased;
+            _ = revoked.changed() => bail!("公共路由访问权限已变更"),
+            result = request_work(&self.state, &mapping, Kind::Tcp, false, false) => {
+                result.inspect_err(|_| traffic.record_failed_attempt())?
+            }
+        };
+        let (stream, bridge) = duplex(PIPE_CAPACITY);
+        let (read, write) = split(bridge);
+        let task = tokio::spawn(async move {
+            let _slot = slot;
+            let _active = traffic.track_session();
+            let metrics = FlowMetrics::new(&account, &traffic, &device);
+            let result = tokio::select! {
+                biased;
+                _ = revoked.changed() => return,
+                result = timeout(lifetime(bound.expires), wire::stream_bridge_metered(
+                    bound.socket, read, write, |len| metrics.record(len, false, true),
+                    |len| metrics.record(len, false, false),
+                )) => result,
+            };
+            if let Err(error) = result
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result)
+            {
+                tracing::debug!(%error, "公共业务中继已结束");
+            }
+        });
+        Ok(PublicStream { stream, task })
+    }
+}
+
+pub struct PublicStream {
+    stream: DuplexStream,
+    task: JoinHandle<()>,
+}
+
+impl Drop for PublicStream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl AsyncRead for PublicStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PublicStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}

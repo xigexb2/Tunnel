@@ -1,0 +1,160 @@
+//! HTTPS 透传保留 TLS 记录，独立的终止入口按 SNI 提供业务证书
+
+use super::{PublicIngress, http};
+use anyhow::{Context, Result, ensure};
+use rustls::server::Acceptor;
+use std::{future::Future, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+    task::JoinSet,
+    time::timeout,
+};
+use tokio_rustls::TlsAcceptor;
+use tunnel_pki as pki;
+use tunnel_storage::PublicKind;
+use tunnel_transport as wire;
+
+mod identity;
+
+const MAX_HELLO_PREFIX: usize = 64 * 1024;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONNECTIONS: usize = 512;
+const UNRECOGNIZED_NAME: [u8; 7] = [21, 3, 3, 0, 2, 2, 112];
+
+/// 通过 SNI 选择目标，业务 TLS 仍由访问者与目标应用协商
+pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> Result<()> {
+    serve(listener, move |socket, peer| {
+        passthrough(socket, peer, routing.clone())
+    })
+    .await
+}
+
+/// 证书校验通过后替换供新握手使用的配置，存量连接保留自己的配置引用
+pub(super) async fn run_termination(
+    listener: TcpListener,
+    routing: Arc<PublicIngress>,
+    identity_path: PathBuf,
+) -> Result<()> {
+    let initial = identity::load_initial(&identity_path).await?;
+    let (publish, current) = tokio::sync::watch::channel(initial);
+    let listener = serve(listener, move |socket, peer| {
+        let generation = current.borrow().clone();
+        let routing = routing.clone();
+        async move {
+            ensure!(generation.expires_at > pki::now(), "业务证书已过期");
+            let tls = timeout(
+                HANDSHAKE_TIMEOUT,
+                TlsAcceptor::from(generation.config).accept(socket),
+            )
+            .await??;
+            let name = tls
+                .get_ref()
+                .1
+                .server_name()
+                .context("HTTPS 终止要求客户端提供 SNI")?
+                .to_owned();
+            let lifetime = generation.expires_at.saturating_sub(pki::now()).max(0) as u64;
+            timeout(
+                Duration::from_secs(lifetime),
+                http::serve(tls, peer.ip(), routing, Some(&name)),
+            )
+            .await
+            .context("当前业务证书代次已到期")?
+        }
+    });
+    tokio::select! {
+        result = listener => result,
+        result = identity::reload(identity_path, publish) => result,
+    }
+}
+
+async fn serve<F, S>(listener: TcpListener, handle: F) -> Result<()>
+where
+    F: Fn(TcpStream, SocketAddr) -> S,
+    S: Future<Output = Result<()>> + Send + 'static,
+{
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut tasks = JoinSet::new();
+    loop {
+        tokio::select! {
+            result = listener.accept() => {
+                let (socket, peer) = result.context("接受 HTTPS 业务连接")?;
+                let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
+                wire::tune_tcp(&socket);
+                let connection = handle(socket, peer);
+                tasks.spawn(async move {
+                    let _permit = permit;
+                    if let Err(error) = connection.await {
+                        tracing::debug!(%error, "HTTPS 业务连接已结束");
+                    }
+                });
+            }
+            Some(result) = tasks.join_next() => if let Err(error) = result {
+                tracing::error!(%error, "HTTPS 业务任务异常退出");
+            },
+        }
+    }
+}
+
+async fn passthrough(
+    mut socket: TcpStream,
+    peer: SocketAddr,
+    routing: Arc<PublicIngress>,
+) -> Result<()> {
+    let (name, prefix) = timeout(HANDSHAKE_TIMEOUT, read_hello(&mut socket))
+        .await
+        .context("读取 TLS ClientHello 超时")??;
+    let route = match name {
+        Some(name) => {
+            routing
+                .resolve_stream(PublicKind::Https, &name, None, peer.ip())
+                .await?
+        }
+        None => None,
+    };
+    let Some(route) = route else {
+        // 无 SNI、未注册和访问被拒使用同一响应，不泄漏路由信息
+        timeout(Duration::from_secs(1), socket.write_all(&UNRECOGNIZED_NAME)).await??;
+        return Ok(());
+    };
+    let mut target = routing.open_tcp(&route, peer.ip()).await?;
+    timeout(HANDSHAKE_TIMEOUT, target.write_all(&prefix))
+        .await
+        .context("转发 TLS ClientHello 超时")??;
+    copy_bidirectional(&mut socket, &mut target).await?;
+    Ok(())
+}
+
+async fn read_hello(socket: &mut TcpStream) -> Result<(Option<String>, Vec<u8>)> {
+    let mut parser = Acceptor::default();
+    let mut prefix = Vec::with_capacity(1024);
+    let mut chunk = [0; 4096];
+    loop {
+        let remaining = MAX_HELLO_PREFIX - prefix.len();
+        ensure!(remaining != 0, "TLS ClientHello 超出 64 KiB 读取上限");
+        let limit = chunk.len().min(remaining);
+        let count = socket.read(&mut chunk[..limit]).await?;
+        ensure!(count != 0, "TLS 握手在 ClientHello 完成前结束");
+        // 包括同次读取越过 ClientHello 的数据，全部按原顺序交给目标
+        let mut next = &chunk[..count];
+        prefix.extend_from_slice(next);
+        while !next.is_empty() {
+            ensure!(
+                parser.read_tls(&mut next)? != 0,
+                "TLS ClientHello 无法继续解析"
+            );
+            let accepted = parser
+                .accept()
+                .map_err(|(error, _)| error)
+                .context("TLS ClientHello 无效")?;
+            if let Some(hello) = accepted {
+                return Ok((
+                    hello.client_hello().server_name().map(str::to_owned),
+                    prefix,
+                ));
+            }
+        }
+    }
+}

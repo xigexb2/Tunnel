@@ -1,0 +1,21 @@
+[package]
+name = "tunnel-client-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+quinn.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+time.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+tunnel-pki = { path = "../tunnel-pki" }
+tunnel-protocol = { path = "../tunnel-protocol" }
+tunnel-transport = { path = "../tunnel-transport" }
+tunnel-device-identity = { path = "../tunnel-device-identity" }

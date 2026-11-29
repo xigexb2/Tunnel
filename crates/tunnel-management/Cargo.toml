@@ -1,0 +1,29 @@
+[package]
+name = "tunnel-management"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+argon2.workspace = true
+axum.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
+croner = "5.0.1"
+rand_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+tunnel-authorization = { path = "../tunnel-authorization" }
+tunnel-gateway = { path = "../tunnel-gateway" }
+tunnel-notifications = { path = "../tunnel-notifications" }
+tunnel-pki = { path = "../tunnel-pki" }
+tunnel-protocol = { path = "../tunnel-protocol" }
+tunnel-session = { path = "../tunnel-session" }
+tunnel-storage = { path = "../tunnel-storage" }

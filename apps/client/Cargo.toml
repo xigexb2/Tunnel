@@ -1,0 +1,23 @@
+[package]
+name = "client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2.6"
+toml = "1.2"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tunnel-client-runtime = { path = "../../crates/tunnel-client-runtime" }
+tunnel-device-identity = { path = "../../crates/tunnel-device-identity" }
+tunnel-protocol = { path = "../../crates/tunnel-protocol" }

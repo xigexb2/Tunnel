@@ -1,0 +1,23 @@
+//! 域名授权和公共业务路由的持久化入口
+
+mod config;
+mod domains;
+mod routes;
+
+pub use config::{PublicKind, PublicRoute, PublicRouteConfig, normalize_public_host};
+pub use domains::{PublicDomain, normalize_public_domain};
+
+pub(super) const PUBLIC_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS public_domains (
+    host VARCHAR(253) PRIMARY KEY, owner VARCHAR(40) NOT NULL,
+    UNIQUE(host,owner), FOREIGN KEY(owner) REFERENCES accounts(username)
+);
+CREATE TABLE IF NOT EXISTS public_routes (
+    id VARCHAR(36) PRIMARY KEY, owner VARCHAR(40) NOT NULL, host VARCHAR(253) NOT NULL,
+    kind VARCHAR(8) NOT NULL, provider VARCHAR(36) NOT NULL, target VARCHAR(80) NOT NULL,
+    enabled BIGINT NOT NULL, revision BIGINT NOT NULL, route_key VARCHAR(64) NOT NULL,
+    password_hash VARCHAR(256) NOT NULL, settings TEXT NOT NULL,
+    UNIQUE(host,owner,kind,route_key),
+    FOREIGN KEY(host,owner) REFERENCES public_domains(host,owner), FOREIGN KEY(provider) REFERENCES devices(id)
+);
+"#;

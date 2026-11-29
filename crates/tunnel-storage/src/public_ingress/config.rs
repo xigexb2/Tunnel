@@ -1,0 +1,216 @@
+//! 公共入口业务选项及规范化
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    net::{Ipv4Addr, SocketAddr},
+};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PublicKind {
+    Http,
+    Https,
+    Tcpmux,
+}
+
+impl PublicKind {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+            Self::Tcpmux => "tcpmux",
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicRouteConfig {
+    pub label: String,
+    pub host: String,
+    pub kind: PublicKind,
+    pub provider: String,
+    pub target: SocketAddr,
+    pub enabled: bool,
+    #[serde(default = "root_path")]
+    pub path: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub route_user: Option<String>,
+    #[serde(default)]
+    pub rewrite_host: Option<String>,
+    #[serde(default)]
+    pub request_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub response_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub force_https: bool,
+    #[serde(default)]
+    pub connect_passthrough: bool,
+}
+
+fn root_path() -> String {
+    "/".into()
+}
+
+impl PublicRouteConfig {
+    /// 校验固定目标、业务组合及入站转发边界；调用后字段可安全参与路由键计算
+    pub fn normalize(&mut self) -> Result<()> {
+        self.host = super::normalize_public_domain(&self.host)?;
+        self.label = self.label.trim().to_owned();
+        ensure!(
+            !self.label.is_empty()
+                && self.label.len() <= 120
+                && !self.label.chars().any(char::is_control),
+            "路由名称需要 1–120 字节且不能包含控制字符"
+        );
+        uuid::Uuid::parse_str(&self.provider).context("提供端 ID 无效")?;
+        tunnel_protocol::validate_target(self.target)?;
+        ensure!(
+            self.path.starts_with('/')
+                && self.path.len() <= 128
+                && !self.path.contains("//")
+                && self.path.split('/').all(|segment| {
+                    !matches!(segment, "." | "..")
+                        && segment.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&byte)
+                        })
+                }),
+            "HTTP 路径需要规范的绝对路径，最多 128 字节"
+        );
+        for user in [self.username.as_deref(), self.route_user.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            ensure!(
+                !user.is_empty()
+                    && user.len() <= 128
+                    && !user.contains(':')
+                    && !user.chars().any(char::is_control),
+                "HTTP 用户名无效"
+            );
+        }
+        if let Some(user) = self.route_user.as_deref()
+            && let Some(username) = self.username.as_deref()
+        {
+            ensure!(user == username, "路由用户名必须和认证用户名一致");
+        }
+        let has_http_options = self.rewrite_host.is_some()
+            || !self.request_headers.is_empty()
+            || !self.response_headers.is_empty()
+            || self.force_https
+            || self.path != "/";
+        ensure!(
+            !has_http_options || self.kind == PublicKind::Http,
+            "只有 HTTP 支持路径与 HTTP 头选项"
+        );
+        ensure!(
+            self.kind != PublicKind::Https
+                || (self.username.is_none() && self.route_user.is_none()),
+            "HTTPS 透传不能读取 HTTP 用户名"
+        );
+        ensure!(
+            !self.connect_passthrough || self.kind == PublicKind::Tcpmux,
+            "只有 TCPMUX 支持 CONNECT 透传"
+        );
+        if let Some(host) = &mut self.rewrite_host {
+            let authority: http::uri::Authority = host.parse().context("改写的 Host 无效")?;
+            let dns = normalize_public_host(authority.host())?;
+            *host = if let Some(port) = authority.port_u16() {
+                ensure!(port > 0, "改写的 Host 需要有效端口");
+                format!("{dns}:{port}")
+            } else {
+                ensure!(
+                    authority.as_str() == authority.host(),
+                    "改写的 Host 端口无效"
+                );
+                dns
+            };
+        }
+        normalize_headers(&mut self.request_headers)?;
+        normalize_headers(&mut self.response_headers)
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct PublicRoute {
+    pub id: String,
+    pub owner: String,
+    pub revision: i64,
+    pub config: PublicRouteConfig,
+    pub requires_password: bool,
+    #[serde(skip)]
+    pub password_hash: Option<String>,
+}
+
+impl PublicRoute {
+    /// 供现有安全组及流量协调器使用，不与用户映射路径冲突
+    pub fn runtime_path(&self) -> String {
+        format!("/_xigexb/public/{}", self.id)
+    }
+}
+
+/// 域名比较使用 ASCII 大小写折叠，且接受 DNS 绝对名称的一个末尾点
+pub fn normalize_public_host(host: &str) -> Result<String> {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    ensure!(!host.is_empty() && host.len() <= 253, "域名长度无效");
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return Ok(ip.to_string());
+    }
+    let mut count = 0;
+    for label in host.split('.') {
+        count += 1;
+        ensure!(
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+            "域名标签无效，国际化域名应使用 Punycode"
+        );
+    }
+    ensure!(count <= 32, "域名标签数超过 32");
+    Ok(host.to_ascii_lowercase())
+}
+
+fn normalize_headers(headers: &mut BTreeMap<String, String>) -> Result<()> {
+    ensure!(headers.len() <= 24, "单个方向最多支持 24 个改写头");
+    let mut normalized = BTreeMap::new();
+    for (name, value) in std::mem::take(headers) {
+        let name = http::HeaderName::from_bytes(name.as_bytes()).context("改写头名称无效")?;
+        let name = name.as_str();
+        ensure!(
+            !matches!(
+                name,
+                "connection"
+                    | "keep-alive"
+                    | "proxy-connection"
+                    | "proxy-authenticate"
+                    | "proxy-authorization"
+                    | "te"
+                    | "trailer"
+                    | "transfer-encoding"
+                    | "upgrade"
+                    | "content-length"
+                    | "host"
+                    | "forwarded"
+                    | "authorization"
+            ) && !name.starts_with("x-forwarded-")
+                && !name.starts_with("sec-websocket-"),
+            "不允许改写连接控制、认证、握手或来源头"
+        );
+        ensure!(value.len() <= 1024 && name.len() <= 64, "改写头过长");
+        http::HeaderValue::from_str(&value).context("改写头内容无效")?;
+        ensure!(
+            normalized.insert(name.into(), value).is_none(),
+            "改写头重复"
+        );
+    }
+    *headers = normalized;
+    Ok(())
+}

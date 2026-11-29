@@ -1,0 +1,158 @@
+//! 公共域名入口以访问地址及当前路由配置授权，目标仍由提供端白名单限制
+
+mod basic;
+mod http;
+mod https;
+mod listeners;
+mod tcpmux;
+mod work;
+
+use anyhow::Result;
+use std::{net::IpAddr, ops::Deref, sync::Arc};
+use tokio::sync::Semaphore;
+use tunnel_session::State;
+use tunnel_storage::{PublicKind, PublicRoute, normalize_public_host};
+
+pub use listeners::{PublicEndpoints, PublicListeners};
+
+const MAX_WORK_STREAMS: usize = 1024;
+
+struct PublicIngress {
+    state: Arc<State>,
+    work_slots: Arc<Semaphore>,
+    endpoints: PublicEndpoints,
+}
+
+struct ResolvedRoute {
+    route: PublicRoute,
+    host: String,
+    path: String,
+    user: Option<String>,
+}
+
+impl Deref for ResolvedRoute {
+    type Target = PublicRoute;
+
+    fn deref(&self) -> &PublicRoute {
+        &self.route
+    }
+}
+
+impl PublicIngress {
+    fn new(state: Arc<State>, endpoints: PublicEndpoints) -> Arc<Self> {
+        Arc::new(Self {
+            state,
+            work_slots: Arc::new(Semaphore::new(MAX_WORK_STREAMS)),
+            endpoints,
+        })
+    }
+
+    fn https_redirect_port(&self) -> Option<u16> {
+        self.endpoints.https_terminate.map(|addr| addr.port())
+    }
+
+    async fn resolve_http(
+        &self,
+        host: &str,
+        path: &str,
+        user: Option<&str>,
+        source: IpAddr,
+    ) -> Result<Option<ResolvedRoute>> {
+        self.resolve(PublicKind::Http, host, path, user, source)
+            .await
+    }
+
+    async fn resolve_stream(
+        &self,
+        kind: PublicKind,
+        host: &str,
+        user: Option<&str>,
+        source: IpAddr,
+    ) -> Result<Option<ResolvedRoute>> {
+        self.resolve(kind, host, "/", user, source).await
+    }
+
+    async fn resolve(
+        &self,
+        kind: PublicKind,
+        host: &str,
+        path: &str,
+        user: Option<&str>,
+        source: IpAddr,
+    ) -> Result<Option<ResolvedRoute>> {
+        let Ok(host) = normalize_public_host(host) else {
+            return Ok(None);
+        };
+        let _guard = self.state.mapping_gate.read().await;
+        let Some(route) = self.select(kind, &host, path, user, source).await? else {
+            return Ok(None);
+        };
+        Ok(Some(ResolvedRoute {
+            route,
+            host,
+            path: path.to_owned(),
+            user: user.map(str::to_owned),
+        }))
+    }
+
+    /// 调用者持有映射读锁，选择与存量连接的登记可以组成同一个原子区间
+    async fn select(
+        &self,
+        kind: PublicKind,
+        host: &str,
+        path: &str,
+        user: Option<&str>,
+        source: IpAddr,
+    ) -> Result<Option<PublicRoute>> {
+        let mut candidates = Vec::with_capacity(4);
+        if host.parse::<IpAddr>().is_err() {
+            let mut labels = host;
+            while let Some((_, suffix)) = labels.split_once('.') {
+                if !suffix.contains('.') {
+                    break;
+                }
+                candidates.push(format!("*.{suffix}"));
+                labels = suffix;
+            }
+        }
+        // 先处理精确记录，随后从最近的通配域逐级查找
+        candidates.push(host.to_owned());
+        candidates.rotate_right(1);
+        let domains = self.state.db.public_domain_candidates(&candidates).await?;
+        let mut owner = None;
+        for host in candidates {
+            let Some(domain) = domains.iter().find(|domain| domain.host == host) else {
+                continue;
+            };
+            let tenant = owner.get_or_insert(domain.owner.as_str());
+            if *tenant != domain.owner {
+                // 已登记的精确名称不能降级至另一个账号的通配目标
+                break;
+            }
+            let route = self
+                .state
+                .db
+                .public_routes_for_host(&host, kind)
+                .await?
+                .into_iter()
+                .filter(|route| path.starts_with(&route.config.path))
+                .filter(|route| {
+                    route.config.route_user.is_none() || route.config.route_user.as_deref() == user
+                })
+                .max_by_key(|route| (route.config.route_user.is_some(), route.config.path.len()));
+            if let Some(route) = route {
+                return Ok(self.permits(&route, source).await?.then_some(route));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn permits(&self, route: &PublicRoute, source: IpAddr) -> Result<bool> {
+        Ok(self
+            .state
+            .db
+            .route_access(&route.owner, &route.runtime_path())
+            .await?
+            .is_none_or(|access| access.allows(source)))
+    }
+}

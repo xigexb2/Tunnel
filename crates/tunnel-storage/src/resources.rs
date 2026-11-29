@@ -1,0 +1,30 @@
+//! 端口归属、占用和来源访问规则共用现有数据库。
+
+mod ports;
+mod security;
+pub use ports::{PortAvailability, PortGroup, PortGroupInput, PortPoolEntry, PortScope};
+pub use security::{AccessAction, AccessPolicy, SecurityGroup, SecurityGroupInput, SecurityRule};
+
+pub(super) const RESOURCE_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS ingress_port_groups (
+    id VARCHAR(36) PRIMARY KEY, name VARCHAR(120) NOT NULL UNIQUE, enabled BIGINT NOT NULL,
+    scope VARCHAR(12) NOT NULL, assignee VARCHAR(40) NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ingress_port_pool (
+    port BIGINT PRIMARY KEY CHECK(port BETWEEN 1 AND 65535), group_id VARCHAR(36) NOT NULL,
+    enabled BIGINT NOT NULL, FOREIGN KEY(group_id) REFERENCES ingress_port_groups(id)
+);
+CREATE TABLE IF NOT EXISTS ingress_port_policy (
+    id BIGINT PRIMARY KEY CHECK(id=1), pool_required BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ingress_security_groups (
+    owner VARCHAR(40) NOT NULL, id VARCHAR(36) NOT NULL, name VARCHAR(120) NOT NULL,
+    description VARCHAR(360) NOT NULL, enabled BIGINT NOT NULL, default_action VARCHAR(5) NOT NULL,
+    rules TEXT NOT NULL, PRIMARY KEY(owner,id), UNIQUE(owner,name),
+    FOREIGN KEY(owner) REFERENCES accounts(username)
+);
+CREATE TABLE IF NOT EXISTS ingress_security_bindings (
+    owner VARCHAR(40) NOT NULL, path VARCHAR(128) NOT NULL, group_id VARCHAR(36) NOT NULL,
+    PRIMARY KEY(owner,path), FOREIGN KEY(owner,group_id) REFERENCES ingress_security_groups(owner,id)
+);
+"#;

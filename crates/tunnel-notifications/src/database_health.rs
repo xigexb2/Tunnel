@@ -1,0 +1,200 @@
+//! 数据库故障时使用最近验证的有限运维配置进行尽力投递
+
+use crate::{Notice, NotificationWorker, SendResult};
+use anyhow::Result;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use tunnel_session::State;
+use tunnel_storage::{
+    Database,
+    history::AuditRow,
+    notifications::{AlertRule, NotificationChannel, SmtpProgress},
+};
+use uuid::Uuid;
+
+const KIND: &str = "database_unavailable";
+const CHANNEL_LIMIT: usize = 8;
+const HEARTBEAT: Duration = Duration::from_secs(5);
+const PROBE_DEADLINE: Duration = Duration::from_secs(3);
+const REFRESH_DEADLINE: Duration = Duration::from_secs(5);
+const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
+const SEND_DEADLINE: Duration = Duration::from_secs(6);
+
+struct Target {
+    rule: AlertRule,
+    channel: NotificationChannel,
+}
+
+#[derive(Default)]
+struct Monitor {
+    config: Vec<Target>,
+    checked_at: Option<Instant>,
+    failed_at: Option<Instant>,
+    ready_at: Option<Instant>,
+    attempted: HashMap<String, String>,
+}
+
+pub(super) async fn run(worker: Arc<NotificationWorker>, state: Arc<State>) {
+    let mut timer = interval(HEARTBEAT);
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut monitor = Monitor::default();
+    loop {
+        timer.tick().await;
+        let alive = matches!(
+            timeout(PROBE_DEADLINE, state.db.probe_notifications_database()).await,
+            Ok(Ok(()))
+        );
+        if alive {
+            monitor.recover(&worker, &state.db).await;
+        } else {
+            monitor.fail(&worker).await;
+        }
+    }
+}
+
+impl Monitor {
+    async fn recover(&mut self, worker: &NotificationWorker, db: &Database) {
+        let now = *self.ready_at.get_or_insert_with(Instant::now);
+        let refresh = self
+            .checked_at
+            .is_none_or(|last| last.elapsed() >= HEARTBEAT);
+        if refresh {
+            let Ok(Ok(config)) = timeout(REFRESH_DEADLINE, read_targets(worker, db)).await else {
+                return;
+            };
+            self.config = config;
+            self.checked_at = Some(Instant::now());
+        }
+        if self.failed_at.is_none() {
+            return;
+        }
+        let at = tunnel_pki::now();
+        let mut pending = false;
+        for target in &self.config {
+            let Some(event_id) = self.attempted.get(&target.channel.id) else {
+                continue;
+            };
+            if now.elapsed() < seconds(target.rule.recover_after_secs) {
+                pending = true;
+                continue;
+            }
+            let row = audit_row(target, event_id, at);
+            if !matches!(
+                timeout(PROBE_DEADLINE, db.save_audit(&[row])).await,
+                Ok(Ok(()))
+            ) {
+                pending = true;
+                continue;
+            }
+            self.attempted.remove(&target.channel.id);
+            if at >= target.rule.mute_until {
+                direct(worker, target, false).await;
+            }
+        }
+        if !pending {
+            self.failed_at = None;
+            self.attempted.clear();
+            tracing::info!("通知数据库恢复");
+        }
+    }
+
+    async fn fail(&mut self, worker: &NotificationWorker) {
+        self.ready_at = None;
+        let now = tunnel_pki::now();
+        let first = *self.failed_at.get_or_insert_with(|| {
+            tracing::warn!("通知数据库不可用");
+            Instant::now()
+        });
+        if self
+            .checked_at
+            .is_none_or(|last| last.elapsed() > CACHE_TTL)
+        {
+            return;
+        }
+        for target in &self.config {
+            if first.elapsed() >= seconds(target.rule.fire_after_secs)
+                && now >= target.rule.mute_until
+                && !self.attempted.contains_key(&target.channel.id)
+            {
+                let event_id = direct(worker, target, true).await;
+                self.attempted.insert(target.channel.id.clone(), event_id);
+            }
+        }
+    }
+}
+
+async fn read_targets(worker: &NotificationWorker, db: &Database) -> Result<Vec<Target>> {
+    let rules = db.notification_rules_for_kind(KIND, None, 32).await?;
+    let mut result: Vec<Target> = Vec::with_capacity(CHANNEL_LIMIT);
+    for rule in rules {
+        if !db.notification_is_security_admin(&rule.owner).await? {
+            continue;
+        }
+        for id in &rule.channel_ids {
+            if result.iter().any(|target| &target.channel.id == id) {
+                continue;
+            }
+            if let Some(channel) = db.notification_channel(&rule.owner, id).await?
+                && channel.enabled == 1
+                && worker.valid_channel(&channel)
+            {
+                result.push(Target {
+                    rule: rule.clone(),
+                    channel,
+                });
+                if result.len() == CHANNEL_LIMIT {
+                    return Ok(result);
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+async fn direct(worker: &NotificationWorker, target: &Target, active: bool) -> String {
+    let id = Uuid::new_v4().to_string();
+    let title = if active {
+        "数据库连接异常"
+    } else {
+        "数据库连接恢复"
+    };
+    let notice = Notice {
+        id: &id,
+        title,
+        body: "本通知由服务端健康监视器尽力发送，无持久化投递记录。",
+        resource: "database",
+        event_type: KIND,
+        severity: &target.rule.severity,
+    };
+    let mut smtp = SmtpProgress::default();
+    if !matches!(
+        timeout(
+            SEND_DEADLINE,
+            worker.send_channel(&target.channel, &notice, &mut smtp)
+        )
+        .await,
+        Ok(SendResult::Success)
+    ) {
+        tracing::warn!("数据库健康通知未确认收到");
+    }
+    id
+}
+
+fn seconds(value: i64) -> Duration {
+    Duration::from_secs(value.max(0) as u64)
+}
+
+fn audit_row(target: &Target, event_id: &str, at: i64) -> AuditRow {
+    AuditRow {
+        happened_at: at,
+        id: event_id.to_owned(),
+        category: "notification".into(),
+        owner: target.rule.owner.clone(),
+        subject: "database".into(),
+        source_addr: String::new(),
+        action: "recovered".into(),
+        reason: "non_persistent_notification_attempted".into(),
+        generation: String::new(),
+        protocol_version: String::new(),
+    }
+}
