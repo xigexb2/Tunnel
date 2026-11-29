@@ -27,7 +27,9 @@ const selectedGroup = ref('')
 const isAdmin = computed(() => props.account.role === 'admin')
 const mine = computed(() => domains.value.filter(item => item.owner === props.account.username).map(item => item.host))
 const canCreateRoute = computed(() => mine.value.length > 0 && props.devices.some(item => item.role === 'provider'))
-const groupNames = computed(() => new Map(groups.value.map(item => [item.id, item.name])))
+const groupLabels = computed(() => new Map(groups.value.map(group => [
+  group.id, group.enabled ? group.name : `${group.name}（已停用）`,
+])))
 const owners = computed(() => [...new Set([props.account.username, ...props.accounts.map(item => item.username)])]
   .map(username => ({ label: username, value: username })))
 const matching = computed(() => {
@@ -43,7 +45,7 @@ const listeners = computed(() => [
 ])
 const groupOptions = computed(() => [
   { value: '', label: '无安全组' },
-  ...groups.value.map(group => ({ value: group.id, label: group.name + (group.enabled ? '' : '（已停用）') })),
+  ...Array.from(groupLabels.value, ([value, label]) => ({ value, label })),
 ])
 const healthLabels: Record<PublicHealth['status'], { title: string; color?: string }> = {
   disabled: { title: '未启用' },
@@ -198,7 +200,7 @@ onMounted(() => void run(refresh))
           </a-tooltip>
         </template></vxe-column>
         <vxe-column title="实时连接" width="100" field="metrics.active" />
-        <vxe-column title="安全组" min-width="128"><template #default="{ row }">{{ groupNames.get(row.security_group_id) ?? '未绑定' }}</template></vxe-column>
+        <vxe-column title="安全组" min-width="128"><template #default="{ row }">{{ groupLabels.get(row.security_group_id) ?? '未绑定' }}</template></vxe-column>
         <vxe-column v-if="canConfigure" title="操作" width="205"><template #default="{ row }">
           <a-button type="link" size="small" :disabled="busy" @click="show('route', row)">编辑</a-button>
           <a-button type="link" size="small" :disabled="busy" @click="show('group', row)">安全组</a-button>

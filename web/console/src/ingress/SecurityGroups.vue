@@ -40,6 +40,17 @@ const bindingRows = computed(() => (resources.value?.bindings ?? []).map(row => 
   mapping: props.mappings.find(mapping => mapping.path === row.path)?.label ?? '',
   group: resources.value?.groups.find(group => group.id === row.group_id)?.name ?? row.group_id,
 })))
+const affectedEntryCount = computed(() => countBindings(groupId.value))
+const isDisabling = computed(() => dialog.value === 'edit' && !draft.enabled
+  && resources.value?.groups.some(group => group.id === groupId.value && group.enabled) === true)
+const modalAction = computed(() => {
+  if (dialog.value === 'preview') return '查看判定'
+  return isDisabling.value ? '保存并停用' : '保存'
+})
+
+function countBindings(id: string) {
+  return resources.value?.bindings.filter(binding => binding.group_id === id).length ?? 0
+}
 
 async function refresh() {
   resources.value = await getSecurity()
@@ -152,12 +163,12 @@ function submit() {
 }
 
 function removeGroup(row: SecurityGroup) {
-  const count = bindingRows.value.filter(binding => boundGroups.value.get(binding.path) === row.id).length
+  const count = countBindings(row.id)
+  const impact = count > 0 ? `删除会解除 ${count} 个入口的绑定，并中断这些入口的现有连接。` : ''
+  const policy = count > 0 && row.enabled ? '此安全组的来源限制随即失效。' : ''
   Modal.confirm({
     title: '删除安全组「' + row.name + '」？',
-    content: count > 0
-      ? '此组绑定了 ' + count + ' 条映射，删除后这些映射不再由该安全组限制来源地址。'
-      : '删除后此组及其规则不可恢复。',
+    content: impact + policy + '删除后此组及其规则不可恢复。',
     okText: '删除安全组', okType: 'danger', cancelText: '取消',
     onOk: () => run(async () => {
       await api('/security-groups/' + encodeURIComponent(row.id), 'DELETE')
@@ -224,7 +235,7 @@ function removeGroup(row: SecurityGroup) {
       :mask-closable="!busy"
       :keyboard="!busy"
       :cancel-button-props="{ disabled: busy }"
-      :ok-text="dialog === 'preview' ? '查看判定' : '保存'"
+      :ok-text="modalAction"
       @ok="submit"
       @cancel="dialog = undefined"
     >
@@ -236,7 +247,14 @@ function removeGroup(row: SecurityGroup) {
           <a-select id="security-default-action" v-model:value="draft.default_action" :options="presets" :disabled="busy" />
         </a-form-item>
         <Checkbox v-model:checked="draft.enabled">启用安全组</Checkbox>
-        <a-alert v-if="!draft.enabled" message="停用后，绑定的映射将不再由此安全组限制来源地址。" type="warning" show-icon />
+        <a-alert v-if="!draft.enabled && affectedEntryCount > 0" type="warning" show-icon>
+          <template #message>
+            <span v-if="isDisabling">停用后，{{ affectedEntryCount }} 个已绑定入口将不再受此组的来源限制，现有连接会中断。</span>
+            <span v-else>此组已停用，{{ affectedEntryCount }} 个已绑定入口未受此组限制。保存会中断这些入口的现有连接。</span>
+          </template>
+          <template #description>绑定会保留，重新启用安全组后规则恢复生效。</template>
+        </a-alert>
+        <a-alert v-else-if="!draft.enabled" message="停用期间，此组不限制来源地址。" type="warning" show-icon />
         <SecurityRuleEditor v-model="draft.rules" :disabled="busy" :default-action="draft.default_action" />
       </a-form>
       <a-form v-else-if="dialog === 'preview'" :model="probe" layout="vertical" @finish="submit">
