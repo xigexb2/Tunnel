@@ -11,6 +11,7 @@ use tunnel_protocol as protocol;
 
 mod config;
 mod configured;
+mod frp_import;
 
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 客户端")]
@@ -41,6 +42,8 @@ enum Command {
         #[arg(short, long)]
         config: PathBuf,
     },
+    /// 从 FRP TOML 生成客户端配置和原生端口映射清单
+    ImportFrp(frp_import::Import),
     /// 让正在运行的本地客户端重新读取配置
     Reload {
         #[arg(long)]
@@ -111,6 +114,10 @@ async fn main() -> Result<()> {
                 snapshot.visitors.len()
             );
             return Ok(());
+        }
+        Command::ImportFrp(input) => {
+            verify_file_mode(&cli)?;
+            return frp_import::run(input).await;
         }
         Command::Reload {
             admin,
