@@ -26,9 +26,11 @@ use tokio::{
     task::{JoinHandle, JoinSet},
     time::timeout,
 };
+use tokio_rustls::TlsAcceptor;
 use tunnel_transport::{self as wire, Io};
 
 mod headers;
+mod listener_tls;
 mod tls;
 
 const MAX_CONNECTIONS: usize = 64;
@@ -44,10 +46,17 @@ pub struct ReverseHttpTls<'a> {
     pub ca_file: &'a Path,
 }
 
+/// 回环 HTTPS 入口使用的 PEM 证书链与独立私钥
+pub struct ReverseListenerTls<'a> {
+    pub certificate_file: &'a Path,
+    pub key_file: &'a Path,
+}
+
 /// 启动前校验上游、信任材料和头字段改写
 pub struct ReverseHttp {
     upstream: SocketAddr,
     tls: Option<tls::UpstreamTls>,
+    listener_tls: Option<TlsAcceptor>,
     rewrite_host: Option<HeaderValue>,
     request_headers: HeaderMap,
 }
@@ -77,9 +86,15 @@ impl ReverseHttp {
         Ok(Self {
             upstream,
             tls: tls.map(tls::UpstreamTls::prepare).transpose()?,
+            listener_tls: None,
             rewrite_host: rewrite_host.map(headers::host_value).transpose()?,
             request_headers: headers::overrides(request_headers)?,
         })
+    }
+
+    pub fn with_listener_tls(mut self, identity: ReverseListenerTls<'_>) -> Result<Self> {
+        self.listener_tls = Some(listener_tls::prepare(identity)?);
+        Ok(self)
     }
 
     pub async fn serve(self, listener: TcpListener) -> Result<()> {
@@ -97,22 +112,35 @@ impl ReverseHttp {
                 accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
                     let (socket, _) = accepted?;
                     let state = state.clone();
-                    connections.spawn(async move {
-                        let service = service_fn(move |request| {
-                            let state = state.clone();
-                            async move { Ok::<_, Infallible>(state.forward(request).await) }
-                        });
-                        let mut server = server::Builder::new();
-                        server.keep_alive(false)
-                            .max_headers(MAX_HEADERS)
-                            .max_buf_size(MAX_HEAD_BYTES)
-                            .timer(TokioTimer::new())
-                            .header_read_timeout(DIAL_TIMEOUT);
-                        let _ = timeout(CONNECTION_TIMEOUT, server.serve_connection(TokioIo::new(socket), service)).await;
-                    });
+                    connections.spawn(state.serve_connection(socket));
                 }
             }
         }
+    }
+
+    async fn serve_connection(self: Arc<Self>, socket: TcpStream) {
+        let socket: Box<dyn Io> = match &self.listener_tls {
+            Some(tls) => match timeout(DIAL_TIMEOUT, tls.accept(socket)).await {
+                Ok(Ok(socket)) => Box::new(socket),
+                _ => return,
+            },
+            None => Box::new(socket),
+        };
+        let service = service_fn(move |request| {
+            let state = self.clone();
+            async move { Ok::<_, Infallible>(state.forward(request).await) }
+        });
+        let mut http = server::Builder::new();
+        http.keep_alive(false)
+            .max_headers(MAX_HEADERS)
+            .max_buf_size(MAX_HEAD_BYTES)
+            .timer(TokioTimer::new())
+            .header_read_timeout(DIAL_TIMEOUT);
+        let _ = timeout(
+            CONNECTION_TIMEOUT,
+            http.serve_connection(TokioIo::new(socket), service),
+        )
+        .await;
     }
 
     async fn forward(&self, mut request: Request<Incoming>) -> Response<Body> {

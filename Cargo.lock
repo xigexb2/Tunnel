@@ -2785,6 +2785,7 @@ dependencies = [
  "quinn",
  "rcgen",
  "rustls",
+ "rustls-pemfile",
  "sha2",
  "subtle",
  "time",
@@ -2797,6 +2798,7 @@ dependencies = [
  "tunnel-protocol",
  "tunnel-transport",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

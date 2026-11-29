@@ -91,7 +91,7 @@ XTCP 直连需要服务端启用 UDP 探测，例如 `--p2p-probe 127.0.0.1:7004
 
 XTCP 使用访问端信令连接的对端 IP 和设备业务监听端口判定。服务端通过信令撤销直连。信令失联时，直连最迟在当前租约到期后断开，单次租约最长 30 秒。控制、报名、中继和管理端口由各入口的认证及部署环境的防火墙保护。
 
-## HTTP 与 HTTPS 上游插件
+## HTTP 与 HTTPS 反向代理插件
 
 `http2http` 和 `http2https` 把回环监听上的 HTTP/1.1 请求转发给固定的私网或回环地址。将映射的提供端目标设为插件的 `listen`。启动时，客户端会把该地址加入本地允许列表。
 
@@ -112,7 +112,18 @@ tls_ca_file = "inventory-ca.pem"
 rewrite_host = "inventory.internal"
 ```
 
-HTTPS 使用 `tls_ca_file` 中的 PEM 信任根校验服务器证书和 `tls_server_name`。相对文件路径以主配置目录为准。`rewrite_host` 可省略，省略时保留请求的 `Host`。请求和响应体按流转发。插件会移除逐跳头和请求中的转发来源头，并拒绝 `CONNECT`、协议升级、代理形式的请求目标和 `Expect`。插件配置变更后重启客户端。
+HTTPS 上游使用 `tls_ca_file` 中的 PEM 信任根校验服务器证书和 `tls_server_name`。如果业务应用需要在提供端插件终止 TLS，可以用 `https2http` 在回环地址接收 TLS 1.3 连接，再转发到固定的 HTTP 上游。
+
+```toml
+[[plugins]]
+type = "https2http"
+listen = "127.0.0.1:18084"
+upstream = "192.168.1.20:8080"
+tls_cert_file = "service-chain.pem"
+tls_key_file = "service-key.pem"
+```
+
+相对文件路径以主配置目录为准，私钥应放在静态文件发布目录之外。`rewrite_host` 可省略，省略时保留请求的 `Host`。请求和响应体按流转发。插件会移除逐跳头和请求中的转发来源头，并拒绝 `CONNECT`、协议升级、代理形式的请求目标和 `Expect`。插件配置变更后重启客户端。
 
 ## 静态文件插件
 

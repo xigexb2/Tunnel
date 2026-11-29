@@ -4,6 +4,6 @@ mod reverse_http;
 mod static_file;
 mod unix_domain_socket;
 
-pub use reverse_http::{ReverseHttp, ReverseHttpTls};
+pub use reverse_http::{ReverseHttp, ReverseHttpTls, ReverseListenerTls};
 pub use static_file::{StaticFile, StaticFileAuth};
 pub use unix_domain_socket::UnixDomainSocket;

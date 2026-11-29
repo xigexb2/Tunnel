@@ -66,7 +66,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | --- | --- | --- | --- | --- | --- |
 | P01 | F | http2http | plugins/reverse_http | P4 | 固定内网上游、Header / Host 设置、流式转发、目标故障 |
 | P02 | F | http2https | plugins/reverse_http | P4 | 固定内网上游、显式 CA、证书名称与 SNI、Header |
-| P03 | F | https2http | plugins/tls-http | P4 | TLS 终止、HTTP2 选项、证书 |
+| P03 | F | https2http | plugins/reverse_http | P4 | 回环 TLS 1.3 终止、HTTP/1.1 转发、证书与静态目录权限 |
 | P04 | F | https2https | plugins/tls-http | P4 | 双侧 TLS、SNI、校验与超时 |
 | P05 | F | http_proxy | plugins/http-proxy | P4 | CONNECT、认证、目标授权 |
 | P06 | F | socks5 | plugins/socks5 | P4 | 认证、地址类型、支持的命令与 UDP 行为 |
