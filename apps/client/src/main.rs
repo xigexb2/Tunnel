@@ -90,11 +90,11 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+    let log_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info".into())
+        // KCP 会话日志可能记录完整数据报，入口错误由本项目记录。
+        .add_directive("tokio_kcp::session=off".parse()?);
+    tracing_subscriber::fmt().with_env_filter(log_filter).init();
     let cli = Cli::parse();
     match &cli.command {
         Command::Run {
