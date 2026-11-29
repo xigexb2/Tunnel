@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Checkbox } from 'ant-design-vue'
 import type { Device } from '../api'
-import type { PublicEndpoints, PublicHealthCheck, PublicKind, PublicRoute, PublicRouteConfig } from './public-api'
+import type { PublicBackend, PublicEndpoints, PublicHealthCheck, PublicKind, PublicRoute, PublicRouteConfig } from './public-api'
 
 const props = defineProps<{
   route?: PublicRoute
@@ -17,9 +17,12 @@ const emit = defineEmits<{
   save: [config: PublicRouteConfig, password?: string]
 }>()
 const original = props.route?.config
+const maxExtraBackends = 7
+let nextBackendId = 0
 const draft = reactive({
   label: original?.label ?? '', host: original?.host ?? props.domains[0] ?? '',
   provider: original?.provider ?? '', target: original?.target ?? '',
+  backends: (original?.backends ?? []).map(backend => ({ ...backend, id: ++nextBackendId })),
   kind: original?.kind ?? 'http', enabled: original?.enabled ?? true,
   path: original?.path ?? '/', username: original?.username ?? '', routeUser: original?.route_user ?? '',
   rewriteHost: original?.rewrite_host ?? '', password: '',
@@ -50,6 +53,25 @@ const healthOptions = computed(() => [
 watch(() => draft.kind, kind => {
   if (kind !== 'http' && draft.healthKind === 'http') draft.healthKind = 'tcp'
 })
+
+function addBackend() {
+  if (draft.backends.length >= maxExtraBackends) return
+  draft.backends.push({ id: ++nextBackendId, provider: '', target: '' })
+}
+
+function backendSettings(primary: PublicBackend): PublicBackend[] | undefined {
+  if (draft.kind !== 'http' || !draft.backends.length) return undefined
+  const seen = new Set([JSON.stringify([primary.provider, primary.target])])
+  return draft.backends.map((backend, index) => {
+    const provider = backend.provider
+    const target = backend.target.trim()
+    if (!provider || !target) throw new Error(`请选择第 ${index + 2} 个后端的提供端并填写目标地址`)
+    const key = JSON.stringify([provider, target])
+    if (seen.has(key)) throw new Error(`第 ${index + 2} 个后端的提供端和目标与前面的后端重复`)
+    seen.add(key)
+    return { provider, target }
+  })
+}
 
 function lines(headers?: Record<string, string>) {
   return Object.entries(headers ?? {}).map(([name, value]) => `${name}: ${value}`).join('\n')
@@ -116,6 +138,7 @@ function save() {
       request_headers: http ? parseHeaders(draft.requestHeaders) : {},
       response_headers: http ? parseHeaders(draft.responseHeaders) : {},
       health_check: healthSettings(),
+      backends: backendSettings({ provider: draft.provider, target }),
     }, password)
   } catch (reason) {
     validation.value = reason instanceof Error ? reason.message : '表单格式有误'
@@ -150,6 +173,32 @@ function save() {
           <a-input id="public-target" v-model:value="draft.target" placeholder="127.0.0.1:8080" />
         </a-form-item>
       </div>
+      <section v-if="draft.kind === 'http'" class="public-backends" aria-labelledby="public-backends-title">
+        <div class="public-backends-bar">
+          <h2 id="public-backends-title">其他后端</h2>
+          <a-button :disabled="busy || draft.backends.length >= maxExtraBackends" @click="addBackend">添加后端</a-button>
+        </div>
+        <p class="public-backends-help">每条路由最多 8 个后端。所有后端共用路由的安全组和健康检查配置。</p>
+        <div v-for="(backend, index) in draft.backends" :key="backend.id" class="public-backend">
+          <div class="public-backends-bar">
+            <strong>后端 {{ index + 2 }}</strong>
+            <a-button type="link" danger :disabled="busy" :aria-label="`移除后端 ${index + 2}`"
+              @click="draft.backends.splice(index, 1)">移除</a-button>
+          </div>
+          <div class="form-pair">
+            <a-form-item label="提供端" :html-for="`public-backend-provider-${backend.id}`" required>
+              <a-select :id="`public-backend-provider-${backend.id}`" v-model:value="backend.provider"
+                :options="providerOptions" :disabled="busy" show-search option-filter-prop="label" />
+            </a-form-item>
+            <a-form-item label="目标地址" :html-for="`public-backend-target-${backend.id}`" required>
+              <a-input :id="`public-backend-target-${backend.id}`" v-model:value="backend.target"
+                :disabled="busy" placeholder="127.0.0.1:8080 或 [::1]:8080" />
+            </a-form-item>
+          </div>
+        </div>
+      </section>
+      <a-alert v-else-if="draft.backends.length" type="warning" show-icon
+        message="此业务类型只支持一个后端。保存将移除其他后端。" />
       <template v-if="draft.kind === 'http'">
         <div class="form-pair">
           <a-form-item label="路径前缀" html-for="public-path">
@@ -230,5 +279,11 @@ function save() {
 .form-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .form-trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .form-trio :deep(.ant-input-number) { width: 100%; }
+.public-backends { border: 1px solid #e1e7ef; border-radius: 8px; padding: 12px; margin-bottom: 16px; }
+.public-backends-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.public-backends h2 { margin: 0; font-size: 15px; }
+.public-backends-help { margin: 6px 0 0; color: #526173; }
+.public-backend { margin-top: 10px; padding-top: 8px; border-top: 1px solid #e1e7ef; }
+.public-backend .ant-form-item { margin-bottom: 0; }
 @media (max-width: 560px) { .form-pair, .form-trio { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 </style>

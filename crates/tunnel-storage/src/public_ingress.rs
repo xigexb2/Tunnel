@@ -5,8 +5,8 @@ mod domains;
 mod routes;
 
 pub use config::{
-    PublicHealthCheck, PublicHealthKind, PublicKind, PublicRoute, PublicRouteConfig,
-    normalize_public_host,
+    MAX_PUBLIC_BACKENDS, PublicBackend, PublicHealthCheck, PublicHealthKind, PublicKind,
+    PublicRoute, PublicRouteConfig, normalize_public_host,
 };
 pub use domains::{PublicDomain, normalize_public_domain};
 

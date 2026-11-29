@@ -41,10 +41,22 @@ export type GatewayOperation = RotationOperation & {
 }
 
 export type GatewayPolicy = { enabled: boolean; interval_secs: number; version: number; next_at: number | null }
+export type TransportTokenStatus = {
+  mode: 'fixed' | 'ring'
+  revision: string | null
+  loaded_at: number
+  previous_expires_at: number | null
+  previous_state: 'absent' | 'accepting' | 'expired'
+  reload_state: 'loaded' | 'invalid' | 'unreadable'
+  previous_accepted: number
+  previous_expired_rejected: number
+  other_rejected: number
+}
 export type GatewayRotation = {
   active: { generation: string; host: string; not_before: number; expires_at: number }
   policy: GatewayPolicy
   operations: GatewayOperation[]
+  transport_token: TransportTokenStatus
   capabilities: { resource: string; mode: string; reason: string }[]
 }
 

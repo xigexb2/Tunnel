@@ -197,7 +197,7 @@ async fn diagnostics(
             (true, true, Some(_)) if mapping.port.is_none() && visitors == 0 => {
                 ("visitor_required", "该映射暂无启用的访问者")
             }
-            (true, true, Some(_)) if statistics.is_some_and(|m| m.p2p_active > 0) => {
+            (true, true, Some(_)) if statistics.is_some_and(|m| m.p2p.active > 0) => {
                 ("active", "有活跃的 XTCP 直连会话")
             }
             (true, true, Some(_)) if statistics.is_some_and(|m| m.active > 0) => {
@@ -210,12 +210,18 @@ async fn diagnostics(
             (true, true, Some(_)) => ("ready", "入口与提供端已就绪"),
         };
         let p2p = (mapping.kind == "xtcp").then(|| {
+            let metrics = statistics.map(|metrics| metrics.p2p).unwrap_or_default();
             json!({
                 "enabled": state.p2p_enabled.load(std::sync::atomic::Ordering::Relaxed),
                 "provider_ready": provider.is_some_and(|(_, p2p)| *p2p),
-                "active": statistics.map_or(0, |m| m.p2p_active),
-                "established": statistics.map_or(0, |m| m.p2p_established).to_string(),
-                "failed": statistics.map_or(0, |m| m.p2p_failed).to_string(),
+                "active": metrics.active,
+                "established": metrics.established.to_string(),
+                "failed": metrics.failed.to_string(),
+                "fallback": metrics.fallback.to_string(),
+                "direct_to_relay": metrics.direct_to_relay.to_string(),
+                "relay_to_direct": metrics.relay_to_direct.to_string(),
+                "last_path": metrics.last_path.map(|path| path.code()),
+                "last_failure": metrics.last_failure.map(|failure| failure.code()),
             })
         });
         result.push(json!({
@@ -227,6 +233,10 @@ async fn diagnostics(
             "established": statistics.map_or(0, |m| m.established).to_string(),
             "failed": statistics.map_or(0, |m| m.failed).to_string(),
             "p2p": p2p,
+            "bandwidth": {
+                "supported": mapping.kind != "xtcp",
+                "limits": statistics.map(|metrics| metrics.bandwidth).unwrap_or_default(),
+            },
         }));
     }
     result.sort_unstable_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));

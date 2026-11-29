@@ -21,7 +21,7 @@ use tunnel_device_identity::{ActiveIdentity, Config};
 use tunnel_pki as pki;
 use tunnel_protocol::{
     CONTROL, Request, Response,
-    p2p::{LEASE_SECONDS, NEGOTIATION_BUDGET},
+    p2p::{LEASE_SECONDS, NEGOTIATION_BUDGET, PATH_SELECTION_TIMEOUT},
 };
 use tunnel_transport::{self as wire, QuicStream, Socket};
 use uuid::Uuid;
@@ -35,6 +35,7 @@ type StreamAcknowledged = std::pin::Pin<
 >;
 
 pub(super) struct Direct {
+    access_id: Uuid,
     endpoint: Endpoint,
     control: Socket,
     stream: QuicStream,
@@ -42,6 +43,7 @@ pub(super) struct Direct {
     expires: i64,
     provider: bool,
     report: bool,
+    select_path: bool,
 }
 
 /// 单个访问监听的重试预算，短期失败期间新连接优先使用中继。
@@ -190,25 +192,29 @@ async fn commit(
     report: bool,
 ) -> Result<Direct> {
     wire::send(&mut control, &Request::P2pReady).await?;
-    let Response::P2pCommitted { expires_at } = wire::receive(&mut control).await? else {
-        bail!("服务端未提交直连路径");
+    let (expires, select_path) = match wire::receive(&mut control).await? {
+        Response::P2pCommitted { expires_at } => (expires_at, false),
+        Response::P2pSelectDirect { expires_at } if !provider => (expires_at, true),
+        _ => bail!("服务端未提交直连路径"),
     };
-    let _ = deadline(expires_at)?;
-    tracing::info!(%access_id, "XTCP 已使用 QUIC 直连");
+    let _ = deadline(expires)?;
     Ok(Direct {
+        access_id,
         endpoint,
         control,
         stopped: Box::pin(tx.stopped()),
         stream: QuicStream::new(tx, rx),
-        expires: expires_at,
+        expires,
         provider,
         report,
+        select_path,
     })
 }
 
 impl Direct {
     pub(super) async fn bridge(self, mut tcp: TcpStream) -> Result<()> {
         let Direct {
+            access_id,
             endpoint,
             mut control,
             mut stream,
@@ -216,10 +222,20 @@ impl Direct {
             expires,
             provider,
             report,
+            select_path,
         } = self;
         let counters = traffic::Counts::default();
         let sending = report.then_some(&counters);
-        let result = {
+        let result = async {
+            if select_path {
+                // 此时当前连接已经选择直连，确认过程超时也不会开启中继。
+                timeout(
+                    PATH_SELECTION_TIMEOUT,
+                    wire::send(&mut control, &Request::P2pDirectSelected),
+                )
+                .await
+                .context("向网关确认直连超时")??;
+            }
             let signal = traffic::signal(&mut control, expires, sending);
             tokio::pin!(signal);
             tokio::select! {
@@ -235,6 +251,7 @@ impl Direct {
                         }
                         Ok::<_, anyhow::Error>(())
                     }).await??;
+                    tracing::info!(%access_id, "XTCP 已使用 QUIC 直连");
                     if report {
                         copy_bidirectional(
                             &mut traffic::Meter::new(&mut tcp, &counters.down),
@@ -248,7 +265,8 @@ impl Direct {
                     Ok(())
                 } => result,
             }
-        };
+        }
+        .await;
         if result.is_ok()
             && report
             && let Err(error) = traffic::finish(&mut control, &counters).await

@@ -353,6 +353,7 @@ async fn execute(command: Command) -> Result<()> {
                 gateway::RelayListeners::bind(quic_relay, kcp_relay, &relay_tls).await?;
             let (p2p, probe_socket) = gateway::P2pIngress::bind(p2p_probe, p2p_advertise).await?;
             let state = Arc::new(state::State::new(db, issuer.clone()));
+            state.restore_route_bandwidth().await?;
             state
                 .p2p_enabled
                 .store(p2p.enabled(), std::sync::atomic::Ordering::Relaxed);
@@ -381,7 +382,7 @@ async fn execute(command: Command) -> Result<()> {
                 result = relay_listeners.run(state.clone(), rx, token.clone()) => result,
                 _ = token.run_reload() => Ok(()),
                 result = public.run(state.clone()) => result,
-                result = axum::serve(management, admin::router(state.clone(), native.clone(), web).layer(axum::Extension(notification_cipher)).layer(axum::Extension(rotation.clone())).layer(axum::Extension(public_endpoints)).into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
+                result = axum::serve(management, admin::router(state.clone(), native.clone(), web).layer(axum::Extension(notification_cipher)).layer(axum::Extension(rotation.clone())).layer(axum::Extension(public_endpoints)).layer(axum::Extension(token.status())).into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
                 _ = admin::run_history(state.clone()) => Ok(()),
                 _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone()) => Ok(()),
                 result = tokio::signal::ctrl_c() => Ok(result?),

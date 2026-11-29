@@ -4,7 +4,11 @@
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rustls::ServerConfig;
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Semaphore, mpsc, oneshot, watch},
@@ -19,6 +23,7 @@ use tokio_tungstenite::{
 use tunnel_pki as pki;
 use tunnel_protocol::{
     CONTROL, ENROLL, Kind, PrivateKind, RELAY, Request, Response, SUBPROTOCOL, UDP_SESSION_HEADER,
+    proxy_protocol,
 };
 use tunnel_session::{Bound, Control, DeviceUse, Pending, State, matches_provider};
 use tunnel_storage::{self as store, Device, Mapping};
@@ -38,6 +43,7 @@ pub use p2p::P2pIngress;
 use private_access::{VisitRequest, authorize_visit};
 pub use public_ingress::{HealthSnapshot, PublicEndpoints, PublicListeners};
 use relay::{FlowMetrics, Mode, relay};
+pub use tunnel_transport::TransportTokenStatus;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Role {
@@ -132,8 +138,10 @@ pub async fn run_with_p2p(
 #[derive(Default)]
 struct ControlCapabilities {
     udp_session: bool,
+    proxy_protocol: bool,
     p2p: bool,
     p2p_traffic: bool,
+    p2p_path_selection: bool,
     p2p_attempt: Option<Uuid>,
     rotation: bool,
 }
@@ -193,7 +201,7 @@ async fn accept(
         let valid = req.uri().query().is_none()
             && protocol == Some(SUBPROTOCOL)
             && role.allows(request_path)
-            && transport_authorized(req, token)
+            && token.authorizes(req.headers())
             && (request_path == ENROLL || fingerprint.is_some());
         if !valid {
             let mut error =
@@ -206,6 +214,11 @@ async fn accept(
             .headers()
             .get(UDP_SESSION_HEADER)
             .is_some_and(|value| value == "1");
+        capabilities.proxy_protocol = request_path == CONTROL
+            && req
+                .headers()
+                .get(proxy_protocol::CAPABILITY_HEADER)
+                .is_some_and(|value| value == "1");
         capabilities.p2p = req
             .headers()
             .get(tunnel_protocol::p2p::CAPABILITY_HEADER)
@@ -215,6 +228,10 @@ async fn accept(
                 .headers()
                 .get(tunnel_protocol::p2p::TRAFFIC_HEADER)
                 .is_some_and(|value| value == "1");
+        capabilities.p2p_path_selection = req
+            .headers()
+            .get(tunnel_protocol::p2p::PATH_SELECTION_HEADER)
+            .is_some_and(|value| value == "1");
         capabilities.p2p_attempt = req
             .headers()
             .get(tunnel_protocol::p2p::ATTEMPT_HEADER)
@@ -317,7 +334,11 @@ async fn accept(
                 &path,
                 secret,
                 trust,
-                (capabilities.p2p_traffic, capabilities.p2p_attempt),
+                p2p::VisitCapabilities {
+                    report_traffic: capabilities.p2p_traffic,
+                    select_path: capabilities.p2p_path_selection,
+                    attempt: capabilities.p2p_attempt,
+                },
             )
             .await
         }
@@ -361,16 +382,6 @@ async fn accept(
         }
         _ => bail!("请求与路由角色不匹配"),
     }
-}
-
-/// 每次升级检查当前口令快照，请求只允许一个 Authorization 头。
-fn transport_authorized(request: &HttpRequest, token: &wire::TransportTokenGate) -> bool {
-    let mut values = request
-        .headers()
-        .get_all(tokio_tungstenite::tungstenite::http::header::AUTHORIZATION)
-        .iter();
-    let value = values.next();
-    values.next().is_none() && value.is_some_and(|value| token.matches_bearer(value))
 }
 
 async fn finish_issue(mut socket: Socket, result: Result<store::Issued>) -> Result<()> {
@@ -431,6 +442,7 @@ async fn control(
                 certificate: fingerprint.clone(),
                 identity_generation,
                 udp_session: capabilities.udp_session,
+                proxy_protocol: capabilities.proxy_protocol,
                 p2p: capabilities.p2p,
             },
         );
@@ -570,6 +582,7 @@ async fn visit(
     );
     let kind = request.transport();
     let (mut route, traffic) = state.watch_visitor_route(&owner, path, &device.id).await;
+    let bandwidth = state.route_bandwidth(&owner, path).await;
     drop(guard);
     let account = state.traffic(&owner).await;
     let device_traffic = state
@@ -600,7 +613,7 @@ async fn visit(
             tokio::select! {
                 biased;
                 _ = provider.device_use.cancelled() => Ok(()),
-                result = relay(metrics, socket, provider.socket, mode, expires.min(provider.expires)) => result,
+                result = relay(metrics, socket, provider.socket, mode, expires.min(provider.expires), &bandwidth) => result,
             }
         } => result,
     }
@@ -612,6 +625,25 @@ async fn request_work(
     kind: Kind,
     requested_udp_session: bool,
     require_udp_session: bool,
+) -> Result<(Bound, Mode)> {
+    request_work_with_proxy(
+        state,
+        mapping,
+        kind,
+        requested_udp_session,
+        require_udp_session,
+        None,
+    )
+    .await
+}
+
+async fn request_work_with_proxy(
+    state: &State,
+    mapping: &Mapping,
+    kind: Kind,
+    requested_udp_session: bool,
+    require_udp_session: bool,
+    addresses: Option<(SocketAddr, SocketAddr)>,
 ) -> Result<(Bound, Mode)> {
     let ticket = Uuid::new_v4();
     let _cleanup = WorkTicket { state, ticket };
@@ -630,7 +662,20 @@ async fn request_work(
             !require_udp_session || mode == Mode::UdpSession,
             "提供端不支持 UDP 会话"
         );
-        let command = if mode == Mode::UdpSession {
+        let command = if let Some(version) = mapping.proxy_protocol {
+            ensure!(
+                kind == Kind::Tcp && provider.proxy_protocol,
+                "提供端不支持 PROXY 协议 TCP"
+            );
+            let (source, destination) = addresses.context("缺少原生 TCP 接入地址")?;
+            Response::OpenProxyTcp {
+                ticket,
+                target,
+                version,
+                source,
+                destination,
+            }
+        } else if mode == Mode::UdpSession {
             Response::OpenDatagrams { ticket, target }
         } else {
             Response::Open {

@@ -203,11 +203,12 @@ pub(super) async fn update_mapping(
     {
         return Err(not_found());
     }
-    // 普通目标更新保留旧会话。停用或变更授权设备时立即撤销旧会话。
+    // 普通目标更新保留旧会话。停用、变更授权设备或业务协议时立即撤销旧会话。
     if !row.enabled
         || row.provider != previous.provider
         || row.visitor != previous.visitor
         || row.kind != previous.kind
+        || row.proxy_protocol != previous.proxy_protocol
     {
         state.stop_route(owner, &row.path).await;
     }

@@ -3,6 +3,7 @@
 //! 存储接口统一领域操作，驱动与 SQL 方言由各数据库适配层负责
 
 mod accounts;
+mod bandwidth;
 pub mod device_rotation;
 pub mod gateway_rotation;
 pub mod history;
@@ -17,8 +18,8 @@ mod schema;
 mod visitor_operations;
 pub use accounts::Account;
 pub use public_ingress::{
-    PublicDomain, PublicHealthCheck, PublicHealthKind, PublicKind, PublicRoute, PublicRouteConfig,
-    normalize_public_domain, normalize_public_host,
+    MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain, PublicHealthCheck, PublicHealthKind,
+    PublicKind, PublicRoute, PublicRouteConfig, normalize_public_domain, normalize_public_host,
 };
 pub use resources::{
     AccessAction, AccessPolicy, PortAvailability, PortGroup, PortGroupInput, PortPoolEntry,
@@ -51,6 +52,7 @@ impl Database {
     pub async fn initialize(pool: AnyPool, backend: Backend) -> Result<Self> {
         let statements = [
             SCHEMA,
+            bandwidth::SCHEMA,
             device_rotation::SCHEMA,
             gateway_rotation::GATEWAY_ROTATION_SCHEMA,
             history::HISTORY_SCHEMA,
@@ -183,6 +185,7 @@ impl FromRow<'_, AnyRow> for Mapping {
             visitor: Some(row.try_get("visitor")?),
             port: None,
             udp_policy: None,
+            proxy_protocol: None,
             target: row::utf8(row, "target")?,
             enabled: row.try_get::<i64, _>("enabled")? != 0,
         })
@@ -235,6 +238,8 @@ pub struct Mapping {
     pub port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub udp_policy: Option<UdpPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_protocol: Option<protocol::proxy_protocol::Version>,
     pub target: String,
     pub enabled: bool,
 }
@@ -416,5 +421,9 @@ pub fn validate_mapping(row: &Mapping) -> Result<()> {
             "仅原生 UDP 映射支持响应预算，最多 1024 个响应和 60000 毫秒"
         );
     }
+    ensure!(
+        row.proxy_protocol.is_none() || (row.port.is_some() && row.kind == "tcp"),
+        "仅原生 TCP 映射支持 PROXY 协议"
+    );
     Ok(())
 }

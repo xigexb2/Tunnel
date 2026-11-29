@@ -2,7 +2,7 @@
 
 use crate::{
     relay::{FlowMetrics, lifetime},
-    request_work,
+    request_work_with_proxy,
 };
 use anyhow::Result;
 use std::{
@@ -65,6 +65,7 @@ struct Route {
     account_traffic: Arc<Traffic>,
     device_traffic: Arc<Traffic>,
     traffic: Arc<Traffic>,
+    bandwidth: Arc<wire::bandwidth::BandwidthLimiter>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -293,6 +294,7 @@ impl NativeIngress {
         }
         let key = (owner.to_owned(), row.path.clone());
         let (revoked, traffic) = state.watch_route(owner, &row.path).await;
+        let bandwidth = state.route_bandwidth(owner, &row.path).await;
         let device_traffic = state.history.device_traffic(owner, &row.provider).await;
         let route = Arc::new(Route {
             state: state.clone(),
@@ -302,6 +304,7 @@ impl NativeIngress {
             account_traffic: state.traffic(owner).await,
             device_traffic,
             traffic,
+            bandwidth,
         });
         let mut listeners = self.listeners.lock().await;
         let Some(Reserved {
@@ -407,8 +410,15 @@ async fn forward_tcp(tcp: TcpStream, route: Arc<Route>) -> Result<()> {
         _ = revoked.changed() => Ok(()),
         result = async {
             wire::tune_tcp(&tcp);
-            let (bound, _) = request_work(&route.state, &route.mapping, Kind::Tcp, false, false)
-                .await.inspect_err(|_| route.traffic.record_failed_attempt())?;
+            // 只使用已通过安全组检查的接入套接字地址。
+            let addresses = if route.mapping.proxy_protocol.is_some() {
+                Some((tcp.peer_addr()?, tcp.local_addr()?))
+            } else {
+                None
+            };
+            let (bound, _) =
+                request_work_with_proxy(&route.state, &route.mapping, Kind::Tcp, false, false, addresses)
+                    .await.inspect_err(|_| route.traffic.record_failed_attempt())?;
             let metrics = route.metrics();
             let _active = metrics.route.track_session();
             tokio::select! {
@@ -416,7 +426,7 @@ async fn forward_tcp(tcp: TcpStream, route: Arc<Route>) -> Result<()> {
                 _ = bound.device_use.cancelled() => Ok(()),
                 result = timeout(
                     lifetime(bound.expires),
-                    wire::tcp_bridge_metered(bound.socket, tcp,
+                    wire::tcp_bridge_limited(bound.socket, tcp, &route.bandwidth,
                         |len| metrics.record(len, false, true),
                         |len| metrics.record(len, false, false),
                     ),

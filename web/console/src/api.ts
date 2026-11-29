@@ -14,6 +14,7 @@ export type Mapping = {
   visitor?: string
   port?: number
   udp_policy?: { responses: number; timeout_ms: number }
+  proxy_protocol?: 'v1' | 'v2' | null
   target: string
   enabled: boolean
   listening?: boolean

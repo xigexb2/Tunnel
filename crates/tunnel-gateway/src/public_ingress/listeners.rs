@@ -36,6 +36,19 @@ impl PublicEndpoints {
         self.health.snapshot(route, self.listens(route.config.kind))
     }
 
+    pub fn member_health(&self, route: &PublicRoute) -> Vec<HealthSnapshot> {
+        self.health
+            .member_statuses(route, self.listens(route.config.kind))
+    }
+
+    pub(super) fn candidates(
+        &self,
+        route: &PublicRoute,
+        online: impl Fn(&str) -> bool,
+    ) -> Vec<usize> {
+        self.health.candidates(route, online)
+    }
+
     pub fn invalidate_health(&self, id: &str) {
         self.health.invalidate(id);
     }

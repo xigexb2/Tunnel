@@ -17,12 +17,15 @@ export type PublicHealth = {
   http_status: number | null
 }
 export type PublicDomain = { host: string; owner: string }
+export type PublicBackend = { provider: string; target: string }
+export type PublicMember = PublicBackend & { online: boolean; health: PublicHealth }
 export type PublicRouteConfig = {
   label: string
   host: string
   kind: PublicKind
   provider: string
   target: string
+  backends?: PublicBackend[]
   enabled: boolean
   path?: string
   username?: string | null
@@ -46,6 +49,7 @@ export type PublicRouteInfo = {
   listening: boolean
   security_group_id: string | null
   health: PublicHealth
+  members?: PublicMember[]
   metrics: { active: number; established: string; failed: string; upload: string; download: string }
 }
 export type PublicEndpoints = Record<PublicKind | 'https_terminate', string | null>

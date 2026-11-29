@@ -8,19 +8,24 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io,
+    net::SocketAddr,
     pin::Pin,
     task::{Context as TaskContext, Poll},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex, split},
     task::JoinHandle,
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 use tunnel_protocol::Kind;
+use tunnel_session::Bound;
 use tunnel_storage::{Mapping, PublicRoute};
 use tunnel_transport as wire;
 
 const PIPE_CAPACITY: usize = 16 * 1024;
+const GROUP_DIAL_BUDGET: Duration = Duration::from_secs(8);
+const GROUP_ATTEMPT_CAP: Duration = Duration::from_secs(2);
 
 impl PublicIngress {
     /// 等到已认证提供端确认目标可用，再把字节流交给公共入口
@@ -45,27 +50,30 @@ impl PublicIngress {
             persisted.id == route.id && persisted.revision == route.revision,
             "公共路由配置已变更"
         );
-        ensure!(
-            self.endpoints.health(&persisted).status != "unhealthy",
-            "公共路由未通过健康检查"
-        );
+        let candidates = if persisted.config.backends.is_empty() {
+            self.endpoints.candidates(&persisted, |_| true)
+        } else {
+            let controls = self.state.controls.lock().await;
+            self.endpoints
+                .candidates(&persisted, |provider| controls.contains_key(provider))
+        };
+        ensure!(!candidates.is_empty(), "公共路由没有可用目标");
         let path = route.runtime_path();
         let (mut revoked, traffic) = self.state.watch_route(&route.owner, &path).await;
         drop(guard);
         let account = self.state.traffic(&route.owner).await;
-        let mapping = tcp_mapping(&persisted);
-        let device = self
-            .state
-            .history
-            .device_traffic(&route.owner, &mapping.provider)
-            .await;
-        let (bound, _) = tokio::select! {
+        let (bound, index) = tokio::select! {
             biased;
             _ = revoked.changed() => bail!("公共路由访问权限已变更"),
-            result = request_work(&self.state, &mapping, Kind::Tcp, false, false) => {
+            result = self.dial_candidates(&persisted, &candidates) => {
                 result.inspect_err(|_| traffic.record_failed_attempt())?
             }
         };
+        let device = self
+            .state
+            .history
+            .device_traffic(&route.owner, persisted.config.member(index).0)
+            .await;
         let (stream, bridge) = duplex(PIPE_CAPACITY);
         let (read, write) = split(bridge);
         let task = tokio::spawn(async move {
@@ -90,18 +98,62 @@ impl PublicIngress {
         });
         Ok(PublicStream { stream, task })
     }
+
+    async fn dial_candidates(
+        &self,
+        route: &PublicRoute,
+        candidates: &[usize],
+    ) -> Result<(Bound, usize)> {
+        if route.config.backends.is_empty() {
+            let (bound, _) = request_work(
+                &self.state,
+                &tcp_mapping(route, route.config.member(0)),
+                Kind::Tcp,
+                false,
+                false,
+            )
+            .await?;
+            return Ok((bound, 0));
+        }
+        let limit = Instant::now() + GROUP_DIAL_BUDGET;
+        for (position, &index) in candidates.iter().enumerate() {
+            let now = Instant::now();
+            if now >= limit {
+                break;
+            }
+            let left = (candidates.len() - position) as u32;
+            let deadline = if left == 1 {
+                limit
+            } else {
+                // 为后续成员保留连接时间，单个停滞目标无法耗尽整组预算。
+                now + ((limit - now) / left).min(GROUP_ATTEMPT_CAP)
+            };
+            let mapping = tcp_mapping(route, route.config.member(index));
+            // 只在工作连接建立前尝试下一成员，任何业务字节均不会重放。
+            if let Ok(Ok((bound, _))) = timeout_at(
+                deadline,
+                request_work(&self.state, &mapping, Kind::Tcp, false, false),
+            )
+            .await
+            {
+                return Ok((bound, index));
+            }
+        }
+        bail!("公共路由所有可用目标连接均失败")
+    }
 }
 
-pub(super) fn tcp_mapping(route: &PublicRoute) -> Mapping {
+pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, SocketAddr)) -> Mapping {
     Mapping {
         path: route.runtime_path(),
         label: route.config.label.clone(),
         kind: Kind::Tcp.name().into(),
-        provider: route.config.provider.clone(),
+        provider: provider.to_owned(),
         visitor: None,
         port: None,
         udp_policy: None,
-        target: route.config.target.to_string(),
+        proxy_protocol: None,
+        target: target.to_string(),
         enabled: true,
     }
 }

@@ -9,7 +9,9 @@ import ProxyDiagnostics from './operations/ProxyDiagnostics.vue'
 import VisitorOperations from './operations/VisitorOperations.vue'
 import PrivateAccessKey from './operations/PrivateAccessKey.vue'
 import NativePortField from './ingress/NativePortField.vue'
+import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
 
+const MappingBandwidth = defineAsyncComponent(() => import('./operations/MappingBandwidth.vue'))
 const PortResources = defineAsyncComponent(() => import('./ingress/PortResources.vue'))
 const SecurityGroups = defineAsyncComponent(() => import('./ingress/SecurityGroups.vue'))
 const PublicIngress = defineAsyncComponent(() => import('./ingress/PublicIngress.vue'))
@@ -161,6 +163,7 @@ function submit() {
           throw new Error('端口不在服务端允许范围内')
         }
         payload.port = port
+        if (payload.kind === 'tcp') payload.proxy_protocol = mapping.proxy_protocol ?? undefined
         if (payload.kind === 'udp' && udpMode.value === 'request') {
           if (!Number.isInteger(udpPolicy.responses) || !Number.isInteger(udpPolicy.timeout_ms)) {
             throw new Error('请填写响应次数和超时')
@@ -207,6 +210,7 @@ function openMapping(row?: Mapping) {
   Object.assign(mapping, {
     path: row?.path ?? '', label: row?.label ?? '', kind: row?.kind ?? 'tcp',
     provider: row?.provider ?? '', visitor: row?.visitor, port: row?.port,
+    proxy_protocol: row?.proxy_protocol ?? null,
     target: row?.target ?? '', enabled: row?.enabled ?? true,
   })
   dialog.value = 'mapping'
@@ -390,6 +394,12 @@ function openRotation(row: Device) {
       <a-descriptions v-if="mappingDetail" :column="1" size="small" bordered>
         <a-descriptions-item label="外部入口">{{ mappingDetail.port == null ? mappingDetail.path : publicPort(mappingDetail.port) }}</a-descriptions-item>
         <a-descriptions-item label="内网目标">{{ mappingDetail.target }}</a-descriptions-item>
+        <a-descriptions-item v-if="mappingDetail.port != null && mappingDetail.kind === 'tcp'" label="PROXY protocol">
+          {{ mappingDetail.proxy_protocol ?? '关闭' }}
+        </a-descriptions-item>
+        <a-descriptions-item label="聚合限速">
+          <MappingBandwidth :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="canConfigure" />
+        </a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.udp_policy" label="UDP 回包预算">
           <template v-if="!mappingDetail.udp_policy.responses || !mappingDetail.udp_policy.timeout_ms">只转发请求</template>
           <template v-else>{{ mappingDetail.udp_policy.responses }} 个响应 / {{ mappingDetail.udp_policy.timeout_ms }} 毫秒</template>
@@ -425,6 +435,8 @@ function openRotation(row: Device) {
         <a-form-item v-if="ingress === 'wss'" label="访问端"><a-select aria-label="访问端" v-model:value="mapping.visitor" :options="options('visitor')" /></a-form-item>
         <NativePortField v-else v-model="mapping.port" :provider="mapping.provider" :kind="mapping.kind"
           :current-port="currentNativePort" :hint="portHint" />
+        <NativeProxyProtocolField v-if="ingress === 'native'" v-model="mapping.proxy_protocol" :available="mapping.kind === 'tcp'"
+          :original="originalNativeMapping" :disabled="busy" />
         <template v-if="ingress === 'native' && mapping.kind === 'udp'">
           <a-form-item label="UDP 转发策略">
             <a-select aria-label="UDP 转发策略" v-model:value="udpMode" :options="[{ label: '按来源复用会话', value: 'session' }, { label: '按请求限制响应', value: 'request' }]" />

@@ -1,6 +1,7 @@
 //! 在认证入口协调 XTCP，服务端不接触直连应用数据
 
 mod fallback;
+mod negotiation;
 mod probe;
 mod signal;
 mod traffic;
@@ -8,9 +9,7 @@ mod traffic;
 use crate::private_access::{VisitRequest, authorize_visit};
 use anyhow::{Context, Result, ensure};
 use probe::Probes;
-use signal::{
-    ControlIdentity, SIGNAL_TIMEOUT, announce, authorize_lease, pair, reject, send, validate_trust,
-};
+use signal::{reject, validate_trust};
 use std::{
     collections::HashMap,
     future::pending,
@@ -21,15 +20,10 @@ use std::{
 use tokio::{
     net::UdpSocket,
     sync::{Semaphore, oneshot},
-    time::timeout,
 };
-use tunnel_pki as pki;
-use tunnel_protocol::{
-    PrivateKind, Response,
-    p2p::{NEGOTIATION_BUDGET, SESSION_SECONDS},
-};
-use tunnel_session::{State, Traffic};
-use tunnel_storage::{Device, Mapping};
+use tunnel_protocol::PrivateKind;
+use tunnel_session::{P2pFailure, State, Traffic};
+use tunnel_storage::Device;
 use tunnel_transport::Socket;
 use uuid::Uuid;
 
@@ -69,18 +63,32 @@ struct Negotiation<'a> {
     metrics: &'a Traffic,
     owner: &'a str,
     report_traffic: bool,
+    select_path: bool,
     committed: bool,
     attempt: Option<(&'a fallback::Attempts, Uuid)>,
     generation: u64,
+    phase: P2pFailure,
+}
+
+pub(super) struct VisitCapabilities {
+    pub(super) report_traffic: bool,
+    pub(super) select_path: bool,
+    pub(super) attempt: Option<Uuid>,
+}
+
+impl Negotiation<'_> {
+    fn record_failure(&mut self, cause: P2pFailure) {
+        self.metrics.record_p2p_failure(self.generation, cause);
+        if let Some((attempts, id)) = self.attempt.take() {
+            attempts.negotiation_finished(id, true);
+        }
+    }
 }
 
 impl Drop for Negotiation<'_> {
     fn drop(&mut self) {
-        if !self.committed {
-            self.metrics.record_p2p_failure();
-        }
-        if let Some((attempts, id)) = self.attempt {
-            attempts.negotiation_finished(id, !self.committed);
+        if let Some((attempts, id)) = self.attempt.take() {
+            attempts.negotiation_finished(id, false);
         }
     }
 }
@@ -193,7 +201,7 @@ impl P2pIngress {
         path: &str,
         secret: String,
         trust: Vec<u8>,
-        (report_traffic, attempt): (bool, Option<Uuid>),
+        capabilities: VisitCapabilities,
     ) -> Result<()> {
         let request = VisitRequest::Private {
             kind: PrivateKind::Xtcp,
@@ -221,7 +229,7 @@ impl P2pIngress {
         let Some(endpoint) = self.endpoint else {
             return reject(&mut visitor.socket, "未启用 XTCP UDP 探测，使用中继").await;
         };
-        let attempt = attempt.filter(|id| {
+        let attempt = capabilities.attempt.filter(|id| {
             self.attempts.begin(
                 *id,
                 fallback::RouteKey {
@@ -235,22 +243,31 @@ impl P2pIngress {
                 generation,
             )
         });
-        let negotiation = Negotiation {
+        let mut negotiation = Negotiation {
             metrics: &metrics,
             owner: &owner,
-            report_traffic,
+            report_traffic: capabilities.report_traffic,
+            select_path: capabilities.select_path,
             committed: false,
             attempt: attempt.map(|id| (&self.attempts, id)),
             generation,
+            phase: P2pFailure::VisitorControl,
         };
         let Ok(_permit) = self.slots.try_acquire() else {
+            if access.is_current() {
+                negotiation.record_failure(P2pFailure::Capacity);
+            }
             return reject(&mut visitor.socket, "XTCP 直连繁忙，使用中继").await;
         };
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             _ = access.cancelled() => Ok(()),
-            result = self.negotiate(state, visitor, endpoint, mapping, trust, negotiation) => result,
+            result = self.negotiate(state, visitor, endpoint, mapping, trust, &mut negotiation) => result,
+        };
+        if result.is_err() && !negotiation.committed && access.is_current() {
+            negotiation.record_failure(negotiation.phase);
         }
+        result
     }
 
     pub(super) fn relay_ready(
@@ -270,129 +287,5 @@ impl P2pIngress {
                 certificate,
             },
         );
-    }
-
-    async fn negotiate(
-        &self,
-        state: &State,
-        mut visitor: Peer,
-        endpoint: SocketAddr,
-        mapping: Mapping,
-        visitor_trust: Vec<u8>,
-        mut negotiation: Negotiation<'_>,
-    ) -> Result<()> {
-        validate_trust(&visitor_trust)?;
-        let id = Uuid::new_v4();
-        let _cleanup = Access { ingress: self, id };
-        let (wait, visitor_identity, provider_identity) = {
-            let controls = state.controls.lock().await;
-            let visitor_control = controls
-                .get(&visitor.device.id)
-                .filter(|control| control.certificate == visitor.certificate && control.p2p)
-                .context("访问者控制连接不支持直连或证书已更新")?;
-            let provider = controls
-                .get(&mapping.provider)
-                .filter(|control| control.p2p)
-                .context("提供端未上线或不支持直连")?;
-            let visitor_identity = ControlIdentity {
-                device: visitor.device.id.clone(),
-                certificate: visitor.certificate.clone(),
-                generation: visitor_control.generation,
-            };
-            let provider_identity = ControlIdentity {
-                device: mapping.provider.clone(),
-                certificate: provider.certificate.clone(),
-                generation: provider.generation,
-            };
-            let (ready, wait) = oneshot::channel();
-            self.pending().insert(
-                id,
-                PendingProvider {
-                    device: provider_identity.device.clone(),
-                    certificate: provider_identity.certificate.clone(),
-                    generation: provider_identity.generation,
-                    ready,
-                },
-            );
-            provider
-                .commands
-                .try_send(Response::OpenP2p {
-                    access_id: id,
-                    target: mapping.target.parse()?,
-                })
-                .context("提供端控制队列繁忙")?;
-            (wait, visitor_identity, provider_identity)
-        };
-        let mut provider = timeout(NEGOTIATION_BUDGET, async {
-            let mut visitor_probe = self.probes.issue(visitor.source);
-            send(
-                &mut visitor.socket,
-                &Response::P2pProbe {
-                    endpoint,
-                    ticket: visitor_probe.id,
-                },
-            )
-            .await?;
-            let (mut provider, provider_trust) = wait.await.context("提供端未接受直连")?;
-            let mut provider_probe = self.probes.issue(provider.source);
-            send(
-                &mut provider.socket,
-                &Response::P2pProbe {
-                    endpoint,
-                    ticket: provider_probe.id,
-                },
-            )
-            .await?;
-            let (visitor_addr, provider_addr) =
-                tokio::try_join!(&mut visitor_probe.address, &mut provider_probe.address)?;
-            // 同一公网地址后的两个 socket 仍须有各自独立的来源端口。
-            ensure!(
-                visitor_addr != provider_addr && visitor_addr.is_ipv4() == provider_addr.is_ipv4(),
-                "探测结果不能形成独立的同族对端"
-            );
-            tokio::try_join!(
-                pair(&mut visitor.socket, id, provider_addr, provider_trust),
-                pair(&mut provider.socket, id, visitor_addr, visitor_trust),
-            )?;
-            Ok::<_, anyhow::Error>(provider)
-        })
-        .await??;
-        let peers = [visitor_identity, provider_identity];
-        let limit = visitor
-            .expires
-            .min(provider.expires)
-            .min(pki::now() + SESSION_SECONDS);
-        let expires_at = timeout(SIGNAL_TIMEOUT, authorize_lease(state, &peers, limit)).await??;
-        announce(
-            &mut visitor.socket,
-            &mut provider.socket,
-            Response::P2pCommitted { expires_at },
-        )
-        .await?;
-        negotiation.committed = true;
-        if let Some((attempts, id)) = negotiation.attempt.take() {
-            attempts.negotiation_finished(id, false);
-        }
-        negotiation
-            .metrics
-            .record_p2p_path(negotiation.generation, false);
-        let _active = negotiation.metrics.track_p2p();
-        let reporting = traffic::Report::new(
-            negotiation.owner,
-            id,
-            &mapping.provider,
-            negotiation.report_traffic,
-        );
-        tracing::info!(access_id = %id, "XTCP 直连已提交");
-        traffic::run(
-            state,
-            &mut visitor.socket,
-            &mut provider.socket,
-            &peers,
-            limit,
-            expires_at,
-            reporting,
-        )
-        .await
     }
 }

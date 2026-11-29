@@ -59,13 +59,26 @@ const states: Record<string, { label: string; color: string; next: string }> = {
     next: '从实际访问网络连接该业务入口，确认外部端口发布、访问授权和内网服务。',
   },
 }
+const p2pFailures: Record<string, string> = {
+  capacity: '直连并发达到上限',
+  visitor_control: '访问端控制连接或直连凭据不可用',
+  provider_control: '提供端未接受直连，请检查在线状态与直连能力',
+  probe_signal: '服务端未能下发 UDP 探测信令',
+  udp_probe: 'UDP 探测未完成，请检查探测端口与两端出口',
+  candidate_address: '服务端无法为两端选出独立的同族地址',
+  peer_handshake: '探测已完成，两端未确认直连就绪，请检查 NAT 与提供端日志',
+  lease_authorization: '直连租约授权失败，请检查设备证书与控制连接',
+  commit_signal: '直连提交或访问端确认失败',
+}
+const p2pPaths = { direct: 'QUIC 直连', relay: '回落到中继' }
 
 function entry(row: ProxyDiagnostic) {
   return row.port == null ? row.path : `${row.protocol.toUpperCase()}/${row.port}`
 }
 
 function attention(row: ProxyDiagnostic) {
-  return !['disabled', 'active', 'ready'].includes(row.state)
+  const fallback = row.state !== 'disabled' && row.p2p?.last_path === 'relay'
+  return fallback || !['disabled', 'active', 'ready'].includes(row.state)
 }
 
 const visible = computed(() => {
@@ -153,7 +166,10 @@ onUnmounted(() => { disposed = true })
         </template>
       </vxe-column>
       <vxe-column title="服务端状态" min-width="140">
-        <template #default="{ row }"><a-tag :color="states[row.state]?.color">{{ states[row.state]?.label ?? row.state }}</a-tag></template>
+        <template #default="{ row }">
+          <a-tag :color="states[row.state]?.color">{{ states[row.state]?.label ?? row.state }}</a-tag>
+          <div v-if="row.p2p?.last_path === 'relay'" class="hint">最近回落到中继</div>
+        </template>
       </vxe-column>
       <vxe-column title="活跃会话" min-width="100" align="right">
         <template #default="{ row }">
@@ -194,6 +210,9 @@ onUnmounted(() => { disposed = true })
           <div v-else-if="!detail.p2p.provider_ready">提供端直连能力未就绪，符合条件的请求可使用中继。</div>
           <div v-else>双方支持直连时先尝试探测，协商失败后回落至中继。</div>
           <div class="hint">活跃 {{ detail.p2p.active }} · 已建立 {{ detail.p2p.established }} · 协商失败 {{ detail.p2p.failed }}</div>
+          <div>最近成功路径：{{ detail.p2p.last_path ? p2pPaths[detail.p2p.last_path] : '暂无观测' }}</div>
+          <div v-if="detail.p2p.last_failure">最近协商失败：{{ p2pFailures[detail.p2p.last_failure] ?? '未知阶段' }}</div>
+          <div class="hint">成功回落 {{ detail.p2p.fallback }} · 直连转中继 {{ detail.p2p.direct_to_relay }} · 中继转直连 {{ detail.p2p.relay_to_direct }}</div>
         </a-descriptions-item>
         <a-descriptions-item label="访问遭拒时">
           <div v-if="detail.port == null">检查访问端证书、业务入口地址、访问端设备授权和来源安全组。</div>

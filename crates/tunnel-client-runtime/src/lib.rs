@@ -5,6 +5,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::HashSet, future::pending, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
+    io::AsyncWriteExt,
     net::{TcpListener, TcpStream, UdpSocket},
     sync::{Semaphore, watch},
     task::JoinSet,
@@ -12,7 +13,7 @@ use tokio::{
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
 use tunnel_pki as pki;
-use tunnel_protocol::{Kind, PrivateKind, Request, Response};
+use tunnel_protocol::{Kind, PrivateKind, Request, Response, proxy_protocol};
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
@@ -112,7 +113,7 @@ async fn control(
     relay: Option<&Arc<wire::RelayConnector>>,
     online: Option<&watch::Sender<bool>>,
 ) -> Result<ActiveIdentity> {
-    let mut socket = wire::connect_control(&config.endpoint, &id.tls, true).await?;
+    let mut socket = wire::connect_control(&config.endpoint, &id.tls, true, true).await?;
     wire::send(&mut socket, &Request::Control).await?;
     expect_ready(&mut socket).await?;
     tracing::info!("控制连接已就绪");
@@ -141,7 +142,7 @@ async fn control(
                 continue;
             }
         };
-        let (ticket, target, kind, udp_session) = match response {
+        let (ticket, target, action) = match response {
             Response::RotateIdentity { operation_id } => {
                 if rotation.is_none() && Instant::now() >= retry_at {
                     rotation = Some(Box::pin(config.rotate(id, Some(operation_id))));
@@ -159,8 +160,32 @@ async fn control(
                 ticket,
                 target,
                 kind,
-            } => (ticket, target, kind, false),
-            Response::OpenDatagrams { ticket, target } => (ticket, target, Kind::Udp, true),
+            } => (
+                ticket,
+                target,
+                match kind {
+                    Kind::Tcp => RelayWork::Tcp(None),
+                    Kind::Udp => RelayWork::Udp { session: false },
+                },
+            ),
+            Response::OpenProxyTcp {
+                ticket,
+                target,
+                version,
+                source,
+                destination,
+            } => (
+                ticket,
+                target,
+                RelayWork::Tcp(Some(ProxyTcp {
+                    version,
+                    source,
+                    destination,
+                })),
+            ),
+            Response::OpenDatagrams { ticket, target } => {
+                (ticket, target, RelayWork::Udp { session: true })
+            }
             Response::OpenP2p { access_id, target } => {
                 if allowed.borrow().contains(&target)
                     && let Ok(permit) = slots.clone().try_acquire_owned()
@@ -190,26 +215,36 @@ async fn control(
         };
         jobs.spawn(async move {
             let _permit = permit;
-            if let Err(error) = work(&relay, ticket, target, kind, udp_session).await {
+            if let Err(error) = work(&relay, ticket, target, action).await {
                 tracing::debug!(%error, "工作连接已结束");
             }
         });
     }
 }
 
+enum RelayWork {
+    Tcp(Option<ProxyTcp>),
+    Udp { session: bool },
+}
+
+struct ProxyTcp {
+    version: proxy_protocol::Version,
+    source: SocketAddr,
+    destination: SocketAddr,
+}
+
 async fn work(
     relay: &wire::RelayConnector,
     ticket: Uuid,
     target: SocketAddr,
-    kind: Kind,
-    udp_session: bool,
+    action: RelayWork,
 ) -> Result<()> {
     let mut socket = relay.connect().await?;
     wire::send(&mut socket, &Request::Bind { ticket }).await?;
     expect_ready(&mut socket).await?;
-    match kind {
-        Kind::Tcp => {
-            let tcp = match timeout(Duration::from_secs(5), TcpStream::connect(target)).await {
+    match action {
+        RelayWork::Tcp(proxy) => {
+            let tcp = match timeout(Duration::from_secs(5), open_tcp_target(target, proxy)).await {
                 Ok(Ok(tcp)) => tcp,
                 _ => {
                     return wire::send(
@@ -221,12 +256,31 @@ async fn work(
                     .await;
                 }
             };
-            wire::tune_tcp(&tcp);
             wire::send(&mut socket, &Response::Ready).await?;
             wire::tcp_bridge(socket, tcp).await
         }
-        Kind::Udp => udp::provide(socket, target, udp_session).await,
+        RelayWork::Udp { session } => udp::provide(socket, target, session).await,
     }
+}
+
+async fn open_tcp_target(target: SocketAddr, proxy: Option<ProxyTcp>) -> Result<TcpStream> {
+    let header = proxy
+        .map(|metadata| {
+            proxy_protocol::encode(
+                metadata.version,
+                Kind::Tcp,
+                metadata.source,
+                metadata.destination,
+            )
+        })
+        .transpose()?;
+    let mut tcp = TcpStream::connect(target).await?;
+    wire::tune_tcp(&tcp);
+    if let Some(header) = header {
+        // 先完整写入协议头，随后才通知网关开始转发业务数据。
+        tcp.write_all(header.as_ref()).await?;
+    }
+    Ok(tcp)
 }
 
 async fn expect_ready(socket: &mut Socket) -> Result<()> {

@@ -455,7 +455,7 @@ impl Database {
         owner: &str,
         path: &str,
     ) -> Result<bool> {
-        self.delete_route_with_binding_key(statement, owner, path, path)
+        self.delete_route_with_binding_key(statement, owner, path, path, true)
             .await
     }
 
@@ -465,6 +465,7 @@ impl Database {
         owner: &str,
         key: &str,
         path: &str,
+        remove_bandwidth: bool,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(&self.sql("DELETE FROM ingress_security_bindings WHERE owner=? AND path=?"))
@@ -479,6 +480,9 @@ impl Database {
             .await?
             .rows_affected()
             == 1;
+        if removed && remove_bandwidth {
+            self.remove_mapping_bandwidth(&mut tx, owner, path).await?;
+        }
         tx.commit().await?;
         Ok(removed)
     }

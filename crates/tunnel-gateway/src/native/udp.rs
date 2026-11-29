@@ -156,6 +156,9 @@ async fn forward_session(
     let upload = async {
         while let Some(raw) = queue.recv().await {
             let len = raw.len() - 1;
+            if !route.bandwidth.ingress.try_acquire(len as u64) {
+                continue;
+            }
             // 只使用本来源已收到的请求获得回包额度，同时限制额度累积。
             budget
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |credit| {
@@ -179,6 +182,9 @@ async fn forward_session(
                 })
                 .is_err()
             {
+                continue;
+            }
+            if !route.bandwidth.egress.try_acquire(bytes.len() as u64) {
                 continue;
             }
             listener.send_to(bytes, peer).await?;
@@ -215,6 +221,10 @@ async fn forward_queries(
 ) -> Result<()> {
     // 每条请求使用独立目标套接字，迟到响应不会被计入下一条请求。
     while let Ok(Some(raw)) = timeout(Duration::from_secs(60), queue.recv()).await {
+        let len = raw.len() - 1;
+        if !route.bandwidth.ingress.try_acquire(len as u64) {
+            continue;
+        }
         let bound = open_work(route).await?;
         let ttl = lifetime(bound.expires);
         if ttl.is_zero() {
@@ -224,7 +234,6 @@ async fn forward_queries(
         let metrics = route.metrics();
         let _active = metrics.route.track_session();
         let _udp = metrics.account.track_udp();
-        let len = raw.len() - 1;
         tokio::select! {
             biased;
             _ = bound.device_use.cancelled() => return Ok(()),
@@ -246,6 +255,9 @@ async fn forward_queries(
                     bail!("原生 UDP 入口收到不匹配的数据帧");
                 };
                 if let Some(remaining) = credit.checked_sub(bytes.len() + HEADER_BUDGET) {
+                    if !route.bandwidth.egress.try_acquire(bytes.len() as u64) {
+                        continue;
+                    }
                     listener.send_to(bytes, peer).await?;
                     credit = remaining;
                     metrics.record(bytes.len(), true, false);

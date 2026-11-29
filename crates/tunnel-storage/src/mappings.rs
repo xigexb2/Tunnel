@@ -2,7 +2,8 @@
 
 use crate::{Database, Mapping, UdpPolicy, validate_mapping};
 use anyhow::{Result, ensure};
-use sqlx::{FromRow, Row, any::AnyRow};
+use sqlx::{Any, FromRow, Row, Transaction, any::AnyRow};
+use tunnel_protocol::proxy_protocol::Version;
 
 struct NativeRow(Mapping, String);
 
@@ -29,6 +30,16 @@ impl FromRow<'_, AnyRow> for NativeRow {
                 timeout_ms: unsigned(timeout_ms, "udp_timeout_ms")?,
             })
         };
+        let proxy_protocol = match row.try_get("proxy_version")? {
+            0_i64 => None,
+            1 => Some(Version::V1),
+            2 => Some(Version::V2),
+            _ => {
+                return Err(sqlx::Error::Protocol(
+                    "原生映射的 PROXY 协议版本无效".into(),
+                ));
+            }
+        };
         Ok(Self(
             Mapping {
                 path: row.try_get("path")?,
@@ -38,6 +49,7 @@ impl FromRow<'_, AnyRow> for NativeRow {
                 visitor: None,
                 port: Some(port),
                 udp_policy,
+                proxy_protocol,
                 target: row.try_get("target")?,
                 enabled: row.try_get::<i64, _>("enabled")? != 0,
             },
@@ -48,12 +60,15 @@ impl FromRow<'_, AnyRow> for NativeRow {
 
 impl Database {
     pub async fn mapping(&self, owner: &str, path: &str) -> Result<Option<Mapping>> {
-        if let Some(NativeRow(row, _)) =
-            sqlx::query_as(&self.sql("SELECT * FROM native_routes WHERE owner=? AND path=?"))
-                .bind(owner)
-                .bind(path)
-                .fetch_optional(&self.pool)
-                .await?
+        if let Some(NativeRow(row, _)) = sqlx::query_as(&self.sql(
+            "SELECT r.*,COALESCE(p.version,0) AS proxy_version FROM native_routes r \
+                 LEFT JOIN native_route_proxy_protocol p ON p.owner=r.owner AND p.path=r.path \
+                 WHERE r.owner=? AND r.path=?",
+        ))
+        .bind(owner)
+        .bind(path)
+        .fetch_optional(&self.pool)
+        .await?
         {
             return Ok(Some(row));
         }
@@ -68,7 +83,9 @@ impl Database {
 
     pub async fn native_mappings(&self, owner: &str) -> Result<Vec<Mapping>> {
         let rows: Vec<NativeRow> = sqlx::query_as(
-            &self.sql("SELECT * FROM native_routes WHERE owner=? ORDER BY path LIMIT 500"),
+            &self.sql("SELECT r.*,COALESCE(p.version,0) AS proxy_version FROM native_routes r \
+                       LEFT JOIN native_route_proxy_protocol p ON p.owner=r.owner AND p.path=r.path \
+                       WHERE r.owner=? ORDER BY r.path LIMIT 500"),
         )
         .bind(owner)
         .fetch_all(&self.pool)
@@ -78,7 +95,9 @@ impl Database {
 
     pub async fn enabled_native_mappings(&self, offset: i64) -> Result<Vec<(Mapping, String)>> {
         let rows: Vec<NativeRow> = sqlx::query_as(&self.sql(
-            "SELECT * FROM native_routes WHERE enabled=1 ORDER BY kind,port LIMIT 256 OFFSET ?",
+            "SELECT r.*,COALESCE(p.version,0) AS proxy_version FROM native_routes r \
+             LEFT JOIN native_route_proxy_protocol p ON p.owner=r.owner AND p.path=r.path \
+             WHERE r.enabled=1 ORDER BY r.kind,r.port LIMIT 256 OFFSET ?",
         ))
         .bind(offset)
         .fetch_all(&self.pool)
@@ -117,6 +136,7 @@ impl Database {
     pub async fn create_native_mapping(&self, owner: &str, row: &Mapping) -> Result<()> {
         validate_mapping(row)?;
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
+        let mut tx = self.pool.begin().await?;
         let result = sqlx::query(&self.sql(
             "INSERT INTO native_routes(owner,path,label,kind,provider,target,enabled,port,udp_responses,udp_timeout_ms) \
              SELECT ?,?,?,?,?,?,?,?,?,? FROM devices d JOIN device_owners o ON o.device=d.id \
@@ -134,15 +154,21 @@ impl Database {
         .bind(row.udp_policy.map_or(-1, |policy| i64::from(policy.timeout_ms)))
         .bind(&row.provider)
         .bind(owner)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
         ensure!(result.rows_affected() == 1, "设备不存在或角色不匹配");
+        if let Some(version) = row.proxy_protocol {
+            self.insert_proxy_version(&mut tx, owner, &row.path, version)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
     pub async fn update_native_mapping(&self, owner: &str, row: &Mapping) -> Result<()> {
         validate_mapping(row)?;
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
+        let mut tx = self.pool.begin().await?;
         let result = sqlx::query(&self.sql(
             "UPDATE native_routes SET label=?,kind=?,provider=?,target=?,enabled=?,port=?,udp_responses=?,udp_timeout_ms=? \
              WHERE owner=? AND path=? \
@@ -161,12 +187,44 @@ impl Database {
         .bind(&row.path)
         .bind(&row.provider)
         .bind(owner)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
         ensure!(
             result.rows_affected() == 1,
             "映射已变化或设备归属和角色无效"
         );
+        sqlx::query(&self.sql("DELETE FROM native_route_proxy_protocol WHERE owner=? AND path=?"))
+            .bind(owner)
+            .bind(&row.path)
+            .execute(&mut *tx)
+            .await?;
+        if let Some(version) = row.proxy_protocol {
+            self.insert_proxy_version(&mut tx, owner, &row.path, version)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn insert_proxy_version(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        owner: &str,
+        path: &str,
+        version: Version,
+    ) -> Result<()> {
+        let code = match version {
+            Version::V1 => 1_i64,
+            Version::V2 => 2,
+        };
+        sqlx::query(
+            &self.sql("INSERT INTO native_route_proxy_protocol(owner,path,version) VALUES(?,?,?)"),
+        )
+        .bind(owner)
+        .bind(path)
+        .bind(code)
+        .execute(&mut **tx)
+        .await?;
         Ok(())
     }
 

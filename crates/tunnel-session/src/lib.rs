@@ -18,9 +18,12 @@ use tunnel_storage::Device;
 use tunnel_transport::Socket;
 use uuid::Uuid;
 
+mod bandwidth;
 mod device_uses;
 pub mod history;
+mod p2p;
 pub use device_uses::DeviceUse;
+pub use p2p::{P2pFailure, P2pMetrics, P2pPath};
 
 type Routes = HashMap<String, HashMap<String, Route>>;
 
@@ -28,6 +31,7 @@ type Routes = HashMap<String, HashMap<String, Route>>;
 struct Route {
     cancel: watch::Sender<()>,
     traffic: Arc<Traffic>,
+    bandwidth: Arc<tunnel_transport::bandwidth::BandwidthLimiter>,
     visitors: HashMap<String, watch::Sender<()>>,
 }
 
@@ -191,7 +195,7 @@ impl State {
             for path in paths {
                 if let Some(route) = routes.get(path) {
                     route.cancel.send_replace(());
-                    route.traffic.clear_p2p_path();
+                    route.traffic.p2p.clear();
                 }
             }
         }
@@ -228,9 +232,8 @@ impl State {
                         bytes_down: read(&traffic.bytes_down),
                         datagrams_up: read(&traffic.datagrams_up),
                         datagrams_down: read(&traffic.datagrams_down),
-                        p2p_active: read(&traffic.p2p_active),
-                        p2p_established: read(&traffic.p2p_established),
-                        p2p_failed: read(&traffic.p2p_failed),
+                        p2p: traffic.p2p.snapshot(),
+                        bandwidth: route.bandwidth.limits(),
                     },
                 )
             })
@@ -241,11 +244,10 @@ impl State {
     pub async fn p2p_fallback_health(&self, owner: &str, path: &str) -> Option<bool> {
         let routes = self.routes.lock().await;
         let traffic = &routes.get(owner)?.get(path)?.traffic;
-        match traffic.p2p_fallback.load(Ordering::Relaxed) & 3 {
-            1 => Some(false),
-            2 => Some(true),
-            _ => None,
-        }
+        traffic
+            .p2p
+            .last_path()
+            .map(|path| matches!(path, P2pPath::Relay))
     }
 }
 
@@ -257,9 +259,8 @@ pub struct RouteMetrics {
     pub bytes_down: u64,
     pub datagrams_up: u64,
     pub datagrams_down: u64,
-    pub p2p_active: u64,
-    pub p2p_established: u64,
-    pub p2p_failed: u64,
+    pub p2p: P2pMetrics,
+    pub bandwidth: tunnel_protocol::bandwidth::BandwidthLimits,
 }
 
 pub struct LoginSession {
@@ -277,45 +278,10 @@ pub struct Traffic {
     pub active: AtomicU64,
     pub established: AtomicU64,
     pub failed: AtomicU64,
-    p2p_active: AtomicU64,
-    p2p_established: AtomicU64,
-    p2p_failed: AtomicU64,
-    p2p_fallback: AtomicU64,
+    p2p: p2p::P2pObservation,
 }
 
 impl Traffic {
-    /// 低两位保存接入结果，高位标识映射授权代次。
-    pub fn p2p_path_generation(&self) -> u64 {
-        self.p2p_fallback.load(Ordering::Relaxed) & !3
-    }
-
-    /// 只接收已提交的直连或已确认就绪的中继结果。
-    pub fn record_p2p_path(&self, generation: u64, fallback: bool) {
-        let result = if fallback { 2 } else { 1 };
-        let _ = self
-            .p2p_fallback
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
-                (state & !3 == generation).then_some(generation | result)
-            });
-    }
-
-    fn clear_p2p_path(&self) {
-        let _ = self
-            .p2p_fallback
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
-                Some((state & !3).wrapping_add(4))
-            });
-    }
-
-    pub fn track_p2p(&self) -> ActiveSession<'_> {
-        self.p2p_established.fetch_add(1, Ordering::Relaxed);
-        self.p2p_active.fetch_add(1, Ordering::Relaxed);
-        ActiveSession(&self.p2p_active)
-    }
-
-    pub fn record_p2p_failure(&self) {
-        self.p2p_failed.fetch_add(1, Ordering::Relaxed);
-    }
     pub fn track_session(&self) -> ActiveSession<'_> {
         self.established.fetch_add(1, Ordering::Relaxed);
         self.active.fetch_add(1, Ordering::Relaxed);
@@ -347,6 +313,7 @@ pub struct Control {
     pub certificate: String,
     pub identity_generation: i64,
     pub udp_session: bool,
+    pub proxy_protocol: bool,
     pub p2p: bool,
 }
 

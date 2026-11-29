@@ -4,6 +4,7 @@ use super::{PublicKind, PublicRoute, PublicRouteConfig};
 use crate::{Database, row};
 use anyhow::{Context, Result, ensure};
 use sqlx::{FromRow, Row, any::AnyRow};
+use std::collections::HashSet;
 use tunnel_pki as pki;
 use uuid::Uuid;
 
@@ -86,6 +87,7 @@ impl Database {
         password_hash: Option<String>,
     ) -> Result<PublicRoute> {
         let key = prepare(&mut config, password_hash.as_deref())?;
+        self.check_public_backend_owners(owner, &config).await?;
         let count: i64 =
             sqlx::query_scalar(&self.sql("SELECT COUNT(*) FROM public_routes WHERE owner=?"))
                 .bind(owner)
@@ -116,6 +118,7 @@ impl Database {
         password_hash: Option<String>,
     ) -> Result<Option<PublicRoute>> {
         let key = prepare(&mut config, password_hash.as_deref())?;
+        self.check_public_backend_owners(owner, &config).await?;
         let next = revision.checked_add(1).context("路由配置代次超出范围")?;
         ensure!(revision > 0, "路由配置代次无效");
         self.check_public_domain_limit(owner, &config.host, id)
@@ -139,6 +142,7 @@ impl Database {
             &route.owner,
             &route.id,
             &route.runtime_path(),
+            false,
         )
         .await
     }
@@ -162,6 +166,42 @@ impl Database {
         .fetch_one(&self.pool)
         .await?;
         ensure!(count < MAX_ROUTES_PER_DOMAIN, "同一域名最多 128 条公网路由");
+        Ok(())
+    }
+
+    async fn check_public_backend_owners(
+        &self,
+        owner: &str,
+        config: &PublicRouteConfig,
+    ) -> Result<()> {
+        // 主目标已由写入语句核对，此处只检查其余提供端。
+        let providers: HashSet<_> = config
+            .backends
+            .iter()
+            .map(|member| member.provider.as_str())
+            .filter(|provider| *provider != config.provider)
+            .collect();
+        if providers.is_empty() {
+            return Ok(());
+        }
+        let statement = self.sql(
+            "SELECT COUNT(*) FROM devices d JOIN device_owners o ON d.id=o.device \
+             WHERE o.owner=? AND d.role='provider' AND d.id IN (?,?,?,?,?,?,?)",
+        );
+        let expected = providers.len() as i64;
+        let mut query = sqlx::query_scalar(&statement).bind(owner);
+        for provider in providers
+            .into_iter()
+            .chain(std::iter::repeat(""))
+            .take(super::MAX_PUBLIC_BACKENDS - 1)
+        {
+            query = query.bind(provider);
+        }
+        let matched: i64 = query.fetch_one(&self.pool).await?;
+        ensure!(
+            matched == expected,
+            "额外目标的提供端不存在或不属于当前账号"
+        );
         Ok(())
     }
 }

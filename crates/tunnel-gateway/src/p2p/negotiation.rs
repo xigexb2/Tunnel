@@ -1,0 +1,152 @@
+//! 跟踪直连协商阶段，并在双方就绪后提交数据路径
+
+use super::signal::{
+    ControlIdentity, SIGNAL_TIMEOUT, authorize_lease, commit, pair, send, validate_trust,
+};
+use super::{Access, Negotiation, P2pIngress, Peer, PendingProvider, traffic};
+use anyhow::{Context, Result, ensure};
+use std::net::SocketAddr;
+use tokio::{sync::oneshot, time::timeout};
+use tunnel_pki as pki;
+use tunnel_protocol::{
+    Response,
+    p2p::{NEGOTIATION_BUDGET, SESSION_SECONDS},
+};
+use tunnel_session::{P2pFailure, State};
+use tunnel_storage::Mapping;
+use uuid::Uuid;
+
+impl P2pIngress {
+    pub(super) async fn negotiate(
+        &self,
+        state: &State,
+        mut visitor: Peer,
+        endpoint: SocketAddr,
+        mapping: Mapping,
+        visitor_trust: Vec<u8>,
+        negotiation: &mut Negotiation<'_>,
+    ) -> Result<()> {
+        validate_trust(&visitor_trust)?;
+        let id = Uuid::new_v4();
+        let _cleanup = Access { ingress: self, id };
+        let (wait, visitor_identity, provider_identity) = {
+            let controls = state.controls.lock().await;
+            let visitor_control = controls
+                .get(&visitor.device.id)
+                .filter(|control| control.certificate == visitor.certificate && control.p2p)
+                .context("访问者控制连接不支持直连或证书已更新")?;
+            negotiation.phase = P2pFailure::ProviderControl;
+            let provider = controls
+                .get(&mapping.provider)
+                .filter(|control| control.p2p)
+                .context("提供端未上线或不支持直连")?;
+            let visitor_identity = ControlIdentity {
+                device: visitor.device.id.clone(),
+                certificate: visitor.certificate.clone(),
+                generation: visitor_control.generation,
+            };
+            let provider_identity = ControlIdentity {
+                device: mapping.provider.clone(),
+                certificate: provider.certificate.clone(),
+                generation: provider.generation,
+            };
+            let (ready, wait) = oneshot::channel();
+            self.pending().insert(
+                id,
+                PendingProvider {
+                    device: provider_identity.device.clone(),
+                    certificate: provider_identity.certificate.clone(),
+                    generation: provider_identity.generation,
+                    ready,
+                },
+            );
+            provider
+                .commands
+                .try_send(Response::OpenP2p {
+                    access_id: id,
+                    target: mapping.target.parse()?,
+                })
+                .context("提供端控制队列繁忙")?;
+            (wait, visitor_identity, provider_identity)
+        };
+        let mut provider = timeout(NEGOTIATION_BUDGET, async {
+            negotiation.phase = P2pFailure::ProbeSignal;
+            let mut visitor_probe = self.probes.issue(visitor.source);
+            send(
+                &mut visitor.socket,
+                &Response::P2pProbe {
+                    endpoint,
+                    ticket: visitor_probe.id,
+                },
+            )
+            .await?;
+            negotiation.phase = P2pFailure::ProviderControl;
+            let (mut provider, provider_trust) = wait.await.context("提供端未接受直连")?;
+            negotiation.phase = P2pFailure::ProbeSignal;
+            let mut provider_probe = self.probes.issue(provider.source);
+            send(
+                &mut provider.socket,
+                &Response::P2pProbe {
+                    endpoint,
+                    ticket: provider_probe.id,
+                },
+            )
+            .await?;
+            negotiation.phase = P2pFailure::UdpProbe;
+            let (visitor_addr, provider_addr) =
+                tokio::try_join!(&mut visitor_probe.address, &mut provider_probe.address)?;
+            // 同一公网地址后的两个 socket 仍须有各自独立的来源端口。
+            negotiation.phase = P2pFailure::CandidateAddress;
+            ensure!(
+                visitor_addr != provider_addr && visitor_addr.is_ipv4() == provider_addr.is_ipv4(),
+                "探测结果不能形成独立的同族对端"
+            );
+            negotiation.phase = P2pFailure::PeerHandshake;
+            tokio::try_join!(
+                pair(&mut visitor.socket, id, provider_addr, provider_trust),
+                pair(&mut provider.socket, id, visitor_addr, visitor_trust),
+            )?;
+            Ok::<_, anyhow::Error>(provider)
+        })
+        .await??;
+        let peers = [visitor_identity, provider_identity];
+        let limit = visitor
+            .expires
+            .min(provider.expires)
+            .min(pki::now() + SESSION_SECONDS);
+        negotiation.phase = P2pFailure::LeaseAuthorization;
+        let expires_at = timeout(SIGNAL_TIMEOUT, authorize_lease(state, &peers, limit)).await??;
+        negotiation.phase = P2pFailure::CommitSignal;
+        commit(
+            &mut visitor.socket,
+            &mut provider.socket,
+            expires_at,
+            negotiation.select_path,
+        )
+        .await?;
+        negotiation.committed = true;
+        if let Some((attempts, id)) = negotiation.attempt.take() {
+            attempts.negotiation_finished(id, false);
+        }
+        let Some(_active) = negotiation.metrics.track_p2p(negotiation.generation) else {
+            return Ok(());
+        };
+        let reporting = traffic::Report::new(
+            negotiation.owner,
+            id,
+            &mapping.provider,
+            negotiation.report_traffic,
+        );
+        tracing::info!(access_id = %id, "XTCP 直连已提交");
+        traffic::run(
+            state,
+            &mut visitor.socket,
+            &mut provider.socket,
+            &peers,
+            limit,
+            expires_at,
+            reporting,
+        )
+        .await
+    }
+}

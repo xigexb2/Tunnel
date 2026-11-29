@@ -9,7 +9,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tunnel_pki as pki;
 use tunnel_protocol::frame::Frame;
 use tunnel_session::Traffic;
-use tunnel_transport::{self as wire, Socket};
+use tunnel_transport::{self as wire, Socket, bandwidth::BandwidthLimiter};
 
 const UDP_IDLE: Duration = Duration::from_secs(60);
 
@@ -97,6 +97,7 @@ pub(super) async fn relay(
     provider: Socket,
     mode: Mode,
     expires: i64,
+    bandwidth: &BandwidthLimiter,
 ) -> Result<()> {
     let (mut visitor_out, mut visitor_in) = wire::split(visitor);
     let (mut provider_out, mut provider_in) = wire::split(provider);
@@ -110,6 +111,7 @@ pub(super) async fn relay(
         activity.as_ref(),
         metrics,
         true,
+        &bandwidth.ingress,
     );
     let download = pump(
         &mut provider_in,
@@ -118,6 +120,7 @@ pub(super) async fn relay(
         activity.as_ref(),
         metrics,
         false,
+        &bandwidth.egress,
     );
     timeout(lifetime(expires), async {
         if let Some(activity) = activity.as_ref() {
@@ -142,6 +145,7 @@ async fn pump(
     activity: Option<&Activity>,
     metrics: FlowMetrics<'_>,
     upload: bool,
+    bandwidth: &wire::bandwidth::ByteBucket,
 ) -> Result<()> {
     loop {
         let raw = if mode == Mode::UdpSession {
@@ -165,6 +169,14 @@ async fn pump(
             }
             _ => bail!("数据帧与映射类型不匹配"),
         };
+        match mode {
+            Mode::Tcp => bandwidth.acquire(len as u64).await?,
+            Mode::UdpSession if !bandwidth.try_acquire(len as u64) => continue,
+            Mode::UdpSingle if !bandwidth.try_acquire(len as u64) => {
+                bail!("单报文中继超过限速预算");
+            }
+            _ => {}
+        }
         wire::write_data(output, raw).await?;
         metrics.record(len, mode != Mode::Tcp, upload);
         if let Some(activity) = activity {

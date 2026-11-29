@@ -25,9 +25,9 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | F11 | F | SUDP provider / visitor | visitor/sudp；访问者页 | P3 | UDP 私有访问、会话隔离、编码差异 |
 | F12 | F/U | server 辅助 NAT 探测 / 打洞 | nathole；P2P 页 | P4 | server 信令、授权候选、辅助地址策略、失败原因 |
 | F13 | F/U | XTCP 保活 / 自动 server 中继回退 | visitor/xtcp | P4 | 打洞超时自动中继、迟到成功去重、断流后新连接回退、重试间隔 |
-| F14 | F | 负载均衡组 | domain / forwarding；组配置 | P3 | 组密钥、成员变更、目标分配与失效 |
+| F14 | F | 负载均衡组 | public_ingress / 公网域名与路由 | P3 | 组密钥、成员变更、目标分配与失效 |
 | F15 | F | TCP / HTTP 健康检查 | public_ingress/health | P3 | 公网路由的超时、失败阈值、间隔、路径与请求头 |
-| F16 | F | PROXY protocol v1 / v2 | transport/proxy-protocol | P3 | 目标收到正确来源，非可信上游拒绝 |
+| F16 | F | PROXY protocol v1 / v2 | protocol/proxy_protocol / 原生映射 | P3 | 目标收到正确来源，非可信上游拒绝 |
 | F17 | F | SSH 反向隧道网关 | ssh-gateway；接入页 | P4 | 标准 SSH 客户端、公钥、主机密钥、资源归属 |
 | F18 | F | 虚拟网络 provider / visitor | virtual-net；网络页 | P4 | Linux / macOS 路由、接口、权限、清理 |
 
@@ -51,7 +51,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | T12 | F | 连接池与传输细项 | config / transport | P3 | keepalive、timeout、包长、pool、TLS 字段 |
 | T13 | F | 文件配置与 includes | config | P1/P5 | 原生配置文件、重复与未知字段 |
 | T14 | F | 本地 Store 与代理 / visitor CRUD | client/local-api | P3 | 持久化、重载、启停、所有权与恢复 |
-| T15 | F | 日志、独立 metrics 与诊断 | telemetry；诊断页 | P1/P6 | 级别、输出、保留、认证、端口隔离 |
+| T15 | F | 日志、独立 metrics 与诊断 | tunnel-logging / 诊断页 | P1/P6 | 级别、输出、保留、认证、端口隔离 |
 | T16 | F | Feature gates、metadata、annotations | domain/config | P3 | 能力声明、未知 gate、元数据透传 |
 | T17 | F | 端口范围与每客户端端口上限 | gateway / port allocation | P2 | 申请、冲突、释放、额度和双栈 |
 | T18 | F | CLI / SDK 对等控制入口 | apps / control | P3/P5 | 启停、校验、状态、重载、自动化接入 |
@@ -66,7 +66,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | --- | --- | --- | --- | --- | --- |
 | P01 | F | http2http | plugins/reverse_http | P4 | 固定内网上游、Header / Host 设置、流式转发、目标故障 |
 | P02 | F | http2https | plugins/reverse_http | P4 | 固定内网上游、显式 CA、证书名称与 SNI、Header |
-| P03 | F | https2http | plugins/reverse_http | P4 | 回环 TLS 1.3 终止、HTTP/1.1 转发、证书与静态目录权限 |
+| P03 | F | https2http | plugins/reverse_http | P4 | 回环 TLS 1.3 终止、HTTP/1.1 转发、监听证书 |
 | P04 | F | https2https | plugins/reverse_http | P4 | 回环 TLS 1.3 终止、上游 SNI 与证书校验、超时 |
 | P05 | F | http_proxy | plugins/http-proxy | P4 | CONNECT、认证、目标授权 |
 | P06 | F | socks5 | plugins/socks5 | P4 | 认证、地址类型、支持的命令与 UDP 行为 |
@@ -93,7 +93,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | N06 | N | 端口组 | port-group；端口页 | P2 | 分组授权、变更与关联 |
 | N07 | N | 协议管理 | protocol catalog；协议页 | P2 | 支持类型、展示、自定义标签，不伪装任意协议解析能力 |
 | N08 | N | 域名 / 子域名 / HTTPS 策略 | domain / route；域名页 | P2 | 归属、唯一、禁用、强制 HTTPS |
-| N09 | N | 安全组与规则 | policy；安全页 | P2 | IPv4 / IPv6 白名单和黑名单、协议、入口端口、默认动作、命中预览和存量撤权 |
+| N09 | N | 安全组与规则 | resources/security / 安全组 | P2 | IPv4 / IPv6 白名单和黑名单、协议、入口端口、默认动作、命中预览和存量撤权 |
 | N10 | N | 上下行限速 | limiter；映射 / 凭据页 | P2 | 单连接与聚合、热更新、继承规则 |
 | N11 | N | 首页指标与图表 | telemetry / API；概览 | P1/P2 | 在线、连接、流量、异常、延迟提示 |
 | N12 | N | 用户流量报表 / 月报 | reporting；报表页 | P2 | 时间、用户权限、汇总与导出 |
@@ -159,3 +159,15 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 支持矩阵应明确不成立的组合：例如 HTTPS 透传不能修改明文 HTTP 头；UDP 数据报与 TCP 字节流不是同一语义；操作系统不支持 TUN 时不能假装启动成功。
 
 “完整实现”不要求复制上游错误、未实现 TODO 或不安全默认值，但每项行为变化必须说明。不得把未完成能力改名为“增强功能”后从最终验收中移除。
+
+当前验证范围如下。容器验收使用 Linux amd64 的自有服务端与客户端。
+
+| 条目 | 已验证范围 | 待对齐范围 |
+| --- | --- | --- |
+| F14、F15 | 公网 HTTP 与 HTTPS 终止路由按成员健康和在线状态轮询，建连失败时切换成员，共用 Basic 认证和安全组。公网 HTTPS 透传和 TCPMUX 支持单目标 TCP 探测。 | 其他业务类型的多成员组和组密钥自注册 |
+| F16 | 原生 TCP 支持 PROXY v1/v2，来源取自网关接入套接字。IPv4 和 IPv6 容器复验通过。 | 其他适用代理入口的协议头转发 |
+| N09 | 公网和原生入口按真实来源、协议与监听端口执行 IPv4 / IPv6 规则。优先级、命中预览、停用整组和撤销旧连接已验证。 | 操作系统防火墙的规则编排 |
+| N10 | 原生 TCP、UDP 和 WSS 每映射支持双向聚合限速，热更新覆盖已有连接。SQLite 容器及 PostgreSQL、MySQL、MariaDB 进程复验通过。 | 单连接限速、凭据级继承、XTCP 直连限速 |
+| F13 | 双侧 NAT 环境验证 XTCP 直连、探测或协商失败后经授权中继、恢复直连及路径计数。 | 外部 STUN、辅助候选和显式备用访问者 |
+| T15 | 两端默认输出到标准输出。文件模式支持错误双写、四级日志、UTC 日切、100 MiB 轮换和 30 份 gzip 归档。 | 独立 metrics 入口 |
+| U28 | 独立 WSS、KCP、QUIC 工作流验证通信口令热轮换、限时兼容旧口令和管理员只读状态。 | 自动生成与分发通信口令 |

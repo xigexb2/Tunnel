@@ -21,10 +21,20 @@ const formError = ref('')
 const filter = ref('')
 const editor = ref<'route' | 'domain' | 'group'>()
 const current = ref<PublicRouteInfo>()
+const healthRouteId = ref<string>()
 const domainHost = ref('')
 const domainOwner = ref('')
 const selectedGroup = ref('')
 const isAdmin = computed(() => props.account.role === 'admin')
+const devicesById = computed(() => new Map(props.devices.map(device => [device.id, device])))
+const healthRoute = computed(() => routes.value.find(row => row.route.id === healthRouteId.value))
+const healthMembers = computed(() => {
+  const row = healthRoute.value
+  if (!row) return []
+  if (row.members) return row.members
+  const { provider, target } = row.route.config
+  return [{ provider, target, online: devicesById.value.get(provider)?.online, health: row.health }]
+})
 const mine = computed(() => domains.value.filter(item => item.owner === props.account.username).map(item => item.host))
 const canCreateRoute = computed(() => mine.value.length > 0 && props.devices.some(item => item.role === 'provider'))
 const groupLabels = computed(() => new Map(groups.value.map(group => [
@@ -34,8 +44,9 @@ const owners = computed(() => [...new Set([props.account.username, ...props.acco
   .map(username => ({ label: username, value: username })))
 const matching = computed(() => {
   const text = filter.value.trim().toLowerCase()
-  return routes.value.filter(({ route: { config } }) => [config.label, config.host, config.kind, config.target]
-    .some(value => value.toLowerCase().includes(text)))
+  return routes.value.filter(({ route: { config } }) => [
+    config.label, config.host, config.kind, config.target, ...(config.backends ?? []).map(backend => backend.target),
+  ].some(value => value.toLowerCase().includes(text)))
 })
 const listeners = computed(() => [
   { name: 'HTTP', address: endpoints.value.http },
@@ -194,10 +205,16 @@ onMounted(() => void run(refresh))
         <vxe-column title="接入状态" width="118"><template #default="{ row }">
           <a-tag :color="row.listening ? 'green' : undefined">{{ row.listening ? '监听就绪' : row.route.config.enabled ? '未监听' : '已停用' }}</a-tag>
         </template></vxe-column>
-        <vxe-column title="健康检查" width="126"><template #default="{ row }">
-          <a-tooltip :title="healthDetails(row.health)">
-            <a-tag :color="healthLabel(row.health.status).color">{{ healthLabel(row.health.status).title }}</a-tag>
-          </a-tooltip>
+        <vxe-column title="健康检查" width="135"><template #default="{ row }">
+          <a-space direction="vertical" :size="0" align="start">
+            <a-tooltip :title="healthDetails(row.health)">
+              <a-tag :color="healthLabel(row.health.status).color">{{ healthLabel(row.health.status).title }}</a-tag>
+            </a-tooltip>
+            <a-button type="link" size="small" class="backend-link"
+              :aria-label="`查看 ${row.route.config.label} 的后端状态`" @click="healthRouteId = row.route.id">
+              {{ 1 + (row.route.config.backends?.length ?? 0) }} 个后端
+            </a-button>
+          </a-space>
         </template></vxe-column>
         <vxe-column title="实时连接" width="100" field="metrics.active" />
         <vxe-column title="安全组" min-width="128"><template #default="{ row }">{{ groupLabels.get(row.security_group_id) ?? '未绑定' }}</template></vxe-column>
@@ -221,6 +238,29 @@ onMounted(() => void run(refresh))
         </template></vxe-column>
       </vxe-table>
     </section>
+    <a-modal :open="Boolean(healthRoute)" :title="`${healthRoute?.route.config.label ?? ''} · 后端状态`"
+      :width="780" :footer="null" @cancel="healthRouteId = undefined">
+      <div class="toolbar">
+        <span>{{ healthMembers.length }} 个后端</span>
+        <a-button :loading="busy" @click="run(refresh)">刷新状态</a-button>
+      </div>
+      <a-alert v-if="pageError" :message="pageError" type="error" show-icon />
+      <vxe-table :data="healthMembers" stripe empty-text="暂无后端状态">
+        <vxe-column title="提供端" min-width="130" show-overflow><template #default="{ row }">
+          {{ devicesById.get(row.provider)?.label ?? row.provider }}
+        </template></vxe-column>
+        <vxe-column title="目标地址" min-width="140" show-overflow><template #default="{ row }">
+          <code class="mono">{{ row.target }}</code>
+        </template></vxe-column>
+        <vxe-column title="设备状态" width="90"><template #default="{ row }">
+          <a-tag :color="row.online ? 'green' : undefined">{{ row.online == null ? '未知' : row.online ? '在线' : '离线' }}</a-tag>
+        </template></vxe-column>
+        <vxe-column title="健康检查" min-width="220"><template #default="{ row }">
+          <a-tag :color="healthLabel(row.health.status).color">{{ healthLabel(row.health.status).title }}</a-tag>
+          <div v-if="healthDetails(row.health)" class="health-detail">{{ healthDetails(row.health) }}</div>
+        </template></vxe-column>
+      </vxe-table>
+    </a-modal>
     <PublicRouteEditor v-if="editor === 'route'" :key="current?.route.id ?? 'new'" :route="current?.route"
       :domains="mine" :devices="devices" :endpoints="endpoints" :busy="busy" :error="formError"
       @close="editor = undefined" @save="saveRoute" />
@@ -258,4 +298,6 @@ onMounted(() => void run(refresh))
 .table-panel { min-width: 0; }
 .table-panel .ant-alert { margin-bottom: 12px; }
 .mono { font-family: ui-monospace, monospace; }
+.backend-link { padding-inline: 0; }
+.health-detail { color: #526173; white-space: normal; }
 </style>

@@ -121,6 +121,6 @@ impl Attempt {
     }
 
     fn record_relay(self) {
-        self.traffic.record_p2p_path(self.generation, true);
+        self.traffic.record_p2p_fallback(self.generation);
     }
 }

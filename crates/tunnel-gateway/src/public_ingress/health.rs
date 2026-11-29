@@ -23,7 +23,7 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 use tunnel_protocol::Kind;
-use tunnel_storage::{PublicHealthCheck, PublicHealthKind, PublicRoute};
+use tunnel_storage::{MAX_PUBLIC_BACKENDS, PublicHealthCheck, PublicHealthKind, PublicRoute};
 
 const MAX_PROBES: usize = 32;
 const SCAN_INTERVAL: Duration = Duration::from_secs(1);
@@ -32,14 +32,31 @@ const MAX_RESPONSE_HEADERS: usize = 64;
 
 #[derive(Default)]
 pub(super) struct HealthChecks {
-    routes: Mutex<HashMap<String, Entry>>,
+    routes: Mutex<HashMap<String, RouteState>>,
+}
+
+struct RouteState {
+    revision: i64,
+    cursor: usize,
+    members: Vec<Option<Entry>>,
 }
 
 struct Entry {
-    revision: i64,
     next: Instant,
     cancel: Option<oneshot::Sender<()>>,
     outcome: HealthSnapshot,
+}
+
+impl RouteState {
+    fn new(route: &PublicRoute) -> Self {
+        Self {
+            revision: route.revision,
+            cursor: 0,
+            members: std::iter::repeat_with(|| None)
+                .take(route.config.members().count())
+                .collect(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -61,23 +78,100 @@ impl HealthSnapshot {
             http_status: None,
         }
     }
+
+    fn preference(self) -> u8 {
+        match self.status {
+            "healthy" => 0,
+            "unhealthy" => 2,
+            _ => 1,
+        }
+    }
 }
 
 impl HealthChecks {
     pub(super) fn snapshot(&self, route: &PublicRoute, listening: bool) -> HealthSnapshot {
-        if !route.config.enabled {
-            return HealthSnapshot::initial("paused");
-        }
-        if route.config.health_check.is_none() {
-            return HealthSnapshot::initial("disabled");
-        }
-        if !listening {
-            return HealthSnapshot::initial("waiting_for_listener");
+        if let Some(status) = initial_status(route, listening) {
+            return status;
         }
         self.entries()
             .get(&route.id)
             .filter(|entry| entry.revision == route.revision)
-            .map_or(HealthSnapshot::initial("pending"), |entry| entry.outcome)
+            .and_then(|entry| {
+                entry
+                    .members
+                    .iter()
+                    .map(member_snapshot)
+                    .min_by_key(|status| status.preference())
+            })
+            .unwrap_or_else(|| HealthSnapshot::initial("pending"))
+    }
+
+    pub(super) fn member_statuses(
+        &self,
+        route: &PublicRoute,
+        listening: bool,
+    ) -> Vec<HealthSnapshot> {
+        let count = route.config.members().count();
+        if let Some(status) = initial_status(route, listening) {
+            return vec![status; count];
+        }
+        self.entries()
+            .get(&route.id)
+            .filter(|entry| entry.revision == route.revision)
+            .map_or_else(
+                || vec![HealthSnapshot::initial("pending"); count],
+                |entry| entry.members.iter().map(member_snapshot).collect(),
+            )
+    }
+
+    pub(super) fn candidates(
+        &self,
+        route: &PublicRoute,
+        online: impl Fn(&str) -> bool,
+    ) -> Vec<usize> {
+        if route.config.backends.is_empty() {
+            return (self.snapshot(route, true).status != "unhealthy")
+                .then_some(0)
+                .into_iter()
+                .collect();
+        }
+        let mut entries = self.entries();
+        let entry = Self::current(&mut entries, route);
+        let mut picked = Vec::with_capacity(entry.members.len());
+        // 同一优先级按每条路由独立轮询，优先使用已通过健康检查的成员。
+        for preference in 0..2 {
+            let start = picked.len();
+            picked.extend(
+                route
+                    .config
+                    .members()
+                    .enumerate()
+                    .filter_map(|(index, (device, _))| {
+                        (online(device)
+                            && member_snapshot(&entry.members[index]).preference() == preference)
+                            .then_some(index)
+                    }),
+            );
+            let added = &mut picked[start..];
+            if !added.is_empty() {
+                added.rotate_left(entry.cursor % added.len());
+            }
+        }
+        entry.cursor = entry.cursor.wrapping_add(1);
+        picked
+    }
+
+    fn current<'a>(
+        routes: &'a mut HashMap<String, RouteState>,
+        route: &PublicRoute,
+    ) -> &'a mut RouteState {
+        let entry = routes
+            .entry(route.id.clone())
+            .or_insert_with(|| RouteState::new(route));
+        if entry.revision != route.revision {
+            *entry = RouteState::new(route);
+        }
+        entry
     }
 
     pub(super) fn invalidate(&self, id: &str) {
@@ -85,7 +179,7 @@ impl HealthChecks {
         self.entries().remove(id);
     }
 
-    fn entries(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
+    fn entries(&self) -> MutexGuard<'_, HashMap<String, RouteState>> {
         self.routes
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -93,43 +187,52 @@ impl HealthChecks {
 
     fn due(&self, route: &PublicRoute) -> bool {
         self.entries().get(&route.id).is_none_or(|entry| {
-            entry.revision != route.revision
-                || (entry.cancel.is_none() && entry.next <= Instant::now())
+            entry.revision != route.revision || entry.members.iter().any(member_due)
         })
     }
 
-    fn begin(&self, route: &PublicRoute, check: &PublicHealthCheck) -> oneshot::Receiver<()> {
-        let (send, receive) = oneshot::channel();
+    fn begin(
+        &self,
+        route: &PublicRoute,
+        check: &PublicHealthCheck,
+    ) -> Vec<(usize, oneshot::Receiver<()>)> {
         let mut routes = self.entries();
-        let outcome = routes
-            .get(&route.id)
-            .filter(|entry| entry.revision == route.revision)
-            .map_or(HealthSnapshot::initial("pending"), |entry| entry.outcome);
-        routes.insert(
-            route.id.clone(),
-            Entry {
-                revision: route.revision,
-                next: Instant::now() + Duration::from_secs(check.interval_seconds.into()),
-                cancel: Some(send),
-                outcome,
-            },
-        );
-        receive
+        let entry = Self::current(&mut routes, route);
+        let next = Instant::now() + Duration::from_secs(check.interval_seconds.into());
+        entry
+            .members
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, member)| {
+                if !member_due(member) {
+                    return None;
+                }
+                let (send, receive) = oneshot::channel();
+                *member = Some(Entry {
+                    next,
+                    cancel: Some(send),
+                    outcome: member_snapshot(member),
+                });
+                Some((index, receive))
+            })
+            .collect()
     }
 
     fn finish(
         &self,
         route: &PublicRoute,
         check: &PublicHealthCheck,
+        index: usize,
         result: Result<Option<StatusCode>, ProbeError>,
     ) {
         let mut routes = self.entries();
-        let Some(entry) = routes.get_mut(&route.id) else {
+        let Some(entry) = routes
+            .get_mut(&route.id)
+            .filter(|entry| entry.revision == route.revision)
+            .and_then(|entry| entry.members[index].as_mut())
+        else {
             return;
         };
-        if entry.revision != route.revision {
-            return;
-        }
         entry.cancel = None;
         let current = &mut entry.outcome;
         current.checked_at_ms = Some(tunnel_session::history::now_ms());
@@ -153,7 +256,34 @@ impl HealthChecks {
             }
         }
     }
+}
 
+fn initial_status(route: &PublicRoute, listening: bool) -> Option<HealthSnapshot> {
+    if !route.config.enabled {
+        return Some(HealthSnapshot::initial("paused"));
+    }
+    if route.config.health_check.is_none() {
+        return Some(HealthSnapshot::initial("disabled"));
+    }
+    if !listening {
+        return Some(HealthSnapshot::initial("waiting_for_listener"));
+    }
+    None
+}
+
+fn member_snapshot(member: &Option<Entry>) -> HealthSnapshot {
+    member
+        .as_ref()
+        .map_or(HealthSnapshot::initial("pending"), |entry| entry.outcome)
+}
+
+fn member_due(member: &Option<Entry>) -> bool {
+    member
+        .as_ref()
+        .is_none_or(|entry| entry.cancel.is_none() && entry.next <= Instant::now())
+}
+
+impl HealthChecks {
     pub(super) async fn run(self: Arc<Self>, routing: Arc<PublicIngress>) -> Result<()> {
         if !routing.endpoints.any_listening() {
             return std::future::pending().await;
@@ -193,7 +323,12 @@ impl HealthChecks {
                 {
                     continue;
                 }
-                if tasks.len() >= MAX_PROBES {
+                let reserve = if scanned.config.backends.is_empty() {
+                    1
+                } else {
+                    MAX_PUBLIC_BACKENDS
+                };
+                while tasks.len() > MAX_PROBES - reserve {
                     log_join(tasks.join_next().await);
                 }
                 let _guard = routing.state.mapping_gate.read().await;
@@ -215,20 +350,27 @@ impl HealthChecks {
                 let Some(check) = route.config.health_check.clone() else {
                     continue;
                 };
-                let mut cancelled = self.begin(&route, &check);
-                let checks = self.clone();
-                let routing = routing.clone();
-                tasks.spawn(async move {
-                    let deadline = Duration::from_secs(check.timeout_seconds.into());
-                    let outcome = tokio::select! {
-                        biased;
-                        _ = &mut cancelled => return,
-                        result = timeout(deadline, probe(&routing, &route, &check)) => {
-                            result.unwrap_or(Err(ProbeError::Timeout))
-                        }
-                    };
-                    checks.finish(&route, &check, outcome);
-                });
+                // 扫描后配置增加成员时，由下一轮按新配置预留检查席位。
+                if route.config.members().count() > reserve {
+                    continue;
+                }
+                let route = Arc::new(route);
+                let check = Arc::new(check);
+                for (index, mut cancelled) in self.begin(&route, &check) {
+                    let (checks, routing, route, check) =
+                        (self.clone(), routing.clone(), route.clone(), check.clone());
+                    tasks.spawn(async move {
+                        let deadline = Duration::from_secs(check.timeout_seconds.into());
+                        let outcome = tokio::select! {
+                            biased;
+                            _ = &mut cancelled => return,
+                            result = timeout(deadline, probe(&routing, &route, &check, index)) => {
+                                result.unwrap_or(Err(ProbeError::Timeout))
+                            }
+                        };
+                        checks.finish(&route, &check, index, outcome);
+                    });
+                }
             }
         }
     }
@@ -262,16 +404,24 @@ async fn probe(
     routing: &PublicIngress,
     route: &PublicRoute,
     check: &PublicHealthCheck,
+    index: usize,
 ) -> Result<Option<StatusCode>, ProbeError> {
-    let (bound, _) = request_work(&routing.state, &tcp_mapping(route), Kind::Tcp, false, false)
-        .await
-        .map_err(|_| ProbeError::Backend)?;
+    let backend = route.config.member(index);
+    let (bound, _) = request_work(
+        &routing.state,
+        &tcp_mapping(route, backend),
+        Kind::Tcp,
+        false,
+        false,
+    )
+    .await
+    .map_err(|_| ProbeError::Backend)?;
     if check.kind == PublicHealthKind::Tcp {
         return Ok(None);
     }
     let (stream, bridge) = duplex(MAX_RESPONSE_HEAD);
     let (read, write) = split(bridge);
-    let response = probe_http(stream, route, check);
+    let response = probe_http(stream, route, check, backend.1);
     tokio::pin!(response);
     tokio::select! {
         biased;
@@ -289,12 +439,13 @@ async fn probe_http(
     stream: tokio::io::DuplexStream,
     route: &PublicRoute,
     check: &PublicHealthCheck,
+    target: std::net::SocketAddr,
 ) -> Result<StatusCode, ProbeError> {
     let host = route
         .config
         .rewrite_host
         .clone()
-        .unwrap_or_else(|| route.config.target.to_string());
+        .unwrap_or_else(|| target.to_string());
     let mut request = Request::get(check.path.as_deref().unwrap_or("/"))
         .header(HOST, host)
         .header(CONNECTION, "close");

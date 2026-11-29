@@ -1,6 +1,6 @@
 //! 独立的 QUIC 和 KCP 监听仅允许提供端绑定一次性工作票据。
 
-use crate::{Tls, bind, transport_authorized};
+use crate::{Tls, bind};
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{Connection, Endpoint};
 use rustls::pki_types::CertificateDer;
@@ -292,11 +292,11 @@ async fn bind_stream(
     let handshake = |req: &HttpRequest, mut res: HttpResponse| {
         if req.uri().path() != RELAY
             || req.uri().query().is_some()
-            || !transport_authorized(req, token)
             || req
                 .headers()
                 .get("sec-websocket-protocol")
                 .is_none_or(|value| value != SUBPROTOCOL)
+            || !token.authorizes(req.headers())
         {
             let mut rejected = tokio_tungstenite::tungstenite::http::Response::new(None);
             *rejected.status_mut() = StatusCode::FORBIDDEN;

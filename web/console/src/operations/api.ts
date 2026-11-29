@@ -32,6 +32,11 @@ export type ProxyDiagnostic = {
     active: number
     established: string
     failed: string
+    fallback: string
+    direct_to_relay: string
+    relay_to_direct: string
+    last_path: 'direct' | 'relay' | null
+    last_failure: string | null
   } | null
 }
 

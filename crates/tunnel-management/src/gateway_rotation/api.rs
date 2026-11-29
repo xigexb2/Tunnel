@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tunnel_authorization::Permission;
+use tunnel_gateway::TransportTokenStatus;
 use tunnel_pki::ServerCertificate;
 use tunnel_session::State;
 use tunnel_storage::gateway_rotation::{GatewayRotationOperation, GatewayRotationPolicy};
@@ -57,6 +58,7 @@ struct OperationAction {
 async fn status(
     AppState(state): AppState<Arc<State>>,
     Extension(runtime): Extension<Arc<GatewayRotation>>,
+    Extension(transport_token): Extension<TransportTokenStatus>,
     headers: HeaderMap,
 ) -> Api {
     accounts::auth(&state, &headers, Permission::Accounts).await?;
@@ -70,6 +72,7 @@ async fn status(
         "active": cert,
         "policy": policy_view(&policy, &cert),
         "operations": operations.iter().map(|op| operation_view(op, &cert)).collect::<Vec<_>>(),
+        "transport_token": transport_token.snapshot(),
         "capabilities": [
             {"resource": "gateway_leaf", "mode": "automatic_and_manual", "reason": "本地 CA 签发，新建立的网关连接使用新证书"},
             {"resource": "intermediate_ca", "mode": "manual_external", "reason": "使用 server stage-pki 导入后继中间 CA，再重启服务端切换签发"},

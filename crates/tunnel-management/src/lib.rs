@@ -23,6 +23,7 @@ use tunnel_session::State;
 use tunnel_storage as store;
 
 mod accounts;
+mod bandwidth;
 mod device_rotation;
 mod gateway_rotation;
 mod notifications;
@@ -50,6 +51,7 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(device_rotation::router())
         .route("/api/v1/mappings", get(mappings).post(create_mapping))
         .route("/api/v1/mappings/{*path}", patch(toggle).put(update_mapping).delete(delete_mapping))
+        .merge(bandwidth::router())
         .route("/api/v1/password", post(change_password))
         .merge(resources::router())
         .merge(notifications::router())

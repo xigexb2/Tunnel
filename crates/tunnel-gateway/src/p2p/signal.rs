@@ -1,12 +1,12 @@
 //! 直连双方在认证控制连接确认路径，并由服务端更新租约
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{net::SocketAddr, time::Duration};
 use tokio::time::timeout;
 use tunnel_pki as pki;
 use tunnel_protocol::{
     Request, Response,
-    p2p::{LEASE_SECONDS, TRUST_MAX},
+    p2p::{LEASE_SECONDS, PATH_SELECTION_TIMEOUT, TRUST_MAX},
 };
 use tunnel_session::State;
 use tunnel_storage as store;
@@ -79,6 +79,28 @@ pub(super) async fn announce(
     // 先通知提供端。访问端收到确认后才从本地程序读取数据。
     send(provider, &message).await?;
     send(visitor, &message).await
+}
+
+pub(super) async fn commit(
+    visitor: &mut Socket,
+    provider: &mut Socket,
+    expires_at: i64,
+    select_path: bool,
+) -> Result<()> {
+    if !select_path {
+        return announce(visitor, provider, Response::P2pCommitted { expires_at }).await;
+    }
+    // 提供端继续使用原提交消息，访问端通过同一条已认证信令确认路径。
+    send(provider, &Response::P2pCommitted { expires_at }).await?;
+    send(visitor, &Response::P2pSelectDirect { expires_at }).await?;
+    let selection = timeout(PATH_SELECTION_TIMEOUT, wire::receive(visitor))
+        .await
+        .context("等待访问端确认直连超时")??;
+    ensure!(
+        matches!(selection, Request::P2pDirectSelected),
+        "访问端未确认直连"
+    );
+    Ok(())
 }
 
 pub(super) async fn authorize_lease(

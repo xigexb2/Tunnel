@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api, ApiError } from '../api'
 import { brief, inProgress, newRequestId, seconds, stateColor, stateLabel, type GatewayOperation, type GatewayRotation, type RotationAction } from './api'
+import TransportTokenPanel from './TransportTokenPanel.vue'
 
 type Change = 'renew' | 'rekey'
 type Dialog = { mode: 'policy' } | { mode: 'start'; action: Change; generation: string; key: string }
@@ -51,7 +52,7 @@ async function load(spinner = true) {
       error.value = ''
     }
   } catch (reason) {
-    if (!disposed && request === generation) error.value = reason instanceof Error ? reason.message : '无法读取网关证书'
+    if (!disposed && request === generation) error.value = reason instanceof Error ? reason.message : '无法读取网关轮换状态'
   } finally {
     if (request === generation) {
       reading = false
@@ -158,6 +159,7 @@ onUnmounted(() => {
         <a-descriptions-item label="下次计划">{{ seconds(panel.policy.next_at) }}</a-descriptions-item>
       </a-descriptions>
     </section>
+    <TransportTokenPanel v-if="panel?.transport_token" :status="panel.transport_token" :stale="Boolean(error)" />
     <section v-if="panel" class="table-panel">
       <h2>网关轮换记录</h2>
       <vxe-table :data="panel.operations" stripe :row-config="{ keyField: 'id' }" empty-text="暂无网关轮换记录">

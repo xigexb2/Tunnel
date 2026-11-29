@@ -3,9 +3,11 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     net::{Ipv4Addr, SocketAddr},
 };
+
+pub const MAX_PUBLIC_BACKENDS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -95,6 +97,13 @@ impl PublicHealthCheck {
     }
 }
 
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicBackend {
+    pub provider: String,
+    pub target: SocketAddr,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicRouteConfig {
@@ -122,6 +131,8 @@ pub struct PublicRouteConfig {
     pub connect_passthrough: bool,
     #[serde(default)]
     pub health_check: Option<PublicHealthCheck>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backends: Vec<PublicBackend>,
 }
 
 fn root_path() -> String {
@@ -129,6 +140,23 @@ fn root_path() -> String {
 }
 
 impl PublicRouteConfig {
+    pub fn members(&self) -> impl Iterator<Item = (&str, SocketAddr)> {
+        std::iter::once((self.provider.as_str(), self.target)).chain(
+            self.backends
+                .iter()
+                .map(|member| (member.provider.as_str(), member.target)),
+        )
+    }
+
+    pub fn member(&self, index: usize) -> (&str, SocketAddr) {
+        if index == 0 {
+            (&self.provider, self.target)
+        } else {
+            let member = &self.backends[index - 1];
+            (&member.provider, member.target)
+        }
+    }
+
     /// 校验固定目标、业务组合及入站转发边界；调用后字段可安全参与路由键计算
     pub fn normalize(&mut self) -> Result<()> {
         self.host = super::normalize_public_domain(&self.host)?;
@@ -139,8 +167,7 @@ impl PublicRouteConfig {
                 && !self.label.chars().any(char::is_control),
             "路由名称需要 1–120 字节且不能包含控制字符"
         );
-        uuid::Uuid::parse_str(&self.provider).context("提供端 ID 无效")?;
-        tunnel_protocol::validate_target(self.target)?;
+        self.normalize_backends()?;
         ensure!(
             self.path.starts_with('/')
                 && self.path.len() <= 128
@@ -206,6 +233,29 @@ impl PublicRouteConfig {
         normalize_headers(&mut self.response_headers)?;
         if let Some(check) = &mut self.health_check {
             check.normalize(self.kind)?;
+        }
+        Ok(())
+    }
+
+    fn normalize_backends(&mut self) -> Result<()> {
+        ensure!(
+            self.backends.len() < MAX_PUBLIC_BACKENDS,
+            "单个公网路由最多配置 8 个目标"
+        );
+        ensure!(
+            self.backends.is_empty() || self.kind == PublicKind::Http,
+            "只有 HTTP 公网路由支持多目标"
+        );
+        let mut targets = HashSet::with_capacity(self.backends.len() + 1);
+        for (provider, target) in std::iter::once((&mut self.provider, self.target)).chain(
+            self.backends
+                .iter_mut()
+                .map(|member| (&mut member.provider, member.target)),
+        ) {
+            let id = uuid::Uuid::parse_str(provider).context("提供端 ID 无效")?;
+            *provider = id.to_string();
+            tunnel_protocol::validate_target(target)?;
+            ensure!(targets.insert((id, target)), "公网路由目标重复");
         }
         Ok(())
     }

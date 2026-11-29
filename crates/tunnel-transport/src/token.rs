@@ -8,7 +8,7 @@ use tokio::{fs, io::AsyncReadExt};
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 mod ring;
-pub use ring::TransportTokenGate;
+pub use ring::{TransportTokenGate, TransportTokenSnapshot, TransportTokenStatus};
 
 const ENCODED_LEN: usize = 43;
 const SCHEME: &[u8] = b"Bearer ";

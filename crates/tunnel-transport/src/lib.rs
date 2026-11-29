@@ -26,8 +26,9 @@ use tokio_tungstenite::{
 };
 use tunnel_pki::{self as pki, Identity};
 
+pub mod bandwidth;
 mod token;
-pub use token::{TransportToken, TransportTokenGate};
+pub use token::{TransportToken, TransportTokenGate, TransportTokenSnapshot, TransportTokenStatus};
 
 /// 客户端连接配置将一代 TLS 身份与独立传输口令绑定
 #[derive(Clone)]
@@ -83,7 +84,12 @@ pub async fn connect_with_udp(
 }
 
 /// 能力随已认证控制连接协商，存量客户端仍可接入。
-pub async fn connect_control(endpoint: &str, tls: &ClientConnector, p2p: bool) -> Result<Socket> {
+pub async fn connect_control(
+    endpoint: &str,
+    tls: &ClientConnector,
+    p2p: bool,
+    proxy_protocol: bool,
+) -> Result<Socket> {
     Ok(connect_with_capabilities(
         endpoint,
         tunnel_protocol::CONTROL,
@@ -91,6 +97,7 @@ pub async fn connect_control(endpoint: &str, tls: &ClientConnector, p2p: bool) -
         Capabilities {
             udp_session: true,
             p2p,
+            proxy_protocol,
             ..Capabilities::default()
         },
     )
@@ -107,6 +114,7 @@ pub async fn connect_p2p_visit(
 ) -> Result<(Socket, bool)> {
     let caps = Capabilities {
         p2p_traffic: true,
+        p2p_path_selection: true,
         p2p_attempt: Some(attempt),
         ..Capabilities::default()
     };
@@ -132,8 +140,10 @@ pub async fn connect_p2p_fallback(
 #[derive(Default)]
 struct Capabilities<'a> {
     udp_session: bool,
+    proxy_protocol: bool,
     p2p: bool,
     p2p_traffic: bool,
+    p2p_path_selection: bool,
     p2p_attempt: Option<&'a str>,
 }
 
@@ -195,6 +205,12 @@ async fn upgrade_with_capabilities(
             .headers_mut()
             .insert(UDP_SESSION_HEADER, HeaderValue::from_static("1"));
     }
+    if caps.proxy_protocol {
+        request.headers_mut().insert(
+            tunnel_protocol::proxy_protocol::CAPABILITY_HEADER,
+            HeaderValue::from_static("1"),
+        );
+    }
     if uri.path() == tunnel_protocol::CONTROL {
         request.headers_mut().insert(
             tunnel_protocol::ROTATION_HEADER,
@@ -210,6 +226,12 @@ async fn upgrade_with_capabilities(
     if caps.p2p_traffic {
         request.headers_mut().insert(
             tunnel_protocol::p2p::TRAFFIC_HEADER,
+            HeaderValue::from_static("1"),
+        );
+    }
+    if caps.p2p_path_selection {
+        request.headers_mut().insert(
+            tunnel_protocol::p2p::PATH_SELECTION_HEADER,
             HeaderValue::from_static("1"),
         );
     }
@@ -339,10 +361,33 @@ pub async fn tcp_bridge_metered(
 /// 将流的读写两侧映射为 TCP 数据帧和半关闭帧
 pub async fn stream_bridge_metered(
     socket: Socket,
+    rd: impl AsyncRead + Unpin + Send,
+    wr: impl AsyncWrite + Unpin + Send,
+    uploaded: impl Fn(usize) + Send + Sync,
+    downloaded: impl Fn(usize) + Send + Sync,
+) -> Result<()> {
+    stream_bridge(socket, rd, wr, uploaded, downloaded, None).await
+}
+
+/// 原生 TCP 桥接与其他存量连接共享同一个映射的双向限速。
+pub async fn tcp_bridge_limited(
+    socket: Socket,
+    tcp: TcpStream,
+    limiter: &bandwidth::BandwidthLimiter,
+    uploaded: impl Fn(usize) + Send + Sync,
+    downloaded: impl Fn(usize) + Send + Sync,
+) -> Result<()> {
+    let (rd, wr) = tcp.into_split();
+    stream_bridge(socket, rd, wr, uploaded, downloaded, Some(limiter)).await
+}
+
+async fn stream_bridge(
+    socket: Socket,
     mut rd: impl AsyncRead + Unpin + Send,
     mut wr: impl AsyncWrite + Unpin + Send,
     uploaded: impl Fn(usize) + Send + Sync,
     downloaded: impl Fn(usize) + Send + Sync,
+    limiter: Option<&bandwidth::BandwidthLimiter>,
 ) -> Result<()> {
     let (mut out, mut input) = split(socket);
     let upload = async {
@@ -352,6 +397,9 @@ pub async fn stream_bridge_metered(
             let frame = if len == 0 {
                 Frame::HalfClose
             } else {
+                if let Some(limiter) = limiter {
+                    limiter.ingress.acquire(len as u64).await?;
+                }
                 Frame::Tcp(&buffer[..len])
             };
             write_data(&mut out, frame.encode()).await?;
@@ -371,6 +419,9 @@ pub async fn stream_bridge_metered(
             })?;
             match Frame::decode(&bytes)? {
                 Frame::Tcp(bytes) => {
+                    if let Some(limiter) = limiter {
+                        limiter.egress.acquire(bytes.len() as u64).await?;
+                    }
                     timeout(Duration::from_secs(IO_TIMEOUT_SECS), wr.write_all(bytes))
                         .await?
                         .context("写入本地 TCP")?;

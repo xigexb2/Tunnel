@@ -8,10 +8,10 @@ use axum::{
     routing::get,
 };
 use serde::Deserialize;
-use serde_json::json;
-use std::sync::Arc;
+use serde_json::{Value, json};
+use std::{collections::HashSet, sync::Arc};
 use tunnel_authorization::Permission;
-use tunnel_gateway::PublicEndpoints;
+use tunnel_gateway::{HealthSnapshot, PublicEndpoints};
 use tunnel_session::State;
 use tunnel_storage::{PublicRoute, PublicRouteConfig};
 
@@ -103,22 +103,36 @@ async fn routes(
         .into_iter()
         .map(|binding| (binding.path, binding.group_id))
         .collect();
+    let online: HashSet<_> = {
+        let controls = state.controls.lock().await;
+        routes
+            .iter()
+            .flat_map(|route| route.config.members())
+            .map(|(provider, _)| provider)
+            .filter(|provider| controls.contains_key(*provider))
+            .map(str::to_owned)
+            .collect()
+    };
     let rows: Vec<_> = routes
         .into_iter()
         .map(|route| {
             let path = route.runtime_path();
             let stats = metrics.get(&path);
             let listening = route.config.enabled && endpoints.listens(route.config.kind);
-            let health = endpoints.health(&route);
+            let members: Vec<_> = route
+                .config
+                .members()
+                .zip(endpoints.member_health(&route))
+                .map(|((provider, target), health)| {
+                    json!({
+                        "provider": provider, "target": target, "online": online.contains(provider),
+                        "health": health_json(health),
+                    })
+                })
+                .collect();
             json!({
                 "route": route, "listening": listening, "security_group_id": bindings.get(&path),
-                "health": {
-                    "status": health.status,
-                    "checked_at_ms": health.checked_at_ms,
-                    "consecutive_failures": health.consecutive_failures,
-                    "reason": health.reason,
-                    "http_status": health.http_status
-                },
+                "health": health_json(endpoints.health(&route)), "members": members,
                 "metrics": {
                     "active": stats.map_or(0, |row| row.active),
                     "established": stats.map_or(0, |row| row.established).to_string(),
@@ -134,6 +148,16 @@ async fn routes(
         "endpoints": {"http": endpoints.http, "https": endpoints.https, "tcpmux": endpoints.tcpmux,
             "https_terminate": endpoints.https_terminate}
     })))
+}
+
+fn health_json(health: HealthSnapshot) -> Value {
+    json!({
+        "status": health.status,
+        "checked_at_ms": health.checked_at_ms,
+        "consecutive_failures": health.consecutive_failures,
+        "reason": health.reason,
+        "http_status": health.http_status
+    })
 }
 
 #[derive(Deserialize)]
@@ -228,13 +252,16 @@ async fn update_route(
 
 fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
     let (before, after) = (&previous.config, &current.config);
-    // 标识或权限改变时撤销存量流。仅更新目标地址或改写头的操作允许连接排空
+    // 标识、权限或成员改变时撤销存量流。单目标地址和改写头更新允许旧连接排空。
     !after.enabled
         || before.host != after.host
         || before.kind != after.kind
         || before.path != after.path
         || before.username != after.username
         || before.route_user != after.route_user
+        || before.backends != after.backends
+        || (!after.backends.is_empty()
+            && (before.provider != after.provider || before.target != after.target))
         || before.force_https != after.force_https
         || before.connect_passthrough != after.connect_passthrough
         || previous.password_hash != current.password_hash

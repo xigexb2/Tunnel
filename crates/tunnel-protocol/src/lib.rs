@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use uuid::Uuid;
 
+pub mod bandwidth;
 pub mod frame;
 pub mod p2p;
+pub mod proxy_protocol;
 
 pub const ENROLL: &str = "/_xigexb/enroll";
 pub const CONTROL: &str = "/_xigexb/control";
@@ -112,6 +114,7 @@ pub enum Request {
         trust: Vec<u8>,
     },
     P2pReady,
+    P2pDirectSelected,
     P2pTraffic {
         bytes_up: u64,
         bytes_down: u64,
@@ -139,6 +142,13 @@ pub enum Response {
         target: SocketAddr,
         kind: Kind,
     },
+    OpenProxyTcp {
+        ticket: Uuid,
+        target: SocketAddr,
+        version: proxy_protocol::Version,
+        source: SocketAddr,
+        destination: SocketAddr,
+    },
     OpenDatagrams {
         ticket: Uuid,
         target: SocketAddr,
@@ -157,6 +167,9 @@ pub enum Response {
         trust: Vec<u8>,
     },
     P2pCommitted {
+        expires_at: i64,
+    },
+    P2pSelectDirect {
         expires_at: i64,
     },
     P2pLease {
