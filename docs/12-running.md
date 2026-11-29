@@ -123,7 +123,36 @@ tls_cert_file = "service-chain.pem"
 tls_key_file = "service-key.pem"
 ```
 
+`https2https` 同时配置监听证书和上游信任根。下面的配置在回环地址接收 TLS 1.3 连接，然后重新建立一条 HTTPS 连接访问固定上游。监听证书用于客户端校验，`tls_server_name` 用于上游 SNI 和证书名称校验。
+
+```toml
+[[plugins]]
+type = "https2https"
+listen = "127.0.0.1:18085"
+upstream = "192.168.1.20:8443"
+tls_cert_file = "service-chain.pem"
+tls_key_file = "service-key.pem"
+tls_server_name = "inventory.internal"
+tls_ca_file = "inventory-ca.pem"
+rewrite_host = "inventory.internal"
+```
+
 相对文件路径以主配置目录为准，私钥应放在静态文件发布目录之外。`rewrite_host` 可省略，省略时保留请求的 `Host`。请求和响应体按流转发。插件会移除逐跳头和请求中的转发来源头，并拒绝 `CONNECT`、协议升级、代理形式的请求目标和 `Expect`。插件配置变更后重启客户端。
+
+## TLS 到原始 TCP 插件
+
+`tls2raw` 在客户端的独立回环端口接收 TLS 1.3，完成握手后拨号到固定的私网或回环 TCP 地址，并双向转发解密后的字节流。公开访问时，在服务端创建 TCP 映射，将目标设为插件的 `listen`。访问方通过映射进行 TLS 握手，并校验证书和服务名称。
+
+```toml
+[[plugins]]
+type = "tls2raw"
+listen = "127.0.0.1:18086"
+upstream = "192.168.1.20:9000"
+tls_cert_file = "service-chain.pem"
+tls_key_file = "service-key.pem"
+```
+
+每个插件监听最多处理 128 个连接，TLS 握手和上游拨号各限时 5 秒。证书和私钥的相对路径以主配置目录为准，私钥应放在静态文件发布目录之外。修改配置或替换证书后重启客户端。
 
 ## 静态文件插件
 

@@ -9,8 +9,10 @@ use std::{
 };
 use tokio::{net::TcpListener, task::JoinSet};
 use tunnel_client_runtime::plugins::{
-    ReverseHttp, ReverseHttpTls, ReverseListenerTls, StaticFile, StaticFileAuth, UnixDomainSocket,
+    ReverseHttp, StaticFile, StaticFileAuth, TlsRaw, UnixDomainSocket,
 };
+
+mod reverse;
 
 const MAX_PLUGINS: usize = 16;
 
@@ -54,6 +56,23 @@ pub enum Plugin {
         #[serde(default)]
         request_headers: BTreeMap<String, String>,
     },
+    Https2https {
+        listen: SocketAddr,
+        upstream: SocketAddr,
+        tls_cert_file: PathBuf,
+        tls_key_file: PathBuf,
+        tls_server_name: String,
+        tls_ca_file: PathBuf,
+        rewrite_host: Option<String>,
+        #[serde(default)]
+        request_headers: BTreeMap<String, String>,
+    },
+    Tls2raw {
+        listen: SocketAddr,
+        upstream: SocketAddr,
+        tls_cert_file: PathBuf,
+        tls_key_file: PathBuf,
+    },
 }
 
 impl Plugin {
@@ -63,7 +82,9 @@ impl Plugin {
             | Self::UnixDomainSocket { listen, .. }
             | Self::Http2http { listen, .. }
             | Self::Http2https { listen, .. }
-            | Self::Https2http { listen, .. } => *listen,
+            | Self::Https2http { listen, .. }
+            | Self::Https2https { listen, .. }
+            | Self::Tls2raw { listen, .. } => *listen,
         }
     }
 
@@ -85,9 +106,24 @@ impl Plugin {
                 tls_cert_file,
                 tls_key_file,
                 ..
+            }
+            | Self::Tls2raw {
+                tls_cert_file,
+                tls_key_file,
+                ..
             } => {
                 *tls_cert_file = base.join(&*tls_cert_file);
                 *tls_key_file = base.join(&*tls_key_file);
+            }
+            Self::Https2https {
+                tls_cert_file,
+                tls_key_file,
+                tls_ca_file,
+                ..
+            } => {
+                *tls_cert_file = base.join(&*tls_cert_file);
+                *tls_key_file = base.join(&*tls_key_file);
+                *tls_ca_file = base.join(&*tls_ca_file);
             }
             Self::Http2http { .. } => {}
         }
@@ -97,7 +133,9 @@ impl Plugin {
         match self {
             Self::Http2http { upstream, .. }
             | Self::Http2https { upstream, .. }
-            | Self::Https2http { upstream, .. } => Some(SocketAddr::new(
+            | Self::Https2http { upstream, .. }
+            | Self::Https2https { upstream, .. }
+            | Self::Tls2raw { upstream, .. } => Some(SocketAddr::new(
                 upstream.ip().to_canonical(),
                 upstream.port(),
             )),
@@ -110,6 +148,7 @@ pub enum PreparedPlugin {
     StaticFile(StaticFile),
     UnixDomainSocket(UnixDomainSocket),
     ReverseHttp(ReverseHttp),
+    TlsRaw(TlsRaw),
 }
 
 impl PreparedPlugin {
@@ -118,6 +157,7 @@ impl PreparedPlugin {
             Self::StaticFile(plugin) => plugin.serve(listener).await,
             Self::UnixDomainSocket(plugin) => plugin.serve(listener).await,
             Self::ReverseHttp(plugin) => plugin.serve(listener).await,
+            Self::TlsRaw(plugin) => plugin.serve(listener).await,
         }
     }
 }
@@ -153,7 +193,7 @@ impl Plugins {
             if let Some(upstream) = plugin.upstream() {
                 ensure!(
                     !addresses.contains(&upstream) && !visitors.contains(&("tcp", upstream)),
-                    "HTTP 插件不能把其他插件或访问者监听端口作为上游"
+                    "本地插件不能把其他插件或访问者监听端口作为上游"
                 );
             }
         }
@@ -178,11 +218,13 @@ impl Plugins {
                 } => {
                     protected.push(path.canonicalize().context("解析静态插件密码文件")?);
                 }
-                Plugin::Https2http { tls_key_file, .. } => {
+                Plugin::Https2http { tls_key_file, .. }
+                | Plugin::Https2https { tls_key_file, .. }
+                | Plugin::Tls2raw { tls_key_file, .. } => {
                     protected.push(
                         tls_key_file
                             .canonicalize()
-                            .context("解析 HTTPS 插件私钥文件")?,
+                            .context("解析 TLS 插件私钥文件")?,
                     );
                 }
                 _ => {}
@@ -202,55 +244,22 @@ impl Plugins {
                     Plugin::UnixDomainSocket { unix_path, .. } => {
                         PreparedPlugin::UnixDomainSocket(UnixDomainSocket::prepare(unix_path)?)
                     }
-                    Plugin::Http2http {
-                        upstream,
-                        rewrite_host,
-                        request_headers,
-                        ..
-                    } => PreparedPlugin::ReverseHttp(ReverseHttp::prepare(
-                        *upstream,
-                        None,
-                        rewrite_host.as_deref(),
-                        request_headers,
-                    )?),
-                    Plugin::Http2https {
-                        upstream,
-                        tls_server_name,
-                        tls_ca_file,
-                        rewrite_host,
-                        request_headers,
-                        ..
-                    } => {
-                        let tls = ReverseHttpTls {
-                            server_name: tls_server_name,
-                            ca_file: tls_ca_file,
-                        };
-                        PreparedPlugin::ReverseHttp(ReverseHttp::prepare(
-                            *upstream,
-                            Some(tls),
-                            rewrite_host.as_deref(),
-                            request_headers,
-                        )?)
-                    }
-                    Plugin::Https2http {
+                    Plugin::Tls2raw {
                         upstream,
                         tls_cert_file,
                         tls_key_file,
-                        rewrite_host,
-                        request_headers,
                         ..
-                    } => PreparedPlugin::ReverseHttp(
-                        ReverseHttp::prepare(
-                            *upstream,
-                            None,
-                            rewrite_host.as_deref(),
-                            request_headers,
-                        )?
-                        .with_listener_tls(ReverseListenerTls {
-                            certificate_file: tls_cert_file,
-                            key_file: tls_key_file,
-                        })?,
-                    ),
+                    } => PreparedPlugin::TlsRaw(TlsRaw::prepare(
+                        *upstream,
+                        tls_cert_file,
+                        tls_key_file,
+                    )?),
+                    Plugin::Http2http { .. }
+                    | Plugin::Http2https { .. }
+                    | Plugin::Https2http { .. }
+                    | Plugin::Https2https { .. } => {
+                        PreparedPlugin::ReverseHttp(reverse::prepare(plugin)?)
+                    }
                     Plugin::StaticFile { .. } => unreachable!("已在当前分支处理静态插件"),
                 };
                 result.push((plugin.listen(), prepared));

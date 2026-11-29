@@ -1,5 +1,6 @@
 //! 本地 HTTP 反向代理只连接配置中指定的上游地址
 
+use super::listener_tls;
 use anyhow::{Context, Result, ensure};
 use axum::body::Body;
 use hyper::{
@@ -30,7 +31,6 @@ use tokio_rustls::TlsAcceptor;
 use tunnel_transport::{self as wire, Io};
 
 mod headers;
-mod listener_tls;
 mod tls;
 
 const MAX_CONNECTIONS: usize = 64;
@@ -93,7 +93,11 @@ impl ReverseHttp {
     }
 
     pub fn with_listener_tls(mut self, identity: ReverseListenerTls<'_>) -> Result<Self> {
-        self.listener_tls = Some(listener_tls::prepare(identity)?);
+        self.listener_tls = Some(listener_tls::prepare(
+            identity.certificate_file,
+            identity.key_file,
+            &[b"http/1.1"],
+        )?);
         Ok(self)
     }
 

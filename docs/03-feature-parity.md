@@ -67,12 +67,12 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | P01 | F | http2http | plugins/reverse_http | P4 | 固定内网上游、Header / Host 设置、流式转发、目标故障 |
 | P02 | F | http2https | plugins/reverse_http | P4 | 固定内网上游、显式 CA、证书名称与 SNI、Header |
 | P03 | F | https2http | plugins/reverse_http | P4 | 回环 TLS 1.3 终止、HTTP/1.1 转发、证书与静态目录权限 |
-| P04 | F | https2https | plugins/tls-http | P4 | 双侧 TLS、SNI、校验与超时 |
+| P04 | F | https2https | plugins/reverse_http | P4 | 回环 TLS 1.3 终止、上游 SNI 与证书校验、超时 |
 | P05 | F | http_proxy | plugins/http-proxy | P4 | CONNECT、认证、目标授权 |
 | P06 | F | socks5 | plugins/socks5 | P4 | 认证、地址类型、支持的命令与 UDP 行为 |
 | P07 | F | static_file | plugins/static-file | P4 | 目录、权限、路径穿越、符号链接 |
 | P08 | F | unix_domain_socket | plugins/unix_domain_socket | P4 | Linux / macOS 本地路径、半关闭与权限，Windows 明确拒绝 |
-| P09 | F | tls2raw | plugins/tls-raw | P4 | TLS 握手与原始流转换 |
+| P09 | F | tls2raw | plugins/tls_raw | P4 | 回环 TLS 1.3、固定私网上游、双向半关闭、握手失败不拨号 |
 | P10 | F | virtual_net 客户端插件 | virtual-net | P4 | 地址、接口、路由和资源清理 |
 | P11 | F | virtual_net visitor 插件 | visitor / virtual-net | P4 | destinationIP、授权与返回路径 |
 | P12 | F | 服务端 Login / NewProxy 钩子 | plugins/server-http | P4 | 拒绝、修改内容、顺序、超时 |
