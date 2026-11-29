@@ -224,9 +224,9 @@ async fn main() -> Result<()> {
                 result = p2p.run(probe_socket) => result,
                 result = relay_listeners.run(state.clone(), rx) => result,
                 result = public.run(state.clone()) => result,
-                result = axum::serve(management, admin::router(state.clone(), native, web).layer(axum::Extension(notification_cipher)).layer(axum::Extension(rotation.clone())).layer(axum::Extension(public_endpoints)).into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
+                result = axum::serve(management, admin::router(state.clone(), native.clone(), web).layer(axum::Extension(notification_cipher)).layer(axum::Extension(rotation.clone())).layer(axum::Extension(public_endpoints)).into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
                 _ = admin::run_history(state.clone()) => Ok(()),
-                _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone()) => Ok(()),
+                _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone()) => Ok(()),
                 result = tokio::signal::ctrl_c() => Ok(result?),
                 _ = rotation.clone().run(&state.db) => Ok(()),
             };

@@ -372,7 +372,8 @@ function openRotation(row: Device) {
           <TrafficHistory v-else-if="panel === 'traffic' && state.account" :account="state.account" :accounts="state.accounts" :devices="state.devices" />
           <AuditHistory v-else-if="panel === 'audit'" />
           <JobOperations v-else-if="panel === 'jobs' && isAdmin" />
-          <NotificationCenter v-else-if="panel === 'notifications'" :can-configure="canConfigure" :is-admin="isAdmin" :devices="state.devices" />
+          <NotificationCenter v-else-if="panel === 'notifications'" :can-configure="canConfigure" :is-admin="isAdmin"
+            :devices="state.devices" :mappings="state.mappings" />
           <RotationCenter v-else-if="panel === 'rotation'" :key="rotationDevice ?? 'rotation'" :devices="state.devices"
             :initial-device="rotationDevice" :can-configure="canConfigure" :is-admin="isAdmin" />
           <section v-else-if="panel === 'accounts' && isAdmin" class="table-panel">

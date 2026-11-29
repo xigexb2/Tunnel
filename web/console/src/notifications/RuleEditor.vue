@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { Switch as ASwitch } from 'ant-design-vue'
-import { api, type Device } from '../api'
+import { api, type Device, type Mapping } from '../api'
 import { eventLabels, severityOptions, type Channel, type EventKind, type Rule } from './api'
 
-const props = defineProps<{ existing: Rule | null; channels: Channel[]; devices: Device[]; isAdmin: boolean }>()
+const props = defineProps<{ existing: Rule | null; channels: Channel[]; devices: Device[]; mappings: Mapping[]; isAdmin: boolean }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const current = props.existing
 const busy = ref(false)
@@ -12,16 +12,20 @@ const error = ref('')
 const draft = reactive({
   name: current?.name ?? '', event_type: current?.event_type ?? 'device_offline' as EventKind,
   severity: current?.severity ?? 'warning', device: current?.resource ?? undefined, job: current?.resource ?? '',
+  mapping: current?.resource ?? undefined,
   channel_ids: [...(current?.channel_ids ?? [])], enabled: current?.enabled ?? true,
   fire_after_secs: current?.fire_after_secs ?? 15, recover_after_secs: current?.recover_after_secs ?? 5,
   mute_minutes: current?.mute_until ? Math.max(0, Math.ceil((current.mute_until * 1000 - Date.now()) / 60_000)) : 0,
 })
 const initialMute = draft.mute_minutes
 const permittedEvents = Object.entries(eventLabels)
-  .filter(([value]) => value !== 'channel_test' && (props.isAdmin || ['device_offline', 'certificate_expiry'].includes(value)))
+  .filter(([value]) => value !== 'channel_test' && (props.isAdmin ||
+    ['device_offline', 'certificate_expiry', 'mapping_apply_failed'].includes(value)))
   .map(([value, label]) => ({ value, label }))
 const needsDevice = computed(() => ['device_offline', 'certificate_expiry'].includes(draft.event_type))
 const deviceOptions = computed(() => props.devices.map(device => ({ value: device.id, label: device.label })))
+const mappingOptions = computed(() => props.mappings.filter(mapping => mapping.port !== undefined)
+  .map(mapping => ({ value: mapping.path, label: `${mapping.label} · ${mapping.path}` })))
 const channelOptions = computed(() => props.channels.map(channel => ({
   value: channel.id, label: channel.enabled ? channel.name : channel.name + '（已停用）',
 })))
@@ -39,7 +43,10 @@ async function save() {
     error.value = '请填写有效的等待时间和静默时长'
     return
   }
-  const resource = needsDevice.value ? draft.device || null : draft.event_type === 'job_failed' ? draft.job.trim() || null : null
+  let resource: string | null = null
+  if (needsDevice.value) resource = draft.device || null
+  if (draft.event_type === 'mapping_apply_failed') resource = draft.mapping || null
+  if (draft.event_type === 'job_failed') resource = draft.job.trim() || null
   const muteUntil = draft.mute_minutes === 0 ? 0
     : current && draft.mute_minutes === initialMute ? current.mute_until
     : Math.floor(Date.now() / 1000) + draft.mute_minutes * 60
@@ -70,6 +77,11 @@ async function save() {
       </a-form-item>
       <a-form-item v-if="needsDevice" label="设备范围" name="device" extra="留空时适用于当前账号的所有设备。">
         <a-select v-model:value="draft.device" :options="deviceOptions" placeholder="所有设备" allow-clear />
+      </a-form-item>
+      <a-form-item v-else-if="draft.event_type === 'mapping_apply_failed'" label="原生映射范围" name="mapping"
+        extra="留空时监控当前账号的所有原生映射，只在启用的映射没有发布监听时告警。">
+        <a-select v-model:value="draft.mapping" :options="mappingOptions" placeholder="所有原生映射"
+          option-filter-prop="label" show-search allow-clear />
       </a-form-item>
       <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务 ID" name="job" extra="留空时适用于所有定时任务。">
         <a-input v-model:value="draft.job" :maxlength="40" />

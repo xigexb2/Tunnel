@@ -133,6 +133,19 @@ async fn validate_scope(
                 }
             }
         }
+        "mapping_apply_failed" => {
+            if let Some(path) = &change.resource {
+                tunnel_protocol::validate_path(path).map_err(|_| bad_request("映射路径无效"))?;
+                let row = state
+                    .db
+                    .mapping(&account.username, path)
+                    .await
+                    .map_err(store_error)?;
+                if row.is_none_or(|row| row.port.is_none()) {
+                    return Err(bad_request("原生映射不存在或不属于当前账号"));
+                }
+            }
+        }
         "job_failed" => {
             if !tunnel_authorization::allows(
                 &account.role,

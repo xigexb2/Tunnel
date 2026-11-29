@@ -9,6 +9,7 @@ use tokio::{
     task::JoinSet,
     time::{Instant, MissedTickBehavior, interval_at, timeout},
 };
+use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_storage::{
     Database,
@@ -39,7 +40,7 @@ impl NotificationWorker {
         })
     }
 
-    pub async fn run_optional(worker: Option<Self>, state: Arc<State>) {
+    pub async fn run_optional(worker: Option<Self>, state: Arc<State>, native: Arc<NativeIngress>) {
         let Some(worker) = worker else {
             return pending().await;
         };
@@ -47,7 +48,7 @@ impl NotificationWorker {
         tokio::join!(
             worker.clone().schedule(state.clone()),
             database_health::run(worker, state.clone()),
-            observation::run(state),
+            observation::run(state, native),
         );
     }
 

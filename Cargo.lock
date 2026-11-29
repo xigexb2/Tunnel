@@ -2757,6 +2757,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "tunnel-gateway",
  "tunnel-pki",
  "tunnel-session",
  "tunnel-storage",

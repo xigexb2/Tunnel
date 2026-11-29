@@ -1,31 +1,39 @@
 //! 周期采样仅产生业务摘要，支持可重复推进的故障与恢复状态
 
 use anyhow::Result;
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::time::{MissedTickBehavior, interval};
+use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_storage::notifications::{AlertObservation, AlertRule};
 
 const BATCH: i64 = 32;
 const CERT_WARNING_SECS: i64 = 6 * 3600;
 
-pub(super) async fn run(state: std::sync::Arc<State>) {
+pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>) {
     let mut timer = interval(Duration::from_secs(5));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut devices = Cursor::default();
     let mut certificates = Cursor::default();
+    let mut mappings = Cursor::default();
     let mut jobs = None;
     let mut gateway = [None, None];
     loop {
         timer.tick().await;
         let now = tunnel_pki::now();
-        let (devices, certificates, jobs, gateway) = tokio::join!(
+        let (devices, certificates, mappings, jobs, gateway) = tokio::join!(
             observe_devices(&state, "device_offline", &mut devices, now),
             observe_devices(&state, "certificate_expiry", &mut certificates, now),
+            observe_mappings(&state, &native, &mut mappings, now),
             observe_jobs(&state, &mut jobs, now),
             observe_gateway(&state, &mut gateway, now),
         );
-        if devices.is_err() || certificates.is_err() || jobs.is_err() || gateway.is_err() {
+        if devices.is_err()
+            || certificates.is_err()
+            || mappings.is_err()
+            || jobs.is_err()
+            || gateway.is_err()
+        {
             tracing::warn!("通知告警采样暂时不可用");
         }
     }
@@ -35,24 +43,12 @@ pub(super) async fn run(state: std::sync::Arc<State>) {
 struct Cursor {
     after_rule: Option<String>,
     unfinished: Option<AlertRule>,
-    device: Option<String>,
+    after_resource: Option<String>,
 }
 
 async fn observe_devices(state: &State, event: &str, cursor: &mut Cursor, now: i64) -> Result<()> {
     // 规则页和设备页都保存稳定游标，单轮采样最多处理固定数量的设备
-    let rules = match cursor.unfinished.take() {
-        Some(rule) => vec![rule],
-        None => {
-            state
-                .db
-                .notification_rules_for_kind(event, cursor.after_rule.as_deref(), BATCH)
-                .await?
-        }
-    };
-    if rules.is_empty() {
-        *cursor = Cursor::default();
-        return Ok(());
-    }
+    let rules = cursor.rules(state, event).await?;
     let mut remaining = BATCH;
     for rule in rules {
         cursor.unfinished = Some(rule.clone());
@@ -61,7 +57,7 @@ async fn observe_devices(state: &State, event: &str, cursor: &mut Cursor, now: i
             .notification_devices(
                 &rule.owner,
                 rule.resource.as_deref(),
-                cursor.device.as_deref(),
+                cursor.after_resource.as_deref(),
                 remaining,
             )
             .await?;
@@ -93,14 +89,82 @@ async fn observe_devices(state: &State, event: &str, cursor: &mut Cursor, now: i
                     )
                     .await?;
             }
-            cursor.device = Some(device.id);
+            cursor.after_resource = Some(device.id);
         }
         if count >= remaining {
             return Ok(());
         }
-        cursor.after_rule = Some(rule.id);
-        cursor.unfinished = None;
-        cursor.device = None;
+        cursor.finish(rule);
+        remaining -= count;
+    }
+    Ok(())
+}
+
+impl Cursor {
+    async fn rules(&mut self, state: &State, event: &str) -> Result<Vec<AlertRule>> {
+        let rules = match &self.unfinished {
+            Some(rule) => vec![rule.clone()],
+            None => {
+                state
+                    .db
+                    .notification_rules_for_kind(event, self.after_rule.as_deref(), BATCH)
+                    .await?
+            }
+        };
+        if rules.is_empty() {
+            *self = Self::default();
+        }
+        Ok(rules)
+    }
+
+    fn finish(&mut self, rule: AlertRule) {
+        self.after_rule = Some(rule.id);
+        self.unfinished = None;
+        self.after_resource = None;
+    }
+}
+
+async fn observe_mappings(
+    state: &State,
+    native: &NativeIngress,
+    cursor: &mut Cursor,
+    now: i64,
+) -> Result<()> {
+    let rules = cursor.rules(state, "mapping_apply_failed").await?;
+    let mut remaining = BATCH;
+    for rule in rules {
+        cursor.unfinished = Some(rule.clone());
+        let observations = {
+            // 持有同一个读锁查询期望配置和监听快照，释放后再推进告警事务
+            let _guard = state.mapping_gate.read().await;
+            let rows = state
+                .db
+                .notification_native_routes(&rule, cursor.after_resource.as_deref(), remaining)
+                .await?;
+            let mut observations = Vec::with_capacity(rows.len());
+            for (path, enabled) in rows {
+                let active = enabled == 1 && !native.listening(&rule.owner, &path).await;
+                observations.push((path, active));
+            }
+            observations
+        };
+        let count = observations.len() as i64;
+        for (path, active) in observations {
+            let observation = event_record(
+                &rule,
+                &path,
+                active,
+                now,
+                "原生映射未能发布监听",
+                "原生映射监听故障已解除",
+            );
+            state.db.observe_alert(&rule, &observation).await?;
+            cursor.after_resource = Some(path);
+        }
+        if count >= remaining {
+            return Ok(());
+        }
+        cursor.finish(rule);
         remaining -= count;
     }
     Ok(())

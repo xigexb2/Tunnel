@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Modal, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
-import { api, type Device } from '../api'
+import { api, type Device, type Mapping } from '../api'
 import ChannelEditor from './ChannelEditor.vue'
 import RuleEditor from './RuleEditor.vue'
 import {
@@ -9,7 +9,7 @@ import {
   type Alert, type Channel, type Delivery, type Rule,
 } from './api'
 
-const props = defineProps<{ canConfigure: boolean; isAdmin: boolean; devices: Device[] }>()
+const props = defineProps<{ canConfigure: boolean; isAdmin: boolean; devices: Device[]; mappings: Mapping[] }>()
 const tab = ref('channels')
 const ready = ref(false)
 const loading = ref(false)
@@ -230,7 +230,8 @@ onUnmounted(() => {
       </a-tab-pane>
     </a-tabs>
     <ChannelEditor v-if="channelDialog !== undefined" :existing="channelDialog" @close="channelDialog = undefined" @saved="saved" />
-    <RuleEditor v-if="ruleDialog !== undefined" :existing="ruleDialog" :channels="channelRows" :devices="devices" :is-admin="isAdmin" @close="ruleDialog = undefined" @saved="saved" />
+    <RuleEditor v-if="ruleDialog !== undefined" :existing="ruleDialog" :channels="channelRows" :devices="devices"
+      :mappings="mappings" :is-admin="isAdmin" @close="ruleDialog = undefined" @saved="saved" />
   </section>
 </template>
 

@@ -1,4 +1,4 @@
-//! 告警采样的有界规则、设备和证书查询
+//! 告警采样的有界规则和资源查询
 
 use super::{AlertRule, catalog::alert_rule};
 use crate::{Database, Device};
@@ -40,6 +40,41 @@ impl Database {
         .bind(exact)
         .bind(exact)
         .bind(limit.clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// 只采样启用的原生监听与待解除告警，确保停用和删除也能结束告警
+    pub async fn notification_native_routes(
+        &self,
+        rule: &AlertRule,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<(String, i64)>> {
+        let exact = rule.resource.as_deref().unwrap_or("");
+        let after = after.unwrap_or("");
+        Ok(sqlx::query_as(&self.sql(
+            "SELECT candidates.path, COALESCE(routes.enabled, 0)
+             FROM (
+                SELECT path FROM native_routes WHERE owner=? AND enabled=1 AND path>? AND (?='' OR path=?)
+                UNION
+                SELECT resource FROM notification_alerts
+                WHERE owner=? AND rule_id=? AND status<>'resolved' AND resource>? AND (?='' OR resource=?)
+             ) candidates
+             LEFT JOIN native_routes routes ON routes.owner=? AND routes.path=candidates.path
+             ORDER BY candidates.path LIMIT ?",
+        ))
+        .bind(&rule.owner)
+        .bind(after)
+        .bind(exact)
+        .bind(exact)
+        .bind(&rule.owner)
+        .bind(&rule.id)
+        .bind(after)
+        .bind(exact)
+        .bind(exact)
+        .bind(&rule.owner)
+        .bind(limit.clamp(1, 100))
         .fetch_all(&self.pool)
         .await?)
     }
