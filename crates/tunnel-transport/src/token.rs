@@ -7,6 +7,9 @@ use subtle::ConstantTimeEq;
 use tokio::{fs, io::AsyncReadExt};
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+mod ring;
+pub use ring::TransportTokenGate;
+
 const ENCODED_LEN: usize = 43;
 const SCHEME: &[u8] = b"Bearer ";
 
@@ -35,6 +38,10 @@ impl TransportToken {
             .strip_suffix(b"\r\n")
             .or_else(|| encoded.strip_suffix(b"\n"))
             .unwrap_or(&encoded);
+        Self::from_encoded(value)
+    }
+
+    fn from_encoded(value: &[u8]) -> Result<Self> {
         let mut decoded = [0; 33];
         ensure!(
             value.len() == ENCODED_LEN

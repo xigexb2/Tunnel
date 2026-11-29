@@ -220,3 +220,13 @@ docker build --target client -t xigexb-tunnelc .
 1. 取消 `XIGEXB_NOTIFICATION_KEY_FILE`，改用 `XIGEXB_NOTIFICATION_KEYRING_FILE`，然后重启所有访问同一数据库的服务端。确认这些进程已用新密钥写入后，再开始迁移。
 2. 执行 `server rewrap-notification-keys --data state --keyring old-new.json`，数据库参数与服务端一致。传入每批输出的 `--after-id` 扫描后续批次，直至游标显示“无”。遇到冲突时从头重扫。命令中断后可重新运行，已完成的行会通过真实性检查并跳过。
 3. 准备只包含新密钥的密钥环，从头分批执行 `server rewrap-notification-keys --data state --keyring new-only.json --verify-only`。所有批次通过后，改用这个密钥环重启服务端。需要恢复旧数据库备份时，使用与该备份匹配的密钥。
+
+### 原生通信口令轮换
+
+服务端使用 `--transport-token-ring-file transport-ring.json` 启用口令环。首次迁移时以 `{"revision":1,"active":"<当前口令>"}` 启动，客户端继续使用各自的单口令文件。口令使用同一格式，由 32 个随机字节经无填充 Base64URL 编码。Unix 口令环只允许文件所有者读写，Windows 通过文件权限限制读取账号。
+
+1. 在同一目录写入完整的新配置，再原子替换 `transport-ring.json`。把 `revision` 递增，`active` 改为新口令，并设置 `"previous":{"token":"<当前口令>","expires_at":<Unix 秒>}`。旧值必须是切换前正在使用的口令，截止时间距加载时最多一小时。服务端每两秒检查文件，日志中的“通信口令环已生效”记录已启用的版本和旧口令截止时间。
+2. 安全分发新口令，逐台替换单口令文件并重启客户端。重启会结束该客户端进程的连接。注册、控制、访问和 WSS／KCP／QUIC 中继工作流均需通过双向 TLS 和当前口令校验。
+3. 迁移完成后发布更高版本，只保留新 `active`。在旧口令截止前也可以用此步骤提前撤下旧值。即使之后未更新文件，旧口令到期也无法用于新的 WSS 升级或 QUIC 工作流。已完成升级的控制和业务会话继续受原证书、设备授权和会话期限约束。
+
+服务端读取完整且合法的新配置后才会发布，坏文件保留上一份有效配置。运行时口令环版本只能递增，同一代旧口令的截止时间保持固定。重启时以部署目录中的完整文件为准。容器部署应挂载口令环所在目录，使同目录原子替换对容器可见。

@@ -32,7 +32,7 @@ use tunnel_pki as pki;
 use tunnel_protocol::{RELAY, Request, SUBPROTOCOL};
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage as store;
-use tunnel_transport::{self as wire, Io, KcpIo, QuicStream, TransportToken};
+use tunnel_transport::{self as wire, Io, KcpIo, QuicStream, TransportTokenGate};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_QUIC_CONNECTIONS: usize = 512;
@@ -73,7 +73,7 @@ impl RelayListeners {
         self,
         state: Arc<State>,
         tls: watch::Receiver<Tls>,
-        token: TransportToken,
+        token: TransportTokenGate,
     ) -> Result<()> {
         let streams = Arc::new(Semaphore::new(MAX_RELAY_STREAMS));
         tokio::try_join!(
@@ -95,7 +95,7 @@ async fn run_quic(
     state: Arc<State>,
     mut tls: watch::Receiver<Tls>,
     streams: Arc<Semaphore>,
-    token: TransportToken,
+    token: TransportTokenGate,
 ) -> Result<()> {
     let Some(endpoint) = endpoint else {
         return pending().await;
@@ -152,7 +152,7 @@ async fn quic_connection(
     state: Arc<State>,
     expires: i64,
     slots: Arc<Semaphore>,
-    token: TransportToken,
+    token: TransportTokenGate,
 ) -> Result<()> {
     let certificates = connection
         .peer_identity()
@@ -196,7 +196,7 @@ async fn run_kcp(
     state: Arc<State>,
     tls: watch::Receiver<Tls>,
     slots: Arc<Semaphore>,
-    token: TransportToken,
+    token: TransportTokenGate,
 ) -> Result<()> {
     let Some(mut listener) = listener else {
         return pending().await;
@@ -281,7 +281,7 @@ async fn bind_stream(
     fingerprint: &str,
     server_expires: i64,
     device_use: DeviceUse,
-    token: &TransportToken,
+    token: &TransportTokenGate,
 ) -> Result<()> {
     ensure!(server_expires > pki::now(), "服务端证书已过期");
     let stream: Box<dyn Io> = Box::new(super::device_stream::DeviceStream::new(

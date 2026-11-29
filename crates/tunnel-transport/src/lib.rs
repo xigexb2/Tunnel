@@ -27,7 +27,7 @@ use tokio_tungstenite::{
 use tunnel_pki::{self as pki, Identity};
 
 mod token;
-pub use token::TransportToken;
+pub use token::{TransportToken, TransportTokenGate};
 
 /// 客户端连接配置将一代 TLS 身份与独立传输口令绑定
 #[derive(Clone)]

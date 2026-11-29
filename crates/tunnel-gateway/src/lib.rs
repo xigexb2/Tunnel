@@ -90,7 +90,7 @@ pub async fn run(
     state: Arc<State>,
     tls: watch::Receiver<Tls>,
     role: Role,
-    token: wire::TransportToken,
+    token: wire::TransportTokenGate,
 ) -> Result<()> {
     let (p2p, _) = P2pIngress::bind(None, None).await?;
     run_with_p2p(listener, state, tls, role, p2p, token).await
@@ -102,7 +102,7 @@ pub async fn run_with_p2p(
     tls: watch::Receiver<Tls>,
     role: Role,
     p2p: Arc<P2pIngress>,
-    token: wire::TransportToken,
+    token: wire::TransportTokenGate,
 ) -> Result<()> {
     let slots = Arc::new(Semaphore::new(1024));
     let mut tasks = JoinSet::new();
@@ -144,7 +144,7 @@ async fn accept(
     config: Tls,
     role: Role,
     p2p: &P2pIngress,
-    token: &wire::TransportToken,
+    token: &wire::TransportTokenGate,
 ) -> Result<()> {
     let source = tcp.peer_addr()?;
     let local_port = tcp.local_addr()?.port();
@@ -363,8 +363,8 @@ async fn accept(
     }
 }
 
-/// 每条加密连接仅接受一个通信口令，统一处理所有中继方式。
-fn transport_authorized(request: &HttpRequest, token: &wire::TransportToken) -> bool {
+/// 每次升级检查当前口令快照，请求只允许一个 Authorization 头。
+fn transport_authorized(request: &HttpRequest, token: &wire::TransportTokenGate) -> bool {
     let mut values = request
         .headers()
         .get_all(tokio_tungstenite::tungstenite::http::header::AUTHORIZATION)

@@ -17,7 +17,7 @@ use std::{
 use tokio::{net::TcpListener, sync::watch};
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use tunnel_pki as pki;
-use tunnel_transport::TransportToken;
+use tunnel_transport::{TransportToken, TransportTokenGate};
 
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 服务端")]
@@ -110,8 +110,15 @@ struct RunArgs {
     #[arg(long, requires = "enroll")]
     enrollment_client_ca: Option<PathBuf>,
     /// 隧道入口口令文件
-    #[arg(long)]
-    transport_token_file: PathBuf,
+    #[arg(
+        long,
+        required_unless_present = "transport_token_ring_file",
+        conflicts_with = "transport_token_ring_file"
+    )]
+    transport_token_file: Option<PathBuf>,
+    /// 可热更新的隧道入口口令环文件
+    #[arg(long, value_name = "FILE")]
+    transport_token_ring_file: Option<PathBuf>,
     /// 独立 QUIC 工作连接监听地址
     #[arg(long)]
     quic_relay: Option<SocketAddr>,
@@ -262,6 +269,7 @@ async fn main() -> Result<()> {
                 enroll,
                 enrollment_client_ca,
                 transport_token_file,
+                transport_token_ring_file,
                 quic_relay,
                 kcp_relay,
                 p2p_probe,
@@ -293,7 +301,11 @@ async fn main() -> Result<()> {
                 ("HTTPS 终止", https_terminate),
             ];
             let reserved_ports = dedicated_ports(&endpoints)?;
-            let token = TransportToken::load(&transport_token_file).await?;
+            let token = match (transport_token_file, transport_token_ring_file) {
+                (Some(path), None) => TransportTokenGate::fixed(TransportToken::load(&path).await?),
+                (None, Some(path)) => TransportTokenGate::from_ring(path).await?,
+                _ => anyhow::bail!("必须选择单口令文件或口令环文件"),
+            };
             let enrollment_client_ca = match enrollment_client_ca {
                 Some(path) => Some(
                     tokio::fs::read_to_string(path)
@@ -373,7 +385,8 @@ async fn main() -> Result<()> {
             let result = tokio::select! {
                 result = ingress.run(state.clone(), rx.clone(), p2p.clone(), token.clone()) => result,
                 result = p2p.run(probe_socket) => result,
-                result = relay_listeners.run(state.clone(), rx, token) => result,
+                result = relay_listeners.run(state.clone(), rx, token.clone()) => result,
+                _ = token.run_reload() => Ok(()),
                 result = public.run(state.clone()) => result,
                 result = axum::serve(management, admin::router(state.clone(), native.clone(), web).layer(axum::Extension(notification_cipher)).layer(axum::Extension(rotation.clone())).layer(axum::Extension(public_endpoints)).into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
                 _ = admin::run_history(state.clone()) => Ok(()),
@@ -449,7 +462,7 @@ impl IngressListeners {
         state: Arc<state::State>,
         tls: watch::Receiver<gateway::Tls>,
         p2p: Arc<gateway::P2pIngress>,
-        token: TransportToken,
+        token: TransportTokenGate,
     ) -> Result<()> {
         use gateway::Role;
         let registration = async {
