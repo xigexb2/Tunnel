@@ -1,0 +1,46 @@
+# 本地方案草稿、验证工具和结果
+/.ignore/
+/scripts/
+/docs/02-source-analysis.md
+/docs/04-source-inventory.md
+/docs/05-design-review.md
+/docs/09-security-logic-review.md
+/docs/13-verification.md
+/docs/14-full-recheck.md
+
+# 编辑器、本机工具和构建产物
+/.agents/
+/.codex/
+/.idea/
+/.vscode/
+/.cache/
+/target/
+/web/console/node_modules/
+/web/console/dist/
+__pycache__/
+*.py[cod]
+*.pdb
+*.exe
+*.log
+.DS_Store
+Thumbs.db
+
+# 运行状态、身份及部署凭据
+/data/
+/pki/
+/offline-root/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.key
+*.pem
+*.pfx
+*.p12
+*.token
+current.json
+pending.json
+.env
+.env.*
+!.env.example
