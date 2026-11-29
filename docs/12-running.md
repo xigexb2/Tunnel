@@ -7,47 +7,54 @@ pnpm --dir web/console install --frozen-lockfile
 pnpm --dir web/console build
 cargo build --release --workspace --locked
 .\target\release\server.exe init-pki --pki .\pki --offline-root .\offline-root
-.\target\release\server.exe run --pki .\pki --data .\data --host 127.0.0.1 --gateway 127.0.0.1:8989 --admin 127.0.0.1:8443
+$secret = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+[IO.File]::WriteAllText((Join-Path (Get-Location) 'transport.token'), $secret)
+Remove-Variable secret
+.\target\release\server.exe run --pki .\pki --data .\data --host 127.0.0.1 --transport-token-file .\transport.token --enroll 127.0.0.1:8992 --enrollment-client-ca .\enrollment-ca.pem
 ```
 
-打开 `http://127.0.0.1:8443`。空数据库启动后，首次以 `admin` / `admin` 登录并立即改密。需要预设强密码时，在首次启动前执行 `server init-admin`。改密后创建提供端和访问端邀请，把每个设备自己的临时令牌放到单独文件。客户端只需要根证书 `pki/root.pem` 和首次注册令牌。保留离线根私钥在 `offline-root`，服务端运行只需 `pki`。远程客户端访问时，使用服务端证书包含的 DNS 名称或 IP，并调整 `--gateway` 监听地址。
+预先从独立的报名 CA 签发带 `clientAuth` 用途的报名证书，并为每台设备安全分发各自的证书和私钥。`enrollment-ca.pem` 只包含报名 CA 的公开证书。保留运行态离线根私钥在 `offline-root`。限制通信口令文件及报名私钥的读权限，并通过受保护的通道将通信口令分发给授权设备。
+
+打开 `http://127.0.0.1:8443`。空数据库可在首次启动前执行 `server init-admin` 预设密码，或以 `admin` / `admin` 登录后立即改密。创建提供端和访问端邀请，并分别保存一次性令牌。首次报名使用专用端口 `8992`，完成后设备使用本地生成私钥对应的正式证书。无需注册设备时可以省略 `--enroll` 和 `--enrollment-client-ca`。
 
 ```powershell
-.\target\release\client.exe --endpoint wss://127.0.0.1:8989 --root .\pki\root.pem --identity .\provider enroll --token-file .\provider.token
-.\target\release\client.exe --endpoint wss://127.0.0.1:8989 --root .\pki\root.pem --identity .\visitor enroll --token-file .\visitor.token
-.\target\release\client.exe --endpoint wss://127.0.0.1:8989 --root .\pki\root.pem --identity .\provider provider --allow 127.0.0.1:6379 --allow 127.0.0.1:5353
-.\target\release\client.exe --endpoint wss://127.0.0.1:8989 --root .\pki\root.pem --identity .\visitor visit --path /tcp --listen 127.0.0.1:16379 --protocol tcp
+.\target\release\client.exe --endpoint wss://127.0.0.1:8992 --root .\pki\root.pem --identity .\provider --transport-token-file .\transport.token enroll --token-file .\provider.token --bootstrap-cert .\provider-bootstrap.pem --bootstrap-key .\provider-bootstrap.key
+.\target\release\client.exe --endpoint wss://127.0.0.1:8992 --root .\pki\root.pem --identity .\visitor --transport-token-file .\transport.token enroll --token-file .\visitor.token --bootstrap-cert .\visitor-bootstrap.pem --bootstrap-key .\visitor-bootstrap.key
+.\target\release\client.exe --endpoint wss://127.0.0.1:8990 --root .\pki\root.pem --identity .\provider --transport-token-file .\transport.token provider --relay-endpoint wss://127.0.0.1:8991 --allow 127.0.0.1:6379 --allow 127.0.0.1:5353
+.\target\release\client.exe --endpoint wss://127.0.0.1:8990 --root .\pki\root.pem --identity .\visitor --transport-token-file .\transport.token visit --gateway-endpoint wss://127.0.0.1:8989 --path /tcp --listen 127.0.0.1:16379 --protocol tcp
 ```
 
 在控制台创建 `/tcp` 指向提供端的 `127.0.0.1:6379`。另建 `/udp` 指向 `127.0.0.1:5353`，使用另一套访问端身份启动 `client visit --path /udp --listen 127.0.0.1:15353 --protocol udp`。两条业务使用同一端口 `8989` 上的不同 URL。访问端应用连接本地监听，TCP 和 UDP 由客户端封装进 WSS。
 
 ## 独立入口与中继传输
 
-分端口时，为 `server run` 添加 `--control 127.0.0.1:7000 --relay 127.0.0.1:7106`，保留 `--gateway 127.0.0.1:8989` 作为业务入口。客户端的全局 `--endpoint` 改为 `wss://127.0.0.1:7000`。提供端加 `--relay-endpoint wss://127.0.0.1:7106`，访问端加 `--gateway-endpoint wss://127.0.0.1:8989`。
+默认控制端口为 `8990/TCP`，WSS 工作中继为 `8991/TCP`，设备业务 WSS 为 `8989/TCP`，Web 管理为回环 `8443/TCP`。可用 `--control`、`--relay`、`--gateway` 和 `--admin` 修改监听。入口角色使用各自的端口，通信口令、证书和映射授权依次校验。远程客户端使用服务端证书包含的 DNS 名称或 IP，并配置相应的非回环监听及防火墙规则。
 
 可为 `server run` 添加 `--quic-relay 127.0.0.1:7101`、`--kcp-relay 127.0.0.1:7102`，或同时开启两个监听。每个提供端使用下表中的一个中继地址。
 
 | 提供端工作连接 | `client provider --relay-endpoint` | 需发布的端口 |
 | --- | --- | --- |
-| WSS | `wss://127.0.0.1:7106` | TCP 7106 |
+| WSS | `wss://127.0.0.1:8991` | TCP 8991 |
 | QUIC | `quic://127.0.0.1:7101` | UDP 7101 |
 | KCP | `kcp://127.0.0.1:7102` | UDP 7102 |
 
-分端口时三种中继均要求通过双向 TLS 握手，地址中的主机名或 IP 需与服务端证书匹配。QUIC 和 KCP 只用于提供端工作连接，设备注册、控制及 WSS 路径访问仍使用各自的 WSS 入口。跨主机使用时替换示例的监听和访问地址，并按需在防火墙或容器中发布端口。
+三种中继均要求双向 TLS 1.3 与通信口令。QUIC 和 KCP 用于提供端工作连接，注册、控制及设备业务访问使用独立 WSS 入口。JSON 和 TOML 的 `transport_token_file` 引用本地口令文件，`relay_endpoint` 用于提供端，`gateway_endpoint` 用于访问端。
 
 ## STCP、SUDP 与 XTCP 私有访问
 
-新建映射时选择 WSS 路径，再选 STCP、SUDP 或 XTCP 和默认访问设备。在访问者页添加本账号的其他访问设备。客户端使用设备证书和映射专属密钥，映射不占独立公网端口。密钥只在创建或轮换时显示，保存到访问端的密钥文件后通过 `--secret-file` 或 `secret_file` 引用。访问者配置下载件包含密钥路径，部署时配套保存密钥文件。
+新建映射时选择 WSS 路径，再选 STCP、SUDP 或 XTCP 和默认访问设备。在访问者页添加本账号的其他访问设备。客户端使用设备证书和映射专属密钥，多个映射可共用设备业务端口。密钥只在创建或轮换时显示，保存到访问端的密钥文件后通过 `--secret-file` 或 `secret_file` 引用。将下载的访问者配置片段合入客户端配置，并填写顶层 `transport_token_file` 和 `gateway_endpoint`。
 
 ```powershell
-.\target\release\client.exe --endpoint wss://127.0.0.1:8989 --root .\pki\root.pem --identity .\visitor visit --path /private/ssh --listen 127.0.0.1:10022 --protocol stcp --secret-file .\private-ssh.key
+.\target\release\client.exe --endpoint wss://127.0.0.1:8990 --root .\pki\root.pem --identity .\visitor --transport-token-file .\transport.token visit --gateway-endpoint wss://127.0.0.1:8989 --path /private/ssh --listen 127.0.0.1:10022 --protocol stcp --secret-file .\private-ssh.key
 ```
 
 SUDP 的本地入口使用 UDP，多个来源分别保持会话和数据报边界。停用单个访问者仅撤销该设备的存量会话。轮换映射密钥撤销该映射的旧会话，客户端可以替换本地密钥文件后执行 `client reload`。无效的重载会保留正在使用的配置。
 
 XTCP 直连需要服务端启用 UDP 探测，例如 `--p2p-probe 127.0.0.1:7004`。绑定通配地址时，用 `--p2p-advertise IP:端口` 显式公布客户端可达的地址，并在防火墙或容器发布对应 UDP 端口。双方从各自建连使用的 UDP 套接字探测，复用同一套接字建立双向认证的 QUIC；服务端通过已认证 WSS 交换限本次访问使用的 CA，并在双方准备好后提交直连。初始协商最长 3 秒。未开放探测、探测超时或当前网络无法建立直连时，同一映射自动经服务器中继。运行中的 TCP 断开后由应用重新连接。
 
-代理诊断显示 XTCP 探测入口、提供端能力、当前直连数、历史成功和协商失败次数。中继流量统计仅包含通过服务端的数据。当前实现使用服务端所见的单组候选，不同出口或限制严格的 NAT 可能触发中继。外部 STUN、辅助地址、显式备用访问者、独立 P2P 签发 CA 和端点直连流量上报仍待接入。
+代理诊断显示 XTCP 探测入口、提供端能力、当前直连数、历史成功和协商失败次数。历史流量页的「客户端直连」按账号或提供端设备查看与导出访问端自报的字节量。访问端每 15 秒上报有变化的累计值，正常关闭时再上报并等待入库确认。未收到末次上报的连接在其建立时间桶中保留为未结算。强制配额、计费和独立核对不使用该自报结果。
+
+当前实现使用服务端所见的单组候选，不同出口或限制严格的 NAT 可能触发中继。外部 STUN、辅助地址、显式备用访问者、独立 P2P 签发 CA 仍待接入。
 
 ## HTTP、HTTPS 和 TCPMUX 公共入口
 
@@ -72,20 +79,23 @@ XTCP 直连需要服务端启用 UDP 探测，例如 `--p2p-probe 127.0.0.1:7004
 
 管理端保存前试绑定新端口。同端口更换内网目标时，现有 TCP 连接和 UDP 会话保留原目标，新连接和新会话使用新目标。更换外部端口时，TCP 已有连接可继续使用原目标，UDP 则在新端口建立新会话。停用及删除会关闭关联会话。停用释放系统监听并保留分配，删除释放分配。重启时恢复已启用的监听，绑定失败的映射可在详情页重试。每个 UDP 来源有独立会话，空闲 60 秒回收。队列满或响应超过按请求字节计算的额度时丢弃数据报。
 
-## 迁移 FRP 的 TCP 和 UDP 配置
+## 静态文件插件
 
-先在 xigexb-tunnel 中注册提供端，取得设备 ID 和本地身份目录。以下命令使用新的控制入口和设备证书转换 `frpc.toml`，要求输出目录尚不存在。
+在提供端的主 TOML 配置中添加以下条目。JSON 主配置使用同名字段组成的 `plugins` 数组。相对路径以主配置所在的目录为准。
 
-```powershell
-$providerId = '替换为提供端设备 ID'
-.\target\release\client.exe import-frp --config .\frpc.toml --endpoint wss://127.0.0.1:8989 --root .\pki\root.pem --identity .\provider --provider $providerId --output-dir .\frp-migration
-.\target\release\client.exe verify --config .\frp-migration\client.json
-.\target\release\client.exe run --config .\frp-migration\client.json
+```toml
+[[plugins]]
+type = "static_file"
+listen = "127.0.0.1:18081"
+local_path = "site"
+strip_prefix = "assets"
+http_user = "reader"
+http_password_file = "static-file.password"
 ```
 
-检查 `mappings.json` 中的公网端口、目标地址和启停状态，再在控制台创建原生端口映射，或将数组中的每个对象作为请求体提交到 `POST /api/v1/mappings`。服务端仍按当前账号、端口池和监听状态校验每条记录。生成的客户端配置只允许启用映射对应的目标。之后需要启用迁移时停用的映射，先把它的目标加入客户端的 `allow`。
+`client run --config` 启动插件并把回环监听地址加入本地目标许可。将现有 TCP 或 HTTP 映射的目标设为 `127.0.0.1:18081`，通过映射入口请求 `/assets/` 或 `/assets/name.html`。若 HTTP 入口另有 Basic 认证，保留一处认证以便客户端使用单个 Authorization 请求头。使用 HTTP Basic 时，请通过 HTTPS 访问公网入口。
 
-支持 FRP 现代 TOML 中的 `tcp` 和 `udp` 代理、`user` 命名空间、`start` 筛选及单项 `enabled`。代理名称和命名空间使用字母、数字、短横线及下划线，目标使用数字 IP。旧地址、端口和令牌认证由命令参数中的入口和设备证书取代。INI、包含项、访问者、其他代理类型、插件及自定义传输设置会明确报错。
+`local_path` 是指定的发布目录。插件提供 GET 和 HEAD，目录以斜线结尾时返回 `index.html`。省略 `strip_prefix` 时使用根路径。省略用户名和密码文件即可关闭插件认证。插件设置变更和密码文件更换在重启客户端后生效。当前支持流式文件读取和 MIME 类型，不提供目录列表、Range 或 gzip 压缩。
 
 ## 数据库与账号
 
@@ -101,7 +111,7 @@ $providerId = '替换为提供端设备 ID'
 
 ## 告警与通知
 
-启动 `server run` 前，设置环境变量 `XIGEXB_NOTIFICATION_KEY_FILE` 指向通知加密密钥文件。文件保存 32 个随机字节的无填充 Base64URL 编码。Unix 文件权限可设为 `0600` 或 `0400`，Windows 使用文件权限限制读取账号。服务端使用该密钥加密机器人令牌、Webhook 凭据和 SMTP 密码。重启及恢复数据库备份时应使用原密钥。未配置密钥时，通知历史仍可查看，发送和配置写入不可用。
+启动 `server run` 前，设置环境变量 `XIGEXB_NOTIFICATION_KEY_FILE` 指向通知加密密钥文件，或设置 `XIGEXB_NOTIFICATION_KEYRING_FILE` 指向密钥环文件。每个密钥由 32 个随机字节经无填充 Base64URL 编码生成。Unix 文件权限可设为 `0600` 或 `0400`，Windows 使用文件权限限制读取账号。服务端使用密钥加密机器人令牌、Webhook 凭据和 SMTP 密码。恢复数据库备份时需要保留该备份使用的密钥。未配置密钥时，通知历史仍可查看，发送和配置写入不可用。
 
 在控制台“告警与通知”配置钉钉、企业微信、飞书、Webhook 或 SMTP 渠道。发送测试返回投递 ID，接收端确认结果出现在投递记录。HTTP 渠道默认使用 HTTPS 443，SMTP 使用 TLS 465 或 STARTTLS 587。通过 `XIGEXB_NOTIFICATION_PRIVATE_HOSTS` 可为自建渠道批准特定域名与私网地址，格式为 `主机=IP`，多个条目用分号分隔。通过 `XIGEXB_NOTIFICATION_CA_FILE` 可添加自建 CA 的 PEM 信任根。
 
@@ -127,3 +137,27 @@ docker build --target client -t xigexb-tunnelc .
 管理员密码可在控制台手动修改。
 
 管理员可在证书轮换中心查看网关叶证书、设置自动换钥周期、手动续签或更换私钥。手动操作需验证当前管理员密码。网关把当前身份保存在 `--data` 指定目录下的 `gateway/gateway-identity.json`。这个目录需要由运行账号控制并可写，备份时按私钥材料保护。后续握手使用新证书，已有连接继续受原证书到期时间约束。
+
+### CA 与根证书切换
+
+用 `server init-pki` 生成后继签发目录和离线根目录。准备阶段检查证书、私钥和签发链，并写入尚不存在的目录。部署时只分发各阶段目录中的 `root.pem` 给客户端，服务器保留中间 CA 私钥。若运行时指定了 `--host`，准备各阶段时使用同一个值。
+
+1. 执行 `server stage-pki --phase trust --current pki-current --successor pki-next --output pki-overlap`。以 `server run --pki pki-overlap` 启动服务端，把 `pki-overlap/root.pem` 分发到各客户端并验证原证书仍能连接。这个阶段继续使用当前 CA 签发。
+2. 客户端部署重叠信任包后，执行 `server stage-pki --phase activate --current pki-overlap --successor pki-next --output pki-active`，重启服务端并指定 `--pki pki-active`。验证网关证书已经由后继 CA 签发，再通过设备轮换更新已登记设备的证书。
+3. 确认所有仍需接入的设备已使用后继 CA 签发的证书后，执行 `server stage-pki --phase retire --current pki-active --output pki-retired`。把 `pki-retired/root.pem` 分发到客户端，并以 `--pki pki-retired` 重启服务端。撤旧后，仍依赖旧根的设备需要更新证书才能连接。
+
+每次启动沿用同一个 `--data` 和数据库配置。目录预检不会切换在运行的签发者，切换由运维人员分发信任包、重启并验证握手。
+
+沿用当前根证书时，在离线环境执行 `server issue-pki-successor --offline-root pki-offline --output pki-next`，把生成的 `pki-next` 签发目录交给服务端运维人员，离线根私钥保存在原处。按前两步启用后继 CA 即可，客户端信任包继续使用原根。
+
+### 通知密钥轮换
+
+切换到密钥环时，将原单密钥文件的内容填入 `old`，另生成 `new`。`active` 指定新写入使用的密钥编号。`legacy` 指定读取旧版无编号密文使用的密钥，可以在迁移结束后移除。后续密钥轮换应为每把新密钥选择新的编号。
+
+```json
+{"active":"new","legacy":"old","keys":{"old":"<旧密钥>","new":"<新密钥>"}}
+```
+
+1. 取消 `XIGEXB_NOTIFICATION_KEY_FILE`，改用 `XIGEXB_NOTIFICATION_KEYRING_FILE`，然后重启所有访问同一数据库的服务端。确认这些进程已用新密钥写入后，再开始迁移。
+2. 执行 `server rewrap-notification-keys --data state --keyring old-new.json`，数据库参数与服务端一致。传入每批输出的 `--after-id` 扫描后续批次，直至游标显示“无”。遇到冲突时从头重扫。命令中断后可重新运行，已完成的行会通过真实性检查并跳过。
+3. 准备只包含新密钥的密钥环，从头分批执行 `server rewrap-notification-keys --data state --keyring new-only.json --verify-only`。所有批次通过后，改用这个密钥环重启服务端。需要恢复旧数据库备份时，使用与该备份匹配的密钥。

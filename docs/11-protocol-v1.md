@@ -1,10 +1,12 @@
 # Xigexb Tunnel Protocol v1
 
-线上子协议名为 `xigexb-tunnel.v1`。客户端发起 HTTP/1.1 WebSocket Upgrade 时声明子协议，服务端接受后回显该值。传输使用 TLS 1.3。除首次注册路径外，网关要求通过根证书校验的设备证书和服务端登记的证书指纹。网关禁用 TLS 会话恢复，证书和密钥按代次发布。
+线上子协议名为 `xigexb-tunnel.v1`。客户端在 HTTP/1.1 WebSocket Upgrade 时声明子协议，服务端接受后回显。在建立双向 TLS 1.3 后，客户端于 Upgrade 请求附带唯一的 `Authorization: Bearer <通信口令>`。通信口令由 32 个随机字节编码成 43 个无填充 Base64URL 字符。缺少口令、口令错误或出现重复认证头时均拒绝升级。WSS、QUIC 和 KCP 中继使用相同的规则。网关禁用 TLS 会话恢复，证书和密钥按代次发布。
+
+注册、控制、中继和设备业务 WSS 分别绑定专用端口。注册入口仅信任独立的报名 CA，客户端出示预先取得的报名证书，并同时提交一次性注册授权与设备自己生成的 CSR。其余入口在双向 TLS 握手时验证设备证书，并检查服务端登记的证书指纹。Web 管理及面向公网应用的代理使用其他监听端口。
 
 | URL 路径 | 建连方 | 首条控制消息 | 用途 |
 | --- | --- | --- | --- |
-| `/_xigexb/enroll` | 未注册设备 | `enroll`，字段 `token`、`csr` | 一次性授权和设备自己的 PEM CSR |
+| `/_xigexb/enroll` | 持报名证书的未注册设备 | `enroll`，字段 `token`、`csr` | 一次性授权和设备自己的 PEM CSR |
 | `/_xigexb/control` | 已注册设备 | `control` | 收到 `ready` 后接收心跳和工作命令 |
 | `/_xigexb/control` | 已注册设备 | `renew`，字段 `csr` | 使用当前身份申请新证书 |
 | `/_xigexb/relay` | 提供端 | `bind`，字段 `ticket` | 兑换与设备和控制连接代次绑定的一次性票据 |

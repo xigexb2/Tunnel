@@ -6,7 +6,7 @@
 
 F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源路径相对于对应上游仓库。字段、接口、默认值和配置组合按具体业务场景验收。
 
-最终完成至少满足：Rust 实现、配置/API 入口、适用的控制台操作或诊断、错误与边界场景、集成验收证据。旧协议互通状态独立记录。
+每项功能以 Rust 实现、配置或 API 入口、适用的控制台操作或诊断，以及正常与边界场景的集成验收为准。
 
 ## 2. 代理与接入能力
 
@@ -49,7 +49,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | T10 | F | OIDC 客户端 / 服务端 | auth/oidc | P3 | issuer、audience、expiry、凭据和 CA |
 | T11 | F | DNS、上行代理、本地源 IP | client/dialer | P3 | 目标解析、自定义 DNS、代理 URL、地址族 |
 | T12 | F | 连接池与传输细项 | config / transport | P3 | keepalive、timeout、包长、pool、TLS 字段 |
-| T13 | F | 文件配置与 includes | config | P1/P5 | TOML / YAML / JSON 导入、重复与未知字段 |
+| T13 | F | 文件配置与 includes | config | P1/P5 | 原生配置文件、重复与未知字段 |
 | T14 | F | 本地 Store 与代理 / visitor CRUD | client/local-api | P3 | 持久化、重载、启停、所有权与恢复 |
 | T15 | F | 日志、独立 metrics 与诊断 | telemetry；诊断页 | P1/P6 | 级别、输出、保留、认证、端口隔离 |
 | T16 | F | Feature gates、metadata、annotations | domain/config | P3 | 能力声明、未知 gate、元数据透传 |
@@ -58,7 +58,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 
 来源：`pkg/config/v1/client.go`、`server.go`、`common.go`、`store.go`、`client/http/controller.go`、`pkg/auth/`、`pkg/sdk/`、`cmd/`。
 
-日志与诊断实现 Rust 对等能力，不移植 Go pprof 二进制接口。旧 INI 与历史模板等通过迁移检查逐项识别，明确转换或拒绝，不能装作成功。现代配置的字段迁移为必达项，历史配置支持范围必须列出。
+日志与诊断以原生客户端和服务端的可观测性为准。
 
 ## 4. 客户端与服务端插件
 
@@ -116,17 +116,13 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | --- | --- | --- | --- | --- | --- |
 | U01 | U | 期望 / 实际配置版本 | config-revision / outbox | P1 | 原子保存、重试、旧 revision 在途请求 / 既有连接续租、迟到回执、预留监听未接入、持久化 Commit 崩溃恢复 |
 | U02 | U | 客户端能力协商 | protocol / session | P1/P3 | 不支持配置拒绝，禁止静默降级 |
-| U03 | U | 配置归属与导入 | ownership / migration | P1/P5 | local / managed 不互相覆盖 |
+| U03 | U | 原生配置归属 | ownership | P1/P5 | 本地配置与平台托管配置各自生效 |
 | U04 | U | 64 位实时统计与批次去重 | telemetry / storage | P1/P2/P4 | 长连接、2GiB+、重放水位、JS 大整数；直连报告与中继计量分离 |
 | U05 | U | 流量总配额 | quota | P3/P6 | 持久化预留、重启不重发额度；中心硬配额强制中继 |
 | U06 | U | SQLite 默认 WAL | storage-sqlite | P1 | 短事务、busy timeout、写队列、checkpoint、备份 |
 | U07 | U | PostgreSQL 支持 | storage-postgres | P2 | 同场景、迁移、锁、重试、备份恢复 |
 | U08 | U | MySQL 支持 | storage-mysql | P2 | InnoDB、方言、排序规则、死锁、DDL 恢复 |
 | U09 | U | 跨库迁移 | migration | P5/P6 | 停新流、排空、最后统计、写入冻结、资源 ID、失败回退 |
-| U10 | U | FRP 配置迁移 | compatibility/import | P5 | 字段差异、引用关系、不可转换项 |
-| U11 | U | 中微子数据迁移 | compatibility/import | P5 | License、端口、域名、安全组、历史报表 |
-| U12 | F/U | FRP wire v1 / v2 兼容 | compatibility/frp | P5 | 可互通子集矩阵、控制 / 数据会话隔离冲突、认证、UDP、加密压缩复用 |
-| U13 | N/U | 中微子 wire 兼容 | compatibility/neutrino | P5 | 编解码、认证、TCP/UDP、连接生命周期 |
 | U14 | U | 可靠统计日志 | telemetry/journal | P6 | 磁盘满、损坏、重放、去重、水位 |
 | U15 | U | server / client 制品 | apps / release | P6 | Rust 独立运行，无 Go / Java 核心依赖 |
 | U16 | U | 两个 Docker 镜像 | deploy/docker | P6 | xigexb-tunnels / xigexb-tunnelc，amd64/arm64 |
@@ -139,7 +135,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U23 | U | 通用 Webhook 通知 | notifications/webhook；通知页 | P2 | JSON、可选 HMAC、自定义受控头、幂等键、SSRF 与重定向 |
 | U24 | U | SMTP 邮件通知 | notifications/email；通知页 | P2 | TLS / STARTTLS、认证、收件人授权、部分拒收与退信边界 |
 | U25 | U | 告警规则与可靠投递 | alerts / outbox / deliveries；告警中心 | P2/P6 | 故障 / 恢复、去重、静默、租约、防风暴、有界重试、人工重发与跨租户隔离 |
-| U26 | U | 单端口 URL 路径穿透 TCP / UDP | forwarding/web-tunnel；共享入口与映射页 | P2/P3 | 仅开 8989，多路径多内网目标；WS/WSS 和 HTTP 双流；UDP 边界、TCP 半关闭、控制 / provider 同端口回连 |
+| U26 | U | 专用业务端口 URL 路径穿透 TCP / UDP | forwarding/web-tunnel；映射页 | P2/P3 | 多路径多内网目标、UDP 边界、TCP 半关闭；控制及工作中继使用各自专用端口；HTTP 双流单列验收 |
 | U27 | U | 加密链路与完整证书生命周期 | security / pki；证书中心 | P1-P6 | 控制 / 中继 TLS 1.3+强制 mTLS、可信 CSR 注册与自动短期签发 / 密钥轮换、SAN / 用途、签发幂等与原子身份代次、P2P 身份 / 授权租约、续期、吊销清理、CA 轮换、热更新、单端口 WSS 与无明文降级 |
 | U28 | U | 自动与 Web 手动轮换 | security / rotation；证书 / 凭据中心 | P1/P2/P6 | 定时与点击同一状态机、资源代次、重复 / 冲突、真实进度、取消 / 重试、撤旧和外部能力限制 |
 
@@ -158,7 +154,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | 行为差异 | 默认值、增强安全策略、平台限制、迁移规则 |
 | 组合覆盖 | 代理类型 × 传输 × 认证 × 压缩 / 加密 |
 | 验收证据 | 集成场景记录、日志摘要、压测条件 |
-| 兼容状态 | 原生实现完成与旧协议互通分别标记 |
+| 验收状态 | 记录原生客户端与服务端的实际结果 |
 
 支持矩阵应明确不成立的组合：例如 HTTPS 透传不能修改明文 HTTP 头；UDP 数据报与 TCP 字节流不是同一语义；操作系统不支持 TUN 时不能假装启动成功。
 
