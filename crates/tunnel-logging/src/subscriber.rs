@@ -1,0 +1,111 @@
+//! 为两个进程统一配置控制台与文件日志。
+
+use crate::RollingFile;
+use clap::{Args, ValueEnum};
+use std::{io, path::PathBuf};
+use tracing::Level;
+use tracing_subscriber::{Layer, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt};
+
+#[derive(Args)]
+pub struct LogArgs {
+    /// 文件日志目录，省略时只写标准输出
+    #[arg(long, global = true, env = "XIGEXB_LOG_DIR", value_name = "DIR")]
+    log_dir: Option<PathBuf>,
+    /// 最低日志级别，默认 info
+    #[arg(long, global = true, env = "XIGEXB_LOG_LEVEL", value_enum)]
+    log_level: Option<LogLevel>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl LogLevel {
+    const fn as_tracing(self) -> Level {
+        match self {
+            Self::Debug => Level::DEBUG,
+            Self::Info => Level::INFO,
+            Self::Warn => Level::WARN,
+            Self::Error => Level::ERROR,
+        }
+    }
+}
+
+pub struct ProcessLog(Option<RollingFile>);
+
+impl LogArgs {
+    pub fn init(&self, active_name: &str, long_running: bool) -> io::Result<ProcessLog> {
+        let file = self
+            .log_dir
+            .as_ref()
+            .map(|directory| {
+                let path = directory.join(active_name);
+                RollingFile::open(&path).map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!("打开日志 {} 失败：{error}", path.display()),
+                    )
+                })
+            })
+            .transpose()?;
+        let level = self
+            .log_level
+            .or_else(|| {
+                let value = std::env::var("RUST_LOG").ok()?;
+                LogLevel::from_str(&value, true).ok()
+            })
+            .unwrap_or(LogLevel::Info)
+            .as_tracing();
+        let writes_file = file.is_some();
+        let terminal = tracing_subscriber::fmt::layer().with_filter(filter_fn(move |metadata| {
+            !writes_file || *metadata.level() == Level::ERROR
+        }));
+        let archive = file.as_ref().map(|writer| {
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(writer.clone())
+        });
+        tracing_subscriber::registry()
+            .with(terminal)
+            .with(archive)
+            .with(filter_fn(move |metadata| {
+                // 协议库的内部诊断可能包含口令和业务数据，两个输出都禁止开启。
+                let target = metadata.target();
+                *metadata.level() <= level
+                    && !target.starts_with("tokio_kcp::session")
+                    && !target.starts_with("tungstenite::handshake")
+                    && !target.starts_with("tungstenite::protocol")
+            }))
+            .try_init()
+            .map_err(io::Error::other)?;
+        if long_running || writes_file {
+            tracing::debug!("日志设置已生效");
+            tracing::info!("命令已启动");
+        }
+        Ok(ProcessLog(file))
+    }
+}
+
+impl ProcessLog {
+    pub fn finish<T, E>(self, result: Result<T, E>) -> Result<T, E> {
+        if result.is_err() {
+            // 命令行仍报告详细错误，避免把配置内容或凭据写入长期保存的日志。
+            tracing::error!("命令执行失败");
+        }
+        result
+    }
+}
+
+impl Drop for ProcessLog {
+    fn drop(&mut self) {
+        if let Some(writer) = self.0.take()
+            && let Err(error) = writer.shutdown()
+        {
+            eprintln!("关闭文件日志失败：{error}");
+        }
+    }
+}

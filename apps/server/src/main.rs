@@ -15,13 +15,15 @@ use std::{
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::watch};
-use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
+use tunnel_logging::LogArgs;
 use tunnel_pki as pki;
 use tunnel_transport::{TransportToken, TransportTokenGate};
 
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 服务端")]
 struct Cli {
+    #[command(flatten)]
+    log: LogArgs,
     #[command(subcommand)]
     command: Command,
 }
@@ -163,22 +165,13 @@ struct RunArgs {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let level =
-        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    // 第三方协议日志可能包含口令和业务数据，环境日志级别不能开启这些目标。
-    let output = tracing_subscriber::fmt::layer().with_filter(
-        tracing_subscriber::filter::filter_fn(|metadata| {
-            let target = metadata.target();
-            !target.starts_with("tokio_kcp::session")
-                && !target.starts_with("tungstenite::handshake")
-                && !target.starts_with("tungstenite::protocol")
-        }),
-    );
-    tracing_subscriber::registry()
-        .with(level)
-        .with(output)
-        .init();
-    match Cli::parse().command {
+    let Cli { log, command } = Cli::parse();
+    let log = log.init("server.log", matches!(command, Command::Run(_)))?;
+    log.finish(execute(command).await)
+}
+
+async fn execute(command: Command) -> Result<()> {
+    match command {
         Command::InitPki { pki, offline_root } => pki::initialize(&pki, &offline_root),
         Command::IssuePkiSuccessor {
             offline_root,

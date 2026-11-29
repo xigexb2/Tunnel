@@ -22,6 +22,9 @@ __pycache__/
 *.pdb
 *.exe
 *.log
+/logs/
+*.log.lock
+*.log.*
 .DS_Store
 Thumbs.db
 

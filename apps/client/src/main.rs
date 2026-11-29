@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::sync::watch;
-use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
+use tunnel_logging::LogArgs;
 use tunnel_protocol as protocol;
 
 mod config;
@@ -16,6 +16,8 @@ mod configured;
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 客户端")]
 struct Cli {
+    #[command(flatten)]
+    log: LogArgs,
     #[arg(long)]
     endpoint: Option<String>,
     #[arg(long)]
@@ -97,22 +99,18 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let level =
-        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    // 第三方协议日志可能包含口令和业务数据，环境日志级别不能开启这些目标。
-    let output = tracing_subscriber::fmt::layer().with_filter(
-        tracing_subscriber::filter::filter_fn(|metadata| {
-            let target = metadata.target();
-            !target.starts_with("tokio_kcp::session")
-                && !target.starts_with("tungstenite::handshake")
-                && !target.starts_with("tungstenite::protocol")
-        }),
-    );
-    tracing_subscriber::registry()
-        .with(level)
-        .with(output)
-        .init();
     let cli = Cli::parse();
+    let log = cli.log.init(
+        "client.log",
+        matches!(
+            &cli.command,
+            Command::Run { .. } | Command::Provider { .. } | Command::Visit { .. }
+        ),
+    )?;
+    log.finish(execute(cli).await)
+}
+
+async fn execute(cli: Cli) -> Result<()> {
     match &cli.command {
         Command::Run {
             config,
