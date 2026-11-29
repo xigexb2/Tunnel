@@ -90,7 +90,7 @@ pub(super) async fn create_mapping(
         result["access_key"] = json!(secret);
         state
             .history
-            .operation(owner, &row.path, "private_access_created", "success");
+            .operation(owner, &row.path, "create_private", "success");
     }
     if row.port.is_some() {
         native.publish(&state, owner, row, change).await;

@@ -100,7 +100,7 @@ async fn remove(
     state.history.operation(
         &account.username,
         &input.path,
-        "visitor_access_removed",
+        "revoke_visitor_grant",
         "success",
     );
     Ok(Json(json!({ "deleted": true })))

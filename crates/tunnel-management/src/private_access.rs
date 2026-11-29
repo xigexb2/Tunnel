@@ -42,6 +42,6 @@ async fn rotate(
     state.stop_route(owner, &target.path).await;
     state
         .history
-        .operation(owner, &target.path, "private_access_rotated", "success");
+        .operation(owner, &target.path, "rotate_private", "success");
     Ok(Json(json!({ "access_key": access_key })))
 }
