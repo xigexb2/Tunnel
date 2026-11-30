@@ -4,7 +4,7 @@ use tunnel_client_runtime as forward;
 use tunnel_device_identity as identity;
 
 use anyhow::{Result, ensure};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::{
     io::{self, Write},
     net::{IpAddr, SocketAddr},
@@ -14,6 +14,7 @@ use std::{
 use tokio::sync::{mpsc, watch};
 use tunnel_logging::LogArgs;
 
+mod config;
 mod device_runtime;
 mod dial_args;
 #[path = "config/endpoints.rs"]
@@ -23,6 +24,9 @@ mod relay_args;
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 客户端")]
 struct Cli {
+    /// 客户端启动配置文件，支持相对路径 includes
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
     #[command(flatten)]
     log: LogArgs,
     #[arg(long)]
@@ -47,7 +51,7 @@ struct Cli {
     #[arg(long)]
     upstream_proxy_file: Option<PathBuf>,
     /// 未配置显式上行代理时读取进程的代理环境变量
-    #[arg(long)]
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value_t = false)]
     use_environment_proxy: bool,
     #[command(subcommand)]
     command: Command,
@@ -76,13 +80,13 @@ struct RelayConfig {
     #[arg(long)]
     relay_endpoint: Option<String>,
     /// 额外工作中继地址，可按协议重复提供
-    #[arg(long = "relay-alternate-endpoint", requires = "relay_endpoint")]
+    #[arg(long = "relay-alternate-endpoint")]
     relay_endpoints: Vec<String>,
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=i64::from(forward::MAX_RELAY_POOL_SIZE)))]
     relay_pool_size: u8,
-    #[arg(long, requires = "relay_endpoint")]
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value_t = false)]
     relay_multiplex: bool,
-    #[arg(long, requires = "relay_endpoint")]
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value_t = false)]
     relay_compression: bool,
     #[command(flatten)]
     relay_tuning: relay_args::ClientTuningArgs,
@@ -90,6 +94,13 @@ struct RelayConfig {
 
 impl RelayConfig {
     fn resolve(self, config: &identity::Config) -> Result<Option<forward::RelayOptions>> {
+        ensure!(
+            self.relay_pool_size <= forward::MAX_RELAY_POOL_SIZE,
+            "工作连接池不能超过 {} 条",
+            forward::MAX_RELAY_POOL_SIZE
+        );
+        let tuning: forward::RelayClientTuning = self.relay_tuning.into();
+        tuning.validate()?;
         endpoints::validate_relay_endpoints(
             &config.dial,
             &config.endpoint,
@@ -98,14 +109,15 @@ impl RelayConfig {
             &self.relay_endpoints,
         )?;
         ensure!(
-            self.relay_endpoint.is_some() || self.relay_pool_size == 0,
-            "工作连接池需要配置中继地址"
+            self.relay_endpoint.is_some()
+                || (self.relay_pool_size == 0 && !self.relay_multiplex && !self.relay_compression),
+            "中继连接池、复用和压缩需要配置中继地址"
         );
         Ok(self.relay_endpoint.map(|endpoint| forward::RelayOptions {
             endpoint,
             additional_endpoints: self.relay_endpoints,
             pool_size: self.relay_pool_size,
-            tuning: self.relay_tuning.into(),
+            tuning,
             features: forward::RelayFeatures {
                 multiplex: self.relay_multiplex,
                 compression: self.relay_compression,
@@ -116,7 +128,11 @@ impl RelayConfig {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    if let Some(file) = cli.config.take() {
+        config::load(&file)?.apply(&mut cli, &matches)?;
+    }
     let log = cli
         .log
         .init("client.log", matches!(&cli.command, Command::Run(_)))?;

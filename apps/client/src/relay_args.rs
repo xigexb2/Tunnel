@@ -7,31 +7,31 @@ use tunnel_client_runtime::{RelayClientTuning, RelayTransportTuning};
 pub(super) struct ClientTuningArgs {
     /// 认证工作中继的总拨号预算（毫秒）
     #[arg(long, default_value_t = 10000)]
-    relay_dial_timeout_ms: u32,
+    pub(super) relay_dial_timeout_ms: u32,
     /// 连接池空闲工作流的保留时间（毫秒）
     #[arg(long, default_value_t = 3000)]
-    relay_pool_idle_ms: u16,
+    pub(super) relay_pool_idle_ms: u16,
     /// 连接池定时检查与补充失败后的退避间隔（毫秒）
     #[arg(long, default_value_t = 500)]
-    relay_pool_refill_ms: u16,
+    pub(super) relay_pool_refill_ms: u16,
     /// 提供端每条 Yamux 承载最多累计打开的工作流数
     #[arg(long, default_value_t = 32)]
-    relay_yamux_max_streams: u8,
+    pub(super) relay_yamux_max_streams: u8,
     /// 工作中继 TCP 空闲多久开始保活，0 表示关闭
     #[arg(long, default_value_t = 0)]
-    relay_tcp_keepalive_secs: u16,
+    pub(super) relay_tcp_keepalive_secs: u16,
     /// QUIC 工作中继空闲超时（秒）
     #[arg(long, default_value_t = 300)]
-    relay_quic_idle_timeout_secs: u16,
+    pub(super) relay_quic_idle_timeout_secs: u16,
     /// QUIC 保活间隔（秒），0 表示关闭
     #[arg(long)]
-    relay_quic_keepalive_secs: Option<u16>,
+    pub(super) relay_quic_keepalive_secs: Option<u16>,
     /// KCP 工作中继 MTU（字节）
     #[arg(long, default_value_t = 1200)]
-    relay_kcp_mtu: u16,
+    pub(super) relay_kcp_mtu: u16,
     /// KCP 工作中继空闲超时（秒）
     #[arg(long, default_value_t = 300)]
-    relay_kcp_idle_timeout_secs: u16,
+    pub(super) relay_kcp_idle_timeout_secs: u16,
 }
 
 impl From<ClientTuningArgs> for RelayClientTuning {
