@@ -2,13 +2,15 @@
 
 use crate::{Backend, Database};
 use anyhow::{Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{Any, Execute, FromRow, QueryBuilder};
 use uuid::Uuid;
 
 mod direct;
+mod journal;
 mod report;
 pub use direct::{DirectTransfer, flow_buckets};
+pub(crate) use journal::FLOW_JOURNAL_SCHEMA;
 pub use report::{ReportFilter, ReportPosition, ReportRow};
 
 pub(crate) const HISTORY_SCHEMA: &str = r#"
@@ -48,7 +50,7 @@ CREATE TABLE IF NOT EXISTS operation_job_runs (
 );
 "#;
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Deserialize, Serialize)]
 pub struct Sample {
     pub up: i64,
     pub down: i64,
@@ -116,11 +118,26 @@ pub struct JobRun {
 
 impl Database {
     pub async fn save_flow_batch(&self, batch: &FlowBatch) -> Result<()> {
+        self.save_collected_flow(batch, None).await
+    }
+
+    pub async fn save_journaled_flow(&self, source: Uuid, batch: &FlowBatch) -> Result<()> {
+        self.save_collected_flow(batch, Some(source)).await
+    }
+
+    async fn save_collected_flow(&self, batch: &FlowBatch, source: Option<Uuid>) -> Result<()> {
         if batch.data.is_empty() {
             return Ok(());
         }
         let mut tx = self.pool.begin().await?;
         let id = batch.id.to_string();
+        // 确认水位和时间桶同事务提交，独立于普通批次去重记录的保留期。
+        if let Some(source) = source
+            && !self.advance_flow_journal(&mut tx, source, &id).await?
+        {
+            tx.rollback().await?;
+            return Ok(());
+        }
         let clause = match self.backend {
             Backend::Mysql => "INSERT IGNORE INTO flow_batches(id,sampled_at) VALUES(?,?)",
             _ => "INSERT INTO flow_batches(id,sampled_at) VALUES(?,?) ON CONFLICT(id) DO NOTHING",
@@ -131,6 +148,7 @@ impl Database {
             .execute(&mut *tx)
             .await?;
         if claimed.rows_affected() == 0 {
+            tx.commit().await?;
             return Ok(());
         }
         let suffix = match self.backend {

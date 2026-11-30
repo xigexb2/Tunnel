@@ -1,6 +1,7 @@
 //! 流量与审计后台写入，任务通过固定处理器执行。
 
 mod api;
+mod journal;
 
 use anyhow::{Context, Result, ensure};
 use chrono::DateTime;
@@ -9,13 +10,14 @@ use croner::{
     Cron,
     parser::{CronParser, Seconds, Year},
 };
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::{MissedTickBehavior, interval};
 use tunnel_session::{State, history::now_ms};
 use tunnel_storage::history::{FlowBatch, JobRun, OperationJob, flow_buckets};
 use uuid::Uuid;
 
 pub(super) use api::routes;
+pub use journal::Journal;
 
 const REPORT_ZONE: &str = "Asia/Shanghai";
 const DEFINITIONS: [(&str, &str); 2] = [("collect", "0 */1 * * * ?"), ("retention", "0 0 1 * * ?")];
@@ -69,7 +71,17 @@ fn next_due(expression: &str, zone: &str, after: i64) -> Result<i64> {
         .unwrap_or(0))
 }
 
-pub async fn initialize(state: &State) -> Result<()> {
+pub async fn initialize(state: &State, path: Option<PathBuf>) -> Result<Option<Arc<Journal>>> {
+    let journal = if let Some(path) = path {
+        let (journal, recovered) = Journal::open(path, &state.db).await?;
+        if let Some(batch) = recovered {
+            tracing::info!(batch = %batch.id, "重放未确认的流量统计批次");
+            save_flow(state, Some(&journal), batch).await?;
+        }
+        Some(journal)
+    } else {
+        None
+    };
     let now = now_ms();
     state.db.recover_jobs(now).await?;
     for (id, cron) in DEFINITIONS {
@@ -85,10 +97,10 @@ pub async fn initialize(state: &State) -> Result<()> {
             })
             .await?;
     }
-    Ok(())
+    Ok(journal)
 }
 
-pub async fn run(state: Arc<State>) {
+pub async fn run(state: Arc<State>, journal: Option<Arc<Journal>>) {
     let mut timer = interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -103,14 +115,15 @@ pub async fn run(state: Arc<State>) {
         if dropped != 0 {
             tracing::warn!(dropped, "审计队列达到容量上限");
         }
-        if let Err(error) = run_due(&state).await {
+        if let Err(error) = run_due(&state, journal.as_ref()).await {
             tracing::warn!(%error, "无法调度后台任务");
         }
     }
 }
 
-pub async fn flush(state: &State) {
-    if let Err(error) = tokio::try_join!(flush_audit(state), collect(state)) {
+pub async fn flush(state: &State, journal: Option<&Arc<Journal>>) {
+    let (audit, flow) = tokio::join!(flush_audit(state), collect(state, journal));
+    if let Err(error) = audit.and(flow) {
         tracing::warn!(%error, "关机时历史数据写入失败");
     }
 }
@@ -127,29 +140,48 @@ async fn flush_audit(state: &State) -> Result<()> {
     Ok(())
 }
 
-async fn collect(state: &State) -> Result<()> {
+async fn collect(state: &State, journal: Option<&Arc<Journal>>) -> Result<()> {
     let mut pending = state.history.pending_flow.lock().await;
     if let Some(batch) = pending.as_ref() {
-        state.db.save_flow_batch(batch).await?;
+        save_flow(state, journal, batch.clone()).await?;
         *pending = None;
     }
     let now = now_ms();
     let buckets = flow_buckets(now)?;
     let samples = state.history.take_samples().await;
     if !samples.is_empty() {
-        let batch = pending.insert(FlowBatch {
+        let batch = Arc::new(FlowBatch {
             id: Uuid::new_v4(),
             at: now,
             buckets,
             data: samples,
         });
-        state.db.save_flow_batch(batch).await?;
+        *pending = Some(batch.clone());
+        save_flow(state, journal, batch).await?;
         *pending = None;
     }
     Ok(())
 }
 
-async fn run_due(state: &State) -> Result<()> {
+async fn save_flow(
+    state: &State,
+    journal: Option<&Arc<Journal>>,
+    batch: Arc<FlowBatch>,
+) -> Result<()> {
+    if let Some(journal) = journal {
+        journal.persist(batch.clone()).await?;
+        state
+            .db
+            .save_journaled_flow(journal.source(), &batch)
+            .await?;
+        journal.acknowledge(batch.id).await?;
+    } else {
+        state.db.save_flow_batch(&batch).await?;
+    }
+    Ok(())
+}
+
+async fn run_due(state: &State, journal: Option<&Arc<Journal>>) -> Result<()> {
     let Ok(_guard) = state.history.jobs.try_lock() else {
         return Ok(());
     };
@@ -163,12 +195,17 @@ async fn run_due(state: &State) -> Result<()> {
     {
         // 停机期间错过的时间点合并执行一次，下一次从当前时刻计算。
         let next = next_due(&job.cron, &job.timezone, now)?;
-        execute(state, &job, Some(next)).await?;
+        execute(state, &job, Some(next), journal).await?;
     }
     Ok(())
 }
 
-async fn execute(state: &State, job: &OperationJob, next: Option<i64>) -> Result<Option<JobRun>> {
+async fn execute(
+    state: &State,
+    job: &OperationJob,
+    next: Option<i64>,
+    journal: Option<&Arc<Journal>>,
+) -> Result<Option<JobRun>> {
     let now = now_ms();
     let id = Uuid::new_v4().to_string();
     let mut run = JobRun {
@@ -190,7 +227,9 @@ async fn execute(state: &State, job: &OperationJob, next: Option<i64>) -> Result
         return Ok(None);
     }
     let result = match job.id.as_str() {
-        "collect" => collect(state).await.map(|_| "流量统计已提交".to_owned()),
+        "collect" => collect(state, journal)
+            .await
+            .map(|_| "流量统计已提交".to_owned()),
         "retention" => state
             .db
             .clean_history(now)

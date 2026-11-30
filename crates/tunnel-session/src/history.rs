@@ -22,7 +22,7 @@ pub struct History {
     devices: RwLock<DeviceTraffic>,
     events: Mutex<VecDeque<AuditRow>>,
     pub jobs: tokio::sync::Mutex<()>,
-    pub pending_flow: tokio::sync::Mutex<Option<FlowBatch>>,
+    pub pending_flow: tokio::sync::Mutex<Option<Arc<FlowBatch>>>,
     pub pending_audit: tokio::sync::Mutex<Vec<AuditRow>>,
     pub audit_dropped: AtomicU64,
 }

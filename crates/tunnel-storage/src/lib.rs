@@ -56,6 +56,7 @@ impl Database {
             device_rotation::SCHEMA,
             gateway_rotation::GATEWAY_ROTATION_SCHEMA,
             history::HISTORY_SCHEMA,
+            history::FLOW_JOURNAL_SCHEMA,
             resources::RESOURCE_SCHEMA,
             visitor_operations::VISITOR_SCHEMA,
             private_access::PRIVATE_SCHEMA,

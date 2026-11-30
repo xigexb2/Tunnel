@@ -103,6 +103,9 @@ pub(crate) struct RunArgs {
     admin: SocketAddr,
     #[command(flatten)]
     metrics: metrics::Args,
+    /// 持久化待确认的流量统计批次，目录由单个服务进程独占
+    #[arg(long, env = "XIGEXB_FLOW_JOURNAL", value_name = "DIR")]
+    flow_journal: Option<PathBuf>,
     #[arg(long, default_value = "web/console/dist")]
     web: PathBuf,
 }
@@ -136,6 +139,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         native_max_ports_per_provider,
         admin: admin_addr,
         metrics,
+        flow_journal,
         web,
     } = args;
     ensure!(admin_addr.ip().is_loopback(), "管理后台只能绑定回环地址");
@@ -225,6 +229,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let relay_listeners = gateway::RelayListeners::bind(quic_relay, kcp_relay, &relay_tls).await?;
     let (p2p, probe_socket) = gateway::P2pIngress::bind(p2p_probe, p2p_advertise).await?;
     let state = Arc::new(state::State::new(db, issuer.clone()));
+    let journal = admin::initialize_history(&state, flow_journal).await?;
     state.restore_route_bandwidth().await?;
     state
         .p2p_enabled
@@ -237,7 +242,16 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         }
     })));
     native.restore(&state).await?;
-    admin::initialize_history(&state).await?;
+    let management_router = admin::router(state.clone(), native.clone(), web)
+        .layer(axum::Extension(notification_cipher))
+        .layer(axum::Extension(rotation.clone()))
+        .layer(axum::Extension(public_endpoints))
+        .layer(axum::Extension(token.status()));
+    let management_router = if let Some(journal) = &journal {
+        management_router.layer(axum::Extension(journal.clone()))
+    } else {
+        management_router
+    };
     if let Some(enrollment) = &enrollment {
         tracing::info!(enroll = %enrollment.local_addr()?, "注册入口已启动");
     }
@@ -265,8 +279,8 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
             metrics_finished = true;
             result
         },
-        result = axum::serve(management, admin::router(state.clone(), native.clone(), web).layer(axum::Extension(notification_cipher)).layer(axum::Extension(rotation.clone())).layer(axum::Extension(public_endpoints)).layer(axum::Extension(token.status())).into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
-        _ = admin::run_history(state.clone()) => Ok(()),
+        result = axum::serve(management, management_router.into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
+        _ = admin::run_history(state.clone(), journal.clone()) => Ok(()),
         _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone()) => Ok(()),
         result = signal::shutdown() => result,
         _ = rotation.clone().run(&state.db) => Ok(()),
@@ -279,7 +293,10 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     };
     let _ = tokio::join!(
         drain_metrics,
-        tokio::time::timeout(Duration::from_secs(5), admin::flush_history(&state))
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            admin::flush_history(&state, journal.as_ref())
+        )
     );
     result
 }

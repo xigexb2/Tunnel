@@ -2,7 +2,7 @@
 
 mod traffic;
 
-use super::{DEFINITIONS, execute, next_times};
+use super::{DEFINITIONS, Journal, execute, next_times};
 use crate::{Api, ApiError, accounts::auth, failure, write_guard};
 use axum::{
     Json, Router,
@@ -150,6 +150,7 @@ async fn update(
 
 async fn run(
     AppState(state): AppState<Arc<State>>,
+    journal: Option<axum::Extension<Arc<Journal>>>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Api {
@@ -167,7 +168,9 @@ async fn run(
         .await
         .map_err(failure)?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "任务不存在"))?;
-    let result = execute(&state, &job, None).await.map_err(failure)?;
+    let result = execute(&state, &job, None, journal.as_ref().map(|entry| &entry.0))
+        .await
+        .map_err(failure)?;
     drop(guard);
     let run = result.ok_or(ApiError(
         StatusCode::CONFLICT,
