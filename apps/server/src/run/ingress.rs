@@ -21,6 +21,7 @@ impl IngressListeners {
         tls: watch::Receiver<gateway::Tls>,
         p2p: Arc<gateway::P2pIngress>,
         token: TransportTokenGate,
+        hooks: gateway::ServerHooks,
     ) -> Result<()> {
         use gateway::Role;
         let registration = async {
@@ -40,13 +41,14 @@ impl IngressListeners {
         };
         tokio::try_join!(
             registration,
-            gateway::run_with_p2p(
+            gateway::run_with_hooks(
                 self.control,
                 state.clone(),
                 tls.clone(),
                 Role::Control,
                 p2p.clone(),
-                token.clone()
+                token.clone(),
+                hooks,
             ),
             gateway::run(
                 self.relay,

@@ -37,12 +37,14 @@ mod p2p;
 mod private_access;
 mod public_ingress;
 mod relay;
+mod server_hooks;
 pub use datagram_relay::RelayListeners;
 pub use native::{NativeConfig, NativeIngress, PortChange, PortError};
 pub use p2p::P2pIngress;
 use private_access::{VisitRequest, authorize_visit};
 pub use public_ingress::{HealthSnapshot, PublicEndpoints, PublicListeners};
 use relay::{FlowMetrics, Mode, relay};
+pub use server_hooks::ServerHooks;
 pub use tunnel_transport::TransportTokenStatus;
 
 #[derive(Clone, Copy, Debug)]
@@ -110,6 +112,28 @@ pub async fn run_with_p2p(
     p2p: Arc<P2pIngress>,
     token: wire::TransportTokenGate,
 ) -> Result<()> {
+    run_with_hooks(
+        listener,
+        state,
+        tls,
+        role,
+        p2p,
+        token,
+        ServerHooks::default(),
+    )
+    .await
+}
+
+/// 启动独立入口并为控制会话应用服务端准入钩子
+pub async fn run_with_hooks(
+    listener: TcpListener,
+    state: Arc<State>,
+    tls: watch::Receiver<Tls>,
+    role: Role,
+    p2p: Arc<P2pIngress>,
+    token: wire::TransportTokenGate,
+    hooks: ServerHooks,
+) -> Result<()> {
     let slots = Arc::new(Semaphore::new(1024));
     let mut tasks = JoinSet::new();
     loop {
@@ -121,9 +145,10 @@ pub async fn run_with_p2p(
                 let p2p = p2p.clone();
                 let config = tls.borrow().clone();
                 let token = token.clone();
+                let hooks = hooks.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = accept(tcp, state, config, role, &p2p, &token).await {
+                    if let Err(error) = accept(tcp, state, config, role, &p2p, &token, &hooks).await {
                         tracing::debug!(%error, "网关连接已结束");
                     }
                 });
@@ -153,6 +178,7 @@ async fn accept(
     role: Role,
     p2p: &P2pIngress,
     token: &wire::TransportTokenGate,
+    hooks: &ServerHooks,
 ) -> Result<()> {
     let source = tcp.peer_addr()?;
     let local_port = tcp.local_addr()?.port();
@@ -304,7 +330,7 @@ async fn accept(
                 fingerprint,
                 expires,
                 (capabilities, device_use),
-                source,
+                (source, hooks),
             )
             .await
         }
@@ -407,23 +433,33 @@ async fn control(
     fingerprint: String,
     expires: i64,
     (capabilities, device_use): (ControlCapabilities, DeviceUse),
-    source: std::net::SocketAddr,
+    (source, hooks): (SocketAddr, &ServerHooks),
 ) -> Result<()> {
+    let owner = state
+        .db
+        .device_owner(&device.id)
+        .await?
+        .context("设备未关联账号")?;
+    if !server_hooks::confirm_login(
+        hooks,
+        &state,
+        &mut socket,
+        &device,
+        &owner,
+        &device_use,
+        source,
+    )
+    .await?
+    {
+        return Ok(());
+    }
+    ensure!(pki::now() < expires, "控制证书已过期");
     let (tx, mut rx) = mpsc::channel(32);
     let generation = Uuid::new_v4();
     let identity_generation = state
         .db
         .confirm_device_identity(&device.id, &fingerprint)
         .await?;
-    let owner = state
-        .db
-        .device_owner(&device.id)
-        .await?
-        .context("设备未关联账号")?;
-    let mut audit =
-        state
-            .history
-            .connection(owner, device.id.clone(), source, generation, SUBPROTOCOL);
     let mut end_reason = "peer_closed";
     {
         let mut controls = state.controls.lock().await;
@@ -447,6 +483,10 @@ async fn control(
             },
         );
     }
+    let mut audit =
+        state
+            .history
+            .connection(owner, device.id.clone(), source, generation, SUBPROTOCOL);
     let result = async {
         wire::send(&mut socket, &Response::Ready).await?;
         let mut tick = interval(Duration::from_secs(3));
