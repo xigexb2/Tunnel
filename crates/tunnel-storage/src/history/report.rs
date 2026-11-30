@@ -16,6 +16,13 @@ pub struct ReportRow {
     pub unsettled: i64,
 }
 
+#[derive(FromRow)]
+struct DirectReportRow {
+    #[sqlx(flatten)]
+    row: ReportRow,
+    finishes: i64,
+}
+
 impl ReportRow {
     pub fn has_recorded_bytes(&self, direct: bool) -> bool {
         !direct || self.unsettled == 0 || self.bytes_up != 0 || self.bytes_down != 0
@@ -45,7 +52,7 @@ pub struct ReportPosition<'a> {
 impl Database {
     pub async fn flow_report(&self, input: ReportFilter<'_>) -> Result<Vec<ReportRow>> {
         let statement = if input.direct {
-            "SELECT owner,device,bucket,bytes_up,bytes_down,bytes_up-bytes_up AS datagrams_up,bytes_down-bytes_down AS datagrams_down,starts-finishes AS unsettled FROM flow_direct_history WHERE period="
+            "SELECT owner,device,bucket,bytes_up,bytes_down,bytes_up-bytes_up AS datagrams_up,bytes_down-bytes_down AS datagrams_down,starts AS unsettled,finishes FROM flow_direct_history WHERE period="
         } else {
             "SELECT owner,device,bucket,bytes_up,bytes_down,datagrams_up,datagrams_down,bytes_up-bytes_up AS unsettled FROM flow_history WHERE period="
         };
@@ -94,6 +101,22 @@ impl Database {
             .take_arguments()
             .map_err(sqlx::Error::Encode)?
             .context("缺少历史查询参数")?;
+        if input.direct {
+            let rows: Vec<DirectReportRow> = sqlx::query_as_with(&adapted, arguments)
+                .fetch_all(&self.pool)
+                .await?;
+            // 只校验本页的计数，避免数据库在应用排序和行数上限之前计算差值。
+            return rows
+                .into_iter()
+                .map(|DirectReportRow { mut row, finishes }| {
+                    row.unsettled = row
+                        .unsettled
+                        .checked_sub(finishes)
+                        .context("直连流量未结算计数超出范围")?;
+                    Ok(row)
+                })
+                .collect();
+        }
         Ok(sqlx::query_as_with(&adapted, arguments)
             .fetch_all(&self.pool)
             .await?)
