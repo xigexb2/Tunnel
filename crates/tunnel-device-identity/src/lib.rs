@@ -15,6 +15,7 @@ use tunnel_transport as wire;
 use uuid::Uuid;
 
 pub use wire::{DialConfig, TransportToken, UpstreamProxy};
+pub mod mapping_source;
 
 /// 绑定证书、私钥和本代的共享 TLS 配置。
 pub struct ActiveIdentity {

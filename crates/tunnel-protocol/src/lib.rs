@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub mod bandwidth;
 pub mod control_auth;
 pub mod frame;
+pub mod mapping_source;
 pub mod p2p;
 pub mod proxy_protocol;
 pub mod relay_auth;
@@ -94,6 +95,9 @@ pub fn valid_private_secret(secret: &str) -> bool {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    PublishMapping {
+        publication: mapping_source::Publish,
+    },
     ConfigSnapshot {
         message: snapshot::Ack,
     },
@@ -142,6 +146,12 @@ pub enum Request {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
+    MappingPublished {
+        revision: i64,
+    },
+    MappingPublishRejected {
+        reason: mapping_source::Rejection,
+    },
     ConfigSnapshot {
         message: snapshot::Command,
     },

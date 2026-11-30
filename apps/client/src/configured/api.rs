@@ -1,6 +1,6 @@
 //! 回环管理入口的共享认证、路由和进程控制
 
-use super::{Supervisor, local_auth::digest, provider_targets, visitor_writes};
+use super::{Supervisor, local_auth::digest, provider_mappings, provider_targets, visitor_writes};
 use crate::config;
 use axum::{
     Json, Router,
@@ -33,6 +33,7 @@ pub(super) fn router(
         .route("/api/v1/status", get(status))
         .merge(visitor_writes::router())
         .merge(provider_targets::router())
+        .merge(provider_mappings::router())
         .route("/api/v1/stop", post(stop))
         .with_state(ApiState {
             supervisor,

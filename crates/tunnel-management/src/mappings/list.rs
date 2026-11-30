@@ -2,7 +2,7 @@
 
 use super::{
     Api, AppState, Arc, Extension, HeaderMap, Json, NativeIngress, Permission, State, Value, auth,
-    failure, lifecycle, view,
+    failure, lifecycle, ownership, view,
 };
 use std::collections::HashMap;
 
@@ -13,17 +13,22 @@ pub(crate) async fn mappings(
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let _guard = state.mapping_gate.read().await;
-    let (mut rows, ports, changes, extra_providers) = tokio::try_join!(
+    let (mut rows, ports, changes, extra_providers, ownerships) = tokio::try_join!(
         state.db.mappings(&account.username),
         state.db.native_mappings(&account.username),
         state.db.mapping_changes(&account.username),
         state.db.native_mapping_providers(&account.username),
+        state.db.mapping_ownerships(&account.username),
     )
     .map_err(failure)?;
     rows.extend(ports);
     let changes: HashMap<_, _> = changes
         .iter()
         .map(|change| (change.desired.path.as_str(), change))
+        .collect();
+    let ownerships: HashMap<_, _> = ownerships
+        .iter()
+        .map(|source| (source.path.as_str(), source))
         .collect();
     rows.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let mut response = Vec::with_capacity(rows.len());
@@ -40,6 +45,11 @@ pub(crate) async fn mappings(
             lifecycle::view(changes.get(row.path.as_str()).copied()).as_object(),
         ) {
             fields.extend(config.clone());
+            if let Some(source) =
+                ownership::view(ownerships.get(row.path.as_str()).copied()).as_object()
+            {
+                fields.extend(source.clone());
+            }
         }
         response.push(item);
     }

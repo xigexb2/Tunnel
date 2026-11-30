@@ -18,6 +18,7 @@ use tunnel_session::State;
 use tunnel_storage as store;
 use tunnel_transport::{self as wire, Io, Socket};
 
+mod local_mapping;
 mod native_control;
 mod websocket;
 
@@ -178,6 +179,21 @@ pub(super) async fn accept(
         .min(server_expires)
         .min(oidc_expiry.unwrap_or(i64::MAX));
     match request {
+        Request::PublishMapping { publication } if path == CONTROL => {
+            local_mapping::publish(
+                &state,
+                socket,
+                local_mapping::Publisher {
+                    device: &device,
+                    fingerprint: &fingerprint,
+                    device_use: &device_use,
+                    expires,
+                },
+                hooks,
+                publication,
+            )
+            .await
+        }
         Request::Renew { csr } if path == CONTROL => {
             let result = state
                 .db

@@ -26,6 +26,7 @@ use tunnel_device_identity::{ActiveIdentity, Config};
 mod api;
 mod local_auth;
 mod management_client;
+mod provider_mappings;
 mod provider_targets;
 mod visitor_writes;
 mod visitors;

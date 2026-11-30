@@ -60,6 +60,7 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .route("/api/v1/mappings/{*path}", patch(toggle).put(update_mapping).delete(delete_mapping))
         .merge(mappings::plan::router())
         .merge(mappings::lifecycle::router())
+        .merge(mappings::ownership::router())
         .merge(bandwidth::router())
         .merge(mappings::quota::router())
         .merge(native_backends::router())

@@ -42,6 +42,16 @@ pub(crate) async fn toggle(
     if find(&state, owner, &path).await? != snapshot {
         return Err(ApiError(StatusCode::CONFLICT, "映射已变更，请刷新后重试"));
     }
+    if row.label != snapshot.label
+        && state
+            .db
+            .mapping_ownership(owner, &path)
+            .await
+            .map_err(failure)?
+            .is_some()
+    {
+        row.label.clone_from(&snapshot.label);
+    }
     if row.port.is_some() {
         let change = reserve(&state, &native, owner, &row).await?;
         if changed {

@@ -16,6 +16,7 @@ use tunnel_storage::{self as store, Mapping};
 mod activation;
 pub(crate) mod lifecycle;
 mod list;
+pub(crate) mod ownership;
 pub(super) mod plan;
 pub(crate) mod quota;
 pub(crate) mod relay;

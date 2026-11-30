@@ -7,6 +7,7 @@ use tunnel_protocol::proxy_protocol::Version;
 
 mod declarative;
 pub(crate) mod lifecycle;
+pub(crate) mod ownership;
 pub(crate) mod relay_protocol;
 pub(crate) mod route_quota;
 

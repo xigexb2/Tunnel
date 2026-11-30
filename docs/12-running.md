@@ -113,6 +113,12 @@ SUDP 的本地入口使用 UDP，多个来源分别保持会话和数据报边�
 
 提供端可配置 `provider_store_file = "store/targets.json"` 和 `provider_store_allow = ["127.0.0.1:6379", "[::1]:6379"]`。预先创建存储的父目录并设置独立的 `relay_endpoint`。通过同一个回环管理入口访问 `GET /api/v1/provider/targets` 查看来自主文件、包含项、插件和存储的许可目标。对集合发出 POST 新增记录，对 `/api/v1/provider/targets/{address}` 执行 PUT、PATCH 和 DELETE 分别替换、启停和删除存储记录。对地址使用百分号编码。POST 和 PUT 使用 `{"target":"127.0.0.1:6379","enabled":true}`，PATCH 仅传 `enabled`。API 写入受主文件的精确地址清单约束。网关仍负责管理实际映射，本地撤回许可应用于新连接，现有连接继续排空。
 
+现有的设备业务 TCP 和 UDP 映射可把名称和内网目标委托给该映射的提供端。先在平台读取 `GET /api/v1/mapping-ownership/redis`，然后用同一路径提交 PUT，发送 `{"source":"local","expected_revision":"7","allowed_targets":["127.0.0.1:6379"]}`。用 GET 返回的版本替换示例中的数字。目标必须是精确的 IP 和端口。交接递增配置版本，接口返回新的 `desired_revision`。平台仍负责设备、路径、业务类型、访问权限和紧急停用。
+
+提供端启用 `provider_store_file` 和回环管理后，用本机 Bearer 令牌请求 `PUT /api/v1/provider/mappings/redis`，发送 `{"expected_revision":"8","label":"内网 Redis","target":"127.0.0.1:6379"}`。填写交接后或最近一次成功发布的配置版本。设备须在线，目标同时通过平台委托和本机已启用的许可。GET `/api/v1/provider/mappings` 返回本地记录和确认版本。若发送中断，重复相同的 PUT 会复用已落盘的请求标识。成功更新后，新连接使用新目标，已有连接继续用建立时的目标。
+
+平台可用 `{"source":"managed","expected_revision":"9"}` 对所有权接口执行 PUT，携带当前版本收回委托。现行映射随即恢复平台编辑权限，提供端先前保留的本地请求失去发布权限。
+
 XTCP 直连需要服务端启用 UDP 探测，例如 `--p2p-probe 127.0.0.1:7004`。绑定通配地址时，用 `--p2p-advertise IP:端口` 显式公布客户端可达的地址，并在防火墙或容器发布对应 UDP 端口。双方从各自建连使用的 UDP 套接字探测，复用同一套接字建立双向认证的 QUIC；服务端通过已认证 WSS 交换限本次访问使用的 CA，并在双方准备好后提交直连。初始协商最长 3 秒。未开放探测、探测超时或当前网络无法建立直连时，同一映射自动经服务器中继。运行中的 TCP 断开后由应用重新连接。
 
 可以在 XTCP 访问者配置中加入 `fallback = { path = "/backup", secret_file = "backup.key", direct_timeout_ms = 700 }`，指定另一个已授权的 STCP 路径。直连等待可设为 100 至 3000 毫秒，省略时为 3000 毫秒。配置后，直连未建立时仅尝试该 STCP 路径，备用路径失败时本次连接结束。单命令 `client visit` 对应 `--fallback-path`、`--fallback-secret-file` 和 `--fallback-timeout-ms`。备用路径使用自己的密钥和访问设备授权。

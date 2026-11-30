@@ -220,7 +220,18 @@ impl Database {
         tx: &mut Transaction<'_, Any>,
         owner: &str,
         desired: &Mapping,
-    ) -> Result<()> {
+    ) -> Result<i64> {
+        self.record_mapping_write_id(tx, owner, desired, Uuid::new_v4())
+            .await
+    }
+
+    pub(super) async fn record_mapping_write_id(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        owner: &str,
+        desired: &Mapping,
+        operation_id: Uuid,
+    ) -> Result<i64> {
         let previous = self.mapping_change_in(tx, owner, &desired.path).await?;
         let revision = previous
             .map_or(0, |entry| entry.version.revision)
@@ -229,7 +240,7 @@ impl Database {
         let change = MappingChange {
             owner: owner.to_owned(),
             version: Version {
-                operation_id: Uuid::new_v4(),
+                operation_id,
                 revision,
             },
             applied_revision: revision,
@@ -237,7 +248,8 @@ impl Database {
             desired: desired.clone(),
             detail: String::new(),
         };
-        self.write_mapping_change(tx, &change).await
+        self.write_mapping_change(tx, &change).await?;
+        Ok(revision)
     }
 
     /// 删除保留单调版本，重新使用原路径时旧表单仍不能写入新映射。
@@ -254,7 +266,7 @@ impl Database {
         Ok(())
     }
 
-    async fn mapping_change_in(
+    pub(super) async fn mapping_change_in(
         &self,
         tx: &mut Transaction<'_, Any>,
         owner: &str,

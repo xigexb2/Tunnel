@@ -50,7 +50,8 @@ const V10: &[&str] = &[
     crate::native_backends::HEALTH_SCHEMA,
 ];
 const V11: &[&str] = crate::ssh_grants::SCHEMA;
-const STEPS: &[&[&str]] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+const V12: &[&str] = &[crate::mappings::ownership::SCHEMA];
+const STEPS: &[&[&str]] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 const TARGET: usize = STEPS.len();
 
 #[derive(Default)]

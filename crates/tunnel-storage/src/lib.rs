@@ -22,6 +22,9 @@ pub use private_access::authorize_private;
 mod resources;
 mod row;
 pub use mappings::lifecycle::{ChangePhase, MappingChange};
+pub use mappings::ownership::{
+    MAX_ALLOWED_TARGETS, MappingOwnership, PublicationAuthority, PublishOutcome,
+};
 pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
 mod schema;
 pub mod ssh_grants;

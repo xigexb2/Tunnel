@@ -45,17 +45,13 @@ async fn submit(
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let owner = &account.username;
-    let expected = input
-        .expected_revision
-        .parse::<i64>()
-        .ok()
-        .filter(|revision| *revision >= 0 && revision.to_string() == input.expected_revision)
-        .ok_or(ApiError(StatusCode::BAD_REQUEST, "映射配置版本无效"))?;
+    let expected = parse_revision(&input.expected_revision)?;
     let mut row = input.mapping;
     tunnel_storage::validate_mapping(&row).map_err(failure)?;
     super::prepare_registration_hook(&hooks, &state, owner, &mut row).await?;
     let _guard = state.mapping_gate.write().await;
     let previous = find(&state, owner, &row.path).await?;
+    super::ownership::require_managed(&state, owner, &row.path).await?;
     validate_edit(&state, &native, owner, &previous, &row).await?;
     let active = state
         .db
@@ -126,7 +122,15 @@ pub(super) fn view(change: Option<&MappingChange>) -> Value {
     })
 }
 
+pub(super) fn parse_revision(raw: &str) -> Result<i64, ApiError> {
+    raw.parse::<i64>()
+        .ok()
+        .filter(|revision| *revision >= 0 && revision.to_string() == raw)
+        .ok_or(ApiError(StatusCode::BAD_REQUEST, "映射配置版本无效"))
+}
+
 pub(super) async fn check_idle(state: &State, owner: &str, path: &str) -> Result<(), ApiError> {
+    super::ownership::require_managed(state, owner, path).await?;
     if state
         .db
         .mapping_change(owner, path)

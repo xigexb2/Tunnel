@@ -10,7 +10,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
 };
-use tunnel_protocol::validate_target;
+use tunnel_protocol::{mapping_source::Publish, validate_target};
 
 const LABEL: &str = "本地提供端目标存储";
 const VERSION: u32 = 1;
@@ -120,9 +120,19 @@ pub(super) fn merge(
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Document<T> {
+pub(crate) struct Document {
     version: u32,
-    targets: T,
+    targets: Vec<TargetInput>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) mappings: BTreeMap<String, LocalPublication>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LocalPublication {
+    pub publication: Publish,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
 }
 
 pub(super) async fn resolve(path: &Path) -> Result<PathBuf> {
@@ -180,21 +190,48 @@ pub async fn claim(path: &Path) -> Result<File> {
 }
 
 pub async fn read(path: &Path) -> Result<Vec<TargetInput>> {
+    Ok(read_document(path).await?.targets)
+}
+
+pub(crate) async fn read_document(path: &Path) -> Result<Document> {
     match tokio::fs::symlink_metadata(path).await {
         Ok(metadata) => ensure!(metadata.is_file(), "{LABEL}必须为普通文件"),
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Ok(Document {
+                version: VERSION,
+                targets: Vec::new(),
+                mappings: BTreeMap::new(),
+            });
+        }
         Err(error) => return Err(error).with_context(|| format!("读取{LABEL}")),
     }
-    let doc: Document<Vec<TargetInput>> = format::parse(path).await?;
+    let doc: Document = format::parse(path).await?;
     ensure!(doc.version == VERSION, "{LABEL}版本不受支持");
     ensure!(doc.targets.len() <= MAX_TARGETS, "{LABEL}超过数量上限");
-    Ok(doc.targets)
+    ensure!(doc.mappings.len() <= 128, "{LABEL}超过映射数量上限");
+    for (path, record) in &doc.mappings {
+        ensure!(path == &record.publication.path, "{LABEL}的映射路径不匹配");
+        record.publication.validate()?;
+        ensure!(
+            record.revision.is_none_or(|revision| {
+                record.publication.expected_revision.checked_add(1) == Some(revision)
+            }),
+            "{LABEL}的映射回执版本无效"
+        );
+    }
+    Ok(doc)
 }
 
 pub async fn stage(path: &Path, targets: &[TargetInput]) -> Result<store_file::PendingWrite> {
-    let bytes = serde_json::to_vec(&Document {
-        version: VERSION,
-        targets,
-    })?;
+    let mut document = read_document(path).await?;
+    document.targets = targets.to_vec();
+    stage_document(path, &document).await
+}
+
+pub(crate) async fn stage_document(
+    path: &Path,
+    document: &Document,
+) -> Result<store_file::PendingWrite> {
+    let bytes = serde_json::to_vec(document)?;
     store_file::stage(path, bytes, LABEL).await
 }
