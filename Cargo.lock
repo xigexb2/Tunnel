@@ -4090,6 +4090,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "croner",
+ "futures-util",
  "rand_core 0.6.4",
  "serde",
  "serde_json",

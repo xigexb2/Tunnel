@@ -1,15 +1,18 @@
-//! 提供流量分页查询和有界 CSV 导出
+//! 解析流量报表筛选条件并确定管理会话的查询范围
+
+mod csv;
+
+pub(super) use csv::export_report;
 
 use crate::{Api, ApiError, accounts::auth, failure, operation_history::REPORT_ZONE};
 use axum::{
     Json,
     extract::{Query, State as AppState},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
+    http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{fmt::Write, sync::Arc};
+use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_session::State;
 use tunnel_storage::history::{ReportFilter, ReportPosition, ReportRow};
@@ -90,12 +93,45 @@ impl ReportQuery {
     }
 }
 
-async fn report_rows(
+struct ReportSelection {
+    period: String,
+    owner: Option<String>,
+    device: Option<String>,
+    by_device: bool,
+    direct: bool,
+    from: i64,
+    until: i64,
+}
+
+impl ReportSelection {
+    async fn rows(
+        &self,
+        state: &State,
+        after: Option<ReportPosition<'_>>,
+        limit: u32,
+    ) -> anyhow::Result<Vec<ReportRow>> {
+        state
+            .db
+            .flow_report(ReportFilter {
+                period: &self.period,
+                scope: self.owner.as_deref(),
+                device: self.device.as_deref(),
+                by_device: self.by_device,
+                direct: self.direct,
+                from: self.from,
+                until: self.until,
+                after,
+                limit,
+            })
+            .await
+    }
+}
+
+async fn report_selection(
     state: &State,
     headers: &HeaderMap,
     query: &ReportQuery,
-    limit: u32,
-) -> Result<Vec<ReportRow>, ApiError> {
+) -> Result<ReportSelection, ApiError> {
     let account = auth(state, headers, Permission::Read).await?;
     let by_device = match query.dimension.as_deref() {
         Some("device") => true,
@@ -124,7 +160,6 @@ async fn report_rows(
         }
         Some(account.username.as_str())
     };
-    let after = query.position(by_device, scope)?;
     let device = query.device.map(|id| id.to_string());
     if let (Some(device), Some(owner)) = (device.as_deref(), scope) {
         let owner_of_device = state.db.device_owner(device).await.map_err(failure)?;
@@ -132,21 +167,15 @@ async fn report_rows(
             return Err(ApiError(StatusCode::NOT_FOUND, "设备不存在"));
         }
     }
-    state
-        .db
-        .flow_report(ReportFilter {
-            period: &query.period,
-            scope,
-            device: device.as_deref(),
-            by_device,
-            direct: query.is_direct()?,
-            from: query.from,
-            until: query.until,
-            after,
-            limit,
-        })
-        .await
-        .map_err(failure)
+    Ok(ReportSelection {
+        period: query.period.clone(),
+        owner: scope.map(str::to_owned),
+        device,
+        by_device,
+        direct: query.is_direct()?,
+        from: query.from,
+        until: query.until,
+    })
 }
 
 pub(super) async fn report(
@@ -154,10 +183,15 @@ pub(super) async fn report(
     headers: HeaderMap,
     Query(query): Query<ReportQuery>,
 ) -> Api {
-    let direct = query.is_direct()?;
     let page_size = query.page_size()?;
     let size = page_size.unwrap_or(REPORT_LIMIT);
-    let mut rows = report_rows(&state, &headers, &query, size + 1).await?;
+    let selection = report_selection(&state, &headers, &query).await?;
+    let after = query.position(selection.by_device, selection.owner.as_deref())?;
+    let direct = selection.direct;
+    let mut rows = selection
+        .rows(&state, after, size + 1)
+        .await
+        .map_err(failure)?;
     let overflow = rows.len() > size as usize;
     rows.truncate(size as usize);
     let has_more = overflow && page_size.is_some();
@@ -184,76 +218,4 @@ pub(super) async fn report(
         "next_cursor": next_cursor,
         "rows": rows
     })))
-}
-
-fn csv_identifier(value: &str) -> String {
-    // 保留文本身份，防止表格软件将以运算符开头的账号解释为公式。
-    let prefix = if value.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']) {
-        "'"
-    } else {
-        ""
-    };
-    format!("\"{prefix}{}\"", value.replace('"', "\"\""))
-}
-
-pub(super) async fn export_report(
-    AppState(state): AppState<Arc<State>>,
-    headers: HeaderMap,
-    Query(query): Query<ReportQuery>,
-) -> Result<Response, ApiError> {
-    let direct = query.is_direct()?;
-    if query.limit.is_some() || query.cursor.is_some() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "导出使用完整筛选范围，请移除分页参数",
-        ));
-    }
-    let rows = report_rows(&state, &headers, &query, REPORT_LIMIT + 1).await?;
-    if rows.len() > REPORT_LIMIT as usize {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "导出超过 5000 条记录，请缩小查询范围",
-        ));
-    }
-    let mut csv = String::from(if direct {
-        "\u{feff}时间桶起点(UTC毫秒),账号,提供端设备ID,客户端自报请求字节,客户端自报响应字节,该时间桶建立且未结算的直连数\r\n"
-    } else {
-        "\u{feff}时间桶起点(UTC毫秒),账号,设备ID,请求字节,响应字节,请求报文,响应报文\r\n"
-    });
-    for row in rows {
-        write!(
-            csv,
-            "{},{},{}",
-            row.bucket,
-            csv_identifier(&row.owner),
-            csv_identifier(&row.device),
-        )
-        .map_err(failure)?;
-        if direct {
-            if row.has_recorded_bytes(true) {
-                write!(csv, ",{},{}", row.bytes_up, row.bytes_down).map_err(failure)?;
-            } else {
-                csv.push_str(",,");
-            }
-            write!(csv, ",{}\r\n", row.unsettled).map_err(failure)?;
-        } else {
-            write!(
-                csv,
-                ",{},{},{},{}\r\n",
-                row.bytes_up, row.bytes_down, row.datagrams_up, row.datagrams_down
-            )
-            .map_err(failure)?;
-        }
-    }
-    Ok((
-        [
-            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=traffic-history.csv",
-            ),
-        ],
-        csv,
-    )
-        .into_response())
 }
