@@ -2,6 +2,7 @@
 
 mod metrics;
 mod run;
+mod ssh_gateway;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -72,6 +73,8 @@ enum Command {
     },
     /// 启动服务端和本机管理后台
     Run(Box<RunArgs>),
+    /// 启动只接受授权反向 TCP 转发的 SSH 网关
+    ServeSshGateway(ssh_gateway::SshGatewayArgs),
 }
 
 #[derive(Clone, ValueEnum)]
@@ -84,7 +87,12 @@ enum PkiPhase {
 #[tokio::main]
 async fn main() -> Result<()> {
     let Cli { log, command } = Cli::parse();
-    let log = log.init("server.log", matches!(command, Command::Run(_)))?;
+    let (log_name, long_running) = match &command {
+        Command::Run(_) => ("server.log", true),
+        Command::ServeSshGateway(_) => ("ssh-gateway.log", true),
+        _ => ("server.log", false),
+    };
+    let log = log.init(log_name, long_running)?;
     log.finish(execute(command).await)
 }
 
@@ -170,6 +178,7 @@ async fn execute(command: Command) -> Result<()> {
             Ok(())
         }
         Command::Run(args) => run::run(*args).await,
+        Command::ServeSshGateway(args) => ssh_gateway::serve(args).await,
     }
 }
 

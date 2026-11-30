@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 
-pub(super) async fn shutdown() -> Result<()> {
+pub(crate) async fn shutdown() -> Result<()> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

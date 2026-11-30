@@ -76,6 +76,7 @@ impl LogArgs {
                 // 协议库的内部诊断可能包含口令和业务数据，两个输出都禁止开启。
                 let target = metadata.target();
                 *metadata.level() <= level
+                    && !target.starts_with("russh")
                     && !target.starts_with("tokio_kcp::session")
                     && !target.starts_with("tungstenite::handshake")
                     && !target.starts_with("tungstenite::protocol")

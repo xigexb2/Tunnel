@@ -1,0 +1,171 @@
+//! 独立的 SSH 反向接入入口与会话监督
+
+mod config;
+mod forwarding;
+
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+
+use anyhow::{Context, Result, ensure};
+use clap::Args;
+use russh::{MethodKind, MethodSet, keys::HashAlg, server};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
+    task::JoinSet,
+    time::{Instant, sleep_until, timeout, timeout_at},
+};
+
+use crate::run::signal;
+use config::Users;
+use forwarding::SessionHandler;
+
+const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_SESSION_FLOWS: usize = 32;
+
+/// SSH 接入使用独立进程配置和监听，适用固定端口授权
+#[derive(Args)]
+pub(crate) struct SshGatewayArgs {
+    /// SSH 认证入口地址
+    #[arg(long, default_value = "127.0.0.1:7022")]
+    listen: SocketAddr,
+    /// 指定主机私钥和用户授权的 JSON 文件
+    #[arg(long)]
+    config: PathBuf,
+    /// 并发 SSH 连接上限，含未认证连接
+    #[arg(long, default_value_t = 128, value_parser = clap::value_parser!(u16).range(1..=1024))]
+    max_sessions: u16,
+    /// 反向 TCP 流全局上限
+    #[arg(long, default_value_t = 512, value_parser = clap::value_parser!(u16).range(1..=4096))]
+    max_flows: u16,
+}
+
+pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
+    ensure!(args.listen.port() != 0, "SSH 认证入口须使用固定端口");
+    let (key, users) = config::load(&args.config, args.listen)?;
+    let host_fingerprint = key.fingerprint(HashAlg::Sha256);
+    let config = Arc::new(server::Config {
+        methods: MethodSet::from(&[MethodKind::PublicKey][..]),
+        keys: vec![key],
+        max_auth_attempts: 6,
+        keepalive_interval: Some(Duration::from_secs(15)),
+        keepalive_max: 3,
+        inactivity_timeout: Some(Duration::from_secs(90)),
+        channel_buffer_size: 16,
+        event_buffer_size: 32,
+        ..server::Config::default()
+    });
+    let listener = TcpListener::bind(args.listen)
+        .await
+        .context("绑定 SSH 网关入口")?;
+    let users = Arc::new(users);
+    let slots = Arc::new(Semaphore::new(args.max_sessions.into()));
+    let flow_slots = Arc::new(Semaphore::new(args.max_flows.into()));
+    let mut sessions = JoinSet::new();
+    let shutdown = signal::shutdown();
+    tokio::pin!(shutdown);
+
+    tracing::info!(
+        address = %args.listen,
+        %host_fingerprint,
+        identities = users.len(),
+        "SSH 反向转发网关已就绪"
+    );
+    let result = loop {
+        tokio::select! {
+            result = &mut shutdown => break result,
+            Some(result) = sessions.join_next(), if !sessions.is_empty() => {
+                if let Err(error) = result {
+                    tracing::warn!(%error, "SSH 会话监督任务异常结束");
+                }
+            }
+            accepted = listener.accept() => {
+                let (stream, peer) = match accepted {
+                    Ok(accepted) => accepted,
+                    Err(error) => break Err(error).context("接受 SSH 网关连接"),
+                };
+                let Ok(slot) = slots.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let config = config.clone();
+                let users = users.clone();
+                let flow_slots = flow_slots.clone();
+                sessions.spawn(async move {
+                    if let Err(error) = serve_connection(config, stream, users, flow_slots, slot).await {
+                        tracing::debug!(%peer, %error, "SSH 网关会话结束");
+                    }
+                });
+            }
+        }
+    };
+    drop(listener);
+    sessions.shutdown().await;
+    result
+}
+
+async fn serve_connection(
+    config: Arc<server::Config>,
+    stream: TcpStream,
+    users: Arc<Users>,
+    flow_slots: Arc<Semaphore>,
+    slot: OwnedSemaphorePermit,
+) -> Result<()> {
+    let deadline = Instant::now() + AUTH_TIMEOUT;
+    stream.set_nodelay(true)?;
+    let socket = stream.into_std()?;
+    let guard = ShutdownSocket(socket.try_clone()?);
+    let stream = TcpStream::from_std(socket)?;
+    let (auth, authenticated) = oneshot::channel();
+    let (accepted, mut incoming) = mpsc::channel(MAX_SESSION_FLOWS);
+    let abort = Arc::new(Notify::new());
+    let handler = SessionHandler::new(users, auth, accepted, flow_slots, abort.clone(), slot);
+    let mut session = timeout_at(deadline, server::run_stream(config, stream, handler))
+        .await
+        .context("SSH 握手超时")??;
+
+    let auth_result = tokio::select! {
+        result = &mut session => return result,
+        result = authenticated => result.context("SSH 认证会话提前结束"),
+        _ = sleep_until(deadline) => Err(anyhow::anyhow!("SSH 认证超时")),
+    };
+    if let Err(error) = auth_result {
+        drop(guard);
+        let _ = timeout(CLOSE_TIMEOUT, session).await;
+        return Err(error);
+    }
+
+    let handle = session.handle();
+    let mut flows = JoinSet::new();
+    let result = loop {
+        tokio::select! {
+            result = &mut session => return result,
+            _ = abort.notified() => break Err(anyhow::anyhow!("SSH 转发会话无法继续")),
+            Some(result) = flows.join_next(), if !flows.is_empty() => {
+                if let Err(error) = result {
+                    break Err(error).context("SSH 转发任务异常结束");
+                }
+            }
+            Some(flow) = incoming.recv() => {
+                let handle = handle.clone();
+                let abort = abort.clone();
+                flows.spawn(async move {
+                    flow.run(handle, abort).await;
+                });
+            }
+        }
+    };
+    drop(guard);
+    drop(incoming);
+    flows.shutdown().await;
+    let _ = timeout(CLOSE_TIMEOUT, session).await;
+    result
+}
+
+/// russh 的协议循环运行在库任务中，外层取消时同步关闭底层套接字
+struct ShutdownSocket(std::net::TcpStream);
+
+impl Drop for ShutdownSocket {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+}

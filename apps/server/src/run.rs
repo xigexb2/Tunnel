@@ -18,7 +18,7 @@ use tunnel_session as state;
 use tunnel_transport::{TransportToken, TransportTokenGate};
 
 mod ingress;
-mod signal;
+pub(crate) mod signal;
 use ingress::IngressListeners;
 
 #[derive(Args)]
