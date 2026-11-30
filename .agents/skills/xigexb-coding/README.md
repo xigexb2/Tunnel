@@ -131,6 +131,8 @@ The project adapts GoogleChrome Modern Web Guidance into six bilingual reference
 
 See [verification standards](references/verification.md) for software, UI, distributed-system, and hardware validation.
 
+For context selection, concise output, usage comparisons, and PDF or Office document extraction, see [Agent context, token use, and document intake](references/agent-efficiency.md).
+
 ## Repository checks
 
 Run these checks from the skill root with Python 3.11 or later. The first command uses the standard library. Install the development dependency for full YAML validation and the test suite.

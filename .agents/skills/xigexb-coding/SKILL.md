@@ -3,7 +3,7 @@ name: xigexb-coding
 description: Design, implement, refactor, and review software using xigexb conventions and official language contracts. Apply task-specific references for architecture, concurrency, performance, security, databases, protocols, UI, mobile, systems, embedded, and hardware engineering.
 license: MIT
 metadata:
-  version: "1.2.5"
+  version: "1.2.6"
 ---
 
 # xigexb Coding
@@ -87,6 +87,7 @@ English is the default. When Chinese is requested, use [the Chinese entry](SKILL
 | Selection, licensing, forks, open-source publication | [Open source](references/open-source.md) |
 | Requirement acceptance | [Requirements mapping](references/requirements-matrix.md) |
 | Language navigation and translation maintenance | [Bilingual index](references/translations.md) |
+| Context selection, token use, and document extraction | [Agent context, token use, and document intake](references/agent-efficiency.md) |
 | Checker commands and diagnostics | [Tools](references/tooling.md) |
 
 ## Essential engineering judgments

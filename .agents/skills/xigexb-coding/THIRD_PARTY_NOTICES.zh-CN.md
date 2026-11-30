@@ -67,3 +67,13 @@ Trail of Bits 的相关内容采用 CC-BY-SA-4.0，未复制纳入本项目。Ve
 - [pbakaus/impeccable · Apache-2.0](https://github.com/pbakaus/impeccable/blob/2fc5e1459efbbf06d92c7306517c286bf12490cf/LICENSE)
 - [shadcn-ui/ui · MIT](https://github.com/shadcn-ui/ui/blob/0e5b2e621a9ee4cf6a604bbe6c5c0d5b70561eb4/LICENSE.md)
 - [nextlevelbuilder/ui-ux-pro-max-skill · MIT](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/blob/b73ee96f8d4ff7bbc279c52dadcd907ffe23629c/LICENSE)
+
+## Agent efficiency sources
+
+双语指南按固定版本整理以下上游方法。 [Agent 上下文、Token 用量与文档提取](references/zh-CN/agent-efficiency.md)
+
+- [DietrichGebert/ponytail · MIT](https://github.com/DietrichGebert/ponytail/blob/ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10/LICENSE)
+- [JuliusBrussee/caveman · Apache-2.0](https://github.com/JuliusBrussee/caveman/blob/35c0b3066f039a5e49f07faec2585270da15e37f/LICENSE)
+- [Kulaxyz/token-diet · 已核对版本未见许可文件](https://github.com/Kulaxyz/token-diet/blob/69919f0abcc4665b2fd99e0c887396876f9fdc6b/SKILL.md)
+- [drona23/claude-token-efficient · MIT](https://github.com/drona23/claude-token-efficient/blob/0d30a6db75af983b8ababf585f28faefdfc87895/LICENSE)
+- [microsoft/markitdown · MIT](https://github.com/microsoft/markitdown/blob/ed178952a6672abdfd35b5f9e76a80b6cefc086e/LICENSE)

@@ -56,6 +56,7 @@ Read only the language and task references you need. Request Chinese when invoki
 | Personal coding habits and default conventions | [English](profile.md) | [简体中文](zh-CN/profile.md) |
 | Requirements and acceptance mapping | [English](requirements-matrix.md) | [简体中文](zh-CN/requirements-matrix.md) |
 | Official standards and authoritative resources | [English](sources.md) | [简体中文](zh-CN/sources.md) |
+| Agent context, token use, and document intake | [English](agent-efficiency.md) | [简体中文](zh-CN/agent-efficiency.md) |
 | Checker usage and agent metadata | [English](tooling.md) | [简体中文](zh-CN/tooling.md) |
 | Bilingual standards index | [English](translations.md) | [简体中文](zh-CN/translations.md) |
 | Verification, debugging, and delivery evidence | [English](verification.md) | [简体中文](zh-CN/verification.md) |

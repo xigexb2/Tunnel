@@ -2,6 +2,10 @@
 
 **English** | [简体中文](CHANGELOG.zh-CN.md) | [Standards index](references/translations.md)
 
+## 1.2.6 — 2026-11-30
+
+- Adapt five upstream projects into bilingual guidance for implementation scope, focused context, concise reporting, token measurement, and document intake.
+
 ## 1.2.5 — 2026-11-26
 
 - Add guidance for choosing UI design references for requirements, redesigns, reviews, dashboard implementation, and design handoff.

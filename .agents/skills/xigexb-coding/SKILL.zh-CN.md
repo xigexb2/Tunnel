@@ -3,7 +3,7 @@ name: xigexb-coding
 description: 按 xigexb 的编码习惯与语言官方约定设计、实现、重构和审查软件；覆盖 Java、Go、Rust、C、C++、Python、JavaScript、TypeScript、Vue，以及架构、算法、系统底层、数据库、协议、Web 与移动端体验、性能和交付验证。用于实际研发任务，按语言和任务加载参考规范
 license: MIT
 metadata:
-  version: "1.2.5"
+  version: "1.2.6"
 ---
 
 # xigexb Coding
@@ -87,6 +87,7 @@ metadata:
 | 技术选型、许可、Fork 与开源发布 | [开源工程](references/zh-CN/open-source.md) |
 | 需求逐项验收 | [需求映射](references/zh-CN/requirements-matrix.md) |
 | 语言导航与翻译维护 | [双语索引](references/zh-CN/translations.md) |
+| 上下文裁剪、Token 用量与文档提取 | [Agent 上下文、Token 用量与文档提取](references/zh-CN/agent-efficiency.md) |
 | 检查器命令与诊断 | [工具](references/zh-CN/tooling.md) |
 
 ## 不可省略的工程判断
