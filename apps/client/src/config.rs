@@ -7,6 +7,7 @@ use std::{
     collections::HashSet,
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use tokio::{fs::File, io::AsyncReadExt};
 use tunnel_client_runtime::{PrivateVisit, VisitRoute};
@@ -70,6 +71,8 @@ struct VisitorInput {
     secret_file: Option<PathBuf>,
     #[serde(default = "enabled")]
     enabled: bool,
+    #[serde(skip)]
+    source: VisitorSource,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -79,6 +82,15 @@ pub struct Visitor {
     pub listen: SocketAddr,
     pub protocol: VisitorProtocol,
     pub enabled: bool,
+    pub source: VisitorSource,
+}
+
+/// 保存访问者在当前配置快照中的来源
+#[derive(Clone, Default, PartialEq, Eq)]
+pub enum VisitorSource {
+    #[default]
+    Main,
+    Include(Arc<Path>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
@@ -162,7 +174,7 @@ pub async fn read_with_admin_token(path: &Path, admin_token: Option<&Path>) -> R
     let mut seen = HashSet::from([canonical_main]);
     for include in main.includes {
         ensure!(include.is_relative(), "包含文件路径必须相对于主配置");
-        let path = directory.join(include);
+        let path = directory.join(&include);
         let canonical = tokio::fs::canonicalize(&path)
             .await
             .with_context(|| format!("无法解析包含文件 {}", path.display()))?;
@@ -172,6 +184,10 @@ pub async fn read_with_admin_token(path: &Path, admin_token: Option<&Path>) -> R
             &mut supplement.visitors,
             path.parent().context("包含文件缺少父目录")?,
         );
+        let source = VisitorSource::Include(include.into());
+        for visitor in &mut supplement.visitors {
+            visitor.source = source.clone();
+        }
         main.allow.extend(supplement.allow);
         main.visitors.extend(supplement.visitors);
         ensure!(
@@ -231,6 +247,7 @@ pub async fn read_with_admin_token(path: &Path, admin_token: Option<&Path>) -> R
             listen: visitor.listen,
             protocol: visitor.protocol,
             enabled: visitor.enabled,
+            source: visitor.source.clone(),
         });
     }
     let identity = directory.join(&main.identity);

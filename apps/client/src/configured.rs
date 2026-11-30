@@ -9,16 +9,15 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
 use subtle::ConstantTimeEq;
 use tokio::{
-    io::AsyncReadExt,
     net::TcpListener,
     sync::{Mutex, watch},
     task::JoinHandle,
@@ -26,7 +25,10 @@ use tokio::{
 use tunnel_client_runtime::{VisitRoute, VisitorListener, service_with_reload};
 use tunnel_device_identity::{ActiveIdentity, Config};
 
+mod local_auth;
 mod management_client;
+mod visitors;
+use local_auth::{digest, read_token, validate_admin};
 pub use management_client::call;
 
 type ListenerKey = (&'static str, SocketAddr);
@@ -140,22 +142,7 @@ impl Supervisor {
         let visitors: Vec<_> = current
             .visitors
             .iter()
-            .map(|visitor| {
-                let listening = visitor.enabled
-                    && current
-                        .bindings
-                        .get(&listener_key(visitor))
-                        .is_some_and(|binding| !binding.task.is_finished());
-                let state = if listening {
-                    "listening"
-                } else if visitor.enabled {
-                    "failed"
-                } else {
-                    "disabled"
-                };
-                json!({ "name": visitor.name, "path": visitor.route.path, "listen": visitor.listen,
-                "protocol": visitor.protocol, "state": state })
-            })
+            .map(|visitor| visitors::summary(&current, visitor))
             .collect();
         json!({ "revision": current.revision, "control_online": *self.online.borrow(),
             "certificate_expires_at": self.identity.borrow().identity.expires_at, "allow": allowed,
@@ -171,6 +158,7 @@ fn listener_key(visitor: &Visitor) -> ListenerKey {
 struct ApiState {
     supervisor: Arc<Supervisor>,
     token_digest: [u8; 32],
+    shutdown: watch::Sender<bool>,
 }
 
 pub async fn run(
@@ -205,6 +193,7 @@ pub async fn run(
     let (identity, observer) = watch::channel(Arc::new(control.load()?));
     let (allow, allowed) = watch::channel(Arc::new(HashSet::new()));
     let (online, observed_online) = watch::channel(false);
+    let (shutdown, requested) = watch::channel(false);
     let supervisor = Arc::new(Supervisor {
         file,
         admin_token_file: token_file.clone(),
@@ -230,9 +219,12 @@ pub async fn run(
             let router = Router::new()
                 .route("/api/v1/config/reload", post(reload))
                 .route("/api/v1/status", get(status))
+                .route("/api/v1/visitors/{name}", get(visitors::detail))
+                .route("/api/v1/stop", post(stop))
                 .with_state(ApiState {
                     supervisor: supervisor.clone(),
                     token_digest,
+                    shutdown,
                 });
             Some((listener, router))
         }
@@ -244,7 +236,22 @@ pub async fn run(
     let serve = async {
         if let Some((listener, router)) = management {
             tracing::info!(addr = %listener.local_addr()?, "客户端本地管理入口已就绪");
-            axum::serve(listener, router).await?;
+            let drain = requested.clone();
+            let server = async move {
+                axum::serve(listener, router)
+                    .with_graceful_shutdown(wait_for_stop(drain))
+                    .await
+            };
+            tokio::pin!(server);
+            tokio::select! {
+                result = &mut server => result?,
+                () = wait_for_stop(requested) => {
+                    // 等待管理端送出停机响应，对其他未完成的请求设置排空上限。
+                    if let Ok(result) = tokio::time::timeout(Duration::from_secs(3), server).await {
+                        result?;
+                    }
+                }
+            }
         } else {
             std::future::pending::<()>().await;
         }
@@ -285,6 +292,16 @@ async fn status(State(state): State<ApiState>, headers: HeaderMap) -> Api {
     Ok(Json(state.supervisor.summary().await))
 }
 
+async fn stop(State(state): State<ApiState>, headers: HeaderMap) -> Api {
+    authenticate(&state, &headers)?;
+    state.shutdown.send_replace(true);
+    Ok(Json(json!({ "stopping": true })))
+}
+
+async fn wait_for_stop(mut requested: watch::Receiver<bool>) {
+    let _ = requested.wait_for(|stop| *stop).await;
+}
+
 fn bad_config(error: anyhow::Error) -> (StatusCode, Json<Value>) {
     (
         StatusCode::BAD_REQUEST,
@@ -306,39 +323,4 @@ fn authenticate(state: &ApiState, headers: &HeaderMap) -> Result<(), (StatusCode
             Json(json!({ "error": "客户端管理令牌无效" })),
         ))
     }
-}
-
-fn digest(token: &str) -> [u8; 32] {
-    Sha256::digest(token).into()
-}
-
-fn validate_admin(address: SocketAddr) -> Result<()> {
-    ensure!(
-        address.ip().is_loopback() && address.port() != 0,
-        "客户端管理入口仅允许非零回环端口"
-    );
-    Ok(())
-}
-
-async fn read_token(path: &Path) -> Result<String> {
-    let file = tokio::fs::File::open(path)
-        .await
-        .context("读取客户端管理令牌")?;
-    ensure!(
-        file.metadata().await?.is_file(),
-        "客户端管理令牌必须存放在普通文件"
-    );
-    let mut token = String::new();
-    file.take(513).read_to_string(&mut token).await?;
-    ensure!(token.len() <= 512, "客户端管理令牌文件过长");
-    let token = token.trim();
-    ensure!(
-        token.len() >= 32
-            && token.len() <= 128
-            && token
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-        "客户端管理令牌需要 32–128 个字母、数字、短横线或下划线"
-    );
-    Ok(token.to_owned())
 }

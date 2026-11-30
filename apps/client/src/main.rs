@@ -61,6 +61,13 @@ enum Command {
         #[arg(long)]
         admin_token_file: PathBuf,
     },
+    /// 通过本地管理入口停止客户端
+    Stop {
+        #[arg(long)]
+        admin: SocketAddr,
+        #[arg(long)]
+        admin_token_file: PathBuf,
+    },
     /// 使用一次性文件注册并保存设备身份
     Enroll {
         #[arg(long)]
@@ -147,6 +154,15 @@ async fn execute(cli: Cli) -> Result<()> {
             verify_file_mode(&cli)?;
             let result =
                 configured::call(*admin, admin_token_file, "GET", "/api/v1/status").await?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(());
+        }
+        Command::Stop {
+            admin,
+            admin_token_file,
+        } => {
+            verify_file_mode(&cli)?;
+            let result = configured::call(*admin, admin_token_file, "POST", "/api/v1/stop").await?;
             println!("{}", serde_json::to_string_pretty(&result)?);
             return Ok(());
         }
