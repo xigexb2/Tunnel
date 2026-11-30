@@ -2,34 +2,36 @@
 
 //! 设备只处理经过网关认证的工作命令和管理端下发的业务配置。
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, bail};
 use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     sync::{Semaphore, mpsc, watch},
     task::JoinSet,
-    time::{Instant, sleep},
+    time::Instant,
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
-use tunnel_pki as pki;
 use tunnel_protocol::{
     Kind, Request, Response, device_logs::Event, proxy_protocol, relay_protocol::RelayWorkMode,
 };
-use tunnel_transport::{self as wire, Socket};
+use tunnel_transport as wire;
 
 mod device_logs;
 mod managed_visitors;
+pub mod operations;
 mod p2p;
 pub mod plugins;
 mod relay_pool;
+mod service;
 mod snapshot;
 mod udp;
 mod visitor;
 mod work;
+use service::expect_ready;
 use work::work;
 
 pub use device_logs::{DeviceLogArchive, DeviceLogCapture};
-use relay_pool::RelayConnectors;
 pub use relay_pool::{MAX_RELAY_POOL_SIZE, RelayOptions};
+pub use service::{PreparedControl, prepare_control, serve_monitored, service, validate_relay};
 pub use tunnel_transport::{RelayClientTuning, RelayFeatures, RelayTransportTuning};
 pub use visitor::{PrivateVisit, VisitRoute, VisitorListener, visit};
 
@@ -39,75 +41,20 @@ pub struct DeviceExtensionsChannel {
     pub logs: DeviceLogCapture,
 }
 
-pub async fn service(
-    config: Config,
-    identity: watch::Sender<Arc<ActiveIdentity>>,
-    relay: Option<RelayOptions>,
-    mut extensions: DeviceExtensionsChannel,
-) -> Result<()> {
-    let mut jobs = JoinSet::new();
-    let slots = Arc::new(Semaphore::new(256));
-    loop {
-        let old = identity.borrow().clone();
-        let relay = relay
-            .as_ref()
-            .map(|options| options.connect(&old.tls))
-            .transpose()?;
-        let outcome = control(
-            &config,
-            &old,
-            &slots,
-            &mut jobs,
-            relay.as_ref(),
-            &mut extensions,
-            identity.subscribe(),
-        )
-        .await;
-        extensions.config.send_replace(None);
-        match outcome {
-            Ok(new) => {
-                extensions.logs.record(Event::IdentityRotated);
-                identity.send_replace(Arc::new(new));
-                continue;
-            }
-            Err(error) => {
-                extensions.logs.record(Event::ControlDisconnected);
-                tracing::warn!(error = %format_args!("{error:#}"), "控制连接已断开，将重连")
-            }
-        }
-        ensure!(
-            identity.borrow().identity.expires_at > pki::now(),
-            "设备身份已过期"
-        );
-        sleep(Duration::from_secs(2)).await;
-    }
-}
-
 async fn control(
     config: &Config,
     id: &Arc<ActiveIdentity>,
     slots: &Arc<Semaphore>,
     jobs: &mut JoinSet<()>,
-    relay: Option<&RelayConnectors>,
+    prepared: PreparedControl,
     extensions: &mut DeviceExtensionsChannel,
     observed_identity: watch::Receiver<Arc<ActiveIdentity>>,
 ) -> Result<ActiveIdentity> {
     let p2p_enabled = !id.tls.uses_upstream_proxy();
-    let supported_relays = relay.map(|connectors| connectors.protocols);
-    let mut socket = wire::connect_control(
-        &config.endpoint,
-        &id.tls,
-        p2p_enabled,
-        true,
-        supported_relays,
-        relay.map(|connectors| connectors.default_compression),
-    )
-    .await?;
-    wire::send(&mut socket, &Request::ControlManaged).await?;
-    expect_ready(&mut socket).await?;
+    let PreparedControl { mut socket, relay } = prepared;
     extensions.logs.record(Event::ControlConnected);
     tracing::info!("控制连接已就绪");
-    let relay_pool = relay.map(RelayConnectors::start);
+    let relay_pool = relay.as_ref().map(relay_pool::RelayConnectors::start);
     let mut visitors = managed_visitors::ManagedVisitors::new(config, observed_identity);
     let mut rotation: Option<std::pin::Pin<Box<_>>> = None;
     let mut retry_at = Instant::now();
@@ -356,12 +303,4 @@ struct ProxyTcp {
     version: proxy_protocol::Version,
     source: SocketAddr,
     destination: SocketAddr,
-}
-
-async fn expect_ready(socket: &mut Socket) -> Result<()> {
-    match wire::receive(socket).await? {
-        Response::Ready => Ok(()),
-        Response::Error { message } => bail!("{message}"),
-        _ => bail!("服务端未确认就绪"),
-    }
 }

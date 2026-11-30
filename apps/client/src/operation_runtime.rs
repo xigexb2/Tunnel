@@ -1,0 +1,243 @@
+//! 串行监督本机请求，候选连接接管前保留当前控制任务。
+
+use crate::{Command, RelayConfig, device_runtime, forward, identity, resolve_cli, shutdown};
+use anyhow::{Context, Result, ensure};
+use clap::ArgMatches;
+use forward::operations::{
+    ClientStatus, ConnectionPhase, Operation, OperationError, OperationsHost, Request,
+};
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    sync::{mpsc, watch},
+    time::{MissedTickBehavior, interval, timeout},
+};
+
+const RELOAD_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(super) struct Settings {
+    config: identity::Config,
+    relay: Option<forward::RelayOptions>,
+    active: Arc<identity::ActiveIdentity>,
+}
+
+impl Settings {
+    pub(super) async fn load(mut config: identity::Config, relay: RelayConfig) -> Result<Self> {
+        config.directory = tokio::fs::canonicalize(&config.directory)
+            .await
+            .context("定位设备身份目录")?;
+        let relay = relay.resolve(&config)?;
+        let active = Arc::new(config.load()?);
+        forward::validate_relay(&active, relay.as_ref())?;
+        Ok(Self {
+            config,
+            relay,
+            active,
+        })
+    }
+
+    fn same_configuration(&self, other: &Self) -> bool {
+        self.config.endpoint == other.config.endpoint
+            && self.config.root == other.config.root
+            && self.config.transport_token == other.config.transport_token
+            && self.config.dial == other.config.dial
+            && self.relay == other.relay
+    }
+}
+
+enum Switch {
+    Stop(Request),
+    Reload(Request, Box<(Settings, forward::PreparedControl)>),
+}
+
+pub(super) async fn run(mut settings: Settings, matches: &ArgMatches) -> Result<()> {
+    let host = OperationsHost::acquire(&settings.config.directory)?;
+    let (logs, archive) = forward::DeviceLogCapture::open(settings.config.directory.clone());
+    let shutdown = shutdown();
+    tokio::pin!(shutdown);
+    let mut generation = 1;
+    let mut prepared = None;
+    let mut polling = interval(Duration::from_millis(200));
+    polling.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let result = async {
+        loop {
+            let initial = if prepared.is_some() {
+                ConnectionPhase::Online
+            } else {
+                ConnectionPhase::Connecting
+            };
+            let (phase, observed_phase) = watch::channel(initial);
+            let (identity, observed_identity) = watch::channel(settings.active.clone());
+            let (runtime, observed_runtime) = watch::channel(None);
+            let (applied, acknowledgements) = mpsc::channel(16);
+            let operation = LocalOperations {
+                host: &host,
+                matches,
+                current: &settings,
+                generation,
+                phase: observed_phase,
+                active: observed_identity.clone(),
+            };
+            let mut extension = tokio::spawn(device_runtime::serve(
+                observed_runtime,
+                applied,
+                settings.config.clone(),
+                observed_identity,
+            ));
+            let (outcome, extension_finished) = {
+                let service = forward::serve_monitored(
+                    settings.config.clone(),
+                    identity,
+                    settings.relay.clone(),
+                    forward::DeviceExtensionsChannel {
+                        config: runtime,
+                        applied: acknowledgements,
+                        logs: logs.clone(),
+                    },
+                    phase,
+                    prepared.take(),
+                );
+                tokio::select! {
+                    switched = operation.next(&mut polling) => (Ok(Some(switched)), false),
+                    result = service => (result.map(|()| None), false),
+                    result = &mut shutdown => (result.map(|()| None), false),
+                    result = &mut extension => (result.context("设备扩展任务退出失败")?.map(|()| None), true),
+                }
+            };
+            if !extension_finished {
+                extension.await.context("设备扩展任务退出失败")??;
+            }
+            match outcome? {
+                Some(Switch::Reload(request, next)) => {
+                    let (candidate, connection) = *next;
+                    settings = candidate;
+                    generation += 1;
+                    prepared = Some(connection);
+                    let status = snapshot(
+                        &settings.active,
+                        settings.relay.is_some(),
+                        generation,
+                        ConnectionPhase::Online,
+                    );
+                    if host.respond(request, Ok(status)).is_err() {
+                        tracing::warn!(generation, "启动配置已切换，本机运维应答未写入");
+                    } else {
+                        tracing::info!(generation, "启动配置已重新载入，网关已确认控制连接");
+                    }
+                }
+                Some(Switch::Stop(request)) => {
+                    host.respond(request, Ok(ClientStatus::stopped()))?;
+                    break;
+                }
+                None => break,
+            }
+        }
+        Ok(())
+    }
+    .await;
+    drop(logs);
+    archive.finish().await;
+    drop(host);
+    result
+}
+
+struct LocalOperations<'a> {
+    host: &'a OperationsHost,
+    matches: &'a ArgMatches,
+    current: &'a Settings,
+    generation: u64,
+    phase: watch::Receiver<ConnectionPhase>,
+    active: watch::Receiver<Arc<identity::ActiveIdentity>>,
+}
+
+impl LocalOperations<'_> {
+    async fn next(self, polling: &mut tokio::time::Interval) -> Switch {
+        loop {
+            polling.tick().await;
+            // 本机运维文件损坏不能使业务连接停止。
+            let Ok(Some(request)) = self.host.pending() else {
+                continue;
+            };
+            let result = match request.operation() {
+                Operation::Status => Ok(()),
+                Operation::Reload => match self.reload().await {
+                    Ok(Some(next)) => return Switch::Reload(request, Box::new(next)),
+                    Ok(None) => Ok(()),
+                    Err(error) => Err(error),
+                },
+                Operation::Stop => return Switch::Stop(request),
+            };
+            let state = result.map(|()| {
+                snapshot(
+                    &self.active.borrow(),
+                    self.current.relay.is_some(),
+                    self.generation,
+                    *self.phase.borrow(),
+                )
+            });
+            if self.host.respond(request, state).is_err() {
+                tracing::debug!("无法发布本机运维应答");
+            }
+        }
+    }
+
+    async fn reload(
+        &self,
+    ) -> std::result::Result<Option<(Settings, forward::PreparedControl)>, OperationError> {
+        let candidate = timeout(RELOAD_TIMEOUT, self.load_candidate())
+            .await
+            .map_err(|_| OperationError::ConfigurationRejected)?
+            .map_err(|_| OperationError::ConfigurationRejected)?;
+        let previous = self.active.borrow().clone();
+        if candidate.active.identity.chain != previous.identity.chain {
+            return Err(OperationError::IdentityChanged);
+        }
+        if self.current.same_configuration(&candidate)
+            && *self.phase.borrow() == ConnectionPhase::Online
+        {
+            return Ok(None);
+        }
+        let connection = timeout(
+            RELOAD_TIMEOUT,
+            forward::prepare_control(
+                &candidate.config,
+                &candidate.active,
+                candidate.relay.as_ref(),
+            ),
+        )
+        .await
+        .map_err(|_| OperationError::GatewayUnavailable)?
+        .map_err(|_| OperationError::GatewayUnavailable)?;
+        Ok(Some((candidate, connection)))
+    }
+
+    async fn load_candidate(&self) -> Result<Settings> {
+        let matches = self.matches.clone();
+        let cli = tokio::task::spawn_blocking(move || resolve_cli(&matches)).await??;
+        let config = cli.device_config().await?;
+        let Command::Run(relay) = cli.command else {
+            anyhow::bail!("只能重载设备启动配置");
+        };
+        let candidate = Settings::load(config, relay).await?;
+        ensure!(
+            candidate.config.directory == self.current.config.directory
+                && self.generation < u64::MAX,
+            "重载不能修改设备身份目录"
+        );
+        Ok(candidate)
+    }
+}
+
+fn snapshot(
+    identity: &identity::ActiveIdentity,
+    relay: bool,
+    generation: u64,
+    phase: ConnectionPhase,
+) -> ClientStatus {
+    ClientStatus {
+        phase,
+        process_id: Some(std::process::id()),
+        config_generation: Some(generation),
+        identity_expires_at: Some(identity.identity.expires_at),
+        relay_configured: Some(relay),
+    }
+}

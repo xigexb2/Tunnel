@@ -180,7 +180,9 @@ impl Settings {
         let relay = match &mut cli.command {
             Command::Run(relay) | Command::Verify(relay) => relay,
             // 报名可与运行共用同一份配置，报名过程只使用身份和连接参数。
-            Command::Enroll { .. } => return Ok(()),
+            Command::Enroll { .. } | Command::Status | Command::Reload | Command::Stop => {
+                return Ok(());
+            }
         };
         let sub = matches.subcommand().context("缺少客户端命令")?.1;
         option!(relay.relay_endpoint, sub, relay_endpoint);

@@ -3,15 +3,14 @@
 use tunnel_client_runtime as forward;
 use tunnel_device_identity as identity;
 
-use anyhow::{Result, ensure};
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use anyhow::{Context, Result, ensure};
+use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::{
     io::{self, Write},
     net::{IpAddr, SocketAddr},
     path::PathBuf,
-    sync::Arc,
 };
-use tokio::sync::{mpsc, watch};
+use tunnel_client_runtime::operations::{ClientOperations, Operation};
 use tunnel_logging::LogArgs;
 
 mod config;
@@ -19,6 +18,7 @@ mod device_runtime;
 mod dial_args;
 #[path = "config/endpoints.rs"]
 mod endpoints;
+mod operation_runtime;
 mod relay_args;
 
 #[derive(Parser)]
@@ -63,6 +63,12 @@ enum Command {
     Run(RelayConfig),
     /// 离线校验正式设备身份和中继启动参数
     Verify(RelayConfig),
+    /// 查询本机设备进程和已确认的控制连接状态，输出 JSON
+    Status,
+    /// 重读运行实例的启动配置，切换控制连接时结束存量业务连接
+    Reload,
+    /// 停止设备进程，完成本地资源回收后返回
+    Stop,
     /// 使用一次性报名材料创建设备身份
     Enroll {
         #[arg(long)]
@@ -129,40 +135,79 @@ impl RelayConfig {
 #[tokio::main]
 async fn main() -> Result<()> {
     let matches = Cli::command().get_matches();
-    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
-    if let Some(file) = cli.config.take() {
-        config::load(&file)?.apply(&mut cli, &matches)?;
+    let cli = resolve_cli(&matches)?;
+    if let Some(operation) = cli.command.local_operation() {
+        let client = ClientOperations::new(
+            cli.identity
+                .context("请设置 --identity 或 --config 中的 identity")?,
+        );
+        let status = tokio::task::spawn_blocking(move || match operation {
+            Operation::Status => client.status(),
+            Operation::Reload => client.reload(),
+            Operation::Stop => client.stop(),
+        })
+        .await??;
+        return write_json(&status);
     }
     let log = cli
         .log
         .init("client.log", matches!(&cli.command, Command::Run(_)))?;
-    log.finish(execute(cli).await)
+    log.finish(execute(cli, &matches).await)
 }
 
-async fn execute(cli: Cli) -> Result<()> {
-    let dial = dial_args::load(&cli).await?;
-    let config = match (
-        cli.endpoint,
-        cli.root,
-        cli.identity,
-        cli.transport_token_file,
-    ) {
-        (Some(endpoint), Some(root), Some(directory), Some(token_file)) => {
-            if matches!(&cli.command, Command::Enroll { .. }) {
-                endpoints::validate_enrollment_endpoint(&endpoint)?;
-            } else {
-                endpoints::validate_endpoint(&endpoint, false)?;
-            }
-            identity::Config {
-                endpoint,
-                root: std::fs::read_to_string(root)?,
-                directory,
-                transport_token: identity::TransportToken::load(&token_file).await?,
-                dial,
-            }
+fn resolve_cli(matches: &ArgMatches) -> Result<Cli> {
+    let mut cli = Cli::from_arg_matches(matches)?;
+    if let Some(file) = cli.config.take() {
+        config::load(&file)?.apply(&mut cli, matches)?;
+    }
+    Ok(cli)
+}
+
+impl Command {
+    fn local_operation(&self) -> Option<Operation> {
+        match self {
+            Self::Status => Some(Operation::Status),
+            Self::Reload => Some(Operation::Reload),
+            Self::Stop => Some(Operation::Stop),
+            _ => None,
         }
-        _ => anyhow::bail!("请设置 --endpoint、--root、--identity 和 --transport-token-file"),
-    };
+    }
+}
+
+impl Cli {
+    async fn device_config(&self) -> Result<identity::Config> {
+        let (Some(endpoint), Some(root), Some(directory), Some(token_file)) = (
+            &self.endpoint,
+            &self.root,
+            &self.identity,
+            &self.transport_token_file,
+        ) else {
+            anyhow::bail!("请设置 --endpoint、--root、--identity 和 --transport-token-file");
+        };
+        if matches!(&self.command, Command::Enroll { .. }) {
+            endpoints::validate_enrollment_endpoint(endpoint)?;
+        } else {
+            endpoints::validate_endpoint(endpoint, false)?;
+        }
+        Ok(identity::Config {
+            endpoint: endpoint.clone(),
+            root: tokio::fs::read_to_string(root).await?,
+            directory: directory.clone(),
+            transport_token: identity::TransportToken::load(token_file).await?,
+            dial: dial_args::load(self).await?,
+        })
+    }
+}
+
+fn write_json(value: &impl serde::Serialize) -> Result<()> {
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, value)?;
+    writeln!(output)?;
+    Ok(())
+}
+
+async fn execute(cli: Cli, matches: &ArgMatches) -> Result<()> {
+    let config = cli.device_config().await?;
     match cli.command {
         Command::Enroll {
             token_file,
@@ -182,36 +227,17 @@ async fn execute(cli: Cli) -> Result<()> {
         Command::Verify(relay) => {
             let relay = relay.resolve(&config)?;
             let identity = config.load()?;
-            let mut output = io::stdout().lock();
-            serde_json::to_writer(
-                &mut output,
-                &serde_json::json!({
-                    "valid": true,
-                    "identity_expires_at": identity.identity.expires_at,
-                    "relay_configured": relay.is_some(),
-                }),
-            )?;
-            writeln!(output)?;
-            Ok(())
+            write_json(&serde_json::json!({
+                "valid": true,
+                "identity_expires_at": identity.identity.expires_at,
+                "relay_configured": relay.is_some(),
+            }))
         }
         Command::Run(relay) => {
-            let relay = relay.resolve(&config)?;
-            let (identity, observed_identity) = watch::channel(Arc::new(config.load()?));
-            let (runtime, observed_runtime) = watch::channel(None);
-            let (applied, acknowledgements) = mpsc::channel(16);
-            let (logs, archive) = forward::DeviceLogCapture::open(config.directory.clone());
-            let result = tokio::select! {
-                result = device_runtime::serve(observed_runtime, applied, config.clone(), observed_identity) => result,
-                result = forward::service(config, identity, relay, forward::DeviceExtensionsChannel {
-                    config: runtime,
-                    applied: acknowledgements,
-                    logs,
-                }) => result,
-                result = shutdown() => result,
-            };
-            archive.finish().await;
-            result
+            let settings = operation_runtime::Settings::load(config, relay).await?;
+            operation_runtime::run(settings, matches).await
         }
+        Command::Status | Command::Reload | Command::Stop => anyhow::bail!("缺少本机运维入口"),
     }
 }
 

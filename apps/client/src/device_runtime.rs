@@ -59,7 +59,12 @@ pub(crate) async fn serve(
         let selected = tokio::select! {
             biased;
             changed = configs.changed() => {
-                changed.context("设备扩展控制通道关闭")?;
+                if changed.is_err() {
+                    if let Some(running) = current.take() {
+                        running.stop().await;
+                    }
+                    return Ok(());
+                }
                 configs.borrow_and_update().clone()
             }
             () = expired(current.as_ref()) => None,
