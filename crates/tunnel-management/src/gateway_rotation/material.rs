@@ -1,6 +1,6 @@
 //! 中间 CA、通知包装密钥和通信口令共用持久化操作记录
 
-mod api;
+pub(super) mod api;
 mod managed;
 mod transport_token;
 mod trust;
@@ -83,6 +83,18 @@ impl MaterialRotation {
     fn versioned_cipher(&self) -> Option<(&NotificationCipher, usize)> {
         let cipher = self.cipher.as_deref()?;
         Some((cipher, cipher.versioned_key_count()?))
+    }
+
+    /// 用进程已加载的材料确认资源代次。
+    pub(super) fn active_generation(&self, resource: &str) -> Option<String> {
+        match resource {
+            TRUST => self.trust.as_ref().map(|trust| trust.generation.clone()),
+            WRAPPING => self
+                .versioned_cipher()
+                .map(|(cipher, _)| cipher.active_id().to_owned()),
+            TRANSPORT_TOKEN => Some(self.transport_token_status().generation),
+            _ => None,
+        }
     }
 
     async fn advance_wrapping(&self, db: &Database) -> Result<()> {

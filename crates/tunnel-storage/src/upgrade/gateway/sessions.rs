@@ -3,7 +3,6 @@
 use super::{GatewayLease, RUNTIME_CONNECTIONS, active_condition};
 use crate::{Backend, upgrade::connection::RuntimeConnection};
 use anyhow::{Context, Result, ensure};
-use sqlx::AnyConnection;
 
 const PG_EXCLUSIVE: &str =
     "SELECT CASE WHEN pg_try_advisory_xact_lock(1414876750,3) THEN 1::bigint ELSE 0::bigint END";
@@ -21,17 +20,17 @@ const MYSQL_SLOT: &str = "SELECT CAST(GET_LOCK(\
 const MYSQL_SLOTS: i64 = 2 * RUNTIME_CONNECTIONS as i64;
 
 pub(super) async fn can_take_over(
-    connection: &mut AnyConnection,
+    connection: &mut impl RuntimeConnection,
     backend: Backend,
 ) -> Result<bool> {
     match backend {
-        Backend::Postgres => flag(connection, PG_EXCLUSIVE).await,
+        Backend::Postgres => Ok(connection.flag(PG_EXCLUSIVE, None).await?),
         Backend::Mysql => {
-            if !flag(connection, MYSQL_GATE).await? {
+            if !connection.flag(MYSQL_GATE, None).await? {
                 return Ok(false);
             }
             for slot in 0..MYSQL_SLOTS {
-                if !slot_flag(connection, MYSQL_FREE, slot).await? {
+                if !connection.flag(MYSQL_FREE, Some(slot)).await? {
                     return Ok(false);
                 }
             }
@@ -96,19 +95,4 @@ async fn check_lease(
         .context("校验网关会话租约失败")?;
     ensure!(active, "网关运行代次已失效");
     Ok(())
-}
-
-async fn flag(connection: &mut AnyConnection, sql: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar::<_, Option<i64>>(sql)
-        .fetch_one(connection)
-        .await?
-        == Some(1))
-}
-
-async fn slot_flag(connection: &mut AnyConnection, sql: &str, slot: i64) -> Result<bool> {
-    Ok(sqlx::query_scalar::<_, Option<i64>>(sql)
-        .bind(slot)
-        .fetch_one(connection)
-        .await?
-        == Some(1))
 }

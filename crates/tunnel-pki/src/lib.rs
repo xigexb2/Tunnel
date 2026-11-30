@@ -30,7 +30,9 @@ mod server_certificate;
 mod trust_directory;
 pub use enrollment_ca::{initialize_enrollment_ca, issue_enrollment_certificate};
 pub use p2p_authority::P2pAuthority;
-pub use server_certificate::{ServerCertificate, verify_server, verify_server_at};
+pub use server_certificate::{
+    ServerCertificate, validate_server_leaf, verify_server, verify_server_at,
+};
 pub use trust_directory::{
     TrustStage, TrustStageResult, describe_trust, issue_successor, prepare_trust_stage,
 };

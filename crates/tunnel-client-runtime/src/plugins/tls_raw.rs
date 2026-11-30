@@ -23,7 +23,7 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 /// 预先验证服务端证书及固定上游，运行时不解析或切换目标
 pub struct TlsRaw {
     upstream: SocketAddr,
-    tls: TlsAcceptor,
+    tls: listener_tls::ListenerTls,
 }
 
 impl TlsRaw {
@@ -55,6 +55,7 @@ impl TlsRaw {
         ensure!(local != self.upstream, "TLS 转发插件不能把自身作为上游");
         // 监听结束时连接任务一并取消。握手、拨号和转发共用并发上限。
         let mut connections = JoinSet::new();
+        let tls = self.tls.start();
         loop {
             tokio::select! {
                 completed = connections.join_next(), if !connections.is_empty() => {
@@ -64,10 +65,10 @@ impl TlsRaw {
                 }
                 accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
                     let (socket, _) = accepted?;
-                    let tls = self.tls.clone();
+                    let Some(acceptor) = tls.acceptor() else { continue };
                     let upstream = self.upstream;
                     connections.spawn(async move {
-                        if let Err(error) = forward(socket, tls, upstream).await {
+                        if let Err(error) = forward(socket, acceptor, upstream).await {
                             tracing::debug!(%error, "TLS 转发连接已关闭");
                         }
                     });

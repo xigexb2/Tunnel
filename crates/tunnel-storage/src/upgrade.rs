@@ -119,6 +119,10 @@ impl Database {
             pool,
             sqlite_read_pool,
             sqlite_writer: sqlite.as_ref().map(|_| Default::default()),
+            sqlite_checkpoint: sqlite
+                .as_ref()
+                .map(|_| maintenance::checkpoint::Checkpoint::open(url))
+                .transpose()?,
             backend,
             repository: crate::repository::Repository::open(url, backend)?,
             _sqlite_runtime_lock: sqlite.map(fence::SqliteLocks::into_runtime),

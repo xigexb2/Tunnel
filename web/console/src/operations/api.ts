@@ -17,17 +17,21 @@ export type VisitorAccess = {
   listen: string | null
   gateway_endpoint: string | null
   xtcp_retry?: XtcpRetry | null
+  xtcp_fallback?: string | null
 }
 
-export type VisitorDraft = Pick<VisitorAccess, 'path' | 'device' | 'enabled' | 'listen' | 'gateway_endpoint' | 'xtcp_retry'>
+export type VisitorDraft = Pick<VisitorAccess, 'path' | 'device' | 'enabled' | 'listen' | 'gateway_endpoint' | 'xtcp_retry' | 'xtcp_fallback'>
 
 export type P2pProbeStage = 'request_missing' | 'challenge_unconfirmed' | 'confirmed'
+export type PortPublication = 'not_applicable' | 'publication_unknown' | 'host_network'
+  | 'loopback_only' | 'bridge_published' | 'bridge_unpublished'
 
 export type ProxyDiagnostic = {
   path: string
   label: string
   protocol: string
   port: number | null
+  port_publication?: PortPublication
   provider: string
   target: string
   visitor_count: number | null

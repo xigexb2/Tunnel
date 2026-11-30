@@ -1,6 +1,6 @@
 //! 共享安全材料按资源串行轮换，批次与外部阶段可在重启后继续
 
-use crate::Database;
+use crate::{Database, write_queue::WriteTransaction};
 use anyhow::Result;
 use serde::Serialize;
 use sqlx::{FromRow, Row};
@@ -14,6 +14,15 @@ CREATE TABLE IF NOT EXISTS material_rotations (
     status VARCHAR(24) NOT NULL, revision BIGINT NOT NULL, updated_at BIGINT NOT NULL,
     cursor_id VARCHAR(64), scanned BIGINT NOT NULL, changed BIGINT NOT NULL,
     result_code VARCHAR(64), UNIQUE(resource,actor,request_key)
+);
+"#;
+
+pub(crate) const REQUEST_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS material_rotation_requests (
+    resource VARCHAR(24) NOT NULL, actor VARCHAR(40) NOT NULL,
+    request_key VARCHAR(80) NOT NULL, operation_id VARCHAR(36) NOT NULL,
+    PRIMARY KEY(resource,actor,request_key),
+    FOREIGN KEY(operation_id) REFERENCES material_rotations(id) ON DELETE CASCADE
 );
 "#;
 
@@ -112,24 +121,10 @@ impl Database {
         active_generation: &str,
     ) -> Result<Option<String>> {
         let mut tx = self.lock_notifications().await?;
-        let existing: Option<Operation> = sqlx::query_as(&self.sql(
-            "SELECT * FROM material_rotations WHERE resource=? AND actor=? AND request_key=?",
-        ))
-        .bind(request.resource)
-        .bind(request.actor)
-        .bind(request.request_key)
-        .fetch_optional(&mut **tx)
-        .await?;
-        let existing = if existing.is_some() {
-            existing
-        } else {
-            sqlx::query_as(&self.sql(
-                "SELECT * FROM material_rotations WHERE resource=? AND status IN \
-                 ('queued','preparing','verifying','waiting_external') ORDER BY updated_at,id LIMIT 1",
-            ))
-            .bind(request.resource).fetch_optional(&mut **tx).await?
-        };
-        if let Some(existing) = existing {
+        if let Some(existing) = self
+            .material_operation_by_request(&mut tx, &request)
+            .await?
+        {
             let id = (existing.action == request.action
                 && existing.expected_generation == request.expected_generation)
                 .then_some(existing.id);
@@ -138,6 +133,24 @@ impl Database {
         }
         if request.expected_generation != active_generation {
             return Ok(None);
+        }
+        let active: Option<Operation> = sqlx::query_as(&self.sql(
+            "SELECT * FROM material_rotations WHERE resource=? AND status IN \
+             ('queued','preparing','verifying','waiting_external') ORDER BY updated_at,id LIMIT 1",
+        ))
+        .bind(request.resource)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(existing) = active {
+            if existing.action != request.action
+                || existing.expected_generation != request.expected_generation
+            {
+                return Ok(None);
+            }
+            self.bind_material_request(&mut tx, &request, &existing.id)
+                .await?;
+            tx.commit().await?;
+            return Ok(Some(existing.id));
         }
         let id = Uuid::new_v4().to_string();
         sqlx::query(&self.sql(
@@ -148,8 +161,56 @@ impl Database {
         .bind(&id).bind(request.resource).bind(request.action).bind(request.actor)
         .bind(request.request_key).bind(request.source).bind(request.expected_generation)
         .bind(tunnel_pki::now()).execute(&mut **tx).await?;
+        self.bind_material_request(&mut tx, &request, &id).await?;
         tx.commit().await?;
         Ok(Some(id))
+    }
+
+    async fn material_operation_by_request(
+        &self,
+        tx: &mut WriteTransaction,
+        request: &Request<'_>,
+    ) -> Result<Option<Operation>> {
+        let operation = sqlx::query_as(&self.sql(
+            "SELECT o.* FROM material_rotation_requests r JOIN material_rotations o \
+             ON o.id=r.operation_id WHERE r.resource=? AND r.actor=? AND r.request_key=?",
+        ))
+        .bind(request.resource)
+        .bind(request.actor)
+        .bind(request.request_key)
+        .fetch_optional(&mut ***tx)
+        .await?;
+        if operation.is_some() {
+            return Ok(operation);
+        }
+        // 升级前的原始请求键仍绑定历史操作，兼容恢复的旧记录。
+        Ok(sqlx::query_as(&self.sql(
+            "SELECT * FROM material_rotations WHERE resource=? AND actor=? AND request_key=?",
+        ))
+        .bind(request.resource)
+        .bind(request.actor)
+        .bind(request.request_key)
+        .fetch_optional(&mut ***tx)
+        .await?)
+    }
+
+    async fn bind_material_request(
+        &self,
+        tx: &mut WriteTransaction,
+        request: &Request<'_>,
+        id: &str,
+    ) -> Result<()> {
+        sqlx::query(&self.sql(
+            "INSERT INTO material_rotation_requests(resource,actor,request_key,operation_id) \
+             VALUES(?,?,?,?)",
+        ))
+        .bind(request.resource)
+        .bind(request.actor)
+        .bind(request.request_key)
+        .bind(id)
+        .execute(&mut ***tx)
+        .await?;
+        Ok(())
     }
 
     pub async fn material_rotations(&self) -> Result<Vec<Operation>> {

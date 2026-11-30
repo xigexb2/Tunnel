@@ -138,6 +138,7 @@ impl P2pIngress {
                     .min(pki::now() + SESSION_SECONDS);
                 let peers = [visitor_identity.clone(), provider_identity.clone()];
                 authorize_lease(state, &peers, limit).await?;
+                let reuse = negotiation.reuse && provider.reuse && provider.audit;
                 managed::pair(
                     authority,
                     [&mut visitor, &mut provider],
@@ -146,7 +147,7 @@ impl P2pIngress {
                         (visitor_addr, visitor_report.unwrap_or_default()),
                         (provider_addr, provider_report.unwrap_or_default()),
                     ],
-                    limit,
+                    (limit, reuse),
                     policy,
                 )
                 .await?;
@@ -185,7 +186,7 @@ impl P2pIngress {
             &mut provider.socket,
             expires_at,
             negotiation.select_path,
-            negotiation.replay_traffic,
+            (negotiation.replay_traffic, provider.audit),
         )
         .await?;
         negotiation.committed = true;
@@ -211,7 +212,7 @@ impl P2pIngress {
             &peers,
             (limit, expires_at),
             reporting,
-            negotiation.replay_traffic,
+            (negotiation.replay_traffic, provider.audit),
         )
         .await
     }

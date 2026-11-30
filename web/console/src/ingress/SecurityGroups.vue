@@ -13,7 +13,7 @@ import SecurityRuleEditor from './SecurityRuleEditor.vue'
 const props = defineProps<{ canConfigure: boolean; mappings: Mapping[] }>()
 const resources = ref<SecurityResources>()
 const dialog = ref<'edit' | 'preview' | 'binding'>()
-const groupAction = ref<{ group: SecurityGroup; action: 'disable' | 'delete' }>()
+const groupAction = ref<{ group: SecurityGroup; action: 'disable' | 'delete' | 'replace' }>()
 const busy = ref(false)
 const pageError = ref('')
 const formError = ref('')
@@ -39,6 +39,7 @@ const groupOptions = computed(() => [
 ])
 const mappingOptions = computed(() => props.mappings.map(row => ({ value: row.path, label: row.label + ' · ' + row.path })))
 const boundGroups = computed(() => new Map(resources.value?.bindings.map(row => [row.path, row.group_id])))
+const groupsWithBindings = computed(() => new Set(resources.value?.bindings.map(row => row.group_id)))
 const bindingChanged = computed(() => !!binding.path && binding.group !== binding.previousGroup)
 const bindingRows = computed(() => {
   const mappings = new Map(props.mappings.map(row => [row.path, row.label]))
@@ -230,10 +231,12 @@ function refreshAfterAction() {
         <vxe-column title="状态" width="96">
           <template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template>
         </vxe-column>
-        <vxe-column title="操作" min-width="290">
+        <vxe-column title="操作" min-width="320">
           <template #default="{ row }">
             <a-button type="link" size="small" :disabled="busy" @click="openPreview(row)">预览匹配</a-button>
             <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="openGroup(row)">编辑</a-button>
+            <a-button v-if="canConfigure && groupsWithBindings.has(row.id)" type="link" size="small" :disabled="busy"
+              @click="groupAction = { group: row, action: 'replace' }">批量换绑</a-button>
             <a-button v-if="canConfigure && row.enabled" type="link" size="small" danger :disabled="busy"
               @click="groupAction = { group: row, action: 'disable' }">停用</a-button>
             <a-button v-if="canConfigure" type="link" size="small" danger :disabled="busy"

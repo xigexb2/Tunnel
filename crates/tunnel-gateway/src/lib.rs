@@ -36,8 +36,8 @@ pub use native::{NativeConfig, NativeIngress, NativeMetrics, PortChange, PortErr
 pub use p2p::P2pIngress;
 pub use proxy_ingress::TrustedProxyPeers;
 pub use public_ingress::{
-    HealthSnapshot, PublicEndpoints, PublicListenerConfig, PublicListenerReservation,
-    PublicListeners,
+    HealthSnapshot, PublicEndpoints, PublicIdentitySource, PublicListenerConfig,
+    PublicListenerReservation, PublicListeners,
 };
 use server_hooks::WorkTransport;
 pub use server_hooks::{CloseMapping, HookChain, HookRoute, ServerHooks};

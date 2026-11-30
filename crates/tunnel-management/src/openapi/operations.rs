@@ -119,10 +119,11 @@ fn schemas(schemas: &mut Value) {
     schemas["VisitorInput"] = json!({"allOf":[reference("VisitorTarget"),object(&["enabled"],json!({
         "enabled":{"type":"boolean"},"listen":{"type":["string","null"],"description":"非零回环端口的套接字地址"},
         "gateway_endpoint":{"type":["string","null"],"description":"与 listen 同时填写或同时留空"},
-        "xtcp_retry":{"anyOf":[reference("XtcpRetryPolicy"),{"type":"null"}]}
+        "xtcp_retry":{"anyOf":[reference("XtcpRetryPolicy"),{"type":"null"}]},
+        "xtcp_fallback":{"type":["string","null"],"description":"该设备已有托管访问授权的 STCP 备用路径"}
     }))]});
     schemas["VisitorAccess"] = json!({"allOf":[reference("VisitorInput"),object(
-        &["label","kind","primary","mapping_enabled","listen","gateway_endpoint","xtcp_retry"],json!({
+        &["label","kind","primary","mapping_enabled","listen","gateway_endpoint","xtcp_retry","xtcp_fallback"],json!({
             "label":{"type":"string"},"kind":{"type":"string"},"primary":{"type":"boolean"},"mapping_enabled":{"type":"boolean"}
         })
     )]});
@@ -197,6 +198,7 @@ fn diagnostics_schemas(schemas: &mut Value) {
             "label",
             "protocol",
             "port",
+            "port_publication",
             "provider",
             "target",
             "visitor_count",
@@ -211,6 +213,7 @@ fn diagnostics_schemas(schemas: &mut Value) {
         json!({
             "path":{"type":"string"},"label":{"type":"string"},"protocol":{"type":"string"},
             "port":nullable("integer"),"provider":uuid_schema(),"target":{"type":"string"},
+            "port_publication":{"type":"string","enum":["not_applicable","publication_unknown","host_network","loopback_only","bridge_published","bridge_unpublished"]},
             "visitor_count":nullable("integer"),"state":{"type":"string"},"detail":{"type":"string"},
             "active":{"type":"integer","minimum":0},"established":reference("Decimal"),"failed":reference("Decimal"),
             "p2p":{"anyOf":[reference("P2pDiagnostics"),{"type":"null"}]},
@@ -224,11 +227,16 @@ fn diagnostics_schemas(schemas: &mut Value) {
             "checked_at",
             "completed_at",
             "gateway_expires_at",
+            "provider_expires_at",
+            "relay_protocol",
+            "probe_elapsed_ms",
             "stages",
         ],
         json!({
             "version":{"const":1},"protocol":{"type":"string"},"checked_at":{"type":"integer","format":"int64"},
             "completed_at":{"type":"integer","format":"int64"},"gateway_expires_at":nullable("integer"),
+            "provider_expires_at":nullable("integer"),"relay_protocol":nullable("string"),
+            "probe_elapsed_ms":{"type":["integer","null"],"minimum":0},
             "stages":{"type":"array","items":object(&["stage","status","source"],json!({
                 "stage":{"type":"string"},"status":{"type":"string"},"source":{"type":"string"}
             }))}

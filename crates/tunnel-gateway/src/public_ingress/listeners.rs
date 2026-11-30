@@ -6,7 +6,6 @@ use anyhow::{Context, Result};
 use std::{
     future::pending,
     net::SocketAddr,
-    path::PathBuf,
     sync::{Arc, Weak},
 };
 use tokio::net::TcpListener;
@@ -114,8 +113,8 @@ pub struct PublicListenerConfig {
     pub http: Option<SocketAddr>,
     pub https: Option<SocketAddr>,
     pub tcpmux: Option<SocketAddr>,
-    pub termination: Option<(SocketAddr, PathBuf)>,
-    pub http3: Option<(SocketAddr, PathBuf)>,
+    pub termination: Option<(SocketAddr, https::identity::PublicIdentitySource)>,
+    pub http3: Option<(SocketAddr, https::identity::PublicIdentitySource)>,
 }
 
 impl PublicListenerConfig {
@@ -165,7 +164,11 @@ pub struct PublicListeners {
     http: Option<TcpListener>,
     https: Option<TcpListener>,
     tcpmux: Option<TcpListener>,
-    termination: Option<(TcpListener, PathBuf, https::identity::Generation)>,
+    termination: Option<(
+        TcpListener,
+        https::identity::PublicIdentitySource,
+        https::identity::Generation,
+    )>,
     http3: Option<http3::Listener>,
     trusted_proxies: TrustedProxyPeers,
     managed: Option<Arc<Managed>>,
@@ -220,7 +223,7 @@ impl PublicListeners {
         http: Option<SocketAddr>,
         https: Option<SocketAddr>,
         tcpmux: Option<SocketAddr>,
-        termination: Option<(SocketAddr, PathBuf)>,
+        termination: Option<(SocketAddr, https::identity::PublicIdentitySource)>,
     ) -> Result<Self> {
         let (http, http_addr) = bind(http, "绑定 HTTP 域名入口").await?;
         let (https, https_addr) = bind(https, "绑定 HTTPS 透传入口").await?;
@@ -250,7 +253,10 @@ impl PublicListeners {
         })
     }
 
-    async fn with_http3(mut self, configuration: Option<(SocketAddr, PathBuf)>) -> Result<Self> {
+    async fn with_http3(
+        mut self,
+        configuration: Option<(SocketAddr, https::identity::PublicIdentitySource)>,
+    ) -> Result<Self> {
         if let Some((address, identity)) = configuration {
             let listener = http3::Listener::bind(address, identity).await?;
             self.endpoints.https_http3 = Some(listener.address());

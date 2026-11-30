@@ -1,0 +1,77 @@
+//! XTCP 备用路径关联已有 STCP 访问者授权。
+
+use crate::Database;
+use anyhow::{Result, ensure};
+use sqlx::{Any, Transaction};
+
+pub(crate) const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS managed_visitor_xtcp_fallback (
+    owner VARCHAR(40) NOT NULL, path VARCHAR(128) NOT NULL, visitor VARCHAR(36) NOT NULL,
+    fallback_path VARCHAR(128) NOT NULL,
+    PRIMARY KEY(owner,path,visitor),
+    FOREIGN KEY(owner,path,visitor) REFERENCES visitor_access(owner,path,visitor) ON DELETE CASCADE,
+    FOREIGN KEY(owner,fallback_path) REFERENCES account_routes(owner,path) ON DELETE CASCADE
+);
+"#;
+
+impl Database {
+    /// 每次回退都读取路径，网关随后校验双方的当前租约和访问状态。
+    pub async fn xtcp_fallback_path(
+        &self,
+        (owner, path, visitor): (&str, &str, &str),
+    ) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(&self.sql(
+            "SELECT fallback_path FROM managed_visitor_xtcp_fallback WHERE owner=? AND path=? AND visitor=?",
+        ))
+        .bind(owner)
+        .bind(path)
+        .bind(visitor)
+        .fetch_optional(self.read_pool())
+        .await?)
+    }
+
+    pub(super) async fn save_xtcp_fallback(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        (owner, path, visitor): (&str, &str, &str),
+        fallback: Option<&str>,
+    ) -> Result<()> {
+        if let Some(fallback) = fallback {
+            let allowed: Option<String> = sqlx::query_scalar(&self.sql(
+                "SELECT r.path FROM account_routes r JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path
+                 JOIN managed_visitor_endpoints e ON e.owner=a.owner AND e.path=a.path AND e.visitor=a.visitor
+                 WHERE r.owner=? AND r.path=? AND a.visitor=? AND r.kind='stcp'
+                   AND r.enabled=1 AND a.enabled=1 AND a.listen_addr<>'' AND (a.additional=1 OR r.visitor=a.visitor)",
+            ))
+            .bind(owner)
+            .bind(fallback)
+            .bind(visitor)
+            .fetch_optional(&mut **tx)
+            .await?;
+            ensure!(
+                allowed.is_some(),
+                "备用路径须为同一设备已启用的托管 STCP 访问"
+            );
+        }
+        sqlx::query(&self.sql(
+            "DELETE FROM managed_visitor_xtcp_fallback WHERE owner=? AND path=? AND visitor=?",
+        ))
+        .bind(owner)
+        .bind(path)
+        .bind(visitor)
+        .execute(&mut **tx)
+        .await?;
+        if let Some(fallback) = fallback {
+            sqlx::query(&self.sql(
+                "INSERT INTO managed_visitor_xtcp_fallback(owner,path,visitor,fallback_path) VALUES(?,?,?,?)",
+            ))
+            .bind(owner)
+            .bind(path)
+            .bind(visitor)
+            .bind(fallback)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(())
+    }
+}

@@ -15,8 +15,8 @@ static ROUTES: std::sync::LazyLock<Mutex<HashMap<String, Weak<BandwidthLimiter>>
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(super) async fn bridge(
-    tcp: &mut tokio::net::TcpStream,
-    stream: &mut tunnel_transport::QuicStream,
+    tcp: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     policy: Option<BandwidthPolicy>,
 ) -> io::Result<()> {
     let Some(policy) = policy else {
@@ -25,7 +25,7 @@ pub(super) async fn bridge(
     };
     let limiter = route(policy);
     let connection = limiter.connection_with_defaults(None);
-    let (tcp_read, tcp_write) = tcp.split();
+    let (tcp_read, tcp_write) = tokio::io::split(tcp);
     let (quic_read, quic_write) = tokio::io::split(stream);
     tokio::try_join!(
         copy(quic_read, tcp_write, connection.ingress),

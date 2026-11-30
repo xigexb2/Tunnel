@@ -93,13 +93,17 @@ pub(super) async fn commit(
     provider: &mut Socket,
     expires_at: i64,
     select_path: bool,
-    replay_traffic: bool,
+    (replay_traffic, provider_audit): (bool, bool),
 ) -> Result<()> {
+    let provider_commit = if provider_audit {
+        Response::P2pProviderAudit { expires_at }
+    } else {
+        Response::P2pCommitted { expires_at }
+    };
+    send(provider, &provider_commit).await?;
     if !select_path {
-        return announce(visitor, provider, Response::P2pCommitted { expires_at }).await;
+        return send(visitor, &Response::P2pCommitted { expires_at }).await;
     }
-    // 提供端继续使用原提交消息，访问端通过同一条已认证信令确认路径。
-    send(provider, &Response::P2pCommitted { expires_at }).await?;
     let selected = if replay_traffic {
         Response::P2pSelectDirectWithReport { expires_at }
     } else {

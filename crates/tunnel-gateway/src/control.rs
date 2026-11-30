@@ -30,6 +30,8 @@ pub(super) struct ControlCapabilities {
     pub(super) p2p: bool,
     pub(super) p2p_candidates: bool,
     pub(super) p2p_managed: bool,
+    pub(super) p2p_provider_audit: bool,
+    pub(super) p2p_reuse: bool,
     pub(super) p2p_traffic: bool,
     pub(super) p2p_traffic_replay: bool,
     pub(super) p2p_path_selection: bool,

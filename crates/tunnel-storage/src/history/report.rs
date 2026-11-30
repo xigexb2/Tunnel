@@ -2,6 +2,7 @@
 
 use crate::Database;
 use anyhow::{Context, Result};
+use serde::Deserialize;
 use sqlx::{Any, Execute, FromRow, QueryBuilder};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -14,12 +15,37 @@ pub enum ReportDimension {
 }
 
 impl ReportDimension {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Account => "account",
+            Self::Device => "device",
+            Self::Credential => "credential",
+            Self::Mapping => "mapping",
+            Self::Node => "node",
+        }
+    }
+
     pub const fn attributed(self) -> Option<&'static str> {
         match self {
-            Self::Credential => Some("credential"),
-            Self::Mapping => Some("mapping"),
-            Self::Node => Some("node"),
             Self::Account | Self::Device => None,
+            _ => Some(self.name()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportOrder {
+    #[default]
+    Newest,
+    Oldest,
+}
+
+impl ReportOrder {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Newest => "newest",
+            Self::Oldest => "oldest",
         }
     }
 }
@@ -34,6 +60,10 @@ pub struct ReportRow {
     pub datagrams_up: i64,
     pub datagrams_down: i64,
     pub unsettled: i64,
+    #[sqlx(default)]
+    pub provider_matched: i64,
+    #[sqlx(default)]
+    pub provider_mismatched: i64,
 }
 
 #[derive(FromRow)]
@@ -58,7 +88,8 @@ pub struct ReportFilter<'a> {
     pub direct: bool,
     pub from: i64,
     pub until: i64,
-    /// 上页末行的位置，按时间倒序、账号与设备升序继续
+    pub order: ReportOrder,
+    /// 上页末行的位置，按所选时间方向和账号、资源升序继续
     pub after: Option<ReportPosition<'a>>,
     /// 本次最多读取的行数，包含调用方预留的探测行
     pub limit: u32,
@@ -90,7 +121,13 @@ impl Database {
         let statement = if attribute.is_some() {
             "SELECT owner,resource AS device,bucket,bytes_up,bytes_down,datagrams_up,datagrams_down,bytes_up-bytes_up AS unsettled FROM flow_attributed_history WHERE period="
         } else if input.direct {
-            "SELECT owner,device,bucket,bytes_up,bytes_down,bytes_up-bytes_up AS datagrams_up,bytes_down-bytes_down AS datagrams_down,starts AS unsettled,finishes FROM flow_direct_history WHERE period="
+            concat!(
+                "SELECT h.owner,h.device,h.bucket,h.bytes_up,h.bytes_down,h.bytes_up-h.bytes_up AS datagrams_up,",
+                "h.bytes_down-h.bytes_down AS datagrams_down,h.starts AS unsettled,h.finishes,",
+                "COALESCE((SELECT matched FROM flow_direct_audit_history a WHERE a.period=h.period AND a.owner=h.owner AND a.device=h.device AND a.bucket=h.bucket),h.starts-h.starts) AS provider_matched,",
+                "COALESCE((SELECT mismatched FROM flow_direct_audit_history a WHERE a.period=h.period AND a.owner=h.owner AND a.device=h.device AND a.bucket=h.bucket),h.starts-h.starts) AS provider_mismatched ",
+                "FROM flow_direct_history h WHERE period="
+            )
         } else {
             "SELECT owner,device,bucket,bytes_up,bytes_down,datagrams_up,datagrams_down,bytes_up-bytes_up AS unsettled FROM flow_history WHERE period="
         };
@@ -125,7 +162,10 @@ impl Database {
         if let Some(after) = input.after {
             // 同一时间桶可能包含多个账号和设备，续页必须使用完整排序键
             query
-                .push(" AND (bucket<")
+                .push(match input.order {
+                    ReportOrder::Newest => " AND (bucket<",
+                    ReportOrder::Oldest => " AND (bucket>",
+                })
                 .push_bind(after.bucket)
                 .push(" OR (bucket=")
                 .push_bind(after.bucket)
@@ -142,10 +182,14 @@ impl Database {
                 .push("))))");
         }
         query
+            .push(match input.order {
+                ReportOrder::Newest => " ORDER BY bucket DESC,owner,",
+                ReportOrder::Oldest => " ORDER BY bucket ASC,owner,",
+            })
             .push(if attribute.is_some() {
-                " ORDER BY bucket DESC,owner,resource LIMIT "
+                "resource LIMIT "
             } else {
-                " ORDER BY bucket DESC,owner,device LIMIT "
+                "device LIMIT "
             })
             .push_bind(i64::from(input.limit));
         let adapted = self.adapt_sql(query.sql()).into_owned();

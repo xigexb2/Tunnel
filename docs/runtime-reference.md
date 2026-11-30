@@ -66,6 +66,8 @@ cargo run --locked --quiet -p server -- export-openapi | pnpm --dir web/console 
 
 管理监听只接受回环地址。普通 Docker bridge 的端口发布无法直接连接容器的管理回环监听。Linux 可用宿主机网络访问该监听。业务监听可单独配置绑定地址和发布范围。 [服务端参数](../apps/server/src/run.rs) · [管理鉴权](../crates/tunnel-management/src/accounts.rs) · [Prometheus 入口](../apps/server/src/metrics.rs)
 
+部署可用 `XIGEXB_PORT_PUBLICATION` 声明原生映射的宿主机端口发布情况。宿主网络填 `host`。Docker bridge 填 `bridge,tcp:20000-20049,udp:20500`，协议后的数值对应 Docker `ports` 的**容器侧端口**。`bridge` 单独表示原生入口未发布任何端口。不设置时显示发布状态未知。诊断独立显示网关监听、部署声明和主动拨号结果，外部可达性仍需从业务访问网络确认。使用反向代理或域名路径的入口按对应部署规则验证。
+
 ## 设备能力声明
 
 客户端随已认证的控制会话声明程序支持的能力。管理 API `GET /api/v1/devices` 返回当前的兼容代次、已启用的能力和工作中继能力。访问监听和业务映射由管理端下发。

@@ -11,6 +11,8 @@ pub const MANAGED_HEADER: &str = "x-xigexb-p2p-managed";
 /// 在访问方的直连协商连接上协商流量自报能力。
 pub const TRAFFIC_HEADER: &str = "x-xigexb-p2p-traffic";
 pub const TRAFFIC_REPLAY_HEADER: &str = "x-xigexb-p2p-traffic-replay";
+pub const PROVIDER_AUDIT_HEADER: &str = "x-xigexb-p2p-provider-audit";
+pub const REUSE_HEADER: &str = "x-xigexb-p2p-reuse";
 pub const TRAFFIC_MAX_BYTES: u64 = 128 * 1024 * 1024 * 1024 * 1024;
 /// 用同一连接标识关联直连尝试与它的中继请求。
 pub const ATTEMPT_HEADER: &str = "x-xigexb-p2p-attempt";
@@ -58,6 +60,8 @@ pub struct ManagedPeer {
     pub certificate: Vec<u8>,
     pub peer_fingerprint: String,
     pub policy: Option<BandwidthPolicy>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reuse: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

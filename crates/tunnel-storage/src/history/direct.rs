@@ -7,7 +7,9 @@ use chrono_tz::Asia::Shanghai;
 use sqlx::{Any, Execute, FromRow, QueryBuilder, Transaction};
 use uuid::Uuid;
 
+mod audit;
 mod recovery;
+pub(crate) use audit::SCHEMA as FLOW_DIRECT_PROVIDER_AUDIT_SCHEMA;
 pub(crate) use recovery::SCHEMA as FLOW_DIRECT_REPORT_SCHEMA;
 
 const MINUTE_MS: i64 = 60_000;
@@ -185,6 +187,8 @@ impl Database {
         }
         if final_sample {
             self.finish_direct(tx, transfer).await?;
+            self.reconcile_direct_provider(tx, transfer, (up, down))
+                .await?;
         }
         Ok(())
     }

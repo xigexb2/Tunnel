@@ -28,6 +28,11 @@ pub(crate) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/mapping-changes", post(submit))
         .route("/api/v1/mapping-changes/{id}", get(status))
+        .route("/api/v1/mapping-actions/batch", post(super::batch::apply))
+        .route(
+            "/api/v1/mapping-actions/delete-preview/{*path}",
+            get(super::deletion::preview),
+        )
         .merge(super::rollback::router())
 }
 
@@ -167,6 +172,33 @@ pub(super) fn parse_revision(raw: &str) -> Result<i64, ApiError> {
         .ok()
         .filter(|revision| *revision >= 0 && revision.to_string() == raw)
         .ok_or(ApiError(StatusCode::BAD_REQUEST, "映射配置版本无效"))
+}
+
+pub(super) fn validate_revision(
+    change: Option<&MappingChange>,
+    expected: i64,
+) -> Result<(), ApiError> {
+    if change.map_or(0, |change| change.version.revision) != expected {
+        return Err(CONFLICT);
+    }
+    Ok(())
+}
+
+pub(super) async fn check_expected_revision(
+    state: &State,
+    owner: &str,
+    path: &str,
+    expected: Option<i64>,
+) -> Result<(), ApiError> {
+    if let Some(expected) = expected {
+        let current = state
+            .db
+            .mapping_change(owner, path)
+            .await
+            .map_err(failure)?;
+        validate_revision(current.as_ref(), expected)?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn check_idle(state: &State, owner: &str, path: &str) -> Result<(), ApiError> {

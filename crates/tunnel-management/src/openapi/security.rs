@@ -44,6 +44,16 @@ pub(super) fn register(document: &mut Value) {
             "disabled":{"type":"boolean"},"paths":{"type":"array","items":{"type":"string"}},"revocation_requested":{"type":"boolean"}
         }))))
     });
+    paths["/security-groups/{id}/replace"] = json!({
+        "post":with_conflict(Access::Write.operation("replaceSecurityGroupBindings", "按确认版本一次更换安全组的全部入口", std::slice::from_ref(&id), Some(object(
+            &["source_revision","target_id","target_revision"], json!({
+                "source_revision":{"type":"string","minLength":43,"maxLength":43},
+                "target_id":uuid_schema(),"target_revision":{"type":"string","minLength":43,"maxLength":43}
+            })
+        )), object(&["group_id","paths","revocation_requested"], json!({
+            "group_id":uuid_schema(),"paths":{"type":"array","items":{"type":"string"}},"revocation_requested":{"type":"boolean"}
+        }))))
+    });
     paths["/security-bindings/{path}"] = json!({"put":Access::Write.operation("bindMappingSecurityGroup", "变更映射安全组绑定", &[binding_path], Some(reference("SecurityBindingInput")), binding.clone())});
     paths["/public-routes/{id}/security-group"] = json!({"put":Access::Write.operation("bindPublicSecurityGroup", "变更公网路由安全组绑定", &[id], Some(reference("SecurityBindingInput")), binding)});
     let schemas = &mut document["components"]["schemas"];

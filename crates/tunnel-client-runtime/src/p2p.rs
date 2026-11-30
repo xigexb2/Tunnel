@@ -6,6 +6,7 @@ mod handshake;
 mod identity;
 mod probe;
 pub(super) mod report_queue;
+pub(super) mod reusable;
 mod stun;
 mod traffic;
 
@@ -47,6 +48,7 @@ pub(super) struct Direct {
     replay: bool,
     select_path: bool,
     bandwidth: Option<tunnel_protocol::p2p::BandwidthPolicy>,
+    pub(super) connection: Option<quinn::Connection>,
 }
 
 pub(super) enum VisitAuth<'a> {
@@ -93,7 +95,9 @@ pub(super) async fn visit(
             rx.read_u8().await? == STREAM_READY,
             "直连提供端未确认目标就绪"
         );
-        commit(endpoint, control, tx, rx, exchange.id, false, report).await
+        let mut direct = commit(endpoint, control, tx, rx, exchange.id, false, report).await?;
+        direct.connection = exchange.reuse.then_some(connection);
+        Ok(direct)
     })
     .await
     .context("XTCP 访问协商超时")?
@@ -121,29 +125,36 @@ pub(super) async fn provide(
         let raw = exchange.udp.into_std()?;
         let endpoint = Endpoint::new(
             EndpointConfig::default(),
-            Some(exchange.identity.server(exchange.trust)?),
+            Some(exchange.identity.server(exchange.trust, exchange.reuse)?),
             raw.try_clone()?,
             Arc::new(TokioRuntime),
         )?;
         let punch = UdpSocket::from_std(raw)?;
-        let (mut tx, rx) = tokio::select! {
+        let (connection, mut tx, rx) = tokio::select! {
             result = handshake::accept(&endpoint, &exchange.peer, exchange.pin.as_deref()) => result?,
             () = probe::punch(&punch, &exchange.peer) => bail!("直连预热已结束"),
         };
         drop(punch);
         endpoint.set_server_config(None);
-        let tcp = TcpStream::connect(target)
-            .await
-            .context("直连目标拨号失败")?;
-        wire::tune_tcp(&tcp);
+        let tcp = if exchange.reuse {
+            None
+        } else {
+            let tcp = TcpStream::connect(target).await.context("直连目标拨号失败")?;
+            wire::tune_tcp(&tcp);
+            Some(tcp)
+        };
         tx.write_all(&[STREAM_READY]).await?;
         let mut direct = commit(endpoint, control, tx, rx, id, true, false).await?;
         direct.bandwidth = exchange.bandwidth;
+        direct.connection = exchange.reuse.then_some(connection);
         Ok::<_, anyhow::Error>((direct, tcp))
     })
     .await
     .context("XTCP 提供端协商超时")??;
-    direct.bridge(tcp, None).await
+    match tcp {
+        Some(tcp) => direct.bridge(tcp, None).await,
+        None => reusable::provide(direct, target).await,
+    }
 }
 
 fn endpoint(socket: UdpSocket, server: Option<quinn::ServerConfig>) -> Result<Endpoint> {
@@ -165,11 +176,12 @@ async fn commit(
     report: bool,
 ) -> Result<Direct> {
     wire::send(&mut control, &Request::P2pReady).await?;
-    let (expires, select_path, replay) = match wire::receive(&mut control).await? {
-        Response::P2pCommitted { expires_at } => (expires_at, false, false),
-        Response::P2pSelectDirect { expires_at } if !provider => (expires_at, true, false),
+    let (expires, select_path, replay, report) = match wire::receive(&mut control).await? {
+        Response::P2pCommitted { expires_at } => (expires_at, false, false, report),
+        Response::P2pProviderAudit { expires_at } if provider => (expires_at, false, false, true),
+        Response::P2pSelectDirect { expires_at } if !provider => (expires_at, true, false, report),
         Response::P2pSelectDirectWithReport { expires_at } if !provider && report => {
-            (expires_at, true, true)
+            (expires_at, true, true, true)
         }
         _ => bail!("服务端未提交直连路径"),
     };
@@ -186,6 +198,7 @@ async fn commit(
         replay,
         select_path,
         bandwidth: None,
+        connection: None,
     })
 }
 
@@ -203,9 +216,10 @@ impl Direct {
             replay,
             select_path,
             bandwidth,
+            connection: _,
         } = self;
         let counters = traffic::Counts::default();
-        let sending = report.then_some(&counters);
+        let sending = (report && !provider).then_some(&counters);
         let mut replay_until = None;
         let result = async {
             if select_path {
@@ -236,7 +250,13 @@ impl Direct {
                         Ok::<_, anyhow::Error>(())
                     }).await??;
                     tracing::info!(%access_id, "XTCP 已使用 QUIC 直连");
-                    if report {
+                    if provider && report {
+                        bandwidth::bridge(
+                            &mut traffic::Meter::new(&mut tcp, &counters.up),
+                            &mut traffic::Meter::new(&mut stream, &counters.down),
+                            bandwidth,
+                        ).await?;
+                    } else if report {
                         copy_bidirectional(
                             &mut traffic::Meter::new(&mut tcp, &counters.down),
                             &mut traffic::Meter::new(&mut stream, &counters.up),

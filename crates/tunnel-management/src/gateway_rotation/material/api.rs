@@ -28,25 +28,25 @@ pub(in crate::gateway_rotation) fn router() -> Router<Arc<State>> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Queue {
-    resource: String,
-    action: String,
-    expected_generation: String,
-    idempotency_key: String,
-    confirmed: bool,
-    password: String,
-    verification_code: String,
+pub(in crate::gateway_rotation) struct Queue {
+    pub(in crate::gateway_rotation) resource: String,
+    pub(in crate::gateway_rotation) action: String,
+    pub(in crate::gateway_rotation) expected_generation: String,
+    pub(in crate::gateway_rotation) idempotency_key: String,
+    pub(in crate::gateway_rotation) confirmed: bool,
+    pub(in crate::gateway_rotation) password: String,
+    pub(in crate::gateway_rotation) verification_code: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Action {
-    action: String,
-    idempotency_key: Option<String>,
+pub(in crate::gateway_rotation) struct Action {
+    pub(in crate::gateway_rotation) action: String,
+    pub(in crate::gateway_rotation) idempotency_key: Option<String>,
     #[serde(default)]
-    confirmed: bool,
-    password: String,
-    verification_code: String,
+    pub(in crate::gateway_rotation) confirmed: bool,
+    pub(in crate::gateway_rotation) password: String,
+    pub(in crate::gateway_rotation) verification_code: String,
 }
 
 async fn status(
@@ -77,7 +77,7 @@ async fn status(
     ))
 }
 
-async fn queue(
+pub(in crate::gateway_rotation) async fn queue(
     AppState(state): AppState<Arc<State>>,
     Extension(material): Extension<Arc<MaterialRotation>>,
     Extension(authorization): Extension<RotationAuthorization>,
@@ -144,7 +144,7 @@ fn select(
     })
 }
 
-async fn action(
+pub(in crate::gateway_rotation) async fn action(
     AppState(state): AppState<Arc<State>>,
     Extension(material): Extension<Arc<MaterialRotation>>,
     Extension(authorization): Extension<RotationAuthorization>,

@@ -1,17 +1,16 @@
 //! 数据库结构预检、SQLite 停机快照与后台 WAL 维护。
 
+pub(crate) mod checkpoint;
 pub mod recovery;
+pub use checkpoint::CheckpointSnapshot;
 
 use super::{CONNECTION_TIMEOUT, configure_session, fence, ledger, sqlite_journal_mode, transfer};
-use crate::{Backend, Database, transfer::Endpoint};
+use crate::{Backend, transfer::Endpoint};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use sqlx::{AnyConnection, Connection, Row, any::AnyConnectOptions};
-use std::{fs, future, path::Path, time::Duration};
+use sqlx::{AnyConnection, Connection, any::AnyConnectOptions};
+use std::{fs, path::Path};
 use uuid::Uuid;
-
-const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(60);
-const CHECKPOINT_BACKLOG_PAGES: i64 = 4096;
 
 #[derive(Serialize)]
 pub struct Inspection {
@@ -187,43 +186,4 @@ impl Drop for TemporarySnapshot {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
-}
-
-impl Database {
-    /// 仅在 SQLite 连接空闲时执行 PASSIVE checkpoint，忙时交给下一次周期。
-    pub async fn run_sqlite_checkpoint(&self) {
-        let Some(writer) = &self.sqlite_writer else {
-            return future::pending().await;
-        };
-        let first = tokio::time::Instant::now() + CHECKPOINT_INTERVAL;
-        let mut ticker = tokio::time::interval_at(first, CHECKPOINT_INTERVAL);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            ticker.tick().await;
-            let Some(_permit) = writer.try_idle() else {
-                continue;
-            };
-            let Some(mut connection) = self.pool.try_acquire() else {
-                continue;
-            };
-            match checkpoint(&mut connection).await {
-                Ok((total, done)) if total.saturating_sub(done) >= CHECKPOINT_BACKLOG_PAGES => {
-                    tracing::warn!(
-                        wal_pages = total,
-                        checkpoint_pages = done,
-                        "SQLite WAL 积压"
-                    );
-                }
-                Ok(_) => {}
-                Err(error) => tracing::warn!(%error, "SQLite 后台 checkpoint 失败"),
-            }
-        }
-    }
-}
-
-async fn checkpoint(connection: &mut AnyConnection) -> Result<(i64, i64)> {
-    let result = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
-        .fetch_one(connection)
-        .await?;
-    Ok((result.try_get("log")?, result.try_get("checkpointed")?))
 }

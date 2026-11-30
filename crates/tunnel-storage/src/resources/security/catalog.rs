@@ -15,13 +15,13 @@ pub struct SecurityGroupImpact {
     pub revision: String,
 }
 
-pub enum SecurityChange {
+pub enum SecurityChange<T = Vec<String>> {
     Missing,
     Conflict(SecurityGroupImpact),
-    Applied(Vec<String>),
+    Applied(T),
 }
 
-fn impact(group: &SecurityGroup, paths: Vec<String>) -> Result<SecurityGroupImpact> {
+pub(super) fn impact(group: &SecurityGroup, paths: Vec<String>) -> Result<SecurityGroupImpact> {
     let state = serde_json::to_vec(&(group, &paths))?;
     Ok(SecurityGroupImpact {
         paths,
@@ -74,7 +74,7 @@ impl Database {
         Ok(Some(impact(&group, paths)?))
     }
 
-    async fn security_group_paths<'a>(
+    pub(super) async fn security_group_paths<'a>(
         &self,
         executor: impl sqlx::Executor<'a, Database = Any>,
         owner: &str,

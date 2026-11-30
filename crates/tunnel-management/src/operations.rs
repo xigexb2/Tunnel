@@ -16,6 +16,8 @@ use tunnel_session::State;
 use tunnel_storage::VisitorInput;
 
 mod link_diagnostics;
+mod publication;
+pub use publication::PortPublication;
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
@@ -118,9 +120,13 @@ async fn remove(
 async fn diagnostics(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    publication: Option<Extension<PortPublication>>,
     headers: HeaderMap,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    let publication = publication
+        .map(|Extension(value)| value)
+        .unwrap_or_default();
     let _guard = state.mapping_gate.read().await;
     let owner = &account.username;
     let (mut mappings, native_mappings, access) = tokio::try_join!(
@@ -212,6 +218,7 @@ async fn diagnostics(
         result.push(json!({
             "path": mapping.path, "label": mapping.label, "protocol": mapping.kind,
             "port": mapping.port, "provider": mapping.provider, "target": mapping.target,
+            "port_publication": publication.status(&mapping, &native).code(),
             "visitor_count": if mapping.port.is_some() { None } else { Some(visitors) },
             "state": status, "detail": detail,
             "active": statistics.map_or(0, |m| m.active),

@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError, type Device } from '../api'
 import { loadDiagnostics, type P2pProbeStage, type ProxyDiagnostic } from './api'
+import { publicationStatuses } from './diagnostic-publication'
 import { describeRate, type DirectionRates, type ByteRate } from './bandwidth-fields'
 import LinkDiagnostics from './LinkDiagnostics.vue'
 import { relayLabels } from './mapping-fields'
@@ -101,7 +102,14 @@ function entry(row: ProxyDiagnostic) {
 
 function attention(row: ProxyDiagnostic) {
   const fallback = row.state !== 'disabled' && row.p2p?.last_path === 'relay'
-  return fallback || !['disabled', 'active', 'ready'].includes(row.state)
+  return fallback || publicationWarning(row) || !['disabled', 'active', 'ready'].includes(row.state)
+}
+
+function publicationWarning(row: ProxyDiagnostic) {
+  if (row.state === 'disabled') return undefined
+  if (row.port_publication === 'bridge_unpublished' || row.port_publication === 'loopback_only') {
+    return publicationStatuses[row.port_publication]
+  }
 }
 
 const visible = computed(() => {
@@ -180,6 +188,7 @@ onUnmounted(() => { disposed = true })
         <template #default="{ row }">
           <div>{{ row.label }}</div>
           <div class="hint"><code>{{ entry(row) }}</code><span v-if="row.port == null"> · {{ row.protocol.toUpperCase() }} / WSS</span></div>
+          <a-tag v-if="publicationWarning(row)" :color="publicationWarning(row)?.[1]">{{ publicationWarning(row)?.[0] }}</a-tag>
         </template>
       </vxe-column>
       <vxe-column title="提供端 / 内网目标" min-width="172" show-overflow>

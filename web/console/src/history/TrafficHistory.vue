@@ -11,6 +11,7 @@ const filters = reactive({
   period: 'day' as Period,
   dimension: 'account' as ReportQuery['dimension'],
   source: 'relay' as ReportQuery['source'],
+  order: 'newest' as ReportQuery['order'],
   owner: undefined as string | undefined,
   device: undefined as string | undefined,
   resource: '',
@@ -21,6 +22,7 @@ const periods = [
   { label: '分钟', value: 'minute' }, { label: '小时', value: 'hour' },
   { label: '日', value: 'day' }, { label: '月', value: 'month' },
 ]
+const orders = [{ label: '最新在前', value: 'newest' }, { label: '最早在前', value: 'oldest' }]
 const baseDimensions = [{ label: '账号', value: 'account' }, { label: '设备', value: 'device' }]
 const attributes = {
   credential: { label: '凭据代次', placeholder: '设备 ID/代次' },
@@ -74,6 +76,12 @@ const formatDuration = (ms: number) => ms < 1000 ? '不足 1 秒' : number.forma
 function reportingLabel(row: ReportRow) {
   if (row.reporting === 'endpoint_unreported' || row.bytes_up === null) return '缺少流量上报'
   if (row.reporting === 'endpoint_unsettled' || (row.unsettled && row.unsettled !== '0')) return '已上报，有未结算连接'
+  if (row.provider_mismatched && row.provider_mismatched !== '0') {
+    return `${formatCount(row.provider_mismatched)} 条双端核对不一致`
+  }
+  if (row.provider_matched && row.provider_matched !== '0') {
+    return `${formatCount(row.provider_matched)} 条双端核对一致`
+  }
   return '已收到上报'
 }
 
@@ -94,6 +102,7 @@ function query(): ReportQuery {
     period: filters.period,
     dimension: filters.dimension,
     source: filters.source,
+    order: filters.order,
     owner: filters.owner,
     device: showDevices.value ? filters.device : undefined,
     resource: resourceFilter.value ? filters.resource.trim() || undefined : undefined,
@@ -130,7 +139,7 @@ async function showPage(submitted: ReportQuery, index: number, cursor?: string, 
 }
 
 function changePage(direction: -1 | 1) {
-  if (!lastQuery.value || loading.value || downloading.value) return
+  if (!lastQuery.value || filtersChanged.value || loading.value || downloading.value) return
   const index = pageIndex.value + direction
   if (index < 0) return
   const cursor = direction === 1 ? nextCursor.value : cursors[index - 1]
@@ -181,6 +190,9 @@ onUnmounted(() => {
       </a-form-item>
       <a-form-item label="统计周期">
         <a-select v-model:value="filters.period" aria-label="统计周期" :options="periods" />
+      </a-form-item>
+      <a-form-item label="时间顺序">
+        <a-select v-model:value="filters.order" aria-label="时间顺序" :options="orders" />
       </a-form-item>
       <a-form-item v-if="account.role === 'admin'" label="账号">
         <a-select v-model:value="filters.owner" aria-label="筛选账号" :options="ownerOptions" placeholder="所有账号"
@@ -245,8 +257,8 @@ onUnmounted(() => {
     </vxe-table>
     <nav v-if="pageIndex > 0 || nextCursor" class="report-pages" aria-label="流量报表分页">
       <a-space>
-        <a-button :disabled="pageIndex === 0 || loading || downloading" @click="changePage(-1)">上一页</a-button>
-        <a-button :disabled="!nextCursor || loading || downloading" @click="changePage(1)">下一页</a-button>
+        <a-button :disabled="pageIndex === 0 || filtersChanged || loading || downloading" @click="changePage(-1)">上一页</a-button>
+        <a-button :disabled="!nextCursor || filtersChanged || loading || downloading" @click="changePage(1)">下一页</a-button>
       </a-space>
     </nav>
   </section>

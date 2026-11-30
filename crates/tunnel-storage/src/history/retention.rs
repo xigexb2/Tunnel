@@ -129,6 +129,7 @@ impl Database {
             for table in [
                 "flow_history",
                 "flow_direct_history",
+                "flow_direct_audit_history",
                 "flow_attributed_history",
             ] {
                 result.add(self.clean_flow_buckets(table, period, cutoff).await?);

@@ -1,13 +1,11 @@
 //! 端口组按全局、账号或提供端授权，已停用映射保留端口分配。
 
-mod page;
 mod pool_read;
 mod pool_write;
 
-use crate::{Database, Mapping, row};
+use crate::{Database, Mapping};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, Row, any::AnyRow};
 use uuid::Uuid;
 
 const DEFAULT_GROUP: &str = "00000000-0000-0000-0000-000000000000";
@@ -30,11 +28,7 @@ impl PortScope {
         }
     }
 
-    fn read(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        Self::parse(row.try_get::<&str, _>("scope")?)
-    }
-
-    fn parse(value: &str) -> Result<Self, sqlx::Error> {
+    pub(crate) fn parse(value: &str) -> Result<Self, sqlx::Error> {
         match value {
             "global" => Ok(Self::Global),
             "account" => Ok(Self::Account),
@@ -43,7 +37,7 @@ impl PortScope {
         }
     }
 
-    fn allows(self, assignee: &str, owner: &str, provider: &str) -> bool {
+    pub(crate) fn allows(self, assignee: &str, owner: &str, provider: &str) -> bool {
         match self {
             Self::Global => true,
             Self::Account => assignee == owner,
@@ -98,67 +92,6 @@ pub struct PortPoolEntry {
     pub udp_allocated: bool,
 }
 
-struct PoolEntry {
-    view: PortPoolEntry,
-    scope: PortScope,
-    assignee: String,
-}
-
-impl PoolEntry {
-    fn allows(&self, owner: &str, provider: &str) -> bool {
-        self.view.enabled
-            && self.view.group_enabled
-            && self.scope.allows(&self.assignee, owner, provider)
-    }
-}
-
-impl FromRow<'_, AnyRow> for PoolEntry {
-    fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            view: PortPoolEntry {
-                port: read_port(row)?,
-                group_id: row.try_get("group_id")?,
-                group_name: row.try_get("group_name")?,
-                enabled: row.try_get::<i64, _>("enabled")? != 0,
-                group_enabled: row.try_get::<i64, _>("group_enabled")? != 0,
-                tcp_allocated: false,
-                udp_allocated: false,
-            },
-            scope: PortScope::read(row)?,
-            assignee: row.try_get("assignee")?,
-        })
-    }
-}
-
-fn read_port(row: &AnyRow) -> Result<u16, sqlx::Error> {
-    u16::try_from(row.try_get::<i64, _>("port")?)
-        .map_err(|_| sqlx::Error::Protocol("端口值超出范围".into()))
-}
-
-struct PortAccess {
-    permit: Option<(PortScope, String, bool)>,
-    required: bool,
-}
-
-impl FromRow<'_, AnyRow> for PortAccess {
-    fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        let permit = if row.try_get::<Option<i64>, _>("port_enabled")?.is_some() {
-            Some((
-                PortScope::read(row)?,
-                row.try_get("assignee")?,
-                row.try_get::<i64, _>("port_enabled")? != 0
-                    && row.try_get::<i64, _>("group_enabled")? != 0,
-            ))
-        } else {
-            None
-        };
-        Ok(Self {
-            permit,
-            required: row.try_get::<i64, _>("pool_required")? != 0,
-        })
-    }
-}
-
 #[derive(Serialize)]
 pub struct PortAvailability {
     pub port: u16,
@@ -167,60 +100,27 @@ pub struct PortAvailability {
 
 #[derive(Serialize)]
 pub struct PortProvider {
-    id: String,
-    owner: String,
-    label: String,
-}
-
-impl FromRow<'_, AnyRow> for PortProvider {
-    fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            id: row.try_get("id")?,
-            owner: row.try_get("owner")?,
-            label: row::utf8(row, "label")?,
-        })
-    }
+    pub(crate) id: String,
+    pub(crate) owner: String,
+    pub(crate) label: String,
 }
 
 impl Database {
     pub async fn port_providers(&self) -> Result<Vec<PortProvider>> {
-        Ok(sqlx::query_as(
-            "SELECT d.id,o.owner,d.label FROM devices d JOIN device_owners o ON d.id=o.device \
-             WHERE d.role='provider' ORDER BY o.owner,d.id LIMIT 1000",
-        )
-        .fetch_all(self.read_pool())
-        .await?)
+        Ok(self
+            .port_provider_rows()
+            .await?
+            .into_iter()
+            .map(|(id, owner, label)| PortProvider { id, owner, label })
+            .collect())
     }
+
     pub(crate) async fn seed_port_resources(&self) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO ingress_port_policy(id,pool_required) SELECT 1,0              WHERE NOT EXISTS(SELECT 1 FROM ingress_port_policy WHERE id=1)",
-        ).execute(&mut *self.write_connection().await?).await?;
-        sqlx::query(&self.sql(
-            "INSERT INTO ingress_port_groups(id,name,enabled,scope,assignee)              SELECT ?,?,1,'global','' WHERE NOT EXISTS(SELECT 1 FROM ingress_port_groups WHERE id=?)",
-        ))
-        .bind(DEFAULT_GROUP).bind("默认全局组").bind(DEFAULT_GROUP)
-        .execute(&mut *self.write_connection().await?).await?;
-        Ok(())
-    }
-
-    pub async fn port_pool_required(&self) -> Result<bool> {
-        let required: i64 =
-            sqlx::query_scalar("SELECT pool_required FROM ingress_port_policy WHERE id=1")
-                .fetch_one(self.read_pool())
-                .await?;
-        Ok(required != 0)
-    }
-
-    pub async fn set_port_pool_required(&self, required: bool) -> Result<()> {
-        sqlx::query(&self.sql("UPDATE ingress_port_policy SET pool_required=? WHERE id=1"))
-            .bind(i64::from(required))
-            .execute(&mut *self.write_connection().await?)
-            .await?;
-        Ok(())
+        self.ensure_port_resources(DEFAULT_GROUP).await
     }
 
     pub async fn port_groups(&self) -> Result<Vec<PortGroup>> {
-        self.repository.port_groups(self, None).await
+        self.repository.port_groups().await
     }
 
     async fn validate_port_group(&self, input: &PortGroupInput) -> Result<()> {
@@ -231,9 +131,7 @@ impl Database {
         let valid = match input.scope {
             PortScope::Global => input.assignee.is_empty(),
             PortScope::Account => self.account(&input.assignee).await?.is_some(),
-            PortScope::Provider => sqlx::query_scalar::<_, String>(&self.sql(
-                "SELECT d.id FROM devices d JOIN device_owners o ON o.device=d.id                  WHERE d.id=? AND d.role='provider'",
-            )).bind(&input.assignee).fetch_optional(self.read_pool()).await?.is_some(),
+            PortScope::Provider => self.port_provider_exists(&input.assignee).await?,
         };
         ensure!(valid, "端口组授权目标无效");
         Ok(())
@@ -265,10 +163,6 @@ impl Database {
             .await
     }
 
-    async fn port_group(&self, id: &str) -> Result<Option<PortGroup>> {
-        Ok(self.repository.port_groups(self, Some(id)).await?.pop())
-    }
-
     pub async fn native_port_permitted(&self, owner: &str, mapping: &Mapping) -> Result<bool> {
         self.native_port_permitted_for(owner, mapping, &[]).await
     }
@@ -283,9 +177,7 @@ impl Database {
         let Some(port) = mapping.port else {
             return Ok(true);
         };
-        let access: PortAccess = sqlx::query_as(&self.sql(
-            "SELECT q.pool_required,p.enabled AS port_enabled,g.enabled AS group_enabled,g.scope,g.assignee              FROM ingress_port_policy q LEFT JOIN ingress_port_pool p ON p.port=?              LEFT JOIN ingress_port_groups g ON p.group_id=g.id WHERE q.id=1",
-        )).bind(i64::from(port)).fetch_one(self.read_pool()).await?;
+        let access = self.port_access(port).await?;
         Ok(match access.permit {
             Some((scope, assignee, enabled)) => {
                 enabled

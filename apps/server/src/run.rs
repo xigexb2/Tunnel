@@ -22,6 +22,10 @@ use ingress::{DeviceWebArgs, parse_native_ports};
 pub(crate) use supervisor::supervise;
 
 #[derive(Args, Clone)]
+#[command(group(clap::ArgGroup::new("https_identity").args([
+    "https_identity_pem",
+    "https_identity_chain_pem",
+])))]
 pub(crate) struct RunArgs {
     #[command(flatten)]
     database: DatabaseArgs,
@@ -80,14 +84,20 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     tcpmux_proxy: Option<SocketAddr>,
     /// HTTPS 终止监听地址，解密后使用 HTTP 域名路由
-    #[arg(long, requires = "https_identity_pem")]
+    #[arg(long, requires = "https_identity")]
     https_terminate: Option<SocketAddr>,
     /// 使用 QUIC 终止 HTTP/3 的 UDP 监听，可与 TCP HTTPS 同端口号
-    #[arg(long, requires = "https_identity_pem")]
+    #[arg(long, requires = "https_identity")]
     https_http3: Option<SocketAddr>,
     /// 包含业务证书链和私钥的 PEM 文件，使用完整文件原子替换
     #[arg(long)]
     https_identity_pem: Option<PathBuf>,
+    /// 外部签发器发布的公网证书链，例如 ACME 的 fullchain.pem
+    #[arg(long, requires = "https_identity_key_pem")]
+    https_identity_chain_pem: Option<PathBuf>,
+    /// 外部签发器发布的公网私钥，例如 ACME 的 privkey.pem
+    #[arg(long, requires = "https_identity_chain_pem")]
+    https_identity_key_pem: Option<PathBuf>,
     /// 预先绑定公网专用入口，允许无启用的公网路由时继续监听
     #[arg(long)]
     public_listen_always: bool,

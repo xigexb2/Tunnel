@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
+import { publicationStatuses } from './diagnostic-publication'
+import { relayLabels } from './mapping-fields'
 
 const props = defineProps<{ path: string; canProbe: boolean }>()
 
@@ -11,11 +13,16 @@ type Report = {
   checked_at: number
   completed_at: number
   gateway_expires_at: number | null
+  provider_expires_at?: number | null
+  relay_protocol?: keyof typeof relayLabels | null
+  probe_elapsed_ms?: number | null
   stages: Stage[]
 }
 
 const names: Record<string, string> = {
   entry: '业务入口',
+  port_publication: '宿主机端口发布',
+  native_capacity: '原生接入名额',
   certificate: '网关证书',
   source_authorization: '来源安全组',
   visitor_authorization: '访问设备授权',
@@ -26,11 +33,13 @@ const names: Record<string, string> = {
 }
 const sources: Record<string, string> = {
   configuration: '当前配置',
+  deployment_declaration: '部署声明，外部可达性需从访问网络确认',
   gateway_runtime: '网关运行状态',
   gateway_tls: '网关当前加载的证书',
   active_tcp_probe: '主动 TCP 探测',
 }
 const statuses: Record<string, [string, string]> = {
+  ...publicationStatuses,
   disabled: ['已停用', 'default'],
   not_listening: ['监听未就绪', 'red'],
   listening: ['网关已监听', 'green'],
@@ -60,6 +69,11 @@ const statuses: Record<string, [string, string]> = {
   cancelled: ['映射或设备授权发生变更', 'orange'],
   direct: ['最近走 QUIC 直连', 'green'],
   relay: ['最近回落到中继', 'orange'],
+  relay_provider_unsupported: ['提供端未声明所需的工作中继协议', 'orange'],
+  relay_gateway_unavailable: ['网关未启用所需的工作中继协议', 'orange'],
+  relay_compression_unsupported: ['提供端未声明逐映射压缩能力', 'orange'],
+  capacity_available: ['当前有可用名额', 'blue'],
+  capacity_exhausted: ['当前名额已用完', 'orange'],
 }
 
 const report = ref<Report>()
@@ -114,13 +128,18 @@ onUnmounted(() => lifecycle.abort())
     <p v-if="busy" class="hint" role="status">{{ active ? '正在检查工作中继与主内网目标。' : '正在读取网关状态。' }}</p>
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <template v-if="report">
-      <p class="hint">诊断时间 {{ time(report.completed_at) }}</p>
+      <p class="hint">
+        诊断时间 {{ time(report.completed_at) }}
+        <span v-if="report.probe_elapsed_ms != null"> · 主动探测 {{ report.probe_elapsed_ms }} ms</span>
+      </p>
       <a-descriptions :column="1" size="small" bordered>
         <a-descriptions-item v-for="stage in report.stages" :key="stage.stage" :label="names[stage.stage] ?? stage.stage">
           <a-tag :color="statuses[stage.status]?.[1]">{{ statuses[stage.status]?.[0] ?? stage.status }}</a-tag>
           <div class="hint">
             {{ sources[stage.source] ?? stage.source }}
             <span v-if="stage.stage === 'certificate' && report.gateway_expires_at != null"> · 到期 {{ time(report.gateway_expires_at) }}</span>
+            <span v-if="stage.stage === 'provider' && report.provider_expires_at != null"> · 设备证书到期 {{ time(report.provider_expires_at) }}</span>
+            <span v-if="stage.stage === 'relay' && report.relay_protocol"> · {{ relayLabels[report.relay_protocol] }}</span>
           </div>
         </a-descriptions-item>
       </a-descriptions>

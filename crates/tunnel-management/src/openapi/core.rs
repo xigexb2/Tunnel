@@ -122,13 +122,14 @@ fn mapping_schemas(schemas: &mut Value) {
         &["enabled"],
         json!({
             "enabled":{"type":"boolean"},"disable_mode":{"type":"string","enum":["force","drain"],"default":"force"},
+            "expected_revision":reference("Decimal"),
             "drain_seconds":{"type":"integer","minimum":1,"maximum":300,"default":30,"description":"仅 TCP 或 STCP 的排空停用使用"}
         }),
     );
     schemas["MappingToggleResult"] = object(
         &["enabled", "operation_id"],
         json!({
-            "enabled":{"type":"boolean"},"operation_id":nullable("string"),
+            "enabled":{"type":"boolean"},"operation_id":nullable("string"),"listening":{"type":"boolean"},
             "desired_revision":reference("Decimal"),"applied_revision":reference("Decimal"),
             "config_state":{"type":"string","enum":["pending","committed","applied","failed"]},"config_error":nullable("string"),
             "desired_mapping":nullable_ref("MappingInput"),"disable_mode":{"type":"string","enum":["force","drain"]},

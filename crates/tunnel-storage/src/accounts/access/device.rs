@@ -3,9 +3,10 @@
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use sqlx::{Any, Transaction};
+use uuid::Uuid;
 
-use super::{AccessChange, audit, serialize_revision};
-use crate::Database;
+use super::{AccessChange, serialize_revision};
+use crate::{Database, accounts::ACCESS_AUDIT};
 
 // 所有设备业务入口及直连续租使用同一持久授权，项目设备的归属账号仍为项目本身。
 const BLOCKED: &str = "SELECT COUNT(*) FROM devices d WHERE d.id=? AND (
@@ -149,7 +150,14 @@ impl Database {
         } else {
             "device_disabled"
         };
-        audit(self, &mut tx, update.actor, device, action, update.now_ms).await?;
+        sqlx::query(&self.sql(ACCESS_AUDIT))
+            .bind(update.now_ms)
+            .bind(Uuid::new_v4().to_string())
+            .bind(update.actor)
+            .bind(device)
+            .bind(action)
+            .execute(&mut **tx)
+            .await?;
         tx.commit().await?;
         Ok(AccessChange::Applied(DeviceAccess {
             enabled: update.enabled,

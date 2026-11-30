@@ -14,11 +14,11 @@ mod report;
 mod retention;
 pub use attribution::AttributedSample;
 pub(crate) use attribution::FLOW_ATTRIBUTION_SCHEMA;
-pub(crate) use direct::FLOW_DIRECT_REPORT_SCHEMA;
 pub use direct::{DirectReportGrant, DirectTransfer, flow_buckets};
+pub(crate) use direct::{FLOW_DIRECT_PROVIDER_AUDIT_SCHEMA, FLOW_DIRECT_REPORT_SCHEMA};
 pub use jobs::{JobRun, OperationJob};
 pub(crate) use journal::FLOW_JOURNAL_SCHEMA;
-pub use report::{ReportDimension, ReportFilter, ReportPosition, ReportRow};
+pub use report::{ReportDimension, ReportFilter, ReportOrder, ReportPosition, ReportRow};
 
 pub(crate) const HISTORY_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS flow_batches (id VARCHAR(36) PRIMARY KEY, sampled_at BIGINT NOT NULL);

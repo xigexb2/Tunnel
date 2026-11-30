@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api, ApiError } from '../api'
 import {
-  inProgress, lastSuccessfulRotation, newRequestId, rotationBlocker, seconds, stateColor, stateLabel, validVerificationCode,
+  inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationBlocker, seconds, stateColor, stateLabel, validVerificationCode,
   type GatewayOperation, type GatewayRotation, type RotationAction, type RotationCapabilities,
 } from './api'
 import TransportTokenPanel from './TransportTokenPanel.vue'
@@ -123,16 +123,17 @@ async function submit() {
       if (interval == null || !Number.isInteger(interval) || interval < 3600 || interval > 43200) {
         throw new Error('请填写 3,600 至 43,200 秒的整数')
       }
-      await api(base + '/policy', 'PATCH', {
-        enabled: draft.enabled, interval_secs: interval, version: draft.version, ...verification,
+      await api('/rotation-policies/gateway_leaf', 'PATCH', {
+        enabled: draft.enabled, interval_seconds: interval, expected_version: draft.version, ...verification,
       })
       message.success('网关自动轮换策略已保存')
     } else {
       const result = dialog.mode === 'start'
-        ? await api<{ operation_id: string }>(base, 'POST', {
-          expected_generation: dialog.generation, idempotency_key: dialog.key, action: dialog.action, ...verification,
+        ? await api<{ operation_id: string }>('/rotation-operations', 'POST', {
+          resource: 'gateway_leaf', expected_generation: dialog.generation, idempotency_key: dialog.key,
+          action: dialog.action, ...verification,
         })
-        : await api<{ operation_id: string }>(base + '/' + encodeURIComponent(dialog.id) + '/actions', 'POST', {
+        : await api<{ operation_id: string }>(operationPath(dialog.id, 'gateway_leaf', undefined, true), 'POST', {
           action: dialog.action, idempotency_key: dialog.action === 'retry' ? dialog.key : undefined, ...verification,
         })
       message.success(dialog.action === 'cancel' ? '轮换操作已取消' : '轮换请求已受理，可在记录中查看进度')

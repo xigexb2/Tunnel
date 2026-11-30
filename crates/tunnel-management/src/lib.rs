@@ -43,6 +43,7 @@ pub use operation_history::{
 mod mappings;
 mod native_backends;
 mod operations;
+pub use operations::PortPublication;
 mod private_access;
 mod projects;
 mod protocol_catalog;

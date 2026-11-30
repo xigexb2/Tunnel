@@ -3,10 +3,13 @@
 pub(crate) mod access;
 pub use access::{AccessChange, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate};
 
-use crate::{Database, row};
+use crate::Database;
 use anyhow::Result;
 use serde::Serialize;
-use sqlx::{FromRow, Row, any::AnyRow};
+
+pub(crate) const ACCESS_AUDIT: &str = "INSERT INTO operation_audit( \
+    happened_at,id,category,owner,subject,source_addr,action,reason,generation,protocol_version) \
+    VALUES(?,?,'operation',?,?,'',?,'success','','')";
 
 #[derive(Serialize)]
 pub struct Account {
@@ -20,41 +23,13 @@ pub struct Account {
     pub password: String,
 }
 
-impl FromRow<'_, AnyRow> for Account {
-    fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            username: row.try_get("username")?,
-            role: row.try_get("role")?,
-            must_change: row.try_get::<i64, _>("must_change")? != 0,
-            enabled: row.try_get::<i64, _>("access_enabled")? != 0,
-            revision: row.try_get("access_revision")?,
-            password: row::utf8(row, "password")?,
-        })
-    }
-}
-
 impl Database {
     pub async fn account(&self, username: &str) -> Result<Option<Account>> {
-        Ok(
-            sqlx::query_as(
-                &self.sql("SELECT a.*,COALESCE(s.enabled,1) AS access_enabled,COALESCE(s.revision,0) AS access_revision \
-                    FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
-                    WHERE a.username=? AND a.role<>'project'"),
-            )
-            .bind(username)
-            .fetch_optional(self.read_pool())
-            .await?,
-        )
+        self.repository.account(self, username).await
     }
 
     pub async fn accounts(&self) -> Result<Vec<Account>> {
-        Ok(sqlx::query_as(
-            "SELECT a.*,COALESCE(s.enabled,1) AS access_enabled,COALESCE(s.revision,0) AS access_revision \
-             FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
-             WHERE a.role<>'project' ORDER BY a.username LIMIT 500",
-        )
-        .fetch_all(self.read_pool())
-        .await?)
+        self.repository.accounts().await
     }
 
     pub async fn create_account(
@@ -64,23 +39,13 @@ impl Database {
         password: &str,
         must_change: bool,
     ) -> Result<()> {
-        sqlx::query(
-            &self.sql("INSERT INTO accounts(username,role,password,must_change) VALUES(?,?,?,?)"),
-        )
-        .bind(username)
-        .bind(role)
-        .bind(password)
-        .bind(i64::from(must_change))
-        .execute(&mut *self.write_connection().await?)
-        .await?;
-        Ok(())
+        self.repository
+            .create_account(self, username, role, password, must_change)
+            .await
     }
 
     async fn legacy_admin_password(&self) -> Result<Option<String>> {
-        let legacy = sqlx::query("SELECT password FROM admin WHERE id=1")
-            .fetch_optional(self.read_pool())
-            .await?;
-        Ok(legacy.as_ref().map(|row| row::utf8(row, 0)).transpose()?)
+        self.repository.legacy_admin_password().await
     }
 
     /// 既有密码始终保留，只有首次且无法导入旧密码时才读取管理员密码输入
@@ -105,12 +70,6 @@ impl Database {
                 return Err(error);
             }
         }
-        sqlx::query("INSERT INTO device_owners(device,owner) SELECT id,'admin' FROM devices d WHERE NOT EXISTS(SELECT 1 FROM device_owners o WHERE o.device=d.id)")
-            .execute(&mut *self.write_connection().await?)
-            .await?;
-        sqlx::query("INSERT INTO account_routes(owner,path,label,kind,provider,visitor,target,enabled) SELECT 'admin',m.path,m.label,m.kind,m.provider,m.visitor,m.target,m.enabled FROM mappings m WHERE NOT EXISTS(SELECT 1 FROM account_routes a WHERE a.owner='admin' AND a.path=m.path)")
-            .execute(&mut *self.write_connection().await?)
-            .await?;
-        Ok(())
+        self.repository.import_admin_assets(self).await
     }
 }

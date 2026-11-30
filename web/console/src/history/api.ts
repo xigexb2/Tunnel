@@ -5,6 +5,7 @@ export type ReportQuery = {
   period: Period
   dimension: 'account' | 'device' | 'credential' | 'mapping' | 'node'
   source: 'relay' | 'direct'
+  order: 'newest' | 'oldest'
   from: number
   until: number
   owner?: string
@@ -22,6 +23,8 @@ export type ReportRow = {
   datagrams_down: string
   unsettled?: string | null
   reporting?: 'gateway_observed' | 'endpoint_reported' | 'endpoint_unsettled' | 'endpoint_unreported'
+  provider_matched?: string | null
+  provider_mismatched?: string | null
 }
 export type TrafficCollection = {
   observed_at: number
@@ -67,6 +70,7 @@ function reportParams(query: ReportQuery) {
     period: query.period,
     dimension: query.dimension,
     source: query.source,
+    order: query.order,
     from: String(query.from),
     until: String(query.until),
   })

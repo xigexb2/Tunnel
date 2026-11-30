@@ -9,6 +9,7 @@ import TunnelMetrics from './TunnelMetrics.vue'
 import ProxyDiagnostics from './operations/ProxyDiagnostics.vue'
 import VisitorOperations from './operations/VisitorOperations.vue'
 import MappingApplyStatus from './operations/MappingApplyStatus.vue'
+import MappingTable from './operations/MappingTable.vue'
 import MappingRelayField from './operations/MappingRelayField.vue'
 import MappingCompressionField from './operations/MappingCompressionField.vue'
 import { mappingCompressionText, mappingRelayText } from './operations/mapping-fields'
@@ -48,7 +49,7 @@ const {
   ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
   currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
   options, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
-  openMapping, removeMapping, retryMapping, toggle, openRotation,
+  openMapping, retryMapping, toggle, openRotation,
   mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
 } = useConsoleWorkspace()
 const consoleTheme = useConsoleTheme()
@@ -126,49 +127,14 @@ const consoleTheme = useConsoleTheme()
             :observed-at="state.statusObservedAt" :request-ms="state.statusRequestMs" :refreshing="busy"
             @refresh="perform(() => refresh(true))" @navigate="key => selectPanel({ key })" @mapping="mappingDetail = $event"
             @failures="showConfigurationHistory({ phase: 'failed' })" />
-          <section v-else-if="panel === 'mappings'" class="table-panel">
-            <div class="tools">
+          <MappingTable v-else-if="panel === 'mappings'" :mappings="visibleMappings" :can-configure="canConfigure"
+            :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort" :device-label="label"
+            @detail="mappingDetail = $event" @edit="openMapping" @toggle="toggle" @updated="refresh(true)">
+            <template #tools>
               <a-input-search v-model:value="filter" aria-label="筛选映射" placeholder="搜索名称、路径、端口或目标" allow-clear />
               <MappingPlan v-if="canConfigure" :mappings="visibleMappings" @applied="refresh(true)" />
-            </div>
-            <vxe-table :data="visibleMappings" stripe :row-config="{ keyField: 'path' }" empty-text="暂无匹配的映射">
-              <vxe-column field="label" title="名称" min-width="130" />
-              <vxe-column title="入口" min-width="170">
-                <template #default="{ row }">
-                  <a-tag>{{ row.port == null ? 'WSS' : '原生' }}</a-tag>
-                  <code>{{ row.port == null ? row.path : publicPort(row.port) }}</code>
-                </template>
-              </vxe-column>
-              <vxe-column field="kind" title="类型" width="82"><template #default="{ row }">{{ row.kind.toUpperCase() }}</template></vxe-column>
-              <vxe-column field="target" title="内网目标" min-width="150" />
-              <vxe-column title="设备" min-width="150">
-                <template #default="{ row }">{{ label(row.provider) }}{{ row.visitor ? ' / ' + label(row.visitor) : '' }}</template>
-              </vxe-column>
-              <vxe-column title="工作中继" min-width="165">
-                <template #default="{ row }">{{ mappingRelayText(row) }}</template>
-              </vxe-column>
-              <vxe-column title="状态" width="105">
-                <template #default="{ row }">
-                  <a-tag v-if="!row.enabled && ['pending', 'committed'].includes(row.config_state)" color="orange">待启用</a-tag>
-                  <a-tag v-else-if="!row.enabled && row.drain_until * 1000 > (state.statusObservedAt ?? Date.now())" color="orange">排空中</a-tag>
-                  <a-tag v-else-if="!row.enabled">已停用</a-tag>
-                  <a-tag v-else-if="row.listening === false" color="orange">监听失败</a-tag>
-                  <a-tag v-else color="green">{{ row.port == null ? '已启用' : '监听中' }}</a-tag>
-                </template>
-              </vxe-column>
-              <vxe-column title="配置生效" width="145">
-                <template #default="{ row }"><MappingApplyStatus :config="row" /></template>
-              </vxe-column>
-              <vxe-column title="操作" min-width="225">
-                <template #default="{ row }">
-                  <a-button type="link" @click="mappingDetail = row">详情</a-button>
-                  <a-button v-if="canConfigure" type="link" :disabled="busy || ['pending', 'committed'].includes(row.config_state)" @click="openMapping(row)">编辑</a-button>
-                  <a-button v-if="canConfigure" type="link" :disabled="busy" @click="toggle(row)">{{ (row.enabled || (row.desired_mapping?.enabled && ['pending', 'committed'].includes(row.config_state))) ? '停用' : '启用' }}</a-button>
-                  <a-button v-if="canConfigure" type="link" danger :disabled="busy" @click="removeMapping(row)">删除</a-button>
-                </template>
-              </vxe-column>
-            </vxe-table>
-          </section>
+            </template>
+          </MappingTable>
           <section v-else-if="panel === 'devices'" class="table-panel">
             <vxe-table :data="state.devices" stripe :row-config="{ keyField: 'id' }" empty-text="注册第一个设备后即可创建映射">
               <vxe-column field="label" title="设备名称" min-width="140" />

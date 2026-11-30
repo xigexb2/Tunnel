@@ -26,7 +26,8 @@ async function submit() {
   busy.value = true
   error.value = ''
   try {
-    const result = await disableMapping(props.mapping.path, selected, limit, scope.signal)
+    const result = await disableMapping(props.mapping.path, props.mapping.desired_revision ?? '0',
+      selected, limit, scope.signal)
     if (result.drain_until) message.info('入口已停用，正在排空存量连接。')
     else message.success('映射已停用')
     emit('changed')

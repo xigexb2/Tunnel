@@ -285,6 +285,9 @@ pub enum Response {
     P2pCommitted {
         expires_at: i64,
     },
+    P2pProviderAudit {
+        expires_at: i64,
+    },
     P2pSelectDirect {
         expires_at: i64,
     },

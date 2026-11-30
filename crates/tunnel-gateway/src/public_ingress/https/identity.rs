@@ -1,26 +1,22 @@
 //! 单文件导入业务叶证书、证书链和私钥，确认完整后热切换
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use rustls::{
     ServerConfig,
     client::verify_server_name,
     crypto::ring,
-    pki_types::{CertificateDer, PrivateKeyDer, ServerName},
+    pki_types::{CertificateDer, ServerName},
     server::{ClientHello, ParsedCertificate, ResolvesServerCert},
     sign::CertifiedKey,
 };
-use rustls_pemfile::Item;
-use std::{
-    io::BufReader,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
-use tokio::{fs::File, io::AsyncReadExt, sync::watch, time::interval};
+use std::{sync::Arc, time::Duration};
+use tokio::{sync::watch, time::interval};
 use tunnel_pki as pki;
 use x509_parser::{extensions::ParsedExtension, prelude::parse_x509_certificate};
 
-const MAX_IDENTITY: u64 = 512 * 1024;
+mod source;
+use source::Candidate;
+pub use source::PublicIdentitySource;
 const RELOAD_PERIOD: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
@@ -41,14 +37,16 @@ impl ResolvesServerCert for DomainCertificate {
     }
 }
 
-pub(in crate::public_ingress) async fn load_initial(path: &Path) -> Result<Generation> {
-    let bytes = read(path).await.context("读取初始 HTTPS 业务证书")?;
-    parse(bytes).await.context("初始 HTTPS 业务证书不可用")
+pub(in crate::public_ingress) async fn load_initial(
+    source: &PublicIdentitySource,
+) -> Result<Generation> {
+    let candidate = source.read().await.context("读取初始 HTTPS 业务证书")?;
+    parse(candidate).await.context("初始 HTTPS 业务证书不可用")
 }
 
 /// 无效候选不影响当前有效证书。每次切换均替换完整配置引用
 pub(in crate::public_ingress) async fn reload(
-    path: PathBuf,
+    source: PublicIdentitySource,
     publish: watch::Sender<Generation>,
 ) -> Result<()> {
     let mut ticks = interval(RELOAD_PERIOD);
@@ -56,10 +54,10 @@ pub(in crate::public_ingress) async fn reload(
     let mut last_unavailable = false;
     loop {
         ticks.tick().await;
-        let bytes = match read(&path).await {
-            Ok(bytes) => {
+        let candidate = match source.read().await {
+            Ok(candidate) => {
                 last_unavailable = false;
-                bytes
+                candidate
             }
             Err(error) => {
                 if !last_unavailable {
@@ -69,12 +67,12 @@ pub(in crate::public_ingress) async fn reload(
                 continue;
             }
         };
-        let digest = pki::fingerprint(&bytes);
+        let digest = candidate.digest();
         if observed.as_ref() == Some(&digest) {
             continue;
         }
         observed = Some(digest);
-        match parse(bytes).await {
+        match parse(candidate).await {
             Ok(next) => {
                 tracing::info!(expires_at = next.expires_at, "HTTPS 业务证书已加载");
                 publish.send(next).context("HTTPS 证书监听已经结束")?;
@@ -84,42 +82,12 @@ pub(in crate::public_ingress) async fn reload(
     }
 }
 
-async fn read(path: &Path) -> Result<Vec<u8>> {
-    let file = File::open(path).await?;
-    let metadata = file.metadata().await?;
-    ensure!(metadata.is_file(), "HTTPS 证书路径必须指向普通文件");
-    let mut bytes = Vec::with_capacity(metadata.len().min(MAX_IDENTITY) as usize);
-    file.take(MAX_IDENTITY + 1).read_to_end(&mut bytes).await?;
-    ensure!(bytes.len() as u64 <= MAX_IDENTITY, "HTTPS 证书文件过大");
-    Ok(bytes)
+async fn parse(candidate: Candidate) -> Result<Generation> {
+    tokio::task::spawn_blocking(move || build(candidate)).await?
 }
 
-async fn parse(bytes: Vec<u8>) -> Result<Generation> {
-    tokio::task::spawn_blocking(move || build(&bytes)).await?
-}
-
-fn build(bytes: &[u8]) -> Result<Generation> {
-    let mut reader = BufReader::new(bytes);
-    let mut chain = Vec::new();
-    let mut key = None;
-    while let Some(item) = rustls_pemfile::read_one(&mut reader)? {
-        let candidate = match item {
-            Item::X509Certificate(certificate) => {
-                chain.push(certificate);
-                ensure!(chain.len() <= 8, "HTTPS 证书链过长");
-                continue;
-            }
-            Item::Pkcs1Key(key) => PrivateKeyDer::Pkcs1(key),
-            Item::Pkcs8Key(key) => PrivateKeyDer::Pkcs8(key),
-            Item::Sec1Key(key) => PrivateKeyDer::Sec1(key),
-            _ => bail!("HTTPS 证书文件携带无关对象"),
-        };
-        ensure!(
-            key.replace(candidate).is_none(),
-            "HTTPS 证书文件包含多个私钥"
-        );
-    }
-    let key = key.context("HTTPS 证书文件缺少私钥")?;
+fn build(candidate: Candidate) -> Result<Generation> {
+    let (chain, key) = candidate.parse()?;
     let expires_at = validate_chain(&chain)?;
     let certificate = CertifiedKey::from_der(chain, key, &ring::default_provider())?;
     let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])

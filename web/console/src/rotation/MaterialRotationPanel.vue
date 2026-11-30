@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api } from '../api'
 import {
-  inProgress, lastSuccessfulRotation, newRequestId, rotationBlocker, seconds, stateColor, stateLabel,
+  inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationBlocker, seconds, stateColor, stateLabel,
   validVerificationCode, type RotationCapabilities,
 } from './api'
 import RotationVerificationFields from './RotationVerificationFields.vue'
@@ -138,12 +138,11 @@ async function submit() {
   activeRequest = undefined
   try {
     if (operation.existing) {
-      const id = encodeURIComponent(operation.existing.id)
-      await api('/material-rotation/' + id + '/actions', 'POST', {
+      await api(operationPath(operation.existing.id, operation.resource, undefined, true), 'POST', {
         action: operation.existing.action, idempotency_key: operation.key, confirmed: confirmed.value, ...verification,
       })
     } else {
-      await api('/material-rotation', 'POST', {
+      await api('/rotation-operations', 'POST', {
         resource: operation.resource, action: operation.action, expected_generation: operation.generation,
         idempotency_key: operation.key, confirmed: confirmed.value, ...verification,
       })

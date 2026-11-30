@@ -2,6 +2,12 @@ export type RotationAction = 'cancel' | 'retry'
 
 export type RotationResource = 'gateway_leaf' | 'gateway_policy' | 'pki_trust' | 'wrapping_key' | 'transport_token'
 
+export function operationPath(id: string, resource: Exclude<RotationResource, 'gateway_policy'> | 'device', deviceId?: string, action = false) {
+  const query = new URLSearchParams({ resource })
+  if (deviceId) query.set('device_id', deviceId)
+  return '/rotation-operations/' + encodeURIComponent(id) + (action ? '/actions?' : '?') + query.toString()
+}
+
 export type RotationCapability = {
   resource: RotationResource
   configured: boolean

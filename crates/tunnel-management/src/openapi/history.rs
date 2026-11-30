@@ -60,6 +60,12 @@ pub(super) fn register(document: &mut Value) {
             false,
             json!({"type":"string","description":"凭据维度使用设备 UUID/代次，映射维度使用映射路径，节点维度使用节点标识"}),
         ),
+        parameter(
+            "order",
+            "query",
+            false,
+            json!({"type":"string","enum":["newest","oldest"],"default":"newest","description":"时间桶的排序方向，同一时间桶内按账号和资源升序"}),
+        ),
     ];
     let mut export = Access::Read.operation(
         "exportTraffic",
@@ -82,7 +88,7 @@ pub(super) fn register(document: &mut Value) {
         false,
         json!({"type":"integer","minimum":1,"maximum":200,"description":"指定后启用游标分页"}),
     ));
-    filters.push(parameter("cursor", "query", false, json!({"type":"string","description":"使用相同查询条件及上一页的 next_cursor，并同时指定 limit"})));
+    filters.push(parameter("cursor", "query", false, json!({"type":"string","description":"保持查询筛选、排序和授权范围，传入上一页的 next_cursor 并同时指定 limit"})));
     let paths = &mut document["paths"];
     paths["/history/traffic"] = json!({"get":Access::Read.operation("trafficHistory", "按时间窗口及资源维度查询流量", &filters, None, reference("TrafficReport"))});
     paths["/history/traffic.csv"] = json!({"get":export});
@@ -142,12 +148,15 @@ pub(super) fn register(document: &mut Value) {
             "datagrams_up",
             "datagrams_down",
             "unsettled",
+            "provider_matched",
+            "provider_mismatched",
             "reporting",
         ],
         json!({
             "owner":{"type":"string"},"device":{"type":"string"},"resource":nullable("string"),"bucket":int,
             "bytes_up":nullable_counter(),"bytes_down":nullable_counter(),"datagrams_up":reference("Decimal"),
             "datagrams_down":reference("Decimal"),"unsettled":nullable_counter(),
+            "provider_matched":nullable_counter(),"provider_mismatched":nullable_counter(),
             "reporting":{"type":"string","enum":["gateway_observed","endpoint_reported","endpoint_unsettled","endpoint_unreported"],
                 "description":"网关观测、已收到端点报告、已收到报告且本桶有未结算连接、或本桶有未结算连接但缺少字节样本。未结算计数仅覆盖本桶建立的连接。"}
         }),

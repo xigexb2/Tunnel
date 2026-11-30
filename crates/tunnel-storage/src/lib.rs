@@ -73,6 +73,7 @@ pub struct Database {
     pool: AnyPool,
     sqlite_read_pool: Option<AnyPool>,
     sqlite_writer: Option<Arc<WriteQueue>>,
+    sqlite_checkpoint: Option<upgrade::maintenance::checkpoint::Checkpoint>,
     backend: Backend,
     repository: repository::Repository,
     _sqlite_runtime_lock: Option<std::fs::File>,

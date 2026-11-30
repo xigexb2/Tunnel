@@ -4,6 +4,7 @@ mod candidates;
 mod fallback;
 mod managed;
 mod negotiation;
+mod peer;
 mod probe;
 pub(super) mod replay;
 mod signal;
@@ -11,12 +12,13 @@ mod traffic;
 
 use crate::private_access::{VisitAuthorization, VisitRequest, authorize_visit, grant_deadline};
 use anyhow::{Context, Result, ensure};
+pub(super) use peer::Peer;
 use probe::{ProbePairProgress, Probes};
 use signal::{reject, validate_trust};
 use std::{
     collections::HashMap,
     future::pending,
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -26,8 +28,6 @@ use tokio::{
     time::Instant,
 };
 use tunnel_session::{P2pFailedAttempt, P2pFailure, State, Traffic};
-use tunnel_storage::Device;
-use tunnel_transport::Socket;
 use uuid::Uuid;
 
 const MAX_ACCESSES: usize = 256;
@@ -41,17 +41,6 @@ pub struct P2pIngress {
     slots: Semaphore,
     pending: Mutex<HashMap<Uuid, PendingProvider>>,
     attempts: fallback::Attempts,
-}
-
-pub(super) struct Peer {
-    pub(super) socket: Socket,
-    pub(super) device: Device,
-    pub(super) certificate: String,
-    pub(super) expires: i64,
-    pub(super) source: IpAddr,
-    pub(super) local_port: u16,
-    pub(super) candidates: bool,
-    pub(super) managed: bool,
 }
 
 struct PendingProvider {
@@ -72,6 +61,7 @@ struct Negotiation<'a> {
     report_traffic: bool,
     replay_traffic: bool,
     select_path: bool,
+    reuse: bool,
     committed: bool,
     attempt: Option<(&'a fallback::Attempts, Uuid)>,
     generation: u64,
@@ -316,6 +306,7 @@ impl P2pIngress {
             report_traffic: capabilities.report_traffic,
             replay_traffic: capabilities.replay_traffic,
             select_path: capabilities.select_path,
+            reuse: capabilities.replay_traffic && visitor.reuse && !hooks.per_stream_admission(),
             committed: false,
             attempt: attempt.map(|id| (&self.attempts, id)),
             generation,

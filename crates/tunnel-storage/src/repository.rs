@@ -1,10 +1,16 @@
 //! 业务仓储按启动后端使用原生连接，在同一会话内执行围栏检查与实际 SQL。
 
+mod accounts;
+mod bootstrap;
 mod port_groups;
+pub(crate) mod port_pool;
 pub(super) mod protocol_catalog;
 mod session;
 
-use crate::{Backend, GatewayLease, upgrade::VERIFY_SQLITE_SESSION};
+use crate::{
+    Backend, GatewayLease,
+    upgrade::{VERIFY_SQLITE_SESSION, gateway::ElectionPool},
+};
 use anyhow::{Context, Result};
 use sqlx::{
     MySqlPool, PgPool, SqlitePool,
@@ -79,6 +85,14 @@ impl Repository {
             Self::Mysql(repository) => {
                 repository.pool = mysql_pool(&repository.options, Some(lease.clone()));
             }
+        }
+    }
+
+    pub(super) fn election_pool(&self) -> Option<ElectionPool> {
+        match self {
+            Self::Sqlite(_) => None,
+            Self::Postgres(repository) => Some(ElectionPool::Postgres(repository.pool.clone())),
+            Self::Mysql(repository) => Some(ElectionPool::Mysql(repository.pool.clone())),
         }
     }
 }

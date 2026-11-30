@@ -83,11 +83,11 @@ impl Identity {
         tls.alpn_protocols = vec![ALPN.to_vec()];
         tls.resumption = rustls::client::Resumption::disabled();
         let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-        config.transport_config(transport(false));
+        config.transport_config(transport(false, false));
         Ok(config)
     }
 
-    pub(super) fn server(self, peer: Vec<u8>) -> Result<ServerConfig> {
+    pub(super) fn server(self, peer: Vec<u8>, reuse: bool) -> Result<ServerConfig> {
         let verifier = WebPkiClientVerifier::builder(Arc::new(roots(peer)?)).build()?;
         let mut tls =
             rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
@@ -96,7 +96,9 @@ impl Identity {
         tls.alpn_protocols = vec![ALPN.to_vec()];
         tls.send_tls13_tickets = 0;
         let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-        config.transport_config(transport(true)).migration(false);
+        config
+            .transport_config(transport(true, reuse))
+            .migration(false);
         Ok(config)
     }
 }
@@ -111,11 +113,20 @@ fn roots(peer: Vec<u8>) -> Result<RootCertStore> {
     Ok(roots)
 }
 
-fn transport(provider: bool) -> Arc<TransportConfig> {
+fn transport(provider: bool, reuse: bool) -> Arc<TransportConfig> {
     let mut config = TransportConfig::default();
     config
         .max_concurrent_uni_streams(0_u8.into())
-        .max_concurrent_bidi_streams(if provider { 1_u8.into() } else { 0_u8.into() })
+        .max_concurrent_bidi_streams(
+            if !provider {
+                0
+            } else if reuse {
+                super::reusable::MAX_STREAMS
+            } else {
+                1
+            }
+            .into(),
+        )
         .datagram_receive_buffer_size(None)
         .keep_alive_interval(Some(Duration::from_secs(5)));
     Arc::new(config)

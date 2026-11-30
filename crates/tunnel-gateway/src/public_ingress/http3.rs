@@ -13,7 +13,7 @@ use quinn::{
     Connection, Endpoint, EndpointConfig, Runtime, TokioRuntime, TransportConfig,
     crypto::rustls::{HandshakeData, QuicServerConfig},
 };
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     sync::{Semaphore, watch},
     task::JoinSet,
@@ -42,13 +42,16 @@ pub(super) struct Listener {
     endpoint: Endpoint,
     socket: Arc<ReleasableSocket>,
     local: SocketAddr,
-    identity_path: PathBuf,
+    identity_source: identity::PublicIdentitySource,
     initial: identity::Generation,
 }
 
 impl Listener {
-    pub(super) async fn bind(address: SocketAddr, identity_path: PathBuf) -> Result<Self> {
-        let initial = identity::load_initial(&identity_path).await?;
+    pub(super) async fn bind(
+        address: SocketAddr,
+        identity_source: identity::PublicIdentitySource,
+    ) -> Result<Self> {
+        let initial = identity::load_initial(&identity_source).await?;
         let socket = std::net::UdpSocket::bind(address)
             .with_context(|| format!("绑定 HTTP/3 业务入口 {address}"))?;
         let runtime = Arc::new(TokioRuntime);
@@ -66,7 +69,7 @@ impl Listener {
             endpoint,
             socket,
             local,
-            identity_path,
+            identity_source,
             initial,
         })
     }
@@ -79,7 +82,7 @@ impl Listener {
         let (publish, current) = watch::channel(self.initial.clone());
         tokio::select! {
             result = self.accept(routing, current) => result,
-            result = identity::reload(self.identity_path.clone(), publish) => result,
+            result = identity::reload(self.identity_source.clone(), publish) => result,
         }
     }
 

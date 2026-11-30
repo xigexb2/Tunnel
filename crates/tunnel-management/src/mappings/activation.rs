@@ -16,14 +16,15 @@ use tunnel_session::State;
 
 #[derive(Deserialize)]
 pub(crate) struct Toggle {
-    enabled: bool,
-    disable_mode: Option<DisableMode>,
-    drain_seconds: Option<u16>,
+    pub(super) enabled: bool,
+    pub(super) disable_mode: Option<DisableMode>,
+    pub(super) drain_seconds: Option<u16>,
+    pub(super) expected_revision: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum DisableMode {
+pub(super) enum DisableMode {
     Force,
     Drain,
 }
@@ -74,26 +75,49 @@ pub(crate) async fn toggle(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    let owner = &account.username;
     let path = format!("/{path}");
-    let snapshot = find(&state, owner, &path).await?;
+    apply_toggle(&state, &native, &hooks, &account.username, &path, input).await
+}
+
+pub(super) async fn apply_toggle(
+    state: &Arc<State>,
+    native: &NativeIngress,
+    hooks: &ServerHooks,
+    owner: &str,
+    path: &str,
+    input: Toggle,
+) -> Api {
+    let expected = input
+        .expected_revision
+        .as_deref()
+        .map(lifecycle::parse_revision)
+        .transpose()?;
+    let snapshot = {
+        let _guard = state.mapping_gate.read().await;
+        let snapshot = find(state, owner, path).await?;
+        lifecycle::check_expected_revision(state, owner, path, expected).await?;
+        snapshot
+    };
     let drain = input.drain_duration(&snapshot.kind)?;
     let changed = snapshot.enabled != input.enabled;
     let mut row = snapshot.clone();
     row.enabled = input.enabled;
     let action = if row.enabled { "enable" } else { "disable" };
     if changed && row.enabled {
-        prepare_registration_hook(&hooks, &state, owner, &mut row).await?;
+        prepare_registration_hook(hooks, state, owner, &mut row).await?;
     }
     let guard = state.mapping_gate.write().await;
-    if find(&state, owner, &path).await? != snapshot {
+    if find(state, owner, path).await? != snapshot {
         return Err(ApiError(StatusCode::CONFLICT, "映射已变更，请刷新后重试"));
     }
     let current = state
         .db
-        .mapping_change(owner, &path)
+        .mapping_change(owner, path)
         .await
         .map_err(failure)?;
+    if let Some(expected) = expected {
+        lifecycle::validate_revision(current.as_ref(), expected)?;
+    }
     let active = current.as_ref().filter(|change| change.phase.active());
     if row.enabled {
         if let Some(change) = active {
@@ -105,7 +129,7 @@ pub(crate) async fn toggle(
             return Err(lifecycle::CONFLICT);
         }
         if changed {
-            let _reservation = reserve(&state, &native, owner, &row).await?;
+            let _reservation = reserve(state, native, owner, &row).await?;
             let pending = state
                 .db
                 .queue_mapping_activation(owner, &row, "enable")
@@ -126,17 +150,18 @@ pub(crate) async fn toggle(
         if row.port.is_some() {
             state
                 .db
-                .finish_native_mapping_receipt(owner, &path, None, true)
+                .finish_native_mapping_receipt(owner, path, None, true)
                 .await
                 .map_err(failure)?;
         }
-        let operation = lifecycle::operation_id(&state, owner, &path).await?;
-        let drain_until = finish_disable(&state, owner, &path, drain, false).await;
+        let operation = lifecycle::operation_id(state, owner, path).await?;
+        let drain_until = finish_disable(state, owner, path, drain, false).await;
         return Ok(input.response(operation, drain_until));
     }
+    let requires_listener = row.enabled && row.port.is_some();
     let mut drain_until = None;
     if row.port.is_some() {
-        let change = reserve(&state, &native, owner, &row).await?;
+        let change = reserve(state, native, owner, &row).await?;
         if changed {
             state
                 .db
@@ -145,12 +170,12 @@ pub(crate) async fn toggle(
                 .map_err(failure)?;
         }
         if !row.enabled {
-            drain_until = finish_disable(&state, owner, &path, drain, changed).await;
+            drain_until = finish_disable(state, owner, path, drain, changed).await;
         }
         if !row.enabled && drain.is_some() {
-            native.drain_disabled(&state, owner, &path).await;
+            native.drain_disabled(state, owner, path).await;
         } else {
-            native.publish(&state, owner, row, change).await;
+            native.publish(state, owner, row, change).await;
         }
     } else {
         if changed {
@@ -162,25 +187,29 @@ pub(crate) async fn toggle(
                 .ok_or_else(not_found)?;
         }
         if !row.enabled {
-            drain_until = finish_disable(&state, owner, &path, drain, changed).await;
+            drain_until = finish_disable(state, owner, path, drain, changed).await;
         }
     }
     let operation = if changed {
-        super::lifecycle::operation_id(&state, owner, &path).await?
+        lifecycle::operation_id(state, owner, path).await?
     } else {
         None
     };
+    let mut response = input.response(operation, drain_until);
+    if requires_listener {
+        response.0["listening"] = json!(native.listening(owner, path).await);
+    }
     drop(guard);
     if changed && !input.enabled {
         hooks.notify_mapping_closed(
-            &state,
+            state,
             owner,
             (&snapshot).into(),
             operation,
             CloseMapping::Disable,
         );
     }
-    Ok(input.response(operation, drain_until))
+    Ok(response)
 }
 
 async fn finish_disable(
@@ -198,49 +227,4 @@ async fn finish_disable(
             None
         }
     }
-}
-
-pub(crate) async fn delete_mapping(
-    AppState(state): AppState<Arc<State>>,
-    Extension(native): Extension<Arc<NativeIngress>>,
-    Extension(hooks): Extension<ServerHooks>,
-    headers: HeaderMap,
-    Path(path): Path<String>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let owner = &account.username;
-    let path = format!("/{path}");
-    let guard = state.mapping_gate.write().await;
-    let row = find(&state, owner, &path).await?;
-    let deleted = if row.port.is_some() {
-        state.db.delete_native_mapping(owner, &path).await
-    } else {
-        state.db.delete_mapping(owner, &path).await
-    }
-    .map_err(failure)?;
-    if !deleted {
-        return Err(not_found());
-    }
-    state.forget_route(owner, &path).await;
-    if row.port.is_some() {
-        native.remove(owner, path.clone()).await;
-        state
-            .db
-            .finish_native_mapping_receipt(owner, &path, None, true)
-            .await
-            .map_err(failure)?;
-    }
-    let operation = super::lifecycle::operation_id(&state, owner, &path).await?;
-    drop(guard);
-    if row.enabled {
-        hooks.notify_mapping_closed(
-            &state,
-            owner,
-            (&row).into(),
-            operation,
-            CloseMapping::Delete,
-        );
-    }
-    Ok(Json(json!({ "deleted": true, "operation_id": operation })))
 }

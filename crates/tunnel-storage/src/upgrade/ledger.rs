@@ -75,9 +75,14 @@ const V22: &[&str] = &[super::maintenance::recovery::SCHEMA];
 const V23: &[&str] = &[crate::rotation_authorization::SCHEMA];
 const V24: &[&str] = &[history::FLOW_DIRECT_REPORT_SCHEMA];
 const V25: &[&str] = &[notifications::JOB_EVENT_SCHEMA];
+const V26: &[&str] = &[
+    history::FLOW_DIRECT_PROVIDER_AUDIT_SCHEMA,
+    visitor_operations::MANAGED_VISITOR_XTCP_FALLBACK_SCHEMA,
+];
+const V27: &[&str] = &[material_rotation::REQUEST_SCHEMA];
 const STEPS: &[&[&str]] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25,
+    V22, V23, V24, V25, V26, V27,
 ];
 const TARGET: usize = STEPS.len();
 

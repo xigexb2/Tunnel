@@ -8,9 +8,11 @@ use std::net::SocketAddr;
 use tunnel_protocol::{PrivateKind, managed_visitors::XtcpRetryPolicy, validate_path};
 
 pub(crate) mod audit;
+mod fallback;
 pub(crate) mod managed;
 pub(crate) mod xtcp_retry;
 pub use audit::{VisitorConfigOperation, VisitorConfigWrite, VisitorDispatchOutcome};
+pub(crate) use fallback::SCHEMA as MANAGED_VISITOR_XTCP_FALLBACK_SCHEMA;
 
 pub(super) const VISITOR_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS visitor_access (
@@ -35,6 +37,7 @@ pub struct VisitorAccess {
     pub listen: Option<SocketAddr>,
     pub gateway_endpoint: Option<String>,
     pub xtcp_retry: Option<XtcpRetryPolicy>,
+    pub xtcp_fallback: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +50,8 @@ pub struct VisitorInput {
     #[serde(default)]
     pub gateway_endpoint: Option<String>,
     pub xtcp_retry: Option<XtcpRetryPolicy>,
+    #[serde(default)]
+    pub xtcp_fallback: Option<String>,
 }
 
 impl VisitorInput {
@@ -70,6 +75,13 @@ impl VisitorInput {
                 .is_none_or(|policy| self.listen.is_some() && policy.valid()),
             "XTCP 重试需要配置监听，且参数须在允许范围内"
         );
+        if let Some(path) = &self.xtcp_fallback {
+            validate_path(path)?;
+            ensure!(
+                self.listen.is_some() && path != &self.path,
+                "XTCP 备用路径须使用另一个 STCP 映射"
+            );
+        }
         Ok(())
     }
 }
@@ -96,6 +108,7 @@ impl FromRow<'_, AnyRow> for VisitorAccess {
             listen,
             gateway_endpoint: row.try_get("gateway_endpoint")?,
             xtcp_retry: xtcp_retry::read_policy(row)?,
+            xtcp_fallback: row.try_get("fallback_path")?,
         })
     }
 }
@@ -133,20 +146,22 @@ impl Database {
             "SELECT r.path,r.label,r.kind,r.visitor AS device,r.enabled, \
                     COALESCE(a.enabled,1 + (r.enabled-r.enabled)) AS access_enabled, \
                     1 + (r.enabled-r.enabled) AS main_device,COALESCE(a.listen_addr,'') AS listen_addr, \
-                    e.endpoint AS gateway_endpoint,x.direct_timeout_ms,x.min_retry_interval_seconds,x.max_retries_per_hour \
+                    e.endpoint AS gateway_endpoint,x.direct_timeout_ms,x.min_retry_interval_seconds,x.max_retries_per_hour,f.fallback_path \
              FROM account_routes r LEFT JOIN visitor_access a \
                ON a.owner=r.owner AND a.path=r.path AND a.visitor=r.visitor \
              LEFT JOIN managed_visitor_endpoints e ON e.owner=a.owner AND e.path=a.path AND e.visitor=a.visitor \
              LEFT JOIN managed_visitor_xtcp_retry x ON x.owner=a.owner AND x.path=a.path AND x.visitor=a.visitor \
+             LEFT JOIN managed_visitor_xtcp_fallback f ON f.owner=a.owner AND f.path=a.path AND f.visitor=a.visitor \
              WHERE r.owner=? ORDER BY r.path LIMIT 500",
         )).bind(owner).fetch_all(self.read_pool()).await?;
         let additional: Vec<VisitorAccess> = sqlx::query_as(&self.sql(
             "SELECT r.path,r.label,r.kind,a.visitor AS device,r.enabled,a.enabled AS access_enabled, \
                     (r.enabled-r.enabled) AS main_device,a.listen_addr,e.endpoint AS gateway_endpoint, \
-                    x.direct_timeout_ms,x.min_retry_interval_seconds,x.max_retries_per_hour \
+                    x.direct_timeout_ms,x.min_retry_interval_seconds,x.max_retries_per_hour,f.fallback_path \
              FROM visitor_access a INNER JOIN account_routes r ON r.owner=a.owner AND r.path=a.path \
              LEFT JOIN managed_visitor_endpoints e ON e.owner=a.owner AND e.path=a.path AND e.visitor=a.visitor \
              LEFT JOIN managed_visitor_xtcp_retry x ON x.owner=a.owner AND x.path=a.path AND x.visitor=a.visitor \
+             LEFT JOIN managed_visitor_xtcp_fallback f ON f.owner=a.owner AND f.path=a.path AND f.visitor=a.visitor \
              WHERE a.owner=? AND a.additional=1 AND a.visitor<>r.visitor \
              ORDER BY r.path,a.visitor LIMIT 500",
         )).bind(owner).fetch_all(self.read_pool()).await?;
@@ -184,8 +199,8 @@ impl Database {
         let visitor: String = route.try_get("visitor")?;
         let kind = row::utf8(&route, "kind")?;
         ensure!(
-            input.xtcp_retry.is_none() || kind == "xtcp",
-            "仅 XTCP 映射允许设置重试策略"
+            (input.xtcp_retry.is_none() && input.xtcp_fallback.is_none()) || kind == "xtcp",
+            "仅 XTCP 映射允许设置重试策略或备用路径"
         );
         let transport =
             PrivateKind::from_name(&kind).map_or(kind.as_str(), |kind| kind.transport().name());
@@ -255,6 +270,12 @@ impl Database {
             &mut tx,
             (owner, &input.path, &input.device),
             input.xtcp_retry,
+        )
+        .await?;
+        self.save_xtcp_fallback(
+            &mut tx,
+            (owner, &input.path, &input.device),
+            input.xtcp_fallback.as_deref(),
         )
         .await?;
         let action = if !input.enabled {

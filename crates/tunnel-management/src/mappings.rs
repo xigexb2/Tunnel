@@ -3,9 +3,10 @@
 use super::{Api, ApiError, auth, failure, write_guard};
 use axum::{
     Extension, Json,
-    extract::{Path, State as AppState},
+    extract::{Path, Query, State as AppState},
     http::{HeaderMap, StatusCode},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tunnel_authorization::Permission;
@@ -14,7 +15,9 @@ use tunnel_session::State;
 use tunnel_storage::{self as store, Mapping};
 
 mod activation;
+pub(crate) mod batch;
 mod creation;
+mod deletion;
 pub(crate) mod lifecycle;
 mod list;
 pub(super) mod plan;
@@ -23,10 +26,16 @@ pub(crate) mod relay;
 mod reservations;
 mod rollback;
 
-pub(super) use activation::{delete_mapping, toggle};
+pub(super) use activation::toggle;
 pub(super) use creation::create_mapping;
+pub(super) use deletion::delete_mapping;
 pub(super) use list::mappings;
 use reservations::{recheck_reservation, reserve};
+
+#[derive(Deserialize)]
+pub(crate) struct UpdatePrecondition {
+    expected_revision: Option<String>,
+}
 
 pub(super) async fn update_mapping(
     AppState(state): AppState<Arc<State>>,
@@ -34,6 +43,7 @@ pub(super) async fn update_mapping(
     Extension(hooks): Extension<ServerHooks>,
     headers: HeaderMap,
     Path(path): Path<String>,
+    Query(input): Query<UpdatePrecondition>,
     Json(mut row): Json<Mapping>,
 ) -> Api {
     write_guard(&headers)?;
@@ -43,13 +53,24 @@ pub(super) async fn update_mapping(
         return Err(ApiError(StatusCode::BAD_REQUEST, "映射标识不可修改"));
     }
     store::validate_mapping(&row).map_err(failure)?;
-    let snapshot = find(&state, owner, &row.path).await?;
+    let expected = input
+        .expected_revision
+        .as_deref()
+        .map(lifecycle::parse_revision)
+        .transpose()?;
+    let snapshot = {
+        let _guard = state.mapping_gate.read().await;
+        let snapshot = find(&state, owner, &row.path).await?;
+        lifecycle::check_expected_revision(&state, owner, &row.path, expected).await?;
+        snapshot
+    };
     if row.enabled && row != snapshot {
         prepare_registration_hook(&hooks, &state, owner, &mut row).await?;
     }
     let guard = state.mapping_gate.write().await;
     let previous = find(&state, owner, &row.path).await?;
     lifecycle::check_idle(&state, owner, &row.path).await?;
+    lifecycle::check_expected_revision(&state, owner, &row.path, expected).await?;
     if previous != snapshot {
         return Err(ApiError(StatusCode::CONFLICT, "映射已变更，请刷新后重试"));
     }

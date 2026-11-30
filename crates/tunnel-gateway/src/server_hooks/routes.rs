@@ -94,6 +94,11 @@ struct Payload<'a> {
 }
 
 impl ServerHooks {
+    /// 配置了逐连接准入链的网关仍为每条业务连接单独协商。
+    pub(crate) fn per_stream_admission(&self) -> bool {
+        self.routes.access.0.is_some()
+    }
+
     /// 安装映射注册、关闭与访问准入的独立链。
     pub fn with_routes(mut self, register: HookChain, close: HookChain, access: HookChain) -> Self {
         self.routes = RouteHooks {

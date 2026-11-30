@@ -62,6 +62,8 @@ worker 持有有界执行租约和 attempt_id，掉线后可重领；迟到 work
 | `POST /api/v1/rotation-operations/{id}/actions` | 按阶段重试 / 取消，不能越权或越过不可逆边界 |
 | `PATCH /api/v1/rotation-policies/{id}` | 乐观锁修改自动开关、周期、窗口和通知策略 |
 
+现行控制台通过统一入口发起设备、网关叶证书、信任材料、包装密钥和通信口令轮换。查询与动作请求携带 `resource`，设备轮换另外携带 `device_id`。查询返回预期、候选以及进程或设备当前实际采用的代次。按 `device` 或 `gateway_leaf` 更新自动策略，托管材料的自动策略继续由部署配置管理。旧资源端点仍接受已有调用。
+
 扩展 rotation_policies、rotation_operations、rotation_target_states 与密钥代次元数据；统一三库仓储、审计及通知。权限拆分为查看、修改策略、轮换叶身份、自管 secret、CA / 信任操作与主密钥操作。按钮显示权限不替代服务端校验；写操作具备 CSRF、幂等、限频及近期二次认证策略。
 
 消息只含设备 / 资源、阶段、代次摘要与错误码，秘密不进入 URL、浏览器持久化缓存、日志、审计、SSE 或通知。必须显示一次的自管 secret 使用独立权限下的短期领取流程，逾期不能从日志找回；外部 secret 按最小权限受控输入与引用，证书私钥始终不经 Web 导出。

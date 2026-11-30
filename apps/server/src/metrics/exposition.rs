@@ -154,9 +154,75 @@ pub(super) async fn render(requests: &Requests) -> String {
             push(name, "gauge", help, value);
         }
     }
+    if let Some(checkpoint) = requests.state.db.sqlite_checkpoint_snapshot() {
+        render_sqlite_checkpoint(&mut push, checkpoint);
+    }
     render_work(&mut output, requests.state.work_metrics.snapshot());
     render_relay_work(&mut output, &requests.state);
     output
+}
+
+fn render_sqlite_checkpoint(
+    push: &mut impl FnMut(&str, &str, &str, u64),
+    checkpoint: tunnel_storage::maintenance::CheckpointSnapshot,
+) {
+    if let Some(sample) = checkpoint.sample {
+        for (name, help, value) in [
+            (
+                "sqlite_wal_log_pages",
+                "WAL pages observed by the last passive checkpoint.",
+                Some(sample.log_pages),
+            ),
+            (
+                "sqlite_wal_checkpointed_pages",
+                "WAL pages checkpointed as of the last sample.",
+                Some(sample.checkpointed_pages),
+            ),
+            (
+                "sqlite_wal_pending_pages",
+                "WAL pages still pending in the last sample.",
+                Some(sample.pending_pages()),
+            ),
+            (
+                "sqlite_wal_bytes",
+                "WAL file size in bytes observed after the last passive checkpoint.",
+                sample.wal_bytes,
+            ),
+            (
+                "sqlite_wal_sample_age_seconds",
+                "Age of the last successful WAL checkpoint sample.",
+                checkpoint.sample_age_seconds,
+            ),
+            (
+                "sqlite_wal_observed_backlog_seconds",
+                "Seconds since the first sample of the current observed WAL backlog.",
+                Some(checkpoint.observed_backlog_seconds),
+            ),
+        ] {
+            if let Some(value) = value {
+                push(name, "gauge", help, value);
+            }
+        }
+    }
+    for (name, help, value) in [
+        (
+            "sqlite_wal_checkpoint_skipped_total",
+            "Checkpoint cycles skipped because local write capacity was occupied.",
+            checkpoint.skipped,
+        ),
+        (
+            "sqlite_wal_checkpoint_busy_total",
+            "Checkpoint attempts deferred by a SQLite checkpoint lock.",
+            checkpoint.busy,
+        ),
+        (
+            "sqlite_wal_checkpoint_failed_total",
+            "Checkpoint attempts returning an unexpected failure.",
+            checkpoint.failed,
+        ),
+    ] {
+        push(name, "counter", help, value);
+    }
 }
 
 fn render_work(output: &mut String, stats: WorkSnapshot) {

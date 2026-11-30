@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api, ApiError, type Device } from '../api'
 import {
-  brief, inProgress, lastSuccessfulRotation, newRequestId, seconds, stateColor, stateLabel,
+  brief, inProgress, lastSuccessfulRotation, newRequestId, operationPath, seconds, stateColor, stateLabel,
   type DeviceOperation, type DeviceRotation, type RotationAction,
 } from './api'
 
@@ -124,8 +124,8 @@ async function submit() {
       if (draft.lead == null || !Number.isInteger(draft.lead) || draft.lead < 3600 || draft.lead > 82800) {
         throw new Error('请填写 3,600 至 82,800 秒的整数')
       }
-      await api(path + '/rotation-policy', 'PATCH', {
-        enabled: draft.enabled, renew_before_seconds: draft.lead, expected_version: draft.version,
+      await api('/rotation-policies/device', 'PATCH', {
+        device_id: id, enabled: draft.enabled, interval_seconds: draft.lead, expected_version: draft.version,
       })
       message.success('设备轮换策略已保存')
     } else if (selected.mode === 'revoke') {
@@ -134,14 +134,15 @@ async function submit() {
       message.success('设备证书和注册授权已吊销')
     } else {
       const result = selected.mode === 'start'
-        ? await api<{ operation: DeviceOperation }>(path + '/rotate', 'POST', {
-          expected_generation: selected.generation, idempotency_key: selected.key,
+        ? await api<{ operation_id: string }>('/rotation-operations', 'POST', {
+          resource: 'device', device_id: id, action: 'rekey',
+          expected_generation: String(selected.generation), idempotency_key: selected.key,
         })
-        : await api<{ operation: DeviceOperation }>(path + '/rotation/' + encodeURIComponent(selected.id) + '/actions', 'POST', {
+        : await api<{ operation_id: string }>(operationPath(selected.id, 'device', id, true), 'POST', {
           action: selected.mode,
         })
       message.success(selected.mode === 'cancel' ? '轮换操作已取消' : '轮换请求已受理，可在记录中查看进度')
-      details.value = result.operation.id
+      details.value = result.operation_id
     }
     closeDialog()
   } catch (error) {

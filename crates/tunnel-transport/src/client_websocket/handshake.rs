@@ -77,7 +77,17 @@ pub(super) async fn upgrade_with_capabilities(
             HeaderValue::from_static("1"),
         );
         request.headers_mut().insert(
+            tunnel_protocol::p2p::REUSE_HEADER,
+            HeaderValue::from_static("1"),
+        );
+        request.headers_mut().insert(
             tunnel_protocol::p2p::MANAGED_HEADER,
+            HeaderValue::from_static("1"),
+        );
+    }
+    if uri.path() == CONTROL {
+        request.headers_mut().insert(
+            tunnel_protocol::p2p::PROVIDER_AUDIT_HEADER,
             HeaderValue::from_static("1"),
         );
     }

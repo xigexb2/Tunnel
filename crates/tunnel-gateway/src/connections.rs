@@ -274,29 +274,23 @@ pub(super) async fn accept(
             .await
         }
         Request::P2pProvider { access_id, trust } if path == CONTROL => {
-            let peer = p2p::Peer {
+            let peer = p2p::Peer::authenticated(
                 socket,
                 device,
-                certificate: fingerprint,
-                expires,
-                source: source.ip(),
-                local_port,
-                candidates: capabilities.p2p_candidates,
-                managed: capabilities.p2p_managed,
-            };
+                fingerprint,
+                (expires, source.ip(), local_port),
+                &capabilities,
+            );
             p2p.provider(&state, access_id, trust, peer).await
         }
         Request::P2pVisitManaged { grant, trust } if !matches!(path.as_str(), CONTROL | RELAY) => {
-            let peer = p2p::Peer {
+            let peer = p2p::Peer::authenticated(
                 socket,
                 device,
-                certificate: fingerprint,
-                expires,
-                source: source.ip(),
-                local_port,
-                candidates: capabilities.p2p_candidates,
-                managed: capabilities.p2p_managed,
-            };
+                fingerprint,
+                (expires, source.ip(), local_port),
+                &capabilities,
+            );
             p2p.visitor(
                 (&state, hooks),
                 peer,

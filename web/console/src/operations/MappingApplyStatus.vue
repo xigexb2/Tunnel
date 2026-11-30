@@ -14,6 +14,8 @@ const phase = computed(() => props.config.config_state ? phases[props.config.con
 const changes = computed(() => props.config.desired_mapping
   ? mappingChanges(props.config, props.config.desired_mapping).join('、')
   : '')
+const keepsPrevious = computed(() => props.config.config_state === 'failed' && props.config.enabled
+  && props.config.applied_revision !== props.config.desired_revision)
 </script>
 
 <template>
@@ -25,7 +27,9 @@ const changes = computed(() => props.config.desired_mapping
     </span>
     <div v-if="detail && changes" class="operation-id">期望变更 {{ changes }}</div>
     <div v-if="detail && config.operation_id" class="operation-id">操作 ID <code>{{ config.operation_id }}</code></div>
-    <a-alert v-if="detail && config.config_error" type="error" :message="config.config_error" show-icon />
+    <a-alert v-if="detail && config.config_error" :type="config.config_state === 'failed' ? 'error' : 'info'"
+      :message="keepsPrevious ? '新版本生效失败，保留原配置' : config.config_error"
+      :description="keepsPrevious ? config.config_error : undefined" show-icon />
   </div>
   <span v-else>—</span>
 </template>

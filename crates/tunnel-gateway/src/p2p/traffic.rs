@@ -124,6 +124,30 @@ impl<'a> Report<'a> {
             }
         }
     }
+
+    async fn audit_provider(&mut self, state: &State, request: Request) -> Result<()> {
+        let Request::P2pTraffic {
+            bytes_up,
+            bytes_down,
+            final_sample: true,
+        } = request
+        else {
+            bail!("提供端只能提交直连末次核对样本");
+        };
+        ensure!(
+            bytes_up <= TRAFFIC_MAX_BYTES && bytes_down <= TRAFFIC_MAX_BYTES,
+            "单条直连核对流量超出范围"
+        );
+        self.open(state, None).await?;
+        timeout(
+            SIGNAL_TIMEOUT,
+            state
+                .db
+                .record_direct_provider_audit(&self.transfer, (bytes_up as i64, bytes_down as i64)),
+        )
+        .await??;
+        Ok(())
+    }
 }
 
 pub(super) async fn run(
@@ -133,7 +157,7 @@ pub(super) async fn run(
     peers: &[ControlIdentity; 2],
     (limit, mut expires_at): (i64, i64),
     mut report: Report<'_>,
-    replay_traffic: bool,
+    (replay_traffic, provider_audit): (bool, bool),
 ) -> Result<()> {
     let replay_until =
         replay_traffic.then(|| pki::now().saturating_add(super::replay::RETENTION_SECS));
@@ -161,37 +185,53 @@ pub(super) async fn run(
     }
     let mut renew_at = Instant::now() + RENEW_AFTER;
     let mut provider_closed = false;
+    let mut visitor_closed = false;
     loop {
         tokio::select! {
             biased;
             _ = sleep_until(renew_at) => {
-                if provider_closed { return Ok(()); }
+                if provider_closed || visitor_closed { return Ok(()); }
                 let limits = managed::limits(state, report.transfer.owner, report.path, report.transfer.provider).await;
                 ensure!(limits == report.bandwidth, "XTCP 限速策略已更新，需要重新建立直连");
                 expires_at = timeout(SIGNAL_TIMEOUT, authorize_lease(state, peers, limit)).await??;
                 announce(visitor, provider, Response::P2pLease { expires_at }).await?;
                 renew_at = Instant::now() + RENEW_AFTER;
             }
-            request = wire::control_value(visitor) => {
-                let Some(request) = request? else { return Ok(()); };
-                ensure!(report.supported, "未协商直连流量上报");
-                ensure!(expires_at > pki::now(), "直连授权已结束");
-                match report.record(state, request).await? {
-                    Recorded::Partial => (),
-                    Recorded::Finished => {
-                        send(visitor, &Response::P2pTrafficRecorded).await?;
-                        return Ok(());
+            request = wire::control_value(visitor), if !visitor_closed => {
+                if let Some(request) = request? {
+                    ensure!(report.supported, "未协商直连流量上报");
+                    ensure!(expires_at > pki::now(), "直连授权已结束");
+                    match report.record(state, request).await? {
+                        Recorded::Partial => continue,
+                        Recorded::Finished => {
+                            let _ = send(visitor, &Response::P2pTrafficRecorded).await;
+                        }
+                        Recorded::FinishUnconfirmed => (),
                     }
-                    Recorded::FinishUnconfirmed => return Ok(()),
                 }
+                if provider_closed || !provider_audit { return Ok(()); }
+                visitor_closed = true;
+                renew_at = Instant::now() + FINISH_GRACE;
             }
-            result = wire::control_peer(provider), if !provider_closed => {
-                // 提供端可能先完成 FIN。停止续租并留短暂窗口给访问端发送末次样本。
-                if !result? {
-                    if !report.supported { return Ok(()); }
-                    provider_closed = true;
-                    renew_at = Instant::now() + FINISH_GRACE;
+            request = async {
+                if provider_audit {
+                    return wire::control_value::<Request>(provider).await;
                 }
+                while wire::control_peer(provider).await? {}
+                Ok(None)
+            }, if !provider_closed => {
+                if let Some(request) = request? {
+                    ensure!(expires_at > pki::now(), "直连核对授权已结束");
+                    match report.audit_provider(state, request).await {
+                        Ok(()) => { let _ = send(provider, &Response::P2pTrafficRecorded).await; }
+                        Err(error) => {
+                            tracing::warn!(%error, access_id = %report.transfer.access_id, "XTCP 提供端核对样本未入库");
+                        }
+                    }
+                }
+                if visitor_closed || !report.supported { return Ok(()); }
+                provider_closed = true;
+                renew_at = Instant::now() + FINISH_GRACE;
             }
         }
     }

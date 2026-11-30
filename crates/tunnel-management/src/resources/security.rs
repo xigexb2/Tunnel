@@ -1,6 +1,7 @@
 //! 管理当前账号的安全组、影响确认和入口绑定。
 
 mod bindings;
+mod replacement;
 pub(crate) use bindings::bind_public;
 
 use crate::{Api, ApiError, auth, failure, write_guard};
@@ -29,6 +30,10 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route("/api/v1/security-groups/{id}/preview", get(preview))
         .route("/api/v1/security-groups/{id}/impact", get(impact))
         .route("/api/v1/security-groups/{id}/disable", post(disable))
+        .route(
+            "/api/v1/security-groups/{id}/replace",
+            post(replacement::replace),
+        )
         .route(
             "/api/v1/security-bindings/{*path}",
             put(bindings::bind_mapping),

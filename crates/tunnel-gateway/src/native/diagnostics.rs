@@ -16,6 +16,15 @@ pub struct NativeMetrics {
 }
 
 impl NativeIngress {
+    /// 仅取原生监听传输的即时可用名额，供分段诊断显示。
+    pub fn capacity_available(&self, kind: Kind) -> bool {
+        let slots = match kind {
+            Kind::Tcp => &self.tcp_slots,
+            Kind::Udp => &self.udp_slots,
+        };
+        slots.available_permits() > 0
+    }
+
     pub async fn metrics(&self) -> NativeMetrics {
         let mut metrics = NativeMetrics {
             tcp_listeners: 0,

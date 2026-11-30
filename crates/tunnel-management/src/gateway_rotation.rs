@@ -3,6 +3,7 @@
 mod api;
 mod authorization;
 mod material;
+mod operations;
 pub use authorization::RotationAuthorization;
 pub use material::{ManagedMaterialPublisher, ManagedReplacement, MaterialRotation};
 mod identity_file;

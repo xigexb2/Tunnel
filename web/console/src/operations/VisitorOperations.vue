@@ -37,10 +37,17 @@ const enabledInput = computed({
   get: () => draft.enabled,
   set: (value: boolean) => { draft.enabled = value },
 })
+const fallbackInput = computed({
+  get: () => draft.xtcp_fallback ?? undefined,
+  set: (value: string | undefined) => { draft.xtcp_fallback = value ?? null },
+})
 const visitors = computed(() => props.devices.filter(device => device.role === 'visitor')
   .map(device => ({ value: device.id, label: device.label })))
 const routes = computed(() => props.mappings.filter(mapping => mapping.port == null)
   .map(mapping => ({ value: mapping.path, label: `${mapping.label} · ${mapping.path}` })))
+const fallbackRoutes = computed(() => rows.value.filter(row =>
+  row.device === draft.device && row.kind === 'stcp' && row.enabled && row.mapping_enabled && row.listen,
+).map(row => ({ value: row.path, label: `${row.label} · ${row.path}` })))
 const names = computed(() => new Map(props.devices.map(device => [device.id, device.label])))
 const visible = computed(() => {
   const term = filter.value.trim().toLowerCase()
@@ -71,6 +78,7 @@ function open(row?: VisitorAccess) {
   Object.assign(draft, {
     path: row?.path ?? '', device: row?.device ?? '', enabled: row?.enabled ?? true,
     listen: row?.listen ?? null, gateway_endpoint: row?.gateway_endpoint ?? null,
+    xtcp_fallback: row?.xtcp_fallback ?? null,
   })
   customRetry.value = row?.xtcp_retry != null
   retry.value = { ...(row?.xtcp_retry ?? defaults) }
@@ -104,7 +112,8 @@ function save() {
       }
       xtcp_retry = retry.value as XtcpRetry
     }
-    await saveVisitor({ ...draft, listen, gateway_endpoint, xtcp_retry })
+    const xtcp_fallback = isXtcp.value && listen ? draft.xtcp_fallback ?? null : null
+    await saveVisitor({ ...draft, listen, gateway_endpoint, xtcp_retry, xtcp_fallback })
     dialog.value = false
     message.success('访问授权已保存')
     await reload()
@@ -141,7 +150,10 @@ onMounted(() => run(reload))
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <vxe-table :data="visible" :loading="busy" stripe empty-text="暂无访问授权">
       <vxe-column title="映射" min-width="175" show-overflow>
-        <template #default="{ row }">{{ row.label }} <code>{{ row.path }}</code></template>
+        <template #default="{ row }">
+          {{ row.label }} <code>{{ row.path }}</code>
+          <div v-if="row.xtcp_fallback" class="retry-default">备用 <code>{{ row.xtcp_fallback }}</code></div>
+        </template>
       </vxe-column>
       <vxe-column title="协议" width="100">
         <template #default="{ row }">{{ row.kind.toUpperCase() }}</template>
@@ -190,6 +202,9 @@ onMounted(() => run(reload))
         </a-form-item>
         <a-form-item label="允许访问" name="enabled" html-for="visitor-enabled"><Switch id="visitor-enabled" v-model:checked="enabledInput" /></a-form-item>
         <template v-if="isXtcp">
+          <a-form-item label="XTCP 备用路径" name="xtcp_fallback" extra="可选同一访问设备已有授权的 STCP 路径。主映射设有硬配额时使用主映射中继。">
+            <a-select v-model:value="fallbackInput" :options="fallbackRoutes" allow-clear placeholder="使用同映射中继" />
+          </a-form-item>
           <a-form-item label="XTCP 直连恢复" extra="每小时上限只计算直连失败后的恢复探测。">
             <Checkbox v-model:checked="customRetry">自定义直连超时与恢复探测</Checkbox>
             <p v-if="!customRetry" class="retry-default">直连超时 3000 毫秒，最短探测间隔 15 秒，每小时最多探测 8 次。</p>

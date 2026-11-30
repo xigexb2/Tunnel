@@ -12,6 +12,8 @@ use tunnel_storage::{Device, Mapping};
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
+mod xtcp_fallback;
+
 pub(super) struct VisitOptions<'a> {
     pub(super) request: VisitRequest,
     pub(super) hooks: &'a ServerHooks,
@@ -53,12 +55,7 @@ pub(super) async fn visit(
         expected,
     } = options;
     let guard = state.mapping_gate.read().await;
-    let VisitAuthorization {
-        mapping,
-        owner,
-        grant_expiry,
-        managed_life,
-    } = match authorize_visit(
+    let primary = match authorize_visit(
         &state,
         (&device, certificate),
         path,
@@ -81,7 +78,9 @@ pub(super) async fn visit(
         }
     };
     if expected.is_some_and(|expected| {
-        expected.owner != owner || expected.mapping != mapping || !expected.route.is_current()
+        expected.owner != primary.owner
+            || expected.mapping != primary.mapping
+            || !expected.route.is_current()
     }) {
         drop(guard);
         return wire::send(
@@ -92,6 +91,32 @@ pub(super) async fn visit(
         )
         .await;
     }
+    let backup = xtcp_fallback::select(
+        &state,
+        (&device, certificate),
+        (source, local_port),
+        (&primary, &request),
+    )
+    .await?;
+    let (selected, mut primary_watch) = match backup {
+        Some(backup) => {
+            let (route, _) = state
+                .watch_visitor_route(&primary.owner, path, &device.id)
+                .await;
+            (backup, Some((primary, route)))
+        }
+        None => (primary, None),
+    };
+    let VisitAuthorization {
+        mapping,
+        owner,
+        grant_expiry,
+        managed_life,
+    } = selected;
+    let selected_path = &mapping.path;
+    let primary_mapping = primary_watch
+        .as_ref()
+        .map(|(access, _)| access.mapping.clone());
     let require_udp_session = request.kind == managed_visitors::Kind::Sudp;
     if require_udp_session && !udp_session {
         drop(guard);
@@ -104,11 +129,13 @@ pub(super) async fn visit(
         .await;
     }
     let kind = request.transport();
-    let (mut route, traffic) = state.watch_visitor_route(&owner, path, &device.id).await;
+    let (mut route, traffic) = state
+        .watch_visitor_route(&owner, selected_path, &device.id)
+        .await;
     let mut admission = route.admission();
     let p2p_backoff = p2p_backoff.map(|reason| (reason, traffic.p2p_path_generation()));
-    let bandwidth = state.route_bandwidth(&owner, path).await;
-    let quota = state.route_quota(&owner, path).await;
+    let bandwidth = state.route_bandwidth(&owner, selected_path).await;
+    let quota = state.route_quota(&owner, selected_path).await;
     drop(guard);
     if let Some(message) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
         return wire::send(
@@ -132,11 +159,18 @@ pub(super) async fn visit(
         _ = device_use.cancelled() => Ok(()),
         _ = grant_deadline(grant_expiry) => Ok(()),
         _ = managed_life.cancelled() => Ok(()),
+        _ = xtcp_fallback::cancelled(primary_watch.take()) => Ok(()),
         result = async {
             let prepared = tokio::select! {
                 biased;
                 _ = admission.changed() => return Ok(()),
                 result = async {
+                    if let Some(primary) = &primary_mapping
+                        && let Err(error) = hooks.admit_user(&state, &owner, primary.into(), source, Some(&device.id)).await
+                    {
+                        wire::send(&mut socket, &Response::Error { message: error.to_string() }).await?;
+                        return Ok(None);
+                    }
                     if let Err(error) = hooks.admit_user(&state, &owner, (&mapping).into(), source, Some(&device.id)).await {
                         wire::send(&mut socket, &Response::Error { message: error.to_string() }).await?;
                         return Ok(None);
@@ -152,7 +186,7 @@ pub(super) async fn visit(
                             return Ok(None);
                         }
                     };
-                    let attribution = state.history.relay_traffic(&owner, &mapping.provider, provider.identity_generation, path).await;
+                    let attribution = state.history.relay_traffic(&owner, &mapping.provider, provider.identity_generation, selected_path).await;
                     let ready = if mode == Mode::UdpSession { Response::ReadyDatagrams } else { Response::Ready };
                     wire::send(&mut socket, &ready).await?;
                     Ok::<_, anyhow::Error>(Some((provider, mode, attribution)))

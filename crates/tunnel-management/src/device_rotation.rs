@@ -85,12 +85,12 @@ async fn inspect(
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Start {
-    expected_generation: Option<i64>,
-    idempotency_key: Option<Uuid>,
+pub(crate) struct Start {
+    pub(crate) expected_generation: Option<i64>,
+    pub(crate) idempotency_key: Option<Uuid>,
 }
 
-async fn start(
+pub(crate) async fn start(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
@@ -116,13 +116,13 @@ async fn start(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Policy {
-    enabled: bool,
-    renew_before_seconds: i64,
-    expected_version: i64,
+pub(crate) struct Policy {
+    pub(crate) enabled: bool,
+    pub(crate) renew_before_seconds: i64,
+    pub(crate) expected_version: i64,
 }
 
-async fn policy(
+pub(crate) async fn policy(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
@@ -146,18 +146,18 @@ async fn policy(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Action {
+pub(crate) enum Action {
     Cancel,
     Retry,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ActionInput {
-    action: Action,
+pub(crate) struct ActionInput {
+    pub(crate) action: Action,
 }
 
-async fn action(
+pub(crate) async fn action(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
     Path((id, operation)): Path<(Uuid, Uuid)>,
@@ -184,7 +184,7 @@ async fn action(
     ))
 }
 
-fn error(error: DeviceRotationError) -> ApiError {
+pub(crate) fn error(error: DeviceRotationError) -> ApiError {
     match error {
         DeviceRotationError::Missing => ApiError(StatusCode::NOT_FOUND, "设备或轮换操作不存在"),
         DeviceRotationError::Conflict(message) => ApiError(StatusCode::CONFLICT, message),

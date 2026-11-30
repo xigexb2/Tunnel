@@ -16,6 +16,7 @@ pub(super) async fn forward(
     id: &ActiveIdentity,
     route: &VisitRoute,
     backoff: &Backoff,
+    reusable: &p2p::reusable::Pool,
 ) -> Result<()> {
     wire::tune_tcp(&tcp);
     let endpoint = route.endpoint(&config.endpoint);
@@ -36,6 +37,10 @@ pub(super) async fn forward(
         && !id.tls.uses_upstream_proxy()
         && let Some(authorization) = direct_auth
     {
+        let identity = tunnel_pki::fingerprint(id.identity.chain.as_bytes());
+        if let Some(application) = reusable.open(&identity).await {
+            return application.bridge(tcp).await;
+        }
         let policy = managed
             .and_then(|entry| entry.xtcp_retry)
             .unwrap_or_default();
@@ -59,6 +64,22 @@ pub(super) async fn forward(
                 )
                 .await
                 {
+                    Ok(direct) if direct.connection.is_some() && probe.ready() => {
+                        match reusable.insert(direct, identity, config.clone()).await {
+                            Ok(application) => {
+                                let result = application.bridge(tcp).await;
+                                if result.is_err() {
+                                    probe.failed();
+                                }
+                                return result;
+                            }
+                            Err(error) => {
+                                probe.failed();
+                                attempt = related;
+                                tracing::debug!(%error, "XTCP 复用业务流未建立，尝试授权中继");
+                            }
+                        }
+                    }
                     Ok(direct) if probe.ready() => {
                         let result = direct.bridge(tcp, Some(config)).await;
                         if result.is_err() {

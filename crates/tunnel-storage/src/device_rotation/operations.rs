@@ -10,6 +10,32 @@ pub enum RotationAction {
 }
 
 impl Database {
+    /// 只返回所属账号有权读取的单条设备轮换及当前可用动作。
+    pub async fn device_rotation_operation(
+        &self,
+        owner: &str,
+        device: &str,
+        operation: &str,
+    ) -> Mutation<(DeviceRotation, Option<i64>)> {
+        let mut tx = self.begin_write().await?;
+        self.lock_device(&mut tx, device).await?;
+        self.owner_matches(&mut tx, owner, device).await?;
+        let now = pki::now();
+        self.refresh_rotation(&mut tx, device, now).await?;
+        let identity = self.identity_for_management(&mut tx, device).await?;
+        let revocation = self.device_revocation(&mut tx, device).await?;
+        let operation = self
+            .rotation_by_id(&mut tx, device, operation)
+            .await?
+            .ok_or(DeviceRotationError::Missing)?;
+        tx.commit().await?;
+        let identity = identity.as_ref().filter(|_| revocation.is_none());
+        Ok((
+            operation.with_actions(identity, now),
+            identity.map(|id| id.generation),
+        ))
+    }
+
     /// 查询当前设备的证书、策略与最近 50 次轮换。
     pub async fn device_rotation(&self, owner: &str, device: &str) -> Mutation<DeviceRotationView> {
         let mut tx = self.begin_write().await?;

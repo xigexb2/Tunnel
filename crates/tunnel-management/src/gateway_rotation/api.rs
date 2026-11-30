@@ -29,35 +29,36 @@ pub(crate) fn router() -> Router<Arc<State>> {
         .route("/api/v1/gateway-rotation/{id}", get(operation))
         .route("/api/v1/gateway-rotation/{id}/actions", post(action))
         .merge(super::material::router())
+        .merge(super::operations::router())
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Queue {
-    expected_generation: String,
-    idempotency_key: String,
-    action: String,
-    password: String,
-    verification_code: String,
+pub(super) struct Queue {
+    pub(super) expected_generation: String,
+    pub(super) idempotency_key: String,
+    pub(super) action: String,
+    pub(super) password: String,
+    pub(super) verification_code: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SetPolicy {
-    enabled: bool,
-    interval_secs: i64,
-    version: i64,
-    password: String,
-    verification_code: String,
+pub(super) struct SetPolicy {
+    pub(super) enabled: bool,
+    pub(super) interval_secs: i64,
+    pub(super) version: i64,
+    pub(super) password: String,
+    pub(super) verification_code: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OperationAction {
-    action: String,
-    password: String,
-    verification_code: String,
-    idempotency_key: Option<String>,
+pub(super) struct OperationAction {
+    pub(super) action: String,
+    pub(super) password: String,
+    pub(super) verification_code: String,
+    pub(super) idempotency_key: Option<String>,
 }
 
 async fn capabilities(
@@ -101,7 +102,7 @@ async fn status(
     })))
 }
 
-async fn operation(
+pub(super) async fn operation(
     AppState(state): AppState<Arc<State>>,
     Extension(runtime): Extension<Arc<GatewayRotation>>,
     headers: HeaderMap,
@@ -113,7 +114,7 @@ async fn operation(
     Ok(Json(operation_view(&op, &cert.certificate)))
 }
 
-async fn queue(
+pub(super) async fn queue(
     AppState(state): AppState<Arc<State>>,
     Extension(runtime): Extension<Arc<GatewayRotation>>,
     Extension(authorization): Extension<RotationAuthorization>,
@@ -155,7 +156,7 @@ async fn queue(
     Ok((StatusCode::ACCEPTED, Json(json!({"operation_id": id}))))
 }
 
-async fn policy(
+pub(super) async fn policy(
     AppState(state): AppState<Arc<State>>,
     Extension(runtime): Extension<Arc<GatewayRotation>>,
     Extension(authorization): Extension<RotationAuthorization>,
@@ -193,7 +194,7 @@ async fn policy(
     Ok(Json(policy_view(&policy, &active.certificate)))
 }
 
-async fn action(
+pub(super) async fn action(
     AppState(state): AppState<Arc<State>>,
     Extension(runtime): Extension<Arc<GatewayRotation>>,
     Extension(authorization): Extension<RotationAuthorization>,
@@ -250,7 +251,10 @@ async fn action(
     Ok(Json(json!({"operation_id": operation_id})))
 }
 
-async fn load_operation(state: &State, id: &str) -> Result<GatewayRotationOperation, ApiError> {
+pub(super) async fn load_operation(
+    state: &State,
+    id: &str,
+) -> Result<GatewayRotationOperation, ApiError> {
     if Uuid::parse_str(id).is_err() {
         return Err(ApiError(StatusCode::NOT_FOUND, "轮换记录不存在"));
     }
@@ -278,7 +282,7 @@ fn policy_view(policy: &GatewayRotationPolicy, cert: &ServerCertificate) -> Valu
         "version": policy.version, "next_at": next_at(policy, cert)})
 }
 
-fn operation_view(op: &GatewayRotationOperation, cert: &ServerCertificate) -> Value {
+pub(super) fn operation_view(op: &GatewayRotationOperation, cert: &ServerCertificate) -> Value {
     json!({
         "id": op.id, "expected_generation": op.expected_generation, "generation": op.generation,
         "trigger": op.trigger_kind, "actor": op.actor, "action": op.action, "status": op.status,

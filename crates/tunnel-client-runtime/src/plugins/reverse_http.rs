@@ -56,7 +56,7 @@ pub struct ReverseListenerTls<'a> {
 pub struct ReverseHttp {
     upstream: SocketAddr,
     tls: Option<tls::UpstreamTls>,
-    listener_tls: Option<TlsAcceptor>,
+    listener_tls: Option<listener_tls::ListenerTls>,
     rewrite_host: Option<HeaderValue>,
     request_headers: HeaderMap,
 }
@@ -101,13 +101,17 @@ impl ReverseHttp {
         Ok(self)
     }
 
-    pub async fn serve(self, listener: TcpListener) -> Result<()> {
+    pub async fn serve(mut self, listener: TcpListener) -> Result<()> {
         let local = listener.local_addr()?;
         ensure!(
             local.ip().is_loopback() && local.port() != 0,
             "HTTP 插件仅允许监听非零回环端口"
         );
         ensure!(local != self.upstream, "HTTP 插件不能把自身作为上游");
+        let tls = self
+            .listener_tls
+            .take()
+            .map(listener_tls::ListenerTls::start);
         let state = Arc::new(self);
         let mut connections = JoinSet::new();
         loop {
@@ -116,14 +120,21 @@ impl ReverseHttp {
                 accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
                     let (socket, _) = accepted?;
                     let state = state.clone();
-                    connections.spawn(state.serve_connection(socket));
+                    let acceptor = match &tls {
+                        Some(tls) => {
+                            let Some(acceptor) = tls.acceptor() else { continue };
+                            Some(acceptor)
+                        }
+                        None => None,
+                    };
+                    connections.spawn(state.serve_connection(socket, acceptor));
                 }
             }
         }
     }
 
-    async fn serve_connection(self: Arc<Self>, socket: TcpStream) {
-        let socket: Box<dyn Io> = match &self.listener_tls {
+    async fn serve_connection(self: Arc<Self>, socket: TcpStream, tls: Option<TlsAcceptor>) {
+        let socket: Box<dyn Io> = match tls {
             Some(tls) => match timeout(DIAL_TIMEOUT, tls.accept(socket)).await {
                 Ok(Ok(socket)) => Box::new(socket),
                 _ => return,

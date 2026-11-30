@@ -1,10 +1,17 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { message, Modal } from 'ant-design-vue'
+import { message } from 'ant-design-vue'
 import { ApiError, api, type Device, type Mapping, type MappingConfigVersion, type MappingInput } from './api'
 import { canConfigurePersonal, canMaintainPlatform, type DelegatedPlatformRole } from './accounts/platform-roles'
 import { followConsoleEvents } from './console-events'
 import type { ConfigurationFilters } from './history/configuration/api'
 import { useConsole } from './store'
+
+function preserveMappingDraft(reason: unknown): never {
+  if (reason instanceof ApiError && reason.status === 409) {
+    throw new Error(`${reason.message}。当前编辑内容已保留。关闭后重新打开可读取最新版本。`)
+  }
+  throw reason
+}
 
 export function useConsoleWorkspace() {
   const state = useConsole()
@@ -232,18 +239,14 @@ export function useConsoleWorkspace() {
         if (editingMapping.value && payload.enabled && editingRevision.value !== undefined) {
           const saved = await api<MappingConfigVersion>('/mapping-changes', 'POST', {
             expected_revision: editingRevision.value, mapping: payload,
-          }).catch(reason => {
-            if (reason instanceof ApiError && reason.status === 409) {
-              throw new Error(`${reason.message}。当前编辑内容已保留。关闭后重新打开可读取最新版本。`)
-            }
-            throw reason
-          })
+          }).catch(preserveMappingDraft)
           mappingDetailPath.value = payload.path
           if (saved.config_state === 'applied') message.success('映射变更已生效')
           else if (saved.config_state === 'failed') message.error(saved.config_error || '映射变更生效失败')
           else message.info('已提交映射变更，详情会显示生效进度')
         } else if (editingMapping.value) {
-          await api('/mappings' + payload.path, 'PUT', payload)
+          const query = new URLSearchParams({ expected_revision: editingRevision.value ?? '0' })
+          await api('/mappings' + payload.path + '?' + query, 'PUT', payload).catch(preserveMappingDraft)
           message.success('映射已更新')
         } else {
           const saved = await api<MappingConfigVersion>('/mappings', 'POST', payload)
@@ -293,21 +296,6 @@ export function useConsoleWorkspace() {
     dialog.value = 'mapping'
   }
 
-  function removeMapping(row: Mapping) {
-    Modal.confirm({
-      title: '删除映射「' + row.label + '」？',
-      content: '路径 ' + row.path + ' 将停止接入，并断开现有连接。',
-      okText: '删除映射',
-      okType: 'danger',
-      cancelText: '取消',
-      onOk: () => perform(async () => {
-        await api('/mappings' + row.path, 'DELETE')
-        await refresh(true)
-        message.success('映射已删除')
-      }),
-    })
-  }
-
   async function retryMapping(row: Mapping) {
     mappingDetail.value = undefined
     await toggle(row, true)
@@ -321,7 +309,9 @@ export function useConsoleWorkspace() {
       return
     }
     return perform(async () => {
-      const saved = await api<Partial<MappingConfigVersion>>('/mappings' + row.path, 'PATCH', { enabled: next })
+      const saved = await api<Partial<MappingConfigVersion>>('/mappings' + row.path, 'PATCH', {
+        enabled: next, expected_revision: row.desired_revision ?? '0',
+      })
       if (saved.config_state === 'pending' || saved.config_state === 'committed') {
         message.info('等待设备确认后启用')
       }
@@ -341,7 +331,7 @@ export function useConsoleWorkspace() {
     ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
     currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
     options, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
-    openMapping, removeMapping, retryMapping, toggle, openRotation,
+    openMapping, retryMapping, toggle, openRotation,
     mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
   }
 }

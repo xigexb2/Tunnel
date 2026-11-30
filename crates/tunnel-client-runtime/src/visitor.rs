@@ -219,6 +219,7 @@ async fn visit_tcp(
     let config = Arc::new(config);
     let slots = Arc::new(Semaphore::new(256));
     let mut backoff = Arc::new(p2p::Backoff::default());
+    let mut reusable = Arc::new(p2p::reusable::Pool::default());
     let mut applied = route.borrow().clone();
     let mut tasks = JoinSet::new();
     tracing::info!(addr = %listener.local_addr()?, "本地 TCP 访问端口已就绪");
@@ -239,6 +240,7 @@ async fn visit_tcp(
                 if !applied.same_scope(&latest) {
                     tasks.shutdown().await;
                     backoff = Arc::new(p2p::Backoff::default());
+                    reusable = Arc::new(p2p::reusable::Pool::default());
                 }
                 applied = latest;
             }
@@ -252,13 +254,15 @@ async fn visit_tcp(
                     if !applied.same_scope(&route) {
                         tasks.shutdown().await;
                         backoff = Arc::new(p2p::Backoff::default());
+                        reusable = Arc::new(p2p::reusable::Pool::default());
                     }
                     applied = route.clone();
                 }
                 let backoff = backoff.clone();
+                let reusable = reusable.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = tcp::forward(tcp, &config, &id, &route, &backoff).await {
+                    if let Err(error) = tcp::forward(tcp, &config, &id, &route, &backoff, &reusable).await {
                         tracing::debug!(error = %format_args!("{error:#}"), "TCP 访问已结束");
                     }
                 });

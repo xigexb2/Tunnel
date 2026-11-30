@@ -10,6 +10,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::timeout};
 
 const QUIC_ALPN: &[u8] = b"xigexb-relay/1";
+const CONNECTION_RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
 
 pub(super) struct QuicDialer {
     config: quinn::ClientConfig,
@@ -39,22 +40,39 @@ impl QuicDialer {
         hostname: &str,
         port: u16,
     ) -> Result<QuicStream> {
-        let connection = {
-            let mut guard = self.peer.lock().await;
-            if let Some(peer) = guard
-                .as_ref()
-                .filter(|peer| peer.connection.close_reason().is_none())
-            {
-                peer.connection.clone()
-            } else {
-                let peer = self.connect(tls, hostname, port).await?;
-                let connection = peer.connection.clone();
-                *guard = Some(peer);
-                connection
+        let connection = self.connection(tls, hostname, port).await?;
+        let (send, recv) = match connection.open_bi().await {
+            Ok(stream) => stream,
+            Err(error) => {
+                // 承载可能在检查存活后关闭。尚未提交票据时可在同一拨号预算内重连一次。
+                tracing::debug!(%error, "打开 QUIC 工作流前承载已结束，重新拨号");
+                self.connection(tls, hostname, port)
+                    .await?
+                    .open_bi()
+                    .await
+                    .context("打开重连后的 QUIC 工作流")?
             }
         };
-        let (send, recv) = connection.open_bi().await.context("打开 QUIC 业务流")?;
         Ok(QuicStream::new(send, recv))
+    }
+
+    async fn connection(
+        &self,
+        tls: &ClientConnector,
+        hostname: &str,
+        port: u16,
+    ) -> Result<Connection> {
+        let mut current = self.peer.lock().await;
+        if let Some(peer) = current
+            .as_ref()
+            .filter(|peer| peer.connection.close_reason().is_none())
+        {
+            return Ok(peer.connection.clone());
+        }
+        let peer = self.connect(tls, hostname, port).await?;
+        let connection = peer.connection.clone();
+        *current = Some(peer);
+        Ok(connection)
     }
 
     async fn connect(&self, tls: &ClientConnector, hostname: &str, port: u16) -> Result<QuicPeer> {
@@ -109,6 +127,8 @@ fn quic_transport(tuning: RelayTransportTuning, server_limit: Option<u16>) -> Ar
     config
         .max_concurrent_uni_streams(0_u8.into())
         .max_concurrent_bidi_streams(server_limit.unwrap_or(0).into())
+        // 单流沿用库的窗口设置，连接级窗口约束所有流累计未读的数据。
+        .receive_window(CONNECTION_RECEIVE_WINDOW.into())
         .max_idle_timeout(Some(idle.try_into().expect("有效超时")))
         .keep_alive_interval(tuning.quic_keepalive(server_limit.is_some()))
         .datagram_receive_buffer_size(None);

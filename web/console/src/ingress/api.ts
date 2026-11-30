@@ -52,7 +52,7 @@ export function getPorts(page: number, pageSize: number, port: string, groupId?:
   if (groupId) params.set('group_id', groupId)
   return api<PortResources>(`/port-resources/entries?${params}`)
 }
-export const getSecurity = () => api<SecurityResources>('/security-groups')
+export const getSecurity = (signal?: AbortSignal) => api<SecurityResources>('/security-groups', 'GET', undefined, signal)
 export const getPortOptions = (provider: string, kind: string) => {
   const query = new URLSearchParams({ provider, kind, include_policy: 'true' })
   return api<{ required: boolean; ports: { port: number; group_name: string }[] }>(`/port-resources/available?${query}`)
@@ -69,6 +69,11 @@ export const getSecurityImpact = (id: string, signal: AbortSignal) =>
 
 export const disableSecurityGroup = (id: string, revision: string) =>
   api<{ disabled: true; paths: string[]; revocation_requested: true }>(`${securityGroupPath(id)}/disable`, 'POST', { revision })
+
+export const replaceSecurityGroup = (id: string, sourceRevision: string, target: SecurityGroup) =>
+  api<{ group_id: string; paths: string[]; revocation_requested: true }>(`${securityGroupPath(id)}/replace`, 'POST', {
+    source_revision: sourceRevision, target_id: target.id, target_revision: target.revision,
+  })
 
 export const deleteSecurityGroup = (id: string) => api(securityGroupPath(id), 'DELETE')
 

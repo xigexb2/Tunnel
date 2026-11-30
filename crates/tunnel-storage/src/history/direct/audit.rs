@@ -1,0 +1,136 @@
+//! 提供端独立上报仅用于核对。历史字节仍由访问端累计水位归集。
+
+use super::DirectTransfer;
+use crate::{Backend, Database};
+use anyhow::{Result, ensure};
+use sqlx::{Any, Transaction};
+
+pub(crate) const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS flow_direct_provider_audit (
+    access_id VARCHAR(36) PRIMARY KEY, provider_bytes_up BIGINT NOT NULL,
+    provider_bytes_down BIGINT NOT NULL, compared BIGINT NOT NULL,
+    FOREIGN KEY(access_id) REFERENCES flow_direct_transfers(access_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS flow_direct_audit_history (
+    period VARCHAR(8) NOT NULL, owner VARCHAR(40) NOT NULL, device VARCHAR(36) NOT NULL,
+    bucket BIGINT NOT NULL, matched BIGINT NOT NULL, mismatched BIGINT NOT NULL,
+    PRIMARY KEY(period,owner,device,bucket)
+);
+"#;
+
+impl Database {
+    pub async fn record_direct_provider_audit(
+        &self,
+        transfer: &DirectTransfer<'_>,
+        (up, down): (i64, i64),
+    ) -> Result<()> {
+        let mut tx = self.begin_traffic_write().await?;
+        let id = transfer.access_id.to_string();
+        let select = match self.backend {
+            Backend::Sqlite => {
+                "SELECT started_at,finished,bytes_up,bytes_down FROM flow_direct_transfers WHERE access_id=? AND owner=? AND device=?"
+            }
+            _ => {
+                "SELECT started_at,finished,bytes_up,bytes_down FROM flow_direct_transfers WHERE access_id=? AND owner=? AND device=? FOR UPDATE"
+            }
+        };
+        let expected: (i64, i64, i64, i64) = sqlx::query_as(&self.sql(select))
+            .bind(&id)
+            .bind(transfer.owner)
+            .bind(transfer.provider)
+            .fetch_one(&mut **tx)
+            .await?;
+        ensure!(expected.0 == transfer.started_at, "直连核对对象不匹配");
+        let insert = match self.backend {
+            Backend::Mysql => {
+                "INSERT IGNORE INTO flow_direct_provider_audit(access_id,provider_bytes_up,provider_bytes_down,compared) VALUES(?,?,?,0)"
+            }
+            _ => {
+                "INSERT INTO flow_direct_provider_audit(access_id,provider_bytes_up,provider_bytes_down,compared) VALUES(?,?,?,0) ON CONFLICT(access_id) DO NOTHING"
+            }
+        };
+        let inserted = sqlx::query(&self.sql(insert))
+            .bind(&id)
+            .bind(up)
+            .bind(down)
+            .execute(&mut **tx)
+            .await?;
+        if inserted.rows_affected() == 0 {
+            let recorded: (i64, i64) = sqlx::query_as(&self.sql(
+                "SELECT provider_bytes_up,provider_bytes_down FROM flow_direct_provider_audit WHERE access_id=?",
+            ))
+            .bind(&id)
+            .fetch_one(&mut **tx)
+            .await?;
+            ensure!(recorded == (up, down), "提供端末次核对样本不一致");
+        }
+        if expected.1 != 0 {
+            self.reconcile_direct_provider(&mut tx, transfer, (expected.2, expected.3))
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn reconcile_direct_provider(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        transfer: &DirectTransfer<'_>,
+        (up, down): (i64, i64),
+    ) -> Result<()> {
+        let id = transfer.access_id.to_string();
+        let changed = sqlx::query(&self.sql(
+            "UPDATE flow_direct_provider_audit SET compared=CASE WHEN provider_bytes_up=? AND provider_bytes_down=? THEN 1 ELSE 2 END WHERE access_id=? AND compared=0",
+        ))
+        .bind(up)
+        .bind(down)
+        .bind(&id)
+        .execute(&mut **tx)
+        .await?;
+        if changed.rows_affected() != 0 {
+            let result: i64 = sqlx::query_scalar(
+                &self.sql("SELECT compared FROM flow_direct_provider_audit WHERE access_id=?"),
+            )
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await?;
+            self.record_direct_audit_history(tx, transfer, result == 1)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn record_direct_audit_history(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        transfer: &DirectTransfer<'_>,
+        matched: bool,
+    ) -> Result<()> {
+        let buckets = self
+            .flow_retention(tx)
+            .await?
+            .retained(&super::flow_buckets(transfer.started_at)?);
+        let mut query = sqlx::QueryBuilder::<Any>::new(
+            "INSERT INTO flow_direct_audit_history(period,owner,device,bucket,matched,mismatched) ",
+        );
+        query.push_values(
+            buckets.into_iter().flat_map(|(period, bucket)| {
+                ["", transfer.provider].map(|device| (period, bucket, device))
+            }),
+            |mut row, (period, bucket, device)| {
+                row.push_bind(period)
+                    .push_bind(transfer.owner)
+                    .push_bind(device)
+                    .push_bind(bucket)
+                    .push_bind(i64::from(matched))
+                    .push_bind(i64::from(!matched));
+            },
+        );
+        query.push(match self.backend {
+            Backend::Mysql => " ON DUPLICATE KEY UPDATE matched=matched+VALUES(matched),mismatched=mismatched+VALUES(mismatched)",
+            _ => " ON CONFLICT(period,owner,device,bucket) DO UPDATE SET matched=flow_direct_audit_history.matched+excluded.matched,mismatched=flow_direct_audit_history.mismatched+excluded.mismatched",
+        });
+        super::execute(&mut query, self, &mut **tx).await?;
+        Ok(())
+    }
+}

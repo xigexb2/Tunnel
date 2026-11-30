@@ -3,7 +3,7 @@
 use super::{IngressPeer, PublicIngress, http};
 use anyhow::{Context, Result, ensure};
 use rustls::server::Acceptor;
-use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream},
@@ -37,7 +37,7 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
 pub(super) async fn run_termination(
     listener: TcpListener,
     routing: Arc<PublicIngress>,
-    identity_path: PathBuf,
+    identity_source: identity::PublicIdentitySource,
     initial: identity::Generation,
 ) -> Result<()> {
     let (publish, current) = tokio::sync::watch::channel(initial);
@@ -76,7 +76,7 @@ pub(super) async fn run_termination(
     );
     tokio::select! {
         result = listener => result,
-        result = identity::reload(identity_path, publish) => result,
+        result = identity::reload(identity_source, publish) => result,
     }
 }
 

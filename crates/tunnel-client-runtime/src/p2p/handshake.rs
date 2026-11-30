@@ -39,7 +39,7 @@ pub(super) async fn accept(
     endpoint: &Endpoint,
     candidates: &PeerCandidates,
     pin: Option<&str>,
-) -> Result<(SendStream, RecvStream)> {
+) -> Result<(quinn::Connection, SendStream, RecvStream)> {
     let pin = pin.map(Arc::<str>::from);
     let limit = candidates.addresses().count();
     let mut tried = HashSet::with_capacity(limit);
@@ -69,7 +69,7 @@ pub(super) async fn accept(
                     let (tx, mut rx) = connection.accept_bi().await?;
                     // 仅访问端选中的握手会继续提交业务流。
                     ensure!(rx.read_u8().await? == STREAM_REQUEST, "直连数据流格式无效");
-                    Ok::<_, anyhow::Error>((tx, rx))
+                    Ok::<_, anyhow::Error>((connection, tx, rx))
                 });
             }
         }

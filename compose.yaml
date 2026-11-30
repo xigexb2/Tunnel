@@ -16,6 +16,7 @@ services:
       - XIGEXB_ADMIN_PASSWORD_FILE
       - XIGEXB_ADMIN_SECURE_COOKIE
       - XIGEXB_DATABASE_URL
+      - XIGEXB_PORT_PUBLICATION=host
     command:
       - run
       - --database

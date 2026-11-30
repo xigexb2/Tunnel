@@ -4,7 +4,7 @@ use super::{Identity, certificates, fingerprint, now, roots};
 use anyhow::{Context, Result, anyhow, ensure};
 use rustls::{
     client::{WebPkiServerVerifier, danger::ServerCertVerifier},
-    pki_types::{ServerName, UnixTime},
+    pki_types::{CertificateDer, ServerName, UnixTime},
 };
 use serde::Serialize;
 use std::{sync::Arc, time::Duration};
@@ -17,6 +17,29 @@ pub struct ServerCertificate {
     pub host: String,
     pub not_before: i64,
     pub expires_at: i64,
+}
+
+/// 核对本地 TLS 1.3 服务端叶证书的时间和用途。证书链与名称由握手对端验证。
+pub fn validate_server_leaf(leaf: &CertificateDer<'_>) -> Result<i64> {
+    let (_, certificate) =
+        parse_x509_certificate(leaf.as_ref()).map_err(|_| anyhow!("TLS 服务端叶证书解码失败"))?;
+    let validity = certificate.validity();
+    let expires = validity.not_after.timestamp();
+    let current = now();
+    ensure!(
+        validity.not_before.timestamp() <= current && current < expires,
+        "TLS 服务端证书不在有效期内"
+    );
+    ensure!(
+        certificate
+            .extended_key_usage()?
+            .is_none_or(|usage| usage.value.server_auth || usage.value.any)
+            && certificate
+                .key_usage()?
+                .is_none_or(|usage| usage.value.digital_signature()),
+        "证书用途不允许 TLS 1.3 服务端握手"
+    );
+    Ok(expires)
 }
 
 /// 验证服务端用途、主机名、信任链和有效期，返回由证书计算的代次和时间

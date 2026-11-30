@@ -2,6 +2,7 @@
 
 mod bindings;
 mod catalog;
+mod replacement;
 
 pub use bindings::BindingChange;
 pub use catalog::{SecurityChange, SecurityGroupImpact};

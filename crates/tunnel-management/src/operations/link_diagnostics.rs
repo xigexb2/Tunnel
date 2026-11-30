@@ -1,5 +1,6 @@
-//! 按映射提供分段证据，响应只包含受控结果代码和时间。
+//! 按映射提供分段证据，响应仅返回受控状态、协议和时间。
 
+use super::PortPublication;
 use crate::{Api, ApiError, GatewayRotation, auth, failure, write_guard};
 use axum::{
     Extension, Json,
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     sync::{Arc, atomic::Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{Semaphore, watch};
 use tunnel_authorization::Permission;
@@ -18,7 +19,8 @@ use tunnel_gateway::{
     NativeIngress,
     diagnostics::{self, TcpProbe},
 };
-use tunnel_session::{DeviceUse, State, VisitorRoute};
+use tunnel_protocol::Kind;
+use tunnel_session::{DeviceUse, RelayProtocol, State, VisitorRoute};
 use tunnel_storage::Mapping;
 
 static PROBE_SLOTS: Semaphore = Semaphore::const_new(4);
@@ -71,6 +73,7 @@ pub(super) async fn inspect(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     rotation: Option<Extension<Arc<GatewayRotation>>>,
+    publication: Option<Extension<PortPublication>>,
     Query(selection): Query<Selection>,
     headers: HeaderMap,
 ) -> Api {
@@ -79,6 +82,9 @@ pub(super) async fn inspect(
         &state,
         &native,
         rotation,
+        publication
+            .map(|Extension(value)| value)
+            .unwrap_or_default(),
         &account.username,
         &selection.path,
         false,
@@ -90,6 +96,7 @@ pub(super) async fn probe(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     rotation: Option<Extension<Arc<GatewayRotation>>>,
+    publication: Option<Extension<PortPublication>>,
     Query(selection): Query<Selection>,
     headers: HeaderMap,
 ) -> Api {
@@ -105,6 +112,9 @@ pub(super) async fn probe(
         &state,
         &native,
         rotation,
+        publication
+            .map(|Extension(value)| value)
+            .unwrap_or_default(),
         &account.username,
         &selection.path,
         true,
@@ -116,6 +126,7 @@ async fn report(
     state: &State,
     native: &NativeIngress,
     rotation: Option<Extension<Arc<GatewayRotation>>>,
+    publication: PortPublication,
     owner: &str,
     path: &str,
     active: bool,
@@ -160,7 +171,7 @@ async fn report(
     } else {
         "visit_not_granted"
     };
-    let provider = provider_status(state, &mapping).await.map_err(failure)?;
+    let provider = observe_provider(state, &mapping).await.map_err(failure)?;
     let metrics = state.route_metric(owner, path).await;
     let p2p = (mapping.kind == "xtcp").then(|| {
         let status = match metrics.as_ref().and_then(|item| item.p2p.last_path) {
@@ -170,16 +181,18 @@ async fn report(
         };
         Stage::new("direct", status, "gateway_runtime")
     });
-    let mut relay = Stage::new(
-        "relay",
-        if metrics.as_ref().is_some_and(|m| m.established > 0) {
-            "observed"
-        } else {
-            "unobserved"
-        },
-        "gateway_runtime",
-    );
+    let mut relay = match provider.relay_limit {
+        Some(limit) => Stage::new("relay", limit, "configuration"),
+        None if metrics
+            .as_ref()
+            .is_some_and(|metrics| metrics.established > 0) =>
+        {
+            Stage::new("relay", "observed", "gateway_runtime")
+        }
+        None => Stage::new("relay", "unobserved", "gateway_runtime"),
+    };
     let mut target = Stage::new("target", "unprobed", "gateway_runtime");
+    let mut probe_elapsed_ms = None;
     let certificate_status = match certificate {
         Some(expires_at) if expires_at <= now => "expired",
         Some(_) => "valid_until",
@@ -195,8 +208,10 @@ async fn report(
         } else if source_policy != "unbound" {
             // 管理连接的来源地址不能代表实际业务访问者，因此保留来源校验。
             Some(source_policy)
-        } else if provider != "online" {
+        } else if provider.status != "online" {
             Some("provider_unavailable")
+        } else if let Some(limit) = provider.relay_limit {
+            Some(limit)
         } else if !matches!(mapping.kind.as_str(), "tcp" | "stcp" | "xtcp")
             || mapping.proxy_protocol.is_some()
         {
@@ -219,28 +234,67 @@ async fn report(
                 ProbeAuthorization::Native(state.watch_route(owner, path).await.0)
             };
             drop(guard);
+            let started = Instant::now();
             (relay, target) = probe_stages(
                 diagnostics::tcp_target(state, &mapping, authorization.cancelled()).await,
             );
+            probe_elapsed_ms = Some(started.elapsed().as_millis() as u64);
         }
     }
+    let publication = publication.status(&mapping, native);
+    let capacity = if ingress == "listening" {
+        let kind = if mapping.kind == "udp" {
+            Kind::Udp
+        } else {
+            Kind::Tcp
+        };
+        if native.capacity_available(kind) {
+            "capacity_available"
+        } else {
+            "capacity_exhausted"
+        }
+    } else {
+        "not_applicable"
+    };
     let mut stages = vec![
         Stage::new("entry", ingress, "gateway_runtime"),
+        Stage::new("port_publication", publication.code(), publication.source()),
+        Stage::new("native_capacity", capacity, "gateway_runtime"),
         Stage::new("certificate", certificate_status, "gateway_tls"),
         Stage::new("source_authorization", source_policy, "configuration"),
         Stage::new("visitor_authorization", visitor_status, "configuration"),
-        Stage::new("provider", provider, "gateway_runtime"),
+        Stage::new("provider", provider.status, "gateway_runtime"),
         relay,
         target,
     ];
     stages.extend(p2p);
     Ok(Json(json!({
         "version": 1, "protocol": mapping.kind, "checked_at": now,
-        "completed_at": tunnel_pki::now(), "gateway_expires_at": certificate, "stages": stages,
+        "completed_at": tunnel_pki::now(), "gateway_expires_at": certificate,
+        "provider_expires_at": provider.expires_at, "relay_protocol": provider.relay.map(RelayProtocol::name),
+        "probe_elapsed_ms": probe_elapsed_ms, "stages": stages,
     })))
 }
 
-async fn provider_status(state: &State, mapping: &Mapping) -> anyhow::Result<&'static str> {
+struct ProviderObservation {
+    status: &'static str,
+    expires_at: Option<i64>,
+    relay: Option<RelayProtocol>,
+    relay_limit: Option<&'static str>,
+}
+
+impl ProviderObservation {
+    fn unavailable(status: &'static str) -> Self {
+        Self {
+            status,
+            expires_at: None,
+            relay: None,
+            relay_limit: None,
+        }
+    }
+}
+
+async fn observe_provider(state: &State, mapping: &Mapping) -> anyhow::Result<ProviderObservation> {
     let control = state
         .controls
         .lock()
@@ -255,30 +309,53 @@ async fn provider_status(state: &State, mapping: &Mapping) -> anyhow::Result<&'s
                 } else {
                     session.proxy_protocol
                 },
+                session.relay_protocols,
+                session.relay_compression.is_some(),
             )
         });
     if state.db.device_revoked(&mapping.provider).await? {
-        return Ok("revoked");
+        return Ok(ProviderObservation::unavailable("revoked"));
     }
-    let Some((certificate, udp_session, proxy_protocol)) = control else {
-        return Ok("offline");
+    let Some((certificate, udp_session, proxy_protocol, protocols, compression)) = control else {
+        return Ok(ProviderObservation::unavailable("offline"));
     };
-    if !state
+    let Some((_, expires_at)) = state
         .db
         .authorized_device(&certificate)
         .await?
-        .is_some_and(|(device, _)| device.id == mapping.provider && device.role == "provider")
-    {
-        return Ok("certificate_unavailable");
-    }
+        .filter(|(device, _)| device.id == mapping.provider && device.role == "provider")
+    else {
+        return Ok(ProviderObservation::unavailable("certificate_unavailable"));
+    };
     let udp_required = (mapping.port.is_some() && mapping.kind == "udp") || mapping.kind == "sudp";
-    Ok(
-        if (udp_required && !udp_session) || (mapping.proxy_protocol.is_some() && !proxy_protocol) {
-            "capability_unavailable"
-        } else {
-            "online"
-        },
-    )
+    let status = if (udp_required && !udp_session)
+        || (mapping.proxy_protocol.is_some() && !proxy_protocol)
+    {
+        "capability_unavailable"
+    } else {
+        "online"
+    };
+    let relay = mapping
+        .relay_protocol
+        .or_else(|| protocols.map(|supported| supported.default_protocol()));
+    let relay_limit = if mapping
+        .relay_protocol
+        .is_some_and(|required| !protocols.is_some_and(|supported| supported.contains(required)))
+    {
+        Some("relay_provider_unsupported")
+    } else if relay.is_some_and(|protocol| !state.relay_protocols.contains(protocol)) {
+        Some("relay_gateway_unavailable")
+    } else if mapping.relay_compression.is_some() && !compression {
+        Some("relay_compression_unsupported")
+    } else {
+        None
+    };
+    Ok(ProviderObservation {
+        status,
+        expires_at: Some(expires_at),
+        relay,
+        relay_limit,
+    })
 }
 
 fn probe_stages(result: TcpProbe) -> (Stage, Stage) {

@@ -47,6 +47,8 @@ pub(super) async fn run(
         https_terminate,
         https_http3,
         https_identity_pem,
+        https_identity_chain_pem,
+        https_identity_key_pem,
         public_listen_always,
         public_trusted_proxy_ip,
         native_trusted_proxy_ip,
@@ -61,6 +63,7 @@ pub(super) async fn run(
         flow_batch_devices,
         web,
     } = args;
+    let port_publication = admin::PortPublication::from_env()?;
     let relay_transport = relay_tuning.transport();
     relay_transport.validate()?;
     let public_trusted_proxies = gateway::TrustedProxyPeers::new(public_trusted_proxy_ip)?;
@@ -156,12 +159,19 @@ pub(super) async fn run(
     let management = TcpListener::bind(admin_addr)
         .await
         .context("绑定管理入口")?;
+    let https_identity = https_identity_pem
+        .map(gateway::PublicIdentitySource::Bundle)
+        .or_else(|| {
+            https_identity_chain_pem
+                .zip(https_identity_key_pem)
+                .map(|(chain, key)| gateway::PublicIdentitySource::External { chain, key })
+        });
     let public_config = gateway::PublicListenerConfig {
         http: http_proxy,
         https: https_proxy,
         tcpmux: tcpmux_proxy,
-        termination: https_terminate.zip(https_identity_pem.clone()),
-        http3: https_http3.zip(https_identity_pem),
+        termination: https_terminate.zip(https_identity.clone()),
+        http3: https_http3.zip(https_identity),
     };
     let mut public = gateway::PublicListeners::configure(public_config, public_listen_always)
         .await?
@@ -205,6 +215,7 @@ pub(super) async fn run(
     let public_endpoints = public.endpoints.clone();
     admin::recover_public_configuration(&state, &public_endpoints).await?;
     let management_router = admin::router(state.clone(), native.clone(), web)
+        .layer(axum::Extension(port_publication))
         .layer(axum::Extension(hooks.clone()))
         .layer(axum::Extension(admin::AdminCookiePolicy::new(
             admin_secure_cookie,

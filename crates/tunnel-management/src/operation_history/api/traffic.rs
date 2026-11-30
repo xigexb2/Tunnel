@@ -13,10 +13,13 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_session::State;
-use tunnel_storage::history::{ReportDimension, ReportFilter, ReportPosition, ReportRow};
+use tunnel_storage::history::{
+    ReportDimension, ReportFilter, ReportOrder, ReportPosition, ReportRow,
+};
 use uuid::Uuid;
 
 const REPORT_LIMIT: u32 = 5_000;
@@ -30,6 +33,8 @@ pub(super) struct ReportQuery {
     owner: Option<String>,
     device: Option<Uuid>,
     resource: Option<String>,
+    #[serde(default)]
+    order: ReportOrder,
     from: i64,
     until: i64,
     limit: Option<u32>,
@@ -58,16 +63,29 @@ impl ReportQuery {
 
     fn position(
         &self,
-        dimension: ReportDimension,
-        scope: Option<&str>,
+        selection: &ReportSelection,
     ) -> Result<Option<ReportPosition<'_>>, ApiError> {
         let Some(cursor) = &self.cursor else {
             return Ok(None);
         };
         let invalid = || ApiError(StatusCode::BAD_REQUEST, "流量报表游标无效");
-        if cursor.len() > 220 {
+        if cursor.len() > 288 {
             return Err(invalid());
         }
+        let cursor = if let Some(versioned) = cursor.strip_prefix("v2.") {
+            let (context, position) = versioned.split_once('.').ok_or_else(invalid)?;
+            if context != selection.cursor_context() {
+                return Err(invalid());
+            }
+            position
+        } else {
+            // 旧版游标使用固定时间倒序，滚动升级时仍可完成原查询。
+            if selection.order != ReportOrder::Newest {
+                return Err(invalid());
+            }
+            cursor
+        };
+        let dimension = selection.dimension;
         let (bucket, owner, device) = if let Some(name) = dimension.attributed() {
             let (prefix, cursor) = cursor.split_once(':').ok_or_else(invalid)?;
             if prefix != name {
@@ -86,7 +104,10 @@ impl ReportQuery {
             || bucket >= self.until
             || owner.is_empty()
             || owner.chars().count() > 40
-            || scope.is_some_and(|scope| scope != owner)
+            || selection
+                .owner
+                .as_deref()
+                .is_some_and(|scope| scope != owner)
         {
             return Err(invalid());
         }
@@ -123,11 +144,40 @@ struct ReportSelection {
     resource: Option<String>,
     direct: bool,
     observe_gateway: bool,
+    order: ReportOrder,
+    principal: String,
     from: i64,
     until: i64,
 }
 
 impl ReportSelection {
+    fn cursor_context(&self) -> String {
+        let scope = json!([
+            &self.principal,
+            &self.owner,
+            &self.device,
+            self.dimension.name(),
+            &self.resource,
+            self.direct,
+            &self.period,
+            self.order.name(),
+            self.from,
+            self.until
+        ]);
+        format!("{:x}", Sha256::digest(scope.to_string()))
+    }
+
+    fn cursor(&self, row: &ReportRow) -> String {
+        let context = self.cursor_context();
+        match self.dimension.attributed() {
+            Some(name) => format!(
+                "v2.{context}.{name}:{}:{}:{}",
+                row.bucket, row.owner, row.device
+            ),
+            None => format!("v2.{context}.{}.{}.{}", row.bucket, row.owner, row.device),
+        }
+    }
+
     async fn rows(
         &self,
         state: &State,
@@ -145,6 +195,7 @@ impl ReportSelection {
                 direct: self.direct,
                 from: self.from,
                 until: self.until,
+                order: self.order,
                 after,
                 limit,
             })
@@ -220,6 +271,8 @@ async fn report_selection(
         resource: query.resource.clone(),
         direct,
         observe_gateway: !direct && matches!(account.role.as_str(), "admin" | "maintainer"),
+        order: query.order,
+        principal: account.username,
         from: query.from,
         until: query.until,
     })
@@ -255,7 +308,7 @@ pub(super) async fn report(
     let page_size = query.page_size()?;
     let size = page_size.unwrap_or(REPORT_LIMIT);
     let selection = report_selection(&state, &headers, &query).await?;
-    let after = query.position(selection.dimension, selection.owner.as_deref())?;
+    let after = query.position(&selection)?;
     let direct = selection.direct;
     let attribute = selection.dimension.attributed();
     let mut rows = selection
@@ -265,10 +318,10 @@ pub(super) async fn report(
     let overflow = rows.len() > size as usize;
     rows.truncate(size as usize);
     let has_more = overflow && page_size.is_some();
-    let next_cursor = rows.last().filter(|_| has_more).map(|row| match attribute {
-        Some(name) => format!("{name}:{}:{}:{}", row.bucket, row.owner, row.device),
-        None => format!("{}.{}.{}", row.bucket, row.owner, row.device),
-    });
+    let next_cursor = rows
+        .last()
+        .filter(|_| has_more)
+        .map(|row| selection.cursor(row));
     let rows: Vec<_> = rows.into_iter().map(|row| {
         let recorded = row.has_recorded_bytes(direct);
         json!({
@@ -279,6 +332,8 @@ pub(super) async fn report(
             "bytes_down":recorded.then(|| row.bytes_down.to_string()),
             "datagrams_up":row.datagrams_up.to_string(), "datagrams_down":row.datagrams_down.to_string(),
             "unsettled":direct.then(|| row.unsettled.to_string()),
+            "provider_matched":direct.then(|| row.provider_matched.to_string()),
+            "provider_mismatched":direct.then(|| row.provider_mismatched.to_string()),
             "reporting": observation::Reporting::from_row(&row, direct),
         })
     }).collect();

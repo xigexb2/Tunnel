@@ -82,6 +82,7 @@ pub(super) struct Exchange {
     pub(super) trust: Vec<u8>,
     pub(super) pin: Option<String>,
     pub(super) bandwidth: Option<BandwidthPolicy>,
+    pub(super) reuse: bool,
 }
 
 pub(super) async fn exchange(control: &mut Socket, identity: Identity) -> Result<Exchange> {
@@ -114,7 +115,7 @@ pub(super) async fn exchange(control: &mut Socket, identity: Identity) -> Result
         wire::send(control, &Request::P2pCandidates { report }).await?;
     }
     let mut key = None;
-    let (id, address, report, trust, pin, bandwidth, identity) = loop {
+    let (id, address, report, trust, pin, bandwidth, identity, reuse) = loop {
         match receive_peer(control, &udp, endpoint, &answer).await? {
             Response::P2pRequestCertificate if key.is_none() => {
                 let (private_key, csr) = tunnel_pki::make_csr(None)?;
@@ -133,6 +134,7 @@ pub(super) async fn exchange(control: &mut Socket, identity: Identity) -> Result
                     Some(peer.peer_fingerprint),
                     peer.policy,
                     identity,
+                    peer.reuse,
                 );
             }
             Response::P2pPeer {
@@ -148,6 +150,7 @@ pub(super) async fn exchange(control: &mut Socket, identity: Identity) -> Result
                     None,
                     None,
                     identity,
+                    false,
                 );
             }
             Response::P2pPeerCandidates {
@@ -156,7 +159,9 @@ pub(super) async fn exchange(control: &mut Socket, identity: Identity) -> Result
                 report,
                 trust,
             } if key.is_none() && candidates => {
-                break (access_id, address, report, trust, None, None, identity);
+                break (
+                    access_id, address, report, trust, None, None, identity, false,
+                );
             }
             Response::Error { message } => bail!("{message}"),
             _ => bail!("直连对端响应无效"),
@@ -170,6 +175,7 @@ pub(super) async fn exchange(control: &mut Socket, identity: Identity) -> Result
         trust,
         pin,
         bandwidth,
+        reuse,
     })
 }
 

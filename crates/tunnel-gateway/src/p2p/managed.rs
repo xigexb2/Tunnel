@@ -60,7 +60,7 @@ pub(super) async fn pair(
     [visitor, provider]: [&mut Peer; 2],
     access_id: Uuid,
     addresses: [(std::net::SocketAddr, CandidateReport); 2],
-    limit: i64,
+    (limit, reuse): (i64, bool),
     bandwidth: Option<BandwidthPolicy>,
 ) -> Result<()> {
     let (visitor_cert, provider_cert) = tokio::try_join!(
@@ -79,6 +79,7 @@ pub(super) async fn pair(
         certificate: visitor_cert.bytes,
         peer_fingerprint: provider_cert.fingerprint,
         policy: None,
+        reuse,
     };
     let provider_profile = ManagedPeer {
         access_id,
@@ -88,6 +89,7 @@ pub(super) async fn pair(
         certificate: provider_cert.bytes,
         peer_fingerprint: visitor_cert.fingerprint,
         policy: bandwidth,
+        reuse,
     };
     tokio::try_join!(
         ready(visitor, visitor_profile),

@@ -122,6 +122,9 @@ pub(super) async fn negotiate(
         capabilities.p2p_candidates =
             has_flag(req.headers(), tunnel_protocol::p2p::CANDIDATES_HEADER);
         capabilities.p2p_managed = has_flag(req.headers(), tunnel_protocol::p2p::MANAGED_HEADER);
+        capabilities.p2p_provider_audit = request_path == CONTROL
+            && has_flag(req.headers(), tunnel_protocol::p2p::PROVIDER_AUDIT_HEADER);
+        capabilities.p2p_reuse = has_flag(req.headers(), tunnel_protocol::p2p::REUSE_HEADER);
         capabilities.config_snapshot = request_path == CONTROL
             && has_flag(req.headers(), tunnel_protocol::snapshot::CAPABILITY_HEADER);
         capabilities.mapping_assignment = capabilities.config_snapshot

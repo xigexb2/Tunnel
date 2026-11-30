@@ -7,7 +7,6 @@ use sqlx::Row;
 
 const LIST: &str =
     "SELECT id,name,enabled,scope,assignee FROM ingress_port_groups ORDER BY name,id LIMIT 256";
-const ONE: &str = "SELECT id,name,enabled,scope,assignee FROM ingress_port_groups WHERE id=?";
 const GROUP_TALLY: &str = "SELECT CAST(COUNT(*) AS BIGINT) FROM ingress_port_groups";
 const MYSQL_GROUP_TALLY: &str = "SELECT CAST(COUNT(*) AS SIGNED) FROM ingress_port_groups";
 const LOCK_GROUP_CREATION: &str =
@@ -34,33 +33,12 @@ enum Change<'a> {
 }
 
 impl Repository {
-    pub(crate) async fn port_groups(
-        &self,
-        database: &Database,
-        id: Option<&str>,
-    ) -> Result<Vec<PortGroup>> {
-        let statement = database.sql(if id.is_some() { ONE } else { LIST });
+    pub(crate) async fn port_groups(&self) -> Result<Vec<PortGroup>> {
         let rows: Vec<GroupRow> = match self {
-            Self::Sqlite(repository) => {
-                let mut query = sqlx::query_as(&statement);
-                if let Some(id) = id {
-                    query = query.bind(id);
-                }
-                query.fetch_all(&repository.read).await?
-            }
-            Self::Postgres(repository) => {
-                let mut query = sqlx::query_as(&statement);
-                if let Some(id) = id {
-                    query = query.bind(id);
-                }
-                query.fetch_all(&repository.pool).await?
-            }
+            Self::Sqlite(repository) => sqlx::query_as(LIST).fetch_all(&repository.read).await?,
+            Self::Postgres(repository) => sqlx::query_as(LIST).fetch_all(&repository.pool).await?,
             Self::Mysql(repository) => {
-                let mut query = sqlx::query(&statement);
-                if let Some(id) = id {
-                    query = query.bind(id);
-                }
-                query
+                sqlx::query(LIST)
                     .fetch_all(&repository.pool)
                     .await?
                     .into_iter()

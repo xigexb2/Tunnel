@@ -1,4 +1,4 @@
-//! 访问端只采集成功写入对侧的应用字节，提供端不重复上报
+//! 两端分别采集成功写入对侧的应用字节，提供端的末次样本用于核对。
 
 use super::deadline;
 use anyhow::{Context, Result, bail, ensure};

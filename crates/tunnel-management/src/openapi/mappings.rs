@@ -22,6 +22,14 @@ pub(super) fn register(document: &mut Value) {
         reference("Mapping"),
     );
     update["responses"]["422"] = error("映射未通过注册钩子");
+    if let Some(parameters) = update["parameters"].as_array_mut() {
+        parameters.push(parameter(
+            "expected_revision",
+            "query",
+            false,
+            reference("Decimal"),
+        ));
+    }
     update["description"] = json!(
         "需要资源配置权限。正文 path 须与请求路径对应。已启用映射的变更可能等待设备确认，以返回的 config_state 为准。"
     );
@@ -46,10 +54,41 @@ pub(super) fn register(document: &mut Value) {
 
     let paths = &mut document["paths"];
     paths["/mappings/{path}"]["put"] = update;
+    if let Some(parameters) = paths["/mappings/{path}"]["delete"]["parameters"].as_array_mut() {
+        parameters.extend([
+            parameter("expected_revision", "query", false, reference("Decimal")),
+            parameter(
+                "expected_applied_revision",
+                "query",
+                false,
+                reference("Decimal"),
+            ),
+        ]);
+    }
     paths["/mapping-versions/{path}"] = json!({
         "get":Access::Read.operation("listMappingVersions","查看映射历史版本及当前生效版本",&path,None,reference("MappingVersions"))
     });
     paths["/mapping-rollbacks/{path}"] = json!({"post":rollback});
+    paths["/mapping-actions/batch"] = json!({
+        "post":Access::Write.operation(
+            "batchToggleMappings","按各自版本批量启停映射",&[],
+            Some(object(&["enabled","mappings"],json!({
+                "enabled":{"type":"boolean"},"disable_mode":{"type":"string","enum":["force","drain"]},
+                "drain_seconds":{"type":"integer","minimum":1,"maximum":300},
+                "mappings":{
+                    "type":"array","minItems":1,"maxItems":crate::mappings::batch::MAX_BATCH,
+                    "items":object(&["path","expected_revision"],json!({
+                        "path":{"type":"string"},"expected_revision":reference("Decimal")
+                    }))
+                }
+            }))),
+            object(&["items"],json!({"items":array("MappingBatchResult")}))
+        )
+    });
+    paths["/mapping-actions/delete-preview/{path}"] = json!({
+        "get":Access::Read.operation("previewMappingDelete","查看删除映射的版本和会话影响，需要资源配置权限",
+            &path,None,reference("MappingDeletePreview"))
+    });
     paths["/mapping-plan/preview"] = json!({
         "post":Access::Write.operation("previewMappingPlan","预览批量映射变更",&[],Some(object(
             &["mappings"],json!({"mappings":array("MappingInput")})
@@ -88,6 +127,34 @@ pub(super) fn register(document: &mut Value) {
 }
 
 fn version_schemas(schemas: &mut Value) {
+    schemas["MappingDeletePreview"] = object(
+        &[
+            "path",
+            "label",
+            "kind",
+            "port",
+            "listening",
+            "active_sessions",
+            "visitor_entries",
+            "expected_revision",
+            "expected_applied_revision",
+        ],
+        json!({
+            "path":{"type":"string"},"label":{"type":"string"},"kind":{"type":"string"},
+            "port":nullable("integer"),"listening":{"type":"boolean"},
+            "active_sessions":{"type":"integer","minimum":0},"visitor_entries":{"type":"integer","minimum":0},
+            "expected_revision":reference("Decimal"),"expected_applied_revision":reference("Decimal")
+        }),
+    );
+    schemas["MappingBatchResult"] = object(
+        &["path", "status"],
+        json!({
+            "path":{"type":"string"},"status":{"enum":["applied","pending","failed"]},
+            "operation_id":{"anyOf":[uuid_schema(),{"type":"null"}]},"drain_until":nullable("integer"),
+            "status_code":{"type":"integer","minimum":400,"maximum":599},
+            "error":{"type":"string"}
+        }),
+    );
     schemas["MappingVersion"] = object(
         &["revision", "operation_id", "action", "saved_at", "mapping"],
         json!({
