@@ -380,7 +380,7 @@ pub async fn stream_bridge_metered(
     stream_bridge(socket, rd, wr, uploaded, downloaded, None).await
 }
 
-/// 原生 TCP 桥接与其他存量连接共享同一个映射的双向限速。
+/// 原生 TCP 桥接同时应用映射总限速和逐连接限速
 pub async fn tcp_bridge_limited(
     socket: Socket,
     tcp: TcpStream,
@@ -401,6 +401,13 @@ async fn stream_bridge(
     limiter: Option<&bandwidth::BandwidthLimiter>,
 ) -> Result<()> {
     let (mut out, mut input) = split(socket);
+    let (mut ingress, mut egress) = match limiter {
+        Some(limiter) => {
+            let bandwidth = limiter.connection();
+            (Some(bandwidth.ingress), Some(bandwidth.egress))
+        }
+        None => (None, None),
+    };
     let upload = async {
         let mut buffer = [0; tunnel_protocol::frame::MAX_TCP];
         loop {
@@ -408,8 +415,8 @@ async fn stream_bridge(
             let frame = if len == 0 {
                 Frame::HalfClose
             } else {
-                if let Some(limiter) = limiter {
-                    limiter.ingress.acquire(len as u64).await?;
+                if let Some(ingress) = &mut ingress {
+                    ingress.acquire(len as u64).await?;
                 }
                 Frame::Tcp(&buffer[..len])
             };
@@ -430,8 +437,8 @@ async fn stream_bridge(
             })?;
             match Frame::decode(&bytes)? {
                 Frame::Tcp(bytes) => {
-                    if let Some(limiter) = limiter {
-                        limiter.egress.acquire(bytes.len() as u64).await?;
+                    if let Some(egress) = &mut egress {
+                        egress.acquire(bytes.len() as u64).await?;
                     }
                     timeout(Duration::from_secs(IO_TIMEOUT_SECS), wr.write_all(bytes))
                         .await?

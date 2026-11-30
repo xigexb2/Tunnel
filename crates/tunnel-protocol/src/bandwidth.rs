@@ -1,4 +1,4 @@
-//! 映射限速按业务字节配置，入向和出向可独立选择是否限速。
+//! 映射与连接限速按业务字节配置，入向和出向各自独立
 
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
@@ -17,4 +17,10 @@ pub struct ByteRate {
 pub struct BandwidthLimits {
     pub ingress: Option<ByteRate>,
     pub egress: Option<ByteRate>,
+    /// 每条 TCP 连接或每个 UDP 会话的独立入向额度
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_ingress: Option<ByteRate>,
+    /// 每条 TCP 连接或每个 UDP 会话的独立出向额度
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_egress: Option<ByteRate>,
 }

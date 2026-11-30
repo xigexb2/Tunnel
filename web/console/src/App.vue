@@ -401,7 +401,7 @@ function openRotation(row: Device) {
         <a-descriptions-item v-if="mappingDetail.port != null && mappingDetail.kind === 'tcp'" label="PROXY protocol">
           {{ mappingDetail.proxy_protocol ?? '关闭' }}
         </a-descriptions-item>
-        <a-descriptions-item label="聚合限速">
+        <a-descriptions-item label="流量限速">
           <MappingBandwidth :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="canConfigure" />
         </a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.udp_policy" label="UDP 回包预算">

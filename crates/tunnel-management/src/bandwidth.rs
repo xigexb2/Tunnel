@@ -1,4 +1,4 @@
-//! 管理账号内映射的双向聚合限速，持久化成功后更新存量连接的预算。
+//! 管理账号内映射的双向总限速和逐连接限速，持久化后更新在途连接
 
 use super::{Api, ApiError, auth, failure, write_guard};
 use axum::{
@@ -46,7 +46,15 @@ async fn update(
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let path = format!("/{path}");
-    for rate in [limits.ingress, limits.egress].into_iter().flatten() {
+    for rate in [
+        limits.ingress,
+        limits.egress,
+        limits.connection_ingress,
+        limits.connection_egress,
+    ]
+    .into_iter()
+    .flatten()
+    {
         if rate.bytes_per_second.get() > MAX_BYTES_PER_SECOND
             || !(MAX_UDP as u64..=MAX_BURST_BYTES).contains(&rate.burst_bytes.get())
         {
@@ -65,7 +73,7 @@ async fn update(
         if mapping.kind == "xtcp" && limits != BandwidthLimits::default() {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
-                "XTCP 直连暂不支持映射聚合限速",
+                "XTCP 直连暂不支持带宽限速",
             ));
         }
         state

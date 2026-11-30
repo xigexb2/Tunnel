@@ -1,4 +1,4 @@
-//! 让同一账号和映射的现有会话共享可热更新的业务字节桶。
+//! 为同一账号和映射的会话发布可热更新的带宽策略
 
 use crate::State;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ impl State {
         self.route_bandwidth(owner, path).await.replace(limits);
     }
 
-    /// 监听入口开始受理访问前恢复聚合预算。
+    /// 监听入口开始受理访问前恢复持久化带宽策略
     pub async fn restore_route_bandwidth(&self) -> anyhow::Result<()> {
         let (mut owner, mut path) = (String::new(), String::new());
         loop {

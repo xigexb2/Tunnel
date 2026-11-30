@@ -9,7 +9,10 @@ use tokio::time::{Instant, sleep, timeout};
 use tunnel_pki as pki;
 use tunnel_protocol::frame::Frame;
 use tunnel_session::Traffic;
-use tunnel_transport::{self as wire, Socket, bandwidth::BandwidthLimiter};
+use tunnel_transport::{
+    self as wire, Socket,
+    bandwidth::{BandwidthLimiter, ConnectionBucket},
+};
 
 const UDP_IDLE: Duration = Duration::from_secs(60);
 
@@ -104,6 +107,7 @@ pub(super) async fn relay(
     let _active = metrics.route.track_session();
     let _udp_session = (mode != Mode::Tcp).then(|| metrics.account.track_udp());
     let activity = (mode == Mode::UdpSession).then(Activity::new);
+    let bandwidth = bandwidth.connection();
     let upload = pump(
         &mut visitor_in,
         &mut provider_out,
@@ -111,7 +115,7 @@ pub(super) async fn relay(
         activity.as_ref(),
         metrics,
         true,
-        &bandwidth.ingress,
+        bandwidth.ingress,
     );
     let download = pump(
         &mut provider_in,
@@ -120,7 +124,7 @@ pub(super) async fn relay(
         activity.as_ref(),
         metrics,
         false,
-        &bandwidth.egress,
+        bandwidth.egress,
     );
     timeout(lifetime(expires), async {
         if let Some(activity) = activity.as_ref() {
@@ -145,7 +149,7 @@ async fn pump(
     activity: Option<&Activity>,
     metrics: FlowMetrics<'_>,
     upload: bool,
-    bandwidth: &wire::bandwidth::ByteBucket,
+    mut bandwidth: ConnectionBucket<'_>,
 ) -> Result<()> {
     loop {
         let raw = if mode == Mode::UdpSession {
