@@ -80,9 +80,10 @@ pub(super) async fn visit(
     identity: &ActiveIdentity,
     path: &str,
     secret: &str,
-    attempt: &str,
+    attempt: Option<&str>,
+    budget: Duration,
 ) -> Result<Direct> {
-    timeout(NEGOTIATION_BUDGET, async {
+    timeout(budget, async {
         let local = Identity::generate(false)?;
         let (mut control, report) =
             wire::connect_p2p_visit(&config.endpoint, path, &identity.tls, attempt).await?;

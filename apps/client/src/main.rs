@@ -118,6 +118,15 @@ enum Command {
         /// STCP、SUDP 或 XTCP 访问密钥文件
         #[arg(long)]
         secret_file: Option<PathBuf>,
+        /// XTCP 协商未建立时使用的独立 STCP 路径
+        #[arg(long, requires = "fallback_secret_file")]
+        fallback_path: Option<String>,
+        /// 备用 STCP 映射的访问密钥文件
+        #[arg(long, requires = "fallback_path")]
+        fallback_secret_file: Option<PathBuf>,
+        /// 使用备用路径前等待直连的时间，单位毫秒
+        #[arg(long, requires = "fallback_path")]
+        fallback_timeout_ms: Option<u64>,
         /// 独立业务入口的 WSS 地址
         #[arg(long)]
         gateway_endpoint: String,
@@ -246,6 +255,9 @@ async fn execute(cli: Cli) -> Result<()> {
             listen,
             protocol: transport,
             secret_file,
+            fallback_path,
+            fallback_secret_file,
+            fallback_timeout_ms,
             gateway_endpoint,
         } => {
             protocol::validate_path(&path)?;
@@ -256,7 +268,16 @@ async fn execute(cli: Cli) -> Result<()> {
             config::ensure_separate_endpoints(&config.endpoint, &gateway_endpoint)?;
             business.endpoint = gateway_endpoint;
             let kind = transport.transport();
-            let route = transport.route(path, secret_file.as_deref()).await?;
+            let fallback = fallback_path
+                .zip(fallback_secret_file)
+                .map(|(path, secret_file)| config::VisitorFallbackInput {
+                    path,
+                    secret_file,
+                    direct_timeout_ms: fallback_timeout_ms,
+                });
+            let route = transport
+                .route(path, secret_file.as_deref(), fallback.as_ref())
+                .await?;
             tokio::select! {
                 result = forward::service(config, tx, Vec::new(), None) => result,
                 result = forward::visit(business, rx, listen, route, kind) => result,

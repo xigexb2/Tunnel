@@ -18,6 +18,13 @@ pub(super) struct VisitorSummary<'a> {
     listen: SocketAddr,
     protocol: VisitorProtocol,
     state: &'static str,
+    fallback: Option<VisitorFallbackSummary<'a>>,
+}
+
+#[derive(Serialize)]
+struct VisitorFallbackSummary<'a> {
+    path: &'a str,
+    direct_timeout_ms: u64,
 }
 
 pub(super) fn summary<'a>(applied: &Applied, visitor: &'a Visitor) -> VisitorSummary<'a> {
@@ -38,6 +45,13 @@ pub(super) fn summary<'a>(applied: &Applied, visitor: &'a Visitor) -> VisitorSum
         listen: visitor.listen,
         protocol: visitor.protocol,
         state,
+        fallback: visitor
+            .route
+            .xtcp_fallback()
+            .map(|(path, direct_timeout_ms)| VisitorFallbackSummary {
+                path,
+                direct_timeout_ms,
+            }),
     }
 }
 

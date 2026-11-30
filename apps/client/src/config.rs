@@ -22,7 +22,7 @@ use plugins::{Plugin, Plugins};
 use provider_store::{Source, TargetInput, Targets};
 pub use store_file::PendingWrite;
 use visitors::resolve_secrets;
-pub use visitors::{Visitor, VisitorInput, VisitorProtocol, VisitorSource};
+pub use visitors::{Visitor, VisitorFallbackInput, VisitorInput, VisitorProtocol, VisitorSource};
 
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 const MAX_INCLUDES: usize = 32;
@@ -197,7 +197,8 @@ pub async fn read_with_store(
         reserved_store.extend(
             main.visitors
                 .iter()
-                .filter_map(|visitor| visitor.secret_file.clone()),
+                .flat_map(VisitorInput::secret_files)
+                .cloned(),
         );
         visitor_store::validate_store_path(store_file, &reserved_store).await?;
         protected.push(parent.to_path_buf());
@@ -207,7 +208,7 @@ pub async fn read_with_store(
         );
         for mut visitor in store_entries.iter().cloned() {
             visitor.source = VisitorSource::Store;
-            if let Some(secret) = visitor.secret_file.as_mut() {
+            for secret in visitor.secret_files_mut() {
                 *secret = visitor_store::resolve_secret(parent, secret, &secret_reserved).await?;
             }
             main.visitors.push(visitor);
@@ -218,7 +219,8 @@ pub async fn read_with_store(
     let visitor_secrets = main
         .visitors
         .iter()
-        .filter_map(|visitor| visitor.secret_file.clone());
+        .flat_map(VisitorInput::secret_files)
+        .cloned();
     protected.extend(visitor_secrets.clone());
     if let Some(path) = &provider_store_file {
         reserved.extend(visitor_secrets);

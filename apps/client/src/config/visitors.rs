@@ -22,11 +22,37 @@ pub struct VisitorInput {
     path: String,
     listen: SocketAddr,
     protocol: VisitorProtocol,
-    pub(super) secret_file: Option<PathBuf>,
+    secret_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fallback: Option<VisitorFallbackInput>,
     #[serde(default = "enabled")]
     pub enabled: bool,
     #[serde(skip)]
     pub(super) source: VisitorSource,
+}
+
+impl VisitorInput {
+    pub(super) fn secret_files(&self) -> impl Iterator<Item = &PathBuf> + Clone {
+        self.secret_file
+            .iter()
+            .chain(self.fallback.iter().map(|fallback| &fallback.secret_file))
+    }
+
+    pub(super) fn secret_files_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        self.secret_file.iter_mut().chain(
+            self.fallback
+                .iter_mut()
+                .map(|fallback| &mut fallback.secret_file),
+        )
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisitorFallbackInput {
+    pub path: String,
+    pub secret_file: PathBuf,
+    pub direct_timeout_ms: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -75,7 +101,13 @@ impl VisitorProtocol {
         }
     }
 
-    pub async fn route(self, path: String, file: Option<&Path>) -> Result<VisitRoute> {
+    pub async fn route(
+        self,
+        path: String,
+        file: Option<&Path>,
+        fallback: Option<&VisitorFallbackInput>,
+    ) -> Result<VisitRoute> {
+        self.validate_fallback(&path, fallback)?;
         let private = match (self.private_kind(), file) {
             (Some(kind), Some(file)) => Some(PrivateVisit {
                 kind,
@@ -85,7 +117,22 @@ impl VisitorProtocol {
             (None, Some(_)) => bail!("仅私有访问允许设置访问密钥文件"),
             (None, None) => None,
         };
-        Ok(VisitRoute { path, private })
+        let route = VisitRoute::new(path, private);
+        let Some(fallback) = fallback else {
+            return Ok(route);
+        };
+        let secret = read_private_key(&fallback.secret_file)
+            .await
+            .context("备用访问密钥无效")?;
+        route.with_xtcp_fallback(fallback.path.clone(), secret, fallback.direct_timeout_ms)
+    }
+
+    fn validate_fallback(self, path: &str, fallback: Option<&VisitorFallbackInput>) -> Result<()> {
+        if let Some(fallback) = fallback {
+            ensure!(self == Self::Xtcp, "仅 XTCP 允许配置备用访问路径");
+            VisitRoute::validate_fallback(path, &fallback.path, fallback.direct_timeout_ms)?;
+        }
+        Ok(())
     }
 }
 
@@ -124,14 +171,18 @@ pub(super) async fn prepare(
             visitor.name
         );
         let route = if !visitor.enabled && visitor.protocol.private_kind().is_some() {
-            VisitRoute {
-                path: visitor.path.clone(),
-                private: None,
-            }
+            visitor
+                .protocol
+                .validate_fallback(&visitor.path, visitor.fallback.as_ref())?;
+            VisitRoute::new(visitor.path.clone(), None)
         } else {
             visitor
                 .protocol
-                .route(visitor.path.clone(), visitor.secret_file.as_deref())
+                .route(
+                    visitor.path.clone(),
+                    visitor.secret_file.as_deref(),
+                    visitor.fallback.as_ref(),
+                )
                 .await
                 .with_context(|| format!("访问者 {} 的授权配置无效", visitor.name))?
         };
@@ -148,10 +199,8 @@ pub(super) async fn prepare(
 }
 
 pub(super) fn resolve_secrets(visitors: &mut [VisitorInput], base: &Path) {
-    for visitor in visitors {
-        if let Some(file) = visitor.secret_file.as_mut() {
-            *file = base.join(&*file);
-        }
+    for file in visitors.iter_mut().flat_map(VisitorInput::secret_files_mut) {
+        *file = base.join(&*file);
     }
 }
 

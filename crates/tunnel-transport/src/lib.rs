@@ -120,12 +120,12 @@ pub async fn connect_p2p_visit(
     endpoint: &str,
     path: &str,
     tls: &ClientConnector,
-    attempt: &str,
+    attempt: Option<&str>,
 ) -> Result<(Socket, bool)> {
     let caps = Capabilities {
         p2p_traffic: true,
         p2p_path_selection: true,
-        p2p_attempt: Some(attempt),
+        p2p_attempt: attempt,
         ..Capabilities::default()
     };
     connect_with_capabilities(endpoint, path, tls, caps).await

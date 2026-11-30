@@ -2,53 +2,27 @@
 
 //! provider 验证本地目标白名单，visitor 将本地连接封装到业务路径
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use std::{collections::HashSet, future::pending, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::AsyncWriteExt,
-    net::{TcpListener, TcpStream, UdpSocket},
+    net::TcpStream,
     sync::{Semaphore, watch},
     task::JoinSet,
     time::{Instant, sleep, timeout},
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
 use tunnel_pki as pki;
-use tunnel_protocol::{Kind, PrivateKind, Request, Response, proxy_protocol};
+use tunnel_protocol::{Kind, Request, Response, proxy_protocol};
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
 mod p2p;
 pub mod plugins;
 mod udp;
+mod visitor;
 
-/// 新接入的本地连接从同一快照读取路由与授权密钥。
-#[derive(Clone, PartialEq, Eq)]
-pub struct VisitRoute {
-    pub path: String,
-    pub private: Option<PrivateVisit>,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct PrivateVisit {
-    pub kind: PrivateKind,
-    pub secret: String,
-}
-
-impl VisitRoute {
-    fn request(&self, transport: Kind) -> Result<Request> {
-        let Some(private) = &self.private else {
-            return Ok(Request::Visit { kind: transport });
-        };
-        ensure!(
-            private.kind.transport() == transport,
-            "本地监听与私有映射的协议不一致"
-        );
-        Ok(Request::VisitPrivate {
-            kind: private.kind,
-            secret: private.secret.clone(),
-        })
-    }
-}
+pub use visitor::{PrivateVisit, VisitRoute, VisitorListener, visit};
 
 pub async fn service(
     config: Config,
@@ -292,119 +266,5 @@ async fn expect_ready(socket: &mut Socket) -> Result<()> {
         Response::Ready => Ok(()),
         Response::Error { message } => bail!("{message}"),
         _ => bail!("服务端未确认就绪"),
-    }
-}
-
-async fn open_visit(
-    config: &Config,
-    id: &ActiveIdentity,
-    route: &VisitRoute,
-    kind: Kind,
-    attempt: Option<&str>,
-) -> Result<Socket> {
-    let mut socket = match attempt {
-        Some(attempt) => {
-            wire::connect_p2p_fallback(&config.endpoint, &route.path, &id.tls, attempt).await?
-        }
-        None => wire::connect(&config.endpoint, &route.path, &id.tls).await?,
-    };
-    wire::send(&mut socket, &route.request(kind)?).await?;
-    expect_ready(&mut socket).await?;
-    Ok(socket)
-}
-
-pub async fn visit(
-    config: Config,
-    id: watch::Receiver<Arc<ActiveIdentity>>,
-    listen: SocketAddr,
-    route: VisitRoute,
-    kind: Kind,
-) -> Result<()> {
-    let binding = VisitorListener::bind(listen, kind).await?;
-    let (_tx, rx) = watch::channel(Arc::new(route));
-    binding.serve(config, id, rx).await
-}
-
-/// 预留套接字供配置重载使用，成功提交前不处理业务。
-pub enum VisitorListener {
-    Tcp(TcpListener),
-    Udp(UdpSocket),
-}
-
-impl VisitorListener {
-    pub async fn bind(listen: SocketAddr, kind: Kind) -> Result<Self> {
-        ensure!(listen.ip().is_loopback(), "访问端需要回环监听地址");
-        match kind {
-            Kind::Tcp => Ok(Self::Tcp(TcpListener::bind(listen).await?)),
-            Kind::Udp => Ok(Self::Udp(UdpSocket::bind(listen).await?)),
-        }
-    }
-
-    pub async fn serve(
-        self,
-        config: Config,
-        identity: watch::Receiver<Arc<ActiveIdentity>>,
-        route: watch::Receiver<Arc<VisitRoute>>,
-    ) -> Result<()> {
-        match self {
-            Self::Tcp(listener) => visit_tcp(listener, config, identity, route).await,
-            Self::Udp(listener) => udp::visit(listener, config, identity, route).await,
-        }
-    }
-}
-
-async fn visit_tcp(
-    listener: TcpListener,
-    config: Config,
-    id: watch::Receiver<Arc<ActiveIdentity>>,
-    route: watch::Receiver<Arc<VisitRoute>>,
-) -> Result<()> {
-    let config = Arc::new(config);
-    let slots = Arc::new(Semaphore::new(256));
-    let backoff = Arc::new(p2p::Backoff::default());
-    let mut tasks = JoinSet::new();
-    tracing::info!(addr = %listener.local_addr()?, "本地 TCP 访问端口已就绪");
-    loop {
-        tokio::select! {
-            next = listener.accept() => {
-                let (tcp, _) = next?;
-                let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };
-                let (config, route, id) = (config.clone(), route.borrow().clone(), id.borrow().clone());
-                let backoff = backoff.clone();
-                tasks.spawn(async move {
-                    let _permit = permit;
-                    let result = async {
-                        wire::tune_tcp(&tcp);
-                        let mut fallback = None;
-                        if !id.tls.uses_upstream_proxy()
-                            && let Some(private) = route.private.as_ref().filter(|entry| entry.kind == PrivateKind::Xtcp)
-                            && backoff.try_direct()
-                        {
-                            let attempt = Uuid::new_v4().to_string();
-                            match p2p::visit(&config, &id, &route.path, &private.secret, &attempt).await {
-                                Ok(direct) => {
-                                    backoff.record(false);
-                                    let result = direct.bridge(tcp).await;
-                                    if result.is_err() {
-                                        backoff.record(true);
-                                    }
-                                    return result;
-                                }
-                                Err(error) => {
-                                    fallback = Some(attempt);
-                                    backoff.record(true);
-                                    tracing::info!(%error, "XTCP 协商结束，使用授权中继");
-                                }
-                            }
-                        }
-                        let socket = open_visit(&config, &id, &route, Kind::Tcp, fallback.as_deref())
-                            .await.context("打开 TCP 业务隧道")?;
-                        wire::tcp_bridge(socket, tcp).await
-                    }.await;
-                    if let Err(error) = result { tracing::debug!(error = %format_args!("{error:#}"), "TCP 访问已结束"); }
-                });
-            }
-            Some(_) = tasks.join_next() => {}
-        }
     }
 }
