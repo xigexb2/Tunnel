@@ -20,7 +20,7 @@ export type ReportRow = {
   datagrams_down: string
   unsettled?: string | null
 }
-export type Report = { timezone: string; truncated: boolean; rows: ReportRow[] }
+export type Report = { timezone: string; has_more: boolean; next_cursor: string | null; rows: ReportRow[] }
 export type AuditCategory = 'login' | 'connection' | 'operation'
 export type AuditRow = {
   happened_at: number
@@ -47,7 +47,7 @@ export type JobRun = {
   result_text: string
 }
 
-export function reportPath(query: ReportQuery, csv = false) {
+function reportParams(query: ReportQuery) {
   const params = new URLSearchParams({
     period: query.period,
     dimension: query.dimension,
@@ -57,16 +57,27 @@ export function reportPath(query: ReportQuery, csv = false) {
   })
   if (query.owner) params.set('owner', query.owner)
   if (query.device) params.set('device', query.device)
-  return '/history/traffic' + (csv ? '.csv?' : '?') + params
+  return params
 }
 
-export async function exportReport(query: ReportQuery) {
-  const response = await fetch('/api/v1' + reportPath(query, true), { signal: AbortSignal.timeout(12000) })
+export function loadReport(query: ReportQuery, limit: number, cursor: string | undefined, signal: AbortSignal) {
+  const params = reportParams(query)
+  params.set('limit', String(limit))
+  if (cursor) params.set('cursor', cursor)
+  return api<Report>('/history/traffic?' + params, 'GET', undefined, signal)
+}
+
+export async function exportReport(query: ReportQuery, signal: AbortSignal) {
+  const response = await fetch('/api/v1/history/traffic.csv?' + reportParams(query), {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+  })
   if (!response.ok) {
     const error = await response.json().catch(() => null) as { error?: string } | null
     throw new ApiError(response.status, error?.error ?? '下载失败，请重试')
   }
-  const url = URL.createObjectURL(await response.blob())
+  const contents = await response.blob()
+  signal.throwIfAborted()
+  const url = URL.createObjectURL(contents)
   const link = document.createElement('a')
   link.href = url
   link.download = query.source === 'direct' ? 'direct-traffic-history.csv' : 'traffic-history.csv'

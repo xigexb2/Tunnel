@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { Pagination } from 'ant-design-vue'
-import { api, type Account, type Device } from '../api'
-import { dateTime, exportReport, reportPath, type Period, type Report, type ReportQuery } from './api'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
+import type { Account, Device } from '../api'
+import { dateTime, exportReport, loadReport, type Period, type Report, type ReportQuery } from './api'
 
 const props = defineProps<{ accounts: Account[]; devices: Device[]; account: Account }>()
 const shanghaiDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' })
@@ -25,17 +24,28 @@ const dimensions = [{ label: '账号', value: 'account' }, { label: '设备', va
 const sources = [{ label: '服务端中继', value: 'relay' }, { label: '客户端直连', value: 'direct' }]
 const ownerOptions = computed(() => props.accounts.map(row => ({ label: row.username, value: row.username })))
 const deviceOptions = computed(() => props.devices.map(row => ({ label: row.label, value: row.id })))
+const deviceLabels = computed(() => new Map(props.devices.map(row => [row.id, row.label])))
 const showDevices = computed(() => filters.dimension === 'device' && (!filters.owner || filters.owner === props.account.username))
-const report = ref<Report>()
-const lastQuery = ref<ReportQuery>()
+const report = shallowRef<Report>()
+const lastQuery = shallowRef<ReportQuery>()
 const loading = ref(false)
 const downloading = ref(false)
 const error = ref('')
-const page = ref(1)
-const size = 40
+const pageIndex = ref(0)
+const pageSize = 40
+let cursors: string[] = []
+const lifetime = new AbortController()
 const rows = computed(() => report.value?.rows ?? [])
-const visible = computed(() => rows.value.slice((page.value - 1) * size, page.value * size))
+const nextCursor = computed(() => report.value?.has_more ? report.value.next_cursor : null)
 const directReport = computed(() => lastQuery.value?.source === 'direct')
+const filtersChanged = computed(() => {
+  if (!lastQuery.value) return false
+  try {
+    return JSON.stringify(query()) !== JSON.stringify(lastQuery.value)
+  } catch {
+    return true
+  }
+})
 const number = new Intl.NumberFormat('zh-CN')
 const formatCount = (value: string | null) => value === null ? '未收到' : number.format(BigInt(value))
 
@@ -64,35 +74,56 @@ function query(): ReportQuery {
 }
 
 async function load() {
-  if (loading.value) return
+  if (loading.value || downloading.value) return
+  try {
+    await showPage(query(), 0, undefined, true)
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '报表查询失败'
+  }
+}
+
+async function showPage(submitted: ReportQuery, index: number, cursor?: string, reset = false) {
   error.value = ''
   loading.value = true
   try {
-    const submitted = query()
-    report.value = await api<Report>(reportPath(submitted))
+    const result = await loadReport(submitted, pageSize, cursor, lifetime.signal)
+    if (lifetime.signal.aborted) return
+    if (reset) cursors = []
+    else if (index > 0 && cursor) cursors[index - 1] = cursor
+    report.value = result
     lastQuery.value = submitted
-    page.value = 1
+    pageIndex.value = index
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '报表查询失败'
+    if (!lifetime.signal.aborted) error.value = reason instanceof Error ? reason.message : '报表查询失败'
   } finally {
     loading.value = false
   }
 }
 
+function changePage(direction: -1 | 1) {
+  if (!lastQuery.value || loading.value || downloading.value) return
+  const index = pageIndex.value + direction
+  if (index < 0) return
+  const cursor = direction === 1 ? nextCursor.value : cursors[index - 1]
+  if (index > 0 && !cursor) return
+  return showPage(lastQuery.value, index, cursor ?? undefined)
+}
+
 async function download() {
-  if (!lastQuery.value || report.value?.truncated || downloading.value) return
+  if (!lastQuery.value || filtersChanged.value || loading.value || downloading.value) return
   downloading.value = true
   error.value = ''
   try {
-    await exportReport(lastQuery.value)
+    await exportReport(lastQuery.value, lifetime.signal)
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '报表下载失败'
+    if (!lifetime.signal.aborted) error.value = reason instanceof Error ? reason.message : '报表下载失败'
   } finally {
     downloading.value = false
   }
 }
 
 onMounted(load)
+onUnmounted(() => lifetime.abort())
 </script>
 
 <template>
@@ -109,7 +140,8 @@ onMounted(load)
         <a-select v-model:value="filters.period" aria-label="统计周期" :options="periods" />
       </a-form-item>
       <a-form-item v-if="account.role === 'admin'" label="账号">
-        <a-select v-model:value="filters.owner" aria-label="筛选账号" :options="ownerOptions" placeholder="所有账号" allow-clear />
+        <a-select v-model:value="filters.owner" aria-label="筛选账号" :options="ownerOptions" placeholder="所有账号"
+          allow-clear show-search option-filter-prop="label" @change="filters.device = undefined" />
       </a-form-item>
       <a-form-item v-if="showDevices" label="设备">
         <a-select v-model:value="filters.device" aria-label="筛选设备" :options="deviceOptions" placeholder="所有设备" allow-clear show-search option-filter-prop="label" />
@@ -121,28 +153,28 @@ onMounted(load)
         <a-input v-model:value="filters.until" type="date" aria-label="结束日期" />
       </a-form-item>
       <a-space wrap class="buttons">
-        <a-button html-type="submit" type="primary" :loading="loading">查询</a-button>
-        <a-button :disabled="!lastQuery || report?.truncated || loading" :loading="downloading" @click="download">导出当前结果</a-button>
+        <a-button html-type="submit" type="primary" :loading="loading" :disabled="downloading">查询</a-button>
+        <a-button :disabled="!lastQuery || filtersChanged || loading" :loading="downloading" @click="download">导出到 CSV</a-button>
       </a-space>
     </a-form>
-    <p class="summary" role="status">
-      {{ rows.length }} 条记录 · 时区 {{ report?.timezone ?? 'Asia/Shanghai' }}
+    <p v-if="report" class="summary" role="status">
+      第 {{ pageIndex + 1 }} 页 · 本页 {{ rows.length }} 条 · 时区 {{ report.timezone }}
       <template v-if="lastQuery?.period === 'month'"> · 按日期范围覆盖的整月统计</template>
     </p>
-    <a-alert v-if="report?.truncated" message="结果超过 5,000 条，请缩短时间范围或调整周期后导出。" type="warning" show-icon />
+    <a-alert v-if="filtersChanged" message="筛选条件已修改。查询后可导出对应结果。" type="info" show-icon />
     <a-alert
       v-if="directReport"
       message="直连流量由访问端自报，按提供端设备归属，不用于计费或强制配额。未结算表示在该时间桶内建立、尚未收到完整收尾上报的连接。"
       type="info"
       show-icon
     />
-    <vxe-table :data="visible" stripe empty-text="当前范围暂无流量记录">
+    <vxe-table v-if="report || loading" :data="rows" :loading="loading" stripe empty-text="当前范围暂无流量记录">
       <vxe-column title="时间桶起点" min-width="180">
         <template #default="{ row }">{{ dateTime(row.bucket, report?.timezone) }}</template>
       </vxe-column>
       <vxe-column field="owner" title="账号" min-width="110" show-overflow />
       <vxe-column v-if="lastQuery?.dimension === 'device'" title="设备" min-width="180" show-overflow>
-        <template #default="{ row }">{{ devices.find(device => device.id === row.device)?.label ?? row.device }}</template>
+        <template #default="{ row }">{{ deviceLabels.get(row.device) ?? row.device }}</template>
       </vxe-column>
       <vxe-column title="上行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_up) }}</template></vxe-column>
       <vxe-column title="下行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_down) }}</template></vxe-column>
@@ -152,7 +184,12 @@ onMounted(load)
       <vxe-column v-if="!directReport" title="上行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_up) }}</template></vxe-column>
       <vxe-column v-if="!directReport" title="下行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_down) }}</template></vxe-column>
     </vxe-table>
-    <Pagination v-if="rows.length > size" v-model:current="page" :page-size="size" :total="rows.length" :show-size-changer="false" />
+    <nav v-if="pageIndex > 0 || nextCursor" class="report-pages" aria-label="流量报表分页">
+      <a-space>
+        <a-button :disabled="pageIndex === 0 || loading || downloading" @click="changePage(-1)">上一页</a-button>
+        <a-button :disabled="!nextCursor || loading || downloading" @click="changePage(1)">下一页</a-button>
+      </a-space>
+    </nav>
   </section>
 </template>
 
@@ -161,6 +198,6 @@ onMounted(load)
 .buttons { margin-bottom: 24px; grid-column: span 2; }
 .summary { color: #526173; margin: 0 0 10px; }
 .ant-alert { margin-bottom: 12px; }
-.ant-pagination { margin-top: 12px; }
+.report-pages { display: flex; justify-content: flex-end; margin-top: 12px; }
 @media (max-width: 500px) { .buttons { grid-column: auto; } }
 </style>

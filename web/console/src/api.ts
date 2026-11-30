@@ -48,10 +48,11 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, method = 'GET', data?: unknown): Promise<T> {
+export async function api<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
+  const timeout = AbortSignal.timeout(12_000)
   const response = await fetch('/api/v1' + path, {
     method,
-    signal: AbortSignal.timeout(12_000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     headers: { 'Content-Type': 'application/json', 'X-Xigexb-Request': '1' },
     body: data === undefined ? undefined : JSON.stringify(data),
   })

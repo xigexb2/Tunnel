@@ -7,7 +7,9 @@ use sqlx::{Any, Execute, FromRow, QueryBuilder};
 use uuid::Uuid;
 
 mod direct;
+mod report;
 pub use direct::{DirectTransfer, flow_buckets};
+pub use report::{ReportFilter, ReportPosition, ReportRow};
 
 pub(crate) const HISTORY_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS flow_batches (id VARCHAR(36) PRIMARY KEY, sampled_at BIGINT NOT NULL);
@@ -74,34 +76,6 @@ pub struct FlowBatch {
     pub at: i64,
     pub buckets: [(&'static str, i64); 4],
     pub data: Vec<TrafficSample>,
-}
-
-#[derive(FromRow)]
-pub struct ReportRow {
-    pub owner: String,
-    pub device: String,
-    pub bucket: i64,
-    pub bytes_up: i64,
-    pub bytes_down: i64,
-    pub datagrams_up: i64,
-    pub datagrams_down: i64,
-    pub unsettled: i64,
-}
-
-impl ReportRow {
-    pub fn has_recorded_bytes(&self, direct: bool) -> bool {
-        !direct || self.unsettled == 0 || self.bytes_up != 0 || self.bytes_down != 0
-    }
-}
-
-pub struct ReportFilter<'a> {
-    pub period: &'a str,
-    pub scope: Option<&'a str>,
-    pub device: Option<&'a str>,
-    pub by_device: bool,
-    pub direct: bool,
-    pub from: i64,
-    pub until: i64,
 }
 
 #[derive(FromRow, Serialize, Clone)]
@@ -200,45 +174,6 @@ impl Database {
         }
         tx.commit().await?;
         Ok(())
-    }
-
-    pub async fn flow_report(&self, input: ReportFilter<'_>) -> Result<Vec<ReportRow>> {
-        let statement = if input.direct {
-            "SELECT owner,device,bucket,bytes_up,bytes_down,bytes_up-bytes_up AS datagrams_up,bytes_down-bytes_down AS datagrams_down,starts-finishes AS unsettled FROM flow_direct_history WHERE period="
-        } else {
-            "SELECT owner,device,bucket,bytes_up,bytes_down,datagrams_up,datagrams_down,bytes_up-bytes_up AS unsettled FROM flow_history WHERE period="
-        };
-        let mut query = QueryBuilder::<Any>::new(statement);
-        query.push_bind(input.period);
-        match input.device {
-            Some(device) => {
-                query.push(" AND device=").push_bind(device);
-            }
-            None if input.by_device => {
-                query.push(" AND device<>''");
-            }
-            None => {
-                query.push(" AND device=''");
-            }
-        }
-        if let Some(owner) = input.scope {
-            query.push(" AND owner=").push_bind(owner);
-        }
-        query
-            .push(" AND bucket>=")
-            .push_bind(input.from)
-            .push(" AND bucket<")
-            .push_bind(input.until);
-        query.push(" ORDER BY bucket DESC,owner,device LIMIT 5001");
-        let adapted = self.adapt_sql(query.sql()).into_owned();
-        let arguments = query
-            .build()
-            .take_arguments()
-            .map_err(sqlx::Error::Encode)?
-            .context("缺少历史查询参数")?;
-        Ok(sqlx::query_as_with(&adapted, arguments)
-            .fetch_all(&self.pool)
-            .await?)
     }
 
     pub async fn device_owner(&self, device: &str) -> Result<Option<String>> {

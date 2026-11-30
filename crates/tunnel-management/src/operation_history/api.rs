@@ -1,200 +1,33 @@
 //! 通过管理会话读取历史记录并调度白名单任务。
 
-use super::{DEFINITIONS, REPORT_ZONE, execute, next_times};
+mod traffic;
+
+use super::{DEFINITIONS, execute, next_times};
 use crate::{Api, ApiError, accounts::auth, failure, write_guard};
 use axum::{
     Json, Router,
     extract::{Path, Query, State as AppState},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
+    http::{HeaderMap, StatusCode},
     routing::{get, post, put},
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{fmt::Write, sync::Arc};
+use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_session::{State, history::now_ms};
-use tunnel_storage::history::{OperationJob, ReportFilter, ReportRow};
+use tunnel_storage::history::OperationJob;
 use uuid::Uuid;
 
 pub(crate) fn routes() -> Router<Arc<State>> {
     Router::new()
-        .route("/api/v1/history/traffic", get(report))
-        .route("/api/v1/history/traffic.csv", get(export_report))
+        .route("/api/v1/history/traffic", get(traffic::report))
+        .route("/api/v1/history/traffic.csv", get(traffic::export_report))
         .route("/api/v1/history/audit", get(audit))
         .route("/api/v1/jobs", get(jobs))
         .route("/api/v1/jobs/runs", get(job_runs))
         .route("/api/v1/jobs/preview", post(preview))
         .route("/api/v1/jobs/{id}", put(update))
         .route("/api/v1/jobs/{id}/run", post(run))
-}
-
-const REPORT_LIMIT: usize = 5_000;
-
-#[derive(Deserialize)]
-struct ReportQuery {
-    period: String,
-    dimension: Option<String>,
-    source: Option<String>,
-    owner: Option<String>,
-    device: Option<Uuid>,
-    from: i64,
-    until: i64,
-}
-
-impl ReportQuery {
-    fn is_direct(&self) -> Result<bool, ApiError> {
-        match self.source.as_deref() {
-            Some("direct") => Ok(true),
-            Some("relay") | None => Ok(false),
-            _ => Err(ApiError(StatusCode::BAD_REQUEST, "无效的流量来源")),
-        }
-    }
-}
-
-async fn report_rows(
-    state: &State,
-    headers: &HeaderMap,
-    query: &ReportQuery,
-) -> Result<Vec<ReportRow>, ApiError> {
-    let account = auth(state, headers, Permission::Read).await?;
-    let by_device = match query.dimension.as_deref() {
-        Some("device") => true,
-        Some("account") | None => false,
-        _ => return Err(ApiError(StatusCode::BAD_REQUEST, "无效的统计维度")),
-    };
-    if !matches!(query.period.as_str(), "minute" | "hour" | "day" | "month")
-        || query.from < 0
-        || query.from >= query.until
-        || (!by_device && query.device.is_some())
-    {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "检查时间范围、周期和统计维度",
-        ));
-    }
-    let scope = if account.role == "admin" {
-        query.owner.as_deref()
-    } else {
-        if query
-            .owner
-            .as_ref()
-            .is_some_and(|name| name != &account.username)
-        {
-            return Err(ApiError(StatusCode::FORBIDDEN, "仅可查询本人历史"));
-        }
-        Some(account.username.as_str())
-    };
-    let device = query.device.map(|id| id.to_string());
-    if let (Some(device), Some(owner)) = (device.as_deref(), scope) {
-        let owner_of_device = state.db.device_owner(device).await.map_err(failure)?;
-        if owner_of_device.as_deref() != Some(owner) {
-            return Err(ApiError(StatusCode::NOT_FOUND, "设备不存在"));
-        }
-    }
-    state
-        .db
-        .flow_report(ReportFilter {
-            period: &query.period,
-            scope,
-            device: device.as_deref(),
-            by_device,
-            direct: query.is_direct()?,
-            from: query.from,
-            until: query.until,
-        })
-        .await
-        .map_err(failure)
-}
-
-async fn report(
-    AppState(state): AppState<Arc<State>>,
-    headers: HeaderMap,
-    Query(query): Query<ReportQuery>,
-) -> Api {
-    let direct = query.is_direct()?;
-    let rows = report_rows(&state, &headers, &query).await?;
-    let truncated = rows.len() > REPORT_LIMIT;
-    let rows: Vec<_> = rows.into_iter().take(REPORT_LIMIT).map(|row| {
-        let recorded = row.has_recorded_bytes(direct);
-        json!({
-            "owner":row.owner, "device":row.device, "bucket":row.bucket,
-            "bytes_up":recorded.then(|| row.bytes_up.to_string()),
-            "bytes_down":recorded.then(|| row.bytes_down.to_string()),
-            "datagrams_up":row.datagrams_up.to_string(), "datagrams_down":row.datagrams_down.to_string(),
-            "unsettled":direct.then(|| row.unsettled.to_string()),
-        })
-    }).collect();
-    let source = if direct { "direct" } else { "relay" };
-    Ok(Json(
-        json!({"timezone": REPORT_ZONE, "source":source, "truncated":truncated, "rows":rows}),
-    ))
-}
-
-fn csv_identifier(value: &str) -> String {
-    // 保留文本身份，防止表格软件将以运算符开头的账号解释为公式。
-    let prefix = if value.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']) {
-        "'"
-    } else {
-        ""
-    };
-    format!("\"{prefix}{}\"", value.replace('"', "\"\""))
-}
-
-async fn export_report(
-    AppState(state): AppState<Arc<State>>,
-    headers: HeaderMap,
-    Query(query): Query<ReportQuery>,
-) -> Result<Response, ApiError> {
-    let direct = query.is_direct()?;
-    let rows = report_rows(&state, &headers, &query).await?;
-    if rows.len() > REPORT_LIMIT {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "导出超过 5000 条记录，请缩小查询范围",
-        ));
-    }
-    let mut csv = String::from(if direct {
-        "\u{feff}时间桶起点(UTC毫秒),账号,提供端设备ID,客户端自报请求字节,客户端自报响应字节,该时间桶建立且未结算的直连数\r\n"
-    } else {
-        "\u{feff}时间桶起点(UTC毫秒),账号,设备ID,请求字节,响应字节,请求报文,响应报文\r\n"
-    });
-    for row in rows {
-        write!(
-            csv,
-            "{},{},{}",
-            row.bucket,
-            csv_identifier(&row.owner),
-            csv_identifier(&row.device),
-        )
-        .map_err(failure)?;
-        if direct {
-            if row.has_recorded_bytes(true) {
-                write!(csv, ",{},{}", row.bytes_up, row.bytes_down).map_err(failure)?;
-            } else {
-                csv.push_str(",,");
-            }
-            write!(csv, ",{}\r\n", row.unsettled).map_err(failure)?;
-        } else {
-            write!(
-                csv,
-                ",{},{},{},{}\r\n",
-                row.bytes_up, row.bytes_down, row.datagrams_up, row.datagrams_down
-            )
-            .map_err(failure)?;
-        }
-    }
-    Ok((
-        [
-            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=traffic-history.csv",
-            ),
-        ],
-        csv,
-    )
-        .into_response())
 }
 
 #[derive(Deserialize)]
