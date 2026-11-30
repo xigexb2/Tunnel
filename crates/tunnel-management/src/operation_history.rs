@@ -166,6 +166,12 @@ async fn flush_audit(state: &State) -> Result<()> {
 
 async fn collect(state: &State, journal: Option<&Arc<Journal>>) -> Result<bool> {
     let mut flow = state.history.flow.lock().await;
+    if state.history.flow_scan_started_at_ms.load(Relaxed) == 0 {
+        state
+            .history
+            .flow_scan_started_at_ms
+            .store(now_ms(), Relaxed);
+    }
     if let Some(batch) = flow.pending.clone() {
         save_flow(state, journal, batch).await?;
         flow.pending = None;
@@ -173,7 +179,7 @@ async fn collect(state: &State, journal: Option<&Arc<Journal>>) -> Result<bool> 
     flow.begin(&state.history).await;
     for _ in 0..FLOW_BATCHES_PER_RUN {
         if !flow.has_more() {
-            return Ok(false);
+            break;
         }
         flow.stage_next(&state.history).await?;
         if let Some(batch) = flow.pending.clone() {
@@ -181,7 +187,15 @@ async fn collect(state: &State, journal: Option<&Arc<Journal>>) -> Result<bool> 
             flow.pending = None;
         }
     }
-    Ok(flow.has_more())
+    let remaining = flow.has_more();
+    if !remaining {
+        state
+            .history
+            .flow_scan_completed_at_ms
+            .store(now_ms(), Relaxed);
+        state.history.flow_scan_started_at_ms.store(0, Relaxed);
+    }
+    Ok(remaining)
 }
 
 async fn save_flow(

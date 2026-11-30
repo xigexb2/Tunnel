@@ -70,6 +70,9 @@ pub(super) fn register(document: &mut Value) {
     );
     export["responses"]["200"]["content"] =
         json!({"text/csv":{"schema":{"type":"string","format":"binary"}}});
+    export["description"] = json!(
+        "直连导出含上报状态。无法确定字节量的时间桶保留为空，未结算连接数按连接建立时间归属。"
+    );
     export["responses"]["200"]["headers"]["Content-Disposition"] =
         json!({"schema":{"type":"string"}});
     export["responses"]["503"] = super::error("首批查询超时或暂时无法导出");
@@ -101,11 +104,31 @@ pub(super) fn register(document: &mut Value) {
             "truncated",
             "has_more",
             "next_cursor",
+            "collection",
             "rows",
         ],
         json!({
             "timezone":{"type":"string"},"source":{"type":"string","enum":["relay","direct"]},
-            "truncated":{"type":"boolean"},"has_more":{"type":"boolean"},"next_cursor":nullable("string"),"rows":array("TrafficRow")
+            "truncated":{"type":"boolean"},"has_more":{"type":"boolean"},"next_cursor":nullable("string"),"rows":array("TrafficRow"),
+            "collection":{"description":"当前响应网关的采集进度。仅向平台管理员和运维人员的中继报表返回对象。",
+                "anyOf":[reference("TrafficCollection"),{"type":"null"}]}
+        }),
+    );
+    schemas["TrafficCollection"] = object(
+        &[
+            "observed_at",
+            "last_completed_at",
+            "scan_age_ms",
+            "pending_batch_age_ms",
+        ],
+        json!({
+            "observed_at":{"type":"integer","format":"int64","description":"观测时刻，Unix 毫秒。"},
+            "last_completed_at":{"type":["integer","null"],"format":"int64",
+                "description":"本次网关运行期间最近完成一轮扫描和提交的时刻，Unix 毫秒。尚无完成记录为 null。"},
+            "scan_age_ms":{"type":["integer","null"],"format":"int64","minimum":0,
+                "description":"未完成扫描自开始起经过的毫秒数。空闲时为 null。"},
+            "pending_batch_age_ms":{"type":["integer","null"],"format":"int64","minimum":0,
+                "description":"待确认批次自采样起经过的毫秒数。无待确认批次时为 null。"}
         }),
     );
     schemas["TrafficRow"] = object(
@@ -119,11 +142,14 @@ pub(super) fn register(document: &mut Value) {
             "datagrams_up",
             "datagrams_down",
             "unsettled",
+            "reporting",
         ],
         json!({
             "owner":{"type":"string"},"device":{"type":"string"},"resource":nullable("string"),"bucket":int,
             "bytes_up":nullable_counter(),"bytes_down":nullable_counter(),"datagrams_up":reference("Decimal"),
-            "datagrams_down":reference("Decimal"),"unsettled":nullable_counter()
+            "datagrams_down":reference("Decimal"),"unsettled":nullable_counter(),
+            "reporting":{"type":"string","enum":["gateway_observed","endpoint_reported","endpoint_unsettled","endpoint_unreported"],
+                "description":"网关观测、已收到端点报告、已收到报告且本桶有未结算连接、或本桶有未结算连接但缺少字节样本。未结算计数仅覆盖本桶建立的连接。"}
         }),
     );
     schemas["OperationJob"] = object(

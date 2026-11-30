@@ -1,6 +1,7 @@
 //! 解析流量报表筛选条件并确定管理会话的查询范围
 
 mod csv;
+mod observation;
 
 pub(super) use csv::export_report;
 
@@ -121,6 +122,7 @@ struct ReportSelection {
     dimension: ReportDimension,
     resource: Option<String>,
     direct: bool,
+    observe_gateway: bool,
     from: i64,
     until: i64,
 }
@@ -217,6 +219,7 @@ async fn report_selection(
         dimension,
         resource: query.resource.clone(),
         direct,
+        observe_gateway: !direct && matches!(account.role.as_str(), "admin" | "maintainer"),
         from: query.from,
         until: query.until,
     })
@@ -276,6 +279,7 @@ pub(super) async fn report(
             "bytes_down":recorded.then(|| row.bytes_down.to_string()),
             "datagrams_up":row.datagrams_up.to_string(), "datagrams_down":row.datagrams_down.to_string(),
             "unsettled":direct.then(|| row.unsettled.to_string()),
+            "reporting": observation::Reporting::from_row(&row, direct),
         })
     }).collect();
     let source = if direct { "direct" } else { "relay" };
@@ -285,6 +289,7 @@ pub(super) async fn report(
         "truncated": overflow && page_size.is_none(),
         "has_more": has_more,
         "next_cursor": next_cursor,
+        "collection": selection.observe_gateway.then(|| observation::collection(&state.history)),
         "rows": rows
     })))
 }

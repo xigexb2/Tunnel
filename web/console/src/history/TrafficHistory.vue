@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import type { Account, Device } from '../api'
-import { dateTime, exportReport, loadReport, type Period, type Report, type ReportQuery } from './api'
+import { dateTime, exportReport, loadReport, type Period, type Report, type ReportQuery, type ReportRow } from './api'
 
 const props = defineProps<{ accounts: Account[]; devices: Device[]; account: Account }>()
 const shanghaiDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' })
@@ -58,6 +58,7 @@ const rows = computed(() => report.value?.rows ?? [])
 const nextCursor = computed(() => report.value?.has_more ? report.value.next_cursor : null)
 const directReport = computed(() => lastQuery.value?.source === 'direct')
 const attributeReport = computed(() => resourceField(lastQuery.value?.dimension))
+const collection = computed(() => report.value?.collection)
 const filtersChanged = computed(() => {
   if (!lastQuery.value) return false
   try {
@@ -68,6 +69,13 @@ const filtersChanged = computed(() => {
 })
 const number = new Intl.NumberFormat('zh-CN')
 const formatCount = (value: string | null) => value === null ? '未收到' : number.format(BigInt(value))
+const formatDuration = (ms: number) => ms < 1000 ? '不足 1 秒' : number.format(Math.floor(ms / 1000)) + ' 秒'
+
+function reportingLabel(row: ReportRow) {
+  if (row.reporting === 'endpoint_unreported' || row.bytes_up === null) return '缺少流量上报'
+  if (row.reporting === 'endpoint_unsettled' || (row.unsettled && row.unsettled !== '0')) return '已上报，有未结算连接'
+  return '已收到上报'
+}
 
 function query(): ReportQuery {
   let from = Date.parse(filters.from + 'T00:00:00+08:00')
@@ -201,11 +209,16 @@ onUnmounted(() => {
       第 {{ pageIndex + 1 }} 页 · 本页 {{ rows.length }} 条 · 时区 {{ report.timezone }}
       <template v-if="lastQuery?.period === 'month'"> · 按日期范围覆盖的整月统计</template>
     </p>
+    <p v-if="collection" class="summary" role="status">
+      当前网关最近完成采集 {{ collection.last_completed_at === null ? '暂无记录' : dateTime(collection.last_completed_at, report?.timezone) }}
+      <span v-if="collection.scan_age_ms !== null"> · 本轮采集用时 {{ formatDuration(collection.scan_age_ms) }}</span>
+      <span v-if="collection.pending_batch_age_ms !== null"> · 待确认批次已等待 {{ formatDuration(collection.pending_batch_age_ms) }}</span>
+    </p>
     <a-alert v-if="filtersChanged" message="筛选条件已修改。查询后可导出对应结果。" type="info" show-icon />
     <p v-if="downloading" class="summary" role="status">正在准备所选范围的 CSV 文件。</p>
     <a-alert
       v-if="directReport"
-      message="直连流量由访问端自报，按提供端设备归属，不用于计费或强制配额。未结算表示在该时间桶内建立、尚未收到完整收尾上报的连接。"
+      message="直连流量由访问端自报，按提供端设备归属。未结算仅统计该时间桶内建立、尚未收到收尾上报的连接。计费核验和硬配额使用中继路径。"
       type="info"
       show-icon
     />
@@ -223,6 +236,9 @@ onUnmounted(() => {
       <vxe-column title="下行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_down) }}</template></vxe-column>
       <vxe-column v-if="directReport" title="未结算连接" min-width="110" align="right">
         <template #default="{ row }">{{ formatCount(row.unsettled ?? null) }}</template>
+      </vxe-column>
+      <vxe-column v-if="directReport" title="上报状态" min-width="164">
+        <template #default="{ row }">{{ reportingLabel(row) }}</template>
       </vxe-column>
       <vxe-column v-if="!directReport" title="上行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_up) }}</template></vxe-column>
       <vxe-column v-if="!directReport" title="下行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_down) }}</template></vxe-column>

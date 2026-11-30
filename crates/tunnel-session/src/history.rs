@@ -36,6 +36,8 @@ pub struct History {
     pub pending_audit: tokio::sync::Mutex<Vec<AuditRow>>,
     pub audit_dropped: AtomicU64,
     pub flow_pending_at_ms: AtomicI64,
+    pub flow_scan_started_at_ms: AtomicI64,
+    pub flow_scan_completed_at_ms: AtomicI64,
     pub retention_pending: AtomicBool,
 }
 

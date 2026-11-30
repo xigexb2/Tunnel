@@ -21,8 +21,21 @@ export type ReportRow = {
   datagrams_up: string
   datagrams_down: string
   unsettled?: string | null
+  reporting?: 'gateway_observed' | 'endpoint_reported' | 'endpoint_unsettled' | 'endpoint_unreported'
 }
-export type Report = { timezone: string; has_more: boolean; next_cursor: string | null; rows: ReportRow[] }
+export type TrafficCollection = {
+  observed_at: number
+  last_completed_at: number | null
+  scan_age_ms: number | null
+  pending_batch_age_ms: number | null
+}
+export type Report = {
+  timezone: string
+  has_more: boolean
+  next_cursor: string | null
+  collection?: TrafficCollection | null
+  rows: ReportRow[]
+}
 export type AuditCategory = 'login' | 'connection' | 'operation'
 export type AuditRow = {
   happened_at: number

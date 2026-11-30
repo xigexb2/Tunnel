@@ -1,6 +1,6 @@
 //! 通过数据库游标逐批生成流量报表 CSV
 
-use super::{ReportQuery, ReportSelection, report_selection};
+use super::{ReportQuery, ReportSelection, observation::Reporting, report_selection};
 use crate::ApiError;
 use anyhow::{Context, Result};
 use axum::{
@@ -127,7 +127,7 @@ impl Export {
 
 fn csv_header(direct: bool, dimension: ReportDimension) -> String {
     if direct {
-        "\u{feff}时间桶起点(UTC毫秒),账号,提供端设备ID,客户端自报请求字节,客户端自报响应字节,该时间桶建立且未结算的直连数\r\n".into()
+        "\u{feff}时间桶起点(UTC毫秒),账号,提供端设备ID,客户端自报请求字节,客户端自报响应字节,该时间桶建立且未结算的直连数,上报状态\r\n".into()
     } else {
         let label = match dimension {
             ReportDimension::Credential => "提供端设备ID/凭据代次",
@@ -168,7 +168,10 @@ fn write_row(csv: &mut String, row: &ReportRow, direct: bool) -> std::fmt::Resul
         } else {
             csv.push_str(",,");
         }
-        write!(csv, ",{}\r\n", row.unsettled)
+        write!(csv, ",{},", row.unsettled)?;
+        write_identifier(csv, Reporting::from_row(row, true).direct_csv_label());
+        csv.push_str("\r\n");
+        Ok(())
     } else {
         write!(
             csv,
