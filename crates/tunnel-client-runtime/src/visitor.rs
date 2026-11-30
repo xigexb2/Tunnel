@@ -16,6 +16,7 @@ use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
 mod tcp;
+mod warm;
 
 /// 新接入的本地连接从同一快照读取路由、密钥及备用策略。
 #[derive(Clone, PartialEq, Eq)]
@@ -221,6 +222,7 @@ async fn visit_tcp(
     let mut backoff = Arc::new(p2p::Backoff::default());
     let mut reusable = Arc::new(p2p::reusable::Pool::default());
     let mut applied = route.borrow().clone();
+    let mut prewarm = warm::Supervisor::start(&config, &id, &route, &reusable);
     let mut tasks = JoinSet::new();
     tracing::info!(addr = %listener.local_addr()?, "本地 TCP 访问端口已就绪");
     tokio::pin!(shutdown);
@@ -241,6 +243,7 @@ async fn visit_tcp(
                     tasks.shutdown().await;
                     backoff = Arc::new(p2p::Backoff::default());
                     reusable = Arc::new(p2p::reusable::Pool::default());
+                    prewarm.replace(&reusable);
                 }
                 applied = latest;
             }
@@ -255,6 +258,7 @@ async fn visit_tcp(
                         tasks.shutdown().await;
                         backoff = Arc::new(p2p::Backoff::default());
                         reusable = Arc::new(p2p::reusable::Pool::default());
+                        prewarm.replace(&reusable);
                     }
                     applied = route.clone();
                 }

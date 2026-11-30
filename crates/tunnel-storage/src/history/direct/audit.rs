@@ -25,6 +25,18 @@ impl Database {
         (up, down): (i64, i64),
     ) -> Result<()> {
         let mut tx = self.begin_traffic_write().await?;
+        self.record_provider_final(&mut tx, transfer, (up, down))
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn record_provider_final(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        transfer: &DirectTransfer<'_>,
+        (up, down): (i64, i64),
+    ) -> Result<()> {
         let id = transfer.access_id.to_string();
         let select = match self.backend {
             Backend::Sqlite => {
@@ -41,6 +53,19 @@ impl Database {
             .fetch_one(&mut **tx)
             .await?;
         ensure!(expected.0 == transfer.started_at, "直连核对对象不匹配");
+        let verified: Option<(i64, i64)> =
+            sqlx::query_as(&self.sql(
+                "SELECT bytes_up,bytes_down FROM flow_direct_provider_replay WHERE access_id=?",
+            ))
+            .bind(&id)
+            .fetch_optional(&mut **tx)
+            .await?;
+        ensure!(
+            verified.is_none_or(
+                |(previous_up, previous_down)| up >= previous_up && down >= previous_down
+            ),
+            "提供端末次核对水位回退"
+        );
         let insert = match self.backend {
             Backend::Mysql => {
                 "INSERT IGNORE INTO flow_direct_provider_audit(access_id,provider_bytes_up,provider_bytes_down,compared) VALUES(?,?,?,0)"
@@ -65,10 +90,9 @@ impl Database {
             ensure!(recorded == (up, down), "提供端末次核对样本不一致");
         }
         if expected.1 != 0 {
-            self.reconcile_direct_provider(&mut tx, transfer, (expected.2, expected.3))
+            self.reconcile_direct_provider(tx, transfer, (expected.2, expected.3))
                 .await?;
         }
-        tx.commit().await?;
         Ok(())
     }
 

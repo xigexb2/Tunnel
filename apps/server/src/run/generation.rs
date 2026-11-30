@@ -188,7 +188,7 @@ pub(super) async fn run(
     .await?;
     let stream_relays = gateway::StreamRelayListeners::bind(tcp_relay, ws_tls_relay).await?;
     let (p2p, probe_socket) =
-        gateway::P2pIngress::bind_managed(p2p_probe, p2p_advertise, data.clone()).await?;
+        gateway::P2pIngress::bind_managed(p2p_probe, p2p_advertise, issuer.clone()).await?;
     let mut state = state::State::new(db, issuer.clone());
     state.history.set_gateway_node(history_node);
     relay_tuning.apply(&mut state);

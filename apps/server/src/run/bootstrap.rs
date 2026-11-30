@@ -22,6 +22,14 @@ pub(super) struct BootstrapArgs {
     /// 外部签发 CA 目录，使用时须同时提供外部通信口令
     #[arg(long)]
     pki: Option<PathBuf>,
+    /// 首次托管安装使用的已签 PKI 目录，只含公开根和在线签发材料
+    #[arg(
+        long,
+        env = "XIGEXB_MANAGED_PKI_SEED",
+        conflicts_with = "pki",
+        value_name = "DIR"
+    )]
+    managed_pki_seed: Option<PathBuf>,
     /// 外部隧道入口口令文件
     #[arg(long, requires = "pki", conflicts_with = "transport_token_ring_file")]
     transport_token_file: Option<PathBuf>,
@@ -116,11 +124,21 @@ impl BootstrapArgs {
                 "已有设备或通知渠道需要保留原安全材料，请提供原 PKI 和通信口令"
             );
             let path = data.join("managed");
-            let directory = tokio::task::spawn_blocking(move || {
+            let seed_path = self.managed_pki_seed;
+            let (directory, seed, external_enrollment) = tokio::task::spawn_blocking(move || {
                 let expected = registered
                     .as_ref()
                     .map(|binding| binding.installation_id.as_str());
-                ManagedDirectory::open(path, expected)
+                let directory = ManagedDirectory::open(path, expected)?;
+                let seed = directory.prepare_seed(
+                    registered
+                        .as_ref()
+                        .and_then(|binding| binding.material_digest.as_deref()),
+                    seed_path.as_deref(),
+                    enroll,
+                    external_enrollment.as_deref(),
+                )?;
+                Ok::<_, anyhow::Error>((directory, seed, external_enrollment))
             })
             .await??;
             let registered = database
@@ -131,7 +149,7 @@ impl BootstrapArgs {
                     &registered.database_nonce,
                     registered.material_digest.is_some(),
                 )?;
-                let materials = directory.materials(registered.material_digest.as_deref())?;
+                let materials = directory.materials(registered.material_digest.as_deref(), seed)?;
                 Ok::<_, anyhow::Error>((directory, materials, registered.database_nonce))
             })
             .await??;

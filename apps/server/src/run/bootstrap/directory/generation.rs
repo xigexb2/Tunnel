@@ -62,7 +62,7 @@ impl ManagedMaterialPublisher for Publisher {
     fn stage(&self, operation: &str, replacement: ManagedReplacement<'_>) -> Result<String> {
         let directory = ManagedDirectory::open(self.volume.clone(), Some(&self.installation))?;
         directory.bind_database(&self.database_nonce, true)?;
-        let current = directory.materials(Some(&self.digest))?;
+        let current = directory.materials(Some(&self.digest), None)?;
         directory.publish_generation(&current.path, operation, &self.digest, replacement)
     }
 }

@@ -16,7 +16,9 @@ const DATABASE_BINDING_TEMP: &str = ".database.tmp";
 const MATERIALS: &str = "materials";
 const MATERIALS_TEMP: &str = ".materials.tmp";
 mod generation;
+mod seed;
 pub(super) use generation::Publisher;
+use seed::Seed;
 const ENROLLMENT_ROOT: &str = "pki/enrollment-root.pem";
 const TRANSPORT_RING: &str = "transport-ring.json";
 const TRANSPORT_RING_LIMIT: u64 = 1024;
@@ -125,7 +127,11 @@ impl ManagedDirectory {
     }
 
     /// 先在固定的未发布目录写全并同步，随后原子发布整组材料
-    pub(super) fn materials(&self, expected_digest: Option<&str>) -> Result<ManagedMaterials> {
+    pub(super) fn materials(
+        &self,
+        expected_digest: Option<&str>,
+        seed: Option<Seed>,
+    ) -> Result<ManagedMaterials> {
         if let Some(digest) = expected_digest
             && let Some(path) = self.published_generation(digest)?
         {
@@ -142,7 +148,10 @@ impl ManagedDirectory {
                 expected_digest.is_none(),
                 "数据库已登记的托管安全材料缺失，请恢复同一代次"
             );
-            self.publish(&materials)?;
+            self.publish(
+                &materials,
+                seed.context("首次托管安装缺少已验证的 PKI 材料")?,
+            )?;
         }
         let materials = read_materials(&materials).context("校验托管安全材料，请检查原代次")?;
         ensure!(
@@ -152,7 +161,7 @@ impl ManagedDirectory {
         Ok(materials)
     }
 
-    fn publish(&self, materials: &Path) -> Result<()> {
+    fn publish(&self, materials: &Path, seed: Seed) -> Result<()> {
         let stage = self.path.join(MATERIALS_TEMP);
         if exists(&stage)? {
             // 仅回收尚未发布的固定子目录；数据库登记的代次始终保留
@@ -161,11 +170,8 @@ impl ManagedDirectory {
         }
         create_private_directory(&stage)?;
         let online = stage.join("pki");
-        let offline = stage.join("offline-root");
-        pki::initialize(&online, &offline)?;
-        let offline_enrollment = offline.join("enrollment");
-        create_private_directory(&offline_enrollment)?;
-        pki::initialize_enrollment_ca(&stage.join(ENROLLMENT_ROOT), &offline_enrollment)?;
+        create_private_directory(&online)?;
+        seed.write(&online)?;
         let token = Zeroizing::new(pki::random_secret());
         pki::write_new(&stage.join("transport.token"), token.as_bytes())?;
         let notification_key = Zeroizing::new(pki::random_secret());
@@ -175,8 +181,6 @@ impl ManagedDirectory {
         ));
         pki::write_new(&stage.join("notification-keys.json"), ring.as_bytes())?;
         sync_directory(&online)?;
-        sync_directory(&offline_enrollment)?;
-        sync_directory(&offline)?;
         sync_directory(&stage)?;
         fs::rename(&stage, materials).context("发布托管安全材料")?;
         sync_directory(&self.path)

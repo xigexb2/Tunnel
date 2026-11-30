@@ -1,12 +1,12 @@
 //! 直连双方在认证控制连接确认路径，并由服务端更新租约
 
 use anyhow::{Context, Result, ensure};
-use std::{net::SocketAddr, time::Duration};
+use std::time::Duration;
 use tokio::time::timeout;
 use tunnel_pki as pki;
 use tunnel_protocol::{
     Request, Response,
-    p2p::{CandidateReport, LEASE_SECONDS, PATH_SELECTION_TIMEOUT, TRUST_MAX},
+    p2p::{LEASE_SECONDS, PATH_SELECTION_TIMEOUT},
 };
 use tunnel_session::State;
 use tunnel_storage as store;
@@ -28,14 +28,6 @@ impl ControlIdentity {
     }
 }
 
-pub(super) fn validate_trust(trust: &[u8]) -> Result<()> {
-    ensure!(
-        !trust.is_empty() && trust.len() <= TRUST_MAX,
-        "直连信任锚长度无效"
-    );
-    Ok(())
-}
-
 pub(super) async fn reject(socket: &mut Socket, message: &str) -> Result<()> {
     send(
         socket,
@@ -48,34 +40,6 @@ pub(super) async fn reject(socket: &mut Socket, message: &str) -> Result<()> {
 
 pub(super) async fn send(socket: &mut Socket, response: &Response) -> Result<()> {
     timeout(SIGNAL_TIMEOUT, wire::send(socket, response)).await?
-}
-
-pub(super) async fn pair(
-    socket: &mut Socket,
-    id: Uuid,
-    address: SocketAddr,
-    report: Option<CandidateReport>,
-    trust: Vec<u8>,
-) -> Result<()> {
-    let response = match report {
-        Some(report) => Response::P2pPeerCandidates {
-            access_id: id,
-            address,
-            report,
-            trust,
-        },
-        None => Response::P2pPeer {
-            access_id: id,
-            address,
-            trust,
-        },
-    };
-    send(socket, &response).await?;
-    ensure!(
-        matches!(wire::receive(socket).await?, Request::P2pReady),
-        "直连未能就绪"
-    );
-    Ok(())
 }
 
 pub(super) async fn announce(
@@ -93,16 +57,26 @@ pub(super) async fn commit(
     provider: &mut Socket,
     expires_at: i64,
     select_path: bool,
-    (replay_traffic, provider_audit): (bool, bool),
+    (replay_traffic, provider_audit, provider_replay): (bool, bool, bool),
+    initial_lease: Option<[Response; 2]>,
 ) -> Result<()> {
-    let provider_commit = if provider_audit {
+    let provider_commit = if provider_replay {
+        Response::P2pProviderAuditWithReport { expires_at }
+    } else if provider_audit {
         Response::P2pProviderAudit { expires_at }
     } else {
         Response::P2pCommitted { expires_at }
     };
     send(provider, &provider_commit).await?;
+    if let Some([_, response]) = &initial_lease {
+        send(provider, response).await?;
+    }
     if !select_path {
-        return send(visitor, &Response::P2pCommitted { expires_at }).await;
+        send(visitor, &Response::P2pCommitted { expires_at }).await?;
+        if let Some([response, _]) = &initial_lease {
+            send(visitor, response).await?;
+        }
+        return Ok(());
     }
     let selected = if replay_traffic {
         Response::P2pSelectDirectWithReport { expires_at }
@@ -110,6 +84,9 @@ pub(super) async fn commit(
         Response::P2pSelectDirect { expires_at }
     };
     send(visitor, &selected).await?;
+    if let Some([response, _]) = &initial_lease {
+        send(visitor, response).await?;
+    }
     let selection = timeout(PATH_SELECTION_TIMEOUT, wire::receive(visitor))
         .await
         .context("等待访问端确认直连超时")??;

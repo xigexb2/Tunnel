@@ -1,29 +1,23 @@
-//! 每次 XTCP 访问单独生成用途受限的对端证书，只在该访问中信任
+//! 只信任网关签发并绑定本次 XTCP 授权的对端身份。
 
 use anyhow::{Result, ensure};
 use quinn::{
     ClientConfig, ServerConfig, TransportConfig,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
-use rcgen::{
-    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
-    KeyUsagePurpose,
-};
+use rcgen::KeyPair;
 use rustls::{
     RootCertStore,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     server::WebPkiClientVerifier,
 };
 use std::{sync::Arc, time::Duration};
-use time::{Duration as DateDuration, OffsetDateTime};
-use tunnel_protocol::p2p::{SESSION_SECONDS, TRUST_MAX};
-use uuid::Uuid;
+use tunnel_protocol::p2p::TRUST_MAX;
 
 pub(super) const SERVER_NAME: &str = "p2p.invalid";
 const ALPN: &[u8] = b"xigexb-p2p/1";
 
 pub(super) struct Identity {
-    pub(super) trust: Vec<u8>,
     certificate: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
 }
@@ -36,41 +30,7 @@ impl Identity {
         );
         let key = KeyPair::from_pem(key)?;
         Ok(Self {
-            trust: Vec::new(),
             certificate: CertificateDer::from(certificate),
-            key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
-        })
-    }
-
-    pub(super) fn generate(provider: bool) -> Result<Self> {
-        let now = OffsetDateTime::now_utc();
-        // 临时 CA 每次访问唯一。签完一张指定用途的叶证书后即释放 CA 私钥。
-        let mut ca = CertificateParams::default();
-        ca.distinguished_name
-            .push(DnType::CommonName, Uuid::new_v4().to_string());
-        ca.not_before = now - DateDuration::seconds(60);
-        ca.not_after = now + DateDuration::seconds(SESSION_SECONDS + 60);
-        ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-        ca.key_usages = vec![KeyUsagePurpose::KeyCertSign];
-        let ca_key = KeyPair::generate()?;
-        let ca = ca.self_signed(&ca_key)?;
-
-        let mut leaf = CertificateParams::new(vec![SERVER_NAME.to_owned()])?;
-        leaf.distinguished_name
-            .push(DnType::CommonName, Uuid::new_v4().to_string());
-        leaf.not_before = now - DateDuration::seconds(60);
-        leaf.not_after = now + DateDuration::seconds(SESSION_SECONDS + 60);
-        leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        leaf.extended_key_usages = vec![if provider {
-            ExtendedKeyUsagePurpose::ServerAuth
-        } else {
-            ExtendedKeyUsagePurpose::ClientAuth
-        }];
-        let key = KeyPair::generate()?;
-        let leaf = leaf.signed_by(&key, &ca, &ca_key)?;
-        Ok(Self {
-            trust: ca.der().to_vec(),
-            certificate: leaf.der().clone(),
             key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
         })
     }

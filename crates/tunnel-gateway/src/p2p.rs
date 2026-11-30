@@ -2,6 +2,7 @@
 
 mod candidates;
 mod fallback;
+mod lease;
 mod managed;
 mod negotiation;
 mod peer;
@@ -14,7 +15,7 @@ use crate::private_access::{VisitAuthorization, VisitRequest, authorize_visit, g
 use anyhow::{Context, Result, ensure};
 pub(super) use peer::Peer;
 use probe::{ProbePairProgress, Probes};
-use signal::{reject, validate_trust};
+use signal::reject;
 use std::{
     collections::HashMap,
     future::pending,
@@ -31,13 +32,15 @@ use tunnel_session::{P2pFailedAttempt, P2pFailure, State, Traffic};
 use uuid::Uuid;
 
 const MAX_ACCESSES: usize = 256;
+static PREWARM_SLOTS: Semaphore = Semaphore::const_new(64);
 const RENEW_AFTER: Duration = Duration::from_secs(8);
 
 pub struct P2pIngress {
     endpoint: Option<SocketAddr>,
     probes: Arc<Probes>,
     candidates: candidates::CandidatePolicy,
-    authority: Option<tunnel_pki::P2pAuthority>,
+    authority: Option<Arc<tunnel_pki::Issuer>>,
+    lease_signer: Option<lease::Authority>,
     slots: Semaphore,
     pending: Mutex<HashMap<Uuid, PendingProvider>>,
     attempts: fallback::Attempts,
@@ -47,7 +50,7 @@ struct PendingProvider {
     device: String,
     certificate: String,
     generation: Uuid,
-    ready: oneshot::Sender<(Peer, Vec<u8>)>,
+    ready: oneshot::Sender<Peer>,
 }
 
 struct Access<'a> {
@@ -62,6 +65,7 @@ struct Negotiation<'a> {
     replay_traffic: bool,
     select_path: bool,
     reuse: bool,
+    prewarm: bool,
     committed: bool,
     attempt: Option<(&'a fallback::Attempts, Uuid)>,
     generation: u64,
@@ -74,6 +78,7 @@ pub(super) struct VisitCapabilities {
     pub(super) report_traffic: bool,
     pub(super) replay_traffic: bool,
     pub(super) select_path: bool,
+    pub(super) prewarm: bool,
     pub(super) attempt: Option<Uuid>,
 }
 
@@ -119,27 +124,19 @@ impl P2pIngress {
         Self::bind_with_authority(listen, advertise, None).await
     }
 
-    /// 启用直连探测时加载本节点的独立托管签发材料。
+    /// 直连叶证书使用当前部署的签发 CA。
     pub async fn bind_managed(
         listen: Option<SocketAddr>,
         advertise: Option<SocketAddr>,
-        data: std::path::PathBuf,
+        issuer: Arc<tunnel_pki::Issuer>,
     ) -> Result<(Arc<Self>, Option<UdpSocket>)> {
-        let authority = if listen.is_some() {
-            Some(
-                tokio::task::spawn_blocking(move || tunnel_pki::P2pAuthority::open(&data))
-                    .await??,
-            )
-        } else {
-            None
-        };
-        Self::bind_with_authority(listen, advertise, authority).await
+        Self::bind_with_authority(listen, advertise, listen.is_some().then_some(issuer)).await
     }
 
     async fn bind_with_authority(
         listen: Option<SocketAddr>,
         advertise: Option<SocketAddr>,
-        authority: Option<tunnel_pki::P2pAuthority>,
+        authority: Option<Arc<tunnel_pki::Issuer>>,
     ) -> Result<(Arc<Self>, Option<UdpSocket>)> {
         ensure!(
             listen.is_some() || advertise.is_none(),
@@ -184,6 +181,7 @@ impl P2pIngress {
                 probes: Arc::default(),
                 candidates,
                 authority,
+                lease_signer: endpoint.map(|_| lease::Authority::new()).transpose()?,
                 slots: Semaphore::new(MAX_ACCESSES),
                 pending: Mutex::default(),
                 attempts: fallback::Attempts::default(),
@@ -205,14 +203,8 @@ impl P2pIngress {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(super) async fn provider(
-        &self,
-        state: &State,
-        access_id: Uuid,
-        trust: Vec<u8>,
-        peer: Peer,
-    ) -> Result<()> {
-        validate_trust(&trust)?;
+    pub(super) async fn provider(&self, state: &State, access_id: Uuid, peer: Peer) -> Result<()> {
+        ensure!(peer.managed, "提供端不支持网关签发的 XTCP 身份");
         let controls = state.controls.lock().await;
         let current = controls
             .get(&peer.device.id)
@@ -231,7 +223,7 @@ impl P2pIngress {
         let expected = pending.remove(&access_id).context("直连申请已消费")?;
         expected
             .ready
-            .send((peer, trust))
+            .send(peer)
             .map_err(|_| anyhow::anyhow!("访问者已结束"))
     }
 
@@ -241,7 +233,6 @@ impl P2pIngress {
         mut visitor: Peer,
         path: &str,
         grant: Uuid,
-        trust: Vec<u8>,
         capabilities: VisitCapabilities,
     ) -> Result<()> {
         let request = VisitRequest {
@@ -286,6 +277,20 @@ impl P2pIngress {
         let Some(endpoint) = self.endpoint else {
             return reject(&mut visitor.socket, "未启用 XTCP UDP 探测，使用中继").await;
         };
+        if !visitor.managed || self.authority.is_none() {
+            return reject(&mut visitor.socket, "当前 XTCP 路径要求托管双向证书").await;
+        }
+        if capabilities.prewarm && (self.authority.is_none() || hooks.per_stream_admission()) {
+            return reject(&mut visitor.socket, "当前 XTCP 路由仅接受按连接协商").await;
+        }
+        let _prewarm_permit = if capabilities.prewarm {
+            match PREWARM_SLOTS.try_acquire() {
+                Ok(permit) => Some(permit),
+                Err(_) => return reject(&mut visitor.socket, "XTCP 预热名额已用尽").await,
+            }
+        } else {
+            None
+        };
         let attempt = capabilities.attempt.filter(|id| {
             self.attempts.begin(
                 *id,
@@ -307,6 +312,7 @@ impl P2pIngress {
             replay_traffic: capabilities.replay_traffic,
             select_path: capabilities.select_path,
             reuse: capabilities.replay_traffic && visitor.reuse && !hooks.per_stream_admission(),
+            prewarm: capabilities.prewarm,
             committed: false,
             attempt: attempt.map(|id| (&self.attempts, id)),
             generation,
@@ -331,7 +337,7 @@ impl P2pIngress {
                 ).await {
                     return reject(&mut visitor.socket, &error.to_string()).await;
                 }
-                self.negotiate(state, visitor, endpoint, mapping, trust, &mut negotiation).await
+                self.negotiate(state, visitor, endpoint, mapping, &mut negotiation).await
             } => result,
         };
         if result.is_err() && !negotiation.committed && access.is_current() {

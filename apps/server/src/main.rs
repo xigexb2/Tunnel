@@ -30,7 +30,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 初始化在线签发目录与离线根目录
+    /// 使用部署方已有的离线根 CA 签发在线中间 CA
     InitPki {
         #[arg(long)]
         pki: PathBuf,
@@ -145,7 +145,10 @@ fn export_openapi() -> Result<()> {
 async fn execute(command: Command) -> Result<()> {
     match command {
         Command::ExportOpenapi => export_openapi(),
-        Command::InitPki { pki, offline_root } => pki::initialize(&pki, &offline_root),
+        Command::InitPki { pki, offline_root } => {
+            pki::issue_successor(&offline_root, &pki)?;
+            Ok(())
+        }
         Command::IssueEnrollmentCertificate {
             offline_root,
             csr,

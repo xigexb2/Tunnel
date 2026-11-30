@@ -29,18 +29,11 @@ pub(super) struct Material {
 }
 
 pub(super) fn read(dir: &Path) -> Result<Material> {
-    let issuer_cert = fs::read_to_string(dir.join("issuer.pem"))?;
-    let issuer_key = fs::read_to_string(dir.join("issuer.key"))?;
-    let roots = certificates(&fs::read_to_string(dir.join("root.pem"))?)?;
-    ensure!(
-        (1..=2).contains(&roots.len()),
-        "信任包必须有一个或两个根证书"
-    );
-    Ok(Material {
-        issuer_cert,
-        issuer_key,
-        roots,
-    })
+    Material::from_pem(
+        &fs::read_to_string(dir.join("root.pem"))?,
+        fs::read_to_string(dir.join("issuer.pem"))?,
+        fs::read_to_string(dir.join("issuer.key"))?,
+    )
 }
 
 /// 使用离线根生成独立后继中间 CA，输出目录只保存在线签发材料
@@ -62,6 +55,7 @@ pub fn issue_successor(offline: &Path, output: &Path) -> Result<TrustStageResult
         root_key.public_key_der() == root.public_key().raw,
         "离线根私钥与证书不匹配"
     );
+    // rcgen 0.13 需要证书对象作为签名上下文，信任包始终使用原始根证书。
     let root_issuer = CertificateParams::from_ca_cert_der(root_der)?.self_signed(&root_key)?;
     let issuer_key = KeyPair::generate()?;
     let mut params = issuer_params(&issuer_key);
@@ -76,6 +70,12 @@ pub fn issue_successor(offline: &Path, output: &Path) -> Result<TrustStageResult
         "离线根剩余有效期不足一小时"
     );
     let issuer = params.signed_by(&issuer_key, &root_issuer, &root_key)?;
+    let issued = parse(issuer.der())?;
+    ensure!(
+        issued.issuer().as_raw() == root.subject().as_raw()
+            && issued.verify_signature(Some(root.public_key())).is_ok(),
+        "部署根的主题名称或公钥无法用于签发，请检查 CA 证书格式"
+    );
     let signing_root = fingerprint(root_der.as_ref());
     let result = TrustStageResult {
         issuer: fingerprint(issuer.der().as_ref()),
@@ -92,6 +92,19 @@ pub fn issue_successor(offline: &Path, output: &Path) -> Result<TrustStageResult
 }
 
 impl Material {
+    pub(super) fn from_pem(root: &str, issuer_cert: String, issuer_key: String) -> Result<Self> {
+        let roots = certificates(root)?;
+        ensure!(
+            (1..=2).contains(&roots.len()),
+            "信任包必须有一个或两个根证书"
+        );
+        Ok(Self {
+            issuer_cert,
+            issuer_key,
+            roots,
+        })
+    }
+
     fn signing_root(&self) -> Result<&CertificateDer<'static>> {
         if let [first, second] = &self.roots[..] {
             ensure!(
@@ -112,10 +125,7 @@ impl Material {
                 root.issuer() == root.subject() && root.verify_signature(None).is_ok(),
                 "根证书自签名无效"
             );
-            if root.validity().is_valid()
-                && cert.issuer() == root.subject()
-                && cert.verify_signature(Some(root.public_key())).is_ok()
-            {
+            if signed_by_root(&cert, &root) {
                 ensure!(signing.is_none(), "中间 CA 签发根无法唯一确定");
                 signing = Some(root_der);
             }
@@ -144,6 +154,7 @@ impl Material {
             certificate,
             key,
             chain,
+            certificate_der: certs[0].clone(),
             expires_at,
             fingerprint: fingerprint(certs[0].as_ref()),
         })
@@ -291,6 +302,31 @@ fn parse<'a>(cert: &'a CertificateDer<'_>) -> Result<X509Certificate<'a>> {
     parse_x509_certificate(cert.as_ref())
         .map(|(_, cert)| cert)
         .map_err(|_| anyhow!("CA 证书无效"))
+}
+
+/// 校验认证信令上的 XTCP 中间签发证书由本地信任包中的有效部署根签署。
+pub fn verify_p2p_anchor(root: &str, der: &[u8]) -> Result<()> {
+    let anchor = CertificateDer::from(der);
+    let anchor = parse(&anchor)?;
+    ca(&anchor, false)?;
+    ensure!(anchor.validity().is_valid(), "XTCP 签发证书未生效或已过期");
+    for root in certificates(root)? {
+        let root = parse(&root)?;
+        if ca(&root, true).is_ok()
+            && root.subject() == root.issuer()
+            && root.verify_signature(None).is_ok()
+            && signed_by_root(&anchor, &root)
+        {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("XTCP 签发证书未由本地部署根签署")
+}
+
+fn signed_by_root(cert: &X509Certificate<'_>, root: &X509Certificate<'_>) -> bool {
+    root.validity().is_valid()
+        && cert.issuer() == root.subject()
+        && cert.verify_signature(Some(root.public_key())).is_ok()
 }
 
 fn ca(cert: &X509Certificate<'_>, root: bool) -> Result<()> {

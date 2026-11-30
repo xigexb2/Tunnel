@@ -1,10 +1,10 @@
 //! 跟踪直连协商阶段，并在双方就绪后提交数据路径
 
 use super::probe::ProbePairProgress;
-use super::signal::{
-    ControlIdentity, SIGNAL_TIMEOUT, authorize_lease, commit, pair, validate_trust,
+use super::signal::{ControlIdentity, SIGNAL_TIMEOUT, authorize_lease, commit};
+use super::{
+    Access, Negotiation, P2pIngress, Peer, PendingProvider, candidates, lease, managed, traffic,
 };
-use super::{Access, Negotiation, P2pIngress, Peer, PendingProvider, candidates, managed, traffic};
 use anyhow::{Context, Result, ensure};
 use std::net::SocketAddr;
 use tokio::{sync::oneshot, time::timeout};
@@ -24,10 +24,8 @@ impl P2pIngress {
         mut visitor: Peer,
         endpoint: SocketAddr,
         mapping: Mapping,
-        visitor_trust: Vec<u8>,
         negotiation: &mut Negotiation<'_>,
     ) -> Result<()> {
-        validate_trust(&visitor_trust)?;
         let id = Uuid::new_v4();
         let _cleanup = Access { ingress: self, id };
         negotiation.phase = P2pFailure::ProviderControl;
@@ -76,12 +74,12 @@ impl P2pIngress {
                 .context("提供端控制队列繁忙")?;
             (wait, visitor_identity, provider_identity)
         };
-        let (mut provider, bandwidth) = timeout(NEGOTIATION_BUDGET, async {
+        let (mut provider, bandwidth, limit, mut lease) = timeout(NEGOTIATION_BUDGET, async {
             negotiation.phase = P2pFailure::ProbeSignal;
             let mut visitor_probe = self.probes.issue(visitor.source);
             candidates::request(&mut visitor, endpoint, visitor_probe.id).await?;
             negotiation.phase = P2pFailure::ProviderControl;
-            let (mut provider, provider_trust) = wait.await.context("提供端未接受直连")?;
+            let mut provider = wait.await.context("提供端未接受直连")?;
             negotiation.phase = P2pFailure::ProbeSignal;
             let mut provider_probe = self.probes.issue(provider.source);
             candidates::request(&mut provider, endpoint, provider_probe.id).await?;
@@ -127,57 +125,48 @@ impl P2pIngress {
             let bandwidth =
                 managed::limits(state, negotiation.owner, &mapping.path, &mapping.provider).await;
             let policy = managed::policy(negotiation.owner, &mapping.path, bandwidth);
-            if let Some(authority) = self
+            let authority = self
                 .authority
                 .as_ref()
                 .filter(|_| visitor.managed && provider.managed)
-            {
-                let limit = visitor
-                    .expires
-                    .min(provider.expires)
-                    .min(pki::now() + SESSION_SECONDS);
-                let peers = [visitor_identity.clone(), provider_identity.clone()];
-                authorize_lease(state, &peers, limit).await?;
-                let reuse = negotiation.reuse && provider.reuse && provider.audit;
-                managed::pair(
-                    authority,
-                    [&mut visitor, &mut provider],
-                    id,
-                    [
-                        (visitor_addr, visitor_report.unwrap_or_default()),
-                        (provider_addr, provider_report.unwrap_or_default()),
-                    ],
-                    (limit, reuse),
-                    policy,
-                )
-                .await?;
-            } else {
-                ensure!(policy.is_none(), "提供端或访问端未协商直连限速，改用中继");
-                tokio::try_join!(
-                    pair(
-                        &mut visitor.socket,
-                        id,
-                        provider_addr,
-                        provider_report,
-                        provider_trust
-                    ),
-                    pair(
-                        &mut provider.socket,
-                        id,
-                        visitor_addr,
-                        visitor_report,
-                        visitor_trust
-                    ),
-                )?;
-            }
-            Ok::<_, anyhow::Error>((provider, bandwidth))
+                .context("XTCP 直连要求网关签发双向证书")?;
+            let limit = visitor
+                .expires
+                .min(provider.expires)
+                .min(authority.expires_at())
+                .min(pki::now() + SESSION_SECONDS);
+            let peers = [visitor_identity.clone(), provider_identity.clone()];
+            authorize_lease(state, &peers, limit).await?;
+            let reuse = negotiation.reuse && provider.reuse && provider.audit;
+            ensure!(!negotiation.prewarm || reuse, "提供端未协商 XTCP 预热");
+            let lease_scope = self
+                .lease_signer
+                .as_ref()
+                .filter(|_| visitor.signed_lease && provider.signed_lease)
+                .map(|signer| lease::PendingScope {
+                    signer,
+                    owner: negotiation.owner,
+                    path: &mapping.path,
+                    revision: mapping.applied_revision.unwrap_or(0),
+                    peers: &peers,
+                });
+            let lease = managed::pair(
+                authority,
+                [&mut visitor, &mut provider],
+                id,
+                [
+                    (visitor_addr, visitor_report.unwrap_or_default()),
+                    (provider_addr, provider_report.unwrap_or_default()),
+                ],
+                (limit, reuse),
+                policy,
+                lease_scope,
+            )
+            .await?;
+            Ok::<_, anyhow::Error>((provider, bandwidth, limit, lease))
         })
         .await??;
         let peers = [visitor_identity, provider_identity];
-        let limit = visitor
-            .expires
-            .min(provider.expires)
-            .min(pki::now() + SESSION_SECONDS);
         negotiation.phase = P2pFailure::LeaseAuthorization;
         let expires_at = timeout(SIGNAL_TIMEOUT, authorize_lease(state, &peers, limit)).await??;
         negotiation.phase = P2pFailure::CommitSignal;
@@ -186,7 +175,11 @@ impl P2pIngress {
             &mut provider.socket,
             expires_at,
             negotiation.select_path,
-            (negotiation.replay_traffic, provider.audit),
+            (negotiation.replay_traffic, provider.audit, provider.replay),
+            lease
+                .as_mut()
+                .map(|lease| lease.renew(expires_at))
+                .transpose()?,
         )
         .await?;
         negotiation.committed = true;
@@ -210,9 +203,9 @@ impl P2pIngress {
             &mut visitor.socket,
             &mut provider.socket,
             &peers,
-            (limit, expires_at),
+            (limit, expires_at, lease),
             reporting,
-            (negotiation.replay_traffic, provider.audit),
+            (negotiation.replay_traffic, provider.audit, provider.replay),
         )
         .await
     }

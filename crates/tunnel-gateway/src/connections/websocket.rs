@@ -124,7 +124,20 @@ pub(super) async fn negotiate(
         capabilities.p2p_managed = has_flag(req.headers(), tunnel_protocol::p2p::MANAGED_HEADER);
         capabilities.p2p_provider_audit = request_path == CONTROL
             && has_flag(req.headers(), tunnel_protocol::p2p::PROVIDER_AUDIT_HEADER);
+        capabilities.p2p_provider_replay = capabilities.p2p_provider_audit
+            && has_flag(req.headers(), tunnel_protocol::p2p::PROVIDER_REPLAY_HEADER);
         capabilities.p2p_reuse = has_flag(req.headers(), tunnel_protocol::p2p::REUSE_HEADER);
+        capabilities.p2p_signed_lease = capabilities.p2p_managed
+            && has_flag(req.headers(), tunnel_protocol::p2p::lease::HEADER);
+        capabilities.p2p_prewarm = capabilities.p2p_reuse
+            && capabilities.p2p_traffic_replay
+            && has_flag(req.headers(), tunnel_protocol::p2p::PREWARM_HEADER);
+        if capabilities.p2p_prewarm {
+            res.headers_mut().insert(
+                tunnel_protocol::p2p::PREWARM_HEADER,
+                tokio_tungstenite::tungstenite::http::HeaderValue::from_static("1"),
+            );
+        }
         capabilities.config_snapshot = request_path == CONTROL
             && has_flag(req.headers(), tunnel_protocol::snapshot::CAPABILITY_HEADER);
         capabilities.mapping_assignment = capabilities.config_snapshot

@@ -28,13 +28,13 @@ mod enrollment_ca;
 mod p2p_authority;
 mod server_certificate;
 mod trust_directory;
-pub use enrollment_ca::{initialize_enrollment_ca, issue_enrollment_certificate};
-pub use p2p_authority::P2pAuthority;
+pub use enrollment_ca::issue_enrollment_certificate;
 pub use server_certificate::{
     ServerCertificate, validate_server_leaf, verify_server, verify_server_at,
 };
 pub use trust_directory::{
     TrustStage, TrustStageResult, describe_trust, issue_successor, prepare_trust_stage,
+    verify_p2p_anchor,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -48,6 +48,7 @@ pub struct Issuer {
     certificate: Certificate,
     key: KeyPair,
     chain: String,
+    certificate_der: CertificateDer<'static>,
     expires_at: i64,
     fingerprint: String,
 }
@@ -95,35 +96,6 @@ fn issuer_params(key: &KeyPair) -> CertificateParams {
     issuer
 }
 
-/// 首次配置须使用两个独立目录，根私钥只写入离线目录
-pub fn initialize(online: &Path, offline: &Path) -> Result<()> {
-    ensure!(
-        !online.exists() && !offline.exists(),
-        "PKI 初始化目录必须尚不存在"
-    );
-    fs::create_dir(online)?;
-    fs::create_dir(offline)?;
-    let root_key = KeyPair::generate()?;
-    let mut root = named_ca("xigexb Offline Root", 3650, &root_key);
-    root.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
-    root.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let root = root.self_signed(&root_key)?;
-    let issuer_key = KeyPair::generate()?;
-    let issuer = issuer_params(&issuer_key).signed_by(&issuer_key, &root, &root_key)?;
-    write_new(
-        &offline.join("root.key"),
-        root_key.serialize_pem().as_bytes(),
-    )?;
-    write_new(&offline.join("root.pem"), root.pem().as_bytes())?;
-    write_new(&online.join("root.pem"), root.pem().as_bytes())?;
-    write_new(
-        &online.join("issuer.key"),
-        issuer_key.serialize_pem().as_bytes(),
-    )?;
-    write_new(&online.join("issuer.pem"), issuer.pem().as_bytes())?;
-    Ok(())
-}
-
 pub fn certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
     let certs = rustls_pemfile::certs(&mut BufReader::new(pem.as_bytes()))
         .collect::<std::io::Result<Vec<_>>>()?;
@@ -151,6 +123,11 @@ impl Issuer {
 
     pub fn load(dir: &Path) -> Result<Self> {
         trust_directory::read(dir)?.into_issuer()
+    }
+
+    /// 校验已读取的部署材料，供首次发布前检查同一份输入快照。
+    pub fn from_pem(root: &str, issuer: String, key: String) -> Result<Self> {
+        trust_directory::Material::from_pem(root, issuer, key)?.into_issuer()
     }
 
     /// 网关用签发证书指纹比较磁盘叶证书和当前签发者的代次

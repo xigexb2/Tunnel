@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, time::Duration};
 use uuid::Uuid;
 
+pub mod lease;
+
 pub const CAPABILITY_HEADER: &str = "x-xigexb-p2p";
 /// 单次 XTCP 信令支持发布附加候选地址。
 pub const CANDIDATES_HEADER: &str = "x-xigexb-p2p-candidates";
@@ -12,7 +14,9 @@ pub const MANAGED_HEADER: &str = "x-xigexb-p2p-managed";
 pub const TRAFFIC_HEADER: &str = "x-xigexb-p2p-traffic";
 pub const TRAFFIC_REPLAY_HEADER: &str = "x-xigexb-p2p-traffic-replay";
 pub const PROVIDER_AUDIT_HEADER: &str = "x-xigexb-p2p-provider-audit";
+pub const PROVIDER_REPLAY_HEADER: &str = "x-xigexb-p2p-provider-replay";
 pub const REUSE_HEADER: &str = "x-xigexb-p2p-reuse";
+pub const PREWARM_HEADER: &str = "x-xigexb-p2p-prewarm";
 pub const TRAFFIC_MAX_BYTES: u64 = 128 * 1024 * 1024 * 1024 * 1024;
 /// 用同一连接标识关联直连尝试与它的中继请求。
 pub const ATTEMPT_HEADER: &str = "x-xigexb-p2p-attempt";
@@ -62,6 +66,8 @@ pub struct ManagedPeer {
     pub policy: Option<BandwidthPolicy>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reuse: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_lease: Option<Box<lease::Offer>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

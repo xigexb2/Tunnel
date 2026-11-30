@@ -1,7 +1,7 @@
 //! 在已提交的访问端控制连接上接收累计字节和结算状态
 
 use super::{
-    RENEW_AFTER, managed,
+    RENEW_AFTER, lease, managed,
     signal::{ControlIdentity, SIGNAL_TIMEOUT, announce, authorize_lease, send},
 };
 use anyhow::{Result, bail, ensure};
@@ -155,12 +155,12 @@ pub(super) async fn run(
     visitor: &mut Socket,
     provider: &mut Socket,
     peers: &[ControlIdentity; 2],
-    (limit, mut expires_at): (i64, i64),
+    (limit, mut expires_at, mut lease): (i64, i64, Option<lease::Session<'_>>),
     mut report: Report<'_>,
-    (replay_traffic, provider_audit): (bool, bool),
+    (replay_traffic, provider_audit, provider_replay): (bool, bool, bool),
 ) -> Result<()> {
-    let replay_until =
-        replay_traffic.then(|| pki::now().saturating_add(super::replay::RETENTION_SECS));
+    let replay_until = (replay_traffic || provider_replay)
+        .then(|| pki::now().saturating_add(super::replay::RETENTION_SECS));
     let opening = report
         .open(
             state,
@@ -168,6 +168,7 @@ pub(super) async fn run(
                 visitor: &peers[0].device,
                 deadline_ms: until.saturating_mul(1_000),
                 limit_ms: limit.saturating_mul(1_000),
+                provider_replay,
             }),
         )
         .await;
@@ -177,6 +178,15 @@ pub(super) async fn run(
     if replay_traffic {
         send(
             visitor,
+            &Response::P2pReportGrant {
+                replay_until: replay_until.filter(|_| opening.is_ok()),
+            },
+        )
+        .await?;
+    }
+    if provider_replay {
+        send(
+            provider,
             &Response::P2pReportGrant {
                 replay_until: replay_until.filter(|_| opening.is_ok()),
             },
@@ -194,7 +204,15 @@ pub(super) async fn run(
                 let limits = managed::limits(state, report.transfer.owner, report.path, report.transfer.provider).await;
                 ensure!(limits == report.bandwidth, "XTCP 限速策略已更新，需要重新建立直连");
                 expires_at = timeout(SIGNAL_TIMEOUT, authorize_lease(state, peers, limit)).await??;
-                announce(visitor, provider, Response::P2pLease { expires_at }).await?;
+                if let Some(lease) = &mut lease {
+                    let revision = timeout(SIGNAL_TIMEOUT, state.db.mapping_applied_revision(report.transfer.owner, report.path)).await??;
+                    ensure!(revision == lease.revision(), "XTCP 映射生效版本已变化");
+                    let [visitor_lease, provider_lease] = lease.renew(expires_at)?;
+                    send(provider, &provider_lease).await?;
+                    send(visitor, &visitor_lease).await?;
+                } else {
+                    announce(visitor, provider, Response::P2pLease { expires_at }).await?;
+                }
                 renew_at = Instant::now() + RENEW_AFTER;
             }
             request = wire::control_value(visitor), if !visitor_closed => {

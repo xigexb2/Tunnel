@@ -1,4 +1,4 @@
-//! 在设备身份目录持久化待网关确认的直连末次样本。
+//! 在设备身份目录持久化待网关确认的直连样本。
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ const RECORD_BYTES: u64 = 2_048;
 const IO_BUDGET: Duration = Duration::from_secs(4);
 const REPLAY_PAGE: usize = 8;
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Report {
     access_id: Uuid,
@@ -29,6 +29,29 @@ struct Report {
     bytes_up: u64,
     bytes_down: u64,
     endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_sample: Option<bool>,
+}
+
+impl Report {
+    fn request(&self) -> Request {
+        if let Some(final_sample) = self.provider_sample {
+            Request::P2pProviderReplay {
+                access_id: self.access_id,
+                sampled_at_ms: self.sampled_at_ms,
+                bytes_up: self.bytes_up,
+                bytes_down: self.bytes_down,
+                final_sample,
+            }
+        } else {
+            Request::P2pTrafficReplay {
+                access_id: self.access_id,
+                sampled_at_ms: self.sampled_at_ms,
+                bytes_up: self.bytes_up,
+                bytes_down: self.bytes_down,
+            }
+        }
+    }
 }
 
 pub(super) async fn grant(control: &mut Socket) -> Result<Option<i64>> {
@@ -42,12 +65,19 @@ pub(super) async fn persist(
     config: &Config,
     access_id: Uuid,
     expires_at: i64,
-    (bytes_up, bytes_down): (u64, u64),
+    counts: (u64, u64),
 ) -> Option<PathBuf> {
-    let sampled_at_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|time| i64::try_from(time.as_millis()).ok())?;
+    persist_sample(config, access_id, expires_at, counts, None).await
+}
+
+pub(super) async fn persist_sample(
+    config: &Config,
+    access_id: Uuid,
+    expires_at: i64,
+    (bytes_up, bytes_down): (u64, u64),
+    provider_sample: Option<bool>,
+) -> Option<PathBuf> {
+    let sampled_at_ms = now_ms()?;
     let report = Report {
         access_id,
         expires_at,
@@ -55,6 +85,7 @@ pub(super) async fn persist(
         bytes_up,
         bytes_down,
         endpoint: config.endpoint.clone(),
+        provider_sample,
     };
     let dir = queue_path(config);
     match tokio::task::spawn_blocking(move || store(&dir, report)).await {
@@ -64,6 +95,16 @@ pub(super) async fn persist(
             None
         }
     }
+}
+
+fn now_ms() -> Option<i64> {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_millis(),
+    )
+    .ok()
 }
 
 pub(super) async fn acknowledge(path: Option<PathBuf>) {
@@ -104,29 +145,31 @@ async fn replay_page(config: &Config, active: &ActiveIdentity) -> Result<()> {
     for (path, report) in entries {
         let confirmed = timeout(IO_BUDGET, async {
             let mut socket = wire::connect(&config.endpoint, CONTROL, &active.tls).await?;
-            wire::send(
-                &mut socket,
-                &Request::P2pTrafficReplay {
-                    access_id: report.access_id,
-                    sampled_at_ms: report.sampled_at_ms,
-                    bytes_up: report.bytes_up,
-                    bytes_down: report.bytes_down,
-                },
-            )
-            .await?;
+            wire::send(&mut socket, &report.request()).await?;
             wire::receive(&mut socket).await
         })
         .await?;
         match confirmed? {
-            Response::P2pTrafficRecorded => acknowledge(Some(path)).await,
+            Response::P2pTrafficRecorded => acknowledge_replayed(path, report).await?,
             Response::P2pTrafficReplayExpired => {
                 tracing::warn!(access_id = %report.access_id, "直连末次样本的补报授权已失效");
-                acknowledge(Some(path)).await;
+                acknowledge_replayed(path, report).await?;
             }
             _ => bail!("网关未确认直连流量补报"),
         }
     }
     Ok(())
+}
+
+async fn acknowledge_replayed(path: PathBuf, report: Report) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        let _lock = lock_queue(path.parent().context("直连队列缺少父目录")?)?;
+        if read_report(&path).is_ok_and(|current| current == report) {
+            remove_entry(&path)?;
+        }
+        Ok(())
+    })
+    .await?
 }
 
 fn store(dir: &Path, report: Report) -> Result<PathBuf> {
@@ -137,7 +180,20 @@ fn store(dir: &Path, report: Report) -> Result<PathBuf> {
     }
     let _lock = lock_queue(dir)?;
     let files = live_entries(dir)?;
-    ensure!(files.len() < CAPACITY, "直连末次样本队列已满");
+    if let Some((path, previous)) = files
+        .iter()
+        .find(|(_, entry)| entry.access_id == report.access_id)
+    {
+        // 周期落盘任务晚于末次样本完成时，只保留末次报告与单调水位。
+        if previous.provider_sample == Some(true)
+            || report.bytes_up < previous.bytes_up
+            || report.bytes_down < previous.bytes_down
+        {
+            return Ok(path.clone());
+        }
+    } else {
+        ensure!(files.len() < CAPACITY, "直连末次样本队列已满");
+    }
     let encoded = serde_json::to_vec(&report)?;
     ensure!(
         encoded.len() as u64 <= RECORD_BYTES,
@@ -174,10 +230,14 @@ fn ready(dir: &Path, endpoint: &str) -> Result<Vec<(PathBuf, Report)>> {
     }
     let _lock = lock_queue(dir)?;
     let mut entries = live_entries(dir)?;
+    let cutoff = now_ms().unwrap_or(0).saturating_sub(30_000);
     entries.sort_unstable_by_key(|(_, report)| report.sampled_at_ms);
     Ok(entries
         .into_iter()
-        .filter(|(_, report)| report.endpoint == endpoint)
+        .filter(|(_, report)| {
+            report.endpoint == endpoint
+                && (report.provider_sample != Some(false) || report.sampled_at_ms <= cutoff)
+        })
         .take(REPLAY_PAGE)
         .collect())
 }
@@ -199,16 +259,10 @@ fn live_entries(dir: &Path) -> Result<Vec<(PathBuf, Report)>> {
         {
             continue;
         }
-        let parsed = (|| -> Result<Report> {
-            let file = File::open(&path)?;
-            ensure!(
-                file.metadata()?.len() <= RECORD_BYTES,
-                "直连末次样本超出存储限制"
-            );
-            let report: Report = serde_json::from_reader(file.take(RECORD_BYTES))?;
+        let parsed = read_report(&path).and_then(|report| {
             ensure!(report.access_id == id, "直连末次样本文件名与标识不符");
             Ok(report)
-        })();
+        });
         match parsed {
             Ok(report) if report.expires_at > tunnel_pki::now() => entries.push((path, report)),
             Ok(_) => {
@@ -222,6 +276,19 @@ fn live_entries(dir: &Path) -> Result<Vec<(PathBuf, Report)>> {
         }
     }
     Ok(entries)
+}
+
+fn read_report(path: &Path) -> Result<Report> {
+    ensure!(
+        fs::symlink_metadata(path)?.file_type().is_file(),
+        "直连样本必须是普通文件"
+    );
+    let file = File::open(path)?;
+    ensure!(
+        file.metadata()?.len() <= RECORD_BYTES,
+        "直连样本超出存储限制"
+    );
+    Ok(serde_json::from_reader(file.take(RECORD_BYTES))?)
 }
 
 fn remove_entry(path: &Path) -> io::Result<()> {

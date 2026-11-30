@@ -184,6 +184,13 @@ pub enum Request {
         bytes_up: u64,
         bytes_down: u64,
     },
+    P2pProviderReplay {
+        access_id: Uuid,
+        sampled_at_ms: i64,
+        bytes_up: u64,
+        bytes_down: u64,
+        final_sample: bool,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -267,25 +274,17 @@ pub enum Response {
         endpoint: SocketAddr,
         ticket: Uuid,
     },
-    P2pPeer {
-        access_id: Uuid,
-        address: SocketAddr,
-        trust: Vec<u8>,
-    },
     P2pRequestCertificate,
     P2pManagedPeer {
         peer: p2p::ManagedPeer,
-    },
-    P2pPeerCandidates {
-        access_id: Uuid,
-        address: SocketAddr,
-        report: p2p::CandidateReport,
-        trust: Vec<u8>,
     },
     P2pCommitted {
         expires_at: i64,
     },
     P2pProviderAudit {
+        expires_at: i64,
+    },
+    P2pProviderAuditWithReport {
         expires_at: i64,
     },
     P2pSelectDirect {
@@ -299,6 +298,9 @@ pub enum Response {
     },
     P2pLease {
         expires_at: i64,
+    },
+    P2pSignedLease {
+        lease: p2p::lease::Lease,
     },
     P2pTrafficRecorded,
     P2pTrafficReplayExpired,

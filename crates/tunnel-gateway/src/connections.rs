@@ -219,17 +219,10 @@ pub(super) async fn accept(
         .min(server_expires)
         .min(oidc_expiry.unwrap_or(i64::MAX));
     match request {
-        Request::P2pTrafficReplay {
-            access_id,
-            sampled_at_ms,
-            bytes_up,
-            bytes_down,
-        } if path == CONTROL => {
-            p2p::replay::submit(
-                (&state, socket, device, expires),
-                (access_id, sampled_at_ms, bytes_up, bytes_down),
-            )
-            .await
+        request @ (Request::P2pTrafficReplay { .. } | Request::P2pProviderReplay { .. })
+            if path == CONTROL =>
+        {
+            p2p::replay::submit((&state, socket, device, expires), request).await
         }
         Request::PublishMapping { .. } if path == CONTROL => {
             wire::send(
@@ -273,7 +266,7 @@ pub(super) async fn accept(
             )
             .await
         }
-        Request::P2pProvider { access_id, trust } if path == CONTROL => {
+        Request::P2pProvider { access_id, .. } if path == CONTROL => {
             let peer = p2p::Peer::authenticated(
                 socket,
                 device,
@@ -281,9 +274,9 @@ pub(super) async fn accept(
                 (expires, source.ip(), local_port),
                 &capabilities,
             );
-            p2p.provider(&state, access_id, trust, peer).await
+            p2p.provider(&state, access_id, peer).await
         }
-        Request::P2pVisitManaged { grant, trust } if !matches!(path.as_str(), CONTROL | RELAY) => {
+        Request::P2pVisitManaged { grant, .. } if !matches!(path.as_str(), CONTROL | RELAY) => {
             let peer = p2p::Peer::authenticated(
                 socket,
                 device,
@@ -296,11 +289,11 @@ pub(super) async fn accept(
                 peer,
                 &path,
                 grant,
-                trust,
                 p2p::VisitCapabilities {
                     report_traffic: capabilities.p2p_traffic,
                     replay_traffic: capabilities.p2p_traffic_replay,
                     select_path: capabilities.p2p_path_selection,
+                    prewarm: capabilities.p2p_prewarm,
                     attempt: capabilities.p2p_attempt,
                 },
             )

@@ -1,26 +1,14 @@
 //! 报名根只签发短期客户端身份，私钥在离线环境保管和使用
 
-use super::{Issuer, certificates, fingerprint, named_ca, write_new};
+use super::{Issuer, certificates, fingerprint, write_new};
 use anyhow::{Context, Result, ensure};
-use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, KeyUsagePurpose};
+use rcgen::{CertificateParams, KeyPair};
 use std::{
     fs::{self, File},
     io::Read,
     path::Path,
 };
 use x509_parser::prelude::parse_x509_certificate;
-
-/// 将报名公钥证书提供给在线入口，私钥只写入独立离线文件
-pub fn initialize_enrollment_ca(online_root: &Path, offline: &Path) -> Result<()> {
-    let key = KeyPair::generate()?;
-    let mut params = named_ca("xigexb Enrollment Root", 3650, &key);
-    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let root = params.self_signed(&key)?.pem();
-    write_new(&offline.join("root.key"), key.serialize_pem().as_bytes())?;
-    write_new(&offline.join("root.pem"), root.as_bytes())?;
-    write_new(online_root, root.as_bytes())
-}
 
 /// 使用离线根签署设备提交的 CSR，输出仅含 clientAuth 用途的短期叶证书
 pub fn issue_enrollment_certificate(offline: &Path, csr: &Path, output: &Path) -> Result<()> {
@@ -49,6 +37,7 @@ pub fn issue_enrollment_certificate(offline: &Path, csr: &Path, output: &Path) -
         certificate,
         key,
         chain: String::new(),
+        certificate_der: root_der.clone(),
         expires_at: root.validity().not_after.timestamp(),
         fingerprint: fingerprint(root_der.as_ref()),
     };

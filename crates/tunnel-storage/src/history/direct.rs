@@ -8,8 +8,10 @@ use sqlx::{Any, Execute, FromRow, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 mod audit;
+mod provider_replay;
 mod recovery;
 pub(crate) use audit::SCHEMA as FLOW_DIRECT_PROVIDER_AUDIT_SCHEMA;
+pub(crate) use provider_replay::SCHEMA as FLOW_DIRECT_PROVIDER_REPLAY_SCHEMA;
 pub(crate) use recovery::SCHEMA as FLOW_DIRECT_REPORT_SCHEMA;
 
 const MINUTE_MS: i64 = 60_000;
@@ -46,6 +48,7 @@ pub struct DirectReportGrant<'a> {
     pub visitor: &'a str,
     pub deadline_ms: i64,
     pub limit_ms: i64,
+    pub provider_replay: bool,
 }
 
 #[derive(FromRow)]
@@ -98,6 +101,15 @@ impl Database {
             .bind(grant.limit_ms)
             .execute(&mut **tx)
             .await?;
+            if grant.provider_replay {
+                self.open_provider_replay(
+                    &mut tx,
+                    transfer.access_id,
+                    grant.deadline_ms,
+                    grant.limit_ms,
+                )
+                .await?;
+            }
         }
         self.add_direct(
             &mut tx,

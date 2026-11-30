@@ -15,7 +15,9 @@ pub(crate) struct Peer {
     pub(crate) candidates: bool,
     pub(crate) managed: bool,
     pub(crate) audit: bool,
+    pub(crate) replay: bool,
     pub(crate) reuse: bool,
+    pub(crate) signed_lease: bool,
 }
 
 impl Peer {
@@ -36,7 +38,9 @@ impl Peer {
             candidates: capabilities.p2p_candidates,
             managed: capabilities.p2p_managed,
             audit: capabilities.p2p_provider_audit,
+            replay: capabilities.p2p_provider_replay,
             reuse: capabilities.p2p_reuse,
+            signed_lease: capabilities.p2p_signed_lease,
         }
     }
 }

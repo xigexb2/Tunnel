@@ -73,6 +73,10 @@ pub(super) async fn upgrade_with_capabilities(
     }
     if uri.path() == CONTROL || caps.p2p_traffic {
         request.headers_mut().insert(
+            tunnel_protocol::p2p::lease::HEADER,
+            HeaderValue::from_static("1"),
+        );
+        request.headers_mut().insert(
             tunnel_protocol::p2p::CANDIDATES_HEADER,
             HeaderValue::from_static("1"),
         );
@@ -88,6 +92,10 @@ pub(super) async fn upgrade_with_capabilities(
     if uri.path() == CONTROL {
         request.headers_mut().insert(
             tunnel_protocol::p2p::PROVIDER_AUDIT_HEADER,
+            HeaderValue::from_static("1"),
+        );
+        request.headers_mut().insert(
+            tunnel_protocol::p2p::PROVIDER_REPLAY_HEADER,
             HeaderValue::from_static("1"),
         );
     }
@@ -139,6 +147,12 @@ pub(super) async fn upgrade_with_capabilities(
             HeaderValue::from_static("1"),
         );
     }
+    if caps.p2p_prewarm {
+        request.headers_mut().insert(
+            tunnel_protocol::p2p::PREWARM_HEADER,
+            HeaderValue::from_static("1"),
+        );
+    }
     if let Some(attempt) = caps.p2p_attempt {
         request.headers_mut().insert(
             tunnel_protocol::p2p::ATTEMPT_HEADER,
@@ -173,6 +187,14 @@ pub(super) async fn upgrade_with_capabilities(
         "网关未确认原生协议版本"
     );
     let generation = peer_generation(response.headers())?;
+    ensure!(
+        !caps.p2p_prewarm
+            || response
+                .headers()
+                .get(tunnel_protocol::p2p::PREWARM_HEADER)
+                .is_some_and(|value| value == "1"),
+        "网关未确认 XTCP 预热能力"
+    );
     if uri.path() == CONTROL && caps.udp_session {
         tracing::info!(peer_generation = generation, "已协商网关兼容代次");
     }

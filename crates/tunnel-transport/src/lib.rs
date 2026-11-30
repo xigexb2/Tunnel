@@ -57,8 +57,8 @@ pub async fn connect_visitor(
 }
 mod oidc_token;
 pub use client_websocket::{
-    connect, connect_control, connect_p2p_backoff, connect_p2p_fallback, connect_p2p_visit,
-    connect_with_udp,
+    connect, connect_control, connect_p2p_backoff, connect_p2p_fallback, connect_p2p_prewarm,
+    connect_p2p_visit, connect_with_udp,
 };
 pub use compatibility::{
     PeerGenerationError, check_generation, generation_header, peer_generation, version_window,

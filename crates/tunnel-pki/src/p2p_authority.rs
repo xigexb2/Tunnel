@@ -1,107 +1,20 @@
 //! 为已授权 XTCP 会话签发用途隔离的短期证书
 
-use super::{certificates, named_ca, now, write_new};
-use anyhow::{Context, Result, anyhow, ensure};
+use super::{Issuer, now};
+use anyhow::{Context, Result, ensure};
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, CertificateSigningRequestParams,
-    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, SanType,
+    CertificateParams, CertificateSigningRequestParams, ExtendedKeyUsagePurpose, KeyUsagePurpose,
+    SanType,
 };
-use std::{fs, io::ErrorKind, path::Path};
 use time::{Duration, OffsetDateTime};
-use x509_parser::prelude::parse_x509_certificate;
 
-pub struct P2pAuthority {
-    key: KeyPair,
-    certificate: Certificate,
-    root: Vec<u8>,
-    expires_at: i64,
-}
-
-impl P2pAuthority {
-    pub fn open(data: &Path) -> Result<Self> {
-        let path = data.join("p2p-authority.pem");
-        match fs::metadata(&path) {
-            Ok(_) => return Self::load(&path),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-        let key = KeyPair::generate()?;
-        let mut params = named_ca("xigexb P2P Authority", 180, &key);
-        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-        params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
-        let certificate = params.self_signed(&key)?;
-        let temporary = data.join(format!(".p2p-authority-{}", super::random_secret()));
-        write_new(
-            &temporary,
-            format!("{}{}", certificate.pem(), key.serialize_pem()).as_bytes(),
-        )?;
-        let result = fs::hard_link(&temporary, &path);
-        let removed = fs::remove_file(&temporary);
-        match result {
-            Ok(()) => {
-                #[cfg(unix)]
-                fs::File::open(data)?.sync_all()?;
-            }
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-        removed?;
-        Self::load(&path)
+impl Issuer {
+    /// 信令将部署根签署的当前中间 CA 绑定到本次直连。
+    pub fn p2p_trust_anchor(&self) -> &[u8] {
+        self.certificate_der.as_ref()
     }
 
-    fn load(path: &Path) -> Result<Self> {
-        let metadata = fs::symlink_metadata(path)?;
-        ensure!(
-            metadata.is_file() && metadata.len() <= 16 * 1024,
-            "XTCP 签发材料无效"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            ensure!(
-                metadata.permissions().mode() & 0o077 == 0,
-                "XTCP 签发材料只能由运行账号访问"
-            );
-        }
-        let bundle = fs::read_to_string(path).context("读取 XTCP 签发材料")?;
-        let roots = certificates(&bundle)?;
-        ensure!(roots.len() == 1, "XTCP 签发材料只能包含一个根");
-        let root = roots[0].clone();
-        let (_, parsed) =
-            parse_x509_certificate(root.as_ref()).map_err(|_| anyhow!("XTCP 签发证书格式无效"))?;
-        let key_pem = bundle
-            .find("-----BEGIN PRIVATE KEY-----")
-            .context("XTCP 签发材料缺少 PKCS 8 私钥")?;
-        let key = KeyPair::from_pem(&bundle[key_pem..])?;
-        ensure!(
-            parsed.is_ca()
-                && parsed.subject() == parsed.issuer()
-                && parsed.verify_signature(None).is_ok()
-                && parsed.validity().is_valid()
-                && parsed.public_key().raw == key.public_key_der()
-                && parsed.subject().iter_common_name().any(|field| {
-                    field
-                        .as_str()
-                        .is_ok_and(|name| name.starts_with("xigexb P2P Authority "))
-                }),
-            "XTCP 签发证书与私钥不对应或已失效"
-        );
-        let expires_at = parsed.validity().not_after.timestamp();
-        let params = CertificateParams::from_ca_cert_der(&root)?;
-        let certificate = params.self_signed(&key)?;
-        Ok(Self {
-            root: root.as_ref().to_vec(),
-            expires_at,
-            key,
-            certificate,
-        })
-    }
-
-    pub fn root(&self) -> &[u8] {
-        &self.root
-    }
-
-    pub fn issue(
+    pub fn issue_p2p(
         &self,
         request: &str,
         device: &str,

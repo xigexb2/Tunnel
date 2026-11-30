@@ -1,7 +1,7 @@
 //! 两端分别采集成功写入对侧的应用字节，提供端的末次样本用于核对。
 
-use super::deadline;
-use anyhow::{Context, Result, bail, ensure};
+use super::lease::LeaseState;
+use anyhow::{Context, Result, bail};
 use std::{
     io,
     pin::Pin,
@@ -13,7 +13,6 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     time::{Instant, MissedTickBehavior, interval, interval_at, sleep_until, timeout},
 };
-use tunnel_pki as pki;
 use tunnel_protocol::{Request, Response, p2p::TRAFFIC_INTERVAL};
 use tunnel_transport::{self as wire, Socket};
 
@@ -79,10 +78,10 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Meter<'_, T> {
 
 pub(super) async fn signal(
     control: &mut Socket,
-    mut expires: i64,
+    lease: &mut LeaseState,
     counters: Option<&Counts>,
 ) -> Result<()> {
-    let mut until = deadline(expires)?;
+    let guard = lease.guard();
     let mut wall_clock = interval(CLOCK_CHECK);
     let mut sample = interval_at(Instant::now() + TRAFFIC_INTERVAL, TRAFFIC_INTERVAL);
     sample.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -90,19 +89,12 @@ pub(super) async fn signal(
     loop {
         tokio::select! {
             biased;
-            _ = sleep_until(until) => bail!("XTCP 直连租约已过期"),
+            _ = sleep_until(guard.deadline()) => bail!("XTCP 直连租约已过期"),
             _ = wall_clock.tick() => {
-                ensure!(expires > pki::now(), "XTCP 直连租约已过期");
+                guard.check()?;
             }
             message = wire::control_value(control) => {
-                let Some(Response::P2pLease { expires_at }) = message? else {
-                    bail!("XTCP 续租信令已结束");
-                };
-                ensure!(expires_at >= expires && expires > pki::now(), "XTCP 续租代次无效");
-                if expires_at > expires {
-                    expires = expires_at;
-                    until = deadline(expires_at)?;
-                }
+                lease.update(message?)?;
             }
             _ = sample.tick(), if counters.is_some() => {
                 let current = counters.map_or(last, Counts::snapshot);
@@ -120,7 +112,7 @@ pub(super) async fn finish(control: &mut Socket, counts: (u64, u64)) -> Result<(
         submit(control, counts, true).await?;
         loop {
             match wire::control_value(control).await? {
-                Some(Response::P2pLease { .. }) => (),
+                Some(Response::P2pLease { .. } | Response::P2pSignedLease { .. }) => (),
                 Some(Response::P2pTrafficRecorded) => return Ok(()),
                 _ => bail!("服务端未确认 XTCP 流量入库"),
             }

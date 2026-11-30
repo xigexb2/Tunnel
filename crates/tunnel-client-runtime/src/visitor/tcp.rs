@@ -4,7 +4,10 @@ use super::{VisitRoute, open, ready};
 use crate::p2p::{self, Backoff};
 use anyhow::{Context, Result};
 use std::time::Duration;
-use tokio::net::TcpStream;
+use tokio::{
+    net::TcpStream,
+    time::{Instant, timeout_at},
+};
 use tunnel_device_identity::{ActiveIdentity, Config};
 use tunnel_protocol::{Kind, PrivateKind, Request, managed_visitors, p2p::BackoffReason};
 use tunnel_transport::{self as wire, Socket};
@@ -37,36 +40,43 @@ pub(super) async fn forward(
         && !id.tls.uses_upstream_proxy()
         && let Some(authorization) = direct_auth
     {
-        let identity = tunnel_pki::fingerprint(id.identity.chain.as_bytes());
-        if let Some(application) = reusable.open(&identity).await {
-            return application.bridge(tcp).await;
-        }
         let policy = managed
             .and_then(|entry| entry.xtcp_retry)
             .unwrap_or_default();
+        let budget = route
+            .fallback
+            .as_ref()
+            .map_or(u64::from(policy.direct_timeout_ms), |fallback| {
+                fallback.direct_timeout_ms
+            });
+        let deadline = Instant::now() + Duration::from_millis(budget);
+        let Ok(negotiation) = timeout_at(deadline, reusable.negotiation.read()).await else {
+            let socket = relay(endpoint, id, route, None, None).await?;
+            return wire::tcp_bridge(socket, tcp).await;
+        };
+        let identity = tunnel_pki::fingerprint(id.identity.chain.as_bytes());
+        if let Some(application) = reusable.open(&identity).await {
+            drop(negotiation);
+            return application.bridge(tcp).await;
+        }
         match backoff.start(policy) {
             Ok(mut probe) => {
                 // 只有同一映射的自动中继可以与这次直连关联。
                 let related = route.fallback.is_none().then(|| Uuid::new_v4().to_string());
-                let budget = route
-                    .fallback
-                    .as_ref()
-                    .map_or(u64::from(policy.direct_timeout_ms), |fallback| {
-                        fallback.direct_timeout_ms
-                    });
                 match p2p::visit(
                     endpoint,
-                    id,
+                    (id, &config.root),
                     &route.path,
                     authorization,
                     related.as_deref(),
-                    Duration::from_millis(budget),
+                    deadline.saturating_duration_since(Instant::now()),
                 )
                 .await
                 {
                     Ok(direct) if direct.connection.is_some() && probe.ready() => {
                         match reusable.insert(direct, identity, config.clone()).await {
                             Ok(application) => {
+                                drop(negotiation);
                                 let result = application.bridge(tcp).await;
                                 if result.is_err() {
                                     probe.failed();
@@ -81,6 +91,7 @@ pub(super) async fn forward(
                         }
                     }
                     Ok(direct) if probe.ready() => {
+                        drop(negotiation);
                         let result = direct.bridge(tcp, Some(config)).await;
                         if result.is_err() {
                             probe.failed();

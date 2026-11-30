@@ -83,9 +83,16 @@ pub(super) struct Exchange {
     pub(super) pin: Option<String>,
     pub(super) bandwidth: Option<BandwidthPolicy>,
     pub(super) reuse: bool,
+    pub(super) lease: Option<super::lease::Verifier>,
 }
 
-pub(super) async fn exchange(control: &mut Socket, identity: Identity) -> Result<Exchange> {
+pub(super) async fn exchange(
+    control: &mut Socket,
+    root: &str,
+    local: &tunnel_device_identity::ActiveIdentity,
+    expected_path: Option<&str>,
+    role: tunnel_protocol::p2p::lease::Audience,
+) -> Result<Exchange> {
     let (endpoint, ticket, candidates) = match wire::receive(control).await? {
         Response::P2pProbe { endpoint, ticket } => (endpoint, ticket, false),
         Response::P2pProbeCandidates { endpoint, ticket } => (endpoint, ticket, true),
@@ -115,7 +122,7 @@ pub(super) async fn exchange(control: &mut Socket, identity: Identity) -> Result
         wire::send(control, &Request::P2pCandidates { report }).await?;
     }
     let mut key = None;
-    let (id, address, report, trust, pin, bandwidth, identity, reuse) = loop {
+    let (id, address, report, trust, pin, bandwidth, identity, reuse, lease) = loop {
         match receive_peer(control, &udp, endpoint, &answer).await? {
             Response::P2pRequestCertificate if key.is_none() => {
                 let (private_key, csr) = tunnel_pki::make_csr(None)?;
@@ -125,6 +132,20 @@ pub(super) async fn exchange(control: &mut Socket, identity: Identity) -> Result
             Response::P2pManagedPeer { peer } => {
                 let key = key.context("缺少 XTCP 签发私钥")?;
                 ensure!(peer.peer_fingerprint.len() == 43, "XTCP 对端指纹格式无效");
+                tunnel_pki::verify_p2p_anchor(root, &peer.root)?;
+                let lease = peer
+                    .signed_lease
+                    .map(|offer| {
+                        super::lease::Verifier::bind(
+                            *offer,
+                            local,
+                            peer.access_id,
+                            expected_path,
+                            (&peer.certificate, &peer.peer_fingerprint),
+                            role,
+                        )
+                    })
+                    .transpose()?;
                 let identity = Identity::managed(&key, peer.certificate)?;
                 break (
                     peer.access_id,
@@ -135,32 +156,7 @@ pub(super) async fn exchange(control: &mut Socket, identity: Identity) -> Result
                     peer.policy,
                     identity,
                     peer.reuse,
-                );
-            }
-            Response::P2pPeer {
-                access_id,
-                address,
-                trust,
-            } if key.is_none() => {
-                break (
-                    access_id,
-                    address,
-                    CandidateReport::default(),
-                    trust,
-                    None,
-                    None,
-                    identity,
-                    false,
-                );
-            }
-            Response::P2pPeerCandidates {
-                access_id,
-                address,
-                report,
-                trust,
-            } if key.is_none() && candidates => {
-                break (
-                    access_id, address, report, trust, None, None, identity, false,
+                    lease,
                 );
             }
             Response::Error { message } => bail!("{message}"),
@@ -176,6 +172,7 @@ pub(super) async fn exchange(control: &mut Socket, identity: Identity) -> Result
         pin,
         bandwidth,
         reuse,
+        lease,
     })
 }
 

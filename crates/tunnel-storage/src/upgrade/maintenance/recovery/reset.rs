@@ -56,6 +56,7 @@ pub(super) async fn reset(
          WHERE status IN ('waiting_client','verifying','draining','needs_attention')",
         "UPDATE visitor_access SET enabled=0 WHERE enabled<>0",
         "DELETE FROM flow_direct_report_grants",
+        "DELETE FROM flow_direct_provider_replay",
         "UPDATE private_access_grants SET revoked=1 WHERE revoked=0",
         "UPDATE private_route_access SET digest=''",
         "UPDATE mapping_config_changes SET phase='failed',detail='secure_recovery' WHERE phase IN ('pending','committed')",

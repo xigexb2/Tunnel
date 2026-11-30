@@ -51,7 +51,7 @@ pub(crate) struct RunArgs {
     /// 可选的独立设备注册入口
     #[arg(long)]
     enroll: Option<SocketAddr>,
-    /// 报名客户端根 CA 文件，优先于新部署生成的托管报名根
+    /// 报名客户端根 CA 文件，优先于托管材料中的公开报名根
     #[arg(long, requires = "enroll")]
     enrollment_client_ca: Option<PathBuf>,
     /// 独立 QUIC 工作连接监听地址

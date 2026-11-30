@@ -72,10 +72,30 @@ pub async fn connect_p2p_visit(
     tls: &ClientConnector,
     attempt: Option<&str>,
 ) -> Result<(Socket, bool)> {
+    p2p_visit(endpoint, path, tls, attempt, false).await
+}
+
+/// 网关确认预热模式后才发送本次直连的业务访问请求。
+pub async fn connect_p2p_prewarm(
+    endpoint: &str,
+    path: &str,
+    tls: &ClientConnector,
+) -> Result<(Socket, bool)> {
+    p2p_visit(endpoint, path, tls, None, true).await
+}
+
+async fn p2p_visit(
+    endpoint: &str,
+    path: &str,
+    tls: &ClientConnector,
+    attempt: Option<&str>,
+    p2p_prewarm: bool,
+) -> Result<(Socket, bool)> {
     let caps = Capabilities {
         p2p_traffic: true,
         p2p_path_selection: true,
         p2p_attempt: attempt,
+        p2p_prewarm,
         ..Capabilities::default()
     };
     connect_with_capabilities(endpoint, path, tls, caps).await
@@ -145,6 +165,7 @@ struct Capabilities<'a> {
     p2p: bool,
     p2p_traffic: bool,
     p2p_path_selection: bool,
+    p2p_prewarm: bool,
     p2p_attempt: Option<&'a str>,
     p2p_backoff: Option<tunnel_protocol::p2p::BackoffReason>,
 }
