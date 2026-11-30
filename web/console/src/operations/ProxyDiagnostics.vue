@@ -2,10 +2,15 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError, type Device } from '../api'
 import { loadDiagnostics, type P2pProbeStage, type ProxyDiagnostic } from './api'
+import { describeRate, type DirectionRates, type ByteRate } from './bandwidth-fields'
 import LinkDiagnostics from './LinkDiagnostics.vue'
+import { relayLabels } from './mapping-fields'
+
+type Connections = Partial<Record<'connection_ingress' | 'connection_egress', ByteRate | null>>
+type DiagnosticWithLimits = ProxyDiagnostic & { bandwidth?: { supported: boolean; limits: DirectionRates & Connections } }
 
 const props = defineProps<{ devices: Device[]; canConfigure: boolean }>()
-const rows = ref<ProxyDiagnostic[]>()
+const rows = ref<DiagnosticWithLimits[]>()
 const filter = ref('')
 const ingress = ref<'all' | 'native' | 'visitor'>('all')
 const status = ref<'all' | 'attention' | 'active' | 'disabled'>('all')
@@ -16,6 +21,9 @@ const detailPath = ref<string>()
 const detail = computed(() => rows.value?.find(row => row.path === detailPath.value))
 const devices = computed(() => new Map(props.devices.map(device => [device.id, device])))
 const checkedTime = computed(() => checked.value && new Date(checked.value).toLocaleTimeString('zh-CN'))
+const provider = computed(() => detail.value && devices.value.get(detail.value.provider))
+const relaySupport = computed(() => provider.value?.relay_protocols?.map(protocol => relayLabels[protocol]).join('、'))
+const bandwidth = computed(() => detail.value?.bandwidth)
 let disposed = false
 
 const ingressOptions = [
@@ -215,10 +223,28 @@ onUnmounted(() => { disposed = true })
         <a-descriptions-item label="内网目标">
           {{ devices.get(detail.provider)?.label ?? detail.provider }} · <code>{{ detail.target }}</code>
         </a-descriptions-item>
+        <a-descriptions-item label="提供端控制连接">
+          <template v-if="provider?.online">
+            <div>在线 · 协商协议代次 {{ provider.peer_generation ?? '未上报' }}</div>
+            <div v-if="relaySupport">支持的工作中继 {{ relaySupport }}</div>
+            <div v-if="provider.default_relay_protocol">默认工作中继 {{ relayLabels[provider.default_relay_protocol] }}</div>
+            <div v-if="provider.certificate" class="hint">当前证书指纹 <code>{{ provider.certificate }}</code></div>
+          </template>
+          <span v-else>{{ provider ? '离线' : '当前空间暂无设备状态' }}</span>
+        </a-descriptions-item>
         <a-descriptions-item v-if="detail.visitor_count != null" label="启用的访问授权">{{ detail.visitor_count }} 个</a-descriptions-item>
         <a-descriptions-item label="中继 / 转发会话">
           活跃 {{ detail.active }} · 已建立 {{ detail.established }} · 工作连接准备失败 {{ detail.failed }}
           <div class="hint">这些数据统计进入工作连接阶段的请求。证书、映射授权和来源安全组在接入阶段校验。</div>
+        </a-descriptions-item>
+        <a-descriptions-item v-if="bandwidth?.supported" label="网关转发限速">
+          <div>映射共享入向 {{ describeRate(bandwidth.limits.ingress, '未设置映射限速') }}</div>
+          <div>映射共享出向 {{ describeRate(bandwidth.limits.egress, '未设置映射限速') }}</div>
+          <div v-if="bandwidth.limits.connection_ingress || bandwidth.limits.connection_egress">
+            {{ ['udp', 'sudp'].includes(detail.protocol) ? '单来源会话' : '单连接' }}入向
+            {{ describeRate(bandwidth.limits.connection_ingress, '继承设备默认值') }} · 出向
+            {{ describeRate(bandwidth.limits.connection_egress, '继承设备默认值') }}
+          </div>
         </a-descriptions-item>
         <a-descriptions-item v-if="detail.p2p" label="XTCP 直连">
           <div v-if="!detail.p2p.enabled">服务端未启用 UDP 探测，直连请求使用中继。</div>

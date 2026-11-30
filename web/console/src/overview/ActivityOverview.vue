@@ -46,14 +46,28 @@ watch(() => props.status, status => {
 const routes = computed(() => Object.values(props.status.route_metrics ?? {}))
 const active = computed(() => routes.value.reduce((sum, item) => sum + item.active, 0))
 const failed = computed(() => routes.value.reduce((sum, item) => sum + BigInt(item.failed), 0n))
-const issues = computed(() => props.mappings.filter(row => row.config_state === 'failed'
-  || (row.enabled && row.listening === false)).length)
-const pending = computed(() => props.mappings.filter(row => row.config_state === 'pending' || row.config_state === 'committed'))
+const mappingOverview = computed(() => {
+  let effective = 0
+  let failed = 0
+  let preparing = 0
+  let confirming = 0
+  const issues: Mapping[] = []
+  const pending: Mapping[] = []
+  for (const row of props.mappings) {
+    const listenerUnavailable = row.enabled && row.port != null && row.listening !== true
+    if (row.enabled && !listenerUnavailable) effective++
+    if (row.config_state === 'pending') preparing++
+    if (row.config_state === 'committed') confirming++
+    if (row.config_state === 'failed' || listenerUnavailable) {
+      failed++
+      if (issues.length < 8) issues.push(row)
+    } else if ((row.config_state === 'pending' || row.config_state === 'committed') && pending.length < 8) {
+      pending.push(row)
+    }
+  }
+  return { effective, failed, preparing, confirming, problems: [...issues, ...pending].slice(0, 8) }
+})
 const offline = computed(() => props.devices.filter(device => !device.online))
-const recentProblems = computed(() => [
-  ...props.mappings.filter(row => row.config_state === 'failed' || (row.enabled && row.listening === false)),
-  ...pending.value.filter(row => row.listening !== false || !row.enabled),
-].slice(0, 8))
 const stale = computed(() => props.observedAt !== undefined && now.value - props.observedAt >= 12_000)
 const sampleTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Shanghai' })
 const workLatency = computed(() => {
@@ -86,16 +100,24 @@ onUnmounted(() => clearInterval(timer))
     </div>
     <TunnelMetrics :status="status" />
     <div class="metrics overview-counts">
-      <a-statistic title="活跃连接" :value="active" />
-      <a-statistic title="当前进程失败建连" :value="format(failed)" />
-      <a-statistic title="配置或监听异常" :value="issues" />
-      <a-statistic title="待应用映射" :value="pending.length" />
+      <a-statistic title="有效映射" :value="mappingOverview.effective"
+        aria-label="有效映射，使用已启用的配置，原生端口须已监听" />
+      <a-statistic title="活跃转发会话" :value="active"
+        aria-label="活跃转发会话，统计经过网关的流量" />
+      <a-statistic title="工作连接准备失败" :value="format(failed)" />
+      <a-statistic title="配置或监听异常" :value="mappingOverview.failed" />
+      <div>
+        <a-statistic title="待同步配置" :value="mappingOverview.preparing + mappingOverview.confirming" />
+        <p v-if="mappingOverview.preparing || mappingOverview.confirming" class="work-latency-age">
+          待设备准备 {{ mappingOverview.preparing }} · 待设备确认 {{ mappingOverview.confirming }}
+        </p>
+      </div>
       <a-statistic title="离线设备" :value="offline.length" />
       <div>
-        <a-statistic title="最近工作连接耗时"
+        <a-statistic title="最近一次成功绑定耗时"
           :value="workLatency ? latencyNumber.format(workLatency.milliseconds) : '待采样'"
           :suffix="workLatency ? '毫秒' : undefined" />
-        <p v-if="workLatency" class="work-latency-age">提供端绑定 · {{ Math.floor(workLatency.age / 1000) }} 秒前</p>
+        <p v-if="workLatency" class="work-latency-age">网关下发工作请求至提供端绑定 · {{ Math.floor(workLatency.age / 1000) }} 秒前</p>
       </div>
     </div>
     <figure class="table-panel live-traffic">
@@ -116,17 +138,17 @@ onUnmounted(() => clearInterval(timer))
       </div>
       <p v-else class="traffic-empty">等待下一次采样</p>
     </figure>
-    <section v-if="recentProblems.length" class="table-panel overview-pending" aria-label="待处理配置">
+    <section v-if="mappingOverview.problems.length" class="table-panel overview-pending" aria-label="待处理配置">
       <header class="overview-toolbar">
         <h2>待处理配置</h2>
         <a-button size="small" @click="emit('failures')">查看失败履历</a-button>
       </header>
       <ul class="overview-problems">
-        <li v-for="row in recentProblems" :key="row.path">
+        <li v-for="row in mappingOverview.problems" :key="row.path">
           <a-button type="link" @click="emit('mapping', row)">{{ row.label }}</a-button>
           <code>{{ row.path }}</code>
           <MappingApplyStatus :config="row" />
-          <a-tag v-if="row.enabled && row.listening === false" color="orange">监听未就绪</a-tag>
+          <a-tag v-if="row.enabled && row.port != null && row.listening !== true" color="orange">监听未就绪</a-tag>
         </li>
       </ul>
     </section>
