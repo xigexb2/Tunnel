@@ -6,7 +6,7 @@
 
 **自身通信**用于 client / server 身份认证、心跳、配置和状态。控制连接在专用 WSS 端口建立。注册另用独立 WSS 端口及独立的报名 CA。
 
-**穿透业务**承载内网 TCP、UDP 等服务的数据。业务类型完整覆盖 FRP 的 TCP、UDP、HTTP、HTTPS、TCPMUX、STCP、SUDP、XTCP；业务中继的底层传输覆盖 tcp、kcp、quic、websocket、wss。原生链路 TLS 1.3 / mTLS 为强制基线，不能与业务 HTTPS 混淆；配置项存在不代表允许关闭。八类业务、底层传输、外部入口和内部目标是不同字段，不做一个混杂的“协议”下拉框。
+**穿透业务**承载内网 TCP、UDP 等服务的数据。目标业务类型为 TCP、UDP、HTTP、HTTPS、TCPMUX、STCP、SUDP、XTCP。目标工作中继传输为 TCP/TLS、KCP、QUIC、WS（内层 TLS）和 WSS，当前运行入口已提供 WSS、QUIC 和 KCP。原生链路 TLS 1.3 / mTLS 为强制基线，不能与业务 HTTPS 混淆；配置项存在不代表允许关闭。八类业务、底层传输、外部入口和内部目标是不同字段，不做一个混杂的“协议”下拉框。
 
 设备业务入口可在一个专用 WSS 端口（默认 8989）按 URL 路径分流到不同内网 TCP / UDP 端口。注册、控制、工作中继、Web 管理和公网应用仍使用各自的专用端口。
 
