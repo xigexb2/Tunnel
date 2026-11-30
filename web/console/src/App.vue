@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent } from 'vue'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
+import { delegatedRoleOptions } from './accounts/platform-roles'
 import { useConsoleWorkspace } from './useConsoleWorkspace'
 import BrandLogo from './brand/BrandLogo.vue'
 import { useConsoleTheme } from './brand/useConsoleTheme'
@@ -16,6 +17,8 @@ import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
 
 const MappingBandwidth = defineAsyncComponent(() => import('./operations/MappingBandwidth.vue'))
 const MappingQuota = defineAsyncComponent(() => import('./operations/MappingQuota.vue'))
+const MappingDisableDialog = defineAsyncComponent(() => import('./operations/MappingDisableDialog.vue'))
+const MappingVersionDialog = defineAsyncComponent(() => import('./operations/MappingVersionDialog.vue'))
 const DeviceBandwidth = defineAsyncComponent(() => import('./operations/DeviceBandwidth.vue'))
 const NativeRouteBackends = defineAsyncComponent(() => import('./operations/NativeRouteBackends.vue'))
 const PortResources = defineAsyncComponent(() => import('./ingress/PortResources.vue'))
@@ -40,12 +43,13 @@ const ActivityOverview = defineAsyncComponent(() => import('./overview/ActivityO
 
 const {
   state, panel, rotationDevice, dialog, error, busy, loginForm, newAccount, filter,
-  credentials, invite, change, canConfigure, isAdmin, titles, mapping, mappingProvider,
+  credentials, invite, change, canConfigure, isAdmin, canMaintain, titles, mapping, mappingProvider,
   ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, deviceAccess, deviceExtensions, deviceLog, deviceRuntime, detailMetrics, native,
   ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
   currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
   options, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
   openMapping, removeMapping, retryMapping, toggle, openRotation,
+  mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
 } = useConsoleWorkspace()
 const consoleTheme = useConsoleTheme()
 </script>
@@ -94,7 +98,7 @@ const consoleTheme = useConsoleTheme()
           <a-menu-item key="traffic">历史流量</a-menu-item>
           <a-menu-item key="audit">审计记录</a-menu-item>
           <a-menu-item key="configurationHistory">配置履历</a-menu-item>
-          <a-menu-item v-if="isAdmin" key="jobs">任务调度</a-menu-item>
+          <a-menu-item v-if="canMaintain" key="jobs">任务调度</a-menu-item>
           <a-menu-item key="notifications">告警与通知</a-menu-item>
           <a-menu-item v-if="isAdmin" key="accounts">账号与权限</a-menu-item>
         </a-menu>
@@ -146,6 +150,7 @@ const consoleTheme = useConsoleTheme()
               <vxe-column title="状态" width="105">
                 <template #default="{ row }">
                   <a-tag v-if="!row.enabled && ['pending', 'committed'].includes(row.config_state)" color="orange">待启用</a-tag>
+                  <a-tag v-else-if="!row.enabled && row.drain_until * 1000 > (state.statusObservedAt ?? Date.now())" color="orange">排空中</a-tag>
                   <a-tag v-else-if="!row.enabled">已停用</a-tag>
                   <a-tag v-else-if="row.listening === false" color="orange">监听失败</a-tag>
                   <a-tag v-else color="green">{{ row.port == null ? '已启用' : '监听中' }}</a-tag>
@@ -189,13 +194,13 @@ const consoleTheme = useConsoleTheme()
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" :can-configure="canConfigure" />
           <PortResources v-else-if="panel === 'ports' && isAdmin" :accounts="state.accounts" :native-enabled="Boolean(native)" />
           <SecurityGroups v-else-if="panel === 'security'" :can-configure="canConfigure" :mappings="state.mappings" />
-          <ProtocolCatalog v-else-if="panel === 'protocols'" :is-admin="isAdmin" />
+          <ProtocolCatalog v-else-if="panel === 'protocols'" :can-maintain="canMaintain" />
           <PublicIngress v-else-if="panel === 'public' && state.account" :account="state.account"
             :accounts="state.accounts" :devices="state.devices" :can-configure="canConfigure" @history="showConfigurationHistory" />
           <TrafficHistory v-else-if="panel === 'traffic' && state.account" :account="state.account" :accounts="state.accounts" :devices="state.devices" />
           <AuditHistory v-else-if="panel === 'audit'" />
           <ConfigurationHistory v-else-if="panel === 'configurationHistory'" :initial-filters="configurationFilters" />
-          <JobOperations v-else-if="panel === 'jobs' && isAdmin" />
+          <JobOperations v-else-if="panel === 'jobs' && canMaintain" />
           <NotificationCenter v-else-if="panel === 'notifications'" :can-configure="canConfigure" :is-admin="isAdmin"
             :devices="state.devices" :mappings="state.mappings" />
           <RotationCenter v-else-if="panel === 'rotation'" :key="rotationDevice ?? 'rotation'" :devices="state.devices"
@@ -216,7 +221,11 @@ const consoleTheme = useConsoleTheme()
     <DeviceLogs v-if="deviceLog" :key="deviceLog.id" :device="deviceLog" @close="deviceLog = undefined" />
     <DeviceRuntimeDetails v-if="deviceRuntime" :key="deviceRuntime.id" :device="deviceRuntime"
       @close="deviceRuntime = undefined" @logs="deviceLog = deviceRuntime; deviceRuntime = undefined" />
-    <a-modal :open="mappingDetail !== undefined" :title="mappingDetail?.label ?? '映射详情'" :footer="null" @cancel="mappingDetail = undefined">
+    <MappingDisableDialog v-if="disablingMapping && canConfigure" :key="disablingMapping.path" :mapping="disablingMapping"
+      @close="disablingMappingPath = undefined" @changed="perform(() => refresh(true))" />
+    <MappingVersionDialog v-if="versionMapping" :key="versionMapping.path" :mapping="versionMapping" :can-configure="canConfigure"
+      @close="mappingVersionsPath = undefined" @changed="perform(() => refresh(true))" />
+    <a-modal :open="mappingDetail !== undefined && !versionMapping && !disablingMapping" :title="mappingDetail?.label ?? '映射详情'" :footer="null" @cancel="mappingDetail = undefined">
       <a-descriptions v-if="mappingDetail" :column="1" size="small" bordered>
         <a-descriptions-item label="外部入口">{{ mappingDetail.port == null ? mappingDetail.path : publicPort(mappingDetail.port) }}</a-descriptions-item>
         <a-descriptions-item label="内网目标">{{ mappingDetail.target }}</a-descriptions-item>
@@ -225,8 +234,14 @@ const consoleTheme = useConsoleTheme()
         <a-descriptions-item label="配置生效">
           <MappingApplyStatus :config="mappingDetail" detail />
           <a-button type="link" @click="showConfigurationHistory({ kind: 'mapping', resource: mappingDetail.path })">配置履历</a-button>
+          <a-button type="link" @click="mappingVersionsPath = mappingDetail.path">历史版本</a-button>
           <a-button v-if="canConfigure && mappingDetail.config_state === 'failed' && mappingDetail.desired_mapping" type="link"
             :disabled="busy" @click="openMapping(mappingDetail)">编辑并重试</a-button>
+        </a-descriptions-item>
+        <a-descriptions-item v-if="mappingDetail.drain_until && mappingDetail.drain_until * 1000 > (state.statusObservedAt ?? Date.now())" label="排空截止">
+          {{ new Date(mappingDetail.drain_until * 1000).toLocaleString('zh-CN') }}
+          <a-button v-if="canConfigure && !mappingDetail.enabled" type="link" danger
+            @click="disablingMappingPath = mappingDetail.path">立即结束排空</a-button>
         </a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.port != null && (mappingDetail.kind === 'tcp' || mappingDetail.kind === 'udp')" label="PROXY protocol">
           {{ mappingDetail.proxy_protocol ?? '关闭' }}
@@ -297,7 +312,7 @@ const consoleTheme = useConsoleTheme()
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">
         <a-form-item label="账号"><a-input v-model:value="newAccount.username" placeholder="3 至 40 位小写字母、数字、短横线或下划线" /></a-form-item>
-        <a-form-item label="角色"><a-select v-model:value="newAccount.role" :options="[{ label: '操作员', value: 'operator' }, { label: '只读', value: 'viewer' }]" /></a-form-item>
+        <a-form-item label="角色"><a-select v-model:value="newAccount.role" :options="delegatedRoleOptions" /></a-form-item>
         <a-form-item label="临时密码"><a-input-password v-model:value="newAccount.password" autocomplete="new-password" /></a-form-item>
       </a-form>
       <a-form v-else :model="change" layout="vertical" @finish="submit">

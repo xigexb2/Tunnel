@@ -1,6 +1,20 @@
 import { defineStore } from 'pinia'
 import { ApiError, api, setConsoleProject, type Account, type Device, type Mapping, type Project, type Status } from './api'
 
+function emptyStatus(): Status {
+  return {
+    online: 0,
+    work_latency: null,
+    native: null,
+    route_metrics: {},
+    upload: '0',
+    download: '0',
+    udp_active: 0,
+    datagrams_up: '0',
+    datagrams_down: '0',
+  }
+}
+
 export const useConsole = defineStore('console', {
   state: () => ({
     phase: 'loading' as 'loading' | 'login' | 'change' | 'ready' | 'error',
@@ -8,7 +22,7 @@ export const useConsole = defineStore('console', {
     projects: [] as Project[],
     project: undefined as string | undefined,
     accounts: [] as Account[],
-    status: { online: 0, upload: '0', download: '0' } as Status,
+    status: emptyStatus(),
     statusObservedAt: undefined as number | undefined,
     statusRequestMs: undefined as number | undefined,
     devices: [] as Device[],
@@ -23,7 +37,7 @@ export const useConsole = defineStore('console', {
       this.accounts = []
       this.devices = []
       this.mappings = []
-      this.status = { online: 0, upload: '0', download: '0' }
+      this.status = emptyStatus()
       this.statusObservedAt = undefined
       this.statusRequestMs = undefined
       this.phase = 'login'
@@ -34,7 +48,7 @@ export const useConsole = defineStore('console', {
       this.project = id
       this.devices = []
       this.mappings = []
-      this.status = { online: 0, upload: '0', download: '0' }
+      this.status = emptyStatus()
       this.statusObservedAt = undefined
       this.statusRequestMs = undefined
     },

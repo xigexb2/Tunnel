@@ -1,0 +1,141 @@
+// 由服务端 OpenAPI 定义生成，请运行 pnpm generate:api 更新。
+
+export type Account = {
+  enabled: boolean
+  must_change: boolean
+  revision: Decimal
+  role: AccountRole
+  username: string
+}
+
+export type AccountRole = ("admin" | "maintainer" | "operator" | "viewer")
+
+export type ConsoleSnapshot = {
+  devices: Array<Device>
+  mappings: Array<Mapping>
+  status: Status
+}
+
+export type Decimal = string
+
+export type Device = {
+  capabilities: ((DeviceCapabilities) | (null))
+  certificate: (string | null)
+  default_relay_compression: (boolean | null)
+  default_relay_protocol: ((RelayProtocol) | (null))
+  id: string
+  label: string
+  online: boolean
+  peer_generation: (number | null)
+  profile: ((DeviceProfile) | (null))
+  relay_protocols: Array<RelayProtocol>
+  role: DeviceRole
+  rotate: boolean
+}
+
+export type DeviceCapabilities = {
+  config_snapshot: boolean
+  p2p: boolean
+  proxy_protocol: boolean
+  udp_session: boolean
+}
+
+export type DeviceProfile = {
+  annotations: Record<string, string>
+  feature_gates: Record<string, boolean>
+  metadata: Record<string, string>
+}
+
+export type DeviceRole = ("provider" | "visitor")
+
+export type Error = {
+  code?: string
+  error: string
+  field_errors?: Record<string, string>
+  trace_id?: string
+}
+
+export type Mapping = ((MappingInput) & (MappingConfigVersion) & (MappingRelay) & ({
+  drain_until?: (number | null)
+  effective_relay_compression: (boolean | null)
+  effective_relay_protocol: ((RelayProtocol) | (null))
+  listening?: boolean
+  relay_protocol_source: ("mapping" | "provider")
+}))
+
+export type MappingConfigVersion = {
+  applied_revision: Decimal
+  config_error: (string | null)
+  config_state: ("pending" | "committed" | "applied" | "failed")
+  desired_mapping?: ((MappingInput) | (null))
+  desired_revision: Decimal
+  operation_id: (string | null)
+}
+
+export type MappingInput = {
+  enabled: boolean
+  kind: ("tcp" | "udp" | "stcp" | "sudp" | "xtcp")
+  label: string
+  path: string
+  port?: number
+  provider: string
+  proxy_protocol?: ("v1" | "v2" | null)
+  relay_compression?: (boolean | null)
+  relay_protocol?: ((RelayProtocol) | (null))
+  target: string
+  udp_policy?: {
+    responses: number
+    timeout_ms: number
+  }
+  visitor?: string
+}
+
+export type MappingRelay = {
+  effective_relay_compression?: (boolean | null)
+  effective_relay_protocol?: ((RelayProtocol) | (null))
+  relay_compression?: (boolean | null)
+  relay_protocol?: ((RelayProtocol) | (null))
+  relay_protocol_source?: ("mapping" | "provider")
+}
+
+export type NativeIngressStatus = {
+  address: string
+  max_ports_per_provider: number
+  ports: Array<[number, number]>
+}
+
+export type Project = {
+  id: string
+  name: string
+  owner: string
+  role: ("owner" | "editor" | "viewer")
+}
+
+export type RelayProtocol = ("tcp" | "kcp" | "quic" | "websocket" | "wss")
+
+export type RouteMetrics = {
+  active: number
+  datagrams_down: Decimal
+  datagrams_up: Decimal
+  download: Decimal
+  established: Decimal
+  failed: Decimal
+  upload: Decimal
+}
+
+export type Status = {
+  datagrams_down: Decimal
+  datagrams_up: Decimal
+  download: Decimal
+  native: ((NativeIngressStatus) | (null))
+  online: number
+  route_metrics: Record<string, RouteMetrics>
+  udp_active: number
+  upload: Decimal
+  work_latency: ((WorkLatency) | (null))
+}
+
+export type WorkLatency = {
+  age_ms: number
+  milliseconds: number
+}

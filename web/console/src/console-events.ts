@@ -1,10 +1,4 @@
-import { ApiError, projectRequest, type Device, type Mapping, type Status } from './api'
-
-export type ConsoleSnapshot = {
-  status: Status
-  devices: Device[]
-  mappings: Mapping[]
-}
+import { ApiError, projectRequest, type ConsoleSnapshot } from './api'
 
 type Updates = {
   snapshot: (value: ConsoleSnapshot) => void

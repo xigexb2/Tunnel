@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build"
+    "build": "vue-tsc --noEmit && vite build",
+    "generate:api": "node scripts/generate-api.mjs"
   },
   "dependencies": {
     "@vxe-ui/core": "4.5.11",

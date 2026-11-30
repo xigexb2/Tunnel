@@ -2,13 +2,12 @@
 import { computed, reactive, ref } from 'vue'
 import { message, Radio } from 'ant-design-vue'
 import { ApiError, api, type Account } from '../api'
+import { delegatedRoleOptions, platformRoleLabels, type DelegatedPlatformRole } from './platform-roles'
 
 const props = defineProps<{ accounts: Account[] }>()
 const emit = defineEmits<{ changed: [] }>()
-const roles = { admin: '管理员', operator: '操作员', viewer: '只读' }
-const roleOptions = [{ label: roles.operator, value: 'operator' }, { label: roles.viewer, value: 'viewer' }]
 const editing = ref<Account>()
-const form = reactive({ login: 'allowed' as 'allowed' | 'disabled', role: 'operator' as 'operator' | 'viewer', password: '', replacement: '' })
+const form = reactive({ login: 'allowed' as 'allowed' | 'disabled', role: 'operator' as DelegatedPlatformRole, password: '', replacement: '' })
 const busy = ref(false)
 const error = ref('')
 const conflict = ref(false)
@@ -70,7 +69,7 @@ async function save() {
 <template>
   <vxe-table :data="props.accounts" stripe :row-config="{ keyField: 'username' }">
     <vxe-column field="username" title="账号" min-width="140" />
-    <vxe-column title="角色" width="130"><template #default="{ row }">{{ roles[row.role as keyof typeof roles] }}</template></vxe-column>
+    <vxe-column title="角色" width="130"><template #default="{ row }">{{ platformRoleLabels[row.role as keyof typeof platformRoleLabels] }}</template></vxe-column>
     <vxe-column title="登录状态" width="150"><template #default="{ row }">
       <a-tag v-if="row.enabled === false" color="red">已停用</a-tag>
       <a-tag v-else :color="row.must_change ? 'orange' : 'green'">{{ row.must_change ? '待首次改密' : '已启用' }}</a-tag>
@@ -85,7 +84,7 @@ async function save() {
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <a-form layout="vertical" @finish="save">
       <a-form-item label="角色" html-for="account-editor-role">
-        <a-select id="account-editor-role" v-model:value="form.role" :options="roleOptions" :disabled="busy" />
+        <a-select id="account-editor-role" v-model:value="form.role" :options="delegatedRoleOptions" :disabled="busy" />
       </a-form-item>
       <a-form-item label="登录状态" html-for="account-login-allowed">
         <Radio.Group v-model:value="form.login" name="account-editor-login" :disabled="busy">

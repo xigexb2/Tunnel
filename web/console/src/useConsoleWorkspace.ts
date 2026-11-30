@@ -1,6 +1,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { ApiError, api, type Device, type Mapping, type MappingConfigVersion, type MappingInput } from './api'
+import { canConfigurePersonal, canMaintainPlatform, type DelegatedPlatformRole } from './accounts/platform-roles'
 import { followConsoleEvents } from './console-events'
 import type { ConfigurationFilters } from './history/configuration/api'
 import { useConsole } from './store'
@@ -14,15 +15,18 @@ export function useConsoleWorkspace() {
   const error = ref('')
   const busy = ref(false)
   const loginForm = reactive({ username: 'admin', password: '' })
-  const newAccount = reactive({ username: '', password: '', role: 'operator' })
+  const newAccount = reactive<{ username: string; password: string; role: DelegatedPlatformRole }>({
+    username: '', password: '', role: 'operator',
+  })
   const filter = ref('')
   const credentials = ref<{ id: string; token: string } | null>(null)
   const invite = reactive({ label: '', role: 'provider' })
   const change = reactive({ current: '', password: '' })
   const canConfigure = computed(() => state.project
     ? state.projects.some(item => item.id === state.project && item.role !== 'viewer')
-    : state.account?.role === 'admin' || state.account?.role === 'operator')
+    : canConfigurePersonal(state.account?.role))
   const isAdmin = computed(() => !state.project && state.account?.role === 'admin')
+  const canMaintain = computed(() => !state.project && canMaintainPlatform(state.account?.role))
   const titles = {
     overview: '运行概览',
     mappings: '穿透映射', devices: '设备与证书', accounts: '账号与权限',
@@ -39,6 +43,10 @@ export function useConsoleWorkspace() {
   const udpMode = ref<'session' | 'request'>('session')
   const udpPolicy = reactive({ responses: 1, timeout_ms: 3000 })
   const mappingDetailPath = ref<string>()
+  const mappingVersionsPath = ref<string>()
+  const disablingMappingPath = ref<string>()
+  const versionMapping = computed(() => state.mappings.find(row => row.path === mappingVersionsPath.value))
+  const disablingMapping = computed(() => state.mappings.find(row => row.path === disablingMappingPath.value))
   const mappingDetail = computed({
     get: () => state.mappings.find(row => row.path === mappingDetailPath.value),
     set: (row: Mapping | undefined) => { mappingDetailPath.value = row?.path },
@@ -54,6 +62,8 @@ export function useConsoleWorkspace() {
   })
   watch([() => state.account?.username, () => state.project], () => {
     mappingDetail.value = undefined
+    mappingVersionsPath.value = undefined
+    disablingMappingPath.value = undefined
     deviceBandwidth.value = undefined
     deviceAccess.value = undefined
     deviceExtensions.value = undefined
@@ -306,6 +316,10 @@ export function useConsoleWorkspace() {
   function toggle(row: Mapping, enabled?: boolean) {
     const activating = row.config_state === 'pending' || row.config_state === 'committed'
     const next = enabled ?? !(row.enabled || (activating && row.desired_mapping?.enabled))
+    if (!next) {
+      disablingMappingPath.value = row.path
+      return
+    }
     return perform(async () => {
       const saved = await api<Partial<MappingConfigVersion>>('/mappings' + row.path, 'PATCH', { enabled: next })
       if (saved.config_state === 'pending' || saved.config_state === 'committed') {
@@ -322,11 +336,12 @@ export function useConsoleWorkspace() {
 
   return {
     state, panel, rotationDevice, dialog, error, busy, loginForm, newAccount, filter,
-    credentials, invite, change, canConfigure, isAdmin, titles, mapping, mappingProvider,
+    credentials, invite, change, canConfigure, isAdmin, canMaintain, titles, mapping, mappingProvider,
     ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, deviceAccess, deviceExtensions, deviceLog, deviceRuntime, detailMetrics, native,
     ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
     currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
     options, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
     openMapping, removeMapping, retryMapping, toggle, openRotation,
+    mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
   }
 }

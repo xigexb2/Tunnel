@@ -3,7 +3,7 @@ import { onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
 import { message } from 'ant-design-vue'
 import { clearProtocolLabel, protocolCatalog, saveProtocolLabel, type ProtocolEntry, type ProtocolLabel } from './protocol-api'
 
-const props = defineProps<{ isAdmin: boolean }>()
+const props = defineProps<{ canMaintain: boolean }>()
 const entries = shallowRef<ProtocolEntry[]>()
 const busy = ref(false)
 const error = ref('')
@@ -28,7 +28,7 @@ async function refresh() {
 }
 
 function edit(entry: ProtocolEntry) {
-  if (!props.isAdmin || busy.value) return
+  if (!props.canMaintain || busy.value) return
   editing.value = entry
   draft.label = entry.label_override?.label ?? ''
   draft.enabled = entry.label_override?.enabled ?? true
@@ -37,7 +37,7 @@ function edit(entry: ProtocolEntry) {
 
 async function applyLabel(clear = false) {
   const entry = editing.value
-  if (!props.isAdmin || !entry || saving.value) return
+  if (!props.canMaintain || !entry || saving.value) return
   const label = draft.label.trim()
   if (!clear && (!label || Array.from(label).length > 60 || /\p{Cc}/u.test(label))) {
     formError.value = '显示名称须为 1 至 60 个字符，且不能包含控制字符。'
@@ -91,7 +91,7 @@ onUnmounted(() => lifetime.abort())
         </template>
       </vxe-column>
       <vxe-column field="description" title="适用场景" min-width="240" />
-      <vxe-column v-if="isAdmin" title="操作" width="126">
+      <vxe-column v-if="canMaintain" title="操作" width="126">
         <template #default="{ row }">
           <a-button type="link" size="small" :disabled="busy" @click="edit(row)">修改名称</a-button>
         </template>

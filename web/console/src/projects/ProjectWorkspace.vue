@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { Popconfirm } from 'ant-design-vue'
 import { api, type Account, type Project } from '../api'
+import { canConfigurePersonal } from '../accounts/platform-roles'
 
 type Access = 'viewer' | 'editor'
 type Member = { username: string; role: Access | 'owner' }
@@ -12,7 +13,7 @@ const emit = defineEmits<{ select: [id?: string]; changed: [] }>()
 const options = computed(() => [{ value: '', label: '个人空间' }, ...props.projects.map(item => ({ value: item.id, label: item.name }))])
 const project = computed(() => props.projects.find(item => item.id === props.current))
 const owner = computed(() => project.value?.role === 'owner')
-const canCreate = computed(() => props.account?.role === 'admin' || props.account?.role === 'operator')
+const canCreate = computed(() => canConfigurePersonal(props.account?.role))
 const show = ref(false)
 const busy = ref(false)
 const error = ref('')
