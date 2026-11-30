@@ -1,6 +1,7 @@
 //! 原生 TLS 长度帧与现有 WebSocket 共用控制消息及数据帧边界
 
-use super::Io;
+use super::{Io, WsByteStream, relay_transport::compression};
+use anyhow::{Result as AnyResult, ensure};
 use futures_util::{Sink, SinkExt, Stream};
 use std::{
     io,
@@ -21,20 +22,43 @@ enum Carrier {
     Native(Native),
 }
 
-pub struct Socket(Carrier);
+pub struct Socket(Carrier, bool);
 
 impl Socket {
     pub fn websocket(stream: WebSocketStream<Box<dyn Io>>) -> Self {
-        Self(Carrier::WebSocket(Box::new(stream)))
+        Self(Carrier::WebSocket(Box::new(stream)), false)
     }
 
     /// 长度前缀为四字节大端无符号整数，不计入载荷长度
     pub fn native(stream: Box<dyn Io>) -> Self {
-        Self(Carrier::Native(
-            LengthDelimitedCodec::builder()
-                .max_frame_length(MAX_FRAME)
-                .new_framed(stream),
-        ))
+        Self(
+            Carrier::Native(
+                LengthDelimitedCodec::builder()
+                    .max_frame_length(MAX_FRAME)
+                    .new_framed(stream),
+            ),
+            false,
+        )
+    }
+
+    pub fn with_relay_compression(mut self, enabled: bool) -> Self {
+        self.1 = enabled;
+        self
+    }
+
+    /// 将已经认证的承载切换为复用字节流。
+    pub fn into_relay_carrier(self) -> AnyResult<Box<dyn Io>> {
+        match self.0 {
+            Carrier::WebSocket(stream) => Ok(Box::new(WsByteStream::new(*stream))),
+            Carrier::Native(stream) => {
+                let parts = stream.into_parts();
+                ensure!(
+                    parts.read_buf.is_empty() && parts.write_buf.is_empty(),
+                    "工作中继不允许在功能确认前开始复用"
+                );
+                Ok(parts.io)
+            }
+        }
     }
 
     pub async fn close(&mut self, frame: Option<CloseFrame>) -> Result<(), Error> {
@@ -49,7 +73,8 @@ impl Stream for Socket {
     type Item = Result<Message, Error>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        match &mut self.get_mut().0 {
+        let this = self.get_mut();
+        let message = match &mut this.0 {
             Carrier::WebSocket(stream) => Pin::new(stream).poll_next(cx),
             Carrier::Native(stream) => Pin::new(stream).poll_next(cx).map(|result| {
                 result.map(|result| {
@@ -58,7 +83,15 @@ impl Stream for Socket {
                         .map_err(Error::Io)
                 })
             }),
-        }
+        };
+        message.map(|message| {
+            message.map(|result| match result? {
+                Message::Binary(payload) => {
+                    Ok(Message::Binary(compression::decode(payload, this.1)?))
+                }
+                message => Ok(message),
+            })
+        })
     }
 }
 
@@ -75,7 +108,12 @@ impl Sink<Message> for Socket {
     }
 
     fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Error> {
-        match &mut self.get_mut().0 {
+        let this = self.get_mut();
+        let message = match message {
+            Message::Binary(payload) if this.1 => Message::Binary(compression::encode(payload)),
+            message => message,
+        };
+        match &mut this.0 {
             Carrier::WebSocket(stream) => Pin::new(stream).start_send(message),
             Carrier::Native(stream) => match message {
                 Message::Binary(payload) => Pin::new(stream).start_send(payload).map_err(Error::Io),

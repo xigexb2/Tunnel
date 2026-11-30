@@ -75,7 +75,6 @@ where
     F: Fn(TcpStream, IngressPeer) -> S,
     S: Future<Output = Result<()>> + Send + 'static,
 {
-    let local_port = listener.local_addr()?.port();
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut tasks = JoinSet::new();
     loop {
@@ -84,7 +83,8 @@ where
                 let (socket, peer) = result.context("接受 HTTPS 业务连接")?;
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                 wire::tune_tcp(&socket);
-                let peer = IngressPeer { ip: peer.ip(), local_port, protocol: SecurityProtocol::Https };
+                let Ok(destination) = socket.local_addr() else { continue };
+                let peer = IngressPeer { source: peer, destination, protocol: SecurityProtocol::Https };
                 let connection = handle(socket, peer);
                 tasks.spawn(async move {
                     let _permit = permit;
@@ -121,7 +121,7 @@ async fn passthrough(
         timeout(Duration::from_secs(1), socket.write_all(&UNRECOGNIZED_NAME)).await??;
         return Ok(());
     };
-    let mut target = routing.open_tcp(&route, Some(&socket)).await?;
+    let mut target = routing.open_tcp(&route).await?;
     let mut revoked = target.revocation();
     tokio::select! {
         biased;

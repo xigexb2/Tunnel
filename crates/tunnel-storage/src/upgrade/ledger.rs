@@ -44,7 +44,13 @@ const V6: &[&str] = &[route_quota::SCHEMA];
 const V7: &[&str] = &[super::transfer::SCHEMA];
 const V8: &[&str] = &[crate::projects::SCHEMA];
 const V9: &[&str] = &[audit_width::DDL];
-const STEPS: &[&[&str]] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9];
+const V10: &[&str] = &[
+    crate::mappings::lifecycle::SCHEMA,
+    crate::mappings::relay_protocol::SCHEMA,
+    crate::native_backends::HEALTH_SCHEMA,
+];
+const V11: &[&str] = crate::ssh_grants::SCHEMA;
+const STEPS: &[&[&str]] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
 const TARGET: usize = STEPS.len();
 
 #[derive(Default)]

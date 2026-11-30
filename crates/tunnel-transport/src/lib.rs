@@ -44,7 +44,6 @@ pub async fn connect_visitor(
     }
 }
 mod oidc_token;
-use client_websocket::upgrade_client;
 pub use client_websocket::{
     connect, connect_control, connect_p2p_fallback, connect_p2p_visit, connect_with_udp,
 };
@@ -75,7 +74,8 @@ mod relay_transport;
 mod socket;
 mod ws_byte_stream;
 pub use relay_transport::{
-    KcpIo, QuicStream, RelayConnector, kcp_config, kcp_listener, quic_server_config,
+    KcpIo, MultiplexServer, QuicStream, RelayConnector, RelayFeatures, kcp_config, kcp_listener,
+    quic_server_config, read_relay_features, write_relay_features,
 };
 pub use socket::Socket;
 pub use ws_byte_stream::WsByteStream;

@@ -6,7 +6,7 @@ use tokio::time::timeout;
 use tunnel_pki as pki;
 use tunnel_protocol::{
     Request, Response,
-    p2p::{LEASE_SECONDS, PATH_SELECTION_TIMEOUT, TRUST_MAX},
+    p2p::{CandidateReport, LEASE_SECONDS, PATH_SELECTION_TIMEOUT, TRUST_MAX},
 };
 use tunnel_session::State;
 use tunnel_storage as store;
@@ -53,17 +53,23 @@ pub(super) async fn pair(
     socket: &mut Socket,
     id: Uuid,
     address: SocketAddr,
+    report: Option<CandidateReport>,
     trust: Vec<u8>,
 ) -> Result<()> {
-    send(
-        socket,
-        &Response::P2pPeer {
+    let response = match report {
+        Some(report) => Response::P2pPeerCandidates {
+            access_id: id,
+            address,
+            report,
+            trust,
+        },
+        None => Response::P2pPeer {
             access_id: id,
             address,
             trust,
         },
-    )
-    .await?;
+    };
+    send(socket, &response).await?;
     ensure!(
         matches!(wire::receive(socket).await?, Request::P2pReady),
         "直连未能就绪"

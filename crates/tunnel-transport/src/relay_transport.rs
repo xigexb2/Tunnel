@@ -1,12 +1,19 @@
 //! QUIC 和 KCP 承载已有中继协商。每代设备证书管理独立连接。
 
+pub(super) mod compression;
+mod features;
 mod kcp_socket;
+mod multiplex;
+mod quic_stream;
 mod stream_relay;
 
-use super::{ClientConnector, Socket, connect, upgrade_client};
+use super::{
+    ClientConnector, Socket,
+    client_websocket::{connect_relay, upgrade_client},
+};
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{
-    Connection, Endpoint, RecvStream, SendStream, TransportConfig,
+    Connection, Endpoint, TransportConfig,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 use std::{
@@ -24,7 +31,13 @@ use tokio::{
 };
 use tokio_kcp::{KcpConfig, KcpListener, KcpNoDelayConfig, KcpStream};
 use tokio_tungstenite::tungstenite::http::Uri;
+pub use tunnel_protocol::relay_auth::RelayFeatures;
 use tunnel_protocol::{IO_TIMEOUT_SECS, RELAY};
+
+pub use features::{read_relay_features, write_relay_features};
+use multiplex::MultiplexClient;
+pub use multiplex::MultiplexServer;
+pub use quic_stream::QuicStream;
 
 const QUIC_ALPN: &[u8] = b"xigexb-relay/1";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(IO_TIMEOUT_SECS);
@@ -33,6 +46,8 @@ pub struct RelayConnector {
     endpoint: String,
     tls: ClientConnector,
     mode: RelayMode,
+    features: RelayFeatures,
+    multiplex: Option<MultiplexClient>,
 }
 
 enum RelayMode {
@@ -55,6 +70,14 @@ struct QuicPeer {
 
 impl RelayConnector {
     pub fn new(endpoint: &str, tls: &ClientConnector) -> Result<Self> {
+        Self::with_features(endpoint, tls, RelayFeatures::default())
+    }
+
+    pub fn with_features(
+        endpoint: &str,
+        tls: &ClientConnector,
+        mut features: RelayFeatures,
+    ) -> Result<Self> {
         tls.dialer.validate_relay(endpoint)?;
         let uri: Uri = endpoint.parse().context("无效中继地址")?;
         ensure!(
@@ -86,37 +109,48 @@ impl RelayConnector {
             matches!(mode, RelayMode::Wss) || uri.port_u16().is_some_and(|port| port != 0),
             "该中继传输必须指定有效端口"
         );
+        if matches!(mode, RelayMode::Quic(_)) {
+            features.multiplex = false;
+        }
         Ok(Self {
             endpoint: endpoint.trim_end_matches('/').to_owned(),
             tls: tls.clone(),
             mode,
+            features,
+            multiplex: features.multiplex.then(MultiplexClient::default),
         })
     }
 
     pub async fn connect(&self) -> Result<Socket> {
+        timeout(CONNECT_TIMEOUT, async {
+            if let Some(multiplex) = &self.multiplex {
+                return multiplex.open(self.dial(), self.features.compression).await;
+            }
+            self.dial().await
+        })
+        .await
+        .context("数据中继连接超时")?
+    }
+
+    async fn dial(&self) -> Result<Socket> {
         if matches!(self.mode, RelayMode::Wss) {
-            return connect(&self.endpoint, RELAY, &self.tls).await;
+            return connect_relay(&self.endpoint, &self.tls, self.features).await;
         }
         let endpoint: Uri = self.endpoint.parse()?;
         let authority = endpoint.authority().context("中继缺少主机")?;
         let hostname = authority.host().trim_matches(['[', ']']);
         let port = endpoint.port_u16().context("中继缺少端口")?;
         let ws: Uri = format!("wss://{authority}{RELAY}").parse()?;
-        timeout(CONNECT_TIMEOUT, async {
-            if matches!(self.mode, RelayMode::TcpTls | RelayMode::WsTls) {
-                return stream_relay::connect(&self.tls, &endpoint, hostname, port).await;
-            }
-            let stream: Box<dyn super::Io> = match &self.mode {
-                RelayMode::Kcp => Box::new(dial_kcp(&self.tls, hostname, port).await?),
-                RelayMode::Quic(dialer) => {
-                    Box::new(dialer.stream(&self.tls, hostname, port).await?)
-                }
-                RelayMode::Wss | RelayMode::TcpTls | RelayMode::WsTls => unreachable!(),
-            };
-            upgrade_client(&ws, stream, &self.tls.token).await
-        })
-        .await
-        .context("数据中继连接超时")?
+        if matches!(self.mode, RelayMode::TcpTls | RelayMode::WsTls) {
+            return stream_relay::connect(&self.tls, &endpoint, hostname, port, self.features)
+                .await;
+        }
+        let stream: Box<dyn super::Io> = match &self.mode {
+            RelayMode::Kcp => Box::new(dial_kcp(&self.tls, hostname, port).await?),
+            RelayMode::Quic(dialer) => Box::new(dialer.stream(&self.tls, hostname, port).await?),
+            RelayMode::Wss | RelayMode::TcpTls | RelayMode::WsTls => unreachable!(),
+        };
+        upgrade_client(&ws, stream, &self.tls.token, self.features).await
     }
 }
 
@@ -304,44 +338,5 @@ impl Drop for KcpIo {
             })
             .await;
         });
-    }
-}
-
-pub struct QuicStream {
-    send: SendStream,
-    recv: RecvStream,
-}
-
-impl QuicStream {
-    pub fn new(send: SendStream, recv: RecvStream) -> Self {
-        Self { send, recv }
-    }
-}
-
-impl AsyncRead for QuicStream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut PollContext<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        AsyncRead::poll_read(Pin::new(&mut self.recv), cx, buffer)
-    }
-}
-
-impl AsyncWrite for QuicStream {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut PollContext<'_>,
-        buffer: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buffer)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut PollContext<'_>) -> Poll<io::Result<()>> {
-        AsyncWrite::poll_flush(Pin::new(&mut self.send), cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut PollContext<'_>) -> Poll<io::Result<()>> {
-        AsyncWrite::poll_shutdown(Pin::new(&mut self.send), cx)
     }
 }

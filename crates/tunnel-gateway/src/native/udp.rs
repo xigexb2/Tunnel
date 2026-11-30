@@ -1,10 +1,7 @@
 //! 原生 UDP 保留来源和报文边界，每个来源使用独立的工作连接。
 
 use super::Route;
-use crate::{
-    relay::{Activity, FlowQuota, lifetime},
-    request_work,
-};
+use crate::relay::{Activity, FlowQuota, lifetime};
 use anyhow::{Result, bail};
 use std::{
     collections::HashMap,
@@ -27,7 +24,7 @@ use tunnel_protocol::{
     frame::{Frame, MAX_UDP},
 };
 use tunnel_storage::UdpPolicy;
-use tunnel_transport::{self as wire, bandwidth::ConnectionBandwidth};
+use tunnel_transport as wire;
 
 const PER_PORT_PEERS: usize = 128;
 const PEER_QUEUE: usize = 4;
@@ -132,16 +129,15 @@ async fn forward(
         biased;
         _ = revoked.changed() => Ok(()),
         result = async {
+            route.admit_user(peer.ip()).await?;
             let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
             if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
                 bail!(reason);
             }
             let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
-            let defaults = route.state.provider_bandwidth(&route.mapping.provider).await;
-            let bandwidth = route.bandwidth.connection_with_defaults(Some(&defaults));
             match route.mapping.udp_policy {
-                Some(policy) => forward_queries(listener, peer, &route, policy, &mut queue, bandwidth, quota).await,
-                None => forward_session(listener, peer, &route, &mut queue, bandwidth, quota).await,
+                Some(policy) => forward_queries(listener, peer, &route, policy, &mut queue, quota).await,
+                None => forward_session(listener, peer, &route, &mut queue, quota).await,
             }
         } => result,
     }
@@ -152,12 +148,14 @@ async fn forward_session(
     peer: SocketAddr,
     route: &Route,
     queue: &mut mpsc::Receiver<Vec<u8>>,
-    mut bandwidth: ConnectionBandwidth<'_>,
     quota: FlowQuota<'_>,
 ) -> Result<()> {
-    let bound = open_work(route).await?;
+    let (bound, member) = open_work(route, None).await?;
+    let provider = route.backends.provider(route, member);
+    let (defaults, device) = member_resources(route, provider).await;
+    let mut bandwidth = route.bandwidth.connection_with_defaults(Some(&defaults));
     let (mut out, mut input) = wire::split(bound.socket);
-    let metrics = route.metrics();
+    let metrics = route.metrics(&device);
     let _active = metrics.route.track_session();
     let _udp = metrics.account.track_udp();
     let activity = Activity::new();
@@ -216,11 +214,34 @@ async fn forward_session(
     .await?
 }
 
-async fn open_work(route: &Route) -> Result<tunnel_session::Bound> {
-    request_work(&route.state, &route.mapping, Kind::Udp, true, true)
+async fn open_work(
+    route: &Route,
+    preferred: Option<usize>,
+) -> Result<(tunnel_session::Bound, usize)> {
+    route
+        .backends
+        .dial(route, Kind::Udp, None, preferred)
         .await
-        .map(|(bound, _)| bound)
         .inspect_err(|_| route.traffic.record_failed_attempt())
+}
+
+async fn member_resources(
+    route: &Route,
+    provider: &str,
+) -> (
+    Arc<wire::bandwidth::ProviderBandwidth>,
+    Arc<tunnel_session::Traffic>,
+) {
+    let device = if provider == route.mapping.provider {
+        route.device_traffic.clone()
+    } else {
+        route
+            .state
+            .history
+            .device_traffic(&route.owner, provider)
+            .await
+    };
+    (route.state.provider_bandwidth(provider).await, device)
 }
 
 async fn forward_queries(
@@ -229,22 +250,48 @@ async fn forward_queries(
     route: &Route,
     policy: UdpPolicy,
     queue: &mut mpsc::Receiver<Vec<u8>>,
-    mut bandwidth: ConnectionBandwidth<'_>,
     quota: FlowQuota<'_>,
 ) -> Result<()> {
     // 每条请求使用独立目标套接字，迟到响应不会被计入下一条请求。
+    let mut defaults = Vec::with_capacity(route.backends.extra().len() + 1);
+    for index in 0..=route.backends.extra().len() {
+        let provider = route.backends.provider(route, index);
+        defaults.push(route.state.provider_bandwidth(provider).await);
+    }
+    let mut bandwidths: Vec<_> = defaults
+        .iter()
+        .map(|default| route.bandwidth.connection_with_defaults(Some(default)))
+        .collect();
+    let grouped = bandwidths.len() > 1;
+    let mut current = 0;
+    let mut preferred = None;
+    let mut device = route.device_traffic.clone();
     while let Ok(Some(raw)) = timeout(Duration::from_secs(60), queue.recv()).await {
         let len = raw.len() - 1;
-        if !bandwidth.ingress.try_acquire(len as u64) {
+        if !grouped && !bandwidths[0].ingress.try_acquire(len as u64) {
             continue;
         }
-        let bound = open_work(route).await?;
+        let (bound, member) = open_work(route, preferred).await?;
+        if grouped && !bandwidths[member].ingress.try_acquire(len as u64) {
+            continue;
+        }
+        preferred = Some(member);
+        if current != member {
+            let provider = route.backends.provider(route, member);
+            device = route
+                .state
+                .history
+                .device_traffic(&route.owner, provider)
+                .await;
+            current = member;
+        }
+        let bandwidth = &mut bandwidths[member];
         let ttl = lifetime(bound.expires);
         if ttl.is_zero() {
             return Ok(());
         }
         let (mut out, mut input) = wire::split(bound.socket);
-        let metrics = route.metrics();
+        let metrics = route.metrics(&device);
         let _active = metrics.route.track_session();
         let _udp = metrics.account.track_udp();
         quota.take(len, true).await?;

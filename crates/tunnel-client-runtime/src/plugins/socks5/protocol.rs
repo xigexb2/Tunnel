@@ -16,10 +16,15 @@ const SOCKS_VERSION: u8 = 5;
 const AUTH_VERSION: u8 = 1;
 const USER_PASSWORD: u8 = 2;
 const NO_ACCEPTABLE_METHOD: u8 = 0xff;
-const CONNECT: u8 = 1;
-const IPV4: u8 = 1;
-const DOMAIN: u8 = 3;
-const IPV6: u8 = 4;
+pub(super) const IPV4: u8 = 1;
+pub(super) const DOMAIN: u8 = 3;
+pub(super) const IPV6: u8 = 4;
+
+pub(super) enum Request {
+    Connect(Key),
+    Bind(Key),
+    Associate(SocketAddr),
+}
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -90,23 +95,25 @@ async fn read_credentials(socket: &mut TcpStream, auth: &Credentials) -> io::Res
     Ok(auth.matches(username, password))
 }
 
-pub(super) async fn read_request(socket: &mut TcpStream) -> io::Result<Result<Key, Reply>> {
+pub(super) async fn read_request(socket: &mut TcpStream) -> io::Result<Result<Request, Reply>> {
     let mut header = [0; 4];
     socket.read_exact(&mut header).await?;
     let [version, command, reserved, address_type] = header;
     if version != SOCKS_VERSION || reserved != 0 {
         return Ok(Err(Reply::GeneralFailure));
     }
-    let key = match address_type {
+    let (key, address) = match address_type {
         IPV4 => {
             let mut address = [0; 4];
             socket.read_exact(&mut address).await?;
-            Key::from_ip(Ipv4Addr::from(address).into(), socket.read_u16().await?)
+            let address = SocketAddr::new(Ipv4Addr::from(address).into(), socket.read_u16().await?);
+            (Key::from_ip(address.ip(), address.port()), Some(address))
         }
         IPV6 => {
             let mut address = [0; 16];
             socket.read_exact(&mut address).await?;
-            Key::from_ip(Ipv6Addr::from(address).into(), socket.read_u16().await?)
+            let address = SocketAddr::new(Ipv6Addr::from(address).into(), socket.read_u16().await?);
+            (Key::from_ip(address.ip(), address.port()), Some(address))
         }
         DOMAIN => {
             let length = usize::from(socket.read_u8().await?);
@@ -114,17 +121,24 @@ pub(super) async fn read_request(socket: &mut TcpStream) -> io::Result<Result<Ke
             let address = &mut address[..length];
             socket.read_exact(address).await?;
             let port = socket.read_u16().await?;
-            std::str::from_utf8(address)
-                .ok()
-                .and_then(|domain| Key::from_domain(domain, port))
+            (
+                std::str::from_utf8(address)
+                    .ok()
+                    .and_then(|domain| Key::from_domain(domain, port)),
+                None,
+            )
         }
         _ => return Ok(Err(Reply::AddressNotSupported)),
     };
     // 读完格式正确的请求后再拒绝不支持的命令，使对端可以正常读取错误响应
-    if command != CONNECT {
-        return Ok(Err(Reply::CommandNotSupported));
-    }
-    Ok(key.ok_or(Reply::AddressNotSupported))
+    Ok(match command {
+        1 => key.map(Request::Connect).ok_or(Reply::AddressNotSupported),
+        2 => key.map(Request::Bind).ok_or(Reply::AddressNotSupported),
+        3 => address
+            .map(Request::Associate)
+            .ok_or(Reply::AddressNotSupported),
+        _ => Err(Reply::CommandNotSupported),
+    })
 }
 
 pub(super) async fn write_reply(
@@ -135,23 +149,26 @@ pub(super) async fn write_reply(
     let mut message = [0; 22];
     message[0] = SOCKS_VERSION;
     message[1] = reply as u8;
-    let length = match bound {
-        Some(SocketAddr::V4(bound)) => {
-            message[3] = IPV4;
-            message[4..8].copy_from_slice(&bound.ip().octets());
-            message[8..10].copy_from_slice(&bound.port().to_be_bytes());
-            10
-        }
-        Some(SocketAddr::V6(bound)) => {
-            message[3] = IPV6;
-            message[4..20].copy_from_slice(&bound.ip().octets());
-            message[20..22].copy_from_slice(&bound.port().to_be_bytes());
-            22
-        }
-        None => {
-            message[3] = IPV4;
-            10
-        }
+    let length = 3 + match bound {
+        Some(bound) => write_address(bound, &mut message[3..]),
+        None => write_address(SocketAddr::from(([0, 0, 0, 0], 0)), &mut message[3..]),
     };
     socket.write_all(&message[..length]).await
+}
+
+pub(super) fn write_address(address: SocketAddr, output: &mut [u8]) -> usize {
+    match address {
+        SocketAddr::V4(address) => {
+            output[0] = IPV4;
+            output[1..5].copy_from_slice(&address.ip().octets());
+            output[5..7].copy_from_slice(&address.port().to_be_bytes());
+            7
+        }
+        SocketAddr::V6(address) => {
+            output[0] = IPV6;
+            output[1..17].copy_from_slice(&address.ip().octets());
+            output[17..19].copy_from_slice(&address.port().to_be_bytes());
+            19
+        }
+    }
 }

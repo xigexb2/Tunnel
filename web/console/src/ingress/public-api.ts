@@ -1,4 +1,4 @@
-import { api } from '../api'
+import { api, type MappingRelay, type RelayProtocol } from '../api'
 import { securityBindingInput } from './api'
 
 export const publicRoutePathPrefix = '/_xigexb/public/'
@@ -38,6 +38,7 @@ export type PublicRouteConfig = {
   force_https?: boolean
   connect_passthrough?: boolean
   proxy_protocol?: 'v1' | 'v2' | null
+  relay_protocol?: RelayProtocol | null
   health_check?: PublicHealthCheck | null
 }
 export type PublicRoute = {
@@ -47,7 +48,7 @@ export type PublicRoute = {
   config: PublicRouteConfig
   requires_password: boolean
 }
-export type PublicRouteInfo = {
+export type PublicRouteInfo = Omit<MappingRelay, 'relay_protocol'> & {
   route: PublicRoute
   listening: boolean
   security_group_id: string | null

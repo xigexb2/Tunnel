@@ -11,7 +11,7 @@ use tokio::{
     task::JoinSet,
 };
 use tunnel_pki as pki;
-use tunnel_protocol::{CONTROL, ENROLL, RELAY};
+use tunnel_protocol::{CONTROL, ENROLL, RELAY, control_auth};
 use tunnel_session::State;
 use tunnel_transport as wire;
 
@@ -31,13 +31,14 @@ mod server_hooks;
 mod stream_relay;
 mod visitors;
 mod work;
+mod work_mux;
 
 pub use datagram_relay::RelayListeners;
 pub use native::{NativeConfig, NativeIngress, PortChange, PortError};
 pub use p2p::P2pIngress;
 pub use public_ingress::{HealthSnapshot, PublicEndpoints, PublicListeners};
 use server_hooks::WorkTransport;
-pub use server_hooks::{HookChain, ServerHooks};
+pub use server_hooks::{HookChain, HookRoute, ServerHooks};
 pub use stream_relay::StreamRelayListeners;
 pub use tunnel_transport::TransportTokenStatus;
 use work::{WorkOrigin, bind, request_work, request_work_with_proxy};
@@ -65,6 +66,7 @@ impl Role {
 pub struct Tls {
     enrollment: Option<Arc<ServerConfig>>,
     authenticated: Arc<ServerConfig>,
+    control: Arc<ServerConfig>,
     pub expires_at: i64,
 }
 
@@ -80,9 +82,13 @@ impl Tls {
                 pki::server_tls(ca, identity).map(Arc::new)
             })
             .transpose()?;
+        let authenticated = pki::server_tls(root, identity)?;
+        let mut control = authenticated.clone();
+        control.alpn_protocols = vec![control_auth::TLS_ALPN.to_vec(), b"http/1.1".to_vec()];
         Ok(Self {
             enrollment,
-            authenticated: Arc::new(pki::server_tls(root, identity)?),
+            authenticated: Arc::new(authenticated),
+            control: Arc::new(control),
             expires_at: identity.expires_at,
         })
     }

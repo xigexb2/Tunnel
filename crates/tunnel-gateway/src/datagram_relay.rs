@@ -1,21 +1,15 @@
 //! 独立的 QUIC 和 KCP 监听仅允许提供端绑定一次性工作票据。
 
-use crate::{ServerHooks, Tls, WorkOrigin, WorkTransport, bind};
+use crate::{
+    ServerHooks, Tls, WorkOrigin, WorkTransport, bind,
+    work_mux::{self, AuthorizedWork, WorkSession},
+};
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{Connection, Endpoint};
 use rustls::pki_types::CertificateDer;
-use std::{
-    future::pending,
-    io,
-    net::SocketAddr,
-    pin::Pin,
-    sync::Arc,
-    task::{Context as PollContext, Poll},
-    time::Duration,
-};
+use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
-    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    sync::{Semaphore, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -33,6 +27,9 @@ use tunnel_protocol::{RELAY, Request, SUBPROTOCOL};
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage as store;
 use tunnel_transport::{self as wire, Io, KcpIo, QuicStream, TransportTokenGate};
+
+mod slot;
+pub(super) use slot::RelayStream;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_QUIC_CONNECTIONS: usize = 512;
@@ -254,49 +251,6 @@ async fn run_kcp(
     }
 }
 
-/// 将并发名额随流移交给访问侧，转发结束或任务取消时释放。
-pub(super) struct RelayStream<S> {
-    stream: S,
-    _permit: OwnedSemaphorePermit,
-}
-
-impl<S> RelayStream<S> {
-    pub(super) fn new(stream: S, permit: OwnedSemaphorePermit) -> Self {
-        Self {
-            stream,
-            _permit: permit,
-        }
-    }
-}
-
-impl<S: AsyncRead + Unpin> AsyncRead for RelayStream<S> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut PollContext<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_read(cx, buffer)
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for RelayStream<S> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut PollContext<'_>,
-        buffer: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, buffer)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut PollContext<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut PollContext<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
-    }
-}
-
 async fn bind_stream(
     stream: Box<dyn Io>,
     state: Arc<State>,
@@ -311,6 +265,7 @@ async fn bind_stream(
         stream,
         device_use.clone(),
     ));
+    let mut work = work_mux::Upgrade::default();
     #[expect(clippy::result_large_err)]
     let handshake = |req: &HttpRequest, mut res: HttpResponse| {
         if req.uri().path() != RELAY
@@ -326,6 +281,11 @@ async fn bind_stream(
             return Err(rejected);
         }
         super::protocol_version::respond(req.headers(), &mut res)?;
+        work = work_mux::respond(
+            req.headers(),
+            &mut res,
+            matches!(origin.transport, WorkTransport::Kcp),
+        )?;
         res.headers_mut().insert(
             "sec-websocket-protocol",
             HeaderValue::from_static(SUBPROTOCOL),
@@ -338,7 +298,30 @@ async fn bind_stream(
         accept_hdr_async_with_config(stream, handshake, Some(wire::limits())),
     )
     .await??;
-    let mut socket = wire::Socket::websocket(stream);
+    let mut socket =
+        wire::Socket::websocket(stream).with_relay_compression(work.features.compression);
+    if work.features.multiplex {
+        let (device, expires) = store::authorize(&state.db, fingerprint).await?;
+        return work_mux::serve(
+            state,
+            socket,
+            token,
+            WorkSession {
+                identity: AuthorizedWork {
+                    device,
+                    fingerprint: fingerprint.to_owned(),
+                    device_use,
+                    expires: expires.min(server_expires),
+                },
+                authorization: work.authorization,
+                compression: work.features.compression,
+                hooks: origin.hooks.clone(),
+                source: origin.source,
+                transport: origin.transport,
+            },
+        )
+        .await;
+    }
     let Request::Bind { ticket } = wire::receive(&mut socket).await? else {
         bail!("中继入口只接受工作连接绑定");
     };

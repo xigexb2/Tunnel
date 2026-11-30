@@ -120,6 +120,7 @@ impl Database {
             self.remove_security_binding(&mut tx, owner, path).await?;
             if remove_bandwidth {
                 self.remove_mapping_bandwidth(&mut tx, owner, path).await?;
+                self.record_mapping_delete(&mut tx, owner, path).await?;
             }
         }
         tx.commit().await?;

@@ -1,6 +1,6 @@
-//! 原生 TCP 映射的附加目标按配置顺序持久化。
+//! 持久化原生映射的有序后端和主动探测策略。
 
-use crate::{Database, Mapping, row};
+use crate::{Database, Mapping, PublicHealthCheck, PublicKind, row};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -19,6 +19,14 @@ CREATE TABLE IF NOT EXISTS native_route_backends (
 "#;
 
 const MAX_EXTRA_BACKENDS: usize = 7;
+
+pub(super) const HEALTH_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS native_route_health (
+    owner VARCHAR(40) NOT NULL, path VARCHAR(128) NOT NULL, config TEXT NOT NULL,
+    PRIMARY KEY(owner,path),
+    FOREIGN KEY(owner,path) REFERENCES native_routes(owner,path) ON DELETE CASCADE
+);
+"#;
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -40,12 +48,12 @@ pub fn validate_native_backends(mapping: &Mapping, backends: &[NativeBackend]) -
         return Ok(());
     }
     ensure!(
-        mapping.port.is_some() && mapping.kind == "tcp",
-        "仅原生 TCP 映射支持多个目标"
+        mapping.port.is_some() && matches!(mapping.kind.as_str(), "tcp" | "udp"),
+        "仅原生 TCP 和 UDP 映射支持多个目标"
     );
     ensure!(
         backends.len() <= MAX_EXTRA_BACKENDS,
-        "原生 TCP 映射最多配置 8 个目标"
+        "原生映射最多配置 8 个目标"
     );
     let mut seen = HashSet::with_capacity(backends.len() + 1);
     seen.insert((Uuid::parse_str(&mapping.provider)?, mapping.target.parse()?));
@@ -53,10 +61,18 @@ pub fn validate_native_backends(mapping: &Mapping, backends: &[NativeBackend]) -
         tunnel_protocol::validate_target(backend.target)?;
         ensure!(
             seen.insert((Uuid::parse_str(&backend.provider)?, backend.target)),
-            "原生 TCP 映射目标重复"
+            "原生映射目标重复"
         );
     }
     Ok(())
+}
+
+pub fn normalize_native_health(mapping: &Mapping, health: &mut PublicHealthCheck) -> Result<()> {
+    ensure!(
+        mapping.port.is_some() && mapping.kind == "tcp",
+        "原生健康检查需要 TCP 映射"
+    );
+    health.normalize(PublicKind::Http)
 }
 
 impl Database {
@@ -83,14 +99,38 @@ impl Database {
             .collect()
     }
 
+    pub async fn native_route_health(
+        &self,
+        owner: &str,
+        path: &str,
+    ) -> Result<Option<PublicHealthCheck>> {
+        let row = sqlx::query(
+            &self.sql("SELECT config FROM native_route_health WHERE owner=? AND path=?"),
+        )
+        .bind(owner)
+        .bind(path)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| Ok(serde_json::from_str(&row::utf8(&row, "config")?)?))
+            .transpose()
+    }
+
     /// 在同一事务内替换成员，并在写入时核对设备归属和角色。
     pub async fn save_native_route_backends(
         &self,
         owner: &str,
         mapping: &Mapping,
         backends: &[NativeBackend],
+        health: Option<&PublicHealthCheck>,
     ) -> Result<()> {
         validate_native_backends(mapping, backends)?;
+        let health = health
+            .cloned()
+            .map(|mut health| {
+                normalize_native_health(mapping, &mut health)?;
+                serde_json::to_string(&health).map_err(anyhow::Error::from)
+            })
+            .transpose()?;
         let mut tx = self.pool.begin().await?;
         sqlx::query(&self.sql("DELETE FROM native_route_backends WHERE owner=? AND path=?"))
             .bind(owner)
@@ -102,7 +142,7 @@ impl Database {
              SELECT r.owner,r.path,?,d.id,? FROM native_routes r \
              JOIN device_owners o ON o.owner=r.owner AND o.device=? \
              JOIN devices d ON d.id=o.device AND d.role='provider' \
-             WHERE r.owner=? AND r.path=? AND r.kind='tcp'",
+             WHERE r.owner=? AND r.path=? AND r.kind=?",
         );
         for (index, backend) in backends.iter().enumerate() {
             let inserted = sqlx::query(&add)
@@ -111,9 +151,27 @@ impl Database {
                 .bind(&backend.provider)
                 .bind(owner)
                 .bind(&mapping.path)
+                .bind(&mapping.kind)
                 .execute(&mut *tx)
                 .await?;
             ensure!(inserted.rows_affected() == 1, "请选择本账号的提供端");
+        }
+        sqlx::query(&self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"))
+            .bind(owner)
+            .bind(&mapping.path)
+            .execute(&mut *tx)
+            .await?;
+        if let Some(health) = health {
+            let inserted = sqlx::query(&self.sql(
+                "INSERT INTO native_route_health(owner,path,config) \
+                 SELECT owner,path,? FROM native_routes WHERE owner=? AND path=? AND kind='tcp'",
+            ))
+            .bind(health)
+            .bind(owner)
+            .bind(&mapping.path)
+            .execute(&mut *tx)
+            .await?;
+            ensure!(inserted.rows_affected() == 1, "原生 TCP 映射已变化");
         }
         tx.commit().await?;
         Ok(())

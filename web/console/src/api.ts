@@ -1,12 +1,16 @@
+export type RelayProtocol = 'tcp' | 'kcp' | 'quic' | 'websocket' | 'wss'
+
 export type Device = {
   id: string
   label: string
   role: 'provider' | 'visitor'
   rotate: boolean
   online: boolean
+  relay_protocols?: RelayProtocol[]
+  default_relay_protocol?: RelayProtocol | null
 }
 
-export type Mapping = {
+export type MappingInput = {
   path: string
   label: string
   kind: 'tcp' | 'udp' | 'stcp' | 'sudp' | 'xtcp'
@@ -15,10 +19,27 @@ export type Mapping = {
   port?: number
   udp_policy?: { responses: number; timeout_ms: number }
   proxy_protocol?: 'v1' | 'v2' | null
+  relay_protocol?: RelayProtocol | null
   target: string
   enabled: boolean
-  listening?: boolean
 }
+
+export type MappingConfigVersion = {
+  desired_revision?: string
+  applied_revision?: string | null
+  operation_id?: string | null
+  config_state?: 'pending' | 'committed' | 'applied' | 'failed'
+  config_error?: string | null
+  desired_mapping?: MappingInput | null
+}
+
+export type MappingRelay = {
+  relay_protocol?: RelayProtocol | null
+  effective_relay_protocol?: RelayProtocol | null
+  relay_protocol_source?: 'mapping' | 'provider'
+}
+
+export type Mapping = MappingInput & MappingConfigVersion & MappingRelay & { listening?: boolean }
 
 export type RouteMetrics = {
   active: number

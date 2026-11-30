@@ -35,7 +35,6 @@ const UNAVAILABLE: &[u8] =
     b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 
 pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> Result<()> {
-    let local_port = listener.local_addr()?.port();
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut tasks = JoinSet::new();
     loop {
@@ -46,7 +45,8 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
                     let routing = routing.clone();
                     tasks.spawn(async move {
                         let _permit = permit;
-                        let peer = IngressPeer { ip: peer.ip(), local_port, protocol: SecurityProtocol::Tcpmux };
+                        let Ok(destination) = tcp.local_addr() else { return };
+                        let peer = IngressPeer { source: peer, destination, protocol: SecurityProtocol::Tcpmux };
                         if let Err(error) = connect(tcp, peer, &routing).await {
                             tracing::debug!(%error, "TCPMUX 连接已结束");
                         }
@@ -104,7 +104,7 @@ async fn connect(mut tcp: TcpStream, peer: IngressPeer, routing: &PublicIngress)
             return reply(&mut tcp, UNAVAILABLE).await;
         }
     }
-    let mut work = match routing.open_tcp(&route, Some(&tcp)).await {
+    let mut work = match routing.open_tcp(&route).await {
         Ok(work) => work,
         Err(error) => {
             tracing::debug!(%error, "TCPMUX 目标当前不可用");

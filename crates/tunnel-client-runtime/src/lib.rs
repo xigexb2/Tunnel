@@ -13,18 +13,20 @@ use tokio::{
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
 use tunnel_pki as pki;
-use tunnel_protocol::{Kind, Request, Response, proxy_protocol};
+use tunnel_protocol::{Kind, Request, Response, proxy_protocol, relay_protocol::RelayWorkMode};
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
 mod p2p;
 pub mod plugins;
 mod relay_pool;
+mod snapshot;
 mod udp;
 mod visitor;
 
 pub use relay_pool::{MAX_RELAY_POOL_SIZE, RelayOptions};
-use relay_pool::{RelayAccess, RelayPool};
+use relay_pool::{RelayAccess, RelayConnectors};
+pub use tunnel_transport::RelayFeatures;
 pub use visitor::{PrivateVisit, VisitRoute, VisitorListener, visit};
 
 pub async fn service(
@@ -89,21 +91,29 @@ async fn control(
     allowed: &watch::Receiver<Arc<HashSet<SocketAddr>>>,
     slots: &Arc<Semaphore>,
     jobs: &mut JoinSet<()>,
-    relay: Option<&(Arc<wire::RelayConnector>, u8)>,
+    relay: Option<&RelayConnectors>,
     online: Option<&watch::Sender<bool>>,
 ) -> Result<ActiveIdentity> {
     let p2p_enabled = !id.tls.uses_upstream_proxy();
-    let mut socket = wire::connect_control(&config.endpoint, &id.tls, p2p_enabled, true).await?;
+    let supported_relays = relay.map(|connectors| connectors.protocols);
+    let mut socket = wire::connect_control(
+        &config.endpoint,
+        &id.tls,
+        p2p_enabled,
+        true,
+        supported_relays,
+    )
+    .await?;
     wire::send(&mut socket, &Request::Control).await?;
     expect_ready(&mut socket).await?;
     tracing::info!("控制连接已就绪");
-    let relay_pool =
-        relay.map(|(connector, capacity)| RelayPool::start(connector.clone(), *capacity));
+    let relay_pool = relay.map(RelayConnectors::start);
     if let Some(online) = online {
         online.send_replace(true);
     }
     let mut rotation: Option<std::pin::Pin<Box<_>>> = None;
     let mut retry_at = Instant::now();
+    let mut snapshots = snapshot::LocalSnapshots::default();
     loop {
         while jobs.try_join_next().is_some() {}
         // 换证在独立连接进行，签发慢或失败时保持原控制连接正常收发。
@@ -124,7 +134,12 @@ async fn control(
                 continue;
             }
         };
-        let (ticket, target, action) = match response {
+        let (ticket, target, action, protocol) = match response {
+            Response::ConfigSnapshot { message } => {
+                let ack = snapshots.confirm(message, &allowed.borrow());
+                wire::send(&mut socket, &Request::ConfigSnapshot { message: ack }).await?;
+                continue;
+            }
             Response::RotateIdentity { operation_id } => {
                 if rotation.is_none() && Instant::now() >= retry_at {
                     rotation = Some(Box::pin(config.rotate(id, Some(operation_id))));
@@ -149,6 +164,7 @@ async fn control(
                     Kind::Tcp => RelayWork::Tcp(None),
                     Kind::Udp => RelayWork::Udp { session: false },
                 },
+                None,
             ),
             Response::OpenProxyTcp {
                 ticket,
@@ -164,9 +180,13 @@ async fn control(
                     source,
                     destination,
                 })),
+                None,
             ),
             Response::OpenDatagrams { ticket, target } => {
-                (ticket, target, RelayWork::Udp { session: true })
+                (ticket, target, RelayWork::Udp { session: true }, None)
+            }
+            Response::OpenRelay { protocol, work } => {
+                (work.ticket, work.target, work.mode.into(), Some(protocol))
             }
             Response::OpenP2p { access_id, target } => {
                 if p2p_enabled
@@ -192,8 +212,8 @@ async fn control(
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             continue;
         };
-        let Some(relay) = relay_pool.as_ref().map(RelayPool::access) else {
-            tracing::warn!("客户端未配置独立工作中继入口");
+        let Some(relay) = relay_pool.as_ref().and_then(|pool| pool.access(protocol)) else {
+            tracing::warn!(?protocol, "客户端未配置所需工作中继入口");
             continue;
         };
         jobs.spawn(async move {
@@ -208,6 +228,25 @@ async fn control(
 enum RelayWork {
     Tcp(Option<ProxyTcp>),
     Udp { session: bool },
+}
+
+impl From<RelayWorkMode> for RelayWork {
+    fn from(mode: RelayWorkMode) -> Self {
+        match mode {
+            RelayWorkMode::Tcp => Self::Tcp(None),
+            RelayWorkMode::Udp => Self::Udp { session: false },
+            RelayWorkMode::Datagrams => Self::Udp { session: true },
+            RelayWorkMode::ProxyTcp {
+                version,
+                source,
+                destination,
+            } => Self::Tcp(Some(ProxyTcp {
+                version,
+                source,
+                destination,
+            })),
+        }
+    }
 }
 
 struct ProxyTcp {

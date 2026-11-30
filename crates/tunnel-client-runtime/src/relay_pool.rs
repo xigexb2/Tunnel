@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use futures_util::{FutureExt, StreamExt};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -12,7 +12,8 @@ use tokio::{
     task::JoinSet,
     time::{Instant, MissedTickBehavior, interval},
 };
-use tunnel_transport::{ClientConnector, RelayConnector, Socket};
+use tunnel_protocol::relay_protocol::{RelayProtocol, RelayProtocols};
+use tunnel_transport::{ClientConnector, RelayConnector, RelayFeatures, Socket};
 
 pub const MAX_RELAY_POOL_SIZE: u8 = 8;
 const IDLE_LIFETIME: Duration = Duration::from_secs(3);
@@ -21,19 +22,78 @@ const REFILL_INTERVAL: Duration = Duration::from_millis(500);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayOptions {
     pub endpoint: String,
+    pub additional_endpoints: Vec<String>,
     pub pool_size: u8,
+    pub features: RelayFeatures,
 }
 
 impl RelayOptions {
-    pub(super) fn connect(&self, tls: &ClientConnector) -> Result<(Arc<RelayConnector>, u8)> {
+    pub(super) fn connect(&self, tls: &ClientConnector) -> Result<RelayConnectors> {
         ensure!(
             self.pool_size <= MAX_RELAY_POOL_SIZE,
             "工作连接池不能超过 {MAX_RELAY_POOL_SIZE} 条"
         );
-        Ok((
-            Arc::new(RelayConnector::new(&self.endpoint, tls)?),
-            self.pool_size,
-        ))
+        let default = RelayProtocol::from_endpoint(&self.endpoint)?;
+        let mut protocols = RelayProtocols::new(default);
+        let mut connectors = HashMap::from([(
+            default,
+            Arc::new(RelayConnector::with_features(
+                &self.endpoint,
+                tls,
+                self.features,
+            )?),
+        )]);
+        for endpoint in &self.additional_endpoints {
+            let protocol = RelayProtocol::from_endpoint(endpoint)?;
+            protocols.insert(protocol)?;
+            connectors.insert(
+                protocol,
+                Arc::new(RelayConnector::with_features(endpoint, tls, self.features)?),
+            );
+        }
+        Ok(RelayConnectors {
+            protocols,
+            connectors,
+            capacity: self.pool_size,
+        })
+    }
+}
+
+pub(super) struct RelayConnectors {
+    pub(super) protocols: RelayProtocols,
+    connectors: HashMap<RelayProtocol, Arc<RelayConnector>>,
+    capacity: u8,
+}
+
+impl RelayConnectors {
+    pub(super) fn start(&self) -> RelayPools {
+        let default = self.protocols.default_protocol();
+        let pools = self
+            .connectors
+            .iter()
+            .map(|(&protocol, connector)| {
+                let capacity = if protocol == default {
+                    self.capacity
+                } else {
+                    0
+                };
+                (protocol, RelayPool::start(connector.clone(), capacity))
+            })
+            .collect();
+        RelayPools { default, pools }
+    }
+}
+
+pub(super) struct RelayPools {
+    default: RelayProtocol,
+    pools: HashMap<RelayProtocol, RelayPool>,
+}
+
+impl RelayPools {
+    pub(super) fn access(&self, protocol: Option<RelayProtocol>) -> Option<Arc<RelayAccess>> {
+        self.pools
+            .get(&protocol.unwrap_or(self.default))
+            .map(RelayPool::access)
     }
 }
 

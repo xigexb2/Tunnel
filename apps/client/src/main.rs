@@ -106,9 +106,18 @@ enum Command {
         /// 独立中继地址，支持 WSS、QUIC、KCP、TCP/TLS 或 WS 内层 TLS
         #[arg(long)]
         relay_endpoint: String,
+        /// 同一提供端额外支持的工作中继地址，可重复传入
+        #[arg(long = "relay-alternate-endpoint")]
+        relay_endpoints: Vec<String>,
         /// 提前认证的空闲工作连接数，0 关闭连接池
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=i64::from(forward::MAX_RELAY_POOL_SIZE)))]
         relay_pool_size: u8,
+        /// 对支持的工作中继启用独立工作流复用
+        #[arg(long)]
+        relay_multiplex: bool,
+        /// 对业务数据启用协商压缩
+        #[arg(long)]
+        relay_compression: bool,
     },
     /// 将本地应用转发到一条业务路径
     Visit {
@@ -209,7 +218,11 @@ async fn execute(cli: Cli) -> Result<()> {
         cli.transport_token_file,
     ) {
         (Some(endpoint), Some(root), Some(directory), Some(token_file)) => {
-            config::validate_endpoint(&endpoint, false)?;
+            if matches!(&cli.command, Command::Enroll { .. }) {
+                config::validate_enrollment_endpoint(&endpoint)?;
+            } else {
+                config::validate_endpoint(&endpoint, false)?;
+            }
             identity::Config {
                 endpoint,
                 root: std::fs::read_to_string(root)?,
@@ -240,11 +253,18 @@ async fn execute(cli: Cli) -> Result<()> {
         Command::Provider {
             allow,
             relay_endpoint,
+            relay_endpoints,
             relay_pool_size,
+            relay_multiplex,
+            relay_compression,
         } => {
-            config::validate_endpoint(&relay_endpoint, true)?;
-            config.dial.validate_relay(&relay_endpoint)?;
-            config::ensure_separate_endpoints(&config.endpoint, &relay_endpoint)?;
+            config::validate_relay_endpoints(
+                &config.dial,
+                &config.endpoint,
+                None,
+                Some(&relay_endpoint),
+                &relay_endpoints,
+            )?;
             for target in &allow {
                 protocol::validate_target(*target)?;
             }
@@ -252,7 +272,12 @@ async fn execute(cli: Cli) -> Result<()> {
             tokio::select! {
                 result = forward::service(config, tx, allow, Some(forward::RelayOptions {
                     endpoint: relay_endpoint,
+                    additional_endpoints: relay_endpoints,
                     pool_size: relay_pool_size,
+                    features: forward::RelayFeatures {
+                        multiplex: relay_multiplex,
+                        compression: relay_compression,
+                    },
                 })) => result,
                 result = tokio::signal::ctrl_c() => Ok(result?),
             }

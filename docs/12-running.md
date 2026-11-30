@@ -47,7 +47,9 @@ server issue-enrollment-certificate --offline-root offline-root/enrollment --csr
 
 默认控制端口为 `8990/TCP`，WSS 工作中继为 `8991/TCP`，设备业务 WSS 为 `8989/TCP`，Web 管理为回环 `8443/TCP`。设备监听可通过 `--control`、`--relay`、`--gateway` 修改。管理台的 `--admin` 仅接受回环地址。入口角色使用各自的端口，通信口令、证书和映射授权依次校验。远程客户端使用服务端证书包含的 DNS 名称或 IP，并配置相应的非回环监听及防火墙规则。
 
-可为 `server run` 添加 `--quic-relay 127.0.0.1:7101`、`--kcp-relay 127.0.0.1:7102`，或同时开启两个监听。每个提供端使用下表中的一个中继地址。
+控制监听同时接受 `--endpoint wss://127.0.0.1:8990`、`--endpoint tls://127.0.0.1:8990` 和 `--endpoint ws://127.0.0.1:8990`。`tcp://` 是控制端 TCP/TLS 的别名。报名时 `--endpoint` 使用独立的 WSS 报名地址。
+
+可为 `server run` 同时启用多种工作中继监听。提供端通过 `--relay-endpoint` 指定默认地址，并可通过重复传入 `--relay-alternate-endpoint` 配置其他协议的地址。
 
 | 提供端工作连接 | `client provider --relay-endpoint` | 需发布的端口 |
 | --- | --- | --- |
@@ -57,9 +59,22 @@ server issue-enrollment-certificate --offline-root offline-root/enrollment --csr
 | WS 内层 TLS | `ws://127.0.0.1:7104` | `--ws-tls-relay 127.0.0.1:7104` |
 | KCP | `kcp://127.0.0.1:7102` | UDP 7102 |
 
-五种中继均要求双向 TLS 1.3 与通信口令。注册、控制及设备业务 WSS 使用独立入口。JSON 和 TOML 的 `transport_token_file` 引用本地口令文件，`relay_endpoint` 用于提供端，`gateway_endpoint` 用于访问端。`ws://` 在工作中继场景表示通过外层 WebSocket 承载内层双向 TLS，反代需要保持原生中继路径及子协议。
+五种中继均要求双向 TLS 1.3 与通信口令。注册、控制及设备业务使用独立监听。JSON 和 TOML 的 `transport_token_file` 引用本地口令文件，`relay_endpoint` 用于提供端，`gateway_endpoint` 用于访问端。
+
+提供端的文件配置使用 `relay_endpoint` 指定默认地址，并通过 `relay_endpoints` 数组声明其他地址。每种协议最多一个地址。连接池只预热默认地址，其他协议按业务请求建立工作连接。
+
+```toml
+relay_endpoint = "wss://127.0.0.1:8991"
+relay_endpoints = ["quic://127.0.0.1:7101", "tls://127.0.0.1:7103"]
+```
+
+映射和公网路由可以指定 `relay_protocol`，取值为 `tcp`、`kcp`、`quic`、`websocket` 和 `wss`。留空时，每个提供端使用自己的默认地址。管理 API 返回选定或继承的协议来源，以及在当前在线能力已确认时的有效协议。配置变更影响新工作连接，既有工作流继续使用建立时的协议。XTCP 直连继续使用其专有协议，映射的工作中继配置用于经过网关的业务路径。
+
+外部 Web 代理可按 Host 和路径共用一个外部 `ws://主机:端口`。控制路径 `/_xigexb/control` 转发至 `--control`，中继路径 `/_xigexb/relay` 转发至 `--ws-tls-relay`。代理需保留路径和 WebSocket 子协议并透传二进制帧。每条连接各自完成内层双向 TLS 认证。
 
 提供端可在配置文件设定 `relay_pool_size = 2`，或者在 `provider` 子命令添加 `--relay-pool-size 2`。取值范围是 `0–8`，默认 `0`。每个控制会话独立预热尚未绑定票据的认证连接。连接借出后仅服务一条业务，闲置超过三秒后回收。连接池耗尽时通过同一种中继传输即时拨号，换证或重连时回收旧控制会话的空闲连接。
+
+提供端可使用 `--relay-multiplex` 和 `--relay-compression` 单独启用工作流复用或压缩。文件配置对应 `relay_multiplex = true` 和 `relay_compression = true`。QUIC 使用自身的流复用，其他四种工作中继在已认证承载上启用 Yamux。网关必须确认启用的功能，部署时先升级网关再修改提供端配置。压缩仅作用于提供端与网关之间的工作数据，业务入口与直连保持原编码。
 
 多网卡主机可以在客户端主配置中选择连接服务端时使用的源地址、DNS 和上行代理。下面的字段均可单独设置。修改拨号配置后需要重启客户端。
 
@@ -104,7 +119,9 @@ XTCP 直连需要服务端启用 UDP 探测，例如 `--p2p-probe 127.0.0.1:7004
 
 代理诊断显示 XTCP 探测入口、提供端能力、活跃会话、最近一次协商失败的阶段及最近成功路径。探测诊断分开显示两端是否发出请求、是否确认回程挑战，以及本次协商耗时。只有成功接管同次失败协商的中继才记为回落。路径转换按同一映射最近两次已确认路径计数，服务重启后重新累计。历史流量页的「客户端直连」按账号或提供端设备查看与导出访问端自报的字节量。访问端每 15 秒上报有变化的累计值，正常关闭时再上报并等待入库确认。未收到末次上报的连接在其建立时间桶中保留为未结算。强制配额、计费和独立核对不使用该自报结果。
 
-当前实现使用服务端所见的单组候选，不同出口或限制严格的 NAT 可能触发中继。外部 STUN、辅助地址和独立 P2P 签发 CA 仍待接入。
+默认使用网关通过 UDP 回程挑战确认的候选地址。可在客户端进程配置 `XIGEXB_P2P_STUN_SERVER=stun.example.com:3478`，使用直连套接字查询额外的 STUN 映射。网关接受与已确认候选 IP 相同的 STUN 结果，或按设备显式批准的其他 IP。STUN 查询使用协商总预算内的最多 320 毫秒，超时后继续使用网关候选。
+
+同网或拥有多出口的设备还可设置 `XIGEXB_P2P_ASSISTED_ADDRESS` 为可达的本机 IP，端口取自本次 UDP 套接字。网关通过 `XIGEXB_P2P_ASSISTED_FILE` 在启动时加载 UTF-8 JSON，内容为设备 ID 到已批准 IP 列表的映射，如 `{"设备UUID":["192.168.50.20"]}`，请用实际设备 UUID 替换键。每端最多发布一条 STUN 结果和一条辅助地址。双方都支持附加候选时才交换，QUIC 仍须通过本次访问的双向证书验证。不同出口或限制严格的 NAT 仍可能使用中继。每次直连使用临时签发 CA，独立托管 P2P 签发 CA 仍待接入。
 
 ## HTTP、HTTPS 和 TCPMUX 公共入口
 
@@ -119,7 +136,7 @@ XTCP 直连需要服务端启用 UDP 探测，例如 `--p2p-probe 127.0.0.1:7004
 
 域名匹配不区分 ASCII 大小写，支持精确域名和 `*.example.net` 形式的通配域名。精确域先匹配，后续通配回退仅限同一账号。更换目标时，已有流按原目标排空。停用、删除、修改授权或更换安全组会关闭已有流。
 
-HTTPS 透传和 TCPMUX 路由可为目标启用 PROXY protocol v1 或 v2。上游应先解析协议头再处理 TLS 或业务数据。地址来自网关实际接收的连接，切换版本会关闭现有流，新连接采用当前设置。
+HTTP、HTTPS 终止、HTTPS 透传和 TCPMUX 路由可为目标启用 PROXY protocol v1 或 v2。上游先解析协议头，再处理 TLS 或业务数据。地址来自网关实际接收的连接。HTTP 的每个后端工作连接均写入本次请求所属接入连接的地址。切换版本会关闭现有流，新连接采用当前设置。启用 PROXY 后，独立健康探测使用 v1 的 UNKNOWN 或 v2 的 LOCAL 帧。
 
 可给公网路由配置 TCP 或 HTTP 健康检查，指定探测间隔、超时和连续失败阈值。HTTP 探测还可设置路径与请求头，收到 2xx 即视为成功。提供端需要允许探测目标。达到失败阈值后暂停新连接，探测成功后恢复。公网路由列表显示最近检查结果。
 
@@ -143,7 +160,9 @@ HTTP、HTTPS 终止、HTTPS 透传和 TCPMUX 路由可在表单中配置最多 8
 
 管理员可在「端口资源」按端口号或端口组筛选，跨页勾选端口后批量调整。打开「协议目录」可查看实际入口状态。管理员可为内置协议保存、停用或清除展示名称，便于区分业务用途，入口状态仍随服务端配置更新。
 
-原生 TCP 映射的「负载组」可添加最多 7 个同账号目标，加上主目标共 8 个。网关轮询在线成员，在读入业务数据前尝试建立工作连接。首选目标建连失败时尝试组内其他目标。端口授权、来源安全组和映射级总限额作用于整组，页面显示各个提供端的在线状态。
+原生 TCP 和 UDP 映射的「负载组」可添加最多 7 个同账号目标，加上主目标共 8 个。TCP 新连接和 UDP 新来源在可用成员间分配，首选目标建连失败时在发送业务数据前尝试其他成员。UDP 持续会话使用同一个后端，启用响应次数和超时策略时同一来源优先沿用上次选中的后端。端口授权、来源安全组和映射级总限额作用于整组，流量按实际提供端计量。
+
+原生 TCP 映射可以对每个成员执行 TCP 建连或 HTTP 健康检查。HTTP 可设置路径和请求头，成功条件为 HTTP 2xx。失败达到配置阈值时，成员暂停接收新连接并继续接受探测。探测恢复后自动恢复接入。映射详情显示每个成员的设备在线和探测状态。
 
 管理端保存前试绑定新端口。同端口更换内网目标时，现有 TCP 连接和 UDP 会话保留原目标，新连接和新会话使用新目标。更换外部端口时，TCP 已有连接可继续使用原目标，UDP 则在新端口建立新会话。停用及删除会关闭关联会话。停用释放系统监听并保留分配，删除释放分配。重启时恢复已启用的监听，绑定失败的映射可在详情页重试。每个 UDP 来源有独立会话，空闲 60 秒回收。队列满或响应超过按请求字节计算的额度时丢弃数据报。
 
@@ -245,7 +264,7 @@ allowed_targets = { "inventory.internal:80" = "192.168.1.20:8080", "inventory.in
 
 ## SOCKS5 插件
 
-`socks5` 在回环端口要求用户名和密码认证。TCP CONNECT 可使用域名、IPv4 或 IPv6，只连接 `allowed_targets` 中指定的固定地址。BIND 和 UDP ASSOCIATE 返回命令不支持。将私有 TCP 映射指向插件的监听地址即可远程访问。
+`socks5` 在回环端口要求用户名和密码认证。TCP CONNECT 可使用域名、IPv4 或 IPv6，只连接 `allowed_targets` 中指定的固定地址。启用 `allow_bind` 后，BIND 在回环临时端口等待最多 15 秒，只接受白名单中对应的确定源 IP 和源端口。启用 `allow_udp` 后，同一身份的 TCP 控制连接持有回环 UDP 关联，发往白名单的 IPv4、IPv6 或域名目标。UDP 支持完整报文，TCP 关闭或 UDP 关联闲置 60 秒后释放。两个扩展命令默认关闭。
 
 ```toml
 [[plugins]]
@@ -254,6 +273,8 @@ listen = "127.0.0.1:18088"
 username = "operator"
 password_file = "socks5.password"
 allowed_targets = { "inventory.internal:8080" = "192.168.1.20:8080" }
+allow_bind = false
+allow_udp = false
 ```
 
 密码文件路径相对于主配置目录，更新配置后重启客户端。
@@ -372,13 +393,35 @@ ssh -N -o ExitOnForwardFailure=yes -R 127.0.0.1:22022:127.0.0.1:22 -p 7022 edge@
 
 网关每 2 秒读取授权 JSON。请写好完整文件后原子替换。删除公钥后，网关断开使用该公钥认证的会话。撤销监听端点后，网关立即关闭对应监听和业务流。无效配置保留最近通过校验的授权。更换主机密钥需要重启网关。
 
+### 使用平台账号授权
+
+在管理台「账号与权限」的「SSH 反向监听授权」中选择已完成首次改密的管理员或操作员，配置一把 Ed25519 公钥及最多 16 个固定 TCP 端口。公钥和端口分别只能归属一个账号。OpenSSH 的连接用户名使用平台账号名。
+
+使用平台服务的同一个数据库启动 SSH 网关。通过 `--managed-forward-bind` 和 `--managed-forward-ports` 限制该实例可监听的业务地址及端口。平台端口组另外约束端口授权，平台授权只对该网关部署范围内的端口生效。
+
+```sh
+server serve-ssh-gateway --listen 127.0.0.1:7022 --data ./data \
+  --managed-host-key ./ssh_host_ed25519_key \
+  --managed-forward-bind 127.0.0.1 --managed-forward-ports 22022,22023
+```
+
+PostgreSQL 或 MySQL 使用 `--database postgres` 或 `--database mysql`，并配置与平台服务一致的 `XIGEXB_DATABASE_URL`。网关每 2 秒刷新授权，单次读取最多等待 3 秒。账号、公钥或端口撤权后关闭对应业务流。授权查询失败时关闭当前平台授权，查询恢复后接受重新认证和申请监听。主机私钥由部署方保存，管理台只接收客户端公钥。
+
 ## 服务端准入钩子
 
 可为 `server run` 重复传入 `--device-login-hook 127.0.0.1:18090` 配置最多四个回环 HTTP 端点，插件和服务端需共用同一网络命名空间。网关验证设备身份和通信口令后，按顺序发送 `POST /api/v1/hooks/device-login`。请求包含版本、事件、请求 ID、设备、归属账号、设备角色和套接字来源。插件返回 HTTP 200 和 `{"decision":"allow"}` 或 `{"decision":"deny"}`。
 
 全部插件放行后才建立新控制会话。拒绝、超时、错误响应或并发达到上限时拒绝此次登录，记录 `device_login_hook` 操作审计。整链时限默认 1,000 毫秒，并发默认 32，可用 `--device-login-hook-timeout-ms` 和 `--device-login-hook-max-inflight` 调整。
 
-使用 `--control-heartbeat-hook` 和 `--work-connection-hook` 配置控制心跳及工作连接准入。对应路径为 `/api/v1/hooks/control-heartbeat` 和 `/api/v1/hooks/work-connection`，使用相同的决策响应。每条链独立配置至多四个端点、整链时限和并发，调整参数后缀为 `-timeout-ms` 和 `-max-inflight`。心跳准入失败会结束该控制会话。工作连接钩子在认证之后和目标拨号之前检查 WSS、QUIC、KCP 的新工作连接，请求带 `transport` 字段。工作连接准入失败只拒绝本次新连接。审计动作分别为 `heartbeat_hook` 和 `work_connection_hook`。
+使用 `--control-heartbeat-hook` 和 `--work-connection-hook` 配置控制心跳及工作连接准入。对应路径为 `/api/v1/hooks/control-heartbeat` 和 `/api/v1/hooks/work-connection`，使用相同的决策响应。每条链独立配置至多四个端点、整链时限和并发，调整参数后缀为 `-timeout-ms` 和 `-max-inflight`。心跳准入失败会结束该控制会话。工作连接钩子在认证之后和目标拨号之前检查 WSS、QUIC、KCP、TCP/TLS 和 WS 内层 TLS 的新工作连接，请求带 `transport` 字段。工作连接准入失败只拒绝本次新连接。审计动作分别为 `heartbeat_hook` 和 `work_connection_hook`。
+
+| 参数 | POST 路径 | 行为 |
+| --- | --- | --- |
+| `--new-proxy-hook` | `/api/v1/hooks/new-proxy` | 决定映射能否写入。放行可返回 `{"decision":"allow","label":"新展示名称"}`，后续端点读取修改后的名称。 |
+| `--close-proxy-hook` | `/api/v1/hooks/close-proxy` | 停用或删除完成并关闭存量连接后通知。扩展异常记录审计，资源保持关闭。 |
+| `--new-user-connection-hook` | `/api/v1/hooks/new-user-connection` | 业务通过网关的既有授权后，在分配工作连接或协商直连前决定是否接入。UDP 按来源会话检查，XTCP 中继回退使用新接入的授权判断。 |
+
+这三类事件发送版本、事件、请求 ID、资源归属以及 `route` 内的 `path`、`kind`、`provider`。注册额外携带 `label`，业务接入额外携带来自实际套接字的 `source_ip` 和适用时的 `device_id`。管理台单条和批量应用均执行注册准入，预览只计算差异。每条链使用与已有钩子相同的时限、并发和响应契约。
 
 ## 告警与通知
 
@@ -427,7 +470,7 @@ docker build --target server -t xigexb-tunnels .
 docker build --target client -t xigexb-tunnelc .
 ```
 
-构建主机无法拉取构建镜像时，可用 `Dockerfile.runtime` 打包预编译产物。构建上下文包含与运行平台匹配的静态 `server`、`client` 和前端 `console/`。
+构建主机无法拉取构建镜像时，可用 `Dockerfile.runtime` 打包预编译产物。构建上下文包含与运行平台匹配的静态 `server`、`client` 和前端 `console/`。使用 `install -d -m 0700 state/data` 准备服务端的空数据目录，镜像会将其归属设置为 UID/GID 10001。
 
 客户端原生构建覆盖 Windows x64、Linux x64 和 ARM64、macOS Intel 和 Apple Silicon。仓库的客户端构建工作流在对应平台编译并检查入口。
 

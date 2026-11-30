@@ -39,7 +39,6 @@ type ProxyBody = UnsyncBoxBody<Bytes, hyper::Error>;
 type ProxyResponse = Response<ProxyBody>;
 
 pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> Result<()> {
-    let local_port = listener.local_addr()?.port();
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut tasks = JoinSet::new();
     loop {
@@ -51,7 +50,8 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
                 tasks.spawn(async move {
                     let _permit = permit;
                     tunnel_transport::tune_tcp(&stream);
-                    let peer = IngressPeer { ip: peer.ip(), local_port, protocol: SecurityProtocol::Http };
+                    let Ok(destination) = stream.local_addr() else { return };
+                    let peer = IngressPeer { source: peer, destination, protocol: SecurityProtocol::Http };
                     if let Err(error) = serve(stream, peer, routing, None).await {
                         tracing::debug!(%error, "HTTP 业务连接已结束");
                     }
@@ -199,13 +199,13 @@ async fn proxy(
         request_headers,
         &route.config,
         frontend_upgrade.is_some(),
-        peer.ip,
+        peer.source.ip(),
         tls_host.is_some(),
     ) {
         tracing::debug!(%error, "HTTP 请求头无法转发");
         return unavailable();
     }
-    let work = match routing.open_tcp(&route, None).await {
+    let work = match routing.open_tcp(&route).await {
         Ok(work) => work,
         Err(error) => {
             tracing::debug!(%error, "HTTP 业务目标当前不可用");

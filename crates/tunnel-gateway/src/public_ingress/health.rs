@@ -1,34 +1,17 @@
-//! 公网健康检查通过已认证提供端的固定目标执行，不占用业务流量与会话统计。
+//! 公网健康状态与成员选择使用已发布的路由版本。
 
-use super::{PublicIngress, work::tcp_mapping};
-use crate::{relay::lifetime, request_work};
-use anyhow::Result;
-use http_body_util::Empty;
-use hyper::{
-    Request, StatusCode,
-    body::Bytes,
-    client::conn::http1,
-    header::{CONNECTION, HOST},
-};
-use hyper_util::rt::TokioIo;
+use hyper::StatusCode;
+use probe::ProbeError;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard},
     time::Duration,
 };
-use tokio::{
-    io::{duplex, split},
-    sync::oneshot,
-    task::JoinSet,
-    time::{Instant, sleep_until, timeout},
-};
-use tunnel_protocol::Kind;
-use tunnel_storage::{MAX_PUBLIC_BACKENDS, PublicHealthCheck, PublicHealthKind, PublicRoute};
+use tokio::{sync::oneshot, time::Instant};
+use tunnel_storage::{PublicHealthCheck, PublicRoute};
 
-const MAX_PROBES: usize = 32;
-const SCAN_INTERVAL: Duration = Duration::from_secs(1);
-const MAX_RESPONSE_HEAD: usize = 16 * 1024;
-const MAX_RESPONSE_HEADERS: usize = 64;
+pub(crate) mod probe;
+mod scheduler;
 
 #[derive(Default)]
 pub(super) struct HealthChecks {
@@ -59,7 +42,7 @@ impl RouteState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct HealthSnapshot {
     pub status: &'static str,
     pub checked_at_ms: Option<i64>,
@@ -69,7 +52,7 @@ pub struct HealthSnapshot {
 }
 
 impl HealthSnapshot {
-    fn initial(status: &'static str) -> Self {
+    pub(crate) fn initial(status: &'static str) -> Self {
         Self {
             status,
             checked_at_ms: None,
@@ -79,7 +62,7 @@ impl HealthSnapshot {
         }
     }
 
-    fn preference(self) -> u8 {
+    pub(crate) fn preference(self) -> u8 {
         match self.status {
             "healthy" => 0,
             "unhealthy" => 2,
@@ -234,27 +217,7 @@ impl HealthChecks {
             return;
         };
         entry.cancel = None;
-        let current = &mut entry.outcome;
-        current.checked_at_ms = Some(tunnel_session::history::now_ms());
-        match result {
-            Ok(status) => {
-                current.status = "healthy";
-                current.consecutive_failures = 0;
-                current.reason = None;
-                current.http_status = status.map(|status| status.as_u16());
-            }
-            Err(error) => {
-                current.consecutive_failures = current.consecutive_failures.saturating_add(1);
-                current.status = if current.consecutive_failures >= check.failure_threshold {
-                    "unhealthy"
-                } else {
-                    "degraded"
-                };
-                let (reason, status) = error.diagnostic();
-                current.reason = Some(reason);
-                current.http_status = status;
-            }
-        }
+        entry.outcome.record(check, result);
     }
 }
 
@@ -281,199 +244,4 @@ fn member_due(member: &Option<Entry>) -> bool {
     member
         .as_ref()
         .is_none_or(|entry| entry.cancel.is_none() && entry.next <= Instant::now())
-}
-
-impl HealthChecks {
-    pub(super) async fn run(self: Arc<Self>, routing: Arc<PublicIngress>) -> Result<()> {
-        if !routing.endpoints.any_listening() {
-            return std::future::pending().await;
-        }
-        let mut tasks = JoinSet::new();
-        loop {
-            let next_cycle = Instant::now() + SCAN_INTERVAL;
-            if let Err(error) = self.scan(&routing, &mut tasks).await {
-                tracing::warn!(%error, "刷新公网代理健康检查失败");
-            }
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = sleep_until(next_cycle) => break,
-                    joined = tasks.join_next(), if !tasks.is_empty() => log_join(joined),
-                }
-            }
-        }
-    }
-
-    async fn scan(
-        self: &Arc<Self>,
-        routing: &Arc<PublicIngress>,
-        tasks: &mut JoinSet<()>,
-    ) -> Result<()> {
-        let mut after = String::new();
-        loop {
-            let routes = routing.state.db.public_routes_for_health(&after).await?;
-            let Some(last) = routes.last() else {
-                return Ok(());
-            };
-            after.clone_from(&last.id);
-            for scanned in routes {
-                if scanned.config.health_check.is_none()
-                    || !routing.endpoints.listens(scanned.config.kind)
-                    || !self.due(&scanned)
-                {
-                    continue;
-                }
-                let reserve = if scanned.config.backends.is_empty() {
-                    1
-                } else {
-                    MAX_PUBLIC_BACKENDS
-                };
-                while tasks.len() > MAX_PROBES - reserve {
-                    log_join(tasks.join_next().await);
-                }
-                let _guard = routing.state.mapping_gate.read().await;
-                let Some(route) = routing
-                    .state
-                    .db
-                    .public_route(&scanned.owner, &scanned.id)
-                    .await?
-                else {
-                    continue;
-                };
-                // 配置可能在扫描分页后更新，探测必须使用当前已提交的代次。
-                if !route.config.enabled
-                    || !routing.endpoints.listens(route.config.kind)
-                    || !self.due(&route)
-                {
-                    continue;
-                }
-                let Some(check) = route.config.health_check.clone() else {
-                    continue;
-                };
-                // 扫描后配置增加成员时，由下一轮按新配置预留检查席位。
-                if route.config.members().count() > reserve {
-                    continue;
-                }
-                let route = Arc::new(route);
-                let check = Arc::new(check);
-                for (index, mut cancelled) in self.begin(&route, &check) {
-                    let (checks, routing, route, check) =
-                        (self.clone(), routing.clone(), route.clone(), check.clone());
-                    tasks.spawn(async move {
-                        let deadline = Duration::from_secs(check.timeout_seconds.into());
-                        let outcome = tokio::select! {
-                            biased;
-                            _ = &mut cancelled => return,
-                            result = timeout(deadline, probe(&routing, &route, &check, index)) => {
-                                result.unwrap_or(Err(ProbeError::Timeout))
-                            }
-                        };
-                        checks.finish(&route, &check, index, outcome);
-                    });
-                }
-            }
-        }
-    }
-}
-
-fn log_join(joined: Option<Result<(), tokio::task::JoinError>>) {
-    if let Some(Err(error)) = joined {
-        tracing::error!(%error, "公网健康检查任务异常退出");
-    }
-}
-
-enum ProbeError {
-    Timeout,
-    Backend,
-    HttpResponse,
-    HttpStatus(StatusCode),
-}
-
-impl ProbeError {
-    fn diagnostic(self) -> (&'static str, Option<u16>) {
-        match self {
-            Self::Timeout => ("timeout", None),
-            Self::Backend => ("backend_connection_failed", None),
-            Self::HttpResponse => ("invalid_http_response", None),
-            Self::HttpStatus(status) => ("unexpected_http_status", Some(status.as_u16())),
-        }
-    }
-}
-
-async fn probe(
-    routing: &PublicIngress,
-    route: &PublicRoute,
-    check: &PublicHealthCheck,
-    index: usize,
-) -> Result<Option<StatusCode>, ProbeError> {
-    let backend = route.config.member(index);
-    let (bound, _) = request_work(
-        &routing.state,
-        &tcp_mapping(route, backend),
-        Kind::Tcp,
-        false,
-        false,
-    )
-    .await
-    .map_err(|_| ProbeError::Backend)?;
-    if check.kind == PublicHealthKind::Tcp {
-        return Ok(None);
-    }
-    let (stream, bridge) = duplex(MAX_RESPONSE_HEAD);
-    let (read, write) = split(bridge);
-    let response = probe_http(stream, route, check, backend.1);
-    tokio::pin!(response);
-    tokio::select! {
-        biased;
-        _ = bound.device_use.cancelled() => Err(ProbeError::Backend),
-        _ = tokio::time::sleep(lifetime(bound.expires)) => Err(ProbeError::Backend),
-        status = &mut response => status.map(Some),
-        _ = tunnel_transport::stream_bridge_metered(bound.socket, read, write, |_| {}, |_| {}) => {
-            // 桥已关闭输入端，但完整响应头可能仍在缓冲区中。
-            response.await.map(Some)
-        }
-    }
-}
-
-async fn probe_http(
-    stream: tokio::io::DuplexStream,
-    route: &PublicRoute,
-    check: &PublicHealthCheck,
-    target: std::net::SocketAddr,
-) -> Result<StatusCode, ProbeError> {
-    let host = route
-        .config
-        .rewrite_host
-        .clone()
-        .unwrap_or_else(|| target.to_string());
-    let mut request = Request::get(check.path.as_deref().unwrap_or("/"))
-        .header(HOST, host)
-        .header(CONNECTION, "close");
-    for (name, value) in &check.headers {
-        request = request.header(name, value);
-    }
-    let request = request
-        .body(Empty::<Bytes>::new())
-        .map_err(|_| ProbeError::HttpResponse)?;
-    let (mut sender, connection) = http1::Builder::new()
-        .max_buf_size(MAX_RESPONSE_HEAD)
-        .max_headers(MAX_RESPONSE_HEADERS)
-        .handshake(TokioIo::new(stream))
-        .await
-        .map_err(|_| ProbeError::HttpResponse)?;
-    let response = sender.send_request(request);
-    tokio::pin!(response);
-    // 只确认最终响应头；丢弃连接驱动立即关闭探测链路。
-    let response = tokio::select! {
-        biased;
-        result = &mut response => result,
-        _ = connection => response.await,
-    }
-    .map_err(|_| ProbeError::HttpResponse)?;
-    let status = response.status();
-    if status.is_success() {
-        Ok(status)
-    } else {
-        Err(ProbeError::HttpStatus(status))
-    }
 }

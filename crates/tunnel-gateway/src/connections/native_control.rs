@@ -1,0 +1,110 @@
+//! 控制入口的 TCP/TLS 与 WS 内层 TLS 握手
+
+use super::{ControlCapabilities, Negotiated};
+use anyhow::{Context, Result, bail, ensure};
+use tokio::net::TcpStream;
+use tokio_tungstenite::{
+    accept_hdr_async_with_config,
+    tungstenite::{
+        handshake::server::{ErrorResponse, Request, Response},
+        http::{HeaderMap, HeaderValue, StatusCode, header::AUTHORIZATION},
+    },
+};
+use tunnel_protocol::{CONTROL, PEER_GENERATION, control_auth};
+use tunnel_transport::{self as wire, Io, Socket, WsByteStream};
+
+pub(super) async fn accept_carrier(tcp: TcpStream) -> Result<(Box<dyn Io>, bool)> {
+    let mut prefix = [0];
+    ensure!(tcp.peek(&mut prefix).await? != 0, "控制连接已关闭");
+    match prefix[0] {
+        0x16 => Ok((Box::new(tcp), false)),
+        b'G' => {
+            let stream = accept_hdr_async_with_config(
+                Box::new(tcp) as Box<dyn Io>,
+                outer_handshake,
+                Some(wire::limits()),
+            )
+            .await?;
+            Ok((Box::new(WsByteStream::new(stream)), true))
+        }
+        _ => bail!("控制入口需要 TLS 握手或 WebSocket Upgrade"),
+    }
+}
+
+pub(super) async fn negotiate(
+    stream: Box<dyn Io>,
+    token: &wire::TransportTokenGate,
+) -> Result<Negotiated> {
+    let mut socket = Socket::native(stream);
+    let hello: control_auth::Hello = wire::receive(&mut socket).await?;
+    let mut header = HeaderValue::from_str(&hello.authorization).context("通信口令格式无效")?;
+    header.set_sensitive(true);
+    let mut headers = HeaderMap::new();
+    headers.insert(AUTHORIZATION, header);
+    ensure!(token.authorizes(&headers), "控制入口认证失败");
+
+    let peer_generation = wire::check_generation(hello.generation)?;
+    let access_token = hello
+        .oidc_access
+        .as_deref()
+        .map(HeaderValue::from_str)
+        .transpose()
+        .context("设备 OIDC 标头无效")?
+        .map(|mut token| {
+            token.set_sensitive(true);
+            token
+        });
+    let caps = hello.capabilities;
+    let relay_protocols = caps
+        .relay_protocols
+        .as_deref()
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| anyhow::anyhow!("工作中继能力声明无效"))?;
+    let capabilities = ControlCapabilities {
+        peer_generation,
+        udp_session: caps.udp_session,
+        proxy_protocol: caps.proxy_protocol,
+        p2p: caps.p2p,
+        p2p_candidates: caps.p2p_candidates,
+        rotation: caps.rotation,
+        config_snapshot: caps.config_snapshot,
+        relay_protocols,
+        ..ControlCapabilities::default()
+    };
+    wire::send(
+        &mut socket,
+        &control_auth::Ready {
+            generation: PEER_GENERATION,
+        },
+    )
+    .await?;
+    Ok(Negotiated {
+        socket,
+        path: CONTROL.to_owned(),
+        capabilities,
+        access_token,
+        work: Default::default(),
+    })
+}
+
+#[expect(clippy::result_large_err)]
+fn outer_handshake(req: &Request, mut response: Response) -> Result<Response, ErrorResponse> {
+    let mut protocols = req.headers().get_all("sec-websocket-protocol").iter();
+    if req.uri().path() != CONTROL
+        || req.uri().query().is_some()
+        || protocols
+            .next()
+            .is_none_or(|value| value != control_auth::OUTER_WS_PROTOCOL)
+        || protocols.next().is_some()
+    {
+        let mut error = ErrorResponse::new(None);
+        *error.status_mut() = StatusCode::FORBIDDEN;
+        return Err(error);
+    }
+    response.headers_mut().insert(
+        "sec-websocket-protocol",
+        HeaderValue::from_static(control_auth::OUTER_WS_PROTOCOL),
+    );
+    Ok(response)
+}

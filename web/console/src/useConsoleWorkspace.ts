@@ -1,6 +1,6 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
-import { api, type Device, type Mapping } from './api'
+import { ApiError, api, type Device, type Mapping, type MappingConfigVersion, type MappingInput } from './api'
 import { useConsole } from './store'
 
 export function useConsoleWorkspace() {
@@ -30,13 +30,18 @@ export function useConsoleWorkspace() {
     rotation: '证书与凭据轮换',
     notifications: '告警与通知',
   }
-  const mapping = reactive<Mapping>({ path: '', label: '', kind: 'tcp', provider: '', target: '', enabled: true })
+  const mapping = reactive<MappingInput>({ path: '', label: '', kind: 'tcp', provider: '', target: '', enabled: true })
+  const mappingProvider = computed(() => state.devices.find(device => device.id === mapping.provider))
   const ingress = ref<'wss' | 'native'>('wss')
   const udpMode = ref<'session' | 'request'>('session')
   const udpPolicy = reactive({ responses: 1, timeout_ms: 3000 })
-  const mappingDetail = ref<Mapping>()
+  const mappingDetailPath = ref<string>()
+  const mappingDetail = computed({
+    get: () => state.mappings.find(row => row.path === mappingDetailPath.value),
+    set: (row: Mapping | undefined) => { mappingDetailPath.value = row?.path },
+  })
   const deviceBandwidth = ref<Device>()
-  watch(() => [state.account?.username, state.project], () => {
+  watch([() => state.account?.username, () => state.project], () => {
     mappingDetail.value = undefined
     deviceBandwidth.value = undefined
   })
@@ -57,6 +62,7 @@ export function useConsoleWorkspace() {
     return address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`
   }
   const editingMapping = ref(false)
+  const editingRevision = ref<string>()
   const originalNativeMapping = ref<Mapping>()
   const currentNativePort = computed(() => {
     const original = originalNativeMapping.value
@@ -153,9 +159,10 @@ export function useConsoleWorkspace() {
         if (!mapping.label.trim() || !mapping.path.trim() || !mapping.provider || !mapping.target.trim()) {
           throw new Error('请填写名称、映射标识、提供端和内网目标')
         }
-        const payload: Mapping = {
+        const payload: MappingInput = {
           label: mapping.label.trim(), path: mapping.path.trim(), kind: mapping.kind,
           provider: mapping.provider, target: mapping.target.trim(), enabled: mapping.enabled,
+          relay_protocol: mapping.relay_protocol ?? undefined,
         }
         if (ingress.value === 'native') {
           if (mapping.port == null || !Number.isInteger(mapping.port)) {
@@ -177,7 +184,20 @@ export function useConsoleWorkspace() {
           if (!mapping.visitor) throw new Error('请选择访问端')
           payload.visitor = mapping.visitor
         }
-        if (editingMapping.value) {
+        if (editingMapping.value && payload.enabled && editingRevision.value !== undefined) {
+          const saved = await api<MappingConfigVersion>('/mapping-changes', 'POST', {
+            expected_revision: editingRevision.value, mapping: payload,
+          }).catch(reason => {
+            if (reason instanceof ApiError && reason.status === 409) {
+              throw new Error(`${reason.message}。当前编辑内容已保留。关闭后重新打开可读取最新版本。`)
+            }
+            throw reason
+          })
+          mappingDetailPath.value = payload.path
+          if (saved.config_state === 'applied') message.success('映射变更已生效')
+          else if (saved.config_state === 'failed') message.error(saved.config_error || '映射变更生效失败')
+          else message.info('已提交映射变更，详情会显示生效进度')
+        } else if (editingMapping.value) {
           await api('/mappings' + payload.path, 'PUT', payload)
           message.success('映射已更新')
         } else {
@@ -206,15 +226,19 @@ export function useConsoleWorkspace() {
   function openMapping(row?: Mapping) {
     error.value = ''
     editingMapping.value = row !== undefined
+    editingRevision.value = row?.enabled ? row.desired_revision : undefined
+    if (row?.path === mappingDetailPath.value) mappingDetailPath.value = undefined
+    const draft = row?.desired_mapping ?? row
     originalNativeMapping.value = row?.port == null ? undefined : row
-    ingress.value = row?.port == null ? 'wss' : 'native'
-    udpMode.value = row?.udp_policy ? 'request' : 'session'
-    Object.assign(udpPolicy, row?.udp_policy ?? { responses: 1, timeout_ms: 3000 })
+    ingress.value = draft?.port == null ? 'wss' : 'native'
+    udpMode.value = draft?.udp_policy ? 'request' : 'session'
+    Object.assign(udpPolicy, draft?.udp_policy ?? { responses: 1, timeout_ms: 3000 })
     Object.assign(mapping, {
-      path: row?.path ?? '', label: row?.label ?? '', kind: row?.kind ?? 'tcp',
-      provider: row?.provider ?? '', visitor: row?.visitor, port: row?.port,
-      proxy_protocol: row?.proxy_protocol ?? null,
-      target: row?.target ?? '', enabled: row?.enabled ?? true,
+      path: draft?.path ?? '', label: draft?.label ?? '', kind: draft?.kind ?? 'tcp',
+      provider: draft?.provider ?? '', visitor: draft?.visitor, port: draft?.port,
+      proxy_protocol: draft?.proxy_protocol ?? null,
+      relay_protocol: draft?.relay_protocol ?? undefined,
+      target: draft?.target ?? '', enabled: draft?.enabled ?? true,
     })
     dialog.value = 'mapping'
   }
@@ -267,7 +291,7 @@ export function useConsoleWorkspace() {
 
   return {
     state, panel, rotationDevice, dialog, error, busy, loginForm, newAccount, filter,
-    credentials, privateKey, invite, change, canConfigure, isAdmin, titles, mapping,
+    credentials, privateKey, invite, change, canConfigure, isAdmin, titles, mapping, mappingProvider,
     ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, detailMetrics, native,
     ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
     currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,

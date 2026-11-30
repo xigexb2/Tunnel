@@ -1,15 +1,20 @@
 //! 公共域名入口以访问地址及当前路由配置授权，目标仍由提供端白名单限制
 
 mod basic;
-mod health;
+pub(crate) mod health;
 mod http;
 mod https;
 mod listeners;
 mod tcpmux;
 mod work;
 
+use crate::ServerHooks;
 use anyhow::Result;
-use std::{net::IpAddr, ops::Deref, sync::Arc};
+use std::{
+    net::{IpAddr, SocketAddr},
+    ops::Deref,
+    sync::Arc,
+};
 use tokio::sync::Semaphore;
 use tunnel_session::State;
 use tunnel_storage::{PublicKind, PublicRoute, SecurityProtocol, normalize_public_host};
@@ -21,6 +26,7 @@ const MAX_WORK_STREAMS: usize = 1024;
 
 struct PublicIngress {
     state: Arc<State>,
+    hooks: ServerHooks,
     work_slots: Arc<Semaphore>,
     endpoints: PublicEndpoints,
 }
@@ -35,8 +41,8 @@ struct ResolvedRoute {
 
 #[derive(Clone, Copy)]
 struct IngressPeer {
-    ip: IpAddr,
-    local_port: u16,
+    source: SocketAddr,
+    destination: SocketAddr,
     protocol: SecurityProtocol,
 }
 
@@ -49,9 +55,10 @@ impl Deref for ResolvedRoute {
 }
 
 impl PublicIngress {
-    fn new(state: Arc<State>, endpoints: PublicEndpoints) -> Arc<Self> {
+    fn new(state: Arc<State>, endpoints: PublicEndpoints, hooks: ServerHooks) -> Arc<Self> {
         Arc::new(Self {
             state,
+            hooks,
             work_slots: Arc::new(Semaphore::new(MAX_WORK_STREAMS)),
             endpoints,
         })
@@ -164,7 +171,11 @@ impl PublicIngress {
             .route_access(&route.owner, &route.runtime_path())
             .await?
             .is_none_or(|access| {
-                access.allows_for(peer.ip, Some(peer.protocol), Some(peer.local_port))
+                access.allows_for(
+                    peer.source.ip(),
+                    Some(peer.protocol),
+                    Some(peer.destination.port()),
+                )
             }))
     }
 }

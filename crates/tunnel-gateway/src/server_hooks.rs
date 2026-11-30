@@ -1,18 +1,17 @@
-//! 服务端控制会话和工作连接的同步 HTTP 准入决策
+//! 服务端控制、连接和映射事件的 HTTP 扩展决策
 
+mod exchange;
 mod oidc;
+mod routes;
+
+pub use routes::HookRoute;
 
 use anyhow::{Result, ensure};
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::{
-    Request, StatusCode,
-    body::Bytes,
-    header::{ACCEPT, CONNECTION, CONTENT_TYPE, HOST},
-};
-use hyper_util::rt::TokioIo;
-use serde::{Deserialize, Serialize};
+use exchange::exchange;
+use hyper::body::Bytes;
+use serde::Serialize;
 use std::{collections::HashSet, net::SocketAddr, sync::Arc, time::Duration};
-use tokio::{net::TcpStream, sync::Semaphore, time::timeout};
+use tokio::{sync::Semaphore, time::timeout};
 use tunnel_protocol::Response;
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage::Device;
@@ -20,8 +19,6 @@ use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
 const MAX_HOOKS: usize = 4;
-const MAX_RESPONSE_BYTES: usize = 1024;
-const MAX_HEADER_BYTES: usize = 8192;
 
 /// 由服务端启动参数确定的独立决策链
 #[derive(Clone, Default)]
@@ -30,6 +27,7 @@ pub struct ServerHooks {
     heartbeat: HookChain,
     work_connection: HookChain,
     oidc: Option<Arc<oidc::Verifier>>,
+    routes: routes::RouteHooks,
 }
 
 /// 单类事件的固定回环端点、总时限及并发额度
@@ -130,19 +128,6 @@ pub(crate) struct Subject<'a> {
     pub(crate) source: SocketAddr,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HookDecision {
-    decision: Decision,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Decision {
-    Allow,
-    Deny,
-}
-
 #[derive(Clone, Copy)]
 enum HookFailure {
     Busy,
@@ -209,6 +194,7 @@ impl ServerHooks {
             heartbeat,
             work_connection,
             oidc: None,
+            routes: routes::RouteHooks::default(),
         }
     }
 
@@ -301,7 +287,7 @@ impl Chain {
         let body = Bytes::from(body);
         timeout(self.deadline, async {
             for &endpoint in &self.endpoints {
-                let result = exchange(endpoint, event.path(), body.clone()).await;
+                let result = exchange(endpoint, event.path(), body.clone(), false).await;
                 if let Err(reason) = result {
                     tracing::debug!(
                         request_id = %message.request_id,
@@ -317,56 +303,5 @@ impl Chain {
         })
         .await
         .map_err(|_| HookFailure::Timeout)?
-    }
-}
-
-async fn exchange(
-    endpoint: SocketAddr,
-    path: &'static str,
-    payload: Bytes,
-) -> Result<(), HookFailure> {
-    let stream = TcpStream::connect(endpoint)
-        .await
-        .map_err(|_| HookFailure::Unavailable)?;
-    let request = Request::post(path)
-        .header(HOST, endpoint.to_string())
-        .header(CONTENT_TYPE, "application/json")
-        .header(ACCEPT, "application/json")
-        .header(CONNECTION, "close")
-        .body(Full::new(payload))
-        .map_err(|_| HookFailure::Unavailable)?;
-    let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
-        .max_buf_size(MAX_HEADER_BYTES)
-        .handshake(TokioIo::new(stream))
-        .await
-        .map_err(|_| HookFailure::Unavailable)?;
-    let response = async {
-        let response = sender
-            .send_request(request)
-            .await
-            .map_err(|_| HookFailure::InvalidResponse)?;
-        if response.status() != StatusCode::OK {
-            return Err(HookFailure::InvalidResponse);
-        }
-        let body = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
-            .collect()
-            .await
-            .map_err(|_| HookFailure::InvalidResponse)?
-            .to_bytes();
-        let result: HookDecision =
-            serde_json::from_slice(&body).map_err(|_| HookFailure::InvalidResponse)?;
-        match result.decision {
-            Decision::Allow => Ok(()),
-            Decision::Deny => Err(HookFailure::Denied),
-        }
-    };
-    tokio::pin!(response);
-    // 在当前任务驱动上下游，超时或客户端断开时同时关闭 HTTP 套接字
-    tokio::select! {
-        result = &mut response => result,
-        result = connection => {
-            result.map_err(|_| HookFailure::InvalidResponse)?;
-            response.await
-        }
     }
 }

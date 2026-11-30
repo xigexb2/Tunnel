@@ -1,6 +1,6 @@
 //! 预览映射清单的差异，以同一基线一次提交全部变更。
 
-use super::{port_error, reserve};
+use super::{port_error, prepare_registration_hook, reserve};
 use crate::{Api, ApiError, auth, failure, write_guard};
 use axum::{
     Extension, Json, Router,
@@ -10,10 +10,13 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use tokio::sync::Semaphore;
 use tunnel_authorization::Permission;
-use tunnel_gateway::{NativeIngress, PortChange};
+use tunnel_gateway::{NativeIngress, PortChange, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{Mapping, NativeBackend};
 
@@ -95,6 +98,7 @@ async fn preview(
 async fn apply(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(hooks): Extension<ServerHooks>,
     headers: HeaderMap,
     Json(input): Json<ApplyInput>,
 ) -> Api {
@@ -114,8 +118,26 @@ async fn apply(
     tokio::spawn(async move {
         let _slot = slot;
         // 应用一旦进入事务，浏览器退出也不打断持久化与发布的衔接。
-        let _guard = state.mapping_gate.write().await;
-        publish(&state, &native, &account.username, input).await
+        let owner = &account.username;
+        let mut labels = HashMap::new();
+        if hooks.register_mapping_enabled() {
+            let plan = {
+                let _guard = state.mapping_gate.read().await;
+                compile(&state, &native, owner, input.mappings.clone()).await?
+            };
+            if !plan.valid() {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "映射清单校验未通过，请重新预览详情",
+                ));
+            }
+            for entry in plan.changes().filter(|entry| requires_registration(entry)) {
+                let mut row = entry.desired.clone();
+                prepare_registration_hook(&hooks, &state, owner, &mut row).await?;
+                labels.insert(row.path, row.label);
+            }
+        }
+        publish(&state, &native, owner, input, labels, &hooks).await
     })
     .await
     .map_err(failure)?
@@ -126,8 +148,25 @@ async fn publish(
     native: &NativeIngress,
     owner: &str,
     input: ApplyInput,
+    mut labels: HashMap<String, String>,
+    hooks: &ServerHooks,
 ) -> Api {
-    let plan = compile(state, native, owner, input.mappings).await?;
+    let guard = state.mapping_gate.write().await;
+    let mut plan = compile(state, native, owner, input.mappings).await?;
+    for entry in plan
+        .entries
+        .iter_mut()
+        .filter(|entry| entry.action != "unchanged")
+    {
+        if let Some(label) = labels.remove(&entry.desired.path) {
+            entry.desired.label = label;
+            if entry.previous.as_ref() == Some(&entry.desired) {
+                entry.action = "unchanged";
+            }
+        } else if hooks.register_mapping_enabled() && requires_registration(entry) {
+            return Err(ApiError(StatusCode::CONFLICT, "映射配置已变化，请重新预览"));
+        }
+    }
     if plan.changes().next().is_none() {
         return Ok(Json(
             json!({"entries": plan.entries.iter().map(|entry| json!({
@@ -146,6 +185,7 @@ async fn publish(
     }
     let mut prepared = Vec::<(&Entry, PortChange)>::new();
     for entry in plan.changes() {
+        super::lifecycle::check_idle(state, owner, &entry.desired.path).await?;
         let change = reserve(state, native, owner, &entry.desired).await?;
         prepared.push((entry, change));
     }
@@ -158,8 +198,14 @@ async fn publish(
         .apply_mapping_plan(owner, &changes)
         .await
         .map_err(failure)?;
+    let mut closed = Vec::new();
     for (entry, change) in prepared {
         let row = &entry.desired;
+        if !row.enabled
+            && let Some(previous) = entry.previous.as_ref().filter(|previous| previous.enabled)
+        {
+            closed.push(previous);
+        }
         if entry.closes_sessions {
             state.stop_route(owner, &row.path).await;
         }
@@ -186,7 +232,15 @@ async fn publish(
         results.push(json!({"path": row.path, "effective": effective,
             "status": if entry.action == "unchanged" { "already_current" } else { "applied" }, "access_key": key}));
     }
+    drop(guard);
+    for row in closed {
+        hooks.close_mapping(state, owner, row.into()).await;
+    }
     Ok(Json(json!({"entries": results})))
+}
+
+fn requires_registration(entry: &Entry) -> bool {
+    entry.previous.is_none() || entry.desired.enabled
 }
 
 async fn compile(

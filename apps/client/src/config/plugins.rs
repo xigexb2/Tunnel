@@ -45,6 +45,10 @@ pub enum Plugin {
         username: String,
         password_file: PathBuf,
         allowed_targets: BTreeMap<String, SocketAddr>,
+        #[serde(default)]
+        allow_bind: bool,
+        #[serde(default)]
+        allow_udp: bool,
     },
     Http2http {
         listen: SocketAddr,
@@ -226,12 +230,13 @@ impl Plugins {
                         username,
                         password_file,
                         allowed_targets,
+                        allow_bind,
+                        allow_udp,
                         ..
-                    } => PreparedPlugin::Socks5(Socks5::prepare(
-                        username,
-                        password_file,
-                        allowed_targets,
-                    )?),
+                    } => PreparedPlugin::Socks5(
+                        Socks5::prepare(username, password_file, allowed_targets)?
+                            .with_commands(*allow_bind, *allow_udp),
+                    ),
                     Plugin::Tls2raw {
                         upstream,
                         tls_cert_file,

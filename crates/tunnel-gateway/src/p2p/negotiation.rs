@@ -2,9 +2,9 @@
 
 use super::probe::ProbePairProgress;
 use super::signal::{
-    ControlIdentity, SIGNAL_TIMEOUT, authorize_lease, commit, pair, send, validate_trust,
+    ControlIdentity, SIGNAL_TIMEOUT, authorize_lease, commit, pair, validate_trust,
 };
-use super::{Access, Negotiation, P2pIngress, Peer, PendingProvider, traffic};
+use super::{Access, Negotiation, P2pIngress, Peer, PendingProvider, candidates, traffic};
 use anyhow::{Context, Result, ensure};
 use std::net::SocketAddr;
 use tokio::{sync::oneshot, time::timeout};
@@ -73,30 +73,25 @@ impl P2pIngress {
         let mut provider = timeout(NEGOTIATION_BUDGET, async {
             negotiation.phase = P2pFailure::ProbeSignal;
             let mut visitor_probe = self.probes.issue(visitor.source);
-            send(
-                &mut visitor.socket,
-                &Response::P2pProbe {
-                    endpoint,
-                    ticket: visitor_probe.id,
-                },
-            )
-            .await?;
+            candidates::request(&mut visitor, endpoint, visitor_probe.id).await?;
             negotiation.phase = P2pFailure::ProviderControl;
             let (mut provider, provider_trust) = wait.await.context("提供端未接受直连")?;
             negotiation.phase = P2pFailure::ProbeSignal;
             let mut provider_probe = self.probes.issue(provider.source);
-            send(
-                &mut provider.socket,
-                &Response::P2pProbe {
-                    endpoint,
-                    ticket: provider_probe.id,
-                },
-            )
-            .await?;
+            candidates::request(&mut provider, endpoint, provider_probe.id).await?;
             negotiation.phase = P2pFailure::UdpProbe;
             negotiation.probe = Some(ProbePairProgress::new(&visitor_probe, &provider_probe));
-            let (visitor_addr, provider_addr) =
-                tokio::try_join!(&mut visitor_probe.address, &mut provider_probe.address)?;
+            let probing = async {
+                Ok::<_, anyhow::Error>(tokio::try_join!(
+                    &mut visitor_probe.address,
+                    &mut provider_probe.address
+                )?)
+            };
+            let ((visitor_addr, provider_addr), visitor_report, provider_report) = tokio::try_join!(
+                probing,
+                candidates::receive(&mut visitor),
+                candidates::receive(&mut provider),
+            )?;
             // 同一公网地址后的两个 socket 仍须有各自独立的来源端口。
             negotiation.phase = P2pFailure::CandidateCollision;
             ensure!(
@@ -109,9 +104,35 @@ impl P2pIngress {
                 "两端候选地址的 IP 族不同"
             );
             negotiation.phase = P2pFailure::PeerHandshake;
+            let (visitor_report, provider_report) = if visitor.candidates && provider.candidates {
+                (
+                    Some(
+                        self.candidates
+                            .select(&visitor, visitor_addr, visitor_report),
+                    ),
+                    Some(
+                        self.candidates
+                            .select(&provider, provider_addr, provider_report),
+                    ),
+                )
+            } else {
+                (None, None)
+            };
             tokio::try_join!(
-                pair(&mut visitor.socket, id, provider_addr, provider_trust),
-                pair(&mut provider.socket, id, visitor_addr, visitor_trust),
+                pair(
+                    &mut visitor.socket,
+                    id,
+                    provider_addr,
+                    provider_report,
+                    provider_trust
+                ),
+                pair(
+                    &mut provider.socket,
+                    id,
+                    visitor_addr,
+                    visitor_report,
+                    visitor_trust
+                ),
             )?;
             Ok::<_, anyhow::Error>(provider)
         })

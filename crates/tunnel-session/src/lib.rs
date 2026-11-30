@@ -10,12 +10,9 @@ use std::{
     },
     time::Instant,
 };
-use tokio::sync::{Mutex, RwLock, mpsc, oneshot, watch};
+use tokio::sync::{Mutex, RwLock, watch};
 use tunnel_pki::Issuer;
-use tunnel_protocol::Response;
 use tunnel_storage::Database;
-use tunnel_storage::Device;
-use tunnel_transport::Socket;
 use uuid::Uuid;
 
 mod bandwidth;
@@ -24,9 +21,14 @@ pub mod history;
 pub mod metrics;
 mod p2p;
 mod route_quota;
+mod snapshot;
+mod work;
 pub use device_uses::DeviceUse;
 pub use p2p::{P2pFailedAttempt, P2pFailure, P2pMetrics, P2pPath, P2pProbePair, P2pProbeStage};
 pub use route_quota::RouteQuota;
+pub use snapshot::{SnapshotError, SnapshotExchange};
+pub use tunnel_protocol::relay_protocol::{RelayProtocol, RelayProtocols};
+pub use work::{Bound, Control, Pending, matches_provider};
 
 type Routes = HashMap<String, HashMap<String, Route>>;
 
@@ -81,6 +83,7 @@ impl VisitorRoute {
 pub struct State {
     pub db: Database,
     pub issuer: Arc<Issuer>,
+    pub relay_protocols: RelayProtocols,
     pub controls: Mutex<HashMap<String, Control>>,
     pending: std::sync::Mutex<HashMap<Uuid, Pending>>,
     pub sessions: Mutex<HashMap<String, LoginSession>>,
@@ -101,6 +104,7 @@ impl State {
         Self {
             db,
             issuer,
+            relay_protocols: RelayProtocols::new(RelayProtocol::Wss),
             controls: Mutex::default(),
             pending: std::sync::Mutex::default(),
             sessions: Mutex::default(),
@@ -318,57 +322,5 @@ pub struct ActiveSession<'a>(&'a AtomicU64);
 impl Drop for ActiveSession<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-pub struct Control {
-    pub generation: Uuid,
-    pub commands: mpsc::Sender<Response>,
-    pub certificate: String,
-    pub identity_generation: i64,
-    pub udp_session: bool,
-    pub proxy_protocol: bool,
-    pub p2p: bool,
-}
-
-pub struct Pending {
-    pub device: String,
-    pub control_generation: Uuid,
-    pub ready: oneshot::Sender<Bound>,
-}
-
-pub struct Bound {
-    pub socket: Socket,
-    pub expires: i64,
-    pub device_use: DeviceUse,
-}
-
-pub fn matches_provider(ticket: &Pending, device: &Device, generation: Option<Uuid>) -> bool {
-    ticket.device == device.id && generation == Some(ticket.control_generation)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ticket_requires_matching_provider_and_control_generation() {
-        let generation = Uuid::new_v4();
-        let (ready, _) = oneshot::channel();
-        let pending = Pending {
-            device: "a".into(),
-            control_generation: generation,
-            ready,
-        };
-        let mut device = Device {
-            id: "b".into(),
-            label: "设备".into(),
-            role: "provider".into(),
-            rotate: 0,
-        };
-        assert!(!matches_provider(&pending, &device, Some(generation)));
-        device.id = "a".into();
-        assert!(!matches_provider(&pending, &device, Some(Uuid::new_v4())));
-        assert!(matches_provider(&pending, &device, Some(generation)));
     }
 }

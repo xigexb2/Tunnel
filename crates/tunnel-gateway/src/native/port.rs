@@ -92,6 +92,7 @@ impl NativeIngress {
             reserved: None,
             access: None,
             backends,
+            health_check: None,
         };
         if row.port.is_some() && row.enabled {
             if !state
@@ -108,6 +109,13 @@ impl NativeIngress {
                 .await
                 .map_err(PortError::Storage)?
                 .map(Arc::new);
+            if row.kind == "tcp" {
+                change.health_check = state
+                    .db
+                    .native_route_health(owner, &row.path)
+                    .await
+                    .map_err(PortError::Storage)?;
+            }
             change.reserved = self.prepare(owner, row, &change.backends).await?;
         }
         Ok(change)

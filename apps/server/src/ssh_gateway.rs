@@ -2,10 +2,16 @@
 
 mod config;
 mod forwarding;
+mod managed;
 mod policy;
 mod reload;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use clap::Args;
@@ -17,7 +23,7 @@ use tokio::{
     time::{Instant, sleep_until, timeout, timeout_at},
 };
 
-use crate::run::signal;
+use crate::{DatabaseArgs, run::signal};
 use forwarding::SessionHandler;
 use policy::Policy;
 
@@ -25,15 +31,30 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_SESSION_FLOWS: usize = 32;
 
-/// SSH 接入使用独立进程配置和监听，适用固定端口授权
+/// SSH 接入使用独立进程和固定端口授权
 #[derive(Args)]
 pub(crate) struct SshGatewayArgs {
     /// SSH 认证入口地址
     #[arg(long, default_value = "127.0.0.1:7022")]
     listen: SocketAddr,
     /// 指定主机私钥和用户授权的 JSON 文件
-    #[arg(long)]
-    config: PathBuf,
+    #[arg(
+        long,
+        required_unless_present = "managed_host_key",
+        conflicts_with = "managed_host_key"
+    )]
+    config: Option<PathBuf>,
+    /// 平台授权模式的 Ed25519 主机私钥
+    #[arg(long, requires_all = ["managed_forward_bind", "managed_forward_ports"])]
+    managed_host_key: Option<PathBuf>,
+    /// 平台授权模式允许绑定的业务地址
+    #[arg(long, requires = "managed_host_key")]
+    managed_forward_bind: Option<IpAddr>,
+    /// 平台授权模式可用业务端口，使用逗号分隔
+    #[arg(long, requires = "managed_host_key", value_delimiter = ',')]
+    managed_forward_ports: Vec<u16>,
+    #[command(flatten)]
+    database: DatabaseArgs,
     /// 并发 SSH 连接上限，含未认证连接
     #[arg(long, default_value_t = 128, value_parser = clap::value_parser!(u16).range(1..=1024))]
     max_sessions: u16,
@@ -44,15 +65,7 @@ pub(crate) struct SshGatewayArgs {
 
 pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
     ensure!(args.listen.port() != 0, "SSH 认证入口须使用固定端口");
-    let path = args.config.clone();
-    let bind = args.listen;
-    let (key, users, applied_bytes) = tokio::task::spawn_blocking(move || {
-        let bytes = config::read_policy_file(&path)?;
-        let (key, users) = config::parse(&path, bind, &bytes)?;
-        anyhow::Ok((key, users, Arc::<[u8]>::from(bytes)))
-    })
-    .await
-    .context("加载 SSH 网关启动配置")??;
+    let (key, users, source) = managed::open_policy(&args).await?;
     let host_fingerprint = key.fingerprint(HashAlg::Sha256);
     let config = Arc::new(server::Config {
         methods: MethodSet::from(&[MethodKind::PublicKey][..]),
@@ -70,13 +83,7 @@ pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
         .context("绑定 SSH 网关入口")?;
     let identities = users.len();
     let policy = Arc::new(Policy::new(users));
-    let reload = reload::run(
-        args.config,
-        args.listen,
-        host_fingerprint,
-        policy.clone(),
-        applied_bytes,
-    );
+    let reload = source.watch(policy.clone());
     tokio::pin!(reload);
     let slots = Arc::new(Semaphore::new(args.max_sessions.into()));
     let flow_slots = Arc::new(Semaphore::new(args.max_flows.into()));

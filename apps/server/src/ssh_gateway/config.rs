@@ -88,13 +88,7 @@ pub(super) fn parse(
         .parent()
         .unwrap_or_else(|| Path::new(""))
         .join(file.host_key);
-    let mut key_bytes = Zeroizing::new(Vec::new());
-    read_file(&key_path, MAX_KEY_BYTES, true, &mut key_bytes)?;
-    let key = PrivateKey::from_openssh(key_bytes.as_slice()).context("读取 OpenSSH 主机私钥")?;
-    ensure!(
-        key.algorithm() == Algorithm::Ed25519 && !key.is_encrypted(),
-        "SSH 主机私钥须为无口令 Ed25519 OpenSSH 密钥"
-    );
+    let key = read_host_key(&key_path)?;
 
     let mut users = HashMap::with_capacity(file.users.len());
     let mut assigned = HashSet::new();
@@ -125,6 +119,29 @@ pub(super) fn parse(
         );
     }
     Ok((key, users))
+}
+
+pub(super) fn read_host_key(path: &Path) -> Result<PrivateKey> {
+    let mut key_bytes = Zeroizing::new(Vec::new());
+    read_file(path, MAX_KEY_BYTES, true, &mut key_bytes)?;
+    let key = PrivateKey::from_openssh(key_bytes.as_slice()).context("读取 OpenSSH 主机私钥")?;
+    ensure!(
+        key.algorithm() == Algorithm::Ed25519 && !key.is_encrypted(),
+        "SSH 主机私钥须为无口令 Ed25519 OpenSSH 密钥"
+    );
+    Ok(key)
+}
+
+pub(super) fn managed_user(public_key: &str, endpoints: HashSet<SocketAddr>) -> Result<UserConfig> {
+    let key = PublicKey::from_openssh(public_key).context("解析平台 SSH 公钥")?;
+    let key = key
+        .key_data()
+        .ed25519()
+        .context("平台 SSH 公钥须为 Ed25519")?;
+    Ok(UserConfig {
+        endpoints,
+        keys: HashSet::from([key.0]),
+    })
 }
 
 fn validate_user(file: UserFile) -> Result<(String, UserConfig)> {
@@ -167,7 +184,7 @@ fn validate_user(file: UserFile) -> Result<(String, UserConfig)> {
     Ok((file.username, UserConfig { endpoints, keys }))
 }
 
-fn conflicts(left: SocketAddr, right: SocketAddr) -> bool {
+pub(super) fn conflicts(left: SocketAddr, right: SocketAddr) -> bool {
     left.port() == right.port()
         && (left.ip() == right.ip()
             || (left.is_ipv4() == right.is_ipv4()
@@ -175,7 +192,7 @@ fn conflicts(left: SocketAddr, right: SocketAddr) -> bool {
             || (right.is_ipv6() && right.ip().is_unspecified()))
 }
 
-fn valid_endpoint(endpoint: SocketAddr) -> bool {
+pub(super) fn valid_endpoint(endpoint: SocketAddr) -> bool {
     endpoint.port() != 0
         && match endpoint {
             SocketAddr::V4(addr) => !addr.ip().is_multicast() && !addr.ip().is_broadcast(),

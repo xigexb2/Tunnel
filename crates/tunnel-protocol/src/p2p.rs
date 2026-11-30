@@ -1,9 +1,12 @@
 //! XTCP 控制连接交换探测票据和一次性 QUIC 信任锚
 
-use std::time::Duration;
+use serde::{Deserialize, Serialize};
+use std::{net::SocketAddr, time::Duration};
 use uuid::Uuid;
 
 pub const CAPABILITY_HEADER: &str = "x-xigexb-p2p";
+/// 单次 XTCP 信令支持发布附加候选地址。
+pub const CANDIDATES_HEADER: &str = "x-xigexb-p2p-candidates";
 /// 在访问方的直连协商连接上协商流量自报能力。
 pub const TRAFFIC_HEADER: &str = "x-xigexb-p2p-traffic";
 /// 用同一连接标识关联直连尝试与它的中继请求。
@@ -17,6 +20,41 @@ pub const NEGOTIATION_BUDGET: Duration = Duration::from_secs(3);
 pub const PATH_SELECTION_TIMEOUT: Duration = Duration::from_secs(2);
 pub const LEASE_SECONDS: i64 = 30;
 pub const SESSION_SECONDS: i64 = 3600;
+
+/// 限定每端最多一条 STUN 结果与一条显式辅助地址。
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateReport {
+    pub reflexive: Option<SocketAddr>,
+    pub assisted: Option<SocketAddr>,
+}
+
+/// 附加地址限定为非特权端口和可跨主机解释的单播地址。
+pub fn usable_alternate(address: SocketAddr) -> bool {
+    if address.port() < 1024 {
+        return false;
+    }
+    match address {
+        SocketAddr::V4(socket) => {
+            let ip = socket.ip();
+            !ip.is_unspecified()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_multicast()
+                && !ip.is_broadcast()
+        }
+        SocketAddr::V6(socket) => {
+            let ip = socket.ip();
+            socket.scope_id() == 0
+                && socket.flowinfo() == 0
+                && ip.to_ipv4_mapped().is_none()
+                && !ip.is_unspecified()
+                && !ip.is_loopback()
+                && !ip.is_unicast_link_local()
+                && !ip.is_multicast()
+        }
+    }
+}
 
 const MAGIC: &[u8; 4] = b"XP01";
 

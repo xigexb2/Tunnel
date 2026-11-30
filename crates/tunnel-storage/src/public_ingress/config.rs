@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     net::{Ipv4Addr, SocketAddr},
 };
-use tunnel_protocol::proxy_protocol;
+use tunnel_protocol::{proxy_protocol, relay_protocol::RelayProtocol};
 
 pub const MAX_PUBLIC_BACKENDS: usize = 8;
 
@@ -35,7 +35,7 @@ pub enum PublicHealthKind {
     Http,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicHealthCheck {
     pub kind: PublicHealthKind,
@@ -49,7 +49,7 @@ pub struct PublicHealthCheck {
 }
 
 impl PublicHealthCheck {
-    fn normalize(&mut self, route_kind: PublicKind) -> Result<()> {
+    pub(crate) fn normalize(&mut self, route_kind: PublicKind) -> Result<()> {
         ensure!(
             (1..=3600).contains(&self.interval_seconds),
             "健康检查间隔需要 1–3600 秒"
@@ -132,6 +132,8 @@ pub struct PublicRouteConfig {
     pub connect_passthrough: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_protocol: Option<proxy_protocol::Version>,
+    #[serde(default)]
+    pub relay_protocol: Option<RelayProtocol>,
     #[serde(default)]
     pub health_check: Option<PublicHealthCheck>,
     /// 与主目标共用公网路由认证、安全组和健康检查的额外目标
@@ -218,11 +220,6 @@ impl PublicRouteConfig {
         ensure!(
             !self.connect_passthrough || self.kind == PublicKind::Tcpmux,
             "只有 TCPMUX 支持 CONNECT 透传"
-        );
-        ensure!(
-            self.proxy_protocol.is_none()
-                || matches!(self.kind, PublicKind::Https | PublicKind::Tcpmux),
-            "公网 PROXY 协议仅支持 HTTPS 透传和 TCPMUX"
         );
         if let Some(host) = &mut self.rewrite_host {
             let authority: http::uri::Authority = host.parse().context("改写的 Host 无效")?;

@@ -1,23 +1,82 @@
 //! 保留同一个 UDP 套接字给探测、预热和 QUIC 握手
 
+use super::stun;
 use anyhow::{Context, Result, bail, ensure};
-use std::{net::SocketAddr, time::Duration};
-use tokio::{net::UdpSocket, time::interval};
+use std::{
+    env,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+use tokio::{
+    net::UdpSocket,
+    time::{MissedTickBehavior, interval},
+};
 use tunnel_protocol::{
-    Response,
-    p2p::{PROBE_LEN, parse_probe, probe_packet},
+    Request, Response,
+    p2p::{CandidateReport, PROBE_LEN, parse_probe, probe_packet, usable_alternate},
 };
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
 const RETRY: Duration = Duration::from_millis(70);
 const PUNCH: &[u8] = b"XP02";
+const ASSISTED_ADDRESS: &str = "XIGEXB_P2P_ASSISTED_ADDRESS";
+
+pub(super) struct PeerCandidates {
+    primary: SocketAddr,
+    report: CandidateReport,
+}
+
+impl PeerCandidates {
+    fn new(primary: SocketAddr, report: CandidateReport, ipv4: bool) -> Result<Self> {
+        ensure!(
+            primary.port() != 0
+                && primary.is_ipv4() == ipv4
+                && !primary.ip().is_unspecified()
+                && !primary.ip().is_multicast(),
+            "直连对端地址无效"
+        );
+        ensure!(
+            [report.reflexive, report.assisted]
+                .into_iter()
+                .flatten()
+                .all(|address| address.is_ipv4() == ipv4 && usable_alternate(address)),
+            "直连附加候选地址无效"
+        );
+        Ok(Self { primary, report })
+    }
+
+    pub(super) fn addresses(&self) -> impl Iterator<Item = SocketAddr> {
+        let reflexive = self
+            .report
+            .reflexive
+            .filter(|address| *address != self.primary);
+        let assisted = self
+            .report
+            .assisted
+            .filter(|address| *address != self.primary && Some(*address) != reflexive);
+        [Some(self.primary), reflexive, assisted]
+            .into_iter()
+            .flatten()
+    }
+
+    pub(super) fn observed_by(&self, address: SocketAddr) -> &'static str {
+        if address == self.primary {
+            "gateway"
+        } else if Some(address) == self.report.reflexive {
+            "stun"
+        } else {
+            "assisted"
+        }
+    }
+}
 
 pub(super) async fn exchange(
     control: &mut Socket,
-) -> Result<(UdpSocket, Uuid, SocketAddr, Vec<u8>)> {
-    let (endpoint, ticket) = match wire::receive(control).await? {
-        Response::P2pProbe { endpoint, ticket } => (endpoint, ticket),
+) -> Result<(UdpSocket, Uuid, PeerCandidates, Vec<u8>)> {
+    let (endpoint, ticket, candidates) = match wire::receive(control).await? {
+        Response::P2pProbe { endpoint, ticket } => (endpoint, ticket, false),
+        Response::P2pProbeCandidates { endpoint, ticket } => (endpoint, ticket, true),
         Response::Error { message } => bail!("{message}"),
         _ => bail!("探测入口响应无效"),
     };
@@ -35,23 +94,50 @@ pub(super) async fn exchange(
         .context("绑定本地 XTCP 探测套接字")?;
     let request = probe_packet(ticket, Uuid::nil());
     let answer = challenge(&udp, endpoint, ticket, &request).await?;
+    if candidates {
+        udp.send_to(&answer, endpoint).await?;
+        let report = CandidateReport {
+            reflexive: stun::discover(&udp, endpoint.is_ipv4()).await,
+            assisted: assisted_address(udp.local_addr()?.port(), endpoint.is_ipv4()),
+        };
+        wire::send(control, &Request::P2pCandidates { report }).await?;
+    }
     let response = wire::receive(control);
     tokio::pin!(response);
-    let mut clock = interval(RETRY);
-    loop {
+    let mut clock = retry_clock();
+    let (id, address, report, trust) = loop {
         tokio::select! {
             result = &mut response => match result? {
                 Response::P2pPeer { access_id, address, trust } => {
-                    ensure!(address.port() != 0 && address.is_ipv4() == endpoint.is_ipv4()
-                        && !address.ip().is_unspecified() && !address.ip().is_multicast(), "直连对端地址无效");
-                    return Ok((udp, access_id, address, trust));
+                    break (access_id, address, CandidateReport::default(), trust);
+                }
+                Response::P2pPeerCandidates { access_id, address, report, trust } if candidates => {
+                    break (access_id, address, report, trust);
                 }
                 Response::Error { message } => bail!("{message}"),
                 _ => bail!("直连对端响应无效"),
             },
             _ = clock.tick() => { udp.send_to(&answer, endpoint).await?; }
         }
-    }
+    };
+    Ok((
+        udp,
+        id,
+        PeerCandidates::new(address, report, endpoint.is_ipv4())?,
+        trust,
+    ))
+}
+
+fn assisted_address(port: u16, ipv4: bool) -> Option<SocketAddr> {
+    let ip = env::var(ASSISTED_ADDRESS).ok()?.parse::<IpAddr>().ok()?;
+    let address = SocketAddr::new(ip, port);
+    (address.is_ipv4() == ipv4 && usable_alternate(address)).then_some(address)
+}
+
+fn retry_clock() -> tokio::time::Interval {
+    let mut clock = interval(RETRY);
+    clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    clock
 }
 
 async fn challenge(
@@ -60,7 +146,7 @@ async fn challenge(
     ticket: Uuid,
     request: &[u8; PROBE_LEN],
 ) -> Result<[u8; PROBE_LEN]> {
-    let mut clock = interval(RETRY);
+    let mut clock = retry_clock();
     let mut buffer = [0; 1500];
     loop {
         tokio::select! {
@@ -77,10 +163,13 @@ async fn challenge(
     }
 }
 
-pub(super) async fn punch(socket: &UdpSocket, peer: SocketAddr) -> Result<()> {
-    let mut clock = interval(RETRY);
+pub(super) async fn punch(socket: &UdpSocket, peers: &PeerCandidates) {
+    let mut clock = retry_clock();
     loop {
         clock.tick().await;
-        socket.send_to(PUNCH, peer).await?;
+        for peer in peers.addresses() {
+            // 一个候选因路由不可达时，其余候选仍可完成握手。
+            let _ = socket.send_to(PUNCH, peer).await;
+        }
     }
 }

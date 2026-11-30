@@ -1,7 +1,7 @@
 //! 原生 TCP 入口使用已发布的配置快照转发连接。
 
 use super::Route;
-use crate::relay::{FlowMetrics, FlowQuota, lifetime};
+use crate::relay::{FlowQuota, lifetime};
 use anyhow::{Result, bail};
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -9,6 +9,7 @@ use tokio::{
     sync::{Semaphore, watch},
     time::{sleep, timeout},
 };
+use tunnel_protocol::Kind;
 use tunnel_storage::SecurityProtocol;
 use tunnel_transport as wire;
 
@@ -51,6 +52,7 @@ async fn forward(tcp: TcpStream, route: Arc<Route>) -> Result<()> {
         biased;
         _ = revoked.changed() => Ok(()),
         result = async {
+            route.admit_user(tcp.peer_addr()?.ip()).await?;
             let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
             if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
                 bail!(reason);
@@ -63,8 +65,9 @@ async fn forward(tcp: TcpStream, route: Arc<Route>) -> Result<()> {
             } else {
                 None
             };
-            let (bound, provider) = route.backends.dial(&route, addresses).await
+            let (bound, member) = route.backends.dial(&route, Kind::Tcp, addresses, None).await
                 .inspect_err(|_| route.traffic.record_failed_attempt())?;
+            let provider = route.backends.provider(&route, member);
             // 设备报表归属本次实际提供端。
             let device_traffic = if provider == route.mapping.provider {
                 route.device_traffic.clone()
@@ -73,7 +76,7 @@ async fn forward(tcp: TcpStream, route: Arc<Route>) -> Result<()> {
             };
             let defaults = route.state.provider_bandwidth(provider).await;
             let bandwidth = route.bandwidth.connection_with_defaults(Some(&defaults));
-            let metrics = FlowMetrics::new(&route.account_traffic, &route.traffic, &device_traffic);
+            let metrics = route.metrics(&device_traffic);
             let _active = metrics.route.track_session();
             tokio::select! {
                 biased;

@@ -3,7 +3,7 @@
 use super::private_access::{VisitAuthorization, VisitRequest, authorize_visit, grant_deadline};
 use super::relay::{FlowMetrics, FlowQuota, Mode, relay};
 use super::work::UdpSessionRequired;
-use super::{P2pIngress, request_work};
+use super::{P2pIngress, ServerHooks, request_work};
 use anyhow::Result;
 use std::{net::IpAddr, sync::Arc};
 use tunnel_protocol::{PrivateKind, Response};
@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 pub(super) struct VisitOptions<'a> {
     pub(super) request: VisitRequest,
+    pub(super) hooks: &'a ServerHooks,
     pub(super) expires: i64,
     pub(super) device_use: DeviceUse,
     pub(super) udp_session: bool,
@@ -38,6 +39,7 @@ pub(super) async fn visit(
 ) -> Result<()> {
     let VisitOptions {
         request,
+        hooks,
         expires,
         udp_session,
         source,
@@ -125,6 +127,9 @@ pub(super) async fn visit(
         _ = device_use.cancelled() => Ok(()),
         _ = grant_deadline(grant_expiry) => Ok(()),
         result = async {
+            if let Err(error) = hooks.admit_user(&state, &owner, (&mapping).into(), source, Some(&device.id)).await {
+                return wire::send(&mut socket, &Response::Error { message: error.to_string() }).await;
+            }
             let (provider, mode) = match request_work(&state, &mapping, kind, udp_session, require_udp_session).await {
                 Ok(value) => value,
                 Err(error) => {

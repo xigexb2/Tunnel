@@ -21,6 +21,7 @@ pub(super) async fn connect(
     endpoint: &Uri,
     hostname: &str,
     port: u16,
+    features: relay_auth::RelayFeatures,
 ) -> Result<Socket> {
     let tcp = connector.dialer.connect_tcp(hostname, port).await?;
     tune_tcp(&tcp);
@@ -58,10 +59,12 @@ pub(super) async fn connect(
         &relay_auth::Hello {
             generation: PEER_GENERATION,
             authorization: connector.token.header().to_str()?.to_owned(),
+            features,
         },
     )
     .await?;
     let ready: relay_auth::Ready = receive(&mut socket).await.context("原生中继认证失败")?;
     check_generation(ready.generation)?;
-    Ok(socket)
+    ensure!(ready.features == features, "网关未确认请求的工作中继功能");
+    Ok(socket.with_relay_compression(features.compression))
 }

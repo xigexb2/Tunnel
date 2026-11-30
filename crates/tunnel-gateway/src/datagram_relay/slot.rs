@@ -1,0 +1,54 @@
+//! 将工作流配额随实际转发持有。
+
+use std::{
+    io,
+    pin::Pin,
+    task::{Context as PollContext, Poll},
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::OwnedSemaphorePermit,
+};
+
+/// 将并发名额随流移交给访问侧，转发结束或任务取消时释放。
+pub(crate) struct RelayStream<S> {
+    stream: S,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl<S> RelayStream<S> {
+    pub(crate) fn new(stream: S, permit: OwnedSemaphorePermit) -> Self {
+        Self {
+            stream,
+            _permit: permit,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for RelayStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut PollContext<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for RelayStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut PollContext<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buffer)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut PollContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut PollContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}

@@ -49,9 +49,10 @@ impl Database {
                     }
                 }
                 (false, true) => self.insert_native_mapping(&mut tx, owner, desired).await?,
-                (true, false) => self.replace_mapping(&mut *tx, owner, desired).await?,
+                (true, false) => self.replace_mapping(&mut tx, owner, desired).await?,
                 (true, true) => self.replace_native_mapping(&mut tx, owner, desired).await?,
             }
+            self.record_mapping_write(&mut tx, owner, desired).await?;
         }
         tx.commit().await?;
         Ok(keys)

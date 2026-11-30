@@ -6,6 +6,8 @@ use sqlx::{Any, FromRow, Row, Transaction, any::AnyRow};
 use tunnel_protocol::proxy_protocol::Version;
 
 mod declarative;
+pub(crate) mod lifecycle;
+pub(crate) mod relay_protocol;
 pub(crate) mod route_quota;
 
 struct NativeRow(Mapping, String);
@@ -53,6 +55,7 @@ impl FromRow<'_, AnyRow> for NativeRow {
                 port: Some(port),
                 udp_policy,
                 proxy_protocol,
+                relay_protocol: relay_protocol::decode(row)?,
                 target: row.try_get("target")?,
                 enabled: row.try_get::<i64, _>("enabled")? != 0,
             },
@@ -63,11 +66,10 @@ impl FromRow<'_, AnyRow> for NativeRow {
 
 impl Database {
     pub async fn mapping(&self, owner: &str, path: &str) -> Result<Option<Mapping>> {
-        if let Some(NativeRow(row, _)) = sqlx::query_as(&self.sql(
-            "SELECT r.*,COALESCE(p.version,0) AS proxy_version FROM native_routes r \
-                 LEFT JOIN native_route_proxy_protocol p ON p.owner=r.owner AND p.path=r.path \
-                 WHERE r.owner=? AND r.path=?",
-        ))
+        if let Some(NativeRow(row, _)) = sqlx::query_as(&self.adapt_sql(&format!(
+            "{} WHERE r.owner=? AND r.path=?",
+            relay_protocol::NATIVE_SELECT
+        )))
         .bind(owner)
         .bind(path)
         .fetch_optional(&self.pool)
@@ -75,21 +77,25 @@ impl Database {
         {
             return Ok(Some(row));
         }
-        Ok(
-            sqlx::query_as(&self.sql("SELECT * FROM account_routes WHERE owner=? AND path=?"))
-                .bind(owner)
-                .bind(path)
-                .fetch_optional(&self.pool)
-                .await?,
-        )
+        self.account_mapping(owner, path).await
+    }
+
+    pub(crate) async fn account_mapping(&self, owner: &str, path: &str) -> Result<Option<Mapping>> {
+        Ok(sqlx::query_as(&self.adapt_sql(&format!(
+            "{} WHERE r.owner=? AND r.path=?",
+            relay_protocol::ACCOUNT_SELECT
+        )))
+        .bind(owner)
+        .bind(path)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     pub async fn native_mappings(&self, owner: &str) -> Result<Vec<Mapping>> {
-        let rows: Vec<NativeRow> = sqlx::query_as(
-            &self.sql("SELECT r.*,COALESCE(p.version,0) AS proxy_version FROM native_routes r \
-                       LEFT JOIN native_route_proxy_protocol p ON p.owner=r.owner AND p.path=r.path \
-                       WHERE r.owner=? ORDER BY r.path LIMIT 500"),
-        )
+        let rows: Vec<NativeRow> = sqlx::query_as(&self.adapt_sql(&format!(
+            "{} WHERE r.owner=? ORDER BY r.path LIMIT 500",
+            relay_protocol::NATIVE_SELECT
+        )))
         .bind(owner)
         .fetch_all(&self.pool)
         .await?;
@@ -97,11 +103,10 @@ impl Database {
     }
 
     pub async fn enabled_native_mappings(&self, offset: i64) -> Result<Vec<(Mapping, String)>> {
-        let rows: Vec<NativeRow> = sqlx::query_as(&self.sql(
-            "SELECT r.*,COALESCE(p.version,0) AS proxy_version FROM native_routes r \
-             LEFT JOIN native_route_proxy_protocol p ON p.owner=r.owner AND p.path=r.path \
-             WHERE r.enabled=1 ORDER BY r.kind,r.port LIMIT 256 OFFSET ?",
-        ))
+        let rows: Vec<NativeRow> = sqlx::query_as(&self.adapt_sql(&format!(
+            "{} WHERE r.enabled=1 ORDER BY r.kind,r.port LIMIT 256 OFFSET ?",
+            relay_protocol::NATIVE_SELECT
+        )))
         .bind(offset)
         .fetch_all(&self.pool)
         .await?;
@@ -140,6 +145,7 @@ impl Database {
         validate_mapping(row)?;
         let mut tx = self.pool.begin().await?;
         self.insert_native_mapping(&mut tx, owner, row).await?;
+        self.record_mapping_write(&mut tx, owner, row).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -175,6 +181,7 @@ impl Database {
             self.insert_proxy_version(tx, owner, &row.path, version)
                 .await?;
         }
+        self.store_relay_protocol(tx, owner, row).await?;
         Ok(())
     }
 
@@ -182,6 +189,7 @@ impl Database {
         validate_mapping(row)?;
         let mut tx = self.pool.begin().await?;
         self.replace_native_mapping(&mut tx, owner, row).await?;
+        self.record_mapping_write(&mut tx, owner, row).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -226,6 +234,14 @@ impl Database {
             self.insert_proxy_version(tx, owner, &row.path, version)
                 .await?;
         }
+        if row.kind == "udp" {
+            sqlx::query(&self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"))
+                .bind(owner)
+                .bind(&row.path)
+                .execute(&mut **tx)
+                .await?;
+        }
+        self.store_relay_protocol(tx, owner, row).await?;
         Ok(())
     }
 
@@ -262,25 +278,23 @@ impl Database {
 
     pub async fn update_mapping(&self, owner: &str, row: &Mapping) -> Result<Option<Mapping>> {
         validate_mapping(row)?;
-        let previous: Option<Mapping> =
-            sqlx::query_as(&self.sql("SELECT * FROM account_routes WHERE owner=? AND path=?"))
-                .bind(owner)
-                .bind(&row.path)
-                .fetch_optional(&self.pool)
-                .await?;
+        let previous = self.account_mapping(owner, &row.path).await?;
         let Some(previous) = previous else {
             return Ok(None);
         };
         if previous == *row {
             return Ok(Some(previous));
         }
-        self.replace_mapping(&self.pool, owner, row).await?;
+        let mut tx = self.pool.begin().await?;
+        self.replace_mapping(&mut tx, owner, row).await?;
+        self.record_mapping_write(&mut tx, owner, row).await?;
+        tx.commit().await?;
         Ok(Some(previous))
     }
 
-    async fn replace_mapping<'a>(
+    async fn replace_mapping(
         &self,
-        executor: impl sqlx::Executor<'a, Database = Any>,
+        tx: &mut Transaction<'_, Any>,
         owner: &str,
         row: &Mapping,
     ) -> Result<()> {
@@ -304,12 +318,13 @@ impl Database {
         .bind(owner)
         .bind(&row.visitor)
         .bind(owner)
-        .execute(executor)
+        .execute(&mut **tx)
         .await?;
         ensure!(
             result.rows_affected() == 1,
             "映射已变化或设备归属和角色无效"
         );
+        self.store_relay_protocol(tx, owner, row).await?;
         Ok(())
     }
 

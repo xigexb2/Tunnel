@@ -100,6 +100,7 @@ pub(super) async fn serve(
             &path,
             VisitOptions {
                 request,
+                hooks: origin.hooks,
                 expires,
                 device_use: origin.device_use.clone(),
                 udp_session: true,

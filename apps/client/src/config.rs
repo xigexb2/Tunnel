@@ -17,7 +17,10 @@ mod store_file;
 pub mod virtual_net;
 pub mod visitor_store;
 mod visitors;
-pub use endpoints::{ensure_separate_endpoints, validate_endpoint, validate_gateway_endpoint};
+pub use endpoints::{
+    ensure_separate_endpoints, validate_endpoint, validate_enrollment_endpoint,
+    validate_gateway_endpoint, validate_relay_endpoints,
+};
 use format::parse;
 use plugins::{Plugin, Plugins};
 use provider_store::{Source, TargetInput, Targets};
@@ -38,7 +41,9 @@ pub struct Startup {
     pub transport_token: TransportToken,
     pub dial: DialConfig,
     pub relay_endpoint: Option<String>,
+    pub relay_endpoints: Vec<String>,
     pub relay_pool_size: u8,
+    pub relay_features: tunnel_client_runtime::RelayFeatures,
     pub gateway_endpoint: Option<String>,
     pub visitor_store_file: Option<PathBuf>,
     pub provider_store_file: Option<PathBuf>,
@@ -58,7 +63,13 @@ struct MainFile {
     dial: DialConfig,
     relay_endpoint: Option<String>,
     #[serde(default)]
+    relay_endpoints: Vec<String>,
+    #[serde(default)]
     relay_pool_size: u8,
+    #[serde(default)]
+    relay_multiplex: bool,
+    #[serde(default)]
+    relay_compression: bool,
     gateway_endpoint: Option<String>,
     visitor_store_file: Option<PathBuf>,
     provider_store_file: Option<PathBuf>,
@@ -120,18 +131,21 @@ pub async fn read_with_store(
         validate_gateway_endpoint(endpoint)?;
         ensure_separate_endpoints(&main.endpoint, endpoint)?;
     }
-    if let Some(endpoint) = &main.relay_endpoint {
-        validate_endpoint(endpoint, true)?;
-        main.dial.validate_relay(endpoint)?;
-        ensure_separate_endpoints(&main.endpoint, endpoint)?;
-        if let Some(gateway) = &main.gateway_endpoint {
-            ensure_separate_endpoints(gateway, endpoint)?;
-        }
-    }
+    validate_relay_endpoints(
+        &main.dial,
+        &main.endpoint,
+        main.gateway_endpoint.as_deref(),
+        main.relay_endpoint.as_deref(),
+        &main.relay_endpoints,
+    )?;
     ensure!(
         main.relay_pool_size <= tunnel_client_runtime::MAX_RELAY_POOL_SIZE
             && (main.relay_pool_size == 0 || main.relay_endpoint.is_some()),
         "工作连接池需要配置独立中继，容量取值为 0–8"
+    );
+    ensure!(
+        main.relay_endpoint.is_some() || (!main.relay_multiplex && !main.relay_compression),
+        "工作中继功能需要配置默认中继"
     );
     ensure!(main.includes.len() <= MAX_INCLUDES, "包含文件数超过 32");
     let directory = path.parent().context("配置文件缺少父目录")?;
@@ -283,7 +297,12 @@ pub async fn read_with_store(
             transport_token,
             dial: main.dial,
             relay_endpoint: main.relay_endpoint,
+            relay_endpoints: main.relay_endpoints,
             relay_pool_size: main.relay_pool_size,
+            relay_features: tunnel_client_runtime::RelayFeatures {
+                multiplex: main.relay_multiplex,
+                compression: main.relay_compression,
+            },
             gateway_endpoint: main.gateway_endpoint,
             visitor_store_file: store_file,
             provider_store_file,

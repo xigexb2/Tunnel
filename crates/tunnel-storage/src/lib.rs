@@ -21,13 +21,15 @@ mod public_ingress;
 pub use private_access::authorize_private;
 mod resources;
 mod row;
+pub use mappings::lifecycle::{ChangePhase, MappingChange};
 pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
 mod schema;
+pub mod ssh_grants;
 mod upgrade;
 mod visitor_operations;
 pub use accounts::Account;
 pub use enrollment::{Issued, authorize, authorize_control, enroll_device, invite};
-pub use native_backends::{NativeBackend, validate_native_backends};
+pub use native_backends::{NativeBackend, normalize_native_health, validate_native_backends};
 pub use public_ingress::{
     MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain, PublicHealthCheck, PublicHealthKind,
     PublicKind, PublicRoute, PublicRouteConfig, normalize_public_domain, normalize_public_host,
@@ -105,9 +107,10 @@ impl Database {
     }
 
     pub async fn mappings(&self, owner: &str) -> Result<Vec<Mapping>> {
-        Ok(sqlx::query_as(
-            &self.sql("SELECT * FROM account_routes WHERE owner=? ORDER BY path LIMIT 500"),
-        )
+        Ok(sqlx::query_as(&self.adapt_sql(&format!(
+            "{} WHERE r.owner=? ORDER BY r.path LIMIT 500",
+            mappings::relay_protocol::ACCOUNT_SELECT
+        )))
         .bind(owner)
         .fetch_all(&self.pool)
         .await?)
@@ -121,8 +124,10 @@ impl Database {
         now: i64,
     ) -> Result<Option<(Mapping, String, Option<i64>)>> {
         let row = sqlx::query(&self.sql(
-            "SELECT r.*,g.expires_at AS grant_expiry FROM device_owners o \
+            "SELECT r.*,g.expires_at AS grant_expiry,COALESCE(t.protocol,'') AS relay_protocol \
+             FROM device_owners o \
              INNER JOIN account_routes r ON r.owner=o.owner \
+             LEFT JOIN account_route_relay_protocols t ON t.owner=r.owner AND t.path=r.path \
              LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=o.device \
              LEFT JOIN private_access_grants g ON g.owner=r.owner AND g.path=r.path AND g.visitor=o.device \
                  AND r.kind IN ('stcp','sudp','xtcp') \
@@ -149,24 +154,27 @@ impl Database {
     }
 
     pub async fn toggle_mapping(&self, owner: &str, path: &str, enabled: bool) -> Result<bool> {
+        let Some(mut mapping) = self.account_mapping(owner, path).await? else {
+            return Ok(false);
+        };
+        if mapping.enabled == enabled {
+            return Ok(true);
+        }
+        mapping.enabled = enabled;
+        let mut tx = self.pool.begin().await?;
         let result =
             sqlx::query(&self.sql("UPDATE account_routes SET enabled=? WHERE owner=? AND path=?"))
                 .bind(i64::from(enabled))
                 .bind(owner)
                 .bind(path)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
-        if result.rows_affected() != 0 {
-            return Ok(true);
+        if result.rows_affected() == 0 {
+            return Ok(false);
         }
-        Ok(sqlx::query_scalar::<_, i64>(
-            &self.sql("SELECT enabled FROM account_routes WHERE owner=? AND path=?"),
-        )
-        .bind(owner)
-        .bind(path)
-        .fetch_optional(&self.pool)
-        .await?
-        .is_some())
+        self.record_mapping_write(&mut tx, owner, &mapping).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 }
 
@@ -181,6 +189,7 @@ impl FromRow<'_, AnyRow> for Mapping {
             port: None,
             udp_policy: None,
             proxy_protocol: None,
+            relay_protocol: mappings::relay_protocol::decode(row)?,
             target: row::utf8(row, "target")?,
             enabled: row.try_get::<i64, _>("enabled")? != 0,
         })
@@ -221,6 +230,8 @@ pub struct Mapping {
     pub udp_policy: Option<UdpPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_protocol: Option<protocol::proxy_protocol::Version>,
+    #[serde(default)]
+    pub relay_protocol: Option<protocol::relay_protocol::RelayProtocol>,
     pub target: String,
     pub enabled: bool,
 }
@@ -236,6 +247,7 @@ pub async fn create_mapping(db: &Database, owner: &str, row: &Mapping) -> Result
     validate_mapping(row)?;
     let mut tx = db.pool.begin().await?;
     let secret = db.insert_mapping(&mut tx, owner, row).await?;
+    db.record_mapping_write(&mut tx, owner, row).await?;
     tx.commit().await?;
     Ok(secret)
 }
@@ -252,6 +264,7 @@ impl Database {
         .bind(&row.target).bind(i64::from(row.enabled)).bind(&row.provider).bind(owner)
         .bind(&row.visitor).bind(owner).execute(&mut **tx).await?;
         ensure!(result.rows_affected() == 1, "设备不存在或角色不匹配");
+        self.store_relay_protocol(tx, owner, row).await?;
         let secret = if protocol::PrivateKind::from_name(&row.kind).is_some() {
             Some(self.insert_private_access(tx, owner, &row.path).await?)
         } else {

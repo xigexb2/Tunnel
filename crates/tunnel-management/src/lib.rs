@@ -42,8 +42,10 @@ mod projects;
 mod protocol_catalog;
 mod public_ingress;
 mod resources;
+mod ssh_grants;
 pub use accounts::{AdminCookiePolicy, hash};
 use accounts::{accounts, auth, change_password, create_account, login, logout, profile};
+pub use mappings::lifecycle::run as run_mapping_changes;
 use mappings::{create_mapping, delete_mapping, mappings, toggle, update_mapping};
 
 pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Router {
@@ -57,6 +59,7 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .route("/api/v1/mappings", get(mappings).post(create_mapping))
         .route("/api/v1/mappings/{*path}", patch(toggle).put(update_mapping).delete(delete_mapping))
         .merge(mappings::plan::router())
+        .merge(mappings::lifecycle::router())
         .merge(bandwidth::router())
         .merge(mappings::quota::router())
         .merge(native_backends::router())
@@ -70,6 +73,7 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(projects::router())
         .merge(public_ingress::router())
         .merge(operation_history::routes())
+        .merge(ssh_grants::router())
         .fallback_service(ServeDir::new(web))
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
@@ -164,6 +168,7 @@ async fn devices(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> A
         .into_iter()
         .map(|device| {
             let active = online.get(&device.id);
+            let relays = active.and_then(|control| control.relay_protocols);
             json!({
                 "id": device.id,
                 "label": device.label,
@@ -171,6 +176,10 @@ async fn devices(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> A
                 "rotate": device.rotate != 0,
                 "online": active.is_some(),
                 "certificate": active.map(|control| &control.certificate),
+                "relay_protocols": relays.into_iter().flat_map(|protocols| protocols.iter())
+                    .filter(|protocol| state.relay_protocols.contains(*protocol)).collect::<Vec<_>>(),
+                "default_relay_protocol": relays.map(|protocols| protocols.default_protocol())
+                    .filter(|protocol| state.relay_protocols.contains(*protocol)),
             })
         })
         .collect();

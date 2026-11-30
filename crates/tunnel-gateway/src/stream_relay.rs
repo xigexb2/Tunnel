@@ -1,7 +1,10 @@
 //! TCP/TLS 与 WS 内层 TLS 工作中继的分离监听及限额
 
 use super::{
-    ServerHooks, Tls, WorkOrigin, WorkTransport, bind, datagram_relay::RelayStream, device_stream,
+    ServerHooks, Tls, WorkOrigin, WorkTransport, bind,
+    datagram_relay::RelayStream,
+    device_stream,
+    work_mux::{self, AuthorizedWork, WorkSession},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
@@ -72,6 +75,26 @@ impl StreamRelayListeners {
                             wire::tune_tcp(&tcp);
                             let session = timeout(TLS_TIMEOUT, authenticate(tcp, &state, &tls, &token, transport, permit)).await??;
                             drop(preauth);
+                            if session.features.multiplex {
+                                return work_mux::serve(
+                                    state,
+                                    session.socket,
+                                    &token,
+                                    WorkSession {
+                                        identity: AuthorizedWork {
+                                            device: session.device,
+                                            fingerprint: session.fingerprint,
+                                            device_use: session.device_use,
+                                            expires: session.expires,
+                                        },
+                                        authorization: session.authorization,
+                                        compression: session.features.compression,
+                                        hooks,
+                                        source,
+                                        transport,
+                                    },
+                                ).await;
+                            }
                             let mut socket = session.socket;
                             let Request::Bind { ticket } = wire::receive(&mut socket).await? else {
                                 bail!("原生中继只接受工作连接绑定");
@@ -142,6 +165,7 @@ struct Session {
     fingerprint: String,
     expires: i64,
     authorization: HeaderMap,
+    features: relay_auth::RelayFeatures,
 }
 
 async fn authenticate(
@@ -188,16 +212,18 @@ async fn authenticate(
         &mut socket,
         &relay_auth::Ready {
             generation: PEER_GENERATION,
+            features: hello.features,
         },
     )
     .await?;
     Ok(Session {
-        socket,
+        socket: socket.with_relay_compression(hello.features.compression),
         device,
         device_use,
         fingerprint,
         expires: expires.min(*server_expires),
         authorization: headers,
+        features: hello.features,
     })
 }
 

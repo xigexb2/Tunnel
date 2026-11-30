@@ -1,5 +1,6 @@
 //! 在认证入口协调 XTCP，服务端不接触直连应用数据
 
+mod candidates;
 mod fallback;
 mod negotiation;
 mod probe;
@@ -34,6 +35,7 @@ const RENEW_AFTER: Duration = Duration::from_secs(8);
 pub struct P2pIngress {
     endpoint: Option<SocketAddr>,
     probes: Arc<Probes>,
+    candidates: candidates::CandidatePolicy,
     slots: Semaphore,
     pending: Mutex<HashMap<Uuid, PendingProvider>>,
     attempts: fallback::Attempts,
@@ -46,6 +48,7 @@ pub(super) struct Peer {
     pub(super) expires: i64,
     pub(super) source: IpAddr,
     pub(super) local_port: u16,
+    pub(super) candidates: bool,
 }
 
 struct PendingProvider {
@@ -150,10 +153,16 @@ impl P2pIngress {
             );
             tracing::info!(address = %endpoint, "XTCP 探测入口已启动");
         }
+        let candidates = if endpoint.is_some() {
+            candidates::CandidatePolicy::load().await?
+        } else {
+            candidates::CandidatePolicy::default()
+        };
         Ok((
             Arc::new(Self {
                 endpoint,
                 probes: Arc::default(),
+                candidates,
                 slots: Semaphore::new(MAX_ACCESSES),
                 pending: Mutex::default(),
                 attempts: fallback::Attempts::default(),
@@ -206,7 +215,7 @@ impl P2pIngress {
 
     pub(super) async fn visitor(
         &self,
-        state: &State,
+        (state, hooks): (&State, &crate::ServerHooks),
         mut visitor: Peer,
         path: &str,
         secret: String,
@@ -290,7 +299,14 @@ impl P2pIngress {
             biased;
             _ = access.cancelled() => Ok(()),
             _ = grant_deadline(grant_expiry) => Ok(()),
-            result = self.negotiate(state, visitor, endpoint, mapping, trust, &mut negotiation) => result,
+            result = async {
+                if let Err(error) = hooks.admit_user(
+                    state, &owner, (&mapping).into(), visitor.source, Some(&visitor.device.id),
+                ).await {
+                    return reject(&mut visitor.socket, &error.to_string()).await;
+                }
+                self.negotiate(state, visitor, endpoint, mapping, trust, &mut negotiation).await
+            } => result,
         };
         if result.is_err() && !negotiation.committed && access.is_current() {
             negotiation.record_failure(negotiation.phase);

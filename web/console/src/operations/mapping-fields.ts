@@ -1,0 +1,45 @@
+import type { Mapping, MappingInput, MappingRelay, RelayProtocol } from '../api'
+
+export const relayLabels: Record<RelayProtocol, string> = {
+  tcp: 'TCP/TLS',
+  kcp: 'KCP',
+  quic: 'QUIC',
+  websocket: 'WS 内层 TLS',
+  wss: 'WSS',
+}
+
+const mappingFields: Array<[keyof MappingInput, string]> = [
+  ['label', '名称'], ['kind', '协议'], ['provider', '提供端'], ['visitor', '访问设备'],
+  ['port', '端口'], ['target', '目标'], ['enabled', '启用状态'],
+  ['udp_policy', 'UDP 策略'], ['proxy_protocol', 'PROXY 协议'], ['relay_protocol', '工作中继'],
+]
+
+export function mappingChanges(previous: MappingInput, desired: MappingInput): string[] {
+  return mappingFields.filter(([key]) => JSON.stringify(previous[key] ?? null) !== JSON.stringify(desired[key] ?? null))
+    .map(([, label]) => label)
+}
+
+// 清单写入只携带映射配置，运行状态与版本由服务端生成。
+export function mappingInput(mapping: Mapping): MappingInput {
+  return {
+    path: mapping.path,
+    label: mapping.label,
+    kind: mapping.kind,
+    provider: mapping.provider,
+    visitor: mapping.visitor,
+    port: mapping.port,
+    udp_policy: mapping.udp_policy,
+    proxy_protocol: mapping.proxy_protocol,
+    relay_protocol: mapping.relay_protocol ?? undefined,
+    target: mapping.target,
+    enabled: mapping.enabled,
+  }
+}
+
+export function mappingRelayText(mapping: MappingRelay, multipleProviders = false): string {
+  const { effective_relay_protocol: effective, relay_protocol: configured, relay_protocol_source: source } = mapping
+  if (effective) return `${relayLabels[effective]} · ${source === 'mapping' ? '映射指定' : '继承提供端'}`
+  if (configured) return `${relayLabels[configured]} · 映射指定，待确认`
+  if (source !== 'provider') return '—'
+  return multipleProviders ? '继承各提供端' : '继承提供端 · 待确认'
+}

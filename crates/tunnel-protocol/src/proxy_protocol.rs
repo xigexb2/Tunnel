@@ -5,12 +5,14 @@ use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     io::Write,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
 };
 
 pub const CAPABILITY_HEADER: &str = "x-xigexb-proxy-protocol";
 const V2_SIGNATURE: &[u8; 12] = b"\r\n\r\n\0\r\nQUIT\n";
 const HEADER_CAPACITY: usize = 107;
+/// 主动探测没有外部来源，使用专用标记生成 UNKNOWN 或 LOCAL 帧。
+pub const LOCAL_PROBE: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0));
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -37,6 +39,9 @@ pub fn encode(
     source: SocketAddr,
     destination: SocketAddr,
 ) -> Result<Header> {
+    if source == LOCAL_PROBE && destination == LOCAL_PROBE {
+        return Ok(local(version));
+    }
     let (source_ip, destination_ip) = canonical_pair(source.ip(), destination.ip());
     let mut bytes = [0; HEADER_CAPACITY];
     let mut output = bytes.as_mut_slice();
@@ -80,6 +85,23 @@ pub fn encode(
     }
     let len = HEADER_CAPACITY - output.len();
     Ok(Header { bytes, len })
+}
+
+fn local(version: Version) -> Header {
+    let mut bytes = [0; HEADER_CAPACITY];
+    let len = match version {
+        Version::V1 => {
+            let unknown = b"PROXY UNKNOWN\r\n";
+            bytes[..unknown.len()].copy_from_slice(unknown);
+            unknown.len()
+        }
+        Version::V2 => {
+            bytes[..V2_SIGNATURE.len()].copy_from_slice(V2_SIGNATURE);
+            bytes[V2_SIGNATURE.len()] = 0x20;
+            V2_SIGNATURE.len() + 4
+        }
+    };
+    Header { bytes, len }
 }
 
 fn canonical_pair(source: IpAddr, destination: IpAddr) -> (IpAddr, IpAddr) {

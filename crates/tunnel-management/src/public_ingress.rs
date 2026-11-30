@@ -1,6 +1,6 @@
 //! 公网域名授权、业务路由配置与实时状态
 
-use super::{Api, ApiError, auth, failure, hash, write_guard};
+use super::{Api, ApiError, auth, failure, hash, mappings::relay, write_guard};
 use axum::{
     Extension, Json, Router,
     extract::{Path, State as AppState},
@@ -8,12 +8,15 @@ use axum::{
     routing::get,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
-use std::{collections::HashSet, sync::Arc};
+use serde_json::json;
+use std::sync::Arc;
 use tunnel_authorization::Permission;
-use tunnel_gateway::{HealthSnapshot, PublicEndpoints};
+use tunnel_gateway::{HookRoute, PublicEndpoints, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{PublicRoute, PublicRouteConfig};
+
+mod status;
+use status::routes;
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
@@ -85,81 +88,6 @@ async fn delete_domain(
     Ok(Json(json!({"deleted": true})))
 }
 
-async fn routes(
-    AppState(state): AppState<Arc<State>>,
-    Extension(endpoints): Extension<PublicEndpoints>,
-    headers: HeaderMap,
-) -> Api {
-    let account = auth(&state, &headers, Permission::Read).await?;
-    let owner = &account.username;
-    let routes = state.db.public_routes(owner).await.map_err(failure)?;
-    let metrics: std::collections::HashMap<_, _> =
-        state.route_metrics(owner).await.into_iter().collect();
-    let bindings: std::collections::HashMap<_, _> = state
-        .db
-        .security_bindings(owner)
-        .await
-        .map_err(failure)?
-        .into_iter()
-        .map(|binding| (binding.path, binding.group_id))
-        .collect();
-    let online: HashSet<_> = {
-        let controls = state.controls.lock().await;
-        routes
-            .iter()
-            .flat_map(|route| route.config.members())
-            .map(|(provider, _)| provider)
-            .filter(|provider| controls.contains_key(*provider))
-            .map(str::to_owned)
-            .collect()
-    };
-    let rows: Vec<_> = routes
-        .into_iter()
-        .map(|route| {
-            let path = route.runtime_path();
-            let stats = metrics.get(&path);
-            let listening = route.config.enabled && endpoints.listens(route.config.kind);
-            let members: Vec<_> = route
-                .config
-                .members()
-                .zip(endpoints.member_health(&route))
-                .map(|((provider, target), health)| {
-                    json!({
-                        "provider": provider, "target": target, "online": online.contains(provider),
-                        "health": health_json(health),
-                    })
-                })
-                .collect();
-            json!({
-                "route": route, "listening": listening, "security_group_id": bindings.get(&path),
-                "health": health_json(endpoints.health(&route)), "members": members,
-                "metrics": {
-                    "active": stats.map_or(0, |row| row.active),
-                    "established": stats.map_or(0, |row| row.established).to_string(),
-                    "failed": stats.map_or(0, |row| row.failed).to_string(),
-                    "upload": stats.map_or(0, |row| row.bytes_up).to_string(),
-                    "download": stats.map_or(0, |row| row.bytes_down).to_string()
-                }
-            })
-        })
-        .collect();
-    Ok(Json(json!({
-        "routes": rows,
-        "endpoints": {"http": endpoints.http, "https": endpoints.https, "tcpmux": endpoints.tcpmux,
-            "https_terminate": endpoints.https_terminate}
-    })))
-}
-
-fn health_json(health: HealthSnapshot) -> Value {
-    json!({
-        "status": health.status,
-        "checked_at_ms": health.checked_at_ms,
-        "consecutive_failures": health.consecutive_failures,
-        "reason": health.reason,
-        "http_status": health.http_status
-    })
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RouteInput {
@@ -200,13 +128,22 @@ async fn password_hash(password: Option<String>) -> Result<Option<String>, ApiEr
 
 async fn create_route(
     AppState(state): AppState<Arc<State>>,
+    Extension(hooks): Extension<ServerHooks>,
     headers: HeaderMap,
-    Json(input): Json<RouteInput>,
+    Json(mut input): Json<RouteInput>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let password = password_hash(input.password).await?;
+    register_route(&state, &hooks, &account.username, &mut input.config).await?;
     let _guard = state.mapping_gate.write().await;
+    relay::validate(
+        &state,
+        &account.username,
+        input.config.relay_protocol,
+        input.config.members().map(|(id, _)| id),
+    )
+    .await?;
     let route = state
         .db
         .create_public_route(&account.username, input.config, password)
@@ -218,9 +155,10 @@ async fn create_route(
 async fn update_route(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
+    Extension(hooks): Extension<ServerHooks>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(input): Json<RouteUpdate>,
+    Json(mut input): Json<RouteUpdate>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
@@ -236,7 +174,19 @@ async fn update_route(
         }
         (_, hash) => hash,
     };
-    let _guard = state.mapping_gate.write().await;
+    if input.config.enabled {
+        register_route(&state, &hooks, owner, &mut input.config).await?;
+    }
+    let guard = state.mapping_gate.write().await;
+    if input.config.enabled || input.config.relay_protocol != old.config.relay_protocol {
+        relay::validate(
+            &state,
+            owner,
+            input.config.relay_protocol,
+            input.config.members().map(|(id, _)| id),
+        )
+        .await?;
+    }
     let updated = state
         .db
         .update_public_route(owner, &id, input.revision, input.config, password)
@@ -246,6 +196,10 @@ async fn update_route(
     endpoints.invalidate_health(&id);
     if requires_revocation(&old, &updated) {
         state.stop_route(owner, &updated.runtime_path()).await;
+    }
+    drop(guard);
+    if old.config.enabled && !updated.config.enabled {
+        notify_close(&state, &hooks, &old).await;
     }
     Ok(Json(json!(updated)))
 }
@@ -271,13 +225,14 @@ fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
 async fn delete_route(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
+    Extension(hooks): Extension<ServerHooks>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let owner = &account.username;
-    let _guard = state.mapping_gate.write().await;
+    let guard = state.mapping_gate.write().await;
     let route = owned_route(&state, owner, &id).await?;
     if !state
         .db
@@ -289,7 +244,45 @@ async fn delete_route(
     }
     endpoints.invalidate_health(&id);
     state.forget_route(owner, &route.runtime_path()).await;
+    drop(guard);
+    notify_close(&state, &hooks, &route).await;
     Ok(Json(json!({"deleted": true})))
+}
+
+async fn register_route(
+    state: &State,
+    hooks: &ServerHooks,
+    owner: &str,
+    config: &mut PublicRouteConfig,
+) -> Result<(), ApiError> {
+    if !hooks.register_mapping_enabled() {
+        return Ok(());
+    }
+    config.normalize().map_err(failure)?;
+    for (provider, _) in config.members() {
+        if !state
+            .db
+            .owns_provider(owner, provider)
+            .await
+            .map_err(failure)?
+        {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号的提供端"));
+        }
+    }
+    if let Some(label) = hooks
+        .register_mapping(state, owner, HookRoute::public(config), &config.label)
+        .await
+        .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "映射未通过注册策略"))?
+    {
+        config.label = label;
+    }
+    Ok(())
+}
+
+async fn notify_close(state: &State, hooks: &ServerHooks, route: &PublicRoute) {
+    hooks
+        .close_mapping(state, &route.owner, HookRoute::public(&route.config))
+        .await;
 }
 
 async fn owned_route(state: &State, owner: &str, id: &str) -> Result<PublicRoute, ApiError> {

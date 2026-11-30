@@ -6,8 +6,8 @@ use anyhow::{Context, Result, ensure};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, time::interval};
 use tunnel_pki as pki;
-use tunnel_protocol::{Response, SUBPROTOCOL};
-use tunnel_session::{Control, DeviceUse, State};
+use tunnel_protocol::{Request, Response, SUBPROTOCOL, relay_protocol::RelayProtocols};
+use tunnel_session::{Control, DeviceUse, SnapshotExchange, State};
 use tunnel_storage::Device;
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
@@ -15,13 +15,16 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(super) struct ControlCapabilities {
     pub(super) peer_generation: u8,
+    pub(super) relay_protocols: Option<RelayProtocols>,
     pub(super) udp_session: bool,
     pub(super) proxy_protocol: bool,
     pub(super) p2p: bool,
+    pub(super) p2p_candidates: bool,
     pub(super) p2p_traffic: bool,
     pub(super) p2p_path_selection: bool,
     pub(super) p2p_attempt: Option<Uuid>,
     pub(super) rotation: bool,
+    pub(super) config_snapshot: bool,
 }
 
 pub(super) async fn control(
@@ -53,6 +56,7 @@ pub(super) async fn control(
     }
     ensure!(pki::now() < expires, "控制证书已过期");
     let (tx, mut rx) = mpsc::channel(32);
+    let (snapshot_tx, mut snapshot_rx) = mpsc::channel(8);
     let generation = Uuid::new_v4();
     let identity_generation = state
         .db
@@ -78,6 +82,8 @@ pub(super) async fn control(
                 udp_session: capabilities.udp_session,
                 proxy_protocol: capabilities.proxy_protocol,
                 p2p: capabilities.p2p,
+                snapshots: capabilities.config_snapshot.then_some(snapshot_tx),
+                relay_protocols: capabilities.relay_protocols,
             },
         );
     }
@@ -99,8 +105,20 @@ pub(super) async fn control(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
-                peer = wire::control_peer(&mut socket) => {
-                    if !peer? { break; }
+                peer = wire::control_value::<Request>(&mut socket) => {
+                    match peer? {
+                        None => break,
+                        Some(Request::ConfigSnapshot { .. }) if capabilities.config_snapshot => {}
+                        Some(_) => anyhow::bail!("主控制连接收到不支持的请求"),
+                    }
+                }
+                exchange = snapshot_rx.recv(), if capabilities.config_snapshot => {
+                    let Some(exchange) = exchange else {
+                        end_reason = "replaced";
+                        break;
+                    };
+                    ensure!(pki::now() < expires && !device_use.is_revoked(), "控制证书已失效");
+                    handle_snapshot(&mut socket, exchange, expires, &device_use).await?;
                 }
                 command = rx.recv() => {
                     let Some(command) = command else {
@@ -154,4 +172,41 @@ pub(super) async fn control(
         controls.remove(&device.id);
     }
     result
+}
+
+async fn handle_snapshot(
+    socket: &mut Socket,
+    exchange: SnapshotExchange,
+    expires: i64,
+    device_use: &DeviceUse,
+) -> Result<()> {
+    if exchange.reply.is_closed() {
+        return Ok(());
+    }
+    let command = exchange.command;
+    let received = tokio::time::timeout(Duration::from_secs(4), async {
+        wire::send(socket, &Response::ConfigSnapshot { message: command }).await?;
+        loop {
+            let request = wire::control_value::<Request>(socket)
+                .await?
+                .context("主控制连接已关闭")?;
+            let Request::ConfigSnapshot { message } = request else {
+                anyhow::bail!("主控制连接收到不支持的请求");
+            };
+            if message.version == command.version()
+                && (message.stage == command.expected_stage()
+                    || message.stage == tunnel_protocol::snapshot::Stage::Rejected)
+            {
+                return Ok(message);
+            }
+        }
+    })
+    .await
+    .context("主控制连接等待配置确认超时")??;
+    ensure!(
+        pki::now() < expires && !device_use.is_revoked(),
+        "控制证书已失效"
+    );
+    let _ = exchange.reply.send(received);
+    Ok(())
 }

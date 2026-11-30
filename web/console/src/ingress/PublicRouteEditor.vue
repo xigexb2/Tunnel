@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { Checkbox } from 'ant-design-vue'
-import type { Device } from '../api'
+import type { Device, RelayProtocol } from '../api'
+import MappingRelayField from '../operations/MappingRelayField.vue'
 import type { PublicBackend, PublicEndpoints, PublicHealthCheck, PublicKind, PublicRoute, PublicRouteConfig } from './public-api'
 
 const props = defineProps<{
@@ -29,6 +30,7 @@ const draft = reactive({
   rewriteHost: original?.rewrite_host ?? '', password: '',
   forceHttps: original?.force_https ?? false, passthrough: original?.connect_passthrough ?? false,
   proxyProtocol: original?.proxy_protocol ?? 'off' as 'off' | ProxyProtocol,
+  relayProtocol: original?.relay_protocol ?? undefined as RelayProtocol | undefined,
   requestHeaders: lines(original?.request_headers), responseHeaders: lines(original?.response_headers),
   healthKind: original?.health_check?.kind ?? 'off' as 'off' | PublicHealthCheck['kind'],
   healthInterval: original?.health_check?.interval_seconds ?? 10 as number | null,
@@ -42,13 +44,17 @@ const domainOptions = computed(() => props.domains.map(host => ({ label: host, v
 const providerOptions = computed(() => props.devices.filter(item => item.role === 'provider').map(item => ({
   label: `${item.label}（${item.online ? '在线' : '离线'}）`, value: item.id,
 })))
+const relayProviders = computed(() => {
+  const providers = new Set([draft.provider, ...draft.backends.map(backend => backend.provider)])
+  return [...providers].map(id => props.devices.find(item => item.id === id))
+})
 const protocols: { label: string; value: PublicKind }[] = [
   { label: 'HTTP', value: 'http' }, { label: 'HTTPS 透传', value: 'https' }, { label: 'TCPMUX', value: 'tcpmux' },
 ]
 const proxyOptions: { label: string; value: 'off' | ProxyProtocol }[] = [
   { label: '关闭', value: 'off' }, { label: 'v1（文本）', value: 'v1' }, { label: 'v2（二进制）', value: 'v2' },
 ]
-const proxyProtocol = computed(() => draft.kind !== 'http' && draft.proxyProtocol !== 'off'
+const proxyProtocol = computed(() => draft.proxyProtocol !== 'off'
   ? draft.proxyProtocol
   : null)
 const proxyChangeDisconnects = computed(() => original?.enabled
@@ -148,6 +154,7 @@ function save() {
       request_headers: http ? parseHeaders(draft.requestHeaders) : {},
       response_headers: http ? parseHeaders(draft.responseHeaders) : {},
       proxy_protocol: proxyProtocol.value ?? undefined,
+      relay_protocol: draft.relayProtocol,
       health_check: healthSettings(),
       backends: backendSettings({ provider: draft.provider, target }),
     }, password)
@@ -208,6 +215,7 @@ function save() {
           </div>
         </div>
       </section>
+      <MappingRelayField id="public-relay-protocol" v-model="draft.relayProtocol" :providers="relayProviders" :disabled="busy" />
       <template v-if="draft.kind === 'http'">
         <div class="form-pair">
           <a-form-item label="路径前缀" html-for="public-path">
@@ -236,7 +244,7 @@ function save() {
       <a-form-item v-if="draft.kind === 'tcpmux'">
         <Checkbox v-model:checked="draft.passthrough">向目标转发 CONNECT 握手</Checkbox>
       </a-form-item>
-      <a-form-item v-if="draft.kind !== 'http'" label="PROXY protocol" html-for="public-proxy-protocol"
+      <a-form-item label="PROXY protocol" html-for="public-proxy-protocol"
         extra="启用后，提供端会在业务数据前写入接入地址。请确认提供端和目标服务支持所选版本。">
         <a-select id="public-proxy-protocol" v-model:value="draft.proxyProtocol" :options="proxyOptions" />
       </a-form-item>

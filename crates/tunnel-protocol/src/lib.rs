@@ -8,10 +8,13 @@ use std::net::SocketAddr;
 use uuid::Uuid;
 
 pub mod bandwidth;
+pub mod control_auth;
 pub mod frame;
 pub mod p2p;
 pub mod proxy_protocol;
 pub mod relay_auth;
+pub mod relay_protocol;
+pub mod snapshot;
 
 pub const ENROLL: &str = "/_xigexb/enroll";
 pub const CONTROL: &str = "/_xigexb/control";
@@ -91,6 +94,9 @@ pub fn valid_private_secret(secret: &str) -> bool {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    ConfigSnapshot {
+        message: snapshot::Ack,
+    },
     Enroll {
         token: String,
         csr: String,
@@ -121,6 +127,9 @@ pub enum Request {
         access_id: Uuid,
         trust: Vec<u8>,
     },
+    P2pCandidates {
+        report: p2p::CandidateReport,
+    },
     P2pReady,
     P2pDirectSelected,
     P2pTraffic {
@@ -133,6 +142,9 @@ pub enum Request {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
+    ConfigSnapshot {
+        message: snapshot::Command,
+    },
     Certificate {
         chain: String,
         expires_at: i64,
@@ -161,6 +173,10 @@ pub enum Response {
         ticket: Uuid,
         target: SocketAddr,
     },
+    OpenRelay {
+        protocol: relay_protocol::RelayProtocol,
+        work: relay_protocol::RelayWork,
+    },
     OpenP2p {
         access_id: Uuid,
         target: SocketAddr,
@@ -169,9 +185,19 @@ pub enum Response {
         endpoint: SocketAddr,
         ticket: Uuid,
     },
+    P2pProbeCandidates {
+        endpoint: SocketAddr,
+        ticket: Uuid,
+    },
     P2pPeer {
         access_id: Uuid,
         address: SocketAddr,
+        trust: Vec<u8>,
+    },
+    P2pPeerCandidates {
+        access_id: Uuid,
+        address: SocketAddr,
+        report: p2p::CandidateReport,
         trust: Vec<u8>,
     },
     P2pCommitted {

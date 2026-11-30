@@ -1,6 +1,7 @@
 //! 显式绑定每种公共监听，停机时一并取消所有入口任务
 
 use super::{HealthSnapshot, PublicIngress, health::HealthChecks, http, https, tcpmux};
+use crate::ServerHooks;
 use anyhow::{Context, Result};
 use std::{future::pending, net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
@@ -95,8 +96,13 @@ impl PublicListeners {
     }
 
     pub async fn run(self, state: Arc<State>) -> Result<()> {
+        self.run_with_hooks(state, ServerHooks::default()).await
+    }
+
+    /// 为公网业务接入使用独立的 HTTP 准入链。
+    pub async fn run_with_hooks(self, state: Arc<State>, hooks: ServerHooks) -> Result<()> {
         let health = self.endpoints.health.clone();
-        let routing = PublicIngress::new(state, self.endpoints);
+        let routing = PublicIngress::new(state, self.endpoints, hooks);
         tokio::try_join!(
             health.run(routing.clone()),
             async {

@@ -1,29 +1,33 @@
-//! 原生 WSS 入口的身份认证与请求分发
+//! 原生入口的身份认证与请求分发
 
 use super::control::{ControlCapabilities, control};
 use super::private_access::VisitRequest;
 use super::visitors::{VisitOptions, visit};
 use super::{
     P2pIngress, Role, ServerHooks, Tls, WorkOrigin, WorkTransport, bind, device_stream, p2p,
-    protocol_version,
+    work_mux::{self, AuthorizedWork, WorkSession},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{sync::Arc, time::Duration};
 use tokio::{net::TcpStream, time::timeout};
 use tokio_rustls::TlsAcceptor;
-use tokio_tungstenite::{
-    accept_hdr_async_with_config,
-    tungstenite::handshake::server::{Request as HttpRequest, Response as HttpResponse},
-};
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tunnel_pki as pki;
-use tunnel_protocol::{
-    CONTROL, ENROLL, PrivateKind, RELAY, Request, Response, SUBPROTOCOL, UDP_SESSION_HEADER,
-    proxy_protocol,
-};
+use tunnel_protocol::{CONTROL, ENROLL, PrivateKind, RELAY, Request, Response, control_auth};
 use tunnel_session::State;
 use tunnel_storage as store;
 use tunnel_transport::{self as wire, Io, Socket};
-use uuid::Uuid;
+
+mod native_control;
+mod websocket;
+
+struct Negotiated {
+    socket: Socket,
+    path: String,
+    capabilities: ControlCapabilities,
+    access_token: Option<HeaderValue>,
+    work: work_mux::Upgrade,
+}
 
 pub(super) async fn accept(
     tcp: TcpStream,
@@ -46,15 +50,24 @@ pub(super) async fn accept(
             business.alpn_protocols = vec![wire::http_stream::ALPN.to_vec()];
             Arc::new(business)
         }
-        Role::Control | Role::Relay => config.authenticated,
+        Role::Control => config.control,
+        Role::Relay => config.authenticated,
     };
     wire::tune_tcp(&tcp);
-    let tls = timeout(
-        Duration::from_secs(5),
-        TlsAcceptor::from(config).accept(tcp),
-    )
+    let (tls, outer_ws) = timeout(Duration::from_secs(5), async {
+        let (carrier, outer_ws) = if matches!(role, Role::Control) {
+            native_control::accept_carrier(tcp).await?
+        } else {
+            (Box::new(tcp) as Box<dyn Io>, false)
+        };
+        let tls = TlsAcceptor::from(config).accept(carrier).await?;
+        Ok::<_, anyhow::Error>((tls, outer_ws))
+    })
     .await??;
-    let http2 = tls.get_ref().1.alpn_protocol() == Some(wire::http_stream::ALPN);
+    let alpn = tls.get_ref().1.alpn_protocol();
+    let native = alpn == Some(control_auth::TLS_ALPN);
+    ensure!(!outer_ws || native, "WS 内层 TLS 未协商设备控制协议");
+    let http2 = alpn == Some(wire::http_stream::ALPN);
     let certificate = tls
         .get_ref()
         .1
@@ -63,9 +76,6 @@ pub(super) async fn accept(
         .context("缺少客户端证书")?;
     let fingerprint =
         (!matches!(role, Role::Enroll)).then(|| pki::fingerprint(certificate.as_ref()));
-    let mut path = String::new();
-    let mut capabilities = ControlCapabilities::default();
-    let mut access_token = None;
     let device_use = match &fingerprint {
         Some(fingerprint) => Some(device_stream::certificate_use(&state, fingerprint).await?),
         None => None,
@@ -94,82 +104,41 @@ pub(super) async fn accept(
         )
         .await;
     }
-    // 握手回调的错误响应类型由 Tungstenite 接口指定。
-    #[expect(clippy::result_large_err)]
-    let callback = |req: &HttpRequest, mut res: HttpResponse| {
-        let request_path = req.uri().path();
-        let protocol = req
-            .headers()
-            .get("sec-websocket-protocol")
-            .and_then(|value| value.to_str().ok());
-        let valid = req.uri().query().is_none()
-            && protocol == Some(SUBPROTOCOL)
-            && role.allows(request_path)
-            && token.authorizes(req.headers())
-            && (request_path == ENROLL || fingerprint.is_some());
-        if !valid {
-            let mut error =
-                tokio_tungstenite::tungstenite::http::Response::new(Some("入口认证失败".into()));
-            *error.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
-            return Err(error);
-        }
-        capabilities.peer_generation = protocol_version::respond(req.headers(), &mut res)?;
-        let mut tokens = req
-            .headers()
-            .get_all(tunnel_protocol::OIDC_ACCESS_HEADER)
-            .iter();
-        access_token = tokens.next().filter(|_| tokens.next().is_none()).cloned();
-        path = request_path.to_owned();
-        capabilities.udp_session = req
-            .headers()
-            .get(UDP_SESSION_HEADER)
-            .is_some_and(|value| value == "1");
-        capabilities.proxy_protocol = request_path == CONTROL
-            && req
-                .headers()
-                .get(proxy_protocol::CAPABILITY_HEADER)
-                .is_some_and(|value| value == "1");
-        capabilities.p2p = req
-            .headers()
-            .get(tunnel_protocol::p2p::CAPABILITY_HEADER)
-            .is_some_and(|value| value == "1");
-        capabilities.p2p_traffic = !matches!(request_path, CONTROL | ENROLL | RELAY)
-            && req
-                .headers()
-                .get(tunnel_protocol::p2p::TRAFFIC_HEADER)
-                .is_some_and(|value| value == "1");
-        capabilities.p2p_path_selection = req
-            .headers()
-            .get(tunnel_protocol::p2p::PATH_SELECTION_HEADER)
-            .is_some_and(|value| value == "1");
-        capabilities.p2p_attempt = req
-            .headers()
-            .get(tunnel_protocol::p2p::ATTEMPT_HEADER)
-            .and_then(|value| Uuid::try_parse_ascii(value.as_bytes()).ok());
-        if capabilities.p2p_traffic {
-            res.headers_mut().insert(
-                tunnel_protocol::p2p::TRAFFIC_HEADER,
-                tokio_tungstenite::tungstenite::http::HeaderValue::from_static("1"),
-            );
-        }
-        capabilities.rotation = req
-            .headers()
-            .get(tunnel_protocol::ROTATION_HEADER)
-            .is_some_and(|value| value == "1");
-        res.headers_mut().insert(
-            "sec-websocket-protocol",
-            SUBPROTOCOL.parse().map_err(|_| {
-                tokio_tungstenite::tungstenite::http::Response::new(Some("协议配置无效".into()))
-            })?,
-        );
-        Ok(res)
+    let Negotiated {
+        mut socket,
+        path,
+        capabilities,
+        access_token,
+        work,
+    } = if native {
+        native_control::negotiate(stream, token).await?
+    } else {
+        websocket::negotiate(stream, role, fingerprint.is_some(), token).await?
     };
-    let stream = timeout(
-        Duration::from_secs(5),
-        accept_hdr_async_with_config(stream, callback, Some(wire::limits())),
-    )
-    .await??;
-    let mut socket = Socket::websocket(stream);
+    if work.features.multiplex {
+        let fingerprint = fingerprint.context("缺少中继客户端证书")?;
+        let device_use = device_use.context("缺少设备吊销信号")?;
+        let (device, expires) = store::authorize(&state.db, &fingerprint).await?;
+        return work_mux::serve(
+            state,
+            socket,
+            token,
+            WorkSession {
+                identity: AuthorizedWork {
+                    device,
+                    fingerprint,
+                    device_use,
+                    expires: expires.min(server_expires),
+                },
+                authorization: work.authorization,
+                compression: work.features.compression,
+                hooks: hooks.clone(),
+                source,
+                transport: WorkTransport::Wss,
+            },
+        )
+        .await;
+    }
     let request: Request = wire::receive(&mut socket).await?;
     if path == ENROLL {
         let Request::Enroll { token, csr } = request else {
@@ -249,6 +218,7 @@ pub(super) async fn accept(
                 expires,
                 source: source.ip(),
                 local_port,
+                candidates: capabilities.p2p_candidates,
             };
             p2p.provider(&state, access_id, trust, peer).await
         }
@@ -260,9 +230,10 @@ pub(super) async fn accept(
                 expires,
                 source: source.ip(),
                 local_port,
+                candidates: capabilities.p2p_candidates,
             };
             p2p.visitor(
-                &state,
+                (&state, hooks),
                 peer,
                 &path,
                 secret,
@@ -294,6 +265,7 @@ pub(super) async fn accept(
         Request::Visit { kind } if !matches!(path.as_str(), CONTROL | RELAY) => {
             let options = VisitOptions {
                 request: VisitRequest::Public(kind),
+                hooks,
                 expires,
                 device_use,
                 udp_session: capabilities.udp_session,
@@ -307,6 +279,7 @@ pub(super) async fn accept(
         Request::VisitPrivate { kind, secret } if !matches!(path.as_str(), CONTROL | RELAY) => {
             let options = VisitOptions {
                 request: VisitRequest::Private { kind, secret },
+                hooks,
                 expires,
                 device_use,
                 udp_session: capabilities.udp_session,

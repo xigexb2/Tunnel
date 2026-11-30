@@ -21,7 +21,7 @@ mod hooks;
 mod ingress;
 pub(crate) mod signal;
 pub(crate) use gateway_ha::LeaseGuard;
-use ingress::IngressListeners;
+use ingress::{IngressListeners, dedicated_ports, native_port_ranges};
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
@@ -244,21 +244,34 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
     let relay_listeners = gateway::RelayListeners::bind(quic_relay, kcp_relay, &relay_tls).await?;
     let stream_relays = gateway::StreamRelayListeners::bind(tcp_relay, ws_tls_relay).await?;
     let (p2p, probe_socket) = gateway::P2pIngress::bind(p2p_probe, p2p_advertise).await?;
-    let state = Arc::new(state::State::new(db, issuer.clone()));
+    let mut state = state::State::new(db, issuer.clone());
+    use state::RelayProtocol;
+    for (configured, protocol) in [
+        (tcp_relay, RelayProtocol::Tcp),
+        (kcp_relay, RelayProtocol::Kcp),
+        (quic_relay, RelayProtocol::Quic),
+        (ws_tls_relay, RelayProtocol::Websocket),
+    ] {
+        if configured.is_some() {
+            state.relay_protocols.insert(protocol)?;
+        }
+    }
+    let state = Arc::new(state);
     let journal = admin::initialize_history(&state, flow_journal, flow_batch_devices).await?;
     state.restore_route_bandwidth().await?;
     state
         .p2p_enabled
         .store(p2p.enabled(), std::sync::atomic::Ordering::Relaxed);
-    let native = Arc::new(gateway::NativeIngress::new(native_bind.map(|ip| {
-        gateway::NativeConfig {
-            ip,
-            ports: native_port_ranges(native_ports, &reserved_ports),
-            max_ports_per_provider: native_max_ports_per_provider.unwrap_or(0),
-        }
-    })));
+    let native_config = native_bind.map(|ip| gateway::NativeConfig {
+        ip,
+        ports: native_port_ranges(native_ports, &reserved_ports),
+        max_ports_per_provider: native_max_ports_per_provider.unwrap_or(0),
+    });
+    let native =
+        Arc::new(gateway::NativeIngress::new(native_config).with_server_hooks(hooks.clone()));
     native.restore(&state).await?;
     let management_router = admin::router(state.clone(), native.clone(), web)
+        .layer(axum::Extension(hooks.clone()))
         .layer(axum::Extension(admin::AdminCookiePolicy::new(
             admin_secure_cookie,
         )))
@@ -293,15 +306,17 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         result = ingress.run(state.clone(), rx.clone(), p2p.clone(), token.clone(), hooks.clone()) => result,
         result = p2p.run(probe_socket) => result,
         result = relay_listeners.run_with_hooks(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
-        result = stream_relays.run(state.clone(), rx, token.clone(), hooks) => result,
+        result = native.run_health() => result,
+        result = stream_relays.run(state.clone(), rx, token.clone(), hooks.clone()) => result,
         _ = token.run_reload() => Ok(()),
-        result = public.run(state.clone()) => result,
+        result = public.run_with_hooks(state.clone(), hooks) => result,
         result = &mut metrics => {
             metrics_finished = true;
             result
         },
         result = axum::serve(management, management_router.into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
         _ = admin::run_history(state.clone(), journal.clone()) => Ok(()),
+        _ = admin::run_mapping_changes(state.clone(), native.clone()) => Ok(()),
         _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone()) => Ok(()),
         result = &mut shutdown => result,
         _ = rotation.clone().run(&state.db) => Ok(()),
@@ -329,44 +344,4 @@ fn parse_native_ports(value: &str) -> Result<RangeInclusive<u16>> {
     let last: u16 = last.parse().context("结束端口无效")?;
     ensure!(first > 0 && first <= last, "端口范围必须位于 1-65535");
     Ok(first..=last)
-}
-
-fn dedicated_ports(endpoints: &[(&str, Option<SocketAddr>)]) -> Result<Vec<u16>> {
-    let mut reserved = std::collections::BTreeMap::new();
-    for (name, address) in endpoints
-        .iter()
-        .filter_map(|(name, address)| address.map(|address| (name, address)))
-    {
-        ensure!(address.port() > 0, "{name}入口必须配置固定的非零端口");
-        if let Some(first) = reserved.insert(address.port(), name) {
-            anyhow::bail!("{first}入口与{name}入口不能共用端口 {}", address.port());
-        }
-    }
-    Ok(reserved.into_keys().collect())
-}
-
-fn native_port_ranges(
-    mut configured: Vec<RangeInclusive<u16>>,
-    reserved: &[u16],
-) -> Vec<RangeInclusive<u16>> {
-    if configured.is_empty() {
-        configured.push(1024..=u16::MAX);
-    }
-    // 从原生端口白名单移除全部专用入口，避免后续映射占用其他角色的端口。
-    let mut allowed = Vec::new();
-    for range in configured {
-        let mut start = u32::from(*range.start());
-        let end = u32::from(*range.end());
-        for port in reserved.iter().copied().filter(|port| range.contains(port)) {
-            let port = u32::from(port);
-            if start < port {
-                allowed.push(start as u16..=(port - 1) as u16);
-            }
-            start = port + 1;
-        }
-        if start <= end {
-            allowed.push(start as u16..=end as u16);
-        }
-    }
-    allowed
 }

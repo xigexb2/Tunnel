@@ -6,54 +6,44 @@ use axum::{
     extract::{Path, State as AppState},
     http::{HeaderMap, StatusCode},
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tunnel_authorization::Permission;
-use tunnel_gateway::{NativeIngress, PortChange, PortError};
+use tunnel_gateway::{NativeIngress, PortChange, PortError, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{self as store, Mapping};
 
+mod activation;
+pub(crate) mod lifecycle;
+mod list;
 pub(super) mod plan;
 pub(crate) mod quota;
+pub(crate) mod relay;
 
-#[derive(Deserialize)]
-pub(super) struct Toggle {
-    enabled: bool,
-}
-
-pub(super) async fn mappings(
-    AppState(state): AppState<Arc<State>>,
-    Extension(native): Extension<Arc<NativeIngress>>,
-    headers: HeaderMap,
-) -> Api {
-    let account = auth(&state, &headers, Permission::Read).await?;
-    let _guard = state.mapping_gate.read().await;
-    let (mut rows, ports) = tokio::try_join!(
-        state.db.mappings(&account.username),
-        state.db.native_mappings(&account.username),
-    )
-    .map_err(failure)?;
-    rows.extend(ports);
-    rows.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    let mut response = Vec::with_capacity(rows.len());
-    for row in rows {
-        let listening = row.port.is_some() && native.listening(&account.username, &row.path).await;
-        response.push(view(&row, listening));
-    }
-    Ok(Json(Value::Array(response)))
-}
+pub(super) use activation::{delete_mapping, toggle};
+pub(super) use list::mappings;
 
 pub(super) async fn create_mapping(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(hooks): Extension<ServerHooks>,
     headers: HeaderMap,
-    Json(row): Json<Mapping>,
+    Json(mut row): Json<Mapping>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let owner = &account.username;
     store::validate_mapping(&row).map_err(failure)?;
+    if !row.enabled {
+        relay::validate(
+            &state,
+            owner,
+            row.relay_protocol,
+            std::iter::once(row.provider.as_str()),
+        )
+        .await?;
+    }
+    prepare_registration_hook(&hooks, &state, owner, &mut row).await?;
     let _guard = state.mapping_gate.write().await;
     if state
         .db
@@ -88,7 +78,13 @@ pub(super) async fn create_mapping(
             .await
             .map_err(failure)?
     };
-    let mut result = view(&row, row.port.is_some() && row.enabled);
+    let mut result = view(
+        &state,
+        &row,
+        row.port.is_some() && row.enabled,
+        std::iter::empty(),
+    )
+    .await;
     if let Some(secret) = secret {
         result["access_key"] = json!(secret);
         state
@@ -101,53 +97,13 @@ pub(super) async fn create_mapping(
     Ok(Json(result))
 }
 
-pub(super) async fn toggle(
-    AppState(state): AppState<Arc<State>>,
-    Extension(native): Extension<Arc<NativeIngress>>,
-    headers: HeaderMap,
-    Path(path): Path<String>,
-    Json(input): Json<Toggle>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let owner = &account.username;
-    let path = format!("/{path}");
-    let _guard = state.mapping_gate.write().await;
-    let mut row = find(&state, owner, &path).await?;
-    let changed = row.enabled != input.enabled;
-    row.enabled = input.enabled;
-    if row.port.is_some() {
-        let change = reserve(&state, &native, owner, &row).await?;
-        if changed {
-            state
-                .db
-                .update_native_mapping(owner, &row)
-                .await
-                .map_err(failure)?;
-        }
-        if !row.enabled {
-            state.stop_route(owner, &path).await;
-        }
-        native.publish(&state, owner, row, change).await;
-    } else if changed {
-        state
-            .db
-            .toggle_mapping(owner, &path, row.enabled)
-            .await
-            .map_err(failure)?;
-        if !row.enabled {
-            state.stop_route(owner, &path).await;
-        }
-    }
-    Ok(Json(json!({ "enabled": input.enabled })))
-}
-
 pub(super) async fn update_mapping(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(hooks): Extension<ServerHooks>,
     headers: HeaderMap,
     Path(path): Path<String>,
-    Json(row): Json<Mapping>,
+    Json(mut row): Json<Mapping>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
@@ -156,9 +112,20 @@ pub(super) async fn update_mapping(
         return Err(ApiError(StatusCode::BAD_REQUEST, "映射标识不可修改"));
     }
     store::validate_mapping(&row).map_err(failure)?;
-    let _guard = state.mapping_gate.write().await;
+    let snapshot = find(&state, owner, &row.path).await?;
+    if row.enabled && row != snapshot {
+        prepare_registration_hook(&hooks, &state, owner, &mut row).await?;
+    }
+    let guard = state.mapping_gate.write().await;
     let previous = find(&state, owner, &row.path).await?;
+    lifecycle::check_idle(&state, owner, &row.path).await?;
+    if previous != snapshot {
+        return Err(ApiError(StatusCode::CONFLICT, "映射已变更，请刷新后重试"));
+    }
     validate_transition(&previous, &row)?;
+    if !row.enabled && row.relay_protocol != previous.relay_protocol {
+        relay::validate_mapping(&state, owner, &row).await?;
+    }
     if row.port != previous.port {
         validate_port_choice(&native, &row)?;
     }
@@ -182,6 +149,15 @@ pub(super) async fn update_mapping(
     }
     let change = reserve(&state, &native, owner, &row).await?;
     let grouped = change.has_backends();
+    let backends = if grouped {
+        state
+            .db
+            .native_route_backends(owner, &row.path)
+            .await
+            .map_err(failure)?
+    } else {
+        Vec::new()
+    };
     if row.port.is_some() {
         if previous != row {
             state
@@ -203,9 +179,15 @@ pub(super) async fn update_mapping(
     if revokes_sessions(&previous, &row, grouped) {
         state.stop_route(owner, &row.path).await;
     }
-    let result = view(&row, row.port.is_some() && row.enabled);
+    let providers = backends.iter().map(|member| member.provider.as_str());
+    let result = view(&state, &row, row.port.is_some() && row.enabled, providers).await;
+    let closed = previous.enabled && !row.enabled;
     if row.port.is_some() {
         native.publish(&state, owner, row, change).await;
+    }
+    drop(guard);
+    if closed {
+        hooks.close_mapping(&state, owner, (&previous).into()).await;
     }
     Ok(Json(result))
 }
@@ -239,32 +221,39 @@ fn revokes_sessions(previous: &Mapping, row: &Mapping, grouped: bool) -> bool {
         || (grouped && row.target != previous.target)
 }
 
-pub(super) async fn delete_mapping(
-    AppState(state): AppState<Arc<State>>,
-    Extension(native): Extension<Arc<NativeIngress>>,
-    headers: HeaderMap,
-    Path(path): Path<String>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let owner = &account.username;
-    let path = format!("/{path}");
-    let _guard = state.mapping_gate.write().await;
-    let row = find(&state, owner, &path).await?;
-    let deleted = if row.port.is_some() {
-        state.db.delete_native_mapping(owner, &path).await
-    } else {
-        state.db.delete_mapping(owner, &path).await
+async fn prepare_registration_hook(
+    hooks: &ServerHooks,
+    state: &State,
+    owner: &str,
+    row: &mut Mapping,
+) -> Result<(), ApiError> {
+    if !hooks.register_mapping_enabled() {
+        return Ok(());
     }
-    .map_err(failure)?;
-    if !deleted {
-        return Err(not_found());
+    let provider_owned = state
+        .db
+        .owns_provider(owner, &row.provider)
+        .await
+        .map_err(failure)?;
+    let visitor_owned = match &row.visitor {
+        Some(visitor) => state
+            .db
+            .owns_visitor(owner, visitor)
+            .await
+            .map_err(failure)?,
+        None => true,
+    };
+    if !(provider_owned && visitor_owned) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号所属的设备"));
     }
-    state.forget_route(owner, &path).await;
-    if row.port.is_some() {
-        native.remove(owner, path).await;
+    if let Some(label) = hooks
+        .register_mapping(state, owner, (&*row).into(), &row.label)
+        .await
+        .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "映射未通过注册策略"))?
+    {
+        row.label = label;
     }
-    Ok(Json(json!({ "deleted": true })))
+    Ok(())
 }
 
 async fn find(state: &State, owner: &str, path: &str) -> Result<Mapping, ApiError> {
@@ -280,8 +269,20 @@ fn not_found() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "映射不存在")
 }
 
-fn view(row: &Mapping, listening: bool) -> Value {
+async fn view<'a>(
+    state: &State,
+    row: &'a Mapping,
+    listening: bool,
+    extra_providers: impl Iterator<Item = &'a str> + Send,
+) -> Value {
     let mut result = json!(row);
+    let controls = state.controls.lock().await;
+    let supported = std::iter::once(row.provider.as_str())
+        .chain(extra_providers)
+        .map(|id| controls.get(id).and_then(|control| control.relay_protocols));
+    result["effective_relay_protocol"] =
+        json!(relay::effective(state, row.relay_protocol, supported));
+    result["relay_protocol_source"] = json!(relay::source(row.relay_protocol));
     if row.port.is_some() {
         result["listening"] = json!(listening);
     }
@@ -309,6 +310,9 @@ async fn reserve(
     owner: &str,
     row: &Mapping,
 ) -> Result<PortChange, ApiError> {
+    if row.enabled {
+        relay::validate_mapping(state, owner, row).await?;
+    }
     if row.port.is_some()
         && !state
             .db

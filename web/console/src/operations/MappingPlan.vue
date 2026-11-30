@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { Checkbox } from 'ant-design-vue'
-import { api, type Mapping } from '../api'
+import { api, type Mapping, type MappingInput } from '../api'
+import { mappingChanges, mappingInput } from './mapping-fields'
 
 type PlanEntry = {
-  desired: Mapping
-  previous: Mapping | null
+  desired: MappingInput
+  previous: MappingInput | null
   action: 'create' | 'update' | 'unchanged'
   closes_sessions: boolean
   active_sessions: number
@@ -41,7 +42,7 @@ function resetPreview() {
 function seed() {
   const { length } = props.mappings
   if (length > 64) return
-  const mappings = props.mappings.map(({ listening: _listening, ...row }) => row)
+  const mappings = props.mappings.map(mappingInput)
   text.value = JSON.stringify({ mappings }, null, 2)
   resetPreview()
 }
@@ -94,15 +95,7 @@ async function apply() {
 }
 
 function fields(entry: PlanEntry) {
-  if (!entry.previous) return '应用清单中的配置'
-  const keys: Array<[keyof Mapping, string]> = [
-    ['label', '名称'], ['kind', '协议'], ['provider', '提供端'], ['visitor', '访问设备'],
-    ['port', '端口'], ['target', '目标'], ['enabled', '启用状态'],
-    ['udp_policy', 'UDP 策略'], ['proxy_protocol', 'PROXY 协议'],
-  ]
-  const previous = entry.previous
-  return keys.filter(([key]) => JSON.stringify(previous[key]) !== JSON.stringify(entry.desired[key]))
-    .map(([, label]) => label).join('、')
+  return entry.previous ? mappingChanges(entry.previous, entry.desired).join('、') : '应用清单中的配置'
 }
 </script>
 

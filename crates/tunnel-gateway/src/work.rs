@@ -7,7 +7,10 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::oneshot, time::timeout};
 use tunnel_pki as pki;
-use tunnel_protocol::{Kind, Response};
+use tunnel_protocol::{
+    Kind, Response,
+    relay_protocol::{RelayProtocol, RelayWork, RelayWorkMode},
+};
 use tunnel_session::{Bound, DeviceUse, Pending, State, matches_provider};
 use tunnel_storage::{Device, Mapping};
 use tunnel_transport::{self as wire, Socket};
@@ -49,9 +52,12 @@ pub(super) async fn bind(
             .filter(|control| control.certificate == fingerprint)
             .map(|control| control.generation);
         ensure!(
-            pending
-                .get(&ticket)
-                .is_some_and(|item| matches_provider(item, &device, generation)),
+            pending.get(&ticket).is_some_and(|item| {
+                matches_provider(item, &device, generation)
+                    && item
+                        .relay_protocol
+                        .is_none_or(|protocol| protocol == relay_protocol(origin.transport))
+            }),
             "工作票据无效"
         );
         pending.remove(&ticket).context("工作票据已消费")?
@@ -170,6 +176,23 @@ pub(super) async fn open_work(
         if require_udp_session && mode != Mode::UdpSession {
             return Err(UdpSessionRequired.into());
         }
+        let protocol = if let Some(protocol) = mapping.relay_protocol {
+            ensure!(
+                provider
+                    .relay_protocols
+                    .is_some_and(|supported| supported.contains(protocol)),
+                "提供端未声明映射指定的工作中继协议"
+            );
+            Some(protocol)
+        } else {
+            provider
+                .relay_protocols
+                .map(|supported| supported.default_protocol())
+        };
+        ensure!(
+            protocol.is_none_or(|protocol| state.relay_protocols.contains(protocol)),
+            "网关未启用所需的工作中继协议"
+        );
         let command = if let Some(version) = mapping.proxy_protocol {
             ensure!(
                 kind == Kind::Tcp && provider.proxy_protocol,
@@ -192,11 +215,38 @@ pub(super) async fn open_work(
                 kind,
             }
         };
+        let command = if let Some(protocol) = mapping.relay_protocol {
+            Response::OpenRelay {
+                protocol,
+                work: RelayWork {
+                    ticket,
+                    target,
+                    mode: match command {
+                        Response::OpenProxyTcp {
+                            version,
+                            source,
+                            destination,
+                            ..
+                        } => RelayWorkMode::ProxyTcp {
+                            version,
+                            source,
+                            destination,
+                        },
+                        Response::OpenDatagrams { .. } => RelayWorkMode::Datagrams,
+                        _ if kind == Kind::Tcp => RelayWorkMode::Tcp,
+                        _ => RelayWorkMode::Udp,
+                    },
+                },
+            }
+        } else {
+            command
+        };
         state.pending().insert(
             ticket,
             Pending {
                 device: mapping.provider.clone(),
                 control_generation: provider.generation,
+                relay_protocol: protocol,
                 ready,
             },
         );
@@ -206,6 +256,16 @@ pub(super) async fn open_work(
     }
     let bound = timeout(Duration::from_secs(8), wait).await??;
     Ok((bound, mode))
+}
+
+fn relay_protocol(transport: WorkTransport) -> RelayProtocol {
+    match transport {
+        WorkTransport::TcpTls => RelayProtocol::Tcp,
+        WorkTransport::Kcp => RelayProtocol::Kcp,
+        WorkTransport::Quic => RelayProtocol::Quic,
+        WorkTransport::WsTls => RelayProtocol::Websocket,
+        WorkTransport::Wss => RelayProtocol::Wss,
+    }
 }
 
 struct WorkTicket<'a> {

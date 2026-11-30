@@ -2,10 +2,11 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, useId } from 'vue'
 import { message } from 'ant-design-vue'
 import { api, type Device, type Mapping } from '../api'
+import type { PublicHealth, PublicHealthCheck } from '../ingress/public-api'
 
 type Backend = { provider: string; target: string }
-type Member = Backend & { online: boolean }
-type Backends = { backends: Backend[]; members: Member[] }
+type Member = Backend & { online: boolean; health: PublicHealth | null }
+type Backends = { backends: Backend[]; members: Member[]; health_check: PublicHealthCheck | null }
 type BackendDraft = Backend & { key: number }
 
 const props = defineProps<{ mapping: Mapping; devices: Device[]; canConfigure: boolean }>()
@@ -21,17 +22,64 @@ const saving = ref(false)
 const editing = ref(false)
 const loadError = ref('')
 const formError = ref('')
+const health = ref(healthForm())
 let nextKey = 0
+const statusLabels: Record<PublicHealth['status'], string> = {
+  disabled: '探测关闭', paused: '探测暂停', waiting_for_listener: '等待监听',
+  pending: '等待首次探测', healthy: '探测正常', degraded: '探测异常', unhealthy: '暂停接入',
+}
+const statusColors: Partial<Record<PublicHealth['status'], string>> =
+  { healthy: 'success', degraded: 'warning', unhealthy: 'error' }
 
 const deviceLabels = computed(() => new Map(props.devices.map(device => [device.id, device.label])))
 const providerOptions = computed(() => props.devices.filter(device => device.role === 'provider').map(device => ({
   value: device.id, label: `${device.label}（${device.online ? '在线' : '离线'}）`,
 })))
 const changed = computed(() => {
-  const saved = selection.value?.backends
-  return Boolean(saved && (saved.length !== draft.value.length || draft.value.some((backend, i) =>
-    backend.provider !== saved[i]?.provider || backend.target.trim() !== saved[i]?.target)))
+  if (!selection.value) return false
+  const saved = selection.value.backends
+  return saved.length !== draft.value.length || draft.value.some((backend, i) =>
+    backend.provider !== saved[i]?.provider || backend.target.trim() !== saved[i]?.target)
+    || JSON.stringify(health.value) !== JSON.stringify(healthForm(selection.value.health_check))
 })
+
+function healthForm(check?: PublicHealthCheck | null) {
+  return {
+    kind: (check?.kind ?? 'off') as 'off' | PublicHealthCheck['kind'],
+    interval: (check?.interval_seconds ?? 10) as number | null,
+    timeout: (check?.timeout_seconds ?? 3) as number | null,
+    threshold: (check?.failure_threshold ?? 3) as number | null,
+    path: check?.path ?? '/',
+    headers: Object.entries(check?.headers ?? {}).map(([name, value]) => `${name}: ${value}`).join('\n'),
+  }
+}
+
+function validatedHealth(): PublicHealthCheck | null {
+  const { kind, interval, timeout, threshold, path, headers } = health.value
+  if (props.mapping.kind !== 'tcp' || kind === 'off') return null
+  if (interval == null || timeout == null || threshold == null
+    || ![interval, timeout, threshold].every(Number.isInteger)
+    || interval < 1 || interval > 3600 || timeout < 1 || timeout > 30 || timeout > interval
+    || threshold < 1 || threshold > 20) {
+    throw new Error('检查间隔为 1–3600 秒，超时为 1–30 秒且不超过间隔，失败阈值为 1–20 次。')
+  }
+  const values: Record<string, string> = Object.create(null)
+  if (kind === 'http') {
+    for (const line of headers.split('\n')) {
+      if (!line.trim()) continue
+      const separator = line.indexOf(':')
+      const name = line.slice(0, separator).trim().toLowerCase()
+      if (separator < 1 || !name || Object.hasOwn(values, name)) {
+        throw new Error('健康检查请求头需要使用“名称: 值”，每个名称只写一次。')
+      }
+      values[name] = line.slice(separator + 1).trim()
+    }
+  }
+  return {
+    kind, interval_seconds: interval, timeout_seconds: timeout, failure_threshold: threshold,
+    ...(kind === 'http' ? { path: path.trim() || '/', headers: values } : {}),
+  }
+}
 
 async function load() {
   if (loading.value || editing.value) return
@@ -51,6 +99,7 @@ async function load() {
 function open() {
   if (!props.canConfigure || !selection.value || loading.value) return
   draft.value = selection.value.backends.map(backend => ({ ...backend, key: ++nextKey }))
+  health.value = healthForm(selection.value.health_check)
   formError.value = ''
   editing.value = true
 }
@@ -78,11 +127,14 @@ async function save() {
   saving.value = true
   formError.value = ''
   try {
-    const result = await api<Backends>(endpoint, 'PUT', { backends: validatedBackends() }, signal)
+    const result = await api<Backends>(endpoint, 'PUT', {
+      backends: validatedBackends(),
+      health_check: validatedHealth(),
+    }, signal)
     signal.throwIfAborted()
     selection.value = result
     editing.value = false
-    message.success('TCP 负载组已保存')
+    message.success('负载组配置已保存')
   } catch (reason) {
     if (!signal.aborted) formError.value = reason instanceof Error ? reason.message : '保存负载组失败。'
   } finally {
@@ -106,20 +158,25 @@ onUnmounted(() => lifetime.abort())
         <span>{{ deviceLabels.get(member.provider) ?? member.provider }} · {{ member.target }}</span>
         <a-tag v-if="index === 0">主目标</a-tag>
         <a-tag :color="member.online ? 'green' : 'default'">{{ member.online ? '设备在线' : '设备离线' }}</a-tag>
+        <a-tag v-if="member.health" :color="statusColors[member.health.status]">{{ statusLabels[member.health.status] }}</a-tag>
+        <span v-if="member.health?.http_status">HTTP {{ member.health.http_status }}</span>
+        <span v-if="member.health?.consecutive_failures">连续失败 {{ member.health.consecutive_failures }} 次</span>
       </li>
     </ul>
     <a-space wrap>
-      <a-button v-if="canConfigure" size="small" type="link" :disabled="loading" @click="open">配置负载组</a-button>
+      <a-button v-if="canConfigure" size="small" type="link" :disabled="loading" @click="open">
+        {{ mapping.kind === 'tcp' ? '配置负载组与探测' : '配置负载组' }}
+      </a-button>
       <a-button size="small" type="link" :loading="loading" @click="load">刷新状态</a-button>
     </a-space>
   </template>
 
-  <a-modal :open="editing" :title="`${mapping.label} · TCP 负载组`" :width="640" :confirm-loading="saving"
+  <a-modal :open="editing" :title="`${mapping.label} · ${mapping.kind.toUpperCase()} 负载组`" :width="640" :confirm-loading="saving"
     :ok-button-props="{ disabled: !changed }" :cancel-button-props="{ disabled: saving }" :closable="!saving"
     :keyboard="!saving" :mask-closable="false" ok-text="保存" @ok="save" @cancel="!saving && (editing = false)">
     <a-alert v-if="formError" :message="formError" show-icon type="error" />
-    <p>新连接在可用后端之间分配。主目标在映射表单中编辑，最多添加 {{ maxExtras }} 个后端。</p>
-    <a-alert v-if="mapping.enabled" message="保存后会断开此映射的现有连接。" show-icon type="warning" />
+    <p>{{ mapping.kind === 'udp' ? '新的 UDP 来源在可用后端之间分配。' : '新连接在可用后端之间分配。' }}主目标在映射表单中编辑，最多添加 {{ maxExtras }} 个后端。</p>
+    <a-alert v-if="mapping.enabled" message="更改负载成员会断开此映射的现有连接。" show-icon type="warning" />
     <a-form layout="vertical" :model="draft" @finish="save">
       <section v-for="(backend, index) in draft" :key="backend.key" class="backend-card"
         :aria-labelledby="`${formId}-backend-${backend.key}`">
@@ -140,6 +197,34 @@ onUnmounted(() => lifetime.abort())
         </div>
       </section>
       <a-button :disabled="saving || draft.length >= maxExtras" @click="add">添加后端</a-button>
+      <section v-if="mapping.kind === 'tcp'" class="health-editor">
+        <a-form-item label="健康检查" :html-for="`${formId}-check`">
+          <a-select :id="`${formId}-check`" v-model:value="health.kind" :disabled="saving" :options="[
+            { value: 'off', label: '关闭' }, { value: 'tcp', label: 'TCP 建连' }, { value: 'http', label: 'HTTP 响应' },
+          ]" />
+        </a-form-item>
+        <template v-if="health.kind !== 'off'">
+          <div class="backend-inputs">
+            <a-form-item label="间隔（秒）" :html-for="`${formId}-interval`">
+              <a-input-number :id="`${formId}-interval`" v-model:value="health.interval" :min="1" :max="3600" :disabled="saving" />
+            </a-form-item>
+            <a-form-item label="超时（秒）" :html-for="`${formId}-timeout`">
+              <a-input-number :id="`${formId}-timeout`" v-model:value="health.timeout" :min="1" :max="30" :disabled="saving" />
+            </a-form-item>
+            <a-form-item label="连续失败阈值" :html-for="`${formId}-threshold`">
+              <a-input-number :id="`${formId}-threshold`" v-model:value="health.threshold" :min="1" :max="20" :disabled="saving" />
+            </a-form-item>
+          </div>
+          <template v-if="health.kind === 'http'">
+            <a-form-item label="请求路径" :html-for="`${formId}-path`">
+              <a-input :id="`${formId}-path`" v-model:value="health.path" :maxlength="512" :disabled="saving" />
+            </a-form-item>
+            <a-form-item label="请求头" :html-for="`${formId}-headers`">
+              <a-textarea :id="`${formId}-headers`" v-model:value="health.headers" :rows="2" :disabled="saving" placeholder="每行一个请求头" />
+            </a-form-item>
+          </template>
+        </template>
+      </section>
     </a-form>
   </a-modal>
 </template>
@@ -151,6 +236,7 @@ onUnmounted(() => lifetime.abort())
 .ant-alert { margin-bottom: 12px; }
 .backend-card { padding: 8px 12px; margin-bottom: 12px; border: 1px solid var(--console-border); border-radius: 8px; }
 .backend-toolbar { display: flex; justify-content: space-between; align-items: center; }
+.health-editor { margin-top: 16px; }
 .backend-inputs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; }
 .backend-inputs :deep(.ant-form-item) { margin-bottom: 6px; }
 @media (max-width: 520px) { .backend-inputs { grid-template-columns: minmax(0, 1fr); } }

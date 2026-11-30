@@ -2,6 +2,7 @@
 
 use super::{PublicIngress, ResolvedRoute};
 use crate::{
+    HookRoute,
     relay::{FlowMetrics, lifetime},
     request_work_with_proxy,
 };
@@ -15,7 +16,6 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex, split},
-    net::TcpStream,
     sync::watch,
     task::JoinHandle,
     time::{Instant, timeout, timeout_at},
@@ -31,11 +31,7 @@ const GROUP_ATTEMPT_CAP: Duration = Duration::from_secs(2);
 
 impl PublicIngress {
     /// 等到已认证提供端确认目标可用，再把字节流交给公共入口
-    pub(super) async fn open_tcp(
-        &self,
-        route: &ResolvedRoute,
-        ingress: Option<&TcpStream>,
-    ) -> Result<PublicStream> {
+    pub(super) async fn open_tcp(&self, route: &ResolvedRoute) -> Result<PublicStream> {
         let slot = self
             .work_slots
             .clone()
@@ -56,13 +52,11 @@ impl PublicIngress {
             persisted.id == route.id && persisted.revision == route.revision,
             "公共路由配置已变更"
         );
-        let addresses = if persisted.config.proxy_protocol.is_some() {
-            // 地址取自完成路由授权的接入套接字，监听在通配地址时仍能取得实际目标地址。
-            let socket = ingress.context("公共路由缺少 TCP 接入套接字")?;
-            Some((socket.peer_addr()?, socket.local_addr()?))
-        } else {
-            None
-        };
+        // 地址取自已完成路由授权的接入套接字。
+        let addresses = persisted
+            .config
+            .proxy_protocol
+            .map(|_| (route.peer.source, route.peer.destination));
         let candidates = if persisted.config.backends.is_empty() {
             self.endpoints.candidates(&persisted, |_| true)
         } else {
@@ -78,7 +72,16 @@ impl PublicIngress {
         let (bound, index) = tokio::select! {
             biased;
             _ = revoked.changed() => bail!("公共路由访问权限已变更"),
-            result = self.dial_candidates(&persisted, &candidates, addresses) => {
+            result = async {
+                self.hooks.admit_user(
+                    &self.state,
+                    &route.owner,
+                    HookRoute::public(&persisted.config),
+                    route.peer.source.ip(),
+                    None,
+                ).await?;
+                self.dial_candidates(&persisted, &candidates, addresses).await
+            } => {
                 result.inspect_err(|_| traffic.record_failed_attempt())?
             }
         };
@@ -176,6 +179,7 @@ pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, Socket
         port: None,
         udp_policy: None,
         proxy_protocol: None,
+        relay_protocol: route.config.relay_protocol,
         target: target.to_string(),
         enabled: true,
     }

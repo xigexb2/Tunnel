@@ -1,8 +1,8 @@
 //! 原生业务入口负责端口预留、运行快照和监听回收。
 
-use crate::relay::FlowMetrics;
+use crate::{ServerHooks, relay::FlowMetrics};
 use anyhow::Result;
-use backends::TcpBackends;
+use backends::Backends;
 use std::{
     collections::HashMap,
     io,
@@ -17,10 +17,11 @@ use tokio::{
 };
 use tunnel_protocol::Kind;
 use tunnel_session::{State, Traffic};
-use tunnel_storage::{AccessPolicy, Mapping, NativeBackend, SecurityProtocol};
+use tunnel_storage::{AccessPolicy, Mapping, NativeBackend, PublicHealthCheck, SecurityProtocol};
 use tunnel_transport as wire;
 
 mod backends;
+mod health;
 mod port;
 mod tcp;
 mod udp;
@@ -42,6 +43,7 @@ type RouteKey = (String, String);
 
 pub struct NativeIngress {
     config: Option<NativeConfig>,
+    hooks: ServerHooks,
     listeners: Mutex<HashMap<RouteKey, Running>>,
     tcp_slots: Arc<Semaphore>,
     udp_slots: Arc<Semaphore>,
@@ -56,9 +58,10 @@ struct Running {
 #[derive(Clone)]
 struct Route {
     state: Arc<State>,
+    hooks: ServerHooks,
     owner: Arc<str>,
     mapping: Mapping,
-    backends: Arc<TcpBackends>,
+    backends: Arc<Backends>,
     access: Option<Arc<AccessPolicy>>,
     revoked: watch::Receiver<()>,
     account_traffic: Arc<Traffic>,
@@ -77,11 +80,16 @@ pub struct PortChange {
     reserved: Option<Reserved>,
     access: Option<Arc<AccessPolicy>>,
     backends: Vec<NativeBackend>,
+    health_check: Option<PublicHealthCheck>,
 }
 
 impl PortChange {
     pub fn has_backends(&self) -> bool {
         !self.backends.is_empty()
+    }
+
+    pub fn set_health_check(&mut self, check: Option<PublicHealthCheck>) {
+        self.health_check = check;
     }
 }
 
@@ -110,6 +118,7 @@ impl NativeIngress {
     pub fn new(config: Option<NativeConfig>) -> Self {
         Self {
             config,
+            hooks: ServerHooks::default(),
             listeners: Mutex::default(),
             tcp_slots: Arc::new(Semaphore::new(1024)),
             udp_slots: Arc::new(Semaphore::new(256)),
@@ -118,6 +127,12 @@ impl NativeIngress {
 
     pub fn config(&self) -> Option<&NativeConfig> {
         self.config.as_ref()
+    }
+
+    /// 为新发布的监听快照安装业务准入链。
+    pub fn with_server_hooks(mut self, hooks: ServerHooks) -> Self {
+        self.hooks = hooks;
+        self
     }
 
     pub async fn listening(&self, owner: &str, path: &str) -> bool {
@@ -221,9 +236,10 @@ impl NativeIngress {
         let device_traffic = state.history.device_traffic(owner, &row.provider).await;
         let route = Arc::new(Route {
             state: state.clone(),
+            hooks: self.hooks.clone(),
             owner: Arc::from(owner),
             mapping: row,
-            backends: Arc::new(TcpBackends::new(change.backends)),
+            backends: Arc::new(Backends::new(change.backends, change.health_check)),
             access: change.access,
             revoked,
             account_traffic: state.traffic(owner).await,
@@ -284,13 +300,25 @@ impl Running {
 }
 
 impl Route {
+    async fn admit_user(&self, source: IpAddr) -> Result<()> {
+        self.hooks
+            .admit_user(
+                &self.state,
+                &self.owner,
+                (&self.mapping).into(),
+                source,
+                None,
+            )
+            .await
+    }
+
     fn allows_peer(&self, ip: IpAddr, protocol: SecurityProtocol) -> bool {
         self.access
             .as_ref()
             .is_none_or(|access| access.allows_for(ip, Some(protocol), self.mapping.port))
     }
 
-    fn metrics(&self) -> FlowMetrics<'_> {
-        FlowMetrics::new(&self.account_traffic, &self.traffic, &self.device_traffic)
+    fn metrics<'a>(&'a self, device: &'a Traffic) -> FlowMetrics<'a> {
+        FlowMetrics::new(&self.account_traffic, &self.traffic, device)
     }
 }

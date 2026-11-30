@@ -212,7 +212,9 @@ pub async fn run(
     let relay = candidate.startup.relay_endpoint.clone().map(|endpoint| {
         tunnel_client_runtime::RelayOptions {
             endpoint,
+            additional_endpoints: candidate.startup.relay_endpoints.clone(),
             pool_size: candidate.startup.relay_pool_size,
+            features: candidate.startup.relay_features,
         }
     });
     let business = candidate

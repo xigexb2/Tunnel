@@ -1,11 +1,13 @@
 //! XTCP 信令和 QUIC 直连。连接建立前的失败可由同一映射的中继接管
 
+mod handshake;
 mod identity;
 mod probe;
+mod stun;
 mod traffic;
 
 use anyhow::{Context, Result, bail, ensure};
-use identity::{Identity, SERVER_NAME};
+use identity::Identity;
 use quinn::{Endpoint, EndpointConfig, TokioRuntime};
 use std::{
     net::SocketAddr,
@@ -98,7 +100,8 @@ pub(super) async fn visit(
         let (udp, id, peer, trust) = probe::exchange(&mut control).await?;
         let mut endpoint = endpoint(udp, None)?;
         endpoint.set_default_client_config(local.client(trust)?);
-        let connection = endpoint.connect(peer, SERVER_NAME)?.await?;
+        let connection = handshake::connect(&endpoint, &peer).await?;
+        tracing::debug!(candidate = %peer.observed_by(connection.remote_address()), "XTCP 已选中候选地址");
         let (mut tx, mut rx) = connection.open_bi().await?;
         tx.write_all(&[STREAM_REQUEST]).await?;
         ensure!(
@@ -138,17 +141,12 @@ pub(super) async fn provide(
             Arc::new(TokioRuntime),
         )?;
         let punch = UdpSocket::from_std(raw)?;
-        let connection = tokio::select! {
-            result = accept_peer(&endpoint, peer) => result?,
-            result = probe::punch(&punch, peer) => {
-                result?;
-                bail!("直连预热已结束");
-            }
+        let (mut tx, rx) = tokio::select! {
+            result = handshake::accept(&endpoint, &peer) => result?,
+            () = probe::punch(&punch, &peer) => bail!("直连预热已结束"),
         };
         drop(punch);
         endpoint.set_server_config(None);
-        let (mut tx, mut rx) = connection.accept_bi().await?;
-        ensure!(rx.read_u8().await? == STREAM_REQUEST, "直连数据流格式无效");
         let tcp = TcpStream::connect(target)
             .await
             .context("直连目标拨号失败")?;
@@ -169,18 +167,6 @@ fn endpoint(socket: UdpSocket, server: Option<quinn::ServerConfig>) -> Result<En
         socket.into_std()?,
         Arc::new(TokioRuntime),
     )?)
-}
-
-async fn accept_peer(endpoint: &Endpoint, peer: SocketAddr) -> Result<quinn::Connection> {
-    loop {
-        let incoming = endpoint.accept().await.context("直连套接字已关闭")?;
-        if incoming.remote_address() != peer {
-            // 静默忽略未经探测的来源，避免向其发送 QUIC 错误帧。
-            incoming.ignore();
-            continue;
-        }
-        return Ok(incoming.await?);
-    }
 }
 
 async fn commit(

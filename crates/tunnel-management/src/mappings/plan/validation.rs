@@ -3,7 +3,7 @@
 use super::Entry;
 use crate::{
     ApiError, failure,
-    mappings::{revokes_sessions, validate_port_choice, validate_transition},
+    mappings::{relay, revokes_sessions, validate_port_choice, validate_transition},
 };
 use serde_json::json;
 use tunnel_gateway::NativeIngress;
@@ -169,6 +169,12 @@ async fn capabilities(
     if !desired.enabled {
         return "not_required";
     }
+    if desired
+        .relay_protocol
+        .is_some_and(|protocol| !state.relay_protocols.contains(protocol))
+    {
+        return "unsupported";
+    }
     let udp = (desired.kind == "udp" && desired.port.is_some()) || desired.kind == "sudp";
     let proxy = desired.proxy_protocol.is_some();
     let controls = state.controls.lock().await;
@@ -178,7 +184,11 @@ async fn capabilities(
     for id in providers {
         match controls.get(id) {
             Some(control)
-                if (udp && !control.udp_session) || (proxy && !control.proxy_protocol) =>
+                if (udp && !control.udp_session)
+                    || (proxy && !control.proxy_protocol)
+                    || desired.relay_protocol.is_some_and(|protocol| {
+                        !relay::supports(control.relay_protocols, protocol)
+                    }) =>
             {
                 return "unsupported";
             }

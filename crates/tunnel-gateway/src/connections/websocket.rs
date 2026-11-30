@@ -1,0 +1,143 @@
+//! TLS 上的旧版兼容 WebSocket 入口握手
+
+use super::super::{Role, control::ControlCapabilities, protocol_version, work_mux};
+use super::Negotiated;
+use std::time::Duration;
+use tokio::time::timeout;
+use tokio_tungstenite::{
+    accept_hdr_async_with_config,
+    tungstenite::{
+        handshake::server::{ErrorResponse, Request as HttpRequest, Response as HttpResponse},
+        http::{HeaderMap, HeaderValue, StatusCode},
+    },
+};
+use tunnel_protocol::{
+    CONTROL, ENROLL, RELAY, SUBPROTOCOL, UDP_SESSION_HEADER, proxy_protocol,
+    relay_protocol::{RELAY_PROTOCOLS_HEADER, RelayProtocols},
+};
+use tunnel_transport::{self as wire, Io, Socket};
+use uuid::Uuid;
+
+pub(super) async fn negotiate(
+    stream: Box<dyn Io>,
+    role: Role,
+    authenticated: bool,
+    token: &wire::TransportTokenGate,
+) -> anyhow::Result<Negotiated> {
+    let mut path = String::new();
+    let mut capabilities = ControlCapabilities::default();
+    let mut access_token = None;
+    let mut work = work_mux::Upgrade::default();
+    // 握手回调的错误响应类型由 Tungstenite 接口指定。
+    #[expect(clippy::result_large_err)]
+    let callback = |req: &HttpRequest, mut res: HttpResponse| {
+        let request_path = req.uri().path();
+        let protocol = req
+            .headers()
+            .get("sec-websocket-protocol")
+            .and_then(|value| value.to_str().ok());
+        let valid = req.uri().query().is_none()
+            && protocol == Some(SUBPROTOCOL)
+            && role.allows(request_path)
+            && token.authorizes(req.headers())
+            && (request_path == ENROLL || authenticated);
+        if !valid {
+            let mut error =
+                tokio_tungstenite::tungstenite::http::Response::new(Some("入口认证失败".into()));
+            *error.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
+            return Err(error);
+        }
+        capabilities.peer_generation = protocol_version::respond(req.headers(), &mut res)?;
+        if request_path == RELAY {
+            work = work_mux::respond(req.headers(), &mut res, true)?;
+        }
+        let mut tokens = req
+            .headers()
+            .get_all(tunnel_protocol::OIDC_ACCESS_HEADER)
+            .iter();
+        access_token = tokens.next().filter(|_| tokens.next().is_none()).cloned();
+        path = request_path.to_owned();
+        capabilities.udp_session = req
+            .headers()
+            .get(UDP_SESSION_HEADER)
+            .is_some_and(|value| value == "1");
+        capabilities.proxy_protocol = request_path == CONTROL
+            && req
+                .headers()
+                .get(proxy_protocol::CAPABILITY_HEADER)
+                .is_some_and(|value| value == "1");
+        capabilities.p2p = req
+            .headers()
+            .get(tunnel_protocol::p2p::CAPABILITY_HEADER)
+            .is_some_and(|value| value == "1");
+        capabilities.p2p_traffic = !matches!(request_path, CONTROL | ENROLL | RELAY)
+            && req
+                .headers()
+                .get(tunnel_protocol::p2p::TRAFFIC_HEADER)
+                .is_some_and(|value| value == "1");
+        capabilities.p2p_path_selection = req
+            .headers()
+            .get(tunnel_protocol::p2p::PATH_SELECTION_HEADER)
+            .is_some_and(|value| value == "1");
+        capabilities.p2p_attempt = req
+            .headers()
+            .get(tunnel_protocol::p2p::ATTEMPT_HEADER)
+            .and_then(|value| Uuid::try_parse_ascii(value.as_bytes()).ok());
+        if capabilities.p2p_traffic {
+            res.headers_mut().insert(
+                tunnel_protocol::p2p::TRAFFIC_HEADER,
+                tokio_tungstenite::tungstenite::http::HeaderValue::from_static("1"),
+            );
+        }
+        capabilities.p2p_candidates =
+            has_flag(req.headers(), tunnel_protocol::p2p::CANDIDATES_HEADER);
+        capabilities.config_snapshot = request_path == CONTROL
+            && has_flag(req.headers(), tunnel_protocol::snapshot::CAPABILITY_HEADER);
+        if request_path == CONTROL {
+            capabilities.relay_protocols = relay_protocols(req)?;
+        }
+        capabilities.rotation = req
+            .headers()
+            .get(tunnel_protocol::ROTATION_HEADER)
+            .is_some_and(|value| value == "1");
+        res.headers_mut().insert(
+            "sec-websocket-protocol",
+            HeaderValue::from_static(SUBPROTOCOL),
+        );
+        Ok(res)
+    };
+    let stream = timeout(
+        Duration::from_secs(5),
+        accept_hdr_async_with_config(stream, callback, Some(wire::limits())),
+    )
+    .await??;
+    Ok(Negotiated {
+        socket: Socket::websocket(stream).with_relay_compression(work.features.compression),
+        path,
+        capabilities,
+        access_token,
+        work,
+    })
+}
+
+fn has_flag(headers: &HeaderMap, header: &'static str) -> bool {
+    let mut values = headers.get_all(header).iter();
+    values.next().is_some_and(|value| value == "1") && values.next().is_none()
+}
+
+#[expect(clippy::result_large_err)]
+fn relay_protocols(req: &HttpRequest) -> Result<Option<RelayProtocols>, ErrorResponse> {
+    let mut declarations = req.headers().get_all(RELAY_PROTOCOLS_HEADER).iter();
+    let Some(value) = declarations.next() else {
+        return Ok(None);
+    };
+    let parsed = value.to_str().ok().and_then(|value| value.parse().ok());
+    if let Some(protocols) = parsed
+        && declarations.next().is_none()
+    {
+        return Ok(Some(protocols));
+    }
+    let mut error = ErrorResponse::new(Some("工作中继能力声明无效".into()));
+    *error.status_mut() = StatusCode::BAD_REQUEST;
+    Err(error)
+}

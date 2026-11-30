@@ -4,6 +4,7 @@ import { Modal, message } from 'ant-design-vue'
 import { ApiError, type Account, type Device } from '../api'
 import { getSecurity, type SecurityGroup } from './api'
 import PublicRouteEditor from './PublicRouteEditor.vue'
+import { mappingRelayText } from '../operations/mapping-fields'
 import {
   bindPublicGroup, getPublicDomains, getPublicRoutes, removePublicDomain, removePublicRoute,
   savePublicDomain, savePublicRoute, type PublicDomain, type PublicEndpoints, type PublicHealth, type PublicRouteConfig,
@@ -216,6 +217,9 @@ onMounted(() => void run(refresh))
           <a-tag v-if="row.route.config.proxy_protocol">PROXY {{ row.route.config.proxy_protocol }}</a-tag>
         </template></vxe-column>
         <vxe-column title="协议" width="102"><template #default="{ row }">{{ row.route.config.kind.toUpperCase() }}</template></vxe-column>
+        <vxe-column title="工作中继" min-width="165"><template #default="{ row }">
+          {{ mappingRelayText({ ...row, relay_protocol: row.route.config.relay_protocol }, Boolean(row.route.config.backends?.length)) }}
+        </template></vxe-column>
         <vxe-column title="接入状态" width="118"><template #default="{ row }">
           <a-tag v-if="row.route.config.enabled && stoppedGroups.has(row.security_group_id)" color="red">拒绝接入</a-tag>
           <a-tag v-else :color="row.listening ? 'green' : undefined">{{ row.listening ? '监听就绪' : row.route.config.enabled ? '未监听' : '已停用' }}</a-tag>

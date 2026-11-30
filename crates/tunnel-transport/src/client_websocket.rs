@@ -4,6 +4,7 @@ use super::{
     ClientConnector, Io, Socket, TransportToken, generation_header, limits, peer_generation,
     tune_tcp,
 };
+use crate::relay_transport::{RelayFeatures, read_relay_features, write_relay_features};
 use anyhow::{Context, Result, bail, ensure};
 use std::time::Duration;
 use tokio::time::timeout;
@@ -17,10 +18,12 @@ use tokio_tungstenite::{
 };
 use tunnel_protocol::{
     CONTROL, IO_TIMEOUT_SECS, PEER_GENERATION, PEER_GENERATION_HEADER, PEER_WINDOW_HEADER,
-    SUBPROTOCOL, UDP_SESSION_HEADER,
+    SUBPROTOCOL, UDP_SESSION_HEADER, relay_protocol::RelayProtocols,
 };
 
-/// 地址不接受用户信息、查询参数或明文协议
+mod native;
+
+/// 入口地址不接受用户信息和查询参数
 pub async fn connect(endpoint: &str, path: &str, tls: &ClientConnector) -> Result<Socket> {
     connect_with_udp(endpoint, path, tls, false).await
 }
@@ -51,6 +54,7 @@ pub async fn connect_control(
     tls: &ClientConnector,
     p2p: bool,
     proxy_protocol: bool,
+    relay_protocols: Option<RelayProtocols>,
 ) -> Result<Socket> {
     Ok(connect_with_capabilities(
         endpoint,
@@ -60,6 +64,8 @@ pub async fn connect_control(
             udp_session: true,
             p2p,
             proxy_protocol,
+            relay_protocols,
+            config_snapshot: true,
             ..Capabilities::default()
         },
     )
@@ -99,10 +105,31 @@ pub async fn connect_p2p_fallback(
         .0)
 }
 
+pub(super) async fn connect_relay(
+    endpoint: &str,
+    tls: &ClientConnector,
+    relay_features: RelayFeatures,
+) -> Result<Socket> {
+    Ok(connect_with_capabilities(
+        endpoint,
+        tunnel_protocol::RELAY,
+        tls,
+        Capabilities {
+            relay_features,
+            ..Capabilities::default()
+        },
+    )
+    .await?
+    .0)
+}
+
 #[derive(Default)]
 struct Capabilities<'a> {
+    relay_features: RelayFeatures,
     udp_session: bool,
     proxy_protocol: bool,
+    relay_protocols: Option<RelayProtocols>,
+    config_snapshot: bool,
     p2p: bool,
     p2p_traffic: bool,
     p2p_path_selection: bool,
@@ -115,6 +142,24 @@ async fn connect_with_capabilities(
     tls: &ClientConnector,
     caps: Capabilities<'_>,
 ) -> Result<(Socket, bool)> {
+    if path == CONTROL && matches!(endpoint.split_once("://"), Some(("tls" | "tcp" | "ws", _))) {
+        let address: Uri = endpoint.parse()?;
+        let socket = native::connect(
+            &address,
+            tls,
+            tunnel_protocol::control_auth::Capabilities {
+                udp_session: caps.udp_session,
+                proxy_protocol: caps.proxy_protocol,
+                p2p: caps.p2p,
+                p2p_candidates: true,
+                rotation: true,
+                config_snapshot: caps.config_snapshot,
+                relay_protocols: caps.relay_protocols.map(|protocols| protocols.to_string()),
+            },
+        )
+        .await?;
+        return Ok((socket, false));
+    }
     let uri: Uri = format!("{endpoint}{path}").parse()?;
     ensure!(
         uri.scheme_str() == Some("wss")
@@ -153,12 +198,15 @@ pub(super) async fn upgrade_client(
     uri: &Uri,
     stream: Box<dyn Io>,
     token: &TransportToken,
+    relay_features: RelayFeatures,
 ) -> Result<Socket> {
-    Ok(
-        upgrade_with_capabilities(uri, stream, token, Capabilities::default(), None)
-            .await?
-            .0,
-    )
+    let caps = Capabilities {
+        relay_features,
+        ..Capabilities::default()
+    };
+    Ok(upgrade_with_capabilities(uri, stream, token, caps, None)
+        .await?
+        .0)
 }
 
 async fn upgrade_with_capabilities(
@@ -199,6 +247,24 @@ async fn upgrade_with_capabilities(
             HeaderValue::from_static("1"),
         );
     }
+    if uri.path() == CONTROL || caps.p2p_traffic {
+        request.headers_mut().insert(
+            tunnel_protocol::p2p::CANDIDATES_HEADER,
+            HeaderValue::from_static("1"),
+        );
+    }
+    if uri.path() == CONTROL && caps.config_snapshot {
+        request.headers_mut().insert(
+            tunnel_protocol::snapshot::CAPABILITY_HEADER,
+            HeaderValue::from_static("1"),
+        );
+    }
+    if let Some(protocols) = caps.relay_protocols {
+        request.headers_mut().insert(
+            tunnel_protocol::relay_protocol::RELAY_PROTOCOLS_HEADER,
+            HeaderValue::from_str(&protocols.to_string())?,
+        );
+    }
     if caps.p2p {
         request.headers_mut().insert(
             tunnel_protocol::p2p::CAPABILITY_HEADER,
@@ -223,6 +289,7 @@ async fn upgrade_with_capabilities(
             HeaderValue::from_str(attempt)?,
         );
     }
+    write_relay_features(request.headers_mut(), caps.relay_features);
     let (ws, response) = match client_async_with_config(request, stream, Some(limits())).await {
         Err(Error::Http(response)) if response.status() == StatusCode::CONFLICT => {
             if let Some(window) = response
@@ -252,5 +319,10 @@ async fn upgrade_with_capabilities(
             .headers()
             .get(tunnel_protocol::p2p::TRAFFIC_HEADER)
             .is_some_and(|value| value == "1");
-    Ok((Socket::websocket(ws), p2p_traffic))
+    ensure!(
+        read_relay_features(response.headers())? == caps.relay_features,
+        "网关未确认请求的工作中继功能"
+    );
+    let socket = Socket::websocket(ws).with_relay_compression(caps.relay_features.compression);
+    Ok((socket, p2p_traffic))
 }
