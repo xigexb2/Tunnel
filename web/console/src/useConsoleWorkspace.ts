@@ -163,6 +163,7 @@ export function useConsoleWorkspace() {
           label: mapping.label.trim(), path: mapping.path.trim(), kind: mapping.kind,
           provider: mapping.provider, target: mapping.target.trim(), enabled: mapping.enabled,
           relay_protocol: mapping.relay_protocol ?? undefined,
+          relay_compression: mapping.relay_compression ?? undefined,
         }
         if (ingress.value === 'native') {
           if (mapping.port == null || !Number.isInteger(mapping.port)) {
@@ -238,6 +239,7 @@ export function useConsoleWorkspace() {
       provider: draft?.provider ?? '', visitor: draft?.visitor, port: draft?.port,
       proxy_protocol: draft?.proxy_protocol ?? null,
       relay_protocol: draft?.relay_protocol ?? undefined,
+      relay_compression: draft?.relay_compression ?? undefined,
       target: draft?.target ?? '', enabled: draft?.enabled ?? true,
     })
     dialog.value = 'mapping'

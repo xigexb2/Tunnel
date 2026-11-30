@@ -10,7 +10,8 @@ import VisitorOperations from './operations/VisitorOperations.vue'
 import PrivateAccessKey from './operations/PrivateAccessKey.vue'
 import MappingApplyStatus from './operations/MappingApplyStatus.vue'
 import MappingRelayField from './operations/MappingRelayField.vue'
-import { mappingRelayText } from './operations/mapping-fields'
+import MappingCompressionField from './operations/MappingCompressionField.vue'
+import { mappingCompressionText, mappingRelayText } from './operations/mapping-fields'
 import NativePortField from './ingress/NativePortField.vue'
 import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
 
@@ -195,6 +196,7 @@ const consoleTheme = useConsoleTheme()
         <a-descriptions-item label="外部入口">{{ mappingDetail.port == null ? mappingDetail.path : publicPort(mappingDetail.port) }}</a-descriptions-item>
         <a-descriptions-item label="内网目标">{{ mappingDetail.target }}</a-descriptions-item>
         <a-descriptions-item label="工作中继">{{ mappingRelayText(mappingDetail) }}</a-descriptions-item>
+        <a-descriptions-item label="中继压缩">{{ mappingCompressionText(mappingDetail) }}</a-descriptions-item>
         <a-descriptions-item label="配置生效">
           <MappingApplyStatus :config="mappingDetail" detail />
           <a-button v-if="canConfigure && mappingDetail.config_state === 'failed' && mappingDetail.desired_mapping" type="link"
@@ -245,6 +247,7 @@ const consoleTheme = useConsoleTheme()
         </a-form-item>
         <a-form-item label="提供端"><a-select aria-label="提供端" v-model:value="mapping.provider" :options="options('provider')" /></a-form-item>
         <MappingRelayField v-model="mapping.relay_protocol" :providers="[mappingProvider]" :disabled="busy" />
+        <MappingCompressionField v-model="mapping.relay_compression" :providers="[mappingProvider]" :disabled="busy" />
         <a-form-item v-if="ingress === 'wss'" label="访问端"><a-select aria-label="访问端" v-model:value="mapping.visitor" :options="options('visitor')" /></a-form-item>
         <NativePortField v-else v-model="mapping.port" :provider="mapping.provider" :kind="mapping.kind"
           :current-port="currentNativePort" :hint="portHint" />

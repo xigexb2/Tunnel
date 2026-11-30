@@ -181,6 +181,7 @@ async fn devices(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> A
                     .filter(|protocol| state.relay_protocols.contains(*protocol)).collect::<Vec<_>>(),
                 "default_relay_protocol": relays.map(|protocols| protocols.default_protocol())
                     .filter(|protocol| state.relay_protocols.contains(*protocol)),
+                "default_relay_compression": active.and_then(|control| control.relay_compression),
             })
         })
         .collect();

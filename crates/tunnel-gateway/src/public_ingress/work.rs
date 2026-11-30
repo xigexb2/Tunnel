@@ -180,6 +180,7 @@ pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, Socket
         udp_policy: None,
         proxy_protocol: None,
         relay_protocol: route.config.relay_protocol,
+        relay_compression: route.config.relay_compression,
         target: target.to_string(),
         enabled: true,
     }

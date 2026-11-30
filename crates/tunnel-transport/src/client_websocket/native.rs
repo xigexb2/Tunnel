@@ -18,7 +18,7 @@ use tunnel_protocol::{CONTROL, IO_TIMEOUT_SECS, PEER_GENERATION, control_auth};
 pub(super) async fn connect(
     endpoint: &Uri,
     connector: &ClientConnector,
-    capabilities: control_auth::Capabilities,
+    mut capabilities: control_auth::Capabilities,
 ) -> Result<Socket> {
     ensure!(
         endpoint.path() == "/"
@@ -45,14 +45,21 @@ pub(super) async fn connect(
             carrier
         };
         let mut config = (**connector.tls.config()).clone();
-        config.alpn_protocols = vec![control_auth::TLS_ALPN.to_vec()];
+        config.alpn_protocols = vec![
+            control_auth::POLICY_TLS_ALPN.to_vec(),
+            control_auth::TLS_ALPN.to_vec(),
+        ];
         let tls = TlsConnector::from(Arc::new(config))
             .connect(name, carrier)
             .await?;
-        ensure!(
-            tls.get_ref().1.alpn_protocol() == Some(control_auth::TLS_ALPN),
-            "未协商原生控制 TLS 应用协议"
-        );
+        let alpn = tls.get_ref().1.alpn_protocol();
+        if alpn != Some(control_auth::POLICY_TLS_ALPN) {
+            ensure!(
+                alpn == Some(control_auth::TLS_ALPN),
+                "未协商原生控制 TLS 应用协议"
+            );
+            capabilities.relay_compression = None;
+        }
         negotiate(connector, Socket::native(Box::new(tls)), capabilities).await
     })
     .await

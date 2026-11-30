@@ -51,7 +51,8 @@ const V10: &[&str] = &[
 ];
 const V11: &[&str] = crate::ssh_grants::SCHEMA;
 const V12: &[&str] = &[crate::mappings::ownership::SCHEMA];
-const STEPS: &[&[&str]] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
+const V13: &[&str] = &[crate::mappings::relay_compression::SCHEMA];
+const STEPS: &[&[&str]] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
 const TARGET: usize = STEPS.len();
 
 #[derive(Default)]

@@ -141,6 +141,7 @@ async fn create_route(
         &state,
         &account.username,
         input.config.relay_protocol,
+        input.config.relay_compression,
         input.config.members().map(|(id, _)| id),
     )
     .await?;
@@ -178,11 +179,15 @@ async fn update_route(
         register_route(&state, &hooks, owner, &mut input.config).await?;
     }
     let guard = state.mapping_gate.write().await;
-    if input.config.enabled || input.config.relay_protocol != old.config.relay_protocol {
+    if input.config.enabled
+        || input.config.relay_protocol != old.config.relay_protocol
+        || input.config.relay_compression != old.config.relay_compression
+    {
         relay::validate(
             &state,
             owner,
             input.config.relay_protocol,
+            input.config.relay_compression,
             input.config.members().map(|(id, _)| id),
         )
         .await?;

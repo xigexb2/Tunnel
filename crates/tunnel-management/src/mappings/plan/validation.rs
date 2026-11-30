@@ -101,7 +101,7 @@ pub(super) async fn entry(
         errors.push("映射绑定的安全组不可用");
     }
     let capabilities = capabilities(state, &desired, &backends).await;
-    if desired.enabled && capabilities == "unsupported" && action != "unchanged" {
+    if capabilities == "unsupported" && action != "unchanged" {
         errors.push("在线设备不支持映射所需的能力");
     }
     let closes_sessions = action == "update"
@@ -166,7 +166,7 @@ async fn capabilities(
     desired: &Mapping,
     backends: &[store::NativeBackend],
 ) -> &'static str {
-    if !desired.enabled {
+    if !desired.enabled && desired.relay_protocol.is_none() && desired.relay_compression.is_none() {
         return "not_required";
     }
     if desired
@@ -175,8 +175,9 @@ async fn capabilities(
     {
         return "unsupported";
     }
-    let udp = (desired.kind == "udp" && desired.port.is_some()) || desired.kind == "sudp";
-    let proxy = desired.proxy_protocol.is_some();
+    let udp = desired.enabled
+        && ((desired.kind == "udp" && desired.port.is_some()) || desired.kind == "sudp");
+    let proxy = desired.enabled && desired.proxy_protocol.is_some();
     let controls = state.controls.lock().await;
     let providers =
         std::iter::once(&desired.provider).chain(backends.iter().map(|row| &row.provider));
@@ -186,6 +187,8 @@ async fn capabilities(
             Some(control)
                 if (udp && !control.udp_session)
                     || (proxy && !control.proxy_protocol)
+                    || (desired.relay_compression.is_some()
+                        && control.relay_compression.is_none())
                     || desired.relay_protocol.is_some_and(|protocol| {
                         !relay::supports(control.relay_protocols, protocol)
                     }) =>

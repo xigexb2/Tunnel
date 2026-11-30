@@ -39,6 +39,7 @@ export type PublicRouteConfig = {
   connect_passthrough?: boolean
   proxy_protocol?: 'v1' | 'v2' | null
   relay_protocol?: RelayProtocol | null
+  relay_compression?: boolean | null
   health_check?: PublicHealthCheck | null
 }
 export type PublicRoute = {
@@ -48,7 +49,7 @@ export type PublicRoute = {
   config: PublicRouteConfig
   requires_password: boolean
 }
-export type PublicRouteInfo = Omit<MappingRelay, 'relay_protocol'> & {
+export type PublicRouteInfo = Omit<MappingRelay, 'relay_protocol' | 'relay_compression'> & {
   route: PublicRoute
   listening: boolean
   security_group_id: string | null

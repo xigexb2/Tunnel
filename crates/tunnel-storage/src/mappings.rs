@@ -8,6 +8,7 @@ use tunnel_protocol::proxy_protocol::Version;
 mod declarative;
 pub(crate) mod lifecycle;
 pub(crate) mod ownership;
+pub(crate) mod relay_compression;
 pub(crate) mod relay_protocol;
 pub(crate) mod route_quota;
 
@@ -57,6 +58,7 @@ impl FromRow<'_, AnyRow> for NativeRow {
                 udp_policy,
                 proxy_protocol,
                 relay_protocol: relay_protocol::decode(row)?,
+                relay_compression: relay_compression::decode(row)?,
                 target: row.try_get("target")?,
                 enabled: row.try_get::<i64, _>("enabled")? != 0,
             },

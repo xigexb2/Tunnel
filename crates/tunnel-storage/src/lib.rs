@@ -127,10 +127,12 @@ impl Database {
         now: i64,
     ) -> Result<Option<(Mapping, String, Option<i64>)>> {
         let row = sqlx::query(&self.sql(
-            "SELECT r.*,g.expires_at AS grant_expiry,COALESCE(t.protocol,'') AS relay_protocol \
+            "SELECT r.*,g.expires_at AS grant_expiry,COALESCE(t.protocol,'') AS relay_protocol, \
+                    COALESCE(c.enabled,-1) AS relay_compression \
              FROM device_owners o \
              INNER JOIN account_routes r ON r.owner=o.owner \
              LEFT JOIN account_route_relay_protocols t ON t.owner=r.owner AND t.path=r.path \
+             LEFT JOIN account_route_relay_compression c ON c.owner=r.owner AND c.path=r.path \
              LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=o.device \
              LEFT JOIN private_access_grants g ON g.owner=r.owner AND g.path=r.path AND g.visitor=o.device \
                  AND r.kind IN ('stcp','sudp','xtcp') \
@@ -193,6 +195,7 @@ impl FromRow<'_, AnyRow> for Mapping {
             udp_policy: None,
             proxy_protocol: None,
             relay_protocol: mappings::relay_protocol::decode(row)?,
+            relay_compression: mappings::relay_compression::decode(row)?,
             target: row::utf8(row, "target")?,
             enabled: row.try_get::<i64, _>("enabled")? != 0,
         })
@@ -235,6 +238,8 @@ pub struct Mapping {
     pub proxy_protocol: Option<protocol::proxy_protocol::Version>,
     #[serde(default)]
     pub relay_protocol: Option<protocol::relay_protocol::RelayProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_compression: Option<bool>,
     pub target: String,
     pub enabled: bool,
 }

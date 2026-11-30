@@ -34,6 +34,7 @@ pub(super) async fn accept_carrier(tcp: TcpStream) -> Result<(Box<dyn Io>, bool)
 pub(super) async fn negotiate(
     stream: Box<dyn Io>,
     token: &wire::TransportTokenGate,
+    compression_policy: bool,
 ) -> Result<Negotiated> {
     let mut socket = Socket::native(stream);
     let hello: control_auth::Hello = wire::receive(&mut socket).await?;
@@ -61,6 +62,10 @@ pub(super) async fn negotiate(
         .map(str::parse)
         .transpose()
         .map_err(|_| anyhow::anyhow!("工作中继能力声明无效"))?;
+    ensure!(
+        caps.relay_compression.is_none() || (compression_policy && relay_protocols.is_some()),
+        "工作中继压缩能力声明无效"
+    );
     let capabilities = ControlCapabilities {
         peer_generation,
         udp_session: caps.udp_session,
@@ -70,6 +75,7 @@ pub(super) async fn negotiate(
         rotation: caps.rotation,
         config_snapshot: caps.config_snapshot,
         relay_protocols,
+        relay_compression: caps.relay_compression,
         ..ControlCapabilities::default()
     };
     wire::send(

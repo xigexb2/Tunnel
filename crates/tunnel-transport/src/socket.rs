@@ -46,6 +46,10 @@ impl Socket {
         self
     }
 
+    pub fn relay_compression(&self) -> bool {
+        self.1
+    }
+
     /// 将已经认证的承载切换为复用字节流。
     pub fn into_relay_carrier(self) -> AnyResult<Box<dyn Io>> {
         match self.0 {

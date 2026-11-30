@@ -66,7 +66,8 @@ pub(super) async fn accept(
     })
     .await??;
     let alpn = tls.get_ref().1.alpn_protocol();
-    let native = alpn == Some(control_auth::TLS_ALPN);
+    let compression_policy = alpn == Some(control_auth::POLICY_TLS_ALPN);
+    let native = compression_policy || alpn == Some(control_auth::TLS_ALPN);
     ensure!(!outer_ws || native, "WS 内层 TLS 未协商设备控制协议");
     let http2 = alpn == Some(wire::http_stream::ALPN);
     let certificate = tls
@@ -112,7 +113,7 @@ pub(super) async fn accept(
         access_token,
         work,
     } = if native {
-        native_control::negotiate(stream, token).await?
+        native_control::negotiate(stream, token, compression_policy).await?
     } else {
         websocket::negotiate(stream, role, fingerprint.is_some(), token).await?
     };

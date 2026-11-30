@@ -4,7 +4,7 @@ import { Modal, message } from 'ant-design-vue'
 import { ApiError, type Account, type Device } from '../api'
 import { getSecurity, type SecurityGroup } from './api'
 import PublicRouteEditor from './PublicRouteEditor.vue'
-import { mappingRelayText } from '../operations/mapping-fields'
+import { mappingCompressionText, mappingRelayText } from '../operations/mapping-fields'
 import {
   bindPublicGroup, getPublicDomains, getPublicRoutes, removePublicDomain, removePublicRoute,
   savePublicDomain, savePublicRoute, type PublicDomain, type PublicEndpoints, type PublicHealth, type PublicRouteConfig,
@@ -218,7 +218,8 @@ onMounted(() => void run(refresh))
         </template></vxe-column>
         <vxe-column title="协议" width="102"><template #default="{ row }">{{ row.route.config.kind.toUpperCase() }}</template></vxe-column>
         <vxe-column title="工作中继" min-width="165"><template #default="{ row }">
-          {{ mappingRelayText({ ...row, relay_protocol: row.route.config.relay_protocol }, Boolean(row.route.config.backends?.length)) }}
+          <div>{{ mappingRelayText({ ...row, relay_protocol: row.route.config.relay_protocol }, Boolean(row.route.config.backends?.length)) }}</div>
+          <div>压缩 {{ mappingCompressionText({ ...row, relay_compression: row.route.config.relay_compression }) }}</div>
         </template></vxe-column>
         <vxe-column title="接入状态" width="118"><template #default="{ row }">
           <a-tag v-if="row.route.config.enabled && stoppedGroups.has(row.security_group_id)" color="red">拒绝接入</a-tag>

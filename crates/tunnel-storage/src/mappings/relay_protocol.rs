@@ -18,13 +18,17 @@ CREATE TABLE IF NOT EXISTS native_route_relay_protocols (
     FOREIGN KEY(owner,path) REFERENCES native_routes(owner,path) ON DELETE CASCADE
 );";
 
-pub(crate) const ACCOUNT_SELECT: &str = "SELECT r.*,COALESCE(p.protocol,'') AS relay_protocol \
-    FROM account_routes r LEFT JOIN account_route_relay_protocols p ON p.owner=r.owner AND p.path=r.path";
+pub(crate) const ACCOUNT_SELECT: &str = "SELECT r.*,COALESCE(p.protocol,'') AS relay_protocol, \
+    COALESCE(c.enabled,-1) AS relay_compression FROM account_routes r \
+    LEFT JOIN account_route_relay_protocols p ON p.owner=r.owner AND p.path=r.path \
+    LEFT JOIN account_route_relay_compression c ON c.owner=r.owner AND c.path=r.path";
 
 pub(crate) const NATIVE_SELECT: &str = "SELECT r.*,COALESCE(p.version,0) AS proxy_version, \
-    COALESCE(t.protocol,'') AS relay_protocol FROM native_routes r \
+    COALESCE(t.protocol,'') AS relay_protocol, COALESCE(c.enabled,-1) AS relay_compression \
+    FROM native_routes r \
     LEFT JOIN native_route_proxy_protocol p ON p.owner=r.owner AND p.path=r.path \
-    LEFT JOIN native_route_relay_protocols t ON t.owner=r.owner AND t.path=r.path";
+    LEFT JOIN native_route_relay_protocols t ON t.owner=r.owner AND t.path=r.path \
+    LEFT JOIN native_route_relay_compression c ON c.owner=r.owner AND c.path=r.path";
 
 pub(crate) fn decode(row: &AnyRow) -> Result<Option<RelayProtocol>, sqlx::Error> {
     let protocol = crate::row::utf8(row, "relay_protocol")?;
@@ -87,6 +91,6 @@ impl Database {
                 .execute(&mut **tx)
                 .await?;
         }
-        Ok(())
+        self.store_relay_compression(tx, owner, mapping).await
     }
 }

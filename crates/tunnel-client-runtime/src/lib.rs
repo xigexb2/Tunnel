@@ -102,6 +102,7 @@ async fn control(
         p2p_enabled,
         true,
         supported_relays,
+        relay.map(|connectors| connectors.default_compression),
     )
     .await?;
     wire::send(&mut socket, &Request::Control).await?;
@@ -134,7 +135,7 @@ async fn control(
                 continue;
             }
         };
-        let (ticket, target, action, protocol) = match response {
+        let (ticket, target, action, (protocol, compression)) = match response {
             Response::ConfigSnapshot { message } => {
                 let ack = snapshots.confirm(message, &allowed.borrow());
                 wire::send(&mut socket, &Request::ConfigSnapshot { message: ack }).await?;
@@ -164,7 +165,7 @@ async fn control(
                     Kind::Tcp => RelayWork::Tcp(None),
                     Kind::Udp => RelayWork::Udp { session: false },
                 },
-                None,
+                (None, None),
             ),
             Response::OpenProxyTcp {
                 ticket,
@@ -180,14 +181,20 @@ async fn control(
                     source,
                     destination,
                 })),
-                None,
+                (None, None),
             ),
-            Response::OpenDatagrams { ticket, target } => {
-                (ticket, target, RelayWork::Udp { session: true }, None)
-            }
-            Response::OpenRelay { protocol, work } => {
-                (work.ticket, work.target, work.mode.into(), Some(protocol))
-            }
+            Response::OpenDatagrams { ticket, target } => (
+                ticket,
+                target,
+                RelayWork::Udp { session: true },
+                (None, None),
+            ),
+            Response::OpenRelay { protocol, work } => (
+                work.ticket,
+                work.target,
+                work.mode.into(),
+                (Some(protocol), work.compression),
+            ),
             Response::OpenP2p { access_id, target } => {
                 if p2p_enabled
                     && allowed.borrow().contains(&target)
@@ -212,8 +219,11 @@ async fn control(
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             continue;
         };
-        let Some(relay) = relay_pool.as_ref().and_then(|pool| pool.access(protocol)) else {
-            tracing::warn!(?protocol, "客户端未配置所需工作中继入口");
+        let Some(relay) = relay_pool
+            .as_ref()
+            .and_then(|pool| pool.access(protocol, compression))
+        else {
+            tracing::warn!(?protocol, ?compression, "客户端未配置所需工作中继入口");
             continue;
         };
         jobs.spawn(async move {

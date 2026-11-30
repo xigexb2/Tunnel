@@ -55,6 +55,7 @@ pub async fn connect_control(
     p2p: bool,
     proxy_protocol: bool,
     relay_protocols: Option<RelayProtocols>,
+    relay_compression: Option<bool>,
 ) -> Result<Socket> {
     Ok(connect_with_capabilities(
         endpoint,
@@ -65,6 +66,7 @@ pub async fn connect_control(
             p2p,
             proxy_protocol,
             relay_protocols,
+            relay_compression,
             config_snapshot: true,
             ..Capabilities::default()
         },
@@ -129,6 +131,7 @@ struct Capabilities<'a> {
     udp_session: bool,
     proxy_protocol: bool,
     relay_protocols: Option<RelayProtocols>,
+    relay_compression: Option<bool>,
     config_snapshot: bool,
     p2p: bool,
     p2p_traffic: bool,
@@ -155,6 +158,7 @@ async fn connect_with_capabilities(
                 rotation: true,
                 config_snapshot: caps.config_snapshot,
                 relay_protocols: caps.relay_protocols.map(|protocols| protocols.to_string()),
+                relay_compression: caps.relay_compression,
             },
         )
         .await?;
@@ -263,6 +267,12 @@ async fn upgrade_with_capabilities(
         request.headers_mut().insert(
             tunnel_protocol::relay_protocol::RELAY_PROTOCOLS_HEADER,
             HeaderValue::from_str(&protocols.to_string())?,
+        );
+    }
+    if let Some(compression) = caps.relay_compression {
+        request.headers_mut().insert(
+            tunnel_protocol::relay_protocol::COMPRESSION_POLICY_HEADER,
+            HeaderValue::from_static(if compression { "1" } else { "0" }),
         );
     }
     if caps.p2p {

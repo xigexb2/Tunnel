@@ -40,6 +40,7 @@ pub(super) async fn create_mapping(
             &state,
             owner,
             row.relay_protocol,
+            row.relay_compression,
             std::iter::once(row.provider.as_str()),
         )
         .await?;
@@ -124,7 +125,10 @@ pub(super) async fn update_mapping(
         return Err(ApiError(StatusCode::CONFLICT, "映射已变更，请刷新后重试"));
     }
     validate_transition(&previous, &row)?;
-    if !row.enabled && row.relay_protocol != previous.relay_protocol {
+    if !row.enabled
+        && (row.relay_protocol != previous.relay_protocol
+            || row.relay_compression != previous.relay_compression)
+    {
         relay::validate_mapping(&state, owner, &row).await?;
     }
     if row.port != previous.port {
@@ -278,11 +282,23 @@ async fn view<'a>(
 ) -> Value {
     let mut result = json!(row);
     let controls = state.controls.lock().await;
-    let supported = std::iter::once(row.provider.as_str())
+    let providers: Vec<_> = std::iter::once(row.provider.as_str())
         .chain(extra_providers)
-        .map(|id| controls.get(id).and_then(|control| control.relay_protocols));
-    result["effective_relay_protocol"] =
-        json!(relay::effective(state, row.relay_protocol, supported));
+        .map(|id| controls.get(id))
+        .collect();
+    result["effective_relay_protocol"] = json!(relay::effective(
+        state,
+        row.relay_protocol,
+        providers
+            .iter()
+            .map(|provider| provider.and_then(|control| control.relay_protocols)),
+    ));
+    result["effective_relay_compression"] = json!(relay::effective_compression(
+        row.relay_compression,
+        providers
+            .into_iter()
+            .map(|provider| provider.and_then(|control| control.relay_compression)),
+    ));
     result["relay_protocol_source"] = json!(relay::source(row.relay_protocol));
     if row.port.is_some() {
         result["listening"] = json!(listening);

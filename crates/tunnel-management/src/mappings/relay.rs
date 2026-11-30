@@ -11,7 +11,7 @@ pub(crate) async fn validate_mapping(
     owner: &str,
     row: &Mapping,
 ) -> Result<(), ApiError> {
-    if row.relay_protocol.is_none() {
+    if row.relay_protocol.is_none() && row.relay_compression.is_none() {
         return Ok(());
     }
     let backends = if row.port.is_some() {
@@ -27,6 +27,7 @@ pub(crate) async fn validate_mapping(
         state,
         owner,
         row.relay_protocol,
+        row.relay_compression,
         std::iter::once(row.provider.as_str())
             .chain(backends.iter().map(|backend| backend.provider.as_str())),
     )
@@ -37,12 +38,13 @@ pub(crate) async fn validate<'a>(
     state: &State,
     owner: &str,
     selected: Option<RelayProtocol>,
+    compression: Option<bool>,
     providers: impl Iterator<Item = &'a str> + Send,
 ) -> Result<(), ApiError> {
-    let Some(selected) = selected else {
+    if selected.is_none() && compression.is_none() {
         return Ok(());
-    };
-    if !state.relay_protocols.contains(selected) {
+    }
+    if selected.is_some_and(|protocol| !state.relay_protocols.contains(protocol)) {
         return Err(ApiError(StatusCode::CONFLICT, "网关未启用所选工作中继协议"));
     }
     let mut ids = Vec::new();
@@ -53,14 +55,26 @@ pub(crate) async fn validate<'a>(
         ids.push(id);
     }
     let controls = state.controls.lock().await;
-    if ids.into_iter().any(|id| {
-        controls
-            .get(id)
-            .is_some_and(|control| !supports(control.relay_protocols, selected))
+    if ids.iter().copied().any(|id| {
+        controls.get(id).is_some_and(|control| {
+            selected.is_some_and(|protocol| !supports(control.relay_protocols, protocol))
+        })
     }) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "在线提供端不支持映射指定的工作中继协议",
+        ));
+    }
+    if compression.is_some()
+        && ids.iter().any(|id| {
+            controls
+                .get(*id)
+                .is_some_and(|control| control.relay_compression.is_none())
+        })
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "在线提供端不支持映射指定的工作中继压缩策略",
         ));
     }
     Ok(())
@@ -83,14 +97,27 @@ pub(crate) fn effective(
     selected: Option<RelayProtocol>,
     members: impl IntoIterator<Item = Option<RelayProtocols>>,
 ) -> Option<RelayProtocol> {
-    let mut members = members.into_iter().map(|protocols| {
+    let members = members.into_iter().map(|protocols| {
         let protocols = protocols?;
         let protocol = selected.unwrap_or_else(|| protocols.default_protocol());
         (state.relay_protocols.contains(protocol) && protocols.contains(protocol))
             .then_some(protocol)
     });
-    let first = members.next().flatten()?;
-    members
-        .all(|protocol| protocol == Some(first))
-        .then_some(first)
+    common(members)
+}
+
+pub(crate) fn effective_compression(
+    selected: Option<bool>,
+    members: impl IntoIterator<Item = Option<bool>>,
+) -> Option<bool> {
+    common(
+        members
+            .into_iter()
+            .map(|default| default.map(|value| selected.unwrap_or(value))),
+    )
+}
+
+fn common<T: Copy + Eq>(mut values: impl Iterator<Item = Option<T>>) -> Option<T> {
+    let first = values.next().flatten()?;
+    values.all(|value| value == Some(first)).then_some(first)
 }

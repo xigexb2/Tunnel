@@ -5,6 +5,7 @@ use std::{fmt, net::SocketAddr, str::FromStr};
 use uuid::Uuid;
 
 pub const RELAY_PROTOCOLS_HEADER: &str = "x-xigexb-relay-protocols";
+pub const COMPRESSION_POLICY_HEADER: &str = "x-xigexb-relay-compression-policy";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -135,6 +136,8 @@ pub struct RelayWork {
     pub ticket: Uuid,
     pub target: SocketAddr,
     pub mode: RelayWorkMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

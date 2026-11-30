@@ -33,9 +33,12 @@ pub(super) async fn routes(
             .flat_map(|route| route.config.members())
             .map(|(provider, _)| provider)
             .filter_map(|provider| {
-                controls
-                    .get(provider)
-                    .map(|control| (provider.to_owned(), control.relay_protocols))
+                controls.get(provider).map(|control| {
+                    (
+                        provider.to_owned(),
+                        (control.relay_protocols, control.relay_compression),
+                    )
+                })
             })
             .collect()
     };
@@ -61,7 +64,11 @@ pub(super) async fn routes(
                 "health": health_json(endpoints.health(&route)), "members": members,
                 "effective_relay_protocol": relay::effective(
                     &state, route.config.relay_protocol,
-                    route.config.members().map(|(id, _)| online.get(id).copied().flatten()),
+                    route.config.members().map(|(id, _)| online.get(id).and_then(|status| status.0)),
+                ),
+                "effective_relay_compression": relay::effective_compression(
+                    route.config.relay_compression,
+                    route.config.members().map(|(id, _)| online.get(id).and_then(|status| status.1)),
                 ),
                 "relay_protocol_source": relay::source(route.config.relay_protocol),
                 "metrics": {

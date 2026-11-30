@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { Checkbox } from 'ant-design-vue'
 import type { Device, RelayProtocol } from '../api'
 import MappingRelayField from '../operations/MappingRelayField.vue'
+import MappingCompressionField from '../operations/MappingCompressionField.vue'
 import type { PublicBackend, PublicEndpoints, PublicHealthCheck, PublicKind, PublicRoute, PublicRouteConfig } from './public-api'
 
 const props = defineProps<{
@@ -31,6 +32,7 @@ const draft = reactive({
   forceHttps: original?.force_https ?? false, passthrough: original?.connect_passthrough ?? false,
   proxyProtocol: original?.proxy_protocol ?? 'off' as 'off' | ProxyProtocol,
   relayProtocol: original?.relay_protocol ?? undefined as RelayProtocol | undefined,
+  relayCompression: original?.relay_compression ?? undefined as boolean | undefined,
   requestHeaders: lines(original?.request_headers), responseHeaders: lines(original?.response_headers),
   healthKind: original?.health_check?.kind ?? 'off' as 'off' | PublicHealthCheck['kind'],
   healthInterval: original?.health_check?.interval_seconds ?? 10 as number | null,
@@ -155,6 +157,7 @@ function save() {
       response_headers: http ? parseHeaders(draft.responseHeaders) : {},
       proxy_protocol: proxyProtocol.value ?? undefined,
       relay_protocol: draft.relayProtocol,
+      relay_compression: draft.relayCompression,
       health_check: healthSettings(),
       backends: backendSettings({ provider: draft.provider, target }),
     }, password)
@@ -216,6 +219,7 @@ function save() {
         </div>
       </section>
       <MappingRelayField id="public-relay-protocol" v-model="draft.relayProtocol" :providers="relayProviders" :disabled="busy" />
+      <MappingCompressionField id="public-relay-compression" v-model="draft.relayCompression" :providers="relayProviders" :disabled="busy" />
       <template v-if="draft.kind === 'http'">
         <div class="form-pair">
           <a-form-item label="路径前缀" html-for="public-path">

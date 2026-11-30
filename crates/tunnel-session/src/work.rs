@@ -17,12 +17,14 @@ pub struct Control {
     pub p2p: bool,
     pub snapshots: Option<mpsc::Sender<SnapshotExchange>>,
     pub relay_protocols: Option<tunnel_protocol::relay_protocol::RelayProtocols>,
+    pub relay_compression: Option<bool>,
 }
 
 pub struct Pending {
     pub device: String,
     pub control_generation: Uuid,
     pub relay_protocol: Option<tunnel_protocol::relay_protocol::RelayProtocol>,
+    pub relay_compression: Option<bool>,
     pub ready: oneshot::Sender<Bound>,
 }
 
@@ -48,6 +50,7 @@ mod tests {
             device: "a".into(),
             control_generation: generation,
             relay_protocol: None,
+            relay_compression: None,
             ready,
         };
         let mut device = Device {

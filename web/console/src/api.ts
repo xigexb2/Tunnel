@@ -8,6 +8,7 @@ export type Device = {
   online: boolean
   relay_protocols?: RelayProtocol[]
   default_relay_protocol?: RelayProtocol | null
+  default_relay_compression?: boolean | null
 }
 
 export type MappingInput = {
@@ -20,6 +21,7 @@ export type MappingInput = {
   udp_policy?: { responses: number; timeout_ms: number }
   proxy_protocol?: 'v1' | 'v2' | null
   relay_protocol?: RelayProtocol | null
+  relay_compression?: boolean | null
   target: string
   enabled: boolean
 }
@@ -37,6 +39,8 @@ export type MappingRelay = {
   relay_protocol?: RelayProtocol | null
   effective_relay_protocol?: RelayProtocol | null
   relay_protocol_source?: 'mapping' | 'provider'
+  relay_compression?: boolean | null
+  effective_relay_compression?: boolean | null
 }
 
 export type Mapping = MappingInput & MappingConfigVersion & MappingRelay & { listening?: boolean }

@@ -134,6 +134,8 @@ pub struct PublicRouteConfig {
     pub proxy_protocol: Option<proxy_protocol::Version>,
     #[serde(default)]
     pub relay_protocol: Option<RelayProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_compression: Option<bool>,
     #[serde(default)]
     pub health_check: Option<PublicHealthCheck>,
     /// 与主目标共用公网路由认证、安全组和健康检查的额外目标

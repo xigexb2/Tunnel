@@ -16,6 +16,7 @@ use uuid::Uuid;
 pub(super) struct ControlCapabilities {
     pub(super) peer_generation: u8,
     pub(super) relay_protocols: Option<RelayProtocols>,
+    pub(super) relay_compression: Option<bool>,
     pub(super) udp_session: bool,
     pub(super) proxy_protocol: bool,
     pub(super) p2p: bool,
@@ -84,6 +85,7 @@ pub(super) async fn control(
                 p2p: capabilities.p2p,
                 snapshots: capabilities.config_snapshot.then_some(snapshot_tx),
                 relay_protocols: capabilities.relay_protocols,
+                relay_compression: capabilities.relay_compression,
             },
         );
     }

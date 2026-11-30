@@ -13,7 +13,7 @@ use tokio_tungstenite::{
 };
 use tunnel_protocol::{
     CONTROL, ENROLL, RELAY, SUBPROTOCOL, UDP_SESSION_HEADER, proxy_protocol,
-    relay_protocol::{RELAY_PROTOCOLS_HEADER, RelayProtocols},
+    relay_protocol::{COMPRESSION_POLICY_HEADER, RELAY_PROTOCOLS_HEADER, RelayProtocols},
 };
 use tunnel_transport::{self as wire, Io, Socket};
 use uuid::Uuid;
@@ -95,6 +95,8 @@ pub(super) async fn negotiate(
             && has_flag(req.headers(), tunnel_protocol::snapshot::CAPABILITY_HEADER);
         if request_path == CONTROL {
             capabilities.relay_protocols = relay_protocols(req)?;
+            capabilities.relay_compression =
+                relay_compression(req, capabilities.relay_protocols.is_some())?;
         }
         capabilities.rotation = req
             .headers()
@@ -137,7 +139,30 @@ fn relay_protocols(req: &HttpRequest) -> Result<Option<RelayProtocols>, ErrorRes
     {
         return Ok(Some(protocols));
     }
+    Err(relay_declaration_error())
+}
+
+#[expect(clippy::result_large_err)]
+fn relay_compression(
+    req: &HttpRequest,
+    has_protocols: bool,
+) -> Result<Option<bool>, ErrorResponse> {
+    let mut values = req.headers().get_all(COMPRESSION_POLICY_HEADER).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if !has_protocols || values.next().is_some() {
+        return Err(relay_declaration_error());
+    }
+    match value.as_bytes() {
+        b"0" => Ok(Some(false)),
+        b"1" => Ok(Some(true)),
+        _ => Err(relay_declaration_error()),
+    }
+}
+
+fn relay_declaration_error() -> ErrorResponse {
     let mut error = ErrorResponse::new(Some("工作中继能力声明无效".into()));
     *error.status_mut() = StatusCode::BAD_REQUEST;
-    Err(error)
+    error
 }

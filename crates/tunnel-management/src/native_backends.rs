@@ -84,6 +84,7 @@ async fn update(
             &state,
             owner,
             mapping.relay_protocol,
+            mapping.relay_compression,
             std::iter::once(mapping.provider.as_str()).chain(
                 input
                     .backends
@@ -130,18 +131,6 @@ async fn update(
                 .await
                 .map_err(failure)?;
             if previous != input.backends {
-                mappings::relay::validate(
-                    &state,
-                    owner,
-                    mapping.relay_protocol,
-                    std::iter::once(mapping.provider.as_str()).chain(
-                        input
-                            .backends
-                            .iter()
-                            .map(|backend| backend.provider.as_str()),
-                    ),
-                )
-                .await?;
                 state.stop_route(owner, &path).await;
             }
             native.publish(&state, owner, mapping.clone(), change).await;

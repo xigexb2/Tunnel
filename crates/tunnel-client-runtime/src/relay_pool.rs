@@ -35,25 +35,30 @@ impl RelayOptions {
         );
         let default = RelayProtocol::from_endpoint(&self.endpoint)?;
         let mut protocols = RelayProtocols::new(default);
-        let mut connectors = HashMap::from([(
-            default,
-            Arc::new(RelayConnector::with_features(
-                &self.endpoint,
-                tls,
-                self.features,
-            )?),
-        )]);
-        for endpoint in &self.additional_endpoints {
+        let mut connectors = HashMap::new();
+        for (index, endpoint) in std::iter::once(&self.endpoint)
+            .chain(&self.additional_endpoints)
+            .enumerate()
+        {
             let protocol = RelayProtocol::from_endpoint(endpoint)?;
-            protocols.insert(protocol)?;
-            connectors.insert(
-                protocol,
-                Arc::new(RelayConnector::with_features(endpoint, tls, self.features)?),
-            );
+            if index != 0 {
+                protocols.insert(protocol)?;
+            }
+            for compression in [false, true] {
+                let features = RelayFeatures {
+                    multiplex: self.features.multiplex,
+                    compression,
+                };
+                connectors.insert(
+                    (protocol, compression),
+                    Arc::new(RelayConnector::with_features(endpoint, tls, features)?),
+                );
+            }
         }
         Ok(RelayConnectors {
             protocols,
             connectors,
+            default_compression: self.features.compression,
             capacity: self.pool_size,
         })
     }
@@ -61,23 +66,20 @@ impl RelayOptions {
 
 pub(super) struct RelayConnectors {
     pub(super) protocols: RelayProtocols,
-    connectors: HashMap<RelayProtocol, Arc<RelayConnector>>,
+    connectors: HashMap<(RelayProtocol, bool), Arc<RelayConnector>>,
+    pub(super) default_compression: bool,
     capacity: u8,
 }
 
 impl RelayConnectors {
     pub(super) fn start(&self) -> RelayPools {
-        let default = self.protocols.default_protocol();
+        let default = (self.protocols.default_protocol(), self.default_compression);
         let pools = self
             .connectors
             .iter()
-            .map(|(&protocol, connector)| {
-                let capacity = if protocol == default {
-                    self.capacity
-                } else {
-                    0
-                };
-                (protocol, RelayPool::start(connector.clone(), capacity))
+            .map(|(&profile, connector)| {
+                let capacity = if profile == default { self.capacity } else { 0 };
+                (profile, RelayPool::start(connector.clone(), capacity))
             })
             .collect();
         RelayPools { default, pools }
@@ -85,15 +87,21 @@ impl RelayConnectors {
 }
 
 pub(super) struct RelayPools {
-    default: RelayProtocol,
-    pools: HashMap<RelayProtocol, RelayPool>,
+    default: (RelayProtocol, bool),
+    pools: HashMap<(RelayProtocol, bool), RelayPool>,
 }
 
 impl RelayPools {
-    pub(super) fn access(&self, protocol: Option<RelayProtocol>) -> Option<Arc<RelayAccess>> {
-        self.pools
-            .get(&protocol.unwrap_or(self.default))
-            .map(RelayPool::access)
+    pub(super) fn access(
+        &self,
+        protocol: Option<RelayProtocol>,
+        compression: Option<bool>,
+    ) -> Option<Arc<RelayAccess>> {
+        let profile = (
+            protocol.unwrap_or(self.default.0),
+            compression.unwrap_or(self.default.1),
+        );
+        self.pools.get(&profile).map(RelayPool::access)
     }
 }
 

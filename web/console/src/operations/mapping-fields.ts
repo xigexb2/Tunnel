@@ -12,6 +12,7 @@ const mappingFields: Array<[keyof MappingInput, string]> = [
   ['label', '名称'], ['kind', '协议'], ['provider', '提供端'], ['visitor', '访问设备'],
   ['port', '端口'], ['target', '目标'], ['enabled', '启用状态'],
   ['udp_policy', 'UDP 策略'], ['proxy_protocol', 'PROXY 协议'], ['relay_protocol', '工作中继'],
+  ['relay_compression', '中继压缩'],
 ]
 
 export function mappingChanges(previous: MappingInput, desired: MappingInput): string[] {
@@ -31,9 +32,18 @@ export function mappingInput(mapping: Mapping): MappingInput {
     udp_policy: mapping.udp_policy,
     proxy_protocol: mapping.proxy_protocol,
     relay_protocol: mapping.relay_protocol ?? undefined,
+    relay_compression: mapping.relay_compression ?? undefined,
     target: mapping.target,
     enabled: mapping.enabled,
   }
+}
+
+export function mappingCompressionText(mapping: MappingRelay): string {
+  const selected = mapping.relay_compression
+  const effective = mapping.effective_relay_compression
+  const source = selected == null ? '继承提供端' : '映射指定'
+  if (effective != null) return `${effective ? '开启' : '关闭'} · ${source}`
+  return selected == null ? '继承提供端 · 待确认' : `${selected ? '开启' : '关闭'} · 待确认`
 }
 
 export function mappingRelayText(mapping: MappingRelay, multipleProviders = false): string {

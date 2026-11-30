@@ -84,7 +84,11 @@ impl Tls {
             .transpose()?;
         let authenticated = pki::server_tls(root, identity)?;
         let mut control = authenticated.clone();
-        control.alpn_protocols = vec![control_auth::TLS_ALPN.to_vec(), b"http/1.1".to_vec()];
+        control.alpn_protocols = vec![
+            control_auth::POLICY_TLS_ALPN.to_vec(),
+            control_auth::TLS_ALPN.to_vec(),
+            b"http/1.1".to_vec(),
+        ];
         Ok(Self {
             enrollment,
             authenticated: Arc::new(authenticated),

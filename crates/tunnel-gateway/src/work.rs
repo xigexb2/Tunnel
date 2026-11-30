@@ -57,6 +57,9 @@ pub(super) async fn bind(
                     && item
                         .relay_protocol
                         .is_none_or(|protocol| protocol == relay_protocol(origin.transport))
+                    && item
+                        .relay_compression
+                        .is_none_or(|enabled| enabled == socket.relay_compression())
             }),
             "工作票据无效"
         );
@@ -193,6 +196,11 @@ pub(super) async fn open_work(
             protocol.is_none_or(|protocol| state.relay_protocols.contains(protocol)),
             "网关未启用所需的工作中继协议"
         );
+        ensure!(
+            mapping.relay_compression.is_none() || provider.relay_compression.is_some(),
+            "提供端未声明逐映射工作中继压缩能力"
+        );
+        let relay_compression = mapping.relay_compression.or(provider.relay_compression);
         let command = if let Some(version) = mapping.proxy_protocol {
             ensure!(
                 kind == Kind::Tcp && provider.proxy_protocol,
@@ -215,12 +223,13 @@ pub(super) async fn open_work(
                 kind,
             }
         };
-        let command = if let Some(protocol) = mapping.relay_protocol {
+        let command = if mapping.relay_protocol.is_some() || mapping.relay_compression.is_some() {
             Response::OpenRelay {
-                protocol,
+                protocol: protocol.context("提供端未声明默认工作中继协议")?,
                 work: RelayWork {
                     ticket,
                     target,
+                    compression: mapping.relay_compression,
                     mode: match command {
                         Response::OpenProxyTcp {
                             version,
@@ -247,6 +256,7 @@ pub(super) async fn open_work(
                 device: mapping.provider.clone(),
                 control_generation: provider.generation,
                 relay_protocol: protocol,
+                relay_compression,
                 ready,
             },
         );
