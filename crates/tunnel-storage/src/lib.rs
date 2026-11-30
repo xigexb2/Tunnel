@@ -10,6 +10,7 @@ pub mod history;
 mod mappings;
 pub mod notifications;
 mod private_access;
+pub mod protocol_catalog;
 mod public_ingress;
 pub use private_access::authorize_private;
 mod resources;
@@ -60,6 +61,7 @@ impl Database {
             resources::RESOURCE_SCHEMA,
             visitor_operations::VISITOR_SCHEMA,
             private_access::PRIVATE_SCHEMA,
+            protocol_catalog::SCHEMA,
             public_ingress::PUBLIC_SCHEMA,
             notifications::SCHEMA,
         ]

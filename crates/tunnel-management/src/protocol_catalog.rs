@@ -1,14 +1,20 @@
-//! 提供只读业务协议目录，入口状态来自当前服务端配置
+//! 提供业务协议目录与管理员展示标签，入口状态直接读取运行配置
 
-use super::{Api, auth};
-use axum::{Extension, Json, Router, extract::State as AppState, http::HeaderMap, routing::get};
-use serde::Serialize;
+use super::{Api, ApiError, auth, failure, write_guard};
+use axum::{
+    Extension, Json, Router,
+    extract::{DefaultBodyLimit, Path, State as AppState},
+    http::{HeaderMap, StatusCode},
+    routing::{get, put},
+};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::{Arc, atomic::Ordering};
 use tunnel_authorization::Permission;
 use tunnel_gateway::{NativeIngress, PublicEndpoints};
 use tunnel_protocol::{Kind, PrivateKind};
-use tunnel_session::State;
+use tunnel_session::{State, history::now_ms};
+use tunnel_storage::protocol_catalog::{ProtocolId, ProtocolLabel};
 
 #[derive(Serialize)]
 struct Entry<'a> {
@@ -16,6 +22,14 @@ struct Entry<'a> {
     name: &'static str,
     description: &'static str,
     ingresses: &'a [Ingress],
+}
+
+#[derive(Serialize)]
+struct DisplayEntry<'a> {
+    #[serde(flatten)]
+    entry: Entry<'a>,
+    display_name: &'a str,
+    label_override: Option<&'a ProtocolLabel>,
 }
 
 #[derive(Serialize)]
@@ -31,7 +45,13 @@ impl Ingress {
 }
 
 pub(super) fn router() -> Router<Arc<State>> {
-    Router::new().route("/api/v1/protocol-catalog", get(list))
+    Router::new()
+        .route("/api/v1/protocol-catalog", get(list))
+        .route(
+            "/api/v1/protocol-catalog/{id}/label",
+            put(save_label).delete(reset_label),
+        )
+        .layer(DefaultBodyLimit::max(2048))
 }
 
 async fn list(
@@ -41,6 +61,7 @@ async fn list(
     headers: HeaderMap,
 ) -> Api {
     auth(&state, &headers, Permission::Read).await?;
+    let labels = state.db.protocol_labels().await.map_err(failure)?;
     // 目录展示服务端入口可用性，单条映射仍需满足资源与设备权限
     let native_or_wss = [
         Ingress::new("原生端口", native.config().is_some()),
@@ -57,7 +78,7 @@ async fn list(
         Ingress::new("P2P 直连探测", state.p2p_enabled.load(Ordering::Acquire)),
         Ingress::new("授权中继", true),
     ];
-    Ok(Json(json!([
+    let entries = [
         Entry {
             id: Kind::Tcp.name(),
             name: "TCP",
@@ -106,5 +127,65 @@ async fn list(
             description: "授权访问端优先协商直连，直连不可用时可回退至中继",
             ingresses: &xtcp,
         },
-    ])))
+    ];
+    let items = entries.map(|entry| {
+        let label_override = labels.get(entry.id);
+        let display_name = label_override
+            .and_then(ProtocolLabel::active_name)
+            .unwrap_or(entry.name);
+        DisplayEntry {
+            entry,
+            display_name,
+            label_override,
+        }
+    });
+    Ok(Json(json!(items)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LabelInput {
+    label: String,
+    enabled: bool,
+}
+
+fn protocol_id(id: &str) -> Result<ProtocolId, ApiError> {
+    ProtocolId::parse(id).ok_or(ApiError(StatusCode::NOT_FOUND, "原生协议不存在"))
+}
+
+async fn save_label(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<LabelInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let id = protocol_id(&id)?;
+    let label = ProtocolLabel::new(&input.label, input.enabled).ok_or(ApiError(
+        StatusCode::BAD_REQUEST,
+        "展示标签须包含 1 至 60 个字符且不能包含控制字符",
+    ))?;
+    state
+        .db
+        .save_protocol_label(id, &label, &account.username, now_ms())
+        .await
+        .map_err(failure)?;
+    Ok(Json(json!(label)))
+}
+
+async fn reset_label(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api {
+    write_guard(&headers)?;
+    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let id = protocol_id(&id)?;
+    state
+        .db
+        .reset_protocol_label(id, &account.username, now_ms())
+        .await
+        .map_err(failure)?;
+    Ok(Json(json!({ "label_override": null })))
 }
