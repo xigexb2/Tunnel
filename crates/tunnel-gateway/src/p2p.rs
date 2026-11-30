@@ -5,6 +5,7 @@ mod fallback;
 mod managed;
 mod negotiation;
 mod probe;
+pub(super) mod replay;
 mod signal;
 mod traffic;
 
@@ -69,6 +70,7 @@ struct Negotiation<'a> {
     metrics: &'a Traffic,
     owner: &'a str,
     report_traffic: bool,
+    replay_traffic: bool,
     select_path: bool,
     committed: bool,
     attempt: Option<(&'a fallback::Attempts, Uuid)>,
@@ -80,6 +82,7 @@ struct Negotiation<'a> {
 
 pub(super) struct VisitCapabilities {
     pub(super) report_traffic: bool,
+    pub(super) replay_traffic: bool,
     pub(super) select_path: bool,
     pub(super) attempt: Option<Uuid>,
 }
@@ -311,6 +314,7 @@ impl P2pIngress {
             metrics: &metrics,
             owner: &owner,
             report_traffic: capabilities.report_traffic,
+            replay_traffic: capabilities.replay_traffic,
             select_path: capabilities.select_path,
             committed: false,
             attempt: attempt.map(|id| (&self.attempts, id)),

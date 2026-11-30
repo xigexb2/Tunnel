@@ -6,7 +6,7 @@ use std::{net::SocketAddr, time::Duration};
 use tunnel_session::{RelayProtocol, State};
 use tunnel_transport::RelayTransportTuning;
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub(super) struct ServerTuningArgs {
     /// 专用中继握手期限（毫秒）
     #[arg(long, default_value_t = 5000, value_parser = clap::value_parser!(u32).range(100..=30000))]

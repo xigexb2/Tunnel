@@ -2,6 +2,7 @@
 
 mod watchdog;
 
+use super::supervisor::Recovery;
 use crate::{DatabaseArgs, Driver};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -9,7 +10,7 @@ use std::{
     pin::Pin,
     time::{Duration, Instant},
 };
-use tokio::{task::JoinHandle, time};
+use tokio::{sync::oneshot, task::JoinHandle, time};
 use tunnel_storage::{Database, GATEWAY_LEASE_DURATION, GatewayElection, GatewayLease};
 use watchdog::Watchdog;
 
@@ -19,7 +20,7 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 // 从请求发出时计时，留出数据库和本机时钟误差及进程退出的余量
 const LOCAL_LEASE: Duration = GATEWAY_LEASE_DURATION.saturating_sub(Duration::from_secs(3));
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 #[group(id = "GatewayHaArgs")]
 pub(super) struct Args {
     /// 共享数据库中的候选网关名称，配置后等待取得运行权再开放入口
@@ -55,27 +56,17 @@ impl Args {
         config: DatabaseArgs,
         gateway_lease: &mut Option<LeaseGuard>,
         mut shutdown: Pin<&mut impl Future<Output = Result<()>>>,
+        recovery: Recovery,
+        cancellation: &mut Option<oneshot::Sender<()>>,
     ) -> Result<Option<Database>> {
         let node = self.gateway_node_id;
         ensure!(
             node.is_none() || !matches!(config.database, Driver::Sqlite),
             "主备候选网关需要 PostgreSQL 或 MySQL"
         );
-        let mut db = tokio::select! {
-            result = shutdown.as_mut() => {
-                result?;
-                return Ok(None);
-            }
-            result = config.open() => result?,
-        };
-        let election = tokio::select! {
-            result = shutdown.as_mut() => {
-                result?;
-                return Ok(None);
-            }
-            result = time::timeout(QUERY_TIMEOUT, db.gateway_election()) => {
-                result.context("初始化网关租约超时")??
-            }
+        let (mut db, election) = match open_database(&config, recovery, shutdown.as_mut()).await? {
+            Some(value) => value,
+            None => return Ok(None),
         };
         let Some(election) = election else {
             return Ok(Some(db));
@@ -115,7 +106,7 @@ impl Args {
                 _ = time::sleep(CLAIM_RETRY) => {}
             }
         };
-        let watchdog = Watchdog::start(deadline)?;
+        let watchdog = Watchdog::start(deadline, cancellation.take())?;
         let renewal = tokio::spawn(renew(
             election.clone(),
             lease.clone(),
@@ -150,7 +141,11 @@ impl LeaseGuard {
         self.watchdog.handle().start_draining();
     }
 
-    pub(crate) fn release(self) {
+    pub(super) fn retire(self, release: bool) {
+        self.watchdog.retire();
+        if !release {
+            return;
+        }
         let result = (|| -> Result<()> {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -170,6 +165,46 @@ impl LeaseGuard {
 impl Drop for LeaseGuard {
     fn drop(&mut self) {
         self.renewal.abort();
+    }
+}
+
+async fn open_database(
+    config: &DatabaseArgs,
+    recovery: Recovery,
+    mut shutdown: Pin<&mut impl Future<Output = Result<()>>>,
+) -> Result<Option<(Database, Option<GatewayElection>)>> {
+    let mut logged = false;
+    loop {
+        let prepare = async {
+            let db = config.open().await?;
+            let election = time::timeout(QUERY_TIMEOUT, db.gateway_election())
+                .await
+                .context("初始化网关租约超时")??;
+            Ok::<_, anyhow::Error>((db, election))
+        };
+        let result = tokio::select! {
+            result = shutdown.as_mut() => {
+                result?;
+                return Ok(None);
+            }
+            result = prepare => result,
+        };
+        match result {
+            Ok(database) => return Ok(Some(database)),
+            Err(error) if recovery != Recovery::Reopen => return Err(error),
+            Err(error) if !logged => {
+                tracing::warn!(%error, "等待业务数据库恢复");
+                logged = true;
+            }
+            Err(_) => {}
+        }
+        tokio::select! {
+            result = shutdown.as_mut() => {
+                result?;
+                return Ok(None);
+            }
+            _ = time::sleep(CLAIM_RETRY) => {}
+        }
     }
 }
 

@@ -37,6 +37,20 @@ impl Database {
         observation: &AlertObservation,
         metric: Option<u64>,
     ) -> Result<()> {
+        let mut tx = self.lock_notifications().await?;
+        self.apply_alert_tx(&mut tx, rule, observation, metric)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn apply_alert_tx(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        rule: &AlertRule,
+        observation: &AlertObservation,
+        metric: Option<u64>,
+    ) -> Result<()> {
         if rule.owner != observation.owner
             || rule.event_type != observation.event_type
             || rule
@@ -46,7 +60,6 @@ impl Database {
         {
             return Ok(());
         }
-        let mut tx = self.lock_notifications().await?;
         let current: Option<i64> = sqlx::query_scalar(&self.sql(
             "SELECT r.revision FROM notification_rules r JOIN accounts a ON a.username=r.owner
              LEFT JOIN account_access_state s ON s.owner=r.owner
@@ -60,7 +73,6 @@ impl Database {
         .fetch_optional(&mut **tx)
         .await?;
         if current.is_none() {
-            tx.commit().await?;
             return Ok(());
         }
         let existing = sqlx::query(
@@ -75,7 +87,6 @@ impl Database {
             .as_ref()
             .is_some_and(|alert| observation.at < alert.last_observed_at)
         {
-            tx.commit().await?;
             return Ok(());
         }
         let prior_rule_revision = existing
@@ -117,7 +128,6 @@ impl Database {
                     .bind(rule.revision).bind(observation.at).bind(observation.at).bind(&rule.id).bind(&observation.resource)
                     .execute(&mut **tx).await?;
             }
-            tx.commit().await?;
             return Ok(());
         };
         let at = observation.at;
@@ -141,7 +151,6 @@ impl Database {
             .fetch_one(&mut **tx)
             .await?;
             if count >= MAX_ALERTS_PER_RULE {
-                tx.commit().await?;
                 return Ok(());
             }
             let id = Uuid::new_v4().to_string();
@@ -153,7 +162,7 @@ impl Database {
         };
         if let Some(source) = change.source {
             self.expand_alert(
-                &mut tx,
+                tx,
                 AlertEvent {
                     id: &id,
                     revision,
@@ -164,7 +173,6 @@ impl Database {
             )
             .await?;
         }
-        tx.commit().await?;
         Ok(())
     }
 

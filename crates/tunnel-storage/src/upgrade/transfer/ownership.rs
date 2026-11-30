@@ -19,10 +19,10 @@ CREATE TABLE IF NOT EXISTS database_cutover (
 );
 "#;
 
-const SELECT: &str = "SELECT database_id,outgoing_target,outgoing_id,incoming_source,incoming_id,\
+pub(in crate::upgrade) const SELECT: &str = "SELECT database_id,outgoing_target,outgoing_id,incoming_source,incoming_id,\
                       incoming_complete FROM database_cutover WHERE slot=1";
 
-pub(super) struct State {
+pub(in crate::upgrade) struct State {
     database_id: String,
     outgoing_target: String,
     outgoing_id: String,
@@ -32,7 +32,11 @@ pub(super) struct State {
 }
 
 pub(crate) async fn ensure_startable(connection: &mut AnyConnection) -> Result<()> {
-    if let Some(state) = read(connection).await? {
+    verify_startable(read(connection).await?)
+}
+
+pub(in crate::upgrade) fn verify_startable(state: Option<State>) -> Result<()> {
+    if let Some(state) = state {
         ensure!(
             state.outgoing_id.is_empty(),
             "数据库已冻结用于迁移 [{}]，请使用已确认的目标库或中止未提交迁移",
@@ -166,13 +170,27 @@ async fn read(connection: &mut AnyConnection) -> Result<Option<State>> {
     let Some(record) = sqlx::query(SELECT).fetch_optional(connection).await? else {
         return Ok(None);
     };
+    decode_state((
+        row::utf8(&record, "database_id")?,
+        row::utf8(&record, "outgoing_target")?,
+        row::utf8(&record, "outgoing_id")?,
+        row::utf8(&record, "incoming_source")?,
+        row::utf8(&record, "incoming_id")?,
+        record.try_get("incoming_complete")?,
+    ))
+    .map(Some)
+}
+
+pub(in crate::upgrade) type StateRow = (String, String, String, String, String, i64);
+
+pub(in crate::upgrade) fn decode_state(row: StateRow) -> Result<State> {
     let state = State {
-        database_id: row::utf8(&record, "database_id")?,
-        outgoing_target: row::utf8(&record, "outgoing_target")?,
-        outgoing_id: row::utf8(&record, "outgoing_id")?,
-        incoming_source: row::utf8(&record, "incoming_source")?,
-        incoming_id: row::utf8(&record, "incoming_id")?,
-        incoming_complete: record.try_get::<i64, _>("incoming_complete")? == 1,
+        database_id: row.0,
+        outgoing_target: row.1,
+        outgoing_id: row.2,
+        incoming_source: row.3,
+        incoming_id: row.4,
+        incoming_complete: row.5 == 1,
     };
     ensure!(
         Uuid::parse_str(&state.database_id).is_ok()
@@ -181,7 +199,7 @@ async fn read(connection: &mut AnyConnection) -> Result<Option<State>> {
             && (!state.incoming_complete || !state.incoming_id.is_empty()),
         "数据库迁移记录不完整"
     );
-    Ok(Some(state))
+    Ok(state)
 }
 
 fn valid_pair(identity: &str, id: &str) -> bool {

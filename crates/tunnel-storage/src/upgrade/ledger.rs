@@ -11,17 +11,17 @@ use crate::{
     Backend, bandwidth, device_rotation, gateway_rotation, history, managed_bootstrap,
     mappings::{lifecycle::versions as mapping_versions, route_quota},
     material_rotation, native_backends, notifications, private_access, protocol_catalog,
-    public_ingress, resources, row, schema, visitor_operations,
+    public_ingress, resources, schema, visitor_operations,
 };
 use anyhow::{Context, Result, ensure};
-use sqlx::{AnyConnection, Row};
+use sqlx::AnyConnection;
 use std::{borrow::Cow, collections::BTreeSet};
 
 const LEDGER_TABLE: &str = "tunnel_schema_versions";
 const LEDGER_DDL: &str = "CREATE TABLE IF NOT EXISTS tunnel_schema_versions (\
     version BIGINT PRIMARY KEY, checksum VARCHAR(64) NOT NULL, started_at BIGINT NOT NULL, \
     applied_at BIGINT NOT NULL DEFAULT 0)";
-const LEDGER_ROWS: &str = "SELECT version,checksum,started_at,applied_at FROM tunnel_schema_versions ORDER BY version DESC LIMIT 1024";
+pub(super) const LEDGER_ROWS: &str = "SELECT version,checksum,started_at,applied_at FROM tunnel_schema_versions ORDER BY version DESC LIMIT 1024";
 
 // 已发布步骤内容参与持久校验，后续结构变化应在末尾新增步骤。
 const V1: &[&str] = &[
@@ -71,8 +71,13 @@ const V20: &[&str] = &[
     notifications::RULE_POLICY_SCHEMA,
 ];
 const V21: &[&str] = &[mapping_versions::SCHEMA, mapping_versions::BACKFILL];
+const V22: &[&str] = &[super::maintenance::recovery::SCHEMA];
+const V23: &[&str] = &[crate::rotation_authorization::SCHEMA];
+const V24: &[&str] = &[history::FLOW_DIRECT_REPORT_SCHEMA];
+const V25: &[&str] = &[notifications::JOB_EVENT_SCHEMA];
 const STEPS: &[&[&str]] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
+    V22, V23, V24, V25,
 ];
 const TARGET: usize = STEPS.len();
 
@@ -81,6 +86,7 @@ pub(super) struct Version {
     applied: usize,
     pending: bool,
     has_ledger: bool,
+    pub(super) has_recovery_fence: bool,
 }
 
 impl Version {
@@ -100,12 +106,13 @@ impl Version {
 
 pub(super) async fn inspect(connection: &mut AnyConnection, backend: Backend) -> Result<Version> {
     let catalog = Catalog::read(connection, backend).await?;
-    let version = if catalog.contains(LEDGER_TABLE) {
+    let mut version = if catalog.contains(LEDGER_TABLE) {
         catalog.validate(LEDGER_DDL, true)?;
         read_version(connection).await?
     } else {
         Version::default()
     };
+    version.has_recovery_fence = catalog.contains(super::maintenance::recovery::TABLE);
     if !version.has_ledger || (!version.pending && version.applied == 0) {
         validate_legacy(&catalog)?;
     }
@@ -141,9 +148,11 @@ pub(super) async fn inspect(connection: &mut AnyConnection, backend: Backend) ->
     Ok(version)
 }
 
-pub(super) async fn require_current(connection: &mut AnyConnection) -> Result<()> {
+pub(super) async fn require_current(
+    connection: &mut impl super::connection::RuntimeConnection,
+) -> Result<()> {
     ensure!(
-        read_version(connection).await?.complete(),
+        validate_version(connection.ledger_rows().await?)?.complete(),
         "数据库升级尚未完成，拒绝开放业务连接"
     );
     Ok(())
@@ -179,12 +188,13 @@ pub(super) async fn upgrade(
 }
 
 async fn read_version(connection: &mut AnyConnection) -> Result<Version> {
-    let rows = sqlx::query(LEDGER_ROWS)
-        .fetch_all(connection)
-        .await
-        .context("读取数据库版本台账失败")?;
-    if let Some(newest) = rows.first() {
-        let required: i64 = newest.try_get("version")?;
+    use super::connection::RuntimeConnection as _;
+
+    validate_version(connection.ledger_rows().await?)
+}
+
+fn validate_version(rows: Vec<super::connection::LedgerRow>) -> Result<Version> {
+    if let Some(&(required, ..)) = rows.first() {
         ensure!(
             required <= TARGET as i64,
             "数据库最低需要结构版本 {required}，当前程序最高支持版本 {TARGET}，请使用该版本或更高版本"
@@ -195,10 +205,7 @@ async fn read_version(connection: &mut AnyConnection) -> Result<Version> {
         has_ledger: true,
         ..Version::default()
     };
-    for (index, row) in rows.into_iter().rev().enumerate() {
-        let number: i64 = row.try_get("version")?;
-        let started: i64 = row.try_get("started_at")?;
-        let applied: i64 = row.try_get("applied_at")?;
+    for (index, (number, stored_checksum, started, applied)) in rows.into_iter().rev().enumerate() {
         ensure!(
             number == (index + 1) as i64 && !version.pending,
             "数据库版本台账不连续"
@@ -208,7 +215,7 @@ async fn read_version(connection: &mut AnyConnection) -> Result<Version> {
             "数据库升级记录时间不合法"
         );
         ensure!(
-            row::utf8(&row, "checksum")? == checksum(STEPS[index]),
+            stored_checksum == checksum(STEPS[index]),
             "数据库升级步骤 {number} 的校验标识不匹配"
         );
         if applied == 0 {
@@ -226,7 +233,7 @@ fn validate_legacy(catalog: &Catalog) -> Result<()> {
         .collect::<Result<BTreeSet<_>>>()?;
     let mut historical = catalog
         .tables()
-        .filter(|table| *table != LEDGER_TABLE)
+        .filter(|table| *table != LEDGER_TABLE && *table != super::maintenance::recovery::TABLE)
         .peekable();
     ensure!(
         historical.peek().is_none()

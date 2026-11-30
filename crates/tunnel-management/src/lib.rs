@@ -33,6 +33,7 @@ mod notifications;
 mod openapi;
 pub use gateway_rotation::{
     GatewayRotation, ManagedMaterialPublisher, ManagedReplacement, MaterialRotation,
+    RotationAuthorization,
 };
 pub use openapi::openapi_document;
 mod operation_history;

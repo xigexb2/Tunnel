@@ -38,7 +38,31 @@ pub(super) async fn get_one(
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let channel = required(&state, &account.username, &id).await?;
-    Ok(Json(summary(&channel)))
+    let (rules, deliveries) = tokio::try_join!(
+        state.db.alert_rules(&account.username),
+        state
+            .db
+            .notification_deliveries(&account.username, Some(&channel.id), 5)
+    )
+    .map_err(store_error)?;
+    let rules: Vec<_> = rules
+        .into_iter()
+        .filter(|rule| {
+            rule.channel_ids
+                .iter()
+                .any(|channel_id| channel_id == &channel.id)
+        })
+        .map(|rule| json!({ "id": rule.id, "name": rule.name, "enabled": rule.enabled == 1 }))
+        .collect();
+    let mut result = summary(&channel);
+    result["references"] = json!(rules);
+    result["recent_deliveries"] = json!(deliveries.into_iter().map(|row| json!({
+        "id": row.id, "channel_id": row.channel_id, "channel_name": row.channel_name,
+        "event_type": row.event_type, "status": row.status, "attempts": row.attempts,
+        "max_attempts": row.max_attempts, "created_at": row.created_at, "next_at": row.next_at,
+        "finished_at": row.finished_at, "elapsed_ms": row.elapsed_ms, "result_code": row.result_code,
+    })).collect::<Vec<_>>());
+    Ok(Json(result))
 }
 
 pub(super) async fn create(

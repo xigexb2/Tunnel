@@ -1,7 +1,7 @@
 //! 将代次变更与已进入业务执行的数据库会话互斥
 
 use super::{GatewayLease, RUNTIME_CONNECTIONS, active_condition};
-use crate::Backend;
+use crate::{Backend, upgrade::connection::RuntimeConnection};
 use anyhow::{Context, Result, ensure};
 use sqlx::AnyConnection;
 
@@ -41,8 +41,8 @@ pub(super) async fn can_take_over(
     }
 }
 
-pub(super) async fn enter(
-    connection: &mut AnyConnection,
+pub(crate) async fn enter(
+    connection: &mut impl RuntimeConnection,
     backend: Backend,
     lease: &GatewayLease,
 ) -> Result<()> {
@@ -54,18 +54,24 @@ pub(super) async fn enter(
                 "SET idle_in_transaction_session_timeout='8s'",
                 "SET statement_timeout='8s'",
             ] {
-                sqlx::query(statement).execute(&mut *connection).await?;
+                connection.statement(statement).await?;
             }
-            ensure!(flag(connection, PG_SHARED).await?, "网关正在切换运行代次");
+            ensure!(
+                connection.flag(PG_SHARED, None).await?,
+                "网关正在切换运行代次"
+            );
             check_lease(connection, backend, lease).await
         }
         Backend::Mysql => {
-            ensure!(flag(connection, MYSQL_GATE).await?, "网关正在切换运行代次");
+            ensure!(
+                connection.flag(MYSQL_GATE, None).await?,
+                "网关正在切换运行代次"
+            );
             check_lease(connection, backend, lease).await?;
             for slot in 0..MYSQL_SLOTS {
-                if slot_flag(connection, MYSQL_SLOT, slot).await? {
+                if connection.flag(MYSQL_SLOT, Some(slot)).await? {
                     ensure!(
-                        flag(connection, MYSQL_RELEASE).await?,
+                        connection.flag(MYSQL_RELEASE, None).await?,
                         "释放网关会话准入锁失败"
                     );
                     return Ok(());
@@ -78,19 +84,17 @@ pub(super) async fn enter(
 }
 
 async fn check_lease(
-    connection: &mut AnyConnection,
+    connection: &mut impl RuntimeConnection,
     backend: Backend,
     lease: &GatewayLease,
 ) -> Result<()> {
     let condition = active_condition(backend);
     let sql = format!("SELECT generation FROM gateway_runtime_lease WHERE {condition}");
-    let active = sqlx::query_scalar::<_, i64>(&sql)
-        .bind(&lease.instance_id)
-        .bind(lease.generation)
-        .fetch_optional(connection)
+    let active = connection
+        .active_lease(&sql, &lease.instance_id, lease.generation)
         .await
         .context("校验网关会话租约失败")?;
-    ensure!(active.is_some(), "网关运行代次已失效");
+    ensure!(active, "网关运行代次已失效");
     Ok(())
 }
 

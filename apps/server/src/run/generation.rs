@@ -1,0 +1,271 @@
+//! 按活动网关代次创建并回收所有监听、业务任务和持久化状态。
+
+use super::{
+    RunArgs, bootstrap,
+    gateway_ha::LeaseGuard,
+    ingress::{self, IngressListeners, dedicated_ports},
+    relay_args,
+    supervisor::Recovery,
+};
+use crate::metrics;
+use anyhow::{Context, Result, ensure};
+use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
+use tokio::{net::TcpListener, sync::oneshot};
+use tunnel_gateway as gateway;
+use tunnel_management as admin;
+use tunnel_session as state;
+
+pub(super) async fn run(
+    args: RunArgs,
+    gateway_lease: &mut Option<LeaseGuard>,
+    mut shutdown: Pin<&mut impl Future<Output = Result<()>>>,
+    recovery: Recovery,
+    cancellation: &mut Option<oneshot::Sender<()>>,
+) -> Result<()> {
+    let RunArgs {
+        database,
+        gateway_ha,
+        bootstrap,
+        host,
+        gateway: gateway_addr,
+        control,
+        hooks,
+        device_web,
+        relay,
+        enroll,
+        enrollment_client_ca,
+        quic_relay,
+        kcp_relay,
+        tcp_relay,
+        ws_tls_relay,
+        relay_tuning,
+        p2p_probe,
+        p2p_advertise,
+        http_proxy,
+        https_proxy,
+        tcpmux_proxy,
+        https_terminate,
+        https_http3,
+        https_identity_pem,
+        public_listen_always,
+        public_trusted_proxy_ip,
+        native_trusted_proxy_ip,
+        native_bind,
+        native_ports,
+        native_max_ports_per_provider,
+        admin: admin_addr,
+        admin_secure_cookie,
+        rotation_auth_file,
+        metrics,
+        flow_journal,
+        flow_batch_devices,
+        web,
+    } = args;
+    let relay_transport = relay_tuning.transport();
+    relay_transport.validate()?;
+    let public_trusted_proxies = gateway::TrustedProxyPeers::new(public_trusted_proxy_ip)?;
+    let native_trusted_proxies = gateway::TrustedProxyPeers::new(native_trusted_proxy_ip)?;
+    ensure!(admin_addr.ip().is_loopback(), "管理后台只能绑定回环地址");
+    let mut endpoints = Vec::from([
+        ("业务访问", Some(gateway_addr)),
+        ("控制", Some(control)),
+        ("WSS 中继", Some(relay)),
+        ("注册", enroll),
+        ("管理", Some(admin_addr)),
+        ("指标", metrics.address()),
+        ("QUIC 中继", quic_relay),
+        ("KCP 中继", kcp_relay),
+        ("TCP/TLS 中继", tcp_relay),
+        ("WS 内层 TLS 中继", ws_tls_relay),
+        ("P2P 探测", p2p_probe),
+        ("HTTP 代理", http_proxy),
+        ("HTTPS 透传", https_proxy),
+        ("HTTP CONNECT", tcpmux_proxy),
+        ("HTTPS 终止", https_terminate),
+    ]);
+    endpoints.extend(hooks.reserved_endpoints());
+    endpoints.extend(device_web.reserved_endpoints());
+    // 预留钩子端口，避免原生映射在本地插件不可用时占用其监听端口
+    let mut reserved_ports = dedicated_ports(&endpoints)?;
+    ingress::reserve_http3_port(
+        &mut reserved_ports,
+        https_http3,
+        [quic_relay, kcp_relay, p2p_probe],
+    )?;
+    let hooks = hooks.build()?;
+    bootstrap.validate(enroll.is_some(), enrollment_client_ca.is_some())?;
+    let data = database.data.clone();
+    let _sqlite_gateway = if matches!(database.database, crate::Driver::Sqlite) {
+        Some(tunnel_storage_sqlite::lock_gateway(&data).await?)
+    } else {
+        None
+    };
+    let history_node = gateway_ha.node().map(str::to_owned);
+    let Some(db) = gateway_ha
+        .open(
+            database,
+            gateway_lease,
+            shutdown.as_mut(),
+            recovery,
+            cancellation,
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let bootstrap::DeploymentSecurity {
+        pki_path,
+        issuer,
+        root,
+        enrollment_client_ca,
+        token,
+        notification_cipher,
+        managed,
+    } = bootstrap
+        .load(&db, &data, enroll.is_some(), enrollment_client_ca)
+        .await?;
+    let notification_worker = notification_cipher
+        .clone()
+        .map(tunnel_notifications::NotificationWorker::load)
+        .transpose()?;
+    let notification_templates = notification_worker
+        .as_ref()
+        .map(tunnel_notifications::NotificationWorker::templates);
+    let rotation_authorization = admin::RotationAuthorization::load(rotation_auth_file).await?;
+    let material_rotation = admin::MaterialRotation::load(
+        Some((&pki_path, issuer.fingerprint(), root.as_str())),
+        data.clone(),
+        host.clone(),
+        notification_cipher.clone(),
+        managed,
+        token.status(),
+    )?;
+    let rotation = admin::GatewayRotation::load(
+        data.join("gateway"),
+        host,
+        root,
+        issuer.clone(),
+        enrollment_client_ca,
+    )
+    .await?;
+    let metrics = metrics
+        .bind(gateway_lease.as_ref().map(LeaseGuard::readiness))
+        .await?;
+    let ws_tls_relay_endpoint = ws_tls_relay.or(device_web.address());
+    let ingress = IngressListeners::bind(gateway_addr, control, relay, enroll, device_web).await?;
+    let management = TcpListener::bind(admin_addr)
+        .await
+        .context("绑定管理入口")?;
+    let public_config = gateway::PublicListenerConfig {
+        http: http_proxy,
+        https: https_proxy,
+        tcpmux: tcpmux_proxy,
+        termination: https_terminate.zip(https_identity_pem.clone()),
+        http3: https_http3.zip(https_identity_pem),
+    };
+    let mut public = gateway::PublicListeners::configure(public_config, public_listen_always)
+        .await?
+        .with_trusted_proxies(public_trusted_proxies);
+    let rx = rotation.subscribe();
+    let relay_tls = rx.borrow().clone();
+    let relay_listeners = gateway::RelayListeners::bind_with_tuning(
+        quic_relay,
+        kcp_relay,
+        &relay_tls,
+        relay_transport,
+        relay_tuning.relay_quic_max_streams,
+    )
+    .await?;
+    let stream_relays = gateway::StreamRelayListeners::bind(tcp_relay, ws_tls_relay).await?;
+    let (p2p, probe_socket) =
+        gateway::P2pIngress::bind_managed(p2p_probe, p2p_advertise, data.clone()).await?;
+    let mut state = state::State::new(db, issuer.clone());
+    state.history.set_gateway_node(history_node);
+    relay_tuning.apply(&mut state);
+    relay_args::enable_protocols(
+        &mut state,
+        [tcp_relay, kcp_relay, quic_relay, ws_tls_relay_endpoint],
+    )?;
+    let state = Arc::new(state);
+    let journal = admin::initialize_history(&state, flow_journal, flow_batch_devices).await?;
+    state.restore_route_bandwidth().await?;
+    state
+        .p2p_enabled
+        .store(p2p.enabled(), std::sync::atomic::Ordering::Relaxed);
+    let native = ingress::native_ingress(
+        native_bind,
+        native_ports,
+        &reserved_ports,
+        native_max_ports_per_provider,
+        hooks.clone(),
+        native_trusted_proxies,
+    );
+    native.restore(&state).await?;
+    public.initialize(state.clone(), hooks.clone()).await?;
+    let public_endpoints = public.endpoints.clone();
+    admin::recover_public_configuration(&state, &public_endpoints).await?;
+    let management_router = admin::router(state.clone(), native.clone(), web)
+        .layer(axum::Extension(hooks.clone()))
+        .layer(axum::Extension(admin::AdminCookiePolicy::new(
+            admin_secure_cookie,
+        )))
+        .layer(axum::Extension(notification_cipher))
+        .layer(axum::Extension(notification_templates))
+        .layer(axum::Extension(rotation_authorization))
+        .layer(axum::Extension(rotation.clone()))
+        .layer(axum::Extension(public_endpoints.clone()))
+        .layer(axum::Extension(token.status()))
+        .layer(axum::Extension(material_rotation.clone()));
+    let management_router = match &journal {
+        Some(journal) => management_router.layer(axum::Extension(journal.clone())),
+        None => management_router,
+    };
+    ingress.report(management.local_addr()?)?;
+    let (stop_metrics, metrics_shutdown) = oneshot::channel();
+    let mut metrics = std::pin::pin!(metrics::Listener::run_optional(
+        metrics,
+        state.clone(),
+        native.clone(),
+        public_endpoints,
+        metrics_shutdown,
+    ));
+    let mut metrics_finished = false;
+    let result = tokio::select! {
+        result = ingress.run(state.clone(), rx.clone(), p2p.clone(), token.clone(), hooks.clone()) => result,
+        result = p2p.run(probe_socket) => result,
+        result = relay_listeners.run_with_hooks(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
+        result = native.run_health() => result,
+        result = stream_relays.run(state.clone(), rx, token.clone(), hooks.clone()) => result,
+        _ = token.run_reload() => Ok(()),
+        result = public.run_with_hooks(state.clone(), hooks) => result,
+        result = &mut metrics => {
+            metrics_finished = true;
+            result
+        },
+        result = axum::serve(management, management_router.into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
+        _ = admin::run_history(state.clone(), journal.clone()) => Ok(()),
+        _ = state.db.run_sqlite_checkpoint() => Ok(()),
+        _ = admin::run_mapping_changes(state.clone(), native.clone()) => Ok(()),
+        _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone()) => Ok(()),
+        result = shutdown.as_mut() => result,
+        _ = rotation.clone().run(&state.db) => Ok(()),
+        _ = material_rotation.run(&state.db) => Ok(()),
+    };
+    if let Some(lease) = gateway_lease.as_ref() {
+        lease.start_draining();
+    }
+    let _ = stop_metrics.send(());
+    let drain_metrics = async {
+        if !metrics_finished && let Err(error) = metrics.await {
+            tracing::warn!(%error, "关闭指标入口失败");
+        }
+    };
+    let _ = tokio::join!(
+        drain_metrics,
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            admin::flush_history(&state, journal.as_ref())
+        )
+    );
+    result
+}

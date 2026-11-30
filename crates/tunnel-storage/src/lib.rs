@@ -22,7 +22,9 @@ pub use private_access::grants::{GrantTarget, PrivateGrant, PrivateGrantInput};
 pub mod protocol_catalog;
 mod public_ingress;
 pub use private_access::authorize_private;
+mod repository;
 mod resources;
+mod rotation_authorization;
 mod row;
 pub use mappings::lifecycle::{ChangePhase, MappingAssignment, MappingChange};
 pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
@@ -72,6 +74,7 @@ pub struct Database {
     sqlite_read_pool: Option<AnyPool>,
     sqlite_writer: Option<Arc<WriteQueue>>,
     backend: Backend,
+    repository: repository::Repository,
     _sqlite_runtime_lock: Option<std::fs::File>,
 }
 

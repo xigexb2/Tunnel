@@ -46,10 +46,23 @@ pub(super) async fn record_loaded(
     publisher: &dyn ManagedMaterialPublisher,
     code: &'static str,
 ) -> Result<()> {
-    if operation.target_generation.as_deref() == Some(publisher.active_digest()) {
-        db.record_material_progress(operation, Progress::state("succeeded", Some(code)))
-            .await?;
-    }
+    let target = operation.target_generation.as_deref();
+    let progress = if target == Some(publisher.active_digest()) {
+        Progress::state("succeeded", Some(code))
+    } else {
+        let selected = db.bootstrap_binding().await?;
+        if selected
+            .as_ref()
+            .and_then(|binding| binding.material_digest.as_deref())
+            == target
+            && target.is_some()
+        {
+            return Ok(());
+        }
+        // 只有进程确实加载过目标代次才确认生效，后续记录不能替代运行回执。
+        Progress::state("needs_attention", Some("managed_generation_superseded"))
+    };
+    db.record_material_progress(operation, progress).await?;
     Ok(())
 }
 

@@ -5,6 +5,7 @@ mod catalog;
 mod cipher;
 mod delivery;
 mod health;
+mod job_events;
 mod observation;
 pub use observation::QuotaObservation;
 mod policy;
@@ -13,6 +14,7 @@ mod rewrap;
 mod schema;
 
 pub use cipher::NotificationCipher;
+pub(crate) use job_events::SCHEMA as JOB_EVENT_SCHEMA;
 pub use policy::{AlertGroup, MetricThreshold, QuietHours, RulePolicy};
 pub use rewrap::{RewrapBatch, RewrapValidation};
 pub(crate) use schema::RULE_POLICY_SCHEMA;

@@ -5,6 +5,7 @@ mod bandwidth;
 mod handshake;
 mod identity;
 mod probe;
+pub(super) mod report_queue;
 mod stun;
 mod traffic;
 
@@ -43,6 +44,7 @@ pub(super) struct Direct {
     expires: i64,
     provider: bool,
     report: bool,
+    replay: bool,
     select_path: bool,
     bandwidth: Option<tunnel_protocol::p2p::BandwidthPolicy>,
 }
@@ -141,7 +143,7 @@ pub(super) async fn provide(
     })
     .await
     .context("XTCP 提供端协商超时")??;
-    direct.bridge(tcp).await
+    direct.bridge(tcp, None).await
 }
 
 fn endpoint(socket: UdpSocket, server: Option<quinn::ServerConfig>) -> Result<Endpoint> {
@@ -163,9 +165,12 @@ async fn commit(
     report: bool,
 ) -> Result<Direct> {
     wire::send(&mut control, &Request::P2pReady).await?;
-    let (expires, select_path) = match wire::receive(&mut control).await? {
-        Response::P2pCommitted { expires_at } => (expires_at, false),
-        Response::P2pSelectDirect { expires_at } if !provider => (expires_at, true),
+    let (expires, select_path, replay) = match wire::receive(&mut control).await? {
+        Response::P2pCommitted { expires_at } => (expires_at, false, false),
+        Response::P2pSelectDirect { expires_at } if !provider => (expires_at, true, false),
+        Response::P2pSelectDirectWithReport { expires_at } if !provider && report => {
+            (expires_at, true, true)
+        }
         _ => bail!("服务端未提交直连路径"),
     };
     let _ = deadline(expires)?;
@@ -178,13 +183,14 @@ async fn commit(
         expires,
         provider,
         report,
+        replay,
         select_path,
         bandwidth: None,
     })
 }
 
 impl Direct {
-    pub(super) async fn bridge(self, mut tcp: TcpStream) -> Result<()> {
+    pub(super) async fn bridge(self, mut tcp: TcpStream, config: Option<&Config>) -> Result<()> {
         let Direct {
             access_id,
             endpoint,
@@ -194,11 +200,13 @@ impl Direct {
             expires,
             provider,
             report,
+            replay,
             select_path,
             bandwidth,
         } = self;
         let counters = traffic::Counts::default();
         let sending = report.then_some(&counters);
+        let mut replay_until = None;
         let result = async {
             if select_path {
                 // 此时当前连接已经选择直连，确认过程超时也不会开启中继。
@@ -208,6 +216,9 @@ impl Direct {
                 )
                 .await
                 .context("向网关确认直连超时")??;
+            }
+            if replay {
+                replay_until = report_queue::grant(&mut control).await?;
             }
             let signal = traffic::signal(&mut control, expires, sending);
             tokio::pin!(signal);
@@ -240,11 +251,18 @@ impl Direct {
             }
         }
         .await;
-        if result.is_ok()
-            && report
-            && let Err(error) = traffic::finish(&mut control, &counters).await
-        {
-            tracing::debug!(%error, "XTCP 末次流量未确认");
+        if result.is_ok() && report {
+            let counts = counters.snapshot();
+            let queued = match config.zip(replay_until) {
+                Some((config, until)) => {
+                    report_queue::persist(config, access_id, until, counts).await
+                }
+                None => None,
+            };
+            match traffic::finish(&mut control, counts).await {
+                Ok(()) => report_queue::acknowledge(queued).await,
+                Err(error) => tracing::debug!(%error, "XTCP 末次流量未确认"),
+            }
         }
         if result.is_ok() && provider {
             // 仅正常流结束时发送明确关闭帧，区分提供端掉线或被吊销。

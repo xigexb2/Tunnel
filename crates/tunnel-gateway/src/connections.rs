@@ -27,7 +27,6 @@ mod websocket;
 
 pub(super) use admission::ConnectionLimits;
 pub use web_host::WebHost;
-
 struct Negotiated {
     socket: Socket,
     path: String,
@@ -220,6 +219,18 @@ pub(super) async fn accept(
         .min(server_expires)
         .min(oidc_expiry.unwrap_or(i64::MAX));
     match request {
+        Request::P2pTrafficReplay {
+            access_id,
+            sampled_at_ms,
+            bytes_up,
+            bytes_down,
+        } if path == CONTROL => {
+            p2p::replay::submit(
+                (&state, socket, device, expires),
+                (access_id, sampled_at_ms, bytes_up, bytes_down),
+            )
+            .await
+        }
         Request::PublishMapping { .. } if path == CONTROL => {
             wire::send(
                 &mut socket,
@@ -294,6 +305,7 @@ pub(super) async fn accept(
                 trust,
                 p2p::VisitCapabilities {
                     report_traffic: capabilities.p2p_traffic,
+                    replay_traffic: capabilities.p2p_traffic_replay,
                     select_path: capabilities.p2p_path_selection,
                     attempt: capabilities.p2p_attempt,
                 },

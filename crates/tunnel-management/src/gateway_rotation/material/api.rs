@@ -2,8 +2,11 @@
 
 use super::{MaterialRotation, TRANSPORT_TOKEN, TRUST, WRAPPING};
 use crate::{
-    Api, ApiError, accounts, failure,
-    gateway_rotation::api::{validate_key, verify_admin},
+    Api, ApiError, failure,
+    gateway_rotation::{
+        api::validate_key,
+        authorization::{Resource, RotationAuthorization, rotation_account},
+    },
 };
 use axum::{
     Extension, Json, Router,
@@ -14,7 +17,6 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tunnel_authorization::Permission;
 use tunnel_session::State;
 use tunnel_storage::material_rotation::Request;
 
@@ -33,6 +35,7 @@ struct Queue {
     idempotency_key: String,
     confirmed: bool,
     password: String,
+    verification_code: String,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +46,7 @@ struct Action {
     #[serde(default)]
     confirmed: bool,
     password: String,
+    verification_code: String,
 }
 
 async fn status(
@@ -50,7 +54,7 @@ async fn status(
     Extension(material): Extension<Arc<MaterialRotation>>,
     headers: HeaderMap,
 ) -> Api {
-    accounts::auth(&state, &headers, Permission::Accounts).await?;
+    rotation_account(&state, &headers).await?;
     let wrapping = material.versioned_cipher().map(|(cipher, key_count)| {
         json!({
             "generation": cipher.active_id(), "key_count": key_count,
@@ -76,28 +80,48 @@ async fn status(
 async fn queue(
     AppState(state): AppState<Arc<State>>,
     Extension(material): Extension<Arc<MaterialRotation>>,
+    Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
     Json(input): Json<Queue>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let account = rotation_account(&state, &headers).await?;
     validate_key(&input.idempotency_key)?;
     if !(1..=64).contains(&input.expected_generation.len()) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "预期材料代次无效"));
     }
-    let actor = verify_admin(&state, &headers, input.password).await?;
     let (resource, action) = select(&material, &input.resource, &input.action, input.confirmed)?;
+    authorization
+        .verify(
+            &state,
+            &headers,
+            &account,
+            permission_for(resource)?,
+            input.password,
+            &input.verification_code,
+        )
+        .await?;
     enqueue(
         &state,
         &material,
         Request {
             resource,
             action,
-            actor: &actor,
+            actor: &account.username,
             request_key: &input.idempotency_key,
             source: "manual",
             expected_generation: &input.expected_generation,
         },
     )
     .await
+}
+
+fn permission_for(resource: &str) -> Result<Resource, ApiError> {
+    match resource {
+        TRUST => Ok(Resource::PkiTrust),
+        WRAPPING => Ok(Resource::WrappingKey),
+        TRANSPORT_TOKEN => Ok(Resource::TransportToken),
+        _ => Err(ApiError(StatusCode::BAD_REQUEST, "材料轮换资源无效")),
+    }
 }
 
 fn select(
@@ -123,17 +147,28 @@ fn select(
 async fn action(
     AppState(state): AppState<Arc<State>>,
     Extension(material): Extension<Arc<MaterialRotation>>,
+    Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
     Path(id): Path<uuid::Uuid>,
     Json(input): Json<Action>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let actor = verify_admin(&state, &headers, input.password).await?;
+    let account = rotation_account(&state, &headers).await?;
     let operation = state
         .db
         .material_rotation(&id.to_string())
         .await
         .map_err(failure)?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "材料轮换记录不存在"))?;
+    authorization
+        .verify(
+            &state,
+            &headers,
+            &account,
+            permission_for(&operation.resource)?,
+            input.password,
+            &input.verification_code,
+        )
+        .await?;
     match input.action.as_str() {
         "cancel" => {
             if operation.status != "cancelled"
@@ -162,7 +197,7 @@ async fn action(
                 Request {
                     resource,
                     action,
-                    actor: &actor,
+                    actor: &account.username,
                     request_key: key,
                     source: "manual",
                     expected_generation: &operation.expected_generation,

@@ -1,6 +1,6 @@
 //! 共享数据库协调单活动网关，业务连接与取得的租约代次绑定
 
-mod sessions;
+pub(crate) mod sessions;
 
 use super::fence;
 use crate::{Backend, Database};
@@ -64,10 +64,11 @@ impl Database {
 
     /// 业务 SQL 从带有围栏的会话执行，候选可继续使用原连接池续租
     pub async fn enter_gateway(&mut self, lease: &GatewayLease) -> Result<()> {
+        self.repository.enter_gateway(lease);
         let backend = self.backend;
         let lease = lease.clone();
         self.pool = AnyPoolOptions::new()
-            .max_connections(RUNTIME_CONNECTIONS)
+            .max_connections(RUNTIME_CONNECTIONS - crate::repository::EXTERNAL_CONNECTIONS)
             .acquire_timeout(Duration::from_secs(4))
             .idle_timeout(Duration::from_secs(5))
             .after_connect(move |connection, _| {
@@ -77,6 +78,9 @@ impl Database {
                         .await
                         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
                     super::transfer::ensure_startable(connection)
+                        .await
+                        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+                    super::maintenance::recovery::ensure_inactive(connection)
                         .await
                         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
                     sessions::enter(connection, backend, &lease)

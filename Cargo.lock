@@ -4379,11 +4379,14 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "croner",
+ "data-encoding",
  "futures-util",
  "rand_core 0.6.4",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "tokio",
  "tower-http",
  "tracing",
@@ -4395,6 +4398,7 @@ dependencies = [
  "tunnel-session",
  "tunnel-storage",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

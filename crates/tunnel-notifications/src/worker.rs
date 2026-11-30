@@ -1,8 +1,8 @@
 //! 领取、重试与发送之间以持久化租约隔离，取消时由租约自然回收
 
 use crate::{
-    Notice, SendResult, database_health, destination::Destination, email, http_sender, observation,
-    templates::Templates,
+    Notice, NotificationTemplates, SendResult, database_health, destination::Destination, email,
+    http_sender, is_email, observation,
 };
 use anyhow::Result;
 use std::{future::pending, sync::Arc, time::Duration};
@@ -31,7 +31,7 @@ const HOUSEKEEPING: Duration = Duration::from_secs(300);
 pub struct NotificationWorker {
     destination: Destination,
     cipher: Arc<NotificationCipher>,
-    templates: Templates,
+    templates: Arc<NotificationTemplates>,
 }
 
 impl NotificationWorker {
@@ -39,8 +39,13 @@ impl NotificationWorker {
         Ok(Self {
             destination: Destination::load()?,
             cipher,
-            templates: Templates::load()?,
+            templates: Arc::new(NotificationTemplates::load()?),
         })
+    }
+
+    /// 返回与当前投递流程一致的模板快照。
+    pub fn templates(&self) -> Arc<NotificationTemplates> {
+        self.templates.clone()
     }
 
     pub async fn run_optional(worker: Option<Self>, state: Arc<State>, native: Arc<NativeIngress>) {
@@ -161,7 +166,7 @@ impl NotificationWorker {
             return SendResult::Failed("channel_secret_unavailable");
         };
         let kind = channel.kind.as_str();
-        let Ok((title, body)) = self.templates.render(is_email(kind), notice) else {
+        let Ok((title, body)) = self.templates.render(kind, notice) else {
             return SendResult::Failed("invalid_template_output");
         };
         let notice = &Notice {
@@ -188,10 +193,6 @@ impl NotificationWorker {
             }
         }
     }
-}
-
-fn is_email(kind: &str) -> bool {
-    matches!(kind, "email" | "smtp")
 }
 
 fn classify(lease: &ClaimedDelivery, result: SendResult, now: i64) -> DeliveryOutcome {

@@ -60,7 +60,7 @@ pub(super) async fn forward(
                 .await
                 {
                     Ok(direct) if probe.ready() => {
-                        let result = direct.bridge(tcp).await;
+                        let result = direct.bridge(tcp, Some(config)).await;
                         if result.is_err() {
                             probe.failed();
                         }

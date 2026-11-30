@@ -1,13 +1,14 @@
 //! 周期采样仅产生业务摘要，支持可重复推进的故障与恢复状态
 
 use anyhow::Result;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio::time::{MissedTickBehavior, interval};
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_storage::notifications::{AlertObservation, AlertRule};
 
 mod flow_backlog;
+mod job_events;
 mod native_health;
 mod quota;
 mod runtime;
@@ -25,7 +26,6 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>) {
     let mut quotas = Cursor::default();
     let mut targets = Cursor::default();
     let mut flow = None;
-    let mut jobs = None;
     let mut gateway = [None, None];
     let mut runtime = runtime::Windows::default();
     loop {
@@ -39,7 +39,7 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>) {
             quota::observe(&state, &mut quotas, now),
             native_health::observe(&state, &native, &mut targets, now),
             flow_backlog::observe(&state, &mut flow, now),
-            observe_jobs(&state, &mut jobs, now),
+            job_events::observe(&state, now),
             observe_gateway(&state, &mut gateway, now),
             runtime.observe(&state, now),
         );
@@ -232,38 +232,6 @@ async fn observe_xtcp(state: &State, cursor: &mut Cursor, now: i64) -> Result<()
         }
         cursor.finish(rule);
         remaining -= count;
-    }
-    Ok(())
-}
-
-async fn observe_jobs(state: &State, cursor: &mut Option<String>, now: i64) -> Result<()> {
-    let rules = state
-        .db
-        .notification_rules_for_kind("job_failed", cursor.as_deref(), BATCH)
-        .await?;
-    if rules.is_empty() {
-        *cursor = None;
-        return Ok(());
-    }
-    let mut jobs = HashMap::new();
-    for run in state.db.job_runs(100).await? {
-        if matches!(run.status.as_str(), "failed" | "success" | "interrupted") {
-            jobs.entry(run.job_id).or_insert(run.status != "success");
-        }
-    }
-    for rule in rules {
-        for (id, active) in &jobs {
-            if rule.resource.as_ref().is_none_or(|resource| resource == id) {
-                state
-                    .db
-                    .observe_alert(
-                        &rule,
-                        &event_record(&rule, id, *active, now, "定时任务执行失败", "定时任务恢复"),
-                    )
-                    .await?;
-            }
-        }
-        *cursor = Some(rule.id);
     }
     Ok(())
 }

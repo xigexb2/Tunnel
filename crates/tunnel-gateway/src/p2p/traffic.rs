@@ -8,9 +8,13 @@ use anyhow::{Result, bail, ensure};
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until, timeout};
 use tunnel_pki as pki;
-use tunnel_protocol::{Request, Response, bandwidth::BandwidthLimits, p2p::TRAFFIC_INTERVAL};
+use tunnel_protocol::{
+    Request, Response,
+    bandwidth::BandwidthLimits,
+    p2p::{TRAFFIC_INTERVAL, TRAFFIC_MAX_BYTES},
+};
 use tunnel_session::{State, history::now_ms};
-use tunnel_storage::history::DirectTransfer;
+use tunnel_storage::history::{DirectReportGrant, DirectTransfer};
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
@@ -55,11 +59,11 @@ impl<'a> Report<'a> {
         }
     }
 
-    async fn open(&mut self, state: &State) -> Result<()> {
+    async fn open(&mut self, state: &State, replay: Option<DirectReportGrant<'_>>) -> Result<()> {
         if !self.opened {
             timeout(
                 SIGNAL_TIMEOUT,
-                state.db.open_direct_transfer(&self.transfer),
+                state.db.open_direct_transfer(&self.transfer, replay),
             )
             .await??;
             self.opened = true;
@@ -88,13 +92,12 @@ impl<'a> Report<'a> {
             self.last = Some(now);
         }
         // 累计值以单流的运行期限限制在可汇总范围，避免恶意值使报表溢出。
-        const MAX_BYTES: u64 = 128 * 1024 * 1024 * 1024 * 1024;
         ensure!(
-            bytes_up <= MAX_BYTES && bytes_down <= MAX_BYTES,
+            bytes_up <= TRAFFIC_MAX_BYTES && bytes_down <= TRAFFIC_MAX_BYTES,
             "单条直连流量超出范围"
         );
         let persisted = async {
-            self.open(state).await?;
+            self.open(state, None).await?;
             timeout(
                 SIGNAL_TIMEOUT,
                 state.db.record_direct_traffic(
@@ -128,12 +131,33 @@ pub(super) async fn run(
     visitor: &mut Socket,
     provider: &mut Socket,
     peers: &[ControlIdentity; 2],
-    limit: i64,
-    mut expires_at: i64,
+    (limit, mut expires_at): (i64, i64),
     mut report: Report<'_>,
+    replay_traffic: bool,
 ) -> Result<()> {
-    if let Err(error) = report.open(state).await {
+    let replay_until =
+        replay_traffic.then(|| pki::now().saturating_add(super::replay::RETENTION_SECS));
+    let opening = report
+        .open(
+            state,
+            replay_until.map(|until| DirectReportGrant {
+                visitor: &peers[0].device,
+                deadline_ms: until.saturating_mul(1_000),
+                limit_ms: limit.saturating_mul(1_000),
+            }),
+        )
+        .await;
+    if let Err(error) = &opening {
         tracing::warn!(%error, access_id = %report.transfer.access_id, "XTCP 流量水位未建立");
+    }
+    if replay_traffic {
+        send(
+            visitor,
+            &Response::P2pReportGrant {
+                replay_until: replay_until.filter(|_| opening.is_ok()),
+            },
+        )
+        .await?;
     }
     let mut renew_at = Instant::now() + RENEW_AFTER;
     let mut provider_closed = false;

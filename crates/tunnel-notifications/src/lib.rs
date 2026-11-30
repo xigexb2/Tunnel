@@ -10,6 +10,7 @@ mod observation;
 mod templates;
 mod worker;
 
+pub use templates::NotificationTemplates;
 pub use worker::NotificationWorker;
 
 use anyhow::{Result, bail};
@@ -38,6 +39,10 @@ struct Notice<'a> {
     resource: &'a str,
     event_type: &'a str,
     severity: &'a str,
+}
+
+fn is_email(kind: &str) -> bool {
+    matches!(kind, "email" | "smtp")
 }
 
 enum SendResult {

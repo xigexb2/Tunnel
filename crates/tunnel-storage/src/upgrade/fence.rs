@@ -1,6 +1,6 @@
 //! 迁移期间关闭新会话准入，只有排空已获准的写连接才能修改数据库结构。
 
-use super::ledger;
+use super::{connection::RuntimeConnection, ledger};
 use anyhow::{Context, Result, ensure};
 use sqlx::AnyConnection;
 use std::{
@@ -85,7 +85,7 @@ const MYSQL_RELEASE_GATE: &str =
     "SELECT CAST(RELEASE_LOCK(CONCAT('xigexb-tunnel:g:',MD5(DATABASE()))) AS SIGNED)";
 
 pub(super) async fn lock_migration_gate(
-    connection: &mut AnyConnection,
+    connection: &mut impl RuntimeConnection,
     backend: Backend,
 ) -> Result<()> {
     let statement = match backend {
@@ -95,7 +95,7 @@ pub(super) async fn lock_migration_gate(
     };
     let mut attempts = 0;
     loop {
-        if flag(connection, statement).await? {
+        if connection.flag(statement, None).await? {
             return Ok(());
         }
         attempts += 1;
@@ -147,19 +147,20 @@ pub(super) async fn lock_schema(
     Ok(())
 }
 
-pub(super) async fn enter_runtime(connection: &mut AnyConnection, backend: Backend) -> Result<()> {
+pub(crate) async fn enter_runtime(
+    connection: &mut impl RuntimeConnection,
+    backend: Backend,
+) -> Result<()> {
     configure_external_runtime(connection, backend).await?;
     match backend {
         Backend::Sqlite => return Ok(()),
         Backend::Postgres => ensure!(
-            flag(connection, POSTGRES_RUNTIME).await?,
+            connection.flag(POSTGRES_RUNTIME, None).await?,
             "PostgreSQL 正在升级"
         ),
         Backend::Mysql => {
             // 先限制空闲会话寿命，暂停的进程不会无限期持有准入锁。
-            sqlx::query("SET SESSION wait_timeout=12")
-                .execute(&mut *connection)
-                .await?;
+            connection.statement("SET SESSION wait_timeout=12").await?;
             lock_migration_gate(connection, backend).await?;
         }
     }
@@ -168,20 +169,15 @@ pub(super) async fn enter_runtime(connection: &mut AnyConnection, backend: Backe
         // 槽锁与实际执行业务 SQL 的会话同寿命，连接中断时由数据库释放。
         let mut available = false;
         for slot in 0..MYSQL_SLOTS {
-            let taken: Option<i64> = sqlx::query_scalar(
-                "SELECT CAST(GET_LOCK(CONCAT('xigexb-tunnel:r:',MD5(DATABASE()),':',?),0) AS SIGNED)",
-            )
-            .bind(slot)
-            .fetch_one(&mut *connection)
-            .await?;
-            if taken == Some(1) {
+            let statement = "SELECT CAST(GET_LOCK(CONCAT('xigexb-tunnel:r:',MD5(DATABASE()),':',?),0) AS SIGNED)";
+            if connection.flag(statement, Some(slot)).await? {
                 available = true;
                 break;
             }
         }
         ensure!(available, "MySQL 运行连接锁槽已满");
         ensure!(
-            flag(connection, MYSQL_RELEASE_GATE).await?,
+            connection.flag(MYSQL_RELEASE_GATE, None).await?,
             "释放 MySQL 会话准入锁失败"
         );
     }
@@ -189,7 +185,7 @@ pub(super) async fn enter_runtime(connection: &mut AnyConnection, backend: Backe
 }
 
 async fn configure_external_runtime(
-    connection: &mut AnyConnection,
+    connection: &mut impl RuntimeConnection,
     backend: Backend,
 ) -> Result<()> {
     let statements: &[&str] = match backend {
@@ -202,8 +198,8 @@ async fn configure_external_runtime(
         ],
     };
     for statement in statements {
-        sqlx::query(statement)
-            .execute(&mut *connection)
+        connection
+            .statement(statement)
             .await
             .context("配置数据库业务会话锁等待失败")?;
     }
@@ -211,8 +207,5 @@ async fn configure_external_runtime(
 }
 
 async fn flag(connection: &mut AnyConnection, query: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar::<_, Option<i64>>(query)
-        .fetch_one(connection)
-        .await?
-        == Some(1))
+    Ok(connection.flag(query, None).await?)
 }

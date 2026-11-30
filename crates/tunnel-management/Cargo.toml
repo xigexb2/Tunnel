@@ -13,15 +13,19 @@ axum.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"
 croner = "5.0.1"
+data-encoding = "2.11.1"
 futures-util.workspace = true
 rand_core.workspace = true
+ring = "0.17"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+subtle = "2"
 tokio.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+zeroize = "1"
 tunnel-authorization = { path = "../tunnel-authorization" }
 tunnel-gateway = { path = "../tunnel-gateway" }
 tunnel-notifications = { path = "../tunnel-notifications" }

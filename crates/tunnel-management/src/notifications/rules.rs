@@ -49,7 +49,7 @@ pub(super) async fn create(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    validate_scope(&state, &account, &change).await?;
+    validate_change(&state, &account, &change).await?;
     let rule = updated(account.username, Uuid::new_v4().to_string(), 1, change);
     state
         .db
@@ -71,7 +71,7 @@ pub(super) async fn update(
     if change.policy.is_none() && previous.event_type == change.event_type {
         change.policy = Some(previous.policy);
     }
-    validate_scope(&state, &account, &change).await?;
+    validate_change(&state, &account, &change).await?;
     let revision = change
         .revision
         .ok_or_else(|| bad_request("需提供规则版本"))?;
@@ -118,7 +118,7 @@ async fn required(state: &State, owner: &str, id: &str) -> Result<AlertRule, Api
         .ok_or_else(|| store_error(NotificationStoreError::NotFound.into()))
 }
 
-async fn validate_scope(
+async fn validate_change(
     state: &State,
     account: &tunnel_storage::Account,
     change: &Change,
@@ -126,9 +126,24 @@ async fn validate_scope(
     if let Some(policy) = &change.policy {
         policy.validate(&change.event_type).map_err(store_error)?;
     }
-    match change.event_type.as_str() {
+    validate_scope(
+        state,
+        account,
+        &change.event_type,
+        change.resource.as_deref(),
+    )
+    .await
+}
+
+pub(super) async fn validate_scope(
+    state: &State,
+    account: &tunnel_storage::Account,
+    event_type: &str,
+    resource: Option<&str>,
+) -> Result<(), ApiError> {
+    match event_type {
         "device_offline" | "certificate_expiry" => {
-            if let Some(id) = &change.resource {
+            if let Some(id) = resource {
                 validate_id(id)?;
                 let devices = state
                     .db
@@ -141,7 +156,7 @@ async fn validate_scope(
             }
         }
         "mapping_apply_failed" | "native_target_unhealthy" => {
-            if let Some(path) = &change.resource {
+            if let Some(path) = resource {
                 tunnel_protocol::validate_path(path).map_err(|_| bad_request("映射路径无效"))?;
                 let row = state
                     .db
@@ -154,7 +169,7 @@ async fn validate_scope(
             }
         }
         "p2p_fallback" => {
-            if let Some(path) = &change.resource {
+            if let Some(path) = resource {
                 tunnel_protocol::validate_path(path).map_err(|_| bad_request("映射路径无效"))?;
                 let row = state
                     .db
@@ -167,7 +182,7 @@ async fn validate_scope(
             }
         }
         "route_quota_threshold" => {
-            if let Some(path) = &change.resource {
+            if let Some(path) = resource {
                 tunnel_protocol::validate_path(path).map_err(|_| bad_request("映射路径无效"))?;
                 if state
                     .db
@@ -191,7 +206,7 @@ async fn validate_scope(
                     "当前角色不能配置全局任务告警",
                 ));
             }
-            if let Some(id) = &change.resource
+            if let Some(id) = resource
                 && state.db.job(id).await.map_err(store_error)?.is_none()
             {
                 return Err(bad_request("指定任务不存在"));
@@ -211,7 +226,7 @@ async fn validate_scope(
             ) {
                 return Err(ApiError(StatusCode::FORBIDDEN, "当前角色不能配置网关告警"));
             }
-            if change.resource.as_deref().is_some_and(|id| id != "gateway") {
+            if resource.is_some_and(|id| id != "gateway") {
                 return Err(bad_request("网关告警资源须为 gateway"));
             }
         }
@@ -226,11 +241,7 @@ async fn validate_scope(
                     "当前角色不能配置数据库告警",
                 ));
             }
-            if change
-                .resource
-                .as_deref()
-                .is_some_and(|id| id != "database")
-            {
+            if resource.is_some_and(|id| id != "database") {
                 return Err(bad_request("数据库告警资源须为 database"));
             }
         }

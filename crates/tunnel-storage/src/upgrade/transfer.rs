@@ -1,6 +1,6 @@
 //! 在停写窗口内事务性复制不同数据库引擎的业务状态
 
-mod ownership;
+pub(super) mod ownership;
 mod rows;
 
 use super::{
@@ -13,6 +13,7 @@ use sqlx::{AnyConnection, Connection, any::AnyConnectOptions};
 use std::path::Path;
 
 pub(crate) use ownership::{SCHEMA, ensure_startable};
+pub(super) const SCHEMA_VERSION: usize = 7;
 
 /// 迁移连接参数。SQLite 目录与连接地址由适配层一起生成
 pub struct Endpoint<'a> {
@@ -155,6 +156,7 @@ impl LockedDatabase {
         if !version.complete() {
             ledger::upgrade(&mut connection, endpoint.backend, version).await?;
         }
+        super::maintenance::recovery::ensure_inactive(&mut connection).await?;
         Ok(Self {
             connection,
             backend: endpoint.backend,

@@ -185,6 +185,7 @@ impl P2pIngress {
             &mut provider.socket,
             expires_at,
             negotiation.select_path,
+            negotiation.replay_traffic,
         )
         .await?;
         negotiation.committed = true;
@@ -208,9 +209,9 @@ impl P2pIngress {
             &mut visitor.socket,
             &mut provider.socket,
             &peers,
-            limit,
-            expires_at,
+            (limit, expires_at),
             reporting,
+            negotiation.replay_traffic,
         )
         .await
     }

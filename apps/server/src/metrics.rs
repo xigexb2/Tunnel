@@ -42,7 +42,7 @@ const CONN_TIMEOUT: Duration = Duration::from_secs(10);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const DATABASE_PROBE_INTERVAL: Duration = Duration::from_secs(1);
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 #[group(id = "MetricsArgs")]
 pub(crate) struct Args {
     /// 独立指标抓取地址，省略时关闭；非回环地址必须使用 TLS

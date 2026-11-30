@@ -25,7 +25,7 @@ pub(super) fn register(document: &mut Value) {
         )), reference("NotificationChannel")), "201", "渠道已创建")
     });
     paths["/notification-channels/{id}"] = json!({
-        "get":Access::Read.operation("notificationChannel", "读取脱敏通知渠道", std::slice::from_ref(&id), None, reference("NotificationChannel")),
+        "get":Access::Read.operation("notificationChannel", "读取脱敏通知渠道、引用规则与最近五条投递", std::slice::from_ref(&id), None, reference("NotificationChannelDetails")),
         "put":Access::Write.operation("updateNotificationChannel", "按版本修改渠道，切换渠道类型时提交完整配置", std::slice::from_ref(&id), Some(object(
             &["name","kind","enabled","revision"],channel_fields
         )), reference("NotificationChannel")),
@@ -37,6 +37,10 @@ pub(super) fn register(document: &mut Value) {
     paths["/alert-rules"] = json!({
         "get":Access::Read.operation("listAlertRules", "列出告警规则", &[], None, object(&["rules"],json!({"rules":array("AlertRule")}))),
         "post":success(Access::Write.operation("createAlertRule", "创建告警规则，网关和数据库类规则需系统管理员", &[], Some(reference("AlertRuleInput")), reference("AlertRule")), "201", "规则已创建")
+    });
+    paths["/alert-rules/preview"] = json!({
+        "post":Access::Write.operation("previewAlertRule", "以示例摘要渲染所选渠道使用的部署模板，不发送通知", &[], Some(reference("AlertRulePreviewInput")),
+            object(&["previews"],json!({"previews":array("AlertRuleMessagePreview")})))
     });
     paths["/alert-rules/{id}"] = json!({
         "get":Access::Read.operation("alertRule", "读取告警规则", std::slice::from_ref(&id), None, reference("AlertRule")),
@@ -58,6 +62,16 @@ pub(super) fn register(document: &mut Value) {
             "enabled":{"type":"boolean"},"revision":int
         }),
     );
+    schemas["NotificationChannelDetails"] = json!({"allOf":[reference("NotificationChannel"),object(
+        &["references","recent_deliveries"], json!({
+            "references":array("NotificationChannelReference"),
+            "recent_deliveries":array("NotificationDelivery")
+        })
+    )]});
+    schemas["NotificationChannelReference"] = object(
+        &["id", "name", "enabled"],
+        json!({"id":super::uuid_schema(),"name":{"type":"string"},"enabled":{"type":"boolean"}}),
+    );
     let rule_input = object(
         &[
             "name",
@@ -77,6 +91,19 @@ pub(super) fn register(document: &mut Value) {
             "resource":nullable("string"),"channel_ids":{"type":"array","items":super::uuid_schema()},"enabled":{"type":"boolean"},
             "fire_after_secs":int,"recover_after_secs":int,"mute_until":int,"policy":{"anyOf":[reference("AlertRulePolicy"),{"type":"null"}]}
         }),
+    );
+    let keys = ["event_type", "severity", "channel_ids"];
+    let fields = &rule_input["properties"];
+    schemas["AlertRulePreviewInput"] = object(
+        &keys,
+        json!({
+            "event_type":fields["event_type"],"severity":fields["severity"],"resource":fields["resource"],
+            "channel_ids":{"type":"array","items":super::uuid_schema(),"minItems":1,"maxItems":8,"uniqueItems":true}
+        }),
+    );
+    schemas["AlertRuleMessagePreview"] = object(
+        &["kind", "title", "body"],
+        json!({"kind":{"type":"string","enum":["notification","email"]},"title":{"type":"string"},"body":{"type":"string"}}),
     );
     schemas["AlertRuleInput"] = rule_input;
     schemas["AlertRuleUpdate"] = json!({"allOf":[reference("AlertRuleInput"),object(&["revision"],json!({"revision":int}))]});
@@ -121,7 +148,8 @@ pub(super) fn register(document: &mut Value) {
         ],
         json!({
             "id":super::uuid_schema(),"channel_id":super::uuid_schema(),"channel_name":{"type":"string"},"event_type":{"type":"string"},
-            "status":{"type":"string"},"attempts":int,"max_attempts":int,"created_at":int,"next_at":int,"elapsed_ms":nullable("integer"),"result_code":nullable("string")
+            "status":{"type":"string"},"attempts":int,"max_attempts":int,"created_at":int,"next_at":int,"finished_at":nullable("integer"),
+            "elapsed_ms":nullable("integer"),"result_code":nullable("string")
         }),
     );
 }

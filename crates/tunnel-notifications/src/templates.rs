@@ -4,10 +4,12 @@ use crate::Notice;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::{env, fs::File, io::Read};
+use tunnel_storage::notifications::NotificationMessage;
 
 const FILE_LIMIT: u64 = 16 * 1024;
 
-pub(super) struct Templates {
+/// 投递和预览共用启动时加载的模板快照。
+pub struct NotificationTemplates {
     notification: Template,
     email: Template,
 }
@@ -19,7 +21,7 @@ struct Template {
     body: String,
 }
 
-impl Templates {
+impl NotificationTemplates {
     pub(super) fn load() -> Result<Self> {
         Ok(Self {
             notification: Template::load(
@@ -33,8 +35,23 @@ impl Templates {
         })
     }
 
-    pub(super) fn render(&self, email: bool, notice: &Notice<'_>) -> Result<(String, String)> {
-        let template = if email {
+    /// 使用示例消息预览模板，渲染过程只读取摘要。
+    pub fn preview(&self, kind: &str, message: &NotificationMessage) -> Result<(String, String)> {
+        self.render(
+            kind,
+            &Notice {
+                id: "preview-delivery",
+                title: &message.title,
+                body: &message.body,
+                resource: &message.resource,
+                event_type: &message.event_type,
+                severity: &message.severity,
+            },
+        )
+    }
+
+    pub(super) fn render(&self, kind: &str, notice: &Notice<'_>) -> Result<(String, String)> {
+        let template = if crate::is_email(kind) {
             &self.email
         } else {
             &self.notification

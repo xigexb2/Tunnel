@@ -2,10 +2,11 @@
 
 mod audit_width;
 mod catalog;
-mod fence;
+pub(crate) mod connection;
+pub(crate) mod fence;
 pub(crate) mod gateway;
 mod indexes;
-mod ledger;
+pub(crate) mod ledger;
 pub mod maintenance;
 mod native_ports;
 pub mod transfer;
@@ -47,6 +48,9 @@ impl Database {
         configure_session(&mut connection, backend).await?;
         fence::lock_migration_gate(&mut connection, backend).await?;
         let version = ledger::inspect(&mut connection, backend).await?;
+        if version.has_recovery_fence {
+            maintenance::recovery::ensure_inactive(&mut connection).await?;
+        }
         let restore_wal =
             sqlite.is_some() && sqlite_journal_mode(&mut connection, false).await? != "wal";
         let upgrade = !version.complete();
@@ -65,6 +69,7 @@ impl Database {
             ledger::upgrade(&mut connection, backend, version).await?;
         }
         transfer::ensure_startable(&mut connection).await?;
+        maintenance::recovery::ensure_inactive(&mut connection).await?;
         if let Some(sqlite) = &sqlite {
             sqlite.enter_runtime(sqlite_exclusive)?;
         }
@@ -74,7 +79,7 @@ impl Database {
             let mut read_options = options.clone();
             read_options.database_url.set_query(Some("mode=ro"));
             let read_pool = AnyPoolOptions::new()
-                .max_connections(4)
+                .max_connections(4 - crate::repository::SQLITE_READ_CONNECTIONS)
                 .acquire_timeout(CONNECTION_TIMEOUT)
                 .after_connect(|connection, _| {
                     Box::pin(configure_session(connection, Backend::Sqlite))
@@ -100,6 +105,9 @@ impl Database {
                         transfer::ensure_startable(connection)
                             .await
                             .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+                        maintenance::recovery::ensure_inactive(connection)
+                            .await
+                            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
                     }
                     Ok(())
                 })
@@ -112,6 +120,7 @@ impl Database {
             sqlite_read_pool,
             sqlite_writer: sqlite.as_ref().map(|_| Default::default()),
             backend,
+            repository: crate::repository::Repository::open(url, backend)?,
             _sqlite_runtime_lock: sqlite.map(fence::SqliteLocks::into_runtime),
         };
         database.seed_gateway_rotation().await?;
@@ -161,6 +170,10 @@ async fn configure_migration(connection: &mut AnyConnection, backend: Backend) -
     Ok(())
 }
 
+pub(crate) const VERIFY_SQLITE_SESSION: &str =
+    "SELECT CAST(b.timeout=5000 AND f.foreign_keys=1 AND s.synchronous=2 AS BIGINT)
+     FROM pragma_busy_timeout() b,pragma_foreign_keys() f,pragma_synchronous() s";
+
 async fn configure_session(connection: &mut AnyConnection, backend: Backend) -> sqlx::Result<()> {
     if matches!(backend, Backend::Sqlite) {
         for statement in [
@@ -170,12 +183,9 @@ async fn configure_session(connection: &mut AnyConnection, backend: Backend) -> 
         ] {
             sqlx::query(statement).execute(&mut *connection).await?;
         }
-        let verified: i64 = sqlx::query_scalar(
-            "SELECT CAST(b.timeout=5000 AND f.foreign_keys=1 AND s.synchronous=2 AS BIGINT)
-             FROM pragma_busy_timeout() b,pragma_foreign_keys() f,pragma_synchronous() s",
-        )
-        .fetch_one(connection)
-        .await?;
+        let verified: i64 = sqlx::query_scalar(VERIFY_SQLITE_SESSION)
+            .fetch_one(connection)
+            .await?;
         if verified != 1 {
             return Err(sqlx::Error::Protocol("SQLite 连接参数校验失败".into()));
         }

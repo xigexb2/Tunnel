@@ -1,0 +1,107 @@
+//! 监督每代网关运行时，在旧代彻底回收后重新竞选。
+
+use super::{RunArgs, gateway_ha::LeaseGuard, generation, signal};
+use anyhow::{Context, Result};
+use std::future::Future;
+use tokio::{
+    runtime,
+    sync::{oneshot, watch},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Recovery {
+    Disabled,
+    Candidate,
+    Reopen,
+}
+
+enum Outcome {
+    Finished(Result<()>),
+    LeaseExpired,
+}
+
+pub(crate) fn supervise(args: RunArgs) -> Result<()> {
+    if args.gateway_ha.node().is_none() {
+        return match run_generation(args, signal::shutdown(), Recovery::Disabled)? {
+            Outcome::Finished(result) => result,
+            Outcome::LeaseExpired => unreachable!("单实例没有租约恢复通知"),
+        };
+    }
+
+    // 信号订阅保持独立于业务运行时，避免代次切换期间丢失退出信号。
+    let signals = runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .context("启动服务退出信号监听失败")?;
+    let (stop, stopped) = watch::channel(None);
+    signals.spawn(async move {
+        let _ = stop.send(Some(
+            signal::shutdown().await.map_err(|error| error.to_string()),
+        ));
+    });
+    let mut recovery = Recovery::Candidate;
+    loop {
+        let mut signal = stopped.clone();
+        let shutdown = async move {
+            let result = signal
+                .wait_for(Option::is_some)
+                .await
+                .context("服务退出信号监听已结束")?;
+            match result.as_ref().context("服务退出信号结果缺失")? {
+                Ok(()) => Ok(()),
+                Err(error) => Err(anyhow::anyhow!("{error}")),
+            }
+        };
+        match run_generation(args.clone(), shutdown, recovery)? {
+            Outcome::Finished(result) => return result,
+            Outcome::LeaseExpired => {
+                if let Some(result) = stopped.borrow().as_ref() {
+                    return result
+                        .as_ref()
+                        .map(|_| ())
+                        .map_err(|error| anyhow::anyhow!("{error}"));
+                }
+                recovery = Recovery::Reopen;
+                tracing::warn!("旧网关代次已全部回收，等待数据库恢复并重新竞选");
+            }
+        }
+    }
+}
+
+fn run_generation(
+    args: RunArgs,
+    shutdown: impl Future<Output = Result<()>>,
+    recovery: Recovery,
+) -> Result<Outcome> {
+    let runtime = runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("启动网关运行时失败")?;
+    let mut lease = None::<LeaseGuard>;
+    let (expire, expired) = oneshot::channel();
+    let mut cancellation = (recovery != Recovery::Disabled).then_some(expire);
+    let outcome = runtime.block_on(async {
+        let mut shutdown = std::pin::pin!(shutdown);
+        if recovery == Recovery::Disabled {
+            return Outcome::Finished(
+                generation::run(args, &mut lease, shutdown.as_mut(), recovery, &mut cancellation)
+                    .await,
+            );
+        }
+        tokio::select! {
+            biased;
+            Ok(()) = expired => Outcome::LeaseExpired,
+            result = generation::run(args, &mut lease, shutdown.as_mut(), recovery, &mut cancellation) => {
+                Outcome::Finished(result)
+            }
+        }
+    });
+
+    // 丢弃整代运行时以回收分离任务和套接字，独立看门狗同时守住硬截止。
+    drop(runtime);
+    if let Some(lease) = lease {
+        lease.retire(matches!(outcome, Outcome::Finished(_)));
+    }
+    Ok(outcome)
+}

@@ -17,7 +17,7 @@ use directory::{ManagedDirectory, Publisher};
 
 const EXTERNAL_INSTALLATION: &str = "external";
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub(super) struct BootstrapArgs {
     /// 外部签发 CA 目录，使用时须同时提供外部通信口令
     #[arg(long)]

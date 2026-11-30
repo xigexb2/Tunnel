@@ -1,5 +1,7 @@
 //! 数据库结构预检、SQLite 停机快照与后台 WAL 维护。
 
+pub mod recovery;
+
 use super::{CONNECTION_TIMEOUT, configure_session, fence, ledger, sqlite_journal_mode, transfer};
 use crate::{Backend, Database, transfer::Endpoint};
 use anyhow::{Context, Result, ensure};
@@ -20,6 +22,7 @@ pub struct Inspection {
     target_schema: usize,
     unversioned: bool,
     journal_mode: Option<String>,
+    secure_recovery: Option<recovery::RecoveryState>,
 }
 
 /// 持启动检查锁核对现有结构，不执行迁移或补写业务记录。
@@ -50,7 +53,12 @@ pub async fn backup_sqlite(endpoint: Endpoint<'_>, destination: &Path) -> Result
         Err(error) => return Err(error).context("检查快照目标失败"),
     }
 
-    let (report, mut source) = open(endpoint, true).await?;
+    let (mut report, mut source) = open(endpoint, true).await?;
+    ensure!(
+        report.target_schema == report.applied_schema && report.pending_schema.is_none(),
+        "请先完成 SQLite 升级再生成受控恢复快照"
+    );
+    recovery::ensure_inactive(&mut source.connection).await?;
     // 临时文件与正式目标位于同一目录，创建时采用仓库的私有文件权限。
     let temporary = parent.join(format!(".sqlite-snapshot-{}.tmp", Uuid::new_v4()));
     tunnel_pki::write_new(&temporary, &[]).context("创建快照临时文件失败")?;
@@ -62,7 +70,7 @@ pub async fn backup_sqlite(endpoint: Endpoint<'_>, destination: &Path) -> Result
         .execute(&mut source.connection)
         .await
         .context("写入 SQLite 一致快照失败")?;
-    verify_snapshot(&temporary.0).await?;
+    report.secure_recovery = Some(seal_snapshot(&temporary.0).await?);
 
     fs::OpenOptions::new()
         .write(true)
@@ -107,6 +115,11 @@ async fn open(endpoint: Endpoint<'_>, exclusive: bool) -> Result<(Inspection, Lo
     if version.complete() {
         transfer::ensure_startable(&mut connection).await?;
     }
+    let secure_recovery = if version.has_recovery_fence {
+        recovery::read_state(&mut connection).await?
+    } else {
+        None
+    };
     let journal_mode = if matches!(backend, Backend::Sqlite) {
         sqlite_quick_check(&mut connection).await?;
         Some(sqlite_journal_mode(&mut connection, false).await?)
@@ -123,6 +136,7 @@ async fn open(endpoint: Endpoint<'_>, exclusive: bool) -> Result<(Inspection, Lo
             target_schema,
             unversioned,
             journal_mode,
+            secure_recovery,
         },
         LockedConnection {
             connection,
@@ -141,20 +155,21 @@ async fn connect(url: &str) -> Result<AnyConnection> {
 
 const QUICK_CHECK: &str = "PRAGMA quick_check(1)";
 
-async fn verify_snapshot(path: &Path) -> Result<()> {
+async fn seal_snapshot(path: &Path) -> Result<recovery::RecoveryState> {
     use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
-    let options = SqliteConnectOptions::new().filename(path).read_only(true);
+    let options = SqliteConnectOptions::new().filename(path);
     let mut connection = SqliteConnection::connect_with(&options)
         .await
         .context("打开 SQLite 快照失败")?;
+    let state = recovery::seal_snapshot(&mut connection).await?;
     let result: String = sqlx::query_scalar(QUICK_CHECK)
         .fetch_one(&mut connection)
         .await
         .context("读取 SQLite 快照检查结果失败")?;
     connection.close().await?;
     ensure!(result == "ok", "SQLite 快照完整性检查失败");
-    Ok(())
+    Ok(state)
 }
 
 async fn sqlite_quick_check(connection: &mut AnyConnection) -> Result<()> {

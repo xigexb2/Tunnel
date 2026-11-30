@@ -12,8 +12,6 @@ use uuid::Uuid;
 
 const DEFAULT_GROUP: &str = "00000000-0000-0000-0000-000000000000";
 const MAX_GROUPS: usize = 256;
-const PORT_GROUPS: &str =
-    "SELECT id,name,enabled,scope,assignee FROM ingress_port_groups ORDER BY name,id LIMIT 256";
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -24,7 +22,7 @@ pub enum PortScope {
 }
 
 impl PortScope {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Global => "global",
             Self::Account => "account",
@@ -33,7 +31,11 @@ impl PortScope {
     }
 
     fn read(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        match row.try_get::<String, _>("scope")?.as_str() {
+        Self::parse(row.try_get::<&str, _>("scope")?)
+    }
+
+    fn parse(value: &str) -> Result<Self, sqlx::Error> {
+        match value {
             "global" => Ok(Self::Global),
             "account" => Ok(Self::Account),
             "provider" => Ok(Self::Provider),
@@ -68,17 +70,18 @@ pub struct PortGroup {
     pub builtin: bool,
 }
 
-impl FromRow<'_, AnyRow> for PortGroup {
-    fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        let id: String = row.try_get("id")?;
+impl PortGroup {
+    pub(crate) fn from_storage(
+        (id, name, enabled, scope, assignee): (String, String, i64, String, String),
+    ) -> Result<Self, sqlx::Error> {
         Ok(Self {
             builtin: id == DEFAULT_GROUP,
             id,
             config: PortGroupInput {
-                name: row.try_get("name")?,
-                enabled: row.try_get::<i64, _>("enabled")? != 0,
-                scope: PortScope::read(row)?,
-                assignee: row.try_get("assignee")?,
+                name,
+                enabled: enabled != 0,
+                scope: PortScope::parse(&scope)?,
+                assignee,
             },
         })
     }
@@ -217,9 +220,7 @@ impl Database {
     }
 
     pub async fn port_groups(&self) -> Result<Vec<PortGroup>> {
-        Ok(sqlx::query_as(PORT_GROUPS)
-            .fetch_all(self.read_pool())
-            .await?)
+        self.repository.port_groups(self, None).await
     }
 
     async fn validate_port_group(&self, input: &PortGroupInput) -> Result<()> {
@@ -240,21 +241,10 @@ impl Database {
 
     pub async fn create_port_group(&self, input: PortGroupInput) -> Result<PortGroup> {
         self.validate_port_group(&input).await?;
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ingress_port_groups")
-            .fetch_one(self.read_pool())
-            .await?;
-        ensure!(count < MAX_GROUPS as i64, "端口组数量已达上限");
         let id = Uuid::new_v4().to_string();
-        sqlx::query(&self.sql(
-            "INSERT INTO ingress_port_groups(id,name,enabled,scope,assignee) VALUES(?,?,?,?,?)",
-        ))
-        .bind(&id)
-        .bind(input.name.trim())
-        .bind(i64::from(input.enabled))
-        .bind(input.scope.name())
-        .bind(&input.assignee)
-        .execute(&mut *self.write_connection().await?)
-        .await?;
+        self.repository
+            .add_port_group(self, &id, &input, MAX_GROUPS)
+            .await?;
         Ok(PortGroup {
             id,
             config: input,
@@ -265,48 +255,18 @@ impl Database {
     pub async fn update_port_group(&self, id: &str, input: PortGroupInput) -> Result<bool> {
         ensure!(id != DEFAULT_GROUP, "默认端口组不可编辑");
         self.validate_port_group(&input).await?;
-        let Some(_) = self.port_group(id).await? else {
-            return Ok(false);
-        };
-        sqlx::query(
-            &self.sql(
-                "UPDATE ingress_port_groups SET name=?,enabled=?,scope=?,assignee=? WHERE id=?",
-            ),
-        )
-        .bind(input.name.trim())
-        .bind(i64::from(input.enabled))
-        .bind(input.scope.name())
-        .bind(&input.assignee)
-        .bind(id)
-        .execute(&mut *self.write_connection().await?)
-        .await?;
-        Ok(true)
+        self.repository.edit_port_group(self, id, &input).await
     }
 
     pub async fn delete_port_group(&self, id: &str) -> Result<bool> {
         ensure!(id != DEFAULT_GROUP, "默认端口组不可删除");
-        let mut tx = self.begin_write().await?;
-        sqlx::query(&self.sql("UPDATE ingress_port_pool SET group_id=? WHERE group_id=?"))
-            .bind(DEFAULT_GROUP)
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
-        let affected = sqlx::query(&self.sql("DELETE FROM ingress_port_groups WHERE id=?"))
-            .bind(id)
-            .execute(&mut **tx)
-            .await?
-            .rows_affected();
-        tx.commit().await?;
-        Ok(affected == 1)
+        self.repository
+            .remove_port_group(self, id, DEFAULT_GROUP)
+            .await
     }
 
     async fn port_group(&self, id: &str) -> Result<Option<PortGroup>> {
-        Ok(sqlx::query_as(
-            &self.sql("SELECT id,name,enabled,scope,assignee FROM ingress_port_groups WHERE id=?"),
-        )
-        .bind(id)
-        .fetch_optional(self.read_pool())
-        .await?)
+        Ok(self.repository.port_groups(self, Some(id)).await?.pop())
     }
 
     pub async fn native_port_permitted(&self, owner: &str, mapping: &Mapping) -> Result<bool> {

@@ -10,6 +10,8 @@ pub const CANDIDATES_HEADER: &str = "x-xigexb-p2p-candidates";
 pub const MANAGED_HEADER: &str = "x-xigexb-p2p-managed";
 /// 在访问方的直连协商连接上协商流量自报能力。
 pub const TRAFFIC_HEADER: &str = "x-xigexb-p2p-traffic";
+pub const TRAFFIC_REPLAY_HEADER: &str = "x-xigexb-p2p-traffic-replay";
+pub const TRAFFIC_MAX_BYTES: u64 = 128 * 1024 * 1024 * 1024 * 1024;
 /// 用同一连接标识关联直连尝试与它的中继请求。
 pub const ATTEMPT_HEADER: &str = "x-xigexb-p2p-attempt";
 /// 访问端因重试限额直接进入同一授权映射的中继。

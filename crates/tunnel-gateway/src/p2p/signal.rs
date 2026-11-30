@@ -93,13 +93,19 @@ pub(super) async fn commit(
     provider: &mut Socket,
     expires_at: i64,
     select_path: bool,
+    replay_traffic: bool,
 ) -> Result<()> {
     if !select_path {
         return announce(visitor, provider, Response::P2pCommitted { expires_at }).await;
     }
     // 提供端继续使用原提交消息，访问端通过同一条已认证信令确认路径。
     send(provider, &Response::P2pCommitted { expires_at }).await?;
-    send(visitor, &Response::P2pSelectDirect { expires_at }).await?;
+    let selected = if replay_traffic {
+        Response::P2pSelectDirectWithReport { expires_at }
+    } else {
+        Response::P2pSelectDirect { expires_at }
+    };
+    send(visitor, &selected).await?;
     let selection = timeout(PATH_SELECTION_TIMEOUT, wire::receive(visitor))
         .await
         .context("等待访问端确认直连超时")??;

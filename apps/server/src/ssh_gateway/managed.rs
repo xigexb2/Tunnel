@@ -26,7 +26,7 @@ pub(super) enum Source {
         bytes: Arc<[u8]>,
     },
     Platform {
-        database: Database,
+        database: Box<Database>,
         endpoints: HashSet<SocketAddr>,
     },
 }
@@ -82,7 +82,7 @@ pub(super) async fn open_policy(
         key,
         users,
         Source::Platform {
-            database,
+            database: Box::new(database),
             endpoints,
         },
     ))
@@ -100,7 +100,7 @@ impl Source {
             Self::Platform {
                 database,
                 endpoints,
-            } => update_platform(database, endpoints, policy).await,
+            } => update_platform(*database, endpoints, policy).await,
         }
     }
 }

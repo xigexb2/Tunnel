@@ -178,6 +178,12 @@ pub enum Request {
         bytes_down: u64,
         final_sample: bool,
     },
+    P2pTrafficReplay {
+        access_id: Uuid,
+        sampled_at_ms: i64,
+        bytes_up: u64,
+        bytes_down: u64,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -282,10 +288,17 @@ pub enum Response {
     P2pSelectDirect {
         expires_at: i64,
     },
+    P2pSelectDirectWithReport {
+        expires_at: i64,
+    },
+    P2pReportGrant {
+        replay_until: Option<i64>,
+    },
     P2pLease {
         expires_at: i64,
     },
     P2pTrafficRecorded,
+    P2pTrafficReplayExpired,
     Error {
         message: String,
     },

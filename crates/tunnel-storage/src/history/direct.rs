@@ -7,6 +7,9 @@ use chrono_tz::Asia::Shanghai;
 use sqlx::{Any, Execute, FromRow, QueryBuilder, Transaction};
 use uuid::Uuid;
 
+mod recovery;
+pub(crate) use recovery::SCHEMA as FLOW_DIRECT_REPORT_SCHEMA;
+
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 
@@ -37,6 +40,12 @@ pub struct DirectTransfer<'a> {
     pub started_at: i64,
 }
 
+pub struct DirectReportGrant<'a> {
+    pub visitor: &'a str,
+    pub deadline_ms: i64,
+    pub limit_ms: i64,
+}
+
 #[derive(FromRow)]
 struct Cursor {
     started_at: i64,
@@ -53,7 +62,11 @@ struct Delta {
 }
 
 impl Database {
-    pub async fn open_direct_transfer(&self, transfer: &DirectTransfer<'_>) -> Result<()> {
+    pub async fn open_direct_transfer(
+        &self,
+        transfer: &DirectTransfer<'_>,
+        replay: Option<DirectReportGrant<'_>>,
+    ) -> Result<()> {
         let mut tx = self.begin_traffic_write().await?;
         let statement = match self.backend {
             Backend::Mysql => {
@@ -72,6 +85,17 @@ impl Database {
             .await?;
         if inserted.rows_affected() == 0 {
             return Ok(());
+        }
+        if let Some(grant) = replay {
+            sqlx::query(&self.sql(
+                "INSERT INTO flow_direct_report_grants(access_id,visitor,deadline,session_limit) VALUES(?,?,?,?)",
+            ))
+            .bind(transfer.access_id.to_string())
+            .bind(grant.visitor)
+            .bind(grant.deadline_ms)
+            .bind(grant.limit_ms)
+            .execute(&mut **tx)
+            .await?;
         }
         self.add_direct(
             &mut tx,
@@ -96,8 +120,20 @@ impl Database {
         down: i64,
         final_sample: bool,
     ) -> Result<()> {
-        let id = transfer.access_id.to_string();
         let mut tx = self.begin_traffic_write().await?;
+        self.record_direct_sample(&mut tx, transfer, (sampled_at, up, down, final_sample))
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn record_direct_sample(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        transfer: &DirectTransfer<'_>,
+        (sampled_at, up, down, final_sample): (i64, i64, i64, bool),
+    ) -> Result<()> {
+        let id = transfer.access_id.to_string();
         let row: Cursor = sqlx::query_as(&self.sql(
             "SELECT started_at,bytes_up,bytes_down,finished FROM flow_direct_transfers WHERE access_id=? AND owner=? AND device=?",
         ))
@@ -109,8 +145,12 @@ impl Database {
         ensure!(row.started_at == transfer.started_at, "直连流量会话不匹配");
         if row.finished != 0 {
             ensure!(
-                up <= row.bytes_up && down <= row.bytes_down,
-                "已结算直连不再接收新增流量"
+                if final_sample {
+                    (up, down) == (row.bytes_up, row.bytes_down)
+                } else {
+                    up <= row.bytes_up && down <= row.bytes_down
+                },
+                "直连已按其他流量水位结算"
             );
             return Ok(());
         }
@@ -141,13 +181,11 @@ impl Database {
             ..Delta::default()
         };
         if delta.up != 0 || delta.down != 0 {
-            self.add_direct(&mut tx, transfer, sampled_at, delta)
-                .await?;
+            self.add_direct(tx, transfer, sampled_at, delta).await?;
         }
         if final_sample {
-            self.finish_direct(&mut tx, transfer).await?;
+            self.finish_direct(tx, transfer).await?;
         }
-        tx.commit().await?;
         Ok(())
     }
 

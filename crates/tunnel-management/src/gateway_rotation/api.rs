@@ -1,7 +1,8 @@
-//! 网关轮换管理只向管理员公开，所有写入复核当前密码
+//! 网关轮换管理查询使用平台运维权限，写入复核资源授权和独立身份。
 
+use super::authorization::{Resource, RotationAuthorization, rotation_account};
 use super::{GatewayRotation, next_at};
-use crate::{Api, ApiError, accounts, failure, write_guard};
+use crate::{Api, ApiError, failure};
 use axum::{
     Extension, Json, Router,
     extract::{Path, State as AppState},
@@ -11,7 +12,6 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tunnel_authorization::Permission;
 use tunnel_gateway::TransportTokenStatus;
 use tunnel_pki::ServerCertificate;
 use tunnel_session::State;
@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 pub(crate) fn router() -> Router<Arc<State>> {
     Router::new()
+        .route("/api/v1/rotation-capabilities", get(capabilities))
         .route("/api/v1/gateway-rotation", get(status).post(queue))
         .route(
             "/api/v1/gateway-rotation/policy",
@@ -37,6 +38,7 @@ struct Queue {
     idempotency_key: String,
     action: String,
     password: String,
+    verification_code: String,
 }
 
 #[derive(Deserialize)]
@@ -46,6 +48,7 @@ struct SetPolicy {
     interval_secs: i64,
     version: i64,
     password: String,
+    verification_code: String,
 }
 
 #[derive(Deserialize)]
@@ -53,7 +56,20 @@ struct SetPolicy {
 struct OperationAction {
     action: String,
     password: String,
+    verification_code: String,
     idempotency_key: Option<String>,
+}
+
+async fn capabilities(
+    AppState(state): AppState<Arc<State>>,
+    Extension(authorization): Extension<RotationAuthorization>,
+    headers: HeaderMap,
+) -> Api {
+    let account = rotation_account(&state, &headers).await?;
+    Ok(Json(json!({
+        "second_factor": "totp",
+        "resources": authorization.capabilities(&account.username),
+    })))
 }
 
 async fn status(
@@ -62,7 +78,7 @@ async fn status(
     Extension(transport_token): Extension<TransportTokenStatus>,
     headers: HeaderMap,
 ) -> Api {
-    accounts::auth(&state, &headers, Permission::Accounts).await?;
+    rotation_account(&state, &headers).await?;
     let cert = runtime.active.read().await.certificate.clone();
     let (policy, operations) = tokio::try_join!(
         state.db.gateway_rotation_policy(),
@@ -91,7 +107,7 @@ async fn operation(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Api {
-    accounts::auth(&state, &headers, Permission::Accounts).await?;
+    rotation_account(&state, &headers).await?;
     let op = load_operation(&state, &id).await?;
     let cert = runtime.active.read().await;
     Ok(Json(operation_view(&op, &cert.certificate)))
@@ -100,9 +116,11 @@ async fn operation(
 async fn queue(
     AppState(state): AppState<Arc<State>>,
     Extension(runtime): Extension<Arc<GatewayRotation>>,
+    Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
     Json(input): Json<Queue>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let account = rotation_account(&state, &headers).await?;
     if !matches!(input.action.as_str(), "renew" | "rekey") {
         return Err(ApiError(StatusCode::BAD_REQUEST, "轮换方式无效"));
     }
@@ -110,7 +128,16 @@ async fn queue(
     if input.expected_generation.len() != 43 {
         return Err(ApiError(StatusCode::BAD_REQUEST, "预期证书代次无效"));
     }
-    let actor = verify_admin(&state, &headers, input.password).await?;
+    authorization
+        .verify(
+            &state,
+            &headers,
+            &account,
+            Resource::GatewayLeaf,
+            input.password,
+            &input.verification_code,
+        )
+        .await?;
     let active = runtime.active.read().await;
     let id = state
         .db
@@ -118,7 +145,7 @@ async fn queue(
             &input.expected_generation,
             &active.certificate.generation,
             &input.action,
-            (&actor, &input.idempotency_key),
+            (&account.username, &input.idempotency_key),
             None,
         )
         .await
@@ -131,16 +158,27 @@ async fn queue(
 async fn policy(
     AppState(state): AppState<Arc<State>>,
     Extension(runtime): Extension<Arc<GatewayRotation>>,
+    Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
     Json(input): Json<SetPolicy>,
 ) -> Api {
+    let account = rotation_account(&state, &headers).await?;
     if !(3600..=43200).contains(&input.interval_secs) || input.version < 1 {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "策略周期必须为 3600 至 43200 秒",
         ));
     }
-    verify_admin(&state, &headers, input.password).await?;
+    authorization
+        .verify(
+            &state,
+            &headers,
+            &account,
+            Resource::GatewayPolicy,
+            input.password,
+            &input.verification_code,
+        )
+        .await?;
     if !state
         .db
         .set_gateway_rotation_policy(input.enabled, input.interval_secs, input.version)
@@ -158,11 +196,22 @@ async fn policy(
 async fn action(
     AppState(state): AppState<Arc<State>>,
     Extension(runtime): Extension<Arc<GatewayRotation>>,
+    Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(input): Json<OperationAction>,
 ) -> Api {
-    let actor = verify_admin(&state, &headers, input.password).await?;
+    let account = rotation_account(&state, &headers).await?;
+    authorization
+        .verify(
+            &state,
+            &headers,
+            &account,
+            Resource::GatewayLeaf,
+            input.password,
+            &input.verification_code,
+        )
+        .await?;
     let op = load_operation(&state, &id).await?;
     let operation_id = match input.action.as_str() {
         "cancel" => {
@@ -187,7 +236,7 @@ async fn action(
                     &op.expected_generation,
                     &active.certificate.generation,
                     &op.action,
-                    (&actor, key),
+                    (&account.username, key),
                     None,
                 )
                 .await
@@ -211,35 +260,6 @@ async fn load_operation(state: &State, id: &str) -> Result<GatewayRotationOperat
         .await
         .map_err(failure)?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "轮换记录不存在"))
-}
-
-pub(super) async fn verify_admin(
-    state: &State,
-    headers: &HeaderMap,
-    password: String,
-) -> Result<String, ApiError> {
-    write_guard(headers)?;
-    let account = accounts::auth(state, headers, Permission::Accounts).await?;
-    let _permit = state
-        .login_gate
-        .try_acquire()
-        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "密码校验繁忙，请稍后重试"))?;
-    let expected = account.password.clone();
-    let valid = tokio::task::spawn_blocking(move || accounts::verify(&expected, &password))
-        .await
-        .map_err(failure)?;
-    if !valid {
-        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-        return Err(ApiError(StatusCode::FORBIDDEN, "当前密码不正确"));
-    }
-    let current = accounts::auth(state, headers, Permission::Accounts).await?;
-    if current.username != account.username || current.password != account.password {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "管理员会话已更新，请重新验证",
-        ));
-    }
-    Ok(account.username)
 }
 
 pub(super) fn validate_key(key: &str) -> Result<(), ApiError> {

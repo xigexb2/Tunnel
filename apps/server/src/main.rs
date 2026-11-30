@@ -100,6 +100,8 @@ enum Command {
     InspectDatabase(DatabaseArgs),
     /// 在停机窗口生成 SQLite 数据库快照
     BackupSqlite(database_maintenance::BackupArgs),
+    /// 在隔离恢复环境中核对设备身份并解除运行围栏
+    SecureRecovery(database_maintenance::RecoveryArgs),
 }
 
 #[derive(Clone, ValueEnum)]
@@ -120,17 +122,16 @@ fn main() -> Result<()> {
         _ => ("server.log", false),
     };
     let log = log.init(log_name, long_running)?;
+    let command = match command {
+        Command::Run(args) => return log.finish(run::supervise(*args)),
+        other => other,
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("启动服务运行时失败")?;
-    let mut gateway_lease = None;
-    let result = runtime.block_on(execute(command, &mut gateway_lease));
-    // 等所有异步连接结束后，才允许备节点提前接管
+    let result = runtime.block_on(execute(command));
     drop(runtime);
-    if let Some(lease) = gateway_lease {
-        lease.release();
-    }
     log.finish(result)
 }
 
@@ -141,7 +142,7 @@ fn export_openapi() -> Result<()> {
     Ok(())
 }
 
-async fn execute(command: Command, gateway_lease: &mut Option<run::LeaseGuard>) -> Result<()> {
+async fn execute(command: Command) -> Result<()> {
     match command {
         Command::ExportOpenapi => export_openapi(),
         Command::InitPki { pki, offline_root } => pki::initialize(&pki, &offline_root),
@@ -228,12 +229,13 @@ async fn execute(command: Command, gateway_lease: &mut Option<run::LeaseGuard>) 
                 .context("管理员已存在或初始化失败")?;
             Ok(())
         }
-        Command::Run(args) => run::run(*args, gateway_lease).await,
+        Command::Run(_) => unreachable!("运行命令由生命周期监督器处理"),
         Command::Admin(args) => admin_cli::execute(args).await,
         Command::ServeSshGateway(args) => ssh_gateway::serve(args).await,
         Command::MigrateDatabase(args) => transfer::run(args).await,
         Command::InspectDatabase(args) => database_maintenance::inspect(args).await,
         Command::BackupSqlite(args) => database_maintenance::backup(args).await,
+        Command::SecureRecovery(args) => database_maintenance::recover(args).await,
     }
 }
 
@@ -244,7 +246,7 @@ enum Driver {
     Mysql,
 }
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 struct DatabaseArgs {
     #[arg(long, value_enum, default_value = "sqlite")]
     database: Driver,

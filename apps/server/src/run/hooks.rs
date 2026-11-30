@@ -5,7 +5,7 @@ use clap::Args;
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, time::Duration};
 use tunnel_gateway::{HookChain, ServerHooks};
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub(super) struct HookArgs {
     /// 控制和访问入口的 OIDC 策略文件，绑定签发者、受众和设备主体
     #[arg(long, env = "XIGEXB_OIDC_SERVER_FILE", value_name = "FILE")]

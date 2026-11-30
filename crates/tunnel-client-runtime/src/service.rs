@@ -80,6 +80,7 @@ pub async fn serve_monitored(
     mut prepared: Option<PreparedControl>,
 ) -> Result<()> {
     let mut jobs = JoinSet::new();
+    let _reports = crate::p2p::report_queue::start(config.clone(), identity.subscribe());
     let slots = Arc::new(Semaphore::new(256));
     loop {
         let old = identity.borrow().clone();

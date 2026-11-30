@@ -94,14 +94,69 @@ impl Database {
     }
 
     pub async fn finish_job(&self, run: &JobRun) -> Result<()> {
-        sqlx::query(&self.sql("UPDATE operation_job_runs SET finished_at=?,status=?,result_text=? WHERE id=? AND status='running'"))
-            .bind(run.finished_at).bind(&run.status).bind(&run.result_text).bind(&run.id).execute(&mut *self.traffic_connection().await?).await?;
+        let mut tx = self.begin_traffic_write().await?;
+        self.store_job_outcome(
+            &mut tx,
+            &run.id,
+            &run.job_id,
+            &run.status,
+            run.finished_at,
+            &run.result_text,
+        )
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 
     pub async fn recover_jobs(&self, now: i64) -> Result<()> {
-        sqlx::query(&self.sql("UPDATE operation_job_runs SET finished_at=?,status='interrupted',result_text=? WHERE status='running'"))
-            .bind(now).bind("服务进程结束，等待下一次调度").execute(&mut *self.write_connection().await?).await?;
+        loop {
+            let mut tx = self.begin_write().await?;
+            let runs: Vec<(String, String)> = sqlx::query_as(
+                "SELECT id,job_id FROM operation_job_runs WHERE status='running' ORDER BY started_at,id LIMIT 32",
+            )
+            .fetch_all(&mut **tx)
+            .await?;
+            for (id, job) in &runs {
+                self.store_job_outcome(
+                    &mut tx,
+                    id,
+                    job,
+                    "interrupted",
+                    now,
+                    "服务进程结束，等待下一次调度",
+                )
+                .await?;
+            }
+            tx.commit().await?;
+            if runs.len() < 32 {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn store_job_outcome(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+        run_id: &str,
+        job_id: &str,
+        status: &str,
+        finished_at: i64,
+        result_text: &str,
+    ) -> Result<()> {
+        let changed = sqlx::query(&self.sql(
+            "UPDATE operation_job_runs SET finished_at=?,status=?,result_text=? WHERE id=? AND job_id=? AND status='running'",
+        ))
+        .bind(finished_at)
+        .bind(status)
+        .bind(result_text)
+        .bind(run_id)
+        .bind(job_id)
+        .execute(&mut **tx)
+        .await?;
+        if changed.rows_affected() == 1 {
+            self.queue_job_event(tx, run_id, job_id, status, finished_at)
+                .await?;
+        }
         Ok(())
     }
 

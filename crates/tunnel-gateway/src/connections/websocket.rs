@@ -94,6 +94,9 @@ pub(super) async fn negotiate(
             .headers()
             .get(tunnel_protocol::p2p::PATH_SELECTION_HEADER)
             .is_some_and(|value| value == "1");
+        capabilities.p2p_traffic_replay = capabilities.p2p_traffic
+            && capabilities.p2p_path_selection
+            && has_flag(req.headers(), tunnel_protocol::p2p::TRAFFIC_REPLAY_HEADER);
         capabilities.p2p_attempt = req
             .headers()
             .get(tunnel_protocol::p2p::ATTEMPT_HEADER)

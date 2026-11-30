@@ -26,7 +26,7 @@ pub(super) struct Counts {
 }
 
 impl Counts {
-    fn snapshot(&self) -> (u64, u64) {
+    pub(super) fn snapshot(&self) -> (u64, u64) {
         (
             self.up.load(Ordering::Relaxed),
             self.down.load(Ordering::Relaxed),
@@ -115,9 +115,9 @@ pub(super) async fn signal(
     }
 }
 
-pub(super) async fn finish(control: &mut Socket, counters: &Counts) -> Result<()> {
+pub(super) async fn finish(control: &mut Socket, counts: (u64, u64)) -> Result<()> {
     timeout(Duration::from_secs(3), async {
-        submit(control, counters.snapshot(), true).await?;
+        submit(control, counts, true).await?;
         loop {
             match wire::control_value(control).await? {
                 Some(Response::P2pLease { .. }) => (),

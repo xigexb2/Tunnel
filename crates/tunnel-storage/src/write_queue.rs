@@ -16,7 +16,7 @@ const WAIT_LIMIT: Duration = Duration::from_secs(5);
 const OBSERVATION_THRESHOLD: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Copy, Debug)]
-enum Lane {
+pub(super) enum Lane {
     Management,
     Traffic,
 }
@@ -211,7 +211,7 @@ impl Database {
         })
     }
 
-    async fn admit<T>(
+    pub(super) async fn admit<T>(
         &self,
         lane: Lane,
         operation: impl Future<Output = sqlx::Result<T>>,

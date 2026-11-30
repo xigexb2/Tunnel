@@ -4,7 +4,11 @@ use anyhow::{Context, Result, ensure};
 
 mod shared;
 pub(super) use shared::DeviceWebArgs;
-use std::{net::SocketAddr, ops::RangeInclusive, sync::Arc};
+use std::{
+    net::{IpAddr, SocketAddr},
+    ops::RangeInclusive,
+    sync::Arc,
+};
 use tokio::{net::TcpListener, sync::watch};
 use tunnel_gateway as gateway;
 use tunnel_session as state;
@@ -177,7 +181,27 @@ pub(super) fn parse_native_ports(value: &str) -> Result<RangeInclusive<u16>> {
     Ok(first..=last)
 }
 
-pub(super) fn native_port_ranges(
+pub(super) fn native_ingress(
+    address: Option<IpAddr>,
+    ports: Vec<RangeInclusive<u16>>,
+    reserved: &[u16],
+    max_ports_per_provider: Option<usize>,
+    hooks: gateway::ServerHooks,
+    proxies: gateway::TrustedProxyPeers,
+) -> Arc<gateway::NativeIngress> {
+    let config = address.map(|ip| gateway::NativeConfig {
+        ip,
+        ports: native_port_ranges(ports, reserved),
+        max_ports_per_provider: max_ports_per_provider.unwrap_or(0),
+    });
+    Arc::new(
+        gateway::NativeIngress::new(config)
+            .with_server_hooks(hooks)
+            .with_trusted_proxies(proxies),
+    )
+}
+
+fn native_port_ranges(
     mut configured: Vec<RangeInclusive<u16>>,
     reserved: &[u16],
 ) -> Vec<RangeInclusive<u16>> {

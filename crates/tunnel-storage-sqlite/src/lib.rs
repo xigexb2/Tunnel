@@ -41,13 +41,25 @@ pub async fn location(dir: &std::path::Path) -> Result<(String, std::path::PathB
 
 /// 检查或备份已有数据库时使用只读连接，缺少数据文件直接返回错误。
 pub async fn existing_location(dir: &std::path::Path) -> Result<(String, std::path::PathBuf)> {
+    existing_database_location(dir, "ro").await
+}
+
+/// 受控恢复只允许写入已存在的 SQLite 数据库。
+pub async fn recovery_location(dir: &Path) -> Result<(String, std::path::PathBuf)> {
+    existing_database_location(dir, "rw").await
+}
+
+async fn existing_database_location(
+    dir: &Path,
+    mode: &str,
+) -> Result<(String, std::path::PathBuf)> {
     anyhow::ensure!(
         tokio::fs::metadata(dir.join("state.db"))
             .await
             .is_ok_and(|metadata| metadata.is_file()),
         "SQLite 数据目录缺少现有数据库"
     );
-    database_location(dir, "ro").await
+    database_location(dir, mode).await
 }
 
 async fn database_location(

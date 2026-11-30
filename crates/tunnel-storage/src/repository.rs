@@ -1,0 +1,131 @@
+//! 业务仓储按启动后端使用原生连接，在同一会话内执行围栏检查与实际 SQL。
+
+mod port_groups;
+pub(super) mod protocol_catalog;
+mod session;
+
+use crate::{Backend, GatewayLease, upgrade::VERIFY_SQLITE_SESSION};
+use anyhow::{Context, Result};
+use sqlx::{
+    MySqlPool, PgPool, SqlitePool,
+    mysql::{MySqlConnectOptions, MySqlPoolOptions},
+    postgres::{PgConnectOptions, PgPoolOptions},
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteSynchronous},
+};
+use std::time::Duration;
+
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(8);
+const RUNTIME_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const EXTERNAL_CONNECTIONS: u32 = 1;
+pub(super) const SQLITE_READ_CONNECTIONS: u32 = 1;
+
+pub(super) enum Repository {
+    Sqlite(SqliteRepository),
+    Postgres(PostgresRepository),
+    Mysql(MySqlRepository),
+}
+
+pub(super) struct SqliteRepository {
+    read: SqlitePool,
+    write: SqlitePool,
+}
+
+pub(super) struct PostgresRepository {
+    options: PgConnectOptions,
+    pool: PgPool,
+}
+
+pub(super) struct MySqlRepository {
+    options: MySqlConnectOptions,
+    pool: MySqlPool,
+}
+
+impl Repository {
+    pub(super) fn open(url: &str, backend: Backend) -> Result<Self> {
+        match backend {
+            Backend::Sqlite => {
+                let options = url
+                    .parse::<SqliteConnectOptions>()
+                    .context("SQLite 仓储连接参数无效")?
+                    .foreign_keys(true)
+                    .busy_timeout(Duration::from_secs(5))
+                    .synchronous(SqliteSynchronous::Full);
+                let read = sqlite_pool(
+                    SQLITE_READ_CONNECTIONS,
+                    options.clone().read_only(true).create_if_missing(false),
+                );
+                let write = sqlite_pool(1, options);
+                Ok(Self::Sqlite(SqliteRepository { read, write }))
+            }
+            Backend::Postgres => {
+                let options = url.parse().context("PostgreSQL 仓储连接参数无效")?;
+                let pool = postgres_pool(&options, None);
+                Ok(Self::Postgres(PostgresRepository { options, pool }))
+            }
+            Backend::Mysql => {
+                let options = url.parse().context("MySQL 仓储连接参数无效")?;
+                let pool = mysql_pool(&options, None);
+                Ok(Self::Mysql(MySqlRepository { options, pool }))
+            }
+        }
+    }
+
+    pub(super) fn enter_gateway(&mut self, lease: &GatewayLease) {
+        match self {
+            Self::Sqlite(_) => {}
+            Self::Postgres(repository) => {
+                repository.pool = postgres_pool(&repository.options, Some(lease.clone()));
+            }
+            Self::Mysql(repository) => {
+                repository.pool = mysql_pool(&repository.options, Some(lease.clone()));
+            }
+        }
+    }
+}
+
+fn sqlite_pool(max_connections: u32, options: SqliteConnectOptions) -> SqlitePool {
+    SqlitePoolOptions::new()
+        .max_connections(max_connections)
+        .acquire_timeout(ACQUIRE_TIMEOUT)
+        .idle_timeout(RUNTIME_IDLE_TIMEOUT)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                let valid: i64 = sqlx::query_scalar(VERIFY_SQLITE_SESSION)
+                    .fetch_one(connection)
+                    .await?;
+                if valid != 1 {
+                    return Err(sqlx::Error::Protocol("SQLite 连接参数校验失败".into()));
+                }
+                Ok(())
+            })
+        })
+        .connect_lazy_with(options)
+}
+
+fn postgres_pool(options: &PgConnectOptions, lease: Option<GatewayLease>) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(EXTERNAL_CONNECTIONS)
+        .acquire_timeout(ACQUIRE_TIMEOUT)
+        .idle_timeout(RUNTIME_IDLE_TIMEOUT)
+        .after_connect(move |connection, _| {
+            let lease = lease.clone();
+            Box::pin(
+                async move { session::check(connection, Backend::Postgres, lease.as_ref()).await },
+            )
+        })
+        .connect_lazy_with(options.clone())
+}
+
+fn mysql_pool(options: &MySqlConnectOptions, lease: Option<GatewayLease>) -> MySqlPool {
+    MySqlPoolOptions::new()
+        .max_connections(EXTERNAL_CONNECTIONS)
+        .acquire_timeout(ACQUIRE_TIMEOUT)
+        .idle_timeout(RUNTIME_IDLE_TIMEOUT)
+        .after_connect(move |connection, _| {
+            let lease = lease.clone();
+            Box::pin(
+                async move { session::check(connection, Backend::Mysql, lease.as_ref()).await },
+            )
+        })
+        .connect_lazy_with(options.clone())
+}

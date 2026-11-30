@@ -1,6 +1,7 @@
 //! 通知管理 API 只返回脱敏配置与持久化状态
 
 mod channels;
+mod preview;
 mod rules;
 
 use crate::{Api, ApiError, auth, write_guard};
@@ -34,6 +35,7 @@ pub(super) fn router() -> Router<Arc<State>> {
             post(channels::test),
         )
         .route("/api/v1/alert-rules", get(rules::list).post(rules::create))
+        .route("/api/v1/alert-rules/preview", post(preview::render))
         .route(
             "/api/v1/alert-rules/{id}",
             get(rules::get_one).put(rules::update).delete(rules::delete),

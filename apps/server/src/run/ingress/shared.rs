@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use tokio::net::TcpListener;
 use tunnel_gateway::WebHost;
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 pub(in crate::run) struct DeviceWebArgs {
     /// 使用双向 TLS 的设备 Web 共端口监听
     #[arg(long, requires = "device_web_host")]
