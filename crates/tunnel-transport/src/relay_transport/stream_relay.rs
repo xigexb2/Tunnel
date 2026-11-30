@@ -6,7 +6,8 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use rustls::pki_types::ServerName;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+use tokio::{io::AsyncReadExt, time::timeout};
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::{
     client_async_with_config,
@@ -15,7 +16,7 @@ use tokio_tungstenite::{
         http::{HeaderValue, Uri},
     },
 };
-use tunnel_protocol::{PEER_GENERATION, RELAY, relay_auth};
+use tunnel_protocol::{IO_TIMEOUT_SECS, MAX_FRAME, PEER_GENERATION, RELAY, relay_auth};
 
 pub(super) async fn connect(
     connector: &ClientConnector,
@@ -65,8 +66,30 @@ pub(super) async fn connect(
         },
     )
     .await?;
-    let ready: relay_auth::Ready = receive(&mut socket).await.context("原生中继认证失败")?;
+    let ready: relay_auth::Ready = if features.multiplex {
+        let mut carrier = socket.into_relay_carrier()?;
+        let ready = timeout(
+            Duration::from_secs(IO_TIMEOUT_SECS),
+            receive_ready(&mut *carrier),
+        )
+        .await
+        .context("原生中继认证超时")?
+        .context("原生中继认证失败")?;
+        socket = Socket::native(carrier);
+        ready
+    } else {
+        receive(&mut socket).await.context("原生中继认证失败")?
+    };
     check_generation(ready.generation)?;
     ensure!(ready.features == features, "网关未确认请求的工作中继功能");
     Ok(socket.with_relay_compression(features.compression))
+}
+
+async fn receive_ready(carrier: &mut dyn Io) -> Result<relay_auth::Ready> {
+    // 网关可以紧跟认证应答发送复用帧，只读取应答声明的字节。
+    let length = carrier.read_u32().await? as usize;
+    ensure!(length <= MAX_FRAME, "原生中继认证应答过大");
+    let mut payload = vec![0; length];
+    carrier.read_exact(&mut payload).await?;
+    Ok(serde_json::from_slice(&payload)?)
 }
