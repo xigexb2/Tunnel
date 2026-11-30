@@ -1,21 +1,19 @@
 //! 端口组按全局、账号或提供端授权，已停用映射保留端口分配。
 
 mod page;
+mod pool_read;
+mod pool_write;
 
 use crate::{Database, Mapping, row};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Row, any::AnyRow};
-use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 const DEFAULT_GROUP: &str = "00000000-0000-0000-0000-000000000000";
-const MAX_BATCH: usize = 2048;
 const MAX_GROUPS: usize = 256;
-const ALLOCATION_ROWS: usize = 2 * u16::MAX as usize;
 const PORT_GROUPS: &str =
     "SELECT id,name,enabled,scope,assignee FROM ingress_port_groups ORDER BY name,id LIMIT 256";
-const PORT_ENTRIES: &str = "SELECT p.port,p.group_id,p.enabled,g.name AS group_name,g.enabled AS group_enabled,g.scope,g.assignee     FROM ingress_port_pool p JOIN ingress_port_groups g ON p.group_id=g.id ORDER BY p.port";
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -337,148 +335,4 @@ impl Database {
             None => !access.required,
         })
     }
-
-    pub async fn port_pool_entries(&self) -> Result<Vec<PortPoolEntry>> {
-        let (ports, allocated) = tokio::try_join!(self.list_port_pool(), self.port_occupation())?;
-        Ok(ports
-            .into_iter()
-            .map(|entry| {
-                let mut row = entry.view;
-                let occupation = allocated.get(&row.port).copied().unwrap_or_default();
-                row.tcp_allocated = occupation.0;
-                row.udp_allocated = occupation.1;
-                row
-            })
-            .collect())
-    }
-
-    pub async fn available_ports(
-        &self,
-        owner: &str,
-        provider: &str,
-        kind: &str,
-    ) -> Result<Vec<PortAvailability>> {
-        ensure!(matches!(kind, "tcp" | "udp"), "端口协议无效");
-        let (ports, allocated) = tokio::try_join!(self.list_port_pool(), self.port_occupation())?;
-        Ok(ports
-            .into_iter()
-            .filter(|entry| {
-                let used = allocated.get(&entry.view.port).copied().unwrap_or_default();
-                entry.allows(owner, provider) && !(if kind == "tcp" { used.0 } else { used.1 })
-            })
-            .map(|entry| PortAvailability {
-                port: entry.view.port,
-                group_name: entry.view.group_name,
-            })
-            .collect())
-    }
-
-    async fn list_port_pool(&self) -> Result<Vec<PoolEntry>> {
-        Ok(sqlx::query_as(PORT_ENTRIES).fetch_all(&self.pool).await?)
-    }
-
-    async fn port_occupation(&self) -> Result<HashMap<u16, (bool, bool)>> {
-        let mut ports = HashMap::<u16, (bool, bool)>::new();
-        let rows = sqlx::query("SELECT port,kind FROM native_routes")
-            .fetch_all(&self.pool)
-            .await?;
-        ensure!(rows.len() <= ALLOCATION_ROWS, "端口占用记录超出范围");
-        for row in rows {
-            let flags = ports.entry(read_port(&row)?).or_default();
-            match row.try_get::<String, _>("kind")?.as_str() {
-                "tcp" => flags.0 = true,
-                "udp" => flags.1 = true,
-                _ => {}
-            }
-        }
-        Ok(ports)
-    }
-
-    pub async fn add_port_pool(&self, group_id: &str, ports: &[u16]) -> Result<()> {
-        let ports = batch_ports(ports)?;
-        ensure!(self.port_group(group_id).await?.is_some(), "端口组不存在");
-        let mut tx = self.pool.begin().await?;
-        for port in ports {
-            sqlx::query(
-                &self.sql("INSERT INTO ingress_port_pool(port,group_id,enabled) VALUES(?,?,1)"),
-            )
-            .bind(i64::from(port))
-            .bind(group_id)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    pub async fn update_port_pool(
-        &self,
-        ports: &[u16],
-        group_id: Option<&str>,
-        enabled: Option<bool>,
-    ) -> Result<()> {
-        let ports = batch_ports(ports)?;
-        ensure!(group_id.is_some() || enabled.is_some(), "缺少端口池变更");
-        if let Some(group_id) = group_id {
-            ensure!(self.port_group(group_id).await?.is_some(), "端口组不存在");
-        }
-        let present: HashSet<u16> = self
-            .list_port_pool()
-            .await?
-            .into_iter()
-            .map(|entry| entry.view.port)
-            .collect();
-        ensure!(
-            ports.iter().all(|port| present.contains(port)),
-            "部分端口不在端口池"
-        );
-        let mut tx = self.pool.begin().await?;
-        for port in ports {
-            if let Some(group_id) = group_id {
-                sqlx::query(&self.sql("UPDATE ingress_port_pool SET group_id=? WHERE port=?"))
-                    .bind(group_id)
-                    .bind(i64::from(port))
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            if let Some(enabled) = enabled {
-                sqlx::query(&self.sql("UPDATE ingress_port_pool SET enabled=? WHERE port=?"))
-                    .bind(i64::from(enabled))
-                    .bind(i64::from(port))
-                    .execute(&mut *tx)
-                    .await?;
-            }
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    pub async fn delete_port_pool(&self, ports: &[u16]) -> Result<()> {
-        let ports = batch_ports(ports)?;
-        let occupation = self.port_occupation().await?;
-        ensure!(
-            ports.iter().all(|port| !occupation.contains_key(port)),
-            "请先删除或移走占用端口的映射"
-        );
-        let mut tx = self.pool.begin().await?;
-        for port in ports {
-            let result = sqlx::query(&self.sql("DELETE FROM ingress_port_pool WHERE port=?"))
-                .bind(i64::from(port))
-                .execute(&mut *tx)
-                .await?;
-            ensure!(result.rows_affected() == 1, "部分端口不在端口池");
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-}
-
-fn batch_ports(ports: &[u16]) -> Result<BTreeSet<u16>> {
-    ensure!(
-        !ports.is_empty() && ports.len() <= MAX_BATCH && !ports.contains(&0),
-        "每次须提交 1 到 2048 个有效端口"
-    );
-    let sorted: BTreeSet<_> = ports.iter().copied().collect();
-    ensure!(sorted.len() == ports.len(), "端口批次包含重复值");
-    Ok(sorted)
 }
