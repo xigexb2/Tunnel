@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::net::SocketAddr;
 
 #[derive(Serialize)]
@@ -47,12 +47,23 @@ pub(super) async fn detail(
     name: Result<Path<String>, PathRejection>,
 ) -> Api {
     authenticate(&state, &headers)?;
+    let name = visitor_name(name)?;
+    read(&state, &name).await
+}
+
+pub(super) fn visitor_name(
+    name: Result<Path<String>, PathRejection>,
+) -> Result<String, (StatusCode, Json<Value>)> {
     let Path(name) = name.map_err(|_| {
         (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "访问者名称编码无效" })),
         )
     })?;
+    Ok(name)
+}
+
+pub(super) async fn read(state: &ApiState, name: &str) -> Api {
     let applied = state.supervisor.applied.lock().await;
     let visitor = applied
         .visitors
@@ -64,16 +75,34 @@ pub(super) async fn detail(
                 Json(json!({ "error": "访问者不存在" })),
             )
         })?;
+    Ok(Json(view(&applied, visitor)))
+}
+
+pub(super) async fn list(State(state): State<ApiState>, headers: HeaderMap) -> Api {
+    authenticate(&state, &headers)?;
+    let applied = state.supervisor.applied.lock().await;
+    let visitors: Vec<_> = applied
+        .visitors
+        .iter()
+        .map(|visitor| view(&applied, visitor))
+        .collect();
+    Ok(Json(
+        json!({ "revision": applied.revision, "visitors": visitors }),
+    ))
+}
+
+fn view(applied: &Applied, visitor: &Visitor) -> Value {
     let source = match &visitor.source {
         VisitorSource::Main => json!({ "kind": "main" }),
         VisitorSource::Include(file) => {
             json!({ "kind": "include", "file": file.to_string_lossy() })
         }
+        VisitorSource::Store => json!({ "kind": "store" }),
     };
-    Ok(Json(json!({
+    json!({
         "revision": applied.revision,
-        "visitor": summary(&applied, visitor),
+        "visitor": summary(applied, visitor),
         "enabled": visitor.enabled,
         "source": source,
-    })))
+    })
 }

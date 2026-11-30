@@ -1,6 +1,10 @@
 //! 启动本地访问者并以完整快照提交配置重载。
 
-use crate::config::{self, Snapshot, Startup, Visitor, plugins::Plugins};
+use crate::config::{
+    self, Snapshot, Startup, Visitor, VisitorInput,
+    plugins::Plugins,
+    visitor_store::{self, PendingWrite},
+};
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
@@ -27,6 +31,7 @@ use tunnel_device_identity::{ActiveIdentity, Config};
 
 mod local_auth;
 mod management_client;
+mod visitor_writes;
 mod visitors;
 use local_auth::{digest, read_token, validate_admin};
 pub use management_client::call;
@@ -48,6 +53,7 @@ impl Drop for Binding {
 struct Applied {
     revision: u64,
     visitors: Vec<Visitor>,
+    store_entries: Vec<VisitorInput>,
     bindings: HashMap<ListenerKey, Binding>,
 }
 
@@ -55,6 +61,7 @@ struct Supervisor {
     file: PathBuf,
     admin_token_file: Option<PathBuf>,
     startup: Startup,
+    _store_lock: Option<std::fs::File>,
     business: Option<Config>,
     identity: watch::Receiver<Arc<ActiveIdentity>>,
     allow: watch::Sender<Arc<HashSet<SocketAddr>>>,
@@ -64,14 +71,15 @@ struct Supervisor {
 }
 
 impl Supervisor {
-    async fn apply(&self, candidate: Snapshot) -> Result<u64> {
+    async fn apply(&self, candidate: Snapshot, persist: Option<PendingWrite>) -> Result<u64> {
         ensure!(
             candidate.startup == self.startup,
-            "入口、根证书、设备身份、传输口令或本地插件变更需要重启客户端"
+            "入口、根证书、设备身份、传输口令、本地存储路径或插件变更需要重启客户端"
         );
         let mut current = self.applied.lock().await;
         let same = current.revision != 0
             && current.visitors == candidate.visitors
+            && current.store_entries == candidate.store_entries
             && **self.allow.borrow() == candidate.allow
             && current
                 .bindings
@@ -101,13 +109,21 @@ impl Supervisor {
             .revision
             .checked_add(1)
             .context("配置版本超出上限")?;
+        let business = if candidate.visitors.iter().any(|visitor| visitor.enabled) {
+            Some(self.business.clone().context("启用的访问者缺少独立入口")?)
+        } else {
+            None
+        };
+        if let Some(pending) = persist {
+            pending.commit().await?;
+        }
         let mut next = HashMap::new();
         for visitor in candidate.visitors.iter().filter(|visitor| visitor.enabled) {
             let key = listener_key(visitor);
             let binding = if let Some(listener) = reserved.remove(&key) {
                 let (route, receiver) = watch::channel(visitor.route.clone());
                 let (business, identity, name) = (
-                    self.business.clone().context("启用的访问者缺少独立入口")?,
+                    business.clone().expect("已验证独立访问者入口"),
                     self.identity.clone(),
                     visitor.name.clone(),
                 );
@@ -130,6 +146,7 @@ impl Supervisor {
         *current = Applied {
             revision,
             visitors: candidate.visitors,
+            store_entries: candidate.store_entries,
             bindings: next,
         };
         Ok(revision)
@@ -172,6 +189,17 @@ pub async fn run(
         std::env::current_dir()?.join(file)
     };
     let mut candidate = config::read_with_admin_token(&file, token_file.as_deref()).await?;
+    let store_lock = if let Some(path) = candidate.startup.visitor_store_file.clone() {
+        let lock = visitor_store::claim(&path).await?;
+        candidate = config::read_with_admin_token(&file, token_file.as_deref()).await?;
+        ensure!(
+            candidate.startup.visitor_store_file.as_ref() == Some(&path),
+            "启动期间本地访问者存储路径发生变更"
+        );
+        Some(lock)
+    } else {
+        None
+    };
     let control = Config {
         endpoint: candidate.startup.endpoint.clone(),
         root: tokio::fs::read_to_string(&candidate.startup.root)
@@ -198,6 +226,7 @@ pub async fn run(
         file,
         admin_token_file: token_file.clone(),
         startup,
+        _store_lock: store_lock,
         business,
         identity: observer,
         allow,
@@ -206,6 +235,7 @@ pub async fn run(
         applied: Mutex::new(Applied {
             revision: 0,
             visitors: Vec::new(),
+            store_entries: Vec::new(),
             bindings: HashMap::new(),
         }),
     });
@@ -219,7 +249,7 @@ pub async fn run(
             let router = Router::new()
                 .route("/api/v1/config/reload", post(reload))
                 .route("/api/v1/status", get(status))
-                .route("/api/v1/visitors/{name}", get(visitors::detail))
+                .merge(visitor_writes::router())
                 .route("/api/v1/stop", post(stop))
                 .with_state(ApiState {
                     supervisor: supervisor.clone(),
@@ -232,7 +262,7 @@ pub async fn run(
         _ => bail!("本地管理地址与令牌文件需要同时设置"),
     };
     let plugins = std::mem::take(&mut candidate.plugins).bind().await?;
-    supervisor.apply(candidate).await?;
+    supervisor.apply(candidate, None).await?;
     let serve = async {
         if let Some((listener, router)) = management {
             tracing::info!(addr = %listener.local_addr()?, "客户端本地管理入口已就绪");
@@ -281,7 +311,7 @@ async fn reload(State(state): State<ApiState>, headers: HeaderMap) -> Api {
     .map_err(bad_config)?;
     let revision = state
         .supervisor
-        .apply(candidate)
+        .apply(candidate, None)
         .await
         .map_err(bad_config)?;
     Ok(Json(json!({ "revision": revision })))

@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     net::SocketAddr,
@@ -15,8 +15,11 @@ use tunnel_device_identity::TransportToken;
 use tunnel_protocol::{self as protocol, Kind, PrivateKind};
 
 mod endpoints;
+mod format;
 pub mod plugins;
+pub mod visitor_store;
 pub use endpoints::{ensure_separate_endpoints, validate_endpoint};
+use format::parse;
 use plugins::{Plugin, Plugins};
 
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
@@ -32,6 +35,7 @@ pub struct Startup {
     pub transport_token: TransportToken,
     pub relay_endpoint: Option<String>,
     pub gateway_endpoint: Option<String>,
+    pub visitor_store_file: Option<PathBuf>,
     pub plugins: Vec<Plugin>,
 }
 
@@ -44,6 +48,7 @@ struct MainFile {
     transport_token_file: PathBuf,
     relay_endpoint: Option<String>,
     gateway_endpoint: Option<String>,
+    visitor_store_file: Option<PathBuf>,
     #[serde(default)]
     includes: Vec<PathBuf>,
     #[serde(default)]
@@ -61,16 +66,16 @@ struct Supplement {
     visitors: Vec<VisitorInput>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct VisitorInput {
-    name: String,
+pub struct VisitorInput {
+    pub name: String,
     path: String,
     listen: SocketAddr,
     protocol: VisitorProtocol,
     secret_file: Option<PathBuf>,
     #[serde(default = "enabled")]
-    enabled: bool,
+    pub enabled: bool,
     #[serde(skip)]
     source: VisitorSource,
 }
@@ -91,6 +96,7 @@ pub enum VisitorSource {
     #[default]
     Main,
     Include(Arc<Path>),
+    Store,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
@@ -142,6 +148,7 @@ pub struct Snapshot {
     pub startup: Startup,
     pub allow: HashSet<SocketAddr>,
     pub visitors: Vec<Visitor>,
+    pub store_entries: Vec<VisitorInput>,
     pub plugins: Plugins,
 }
 
@@ -150,6 +157,14 @@ pub async fn read(path: &Path) -> Result<Snapshot> {
 }
 
 pub async fn read_with_admin_token(path: &Path, admin_token: Option<&Path>) -> Result<Snapshot> {
+    read_with_store(path, admin_token, None).await
+}
+
+pub async fn read_with_store(
+    path: &Path,
+    admin_token: Option<&Path>,
+    proposed_store: Option<&[VisitorInput]>,
+) -> Result<Snapshot> {
     let mut main: MainFile = parse(path).await?;
     validate_endpoint(&main.endpoint, false)?;
     if let Some(endpoint) = &main.gateway_endpoint {
@@ -194,6 +209,44 @@ pub async fn read_with_admin_token(path: &Path, admin_token: Option<&Path>) -> R
             main.allow.len() <= MAX_TARGETS && main.visitors.len() <= MAX_VISITORS,
             "配置中的目标或访问者数量超出上限"
         );
+    }
+    let store_file = match main.visitor_store_file {
+        Some(path) => Some(visitor_store::resolve(&directory.join(path)).await?),
+        None => None,
+    };
+    let store_entries = match (&store_file, proposed_store) {
+        (Some(_), Some(proposed)) => proposed.to_vec(),
+        (Some(path), None) => visitor_store::read(path).await?,
+        (None, None) => Vec::new(),
+        (None, Some(_)) => bail!("配置未启用本地访问者存储"),
+    };
+    let identity = directory.join(&main.identity);
+    let root = directory.join(main.root);
+    let mut protected = vec![identity.clone(), transport_token_file, root.clone()];
+    protected.extend(admin_token.map(Path::to_path_buf));
+    if let Some(store_file) = &store_file {
+        let parent = visitor_store::parent(store_file);
+        let mut reserved: Vec<_> = seen.into_iter().collect();
+        reserved.extend(protected.iter().cloned());
+        let mut reserved_store = reserved.clone();
+        reserved_store.extend(
+            main.visitors
+                .iter()
+                .filter_map(|visitor| visitor.secret_file.clone()),
+        );
+        visitor_store::validate_store_path(store_file, &reserved_store).await?;
+        protected.push(parent.to_path_buf());
+        ensure!(
+            store_entries.len() + main.visitors.len() <= MAX_VISITORS,
+            "访问者数量超过 {MAX_VISITORS}"
+        );
+        for mut visitor in store_entries.iter().cloned() {
+            visitor.source = VisitorSource::Store;
+            if let Some(secret) = visitor.secret_file.as_mut() {
+                *secret = visitor_store::resolve_secret(parent, secret, &reserved).await?;
+            }
+            main.visitors.push(visitor);
+        }
     }
     ensure!(main.allow.len() <= MAX_TARGETS, "目标数量超过 4096");
     ensure!(main.visitors.len() <= MAX_VISITORS, "访问者数量超过 128");
@@ -250,9 +303,6 @@ pub async fn read_with_admin_token(path: &Path, admin_token: Option<&Path>) -> R
             source: visitor.source.clone(),
         });
     }
-    let identity = directory.join(&main.identity);
-    let mut protected = vec![identity.clone(), transport_token_file];
-    protected.extend(admin_token.map(Path::to_path_buf));
     protected.extend(
         main.visitors
             .iter()
@@ -272,15 +322,17 @@ pub async fn read_with_admin_token(path: &Path, admin_token: Option<&Path>) -> R
     Ok(Snapshot {
         startup: Startup {
             endpoint: main.endpoint,
-            root: directory.join(main.root),
+            root,
             identity,
             transport_token,
             relay_endpoint: main.relay_endpoint,
             gateway_endpoint: main.gateway_endpoint,
+            visitor_store_file: store_file,
             plugins: main.plugins,
         },
         allow,
         visitors,
+        store_entries,
         plugins,
     })
 }
@@ -294,6 +346,10 @@ fn resolve_secrets(visitors: &mut [VisitorInput], base: &Path) {
 }
 
 async fn read_private_key(path: &Path) -> Result<String> {
+    ensure!(
+        tokio::fs::metadata(path).await?.is_file(),
+        "访问密钥必须存放在普通文件"
+    );
     let file = File::open(path).await.context("无法打开访问密钥文件")?;
     ensure!(
         file.metadata().await?.is_file(),
@@ -310,44 +366,4 @@ async fn read_private_key(path: &Path) -> Result<String> {
         "访问密钥格式无效"
     );
     Ok(secret.to_owned())
-}
-
-async fn parse<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let file = File::open(path)
-        .await
-        .with_context(|| format!("无法读取配置文件 {}", path.display()))?;
-    ensure!(file.metadata().await?.is_file(), "配置必须为普通文件");
-    let mut buffer = Vec::new();
-    file.take(MAX_CONFIG_BYTES + 1)
-        .read_to_end(&mut buffer)
-        .await?;
-    ensure!(
-        buffer.len() as u64 <= MAX_CONFIG_BYTES,
-        "单个配置文件超过 256 KiB"
-    );
-    let body = std::str::from_utf8(&buffer).context("配置文件必须使用 UTF-8")?;
-    match path.extension().and_then(|ext| ext.to_str()) {
-        Some(ext) if ext.eq_ignore_ascii_case("json") => {
-            serde_json::from_str(body).map_err(|err| {
-                anyhow::anyhow!(
-                    "JSON 配置格式无效，{}:{}:{}",
-                    path.display(),
-                    err.line(),
-                    err.column()
-                )
-            })
-        }
-        Some(ext) if ext.eq_ignore_ascii_case("toml") => {
-            toml::from_str(body).map_err(|err: toml::de::Error| {
-                let offset = err.span().map_or(0, |span| span.start.min(body.len()));
-                let line = body.as_bytes()[..offset]
-                    .iter()
-                    .filter(|&&b| b == b'\n')
-                    .count()
-                    + 1;
-                anyhow::anyhow!("TOML 配置格式无效，{} 第 {line} 行", path.display())
-            })
-        }
-        _ => bail!("配置文件扩展名必须为 .json 或 .toml"),
-    }
 }
