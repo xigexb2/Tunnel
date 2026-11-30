@@ -2,7 +2,7 @@
 
 use super::Traffic;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, VecDeque},
     net::SocketAddr,
     sync::{
         Arc, Mutex, PoisonError,
@@ -11,18 +11,21 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::RwLock;
-use tunnel_storage::history::{AuditRow, FlowBatch, Sample, TrafficSample};
+use tunnel_storage::history::AuditRow;
 use uuid::Uuid;
 
+mod flow;
+pub use flow::{FLOW_BATCH_DEVICES_DEFAULT, FLOW_BATCH_DEVICES_MAX, FlowCollection};
+
 const AUDIT_CAP: usize = 4096;
-type DeviceTraffic = HashMap<String, (String, Arc<Traffic>)>;
+type DeviceTraffic = BTreeMap<String, (String, Arc<Traffic>)>;
 
 #[derive(Default)]
 pub struct History {
     devices: RwLock<DeviceTraffic>,
     events: Mutex<VecDeque<AuditRow>>,
     pub jobs: tokio::sync::Mutex<()>,
-    pub pending_flow: tokio::sync::Mutex<Option<Arc<FlowBatch>>>,
+    pub flow: tokio::sync::Mutex<FlowCollection>,
     pub pending_audit: tokio::sync::Mutex<Vec<AuditRow>>,
     pub audit_dropped: AtomicU64,
 }
@@ -40,35 +43,6 @@ impl History {
             .or_insert_with(|| (owner.to_owned(), Arc::default()))
             .1
             .clone()
-    }
-
-    pub async fn take_samples(&self) -> Vec<TrafficSample> {
-        let devices = self.devices.read().await;
-        let mut accounts = HashMap::<String, Sample>::new();
-        let mut samples = Vec::new();
-        for (device, (owner, traffic)) in devices.iter() {
-            let read = |counter: &std::sync::atomic::AtomicU64| {
-                counter.swap(0, Ordering::Relaxed).min(i64::MAX as u64) as i64
-            };
-            let sample = Sample {
-                up: read(&traffic.bytes_up),
-                down: read(&traffic.bytes_down),
-                datagrams_up: read(&traffic.datagrams_up),
-                datagrams_down: read(&traffic.datagrams_down),
-            };
-            if !sample.is_empty() {
-                samples.push((owner.clone(), device.clone(), sample));
-                accounts.entry(owner.clone()).or_default().add(sample);
-            }
-        }
-        samples.extend(
-            accounts
-                .into_iter()
-                .map(|(owner, sample)| (owner, String::new(), sample)),
-        );
-        // 稳定事务更新顺序，避免并发写入锁住不同数据库记录。
-        samples.sort_unstable_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-        samples
     }
 
     pub fn login(&self, username: &str, owner: &str, peer: SocketAddr, reason: &'static str) {

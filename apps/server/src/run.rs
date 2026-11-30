@@ -100,6 +100,13 @@ pub(crate) struct RunArgs {
     /// 持久化待确认的流量统计批次，目录由单个服务进程独占
     #[arg(long, env = "XIGEXB_FLOW_JOURNAL", value_name = "DIR")]
     flow_journal: Option<PathBuf>,
+    /// 单个统计批次扫描的设备数
+    #[arg(
+        long,
+        default_value_t = state::history::FLOW_BATCH_DEVICES_DEFAULT,
+        value_parser = clap::value_parser!(u16).range(1..=i64::from(state::history::FLOW_BATCH_DEVICES_MAX))
+    )]
+    flow_batch_devices: u16,
     #[arg(long, default_value = "web/console/dist")]
     web: PathBuf,
 }
@@ -132,6 +139,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         admin: admin_addr,
         metrics,
         flow_journal,
+        flow_batch_devices,
         web,
     } = args;
     ensure!(admin_addr.ip().is_loopback(), "管理后台只能绑定回环地址");
@@ -213,7 +221,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let relay_listeners = gateway::RelayListeners::bind(quic_relay, kcp_relay, &relay_tls).await?;
     let (p2p, probe_socket) = gateway::P2pIngress::bind(p2p_probe, p2p_advertise).await?;
     let state = Arc::new(state::State::new(db, issuer.clone()));
-    let journal = admin::initialize_history(&state, flow_journal).await?;
+    let journal = admin::initialize_history(&state, flow_journal, flow_batch_devices).await?;
     state.restore_route_bandwidth().await?;
     state
         .p2p_enabled
