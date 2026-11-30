@@ -16,6 +16,8 @@ services:
       - XIGEXB_ADMIN_PASSWORD_FILE
       - XIGEXB_ADMIN_SECURE_COOKIE
       - XIGEXB_DATABASE_URL
+      # 首次安装可用 compose.pki.yaml 挂载部署方签发的在线材料
+      - XIGEXB_MANAGED_PKI_SEED
       - XIGEXB_PORT_PUBLICATION=host
     command:
       - run

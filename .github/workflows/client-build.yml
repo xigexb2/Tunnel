@@ -7,6 +7,7 @@ on:
       - "crates/**"
       - "Cargo.*"
       - "rust-toolchain.toml"
+      - ".github/scripts/smoke_pki.py"
       - ".github/scripts/tun-smoke.py"
       - ".github/scripts/release/**"
       - ".github/workflows/client-build.yml"

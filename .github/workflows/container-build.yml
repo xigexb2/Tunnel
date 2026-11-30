@@ -12,7 +12,9 @@ on:
       - "Dockerfile*"
       - ".dockerignore"
       - "compose.yaml"
+      - "compose.pki.yaml"
       - ".github/scripts/container-smoke.py"
+      - ".github/scripts/smoke_pki.py"
       - ".github/scripts/release/**"
       - ".github/workflows/container-build.yml"
   pull_request:
@@ -25,7 +27,9 @@ on:
       - "Dockerfile*"
       - ".dockerignore"
       - "compose.yaml"
+      - "compose.pki.yaml"
       - ".github/scripts/container-smoke.py"
+      - ".github/scripts/smoke_pki.py"
       - ".github/scripts/release/**"
       - ".github/workflows/container-build.yml"
   workflow_dispatch:

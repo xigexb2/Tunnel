@@ -19,6 +19,8 @@ from time import monotonic, sleep
 from urllib.error import URLError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 
+from smoke_pki import create_seed
+
 
 def run(*args, **options):
     return subprocess.run(args, capture_output=True, text=True, timeout=40, **options)
@@ -124,7 +126,7 @@ def enroll(server, client, root, request, enroll_address):
         "-nodes", "-subj", "/CN=Tunnel publish smoke", "-keyout", root / "bootstrap.key",
         "-out", root / "bootstrap.csr", check=True)
     run(server, "issue-enrollment-certificate", "--offline-root",
-        material / "offline-root/enrollment", "--csr", root / "bootstrap.csr",
+        root / "offline-enrollment", "--csr", root / "bootstrap.csr",
         "--output", root / "bootstrap.pem", check=True, cwd=root)
     common = ["--root", material / "pki/root.pem", "--transport-token-file",
               material / "transport.token", "--identity", identity]
@@ -148,9 +150,11 @@ def verify(args, root):
     client_log = root / "client.log"
     request = management(admin)
     addresses = private_addresses()
+    seed = create_seed(root, [args.server], enrollment=True)
 
     with ExitStack() as stack:
         server = start(stack, server_log, args.server, "run", "--data", root / "data",
+                       "--managed-pki-seed", seed,
                        "--admin-password-file", password_path, "--admin", admin, "--control",
                        control, "--relay", relay, "--gateway", gateway, "--enroll", enroll_address)
 

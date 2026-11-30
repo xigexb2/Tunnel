@@ -18,6 +18,12 @@ from time import monotonic, sleep
 from urllib.error import URLError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 
+from smoke_pki import create_seed
+
+
+SEED_TARGET = "/run/xigexb/bootstrap-pki"
+SEED_FILES = ("root.pem", "issuer.pem", "issuer.key")
+
 
 def command(*args, env=None):
     result = run(args, capture_output=True, text=True, env=env, timeout=90)
@@ -127,34 +133,63 @@ def emulator_override(root, arch, emulator):
     return ["-f", str(override)]
 
 
+def initial_compose(root, compose, base, emulator):
+    server_command = [root / "server"]
+    if emulator:
+        server_command.insert(0, emulator)
+    seed = create_seed(root, server_command)
+    # 测试容器保留生产 UID，仅在首次运行时加入宿主测试用户组
+    seed.chmod(0o750)
+    for item in seed.iterdir():
+        item.chmod(0o640)
+    permissions = root / "compose-seed-group.json"
+    permissions.write_text(json.dumps({"services": {"server": {
+        "group_add": [str(os.getgid())],
+    }}}), encoding="utf-8")
+    return [*compose, "-f", str(base.with_name("compose.pki.yaml")), "-f", str(permissions)], seed
+
+
 def verify_deployment(root, arch, server, emulator):
     project = f"tunnel-image-{secrets.token_hex(6)}"
     compose_file = Path(__file__).resolve().parents[2] / "compose.yaml"
     compose = [*compose_executable(), "-p", project, "-f", str(compose_file)]
     if emulator:
         compose.extend(emulator_override(root, arch, emulator))
+    first_compose, seed = initial_compose(root, compose, compose_file, emulator)
     ports = reserve_loopback_ports()
     password = secrets.token_urlsafe(24)
     env = {key: value for key, value in os.environ.items() if not key.startswith("XIGEXB_")}
     env.update(XIGEXB_DATABASE="sqlite", XIGEXB_SERVER_IMAGE=server, XIGEXB_ADMIN_PASSWORD=password)
     env.update({f"XIGEXB_{name}_ADDR": f"127.0.0.1:{port}" for name, port in ports.items()})
 
-    def start(*options):
-        command(*compose, "up", "-d", "--no-build", *options, env=env)
+    def start(configuration, *options):
+        command(*configuration, "up", "-d", "--no-build", *options, env=env)
         verify_console(ports["ADMIN"], password)
 
-    def root_certificate(name):
+    def root_certificate(configuration, name):
         output = root / name
-        command(*compose, "cp", "server:/opt/xigexb/data/managed/materials/pki/root.pem", str(output), env=env)
+        command(*configuration, "cp", "server:/opt/xigexb/data/managed/materials/pki/root.pem", str(output), env=env)
         return output.read_bytes()
 
+    def seed_mounts(configuration):
+        container = command(*configuration, "ps", "-q", "server", env=env).strip()
+        inspect = command("docker", "inspect", "--format", "{{json .Mounts}}", container)
+        return [item for item in json.loads(inspect) if item["Destination"].startswith(SEED_TARGET)]
+
     try:
-        start()
-        initial_ca = root_certificate("initial-ca.pem")
+        env["XIGEXB_MANAGED_PKI_SEED_DIR"] = str(seed)
+        start(first_compose)
+        mounts = {(item["Source"], item["Destination"], item["RW"]) for item in seed_mounts(first_compose)}
+        expected = {(str(seed / name), f"{SEED_TARGET}/{name}", False) for name in SEED_FILES}
+        assert mounts == expected, "首次安装只读挂载的材料与预期不一致"
+        initial_ca = root_certificate(first_compose, "initial-ca.pem")
+        assert initial_ca == (root / "offline-root/root.pem").read_bytes(), "运行根证书与部署方的根证书不一致"
         del env["XIGEXB_ADMIN_PASSWORD"]
-        start("--force-recreate")
-        assert root_certificate("restored-ca.pem") == initial_ca, "重建后根证书发生变化"
-        print("Compose 空卷启动、管理台、登录、重建后保留账号和根证书通过", flush=True)
+        del env["XIGEXB_MANAGED_PKI_SEED_DIR"]
+        start(compose, "--force-recreate")
+        assert not seed_mounts(compose), "重建后仍挂载首次安装的种子目录"
+        assert root_certificate(compose, "restored-ca.pem") == initial_ca, "重建后根证书发生变化"
+        print("Compose 使用用户根 CA 和只读种子首次启动，移除挂载重建后保留账号和根证书", flush=True)
     finally:
         command(*compose, "down", "--volumes", env=env)
 
