@@ -205,7 +205,7 @@ async fn proxy(
         tracing::debug!(%error, "HTTP 请求头无法转发");
         return unavailable();
     }
-    let work = match routing.open_tcp(&route).await {
+    let work = match routing.open_tcp(&route, None).await {
         Ok(work) => work,
         Err(error) => {
             tracing::debug!(%error, "HTTP 业务目标当前不可用");

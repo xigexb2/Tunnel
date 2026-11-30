@@ -264,6 +264,7 @@ fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
             && (before.provider != after.provider || before.target != after.target))
         || before.force_https != after.force_https
         || before.connect_passthrough != after.connect_passthrough
+        || before.proxy_protocol != after.proxy_protocol
         || previous.password_hash != current.password_hash
 }
 

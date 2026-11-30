@@ -200,6 +200,7 @@ onMounted(() => void run(refresh))
         <vxe-column title="域名与路径" min-width="210"><template #default="{ row }">
           <span class="mono">{{ row.route.config.host }}{{ row.route.config.kind === 'http' ? row.route.config.path : '' }}</span>
           <a-tag v-if="row.route.requires_password">Basic</a-tag>
+          <a-tag v-if="row.route.config.proxy_protocol">PROXY {{ row.route.config.proxy_protocol }}</a-tag>
         </template></vxe-column>
         <vxe-column title="协议" width="102"><template #default="{ row }">{{ row.route.config.kind.toUpperCase() }}</template></vxe-column>
         <vxe-column title="接入状态" width="118"><template #default="{ row }">

@@ -35,6 +35,7 @@ export type PublicRouteConfig = {
   response_headers?: Record<string, string>
   force_https?: boolean
   connect_passthrough?: boolean
+  proxy_protocol?: 'v1' | 'v2' | null
   health_check?: PublicHealthCheck | null
 }
 export type PublicRoute = {

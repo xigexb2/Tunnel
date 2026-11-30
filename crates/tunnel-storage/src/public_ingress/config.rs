@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     net::{Ipv4Addr, SocketAddr},
 };
+use tunnel_protocol::proxy_protocol;
 
 pub const MAX_PUBLIC_BACKENDS: usize = 8;
 
@@ -129,6 +130,8 @@ pub struct PublicRouteConfig {
     pub force_https: bool,
     #[serde(default)]
     pub connect_passthrough: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_protocol: Option<proxy_protocol::Version>,
     #[serde(default)]
     pub health_check: Option<PublicHealthCheck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -214,6 +217,11 @@ impl PublicRouteConfig {
         ensure!(
             !self.connect_passthrough || self.kind == PublicKind::Tcpmux,
             "只有 TCPMUX 支持 CONNECT 透传"
+        );
+        ensure!(
+            self.proxy_protocol.is_none()
+                || matches!(self.kind, PublicKind::Https | PublicKind::Tcpmux),
+            "公网 PROXY 协议仅支持 HTTPS 透传和 TCPMUX"
         );
         if let Some(host) = &mut self.rewrite_host {
             let authority: http::uri::Authority = host.parse().context("改写的 Host 无效")?;

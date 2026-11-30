@@ -104,7 +104,7 @@ async fn connect(mut tcp: TcpStream, peer: IngressPeer, routing: &PublicIngress)
             return reply(&mut tcp, UNAVAILABLE).await;
         }
     }
-    let mut work = match routing.open_tcp(&route).await {
+    let mut work = match routing.open_tcp(&route, Some(&tcp)).await {
         Ok(work) => work,
         Err(error) => {
             tracing::debug!(%error, "TCPMUX 目标当前不可用");

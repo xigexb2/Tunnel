@@ -17,6 +17,7 @@ const emit = defineEmits<{
   save: [config: PublicRouteConfig, password?: string]
 }>()
 const original = props.route?.config
+type ProxyProtocol = NonNullable<PublicRouteConfig['proxy_protocol']>
 const maxExtraBackends = 7
 let nextBackendId = 0
 const draft = reactive({
@@ -27,6 +28,7 @@ const draft = reactive({
   path: original?.path ?? '/', username: original?.username ?? '', routeUser: original?.route_user ?? '',
   rewriteHost: original?.rewrite_host ?? '', password: '',
   forceHttps: original?.force_https ?? false, passthrough: original?.connect_passthrough ?? false,
+  proxyProtocol: original?.proxy_protocol ?? 'off' as 'off' | ProxyProtocol,
   requestHeaders: lines(original?.request_headers), responseHeaders: lines(original?.response_headers),
   healthKind: original?.health_check?.kind ?? 'off' as 'off' | PublicHealthCheck['kind'],
   healthInterval: original?.health_check?.interval_seconds ?? 10 as number | null,
@@ -43,6 +45,14 @@ const providerOptions = computed(() => props.devices.filter(item => item.role ==
 const protocols: { label: string; value: PublicKind }[] = [
   { label: 'HTTP', value: 'http' }, { label: 'HTTPS 透传', value: 'https' }, { label: 'TCPMUX', value: 'tcpmux' },
 ]
+const proxyOptions: { label: string; value: 'off' | ProxyProtocol }[] = [
+  { label: '关闭', value: 'off' }, { label: 'v1（文本）', value: 'v1' }, { label: 'v2（二进制）', value: 'v2' },
+]
+const proxyProtocol = computed(() => draft.kind !== 'http' && draft.proxyProtocol !== 'off'
+  ? draft.proxyProtocol
+  : null)
+const proxyChangeDisconnects = computed(() => original?.enabled
+  && (original.proxy_protocol ?? null) !== proxyProtocol.value)
 const hasListener = computed(() => Boolean(props.endpoints[draft.kind]
   || (draft.kind === 'http' && props.endpoints.https_terminate)))
 const healthOptions = computed(() => [
@@ -137,6 +147,7 @@ function save() {
       force_https: http && draft.forceHttps, connect_passthrough: draft.kind === 'tcpmux' && draft.passthrough,
       request_headers: http ? parseHeaders(draft.requestHeaders) : {},
       response_headers: http ? parseHeaders(draft.responseHeaders) : {},
+      proxy_protocol: proxyProtocol.value ?? undefined,
       health_check: healthSettings(),
       backends: backendSettings({ provider: draft.provider, target }),
     }, password)
@@ -227,6 +238,11 @@ function save() {
       <a-form-item v-if="draft.kind === 'tcpmux'">
         <Checkbox v-model:checked="draft.passthrough">向目标转发 CONNECT 握手</Checkbox>
       </a-form-item>
+      <a-form-item v-if="draft.kind !== 'http'" label="PROXY protocol" html-for="public-proxy-protocol"
+        extra="启用后，提供端会在业务数据前写入接入地址。请确认提供端和目标服务支持所选版本。">
+        <a-select id="public-proxy-protocol" v-model:value="draft.proxyProtocol" :options="proxyOptions" />
+      </a-form-item>
+      <a-alert v-if="proxyChangeDisconnects" type="warning" show-icon message="保存后会断开此路由的现有连接。" />
       <template v-if="draft.kind !== 'https'">
         <a-form-item label="按用户名分流" html-for="public-route-user">
           <a-input id="public-route-user" v-model:value="draft.routeUser" placeholder="留空匹配所有用户" />

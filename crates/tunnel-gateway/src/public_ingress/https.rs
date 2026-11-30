@@ -121,7 +121,7 @@ async fn passthrough(
         timeout(Duration::from_secs(1), socket.write_all(&UNRECOGNIZED_NAME)).await??;
         return Ok(());
     };
-    let mut target = routing.open_tcp(&route).await?;
+    let mut target = routing.open_tcp(&route, Some(&socket)).await?;
     timeout(HANDSHAKE_TIMEOUT, target.write_all(&prefix))
         .await
         .context("转发 TLS ClientHello 超时")??;

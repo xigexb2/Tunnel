@@ -3,7 +3,7 @@
 use super::{PublicIngress, ResolvedRoute};
 use crate::{
     relay::{FlowMetrics, lifetime},
-    request_work,
+    request_work_with_proxy,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -15,6 +15,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex, split},
+    net::TcpStream,
     task::JoinHandle,
     time::{Instant, timeout, timeout_at},
 };
@@ -29,7 +30,11 @@ const GROUP_ATTEMPT_CAP: Duration = Duration::from_secs(2);
 
 impl PublicIngress {
     /// 等到已认证提供端确认目标可用，再把字节流交给公共入口
-    pub(super) async fn open_tcp(&self, route: &ResolvedRoute) -> Result<PublicStream> {
+    pub(super) async fn open_tcp(
+        &self,
+        route: &ResolvedRoute,
+        ingress: Option<&TcpStream>,
+    ) -> Result<PublicStream> {
         let slot = self
             .work_slots
             .clone()
@@ -50,6 +55,13 @@ impl PublicIngress {
             persisted.id == route.id && persisted.revision == route.revision,
             "公共路由配置已变更"
         );
+        let addresses = if persisted.config.proxy_protocol.is_some() {
+            // 地址取自完成路由授权的接入套接字，监听在通配地址时仍能取得实际目标地址。
+            let socket = ingress.context("公共路由缺少 TCP 接入套接字")?;
+            Some((socket.peer_addr()?, socket.local_addr()?))
+        } else {
+            None
+        };
         let candidates = if persisted.config.backends.is_empty() {
             self.endpoints.candidates(&persisted, |_| true)
         } else {
@@ -65,7 +77,7 @@ impl PublicIngress {
         let (bound, index) = tokio::select! {
             biased;
             _ = revoked.changed() => bail!("公共路由访问权限已变更"),
-            result = self.dial_candidates(&persisted, &candidates) => {
+            result = self.dial_candidates(&persisted, &candidates, addresses) => {
                 result.inspect_err(|_| traffic.record_failed_attempt())?
             }
         };
@@ -103,16 +115,10 @@ impl PublicIngress {
         &self,
         route: &PublicRoute,
         candidates: &[usize],
+        addresses: Option<(SocketAddr, SocketAddr)>,
     ) -> Result<(Bound, usize)> {
         if route.config.backends.is_empty() {
-            let (bound, _) = request_work(
-                &self.state,
-                &tcp_mapping(route, route.config.member(0)),
-                Kind::Tcp,
-                false,
-                false,
-            )
-            .await?;
+            let bound = self.dial_member(route, 0, addresses).await?;
             return Ok((bound, 0));
         }
         let limit = Instant::now() + GROUP_DIAL_BUDGET;
@@ -128,21 +134,32 @@ impl PublicIngress {
                 // 为后续成员保留连接时间，单个停滞目标无法耗尽整组预算。
                 now + ((limit - now) / left).min(GROUP_ATTEMPT_CAP)
             };
-            let mapping = tcp_mapping(route, route.config.member(index));
             // 只在工作连接建立前尝试下一成员，任何业务字节均不会重放。
-            if let Ok(Ok((bound, _))) = timeout_at(
-                deadline,
-                request_work(&self.state, &mapping, Kind::Tcp, false, false),
-            )
-            .await
+            if let Ok(Ok(bound)) =
+                timeout_at(deadline, self.dial_member(route, index, addresses)).await
             {
                 return Ok((bound, index));
             }
         }
         bail!("公共路由所有可用目标连接均失败")
     }
+
+    async fn dial_member(
+        &self,
+        route: &PublicRoute,
+        index: usize,
+        addresses: Option<(SocketAddr, SocketAddr)>,
+    ) -> Result<Bound> {
+        let mut mapping = tcp_mapping(route, route.config.member(index));
+        mapping.proxy_protocol = route.config.proxy_protocol;
+        let (bound, _) =
+            request_work_with_proxy(&self.state, &mapping, Kind::Tcp, false, false, addresses)
+                .await?;
+        Ok(bound)
+    }
 }
 
+/// 生成后端拨号参数。健康检查没有访问端地址，仅检查目标连通性
 pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, SocketAddr)) -> Mapping {
     Mapping {
         path: route.runtime_path(),
