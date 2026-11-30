@@ -14,6 +14,7 @@ import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
 const MappingBandwidth = defineAsyncComponent(() => import('./operations/MappingBandwidth.vue'))
 const PortResources = defineAsyncComponent(() => import('./ingress/PortResources.vue'))
 const SecurityGroups = defineAsyncComponent(() => import('./ingress/SecurityGroups.vue'))
+const ProtocolCatalog = defineAsyncComponent(() => import('./operations/ProtocolCatalog.vue'))
 const PublicIngress = defineAsyncComponent(() => import('./ingress/PublicIngress.vue'))
 const TrafficHistory = defineAsyncComponent(() => import('./history/TrafficHistory.vue'))
 const AuditHistory = defineAsyncComponent(() => import('./history/AuditHistory.vue'))
@@ -39,6 +40,7 @@ const isAdmin = computed(() => state.account?.role === 'admin')
 const titles = {
   mappings: '穿透映射', devices: '设备与证书', accounts: '账号与权限',
   visitors: '访问者', diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
+  protocols: '协议目录',
   public: '公网域名与路由',
   traffic: '历史流量', audit: '审计记录', jobs: '任务调度',
   rotation: '证书与凭据轮换',
@@ -301,6 +303,7 @@ function openRotation(row: Device) {
           <a-menu-item key="rotation">证书轮换</a-menu-item>
           <a-menu-item v-if="isAdmin" key="ports">端口资源</a-menu-item>
           <a-menu-item key="security">安全组</a-menu-item>
+          <a-menu-item key="protocols">协议目录</a-menu-item>
           <a-menu-item key="diagnostics">代理诊断</a-menu-item>
           <a-menu-item key="traffic">历史流量</a-menu-item>
           <a-menu-item key="audit">审计记录</a-menu-item>
@@ -371,6 +374,7 @@ function openRotation(row: Device) {
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" />
           <PortResources v-else-if="panel === 'ports' && isAdmin" :accounts="state.accounts" :native-enabled="Boolean(native)" />
           <SecurityGroups v-else-if="panel === 'security'" :can-configure="canConfigure" :mappings="state.mappings" />
+          <ProtocolCatalog v-else-if="panel === 'protocols'" />
           <PublicIngress v-else-if="panel === 'public' && state.account" :account="state.account"
             :accounts="state.accounts" :devices="state.devices" :can-configure="canConfigure" />
           <TrafficHistory v-else-if="panel === 'traffic' && state.account" :account="state.account" :accounts="state.accounts" :devices="state.devices" />

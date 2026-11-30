@@ -35,6 +35,7 @@ pub use operation_history::{
 mod mappings;
 mod operations;
 mod private_access;
+mod protocol_catalog;
 mod public_ingress;
 mod resources;
 use accounts::{accounts, auth, change_password, create_account, login, logout, profile};
@@ -58,6 +59,7 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(gateway_rotation::router())
         .merge(operations::router())
         .merge(private_access::router())
+        .merge(protocol_catalog::router())
         .merge(public_ingress::router())
         .merge(operation_history::routes())
         .fallback_service(ServeDir::new(web))
