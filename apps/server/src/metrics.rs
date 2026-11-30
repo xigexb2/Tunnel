@@ -38,6 +38,7 @@ const CONN_TIMEOUT: Duration = Duration::from_secs(10);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(clap::Args)]
+#[group(id = "MetricsArgs")]
 pub(crate) struct Args {
     /// 独立指标抓取地址，省略时关闭；非回环地址必须使用 TLS
     #[arg(long, requires = "metrics_token_file")]
