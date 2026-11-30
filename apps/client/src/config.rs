@@ -7,7 +7,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
 };
-use tunnel_device_identity::TransportToken;
+use tunnel_device_identity::{DialConfig, TransportToken};
 
 mod endpoints;
 mod format;
@@ -35,6 +35,7 @@ pub struct Startup {
     pub root: PathBuf,
     pub identity: PathBuf,
     pub transport_token: TransportToken,
+    pub dial: DialConfig,
     pub relay_endpoint: Option<String>,
     pub gateway_endpoint: Option<String>,
     pub visitor_store_file: Option<PathBuf>,
@@ -50,6 +51,8 @@ struct MainFile {
     root: PathBuf,
     identity: PathBuf,
     transport_token_file: PathBuf,
+    #[serde(default)]
+    dial: DialConfig,
     relay_endpoint: Option<String>,
     gateway_endpoint: Option<String>,
     visitor_store_file: Option<PathBuf>,
@@ -103,6 +106,7 @@ pub async fn read_with_store(
     proposed_store: StoreProposal<'_>,
 ) -> Result<Snapshot> {
     let mut main: MainFile = parse(path).await?;
+    main.dial.validate()?;
     validate_endpoint(&main.endpoint, false)?;
     if let Some(endpoint) = &main.gateway_endpoint {
         validate_endpoint(endpoint, false)?;
@@ -110,6 +114,7 @@ pub async fn read_with_store(
     }
     if let Some(endpoint) = &main.relay_endpoint {
         validate_endpoint(endpoint, true)?;
+        main.dial.validate_relay(endpoint)?;
         ensure_separate_endpoints(&main.endpoint, endpoint)?;
         if let Some(gateway) = &main.gateway_endpoint {
             ensure_separate_endpoints(gateway, endpoint)?;
@@ -247,6 +252,7 @@ pub async fn read_with_store(
             root,
             identity,
             transport_token,
+            dial: main.dial,
             relay_endpoint: main.relay_endpoint,
             gateway_endpoint: main.gateway_endpoint,
             visitor_store_file: store_file,

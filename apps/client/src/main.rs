@@ -5,13 +5,18 @@ use tunnel_device_identity as identity;
 
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+};
 use tokio::sync::watch;
 use tunnel_logging::LogArgs;
 use tunnel_protocol as protocol;
 
 mod config;
 mod configured;
+mod dial_args;
 
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 客户端")]
@@ -27,6 +32,18 @@ struct Cli {
     /// 原生传输口令文件
     #[arg(long)]
     transport_token_file: Option<PathBuf>,
+    /// 为出站服务器连接绑定指定的本地源 IP
+    #[arg(long)]
+    source_ip: Option<IpAddr>,
+    /// 自定义 DNS 服务器，格式为 IP:端口
+    #[arg(long)]
+    dns_server: Option<SocketAddr>,
+    /// WSS 上行代理地址，支持 HTTP CONNECT 或 SOCKS5
+    #[arg(long, conflicts_with = "upstream_proxy_file")]
+    upstream_proxy: Option<String>,
+    /// 含用户认证的上行代理 URL 文件
+    #[arg(long)]
+    upstream_proxy_file: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -169,6 +186,7 @@ async fn execute(cli: Cli) -> Result<()> {
         _ => {}
     }
 
+    let dial = dial_args::load(&cli).await?;
     let config = match (
         cli.endpoint,
         cli.root,
@@ -182,6 +200,7 @@ async fn execute(cli: Cli) -> Result<()> {
                 root: std::fs::read_to_string(root)?,
                 directory,
                 transport_token: identity::TransportToken::load(&token_file).await?,
+                dial,
             }
         }
         _ => anyhow::bail!("请设置 --endpoint、--root、--identity 和 --transport-token-file"),
@@ -208,6 +227,7 @@ async fn execute(cli: Cli) -> Result<()> {
             relay_endpoint,
         } => {
             config::validate_endpoint(&relay_endpoint, true)?;
+            config.dial.validate_relay(&relay_endpoint)?;
             config::ensure_separate_endpoints(&config.endpoint, &relay_endpoint)?;
             for target in &allow {
                 protocol::validate_target(*target)?;
@@ -249,8 +269,12 @@ fn verify_file_mode(cli: &Cli) -> Result<()> {
         cli.endpoint.is_none()
             && cli.root.is_none()
             && cli.identity.is_none()
-            && cli.transport_token_file.is_none(),
-        "配置模式请从配置文件设置设备身份与入口"
+            && cli.transport_token_file.is_none()
+            && cli.source_ip.is_none()
+            && cli.dns_server.is_none()
+            && cli.upstream_proxy.is_none()
+            && cli.upstream_proxy_file.is_none(),
+        "配置模式请从配置文件设置设备身份、入口与拨号策略"
     );
     Ok(())
 }

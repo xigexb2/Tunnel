@@ -11,6 +11,9 @@ tracing.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 futures-util.workspace = true
+hickory-resolver = { version = "0.25.2", default-features = false, features = ["tokio"] }
+httparse = "1.10"
+percent-encoding.workspace = true
 quinn.workspace = true
 rustls.workspace = true
 serde.workspace = true
@@ -23,6 +26,7 @@ tokio_kcp.workspace = true
 tokio-tungstenite.workspace = true
 tunnel-pki = { path = "../tunnel-pki" }
 tunnel-protocol = { path = "../tunnel-protocol" }
+url = "2.5"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }

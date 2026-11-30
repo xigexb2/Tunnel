@@ -27,7 +27,9 @@ use tokio_tungstenite::{
 use tunnel_pki::{self as pki, Identity};
 
 pub mod bandwidth;
+mod dialer;
 mod token;
+pub use dialer::{DialConfig, UpstreamProxy};
 pub use token::{TransportToken, TransportTokenGate, TransportTokenSnapshot, TransportTokenStatus};
 
 /// 客户端连接配置将一代 TLS 身份与独立传输口令绑定
@@ -35,6 +37,7 @@ pub use token::{TransportToken, TransportTokenGate, TransportTokenSnapshot, Tran
 pub struct ClientConnector {
     tls: TlsConnector,
     token: TransportToken,
+    dialer: dialer::Dialer,
 }
 use tunnel_protocol::{IO_TIMEOUT_SECS, MAX_FRAME, SUBPROTOCOL, UDP_SESSION_HEADER, frame::Frame};
 
@@ -164,7 +167,9 @@ async fn connect_with_capabilities(
     let name = rustls::pki_types::ServerName::try_from(host.to_owned())?;
     let port = uri.port_u16().unwrap_or(443);
     timeout(Duration::from_secs(IO_TIMEOUT_SECS), async {
-        let tcp = TcpStream::connect((host, port))
+        let tcp = tls
+            .dialer
+            .connect_tcp(host, port)
             .await
             .context("拨号 WSS 入口")?;
         tune_tcp(&tcp);
@@ -258,10 +263,16 @@ async fn upgrade_with_capabilities(
 }
 
 /// 每一代身份构建一次 TLS 配置，同代连接仅共享配置引用。
-pub fn connector(root: &str, id: &Identity, token: &TransportToken) -> Result<ClientConnector> {
+pub fn connector(
+    root: &str,
+    id: &Identity,
+    token: &TransportToken,
+    dial: &DialConfig,
+) -> Result<ClientConnector> {
     Ok(ClientConnector {
         tls: TlsConnector::from(Arc::new(pki::client_tls(root, Some(id))?)),
         token: token.clone(),
+        dialer: dialer::Dialer::new(dial)?,
     })
 }
 

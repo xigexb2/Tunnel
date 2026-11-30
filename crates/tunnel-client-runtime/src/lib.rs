@@ -94,7 +94,9 @@ pub async fn service_with_reload(
                 identity.send_replace(Arc::new(new));
                 continue;
             }
-            Err(error) => tracing::warn!(%error, "控制连接已断开，将重连"),
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "控制连接已断开，将重连")
+            }
         }
         ensure!(
             identity.borrow().identity.expires_at > pki::now(),
@@ -113,7 +115,8 @@ async fn control(
     relay: Option<&Arc<wire::RelayConnector>>,
     online: Option<&watch::Sender<bool>>,
 ) -> Result<ActiveIdentity> {
-    let mut socket = wire::connect_control(&config.endpoint, &id.tls, true, true).await?;
+    let p2p_enabled = config.dial.upstream_proxy.is_none();
+    let mut socket = wire::connect_control(&config.endpoint, &id.tls, p2p_enabled, true).await?;
     wire::send(&mut socket, &Request::Control).await?;
     expect_ready(&mut socket).await?;
     tracing::info!("控制连接已就绪");
@@ -187,7 +190,8 @@ async fn control(
                 (ticket, target, RelayWork::Udp { session: true })
             }
             Response::OpenP2p { access_id, target } => {
-                if allowed.borrow().contains(&target)
+                if p2p_enabled
+                    && allowed.borrow().contains(&target)
                     && let Ok(permit) = slots.clone().try_acquire_owned()
                 {
                     let (config, id) = (config.clone(), id.clone());
@@ -372,7 +376,8 @@ async fn visit_tcp(
                     let result = async {
                         wire::tune_tcp(&tcp);
                         let mut fallback = None;
-                        if let Some(private) = route.private.as_ref().filter(|entry| entry.kind == PrivateKind::Xtcp)
+                        if config.dial.upstream_proxy.is_none()
+                            && let Some(private) = route.private.as_ref().filter(|entry| entry.kind == PrivateKind::Xtcp)
                             && backoff.try_direct()
                         {
                             let attempt = Uuid::new_v4().to_string();

@@ -207,6 +207,7 @@ pub async fn run(
             .context("读取根证书")?,
         directory: candidate.startup.identity.clone(),
         transport_token: candidate.startup.transport_token.clone(),
+        dial: candidate.startup.dial.clone(),
     };
     let relay = candidate.startup.relay_endpoint.clone();
     let business = candidate

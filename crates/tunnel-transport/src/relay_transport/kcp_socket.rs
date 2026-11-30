@@ -1,21 +1,10 @@
 //! 隔离共享 KCP 监听套接字与单个对端的异步 ICMP 错误。
 
 use socket2::SockRef;
-use std::{
-    io,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
-};
+use std::{io, net::SocketAddr};
 use tokio::net::UdpSocket;
 
 const UDP_BUFFER_BYTES: usize = 512 * 1024;
-
-pub(super) fn client_address(peer: SocketAddr) -> SocketAddr {
-    if peer.is_ipv4() {
-        (Ipv4Addr::UNSPECIFIED, 0).into()
-    } else {
-        (Ipv6Addr::UNSPECIFIED, 0).into()
-    }
-}
 
 pub(super) async fn bind(address: SocketAddr) -> io::Result<UdpSocket> {
     let socket = UdpSocket::bind(address).await?;

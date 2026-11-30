@@ -1,0 +1,208 @@
+//! 客户端入口的域名解析、源地址绑定和上行代理
+
+mod proxy;
+
+use anyhow::{Context, Result, anyhow, ensure};
+use hickory_resolver::{
+    TokioResolver,
+    config::{LookupIpStrategy, NameServerConfigGroup, ResolveHosts, ResolverConfig},
+    name_server::TokioConnectionProvider,
+};
+use serde::Deserialize;
+use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    net::{TcpSocket, TcpStream, lookup_host},
+    time::timeout,
+};
+
+pub use proxy::UpstreamProxy;
+
+const ADDRESS_LIMIT: usize = 32;
+const TCP_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 静态拨号设置，仅用于原生服务端入口
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DialConfig {
+    pub source_ip: Option<IpAddr>,
+    pub dns_server: Option<SocketAddr>,
+    pub upstream_proxy: Option<UpstreamProxy>,
+}
+
+impl DialConfig {
+    pub fn validate(&self) -> Result<()> {
+        if let Some(ip) = self.source_ip {
+            ensure!(valid_ip(ip), "源 IP 必须是具体的单播地址");
+        }
+        if let Some(address) = self.dns_server {
+            ensure!(
+                valid_ip(address.ip()) && address.port() != 0,
+                "DNS 服务器必须是单播地址和非零端口"
+            );
+        }
+        Ok(())
+    }
+
+    /// 上行 TCP 代理与 UDP 工作中继组合时在配置阶段拒绝
+    pub fn validate_relay(&self, endpoint: &str) -> Result<()> {
+        validate_proxy_relay(self.upstream_proxy.is_some(), endpoint)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Dialer {
+    source_ip: Option<IpAddr>,
+    resolver: Option<TokioResolver>,
+    proxy: Option<Arc<UpstreamProxy>>,
+}
+
+impl Dialer {
+    pub fn new(config: &DialConfig) -> Result<Self> {
+        config.validate()?;
+        let resolver = config.dns_server.map(|server| {
+            let resolvers =
+                NameServerConfigGroup::from_ips_clear(&[server.ip()], server.port(), true);
+            let mut builder = TokioResolver::builder_with_config(
+                ResolverConfig::from_parts(None, Vec::new(), resolvers),
+                TokioConnectionProvider::default(),
+            );
+            let options = builder.options_mut();
+            options.ip_strategy = match config.source_ip {
+                Some(IpAddr::V4(_)) => LookupIpStrategy::Ipv4Only,
+                Some(IpAddr::V6(_)) => LookupIpStrategy::Ipv6Only,
+                None => LookupIpStrategy::Ipv4AndIpv6,
+            };
+            options.use_hosts_file = ResolveHosts::Never;
+            options.timeout = TCP_ATTEMPT_TIMEOUT;
+            options.attempts = 1;
+            builder.build()
+        });
+        Ok(Self {
+            source_ip: config.source_ip,
+            resolver,
+            proxy: config.upstream_proxy.clone().map(Arc::new),
+        })
+    }
+
+    pub fn validate_relay(&self, endpoint: &str) -> Result<()> {
+        validate_proxy_relay(self.proxy.is_some(), endpoint)
+    }
+
+    /// IP 字面量不发起 DNS 查询。域名遵循显式 DNS 或系统 DNS 的一种来源
+    pub async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+        let mut addresses = Vec::new();
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            self.add_address(&mut addresses, SocketAddr::new(ip, port));
+        } else if let Some(resolver) = &self.resolver {
+            let lookup = resolver
+                .lookup_ip(host)
+                .await
+                .context("通过配置的 DNS 服务器解析")?;
+            for ip in lookup.iter() {
+                self.add_address(&mut addresses, SocketAddr::new(ip, port));
+                if addresses.len() == ADDRESS_LIMIT {
+                    break;
+                }
+            }
+        } else {
+            for address in lookup_host((host, port))
+                .await
+                .context("通过系统解析器解析")?
+            {
+                self.add_address(&mut addresses, address);
+                if addresses.len() == ADDRESS_LIMIT {
+                    break;
+                }
+            }
+        }
+        ensure!(
+            !addresses.is_empty(),
+            "入口 {host}:{port} 无可用地址（源 IP：{}）",
+            self.source_ip
+                .map_or_else(|| "自动".to_owned(), |ip| ip.to_string())
+        );
+        Ok(addresses)
+    }
+
+    fn add_address(&self, addresses: &mut Vec<SocketAddr>, address: SocketAddr) {
+        if self
+            .source_ip
+            .is_none_or(|ip| ip.is_ipv4() == address.is_ipv4())
+            && !addresses.contains(&address)
+        {
+            addresses.push(address);
+        }
+    }
+
+    /// 未指定源地址时使用对端地址族的任意本地地址，由系统选择接口
+    pub fn bind_address(&self, peer: SocketAddr) -> SocketAddr {
+        let ip = self.source_ip.unwrap_or_else(|| {
+            if peer.is_ipv4() {
+                Ipv4Addr::UNSPECIFIED.into()
+            } else {
+                Ipv6Addr::UNSPECIFIED.into()
+            }
+        });
+        SocketAddr::new(ip, 0)
+    }
+
+    /// 代理先建立 TCP 隧道，调用方随后仍以原入口主机名握手
+    pub async fn connect_tcp(&self, host: &str, port: u16) -> Result<TcpStream> {
+        let Some(proxy) = &self.proxy else {
+            return self.connect_direct(host, port).await;
+        };
+        let mut tcp = self
+            .connect_direct(proxy.host(), proxy.port())
+            .await
+            .context("连接上行代理")?;
+        proxy.connect(&mut tcp, host, port).await?;
+        Ok(tcp)
+    }
+
+    async fn connect_direct(&self, host: &str, port: u16) -> Result<TcpStream> {
+        if self.source_ip.is_none() && self.resolver.is_none() {
+            return TcpStream::connect((host, port)).await.context("连接服务器");
+        }
+        let addresses = self.resolve(host, port).await?;
+        let mut last_error = anyhow!("入口无可用地址");
+        for address in addresses {
+            let socket = if address.is_ipv4() {
+                TcpSocket::new_v4()?
+            } else {
+                TcpSocket::new_v6()?
+            };
+            if let Some(ip) = self.source_ip {
+                socket
+                    .bind(SocketAddr::new(ip, 0))
+                    .with_context(|| format!("无法绑定源 IP {ip}"))?;
+            }
+            match timeout(TCP_ATTEMPT_TIMEOUT, socket.connect(address)).await {
+                Ok(Ok(stream)) => return Ok(stream),
+                Ok(Err(error)) => last_error = anyhow!(error).context(format!("连接 {address}")),
+                Err(_) => last_error = anyhow!("连接 {address} 超时"),
+            }
+        }
+        Err(last_error)
+    }
+}
+
+fn valid_ip(ip: IpAddr) -> bool {
+    !ip.is_unspecified()
+        && !ip.is_multicast()
+        && match ip {
+            IpAddr::V4(ip) => !ip.is_broadcast(),
+            IpAddr::V6(ip) => ip.to_ipv4_mapped().is_none(),
+        }
+}
+
+fn validate_proxy_relay(proxy: bool, endpoint: &str) -> Result<()> {
+    ensure!(
+        !proxy || endpoint.starts_with("wss://"),
+        "上行代理仅支持 WSS，工作中继不能使用 QUIC 或 KCP"
+    );
+    Ok(())
+}

@@ -14,7 +14,7 @@ use tunnel_protocol::{CONTROL, ENROLL, Request, Response};
 use tunnel_transport as wire;
 use uuid::Uuid;
 
-pub use wire::TransportToken;
+pub use wire::{DialConfig, TransportToken, UpstreamProxy};
 
 /// 绑定证书、私钥和本代的共享 TLS 配置。
 pub struct ActiveIdentity {
@@ -28,6 +28,7 @@ pub struct Config {
     pub root: String,
     pub directory: PathBuf,
     pub transport_token: TransportToken,
+    pub dial: DialConfig,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -46,7 +47,7 @@ impl Config {
             identity.expires_at > pki::now(),
             "设备证书已过期，请重新取得注册授权"
         );
-        let tls = wire::connector(&self.root, &identity, &self.transport_token)?;
+        let tls = wire::connector(&self.root, &identity, &self.transport_token, &self.dial)?;
         Ok(ActiveIdentity { identity, tls })
     }
 
@@ -63,7 +64,7 @@ impl Config {
             // 报名证书的有效期由注册入口在 TLS 握手中检查
             expires_at: 0,
         };
-        let tls = wire::connector(&self.root, &bootstrap, &self.transport_token)?;
+        let tls = wire::connector(&self.root, &bootstrap, &self.transport_token, &self.dial)?;
         self.issue_inner(None, Some(token), None, &tls).await
     }
 
@@ -119,7 +120,7 @@ impl Config {
             _ => bail!("签发响应无效"),
         };
         pki::verify_device(&self.root, &result)?;
-        let tls = wire::connector(&self.root, &result, &self.transport_token)?;
+        let tls = wire::connector(&self.root, &result, &self.transport_token, &self.dial)?;
         let staging = self
             .directory
             .join(format!("commit-{}.json", Uuid::new_v4()));

@@ -10,7 +10,7 @@ use quinn::{
 };
 use std::{
     io,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::SocketAddr,
     pin::Pin,
     sync::Arc,
     task::{Context as PollContext, Poll},
@@ -18,12 +18,10 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::lookup_host,
     sync::{Mutex, Semaphore},
     time::{sleep, timeout},
 };
 use tokio_kcp::{KcpConfig, KcpListener, KcpNoDelayConfig, KcpStream};
-use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::http::Uri;
 use tunnel_protocol::{IO_TIMEOUT_SECS, RELAY};
 
@@ -54,6 +52,7 @@ struct QuicPeer {
 
 impl RelayConnector {
     pub fn new(endpoint: &str, tls: &ClientConnector) -> Result<Self> {
+        tls.dialer.validate_relay(endpoint)?;
         let uri: Uri = endpoint.parse().context("无效中继地址")?;
         ensure!(
             uri.authority()
@@ -100,8 +99,10 @@ impl RelayConnector {
         let ws: Uri = format!("wss://{authority}{RELAY}").parse()?;
         timeout(CONNECT_TIMEOUT, async {
             let stream: Box<dyn super::Io> = match &self.mode {
-                RelayMode::Kcp => Box::new(dial_kcp(&self.tls.tls, hostname, port).await?),
-                RelayMode::Quic(dialer) => Box::new(dialer.stream(hostname, port).await?),
+                RelayMode::Kcp => Box::new(dial_kcp(&self.tls, hostname, port).await?),
+                RelayMode::Quic(dialer) => {
+                    Box::new(dialer.stream(&self.tls, hostname, port).await?)
+                }
                 RelayMode::Wss => unreachable!(),
             };
             upgrade_client(&ws, stream, &self.tls.token).await
@@ -112,17 +113,21 @@ impl RelayConnector {
 }
 
 async fn dial_kcp(
-    tls: &TlsConnector,
+    tls: &ClientConnector,
     hostname: &str,
     port: u16,
 ) -> Result<tokio_rustls::client::TlsStream<KcpIo>> {
     let name = rustls::pki_types::ServerName::try_from(hostname.to_owned())?;
     let mut error = None;
-    for address in lookup_host((hostname, port)).await? {
+    for address in tls.dialer.resolve(hostname, port).await? {
         let handshake = async {
-            let socket = kcp_socket::bind(kcp_socket::client_address(address)).await?;
+            let local = tls.dialer.bind_address(address);
+            let socket = kcp_socket::bind(local)
+                .await
+                .with_context(|| format!("绑定 KCP 源地址 {local}"))?;
             let stream = KcpStream::connect_with_socket(&kcp_config(), socket, address).await?;
-            tls.connect(name.clone(), KcpIo::new(stream))
+            tls.tls
+                .connect(name.clone(), KcpIo::new(stream))
                 .await
                 .context("建立 KCP 中继 TLS")
         };
@@ -136,7 +141,7 @@ async fn dial_kcp(
 }
 
 impl QuicDialer {
-    async fn stream(&self, hostname: &str, port: u16) -> Result<QuicStream> {
+    async fn stream(&self, tls: &ClientConnector, hostname: &str, port: u16) -> Result<QuicStream> {
         let connection = {
             let mut guard = self.peer.lock().await;
             if let Some(peer) = guard
@@ -145,7 +150,7 @@ impl QuicDialer {
             {
                 peer.connection.clone()
             } else {
-                let peer = self.connect(hostname, port).await?;
+                let peer = self.connect(tls, hostname, port).await?;
                 let connection = peer.connection.clone();
                 *guard = Some(peer);
                 connection
@@ -155,16 +160,13 @@ impl QuicDialer {
         Ok(QuicStream::new(send, recv))
     }
 
-    async fn connect(&self, hostname: &str, port: u16) -> Result<QuicPeer> {
+    async fn connect(&self, tls: &ClientConnector, hostname: &str, port: u16) -> Result<QuicPeer> {
         let mut error = None;
-        for address in lookup_host((hostname, port)).await? {
-            let local: SocketAddr = if address.is_ipv4() {
-                (Ipv4Addr::UNSPECIFIED, 0).into()
-            } else {
-                (Ipv6Addr::UNSPECIFIED, 0).into()
-            };
+        for address in tls.dialer.resolve(hostname, port).await? {
+            let local = tls.dialer.bind_address(address);
             let result = async {
-                let endpoint = Endpoint::client(local)?;
+                let endpoint =
+                    Endpoint::client(local).with_context(|| format!("绑定 QUIC 源地址 {local}"))?;
                 let connecting = endpoint.connect_with(self.config.clone(), address, hostname)?;
                 let connection = timeout(Duration::from_secs(3), connecting).await??;
                 Ok::<_, anyhow::Error>(QuicPeer {
