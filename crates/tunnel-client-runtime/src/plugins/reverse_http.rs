@@ -30,7 +30,7 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 use tunnel_transport::{self as wire, Io};
 
-mod headers;
+pub(super) mod headers;
 mod tls;
 
 const MAX_CONNECTIONS: usize = 64;
@@ -218,7 +218,7 @@ fn empty(status: StatusCode) -> Response<Body> {
     response
 }
 
-struct Driver(JoinHandle<()>);
+pub(super) struct Driver(pub(super) JoinHandle<()>);
 
 impl Drop for Driver {
     fn drop(&mut self) {
@@ -227,9 +227,9 @@ impl Drop for Driver {
 }
 
 /// 按需转发数据帧，流结束或取消时释放上游连接
-struct StreamBody {
-    body: Incoming,
-    _driver: Option<Driver>,
+pub(super) struct StreamBody {
+    pub(super) body: Incoming,
+    pub(super) _driver: Option<Driver>,
 }
 
 impl HttpBody for StreamBody {

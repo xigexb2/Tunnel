@@ -9,9 +9,10 @@ use std::{
 };
 use tokio::{net::TcpListener, task::JoinSet};
 use tunnel_client_runtime::plugins::{
-    HttpProxy, ReverseHttp, StaticFile, StaticFileAuth, TlsRaw, UnixDomainSocket,
+    HttpProxy, ReverseHttp, Socks5, StaticFile, StaticFileAuth, TlsRaw, UnixDomainSocket,
 };
 
+mod paths;
 mod reverse;
 
 const MAX_PLUGINS: usize = 16;
@@ -24,6 +25,8 @@ pub enum Plugin {
         local_path: PathBuf,
         #[serde(default)]
         strip_prefix: String,
+        #[serde(default)]
+        directory_listing: bool,
         http_user: Option<String>,
         http_password_file: Option<PathBuf>,
     },
@@ -35,6 +38,12 @@ pub enum Plugin {
         listen: SocketAddr,
         http_user: String,
         http_password_file: PathBuf,
+        allowed_targets: BTreeMap<String, SocketAddr>,
+    },
+    Socks5 {
+        listen: SocketAddr,
+        username: String,
+        password_file: PathBuf,
         allowed_targets: BTreeMap<String, SocketAddr>,
     },
     Http2http {
@@ -87,57 +96,12 @@ impl Plugin {
             Self::StaticFile { listen, .. }
             | Self::UnixDomainSocket { listen, .. }
             | Self::HttpProxy { listen, .. }
+            | Self::Socks5 { listen, .. }
             | Self::Http2http { listen, .. }
             | Self::Http2https { listen, .. }
             | Self::Https2http { listen, .. }
             | Self::Https2https { listen, .. }
             | Self::Tls2raw { listen, .. } => *listen,
-        }
-    }
-
-    fn resolve_paths(&mut self, base: &Path) {
-        match self {
-            Self::StaticFile {
-                local_path,
-                http_password_file,
-                ..
-            } => {
-                *local_path = base.join(&*local_path);
-                if let Some(path) = http_password_file {
-                    *path = base.join(&*path);
-                }
-            }
-            Self::UnixDomainSocket { unix_path, .. } => *unix_path = base.join(&*unix_path),
-            Self::HttpProxy {
-                http_password_file, ..
-            } => {
-                *http_password_file = base.join(&*http_password_file);
-            }
-            Self::Http2https { tls_ca_file, .. } => *tls_ca_file = base.join(&*tls_ca_file),
-            Self::Https2http {
-                tls_cert_file,
-                tls_key_file,
-                ..
-            }
-            | Self::Tls2raw {
-                tls_cert_file,
-                tls_key_file,
-                ..
-            } => {
-                *tls_cert_file = base.join(&*tls_cert_file);
-                *tls_key_file = base.join(&*tls_key_file);
-            }
-            Self::Https2https {
-                tls_cert_file,
-                tls_key_file,
-                tls_ca_file,
-                ..
-            } => {
-                *tls_cert_file = base.join(&*tls_cert_file);
-                *tls_key_file = base.join(&*tls_key_file);
-                *tls_ca_file = base.join(&*tls_ca_file);
-            }
-            Self::Http2http { .. } => {}
         }
     }
 
@@ -153,6 +117,9 @@ impl Plugin {
         let allowed = match self {
             Self::HttpProxy {
                 allowed_targets, ..
+            }
+            | Self::Socks5 {
+                allowed_targets, ..
             } => Some(allowed_targets),
             _ => None,
         };
@@ -167,6 +134,7 @@ pub enum PreparedPlugin {
     StaticFile(StaticFile),
     UnixDomainSocket(UnixDomainSocket),
     HttpProxy(HttpProxy),
+    Socks5(Socks5),
     ReverseHttp(ReverseHttp),
     TlsRaw(TlsRaw),
 }
@@ -177,6 +145,7 @@ impl PreparedPlugin {
             Self::StaticFile(plugin) => plugin.serve(listener).await,
             Self::UnixDomainSocket(plugin) => plugin.serve(listener).await,
             Self::HttpProxy(plugin) => plugin.serve(listener).await,
+            Self::Socks5(plugin) => plugin.serve(listener).await,
             Self::ReverseHttp(plugin) => plugin.serve(listener).await,
             Self::TlsRaw(plugin) => plugin.serve(listener).await,
         }
@@ -227,39 +196,13 @@ impl Plugins {
     }
 
     fn open(plugins: &[Plugin], protected: &[PathBuf]) -> Result<Self> {
-        let mut protected: Vec<PathBuf> = protected
-            .iter()
-            .filter_map(|path| path.canonicalize().ok())
-            .collect();
-        for plugin in plugins {
-            match plugin {
-                Plugin::StaticFile {
-                    http_password_file: Some(path),
-                    ..
-                }
-                | Plugin::HttpProxy {
-                    http_password_file: path,
-                    ..
-                } => {
-                    protected.push(path.canonicalize().context("解析 HTTP 插件密码文件")?);
-                }
-                Plugin::Https2http { tls_key_file, .. }
-                | Plugin::Https2https { tls_key_file, .. }
-                | Plugin::Tls2raw { tls_key_file, .. } => {
-                    protected.push(
-                        tls_key_file
-                            .canonicalize()
-                            .context("解析 TLS 插件私钥文件")?,
-                    );
-                }
-                _ => {}
-            }
-        }
+        let protected = paths::protected_files(plugins, protected)?;
         let mut result = Vec::with_capacity(plugins.len());
         for plugin in plugins {
             let Plugin::StaticFile {
                 local_path,
                 strip_prefix,
+                directory_listing,
                 http_user,
                 http_password_file,
                 ..
@@ -277,6 +220,16 @@ impl Plugins {
                     } => PreparedPlugin::HttpProxy(HttpProxy::prepare(
                         http_user,
                         http_password_file,
+                        allowed_targets,
+                    )?),
+                    Plugin::Socks5 {
+                        username,
+                        password_file,
+                        allowed_targets,
+                        ..
+                    } => PreparedPlugin::Socks5(Socks5::prepare(
+                        username,
+                        password_file,
                         allowed_targets,
                     )?),
                     Plugin::Tls2raw {
@@ -319,7 +272,8 @@ impl Plugins {
             );
             let listen = plugin.listen();
             let file = StaticFile::prepare(&root, strip_prefix, auth)
-                .with_context(|| format!("静态插件 {listen} 配置无效"))?;
+                .with_context(|| format!("静态插件 {listen} 配置无效"))?
+                .with_directory_listing(*directory_listing);
             result.push((listen, PreparedPlugin::StaticFile(file)));
         }
         Ok(Self(result))

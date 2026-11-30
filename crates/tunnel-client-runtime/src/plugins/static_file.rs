@@ -3,11 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use axum::body::Body;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::{
-    ambient_authority,
-    fs::{Dir, OpenOptions},
-};
+use cap_std::{ambient_authority, fs::Dir};
 use hyper::{
     Method, Request, Response, StatusCode,
     body::Incoming,
@@ -16,22 +12,26 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use percent_encoding::percent_decode_str;
 use sha2::{Digest, Sha256};
 use std::{convert::Infallible, fs, io::Read, path::Path, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
-use tokio::{io::AsyncReadExt, net::TcpListener, sync::Semaphore, task::JoinSet, time::timeout};
-use tokio_util::io::ReaderStream;
+use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet, time::timeout};
+
+mod directory;
+mod range;
+mod reply;
+
+use directory::{Asset, RequestPath, valid_component};
+use reply::empty;
 
 const MAX_CONNECTIONS: usize = 64;
-const MAX_PATH: usize = 4096;
-const MAX_DEPTH: usize = 32;
 
 pub struct StaticFile {
     directory: Dir,
-    prefix: String,
+    prefix: Vec<String>,
     authentication: Option<[u8; 32]>,
     open_slots: Arc<Semaphore>,
+    directory_listing: bool,
 }
 
 pub struct StaticFileAuth<'a> {
@@ -53,17 +53,24 @@ impl StaticFile {
         let authentication = auth
             .map(|auth| credential_digest(&path, auth))
             .transpose()?;
-        let prefix = if prefix.is_empty() {
-            "/".to_owned()
-        } else {
-            format!("/{prefix}/")
-        };
+        let prefix = prefix
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect();
         Ok(Self {
             directory,
             prefix,
             authentication,
             open_slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            directory_listing: false,
         })
+    }
+
+    /// 显式允许显示未包含索引页的发布目录
+    pub fn with_directory_listing(mut self, enabled: bool) -> Self {
+        self.directory_listing = enabled;
+        self
     }
 
     /// 限制每个插件的并发连接、请求头及连接存续时间
@@ -101,6 +108,9 @@ impl StaticFile {
     }
 
     async fn response(self: Arc<Self>, request: Request<Incoming>) -> Response<Body> {
+        if request.uri().scheme().is_some() || request.uri().authority().is_some() {
+            return empty(StatusCode::BAD_REQUEST);
+        }
         let head = request.method() == Method::HEAD;
         if !head && request.method() != Method::GET {
             let mut response = empty(StatusCode::METHOD_NOT_ALLOWED);
@@ -110,6 +120,8 @@ impl StaticFile {
             return response;
         }
         if !self.authorized(request.headers()) {
+            // 与基线统一失败延时，等待期间仍计入连接上限
+            tokio::time::sleep(Duration::from_millis(200)).await;
             let mut response = empty(StatusCode::UNAUTHORIZED);
             response.headers_mut().insert(
                 header::WWW_AUTHENTICATE,
@@ -117,42 +129,30 @@ impl StaticFile {
             );
             return response;
         }
-        let Some(segments) = self.segments(request.uri().path()) else {
+        let Some(path) = RequestPath::parse(request.uri().path(), &self.prefix) else {
             return empty(StatusCode::NOT_FOUND);
         };
+        let index_file = path.parts.last().is_some_and(|name| name == "index.html");
         // 文件访问超时后，后台打开操作继续占用许可，直到真正结束
         let Ok(permit) = self.open_slots.clone().try_acquire_owned() else {
             return empty(StatusCode::SERVICE_UNAVAILABLE);
         };
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            self.open(&segments)
+            directory::find(&self.directory, &path, self.directory_listing)
         })
         .await;
-        let Ok(Some((file, size, mime))) = result else {
+        let Ok(Some(asset)) = result else {
             return empty(StatusCode::NOT_FOUND);
         };
-        let body = if head {
-            Body::empty()
-        } else {
-            Body::from_stream(ReaderStream::new(
-                tokio::fs::File::from_std(file).take(size),
-            ))
-        };
-        let mut response = Response::new(body);
-        let headers = response.headers_mut();
-        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::try_from(mime.essence_str())
-                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
-        );
-        headers.insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        );
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        response
+        match asset {
+            Asset::File(file) => reply::file(file, request.headers(), head).await,
+            Asset::Listing(listing) => reply::listing(listing, request.headers(), head),
+            Asset::Redirect { append_slash } => {
+                reply::redirect(request.uri(), append_slash, index_file)
+            }
+            Asset::ListingTooLarge => empty(StatusCode::FORBIDDEN),
+        }
     }
 
     fn authorized(&self, headers: &HeaderMap) -> bool {
@@ -175,77 +175,6 @@ impl StaticFile {
                 bool::from(digest.ct_eq(expected))
             })
     }
-
-    fn segments(&self, path: &str) -> Option<Vec<String>> {
-        if path.len() > MAX_PATH {
-            return None;
-        }
-        let relative = path.strip_prefix(&self.prefix)?;
-        let mut segments = Vec::new();
-        let directory = relative.is_empty() || relative.ends_with('/');
-        let relative = relative.strip_suffix('/').unwrap_or(relative);
-        if !relative.is_empty() {
-            for raw in relative.split('/') {
-                let part = percent_decode_str(raw).decode_utf8().ok()?;
-                if !valid_component(&part) || segments.len() == MAX_DEPTH {
-                    return None;
-                }
-                segments.push(part.into_owned());
-            }
-        }
-        if directory {
-            segments.push("index.html".to_owned());
-        }
-        Some(segments)
-    }
-
-    fn open(&self, segments: &[String]) -> Option<(fs::File, u64, mime_guess::Mime)> {
-        let (name, dirs) = segments.split_last()?;
-        let mut directory = self.directory.try_clone().ok()?;
-        for part in dirs {
-            // 逐级拒绝链接，能力目录也限制系统解析的边界
-            directory = directory.open_dir_nofollow(part).ok()?;
-            #[cfg(windows)]
-            if is_reparse_point(&directory.dir_metadata().ok()?) {
-                return None;
-            }
-        }
-        let mut options = OpenOptions::new();
-        options.read(true).follow(FollowSymlinks::No);
-        #[cfg(unix)]
-        {
-            use cap_std::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK);
-        }
-        let file = directory.open_with(name, &options).ok()?;
-        let metadata = file.metadata().ok()?;
-        #[cfg(windows)]
-        if is_reparse_point(&metadata) {
-            return None;
-        }
-        if !metadata.is_file() {
-            return None;
-        }
-        Some((
-            file.into_std(),
-            metadata.len(),
-            mime_guess::from_path(name).first_or_octet_stream(),
-        ))
-    }
-}
-
-fn valid_component(part: &str) -> bool {
-    !part.is_empty()
-        && part.len() <= 255
-        && !part.starts_with('.')
-        && !part.ends_with(['.', ' '])
-        && !part.chars().any(|character| {
-            character.is_control()
-                || matches!(
-                    character,
-                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '%'
-                )
-        })
 }
 
 fn credential_digest(root: &Path, auth: StaticFileAuth<'_>) -> Result<[u8; 32]> {
@@ -281,17 +210,4 @@ fn credential_digest(root: &Path, auth: StaticFileAuth<'_>) -> Result<[u8; 32]> 
     digest.update(b":");
     digest.update(value.as_bytes());
     Ok(digest.finalize().into())
-}
-
-#[cfg(windows)]
-fn is_reparse_point(metadata: &cap_std::fs::Metadata) -> bool {
-    use cap_std::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-fn empty(status: StatusCode) -> Response<Body> {
-    let mut response = Response::new(Body::empty());
-    *response.status_mut() = status;
-    response
 }

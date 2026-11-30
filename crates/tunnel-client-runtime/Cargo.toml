@@ -8,10 +8,13 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-compression = { version = "0.4", features = ["gzip", "tokio"] }
 axum.workspace = true
 base64.workspace = true
 cap-fs-ext = "3.4.5"
 cap-std = "3.4.5"
+futures-util = { version = "0.3", default-features = false }
+httpdate = "1"
 hyper = { version = "1.13", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 mime_guess = "2"

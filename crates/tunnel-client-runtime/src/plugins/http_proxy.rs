@@ -1,6 +1,7 @@
-//! 允许已认证的 HTTP CONNECT 访问配置中登记的固定 TCP 上游
+//! 允许经过认证的 HTTP 正向代理和 CONNECT 访问已登记的固定上游
 
 mod credentials;
+mod forward;
 mod target;
 
 use anyhow::{Context, Result, ensure};
@@ -28,7 +29,7 @@ use tunnel_transport::tune_tcp;
 const MAX_CONNECTIONS: usize = 128;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
-const TRANSITION_TIMEOUT: Duration = Duration::from_secs(15);
+const HTTP_SESSION_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// 认证和允许的目标在启动时固定，运行时不解析 DNS
 pub struct HttpProxy {
@@ -52,11 +53,11 @@ impl HttpProxy {
         let local = listener.local_addr()?;
         ensure!(
             local.ip().is_loopback() && local.port() != 0,
-            "HTTP CONNECT 插件仅允许监听非零回环端口"
+            "HTTP 代理插件仅允许监听非零回环端口"
         );
         ensure!(
             !self.targets.contains(local),
-            "HTTP CONNECT 插件不能把自身作为上游"
+            "HTTP 代理插件不能把自身作为上游"
         );
         let state = Arc::new(self);
         let mut connections = JoinSet::new();
@@ -64,7 +65,7 @@ impl HttpProxy {
             tokio::select! {
                 completed = connections.join_next(), if !connections.is_empty() => {
                     if let Some(Err(error)) = completed {
-                        tracing::error!(%error, "HTTP CONNECT 会话任务异常退出");
+                        tracing::error!(%error, "HTTP 代理会话任务异常退出");
                     }
                 }
                 accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
@@ -72,7 +73,7 @@ impl HttpProxy {
                     let state = state.clone();
                     connections.spawn(async move {
                         if let Err(error) = state.serve_connection(socket).await {
-                            tracing::debug!(%error, "HTTP CONNECT 会话已关闭");
+                            tracing::debug!(%error, "HTTP 代理会话已关闭");
                         }
                     });
                 }
@@ -85,6 +86,9 @@ impl HttpProxy {
         let upstream = OnceLock::new();
         let destination = &upstream;
         let service = service_fn(|request| async move {
+            if request.method() != Method::CONNECT {
+                return Ok::<_, Infallible>(self.forward(request).await);
+            }
             let status = match self.connect(request).await {
                 Ok(socket) => match destination.set(socket) {
                     Ok(()) => StatusCode::OK,
@@ -95,7 +99,7 @@ impl HttpProxy {
             Ok::<_, Infallible>(response(status))
         });
         let http1::Parts { io, read_buf, .. } = timeout(
-            TRANSITION_TIMEOUT,
+            HTTP_SESSION_TIMEOUT,
             http1::Builder::new()
                 .max_headers(64)
                 .max_buf_size(16 * 1024)
@@ -105,7 +109,7 @@ impl HttpProxy {
                 .without_shutdown(),
         )
         .await
-        .context("等待 HTTP CONNECT 建连响应超时")??;
+        .context("HTTP 代理会话超过时限")??;
         let Some(mut upstream) = upstream.into_inner() else {
             return Ok(());
         };
@@ -119,9 +123,6 @@ impl HttpProxy {
     }
 
     async fn connect(&self, request: Request<Incoming>) -> Result<TcpStream, StatusCode> {
-        if request.method() != Method::CONNECT {
-            return Err(StatusCode::METHOD_NOT_ALLOWED);
-        }
         let authority = target::request_authority(&request).ok_or(StatusCode::BAD_REQUEST)?;
         if !self.authentication.matches(request.headers()) {
             return Err(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
@@ -135,6 +136,21 @@ impl HttpProxy {
         tune_tcp(&stream);
         Ok(stream)
     }
+
+    async fn forward(&self, mut request: Request<Incoming>) -> Response<Body> {
+        if !self.authentication.matches(request.headers()) {
+            return response(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
+        }
+        let Some(authority) = target::prepare_forward(&mut request) else {
+            return response(StatusCode::BAD_REQUEST);
+        };
+        let Some(destination) = self.targets.get(&authority) else {
+            return response(StatusCode::FORBIDDEN);
+        };
+        forward::exchange(request, destination)
+            .await
+            .unwrap_or_else(response)
+    }
 }
 
 fn response(status: StatusCode) -> Response<Body> {
@@ -146,19 +162,11 @@ fn response(status: StatusCode) -> Response<Body> {
             .headers_mut()
             .insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
-    match status {
-        StatusCode::METHOD_NOT_ALLOWED => {
-            response
-                .headers_mut()
-                .insert(header::ALLOW, HeaderValue::from_static("CONNECT"));
-        }
-        StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
-            response.headers_mut().insert(
-                header::PROXY_AUTHENTICATE,
-                HeaderValue::from_static("Basic realm=\"CONNECT\", charset=\"UTF-8\""),
-            );
-        }
-        _ => {}
+    if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+        response.headers_mut().insert(
+            header::PROXY_AUTHENTICATE,
+            HeaderValue::from_static("Basic realm=\"CONNECT\", charset=\"UTF-8\""),
+        );
     }
     response
 }

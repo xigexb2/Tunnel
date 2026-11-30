@@ -100,7 +100,7 @@ pub(super) fn prepare_request(
     Ok(())
 }
 
-pub(super) fn strip_hop(headers: &mut HeaderMap) -> Result<()> {
+pub(in crate::plugins) fn strip_hop(headers: &mut HeaderMap) -> Result<()> {
     let mut encodings = headers.get_all(header::TRANSFER_ENCODING).iter();
     ensure!(
         encodings.next().is_none_or(|encoding| {
