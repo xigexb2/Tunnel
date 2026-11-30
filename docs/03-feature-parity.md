@@ -60,7 +60,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | T15 | F/U | 日志、独立 metrics 与诊断 | [独立指标入口](../apps/server/src/metrics.rs)及[设备日志](12-running.md#配置履历与客户端日志)。管理台支持授权范围内实时跟随、历史和导出。 | P1/P6 | 级别、输出、保留、认证、端口隔离 | 是 | 部分 | 部分 |
 | T16 | F | Feature gates、metadata、annotations | [设备公开配置](runtime-reference.md#设备能力声明)列出已认证的程序能力和在线设备 API，元数据协议保留给兼容客户端 | P3 | 能力声明、未知 gate、元数据透传 | 是 | 是 | 部分 |
 | T17 | F | 端口范围与每客户端端口上限 | [原生端口分配](../crates/tunnel-gateway/src/native/port.rs) | P2 | 申请、冲突、释放、额度和双栈 | 是 | 是 | 待补证 |
-| T18 | F | CLI / SDK 运维入口 | [原生 CLI](../apps/client/src/main.rs)。客户端操作面向运行、身份和诊断 | P3/P5 | 启停、校验、状态、重载、自动化接入 | 是 | 部分 | 部分 |
+| T18 | F | CLI / SDK 运维入口 | [原生 CLI](../apps/client/src/main.rs)。支持本机运行、报名、校验、状态、重载和停机。Rust 自动化使用同一 [运维接口](../crates/tunnel-client-runtime/src/operations.rs) | P3/P5 | 启停、校验、状态、重载、自动化接入 | 是 | 是 | 是 |
 | T19 | U | 公网 HTTP/1.1、HTTP/2、HTTP/3 和 WS/WSS | [公网运行指南](12-running.md#httphttps-和-tcpmux-公共入口)。各 HTTP 版本共用路由，WS/WSS 通过 HTTP/1.1 Upgrade。 | P3 | 实际协商与转发、HTTP/3 证书热更新、撤销存量流 | 是 | 部分 | 部分 |
 
 来源：`pkg/config/v1/client.go`、`server.go`、`common.go`、`store.go`、`client/http/controller.go`、`pkg/auth/`、`pkg/sdk/`、`cmd/`。
@@ -110,7 +110,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | N16 | N | 任务执行日志 | [运维记录 API](../crates/tunnel-management/src/operation_history/api.rs) | P2 | 状态、耗时、重试与错误详情 | 是 | 是 | 待补证 |
 | N17 | N | 登录记录 | [控制台账号与登录审计](../crates/tunnel-management/src/accounts.rs) | P2 | 成败、来源、权限与保留期 | 是 | 是 | 待补证 |
 | N18 | N | 客户端连接记录 | [运维记录 API](../crates/tunnel-management/src/operation_history/api.rs) | P2 | 连接 / 断开、代次、原因与版本 | 是 | 是 | 待补证 |
-| N19 | N | 历史数据清理 | [任务调度与清理](../crates/tunnel-management/src/operation_history.rs) | P2 | 分批、汇总水位、资源删除后报表 | 是 | 部分 | 待补证 |
+| N19 | N | 历史数据清理 | [任务调度与清理](../crates/tunnel-management/src/operation_history.rs) | P2 | 分批、汇总水位、资源删除后报表 | 是 | 是 | 是 |
 | N20 | N | 管理前端完整重建 | [管理台入口](../web/console/src/App.vue)与 [OpenAPI](../crates/tunnel-management/src/openapi.rs)。业务接口按方法核对，核心 TypeScript 类型由服务端定义生成。 | P1-P6 | Vue3 / AntDV / VXE、业务接口合约、权限与主要流程 | 是 | 是 | 部分 |
 
 来源：服务端 controller、service、job、dal/entity；前端 router、views/proxy、views/system、views/report、views/log。
@@ -124,11 +124,11 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U01 | U | 期望 / 实际配置版本 | [映射生效流程](../crates/tunnel-management/src/mappings/lifecycle.rs)与[历史回滚](../crates/tunnel-management/src/mappings/rollback.rs)。已应用版本可回滚为新版本，TCP 和 STCP 停用支持限时排空。 | P1 | 两阶段生效、重放、旧版在途和存量、迟到回执、预留监听、崩溃恢复、回滚和停用 | 是 | 是 | 部分 |
 | U02 | U | 客户端能力协商 | [设备公开配置](runtime-reference.md#设备能力声明)、兼容代次与已启用能力的在线 API，逐映射中继和压缩交集在保存和运行时检查 | P1/P3 | 不支持配置拒绝，禁止静默降级 | 是 | 是 | 部分 |
 | U03 | U | 平台业务配置下发 | [映射版本管理](../crates/tunnel-management/src/mappings/lifecycle.rs)。平台统一下发映射、访问者监听、插件和虚拟网络配置。设备以身份和入口启动；旧端业务发布和本地访问均被拒绝。 | P1/P5 | 正式认证、租户隔离、离线重连、撤销与存量排空 | 是 | 是 | 部分 |
-| U04 | U | 64 位实时统计与批次去重 | [64 位流量采样](../crates/tunnel-session/src/history/flow.rs)。现有 64 位统计与批次水位；部分用例见验收记录 | P1/P2/P4 | 长连接、2GiB+、重放水位、JS 大整数；直连报告与中继计量分离 | 是 | 部分 | 部分 |
+| U04 | U | 64 位实时统计与批次去重 | [64 位流量采样](../crates/tunnel-session/src/history/flow.rs)。报表区分服务端计量、端点上报、部分上报与缺报。原访问设备可重启补报已落盘的 XTCP 末次样本，提供端独立核对待实现 | P1/P2/P4 | 长连接、2GiB+、重放水位、JS 大整数；直连报告与中继计量分离 | 是 | 部分 | 部分 |
 | U05 | U | 流量总配额 | [持久化映射配额](../crates/tunnel-storage/src/mappings/route_quota.rs)。双向预留，受限 XTCP 使用中继 | P3/P6 | 持久化预留、重启不重发额度；中心硬配额强制中继 | 是 | 是 | 部分 |
 | U06 | U | SQLite 默认 WAL | [SQLite 初始化](../crates/tunnel-storage-sqlite/src/lib.rs)与[双写队列](../crates/tunnel-storage/src/write_queue.rs)。管理和流量各自限量等待，两类同时积压时交替放行。 | P1 | 短事务、锁等待、队列公平与饱和、checkpoint、备份 | 是 | 是 | 部分 |
-| U07 | U | PostgreSQL 支持 | [PostgreSQL 初始化](../crates/tunnel-storage-postgres/src/lib.rs) | P2 | 同场景、迁移、锁、重试、备份恢复 | 是 | 部分 | 部分 |
-| U08 | U | MySQL 支持 | [MySQL 初始化](../crates/tunnel-storage-mysql/src/lib.rs) | P2 | InnoDB、方言、排序规则、死锁、DDL 恢复 | 是 | 部分 | 部分 |
+| U07 | U | PostgreSQL 支持 | [PostgreSQL 初始化](../crates/tunnel-storage-postgres/src/lib.rs)。协议目录和端口组使用原生池，其余模块沿用兼容仓储。 | P2 | 同场景、迁移、锁、重试、备份恢复 | 是 | 部分 | 部分 |
+| U08 | U | MySQL 支持 | [MySQL 初始化](../crates/tunnel-storage-mysql/src/lib.rs)。协议目录和端口组使用原生池，其余模块沿用兼容仓储。 | P2 | InnoDB、方言、排序规则、死锁、DDL 恢复 | 是 | 部分 | 部分 |
 | U09 | U | 跨库迁移 | [跨库迁移入口](../apps/server/src/transfer.rs)。兼容三库六种迁移方向 | P5/P6 | 停新流、排空、最后统计、写入冻结、资源 ID、失败回退 | 是 | 是 | 是 |
 | U14 | U | 可靠统计日志 | [流量恢复日志](../crates/tunnel-management/src/operation_history/journal.rs) | P6 | 磁盘满、损坏、重放、去重、水位 | 是 | 是 | 部分 |
 | U15 | U | server / client 制品 | [原生 CLI](../apps/client/src/main.rs) | P6 | Rust 独立运行，无 Go / Java 核心依赖 | 是 | 是 | 部分 |
@@ -141,20 +141,20 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U22 | U | 飞书通知 | [机器人消息适配](../crates/tunnel-notifications/src/http_sender/payload.rs) | P2 | 自定义机器人、签名、业务码、版本化消息适配 | 是 | 是 | 部分 |
 | U23 | U | 通用 Webhook 通知 | [Webhook 发送](../crates/tunnel-notifications/src/http_sender.rs) | P2 | JSON、可选 HMAC、自定义受控头、幂等键、SSRF 与重定向 | 是 | 是 | 部分 |
 | U24 | U | SMTP 邮件通知 | [SMTP 发送](../crates/tunnel-notifications/src/email.rs) | P2 | TLS / STARTTLS、认证、收件人授权、部分拒收与退信边界 | 是 | 是 | 部分 |
-| U25 | U | 告警规则与可靠投递 | [投递后台任务](../crates/tunnel-notifications/src/worker.rs)。投递后台任务支持持久投递、故障与恢复；新增目标健康、流量统计积压告警和独立模板。 | P2/P6 | 故障 / 恢复、去重、静默、租约、防风暴、有界重试、人工重发与跨租户隔离 | 是 | 部分 | 部分 |
+| U25 | U | 告警规则与可靠投递 | [投递后台任务](../crates/tunnel-notifications/src/worker.rs)。投递后台任务支持持久投递、故障与恢复。定时任务结果与告警事件同事务提交。控制台可核对渠道引用、最近投递并预览实际模板。 | P2/P6 | 故障 / 恢复、去重、静默、租约、防风暴、有界重试、人工重发与跨租户隔离 | 是 | 部分 | 部分 |
 | U26 | U | 专用业务端口 URL 路径穿透 TCP / UDP | [设备业务入口](06-ports-and-transports.md#4-数据封装与-http-模式)。专用和共端口支持 WSS、WS 内层双向 TLS，以及 HTTP/1.1 和 HTTP/2 承载。 | P2/P3 | 多路径多内网目标、UDP 边界、TCP 半关闭、专用和共端口 | 是 | 部分 | 部分 |
 | U27 | U | 加密链路与完整证书生命周期 | [PKI 与信任目录](../crates/tunnel-pki/src/lib.rs)。现行设备 mTLS 与签发；完整 CA 自动化与恢复验收待补 | P1-P6 | 控制 / 中继 TLS 1.3+强制 mTLS、可信 CSR 注册与自动短期签发 / 密钥轮换、SAN / 用途、签发幂等与原子身份代次、P2P 身份 / 授权租约、续期、吊销清理、CA 轮换、热更新、单端口 WSS 与无明文降级 | 是 | 部分 | 部分 |
-| U28 | U | 自动与 Web 手动轮换 | [设备轮换 API](../crates/tunnel-management/src/device_rotation.rs)、[材料轮换中心](../web/console/src/rotation/MaterialRotationPanel.vue)及[口令代次](../crates/tunnel-transport/src/token/ring.rs)。CA、根信任和包装密钥支持托管分代发布与恢复 | P1/P2/P6 | 定时与点击同一状态机、资源代次、重复 / 冲突、真实进度、取消 / 重试、撤旧和外部能力限制 | 是 | 部分 | 部分 |
+| U28 | U | 自动与 Web 手动轮换 | [设备轮换 API](../crates/tunnel-management/src/device_rotation.rs)、[材料轮换中心](../web/console/src/rotation/MaterialRotationPanel.vue)及[口令代次](../crates/tunnel-transport/src/token/ring.rs)。高权限轮换按资源独立授权，以当前密码和 TOTP 验证。CA、根信任和包装密钥支持托管分代发布与恢复 | P1/P2/P6 | 定时与点击同一状态机、资源代次、重复 / 冲突、真实进度、取消 / 重试、撤旧和外部能力限制 | 是 | 部分 | 部分 |
 | U29 | U | 最小部署与自动初始化 | [首次部署引导](../apps/server/src/run/bootstrap.rs)和[单机 Compose](../compose.yaml)。自动生成正式 PKI、独立托管报名 CA、通信口令和通知密钥 | P1/P6 | 三库空库、只填数据库和初始密码、自动创建系统数据与安全材料、幂等续跑、网页登录 | 是 | 部分 | 部分 |
-| U30 | U | 内置逐级升级与禁止降级 | [内置版本检查与迁移](../crates/tunnel-storage/src/upgrade.rs)。支持历史无版本库导入、迁移台账及运行锁。三库恢复流程已有演练，独立撤权记录由部署方维护 | P6 | 三库跨版本、独占锁、强杀续跑、真实状态校验、旧版本拒绝、备份后前向恢复 | 是 | 部分 | 部分 |
+| U30 | U | 内置逐级升级与禁止降级 | [内置版本检查与迁移](../crates/tunnel-storage/src/upgrade.rs)。支持历史无版本库导入、迁移台账及运行锁。SQLite 原生备份带恢复围栏。受控恢复命令可废止旧凭据、重新核验设备和分阶段恢复 | P6 | 三库跨版本、独占锁、强杀续跑、真实状态校验、旧版本拒绝、备份后前向恢复 | 是 | 部分 | 部分 |
 | U31 | U | 自有客户端滚动升级 | [协议兼容窗口](11-protocol-v1.md)。原生 v1 的设备代次支持 0–1，双方能力按协商结果使用 | P3/P6 | 版本窗口、两端能力交集、灰度中止、异版本和离线重连 | 是 | 是 | 是 |
 | U32 | U | 安全组停用与受保护入口联动 | [安全组管理 API](../crates/tunnel-management/src/resources/security.rs)和[管理台](../web/console/src/ingress/SecurityGroups.vue)。保留绑定并撤销单活动网关的存量授权 | P2/P6 | 阻止隐式放宽、批量影响预览、存量撤权、并发绑定、失败保留保护 | 是 | 部分 | 部分 |
-| U33 | U | 容量与故障恢复发布门槛 | [容量与故障恢复验收](13-deployment-and-operations.md#4-容量与故障恢复发布门槛)。已有混合短测、强杀恢复和资源边界记录 | P6 | 分档性能、72 小时长稳、有界拒绝、DB 故障、强杀、三库恢复 | 是 | 部分 | 部分 |
+| U33 | U | 容量与故障恢复发布门槛 | [容量与故障恢复验收](13-deployment-and-operations.md#4-容量与故障恢复发布门槛)。已覆盖混合短测、强杀恢复、容量饱和和撤权。外库候选节点可在既有进程中重新竞选 | P6 | 分档性能、72 小时长稳、有界拒绝、DB 故障、强杀、三库恢复 | 是 | 部分 | 部分 |
 | U34 | U | 一键链路诊断 | [链路诊断管理台](../web/console/src/operations/LinkDiagnostics.vue)。支持分段检查、主动 TCP 探测及脱敏导出 | P4/P6 | 端口、证书、授权、中继、目标、回退及脱敏导出 | 是 | 是 | 部分 |
 | U35 | U | 临时私有访问授权 | [临时授权管理](../crates/tunnel-management/src/private_access/grants.rs)。时窗和撤销绑定设备与映射，收敛中继与直连授权 | P4/P6 | 资源和时段约束、到期、人工撤销、存量切断、审计及直连 | 是 | 是 | 部分 |
 | U36 | U | 声明式配置与变更预览 | [声明式映射管理](../web/console/src/operations/MappingPlan.vue)。支持映射批量预览、校验和原子应用 | P5/P6 | 差异、端口冲突、能力与访问范围、基线过期、幂等应用 | 是 | 是 | 部分 |
 | U37 | U | 团队与项目空间 | [项目空间管理](../web/console/src/projects/ProjectWorkspace.vue)。个人与项目空间、成员和可撤销服务账号 | P5/P6 | 个人资源迁移、项目隔离、服务账号、移除成员后资源保留 | 是 | 是 | 是 |
-| U38 | U | 主备网关与站点容灾 | [主备网关](../apps/server/src/run/gateway_ha.rs)。外部数据库租约、会话围栏和设备重连 | P6 | 接管时间、网络分区围栏、自动重连、计量去重和权限收敛 | 是 | 是 | 部分 |
+| U38 | U | 主备网关与站点容灾 | [主备网关](../apps/server/src/run/gateway_ha.rs)。外部数据库租约、会话围栏和设备重连。双宿主基线已复验正常退出、数据库分区与强杀接管 | P6 | 接管时间、网络分区围栏、自动重连、计量去重和权限收敛 | 是 | 是 | 部分 |
 
 新增条目的完整契约见 [部署、升级与运维验收方案](13-deployment-and-operations.md)。端口及业务组合见 [端口与传输规范](06-ports-and-transports.md)。U20–U25、U27 和 U28 为必交付项。
 

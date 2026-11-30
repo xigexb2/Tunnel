@@ -18,7 +18,8 @@
 | `server serve-ssh-gateway` | 独立启动 Ed25519 公钥认证的反向 TCP 网关，支持本地授权文件和平台账号授权 |
 | `server migrate-database` | 持双端排他锁把业务数据从源库事务迁移到另一引擎的空库 |
 | `server inspect-database` | 校验现有数据库结构与迁移台账，输出引擎版本、已完成步骤、待恢复步骤和目标版本 |
-| `server backup-sqlite` | 在 SQLite 停机窗口生成并校验独立的数据库快照，输出路径须尚不存在 |
+| `server backup-sqlite` | 在 SQLite 停机窗口生成并校验独立快照，将快照标记为受控恢复，输出路径须尚不存在 |
+| `server secure-recovery` | 在隔离恢复点查询阶段、进入围栏、重置授权、核验设备、签发短期邀请及确认退出 |
 
 [服务端 CLI](../apps/server/src/main.rs) · [服务端启动参数](../apps/server/src/run.rs)
 
@@ -29,8 +30,11 @@
 | `client enroll` | 使用报名身份和一次性邀请完成注册 |
 | `client run` | 使用正式设备身份连接控制入口，接收并应用平台业务配置。提供端可在启动时指定工作中继的地址及传输参数 |
 | `client verify` | 使用与 `run` 相同的连接及中继参数，离线核验证书、信任根、通信口令格式和中继参数，输出 JSON |
+| `client status` | 按本机身份目录查询运行状态和控制连接状态，输出 JSON |
+| `client reload` | 让运行实例重新读取启动配置，校验通过后切换控制连接 |
+| `client stop` | 停止对应身份目录的本地客户端实例，完成本地资源回收后返回 |
 
-[客户端 CLI](../apps/client/src/main.rs)
+[客户端 CLI](../apps/client/src/main.rs) · [本机 Rust 运维接口](../crates/tunnel-client-runtime/src/operations.rs)
 
 ## 管理端自动化
 
