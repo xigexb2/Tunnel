@@ -2,7 +2,19 @@ name: Linux 容器构建与验收
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+    paths:
+      - "apps/**"
+      - "crates/**"
+      - "web/console/**"
+      - "Cargo.*"
+      - "rust-toolchain.toml"
+      - "Dockerfile*"
+      - ".dockerignore"
+      - "compose.yaml"
+      - ".github/scripts/container-smoke.py"
+      - ".github/workflows/container-build.yml"
   pull_request:
     paths:
       - "apps/**"

@@ -73,8 +73,9 @@ def check_image(root, arch, role, image, emulator):
     if emulator:
         cli.append(entrypoint)
     assert "Usage:" in command(*cli, "--help")
-    subcommand = "run" if role == "server" else "provider"
-    assert "Usage:" in command(*cli, subcommand, "--help")
+    subcommands = ("run",) if role == "server" else ("enroll", "run", "verify")
+    for subcommand in subcommands:
+        assert "Usage:" in command(*cli, subcommand, "--help")
     print(f"{arch} {role} {config['Id']} 静态 ELF、运行用户和命令行通过", flush=True)
 
 
