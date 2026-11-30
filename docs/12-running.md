@@ -1,22 +1,27 @@
 # 运行指南
 
 本文记录当前版本的实际命令。仅配置数据库与初始管理员密码的自动部署、逐级升级及禁止降级是 [2.0 方案目标](13-deployment-and-operations.md)。
-项目根目录执行以下命令。Rustup 会使用仓库锁定的 Rust 1.100.1。前端使用 Node 24 和 pnpm 12.23.0。
+
+首次构建和本机登录按 [快速开始](quickstart.md) 完成。默认监听、CLI 和认证方式见 [运行参考](runtime-reference.md)。
+
+| 操作 | 章节 |
+| --- | --- |
+| 注册设备、选择工作中继 | [设备注册](#设备注册与第一条映射) · [中继配置](#独立入口与中继传输) |
+| 私有访问和公网入口 | [私有访问](#stcpsudp-与-xtcp-私有访问) · [原生端口](#原生-tcp-和-udp-端口) · [安全组](#安全组与入口防火墙规则) |
+| 维护实例 | [数据库与账号](#数据库与账号) · [容器构建](#容器构建) · [证书与凭据轮换](#证书与凭据轮换) |
+| 观察运行状态 | [告警与通知](#告警与通知) · [文件日志](#文件日志) · [Prometheus 指标](#prometheus-指标) |
+
+## 设备注册与第一条映射
+
+本节接续快速开始。停止本机服务后，准备独立的报名 CA，再增加报名参数启动。
 
 ```powershell
-pnpm --dir web/console install --frozen-lockfile
-pnpm --dir web/console build
-cargo build --release --workspace --locked
-.\target\release\server.exe init-pki --pki .\pki --offline-root .\offline-root
-$secret = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
-[IO.File]::WriteAllText((Join-Path (Get-Location) 'transport.token'), $secret)
-Remove-Variable secret
 .\target\release\server.exe run --pki .\pki --data .\data --host 127.0.0.1 --transport-token-file .\transport.token --enroll 127.0.0.1:8992 --enrollment-client-ca .\enrollment-ca.pem
 ```
 
 预先从独立的报名 CA 签发带 `clientAuth` 用途的报名证书，并为每台设备安全分发各自的证书和私钥。`enrollment-ca.pem` 只包含报名 CA 的公开证书。保留运行态离线根私钥在 `offline-root`。限制通信口令文件及报名私钥的读权限，并通过受保护的通道将通信口令分发给授权设备。
 
-打开 `http://127.0.0.1:8443`。空数据库可在首次启动前执行 `server init-admin` 预设密码，或以 `admin` / `admin` 登录后立即改密。创建提供端和访问端邀请，并分别保存一次性令牌。首次报名使用专用端口 `8992`，完成后设备使用本地生成私钥对应的正式证书。无需注册设备时可以省略 `--enroll` 和 `--enrollment-client-ca`。
+使用快速开始设置的管理员密码登录。创建提供端和访问端邀请，并分别保存一次性令牌。首次报名使用专用端口 `8992`，完成后设备使用本地生成私钥对应的正式证书。无需注册设备时可以省略 `--enroll` 和 `--enrollment-client-ca`。
 
 ```powershell
 .\target\release\client.exe --endpoint wss://127.0.0.1:8992 --root .\pki\root.pem --identity .\provider --transport-token-file .\transport.token enroll --token-file .\provider.token --bootstrap-cert .\provider-bootstrap.pem --bootstrap-key .\provider-bootstrap.key
@@ -29,7 +34,7 @@ Remove-Variable secret
 
 ## 独立入口与中继传输
 
-默认控制端口为 `8990/TCP`，WSS 工作中继为 `8991/TCP`，设备业务 WSS 为 `8989/TCP`，Web 管理为回环 `8443/TCP`。可用 `--control`、`--relay`、`--gateway` 和 `--admin` 修改监听。入口角色使用各自的端口，通信口令、证书和映射授权依次校验。远程客户端使用服务端证书包含的 DNS 名称或 IP，并配置相应的非回环监听及防火墙规则。
+默认控制端口为 `8990/TCP`，WSS 工作中继为 `8991/TCP`，设备业务 WSS 为 `8989/TCP`，Web 管理为回环 `8443/TCP`。设备监听可通过 `--control`、`--relay`、`--gateway` 修改。管理台的 `--admin` 仅接受回环地址。入口角色使用各自的端口，通信口令、证书和映射授权依次校验。远程客户端使用服务端证书包含的 DNS 名称或 IP，并配置相应的非回环监听及防火墙规则。
 
 可为 `server run` 添加 `--quic-relay 127.0.0.1:7101`、`--kcp-relay 127.0.0.1:7102`，或同时开启两个监听。每个提供端使用下表中的一个中继地址。
 

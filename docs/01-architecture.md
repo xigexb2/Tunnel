@@ -1,6 +1,6 @@
 # xigexb-tunnel 总体架构与实施方案
 
-方案版本 2.0。本文描述目标架构，当前部署配置见 [运行指南](12-running.md)。
+方案版本 2.0。本文记录目标架构与设计契约。当前部署步骤、运行接口和实现进度分别见 [运行指南](12-running.md)、[运行参考](runtime-reference.md) 与 [功能矩阵](03-feature-parity.md)。
 
 ## 1. 目标、约束与完成定义
 
@@ -361,7 +361,7 @@ SQLite 超过写延迟、WAL 积压或统计规模阈值时提示迁移，不宣
 
 以下是可选高级配置。最小部署只提供数据库信息与初始化管理员密码，服务端自动生成其余托管配置和系统材料。业务映射默认由控制台管理。 [部署与初始化](13-deployment-and-operations.md#1-首次部署)
 
-服务端默认配置：
+目标服务端高级配置示例：
 
 ```toml
 [web]
@@ -524,7 +524,7 @@ Prometheus 负责节点资源、任务、错误和延迟；高基数用户 / 映
 | `POST /api/v1/credentials/{id}/revoke` | 吊销及关联会话终止 |
 | `POST /api/v1/tunnels` | 新建映射，返回操作与期望版本 |
 | `PATCH /api/v1/tunnels/{id}` | 带版本前提修改 |
-| `POST /api/v1/tunnels/{id}/actions` | 启停、重试、回滚、排空 |
+| `POST /api/v1/tunnels/{id}/actions` | 规划的启停、重试、回滚、排空入口，现行接口见运行参考 |
 | `POST /api/v1/rotation-operations` | Web 手动轮换，与自动调度共用执行器，返回真实操作 ID |
 | `PATCH /api/v1/rotation-policies/{id}` | 修改自动策略，独立于本次手动触发 |
 | `GET /api/v1/operations/{id}` | 查询实际应用结果 |
