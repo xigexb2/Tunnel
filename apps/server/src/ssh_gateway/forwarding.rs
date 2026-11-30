@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Result, bail};
 use russh::{
     ChannelId,
-    keys::Algorithm,
+    keys::{Algorithm, PublicKey},
     server::{self, Auth, Handler, PublicKeyOffer, Session, VerifiedPublicKey},
 };
 use tokio::{
@@ -21,7 +21,8 @@ use tokio::{
 
 use super::{
     CLOSE_TIMEOUT, MAX_SESSION_FLOWS,
-    config::{User, Users, requested_endpoint},
+    config::requested_endpoint,
+    policy::{Grant, Policy},
 };
 
 mod flow;
@@ -29,7 +30,18 @@ pub(super) use flow::PendingFlow;
 
 struct Listener {
     request_address: Arc<str>,
+    grant: Grant,
     task: JoinHandle<()>,
+}
+
+impl Listener {
+    async fn stop(&mut self) -> Result<()> {
+        self.task.abort();
+        if timeout(CLOSE_TIMEOUT, &mut self.task).await.is_err() {
+            bail!("关闭 SSH 反向监听超时");
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Listener {
@@ -38,11 +50,17 @@ impl Drop for Listener {
     }
 }
 
+struct Authenticated {
+    username: String,
+    grant: Grant,
+    _slot: OwnedSemaphorePermit,
+}
+
 /// 会话独有的认证身份、监听与转发通道编号
 pub(super) struct SessionHandler {
-    users: Arc<Users>,
-    auth: Option<oneshot::Sender<()>>,
-    owner: Option<(Arc<User>, OwnedSemaphorePermit)>,
+    policy: Arc<Policy>,
+    auth: Option<oneshot::Sender<Grant>>,
+    owner: Option<Authenticated>,
     listeners: HashMap<SocketAddr, Listener>,
     channels: HashSet<ChannelId>,
     accepted: mpsc::Sender<PendingFlow>,
@@ -54,15 +72,15 @@ pub(super) struct SessionHandler {
 
 impl SessionHandler {
     pub(super) fn new(
-        users: Arc<Users>,
-        auth: oneshot::Sender<()>,
+        policy: Arc<Policy>,
+        auth: oneshot::Sender<Grant>,
         accepted: mpsc::Sender<PendingFlow>,
         flow_slots: Arc<Semaphore>,
         abort: Arc<Notify>,
         session_slot: OwnedSemaphorePermit,
     ) -> Self {
         Self {
-            users,
+            policy,
             auth: Some(auth),
             owner: None,
             listeners: HashMap::new(),
@@ -76,6 +94,13 @@ impl SessionHandler {
     }
 }
 
+fn ed25519(algorithm: &Algorithm, key: &PublicKey) -> Option<[u8; 32]> {
+    if *algorithm != Algorithm::Ed25519 {
+        return None;
+    }
+    key.key_data().ed25519().map(|key| key.0)
+}
+
 impl Handler for SessionHandler {
     type Error = anyhow::Error;
 
@@ -84,11 +109,12 @@ impl Handler for SessionHandler {
         user: &str,
         offer: PublicKeyOffer<'_>,
     ) -> Result<Auth> {
-        let allowed = *offer.algorithm == Algorithm::Ed25519
-            && self
-                .users
-                .get(user)
-                .is_some_and(|user| user.allows(offer.public_key));
+        let allowed = ed25519(offer.algorithm, offer.public_key).is_some_and(|key| {
+            self.policy
+                .user(user)
+                .and_then(|user| user.keys.get(&key).cloned())
+                .is_some_and(|grant| !grant.is_revoked())
+        });
         Ok(if allowed {
             Auth::Accept
         } else {
@@ -97,22 +123,32 @@ impl Handler for SessionHandler {
     }
 
     async fn auth_publickey(&mut self, user: &str, key: VerifiedPublicKey<'_>) -> Result<Auth> {
-        let Some(owner) = self.users.get(user) else {
+        let Some(key) = ed25519(key.algorithm, key.public_key) else {
             return Ok(Auth::reject());
         };
-        if *key.algorithm != Algorithm::Ed25519 || !owner.allows(key.public_key) {
+        let Some(owner) = self.policy.user(user) else {
+            return Ok(Auth::reject());
+        };
+        let Some(grant) = owner.keys.get(&key) else {
+            return Ok(Auth::reject());
+        };
+        if grant.is_revoked() {
             return Ok(Auth::reject());
         }
         let Ok(slot) = owner.sessions.clone().try_acquire_owned() else {
             return Ok(Auth::reject());
         };
-        self.owner = Some((owner.clone(), slot));
+        self.owner = Some(Authenticated {
+            username: user.to_owned(),
+            grant: grant.clone(),
+            _slot: slot,
+        });
         Ok(Auth::Accept)
     }
 
     async fn auth_succeeded(&mut self, _session: &mut Session) -> Result<()> {
-        if let Some(auth) = self.auth.take() {
-            let _ = auth.send(());
+        if let (Some(auth), Some(owner)) = (self.auth.take(), &self.owner) {
+            let _ = auth.send(owner.grant.clone());
         }
         Ok(())
     }
@@ -123,28 +159,53 @@ impl Handler for SessionHandler {
         port: &mut u32,
         _session: &mut Session,
     ) -> Result<bool> {
-        let Some((owner, _)) = &self.owner else {
+        let Some(owner) = &self.owner else {
             return Ok(false);
         };
         let Some(endpoint) = requested_endpoint(address, *port) else {
             return Ok(false);
         };
-        if !owner.endpoints.contains(&endpoint) || self.listeners.contains_key(&endpoint) {
+        let Some(grant) = self
+            .policy
+            .user(&owner.username)
+            .and_then(|user| user.endpoints.get(&endpoint).cloned())
+        else {
+            return Ok(false);
+        };
+        if owner.grant.is_revoked() || grant.is_revoked() {
             return Ok(false);
         }
+        if let Some(listener) = self.listeners.get(&endpoint) {
+            if !listener.grant.is_revoked() {
+                return Ok(false);
+            }
+            if let Some(mut retired) = self.listeners.remove(&endpoint) {
+                retired.stop().await?;
+            }
+        }
+        self.listeners
+            .retain(|_, listener| !listener.grant.is_revoked());
 
         let socket = match TcpListener::bind(endpoint).await {
             Ok(socket) => socket,
             Err(error) => {
-                tracing::debug!(owner = %owner.name, %endpoint, %error, "SSH 反向监听绑定失败");
+                tracing::debug!(owner = %owner.username, %endpoint, %error, "SSH 反向监听绑定失败");
                 return Ok(false);
             }
         };
+        if owner.grant.is_revoked() || grant.is_revoked() {
+            return Ok(false);
+        }
         let request_address = Arc::<str>::from(address);
+        let route = ForwardRoute {
+            request_address: request_address.clone(),
+            port: *port,
+            listener_grant: grant.clone(),
+            key_grant: owner.grant.clone(),
+        };
         let task = tokio::spawn(accept_forwarded(
             socket,
-            request_address.clone(),
-            *port,
+            route,
             self.accepted.clone(),
             self.flow_slots.clone(),
             self.session_flows.clone(),
@@ -154,10 +215,11 @@ impl Handler for SessionHandler {
             endpoint,
             Listener {
                 request_address,
+                grant,
                 task,
             },
         );
-        tracing::info!(owner = %owner.name, %endpoint, "SSH 反向监听已启用");
+        tracing::info!(owner = %owner.username, %endpoint, "SSH 反向监听已启用");
         Ok(true)
     }
 
@@ -177,10 +239,7 @@ impl Handler for SessionHandler {
             return Ok(false);
         }
         if let Some(mut listener) = self.listeners.remove(&endpoint) {
-            listener.task.abort();
-            if timeout(CLOSE_TIMEOUT, &mut listener.task).await.is_err() {
-                bail!("关闭 SSH 反向监听超时");
-            }
+            listener.stop().await?;
         }
         tracing::info!(%endpoint, "SSH 反向监听已取消");
         Ok(true)
@@ -206,17 +265,44 @@ impl Handler for SessionHandler {
     }
 }
 
-async fn accept_forwarded(
-    listener: TcpListener,
+#[derive(Clone)]
+struct ForwardRoute {
     request_address: Arc<str>,
     port: u32,
+    listener_grant: Grant,
+    key_grant: Grant,
+}
+
+impl ForwardRoute {
+    fn is_revoked(&self) -> bool {
+        self.listener_grant.is_revoked() || self.key_grant.is_revoked()
+    }
+
+    async fn revoked(&self) {
+        tokio::select! {
+            _ = self.listener_grant.revoked() => {}
+            _ = self.key_grant.revoked() => {}
+        }
+    }
+}
+
+async fn accept_forwarded(
+    listener: TcpListener,
+    route: ForwardRoute,
     accepted: mpsc::Sender<PendingFlow>,
     flow_slots: Arc<Semaphore>,
     session_flows: Arc<Semaphore>,
     abort: Arc<Notify>,
 ) {
+    let revoked = route.revoked();
+    tokio::pin!(revoked);
     loop {
-        let (stream, peer) = match listener.accept().await {
+        let incoming = tokio::select! {
+            biased;
+            _ = &mut revoked => return,
+            incoming = listener.accept() => incoming,
+        };
+        let (stream, peer) = match incoming {
             Ok(accepted) => accepted,
             Err(error) => {
                 tracing::warn!(%error, "SSH 反向监听异常终止");
@@ -230,14 +316,7 @@ async fn accept_forwarded(
         let Ok(global_slot) = flow_slots.clone().try_acquire_owned() else {
             continue;
         };
-        let flow = PendingFlow::new(
-            stream,
-            peer,
-            request_address.clone(),
-            port,
-            local_slot,
-            global_slot,
-        );
+        let flow = PendingFlow::new(stream, peer, route.clone(), local_slot, global_slot);
         if let Err(mpsc::error::TrySendError::Closed(_)) = accepted.try_send(flow) {
             return;
         }

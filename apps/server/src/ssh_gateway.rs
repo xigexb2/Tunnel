@@ -2,6 +2,8 @@
 
 mod config;
 mod forwarding;
+mod policy;
+mod reload;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
@@ -16,8 +18,8 @@ use tokio::{
 };
 
 use crate::run::signal;
-use config::Users;
 use forwarding::SessionHandler;
+use policy::Policy;
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -42,7 +44,15 @@ pub(crate) struct SshGatewayArgs {
 
 pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
     ensure!(args.listen.port() != 0, "SSH 认证入口须使用固定端口");
-    let (key, users) = config::load(&args.config, args.listen)?;
+    let path = args.config.clone();
+    let bind = args.listen;
+    let (key, users, applied_bytes) = tokio::task::spawn_blocking(move || {
+        let bytes = config::read_policy_file(&path)?;
+        let (key, users) = config::parse(&path, bind, &bytes)?;
+        anyhow::Ok((key, users, Arc::<[u8]>::from(bytes)))
+    })
+    .await
+    .context("加载 SSH 网关启动配置")??;
     let host_fingerprint = key.fingerprint(HashAlg::Sha256);
     let config = Arc::new(server::Config {
         methods: MethodSet::from(&[MethodKind::PublicKey][..]),
@@ -58,7 +68,16 @@ pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
     let listener = TcpListener::bind(args.listen)
         .await
         .context("绑定 SSH 网关入口")?;
-    let users = Arc::new(users);
+    let identities = users.len();
+    let policy = Arc::new(Policy::new(users));
+    let reload = reload::run(
+        args.config,
+        args.listen,
+        host_fingerprint,
+        policy.clone(),
+        applied_bytes,
+    );
+    tokio::pin!(reload);
     let slots = Arc::new(Semaphore::new(args.max_sessions.into()));
     let flow_slots = Arc::new(Semaphore::new(args.max_flows.into()));
     let mut sessions = JoinSet::new();
@@ -68,12 +87,13 @@ pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
     tracing::info!(
         address = %args.listen,
         %host_fingerprint,
-        identities = users.len(),
+        identities,
         "SSH 反向转发网关已就绪"
     );
     let result = loop {
         tokio::select! {
             result = &mut shutdown => break result,
+            result = &mut reload => break result,
             Some(result) = sessions.join_next(), if !sessions.is_empty() => {
                 if let Err(error) = result {
                     tracing::warn!(%error, "SSH 会话监督任务异常结束");
@@ -88,10 +108,10 @@ pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
                     continue;
                 };
                 let config = config.clone();
-                let users = users.clone();
+                let policy = policy.clone();
                 let flow_slots = flow_slots.clone();
                 sessions.spawn(async move {
-                    if let Err(error) = serve_connection(config, stream, users, flow_slots, slot).await {
+                    if let Err(error) = serve_connection(config, stream, policy, flow_slots, slot).await {
                         tracing::debug!(%peer, %error, "SSH 网关会话结束");
                     }
                 });
@@ -106,7 +126,7 @@ pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
 async fn serve_connection(
     config: Arc<server::Config>,
     stream: TcpStream,
-    users: Arc<Users>,
+    policy: Arc<Policy>,
     flow_slots: Arc<Semaphore>,
     slot: OwnedSemaphorePermit,
 ) -> Result<()> {
@@ -118,7 +138,7 @@ async fn serve_connection(
     let (auth, authenticated) = oneshot::channel();
     let (accepted, mut incoming) = mpsc::channel(MAX_SESSION_FLOWS);
     let abort = Arc::new(Notify::new());
-    let handler = SessionHandler::new(users, auth, accepted, flow_slots, abort.clone(), slot);
+    let handler = SessionHandler::new(policy, auth, accepted, flow_slots, abort.clone(), slot);
     let mut session = timeout_at(deadline, server::run_stream(config, stream, handler))
         .await
         .context("SSH 握手超时")??;
@@ -128,17 +148,23 @@ async fn serve_connection(
         result = authenticated => result.context("SSH 认证会话提前结束"),
         _ = sleep_until(deadline) => Err(anyhow::anyhow!("SSH 认证超时")),
     };
-    if let Err(error) = auth_result {
-        drop(guard);
-        let _ = timeout(CLOSE_TIMEOUT, session).await;
-        return Err(error);
-    }
+    let key = match auth_result {
+        Ok(key) => key,
+        Err(error) => {
+            drop(guard);
+            let _ = timeout(CLOSE_TIMEOUT, session).await;
+            return Err(error);
+        }
+    };
 
     let handle = session.handle();
     let mut flows = JoinSet::new();
+    let revoked = key.revoked();
+    tokio::pin!(revoked);
     let result = loop {
         tokio::select! {
             result = &mut session => return result,
+            _ = &mut revoked => break Ok(()),
             _ = abort.notified() => break Err(anyhow::anyhow!("SSH 转发会话无法继续")),
             Some(result) = flows.join_next(), if !flows.is_empty() => {
                 if let Err(error) = result {

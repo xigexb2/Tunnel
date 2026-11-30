@@ -1,4 +1,4 @@
-//! SSH 主机密钥和反向监听归属的启动配置
+//! SSH 主机密钥和反向监听归属的配置读取与校验
 
 use std::{
     collections::{HashMap, HashSet},
@@ -6,13 +6,11 @@ use std::{
     io::Read,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use anyhow::{Context, Result, ensure};
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use serde::Deserialize;
-use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
@@ -20,7 +18,6 @@ const MAX_KEY_BYTES: u64 = 16 * 1024;
 const MAX_USERS: usize = 256;
 const MAX_USER_KEYS: usize = 16;
 const MAX_USER_LISTENERS: usize = 16;
-const MAX_USER_SESSIONS: usize = 4;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,23 +34,13 @@ struct UserFile {
     listen: Vec<SocketAddr>,
 }
 
-/// 已验证的公钥身份和独占监听授权
-pub(super) struct User {
-    pub(super) name: String,
+/// 校验完成的公钥和监听集合
+pub(super) struct UserConfig {
     pub(super) endpoints: HashSet<SocketAddr>,
-    pub(super) sessions: Arc<Semaphore>,
-    keys: HashSet<[u8; 32]>,
+    pub(super) keys: HashSet<[u8; 32]>,
 }
 
-impl User {
-    pub(super) fn allows(&self, key: &PublicKey) -> bool {
-        key.key_data()
-            .ed25519()
-            .is_some_and(|key| self.keys.contains(&key.0))
-    }
-}
-
-pub(super) type Users = HashMap<String, Arc<User>>;
+pub(super) type UsersConfig = HashMap<String, UserConfig>;
 
 fn read_file(path: &Path, limit: u64, private: bool, bytes: &mut Vec<u8>) -> Result<()> {
     let meta =
@@ -77,13 +64,21 @@ fn read_file(path: &Path, limit: u64, private: bool, bytes: &mut Vec<u8>) -> Res
     Ok(())
 }
 
-pub(super) fn load(path: &Path, bind: SocketAddr) -> Result<(PrivateKey, Users)> {
+pub(super) fn read_policy_file(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     read_file(path, MAX_CONFIG_BYTES, false, &mut bytes)?;
-    let file: GatewayFile = serde_json::from_slice(&bytes).context("解析 SSH 网关 JSON 配置")?;
+    Ok(bytes)
+}
+
+pub(super) fn parse(
+    path: &Path,
+    bind: SocketAddr,
+    bytes: &[u8],
+) -> Result<(PrivateKey, UsersConfig)> {
+    let file: GatewayFile = serde_json::from_slice(bytes).context("解析 SSH 网关 JSON 配置")?;
     ensure!(
-        (1..=MAX_USERS).contains(&file.users.len()),
-        "SSH 网关必须配置 1 至 {MAX_USERS} 个授权身份"
+        file.users.len() <= MAX_USERS,
+        "SSH 网关最多配置 {MAX_USERS} 个授权身份"
     );
     ensure!(
         file.host_key.file_name().is_some(),
@@ -105,7 +100,7 @@ pub(super) fn load(path: &Path, bind: SocketAddr) -> Result<(PrivateKey, Users)>
     let mut assigned = HashSet::new();
     let mut fingerprints = HashSet::new();
     for user in file.users {
-        let user = validate_user(user)?;
+        let (name, user) = validate_user(user)?;
         for key in &user.keys {
             ensure!(fingerprints.insert(*key), "同一 SSH 公钥不能跨身份授权");
         }
@@ -119,10 +114,7 @@ pub(super) fn load(path: &Path, bind: SocketAddr) -> Result<(PrivateKey, Users)>
                 "反向监听 {endpoint} 必须唯一归属一个 SSH 身份"
             );
         }
-        ensure!(
-            users.insert(user.name.clone(), Arc::new(user)).is_none(),
-            "SSH 身份名称重复"
-        );
+        ensure!(users.insert(name, user).is_none(), "SSH 身份名称重复");
     }
     for endpoint in &assigned {
         let wildcard =
@@ -135,7 +127,7 @@ pub(super) fn load(path: &Path, bind: SocketAddr) -> Result<(PrivateKey, Users)>
     Ok((key, users))
 }
 
-fn validate_user(file: UserFile) -> Result<User> {
+fn validate_user(file: UserFile) -> Result<(String, UserConfig)> {
     ensure!(
         (1..=64).contains(&file.username.len())
             && file
@@ -150,8 +142,8 @@ fn validate_user(file: UserFile) -> Result<User> {
         file.username
     );
     ensure!(
-        (1..=MAX_USER_LISTENERS).contains(&file.listen.len()),
-        "SSH 身份 [{}] 必须配置 1 至 {MAX_USER_LISTENERS} 个反向监听",
+        file.listen.len() <= MAX_USER_LISTENERS,
+        "SSH 身份 [{}] 最多配置 {MAX_USER_LISTENERS} 个反向监听",
         file.username
     );
     let mut keys = HashSet::new();
@@ -172,12 +164,7 @@ fn validate_user(file: UserFile) -> Result<User> {
         ensure!(valid_endpoint(endpoint), "非法反向监听地址 {endpoint}");
         ensure!(endpoints.insert(endpoint), "重复的反向监听地址 {endpoint}");
     }
-    Ok(User {
-        name: file.username,
-        endpoints,
-        keys,
-        sessions: Arc::new(Semaphore::new(MAX_USER_SESSIONS)),
-    })
+    Ok((file.username, UserConfig { endpoints, keys }))
 }
 
 fn conflicts(left: SocketAddr, right: SocketAddr) -> bool {

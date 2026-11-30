@@ -1,6 +1,12 @@
 //! 将一个 TCP 连接转成具有独立流控和半关闭的 SSH 通道
 
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    future::{Future, poll_fn},
+    io,
+    net::SocketAddr,
+    sync::Arc,
+    time::Duration,
+};
 
 use russh::{Channel, ChannelMsg, server};
 use tokio::{
@@ -10,6 +16,8 @@ use tokio::{
     time::timeout,
 };
 
+use super::ForwardRoute;
+
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const BUFFER_BYTES: usize = 16 * 1024;
@@ -18,8 +26,7 @@ const BUFFER_BYTES: usize = 16 * 1024;
 pub(in crate::ssh_gateway) struct PendingFlow {
     socket: TcpStream,
     peer: SocketAddr,
-    request_address: Arc<str>,
-    port: u32,
+    route: ForwardRoute,
     _session_slot: OwnedSemaphorePermit,
     _global_slot: OwnedSemaphorePermit,
 }
@@ -28,29 +35,59 @@ impl PendingFlow {
     pub(super) fn new(
         socket: TcpStream,
         peer: SocketAddr,
-        request_address: Arc<str>,
-        port: u32,
+        route: ForwardRoute,
         session_slot: OwnedSemaphorePermit,
         global_slot: OwnedSemaphorePermit,
     ) -> Self {
         Self {
             socket,
             peer,
-            request_address,
-            port,
+            route,
             _session_slot: session_slot,
             _global_slot: global_slot,
         }
     }
 
-    pub(in crate::ssh_gateway) async fn run(mut self, handle: server::Handle, abort: Arc<Notify>) {
-        let open = handle.channel_open_forwarded_tcpip(
-            self.request_address.to_string(),
-            self.port,
-            self.peer.ip().to_string(),
-            self.peer.port().into(),
+    pub(in crate::ssh_gateway) async fn run(self, handle: server::Handle, abort: Arc<Notify>) {
+        let Self {
+            socket,
+            peer,
+            route,
+            _session_slot,
+            _global_slot,
+        } = self;
+        if route.is_revoked() {
+            return;
+        }
+        let open = timeout(
+            OPEN_TIMEOUT,
+            handle.channel_open_forwarded_tcpip(
+                route.request_address.to_string(),
+                route.port,
+                peer.ip().to_string(),
+                peer.port().into(),
+            ),
         );
-        let mut channel = match timeout(OPEN_TIMEOUT, open).await {
+        tokio::pin!(open);
+        let mut started = false;
+        let opened = tokio::select! {
+            biased;
+            _ = route.revoked() => None,
+            result = poll_fn(|cx| {
+                started = true;
+                open.as_mut().poll(cx)
+            }) => Some(result),
+        };
+        let (opened, mut socket) = match opened {
+            Some(opened) => (opened, Some(socket)),
+            None if started => {
+                // 已送出的通道请求仍需回收，撤权后立即释放外部套接字
+                drop(socket);
+                (open.await, None)
+            }
+            None => return,
+        };
+        let mut channel = match opened {
             Ok(Ok(channel)) => channel,
             Ok(Err(error)) => {
                 tracing::debug!(%error, "SSH 客户端未建立反向 TCP 通道");
@@ -63,10 +100,27 @@ impl PendingFlow {
             }
         };
 
-        let needs_close = match relay(&mut self.socket, &mut channel).await {
-            Ok(peer_closed) => !peer_closed,
-            Err(error) => {
+        let result = match socket.as_mut() {
+            Some(socket) => tokio::select! {
+                biased;
+                _ = route.revoked() => None,
+                result = relay(socket, &mut channel) => Some(result),
+            },
+            None => None,
+        };
+        drop(socket);
+        let needs_close = match result {
+            Some(Ok(peer_closed)) => !peer_closed,
+            Some(Err(error)) => {
                 tracing::debug!(%error, "SSH 反向 TCP 流终止");
+                true
+            }
+            None => {
+                // 通知客户端关闭写半部，正常客户端可主动确认通道关闭
+                if timeout(super::CLOSE_TIMEOUT, channel.eof()).await.is_err() {
+                    abort.notify_one();
+                    return;
+                }
                 true
             }
         };
