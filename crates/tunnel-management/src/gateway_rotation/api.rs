@@ -30,6 +30,7 @@ pub(crate) fn router() -> Router<Arc<State>> {
         .route("/api/v1/gateway-rotation/{id}/actions", post(action))
         .merge(super::material::router())
         .merge(super::operations::router())
+        .merge(super::public_certificate::router())
 }
 
 #[derive(Deserialize)]

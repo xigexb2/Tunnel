@@ -64,9 +64,13 @@ async fn status(
     });
     let trust = material.trust.as_ref().map(|trust| {
         json!({
-            "generation": trust.generation, "active": trust.active,
+            "generation": trust.generation, "active": trust.active.as_ref(),
             "successor_configured": trust.successor.is_some(),
+            "successor_source": trust.successor.as_ref().map(|source| source.source()),
+            "signer_rejected": trust.signer_rejected,
+            "automatic_reopen": material.managed.is_some() && trust.same_root_successor,
             "automatic_activation_at": trust.schedule.as_ref().map(|schedule| schedule.due_at),
+            "automatic_schedule_error": trust.automatic_schedule_error,
         })
     });
     let transport_token = material.transport_token_status();
@@ -135,7 +139,15 @@ fn select(
         (WRAPPING, "verify") => (WRAPPING, "verify"),
         (WRAPPING, "publish") if material.successor_keyring.is_some() => (WRAPPING, "publish"),
         (WRAPPING, "generate") if material.managed.is_some() => (WRAPPING, "generate"),
-        (TRUST, "trust") => (TRUST, "trust"),
+        (TRUST, "trust")
+            if !material
+                .trust
+                .as_ref()
+                .and_then(|trust| trust.successor.as_ref())
+                .is_some_and(|source| !source.can_prepare_overlap()) =>
+        {
+            (TRUST, "trust")
+        }
         (TRUST, "activate") if confirmed => (TRUST, "activate"),
         (TRUST, "retire") if confirmed => (TRUST, "retire"),
         (TRANSPORT_TOKEN, "rotate") if confirmed => (TRANSPORT_TOKEN, "rotate"),

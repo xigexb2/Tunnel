@@ -42,16 +42,15 @@ pub(super) struct Listener {
     endpoint: Endpoint,
     socket: Arc<ReleasableSocket>,
     local: SocketAddr,
-    identity_source: identity::PublicIdentitySource,
-    initial: identity::Generation,
+    certificates: Arc<identity::PublicCertificates>,
 }
 
 impl Listener {
     pub(super) async fn bind(
         address: SocketAddr,
-        identity_source: identity::PublicIdentitySource,
+        certificates: Arc<identity::PublicCertificates>,
     ) -> Result<Self> {
-        let initial = identity::load_initial(&identity_source).await?;
+        let initial = certificates.initial().await?;
         let socket = std::net::UdpSocket::bind(address)
             .with_context(|| format!("绑定 HTTP/3 业务入口 {address}"))?;
         let runtime = Arc::new(TokioRuntime);
@@ -69,8 +68,7 @@ impl Listener {
             endpoint,
             socket,
             local,
-            identity_source,
-            initial,
+            certificates,
         })
     }
 
@@ -79,30 +77,35 @@ impl Listener {
     }
 
     pub(super) async fn run(self, routing: Arc<PublicIngress>) -> Result<()> {
-        let (publish, current) = watch::channel(self.initial.clone());
-        tokio::select! {
-            result = self.accept(routing, current) => result,
-            result = identity::reload(self.identity_source.clone(), publish) => result,
-        }
+        self.accept(routing, self.certificates.subscribe()).await
     }
 
     async fn accept(
         &self,
         routing: Arc<PublicIngress>,
-        mut current: watch::Receiver<identity::Generation>,
+        mut current: watch::Receiver<Option<identity::Generation>>,
     ) -> Result<()> {
         let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let requests = Arc::new(Semaphore::new(MAX_REQUESTS));
         let mut tasks = JoinSet::new();
-        let mut expires = self.initial.expires_at;
+        let lease = self.certificates.lease(identity::Lane::Http3);
+        let initial = current
+            .borrow_and_update()
+            .clone()
+            .context("HTTP/3 公网证书尚未加载")?;
+        self.endpoint
+            .set_server_config(Some(server_config(&initial)?));
+        lease.applied(&initial);
+        let mut expires = initial.expires_at;
         loop {
             tokio::select! {
                 biased;
                 changed = current.changed() => {
                     changed.context("HTTP/3 证书发布已停止")?;
-                    let next = current.borrow_and_update();
+                    let next = current.borrow_and_update().clone().context("HTTP/3 公网证书尚未加载")?;
                     self.endpoint.set_server_config(Some(server_config(&next)?));
                     expires = next.expires_at;
+                    lease.applied(&next);
                 }
                 incoming = self.endpoint.accept() => {
                     let incoming = incoming.context("HTTP/3 业务入口已关闭")?;

@@ -4,9 +4,11 @@ use super::{Access, array, nullable, object, path_uuid, reference, success, uuid
 use serde_json::{Value, json};
 
 mod operations;
+mod public_certificate;
 
 pub(super) fn register(document: &mut Value) {
     operations::register(document);
+    public_certificate::register(document);
     let id = path_uuid("id");
     let int = json!({"type":"integer","format":"int64"});
     let password = json!({"type":"string","format":"password","writeOnly":true});
@@ -183,7 +185,17 @@ pub(super) fn register(document: &mut Value) {
     schemas["MaterialRotation"] = object(
         &["wrapping", "trust", "managed", "operations"],
         json!({
-            "wrapping":{"type":["object","null"]},"trust":{"type":["object","null"]},"managed":{"type":"boolean"},
+            "wrapping":{"type":["object","null"]},
+            "trust":{"anyOf":[object(
+                &["generation","active","successor_configured","successor_source","signer_rejected","automatic_activation_at","automatic_reopen","automatic_schedule_error"],
+                json!({
+                    "generation":generation,"active":{"type":"object"},
+                    "successor_configured":{"type":"boolean"},
+                    "successor_source":{"enum":["prepared","authorized_signer",null]},
+                    "signer_rejected":{"type":"boolean"},"automatic_activation_at":nullable("integer"),
+                    "automatic_reopen":{"type":"boolean"},"automatic_schedule_error":nullable("string")
+                })
+            ),{"type":"null"}]},"managed":{"type":"boolean"},
             "operations":{"type":"array","items":object(&["id","resource","action","status"],json!({
                 "id":uuid_schema(),"resource":{"type":"string"},"action":{"type":"string"},"status":{"type":"string"}
             }))}

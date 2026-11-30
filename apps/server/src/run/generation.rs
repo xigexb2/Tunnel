@@ -15,13 +15,18 @@ use tunnel_gateway as gateway;
 use tunnel_management as admin;
 use tunnel_session as state;
 
+pub(super) enum Exit {
+    Shutdown,
+    ReopenForMaterials(String),
+}
+
 pub(super) async fn run(
     args: RunArgs,
     gateway_lease: &mut Option<LeaseGuard>,
     mut shutdown: Pin<&mut impl Future<Output = Result<()>>>,
     recovery: Recovery,
     cancellation: &mut Option<oneshot::Sender<()>>,
-) -> Result<()> {
+) -> Result<Exit> {
     let RunArgs {
         database,
         gateway_ha,
@@ -114,7 +119,7 @@ pub(super) async fn run(
         )
         .await?
     else {
-        return Ok(());
+        return Ok(Exit::Shutdown);
     };
     let bootstrap::DeploymentSecurity {
         pki_path,
@@ -241,6 +246,7 @@ pub(super) async fn run(
         metrics_shutdown,
     ));
     let mut metrics_finished = false;
+    let mut reopen = None;
     let result = tokio::select! {
         result = ingress.run(state.clone(), rx.clone(), p2p.clone(), token.clone(), hooks.clone()) => result,
         result = p2p.run(probe_socket) => result,
@@ -260,7 +266,10 @@ pub(super) async fn run(
         _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone()) => Ok(()),
         result = shutdown.as_mut() => result,
         _ = rotation.clone().run(&state.db) => Ok(()),
-        _ = material_rotation.run(&state.db) => Ok(()),
+        generation = material_rotation.run(&state.db) => {
+            reopen = Some(generation);
+            Ok(())
+        },
     };
     if let Some(lease) = gateway_lease.as_ref() {
         lease.start_draining();
@@ -278,5 +287,6 @@ pub(super) async fn run(
             admin::flush_history(&state, journal.as_ref())
         )
     );
-    result
+    result?;
+    Ok(reopen.map_or(Exit::Shutdown, Exit::ReopenForMaterials))
 }

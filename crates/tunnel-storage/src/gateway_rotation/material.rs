@@ -6,6 +6,8 @@ use serde::Serialize;
 use sqlx::{FromRow, Row};
 use uuid::Uuid;
 
+pub const MANAGED_CA_RELOAD_REQUIRED: &str = "managed_ca_reload_required";
+
 pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS material_rotations (
     id VARCHAR(36) PRIMARY KEY, resource VARCHAR(24) NOT NULL, action VARCHAR(16) NOT NULL,
@@ -84,6 +86,7 @@ impl Database {
         nonce: &str,
         current_digest: &str,
         candidate_digest: &str,
+        reopen: bool,
     ) -> Result<bool> {
         let mut tx = self.lock_notifications().await?;
         let selected = sqlx::query(&self.sql(
@@ -102,10 +105,12 @@ impl Database {
         }
         let recorded = sqlx::query(&self.sql(
             "UPDATE material_rotations SET status='waiting_external',target_generation=?,cursor_id=NULL, \
-             result_code='managed_restart_required',revision=revision+1,updated_at=? \
+             result_code=?,revision=revision+1,updated_at=? \
              WHERE id=? AND revision=? AND status IN ('queued','preparing','verifying')",
         ))
-        .bind(candidate_digest).bind(tunnel_pki::now()).bind(&operation.id).bind(operation.revision)
+        .bind(candidate_digest)
+        .bind(if reopen { MANAGED_CA_RELOAD_REQUIRED } else { "managed_restart_required" })
+        .bind(tunnel_pki::now()).bind(&operation.id).bind(operation.revision)
         .execute(&mut **tx).await?.rows_affected();
         if recorded != 1 {
             return Ok(false);

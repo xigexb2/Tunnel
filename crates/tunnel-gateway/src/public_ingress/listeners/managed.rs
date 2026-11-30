@@ -91,7 +91,8 @@ impl Managed {
         slot.take();
         let config = self.config.for_kind(kind);
         ensure!(config.configures(kind), "该公网业务类型未配置监听地址");
-        let mut listeners = PublicListeners::bind_config(config).await?;
+        let mut listeners =
+            PublicListeners::bind_config(config, routing.endpoints.certificates().cloned()).await?;
         listeners.routing = Some(routing);
         Ok(PublicListenerReservation(Some(Reserved {
             slot,

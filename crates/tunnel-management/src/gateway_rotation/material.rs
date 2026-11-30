@@ -61,7 +61,8 @@ impl MaterialRotation {
         }))
     }
 
-    pub async fn run(&self, db: &Database) {
+    /// 返回数据库已选中且需要重新打开运行时的同根 CA 材料代次。
+    pub async fn run(&self, db: &Database) -> String {
         let mut timer = interval(Duration::from_secs(2));
         timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -69,10 +70,12 @@ impl MaterialRotation {
             if let Err(error) = self.advance_wrapping(db).await {
                 tracing::warn!(%error, "包装密钥轮换暂时无法推进");
             }
-            if let Some(trust) = &self.trust
-                && let Err(error) = trust.advance(db, self.managed.as_ref()).await
-            {
-                tracing::warn!(%error, "CA 轮换暂时无法推进");
+            if let Some(trust) = &self.trust {
+                match trust.advance(db, self.managed.as_ref()).await {
+                    Ok(Some(generation)) => return generation,
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(%error, "CA 轮换暂时无法推进"),
+                }
             }
             if let Err(error) = self.advance_transport_token(db).await {
                 tracing::warn!(%error, "通信口令轮换暂时无法推进");

@@ -37,17 +37,20 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
 pub(super) async fn run_termination(
     listener: TcpListener,
     routing: Arc<PublicIngress>,
-    identity_source: identity::PublicIdentitySource,
-    initial: identity::Generation,
+    runtime: Arc<identity::PublicCertificates>,
 ) -> Result<()> {
-    let (publish, current) = tokio::sync::watch::channel(initial);
-    let listener = serve(
+    let current = runtime.subscribe();
+    let lease = runtime.lease(identity::Lane::Https);
+    let initial = current.borrow().clone().context("公网证书尚未加载")?;
+    lease.applied(&initial);
+    serve(
         listener,
         routing.trusted_proxies.clone(),
         move |socket, peer| {
             let generation = current.borrow().clone();
             let routing = routing.clone();
             async move {
+                let generation = generation.context("公网证书尚未加载")?;
                 ensure!(generation.expires_at > pki::now(), "业务证书已过期");
                 let tls = timeout(
                     HANDSHAKE_TIMEOUT,
@@ -73,11 +76,8 @@ pub(super) async fn run_termination(
                 .context("当前业务证书代次已到期")?
             }
         },
-    );
-    tokio::select! {
-        result = listener => result,
-        result = identity::reload(identity_source, publish) => result,
-    }
+    )
+    .await
 }
 
 async fn serve<F, S>(

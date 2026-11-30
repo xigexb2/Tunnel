@@ -1,7 +1,7 @@
 //! 监督每代网关运行时，在旧代彻底回收后重新竞选。
 
 use super::{RunArgs, gateway_ha::LeaseGuard, generation, signal};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::future::Future;
 use tokio::{
     runtime,
@@ -16,18 +16,11 @@ pub(super) enum Recovery {
 }
 
 enum Outcome {
-    Finished(Result<()>),
+    Finished(Result<generation::Exit>),
     LeaseExpired,
 }
 
 pub(crate) fn supervise(args: RunArgs) -> Result<()> {
-    if args.gateway_ha.node().is_none() {
-        return match run_generation(args, signal::shutdown(), Recovery::Disabled)? {
-            Outcome::Finished(result) => result,
-            Outcome::LeaseExpired => unreachable!("单实例没有租约恢复通知"),
-        };
-    }
-
     // 信号订阅保持独立于业务运行时，避免代次切换期间丢失退出信号。
     let signals = runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -40,7 +33,12 @@ pub(crate) fn supervise(args: RunArgs) -> Result<()> {
             signal::shutdown().await.map_err(|error| error.to_string()),
         ));
     });
-    let mut recovery = Recovery::Candidate;
+    let mut recovery = if args.gateway_ha.node().is_some() {
+        Recovery::Candidate
+    } else {
+        Recovery::Disabled
+    };
+    let mut previous_materials = None;
     loop {
         let mut signal = stopped.clone();
         let shutdown = async move {
@@ -54,7 +52,20 @@ pub(crate) fn supervise(args: RunArgs) -> Result<()> {
             }
         };
         match run_generation(args.clone(), shutdown, recovery)? {
-            Outcome::Finished(result) => return result,
+            Outcome::Finished(result) => match result? {
+                generation::Exit::Shutdown => return Ok(()),
+                generation::Exit::ReopenForMaterials(generation) => {
+                    ensure!(
+                        previous_materials.as_ref() != Some(&generation),
+                        "网关重复请求加载同一 CA 材料代次"
+                    );
+                    tracing::info!(material_generation = %generation, "旧网关运行代次已回收，重新打开监听并加载 CA 材料");
+                    previous_materials = Some(generation);
+                    if recovery != Recovery::Disabled {
+                        recovery = Recovery::Reopen;
+                    }
+                }
+            },
             Outcome::LeaseExpired => {
                 if let Some(result) = stopped.borrow().as_ref() {
                     return result

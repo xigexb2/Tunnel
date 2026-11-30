@@ -4,6 +4,7 @@ import { TabPane, Tabs } from 'ant-design-vue'
 import type { Device } from '../api'
 import DeviceRotation from './DeviceRotation.vue'
 import GatewayRotation from './GatewayRotation.vue'
+import PublicCertificatePanel from './PublicCertificatePanel.vue'
 
 defineProps<{ devices: Device[]; initialDevice?: string; canConfigure: boolean; canViewGateway: boolean }>()
 const tab = ref('device')
@@ -17,6 +18,9 @@ const tab = ref('device')
       </TabPane>
       <TabPane key="gateway" tab="网关与凭据">
         <GatewayRotation />
+      </TabPane>
+      <TabPane key="public" tab="公网业务证书">
+        <PublicCertificatePanel />
       </TabPane>
     </Tabs>
     <DeviceRotation v-else :devices="devices" :initial-device="initialDevice" :can-configure="canConfigure" />

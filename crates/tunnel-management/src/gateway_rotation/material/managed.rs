@@ -36,7 +36,7 @@ pub(super) async fn recover_candidate(
     let Some(digest) = tokio::task::spawn_blocking(move || reader.resume(&id)).await?? else {
         return Ok(false);
     };
-    publish_candidate(db, operation, publisher.as_ref(), &digest).await?;
+    publish_candidate(db, operation, publisher.as_ref(), &digest, false).await?;
     Ok(true)
 }
 
@@ -45,7 +45,7 @@ pub(super) async fn record_loaded(
     operation: &Operation,
     publisher: &dyn ManagedMaterialPublisher,
     code: &'static str,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let target = operation.target_generation.as_deref();
     let progress = if target == Some(publisher.active_digest()) {
         Progress::state("succeeded", Some(code))
@@ -57,13 +57,13 @@ pub(super) async fn record_loaded(
             == target
             && target.is_some()
         {
-            return Ok(());
+            return Ok(operation.target_generation.clone());
         }
         // 只有进程确实加载过目标代次才确认生效，后续记录不能替代运行回执。
         Progress::state("needs_attention", Some("managed_generation_superseded"))
     };
     db.record_material_progress(operation, progress).await?;
-    Ok(())
+    Ok(None)
 }
 
 pub(super) async fn publish_candidate(
@@ -71,6 +71,7 @@ pub(super) async fn publish_candidate(
     operation: &Operation,
     publisher: &dyn ManagedMaterialPublisher,
     digest: &str,
+    reopen: bool,
 ) -> Result<()> {
     if !db
         .publish_managed_rotation(
@@ -79,6 +80,7 @@ pub(super) async fn publish_candidate(
             publisher.database_nonce(),
             publisher.active_digest(),
             digest,
+            reopen,
         )
         .await?
     {
@@ -112,7 +114,8 @@ impl MaterialRotation {
                 publisher.as_ref(),
                 "runtime_keyring_verified",
             )
-            .await;
+            .await
+            .map(drop);
         }
         if recover_candidate(db, operation, publisher).await? {
             return Ok(());
@@ -187,7 +190,7 @@ impl MaterialRotation {
             .await?;
             return Ok(());
         };
-        publish_candidate(db, operation, publisher.as_ref(), &digest).await
+        publish_candidate(db, operation, publisher.as_ref(), &digest, false).await
     }
 
     async fn generate_managed_keyring(
@@ -215,7 +218,7 @@ impl MaterialRotation {
             .await?;
             return Ok(());
         };
-        publish_candidate(db, operation, publisher.as_ref(), &digest).await
+        publish_candidate(db, operation, publisher.as_ref(), &digest, false).await
     }
 }
 

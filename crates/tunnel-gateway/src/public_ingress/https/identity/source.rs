@@ -11,7 +11,7 @@ use tokio::{fs::File, io::AsyncReadExt};
 
 const MAX_IDENTITY: u64 = 512 * 1024;
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum PublicIdentitySource {
     Bundle(PathBuf),
     External { chain: PathBuf, key: PathBuf },

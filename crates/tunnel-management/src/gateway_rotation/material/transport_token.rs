@@ -46,7 +46,9 @@ impl MaterialRotation {
             } else {
                 "runtime_transport_token_verified"
             };
-            return managed::record_loaded(db, &operation, publisher.as_ref(), result).await;
+            return managed::record_loaded(db, &operation, publisher.as_ref(), result)
+                .await
+                .map(drop);
         }
         let status = self.transport_token_status();
         let retire = operation.action == "retire";
@@ -81,6 +83,6 @@ impl MaterialRotation {
             .await?;
             return Ok(());
         };
-        managed::publish_candidate(db, &operation, publisher.as_ref(), &digest).await
+        managed::publish_candidate(db, &operation, publisher.as_ref(), &digest, false).await
     }
 }

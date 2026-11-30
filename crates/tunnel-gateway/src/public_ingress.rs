@@ -21,7 +21,9 @@ use tunnel_session::State;
 use tunnel_storage::{PublicKind, PublicRoute, SecurityProtocol, normalize_public_host};
 
 pub use health::HealthSnapshot;
-pub use https::identity::PublicIdentitySource;
+pub use https::identity::{
+    CertificateReloadError, CertificateSnapshot, PublicCertificates, PublicIdentitySource,
+};
 pub use listeners::{
     PublicEndpoints, PublicListenerConfig, PublicListenerReservation, PublicListeners,
 };

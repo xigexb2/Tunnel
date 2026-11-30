@@ -1,6 +1,6 @@
 //! 单文件导入业务叶证书、证书链和私钥，确认完整后热切换
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use rustls::{
     ServerConfig,
     client::verify_server_name,
@@ -9,20 +9,23 @@ use rustls::{
     server::{ClientHello, ParsedCertificate, ResolvesServerCert},
     sign::CertifiedKey,
 };
-use std::{sync::Arc, time::Duration};
-use tokio::{sync::watch, time::interval};
+use std::sync::Arc;
 use tunnel_pki as pki;
 use x509_parser::{extensions::ParsedExtension, prelude::parse_x509_certificate};
 
+mod runtime;
 mod source;
+pub(in crate::public_ingress) use runtime::Lane;
+pub use runtime::{CertificateReloadError, CertificateSnapshot, PublicCertificates};
 use source::Candidate;
 pub use source::PublicIdentitySource;
-const RELOAD_PERIOD: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub(in crate::public_ingress) struct Generation {
     pub config: Arc<ServerConfig>,
     pub expires_at: i64,
+    pub fingerprint: String,
+    pub loaded_at: i64,
 }
 
 #[derive(Debug)]
@@ -37,51 +40,6 @@ impl ResolvesServerCert for DomainCertificate {
     }
 }
 
-pub(in crate::public_ingress) async fn load_initial(
-    source: &PublicIdentitySource,
-) -> Result<Generation> {
-    let candidate = source.read().await.context("读取初始 HTTPS 业务证书")?;
-    parse(candidate).await.context("初始 HTTPS 业务证书不可用")
-}
-
-/// 无效候选不影响当前有效证书。每次切换均替换完整配置引用
-pub(in crate::public_ingress) async fn reload(
-    source: PublicIdentitySource,
-    publish: watch::Sender<Generation>,
-) -> Result<()> {
-    let mut ticks = interval(RELOAD_PERIOD);
-    let mut observed = None;
-    let mut last_unavailable = false;
-    loop {
-        ticks.tick().await;
-        let candidate = match source.read().await {
-            Ok(candidate) => {
-                last_unavailable = false;
-                candidate
-            }
-            Err(error) => {
-                if !last_unavailable {
-                    tracing::warn!(%error, "HTTPS 业务证书暂不可读");
-                    last_unavailable = true;
-                }
-                continue;
-            }
-        };
-        let digest = candidate.digest();
-        if observed.as_ref() == Some(&digest) {
-            continue;
-        }
-        observed = Some(digest);
-        match parse(candidate).await {
-            Ok(next) => {
-                tracing::info!(expires_at = next.expires_at, "HTTPS 业务证书已加载");
-                publish.send(next).context("HTTPS 证书监听已经结束")?;
-            }
-            Err(error) => tracing::warn!(%error, "HTTPS 业务证书候选未通过检查"),
-        }
-    }
-}
-
 async fn parse(candidate: Candidate) -> Result<Generation> {
     tokio::task::spawn_blocking(move || build(candidate)).await?
 }
@@ -89,6 +47,14 @@ async fn parse(candidate: Candidate) -> Result<Generation> {
 fn build(candidate: Candidate) -> Result<Generation> {
     let (chain, key) = candidate.parse()?;
     let expires_at = validate_chain(&chain)?;
+    // 代次取自公开证书链 DER，包含各证书长度，私钥摘要不进入可见状态。
+    let mut public_chain = Vec::new();
+    for certificate in &chain {
+        let bytes = certificate.as_ref();
+        public_chain.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        public_chain.extend_from_slice(bytes);
+    }
+    let fingerprint = pki::fingerprint(&public_chain);
     let certificate = CertifiedKey::from_der(chain, key, &ring::default_provider())?;
     let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_no_client_auth()
@@ -97,6 +63,8 @@ fn build(candidate: Candidate) -> Result<Generation> {
     Ok(Generation {
         config: Arc::new(config),
         expires_at,
+        fingerprint,
+        loaded_at: pki::now(),
     })
 }
 

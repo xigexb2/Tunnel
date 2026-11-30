@@ -17,7 +17,9 @@ type Operation = { id: string; resource: Resource; action: Action; status: strin
   result_code: string | null; source: string }
 type Status = { managed: boolean; wrapping: { generation: string; key_count: number; auto_rewrap: boolean; successor_configured: boolean } | null;
   transport_token?: { generation: string; managed: boolean; previous_expires_at: number | null; accepts_previous: boolean };
-  trust: { generation: string; successor_configured: boolean; automatic_activation_at: number | null;
+  trust: { generation: string; successor_configured: boolean; successor_source: 'prepared' | 'authorized_signer' | null;
+    signer_rejected: boolean; automatic_activation_at: number | null; automatic_reopen: boolean;
+    automatic_schedule_error: string | null;
     active: { issuer: string; signing_root: string; trusted_roots: string[] } } | null; operations: Operation[] }
 const labels: Record<Action, string> = {
   rewrap: '迁移通知密文', verify: '核对通知密文', publish: '发布后继密钥环', trust: '准备重叠信任', activate: '准备启用后继 CA', retire: '准备撤下旧根',
@@ -56,7 +58,12 @@ const confirmation = computed(() => {
   const operation = selected.value
   if (!operation || operation.existing?.action === 'cancel') return ''
   if (operation.action === 'rotate') return '我会在生成后一小时内通过受控渠道分发新口令、重启网关与相关设备，并核对设备重连。'
-  if (operation.action === 'activate') return '我已将所需信任根分发到要继续接入的客户端，并验证原身份仍可连接。'
+  if (operation.action === 'activate') {
+    if (state.value?.trust?.automatic_reopen) return '我确认使用同根后继中间 CA，网关将重开监听，设备需重新连接。'
+    return state.value?.trust?.successor_source === 'authorized_signer'
+      ? '我确认沿用当前根证书签发后继中间 CA，并在部署后核对生效代次。'
+      : '我已将所需信任根分发到要继续接入的客户端，并验证原身份仍可连接。'
+  }
   if (operation.action === 'retire') return operation.resource === 'transport_token'
     ? '我已确认需要接入的设备已使用当前通信口令。'
     : '我已核对要继续接入的设备均使用后继 CA 签发的证书。'
@@ -183,15 +190,19 @@ onUnmounted(() => {
           <p>签发者 <code>{{ state.trust.active.issuer }}</code></p>
           <p v-if="lastSuccess('pki_trust')">最近完成于 {{ seconds(lastSuccess('pki_trust')) }}。</p>
           <a-space wrap>
-            <a-button :disabled="!state.trust.successor_configured || running('pki_trust') || unavailable('pki_trust')"
+            <a-button v-if="state.trust.successor_source !== 'authorized_signer'"
+              :disabled="!state.trust.successor_configured || running('pki_trust') || unavailable('pki_trust')"
               @click="open('pki_trust', 'trust', state.trust.generation)">准备重叠信任</a-button>
             <a-button :disabled="!state.trust.successor_configured || running('pki_trust') || unavailable('pki_trust')"
-              @click="open('pki_trust', 'activate', state.trust.generation)">准备启用后继 CA</a-button>
+              @click="open('pki_trust', 'activate', state.trust.generation)">{{ state.trust.automatic_reopen ? '立即轮换中间 CA' : '准备启用后继 CA' }}</a-button>
             <a-button :disabled="state.trust.active.trusted_roots.length !== 2 || running('pki_trust') || unavailable('pki_trust')"
               @click="open('pki_trust', 'retire', state.trust.generation)">准备撤下旧根</a-button>
           </a-space>
-          <p v-if="!state.trust.successor_configured">部署已签名的后继 CA 目录后可发起准备。</p>
-          <p v-else-if="state.trust.automatic_activation_at !== null">同根后继 CA 计划于 {{ seconds(state.trust.automatic_activation_at) }} 开始发布。</p>
+          <p v-if="state.trust.signer_rejected">签名目录中的根证书未通过校验，请检查部署配置。</p>
+          <p v-else-if="!state.trust.successor_configured">部署已签名的后继 CA 目录后可发起准备。</p>
+          <p v-else-if="state.trust.successor_source === 'authorized_signer'">使用部署授权的签名目录签发同根后继中间 CA。</p>
+          <p v-if="state.trust.automatic_schedule_error" role="status">自动轮换预检失败。请检查后继材料和提前量配置。</p>
+          <p v-if="state.trust.automatic_activation_at !== null">同根后继 CA 计划于 {{ seconds(state.trust.automatic_activation_at) }} 开始发布。</p>
           <p v-if="blocker('pki_trust')">{{ blocker('pki_trust') }}</p>
         </template>
         <span v-else>当前签发材料不可用。</span>
@@ -239,7 +250,8 @@ onUnmounted(() => {
       <vxe-column title="更新时间" min-width="170"><template #default="{ row }">{{ seconds(row.updated_at) }}</template></vxe-column>
       <vxe-column title="详情" min-width="250">
         <template #default="{ row }">
-          <span v-if="row.result_code === 'managed_restart_required'">
+          <span v-if="row.result_code === 'managed_ca_reload_required'">候选已发布，网关正在重新打开监听并确认签发代次。</span>
+          <span v-else-if="row.result_code === 'managed_restart_required'">
             托管材料已发布，重启后在此核对实际代次。
             <template v-if="row.resource === 'pki_trust'">信任包 <code>{{ 'managed/generations/' + row.target_generation + '/pki/root.pem' }}</code></template>
             <template v-if="row.resource === 'transport_token' && row.action === 'rotate'">通过受控渠道分发文件 <code>{{ 'managed/generations/' + row.target_generation + '/transport.token' }}</code>。</template>

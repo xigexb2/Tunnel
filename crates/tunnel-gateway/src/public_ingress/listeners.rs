@@ -2,7 +2,7 @@
 
 use super::{HealthSnapshot, PublicIngress, health::HealthChecks, http, http3, https, tcpmux};
 use crate::{ServerHooks, TrustedProxyPeers};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::{
     future::pending,
     net::SocketAddr,
@@ -13,6 +13,7 @@ use tunnel_session::State;
 use tunnel_storage::{Database, PublicKind, PublicRoute};
 
 mod managed;
+use https::identity::PublicCertificates;
 use managed::Managed;
 pub use managed::PublicListenerReservation;
 
@@ -26,9 +27,14 @@ pub struct PublicEndpoints {
     health: Arc<HealthChecks>,
     managed: Option<Weak<Managed>>,
     routing: Weak<PublicIngress>,
+    certificates: Option<Arc<PublicCertificates>>,
 }
 
 impl PublicEndpoints {
+    pub fn certificates(&self) -> Option<&Arc<PublicCertificates>> {
+        self.certificates.as_ref()
+    }
+
     pub(super) fn any_configured(&self) -> bool {
         self.http.is_some()
             || self.https.is_some()
@@ -118,6 +124,16 @@ pub struct PublicListenerConfig {
 }
 
 impl PublicListenerConfig {
+    fn certificate_source(&self) -> Result<Option<https::identity::PublicIdentitySource>> {
+        let https = self.termination.as_ref().map(|(_, source)| source);
+        let http3 = self.http3.as_ref().map(|(_, source)| source);
+        ensure!(
+            https.zip(http3).is_none_or(|(left, right)| left == right),
+            "HTTPS 与 HTTP/3 必须使用同一公网证书源"
+        );
+        Ok(https.or(http3).cloned())
+    }
+
     fn endpoints(&self) -> PublicEndpoints {
         PublicEndpoints {
             http: self.http,
@@ -164,11 +180,7 @@ pub struct PublicListeners {
     http: Option<TcpListener>,
     https: Option<TcpListener>,
     tcpmux: Option<TcpListener>,
-    termination: Option<(
-        TcpListener,
-        https::identity::PublicIdentitySource,
-        https::identity::Generation,
-    )>,
+    termination: Option<TcpListener>,
     http3: Option<http3::Listener>,
     trusted_proxies: TrustedProxyPeers,
     managed: Option<Arc<Managed>>,
@@ -178,10 +190,12 @@ pub struct PublicListeners {
 
 impl PublicListeners {
     pub async fn configure(config: PublicListenerConfig, always_on: bool) -> Result<Self> {
+        let certificates = config.certificate_source()?.map(PublicCertificates::new);
         if always_on {
-            return Self::bind_config(config).await;
+            return Self::bind_config(config, certificates).await;
         }
         let mut endpoints = config.endpoints();
+        endpoints.certificates = certificates;
         let managed = Managed::new(config);
         endpoints.managed = Some(Arc::downgrade(&managed));
         Ok(Self {
@@ -191,11 +205,48 @@ impl PublicListeners {
         })
     }
 
-    async fn bind_config(config: PublicListenerConfig) -> Result<Self> {
-        Self::bind(config.http, config.https, config.tcpmux, config.termination)
-            .await?
-            .with_http3(config.http3)
-            .await
+    async fn bind_config(
+        config: PublicListenerConfig,
+        certificates: Option<Arc<PublicCertificates>>,
+    ) -> Result<Self> {
+        let (http, http_addr) = bind(config.http, "绑定 HTTP 域名入口").await?;
+        let (https, https_addr) = bind(config.https, "绑定 HTTPS 透传入口").await?;
+        let (tcpmux, tcpmux_addr) = bind(config.tcpmux, "绑定 TCPMUX 域名入口").await?;
+        let https_terminate = config.termination.map(|(address, _)| address);
+        let https_http3 = config.http3.map(|(address, _)| address);
+        if https_terminate.is_some() {
+            certificates
+                .as_ref()
+                .context("未配置公网业务证书")?
+                .initial()
+                .await?;
+        }
+        let (termination, termination_addr) = bind(https_terminate, "绑定 HTTPS 终止入口").await?;
+        let http3 = match https_http3 {
+            Some(address) => {
+                let runtime = certificates.clone().context("未配置 HTTP/3 业务证书")?;
+                Some(http3::Listener::bind(address, runtime).await?)
+            }
+            None => None,
+        };
+        let endpoints = PublicEndpoints {
+            http: http_addr,
+            https: https_addr,
+            tcpmux: tcpmux_addr,
+            https_terminate: termination_addr,
+            https_http3: http3.as_ref().map(http3::Listener::address),
+            certificates,
+            ..PublicEndpoints::default()
+        };
+        Ok(Self {
+            http,
+            https,
+            tcpmux,
+            termination,
+            http3,
+            endpoints,
+            ..Self::default()
+        })
     }
 
     pub async fn initialize(&mut self, state: Arc<State>, hooks: ServerHooks) -> Result<()> {
@@ -219,52 +270,6 @@ impl PublicListeners {
         Ok(())
     }
 
-    async fn bind(
-        http: Option<SocketAddr>,
-        https: Option<SocketAddr>,
-        tcpmux: Option<SocketAddr>,
-        termination: Option<(SocketAddr, https::identity::PublicIdentitySource)>,
-    ) -> Result<Self> {
-        let (http, http_addr) = bind(http, "绑定 HTTP 域名入口").await?;
-        let (https, https_addr) = bind(https, "绑定 HTTPS 透传入口").await?;
-        let (tcpmux, tcpmux_addr) = bind(tcpmux, "绑定 TCPMUX 域名入口").await?;
-        let (termination, termination_addr) = if let Some((addr, path)) = termination {
-            let identity = https::identity::load_initial(&path).await?;
-            let (listener, bound) = bind(Some(addr), "绑定 HTTPS 终止入口").await?;
-            (listener.map(|listener| (listener, path, identity)), bound)
-        } else {
-            (None, None)
-        };
-        let endpoints = PublicEndpoints {
-            http: http_addr,
-            https: https_addr,
-            tcpmux: tcpmux_addr,
-            https_terminate: termination_addr,
-            https_http3: None,
-            ..PublicEndpoints::default()
-        };
-        Ok(Self {
-            http,
-            https,
-            tcpmux,
-            termination,
-            endpoints,
-            ..Self::default()
-        })
-    }
-
-    async fn with_http3(
-        mut self,
-        configuration: Option<(SocketAddr, https::identity::PublicIdentitySource)>,
-    ) -> Result<Self> {
-        if let Some((address, identity)) = configuration {
-            let listener = http3::Listener::bind(address, identity).await?;
-            self.endpoints.https_http3 = Some(listener.address());
-            self.http3 = Some(listener);
-        }
-        Ok(self)
-    }
-
     pub fn with_trusted_proxies(mut self, peers: TrustedProxyPeers) -> Self {
         self.trusted_proxies = peers;
         self
@@ -279,10 +284,21 @@ impl PublicListeners {
         self.initialize(state, hooks).await?;
         let routing = self.routing.as_ref().context("公网入口未初始化")?.clone();
         let health = self.endpoints.health.clone();
+        let certificates = self.endpoints.certificates.clone();
+        let reload = async move {
+            match certificates {
+                Some(runtime) => runtime.run().await,
+                None => pending().await,
+            }
+        };
         if let Some(managed) = self.managed {
-            tokio::try_join!(health.run(routing.clone()), managed.maintain(routing))?;
+            tokio::try_join!(
+                health.run(routing.clone()),
+                managed.maintain(routing),
+                reload
+            )?;
         } else {
-            tokio::try_join!(health.run(routing), self.run_bound())?;
+            tokio::try_join!(health.run(routing), self.run_bound(), reload)?;
         }
         Ok(())
     }
@@ -316,8 +332,12 @@ impl PublicListeners {
             },
             async {
                 match self.termination {
-                    Some((listener, path, identity)) => {
-                        https::run_termination(listener, routing.clone(), path, identity).await
+                    Some(listener) => {
+                        let runtime = self
+                            .endpoints
+                            .certificates
+                            .context("未加载公网证书运行状态")?;
+                        https::run_termination(listener, routing.clone(), runtime).await
                     }
                     None => pending().await,
                 }
