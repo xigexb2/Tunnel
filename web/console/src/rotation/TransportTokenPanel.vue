@@ -48,5 +48,5 @@ const formatCount = new Intl.NumberFormat('zh-CN')
 <style scoped>
 h2 { margin: 0 0 12px; font-size: 16px; }
 .ant-alert { margin-bottom: 12px; }
-.counter-scope { margin: 8px 0 0; color: #526173; }
+.counter-scope { margin: 8px 0 0; color: var(--console-muted); }
 </style>

@@ -121,9 +121,9 @@ onUnmounted(() => lifetime.abort())
 
 <style scoped>
 .catalog-toolbar { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
-.catalog-toolbar p { margin: 0; color: #526176; }
+.catalog-toolbar p { margin: 0; color: var(--console-muted); }
 .catalog-ingresses { display: flex; flex-wrap: wrap; gap: 6px; padding-block: 4px; }
 .catalog-ingresses .ant-tag { margin: 0; }
-.builtin-name { display: block; color: #526176; }
+.builtin-name { display: block; color: var(--console-muted); }
 .ant-alert { margin-bottom: 12px; }
 </style>

@@ -213,7 +213,7 @@ onUnmounted(() => {
 <style scoped>
 .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 0 12px; align-items: end; }
 .buttons { margin-bottom: 24px; grid-column: span 2; }
-.summary { color: #526173; margin: 0 0 10px; }
+.summary { color: var(--console-muted); margin: 0 0 10px; }
 .ant-alert { margin-bottom: 12px; }
 .report-pages { display: flex; justify-content: flex-end; margin-top: 12px; }
 @media (max-width: 500px) { .buttons { grid-column: auto; } }

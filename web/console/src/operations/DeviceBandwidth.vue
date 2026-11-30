@@ -76,6 +76,6 @@ onUnmounted(() => lifetime.abort())
 </template>
 
 <style scoped>
-.device-bandwidth-help { color: #526173; }
+.device-bandwidth-help { color: var(--console-muted); }
 .ant-alert { margin-bottom: 12px; }
 </style>

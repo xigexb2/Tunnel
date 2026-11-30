@@ -124,8 +124,8 @@ onUnmounted(() => lifetime.abort())
 </template>
 
 <style scoped>
-.muted { color: #526173; }
+.muted { color: var(--console-muted); }
 .ant-alert { margin-bottom: 12px; }
 .bandwidth-scope { margin: 12px 0 0; padding: 0 0 8px; min-width: 0; border: 0; }
-.bandwidth-scope legend { float: none; width: 100%; margin: 0; padding: 0 0 4px; font-size: inherit; font-weight: 600; border-bottom: 1px solid #e1e7ef; }
+.bandwidth-scope legend { float: none; width: 100%; margin: 0; padding: 0 0 4px; font-size: inherit; font-weight: 600; border-bottom: 1px solid var(--console-border); }
 </style>

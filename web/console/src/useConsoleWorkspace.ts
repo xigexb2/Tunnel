@@ -1,0 +1,263 @@
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { message, Modal } from 'ant-design-vue'
+import { api, type Device, type Mapping } from './api'
+import { useConsole } from './store'
+
+export function useConsoleWorkspace() {
+  const state = useConsole()
+  const panel = ref('mappings')
+  const rotationDevice = ref<string>()
+  const dialog = ref<'mapping' | 'device' | 'password' | 'account' | null>(null)
+  const error = ref('')
+  const busy = ref(false)
+  const loginForm = reactive({ username: 'admin', password: '' })
+  const newAccount = reactive({ username: '', password: '', role: 'operator' })
+  const filter = ref('')
+  const credentials = ref<{ id: string; token: string } | null>(null)
+  const privateKey = ref<{ path: string; value: string } | null>(null)
+  const invite = reactive({ label: '', role: 'provider' })
+  const change = reactive({ current: '', password: '' })
+  const canConfigure = computed(() => state.account?.role === 'admin' || state.account?.role === 'operator')
+  const isAdmin = computed(() => state.account?.role === 'admin')
+  const titles = {
+    mappings: '穿透映射', devices: '设备与证书', accounts: '账号与权限',
+    visitors: '访问者', diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
+    protocols: '协议目录',
+    public: '公网域名与路由',
+    traffic: '历史流量', audit: '审计记录', jobs: '任务调度',
+    rotation: '证书与凭据轮换',
+    notifications: '告警与通知',
+  }
+  const mapping = reactive<Mapping>({ path: '', label: '', kind: 'tcp', provider: '', target: '', enabled: true })
+  const ingress = ref<'wss' | 'native'>('wss')
+  const udpMode = ref<'session' | 'request'>('session')
+  const udpPolicy = reactive({ responses: 1, timeout_ms: 3000 })
+  const mappingDetail = ref<Mapping>()
+  const deviceBandwidth = ref<Device>()
+  watch(() => state.account?.username, () => {
+    mappingDetail.value = undefined
+    deviceBandwidth.value = undefined
+  })
+  const detailMetrics = computed(() => mappingDetail.value
+    ? state.status.route_metrics?.[mappingDetail.value.path]
+    : undefined)
+  const native = computed(() => state.status.native)
+  const ingressOptions = computed(() => [
+    { label: 'WSS 路径', value: 'wss' },
+    { label: '原生端口', value: 'native', disabled: !native.value },
+  ])
+  const portHint = computed(() => native.value
+    ? `监听 ${native.value.address}，可用端口 ${native.value.ports.map(([first, last]) => first === last ? first : `${first}–${last}`).join('、')}`
+    : '服务端未开启原生端口入口')
+  function publicPort(port: number) {
+    const address = native.value?.address
+    if (!address) return String(port)
+    return address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`
+  }
+  const editingMapping = ref(false)
+  const originalNativeMapping = ref<Mapping>()
+  const currentNativePort = computed(() => {
+    const original = originalNativeMapping.value
+    return original?.provider === mapping.provider && original.kind === mapping.kind ? original.port : undefined
+  })
+  watch(() => [mapping.provider, mapping.kind], () => {
+    if (dialog.value === 'mapping' && ingress.value === 'native') mapping.port = currentNativePort.value
+  }, { flush: 'sync' })
+  const isPrivate = (kind: Mapping['kind']) => kind === 'stcp' || kind === 'sudp' || kind === 'xtcp'
+  const kindOptions = computed(() => {
+    const available: Mapping['kind'][] = ingress.value === 'native'
+      ? ['tcp', 'udp']
+      : ['tcp', 'udp', 'stcp', 'sudp', 'xtcp']
+    return available.map(value => ({ label: value.toUpperCase(), value,
+      disabled: editingMapping.value && value !== mapping.kind && (isPrivate(value) || isPrivate(mapping.kind)) }))
+  })
+  function selectIngress(value: 'wss' | 'native') {
+    if (value === 'native' && isPrivate(mapping.kind)) mapping.kind = 'tcp'
+  }
+  const visibleMappings = computed(() => state.mappings.filter(row =>
+    [row.label, row.path, row.target, row.kind, row.port?.toString() ?? '']
+      .some(value => value.toLowerCase().includes(filter.value.trim().toLowerCase()))))
+  const options = (role: Device['role']) => state.devices.filter(device => device.role === role).map(device => ({ value: device.id, label: device.label }))
+  const label = (id: string) => state.devices.find(device => device.id === id)?.label ?? id
+  let timer: ReturnType<typeof setInterval> | undefined
+  let pendingRefresh: Promise<void> | undefined
+
+  async function refresh(afterMutation = false) {
+    if (pendingRefresh) {
+      if (!afterMutation) return pendingRefresh
+      await pendingRefresh.catch(() => undefined)
+    }
+    pendingRefresh ??= state.refresh().finally(() => { pendingRefresh = undefined })
+    return pendingRefresh
+  }
+
+  function report(reason: unknown) {
+    error.value = reason instanceof Error ? reason.message : '操作失败，请重试'
+  }
+
+  function selectPanel(event: { key: string | number }) {
+    rotationDevice.value = undefined
+    panel.value = String(event.key)
+  }
+
+  onMounted(() => {
+    void refresh().catch(report)
+    timer = setInterval(() => {
+      if (state.phase === 'ready' && !busy.value) void refresh().catch(() => {})
+    }, 4_000)
+  })
+  onUnmounted(() => { clearInterval(timer) })
+
+  async function perform(action: () => Promise<void>) {
+    if (busy.value) return
+    error.value = ''
+    busy.value = true
+    try { await action() } catch (reason) { report(reason) } finally { busy.value = false }
+  }
+
+  function login() {
+    return perform(async () => {
+      await api('/login', 'POST', loginForm)
+      loginForm.password = ''
+      await refresh()
+    })
+  }
+
+  function logout() {
+    return perform(async () => {
+      await api('/logout', 'POST')
+      credentials.value = null
+      privateKey.value = null
+      panel.value = 'mappings'
+      state.clear()
+    })
+  }
+
+  function submit() {
+    return perform(async () => {
+      if (dialog.value === 'mapping') {
+        if (!mapping.label.trim() || !mapping.path.trim() || !mapping.provider || !mapping.target.trim()) {
+          throw new Error('请填写名称、映射标识、提供端和内网目标')
+        }
+        const payload: Mapping = {
+          label: mapping.label.trim(), path: mapping.path.trim(), kind: mapping.kind,
+          provider: mapping.provider, target: mapping.target.trim(), enabled: mapping.enabled,
+        }
+        if (ingress.value === 'native') {
+          if (mapping.port == null || !Number.isInteger(mapping.port)) {
+            throw new Error('请输入有效的监听端口')
+          }
+          const port = mapping.port
+          if (native.value && !native.value.ports.some(([first, last]) => first <= port && port <= last)) {
+            throw new Error('端口不在服务端允许范围内')
+          }
+          payload.port = port
+          if (payload.kind === 'tcp') payload.proxy_protocol = mapping.proxy_protocol ?? undefined
+          if (payload.kind === 'udp' && udpMode.value === 'request') {
+            if (!Number.isInteger(udpPolicy.responses) || !Number.isInteger(udpPolicy.timeout_ms)) {
+              throw new Error('请填写响应次数和超时')
+            }
+            payload.udp_policy = { ...udpPolicy }
+          }
+        } else {
+          if (!mapping.visitor) throw new Error('请选择访问端')
+          payload.visitor = mapping.visitor
+        }
+        if (editingMapping.value) {
+          await api('/mappings' + payload.path, 'PUT', payload)
+          message.success('映射已更新')
+        } else {
+          const created = await api<{ access_key?: string }>('/mappings', 'POST', payload)
+          if (created.access_key) privateKey.value = { path: payload.path, value: created.access_key }
+          message.success('映射已创建')
+        }
+      } else if (dialog.value === 'device') {
+        credentials.value = await api('/devices', 'POST', invite)
+        invite.label = ''
+      } else if (dialog.value === 'account') {
+        await api('/accounts', 'POST', newAccount)
+        Object.assign(newAccount, { username: '', password: '', role: 'operator' })
+        message.success('账号已创建')
+      } else if (dialog.value === 'password' || state.phase === 'change') {
+        await api('/password', 'POST', change)
+        Object.assign(change, { current: '', password: '' })
+        state.clear()
+        message.success('密码已更改，请重新登录')
+      }
+      dialog.value = null
+      await refresh(true)
+    })
+  }
+
+  function openMapping(row?: Mapping) {
+    error.value = ''
+    editingMapping.value = row !== undefined
+    originalNativeMapping.value = row?.port == null ? undefined : row
+    ingress.value = row?.port == null ? 'wss' : 'native'
+    udpMode.value = row?.udp_policy ? 'request' : 'session'
+    Object.assign(udpPolicy, row?.udp_policy ?? { responses: 1, timeout_ms: 3000 })
+    Object.assign(mapping, {
+      path: row?.path ?? '', label: row?.label ?? '', kind: row?.kind ?? 'tcp',
+      provider: row?.provider ?? '', visitor: row?.visitor, port: row?.port,
+      proxy_protocol: row?.proxy_protocol ?? null,
+      target: row?.target ?? '', enabled: row?.enabled ?? true,
+    })
+    dialog.value = 'mapping'
+  }
+
+  function rotatePrivateKey(row: Mapping) {
+    Modal.confirm({
+      title: '轮换私有访问密钥？',
+      content: '已建立的中继连接将断开。访问端更换密钥文件后可重新连接。',
+      okText: '轮换密钥',
+      cancelText: '取消',
+      onOk: () => perform(async () => {
+        const updated = await api<{ access_key: string }>('/private-access/rotate', 'POST', { path: row.path })
+        mappingDetail.value = undefined
+        privateKey.value = { path: row.path, value: updated.access_key }
+      }),
+    })
+  }
+
+  function removeMapping(row: Mapping) {
+    Modal.confirm({
+      title: '删除映射「' + row.label + '」？',
+      content: '路径 ' + row.path + ' 将停止接入，并断开现有连接。',
+      okText: '删除映射',
+      okType: 'danger',
+      cancelText: '取消',
+      onOk: () => perform(async () => {
+        await api('/mappings' + row.path, 'DELETE')
+        await refresh(true)
+        message.success('映射已删除')
+      }),
+    })
+  }
+
+  async function retryMapping(row: Mapping) {
+    mappingDetail.value = undefined
+    await toggle(row, true)
+  }
+
+  function toggle(row: Mapping, enabled = !row.enabled) {
+    return perform(async () => {
+      await api('/mappings' + row.path, 'PATCH', { enabled })
+      await refresh(true)
+    })
+  }
+
+  function openRotation(row: Device) {
+    rotationDevice.value = row.id
+    panel.value = 'rotation'
+  }
+
+  return {
+    state, panel, rotationDevice, dialog, error, busy, loginForm, newAccount, filter,
+    credentials, privateKey, invite, change, canConfigure, isAdmin, titles, mapping,
+    ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, detailMetrics, native,
+    ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
+    currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
+    options, label, refresh, selectPanel, perform, login, logout, submit,
+    openMapping, rotatePrivateKey, removeMapping, retryMapping, toggle, openRotation,
+  }
+}

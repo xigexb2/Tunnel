@@ -149,7 +149,7 @@ onUnmounted(() => lifetime.abort())
 .backend-members li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 2px 0; overflow-wrap: anywhere; }
 .backend-members .ant-tag { margin: 0; }
 .ant-alert { margin-bottom: 12px; }
-.backend-card { padding: 8px 12px; margin-bottom: 12px; border: 1px solid #e1e7ef; border-radius: 8px; }
+.backend-card { padding: 8px 12px; margin-bottom: 12px; border: 1px solid var(--console-border); border-radius: 8px; }
 .backend-toolbar { display: flex; justify-content: space-between; align-items: center; }
 .backend-inputs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; }
 .backend-inputs :deep(.ant-form-item) { margin-bottom: 6px; }

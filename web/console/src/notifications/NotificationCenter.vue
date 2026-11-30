@@ -240,5 +240,5 @@ onUnmounted(() => {
 .notification-panel > .ant-alert { margin-top: 12px; }
 .actions, .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .filters > * { min-width: 140px; }
-.current { color: #145bd7; font-size: 12px; }
+.current { color: var(--console-link); font-size: 12px; }
 </style>

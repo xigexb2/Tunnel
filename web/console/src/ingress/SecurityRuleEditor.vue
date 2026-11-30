@@ -151,8 +151,8 @@ function addBatch() {
 .rule-editor { margin-top: 18px; }
 .rule-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
 h2 { margin: 0; font-size: 16px; }
-.hint { margin: 10px 0; color: #526173; }
-.bulk-panel, .rule-card { border: 1px solid #e1e7ef; border-radius: 8px; padding: 12px; margin-top: 10px; }
+.hint { margin: 10px 0; color: var(--console-muted); }
+.bulk-panel, .rule-card { border: 1px solid var(--console-border); border-radius: 8px; padding: 12px; margin-top: 10px; }
 .fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 12px; margin-top: 8px; }
 .fields .source, .fields .remark { grid-column: span 2; }
 .fields .ant-form-item { margin-bottom: 8px; }

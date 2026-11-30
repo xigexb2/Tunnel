@@ -293,12 +293,12 @@ onMounted(() => void run(refresh))
 <style scoped>
 .public-ingress { display: grid; gap: 16px; }
 .listeners { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
-.listener { display: grid; justify-items: start; gap: 6px; padding: 12px; background: #fff; border: 1px solid #e5eaf0; border-radius: 8px; overflow-wrap: anywhere; }
+.listener { display: grid; justify-items: start; gap: 6px; padding: 12px; background: var(--console-surface); border: 1px solid var(--console-border); border-radius: 8px; overflow-wrap: anywhere; }
 .toolbar { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin: 0 0 12px; }
 .toolbar h2 { font-size: 16px; margin: 0; }
 .table-panel { min-width: 0; }
 .table-panel .ant-alert { margin-bottom: 12px; }
 .mono { font-family: ui-monospace, monospace; }
 .backend-link { padding-inline: 0; }
-.health-detail { color: #526173; white-space: normal; }
+.health-detail { color: var(--console-muted); white-space: normal; }
 </style>

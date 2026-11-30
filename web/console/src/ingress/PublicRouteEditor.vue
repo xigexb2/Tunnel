@@ -293,11 +293,11 @@ function save() {
 .form-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .form-trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .form-trio :deep(.ant-input-number) { width: 100%; }
-.public-backends { border: 1px solid #e1e7ef; border-radius: 8px; padding: 12px; margin-bottom: 16px; }
+.public-backends { border: 1px solid var(--console-border); border-radius: 8px; padding: 12px; margin-bottom: 16px; }
 .public-backends-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .public-backends h2 { margin: 0; font-size: 15px; }
-.public-backends-help { margin: 6px 0 0; color: #526173; }
-.public-backend { margin-top: 10px; padding-top: 8px; border-top: 1px solid #e1e7ef; }
+.public-backends-help { margin: 6px 0 0; color: var(--console-muted); }
+.public-backend { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--console-border); }
 .public-backend .ant-form-item { margin-bottom: 0; }
 @media (max-width: 560px) { .form-pair, .form-trio { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 </style>

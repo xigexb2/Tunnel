@@ -252,8 +252,8 @@ onUnmounted(() => { disposed = true })
 .diagnostics-tools :deep(.ant-input-search) { width: min(100%, 21rem); }
 .ingress-filter { min-width: 10rem; }
 .status-filter { min-width: 8rem; }
-.diagnostics-summary { margin: 10px 0 8px; color: #526173; }
-.hint { color: #526173; font-size: 0.875rem; }
+.diagnostics-summary { margin: 10px 0 8px; color: var(--console-muted); }
+.hint { color: var(--console-muted); font-size: 0.875rem; }
 .diagnostics-panel .ant-alert { margin: 8px 0; }
 .next-step { margin: 10px 0 12px; }
 :deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; }

@@ -290,6 +290,6 @@ function removeGroup(row: SecurityGroup) {
 .security-page { display: grid; gap: 16px; }
 .section-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 h2 { margin: 0; font-size: 16px; }
-.hint { color: #526173; }
+.hint { color: var(--console-muted); }
 .ant-alert { margin-bottom: 8px; }
 </style>
