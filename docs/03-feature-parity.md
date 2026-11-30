@@ -55,7 +55,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | T10 | F | OIDC 客户端 / 服务端 | [设备 OIDC](runtime-reference.md#设备-oidc-认证)。设备身份绑定、RS256/ES256、公钥集合和 HTTPS 客户端凭据 | P3 | issuer、audience、expiry、凭据和 CA | 是 | 是 | 是 |
 | T11 | F | DNS、上行代理、本地源 IP | [客户端拨号器](../crates/tunnel-transport/src/dialer.rs) | P3 | 目标解析、自定义 DNS、代理 URL、地址族 | 是 | 是 | 部分 |
 | T12 | F | 连接池与传输细项 | [工作流与传输参数](../crates/tunnel-transport/src/relay_transport.rs)。支持有界连接池和拨号预算、专用握手、票据期限以及各中继的保活和包长参数。 | P3 | keepalive、timeout、包长、pool、TLS 字段 | 是 | 是 | 部分 |
-| T13 | F | 文件配置与 includes | [客户端文件配置](../apps/client/src/config.rs) | P1/P5 | 原生配置文件、重复与未知字段 | 是 | 是 | 待补证 |
+| T13 | F | 文件配置与 includes | [客户端文件配置](../apps/client/src/config.rs)。支持嵌套、相对路径和显式 CLI 覆盖，业务配置由平台下发。 | P1/P5 | 文件报名和上线、离线核验、重复与未知字段、循环引用、限制与脱敏 | 是 | 是 | 是 |
 | T14 | F | 访问者与映射配置 | [Web 管理入口](../crates/tunnel-management/src/lib.rs)。映射和监听由管理台保存，访问端经认证控制会话应用短期配置，变更及下线会收回监听。 | P3 | 发布、重载、启停、权限与恢复 | 是 | 是 | 部分 |
 | T15 | F/U | 日志、独立 metrics 与诊断 | [独立指标入口](../apps/server/src/metrics.rs)及[设备日志](12-running.md#配置履历与客户端日志)。管理台支持授权范围内实时跟随、历史和导出。 | P1/P6 | 级别、输出、保留、认证、端口隔离 | 是 | 部分 | 部分 |
 | T16 | F | Feature gates、metadata、annotations | [设备公开配置](runtime-reference.md#设备能力声明)列出已认证的程序能力和在线设备 API，元数据协议保留给兼容客户端 | P3 | 能力声明、未知 gate、元数据透传 | 是 | 是 | 部分 |
@@ -93,7 +93,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | ID | 来源 | 功能 | 当前代码入口与边界 | 阶段 | 必须验证 | 设计完成 | 已实现 | 已复验 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | N01 | N | 登录、退出、密码、会话 | [控制台账号与登录审计](../crates/tunnel-management/src/accounts.rs)。账号支持禁用、恢复、角色变更和重置密码，旧会话按授权版本失效。 | P1/P2 | 禁用、过期、限速、脱敏与审计 | 是 | 是 | 部分 |
-| N02 | N | 用户管理与归属 | [控制台账号与登录审计](../crates/tunnel-management/src/accounts.rs)。现行角色及资源归属校验已用于账号停用和降权，跨项目和跨站组合仍待扩展复验。 | P2 | 普通用户与管理员数据边界 | 是 | 部分 | 部分 |
+| N02 | N | 用户管理与归属 | [平台角色](../crates/tunnel-authorization/src/lib.rs)。支持管理员、运维人员、操作员、只读审计员。个人空间沿用账号归属，团队空间独立校验项目角色。 | P2 | 四类账号数据与权限边界、停用、降权及跨项目组合 | 是 | 是 | 部分 |
 | N03 | N | License 管理 | [设备轮换与吊销入口](../crates/tunnel-management/src/device_rotation.rs)。设备可暂停和恢复，凭据吊销和设备接入状态分别管理。 | P1/P2 | 创建、轮换、启停、吊销、历史关联 | 是 | 是 | 部分 |
 | N04 | N | 端口映射 CRUD / 启停 | [平台映射入口](../crates/tunnel-management/src/mappings.rs) | P1/P2 | 页面保存到真实生效、失败反馈 | 是 | 是 | 待补证 |
 | N05 | N | 端口池 | [端口资源](../crates/tunnel-storage/src/resources/ports.rs) | P2 | 可分配、禁用联动、占用与批量 | 是 | 是 | 部分 |
@@ -111,7 +111,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | N17 | N | 登录记录 | [控制台账号与登录审计](../crates/tunnel-management/src/accounts.rs) | P2 | 成败、来源、权限与保留期 | 是 | 是 | 待补证 |
 | N18 | N | 客户端连接记录 | [运维记录 API](../crates/tunnel-management/src/operation_history/api.rs) | P2 | 连接 / 断开、代次、原因与版本 | 是 | 是 | 待补证 |
 | N19 | N | 历史数据清理 | [任务调度与清理](../crates/tunnel-management/src/operation_history.rs) | P2 | 分批、汇总水位、资源删除后报表 | 是 | 部分 | 待补证 |
-| N20 | N | 管理前端完整重建 | [管理台入口](../web/console/src/App.vue) | P1-P6 | Vue3 / AntDV / VXE；高级能力有入口；权限非仅前端 | 是 | 部分 | 待补证 |
+| N20 | N | 管理前端完整重建 | [管理台入口](../web/console/src/App.vue)与 [OpenAPI](../crates/tunnel-management/src/openapi.rs)。业务接口按方法核对，核心 TypeScript 类型由服务端定义生成。 | P1-P6 | Vue3 / AntDV / VXE、业务接口合约、权限与主要流程 | 是 | 是 | 部分 |
 
 来源：服务端 controller、service、job、dal/entity；前端 router、views/proxy、views/system、views/report、views/log。
 
@@ -121,12 +121,12 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 
 | ID | 来源 | 功能 | 当前代码入口与边界 | 阶段 | 必须验证 | 设计完成 | 已实现 | 已复验 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| U01 | U | 期望 / 实际配置版本 | [映射生效流程](../crates/tunnel-management/src/mappings/lifecycle.rs)。现有映射走两阶段变更，设备和原生工作票据包含配置版本及控制会话代次。 | P1 | 原子保存、重试、旧 revision 在途请求 / 既有连接续租、迟到回执、预留监听未接入、持久化 Commit 崩溃恢复 | 是 | 部分 | 部分 |
+| U01 | U | 期望 / 实际配置版本 | [映射生效流程](../crates/tunnel-management/src/mappings/lifecycle.rs)与[历史回滚](../crates/tunnel-management/src/mappings/rollback.rs)。已应用版本可回滚为新版本，TCP 和 STCP 停用支持限时排空。 | P1 | 两阶段生效、重放、旧版在途和存量、迟到回执、预留监听、崩溃恢复、回滚和停用 | 是 | 是 | 部分 |
 | U02 | U | 客户端能力协商 | [设备公开配置](runtime-reference.md#设备能力声明)、兼容代次与已启用能力的在线 API，逐映射中继和压缩交集在保存和运行时检查 | P1/P3 | 不支持配置拒绝，禁止静默降级 | 是 | 是 | 部分 |
 | U03 | U | 平台业务配置下发 | [映射版本管理](../crates/tunnel-management/src/mappings/lifecycle.rs)。平台统一下发映射、访问者监听、插件和虚拟网络配置。设备以身份和入口启动；旧端业务发布和本地访问均被拒绝。 | P1/P5 | 正式认证、租户隔离、离线重连、撤销与存量排空 | 是 | 是 | 部分 |
 | U04 | U | 64 位实时统计与批次去重 | [64 位流量采样](../crates/tunnel-session/src/history/flow.rs)。现有 64 位统计与批次水位；部分用例见验收记录 | P1/P2/P4 | 长连接、2GiB+、重放水位、JS 大整数；直连报告与中继计量分离 | 是 | 部分 | 部分 |
 | U05 | U | 流量总配额 | [持久化映射配额](../crates/tunnel-storage/src/mappings/route_quota.rs)。双向预留，受限 XTCP 使用中继 | P3/P6 | 持久化预留、重启不重发额度；中心硬配额强制中继 | 是 | 是 | 部分 |
-| U06 | U | SQLite 默认 WAL | [SQLite 初始化](../crates/tunnel-storage-sqlite/src/lib.rs) | P1 | 短事务、busy timeout、写队列、checkpoint、备份 | 是 | 部分 | 部分 |
+| U06 | U | SQLite 默认 WAL | [SQLite 初始化](../crates/tunnel-storage-sqlite/src/lib.rs)与[双写队列](../crates/tunnel-storage/src/write_queue.rs)。管理和流量各自限量等待，两类同时积压时交替放行。 | P1 | 短事务、锁等待、队列公平与饱和、checkpoint、备份 | 是 | 是 | 部分 |
 | U07 | U | PostgreSQL 支持 | [PostgreSQL 初始化](../crates/tunnel-storage-postgres/src/lib.rs) | P2 | 同场景、迁移、锁、重试、备份恢复 | 是 | 部分 | 部分 |
 | U08 | U | MySQL 支持 | [MySQL 初始化](../crates/tunnel-storage-mysql/src/lib.rs) | P2 | InnoDB、方言、排序规则、死锁、DDL 恢复 | 是 | 部分 | 部分 |
 | U09 | U | 跨库迁移 | [跨库迁移入口](../apps/server/src/transfer.rs)。兼容三库六种迁移方向 | P5/P6 | 停新流、排空、最后统计、写入冻结、资源 ID、失败回退 | 是 | 是 | 是 |

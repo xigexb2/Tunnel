@@ -10,6 +10,7 @@
 | `server init-pki` | 准备签发目录与离线根目录 |
 | `server run` | 检查数据库版本，初始化或加载安全材料，打开管理台和选定的业务监听 |
 | `server admin` | 读取本机项目状态、设备和映射，执行映射启停、配置变更和进度查询 |
+| `server export-openapi` | 将管理 API 契约以纯 JSON 写入标准输出，可在服务离线时用于生成接口类型 |
 | `server issue-pki-successor` | 通过离线根签发后继中间 CA |
 | `server issue-enrollment-certificate` | 从独立离线报名根签署客户端 CSR，输出短期报名证书 |
 | `server stage-pki` | 生成信任重叠、启用新签发者或撤旧阶段的材料 |
@@ -36,6 +37,14 @@
 `server admin --token-file <文件> status` 查询本机回环管理监听。可用子命令包括 `devices`、`mappings`、`enable /业务路径`、`disable /业务路径`、`apply --file <JSON 文件>`、`operation <操作编号>`。凭据取自管理台的项目服务账号，权限和资源归属沿用管理 API。指定其他回环监听时加 `--address`。每次成功操作向标准输出写一行 JSON，请求失败时退出码非零。配置文件随 `apply` 提供 `expected_revision` 和 `mapping`，以操作状态确认设备实际生效。
 
 `GET /api/v1/openapi.json` 提供管理接口的 OpenAPI 定义，覆盖会话、状态、设备和项目授权、映射、安全组、流量报表、维护任务、告警通知、证书轮换和事件流。项目服务凭据使用 `Authorization: Bearer`，可按当前项目授权读取或配置资源。管理项目成员、服务凭据、全局任务及网关证书需要对应的登录会话权限。浏览器使用管理会话 Cookie，并可携带 `X-Xigexb-Project` 选择项目。写接口另需 `X-Xigexb-Request: 1`。数据库预检、备份和迁移通过本机服务端 CLI 执行。
+
+修改核心管理接口定义后，从仓库根目录重新生成控制台的 TypeScript 类型。
+
+```sh
+cargo run --locked --quiet -p server -- export-openapi | pnpm --dir web/console generate:api
+```
+
+生成器也接收 OpenAPI JSON 文件路径。在 `generate:api` 后追加 `--check` 可检查生成结果是否与仓库中的类型文件一致。
 
 `GET /api/v1/events` 推送当前空间的网关状态、设备和映射。`snapshot` 提供初始或更新快照，`current` 表示本轮快照内容未变化。重连可携带 `Last-Event-ID`，服务端以 `reset` 发送当前完整快照供重建。`GET /api/v1/devices/{device}/logs/events` 按设备日志持久游标续接，超出保留窗口时返回已裁剪条数。控制台切换空间、退出或关闭日志窗口时终止对应连接。反向代理应关闭这两个 SSE 路径的响应缓冲，并保留项目请求头和重连游标。
 
