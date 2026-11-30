@@ -2,7 +2,7 @@
 
 ## 1. 使用规则
 
-功能基线为 [FRP a2c975e](https://github.com/fatedier/frp/tree/a2c975efb5e55102068065d61cfc17ffe34e939d) 和 [中微子代理 612fad1](https://github.com/dromara/neutrino-proxy/tree/612fad1f86f93198cf5c9d2759c99b9d5c12d4eb)。P0 至 P6 与总体方案的交付阶段对应，表格记录目标和本次核对基线 `6c0cfb4` 下的实现状态。已有验收结果见 [验收记录](verification.md)。当前可用入口和部署说明见 [运行指南](12-running.md)。
+功能基线为 [FRP a2c975e](https://github.com/fatedier/frp/tree/a2c975efb5e55102068065d61cfc17ffe34e939d) 和 [中微子代理 612fad1](https://github.com/dromara/neutrino-proxy/tree/612fad1f86f93198cf5c9d2759c99b9d5c12d4eb)。P0 至 P6 与总体方案的交付阶段对应。表格在 `6c0cfb4` 的历史盘点上按 2.0 实施与复验结果逐项更新。 [验收记录](verification.md) · [运行指南](12-running.md)
 
 F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源路径相对于对应上游仓库。业务等价以相同输入、结果、授权边界和失败行为验收。字段、接口、默认值和组合以本项目约定为准。FRP 和中微子客户端互通、旧协议、旧配置、旧 API 与旧插件接口兼容在范围外。
 
@@ -35,7 +35,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | F15 | F | TCP / HTTP 健康检查 | [公网主动探测](../crates/tunnel-gateway/src/public_ingress/health.rs) | P3 | 公网路由的超时、失败阈值、间隔、路径与请求头 | 是 | 是 | 部分 |
 | F16 | F | PROXY protocol v1 / v2 | [PROXY 头编码](../crates/tunnel-protocol/src/proxy_protocol.rs) | P3 | 目标收到正确来源，非可信上游拒绝 | 是 | 部分 | 部分 |
 | F17 | F | SSH 反向隧道网关 | [独立 SSH 网关](../apps/server/src/ssh_gateway.rs) | P4 | 标准 SSH 客户端、公钥、主机密钥、资源归属 | 是 | 部分 | 部分 |
-| F18 | F | 虚拟网络 provider / visitor | — | P4 | Linux / macOS 路由、接口、权限、清理 | 是 | 待实现 | 待实现后复验 |
+| F18 | F | 虚拟网络 provider / visitor | [虚拟网络运行指南](virtual-network.md)。两端通过 TUN 和 STCP 建立双栈主机路由 | P4 | Linux / macOS 路由、接口、权限、清理 | 是 | 是 | 部分 |
 
 来源：F 的 `pkg/config/v1/proxy.go`、`visitor.go`、`server.go`、`pkg/nathole/`、`pkg/ssh/`、`pkg/vnet/`；N 的 PortMappingService、VisitorChannelService 与 DomainService。
 
@@ -43,16 +43,16 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 
 | ID | 来源 | 功能 | 当前代码入口与边界 | 阶段 | 必须验证 | 设计完成 | 已实现 | 已复验 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| T01 | F/N | TCP / TLS 自身通信及业务中继 | — | P1 | 证书、握手超时、双向认证、断线 | 是 | 待实现 | 待实现后复验 |
+| T01 | F/N | TCP / TLS 自身通信及业务中继 | [TCP/TLS 工作中继](../crates/tunnel-gateway/src/stream_relay.rs)。工作中继支持原生长度帧，控制保持 WSS | P1 | 证书、握手超时、双向认证、断线 | 是 | 部分 | 部分 |
 | T02 | F | QUIC 业务中继 | [QUIC／KCP 工作中继](../crates/tunnel-gateway/src/datagram_relay.rs) | P3 | 流隔离、并发流数、保活、idle timeout | 是 | 是 | 部分 |
 | T03 | F | KCP 业务中继 | [QUIC／KCP 工作中继](../crates/tunnel-gateway/src/datagram_relay.rs) | P3 | 丢包、乱序、会话隔离、清理与资源限制 | 是 | 是 | 部分 |
 | T04 | F | WebSocket / WSS 接入与业务中继 | [WSS 与通信口令](../crates/tunnel-transport/src/lib.rs) | P2/P3 | 反代环境、分帧、背压、TLS | 是 | 部分 | 部分 |
 | T05 | F | 按角色隔离的流复用 | [工作流与传输参数](../crates/tunnel-transport/src/relay_transport.rs)。QUIC 原生工作流复用；通用角色复用待实现 | P3 | 流级窗口、慢流、并发限制、断连影响 | 是 | 部分 | 待补证 |
-| T06 | F/N | 工作连接池 | — | P1/P3 | 借还、耗尽、空闲过期、补充与上限 | 是 | 待实现 | 待实现后复验 |
+| T06 | F/N | 工作连接池 | [提供端工作连接池](../crates/tunnel-client-runtime/src/relay_pool.rs)。支持预热、空闲回收和耗尽后拨号 | P1/P3 | 借还、耗尽、空闲过期、补充与上限 | 是 | 是 | 是 |
 | T07 | F/N | 心跳 / 重连 / 在线状态 | [客户端会话循环](../crates/tunnel-client-runtime/src/lib.rs) | P1 | 抖动、退避、重复设备、旧会话清理 | 是 | 是 | 待补证 |
 | T08 | F | 业务压缩与加密选项 | [认证传输](../crates/tunnel-transport/src/lib.rs)。TLS 已启用；通用业务压缩和逐映射选项待实现 | P3/P5 | 自有压缩协商、解压边界、传输加密层次与非法组合 | 是 | 部分 | 待补证 |
 | T09 | F | 通信口令与凭据来源 | [WSS 与通信口令](../crates/tunnel-transport/src/lib.rs) | P3 | 口令加载、控制与工作连接的校验范围、错误处理和轮换 | 是 | 是 | 部分 |
-| T10 | F | OIDC 客户端 / 服务端 | — | P3 | issuer、audience、expiry、凭据和 CA | 是 | 待实现 | 待实现后复验 |
+| T10 | F | OIDC 客户端 / 服务端 | [设备 OIDC](runtime-reference.md#设备-oidc-认证)。设备身份绑定、RS256/ES256、公钥集合和 HTTPS 客户端凭据 | P3 | issuer、audience、expiry、凭据和 CA | 是 | 是 | 是 |
 | T11 | F | DNS、上行代理、本地源 IP | [客户端拨号器](../crates/tunnel-transport/src/dialer.rs) | P3 | 目标解析、自定义 DNS、代理 URL、地址族 | 是 | 是 | 部分 |
 | T12 | F | 连接池与传输细项 | [工作流与传输参数](../crates/tunnel-transport/src/relay_transport.rs) | P3 | keepalive、timeout、包长、pool、TLS 字段 | 是 | 部分 | 待补证 |
 | T13 | F | 文件配置与 includes | [客户端文件配置](../apps/client/src/config.rs) | P1/P5 | 原生配置文件、重复与未知字段 | 是 | 是 | 待补证 |
@@ -79,8 +79,8 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | P07 | F | static_file | [静态文件插件](../crates/tunnel-client-runtime/src/plugins/static_file.rs) | P4 | 目录、权限、路径穿越、符号链接 | 是 | 是 | 部分 |
 | P08 | F | unix_domain_socket | [Unix Socket 插件](../crates/tunnel-client-runtime/src/plugins/unix_domain_socket.rs) | P4 | Linux / macOS 本地路径、半关闭与权限，Windows 明确拒绝 | 是 | 是 | 待补证 |
 | P09 | F | tls2raw | [TLS 转 TCP 插件](../crates/tunnel-client-runtime/src/plugins/tls_raw.rs) | P4 | 回环 TLS 1.3、固定私网上游、双向半关闭、握手失败不拨号 | 是 | 是 | 待补证 |
-| P10 | F | virtual_net 客户端插件 | — | P4 | 地址、接口、路由和资源清理 | 是 | 待实现 | 待实现后复验 |
-| P11 | F | virtual_net visitor 插件 | — | P4 | destinationIP、授权与返回路径 | 是 | 待实现 | 待实现后复验 |
+| P10 | F | virtual_net 客户端插件 | [虚拟网络提供端](virtual-network.md)。使用本机 TUN 和 STCP 目标 | P4 | 地址、接口、路由和资源清理 | 是 | 是 | 部分 |
+| P11 | F | virtual_net visitor 插件 | [虚拟网络访问端](virtual-network.md)。按已授权地址安装单主机路由 | P4 | destinationIP、授权与返回路径 | 是 | 是 | 部分 |
 | P12 | F | 服务端 Login / NewProxy 钩子 | [服务端准入链](../apps/server/src/run/hooks.rs) | P4 | 拒绝、修改内容、顺序、超时 | 是 | 部分 | 部分 |
 | P13 | F | CloseProxy / Ping 钩子 | [服务端准入链](../apps/server/src/run/hooks.rs) | P4 | 清理、认证更新、失败策略 | 是 | 部分 | 部分 |
 | P14 | F | NewWorkConn / NewUserConn 钩子 | [服务端准入链](../apps/server/src/run/hooks.rs) | P4 | 接入拒绝、错误隔离与审计 | 是 | 部分 | 部分 |
@@ -124,16 +124,16 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U02 | U | 客户端能力协商 | [能力标记与会话入口](../crates/tunnel-gateway/src/lib.rs) | P1/P3 | 不支持配置拒绝，禁止静默降级 | 是 | 部分 | 待补证 |
 | U03 | U | 原生配置归属 | [客户端文件配置](../apps/client/src/config.rs) | P1/P5 | 本地配置与平台托管配置各自生效 | 是 | 部分 | 待补证 |
 | U04 | U | 64 位实时统计与批次去重 | [64 位流量采样](../crates/tunnel-session/src/history/flow.rs)。现有 64 位统计与批次水位；部分用例见验收记录 | P1/P2/P4 | 长连接、2GiB+、重放水位、JS 大整数；直连报告与中继计量分离 | 是 | 部分 | 部分 |
-| U05 | U | 流量总配额 | — | P3/P6 | 持久化预留、重启不重发额度；中心硬配额强制中继 | 是 | 待实现 | 待实现后复验 |
+| U05 | U | 流量总配额 | [持久化映射配额](../crates/tunnel-storage/src/mappings/route_quota.rs)。双向预留，受限 XTCP 使用中继 | P3/P6 | 持久化预留、重启不重发额度；中心硬配额强制中继 | 是 | 是 | 部分 |
 | U06 | U | SQLite 默认 WAL | [SQLite 初始化](../crates/tunnel-storage-sqlite/src/lib.rs) | P1 | 短事务、busy timeout、写队列、checkpoint、备份 | 是 | 部分 | 部分 |
 | U07 | U | PostgreSQL 支持 | [PostgreSQL 初始化](../crates/tunnel-storage-postgres/src/lib.rs) | P2 | 同场景、迁移、锁、重试、备份恢复 | 是 | 部分 | 部分 |
 | U08 | U | MySQL 支持 | [MySQL 初始化](../crates/tunnel-storage-mysql/src/lib.rs) | P2 | InnoDB、方言、排序规则、死锁、DDL 恢复 | 是 | 部分 | 部分 |
-| U09 | U | 跨库迁移 | — | P5/P6 | 停新流、排空、最后统计、写入冻结、资源 ID、失败回退 | 是 | 待实现 | 待实现后复验 |
+| U09 | U | 跨库迁移 | [跨库迁移入口](../apps/server/src/transfer.rs)。兼容三库六种迁移方向 | P5/P6 | 停新流、排空、最后统计、写入冻结、资源 ID、失败回退 | 是 | 是 | 是 |
 | U14 | U | 可靠统计日志 | [流量恢复日志](../crates/tunnel-management/src/operation_history/journal.rs) | P6 | 磁盘满、损坏、重放、去重、水位 | 是 | 是 | 部分 |
 | U15 | U | server / client 制品 | [原生 CLI](../apps/client/src/main.rs) | P6 | Rust 独立运行，无 Go / Java 核心依赖 | 是 | 是 | 部分 |
-| U16 | U | 两个 Docker 镜像 | [两个镜像构建目标](../Dockerfile)。Linux amd64 两个目标已构建和启动，ARM64 及发布待验收 | P6 | xigexb-tunnels / xigexb-tunnelc，amd64/arm64 | 是 | 部分 | 部分 |
+| U16 | U | 两个 Docker 镜像 | [两个镜像构建目标](../Dockerfile)。已有 AMD64 和交叉构建的 ARM64 scratch 制品运行证据。空缓存构建和发行流程仍待验收 | P6 | xigexb-tunnels / xigexb-tunnelc，amd64/arm64 | 是 | 部分 | 部分 |
 | U17 | U | 完整诊断与恢复 | [运维诊断与指标](../apps/server/src/metrics.rs) | P6 | 端口发布、证书、资源泄漏、备份恢复 | 是 | 部分 | 待补证 |
-| U18 | U | 独立角色与完整中继 / Web 入口复用 | [QUIC／KCP 工作中继](../crates/tunnel-gateway/src/datagram_relay.rs)。当前三种工作中继；TCP/TLS、WS 内层 TLS 与 80/443 复用待实现 | P1/P3/P4 | 默认角色分端口；Web 80/443 显式路径复用；五种中继传输、异构两端、授权与自动回退 | 是 | 部分 | 待补证 |
+| U18 | U | 独立角色与完整中继 / Web 入口复用 | [独立中继入口](../apps/server/src/run.rs)。WSS、QUIC、KCP、TCP/TLS、WS 内层 TLS；Web 共端口按配置组合 | P1/P3/P4 | 默认角色分端口；Web 80/443 显式路径复用；五种中继传输、异构两端、授权与自动回退 | 是 | 部分 | 部分 |
 | U19 | F/U | 逐映射业务与中继传输配置 | [管理台入口](../web/console/src/App.vue)。当前中继地址按提供端配置 | P1-P4 | 八类业务、五种传输、继承来源、能力交集、配置生效与旧连接排空 | 是 | 部分 | 待补证 |
 | U20 | U | 钉钉通知 | [机器人消息适配](../crates/tunnel-notifications/src/http_sender/payload.rs) | P2 | 机器人密钥、签名 / 关键词策略、业务码、限频与测试 | 是 | 是 | 待补证 |
 | U21 | U | 企业微信通知 | [机器人消息适配](../crates/tunnel-notifications/src/http_sender/payload.rs) | P2 | 群机器人、接收策略、业务码、脱敏和发送记录 | 是 | 是 | 待补证 |
@@ -141,19 +141,19 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U23 | U | 通用 Webhook 通知 | [Webhook 发送](../crates/tunnel-notifications/src/http_sender.rs) | P2 | JSON、可选 HMAC、自定义受控头、幂等键、SSRF 与重定向 | 是 | 是 | 待补证 |
 | U24 | U | SMTP 邮件通知 | [SMTP 发送](../crates/tunnel-notifications/src/email.rs) | P2 | TLS / STARTTLS、认证、收件人授权、部分拒收与退信边界 | 是 | 是 | 待补证 |
 | U25 | U | 告警规则与可靠投递 | [投递后台任务](../crates/tunnel-notifications/src/worker.rs) | P2/P6 | 故障 / 恢复、去重、静默、租约、防风暴、有界重试、人工重发与跨租户隔离 | 是 | 部分 | 待补证 |
-| U26 | U | 专用业务端口 URL 路径穿透 TCP / UDP | [设备业务入口](../crates/tunnel-gateway/src/lib.rs)。设备 WSS 已实现；HTTP 双流待实现 | P2/P3 | 多路径多内网目标、UDP 边界、TCP 半关闭；控制及工作中继使用各自专用端口；HTTP 双流单列验收 | 是 | 部分 | 部分 |
+| U26 | U | 专用业务端口 URL 路径穿透 TCP / UDP | [设备业务入口](../crates/tunnel-gateway/src/lib.rs)。WSS 与通过 ALPN 选择的 HTTPS 双流共享业务端口 | P2/P3 | 多路径多内网目标、UDP 边界、TCP 半关闭；控制及工作中继使用各自专用端口；HTTP 双流单列验收 | 是 | 是 | 部分 |
 | U27 | U | 加密链路与完整证书生命周期 | [PKI 与信任目录](../crates/tunnel-pki/src/lib.rs)。现行设备 mTLS 与签发；完整 CA 自动化与恢复验收待补 | P1-P6 | 控制 / 中继 TLS 1.3+强制 mTLS、可信 CSR 注册与自动短期签发 / 密钥轮换、SAN / 用途、签发幂等与原子身份代次、P2P 身份 / 授权租约、续期、吊销清理、CA 轮换、热更新、单端口 WSS 与无明文降级 | 是 | 部分 | 部分 |
-| U28 | U | 自动与 Web 手动轮换 | [设备轮换 API](../crates/tunnel-management/src/device_rotation.rs)。另见[网关轮换](../crates/tunnel-management/src/gateway_rotation.rs)及[口令代次](../crates/tunnel-transport/src/token/ring.rs) | P1/P2/P6 | 定时与点击同一状态机、资源代次、重复 / 冲突、真实进度、取消 / 重试、撤旧和外部能力限制 | 是 | 部分 | 部分 |
-| U29 | U | 最小部署与自动初始化 | [首次部署引导](../apps/server/src/run/bootstrap.rs)和[单机 Compose](../compose.yaml)。自动生成管理员、PKI、通信口令和通知密钥；报名 CA 仍需独立准备 | P1/P6 | 三库空库、只填数据库和初始密码、自动创建系统数据与安全材料、幂等续跑、网页登录 | 是 | 部分 | 部分 |
+| U28 | U | 自动与 Web 手动轮换 | [设备轮换 API](../crates/tunnel-management/src/device_rotation.rs)、[材料轮换中心](../web/console/src/rotation/MaterialRotationPanel.vue)及[口令代次](../crates/tunnel-transport/src/token/ring.rs)。CA、根信任和包装密钥支持托管分代发布与恢复 | P1/P2/P6 | 定时与点击同一状态机、资源代次、重复 / 冲突、真实进度、取消 / 重试、撤旧和外部能力限制 | 是 | 部分 | 部分 |
+| U29 | U | 最小部署与自动初始化 | [首次部署引导](../apps/server/src/run/bootstrap.rs)和[单机 Compose](../compose.yaml)。自动生成正式 PKI、独立托管报名 CA、通信口令和通知密钥 | P1/P6 | 三库空库、只填数据库和初始密码、自动创建系统数据与安全材料、幂等续跑、网页登录 | 是 | 部分 | 部分 |
 | U30 | U | 内置逐级升级与禁止降级 | [内置版本检查与迁移](../crates/tunnel-storage/src/upgrade.rs)。支持历史无版本库导入、迁移台账及运行锁。三库恢复流程已有演练，独立撤权记录由部署方维护 | P6 | 三库跨版本、独占锁、强杀续跑、真实状态校验、旧版本拒绝、备份后前向恢复 | 是 | 部分 | 部分 |
-| U31 | U | 自有客户端滚动升级 | [能力标记与会话入口](../crates/tunnel-gateway/src/lib.rs)。现有 UDP 能力标记；统一版本窗口和灰度契约待实现 | P3/P6 | 版本窗口、两端能力交集、灰度中止、异版本和离线重连 | 是 | 部分 | 待复验 |
+| U31 | U | 自有客户端滚动升级 | [协议兼容窗口](11-protocol-v1.md)。原生 v1 的设备代次支持 0–1，双方能力按协商结果使用 | P3/P6 | 版本窗口、两端能力交集、灰度中止、异版本和离线重连 | 是 | 是 | 是 |
 | U32 | U | 安全组停用与受保护入口联动 | [安全组管理 API](../crates/tunnel-management/src/resources/security.rs)和[管理台](../web/console/src/ingress/SecurityGroups.vue)。保留绑定并撤销单活动网关的存量授权 | P2/P6 | 阻止隐式放宽、批量影响预览、存量撤权、并发绑定、失败保留保护 | 是 | 部分 | 部分 |
-| U33 | U | 容量与故障恢复发布门槛 | — | P6 | 分档性能、72 小时长稳、有界拒绝、DB 故障、强杀、三库恢复 | 是 | 待实现 | 待实现后复验 |
-| U34 | U | 一键链路诊断 | [管理台入口](../web/console/src/App.vue)。现有代理诊断；逐段主动检查与脱敏包待实现 | P4/P6 | 端口、证书、授权、中继、目标、回退及脱敏导出 | 是 | 部分 | 待复验 |
-| U35 | U | 临时私有访问授权 | — | P4/P6 | 资源和时段约束、到期、人工撤销、存量切断、审计及直连 | 是 | 待实现 | 待实现后复验 |
-| U36 | U | 声明式配置与变更预览 | — | P5/P6 | 差异、端口冲突、能力与访问范围、基线过期、幂等应用 | 是 | 待实现 | 待实现后复验 |
-| U37 | U | 团队与项目空间 | — | P5/P6 | 个人资源迁移、项目隔离、服务账号、移除成员后资源保留 | 是 | 待实现 | 待实现后复验 |
-| U38 | U | 主备网关与站点容灾 | — | P6 | 接管时间、网络分区围栏、自动重连、计量去重和权限收敛 | 是 | 待实现 | 待实现后复验 |
+| U33 | U | 容量与故障恢复发布门槛 | [容量与故障恢复验收](13-deployment-and-operations.md#4-容量与故障恢复发布门槛)。已有混合短测、强杀恢复和资源边界记录 | P6 | 分档性能、72 小时长稳、有界拒绝、DB 故障、强杀、三库恢复 | 是 | 部分 | 部分 |
+| U34 | U | 一键链路诊断 | [链路诊断管理台](../web/console/src/operations/LinkDiagnostics.vue)。支持分段检查、主动 TCP 探测及脱敏导出 | P4/P6 | 端口、证书、授权、中继、目标、回退及脱敏导出 | 是 | 是 | 部分 |
+| U35 | U | 临时私有访问授权 | [临时授权管理](../crates/tunnel-management/src/private_access/grants.rs)。时窗和撤销绑定设备与映射，收敛中继与直连授权 | P4/P6 | 资源和时段约束、到期、人工撤销、存量切断、审计及直连 | 是 | 是 | 部分 |
+| U36 | U | 声明式配置与变更预览 | [声明式映射管理](../web/console/src/operations/MappingPlan.vue)。支持映射批量预览、校验和原子应用 | P5/P6 | 差异、端口冲突、能力与访问范围、基线过期、幂等应用 | 是 | 是 | 部分 |
+| U37 | U | 团队与项目空间 | [项目空间管理](../web/console/src/projects/ProjectWorkspace.vue)。个人与项目空间、成员和可撤销服务账号 | P5/P6 | 个人资源迁移、项目隔离、服务账号、移除成员后资源保留 | 是 | 是 | 是 |
+| U38 | U | 主备网关与站点容灾 | [主备网关](../apps/server/src/run/gateway_ha.rs)。外部数据库租约、会话围栏和设备重连 | P6 | 接管时间、网络分区围栏、自动重连、计量去重和权限收敛 | 是 | 是 | 部分 |
 
 新增条目的完整契约见 [部署、升级与运维验收方案](13-deployment-and-operations.md)。端口及业务组合见 [端口与传输规范](06-ports-and-transports.md)。U20–U25、U27 和 U28 为必交付项。
 
