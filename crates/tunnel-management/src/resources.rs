@@ -15,6 +15,8 @@ use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_storage::{AccessPolicy, PortGroupInput, SecurityGroupInput, SecurityProtocol};
 
+mod port_page;
+
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/port-resources", get(list_ports))
@@ -26,7 +28,10 @@ pub(super) fn router() -> Router<Arc<State>> {
         )
         .route(
             "/api/v1/port-resources/entries",
-            post(add_ports).patch(update_ports).delete(delete_ports),
+            get(port_page::list)
+                .post(add_ports)
+                .patch(update_ports)
+                .delete(delete_ports),
         )
         .route("/api/v1/port-resources/available", get(available_ports))
         .route(

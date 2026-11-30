@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { Checkbox, Modal, Pagination, message } from 'ant-design-vue'
 import { api, type Account } from '../api'
 import { getPorts, type PortGroup, type PortGroupDraft, type PortResources } from './api'
+import { maxBatchPorts, parsePorts } from './ports-input'
 
 const props = defineProps<{ accounts: Account[]; nativeEnabled: boolean }>()
 const resources = ref<PortResources>()
@@ -15,10 +16,11 @@ const groupId = ref('')
 const batchGroup = ref('')
 const batchText = ref('')
 const filter = ref('')
-const filterGroup = ref<string>()
+const activeFilter = ref('')
+const filterGroup = ref('')
 const page = ref(1)
 const selected = ref<number[]>([])
-const pageSize = 40
+const pageSize = ref(40)
 const draft = reactive<PortGroupDraft>({ name: '', enabled: true, scope: 'global', assignee: '' })
 const scopeOptions = [
   { value: 'global', label: '所有账号' },
@@ -29,22 +31,23 @@ const groupOptions = computed(() => resources.value?.groups.map(row => ({ value:
 const assignees = computed(() => draft.scope === 'account'
   ? props.accounts.map(row => ({ value: row.username, label: row.username }))
   : resources.value?.providers.map(row => ({ value: row.id, label: `${row.label}（${row.owner}）` })) ?? [])
-const filtered = computed(() => resources.value?.entries.filter(row =>
-  (!filterGroup.value || row.group_id === filterGroup.value)
-  && String(row.port).includes(filter.value.trim()),
-) ?? [])
-const pageRows = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const pageRows = computed(() => resources.value?.entries ?? [])
 const selectedSet = computed(() => new Set(selected.value))
+const pageSelection = computed(() => pageRows.value.filter(row => selectedSet.value.has(row.port)).length)
+const allPageSelected = computed(() => pageRows.value.length > 0 && pageSelection.value === pageRows.value.length)
 
 function explain(reason: unknown) {
   return reason instanceof Error ? reason.message : '操作失败，请重试'
 }
 
-async function refresh() {
-  resources.value = await getPorts()
-  const existing = new Set(resources.value.entries.map(row => row.port))
-  selected.value = selected.value.filter(port => existing.has(port))
-  page.value = Math.min(page.value, Math.max(1, Math.ceil(filtered.value.length / pageSize)))
+async function refresh(nextPage = page.value, nextSize = pageSize.value, port = activeFilter.value, group = filterGroup.value) {
+  const result = await getPorts(nextPage, nextSize, port, group)
+  if (group !== filterGroup.value || port !== activeFilter.value) selected.value = []
+  resources.value = result
+  activeFilter.value = port
+  filterGroup.value = group
+  page.value = result.page
+  pageSize.value = result.page_size
 }
 
 async function run(action: () => Promise<void>, dialog = false) {
@@ -61,7 +64,19 @@ async function run(action: () => Promise<void>, dialog = false) {
   }
 }
 
-onMounted(() => void run(refresh))
+onMounted(() => void run(() => refresh()))
+
+function searchPorts(input: string) {
+  return run(async () => {
+    const port = input.trim()
+    if (!/^\d{0,5}$/.test(port)) throw new Error('请输入 1 至 5 位数字搜索端口')
+    await refresh(1, pageSize.value, port)
+  })
+}
+
+function selectGroup(group: string | undefined) {
+  return run(() => refresh(1, pageSize.value, activeFilter.value, group ?? ''))
+}
 
 function openGroup(row?: PortGroup) {
   groupId.value = row?.id ?? ''
@@ -96,8 +111,8 @@ function removeGroup(row: PortGroup) {
     okText: '删除', okType: 'danger',
     onOk: () => run(async () => {
       await api('/port-resources/groups/' + row.id, 'DELETE')
-      if (filterGroup.value === row.id) filterGroup.value = undefined
-      await refresh()
+      if (filterGroup.value === row.id) await refresh(1, pageSize.value, activeFilter.value, '')
+      else await refresh()
       message.success('端口组已删除')
     }),
   })
@@ -119,11 +134,25 @@ function changeRequired() {
 }
 
 function selectPort(port: number, checked: boolean) {
-  if (checked && selected.value.length === 2048) {
-    message.warning('每次最多操作 2048 个端口')
+  if (checked && selected.value.length === maxBatchPorts) {
+    message.warning(`每次最多操作 ${maxBatchPorts} 个端口`)
     return
   }
   selected.value = checked ? [...selected.value, port] : selected.value.filter(value => value !== port)
+}
+
+function selectPage(checked: boolean) {
+  const visible = new Set(pageRows.value.map(row => row.port))
+  const ports = new Set(selected.value)
+  for (const port of visible) {
+    if (checked) ports.add(port)
+    else ports.delete(port)
+  }
+  if (ports.size > maxBatchPorts) {
+    message.warning(`每次最多操作 ${maxBatchPorts} 个端口`)
+    return
+  }
+  selected.value = [...ports]
 }
 
 function openBatch(mode: 'add' | 'move') {
@@ -131,24 +160,6 @@ function openBatch(mode: 'add' | 'move') {
   batchText.value = ''
   formError.value = ''
   entriesDialog.value = mode
-}
-
-function parsePorts(input: string) {
-  const ports = new Set<number>()
-  for (const token of input.trim().split(/[\s,，]+/)) {
-    const match = /^(\d{1,5})(?:\s*-\s*(\d{1,5}))?$/.exec(token)
-    if (!match) throw new Error('请输入端口或范围，例如 8080, 9000-9010')
-    const first = Number(match[1])
-    const last = Number(match[2] ?? match[1])
-    if (first < 1 || last < first || last > 65535 || ports.size + last - first + 1 > 2048) {
-      throw new Error('仅支持 1 至 65535，每次最多添加 2048 个端口')
-    }
-    for (let port = first; port <= last; port += 1) {
-      if (ports.has(port)) throw new Error(`端口 ${port} 重复`)
-      ports.add(port)
-    }
-  }
-  return [...ports]
 }
 
 function saveBatch() {
@@ -211,15 +222,17 @@ function scopeLabel(row: PortGroup) {
           <a-tag v-if="resources" :color="resources.required ? 'blue' : 'default'">
             {{ resources.required ? '仅允许池内端口' : '允许使用池外端口' }}
           </a-tag>
-          <a-button :loading="busy" @click="run(refresh)">刷新</a-button>
+          <a-button :loading="busy" @click="run(() => refresh())">刷新</a-button>
           <a-button :disabled="busy || !resources" @click="changeRequired">调整约束</a-button>
           <a-button type="primary" :disabled="busy || !resources || !nativeEnabled" @click="openBatch('add')">添加端口</a-button>
         </a-space>
       </div>
       <div class="resource-toolbar resource-filters">
         <a-space wrap>
-          <a-input-search v-model:value="filter" aria-label="筛选端口号" placeholder="搜索端口号" allow-clear @change="page = 1" />
-          <a-select v-model:value="filterGroup" aria-label="筛选端口组" placeholder="全部端口组" style="min-width: 160px" :options="groupOptions" allow-clear @change="page = 1" />
+          <a-input-search v-model:value="filter" aria-label="筛选端口号" placeholder="搜索端口号" inputmode="numeric"
+            :maxlength="5" :disabled="busy" allow-clear @search="searchPorts" />
+          <a-select :value="filterGroup || undefined" aria-label="筛选端口组" placeholder="全部端口组" style="min-width: 160px"
+            :options="groupOptions" :disabled="busy" allow-clear @change="selectGroup($event ? String($event) : undefined)" />
         </a-space>
         <a-space v-if="selected.length" wrap>
           <span>已选 {{ selected.length }} 个</span>
@@ -232,6 +245,10 @@ function scopeLabel(row: PortGroup) {
       </div>
       <vxe-table :data="pageRows" :loading="busy" :row-config="{ keyField: 'port' }" empty-text="暂无匹配的端口">
         <vxe-column title="选择" width="66">
+          <template #header>
+            <Checkbox aria-label="选择当前页全部端口" :checked="allPageSelected" :disabled="busy || !pageRows.length"
+              :indeterminate="pageSelection > 0 && !allPageSelected" @update:checked="selectPage(Boolean($event))" />
+          </template>
           <template #default="{ row }">
             <Checkbox :aria-label="`选择端口 ${row.port}`" :checked="selectedSet.has(row.port)" :disabled="busy"
               @update:checked="selectPort(row.port, Boolean($event))" />
@@ -256,8 +273,10 @@ function scopeLabel(row: PortGroup) {
           </template>
         </vxe-column>
       </vxe-table>
-      <Pagination v-if="filtered.length > pageSize" v-model:current="page" class="resource-pages" :page-size="pageSize"
-        :total="filtered.length" :show-size-changer="false" size="small" />
+      <Pagination v-if="resources && resources.total > 0" :current="page" class="resource-pages" :page-size="pageSize"
+        :total="resources.total" :disabled="busy" :show-total="total => `共 ${total} 个端口`" show-size-changer
+        :page-size-options="['20', '40', '60', '100']" size="small"
+        @change="(next, size) => run(() => refresh(size === pageSize ? next : 1, size))" />
     </section>
     <section class="table-panel">
       <div class="resource-toolbar">

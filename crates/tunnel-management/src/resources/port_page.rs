@@ -1,0 +1,58 @@
+//! 管理员端口池分页和筛选入口
+
+use crate::{Api, ApiError, auth, failure};
+use axum::{
+    Json,
+    extract::{Query, State as AppState},
+    http::{HeaderMap, StatusCode},
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::Arc;
+use tunnel_authorization::Permission;
+use tunnel_session::State;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PageQuery {
+    page: Option<u32>,
+    page_size: Option<u32>,
+    group_id: Option<String>,
+    port: Option<String>,
+}
+
+pub(super) async fn list(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Query(query): Query<PageQuery>,
+) -> Api {
+    auth(&state, &headers, Permission::Accounts).await?;
+    let page = query.page.unwrap_or(1);
+    let page_size = query.page_size.unwrap_or(40);
+    let group = query.group_id.as_deref().unwrap_or_default();
+    let port = query.port.as_deref().unwrap_or_default();
+    if page == 0 || !(1..=100).contains(&page_size) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "每页须为 1 到 100 个端口",
+        ));
+    }
+    if group.len() > 36 || port.len() > 5 || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "端口筛选参数无效"));
+    }
+
+    // 映射及端口池写入共用此锁，避免总数、页面与占用状态来自不同变更
+    let _guard = state.mapping_gate.read().await;
+    let db = &state.db;
+    let (groups, (page, total, entries), required, providers) = tokio::try_join!(
+        db.port_groups(),
+        db.port_pool_page(page, page_size, group, port),
+        db.port_pool_required(),
+        db.port_providers(),
+    )
+    .map_err(failure)?;
+    Ok(Json(json!({
+        "groups": groups, "entries": entries, "required": required, "providers": providers,
+        "page": page, "page_size": page_size, "total": total,
+    })))
+}

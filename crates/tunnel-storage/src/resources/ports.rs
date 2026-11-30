@@ -1,5 +1,7 @@
 //! 端口组按全局、账号或提供端授权，已停用映射保留端口分配。
 
+mod page;
+
 use crate::{Database, Mapping, row};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};

@@ -17,6 +17,9 @@ export type PortResources = {
   entries: PortEntry[]
   groups: PortGroup[]
   providers: { id: string; owner: string; label: string }[]
+  page: number
+  page_size: number
+  total: number
 }
 export type AccessAction = 'allow' | 'deny'
 export const securityProtocols = ['tcp', 'udp', 'http', 'https', 'tcpmux', 'stcp', 'sudp', 'xtcp'] as const
@@ -42,7 +45,12 @@ export type SecurityDraft = {
 export type SecurityGroup = SecurityDraft & { id: string }
 export type SecurityResources = { groups: SecurityGroup[]; bindings: { path: string; group_id: string }[] }
 
-export const getPorts = () => api<PortResources>('/port-resources')
+export function getPorts(page: number, pageSize: number, port: string, groupId?: string) {
+  const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
+  if (port) params.set('port', port)
+  if (groupId) params.set('group_id', groupId)
+  return api<PortResources>(`/port-resources/entries?${params}`)
+}
 export const getSecurity = () => api<SecurityResources>('/security-groups')
 export const getPortOptions = (provider: string, kind: string) => {
   const query = new URLSearchParams({ provider, kind, include_policy: 'true' })
