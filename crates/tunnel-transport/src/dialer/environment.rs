@@ -91,15 +91,18 @@ impl ProxyPolicy {
 
     /// UDP 中继只可直连，不在代理失败后自动切换传输。
     pub fn validate_relay(&self, endpoint: &str) -> Result<()> {
-        if !self.is_configured() || endpoint.starts_with("wss://") {
+        if !self.is_configured() {
             return Ok(());
         }
         let uri: Uri = endpoint.parse().context("无效中继地址")?;
+        if matches!(uri.scheme_str(), Some("wss" | "tls" | "ws")) {
+            return Ok(());
+        }
         let host = uri.host().context("中继缺少主机")?.trim_matches(['[', ']']);
         let port = uri.port_u16().context("中继缺少端口")?;
         ensure!(
             self.select(host, port).is_none(),
-            "上行代理仅支持 WSS，工作中继不能使用 QUIC 或 KCP"
+            "上行代理要求基于 TCP 的工作中继，不能代理 QUIC 或 KCP"
         );
         Ok(())
     }

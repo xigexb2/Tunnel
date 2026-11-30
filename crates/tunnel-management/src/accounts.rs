@@ -95,6 +95,23 @@ pub(super) async fn auth(
     headers: &HeaderMap,
     permission: Permission,
 ) -> Result<Account, ApiError> {
+    let project = crate::projects::requested(headers)?;
+    if let Some(value) = headers.get(header::AUTHORIZATION) {
+        return crate::projects::service_auth(state, value, project.as_deref(), permission).await;
+    }
+    let account = session_account(state, headers).await?;
+    if let Some(project) = project.as_deref()
+        && matches!(permission, Permission::Read | Permission::Configure)
+    {
+        return crate::projects::member_auth(state, project, account, permission).await;
+    }
+    check_permission(account, permission)
+}
+
+pub(super) async fn session_account(
+    state: &State,
+    headers: &HeaderMap,
+) -> Result<Account, ApiError> {
     let rejected = || ApiError(StatusCode::UNAUTHORIZED, "请登录管理后台");
     let key = session(headers).ok_or_else(rejected)?;
     let username = {
@@ -105,12 +122,18 @@ pub(super) async fn auth(
             .map(|session| session.username.clone())
             .ok_or_else(rejected)?
     };
-    let account = state
+    state
         .db
         .account(&username)
         .await
         .map_err(failure)?
-        .ok_or_else(rejected)?;
+        .ok_or_else(rejected)
+}
+
+pub(super) fn check_permission(
+    account: Account,
+    permission: Permission,
+) -> Result<Account, ApiError> {
     if !allows(&account.role, account.must_change, permission) {
         return Err(ApiError(
             StatusCode::FORBIDDEN,

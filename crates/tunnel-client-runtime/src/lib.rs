@@ -19,19 +19,22 @@ use uuid::Uuid;
 
 mod p2p;
 pub mod plugins;
+mod relay_pool;
 mod udp;
 mod visitor;
 
+pub use relay_pool::{MAX_RELAY_POOL_SIZE, RelayOptions};
+use relay_pool::{RelayAccess, RelayPool};
 pub use visitor::{PrivateVisit, VisitRoute, VisitorListener, visit};
 
 pub async fn service(
     config: Config,
     identity: watch::Sender<Arc<ActiveIdentity>>,
     allowed: Vec<SocketAddr>,
-    relay_endpoint: Option<String>,
+    relay: Option<RelayOptions>,
 ) -> Result<()> {
     let (_tx, rx) = watch::channel(Arc::new(allowed.into_iter().collect()));
-    service_with_reload(config, identity, rx, relay_endpoint, None).await
+    service_with_reload(config, identity, rx, relay, None).await
 }
 
 /// 许可更新只影响接下来收到的工作命令，已建立会话继续使用原目标。
@@ -39,16 +42,16 @@ pub async fn service_with_reload(
     config: Config,
     identity: watch::Sender<Arc<ActiveIdentity>>,
     allowed: watch::Receiver<Arc<HashSet<SocketAddr>>>,
-    relay_endpoint: Option<String>,
+    relay: Option<RelayOptions>,
     online: Option<watch::Sender<bool>>,
 ) -> Result<()> {
     let mut jobs = JoinSet::new();
     let slots = Arc::new(Semaphore::new(256));
     loop {
         let old = identity.borrow().clone();
-        let relay = relay_endpoint
-            .as_deref()
-            .map(|endpoint| wire::RelayConnector::new(endpoint, &old.tls).map(Arc::new))
+        let relay = relay
+            .as_ref()
+            .map(|options| options.connect(&old.tls))
             .transpose()?;
         let outcome = control(
             &config,
@@ -86,7 +89,7 @@ async fn control(
     allowed: &watch::Receiver<Arc<HashSet<SocketAddr>>>,
     slots: &Arc<Semaphore>,
     jobs: &mut JoinSet<()>,
-    relay: Option<&Arc<wire::RelayConnector>>,
+    relay: Option<&(Arc<wire::RelayConnector>, u8)>,
     online: Option<&watch::Sender<bool>>,
 ) -> Result<ActiveIdentity> {
     let p2p_enabled = !id.tls.uses_upstream_proxy();
@@ -94,6 +97,8 @@ async fn control(
     wire::send(&mut socket, &Request::Control).await?;
     expect_ready(&mut socket).await?;
     tracing::info!("控制连接已就绪");
+    let relay_pool =
+        relay.map(|(connector, capacity)| RelayPool::start(connector.clone(), *capacity));
     if let Some(online) = online {
         online.send_replace(true);
     }
@@ -187,7 +192,7 @@ async fn control(
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             continue;
         };
-        let Some(relay) = relay.cloned() else {
+        let Some(relay) = relay_pool.as_ref().map(RelayPool::access) else {
             tracing::warn!("客户端未配置独立工作中继入口");
             continue;
         };
@@ -212,12 +217,12 @@ struct ProxyTcp {
 }
 
 async fn work(
-    relay: &wire::RelayConnector,
+    relay: &RelayAccess,
     ticket: Uuid,
     target: SocketAddr,
     action: RelayWork,
 ) -> Result<()> {
-    let mut socket = relay.connect().await?;
+    let mut socket = relay.take().await?;
     wire::send(&mut socket, &Request::Bind { ticket }).await?;
     expect_ready(&mut socket).await?;
     match action {

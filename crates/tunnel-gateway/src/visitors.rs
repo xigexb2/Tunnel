@@ -1,0 +1,155 @@
+//! 设备业务接入授权、工作连接申请及中继生命周期
+
+use super::private_access::{VisitAuthorization, VisitRequest, authorize_visit, grant_deadline};
+use super::relay::{FlowMetrics, FlowQuota, Mode, relay};
+use super::work::UdpSessionRequired;
+use super::{P2pIngress, request_work};
+use anyhow::Result;
+use std::{net::IpAddr, sync::Arc};
+use tunnel_protocol::{PrivateKind, Response};
+use tunnel_session::{DeviceUse, State, VisitorRoute};
+use tunnel_storage::{Device, Mapping};
+use tunnel_transport::{self as wire, Socket};
+use uuid::Uuid;
+
+pub(super) struct VisitOptions<'a> {
+    pub(super) request: VisitRequest,
+    pub(super) expires: i64,
+    pub(super) device_use: DeviceUse,
+    pub(super) udp_session: bool,
+    pub(super) source: IpAddr,
+    pub(super) local_port: u16,
+    pub(super) fallback: Option<(&'a P2pIngress, Uuid, &'a str)>,
+    pub(super) expected: Option<VisitRevision>,
+}
+
+pub(super) struct VisitRevision {
+    pub(super) mapping: Mapping,
+    pub(super) owner: String,
+    pub(super) route: VisitorRoute,
+}
+
+pub(super) async fn visit(
+    state: Arc<State>,
+    mut socket: Socket,
+    device: Device,
+    path: &str,
+    options: VisitOptions<'_>,
+) -> Result<()> {
+    let VisitOptions {
+        request,
+        expires,
+        udp_session,
+        source,
+        local_port,
+        device_use,
+        fallback,
+        expected,
+    } = options;
+    let guard = state.mapping_gate.read().await;
+    let VisitAuthorization {
+        mapping,
+        owner,
+        grant_expiry,
+    } = match authorize_visit(&state, &device, path, &request, source, local_port).await? {
+        Ok(route) => route,
+        Err(message) => {
+            drop(guard);
+            return wire::send(
+                &mut socket,
+                &Response::Error {
+                    message: message.into(),
+                },
+            )
+            .await;
+        }
+    };
+    if expected.is_some_and(|expected| {
+        expected.owner != owner || expected.mapping != mapping || !expected.route.is_current()
+    }) {
+        drop(guard);
+        return wire::send(
+            &mut socket,
+            &Response::Error {
+                message: "映射已变更，请重新建立业务会话".into(),
+            },
+        )
+        .await;
+    }
+    let require_udp_session = matches!(
+        &request,
+        VisitRequest::Private {
+            kind: PrivateKind::Sudp,
+            ..
+        }
+    );
+    if require_udp_session && !udp_session {
+        drop(guard);
+        return wire::send(
+            &mut socket,
+            &Response::Error {
+                message: UdpSessionRequired.to_string(),
+            },
+        )
+        .await;
+    }
+    let kind = request.transport();
+    let (mut route, traffic) = state.watch_visitor_route(&owner, path, &device.id).await;
+    let bandwidth = state.route_bandwidth(&owner, path).await;
+    let quota = state.route_quota(&owner, path).await;
+    drop(guard);
+    if let Some(message) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
+        return wire::send(
+            &mut socket,
+            &Response::Error {
+                message: message.into(),
+            },
+        )
+        .await;
+    }
+    let quota = FlowQuota::new(quota.as_deref(), &state.db);
+    let bandwidth_defaults = if mapping.kind == "xtcp" {
+        None
+    } else {
+        Some(state.provider_bandwidth(&mapping.provider).await)
+    };
+    let account = state.traffic(&owner).await;
+    let device_traffic = state
+        .history
+        .device_traffic(&owner, &mapping.provider)
+        .await;
+    let metrics = FlowMetrics::new(&account, &traffic, &device_traffic);
+    tokio::select! {
+        biased;
+        _ = route.cancelled() => Ok(()),
+        _ = device_use.cancelled() => Ok(()),
+        _ = grant_deadline(grant_expiry) => Ok(()),
+        result = async {
+            let (provider, mode) = match request_work(&state, &mapping, kind, udp_session, require_udp_session).await {
+                Ok(value) => value,
+                Err(error) => {
+                    traffic.record_failed_attempt();
+                    tracing::debug!(%error, "无法准备工作连接");
+                    let message = error.downcast_ref::<UdpSessionRequired>()
+                        .map_or_else(|| "内网目标当前不可用".into(), ToString::to_string);
+                    return wire::send(&mut socket, &Response::Error {
+                        message,
+                    }).await;
+                }
+            };
+            let ready = if mode == Mode::UdpSession { Response::ReadyDatagrams } else { Response::Ready };
+            wire::send(&mut socket, &ready).await?;
+            if let Some((p2p, attempt, fingerprint)) = fallback {
+                p2p.relay_ready(attempt, &owner, path, &device.id, fingerprint);
+            }
+            tokio::select! {
+                biased;
+                _ = provider.device_use.cancelled() => Ok(()),
+                result = relay(
+                    metrics, quota, socket, provider.socket, mode, expires.min(provider.expires),
+                    bandwidth.connection_with_defaults(bandwidth_defaults.as_deref()),
+                ) => result,
+            }
+        } => result,
+    }
+}

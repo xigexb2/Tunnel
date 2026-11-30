@@ -11,8 +11,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use protocol::{Connection, Reply};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashSet;
-use tokio::net::TcpStream;
+use std::{collections::HashSet, time::Duration};
+use tokio::{net::TcpStream, time::timeout};
 use tokio_rustls::client::TlsStream;
 use tunnel_storage::notifications::SmtpProgress;
 
@@ -109,9 +109,20 @@ pub(super) async fn send(
     config: &Settings,
     notice: &Notice<'_>,
     progress: &mut SmtpProgress,
+    budget: Duration,
 ) -> SendResult {
-    match send_mail(destination, config, notice, progress).await {
-        Ok(result) | Err(result) => result,
+    let mut submission_started = false;
+    let attempt = send_mail(
+        destination,
+        config,
+        notice,
+        progress,
+        &mut submission_started,
+    );
+    match timeout(budget, attempt).await {
+        Ok(Ok(result) | Err(result)) => result,
+        Err(_) if submission_started => SendResult::Uncertain("smtp_attempt_timeout"),
+        Err(_) => SendResult::Retry("smtp_attempt_timeout", None),
     }
 }
 
@@ -120,6 +131,7 @@ async fn send_mail(
     config: &Settings,
     notice: &Notice<'_>,
     progress: &mut SmtpProgress,
+    submission_started: &mut bool,
 ) -> Result<SendResult, SendResult> {
     let mut connection = connect(destination, config).await?;
     let ehlo = connection.command(b"EHLO tunnel.invalid\r\n").await?;
@@ -165,6 +177,8 @@ async fn send_mail(
             .command(b"DATA\r\n")
             .await?
             .expect(354, "smtp_data_rejected")?;
+        // 只有开始发送邮件正文后，超时才可能留下无法确认的提交结果
+        *submission_started = true;
         let response = connection.submit(&message).await?;
         response.expect(250, "smtp_submission_rejected")?;
         progress.accepted |= accepted_now;

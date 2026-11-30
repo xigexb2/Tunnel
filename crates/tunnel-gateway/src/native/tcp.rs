@@ -1,8 +1,8 @@
 //! 原生 TCP 入口使用已发布的配置快照转发连接。
 
 use super::Route;
-use crate::relay::{FlowMetrics, lifetime};
-use anyhow::Result;
+use crate::relay::{FlowMetrics, FlowQuota, lifetime};
+use anyhow::{Result, bail};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -51,6 +51,11 @@ async fn forward(tcp: TcpStream, route: Arc<Route>) -> Result<()> {
         biased;
         _ = revoked.changed() => Ok(()),
         result = async {
+            let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
+            if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
+                bail!(reason);
+            }
+            let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
             wire::tune_tcp(&tcp);
             // 只使用已通过安全组检查的接入套接字地址。
             let addresses = if route.mapping.proxy_protocol.is_some() {
@@ -78,6 +83,7 @@ async fn forward(tcp: TcpStream, route: Arc<Route>) -> Result<()> {
                     wire::tcp_bridge_limited(bound.socket, tcp, bandwidth,
                         |len| metrics.record(len, false, true),
                         |len| metrics.record(len, false, false),
+                        |len, upload| quota.take(len, upload),
                     ),
                 ) => result?,
             }

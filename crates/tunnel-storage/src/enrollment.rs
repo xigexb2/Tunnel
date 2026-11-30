@@ -57,9 +57,19 @@ pub async fn invite(
 }
 
 pub async fn authorize(db: &Database, fingerprint: &str) -> Result<(Device, i64)> {
-    let row = sqlx::query(&db.sql("SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? AND (i.device IS NULL OR i.fingerprint=c.fingerprint) AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)"))
-        .bind(fingerprint).bind(pki::now()).fetch_one(&db.pool).await?;
-    Ok((Device::from_row(&row)?, row.try_get("expires")?))
+    db.authorized_device(fingerprint)
+        .await?
+        .ok_or_else(|| sqlx::Error::RowNotFound.into())
+}
+
+impl Database {
+    /// 读取正式身份的授权状态，区分凭据不可用和存储失败。
+    pub async fn authorized_device(&self, fingerprint: &str) -> Result<Option<(Device, i64)>> {
+        let row = sqlx::query(&self.sql("SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? AND (i.device IS NULL OR i.fingerprint=c.fingerprint) AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)"))
+            .bind(fingerprint).bind(pki::now()).fetch_optional(&self.pool).await?;
+        row.map(|row| Ok((Device::from_row(&row)?, row.try_get("expires")?)))
+            .transpose()
+    }
 }
 
 /// 只为设备的候选证书开放控制客户端持钥确认。

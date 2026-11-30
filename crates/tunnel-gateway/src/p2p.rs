@@ -6,7 +6,7 @@ mod probe;
 mod signal;
 mod traffic;
 
-use crate::private_access::{VisitRequest, authorize_visit};
+use crate::private_access::{VisitAuthorization, VisitRequest, authorize_visit, grant_deadline};
 use anyhow::{Context, Result, ensure};
 use probe::{ProbePairProgress, Probes};
 use signal::{reject, validate_trust};
@@ -218,7 +218,11 @@ impl P2pIngress {
             secret,
         };
         let guard = state.mapping_gate.read().await;
-        let (mapping, owner) = match authorize_visit(
+        let VisitAuthorization {
+            mapping,
+            owner,
+            grant_expiry,
+        } = match authorize_visit(
             state,
             &visitor.device,
             path,
@@ -231,6 +235,17 @@ impl P2pIngress {
             Ok(route) => route,
             Err(message) => return reject(&mut visitor.socket, message).await,
         };
+        if let Some(expires) = grant_expiry {
+            visitor.expires = visitor.expires.min(expires);
+        }
+        if state.route_quota(&owner, path).await.is_some() {
+            drop(guard);
+            return reject(
+                &mut visitor.socket,
+                "映射启用了硬流量配额，只能通过中继访问",
+            )
+            .await;
+        }
         let (mut access, metrics) = state
             .watch_visitor_route(&owner, path, &visitor.device.id)
             .await;
@@ -274,6 +289,7 @@ impl P2pIngress {
         let result = tokio::select! {
             biased;
             _ = access.cancelled() => Ok(()),
+            _ = grant_deadline(grant_expiry) => Ok(()),
             result = self.negotiate(state, visitor, endpoint, mapping, trust, &mut negotiation) => result,
         };
         if result.is_err() && !negotiation.committed && access.is_current() {

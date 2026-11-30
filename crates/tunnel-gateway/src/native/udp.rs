@@ -2,7 +2,7 @@
 
 use super::Route;
 use crate::{
-    relay::{Activity, lifetime},
+    relay::{Activity, FlowQuota, lifetime},
     request_work,
 };
 use anyhow::{Result, bail};
@@ -132,11 +132,16 @@ async fn forward(
         biased;
         _ = revoked.changed() => Ok(()),
         result = async {
+            let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
+            if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
+                bail!(reason);
+            }
+            let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
             let defaults = route.state.provider_bandwidth(&route.mapping.provider).await;
             let bandwidth = route.bandwidth.connection_with_defaults(Some(&defaults));
             match route.mapping.udp_policy {
-                Some(policy) => forward_queries(listener, peer, &route, policy, &mut queue, bandwidth).await,
-                None => forward_session(listener, peer, &route, &mut queue, bandwidth).await,
+                Some(policy) => forward_queries(listener, peer, &route, policy, &mut queue, bandwidth, quota).await,
+                None => forward_session(listener, peer, &route, &mut queue, bandwidth, quota).await,
             }
         } => result,
     }
@@ -148,6 +153,7 @@ async fn forward_session(
     route: &Route,
     queue: &mut mpsc::Receiver<Vec<u8>>,
     mut bandwidth: ConnectionBandwidth<'_>,
+    quota: FlowQuota<'_>,
 ) -> Result<()> {
     let bound = open_work(route).await?;
     let (mut out, mut input) = wire::split(bound.socket);
@@ -168,6 +174,7 @@ async fn forward_session(
                     Some((credit + (len + HEADER_BUDGET) * RESPONSE_MULTIPLIER).min(MAX_CREDIT))
                 })
                 .ok();
+            quota.take(len, true).await?;
             wire::write_data(&mut out, raw).await?;
             metrics.record(len, true, true);
             activity.mark();
@@ -190,6 +197,7 @@ async fn forward_session(
             if !bandwidth.egress.try_acquire(bytes.len() as u64) {
                 continue;
             }
+            quota.take(bytes.len(), false).await?;
             listener.send_to(bytes, peer).await?;
             metrics.record(bytes.len(), true, false);
             activity.mark();
@@ -222,6 +230,7 @@ async fn forward_queries(
     policy: UdpPolicy,
     queue: &mut mpsc::Receiver<Vec<u8>>,
     mut bandwidth: ConnectionBandwidth<'_>,
+    quota: FlowQuota<'_>,
 ) -> Result<()> {
     // 每条请求使用独立目标套接字，迟到响应不会被计入下一条请求。
     while let Ok(Some(raw)) = timeout(Duration::from_secs(60), queue.recv()).await {
@@ -238,6 +247,7 @@ async fn forward_queries(
         let metrics = route.metrics();
         let _active = metrics.route.track_session();
         let _udp = metrics.account.track_udp();
+        quota.take(len, true).await?;
         tokio::select! {
             biased;
             _ = bound.device_use.cancelled() => return Ok(()),
@@ -262,6 +272,7 @@ async fn forward_queries(
                     if !bandwidth.egress.try_acquire(bytes.len() as u64) {
                         continue;
                     }
+                    quota.take(bytes.len(), false).await?;
                     listener.send_to(bytes, peer).await?;
                     credit = remaining;
                     metrics.record(bytes.len(), true, false);

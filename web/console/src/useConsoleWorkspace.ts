@@ -17,8 +17,10 @@ export function useConsoleWorkspace() {
   const privateKey = ref<{ path: string; value: string } | null>(null)
   const invite = reactive({ label: '', role: 'provider' })
   const change = reactive({ current: '', password: '' })
-  const canConfigure = computed(() => state.account?.role === 'admin' || state.account?.role === 'operator')
-  const isAdmin = computed(() => state.account?.role === 'admin')
+  const canConfigure = computed(() => state.project
+    ? state.projects.some(item => item.id === state.project && item.role !== 'viewer')
+    : state.account?.role === 'admin' || state.account?.role === 'operator')
+  const isAdmin = computed(() => !state.project && state.account?.role === 'admin')
   const titles = {
     mappings: '穿透映射', devices: '设备与证书', accounts: '账号与权限',
     visitors: '访问者', diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
@@ -34,7 +36,7 @@ export function useConsoleWorkspace() {
   const udpPolicy = reactive({ responses: 1, timeout_ms: 3000 })
   const mappingDetail = ref<Mapping>()
   const deviceBandwidth = ref<Device>()
-  watch(() => state.account?.username, () => {
+  watch(() => [state.account?.username, state.project], () => {
     mappingDetail.value = undefined
     deviceBandwidth.value = undefined
   })
@@ -98,6 +100,18 @@ export function useConsoleWorkspace() {
   function selectPanel(event: { key: string | number }) {
     rotationDevice.value = undefined
     panel.value = String(event.key)
+  }
+
+  async function selectProject(id: string | undefined) {
+    if (id === state.project) return
+    dialog.value = null
+    credentials.value = null
+    privateKey.value = null
+    error.value = ''
+    filter.value = ''
+    selectPanel({ key: 'mappings' })
+    state.selectProject(id)
+    await refresh(true).catch(report)
   }
 
   onMounted(() => {
@@ -257,7 +271,7 @@ export function useConsoleWorkspace() {
     ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, detailMetrics, native,
     ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
     currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
-    options, label, refresh, selectPanel, perform, login, logout, submit,
+    options, label, refresh, selectPanel, selectProject, perform, login, logout, submit,
     openMapping, rotatePrivateKey, removeMapping, retryMapping, toggle, openRotation,
   }
 }

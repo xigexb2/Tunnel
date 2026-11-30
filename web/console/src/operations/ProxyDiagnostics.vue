@@ -2,8 +2,9 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError, type Device } from '../api'
 import { loadDiagnostics, type P2pProbeStage, type ProxyDiagnostic } from './api'
+import LinkDiagnostics from './LinkDiagnostics.vue'
 
-const props = defineProps<{ devices: Device[] }>()
+const props = defineProps<{ devices: Device[]; canConfigure: boolean }>()
 const rows = ref<ProxyDiagnostic[]>()
 const filter = ref('')
 const ingress = ref<'all' | 'native' | 'visitor'>('all')
@@ -243,6 +244,7 @@ onUnmounted(() => { disposed = true })
           <div v-if="['stcp', 'sudp', 'xtcp'].includes(detail.protocol)">确认访问端已加载当前映射的私有访问配置。</div>
         </a-descriptions-item>
       </a-descriptions>
+      <LinkDiagnostics :key="detail.path" :path="detail.path" :can-probe="props.canConfigure" />
     </template>
   </a-modal>
 </template>

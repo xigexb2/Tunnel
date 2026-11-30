@@ -72,7 +72,7 @@ impl Supervisor {
     async fn apply(&self, candidate: Snapshot, persist: Option<PendingWrite>) -> Result<u64> {
         ensure!(
             candidate.startup == self.startup,
-            "入口、根证书、设备身份、传输口令、拨号策略、本地存储设置或插件变更需要重启客户端"
+            "入口、根证书、设备身份、传输口令、拨号策略、本地存储设置、插件或虚拟网络变更需要重启客户端"
         );
         let mut current = self.applied.lock().await;
         let same = current.revision != 0
@@ -209,7 +209,12 @@ pub async fn run(
         transport_token: candidate.startup.transport_token.clone(),
         dial: candidate.startup.dial.clone(),
     };
-    let relay = candidate.startup.relay_endpoint.clone();
+    let relay = candidate.startup.relay_endpoint.clone().map(|endpoint| {
+        tunnel_client_runtime::RelayOptions {
+            endpoint,
+            pool_size: candidate.startup.relay_pool_size,
+        }
+    });
     let business = candidate
         .startup
         .gateway_endpoint
@@ -256,6 +261,9 @@ pub async fn run(
         _ => bail!("本地管理地址与令牌文件需要同时设置"),
     };
     let plugins = std::mem::take(&mut candidate.plugins).bind().await?;
+    let virtual_networks = std::mem::take(&mut candidate.virtual_networks).bind()?;
+    let virtual_networks =
+        virtual_networks.serve(supervisor.business.clone(), supervisor.identity.clone());
     supervisor.apply(candidate, None).await?;
     let serve = async {
         if let Some((listener, router)) = management {
@@ -284,6 +292,7 @@ pub async fn run(
     tokio::select! {
         result = service_with_reload(control, identity, allowed, relay, Some(online)) => result,
         result = Plugins::serve(plugins) => result,
+        result = virtual_networks => result,
         result = serve => result,
         result = tokio::signal::ctrl_c() => Ok(result?),
     }

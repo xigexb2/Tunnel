@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import type { Device, Mapping } from '../api'
 import { exportVisitors, listVisitors, removeVisitor, saveVisitor, type VisitorAccess, type VisitorDraft } from './api'
+import PrivateGrants from './PrivateGrants.vue'
 
 const props = defineProps<{ canConfigure: boolean; devices: Device[]; mappings: Mapping[] }>()
 const rows = ref<VisitorAccess[]>([])
@@ -150,6 +151,7 @@ onMounted(() => run(reload))
         <a-form-item label="允许访问" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
       </a-form>
     </a-modal>
+    <PrivateGrants :can-configure="canConfigure" :devices="devices" :mappings="mappings" />
   </section>
 </template>
 

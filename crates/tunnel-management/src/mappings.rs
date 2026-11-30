@@ -14,6 +14,9 @@ use tunnel_gateway::{NativeIngress, PortChange, PortError};
 use tunnel_session::State;
 use tunnel_storage::{self as store, Mapping};
 
+pub(super) mod plan;
+pub(crate) mod quota;
+
 #[derive(Deserialize)]
 pub(super) struct Toggle {
     enabled: bool,
@@ -155,22 +158,7 @@ pub(super) async fn update_mapping(
     store::validate_mapping(&row).map_err(failure)?;
     let _guard = state.mapping_gate.write().await;
     let previous = find(&state, owner, &row.path).await?;
-    if previous.port.is_some() != row.port.is_some() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "请新建映射以切换入口类型",
-        ));
-    }
-    if previous.kind != row.kind
-        && [previous.kind.as_str(), row.kind.as_str()]
-            .into_iter()
-            .any(|kind| tunnel_protocol::PrivateKind::from_name(kind).is_some())
-    {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "私有业务类型不可修改，请新建映射",
-        ));
-    }
+    validate_transition(&previous, &row)?;
     if row.port != previous.port {
         validate_port_choice(&native, &row)?;
     }
@@ -212,13 +200,7 @@ pub(super) async fn update_mapping(
         return Err(not_found());
     }
     // 普通目标更新保留旧会话。停用、变更授权设备或业务协议时立即撤销旧会话。
-    if !row.enabled
-        || row.provider != previous.provider
-        || row.visitor != previous.visitor
-        || row.kind != previous.kind
-        || row.proxy_protocol != previous.proxy_protocol
-        || (grouped && row.target != previous.target)
-    {
+    if revokes_sessions(&previous, &row, grouped) {
         state.stop_route(owner, &row.path).await;
     }
     let result = view(&row, row.port.is_some() && row.enabled);
@@ -226,6 +208,35 @@ pub(super) async fn update_mapping(
         native.publish(&state, owner, row, change).await;
     }
     Ok(Json(result))
+}
+
+fn validate_transition(previous: &Mapping, desired: &Mapping) -> Result<(), ApiError> {
+    if previous.port.is_some() != desired.port.is_some() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请新建映射以切换入口类型",
+        ));
+    }
+    if previous.kind != desired.kind
+        && [&previous.kind, &desired.kind]
+            .into_iter()
+            .any(|kind| tunnel_protocol::PrivateKind::from_name(kind).is_some())
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "私有业务类型不可修改，请新建映射",
+        ));
+    }
+    Ok(())
+}
+
+fn revokes_sessions(previous: &Mapping, row: &Mapping, grouped: bool) -> bool {
+    !row.enabled
+        || row.provider != previous.provider
+        || row.visitor != previous.visitor
+        || row.kind != previous.kind
+        || row.proxy_protocol != previous.proxy_protocol
+        || (grouped && row.target != previous.target)
 }
 
 pub(super) async fn delete_mapping(

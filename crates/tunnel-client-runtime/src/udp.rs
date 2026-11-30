@@ -154,9 +154,10 @@ async fn forward(
 ) -> Result<()> {
     loop {
         let id = identity.borrow().clone();
+        let request = route.request(Kind::Udp)?;
         let mut socket =
-            wire::connect_with_udp(&config.endpoint, &route.path, &id.tls, true).await?;
-        wire::send(&mut socket, &route.request(Kind::Udp)?).await?;
+            wire::connect_visitor(&config.endpoint, &route.path, &id.tls, true, &request).await?;
+        wire::send(&mut socket, &request).await?;
         let session = match wire::receive(&mut socket).await? {
             Response::ReadyDatagrams => true,
             Response::Ready => false,

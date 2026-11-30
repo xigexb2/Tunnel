@@ -15,19 +15,42 @@ use tokio::{
     time::timeout,
 };
 use tokio_rustls::TlsConnector;
-use tokio_tungstenite::{
-    WebSocketStream, client_async_with_config,
-    tungstenite::{
-        Bytes, Message,
-        client::IntoClientRequest,
-        http::{HeaderValue, Uri, header::AUTHORIZATION},
-        protocol::WebSocketConfig,
-    },
-};
+use tokio_tungstenite::tungstenite::{Bytes, Message, protocol::WebSocketConfig};
 use tunnel_pki::{self as pki, Identity};
 
 pub mod bandwidth;
+mod client_websocket;
+mod compatibility;
 mod dialer;
+pub mod http_stream;
+
+/// 只有业务访问入口允许按配置选择 HTTPS 双流
+pub async fn connect_visitor(
+    endpoint: &str,
+    path: &str,
+    tls: &ClientConnector,
+    udp_session: bool,
+    request: &tunnel_protocol::Request,
+) -> Result<Socket> {
+    if endpoint.starts_with("https://") {
+        let kind = match request {
+            tunnel_protocol::Request::Visit { kind } => kind.name(),
+            tunnel_protocol::Request::VisitPrivate { kind, .. } => kind.name(),
+            _ => bail!("HTTP 双流入口仅支持业务访问"),
+        };
+        http_stream::connect(endpoint, path, tls, kind).await
+    } else {
+        connect_with_udp(endpoint, path, tls, udp_session).await
+    }
+}
+mod oidc_token;
+use client_websocket::upgrade_client;
+pub use client_websocket::{
+    connect, connect_control, connect_p2p_fallback, connect_p2p_visit, connect_with_udp,
+};
+pub use compatibility::{
+    PeerGenerationError, check_generation, generation_header, peer_generation, version_window,
+};
 mod token;
 pub use dialer::{DialConfig, UpstreamProxy};
 pub use token::{TransportToken, TransportTokenGate, TransportTokenSnapshot, TransportTokenStatus};
@@ -46,16 +69,19 @@ impl ClientConnector {
         self.dialer.uses_upstream_proxy()
     }
 }
-use tunnel_protocol::{IO_TIMEOUT_SECS, MAX_FRAME, SUBPROTOCOL, UDP_SESSION_HEADER, frame::Frame};
+use tunnel_protocol::{IO_TIMEOUT_SECS, MAX_FRAME, frame::Frame};
 
 mod relay_transport;
+mod socket;
+mod ws_byte_stream;
 pub use relay_transport::{
     KcpIo, QuicStream, RelayConnector, kcp_config, kcp_listener, quic_server_config,
 };
+pub use socket::Socket;
+pub use ws_byte_stream::WsByteStream;
 
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
-pub type Socket = WebSocketStream<Box<dyn Io>>;
 pub type Out = SplitSink<Socket, Message>;
 pub type In = SplitStream<Socket>;
 
@@ -66,207 +92,6 @@ pub fn limits() -> WebSocketConfig {
         .max_frame_size(Some(MAX_FRAME))
         .write_buffer_size(0)
         .max_write_buffer_size(MAX_FRAME * 3)
-}
-
-/// 地址不接受用户信息、查询参数或明文协议
-pub async fn connect(endpoint: &str, path: &str, tls: &ClientConnector) -> Result<Socket> {
-    connect_with_udp(endpoint, path, tls, false).await
-}
-
-/// 仅为支持多数据报的控制或访问连接声明能力。
-pub async fn connect_with_udp(
-    endpoint: &str,
-    path: &str,
-    tls: &ClientConnector,
-    udp_session: bool,
-) -> Result<Socket> {
-    Ok(connect_with_capabilities(
-        endpoint,
-        path,
-        tls,
-        Capabilities {
-            udp_session,
-            ..Capabilities::default()
-        },
-    )
-    .await?
-    .0)
-}
-
-/// 能力随已认证控制连接协商，存量客户端仍可接入。
-pub async fn connect_control(
-    endpoint: &str,
-    tls: &ClientConnector,
-    p2p: bool,
-    proxy_protocol: bool,
-) -> Result<Socket> {
-    Ok(connect_with_capabilities(
-        endpoint,
-        tunnel_protocol::CONTROL,
-        tls,
-        Capabilities {
-            udp_session: true,
-            p2p,
-            proxy_protocol,
-            ..Capabilities::default()
-        },
-    )
-    .await?
-    .0)
-}
-
-/// 旧网关未确认流量自报能力时，访问者只收发原有直连信令。
-pub async fn connect_p2p_visit(
-    endpoint: &str,
-    path: &str,
-    tls: &ClientConnector,
-    attempt: Option<&str>,
-) -> Result<(Socket, bool)> {
-    let caps = Capabilities {
-        p2p_traffic: true,
-        p2p_path_selection: true,
-        p2p_attempt: attempt,
-        ..Capabilities::default()
-    };
-    connect_with_capabilities(endpoint, path, tls, caps).await
-}
-
-/// 中继请求保留失败的直连尝试编号。
-pub async fn connect_p2p_fallback(
-    endpoint: &str,
-    path: &str,
-    tls: &ClientConnector,
-    attempt: &str,
-) -> Result<Socket> {
-    let caps = Capabilities {
-        p2p_attempt: Some(attempt),
-        ..Capabilities::default()
-    };
-    Ok(connect_with_capabilities(endpoint, path, tls, caps)
-        .await?
-        .0)
-}
-
-#[derive(Default)]
-struct Capabilities<'a> {
-    udp_session: bool,
-    proxy_protocol: bool,
-    p2p: bool,
-    p2p_traffic: bool,
-    p2p_path_selection: bool,
-    p2p_attempt: Option<&'a str>,
-}
-
-async fn connect_with_capabilities(
-    endpoint: &str,
-    path: &str,
-    tls: &ClientConnector,
-    caps: Capabilities<'_>,
-) -> Result<(Socket, bool)> {
-    let uri: Uri = format!("{endpoint}{path}").parse()?;
-    ensure!(
-        uri.scheme_str() == Some("wss")
-            && uri.query().is_none()
-            && uri.authority().is_some_and(|a| !a.as_str().contains('@')),
-        "只支持合法的 wss 入口"
-    );
-    let host = uri.host().context("入口缺少主机")?.trim_matches(['[', ']']);
-    let name = rustls::pki_types::ServerName::try_from(host.to_owned())?;
-    let port = uri.port_u16().unwrap_or(443);
-    timeout(Duration::from_secs(IO_TIMEOUT_SECS), async {
-        let tcp = tls
-            .dialer
-            .connect_tcp(host, port)
-            .await
-            .context("拨号 WSS 入口")?;
-        tune_tcp(&tcp);
-        let secured = tls
-            .tls
-            .connect(name, tcp)
-            .await
-            .context("建立入口 TLS 会话")?;
-        let stream: Box<dyn Io> = Box::new(secured);
-        upgrade_with_capabilities(&uri, stream, &tls.token, caps).await
-    })
-    .await
-    .context("入口连接超时")?
-}
-
-async fn upgrade_client(uri: &Uri, stream: Box<dyn Io>, token: &TransportToken) -> Result<Socket> {
-    Ok(
-        upgrade_with_capabilities(uri, stream, token, Capabilities::default())
-            .await?
-            .0,
-    )
-}
-
-async fn upgrade_with_capabilities(
-    uri: &Uri,
-    stream: Box<dyn Io>,
-    token: &TransportToken,
-    caps: Capabilities<'_>,
-) -> Result<(Socket, bool)> {
-    let mut request = uri.to_string().into_client_request()?;
-    request.headers_mut().insert(AUTHORIZATION, token.header());
-    request.headers_mut().insert(
-        "sec-websocket-protocol",
-        HeaderValue::from_static(SUBPROTOCOL),
-    );
-    if caps.udp_session {
-        request
-            .headers_mut()
-            .insert(UDP_SESSION_HEADER, HeaderValue::from_static("1"));
-    }
-    if caps.proxy_protocol {
-        request.headers_mut().insert(
-            tunnel_protocol::proxy_protocol::CAPABILITY_HEADER,
-            HeaderValue::from_static("1"),
-        );
-    }
-    if uri.path() == tunnel_protocol::CONTROL {
-        request.headers_mut().insert(
-            tunnel_protocol::ROTATION_HEADER,
-            HeaderValue::from_static("1"),
-        );
-    }
-    if caps.p2p {
-        request.headers_mut().insert(
-            tunnel_protocol::p2p::CAPABILITY_HEADER,
-            HeaderValue::from_static("1"),
-        );
-    }
-    if caps.p2p_traffic {
-        request.headers_mut().insert(
-            tunnel_protocol::p2p::TRAFFIC_HEADER,
-            HeaderValue::from_static("1"),
-        );
-    }
-    if caps.p2p_path_selection {
-        request.headers_mut().insert(
-            tunnel_protocol::p2p::PATH_SELECTION_HEADER,
-            HeaderValue::from_static("1"),
-        );
-    }
-    if let Some(attempt) = caps.p2p_attempt {
-        request.headers_mut().insert(
-            tunnel_protocol::p2p::ATTEMPT_HEADER,
-            HeaderValue::from_str(attempt)?,
-        );
-    }
-    let (ws, response) = client_async_with_config(request, stream, Some(limits())).await?;
-    ensure!(
-        response
-            .headers()
-            .get("sec-websocket-protocol")
-            .is_some_and(|v| v == SUBPROTOCOL),
-        "网关未确认原生协议版本"
-    );
-    let p2p_traffic = caps.p2p_traffic
-        && response
-            .headers()
-            .get(tunnel_protocol::p2p::TRAFFIC_HEADER)
-            .is_some_and(|value| value == "1");
-    Ok((ws, p2p_traffic))
 }
 
 /// 每一代身份构建一次 TLS 配置，同代连接仅共享配置引用。
@@ -384,29 +209,49 @@ pub async fn stream_bridge_metered(
     uploaded: impl Fn(usize) + Send + Sync,
     downloaded: impl Fn(usize) + Send + Sync,
 ) -> Result<()> {
-    stream_bridge(socket, rd, wr, uploaded, downloaded, None).await
+    stream_bridge(socket, rd, wr, uploaded, downloaded, None, |_, _| {
+        std::future::ready(Ok(()))
+    })
+    .await
 }
 
 /// 原生 TCP 桥接同时应用映射总限速和逐连接限速
-pub async fn tcp_bridge_limited(
+pub async fn tcp_bridge_limited<F>(
     socket: Socket,
     tcp: TcpStream,
     bandwidth: bandwidth::ConnectionBandwidth<'_>,
     uploaded: impl Fn(usize) + Send + Sync,
     downloaded: impl Fn(usize) + Send + Sync,
-) -> Result<()> {
+    before_write: impl Fn(usize, bool) -> F + Send + Sync,
+) -> Result<()>
+where
+    F: Future<Output = Result<()>> + Send,
+{
     let (rd, wr) = tcp.into_split();
-    stream_bridge(socket, rd, wr, uploaded, downloaded, Some(bandwidth)).await
+    stream_bridge(
+        socket,
+        rd,
+        wr,
+        uploaded,
+        downloaded,
+        Some(bandwidth),
+        before_write,
+    )
+    .await
 }
 
-async fn stream_bridge(
+async fn stream_bridge<F>(
     socket: Socket,
     mut rd: impl AsyncRead + Unpin + Send,
     mut wr: impl AsyncWrite + Unpin + Send,
     uploaded: impl Fn(usize) + Send + Sync,
     downloaded: impl Fn(usize) + Send + Sync,
     bandwidth: Option<bandwidth::ConnectionBandwidth<'_>>,
-) -> Result<()> {
+    before_write: impl Fn(usize, bool) -> F + Send + Sync,
+) -> Result<()>
+where
+    F: Future<Output = Result<()>> + Send,
+{
     let (mut out, mut input) = split(socket);
     let (mut ingress, mut egress) = match bandwidth {
         Some(bandwidth) => (Some(bandwidth.ingress), Some(bandwidth.egress)),
@@ -422,6 +267,7 @@ async fn stream_bridge(
                 if let Some(ingress) = &mut ingress {
                     ingress.acquire(len as u64).await?;
                 }
+                before_write(len, true).await?;
                 Frame::Tcp(&buffer[..len])
             };
             write_data(&mut out, frame.encode()).await?;
@@ -444,6 +290,7 @@ async fn stream_bridge(
                     if let Some(egress) = &mut egress {
                         egress.acquire(bytes.len() as u64).await?;
                     }
+                    before_write(bytes.len(), false).await?;
                     timeout(Duration::from_secs(IO_TIMEOUT_SECS), wr.write_all(bytes))
                         .await?
                         .context("写入本地 TCP")?;

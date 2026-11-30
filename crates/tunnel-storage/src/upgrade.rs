@@ -1,8 +1,11 @@
 //! 数据库入口在业务连接池开放前检查版本并执行内置迁移。
 
+mod audit_width;
 mod catalog;
 mod fence;
+pub(crate) mod gateway;
 mod ledger;
+pub mod transfer;
 
 use crate::{Backend, Database};
 use anyhow::{Context, Result, ensure};
@@ -58,6 +61,7 @@ impl Database {
         if upgrade {
             ledger::upgrade(&mut connection, backend, version).await?;
         }
+        transfer::ensure_startable(&mut connection).await?;
         if let Some(sqlite) = &sqlite {
             sqlite.enter_runtime(sqlite_exclusive)?;
         }
@@ -72,6 +76,9 @@ impl Database {
                     configure_session(connection, backend).await?;
                     if !matches!(backend, Backend::Sqlite) {
                         fence::enter_runtime(connection, backend)
+                            .await
+                            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+                        transfer::ensure_startable(connection)
                             .await
                             .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
                     }

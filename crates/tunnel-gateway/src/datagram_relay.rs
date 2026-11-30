@@ -255,13 +255,13 @@ async fn run_kcp(
 }
 
 /// 将并发名额随流移交给访问侧，转发结束或任务取消时释放。
-struct RelayStream<S> {
+pub(super) struct RelayStream<S> {
     stream: S,
     _permit: OwnedSemaphorePermit,
 }
 
 impl<S> RelayStream<S> {
-    fn new(stream: S, permit: OwnedSemaphorePermit) -> Self {
+    pub(super) fn new(stream: S, permit: OwnedSemaphorePermit) -> Self {
         Self {
             stream,
             _permit: permit,
@@ -325,6 +325,7 @@ async fn bind_stream(
             *rejected.status_mut() = StatusCode::FORBIDDEN;
             return Err(rejected);
         }
+        super::protocol_version::respond(req.headers(), &mut res)?;
         res.headers_mut().insert(
             "sec-websocket-protocol",
             HeaderValue::from_static(SUBPROTOCOL),
@@ -332,11 +333,12 @@ async fn bind_stream(
         Ok(res)
     };
 
-    let mut socket = timeout(
+    let stream = timeout(
         HANDSHAKE_TIMEOUT,
         accept_hdr_async_with_config(stream, handshake, Some(wire::limits())),
     )
     .await??;
+    let mut socket = wire::Socket::websocket(stream);
     let Request::Bind { ticket } = wire::receive(&mut socket).await? else {
         bail!("中继入口只接受工作连接绑定");
     };

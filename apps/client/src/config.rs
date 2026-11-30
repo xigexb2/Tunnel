@@ -14,9 +14,10 @@ mod format;
 pub mod plugins;
 pub mod provider_store;
 mod store_file;
+pub mod virtual_net;
 pub mod visitor_store;
 mod visitors;
-pub use endpoints::{ensure_separate_endpoints, validate_endpoint};
+pub use endpoints::{ensure_separate_endpoints, validate_endpoint, validate_gateway_endpoint};
 use format::parse;
 use plugins::{Plugin, Plugins};
 use provider_store::{Source, TargetInput, Targets};
@@ -37,11 +38,13 @@ pub struct Startup {
     pub transport_token: TransportToken,
     pub dial: DialConfig,
     pub relay_endpoint: Option<String>,
+    pub relay_pool_size: u8,
     pub gateway_endpoint: Option<String>,
     pub visitor_store_file: Option<PathBuf>,
     pub provider_store_file: Option<PathBuf>,
     pub provider_store_scope: HashSet<SocketAddr>,
     pub plugins: Vec<Plugin>,
+    pub virtual_networks: virtual_net::Version,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +57,8 @@ struct MainFile {
     #[serde(default)]
     dial: DialConfig,
     relay_endpoint: Option<String>,
+    #[serde(default)]
+    relay_pool_size: u8,
     gateway_endpoint: Option<String>,
     visitor_store_file: Option<PathBuf>,
     provider_store_file: Option<PathBuf>,
@@ -67,6 +72,8 @@ struct MainFile {
     visitors: Vec<VisitorInput>,
     #[serde(default)]
     plugins: Vec<Plugin>,
+    #[serde(default)]
+    virtual_networks: Vec<virtual_net::Input>,
 }
 
 #[derive(Default, Deserialize)]
@@ -84,6 +91,7 @@ pub struct Snapshot {
     pub targets: Targets,
     pub provider_entries: Vec<TargetInput>,
     pub plugins: Plugins,
+    pub virtual_networks: virtual_net::Prepared,
 }
 
 pub async fn read(path: &Path) -> Result<Snapshot> {
@@ -109,7 +117,7 @@ pub async fn read_with_store(
     main.dial.validate()?;
     validate_endpoint(&main.endpoint, false)?;
     if let Some(endpoint) = &main.gateway_endpoint {
-        validate_endpoint(endpoint, false)?;
+        validate_gateway_endpoint(endpoint)?;
         ensure_separate_endpoints(&main.endpoint, endpoint)?;
     }
     if let Some(endpoint) = &main.relay_endpoint {
@@ -120,6 +128,11 @@ pub async fn read_with_store(
             ensure_separate_endpoints(gateway, endpoint)?;
         }
     }
+    ensure!(
+        main.relay_pool_size <= tunnel_client_runtime::MAX_RELAY_POOL_SIZE
+            && (main.relay_pool_size == 0 || main.relay_endpoint.is_some()),
+        "工作连接池需要配置独立中继，容量取值为 0–8"
+    );
     ensure!(main.includes.len() <= MAX_INCLUDES, "包含文件数超过 32");
     let directory = path.parent().context("配置文件缺少父目录")?;
     let transport_token_file = directory.join(&main.transport_token_file);
@@ -187,6 +200,13 @@ pub async fn read_with_store(
     let root = directory.join(main.root);
     let mut protected = vec![identity.clone(), transport_token_file, root.clone()];
     protected.extend(admin_token.map(Path::to_path_buf));
+    virtual_net::resolve_paths(&mut main.virtual_networks, directory);
+    protected.extend(
+        main.virtual_networks
+            .iter()
+            .flat_map(virtual_net::Input::files)
+            .cloned(),
+    );
     let mut reserved: Vec<_> = seen.into_iter().collect();
     reserved.extend(protected.iter().cloned());
     if let Some(store_file) = &store_file {
@@ -230,9 +250,16 @@ pub async fn read_with_store(
         protected.push(store_file::parent(path).to_path_buf());
     }
     let plugins = Plugins::prepare(&mut main.plugins, directory, &listeners, &protected).await?;
+    let virtual_networks = virtual_net::Prepared::load(
+        &main.virtual_networks,
+        &listeners,
+        plugins.addresses(),
+        main.gateway_endpoint.is_some(),
+    )
+    .await?;
     let targets = provider_store::merge(
         targets,
-        plugins.addresses(),
+        plugins.addresses().chain(virtual_networks.addresses()),
         &provider_entries,
         &provider_store_scope,
     )?;
@@ -256,11 +283,13 @@ pub async fn read_with_store(
             transport_token,
             dial: main.dial,
             relay_endpoint: main.relay_endpoint,
+            relay_pool_size: main.relay_pool_size,
             gateway_endpoint: main.gateway_endpoint,
             visitor_store_file: store_file,
             provider_store_file,
             provider_store_scope,
             plugins: main.plugins,
+            virtual_networks: virtual_networks.version(&main.virtual_networks),
         },
         allow,
         visitors,
@@ -268,5 +297,6 @@ pub async fn read_with_store(
         targets,
         provider_entries,
         plugins,
+        virtual_networks,
     })
 }

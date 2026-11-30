@@ -41,6 +41,24 @@ export type Status = {
   route_metrics?: Record<string, RouteMetrics>
 }
 export type Account = { username: string; role: 'admin' | 'operator' | 'viewer'; must_change: boolean }
+export type Project = { id: string; owner: string; name: string; role: 'owner' | 'editor' | 'viewer' }
+
+let projectId: string | undefined
+let scope = new AbortController()
+
+export function setConsoleProject(id: string | undefined) {
+  if (projectId === id) return
+  scope.abort()
+  scope = new AbortController()
+  projectId = id
+}
+
+export function projectRequest() {
+  return {
+    headers: projectId ? { 'X-Xigexb-Project': projectId } : undefined,
+    signal: scope.signal,
+  }
+}
 
 export class ApiError extends Error {
   constructor(public status: number, text: string) {
@@ -50,10 +68,11 @@ export class ApiError extends Error {
 
 export async function api<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
   const timeout = AbortSignal.timeout(12_000)
+  const project = projectRequest()
   const response = await fetch('/api/v1' + path, {
     method,
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    headers: { 'Content-Type': 'application/json', 'X-Xigexb-Request': '1' },
+    signal: AbortSignal.any(signal ? [signal, timeout, project.signal] : [timeout, project.signal]),
+    headers: { 'Content-Type': 'application/json', 'X-Xigexb-Request': '1', ...project.headers },
     body: data === undefined ? undefined : JSON.stringify(data),
   })
   if (!response.ok) {

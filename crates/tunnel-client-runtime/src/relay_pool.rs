@@ -1,0 +1,151 @@
+//! 按设备控制会话预热认证连接，工作票据仍按连接单次绑定
+
+use anyhow::{Context, Result, ensure};
+use futures_util::{FutureExt, StreamExt};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+use tokio::{
+    sync::Notify,
+    task::JoinSet,
+    time::{Instant, MissedTickBehavior, interval},
+};
+use tunnel_transport::{ClientConnector, RelayConnector, Socket};
+
+pub const MAX_RELAY_POOL_SIZE: u8 = 8;
+const IDLE_LIFETIME: Duration = Duration::from_secs(3);
+const REFILL_INTERVAL: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayOptions {
+    pub endpoint: String,
+    pub pool_size: u8,
+}
+
+impl RelayOptions {
+    pub(super) fn connect(&self, tls: &ClientConnector) -> Result<(Arc<RelayConnector>, u8)> {
+        ensure!(
+            self.pool_size <= MAX_RELAY_POOL_SIZE,
+            "工作连接池不能超过 {MAX_RELAY_POOL_SIZE} 条"
+        );
+        Ok((
+            Arc::new(RelayConnector::new(&self.endpoint, tls)?),
+            self.pool_size,
+        ))
+    }
+}
+
+pub(super) struct RelayPool {
+    access: Arc<RelayAccess>,
+    _worker: JoinSet<()>,
+}
+
+impl RelayPool {
+    pub(super) fn start(connector: Arc<RelayConnector>, capacity: u8) -> Self {
+        let (mut worker, access) = (
+            JoinSet::new(),
+            Arc::new(RelayAccess {
+                connector,
+                idle: Mutex::new(Some(VecDeque::with_capacity(usize::from(capacity)))),
+                refill: Notify::new(),
+            }),
+        );
+        if capacity != 0 {
+            worker.spawn(access.clone().fill(usize::from(capacity)));
+        }
+        Self {
+            access,
+            _worker: worker,
+        }
+    }
+
+    pub(super) fn access(&self) -> Arc<RelayAccess> {
+        self.access.clone()
+    }
+}
+
+impl Drop for RelayPool {
+    fn drop(&mut self) {
+        // 存量业务持有访问句柄。控制会话退出后，旧凭据不得再借出闲置连接
+        self.access
+            .idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+}
+
+pub(super) struct RelayAccess {
+    connector: Arc<RelayConnector>,
+    idle: Mutex<Option<VecDeque<Idle>>>,
+    refill: Notify,
+}
+
+impl RelayAccess {
+    pub(super) async fn take(&self) -> Result<Socket> {
+        {
+            let mut guard = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+            let idle = guard.as_mut().context("工作连接对应的控制会话已结束")?;
+            while let Some(mut entry) = idle.pop_front() {
+                self.refill.notify_one();
+                if entry.expires > Instant::now() && entry.socket.next().now_or_never().is_none() {
+                    tracing::debug!("工作连接池命中");
+                    return Ok(entry.socket);
+                }
+            }
+        }
+        tracing::debug!("工作连接使用即时拨号");
+        self.connector.connect().await
+    }
+
+    async fn fill(self: Arc<Self>, capacity: usize) {
+        let mut tick = interval(REFILL_INTERVAL);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut dialing = JoinSet::new();
+        let mut retry_after = Instant::now();
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = self.refill.notified() => {}
+                Some(result) = dialing.join_next() => match result {
+                    Ok(Ok(socket)) => {
+                        let expires = Instant::now() + IDLE_LIFETIME;
+                        let mut guard = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+                        let Some(idle) = guard.as_mut() else { return };
+                        idle.push_back(Idle { socket, expires });
+                        tracing::debug!("工作连接池补充完成");
+                    }
+                    Ok(Err(error)) => {
+                        tracing::debug!(%error, "工作连接池预热失败");
+                        retry_after = Instant::now() + REFILL_INTERVAL;
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "工作连接池任务已结束");
+                        retry_after = Instant::now() + REFILL_INTERVAL;
+                    }
+                }
+            }
+            let missing = {
+                let mut guard = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(idle) = guard.as_mut() else { return };
+                let now = Instant::now();
+                idle.retain(|entry| entry.expires > now);
+                if now < retry_after {
+                    continue;
+                }
+                capacity.saturating_sub(idle.len() + dialing.len())
+            };
+            for _ in 0..missing {
+                let connector = self.connector.clone();
+                dialing.spawn(async move { connector.connect().await });
+            }
+        }
+    }
+}
+
+struct Idle {
+    socket: Socket,
+    expires: Instant,
+}

@@ -1,6 +1,8 @@
 //! 网关叶证书的本地身份保存与统一轮换执行器
 
 mod api;
+mod material;
+pub use material::{ManagedMaterialPublisher, ManagedReplacement, MaterialRotation};
 mod identity_file;
 pub(super) use api::router;
 

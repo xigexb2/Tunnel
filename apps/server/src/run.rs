@@ -16,15 +16,19 @@ use tunnel_management as admin;
 use tunnel_session as state;
 
 mod bootstrap;
+mod gateway_ha;
 mod hooks;
 mod ingress;
 pub(crate) mod signal;
+pub(crate) use gateway_ha::LeaseGuard;
 use ingress::IngressListeners;
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
     #[command(flatten)]
     database: DatabaseArgs,
+    #[command(flatten)]
+    gateway_ha: gateway_ha::Args,
     #[command(flatten)]
     bootstrap: bootstrap::BootstrapArgs,
     #[arg(long, default_value = "127.0.0.1")]
@@ -52,6 +56,12 @@ pub(crate) struct RunArgs {
     /// 独立 KCP 工作连接监听地址
     #[arg(long)]
     kcp_relay: Option<SocketAddr>,
+    /// 独立 TCP/TLS 工作连接监听地址
+    #[arg(long)]
+    tcp_relay: Option<SocketAddr>,
+    /// 外层 WebSocket、内层双向 TLS 工作连接监听地址
+    #[arg(long)]
+    ws_tls_relay: Option<SocketAddr>,
     /// 可选的 XTCP UDP 探测入口
     #[arg(long)]
     p2p_probe: Option<SocketAddr>,
@@ -103,9 +113,10 @@ pub(crate) struct RunArgs {
     web: PathBuf,
 }
 
-pub(crate) async fn run(args: RunArgs) -> Result<()> {
+pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -> Result<()> {
     let RunArgs {
         database,
+        gateway_ha,
         bootstrap,
         host,
         gateway: gateway_addr,
@@ -116,6 +127,8 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         enrollment_client_ca,
         quic_relay,
         kcp_relay,
+        tcp_relay,
+        ws_tls_relay,
         p2p_probe,
         p2p_advertise,
         http_proxy,
@@ -143,6 +156,8 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         ("指标", metrics.address()),
         ("QUIC 中继", quic_relay),
         ("KCP 中继", kcp_relay),
+        ("TCP/TLS 中继", tcp_relay),
+        ("WS 内层 TLS 中继", ws_tls_relay),
         ("P2P 探测", p2p_probe),
         ("HTTP 代理", http_proxy),
         ("HTTPS 透传", https_proxy),
@@ -155,13 +170,22 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let hooks = hooks.build()?;
     bootstrap.validate(enroll.is_some(), enrollment_client_ca.is_some())?;
     let data = database.data.clone();
-    let db = database.open().await?;
+    let shutdown = signal::shutdown();
+    tokio::pin!(shutdown);
+    let Some(db) = gateway_ha
+        .open(database, gateway_lease, shutdown.as_mut())
+        .await?
+    else {
+        return Ok(());
+    };
     let bootstrap::DeploymentSecurity {
+        pki_path,
         issuer,
         root,
         enrollment_root,
         token,
         notification_cipher,
+        managed,
     } = bootstrap.load(&db, &data).await?;
     let enrollment_client_ca = match (enroll, enrollment_client_ca) {
         (_, Some(path)) => Some(
@@ -179,6 +203,13 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         .clone()
         .map(tunnel_notifications::NotificationWorker::load)
         .transpose()?;
+    let material_rotation = admin::MaterialRotation::load(
+        Some((&pki_path, issuer.fingerprint(), root.as_str())),
+        data.clone(),
+        host.clone(),
+        notification_cipher.clone(),
+        managed,
+    )?;
     let rotation = admin::GatewayRotation::load(
         data.join("gateway"),
         host,
@@ -211,6 +242,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let rx = rotation.subscribe();
     let relay_tls = rx.borrow().clone();
     let relay_listeners = gateway::RelayListeners::bind(quic_relay, kcp_relay, &relay_tls).await?;
+    let stream_relays = gateway::StreamRelayListeners::bind(tcp_relay, ws_tls_relay).await?;
     let (p2p, probe_socket) = gateway::P2pIngress::bind(p2p_probe, p2p_advertise).await?;
     let state = Arc::new(state::State::new(db, issuer.clone()));
     let journal = admin::initialize_history(&state, flow_journal, flow_batch_devices).await?;
@@ -233,7 +265,8 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         .layer(axum::Extension(notification_cipher))
         .layer(axum::Extension(rotation.clone()))
         .layer(axum::Extension(public_endpoints))
-        .layer(axum::Extension(token.status()));
+        .layer(axum::Extension(token.status()))
+        .layer(axum::Extension(material_rotation.clone()));
     let management_router = if let Some(journal) = &journal {
         management_router.layer(axum::Extension(journal.clone()))
     } else {
@@ -259,7 +292,8 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let result = tokio::select! {
         result = ingress.run(state.clone(), rx.clone(), p2p.clone(), token.clone(), hooks.clone()) => result,
         result = p2p.run(probe_socket) => result,
-        result = relay_listeners.run_with_hooks(state.clone(), rx, token.clone(), hooks) => result,
+        result = relay_listeners.run_with_hooks(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
+        result = stream_relays.run(state.clone(), rx, token.clone(), hooks) => result,
         _ = token.run_reload() => Ok(()),
         result = public.run(state.clone()) => result,
         result = &mut metrics => {
@@ -269,8 +303,9 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         result = axum::serve(management, management_router.into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
         _ = admin::run_history(state.clone(), journal.clone()) => Ok(()),
         _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone()) => Ok(()),
-        result = signal::shutdown() => result,
+        result = &mut shutdown => result,
         _ = rotation.clone().run(&state.db) => Ok(()),
+        _ = material_rotation.run(&state.db) => Ok(()),
     };
     let _ = stop_metrics.send(());
     let drain_metrics = async {

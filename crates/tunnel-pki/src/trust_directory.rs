@@ -8,6 +8,7 @@ use serde::Serialize;
 use std::{fs, path::Path};
 use x509_parser::prelude::{X509Certificate, parse_x509_certificate};
 
+#[derive(Clone, Copy)]
 pub enum TrustStage {
     Trust,
     Activate,
@@ -146,6 +147,37 @@ impl Material {
             expires_at,
             fingerprint: fingerprint(certs[0].as_ref()),
         })
+    }
+}
+
+/// 返回通过签发链校验的公共代次信息，用于确认加载的 CA 与根信任
+pub fn describe_trust(directory: &Path) -> Result<TrustStageResult> {
+    let material = read(directory)?;
+    let signing_root = fingerprint(material.signing_root()?.as_ref());
+    let trusted_roots = material
+        .roots
+        .iter()
+        .map(|root| fingerprint(root.as_ref()))
+        .collect();
+    Ok(TrustStageResult {
+        issuer: material.into_issuer()?.fingerprint().to_owned(),
+        signing_root,
+        trusted_roots,
+    })
+}
+
+impl TrustStageResult {
+    /// 同时绑定当前签发者、签发根和完整信任包
+    pub fn generation(&self) -> String {
+        fingerprint(
+            format!(
+                "{}:{}:{}",
+                self.issuer,
+                self.signing_root,
+                self.trusted_roots.join(",")
+            )
+            .as_bytes(),
+        )
     }
 }
 

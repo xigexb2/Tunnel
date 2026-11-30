@@ -1,6 +1,7 @@
 //! QUIC 和 KCP 承载已有中继协商。每代设备证书管理独立连接。
 
 mod kcp_socket;
+mod stream_relay;
 
 use super::{ClientConnector, Socket, connect, upgrade_client};
 use anyhow::{Context, Result, bail, ensure};
@@ -38,6 +39,8 @@ enum RelayMode {
     Wss,
     Quic(QuicDialer),
     Kcp,
+    TcpTls,
+    WsTls,
 }
 
 struct QuicDialer {
@@ -75,11 +78,13 @@ impl RelayConnector {
                 })
             }
             Some("kcp") => RelayMode::Kcp,
-            _ => bail!("中继传输须使用 wss、quic 或 kcp"),
+            Some("tls") => RelayMode::TcpTls,
+            Some("ws") => RelayMode::WsTls,
+            _ => bail!("中继传输须使用 wss、quic、kcp、tls 或 ws"),
         };
         ensure!(
             matches!(mode, RelayMode::Wss) || uri.port_u16().is_some_and(|port| port != 0),
-            "QUIC 和 KCP 中继必须指定有效端口"
+            "该中继传输必须指定有效端口"
         );
         Ok(Self {
             endpoint: endpoint.trim_end_matches('/').to_owned(),
@@ -98,12 +103,15 @@ impl RelayConnector {
         let port = endpoint.port_u16().context("中继缺少端口")?;
         let ws: Uri = format!("wss://{authority}{RELAY}").parse()?;
         timeout(CONNECT_TIMEOUT, async {
+            if matches!(self.mode, RelayMode::TcpTls | RelayMode::WsTls) {
+                return stream_relay::connect(&self.tls, &endpoint, hostname, port).await;
+            }
             let stream: Box<dyn super::Io> = match &self.mode {
                 RelayMode::Kcp => Box::new(dial_kcp(&self.tls, hostname, port).await?),
                 RelayMode::Quic(dialer) => {
                     Box::new(dialer.stream(&self.tls, hostname, port).await?)
                 }
-                RelayMode::Wss => unreachable!(),
+                RelayMode::Wss | RelayMode::TcpTls | RelayMode::WsTls => unreachable!(),
             };
             upgrade_client(&ws, stream, &self.tls.token).await
         })

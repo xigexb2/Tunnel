@@ -154,7 +154,13 @@ pub(super) async fn enter_runtime(connection: &mut AnyConnection, backend: Backe
             flag(connection, POSTGRES_RUNTIME).await?,
             "PostgreSQL 正在升级"
         ),
-        Backend::Mysql => lock_migration_gate(connection, backend).await?,
+        Backend::Mysql => {
+            // 先限制空闲会话寿命，暂停的进程不会无限期持有准入锁。
+            sqlx::query("SET SESSION wait_timeout=12")
+                .execute(&mut *connection)
+                .await?;
+            lock_migration_gate(connection, backend).await?;
+        }
     }
     ledger::require_current(connection).await?;
     if matches!(backend, Backend::Mysql) {

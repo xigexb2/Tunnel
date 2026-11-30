@@ -1,7 +1,11 @@
 //! 原生端口预留及附加提供端的授权检查。
 
 use super::{Endpoint, Listener, NativeIngress, PortChange, PortError, Reserved};
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    sync::Arc,
+};
 use tokio::net::{TcpListener, UdpSocket};
 use tunnel_protocol::Kind;
 use tunnel_session::State;
@@ -10,6 +14,52 @@ use tunnel_storage::{Mapping, NativeBackend, validate_native_backends};
 const LISTENER_LIMIT: usize = 512;
 
 impl NativeIngress {
+    /// 计算整批发布后的监听数量，避免逐条预留穿过容量限制。
+    pub async fn validate_mapping_batch(
+        &self,
+        owner: &str,
+        rows: &[(&Mapping, Vec<NativeBackend>)],
+    ) -> Result<(), PortError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut counts = HashMap::new();
+        let mut total = 0;
+        let mut count = |row: &Mapping, backends: &[NativeBackend]| {
+            total += 1;
+            let providers: HashSet<_> = std::iter::once(&row.provider)
+                .chain(backends.iter().map(|backend| &backend.provider))
+                .collect();
+            for provider in providers {
+                *counts.entry(provider.clone()).or_insert(0_usize) += 1;
+            }
+        };
+        let listeners = self.listeners.lock().await;
+        for ((account, path), entry) in listeners.iter() {
+            if entry.task.is_finished()
+                || (account == owner && rows.iter().any(|(row, _)| &row.path == path))
+            {
+                continue;
+            }
+            let route = entry.route.borrow();
+            count(&route.mapping, route.backends.extra());
+        }
+        for (row, backends) in rows.iter().filter(|(row, _)| row.enabled) {
+            count(row, backends);
+        }
+        if total > LISTENER_LIMIT {
+            return Err(PortError::Limit);
+        }
+        let limit = self
+            .config
+            .as_ref()
+            .map_or(0, |config| config.max_ports_per_provider);
+        if limit != 0 && counts.values().any(|&count| count > limit) {
+            return Err(PortError::ProviderLimit);
+        }
+        Ok(())
+    }
+
     pub async fn prepare_managed(
         &self,
         state: &State,

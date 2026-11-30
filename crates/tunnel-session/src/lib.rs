@@ -23,8 +23,10 @@ mod device_uses;
 pub mod history;
 pub mod metrics;
 mod p2p;
+mod route_quota;
 pub use device_uses::DeviceUse;
 pub use p2p::{P2pFailedAttempt, P2pFailure, P2pMetrics, P2pPath, P2pProbePair, P2pProbeStage};
+pub use route_quota::RouteQuota;
 
 type Routes = HashMap<String, HashMap<String, Route>>;
 
@@ -34,6 +36,24 @@ struct Route {
     traffic: Arc<Traffic>,
     bandwidth: Arc<tunnel_transport::bandwidth::BandwidthLimiter>,
     visitors: HashMap<String, watch::Sender<()>>,
+}
+
+impl Route {
+    fn metrics(&self) -> RouteMetrics {
+        let traffic = &self.traffic;
+        let read = |value: &AtomicU64| value.load(Ordering::Relaxed);
+        RouteMetrics {
+            active: read(&traffic.active),
+            established: read(&traffic.established),
+            failed: read(&traffic.failed),
+            bytes_up: read(&traffic.bytes_up),
+            bytes_down: read(&traffic.bytes_down),
+            datagrams_up: read(&traffic.datagrams_up),
+            datagrams_down: read(&traffic.datagrams_down),
+            p2p: traffic.p2p.snapshot(),
+            bandwidth: self.bandwidth.limits(),
+        }
+    }
 }
 
 /// 单设备撤销与整条映射停用分别通知已有会话。
@@ -73,6 +93,7 @@ pub struct State {
     provider_bandwidth:
         RwLock<HashMap<String, Arc<tunnel_transport::bandwidth::ProviderBandwidth>>>,
     routes: Mutex<Routes>,
+    route_quotas: RwLock<route_quota::RouteQuotas>,
 }
 
 impl State {
@@ -91,6 +112,7 @@ impl State {
             device_uses: device_uses::DeviceUses::default(),
             provider_bandwidth: RwLock::default(),
             routes: Mutex::default(),
+            route_quotas: RwLock::default(),
         }
     }
 
@@ -223,25 +245,13 @@ impl State {
             .get(owner)
             .into_iter()
             .flatten()
-            .map(|(path, route)| {
-                let traffic = &route.traffic;
-                let read = |value: &AtomicU64| value.load(Ordering::Relaxed);
-                (
-                    path.clone(),
-                    RouteMetrics {
-                        active: read(&traffic.active),
-                        established: read(&traffic.established),
-                        failed: read(&traffic.failed),
-                        bytes_up: read(&traffic.bytes_up),
-                        bytes_down: read(&traffic.bytes_down),
-                        datagrams_up: read(&traffic.datagrams_up),
-                        datagrams_down: read(&traffic.datagrams_down),
-                        p2p: traffic.p2p.snapshot(),
-                        bandwidth: route.bandwidth.limits(),
-                    },
-                )
-            })
+            .map(|(path, route)| (path.clone(), route.metrics()))
             .collect()
+    }
+
+    /// 读取同一账号的一条映射，避免诊断请求扫描其他映射。
+    pub async fn route_metric(&self, owner: &str, path: &str) -> Option<RouteMetrics> {
+        Some(self.routes.lock().await.get(owner)?.get(path)?.metrics())
     }
 
     /// 返回最近一次完成的直连或回落状态。没有观测时不推断恢复。

@@ -11,13 +11,21 @@ pub mod bandwidth;
 pub mod frame;
 pub mod p2p;
 pub mod proxy_protocol;
+pub mod relay_auth;
 
 pub const ENROLL: &str = "/_xigexb/enroll";
 pub const CONTROL: &str = "/_xigexb/control";
 pub const RELAY: &str = "/_xigexb/relay";
 pub const SUBPROTOCOL: &str = "xigexb-tunnel.v1";
+/// 原生 v1 内的设备兼容代次。无声明的历史制品按代次 0 接入
+pub const PEER_GENERATION_HEADER: &str = "x-xigexb-peer-generation";
+pub const PEER_WINDOW_HEADER: &str = "x-xigexb-compatible-generations";
+pub const PEER_GENERATION: u8 = 1;
+pub const PEER_GENERATION_MIN: u8 = 0;
 pub const UDP_SESSION_HEADER: &str = "x-xigexb-udp-session";
 pub const ROTATION_HEADER: &str = "x-xigexb-device-rotation";
+/// 访问令牌仅随设备的认证入口请求发送，区别于通信口令
+pub const OIDC_ACCESS_HEADER: &str = "x-xigexb-oidc-access";
 pub const MAX_FRAME: usize = 70 * 1024;
 pub const IO_TIMEOUT_SECS: u64 = 10;
 

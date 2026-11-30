@@ -1,5 +1,7 @@
 //! 私有映射的授权密钥轮换由映射写锁和会话撤销协调。
 
+mod grants;
+
 use crate::{Api, ApiError, auth, failure, write_guard};
 use axum::{
     Json, Router,
@@ -14,7 +16,9 @@ use tunnel_authorization::Permission;
 use tunnel_session::State;
 
 pub(super) fn router() -> Router<Arc<State>> {
-    Router::new().route("/api/v1/private-access/rotate", post(rotate))
+    Router::new()
+        .route("/api/v1/private-access/rotate", post(rotate))
+        .merge(grants::router())
 }
 
 #[derive(Deserialize)]

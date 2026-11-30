@@ -189,7 +189,8 @@ async fn forward(
 ) -> Result<()> {
     wire::tune_tcp(&tcp);
     let mut attempt = None;
-    if !id.tls.uses_upstream_proxy()
+    if !config.endpoint.starts_with("https://")
+        && !id.tls.uses_upstream_proxy()
         && let Some(xtcp) = route.xtcp()
         && backoff.try_direct()
     {
@@ -257,7 +258,7 @@ async fn forward(
     wire::tcp_bridge(socket, tcp).await
 }
 
-async fn open(
+pub(super) async fn open(
     config: &Config,
     id: &ActiveIdentity,
     path: &str,
@@ -268,7 +269,7 @@ async fn open(
         Some(attempt) => {
             wire::connect_p2p_fallback(&config.endpoint, path, &id.tls, attempt).await?
         }
-        None => wire::connect(&config.endpoint, path, &id.tls).await?,
+        None => wire::connect_visitor(&config.endpoint, path, &id.tls, false, &request).await?,
     };
     wire::send(&mut socket, &request).await?;
     expect_ready(&mut socket).await?;

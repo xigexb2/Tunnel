@@ -12,6 +12,7 @@ import NativePortField from './ingress/NativePortField.vue'
 import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
 
 const MappingBandwidth = defineAsyncComponent(() => import('./operations/MappingBandwidth.vue'))
+const MappingQuota = defineAsyncComponent(() => import('./operations/MappingQuota.vue'))
 const DeviceBandwidth = defineAsyncComponent(() => import('./operations/DeviceBandwidth.vue'))
 const NativeRouteBackends = defineAsyncComponent(() => import('./operations/NativeRouteBackends.vue'))
 const PortResources = defineAsyncComponent(() => import('./ingress/PortResources.vue'))
@@ -23,6 +24,8 @@ const AuditHistory = defineAsyncComponent(() => import('./history/AuditHistory.v
 const JobOperations = defineAsyncComponent(() => import('./history/JobOperations.vue'))
 const RotationCenter = defineAsyncComponent(() => import('./rotation/RotationCenter.vue'))
 const NotificationCenter = defineAsyncComponent(() => import('./notifications/NotificationCenter.vue'))
+const MappingPlan = defineAsyncComponent(() => import('./operations/MappingPlan.vue'))
+const ProjectWorkspace = defineAsyncComponent(() => import('./projects/ProjectWorkspace.vue'))
 
 const {
   state, panel, rotationDevice, dialog, error, busy, loginForm, newAccount, filter,
@@ -30,7 +33,7 @@ const {
   ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, detailMetrics, native,
   ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
   currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
-  options, label, refresh, selectPanel, perform, login, logout, submit,
+  options, label, refresh, selectPanel, selectProject, perform, login, logout, submit,
   openMapping, rotatePrivateKey, removeMapping, retryMapping, toggle, openRotation,
 } = useConsoleWorkspace()
 const consoleTheme = useConsoleTheme()
@@ -87,11 +90,13 @@ const consoleTheme = useConsoleTheme()
         <header class="topbar">
           <span>{{ state.account?.username }}</span>
           <a-space>
+            <ProjectWorkspace :current="state.project" :projects="state.projects" :account="state.account"
+              @select="selectProject" @changed="refresh(true)" />
             <a-button type="text" @click="dialog = 'password'">修改密码</a-button>
             <a-button type="text" @click="logout">退出</a-button>
           </a-space>
         </header>
-        <div class="content">
+        <div :key="state.project ?? 'personal'" class="content">
           <div class="page-title">
             <h1>{{ titles[panel as keyof typeof titles] }}</h1>
             <a-button v-if="canConfigure && ['mappings', 'devices', 'accounts'].includes(panel)" type="primary" @click="panel === 'mappings' ? openMapping() : dialog = panel === 'devices' ? 'device' : 'account'">
@@ -101,7 +106,10 @@ const consoleTheme = useConsoleTheme()
           <a-alert v-if="error" :message="error" type="error" show-icon closable @close="error = ''" />
           <TunnelMetrics v-if="panel === 'mappings' || panel === 'diagnostics'" :status="state.status" />
           <section v-if="panel === 'mappings'" class="table-panel">
-            <div class="tools"><a-input-search v-model:value="filter" aria-label="筛选映射" placeholder="搜索名称、路径、端口或目标" allow-clear /></div>
+            <div class="tools">
+              <a-input-search v-model:value="filter" aria-label="筛选映射" placeholder="搜索名称、路径、端口或目标" allow-clear />
+              <MappingPlan v-if="canConfigure" :mappings="visibleMappings" @applied="refresh" />
+            </div>
             <vxe-table :data="visibleMappings" stripe :row-config="{ keyField: 'path' }" empty-text="暂无匹配的映射">
               <vxe-column field="label" title="名称" min-width="130" />
               <vxe-column title="入口" min-width="170">
@@ -146,7 +154,7 @@ const consoleTheme = useConsoleTheme()
             </vxe-table>
           </section>
           <VisitorOperations v-else-if="panel === 'visitors'" :can-configure="canConfigure" :devices="state.devices" :mappings="state.mappings" />
-          <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" />
+          <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" :can-configure="canConfigure" />
           <PortResources v-else-if="panel === 'ports' && isAdmin" :accounts="state.accounts" :native-enabled="Boolean(native)" />
           <SecurityGroups v-else-if="panel === 'security'" :can-configure="canConfigure" :mappings="state.mappings" />
           <ProtocolCatalog v-else-if="panel === 'protocols'" :is-admin="isAdmin" />
@@ -183,6 +191,9 @@ const consoleTheme = useConsoleTheme()
         </a-descriptions-item>
         <a-descriptions-item label="流量限速">
           <MappingBandwidth :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="canConfigure" />
+        </a-descriptions-item>
+        <a-descriptions-item label="流量配额">
+          <MappingQuota :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="canConfigure" />
         </a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.udp_policy" label="UDP 回包预算">
           <template v-if="!mappingDetail.udp_policy.responses || !mappingDetail.udp_policy.timeout_ms">只转发请求</template>

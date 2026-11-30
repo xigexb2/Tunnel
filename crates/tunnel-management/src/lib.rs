@@ -27,7 +27,9 @@ mod bandwidth;
 mod device_rotation;
 mod gateway_rotation;
 mod notifications;
-pub use gateway_rotation::GatewayRotation;
+pub use gateway_rotation::{
+    GatewayRotation, ManagedMaterialPublisher, ManagedReplacement, MaterialRotation,
+};
 mod operation_history;
 pub use operation_history::{
     Journal, flush as flush_history, initialize as initialize_history, run as run_history,
@@ -36,6 +38,7 @@ mod mappings;
 mod native_backends;
 mod operations;
 mod private_access;
+mod projects;
 mod protocol_catalog;
 mod public_ingress;
 mod resources;
@@ -53,7 +56,9 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(device_rotation::router())
         .route("/api/v1/mappings", get(mappings).post(create_mapping))
         .route("/api/v1/mappings/{*path}", patch(toggle).put(update_mapping).delete(delete_mapping))
+        .merge(mappings::plan::router())
         .merge(bandwidth::router())
+        .merge(mappings::quota::router())
         .merge(native_backends::router())
         .route("/api/v1/password", post(change_password))
         .merge(resources::router())
@@ -62,6 +67,7 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(operations::router())
         .merge(private_access::router())
         .merge(protocol_catalog::router())
+        .merge(projects::router())
         .merge(public_ingress::router())
         .merge(operation_history::routes())
         .fallback_service(ServeDir::new(web))

@@ -4,6 +4,7 @@ import { Checkbox, message } from 'ant-design-vue'
 import { api, ApiError } from '../api'
 import { brief, inProgress, newRequestId, seconds, stateColor, stateLabel, type GatewayOperation, type GatewayRotation, type RotationAction } from './api'
 import TransportTokenPanel from './TransportTokenPanel.vue'
+import MaterialRotationPanel from './MaterialRotationPanel.vue'
 
 type Change = 'renew' | 'rekey'
 type Dialog = { mode: 'policy' } | { mode: 'start'; action: Change; generation: string; key: string }
@@ -25,6 +26,7 @@ const resources: Record<string, string> = {
 }
 const modes: Record<string, string> = {
   automatic_and_manual: '自动及手动', manual_external: '需要外部操作', unavailable: '当前不可用', self_service: '账号自助',
+  managed_workflow: '轮换中心',
 }
 const actionName = (action: Change) => action === 'renew' ? '续签证书' : '轮换证书与私钥'
 const base = '/gateway-rotation'
@@ -160,6 +162,7 @@ onUnmounted(() => {
       </a-descriptions>
     </section>
     <TransportTokenPanel v-if="panel?.transport_token" :status="panel.transport_token" :stale="Boolean(error)" />
+    <MaterialRotationPanel v-if="panel" />
     <section v-if="panel" class="table-panel">
       <h2>网关轮换记录</h2>
       <vxe-table :data="panel.operations" stripe :row-config="{ keyField: 'id' }" empty-text="暂无网关轮换记录">

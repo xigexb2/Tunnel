@@ -15,6 +15,8 @@ const DATABASE_BINDING: &str = "database.id";
 const DATABASE_BINDING_TEMP: &str = ".database.tmp";
 const MATERIALS: &str = "materials";
 const MATERIALS_TEMP: &str = ".materials.tmp";
+mod generation;
+pub(super) use generation::Publisher;
 const ENROLLMENT_ROOT: &str = "pki/enrollment-root.pem";
 const FINGERPRINT_FILES: [(&str, u64); 5] = [
     ("pki/root.pem", 64 * 1024),
@@ -25,6 +27,7 @@ const FINGERPRINT_FILES: [(&str, u64); 5] = [
 ];
 
 pub(super) struct ManagedMaterials {
+    pub(super) path: PathBuf,
     pub(super) digest: String,
     pub(super) enrollment_root: Option<String>,
 }
@@ -107,6 +110,16 @@ impl ManagedDirectory {
 
     /// 先在固定的未发布目录写全并同步，随后原子发布整组材料
     pub(super) fn materials(&self, expected_digest: Option<&str>) -> Result<ManagedMaterials> {
+        if let Some(digest) = expected_digest
+            && let Some(path) = self.published_generation(digest)?
+        {
+            let materials = read_materials(&path).context("校验托管轮换代次")?;
+            ensure!(
+                materials.digest == digest,
+                "托管安全材料与数据库登记不一致，请恢复同一代次"
+            );
+            return Ok(materials);
+        }
         let materials = self.material_path();
         if !exists(&materials)? {
             ensure!(
@@ -180,14 +193,15 @@ fn lock_directory(path: &Path) -> Result<File> {
 
 fn load_installation(path: &Path) -> Result<String> {
     let value = read_regular(path, 43).context("读取数据卷实例标识，请检查原数据卷")?;
-    ensure!(
-        value.len() == 43
-            && value
-                .iter()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
-        "数据卷实例标识无效"
-    );
+    ensure!(valid_digest(&value), "数据卷实例标识无效");
     Ok(std::str::from_utf8(&value)?.to_owned())
+}
+
+fn valid_digest(value: &[u8]) -> bool {
+    value.len() == 43
+        && value
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn read_materials(path: &Path) -> Result<ManagedMaterials> {
@@ -212,6 +226,7 @@ fn read_materials(path: &Path) -> Result<ManagedMaterials> {
         None
     };
     Ok(ManagedMaterials {
+        path: path.to_owned(),
         digest: pki::fingerprint(digests.as_bytes()),
         enrollment_root,
     })

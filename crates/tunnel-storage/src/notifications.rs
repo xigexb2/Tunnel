@@ -11,7 +11,7 @@ mod rewrap;
 mod schema;
 
 pub use cipher::NotificationCipher;
-pub use rewrap::RewrapBatch;
+pub use rewrap::{RewrapBatch, RewrapValidation};
 pub(super) use schema::SCHEMA;
 
 use crate::{Backend, Database};
@@ -194,7 +194,7 @@ impl Database {
     }
 
     /// 在分配容量或修改关联之前取得数据库写锁，跨实例保持同一顺序。
-    async fn lock_notifications(&self) -> Result<Transaction<'_, Any>> {
+    pub(crate) async fn lock_notifications(&self) -> Result<Transaction<'_, Any>> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("UPDATE notification_gate SET epoch=1-epoch WHERE id=1")
             .execute(&mut *tx)

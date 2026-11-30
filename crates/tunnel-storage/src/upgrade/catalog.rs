@@ -93,6 +93,14 @@ impl Catalog {
         self.0.keys().map(String::as_str)
     }
 
+    pub(super) fn columns(&self, name: &str) -> Result<impl Iterator<Item = (&str, &str)>> {
+        let table = self.0.get(name).context("迁移的数据库表缺失")?;
+        Ok(table
+            .columns
+            .iter()
+            .map(|column| (column.name.as_str(), column.data_type.as_str())))
+    }
+
     pub(super) fn validate(&self, ddl: &str, required: bool) -> Result<()> {
         let (name, fields) = table_definition(ddl)?;
         let Some(table) = self.0.get(name) else {

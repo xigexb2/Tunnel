@@ -2,7 +2,24 @@
 
 use super::{NotificationChannel, NotificationCipher};
 use crate::Database;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
+
+#[derive(Debug)]
+pub struct RewrapValidation {
+    channel_id: String,
+}
+
+impl std::fmt::Display for RewrapValidation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "渠道 {} 的密文或写入代次未通过验证",
+            self.channel_id
+        )
+    }
+}
+
+impl std::error::Error for RewrapValidation {}
 
 pub struct RewrapBatch {
     pub active_key_id: String,
@@ -42,11 +59,14 @@ impl Database {
                 .flatten(),
         };
         for row in rows {
-            let sealed = cipher
-                .rewrap(&row)
-                .with_context(|| format!("无法验证渠道 {} 的密文", row.id))?;
+            let invalid = || RewrapValidation {
+                channel_id: row.id.clone(),
+            };
+            let sealed = cipher.rewrap(&row).map_err(|_| invalid())?;
             let Some(sealed) = sealed else { continue };
-            ensure!(!verify_only, "渠道 {} 仍在使用历史密钥", row.id);
+            if verify_only {
+                return Err(invalid().into());
+            }
             // 原密文参与比较，避免两个迁移进程覆盖对方刚提交的密文
             let changed = sqlx::query(&self.sql(
                 "UPDATE notification_channels SET sealed_config=? WHERE owner=? AND id=? AND revision=? AND sealed_config=?",

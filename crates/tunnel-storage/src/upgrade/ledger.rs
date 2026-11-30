@@ -1,10 +1,14 @@
 //! 版本台账在首个 DDL 前提交待迁移记录，进程重启时按实际结构重放。
 
-use super::catalog::{Catalog, table_definition};
+use super::{
+    audit_width,
+    catalog::{Catalog, table_definition},
+    gateway,
+};
 use crate::{
     Backend, bandwidth, device_rotation, gateway_rotation, history, managed_bootstrap,
-    native_backends, notifications, private_access, protocol_catalog, public_ingress, resources,
-    row, schema, visitor_operations,
+    mappings::route_quota, material_rotation, native_backends, notifications, private_access,
+    protocol_catalog, public_ingress, resources, row, schema, visitor_operations,
 };
 use anyhow::{Context, Result, ensure};
 use sqlx::{AnyConnection, Connection, Row};
@@ -33,7 +37,14 @@ const V1: &[&str] = &[
     notifications::SCHEMA,
 ];
 const V2: &[&str] = &[managed_bootstrap::SCHEMA];
-const STEPS: &[&[&str]] = &[V1, V2];
+const V3: &[&str] = &[gateway::SCHEMA];
+const V4: &[&str] = &[material_rotation::SCHEMA];
+const V5: &[&str] = &[private_access::grants::SCHEMA];
+const V6: &[&str] = &[route_quota::SCHEMA];
+const V7: &[&str] = &[super::transfer::SCHEMA];
+const V8: &[&str] = &[crate::projects::SCHEMA];
+const V9: &[&str] = &[audit_width::DDL];
+const STEPS: &[&[&str]] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9];
 const TARGET: usize = STEPS.len();
 
 #[derive(Default)]
@@ -62,8 +73,19 @@ pub(super) async fn inspect(connection: &mut AnyConnection, backend: Backend) ->
     }
     for (index, step) in STEPS.iter().enumerate() {
         for ddl in statements(step) {
+            if table_definition(ddl)?.0 == audit_width::TABLE {
+                // 审计表只有一个当前结构，由台账状态选出 V1、V9 或可续跑的过渡状态
+                continue;
+            }
             catalog.validate(ddl, index < version.applied)?;
         }
+    }
+    if version.applied >= audit_width::VERSION {
+        catalog.validate(audit_width::DDL, true)?;
+    } else if version.pending && version.applied + 1 == audit_width::VERSION {
+        audit_width::validate_pending(&catalog)?;
+    } else {
+        catalog.validate(audit_width::legacy_ddl()?, version.applied > 0)?;
     }
     Ok(version)
 }
@@ -202,15 +224,19 @@ async fn run_step(
     step: &[&str],
 ) -> Result<()> {
     let current = Catalog::read(connection, backend).await?;
-    for ddl in statements(step) {
-        let (name, _) = table_definition(ddl)?;
-        if current.contains(name) {
-            current.validate(ddl, true)?;
-        } else {
-            sqlx::query(&dialect_ddl(backend, ddl))
-                .execute(&mut *connection)
-                .await
-                .with_context(|| format!("数据库升级步骤 {number} 创建表 {name} 失败"))?;
+    if number == audit_width::VERSION as i64 {
+        audit_width::apply(connection, backend, &current).await?;
+    } else {
+        for ddl in statements(step) {
+            let (name, _) = table_definition(ddl)?;
+            if current.contains(name) {
+                current.validate(ddl, true)?;
+            } else {
+                sqlx::query(&dialect_ddl(backend, ddl))
+                    .execute(&mut *connection)
+                    .await
+                    .with_context(|| format!("数据库升级步骤 {number} 创建表 {name} 失败"))?;
+            }
         }
     }
     let upgraded = Catalog::read(connection, backend).await?;
@@ -240,6 +266,20 @@ async fn run_step(
 
 fn checksum(step: &[&str]) -> String {
     tunnel_pki::fingerprint(step.concat().as_bytes())
+}
+
+pub(super) fn installed_statements() -> impl Iterator<Item = &'static str> {
+    STEPS
+        .iter()
+        .flat_map(|step| statements(step))
+        .filter(|ddl| {
+            !ddl.starts_with("CREATE TABLE IF NOT EXISTS operation_audit (")
+                || *ddl == audit_width::DDL
+        })
+}
+
+pub(super) fn is_internal_table(name: &str) -> bool {
+    name == LEDGER_TABLE
 }
 
 fn statements<'a>(step: &'a [&str]) -> impl Iterator<Item = &'a str> {

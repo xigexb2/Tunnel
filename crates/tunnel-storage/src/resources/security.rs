@@ -265,6 +265,15 @@ pub struct AccessPolicy {
 }
 
 impl AccessPolicy {
+    /// 停用的安全组与无放行规则的默认拒绝组共享此运行态表示。
+    pub fn denies_all_sources(&self) -> bool {
+        self.default == AccessAction::Deny
+            && self
+                .rules
+                .iter()
+                .all(|rule| rule.action == AccessAction::Deny)
+    }
+
     pub fn deny_all() -> Self {
         Self {
             rules: Vec::new(),

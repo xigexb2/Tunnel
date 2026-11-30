@@ -1,0 +1,106 @@
+//! 原生 TLS 长度帧与现有 WebSocket 共用控制消息及数据帧边界
+
+use super::Io;
+use futures_util::{Sink, SinkExt, Stream};
+use std::{
+    io,
+    pin::Pin,
+    task::{Context, Poll},
+};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{Bytes, Error, Message, protocol::CloseFrame},
+};
+use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use tunnel_protocol::MAX_FRAME;
+
+type Native = Framed<Box<dyn Io>, LengthDelimitedCodec>;
+
+enum Carrier {
+    WebSocket(Box<WebSocketStream<Box<dyn Io>>>),
+    Native(Native),
+}
+
+pub struct Socket(Carrier);
+
+impl Socket {
+    pub fn websocket(stream: WebSocketStream<Box<dyn Io>>) -> Self {
+        Self(Carrier::WebSocket(Box::new(stream)))
+    }
+
+    /// 长度前缀为四字节大端无符号整数，不计入载荷长度
+    pub fn native(stream: Box<dyn Io>) -> Self {
+        Self(Carrier::Native(
+            LengthDelimitedCodec::builder()
+                .max_frame_length(MAX_FRAME)
+                .new_framed(stream),
+        ))
+    }
+
+    pub async fn close(&mut self, frame: Option<CloseFrame>) -> Result<(), Error> {
+        match &mut self.0 {
+            Carrier::WebSocket(stream) => WebSocketStream::close(stream.as_mut(), frame).await,
+            Carrier::Native(_) => SinkExt::close(self).await,
+        }
+    }
+}
+
+impl Stream for Socket {
+    type Item = Result<Message, Error>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match &mut self.get_mut().0 {
+            Carrier::WebSocket(stream) => Pin::new(stream).poll_next(cx),
+            Carrier::Native(stream) => Pin::new(stream).poll_next(cx).map(|result| {
+                result.map(|result| {
+                    result
+                        .map(|chunk| Message::Binary(chunk.freeze()))
+                        .map_err(Error::Io)
+                })
+            }),
+        }
+    }
+}
+
+impl Sink<Message> for Socket {
+    type Error = Error;
+
+    fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        match &mut self.get_mut().0 {
+            Carrier::WebSocket(stream) => Pin::new(stream).poll_ready(cx),
+            Carrier::Native(stream) => {
+                <Native as Sink<Bytes>>::poll_ready(Pin::new(stream), cx).map_err(Error::Io)
+            }
+        }
+    }
+
+    fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Error> {
+        match &mut self.get_mut().0 {
+            Carrier::WebSocket(stream) => Pin::new(stream).start_send(message),
+            Carrier::Native(stream) => match message {
+                Message::Binary(payload) => Pin::new(stream).start_send(payload).map_err(Error::Io),
+                _ => Err(
+                    io::Error::new(io::ErrorKind::InvalidInput, "原生中继只接受二进制帧").into(),
+                ),
+            },
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        match &mut self.get_mut().0 {
+            Carrier::WebSocket(stream) => Pin::new(stream).poll_flush(cx),
+            Carrier::Native(stream) => {
+                <Native as Sink<Bytes>>::poll_flush(Pin::new(stream), cx).map_err(Error::Io)
+            }
+        }
+    }
+
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        match &mut self.get_mut().0 {
+            Carrier::WebSocket(stream) => Pin::new(stream).poll_close(cx),
+            Carrier::Native(stream) => {
+                <Native as Sink<Bytes>>::poll_close(Pin::new(stream), cx).map_err(Error::Io)
+            }
+        }
+    }
+}

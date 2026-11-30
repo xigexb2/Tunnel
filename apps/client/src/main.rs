@@ -103,9 +103,12 @@ enum Command {
     Provider {
         #[arg(long, required = true)]
         allow: Vec<SocketAddr>,
-        /// 独立中继地址，支持 WSS、QUIC 或 KCP
+        /// 独立中继地址，支持 WSS、QUIC、KCP、TCP/TLS 或 WS 内层 TLS
         #[arg(long)]
         relay_endpoint: String,
+        /// 提前认证的空闲工作连接数，0 关闭连接池
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=i64::from(forward::MAX_RELAY_POOL_SIZE)))]
+        relay_pool_size: u8,
     },
     /// 将本地应用转发到一条业务路径
     Visit {
@@ -237,6 +240,7 @@ async fn execute(cli: Cli) -> Result<()> {
         Command::Provider {
             allow,
             relay_endpoint,
+            relay_pool_size,
         } => {
             config::validate_endpoint(&relay_endpoint, true)?;
             config.dial.validate_relay(&relay_endpoint)?;
@@ -246,7 +250,10 @@ async fn execute(cli: Cli) -> Result<()> {
             }
             let (tx, _rx) = watch::channel(Arc::new(config.load()?));
             tokio::select! {
-                result = forward::service(config, tx, allow, Some(relay_endpoint)) => result,
+                result = forward::service(config, tx, allow, Some(forward::RelayOptions {
+                    endpoint: relay_endpoint,
+                    pool_size: relay_pool_size,
+                })) => result,
                 result = tokio::signal::ctrl_c() => Ok(result?),
             }
         }
@@ -264,7 +271,7 @@ async fn execute(cli: Cli) -> Result<()> {
             ensure!(listen.ip().is_loopback(), "访问代理仅允许绑定本机回环地址");
             let (tx, rx) = watch::channel(Arc::new(config.load()?));
             let mut business = config.clone();
-            config::validate_endpoint(&gateway_endpoint, false)?;
+            config::validate_gateway_endpoint(&gateway_endpoint)?;
             config::ensure_separate_endpoints(&config.endpoint, &gateway_endpoint)?;
             business.endpoint = gateway_endpoint;
             let kind = transport.transport();

@@ -1,5 +1,7 @@
 //! 网关轮换记录仅保存叶证书代次与操作状态
 
+pub mod material;
+
 use super::{Backend, Database};
 use anyhow::Result;
 use serde::Serialize;

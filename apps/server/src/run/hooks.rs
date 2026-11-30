@@ -2,11 +2,14 @@
 
 use anyhow::{Context, Result};
 use clap::Args;
-use std::{collections::BTreeSet, net::SocketAddr, time::Duration};
+use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, time::Duration};
 use tunnel_gateway::{HookChain, ServerHooks};
 
 #[derive(Args)]
 pub(super) struct HookArgs {
+    /// 控制和访问入口的 OIDC 策略文件，绑定签发者、受众和设备主体
+    #[arg(long, env = "XIGEXB_OIDC_SERVER_FILE", value_name = "FILE")]
+    oidc_server_file: Option<PathBuf>,
     /// 设备控制登录的回环 HTTP 钩子，可重复指定并依次执行
     #[arg(long, value_name = "IP:PORT")]
     device_login_hook: Vec<SocketAddr>,
@@ -71,7 +74,7 @@ impl HookArgs {
             self.work_connection_hook_max_inflight,
         )
         .context("工作连接钩子配置无效")?;
-        Ok(ServerHooks::new(login, heartbeat, work))
+        ServerHooks::new(login, heartbeat, work).with_oidc_file(self.oidc_server_file.as_deref())
     }
 }
 

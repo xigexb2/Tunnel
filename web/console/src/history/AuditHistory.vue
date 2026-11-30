@@ -11,6 +11,9 @@ const actionNames: Record<string, string> = {
   success: '登录成功', failure: '登录失败', connect: '建立连接', disconnect: '断开连接',
   update_job: '更新任务', run_job: '运行任务', mapping_bandwidth_saved: '修改映射限速',
   mapping_bw_saved: '修改映射限速', device_bw_saved: '修改设备默认限速',
+  mapping_quota_saved: '修改映射流量配额',
+  save_private_grant: '签发临时私有访问授权',
+  revoke_private_grant: '撤销临时私有访问授权',
   native_group_saved: '修改 TCP 负载组',
   protocol_label_save: '修改协议显示名称', protocol_label_reset: '恢复协议内置名称',
 }

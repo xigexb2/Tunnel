@@ -10,14 +10,18 @@ pub mod gateway_rotation;
 pub mod history;
 mod managed_bootstrap;
 mod mappings;
+pub use gateway_rotation::material as material_rotation;
 mod native_backends;
 pub mod notifications;
 mod private_access;
+pub mod projects;
+pub use private_access::grants::{GrantTarget, PrivateGrant, PrivateGrantInput};
 pub mod protocol_catalog;
 mod public_ingress;
 pub use private_access::authorize_private;
 mod resources;
 mod row;
+pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
 mod schema;
 mod upgrade;
 mod visitor_operations;
@@ -33,6 +37,8 @@ pub use resources::{
     PortPoolEntry, PortScope, SecurityChange, SecurityGroup, SecurityGroupImpact,
     SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
+pub use upgrade::gateway::{GATEWAY_LEASE_DURATION, GatewayElection, GatewayLease};
+pub use upgrade::transfer;
 pub use visitor_operations::{VisitorAccess, VisitorInput};
 
 use anyhow::{Result, ensure};
@@ -112,20 +118,34 @@ impl Database {
         path: &str,
         visitor: &str,
         kind: &str,
-    ) -> Result<Option<(Mapping, String)>> {
+        now: i64,
+    ) -> Result<Option<(Mapping, String, Option<i64>)>> {
         let row = sqlx::query(&self.sql(
-            "SELECT r.* FROM device_owners o INNER JOIN account_routes r ON r.owner=o.owner \
+            "SELECT r.*,g.expires_at AS grant_expiry FROM device_owners o \
+             INNER JOIN account_routes r ON r.owner=o.owner \
              LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=o.device \
+             LEFT JOIN private_access_grants g ON g.owner=r.owner AND g.path=r.path AND g.visitor=o.device \
+                 AND r.kind IN ('stcp','sudp','xtcp') \
              WHERE o.device=? AND r.path=? AND r.kind=? AND r.enabled=1 \
-               AND ((r.visitor=o.device AND COALESCE(a.enabled,1)=1) OR (a.additional=1 AND a.enabled=1))",
+               AND COALESCE(a.enabled,1)=1 AND ( \
+                   (g.visitor IS NULL AND (r.visitor=o.device OR a.additional=1)) OR \
+                   (g.revoked=0 AND g.starts_at<=? AND g.expires_at>?))",
         ))
         .bind(visitor)
         .bind(path)
         .bind(kind)
+        .bind(now)
+        .bind(now)
         .fetch_optional(&self.pool)
         .await?;
-        row.map(|row| Ok((Mapping::from_row(&row)?, row.try_get("owner")?)))
-            .transpose()
+        row.map(|row| {
+            Ok((
+                Mapping::from_row(&row)?,
+                row.try_get("owner")?,
+                row.try_get("grant_expiry")?,
+            ))
+        })
+        .transpose()
     }
 
     pub async fn toggle_mapping(&self, owner: &str, path: &str, enabled: bool) -> Result<bool> {
@@ -215,18 +235,30 @@ pub struct UdpPolicy {
 pub async fn create_mapping(db: &Database, owner: &str, row: &Mapping) -> Result<Option<String>> {
     validate_mapping(row)?;
     let mut tx = db.pool.begin().await?;
-    let result = sqlx::query(&db.sql("INSERT INTO account_routes(owner,path,label,kind,provider,visitor,target,enabled) SELECT ?,?,?,?,?,?,?,? FROM devices d JOIN device_owners o ON o.device=d.id WHERE d.id=? AND d.role='provider' AND o.owner=? AND EXISTS(SELECT 1 FROM devices v JOIN device_owners vo ON vo.device=v.id WHERE v.id=? AND v.role='visitor' AND vo.owner=?)"))
-        .bind(owner).bind(&row.path).bind(&row.label).bind(&row.kind).bind(&row.provider).bind(&row.visitor)
-        .bind(&row.target).bind(i64::from(row.enabled)).bind(&row.provider).bind(owner)
-        .bind(&row.visitor).bind(owner).execute(&mut *tx).await?;
-    ensure!(result.rows_affected() == 1, "设备不存在或角色不匹配");
-    let secret = if protocol::PrivateKind::from_name(&row.kind).is_some() {
-        Some(db.insert_private_access(&mut tx, owner, &row.path).await?)
-    } else {
-        None
-    };
+    let secret = db.insert_mapping(&mut tx, owner, row).await?;
     tx.commit().await?;
     Ok(secret)
+}
+
+impl Database {
+    async fn insert_mapping(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+        owner: &str,
+        row: &Mapping,
+    ) -> Result<Option<String>> {
+        let result = sqlx::query(&self.sql("INSERT INTO account_routes(owner,path,label,kind,provider,visitor,target,enabled) SELECT ?,?,?,?,?,?,?,? FROM devices d JOIN device_owners o ON o.device=d.id WHERE d.id=? AND d.role='provider' AND o.owner=? AND EXISTS(SELECT 1 FROM devices v JOIN device_owners vo ON vo.device=v.id WHERE v.id=? AND v.role='visitor' AND vo.owner=?)"))
+        .bind(owner).bind(&row.path).bind(&row.label).bind(&row.kind).bind(&row.provider).bind(&row.visitor)
+        .bind(&row.target).bind(i64::from(row.enabled)).bind(&row.provider).bind(owner)
+        .bind(&row.visitor).bind(owner).execute(&mut **tx).await?;
+        ensure!(result.rows_affected() == 1, "设备不存在或角色不匹配");
+        let secret = if protocol::PrivateKind::from_name(&row.kind).is_some() {
+            Some(self.insert_private_access(tx, owner, &row.path).await?)
+        } else {
+            None
+        };
+        Ok(secret)
+    }
 }
 
 pub fn validate_mapping(row: &Mapping) -> Result<()> {

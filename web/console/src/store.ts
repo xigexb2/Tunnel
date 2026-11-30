@@ -1,10 +1,12 @@
 import { defineStore } from 'pinia'
-import { ApiError, api, type Account, type Device, type Mapping, type Status } from './api'
+import { ApiError, api, setConsoleProject, type Account, type Device, type Mapping, type Project, type Status } from './api'
 
 export const useConsole = defineStore('console', {
   state: () => ({
     phase: 'loading' as 'loading' | 'login' | 'change' | 'ready' | 'error',
     account: null as Account | null,
+    projects: [] as Project[],
+    project: undefined as string | undefined,
     accounts: [] as Account[],
     status: { online: 0, upload: '0', download: '0' } as Status,
     devices: [] as Device[],
@@ -12,12 +14,23 @@ export const useConsole = defineStore('console', {
   }),
   actions: {
     clear() {
+      setConsoleProject(undefined)
       this.account = null
+      this.projects = []
+      this.project = undefined
       this.accounts = []
       this.devices = []
       this.mappings = []
       this.status = { online: 0, upload: '0', download: '0' }
       this.phase = 'login'
+    },
+    selectProject(id: string | undefined) {
+      if (id === this.project) return
+      setConsoleProject(id)
+      this.project = id
+      this.devices = []
+      this.mappings = []
+      this.status = { online: 0, upload: '0', download: '0' }
     },
     async refresh() {
       try {
@@ -27,12 +40,16 @@ export const useConsole = defineStore('console', {
           Object.assign(this, { account, phase: 'change' })
           return
         }
+        const projects = await api<Project[]>('/projects')
+        if (this.project && !projects.some(item => item.id === this.project)) this.selectProject(undefined)
+        const scope = this.project
         const [status, devices, mappings, accounts] = await Promise.all([
           api<Status>('/status'), api<Device[]>('/devices'), api<Mapping[]>('/mappings'),
-          account.role === 'admin' ? api<Account[]>('/accounts') : Promise.resolve([] as Account[]),
+          account.role === 'admin' && !scope ? api<Account[]>('/accounts') : Promise.resolve([] as Account[]),
         ])
-        Object.assign(this, { account, accounts, status, devices, mappings, phase: 'ready' })
+        if (scope === this.project) Object.assign(this, { account, accounts, status, devices, mappings, projects, phase: 'ready' })
       } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
         if (error instanceof ApiError && error.status === 401) this.clear()
         else {
           if (this.phase === 'loading') this.phase = 'error'

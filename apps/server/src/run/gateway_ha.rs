@@ -1,0 +1,192 @@
+//! 网关只在持有运行租约时监听，存量套接字与失去租约的进程一起关闭
+
+mod watchdog;
+
+use crate::{DatabaseArgs, Driver};
+use anyhow::{Context, Result, ensure};
+use std::{
+    future::Future,
+    pin::Pin,
+    time::{Duration, Instant},
+};
+use tokio::{task::JoinHandle, time};
+use tunnel_storage::{Database, GATEWAY_LEASE_DURATION, GatewayElection, GatewayLease};
+use watchdog::Watchdog;
+
+const CLAIM_RETRY: Duration = Duration::from_secs(1);
+const RENEW_INTERVAL: Duration = Duration::from_secs(2);
+const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
+// 从请求发出时计时，留出数据库和本机时钟误差及进程退出的余量
+const LOCAL_LEASE: Duration = GATEWAY_LEASE_DURATION.saturating_sub(Duration::from_secs(3));
+
+#[derive(clap::Args)]
+pub(super) struct Args {
+    /// 共享数据库中的候选网关名称，配置后等待取得运行权再开放入口
+    #[arg(long, env = "XIGEXB_GATEWAY_NODE_ID", value_parser = node_id)]
+    gateway_node_id: Option<String>,
+}
+
+pub(crate) struct LeaseGuard {
+    renewal: JoinHandle<()>,
+    _watchdog: Watchdog,
+    election: GatewayElection,
+    lease: GatewayLease,
+}
+
+impl Args {
+    pub(super) async fn open(
+        self,
+        config: DatabaseArgs,
+        gateway_lease: &mut Option<LeaseGuard>,
+        mut shutdown: Pin<&mut impl Future<Output = Result<()>>>,
+    ) -> Result<Option<Database>> {
+        let node = self.gateway_node_id;
+        ensure!(
+            node.is_none() || !matches!(config.database, Driver::Sqlite),
+            "主备候选网关需要 PostgreSQL 或 MySQL"
+        );
+        let mut db = tokio::select! {
+            result = shutdown.as_mut() => {
+                result?;
+                return Ok(None);
+            }
+            result = config.open() => result?,
+        };
+        let election = tokio::select! {
+            result = shutdown.as_mut() => {
+                result?;
+                return Ok(None);
+            }
+            result = time::timeout(QUERY_TIMEOUT, db.gateway_election()) => {
+                result.context("初始化网关租约超时")??
+            }
+        };
+        let Some(election) = election else {
+            return Ok(Some(db));
+        };
+        let label = node.as_deref().unwrap_or("standalone");
+        let mut waiting = false;
+        let (lease, deadline) = loop {
+            let started = Instant::now();
+            let attempt = tokio::select! {
+                result = shutdown.as_mut() => {
+                    result?;
+                    return Ok(None);
+                }
+                result = time::timeout(QUERY_TIMEOUT, election.claim()) => result,
+            }
+            .context("请求网关租约超时");
+            let outcome = attempt.and_then(|result| result);
+            match outcome {
+                Ok(Some(lease)) => break (lease, started + LOCAL_LEASE),
+                Ok(None) if node.is_none() => anyhow::bail!("数据库已有运行网关或仍在迁移运行权"),
+                Err(error) if node.is_none() => return Err(error),
+                result if !waiting => {
+                    if let Err(error) = result {
+                        tracing::warn!(gateway_node = label, %error, "等待网关数据库租约");
+                    } else {
+                        tracing::info!(gateway_node = label, "等待当前网关释放运行权");
+                    }
+                    waiting = true;
+                }
+                _ => {}
+            }
+            tokio::select! {
+                result = shutdown.as_mut() => {
+                    result?;
+                    return Ok(None);
+                }
+                _ = time::sleep(CLAIM_RETRY) => {}
+            }
+        };
+        let watchdog = Watchdog::start(deadline)?;
+        let renewal = tokio::spawn(renew(
+            election.clone(),
+            lease.clone(),
+            watchdog.handle(),
+            label.to_owned(),
+        ));
+        *gateway_lease = Some(LeaseGuard {
+            renewal,
+            _watchdog: watchdog,
+            election,
+            lease: lease.clone(),
+        });
+        db.enter_gateway(&lease).await?;
+        tracing::info!(
+            gateway_node = label,
+            gateway_generation = lease.generation(),
+            "取得网关运行权"
+        );
+        Ok(Some(db))
+    }
+}
+
+impl LeaseGuard {
+    pub(crate) fn release(self) {
+        let result = (|| -> Result<()> {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime
+                .block_on(async {
+                    time::timeout(QUERY_TIMEOUT, self.election.release(&self.lease)).await
+                })
+                .context("释放网关运行权超时")?
+        })();
+        if let Err(error) = result {
+            tracing::warn!(%error, "未能提前释放网关运行权，等待租约到期");
+        }
+    }
+}
+
+impl Drop for LeaseGuard {
+    fn drop(&mut self) {
+        self.renewal.abort();
+    }
+}
+
+async fn renew(
+    election: GatewayElection,
+    lease: GatewayLease,
+    watchdog: watchdog::Handle,
+    node: String,
+) {
+    let mut interval = time::interval_at(time::Instant::now() + RENEW_INTERVAL, RENEW_INTERVAL);
+    interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+    let mut degraded = false;
+    loop {
+        interval.tick().await;
+        let started = Instant::now();
+        match time::timeout(QUERY_TIMEOUT, election.renew(&lease)).await {
+            Ok(Ok(true)) => {
+                watchdog.advance(started + LOCAL_LEASE);
+                degraded = false;
+            }
+            Ok(Ok(false)) => {
+                watchdog.invalidate();
+                return;
+            }
+            _ if !degraded => {
+                tracing::warn!(
+                    gateway_node = node,
+                    gateway_generation = lease.generation(),
+                    "网关暂时无法续租"
+                );
+                degraded = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn node_id(value: &str) -> Result<String> {
+    ensure!(
+        (1..=64).contains(&value.len())
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')),
+        "候选网关名称须为 1 至 64 位字母、数字、点、中划线或下划线"
+    );
+    Ok(value.to_owned())
+}

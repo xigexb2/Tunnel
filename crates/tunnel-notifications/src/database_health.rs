@@ -168,12 +168,10 @@ async fn direct(worker: &NotificationWorker, target: &Target, active: bool) -> S
     };
     let mut smtp = SmtpProgress::default();
     if !matches!(
-        timeout(
-            SEND_DEADLINE,
-            worker.send_channel(&target.channel, &notice, &mut smtp)
-        )
-        .await,
-        Ok(SendResult::Success)
+        worker
+            .send_channel(&target.channel, &notice, &mut smtp, SEND_DEADLINE)
+            .await,
+        SendResult::Success
     ) {
         tracing::warn!("数据库健康通知未确认收到");
     }

@@ -204,7 +204,7 @@ pub(super) fn resolve_secrets(visitors: &mut [VisitorInput], base: &Path) {
     }
 }
 
-async fn read_private_key(path: &Path) -> Result<String> {
+pub(super) async fn read_private_key(path: &Path) -> Result<String> {
     ensure!(
         tokio::fs::metadata(path).await?.is_file(),
         "访问密钥必须存放在普通文件"

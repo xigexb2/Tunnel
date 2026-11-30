@@ -40,6 +40,7 @@ impl State {
     /// 监听入口开始受理访问前恢复持久化带宽策略
     pub async fn restore_route_bandwidth(&self) -> anyhow::Result<()> {
         self.restore_provider_bandwidth().await?;
+        self.restore_route_quotas().await?;
         let (mut owner, mut path) = (String::new(), String::new());
         loop {
             let entries = self.db.mapping_bandwidth_page(&owner, &path).await?;

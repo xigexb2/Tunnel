@@ -64,6 +64,32 @@ impl FromRow<'_, AnyRow> for VisitorAccess {
 }
 
 impl Database {
+    /// 为诊断选择未吊销的授权访问设备，用于监听配置与设备授权变更。
+    pub async fn diagnostic_visitor(
+        &self,
+        owner: &str,
+        path: &str,
+        now: i64,
+    ) -> Result<Option<(String, i64)>> {
+        Ok(sqlx::query_as(&self.sql(
+            "SELECT d.id,COALESCE(g.expires_at,0) FROM account_routes r JOIN device_owners o ON o.owner=r.owner \
+             JOIN devices d ON d.id=o.device AND d.role='visitor' \
+             LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=d.id \
+             LEFT JOIN private_access_grants g ON g.owner=r.owner AND g.path=r.path AND g.visitor=d.id \
+                 AND r.kind IN ('stcp','sudp','xtcp') \
+             WHERE r.owner=? AND r.path=? AND COALESCE(a.enabled,1)=1 AND ( \
+                 (g.visitor IS NULL AND (r.visitor=d.id OR a.additional=1)) OR \
+                 (g.revoked=0 AND g.starts_at<=? AND g.expires_at>?)) \
+             AND NOT EXISTS(SELECT 1 FROM device_revocations v WHERE v.device=d.id) ORDER BY d.id LIMIT 1",
+        ))
+        .bind(owner)
+        .bind(path)
+        .bind(now)
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     pub async fn visitor_access_list(&self, owner: &str) -> Result<Vec<VisitorAccess>> {
         // 两段查询各自使用所属账号索引，组合后保留既有默认访问者。
         let primary: Vec<VisitorAccess> = sqlx::query_as(&self.sql(
@@ -166,11 +192,23 @@ impl Database {
         device: &str,
     ) -> Result<bool> {
         validate_path(path)?;
+        let mut tx = self.pool.begin().await?;
         let result = sqlx::query(&self.sql(
             "DELETE FROM visitor_access WHERE owner=? AND path=? AND visitor=? AND additional=1 \
              AND EXISTS(SELECT 1 FROM account_routes r WHERE r.owner=? AND r.path=? AND r.visitor<>?)",
         )).bind(owner).bind(path).bind(device)
-            .bind(owner).bind(path).bind(device).execute(&self.pool).await?;
+            .bind(owner).bind(path).bind(device).execute(&mut *tx).await?;
+        if result.rows_affected() != 0 {
+            sqlx::query(&self.sql(
+                "UPDATE private_access_grants SET revoked=1 WHERE owner=? AND path=? AND visitor=?",
+            ))
+            .bind(owner)
+            .bind(path)
+            .bind(device)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
 }

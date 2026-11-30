@@ -27,6 +27,7 @@ pub(crate) fn router() -> Router<Arc<State>> {
         )
         .route("/api/v1/gateway-rotation/{id}", get(operation))
         .route("/api/v1/gateway-rotation/{id}/actions", post(action))
+        .merge(super::material::router())
 }
 
 #[derive(Deserialize)]
@@ -75,9 +76,9 @@ async fn status(
         "transport_token": transport_token.snapshot(),
         "capabilities": [
             {"resource": "gateway_leaf", "mode": "automatic_and_manual", "reason": "本地 CA 签发，新建立的网关连接使用新证书"},
-            {"resource": "intermediate_ca", "mode": "manual_external", "reason": "使用 server stage-pki 导入后继中间 CA，再重启服务端切换签发"},
-            {"resource": "trust_root", "mode": "manual_external", "reason": "使用 server stage-pki 准备重叠信任包，分发后协调设备切换"},
-            {"resource": "wrapping_key", "mode": "manual_external", "reason": "部署版本化密钥环后，使用 server rewrap-notification-keys 分批迁移并预检撤旧"},
+            {"resource": "intermediate_ca", "mode": "managed_workflow", "reason": "外部签发部署可预检后继 CA，重启后核对实际签发代次"},
+            {"resource": "trust_root", "mode": "managed_workflow", "reason": "准备重叠信任包、协调分发与设备换证后再撤旧"},
+            {"resource": "wrapping_key", "mode": "managed_workflow", "reason": "加载新密钥环后分批迁移并验证在库密文的写入代次"},
             {"resource": "external_credentials", "mode": "manual_external", "reason": "依赖外部服务的凭据更换和验证能力"},
             {"resource": "console_password", "mode": "self_service", "reason": "可在账号页手动改密，自动改密需要独立登录或恢复渠道"}
         ]
@@ -212,7 +213,7 @@ async fn load_operation(state: &State, id: &str) -> Result<GatewayRotationOperat
         .ok_or(ApiError(StatusCode::NOT_FOUND, "轮换记录不存在"))
 }
 
-async fn verify_admin(
+pub(super) async fn verify_admin(
     state: &State,
     headers: &HeaderMap,
     password: String,
@@ -241,7 +242,7 @@ async fn verify_admin(
     Ok(account.username)
 }
 
-fn validate_key(key: &str) -> Result<(), ApiError> {
+pub(super) fn validate_key(key: &str) -> Result<(), ApiError> {
     if !(8..=80).contains(&key.len())
         || !key
             .bytes()

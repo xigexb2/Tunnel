@@ -1,5 +1,7 @@
 //! 服务端控制会话和工作连接的同步 HTTP 准入决策
 
+mod oidc;
+
 use anyhow::{Result, ensure};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -27,6 +29,7 @@ pub struct ServerHooks {
     device_login: HookChain,
     heartbeat: HookChain,
     work_connection: HookChain,
+    oidc: Option<Arc<oidc::Verifier>>,
 }
 
 /// 单类事件的固定回环端点、总时限及并发额度
@@ -65,6 +68,10 @@ pub(crate) enum WorkTransport {
     Wss,
     Quic,
     Kcp,
+    #[serde(rename = "tcp_tls")]
+    TcpTls,
+    #[serde(rename = "ws_tls")]
+    WsTls,
 }
 
 impl Event {
@@ -201,7 +208,21 @@ impl ServerHooks {
             device_login,
             heartbeat,
             work_connection,
+            oidc: None,
         }
+    }
+
+    /// 载入由设备身份和发行方共同约束的 OIDC 验证策略
+    pub fn with_oidc_file(mut self, file: Option<&std::path::Path>) -> Result<Self> {
+        self.oidc = file.map(oidc::Verifier::load).transpose()?.map(Arc::new);
+        Ok(self)
+    }
+
+    pub(crate) fn oidc_expires(&self, token: Option<&str>, device: &str) -> Result<Option<i64>> {
+        self.oidc
+            .as_ref()
+            .map(|verifier| verifier.verify(token, device))
+            .transpose()
     }
 
     /// 仅安装设备登录决策链

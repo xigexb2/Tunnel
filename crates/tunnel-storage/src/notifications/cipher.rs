@@ -18,6 +18,7 @@ const MAX_KEY_ID: usize = 32;
 pub struct NotificationCipher {
     active: String,
     keys: BTreeMap<String, LessSafeKey>,
+    key_fingerprints: BTreeMap<String, String>,
     legacy: Option<String>,
     versioned: bool,
 }
@@ -45,9 +46,10 @@ impl NotificationCipher {
             return Ok(None);
         };
         let active = "legacy".to_owned();
-        let key = decode_key(&read_key_file(Path::new(&path), 128)?)?;
+        let (key, fingerprint) = decode_key(&read_key_file(Path::new(&path), 128)?)?;
         Ok(Some(Self {
             keys: BTreeMap::from([(active.clone(), key)]),
+            key_fingerprints: BTreeMap::from([(active.clone(), fingerprint)]),
             legacy: Some(active.clone()),
             active,
             versioned: false,
@@ -56,7 +58,13 @@ impl NotificationCipher {
 
     /// 加载部署时发布的双读单写密钥配置，旧密文只使用明确定义的兼容密钥
     pub fn from_keyring(path: &Path) -> Result<Self> {
+        Self::from_keyring_snapshot(path).map(|(cipher, _)| cipher)
+    }
+
+    /// 返回已解析密钥环与其文件指纹，发布前用同一个指纹绑定精确内容
+    pub fn from_keyring_snapshot(path: &Path) -> Result<(Self, String)> {
         let contents = read_key_file(path, 4096)?;
+        let snapshot = tunnel_pki::fingerprint(contents.as_bytes());
         let ring: KeyRing =
             serde_json::from_str(&contents).map_err(|_| anyhow!("通知密钥环 JSON 无效"))?;
         ensure!(
@@ -72,20 +80,62 @@ impl NotificationCipher {
             "生效或兼容密钥编号不在通知密钥环中"
         );
         let mut keys = BTreeMap::new();
+        let mut key_fingerprints = BTreeMap::new();
         for (id, secret) in ring.keys {
             ensure!(valid_id(&id), "通知密钥编号无效");
-            keys.insert(id, decode_key(&secret)?);
+            let (key, fingerprint) = decode_key(&secret)?;
+            key_fingerprints.insert(id.clone(), fingerprint);
+            keys.insert(id, key);
         }
-        Ok(Self {
-            active: ring.active,
-            keys,
-            legacy: ring.legacy,
-            versioned: true,
-        })
+        Ok((
+            Self {
+                active: ring.active,
+                keys,
+                key_fingerprints,
+                legacy: ring.legacy,
+                versioned: true,
+            },
+            snapshot,
+        ))
     }
 
-    pub(super) fn active_id(&self) -> &str {
+    /// 新写入代次保留现有读密钥。撤旧时写入代次固定，执行器另行核对存量密文
+    pub fn check_successor(&self, candidate: &Self) -> Result<bool> {
+        ensure!(
+            self.versioned && candidate.versioned,
+            "后继密钥环必须支持版本化"
+        );
+        let retirement = self.active == candidate.active;
+        let (subset, superset) = if retirement {
+            (&candidate.key_fingerprints, &self.key_fingerprints)
+        } else {
+            (&self.key_fingerprints, &candidate.key_fingerprints)
+        };
+        ensure!(
+            subset.len() < superset.len()
+                && subset
+                    .iter()
+                    .all(|(id, fingerprint)| superset.get(id) == Some(fingerprint)),
+            "后继密钥环改变了仍在使用的密钥"
+        );
+        ensure!(
+            if retirement {
+                candidate.legacy.is_none() || candidate.legacy == self.legacy
+            } else {
+                !self.keys.contains_key(&candidate.active) && candidate.legacy == self.legacy
+            },
+            "后继密钥环的生效代次或兼容密钥无效"
+        );
+        Ok(retirement)
+    }
+
+    /// 仅公开配置代次标识，密钥字节始终留在加密边界内
+    pub fn active_id(&self) -> &str {
         &self.active
+    }
+
+    pub fn versioned_key_count(&self) -> Option<usize> {
+        self.versioned.then_some(self.keys.len())
     }
 
     pub fn seal(&self, channel: &NotificationChannel, config: &Value) -> Result<String> {
@@ -217,11 +267,11 @@ fn read_key_file(path: &Path, max: u64) -> Result<String> {
     Ok(contents)
 }
 
-fn decode_key(encoded: &str) -> Result<LessSafeKey> {
+fn decode_key(encoded: &str) -> Result<(LessSafeKey, String)> {
     let raw = URL_SAFE_NO_PAD
         .decode(encoded.trim())
         .map_err(|_| anyhow!("通知密钥必须使用无填充 Base64 URL 安全编码"))?;
     let key =
         UnboundKey::new(&AES_256_GCM, &raw).map_err(|_| anyhow!("通知密钥解码后须为 32 字节"))?;
-    Ok(LessSafeKey::new(key))
+    Ok((LessSafeKey::new(key), tunnel_pki::fingerprint(&raw)))
 }

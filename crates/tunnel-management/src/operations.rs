@@ -16,11 +16,17 @@ use tunnel_protocol::PrivateKind;
 use tunnel_session::State;
 use tunnel_storage::VisitorInput;
 
+mod link_diagnostics;
+
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/visitors", get(visitors).put(save).delete(remove))
         .route("/api/v1/visitors/config", get(export))
         .route("/api/v1/proxy-diagnostics", get(diagnostics))
+        .route(
+            "/api/v1/proxy-diagnostics/link",
+            get(link_diagnostics::inspect).post(link_diagnostics::probe),
+        )
 }
 
 #[derive(Deserialize)]

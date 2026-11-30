@@ -28,19 +28,21 @@ impl FromRow<'_, AnyRow> for Account {
 impl Database {
     pub async fn account(&self, username: &str) -> Result<Option<Account>> {
         Ok(
-            sqlx::query_as(&self.sql("SELECT * FROM accounts WHERE username=?"))
-                .bind(username)
-                .fetch_optional(&self.pool)
-                .await?,
+            sqlx::query_as(
+                &self.sql("SELECT * FROM accounts WHERE username=? AND role<>'project'"),
+            )
+            .bind(username)
+            .fetch_optional(&self.pool)
+            .await?,
         )
     }
 
     pub async fn accounts(&self) -> Result<Vec<Account>> {
-        Ok(
-            sqlx::query_as("SELECT * FROM accounts ORDER BY username LIMIT 500")
-                .fetch_all(&self.pool)
-                .await?,
+        Ok(sqlx::query_as(
+            "SELECT * FROM accounts WHERE role<>'project' ORDER BY username LIMIT 500",
         )
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     pub async fn create_account(

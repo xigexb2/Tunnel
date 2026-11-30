@@ -3,6 +3,7 @@
 mod metrics;
 mod run;
 mod ssh_gateway;
+mod transfer;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -84,6 +85,8 @@ enum Command {
     Run(Box<RunArgs>),
     /// 启动只接受授权反向 TCP 转发的 SSH 网关
     ServeSshGateway(ssh_gateway::SshGatewayArgs),
+    /// 在停写窗口把业务数据迁移到不同的数据库引擎
+    MigrateDatabase(transfer::Args),
 }
 
 #[derive(Clone, ValueEnum)]
@@ -93,8 +96,7 @@ enum PkiPhase {
     Retire,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let Cli { log, command } = Cli::parse();
     let (log_name, long_running) = match &command {
         Command::Run(_) => ("server.log", true),
@@ -102,10 +104,21 @@ async fn main() -> Result<()> {
         _ => ("server.log", false),
     };
     let log = log.init(log_name, long_running)?;
-    log.finish(execute(command).await)
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("启动服务运行时失败")?;
+    let mut gateway_lease = None;
+    let result = runtime.block_on(execute(command, &mut gateway_lease));
+    // 等所有异步连接结束后，才允许备节点提前接管
+    drop(runtime);
+    if let Some(lease) = gateway_lease {
+        lease.release();
+    }
+    log.finish(result)
 }
 
-async fn execute(command: Command) -> Result<()> {
+async fn execute(command: Command, gateway_lease: &mut Option<run::LeaseGuard>) -> Result<()> {
     match command {
         Command::InitPki { pki, offline_root } => pki::initialize(&pki, &offline_root),
         Command::IssueEnrollmentCertificate {
@@ -191,8 +204,9 @@ async fn execute(command: Command) -> Result<()> {
                 .context("管理员已存在或初始化失败")?;
             Ok(())
         }
-        Command::Run(args) => run::run(*args).await,
+        Command::Run(args) => run::run(*args, gateway_lease).await,
         Command::ServeSshGateway(args) => ssh_gateway::serve(args).await,
+        Command::MigrateDatabase(args) => transfer::run(args).await,
     }
 }
 
@@ -212,7 +226,7 @@ struct DatabaseArgs {
 }
 
 impl DatabaseArgs {
-    async fn open(self) -> Result<Database> {
+    async fn open(&self) -> Result<Database> {
         match self.database {
             Driver::Sqlite => tunnel_storage_sqlite::open(&self.data).await,
             Driver::Postgres => {

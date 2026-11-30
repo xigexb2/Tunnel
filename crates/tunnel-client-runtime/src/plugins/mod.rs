@@ -8,6 +8,7 @@ mod socks5;
 mod static_file;
 mod tls_raw;
 mod unix_domain_socket;
+pub mod virtual_net;
 
 pub use http_proxy::HttpProxy;
 pub use reverse_http::{ReverseHttp, ReverseHttpTls, ReverseListenerTls};

@@ -1,0 +1,138 @@
+//! 私有映射的定时授权保留撤销状态，过期后也禁止回落到长期授权
+
+use crate::{Backend, Database};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
+use tunnel_protocol::validate_path;
+
+pub(crate) const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS private_access_grants (
+    owner VARCHAR(40) NOT NULL, path VARCHAR(128) NOT NULL, visitor VARCHAR(36) NOT NULL,
+    starts_at BIGINT NOT NULL, expires_at BIGINT NOT NULL,
+    revoked BIGINT NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
+    PRIMARY KEY(owner,path,visitor),
+    FOREIGN KEY(owner,path) REFERENCES account_routes(owner,path) ON DELETE CASCADE,
+    FOREIGN KEY(visitor) REFERENCES devices(id)
+);
+"#;
+
+const MAX_DURATION: i64 = 7 * 24 * 3600;
+const MAX_DELAY: i64 = 30 * 24 * 3600;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantTarget {
+    pub path: String,
+    pub device: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateGrantInput {
+    pub target: GrantTarget,
+    pub starts_at: i64,
+    pub expires_at: i64,
+}
+
+#[derive(FromRow, Serialize)]
+pub struct PrivateGrant {
+    pub device: String,
+    pub starts_at: i64,
+    pub expires_at: i64,
+    revoked: i64,
+}
+
+impl PrivateGrant {
+    pub fn status(&self, now: i64) -> &'static str {
+        if self.revoked != 0 {
+            "revoked"
+        } else if now >= self.expires_at {
+            "expired"
+        } else if now < self.starts_at {
+            "scheduled"
+        } else {
+            "active"
+        }
+    }
+}
+
+impl Database {
+    pub async fn private_grants(&self, owner: &str, path: &str) -> Result<Vec<PrivateGrant>> {
+        validate_path(path)?;
+        Ok(sqlx::query_as(&self.sql(
+            "SELECT visitor AS device,starts_at,expires_at,revoked FROM private_access_grants \
+             WHERE owner=? AND path=? ORDER BY visitor LIMIT 500",
+        ))
+        .bind(owner)
+        .bind(path)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// 由管理面在映射写锁下签发，并在释放锁之前撤回该设备的旧连接
+    pub async fn save_private_grant(
+        &self,
+        owner: &str,
+        input: &PrivateGrantInput,
+        now: i64,
+    ) -> Result<bool> {
+        validate_path(&input.target.path)?;
+        ensure!(
+            input.starts_at >= now.saturating_sub(60)
+                && input.starts_at <= now.saturating_add(MAX_DELAY)
+                && input.expires_at > now
+                && (1..=MAX_DURATION).contains(&input.expires_at.saturating_sub(input.starts_at)),
+            "授权须在未来 30 天内开始且有效期为 1 秒至 7 天"
+        );
+        let mut tx = self.pool.begin().await?;
+        let eligible = sqlx::query_scalar::<_, String>(&self.sql(
+            "SELECT d.id FROM account_routes r \
+             JOIN device_owners o ON o.owner=r.owner \
+             JOIN devices d ON d.id=o.device AND d.role='visitor' \
+             LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=d.id \
+             WHERE r.owner=? AND r.path=? AND d.id=? AND r.kind IN ('stcp','sudp','xtcp') \
+               AND COALESCE(a.enabled,1)=1 \
+               AND NOT EXISTS(SELECT 1 FROM device_revocations v WHERE v.device=d.id)",
+        ))
+        .bind(owner)
+        .bind(&input.target.path)
+        .bind(&input.target.device)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if eligible.is_none() {
+            return Ok(false);
+        }
+        let sql = self.sql(match self.backend {
+            Backend::Mysql => "INSERT INTO private_access_grants(owner,path,visitor,starts_at,expires_at,revoked) \
+                VALUES(?,?,?,?,?,0) ON DUPLICATE KEY UPDATE starts_at=VALUES(starts_at), \
+                expires_at=VALUES(expires_at),revoked=0",
+            Backend::Sqlite | Backend::Postgres => "INSERT INTO private_access_grants(owner,path,visitor,starts_at,expires_at,revoked) \
+                VALUES(?,?,?,?,?,0) ON CONFLICT(owner,path,visitor) DO UPDATE SET \
+                starts_at=excluded.starts_at,expires_at=excluded.expires_at,revoked=0",
+        });
+        sqlx::query(&sql)
+            .bind(owner)
+            .bind(&input.target.path)
+            .bind(&input.target.device)
+            .bind(input.starts_at)
+            .bind(input.expires_at)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn revoke_private_grant(&self, owner: &str, target: &GrantTarget) -> Result<bool> {
+        validate_path(&target.path)?;
+        let result = sqlx::query(&self.sql(
+            "UPDATE private_access_grants SET revoked=1 WHERE owner=? AND path=? AND visitor=? AND revoked=0",
+        ))
+        .bind(owner)
+        .bind(&target.path)
+        .bind(&target.device)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() != 0)
+    }
+}

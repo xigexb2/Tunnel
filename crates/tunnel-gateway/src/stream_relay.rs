@@ -1,0 +1,227 @@
+//! TCP/TLS 与 WS 内层 TLS 工作中继的分离监听及限额
+
+use super::{
+    ServerHooks, Tls, WorkOrigin, WorkTransport, bind, datagram_relay::RelayStream, device_stream,
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    task::JoinSet,
+    time::timeout,
+};
+use tokio_rustls::TlsAcceptor;
+use tokio_tungstenite::{
+    accept_hdr_async_with_config,
+    tungstenite::{
+        handshake::server::{ErrorResponse, Request as HttpRequest, Response as HttpResponse},
+        http::{HeaderMap, HeaderValue, StatusCode, header::AUTHORIZATION},
+    },
+};
+use tunnel_pki as pki;
+use tunnel_protocol::{PEER_GENERATION, RELAY, Request, relay_auth};
+use tunnel_session::{DeviceUse, State};
+use tunnel_storage::{self as store, Device};
+use tunnel_transport::{self as wire, Io, Socket, TransportTokenGate, WsByteStream};
+
+const PREAUTH_LIMIT: usize = 128;
+const STREAM_LIMIT: usize = 1024;
+const TLS_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub struct StreamRelayListeners {
+    tcp_tls: Option<TcpListener>,
+    ws_tls: Option<TcpListener>,
+}
+
+impl StreamRelayListeners {
+    pub async fn bind(tcp_tls: Option<SocketAddr>, ws_tls: Option<SocketAddr>) -> Result<Self> {
+        Ok(Self {
+            tcp_tls: bind_listener(tcp_tls, "TCP/TLS 工作中继").await?,
+            ws_tls: bind_listener(ws_tls, "WS 内层 TLS 工作中继").await?,
+        })
+    }
+
+    pub async fn run(
+        self,
+        state: Arc<State>,
+        mut config: watch::Receiver<Tls>,
+        token: TransportTokenGate,
+        hooks: ServerHooks,
+    ) -> Result<()> {
+        let preauth_slots = Arc::new(Semaphore::new(PREAUTH_LIMIT));
+        let work_slots = Arc::new(Semaphore::new(STREAM_LIMIT));
+        let mut tasks = JoinSet::new();
+        let mut tls = relay_tls(&config.borrow());
+        loop {
+            tokio::select! {
+                changed = config.changed() => {
+                    changed.context("中继证书发布通道已结束")?;
+                    tls = relay_tls(&config.borrow_and_update());
+                }
+                result = accept(&self.tcp_tls, &self.ws_tls) => {
+                    let (tcp, source, transport) = result?;
+                    let Ok(preauth) = preauth_slots.clone().try_acquire_owned() else { continue; };
+                    let Ok(permit) = work_slots.clone().try_acquire_owned() else { continue; };
+                    let state = state.clone();
+                    let tls = tls.clone();
+                    let token = token.clone();
+                    let hooks = hooks.clone();
+                    tasks.spawn(async move {
+                        let outcome = async {
+                            wire::tune_tcp(&tcp);
+                            let session = timeout(TLS_TIMEOUT, authenticate(tcp, &state, &tls, &token, transport, permit)).await??;
+                            drop(preauth);
+                            let mut socket = session.socket;
+                            let Request::Bind { ticket } = wire::receive(&mut socket).await? else {
+                                bail!("原生中继只接受工作连接绑定");
+                            };
+                            ensure!(token.authorizes(&session.authorization), "中继认证已经失效");
+                            ensure!(pki::now() < session.expires && !session.device_use.is_revoked(), "中继设备认证已经失效");
+                            bind(state, socket, session.device, &session.fingerprint, ticket,
+                                (session.expires, session.device_use),
+                                WorkOrigin { hooks: &hooks, source, transport },
+                            ).await
+                        }.await;
+                        if let Err(error) = outcome {
+                            tracing::debug!(%error, "原生中继连接已结束");
+                        }
+                    });
+                }
+                Some(result) = tasks.join_next() => if let Err(error) = result {
+                    tracing::error!(%error, "原生中继任务异常退出");
+                },
+            }
+        }
+    }
+}
+
+fn relay_tls(tls: &Tls) -> (TlsAcceptor, i64) {
+    let mut config = (*tls.authenticated).clone();
+    config.alpn_protocols = vec![relay_auth::TLS_ALPN.to_vec()];
+    (TlsAcceptor::from(Arc::new(config)), tls.expires_at)
+}
+
+async fn bind_listener(address: Option<SocketAddr>, name: &str) -> Result<Option<TcpListener>> {
+    let Some(address) = address else {
+        return Ok(None);
+    };
+    let listener = TcpListener::bind(address)
+        .await
+        .with_context(|| format!("绑定{name}入口"))?;
+    tracing::info!(address = %listener.local_addr()?, name, "工作中继入口已启动");
+    Ok(Some(listener))
+}
+
+async fn accept(
+    tcp_tls: &Option<TcpListener>,
+    ws_tls: &Option<TcpListener>,
+) -> Result<(TcpStream, SocketAddr, WorkTransport)> {
+    async fn stream(listener: &Option<TcpListener>) -> Result<(TcpStream, SocketAddr)> {
+        match listener {
+            Some(listener) => Ok(listener.accept().await?),
+            None => pending().await,
+        }
+    }
+    tokio::select! {
+        result = stream(tcp_tls) => {
+            let (tcp, address) = result?;
+            Ok((tcp, address, WorkTransport::TcpTls))
+        }
+        result = stream(ws_tls) => {
+            let (tcp, address) = result?;
+            Ok((tcp, address, WorkTransport::WsTls))
+        }
+    }
+}
+
+struct Session {
+    socket: Socket,
+    device: Device,
+    device_use: DeviceUse,
+    fingerprint: String,
+    expires: i64,
+    authorization: HeaderMap,
+}
+
+async fn authenticate(
+    tcp: TcpStream,
+    state: &State,
+    (acceptor, server_expires): &(TlsAcceptor, i64),
+    token: &TransportTokenGate,
+    transport: WorkTransport,
+    permit: OwnedSemaphorePermit,
+) -> Result<Session> {
+    ensure!(*server_expires > pki::now(), "服务端证书已过期");
+    let mut carrier: Box<dyn Io> = Box::new(tcp);
+    if matches!(transport, WorkTransport::WsTls) {
+        let outer =
+            accept_hdr_async_with_config(carrier, outer_handshake, Some(wire::limits())).await?;
+        carrier = Box::new(WsByteStream::new(outer));
+    }
+    let tls = acceptor.accept(carrier).await?;
+    let connection = tls.get_ref().1;
+    ensure!(
+        connection.alpn_protocol() == Some(relay_auth::TLS_ALPN),
+        "未协商原生中继 TLS 应用协议"
+    );
+    let cert = connection
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .context("中继缺少设备证书")?;
+    let fingerprint = pki::fingerprint(cert.as_ref());
+    let (device, expires) = store::authorize(&state.db, &fingerprint).await?;
+    ensure!(device.role == "provider", "设备不能绑定工作连接");
+    let device_use = device_stream::certificate_use(state, &fingerprint).await?;
+    let mut socket = Socket::native(Box::new(device_stream::DeviceStream::new(
+        Box::new(RelayStream::new(tls, permit)),
+        device_use.clone(),
+    )));
+    let hello: relay_auth::Hello = wire::receive(&mut socket).await?;
+    let mut headers = HeaderMap::new();
+    let mut authorization = HeaderValue::from_str(&hello.authorization)?;
+    authorization.set_sensitive(true);
+    headers.insert(AUTHORIZATION, authorization);
+    ensure!(token.authorizes(&headers), "中继认证失败");
+    wire::check_generation(hello.generation)?;
+    wire::send(
+        &mut socket,
+        &relay_auth::Ready {
+            generation: PEER_GENERATION,
+        },
+    )
+    .await?;
+    Ok(Session {
+        socket,
+        device,
+        device_use,
+        fingerprint,
+        expires: expires.min(*server_expires),
+        authorization: headers,
+    })
+}
+
+#[expect(clippy::result_large_err)]
+fn outer_handshake(
+    req: &HttpRequest,
+    mut response: HttpResponse,
+) -> Result<HttpResponse, ErrorResponse> {
+    let entries = req.headers().get_all("sec-websocket-protocol");
+    let mut values = entries.iter();
+    if req.uri().path() != RELAY
+        || req.uri().query().is_some()
+        || values
+            .next()
+            .is_none_or(|value| value != relay_auth::OUTER_WS_PROTOCOL)
+        || values.next().is_some()
+    {
+        let mut response = ErrorResponse::new(None);
+        *response.status_mut() = StatusCode::FORBIDDEN;
+        return Err(response);
+    }
+    response.headers_mut().insert(
+        "sec-websocket-protocol",
+        HeaderValue::from_static(relay_auth::OUTER_WS_PROTOCOL),
+    );
+    Ok(response)
+}

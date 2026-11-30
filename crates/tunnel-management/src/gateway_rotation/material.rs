@@ -1,0 +1,168 @@
+//! 中间 CA 和通知包装密钥共用持久化操作记录
+
+mod api;
+mod managed;
+mod trust;
+pub(super) use api::router;
+pub use managed::{ManagedMaterialPublisher, ManagedReplacement};
+
+use anyhow::Result;
+use std::{env, path::PathBuf, sync::Arc, time::Duration};
+use tokio::time::{MissedTickBehavior, interval};
+use trust::TrustRotation;
+use tunnel_storage::{
+    Database,
+    material_rotation::{Operation, Progress, Request},
+    notifications::{NotificationCipher, RewrapValidation},
+};
+
+const TRUST: &str = "pki_trust";
+const WRAPPING: &str = "wrapping_key";
+const REWRAP_BATCH: i64 = 64;
+
+pub struct MaterialRotation {
+    trust: Option<TrustRotation>,
+    cipher: Option<Arc<NotificationCipher>>,
+    auto_rewrap: bool,
+    managed: Option<Arc<dyn ManagedMaterialPublisher>>,
+    successor_keyring: Option<PathBuf>,
+}
+
+impl MaterialRotation {
+    /// 部署凭据从现有受控来源读取，管理台只处理变更意图和代次
+    pub fn load(
+        trust_input: Option<(&std::path::Path, &str, &str)>,
+        data: PathBuf,
+        host: String,
+        cipher: Option<Arc<NotificationCipher>>,
+        managed: Option<Arc<dyn ManagedMaterialPublisher>>,
+    ) -> Result<Arc<Self>> {
+        let trust = trust_input
+            .map(|(path, issuer, roots)| {
+                TrustRotation::load(path.to_owned(), data, host, issuer, roots)
+            })
+            .transpose()?;
+        Ok(Arc::new(Self {
+            trust,
+            cipher,
+            auto_rewrap: env::var("XIGEXB_NOTIFICATION_AUTO_REWRAP")
+                .is_ok_and(|value| value == "true"),
+            successor_keyring: managed
+                .as_ref()
+                .and_then(|_| env::var_os("XIGEXB_NOTIFICATION_SUCCESSOR_KEYRING_FILE"))
+                .map(PathBuf::from),
+            managed,
+        }))
+    }
+
+    pub async fn run(&self, db: &Database) {
+        let mut timer = interval(Duration::from_secs(2));
+        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            timer.tick().await;
+            if let Err(error) = self.advance_wrapping(db).await {
+                tracing::warn!(%error, "包装密钥轮换暂时无法推进");
+            }
+            if let Some(trust) = &self.trust
+                && let Err(error) = trust.advance(db, self.managed.as_ref()).await
+            {
+                tracing::warn!(%error, "CA 轮换暂时无法推进");
+            }
+        }
+    }
+
+    fn versioned_cipher(&self) -> Option<(&NotificationCipher, usize)> {
+        let cipher = self.cipher.as_deref()?;
+        Some((cipher, cipher.versioned_key_count()?))
+    }
+
+    async fn advance_wrapping(&self, db: &Database) -> Result<()> {
+        let Some(operation) = db.current_material_rotation(WRAPPING).await? else {
+            if self.auto_rewrap
+                && let Some((cipher, count)) = self.versioned_cipher()
+                && count > 1
+            {
+                let generation = cipher.active_id();
+                db.queue_material_rotation(
+                    Request {
+                        resource: WRAPPING,
+                        action: "rewrap",
+                        actor: "system",
+                        request_key: generation,
+                        source: "automatic",
+                        expected_generation: generation,
+                    },
+                    generation,
+                )
+                .await?;
+            }
+            return Ok(());
+        };
+        if operation.action == "publish" {
+            return self.advance_managed_keyring(db, &operation).await;
+        }
+        let Some((cipher, _)) = self
+            .versioned_cipher()
+            .filter(|(cipher, _)| cipher.active_id() == operation.expected_generation)
+        else {
+            db.record_material_progress(
+                &operation,
+                Progress::state("failed", Some("key_generation_changed")),
+            )
+            .await?;
+            return Ok(());
+        };
+        self.process_batch(db, &operation, cipher).await
+    }
+
+    async fn process_batch(
+        &self,
+        db: &Database,
+        operation: &Operation,
+        cipher: &NotificationCipher,
+    ) -> Result<()> {
+        let verify = operation.action == "verify" || operation.status == "verifying";
+        let batch = db
+            .rewrap_notification_keys(cipher, operation.cursor_id.as_deref(), REWRAP_BATCH, verify)
+            .await;
+        let batch = match batch {
+            Ok(batch) => batch,
+            Err(error) if error.is::<RewrapValidation>() => {
+                db.record_material_progress(
+                    operation,
+                    Progress::state("failed", Some("channel_ciphertext_validation_failed")),
+                )
+                .await?;
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let (status, cursor, code) = if batch.conflicts != 0 {
+            // 批内有改动竞争时重新扫描，游标不可越过可能仍持有历史密钥的行
+            ("preparing", None, None)
+        } else if let Some(cursor) = batch.next_after_id.as_deref() {
+            (
+                if verify { "verifying" } else { "preparing" },
+                Some(cursor),
+                None,
+            )
+        } else if verify {
+            ("succeeded", None, Some("active_key_verified"))
+        } else {
+            ("verifying", None, None)
+        };
+        db.record_material_progress(
+            operation,
+            Progress {
+                status,
+                target: Some(cipher.active_id()),
+                cursor,
+                scanned: batch.scanned as i64,
+                changed: batch.updated as i64,
+                code,
+            },
+        )
+        .await?;
+        Ok(())
+    }
+}

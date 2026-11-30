@@ -110,12 +110,9 @@ impl NotificationWorker {
                 code: "stale_configuration",
             }
         } else {
-            let result =
-                match timeout(Duration::from_secs(budget), self.send(&lease, &mut smtp)).await {
-                    Ok(result) => result,
-                    Err(_) if email => SendResult::Uncertain("smtp_attempt_timeout"),
-                    Err(_) => SendResult::Retry("request_timeout", None),
-                };
+            let result = self
+                .send(&lease, &mut smtp, Duration::from_secs(budget))
+                .await;
             classify(&lease, result, tunnel_pki::now())
         };
         let now = tunnel_pki::now();
@@ -126,7 +123,12 @@ impl NotificationWorker {
         Ok(())
     }
 
-    async fn send(&self, lease: &ClaimedDelivery, smtp: &mut SmtpProgress) -> SendResult {
+    async fn send(
+        &self,
+        lease: &ClaimedDelivery,
+        smtp: &mut SmtpProgress,
+        budget: Duration,
+    ) -> SendResult {
         let notice = Notice {
             id: &lease.delivery.id,
             title: &lease.message.title,
@@ -135,7 +137,8 @@ impl NotificationWorker {
             event_type: &lease.message.event_type,
             severity: &lease.message.severity,
         };
-        self.send_channel(&lease.channel, &notice, smtp).await
+        self.send_channel(&lease.channel, &notice, smtp, budget)
+            .await
     }
 
     pub(super) fn valid_channel(&self, channel: &NotificationChannel) -> bool {
@@ -149,6 +152,7 @@ impl NotificationWorker {
         channel: &NotificationChannel,
         notice: &Notice<'_>,
         smtp: &mut SmtpProgress,
+        budget: Duration,
     ) -> SendResult {
         let Ok(config) = self.cipher.open(channel) else {
             return SendResult::Failed("channel_secret_unavailable");
@@ -156,12 +160,19 @@ impl NotificationWorker {
         let kind = channel.kind.as_str();
         if is_email(kind) {
             match email::Settings::parse(&config) {
-                Ok(settings) => email::send(&self.destination, &settings, notice, smtp).await,
+                Ok(settings) => {
+                    email::send(&self.destination, &settings, notice, smtp, budget).await
+                }
                 Err(_) => SendResult::Failed("invalid_config"),
             }
         } else {
             match http_sender::Settings::parse(kind, &config) {
-                Ok(settings) => http_sender::send(&self.destination, kind, &settings, notice).await,
+                Ok(settings) => timeout(
+                    budget,
+                    http_sender::send(&self.destination, kind, &settings, notice),
+                )
+                .await
+                .unwrap_or(SendResult::Retry("request_timeout", None)),
                 Err(_) => SendResult::Failed("invalid_config"),
             }
         }

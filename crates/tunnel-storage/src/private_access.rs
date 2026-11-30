@@ -1,5 +1,7 @@
 //! 私有访问密钥仅以高熵随机值的摘要入库。
 
+pub(crate) mod grants;
+
 use crate::Database;
 use anyhow::Result;
 use sqlx::{Any, Transaction};

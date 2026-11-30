@@ -13,7 +13,7 @@ use tunnel_transport::{TransportToken, TransportTokenGate};
 
 mod directory;
 mod password;
-use directory::ManagedDirectory;
+use directory::{ManagedDirectory, Publisher};
 
 const EXTERNAL_INSTALLATION: &str = "external";
 
@@ -34,11 +34,13 @@ pub(super) struct BootstrapArgs {
 }
 
 pub(super) struct DeploymentSecurity {
+    pub(super) pki_path: PathBuf,
     pub(super) issuer: Arc<pki::Issuer>,
     pub(super) root: String,
     pub(super) enrollment_root: Option<String>,
     pub(super) token: TransportTokenGate,
     pub(super) notification_cipher: Option<Arc<NotificationCipher>>,
+    pub(super) managed: Option<Arc<dyn tunnel_management::ManagedMaterialPublisher>>,
 }
 
 impl BootstrapArgs {
@@ -112,22 +114,22 @@ impl BootstrapArgs {
             let registered = database
                 .reserve_bootstrap(directory.installation_id())
                 .await?;
-            let (directory, materials) = tokio::task::spawn_blocking(move || {
+            let (directory, materials, database_nonce) = tokio::task::spawn_blocking(move || {
                 directory.bind_database(
                     &registered.database_nonce,
                     registered.material_digest.is_some(),
                 )?;
                 let materials = directory.materials(registered.material_digest.as_deref())?;
-                Ok::<_, anyhow::Error>((directory, materials))
+                Ok::<_, anyhow::Error>((directory, materials, registered.database_nonce))
             })
             .await??;
-            let material_path = directory.material_path();
+            let material_path = &materials.path;
             let token = TransportTokenGate::fixed(
                 TransportToken::load(&material_path.join("transport.token")).await?,
             );
             let cipher =
                 NotificationCipher::from_keyring(&material_path.join("notification-keys.json"))?;
-            let security = DeploymentSecurity::load(
+            let mut security = DeploymentSecurity::load(
                 material_path.join("pki"),
                 token,
                 Some(cipher),
@@ -136,6 +138,11 @@ impl BootstrapArgs {
             database
                 .finish_bootstrap(directory.installation_id(), &materials.digest)
                 .await?;
+            security.managed = Some(Arc::new(Publisher::new(
+                &directory,
+                database_nonce,
+                materials.digest,
+            )));
             // 初始化账号结束前保留卷锁，同一个卷始终由一个进程执行引导
             (security, Some(directory))
         };
@@ -156,11 +163,13 @@ impl DeploymentSecurity {
         let issuer = Arc::new(pki::Issuer::load(&pki).context("加载设备签发 CA")?);
         let root = std::fs::read_to_string(pki.join("root.pem")).context("读取设备根证书")?;
         Ok(Self {
+            pki_path: pki,
             issuer,
             root,
             enrollment_root,
             token,
             notification_cipher: notification_cipher.map(Arc::new),
+            managed: None,
         })
     }
 }

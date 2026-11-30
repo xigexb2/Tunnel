@@ -1,4 +1,4 @@
-import { api, ApiError } from '../api'
+import { api, ApiError, projectRequest } from '../api'
 
 export type Period = 'minute' | 'hour' | 'day' | 'month'
 export type ReportQuery = {
@@ -68,8 +68,10 @@ export function loadReport(query: ReportQuery, limit: number, cursor: string | u
 }
 
 export async function exportReport(query: ReportQuery, signal: AbortSignal) {
+  const project = projectRequest()
   const response = await fetch('/api/v1/history/traffic.csv?' + reportParams(query), {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+    headers: project.headers,
+    signal: AbortSignal.any([signal, project.signal, AbortSignal.timeout(120_000)]),
   })
   if (!response.ok) {
     const error = await response.json().catch(() => null) as { error?: string } | null

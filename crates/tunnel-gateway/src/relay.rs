@@ -8,7 +8,8 @@ use std::{
 use tokio::time::{Instant, sleep, timeout};
 use tunnel_pki as pki;
 use tunnel_protocol::frame::Frame;
-use tunnel_session::Traffic;
+use tunnel_session::{RouteQuota, Traffic};
+use tunnel_storage::{Database, QuotaDirection};
 use tunnel_transport::{
     self as wire, Socket,
     bandwidth::{ConnectionBandwidth, ConnectionBucket},
@@ -66,6 +67,36 @@ pub(super) struct FlowMetrics<'a> {
     device: &'a Traffic,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FlowQuota<'a> {
+    quota: Option<&'a RouteQuota>,
+    db: &'a Database,
+}
+
+#[derive(Clone, Copy)]
+struct RelayFlow<'a> {
+    metrics: FlowMetrics<'a>,
+    quota: FlowQuota<'a>,
+}
+
+impl<'a> FlowQuota<'a> {
+    pub(super) fn new(quota: Option<&'a RouteQuota>, db: &'a Database) -> Self {
+        Self { quota, db }
+    }
+
+    pub(super) async fn take(self, bytes: usize, upload: bool) -> Result<()> {
+        if let Some(quota) = self.quota {
+            let direction = if upload {
+                QuotaDirection::Ingress
+            } else {
+                QuotaDirection::Egress
+            };
+            quota.take(self.db, direction, bytes).await?;
+        }
+        Ok(())
+    }
+}
+
 impl<'a> FlowMetrics<'a> {
     pub(super) fn new(account: &'a Traffic, route: &'a Traffic, device: &'a Traffic) -> Self {
         Self {
@@ -96,6 +127,7 @@ pub(super) fn lifetime(expires: i64) -> Duration {
 
 pub(super) async fn relay(
     metrics: FlowMetrics<'_>,
+    quota: FlowQuota<'_>,
     visitor: Socket,
     provider: Socket,
     mode: Mode,
@@ -107,12 +139,13 @@ pub(super) async fn relay(
     let _active = metrics.route.track_session();
     let _udp_session = (mode != Mode::Tcp).then(|| metrics.account.track_udp());
     let activity = (mode == Mode::UdpSession).then(Activity::new);
+    let flow = RelayFlow { metrics, quota };
     let upload = pump(
         &mut visitor_in,
         &mut provider_out,
         mode,
         activity.as_ref(),
-        metrics,
+        flow,
         true,
         bandwidth.ingress,
     );
@@ -121,7 +154,7 @@ pub(super) async fn relay(
         &mut visitor_out,
         mode,
         activity.as_ref(),
-        metrics,
+        flow,
         false,
         bandwidth.egress,
     );
@@ -146,7 +179,7 @@ async fn pump(
     output: &mut wire::Out,
     mode: Mode,
     activity: Option<&Activity>,
-    metrics: FlowMetrics<'_>,
+    flow: RelayFlow<'_>,
     upload: bool,
     mut bandwidth: ConnectionBucket<'_>,
 ) -> Result<()> {
@@ -180,8 +213,9 @@ async fn pump(
             }
             _ => {}
         }
+        flow.quota.take(len, upload).await?;
         wire::write_data(output, raw).await?;
-        metrics.record(len, mode != Mode::Tcp, upload);
+        flow.metrics.record(len, mode != Mode::Tcp, upload);
         if let Some(activity) = activity {
             activity.mark();
         }

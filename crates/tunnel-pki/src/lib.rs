@@ -29,7 +29,9 @@ mod server_certificate;
 mod trust_directory;
 pub use enrollment_ca::{initialize_enrollment_ca, issue_enrollment_certificate};
 pub use server_certificate::{ServerCertificate, verify_server, verify_server_at};
-pub use trust_directory::{TrustStage, TrustStageResult, issue_successor, prepare_trust_stage};
+pub use trust_directory::{
+    TrustStage, TrustStageResult, describe_trust, issue_successor, prepare_trust_stage,
+};
 
 #[derive(Deserialize, Serialize)]
 pub struct Identity {
@@ -246,6 +248,15 @@ pub fn verify_device(root: &str, identity: &Identity) -> Result<()> {
         KeyPair::from_pem(&identity.key)?.public_key_der() == parsed.public_key().raw,
         "设备证书与本地私钥不匹配"
     );
+    Ok(())
+}
+
+/// 复验已登记设备证书链所依赖的根，设备私钥不参与服务端检查
+pub fn verify_registered_device(root: &str, pem: &str) -> Result<()> {
+    let chain = certificates(pem)?;
+    let (leaf, intermediates) = chain.split_first().context("缺少设备叶证书")?;
+    let verifier = WebPkiClientVerifier::builder(Arc::new(roots(root)?)).build()?;
+    verifier.verify_client_cert(leaf, intermediates, UnixTime::now())?;
     Ok(())
 }
 
