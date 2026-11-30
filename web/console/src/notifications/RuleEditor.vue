@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { Switch as ASwitch } from 'ant-design-vue'
 import { api, type Device, type Mapping } from '../api'
-import { eventLabels, severityOptions, type Channel, type EventKind, type Rule } from './api'
+import { eventLabels, previewRule, severityOptions, type Channel, type EventKind, type Rule, type RuleMessagePreview } from './api'
 import RulePolicyFields from './RulePolicyFields.vue'
 import { policyError, rulePolicy } from './rule-policy'
 
@@ -11,6 +11,10 @@ const emit = defineEmits<{ close: []; saved: [] }>()
 const current = props.existing
 const busy = ref(false)
 const error = ref('')
+const previews = ref<RuleMessagePreview[]>()
+const previewBusy = ref(false)
+const previewError = ref('')
+let previewRequest: AbortController | undefined
 const draft = reactive({
   name: current?.name ?? '', event_type: current?.event_type ?? 'device_offline' as EventKind,
   severity: current?.severity ?? 'warning', device: current?.resource ?? undefined, job: current?.resource ?? '',
@@ -64,11 +68,46 @@ const mappingOptions = computed(() => {
 const channelOptions = computed(() => props.channels.map(channel => ({
   value: channel.id, label: channel.enabled ? channel.name : channel.name + '（已停用）',
 })))
+const resource = computed(() => {
+  if (needsDevice.value) return draft.device || null
+  if (mappingScope.value) return draft.mapping || null
+  return draft.event_type === 'job_failed' ? draft.job.trim() || null : null
+})
+const validChannelSelection = computed(() => draft.channel_ids.length >= 1 && draft.channel_ids.length <= 8)
+const previewInput = computed(() => ({
+  event_type: draft.event_type, severity: draft.severity, resource: resource.value, channel_ids: [...draft.channel_ids],
+}))
+
+watch(previewInput, () => {
+  previewRequest?.abort()
+  previews.value = undefined
+  previewError.value = ''
+})
+onUnmounted(() => previewRequest?.abort())
+
+async function preview() {
+  if (!validChannelSelection.value || previewBusy.value) return
+  const controller = new AbortController()
+  previewRequest = controller
+  previewBusy.value = true
+  previewError.value = ''
+  try {
+    const result = await previewRule(previewInput.value, controller.signal)
+    if (!controller.signal.aborted) previews.value = result.previews
+  } catch (reason) {
+    if (!controller.signal.aborted) previewError.value = reason instanceof Error ? reason.message : '无法生成消息预览'
+  } finally {
+    if (previewRequest === controller) {
+      previewRequest = undefined
+      previewBusy.value = false
+    }
+  }
+}
 
 async function save() {
   if (busy.value) return
   error.value = ''
-  if (!draft.name.trim() || !draft.channel_ids.length || draft.channel_ids.length > 8) {
+  if (!draft.name.trim() || !validChannelSelection.value) {
     error.value = '请输入规则名称，并选择一至八个渠道'
     return
   }
@@ -83,17 +122,13 @@ async function save() {
     error.value = validation
     return
   }
-  let resource: string | null = null
-  if (needsDevice.value) resource = draft.device || null
-  if (mappingScope.value) resource = draft.mapping || null
-  if (draft.event_type === 'job_failed') resource = draft.job.trim() || null
   const muteUntil = draft.mute_minutes === 0 ? 0
     : current && draft.mute_minutes === initialMute ? current.mute_until
     : Math.floor(Date.now() / 1000) + draft.mute_minutes * 60
   busy.value = true
   try {
     await api('/alert-rules' + (current ? '/' + encodeURIComponent(current.id) : ''), current ? 'PUT' : 'POST', {
-      name: draft.name.trim(), event_type: draft.event_type, severity: draft.severity, resource,
+      name: draft.name.trim(), event_type: draft.event_type, severity: draft.severity, resource: resource.value,
       channel_ids: draft.channel_ids, enabled: draft.enabled, fire_after_secs: draft.fire_after_secs,
       recover_after_secs: draft.recover_after_secs, mute_until: muteUntil, revision: current?.revision,
       policy: policy.value,
@@ -131,6 +166,20 @@ async function save() {
       <a-form-item label="投递渠道" name="channel_ids" required>
         <a-select v-model:value="draft.channel_ids" :options="channelOptions" mode="multiple" placeholder="选择一至八个渠道" />
       </a-form-item>
+      <a-form-item>
+        <a-button html-type="button" :disabled="!validChannelSelection || busy" :loading="previewBusy" @click="preview">
+          预览消息
+        </a-button>
+        <a-alert v-if="previewError" class="preview" :message="previewError" type="error" show-icon />
+        <div v-if="previews" class="preview" aria-live="polite">
+          <p class="preview-note">基于示例事件和当前部署模板生成，预览时不会发送通知。</p>
+          <section v-for="item in previews" :key="item.kind" class="preview-item">
+            <h4>{{ item.kind === 'email' ? 'SMTP 邮件' : '通用通知' }}</h4>
+            <p><strong>{{ item.title }}</strong></p>
+            <pre>{{ item.body }}</pre>
+          </section>
+        </div>
+      </a-form-item>
       <div class="times">
         <a-form-item label="触发等待（秒）" name="fire_after_secs">
           <a-input-number v-model:value="draft.fire_after_secs" :min="0" :max="86400" :precision="0" />
@@ -150,4 +199,10 @@ async function save() {
 
 <style scoped>
 .times { display: grid; grid-template-columns: repeat(auto-fit, minmax(146px, 1fr)); gap: 12px; }
+.preview { margin-top: 8px; }
+.preview-item { border-inline-start: 2px solid var(--console-border); padding-inline-start: 12px; }
+.preview-item + .preview-item { margin-top: 12px; }
+.preview-item p { margin-bottom: 4px; overflow-wrap: anywhere; }
+.preview-item pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.preview-note { color: var(--console-muted); }
 </style>

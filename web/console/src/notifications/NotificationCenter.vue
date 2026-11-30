@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Modal, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import { api, type Device, type Mapping } from '../api'
+import ChannelDetailsDialog from './ChannelDetailsDialog.vue'
 import ChannelEditor from './ChannelEditor.vue'
 import RuleEditor from './RuleEditor.vue'
 import {
@@ -24,6 +25,7 @@ const ruleRows = ref<Rule[]>([])
 const alerts = ref<Alert[]>([])
 const deliveries = ref<Delivery[]>([])
 const channelDialog = ref<Channel | null>()
+const channelDetails = ref<Channel>()
 const ruleDialog = ref<Rule | null>()
 const selectedChannel = ref<string>()
 const selectedStatus = ref<string>()
@@ -66,18 +68,16 @@ async function load(silent = false) {
   }
 }
 
-function confirmRemoval(kind: 'channel' | 'rule', row: Channel | Rule) {
-  const title = kind === 'channel' ? '通知渠道' : '告警规则'
-  const path = kind === 'channel' ? '/notification-channels' : '/alert-rules'
+function confirmRuleRemoval(row: Rule) {
   Modal.confirm({
-    title: '删除' + title,
-    content: kind === 'channel' ? '删除“' + row.name + '”前需移除规则对该渠道的引用。' : '删除“' + row.name + '”后无需再处理该规则的新告警。',
+    title: '删除告警规则',
+    content: '删除“' + row.name + '”后不再处理该规则的新告警。',
     okText: '删除',
     okType: 'danger',
     cancelText: '取消',
     async onOk() {
       try {
-        await api(path + '/' + encodeURIComponent(row.id) + '?revision=' + row.revision, 'DELETE')
+        await api('/alert-rules/' + encodeURIComponent(row.id) + '?revision=' + row.revision, 'DELETE')
         await load()
       } catch (reason) {
         error.value = reason instanceof Error ? reason.message : '删除失败'
@@ -125,6 +125,7 @@ function confirmRetry(delivery: Delivery) {
 
 async function saved() {
   channelDialog.value = undefined
+  channelDetails.value = undefined
   ruleDialog.value = undefined
   await load()
 }
@@ -170,11 +171,12 @@ onUnmounted(() => {
           <vxe-column field="name" title="名称" min-width="135" show-overflow />
           <vxe-column title="类型" min-width="120"><template #default="{ row }">{{ channelLabels[(row as Channel).kind] }}</template></vxe-column>
           <vxe-column title="状态" width="100"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
-          <vxe-column v-if="canConfigure" title="操作" width="210">
+          <vxe-column title="操作" :width="canConfigure ? 210 : 84">
             <template #default="{ row }">
-              <a-button type="link" :disabled="!enabled" @click="channelDialog = row">编辑</a-button>
-              <a-button type="link" :loading="actionKey === row.id" :disabled="!enabled || !row.enabled || Boolean(actionKey)" @click="submit(row.id, false)">测试</a-button>
-              <a-button type="link" danger @click="confirmRemoval('channel', row)">删除</a-button>
+              <a-button type="link" @click="channelDetails = row">详情</a-button>
+              <a-button v-if="canConfigure" type="link" :disabled="!enabled" @click="channelDialog = row">编辑</a-button>
+              <a-button v-if="canConfigure" type="link" :loading="actionKey === row.id"
+                :disabled="!enabled || !row.enabled || Boolean(actionKey)" @click="submit(row.id, false)">测试</a-button>
             </template>
           </vxe-column>
         </vxe-table>
@@ -191,7 +193,7 @@ onUnmounted(() => {
           <vxe-column v-if="canConfigure" title="操作" width="138">
             <template #default="{ row }">
               <a-button type="link" @click="ruleDialog = row">编辑</a-button>
-              <a-button type="link" danger @click="confirmRemoval('rule', row)">删除</a-button>
+              <a-button type="link" danger @click="confirmRuleRemoval(row)">删除</a-button>
             </template>
           </vxe-column>
         </vxe-table>
@@ -230,6 +232,8 @@ onUnmounted(() => {
         </vxe-table>
       </a-tab-pane>
     </a-tabs>
+    <ChannelDetailsDialog v-if="channelDetails" :channel="channelDetails" :can-configure="canConfigure"
+      @close="channelDetails = undefined" @deleted="saved" />
     <ChannelEditor v-if="channelDialog !== undefined" :existing="channelDialog" @close="channelDialog = undefined" @saved="saved" />
     <RuleEditor v-if="ruleDialog !== undefined" :existing="ruleDialog" :channels="channelRows" :devices="devices"
       :mappings="mappings" :is-admin="isAdmin" @close="ruleDialog = undefined" @saved="saved" />

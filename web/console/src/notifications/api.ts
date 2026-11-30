@@ -25,8 +25,15 @@ export type Alert = {
 }
 export type Delivery = {
   id: string; channel_id: string; channel_name: string; event_type: EventKind | 'channel_test'; status: string; attempts: number
-  max_attempts: number; created_at: number; next_at: number; elapsed_ms: number | null; result_code: string | null
+  max_attempts: number; created_at: number; next_at: number; finished_at: number | null
+  elapsed_ms: number | null; result_code: string | null
 }
+export type ChannelDetails = Channel & {
+  references: Pick<Rule, 'id' | 'name' | 'enabled'>[]
+  recent_deliveries: Delivery[]
+}
+export type RulePreviewInput = Pick<Rule, 'event_type' | 'severity' | 'resource' | 'channel_ids'>
+export type RuleMessagePreview = { kind: 'notification' | 'email'; title: string; body: string }
 export const channelLabels: Record<ChannelKind, string> = {
   dingtalk: '钉钉', wecom: '企业微信', feishu: '飞书', webhook: 'Webhook', email: 'SMTP 邮件',
 }
@@ -54,3 +61,7 @@ export const activity = () => Promise.all([
   api<{ alerts: Alert[] }>('/alerts'), api<{ deliveries: Delivery[] }>('/notification-deliveries?limit=100'),
 ])
 export const enqueue = (path: string) => api<{ operation_id: string }>(path, 'POST')
+export const channelDetails = (id: string, signal: AbortSignal) =>
+  api<ChannelDetails>('/notification-channels/' + encodeURIComponent(id), 'GET', undefined, signal)
+export const previewRule = (input: RulePreviewInput, signal: AbortSignal) =>
+  api<{ previews: RuleMessagePreview[] }>('/alert-rules/preview', 'POST', input, signal)
