@@ -122,11 +122,18 @@ async fn passthrough(
         return Ok(());
     };
     let mut target = routing.open_tcp(&route, Some(&socket)).await?;
-    timeout(HANDSHAKE_TIMEOUT, target.write_all(&prefix))
-        .await
-        .context("转发 TLS ClientHello 超时")??;
-    copy_bidirectional(&mut socket, &mut target).await?;
-    Ok(())
+    let mut revoked = target.revocation();
+    tokio::select! {
+        biased;
+        _ = revoked.changed() => Ok(()),
+        result = async {
+            timeout(HANDSHAKE_TIMEOUT, target.write_all(&prefix))
+                .await
+                .context("转发 TLS ClientHello 超时")??;
+            copy_bidirectional(&mut socket, &mut target).await?;
+            Ok(())
+        } => result,
+    }
 }
 
 async fn read_hello(socket: &mut TcpStream) -> Result<(Option<String>, Vec<u8>)> {

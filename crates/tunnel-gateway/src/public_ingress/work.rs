@@ -16,6 +16,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex, split},
     net::TcpStream,
+    sync::watch,
     task::JoinHandle,
     time::{Instant, timeout, timeout_at},
 };
@@ -88,6 +89,7 @@ impl PublicIngress {
             .await;
         let (stream, bridge) = duplex(PIPE_CAPACITY);
         let (read, write) = split(bridge);
+        let ingress_revocation = revoked.clone();
         let task = tokio::spawn(async move {
             let _slot = slot;
             let _active = traffic.track_session();
@@ -108,7 +110,11 @@ impl PublicIngress {
                 tracing::debug!(%error, "公共业务中继已结束");
             }
         });
-        Ok(PublicStream { stream, task })
+        Ok(PublicStream {
+            stream,
+            task,
+            revoked: ingress_revocation,
+        })
     }
 
     async fn dial_candidates(
@@ -178,6 +184,14 @@ pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, Socket
 pub struct PublicStream {
     stream: DuplexStream,
     task: JoinHandle<()>,
+    revoked: watch::Receiver<()>,
+}
+
+impl PublicStream {
+    /// 同一授权代次同时控制工作流和接入套接字，撤权时释放两端资源。
+    pub(super) fn revocation(&self) -> watch::Receiver<()> {
+        self.revoked.clone()
+    }
 }
 
 impl Drop for PublicStream {

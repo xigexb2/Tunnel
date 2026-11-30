@@ -112,25 +112,32 @@ async fn connect(mut tcp: TcpStream, peer: IngressPeer, routing: &PublicIngress)
         }
     };
 
-    // 透传时由目标决定 CONNECT 响应，普通模式保留同次读取中的业务字节
-    let sanitized;
-    let prefix = if route.config.connect_passthrough && request.has_proxy_auth {
-        // 代理凭据用于当前入口，不能进入目标应用或其访问日志
-        sanitized = without_proxy_auth(&bytes, head_end);
-        sanitized.as_slice()
-    } else if route.config.connect_passthrough {
-        bytes.as_slice()
-    } else {
-        reply(&mut tcp, OK).await?;
-        &bytes[head_end..]
-    };
-    timeout(HANDSHAKE_TIMEOUT, work.write_all(prefix))
-        .await
-        .context("TCPMUX 转发已读字节超时")??;
-    copy_bidirectional(&mut tcp, &mut work)
-        .await
-        .context("TCPMUX 双向转发")?;
-    Ok(())
+    let mut revoked = work.revocation();
+    tokio::select! {
+        biased;
+        _ = revoked.changed() => Ok(()),
+        result = async {
+            // 透传时由目标决定 CONNECT 响应，普通模式保留同次读取中的业务字节
+            let sanitized;
+            let prefix = if route.config.connect_passthrough && request.has_proxy_auth {
+                // 代理凭据用于当前入口，不能进入目标应用或其访问日志
+                sanitized = without_proxy_auth(&bytes, head_end);
+                sanitized.as_slice()
+            } else if route.config.connect_passthrough {
+                bytes.as_slice()
+            } else {
+                reply(&mut tcp, OK).await?;
+                &bytes[head_end..]
+            };
+            timeout(HANDSHAKE_TIMEOUT, work.write_all(prefix))
+                .await
+                .context("TCPMUX 转发已读字节超时")??;
+            copy_bidirectional(&mut tcp, &mut work)
+                .await
+                .context("TCPMUX 双向转发")?;
+            Ok(())
+        } => result,
+    }
 }
 
 async fn reply(tcp: &mut TcpStream, response: &[u8]) -> Result<()> {

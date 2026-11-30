@@ -1,6 +1,6 @@
 //! HTTP 入口按请求解析映射，并通过独立工作连接流式转发
 
-use super::{IngressPeer, PublicIngress, basic};
+use super::{IngressPeer, PublicIngress, basic, work::PublicStream};
 use anyhow::{Context, Result, ensure};
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
@@ -19,7 +19,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncWrite, copy_bidirectional},
     net::TcpListener,
-    sync::Semaphore,
+    sync::{Semaphore, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -219,16 +219,14 @@ async fn proxy(
     })
 }
 
-async fn forward<I>(
-    work: I,
+async fn forward(
+    work: PublicStream,
     request: Request<Incoming>,
     config: &tunnel_storage::PublicRouteConfig,
     frontend_upgrade: Option<(OnUpgrade, String)>,
     switched: &Mutex<Option<Switched>>,
-) -> Result<ProxyResponse>
-where
-    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
+) -> Result<ProxyResponse> {
+    let revoked = work.revocation();
     let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
         .max_buf_size(MAX_BUFFER)
         .max_headers(MAX_HEADERS)
@@ -262,6 +260,7 @@ where
             frontend,
             backend,
             _driver: driver,
+            revoked,
         });
         return Ok(response.map(|_| empty()));
     }
@@ -318,15 +317,28 @@ struct Switched {
     frontend: OnUpgrade,
     backend: OnUpgrade,
     _driver: AbortDriver,
+    revoked: watch::Receiver<()>,
 }
 
 impl Switched {
     async fn bridge(self) -> Result<()> {
-        let (client, target) = timeout(HEAD_TIMEOUT, async {
-            tokio::try_join!(self.frontend, self.backend)
-        })
-        .await??;
-        copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(target)).await?;
-        Ok(())
+        let Self {
+            frontend,
+            backend,
+            _driver,
+            mut revoked,
+        } = self;
+        tokio::select! {
+            biased;
+            _ = revoked.changed() => Ok(()),
+            result = async {
+                let (client, target) = timeout(HEAD_TIMEOUT, async {
+                    tokio::try_join!(frontend, backend)
+                })
+                .await??;
+                copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(target)).await?;
+                Ok(())
+            } => result,
+        }
     }
 }
