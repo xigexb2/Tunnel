@@ -6,6 +6,7 @@ mod cipher;
 mod delivery;
 mod health;
 mod observation;
+pub use observation::QuotaObservation;
 mod queue;
 mod rewrap;
 mod schema;

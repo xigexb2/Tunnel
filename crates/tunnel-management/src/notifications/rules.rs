@@ -159,6 +159,20 @@ async fn validate_scope(
                 }
             }
         }
+        "route_quota_threshold" => {
+            if let Some(path) = &change.resource {
+                tunnel_protocol::validate_path(path).map_err(|_| bad_request("映射路径无效"))?;
+                if state
+                    .db
+                    .mapping(&account.username, path)
+                    .await
+                    .map_err(store_error)?
+                    .is_none()
+                {
+                    return Err(bad_request("映射不存在或不属于当前账号"));
+                }
+            }
+        }
         "job_failed" => {
             if !tunnel_authorization::allows(
                 &account.role,

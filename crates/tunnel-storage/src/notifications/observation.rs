@@ -4,6 +4,9 @@ use super::{AlertRule, catalog::alert_rule};
 use crate::{Database, Device};
 use anyhow::Result;
 
+mod quota;
+pub use quota::QuotaObservation;
+
 impl Database {
     pub async fn notification_rules_for_kind(
         &self,

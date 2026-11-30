@@ -7,6 +7,8 @@ use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_storage::notifications::{AlertObservation, AlertRule};
 
+mod quota;
+
 const BATCH: i64 = 32;
 const CERT_WARNING_SECS: i64 = 6 * 3600;
 
@@ -17,16 +19,18 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>) {
     let mut certificates = Cursor::default();
     let mut mappings = Cursor::default();
     let mut xtcp = Cursor::default();
+    let mut quotas = Cursor::default();
     let mut jobs = None;
     let mut gateway = [None, None];
     loop {
         timer.tick().await;
         let now = tunnel_pki::now();
-        let (devices, certificates, mappings, xtcp, jobs, gateway) = tokio::join!(
+        let (devices, certificates, mappings, xtcp, quotas, jobs, gateway) = tokio::join!(
             observe_devices(&state, "device_offline", &mut devices, now),
             observe_devices(&state, "certificate_expiry", &mut certificates, now),
             observe_mappings(&state, &native, &mut mappings, now),
             observe_xtcp(&state, &mut xtcp, now),
+            quota::observe(&state, &mut quotas, now),
             observe_jobs(&state, &mut jobs, now),
             observe_gateway(&state, &mut gateway, now),
         );
@@ -34,6 +38,7 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>) {
             || certificates.is_err()
             || mappings.is_err()
             || xtcp.is_err()
+            || quotas.is_err()
             || jobs.is_err()
             || gateway.is_err()
         {

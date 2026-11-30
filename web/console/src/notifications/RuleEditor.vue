@@ -20,14 +20,36 @@ const draft = reactive({
 const initialMute = draft.mute_minutes
 const permittedEvents = Object.entries(eventLabels)
   .filter(([value]) => value !== 'channel_test' && (props.isAdmin ||
-    ['device_offline', 'certificate_expiry', 'mapping_apply_failed', 'p2p_fallback'].includes(value)))
+    ['device_offline', 'certificate_expiry', 'mapping_apply_failed', 'p2p_fallback', 'route_quota_threshold'].includes(value)))
   .map(([value, label]) => ({ value, label }))
 const needsDevice = computed(() => ['device_offline', 'certificate_expiry'].includes(draft.event_type))
 const deviceOptions = computed(() => props.devices.map(device => ({ value: device.id, label: device.label })))
-const isXtcp = computed(() => draft.event_type === 'p2p_fallback')
-const needsMapping = computed(() => isXtcp.value || draft.event_type === 'mapping_apply_failed')
-const mappingOptions = computed(() => props.mappings.filter(mapping => isXtcp.value ? mapping.kind === 'xtcp' : mapping.port !== undefined)
-  .map(mapping => ({ value: mapping.path, label: `${mapping.label} · ${mapping.path}` })))
+const mappingScopes = {
+  p2p_fallback: {
+    name: 'XTCP 映射', filter: (mapping: Mapping) => mapping.kind === 'xtcp',
+    hint: '直连失败并成功切换到中继时告警。',
+  },
+  mapping_apply_failed: {
+    name: '原生映射', filter: (mapping: Mapping) => mapping.port !== undefined,
+    hint: '启用的原生映射没有发布监听时告警。',
+  },
+  route_quota_threshold: {
+    name: '映射', filter: () => true,
+    hint: '任一方向已预留额度达到 90% 时告警，降到 85% 以下后恢复。',
+  },
+}
+const mappingScope = computed(() => {
+  const event = draft.event_type
+  if (event === 'p2p_fallback' || event === 'mapping_apply_failed' || event === 'route_quota_threshold') {
+    return mappingScopes[event]
+  }
+  return undefined
+})
+const mappingOptions = computed(() => {
+  if (!mappingScope.value) return []
+  return props.mappings.filter(mappingScope.value.filter)
+    .map(mapping => ({ value: mapping.path, label: `${mapping.label} · ${mapping.path}` }))
+})
 const channelOptions = computed(() => props.channels.map(channel => ({
   value: channel.id, label: channel.enabled ? channel.name : channel.name + '（已停用）',
 })))
@@ -47,7 +69,7 @@ async function save() {
   }
   let resource: string | null = null
   if (needsDevice.value) resource = draft.device || null
-  if (needsMapping.value) resource = draft.mapping || null
+  if (mappingScope.value) resource = draft.mapping || null
   if (draft.event_type === 'job_failed') resource = draft.job.trim() || null
   const muteUntil = draft.mute_minutes === 0 ? 0
     : current && draft.mute_minutes === initialMute ? current.mute_until
@@ -80,9 +102,9 @@ async function save() {
       <a-form-item v-if="needsDevice" label="设备范围" name="device" extra="留空时适用于当前账号的所有设备。">
         <a-select v-model:value="draft.device" :options="deviceOptions" placeholder="所有设备" allow-clear />
       </a-form-item>
-      <a-form-item v-else-if="needsMapping" :label="isXtcp ? 'XTCP 映射范围' : '原生映射范围'" name="mapping"
-        :extra="isXtcp ? '留空时监控当前账号的所有 XTCP 映射，直连失败并成功切换到中继时告警。' : '留空时监控当前账号的所有原生映射，只在启用的映射没有发布监听时告警。'">
-        <a-select v-model:value="draft.mapping" :options="mappingOptions" :placeholder="isXtcp ? '所有 XTCP 映射' : '所有原生映射'"
+      <a-form-item v-else-if="mappingScope" :label="mappingScope.name + '范围'" name="mapping"
+        :extra="`留空时覆盖当前空间的所有${mappingScope.name}。${mappingScope.hint}`">
+        <a-select v-model:value="draft.mapping" :options="mappingOptions" :placeholder="'所有' + mappingScope.name"
           option-filter-prop="label" show-search allow-clear />
       </a-form-item>
       <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务 ID" name="job" extra="留空时适用于所有定时任务。">
