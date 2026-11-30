@@ -7,6 +7,7 @@ mod destination;
 mod email;
 mod http_sender;
 mod observation;
+mod templates;
 mod worker;
 
 pub use worker::NotificationWorker;

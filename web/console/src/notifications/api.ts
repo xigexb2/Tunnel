@@ -4,7 +4,7 @@ export type ChannelKind = 'dingtalk' | 'wecom' | 'feishu' | 'webhook' | 'email'
 export type Channel = { id: string; name: string; kind: ChannelKind; enabled: boolean; revision: number }
 export type EventKind = 'device_offline' | 'certificate_expiry' | 'job_failed'
   | 'gateway_certificate_expiry' | 'gateway_rotation_failed' | 'database_unavailable' | 'mapping_apply_failed' | 'p2p_fallback'
-  | 'route_quota_threshold'
+  | 'route_quota_threshold' | 'native_target_unhealthy' | 'flow_collection_delayed'
 export type Rule = {
   id: string; name: string; event_type: EventKind; severity: string; resource: string | null
   channel_ids: string[]; enabled: boolean; fire_after_secs: number; recover_after_secs: number
@@ -26,6 +26,7 @@ export const eventLabels: Record<EventKind | 'channel_test', string> = {
   gateway_certificate_expiry: '网关证书到期', gateway_rotation_failed: '网关轮换失败', channel_test: '渠道测试',
   database_unavailable: '数据库不可用', mapping_apply_failed: '原生映射监听失败',
   p2p_fallback: 'XTCP 直连回落', route_quota_threshold: '映射硬配额阈值',
+  native_target_unhealthy: '原生映射目标健康异常', flow_collection_delayed: '流量统计积压',
 }
 export const severityOptions = [
   { value: 'info', label: '提示' }, { value: 'warning', label: '警告' }, { value: 'critical', label: '严重' },

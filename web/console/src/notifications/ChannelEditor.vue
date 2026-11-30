@@ -13,7 +13,7 @@ const editingConfig = ref(!current)
 const draft = reactive({
   name: current?.name ?? '', kind: current?.kind ?? 'webhook' as ChannelKind,
   enabled: current?.enabled ?? true, url: '', signature: '', keyword: '',
-  host: '', mode: 'tls', sender: '', recipients: '', username: '', password: '',
+  host: '', mode: 'tls', sender: '', senderName: '', replyTo: '', recipients: '', username: '', password: '',
   headerName: '', headerValue: '', responseField: '', responseCode: 0,
   format: 'text', mentions: '', mentionAll: false,
 })
@@ -28,6 +28,7 @@ function configuration() {
     if (Boolean(draft.username) !== Boolean(draft.password)) throw new Error('请同时填写 SMTP 用户名与密码')
     return {
       host: draft.host.trim(), mode: draft.mode, sender: draft.sender.trim(), recipients,
+      sender_name: draft.senderName.trim() || undefined, reply_to: draft.replyTo.trim() || undefined,
       username: draft.username || undefined, password: draft.password || undefined,
     }
   }
@@ -83,6 +84,8 @@ async function save() {
           <a-radio-group v-model:value="draft.mode"><a-radio value="tls">TLS 465</a-radio><a-radio value="starttls">STARTTLS 587</a-radio></a-radio-group>
         </a-form-item>
         <a-form-item label="发件人" name="sender" required><a-input v-model:value="draft.sender" /></a-form-item>
+        <a-form-item label="发件人显示名称" name="senderName"><a-input v-model:value="draft.senderName" :maxlength="120" /></a-form-item>
+        <a-form-item label="回复地址" name="replyTo"><a-input v-model:value="draft.replyTo" type="email" /></a-form-item>
         <a-form-item label="收件人" name="recipients" required extra="可用逗号或换行分隔，最多 20 位。"><a-textarea v-model:value="draft.recipients" :rows="2" /></a-form-item>
         <a-form-item label="SMTP 用户名" name="username"><a-input v-model:value="draft.username" autocomplete="off" /></a-form-item>
         <a-form-item label="SMTP 密码" name="password"><a-input-password v-model:value="draft.password" autocomplete="new-password" /></a-form-item>

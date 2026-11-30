@@ -8,6 +8,42 @@ mod quota;
 pub use quota::QuotaObservation;
 
 impl Database {
+    /// 已失效的探测配置也要进入一轮采样，以结束旧告警。
+    pub async fn notification_native_health_routes(
+        &self,
+        rule: &AlertRule,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<(String, i64)>> {
+        let exact = rule.resource.as_deref().unwrap_or("");
+        let after = after.unwrap_or("");
+        Ok(sqlx::query_as(&self.sql(
+            "SELECT candidates.path, COALESCE(routes.enabled,0)
+             FROM (
+                 SELECT path FROM native_route_health WHERE owner=? AND path>? AND (?='' OR path=?)
+                 UNION
+                 SELECT resource FROM notification_alerts
+                 WHERE owner=? AND rule_id=? AND status<>'resolved' AND resource>? AND (?='' OR resource=?)
+             ) candidates
+             LEFT JOIN native_route_health health ON health.owner=? AND health.path=candidates.path
+             LEFT JOIN native_routes routes ON routes.owner=health.owner AND routes.path=health.path
+             ORDER BY candidates.path LIMIT ?",
+        ))
+        .bind(&rule.owner)
+        .bind(after)
+        .bind(exact)
+        .bind(exact)
+        .bind(&rule.owner)
+        .bind(&rule.id)
+        .bind(after)
+        .bind(exact)
+        .bind(exact)
+        .bind(&rule.owner)
+        .bind(limit.clamp(1, 100))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn notification_rules_for_kind(
         &self,
         event_type: &str,

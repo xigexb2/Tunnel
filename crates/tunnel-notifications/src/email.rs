@@ -1,5 +1,6 @@
 //! SMTP 只通过验证身份的加密连接提交邮件
 
+mod message;
 mod protocol;
 
 use crate::{
@@ -26,6 +27,8 @@ pub(super) struct Settings {
     username: Option<String>,
     password: Option<String>,
     sender: String,
+    sender_name: Option<String>,
+    reply_to: Option<String>,
     recipients: Vec<String>,
 }
 
@@ -59,6 +62,17 @@ impl Settings {
             "SMTP 账号密码必须配对且长度有效"
         );
         ensure!(mailbox(&config.sender), "SMTP 发件地址无效");
+        ensure!(
+            config
+                .sender_name
+                .as_deref()
+                .is_none_or(|name| valid_credential(name, 120) && !name.trim().is_empty()),
+            "SMTP 发件人显示名称无效"
+        );
+        ensure!(
+            config.reply_to.as_deref().is_none_or(mailbox),
+            "SMTP 回复地址无效"
+        );
         ensure!(
             config.recipients.len() <= 20 && !config.recipients.is_empty(),
             "SMTP 收件人数须为 1 至 20"
@@ -172,7 +186,7 @@ async fn send_mail(
         }
     }
     if !accepted.is_empty() {
-        let message = message(config, notice, &accepted)?;
+        let message = message::render(config, notice, &accepted)?;
         connection
             .command(b"DATA\r\n")
             .await?
@@ -234,55 +248,4 @@ async fn connect(
         .await
         .map_err(|error| error.delivery())?;
     Ok(Connection::new(socket))
-}
-
-fn message(
-    config: &Settings,
-    notice: &Notice<'_>,
-    accepted: &[&str],
-) -> Result<Vec<u8>, SendResult> {
-    if notice.title.len() > 192
-        || notice.body.len() > 8192
-        || !notice
-            .id
-            .bytes()
-            .all(|v| v.is_ascii_alphanumeric() || v == b'-')
-    {
-        return Err(SendResult::Failed("invalid_message"));
-    }
-    let mut result = format!(
-        "From: <{}>\r\nTo: {}\r\nMessage-ID: <{}@tunnel.invalid>\r\nMIME-Version: 1.0\r\n\
-         Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\nDate: {}\r\nSubject:",
-        config.sender,
-        accepted.iter().map(|address| format!("<{address}>")).collect::<Vec<_>>().join(",\r\n "),
-        notice.id,
-        httpdate::fmt_http_date(std::time::SystemTime::now()).replace(" GMT", " +0000"),
-    ).into_bytes();
-    let mut offset = 0;
-    while offset < notice.title.len() {
-        let mut end = (offset + 42).min(notice.title.len());
-        while !notice.title.is_char_boundary(end) {
-            end -= 1;
-        }
-        let encoded = STANDARD.encode(&notice.title.as_bytes()[offset..end]);
-        if offset == 0 {
-            result.push(b' ');
-        } else {
-            result.extend_from_slice(b"\r\n ");
-        }
-        result.extend_from_slice(format!("=?UTF-8?B?{encoded}?=").as_bytes());
-        offset = end;
-    }
-    result.extend_from_slice(b"\r\n\r\n");
-    let text = format!(
-        "{}\r\n",
-        notice.body.replace("\r\n", "\n").replace('\n', "\r\n")
-    );
-    let encoded = STANDARD.encode(text.as_bytes());
-    for line in encoded.as_bytes().chunks(76) {
-        result.extend_from_slice(line);
-        result.extend_from_slice(b"\r\n");
-    }
-    result.extend_from_slice(b".\r\n");
-    Ok(result)
 }

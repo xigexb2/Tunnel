@@ -20,7 +20,7 @@ const draft = reactive({
 const initialMute = draft.mute_minutes
 const permittedEvents = Object.entries(eventLabels)
   .filter(([value]) => value !== 'channel_test' && (props.isAdmin ||
-    ['device_offline', 'certificate_expiry', 'mapping_apply_failed', 'p2p_fallback', 'route_quota_threshold'].includes(value)))
+    ['device_offline', 'certificate_expiry', 'mapping_apply_failed', 'p2p_fallback', 'route_quota_threshold', 'native_target_unhealthy'].includes(value)))
   .map(([value, label]) => ({ value, label }))
 const needsDevice = computed(() => ['device_offline', 'certificate_expiry'].includes(draft.event_type))
 const deviceOptions = computed(() => props.devices.map(device => ({ value: device.id, label: device.label })))
@@ -33,6 +33,10 @@ const mappingScopes = {
     name: '原生映射', filter: (mapping: Mapping) => mapping.port !== undefined,
     hint: '启用的原生映射没有发布监听时告警。',
   },
+  native_target_unhealthy: {
+    name: '原生 TCP 映射', filter: (mapping: Mapping) => mapping.kind === 'tcp' && mapping.port !== undefined,
+    hint: '监控启用主动探测的映射，目标探测失败达到阈值时告警。',
+  },
   route_quota_threshold: {
     name: '映射', filter: () => true,
     hint: '任一方向已预留额度达到 90% 时告警，降到 85% 以下后恢复。',
@@ -40,8 +44,8 @@ const mappingScopes = {
 }
 const mappingScope = computed(() => {
   const event = draft.event_type
-  if (event === 'p2p_fallback' || event === 'mapping_apply_failed' || event === 'route_quota_threshold') {
-    return mappingScopes[event]
+  if (event in mappingScopes) {
+    return mappingScopes[event as keyof typeof mappingScopes]
   }
   return undefined
 })

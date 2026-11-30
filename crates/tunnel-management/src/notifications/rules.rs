@@ -133,7 +133,7 @@ async fn validate_scope(
                 }
             }
         }
-        "mapping_apply_failed" => {
+        "mapping_apply_failed" | "native_target_unhealthy" => {
             if let Some(path) = &change.resource {
                 tunnel_protocol::validate_path(path).map_err(|_| bad_request("映射路径无效"))?;
                 let row = state
@@ -190,7 +190,7 @@ async fn validate_scope(
                 return Err(bad_request("指定任务不存在"));
             }
         }
-        "gateway_certificate_expiry" | "gateway_rotation_failed" => {
+        "gateway_certificate_expiry" | "gateway_rotation_failed" | "flow_collection_delayed" => {
             if !tunnel_authorization::allows(
                 &account.role,
                 account.must_change,

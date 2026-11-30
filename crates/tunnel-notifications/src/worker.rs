@@ -2,6 +2,7 @@
 
 use crate::{
     Notice, SendResult, database_health, destination::Destination, email, http_sender, observation,
+    templates::Templates,
 };
 use anyhow::Result;
 use std::{future::pending, sync::Arc, time::Duration};
@@ -30,6 +31,7 @@ const HOUSEKEEPING: Duration = Duration::from_secs(300);
 pub struct NotificationWorker {
     destination: Destination,
     cipher: Arc<NotificationCipher>,
+    templates: Templates,
 }
 
 impl NotificationWorker {
@@ -37,6 +39,7 @@ impl NotificationWorker {
         Ok(Self {
             destination: Destination::load()?,
             cipher,
+            templates: Templates::load()?,
         })
     }
 
@@ -158,6 +161,14 @@ impl NotificationWorker {
             return SendResult::Failed("channel_secret_unavailable");
         };
         let kind = channel.kind.as_str();
+        let Ok((title, body)) = self.templates.render(is_email(kind), notice) else {
+            return SendResult::Failed("invalid_template_output");
+        };
+        let notice = &Notice {
+            title: &title,
+            body: &body,
+            ..*notice
+        };
         if is_email(kind) {
             match email::Settings::parse(&config) {
                 Ok(settings) => {

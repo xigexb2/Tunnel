@@ -44,6 +44,10 @@ SMTP 对 RCPT TO 的部分接受 / 拒绝与 DATA 结束后的最终状态分别
 
 ## 4. 安全与模板
 
+钉钉、企业微信、飞书和通用 Webhook 共用通知模板，SMTP 使用独立邮件模板。模板由部署配置统一维护。修改对应 JSON 文件后重启服务端生效。模板各含 `title` 与 `body`，可使用 `{{title}}`、`{{body}}`、`{{resource}}`、`{{event_type}}`、`{{severity}}` 和 `{{delivery_id}}`。通知摘要通过模板渲染后交由不同平台适配器编码和签名。模板变量仅引用消息摘要。
+
+部署可通过 `XIGEXB_NOTIFICATION_TEMPLATE_FILE` 和 `XIGEXB_EMAIL_TEMPLATE_FILE` 分别指定通用或邮件模板文件，默认采用仓库中的 [通用通知模板](../crates/tunnel-notifications/templates/notification.json) 和 [邮件模板](../crates/tunnel-notifications/templates/email.json)。SMTP 配置允许单独设置发件地址 `sender`、发件人显示名称 `sender_name` 和回复地址 `reply_to`。
+
 机器人 URL 含凭据，按 secret 对待；URL、签名 secret、SMTP 密码、自定义认证头用外部 secret 或主密钥加密，日志与测试错误自动脱敏。更新支持保持原 secret，不把掩码写回真实值。TLS 验证默认开启，SMTP 不静默降级明文；凭据不放命令行或通知正文。
 
 通用 Webhook 默认 HTTPS，目标策略防 SSRF：限制 scheme / 端口、禁止 userinfo、校验 DNS 所有解析地址、默认拒绝回环 / 链路本地 / 云元数据等地址，连接时绑定已验证的地址并保留正确 TLS SNI，避免校验后重新解析。默认禁止重定向；如开启，每跳重验且不向新来源转发认证头。企业内网 Webhook 必须由管理员显式批准目标网段与域名，规则用户无权放宽。平台机器人目标也校验目标域名与出站策略。
