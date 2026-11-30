@@ -17,3 +17,4 @@ web/console/dist
 **/current.json
 **/pending.json
 .env
+.env.*

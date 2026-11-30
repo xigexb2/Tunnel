@@ -39,8 +39,8 @@ mod private_access;
 mod protocol_catalog;
 mod public_ingress;
 mod resources;
+pub use accounts::{AdminCookiePolicy, hash};
 use accounts::{accounts, auth, change_password, create_account, login, logout, profile};
-pub use accounts::{default_password_hash, hash};
 use mappings::{create_mapping, delete_mapping, mappings, toggle, update_mapping};
 
 pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Router {

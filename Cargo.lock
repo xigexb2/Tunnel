@@ -4191,6 +4191,7 @@ dependencies = [
  "sqlx",
  "subtle",
  "tokio",
+ "tracing",
  "tunnel-pki",
  "tunnel-protocol",
  "uuid",

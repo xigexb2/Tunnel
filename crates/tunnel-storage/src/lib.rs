@@ -5,8 +5,10 @@
 mod accounts;
 mod bandwidth;
 pub mod device_rotation;
+mod enrollment;
 pub mod gateway_rotation;
 pub mod history;
+mod managed_bootstrap;
 mod mappings;
 mod native_backends;
 pub mod notifications;
@@ -17,8 +19,10 @@ pub use private_access::authorize_private;
 mod resources;
 mod row;
 mod schema;
+mod upgrade;
 mod visitor_operations;
 pub use accounts::Account;
+pub use enrollment::{Issued, authorize, authorize_control, enroll_device, invite};
 pub use native_backends::{NativeBackend, validate_native_backends};
 pub use public_ingress::{
     MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain, PublicHealthCheck, PublicHealthKind,
@@ -28,16 +32,14 @@ pub use resources::{
     AccessAction, AccessPolicy, PortAvailability, PortGroup, PortGroupInput, PortPoolEntry,
     PortScope, SecurityGroup, SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
-use schema::SCHEMA;
 pub use visitor_operations::{VisitorAccess, VisitorInput};
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::{AnyPool, FromRow, Row, any::AnyRow};
-use std::{borrow::Cow, sync::Arc};
+use std::borrow::Cow;
 use tunnel_pki as pki;
 use tunnel_protocol as protocol;
-use uuid::Uuid;
 
 #[derive(Clone, Copy)]
 pub enum Backend {
@@ -49,44 +51,10 @@ pub enum Backend {
 pub struct Database {
     pool: AnyPool,
     backend: Backend,
+    _sqlite_runtime_lock: Option<std::fs::File>,
 }
 
 impl Database {
-    pub async fn initialize(pool: AnyPool, backend: Backend) -> Result<Self> {
-        let statements = [
-            SCHEMA,
-            bandwidth::SCHEMA,
-            native_backends::SCHEMA,
-            device_rotation::SCHEMA,
-            gateway_rotation::GATEWAY_ROTATION_SCHEMA,
-            history::HISTORY_SCHEMA,
-            history::FLOW_JOURNAL_SCHEMA,
-            resources::RESOURCE_SCHEMA,
-            visitor_operations::VISITOR_SCHEMA,
-            private_access::PRIVATE_SCHEMA,
-            protocol_catalog::SCHEMA,
-            public_ingress::PUBLIC_SCHEMA,
-            notifications::SCHEMA,
-        ]
-        .into_iter()
-        .flat_map(|schema| schema.split(';'))
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-        for statement in statements {
-            let statement = if matches!(backend, Backend::Mysql) {
-                format!("{statement} ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin")
-            } else {
-                statement.to_owned()
-            };
-            sqlx::query(&statement).execute(&pool).await?;
-        }
-        let database = Self { pool, backend };
-        database.seed_gateway_rotation().await?;
-        database.seed_port_resources().await?;
-        database.seed_notifications().await?;
-        Ok(database)
-    }
-
     fn sql(&self, query: &'static str) -> Cow<'static, str> {
         let query = if matches!(self.backend, Backend::Mysql)
             && query.contains("ON CONFLICT(device,csr)")
@@ -217,20 +185,6 @@ impl FromRow<'_, AnyRow> for Device {
     }
 }
 
-pub struct Issued {
-    pub chain: String,
-    pub expires: i64,
-}
-
-impl FromRow<'_, AnyRow> for Issued {
-    fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            chain: row::utf8(row, "chain")?,
-            expires: row.try_get("expires")?,
-        })
-    }
-}
-
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Mapping {
@@ -255,132 +209,6 @@ pub struct Mapping {
 pub struct UdpPolicy {
     pub responses: u16,
     pub timeout_ms: u32,
-}
-
-pub async fn invite(
-    db: &Database,
-    owner: &str,
-    label: &str,
-    role: &str,
-) -> Result<(String, String)> {
-    ensure!(
-        !label.trim().is_empty() && label.len() <= 120,
-        "设备名称无效"
-    );
-    ensure!(matches!(role, "provider" | "visitor"), "设备角色无效");
-    let id = Uuid::new_v4().to_string();
-    let token = pki::random_secret();
-    let mut tx = db.pool.begin().await?;
-    sqlx::query(&db.sql("INSERT INTO devices (id,label,role) VALUES(?,?,?)"))
-        .bind(&id)
-        .bind(label)
-        .bind(role)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(&db.sql("INSERT INTO device_owners(device,owner) VALUES(?,?)"))
-        .bind(&id)
-        .bind(owner)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(&db.sql("INSERT INTO enrollment (digest,device,expires) VALUES(?,?,?)"))
-        .bind(pki::fingerprint(token.as_bytes()))
-        .bind(&id)
-        .bind(pki::now() + 600)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok((id, token))
-}
-
-pub async fn authorize(db: &Database, fingerprint: &str) -> Result<(Device, i64)> {
-    let row = sqlx::query(&db.sql("SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? AND (i.device IS NULL OR i.fingerprint=c.fingerprint) AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)"))
-        .bind(fingerprint).bind(pki::now()).fetch_one(&db.pool).await?;
-    Ok((Device::from_row(&row)?, row.try_get("expires")?))
-}
-
-/// 只为设备的候选证书开放控制客户端持钥确认。
-pub async fn authorize_control(db: &Database, fingerprint: &str) -> Result<(Device, i64)> {
-    let row = sqlx::query(&db.sql("SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? AND (i.device IS NULL OR i.fingerprint=c.fingerprint OR EXISTS(SELECT 1 FROM device_rotation_operations o WHERE o.device=d.id AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=i.generation AND o.status IN ('verifying','needs_attention'))) AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)"))
-        .bind(fingerprint).bind(pki::now()).fetch_one(&db.pool).await?;
-    Ok((Device::from_row(&row)?, row.try_get("expires")?))
-}
-
-pub async fn enroll_device(
-    db: &Database,
-    issuer: &Arc<pki::Issuer>,
-    token: String,
-    csr: String,
-) -> Result<Issued> {
-    ensure!(csr.len() <= 4096, "证书申请过大");
-    let hash = pki::fingerprint(csr.as_bytes());
-    let digest = pki::fingerprint(token.as_bytes());
-    let device = sqlx::query_scalar::<_, String>(&db.sql(
-        "SELECT device FROM enrollment WHERE digest=? AND expires>? AND (csr IS NULL OR csr=?)",
-    ))
-    .bind(&digest)
-    .bind(pki::now())
-    .bind(&hash)
-    .fetch_one(&db.pool)
-    .await?;
-    if let Some(cert) = existing(db, &device, &hash).await? {
-        return Ok(cert);
-    }
-    let issuer = issuer.clone();
-    let device_name = device.clone();
-    let (chain, expires) =
-        tokio::task::spawn_blocking(move || issuer.device(&device_name, &csr)).await??;
-    let fingerprint = pki::fingerprint(pki::certificates(&chain)?[0].as_ref());
-    let mut tx = db.pool.begin().await?;
-    db.lock_device(&mut tx, &device).await?;
-    db.ensure_device_usable(&mut tx, &device).await?;
-    let affected = sqlx::query(
-        &db.sql("UPDATE enrollment SET csr=? WHERE digest=? AND expires>? AND csr IS NULL"),
-    )
-    .bind(&hash)
-    .bind(&digest)
-    .bind(pki::now())
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if affected == 0 {
-        let authorized: Option<String> = sqlx::query_scalar(
-            &db.sql("SELECT device FROM enrollment WHERE digest=? AND expires>? AND csr=?"),
-        )
-        .bind(&digest)
-        .bind(pki::now())
-        .bind(&hash)
-        .fetch_optional(&mut *tx)
-        .await?;
-        ensure!(
-            authorized.as_deref() == Some(device.as_str()),
-            "注册授权已使用或过期"
-        );
-    }
-    sqlx::query(&db.sql("INSERT INTO certificates (fingerprint,device,csr,chain,expires) VALUES(?,?,?,?,?) ON CONFLICT(device,csr) DO NOTHING"))
-        .bind(fingerprint).bind(&device).bind(&hash).bind(chain).bind(expires).execute(&mut *tx).await?;
-    let stored = sqlx::query_scalar::<_, String>(
-        &db.sql("SELECT fingerprint FROM certificates WHERE device=? AND csr=?"),
-    )
-    .bind(&device)
-    .bind(&hash)
-    .fetch_one(&mut *tx)
-    .await?;
-    db.activate_enrollment(&mut tx, &device, &stored).await?;
-    tx.commit().await?;
-    existing(db, &device, &hash)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("签发记录缺失"))
-}
-
-async fn existing(db: &Database, device: &str, hash: &str) -> Result<Option<Issued>> {
-    Ok(sqlx::query_as(
-        &db.sql("SELECT chain,expires FROM certificates WHERE device=? AND csr=? AND expires>?"),
-    )
-    .bind(device)
-    .bind(hash)
-    .bind(pki::now())
-    .fetch_optional(&db.pool)
-    .await?)
 }
 
 pub async fn create_mapping(db: &Database, owner: &str, row: &Mapping) -> Result<Option<String>> {

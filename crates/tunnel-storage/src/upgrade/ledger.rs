@@ -1,0 +1,259 @@
+//! 版本台账在首个 DDL 前提交待迁移记录，进程重启时按实际结构重放。
+
+use super::catalog::{Catalog, table_definition};
+use crate::{
+    Backend, bandwidth, device_rotation, gateway_rotation, history, managed_bootstrap,
+    native_backends, notifications, private_access, protocol_catalog, public_ingress, resources,
+    row, schema, visitor_operations,
+};
+use anyhow::{Context, Result, ensure};
+use sqlx::{AnyConnection, Connection, Row};
+use std::{borrow::Cow, collections::BTreeSet};
+
+const LEDGER_TABLE: &str = "tunnel_schema_versions";
+const LEDGER_DDL: &str = "CREATE TABLE IF NOT EXISTS tunnel_schema_versions (\
+    version BIGINT PRIMARY KEY, checksum VARCHAR(64) NOT NULL, started_at BIGINT NOT NULL, \
+    applied_at BIGINT NOT NULL DEFAULT 0)";
+const LEDGER_ROWS: &str = "SELECT version,checksum,started_at,applied_at FROM tunnel_schema_versions ORDER BY version DESC LIMIT 1024";
+
+// 已发布步骤内容参与持久校验，后续结构变化应在末尾新增步骤。
+const V1: &[&str] = &[
+    schema::SCHEMA,
+    bandwidth::SCHEMA,
+    native_backends::SCHEMA,
+    device_rotation::SCHEMA,
+    gateway_rotation::GATEWAY_ROTATION_SCHEMA,
+    history::HISTORY_SCHEMA,
+    history::FLOW_JOURNAL_SCHEMA,
+    resources::RESOURCE_SCHEMA,
+    visitor_operations::VISITOR_SCHEMA,
+    private_access::PRIVATE_SCHEMA,
+    protocol_catalog::SCHEMA,
+    public_ingress::PUBLIC_SCHEMA,
+    notifications::SCHEMA,
+];
+const V2: &[&str] = &[managed_bootstrap::SCHEMA];
+const STEPS: &[&[&str]] = &[V1, V2];
+const TARGET: usize = STEPS.len();
+
+#[derive(Default)]
+pub(super) struct Version {
+    applied: usize,
+    pending: bool,
+    has_ledger: bool,
+}
+
+impl Version {
+    pub(super) fn complete(&self) -> bool {
+        self.applied == TARGET && !self.pending
+    }
+}
+
+pub(super) async fn inspect(connection: &mut AnyConnection, backend: Backend) -> Result<Version> {
+    let catalog = Catalog::read(connection, backend).await?;
+    let version = if catalog.contains(LEDGER_TABLE) {
+        catalog.validate(LEDGER_DDL, true)?;
+        read_version(connection).await?
+    } else {
+        Version::default()
+    };
+    if !version.has_ledger || (!version.pending && version.applied == 0) {
+        validate_legacy(&catalog)?;
+    }
+    for (index, step) in STEPS.iter().enumerate() {
+        for ddl in statements(step) {
+            catalog.validate(ddl, index < version.applied)?;
+        }
+    }
+    Ok(version)
+}
+
+pub(super) async fn require_current(connection: &mut AnyConnection) -> Result<()> {
+    ensure!(
+        read_version(connection).await?.complete(),
+        "数据库升级尚未完成，拒绝开放业务连接"
+    );
+    Ok(())
+}
+
+pub(super) async fn upgrade(
+    connection: &mut AnyConnection,
+    backend: Backend,
+    version: Version,
+) -> Result<()> {
+    tracing::info!(
+        source_version = version.applied,
+        target_version = TARGET,
+        "开始数据库升级"
+    );
+    if !version.has_ledger {
+        sqlx::query(&dialect_ddl(backend, LEDGER_DDL))
+            .execute(&mut *connection)
+            .await
+            .context("创建数据库版本台账失败")?;
+    }
+    for (index, step) in STEPS.iter().enumerate().skip(version.applied) {
+        let number = (index + 1) as i64;
+        tracing::info!(step = number, target_version = TARGET, "执行数据库升级步骤");
+        if !(version.pending && index == version.applied) {
+            start_step(connection, backend, number, step).await?;
+        }
+        if matches!(backend, Backend::Mysql) {
+            // MySQL 会隐式提交 DDL。逐表核对真实结构后才将台账标为完成。
+            run_step(connection, backend, number, step).await?;
+        } else {
+            let mut transaction = connection.begin().await?;
+            run_step(&mut transaction, backend, number, step).await?;
+            transaction
+                .commit()
+                .await
+                .context("提交数据库升级步骤失败")?;
+        }
+        tracing::info!(step = number, "数据库升级步骤已通过结构校验");
+    }
+    tracing::info!(target_version = TARGET, "数据库升级完成");
+    Ok(())
+}
+
+async fn read_version(connection: &mut AnyConnection) -> Result<Version> {
+    let rows = sqlx::query(LEDGER_ROWS)
+        .fetch_all(connection)
+        .await
+        .context("读取数据库版本台账失败")?;
+    if let Some(newest) = rows.first() {
+        let required: i64 = newest.try_get("version")?;
+        ensure!(
+            required <= TARGET as i64,
+            "数据库最低需要结构版本 {required}，当前程序最高支持版本 {TARGET}，请使用该版本或更高版本"
+        );
+    }
+    ensure!(rows.len() <= TARGET, "数据库版本记录超出内置升级范围");
+    let mut version = Version {
+        has_ledger: true,
+        ..Version::default()
+    };
+    for (index, row) in rows.into_iter().rev().enumerate() {
+        let number: i64 = row.try_get("version")?;
+        let started: i64 = row.try_get("started_at")?;
+        let applied: i64 = row.try_get("applied_at")?;
+        ensure!(
+            number == (index + 1) as i64 && !version.pending,
+            "数据库版本台账不连续"
+        );
+        ensure!(
+            started > 0 && (applied == 0 || applied >= started),
+            "数据库升级记录时间不合法"
+        );
+        ensure!(
+            row::utf8(&row, "checksum")? == checksum(STEPS[index]),
+            "数据库升级步骤 {number} 的校验标识不匹配"
+        );
+        if applied == 0 {
+            version.pending = true;
+        } else {
+            version.applied += 1;
+        }
+    }
+    Ok(version)
+}
+
+fn validate_legacy(catalog: &Catalog) -> Result<()> {
+    let known = statements(V1)
+        .map(|ddl| table_definition(ddl).map(|(name, _)| name))
+        .collect::<Result<BTreeSet<_>>>()?;
+    let mut historical = catalog
+        .tables()
+        .filter(|table| *table != LEDGER_TABLE)
+        .peekable();
+    ensure!(
+        historical.peek().is_none()
+            || (catalog.contains("admin") && historical.all(|table| known.contains(table))),
+        "当前数据库既非空库，也不符合支持的无版本历史结构，请核对数据库与恢复点"
+    );
+    Ok(())
+}
+
+async fn start_step(
+    connection: &mut AnyConnection,
+    backend: Backend,
+    number: i64,
+    step: &[&str],
+) -> Result<()> {
+    let insert = match backend {
+        Backend::Postgres => {
+            "INSERT INTO tunnel_schema_versions(version,checksum,started_at) VALUES($1,$2,$3)"
+        }
+        _ => "INSERT INTO tunnel_schema_versions(version,checksum,started_at) VALUES(?,?,?)",
+    };
+    sqlx::query(insert)
+        .bind(number)
+        .bind(checksum(step))
+        .bind(tunnel_pki::now())
+        .execute(connection)
+        .await
+        .context("保存数据库最低版本门槛失败")?;
+    Ok(())
+}
+
+async fn run_step(
+    connection: &mut AnyConnection,
+    backend: Backend,
+    number: i64,
+    step: &[&str],
+) -> Result<()> {
+    let current = Catalog::read(connection, backend).await?;
+    for ddl in statements(step) {
+        let (name, _) = table_definition(ddl)?;
+        if current.contains(name) {
+            current.validate(ddl, true)?;
+        } else {
+            sqlx::query(&dialect_ddl(backend, ddl))
+                .execute(&mut *connection)
+                .await
+                .with_context(|| format!("数据库升级步骤 {number} 创建表 {name} 失败"))?;
+        }
+    }
+    let upgraded = Catalog::read(connection, backend).await?;
+    for ddl in statements(step) {
+        upgraded.validate(ddl, true)?;
+    }
+    let update = match backend {
+        Backend::Postgres => {
+            "UPDATE tunnel_schema_versions SET applied_at=GREATEST(started_at,$1) WHERE version=$2 AND applied_at=0"
+        }
+        Backend::Mysql => {
+            "UPDATE tunnel_schema_versions SET applied_at=GREATEST(started_at,?) WHERE version=? AND applied_at=0"
+        }
+        Backend::Sqlite => {
+            "UPDATE tunnel_schema_versions SET applied_at=MAX(started_at,?) WHERE version=? AND applied_at=0"
+        }
+    };
+    let result = sqlx::query(update)
+        .bind(tunnel_pki::now())
+        .bind(number)
+        .execute(connection)
+        .await
+        .context("保存数据库升级结果失败")?;
+    ensure!(result.rows_affected() == 1, "数据库升级记录已变更");
+    Ok(())
+}
+
+fn checksum(step: &[&str]) -> String {
+    tunnel_pki::fingerprint(step.concat().as_bytes())
+}
+
+fn statements<'a>(step: &'a [&str]) -> impl Iterator<Item = &'a str> {
+    step.iter()
+        .flat_map(|ddl| ddl.split(';'))
+        .map(str::trim)
+        .filter(|ddl| !ddl.is_empty())
+}
+
+fn dialect_ddl(backend: Backend, statement: &str) -> Cow<'_, str> {
+    if matches!(backend, Backend::Mysql) {
+        return Cow::Owned(format!(
+            "{statement} ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        ));
+    }
+    Cow::Borrowed(statement)
+}

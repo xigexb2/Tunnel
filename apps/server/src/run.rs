@@ -13,10 +13,9 @@ use std::{
 use tokio::{net::TcpListener, sync::oneshot};
 use tunnel_gateway as gateway;
 use tunnel_management as admin;
-use tunnel_pki as pki;
 use tunnel_session as state;
-use tunnel_transport::{TransportToken, TransportTokenGate};
 
+mod bootstrap;
 mod hooks;
 mod ingress;
 pub(crate) mod signal;
@@ -26,8 +25,8 @@ use ingress::IngressListeners;
 pub(crate) struct RunArgs {
     #[command(flatten)]
     database: DatabaseArgs,
-    #[arg(long)]
-    pki: PathBuf,
+    #[command(flatten)]
+    bootstrap: bootstrap::BootstrapArgs,
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
     /// WSS 访问端业务入口
@@ -47,16 +46,6 @@ pub(crate) struct RunArgs {
     /// 注册入口专用客户端根 CA 的 PEM 文件
     #[arg(long, requires = "enroll")]
     enrollment_client_ca: Option<PathBuf>,
-    /// 隧道入口口令文件
-    #[arg(
-        long,
-        required_unless_present = "transport_token_ring_file",
-        conflicts_with = "transport_token_ring_file"
-    )]
-    transport_token_file: Option<PathBuf>,
-    /// 可热更新的隧道入口口令环文件
-    #[arg(long, value_name = "FILE")]
-    transport_token_ring_file: Option<PathBuf>,
     /// 独立 QUIC 工作连接监听地址
     #[arg(long)]
     quic_relay: Option<SocketAddr>,
@@ -95,6 +84,9 @@ pub(crate) struct RunArgs {
     native_max_ports_per_provider: Option<usize>,
     #[arg(long, default_value = "127.0.0.1:8443")]
     admin: SocketAddr,
+    /// 经受信 HTTPS 入口访问管理台时，为会话设置 Secure 属性
+    #[arg(long, env = "XIGEXB_ADMIN_SECURE_COOKIE")]
+    admin_secure_cookie: bool,
     #[command(flatten)]
     metrics: metrics::Args,
     /// 持久化待确认的流量统计批次，目录由单个服务进程独占
@@ -114,7 +106,7 @@ pub(crate) struct RunArgs {
 pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let RunArgs {
         database,
-        pki,
+        bootstrap,
         host,
         gateway: gateway_addr,
         control,
@@ -122,8 +114,6 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         relay,
         enroll,
         enrollment_client_ca,
-        transport_token_file,
-        transport_token_ring_file,
         quic_relay,
         kcp_relay,
         p2p_probe,
@@ -137,6 +127,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         native_ports,
         native_max_ports_per_provider,
         admin: admin_addr,
+        admin_secure_cookie,
         metrics,
         flow_journal,
         flow_batch_devices,
@@ -162,12 +153,15 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     // 预留钩子端口，避免原生映射在本地插件不可用时占用其监听端口
     let reserved_ports = dedicated_ports(&endpoints)?;
     let hooks = hooks.build()?;
-    let metrics = metrics.bind().await?;
-    let token = match (transport_token_file, transport_token_ring_file) {
-        (Some(path), None) => TransportTokenGate::fixed(TransportToken::load(&path).await?),
-        (None, Some(path)) => TransportTokenGate::from_ring(path).await?,
-        _ => anyhow::bail!("必须选择单口令文件或口令环文件"),
-    };
+    bootstrap.validate()?;
+    let data = database.data.clone();
+    let db = database.open().await?;
+    let bootstrap::DeploymentSecurity {
+        issuer,
+        root,
+        token,
+        notification_cipher,
+    } = bootstrap.load(&db, &data).await?;
     let enrollment_client_ca = match enrollment_client_ca {
         Some(path) => Some(
             tokio::fs::read_to_string(path)
@@ -176,6 +170,19 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         ),
         None => None,
     };
+    let notification_worker = notification_cipher
+        .clone()
+        .map(tunnel_notifications::NotificationWorker::load)
+        .transpose()?;
+    let rotation = admin::GatewayRotation::load(
+        data.join("gateway"),
+        host,
+        root,
+        issuer.clone(),
+        enrollment_client_ca,
+    )
+    .await?;
+    let metrics = metrics.bind().await?;
     let listener = TcpListener::bind(gateway_addr)
         .await
         .context("绑定业务入口")?;
@@ -196,26 +203,6 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     )
     .await?;
     let public_endpoints = public.endpoints.clone();
-    let gateway_identity = database.data.join("gateway");
-    let db = database.open().await?;
-    let default_hash = tokio::task::spawn_blocking(admin::default_password_hash).await??;
-    db.bootstrap_admin(&default_hash).await?;
-    let notification_cipher =
-        tunnel_storage::notifications::NotificationCipher::from_env()?.map(Arc::new);
-    let notification_worker = notification_cipher
-        .clone()
-        .map(tunnel_notifications::NotificationWorker::load)
-        .transpose()?;
-    let issuer = Arc::new(pki::Issuer::load(&pki)?);
-    let root = std::fs::read_to_string(pki.join("root.pem"))?;
-    let rotation = admin::GatewayRotation::load(
-        gateway_identity,
-        host,
-        root,
-        issuer.clone(),
-        enrollment_client_ca,
-    )
-    .await?;
     let rx = rotation.subscribe();
     let relay_tls = rx.borrow().clone();
     let relay_listeners = gateway::RelayListeners::bind(quic_relay, kcp_relay, &relay_tls).await?;
@@ -235,6 +222,9 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     })));
     native.restore(&state).await?;
     let management_router = admin::router(state.clone(), native.clone(), web)
+        .layer(axum::Extension(admin::AdminCookiePolicy::new(
+            admin_secure_cookie,
+        )))
         .layer(axum::Extension(notification_cipher))
         .layer(axum::Extension(rotation.clone()))
         .layer(axum::Extension(public_endpoints))

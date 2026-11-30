@@ -6,13 +6,17 @@ RUN pnpm install --frozen-lockfile
 COPY web/console/ ./
 RUN pnpm build
 
-FROM rust:1.100.1-alpine AS rust
+FROM rust:1.95.0-alpine3.23 AS rust
 WORKDIR /build
 RUN apk add --no-cache build-base
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+# 从项目工具链文件安装编译器及其组件
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
+COPY Cargo.toml Cargo.lock ./
 COPY apps/ apps/
 COPY crates/ crates/
 RUN cargo build --profile container --locked --workspace
+RUN install -d -m 0700 -o 10001 -g 10001 /runtime/data
 
 FROM scratch AS runtime
 WORKDIR /opt/xigexb
@@ -21,6 +25,7 @@ USER 10001:10001
 FROM runtime AS server
 COPY --from=rust /build/target/container/server /usr/local/bin/server
 COPY --from=web /build/dist /opt/xigexb/web/console/dist
+COPY --from=rust --chown=10001:10001 /runtime/ /opt/xigexb/
 EXPOSE 8989/tcp
 ENTRYPOINT ["/usr/local/bin/server"]
 

@@ -1,0 +1,155 @@
+//! 核对数据库与安全材料，完成管理员初始化后再启用监听
+
+use anyhow::{Context, Result, ensure};
+use clap::Args;
+use std::{
+    env,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tunnel_pki as pki;
+use tunnel_storage::{Database, notifications::NotificationCipher};
+use tunnel_transport::{TransportToken, TransportTokenGate};
+
+mod directory;
+mod password;
+use directory::ManagedDirectory;
+
+const EXTERNAL_INSTALLATION: &str = "external";
+
+#[derive(Args)]
+pub(super) struct BootstrapArgs {
+    /// 外部签发 CA 目录，使用时须同时提供外部通信口令
+    #[arg(long)]
+    pki: Option<PathBuf>,
+    /// 外部隧道入口口令文件
+    #[arg(long, requires = "pki", conflicts_with = "transport_token_ring_file")]
+    transport_token_file: Option<PathBuf>,
+    /// 可热更新的外部隧道入口口令环文件
+    #[arg(long, requires = "pki", value_name = "FILE")]
+    transport_token_ring_file: Option<PathBuf>,
+    /// 首次启动的管理员密码文件，已有管理员时忽略
+    #[arg(long, env = "XIGEXB_ADMIN_PASSWORD_FILE", value_name = "FILE")]
+    admin_password_file: Option<PathBuf>,
+}
+
+pub(super) struct DeploymentSecurity {
+    pub(super) issuer: Arc<pki::Issuer>,
+    pub(super) root: String,
+    pub(super) token: TransportTokenGate,
+    pub(super) notification_cipher: Option<Arc<NotificationCipher>>,
+}
+
+impl BootstrapArgs {
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.pki.is_some() {
+            ensure!(
+                self.transport_token_file.is_some() || self.transport_token_ring_file.is_some(),
+                "指定 --pki 时须同时提供通信口令文件或口令环文件"
+            );
+        } else {
+            ensure!(
+                env::var_os("XIGEXB_NOTIFICATION_KEY_FILE").is_none()
+                    && env::var_os("XIGEXB_NOTIFICATION_KEYRING_FILE").is_none(),
+                "外部通知密钥须与外部 PKI 和通信口令一起配置"
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) async fn load(self, database: &Database, data: &Path) -> Result<DeploymentSecurity> {
+        let registered = database.bootstrap_binding().await?;
+        let initial_hash = if database.needs_admin_password().await? {
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    password::initial_hash(self.admin_password_file)
+                })
+                .await??,
+            )
+        } else {
+            None
+        };
+        let (security, _directory) = if let Some(pki) = self.pki {
+            ensure!(
+                registered
+                    .as_ref()
+                    .is_none_or(|binding| binding.installation_id == EXTERNAL_INSTALLATION),
+                "数据库已使用托管安全材料，请使用原数据卷和启动配置"
+            );
+            let token = match (self.transport_token_file, self.transport_token_ring_file) {
+                (Some(path), None) => TransportTokenGate::fixed(TransportToken::load(&path).await?),
+                (None, Some(path)) => TransportTokenGate::from_ring(path).await?,
+                _ => anyhow::bail!("须选择外部口令文件或口令环文件"),
+            };
+            let cipher = NotificationCipher::from_env()?;
+            let security = DeploymentSecurity::load(pki, token, cipher)?;
+            database.reserve_bootstrap(EXTERNAL_INSTALLATION).await?;
+            (security, None)
+        } else {
+            ensure!(
+                registered
+                    .as_ref()
+                    .is_none_or(|binding| binding.installation_id != EXTERNAL_INSTALLATION),
+                "数据库已使用外部安全材料，请提供原 PKI 和通信口令"
+            );
+            ensure!(
+                registered.is_some() || !database.has_external_security_state().await?,
+                "已有设备或通知渠道需要保留原安全材料，请提供原 PKI 和通信口令"
+            );
+            let path = data.join("managed");
+            let directory = tokio::task::spawn_blocking(move || {
+                let expected = registered
+                    .as_ref()
+                    .map(|binding| binding.installation_id.as_str());
+                ManagedDirectory::open(path, expected)
+            })
+            .await??;
+            let registered = database
+                .reserve_bootstrap(directory.installation_id())
+                .await?;
+            let (directory, digest) = tokio::task::spawn_blocking(move || {
+                directory.bind_database(
+                    &registered.database_nonce,
+                    registered.material_digest.is_some(),
+                )?;
+                let digest = directory.materials(registered.material_digest.as_deref())?;
+                Ok::<_, anyhow::Error>((directory, digest))
+            })
+            .await??;
+            let material_path = directory.material_path();
+            let token = TransportTokenGate::fixed(
+                TransportToken::load(&material_path.join("transport.token")).await?,
+            );
+            let cipher =
+                NotificationCipher::from_keyring(&material_path.join("notification-keys.json"))?;
+            let security =
+                DeploymentSecurity::load(material_path.join("pki"), token, Some(cipher))?;
+            database
+                .finish_bootstrap(directory.installation_id(), &digest)
+                .await?;
+            // 初始化账号结束前保留卷锁，同一个卷始终由一个进程执行引导
+            (security, Some(directory))
+        };
+        database
+            .bootstrap_admin(initial_hash.as_ref().map(|hash| hash.as_str()))
+            .await?;
+        Ok(security)
+    }
+}
+
+impl DeploymentSecurity {
+    fn load(
+        pki: PathBuf,
+        token: TransportTokenGate,
+        notification_cipher: Option<NotificationCipher>,
+    ) -> Result<Self> {
+        let issuer = Arc::new(pki::Issuer::load(&pki).context("加载设备签发 CA")?);
+        let root = std::fs::read_to_string(pki.join("root.pem")).context("读取设备根证书")?;
+        Ok(Self {
+            issuer,
+            root,
+            token,
+            notification_cipher: notification_cipher.map(Arc::new),
+        })
+    }
+}

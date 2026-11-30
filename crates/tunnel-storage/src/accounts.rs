@@ -75,22 +75,31 @@ impl Database {
         Ok(result.rows_affected() == 1)
     }
 
-    /// 把单管理员时代的密码和资产迁入 admin 的独立空间。
-    pub async fn bootstrap_admin(&self, default_hash: &str) -> Result<()> {
+    async fn legacy_admin_password(&self) -> Result<Option<String>> {
+        let legacy = sqlx::query("SELECT password FROM admin WHERE id=1")
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(legacy.as_ref().map(|row| row::utf8(row, 0)).transpose()?)
+    }
+
+    /// 既有密码始终保留，只有首次且无法导入旧密码时才读取管理员密码输入
+    pub async fn needs_admin_password(&self) -> Result<bool> {
+        Ok(self.account("admin").await?.is_none() && self.legacy_admin_password().await?.is_none())
+    }
+
+    /// 把单管理员时代的密码和资产迁入 admin 的独立空间
+    pub async fn bootstrap_admin(&self, initial_hash: Option<&str>) -> Result<()> {
         if self.account("admin").await?.is_none() {
-            let old = sqlx::query("SELECT password FROM admin WHERE id=1")
-                .fetch_optional(&self.pool)
-                .await?;
-            let password = old.as_ref().map(|row| row::utf8(row, 0)).transpose()?;
-            if let Err(error) = self
-                .create_account(
-                    "admin",
-                    "admin",
-                    password.as_deref().unwrap_or(default_hash),
-                    password.is_none(),
-                )
-                .await
-                && self.account("admin").await?.is_none()
+            let legacy = self.legacy_admin_password().await?;
+            let password = legacy
+                .as_deref()
+                .or(initial_hash)
+                .ok_or_else(|| anyhow::anyhow!("首次启动需要初始管理员密码"))?;
+            if let Err(error) = self.create_account("admin", "admin", password, false).await
+                && !error
+                    .downcast_ref::<sqlx::Error>()
+                    .and_then(sqlx::Error::as_database_error)
+                    .is_some_and(|error| error.is_unique_violation())
             {
                 return Err(error);
             }

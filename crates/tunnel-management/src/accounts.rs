@@ -7,7 +7,7 @@ use argon2::{
     password_hash::{SaltString, rand_core::OsRng},
 };
 use axum::{
-    Json,
+    Extension, Json,
     extract::State as AppState,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -22,6 +22,26 @@ use tunnel_authorization::{Permission, allows};
 use tunnel_pki as pki;
 use tunnel_session::{LoginSession, State};
 use tunnel_storage::Account;
+
+/// 管理入口经可信 HTTPS 反向代理访问时启用安全 Cookie
+#[derive(Clone, Copy, Default)]
+pub struct AdminCookiePolicy {
+    secure: bool,
+}
+
+impl AdminCookiePolicy {
+    pub fn new(secure: bool) -> Self {
+        Self { secure }
+    }
+
+    fn session(self, value: &str, max_age: u32) -> Result<HeaderValue, ApiError> {
+        let secure = if self.secure { "; Secure" } else { "" };
+        HeaderValue::from_str(&format!(
+            "xigexb_session={value}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{secure}"
+        ))
+        .map_err(failure)
+    }
+}
 
 #[derive(Deserialize)]
 pub(super) struct Login {
@@ -46,14 +66,6 @@ pub(super) struct PasswordChange {
 }
 pub fn hash(value: &str) -> Result<String> {
     anyhow::ensure!((12..=256).contains(&value.len()), "密码需要 12–256 字节");
-    hash_raw(value)
-}
-
-pub fn default_password_hash() -> Result<String> {
-    hash_raw("admin")
-}
-
-fn hash_raw(value: &str) -> Result<String> {
     Argon2::default()
         .hash_password(value.as_bytes(), &SaltString::generate(&mut OsRng))
         .map(|hash| hash.to_string())
@@ -114,6 +126,7 @@ pub(super) async fn auth(
 
 pub(super) async fn login(
     AppState(state): AppState<Arc<State>>,
+    cookie_policy: Option<Extension<AdminCookiePolicy>>,
     headers: HeaderMap,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     Json(input): Json<Login>,
@@ -179,16 +192,14 @@ pub(super) async fn login(
     let mut response = Json(json!(account)).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
-        HeaderValue::from_str(&format!(
-            "xigexb_session={key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=3600"
-        ))
-        .map_err(failure)?,
+        cookie_policy.unwrap_or_default().0.session(&key, 3600)?,
     );
     Ok(response)
 }
 
 pub(super) async fn logout(
     AppState(state): AppState<Arc<State>>,
+    cookie_policy: Option<Extension<AdminCookiePolicy>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     write_guard(&headers)?;
@@ -202,7 +213,7 @@ pub(super) async fn logout(
     let mut response = Json(json!({"ok": true})).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
-        HeaderValue::from_static("xigexb_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"),
+        cookie_policy.unwrap_or_default().0.session("", 0)?,
     );
     Ok(response)
 }
