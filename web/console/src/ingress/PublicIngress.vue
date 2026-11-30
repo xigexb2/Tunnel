@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
-import type { Account, Device } from '../api'
+import { ApiError, type Account, type Device } from '../api'
 import { getSecurity, type SecurityGroup } from './api'
 import PublicRouteEditor from './PublicRouteEditor.vue'
 import {
@@ -25,6 +25,9 @@ const healthRouteId = ref<string>()
 const domainHost = ref('')
 const domainOwner = ref('')
 const selectedGroup = ref('')
+const currentGroup = computed(() => current.value?.security_group_id ?? '')
+const groupChanged = computed(() => !!current.value && selectedGroup.value !== currentGroup.value)
+const unbindingGroup = computed(() => groupChanged.value && !selectedGroup.value)
 const isAdmin = computed(() => props.account.role === 'admin')
 const devicesById = computed(() => new Map(props.devices.map(device => [device.id, device])))
 const healthRoute = computed(() => routes.value.find(row => row.route.id === healthRouteId.value))
@@ -40,6 +43,7 @@ const canCreateRoute = computed(() => mine.value.length > 0 && props.devices.som
 const groupLabels = computed(() => new Map(groups.value.map(group => [
   group.id, group.enabled ? group.name : `${group.name}（已停用）`,
 ])))
+const stoppedGroups = computed(() => new Set(groups.value.filter(group => !group.enabled).map(group => group.id)))
 const owners = computed(() => [...new Set([props.account.username, ...props.accounts.map(item => item.username)])]
   .map(username => ({ label: username, value: username })))
 const matching = computed(() => {
@@ -55,8 +59,8 @@ const listeners = computed(() => [
   { name: 'TCPMUX', address: endpoints.value.tcpmux },
 ])
 const groupOptions = computed(() => [
-  { value: '', label: '无安全组' },
-  ...Array.from(groupLabels.value, ([value, label]) => ({ value, label })),
+  { value: '', label: '解除绑定' },
+  ...Array.from(groupLabels.value, ([value, label]) => ({ value, label, disabled: stoppedGroups.value.has(value) })),
 ])
 const healthLabels: Record<PublicHealth['status'], { title: string; color?: string }> = {
   disabled: { title: '未启用' },
@@ -143,11 +147,20 @@ function saveDomain() {
 
 function saveGroup() {
   const id = current.value?.route.id
-  if (!id) return
+  if (!id || !groupChanged.value) return
   void run(async () => {
-    await bindPublicGroup(id, selectedGroup.value || null)
+    try {
+      await bindPublicGroup(id, selectedGroup.value || null, currentGroup.value || null)
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) {
+        await refresh()
+        current.value = routes.value.find(row => row.route.id === id)
+        selectedGroup.value = currentGroup.value
+      }
+      throw reason
+    }
     editor.value = undefined
-    message.success('已更新安全组')
+    message.success(selectedGroup.value ? '安全组绑定已应用' : '安全组绑定已解除')
     await refresh()
   }, true)
 }
@@ -204,7 +217,8 @@ onMounted(() => void run(refresh))
         </template></vxe-column>
         <vxe-column title="协议" width="102"><template #default="{ row }">{{ row.route.config.kind.toUpperCase() }}</template></vxe-column>
         <vxe-column title="接入状态" width="118"><template #default="{ row }">
-          <a-tag :color="row.listening ? 'green' : undefined">{{ row.listening ? '监听就绪' : row.route.config.enabled ? '未监听' : '已停用' }}</a-tag>
+          <a-tag v-if="row.route.config.enabled && stoppedGroups.has(row.security_group_id)" color="red">拒绝接入</a-tag>
+          <a-tag v-else :color="row.listening ? 'green' : undefined">{{ row.listening ? '监听就绪' : row.route.config.enabled ? '未监听' : '已停用' }}</a-tag>
         </template></vxe-column>
         <vxe-column title="健康检查" width="135"><template #default="{ row }">
           <a-space direction="vertical" :size="0" align="start">
@@ -278,13 +292,16 @@ onMounted(() => void run(refresh))
       </a-form>
     </a-modal>
     <a-modal :open="editor === 'group'" title="绑定安全组" :confirm-loading="busy" :closable="!busy"
-      :mask-closable="false" :keyboard="!busy" ok-text="保存" @ok="saveGroup" @cancel="!busy && (editor = undefined)">
+      :mask-closable="false" :keyboard="!busy" :ok-text="unbindingGroup ? '解除绑定' : '保存'"
+      :ok-button-props="{ disabled: !groupChanged, danger: unbindingGroup }" :cancel-button-props="{ disabled: busy }"
+      @ok="saveGroup" @cancel="!busy && (editor = undefined)">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" @submit.prevent="saveGroup">
         <a-form-item label="公网路由">{{ current?.route.config.label }}</a-form-item>
         <a-form-item label="安全组" html-for="public-group">
-          <a-select id="public-group" v-model:value="selectedGroup" :options="groupOptions" />
+          <a-select id="public-group" v-model:value="selectedGroup" :options="groupOptions" :disabled="busy || !current" />
         </a-form-item>
+        <a-alert v-if="unbindingGroup" message="此公网路由将移除该组的来源限制，可能扩大可访问范围。" type="warning" show-icon />
       </a-form>
     </a-modal>
   </section>

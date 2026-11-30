@@ -44,6 +44,7 @@ export type SecurityDraft = {
 }
 export type SecurityGroup = SecurityDraft & { id: string }
 export type SecurityResources = { groups: SecurityGroup[]; bindings: { path: string; group_id: string }[] }
+export type SecurityImpact = { paths: string[]; revision: string }
 
 export function getPorts(page: number, pageSize: number, port: string, groupId?: string) {
   const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
@@ -61,7 +62,22 @@ export const getDecision = (id: string, probe: SecurityProbe) => {
   if (probe.localPort != null) query.set('local_port', String(probe.localPort))
   return api<{ action: AccessAction; rule_index: number | null; group_enabled: boolean }>(`/security-groups/${encodeURIComponent(id)}/preview?${query}`)
 }
-export const bindSecurity = (path: string, groupId: string | null) => {
+const securityGroupPath = (id: string) => `/security-groups/${encodeURIComponent(id)}`
+
+export const getSecurityImpact = (id: string, signal: AbortSignal) =>
+  api<SecurityImpact>(`${securityGroupPath(id)}/impact`, 'GET', undefined, signal)
+
+export const disableSecurityGroup = (id: string, revision: string) =>
+  api<{ disabled: true; paths: string[]; revocation_requested: true }>(`${securityGroupPath(id)}/disable`, 'POST', { revision })
+
+export const deleteSecurityGroup = (id: string) => api(securityGroupPath(id), 'DELETE')
+
+export const bindSecurity = (path: string, groupId: string | null, previousGroupId: string | null) => {
   const encodedPath = path.split('/').map(encodeURIComponent).join('/')
-  return api(`/security-bindings${encodedPath}`, 'PUT', { group_id: groupId })
+  return api(`/security-bindings${encodedPath}`, 'PUT', securityBindingInput(groupId, previousGroupId))
 }
+
+export const securityBindingInput = (groupId: string | null, previousGroupId: string | null) => ({
+  group_id: groupId,
+  previous_group_id: previousGroupId,
+})

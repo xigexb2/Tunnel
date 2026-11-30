@@ -1,12 +1,17 @@
 //! 按来源、业务协议和本地目的端口匹配安全组规则。
 
-use crate::{Database, PublicKind, row};
+mod bindings;
+mod catalog;
+
+pub use bindings::BindingChange;
+pub use catalog::{SecurityChange, SecurityGroupImpact};
+
+use crate::{PublicKind, row};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Row, any::AnyRow};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use tunnel_protocol::{Kind, PrivateKind};
-use uuid::Uuid;
 
 const MAX_SECURITY_GROUPS: i64 = 256;
 const MAX_RULES: usize = 128;
@@ -260,6 +265,13 @@ pub struct AccessPolicy {
 }
 
 impl AccessPolicy {
+    pub fn deny_all() -> Self {
+        Self {
+            rules: Vec::new(),
+            default: AccessAction::Deny,
+        }
+    }
+
     pub fn compile(config: &SecurityGroupInput) -> Result<Self> {
         ensure!(
             !config.name.trim().is_empty() && config.name.len() <= 120,
@@ -275,15 +287,15 @@ impl AccessPolicy {
                 rules.push(compiled);
             }
         }
+        // 保留绑定的停用组及历史停用组均拒绝全部来源。
+        if !config.enabled {
+            return Ok(Self::deny_all());
+        }
         // 优先级数值较小的规则优先，同优先级按配置顺序生效。
         rules.sort_unstable_by_key(|rule| (rule.priority, rule.index));
         Ok(Self {
             rules,
-            default: if config.enabled {
-                config.default_action
-            } else {
-                AccessAction::Allow
-            },
+            default: config.default_action,
         })
     }
 
@@ -319,180 +331,4 @@ fn validate_and_encode(config: &SecurityGroupInput) -> Result<String> {
         "安全组规则超过存储上限"
     );
     Ok(encoded)
-}
-
-#[derive(FromRow, Serialize)]
-pub struct SecurityBinding {
-    pub path: String,
-    pub group_id: String,
-}
-
-impl Database {
-    pub async fn security_groups(&self, owner: &str) -> Result<Vec<SecurityGroup>> {
-        Ok(sqlx::query_as(&self.sql(
-            "SELECT id,name,description,enabled,default_action,rules              FROM ingress_security_groups WHERE owner=? ORDER BY name,id LIMIT 256",
-        )).bind(owner).fetch_all(&self.pool).await?)
-    }
-
-    pub async fn security_group(&self, owner: &str, id: &str) -> Result<Option<SecurityGroup>> {
-        Ok(sqlx::query_as(&self.sql(
-            "SELECT id,name,description,enabled,default_action,rules              FROM ingress_security_groups WHERE owner=? AND id=?",
-        )).bind(owner).bind(id).fetch_optional(&self.pool).await?)
-    }
-
-    pub async fn create_security_group(
-        &self,
-        owner: &str,
-        config: SecurityGroupInput,
-    ) -> Result<SecurityGroup> {
-        let rules = validate_and_encode(&config)?;
-        let count: i64 = sqlx::query_scalar(
-            &self.sql("SELECT COUNT(*) FROM ingress_security_groups WHERE owner=?"),
-        )
-        .bind(owner)
-        .fetch_one(&self.pool)
-        .await?;
-        ensure!(count < MAX_SECURITY_GROUPS, "安全组数量已达上限");
-        let id = Uuid::new_v4().to_string();
-        sqlx::query(&self.sql(
-            "INSERT INTO ingress_security_groups(owner,id,name,description,enabled,default_action,rules)              VALUES(?,?,?,?,?,?,?)",
-        )).bind(owner).bind(&id).bind(config.name.trim()).bind(&config.description)
-            .bind(i64::from(config.enabled)).bind(config.default_action.name())
-            .bind(rules).execute(&self.pool).await?;
-        Ok(SecurityGroup { id, config })
-    }
-
-    pub async fn update_security_group(
-        &self,
-        owner: &str,
-        id: &str,
-        config: &SecurityGroupInput,
-    ) -> Result<bool> {
-        let rules = validate_and_encode(config)?;
-        let Some(_) = self.security_group(owner, id).await? else {
-            return Ok(false);
-        };
-        sqlx::query(&self.sql(
-            "UPDATE ingress_security_groups SET name=?,description=?,enabled=?,default_action=?,rules=?              WHERE owner=? AND id=?",
-        )).bind(config.name.trim()).bind(&config.description).bind(i64::from(config.enabled))
-            .bind(config.default_action.name()).bind(rules)
-            .bind(owner).bind(id).execute(&self.pool).await?;
-        Ok(true)
-    }
-
-    pub async fn delete_security_group(&self, owner: &str, id: &str) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query(
-            &self.sql("DELETE FROM ingress_security_bindings WHERE owner=? AND group_id=?"),
-        )
-        .bind(owner)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-        let removed =
-            sqlx::query(&self.sql("DELETE FROM ingress_security_groups WHERE owner=? AND id=?"))
-                .bind(owner)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected()
-                == 1;
-        tx.commit().await?;
-        Ok(removed)
-    }
-
-    pub async fn security_bindings(&self, owner: &str) -> Result<Vec<SecurityBinding>> {
-        Ok(sqlx::query_as(&self.sql(
-            "SELECT path,group_id FROM ingress_security_bindings WHERE owner=? ORDER BY path",
-        ))
-        .bind(owner)
-        .fetch_all(&self.pool)
-        .await?)
-    }
-
-    pub async fn security_group_routes(&self, owner: &str, id: &str) -> Result<Vec<String>> {
-        Ok(sqlx::query_scalar(
-            &self.sql("SELECT path FROM ingress_security_bindings WHERE owner=? AND group_id=?"),
-        )
-        .bind(owner)
-        .bind(id)
-        .fetch_all(&self.pool)
-        .await?)
-    }
-
-    pub async fn update_security_binding(
-        &self,
-        owner: &str,
-        path: &str,
-        id: Option<&str>,
-    ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query(&self.sql("DELETE FROM ingress_security_bindings WHERE owner=? AND path=?"))
-            .bind(owner)
-            .bind(path)
-            .execute(&mut *tx)
-            .await?;
-        if let Some(id) = id {
-            sqlx::query(
-                &self.sql(
-                    "INSERT INTO ingress_security_bindings(owner,path,group_id) VALUES(?,?,?)",
-                ),
-            )
-            .bind(owner)
-            .bind(path)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    // 映射增删持有同一个协调锁，删除时在同一事务清理绑定。
-    pub(crate) async fn delete_route_with_binding(
-        &self,
-        statement: &'static str,
-        owner: &str,
-        path: &str,
-    ) -> Result<bool> {
-        self.delete_route_with_binding_key(statement, owner, path, path, true)
-            .await
-    }
-
-    pub(crate) async fn delete_route_with_binding_key(
-        &self,
-        statement: &'static str,
-        owner: &str,
-        key: &str,
-        path: &str,
-        remove_bandwidth: bool,
-    ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query(&self.sql("DELETE FROM ingress_security_bindings WHERE owner=? AND path=?"))
-            .bind(owner)
-            .bind(path)
-            .execute(&mut *tx)
-            .await?;
-        let removed = sqlx::query(&self.sql(statement))
-            .bind(owner)
-            .bind(key)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected()
-            == 1;
-        if removed && remove_bandwidth {
-            self.remove_mapping_bandwidth(&mut tx, owner, path).await?;
-        }
-        tx.commit().await?;
-        Ok(removed)
-    }
-
-    pub async fn route_access(&self, owner: &str, path: &str) -> Result<Option<AccessPolicy>> {
-        let group: Option<SecurityGroup> = sqlx::query_as(&self.sql(
-            "SELECT g.id,g.name,g.description,g.enabled,g.default_action,g.rules              FROM ingress_security_bindings b JOIN ingress_security_groups g              ON b.owner=g.owner AND b.group_id=g.id WHERE b.owner=? AND b.path=?",
-        )).bind(owner).bind(path).fetch_optional(&self.pool).await?;
-        group
-            .map(|group| AccessPolicy::compile(&group.config))
-            .transpose()
-    }
 }

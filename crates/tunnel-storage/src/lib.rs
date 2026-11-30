@@ -29,8 +29,9 @@ pub use public_ingress::{
     PublicKind, PublicRoute, PublicRouteConfig, normalize_public_domain, normalize_public_host,
 };
 pub use resources::{
-    AccessAction, AccessPolicy, PortAvailability, PortGroup, PortGroupInput, PortPoolEntry,
-    PortScope, SecurityGroup, SecurityGroupInput, SecurityProtocol, SecurityRule,
+    AccessAction, AccessPolicy, BindingChange, PortAvailability, PortGroup, PortGroupInput,
+    PortPoolEntry, PortScope, SecurityChange, SecurityGroup, SecurityGroupImpact,
+    SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
 pub use visitor_operations::{VisitorAccess, VisitorInput};
 

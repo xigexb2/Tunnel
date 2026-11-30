@@ -29,7 +29,7 @@ pub(super) fn router() -> Router<Arc<State>> {
         )
         .route(
             "/api/v1/public-routes/{id}/security-group",
-            axum::routing::put(bind_security_group),
+            axum::routing::put(super::resources::security::bind_public),
         )
 }
 
@@ -290,43 +290,6 @@ async fn delete_route(
     endpoints.invalidate_health(&id);
     state.forget_route(owner, &route.runtime_path()).await;
     Ok(Json(json!({"deleted": true})))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SecurityInput {
-    group_id: Option<String>,
-}
-
-async fn bind_security_group(
-    AppState(state): AppState<Arc<State>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(input): Json<SecurityInput>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let owner = &account.username;
-    let _guard = state.mapping_gate.write().await;
-    let route = owned_route(&state, owner, &id).await?;
-    if let Some(id) = input.group_id.as_deref()
-        && state
-            .db
-            .security_group(owner, id)
-            .await
-            .map_err(failure)?
-            .is_none()
-    {
-        return Err(not_found("安全组不存在"));
-    }
-    let path = route.runtime_path();
-    state
-        .db
-        .update_security_binding(owner, &path, input.group_id.as_deref())
-        .await
-        .map_err(failure)?;
-    state.stop_route(owner, &path).await;
-    Ok(Json(json!({"group_id": input.group_id})))
 }
 
 async fn owned_route(state: &State, owner: &str, id: &str) -> Result<PublicRoute, ApiError> {

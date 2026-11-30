@@ -4,7 +4,8 @@ mod ports;
 mod security;
 pub use ports::{PortAvailability, PortGroup, PortGroupInput, PortPoolEntry, PortScope};
 pub use security::{
-    AccessAction, AccessPolicy, SecurityGroup, SecurityGroupInput, SecurityProtocol, SecurityRule,
+    AccessAction, AccessPolicy, BindingChange, SecurityChange, SecurityGroup, SecurityGroupImpact,
+    SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
 
 pub(super) const RESOURCE_SCHEMA: &str = r#"

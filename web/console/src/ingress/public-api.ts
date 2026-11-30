@@ -1,5 +1,7 @@
 import { api } from '../api'
+import { securityBindingInput } from './api'
 
+export const publicRoutePathPrefix = '/_xigexb/public/'
 export type PublicKind = 'http' | 'https' | 'tcpmux'
 export type PublicHealthCheck = {
   kind: 'tcp' | 'http'
@@ -57,7 +59,7 @@ export type PublicEndpoints = Record<PublicKind | 'https_terminate', string | nu
 export type PublicSnapshot = { routes: PublicRouteInfo[]; endpoints: PublicEndpoints }
 
 export const getPublicDomains = () => api<PublicDomain[]>('/public-domains')
-export const getPublicRoutes = () => api<PublicSnapshot>('/public-routes')
+export const getPublicRoutes = (signal?: AbortSignal) => api<PublicSnapshot>('/public-routes', 'GET', undefined, signal)
 export const savePublicDomain = (host: string, owner: string) => api<PublicDomain>('/public-domains', 'POST', { host, owner })
 export const removePublicDomain = (host: string) => api('/public-domains/' + encodeURIComponent(host), 'DELETE')
 
@@ -69,6 +71,6 @@ export function savePublicRoute(config: PublicRouteConfig, password?: string, cu
 }
 
 export const removePublicRoute = (id: string) => api('/public-routes/' + id, 'DELETE')
-export const bindPublicGroup = (id: string, group_id: string | null) => (
-  api('/public-routes/' + id + '/security-group', 'PUT', { group_id })
+export const bindPublicGroup = (id: string, groupId: string | null, previousGroupId: string | null) => (
+  api('/public-routes/' + id + '/security-group', 'PUT', securityBindingInput(groupId, previousGroupId))
 )

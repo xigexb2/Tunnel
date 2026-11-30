@@ -1,27 +1,30 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Checkbox, Modal, message } from 'ant-design-vue'
-import { api, type Mapping } from '../api'
+import { Checkbox, message } from 'ant-design-vue'
+import { ApiError, api, type Mapping } from '../api'
 import {
   bindSecurity, getDecision, getSecurity, securityProtocols,
   type AccessAction, type SecurityDraft, type SecurityGroup, type SecurityProbe, type SecurityResources,
 } from './api'
+import { publicRoutePathPrefix } from './public-api'
+import SecurityGroupAction from './SecurityGroupAction.vue'
 import SecurityRuleEditor from './SecurityRuleEditor.vue'
 
 const props = defineProps<{ canConfigure: boolean; mappings: Mapping[] }>()
 const resources = ref<SecurityResources>()
 const dialog = ref<'edit' | 'preview' | 'binding'>()
+const groupAction = ref<{ group: SecurityGroup; action: 'disable' | 'delete' }>()
 const busy = ref(false)
 const pageError = ref('')
 const formError = ref('')
 const groupId = ref('')
 const groupName = ref('')
+const previousEnabled = ref<boolean>()
 const probe = reactive<SecurityProbe>({ ip: '', protocol: 'tcp', localPort: undefined })
 const protocolOptions = securityProtocols.map(value => ({ value, label: value.toUpperCase() }))
 const decision = ref<Awaited<ReturnType<typeof getDecision>>>()
-const binding = reactive({ path: '', group: '' })
+const binding = reactive({ path: '', group: '', previousGroup: '' })
 const draft = reactive<SecurityDraft>({ name: '', description: '', enabled: true, default_action: 'deny', rules: [] })
-const actions = [{ value: 'allow', label: '允许' }, { value: 'deny', label: '拒绝' }]
 const presets = [
   { value: 'deny', label: '白名单 · 默认拒绝' },
   { value: 'allow', label: '黑名单 · 默认允许' },
@@ -30,27 +33,30 @@ const actionLabel = (action: AccessAction) => action === 'allow' ? '允许' : '�
 const groupOptions = computed(() => [
   { value: '', label: '解除绑定' },
   ...(resources.value?.groups ?? []).map(row => ({
-    value: row.id, label: row.enabled ? row.name : row.name + '（已停用）',
+    value: row.id, label: row.enabled ? row.name : row.name + '（已停用）', disabled: !row.enabled,
   })),
 ])
 const mappingOptions = computed(() => props.mappings.map(row => ({ value: row.path, label: row.label + ' · ' + row.path })))
 const boundGroups = computed(() => new Map(resources.value?.bindings.map(row => [row.path, row.group_id])))
-const bindingRows = computed(() => (resources.value?.bindings ?? []).map(row => ({
-  path: row.path,
-  mapping: props.mappings.find(mapping => mapping.path === row.path)?.label ?? '',
-  group: resources.value?.groups.find(group => group.id === row.group_id)?.name ?? row.group_id,
-})))
-const affectedEntryCount = computed(() => countBindings(groupId.value))
-const isDisabling = computed(() => dialog.value === 'edit' && !draft.enabled
-  && resources.value?.groups.some(group => group.id === groupId.value && group.enabled) === true)
+const bindingChanged = computed(() => !!binding.path && binding.group !== binding.previousGroup)
+const bindingRows = computed(() => {
+  const mappings = new Map(props.mappings.map(row => [row.path, row.label]))
+  const groups = new Map(resources.value?.groups.map(group => [group.id, group]))
+  return (resources.value?.bindings ?? []).map(row => ({
+    path: row.path,
+    mapping: mappings.get(row.path) ?? (row.path.startsWith(publicRoutePathPrefix) ? '公网路由' : '映射'),
+    publicRoute: row.path.startsWith(publicRoutePathPrefix),
+    editable: mappings.has(row.path),
+    group: groups.get(row.group_id)?.name ?? row.group_id,
+    blocked: groups.get(row.group_id)?.enabled === false,
+  }))
+})
 const modalAction = computed(() => {
   if (dialog.value === 'preview') return '查看判定'
-  return isDisabling.value ? '保存并停用' : '保存'
+  if (dialog.value === 'binding' && bindingChanged.value && !binding.group) return '解除绑定'
+  if (dialog.value === 'edit' && previousEnabled.value === false && draft.enabled) return '保存并启用'
+  return '保存'
 })
-
-function countBindings(id: string) {
-  return resources.value?.bindings.filter(binding => binding.group_id === id).length ?? 0
-}
 
 async function refresh() {
   resources.value = await getSecurity()
@@ -75,6 +81,7 @@ onMounted(load)
 
 function openGroup(row?: SecurityGroup) {
   groupId.value = row?.id ?? ''
+  previousEnabled.value = row?.enabled
   Object.assign(draft, {
     name: row?.name ?? '', description: row?.description ?? '',
     enabled: row?.enabled ?? true, default_action: row?.default_action ?? 'deny',
@@ -90,7 +97,8 @@ function open(kind: NonNullable<typeof dialog.value>) {
 
 function updatePath(path: string) {
   binding.path = path
-  binding.group = boundGroups.value.get(path) ?? ''
+  binding.previousGroup = boundGroups.value.get(path) ?? ''
+  binding.group = binding.previousGroup
 }
 
 function openBinding(path = '') {
@@ -132,8 +140,21 @@ async function saveGroup() {
   })
   const base = '/security-groups'
   await api(groupId.value ? base + '/' + encodeURIComponent(groupId.value) : base,
-    groupId.value ? 'PUT' : 'POST', { ...draft, name, rules })
+    groupId.value ? 'PUT' : 'POST', { ...draft, name, rules, previous_enabled: previousEnabled.value })
   message.success('安全组已保存')
+}
+
+async function saveBinding() {
+  try {
+    await bindSecurity(binding.path, binding.group || null, binding.previousGroup || null)
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 409) {
+      await refresh()
+      updatePath(binding.path)
+    }
+    throw reason
+  }
+  message.success(binding.group ? '安全组绑定已应用' : '安全组绑定已解除')
 }
 
 function submit() {
@@ -149,11 +170,16 @@ function submit() {
       return
     }
     if (dialog.value === 'binding') {
-      if (!binding.path) throw new Error('请选择映射')
-      await bindSecurity(binding.path, binding.group || null)
-      message.success(binding.group ? '安全组绑定已应用' : '安全组绑定已解除')
-    } else {
-      await saveGroup()
+      if (!bindingChanged.value) return
+      await saveBinding()
+    } else if (dialog.value === 'edit') {
+      await saveGroup().catch(async reason => {
+        if (reason instanceof ApiError && reason.status === 409) {
+          await refresh()
+          throw new Error(`${reason.message}。请关闭编辑窗口，然后按当前状态重新打开。`)
+        }
+        throw reason
+      })
     }
     dialog.value = undefined
     await refresh()
@@ -162,20 +188,9 @@ function submit() {
   })
 }
 
-function removeGroup(row: SecurityGroup) {
-  const count = countBindings(row.id)
-  const impact = count > 0 ? `删除会解除 ${count} 个入口的绑定，并中断这些入口的现有连接。` : ''
-  const policy = count > 0 && row.enabled ? '此安全组的来源限制随即失效。' : ''
-  Modal.confirm({
-    title: '删除安全组「' + row.name + '」？',
-    content: impact + policy + '删除后此组及其规则不可恢复。',
-    okText: '删除安全组', okType: 'danger', cancelText: '取消',
-    onOk: () => run(async () => {
-      await api('/security-groups/' + encodeURIComponent(row.id), 'DELETE')
-      message.success('安全组已删除')
-      await refresh()
-    }),
-  })
+function refreshAfterAction() {
+  groupAction.value = undefined
+  void load()
 }
 </script>
 
@@ -203,11 +218,14 @@ function removeGroup(row: SecurityGroup) {
         <vxe-column title="状态" width="96">
           <template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template>
         </vxe-column>
-        <vxe-column title="操作" min-width="230">
+        <vxe-column title="操作" min-width="290">
           <template #default="{ row }">
-            <a-button type="link" :disabled="busy" @click="openPreview(row)">预览匹配</a-button>
-            <a-button v-if="canConfigure" type="link" :disabled="busy" @click="openGroup(row)">编辑</a-button>
-            <a-button v-if="canConfigure" type="link" danger :disabled="busy" @click="removeGroup(row)">删除</a-button>
+            <a-button type="link" size="small" :disabled="busy" @click="openPreview(row)">预览匹配</a-button>
+            <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="openGroup(row)">编辑</a-button>
+            <a-button v-if="canConfigure && row.enabled" type="link" size="small" danger :disabled="busy"
+              @click="groupAction = { group: row, action: 'disable' }">停用</a-button>
+            <a-button v-if="canConfigure" type="link" size="small" danger :disabled="busy"
+              @click="groupAction = { group: row, action: 'delete' }">删除</a-button>
           </template>
         </vxe-column>
       </vxe-table>
@@ -218,14 +236,22 @@ function removeGroup(row: SecurityGroup) {
         <a-button v-if="canConfigure" :disabled="busy || !mappings.length || !resources?.groups.length" @click="openBinding()">绑定映射</a-button>
       </div>
       <vxe-table :data="bindingRows" stripe :row-config="{ keyField: 'path' }" empty-text="暂无安全组绑定">
-        <vxe-column field="mapping" title="映射名称" min-width="130" show-overflow />
-        <vxe-column field="path" title="映射标识" min-width="130" show-overflow />
+        <vxe-column field="mapping" title="入口名称" min-width="130" show-overflow />
+        <vxe-column field="path" title="入口标识" min-width="130" show-overflow />
         <vxe-column field="group" title="安全组" min-width="130" show-overflow />
+        <vxe-column title="策略状态" width="110">
+          <template #default="{ row }"><a-tag v-if="row.blocked" color="red">拒绝接入</a-tag><span v-else>规则生效</span></template>
+        </vxe-column>
         <vxe-column v-if="canConfigure" title="操作" width="100">
-          <template #default="{ row }"><a-button type="link" :disabled="busy" @click="openBinding(row.path)">修改</a-button></template>
+          <template #default="{ row }">
+            <a-button v-if="row.editable" type="link" :disabled="busy" @click="openBinding(row.path)">修改</a-button>
+            <span v-else-if="row.publicRoute">在公网路由中修改</span>
+          </template>
         </vxe-column>
       </vxe-table>
     </section>
+    <SecurityGroupAction v-if="groupAction" :group="groupAction.group" :action="groupAction.action"
+      :mappings="mappings" @close="groupAction = undefined" @changed="refreshAfterAction" />
     <a-modal
       :open="dialog !== undefined"
       :title="dialog === 'preview' ? '预览 ' + groupName : dialog === 'binding' ? '修改映射绑定' : groupId ? '编辑安全组' : '新建安全组'"
@@ -235,26 +261,22 @@ function removeGroup(row: SecurityGroup) {
       :mask-closable="!busy"
       :keyboard="!busy"
       :cancel-button-props="{ disabled: busy }"
+      :ok-button-props="{ disabled: dialog === 'binding' && !bindingChanged, danger: dialog === 'binding' && bindingChanged && !binding.group }"
       :ok-text="modalAction"
       @ok="submit"
       @cancel="dialog = undefined"
     >
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form v-if="dialog === 'edit'" :model="draft" layout="vertical" @finish="submit">
-        <a-form-item label="名称"><a-input v-model:value="draft.name" aria-label="安全组名称" :maxlength="120" /></a-form-item>
-        <a-form-item label="说明"><a-textarea v-model:value="draft.description" aria-label="安全组说明" :maxlength="360" /></a-form-item>
+        <a-form-item label="名称"><a-input v-model:value="draft.name" aria-label="安全组名称" :maxlength="120" :disabled="busy" /></a-form-item>
+        <a-form-item label="说明"><a-textarea v-model:value="draft.description" aria-label="安全组说明" :maxlength="360" :disabled="busy" /></a-form-item>
         <a-form-item label="未命中时的动作" html-for="security-default-action" extra="白名单允许指定来源，黑名单拒绝指定来源。两种方式都可混合添加例外规则。">
           <a-select id="security-default-action" v-model:value="draft.default_action" :options="presets" :disabled="busy" />
         </a-form-item>
-        <Checkbox v-model:checked="draft.enabled">启用安全组</Checkbox>
-        <a-alert v-if="!draft.enabled && affectedEntryCount > 0" type="warning" show-icon>
-          <template #message>
-            <span v-if="isDisabling">停用后，{{ affectedEntryCount }} 个已绑定入口将不再受此组的来源限制，现有连接会中断。</span>
-            <span v-else>此组已停用，{{ affectedEntryCount }} 个已绑定入口未受此组限制。保存会中断这些入口的现有连接。</span>
-          </template>
-          <template #description>绑定会保留，重新启用安全组后规则恢复生效。</template>
-        </a-alert>
-        <a-alert v-else-if="!draft.enabled" message="停用期间，此组不限制来源地址。" type="warning" show-icon />
+        <Checkbox v-if="previousEnabled !== true" v-model:checked="draft.enabled" :disabled="busy">启用安全组</Checkbox>
+        <a-alert v-if="previousEnabled === false && draft.enabled" type="warning" show-icon
+          message="启用后，已绑定入口将恢复按安全组规则接入。" />
+        <a-alert v-else-if="previousEnabled === false" type="info" show-icon message="已绑定入口当前拒绝接入。" />
         <SecurityRuleEditor v-model="draft.rules" :disabled="busy" :default-action="draft.default_action" />
       </a-form>
       <a-form v-else-if="dialog === 'preview'" :model="probe" layout="vertical" @finish="submit">
@@ -275,12 +297,13 @@ function removeGroup(row: SecurityGroup) {
       </a-form>
       <a-form v-else-if="dialog === 'binding'" :model="binding" layout="vertical" @finish="submit">
         <a-form-item label="映射" html-for="security-binding-mapping">
-          <a-select id="security-binding-mapping" :value="binding.path || undefined" :options="mappingOptions" show-search option-filter-prop="label" @update:value="updatePath" />
+          <a-select id="security-binding-mapping" :value="binding.path || undefined" :options="mappingOptions"
+            :disabled="busy" show-search option-filter-prop="label" @update:value="updatePath" />
         </a-form-item>
         <a-form-item label="安全组" html-for="security-binding-group">
-          <a-select id="security-binding-group" v-model:value="binding.group" :options="groupOptions" />
+          <a-select id="security-binding-group" v-model:value="binding.group" :options="groupOptions" :disabled="busy || !binding.path" />
         </a-form-item>
-        <a-alert v-if="binding.path && !binding.group && boundGroups.has(binding.path)" message="解除绑定后，此映射不再由该安全组限制来源地址。" type="warning" show-icon />
+        <a-alert v-if="bindingChanged && !binding.group" message="此映射将移除该组的来源限制，可能扩大可访问范围。" type="warning" show-icon />
       </a-form>
     </a-modal>
   </div>
