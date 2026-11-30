@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { Checkbox } from 'ant-design-vue'
+import { Checkbox, message } from 'ant-design-vue'
 import { api } from '../api'
-import { inProgress, newRequestId, seconds, stateColor, stateLabel } from './api'
+import {
+  inProgress, lastSuccessfulRotation, newRequestId, rotationBlocker, seconds, stateColor, stateLabel,
+  validVerificationCode, type RotationCapabilities,
+} from './api'
+import RotationVerificationFields from './RotationVerificationFields.vue'
+
+const props = defineProps<{ capabilities?: RotationCapabilities }>()
 
 type Resource = 'wrapping_key' | 'pki_trust' | 'transport_token'
 type Action = 'rewrap' | 'verify' | 'publish' | 'generate' | 'trust' | 'activate' | 'rotate' | 'retire'
-type Operation = { id: string; resource: Resource; action: Action; status: string; updated_at: number;
+type Operation = { id: string; resource: Resource; action: Action; status: string; updated_at: number; actor: string;
   scanned: number; changed: number; target_generation: string | null; expected_generation: string;
   result_code: string | null; source: string }
 type Status = { managed: boolean; wrapping: { generation: string; key_count: number; auto_rewrap: boolean; successor_configured: boolean } | null;
@@ -25,6 +31,7 @@ const outcomes: Record<string, string> = {
   active_devices_require_old_root: '仍有有效设备证书需要旧根，请先完成设备换证',
   keyring_candidate_invalid: '候选密钥环无效或未保留必要密钥', managed_stage_failed: '候选材料落盘或校验失败',
   managed_generation_changed: '托管材料代次已变化，请重启并重新准备', runtime_keyring_verified: '服务已加载预期密钥环',
+  managed_generation_superseded: '候选材料已被其他代次替换，请核对当前运行代次后重新预检',
   root_already_trusted: '后继签发者使用已信任的根', runtime_trust_verified: '已加载预期签发与信任材料',
   automatic_successor_changed: '自动轮换候选与启动时校验的材料不一致',
   managed_keyring_generation_failed: '托管包装密钥生成或校验失败',
@@ -35,9 +42,12 @@ const outcomes: Record<string, string> = {
   transport_token_stage_failed: '托管通信口令生成或校验失败',
 }
 const state = ref<Status>()
+const detailId = ref<string>()
+const detail = computed(() => state.value?.operations.find(operation => operation.id === detailId.value))
 const selected = ref<{ resource: Resource; action: Action; generation: string; key: string;
   existing?: { id: string; action: 'cancel' | 'retry' } }>()
 const password = ref('')
+const verificationCode = ref('')
 const confirmed = ref(false)
 const error = ref('')
 const actionError = ref('')
@@ -53,8 +63,9 @@ const confirmation = computed(() => {
   return ''
 })
 let timer: ReturnType<typeof setInterval> | undefined
-let stopped = false
-let reading = false
+let activeRequest: AbortController | undefined
+let disposed = false
+const selectedBlocker = computed(() => selected.value ? blocker(selected.value.resource) : '')
 
 function label(resource: Resource, action: Action) {
   return resource === 'transport_token' && action === 'retire' ? '撤下旧通信口令' : labels[action]
@@ -63,17 +74,43 @@ function label(resource: Resource, action: Action) {
 function running(resource: Resource) {
   return state.value?.operations.some(operation => operation.resource === resource && inProgress(operation.status))
 }
-async function load() {
-  if (reading || stopped) return
-  reading = true
-  try {
-    const next = await api<Status>('/material-rotation')
-    if (!stopped) { state.value = next; error.value = '' }
-  } catch (reason) {
-    if (!stopped) error.value = reason instanceof Error ? reason.message : '无法读取材料轮换状态'
-  } finally { reading = false }
+
+function blocker(resource: Resource) {
+  return rotationBlocker(props.capabilities, resource)
 }
+
+function unavailable(resource: Resource) {
+  return Boolean(busy.value || error.value || blocker(resource))
+}
+
+function lastSuccess(resource: Resource) {
+  return lastSuccessfulRotation(state.value?.operations.filter(item => item.resource === resource) ?? [])
+}
+
+function currentGeneration(resource: Resource) {
+  if (resource === 'pki_trust') return state.value?.trust?.generation
+  if (resource === 'wrapping_key') return state.value?.wrapping?.generation
+  return state.value?.transport_token?.generation
+}
+
+async function load() {
+  if (activeRequest || disposed) return
+  const request = new AbortController()
+  activeRequest = request
+  try {
+    const next = await api<Status>('/material-rotation', 'GET', undefined, request.signal)
+    if (activeRequest !== request) return
+    state.value = next
+    error.value = ''
+  } catch (reason) {
+    if (activeRequest === request) error.value = reason instanceof Error ? reason.message : '无法读取材料轮换状态'
+  } finally {
+    if (activeRequest === request) activeRequest = undefined
+  }
+}
+
 function open(resource: Resource, action: Action, generation: string) {
+  if (unavailable(resource)) return
   actionError.value = ''
   confirmed.value = false
   selected.value = { resource, action, generation, key: newRequestId() }
@@ -85,23 +122,33 @@ function openExisting(operation: Operation, action: 'cancel' | 'retry') {
 }
 function close() {
   password.value = ''
+  verificationCode.value = ''
   selected.value = undefined
 }
 async function submit() {
   const operation = selected.value
-  if (!operation || !password.value || busy.value || (confirmation.value && !confirmed.value)) return
-  const secret = password.value
+  if (!operation || unavailable(operation.resource) || !password.value || !validVerificationCode(verificationCode.value)
+    || (confirmation.value && !confirmed.value)) return
+  const verification = { password: password.value, verification_code: verificationCode.value }
   password.value = ''
+  verificationCode.value = ''
   actionError.value = ''
   busy.value = true
+  activeRequest?.abort()
+  activeRequest = undefined
   try {
     if (operation.existing) {
-      await api(`/material-rotation/${operation.existing.id}/actions`, 'POST', { action: operation.existing.action,
-        idempotency_key: operation.key, confirmed: confirmed.value, password: secret })
+      const id = encodeURIComponent(operation.existing.id)
+      await api('/material-rotation/' + id + '/actions', 'POST', {
+        action: operation.existing.action, idempotency_key: operation.key, confirmed: confirmed.value, ...verification,
+      })
     } else {
-      await api('/material-rotation', 'POST', { resource: operation.resource, action: operation.action,
-        expected_generation: operation.generation, idempotency_key: operation.key, confirmed: confirmed.value, password: secret })
+      await api('/material-rotation', 'POST', {
+        resource: operation.resource, action: operation.action, expected_generation: operation.generation,
+        idempotency_key: operation.key, confirmed: confirmed.value, ...verification,
+      })
     }
+    message.success(operation.existing?.action === 'cancel' ? '轮换操作已取消' : '轮换请求已受理，可在记录中查看进度')
     close()
   } catch (reason) {
     actionError.value = reason instanceof Error ? reason.message : '无法受理轮换操作'
@@ -110,8 +157,20 @@ async function submit() {
     await load()
   }
 }
-onMounted(() => { void load(); timer = setInterval(() => { if (document.visibilityState === 'visible') void load() }, 4000) })
-onUnmounted(() => { stopped = true; clearInterval(timer); close() })
+
+onMounted(() => {
+  void load()
+  timer = setInterval(() => {
+    if (!busy.value && document.visibilityState === 'visible') void load()
+  }, 4000)
+})
+onUnmounted(() => {
+  disposed = true
+  activeRequest?.abort()
+  activeRequest = undefined
+  clearInterval(timer)
+  close()
+})
 </script>
 
 <template>
@@ -121,47 +180,55 @@ onUnmounted(() => { stopped = true; clearInterval(timer); close() })
     <a-descriptions v-if="state" :column="1" size="small" bordered>
       <a-descriptions-item label="中间 CA 与根信任">
         <template v-if="state.trust">
-          <p>签发者 <code>{{ state.trust.active.issuer }}</code> · 信任根 {{ state.trust.active.trusted_roots.length }} 个</p>
+          <p>当前代次 <code>{{ state.trust.generation }}</code> · 信任根 {{ state.trust.active.trusted_roots.length }} 个</p>
+          <p>签发者 <code>{{ state.trust.active.issuer }}</code></p>
+          <p v-if="lastSuccess('pki_trust')">最近完成于 {{ seconds(lastSuccess('pki_trust')) }}。</p>
           <a-space wrap>
-            <a-button :disabled="!state.trust.successor_configured || running('pki_trust') || Boolean(error)"
+            <a-button :disabled="!state.trust.successor_configured || running('pki_trust') || unavailable('pki_trust')"
               @click="open('pki_trust', 'trust', state.trust.generation)">准备重叠信任</a-button>
-            <a-button :disabled="!state.trust.successor_configured || running('pki_trust') || Boolean(error)"
+            <a-button :disabled="!state.trust.successor_configured || running('pki_trust') || unavailable('pki_trust')"
               @click="open('pki_trust', 'activate', state.trust.generation)">准备启用后继 CA</a-button>
-            <a-button :disabled="state.trust.active.trusted_roots.length !== 2 || running('pki_trust') || Boolean(error)"
+            <a-button :disabled="state.trust.active.trusted_roots.length !== 2 || running('pki_trust') || unavailable('pki_trust')"
               @click="open('pki_trust', 'retire', state.trust.generation)">准备撤下旧根</a-button>
           </a-space>
           <p v-if="!state.trust.successor_configured">部署已签名的后继 CA 目录后可发起准备。</p>
           <p v-else-if="state.trust.automatic_activation_at !== null">同根后继 CA 计划于 {{ seconds(state.trust.automatic_activation_at) }} 开始发布。</p>
+          <p v-if="blocker('pki_trust')">{{ blocker('pki_trust') }}</p>
         </template>
         <span v-else>当前签发材料不可用。</span>
       </a-descriptions-item>
       <a-descriptions-item label="通知包装密钥">
         <template v-if="state.wrapping">
           <p>当前写入代次 <code>{{ state.wrapping.generation }}</code> · 可读密钥 {{ state.wrapping.key_count }} 把 · {{ state.wrapping.auto_rewrap ? '启动时自动迁移' : '手动迁移' }}</p>
+          <p v-if="lastSuccess('wrapping_key')">最近完成于 {{ seconds(lastSuccess('wrapping_key')) }}。</p>
           <a-space wrap>
-            <a-button v-if="state.managed" :disabled="state.wrapping.key_count >= 8 || running('wrapping_key') || Boolean(error)"
+            <a-button v-if="state.managed" :disabled="state.wrapping.key_count >= 8 || running('wrapping_key') || unavailable('wrapping_key')"
               @click="open('wrapping_key', 'generate', state.wrapping.generation)">生成并发布新包装密钥</a-button>
-            <a-button v-if="state.wrapping.successor_configured" :disabled="running('wrapping_key') || Boolean(error)"
+            <a-button v-if="state.wrapping.successor_configured" :disabled="running('wrapping_key') || unavailable('wrapping_key')"
               @click="open('wrapping_key', 'publish', state.wrapping.generation)">发布后继密钥环</a-button>
-            <a-button :disabled="running('wrapping_key') || Boolean(error)"
+            <a-button :disabled="running('wrapping_key') || unavailable('wrapping_key')"
               @click="open('wrapping_key', 'rewrap', state.wrapping.generation)">迁移通知密文</a-button>
-            <a-button :disabled="running('wrapping_key') || Boolean(error)"
+            <a-button :disabled="running('wrapping_key') || unavailable('wrapping_key')"
               @click="open('wrapping_key', 'verify', state.wrapping.generation)">核对通知密文</a-button>
           </a-space>
           <p v-if="state.managed && state.wrapping.key_count >= 8">密钥环已达容量上限。迁移密文并撤下可退役密钥后，可生成新代次。</p>
+          <p v-if="blocker('wrapping_key')">{{ blocker('wrapping_key') }}</p>
         </template>
         <span v-else>部署版本化通知密钥环后可执行。</span>
       </a-descriptions-item>
       <a-descriptions-item v-if="state.transport_token" label="通信口令轮换">
         <template v-if="state.transport_token.managed">
+          <p>当前代次 <code>{{ state.transport_token.generation }}</code></p>
+          <p v-if="lastSuccess('transport_token')">最近完成于 {{ seconds(lastSuccess('transport_token')) }}。</p>
           <p v-if="state.transport_token.accepts_previous">双代兼容截止时间 {{ seconds(state.transport_token.previous_expires_at) }}。</p>
           <a-space wrap>
-            <a-button :disabled="state.transport_token.accepts_previous || running('transport_token') || Boolean(error)"
+            <a-button :disabled="state.transport_token.accepts_previous || running('transport_token') || unavailable('transport_token')"
               @click="open('transport_token', 'rotate', state.transport_token.generation)">生成并发布新通信口令</a-button>
             <a-button v-if="state.transport_token.previous_expires_at !== null"
-              :disabled="running('transport_token') || Boolean(error)"
+              :disabled="running('transport_token') || unavailable('transport_token')"
               @click="open('transport_token', 'retire', state.transport_token.generation)">撤下旧通信口令</a-button>
           </a-space>
+          <p v-if="blocker('transport_token')">{{ blocker('transport_token') }}</p>
         </template>
         <span v-else>等待运维更新外部口令材料及设备配置。</span>
       </a-descriptions-item>
@@ -183,25 +250,42 @@ onUnmounted(() => { stopped = true; clearInterval(timer); close() })
           <span v-else>{{ outcomes[row.result_code] }}</span>
         </template>
       </vxe-column>
-      <vxe-column title="处理" width="100">
+      <vxe-column title="处理" min-width="110">
         <template #default="{ row }">
-          <a-button v-if="row.status === 'queued'" type="link" size="small" @click="openExisting(row, 'cancel')">取消</a-button>
-          <a-button v-else-if="row.status === 'failed' || row.status === 'cancelled'" type="link" size="small" @click="openExisting(row, 'retry')">重试</a-button>
+          <a-button type="link" size="small" @click="detailId = row.id">详情</a-button>
+          <a-button v-if="row.status === 'queued'" type="link" size="small" :disabled="unavailable(row.resource)"
+            @click="openExisting(row, 'cancel')">取消</a-button>
+          <a-button v-else-if="row.status === 'failed' || row.status === 'cancelled'" type="link" size="small"
+            :disabled="unavailable(row.resource)" @click="openExisting(row, 'retry')">重试</a-button>
         </template>
       </vxe-column>
     </vxe-table>
+    <a-modal :open="Boolean(detail)" title="材料轮换详情" :footer="null" @cancel="detailId = undefined">
+      <a-descriptions v-if="detail" :column="1" size="small" bordered>
+        <a-descriptions-item label="操作">{{ label(detail.resource, detail.action) }}</a-descriptions-item>
+        <a-descriptions-item label="操作 ID"><code>{{ detail.id }}</code></a-descriptions-item>
+        <a-descriptions-item label="阶段">{{ stateLabel(detail.status) }}</a-descriptions-item>
+        <a-descriptions-item label="操作人">{{ detail.source === 'automatic' ? '自动任务' : detail.actor }}</a-descriptions-item>
+        <a-descriptions-item label="预期轮换代次"><code>{{ detail.expected_generation }}</code></a-descriptions-item>
+        <a-descriptions-item label="目标材料标识"><code>{{ detail.target_generation ?? '—' }}</code></a-descriptions-item>
+        <a-descriptions-item label="当前生效代次"><code>{{ currentGeneration(detail.resource) ?? '—' }}</code></a-descriptions-item>
+        <a-descriptions-item label="更新时间">{{ seconds(detail.updated_at) }}</a-descriptions-item>
+      </a-descriptions>
+    </a-modal>
     <a-modal :open="Boolean(selected)" :title="selected ? (selected.existing?.action === 'cancel' ? '取消' : selected.existing?.action === 'retry' ? '重试' : '') + label(selected.resource, selected.action) : ''" ok-text="确认"
       :confirm-loading="busy" :mask-closable="false" :closable="!busy" :keyboard="!busy"
-      :ok-button-props="{ disabled: !password || (Boolean(confirmation) && !confirmed) }"
+      :ok-button-props="{ disabled: !password || !validVerificationCode(verificationCode)
+        || Boolean(error || selectedBlocker) || (Boolean(confirmation) && !confirmed) }"
       :cancel-button-props="{ disabled: busy }" @ok="submit" @cancel="close">
       <a-alert v-if="actionError" type="error" :message="actionError" show-icon />
+      <a-alert v-if="selected && selectedBlocker" :message="selectedBlocker" type="warning" show-icon />
       <a-form name="material-rotation" layout="vertical" @finish="submit">
+        <p v-if="selected && selected.existing?.action !== 'cancel'">预期轮换代次 <code>{{ selected.generation }}</code></p>
         <a-form-item v-if="confirmation">
           <Checkbox v-model:checked="confirmed">{{ confirmation }}</Checkbox>
         </a-form-item>
-        <a-form-item label="管理员当前密码">
-          <a-input-password v-model:value="password" autocomplete="current-password" aria-label="管理员当前密码" />
-        </a-form-item>
+        <RotationVerificationFields v-model:password="password" v-model:code="verificationCode" />
+        <button type="submit" hidden />
       </a-form>
     </a-modal>
   </section>

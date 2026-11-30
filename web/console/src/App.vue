@@ -204,7 +204,7 @@ const consoleTheme = useConsoleTheme()
           <NotificationCenter v-else-if="panel === 'notifications'" :can-configure="canConfigure" :is-admin="isAdmin"
             :devices="state.devices" :mappings="state.mappings" />
           <RotationCenter v-else-if="panel === 'rotation'" :key="rotationDevice ?? 'rotation'" :devices="state.devices"
-            :initial-device="rotationDevice" :can-configure="canConfigure" :is-admin="isAdmin" />
+            :initial-device="rotationDevice" :can-configure="canConfigure" :can-view-gateway="canMaintain" />
           <section v-else-if="panel === 'accounts' && isAdmin" class="table-panel">
             <AccountAdministration :accounts="state.accounts" @changed="refresh(true)" />
             <SshGatewayAccess :accounts="state.accounts" />

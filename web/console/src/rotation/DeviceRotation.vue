@@ -2,7 +2,10 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api, ApiError, type Device } from '../api'
-import { brief, inProgress, newRequestId, seconds, stateColor, stateLabel, type DeviceOperation, type DeviceRotation, type RotationAction } from './api'
+import {
+  brief, inProgress, lastSuccessfulRotation, newRequestId, seconds, stateColor, stateLabel,
+  type DeviceOperation, type DeviceRotation, type RotationAction,
+} from './api'
 
 const props = defineProps<{ devices: Device[]; initialDevice?: string; canConfigure: boolean }>()
 const current = ref(props.initialDevice ?? props.devices[0]?.id)
@@ -12,9 +15,16 @@ const options = computed(() => props.devices.map(device => ({ label: device.labe
 const details = ref<string>()
 const operation = computed(() => info.value?.operations.find(row => row.id === details.value))
 const active = computed(() => info.value?.operations.some(row => inProgress(row.status) || row.status === 'needs_attention') ?? false)
+const lastSuccess = computed(() => lastSuccessfulRotation(info.value?.operations ?? []))
+const observedAt = ref(0)
+const expired = computed(() => info.value?.expires_at != null && info.value.expires_at <= observedAt.value)
+const automaticWindow = computed(() => {
+  const state = info.value
+  if (!state || state.revocation || !state.policy.enabled || !state.expires_at || expired.value) return null
+  return state.expires_at - state.policy.renew_before_seconds
+})
 const busy = ref(false)
 const loading = ref(false)
-const selectedId = ref('')
 const issue = ref('')
 const formError = ref('')
 const revokePassword = ref('')
@@ -26,37 +36,42 @@ const title = computed(() => dialog.value?.mode === 'policy' ? '修改设备自�
     : dialog.value?.mode === 'retry' ? '重试轮换？'
       : dialog.value?.mode === 'revoke' ? '紧急吊销设备' : '轮换设备证书和私钥？')
 let timer: ReturnType<typeof setInterval> | undefined
-let request = 0
+let activeRequest: AbortController | undefined
+let disposed = false
 
 const devicePath = (id: string) => '/devices/' + encodeURIComponent(id)
 
 async function load(showBusy = true) {
   const id = current.value
-  if (!id || selectedId.value === id) return
-  const sequence = ++request
-  selectedId.value = id
+  if (!id || activeRequest || disposed) return
+  const request = new AbortController()
+  activeRequest = request
   if (showBusy) loading.value = true
   try {
-    const result = await api<DeviceRotation>(devicePath(id) + '/rotation')
-    if (sequence === request && current.value === id) {
+    const result = await api<DeviceRotation>(devicePath(id) + '/rotation', 'GET', undefined, request.signal)
+    if (activeRequest === request && current.value === id) {
       info.value = result
+      observedAt.value = Math.floor(Date.now() / 1000)
       issue.value = ''
     }
   } catch (error) {
-    if (sequence === request && current.value === id) {
+    if (activeRequest === request && current.value === id) {
       issue.value = error instanceof Error ? error.message : '无法读取设备证书状态'
     }
   } finally {
-    if (sequence === request) {
-      selectedId.value = ''
-      loading.value = false
-    }
+    if (activeRequest === request) stopReading()
   }
 }
 
+function stopReading() {
+  const request = activeRequest
+  activeRequest = undefined
+  loading.value = false
+  request?.abort()
+}
+
 watch(current, () => {
-  request++
-  selectedId.value = ''
+  stopReading()
   info.value = undefined
   details.value = undefined
   issue.value = ''
@@ -65,7 +80,7 @@ watch(current, () => {
 })
 watch(options, rows => {
   if (!rows.some(row => row.value === current.value)) current.value = rows[0]?.value
-})
+}, { immediate: true })
 
 function closeDialog() {
   dialog.value = undefined
@@ -79,6 +94,7 @@ function open(mode: 'policy' | 'start' | 'revoke') {
     Object.assign(draft, { enabled: policy.enabled, lead: policy.renew_before_seconds, version: policy.version })
     dialog.value = { mode }
   } else if (mode === 'start') {
+    if (expired.value) return
     dialog.value = { mode, key: newRequestId(), generation: info.value.generation }
   } else {
     revokePassword.value = ''
@@ -95,11 +111,12 @@ function openAction(mode: RotationAction, row: DeviceOperation) {
 async function submit() {
   const selected = dialog.value
   const id = current.value
-  if (!id || !selected || busy.value) return
+  if (!id || !selected || busy.value || issue.value || !props.canConfigure
+    || (selected.mode === 'start' && expired.value)) return
+  const password = revokePassword.value
+  revokePassword.value = ''
   busy.value = true
-  request++
-  selectedId.value = ''
-  loading.value = false
+  stopReading()
   formError.value = ''
   const path = devicePath(id)
   try {
@@ -112,8 +129,8 @@ async function submit() {
       })
       message.success('设备轮换策略已保存')
     } else if (selected.mode === 'revoke') {
-      if (!revokePassword.value) throw new Error('请输入当前登录密码')
-      await api(path + '/revoke', 'POST', { password: revokePassword.value })
+      if (!password) throw new Error('请输入当前登录密码')
+      await api(path + '/revoke', 'POST', { password })
       message.success('设备证书和注册授权已吊销')
     } else {
       const result = selected.mode === 'start'
@@ -129,8 +146,9 @@ async function submit() {
     closeDialog()
   } catch (error) {
     formError.value = error instanceof Error ? error.message : '操作未完成，请重试'
-    if (!(error instanceof ApiError) || error.status !== 409) return
-    formError.value += '。请关闭此窗口，查看刷新后的状态再操作。'
+    if (error instanceof ApiError && error.status === 409) {
+      formError.value += '。请关闭此窗口，查看刷新后的状态再操作。'
+    }
   } finally {
     busy.value = false
   }
@@ -144,8 +162,10 @@ onMounted(() => {
   }, 5000)
 })
 onUnmounted(() => {
-  request++
+  disposed = true
+  stopReading()
   clearInterval(timer)
+  closeDialog()
 })
 </script>
 
@@ -158,13 +178,16 @@ onUnmounted(() => {
         <a-space wrap>
           <a-button :loading="loading" :disabled="!current || busy" @click="load()">刷新</a-button>
           <a-button v-if="canConfigure && info && !info.revocation" :disabled="busy || Boolean(issue)" @click="open('policy')">自动策略</a-button>
-          <a-button v-if="canConfigure && info && !info.revocation" type="primary" :disabled="busy || active || !info.fingerprint || Boolean(issue)" @click="open('start')">立即轮换</a-button>
+          <a-button v-if="canConfigure && info && !info.revocation" type="primary"
+            :disabled="busy || active || expired || !info.fingerprint || Boolean(issue)" @click="open('start')">立即轮换</a-button>
           <a-button v-if="canConfigure && info && !info.revocation" danger :disabled="busy || Boolean(issue)" @click="open('revoke')">紧急吊销</a-button>
         </a-space>
       </div>
       <a-alert v-if="issue" :message="issue" type="error" show-icon />
       <a-alert v-if="info?.revocation" :message="'设备已吊销 · ' + seconds(info.revocation.revoked_at)"
         description="此设备的全部证书和注册授权均已失效。恢复接入需要重新创建设备并注册。" type="warning" show-icon />
+      <a-alert v-else-if="expired" message="设备证书已过期"
+        description="请通过设备注册流程恢复身份，过期证书无法续期。" type="warning" show-icon />
       <p v-if="!devices.length">注册设备后可查看它的证书和轮换记录。</p>
       <a-spin v-if="!info && loading" />
       <a-descriptions v-if="info" :column="{ xs: 1, sm: 2 }" size="small" bordered>
@@ -172,6 +195,10 @@ onUnmounted(() => {
         <a-descriptions-item label="证书到期">{{ seconds(info.expires_at) }}</a-descriptions-item>
         <a-descriptions-item label="控制连接">{{ !info.revocation && picked?.online ? '在线' : '离线' }}</a-descriptions-item>
         <a-descriptions-item label="自动策略">{{ info.policy.enabled ? '到期前 ' + info.policy.renew_before_seconds.toLocaleString('zh-CN') + ' 秒轮换' : '仅手动轮换' }}</a-descriptions-item>
+        <a-descriptions-item label="自动轮换窗口">
+          {{ automaticWindow ? seconds(automaticWindow) + ' 起，设备需在线' : '—' }}
+        </a-descriptions-item>
+        <a-descriptions-item label="最近完成">{{ seconds(lastSuccess) }}</a-descriptions-item>
         <a-descriptions-item label="指纹"><code>{{ info.fingerprint || '—' }}</code></a-descriptions-item>
       </a-descriptions>
     </section>
@@ -193,7 +220,9 @@ onUnmounted(() => {
     </section>
     <a-modal :open="Boolean(dialog)" :title="title"
       :ok-text="dialog?.mode === 'policy' ? '保存策略' : dialog?.mode === 'revoke' ? '吊销设备' : '确认操作'"
-      :ok-button-props="{ danger: dialog?.mode === 'revoke' }" :confirm-loading="busy"
+      :ok-button-props="{ danger: dialog?.mode === 'revoke',
+        disabled: Boolean(issue) || (dialog?.mode === 'revoke' && !revokePassword) || (dialog?.mode === 'start' && expired) }"
+      :confirm-loading="busy"
       :cancel-button-props="{ disabled: busy }" :keyboard="!busy" :closable="!busy" :mask-closable="false" @ok="submit" @cancel="closeDialog()">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form v-if="dialog?.mode === 'policy'" :model="draft" layout="vertical" @finish="submit">
@@ -216,6 +245,8 @@ onUnmounted(() => {
       <a-descriptions v-if="operation" :column="1" size="small" bordered>
         <a-descriptions-item label="操作 ID">{{ operation.id }}</a-descriptions-item>
         <a-descriptions-item label="阶段">{{ stateLabel(operation.status) }}</a-descriptions-item>
+        <a-descriptions-item label="预期 / 目标代次">{{ operation.expected_generation }} / {{ operation.target_generation }}</a-descriptions-item>
+        <a-descriptions-item label="当前活动代次">{{ info?.generation || '—' }}</a-descriptions-item>
         <a-descriptions-item label="旧 / 候选指纹">{{ brief(operation.old_fingerprint) }} / {{ brief(operation.candidate_fingerprint) }}</a-descriptions-item>
         <a-descriptions-item label="发起">{{ seconds(operation.created_at) }}</a-descriptions-item>
         <a-descriptions-item label="截止">{{ seconds(operation.deadline) }}</a-descriptions-item>

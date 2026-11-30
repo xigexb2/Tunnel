@@ -1,5 +1,30 @@
 export type RotationAction = 'cancel' | 'retry'
 
+export type RotationResource = 'gateway_leaf' | 'gateway_policy' | 'pki_trust' | 'wrapping_key' | 'transport_token'
+
+export type RotationCapability = {
+  resource: RotationResource
+  configured: boolean
+  authorized: boolean
+  reason: string | null
+}
+
+export type RotationCapabilities = {
+  second_factor: 'totp'
+  resources: RotationCapability[]
+}
+
+export function rotationBlocker(capabilities: RotationCapabilities | undefined, resource: RotationResource) {
+  const entry = capabilities?.resources.find(item => item.resource === resource)
+  if (!entry) return '轮换权限和独立验证状态暂不可用'
+  if (entry.configured && entry.authorized) return ''
+  return entry.reason ?? (entry.authorized ? '请先配置独立验证' : '当前账号没有此资源的轮换权限')
+}
+
+export function validVerificationCode(code: string) {
+  return /^[0-9]{6}$/.test(code)
+}
+
 export type RotationOperation = {
   id: string
   status: string
@@ -84,6 +109,12 @@ const date = new Intl.DateTimeFormat('zh-CN', {
 })
 export const seconds = (value?: number | null) => value ? date.format(value * 1000) : '—'
 export const brief = (value?: string | null) => value ? value.slice(0, 12) + '…' : '—'
+
+export function lastSuccessfulRotation(operations: Pick<RotationOperation, 'status' | 'updated_at'>[]) {
+  return operations.reduce((latest, operation) => operation.status === 'succeeded'
+    ? Math.max(latest, operation.updated_at)
+    : latest, 0)
+}
 
 export function newRequestId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
