@@ -1,6 +1,6 @@
 # 运行指南
 
-本文记录当前版本的实际命令。仅配置数据库与初始管理员密码的自动部署、逐级升级及禁止降级是 [2.0 方案目标](13-deployment-and-operations.md)。
+本文记录当前版本的运行命令、部署模式和恢复步骤。完整交付目标见 [部署、升级与运维方案](13-deployment-and-operations.md)。
 
 首次构建和本机登录按 [快速开始](quickstart.md) 完成。默认监听、CLI 和认证方式见 [运行参考](runtime-reference.md)。
 
@@ -16,18 +16,20 @@
 本节接续快速开始。停止本机服务后，准备独立的报名 CA，再增加报名参数启动。
 
 ```powershell
-.\target\release\server.exe run --pki .\pki --data .\data --host 127.0.0.1 --transport-token-file .\transport.token --enroll 127.0.0.1:8992 --enrollment-client-ca .\enrollment-ca.pem
+.\target\release\server.exe run --data .\data --host 127.0.0.1 --enroll 127.0.0.1:8992 --enrollment-client-ca .\enrollment-ca.pem
+$rootCert = '.\data\managed\materials\pki\root.pem'
+$transportToken = '.\data\managed\materials\transport.token'
 ```
 
-预先从独立的报名 CA 签发带 `clientAuth` 用途的报名证书，并为每台设备安全分发各自的证书和私钥。`enrollment-ca.pem` 只包含报名 CA 的公开证书。保留运行态离线根私钥在 `offline-root`。限制通信口令文件及报名私钥的读权限，并通过受保护的通道将通信口令分发给授权设备。
+预先从独立的报名 CA 签发带 `clientAuth` 用途的报名证书，并为每台设备安全分发各自的证书和私钥。`enrollment-ca.pem` 只包含报名 CA 的公开证书。将 `data/managed/materials/offline-root` 移至独立的离线密钥存储。限制通信口令文件及报名私钥的读权限，并通过受保护的通道将通信口令分发给授权设备。
 
 使用快速开始设置的管理员密码登录。创建提供端和访问端邀请，并分别保存一次性令牌。首次报名使用专用端口 `8992`，完成后设备使用本地生成私钥对应的正式证书。无需注册设备时可以省略 `--enroll` 和 `--enrollment-client-ca`。
 
 ```powershell
-.\target\release\client.exe --endpoint wss://127.0.0.1:8992 --root .\pki\root.pem --identity .\provider --transport-token-file .\transport.token enroll --token-file .\provider.token --bootstrap-cert .\provider-bootstrap.pem --bootstrap-key .\provider-bootstrap.key
-.\target\release\client.exe --endpoint wss://127.0.0.1:8992 --root .\pki\root.pem --identity .\visitor --transport-token-file .\transport.token enroll --token-file .\visitor.token --bootstrap-cert .\visitor-bootstrap.pem --bootstrap-key .\visitor-bootstrap.key
-.\target\release\client.exe --endpoint wss://127.0.0.1:8990 --root .\pki\root.pem --identity .\provider --transport-token-file .\transport.token provider --relay-endpoint wss://127.0.0.1:8991 --allow 127.0.0.1:6379 --allow 127.0.0.1:5353
-.\target\release\client.exe --endpoint wss://127.0.0.1:8990 --root .\pki\root.pem --identity .\visitor --transport-token-file .\transport.token visit --gateway-endpoint wss://127.0.0.1:8989 --path /tcp --listen 127.0.0.1:16379 --protocol tcp
+.\target\release\client.exe --endpoint wss://127.0.0.1:8992 --root $rootCert --identity .\provider --transport-token-file $transportToken enroll --token-file .\provider.token --bootstrap-cert .\provider-bootstrap.pem --bootstrap-key .\provider-bootstrap.key
+.\target\release\client.exe --endpoint wss://127.0.0.1:8992 --root $rootCert --identity .\visitor --transport-token-file $transportToken enroll --token-file .\visitor.token --bootstrap-cert .\visitor-bootstrap.pem --bootstrap-key .\visitor-bootstrap.key
+.\target\release\client.exe --endpoint wss://127.0.0.1:8990 --root $rootCert --identity .\provider --transport-token-file $transportToken provider --relay-endpoint wss://127.0.0.1:8991 --allow 127.0.0.1:6379 --allow 127.0.0.1:5353
+.\target\release\client.exe --endpoint wss://127.0.0.1:8990 --root $rootCert --identity .\visitor --transport-token-file $transportToken visit --gateway-endpoint wss://127.0.0.1:8989 --path /tcp --listen 127.0.0.1:16379 --protocol tcp
 ```
 
 在控制台创建 `/tcp` 指向提供端的 `127.0.0.1:6379`。另建 `/udp` 指向 `127.0.0.1:5353`，使用另一套访问端身份启动 `client visit --path /udp --listen 127.0.0.1:15353 --protocol udp`。两条业务使用同一端口 `8989` 上的不同 URL。访问端应用连接本地监听，TCP 和 UDP 由客户端封装进 WSS。
@@ -128,7 +130,9 @@ HTTP、HTTPS 终止、HTTPS 透传和 TCPMUX 路由可在表单中配置最多 8
 
 规则可同时限制协议和网关入口端口，也可填写备注。只填起始端口时匹配一个端口，同时填写起止端口时包含两个边界。TCP 和 UDP 即使使用同一个端口也可独立授权。规则按网关直接看到的对端 IP 判定。来源经反向代理时，此 IP 是代理建立连接时使用的地址。
 
-在映射或公网路由中绑定本账号的安全组。HTTP、HTTPS 终止、HTTPS 透传、TCPMUX、原生 TCP/UDP 和设备业务入口按实际接入协议与监听端口判定。可用“命中预览”输入来源 IP、协议和入口端口确认结果。当前版本停用安全组时关联入口不再应用该组限制。2.0 方案要求将停用与显式解除绑定分开，并保持绑定入口的保护边界。修改规则或绑定会关闭受影响映射的已有会话，重连时执行新规则。
+在映射或公网路由中绑定本账号的安全组。HTTP、HTTPS 终止、HTTPS 透传、TCPMUX、原生 TCP/UDP 和设备业务入口按实际接入协议与监听端口判定。可用“命中预览”输入来源 IP、协议和入口端口确认结果。
+
+安全组存在绑定时，编辑停用和删除操作会返回冲突。通过安全组列表的停用操作预览受影响的入口并确认，系统会保留绑定、拒绝这些入口的新连接，并发起对存量会话的撤权。预览后绑定发生变化时需要重新确认。重新启用后按规则处理新连接。更换安全组或解除绑定需单独确认，解除绑定会撤去该安全组的来源限制。失联的 XTCP 直连按其授权租约收敛。
 
 原生 TCP 映射可选择向上游发送 PROXY protocol v1 或 v2，默认关闭。开启前请确认上游能解析该版本，切换版本会关闭该映射的已有连接。协议头里的地址与端口来自网关接入连接。
 
@@ -272,6 +276,10 @@ unix_path = "run/service.sock"
 
 首次部署 PostgreSQL 或 MySQL 时，请创建专用数据库，并授予服务端使用的数据库账号建表和写入权限。
 
+`server run` 使用 `--admin-password-file`、`XIGEXB_ADMIN_PASSWORD_FILE` 或 `XIGEXB_ADMIN_PASSWORD` 读取初始密码。初始化完成后按现有密码登录。已使用外部签发材料的实例沿用原 `--pki` 和原通信口令文件或口令环文件，已有通知配置还需沿用原通知包装密钥。
+
+托管模式通过 `managed/installation.id` 和 `managed/database.id` 将数据卷及运行材料绑定到数据库。备份时停止服务，在同一恢复点保存数据库、数据卷和外部部署使用的密钥目录。托管材料缺失时，恢复原卷和同一代次材料再启动。使用旧备份恢复后，先核对备份以来的凭据变更与吊销记录，再恢复业务接入。升级步骤和历史制品的数据库访问隔离见 [内置逐级升级](13-deployment-and-operations.md#2-内置逐级升级)。
+
 控制台支持管理员、操作员和只读账号。操作员可以配置自己的设备和映射，只读账号可以查看自己的资源。设备、映射和运行统计均按账号隔离。映射关联的提供端和访问端必须属于同一账号，同名路径可由不同账号独立使用。当前在线情况可在概览查看，落库流量汇总可在历史流量页查询。
 
 历史流量按筛选条件在服务端分页，最新时间桶优先，同一时间桶按账号和设备稳定排序。CSV 分批读取并导出筛选范围内的全部结果，读取批次期间仍在写入的时间桶可能更新。控制台允许取消下载，超时为 120 秒。调用 `GET /api/v1/history/traffic` 时传入 `limit` 启用分页，可将响应里的 `next_cursor` 传给后续请求，单页最多 200 条。
@@ -342,7 +350,21 @@ ssh -N -o ExitOnForwardFailure=yes -R 127.0.0.1:22022:127.0.0.1:22 -p 7022 edge@
 
 ## 容器构建
 
-Dockerfile 提供两个构建目标。客户端镜像只包含静态链接的客户端程序，服务端镜像再加入控制台静态资源。两个镜像均基于 `scratch`，运行时使用 UID/GID 10001。挂载的状态目录需授予该用户读写权限。管理后台绑定在回环地址，Linux 可用宿主机网络访问该地址。
+Dockerfile 提供 `server` 与 `client` 两个构建目标。两个镜像均基于 `scratch`，运行身份为 UID/GID 10001。Linux Compose 使用宿主机网络，浏览器直接访问宿主机回环管理入口。默认数据卷在首次挂载时继承运行用户的权限。使用自定义绑定目录时需授予 UID/GID 10001 读写权限。
+
+首次启动时在 Bash 中读取密码并构建镜像。安装的 Compose 命令为 `docker-compose` 时可直接替换下方的 `docker compose`。
+
+```bash
+read -rsp '初始管理员密码：' XIGEXB_ADMIN_PASSWORD
+printf '\n'
+export XIGEXB_ADMIN_PASSWORD
+docker compose up -d --build
+unset XIGEXB_ADMIN_PASSWORD
+```
+
+在宿主机打开 `http://127.0.0.1:8443`，用 `admin` 和初始密码登录。登录成功后可执行 `docker compose up -d --force-recreate` 清除容器环境中的初始密码。保留同一个 Compose 项目及其数据卷，重建后继续使用现有密码。接入外部数据库时配置 `XIGEXB_DATABASE=postgres` 或 `mysql`，并提供 `XIGEXB_DATABASE_URL`。
+
+远程访问通过部署主机上的受信 HTTPS 反向代理，后端仍指向回环管理入口。二进制使用 `--admin-secure-cookie`，Compose 设置 `XIGEXB_ADMIN_SECURE_COOKIE=true`，使登录及退出响应都携带 `Secure`。将反向代理设为控制台唯一的远程入口，并在外部 URL 使用 HTTPS。
 
 ```sh
 docker build --target server -t xigexb-tunnels .
