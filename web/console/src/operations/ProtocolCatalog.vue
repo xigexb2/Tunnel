@@ -1,25 +1,69 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { protocolCatalog, type ProtocolEntry } from './protocol-api'
+import { onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
+import { message } from 'ant-design-vue'
+import { clearProtocolLabel, protocolCatalog, saveProtocolLabel, type ProtocolEntry, type ProtocolLabel } from './protocol-api'
 
-const entries = ref<ProtocolEntry[]>()
+const props = defineProps<{ isAdmin: boolean }>()
+const entries = shallowRef<ProtocolEntry[]>()
 const busy = ref(false)
 const error = ref('')
+const editing = shallowRef<ProtocolEntry>()
+const draft = reactive<ProtocolLabel>({ label: '', enabled: true })
+const saving = ref(false)
+const formError = ref('')
+const lifetime = new AbortController()
+const { signal } = lifetime
 
 async function refresh() {
   if (busy.value) return
   busy.value = true
   error.value = ''
   try {
-    entries.value = await protocolCatalog()
+    entries.value = await protocolCatalog(signal)
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '读取协议目录失败'
+    if (!signal.aborted) error.value = reason instanceof Error ? reason.message : '读取协议目录失败'
   } finally {
     busy.value = false
   }
 }
 
+function edit(entry: ProtocolEntry) {
+  if (!props.isAdmin || busy.value) return
+  editing.value = entry
+  draft.label = entry.label_override?.label ?? ''
+  draft.enabled = entry.label_override?.enabled ?? true
+  formError.value = ''
+}
+
+async function applyLabel(clear = false) {
+  const entry = editing.value
+  if (!props.isAdmin || !entry || saving.value) return
+  const label = draft.label.trim()
+  if (!clear && (!label || Array.from(label).length > 60 || /\p{Cc}/u.test(label))) {
+    formError.value = '显示名称须为 1 至 60 个字符，且不能包含控制字符。'
+    return
+  }
+  saving.value = true
+  formError.value = ''
+  try {
+    let updated: ProtocolLabel | null = null
+    if (clear) await clearProtocolLabel(entry.id, signal)
+    else updated = await saveProtocolLabel(entry.id, { label, enabled: draft.enabled }, signal)
+    signal.throwIfAborted()
+    entries.value = entries.value?.map(row => row.id === entry.id ? {
+      ...row, label_override: updated, display_name: updated?.enabled ? updated.label : row.name,
+    } : row)
+    editing.value = undefined
+    message.success(clear ? '已恢复内置名称' : '协议显示名称已保存')
+  } catch (reason) {
+    if (!signal.aborted) formError.value = reason instanceof Error ? reason.message : '保存协议显示名称失败'
+  } finally {
+    saving.value = false
+  }
+}
+
 onMounted(refresh)
+onUnmounted(() => lifetime.abort())
 </script>
 
 <template>
@@ -31,7 +75,12 @@ onMounted(refresh)
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <a-spin v-if="busy && !entries" aria-label="加载协议目录" />
     <vxe-table v-else-if="entries" :data="entries" stripe :row-config="{ keyField: 'id' }" empty-text="暂无协议">
-      <vxe-column field="name" title="协议" width="108" />
+      <vxe-column title="协议" min-width="140">
+        <template #default="{ row }">
+          <span>{{ row.display_name ?? row.name }}</span>
+          <span v-if="row.label_override?.enabled" class="builtin-name">内置名称 {{ row.name }}</span>
+        </template>
+      </vxe-column>
       <vxe-column title="入口状态" min-width="235">
         <template #default="{ row }">
           <div class="catalog-ingresses">
@@ -42,7 +91,31 @@ onMounted(refresh)
         </template>
       </vxe-column>
       <vxe-column field="description" title="适用场景" min-width="240" />
+      <vxe-column v-if="isAdmin" title="操作" width="126">
+        <template #default="{ row }">
+          <a-button type="link" size="small" :disabled="busy" @click="edit(row)">修改名称</a-button>
+        </template>
+      </vxe-column>
     </vxe-table>
+
+    <a-modal :open="Boolean(editing)" :title="`${editing?.name ?? ''} · 显示名称`" :confirm-loading="saving"
+      :closable="!saving" :keyboard="!saving" :mask-closable="false" @cancel="!saving && (editing = undefined)">
+      <a-alert v-if="formError" :message="formError" type="error" show-icon />
+      <a-form :model="draft" layout="vertical" @finish="applyLabel()">
+        <a-form-item label="显示名称" html-for="protocol-display-name" required>
+          <a-input id="protocol-display-name" v-model:value="draft.label" :maxlength="120" :disabled="saving"
+            placeholder="输入 1 至 60 个字符" />
+        </a-form-item>
+        <a-form-item label="使用自定义名称" html-for="protocol-label-enabled">
+          <a-switch id="protocol-label-enabled" v-model:checked="draft.enabled" :disabled="saving" aria-label="使用自定义名称" />
+        </a-form-item>
+      </a-form>
+      <template #footer>
+        <a-button v-if="editing?.label_override" :disabled="saving" @click="applyLabel(true)">恢复内置名称</a-button>
+        <a-button :disabled="saving" @click="editing = undefined">取消</a-button>
+        <a-button type="primary" :loading="saving" @click="applyLabel()">保存</a-button>
+      </template>
+    </a-modal>
   </section>
 </template>
 
@@ -51,5 +124,6 @@ onMounted(refresh)
 .catalog-toolbar p { margin: 0; color: #526176; }
 .catalog-ingresses { display: flex; flex-wrap: wrap; gap: 6px; padding-block: 4px; }
 .catalog-ingresses .ant-tag { margin: 0; }
+.builtin-name { display: block; color: #526176; }
 .ant-alert { margin-bottom: 12px; }
 </style>

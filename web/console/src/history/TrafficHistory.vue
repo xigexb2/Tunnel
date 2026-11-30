@@ -35,6 +35,7 @@ const pageIndex = ref(0)
 const pageSize = 40
 let cursors: string[] = []
 const lifetime = new AbortController()
+let downloadRequest: AbortController | undefined
 const rows = computed(() => report.value?.rows ?? [])
 const nextCursor = computed(() => report.value?.has_more ? report.value.next_cursor : null)
 const directReport = computed(() => lastQuery.value?.source === 'direct')
@@ -111,19 +112,33 @@ function changePage(direction: -1 | 1) {
 
 async function download() {
   if (!lastQuery.value || filtersChanged.value || loading.value || downloading.value) return
+  const request = new AbortController()
+  downloadRequest = request
   downloading.value = true
   error.value = ''
   try {
-    await exportReport(lastQuery.value, lifetime.signal)
+    await exportReport(lastQuery.value, request.signal)
   } catch (reason) {
-    if (!lifetime.signal.aborted) error.value = reason instanceof Error ? reason.message : '报表下载失败'
+    if (!request.signal.aborted) {
+      error.value = reason instanceof Error && reason.name === 'TimeoutError'
+        ? '导出超时，请缩小日期范围后重试。'
+        : reason instanceof Error ? reason.message : '报表下载失败'
+    }
   } finally {
+    downloadRequest = undefined
     downloading.value = false
   }
 }
 
+function cancelDownload() {
+  downloadRequest?.abort()
+}
+
 onMounted(load)
-onUnmounted(() => lifetime.abort())
+onUnmounted(() => {
+  lifetime.abort()
+  cancelDownload()
+})
 </script>
 
 <template>
@@ -155,6 +170,7 @@ onUnmounted(() => lifetime.abort())
       <a-space wrap class="buttons">
         <a-button html-type="submit" type="primary" :loading="loading" :disabled="downloading">查询</a-button>
         <a-button :disabled="!lastQuery || filtersChanged || loading" :loading="downloading" @click="download">导出到 CSV</a-button>
+        <a-button v-if="downloading" @click="cancelDownload">取消导出</a-button>
       </a-space>
     </a-form>
     <p v-if="report" class="summary" role="status">
@@ -162,6 +178,7 @@ onUnmounted(() => lifetime.abort())
       <template v-if="lastQuery?.period === 'month'"> · 按日期范围覆盖的整月统计</template>
     </p>
     <a-alert v-if="filtersChanged" message="筛选条件已修改。查询后可导出对应结果。" type="info" show-icon />
+    <p v-if="downloading" class="summary" role="status">正在准备所选范围的 CSV 文件。</p>
     <a-alert
       v-if="directReport"
       message="直连流量由访问端自报，按提供端设备归属，不用于计费或强制配额。未结算表示在该时间桶内建立、尚未收到完整收尾上报的连接。"

@@ -69,7 +69,7 @@ export function loadReport(query: ReportQuery, limit: number, cursor: string | u
 
 export async function exportReport(query: ReportQuery, signal: AbortSignal) {
   const response = await fetch('/api/v1/history/traffic.csv?' + reportParams(query), {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
   })
   if (!response.ok) {
     const error = await response.json().catch(() => null) as { error?: string } | null

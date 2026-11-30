@@ -12,6 +12,8 @@ import NativePortField from './ingress/NativePortField.vue'
 import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
 
 const MappingBandwidth = defineAsyncComponent(() => import('./operations/MappingBandwidth.vue'))
+const DeviceBandwidth = defineAsyncComponent(() => import('./operations/DeviceBandwidth.vue'))
+const NativeRouteBackends = defineAsyncComponent(() => import('./operations/NativeRouteBackends.vue'))
 const PortResources = defineAsyncComponent(() => import('./ingress/PortResources.vue'))
 const SecurityGroups = defineAsyncComponent(() => import('./ingress/SecurityGroups.vue'))
 const ProtocolCatalog = defineAsyncComponent(() => import('./operations/ProtocolCatalog.vue'))
@@ -51,6 +53,11 @@ const ingress = ref<'wss' | 'native'>('wss')
 const udpMode = ref<'session' | 'request'>('session')
 const udpPolicy = reactive({ responses: 1, timeout_ms: 3000 })
 const mappingDetail = ref<Mapping>()
+const deviceBandwidth = ref<Device>()
+watch(() => state.account?.username, () => {
+  mappingDetail.value = undefined
+  deviceBandwidth.value = undefined
+})
 const detailMetrics = computed(() => mappingDetail.value
   ? state.status.route_metrics?.[mappingDetail.value.path]
   : undefined)
@@ -367,6 +374,10 @@ function openRotation(row: Device) {
               <vxe-column field="id" title="设备 ID" min-width="220" show-overflow />
               <vxe-column title="角色" width="100"><template #default="{ row }">{{ row.role === 'provider' ? '提供端' : '访问端' }}</template></vxe-column>
               <vxe-column title="连接" width="90"><template #default="{ row }"><a-tag :color="row.online ? 'green' : 'default'">{{ row.online ? '在线' : '离线' }}</a-tag></template></vxe-column>
+              <vxe-column title="流量限速" width="120"><template #default="{ row }">
+                <a-button v-if="row.role === 'provider'" type="link" @click="deviceBandwidth = row">默认限速</a-button>
+                <span v-else>—</span>
+              </template></vxe-column>
               <vxe-column title="证书" width="140"><template #default="{ row }"><a-button type="link" @click="openRotation(row)">轮换与记录</a-button></template></vxe-column>
             </vxe-table>
           </section>
@@ -374,7 +385,7 @@ function openRotation(row: Device) {
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" />
           <PortResources v-else-if="panel === 'ports' && isAdmin" :accounts="state.accounts" :native-enabled="Boolean(native)" />
           <SecurityGroups v-else-if="panel === 'security'" :can-configure="canConfigure" :mappings="state.mappings" />
-          <ProtocolCatalog v-else-if="panel === 'protocols'" />
+          <ProtocolCatalog v-else-if="panel === 'protocols'" :is-admin="isAdmin" />
           <PublicIngress v-else-if="panel === 'public' && state.account" :account="state.account"
             :accounts="state.accounts" :devices="state.devices" :can-configure="canConfigure" />
           <TrafficHistory v-else-if="panel === 'traffic' && state.account" :account="state.account" :accounts="state.accounts" :devices="state.devices" />
@@ -394,12 +405,17 @@ function openRotation(row: Device) {
         </div>
       </main>
     </div>
+    <DeviceBandwidth v-if="deviceBandwidth" :key="deviceBandwidth.id" :device="deviceBandwidth"
+      :can-configure="canConfigure" @close="deviceBandwidth = undefined" />
     <a-modal :open="mappingDetail !== undefined" :title="mappingDetail?.label ?? '映射详情'" :footer="null" @cancel="mappingDetail = undefined">
       <a-descriptions v-if="mappingDetail" :column="1" size="small" bordered>
         <a-descriptions-item label="外部入口">{{ mappingDetail.port == null ? mappingDetail.path : publicPort(mappingDetail.port) }}</a-descriptions-item>
         <a-descriptions-item label="内网目标">{{ mappingDetail.target }}</a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.port != null && mappingDetail.kind === 'tcp'" label="PROXY protocol">
           {{ mappingDetail.proxy_protocol ?? '关闭' }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="mappingDetail.port != null && mappingDetail.kind === 'tcp'" label="TCP 负载组">
+          <NativeRouteBackends :key="mappingDetail.path" :mapping="mappingDetail" :devices="state.devices" :can-configure="canConfigure" />
         </a-descriptions-item>
         <a-descriptions-item label="流量限速">
           <MappingBandwidth :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="canConfigure" />

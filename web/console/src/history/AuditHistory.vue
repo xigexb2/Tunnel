@@ -10,12 +10,16 @@ const categories = [
 const actionNames: Record<string, string> = {
   success: '登录成功', failure: '登录失败', connect: '建立连接', disconnect: '断开连接',
   update_job: '更新任务', run_job: '运行任务', mapping_bandwidth_saved: '修改映射限速',
+  mapping_bw_saved: '修改映射限速', device_bw_saved: '修改设备默认限速',
+  native_group_saved: '修改 TCP 负载组',
+  protocol_label_save: '修改协议显示名称', protocol_label_reset: '恢复协议内置名称',
 }
 const reasons: Record<string, string> = {
   authenticated: '认证通过', invalid_credentials: '认证失败', rate_limited: '已限频',
   session_limit: '会话数达到上限', peer_closed: '对端关闭', replaced: '会话被替换',
   service_stopped: '服务停止', certificate_expired: '证书过期', connection_error: '连接异常',
   saved: '已保存', succeeded: '已完成', success: '成功', failed: '失败',
+  enabled: '已启用', disabled: '已停用',
 }
 const selected = ref<AuditCategory>('login')
 const displayed = ref<AuditCategory>('login')
