@@ -13,6 +13,8 @@ export type VisitorAccess = {
 
 export type VisitorDraft = Pick<VisitorAccess, 'path' | 'device' | 'enabled' | 'listen'>
 
+export type P2pProbeStage = 'request_missing' | 'challenge_unconfirmed' | 'confirmed'
+
 export type ProxyDiagnostic = {
   path: string
   label: string
@@ -37,6 +39,9 @@ export type ProxyDiagnostic = {
     relay_to_direct: string
     last_path: 'direct' | 'relay' | null
     last_failure: string | null
+    last_failure_detail?: string | null
+    last_failure_ms?: number | null
+    last_failure_probe?: { visitor: P2pProbeStage; provider: P2pProbeStage } | null
   } | null
 }
 

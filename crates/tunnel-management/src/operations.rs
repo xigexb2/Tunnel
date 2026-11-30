@@ -211,6 +211,7 @@ async fn diagnostics(
         };
         let p2p = (mapping.kind == "xtcp").then(|| {
             let metrics = statistics.map(|metrics| metrics.p2p).unwrap_or_default();
+            let last_failure = metrics.last_failure;
             json!({
                 "enabled": state.p2p_enabled.load(std::sync::atomic::Ordering::Relaxed),
                 "provider_ready": provider.is_some_and(|(_, p2p)| *p2p),
@@ -221,7 +222,12 @@ async fn diagnostics(
                 "direct_to_relay": metrics.direct_to_relay.to_string(),
                 "relay_to_direct": metrics.relay_to_direct.to_string(),
                 "last_path": metrics.last_path.map(|path| path.code()),
-                "last_failure": metrics.last_failure.map(|failure| failure.code()),
+                "last_failure": last_failure.map(|failure| failure.stage.code()),
+                "last_failure_detail": last_failure.and_then(|failure| failure.stage.detail()),
+                "last_failure_ms": last_failure.map(|failure| failure.elapsed_ms),
+                "last_failure_probe": last_failure.and_then(|failure| failure.probe).map(|probe| {
+                    json!({ "visitor": probe.visitor.code(), "provider": probe.provider.code() })
+                }),
             })
         });
         result.push(json!({

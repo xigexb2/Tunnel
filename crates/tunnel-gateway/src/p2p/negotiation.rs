@@ -1,5 +1,6 @@
 //! 跟踪直连协商阶段，并在双方就绪后提交数据路径
 
+use super::probe::ProbePairProgress;
 use super::signal::{
     ControlIdentity, SIGNAL_TIMEOUT, authorize_lease, commit, pair, send, validate_trust,
 };
@@ -93,13 +94,19 @@ impl P2pIngress {
             )
             .await?;
             negotiation.phase = P2pFailure::UdpProbe;
+            negotiation.probe = Some(ProbePairProgress::new(&visitor_probe, &provider_probe));
             let (visitor_addr, provider_addr) =
                 tokio::try_join!(&mut visitor_probe.address, &mut provider_probe.address)?;
             // 同一公网地址后的两个 socket 仍须有各自独立的来源端口。
-            negotiation.phase = P2pFailure::CandidateAddress;
+            negotiation.phase = P2pFailure::CandidateCollision;
             ensure!(
-                visitor_addr != provider_addr && visitor_addr.is_ipv4() == provider_addr.is_ipv4(),
-                "探测结果不能形成独立的同族对端"
+                visitor_addr != provider_addr,
+                "两端探测结果指向同一地址和端口"
+            );
+            negotiation.phase = P2pFailure::CandidateFamilyMismatch;
+            ensure!(
+                visitor_addr.is_ipv4() == provider_addr.is_ipv4(),
+                "两端候选地址的 IP 族不同"
             );
             negotiation.phase = P2pFailure::PeerHandshake;
             tokio::try_join!(
@@ -125,6 +132,7 @@ impl P2pIngress {
         )
         .await?;
         negotiation.committed = true;
+        negotiation.probe = None;
         if let Some((attempts, id)) = negotiation.attempt.take() {
             attempts.negotiation_finished(id, false);
         }

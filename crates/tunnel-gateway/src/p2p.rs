@@ -8,7 +8,7 @@ mod traffic;
 
 use crate::private_access::{VisitRequest, authorize_visit};
 use anyhow::{Context, Result, ensure};
-use probe::Probes;
+use probe::{ProbePairProgress, Probes};
 use signal::{reject, validate_trust};
 use std::{
     collections::HashMap,
@@ -20,9 +20,10 @@ use std::{
 use tokio::{
     net::UdpSocket,
     sync::{Semaphore, oneshot},
+    time::Instant,
 };
 use tunnel_protocol::PrivateKind;
-use tunnel_session::{P2pFailure, State, Traffic};
+use tunnel_session::{P2pFailedAttempt, P2pFailure, State, Traffic};
 use tunnel_storage::Device;
 use tunnel_transport::Socket;
 use uuid::Uuid;
@@ -68,6 +69,8 @@ struct Negotiation<'a> {
     attempt: Option<(&'a fallback::Attempts, Uuid)>,
     generation: u64,
     phase: P2pFailure,
+    started: Instant,
+    probe: Option<ProbePairProgress>,
 }
 
 pub(super) struct VisitCapabilities {
@@ -78,7 +81,14 @@ pub(super) struct VisitCapabilities {
 
 impl Negotiation<'_> {
     fn record_failure(&mut self, cause: P2pFailure) {
-        self.metrics.record_p2p_failure(self.generation, cause);
+        self.metrics.record_p2p_failure(
+            self.generation,
+            P2pFailedAttempt {
+                stage: cause,
+                elapsed_ms: u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX),
+                probe: self.probe.as_ref().map(ProbePairProgress::snapshot),
+            },
+        );
         if let Some((attempts, id)) = self.attempt.take() {
             attempts.negotiation_finished(id, true);
         }
@@ -252,6 +262,8 @@ impl P2pIngress {
             attempt: attempt.map(|id| (&self.attempts, id)),
             generation,
             phase: P2pFailure::VisitorControl,
+            started: Instant::now(),
+            probe: None,
         };
         let Ok(_permit) = self.slots.try_acquire() else {
             if access.is_current() {

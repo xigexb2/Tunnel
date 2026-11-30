@@ -13,7 +13,8 @@ pub enum P2pFailure {
     ProviderControl,
     ProbeSignal,
     UdpProbe,
-    CandidateAddress,
+    CandidateCollision,
+    CandidateFamilyMismatch,
     PeerHandshake,
     LeaseAuthorization,
     CommitSignal,
@@ -28,12 +29,53 @@ impl P2pFailure {
             Self::ProviderControl => "provider_control",
             Self::ProbeSignal => "probe_signal",
             Self::UdpProbe => "udp_probe",
-            Self::CandidateAddress => "candidate_address",
+            Self::CandidateCollision | Self::CandidateFamilyMismatch => "candidate_address",
             Self::PeerHandshake => "peer_handshake",
             Self::LeaseAuthorization => "lease_authorization",
             Self::CommitSignal => "commit_signal",
         }
     }
+
+    /// 在候选地址不兼容时区分两种原因，保留原有阶段代码。
+    pub const fn detail(self) -> Option<&'static str> {
+        match self {
+            Self::CandidateCollision => Some("same_endpoint"),
+            Self::CandidateFamilyMismatch => Some("address_family_mismatch"),
+            _ => None,
+        }
+    }
+}
+
+/// 绑定已认证设备角色的 UDP 探测进度。
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum P2pProbeStage {
+    RequestMissing = 0,
+    ChallengeUnconfirmed,
+    Confirmed,
+}
+
+impl P2pProbeStage {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::RequestMissing => "request_missing",
+            Self::ChallengeUnconfirmed => "challenge_unconfirmed",
+            Self::Confirmed => "confirmed",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct P2pProbePair {
+    pub visitor: P2pProbeStage,
+    pub provider: P2pProbeStage,
+}
+
+#[derive(Clone, Copy)]
+pub struct P2pFailedAttempt {
+    pub stage: P2pFailure,
+    pub elapsed_ms: u32,
+    pub probe: Option<P2pProbePair>,
 }
 
 #[derive(Clone, Copy)]
@@ -60,7 +102,7 @@ pub struct P2pMetrics {
     pub direct_to_relay: u64,
     pub relay_to_direct: u64,
     pub last_path: Option<P2pPath>,
-    pub last_failure: Option<P2pFailure>,
+    pub last_failure: Option<P2pFailedAttempt>,
 }
 
 #[derive(Default)]
@@ -108,7 +150,7 @@ impl Traffic {
         self.p2p.lock().generation
     }
 
-    pub fn record_p2p_failure(&self, generation: u64, failure: P2pFailure) {
+    pub fn record_p2p_failure(&self, generation: u64, failure: P2pFailedAttempt) {
         let mut state = self.p2p.lock();
         if state.generation == generation {
             state.snapshot.failed = state.snapshot.failed.saturating_add(1);

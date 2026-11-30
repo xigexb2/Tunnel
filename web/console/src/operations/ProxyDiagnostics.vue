@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError, type Device } from '../api'
-import { loadDiagnostics, type ProxyDiagnostic } from './api'
+import { loadDiagnostics, type P2pProbeStage, type ProxyDiagnostic } from './api'
 
 const props = defineProps<{ devices: Device[] }>()
 const rows = ref<ProxyDiagnostic[]>()
@@ -70,7 +70,21 @@ const p2pFailures: Record<string, string> = {
   lease_authorization: '直连租约授权失败，请检查设备证书与控制连接',
   commit_signal: '直连提交或访问端确认失败',
 }
+const p2pFailureDetails: Record<string, string> = {
+  same_endpoint: '两端候选地址和端口相同，请检查 NAT 映射',
+  address_family_mismatch: '两端候选地址的 IP 族不同，请检查探测入口与两端出口',
+}
+const p2pProbeStages: Record<P2pProbeStage, string> = {
+  request_missing: '未观察到有效探测请求',
+  challenge_unconfirmed: '已收到探测请求，未确认回程挑战',
+  confirmed: '已确认与探测入口双向可达',
+}
 const p2pPaths = { direct: 'QUIC 直连', relay: '回落到中继' }
+
+function p2pFailureText(p2p: NonNullable<ProxyDiagnostic['p2p']>) {
+  const detail = p2p.last_failure_detail && p2pFailureDetails[p2p.last_failure_detail]
+  return detail || p2pFailures[p2p.last_failure ?? ''] || '未知阶段'
+}
 
 function entry(row: ProxyDiagnostic) {
   return row.port == null ? row.path : `${row.protocol.toUpperCase()}/${row.port}`
@@ -211,7 +225,16 @@ onUnmounted(() => { disposed = true })
           <div v-else>双方支持直连时先尝试探测，协商失败后回落至中继。</div>
           <div class="hint">活跃 {{ detail.p2p.active }} · 已建立 {{ detail.p2p.established }} · 协商失败 {{ detail.p2p.failed }}</div>
           <div>最近成功路径：{{ detail.p2p.last_path ? p2pPaths[detail.p2p.last_path] : '暂无观测' }}</div>
-          <div v-if="detail.p2p.last_failure">最近协商失败：{{ p2pFailures[detail.p2p.last_failure] ?? '未知阶段' }}</div>
+          <template v-if="detail.p2p.last_failure">
+            <div>
+              最近协商失败：{{ p2pFailureText(detail.p2p) }}
+              <span v-if="detail.p2p.last_failure_ms != null"> · 耗时 {{ detail.p2p.last_failure_ms }} ms</span>
+            </div>
+            <div v-if="detail.p2p.last_failure_probe" class="hint">
+              <div>访问端探测：{{ p2pProbeStages[detail.p2p.last_failure_probe.visitor] ?? '未知进度' }}</div>
+              <div>提供端探测：{{ p2pProbeStages[detail.p2p.last_failure_probe.provider] ?? '未知进度' }}</div>
+            </div>
+          </template>
           <div class="hint">成功回落 {{ detail.p2p.fallback }} · 直连转中继 {{ detail.p2p.direct_to_relay }} · 中继转直连 {{ detail.p2p.relay_to_direct }}</div>
         </a-descriptions-item>
         <a-descriptions-item label="访问遭拒时">

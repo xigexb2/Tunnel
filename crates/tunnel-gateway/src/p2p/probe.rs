@@ -3,10 +3,14 @@
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 use tokio::{net::UdpSocket, sync::oneshot};
 use tunnel_protocol::p2p::{PROBE_LEN, parse_probe, probe_packet};
+use tunnel_session::{P2pProbePair, P2pProbeStage};
 use uuid::Uuid;
 
 const MAX_REPLIES: u8 = 48;
@@ -20,12 +24,55 @@ struct PendingProbe {
     challenged: Option<SocketAddr>,
     replies: u8,
     ready: oneshot::Sender<SocketAddr>,
+    progress: ProbeProgress,
 }
 
 pub(super) struct Probe {
     tickets: Arc<Probes>,
     pub(super) id: Uuid,
     pub(super) address: oneshot::Receiver<SocketAddr>,
+    progress: ProbeProgress,
+}
+
+#[derive(Clone, Default)]
+struct ProbeProgress(Arc<AtomicU8>);
+
+impl ProbeProgress {
+    fn record(&self, stage: P2pProbeStage) {
+        self.0.store(stage as u8, Ordering::Relaxed);
+    }
+
+    fn stage(&self) -> P2pProbeStage {
+        match self.0.load(Ordering::Relaxed) {
+            stage if stage == P2pProbeStage::Confirmed as u8 => P2pProbeStage::Confirmed,
+            stage if stage == P2pProbeStage::ChallengeUnconfirmed as u8 => {
+                P2pProbeStage::ChallengeUnconfirmed
+            }
+            _ => P2pProbeStage::RequestMissing,
+        }
+    }
+}
+
+/// 协商取消后票据立即回收，诊断仍可读取此前观察的阶段。
+pub(super) struct ProbePairProgress {
+    visitor: ProbeProgress,
+    provider: ProbeProgress,
+}
+
+impl ProbePairProgress {
+    pub(super) fn new(visitor: &Probe, provider: &Probe) -> Self {
+        Self {
+            visitor: visitor.progress.clone(),
+            provider: provider.progress.clone(),
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> P2pProbePair {
+        P2pProbePair {
+            visitor: self.visitor.stage(),
+            provider: self.provider.stage(),
+        }
+    }
 }
 
 impl Drop for Probe {
@@ -44,6 +91,7 @@ impl Probes {
     pub(super) fn issue(self: &Arc<Self>, source: IpAddr) -> Probe {
         let id = Uuid::new_v4();
         let (ready, address) = oneshot::channel();
+        let progress = ProbeProgress::default();
         self.entries().insert(
             id,
             PendingProbe {
@@ -52,12 +100,14 @@ impl Probes {
                 challenged: None,
                 replies: 0,
                 ready,
+                progress: progress.clone(),
             },
         );
         Probe {
             tickets: self.clone(),
             id,
             address,
+            progress,
         }
     }
 
@@ -71,6 +121,9 @@ impl Probes {
         if nonce.is_nil() {
             // 票据仅挑战第一个来源端口。少量重传可应对 UDP 丢包。
             if *entry.challenged.get_or_insert(addr) == addr && entry.replies < MAX_REPLIES {
+                if entry.replies == 0 {
+                    entry.progress.record(P2pProbeStage::ChallengeUnconfirmed);
+                }
                 entry.replies += 1;
                 return Some(probe_packet(id, entry.challenge));
             }
@@ -78,6 +131,7 @@ impl Probes {
             && entry.challenge == nonce
             && let Some(entry) = entries.remove(&id)
         {
+            entry.progress.record(P2pProbeStage::Confirmed);
             let _ = entry.ready.send(addr);
         }
         None

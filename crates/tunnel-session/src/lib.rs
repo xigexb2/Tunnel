@@ -24,7 +24,7 @@ pub mod history;
 pub mod metrics;
 mod p2p;
 pub use device_uses::DeviceUse;
-pub use p2p::{P2pFailure, P2pMetrics, P2pPath};
+pub use p2p::{P2pFailedAttempt, P2pFailure, P2pMetrics, P2pPath, P2pProbePair, P2pProbeStage};
 
 type Routes = HashMap<String, HashMap<String, Route>>;
 
