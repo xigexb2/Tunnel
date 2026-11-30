@@ -1,7 +1,7 @@
 //! 管理本地存储拥有的访问者，通过统一的配置校验提交监听变更
 
 use super::{Api, ApiState, authenticate, bad_config, visitors};
-use crate::config::{self, VisitorInput, VisitorSource, visitor_store};
+use crate::config::{self, StoreProposal, VisitorInput, VisitorSource, visitor_store};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection, rejection::PathRejection},
@@ -117,7 +117,7 @@ async fn apply(state: ApiState, change: Change) -> Api {
         .visitor_store_file
         .as_ref()
         .ok_or_else(|| error(StatusCode::CONFLICT, "配置未启用本地访问者存储"))?;
-    let (current_entries, file_visitors) = {
+    let current_entries = {
         let applied = supervisor.applied.lock().await;
         let existing = applied
             .visitors
@@ -133,13 +133,7 @@ async fn apply(state: ApiState, change: Change) -> Api {
                 return Err(error(StatusCode::CONFLICT, "配置文件声明的访问者为只读"));
             }
         }
-        let file_visitors = applied
-            .visitors
-            .iter()
-            .filter(|visitor| visitor.source != VisitorSource::Store)
-            .cloned()
-            .collect::<Vec<_>>();
-        (applied.store_entries.clone(), file_visitors)
+        applied.store_entries.clone()
     };
     let mut entries = current_entries.clone();
     let name = change.name().to_owned();
@@ -169,20 +163,28 @@ async fn apply(state: ApiState, change: Change) -> Api {
     let candidate = config::read_with_store(
         &supervisor.file,
         supervisor.admin_token_file.as_deref(),
-        Some(&entries),
+        StoreProposal::Visitors(&entries),
     )
     .await
     .map_err(bad_config)?;
     // 本地修改只推进存储拥有的访问者。配置文件上的其他变更须显式重载
-    if candidate.startup != supervisor.startup
-        || candidate.allow != **supervisor.allow.borrow()
-        || candidate
+    {
+        let applied = supervisor.applied.lock().await;
+        let file_visitors = applied
             .visitors
             .iter()
-            .filter(|visitor| visitor.source != VisitorSource::Store)
-            .ne(file_visitors.iter())
-    {
-        return Err(error(StatusCode::CONFLICT, "客户端配置已变化，请先重载"));
+            .filter(|visitor| visitor.source != VisitorSource::Store);
+        if candidate.startup != supervisor.startup
+            || candidate.targets != applied.targets
+            || candidate.provider_entries != applied.provider_entries
+            || candidate
+                .visitors
+                .iter()
+                .filter(|visitor| visitor.source != VisitorSource::Store)
+                .ne(file_visitors)
+        {
+            return Err(error(StatusCode::CONFLICT, "客户端配置已变化，请先重载"));
+        }
     }
     let persist = if entries == current_entries {
         None

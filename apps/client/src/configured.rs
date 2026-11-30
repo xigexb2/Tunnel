@@ -1,17 +1,12 @@
-//! 启动本地访问者并以完整快照提交配置重载。
+//! 管理客户端本地许可和访问者监听的已应用快照
 
 use crate::config::{
-    self, Snapshot, Startup, Visitor, VisitorInput,
+    self, PendingWrite, Snapshot, Startup, Visitor, VisitorInput,
     plugins::Plugins,
-    visitor_store::{self, PendingWrite},
+    provider_store::{self, TargetInput, Targets},
+    visitor_store,
 };
 use anyhow::{Context, Result, bail, ensure};
-use axum::{
-    Json, Router,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    routing::{get, post},
-};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -20,7 +15,6 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use subtle::ConstantTimeEq;
 use tokio::{
     net::TcpListener,
     sync::{Mutex, watch},
@@ -29,15 +23,17 @@ use tokio::{
 use tunnel_client_runtime::{VisitRoute, VisitorListener, service_with_reload};
 use tunnel_device_identity::{ActiveIdentity, Config};
 
+mod api;
 mod local_auth;
 mod management_client;
+mod provider_targets;
 mod visitor_writes;
 mod visitors;
+use api::{Api, ApiState, authenticate, bad_config};
 use local_auth::{digest, read_token, validate_admin};
 pub use management_client::call;
 
 type ListenerKey = (&'static str, SocketAddr);
-type Api = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 struct Binding {
     route: watch::Sender<Arc<VisitRoute>>,
@@ -54,6 +50,8 @@ struct Applied {
     revision: u64,
     visitors: Vec<Visitor>,
     store_entries: Vec<VisitorInput>,
+    targets: Targets,
+    provider_entries: Vec<TargetInput>,
     bindings: HashMap<ListenerKey, Binding>,
 }
 
@@ -61,7 +59,7 @@ struct Supervisor {
     file: PathBuf,
     admin_token_file: Option<PathBuf>,
     startup: Startup,
-    _store_lock: Option<std::fs::File>,
+    _store_locks: Vec<std::fs::File>,
     business: Option<Config>,
     identity: watch::Receiver<Arc<ActiveIdentity>>,
     allow: watch::Sender<Arc<HashSet<SocketAddr>>>,
@@ -74,13 +72,14 @@ impl Supervisor {
     async fn apply(&self, candidate: Snapshot, persist: Option<PendingWrite>) -> Result<u64> {
         ensure!(
             candidate.startup == self.startup,
-            "入口、根证书、设备身份、传输口令、本地存储路径或插件变更需要重启客户端"
+            "入口、根证书、设备身份、传输口令、拨号策略、本地存储设置或插件变更需要重启客户端"
         );
         let mut current = self.applied.lock().await;
         let same = current.revision != 0
             && current.visitors == candidate.visitors
             && current.store_entries == candidate.store_entries
-            && **self.allow.borrow() == candidate.allow
+            && current.targets == candidate.targets
+            && current.provider_entries == candidate.provider_entries
             && current
                 .bindings
                 .values()
@@ -147,6 +146,8 @@ impl Supervisor {
             revision,
             visitors: candidate.visitors,
             store_entries: candidate.store_entries,
+            targets: candidate.targets,
+            provider_entries: candidate.provider_entries,
             bindings: next,
         };
         Ok(revision)
@@ -171,13 +172,6 @@ fn listener_key(visitor: &Visitor) -> ListenerKey {
     (visitor.protocol.transport().name(), visitor.listen)
 }
 
-#[derive(Clone)]
-struct ApiState {
-    supervisor: Arc<Supervisor>,
-    token_digest: [u8; 32],
-    shutdown: watch::Sender<bool>,
-}
-
 pub async fn run(
     file: PathBuf,
     admin: Option<SocketAddr>,
@@ -189,17 +183,23 @@ pub async fn run(
         std::env::current_dir()?.join(file)
     };
     let mut candidate = config::read_with_admin_token(&file, token_file.as_deref()).await?;
-    let store_lock = if let Some(path) = candidate.startup.visitor_store_file.clone() {
-        let lock = visitor_store::claim(&path).await?;
+    let mut store_locks = Vec::new();
+    let visitor_path = candidate.startup.visitor_store_file.clone();
+    let provider_path = candidate.startup.provider_store_file.clone();
+    if let Some(path) = &visitor_path {
+        store_locks.push(visitor_store::claim(path).await?);
+    }
+    if let Some(path) = &provider_path {
+        store_locks.push(provider_store::claim(path).await?);
+    }
+    if !store_locks.is_empty() {
         candidate = config::read_with_admin_token(&file, token_file.as_deref()).await?;
         ensure!(
-            candidate.startup.visitor_store_file.as_ref() == Some(&path),
-            "启动期间本地访问者存储路径发生变更"
+            candidate.startup.visitor_store_file == visitor_path
+                && candidate.startup.provider_store_file == provider_path,
+            "启动期间本地存储路径发生变更"
         );
-        Some(lock)
-    } else {
-        None
-    };
+    }
     let control = Config {
         endpoint: candidate.startup.endpoint.clone(),
         root: tokio::fs::read_to_string(&candidate.startup.root)
@@ -226,7 +226,7 @@ pub async fn run(
         file,
         admin_token_file: token_file.clone(),
         startup,
-        _store_lock: store_lock,
+        _store_locks: store_locks,
         business,
         identity: observer,
         allow,
@@ -236,6 +236,8 @@ pub async fn run(
             revision: 0,
             visitors: Vec::new(),
             store_entries: Vec::new(),
+            targets: Targets::new(),
+            provider_entries: Vec::new(),
             bindings: HashMap::new(),
         }),
     });
@@ -246,16 +248,7 @@ pub async fn run(
             let listener = TcpListener::bind(address)
                 .await
                 .context("绑定客户端本地管理入口")?;
-            let router = Router::new()
-                .route("/api/v1/config/reload", post(reload))
-                .route("/api/v1/status", get(status))
-                .merge(visitor_writes::router())
-                .route("/api/v1/stop", post(stop))
-                .with_state(ApiState {
-                    supervisor: supervisor.clone(),
-                    token_digest,
-                    shutdown,
-                });
+            let router = api::router(supervisor.clone(), token_digest, shutdown);
             Some((listener, router))
         }
         (None, None) => None,
@@ -295,62 +288,6 @@ pub async fn run(
     }
 }
 
-async fn reload(State(state): State<ApiState>, headers: HeaderMap) -> Api {
-    authenticate(&state, &headers)?;
-    let _reload = state.supervisor.reload_gate.try_lock().map_err(|_| {
-        (
-            StatusCode::CONFLICT,
-            Json(json!({ "error": "客户端正在重新读取配置，请稍后重试" })),
-        )
-    })?;
-    let candidate = config::read_with_admin_token(
-        &state.supervisor.file,
-        state.supervisor.admin_token_file.as_deref(),
-    )
-    .await
-    .map_err(bad_config)?;
-    let revision = state
-        .supervisor
-        .apply(candidate, None)
-        .await
-        .map_err(bad_config)?;
-    Ok(Json(json!({ "revision": revision })))
-}
-
-async fn status(State(state): State<ApiState>, headers: HeaderMap) -> Api {
-    authenticate(&state, &headers)?;
-    Ok(Json(state.supervisor.summary().await))
-}
-
-async fn stop(State(state): State<ApiState>, headers: HeaderMap) -> Api {
-    authenticate(&state, &headers)?;
-    state.shutdown.send_replace(true);
-    Ok(Json(json!({ "stopping": true })))
-}
-
 async fn wait_for_stop(mut requested: watch::Receiver<bool>) {
     let _ = requested.wait_for(|stop| *stop).await;
-}
-
-fn bad_config(error: anyhow::Error) -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({ "error": error.to_string() })),
-    )
-}
-
-fn authenticate(state: &ApiState, headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
-    let authorized = headers
-        .get("authorization")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|token| bool::from(digest(token).ct_eq(&state.token_digest)));
-    if authorized {
-        Ok(())
-    } else {
-        Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "客户端管理令牌无效" })),
-        ))
-    }
 }

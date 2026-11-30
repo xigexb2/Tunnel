@@ -1,26 +1,28 @@
 //! 客户端配置支持 JSON、TOML 和逐文件校验的包含项。
 
 use anyhow::{Context, Result, bail, ensure};
-use clap::ValueEnum;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{
     collections::HashSet,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::Arc,
 };
-use tokio::{fs::File, io::AsyncReadExt};
-use tunnel_client_runtime::{PrivateVisit, VisitRoute};
 use tunnel_device_identity::TransportToken;
-use tunnel_protocol::{self as protocol, Kind, PrivateKind};
 
 mod endpoints;
 mod format;
 pub mod plugins;
+pub mod provider_store;
+mod store_file;
 pub mod visitor_store;
+mod visitors;
 pub use endpoints::{ensure_separate_endpoints, validate_endpoint};
 use format::parse;
 use plugins::{Plugin, Plugins};
+use provider_store::{Source, TargetInput, Targets};
+pub use store_file::PendingWrite;
+use visitors::resolve_secrets;
+pub use visitors::{Visitor, VisitorInput, VisitorProtocol, VisitorSource};
 
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 const MAX_INCLUDES: usize = 32;
@@ -36,6 +38,8 @@ pub struct Startup {
     pub relay_endpoint: Option<String>,
     pub gateway_endpoint: Option<String>,
     pub visitor_store_file: Option<PathBuf>,
+    pub provider_store_file: Option<PathBuf>,
+    pub provider_store_scope: HashSet<SocketAddr>,
     pub plugins: Vec<Plugin>,
 }
 
@@ -49,6 +53,9 @@ struct MainFile {
     relay_endpoint: Option<String>,
     gateway_endpoint: Option<String>,
     visitor_store_file: Option<PathBuf>,
+    provider_store_file: Option<PathBuf>,
+    #[serde(default)]
+    provider_store_allow: Vec<SocketAddr>,
     #[serde(default)]
     includes: Vec<PathBuf>,
     #[serde(default)]
@@ -66,89 +73,13 @@ struct Supplement {
     visitors: Vec<VisitorInput>,
 }
 
-#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct VisitorInput {
-    pub name: String,
-    path: String,
-    listen: SocketAddr,
-    protocol: VisitorProtocol,
-    secret_file: Option<PathBuf>,
-    #[serde(default = "enabled")]
-    pub enabled: bool,
-    #[serde(skip)]
-    source: VisitorSource,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct Visitor {
-    pub name: String,
-    pub route: std::sync::Arc<VisitRoute>,
-    pub listen: SocketAddr,
-    pub protocol: VisitorProtocol,
-    pub enabled: bool,
-    pub source: VisitorSource,
-}
-
-/// 保存访问者在当前配置快照中的来源
-#[derive(Clone, Default, PartialEq, Eq)]
-pub enum VisitorSource {
-    #[default]
-    Main,
-    Include(Arc<Path>),
-    Store,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub enum VisitorProtocol {
-    Tcp,
-    Udp,
-    Stcp,
-    Sudp,
-    Xtcp,
-}
-
-impl VisitorProtocol {
-    pub const fn transport(self) -> Kind {
-        match self {
-            Self::Udp | Self::Sudp => Kind::Udp,
-            Self::Tcp | Self::Stcp | Self::Xtcp => Kind::Tcp,
-        }
-    }
-
-    fn private_kind(self) -> Option<PrivateKind> {
-        match self {
-            Self::Tcp | Self::Udp => None,
-            Self::Stcp => Some(PrivateKind::Stcp),
-            Self::Sudp => Some(PrivateKind::Sudp),
-            Self::Xtcp => Some(PrivateKind::Xtcp),
-        }
-    }
-
-    pub async fn route(self, path: String, file: Option<&Path>) -> Result<VisitRoute> {
-        let private = match (self.private_kind(), file) {
-            (Some(kind), Some(file)) => Some(PrivateVisit {
-                kind,
-                secret: read_private_key(file).await?,
-            }),
-            (Some(_), None) => bail!("私有访问需要配置访问密钥文件"),
-            (None, Some(_)) => bail!("仅私有访问允许设置访问密钥文件"),
-            (None, None) => None,
-        };
-        Ok(VisitRoute { path, private })
-    }
-}
-
-const fn enabled() -> bool {
-    true
-}
-
 pub struct Snapshot {
     pub startup: Startup,
     pub allow: HashSet<SocketAddr>,
     pub visitors: Vec<Visitor>,
     pub store_entries: Vec<VisitorInput>,
+    pub targets: Targets,
+    pub provider_entries: Vec<TargetInput>,
     pub plugins: Plugins,
 }
 
@@ -157,13 +88,19 @@ pub async fn read(path: &Path) -> Result<Snapshot> {
 }
 
 pub async fn read_with_admin_token(path: &Path, admin_token: Option<&Path>) -> Result<Snapshot> {
-    read_with_store(path, admin_token, None).await
+    read_with_store(path, admin_token, StoreProposal::None).await
+}
+
+pub enum StoreProposal<'a> {
+    None,
+    Visitors(&'a [VisitorInput]),
+    ProviderTargets(&'a [TargetInput]),
 }
 
 pub async fn read_with_store(
     path: &Path,
     admin_token: Option<&Path>,
-    proposed_store: Option<&[VisitorInput]>,
+    proposed_store: StoreProposal<'_>,
 ) -> Result<Snapshot> {
     let mut main: MainFile = parse(path).await?;
     validate_endpoint(&main.endpoint, false)?;
@@ -187,6 +124,8 @@ pub async fn read_with_store(
     resolve_secrets(&mut main.visitors, directory);
     let canonical_main = tokio::fs::canonicalize(path).await?;
     let mut seen = HashSet::from([canonical_main]);
+    let mut targets = Targets::new();
+    provider_store::add_file(&mut targets, main.allow, Source::Main)?;
     for include in main.includes {
         ensure!(include.is_relative(), "包含文件路径必须相对于主配置");
         let path = directory.join(&include);
@@ -203,32 +142,53 @@ pub async fn read_with_store(
         for visitor in &mut supplement.visitors {
             visitor.source = source.clone();
         }
-        main.allow.extend(supplement.allow);
+        provider_store::add_file(&mut targets, supplement.allow, Source::Include)?;
         main.visitors.extend(supplement.visitors);
         ensure!(
-            main.allow.len() <= MAX_TARGETS && main.visitors.len() <= MAX_VISITORS,
-            "配置中的目标或访问者数量超出上限"
+            main.visitors.len() <= MAX_VISITORS,
+            "配置中的访问者数量超出上限"
         );
     }
     let store_file = match main.visitor_store_file {
         Some(path) => Some(visitor_store::resolve(&directory.join(path)).await?),
         None => None,
     };
-    let store_entries = match (&store_file, proposed_store) {
-        (Some(_), Some(proposed)) => proposed.to_vec(),
-        (Some(path), None) => visitor_store::read(path).await?,
-        (None, None) => Vec::new(),
-        (None, Some(_)) => bail!("配置未启用本地访问者存储"),
+    let store_entries = match (&store_file, &proposed_store) {
+        (Some(_), StoreProposal::Visitors(proposed)) => proposed.to_vec(),
+        (Some(path), _) => visitor_store::read(path).await?,
+        (None, StoreProposal::Visitors(_)) => bail!("配置未启用本地访问者存储"),
+        (None, _) => Vec::new(),
+    };
+    let provider_store_file = match main.provider_store_file {
+        Some(path) => Some(provider_store::resolve(&directory.join(path)).await?),
+        None => None,
+    };
+    let provider_store_scope = provider_store::scope(main.provider_store_allow)?;
+    ensure!(
+        provider_store_file.is_some() || provider_store_scope.is_empty(),
+        "provider_store_allow 需要配置 provider_store_file"
+    );
+    ensure!(
+        provider_store_file.is_none() || main.relay_endpoint.is_some(),
+        "启用本地提供端目标存储需要配置独立 relay_endpoint"
+    );
+    let provider_entries = match (&provider_store_file, proposed_store) {
+        (Some(_), StoreProposal::ProviderTargets(proposed)) => proposed.to_vec(),
+        (Some(path), _) => provider_store::read(path).await?,
+        (None, StoreProposal::ProviderTargets(_)) => bail!("配置未启用本地提供端目标存储"),
+        (None, _) => Vec::new(),
     };
     let identity = directory.join(&main.identity);
     let root = directory.join(main.root);
     let mut protected = vec![identity.clone(), transport_token_file, root.clone()];
     protected.extend(admin_token.map(Path::to_path_buf));
+    let mut reserved: Vec<_> = seen.into_iter().collect();
+    reserved.extend(protected.iter().cloned());
     if let Some(store_file) = &store_file {
-        let parent = visitor_store::parent(store_file);
-        let mut reserved: Vec<_> = seen.into_iter().collect();
-        reserved.extend(protected.iter().cloned());
-        let mut reserved_store = reserved.clone();
+        let parent = store_file::parent(store_file);
+        let mut secret_reserved = reserved.clone();
+        secret_reserved.extend(provider_store_file.iter().cloned());
+        let mut reserved_store = secret_reserved.clone();
         reserved_store.extend(
             main.visitors
                 .iter()
@@ -243,74 +203,36 @@ pub async fn read_with_store(
         for mut visitor in store_entries.iter().cloned() {
             visitor.source = VisitorSource::Store;
             if let Some(secret) = visitor.secret_file.as_mut() {
-                *secret = visitor_store::resolve_secret(parent, secret, &reserved).await?;
+                *secret = visitor_store::resolve_secret(parent, secret, &secret_reserved).await?;
             }
             main.visitors.push(visitor);
         }
     }
-    ensure!(main.allow.len() <= MAX_TARGETS, "目标数量超过 4096");
     ensure!(main.visitors.len() <= MAX_VISITORS, "访问者数量超过 128");
-    let mut allow = HashSet::new();
-    for target in main.allow {
-        protocol::validate_target(target)?;
-        ensure!(allow.insert(target), "目标重复：{target}");
+    let (visitors, listeners) = visitors::prepare(&main.visitors).await?;
+    let visitor_secrets = main
+        .visitors
+        .iter()
+        .filter_map(|visitor| visitor.secret_file.clone());
+    protected.extend(visitor_secrets.clone());
+    if let Some(path) = &provider_store_file {
+        reserved.extend(visitor_secrets);
+        reserved.extend(store_file.iter().cloned());
+        reserved.extend(provider_store::plugin_paths(directory, &main.plugins));
+        provider_store::validate_store_path(path, &reserved).await?;
+        protected.push(store_file::parent(path).to_path_buf());
     }
-    let mut names = HashSet::new();
-    let mut listeners = HashSet::new();
-    let mut visitors = Vec::with_capacity(main.visitors.len());
-    for visitor in &main.visitors {
-        ensure!(
-            !visitor.name.trim().is_empty()
-                && visitor.name.len() <= 128
-                && !visitor.name.chars().any(char::is_control),
-            "访问者名称无效"
-        );
-        ensure!(
-            names.insert(&visitor.name),
-            "访问者名称重复：{}",
-            visitor.name
-        );
-        protocol::validate_path(&visitor.path)?;
-        ensure!(
-            visitor.listen.ip().is_loopback() && visitor.listen.port() != 0,
-            "访问者 {} 必须监听非零回环端口",
-            visitor.name
-        );
-        ensure!(
-            !visitor.enabled
-                || listeners.insert((visitor.protocol.transport().name(), visitor.listen)),
-            "访问者 {} 的协议和监听地址已使用",
-            visitor.name
-        );
-        let route = if !visitor.enabled && visitor.protocol.private_kind().is_some() {
-            VisitRoute {
-                path: visitor.path.clone(),
-                private: None,
-            }
-        } else {
-            visitor
-                .protocol
-                .route(visitor.path.clone(), visitor.secret_file.as_deref())
-                .await
-                .with_context(|| format!("访问者 {} 的授权配置无效", visitor.name))?
-        };
-        visitors.push(Visitor {
-            name: visitor.name.clone(),
-            route: std::sync::Arc::new(route),
-            listen: visitor.listen,
-            protocol: visitor.protocol,
-            enabled: visitor.enabled,
-            source: visitor.source.clone(),
-        });
-    }
-    protected.extend(
-        main.visitors
-            .iter()
-            .filter_map(|visitor| visitor.secret_file.clone()),
-    );
     let plugins = Plugins::prepare(&mut main.plugins, directory, &listeners, &protected).await?;
-    allow.extend(plugins.addresses());
-    ensure!(allow.len() <= MAX_TARGETS, "目标数量超过 4096");
+    let targets = provider_store::merge(
+        targets,
+        plugins.addresses(),
+        &provider_entries,
+        &provider_store_scope,
+    )?;
+    let allow = targets
+        .values()
+        .filter_map(|target| target.enabled.then_some(target.target))
+        .collect::<HashSet<_>>();
     ensure!(
         allow.is_empty() || main.relay_endpoint.is_some(),
         "提供端需要配置独立 relay_endpoint"
@@ -328,42 +250,15 @@ pub async fn read_with_store(
             relay_endpoint: main.relay_endpoint,
             gateway_endpoint: main.gateway_endpoint,
             visitor_store_file: store_file,
+            provider_store_file,
+            provider_store_scope,
             plugins: main.plugins,
         },
         allow,
         visitors,
         store_entries,
+        targets,
+        provider_entries,
         plugins,
     })
-}
-
-fn resolve_secrets(visitors: &mut [VisitorInput], base: &Path) {
-    for visitor in visitors {
-        if let Some(file) = visitor.secret_file.as_mut() {
-            *file = base.join(&*file);
-        }
-    }
-}
-
-async fn read_private_key(path: &Path) -> Result<String> {
-    ensure!(
-        tokio::fs::metadata(path).await?.is_file(),
-        "访问密钥必须存放在普通文件"
-    );
-    let file = File::open(path).await.context("无法打开访问密钥文件")?;
-    ensure!(
-        file.metadata().await?.is_file(),
-        "访问密钥必须存放在普通文件"
-    );
-    let mut text = String::new();
-    file.take(65)
-        .read_to_string(&mut text)
-        .await
-        .context("无法读取访问密钥文件")?;
-    let secret = text.trim_end_matches(['\r', '\n']);
-    ensure!(
-        text.len() <= 64 && protocol::valid_private_secret(secret),
-        "访问密钥格式无效"
-    );
-    Ok(secret.to_owned())
 }
