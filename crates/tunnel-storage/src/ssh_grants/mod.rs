@@ -31,7 +31,7 @@ const ACTIVE: &str = "SELECT k.owner,k.public_key,k.revision,g.port FROM ssh_gat
     LEFT JOIN account_access_state s ON s.owner=a.username
     CROSS JOIN ingress_port_policy q LEFT JOIN ingress_port_pool p ON p.port=g.port
     LEFT JOIN ingress_port_groups b ON b.id=p.group_id
-    WHERE q.id=1 AND a.role IN ('admin','operator') AND a.must_change=0 AND COALESCE(s.enabled,1)=1
+    WHERE q.id=1 AND a.role IN ('admin','maintainer','operator') AND a.must_change=0 AND COALESCE(s.enabled,1)=1
     AND ((p.port IS NULL AND q.pool_required=0) OR (p.enabled=1 AND b.enabled=1
         AND (b.scope='global' OR (b.scope='account' AND b.assignee=k.owner))))
     ORDER BY k.owner,g.port LIMIT 4097";
@@ -76,7 +76,7 @@ impl Database {
     /// 活动快照按当前账号角色及端口组状态过滤，撤权无需修改网关配置。
     pub async fn ssh_gateway_identities(&self, active_only: bool) -> Result<Vec<SshIdentity>> {
         let rows = sqlx::query(if active_only { ACTIVE } else { LIST })
-            .fetch_all(&self.pool)
+            .fetch_all(self.read_pool())
             .await?;
         ensure!(rows.len() as i64 <= MAX_PORT_GRANTS, "SSH 网关授权数量超限");
         let mut identities: Vec<SshIdentity> = Vec::new();
@@ -114,10 +114,10 @@ impl Database {
             "SSH 端口重复"
         );
         let revision = Uuid::new_v4();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         // 以现有端口策略行串行化授权写入，并与端口组策略达成一致。
         sqlx::query("UPDATE ingress_port_policy SET pool_required=pool_required WHERE id=1")
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         if !can_configure(&mut tx, self, owner).await? {
             return Ok(SshIdentityChange::Ineligible);
@@ -136,10 +136,10 @@ impl Database {
         }
         sqlx::query(&self.sql("DELETE FROM ssh_gateway_ports WHERE owner=?"))
             .bind(owner)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ssh_gateway_ports")
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?;
         ensure!(
             count + ports.len() as i64 <= MAX_PORT_GRANTS,
@@ -150,7 +150,7 @@ impl Database {
                 sqlx::query(&self.sql("INSERT INTO ssh_gateway_ports(port,owner) VALUES(?,?)"))
                     .bind(i64::from(*port))
                     .bind(owner)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await;
             if !applied(result)? {
                 return Ok(SshIdentityChange::Conflict);
@@ -200,7 +200,7 @@ impl Database {
         )
         .bind(owner)
         .bind(expected.to_string())
-        .execute(&self.pool)
+        .execute(&mut *self.write_connection().await?)
         .await?;
         Ok(removed.rows_affected() == 1)
     }
@@ -209,7 +209,7 @@ impl Database {
 async fn can_configure(tx: &mut Transaction<'_, Any>, db: &Database, owner: &str) -> Result<bool> {
     let eligible: Option<String> = sqlx::query_scalar(&db.sql(
         "SELECT a.username FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
-         WHERE a.username=? AND a.role IN ('admin','operator') AND a.must_change=0 AND COALESCE(s.enabled,1)=1",
+         WHERE a.username=? AND a.role IN ('admin','maintainer','operator') AND a.must_change=0 AND COALESCE(s.enabled,1)=1",
     ))
     .bind(owner)
     .fetch_optional(&mut **tx)

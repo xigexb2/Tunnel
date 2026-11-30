@@ -30,6 +30,7 @@ mod schema;
 pub mod ssh_grants;
 mod upgrade;
 mod visitor_operations;
+mod write_queue;
 pub use accounts::{AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate};
 pub use device_rotation::{DeviceRotationError, RotationAction};
 pub use enrollment::{Issued, authorize, authorize_control, enroll_device, invite};
@@ -53,10 +54,11 @@ pub use visitor_operations::{
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use sqlx::{Any, AnyPool, FromRow, Row, Transaction, any::AnyRow};
-use std::borrow::Cow;
+use sqlx::{AnyPool, FromRow, Row, any::AnyRow};
+use std::{borrow::Cow, sync::Arc};
 use tunnel_pki as pki;
 use tunnel_protocol as protocol;
+use write_queue::WriteQueue;
 
 #[derive(Clone, Copy)]
 pub enum Backend {
@@ -68,6 +70,7 @@ pub enum Backend {
 pub struct Database {
     pool: AnyPool,
     sqlite_read_pool: Option<AnyPool>,
+    sqlite_writer: Option<Arc<WriteQueue>>,
     backend: Backend,
     _sqlite_runtime_lock: Option<std::fs::File>,
 }
@@ -76,15 +79,6 @@ impl Database {
     /// 分页、报表等纯读取使用 SQLite 的只读池，避免占用唯一写连接。
     fn read_pool(&self) -> &AnyPool {
         self.sqlite_read_pool.as_ref().unwrap_or(&self.pool)
-    }
-
-    /// SQLite 读后写的短事务先占用写入权，避免读快照升级为写事务时发生冲突。
-    async fn begin_write(&self) -> sqlx::Result<Transaction<'static, Any>> {
-        if matches!(self.backend, Backend::Sqlite) {
-            self.pool.begin_with("BEGIN IMMEDIATE").await
-        } else {
-            self.pool.begin().await
-        }
     }
 
     fn sql(&self, query: &'static str) -> Cow<'static, str> {
@@ -124,7 +118,7 @@ impl Database {
         Ok(
             sqlx::query_as(&self.sql("SELECT d.id,d.label,d.role,COALESCE(NULLIF(d.rotate,0),(SELECT r.updated_at FROM device_rotation_operations r WHERE r.device=d.id AND r.status IN ('waiting_client','verifying','needs_attention') LIMIT 1),0) AS rotate FROM devices d JOIN device_owners o ON o.device=d.id WHERE o.owner=? ORDER BY d.label,d.id LIMIT 500"))
                 .bind(owner)
-                .fetch_all(&self.pool)
+                .fetch_all(self.read_pool())
                 .await?,
         )
     }
@@ -135,7 +129,7 @@ impl Database {
             mappings::relay_protocol::ACCOUNT_SELECT
         )))
         .bind(owner)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -167,7 +161,7 @@ impl Database {
         .bind(kind)
         .bind(now)
         .bind(now)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?;
         row.map(|row| {
             Ok((
@@ -187,13 +181,13 @@ impl Database {
             return Ok(true);
         }
         mapping.enabled = enabled;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let result =
             sqlx::query(&self.sql("UPDATE account_routes SET enabled=? WHERE owner=? AND path=?"))
                 .bind(i64::from(enabled))
                 .bind(owner)
                 .bind(path)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
         if result.rows_affected() == 0 {
             return Ok(false);
@@ -303,7 +297,7 @@ pub struct UdpPolicy {
 
 pub async fn create_mapping(db: &Database, owner: &str, row: &Mapping) -> Result<Option<String>> {
     validate_mapping(row)?;
-    let mut tx = db.pool.begin().await?;
+    let mut tx = db.begin_write().await?;
     let secret = db.insert_mapping(&mut tx, owner, row).await?;
     db.record_mapping_write(&mut tx, owner, row, "create")
         .await?;

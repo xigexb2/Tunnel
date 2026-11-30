@@ -130,7 +130,7 @@ impl Database {
                 .all(|value| value >= 0)),
             "流量批次包含负计数"
         );
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_traffic_write().await?;
         let id = batch.id.to_string();
         if !self.claim_flow_digest(&mut tx, batch, source).await? {
             tx.commit().await?;
@@ -143,7 +143,7 @@ impl Database {
         let claimed = sqlx::query(&self.sql(clause))
             .bind(&id)
             .bind(batch.at)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         if claimed.rows_affected() == 0 {
             tx.commit().await?;
@@ -187,7 +187,7 @@ impl Database {
                 .map_err(sqlx::Error::Encode)?
                 .context("缺少批量写入参数")?;
             sqlx::query_with(&adapted, arguments)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
         }
         self.save_attributed_flow(&mut tx, batch, &buckets).await?;
@@ -205,7 +205,7 @@ impl Database {
     }
 
     pub async fn save_audit(&self, events: &[AuditRow]) -> Result<()> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_traffic_write().await?;
         let suffix = match self.backend {
             Backend::Mysql => " ON DUPLICATE KEY UPDATE id=VALUES(id)",
             _ => " ON CONFLICT(happened_at,id) DO NOTHING",
@@ -234,7 +234,7 @@ impl Database {
                 .map_err(sqlx::Error::Encode)?
                 .context("缺少批量写入参数")?;
             sqlx::query_with(&adapted, arguments)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
         }
         tx.commit().await?;

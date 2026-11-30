@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, watch},
+    sync::{Semaphore, oneshot, watch},
     task::JoinSet,
     time::{sleep, timeout},
 };
@@ -19,13 +19,15 @@ pub(super) async fn run(
     mut route: watch::Receiver<Arc<Route>>,
     slots: Arc<Semaphore>,
     trusted_proxies: crate::TrustedProxyPeers,
+    mut drain: oneshot::Receiver<oneshot::Sender<()>>,
 ) {
     let (shutdown, stopped) = watch::channel(());
     let mut tasks = JoinSet::new();
-    loop {
+    let released = loop {
         tokio::select! {
             biased;
-            changed = route.changed() => if changed.is_err() { break; },
+            request = &mut drain => break request.ok(),
+            changed = route.changed() => if changed.is_err() { break None; },
             Some(result) = tasks.join_next() => if let Err(error) = result {
                 tracing::error!(%error, "原生 TCP 会话任务异常退出");
             },
@@ -45,16 +47,22 @@ pub(super) async fn run(
                 Err(error) => {
                     tracing::warn!(%error, "原生 TCP 接入失败");
                     tokio::select! {
+                        request = &mut drain => break request.ok(),
                         _ = sleep(Duration::from_millis(100)) => {},
-                        changed = route.changed() => if changed.is_err() { break; },
+                        changed = route.changed() => if changed.is_err() { break None; },
                     }
                 }
             },
         }
-    }
+    };
     drop(listener);
-    drop(shutdown);
-    // 释放监听后等待这条入口上的会话关闭，确保管理响应只在原端口释放后返回。
+    drop(route);
+    if let Some(released) = released {
+        let _ = released.send(());
+    } else {
+        shutdown.send_replace(());
+    }
+    // 强制停用等待会话退出，排空时运行任务保留原会话直到自然结束或到期。
     while let Some(result) = tasks.join_next().await {
         if let Err(error) = result {
             tracing::error!(%error, "回收原生 TCP 会话失败");
@@ -70,25 +78,33 @@ async fn forward(
     mut stopped: watch::Receiver<()>,
 ) -> Result<()> {
     let mut revoked = route.revoked.clone();
+    let mut admission = route.admission.clone();
     tokio::select! {
         biased;
         _ = stopped.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
         _ = revoked.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
         result = async {
-            let (source, destination) = trusted.connection_addresses(&mut tcp, peer).await?;
-            if !route.allows_peer(source.ip(), SecurityProtocol::Tcp) {
-                return Ok(());
-            }
-            route.admit_user(source.ip()).await?;
-            let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
-            if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
-                bail!(reason);
-            }
+            let (bound, member, quota) = tokio::select! {
+                biased;
+                _ = admission.changed() => return Ok(()),
+                result = async {
+                    let (source, destination) = trusted.connection_addresses(&mut tcp, peer).await?;
+                    if !route.allows_peer(source.ip(), SecurityProtocol::Tcp) {
+                        return Ok(None);
+                    }
+                    route.admit_user(source.ip()).await?;
+                    let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
+                    if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
+                        bail!(reason);
+                    }
+                    wire::tune_tcp(&tcp);
+                    let addresses = route.mapping.proxy_protocol.map(|_| (source, destination));
+                    let (bound, member) = route.backends.dial(&route, Kind::Tcp, addresses, None).await
+                        .inspect_err(|_| route.traffic.record_failed_attempt())?;
+                    Ok(Some((bound, member, quota)))
+                } => match result? { Some(accepted) => accepted, None => return Ok(()) },
+            };
             let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
-            wire::tune_tcp(&tcp);
-            let addresses = route.mapping.proxy_protocol.map(|_| (source, destination));
-            let (bound, member) = route.backends.dial(&route, Kind::Tcp, addresses, None).await
-                .inspect_err(|_| route.traffic.record_failed_attempt())?;
             let provider = route.backends.provider(&route, member);
             let attribution = route.relay_traffic(member, bound.identity_generation).await;
             let defaults = route.state.provider_bandwidth(provider).await;

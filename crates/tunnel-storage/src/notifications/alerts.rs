@@ -11,7 +11,7 @@ mod suppression;
 impl Database {
     pub async fn alert_instances(&self, owner: &str, limit: i64) -> Result<Vec<AlertInstance>> {
         Ok(sqlx::query_as(&self.sql("SELECT * FROM notification_alerts WHERE owner=? ORDER BY changed_at DESC,id DESC LIMIT ?"))
-            .bind(owner).bind(limit.clamp(1,500)).fetch_all(&self.pool).await?)
+            .bind(owner).bind(limit.clamp(1,500)).fetch_all(self.read_pool()).await?)
     }
 
     pub async fn observe_alert(
@@ -51,13 +51,13 @@ impl Database {
             "SELECT r.revision FROM notification_rules r JOIN accounts a ON a.username=r.owner
              LEFT JOIN account_access_state s ON s.owner=r.owner
              WHERE r.owner=? AND r.id=? AND r.revision=? AND r.enabled=1 AND a.must_change=0
-               AND COALESCE(s.enabled,1)=1 AND (a.role='admin' OR (?=0 AND a.role='operator'))",
+               AND COALESCE(s.enabled,1)=1 AND (a.role='admin' OR (?=0 AND a.role IN ('maintainer','operator')))",
         ))
         .bind(&rule.owner)
         .bind(&rule.id)
         .bind(rule.revision)
         .bind(i64::from(RulePolicy::is_admin_event(&rule.event_type)))
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         if current.is_none() {
             tx.commit().await?;
@@ -68,7 +68,7 @@ impl Database {
         )
         .bind(&rule.id)
         .bind(&observation.resource)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         let prior = existing.as_ref().map(AlertInstance::from_row).transpose()?;
         if prior
@@ -115,7 +115,7 @@ impl Database {
             if behind {
                 sqlx::query(&self.sql("UPDATE notification_alerts SET status='resolved',rule_revision=?,revision=revision+1,changed_at=?,last_observed_at=?,recovery_since=NULL WHERE rule_id=? AND resource=?"))
                     .bind(rule.revision).bind(observation.at).bind(observation.at).bind(&rule.id).bind(&observation.resource)
-                    .execute(&mut *tx).await?;
+                    .execute(&mut **tx).await?;
             }
             tx.commit().await?;
             return Ok(());
@@ -131,14 +131,14 @@ impl Database {
             sqlx::query(&self.sql("UPDATE notification_alerts SET rule_revision=?,event_type=?,severity=?,status=?,revision=?,last_observed_at=?,changed_at=?,recovery_since=? WHERE id=?"))
                 .bind(rule.revision).bind(&rule.event_type).bind(&rule.severity).bind(change.status)
                 .bind(revision).bind(at).bind(changed_at).bind(change.recovery_since).bind(&alert.id)
-                .execute(&mut *tx).await?;
+                .execute(&mut **tx).await?;
             (alert.id, revision)
         } else {
             let count: i64 = sqlx::query_scalar(
                 &self.sql("SELECT COUNT(*) FROM notification_alerts WHERE rule_id=?"),
             )
             .bind(&rule.id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?;
             if count >= MAX_ALERTS_PER_RULE {
                 tx.commit().await?;
@@ -148,7 +148,7 @@ impl Database {
             sqlx::query(&self.sql("INSERT INTO notification_alerts (id,owner,rule_id,rule_revision,resource,event_type,severity,status,revision,last_observed_at,changed_at,recovery_since,suppressed) VALUES(?,?,?,?,?,?,?,?,1,?,?,NULL,0)"))
                 .bind(&id).bind(&rule.owner).bind(&rule.id).bind(rule.revision).bind(&observation.resource)
                 .bind(&rule.event_type).bind(&rule.severity).bind(change.status).bind(at).bind(at)
-                .execute(&mut *tx).await?;
+                .execute(&mut **tx).await?;
             (id, 1)
         };
         if let Some(source) = change.source {

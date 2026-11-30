@@ -41,12 +41,12 @@ impl Database {
         ))
         .bind(owner)
         .bind(device)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?)
     }
 
     pub async fn device_extensions(&self, device: &str) -> Result<Extensions> {
-        let mut connection = self.pool.acquire().await?;
+        let mut connection = self.read_pool().acquire().await?;
         self.load_device_extensions(&mut connection, device).await
     }
 
@@ -56,7 +56,7 @@ impl Database {
         device: &str,
         active_session: Option<Uuid>,
     ) -> Result<Extensions> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.read_pool().begin().await?;
         let mut value = self.load_device_extensions(&mut tx, device).await?;
         let revision = value.revision.parse()?;
         if let Some(event) = self
@@ -124,7 +124,7 @@ impl Database {
         expected: i64,
         config: Profile,
     ) -> Result<ExtensionUpdate> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.lock_device(&mut tx, device).await?;
         let role: Option<String> = sqlx::query_scalar(&self.sql(
             "SELECT d.role FROM devices d JOIN device_owners o ON o.device=d.id
@@ -132,7 +132,7 @@ impl Database {
         ))
         .bind(owner)
         .bind(device)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         let Some(role) = role else {
             return Ok(ExtensionUpdate::Missing);
@@ -144,7 +144,7 @@ impl Database {
             "SELECT revision,applied_revision,applied FROM device_runtime_extensions WHERE device=?",
         ))
         .bind(device)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         let (prior, applied_revision, applied) = stored.unwrap_or((0, 0, 0));
         if prior != expected {
@@ -172,7 +172,7 @@ impl Database {
             .bind(revision)
             .bind(&json)
             .bind(device)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         } else {
             sqlx::query(&self.sql(
@@ -181,7 +181,7 @@ impl Database {
             .bind(device)
             .bind(revision)
             .bind(&json)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
         let id = Uuid::new_v4().to_string();
@@ -205,7 +205,7 @@ impl Database {
         revision: i64,
         session: &str,
     ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.lock_device(&mut tx, device).await?;
         let updated =
             sqlx::query(&self.sql(
@@ -213,7 +213,7 @@ impl Database {
             ))
             .bind(device)
             .bind(revision)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         // MySQL 对原值更新可以返回零行，独立读取确定版本仍然存在。
         if updated.rows_affected() == 0
@@ -265,7 +265,7 @@ impl Database {
         session: &str,
         applied: bool,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.lock_device(&mut tx, device).await?;
         if !self.current_extension(&mut tx, device, revision).await? {
             return Ok(());
@@ -284,7 +284,7 @@ impl Database {
         .bind(i64::from(applied))
         .bind(device)
         .bind(revision)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         let (phase, reason) = if applied {
             (Phase::Applied, "device_applied")

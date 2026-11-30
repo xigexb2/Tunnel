@@ -177,14 +177,17 @@ impl Drop for TemporarySnapshot {
 impl Database {
     /// 仅在 SQLite 连接空闲时执行 PASSIVE checkpoint，忙时交给下一次周期。
     pub async fn run_sqlite_checkpoint(&self) {
-        if !matches!(self.backend, Backend::Sqlite) {
+        let Some(writer) = &self.sqlite_writer else {
             return future::pending().await;
-        }
+        };
         let first = tokio::time::Instant::now() + CHECKPOINT_INTERVAL;
         let mut ticker = tokio::time::interval_at(first, CHECKPOINT_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
+            let Some(_permit) = writer.try_idle() else {
+                continue;
+            };
             let Some(mut connection) = self.pool.try_acquire() else {
                 continue;
             };

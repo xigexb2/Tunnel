@@ -30,7 +30,7 @@ impl Database {
         ensure!(channel.enabled == 1, NotificationStoreError::Conflict);
         let admitted = sqlx::query(&self.sql("UPDATE notification_channels SET next_test_at=? WHERE owner=? AND id=? AND next_test_at<=?"))
             .bind(now.saturating_add(10)).bind(owner).bind(channel_id).bind(now)
-            .execute(&mut *tx).await?;
+            .execute(&mut **tx).await?;
         ensure!(
             admitted.rows_affected() == 1,
             NotificationStoreError::RateLimited
@@ -66,7 +66,7 @@ impl Database {
             sqlx::query(&self.sql("SELECT * FROM notification_deliveries WHERE owner=? AND id=?"))
                 .bind(owner)
                 .bind(delivery_id)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await?;
         let original = original.ok_or(NotificationStoreError::NotFound)?;
         let old = NotificationDelivery::from_row(&original)?;
@@ -80,7 +80,7 @@ impl Database {
             NotificationStoreError::Conflict
         );
         let existing: Option<String> = sqlx::query_scalar(&self.sql("SELECT id FROM notification_deliveries WHERE parent_id=? AND created_at>=? ORDER BY created_at DESC LIMIT 1"))
-            .bind(delivery_id).bind(now.saturating_sub(15)).fetch_optional(&mut *tx).await?;
+            .bind(delivery_id).bind(now.saturating_sub(15)).fetch_optional(&mut **tx).await?;
         if let Some(id) = existing {
             tx.commit().await?;
             return Ok(id);
@@ -94,7 +94,7 @@ impl Database {
                 .sql("SELECT accepted,refused FROM notification_smtp_progress WHERE delivery_id=?"),
         )
         .bind(delivery_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         ensure!(
             smtp.is_none()
@@ -121,7 +121,7 @@ impl Database {
             .await?;
         if let Some(smtp) = smtp {
             sqlx::query(&self.sql("INSERT INTO notification_smtp_progress(delivery_id,accepted,refused) VALUES(?,?,?)"))
-                .bind(&id).bind(smtp.accepted).bind(smtp.refused).execute(&mut *tx).await?;
+                .bind(&id).bind(smtp.accepted).bind(smtp.refused).execute(&mut **tx).await?;
         }
         tx.commit().await?;
         Ok(id)

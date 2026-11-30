@@ -123,7 +123,7 @@ impl Database {
         .bind(path)
         .bind(now)
         .bind(now)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?)
     }
 
@@ -139,7 +139,7 @@ impl Database {
              LEFT JOIN managed_visitor_endpoints e ON e.owner=a.owner AND e.path=a.path AND e.visitor=a.visitor \
              LEFT JOIN managed_visitor_xtcp_retry x ON x.owner=a.owner AND x.path=a.path AND x.visitor=a.visitor \
              WHERE r.owner=? ORDER BY r.path LIMIT 500",
-        )).bind(owner).fetch_all(&self.pool).await?;
+        )).bind(owner).fetch_all(self.read_pool()).await?;
         let additional: Vec<VisitorAccess> = sqlx::query_as(&self.sql(
             "SELECT r.path,r.label,r.kind,a.visitor AS device,r.enabled,a.enabled AS access_enabled, \
                     (r.enabled-r.enabled) AS main_device,a.listen_addr,e.endpoint AS gateway_endpoint, \
@@ -149,7 +149,7 @@ impl Database {
              LEFT JOIN managed_visitor_xtcp_retry x ON x.owner=a.owner AND x.path=a.path AND x.visitor=a.visitor \
              WHERE a.owner=? AND a.additional=1 AND a.visitor<>r.visitor \
              ORDER BY r.path,a.visitor LIMIT 500",
-        )).bind(owner).fetch_all(&self.pool).await?;
+        )).bind(owner).fetch_all(self.read_pool()).await?;
         Ok(primary.into_iter().chain(additional).collect())
     }
 
@@ -166,17 +166,17 @@ impl Database {
         ))
         .bind(owner)
         .bind(&input.device)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?;
         ensure!(device.is_some(), "请选择本账号的访问设备");
 
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let Some(route) = sqlx::query(
             &self.sql("SELECT visitor,kind FROM account_routes WHERE owner=? AND path=?"),
         )
         .bind(owner)
         .bind(&input.path)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         else {
             return Ok(None);
@@ -200,7 +200,7 @@ impl Database {
                    AND (a.additional=1 OR r.visitor=a.visitor) \
                    AND (CASE WHEN r.kind IN ('stcp','xtcp') THEN 'tcp' WHEN r.kind='sudp' THEN 'udp' ELSE r.kind END)=? LIMIT 1",
             )).bind(owner).bind(&input.device).bind(&listen).bind(&input.path).bind(transport)
-                .fetch_optional(&mut *tx).await?;
+                .fetch_optional(&mut **tx).await?;
             ensure!(conflict.is_none(), "该设备的同协议监听地址已使用");
         }
         let exists =
@@ -210,7 +210,7 @@ impl Database {
             .bind(owner)
             .bind(&input.path)
             .bind(&input.device)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
         let enabled = i64::from(input.enabled);
         let additional = i64::from(!primary || exists == Some(1));
@@ -218,12 +218,12 @@ impl Database {
             sqlx::query(&self.sql(
                 "UPDATE visitor_access SET enabled=?,additional=?,listen_addr=? WHERE owner=? AND path=? AND visitor=?",
             )).bind(enabled).bind(additional).bind(listen)
-                .bind(owner).bind(&input.path).bind(&input.device).execute(&mut *tx).await?;
+                .bind(owner).bind(&input.path).bind(&input.device).execute(&mut **tx).await?;
         } else {
             sqlx::query(&self.sql(
                 "INSERT INTO visitor_access(owner,path,visitor,enabled,additional,listen_addr) VALUES (?,?,?,?,?,?)",
             )).bind(owner).bind(&input.path).bind(&input.device)
-                .bind(enabled).bind(additional).bind(listen).execute(&mut *tx).await?;
+                .bind(enabled).bind(additional).bind(listen).execute(&mut **tx).await?;
         }
         sqlx::query(
             &self.sql(
@@ -233,7 +233,7 @@ impl Database {
         .bind(owner)
         .bind(&input.path)
         .bind(&input.device)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         if let Some(endpoint) = &input.gateway_endpoint {
             let saved =
@@ -242,14 +242,14 @@ impl Database {
                 ))
                 .bind(owner)
                 .bind(&input.device)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?;
             ensure!(
                 saved < tunnel_protocol::managed_visitors::MAX_ROUTES as i64,
                 "设备访问者监听超过配置上限"
             );
             sqlx::query(&self.sql("INSERT INTO managed_visitor_endpoints(owner,path,visitor,endpoint) VALUES(?,?,?,?)"))
-                .bind(owner).bind(&input.path).bind(&input.device).bind(endpoint).execute(&mut *tx).await?;
+                .bind(owner).bind(&input.path).bind(&input.device).bind(endpoint).execute(&mut **tx).await?;
         }
         self.save_xtcp_retry(
             &mut tx,
@@ -279,12 +279,12 @@ impl Database {
         device: &str,
     ) -> Result<Option<VisitorConfigWrite>> {
         validate_path(path)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let result = sqlx::query(&self.sql(
             "DELETE FROM visitor_access WHERE owner=? AND path=? AND visitor=? AND additional=1 \
              AND EXISTS(SELECT 1 FROM account_routes r WHERE r.owner=? AND r.path=? AND r.visitor<>?)",
         )).bind(owner).bind(path).bind(device)
-            .bind(owner).bind(path).bind(device).execute(&mut *tx).await?;
+            .bind(owner).bind(path).bind(device).execute(&mut **tx).await?;
         if result.rows_affected() == 0 {
             return Ok(None);
         }
@@ -295,7 +295,7 @@ impl Database {
             .bind(owner)
             .bind(path)
             .bind(device)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
         let operation = self

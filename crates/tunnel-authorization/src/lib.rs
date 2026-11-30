@@ -7,6 +7,7 @@ pub enum Permission {
     Profile,
     Read,
     Configure,
+    Maintenance,
     Accounts,
 }
 
@@ -20,6 +21,10 @@ pub fn allows(role: &str, must_change: bool, permission: Permission) -> bool {
     }
     match role {
         "admin" => true,
+        "maintainer" => matches!(
+            permission,
+            Permission::Read | Permission::Configure | Permission::Maintenance
+        ),
         "operator" => matches!(permission, Permission::Read | Permission::Configure),
         "viewer" => matches!(permission, Permission::Read),
         _ => false,

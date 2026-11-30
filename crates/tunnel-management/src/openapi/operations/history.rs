@@ -1,0 +1,142 @@
+//! 审计、配置历史和设备日志的查询、分页与归档。
+
+use super::super::{Access, array, object, parameter, path_uuid, reference, uuid_schema};
+use serde_json::{Value, json};
+
+pub(super) fn register(document: &mut Value) {
+    let integer = json!({"type":"integer","format":"int64"});
+    let audit_category = json!({"enum":["login","connection","operation"]});
+    let device = path_uuid("device");
+    let mut download = Access::Read.operation(
+        "downloadDeviceLogs",
+        "下载设备当前保留的日志",
+        std::slice::from_ref(&device),
+        None,
+        json!({}),
+    );
+    download["responses"]["200"] = json!({
+        "description":"每行一个 DeviceLog 对象，按日志游标排序",
+        "headers":{"Content-Disposition":{"schema":{"type":"string"}}},
+        "content":{"application/x-ndjson":{"schema":{"type":"string"}}}
+    });
+
+    let paths = &mut document["paths"];
+    let mut audit = Access::Read.operation(
+        "listAuditHistory",
+        "按类别查询最近 50 条审计事件",
+        &[
+            parameter("category", "query", true, audit_category.clone()),
+            parameter("before", "query", false, integer.clone()),
+            parameter("cursor", "query", false, uuid_schema()),
+        ],
+        None,
+        object(
+            &["rows", "has_more"],
+            json!({"rows":array("AuditEvent"),"has_more":{"type":"boolean"}}),
+        ),
+    );
+    audit["description"] = json!(
+        "需要资源读取权限，系统管理员可查询全局审计。续页须同时传上一页末项的 happened_at 和 id，分别对应 before 和 cursor。"
+    );
+    paths["/history/audit"] = json!({"get":audit});
+    paths["/history/configuration"] = json!({
+        "get":Access::Read.operation("listConfigurationHistory","分页查询配置发布、回执及生效记录",&[
+            parameter("kind","query",false,reference("ConfigurationResource")),
+            parameter("resource","query",false,json!({"type":"string","maxLength":128})),
+            parameter("device","query",false,json!({"type":"string","maxLength":36})),
+            parameter("operation_id","query",false,uuid_schema()),
+            parameter("phase","query",false,reference("ConfigurationPhase")),
+            parameter("page","query",false,json!({"type":"integer","minimum":1,"maximum":10000,"default":1})),
+            parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":50}))
+        ],None,reference("ConfigurationHistoryPage"))
+    });
+    paths["/devices/{device}/logs"] = json!({
+        "get":Access::Read.operation("listDeviceLogs","按游标读取授权设备的保留日志",&[
+            device,
+            parameter("after","query",false,json!({"type":"integer","format":"int64","minimum":0,"description":"向新记录续读，与 before 互斥"})),
+            parameter("before","query",false,json!({"type":"integer","format":"int64","minimum":1,"description":"向旧记录翻页，与 after 互斥"})),
+            parameter("limit","query",false,json!({"type":"integer","minimum":1,"maximum":200,"default":100}))
+        ],None,reference("DeviceLogsPage"))
+    });
+    paths["/devices/{device}/logs.jsonl"] = json!({"get":download});
+
+    let schemas = &mut document["components"]["schemas"];
+    schemas["AuditEvent"] = object(
+        &[
+            "happened_at",
+            "id",
+            "category",
+            "owner",
+            "subject",
+            "source_addr",
+            "action",
+            "reason",
+            "generation",
+            "protocol_version",
+        ],
+        json!({
+            "happened_at":integer,"id":uuid_schema(),"category":audit_category,"owner":{"type":"string"},"subject":{"type":"string"},
+            "source_addr":{"type":"string"},"action":{"type":"string"},"reason":{"type":"string"},"generation":{"type":"string"},
+            "protocol_version":{"type":"string"}
+        }),
+    );
+    schemas["ConfigurationResource"] = json!({
+        "enum":["mapping","visitor","device_runtime","native_group","public_route"]
+    });
+    schemas["ConfigurationPhase"] = json!({
+        "enum":["persisted","dispatched","prepared","committed","applied","platform_applied","failed","superseded"]
+    });
+    schemas["ConfigurationEvent"] = object(
+        &[
+            "operation_id",
+            "owner",
+            "kind",
+            "resource",
+            "device",
+            "action",
+            "revision",
+            "phase",
+            "session",
+            "result",
+            "at",
+        ],
+        json!({
+            "operation_id":uuid_schema(),"owner":{"type":"string"},"kind":reference("ConfigurationResource"),"resource":{"type":"string"},
+            "device":{"type":"string"},"action":{"type":"string"},"revision":integer,"phase":reference("ConfigurationPhase"),
+            "session":{"type":"string"},"result":{"type":"string"},"at":integer
+        }),
+    );
+    schemas["ConfigurationHistoryPage"] = object(
+        &["items", "total", "page", "page_size"],
+        json!({
+            "items":array("ConfigurationEvent"),"total":integer,"page":integer,"page_size":integer
+        }),
+    );
+    schemas["DeviceLog"] = object(
+        &[
+            "cursor",
+            "happened_at",
+            "occurred_at",
+            "event",
+            "level",
+            "dropped",
+        ],
+        json!({
+            "cursor":integer,"happened_at":integer,"occurred_at":integer,"event":{"type":"string"},"level":{"type":"string"},"dropped":integer
+        }),
+    );
+    schemas["DeviceLogsPage"] = object(
+        &[
+            "items",
+            "oldest_cursor",
+            "latest_cursor",
+            "has_more",
+            "retained_dropped",
+            "pruned_since_after",
+        ],
+        json!({
+            "items":array("DeviceLog"),"oldest_cursor":integer,"latest_cursor":integer,
+            "has_more":{"type":"boolean"},"retained_dropped":integer,"pruned_since_after":reference("Decimal")
+        }),
+    );
+}

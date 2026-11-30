@@ -90,7 +90,7 @@ impl Database {
         ))
         .bind(owner)
         .bind(path)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?;
         rows.into_iter()
             .map(|row| {
@@ -112,7 +112,7 @@ impl Database {
         )
         .bind(owner)
         .bind(path)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?;
         row.map(|row| Ok(serde_json::from_str(&row::utf8(&row, "config")?)?))
             .transpose()
@@ -135,11 +135,11 @@ impl Database {
                 serde_json::to_string(&health).map_err(anyhow::Error::from)
             })
             .transpose()?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query(&self.sql("DELETE FROM native_route_backends WHERE owner=? AND path=?"))
             .bind(owner)
             .bind(&mapping.path)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         let add = self.sql(
             "INSERT INTO native_route_backends(owner,path,member_order,provider,target) \
@@ -156,14 +156,14 @@ impl Database {
                 .bind(owner)
                 .bind(&mapping.path)
                 .bind(&mapping.kind)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             ensure!(inserted.rows_affected() == 1, "请选择本账号的提供端");
         }
         sqlx::query(&self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"))
             .bind(owner)
             .bind(&mapping.path)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         if let Some(health) = health {
             let inserted = sqlx::query(&self.sql(
@@ -173,7 +173,7 @@ impl Database {
             .bind(health)
             .bind(owner)
             .bind(&mapping.path)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             ensure!(inserted.rows_affected() == 1, "原生 TCP 映射已变化");
         }

@@ -24,7 +24,7 @@ impl Database {
         ))
         .bind(device)
         .bind(owner)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?
         .is_some())
     }
@@ -32,7 +32,7 @@ impl Database {
     pub async fn device_bandwidth(&self, device: &str) -> Result<DeviceBandwidthLimits> {
         let policy = sqlx::query(&self.sql("SELECT policy FROM device_bandwidth WHERE device=?"))
             .bind(device)
-            .fetch_optional(&self.pool)
+            .fetch_optional(self.read_pool())
             .await?;
         match policy {
             None => Ok(DeviceBandwidthLimits::default()),
@@ -48,7 +48,7 @@ impl Database {
         if limits == DeviceBandwidthLimits::default() {
             sqlx::query(&self.sql("DELETE FROM device_bandwidth WHERE device=?"))
                 .bind(device)
-                .execute(&self.pool)
+                .execute(&mut *self.write_connection().await?)
                 .await?;
             return Ok(());
         }
@@ -65,7 +65,7 @@ impl Database {
         sqlx::query(&self.sql(query))
             .bind(device)
             .bind(serde_json::to_string(&limits)?)
-            .execute(&self.pool)
+            .execute(&mut *self.write_connection().await?)
             .await?;
         Ok(())
     }
@@ -79,7 +79,7 @@ impl Database {
             "SELECT device,policy FROM device_bandwidth WHERE device>? ORDER BY device LIMIT 128",
         ))
         .bind(after)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?;
         rows.into_iter()
             .map(|row| {
@@ -96,7 +96,7 @@ impl Database {
             sqlx::query(&self.sql("SELECT policy FROM mapping_bandwidth WHERE owner=? AND path=?"))
                 .bind(owner)
                 .bind(path)
-                .fetch_optional(&self.pool)
+                .fetch_optional(self.read_pool())
                 .await?;
         match stored {
             None => Ok(BandwidthLimits::default()),
@@ -114,7 +114,7 @@ impl Database {
             sqlx::query(&self.sql("DELETE FROM mapping_bandwidth WHERE owner=? AND path=?"))
                 .bind(owner)
                 .bind(path)
-                .execute(&self.pool)
+                .execute(&mut *self.write_connection().await?)
                 .await?;
             return Ok(());
         }
@@ -132,7 +132,7 @@ impl Database {
             .bind(owner)
             .bind(path)
             .bind(serde_json::to_string(&limits)?)
-            .execute(&self.pool)
+            .execute(&mut *self.write_connection().await?)
             .await?;
         Ok(())
     }
@@ -150,7 +150,7 @@ impl Database {
         .bind(owner)
         .bind(owner)
         .bind(path)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?;
         rows.into_iter()
             .map(|row| {

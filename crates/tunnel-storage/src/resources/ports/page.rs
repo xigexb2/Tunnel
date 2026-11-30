@@ -35,7 +35,7 @@ impl Database {
             .bind(group_id)
             .bind(port)
             .bind(&pattern)
-            .fetch_one(&self.pool)
+            .fetch_one(self.read_pool())
             .await?;
         let size = i64::from(page_size);
         let last_page = ((total + size - 1) / size).max(1);
@@ -48,7 +48,7 @@ impl Database {
             .bind(pattern)
             .bind(size)
             .bind((page - 1) * size)
-            .fetch_all(&self.pool)
+            .fetch_all(self.read_pool())
             .await?;
         let entries = rows
             .into_iter()

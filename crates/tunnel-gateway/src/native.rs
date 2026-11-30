@@ -12,7 +12,7 @@ use std::{
 };
 use tokio::{
     net::{TcpListener, UdpSocket},
-    sync::{Mutex, Semaphore, watch},
+    sync::{Mutex, Semaphore, oneshot, watch},
     task::JoinHandle,
 };
 use tunnel_protocol::Kind;
@@ -25,6 +25,7 @@ mod configuration;
 mod diagnostics;
 pub use diagnostics::NativeMetrics;
 mod health;
+mod lifecycle;
 mod port;
 mod receipts;
 mod tcp;
@@ -59,6 +60,7 @@ struct Running {
     key: Endpoint,
     route: watch::Sender<Arc<Route>>,
     task: JoinHandle<()>,
+    drain: Option<oneshot::Sender<oneshot::Sender<()>>>,
 }
 
 #[derive(Clone)]
@@ -70,6 +72,7 @@ struct Route {
     backends: Arc<Backends>,
     access: Option<Arc<AccessPolicy>>,
     revoked: watch::Receiver<()>,
+    admission: watch::Receiver<()>,
     account_traffic: Arc<Traffic>,
     traffic: Arc<Traffic>,
     bandwidth: Arc<wire::bandwidth::BandwidthLimiter>,
@@ -226,10 +229,11 @@ impl NativeIngress {
                 .get(&key)
                 .map(|entry| Arc::clone(&entry.route.borrow()));
             let Some(previous) = previous else { continue };
-            let (revoked, _) = state.watch_route(owner, path).await;
+            let (signals, _) = state.watch_route_use(owner, path).await;
             let route = Route {
                 access: access.clone(),
-                revoked,
+                revoked: signals.revoked,
+                admission: signals.admission,
                 ..(*previous).clone()
             };
             if let Some(entry) = self.listeners.lock().await.get(&key) {
@@ -264,7 +268,7 @@ impl NativeIngress {
         }
         let revision = row.applied_revision;
         let key = (owner.to_owned(), row.path.clone());
-        let (revoked, traffic) = state.watch_route(owner, &row.path).await;
+        let (signals, traffic) = state.watch_route_use(owner, &row.path).await;
         let bandwidth = state.route_bandwidth(owner, &row.path).await;
         let route = Arc::new(Route {
             state: state.clone(),
@@ -273,7 +277,8 @@ impl NativeIngress {
             mapping: row,
             backends: Arc::new(Backends::new(change.backends, change.health_check)),
             access: change.access,
-            revoked,
+            revoked: signals.revoked,
+            admission: signals.admission,
             account_traffic: state.traffic(owner).await,
             traffic,
             bandwidth,
@@ -299,14 +304,22 @@ impl NativeIngress {
         };
 
         let (tx, rx) = watch::channel(route);
-        let task = match listener {
-            Listener::Tcp(listener) => tokio::spawn(tcp::run(
-                listener,
-                rx,
-                self.tcp_slots.clone(),
-                self.trusted_proxies.clone(),
-            )),
-            Listener::Udp(listener) => tokio::spawn(udp::run(listener, rx, self.udp_slots.clone())),
+        let (task, drain) = match listener {
+            Listener::Tcp(listener) => {
+                let (drain, requested) = oneshot::channel();
+                let task = tokio::spawn(tcp::run(
+                    listener,
+                    rx,
+                    self.tcp_slots.clone(),
+                    self.trusted_proxies.clone(),
+                    requested,
+                ));
+                (task, Some(drain))
+            }
+            Listener::Udp(listener) => (
+                tokio::spawn(udp::run(listener, rx, self.udp_slots.clone())),
+                None,
+            ),
         };
         let previous = listeners.insert(
             key,
@@ -314,6 +327,7 @@ impl NativeIngress {
                 key: endpoint,
                 route: tx,
                 task,
+                drain,
             },
         );
         drop(listeners);
@@ -328,26 +342,6 @@ impl NativeIngress {
             self.listening(owner, &path).await,
         )
         .await;
-    }
-
-    pub async fn remove(&self, owner: &str, path: String) {
-        let previous = self
-            .listeners
-            .lock()
-            .await
-            .remove(&(owner.to_owned(), path));
-        if let Some(previous) = previous {
-            previous.stop().await;
-        }
-    }
-}
-
-impl Running {
-    async fn stop(self) {
-        drop(self.route);
-        if let Err(error) = self.task.await {
-            tracing::error!(%error, "原生监听任务异常退出");
-        }
     }
 }
 

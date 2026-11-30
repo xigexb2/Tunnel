@@ -34,24 +34,24 @@ pub async fn invite(
     ensure!(matches!(role, "provider" | "visitor"), "设备角色无效");
     let id = Uuid::new_v4().to_string();
     let token = pki::random_secret();
-    let mut tx = db.pool.begin().await?;
+    let mut tx = db.begin_write().await?;
     db.lock_device_owner(&mut tx, owner).await?;
     sqlx::query(&db.sql("INSERT INTO devices (id,label,role) VALUES(?,?,?)"))
         .bind(&id)
         .bind(label)
         .bind(role)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query(&db.sql("INSERT INTO device_owners(device,owner) VALUES(?,?)"))
         .bind(&id)
         .bind(owner)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query(&db.sql("INSERT INTO enrollment (digest,device,expires) VALUES(?,?,?)"))
         .bind(pki::fingerprint(token.as_bytes()))
         .bind(&id)
         .bind(pki::now() + 600)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     tx.commit().await?;
     Ok((id, token))
@@ -75,7 +75,7 @@ impl Database {
             "AND NOT EXISTS(SELECT 1 FROM device_owners o JOIN accounts a ON a.username=o.owner ",
             "LEFT JOIN account_access_state s ON s.owner=a.username WHERE o.device=d.id AND (a.role='viewer' OR s.enabled=0))",
         )))
-            .bind(fingerprint).bind(pki::now()).fetch_optional(&self.pool).await?;
+            .bind(fingerprint).bind(pki::now()).fetch_optional(self.read_pool()).await?;
         row.map(|row| Ok((Device::from_row(&row)?, row.try_get("expires")?)))
             .transpose()
     }
@@ -94,7 +94,7 @@ pub async fn authorize_control(db: &Database, fingerprint: &str) -> Result<(Devi
         "AND NOT EXISTS(SELECT 1 FROM device_owners o JOIN accounts a ON a.username=o.owner ",
         "LEFT JOIN account_access_state s ON s.owner=a.username WHERE o.device=d.id AND (a.role='viewer' OR s.enabled=0))",
     )))
-        .bind(fingerprint).bind(pki::now()).fetch_one(&db.pool).await?;
+        .bind(fingerprint).bind(pki::now()).fetch_one(db.read_pool()).await?;
     Ok((Device::from_row(&row)?, row.try_get("expires")?))
 }
 
@@ -113,7 +113,7 @@ pub async fn enroll_device(
     .bind(&digest)
     .bind(pki::now())
     .bind(&hash)
-    .fetch_one(&db.pool)
+    .fetch_one(db.read_pool())
     .await?;
     ensure!(
         !db.device_admission_blocked(&device).await?,
@@ -127,7 +127,7 @@ pub async fn enroll_device(
     let (chain, expires) =
         tokio::task::spawn_blocking(move || issuer.device(&device_name, &csr)).await??;
     let fingerprint = pki::fingerprint(pki::certificates(&chain)?[0].as_ref());
-    let mut tx = db.pool.begin().await?;
+    let mut tx = db.begin_write().await?;
     db.lock_device(&mut tx, &device).await?;
     db.ensure_device_usable(&mut tx, &device).await?;
     let affected = sqlx::query(
@@ -136,7 +136,7 @@ pub async fn enroll_device(
     .bind(&hash)
     .bind(&digest)
     .bind(pki::now())
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?
     .rows_affected();
     if affected == 0 {
@@ -146,7 +146,7 @@ pub async fn enroll_device(
         .bind(&digest)
         .bind(pki::now())
         .bind(&hash)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         ensure!(
             authorized.as_deref() == Some(device.as_str()),
@@ -154,13 +154,13 @@ pub async fn enroll_device(
         );
     }
     sqlx::query(&db.sql("INSERT INTO certificates (fingerprint,device,csr,chain,expires) VALUES(?,?,?,?,?) ON CONFLICT(device,csr) DO NOTHING"))
-        .bind(fingerprint).bind(&device).bind(&hash).bind(chain).bind(expires).execute(&mut *tx).await?;
+        .bind(fingerprint).bind(&device).bind(&hash).bind(chain).bind(expires).execute(&mut **tx).await?;
     let stored = sqlx::query_scalar::<_, String>(
         &db.sql("SELECT fingerprint FROM certificates WHERE device=? AND csr=?"),
     )
     .bind(&device)
     .bind(&hash)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     db.activate_enrollment(&mut tx, &device, &stored).await?;
     tx.commit().await?;
@@ -176,6 +176,6 @@ async fn existing(db: &Database, device: &str, hash: &str) -> Result<Option<Issu
     .bind(device)
     .bind(hash)
     .bind(pki::now())
-    .fetch_optional(&db.pool)
+    .fetch_optional(db.read_pool())
     .await?)
 }

@@ -30,7 +30,7 @@ impl Database {
             "SELECT username,role FROM project_members WHERE project=? ORDER BY username LIMIT 128",
         ))
         .bind(project)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -41,7 +41,7 @@ impl Database {
         member: &str,
         role: Option<&str>,
     ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         if !self.lock_project_owner(&mut tx, project, actor).await? {
             return Ok(false);
         }
@@ -50,7 +50,7 @@ impl Database {
         )
         .bind(project)
         .bind(member)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         ensure!(
             previous.as_deref() != Some("owner"),
@@ -63,7 +63,7 @@ impl Database {
                 )
                 .bind(project)
                 .bind(member)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             }
             Some(role) => {
@@ -73,13 +73,13 @@ impl Database {
                         &self.sql("SELECT COUNT(*) FROM project_members WHERE project=?"),
                     )
                     .bind(project)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await?;
                     ensure!(count < MAX_MEMBERS, "项目成员数已达上限");
                     let inserted = sqlx::query(&self.sql(
                         "INSERT INTO project_members(project,username,role) SELECT ?,username,? FROM accounts \
-                         WHERE username=? AND role IN ('admin','operator','viewer')",
-                    )).bind(project).bind(role).bind(member).execute(&mut *tx).await?;
+                         WHERE username=? AND role IN ('admin','maintainer','operator','viewer')",
+                    )).bind(project).bind(role).bind(member).execute(&mut **tx).await?;
                     ensure!(inserted.rows_affected() == 1, "成员账号不存在");
                 } else {
                     sqlx::query(
@@ -90,7 +90,7 @@ impl Database {
                     .bind(role)
                     .bind(project)
                     .bind(member)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 }
             }
@@ -105,7 +105,7 @@ impl Database {
              WHERE project=? ORDER BY created_at DESC,id LIMIT 128",
         ))
         .bind(project)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -118,7 +118,7 @@ impl Database {
     ) -> Result<Option<(ServiceAccount, String)>> {
         validate_name(name)?;
         ensure!(matches!(role, "viewer" | "editor"), "服务账号角色无效");
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         if !self.lock_project_owner(&mut tx, project, actor).await? {
             return Ok(None);
         }
@@ -127,7 +127,7 @@ impl Database {
                 .sql("SELECT COUNT(*) FROM project_service_accounts WHERE project=? AND revoked=0"),
         )
         .bind(project)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         ensure!(count < MAX_SERVICES, "项目可用服务账号数已达上限");
         let token = tunnel_pki::random_secret();
@@ -142,7 +142,7 @@ impl Database {
             "INSERT INTO project_service_accounts(id,project,name,role,digest,created_at,revoked) VALUES(?,?,?,?,?,?,0)",
         )).bind(&service.id).bind(project).bind(name).bind(role)
             .bind(tunnel_pki::fingerprint(token.as_bytes())).bind(service.created_at)
-            .execute(&mut *tx).await?;
+            .execute(&mut **tx).await?;
         tx.commit().await?;
         Ok(Some((service, token)))
     }
@@ -153,7 +153,7 @@ impl Database {
         actor: &str,
         id: &str,
     ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         if !self.lock_project_owner(&mut tx, project, actor).await? {
             return Ok(false);
         }
@@ -162,7 +162,7 @@ impl Database {
         )
         .bind(project)
         .bind(id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         if exists.is_none() {
             return Ok(false);
@@ -172,7 +172,7 @@ impl Database {
         )
         .bind(project)
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         tx.commit().await?;
         Ok(true)
@@ -183,7 +183,7 @@ impl Database {
         let row: Option<(String, String, String)> = sqlx::query_as(&self.sql(
             "SELECT p.id,p.owner,s.role FROM project_service_accounts s JOIN projects p ON p.id=s.project \
              WHERE s.digest=? AND s.revoked=0",
-        )).bind(digest).fetch_optional(&self.pool).await?;
+        )).bind(digest).fetch_optional(self.read_pool()).await?;
         Ok(row.map(|(project, owner, role)| ProjectScope {
             project,
             owner,

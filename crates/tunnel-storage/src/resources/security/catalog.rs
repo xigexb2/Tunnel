@@ -1,7 +1,7 @@
 //! 负责安全组维护、停用确认及事务内审计。
 
 use super::{MAX_SECURITY_GROUPS, SecurityGroup, SecurityGroupInput, validate_and_encode};
-use crate::Database;
+use crate::{Database, write_queue::WriteTransaction};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use sqlx::{Any, Transaction};
@@ -36,12 +36,12 @@ impl Database {
              FROM ingress_security_groups WHERE owner=? ORDER BY name,id LIMIT 256",
         ))
         .bind(owner)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
     pub async fn security_group(&self, owner: &str, id: &str) -> Result<Option<SecurityGroup>> {
-        self.read_security_group(&self.pool, owner, id).await
+        self.read_security_group(self.read_pool(), owner, id).await
     }
 
     pub(super) async fn read_security_group<'a>(
@@ -68,7 +68,9 @@ impl Database {
         let Some(group) = self.security_group(owner, id).await? else {
             return Ok(None);
         };
-        let paths = self.security_group_paths(&self.pool, owner, id).await?;
+        let paths = self
+            .security_group_paths(self.read_pool(), owner, id)
+            .await?;
         Ok(Some(impact(&group, paths)?))
     }
 
@@ -99,7 +101,7 @@ impl Database {
             &self.sql("SELECT COUNT(*) FROM ingress_security_groups WHERE owner=?"),
         )
         .bind(owner)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         ensure!(count < MAX_SECURITY_GROUPS, "安全组数量已达上限");
         let id = Uuid::new_v4().to_string();
@@ -114,7 +116,7 @@ impl Database {
         .bind(i64::from(config.enabled))
         .bind(config.default_action.name())
         .bind(rules)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         self.audit_security(&mut tx, owner, &id, "security_group_add", "")
             .await?;
@@ -132,10 +134,10 @@ impl Database {
     ) -> Result<SecurityChange> {
         let rules = validate_and_encode(config)?;
         let mut tx = self.begin_security_write(owner).await?;
-        let Some(group) = self.read_security_group(&mut *tx, owner, id).await? else {
+        let Some(group) = self.read_security_group(&mut **tx, owner, id).await? else {
             return Ok(SecurityChange::Missing);
         };
-        let paths = self.security_group_paths(&mut *tx, owner, id).await?;
+        let paths = self.security_group_paths(&mut **tx, owner, id).await?;
         let stale = previous_enabled.is_some_and(|enabled| enabled != group.config.enabled);
         let revision = group.revision()?;
         if stale
@@ -155,7 +157,7 @@ impl Database {
         .bind(rules)
         .bind(owner)
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         let reason = if config.enabled {
             "enabled"
@@ -175,10 +177,10 @@ impl Database {
         revision: &str,
     ) -> Result<SecurityChange> {
         let mut tx = self.begin_security_write(owner).await?;
-        let Some(group) = self.read_security_group(&mut *tx, owner, id).await? else {
+        let Some(group) = self.read_security_group(&mut **tx, owner, id).await? else {
             return Ok(SecurityChange::Missing);
         };
-        let paths = self.security_group_paths(&mut *tx, owner, id).await?;
+        let paths = self.security_group_paths(&mut **tx, owner, id).await?;
         let current = impact(&group, paths)?;
         if current.revision != revision {
             return Ok(SecurityChange::Conflict(current));
@@ -189,7 +191,7 @@ impl Database {
             )
             .bind(owner)
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             let reason = format!("bindings={}", current.paths.len());
             self.audit_security(&mut tx, owner, id, "security_group_stop", &reason)
@@ -201,17 +203,17 @@ impl Database {
 
     pub async fn delete_security_group(&self, owner: &str, id: &str) -> Result<SecurityChange> {
         let mut tx = self.begin_security_write(owner).await?;
-        let Some(group) = self.read_security_group(&mut *tx, owner, id).await? else {
+        let Some(group) = self.read_security_group(&mut **tx, owner, id).await? else {
             return Ok(SecurityChange::Missing);
         };
-        let paths = self.security_group_paths(&mut *tx, owner, id).await?;
+        let paths = self.security_group_paths(&mut **tx, owner, id).await?;
         if !paths.is_empty() {
             return Ok(SecurityChange::Conflict(impact(&group, paths)?));
         }
         sqlx::query(&self.sql("DELETE FROM ingress_security_groups WHERE owner=? AND id=?"))
             .bind(owner)
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         self.audit_security(&mut tx, owner, id, "security_group_del", "")
             .await?;
@@ -220,11 +222,11 @@ impl Database {
     }
 
     /// 通用写语句在三种数据库中都能串行化同一账号的组与绑定变更。
-    pub(crate) async fn begin_security_write(&self, owner: &str) -> Result<Transaction<'_, Any>> {
-        let mut tx = self.pool.begin().await?;
+    pub(crate) async fn begin_security_write(&self, owner: &str) -> Result<WriteTransaction> {
+        let mut tx = self.begin_write().await?;
         sqlx::query(&self.sql("UPDATE accounts SET must_change=must_change WHERE username=?"))
             .bind(owner)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         Ok(tx)
     }

@@ -36,6 +36,10 @@ pub(crate) async fn mappings(
             .map(String::as_str);
         let mut item = view(&state, &row, listening, providers).await;
         lifecycle::merge(&mut item, changes.get(row.path.as_str()).copied());
+        if !row.enabled {
+            item["drain_until"] =
+                serde_json::json!(state.drain_until(&account.username, &row.path).await);
+        }
         response.push(item);
     }
     Ok(Json(Value::Array(response)))

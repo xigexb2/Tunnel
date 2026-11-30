@@ -158,7 +158,7 @@ impl Database {
         .bind(owner)
         .bind(device)
         .bind(session)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -168,7 +168,7 @@ impl Database {
         (owner, device, session): (&str, &str, &str),
         operations: &[VisitorConfigOperation],
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         for operation in operations {
             if operation.dispatch_session == session {
                 continue;
@@ -183,7 +183,7 @@ impl Database {
             .bind(&operation.path)
             .bind(&operation.operation_id)
             .bind(operation.revision)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             ensure!(updated.rows_affected() == 1, "访问配置版本已变更");
             self.append_configuration_event(
@@ -209,7 +209,7 @@ impl Database {
         if operations.is_empty() {
             return Ok(());
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         for operation in operations {
             let current = sqlx::query_scalar::<_, i64>(&self.sql(
                 "SELECT applied FROM visitor_config_head WHERE owner=? AND visitor=? AND path=? \
@@ -221,7 +221,7 @@ impl Database {
             .bind(&operation.operation_id)
             .bind(operation.revision)
             .bind(session)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
             if current != Some(0) {
                 continue;
@@ -239,7 +239,7 @@ impl Database {
                     .bind(&operation.operation_id)
                     .bind(operation.revision)
                     .bind(session)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                     self.append_configuration_event(
                         &mut tx,

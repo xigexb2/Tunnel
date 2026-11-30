@@ -46,13 +46,15 @@ impl Database {
     }
 
     pub(super) async fn list_port_pool(&self) -> Result<Vec<PoolEntry>> {
-        Ok(sqlx::query_as(PORT_ENTRIES).fetch_all(&self.pool).await?)
+        Ok(sqlx::query_as(PORT_ENTRIES)
+            .fetch_all(self.read_pool())
+            .await?)
     }
 
     pub(super) async fn port_occupation(&self) -> Result<HashMap<u16, (bool, bool)>> {
         let mut ports = HashMap::<u16, (bool, bool)>::new();
         let rows = sqlx::query("SELECT port,kind FROM native_port_claims")
-            .fetch_all(&self.pool)
+            .fetch_all(self.read_pool())
             .await?;
         ensure!(rows.len() <= ALLOCATION_ROWS, "端口占用记录超出范围");
         for row in rows {

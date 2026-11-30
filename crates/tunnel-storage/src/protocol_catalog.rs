@@ -55,7 +55,7 @@ impl ProtocolLabel {
 impl Database {
     pub async fn protocol_labels(&self) -> Result<HashMap<String, ProtocolLabel>> {
         let rows = sqlx::query("SELECT protocol_id,label,enabled FROM protocol_catalog_labels")
-            .fetch_all(&self.pool)
+            .fetch_all(self.read_pool())
             .await?;
         rows.into_iter()
             .map(|row| {
@@ -77,7 +77,7 @@ impl Database {
         owner: &str,
         now_ms: i64,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let query = match self.backend {
             Backend::Mysql => {
                 "INSERT INTO protocol_catalog_labels(protocol_id,label,enabled) VALUES(?,?,?)
@@ -92,7 +92,7 @@ impl Database {
             .bind(id.0)
             .bind(&label.label)
             .bind(i64::from(label.enabled))
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         self.audit_protocol_label(
             &mut tx,
@@ -113,11 +113,11 @@ impl Database {
         owner: &str,
         now_ms: i64,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let deleted =
             sqlx::query(&self.sql("DELETE FROM protocol_catalog_labels WHERE protocol_id=?"))
                 .bind(id.0)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
         if deleted.rows_affected() != 0 {
             self.audit_protocol_label(&mut tx, &id, owner, "protocol_label_reset", "", now_ms)

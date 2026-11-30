@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 mod assignments;
 mod receipts;
+pub(crate) mod versions;
 mod writes;
 use crate::configuration_history::Phase;
 pub use assignments::MappingAssignment;
@@ -95,7 +96,7 @@ impl Database {
         )
         .bind(owner)
         .bind(path)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?
         .unwrap_or_default())
     }
@@ -104,7 +105,7 @@ impl Database {
         Ok(sqlx::query_as(&self.sql(GET))
             .bind(owner)
             .bind(path)
-            .fetch_optional(&self.pool)
+            .fetch_optional(self.read_pool())
             .await?)
     }
 
@@ -116,7 +117,7 @@ impl Database {
              ORDER BY c.path",
         ))
         .bind(owner)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -130,7 +131,7 @@ impl Database {
         )
         .bind(owner)
         .bind(id.to_string())
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?)
     }
 
@@ -141,7 +142,7 @@ impl Database {
         expected: i64,
         desired: &Mapping,
     ) -> Result<Option<MappingChange>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let change = self
             .queue_mapping_change_in(&mut tx, owner, Some(expected), desired, "update")
             .await?;
@@ -155,7 +156,7 @@ impl Database {
              AND attempt_at<=? ORDER BY attempt_at,operation_id LIMIT 8",
         ))
         .bind(tunnel_pki::now())
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -168,7 +169,7 @@ impl Database {
         detail: &str,
         session: &str,
     ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let updated = sqlx::query(&self.sql(
             "UPDATE mapping_config_changes SET phase=?,attempt_at=?,detail=? \
              WHERE owner=? AND path=? AND operation_id=? AND phase=?",
@@ -180,7 +181,7 @@ impl Database {
         .bind(&change.desired.path)
         .bind(change.version.operation_id.to_string())
         .bind(from.name())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         if updated.rows_affected() != 1 {
             return Ok(false);
@@ -209,7 +210,7 @@ impl Database {
         previous: &Mapping,
         session: &str,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let desired = &change.desired;
         let changed = sqlx::query(&self.sql(
             "UPDATE mapping_config_changes SET phase='applied',applied_revision=desired_revision,detail='' \
@@ -218,9 +219,11 @@ impl Database {
         .bind(&change.owner)
         .bind(&desired.path)
         .bind(change.version.operation_id.to_string())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         ensure!(changed.rows_affected() == 1, "映射配置操作已变化");
+        self.save_mapping_baseline(&mut tx, change, previous)
+            .await?;
         if previous != desired {
             if desired.port.is_some() {
                 self.replace_native_mapping(&mut tx, &change.owner, desired)
@@ -240,6 +243,8 @@ impl Database {
         self.write_mapping_assignment(&mut tx, change, &desired.provider, &action, true)
             .await?;
         if desired.port.is_none() {
+            self.save_applied_mapping_version(&mut tx, change, &action)
+                .await?;
             self.append_mapping_progress(&mut tx, change, Phase::PlatformApplied, "", "")
                 .await?;
         }

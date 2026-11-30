@@ -26,7 +26,7 @@ impl Database {
         Ok(sqlx::query_as(
             "SELECT installation_id,database_nonce,material_digest FROM managed_bootstrap WHERE id=1",
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?)
     }
 
@@ -41,7 +41,7 @@ impl Database {
             ))
             .bind(installation_id)
             .bind(tunnel_pki::random_secret())
-            .execute(&self.pool)
+            .execute(&mut *self.write_connection().await?)
             .await;
         if let Err(error) = inserted
             && !error
@@ -63,7 +63,7 @@ impl Database {
         ))
         .bind(digest)
         .bind(installation_id)
-        .execute(&self.pool)
+        .execute(&mut *self.write_connection().await?)
         .await?;
         let binding = self
             .bootstrap_binding()
@@ -82,7 +82,7 @@ impl Database {
         let row = sqlx::query(
             "SELECT CASE WHEN EXISTS(SELECT 1 FROM devices) OR EXISTS(SELECT 1 FROM notification_channels) THEN 1 ELSE 0 END",
         )
-        .fetch_one(&self.pool)
+        .fetch_one(self.read_pool())
         .await?;
         Ok(row.try_get::<i64, _>(0)? != 0)
     }

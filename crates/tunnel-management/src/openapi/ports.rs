@@ -1,0 +1,108 @@
+//! 描述端口池、端口组和可分配端口的管理契约。
+
+use super::{Access, array, nullable, object, parameter, path_uuid, reference, uuid_schema};
+use serde_json::{Value, json};
+
+pub(super) fn register(document: &mut Value) {
+    let port = json!({"type":"integer","minimum":1,"maximum":65535});
+    let batch =
+        json!({"type":"array","items":port,"minItems":1,"maxItems":2048,"uniqueItems":true});
+    let flag = |field: &str| object(&[field], json!({(field):{"type":"boolean"}}));
+    let count = object(&["count"], json!({"count":{"type":"integer","minimum":0}}));
+    let required = flag("required");
+    let group = [path_uuid("id")];
+
+    let paths = &mut document["paths"];
+    paths["/port-resources"] = json!({
+        "get":Access::AdminRead.operation("portResources","读取端口池及授权范围",&[],None,reference("PortResources"))
+    });
+    paths["/port-resources/required"] = json!({
+        "put":Access::AdminWrite.operation("setPortPoolRequired","设置是否强制通过端口池授权",&[],Some(required.clone()),required)
+    });
+    paths["/port-resources/groups"] = json!({
+        "post":Access::AdminWrite.operation("createPortGroup","创建端口授权组",&[],Some(reference("PortGroupInput")),reference("PortGroup"))
+    });
+    paths["/port-resources/groups/{id}"] = json!({
+        "put":Access::AdminWrite.operation("updatePortGroup","更新端口授权组",&group,Some(reference("PortGroupInput")),flag("updated")),
+        "delete":Access::AdminWrite.operation("deletePortGroup","删除端口授权组",&group,None,flag("deleted"))
+    });
+    paths["/port-resources/entries"] = json!({
+        "get":Access::AdminRead.operation("listPortEntries","分页读取端口池条目",&[
+            parameter("page","query",false,json!({"type":"integer","minimum":1,"default":1})),
+            parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":40})),
+            parameter("group_id","query",false,json!({"type":"string","maxLength":36})),
+            parameter("port","query",false,json!({"type":"string","pattern":"^[0-9]{0,5}$","description":"端口号码筛选"}))
+        ],None,reference("PortResourcesPage")),
+        "post":Access::AdminWrite.operation("addPortEntries","向指定端口组批量添加端口",&[],Some(object(
+            &["group_id","ports"],json!({"group_id":uuid_schema(),"ports":batch})
+        )),count.clone()),
+        "patch":Access::AdminWrite.operation("updatePortEntries","批量变更端口所属组或启用状态",&[],Some(object(
+            &["ports"],json!({"ports":batch,"group_id":{"anyOf":[uuid_schema(),{"type":"null"}]},"enabled":nullable("boolean")})
+        )),count.clone()),
+        "delete":Access::AdminWrite.operation("deletePortEntries","批量删除端口条目",&[],Some(object(
+            &["ports"],json!({"ports":batch})
+        )),count)
+    });
+    paths["/port-resources/available"] = json!({
+        "get":Access::Read.operation("availablePorts","查询当前提供端可分配的业务端口",&[
+            parameter("provider","query",true,uuid_schema()),
+            parameter("kind","query",true,json!({"type":"string","enum":["tcp","udp"]})),
+            parameter("include_policy","query",false,json!({"type":"boolean","default":false}))
+        ],None,json!({"oneOf":[array("PortAvailability"),object(
+            &["ports","required"],json!({"ports":array("PortAvailability"),"required":{"type":"boolean"}})
+        )]}))
+    });
+
+    let schemas = &mut document["components"]["schemas"];
+    schemas["PortGroupInput"] = object(
+        &["name", "enabled", "scope"],
+        json!({
+            "name":{"type":"string"},"enabled":{"type":"boolean"},
+            "scope":{"enum":["global","account","provider"]},
+            "assignee":{"type":"string","default":"","description":"按授权范围填写账号名或提供端 ID，全局范围留空"}
+        }),
+    );
+    schemas["PortGroup"] = json!({"allOf":[reference("PortGroupInput"),object(
+        &["id","builtin","assignee"],json!({"id":uuid_schema(),"builtin":{"type":"boolean"},"assignee":{"type":"string"}})
+    )]});
+    schemas["PortEntry"] = object(
+        &[
+            "port",
+            "group_id",
+            "group_name",
+            "enabled",
+            "group_enabled",
+            "tcp_allocated",
+            "udp_allocated",
+        ],
+        json!({
+            "port":port,"group_id":uuid_schema(),"group_name":{"type":"string"},
+            "enabled":{"type":"boolean"},"group_enabled":{"type":"boolean"},
+            "tcp_allocated":{"type":"boolean"},"udp_allocated":{"type":"boolean"}
+        }),
+    );
+    schemas["PortAvailability"] = object(
+        &["port", "group_name"],
+        json!({
+            "port":port,"group_name":{"type":"string"}
+        }),
+    );
+    schemas["PortProvider"] = object(
+        &["id", "owner", "label"],
+        json!({
+            "id":uuid_schema(),"owner":{"type":"string"},"label":{"type":"string"}
+        }),
+    );
+    schemas["PortResources"] = object(
+        &["groups", "entries", "required", "providers"],
+        json!({
+            "groups":array("PortGroup"),"entries":array("PortEntry"),"required":{"type":"boolean"},"providers":array("PortProvider")
+        }),
+    );
+    schemas["PortResourcesPage"] = json!({"allOf":[reference("PortResources"),object(
+        &["page","page_size","total"],json!({
+            "page":{"type":"integer","minimum":1},"page_size":{"type":"integer","minimum":1,"maximum":100},
+            "total":{"type":"integer","minimum":0}
+        })
+    )]});
+}

@@ -18,7 +18,7 @@ pub use rewrap::{RewrapBatch, RewrapValidation};
 pub(crate) use schema::RULE_POLICY_SCHEMA;
 pub(super) use schema::SCHEMA;
 
-use crate::{Backend, Database};
+use crate::{Backend, Database, write_queue::WriteTransaction};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::{Any, FromRow, Transaction};
@@ -200,15 +200,17 @@ impl Database {
         } else {
             "INSERT INTO notification_gate (id,epoch) VALUES(1,0) ON CONFLICT(id) DO NOTHING"
         };
-        sqlx::query(statement).execute(&self.pool).await?;
+        sqlx::query(statement)
+            .execute(&mut *self.write_connection().await?)
+            .await?;
         Ok(())
     }
 
     /// 在分配容量或修改关联之前取得数据库写锁，跨实例保持同一顺序。
-    pub(crate) async fn lock_notifications(&self) -> Result<Transaction<'_, Any>> {
-        let mut tx = self.pool.begin().await?;
+    pub(crate) async fn lock_notifications(&self) -> Result<WriteTransaction> {
+        let mut tx = self.begin_write().await?;
         sqlx::query("UPDATE notification_gate SET epoch=1-epoch WHERE id=1")
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         Ok(tx)
     }

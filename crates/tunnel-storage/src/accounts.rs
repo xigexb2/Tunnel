@@ -42,7 +42,7 @@ impl Database {
                     WHERE a.username=? AND a.role<>'project'"),
             )
             .bind(username)
-            .fetch_optional(&self.pool)
+            .fetch_optional(self.read_pool())
             .await?,
         )
     }
@@ -53,7 +53,7 @@ impl Database {
              FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
              WHERE a.role<>'project' ORDER BY a.username LIMIT 500",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -71,14 +71,14 @@ impl Database {
         .bind(role)
         .bind(password)
         .bind(i64::from(must_change))
-        .execute(&self.pool)
+        .execute(&mut *self.write_connection().await?)
         .await?;
         Ok(())
     }
 
     async fn legacy_admin_password(&self) -> Result<Option<String>> {
         let legacy = sqlx::query("SELECT password FROM admin WHERE id=1")
-            .fetch_optional(&self.pool)
+            .fetch_optional(self.read_pool())
             .await?;
         Ok(legacy.as_ref().map(|row| row::utf8(row, 0)).transpose()?)
     }
@@ -106,10 +106,10 @@ impl Database {
             }
         }
         sqlx::query("INSERT INTO device_owners(device,owner) SELECT id,'admin' FROM devices d WHERE NOT EXISTS(SELECT 1 FROM device_owners o WHERE o.device=d.id)")
-            .execute(&self.pool)
+            .execute(&mut *self.write_connection().await?)
             .await?;
         sqlx::query("INSERT INTO account_routes(owner,path,label,kind,provider,visitor,target,enabled) SELECT 'admin',m.path,m.label,m.kind,m.provider,m.visitor,m.target,m.enabled FROM mappings m WHERE NOT EXISTS(SELECT 1 FROM account_routes a WHERE a.owner='admin' AND a.path=m.path)")
-            .execute(&self.pool)
+            .execute(&mut *self.write_connection().await?)
             .await?;
         Ok(())
     }

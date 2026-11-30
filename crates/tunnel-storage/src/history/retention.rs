@@ -74,7 +74,9 @@ impl Database {
                 "INSERT INTO flow_retention(slot,minute_before,hour_before,day_before,pending) VALUES(1,0,0,0,0) ON CONFLICT(slot) DO NOTHING"
             }
         };
-        sqlx::query(sql).execute(&self.pool).await?;
+        sqlx::query(sql)
+            .execute(&mut *self.traffic_connection().await?)
+            .await?;
         Ok(())
     }
 
@@ -86,7 +88,7 @@ impl Database {
     }
 
     async fn advance_retention(&self, now: i64) -> Result<Cutoffs> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_traffic_write().await?;
         let maximum = match self.backend {
             Backend::Sqlite => "MAX",
             Backend::Postgres | Backend::Mysql => "GREATEST",
@@ -99,7 +101,7 @@ impl Database {
             .bind(now.saturating_sub(7 * DAY_MS))
             .bind(now.saturating_sub(90 * DAY_MS))
             .bind(now.saturating_sub(730 * DAY_MS))
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         let cutoffs = self.flow_retention(&mut tx).await?;
         tx.commit().await?;
@@ -140,7 +142,7 @@ impl Database {
         result.add(self.clean_batch_index(cutoffs.minute_before).await?);
         if !result.pending {
             sqlx::query("UPDATE flow_retention SET pending=0 WHERE slot=1")
-                .execute(&self.pool)
+                .execute(&mut *self.traffic_connection().await?)
                 .await?;
         }
         Ok(result)
@@ -259,7 +261,7 @@ impl Database {
             .map_err(sqlx::Error::Encode)?
             .context("缺少历史清理参数")?;
         Ok(sqlx::query_with(&adapted, arguments)
-            .execute(&self.pool)
+            .execute(&mut *self.traffic_connection().await?)
             .await?
             .rows_affected())
     }

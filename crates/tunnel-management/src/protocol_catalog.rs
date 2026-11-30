@@ -160,7 +160,7 @@ async fn save_label(
     Json(input): Json<LabelInput>,
 ) -> Api {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Maintenance).await?;
     let id = protocol_id(&id)?;
     let label = ProtocolLabel::new(&input.label, input.enabled).ok_or(ApiError(
         StatusCode::BAD_REQUEST,
@@ -180,7 +180,7 @@ async fn reset_label(
     Path(id): Path<String>,
 ) -> Api {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Maintenance).await?;
     let id = protocol_id(&id)?;
     state
         .db

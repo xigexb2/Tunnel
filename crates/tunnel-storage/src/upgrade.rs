@@ -110,6 +110,7 @@ impl Database {
         let database = Self {
             pool,
             sqlite_read_pool,
+            sqlite_writer: sqlite.as_ref().map(|_| Default::default()),
             backend,
             _sqlite_runtime_lock: sqlite.map(fence::SqliteLocks::into_runtime),
         };

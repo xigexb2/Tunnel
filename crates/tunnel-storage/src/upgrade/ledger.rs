@@ -9,8 +9,9 @@ use super::{
 };
 use crate::{
     Backend, bandwidth, device_rotation, gateway_rotation, history, managed_bootstrap,
-    mappings::route_quota, material_rotation, native_backends, notifications, private_access,
-    protocol_catalog, public_ingress, resources, row, schema, visitor_operations,
+    mappings::{lifecycle::versions as mapping_versions, route_quota},
+    material_rotation, native_backends, notifications, private_access, protocol_catalog,
+    public_ingress, resources, row, schema, visitor_operations,
 };
 use anyhow::{Context, Result, ensure};
 use sqlx::{AnyConnection, Row};
@@ -69,8 +70,9 @@ const V20: &[&str] = &[
     history::FLOW_ATTRIBUTION_SCHEMA,
     notifications::RULE_POLICY_SCHEMA,
 ];
+const V21: &[&str] = &[mapping_versions::SCHEMA, mapping_versions::BACKFILL];
 const STEPS: &[&[&str]] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
 ];
 const TARGET: usize = STEPS.len();
 
@@ -285,6 +287,9 @@ async fn run_step(
             .await
             .with_context(|| format!("数据库升级步骤 {number} 安装索引失败"))?;
     }
+    if number == mapping_versions::UPGRADE_VERSION {
+        mapping_versions::backfill(connection).await?;
+    }
     let upgraded = Catalog::read(connection, backend).await?;
     for ddl in tables(step) {
         upgraded.validate(ddl, true)?;
@@ -335,7 +340,8 @@ fn statements<'a>(step: &'a [&str]) -> impl Iterator<Item = &'a str> {
 }
 
 fn tables<'a>(step: &'a [&str]) -> impl Iterator<Item = &'a str> {
-    statements(step).filter(|ddl| !ddl.starts_with(indexes::PREFIX))
+    statements(step)
+        .filter(|ddl| !ddl.starts_with(indexes::PREFIX) && *ddl != mapping_versions::BACKFILL)
 }
 
 fn index_statements<'a>(step: &'a [&str]) -> impl Iterator<Item = &'a str> {

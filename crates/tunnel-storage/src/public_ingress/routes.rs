@@ -36,13 +36,13 @@ impl Database {
     pub async fn public_routes(&self, owner: &str) -> Result<Vec<PublicRoute>> {
         Ok(sqlx::query_as(&self.sql(
             "SELECT id,owner,revision,settings,password_hash FROM public_routes WHERE owner=? ORDER BY host,id LIMIT 500",
-        )).bind(owner).fetch_all(&self.pool).await?)
+        )).bind(owner).fetch_all(self.read_pool()).await?)
     }
 
     pub async fn public_route(&self, owner: &str, id: &str) -> Result<Option<PublicRoute>> {
         Ok(sqlx::query_as(&self.sql(
             "SELECT id,owner,revision,settings,password_hash FROM public_routes WHERE owner=? AND id=?",
-        )).bind(owner).bind(id).fetch_optional(&self.pool).await?)
+        )).bind(owner).bind(id).fetch_optional(self.read_pool()).await?)
     }
 
     /// 查询当前需要公网专用监听的业务类型，结果最多三项。
@@ -50,7 +50,7 @@ impl Database {
         let kinds: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT kind FROM public_routes WHERE enabled=1 ORDER BY kind",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?;
         kinds
             .iter()
@@ -70,7 +70,7 @@ impl Database {
              WHERE id>? AND enabled=1 ORDER BY id LIMIT 128",
         ))
         .bind(after_id)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -86,7 +86,7 @@ impl Database {
         ))
         .bind(host)
         .bind(kind.name())
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -94,7 +94,7 @@ impl Database {
         Ok(
             sqlx::query_scalar(&self.sql("SELECT owner FROM public_domains WHERE host=?"))
                 .bind(host)
-                .fetch_optional(&self.pool)
+                .fetch_optional(self.read_pool())
                 .await?,
         )
     }
@@ -110,13 +110,13 @@ impl Database {
         let count: i64 =
             sqlx::query_scalar(&self.sql("SELECT COUNT(*) FROM public_routes WHERE owner=?"))
                 .bind(owner)
-                .fetch_one(&self.pool)
+                .fetch_one(self.read_pool())
                 .await?;
         ensure!(count < MAX_ROUTES_PER_OWNER, "账号路由数量已达上限");
         self.check_public_domain_limit(owner, &config.host, "")
             .await?;
         let id = Uuid::new_v4().to_string();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let added = sqlx::query(&self.sql(
             "INSERT INTO public_routes(id,owner,host,kind,provider,target,enabled,revision,route_key,password_hash,settings) \
              SELECT ?,?,?,?,?,?,?,1,?,?,? FROM devices d JOIN device_owners o ON d.id=o.device \
@@ -124,7 +124,7 @@ impl Database {
         )).bind(&id).bind(owner).bind(&config.host).bind(config.kind.name())
             .bind(&config.provider).bind(config.target.to_string()).bind(i64::from(config.enabled))
             .bind(key).bind(password_hash.as_deref().unwrap_or_default()).bind(serde_json::to_string(&config)?)
-            .bind(owner).bind(&config.provider).execute(&mut *tx).await?.rows_affected();
+            .bind(owner).bind(&config.provider).execute(&mut **tx).await?.rows_affected();
         ensure!(added == 1, "提供端不存在或不属于当前账号");
         let change =
             PublicRouteChange::new(make_route(id, owner, 1, config, password_hash), "create", 1);
@@ -155,7 +155,7 @@ impl Database {
             (false, true) => "enable",
             _ => "update",
         };
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let changed = sqlx::query(&self.sql(
             "UPDATE public_routes SET host=?,kind=?,provider=?,target=?,enabled=?,revision=?,route_key=?,password_hash=?,settings=? \
              WHERE owner=? AND id=? AND revision=? AND EXISTS \
@@ -165,7 +165,7 @@ impl Database {
             .bind(i64::from(config.enabled)).bind(next).bind(key)
             .bind(password_hash.as_deref().unwrap_or_default()).bind(serde_json::to_string(&config)?)
             .bind(owner).bind(id).bind(revision).bind(owner).bind(&config.provider)
-            .execute(&mut *tx).await?.rows_affected() == 1;
+            .execute(&mut **tx).await?.rows_affected() == 1;
         if !changed {
             return Ok(None);
         }
@@ -191,7 +191,7 @@ impl Database {
         .bind(&route.owner)
         .bind(&route.id)
         .bind(route.revision)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?
         .rows_affected();
         if removed != 1 {
@@ -221,7 +221,7 @@ impl Database {
         .bind(host)
         .bind(owner)
         .bind(except_id)
-        .fetch_one(&self.pool)
+        .fetch_one(self.read_pool())
         .await?;
         ensure!(count < MAX_ROUTES_PER_DOMAIN, "同一域名最多 128 条公网路由");
         Ok(())
@@ -255,7 +255,7 @@ impl Database {
         {
             query = query.bind(provider);
         }
-        let matched: i64 = query.fetch_one(&self.pool).await?;
+        let matched: i64 = query.fetch_one(self.read_pool()).await?;
         ensure!(
             matched == expected,
             "额外目标的提供端不存在或不属于当前账号"

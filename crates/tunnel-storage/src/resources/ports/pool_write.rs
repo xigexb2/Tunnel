@@ -10,14 +10,14 @@ impl Database {
     pub async fn add_port_pool(&self, group_id: &str, ports: &[u16]) -> Result<()> {
         let ports = batch_ports(ports)?;
         ensure!(self.port_group(group_id).await?.is_some(), "端口组不存在");
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         for port in ports {
             sqlx::query(
                 &self.sql("INSERT INTO ingress_port_pool(port,group_id,enabled) VALUES(?,?,1)"),
             )
             .bind(i64::from(port))
             .bind(group_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
         tx.commit().await?;
@@ -45,20 +45,20 @@ impl Database {
             ports.iter().all(|port| present.contains(port)),
             "部分端口不在端口池"
         );
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         for port in ports {
             if let Some(group_id) = group_id {
                 sqlx::query(&self.sql("UPDATE ingress_port_pool SET group_id=? WHERE port=?"))
                     .bind(group_id)
                     .bind(i64::from(port))
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
             }
             if let Some(enabled) = enabled {
                 sqlx::query(&self.sql("UPDATE ingress_port_pool SET enabled=? WHERE port=?"))
                     .bind(i64::from(enabled))
                     .bind(i64::from(port))
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
             }
         }
@@ -73,11 +73,11 @@ impl Database {
             ports.iter().all(|port| !occupation.contains_key(port)),
             "请先删除或移走占用端口的映射"
         );
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         for port in ports {
             let result = sqlx::query(&self.sql("DELETE FROM ingress_port_pool WHERE port=?"))
                 .bind(i64::from(port))
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             ensure!(result.rows_affected() == 1, "部分端口不在端口池");
         }

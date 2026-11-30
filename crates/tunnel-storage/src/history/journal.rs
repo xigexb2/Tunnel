@@ -20,10 +20,10 @@ impl Database {
         };
         sqlx::query(&self.sql(insert))
             .bind(Uuid::new_v4().to_string())
-            .execute(&self.pool)
+            .execute(&mut *self.traffic_connection().await?)
             .await?;
         let value: String = sqlx::query_scalar("SELECT id FROM flow_journal_identity WHERE slot=1")
-            .fetch_one(&self.pool)
+            .fetch_one(self.read_pool())
             .await?;
         value.parse().context("统计日志数据库身份无效")
     }
@@ -37,7 +37,7 @@ impl Database {
         };
         sqlx::query(&self.sql(insert))
             .bind(source.to_string())
-            .execute(&self.pool)
+            .execute(&mut *self.traffic_connection().await?)
             .await?;
         Ok(())
     }

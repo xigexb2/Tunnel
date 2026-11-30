@@ -28,6 +28,7 @@ pub(crate) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/mapping-changes", post(submit))
         .route("/api/v1/mapping-changes/{id}", get(status))
+        .merge(super::rollback::router())
 }
 
 #[derive(Deserialize)]
@@ -181,7 +182,7 @@ pub(crate) async fn check_idle(state: &State, owner: &str, path: &str) -> Result
     Ok(())
 }
 
-async fn validate_edit(
+pub(super) async fn validate_edit(
     state: &State,
     native: &NativeIngress,
     owner: &str,

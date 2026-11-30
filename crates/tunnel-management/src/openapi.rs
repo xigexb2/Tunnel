@@ -1,8 +1,13 @@
 //! 描述管理台与自动化客户端使用的操作契约。
 
 mod access;
+mod core;
 mod history;
+mod ingress;
+mod mappings;
 mod notifications;
+mod operations;
+mod ports;
 mod rotation;
 mod security;
 
@@ -10,6 +15,11 @@ use axum::Json;
 use serde_json::{Value, json};
 
 pub(super) async fn document() -> Json<Value> {
+    Json(openapi_document())
+}
+
+/// 构建与 HTTP 端点一致的 OpenAPI 文档，供离线导出与类型生成使用。
+pub fn openapi_document() -> Value {
     let project = parameter(
         "X-Xigexb-Project",
         "header",
@@ -65,7 +75,7 @@ pub(super) async fn document() -> Json<Value> {
             "type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}
         }),
     );
-    logout["security"] = json!([{"sessionCookie":[]}]);
+    logout["security"] = json!([{"sessionCookie":[]},{}]);
     logout["responses"]["200"]["headers"]["Set-Cookie"] = json!({"schema":{"type":"string"}});
     let mut event_stream = operation(
         "followEvents",
@@ -75,7 +85,7 @@ pub(super) async fn document() -> Json<Value> {
         json!({}),
     );
     event_stream["responses"]["200"]["content"] = json!({"text/event-stream":{
-        "schema":{"type":"string"}, "example":"event: snapshot\nid: epoch:1\ndata: {\"status\":{},\"devices\":[],\"mappings\":[]}\n\n"
+        "schema":{"type":"string"}, "example":"event: snapshot\nid: epoch:1\ndata: {\"status\":{\"online\":0,\"work_latency\":null,\"native\":null,\"route_metrics\":{},\"upload\":\"0\",\"download\":\"0\",\"udp_active\":0,\"datagrams_up\":\"0\",\"datagrams_down\":\"0\"},\"devices\":[],\"mappings\":[]}\n\n"
     }});
     event_stream["description"] = json!(
         "snapshot 与 reset 携带 Snapshot。重连以 reset 重建视图。current 表示内容未变。access_changed 通知权限失效，snapshot_limit 指示使用普通查询接口。"
@@ -108,7 +118,7 @@ pub(super) async fn document() -> Json<Value> {
     }});
     let mut document = json!({
         "openapi":"3.1.0",
-        "info":{"title":"xigexb-tunnel 管理 API","version":env!("CARGO_PKG_VERSION"),"description":"管理会话、项目授权、映射、安全组、流量与任务、告警通知、证书材料轮换和实时推送。数据库预检、备份与迁移由 server CLI 提供。"},
+        "info":{"title":"xigexb-tunnel 管理 API","version":env!("CARGO_PKG_VERSION"),"description":"管理会话、项目授权、业务入口、映射、安全组、流量和任务、告警通知、证书材料轮换及实时推送。数据库预检、备份与迁移由 server CLI 提供。"},
         "servers":[{"url":"/api/v1"}],
         "security":[{"sessionCookie":[]},{"serviceToken":[]}],
         "paths":{
@@ -116,15 +126,18 @@ pub(super) async fn document() -> Json<Value> {
             "/logout":{"post":logout},
             "/me":{"get":profile},
             "/status":{"get":operation("gatewayStatus", "读取网关状态", &[&project], None, reference("Status"))},
-            "/devices":{"get":operation("listDevices", "列出当前空间设备", &[&project], None, array("Device"))},
+            "/devices":{
+                "get":operation("listDevices", "列出当前空间设备", &[&project], None, array("Device")),
+                "post":Access::Write.operation("inviteDevice", "为当前空间创建设备报名邀请", &[], Some(object(
+                    &["label","role"],json!({"label":{"type":"string"},"role":reference("DeviceRole")}))),
+                    object(&["id","token"],json!({"id":uuid_schema(),"token":{"type":"string","readOnly":true}})))
+            },
             "/mappings":{
                 "get":operation("listMappings", "列出当前空间映射", &[&project], None, array("Mapping")),
                 "post":operation("createMapping", "创建映射", &[&project,&write], Some(reference("MappingInput")), reference("Mapping"))
             },
             "/mappings/{path}":{
-                "patch":operation("setMappingEnabled", "启用或停用映射", &[&project,&write,&mapping_path], Some(json!({
-                    "type":"object","required":["enabled"],"properties":{"enabled":{"type":"boolean"}}
-                })), reference("MappingChange")),
+                "patch":operation("setMappingEnabled", "启用映射，或立即停用及按期排空连接", &[&project,&write,&mapping_path], Some(reference("MappingToggleInput")), reference("MappingToggleResult")),
                 "delete":operation("deleteMapping", "删除映射", &[&project,&write,&mapping_path], None, json!({
                     "type":"object","properties":{"deleted":{"type":"boolean"},"operation_id":nullable("string")}
                 }))
@@ -139,15 +152,19 @@ pub(super) async fn document() -> Json<Value> {
                 "sessionCookie":{"type":"apiKey","in":"cookie","name":"xigexb_session"},
                 "serviceToken":{"type":"http","scheme":"bearer","description":"授权项目的服务账号凭据"}
             },
-            "schemas": schemas()
+            "schemas": core::schemas()
         }
     });
     access::register(&mut document);
+    ports::register(&mut document);
+    ingress::register(&mut document);
+    mappings::register(&mut document);
+    operations::register(&mut document);
     security::register(&mut document);
     history::register(&mut document);
     notifications::register(&mut document);
     rotation::register(&mut document);
-    Json(document)
+    document
 }
 
 fn reference(name: &str) -> Value {
@@ -202,6 +219,8 @@ enum Access {
     AccountWrite,
     OwnerRead,
     OwnerWrite,
+    MaintenanceRead,
+    MaintenanceWrite,
     AdminRead,
     AdminWrite,
 }
@@ -229,7 +248,7 @@ impl Access {
         }
         if matches!(
             self,
-            Write | ProjectSessionWrite | AccountWrite | OwnerWrite | AdminWrite
+            Write | ProjectSessionWrite | AccountWrite | OwnerWrite | MaintenanceWrite | AdminWrite
         ) {
             parameters.push(&write);
         }
@@ -244,6 +263,7 @@ impl Access {
             AccountRead => "需要可访问管理资源的登录会话。",
             AccountWrite => "需要具有配置权限的登录会话。",
             OwnerRead | OwnerWrite => "仅项目所有者的登录会话可以访问。",
+            MaintenanceRead | MaintenanceWrite => "需要系统管理员或运维角色的登录会话。",
             AdminRead | AdminWrite => "仅系统管理员的登录会话可以访问。",
         });
         result
@@ -281,45 +301,4 @@ fn uuid_schema() -> Value {
 
 fn path_uuid(name: &str) -> Value {
     parameter(name, "path", true, uuid_schema())
-}
-
-fn schemas() -> Value {
-    json!({
-        "Decimal":{"type":"string","pattern":"^[0-9]+$","description":"十进制字符串，保留整数精度"},
-        "Error":{"type":"object","required":["error"],"properties":{
-            "error":{"type":"string"},"code":{"type":"string","pattern":"^[a-z][a-z0-9_]*$"},
-            "trace_id":uuid_schema(),"field_errors":{"type":"object","description":"通用 ApiError 当前返回空对象；局部自定义错误可能只含 error 和对应资源状态"}
-        }},
-        "OperationId":object(&["operation_id"], json!({"operation_id":uuid_schema()})),
-        "Ok":object(&["ok"], json!({"ok":{"type":"boolean"}})),
-        "Account":{"type":"object","required":["username","role","must_change"],"properties":{
-            "username":{"type":"string"},"role":{"type":"string"},"must_change":{"type":"boolean"}
-        }},
-        "Status":{"type":"object","required":["online","upload","download"],"additionalProperties":true,"properties":{
-            "online":{"type":"integer","minimum":0},"upload":reference("Decimal"),"download":reference("Decimal")
-        }},
-        "Device":{"type":"object","required":["id","label","role","online"],"additionalProperties":true,"properties":{
-            "id":{"type":"string","format":"uuid"},"label":{"type":"string"},"role":{"type":"string","enum":["provider","visitor"]},
-            "online":{"type":"boolean"}
-        }},
-        "MappingInput":{"type":"object","required":["path","label","kind","provider","target","enabled"],"properties":{
-            "path":{"type":"string"},"label":{"type":"string"},"kind":{"type":"string","enum":["tcp","udp","stcp","sudp","xtcp"]},
-            "provider":{"type":"string","format":"uuid"},"visitor":{"type":"string","format":"uuid"},
-            "target":{"type":"string"},"enabled":{"type":"boolean"},"port":{"type":"integer","minimum":1,"maximum":65535},
-            "udp_policy":{"type":"object","required":["responses","timeout_ms"],"properties":{
-                "responses":{"type":"integer"},"timeout_ms":{"type":"integer"}
-            }},
-            "proxy_protocol":{"enum":["v1","v2",null]},"relay_protocol":{"enum":["tcp","kcp","quic","websocket","wss",null]},
-            "relay_compression":{"type":["boolean","null"]}
-        }},
-        "Mapping":{"allOf":[reference("MappingInput"), reference("MappingChange")],"additionalProperties":true},
-        "MappingChange":{"type":"object","additionalProperties":true,"properties":{
-            "desired_revision":{"anyOf":[reference("Decimal"),{"type":"null"}]},
-            "applied_revision":{"anyOf":[reference("Decimal"),{"type":"null"}]},
-            "operation_id":nullable("string"),"config_state":nullable("string"),"config_error":nullable("string")
-        }},
-        "Snapshot":{"type":"object","required":["status","devices","mappings"],"properties":{
-            "status":reference("Status"),"devices":array("Device"),"mappings":array("Mapping")
-        }}
-    })
 }

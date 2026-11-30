@@ -18,7 +18,7 @@ impl Database {
         )
         .bind(fingerprint)
         .bind(pki::now())
-        .fetch_one(&self.pool)
+        .fetch_one(self.read_pool())
         .await?)
     }
 
@@ -28,7 +28,7 @@ impl Database {
             &self.sql("SELECT revoked_at FROM device_revocations WHERE device=?"),
         )
         .bind(device)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?
         .is_some())
     }
@@ -63,7 +63,7 @@ impl Database {
 
     /// 串行化同设备签发和吊销。再次提交时返回首次吊销记录。
     pub async fn revoke_device(&self, owner: &str, device: &str) -> Mutation<DeviceRevocation> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.owner_matches(&mut tx, owner, device).await?;
         if let Some(record) = self.device_revocation(&mut tx, device).await? {
@@ -82,20 +82,20 @@ impl Database {
         ))
         .bind(device).bind(&record.actor).bind(record.revoked_at)
         .bind(record.generation).bind(&record.fingerprint)
-        .execute(&mut *tx).await?;
+        .execute(&mut **tx).await?;
         sqlx::query(&self.sql("DELETE FROM enrollment WHERE device=?"))
             .bind(device)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         sqlx::query(&self.sql("UPDATE devices SET rotate=0 WHERE id=?"))
             .bind(device)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         sqlx::query(&self.sql(
             "UPDATE device_rotation_operations SET status='failed',updated_at=?,error='设备已紧急吊销' \
              WHERE device=? AND status IN ('waiting_client','verifying','draining','needs_attention')",
         ))
-        .bind(record.revoked_at).bind(device).execute(&mut *tx).await?;
+        .bind(record.revoked_at).bind(device).execute(&mut **tx).await?;
         self.audit_rotation(
             &mut tx,
             device,

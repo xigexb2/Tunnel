@@ -7,9 +7,9 @@ use axum::{
     extract::{Path, State as AppState},
     http::{HeaderMap, StatusCode},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use tunnel_authorization::Permission;
 use tunnel_gateway::{CloseMapping, NativeIngress, ServerHooks};
 use tunnel_session::State;
@@ -17,6 +17,51 @@ use tunnel_session::State;
 #[derive(Deserialize)]
 pub(crate) struct Toggle {
     enabled: bool,
+    disable_mode: Option<DisableMode>,
+    drain_seconds: Option<u16>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DisableMode {
+    Force,
+    Drain,
+}
+
+impl Toggle {
+    fn drain_duration(&self, kind: &str) -> Result<Option<Duration>, ApiError> {
+        let bad = |detail| ApiError(StatusCode::BAD_REQUEST, detail);
+        if self.enabled && (self.disable_mode.is_some() || self.drain_seconds.is_some()) {
+            return Err(bad("启用映射时不接受停用参数"));
+        }
+        if matches!(self.disable_mode, Some(DisableMode::Drain)) {
+            if !matches!(kind, "tcp" | "stcp") {
+                return Err(bad("仅 TCP 和 STCP 映射支持排空"));
+            }
+            let seconds = self.drain_seconds.unwrap_or(30);
+            if !(1..=300).contains(&seconds) {
+                return Err(bad("排空时限须在 1 至 300 秒之间"));
+            }
+            return Ok(Some(Duration::from_secs(u64::from(seconds))));
+        }
+        if self.drain_seconds.is_some() {
+            return Err(bad("仅排空模式接受排空时限"));
+        }
+        Ok(None)
+    }
+
+    fn response(
+        &self,
+        operation: Option<uuid::Uuid>,
+        drain_until: Option<i64>,
+    ) -> Json<serde_json::Value> {
+        let mut value = json!({ "enabled": self.enabled, "operation_id": operation });
+        if !self.enabled {
+            value["disable_mode"] = json!(self.disable_mode.unwrap_or(DisableMode::Force));
+            value["drain_until"] = json!(drain_until);
+        }
+        Json(value)
+    }
 }
 
 pub(crate) async fn toggle(
@@ -32,6 +77,7 @@ pub(crate) async fn toggle(
     let owner = &account.username;
     let path = format!("/{path}");
     let snapshot = find(&state, owner, &path).await?;
+    let drain = input.drain_duration(&snapshot.kind)?;
     let changed = snapshot.enabled != input.enabled;
     let mut row = snapshot.clone();
     row.enabled = input.enabled;
@@ -85,8 +131,10 @@ pub(crate) async fn toggle(
                 .map_err(failure)?;
         }
         let operation = lifecycle::operation_id(&state, owner, &path).await?;
-        return Ok(Json(json!({ "enabled": false, "operation_id": operation })));
+        let drain_until = finish_disable(&state, owner, &path, drain, false).await;
+        return Ok(input.response(operation, drain_until));
     }
+    let mut drain_until = None;
     if row.port.is_some() {
         let change = reserve(&state, &native, owner, &row).await?;
         if changed {
@@ -97,18 +145,24 @@ pub(crate) async fn toggle(
                 .map_err(failure)?;
         }
         if !row.enabled {
-            state.stop_route(owner, &path).await;
+            drain_until = finish_disable(&state, owner, &path, drain, changed).await;
         }
-        native.publish(&state, owner, row, change).await;
-    } else if changed {
-        state
-            .db
-            .update_mapping(owner, &row, action)
-            .await
-            .map_err(failure)?
-            .ok_or_else(not_found)?;
+        if !row.enabled && drain.is_some() {
+            native.drain_disabled(&state, owner, &path).await;
+        } else {
+            native.publish(&state, owner, row, change).await;
+        }
+    } else {
+        if changed {
+            state
+                .db
+                .update_mapping(owner, &row, action)
+                .await
+                .map_err(failure)?
+                .ok_or_else(not_found)?;
+        }
         if !row.enabled {
-            state.stop_route(owner, &path).await;
+            drain_until = finish_disable(&state, owner, &path, drain, changed).await;
         }
     }
     let operation = if changed {
@@ -126,9 +180,24 @@ pub(crate) async fn toggle(
             CloseMapping::Disable,
         );
     }
-    Ok(Json(
-        json!({ "enabled": input.enabled, "operation_id": operation }),
-    ))
+    Ok(input.response(operation, drain_until))
+}
+
+async fn finish_disable(
+    state: &State,
+    owner: &str,
+    path: &str,
+    drain: Option<Duration>,
+    changed: bool,
+) -> Option<i64> {
+    match drain {
+        Some(duration) if changed => state.drain_route(owner, path, duration).await,
+        Some(_) => state.drain_until(owner, path).await,
+        None => {
+            state.stop_route(owner, path).await;
+            None
+        }
+    }
 }
 
 pub(crate) async fn delete_mapping(

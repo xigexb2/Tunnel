@@ -54,10 +54,10 @@ impl Database {
         ensure!(
             update
                 .role
-                .is_none_or(|role| matches!(role, "operator" | "viewer")),
+                .is_none_or(|role| matches!(role, "maintainer" | "operator" | "viewer")),
             "账号角色无效"
         );
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let Some(mut account) = lock_account(self, &mut tx, owner).await? else {
             return Ok(AccessChange::Missing);
         };
@@ -83,13 +83,13 @@ impl Database {
         .bind(&account.password)
         .bind(i64::from(account.must_change))
         .bind(owner)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         account.revision = write_account_access(self, &mut tx, &account).await?;
         let devices = if was_usable && (!account.enabled || account.role == "viewer") {
             sqlx::query_scalar(&self.sql("SELECT device FROM device_owners WHERE owner=?"))
                 .bind(owner)
-                .fetch_all(&mut *tx)
+                .fetch_all(&mut **tx)
                 .await?
         } else {
             Vec::new()
@@ -129,7 +129,7 @@ impl Database {
     }
 
     pub async fn change_password(&self, account: &Account, new: &str) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let Some(current) = lock_account(self, &mut tx, &account.username).await? else {
             return Ok(false);
         };
@@ -142,7 +142,7 @@ impl Database {
         sqlx::query(&self.sql("UPDATE accounts SET password=?,must_change=0 WHERE username=?"))
             .bind(new)
             .bind(&account.username)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         write_account_access(self, &mut tx, &current).await?;
         tx.commit().await?;

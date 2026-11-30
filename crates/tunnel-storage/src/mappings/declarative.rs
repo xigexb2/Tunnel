@@ -11,7 +11,7 @@ impl Database {
         ))
         .bind(owner)
         .bind(visitor)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?;
         Ok(owned.is_some())
     }
@@ -28,7 +28,7 @@ impl Database {
         ))
         .bind(owner)
         .bind(path)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -38,7 +38,7 @@ impl Database {
         owner: &str,
         changes: &[(Option<&Mapping>, &'a Mapping)],
     ) -> Result<Vec<(&'a str, String)>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let mut keys = Vec::new();
         for &(previous, desired) in changes {
             validate_mapping(desired)?;

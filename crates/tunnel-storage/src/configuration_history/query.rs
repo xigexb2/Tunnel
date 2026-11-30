@@ -71,7 +71,7 @@ impl Database {
         }
         let offset = (page - 1) * page_size;
         let (total, items) = tokio::try_join!(
-            total_query.fetch_one(&self.pool),
+            total_query.fetch_one(self.read_pool()),
             items_query
                 .bind(page_size)
                 .bind(offset)

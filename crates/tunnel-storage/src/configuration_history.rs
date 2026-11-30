@@ -229,7 +229,7 @@ impl Database {
         ))
         .bind(id)
         .bind(owner)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?)
     }
 

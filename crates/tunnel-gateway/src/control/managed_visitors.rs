@@ -21,9 +21,11 @@ pub(super) struct VisitorControl<'a> {
 
 impl VisitorControl<'_> {
     pub(super) async fn routes(&self, state: &State) -> Result<Vec<Route>> {
+        // 已停用的路径在排空期仍续租本地监听，新业务由持久映射状态拒绝。
+        let draining = state.draining_paths(self.owner).await;
         state
             .db
-            .managed_visitor_routes(self.owner, self.device, self.xtcp_retry)
+            .managed_visitor_routes(self.owner, self.device, self.xtcp_retry, &draining)
             .await
     }
 

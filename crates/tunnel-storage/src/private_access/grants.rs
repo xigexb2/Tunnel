@@ -66,7 +66,7 @@ impl Database {
         ))
         .bind(owner)
         .bind(path)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -85,7 +85,7 @@ impl Database {
                 && (1..=MAX_DURATION).contains(&input.expires_at.saturating_sub(input.starts_at)),
             "授权须在未来 30 天内开始且有效期为 1 秒至 7 天"
         );
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let eligible = sqlx::query_scalar::<_, String>(&self.sql(
             "SELECT d.id FROM account_routes r \
              JOIN device_owners o ON o.owner=r.owner \
@@ -98,7 +98,7 @@ impl Database {
         .bind(owner)
         .bind(&input.target.path)
         .bind(&input.target.device)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         if eligible.is_none() {
             return Ok(false);
@@ -117,7 +117,7 @@ impl Database {
             .bind(&input.target.device)
             .bind(input.starts_at)
             .bind(input.expires_at)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         tx.commit().await?;
         Ok(true)
@@ -131,7 +131,7 @@ impl Database {
         .bind(owner)
         .bind(&target.path)
         .bind(&target.device)
-        .execute(&self.pool)
+        .execute(&mut *self.write_connection().await?)
         .await?;
         Ok(result.rows_affected() != 0)
     }

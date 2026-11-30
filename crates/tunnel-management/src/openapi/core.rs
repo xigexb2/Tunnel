@@ -1,0 +1,196 @@
+//! 管理首页、设备与映射使用的共享结构。
+
+use super::{array, nullable, object, reference, uuid_schema};
+use serde_json::{Value, json};
+
+pub(super) fn schemas() -> Value {
+    let mut schemas = json!({
+        "Decimal":{"type":"string","pattern":"^[0-9]+$","description":"十进制字符串，保留整数精度"},
+        "Error":object(&["error"], json!({
+            "error":{"type":"string"},"code":{"type":"string","pattern":"^[a-z][a-z0-9_]*$"},
+            "trace_id":uuid_schema(),"field_errors":{"type":"object","additionalProperties":{"type":"string"},
+                "description":"通用错误当前携带空字典，调用方可忽略未提供此字段的自定义错误"}
+        })),
+        "OperationId":object(&["operation_id"], json!({"operation_id":uuid_schema()})),
+        "Ok":object(&["ok"], json!({"ok":{"type":"boolean"}})),
+        "AccountRole":{"type":"string","enum":["admin","maintainer","operator","viewer"]},
+        "Account":object(&["username","role","must_change","enabled","revision"], json!({
+            "username":{"type":"string"},"role":reference("AccountRole"),"must_change":{"type":"boolean"},
+            "enabled":{"type":"boolean"},"revision":reference("Decimal")
+        })),
+        "RelayProtocol":{"type":"string","enum":["tcp","kcp","quic","websocket","wss"]},
+        "ConsoleSnapshot":object(&["status","devices","mappings"], json!({
+            "status":reference("Status"),"devices":array("Device"),"mappings":array("Mapping")
+        })),
+        "Snapshot":reference("ConsoleSnapshot")
+    });
+    device_schemas(&mut schemas);
+    mapping_schemas(&mut schemas);
+    status_schemas(&mut schemas);
+    schemas
+}
+
+fn device_schemas(schemas: &mut Value) {
+    schemas["DeviceRole"] = json!({"type":"string","enum":["provider","visitor"]});
+    schemas["DeviceCapabilities"] = object(
+        &["udp_session", "proxy_protocol", "p2p", "config_snapshot"],
+        json!({
+            "udp_session":{"type":"boolean"},"proxy_protocol":{"type":"boolean"},
+            "p2p":{"type":"boolean"},"config_snapshot":{"type":"boolean"}
+        }),
+    );
+    schemas["DeviceProfile"] = object(
+        &["feature_gates", "metadata", "annotations"],
+        json!({
+            "feature_gates":{"type":"object","additionalProperties":{"type":"boolean"}},
+            "metadata":{"type":"object","additionalProperties":{"type":"string"}},
+            "annotations":{"type":"object","additionalProperties":{"type":"string"}}
+        }),
+    );
+    schemas["Device"] = object(
+        &[
+            "id",
+            "label",
+            "role",
+            "rotate",
+            "online",
+            "certificate",
+            "peer_generation",
+            "profile",
+            "capabilities",
+            "relay_protocols",
+            "default_relay_protocol",
+            "default_relay_compression",
+        ],
+        json!({
+            "id":uuid_schema(),"label":{"type":"string"},"role":reference("DeviceRole"),
+            "rotate":{"type":"boolean"},"online":{"type":"boolean"},"certificate":nullable("string"),
+            "peer_generation":nullable("integer"),"profile":nullable_ref("DeviceProfile"),
+            "capabilities":nullable_ref("DeviceCapabilities"),"relay_protocols":array("RelayProtocol"),
+            "default_relay_protocol":nullable_ref("RelayProtocol"),"default_relay_compression":nullable("boolean")
+        }),
+    );
+}
+
+fn mapping_schemas(schemas: &mut Value) {
+    schemas["MappingInput"] = object(
+        &["path", "label", "kind", "provider", "target", "enabled"],
+        json!({
+            "path":{"type":"string"},"label":{"type":"string"},"kind":{"type":"string","enum":["tcp","udp","stcp","sudp","xtcp"]},
+            "provider":uuid_schema(),"visitor":uuid_schema(),"target":{"type":"string"},"enabled":{"type":"boolean"},"port":port(),
+            "udp_policy":object(&["responses","timeout_ms"], json!({
+                "responses":{"type":"integer","minimum":0,"maximum":1024},
+                "timeout_ms":{"type":"integer","minimum":0,"maximum":60000}
+            })),
+            "proxy_protocol":{"enum":["v1","v2",null]},"relay_protocol":nullable_ref("RelayProtocol"),
+            "relay_compression":nullable("boolean")
+        }),
+    );
+    schemas["MappingConfigVersion"] = object(
+        &[
+            "desired_revision",
+            "applied_revision",
+            "operation_id",
+            "config_state",
+            "config_error",
+        ],
+        json!({
+            "desired_revision":reference("Decimal"),"applied_revision":reference("Decimal"),
+            "operation_id":nullable("string"),"config_state":{"type":"string","enum":["pending","committed","applied","failed"]},
+            "config_error":nullable("string"),"desired_mapping":nullable_ref("MappingInput")
+        }),
+    );
+    schemas["MappingChange"] = reference("MappingConfigVersion");
+    schemas["MappingRelay"] = object(
+        &[],
+        json!({
+            "relay_protocol":nullable_ref("RelayProtocol"),"effective_relay_protocol":nullable_ref("RelayProtocol"),
+            "relay_protocol_source":{"type":"string","enum":["mapping","provider"]},
+            "relay_compression":nullable("boolean"),"effective_relay_compression":nullable("boolean")
+        }),
+    );
+    schemas["Mapping"] = json!({"allOf":[
+        reference("MappingInput"),reference("MappingConfigVersion"),reference("MappingRelay"),
+        object(&["effective_relay_protocol","relay_protocol_source","effective_relay_compression"], json!({
+            "effective_relay_protocol":nullable_ref("RelayProtocol"),
+            "relay_protocol_source":{"type":"string","enum":["mapping","provider"]},
+            "effective_relay_compression":nullable("boolean"),"listening":{"type":"boolean"},
+            "drain_until":{"type":["integer","null"],"format":"int64","description":"排空截止 Unix 秒"}
+        }))
+    ]});
+    schemas["MappingToggleInput"] = object(
+        &["enabled"],
+        json!({
+            "enabled":{"type":"boolean"},"disable_mode":{"type":"string","enum":["force","drain"],"default":"force"},
+            "drain_seconds":{"type":"integer","minimum":1,"maximum":300,"default":30,"description":"仅 TCP 或 STCP 的排空停用使用"}
+        }),
+    );
+    schemas["MappingToggleResult"] = object(
+        &["enabled", "operation_id"],
+        json!({
+            "enabled":{"type":"boolean"},"operation_id":nullable("string"),
+            "desired_revision":reference("Decimal"),"applied_revision":reference("Decimal"),
+            "config_state":{"type":"string","enum":["pending","committed","applied","failed"]},"config_error":nullable("string"),
+            "desired_mapping":nullable_ref("MappingInput"),"disable_mode":{"type":"string","enum":["force","drain"]},
+            "drain_until":{"type":"integer","format":"int64","description":"排空截止 Unix 秒"}
+        }),
+    );
+}
+
+fn status_schemas(schemas: &mut Value) {
+    schemas["WorkLatency"] = object(
+        &["milliseconds", "age_ms"],
+        json!({
+            "milliseconds":{"type":"number","minimum":0},"age_ms":{"type":"integer","minimum":0}
+        }),
+    );
+    schemas["NativeIngressStatus"] = object(
+        &["address", "ports", "max_ports_per_provider"],
+        json!({
+            "address":{"type":"string"},"ports":{"type":"array","items":{"type":"array","prefixItems":[port(),port()],"minItems":2,"items":false}},
+            "max_ports_per_provider":{"type":"integer","minimum":0}
+        }),
+    );
+    schemas["RouteMetrics"] = object(
+        &[
+            "active",
+            "established",
+            "failed",
+            "upload",
+            "download",
+            "datagrams_up",
+            "datagrams_down",
+        ],
+        json!({
+            "active":{"type":"integer","minimum":0},"established":reference("Decimal"),"failed":reference("Decimal"),
+            "upload":reference("Decimal"),"download":reference("Decimal"),"datagrams_up":reference("Decimal"),"datagrams_down":reference("Decimal")
+        }),
+    );
+    schemas["Status"] = object(
+        &[
+            "online",
+            "work_latency",
+            "native",
+            "route_metrics",
+            "upload",
+            "download",
+            "udp_active",
+            "datagrams_up",
+            "datagrams_down",
+        ],
+        json!({
+            "online":{"type":"integer","minimum":0},"work_latency":nullable_ref("WorkLatency"),"native":nullable_ref("NativeIngressStatus"),
+            "route_metrics":{"type":"object","additionalProperties":reference("RouteMetrics")},
+            "upload":reference("Decimal"),"download":reference("Decimal"),"udp_active":{"type":"integer","minimum":0},
+            "datagrams_up":reference("Decimal"),"datagrams_down":reference("Decimal")
+        }),
+    );
+}
+
+fn nullable_ref(name: &str) -> Value {
+    json!({"anyOf":[reference(name),{"type":"null"}]})
+}
+
+fn port() -> Value {
+    json!({"type":"integer","minimum":1,"maximum":65535})
+}

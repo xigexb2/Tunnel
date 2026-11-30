@@ -5,7 +5,7 @@ use anyhow::Result;
 
 impl Database {
     pub async fn probe_notifications_database(&self) -> Result<()> {
-        sqlx::query("SELECT 1").fetch_one(&self.pool).await?;
+        sqlx::query("SELECT 1").fetch_one(self.read_pool()).await?;
         Ok(())
     }
 
@@ -15,7 +15,7 @@ impl Database {
              WHERE a.username=? AND a.role='admin' AND a.must_change=0 AND COALESCE(s.enabled,1)=1",
         ))
         .bind(owner)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?
         .is_some())
     }

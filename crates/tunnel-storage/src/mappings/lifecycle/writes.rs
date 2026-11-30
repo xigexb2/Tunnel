@@ -55,7 +55,7 @@ impl Database {
         desired: &Mapping,
     ) -> Result<Option<String>> {
         crate::validate_mapping(desired)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let secret = self
             .insert_unpublished_mapping(&mut tx, owner, desired)
             .await?;
@@ -88,7 +88,7 @@ impl Database {
         desired: &Mapping,
         action: &str,
     ) -> Result<Option<MappingChange>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let change = self
             .queue_mapping_change_in(&mut tx, owner, None, desired, action)
             .await?;
@@ -99,7 +99,7 @@ impl Database {
     /// 已无实际入口时，取消待启用版本仍须持久化设备撤销指令。
     pub async fn cancel_mapping_activation(&self, owner: &str, row: &Mapping) -> Result<()> {
         anyhow::ensure!(!row.enabled, "仅可取消尚未启用的映射");
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.record_mapping_write(&mut tx, owner, row, "disable")
             .await?;
         tx.commit().await?;
@@ -136,6 +136,10 @@ impl Database {
             detail: String::new(),
         };
         self.write_mapping_change(tx, &change).await?;
+        if desired.port.is_none() || action == "delete" {
+            self.save_applied_mapping_version(tx, &change, action)
+                .await?;
+        }
         self.append_mapping_receipt(tx, &change, action, Phase::Persisted, "", "")
             .await?;
         if let Some(previous) =

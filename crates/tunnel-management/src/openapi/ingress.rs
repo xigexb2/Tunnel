@@ -1,0 +1,177 @@
+//! 描述公网域名、路由和监听运行态的管理契约。
+
+use super::{Access, array, error, nullable, object, parameter, path_uuid, reference, uuid_schema};
+use serde_json::{Value, json};
+
+pub(super) fn register(document: &mut Value) {
+    let host = [parameter(
+        "host",
+        "path",
+        true,
+        json!({"type":"string","description":"已注册的域名或通配域名"}),
+    )];
+    let route_id = [path_uuid("id")];
+    let password = json!({"type":["string","null"],"format":"password","writeOnly":true});
+    let mut create_route = Access::Write.operation(
+        "createPublicRoute",
+        "注册公网业务路由",
+        &[],
+        Some(object(
+            &["config"],
+            json!({"config":reference("PublicRouteConfig"),"password":password}),
+        )),
+        reference("PublicRouteSaved"),
+    );
+    let mut update_route = Access::Write.operation(
+        "updatePublicRoute",
+        "按版本更新公网业务路由",
+        &route_id,
+        Some(object(
+            &["config", "revision"],
+            json!({"config":reference("PublicRouteConfig"),"password":password,
+                "revision":{"type":"integer","format":"int64"}}),
+        )),
+        reference("PublicRouteSaved"),
+    );
+    update_route["description"] =
+        json!("需要资源配置权限。认证用户名保持原值时可省略密码，沿用当前密码。");
+    for change in [&mut create_route, &mut update_route] {
+        change["responses"]["422"] = error("映射未通过注册钩子");
+        change["responses"]["429"] = error("密码哈希计算额度暂时已满");
+    }
+    update_route["responses"]["503"] = error("配置已保存，公网入口端口释放待确认");
+
+    let mut delete_route = Access::Write.operation(
+        "deletePublicRoute","删除公网路由并撤销存量流",&route_id,None,object(
+            &["deleted","operation_id","revision"],json!({
+                "deleted":{"type":"boolean"},"operation_id":uuid_schema(),"revision":{"type":"integer","format":"int64"}
+            })
+        )
+    );
+    delete_route["responses"]["503"] = error("路由已删除，公网入口端口释放待确认");
+
+    let paths = &mut document["paths"];
+    paths["/public-domains"] = json!({
+        "get":Access::Read.operation("listPublicDomains","读取授权的公网域名",&[],None,array("PublicDomain")),
+        "post":Access::AdminWrite.operation("createPublicDomain","为指定账号注册公网域名",&[],Some(object(
+            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"],"description":"省略时使用当前管理员账号"}})
+        )),reference("PublicDomain"))
+    });
+    paths["/public-domains/{host}"] = json!({
+        "delete":Access::AdminWrite.operation("deletePublicDomain","删除域名登记",&host,None,object(
+            &["deleted"],json!({"deleted":{"type":"boolean"}})
+        ))
+    });
+    paths["/public-routes"] = json!({
+        "get":Access::Read.operation("listPublicRoutes","读取公网路由、监听和运行态",&[],None,reference("PublicRoutes")),
+        "post":create_route
+    });
+    paths["/public-routes/{id}"] = json!({"put":update_route,"delete":delete_route});
+
+    let schemas = &mut document["components"]["schemas"];
+    public_schemas(schemas);
+}
+
+fn public_schemas(schemas: &mut Value) {
+    let headers = json!({"type":"object","additionalProperties":{"type":"string"}});
+    schemas["PublicDomain"] = object(
+        &["host", "owner"],
+        json!({
+            "host":{"type":"string"},"owner":{"type":"string"}
+        }),
+    );
+    schemas["RouteBackend"] = object(
+        &["provider", "target"],
+        json!({
+            "provider":uuid_schema(),"target":{"type":"string","description":"包含端口的目标套接字地址"}
+        }),
+    );
+    schemas["RouteHealthCheck"] = object(
+        &[
+            "kind",
+            "interval_seconds",
+            "timeout_seconds",
+            "failure_threshold",
+        ],
+        json!({
+            "kind":{"enum":["tcp","http"]},"interval_seconds":{"type":"integer","minimum":1,"maximum":3600},
+            "timeout_seconds":{"type":"integer","minimum":1,"maximum":30,"description":"不得超过探测间隔"},
+            "failure_threshold":{"type":"integer","minimum":1,"maximum":20},
+            "path":{"type":["string","null"],"maxLength":512},"headers":headers
+        }),
+    );
+    schemas["RouteHealth"] = object(
+        &[
+            "status",
+            "checked_at_ms",
+            "consecutive_failures",
+            "reason",
+            "http_status",
+        ],
+        json!({
+            "status":{"type":"string"},"checked_at_ms":nullable("integer"),"consecutive_failures":{"type":"integer","minimum":0},
+            "reason":nullable("string"),"http_status":nullable("integer")
+        }),
+    );
+    schemas["RouteMember"] = json!({"allOf":[reference("RouteBackend"),object(
+        &["online","health"],json!({"online":{"type":"boolean"},"health":{"anyOf":[reference("RouteHealth"),{"type":"null"}]}})
+    )]});
+    schemas["PublicRouteConfig"] = object(
+        &["label", "host", "kind", "provider", "target", "enabled"],
+        json!({
+            "label":{"type":"string"},"host":{"type":"string"},"kind":{"enum":["http","https","tcpmux"]},
+            "provider":uuid_schema(),"target":{"type":"string"},"enabled":{"type":"boolean"},
+            "path":{"type":"string","default":"/"},"username":nullable("string"),"route_user":nullable("string"),
+            "rewrite_host":nullable("string"),"request_headers":headers,"response_headers":headers,
+            "force_https":{"type":"boolean","default":false},"connect_passthrough":{"type":"boolean","default":false},
+            "proxy_protocol":{"enum":["v1","v2",null]},"relay_protocol":{"enum":["tcp","kcp","quic","websocket","wss",null]},
+            "relay_compression":nullable("boolean"),"health_check":{"anyOf":[reference("RouteHealthCheck"),{"type":"null"}]},
+            "backends":{"type":"array","items":reference("RouteBackend"),"maxItems":7}
+        }),
+    );
+    schemas["PublicRoute"] = object(
+        &["id", "owner", "revision", "config", "requires_password"],
+        json!({
+            "id":uuid_schema(),"owner":{"type":"string"},"revision":{"type":"integer","format":"int64"},
+            "config":reference("PublicRouteConfig"),"requires_password":{"type":"boolean"}
+        }),
+    );
+    schemas["PublicRouteSaved"] =
+        json!({"allOf":[reference("PublicRoute"),reference("OperationId")]});
+    schemas["PublicRouteState"] = object(
+        &[
+            "route",
+            "listening",
+            "security_group_id",
+            "health",
+            "members",
+            "effective_relay_protocol",
+            "effective_relay_compression",
+            "relay_protocol_source",
+            "metrics",
+        ],
+        json!({
+            "route":reference("PublicRoute"),"listening":{"type":"boolean"},"security_group_id":nullable("string"),
+            "health":reference("RouteHealth"),"members":array("RouteMember"),"effective_relay_protocol":nullable("string"),
+            "effective_relay_compression":nullable("boolean"),"relay_protocol_source":{"type":"string"},
+            "metrics":object(&["active","established","failed","upload","download"],json!({
+                "active":{"type":"integer","minimum":0},"established":reference("Decimal"),
+                "failed":reference("Decimal"),"upload":reference("Decimal"),"download":reference("Decimal")
+            }))
+        }),
+    );
+    schemas["PublicListeners"] = object(
+        &["http", "https", "tcpmux", "https_terminate", "https_http3"],
+        json!({
+            "http":nullable("string"),"https":nullable("string"),"tcpmux":nullable("string"),
+            "https_terminate":nullable("string"),"https_http3":nullable("string")
+        }),
+    );
+    schemas["PublicRoutes"] = object(
+        &["routes", "listener_mode", "endpoints", "bound_endpoints"],
+        json!({
+            "routes":array("PublicRouteState"),"listener_mode":{"enum":["on_demand","always_on"]},
+            "endpoints":reference("PublicListeners"),"bound_endpoints":reference("PublicListeners")
+        }),
+    );
+}

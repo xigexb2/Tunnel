@@ -20,7 +20,7 @@ impl Database {
                  AND e.kind='mapping' AND e.phase='platform_applied') ORDER BY c.operation_id LIMIT 64",
             ))
             .bind(&after)
-            .fetch_all(&self.pool)
+            .fetch_all(self.read_pool())
             .await?;
             if changes.is_empty() {
                 return Ok(());
@@ -107,7 +107,7 @@ impl Database {
         session: &str,
         result: &str,
     ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let current = self
             .mapping_change_in(&mut tx, &change.owner, &change.desired.path)
             .await?;
@@ -130,7 +130,8 @@ impl Database {
         revision: Option<i64>,
         applied: bool,
     ) -> Result<()> {
-        let Some(change) = self.mapping_change(owner, path).await? else {
+        let mut tx = self.begin_write().await?;
+        let Some(change) = self.mapping_change_in(&mut tx, owner, path).await? else {
             return Ok(());
         };
         if change.phase != super::ChangePhase::Applied
@@ -138,29 +139,17 @@ impl Database {
         {
             return Ok(());
         }
-        let id = change.version.operation_id.to_string();
-        let Some(header) = self.configuration_operation(owner, &id).await? else {
-            return Ok(());
-        };
+        let action = self.mapping_operation_action(&mut tx, &change).await?;
         let (phase, result) = if applied {
+            self.save_applied_mapping_version(&mut tx, &change, &action)
+                .await?;
             (Phase::PlatformApplied, "")
         } else {
             (Phase::Failed, "listener_activation_failed")
         };
-        self.record_configuration_event(
-            &Operation {
-                id: &id,
-                owner,
-                kind: ResourceKind::Mapping,
-                resource: path,
-                device: &header.device,
-                action: &header.action,
-                revision: header.revision,
-            },
-            phase,
-            "",
-            result,
-        )
-        .await
+        self.append_mapping_receipt(&mut tx, &change, &action, phase, "", result)
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 }

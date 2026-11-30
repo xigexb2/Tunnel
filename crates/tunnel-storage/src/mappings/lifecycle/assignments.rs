@@ -70,7 +70,7 @@ impl Database {
             .bind(&assignment.device)
             .bind(&assignment.path)
             .bind(&id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(self.read_pool())
             .await?;
         Ok(revision == Some(assignment.version.revision))
     }
@@ -149,7 +149,7 @@ impl Database {
         .bind(owner)
         .bind(after)
         .bind(session)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -170,7 +170,7 @@ impl Database {
         .bind(path)
         .bind(revision)
         .bind(session)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?
         .is_some())
     }
@@ -182,13 +182,13 @@ impl Database {
         session: &str,
         result: &str,
     ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let id = assignment.version.operation_id.to_string();
         let current = sqlx::query_scalar::<_, i64>(&self.sql(CURRENT))
             .bind(&assignment.device)
             .bind(&assignment.path)
             .bind(&id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
         if current != Some(assignment.version.revision) {
             return Ok(false);
@@ -211,7 +211,7 @@ impl Database {
             .bind(&assignment.path)
             .bind(&id)
             .bind(assignment.version.revision)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
         tx.commit().await?;
@@ -236,7 +236,7 @@ impl Database {
         .bind(&id)
         .bind(owner)
         .bind(version.revision)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?;
         if let Some(item) = item {
             self.record_configuration_event(

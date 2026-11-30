@@ -23,7 +23,7 @@ impl Database {
         let channel = channel_id.unwrap_or("");
         Ok(sqlx::query_as(&self.sql("SELECT * FROM notification_deliveries WHERE owner=? AND (?='' OR channel_id=?) ORDER BY created_at DESC,id DESC LIMIT ?"))
             .bind(owner).bind(channel).bind(channel).bind(limit.clamp(1,500))
-            .fetch_all(&self.pool).await?)
+            .fetch_all(self.read_pool()).await?)
     }
 
     pub async fn claim_notification(
@@ -41,7 +41,7 @@ impl Database {
                  WHERE running.channel_id=d.channel_id AND running.status='sending' AND running.next_at>?)
              ORDER BY d.next_at,d.id LIMIT 1",
         ))
-        .bind(now).bind(now).bind(now).fetch_optional(&mut *tx).await?;
+        .bind(now).bind(now).bind(now).fetch_optional(&mut **tx).await?;
         let Some(row) = row else {
             tx.commit().await?;
             return Ok(None);
@@ -52,7 +52,7 @@ impl Database {
             sqlx::query_as(&self.sql("SELECT * FROM notification_channels WHERE owner=? AND id=?"))
                 .bind(&delivery.owner)
                 .bind(&delivery.channel_id)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?;
         if channel.enabled != 1
             || channel.revision != channel_revision
@@ -71,7 +71,7 @@ impl Database {
                 .sql("SELECT accepted,refused FROM notification_smtp_progress WHERE delivery_id=?"),
         )
         .bind(&delivery.id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .unwrap_or_default();
         let attempt_id = Uuid::new_v4().to_string();
@@ -80,11 +80,11 @@ impl Database {
             .min(delivery.expires_at);
         sqlx::query(&self.sql("UPDATE notification_deliveries SET status='sending',attempt_id=?,lease_until=?,attempts=attempts+1,next_at=? WHERE id=?"))
             .bind(&attempt_id).bind(lease_until).bind(lease_until).bind(&delivery.id)
-            .execute(&mut *tx).await?;
+            .execute(&mut **tx).await?;
         sqlx::query(&self.sql("UPDATE notification_channels SET next_send_at=? WHERE id=?"))
             .bind(now.saturating_add(2))
             .bind(&channel.id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         tx.commit().await?;
         delivery.attempts += 1;
@@ -116,12 +116,12 @@ impl Database {
              WHERE d.id=? AND d.attempt_id=? AND d.status='sending' AND d.lease_until>?
                AND c.enabled=1 AND c.revision=d.channel_revision
                AND account.must_change=0 AND COALESCE(access.enabled,1)=1
-               AND (account.role='admin' OR (?=0 AND account.role='operator'))
+               AND (account.role='admin' OR (?=0 AND account.role IN ('maintainer','operator')))
                AND (d.alert_id IS NULL OR (a.revision=d.alert_revision AND r.revision=a.rule_revision AND r.enabled=1 AND r.mute_until<=?))",
         ))
         .bind(&lease.delivery.id).bind(&lease.attempt_id).bind(now)
         .bind(i64::from(RulePolicy::is_admin_event(&lease.delivery.event_type))).bind(now)
-        .fetch_optional(&self.pool).await?;
+        .fetch_optional(self.read_pool()).await?;
         sendable_in_window(valid.as_ref(), now)
     }
 
@@ -165,7 +165,7 @@ impl Database {
         ))
         .bind(status).bind(next_at).bind(final_at).bind(elapsed_ms.max(0)).bind(result_code)
         .bind(&lease.delivery.id).bind(&lease.attempt_id).bind(finished_at)
-        .execute(&mut *tx).await?;
+        .execute(&mut **tx).await?;
         let changed = updated.rows_affected() == 1;
         if let Some(smtp) = smtp.filter(|_| changed) {
             let statement = match self.backend {
@@ -180,7 +180,7 @@ impl Database {
                 .bind(&lease.delivery.id)
                 .bind(smtp.accepted)
                 .bind(smtp.refused)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
         }
         tx.commit().await?;
@@ -196,7 +196,7 @@ impl Database {
              WHERE id=? AND attempt_id=? AND status='sending' AND lease_until>?",
         ))
         .bind(next_at.min(lease.delivery.expires_at)).bind(&lease.delivery.id).bind(&lease.attempt_id).bind(now)
-        .execute(&mut *tx).await?;
+        .execute(&mut **tx).await?;
         tx.commit().await?;
         Ok(changed.rows_affected() == 1)
     }
@@ -218,7 +218,7 @@ impl Database {
              LEFT JOIN account_access_state access ON access.owner=a.owner
              WHERE a.id=? AND a.owner=? AND a.revision=? AND a.rule_revision=r.revision AND r.enabled=1 AND r.mute_until<=?
                 AND account.must_change=0 AND COALESCE(access.enabled,1)=1
-                AND (account.role='admin' OR (?=0 AND account.role='operator'))",
+                AND (account.role='admin' OR (?=0 AND account.role IN ('maintainer','operator')))",
         ))
         .bind(id).bind(&delivery.owner).bind(revision).bind(now)
         .bind(i64::from(RulePolicy::is_admin_event(&delivery.event_type)))

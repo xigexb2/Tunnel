@@ -40,7 +40,7 @@ impl Database {
         .bind(exact)
         .bind(&rule.owner)
         .bind(limit.clamp(1, 100))
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -56,14 +56,14 @@ impl Database {
              LEFT JOIN notification_rule_policies p ON p.rule_id=r.id
              JOIN accounts a ON a.username=r.owner LEFT JOIN account_access_state s ON s.owner=r.owner
              WHERE r.event_type=? AND r.id>? AND r.enabled=1
-               AND a.must_change=0 AND COALESCE(s.enabled,1)=1 AND (a.role='admin' OR (?=0 AND a.role='operator'))
+               AND a.must_change=0 AND COALESCE(s.enabled,1)=1 AND (a.role='admin' OR (?=0 AND a.role IN ('maintainer','operator')))
              ORDER BY r.id LIMIT ?",
         ))
         .bind(event_type)
         .bind(after_id.unwrap_or(""))
         .bind(i64::from(RulePolicy::is_admin_event(event_type)))
         .bind(limit.clamp(1,100))
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?;
         rows.iter().map(alert_rule).collect()
     }
@@ -85,7 +85,7 @@ impl Database {
         .bind(exact)
         .bind(exact)
         .bind(limit.clamp(1, 500))
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -120,7 +120,7 @@ impl Database {
         .bind(exact)
         .bind(&rule.owner)
         .bind(limit.clamp(1, 100))
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -156,7 +156,7 @@ impl Database {
         .bind(exact)
         .bind(&rule.owner)
         .bind(limit.clamp(1, 100))
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -172,7 +172,7 @@ impl Database {
         ))
         .bind(owner)
         .bind(device)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?
         .flatten())
     }

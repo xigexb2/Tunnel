@@ -44,7 +44,7 @@ impl Database {
             sqlx::query_as(&self.sql("SELECT * FROM route_quotas WHERE owner=? AND path=?"))
                 .bind(owner)
                 .bind(path)
-                .fetch_optional(&self.pool)
+                .fetch_optional(self.read_pool())
                 .await?,
         )
     }
@@ -83,7 +83,7 @@ impl Database {
                 .bind(ingress)
                 .bind(egress)
                 .bind(relay_after)
-                .execute(&self.pool)
+                .execute(&mut *self.write_connection().await?)
                 .await?
         } else {
             sqlx::query(&self.sql(
@@ -96,7 +96,7 @@ impl Database {
             .bind(owner)
             .bind(path)
             .bind(revision)
-            .execute(&self.pool)
+            .execute(&mut *self.write_connection().await?)
             .await?
         };
         if changed.rows_affected() != 1 {
@@ -133,7 +133,7 @@ impl Database {
             .bind(path)
             .bind(revision)
             .bind(amount)
-            .execute(&self.pool)
+            .execute(&mut *self.traffic_connection().await?)
             .await?;
         Ok(changed.rows_affected() == 1)
     }
@@ -147,7 +147,7 @@ impl Database {
         .bind(owner)
         .bind(owner)
         .bind(path)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 }

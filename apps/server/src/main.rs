@@ -10,7 +10,10 @@ mod transfer;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use run::RunArgs;
-use std::path::PathBuf;
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 use tunnel_logging::LogArgs;
 use tunnel_management as admin;
 use tunnel_pki as pki;
@@ -87,6 +90,8 @@ enum Command {
     Run(Box<RunArgs>),
     /// 使用项目服务凭据操作本机管理接口
     Admin(admin_cli::Args),
+    /// 输出管理 API 的 OpenAPI JSON 文档
+    ExportOpenapi,
     /// 启动只接受授权反向 TCP 转发的 SSH 网关
     ServeSshGateway(ssh_gateway::SshGatewayArgs),
     /// 在停写窗口把业务数据迁移到不同的数据库引擎
@@ -106,6 +111,9 @@ enum PkiPhase {
 
 fn main() -> Result<()> {
     let Cli { log, command } = Cli::parse();
+    if matches!(&command, Command::ExportOpenapi) {
+        return export_openapi();
+    }
     let (log_name, long_running) = match &command {
         Command::Run(_) => ("server.log", true),
         Command::ServeSshGateway(_) => ("ssh-gateway.log", true),
@@ -126,8 +134,16 @@ fn main() -> Result<()> {
     log.finish(result)
 }
 
+fn export_openapi() -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut stdout, &admin::openapi_document())?;
+    writeln!(stdout)?;
+    Ok(())
+}
+
 async fn execute(command: Command, gateway_lease: &mut Option<run::LeaseGuard>) -> Result<()> {
     match command {
+        Command::ExportOpenapi => export_openapi(),
         Command::InitPki { pki, offline_root } => pki::initialize(&pki, &offline_root),
         Command::IssueEnrollmentCertificate {
             offline_root,

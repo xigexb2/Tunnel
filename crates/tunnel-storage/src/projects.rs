@@ -51,7 +51,7 @@ impl Database {
              ON m.project=p.id WHERE m.username=? ORDER BY p.name,p.id LIMIT 512",
         ))
         .bind(username)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -62,7 +62,7 @@ impl Database {
         ))
         .bind(id)
         .bind(username)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?;
         Ok(row.map(|(owner, role)| ProjectScope {
             project: id.to_owned(),
@@ -77,36 +77,36 @@ impl Database {
         let id = Uuid::new_v4();
         let owner = format!("p-{}", id.simple());
         let id = id.to_string();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query(&self.sql("UPDATE accounts SET role=role WHERE username=?"))
             .bind(username)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         let count: i64 = sqlx::query_scalar(
             &self.sql("SELECT COUNT(*) FROM project_members WHERE username=? AND role='owner'"),
         )
         .bind(username)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         ensure!(count < MAX_PROJECTS, "个人创建的项目数已达上限");
         sqlx::query(&self.sql(
             "INSERT INTO accounts(username,role,password,must_change) VALUES(?,'project','-',0)",
         ))
         .bind(&owner)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         sqlx::query(&self.sql("INSERT INTO projects(id,owner,name,revision) VALUES(?,?,?,0)"))
             .bind(&id)
             .bind(&owner)
             .bind(name)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         sqlx::query(
             &self.sql("INSERT INTO project_members(project,username,role) VALUES(?,?,'owner')"),
         )
         .bind(&id)
         .bind(username)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         tx.commit().await?;
         Ok(Project {

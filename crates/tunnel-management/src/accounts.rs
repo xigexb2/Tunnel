@@ -296,7 +296,7 @@ pub(super) async fn create_account(
         .login_gate
         .try_acquire()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "请稍后重试"))?;
-    if !matches!(input.role.as_str(), "operator" | "viewer")
+    if !matches!(input.role.as_str(), "maintainer" | "operator" | "viewer")
         || !(3..=40).contains(&input.username.len())
         || !input.username.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'

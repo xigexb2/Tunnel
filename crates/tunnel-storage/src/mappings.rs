@@ -77,7 +77,7 @@ impl Database {
         )))
         .bind(owner)
         .bind(path)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?
         {
             return Ok(Some(row));
@@ -92,7 +92,7 @@ impl Database {
         )))
         .bind(owner)
         .bind(path)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?)
     }
 
@@ -102,7 +102,7 @@ impl Database {
             relay_protocol::NATIVE_SELECT
         )))
         .bind(owner)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?;
         Ok(rows.into_iter().map(|NativeRow(row, _)| row).collect())
     }
@@ -113,7 +113,7 @@ impl Database {
             relay_protocol::NATIVE_SELECT
         )))
         .bind(offset)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?;
         Ok(rows
             .into_iter()
@@ -128,7 +128,7 @@ impl Database {
         ))
         .bind(owner)
         .bind(provider)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?;
         Ok(owned.is_some())
     }
@@ -144,14 +144,14 @@ impl Database {
         .bind(row.port.map(i64::from))
         .bind(owner)
         .bind(&row.path)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?;
         Ok(used.is_none())
     }
 
     pub async fn create_native_mapping(&self, owner: &str, row: &Mapping) -> Result<()> {
         validate_mapping(row)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.insert_native_mapping(&mut tx, owner, row).await?;
         self.record_mapping_write(&mut tx, owner, row, "create")
             .await?;
@@ -202,7 +202,7 @@ impl Database {
         action: &str,
     ) -> Result<()> {
         validate_mapping(row)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.replace_native_mapping(&mut tx, owner, row).await?;
         self.record_mapping_write(&mut tx, owner, row, action)
             .await?;
@@ -307,7 +307,7 @@ impl Database {
         if previous == *row {
             return Ok(Some(previous));
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.replace_mapping(&mut tx, owner, row).await?;
         self.record_mapping_write(&mut tx, owner, row, action)
             .await?;

@@ -185,25 +185,25 @@ impl Database {
             "SELECT d.id,o.owner,d.label FROM devices d JOIN device_owners o ON d.id=o.device \
              WHERE d.role='provider' ORDER BY o.owner,d.id LIMIT 1000",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
     pub(crate) async fn seed_port_resources(&self) -> Result<()> {
         sqlx::query(
             "INSERT INTO ingress_port_policy(id,pool_required) SELECT 1,0              WHERE NOT EXISTS(SELECT 1 FROM ingress_port_policy WHERE id=1)",
-        ).execute(&self.pool).await?;
+        ).execute(&mut *self.write_connection().await?).await?;
         sqlx::query(&self.sql(
             "INSERT INTO ingress_port_groups(id,name,enabled,scope,assignee)              SELECT ?,?,1,'global','' WHERE NOT EXISTS(SELECT 1 FROM ingress_port_groups WHERE id=?)",
         ))
         .bind(DEFAULT_GROUP).bind("默认全局组").bind(DEFAULT_GROUP)
-        .execute(&self.pool).await?;
+        .execute(&mut *self.write_connection().await?).await?;
         Ok(())
     }
 
     pub async fn port_pool_required(&self) -> Result<bool> {
         let required: i64 =
             sqlx::query_scalar("SELECT pool_required FROM ingress_port_policy WHERE id=1")
-                .fetch_one(&self.pool)
+                .fetch_one(self.read_pool())
                 .await?;
         Ok(required != 0)
     }
@@ -211,13 +211,15 @@ impl Database {
     pub async fn set_port_pool_required(&self, required: bool) -> Result<()> {
         sqlx::query(&self.sql("UPDATE ingress_port_policy SET pool_required=? WHERE id=1"))
             .bind(i64::from(required))
-            .execute(&self.pool)
+            .execute(&mut *self.write_connection().await?)
             .await?;
         Ok(())
     }
 
     pub async fn port_groups(&self) -> Result<Vec<PortGroup>> {
-        Ok(sqlx::query_as(PORT_GROUPS).fetch_all(&self.pool).await?)
+        Ok(sqlx::query_as(PORT_GROUPS)
+            .fetch_all(self.read_pool())
+            .await?)
     }
 
     async fn validate_port_group(&self, input: &PortGroupInput) -> Result<()> {
@@ -230,7 +232,7 @@ impl Database {
             PortScope::Account => self.account(&input.assignee).await?.is_some(),
             PortScope::Provider => sqlx::query_scalar::<_, String>(&self.sql(
                 "SELECT d.id FROM devices d JOIN device_owners o ON o.device=d.id                  WHERE d.id=? AND d.role='provider'",
-            )).bind(&input.assignee).fetch_optional(&self.pool).await?.is_some(),
+            )).bind(&input.assignee).fetch_optional(self.read_pool()).await?.is_some(),
         };
         ensure!(valid, "端口组授权目标无效");
         Ok(())
@@ -239,7 +241,7 @@ impl Database {
     pub async fn create_port_group(&self, input: PortGroupInput) -> Result<PortGroup> {
         self.validate_port_group(&input).await?;
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ingress_port_groups")
-            .fetch_one(&self.pool)
+            .fetch_one(self.read_pool())
             .await?;
         ensure!(count < MAX_GROUPS as i64, "端口组数量已达上限");
         let id = Uuid::new_v4().to_string();
@@ -251,7 +253,7 @@ impl Database {
         .bind(i64::from(input.enabled))
         .bind(input.scope.name())
         .bind(&input.assignee)
-        .execute(&self.pool)
+        .execute(&mut *self.write_connection().await?)
         .await?;
         Ok(PortGroup {
             id,
@@ -276,22 +278,22 @@ impl Database {
         .bind(input.scope.name())
         .bind(&input.assignee)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&mut *self.write_connection().await?)
         .await?;
         Ok(true)
     }
 
     pub async fn delete_port_group(&self, id: &str) -> Result<bool> {
         ensure!(id != DEFAULT_GROUP, "默认端口组不可删除");
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query(&self.sql("UPDATE ingress_port_pool SET group_id=? WHERE group_id=?"))
             .bind(DEFAULT_GROUP)
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         let affected = sqlx::query(&self.sql("DELETE FROM ingress_port_groups WHERE id=?"))
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?
             .rows_affected();
         tx.commit().await?;
@@ -303,7 +305,7 @@ impl Database {
             &self.sql("SELECT id,name,enabled,scope,assignee FROM ingress_port_groups WHERE id=?"),
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?)
     }
 
@@ -323,7 +325,7 @@ impl Database {
         };
         let access: PortAccess = sqlx::query_as(&self.sql(
             "SELECT q.pool_required,p.enabled AS port_enabled,g.enabled AS group_enabled,g.scope,g.assignee              FROM ingress_port_policy q LEFT JOIN ingress_port_pool p ON p.port=?              LEFT JOIN ingress_port_groups g ON p.group_id=g.id WHERE q.id=1",
-        )).bind(i64::from(port)).fetch_one(&self.pool).await?;
+        )).bind(i64::from(port)).fetch_one(self.read_pool()).await?;
         Ok(match access.permit {
             Some((scope, assignee, enabled)) => {
                 enabled

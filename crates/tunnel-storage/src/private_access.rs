@@ -46,7 +46,7 @@ impl Database {
         .bind(pki::fingerprint(secret.as_bytes()))
         .bind(owner)
         .bind(path)
-        .execute(&self.pool)
+        .execute(&mut *self.write_connection().await?)
         .await?
         .rows_affected();
         Ok((count == 1).then_some(secret))
@@ -68,7 +68,7 @@ pub async fn authorize_private(
     )
     .bind(owner)
     .bind(path)
-    .fetch_optional(&db.pool)
+    .fetch_optional(db.read_pool())
     .await?;
     let candidate = pki::fingerprint(secret.as_bytes());
     Ok(digest.is_some_and(|stored| bool::from(stored.as_bytes().ct_eq(candidate.as_bytes()))))

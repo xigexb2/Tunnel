@@ -34,6 +34,7 @@ mod openapi;
 pub use gateway_rotation::{
     GatewayRotation, ManagedMaterialPublisher, ManagedReplacement, MaterialRotation,
 };
+pub use openapi::openapi_document;
 mod operation_history;
 pub use operation_history::{
     Journal, flush as flush_history, initialize as initialize_history, run as run_history,

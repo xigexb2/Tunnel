@@ -55,6 +55,6 @@ impl Database {
              AND NOT EXISTS (SELECT 1 FROM configuration_events finished WHERE finished.operation_id=e.operation_id \
              AND finished.owner=e.owner AND finished.phase IN ('platform_applied','failed','superseded')) \
              ORDER BY e.happened_at,e.operation_id LIMIT 128",
-        )).fetch_all(&self.pool).await?)
+        )).fetch_all(self.read_pool()).await?)
     }
 }

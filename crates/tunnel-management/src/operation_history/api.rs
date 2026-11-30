@@ -76,12 +76,12 @@ async fn audit(
 }
 
 async fn jobs(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
-    auth(&state, &headers, Permission::Accounts).await?;
+    auth(&state, &headers, Permission::Maintenance).await?;
     Ok(Json(json!(state.db.jobs().await.map_err(failure)?)))
 }
 
 async fn job_runs(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
-    auth(&state, &headers, Permission::Accounts).await?;
+    auth(&state, &headers, Permission::Maintenance).await?;
     Ok(Json(json!(state.db.job_runs(100).await.map_err(failure)?)))
 }
 
@@ -97,7 +97,7 @@ async fn preview(
     Json(input): Json<Schedule>,
 ) -> Api {
     write_guard(&headers)?;
-    auth(&state, &headers, Permission::Accounts).await?;
+    auth(&state, &headers, Permission::Maintenance).await?;
     Ok(Json(json!({"times":preview_schedule(&input, 5)?})))
 }
 
@@ -131,7 +131,7 @@ async fn update(
     Json(input): Json<JobUpdate>,
 ) -> Api {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Maintenance).await?;
     job_id(&id)?;
     let next = preview_schedule(&input.schedule, 1)?.into_iter().next();
     if input.enabled && next.is_none() {
@@ -167,7 +167,7 @@ async fn run(
     Path(id): Path<String>,
 ) -> Api {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Maintenance).await?;
     job_id(&id)?;
     let guard = state
         .history

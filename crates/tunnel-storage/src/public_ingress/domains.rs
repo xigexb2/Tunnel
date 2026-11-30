@@ -37,7 +37,7 @@ impl Database {
         for host in hosts {
             query = query.bind(host);
         }
-        Ok(query.fetch_all(&self.pool).await?)
+        Ok(query.fetch_all(self.read_pool()).await?)
     }
 
     pub async fn public_domains(&self, owner: Option<&str>) -> Result<Vec<PublicDomain>> {
@@ -46,12 +46,12 @@ impl Database {
                 "SELECT host,owner FROM public_domains WHERE owner=? ORDER BY host LIMIT 500",
             ))
             .bind(owner)
-            .fetch_all(&self.pool)
+            .fetch_all(self.read_pool())
             .await?)
         } else {
             Ok(
                 sqlx::query_as("SELECT host,owner FROM public_domains ORDER BY host LIMIT 500")
-                    .fetch_all(&self.pool)
+                    .fetch_all(self.read_pool())
                     .await?,
             )
         }
@@ -62,12 +62,12 @@ impl Database {
         let count: i64 =
             sqlx::query_scalar(&self.sql("SELECT COUNT(*) FROM public_domains WHERE owner=?"))
                 .bind(owner)
-                .fetch_one(&self.pool)
+                .fetch_one(self.read_pool())
                 .await?;
         ensure!(count < 500, "账号最多登记 500 个域名");
         let affected = sqlx::query(&self.sql(
             "INSERT INTO public_domains(host,owner) SELECT ?,username FROM accounts WHERE username=?",
-        )).bind(&host).bind(owner).execute(&self.pool).await?.rows_affected();
+        )).bind(&host).bind(owner).execute(&mut *self.write_connection().await?).await?.rows_affected();
         ensure!(affected == 1, "目标账号不存在");
         Ok(PublicDomain {
             host,
@@ -81,7 +81,7 @@ impl Database {
         Ok(
             sqlx::query(&self.sql("DELETE FROM public_domains WHERE host=?"))
                 .bind(host)
-                .execute(&self.pool)
+                .execute(&mut *self.write_connection().await?)
                 .await?
                 .rows_affected()
                 == 1,

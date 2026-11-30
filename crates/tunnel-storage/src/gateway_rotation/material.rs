@@ -85,7 +85,7 @@ impl Database {
         .bind(installation)
         .bind(nonce)
         .bind(current_digest)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?
         .rows_affected();
         if selected != 1 {
@@ -97,7 +97,7 @@ impl Database {
              WHERE id=? AND revision=? AND status IN ('queued','preparing','verifying')",
         ))
         .bind(candidate_digest).bind(tunnel_pki::now()).bind(&operation.id).bind(operation.revision)
-        .execute(&mut *tx).await?.rows_affected();
+        .execute(&mut **tx).await?.rows_affected();
         if recorded != 1 {
             return Ok(false);
         }
@@ -118,7 +118,7 @@ impl Database {
         .bind(request.resource)
         .bind(request.actor)
         .bind(request.request_key)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         let existing = if existing.is_some() {
             existing
@@ -127,7 +127,7 @@ impl Database {
                 "SELECT * FROM material_rotations WHERE resource=? AND status IN \
                  ('queued','preparing','verifying','waiting_external') ORDER BY updated_at,id LIMIT 1",
             ))
-            .bind(request.resource).fetch_optional(&mut *tx).await?
+            .bind(request.resource).fetch_optional(&mut **tx).await?
         };
         if let Some(existing) = existing {
             let id = (existing.action == request.action
@@ -147,7 +147,7 @@ impl Database {
         ))
         .bind(&id).bind(request.resource).bind(request.action).bind(request.actor)
         .bind(request.request_key).bind(request.source).bind(request.expected_generation)
-        .bind(tunnel_pki::now()).execute(&mut *tx).await?;
+        .bind(tunnel_pki::now()).execute(&mut **tx).await?;
         tx.commit().await?;
         Ok(Some(id))
     }
@@ -156,7 +156,7 @@ impl Database {
         Ok(sqlx::query_as(
             "SELECT * FROM material_rotations ORDER BY updated_at DESC,id DESC LIMIT 32",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -164,7 +164,7 @@ impl Database {
         Ok(
             sqlx::query_as(&self.sql("SELECT * FROM material_rotations WHERE id=?"))
                 .bind(id)
-                .fetch_optional(&self.pool)
+                .fetch_optional(self.read_pool())
                 .await?,
         )
     }
@@ -183,7 +183,7 @@ impl Database {
         .bind(tunnel_pki::now())
         .bind(&operation.id)
         .bind(operation.revision)
-        .execute(&self.pool)
+        .execute(&mut *self.write_connection().await?)
         .await?
         .rows_affected();
         Ok(changed == 1)
@@ -195,7 +195,7 @@ impl Database {
              ('queued','preparing','verifying','waiting_external') ORDER BY updated_at,id LIMIT 1",
         ))
         .bind(resource)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?;
         let Some(mut operation) = operation else {
             return Ok(None);
@@ -224,7 +224,7 @@ impl Database {
              AND NOT EXISTS (SELECT 1 FROM device_revocations r WHERE r.device=c.device) \
              ORDER BY c.fingerprint LIMIT 64",
         ))
-        .bind(after).bind(tunnel_pki::now()).fetch_all(&self.pool).await?;
+        .bind(after).bind(tunnel_pki::now()).fetch_all(self.read_pool()).await?;
         rows.iter()
             .map(|row| Ok((row.try_get("fingerprint")?, crate::row::utf8(row, "chain")?)))
             .collect()
@@ -244,7 +244,7 @@ impl Database {
         .bind(progress.status).bind(progress.target).bind(progress.cursor)
         .bind(progress.scanned).bind(progress.changed).bind(progress.code)
         .bind(tunnel_pki::now()).bind(&operation.id).bind(operation.revision)
-        .execute(&self.pool).await?.rows_affected();
+        .execute(&mut *self.write_connection().await?).await?.rows_affected();
         Ok(changed == 1)
     }
 }

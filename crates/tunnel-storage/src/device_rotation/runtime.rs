@@ -8,7 +8,7 @@ use std::sync::Arc;
 impl Database {
     /// 完成双向 TLS 并发送控制请求后，证明设备已持有候选私钥。
     pub async fn confirm_device_identity(&self, device: &str, certificate: &str) -> Result<i64> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.ensure_device_usable(&mut tx, device).await?;
         let now = pki::now();
@@ -35,7 +35,7 @@ impl Database {
         );
         let changed = sqlx::query(&self.sql("UPDATE device_identities SET generation=?,fingerprint=?,expires_at=? WHERE device=? AND generation=? AND fingerprint=?"))
             .bind(op.target_generation).bind(certificate).bind(expires).bind(device)
-            .bind(current.generation).bind(&current.fingerprint).execute(&mut *tx).await?.rows_affected();
+            .bind(current.generation).bind(&current.fingerprint).execute(&mut **tx).await?.rows_affected();
         ensure!(changed == 1, "活动证书代次已变化");
         let drain_until = (now + DRAIN_SECONDS).min(current.expires_at);
         let status = if drain_until > now {
@@ -44,7 +44,7 @@ impl Database {
             "succeeded"
         };
         sqlx::query(&self.sql("UPDATE device_rotation_operations SET status=?,updated_at=?,drain_until=?,error=NULL WHERE id=?"))
-            .bind(status).bind(now).bind(drain_until).bind(&op.id).execute(&mut *tx).await?;
+            .bind(status).bind(now).bind(drain_until).bind(&op.id).execute(&mut **tx).await?;
         self.audit_rotation(
             &mut tx,
             device,
@@ -69,7 +69,7 @@ impl Database {
              COALESCE((SELECT o.updated_at FROM device_rotation_operations o WHERE o.device=i.device AND o.status IN ('waiting_client','verifying','draining','needs_attention') LIMIT 1),0) \
              FROM device_identities i JOIN devices d ON d.id=i.device LEFT JOIN device_rotation_policies p ON p.device=i.device \
              WHERE i.device=? AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=i.device)",
-        )).bind(device).fetch_one(&self.pool).await?;
+        )).bind(device).fetch_one(self.read_pool()).await?;
         ensure!(
             fingerprint == certificate && expires > now,
             "控制证书已退出活动代次"
@@ -77,7 +77,7 @@ impl Database {
         if requested == 0 && legacy == 0 && (enabled == 0 || expires - now > renew_before) {
             return Ok(None);
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.ensure_device_usable(&mut tx, device).await?;
         let now = pki::now();
@@ -94,7 +94,7 @@ impl Database {
         let policy = self.policy(&mut tx, device).await?;
         let legacy = sqlx::query(&self.sql("UPDATE devices SET rotate=0 WHERE id=? AND rotate=1"))
             .bind(device)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?
             .rows_affected()
             == 1;
@@ -103,7 +103,7 @@ impl Database {
                 let owner: String =
                     sqlx::query_scalar(&self.sql("SELECT owner FROM device_owners WHERE device=?"))
                         .bind(device)
-                        .fetch_one(&mut *tx)
+                        .fetch_one(&mut **tx)
                         .await?;
                 Some(
                     self.new_rotation(&mut tx, device, &identity, Some(&owner), now)
@@ -150,11 +150,11 @@ impl Database {
             .bind(device)
             .bind(old)
             .bind(pki::now())
-            .fetch_one(&self.pool)
+            .fetch_one(self.read_pool())
             .await?;
         let old_chain = crate::row::utf8(&old_chain, "chain")?;
         let op = {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             self.lock_device(&mut tx, device).await?;
             let op = self
                 .validate_renewal(&mut tx, device, old, operation_id)
@@ -175,7 +175,7 @@ impl Database {
         })
         .await??;
         let fingerprint = pki::fingerprint(pki::certificates(&chain)?[0].as_ref());
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.lock_device(&mut tx, device).await?;
         let latest = self
             .validate_renewal(&mut tx, device, old, Some(Uuid::parse_str(&op.id)?))
@@ -200,10 +200,10 @@ impl Database {
         .bind(&hash)
         .bind(&chain)
         .bind(expires)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         sqlx::query(&self.sql("UPDATE device_rotation_operations SET status='verifying',candidate_fingerprint=?,candidate_expires=?,updated_at=? WHERE id=? AND status='waiting_client'"))
-            .bind(fingerprint).bind(expires).bind(now).bind(&latest.id).execute(&mut *tx).await?;
+            .bind(fingerprint).bind(expires).bind(now).bind(&latest.id).execute(&mut **tx).await?;
         self.audit_rotation(
             &mut tx,
             device,

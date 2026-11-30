@@ -23,11 +23,13 @@ pub mod metrics;
 pub mod notification_metrics;
 pub use managed_visitors::{VisitorLease, VisitorLife};
 mod p2p;
+mod route_lifecycle;
 mod route_quota;
 mod snapshot;
 mod work;
 pub use device_uses::DeviceUse;
 pub use p2p::{P2pFailedAttempt, P2pFailure, P2pMetrics, P2pPath, P2pProbePair, P2pProbeStage};
+pub use route_lifecycle::{RouteUse, VisitorRoute};
 pub use route_quota::RouteQuota;
 pub use snapshot::{SnapshotError, SnapshotExchange};
 pub use tunnel_protocol::relay_protocol::{RelayProtocol, RelayProtocols};
@@ -38,6 +40,8 @@ type Routes = HashMap<String, HashMap<String, Route>>;
 #[derive(Default)]
 struct Route {
     cancel: watch::Sender<()>,
+    admission: watch::Sender<()>,
+    drains: Vec<route_lifecycle::Drain>,
     traffic: Arc<Traffic>,
     bandwidth: Arc<tunnel_transport::bandwidth::BandwidthLimiter>,
     visitors: HashMap<String, watch::Sender<()>>,
@@ -57,28 +61,6 @@ impl Route {
             datagrams_down: read(&traffic.datagrams_down),
             p2p: traffic.p2p.snapshot(),
             bandwidth: self.bandwidth.limits(),
-        }
-    }
-}
-
-/// 单设备撤销与整条映射停用分别通知已有会话。
-#[derive(Clone)]
-pub struct VisitorRoute {
-    route: watch::Receiver<()>,
-    visitor: watch::Receiver<()>,
-}
-
-impl VisitorRoute {
-    /// 检查持有的映射及设备授权是否仍有效，不消费取消信号。
-    pub fn is_current(&self) -> bool {
-        matches!(self.route.has_changed(), Ok(false))
-            && matches!(self.visitor.has_changed(), Ok(false))
-    }
-
-    pub async fn cancelled(&mut self) {
-        tokio::select! {
-            _ = self.route.changed() => (),
-            _ = self.visitor.changed() => (),
         }
     }
 }
@@ -164,95 +146,6 @@ impl State {
             .entry(owner.to_owned())
             .or_default()
             .clone()
-    }
-
-    /// 持有映射读锁时登记连接，并获取该映射的计数器。
-    pub async fn watch_route(
-        &self,
-        owner: &str,
-        path: &str,
-    ) -> (watch::Receiver<()>, Arc<Traffic>) {
-        let mut routes = self.routes.lock().await;
-        let route = routes
-            .entry(owner.to_owned())
-            .or_default()
-            .entry(path.to_owned())
-            .or_default();
-        (route.cancel.subscribe(), route.traffic.clone())
-    }
-
-    /// 持有映射读锁时登记已认证访问设备，避免错过刚提交的撤销。
-    pub async fn watch_visitor_route(
-        &self,
-        owner: &str,
-        path: &str,
-        device: &str,
-    ) -> (VisitorRoute, Arc<Traffic>) {
-        let mut routes = self.routes.lock().await;
-        let route = routes
-            .entry(owner.to_owned())
-            .or_default()
-            .entry(path.to_owned())
-            .or_default();
-        if !route.visitors.contains_key(device) {
-            route
-                .visitors
-                .retain(|_, sender| sender.receiver_count() != 0);
-        }
-        let visitor = route
-            .visitors
-            .entry(device.to_owned())
-            .or_default()
-            .subscribe();
-        (
-            VisitorRoute {
-                route: route.cancel.subscribe(),
-                visitor,
-            },
-            route.traffic.clone(),
-        )
-    }
-
-    /// 仅结束被撤销设备的存量会话，同一映射的其他访问设备继续运行。
-    pub async fn stop_visitor_route(&self, owner: &str, path: &str, device: &str) {
-        if let Some(route) = self
-            .routes
-            .lock()
-            .await
-            .get_mut(owner)
-            .and_then(|routes| routes.get_mut(path))
-        {
-            route.visitors.remove(device);
-        }
-    }
-
-    /// 停用仅中止已登记的连接，同一路径重新启用后继续累计。
-    pub async fn stop_route(&self, owner: &str, path: &str) {
-        self.stop_routes(owner, [path]).await;
-    }
-
-    /// 在同一临界区内撤销一组映射的连接。
-    pub async fn stop_routes<'a>(&self, owner: &str, paths: impl IntoIterator<Item = &'a str>) {
-        let routes = self.routes.lock().await;
-        if let Some(routes) = routes.get(owner) {
-            for path in paths {
-                if let Some(route) = routes.get(path) {
-                    route.cancel.send_replace(());
-                    route.traffic.p2p.clear();
-                }
-            }
-        }
-    }
-
-    /// 删除映射时释放统计。同名新映射从零开始。
-    pub async fn forget_route(&self, owner: &str, path: &str) {
-        let mut routes = self.routes.lock().await;
-        if let Some(by_path) = routes.get_mut(owner) {
-            by_path.remove(path);
-            if by_path.is_empty() {
-                routes.remove(owner);
-            }
-        }
     }
 
     /// 仅返回当前账号已访问过的路径，无流量的映射由调用方显示零值。

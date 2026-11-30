@@ -61,7 +61,7 @@ impl Database {
         .bind(&rule.owner)
         .bind(&rule.id)
         .bind(limit.clamp(1, 100))
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 }

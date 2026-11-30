@@ -21,6 +21,7 @@ pub(super) mod plan;
 pub(crate) mod quota;
 pub(crate) mod relay;
 mod reservations;
+mod rollback;
 
 pub(super) use activation::{delete_mapping, toggle};
 pub(super) use creation::create_mapping;

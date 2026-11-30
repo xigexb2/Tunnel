@@ -59,7 +59,7 @@ impl Database {
              ON b.owner=r.owner AND b.path=r.path",
         ))
         .bind(owner)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?;
         let mut providers: HashMap<String, Vec<String>> = HashMap::new();
         for (path, provider) in rows {

@@ -81,7 +81,7 @@ impl Database {
                 && records.iter().all(|record| record.occurred_at >= 0),
             "设备日志批次格式无效"
         );
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_traffic_write().await?;
         let lock = match self.backend {
             Backend::Mysql => {
                 "INSERT INTO device_log_heads(device,latest_cursor) VALUES(?,0) \
@@ -94,7 +94,7 @@ impl Database {
         };
         sqlx::query(&self.sql(lock))
             .bind(device)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         let batch_id = batch_id.to_string();
         let received = sqlx::query_scalar::<_, i64>(
@@ -102,7 +102,7 @@ impl Database {
         )
         .bind(device)
         .bind(&batch_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         if received.is_some() {
             tx.commit().await?;
@@ -112,7 +112,7 @@ impl Database {
             &self.sql("SELECT latest_cursor FROM device_log_heads WHERE device=?"),
         )
         .bind(device)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         let mut rows = Vec::with_capacity(records.len() + 1);
         if dropped > 0 {
@@ -145,7 +145,7 @@ impl Database {
                 .bind(event)
                 .bind(level)
                 .bind(dropped)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
         }
         self.finish_device_logs(&mut tx, device, &batch_id, end)

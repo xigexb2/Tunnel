@@ -17,6 +17,20 @@ pub(super) fn register(document: &mut Value) {
     let name = object(&["name"], json!({"name":{"type":"string"}}));
     let roles = json!({"type":"string","enum":["editor","viewer"]});
     let paths = &mut document["paths"];
+    paths["/accounts"] = json!({
+        "get":Access::AdminRead.operation("listAccounts", "列出平台用户账号", &[], None, array("Account")),
+        "post":Access::AdminWrite.operation("createAccount", "创建平台账号并要求首次登录改密", &[], Some(object(
+            &["username","role","password"],json!({
+                "username":{"type":"string","pattern":"^[a-z0-9_-]{3,40}$"},
+                "role":{"type":"string","enum":["maintainer","operator","viewer"]},"password":password
+            })
+        )),reference("Account"))
+    });
+    paths["/password"] = json!({"post":Access::AccountWrite.operation("changePassword", "修改当前登录账号密码并使旧会话失效", &[], Some(object(
+        &["current","password"],json!({"current":password,"password":password})
+    )),reference("Ok"))});
+    paths["/password"]["post"]["description"] =
+        json!("需要登录会话。首次登录待改密的账号也可调用。");
     paths["/projects"] = json!({
         "get":Access::AccountRead.operation("listProjects", "列出可访问项目", &[], None, array("Project")),
         "post":Access::AccountWrite.operation("createProject", "创建项目", &[], Some(name), reference("Project"))
@@ -39,7 +53,7 @@ pub(super) fn register(document: &mut Value) {
     paths["/accounts/{username}"] = json!({
         "patch":Access::AdminWrite.operation("setAccountAccess", "按版本调整账号授权或重置密码", &[username], Some(object(
             &["expected_revision","password"], json!({"expected_revision":reference("Decimal"),"password":password,
-                "enabled":nullable("boolean"),"role":{"enum":["admin","operator","viewer",null]},
+                "enabled":nullable("boolean"),"role":{"enum":["maintainer","operator","viewer",null]},
                 "reset_password":{"type":["string","null"],"format":"password","writeOnly":true}})
         )), reference("Account"))
     });

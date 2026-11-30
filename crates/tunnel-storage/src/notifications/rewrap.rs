@@ -47,7 +47,7 @@ impl Database {
         )
         .bind(after_id.unwrap_or_default())
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?;
         let mut batch = RewrapBatch {
             active_key_id: cipher.active_id().to_owned(),
@@ -72,7 +72,7 @@ impl Database {
                 "UPDATE notification_channels SET sealed_config=? WHERE owner=? AND id=? AND revision=? AND sealed_config=?",
             ))
             .bind(sealed).bind(row.owner).bind(row.id).bind(row.revision).bind(row.sealed_config)
-            .execute(&self.pool)
+            .execute(&mut *self.write_connection().await?)
             .await?
             .rows_affected();
             if changed == 1 {

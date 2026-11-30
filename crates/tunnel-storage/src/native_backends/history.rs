@@ -21,7 +21,7 @@ impl Database {
         ))
         .bind(owner)
         .bind(resource)
-        .fetch_one(&self.pool)
+        .fetch_one(self.read_pool())
         .await?;
         revision.checked_add(1).context("原生负载组配置版本耗尽")
     }
@@ -32,7 +32,7 @@ impl Database {
              ORDER BY e.happened_at,e.operation_id LIMIT 128",
         );
         Ok(sqlx::query_as(&self.adapt_sql(&query))
-            .fetch_all(&self.pool)
+            .fetch_all(self.read_pool())
             .await?)
     }
 

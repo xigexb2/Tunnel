@@ -83,16 +83,16 @@ pub(super) fn register(document: &mut Value) {
     let paths = &mut document["paths"];
     paths["/history/traffic"] = json!({"get":Access::Read.operation("trafficHistory", "按时间窗口及资源维度查询流量", &filters, None, reference("TrafficReport"))});
     paths["/history/traffic.csv"] = json!({"get":export});
-    paths["/jobs"] = json!({"get":Access::AdminRead.operation("listJobs", "列出维护任务", &[], None, array("OperationJob"))});
-    paths["/jobs/runs"] = json!({"get":Access::AdminRead.operation("listJobRuns", "查询最近维护任务执行记录", &[], None, array("JobRun"))});
-    paths["/jobs/preview"] = json!({"post":Access::AdminWrite.operation("previewJobSchedule", "预览维护任务的五次执行时间", &[], Some(
+    paths["/jobs"] = json!({"get":Access::MaintenanceRead.operation("listJobs", "列出维护任务", &[], None, array("OperationJob"))});
+    paths["/jobs/runs"] = json!({"get":Access::MaintenanceRead.operation("listJobRuns", "查询最近维护任务执行记录", &[], None, array("JobRun"))});
+    paths["/jobs/preview"] = json!({"post":Access::MaintenanceWrite.operation("previewJobSchedule", "预览维护任务的五次执行时间", &[], Some(
         object(&["cron","timezone"],json!({"cron":{"type":"string"},"timezone":{"type":"string"}}))
     ), object(&["times"],json!({"times":{"type":"array","items":int}})))});
-    paths["/jobs/{id}"] = json!({"put":Access::AdminWrite.operation("updateJob", "按版本更新维护任务", std::slice::from_ref(&job), Some(
+    paths["/jobs/{id}"] = json!({"put":Access::MaintenanceWrite.operation("updateJob", "按版本更新维护任务", std::slice::from_ref(&job), Some(
         object(&["cron","timezone","enabled","revision"],json!({"cron":{"type":"string"},"timezone":{"type":"string"},
             "enabled":{"type":"boolean"},"revision":int}))
     ), object(&["updated"],json!({"updated":{"type":"boolean"}})))});
-    paths["/jobs/{id}/run"] = json!({"post":Access::AdminWrite.operation("runJob", "立即执行维护任务", &[job], None, reference("JobRun"))});
+    paths["/jobs/{id}/run"] = json!({"post":Access::MaintenanceWrite.operation("runJob", "立即执行维护任务", &[job], None, reference("JobRun"))});
     let schemas = &mut document["components"]["schemas"];
     schemas["TrafficReport"] = object(
         &[

@@ -59,6 +59,13 @@ async fn update_account(
     if input.enabled.is_none() && input.role.is_none() && input.reset_password.is_none() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择修改的账号属性"));
     }
+    if input
+        .role
+        .as_deref()
+        .is_some_and(|role| !matches!(role, "maintainer" | "operator" | "viewer"))
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "账号角色无效"));
+    }
     // 即使请求中途断开，也要完成已提交状态的会话撤销。
     tokio::spawn(async move {
         let _permit = state.login_gate.try_acquire().map_err(rate_limited)?;

@@ -26,7 +26,7 @@ impl Database {
             "SELECT path,group_id FROM ingress_security_bindings WHERE owner=? ORDER BY path",
         ))
         .bind(owner)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -45,7 +45,7 @@ impl Database {
         )
         .bind(owner)
         .bind(path)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         let previous = previous.as_deref();
         // 已有绑定的换组和解绑都必须确认原组，避免覆盖同时生效的保护。
@@ -56,7 +56,7 @@ impl Database {
             return Ok(BindingChange::Conflict);
         }
         if let (Some(id), Some(expected)) = (previous, previous_group_revision) {
-            let Some(group) = self.read_security_group(&mut *tx, owner, id).await? else {
+            let Some(group) = self.read_security_group(&mut **tx, owner, id).await? else {
                 return Ok(BindingChange::GroupMissing);
             };
             if group.revision()? != expected {
@@ -67,7 +67,7 @@ impl Database {
             return Ok(BindingChange::Unchanged);
         }
         let access = if let Some(id) = group_id {
-            let Some(group) = self.read_security_group(&mut *tx, owner, id).await? else {
+            let Some(group) = self.read_security_group(&mut **tx, owner, id).await? else {
                 return Ok(BindingChange::GroupMissing);
             };
             if !group.config.enabled {
@@ -91,7 +91,7 @@ impl Database {
                 .bind(owner)
                 .bind(path)
                 .bind(id)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
                 "security_group_bind"
             } else {
@@ -128,7 +128,7 @@ impl Database {
         let removed = sqlx::query(&self.sql(statement))
             .bind(owner)
             .bind(key)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?
             .rows_affected()
             == 1;
@@ -167,7 +167,7 @@ impl Database {
         ))
         .bind(owner)
         .bind(path)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?;
         group
             .map(|group| AccessPolicy::compile(&group.config))

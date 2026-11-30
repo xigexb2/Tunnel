@@ -43,7 +43,7 @@ impl Database {
             .await?;
         let found: Option<String> = sqlx::query_scalar(&self.sql(
             "SELECT a.username FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
-             WHERE a.username=? AND a.role IN ('admin','operator','project') AND COALESCE(s.enabled,1)=1",
+             WHERE a.username=? AND a.role IN ('admin','maintainer','operator','project') AND COALESCE(s.enabled,1)=1",
         )).bind(owner).fetch_optional(&mut **tx).await?;
         ensure!(found.is_some(), "设备所属账号当前禁止接入");
         Ok(())
@@ -52,7 +52,7 @@ impl Database {
     pub async fn device_admission_blocked(&self, device: &str) -> Result<bool> {
         let blocked: i64 = sqlx::query_scalar(&self.sql(BLOCKED))
             .bind(device)
-            .fetch_one(&self.pool)
+            .fetch_one(self.read_pool())
             .await?;
         Ok(blocked != 0)
     }
@@ -78,7 +78,7 @@ impl Database {
         ))
         .bind(owner)
         .bind(device)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.read_pool())
         .await?;
         Ok(access.map(|(enabled, revision, revoked)| DeviceAccess {
             enabled: enabled != 0,
@@ -93,14 +93,14 @@ impl Database {
         device: &str,
         update: DeviceAccessUpdate<'_>,
     ) -> Result<AccessChange<DeviceAccess>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.lock_device(&mut tx, device).await?;
         let found: Option<String> = sqlx::query_scalar(
             &self.sql("SELECT device FROM device_owners WHERE owner=? AND device=?"),
         )
         .bind(owner)
         .bind(device)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         if found.is_none() {
             return Ok(AccessChange::Missing);
@@ -109,7 +109,7 @@ impl Database {
             &self.sql("SELECT revoked_at FROM device_revocations WHERE device=?"),
         )
         .bind(device)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         if revoked.is_some() {
             return Ok(AccessChange::Protected);
@@ -118,7 +118,7 @@ impl Database {
             &self.sql("SELECT revision FROM device_access_state WHERE device=?"),
         )
         .bind(device)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         let revision = access.unwrap_or(0);
         if revision != update.expected_revision {
@@ -132,7 +132,7 @@ impl Database {
             .bind(i64::from(update.enabled))
             .bind(revision)
             .bind(device)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         } else {
             sqlx::query(
@@ -141,7 +141,7 @@ impl Database {
             .bind(device)
             .bind(i64::from(update.enabled))
             .bind(revision)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
         let action = if update.enabled {

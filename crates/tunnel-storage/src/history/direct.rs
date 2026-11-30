@@ -54,7 +54,7 @@ struct Delta {
 
 impl Database {
     pub async fn open_direct_transfer(&self, transfer: &DirectTransfer<'_>) -> Result<()> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_traffic_write().await?;
         let statement = match self.backend {
             Backend::Mysql => {
                 "INSERT IGNORE INTO flow_direct_transfers(access_id,owner,device,started_at,bytes_up,bytes_down,finished) VALUES(?,?,?,?,0,0,0)"
@@ -68,7 +68,7 @@ impl Database {
             .bind(transfer.owner)
             .bind(transfer.provider)
             .bind(transfer.started_at)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         if inserted.rows_affected() == 0 {
             return Ok(());
@@ -97,14 +97,14 @@ impl Database {
         final_sample: bool,
     ) -> Result<()> {
         let id = transfer.access_id.to_string();
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_traffic_write().await?;
         let row: Cursor = sqlx::query_as(&self.sql(
             "SELECT started_at,bytes_up,bytes_down,finished FROM flow_direct_transfers WHERE access_id=? AND owner=? AND device=?",
         ))
         .bind(&id)
         .bind(transfer.owner)
         .bind(transfer.provider)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         ensure!(row.started_at == transfer.started_at, "直连流量会话不匹配");
         if row.finished != 0 {
@@ -132,7 +132,7 @@ impl Database {
         .bind(transfer.provider)
         .bind(row.bytes_up)
         .bind(row.bytes_down)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         ensure!(changed.rows_affected() == 1, "直连流量上报存在并发写入");
         let delta = Delta {
@@ -244,7 +244,7 @@ impl Database {
             ids.push_bind(id);
         }
         ids.push_unseparated(")");
-        execute(&mut statement, self, &self.pool).await
+        execute(&mut statement, self, &mut *self.traffic_connection().await?).await
     }
 }
 

@@ -12,7 +12,7 @@ pub enum RotationAction {
 impl Database {
     /// 查询当前设备的证书、策略与最近 50 次轮换。
     pub async fn device_rotation(&self, owner: &str, device: &str) -> Mutation<DeviceRotationView> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.owner_matches(&mut tx, owner, device).await?;
         let now = pki::now();
@@ -22,7 +22,7 @@ impl Database {
         let policy = self.policy(&mut tx, device).await?;
         let operations = sqlx::query_as::<_, DeviceRotation>(&self.sql(
             "SELECT * FROM device_rotation_operations WHERE device=? ORDER BY created_at DESC,updated_at DESC,id DESC LIMIT 50",
-        )).bind(device).fetch_all(&mut *tx).await?;
+        )).bind(device).fetch_all(&mut **tx).await?;
         tx.commit().await?;
         Ok(DeviceRotationView {
             generation: identity.as_ref().map_or(0, |id| id.generation),
@@ -51,7 +51,7 @@ impl Database {
                 "提前续期时长需在 3600 至 82800 秒之间",
             ));
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.owner_matches(&mut tx, owner, device).await?;
         self.ensure_manageable(&mut tx, device).await?;
@@ -63,15 +63,15 @@ impl Database {
         let version = expected + 1;
         if expected == 0 {
             sqlx::query(&self.sql("INSERT INTO device_rotation_policies (enabled,renew_before_seconds,version,device) VALUES(?,?,?,?)"))
-                .bind(enabled).bind(renew_before_seconds).bind(version).bind(device).execute(&mut *tx).await?;
+                .bind(enabled).bind(renew_before_seconds).bind(version).bind(device).execute(&mut **tx).await?;
         } else {
             sqlx::query(&self.sql("UPDATE device_rotation_policies SET enabled=?,renew_before_seconds=?,version=? WHERE device=? AND version=?"))
-                .bind(enabled).bind(renew_before_seconds).bind(version).bind(device).bind(expected).execute(&mut *tx).await?;
+                .bind(enabled).bind(renew_before_seconds).bind(version).bind(device).bind(expected).execute(&mut **tx).await?;
         }
         if enabled == 0 {
             let now = pki::now();
             sqlx::query(&self.sql("UPDATE device_rotation_operations SET status='cancelled',updated_at=?,error='自动轮换策略已关闭' WHERE device=? AND source='automatic' AND status='waiting_client'"))
-                .bind(now).bind(device).execute(&mut *tx).await?;
+                .bind(now).bind(device).execute(&mut **tx).await?;
         }
         self.audit_rotation(&mut tx, device, version, "device_rotate_policy", "saved")
             .await?;
@@ -91,7 +91,7 @@ impl Database {
         expected: Option<i64>,
         key: Option<Uuid>,
     ) -> Mutation<DeviceRotation> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.owner_matches(&mut tx, owner, device).await?;
         self.ensure_manageable(&mut tx, device).await?;
@@ -102,7 +102,7 @@ impl Database {
         if let Some(key) = &key {
             let existing = sqlx::query_as::<_, DeviceRotation>(&self.sql(
                 "SELECT o.* FROM device_rotation_requests r JOIN device_rotation_operations o ON o.id=r.operation_id WHERE r.device=? AND r.request_key=?",
-            )).bind(device).bind(key).fetch_optional(&mut *tx).await?;
+            )).bind(device).bind(key).fetch_optional(&mut **tx).await?;
             if let Some(existing) = existing {
                 if expected.is_some_and(|expected| existing.expected_generation != expected) {
                     return Err(DeviceRotationError::Conflict(
@@ -134,7 +134,7 @@ impl Database {
         };
         if let Some(key) = key {
             sqlx::query(&self.sql("INSERT INTO device_rotation_requests (device,request_key,operation_id,expected_generation) VALUES (?,?,?,?)"))
-                .bind(device).bind(key).bind(&op.id).bind(identity.generation).execute(&mut *tx).await?;
+                .bind(device).bind(key).bind(&op.id).bind(identity.generation).execute(&mut **tx).await?;
         }
         tx.commit().await?;
         Ok(op.with_actions(Some(&identity), now))
@@ -148,7 +148,7 @@ impl Database {
         operation: &str,
         action: RotationAction,
     ) -> Mutation<DeviceRotation> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.owner_matches(&mut tx, owner, device).await?;
         self.ensure_manageable(&mut tx, device).await?;
@@ -163,7 +163,7 @@ impl Database {
         match action {
             RotationAction::Cancel if op.can_cancel => {
                 sqlx::query(&self.sql("UPDATE device_rotation_operations SET status='cancelled',updated_at=? WHERE id=? AND status='waiting_client'"))
-                    .bind(now).bind(&op.id).execute(&mut *tx).await?;
+                    .bind(now).bind(&op.id).execute(&mut **tx).await?;
                 op.status = "cancelled".to_owned();
                 op.updated_at = now;
                 self.audit_rotation(

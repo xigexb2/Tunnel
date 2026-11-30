@@ -11,7 +11,7 @@ impl Database {
                 .sql("SELECT * FROM notification_channels WHERE owner=? ORDER BY name,id LIMIT 32"),
         )
         .bind(owner)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 
@@ -24,7 +24,7 @@ impl Database {
             sqlx::query_as(&self.sql("SELECT * FROM notification_channels WHERE owner=? AND id=?"))
                 .bind(owner)
                 .bind(id)
-                .fetch_optional(&self.pool)
+                .fetch_optional(self.read_pool())
                 .await?,
         )
     }
@@ -36,12 +36,12 @@ impl Database {
             &self.sql("SELECT COUNT(*) FROM notification_channels WHERE owner=?"),
         )
         .bind(&channel.owner)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         ensure!(count < MAX_CHANNELS, NotificationStoreError::Capacity);
         sqlx::query(&self.sql("INSERT INTO notification_channels (id,owner,name,kind,sealed_config,enabled,revision,next_send_at,next_test_at) VALUES(?,?,?,?,?,?,1,0,0)"))
             .bind(&channel.id).bind(&channel.owner).bind(&channel.name).bind(&channel.kind)
-            .bind(&channel.sealed_config).bind(channel.enabled).execute(&mut *tx).await.map_err(classify)?;
+            .bind(&channel.sealed_config).bind(channel.enabled).execute(&mut **tx).await.map_err(classify)?;
         self.notification_audit(
             &mut tx,
             &channel.owner,
@@ -60,7 +60,7 @@ impl Database {
         let changed = sqlx::query(&self.sql("UPDATE notification_channels SET name=?,kind=?,sealed_config=?,enabled=?,revision=revision+1 WHERE owner=? AND id=? AND revision=?"))
             .bind(&channel.name).bind(&channel.kind).bind(&channel.sealed_config).bind(channel.enabled)
             .bind(&channel.owner).bind(&channel.id).bind(channel.revision)
-            .execute(&mut *tx).await.map_err(classify)?.rows_affected() == 1;
+            .execute(&mut **tx).await.map_err(classify)?.rows_affected() == 1;
         if changed {
             self.notification_audit(
                 &mut tx,
@@ -84,7 +84,7 @@ impl Database {
         let mut tx = self.lock_notifications().await?;
         let changed = sqlx::query(&self.sql("DELETE FROM notification_channels WHERE owner=? AND id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM notification_rule_channels WHERE owner=? AND channel_id=?)"))
             .bind(owner).bind(id).bind(revision).bind(owner).bind(id)
-            .execute(&mut *tx).await.map_err(classify)?.rows_affected() == 1;
+            .execute(&mut **tx).await.map_err(classify)?.rows_affected() == 1;
         if changed {
             self.notification_audit(&mut tx, owner, "channel_delete", id, tunnel_pki::now())
                 .await?;
@@ -101,7 +101,7 @@ impl Database {
              WHERE r.owner=? ORDER BY r.name,r.id,c.channel_id LIMIT 800",
         ))
         .bind(owner)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?;
         load_alert_rules(rows)
     }
@@ -115,7 +115,7 @@ impl Database {
         ))
         .bind(owner)
         .bind(id)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?;
         Ok(load_alert_rules(rows)?.pop())
     }
@@ -126,13 +126,13 @@ impl Database {
         let count: i64 =
             sqlx::query_scalar(&self.sql("SELECT COUNT(*) FROM notification_rules WHERE owner=?"))
                 .bind(&rule.owner)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?;
         ensure!(count < MAX_RULES, NotificationStoreError::Capacity);
         sqlx::query(&self.sql("INSERT INTO notification_rules (id,owner,name,event_type,severity,resource,enabled,fire_after_secs,recover_after_secs,mute_until,revision) VALUES(?,?,?,?,?,?,?,?,?,?,1)"))
             .bind(&rule.id).bind(&rule.owner).bind(&rule.name).bind(&rule.event_type).bind(&rule.severity)
             .bind(&rule.resource).bind(rule.enabled).bind(rule.fire_after_secs)
-            .bind(rule.recover_after_secs).bind(rule.mute_until).execute(&mut *tx).await.map_err(classify)?;
+            .bind(rule.recover_after_secs).bind(rule.mute_until).execute(&mut **tx).await.map_err(classify)?;
         self.store_rule_channels(&mut tx, rule).await?;
         self.store_rule_policy(&mut tx, rule).await?;
         self.notification_audit(
@@ -153,7 +153,7 @@ impl Database {
         let changed = sqlx::query(&self.sql("UPDATE notification_rules SET name=?,event_type=?,severity=?,resource=?,enabled=?,fire_after_secs=?,recover_after_secs=?,mute_until=?,revision=revision+1 WHERE owner=? AND id=? AND revision=?"))
             .bind(&rule.name).bind(&rule.event_type).bind(&rule.severity).bind(&rule.resource)
             .bind(rule.enabled).bind(rule.fire_after_secs).bind(rule.recover_after_secs).bind(rule.mute_until)
-            .bind(&rule.owner).bind(&rule.id).bind(rule.revision).execute(&mut *tx).await.map_err(classify)?
+            .bind(&rule.owner).bind(&rule.id).bind(rule.revision).execute(&mut **tx).await.map_err(classify)?
             .rows_affected() == 1;
         if changed {
             sqlx::query(
@@ -161,7 +161,7 @@ impl Database {
             )
             .bind(&rule.owner)
             .bind(&rule.id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             self.store_rule_channels(&mut tx, rule).await?;
             self.store_rule_policy(&mut tx, rule).await?;
@@ -186,7 +186,7 @@ impl Database {
         .bind(owner)
         .bind(id)
         .bind(revision)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         if matches.is_none() {
             tx.commit().await?;
@@ -197,12 +197,12 @@ impl Database {
         )
         .bind(owner)
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         sqlx::query(&self.sql("DELETE FROM notification_rules WHERE owner=? AND id=?"))
             .bind(owner)
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         self.notification_audit(&mut tx, owner, "rule_delete", id, tunnel_pki::now())
             .await?;

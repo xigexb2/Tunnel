@@ -44,7 +44,7 @@ impl Database {
             .bind(job.enabled)
             .bind(job.next_at)
             .bind(job.revision)
-            .execute(&self.pool)
+            .execute(&mut *self.write_connection().await?)
             .await?;
         Ok(())
     }
@@ -67,7 +67,7 @@ impl Database {
     pub async fn update_job(&self, job: &OperationJob) -> Result<bool> {
         let n = sqlx::query(&self.sql("UPDATE operation_jobs SET cron=?,timezone=?,enabled=?,next_at=?,revision=revision+1 WHERE id=? AND revision=?"))
             .bind(&job.cron).bind(&job.timezone).bind(job.enabled).bind(job.next_at).bind(&job.id).bind(job.revision)
-            .execute(&self.pool).await?.rows_affected();
+            .execute(&mut *self.write_connection().await?).await?.rows_affected();
         Ok(n > 0)
     }
 
@@ -77,31 +77,31 @@ impl Database {
         run: &JobRun,
         next: Option<i64>,
     ) -> Result<bool> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_traffic_write().await?;
         if let Some(next) = next {
             let changed = sqlx::query(&self.sql("UPDATE operation_jobs SET next_at=? WHERE id=? AND enabled=1 AND revision=? AND next_at=?"))
                 .bind(next).bind(&job.id).bind(job.revision).bind(job.next_at)
-                .execute(&mut *tx).await?.rows_affected();
+                .execute(&mut **tx).await?.rows_affected();
             if changed == 0 {
                 return Ok(false);
             }
         }
         sqlx::query(&self.sql("INSERT INTO operation_job_runs(id,job_id,trigger_type,scheduled_at,started_at,finished_at,status,result_text) VALUES(?,?,?,?,?,?,?,?)"))
             .bind(&run.id).bind(&run.job_id).bind(&run.trigger_type).bind(run.scheduled_at).bind(run.started_at)
-            .bind(run.finished_at).bind(&run.status).bind(&run.result_text).execute(&mut *tx).await?;
+            .bind(run.finished_at).bind(&run.status).bind(&run.result_text).execute(&mut **tx).await?;
         tx.commit().await?;
         Ok(true)
     }
 
     pub async fn finish_job(&self, run: &JobRun) -> Result<()> {
         sqlx::query(&self.sql("UPDATE operation_job_runs SET finished_at=?,status=?,result_text=? WHERE id=? AND status='running'"))
-            .bind(run.finished_at).bind(&run.status).bind(&run.result_text).bind(&run.id).execute(&self.pool).await?;
+            .bind(run.finished_at).bind(&run.status).bind(&run.result_text).bind(&run.id).execute(&mut *self.traffic_connection().await?).await?;
         Ok(())
     }
 
     pub async fn recover_jobs(&self, now: i64) -> Result<()> {
         sqlx::query(&self.sql("UPDATE operation_job_runs SET finished_at=?,status='interrupted',result_text=? WHERE status='running'"))
-            .bind(now).bind("服务进程结束，等待下一次调度").execute(&self.pool).await?;
+            .bind(now).bind("服务进程结束，等待下一次调度").execute(&mut *self.write_connection().await?).await?;
         Ok(())
     }
 

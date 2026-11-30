@@ -105,6 +105,7 @@ pub(super) async fn visit(
     }
     let kind = request.transport();
     let (mut route, traffic) = state.watch_visitor_route(&owner, path, &device.id).await;
+    let mut admission = route.admission();
     let p2p_backoff = p2p_backoff.map(|reason| (reason, traffic.p2p_path_generation()));
     let bandwidth = state.route_bandwidth(&owner, path).await;
     let quota = state.route_quota(&owner, path).await;
@@ -132,25 +133,33 @@ pub(super) async fn visit(
         _ = grant_deadline(grant_expiry) => Ok(()),
         _ = managed_life.cancelled() => Ok(()),
         result = async {
-            if let Err(error) = hooks.admit_user(&state, &owner, (&mapping).into(), source, Some(&device.id)).await {
-                return wire::send(&mut socket, &Response::Error { message: error.to_string() }).await;
-            }
-            let (provider, mode) = match request_work(&state, &mapping, kind, udp_session, require_udp_session).await {
-                Ok(value) => value,
-                Err(error) => {
-                    traffic.record_failed_attempt();
-                    tracing::debug!(%error, "无法准备工作连接");
-                    let message = error.downcast_ref::<UdpSessionRequired>()
-                        .map_or_else(|| "内网目标当前不可用".into(), ToString::to_string);
-                    return wire::send(&mut socket, &Response::Error {
-                        message,
-                    }).await;
-                }
+            let prepared = tokio::select! {
+                biased;
+                _ = admission.changed() => return Ok(()),
+                result = async {
+                    if let Err(error) = hooks.admit_user(&state, &owner, (&mapping).into(), source, Some(&device.id)).await {
+                        wire::send(&mut socket, &Response::Error { message: error.to_string() }).await?;
+                        return Ok(None);
+                    }
+                    let (provider, mode) = match request_work(&state, &mapping, kind, udp_session, require_udp_session).await {
+                        Ok(value) => value,
+                        Err(error) => {
+                            traffic.record_failed_attempt();
+                            tracing::debug!(%error, "无法准备工作连接");
+                            let message = error.downcast_ref::<UdpSessionRequired>()
+                                .map_or_else(|| "内网目标当前不可用".into(), ToString::to_string);
+                            wire::send(&mut socket, &Response::Error { message }).await?;
+                            return Ok(None);
+                        }
+                    };
+                    let attribution = state.history.relay_traffic(&owner, &mapping.provider, provider.identity_generation, path).await;
+                    let ready = if mode == Mode::UdpSession { Response::ReadyDatagrams } else { Response::Ready };
+                    wire::send(&mut socket, &ready).await?;
+                    Ok::<_, anyhow::Error>(Some((provider, mode, attribution)))
+                } => result?,
             };
-            let attribution = state.history.relay_traffic(&owner, &mapping.provider, provider.identity_generation, path).await;
+            let Some((provider, mode, attribution)) = prepared else { return Ok(()) };
             let metrics = FlowMetrics::new(&account, &traffic, &attribution);
-            let ready = if mode == Mode::UdpSession { Response::ReadyDatagrams } else { Response::Ready };
-            wire::send(&mut socket, &ready).await?;
             if let Some((p2p, attempt, fingerprint)) = fallback {
                 p2p.relay_ready(attempt, &owner, path, &device.id, fingerprint);
             }
