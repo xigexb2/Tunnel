@@ -1,0 +1,73 @@
+//! 进程内运行统计汇总，不读取持久化报表
+
+use super::State;
+use std::sync::atomic::Ordering;
+
+/// 网关级快照，仅保留固定数量的指标，不暴露租户或映射标识
+#[derive(Default)]
+pub struct RuntimeMetrics {
+    /// 当前有控制连接的提供端数量
+    pub online_providers: usize,
+    /// 当前已登记且可领取的工作票据数量
+    pub pending_work: usize,
+    /// 仍在运行态索引中的映射数量
+    pub observed_routes: usize,
+    /// 当前由网关处理的业务会话数量
+    pub active_sessions: u64,
+    /// 当前由网关处理的 UDP 会话数量
+    pub active_udp_sessions: u64,
+    /// 网关进程启动后累计转发的上行字节
+    pub upload_bytes: u64,
+    /// 网关进程启动后累计转发的下行字节
+    pub download_bytes: u64,
+    /// 网关进程启动后累计转发的上行数据报
+    pub upload_datagrams: u64,
+    /// 网关进程启动后累计转发的下行数据报
+    pub download_datagrams: u64,
+    /// 审计缓冲区达到容量后累计丢弃的事件
+    pub dropped_audit_events: u64,
+}
+
+impl State {
+    /// 短暂借用各运行态索引，分别记录抓取时的快照
+    pub async fn runtime_metrics(&self) -> RuntimeMetrics {
+        let online_providers = self.controls.lock().await.len();
+        let pending_work = self.pending().len();
+        let mut metrics = RuntimeMetrics {
+            online_providers,
+            pending_work,
+            dropped_audit_events: self.history.audit_dropped.load(Ordering::Relaxed),
+            ..RuntimeMetrics::default()
+        };
+        {
+            let routes = self.routes.lock().await;
+            for by_path in routes.values() {
+                metrics.observed_routes += by_path.len();
+                for route in by_path.values() {
+                    metrics.active_sessions = metrics
+                        .active_sessions
+                        .saturating_add(route.traffic.active.load(Ordering::Relaxed));
+                }
+            }
+        }
+        // 账号计数器在映射删除后仍保留，累计指标不会随映射生命周期重置
+        for traffic in self.account_traffic.read().await.values() {
+            metrics.active_udp_sessions = metrics
+                .active_udp_sessions
+                .saturating_add(traffic.udp_active.load(Ordering::Relaxed));
+            metrics.upload_bytes = metrics
+                .upload_bytes
+                .saturating_add(traffic.bytes_up.load(Ordering::Relaxed));
+            metrics.download_bytes = metrics
+                .download_bytes
+                .saturating_add(traffic.bytes_down.load(Ordering::Relaxed));
+            metrics.upload_datagrams = metrics
+                .upload_datagrams
+                .saturating_add(traffic.datagrams_up.load(Ordering::Relaxed));
+            metrics.download_datagrams = metrics
+                .download_datagrams
+                .saturating_add(traffic.datagrams_down.load(Ordering::Relaxed));
+        }
+        metrics
+    }
+}

@@ -10,9 +10,14 @@ repository.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 clap.workspace = true
+http-body-util = "0.1.5"
+hyper = { version = "1.13.0", features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
 rpassword.workspace = true
 rustls.workspace = true
+rustls-pemfile.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tracing.workspace = true
 tunnel-gateway = { path = "../../crates/tunnel-gateway" }
 tunnel-logging = { path = "../../crates/tunnel-logging" }
