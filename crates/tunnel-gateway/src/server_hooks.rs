@@ -56,13 +56,24 @@ struct Payload<'a> {
     source: SocketAddr,
     #[serde(skip_serializing_if = "Option::is_none")]
     transport: Option<WorkTransport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work: Option<WorkHook<'a>>,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Event {
+pub(crate) enum Event<'a> {
     Login,
     Heartbeat,
-    Work(WorkTransport),
+    Work(WorkHook<'a>),
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct WorkHook<'a> {
+    #[serde(skip)]
+    pub(crate) transport: WorkTransport,
+    pub(crate) path: &'a str,
+    pub(crate) ticket: Uuid,
+    pub(crate) control_generation: Uuid,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -77,7 +88,7 @@ pub(crate) enum WorkTransport {
     WsTls,
 }
 
-impl Event {
+impl Event<'_> {
     fn path(self) -> &'static str {
         match self {
             Self::Login => "/api/v1/hooks/device-login",
@@ -112,7 +123,7 @@ impl Event {
 
     fn transport(self) -> Option<WorkTransport> {
         match self {
-            Self::Work(transport) => Some(transport),
+            Self::Work(work) => Some(work.transport),
             _ => None,
         }
     }
@@ -133,7 +144,7 @@ pub(crate) struct Subject<'a> {
     pub(crate) source: SocketAddr,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum HookFailure {
     Busy,
     Timeout,
@@ -151,6 +162,24 @@ impl HookFailure {
             Self::InvalidResponse => "hook_invalid_response",
             Self::Denied => "hook_denied",
         }
+    }
+}
+
+/// 区分准入拒绝与上游目标故障，入口只向调用者返回通用状态。
+#[derive(Debug)]
+pub(crate) struct AccessRejection(HookFailure);
+
+impl std::fmt::Display for AccessRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("业务连接未通过准入策略")
+    }
+}
+
+impl std::error::Error for AccessRejection {}
+
+impl AccessRejection {
+    pub(crate) fn denied(&self) -> bool {
+        matches!(self.0, HookFailure::Denied)
     }
 }
 
@@ -229,7 +258,7 @@ impl ServerHooks {
         ))
     }
 
-    fn chain(&self, event: Event) -> Option<&Chain> {
+    fn chain(&self, event: Event<'_>) -> Option<&Chain> {
         match event {
             Event::Login => &self.device_login,
             Event::Heartbeat => &self.heartbeat,
@@ -239,14 +268,34 @@ impl ServerHooks {
         .as_deref()
     }
 
-    pub(crate) fn enabled(&self, event: Event) -> bool {
+    pub(crate) fn enabled(&self, event: Event<'_>) -> bool {
         self.chain(event).is_some()
+    }
+
+    /// 心跳等待由控制会话驱动，设备的其他合法回执仍按原协议处理。
+    pub(crate) async fn heartbeat_allowed(&self, subject: &Subject<'_>) -> bool {
+        let event = Event::Heartbeat;
+        let Some(chain) = self.chain(event) else {
+            return true;
+        };
+        match chain.decide(event, subject).await {
+            Ok(()) => true,
+            Err(failure) => {
+                subject.state.history.operation(
+                    subject.owner,
+                    &subject.device.id,
+                    event.audit_action(),
+                    failure.reason(),
+                );
+                false
+            }
+        }
     }
 
     /// 等待策略时继续读取对端并响应吊销，使外部请求可随会话取消
     pub(crate) async fn confirm(
         &self,
-        event: Event,
+        event: Event<'_>,
         socket: &mut Socket,
         subject: &Subject<'_>,
     ) -> Result<Admission> {
@@ -257,17 +306,18 @@ impl ServerHooks {
         tokio::pin!(decision);
         loop {
             tokio::select! {
+                biased;
                 _ = subject.device_use.cancelled() => return Ok(Admission::PeerClosed),
-                connected = wire::control_peer(socket) => {
-                    if !connected? {
-                        return Ok(Admission::PeerClosed);
-                    }
-                }
                 result = &mut decision => {
                     let Err(failure) = result else { return Ok(Admission::Allowed); };
                     subject.state.history.operation(subject.owner, &subject.device.id, event.audit_action(), failure.reason());
                     wire::send(socket, &Response::Error { message: event.rejection().into() }).await?;
                     return Ok(Admission::Rejected);
+                }
+                connected = wire::control_peer(socket) => {
+                    if !connected? {
+                        return Ok(Admission::PeerClosed);
+                    }
                 }
             }
         }
@@ -275,7 +325,7 @@ impl ServerHooks {
 }
 
 impl Chain {
-    async fn decide(&self, event: Event, subject: &Subject<'_>) -> Result<(), HookFailure> {
+    async fn decide(&self, event: Event<'_>, subject: &Subject<'_>) -> Result<(), HookFailure> {
         // 不排队，避免扩展端故障时积累未登录会话或额外连接
         let _slot = self.slots.try_acquire().map_err(|_| HookFailure::Busy)?;
         let message = Payload {
@@ -287,6 +337,11 @@ impl Chain {
             role: &subject.device.role,
             source: subject.source,
             transport: event.transport(),
+            work: if let Event::Work(work) = event {
+                Some(work)
+            } else {
+                None
+            },
         };
         let body = serde_json::to_vec(&message).map_err(|_| HookFailure::Unavailable)?;
         let body = Bytes::from(body);

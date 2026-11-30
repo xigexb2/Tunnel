@@ -57,14 +57,6 @@ impl PublicIngress {
             .config
             .proxy_protocol
             .map(|_| (route.peer.source, route.peer.destination));
-        let candidates = if persisted.config.backends.is_empty() {
-            self.endpoints.candidates(&persisted, |_| true)
-        } else {
-            let controls = self.state.controls.lock().await;
-            self.endpoints
-                .candidates(&persisted, |provider| controls.contains_key(provider))
-        };
-        ensure!(!candidates.is_empty(), "公共路由没有可用目标");
         let path = route.runtime_path();
         let (mut revoked, traffic) = self.state.watch_route(&route.owner, &path).await;
         drop(guard);
@@ -79,16 +71,29 @@ impl PublicIngress {
                     &persisted.config,
                     route.peer.source.ip(),
                 ).await?;
+                let candidates = if persisted.config.backends.is_empty() {
+                    self.endpoints.candidates(&persisted, |_| true)
+                } else {
+                    let controls = self.state.controls.lock().await;
+                    self.endpoints
+                        .candidates(&persisted, |provider| controls.contains_key(provider))
+                };
+                ensure!(!candidates.is_empty(), "公共路由没有可用目标");
                 let (bound, index) = self.dial_candidates(&persisted, &candidates, addresses).await?;
                 Ok::<_, anyhow::Error>((bound, index, hook_headers))
             } => {
                 result.inspect_err(|_| traffic.record_failed_attempt())?
             }
         };
-        let device = self
+        let attribution = self
             .state
             .history
-            .device_traffic(&route.owner, persisted.config.member(index).0)
+            .relay_traffic(
+                &route.owner,
+                persisted.config.member(index).0,
+                bound.identity_generation,
+                &path,
+            )
             .await;
         let (stream, bridge) = duplex(PIPE_CAPACITY);
         let (read, write) = split(bridge);
@@ -96,7 +101,7 @@ impl PublicIngress {
         let task = tokio::spawn(async move {
             let _slot = slot;
             let _active = traffic.track_session();
-            let metrics = FlowMetrics::new(&account, &traffic, &device);
+            let metrics = FlowMetrics::new(&account, &traffic, &attribution);
             let result = tokio::select! {
                 biased;
                 _ = revoked.changed() => return,

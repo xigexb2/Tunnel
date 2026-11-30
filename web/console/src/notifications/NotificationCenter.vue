@@ -38,6 +38,7 @@ const pendingStates = new Set(['queued', 'sending', 'retry_wait'])
 const labels = new Map<string, string>(Object.entries(eventLabels))
 const explainResult: Record<string, string> = {
   channel_disabled: '渠道已停用', rule_muted: '规则在静默期', lease_expired: '发送结果需核对',
+  rule_cooldown: '规则正在抑制重复故障', short_incident: '故障在首次发送前已恢复',
   stale_configuration: '渠道或告警版本已变更', channel_deleted: '渠道已删除',
   delivery_expired: '已超过投递截止时间', destination_denied: '目标被出站策略拒绝',
 }

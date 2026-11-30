@@ -125,11 +125,6 @@ pub(super) async fn visit(
         Some(state.provider_bandwidth(&mapping.provider).await)
     };
     let account = state.traffic(&owner).await;
-    let device_traffic = state
-        .history
-        .device_traffic(&owner, &mapping.provider)
-        .await;
-    let metrics = FlowMetrics::new(&account, &traffic, &device_traffic);
     tokio::select! {
         biased;
         _ = route.cancelled() => Ok(()),
@@ -152,6 +147,8 @@ pub(super) async fn visit(
                     }).await;
                 }
             };
+            let attribution = state.history.relay_traffic(&owner, &mapping.provider, provider.identity_generation, path).await;
+            let metrics = FlowMetrics::new(&account, &traffic, &attribution);
             let ready = if mode == Mode::UdpSession { Response::ReadyDatagrams } else { Response::Ready };
             wire::send(&mut socket, &ready).await?;
             if let Some((p2p, attempt, fingerprint)) = fallback {

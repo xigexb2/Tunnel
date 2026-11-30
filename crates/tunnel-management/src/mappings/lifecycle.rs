@@ -21,7 +21,8 @@ use uuid::Uuid;
 mod worker;
 pub use worker::run;
 
-const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "映射配置版本已变化或正在应用");
+pub(super) const CONFLICT: ApiError =
+    ApiError(StatusCode::CONFLICT, "映射配置版本已变化或正在应用");
 
 pub(crate) fn router() -> Router<Arc<State>> {
     Router::new()
@@ -96,6 +97,7 @@ async fn status(
     Path(operation_id): Path<Uuid>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    let _guard = state.mapping_gate.read().await;
     let change = state
         .db
         .mapping_change_by_id(&account.username, operation_id)
@@ -120,6 +122,27 @@ pub(super) fn view(change: Option<&MappingChange>) -> Value {
         "config_error": (!change.detail.is_empty()).then_some(&change.detail),
         "desired_mapping": (change.phase != ChangePhase::Applied).then_some(&change.desired),
     })
+}
+
+pub(super) fn merge(item: &mut Value, change: Option<&MappingChange>) {
+    if let (Some(fields), Value::Object(config)) = (item.as_object_mut(), view(change)) {
+        fields.extend(config);
+    }
+}
+
+pub(super) async fn attach(
+    state: &State,
+    owner: &str,
+    path: &str,
+    item: &mut Value,
+) -> Result<(), ApiError> {
+    let change = state
+        .db
+        .mapping_change(owner, path)
+        .await
+        .map_err(failure)?;
+    merge(item, change.as_ref());
+    Ok(())
 }
 
 pub(super) async fn operation_id(
@@ -166,10 +189,10 @@ async fn validate_edit(
     desired: &Mapping,
 ) -> Result<(), ApiError> {
     validate_transition(previous, desired)?;
-    if !previous.enabled || !desired.enabled {
+    if !desired.enabled {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "此入口仅编辑正在启用的映射",
+            "此入口仅提交启用状态的映射配置",
         ));
     }
     validate_port_choice(native, desired)?;

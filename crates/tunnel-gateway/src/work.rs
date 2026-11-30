@@ -1,21 +1,22 @@
 //! 工作票据生命周期及其与控制会话的绑定关系
 
-use super::ServerHooks;
 use super::relay::Mode;
-use super::server_hooks::{Admission, Event, Subject, WorkTransport};
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use std::{net::SocketAddr, sync::Arc};
+use anyhow::{Context, Result, bail, ensure};
+use std::net::SocketAddr;
 use tokio::{sync::oneshot, time::timeout};
-use tunnel_pki as pki;
 use tunnel_protocol::{
     Kind, Response,
-    relay_protocol::{RelayProtocol, RelayWork, RelayWorkMode},
-    snapshot::{WorkBinding, WorkRevision},
+    relay_protocol::{RelayWork, RelayWorkMode},
+    snapshot::WorkRevision,
 };
-use tunnel_session::{Bound, DeviceUse, Pending, State, matches_provider};
-use tunnel_storage::{Device, Mapping};
-use tunnel_transport::{self as wire, Socket};
+use tunnel_session::notification_metrics::WorkOutcome;
+use tunnel_session::{Bound, Pending, State};
+use tunnel_storage::Mapping;
+use tunnel_transport as wire;
 use uuid::Uuid;
+
+mod binding;
+pub(super) use binding::{WorkOrigin, bind};
 
 #[derive(Debug)]
 pub(super) struct UdpSessionRequired;
@@ -27,99 +28,6 @@ impl std::fmt::Display for UdpSessionRequired {
 }
 
 impl std::error::Error for UdpSessionRequired {}
-
-pub(super) struct WorkOrigin<'a> {
-    pub(super) hooks: &'a ServerHooks,
-    pub(super) source: SocketAddr,
-    pub(super) transport: WorkTransport,
-}
-
-pub(super) async fn bind(
-    state: Arc<State>,
-    mut socket: Socket,
-    device: Device,
-    fingerprint: &str,
-    binding: WorkBinding,
-    (expires, device_use): (i64, DeviceUse),
-    origin: WorkOrigin<'_>,
-) -> Result<()> {
-    let ticket = binding.ticket;
-    ensure!(device.role == "provider", "设备不能绑定工作连接");
-    let mut pending = {
-        let controls = state.controls.lock().await;
-        let mut pending = state.pending();
-        // 工作连接必须使用接收票据时的控制证书代次。
-        let generation = controls
-            .get(&device.id)
-            .filter(|control| control.managed && control.certificate == fingerprint)
-            .map(|control| control.generation);
-        ensure!(
-            pending.get(&ticket).is_some_and(|item| {
-                matches_provider(item, &device, generation)
-                    && item.revision == binding.revision
-                    && item
-                        .relay_protocol
-                        .is_none_or(|protocol| protocol == relay_protocol(origin.transport))
-                    && item
-                        .relay_compression
-                        .is_none_or(|enabled| enabled == socket.relay_compression())
-            }),
-            "工作票据无效"
-        );
-        pending.remove(&ticket).context("工作票据已消费")?
-    };
-    let event = Event::Work(origin.transport);
-    if origin.hooks.enabled(event) {
-        let owner = tokio::select! {
-            _ = pending.ready.closed() => return Ok(()),
-            _ = device_use.cancelled() => return Ok(()),
-            owner = state.db.device_owner(&device.id) => owner?.context("设备未关联账号")?,
-        };
-        let subject = Subject {
-            state: &state,
-            device: &device,
-            owner: &owner,
-            device_use: &device_use,
-            source: origin.source,
-        };
-        let admission = tokio::select! {
-            _ = pending.ready.closed() => return Ok(()),
-            admission = origin.hooks.confirm(event, &mut socket, &subject) => admission?,
-        };
-        if !matches!(admission, Admission::Allowed) {
-            return Ok(());
-        }
-        let controls = state.controls.lock().await;
-        // 插件等待期间上游控制会话可能已重连，旧票据不能绑定到新会话
-        ensure!(
-            controls.get(&device.id).is_some_and(|control| {
-                control.generation == pending.control_generation
-                    && control.certificate == fingerprint
-            }),
-            "工作票据的控制会话已结束"
-        );
-        ensure!(
-            !device_use.is_revoked() && pki::now() < expires,
-            "工作连接的设备认证已失效"
-        );
-    }
-    if pending.ready.is_closed() {
-        return Ok(());
-    }
-    let confirmed = match binding.revision {
-        Some(revision) => Response::ChannelBound { ticket, revision },
-        None => Response::Ready,
-    };
-    wire::send(&mut socket, &confirmed).await?;
-    pending
-        .ready
-        .send(Bound {
-            socket,
-            expires,
-            device_use,
-        })
-        .map_err(|_| anyhow!("访问方已结束"))
-}
 
 pub(super) async fn request_work(
     state: &State,
@@ -147,7 +55,7 @@ pub(super) async fn request_work_with_proxy(
     require_udp_session: bool,
     addresses: Option<(SocketAddr, SocketAddr)>,
 ) -> Result<(Bound, Mode)> {
-    let (mut bound, mode) = open_work(
+    let opened = open_work(
         state,
         mapping,
         kind,
@@ -155,7 +63,34 @@ pub(super) async fn request_work_with_proxy(
         require_udp_session,
         addresses,
     )
-    .await?;
+    .await;
+    let (bound, mode) = match opened {
+        Ok(work) => work,
+        Err(error) => {
+            state.notification_metrics.record(WorkOutcome::RelayFailed);
+            return Err(error);
+        }
+    };
+    let confirmed = confirm_target(bound, mode).await;
+    let outcome = if confirmed.is_ok() {
+        WorkOutcome::Ready
+    } else {
+        WorkOutcome::TargetFailed
+    };
+    state.notification_metrics.record(outcome);
+    confirmed
+}
+
+pub(super) async fn probe_work(
+    state: &State,
+    mapping: &Mapping,
+    addresses: Option<(SocketAddr, SocketAddr)>,
+) -> Result<(Bound, Mode)> {
+    let (bound, mode) = open_work(state, mapping, Kind::Tcp, false, false, addresses).await?;
+    confirm_target(bound, mode).await
+}
+
+async fn confirm_target(mut bound: Bound, mode: Mode) -> Result<(Bound, Mode)> {
     let response: Response = wire::receive(&mut bound.socket).await?;
     ensure!(matches!(response, Response::Ready), "目标连接失败");
     Ok((bound, mode))
@@ -175,7 +110,7 @@ pub(super) async fn open_work(
     let (ready, wait) = oneshot::channel();
     let target = mapping.target.parse()?;
     let confirmed = crate::control::mapping_assignments::ready(state, mapping).await?;
-    let mode;
+    let (mode, latency, observation);
     {
         let controls = state.controls.lock().await;
         let provider = controls
@@ -302,6 +237,7 @@ pub(super) async fn open_work(
             ticket,
             Pending {
                 device: mapping.provider.clone(),
+                path: mapping.path.clone(),
                 control_generation: provider.generation,
                 relay_protocol: protocol,
                 relay_compression,
@@ -310,20 +246,25 @@ pub(super) async fn open_work(
             },
         );
         if provider.commands.try_send(command).is_err() {
+            state.work_metrics.queue_rejected();
             bail!("控制连接当前不可用");
         }
+        latency = provider.work_latency.clone();
+        observation = state.work_metrics.wait();
     }
-    let bound = timeout(state.relay_ticket_timeout, wait).await??;
-    Ok((bound, mode))
-}
-
-fn relay_protocol(transport: WorkTransport) -> RelayProtocol {
-    match transport {
-        WorkTransport::TcpTls => RelayProtocol::Tcp,
-        WorkTransport::Kcp => RelayProtocol::Kcp,
-        WorkTransport::Quic => RelayProtocol::Quic,
-        WorkTransport::WsTls => RelayProtocol::Websocket,
-        WorkTransport::Wss => RelayProtocol::Wss,
+    match timeout(state.relay_ticket_timeout, wait).await {
+        Ok(Ok(bound)) => {
+            observation.bound(&latency);
+            Ok((bound, mode))
+        }
+        Ok(Err(error)) => {
+            observation.closed();
+            Err(error.into())
+        }
+        Err(error) => {
+            observation.timed_out();
+            Err(error.into())
+        }
     }
 }
 

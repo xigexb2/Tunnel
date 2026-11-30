@@ -1,0 +1,123 @@
+//! 告警阈值、时段和同类投递抑制策略
+
+use anyhow::{Result, ensure};
+use chrono::{DateTime, Timelike, Utc};
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+
+use super::NotificationStoreError;
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RulePolicy {
+    pub metric: Option<MetricThreshold>,
+    pub quiet_hours: Option<QuietHours>,
+    pub cooldown_secs: u32,
+    pub group_by: AlertGroup,
+    pub skip_unsent_recovery: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricThreshold {
+    pub trigger: u64,
+    pub recovery: u64,
+    pub window_secs: u32,
+    pub min_samples: u32,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuietHours {
+    pub timezone: String,
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertGroup {
+    #[default]
+    Resource,
+    Rule,
+}
+
+impl RulePolicy {
+    pub fn validate(&self, event: &str) -> Result<()> {
+        let quiet_ok = self.quiet_hours.as_ref().is_none_or(|hours| {
+            hours.timezone.len() <= 64
+                && hours.timezone.parse::<Tz>().is_ok()
+                && hours.start_minute < 1440
+                && hours.end_minute < 1440
+                && hours.start_minute != hours.end_minute
+        });
+        let metric_ok = match (event, &self.metric) {
+            ("gateway_access_failure_rate", Some(value)) => value.valid(100, true),
+            ("gateway_active_sessions", Some(value)) => value.valid(1_000_000, false),
+            ("gateway_traffic_rate" | "relay_unavailable", Some(value)) => {
+                value.valid(1_000_000_000, false)
+            }
+            (event, None) => !Self::is_runtime_event(event),
+            _ => false,
+        };
+        ensure!(
+            quiet_ok && metric_ok && self.cooldown_secs <= 86_400,
+            NotificationStoreError::Invalid
+        );
+        Ok(())
+    }
+
+    pub fn is_runtime_event(event: &str) -> bool {
+        matches!(
+            event,
+            "gateway_access_failure_rate"
+                | "gateway_active_sessions"
+                | "gateway_traffic_rate"
+                | "relay_unavailable"
+        )
+    }
+
+    pub fn is_admin_event(event: &str) -> bool {
+        Self::is_runtime_event(event)
+            || matches!(
+                event,
+                "job_failed"
+                    | "gateway_certificate_expiry"
+                    | "gateway_rotation_failed"
+                    | "flow_collection_delayed"
+                    | "database_unavailable"
+            )
+    }
+
+    pub fn in_quiet_hours(&self, at: i64) -> bool {
+        let Some(hours) = &self.quiet_hours else {
+            return false;
+        };
+        let Some(time) = DateTime::<Utc>::from_timestamp(at, 0) else {
+            return false;
+        };
+        let Ok(timezone) = hours.timezone.parse::<Tz>() else {
+            return true;
+        };
+        let time = time.with_timezone(&timezone);
+        let minute = (time.hour() * 60 + time.minute()) as u16;
+        if hours.start_minute < hours.end_minute {
+            (hours.start_minute..hours.end_minute).contains(&minute)
+        } else {
+            minute >= hours.start_minute || minute < hours.end_minute
+        }
+    }
+}
+
+impl MetricThreshold {
+    fn valid(&self, maximum: u64, needs_samples: bool) -> bool {
+        (1..=maximum).contains(&self.trigger)
+            && self.recovery < self.trigger
+            && (15..=300).contains(&self.window_secs)
+            && if needs_samples {
+                (1..=10_000).contains(&self.min_samples)
+            } else {
+                self.min_samples == 0
+            }
+    }
+}

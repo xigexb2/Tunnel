@@ -59,13 +59,16 @@ pub(super) async fn forward(
                 )
                 .await
                 {
-                    Ok(direct) => {
-                        probe.ready();
+                    Ok(direct) if probe.ready() => {
                         let result = direct.bridge(tcp).await;
                         if result.is_err() {
                             probe.failed();
                         }
                         return result;
+                    }
+                    Ok(_) => {
+                        attempt = related;
+                        tracing::debug!("XTCP 协商代次已变化，尝试授权中继");
                     }
                     Err(error) => {
                         probe.failed();

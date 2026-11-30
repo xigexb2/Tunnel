@@ -16,7 +16,7 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 use tunnel_session::State;
-use tunnel_storage::history::{ReportPosition, ReportRow};
+use tunnel_storage::history::{ReportDimension, ReportPosition, ReportRow};
 
 const PAGE_SIZE: u32 = 256;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -109,7 +109,7 @@ impl Export {
 
         let direct = self.selection.direct;
         let mut csv = if first {
-            String::from(csv_header(direct))
+            csv_header(direct, self.selection.dimension)
         } else {
             String::new()
         };
@@ -125,11 +125,17 @@ impl Export {
     }
 }
 
-fn csv_header(direct: bool) -> &'static str {
+fn csv_header(direct: bool, dimension: ReportDimension) -> String {
     if direct {
-        "\u{feff}时间桶起点(UTC毫秒),账号,提供端设备ID,客户端自报请求字节,客户端自报响应字节,该时间桶建立且未结算的直连数\r\n"
+        "\u{feff}时间桶起点(UTC毫秒),账号,提供端设备ID,客户端自报请求字节,客户端自报响应字节,该时间桶建立且未结算的直连数\r\n".into()
     } else {
-        "\u{feff}时间桶起点(UTC毫秒),账号,设备ID,请求字节,响应字节,请求报文,响应报文\r\n"
+        let label = match dimension {
+            ReportDimension::Credential => "提供端设备ID/凭据代次",
+            ReportDimension::Mapping => "映射路径",
+            ReportDimension::Node => "网关节点",
+            ReportDimension::Account | ReportDimension::Device => "设备ID",
+        };
+        format!("\u{feff}时间桶起点(UTC毫秒),账号,{label},请求字节,响应字节,请求报文,响应报文\r\n")
     }
 }
 

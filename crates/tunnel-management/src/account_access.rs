@@ -127,9 +127,17 @@ async fn update_device(
     tokio::spawn(async move {
         let _permit = state.login_gate.try_acquire().map_err(rate_limited)?;
         let actor = session_account(&state, &headers).await?;
-        let owner = auth(&state, &headers, Permission::Configure).await?;
         confirm_password(actor.password, input.password, None).await?;
         let _guard = state.mapping_gate.write().await;
+        // 密码校验时不占写锁，在锁内重验会话和项目权限再落库。
+        let owner = auth(&state, &headers, Permission::Configure).await?;
+        let current = session_account(&state, &headers).await?;
+        if current.username != actor.username || current.revision != actor.revision {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "当前账号已更新，请重新确认密码",
+            ));
+        }
         let device = device.to_string();
         let changed = state
             .db

@@ -78,12 +78,22 @@ function open(row?: VisitorAccess) {
   dialog.value = true
 }
 
+function validateGatewayEndpoint(endpoint: string) {
+  const match = /^(wss|ws|https(?:\+h1)?|http(?:\+h[12])?):\/\/([^/\s?#@\\]+)$/.exec(endpoint)
+  if (!match) throw new Error('网关业务入口须填写受支持的协议、主机和端口，映射路径由平台下发')
+  const [, protocol, authority] = match
+  const port = /:(\d+)$/.exec(authority)?.[1]
+  if (protocol === 'ws' && !port) throw new Error('WS 内层 TLS 入口须填写端口')
+  if (port && (Number(port) < 1 || Number(port) > 65535)) throw new Error('网关端口须在 1 至 65535 之间')
+}
+
 function save() {
   return run(async () => {
     if (!draft.path || !draft.device) throw new Error('请选择映射和访问设备')
     const listen = draft.listen?.trim() || null
     const gateway_endpoint = draft.gateway_endpoint?.trim() || null
     if (Boolean(listen) !== Boolean(gateway_endpoint)) throw new Error('请同时填写访问端监听地址和网关业务入口')
+    if (gateway_endpoint) validateGatewayEndpoint(gateway_endpoint)
     let xtcp_retry: XtcpRetry | null = null
     if (isXtcp.value && customRetry.value) {
       for (const field of retryFields) {
@@ -172,8 +182,11 @@ onMounted(() => run(reload))
         <a-form-item label="访问端监听地址" name="listen" html-for="visitor-listen" extra="填写访问设备上的回环地址和端口。">
           <a-input id="visitor-listen" v-model:value="listenInput" placeholder="127.0.0.1:18080" />
         </a-form-item>
-        <a-form-item label="网关业务入口" name="gateway_endpoint" html-for="visitor-gateway" extra="填写访问设备可连接的 WSS 地址。">
-          <a-input id="visitor-gateway" v-model:value="gatewayInput" placeholder="wss://gateway.example.com:8989" />
+        <a-form-item label="网关业务入口" name="gateway_endpoint" html-for="visitor-gateway">
+          <a-input id="visitor-gateway" v-model:value="gatewayInput" placeholder="wss://gateway.example.com:8989" :maxlength="240" />
+          <template #extra>
+            <span>WSS 使用 wss://，WS 内层 TLS 使用 ws://。HTTP/2 使用 https:// 或 http+h2://，HTTP/1.1 使用 https+h1:// 或 http+h1://。</span>
+          </template>
         </a-form-item>
         <a-form-item label="允许访问" name="enabled" html-for="visitor-enabled"><Switch id="visitor-enabled" v-model:checked="enabledInput" /></a-form-item>
         <template v-if="isXtcp">

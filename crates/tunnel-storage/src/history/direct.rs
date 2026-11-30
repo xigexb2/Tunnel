@@ -54,7 +54,7 @@ struct Delta {
 
 impl Database {
     pub async fn open_direct_transfer(&self, transfer: &DirectTransfer<'_>) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let statement = match self.backend {
             Backend::Mysql => {
                 "INSERT IGNORE INTO flow_direct_transfers(access_id,owner,device,started_at,bytes_up,bytes_down,finished) VALUES(?,?,?,?,0,0,0)"
@@ -97,7 +97,7 @@ impl Database {
         final_sample: bool,
     ) -> Result<()> {
         let id = transfer.access_id.to_string();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let row: Cursor = sqlx::query_as(&self.sql(
             "SELECT started_at,bytes_up,bytes_down,finished FROM flow_direct_transfers WHERE access_id=? AND owner=? AND device=?",
         ))
@@ -158,7 +158,7 @@ impl Database {
         at: i64,
         delta: Delta,
     ) -> Result<()> {
-        let buckets = flow_buckets(at)?;
+        let buckets = self.flow_retention(tx).await?.retained(&flow_buckets(at)?);
         let mut statement = QueryBuilder::<Any>::new(
             "INSERT INTO flow_direct_history(period,owner,device,bucket,bytes_up,bytes_down,starts,finishes) ",
         );
@@ -227,38 +227,12 @@ impl Database {
         Ok(())
     }
 
-    pub(super) async fn clean_direct_buckets(&self, period: &str, cutoff: i64) -> Result<u64> {
-        let keys: Vec<(String, String, i64)> = sqlx::query_as(&self.sql(
-            "SELECT owner,device,bucket FROM flow_direct_history WHERE period=? AND bucket<? ORDER BY bucket,owner,device LIMIT 500",
-        ))
-        .bind(period)
-        .bind(cutoff)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut tx = self.pool.begin().await?;
-        let mut affected = 0;
-        for (owner, device, bucket) in keys {
-            affected += sqlx::query(&self.sql(
-                "DELETE FROM flow_direct_history WHERE period=? AND owner=? AND device=? AND bucket=?",
-            ))
-            .bind(period)
-            .bind(owner)
-            .bind(device)
-            .bind(bucket)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-        }
-        tx.commit().await?;
-        Ok(affected)
-    }
-
     pub(super) async fn clean_direct_transfers(&self, cutoff: i64) -> Result<u64> {
         let keys: Vec<String> = sqlx::query_scalar(&self.sql(
             "SELECT access_id FROM flow_direct_transfers WHERE started_at<? ORDER BY started_at,access_id LIMIT 500",
         ))
         .bind(cutoff)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?;
         if keys.is_empty() {
             return Ok(0);

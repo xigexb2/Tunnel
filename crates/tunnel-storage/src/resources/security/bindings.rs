@@ -36,6 +36,8 @@ impl Database {
         path: &str,
         group_id: Option<&str>,
         previous_group_id: Option<Option<&str>>,
+        previous_group_revision: Option<&str>,
+        group_revision: Option<&str>,
     ) -> Result<BindingChange> {
         let mut tx = self.begin_security_write(owner).await?;
         let previous: Option<String> = sqlx::query_scalar(
@@ -46,12 +48,20 @@ impl Database {
         .fetch_optional(&mut *tx)
         .await?;
         let previous = previous.as_deref();
-        // 显式确认解除已有绑定；已提供预期组时也保护原子换组。
+        // 已有绑定的换组和解绑都必须确认原组，避免覆盖同时生效的保护。
         let stale = previous_group_id.is_some_and(|expected| previous != expected);
-        let unconfirmed_unbind =
-            group_id.is_none() && previous.is_some() && previous_group_id.is_none();
-        if stale || unconfirmed_unbind {
+        let unconfirmed_change =
+            previous.is_some() && previous != group_id && previous_group_id.is_none();
+        if stale || unconfirmed_change {
             return Ok(BindingChange::Conflict);
+        }
+        if let (Some(id), Some(expected)) = (previous, previous_group_revision) {
+            let Some(group) = self.read_security_group(&mut *tx, owner, id).await? else {
+                return Ok(BindingChange::GroupMissing);
+            };
+            if group.revision()? != expected {
+                return Ok(BindingChange::Conflict);
+            }
         }
         if previous == group_id {
             return Ok(BindingChange::Unchanged);
@@ -62,6 +72,11 @@ impl Database {
             };
             if !group.config.enabled {
                 return Ok(BindingChange::GroupDisabled);
+            }
+            if let Some(expected) = group_revision
+                && group.revision()? != expected
+            {
+                return Ok(BindingChange::Conflict);
             }
             Some(AccessPolicy::compile(&group.config)?)
         } else {

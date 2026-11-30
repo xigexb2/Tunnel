@@ -121,6 +121,14 @@ pub struct SecurityGroup {
     pub config: SecurityGroupInput,
 }
 
+impl SecurityGroup {
+    /// 安全组版本覆盖所有可编辑字段，并区分同名的不同安全组。
+    pub fn revision(&self) -> Result<String> {
+        let encoded = serde_json::to_vec(self)?;
+        Ok(tunnel_pki::fingerprint(&encoded))
+    }
+}
+
 impl FromRow<'_, AnyRow> for SecurityGroup {
     fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
         let raw = row::utf8(row, "rules")?;

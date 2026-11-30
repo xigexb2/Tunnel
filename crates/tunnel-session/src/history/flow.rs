@@ -1,9 +1,9 @@
-//! 按稳定设备顺序分批交换计数器，积压保留在原计数器。
+//! 有界扫描中继计数器，同一份样本生成各维度时间桶。
 
-use super::{History, now_ms};
+use super::{FlowKey, History, now_ms};
 use anyhow::Result;
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     ops::Bound::{Excluded, Included, Unbounded},
     sync::{
         Arc,
@@ -34,8 +34,8 @@ impl Default for FlowCollection {
 }
 
 struct FlowScan {
-    after: Option<String>,
-    through: String,
+    after: Option<FlowKey>,
+    through: FlowKey,
 }
 
 impl FlowCollection {
@@ -51,7 +51,7 @@ impl FlowCollection {
     pub async fn begin(&mut self, history: &History) {
         if self.scan.is_none() {
             let through = history
-                .devices
+                .counters
                 .read()
                 .await
                 .last_key_value()
@@ -69,19 +69,23 @@ impl FlowCollection {
         let Some(scan) = self.scan.as_mut() else {
             return Ok(());
         };
-        let devices = history.devices.read().await;
+        let mut counters = history.counters.write().await;
         let at = now_ms();
         let buckets = flow_buckets(at)?;
         let bounds = (
-            scan.after.as_deref().map_or(Unbounded, Excluded),
-            Included(scan.through.as_str()),
+            scan.after.as_ref().map_or(Unbounded, Excluded),
+            Included(&scan.through),
         );
-        let mut page = devices.range::<str, _>(bounds);
-        let mut accounts = HashMap::<String, Sample>::new();
-        let mut samples = Vec::new();
+        let mut page = counters.range::<FlowKey, _>(bounds);
+        let mut collected = Vec::new();
+        let mut unused = Vec::new();
         let mut last = None;
-        for (device, (owner, traffic)) in page.by_ref().take(self.devices_per_batch) {
-            last = Some(device);
+        for (key, traffic) in page.by_ref().take(self.devices_per_batch) {
+            last = Some(key);
+            // 交换前判定是否有使用者，确保不会在交换后丢弃连接最后写入的流量。
+            if Arc::strong_count(traffic) == 1 {
+                unused.push(key.clone());
+            }
             let sample = Sample {
                 up: take(&traffic.bytes_up),
                 down: take(&traffic.bytes_down),
@@ -89,27 +93,54 @@ impl FlowCollection {
                 datagrams_down: take(&traffic.datagrams_down),
             };
             if !sample.is_empty() {
-                samples.push((owner.clone(), device.clone(), sample));
-                accounts.entry(owner.clone()).or_default().add(sample);
+                collected.push((key.clone(), sample));
             }
         }
         let finished = page.next().is_none();
         scan.after = last.cloned();
-        drop(devices);
+        for key in unused {
+            counters.remove(&key);
+        }
+        drop(counters);
 
-        if !samples.is_empty() {
-            samples.extend(
-                accounts
-                    .into_iter()
-                    .map(|(owner, sample)| (owner, String::new(), sample)),
-            );
-            // 各批次按相同顺序更新行，设备与账号汇总同事务提交。
-            samples.sort_unstable_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        if !collected.is_empty() {
+            let mut samples = BTreeMap::<(String, String), Sample>::new();
+            let mut attributed = BTreeMap::<(String, String, String), Sample>::new();
+            let node = history.gateway_node.as_deref().unwrap_or("local");
+            for (key, sample) in collected {
+                samples
+                    .entry((key.owner.clone(), String::new()))
+                    .or_default()
+                    .add(sample);
+                samples
+                    .entry((key.owner.clone(), key.device.clone()))
+                    .or_default()
+                    .add(sample);
+                for (dimension, resource) in [
+                    ("credential", format!("{}/{}", key.device, key.credential)),
+                    ("mapping", key.mapping),
+                    ("node", node.to_owned()),
+                ] {
+                    attributed
+                        .entry((key.owner.clone(), dimension.to_owned(), resource))
+                        .or_default()
+                        .add(sample);
+                }
+            }
             self.pending = Some(Arc::new(FlowBatch {
                 id: Uuid::new_v4(),
                 at,
                 buckets,
-                data: samples,
+                data: samples
+                    .into_iter()
+                    .map(|((owner, device), sample)| (owner, device, sample))
+                    .collect(),
+                attributed: attributed
+                    .into_iter()
+                    .map(|((owner, dimension, resource), sample)| {
+                        (owner, dimension, resource, sample)
+                    })
+                    .collect(),
             }));
         }
         if finished {

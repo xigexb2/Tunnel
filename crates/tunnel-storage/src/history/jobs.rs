@@ -51,7 +51,7 @@ impl Database {
 
     pub async fn jobs(&self) -> Result<Vec<OperationJob>> {
         Ok(sqlx::query_as("SELECT * FROM operation_jobs ORDER BY id")
-            .fetch_all(&self.pool)
+            .fetch_all(self.read_pool())
             .await?)
     }
 
@@ -59,7 +59,7 @@ impl Database {
         Ok(
             sqlx::query_as(&self.sql("SELECT * FROM operation_jobs WHERE id=?"))
                 .bind(id)
-                .fetch_optional(&self.pool)
+                .fetch_optional(self.read_pool())
                 .await?,
         )
     }
@@ -77,7 +77,7 @@ impl Database {
         run: &JobRun,
         next: Option<i64>,
     ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         if let Some(next) = next {
             let changed = sqlx::query(&self.sql("UPDATE operation_jobs SET next_at=? WHERE id=? AND enabled=1 AND revision=? AND next_at=?"))
                 .bind(next).bind(&job.id).bind(job.revision).bind(job.next_at)
@@ -110,7 +110,7 @@ impl Database {
             &self.sql("SELECT * FROM operation_job_runs ORDER BY started_at DESC,id DESC LIMIT ?"),
         )
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(self.read_pool())
         .await?)
     }
 }

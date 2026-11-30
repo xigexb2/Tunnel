@@ -216,12 +216,13 @@ async fn update_route(
     if requires_revocation(&old, updated) {
         state.stop_route(owner, &updated.runtime_path()).await;
     }
-    if old.config.enabled && (!updated.config.enabled || old.config.kind != updated.config.kind) {
-        endpoints
-            .close_unused(&state.db)
-            .await
-            .map_err(configuration::release_error)?;
-    }
+    let release = if old.config.enabled
+        && (!updated.config.enabled || old.config.kind != updated.config.kind)
+    {
+        endpoints.close_unused(&state.db).await
+    } else {
+        Ok(())
+    };
     configuration::finish(&state, &endpoints, &change).await;
     drop(guard);
     if old.config.enabled && !updated.config.enabled {
@@ -233,6 +234,7 @@ async fn update_route(
             CloseMapping::DisablePublicRoute,
         );
     }
+    release.map_err(configuration::release_error)?;
     Ok(configuration::response(change))
 }
 
@@ -276,12 +278,11 @@ async fn delete_route(
     state
         .forget_route(owner, &change.route.runtime_path())
         .await;
-    if change.route.config.enabled {
-        endpoints
-            .close_unused(&state.db)
-            .await
-            .map_err(configuration::release_error)?;
-    }
+    let release = if change.route.config.enabled {
+        endpoints.close_unused(&state.db).await
+    } else {
+        Ok(())
+    };
     configuration::finish(&state, &endpoints, &change).await;
     drop(guard);
     if change.route.config.enabled {
@@ -293,6 +294,7 @@ async fn delete_route(
             CloseMapping::DeletePublicRoute,
         );
     }
+    release.map_err(configuration::release_error)?;
     Ok(Json(json!({
         "deleted": true,
         "operation_id": change.operation_id,

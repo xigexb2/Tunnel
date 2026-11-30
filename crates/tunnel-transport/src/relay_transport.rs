@@ -116,7 +116,9 @@ impl RelayConnector {
         let budget = Duration::from_millis(u64::from(self.tuning.dial_timeout_ms));
         timeout(budget, async {
             if let Some(multiplex) = &self.multiplex {
-                return multiplex.open(self.dial(), self.features.compression).await;
+                return multiplex
+                    .open(|| self.dial(), self.features.compression)
+                    .await;
             }
             self.dial().await
         })

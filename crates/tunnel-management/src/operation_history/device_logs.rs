@@ -79,11 +79,15 @@ pub(super) async fn download(
         .into_response())
 }
 
-async fn authorize(state: &State, headers: &HeaderMap, device: &str) -> Result<(), ApiError> {
+pub(crate) async fn authorize(
+    state: &State,
+    headers: &HeaderMap,
+    device: &str,
+) -> Result<String, ApiError> {
     let account = auth(state, headers, Permission::Read).await?;
     let owner = state.db.device_owner(device).await.map_err(failure)?;
     if owner.is_some_and(|owner| account.role == "admin" || owner == account.username) {
-        return Ok(());
+        return Ok(account.username);
     }
     Err(ApiError(StatusCode::NOT_FOUND, "设备不存在"))
 }

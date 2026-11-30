@@ -20,6 +20,7 @@ const formError = ref('')
 const groupId = ref('')
 const groupName = ref('')
 const previousEnabled = ref<boolean>()
+const expectedRevision = ref<string>()
 const probe = reactive<SecurityProbe>({ ip: '', protocol: 'tcp', localPort: undefined })
 const protocolOptions = securityProtocols.map(value => ({ value, label: value.toUpperCase() }))
 const decision = ref<Awaited<ReturnType<typeof getDecision>>>()
@@ -82,6 +83,7 @@ onMounted(load)
 function openGroup(row?: SecurityGroup) {
   groupId.value = row?.id ?? ''
   previousEnabled.value = row?.enabled
+  expectedRevision.value = row?.revision
   Object.assign(draft, {
     name: row?.name ?? '', description: row?.description ?? '',
     enabled: row?.enabled ?? true, default_action: row?.default_action ?? 'deny',
@@ -139,14 +141,24 @@ async function saveGroup() {
     }
   })
   const base = '/security-groups'
+  const config = { ...draft, name, rules }
+  const input = groupId.value
+    ? { ...config, previous_enabled: previousEnabled.value, expected_revision: expectedRevision.value }
+    : config
   await api(groupId.value ? base + '/' + encodeURIComponent(groupId.value) : base,
-    groupId.value ? 'PUT' : 'POST', { ...draft, name, rules, previous_enabled: previousEnabled.value })
+    groupId.value ? 'PUT' : 'POST', input)
   message.success('安全组已保存')
 }
 
 async function saveBinding() {
+  const groups = resources.value?.groups ?? []
+  const target = groups.find(group => group.id === binding.group)
+  const previous = groups.find(group => group.id === binding.previousGroup)
+  if ((binding.group && !target) || (binding.previousGroup && !previous)) {
+    throw new Error('安全组列表已变更，请刷新后重试')
+  }
   try {
-    await bindSecurity(binding.path, binding.group || null, binding.previousGroup || null)
+    await bindSecurity(binding.path, target, previous)
   } catch (reason) {
     if (reason instanceof ApiError && reason.status === 409) {
       await refresh()

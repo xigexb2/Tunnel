@@ -37,7 +37,7 @@ pub(super) struct DeploymentSecurity {
     pub(super) pki_path: PathBuf,
     pub(super) issuer: Arc<pki::Issuer>,
     pub(super) root: String,
-    pub(super) enrollment_root: Option<String>,
+    pub(super) enrollment_client_ca: Option<String>,
     pub(super) token: TransportTokenGate,
     pub(super) notification_cipher: Option<Arc<NotificationCipher>>,
     pub(super) managed: Option<Arc<dyn tunnel_management::ManagedMaterialPublisher>>,
@@ -64,7 +64,18 @@ impl BootstrapArgs {
         Ok(())
     }
 
-    pub(super) async fn load(self, database: &Database, data: &Path) -> Result<DeploymentSecurity> {
+    pub(super) async fn load(
+        self,
+        database: &Database,
+        data: &Path,
+        enroll: bool,
+        external_enrollment: Option<PathBuf>,
+    ) -> Result<DeploymentSecurity> {
+        let external_enrollment = if let Some(path) = external_enrollment {
+            Some(read_enrollment_roots(path).await?)
+        } else {
+            None
+        };
         let registered = database.bootstrap_binding().await?;
         let initial_hash = if database.needs_admin_password().await? {
             Some(
@@ -89,7 +100,8 @@ impl BootstrapArgs {
                 _ => anyhow::bail!("须选择外部口令文件或口令环文件"),
             };
             let cipher = NotificationCipher::from_env()?;
-            let security = DeploymentSecurity::load(pki, token, cipher, None)?;
+            let security =
+                DeploymentSecurity::load(pki, token, cipher, external_enrollment, None, enroll)?;
             database.reserve_bootstrap(EXTERNAL_INSTALLATION).await?;
             (security, None)
         } else {
@@ -124,16 +136,16 @@ impl BootstrapArgs {
             })
             .await??;
             let material_path = &materials.path;
-            let token = TransportTokenGate::fixed(
-                TransportToken::load(&material_path.join("transport.token")).await?,
-            );
+            let token = materials.transport_token().await?;
             let cipher =
                 NotificationCipher::from_keyring(&material_path.join("notification-keys.json"))?;
             let mut security = DeploymentSecurity::load(
                 material_path.join("pki"),
                 token,
                 Some(cipher),
+                external_enrollment,
                 materials.enrollment_root,
+                enroll,
             )?;
             database
                 .finish_bootstrap(directory.installation_id(), &materials.digest)
@@ -158,18 +170,54 @@ impl DeploymentSecurity {
         pki: PathBuf,
         token: TransportTokenGate,
         notification_cipher: Option<NotificationCipher>,
-        enrollment_root: Option<String>,
+        external_enrollment: Option<String>,
+        managed_enrollment: Option<String>,
+        enroll: bool,
     ) -> Result<Self> {
         let issuer = Arc::new(pki::Issuer::load(&pki).context("加载设备签发 CA")?);
         let root = std::fs::read_to_string(pki.join("root.pem")).context("读取设备根证书")?;
+        let enrollment_client_ca = if let Some(external) = external_enrollment {
+            Some(external)
+        } else if enroll {
+            Some(
+                managed_enrollment
+                    .context("当前部署缺少托管报名根，请提供独立的 --enrollment-client-ca")?,
+            )
+        } else {
+            None
+        };
+        if let Some(enrollment) = &enrollment_client_ca {
+            issuer.verify_enrollment_roots(&root, enrollment)?;
+        }
         Ok(Self {
             pki_path: pki,
             issuer,
             root,
-            enrollment_root,
+            enrollment_client_ca,
             token,
             notification_cipher: notification_cipher.map(Arc::new),
             managed: None,
         })
     }
+}
+
+async fn read_enrollment_roots(path: PathBuf) -> Result<String> {
+    use tokio::io::AsyncReadExt;
+    const LIMIT: u64 = 64 * 1024;
+    ensure!(
+        tokio::fs::metadata(&path).await?.is_file(),
+        "报名根 CA 必须使用普通文件"
+    );
+    let file = tokio::fs::File::open(path).await.context("读取报名根 CA")?;
+    ensure!(
+        file.metadata().await?.is_file(),
+        "报名根 CA 必须使用普通文件"
+    );
+    let mut pem = String::new();
+    file.take(LIMIT + 1)
+        .read_to_string(&mut pem)
+        .await
+        .context("读取报名根 CA PEM")?;
+    ensure!(pem.len() as u64 <= LIMIT, "报名根 CA 文件超过 64 KiB");
+    Ok(pem)
 }

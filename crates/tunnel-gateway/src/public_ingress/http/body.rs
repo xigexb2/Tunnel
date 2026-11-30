@@ -4,10 +4,28 @@ use super::{ProxyBody, ProxyError};
 use http_body_util::BodyExt;
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 use std::{
+    future::Future,
+    io,
     pin::Pin,
     task::{Context, Poll},
+    time::Duration,
 };
-use tokio::task::JoinHandle;
+use tokio::{
+    sync::watch,
+    task::JoinHandle,
+    time::{Instant, Sleep, sleep_until},
+};
+
+const BODY_IDLE_LIMIT: Duration = Duration::from_secs(60);
+
+#[derive(Clone)]
+pub(in crate::public_ingress) struct RouteAccess(pub(super) watch::Receiver<()>);
+
+impl RouteAccess {
+    pub(in crate::public_ingress) async fn revoked(mut self) {
+        let _ = self.0.changed().await;
+    }
+}
 
 pub(super) struct AbortDriver(pub(super) JoinHandle<()>);
 
@@ -19,19 +37,38 @@ impl Drop for AbortDriver {
 
 pub(super) struct ProxyStream {
     body: ProxyBody,
-    _driver: Option<AbortDriver>,
+    driver: Option<AbortDriver>,
+    revoked: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    idle: Option<Pin<Box<Sleep>>>,
+    finished: bool,
 }
 
 impl ProxyStream {
-    pub(super) fn new<B>(body: B, driver: Option<AbortDriver>) -> Self
+    pub(super) fn new<B>(body: B) -> Self
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<ProxyError>,
     {
         Self {
             body: body.map_err(Into::into).boxed_unsync(),
-            _driver: driver,
+            driver: None,
+            revoked: None,
+            idle: None,
+            finished: false,
         }
+    }
+
+    pub(super) fn with_response(mut self, driver: AbortDriver, access: RouteAccess) -> Self {
+        self.driver = Some(driver);
+        self.revoked = Some(Box::pin(access.revoked()));
+        self
+    }
+
+    fn finish(&mut self) {
+        self.finished = true;
+        self.driver.take();
+        self.revoked.take();
+        self.idle.take();
     }
 }
 
@@ -43,19 +80,59 @@ impl Body for ProxyStream {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        if self.finished {
+            return Poll::Ready(None);
+        }
+        if let Some(revoked) = &mut self.revoked
+            && revoked.as_mut().poll(cx).is_ready()
+        {
+            self.finish();
+            return Poll::Ready(Some(Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "HTTP 路由授权已撤销",
+            )
+            .into())));
+        }
         loop {
-            let next = Pin::new(&mut self.body).poll_frame(cx);
-            if !matches!(&next, Poll::Ready(Some(Ok(frame))) if frame.is_trailers()) {
-                return next;
+            match Pin::new(&mut self.body).poll_frame(cx) {
+                Poll::Ready(Some(Ok(frame))) => {
+                    if let Some(idle) = &mut self.idle {
+                        idle.as_mut().reset(Instant::now() + BODY_IDLE_LIMIT);
+                    }
+                    if !frame.is_trailers() {
+                        return Poll::Ready(Some(Ok(frame)));
+                    }
+                }
+                Poll::Ready(terminal) => {
+                    self.finish();
+                    return Poll::Ready(terminal);
+                }
+                Poll::Pending => {
+                    let idle = self.idle.get_or_insert_with(|| {
+                        Box::pin(sleep_until(Instant::now() + BODY_IDLE_LIMIT))
+                    });
+                    if idle.as_mut().poll(cx).is_pending() {
+                        return Poll::Pending;
+                    }
+                    self.finish();
+                    return Poll::Ready(Some(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "HTTP 业务请求或响应体空闲超时",
+                    )
+                    .into())));
+                }
             }
         }
     }
 
     fn size_hint(&self) -> SizeHint {
+        if self.finished {
+            return SizeHint::with_exact(0);
+        }
         self.body.size_hint()
     }
 
     fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
+        self.finished || self.body.is_end_stream()
     }
 }

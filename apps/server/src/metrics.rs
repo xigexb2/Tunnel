@@ -1,5 +1,8 @@
 //! 独立 Prometheus 抓取入口与网关就绪探针
 
+mod exposition;
+mod process;
+
 use crate::run::GatewayReadiness;
 use anyhow::{Context, Result, ensure};
 use http_body_util::Full;
@@ -14,22 +17,22 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use rustls::ServerConfig;
 use std::{
     convert::Infallible,
-    fmt::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     fs,
     io::{AsyncRead, AsyncReadExt, AsyncWrite},
     net::{TcpListener, TcpStream},
-    sync::oneshot,
+    sync::{Mutex, oneshot},
     task::JoinSet,
     time::timeout,
 };
 use tokio_rustls::TlsAcceptor;
-use tunnel_session::{State, metrics::RuntimeMetrics};
+use tunnel_gateway::{NativeIngress, PublicEndpoints};
+use tunnel_session::State;
 use tunnel_transport::TransportToken;
 
 const MAX_CONNECTIONS: usize = 64;
@@ -37,6 +40,7 @@ const MAX_PEM_FILE: u64 = 512 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const CONN_TIMEOUT: Duration = Duration::from_secs(10);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const DATABASE_PROBE_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(clap::Args)]
 #[group(id = "MetricsArgs")]
@@ -99,6 +103,9 @@ pub(crate) struct Listener {
 
 struct Requests {
     state: Arc<State>,
+    native: Arc<NativeIngress>,
+    public: PublicEndpoints,
+    database_health: Mutex<Option<(Instant, bool)>>,
     token: TransportToken,
     readiness: Option<GatewayReadiness>,
 }
@@ -107,10 +114,12 @@ impl Listener {
     pub(crate) async fn run_optional(
         listener: Option<Self>,
         state: Arc<State>,
+        native: Arc<NativeIngress>,
+        public: PublicEndpoints,
         shutdown: oneshot::Receiver<()>,
     ) -> Result<()> {
         match listener {
-            Some(listener) => listener.run(state, shutdown).await,
+            Some(listener) => listener.run(state, native, public, shutdown).await,
             None => {
                 let _ = shutdown.await;
                 Ok(())
@@ -118,7 +127,13 @@ impl Listener {
         }
     }
 
-    async fn run(self, state: Arc<State>, mut shutdown: oneshot::Receiver<()>) -> Result<()> {
+    async fn run(
+        self,
+        state: Arc<State>,
+        native: Arc<NativeIngress>,
+        public: PublicEndpoints,
+        mut shutdown: oneshot::Receiver<()>,
+    ) -> Result<()> {
         let Self {
             socket,
             token,
@@ -127,6 +142,9 @@ impl Listener {
         } = self;
         let requests = Arc::new(Requests {
             state,
+            native,
+            public,
+            database_health: Mutex::default(),
             token,
             readiness,
         });
@@ -194,11 +212,10 @@ async fn serve(stream: impl AsyncRead + AsyncWrite + Unpin, requests: Arc<Reques
 }
 
 async fn dispatch(request: Request<Incoming>, requests: &Requests) -> Response<Full<Bytes>> {
-    let metrics = match request.uri().path() {
-        "/healthz" => false,
-        "/metrics" => true,
-        _ => return response(StatusCode::NOT_FOUND, Bytes::new()),
-    };
+    let path = request.uri().path();
+    if !matches!(path, "/healthz" | "/readyz" | "/metrics") {
+        return response(StatusCode::NOT_FOUND, Bytes::new());
+    }
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         let mut response = response(StatusCode::METHOD_NOT_ALLOWED, Bytes::new());
         response
@@ -206,8 +223,11 @@ async fn dispatch(request: Request<Incoming>, requests: &Requests) -> Response<F
             .insert(ALLOW, HeaderValue::from_static("GET, HEAD"));
         return response;
     }
-    if !metrics {
+    if path == "/healthz" {
         return health(requests.readiness.as_ref());
+    }
+    if path == "/readyz" {
+        return ready(requests).await;
     }
     let mut auth = request.headers().get_all(AUTHORIZATION).iter();
     if !auth
@@ -221,7 +241,7 @@ async fn dispatch(request: Request<Incoming>, requests: &Requests) -> Response<F
             .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         return response;
     }
-    let body = render(requests.state.runtime_metrics().await);
+    let body = exposition::render(requests).await;
     let mut response = response(StatusCode::OK, Bytes::from(body));
     response.headers_mut().insert(
         CONTENT_TYPE,
@@ -246,6 +266,35 @@ fn health(readiness: Option<&GatewayReadiness>) -> Response<Full<Bytes>> {
     result
 }
 
+async fn ready(requests: &Requests) -> Response<Full<Bytes>> {
+    let initial = health(requests.readiness.as_ref());
+    if !initial.status().is_success() {
+        return initial;
+    }
+    if !database_ready(requests).await {
+        return response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Bytes::from_static(b"unavailable\n"),
+        );
+    }
+    // 查询期间可能丢失运行租约，返回前再次读取围栏。
+    health(requests.readiness.as_ref())
+}
+
+async fn database_ready(requests: &Requests) -> bool {
+    // 同一秒内并发的探针共用一次读请求，避免占满业务数据库连接。
+    let mut last = requests.database_health.lock().await;
+    if let Some((observed, alive)) = *last
+        && observed.elapsed() < DATABASE_PROBE_INTERVAL
+    {
+        return alive;
+    }
+    let probe = requests.state.db.probe_notifications_database();
+    let alive = matches!(timeout(DATABASE_PROBE_INTERVAL, probe).await, Ok(Ok(())));
+    *last = Some((Instant::now(), alive));
+    alive
+}
+
 fn response(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(body));
     *response.status_mut() = status;
@@ -253,76 +302,6 @@ fn response(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
-}
-
-fn render(metrics: RuntimeMetrics) -> String {
-    let mut output = String::with_capacity(2048);
-    let mut push = |name: &str, kind: &str, help: &str, value: u64| {
-        // 向 String 格式化整数不会失败，指标名和说明均为固定文本
-        let _ = writeln!(
-            output,
-            "# HELP xigexb_tunnel_{name} {help}\n# TYPE xigexb_tunnel_{name} {kind}\nxigexb_tunnel_{name} {value}"
-        );
-    };
-    for (name, help, value) in [
-        (
-            "providers_online",
-            "Providers with a live control connection.",
-            metrics.online_providers as u64,
-        ),
-        (
-            "work_pending",
-            "Work tickets awaiting a provider connection.",
-            metrics.pending_work as u64,
-        ),
-        (
-            "routes_observed",
-            "Routes with an in-memory traffic record.",
-            metrics.observed_routes as u64,
-        ),
-        (
-            "sessions_active",
-            "Active sessions handled by the gateway.",
-            metrics.active_sessions,
-        ),
-        (
-            "udp_sessions_active",
-            "Active UDP sessions handled by the gateway.",
-            metrics.active_udp_sessions,
-        ),
-    ] {
-        push(name, "gauge", help, value);
-    }
-    for (name, help, value) in [
-        (
-            "upload_bytes_total",
-            "Upload bytes forwarded by the gateway.",
-            metrics.upload_bytes,
-        ),
-        (
-            "download_bytes_total",
-            "Download bytes forwarded by the gateway.",
-            metrics.download_bytes,
-        ),
-        (
-            "upload_datagrams_total",
-            "Upload datagrams forwarded by the gateway.",
-            metrics.upload_datagrams,
-        ),
-        (
-            "download_datagrams_total",
-            "Download datagrams forwarded by the gateway.",
-            metrics.download_datagrams,
-        ),
-        (
-            "audit_events_dropped_total",
-            "Audit events discarded when the buffer was full.",
-            metrics.dropped_audit_events,
-        ),
-    ] {
-        push(name, "counter", help, value);
-    }
-    output
 }
 
 async fn tls_config(certificate: &Path, key: &Path) -> Result<TlsAcceptor> {

@@ -101,16 +101,14 @@ impl ServerHooks {
         let path = route.path.to_owned();
         tokio::spawn(async move {
             let _permit = permit;
-            if let Err(error) = send(&chain, Bytes::from(raw)).await {
-                state
-                    .history
-                    .operation(&owner, &path, AUDIT, error.reason());
-            }
+            let result = send(&chain, Bytes::from(raw), operation_id).await;
+            let outcome = result.map_or_else(HookFailure::reason, |()| "delivered");
+            state.history.operation(&owner, &path, AUDIT, outcome);
         });
     }
 }
 
-async fn send(chain: &Chain, body: Bytes) -> Result<(), HookFailure> {
+async fn send(chain: &Chain, body: Bytes, operation_id: Uuid) -> Result<(), HookFailure> {
     let deadline = Instant::now() + chain.deadline;
     let mut failure = None;
     for (index, &endpoint) in chain.endpoints.iter().enumerate() {
@@ -124,6 +122,12 @@ async fn send(chain: &Chain, body: Bytes) -> Result<(), HookFailure> {
         .await
         .unwrap_or(Err(HookFailure::Timeout));
         if let Err(error) = result {
+            tracing::debug!(
+                %operation_id,
+                endpoint_index = index,
+                reason = error.reason(),
+                "映射关闭通知派送未确认"
+            );
             failure.get_or_insert(error);
         }
     }

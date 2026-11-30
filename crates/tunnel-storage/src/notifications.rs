@@ -7,12 +7,15 @@ mod delivery;
 mod health;
 mod observation;
 pub use observation::QuotaObservation;
+mod policy;
 mod queue;
 mod rewrap;
 mod schema;
 
 pub use cipher::NotificationCipher;
+pub use policy::{AlertGroup, MetricThreshold, QuietHours, RulePolicy};
 pub use rewrap::{RewrapBatch, RewrapValidation};
+pub(crate) use schema::RULE_POLICY_SCHEMA;
 pub(super) use schema::SCHEMA;
 
 use crate::{Backend, Database};
@@ -80,6 +83,13 @@ pub struct AlertRule {
     pub recover_after_secs: i64,
     pub mute_until: i64,
     pub revision: i64,
+    pub policy: RulePolicy,
+}
+
+impl AlertRule {
+    pub fn muted_at(&self, at: i64) -> bool {
+        at < self.mute_until || self.policy.in_quiet_hours(at)
+    }
 }
 
 pub struct AlertObservation {

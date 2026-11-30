@@ -211,7 +211,7 @@ impl Database {
         session: &str,
         result: &str,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         self.append_configuration_event(&mut tx, operation, phase, session, result)
             .await?;
         tx.commit().await?;

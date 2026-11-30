@@ -68,6 +68,37 @@ impl Database {
         .await
     }
 
+    pub(super) async fn mapping_operation_action(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        change: &MappingChange,
+    ) -> Result<String> {
+        Ok(sqlx::query_scalar(&self.sql(
+            "SELECT action FROM configuration_events WHERE operation_id=? AND device=? \
+             AND kind='mapping' AND phase='persisted' AND session=''",
+        ))
+        .bind(change.version.operation_id.to_string())
+        .bind(&change.desired.provider)
+        .fetch_optional(&mut **tx)
+        .await?
+        .unwrap_or_else(|| "update".into()))
+    }
+
+    pub(super) async fn append_mapping_progress(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        change: &MappingChange,
+        phase: Phase,
+        session: &str,
+        result: &str,
+    ) -> Result<()> {
+        let action = self.mapping_operation_action(tx, change).await?;
+        self.append_mapping_receipt(tx, change, &action, Phase::Persisted, "", "resumed")
+            .await?;
+        self.append_mapping_receipt(tx, change, &action, phase, session, result)
+            .await
+    }
+
     /// 每次准备命令与确认固定在当前操作及会话代次，过期操作不再追加阶段。
     pub async fn mapping_attempt_receipt(
         &self,
@@ -85,9 +116,7 @@ impl Database {
         }) {
             return Ok(false);
         }
-        self.append_mapping_receipt(&mut tx, change, "update", Phase::Persisted, "", "resumed")
-            .await?;
-        self.append_mapping_receipt(&mut tx, change, "update", phase, session, result)
+        self.append_mapping_progress(&mut tx, change, phase, session, result)
             .await?;
         tx.commit().await?;
         Ok(true)

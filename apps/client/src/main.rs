@@ -6,6 +6,7 @@ use tunnel_device_identity as identity;
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use std::{
+    io::{self, Write},
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::Arc,
@@ -55,22 +56,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// 启动设备，接收管理端下发的业务配置
-    Run {
-        /// 网关工作中继地址，可按网关实际支持的协议设置
-        #[arg(long)]
-        relay_endpoint: Option<String>,
-        /// 额外工作中继地址，可按协议重复提供
-        #[arg(long = "relay-alternate-endpoint", requires = "relay_endpoint")]
-        relay_endpoints: Vec<String>,
-        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=i64::from(forward::MAX_RELAY_POOL_SIZE)))]
-        relay_pool_size: u8,
-        #[arg(long, requires = "relay_endpoint")]
-        relay_multiplex: bool,
-        #[arg(long, requires = "relay_endpoint")]
-        relay_compression: bool,
-        #[command(flatten)]
-        relay_tuning: relay_args::ClientTuningArgs,
-    },
+    Run(RelayConfig),
+    /// 离线校验正式设备身份和中继启动参数
+    Verify(RelayConfig),
     /// 使用一次性报名材料创建设备身份
     Enroll {
         #[arg(long)]
@@ -82,12 +70,56 @@ enum Command {
     },
 }
 
+#[derive(clap::Args)]
+struct RelayConfig {
+    /// 网关工作中继地址，可按网关实际支持的协议设置
+    #[arg(long)]
+    relay_endpoint: Option<String>,
+    /// 额外工作中继地址，可按协议重复提供
+    #[arg(long = "relay-alternate-endpoint", requires = "relay_endpoint")]
+    relay_endpoints: Vec<String>,
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=i64::from(forward::MAX_RELAY_POOL_SIZE)))]
+    relay_pool_size: u8,
+    #[arg(long, requires = "relay_endpoint")]
+    relay_multiplex: bool,
+    #[arg(long, requires = "relay_endpoint")]
+    relay_compression: bool,
+    #[command(flatten)]
+    relay_tuning: relay_args::ClientTuningArgs,
+}
+
+impl RelayConfig {
+    fn resolve(self, config: &identity::Config) -> Result<Option<forward::RelayOptions>> {
+        endpoints::validate_relay_endpoints(
+            &config.dial,
+            &config.endpoint,
+            None,
+            self.relay_endpoint.as_deref(),
+            &self.relay_endpoints,
+        )?;
+        ensure!(
+            self.relay_endpoint.is_some() || self.relay_pool_size == 0,
+            "工作连接池需要配置中继地址"
+        );
+        Ok(self.relay_endpoint.map(|endpoint| forward::RelayOptions {
+            endpoint,
+            additional_endpoints: self.relay_endpoints,
+            pool_size: self.relay_pool_size,
+            tuning: self.relay_tuning.into(),
+            features: forward::RelayFeatures {
+                multiplex: self.relay_multiplex,
+                compression: self.relay_compression,
+            },
+        }))
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let log = cli
         .log
-        .init("client.log", matches!(&cli.command, Command::Run { .. }))?;
+        .init("client.log", matches!(&cli.command, Command::Run(_)))?;
     log.finish(execute(cli).await)
 }
 
@@ -131,35 +163,23 @@ async fn execute(cli: Cli) -> Result<()> {
                 .await?;
             Ok(())
         }
-        Command::Run {
-            relay_endpoint,
-            relay_endpoints,
-            relay_pool_size,
-            relay_multiplex,
-            relay_compression,
-            relay_tuning,
-        } => {
-            endpoints::validate_relay_endpoints(
-                &config.dial,
-                &config.endpoint,
-                None,
-                relay_endpoint.as_deref(),
-                &relay_endpoints,
+        Command::Verify(relay) => {
+            let relay = relay.resolve(&config)?;
+            let identity = config.load()?;
+            let mut output = io::stdout().lock();
+            serde_json::to_writer(
+                &mut output,
+                &serde_json::json!({
+                    "valid": true,
+                    "identity_expires_at": identity.identity.expires_at,
+                    "relay_configured": relay.is_some(),
+                }),
             )?;
-            ensure!(
-                relay_endpoint.is_some() || relay_pool_size == 0,
-                "工作连接池需要配置中继地址"
-            );
-            let relay = relay_endpoint.map(|endpoint| forward::RelayOptions {
-                endpoint,
-                additional_endpoints: relay_endpoints,
-                pool_size: relay_pool_size,
-                tuning: relay_tuning.into(),
-                features: forward::RelayFeatures {
-                    multiplex: relay_multiplex,
-                    compression: relay_compression,
-                },
-            });
+            writeln!(output)?;
+            Ok(())
+        }
+        Command::Run(relay) => {
+            let relay = relay.resolve(&config)?;
             let (identity, observed_identity) = watch::channel(Arc::new(config.load()?));
             let (runtime, observed_runtime) = watch::channel(None);
             let (applied, acknowledgements) = mpsc::channel(16);
@@ -171,10 +191,24 @@ async fn execute(cli: Cli) -> Result<()> {
                     applied: acknowledgements,
                     logs,
                 }) => result,
-                result = tokio::signal::ctrl_c() => result.map_err(Into::into),
+                result = shutdown() => result,
             };
             archive.finish().await;
             result
         }
     }
+}
+
+async fn shutdown() -> Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result.map_err(Into::into),
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await.map_err(Into::into)
 }

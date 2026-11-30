@@ -32,7 +32,7 @@ mod work_mux;
 
 pub use connections::WebHost;
 pub use datagram_relay::RelayListeners;
-pub use native::{NativeConfig, NativeIngress, PortChange, PortError};
+pub use native::{NativeConfig, NativeIngress, NativeMetrics, PortChange, PortError};
 pub use p2p::P2pIngress;
 pub use proxy_ingress::TrustedProxyPeers;
 pub use public_ingress::{

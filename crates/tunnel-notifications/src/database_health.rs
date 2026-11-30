@@ -87,7 +87,7 @@ impl Monitor {
                 continue;
             }
             self.attempted.remove(&target.channel.id);
-            if at >= target.rule.mute_until {
+            if !target.rule.muted_at(at) {
                 direct(worker, target, false).await;
             }
         }
@@ -113,7 +113,7 @@ impl Monitor {
         }
         for target in &self.config {
             if first.elapsed() >= seconds(target.rule.fire_after_secs)
-                && now >= target.rule.mute_until
+                && !target.rule.muted_at(now)
                 && !self.attempted.contains_key(&target.channel.id)
             {
                 let event_id = direct(worker, target, true).await;
@@ -126,10 +126,17 @@ impl Monitor {
 async fn read_targets(worker: &NotificationWorker, db: &Database) -> Result<Vec<Target>> {
     let rules = db.notification_rules_for_kind(KIND, None, 32).await?;
     let mut result: Vec<Target> = Vec::with_capacity(CHANNEL_LIMIT);
-    for rule in rules {
-        if !db.notification_is_security_admin(&rule.owner).await? {
+    for candidate in rules {
+        if !db.notification_is_security_admin(&candidate.owner).await? {
             continue;
         }
+        let Some(rule) = db
+            .alert_rule(&candidate.owner, &candidate.id)
+            .await?
+            .filter(|rule| rule.enabled == 1 && rule.revision == candidate.revision)
+        else {
+            continue;
+        };
         for id in &rule.channel_ids {
             if result.iter().any(|target| &target.channel.id == id) {
                 continue;

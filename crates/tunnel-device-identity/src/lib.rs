@@ -4,10 +4,7 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 use tokio::io::AsyncReadExt;
 use tunnel_pki::{self as pki, Identity};
 use tunnel_protocol::{CONTROL, ENROLL, Request, Response};
@@ -15,6 +12,9 @@ use tunnel_transport as wire;
 use uuid::Uuid;
 
 pub use wire::{DialConfig, TransportToken, UpstreamProxy};
+
+mod store;
+use store::IdentityStore;
 
 /// 绑定证书、私钥和本代的共享 TLS 配置。
 pub struct ActiveIdentity {
@@ -37,16 +37,22 @@ struct Pending {
     csr: String,
     #[serde(default)]
     operation_id: Option<Uuid>,
+    #[serde(default)]
+    previous: Option<String>,
 }
 
 impl Config {
     pub fn load(&self) -> Result<ActiveIdentity> {
-        let identity: Identity =
-            serde_json::from_slice(&fs::read(self.directory.join("current.json"))?)?;
+        let identity = IdentityStore::current(&self.directory)?.context("缺少已注册设备身份")?;
+        self.activate(identity)
+    }
+
+    fn activate(&self, identity: Identity) -> Result<ActiveIdentity> {
         ensure!(
             identity.expires_at > pki::now(),
             "设备证书已过期，请重新取得注册授权"
         );
+        pki::verify_device(&self.root, &identity)?;
         let tls = wire::connector(&self.root, &identity, &self.transport_token, &self.dial)?;
         Ok(ActiveIdentity { identity, tls })
     }
@@ -84,9 +90,19 @@ impl Config {
         operation_id: Option<Uuid>,
         tls: &wire::ClientConnector,
     ) -> Result<ActiveIdentity> {
-        fs::create_dir_all(&self.directory)?;
-        let path = self.directory.join("pending.json");
-        let pending = pending_identity(&path, old.map(|id| &id.identity), operation_id)?;
+        let store = IdentityStore::lock(&self.directory)?;
+        let current = IdentityStore::current(&self.directory)?;
+        if let Some(old) = old {
+            let current = current.context("设备身份文件已丢失，请重新取得注册授权")?;
+            if current.chain != old.identity.chain {
+                // 同卷的其他进程可能已提交本次轮换，采用已落盘并通过验证的新证书。
+                return self.activate(current);
+            }
+        } else {
+            ensure!(current.is_none(), "目录已有设备身份");
+        }
+        let old_identity = old.map(|id| &id.identity);
+        let pending = store.pending(old_identity, operation_id)?;
         let (route, request) = match token {
             Some(token) => (
                 ENROLL,
@@ -119,19 +135,9 @@ impl Config {
             Response::Error { message } => bail!("{message}"),
             _ => bail!("签发响应无效"),
         };
-        pki::verify_device(&self.root, &result)?;
-        let tls = wire::connector(&self.root, &result, &self.transport_token, &self.dial)?;
-        let staging = self
-            .directory
-            .join(format!("commit-{}.json", Uuid::new_v4()));
-        pki::write_new(&staging, &serde_json::to_vec(&result)?)?;
-        fs::rename(&staging, self.directory.join("current.json"))?;
-        // 活动文件已提交，清理失败时由下次申请识别残留候选文件。
-        let _ = fs::remove_file(path);
-        Ok(ActiveIdentity {
-            identity: result,
-            tls,
-        })
+        let active = self.activate(result)?;
+        store.install(&active.identity)?;
+        Ok(active)
     }
 }
 
@@ -152,36 +158,4 @@ async fn read_bootstrap_pem(path: &Path) -> Result<String> {
     file.take(MAX_PEM + 1).read_to_end(&mut bytes).await?;
     ensure!(bytes.len() as u64 <= MAX_PEM, "报名证书或私钥超过 64 KiB");
     String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("报名证书与私钥须使用 PEM 文本"))
-}
-
-fn pending_identity(
-    path: &Path,
-    old: Option<&Identity>,
-    operation_id: Option<Uuid>,
-) -> Result<Pending> {
-    match fs::read(path) {
-        Ok(bytes) => {
-            let pending: Pending = serde_json::from_slice(&bytes)?;
-            if !old.is_some_and(|id| id.key == pending.key)
-                && pending
-                    .operation_id
-                    .is_none_or(|id| Some(id) == operation_id)
-            {
-                return Ok(pending);
-            }
-            fs::remove_file(path)?;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    let (key, csr) = pki::make_csr(None)?;
-    let pending = Pending {
-        key,
-        csr,
-        operation_id,
-    };
-    let staging = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
-    pki::write_new(&staging, &serde_json::to_vec(&pending)?)?;
-    fs::rename(staging, path)?;
-    Ok(pending)
 }

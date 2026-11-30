@@ -18,6 +18,8 @@ const MATERIALS_TEMP: &str = ".materials.tmp";
 mod generation;
 pub(super) use generation::Publisher;
 const ENROLLMENT_ROOT: &str = "pki/enrollment-root.pem";
+const TRANSPORT_RING: &str = "transport-ring.json";
+const TRANSPORT_RING_LIMIT: u64 = 1024;
 const FINGERPRINT_FILES: [(&str, u64); 5] = [
     ("pki/root.pem", 64 * 1024),
     ("pki/issuer.pem", 32 * 1024),
@@ -30,6 +32,20 @@ pub(super) struct ManagedMaterials {
     pub(super) path: PathBuf,
     pub(super) digest: String,
     pub(super) enrollment_root: Option<String>,
+}
+
+impl ManagedMaterials {
+    pub(super) async fn transport_token(&self) -> Result<tunnel_transport::TransportTokenGate> {
+        let active_path = self.path.join("transport.token");
+        let ring_path = self.path.join(TRANSPORT_RING);
+        if exists(&ring_path)? {
+            let active = read_regular(&active_path, 46)?;
+            let ring = read_regular(&ring_path, TRANSPORT_RING_LIMIT)?;
+            return tunnel_transport::TransportTokenGate::from_managed_ring(&active, &ring);
+        }
+        let token = tunnel_transport::TransportToken::load(&active_path).await?;
+        Ok(tunnel_transport::TransportTokenGate::fixed(token))
+    }
 }
 
 pub(super) struct ManagedDirectory {
@@ -214,6 +230,13 @@ fn read_materials(path: &Path) -> Result<ManagedMaterials> {
     // 指纹只覆盖在线材料，允许将隔离的离线根目录移到线下保管
     for (name, limit) in FINGERPRINT_FILES {
         let bytes = read_regular(&path.join(name), limit)?;
+        digests.push_str(&pki::fingerprint(&bytes));
+    }
+    let ring_path = path.join(TRANSPORT_RING);
+    if exists(&ring_path)? {
+        let bytes = read_regular(&ring_path, TRANSPORT_RING_LIMIT)?;
+        // 历史卷没有口令环，保留既有指纹，新增代次绑定整份口令环配置。
+        digests.push_str(&pki::fingerprint(b"managed-transport-ring"));
         digests.push_str(&pki::fingerprint(&bytes));
     }
     // 历史卷沿用已登记的指纹；新卷的报名根也纳入校验，缺失或替换均导致校验失败

@@ -1,7 +1,7 @@
 //! 配置确认后才向该控制会话发放访问权限。
 
 use anyhow::{Context, Result, bail};
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 use tunnel_protocol::{
     Request, Response,
     managed_visitors::{Config, LEASE_SECONDS, Route},
@@ -37,10 +37,16 @@ impl VisitorControl<'_> {
         let (routes, operations) = {
             let _guard = state.mapping_gate.read().await;
             let routes = self.routes(state).await?;
-            let operations = state
+            let listeners: HashSet<_> = routes.iter().map(|route| route.path.as_str()).collect();
+            let operations: Vec<_> = state
                 .db
                 .visitor_dispatch_candidates(self.owner, self.device, &session)
-                .await?;
+                .await?
+                .into_iter()
+                .filter(|operation| {
+                    operation.matches_listener(listeners.contains(operation.path.as_str()))
+                })
+                .collect();
             if operations.iter().any(|op| op.needs_dispatch(&session)) {
                 let controls = state.controls.lock().await;
                 if controls.get(self.device).is_none_or(|control| {

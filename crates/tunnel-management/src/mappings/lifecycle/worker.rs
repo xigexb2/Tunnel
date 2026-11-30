@@ -44,13 +44,13 @@ async fn advance(
     native: &NativeIngress,
     mut change: MappingChange,
 ) -> anyhow::Result<()> {
-    let Some(reserved) = reserve_current(state, native, &change).await? else {
-        return Ok(());
-    };
     let row = &change.desired;
     let expected = match state.snapshot_generation(&row.provider).await {
         Ok(generation) => generation,
         Err(error) => return defer(state, &change, error).await,
+    };
+    let Some(reserved) = reserve_current(state, native, &change).await? else {
+        return Ok(());
     };
     let session = expected.to_string();
     {
@@ -151,8 +151,8 @@ async fn advance(
         }
     }
     let previous = match state.db.mapping(&change.owner, &row.path).await? {
-        Some(previous) if previous.enabled => previous,
-        _ => return Ok(()),
+        Some(previous) => previous,
+        None => return Ok(()),
     };
     let reserved =
         match recheck_reservation(state, native, &change.owner, row, Some(reserved)).await {

@@ -145,7 +145,8 @@ const consoleTheme = useConsoleTheme()
               </vxe-column>
               <vxe-column title="状态" width="105">
                 <template #default="{ row }">
-                  <a-tag v-if="!row.enabled">已停用</a-tag>
+                  <a-tag v-if="!row.enabled && ['pending', 'committed'].includes(row.config_state)" color="orange">待启用</a-tag>
+                  <a-tag v-else-if="!row.enabled">已停用</a-tag>
                   <a-tag v-else-if="row.listening === false" color="orange">监听失败</a-tag>
                   <a-tag v-else color="green">{{ row.port == null ? '已启用' : '监听中' }}</a-tag>
                 </template>
@@ -157,7 +158,7 @@ const consoleTheme = useConsoleTheme()
                 <template #default="{ row }">
                   <a-button type="link" @click="mappingDetail = row">详情</a-button>
                   <a-button v-if="canConfigure" type="link" :disabled="busy || ['pending', 'committed'].includes(row.config_state)" @click="openMapping(row)">编辑</a-button>
-                  <a-button v-if="canConfigure" type="link" :disabled="busy" @click="toggle(row)">{{ row.enabled ? '停用' : '启用' }}</a-button>
+                  <a-button v-if="canConfigure" type="link" :disabled="busy" @click="toggle(row)">{{ (row.enabled || (row.desired_mapping?.enabled && ['pending', 'committed'].includes(row.config_state))) ? '停用' : '启用' }}</a-button>
                   <a-button v-if="canConfigure" type="link" danger :disabled="busy" @click="removeMapping(row)">删除</a-button>
                 </template>
               </vxe-column>

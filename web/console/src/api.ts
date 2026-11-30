@@ -65,6 +65,7 @@ export type RouteMetrics = {
 
 export type Status = {
   online: number
+  work_latency?: { milliseconds: number; age_ms: number } | null
   upload: string
   download: string
   udp_active?: number

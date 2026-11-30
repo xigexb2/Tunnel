@@ -1,6 +1,6 @@
 //! 将 HTTP/3 请求体按 QUIC 流控递交给共享 HTTP 转发。
 
-use h3::{error::Code, server::RequestStream};
+use h3::server::RequestStream;
 use hyper::body::{Body, Buf, Bytes, Frame};
 use std::{
     io,
@@ -18,7 +18,7 @@ enum Phase {
 }
 
 pub(super) struct RequestBody {
-    input: Input,
+    input: Option<Input>,
     idle: Pin<Box<Sleep>>,
     phase: Phase,
     remaining: Option<u64>,
@@ -27,16 +27,25 @@ pub(super) struct RequestBody {
 impl RequestBody {
     pub(super) fn new(input: Input, length: Option<u64>) -> Self {
         Self {
-            input,
+            input: Some(input),
             idle: Box::pin(sleep(super::IO_TIMEOUT)),
             phase: Phase::Data,
             remaining: length,
         }
     }
 
+    fn finish(&mut self) {
+        self.phase = Phase::Finished;
+        // 读操作挂起时，接收流由 h3-quinn 的读 future 持有。释放适配器时由 Quinn 取消接收。
+        self.input.take();
+    }
+
     fn frame(&mut self, cx: &mut Context<'_>) -> Poll<Option<io::Result<Frame<Bytes>>>> {
+        let Some(input) = &mut self.input else {
+            return Poll::Ready(None);
+        };
         if matches!(self.phase, Phase::Data) {
-            match ready!(self.input.poll_recv_data(cx)).map_err(io::Error::other)? {
+            match ready!(input.poll_recv_data(cx)).map_err(io::Error::other)? {
                 Some(mut data) => {
                     let length = data.remaining();
                     if let Some(remaining) = self.remaining.as_mut() {
@@ -55,8 +64,8 @@ impl RequestBody {
             }
         }
         if matches!(self.phase, Phase::Trailers) {
-            let trailers = ready!(self.input.poll_recv_trailers(cx)).map_err(io::Error::other)?;
-            self.phase = Phase::Finished;
+            let trailers = ready!(input.poll_recv_trailers(cx)).map_err(io::Error::other)?;
+            self.finish();
             return Poll::Ready(trailers.map(|trailers| Ok(Frame::trailers(trailers))));
         }
         Poll::Ready(None)
@@ -73,8 +82,7 @@ impl Body for RequestBody {
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         match self.frame(cx) {
             Poll::Pending if self.idle.as_mut().poll(cx).is_ready() => {
-                self.input.stop_sending(Code::H3_REQUEST_CANCELLED);
-                self.phase = Phase::Finished;
+                self.finish();
                 Poll::Ready(Some(Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "HTTP/3 请求体空闲超时",
@@ -85,8 +93,7 @@ impl Body for RequestBody {
                 Poll::Ready(Some(Ok(frame)))
             }
             Poll::Ready(Some(Err(error))) => {
-                self.input.stop_sending(Code::H3_MESSAGE_ERROR);
-                self.phase = Phase::Finished;
+                self.finish();
                 Poll::Ready(Some(Err(error)))
             }
             result => result,
@@ -95,14 +102,6 @@ impl Body for RequestBody {
 
     fn is_end_stream(&self) -> bool {
         matches!(self.phase, Phase::Finished)
-    }
-}
-
-impl Drop for RequestBody {
-    fn drop(&mut self) {
-        if !matches!(self.phase, Phase::Finished) {
-            self.input.stop_sending(Code::H3_REQUEST_CANCELLED);
-        }
     }
 }
 

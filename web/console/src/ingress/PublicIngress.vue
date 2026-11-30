@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import { ApiError, type Account, type Device } from '../api'
+import { useConsole } from '../store'
 import type { ConfigurationFilters } from '../history/configuration/api'
 import { getSecurity, type SecurityGroup } from './api'
 import PublicRouteEditor from './PublicRouteEditor.vue'
@@ -14,6 +15,7 @@ import {
 
 const props = defineProps<{ account: Account; accounts: Account[]; devices: Device[]; canConfigure: boolean }>()
 const emit = defineEmits<{ history: [filters: ConfigurationFilters] }>()
+const workspace = useConsole()
 const domains = ref<PublicDomain[]>([])
 const routes = ref<PublicRouteInfo[]>([])
 const groups = ref<SecurityGroup[]>([])
@@ -33,7 +35,8 @@ const selectedGroup = ref('')
 const currentGroup = computed(() => current.value?.security_group_id ?? '')
 const groupChanged = computed(() => !!current.value && selectedGroup.value !== currentGroup.value)
 const unbindingGroup = computed(() => groupChanged.value && !selectedGroup.value)
-const isAdmin = computed(() => props.account.role === 'admin')
+const activeProject = computed(() => workspace.projects.find(project => project.id === workspace.project))
+const isAdmin = computed(() => props.account.role === 'admin' && !workspace.project)
 const devicesById = computed(() => new Map(props.devices.map(device => [device.id, device])))
 const healthRoute = computed(() => routes.value.find(row => row.route.id === healthRouteId.value))
 const healthMembers = computed(() => {
@@ -43,14 +46,18 @@ const healthMembers = computed(() => {
   const { provider, target } = row.route.config
   return [{ provider, target, online: devicesById.value.get(provider)?.online, health: row.health }]
 })
-const mine = computed(() => domains.value.filter(item => item.owner === props.account.username).map(item => item.host))
+const mine = computed(() => {
+  const owner = activeProject.value?.owner ?? props.account.username
+  return domains.value.filter(item => item.owner === owner).map(item => item.host)
+})
 const canCreateRoute = computed(() => mine.value.length > 0 && props.devices.some(item => item.role === 'provider'))
 const groupLabels = computed(() => new Map(groups.value.map(group => [
   group.id, group.enabled ? group.name : `${group.name}（已停用）`,
 ])))
 const stoppedGroups = computed(() => new Set(groups.value.filter(group => !group.enabled).map(group => group.id)))
 const owners = computed(() => [...new Set([props.account.username, ...props.accounts.map(item => item.username)])]
-  .map(username => ({ label: username, value: username })))
+  .map(username => ({ label: username, value: username }))
+  .concat(workspace.projects.map(project => ({ label: `项目 · ${project.name}`, value: project.owner }))))
 const matching = computed(() => {
   const text = filter.value.trim().toLowerCase()
   return routes.value.filter(({ route: { config } }) => [
@@ -156,8 +163,13 @@ function saveGroup() {
   const id = current.value?.route.id
   if (!id || !groupChanged.value) return
   void run(async () => {
+    const target = groups.value.find(group => group.id === selectedGroup.value)
+    const previous = groups.value.find(group => group.id === currentGroup.value)
+    if ((selectedGroup.value && !target) || (currentGroup.value && !previous)) {
+      throw new Error('安全组列表已变更，请刷新后重试')
+    }
     try {
-      await bindPublicGroup(id, selectedGroup.value || null, currentGroup.value || null)
+      await bindPublicGroup(id, target, previous)
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 409) {
         await refresh()

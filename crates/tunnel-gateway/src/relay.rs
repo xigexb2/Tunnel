@@ -64,7 +64,7 @@ impl Activity {
 pub(super) struct FlowMetrics<'a> {
     pub account: &'a Traffic,
     pub route: &'a Traffic,
-    device: &'a Traffic,
+    attribution: &'a Traffic,
 }
 
 #[derive(Clone, Copy)]
@@ -98,16 +98,16 @@ impl<'a> FlowQuota<'a> {
 }
 
 impl<'a> FlowMetrics<'a> {
-    pub(super) fn new(account: &'a Traffic, route: &'a Traffic, device: &'a Traffic) -> Self {
+    pub(super) fn new(account: &'a Traffic, route: &'a Traffic, attribution: &'a Traffic) -> Self {
         Self {
             account,
             route,
-            device,
+            attribution,
         }
     }
 
     pub(super) fn record(self, len: usize, udp: bool, upload: bool) {
-        for traffic in [self.account, self.route, self.device] {
+        for traffic in [self.account, self.route, self.attribution] {
             let (bytes, datagrams) = if upload {
                 (&traffic.bytes_up, &traffic.datagrams_up)
             } else {

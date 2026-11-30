@@ -81,7 +81,7 @@ impl Database {
                 && records.iter().all(|record| record.occurred_at >= 0),
             "设备日志批次格式无效"
         );
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let lock = match self.backend {
             Backend::Mysql => {
                 "INSERT INTO device_log_heads(device,latest_cursor) VALUES(?,0) \
@@ -227,7 +227,7 @@ impl Database {
             .bind(boundary)
             .bind(limit + 1)
             .bind(device)
-            .fetch_all(&self.pool)
+            .fetch_all(self.read_pool())
             .await?;
         let window = rows.first().context("设备日志查询未返回保留窗口")?;
         let oldest_cursor: i64 = window.try_get("oldest_cursor")?;

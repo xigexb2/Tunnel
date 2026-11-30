@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { Switch } from 'ant-design-vue'
-import type { Device } from '../../api'
+import { ApiError, type Device } from '../../api'
+import { readEvents } from '../../console-events'
 import { dateTime } from '../api'
-import { deviceLogs, downloadDeviceLogs, type DeviceLog, type LogCursor } from './api'
+import { deviceLogs, downloadDeviceLogs, type DeviceLog, type DeviceLogPage, type LogCursor } from './api'
 
 const props = defineProps<{ device: Device }>()
 const emit = defineEmits<{ close: [] }>()
@@ -20,7 +21,7 @@ const prunedDuringFollow = ref(0n)
 const downloadScope = new AbortController()
 let latestSeen: LogCursor | undefined
 let request: AbortController | undefined
-let poll: ReturnType<typeof setInterval> | undefined
+let stream: AbortController | undefined
 
 const levels = {
   info: { text: '信息', color: 'blue' }, warn: { text: '警告', color: 'orange' }, error: { text: '错误', color: 'red' },
@@ -49,44 +50,83 @@ async function load(mode: 'latest' | 'earlier' | 'follow') {
   try {
     const page = await deviceLogs(props.device.id, { after, before }, active.signal)
     if (active.signal.aborted) return
-    retainedDropped.value = page.retained_dropped ?? 0
-    if (after !== undefined) {
-      const pruned = BigInt(page.pruned_since_after ?? '0')
-      prunedDuringFollow.value += pruned
-      latestSeen = page.items.at(-1)?.cursor ?? page.latest_cursor ?? latestSeen
-      const current = new Set(page.items.map(item => String(item.cursor)))
-      const oldest = BigInt(page.oldest_cursor ?? 0)
-      const retained = rows.value.filter(item => BigInt(item.cursor) >= oldest && !current.has(String(item.cursor)))
-      const updated = [...page.items].reverse().concat(retained)
-      const last = updated.at(-1)
-      hasEarlier.value = updated.length > 100 || (last !== undefined && BigInt(last.cursor) > oldest)
-      rows.value = updated.slice(0, 100)
-      return
-    }
-    if (mode !== 'earlier') latestSeen = page.items[0]?.cursor ?? page.latest_cursor ?? 0
-    if (mode === 'earlier' && !page.items.length) {
-      hasEarlier.value = false
-      return
-    }
-    rows.value = page.items
-    hasEarlier.value = page.has_more
-    olderPage.value = mode === 'earlier'
+    applyPage(page, after !== undefined ? 'follow' : mode === 'earlier' ? 'earlier' : 'latest')
   } catch (reason) {
-    if (!active.signal.aborted) error.value = reason instanceof Error ? reason.message : '读取设备日志失败'
+    if (active.signal.aborted) return
+    if (reason instanceof ApiError && [401, 403, 404].includes(reason.status)) rows.value = []
+    error.value = reason instanceof Error ? reason.message : '读取设备日志失败'
   } finally {
     if (request === active) busy.value = false
   }
 }
 
+function applyPage(page: DeviceLogPage, mode: 'latest' | 'earlier' | 'follow', cursor?: string) {
+  retainedDropped.value = page.retained_dropped ?? 0
+  if (mode === 'follow') {
+    prunedDuringFollow.value += BigInt(page.pruned_since_after ?? '0')
+    latestSeen = cursor ?? page.items.at(-1)?.cursor ?? page.latest_cursor ?? latestSeen
+    const current = new Set(page.items.map(item => String(item.cursor)))
+    const oldest = BigInt(page.oldest_cursor ?? 0)
+    const retained = rows.value.filter(item => BigInt(item.cursor) >= oldest && !current.has(String(item.cursor)))
+    const updated = [...page.items].reverse().concat(retained)
+    const last = updated.at(-1)
+    hasEarlier.value = updated.length > 100 || (last !== undefined && BigInt(last.cursor) > oldest)
+    rows.value = updated.slice(0, 100)
+    return
+  }
+  if (mode !== 'earlier') latestSeen = cursor ?? page.items[0]?.cursor ?? page.latest_cursor ?? 0
+  if (mode === 'earlier' && !page.items.length) {
+    hasEarlier.value = false
+    return
+  }
+  rows.value = page.items
+  hasEarlier.value = page.has_more
+  olderPage.value = mode === 'earlier'
+}
+
 function follow(enabled: boolean) {
   following.value = enabled
-  clearInterval(poll)
+  stream?.abort()
   request?.abort()
   busy.value = false
   if (!enabled) return
   prunedDuringFollow.value = 0n
-  void load('latest')
-  poll = setInterval(() => void load('follow'), 3_000)
+  error.value = ''
+  latestSeen = undefined
+  stream = new AbortController()
+  void followStream(stream.signal)
+}
+
+async function followStream(signal: AbortSignal) {
+  let reconnect: ReturnType<typeof setTimeout> | undefined
+  let retry = 1_000
+  signal.addEventListener('abort', () => clearTimeout(reconnect), { once: true })
+  const path = '/devices/' + encodeURIComponent(props.device.id) + '/logs/events'
+  async function connect() {
+    if (signal.aborted) return
+    try {
+      await readEvents(path, latestSeen === undefined ? undefined : String(latestSeen), signal, (event, cursor, data) => {
+        if (event === 'access_changed') throw new ApiError(403, '设备日志访问权限已变更')
+        if (event !== 'logs' && event !== 'log_snapshot' && event !== 'log_reset') return
+        error.value = ''
+        retry = 1_000
+        applyPage(JSON.parse(data) as DeviceLogPage, event === 'logs' ? 'follow' : 'latest', cursor)
+      })
+    } catch (reason) {
+      if (signal.aborted) return
+      if (reason instanceof ApiError && (reason.status === 401 || reason.status === 403)) {
+        follow(false)
+        error.value = reason.message
+        rows.value = []
+        return
+      }
+      await load('follow')
+    }
+    if (signal.aborted) return
+    reconnect = setTimeout(() => void connect(), retry)
+    retry = Math.min(retry * 2, 12_000)
+  }
+  await connect()
 }
 
 async function download() {
@@ -102,7 +142,7 @@ async function download() {
 
 onMounted(() => void load('latest'))
 onUnmounted(() => {
-  clearInterval(poll)
+  stream?.abort()
   request?.abort()
   downloadScope.abort()
 })

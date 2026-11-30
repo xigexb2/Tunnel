@@ -27,8 +27,10 @@ mod accounts;
 mod bandwidth;
 mod device_extensions;
 mod device_rotation;
+mod events;
 mod gateway_rotation;
 mod notifications;
+mod openapi;
 pub use gateway_rotation::{
     GatewayRotation, ManagedMaterialPublisher, ManagedReplacement, MaterialRotation,
 };
@@ -58,6 +60,8 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .route("/api/v1/accounts", get(accounts).post(create_account))
         .merge(account_access::router())
         .route("/api/v1/status", get(status))
+        .merge(events::router())
+        .route("/api/v1/openapi.json", get(openapi::document))
         .route("/api/v1/devices", get(devices).post(invite))
         .merge(device_rotation::router())
         .merge(device_extensions::router())
@@ -98,7 +102,22 @@ type Api = std::result::Result<Json<Value>, ApiError>;
 struct ApiError(StatusCode, &'static str);
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"error": self.1}))).into_response()
+        let code = match self.0 {
+            StatusCode::BAD_REQUEST => "invalid_request",
+            StatusCode::UNAUTHORIZED => "authentication_required",
+            StatusCode::FORBIDDEN => "forbidden",
+            StatusCode::NOT_FOUND => "not_found",
+            StatusCode::CONFLICT => "conflict",
+            StatusCode::UNPROCESSABLE_ENTITY => "unprocessable",
+            StatusCode::TOO_MANY_REQUESTS => "rate_limited",
+            StatusCode::SERVICE_UNAVAILABLE => "unavailable",
+            status if status.is_server_error() => "internal_error",
+            _ => "request_failed",
+        };
+        let trace_id = uuid::Uuid::new_v4();
+        tracing::debug!(%trace_id, %code, status = %self.0, "管理请求返回错误");
+        let body = json!({"error": self.1, "code": code, "trace_id": trace_id, "field_errors": {}});
+        (self.0, Json(body)).into_response()
     }
 }
 fn failure(error: impl std::fmt::Display) -> ApiError {
@@ -125,6 +144,10 @@ async fn status(
         .iter()
         .filter(|device| controls.contains_key(&device.id))
         .count();
+    let latest_work = devices
+        .iter()
+        .filter_map(|device| controls.get(&device.id)?.work_latency.latest())
+        .min_by_key(|sample| sample.age());
     drop(controls);
     let traffic = state.traffic(&account.username).await;
     let route_metrics: serde_json::Map<String, Value> = state
@@ -155,6 +178,10 @@ async fn status(
     });
     Ok(Json(json!({
         "online": online,
+        "work_latency": latest_work.map(|sample| json!({
+            "milliseconds": sample.elapsed.as_secs_f64() * 1000.0,
+            "age_ms": sample.age().as_millis() as u64,
+        })),
         "native": native_config,
         "route_metrics": route_metrics,
         "upload": traffic.bytes_up.load(Ordering::Relaxed).to_string(),

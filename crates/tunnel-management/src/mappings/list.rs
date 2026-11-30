@@ -35,12 +35,7 @@ pub(crate) async fn mappings(
             .flatten()
             .map(String::as_str);
         let mut item = view(&state, &row, listening, providers).await;
-        if let (Some(fields), Some(config)) = (
-            item.as_object_mut(),
-            lifecycle::view(changes.get(row.path.as_str()).copied()).as_object(),
-        ) {
-            fields.extend(config.clone());
-        }
+        lifecycle::merge(&mut item, changes.get(row.path.as_str()).copied());
         response.push(item);
     }
     Ok(Json(Value::Array(response)))

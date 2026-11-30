@@ -122,7 +122,7 @@ pub(crate) struct RunArgs {
     /// 持久化待确认的流量统计批次，目录由单个服务进程独占
     #[arg(long, env = "XIGEXB_FLOW_JOURNAL", value_name = "DIR")]
     flow_journal: Option<PathBuf>,
-    /// 单个统计批次扫描的设备数
+    /// 单个统计批次扫描的设备、凭据和映射组合数量
     #[arg(
         long,
         default_value_t = state::history::FLOW_BATCH_DEVICES_DEFAULT,
@@ -206,8 +206,14 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
     let hooks = hooks.build()?;
     bootstrap.validate(enroll.is_some(), enrollment_client_ca.is_some())?;
     let data = database.data.clone();
+    let _sqlite_gateway = if matches!(database.database, crate::Driver::Sqlite) {
+        Some(tunnel_storage_sqlite::lock_gateway(&data).await?)
+    } else {
+        None
+    };
     let shutdown = signal::shutdown();
     tokio::pin!(shutdown);
+    let history_node = gateway_ha.node().map(str::to_owned);
     let Some(db) = gateway_ha
         .open(database, gateway_lease, shutdown.as_mut())
         .await?
@@ -218,23 +224,13 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         pki_path,
         issuer,
         root,
-        enrollment_root,
+        enrollment_client_ca,
         token,
         notification_cipher,
         managed,
-    } = bootstrap.load(&db, &data).await?;
-    let enrollment_client_ca = match (enroll, enrollment_client_ca) {
-        (_, Some(path)) => Some(
-            tokio::fs::read_to_string(path)
-                .await
-                .context("读取注册入口客户端 CA")?,
-        ),
-        (Some(_), None) => Some(
-            enrollment_root
-                .context("当前部署缺少托管报名根，请提供独立的 --enrollment-client-ca")?,
-        ),
-        (None, None) => None,
-    };
+    } = bootstrap
+        .load(&db, &data, enroll.is_some(), enrollment_client_ca)
+        .await?;
     let notification_worker = notification_cipher
         .clone()
         .map(tunnel_notifications::NotificationWorker::load)
@@ -245,6 +241,7 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         host.clone(),
         notification_cipher.clone(),
         managed,
+        token.status(),
     )?;
     let rotation = admin::GatewayRotation::load(
         data.join("gateway"),
@@ -286,6 +283,7 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
     let (p2p, probe_socket) =
         gateway::P2pIngress::bind_managed(p2p_probe, p2p_advertise, data.clone()).await?;
     let mut state = state::State::new(db, issuer.clone());
+    state.history.set_gateway_node(history_node);
     relay_tuning.apply(&mut state);
     relay_args::enable_protocols(
         &mut state,
@@ -318,7 +316,7 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         )))
         .layer(axum::Extension(notification_cipher))
         .layer(axum::Extension(rotation.clone()))
-        .layer(axum::Extension(public_endpoints))
+        .layer(axum::Extension(public_endpoints.clone()))
         .layer(axum::Extension(token.status()))
         .layer(axum::Extension(material_rotation.clone()));
     let management_router = if let Some(journal) = &journal {
@@ -331,6 +329,8 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
     let mut metrics = std::pin::pin!(metrics::Listener::run_optional(
         metrics,
         state.clone(),
+        native.clone(),
+        public_endpoints,
         metrics_shutdown,
     ));
     let mut metrics_finished = false;
@@ -348,6 +348,7 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         },
         result = axum::serve(management, management_router.into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
         _ = admin::run_history(state.clone(), journal.clone()) => Ok(()),
+        _ = state.db.run_sqlite_checkpoint() => Ok(()),
         _ = admin::run_mapping_changes(state.clone(), native.clone()) => Ok(()),
         _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone()) => Ok(()),
         result = &mut shutdown => result,

@@ -180,6 +180,7 @@ async fn create(
     Json(input): Json<Name>,
 ) -> Api {
     write_guard(&headers)?;
+    let _guard = state.mapping_gate.write().await;
     let actor = human(&state, &headers, Permission::Configure).await?;
     let project = state
         .db
@@ -213,6 +214,7 @@ async fn set_member(
     Json(input): Json<Member>,
 ) -> Api {
     write_guard(&headers)?;
+    let _guard = state.mapping_gate.write().await;
     let (actor, scope) = owner(&state, &headers, project).await?;
     if !state
         .db
@@ -259,6 +261,7 @@ async fn create_service(
     Json(input): Json<Service>,
 ) -> Api {
     write_guard(&headers)?;
+    let _guard = state.mapping_gate.write().await;
     let (actor, scope) = owner(&state, &headers, project).await?;
     let (service, token) = state
         .db
@@ -286,6 +289,7 @@ async fn revoke_service(
     headers: HeaderMap,
 ) -> Api {
     write_guard(&headers)?;
+    let _guard = state.mapping_gate.write().await;
     let (actor, scope) = owner(&state, &headers, project).await?;
     let service = service.to_string();
     if !state

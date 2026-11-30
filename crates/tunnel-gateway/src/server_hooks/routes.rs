@@ -1,7 +1,7 @@
 //! 映射生命周期、业务入口准入及受限的公网 HTTP 注解。
 
 use super::{
-    Chain, HookChain, HookFailure, HookHeaders, ServerHooks,
+    AccessRejection, Chain, HookChain, HookFailure, HookHeaders, ServerHooks,
     changes::{HookChanges, Rewrite},
     exchange,
 };
@@ -144,12 +144,23 @@ impl ServerHooks {
             Rewrite::Label
         };
         let changes = decide(state, chain, Event::Register, message, rewrite).await?;
+        let mut candidate = config.clone();
         if let Some(label) = changes.label {
-            config.label = label;
+            candidate.label = label;
         }
-        config.request_headers.extend(changes.headers.request);
-        config.response_headers.extend(changes.headers.response);
-        config.normalize()
+        candidate.request_headers.extend(changes.headers.request);
+        candidate.response_headers.extend(changes.headers.response);
+        if candidate.normalize().is_err() {
+            state.history.operation(
+                owner,
+                &config.path,
+                Event::Register.audit_action(),
+                HookFailure::InvalidResponse.reason(),
+            );
+            anyhow::bail!("映射注册改写结果超出配置约束");
+        }
+        *config = candidate;
+        Ok(())
     }
 
     /// 在已有授权通过后确认本次业务接入。
@@ -234,11 +245,10 @@ async fn decide(
             state
                 .history
                 .operation(owner, path, event.audit_action(), failure.reason());
-            let message = match event {
-                Event::Register => "映射未通过注册策略",
-                Event::Access => "业务连接未通过准入策略",
-            };
-            anyhow::bail!(message)
+            match event {
+                Event::Register => anyhow::bail!("映射未通过注册策略"),
+                Event::Access => Err(AccessRejection(failure).into()),
+            }
         }
     }
 }

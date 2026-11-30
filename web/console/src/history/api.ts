@@ -3,16 +3,18 @@ import { api, ApiError, projectRequest } from '../api'
 export type Period = 'minute' | 'hour' | 'day' | 'month'
 export type ReportQuery = {
   period: Period
-  dimension: 'account' | 'device'
+  dimension: 'account' | 'device' | 'credential' | 'mapping' | 'node'
   source: 'relay' | 'direct'
   from: number
   until: number
   owner?: string
   device?: string
+  resource?: string
 }
 export type ReportRow = {
   owner: string
   device: string
+  resource?: string | null
   bucket: number
   bytes_up: string | null
   bytes_down: string | null
@@ -57,6 +59,7 @@ function reportParams(query: ReportQuery) {
   })
   if (query.owner) params.set('owner', query.owner)
   if (query.device) params.set('device', query.device)
+  if (query.resource) params.set('resource', query.resource)
   return params
 }
 

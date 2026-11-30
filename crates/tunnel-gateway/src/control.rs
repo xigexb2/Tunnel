@@ -52,6 +52,7 @@ pub(super) async fn control(
     (capabilities, device_use): (ControlCapabilities, DeviceUse),
     (source, hooks): (SocketAddr, &ServerHooks),
 ) -> Result<()> {
+    validate_profile(&state, &capabilities)?;
     let owner = state
         .db
         .device_owner(&device.id)
@@ -71,7 +72,6 @@ pub(super) async fn control(
         return Ok(());
     }
     ensure!(pki::now() < expires, "控制证书已过期");
-    validate_profile(&state, &capabilities)?;
     let (tx, mut rx) = mpsc::channel(32);
     let (snapshot_tx, mut snapshot_rx) = mpsc::channel(8);
     let generation = Uuid::new_v4();
@@ -111,6 +111,7 @@ pub(super) async fn control(
                 peer_generation: capabilities.peer_generation,
                 profile: capabilities.profile.clone(),
                 commands: tx,
+                work_latency: Arc::default(),
                 certificate: fingerprint.clone(),
                 identity_generation,
                 udp_session: capabilities.udp_session,
@@ -157,20 +158,8 @@ pub(super) async fn control(
         loop {
             tokio::select! {
                 peer = wire::control_value::<Request>(&mut socket) => {
-                    match peer? {
-                        None => break,
-                        Some(Request::ConfigSnapshot { .. }) if capabilities.config_snapshot => {}
-                        Some(Request::VisitorConfigApplied { .. }) if visits.is_some() => {}
-                        Some(request @ (Request::DeviceRuntimeApplied { .. } | Request::DeviceLogs { .. })) if runtime.is_some() => {
-                            if let Some(runtime) = &mut runtime {
-                                ensure!(
-                                    runtime.handle_request(&state, &mut socket, &request).await?,
-                                    "主控制连接收到未协商的设备日志"
-                                );
-                            }
-                        }
-                        Some(_) => anyhow::bail!("主控制连接收到不支持的请求"),
-                    }
+                    let Some(request) = peer? else { break; };
+                    handle_peer(&state, &mut socket, request, capabilities.config_snapshot, visits.is_some(), runtime.as_mut()).await?;
                 }
                 exchange = snapshot_rx.recv(), if capabilities.config_snapshot => {
                     let Some(exchange) = exchange else {
@@ -191,10 +180,15 @@ pub(super) async fn control(
                 }
                 _ = tick.tick() => {
                     ensure!(pki::now() < expires, "控制证书已过期");
-                    match hooks.confirm(Event::Heartbeat, &mut socket, &subject).await? {
+                    match heartbeat(
+                        hooks, &subject, &mut socket, capabilities.config_snapshot, visits.is_some(), runtime.as_mut(),
+                    ).await? {
                         Admission::Allowed => {}
                         Admission::Rejected => {
                             end_reason = "heartbeat_hook";
+                            wire::send(&mut socket, &Response::Error {
+                                message: "设备心跳未通过准入策略".into(),
+                            }).await?;
                             break;
                         }
                         Admission::PeerClosed => break,
@@ -294,6 +288,54 @@ async fn handle_snapshot(
     );
     let _ = exchange.reply.send(received);
     Ok(())
+}
+
+async fn handle_peer(
+    state: &State,
+    socket: &mut Socket,
+    request: Request,
+    snapshots: bool,
+    visitor: bool,
+    runtime: Option<&mut device_extensions::RuntimeControl<'_>>,
+) -> Result<()> {
+    match request {
+        Request::ConfigSnapshot { .. } if snapshots => {}
+        Request::VisitorConfigApplied { .. } if visitor => {}
+        request @ (Request::DeviceRuntimeApplied { .. } | Request::DeviceLogs { .. }) => {
+            let runtime = runtime.context("主控制连接收到未协商的设备日志")?;
+            ensure!(
+                runtime.handle_request(state, socket, &request).await?,
+                "主控制连接收到未协商的设备日志"
+            );
+        }
+        _ => anyhow::bail!("主控制连接收到不支持的请求"),
+    }
+    Ok(())
+}
+
+async fn heartbeat(
+    hooks: &ServerHooks,
+    subject: &Subject<'_>,
+    socket: &mut Socket,
+    snapshots: bool,
+    visitor: bool,
+    mut runtime: Option<&mut device_extensions::RuntimeControl<'_>>,
+) -> Result<Admission> {
+    let decision = hooks.heartbeat_allowed(subject);
+    tokio::pin!(decision);
+    loop {
+        tokio::select! {
+            biased;
+            _ = subject.device_use.cancelled() => return Ok(Admission::PeerClosed),
+            allowed = &mut decision => {
+                return Ok(if allowed { Admission::Allowed } else { Admission::Rejected });
+            }
+            incoming = wire::control_value(socket) => {
+                let Some(request) = incoming? else { return Ok(Admission::PeerClosed); };
+                handle_peer(subject.state, socket, request, snapshots, visitor, runtime.as_deref_mut()).await?;
+            }
+        }
+    }
 }
 
 fn validate_profile(state: &State, capabilities: &ControlCapabilities) -> Result<()> {

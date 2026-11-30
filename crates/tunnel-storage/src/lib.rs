@@ -45,6 +45,7 @@ pub use resources::{
     SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
 pub use upgrade::gateway::{GATEWAY_LEASE_DURATION, GatewayElection, GatewayLease};
+pub use upgrade::maintenance;
 pub use upgrade::transfer;
 pub use visitor_operations::{
     VisitorAccess, VisitorConfigOperation, VisitorConfigWrite, VisitorDispatchOutcome, VisitorInput,
@@ -52,7 +53,7 @@ pub use visitor_operations::{
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use sqlx::{AnyPool, FromRow, Row, any::AnyRow};
+use sqlx::{Any, AnyPool, FromRow, Row, Transaction, any::AnyRow};
 use std::borrow::Cow;
 use tunnel_pki as pki;
 use tunnel_protocol as protocol;
@@ -66,11 +67,26 @@ pub enum Backend {
 
 pub struct Database {
     pool: AnyPool,
+    sqlite_read_pool: Option<AnyPool>,
     backend: Backend,
     _sqlite_runtime_lock: Option<std::fs::File>,
 }
 
 impl Database {
+    /// 分页、报表等纯读取使用 SQLite 的只读池，避免占用唯一写连接。
+    fn read_pool(&self) -> &AnyPool {
+        self.sqlite_read_pool.as_ref().unwrap_or(&self.pool)
+    }
+
+    /// SQLite 读后写的短事务先占用写入权，避免读快照升级为写事务时发生冲突。
+    async fn begin_write(&self) -> sqlx::Result<Transaction<'static, Any>> {
+        if matches!(self.backend, Backend::Sqlite) {
+            self.pool.begin_with("BEGIN IMMEDIATE").await
+        } else {
+            self.pool.begin().await
+        }
+    }
+
     fn sql(&self, query: &'static str) -> Cow<'static, str> {
         let query = if matches!(self.backend, Backend::Mysql)
             && query.contains("ON CONFLICT(device,csr)")

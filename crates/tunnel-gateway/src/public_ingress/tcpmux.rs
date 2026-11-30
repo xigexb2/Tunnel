@@ -15,6 +15,7 @@ use tunnel_storage::{PublicKind, SecurityProtocol};
 use tunnel_transport::tune_tcp;
 
 use super::{IngressPeer, PublicIngress, basic};
+use crate::server_hooks::AccessRejection;
 
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
@@ -31,6 +32,8 @@ const UNAUTHORIZED: &[u8] = b"HTTP/1.1 407 Proxy Authentication Required\r\nProx
 const REQUEST_TIMEOUT: &[u8] =
     b"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 const HEAD_TOO_LARGE: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+const FORBIDDEN: &[u8] =
+    b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 const UNAVAILABLE: &[u8] =
     b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 
@@ -110,6 +113,12 @@ async fn connect(mut tcp: TcpStream, peer: IngressPeer, routing: &PublicIngress)
     let mut work = match routing.open_tcp(&route).await {
         Ok(work) => work,
         Err(error) => {
+            if error
+                .downcast_ref::<AccessRejection>()
+                .is_some_and(AccessRejection::denied)
+            {
+                return reply(&mut tcp, FORBIDDEN).await;
+            }
             tracing::debug!(%error, "TCPMUX 目标当前不可用");
             return reply(&mut tcp, UNAVAILABLE).await;
         }

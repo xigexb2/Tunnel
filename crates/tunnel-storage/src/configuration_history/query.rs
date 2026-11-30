@@ -75,7 +75,7 @@ impl Database {
             items_query
                 .bind(page_size)
                 .bind(offset)
-                .fetch_all(&self.pool),
+                .fetch_all(self.read_pool()),
         )?;
         Ok(HistoryPage {
             items,

@@ -1,7 +1,7 @@
 //! 规则修改使用版本校验并验证事件范围和资源归属
 
 use super::*;
-use tunnel_storage::notifications::AlertRule;
+use tunnel_storage::notifications::{AlertRule, RulePolicy};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -16,6 +16,7 @@ pub(super) struct Change {
     fire_after_secs: i64,
     recover_after_secs: i64,
     mute_until: i64,
+    policy: Option<RulePolicy>,
     revision: Option<i64>,
 }
 
@@ -62,11 +63,14 @@ pub(super) async fn update(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(change): Json<Change>,
+    Json(mut change): Json<Change>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    required(&state, &account.username, &id).await?;
+    let previous = required(&state, &account.username, &id).await?;
+    if change.policy.is_none() && previous.event_type == change.event_type {
+        change.policy = Some(previous.policy);
+    }
     validate_scope(&state, &account, &change).await?;
     let revision = change
         .revision
@@ -119,6 +123,9 @@ async fn validate_scope(
     account: &tunnel_storage::Account,
     change: &Change,
 ) -> Result<(), ApiError> {
+    if let Some(policy) = &change.policy {
+        policy.validate(&change.event_type).map_err(store_error)?;
+    }
     match change.event_type.as_str() {
         "device_offline" | "certificate_expiry" => {
             if let Some(id) = &change.resource {
@@ -190,7 +197,13 @@ async fn validate_scope(
                 return Err(bad_request("指定任务不存在"));
             }
         }
-        "gateway_certificate_expiry" | "gateway_rotation_failed" | "flow_collection_delayed" => {
+        "gateway_certificate_expiry"
+        | "gateway_rotation_failed"
+        | "flow_collection_delayed"
+        | "gateway_access_failure_rate"
+        | "gateway_active_sessions"
+        | "gateway_traffic_rate"
+        | "relay_unavailable" => {
             if !tunnel_authorization::allows(
                 &account.role,
                 account.must_change,
@@ -240,6 +253,7 @@ fn updated(owner: String, id: String, revision: i64, change: Change) -> AlertRul
         fire_after_secs: change.fire_after_secs,
         recover_after_secs: change.recover_after_secs,
         mute_until: change.mute_until,
+        policy: change.policy.unwrap_or_default(),
     }
 }
 
@@ -248,6 +262,6 @@ fn summary(rule: &AlertRule) -> Value {
         "id": rule.id, "name": rule.name, "event_type": rule.event_type, "severity": rule.severity,
         "resource": rule.resource, "channel_ids": rule.channel_ids, "enabled": rule.enabled == 1,
         "fire_after_secs": rule.fire_after_secs, "recover_after_secs": rule.recover_after_secs,
-        "mute_until": rule.mute_until, "revision": rule.revision,
+        "mute_until": rule.mute_until, "revision": rule.revision, "policy": &rule.policy,
     })
 }

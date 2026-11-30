@@ -142,32 +142,11 @@ impl Database {
         desired: &Mapping,
     ) -> Result<Option<MappingChange>> {
         let mut tx = self.pool.begin().await?;
-        let previous = self
-            .mapping_change_in(&mut tx, owner, &desired.path)
-            .await?;
-        let revision = previous.as_ref().map_or(0, |entry| entry.version.revision);
-        if revision != expected || previous.as_ref().is_some_and(|entry| entry.phase.active()) {
-            return Ok(None);
-        }
-        let version = Version {
-            operation_id: Uuid::new_v4(),
-            revision: revision
-                .checked_add(1)
-                .ok_or_else(|| anyhow::anyhow!("映射版本耗尽"))?,
-        };
-        let change = MappingChange {
-            owner: owner.to_owned(),
-            version,
-            applied_revision: previous.as_ref().map_or(0, |entry| entry.applied_revision),
-            phase: ChangePhase::Pending,
-            desired: desired.clone(),
-            detail: String::new(),
-        };
-        self.write_mapping_change(&mut tx, &change).await?;
-        self.append_mapping_receipt(&mut tx, &change, "update", Phase::Persisted, "", "")
+        let change = self
+            .queue_mapping_change_in(&mut tx, owner, Some(expected), desired, "update")
             .await?;
         tx.commit().await?;
-        Ok(Some(change))
+        Ok(change)
     }
 
     pub async fn due_mapping_changes(&self) -> Result<Vec<MappingChange>> {
@@ -207,25 +186,16 @@ impl Database {
             return Ok(false);
         }
         if from != phase {
-            self.append_mapping_receipt(&mut tx, change, "update", Phase::Persisted, "", "resumed")
-                .await?;
             let (event, result) = match phase {
                 ChangePhase::Committed => {
-                    self.append_mapping_receipt(
-                        &mut tx,
-                        change,
-                        "update",
-                        Phase::Prepared,
-                        session,
-                        "",
-                    )
-                    .await?;
+                    self.append_mapping_progress(&mut tx, change, Phase::Prepared, session, "")
+                        .await?;
                     (Phase::Committed, "")
                 }
                 ChangePhase::Failed => (Phase::Failed, "prepare_not_accepted"),
                 _ => anyhow::bail!("映射配置状态转移无效"),
             };
-            self.append_mapping_receipt(&mut tx, change, "update", event, session, result)
+            self.append_mapping_progress(&mut tx, change, event, session, result)
                 .await?;
         }
         tx.commit().await?;
@@ -260,16 +230,17 @@ impl Database {
                     .await?;
             }
         }
-        self.append_mapping_receipt(&mut tx, change, "update", Phase::Applied, session, "")
+        self.append_mapping_progress(&mut tx, change, Phase::Applied, session, "")
             .await?;
+        let action = self.mapping_operation_action(&mut tx, change).await?;
         if previous.provider != desired.provider {
-            self.write_mapping_assignment(&mut tx, change, &previous.provider, "update", false)
+            self.write_mapping_assignment(&mut tx, change, &previous.provider, &action, false)
                 .await?;
         }
-        self.write_mapping_assignment(&mut tx, change, &desired.provider, "update", true)
+        self.write_mapping_assignment(&mut tx, change, &desired.provider, &action, true)
             .await?;
         if desired.port.is_none() {
-            self.append_mapping_receipt(&mut tx, change, "update", Phase::PlatformApplied, "", "")
+            self.append_mapping_progress(&mut tx, change, Phase::PlatformApplied, "", "")
                 .await?;
         }
         tx.commit().await?;

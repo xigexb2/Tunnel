@@ -8,7 +8,105 @@ use tunnel_protocol::snapshot::Version;
 use uuid::Uuid;
 
 impl Database {
-    /// 兼容立即生效的接口。隐式创建前使用版本 0，实际改写递增版本。
+    /// 在业务事务中保存期望版本，保持旧路由和原生监听，等待提供端确认。
+    pub(crate) async fn queue_mapping_change_in(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        owner: &str,
+        expected: Option<i64>,
+        desired: &Mapping,
+        action: &str,
+    ) -> Result<Option<MappingChange>> {
+        let previous = self.mapping_change_in(tx, owner, &desired.path).await?;
+        let revision = previous.as_ref().map_or(0, |entry| entry.version.revision);
+        if expected.is_some_and(|expected| expected != revision)
+            || previous.as_ref().is_some_and(|entry| entry.phase.active())
+        {
+            return Ok(None);
+        }
+        let version = Version {
+            operation_id: Uuid::new_v4(),
+            revision: revision
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("映射版本耗尽"))?,
+        };
+        let applied_revision = match action {
+            "create" | "batch_create" => 0,
+            _ => previous.as_ref().map_or(0, |entry| entry.applied_revision),
+        };
+        let change = MappingChange {
+            owner: owner.to_owned(),
+            version,
+            applied_revision,
+            phase: ChangePhase::Pending,
+            desired: desired.clone(),
+            detail: String::new(),
+        };
+        self.write_mapping_change(tx, &change).await?;
+        self.append_mapping_receipt(tx, &change, action, Phase::Persisted, "", "")
+            .await?;
+        Ok(Some(change))
+    }
+
+    /// 新建时保留一条停用记录，私有密钥和映射归属与期望版本同事务提交。
+    pub async fn create_managed_mapping(
+        &self,
+        owner: &str,
+        desired: &Mapping,
+    ) -> Result<Option<String>> {
+        crate::validate_mapping(desired)?;
+        let mut tx = self.pool.begin().await?;
+        let secret = self
+            .insert_unpublished_mapping(&mut tx, owner, desired)
+            .await?;
+        self.queue_mapping_change_in(&mut tx, owner, None, desired, "create")
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("映射配置正在应用"))?;
+        tx.commit().await?;
+        Ok(secret)
+    }
+
+    pub(in crate::mappings) async fn insert_unpublished_mapping(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        owner: &str,
+        desired: &Mapping,
+    ) -> Result<Option<String>> {
+        let mut row = desired.clone();
+        row.enabled = false;
+        if row.port.is_some() {
+            self.insert_native_mapping(tx, owner, &row).await?;
+            Ok(None)
+        } else {
+            self.insert_mapping(tx, owner, &row).await
+        }
+    }
+
+    pub async fn queue_mapping_activation(
+        &self,
+        owner: &str,
+        desired: &Mapping,
+        action: &str,
+    ) -> Result<Option<MappingChange>> {
+        let mut tx = self.pool.begin().await?;
+        let change = self
+            .queue_mapping_change_in(&mut tx, owner, None, desired, action)
+            .await?;
+        tx.commit().await?;
+        Ok(change)
+    }
+
+    /// 已无实际入口时，取消待启用版本仍须持久化设备撤销指令。
+    pub async fn cancel_mapping_activation(&self, owner: &str, row: &Mapping) -> Result<()> {
+        anyhow::ensure!(!row.enabled, "仅可取消尚未启用的映射");
+        let mut tx = self.pool.begin().await?;
+        self.record_mapping_write(&mut tx, owner, row, "disable")
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 停用与删除在网关立即生效，设备撤销使用独立回执。
     pub(crate) async fn record_mapping_write(
         &self,
         tx: &mut Transaction<'_, Any>,
@@ -18,17 +116,8 @@ impl Database {
     ) -> Result<i64> {
         let previous = self.mapping_change_in(tx, owner, &desired.path).await?;
         if let Some(previous) = previous.as_ref().filter(|previous| previous.phase.active()) {
-            self.append_mapping_receipt(tx, previous, "update", Phase::Persisted, "", "resumed")
+            self.append_mapping_progress(tx, previous, Phase::Superseded, "", "newer_operation")
                 .await?;
-            self.append_mapping_receipt(
-                tx,
-                previous,
-                "update",
-                Phase::Superseded,
-                "",
-                "newer_operation",
-            )
-            .await?;
         }
         let revision = previous
             .as_ref()

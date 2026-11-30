@@ -54,10 +54,21 @@ pub(super) struct Counters {
 }
 
 impl TransportTokenStatus {
+    /// 返回供材料任务协调使用的版本和旧口令截止时间。
+    pub fn generation(&self) -> (u64, Option<i64>, bool) {
+        let current = self.0.current.borrow();
+        let previous = current.credentials.previous.as_ref();
+        (
+            current.credentials.revision,
+            previous.map(|value| value.expires_at),
+            previous.is_some_and(|value| value.is_current()),
+        )
+    }
+
     pub fn snapshot(&self) -> TransportTokenSnapshot {
         let current = self.0.current.borrow();
         let counters = &self.0.counters;
-        let (mode, revision) = if self.0.file.is_some() {
+        let (mode, revision) = if current.credentials.revision > 0 {
             // 十进制字符串保留浏览器无法用数字精确表示的大版本号。
             (Mode::Ring, Some(current.credentials.revision.to_string()))
         } else {

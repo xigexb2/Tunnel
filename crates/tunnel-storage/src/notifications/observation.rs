@@ -1,6 +1,6 @@
 //! 告警采样的有界规则和资源查询
 
-use super::{AlertRule, catalog::alert_rule};
+use super::{AlertRule, RulePolicy, catalog::alert_rule};
 use crate::{Database, Device};
 use anyhow::Result;
 
@@ -52,10 +52,16 @@ impl Database {
     ) -> Result<Vec<AlertRule>> {
         // 采样只需规则条件，实际渠道关系在告警变更的事务内查询。
         let rows = sqlx::query(&self.sql(
-            "SELECT * FROM notification_rules WHERE event_type=? AND id>? AND enabled=1 ORDER BY id LIMIT ?",
+            "SELECT r.*,p.config AS policy_config FROM notification_rules r
+             LEFT JOIN notification_rule_policies p ON p.rule_id=r.id
+             JOIN accounts a ON a.username=r.owner LEFT JOIN account_access_state s ON s.owner=r.owner
+             WHERE r.event_type=? AND r.id>? AND r.enabled=1
+               AND a.must_change=0 AND COALESCE(s.enabled,1)=1 AND (a.role='admin' OR (?=0 AND a.role='operator'))
+             ORDER BY r.id LIMIT ?",
         ))
         .bind(event_type)
         .bind(after_id.unwrap_or(""))
+        .bind(i64::from(RulePolicy::is_admin_event(event_type)))
         .bind(limit.clamp(1,100))
         .fetch_all(&self.pool)
         .await?;

@@ -9,13 +9,14 @@ use h2::{
     server::{Connection, SendResponse},
 };
 use std::{net::IpAddr, sync::Arc, time::Duration};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::{
     Bytes,
     http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Version},
 };
 use tunnel_protocol::{
     OIDC_ACCESS_HEADER, PEER_GENERATION_HEADER, PEER_WINDOW_HEADER, Request as WireRequest,
+    managed_visitors::Kind,
 };
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage::{self as store, Device};
@@ -36,6 +37,7 @@ type HttpConnection = Connection<Box<dyn Io>, Bytes>;
 
 struct Paired {
     path: String,
+    kind: Kind,
     socket: Socket,
     expires: i64,
     expected: VisitRevision,
@@ -61,6 +63,21 @@ pub(super) async fn serve(
     let (device, expires) = store::authorize(&state.db, &origin.fingerprint).await?;
     let expires = expires.min(origin.server_expires);
     ensure!(expires > tunnel_pki::now(), "设备或入口证书已过期");
+    tokio::select! {
+        biased;
+        _ = origin.device_use.cancelled() => Ok(()),
+        _ = sleep(remaining(expires)) => Ok(()),
+        result = serve_authorized(stream, state, &origin, device, expires) => result,
+    }
+}
+
+async fn serve_authorized(
+    stream: Box<dyn Io>,
+    state: Arc<State>,
+    origin: &SessionOrigin<'_>,
+    device: Device,
+    expires: i64,
+) -> Result<()> {
     let mut connection = timeout(
         FRAME_TIMEOUT,
         h2::server::Builder::new()
@@ -74,11 +91,12 @@ pub(super) async fn serve(
     .await??;
     let paired = timeout(
         PAIR_TIMEOUT,
-        pair(&mut connection, &state, &device, &origin, expires),
+        pair(&mut connection, &state, &device, origin, expires),
     )
     .await??;
     let Some(Paired {
         path,
+        kind,
         socket,
         expires,
         expected,
@@ -91,7 +109,11 @@ pub(super) async fn serve(
     let active = async {
         let mut socket = socket;
         let request = match timeout(FRAME_TIMEOUT, wire::receive(&mut socket)).await?? {
-            WireRequest::VisitManaged { kind, grant } => VisitRequest { kind, grant },
+            WireRequest::VisitManaged {
+                kind: declared,
+                grant,
+            } if declared == kind => VisitRequest { kind, grant },
+            WireRequest::VisitManaged { .. } => bail!("HTTP 双流业务类型与会话申请不一致"),
             _ => bail!("HTTP 双流需要服务端分配的托管租约"),
         };
         visit(
@@ -115,17 +137,18 @@ pub(super) async fn serve(
         )
         .await
     };
-    let deadline =
-        Duration::from_secs(u64::try_from(expires.saturating_sub(tunnel_pki::now())).unwrap_or(0));
     let result = tokio::select! {
         biased;
-        _ = origin.device_use.cancelled() => Ok(()),
-        _ = tokio::time::sleep(deadline) => Ok(()),
+        _ = sleep(remaining(expires)) => Ok(()),
         result = active => result,
         result = reject_extra(&mut connection) => return result,
     };
     drain(&mut connection).await;
     result
+}
+
+fn remaining(expires: i64) -> Duration {
+    Duration::from_secs(u64::try_from(expires.saturating_sub(tunnel_pki::now())).unwrap_or(0))
 }
 
 async fn pair(
@@ -164,9 +187,9 @@ async fn pair(
             return Ok(None);
         }
     }
-    let Some(kind) = one(create.headers(), KIND_HEADER)
+    let Some((name, kind)) = one(create.headers(), KIND_HEADER)
         .and_then(|value| value.to_str().ok())
-        .filter(|kind| matches!(*kind, "tcp" | "udp" | "stcp" | "sudp" | "xtcp"))
+        .and_then(|name| Some((name, Kind::from_name(name)?)))
     else {
         respond(&mut response, StatusCode::BAD_REQUEST)?;
         return Ok(None);
@@ -174,7 +197,7 @@ async fn pair(
     let mapping_guard = state.mapping_gate.read().await;
     let Some((mapping, owner, grant_expiry)) = state
         .db
-        .find_mapping(path, &device.id, kind, tunnel_pki::now())
+        .find_mapping(path, &device.id, name, tunnel_pki::now())
         .await?
     else {
         respond(&mut response, StatusCode::FORBIDDEN)?;
@@ -244,6 +267,7 @@ async fn pair(
     let stream = HttpStream::new(upload, download);
     Ok(Some(Paired {
         path,
+        kind,
         socket: Socket::native(Box::new(stream)),
         expires,
         expected,

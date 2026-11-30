@@ -64,19 +64,21 @@ impl Backoff {
 }
 
 impl Probe<'_> {
-    /// 只允许当前代次恢复直连，忽略先前并发连接的迟到结果。
-    pub(crate) fn ready(&mut self) {
-        if !self.recovering {
-            return;
-        }
+    /// 返回是否可以选择本次直连，过期协商转入授权中继。
+    pub(crate) fn ready(&mut self) -> bool {
         let mut state = self.backoff.state();
-        if state.generation == self.generation {
+        if state.generation != self.generation {
+            self.recovering = false;
+            return false;
+        }
+        if self.recovering {
             state.generation = state.generation.wrapping_add(1);
             state.failed_at = None;
             state.recovering = false;
             self.generation = state.generation;
         }
         self.recovering = false;
+        true
     }
 
     pub(crate) fn failed(&mut self) {

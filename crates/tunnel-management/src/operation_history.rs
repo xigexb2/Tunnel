@@ -2,7 +2,7 @@
 
 mod api;
 mod configuration;
-mod device_logs;
+pub(super) mod device_logs;
 mod journal;
 
 use anyhow::{Context, Result, ensure};
@@ -12,7 +12,11 @@ use croner::{
     Cron,
     parser::{CronParser, Seconds, Year},
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::Ordering::Relaxed},
+    time::Duration,
+};
 use tokio::time::{MissedTickBehavior, interval};
 use tunnel_session::{State, history::now_ms};
 use tunnel_storage::history::{FlowBatch, JobRun, OperationJob};
@@ -79,6 +83,11 @@ pub async fn initialize(
     path: Option<PathBuf>,
     batch_devices: u16,
 ) -> Result<Option<Arc<Journal>>> {
+    state.db.initialize_flow_retention().await?;
+    state
+        .history
+        .retention_pending
+        .store(state.db.history_cleanup_pending().await?, Relaxed);
     state
         .history
         .flow
@@ -180,7 +189,6 @@ async fn save_flow(
     journal: Option<&Arc<Journal>>,
     batch: Arc<FlowBatch>,
 ) -> Result<()> {
-    use std::sync::atomic::Ordering::Relaxed;
     state.history.flow_pending_at_ms.store(batch.at, Relaxed);
     if let Some(journal) = journal {
         journal.persist(batch.clone()).await?;
@@ -201,16 +209,24 @@ async fn run_due(state: &State, journal: Option<&Arc<Journal>>) -> Result<()> {
         return Ok(());
     };
     let now = now_ms();
-    for job in state
-        .db
-        .jobs()
-        .await?
+    let jobs = state.db.jobs().await?;
+    let cleanup_enabled = jobs
+        .iter()
+        .any(|job| job.id == "retention" && job.enabled == 1);
+    for job in jobs
         .into_iter()
         .filter(|job| job.enabled == 1 && job.next_at > 0 && job.next_at <= now)
     {
         // 停机期间错过的时间点合并执行一次，下一次从当前时刻计算。
         let next = next_due(&job.cron, &job.timezone, now)?;
         execute(state, &job, Some(next), journal).await?;
+    }
+    if cleanup_enabled && state.history.retention_pending.load(Relaxed) {
+        let cleanup = state.db.continue_history_cleanup().await?;
+        state
+            .history
+            .retention_pending
+            .store(cleanup.pending, Relaxed);
     }
     Ok(())
 }
@@ -249,11 +265,23 @@ async fn execute(
                 "流量统计已提交".to_owned()
             }
         }),
-        "retention" => state
-            .db
-            .clean_history(now)
-            .await
-            .map(|count| format!("已清理 {count} 条历史记录")),
+        "retention" => {
+            state.history.retention_pending.store(true, Relaxed);
+            state.db.clean_history(now).await.map(|cleanup| {
+                state
+                    .history
+                    .retention_pending
+                    .store(cleanup.pending, Relaxed);
+                if cleanup.pending {
+                    format!(
+                        "已清理 {} 条历史记录，剩余记录继续分批处理",
+                        cleanup.removed
+                    )
+                } else {
+                    format!("已清理 {} 条历史记录", cleanup.removed)
+                }
+            })
+        }
         _ => Err(anyhow::anyhow!("任务处理器不存在")),
     };
     run.finished_at = now_ms();

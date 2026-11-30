@@ -1,7 +1,8 @@
-//! 中间 CA 和通知包装密钥共用持久化操作记录
+//! 中间 CA、通知包装密钥和通信口令共用持久化操作记录
 
 mod api;
 mod managed;
+mod transport_token;
 mod trust;
 pub(super) use api::router;
 pub use managed::{ManagedMaterialPublisher, ManagedReplacement};
@@ -10,6 +11,7 @@ use anyhow::Result;
 use std::{env, path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::{MissedTickBehavior, interval};
 use trust::TrustRotation;
+use tunnel_gateway::TransportTokenStatus;
 use tunnel_storage::{
     Database,
     material_rotation::{Operation, Progress, Request},
@@ -18,6 +20,7 @@ use tunnel_storage::{
 
 const TRUST: &str = "pki_trust";
 const WRAPPING: &str = "wrapping_key";
+const TRANSPORT_TOKEN: &str = "transport_token";
 const REWRAP_BATCH: i64 = 64;
 
 pub struct MaterialRotation {
@@ -26,6 +29,7 @@ pub struct MaterialRotation {
     auto_rewrap: bool,
     managed: Option<Arc<dyn ManagedMaterialPublisher>>,
     successor_keyring: Option<PathBuf>,
+    transport_token: TransportTokenStatus,
 }
 
 impl MaterialRotation {
@@ -36,6 +40,7 @@ impl MaterialRotation {
         host: String,
         cipher: Option<Arc<NotificationCipher>>,
         managed: Option<Arc<dyn ManagedMaterialPublisher>>,
+        transport_token: TransportTokenStatus,
     ) -> Result<Arc<Self>> {
         let trust = trust_input
             .map(|(path, issuer, roots)| {
@@ -52,6 +57,7 @@ impl MaterialRotation {
                 .and_then(|_| env::var_os("XIGEXB_NOTIFICATION_SUCCESSOR_KEYRING_FILE"))
                 .map(PathBuf::from),
             managed,
+            transport_token,
         }))
     }
 
@@ -67,6 +73,9 @@ impl MaterialRotation {
                 && let Err(error) = trust.advance(db, self.managed.as_ref()).await
             {
                 tracing::warn!(%error, "CA 轮换暂时无法推进");
+            }
+            if let Err(error) = self.advance_transport_token(db).await {
+                tracing::warn!(%error, "通信口令轮换暂时无法推进");
             }
         }
     }
@@ -98,7 +107,7 @@ impl MaterialRotation {
             }
             return Ok(());
         };
-        if operation.action == "publish" {
+        if matches!(operation.action.as_str(), "publish" | "generate") {
             return self.advance_managed_keyring(db, &operation).await;
         }
         let Some((cipher, _)) = self

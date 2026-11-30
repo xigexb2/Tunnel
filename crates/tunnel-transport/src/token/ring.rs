@@ -93,6 +93,21 @@ impl TransportTokenGate {
         Ok(gate)
     }
 
+    /// 受数据库代次选择的口令环通过重启生效，禁止文件轮询改写运行代次。
+    pub fn from_managed_ring(active_file: &[u8], ring_file: &[u8]) -> Result<Self> {
+        ensure!(
+            ring_file.len() as u64 <= MAX_RING_BYTES,
+            "通信口令环文件太大"
+        );
+        let active = TransportToken::from_file_bytes(active_file)?;
+        let credentials = Credentials::parse(ring_file)?;
+        ensure!(
+            credentials.active == active,
+            "通信口令环与分发文件的生效口令不一致"
+        );
+        Ok(Self::new(None, credentials))
+    }
+
     fn new(file: Option<PathBuf>, credentials: Credentials) -> Self {
         let (current, _) = watch::channel(Snapshot::loaded(credentials));
         Self {

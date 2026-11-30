@@ -1,5 +1,12 @@
 //! 进程内运行统计汇总，不读取持久化报表
 
+mod relay;
+mod work;
+
+pub use relay::{RelayWorkMetrics, RelayWorkPermit, RelayWorkSnapshot};
+
+pub use work::{ProviderLatency, WORK_WAIT_BUCKETS_MS, WorkMetrics, WorkSample, WorkSnapshot};
+
 use super::State;
 use std::sync::atomic::Ordering;
 

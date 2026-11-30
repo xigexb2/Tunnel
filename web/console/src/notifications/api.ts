@@ -5,10 +5,19 @@ export type Channel = { id: string; name: string; kind: ChannelKind; enabled: bo
 export type EventKind = 'device_offline' | 'certificate_expiry' | 'job_failed'
   | 'gateway_certificate_expiry' | 'gateway_rotation_failed' | 'database_unavailable' | 'mapping_apply_failed' | 'p2p_fallback'
   | 'route_quota_threshold' | 'native_target_unhealthy' | 'flow_collection_delayed'
+  | 'gateway_access_failure_rate' | 'gateway_active_sessions' | 'gateway_traffic_rate' | 'relay_unavailable'
+export type MetricThreshold = { trigger: number; recovery: number; window_secs: number; min_samples: number }
+export type RulePolicy = {
+  metric: MetricThreshold | null
+  quiet_hours: { timezone: string; start_minute: number; end_minute: number } | null
+  cooldown_secs: number
+  group_by: 'resource' | 'rule'
+  skip_unsent_recovery: boolean
+}
 export type Rule = {
   id: string; name: string; event_type: EventKind; severity: string; resource: string | null
   channel_ids: string[]; enabled: boolean; fire_after_secs: number; recover_after_secs: number
-  mute_until: number; revision: number
+  mute_until: number; revision: number; policy?: RulePolicy
 }
 export type Alert = {
   id: string; resource: string; event_type: EventKind; severity: string; status: string
@@ -27,6 +36,8 @@ export const eventLabels: Record<EventKind | 'channel_test', string> = {
   database_unavailable: '数据库不可用', mapping_apply_failed: '原生映射监听失败',
   p2p_fallback: 'XTCP 直连回落', route_quota_threshold: '映射硬配额阈值',
   native_target_unhealthy: '原生映射目标健康异常', flow_collection_delayed: '流量统计积压',
+  gateway_access_failure_rate: '业务工作连接失败率', gateway_active_sessions: '网关活跃会话',
+  gateway_traffic_rate: '网关中继速率', relay_unavailable: '工作中继不可用',
 }
 export const severityOptions = [
   { value: 'info', label: '提示' }, { value: 'warning', label: '警告' }, { value: 'critical', label: '严重' },

@@ -1,6 +1,7 @@
 //! HTTP 入口按请求解析映射，并通过独立工作连接流式转发
 
 use super::{IngressPeer, PublicIngress, basic, work::PublicStream};
+use crate::server_hooks::AccessRejection;
 use anyhow::{Context, Result, ensure};
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
@@ -15,20 +16,17 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{
-    io::copy_bidirectional,
-    net::TcpListener,
-    sync::{Semaphore, watch},
-    task::JoinSet,
-    time::timeout,
-};
+use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 use tunnel_storage::{SecurityProtocol, normalize_public_host};
 
 mod body;
 mod headers;
 mod server;
+mod websocket;
+pub(super) use body::RouteAccess;
 use body::{AbortDriver, ProxyStream};
 pub(super) use server::{Alpn, serve};
+use websocket::Switched;
 
 const MAX_CONNECTIONS: usize = 512;
 const MAX_BUFFER: usize = 32 * 1024;
@@ -229,6 +227,13 @@ where
     let work = match routing.open_tcp(&route).await {
         Ok(work) => work,
         Err(error) => {
+            if let Some(rejection) = error.downcast_ref::<AccessRejection>() {
+                return error_response(if rejection.denied() {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                });
+            }
             tracing::debug!(%error, "HTTP 业务目标当前不可用");
             return error_response(StatusCode::BAD_GATEWAY);
         }
@@ -253,7 +258,7 @@ where
 {
     let hook_headers = work.take_hook_headers();
     hook_headers.apply_request(request.headers_mut())?;
-    let revoked = work.revocation();
+    let mut revoked = work.revocation();
     let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
         .max_buf_size(MAX_BUFFER)
         .max_headers(MAX_HEADERS)
@@ -264,9 +269,11 @@ where
             tracing::debug!(%error, "HTTP 目标连接已结束");
         }
     }));
-    let mut response = sender
-        .send_request(request.map(|body| ProxyStream::new(body, None)))
-        .await?;
+    let mut response = tokio::select! {
+        biased;
+        _ = revoked.changed() => anyhow::bail!("HTTP 路由授权已撤销"),
+        response = sender.send_request(request.map(ProxyStream::new)) => response?,
+    };
     let is_upgrade = response.status() == StatusCode::SWITCHING_PROTOCOLS;
     if is_upgrade {
         let (frontend, expected) = frontend_upgrade.context("请求未授权连接升级")?;
@@ -296,7 +303,15 @@ where
     headers::prepare_response(response.headers_mut(), config, false)?;
     hook_headers.apply_response(response.headers_mut())?;
     // 只要响应仍在转发就保留驱动，客户端提前断开时取消对应目标连接
-    Ok(response.map(|body| ProxyStream::new(body, Some(driver)).boxed_unsync()))
+    let access = RouteAccess(revoked);
+    let body_access = access.clone();
+    let mut response = response.map(|body| {
+        ProxyStream::new(body)
+            .with_response(driver, body_access)
+            .boxed_unsync()
+    });
+    response.extensions_mut().insert(access);
+    Ok(response)
 }
 
 fn redirect_https(host: &str, port: u16, uri: &hyper::Uri, path: &str) -> ProxyResponse {
@@ -341,34 +356,4 @@ fn bad_request() -> ProxyResponse {
 
 fn unavailable() -> ProxyResponse {
     error_response(StatusCode::SERVICE_UNAVAILABLE)
-}
-
-struct Switched {
-    frontend: OnUpgrade,
-    backend: OnUpgrade,
-    _driver: AbortDriver,
-    revoked: watch::Receiver<()>,
-}
-
-impl Switched {
-    async fn bridge(self) -> Result<()> {
-        let Self {
-            frontend,
-            backend,
-            _driver,
-            mut revoked,
-        } = self;
-        tokio::select! {
-            biased;
-            _ = revoked.changed() => Ok(()),
-            result = async {
-                let (client, target) = timeout(HEAD_TIMEOUT, async {
-                    tokio::try_join!(frontend, backend)
-                })
-                .await??;
-                copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(target)).await?;
-                Ok(())
-            } => result,
-        }
-    }
 }

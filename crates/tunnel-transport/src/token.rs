@@ -34,10 +34,14 @@ impl TransportToken {
             .read_to_end(&mut encoded)
             .await
             .context("读取传输口令文件")?;
+        Self::from_file_bytes(&encoded)
+    }
+
+    fn from_file_bytes(encoded: &[u8]) -> Result<Self> {
         let value = encoded
             .strip_suffix(b"\r\n")
             .or_else(|| encoded.strip_suffix(b"\n"))
-            .unwrap_or(&encoded);
+            .unwrap_or(encoded);
         Self::from_encoded(value)
     }
 

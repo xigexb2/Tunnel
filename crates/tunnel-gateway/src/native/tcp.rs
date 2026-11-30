@@ -90,15 +90,10 @@ async fn forward(
             let (bound, member) = route.backends.dial(&route, Kind::Tcp, addresses, None).await
                 .inspect_err(|_| route.traffic.record_failed_attempt())?;
             let provider = route.backends.provider(&route, member);
-            // 设备报表归属本次实际提供端。
-            let device_traffic = if provider == route.mapping.provider {
-                route.device_traffic.clone()
-            } else {
-                route.state.history.device_traffic(&route.owner, provider).await
-            };
+            let attribution = route.relay_traffic(member, bound.identity_generation).await;
             let defaults = route.state.provider_bandwidth(provider).await;
             let bandwidth = route.bandwidth.connection_with_defaults(Some(&defaults));
-            let metrics = route.metrics(&device_traffic);
+            let metrics = route.metrics(&attribution);
             let _active = metrics.route.track_session();
             tokio::select! {
                 biased;

@@ -56,6 +56,13 @@ const recentProblems = computed(() => [
 ].slice(0, 8))
 const stale = computed(() => props.observedAt !== undefined && now.value - props.observedAt >= 12_000)
 const sampleTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Shanghai' })
+const workLatency = computed(() => {
+  const sample = props.status.work_latency
+  if (!sample || !props.observedAt) return undefined
+  const age = sample.age_ms + Math.max(0, now.value - props.observedAt)
+  return { milliseconds: sample.milliseconds, age }
+})
+const latencyNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
 const latest = computed(() => samples.value.at(-1))
 const peak = computed(() => samples.value.flatMap(sample => [sample.up, sample.down])
   .reduce((maximum, current) => current > maximum ? current : maximum, 0n))
@@ -84,6 +91,12 @@ onUnmounted(() => clearInterval(timer))
       <a-statistic title="配置或监听异常" :value="issues" />
       <a-statistic title="待应用映射" :value="pending.length" />
       <a-statistic title="离线设备" :value="offline.length" />
+      <div>
+        <a-statistic title="最近工作连接耗时"
+          :value="workLatency ? latencyNumber.format(workLatency.milliseconds) : '待采样'"
+          :suffix="workLatency ? '毫秒' : undefined" />
+        <p v-if="workLatency" class="work-latency-age">提供端绑定 · {{ Math.floor(workLatency.age / 1000) }} 秒前</p>
+      </div>
     </div>
     <figure class="table-panel live-traffic">
       <figcaption class="overview-toolbar">
@@ -131,6 +144,7 @@ onUnmounted(() => clearInterval(timer))
 .overview-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .overview-toolbar h2 { margin: 0; font-size: 17px; }
 .overview-counts { margin-top: 0; }
+.work-latency-age { margin: 2px 0 0; color: var(--console-muted); font-size: 12px; }
 .overview-refresh { color: var(--console-muted); margin-block-end: 12px; }
 .live-traffic { margin: 0; }
 .traffic-summary { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 12px 0; color: var(--console-muted); }

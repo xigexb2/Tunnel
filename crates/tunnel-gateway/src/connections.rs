@@ -172,7 +172,15 @@ pub(super) async fn accept(
         )
         .await;
     }
-    let request: Request = wire::receive(&mut socket).await?;
+    let request: Request = {
+        let _waiting = (path == RELAY).then(|| {
+            state
+                .work_metrics
+                .relay
+                .waiting(WorkTransport::Wss.protocol())
+        });
+        wire::receive(&mut socket).await?
+    };
     if path == ENROLL {
         let Request::Enroll { token, csr } = request else {
             bail!("注册路径只能提交注册请求");

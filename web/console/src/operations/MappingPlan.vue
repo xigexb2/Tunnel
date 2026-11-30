@@ -16,7 +16,12 @@ type PlanEntry = {
   errors: string[]
 }
 type Plan = { baseline: string; valid: boolean; entries: PlanEntry[]; capacity_error: string | null }
-type Applied = { path: string; status: 'applied' | 'already_current'; effective?: 'disabled' | 'listening' | 'unavailable' | 'configured' }
+type Applied = {
+  path: string
+  status: 'applied' | 'already_current' | 'pending'
+  effective?: 'disabled' | 'listening' | 'unavailable' | 'configured' | 'pending'
+}
+const resultLabel = { applied: '已应用', already_current: '当前配置已一致', pending: '已保存，等待生效' }
 
 const props = defineProps<{ mappings: Mapping[] }>()
 const emit = defineEmits<{ applied: [] }>()
@@ -30,7 +35,7 @@ const result = ref<Applied[]>()
 const error = ref('')
 const actions = { create: '新建', update: '更新', unchanged: '无变更' }
 const capabilities = { not_required: '未启用', unsupported: '能力不足', offline: '离线待确认', compatible: '已确认' }
-const effective = { disabled: '已停用', listening: '已监听', unavailable: '监听未就绪', configured: '映射配置已启用' }
+const effective = { disabled: '已停用', listening: '已监听', unavailable: '监听未就绪', configured: '映射配置已启用', pending: '等待设备确认' }
 
 function resetPreview() {
   plan.value = undefined
@@ -125,7 +130,7 @@ function fields(entry: PlanEntry) {
     </template>
     <ul v-else class="plan-entries" aria-label="应用结果">
       <li v-for="entry in result" :key="entry.path">
-        <code>{{ entry.path }}</code> · {{ entry.status === 'applied' ? '已应用' : '当前配置已一致' }}
+        <code>{{ entry.path }}</code> · {{ resultLabel[entry.status] }}
         <span v-if="entry.effective"> · {{ effective[entry.effective] }}</span>
       </li>
     </ul>

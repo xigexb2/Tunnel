@@ -6,6 +6,7 @@ mod fence;
 pub(crate) mod gateway;
 mod indexes;
 mod ledger;
+pub mod maintenance;
 mod native_ports;
 pub mod transfer;
 
@@ -69,6 +70,22 @@ impl Database {
         }
         // 关闭迁移会话立即释放外部数据库的会话锁；新建业务会话自行验证版本。
         connection.close().await.context("关闭数据库迁移会话失败")?;
+        let sqlite_read_pool = if sqlite.is_some() {
+            let mut read_options = options.clone();
+            read_options.database_url.set_query(Some("mode=ro"));
+            let read_pool = AnyPoolOptions::new()
+                .max_connections(4)
+                .acquire_timeout(CONNECTION_TIMEOUT)
+                .after_connect(|connection, _| {
+                    Box::pin(configure_session(connection, Backend::Sqlite))
+                })
+                .connect_with(read_options)
+                .await
+                .context("打开 SQLite 只读连接池失败")?;
+            Some(read_pool)
+        } else {
+            None
+        };
         let pool = AnyPoolOptions::new()
             .max_connections(if sqlite.is_some() { 1 } else { 8 })
             .min_connections(1)
@@ -92,6 +109,7 @@ impl Database {
             .context("打开受版本约束的业务数据库连接失败")?;
         let database = Self {
             pool,
+            sqlite_read_pool,
             backend,
             _sqlite_runtime_lock: sqlite.map(fence::SqliteLocks::into_runtime),
         };
@@ -150,6 +168,15 @@ async fn configure_session(connection: &mut AnyConnection, backend: Backend) -> 
             "PRAGMA foreign_keys=ON",
         ] {
             sqlx::query(statement).execute(&mut *connection).await?;
+        }
+        let verified: i64 = sqlx::query_scalar(
+            "SELECT CAST(b.timeout=5000 AND f.foreign_keys=1 AND s.synchronous=2 AS BIGINT)
+             FROM pragma_busy_timeout() b,pragma_foreign_keys() f,pragma_synchronous() s",
+        )
+        .fetch_one(connection)
+        .await?;
+        if verified != 1 {
+            return Err(sqlx::Error::Protocol("SQLite 连接参数校验失败".into()));
         }
     }
     Ok(())

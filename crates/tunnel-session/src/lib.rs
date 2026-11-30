@@ -20,6 +20,7 @@ mod device_uses;
 pub mod history;
 mod managed_visitors;
 pub mod metrics;
+pub mod notification_metrics;
 pub use managed_visitors::{VisitorLease, VisitorLife};
 mod p2p;
 mod route_quota;
@@ -89,6 +90,7 @@ pub struct State {
     pub relay_tcp_keepalive_secs: u16,
     pub relay_handshake_timeout: std::time::Duration,
     pub relay_ticket_timeout: std::time::Duration,
+    pub work_metrics: metrics::WorkMetrics,
     pub controls: Mutex<HashMap<String, Control>>,
     pending: std::sync::Mutex<HashMap<Uuid, Pending>>,
     pub sessions: Mutex<HashMap<String, LoginSession>>,
@@ -97,6 +99,7 @@ pub struct State {
     pub mapping_gate: Arc<RwLock<()>>,
     pub p2p_enabled: AtomicBool,
     pub history: history::History,
+    pub notification_metrics: notification_metrics::NotificationMetrics,
     device_uses: device_uses::DeviceUses,
     provider_bandwidth:
         RwLock<HashMap<String, Arc<tunnel_transport::bandwidth::ProviderBandwidth>>>,
@@ -113,6 +116,7 @@ impl State {
             relay_tcp_keepalive_secs: 0,
             relay_handshake_timeout: std::time::Duration::from_secs(5),
             relay_ticket_timeout: std::time::Duration::from_secs(8),
+            work_metrics: metrics::WorkMetrics::default(),
             controls: Mutex::default(),
             pending: std::sync::Mutex::default(),
             sessions: Mutex::default(),
@@ -121,6 +125,7 @@ impl State {
             mapping_gate: Arc::default(),
             p2p_enabled: AtomicBool::default(),
             history: history::History::default(),
+            notification_metrics: notification_metrics::NotificationMetrics::default(),
             device_uses: device_uses::DeviceUses::default(),
             provider_bandwidth: RwLock::default(),
             routes: Mutex::default(),

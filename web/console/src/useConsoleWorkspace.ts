@@ -1,6 +1,7 @@
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { ApiError, api, type Device, type Mapping, type MappingConfigVersion, type MappingInput } from './api'
+import { followConsoleEvents } from './console-events'
 import type { ConfigurationFilters } from './history/configuration/api'
 import { useConsole } from './store'
 
@@ -101,7 +102,6 @@ export function useConsoleWorkspace() {
       .some(value => value.toLowerCase().includes(filter.value.trim().toLowerCase()))))
   const options = (role: Device['role']) => state.devices.filter(device => device.role === role).map(device => ({ value: device.id, label: device.label }))
   const label = (id: string) => state.devices.find(device => device.id === id)?.label ?? id
-  let timer: ReturnType<typeof setInterval> | undefined
   let pendingRefresh: Promise<void> | undefined
 
   async function refresh(afterMutation = false) {
@@ -141,13 +141,25 @@ export function useConsoleWorkspace() {
     await refresh(true).catch(report)
   }
 
-  onMounted(() => {
-    void refresh().catch(report)
-    timer = setInterval(() => {
-      if (state.phase === 'ready' && !busy.value) void refresh().catch(() => {})
-    }, 4_000)
+  onMounted(() => void refresh().catch(report))
+  watch([() => state.phase, () => state.project], ([phase, project], _, cleanup) => {
+    if (phase !== 'ready') return
+    const stream = new AbortController()
+    cleanup(() => stream.abort())
+    followConsoleEvents(stream.signal, {
+      refresh: () => refresh(),
+      refreshReady: () => !busy.value && !pendingRefresh,
+      current: () => {
+        if (state.phase !== 'ready' || state.project !== project) return
+        state.status = { ...state.status }
+        state.statusObservedAt = Date.now()
+      },
+      snapshot: snapshot => {
+        if (state.phase !== 'ready' || state.project !== project) return
+        Object.assign(state, { ...snapshot, statusObservedAt: Date.now() })
+      },
+    })
   })
-  onUnmounted(() => { clearInterval(timer) })
 
   async function perform(action: () => Promise<void>) {
     if (busy.value) return
@@ -224,8 +236,13 @@ export function useConsoleWorkspace() {
           await api('/mappings' + payload.path, 'PUT', payload)
           message.success('映射已更新')
         } else {
-          await api('/mappings', 'POST', payload)
-          message.success('映射已创建')
+          const saved = await api<MappingConfigVersion>('/mappings', 'POST', payload)
+          if (saved.config_state === 'pending' || saved.config_state === 'committed') {
+            mappingDetailPath.value = payload.path
+            message.info('已保存映射，正在等待设备确认')
+          } else {
+            message.success('映射已创建')
+          }
         }
       } else if (dialog.value === 'device') {
         credentials.value = await api('/devices', 'POST', invite)
@@ -248,7 +265,7 @@ export function useConsoleWorkspace() {
   function openMapping(row?: Mapping) {
     error.value = ''
     editingMapping.value = row !== undefined
-    editingRevision.value = row?.enabled ? row.desired_revision : undefined
+    editingRevision.value = row?.desired_revision
     if (row?.path === mappingDetailPath.value) mappingDetailPath.value = undefined
     const draft = row?.desired_mapping ?? row
     originalNativeMapping.value = row?.port == null ? undefined : row
@@ -286,9 +303,14 @@ export function useConsoleWorkspace() {
     await toggle(row, true)
   }
 
-  function toggle(row: Mapping, enabled = !row.enabled) {
+  function toggle(row: Mapping, enabled?: boolean) {
+    const activating = row.config_state === 'pending' || row.config_state === 'committed'
+    const next = enabled ?? !(row.enabled || (activating && row.desired_mapping?.enabled))
     return perform(async () => {
-      await api('/mappings' + row.path, 'PATCH', { enabled })
+      const saved = await api<Partial<MappingConfigVersion>>('/mappings' + row.path, 'PATCH', { enabled: next })
+      if (saved.config_state === 'pending' || saved.config_state === 'committed') {
+        message.info('等待设备确认后启用')
+      }
       await refresh(true)
     })
   }

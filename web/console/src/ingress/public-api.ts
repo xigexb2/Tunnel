@@ -1,5 +1,5 @@
 import { api, type MappingRelay, type RelayProtocol } from '../api'
-import { securityBindingInput } from './api'
+import { securityBindingInput, type SecurityGroup } from './api'
 
 export const publicRoutePathPrefix = '/_xigexb/public/'
 export type PublicKind = 'http' | 'https' | 'tcpmux'
@@ -78,6 +78,6 @@ export function savePublicRoute(config: PublicRouteConfig, password?: string, cu
 }
 
 export const removePublicRoute = (id: string) => api('/public-routes/' + id, 'DELETE')
-export const bindPublicGroup = (id: string, groupId: string | null, previousGroupId: string | null) => (
-  api('/public-routes/' + id + '/security-group', 'PUT', securityBindingInput(groupId, previousGroupId))
+export const bindPublicGroup = (id: string, group?: SecurityGroup, previousGroup?: SecurityGroup) => (
+  api('/public-routes/' + id + '/security-group', 'PUT', securityBindingInput(group, previousGroup))
 )

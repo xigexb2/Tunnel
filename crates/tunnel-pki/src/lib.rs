@@ -142,6 +142,11 @@ fn roots(pem: &str) -> Result<RootCertStore> {
 }
 
 impl Issuer {
+    /// 运行态签发链允许签发证书的最晚时间。
+    pub fn expires_at(&self) -> i64 {
+        self.expires_at
+    }
+
     pub fn load(dir: &Path) -> Result<Self> {
         trust_directory::read(dir)?.into_issuer()
     }
@@ -149,6 +154,11 @@ impl Issuer {
     /// 网关用签发证书指纹比较磁盘叶证书和当前签发者的代次
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// 校验报名信任材料和运行态签发链的用途隔离。
+    pub fn verify_enrollment_roots(&self, root: &str, enrollment_ca: &str) -> Result<()> {
+        verify_enrollment_roots(root, certificates(&self.chain)?, enrollment_ca)
     }
 
     fn leaf(
@@ -268,15 +278,22 @@ pub fn ensure_separate_client_ca(
     gateway_chain: &str,
     enrollment_ca: &str,
 ) -> Result<()> {
+    let gateway_chain = certificates(gateway_chain)?;
+    verify_enrollment_roots(device_ca, gateway_chain.into_iter().skip(1), enrollment_ca)
+}
+
+fn verify_enrollment_roots(
+    device_ca: &str,
+    issuer_chain: impl IntoIterator<Item = CertificateDer<'static>>,
+    enrollment_ca: &str,
+) -> Result<()> {
     let mut device_ca_keys = std::collections::HashSet::new();
-    for cert in certificates(device_ca)?
-        .into_iter()
-        .chain(certificates(gateway_chain)?.into_iter().skip(1))
-    {
+    for cert in certificates(device_ca)?.into_iter().chain(issuer_chain) {
         let (_, parsed) =
             parse_x509_certificate(cert.as_ref()).map_err(|_| anyhow!("正式设备 CA 证书无效"))?;
         device_ca_keys.insert(fingerprint(parsed.public_key().raw));
     }
+    let mut has_valid_root = false;
     for cert in certificates(enrollment_ca)? {
         let (_, parsed) =
             parse_x509_certificate(cert.as_ref()).map_err(|_| anyhow!("注册入口 CA 证书无效"))?;
@@ -290,7 +307,9 @@ pub fn ensure_separate_client_ca(
             !device_ca_keys.contains(&fingerprint(parsed.public_key().raw)),
             "注册入口 CA 必须独立于正式设备 CA"
         );
+        has_valid_root |= parsed.validity().is_valid();
     }
+    ensure!(has_valid_root, "注册入口没有有效的报名根 CA 证书");
     Ok(())
 }
 

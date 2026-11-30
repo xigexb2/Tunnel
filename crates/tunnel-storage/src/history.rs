@@ -1,19 +1,23 @@
 //! 流量时间桶、审计记录和任务运行的持久化接口。
 
 use crate::{Backend, Database};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::{Any, Execute, FromRow, QueryBuilder};
 use uuid::Uuid;
 
+mod attribution;
 mod direct;
 mod jobs;
 mod journal;
 mod report;
+mod retention;
+pub use attribution::AttributedSample;
+pub(crate) use attribution::FLOW_ATTRIBUTION_SCHEMA;
 pub use direct::{DirectTransfer, flow_buckets};
 pub use jobs::{JobRun, OperationJob};
 pub(crate) use journal::FLOW_JOURNAL_SCHEMA;
-pub use report::{ReportFilter, ReportPosition, ReportRow};
+pub use report::{ReportDimension, ReportFilter, ReportPosition, ReportRow};
 
 pub(crate) const HISTORY_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS flow_batches (id VARCHAR(36) PRIMARY KEY, sampled_at BIGINT NOT NULL);
@@ -80,6 +84,7 @@ pub struct FlowBatch {
     pub at: i64,
     pub buckets: [(&'static str, i64); 4],
     pub data: Vec<TrafficSample>,
+    pub attributed: Vec<AttributedSample>,
 }
 
 #[derive(FromRow, Serialize, Clone)]
@@ -106,16 +111,29 @@ impl Database {
     }
 
     async fn save_collected_flow(&self, batch: &FlowBatch, source: Option<Uuid>) -> Result<()> {
-        if batch.data.is_empty() {
+        if batch.data.is_empty() && batch.attributed.is_empty() {
             return Ok(());
         }
-        let mut tx = self.pool.begin().await?;
+        ensure!(
+            batch
+                .data
+                .iter()
+                .map(|row| row.2)
+                .chain(batch.attributed.iter().map(|row| row.3))
+                .all(|sample| [
+                    sample.up,
+                    sample.down,
+                    sample.datagrams_up,
+                    sample.datagrams_down
+                ]
+                .into_iter()
+                .all(|value| value >= 0)),
+            "流量批次包含负计数"
+        );
+        let mut tx = self.begin_write().await?;
         let id = batch.id.to_string();
-        // 确认水位和时间桶同事务提交，独立于普通批次去重记录的保留期。
-        if let Some(source) = source
-            && !self.advance_flow_journal(&mut tx, source, &id).await?
-        {
-            tx.rollback().await?;
+        if !self.claim_flow_digest(&mut tx, batch, source).await? {
+            tx.commit().await?;
             return Ok(());
         }
         let clause = match self.backend {
@@ -123,7 +141,7 @@ impl Database {
             _ => "INSERT INTO flow_batches(id,sampled_at) VALUES(?,?) ON CONFLICT(id) DO NOTHING",
         };
         let claimed = sqlx::query(&self.sql(clause))
-            .bind(id)
+            .bind(&id)
             .bind(batch.at)
             .execute(&mut *tx)
             .await?;
@@ -131,23 +149,25 @@ impl Database {
             tx.commit().await?;
             return Ok(());
         }
-        let suffix = match self.backend {
-            Backend::Mysql => {
-                " ON DUPLICATE KEY UPDATE bytes_up=bytes_up+VALUES(bytes_up), bytes_down=bytes_down+VALUES(bytes_down), datagrams_up=datagrams_up+VALUES(datagrams_up), datagrams_down=datagrams_down+VALUES(datagrams_down)"
-            }
-            _ => {
-                " ON CONFLICT(period,owner,device,bucket) DO UPDATE SET bytes_up=flow_history.bytes_up+excluded.bytes_up, bytes_down=flow_history.bytes_down+excluded.bytes_down, datagrams_up=flow_history.datagrams_up+excluded.datagrams_up, datagrams_down=flow_history.datagrams_down+excluded.datagrams_down"
-            }
-        };
+        // 兼容旧日志已确认的最后一个批次。摘要、时间桶及水位同事务提交。
+        if let Some(source) = source
+            && !self.advance_flow_journal(&mut tx, source, &id).await?
+        {
+            tx.commit().await?;
+            return Ok(());
+        }
+        let cutoffs = self.flow_retention(&mut tx).await?;
+        let buckets = cutoffs.retained(&batch.buckets);
+        let suffix = self.add_flow_suffix("flow_history", "period,owner,device,bucket");
         // 每批控制在 SQLite 的保守参数上限内，水位和各时间桶在同一事务提交。
-        for chunk in batch.data.chunks(30) {
+        for chunk in batch.data.chunks(30).filter(|_| !buckets.is_empty()) {
             let mut query = QueryBuilder::<Any>::new(
                 "INSERT INTO flow_history(period,owner,device,bucket,bytes_up,bytes_down,datagrams_up,datagrams_down) ",
             );
             query.push_values(
                 chunk
                     .iter()
-                    .flat_map(|row| batch.buckets.iter().map(move |bucket| (row, bucket))),
+                    .flat_map(|row| buckets.iter().map(move |bucket| (row, bucket))),
                 |mut list, ((owner, device, sample), (period, bucket))| {
                     list.push_bind(*period)
                         .push_bind(owner)
@@ -159,7 +179,7 @@ impl Database {
                         .push_bind(sample.datagrams_down);
                 },
             );
-            query.push(suffix);
+            query.push(&suffix);
             let adapted = self.adapt_sql(query.sql()).into_owned();
             let arguments = query
                 .build()
@@ -170,6 +190,7 @@ impl Database {
                 .execute(&mut *tx)
                 .await?;
         }
+        self.save_attributed_flow(&mut tx, batch, &buckets).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -178,13 +199,13 @@ impl Database {
         Ok(
             sqlx::query_scalar(&self.sql("SELECT owner FROM device_owners WHERE device=?"))
                 .bind(device)
-                .fetch_optional(&self.pool)
+                .fetch_optional(self.read_pool())
                 .await?,
         )
     }
 
     pub async fn save_audit(&self, events: &[AuditRow]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let suffix = match self.backend {
             Backend::Mysql => " ON DUPLICATE KEY UPDATE id=VALUES(id)",
             _ => " ON CONFLICT(happened_at,id) DO NOTHING",
@@ -252,79 +273,7 @@ impl Database {
             .map_err(sqlx::Error::Encode)?
             .context("缺少历史查询参数")?;
         Ok(sqlx::query_as_with(&adapted, arguments)
-            .fetch_all(&self.pool)
+            .fetch_all(self.read_pool())
             .await?)
-    }
-
-    pub async fn clean_history(&self, now: i64) -> Result<u64> {
-        const DAY: i64 = 86_400_000;
-        let mut count = 0;
-        // 粗粒度数据在采样事务中已汇总，可以独立清理细粒度记录。
-        for (period, days) in [("minute", 7), ("hour", 90), ("day", 730)] {
-            let cutoff = now - days * DAY;
-            let keys: Vec<(String, String, i64)> = sqlx::query_as(&self.sql("SELECT owner,device,bucket FROM flow_history WHERE period=? AND bucket<? LIMIT 500"))
-                .bind(period).bind(cutoff).fetch_all(&self.pool).await?;
-            let mut tx = self.pool.begin().await?;
-            for (owner, device, bucket) in keys {
-                count += sqlx::query(&self.sql(
-                    "DELETE FROM flow_history WHERE period=? AND owner=? AND device=? AND bucket=?",
-                ))
-                .bind(period)
-                .bind(owner)
-                .bind(device)
-                .bind(bucket)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-            }
-            tx.commit().await?;
-            count += self.clean_direct_buckets(period, cutoff).await?;
-        }
-        count += self.clean_direct_transfers(now - 7 * DAY).await?;
-        let audit_keys: Vec<(i64, String)> = sqlx::query_as(
-            &self.sql("SELECT happened_at,id FROM operation_audit WHERE happened_at<? LIMIT 500"),
-        )
-        .bind(now - 90 * DAY)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut tx = self.pool.begin().await?;
-        for (at, id) in audit_keys {
-            count +=
-                sqlx::query(&self.sql("DELETE FROM operation_audit WHERE happened_at=? AND id=?"))
-                    .bind(at)
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-        }
-        for (query, threshold) in [
-            (
-                "SELECT id FROM flow_batches WHERE sampled_at<? LIMIT 500",
-                now - 7 * DAY,
-            ),
-            (
-                "SELECT id FROM operation_job_runs WHERE started_at<? AND status<>'running' LIMIT 500",
-                now - 90 * DAY,
-            ),
-        ] {
-            let delete = if query.contains("flow_batches") {
-                "DELETE FROM flow_batches WHERE id=?"
-            } else {
-                "DELETE FROM operation_job_runs WHERE id=?"
-            };
-            let ids: Vec<String> = sqlx::query_scalar(&self.sql(query))
-                .bind(threshold)
-                .fetch_all(&mut *tx)
-                .await?;
-            for id in ids {
-                count += sqlx::query(&self.sql(delete))
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-            }
-        }
-        tx.commit().await?;
-        Ok(count)
     }
 }

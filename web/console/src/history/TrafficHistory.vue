@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import type { Account, Device } from '../api'
 import { dateTime, exportReport, loadReport, type Period, type Report, type ReportQuery } from './api'
 
@@ -13,6 +13,7 @@ const filters = reactive({
   source: 'relay' as ReportQuery['source'],
   owner: undefined as string | undefined,
   device: undefined as string | undefined,
+  resource: '',
   from: shanghaiDate.format(now - 6 * day),
   until: shanghaiDate.format(now),
 })
@@ -20,7 +21,24 @@ const periods = [
   { label: '分钟', value: 'minute' }, { label: '小时', value: 'hour' },
   { label: '日', value: 'day' }, { label: '月', value: 'month' },
 ]
-const dimensions = [{ label: '账号', value: 'account' }, { label: '设备', value: 'device' }]
+const baseDimensions = [{ label: '账号', value: 'account' }, { label: '设备', value: 'device' }]
+const attributes = {
+  credential: { label: '凭据代次', placeholder: '设备 ID/代次' },
+  mapping: { label: '映射路径', placeholder: '/业务路径' },
+  node: { label: '网关节点', placeholder: '节点名称' },
+}
+function resourceField(dimension: ReportQuery['dimension'] | undefined) {
+  if (dimension === 'credential' || dimension === 'mapping' || dimension === 'node') return attributes[dimension]
+}
+const dimensions = computed(() => filters.source === 'direct' ? baseDimensions : [
+  ...baseDimensions,
+  ...Object.entries(attributes).map(([value, item]) => ({ value, label: item.label })),
+])
+const resourceFilter = computed(() => resourceField(filters.dimension))
+watch(() => filters.source, source => {
+  if (source === 'direct' && resourceFilter.value) filters.dimension = 'account'
+})
+watch(() => filters.dimension, () => { filters.resource = '' })
 const sources = [{ label: '服务端中继', value: 'relay' }, { label: '客户端直连', value: 'direct' }]
 const ownerOptions = computed(() => props.accounts.map(row => ({ label: row.username, value: row.username })))
 const deviceOptions = computed(() => props.devices.map(row => ({ label: row.label, value: row.id })))
@@ -39,6 +57,7 @@ let downloadRequest: AbortController | undefined
 const rows = computed(() => report.value?.rows ?? [])
 const nextCursor = computed(() => report.value?.has_more ? report.value.next_cursor : null)
 const directReport = computed(() => lastQuery.value?.source === 'direct')
+const attributeReport = computed(() => resourceField(lastQuery.value?.dimension))
 const filtersChanged = computed(() => {
   if (!lastQuery.value) return false
   try {
@@ -69,6 +88,7 @@ function query(): ReportQuery {
     source: filters.source,
     owner: filters.owner,
     device: showDevices.value ? filters.device : undefined,
+    resource: resourceFilter.value ? filters.resource.trim() || undefined : undefined,
     from,
     until,
   }
@@ -161,6 +181,10 @@ onUnmounted(() => {
       <a-form-item v-if="showDevices" label="设备">
         <a-select v-model:value="filters.device" aria-label="筛选设备" :options="deviceOptions" placeholder="所有设备" allow-clear show-search option-filter-prop="label" />
       </a-form-item>
+      <a-form-item v-if="resourceFilter" :label="resourceFilter.label">
+        <a-input v-model:value="filters.resource" :aria-label="resourceFilter.label"
+          :placeholder="resourceFilter.placeholder" :maxlength="128" allow-clear />
+      </a-form-item>
       <a-form-item label="开始日期">
         <a-input v-model:value="filters.from" type="date" aria-label="开始日期" />
       </a-form-item>
@@ -185,6 +209,7 @@ onUnmounted(() => {
       type="info"
       show-icon
     />
+    <a-alert v-if="attributeReport" message="新增维度仅显示升级后采集的中继流量。" type="info" show-icon />
     <vxe-table v-if="report || loading" :data="rows" :loading="loading" stripe empty-text="当前范围暂无流量记录">
       <vxe-column title="时间桶起点" min-width="180">
         <template #default="{ row }">{{ dateTime(row.bucket, report?.timezone) }}</template>
@@ -193,6 +218,7 @@ onUnmounted(() => {
       <vxe-column v-if="lastQuery?.dimension === 'device'" title="设备" min-width="180" show-overflow>
         <template #default="{ row }">{{ deviceLabels.get(row.device) ?? row.device }}</template>
       </vxe-column>
+      <vxe-column v-if="attributeReport" field="resource" :title="attributeReport.label" min-width="200" show-overflow />
       <vxe-column title="上行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_up) }}</template></vxe-column>
       <vxe-column title="下行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_down) }}</template></vxe-column>
       <vxe-column v-if="directReport" title="未结算连接" min-width="110" align="right">

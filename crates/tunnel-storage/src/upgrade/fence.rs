@@ -148,6 +148,7 @@ pub(super) async fn lock_schema(
 }
 
 pub(super) async fn enter_runtime(connection: &mut AnyConnection, backend: Backend) -> Result<()> {
+    configure_external_runtime(connection, backend).await?;
     match backend {
         Backend::Sqlite => return Ok(()),
         Backend::Postgres => ensure!(
@@ -183,6 +184,28 @@ pub(super) async fn enter_runtime(connection: &mut AnyConnection, backend: Backe
             flag(connection, MYSQL_RELEASE_GATE).await?,
             "释放 MySQL 会话准入锁失败"
         );
+    }
+    Ok(())
+}
+
+async fn configure_external_runtime(
+    connection: &mut AnyConnection,
+    backend: Backend,
+) -> Result<()> {
+    let statements: &[&str] = match backend {
+        Backend::Sqlite => &[],
+        Backend::Postgres => &["SET lock_timeout='5s'"],
+        Backend::Mysql => &[
+            "SET SESSION lock_wait_timeout=5",
+            "SET SESSION innodb_lock_wait_timeout=8",
+            "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+        ],
+    };
+    for statement in statements {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .context("配置数据库业务会话锁等待失败")?;
     }
     Ok(())
 }

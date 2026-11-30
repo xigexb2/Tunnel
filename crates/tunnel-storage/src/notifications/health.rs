@@ -11,7 +11,8 @@ impl Database {
 
     pub async fn notification_is_security_admin(&self, owner: &str) -> Result<bool> {
         Ok(sqlx::query_scalar::<_, String>(&self.sql(
-            "SELECT username FROM accounts WHERE username=? AND role='admin' AND must_change=0",
+            "SELECT a.username FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username
+             WHERE a.username=? AND a.role='admin' AND a.must_change=0 AND COALESCE(s.enabled,1)=1",
         ))
         .bind(owner)
         .fetch_optional(&self.pool)

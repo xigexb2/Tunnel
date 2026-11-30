@@ -90,9 +90,10 @@ impl Database {
     pub async fn create_security_group(
         &self,
         owner: &str,
-        config: SecurityGroupInput,
+        mut config: SecurityGroupInput,
     ) -> Result<SecurityGroup> {
         let rules = validate_and_encode(&config)?;
+        config.name = config.name.trim().to_owned();
         let mut tx = self.begin_security_write(owner).await?;
         let count: i64 = sqlx::query_scalar(
             &self.sql("SELECT COUNT(*) FROM ingress_security_groups WHERE owner=?"),
@@ -108,7 +109,7 @@ impl Database {
         ))
         .bind(owner)
         .bind(&id)
-        .bind(config.name.trim())
+        .bind(&config.name)
         .bind(&config.description)
         .bind(i64::from(config.enabled))
         .bind(config.default_action.name())
@@ -126,6 +127,7 @@ impl Database {
         owner: &str,
         id: &str,
         config: &SecurityGroupInput,
+        expected_revision: Option<&str>,
         previous_enabled: Option<bool>,
     ) -> Result<SecurityChange> {
         let rules = validate_and_encode(config)?;
@@ -135,11 +137,11 @@ impl Database {
         };
         let paths = self.security_group_paths(&mut *tx, owner, id).await?;
         let stale = previous_enabled.is_some_and(|enabled| enabled != group.config.enabled);
-        let unconfirmed_enable = config.enabled
-            && !group.config.enabled
-            && previous_enabled.is_none()
-            && !paths.is_empty();
-        if stale || unconfirmed_enable || (!config.enabled && !paths.is_empty()) {
+        let revision = group.revision()?;
+        if stale
+            || expected_revision != Some(revision.as_str())
+            || (!config.enabled && !paths.is_empty())
+        {
             return Ok(SecurityChange::Conflict(impact(&group, paths)?));
         }
         sqlx::query(&self.sql(

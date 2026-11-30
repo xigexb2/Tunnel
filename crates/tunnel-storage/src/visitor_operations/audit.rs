@@ -44,6 +44,11 @@ impl VisitorConfigOperation {
         self.dispatch_session != session
     }
 
+    /// 启用操作只能由实际包含该监听的设备快照确认。
+    pub fn matches_listener(&self, listening: bool) -> bool {
+        (self.action == "enable") == listening
+    }
+
     fn operation<'a>(&'a self, owner: &'a str, device: &'a str) -> Operation<'a> {
         Operation {
             id: &self.operation_id,

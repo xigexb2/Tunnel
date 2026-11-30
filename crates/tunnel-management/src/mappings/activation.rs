@@ -1,6 +1,6 @@
 //! 保留映射生效与释放入口的原子边界，关闭通知在释放写锁后发送。
 
-use super::{find, not_found, prepare_registration_hook, reserve};
+use super::{find, lifecycle, not_found, prepare_registration_hook, reserve};
 use crate::{Api, ApiError, auth, failure, write_guard};
 use axum::{
     Extension, Json,
@@ -42,6 +42,50 @@ pub(crate) async fn toggle(
     let guard = state.mapping_gate.write().await;
     if find(&state, owner, &path).await? != snapshot {
         return Err(ApiError(StatusCode::CONFLICT, "映射已变更，请刷新后重试"));
+    }
+    let current = state
+        .db
+        .mapping_change(owner, &path)
+        .await
+        .map_err(failure)?;
+    let active = current.as_ref().filter(|change| change.phase.active());
+    if row.enabled {
+        if let Some(change) = active {
+            if !snapshot.enabled && change.desired.enabled {
+                let mut result = json!({ "enabled": snapshot.enabled });
+                lifecycle::merge(&mut result, Some(change));
+                return Ok(Json(result));
+            }
+            return Err(lifecycle::CONFLICT);
+        }
+        if changed {
+            let _reservation = reserve(&state, &native, owner, &row).await?;
+            let pending = state
+                .db
+                .queue_mapping_activation(owner, &row, "enable")
+                .await
+                .map_err(failure)?
+                .ok_or(lifecycle::CONFLICT)?;
+            let mut result = json!({ "enabled": snapshot.enabled });
+            lifecycle::merge(&mut result, Some(&pending));
+            return Ok(Json(result));
+        }
+    }
+    if !row.enabled && !changed && active.is_some() {
+        state
+            .db
+            .cancel_mapping_activation(owner, &row)
+            .await
+            .map_err(failure)?;
+        if row.port.is_some() {
+            state
+                .db
+                .finish_native_mapping_receipt(owner, &path, None, true)
+                .await
+                .map_err(failure)?;
+        }
+        let operation = lifecycle::operation_id(&state, owner, &path).await?;
+        return Ok(Json(json!({ "enabled": false, "operation_id": operation })));
     }
     if row.port.is_some() {
         let change = reserve(&state, &native, owner, &row).await?;

@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod admin_cli;
+mod database_maintenance;
 mod metrics;
 mod run;
 mod ssh_gateway;
@@ -83,10 +85,16 @@ enum Command {
     },
     /// 启动服务端和本机管理后台
     Run(Box<RunArgs>),
+    /// 使用项目服务凭据操作本机管理接口
+    Admin(admin_cli::Args),
     /// 启动只接受授权反向 TCP 转发的 SSH 网关
     ServeSshGateway(ssh_gateway::SshGatewayArgs),
     /// 在停写窗口把业务数据迁移到不同的数据库引擎
     MigrateDatabase(transfer::Args),
+    /// 仅读取数据库版本、结构和恢复点状态
+    InspectDatabase(DatabaseArgs),
+    /// 在停机窗口生成 SQLite 数据库快照
+    BackupSqlite(database_maintenance::BackupArgs),
 }
 
 #[derive(Clone, ValueEnum)]
@@ -205,8 +213,11 @@ async fn execute(command: Command, gateway_lease: &mut Option<run::LeaseGuard>) 
             Ok(())
         }
         Command::Run(args) => run::run(*args, gateway_lease).await,
+        Command::Admin(args) => admin_cli::execute(args).await,
         Command::ServeSshGateway(args) => ssh_gateway::serve(args).await,
         Command::MigrateDatabase(args) => transfer::run(args).await,
+        Command::InspectDatabase(args) => database_maintenance::inspect(args).await,
+        Command::BackupSqlite(args) => database_maintenance::backup(args).await,
     }
 }
 

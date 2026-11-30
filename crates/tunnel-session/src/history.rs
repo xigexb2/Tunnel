@@ -6,7 +6,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -18,32 +18,50 @@ mod flow;
 pub use flow::{FLOW_BATCH_DEVICES_DEFAULT, FLOW_BATCH_DEVICES_MAX, FlowCollection};
 
 const AUDIT_CAP: usize = 4096;
-type DeviceTraffic = BTreeMap<String, (String, Arc<Traffic>)>;
+#[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
+struct FlowKey {
+    owner: String,
+    device: String,
+    credential: i64,
+    mapping: String,
+}
 
 #[derive(Default)]
 pub struct History {
-    devices: RwLock<DeviceTraffic>,
+    counters: RwLock<BTreeMap<FlowKey, Arc<Traffic>>>,
+    gateway_node: Option<String>,
     events: Mutex<VecDeque<AuditRow>>,
     pub jobs: tokio::sync::Mutex<()>,
     pub flow: tokio::sync::Mutex<FlowCollection>,
     pub pending_audit: tokio::sync::Mutex<Vec<AuditRow>>,
     pub audit_dropped: AtomicU64,
     pub flow_pending_at_ms: AtomicI64,
+    pub retention_pending: AtomicBool,
 }
 
 impl History {
-    /// 设备身份轮换保留同一个逻辑设备的计量索引。
-    pub async fn device_traffic(&self, owner: &str, id: &str) -> Arc<Traffic> {
-        if let Some((_, traffic)) = self.devices.read().await.get(id) {
+    pub fn set_gateway_node(&mut self, node: Option<String>) {
+        self.gateway_node = node;
+    }
+
+    /// 使用本次工作连接已经认证的凭据代次，存量连接继续归入原凭据。
+    pub async fn relay_traffic(
+        &self,
+        owner: &str,
+        device: &str,
+        credential: i64,
+        mapping: &str,
+    ) -> Arc<Traffic> {
+        let key = FlowKey {
+            owner: owner.to_owned(),
+            device: device.to_owned(),
+            credential,
+            mapping: mapping.to_owned(),
+        };
+        if let Some(traffic) = self.counters.read().await.get(&key) {
             return traffic.clone();
         }
-        self.devices
-            .write()
-            .await
-            .entry(id.to_owned())
-            .or_insert_with(|| (owner.to_owned(), Arc::default()))
-            .1
-            .clone()
+        self.counters.write().await.entry(key).or_default().clone()
     }
 
     pub fn login(&self, username: &str, owner: &str, peer: SocketAddr, reason: &'static str) {

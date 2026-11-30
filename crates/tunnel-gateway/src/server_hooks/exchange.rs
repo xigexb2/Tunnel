@@ -15,7 +15,8 @@ use serde::Deserialize;
 use std::net::SocketAddr;
 use tokio::net::TcpStream;
 
-const MAX_RESPONSE_BYTES: usize = 1024;
+// 每个方向允许八个受限头，响应正文预算应覆盖完整集合及其 JSON 转义。
+const MAX_RESPONSE_BYTES: usize = 32 * 1024;
 const MAX_HEADER_BYTES: usize = 8192;
 
 #[derive(Deserialize)]

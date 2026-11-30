@@ -275,8 +275,11 @@ async fn serve_authenticated(
         .await;
     }
     let mut socket = session.socket;
-    let binding = WorkBinding::from_request(wire::receive(&mut socket).await?)
-        .context("原生中继只接受工作连接绑定")?;
+    let binding = {
+        let _waiting = state.work_metrics.relay.waiting(transport.protocol());
+        WorkBinding::from_request(wire::receive(&mut socket).await?)
+            .context("原生中继只接受工作连接绑定")?
+    };
     ensure!(token.authorizes(&session.authorization), "中继认证已经失效");
     ensure!(
         pki::now() < session.expires && !session.device_use.is_revoked(),

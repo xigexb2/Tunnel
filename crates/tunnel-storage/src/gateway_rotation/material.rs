@@ -160,14 +160,57 @@ impl Database {
         .await?)
     }
 
+    pub async fn material_rotation(&self, id: &str) -> Result<Option<Operation>> {
+        Ok(
+            sqlx::query_as(&self.sql("SELECT * FROM material_rotations WHERE id=?"))
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    /// 用同一版本条件协调后台开始准备和管理员取消，避免取消后发布候选。
+    pub async fn transition_queued_material(
+        &self,
+        operation: &Operation,
+        next: &str,
+    ) -> Result<bool> {
+        let changed = sqlx::query(&self.sql(
+            "UPDATE material_rotations SET status=?,revision=revision+1,updated_at=? \
+             WHERE id=? AND revision=? AND status='queued'",
+        ))
+        .bind(next)
+        .bind(tunnel_pki::now())
+        .bind(&operation.id)
+        .bind(operation.revision)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(changed == 1)
+    }
+
     pub async fn current_material_rotation(&self, resource: &str) -> Result<Option<Operation>> {
-        Ok(sqlx::query_as(&self.sql(
+        let operation: Option<Operation> = sqlx::query_as(&self.sql(
             "SELECT * FROM material_rotations WHERE resource=? AND status IN \
              ('queued','preparing','verifying','waiting_external') ORDER BY updated_at,id LIMIT 1",
         ))
         .bind(resource)
         .fetch_optional(&self.pool)
-        .await?)
+        .await?;
+        let Some(mut operation) = operation else {
+            return Ok(None);
+        };
+        if operation.status == "queued" {
+            if !self
+                .transition_queued_material(&operation, "preparing")
+                .await?
+            {
+                return Ok(None);
+            }
+            operation.status = "preparing".to_owned();
+            operation.revision += 1;
+        }
+        Ok(Some(operation))
     }
 
     /// 撤旧检查覆盖仍有效的活动证书与可用于持钥确认的证书，包括离线设备

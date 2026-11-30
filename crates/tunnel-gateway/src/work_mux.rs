@@ -7,7 +7,11 @@ use std::{
     sync::{Arc, LazyLock},
     time::Duration,
 };
-use tokio::{sync::Semaphore, task::JoinSet, time::sleep};
+use tokio::{
+    sync::Semaphore,
+    task::JoinSet,
+    time::{Instant, sleep},
+};
 use tokio_tungstenite::tungstenite::{
     handshake::server::{ErrorResponse, Response as HttpResponse},
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
@@ -20,6 +24,7 @@ use tunnel_transport::{self as wire, MultiplexServer, RelayFeatures, Socket, Tra
 
 static SESSIONS: Semaphore = Semaphore::const_new(128);
 static WORK_STREAMS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1024)));
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) struct AuthorizedWork {
     pub(super) device: Device,
@@ -86,15 +91,21 @@ pub(super) async fn serve(
     ensure!(session.valid(token), "复用工作中继认证已失效");
     let _session_permit = SESSIONS.try_acquire().context("复用工作中继连接已满")?;
     let mut multiplexer = MultiplexServer::new(socket)?;
+    let _carrier = state
+        .work_metrics
+        .relay
+        .yamux_carrier(session.transport.protocol());
     let session = Arc::new(session);
     let mut tasks = JoinSet::new();
     let remaining = session.identity.expires.saturating_sub(pki::now()).max(0) as u64;
     let deadline = sleep(Duration::from_secs(remaining));
-    tokio::pin!(deadline);
+    let idle = sleep(IDLE_TIMEOUT);
+    tokio::pin!(deadline, idle);
     loop {
         tokio::select! {
             _ = &mut deadline => return Ok(()),
             _ = session.identity.device_use.cancelled() => return Ok(()),
+            _ = &mut idle, if tasks.is_empty() => return Ok(()),
             stream = multiplexer.accept() => {
                 let Some(stream) = stream? else { return Ok(()) };
                 if !session.valid(token) {
@@ -112,8 +123,13 @@ pub(super) async fn serve(
                     }
                 });
             }
-            Some(result) = tasks.join_next() => if let Err(error) = result {
-                tracing::error!(%error, "复用工作流任务异常退出");
+            Some(result) = tasks.join_next() => {
+                if let Err(error) = result {
+                    tracing::error!(%error, "复用工作流任务异常退出");
+                }
+                if tasks.is_empty() {
+                    idle.as_mut().reset(Instant::now() + IDLE_TIMEOUT);
+                }
             },
         }
     }
@@ -132,8 +148,11 @@ impl WorkSession {
         mut socket: Socket,
         token: &TransportTokenGate,
     ) -> Result<()> {
-        let binding = WorkBinding::from_request(wire::receive(&mut socket).await?)
-            .context("复用工作流只接受工作票据绑定")?;
+        let binding = {
+            let _waiting = state.work_metrics.relay.waiting(self.transport.protocol());
+            WorkBinding::from_request(wire::receive(&mut socket).await?)
+                .context("复用工作流只接受工作票据绑定")?
+        };
         ensure!(self.valid(token), "复用工作流认证已失效");
         bind(
             state,

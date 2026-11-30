@@ -143,6 +143,35 @@ async fn apply(
     .map_err(failure)?
 }
 
+async fn replay(
+    state: &State,
+    owner: &str,
+    entries: &[Entry],
+) -> Result<Option<Vec<serde_json::Value>>, ApiError> {
+    let mut results = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let path = &entry.desired.path;
+        if entry.action == "unchanged" {
+            results.push(json!({ "path": path, "status": "already_current" }));
+            continue;
+        }
+        let Some(change) = state
+            .db
+            .mapping_change(owner, path)
+            .await
+            .map_err(failure)?
+            .filter(|change| change.phase.active() && change.desired == entry.desired)
+        else {
+            return Ok(None);
+        };
+        results.push(json!({
+            "path": path, "status": "pending", "effective": "pending",
+            "operation_id": change.version.operation_id,
+        }));
+    }
+    Ok(Some(results))
+}
+
 async fn publish(
     state: &Arc<State>,
     native: &NativeIngress,
@@ -175,6 +204,9 @@ async fn publish(
         ));
     }
     if plan.baseline != input.baseline {
+        if let Some(results) = replay(state, owner, &plan.entries).await? {
+            return Ok(Json(json!({ "entries": results })));
+        }
         return Err(ApiError(StatusCode::CONFLICT, "预览基线已变化，请重新预览"));
     }
     if !plan.valid() {
@@ -200,6 +232,9 @@ async fn publish(
         .map_err(failure)?;
     for (entry, change) in prepared {
         let row = &entry.desired;
+        if row.enabled {
+            continue;
+        }
         if entry.closes_sessions {
             state.stop_route(owner, &row.path).await;
         }
@@ -218,13 +253,15 @@ async fn publish(
             .iter()
             .find(|(path, _)| *path == row.path)
             .map(|(_, key)| key);
+        let unchanged = entry.action == "unchanged";
+        let pending = row.enabled && !unchanged;
         let effective = match (row.enabled, row.port) {
+            _ if pending => "pending",
             (false, _) => "disabled",
             (true, Some(_)) if native.listening(owner, &row.path).await => "listening",
             (true, Some(_)) => "unavailable",
             (true, None) => "configured",
         };
-        let unchanged = entry.action == "unchanged";
         let operation = if unchanged {
             None
         } else {
@@ -245,7 +282,8 @@ async fn publish(
         }
         results.push(
             json!({"path": row.path, "effective": effective, "operation_id": operation,
-            "status": if unchanged { "already_current" } else { "applied" }, "access_key": key}),
+            "status": if unchanged { "already_current" } else if pending { "pending" } else { "applied" },
+            "access_key": key}),
         );
     }
     drop(guard);

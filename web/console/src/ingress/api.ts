@@ -42,7 +42,7 @@ export type SecurityDraft = {
   default_action: AccessAction
   rules: Rule[]
 }
-export type SecurityGroup = SecurityDraft & { id: string }
+export type SecurityGroup = SecurityDraft & { id: string; revision: string }
 export type SecurityResources = { groups: SecurityGroup[]; bindings: { path: string; group_id: string }[] }
 export type SecurityImpact = { paths: string[]; revision: string }
 
@@ -72,12 +72,14 @@ export const disableSecurityGroup = (id: string, revision: string) =>
 
 export const deleteSecurityGroup = (id: string) => api(securityGroupPath(id), 'DELETE')
 
-export const bindSecurity = (path: string, groupId: string | null, previousGroupId: string | null) => {
+export const bindSecurity = (path: string, group?: SecurityGroup, previousGroup?: SecurityGroup) => {
   const encodedPath = path.split('/').map(encodeURIComponent).join('/')
-  return api(`/security-bindings${encodedPath}`, 'PUT', securityBindingInput(groupId, previousGroupId))
+  return api(`/security-bindings${encodedPath}`, 'PUT', securityBindingInput(group, previousGroup))
 }
 
-export const securityBindingInput = (groupId: string | null, previousGroupId: string | null) => ({
-  group_id: groupId,
-  previous_group_id: previousGroupId,
+export const securityBindingInput = (group?: SecurityGroup, previousGroup?: SecurityGroup) => ({
+  group_id: group?.id ?? null,
+  previous_group_id: previousGroup?.id ?? null,
+  group_revision: group?.revision,
+  previous_group_revision: previousGroup?.revision,
 })

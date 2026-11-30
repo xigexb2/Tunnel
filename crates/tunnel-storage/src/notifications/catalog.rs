@@ -1,7 +1,7 @@
 //! 渠道和规则的租户级查询、关联与乐观更新
 
 use super::*;
-use sqlx::{Row, any::AnyRow};
+use sqlx::{Row, ValueRef, any::AnyRow};
 use uuid::Uuid;
 
 impl Database {
@@ -95,8 +95,9 @@ impl Database {
 
     pub async fn alert_rules(&self, owner: &str) -> Result<Vec<AlertRule>> {
         let rows = sqlx::query(&self.sql(
-            "SELECT r.*, c.channel_id FROM notification_rules r
+            "SELECT r.*, c.channel_id, p.config AS policy_config FROM notification_rules r
              LEFT JOIN notification_rule_channels c ON c.rule_id=r.id AND c.owner=r.owner
+             LEFT JOIN notification_rule_policies p ON p.rule_id=r.id
              WHERE r.owner=? ORDER BY r.name,r.id,c.channel_id LIMIT 800",
         ))
         .bind(owner)
@@ -107,8 +108,9 @@ impl Database {
 
     pub async fn alert_rule(&self, owner: &str, id: &str) -> Result<Option<AlertRule>> {
         let rows = sqlx::query(&self.sql(
-            "SELECT r.*, c.channel_id FROM notification_rules r
+            "SELECT r.*, c.channel_id, p.config AS policy_config FROM notification_rules r
              LEFT JOIN notification_rule_channels c ON c.rule_id=r.id AND c.owner=r.owner
+             LEFT JOIN notification_rule_policies p ON p.rule_id=r.id
              WHERE r.owner=? AND r.id=? ORDER BY c.channel_id LIMIT 8",
         ))
         .bind(owner)
@@ -132,6 +134,7 @@ impl Database {
             .bind(&rule.resource).bind(rule.enabled).bind(rule.fire_after_secs)
             .bind(rule.recover_after_secs).bind(rule.mute_until).execute(&mut *tx).await.map_err(classify)?;
         self.store_rule_channels(&mut tx, rule).await?;
+        self.store_rule_policy(&mut tx, rule).await?;
         self.notification_audit(
             &mut tx,
             &rule.owner,
@@ -161,6 +164,7 @@ impl Database {
             .execute(&mut *tx)
             .await?;
             self.store_rule_channels(&mut tx, rule).await?;
+            self.store_rule_policy(&mut tx, rule).await?;
             self.notification_audit(
                 &mut tx,
                 &rule.owner,
@@ -222,6 +226,25 @@ impl Database {
         Ok(())
     }
 
+    async fn store_rule_policy(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        rule: &AlertRule,
+    ) -> Result<()> {
+        sqlx::query(&self.sql("DELETE FROM notification_rule_policies WHERE rule_id=?"))
+            .bind(&rule.id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query(
+            &self.sql("INSERT INTO notification_rule_policies(rule_id,config) VALUES(?,?)"),
+        )
+        .bind(&rule.id)
+        .bind(serde_json::to_string(&rule.policy)?)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn notification_audit(
         &self,
         tx: &mut Transaction<'_, Any>,
@@ -268,6 +291,7 @@ pub(super) fn alert_rule(row: &AnyRow) -> Result<AlertRule> {
         recover_after_secs: row.try_get("recover_after_secs")?,
         mute_until: row.try_get("mute_until")?,
         revision: row.try_get("revision")?,
+        policy: optional_policy(row, "policy_config")?,
     })
 }
 
@@ -288,6 +312,7 @@ fn validate_channel(row: &NotificationChannel) -> Result<()> {
 }
 
 fn validate_rule(row: &AlertRule) -> Result<()> {
+    row.policy.validate(&row.event_type)?;
     let mut ids = std::collections::HashSet::new();
     ensure!(
         Uuid::parse_str(&row.id).is_ok()
@@ -309,6 +334,13 @@ fn validate_rule(row: &AlertRule) -> Result<()> {
         NotificationStoreError::Invalid
     );
     Ok(())
+}
+
+pub(super) fn optional_policy(row: &AnyRow, column: &str) -> Result<RulePolicy> {
+    if row.try_get_raw(column)?.is_null() {
+        return Ok(RulePolicy::default());
+    }
+    Ok(serde_json::from_str(&crate::row::utf8(row, column)?)?)
 }
 
 fn valid_name(name: &str) -> bool {

@@ -1,6 +1,6 @@
 //! 原生业务入口负责端口预留、运行快照和监听回收。
 
-use crate::{ServerHooks, relay::FlowMetrics};
+use crate::ServerHooks;
 use anyhow::Result;
 use backends::Backends;
 use std::{
@@ -22,10 +22,13 @@ use tunnel_transport as wire;
 
 mod backends;
 mod configuration;
+mod diagnostics;
+pub use diagnostics::NativeMetrics;
 mod health;
 mod port;
 mod receipts;
 mod tcp;
+mod traffic;
 mod udp;
 
 #[derive(Clone)]
@@ -68,7 +71,6 @@ struct Route {
     access: Option<Arc<AccessPolicy>>,
     revoked: watch::Receiver<()>,
     account_traffic: Arc<Traffic>,
-    device_traffic: Arc<Traffic>,
     traffic: Arc<Traffic>,
     bandwidth: Arc<wire::bandwidth::BandwidthLimiter>,
 }
@@ -125,8 +127,8 @@ impl NativeIngress {
             trusted_proxies: Default::default(),
             hooks: ServerHooks::default(),
             listeners: Mutex::default(),
-            tcp_slots: Arc::new(Semaphore::new(1024)),
-            udp_slots: Arc::new(Semaphore::new(256)),
+            tcp_slots: Arc::new(Semaphore::new(diagnostics::TCP_SLOTS)),
+            udp_slots: Arc::new(Semaphore::new(diagnostics::UDP_SLOTS)),
         }
     }
 
@@ -264,7 +266,6 @@ impl NativeIngress {
         let key = (owner.to_owned(), row.path.clone());
         let (revoked, traffic) = state.watch_route(owner, &row.path).await;
         let bandwidth = state.route_bandwidth(owner, &row.path).await;
-        let device_traffic = state.history.device_traffic(owner, &row.provider).await;
         let route = Arc::new(Route {
             state: state.clone(),
             hooks: self.hooks.clone(),
@@ -274,7 +275,6 @@ impl NativeIngress {
             access: change.access,
             revoked,
             account_traffic: state.traffic(owner).await,
-            device_traffic,
             traffic,
             bandwidth,
         });
@@ -368,9 +368,5 @@ impl Route {
         self.access
             .as_ref()
             .is_none_or(|access| access.allows_for(ip, Some(protocol), self.mapping.port))
-    }
-
-    fn metrics<'a>(&'a self, device: &'a Traffic) -> FlowMetrics<'a> {
-        FlowMetrics::new(&self.account_traffic, &self.traffic, device)
     }
 }

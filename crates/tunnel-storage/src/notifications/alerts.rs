@@ -6,6 +6,8 @@ use uuid::Uuid;
 
 const MAX_ALERTS_PER_RULE: i64 = 1000;
 
+mod suppression;
+
 impl Database {
     pub async fn alert_instances(&self, owner: &str, limit: i64) -> Result<Vec<AlertInstance>> {
         Ok(sqlx::query_as(&self.sql("SELECT * FROM notification_alerts WHERE owner=? ORDER BY changed_at DESC,id DESC LIMIT ?"))
@@ -17,6 +19,24 @@ impl Database {
         rule: &AlertRule,
         observation: &AlertObservation,
     ) -> Result<()> {
+        self.apply_alert(rule, observation, None).await
+    }
+
+    pub async fn observe_metric_alert(
+        &self,
+        rule: &AlertRule,
+        observation: &AlertObservation,
+        value: u64,
+    ) -> Result<()> {
+        self.apply_alert(rule, observation, Some(value)).await
+    }
+
+    async fn apply_alert(
+        &self,
+        rule: &AlertRule,
+        observation: &AlertObservation,
+        metric: Option<u64>,
+    ) -> Result<()> {
         if rule.owner != observation.owner
             || rule.event_type != observation.event_type
             || rule
@@ -27,8 +47,18 @@ impl Database {
             return Ok(());
         }
         let mut tx = self.lock_notifications().await?;
-        let current: Option<i64> = sqlx::query_scalar(&self.sql("SELECT revision FROM notification_rules WHERE owner=? AND id=? AND revision=? AND enabled=1"))
-            .bind(&rule.owner).bind(&rule.id).bind(rule.revision).fetch_optional(&mut *tx).await?;
+        let current: Option<i64> = sqlx::query_scalar(&self.sql(
+            "SELECT r.revision FROM notification_rules r JOIN accounts a ON a.username=r.owner
+             LEFT JOIN account_access_state s ON s.owner=r.owner
+             WHERE r.owner=? AND r.id=? AND r.revision=? AND r.enabled=1 AND a.must_change=0
+               AND COALESCE(s.enabled,1)=1 AND (a.role='admin' OR (?=0 AND a.role='operator'))",
+        ))
+        .bind(&rule.owner)
+        .bind(&rule.id)
+        .bind(rule.revision)
+        .bind(i64::from(RulePolicy::is_admin_event(&rule.event_type)))
+        .fetch_optional(&mut *tx)
+        .await?;
         if current.is_none() {
             tx.commit().await?;
             return Ok(());
@@ -53,6 +83,22 @@ impl Database {
             .map(|row| row.try_get::<i64, _>("rule_revision"))
             .transpose()?;
         let behind = prior_rule_revision.is_some_and(|revision| revision != rule.revision);
+        let interrupted = metric.is_some()
+            && rule.policy.metric.as_ref().is_some_and(|policy| {
+                prior.as_ref().is_some_and(|alert| {
+                    observation.at.saturating_sub(alert.last_observed_at)
+                        > i64::from(policy.window_secs) + 10
+                })
+            });
+        let active = match (metric, &rule.policy.metric) {
+            (Some(value), Some(policy))
+                if !behind && prior.as_ref().is_some_and(|alert| alert.status == "firing") =>
+            {
+                value > policy.recovery
+            }
+            (Some(value), Some(policy)) => value >= policy.trigger,
+            _ => observation.active,
+        };
         let recovery_since = existing
             .as_ref()
             .map(|row| row.try_get::<Option<i64>, _>("recovery_since"))
@@ -61,8 +107,10 @@ impl Database {
         let Some(change) = progress(
             rule,
             observation,
+            active,
             prior.as_ref().filter(|_| !behind),
-            recovery_since,
+            recovery_since.filter(|_| !behind && !interrupted),
+            interrupted,
         ) else {
             if behind {
                 sqlx::query(&self.sql("UPDATE notification_alerts SET status='resolved',rule_revision=?,revision=revision+1,changed_at=?,last_observed_at=?,recovery_since=NULL WHERE rule_id=? AND resource=?"))
@@ -74,7 +122,10 @@ impl Database {
         };
         let at = observation.at;
         let (id, revision) = if let Some(alert) = prior {
-            let transitioned = behind || alert.status != change.status || change.source.is_some();
+            let transitioned = behind
+                || alert.status != change.status
+                || change.source.is_some()
+                || (interrupted && change.status == "pending");
             let revision = alert.revision + i64::from(transitioned);
             let changed_at = if transitioned { at } else { alert.changed_at };
             sqlx::query(&self.sql("UPDATE notification_alerts SET rule_revision=?,event_type=?,severity=?,status=?,revision=?,last_observed_at=?,changed_at=?,recovery_since=? WHERE id=?"))
@@ -146,10 +197,10 @@ impl Database {
         for channel in &channels {
             let skip_reason = if channel.enabled != 1 {
                 Some("channel_disabled")
-            } else if rule.mute_until > observation.at {
+            } else if rule.muted_at(observation.at) {
                 Some("rule_muted")
             } else {
-                None
+                self.alert_suppression(tx, &event, channel).await?
             };
             let result = self
                 .queue_notification(
@@ -203,16 +254,18 @@ struct AlertEvent<'a> {
 fn progress(
     rule: &AlertRule,
     observation: &AlertObservation,
+    active: bool,
     prior: Option<&AlertInstance>,
     recovery_since: Option<i64>,
+    interrupted: bool,
 ) -> Option<Change> {
     let status = prior.map(|instance| instance.status.as_str());
     let at = observation.at;
     let pending_since = prior
-        .filter(|instance| instance.status == "pending")
+        .filter(|instance| !interrupted && instance.status == "pending")
         .map_or(at, |instance| instance.changed_at);
     let recovering_since = recovery_since.unwrap_or(at);
-    let change = match (status, observation.active) {
+    let change = match (status, active) {
         (Some("firing"), true) => Change {
             status: "firing",
             recovery_since: None,

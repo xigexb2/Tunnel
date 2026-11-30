@@ -1,7 +1,7 @@
 //! 经过已认证的工作连接执行固定目标探测。
 
 use super::HealthSnapshot;
-use crate::{relay::lifetime, request_work_with_proxy};
+use crate::{relay::lifetime, work::probe_work};
 use http_body_util::Empty;
 use hyper::{
     Request, StatusCode,
@@ -11,7 +11,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use tokio::io::{duplex, split};
-use tunnel_protocol::{Kind, proxy_protocol::LOCAL_PROBE};
+use tunnel_protocol::proxy_protocol::LOCAL_PROBE;
 use tunnel_session::State;
 use tunnel_storage::{Mapping, PublicHealthCheck, PublicHealthKind};
 
@@ -72,7 +72,7 @@ pub(crate) async fn probe(
     host: Option<&str>,
 ) -> Result<Option<StatusCode>, ProbeError> {
     let addresses = mapping.proxy_protocol.map(|_| (LOCAL_PROBE, LOCAL_PROBE));
-    let (bound, _) = request_work_with_proxy(state, mapping, Kind::Tcp, false, false, addresses)
+    let (bound, _) = probe_work(state, mapping, addresses)
         .await
         .map_err(|_| ProbeError::Backend)?;
     if check.kind == PublicHealthKind::Tcp {

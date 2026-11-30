@@ -50,3 +50,10 @@ CREATE TABLE IF NOT EXISTS notification_smtp_progress (
     FOREIGN KEY(delivery_id) REFERENCES notification_deliveries(id) ON DELETE CASCADE
 );
 "#;
+
+pub(crate) const RULE_POLICY_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS notification_rule_policies (
+    rule_id VARCHAR(36) PRIMARY KEY, config TEXT NOT NULL,
+    FOREIGN KEY(rule_id) REFERENCES notification_rules(id) ON DELETE CASCADE
+);
+"#;

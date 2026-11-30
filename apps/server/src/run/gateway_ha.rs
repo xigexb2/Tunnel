@@ -46,6 +46,10 @@ impl Readiness {
 }
 
 impl Args {
+    pub(super) fn node(&self) -> Option<&str> {
+        self.gateway_node_id.as_deref()
+    }
+
     pub(super) async fn open(
         self,
         config: DatabaseArgs,

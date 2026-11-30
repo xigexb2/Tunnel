@@ -1,9 +1,9 @@
 //! 发布的材料目录不可变，选择权由数据库代次指针提供
 
 use super::{
-    ENROLLMENT_ROOT, FINGERPRINT_FILES, ManagedDirectory, create_private_directory,
-    ensure_private_directory, exists, load_installation, publish_id, read_materials, read_regular,
-    sync_directory, valid_digest,
+    ENROLLMENT_ROOT, FINGERPRINT_FILES, ManagedDirectory, TRANSPORT_RING, TRANSPORT_RING_LIMIT,
+    create_private_directory, ensure_private_directory, exists, load_installation, publish_id,
+    read_materials, read_regular, sync_directory, valid_digest,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -12,6 +12,9 @@ use std::{
 };
 use tunnel_management::{ManagedMaterialPublisher, ManagedReplacement};
 use tunnel_pki as pki;
+
+mod keyring;
+mod transport_token;
 
 const GENERATIONS: &str = "generations";
 
@@ -53,14 +56,14 @@ impl ManagedMaterialPublisher for Publisher {
     fn resume(&self, operation: &str) -> Result<Option<String>> {
         let directory = ManagedDirectory::open(self.volume.clone(), Some(&self.installation))?;
         directory.bind_database(&self.database_nonce, true)?;
-        directory.resume_generation(operation)
+        directory.resume_generation(operation, &self.digest)
     }
 
     fn stage(&self, operation: &str, replacement: ManagedReplacement<'_>) -> Result<String> {
         let directory = ManagedDirectory::open(self.volume.clone(), Some(&self.installation))?;
         directory.bind_database(&self.database_nonce, true)?;
         let current = directory.materials(Some(&self.digest))?;
-        directory.publish_generation(&current.path, operation, replacement)
+        directory.publish_generation(&current.path, operation, &self.digest, replacement)
     }
 }
 
@@ -80,9 +83,10 @@ impl ManagedDirectory {
         &self,
         current: &Path,
         operation: &str,
+        base_digest: &str,
         replacement: ManagedReplacement<'_>,
     ) -> Result<String> {
-        if let Some(digest) = self.resume_generation(operation)? {
+        if let Some(digest) = self.resume_generation(operation, base_digest)? {
             return Ok(digest);
         }
         validate_operation(operation)?;
@@ -102,6 +106,17 @@ impl ManagedDirectory {
         create_private_directory(&pending.join("pki"))?;
         for (file, limit) in FINGERPRINT_FILES {
             let original = current.join(file);
+            if matches!(replacement, ManagedReplacement::TransportToken { .. })
+                && file == "transport.token"
+            {
+                continue;
+            }
+            if let ManagedReplacement::GeneratedKeyring { generation } = replacement
+                && file == "notification-keys.json"
+            {
+                keyring::generate(&original, &pending.join(file), generation)?;
+                continue;
+            }
             let source = match replacement {
                 ManagedReplacement::Trust { path, .. } if file.starts_with("pki/") => {
                     path.join(file.trim_start_matches("pki/"))
@@ -122,6 +137,12 @@ impl ManagedDirectory {
             }
             pki::write_new(&pending.join(file), &data)?;
         }
+        if let ManagedReplacement::TransportToken { retire } = replacement {
+            transport_token::stage(current, &pending, retire)?;
+        } else if exists(&current.join(TRANSPORT_RING))? {
+            let ring = read_regular(&current.join(TRANSPORT_RING), TRANSPORT_RING_LIMIT)?;
+            pki::write_new(&pending.join(TRANSPORT_RING), &ring)?;
+        }
         // 历史卷可能没有托管报名根。只复制公开报名根，离线材料始终留在原目录
         if exists(&current.join(ENROLLMENT_ROOT))? {
             let enrollment = read_regular(&current.join(ENROLLMENT_ROOT), 64 * 1024)?;
@@ -137,6 +158,12 @@ impl ManagedDirectory {
         let digest = read_materials(&pending)?.digest;
         sync_directory(&pending.join("pki"))?;
         sync_directory(&pending)?;
+        publish_id(
+            &generations,
+            &generations.join(format!(".base-{operation}")),
+            &format!(".base-{operation}.tmp"),
+            base_digest,
+        )?;
         let receipt = generations.join(format!(".operation-{operation}"));
         // 回执先持久化，任何崩溃点都能认出同一次操作已校验的文件
         publish_id(
@@ -145,11 +172,11 @@ impl ManagedDirectory {
             &format!(".receipt-{operation}.tmp"),
             &digest,
         )?;
-        self.resume_generation(operation)?
+        self.resume_generation(operation, base_digest)?
             .context("托管材料发布回执缺失")
     }
 
-    fn resume_generation(&self, operation: &str) -> Result<Option<String>> {
+    fn resume_generation(&self, operation: &str, base_digest: &str) -> Result<Option<String>> {
         validate_operation(operation)?;
         let generations = self.path.join(GENERATIONS);
         if !exists(&generations)? {
@@ -158,6 +185,13 @@ impl ManagedDirectory {
         ensure_private_directory(&generations)?;
         let receipt = generations.join(format!(".operation-{operation}"));
         if !exists(&receipt)? {
+            return Ok(None);
+        }
+        let base = generations.join(format!(".base-{operation}"));
+        if !exists(&base)? || load_installation(&base)? != base_digest {
+            // 候选继承发布时的整套材料，基线变化后重新复制当前代次，避免覆盖其他已生效材料。
+            fs::remove_file(&receipt)?;
+            sync_directory(&generations)?;
             return Ok(None);
         }
         let digest = load_installation(&receipt)?;

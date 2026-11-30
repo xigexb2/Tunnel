@@ -42,6 +42,24 @@ impl Database {
         let mut keys = Vec::new();
         for &(previous, desired) in changes {
             validate_mapping(desired)?;
+            let action = if previous.is_none() {
+                "batch_create"
+            } else {
+                "batch_update"
+            };
+            if desired.enabled {
+                if previous.is_none()
+                    && let Some(key) = self
+                        .insert_unpublished_mapping(&mut tx, owner, desired)
+                        .await?
+                {
+                    keys.push((desired.path.as_str(), key));
+                }
+                self.queue_mapping_change_in(&mut tx, owner, None, desired, action)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("映射配置正在应用"))?;
+                continue;
+            }
             match (previous.is_some(), desired.port.is_some()) {
                 (false, false) => {
                     if let Some(key) = self.insert_mapping(&mut tx, owner, desired).await? {
@@ -52,11 +70,6 @@ impl Database {
                 (true, false) => self.replace_mapping(&mut tx, owner, desired).await?,
                 (true, true) => self.replace_native_mapping(&mut tx, owner, desired).await?,
             }
-            let action = if previous.is_none() {
-                "batch_create"
-            } else {
-                "batch_update"
-            };
             self.record_mapping_write(&mut tx, owner, desired, action)
                 .await?;
         }

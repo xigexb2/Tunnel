@@ -1,15 +1,15 @@
 //! 材料接口只接受已部署的签发来源和密钥代次，不接收私钥或文件路径
 
-use super::{MaterialRotation, TRUST, WRAPPING};
+use super::{MaterialRotation, TRANSPORT_TOKEN, TRUST, WRAPPING};
 use crate::{
     Api, ApiError, accounts, failure,
     gateway_rotation::api::{validate_key, verify_admin},
 };
 use axum::{
     Extension, Json, Router,
-    extract::State as AppState,
+    extract::{Path, State as AppState},
     http::{HeaderMap, StatusCode},
-    routing::get,
+    routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,7 +19,9 @@ use tunnel_session::State;
 use tunnel_storage::material_rotation::Request;
 
 pub(in crate::gateway_rotation) fn router() -> Router<Arc<State>> {
-    Router::new().route("/api/v1/material-rotation", get(status).post(queue))
+    Router::new()
+        .route("/api/v1/material-rotation", get(status).post(queue))
+        .route("/api/v1/material-rotation/{id}/actions", post(action))
 }
 
 #[derive(Deserialize)]
@@ -29,6 +31,16 @@ struct Queue {
     action: String,
     expected_generation: String,
     idempotency_key: String,
+    confirmed: bool,
+    password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Action {
+    action: String,
+    idempotency_key: Option<String>,
+    #[serde(default)]
     confirmed: bool,
     password: String,
 }
@@ -50,11 +62,14 @@ async fn status(
         json!({
             "generation": trust.generation, "active": trust.active,
             "successor_configured": trust.successor.is_some(),
+            "automatic_activation_at": trust.schedule.as_ref().map(|schedule| schedule.due_at),
         })
     });
+    let transport_token = material.transport_token_status();
     let operations = state.db.material_rotations().await.map_err(failure)?;
     Ok(Json(
-        json!({"wrapping": wrapping, "trust": trust, "managed": material.managed.is_some(), "operations": operations}),
+        json!({"wrapping": wrapping, "trust": trust, "transport_token": transport_token,
+            "managed": material.managed.is_some(), "operations": operations}),
     ))
 }
 
@@ -64,21 +79,115 @@ async fn queue(
     headers: HeaderMap,
     Json(input): Json<Queue>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let (resource, action) = match (input.resource.as_str(), input.action.as_str()) {
-        (WRAPPING, "rewrap") => (WRAPPING, "rewrap"),
-        (WRAPPING, "verify") => (WRAPPING, "verify"),
-        (WRAPPING, "publish") if material.successor_keyring.is_some() => (WRAPPING, "publish"),
-        (TRUST, "trust") => (TRUST, "trust"),
-        (TRUST, "activate") if input.confirmed => (TRUST, "activate"),
-        (TRUST, "retire") if input.confirmed => (TRUST, "retire"),
-        _ => return Err(ApiError(StatusCode::BAD_REQUEST, "轮换操作无效或缺少确认")),
-    };
     validate_key(&input.idempotency_key)?;
     if !(1..=64).contains(&input.expected_generation.len()) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "预期材料代次无效"));
     }
     let actor = verify_admin(&state, &headers, input.password).await?;
-    let active = if resource == WRAPPING {
+    let (resource, action) = select(&material, &input.resource, &input.action, input.confirmed)?;
+    enqueue(
+        &state,
+        &material,
+        Request {
+            resource,
+            action,
+            actor: &actor,
+            request_key: &input.idempotency_key,
+            source: "manual",
+            expected_generation: &input.expected_generation,
+        },
+    )
+    .await
+}
+
+fn select(
+    material: &MaterialRotation,
+    resource: &str,
+    action: &str,
+    confirmed: bool,
+) -> Result<(&'static str, &'static str), ApiError> {
+    Ok(match (resource, action) {
+        (WRAPPING, "rewrap") => (WRAPPING, "rewrap"),
+        (WRAPPING, "verify") => (WRAPPING, "verify"),
+        (WRAPPING, "publish") if material.successor_keyring.is_some() => (WRAPPING, "publish"),
+        (WRAPPING, "generate") if material.managed.is_some() => (WRAPPING, "generate"),
+        (TRUST, "trust") => (TRUST, "trust"),
+        (TRUST, "activate") if confirmed => (TRUST, "activate"),
+        (TRUST, "retire") if confirmed => (TRUST, "retire"),
+        (TRANSPORT_TOKEN, "rotate") if confirmed => (TRANSPORT_TOKEN, "rotate"),
+        (TRANSPORT_TOKEN, "retire") if confirmed => (TRANSPORT_TOKEN, "retire"),
+        _ => return Err(ApiError(StatusCode::BAD_REQUEST, "轮换操作无效或缺少确认")),
+    })
+}
+
+async fn action(
+    AppState(state): AppState<Arc<State>>,
+    Extension(material): Extension<Arc<MaterialRotation>>,
+    headers: HeaderMap,
+    Path(id): Path<uuid::Uuid>,
+    Json(input): Json<Action>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let actor = verify_admin(&state, &headers, input.password).await?;
+    let operation = state
+        .db
+        .material_rotation(&id.to_string())
+        .await
+        .map_err(failure)?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "材料轮换记录不存在"))?;
+    match input.action.as_str() {
+        "cancel" => {
+            if operation.status != "cancelled"
+                && !state
+                    .db
+                    .transition_queued_material(&operation, "cancelled")
+                    .await
+                    .map_err(failure)?
+            {
+                return Err(ApiError(StatusCode::CONFLICT, "当前阶段无法取消轮换"));
+            }
+            Ok((StatusCode::OK, Json(json!({"operation_id": operation.id}))))
+        }
+        "retry" if matches!(operation.status.as_str(), "failed" | "cancelled") => {
+            let key = input.idempotency_key.as_deref().unwrap_or_default();
+            validate_key(key)?;
+            let (resource, action) = select(
+                &material,
+                &operation.resource,
+                &operation.action,
+                input.confirmed,
+            )?;
+            enqueue(
+                &state,
+                &material,
+                Request {
+                    resource,
+                    action,
+                    actor: &actor,
+                    request_key: key,
+                    source: "manual",
+                    expected_generation: &operation.expected_generation,
+                },
+            )
+            .await
+        }
+        "retry" => Err(ApiError(StatusCode::CONFLICT, "当前阶段无法重试轮换")),
+        _ => Err(ApiError(StatusCode::BAD_REQUEST, "轮换操作无效")),
+    }
+}
+
+async fn enqueue(
+    state: &State,
+    material: &MaterialRotation,
+    request: Request<'_>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let token_status;
+    let active = if request.resource == TRANSPORT_TOKEN {
+        token_status = material.transport_token_status();
+        if !token_status.managed {
+            return Err(ApiError(StatusCode::CONFLICT, "外部口令材料等待运维更新"));
+        }
+        Some(token_status.generation.as_str())
+    } else if request.resource == WRAPPING {
         material
             .versioned_cipher()
             .map(|(cipher, _)| cipher.active_id())
@@ -86,7 +195,7 @@ async fn queue(
         material
             .trust
             .as_ref()
-            .filter(|trust| action == "retire" || trust.successor.is_some())
+            .filter(|trust| request.action == "retire" || trust.successor.is_some())
             .map(|trust| trust.generation.as_str())
     };
     let active = active.ok_or(ApiError(
@@ -95,17 +204,7 @@ async fn queue(
     ))?;
     let id = state
         .db
-        .queue_material_rotation(
-            Request {
-                resource,
-                action,
-                actor: &actor,
-                request_key: &input.idempotency_key,
-                source: "manual",
-                expected_generation: &input.expected_generation,
-            },
-            active,
-        )
+        .queue_material_rotation(request, active)
         .await
         .map_err(failure)?
         .ok_or(ApiError(

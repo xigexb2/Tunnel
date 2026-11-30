@@ -11,7 +11,7 @@ use std::{
 };
 use tunnel_storage::{
     Database,
-    history::{FlowBatch, TrafficSample, flow_buckets},
+    history::{AttributedSample, FlowBatch, TrafficSample, flow_buckets},
 };
 use uuid::Uuid;
 
@@ -33,6 +33,7 @@ struct BatchRef<'a> {
     id: Uuid,
     at: i64,
     data: &'a [TrafficSample],
+    attributed: &'a [AttributedSample],
 }
 
 #[derive(Deserialize)]
@@ -40,6 +41,8 @@ struct Batch {
     id: Uuid,
     at: i64,
     data: Vec<TrafficSample>,
+    #[serde(default)]
+    attributed: Vec<AttributedSample>,
 }
 
 pub struct Journal {
@@ -83,6 +86,7 @@ impl Journal {
                 id: batch.id,
                 at: batch.at,
                 data: &batch.data,
+                attributed: &batch.attributed,
             };
             write(&journal.dir, PENDING, &data, MAX_BATCH)
         })
@@ -161,6 +165,7 @@ fn open(dir: PathBuf, database: Uuid) -> Result<(Journal, Option<FlowBatch>)> {
                 at: batch.at,
                 buckets: flow_buckets(batch.at)?,
                 data: batch.data,
+                attributed: batch.attributed,
             })
         })
         .transpose()?;

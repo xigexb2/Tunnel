@@ -1,5 +1,8 @@
 //! 管理当前账号的安全组、影响确认和入口绑定。
 
+mod bindings;
+pub(crate) use bindings::bind_public;
+
 use crate::{Api, ApiError, auth, failure, write_guard};
 use axum::{
     Extension, Json, Router,
@@ -8,14 +11,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{net::IpAddr, sync::Arc};
 use tunnel_authorization::Permission;
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_storage::{
-    AccessAction, AccessPolicy, BindingChange, SecurityChange, SecurityGroupImpact,
+    AccessAction, AccessPolicy, SecurityChange, SecurityGroup, SecurityGroupImpact,
     SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
 
@@ -26,7 +29,22 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route("/api/v1/security-groups/{id}/preview", get(preview))
         .route("/api/v1/security-groups/{id}/impact", get(impact))
         .route("/api/v1/security-groups/{id}/disable", post(disable))
-        .route("/api/v1/security-bindings/{*path}", put(bind_mapping))
+        .route(
+            "/api/v1/security-bindings/{*path}",
+            put(bindings::bind_mapping),
+        )
+}
+
+#[derive(Serialize)]
+struct GroupView {
+    #[serde(flatten)]
+    group: SecurityGroup,
+    revision: String,
+}
+
+fn group_view(group: SecurityGroup) -> anyhow::Result<GroupView> {
+    let revision = group.revision()?;
+    Ok(GroupView { group, revision })
 }
 
 async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
@@ -37,6 +55,11 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
         state.db.security_bindings(&account.username),
     )
     .map_err(failure)?;
+    let groups = groups
+        .into_iter()
+        .map(group_view)
+        .collect::<anyhow::Result<Vec<_>>>()
+        .map_err(failure)?;
     Ok(Json(json!({ "groups": groups, "bindings": bindings })))
 }
 
@@ -46,14 +69,14 @@ async fn create(
     Json(input): Json<SecurityGroupInput>,
 ) -> Api {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
     let _guard = state.mapping_gate.write().await;
+    let account = auth(&state, &headers, Permission::Configure).await?;
     let row = state
         .db
         .create_security_group(&account.username, input)
         .await
         .map_err(failure)?;
-    Ok(Json(json!(row)))
+    Ok(Json(json!(group_view(row).map_err(failure)?)))
 }
 
 async fn impact(
@@ -79,6 +102,7 @@ struct GroupUpdate {
     #[serde(default)]
     description: String,
     enabled: bool,
+    expected_revision: Option<String>,
     previous_enabled: Option<bool>,
     default_action: AccessAction,
     #[serde(default)]
@@ -93,7 +117,7 @@ async fn update(
     Json(update): Json<GroupUpdate>,
 ) -> Result<Response, ApiError> {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
+    let expected_revision = update.expected_revision;
     let previous_enabled = update.previous_enabled;
     let input = SecurityGroupInput {
         name: update.name,
@@ -107,10 +131,17 @@ async fn update(
     // 管理请求断开后继续完成已开始的持久化和运行态发布。
     tokio::spawn(async move {
         let _guard = guard;
+        let account = auth(&state, &headers, Permission::Configure).await?;
         let owner = &account.username;
         let result = state
             .db
-            .update_security_group(owner, &id, &input, previous_enabled)
+            .update_security_group(
+                owner,
+                &id,
+                &input,
+                expected_revision.as_deref(),
+                previous_enabled,
+            )
             .await
             .map_err(failure)?;
         match result {
@@ -141,8 +172,8 @@ async fn delete(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
     let _guard = state.mapping_gate.write().await;
+    let account = auth(&state, &headers, Permission::Configure).await?;
     match state
         .db
         .delete_security_group(&account.username, &id)
@@ -172,10 +203,10 @@ async fn disable(
     Json(input): Json<DisableInput>,
 ) -> Result<Response, ApiError> {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
     let guard = state.mapping_gate.clone().write_owned().await;
     tokio::spawn(async move {
         let _guard = guard;
+        let account = auth(&state, &headers, Permission::Configure).await?;
         let owner = &account.username;
         match state
             .db
@@ -251,107 +282,4 @@ async fn preview(
         "matched_rule": rule.and_then(|index| row.config.rules.get(index)),
         "group_enabled": row.config.enabled,
     })))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct BindInput {
-    #[serde(deserialize_with = "Option::deserialize")]
-    group_id: Option<String>,
-    #[serde(default, deserialize_with = "present_group")]
-    previous_group_id: Option<Option<String>>,
-}
-
-fn present_group<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<String>>, D::Error> {
-    // 显式 null 用于确认原来没有绑定，字段缺失表示未提供前置条件。
-    Option::deserialize(value).map(Some)
-}
-
-async fn bind_mapping(
-    AppState(state): AppState<Arc<State>>,
-    Extension(native): Extension<Arc<NativeIngress>>,
-    headers: HeaderMap,
-    Path(path): Path<String>,
-    Json(input): Json<BindInput>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let path = format!("/{path}");
-    let guard = state.mapping_gate.clone().write_owned().await;
-    tokio::spawn(async move {
-        let _guard = guard;
-        let owner = &account.username;
-        if state
-            .db
-            .mapping(owner, &path)
-            .await
-            .map_err(failure)?
-            .is_none()
-        {
-            return Err(ApiError(StatusCode::NOT_FOUND, "映射不存在"));
-        }
-        apply_binding(&state, &native, owner, path, input).await
-    })
-    .await
-    .map_err(failure)?
-}
-
-pub(crate) async fn bind_public(
-    AppState(state): AppState<Arc<State>>,
-    Extension(native): Extension<Arc<NativeIngress>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(input): Json<BindInput>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let guard = state.mapping_gate.clone().write_owned().await;
-    tokio::spawn(async move {
-        let _guard = guard;
-        let owner = &account.username;
-        let route = state
-            .db
-            .public_route(owner, &id)
-            .await
-            .map_err(failure)?
-            .ok_or(ApiError(StatusCode::NOT_FOUND, "公网路由不存在"))?;
-        apply_binding(&state, &native, owner, route.runtime_path(), input).await
-    })
-    .await
-    .map_err(failure)?
-}
-
-async fn apply_binding(
-    state: &State,
-    native: &NativeIngress,
-    owner: &str,
-    path: String,
-    input: BindInput,
-) -> Api {
-    let result = state
-        .db
-        .update_security_binding(
-            owner,
-            &path,
-            input.group_id.as_deref(),
-            input.previous_group_id.as_ref().map(Option::as_deref),
-        )
-        .await
-        .map_err(failure)?;
-    match result {
-        BindingChange::GroupMissing => Err(group_missing()),
-        BindingChange::GroupDisabled => Err(ApiError(
-            StatusCode::CONFLICT,
-            "安全组已停用，请选择启用的安全组",
-        )),
-        BindingChange::Conflict => Err(ApiError(
-            StatusCode::CONFLICT,
-            "安全组绑定已变更或未确认，请刷新后重试",
-        )),
-        BindingChange::Unchanged => Ok(Json(json!({ "group_id": input.group_id }))),
-        BindingChange::Applied(access) => {
-            native.refresh_access(state, owner, &[path], access).await;
-            Ok(Json(json!({ "group_id": input.group_id })))
-        }
-    }
 }

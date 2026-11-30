@@ -1,5 +1,7 @@
 //! 版本台账在首个 DDL 前提交待迁移记录，进程重启时按实际结构重放。
 
+mod retry;
+
 use super::{
     audit_width,
     catalog::{Catalog, table_definition},
@@ -11,7 +13,7 @@ use crate::{
     protocol_catalog, public_ingress, resources, row, schema, visitor_operations,
 };
 use anyhow::{Context, Result, ensure};
-use sqlx::{AnyConnection, Connection, Row};
+use sqlx::{AnyConnection, Row};
 use std::{borrow::Cow, collections::BTreeSet};
 
 const LEDGER_TABLE: &str = "tunnel_schema_versions";
@@ -63,8 +65,12 @@ const V17: &[&str] = &[
 ];
 const V18: &[&str] = &[native_ports::DDL, crate::mappings::native_ports::SCHEMA];
 const V19: &[&str] = &[crate::visitor_operations::xtcp_retry::SCHEMA];
+const V20: &[&str] = &[
+    history::FLOW_ATTRIBUTION_SCHEMA,
+    notifications::RULE_POLICY_SCHEMA,
+];
 const STEPS: &[&[&str]] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
 ];
 const TARGET: usize = STEPS.len();
 
@@ -78,6 +84,15 @@ pub(super) struct Version {
 impl Version {
     pub(super) fn complete(&self) -> bool {
         self.applied == TARGET && !self.pending
+    }
+
+    pub(super) fn describe(&self) -> (usize, Option<usize>, usize, bool) {
+        (
+            self.applied,
+            self.pending.then_some(self.applied + 1),
+            TARGET,
+            !self.has_ledger,
+        )
     }
 }
 
@@ -154,38 +169,11 @@ pub(super) async fn upgrade(
         if !(version.pending && index == version.applied) {
             start_step(connection, backend, number, step).await?;
         }
-        if matches!(backend, Backend::Mysql) {
-            // MySQL 会隐式提交 DDL。逐表核对真实结构后才将台账标为完成。
-            run_step(connection, backend, number, step).await?;
-        } else if matches!(backend, Backend::Sqlite) && number == native_ports::SQL_VERSION {
-            native_ports::sqlite_foreign_keys(connection, false).await?;
-            let result = run_transactional_step(connection, backend, number, step).await;
-            native_ports::sqlite_foreign_keys(connection, true).await?;
-            result?;
-        } else {
-            run_transactional_step(connection, backend, number, step).await?;
-        }
+        retry::run(connection, backend, number, step).await?;
         tracing::info!(step = number, "数据库升级步骤已通过结构校验");
     }
     tracing::info!(target_version = TARGET, "数据库升级完成");
     Ok(())
-}
-
-async fn run_transactional_step(
-    connection: &mut AnyConnection,
-    backend: Backend,
-    number: i64,
-    step: &[&str],
-) -> Result<()> {
-    let mut transaction = connection.begin().await?;
-    if let Err(error) = run_step(&mut transaction, backend, number, step).await {
-        transaction
-            .rollback()
-            .await
-            .context("回滚数据库升级步骤失败")?;
-        return Err(error);
-    }
-    transaction.commit().await.context("提交数据库升级步骤失败")
 }
 
 async fn read_version(connection: &mut AnyConnection) -> Result<Version> {

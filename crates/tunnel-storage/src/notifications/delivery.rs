@@ -1,10 +1,17 @@
 //! 投递领取、租约围栏与有限历史清理
 
-use super::*;
+use super::{catalog::optional_policy, *};
 use sqlx::Row;
 use uuid::Uuid;
 
 const TERMINAL: &str = "('failed','succeeded','uncertain','suppressed','cancelled')";
+
+fn sendable_in_window(row: Option<&sqlx::any::AnyRow>, now: i64) -> Result<bool> {
+    match row {
+        Some(row) => Ok(!optional_policy(row, "policy_config")?.in_quiet_hours(now)),
+        None => Ok(false),
+    }
+}
 
 impl Database {
     pub async fn notification_deliveries(
@@ -98,18 +105,24 @@ impl Database {
         lease: &ClaimedDelivery,
         now: i64,
     ) -> Result<bool> {
-        let valid: Option<i64> = sqlx::query_scalar(&self.sql(
-            "SELECT d.attempts FROM notification_deliveries d
+        let valid = sqlx::query(&self.sql(
+            "SELECT p.config AS policy_config FROM notification_deliveries d
              JOIN notification_channels c ON c.id=d.channel_id AND c.owner=d.owner
              LEFT JOIN notification_alerts a ON a.id=d.alert_id AND a.owner=d.owner
              LEFT JOIN notification_rules r ON r.id=a.rule_id AND r.owner=d.owner
+             LEFT JOIN notification_rule_policies p ON p.rule_id=r.id
+             JOIN accounts account ON account.username=d.owner
+             LEFT JOIN account_access_state access ON access.owner=d.owner
              WHERE d.id=? AND d.attempt_id=? AND d.status='sending' AND d.lease_until>?
                AND c.enabled=1 AND c.revision=d.channel_revision
+               AND account.must_change=0 AND COALESCE(access.enabled,1)=1
+               AND (account.role='admin' OR (?=0 AND account.role='operator'))
                AND (d.alert_id IS NULL OR (a.revision=d.alert_revision AND r.revision=a.rule_revision AND r.enabled=1 AND r.mute_until<=?))",
         ))
-        .bind(&lease.delivery.id).bind(&lease.attempt_id).bind(now).bind(now)
+        .bind(&lease.delivery.id).bind(&lease.attempt_id).bind(now)
+        .bind(i64::from(RulePolicy::is_admin_event(&lease.delivery.event_type))).bind(now)
         .fetch_optional(&self.pool).await?;
-        Ok(valid.is_some())
+        sendable_in_window(valid.as_ref(), now)
     }
 
     pub async fn finish_notification(
@@ -198,12 +211,19 @@ impl Database {
         let Some(id) = &delivery.alert_id else {
             return Ok(true);
         };
-        let valid: Option<i64> = sqlx::query_scalar(&self.sql(
-            "SELECT a.revision FROM notification_alerts a JOIN notification_rules r ON r.id=a.rule_id AND r.owner=a.owner
-             WHERE a.id=? AND a.owner=? AND a.revision=? AND a.rule_revision=r.revision AND r.enabled=1 AND r.mute_until<=?",
+        let valid = sqlx::query(&self.sql(
+            "SELECT p.config AS policy_config FROM notification_alerts a JOIN notification_rules r ON r.id=a.rule_id AND r.owner=a.owner
+             LEFT JOIN notification_rule_policies p ON p.rule_id=r.id
+             JOIN accounts account ON account.username=a.owner
+             LEFT JOIN account_access_state access ON access.owner=a.owner
+             WHERE a.id=? AND a.owner=? AND a.revision=? AND a.rule_revision=r.revision AND r.enabled=1 AND r.mute_until<=?
+                AND account.must_change=0 AND COALESCE(access.enabled,1)=1
+                AND (account.role='admin' OR (?=0 AND account.role='operator'))",
         ))
-        .bind(id).bind(&delivery.owner).bind(revision).bind(now).fetch_optional(&mut **tx).await?;
-        Ok(valid.is_some())
+        .bind(id).bind(&delivery.owner).bind(revision).bind(now)
+        .bind(i64::from(RulePolicy::is_admin_event(&delivery.event_type)))
+        .fetch_optional(&mut **tx).await?;
+        sendable_in_window(valid.as_ref(), now)
     }
 
     async fn suppress_notification(

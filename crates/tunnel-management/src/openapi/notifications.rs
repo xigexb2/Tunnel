@@ -1,0 +1,127 @@
+//! 渠道、告警规则和异步投递操作契约。
+
+use super::{Access, array, nullable, object, parameter, path_uuid, reference, success};
+use serde_json::{Value, json};
+
+pub(super) fn register(document: &mut Value) {
+    let id = path_uuid("id");
+    let int = json!({"type":"integer","format":"int64"});
+    let revision = parameter("revision", "query", true, int.clone());
+    let limit = parameter(
+        "limit",
+        "query",
+        false,
+        json!({"type":"integer","format":"int64","default":100,"description":"服务端将结果上限收敛至 1 到 500"}),
+    );
+    let channel_fields = json!({"name":{"type":"string"},"kind":reference("NotificationChannelKind"),"enabled":{"type":"boolean"},
+        "config":{"type":["object","null"],"writeOnly":true,"description":"渠道配置随渠道类型校验，详情见运行指南"},"revision":int});
+    let paths = &mut document["paths"];
+    paths["/notification-channels"] = json!({
+        "get":Access::Read.operation("listNotificationChannels", "列出脱敏通知渠道和投递可用状态", &[], None, object(
+            &["enabled","channels"], json!({"enabled":{"type":"boolean"},"channels":array("NotificationChannel")})
+        )),
+        "post":success(Access::Write.operation("createNotificationChannel", "创建通知渠道", &[], Some(object(
+            &["name","kind","enabled","config"],channel_fields.clone()
+        )), reference("NotificationChannel")), "201", "渠道已创建")
+    });
+    paths["/notification-channels/{id}"] = json!({
+        "get":Access::Read.operation("notificationChannel", "读取脱敏通知渠道", std::slice::from_ref(&id), None, reference("NotificationChannel")),
+        "put":Access::Write.operation("updateNotificationChannel", "按版本修改渠道，切换渠道类型时提交完整配置", std::slice::from_ref(&id), Some(object(
+            &["name","kind","enabled","revision"],channel_fields
+        )), reference("NotificationChannel")),
+        "delete":success(Access::Write.operation("deleteNotificationChannel", "按版本删除通知渠道", &[id.clone(),revision.clone()], None, json!({})), "204", "渠道已删除")
+    });
+    paths["/notification-channels/{id}/test"] = json!({
+        "post":success(Access::Write.operation("testNotificationChannel", "排队发送渠道测试通知", std::slice::from_ref(&id), None, reference("OperationId")), "202", "测试通知已入队")
+    });
+    paths["/alert-rules"] = json!({
+        "get":Access::Read.operation("listAlertRules", "列出告警规则", &[], None, object(&["rules"],json!({"rules":array("AlertRule")}))),
+        "post":success(Access::Write.operation("createAlertRule", "创建告警规则，网关和数据库类规则需系统管理员", &[], Some(reference("AlertRuleInput")), reference("AlertRule")), "201", "规则已创建")
+    });
+    paths["/alert-rules/{id}"] = json!({
+        "get":Access::Read.operation("alertRule", "读取告警规则", std::slice::from_ref(&id), None, reference("AlertRule")),
+        "put":Access::Write.operation("updateAlertRule", "按版本修改告警规则，网关和数据库类规则需系统管理员", std::slice::from_ref(&id), Some(reference("AlertRuleUpdate")), reference("AlertRule")),
+        "delete":success(Access::Write.operation("deleteAlertRule", "按版本删除告警规则", &[id.clone(),revision], None, json!({})), "204", "规则已删除")
+    });
+    paths["/alerts"] = json!({"get":Access::Read.operation("listAlerts", "查询当前空间的告警实例", std::slice::from_ref(&limit), None, object(&["alerts"],json!({"alerts":array("AlertInstance")})))});
+    paths["/notification-deliveries"] = json!({"get":Access::Read.operation("listDeliveries", "查询通知投递历史", &[limit,parameter(
+        "channel_id","query",false,super::uuid_schema()
+    )], None, object(&["deliveries"],json!({"deliveries":array("NotificationDelivery")})))});
+    paths["/notification-deliveries/{id}/retry"] = json!({"post":success(Access::Write.operation("retryDelivery", "重新排队投递", &[id], None, reference("OperationId")), "202", "重试已入队")});
+    let schemas = &mut document["components"]["schemas"];
+    schemas["NotificationChannelKind"] =
+        json!({"type":"string","enum":["dingtalk","wecom","feishu","webhook","email"]});
+    schemas["NotificationChannel"] = object(
+        &["id", "name", "kind", "enabled", "revision"],
+        json!({
+            "id":super::uuid_schema(),"name":{"type":"string"},"kind":reference("NotificationChannelKind"),
+            "enabled":{"type":"boolean"},"revision":int
+        }),
+    );
+    let rule_input = object(
+        &[
+            "name",
+            "event_type",
+            "severity",
+            "channel_ids",
+            "enabled",
+            "fire_after_secs",
+            "recover_after_secs",
+            "mute_until",
+        ],
+        json!({
+            "name":{"type":"string"},"event_type":{"type":"string","enum":["device_offline","certificate_expiry","job_failed",
+                "gateway_certificate_expiry","gateway_rotation_failed","database_unavailable","mapping_apply_failed","p2p_fallback",
+                "route_quota_threshold","native_target_unhealthy","flow_collection_delayed","gateway_access_failure_rate",
+                "gateway_active_sessions","gateway_traffic_rate","relay_unavailable"]},"severity":{"type":"string","enum":["info","warning","critical"]},
+            "resource":nullable("string"),"channel_ids":{"type":"array","items":super::uuid_schema()},"enabled":{"type":"boolean"},
+            "fire_after_secs":int,"recover_after_secs":int,"mute_until":int,"policy":{"anyOf":[reference("AlertRulePolicy"),{"type":"null"}]}
+        }),
+    );
+    schemas["AlertRuleInput"] = rule_input;
+    schemas["AlertRuleUpdate"] = json!({"allOf":[reference("AlertRuleInput"),object(&["revision"],json!({"revision":int}))]});
+    schemas["AlertRule"] = json!({"allOf":[reference("AlertRuleUpdate"),object(&["id"],json!({"id":super::uuid_schema()}))]});
+    schemas["AlertRulePolicy"] = json!({"type":"object","properties":{
+        "metric":{"type":["object","null"],"required":["trigger","recovery","window_secs","min_samples"],"properties":{
+            "trigger":{"type":"integer","minimum":0},"recovery":{"type":"integer","minimum":0},
+            "window_secs":{"type":"integer","minimum":0},"min_samples":{"type":"integer","minimum":0}
+        }},
+        "quiet_hours":{"type":["object","null"],"required":["timezone","start_minute","end_minute"],"properties":{
+            "timezone":{"type":"string"},"start_minute":{"type":"integer","minimum":0,"maximum":1439},
+            "end_minute":{"type":"integer","minimum":0,"maximum":1439}
+        }},
+        "cooldown_secs":int,"group_by":{"type":"string","enum":["resource","rule"]},"skip_unsent_recovery":{"type":"boolean"}
+    }});
+    schemas["AlertInstance"] = object(
+        &[
+            "id",
+            "resource",
+            "event_type",
+            "severity",
+            "status",
+            "changed_at",
+            "suppressed",
+        ],
+        json!({
+            "id":super::uuid_schema(),"resource":{"type":"string"},"event_type":{"type":"string"},"severity":{"type":"string"},
+            "status":{"type":"string"},"changed_at":int,"suppressed":int
+        }),
+    );
+    schemas["NotificationDelivery"] = object(
+        &[
+            "id",
+            "channel_id",
+            "channel_name",
+            "event_type",
+            "status",
+            "attempts",
+            "max_attempts",
+            "created_at",
+            "next_at",
+        ],
+        json!({
+            "id":super::uuid_schema(),"channel_id":super::uuid_schema(),"channel_name":{"type":"string"},"event_type":{"type":"string"},
+            "status":{"type":"string"},"attempts":int,"max_attempts":int,"created_at":int,"next_at":int,"elapsed_ms":nullable("integer"),"result_code":nullable("string")
+        }),
+    );
+}

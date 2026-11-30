@@ -12,6 +12,8 @@ use tunnel_storage::{
     material_rotation::{Operation, Progress},
 };
 
+mod schedule;
+
 pub(super) struct TrustRotation {
     current: PathBuf,
     pub(super) successor: Option<PathBuf>,
@@ -19,6 +21,7 @@ pub(super) struct TrustRotation {
     host: String,
     pub(super) active: TrustStageResult,
     pub(super) generation: String,
+    pub(super) schedule: Option<schedule::Schedule>,
 }
 
 impl TrustRotation {
@@ -39,13 +42,22 @@ impl TrustRotation {
             "签发材料在加载期间发生变化"
         );
         let generation = active.generation();
+        let successor = env::var_os("XIGEXB_PKI_SUCCESSOR_DIR").map(PathBuf::from);
+        let schedule = match schedule::Schedule::load(&current, &active, successor.as_deref()) {
+            Ok(schedule) => schedule,
+            Err(error) => {
+                tracing::warn!(%error, "自动 CA 轮换候选未通过预检，继续使用已登记的签发材料");
+                None
+            }
+        };
         Ok(Self {
             current,
-            successor: env::var_os("XIGEXB_PKI_SUCCESSOR_DIR").map(PathBuf::from),
+            successor,
             stages: data.join("rotation-stages/pki"),
             host,
             active,
             generation,
+            schedule,
         })
     }
 
@@ -55,6 +67,9 @@ impl TrustRotation {
         managed: Option<&Arc<dyn ManagedMaterialPublisher>>,
     ) -> Result<()> {
         let Some(operation) = db.current_material_rotation(TRUST).await? else {
+            if let Some(schedule) = &self.schedule {
+                schedule.queue_due(db, &self.generation).await?;
+            }
             return Ok(());
         };
         if operation.status == "waiting_external" {
@@ -141,6 +156,19 @@ impl TrustRotation {
             }
         };
         let generation = summary.generation();
+        if operation.source == "automatic"
+            && !self
+                .schedule
+                .as_ref()
+                .is_some_and(|schedule| schedule.approves(&summary, &self.active))
+        {
+            db.record_material_progress(
+                &operation,
+                Progress::state("failed", Some("automatic_successor_changed")),
+            )
+            .await?;
+            return Ok(());
+        }
         if !matches!(stage, TrustStage::Retire)
             && generation != self.generation
             && let Some(publisher) = managed

@@ -157,10 +157,11 @@ async fn forward_session(
 ) -> Result<()> {
     let (bound, member) = open_work(route, listener, peer, None).await?;
     let provider = route.backends.provider(route, member);
-    let (defaults, device) = member_resources(route, provider).await;
+    let defaults = route.state.provider_bandwidth(provider).await;
+    let attribution = route.relay_traffic(member, bound.identity_generation).await;
     let mut bandwidth = route.bandwidth.connection_with_defaults(Some(&defaults));
     let (mut out, mut input) = wire::split(bound.socket);
-    let metrics = route.metrics(&device);
+    let metrics = route.metrics(&attribution);
     let _active = metrics.route.track_session();
     let _udp = metrics.account.track_udp();
     let activity = Activity::new();
@@ -242,25 +243,6 @@ async fn open_work(
         .inspect_err(|_| route.traffic.record_failed_attempt())
 }
 
-async fn member_resources(
-    route: &Route,
-    provider: &str,
-) -> (
-    Arc<wire::bandwidth::ProviderBandwidth>,
-    Arc<tunnel_session::Traffic>,
-) {
-    let device = if provider == route.mapping.provider {
-        route.device_traffic.clone()
-    } else {
-        route
-            .state
-            .history
-            .device_traffic(&route.owner, provider)
-            .await
-    };
-    (route.state.provider_bandwidth(provider).await, device)
-}
-
 async fn forward_queries(
     listener: &UdpSocket,
     peer: SocketAddr,
@@ -280,9 +262,7 @@ async fn forward_queries(
         .map(|default| route.bandwidth.connection_with_defaults(Some(default)))
         .collect();
     let grouped = bandwidths.len() > 1;
-    let mut current = 0;
     let mut preferred = None;
-    let mut device = route.device_traffic.clone();
     while let Ok(Some(raw)) = timeout(Duration::from_secs(60), queue.recv()).await {
         let len = raw.len() - 1;
         if !grouped && !bandwidths[0].ingress.try_acquire(len as u64) {
@@ -293,22 +273,14 @@ async fn forward_queries(
             continue;
         }
         preferred = Some(member);
-        if current != member {
-            let provider = route.backends.provider(route, member);
-            device = route
-                .state
-                .history
-                .device_traffic(&route.owner, provider)
-                .await;
-            current = member;
-        }
+        let attribution = route.relay_traffic(member, bound.identity_generation).await;
         let bandwidth = &mut bandwidths[member];
         let ttl = lifetime(bound.expires);
         if ttl.is_zero() {
             return Ok(());
         }
         let (mut out, mut input) = wire::split(bound.socket);
-        let metrics = route.metrics(&device);
+        let metrics = route.metrics(&attribution);
         let _active = metrics.route.track_session();
         let _udp = metrics.account.track_udp();
         quota.take(len, true).await?;

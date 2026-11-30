@@ -60,9 +60,6 @@ pub(super) async fn enter(
             check_lease(connection, backend, lease).await
         }
         Backend::Mysql => {
-            sqlx::query("SET SESSION innodb_lock_wait_timeout=8")
-                .execute(&mut *connection)
-                .await?;
             ensure!(flag(connection, MYSQL_GATE).await?, "网关正在切换运行代次");
             check_lease(connection, backend, lease).await?;
             for slot in 0..MYSQL_SLOTS {

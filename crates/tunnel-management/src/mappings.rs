@@ -14,94 +14,18 @@ use tunnel_session::State;
 use tunnel_storage::{self as store, Mapping};
 
 mod activation;
+mod creation;
 pub(crate) mod lifecycle;
 mod list;
-mod reservations;
-use reservations::{recheck_reservation, reserve};
 pub(super) mod plan;
 pub(crate) mod quota;
 pub(crate) mod relay;
+mod reservations;
 
 pub(super) use activation::{delete_mapping, toggle};
+pub(super) use creation::create_mapping;
 pub(super) use list::mappings;
-
-pub(super) async fn create_mapping(
-    AppState(state): AppState<Arc<State>>,
-    Extension(native): Extension<Arc<NativeIngress>>,
-    Extension(hooks): Extension<ServerHooks>,
-    headers: HeaderMap,
-    Json(mut row): Json<Mapping>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let owner = &account.username;
-    store::validate_mapping(&row).map_err(failure)?;
-    if !row.enabled {
-        relay::validate(
-            &state,
-            owner,
-            row.relay_protocol,
-            row.relay_compression,
-            std::iter::once(row.provider.as_str()),
-        )
-        .await?;
-    }
-    prepare_registration_hook(&hooks, &state, owner, &mut row).await?;
-    let _guard = state.mapping_gate.write().await;
-    if state
-        .db
-        .mapping(owner, &row.path)
-        .await
-        .map_err(failure)?
-        .is_some()
-    {
-        return Err(ApiError(StatusCode::CONFLICT, "映射标识已经存在"));
-    }
-    validate_port_choice(&native, &row)?;
-    if !row.enabled
-        && row.port.is_some()
-        && !state
-            .db
-            .native_port_permitted(owner, &row)
-            .await
-            .map_err(failure)?
-    {
-        return Err(pool_denied());
-    }
-    let change = reserve(&state, &native, owner, &row).await?;
-    let secret = if row.port.is_some() {
-        state
-            .db
-            .create_native_mapping(owner, &row)
-            .await
-            .map_err(failure)?;
-        None
-    } else {
-        store::create_mapping(&state.db, owner, &row)
-            .await
-            .map_err(failure)?
-    };
-    let mut result = view(
-        &state,
-        &row,
-        row.port.is_some() && row.enabled,
-        std::iter::empty(),
-    )
-    .await;
-    if let Some(secret) = secret {
-        result["access_key"] = json!(secret);
-        state
-            .history
-            .operation(owner, &row.path, "create_private", "success");
-    }
-    let path = row.path.clone();
-    if row.port.is_some() {
-        native.publish(&state, owner, row, change).await;
-        result["listening"] = json!(native.listening(owner, &path).await);
-    }
-    result["operation_id"] = json!(lifecycle::operation_id(&state, owner, &path).await?);
-    Ok(Json(result))
-}
+use reservations::{recheck_reservation, reserve};
 
 pub(super) async fn update_mapping(
     AppState(state): AppState<Arc<State>>,
@@ -157,8 +81,24 @@ pub(super) async fn update_mapping(
         }
     }
     let change = reserve(&state, &native, owner, &row).await?;
-    let grouped = change.has_backends();
-    let backends = if grouped {
+    if row.enabled && previous != row {
+        let pending = state
+            .db
+            .queue_mapping_activation(owner, &row, "update")
+            .await
+            .map_err(failure)?
+            .ok_or(lifecycle::CONFLICT)?;
+        let mut result = view(
+            &state,
+            &previous,
+            native.listening(owner, &row.path).await,
+            std::iter::empty(),
+        )
+        .await;
+        lifecycle::merge(&mut result, Some(&pending));
+        return Ok(Json(result));
+    }
+    let backends = if change.has_backends() {
         state
             .db
             .native_route_backends(owner, &row.path)
@@ -185,7 +125,7 @@ pub(super) async fn update_mapping(
         return Err(not_found());
     }
     // 普通目标更新保留旧会话。停用、变更授权设备或业务协议时立即撤销旧会话。
-    if revokes_sessions(&previous, &row, grouped) {
+    if revokes_sessions(&previous, &row, change.has_backends()) {
         state.stop_route(owner, &row.path).await;
     }
     let providers = backends.iter().map(|member| member.provider.as_str());

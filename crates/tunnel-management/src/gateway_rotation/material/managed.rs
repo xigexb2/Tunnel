@@ -13,6 +13,8 @@ use tunnel_storage::{
 pub enum ManagedReplacement<'a> {
     Trust { path: &'a Path, generation: &'a str },
     Keyring { path: &'a Path, digest: &'a str },
+    GeneratedKeyring { generation: &'a str },
+    TransportToken { retire: bool },
 }
 
 /// 启动时选定的卷绑定和材料代次，负责隔离文件读写，数据库提交由执行器负责
@@ -113,6 +115,11 @@ impl MaterialRotation {
             .await?;
             return Ok(());
         };
+        if operation.action == "generate" {
+            return self
+                .generate_managed_keyring(db, operation, publisher)
+                .await;
+        }
         let Some(path) = self.successor_keyring.as_ref().cloned() else {
             db.record_material_progress(
                 operation,
@@ -163,6 +170,34 @@ impl MaterialRotation {
             db.record_material_progress(
                 operation,
                 Progress::state("failed", Some("managed_stage_failed")),
+            )
+            .await?;
+            return Ok(());
+        };
+        publish_candidate(db, operation, publisher.as_ref(), &digest).await
+    }
+
+    async fn generate_managed_keyring(
+        &self,
+        db: &Database,
+        operation: &Operation,
+        publisher: &Arc<dyn ManagedMaterialPublisher>,
+    ) -> Result<()> {
+        let staged = Arc::clone(publisher);
+        let id = uuid::Uuid::parse_str(&operation.id)?;
+        let result = tokio::task::spawn_blocking(move || {
+            staged.stage(
+                &id.to_string(),
+                ManagedReplacement::GeneratedKeyring {
+                    generation: &id.simple().to_string(),
+                },
+            )
+        })
+        .await?;
+        let Ok(digest) = result else {
+            db.record_material_progress(
+                operation,
+                Progress::state("failed", Some("managed_keyring_generation_failed")),
             )
             .await?;
             return Ok(());

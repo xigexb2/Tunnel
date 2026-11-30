@@ -6,6 +6,10 @@ use futures_util::{Sink, SinkExt, Stream};
 use std::{
     io,
     pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
     task::{Context, Poll},
 };
 use tokio_tungstenite::{
@@ -22,11 +26,19 @@ enum Carrier {
     Native(Native),
 }
 
-pub struct Socket(Carrier, bool);
+struct WorkCounter(Arc<AtomicUsize>);
+
+impl Drop for WorkCounter {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
+
+pub struct Socket(Carrier, bool, Option<WorkCounter>);
 
 impl Socket {
     pub fn websocket(stream: WebSocketStream<Box<dyn Io>>) -> Self {
-        Self(Carrier::WebSocket(Box::new(stream)), false)
+        Self(Carrier::WebSocket(Box::new(stream)), false, None)
     }
 
     /// 长度前缀为四字节大端无符号整数，不计入载荷长度
@@ -38,7 +50,15 @@ impl Socket {
                     .new_framed(stream),
             ),
             false,
+            None,
         )
+    }
+
+    /// 计数保持到票据对应套接字的最后一个收发方向释放。
+    pub fn with_work_counter(mut self, counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Relaxed);
+        self.2 = Some(WorkCounter(counter));
+        self
     }
 
     pub fn with_relay_compression(mut self, enabled: bool) -> Self {

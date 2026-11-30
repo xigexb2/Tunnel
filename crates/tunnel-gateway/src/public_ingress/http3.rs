@@ -269,8 +269,17 @@ async fn request(
             }
         };
         let body = RequestBody::new(input, length);
-        let response = http::proxy_secure(request.map(|()| body), peer, routing, name).await;
-        send_response(&mut reply, response).await
+        let mut response = http::proxy_secure(request.map(|()| body), peer, routing, name).await;
+        if let Some(access) = response.extensions_mut().remove::<http::RouteAccess>() {
+            // QUIC 流控可能暂停发送，等待写入时也要响应路由撤权。
+            tokio::select! {
+                biased;
+                _ = access.revoked() => anyhow::bail!("HTTP/3 路由授权已撤销"),
+                result = send_response(&mut reply, response) => result,
+            }
+        } else {
+            send_response(&mut reply, response).await
+        }
     }
     .await;
     if let Err(error) = result {

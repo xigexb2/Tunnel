@@ -15,7 +15,7 @@ use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_session::State;
-use tunnel_storage::history::{ReportFilter, ReportPosition, ReportRow};
+use tunnel_storage::history::{ReportDimension, ReportFilter, ReportPosition, ReportRow};
 use uuid::Uuid;
 
 const REPORT_LIMIT: u32 = 5_000;
@@ -28,6 +28,7 @@ pub(super) struct ReportQuery {
     source: Option<String>,
     owner: Option<String>,
     device: Option<Uuid>,
+    resource: Option<String>,
     from: i64,
     until: i64,
     limit: Option<u32>,
@@ -56,18 +57,29 @@ impl ReportQuery {
 
     fn position(
         &self,
-        by_device: bool,
+        dimension: ReportDimension,
         scope: Option<&str>,
     ) -> Result<Option<ReportPosition<'_>>, ApiError> {
         let Some(cursor) = &self.cursor else {
             return Ok(None);
         };
         let invalid = || ApiError(StatusCode::BAD_REQUEST, "流量报表游标无效");
-        if cursor.len() > 100 {
+        if cursor.len() > 220 {
             return Err(invalid());
         }
-        let (bucket, suffix) = cursor.split_once('.').ok_or_else(invalid)?;
-        let (owner, device) = suffix.rsplit_once('.').ok_or_else(invalid)?;
+        let (bucket, owner, device) = if let Some(name) = dimension.attributed() {
+            let (prefix, cursor) = cursor.split_once(':').ok_or_else(invalid)?;
+            if prefix != name {
+                return Err(invalid());
+            }
+            let (bucket, suffix) = cursor.split_once(':').ok_or_else(invalid)?;
+            let (owner, device) = suffix.split_once(':').ok_or_else(invalid)?;
+            (bucket, owner, device)
+        } else {
+            let (bucket, suffix) = cursor.split_once('.').ok_or_else(invalid)?;
+            let (owner, device) = suffix.rsplit_once('.').ok_or_else(invalid)?;
+            (bucket, owner, device)
+        };
         let bucket = bucket.parse::<i64>().map_err(|_| invalid())?;
         if bucket < self.from
             || bucket >= self.until
@@ -77,9 +89,18 @@ impl ReportQuery {
         {
             return Err(invalid());
         }
-        if by_device {
+        if dimension == ReportDimension::Device {
             let id = Uuid::parse_str(device).map_err(|_| invalid())?;
             if id.to_string() != device || self.device.is_some_and(|filter| filter != id) {
+                return Err(invalid());
+            }
+        } else if dimension.attributed().is_some() {
+            if !valid_resource(dimension, device)
+                || self
+                    .resource
+                    .as_deref()
+                    .is_some_and(|filter| filter != device)
+            {
                 return Err(invalid());
             }
         } else if !device.is_empty() {
@@ -97,7 +118,8 @@ struct ReportSelection {
     period: String,
     owner: Option<String>,
     device: Option<String>,
-    by_device: bool,
+    dimension: ReportDimension,
+    resource: Option<String>,
     direct: bool,
     from: i64,
     until: i64,
@@ -116,7 +138,8 @@ impl ReportSelection {
                 period: &self.period,
                 scope: self.owner.as_deref(),
                 device: self.device.as_deref(),
-                by_device: self.by_device,
+                dimension: self.dimension,
+                resource: self.resource.as_deref(),
                 direct: self.direct,
                 from: self.from,
                 until: self.until,
@@ -133,15 +156,24 @@ async fn report_selection(
     query: &ReportQuery,
 ) -> Result<ReportSelection, ApiError> {
     let account = auth(state, headers, Permission::Read).await?;
-    let by_device = match query.dimension.as_deref() {
-        Some("device") => true,
-        Some("account") | None => false,
+    let dimension = match query.dimension.as_deref() {
+        Some("device") => ReportDimension::Device,
+        Some("credential") => ReportDimension::Credential,
+        Some("mapping") => ReportDimension::Mapping,
+        Some("node") => ReportDimension::Node,
+        Some("account") | None => ReportDimension::Account,
         _ => return Err(ApiError(StatusCode::BAD_REQUEST, "无效的统计维度")),
     };
+    let direct = query.is_direct()?;
     if !matches!(query.period.as_str(), "minute" | "hour" | "day" | "month")
         || query.from < 0
         || query.from >= query.until
-        || (!by_device && query.device.is_some())
+        || (dimension != ReportDimension::Device && query.device.is_some())
+        || (direct && dimension.attributed().is_some())
+        || query
+            .resource
+            .as_deref()
+            .is_some_and(|key| !valid_resource(dimension, key))
     {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -161,21 +193,55 @@ async fn report_selection(
         Some(account.username.as_str())
     };
     let device = query.device.map(|id| id.to_string());
-    if let (Some(device), Some(owner)) = (device.as_deref(), scope) {
-        let owner_of_device = state.db.device_owner(device).await.map_err(failure)?;
-        if owner_of_device.as_deref() != Some(owner) {
-            return Err(ApiError(StatusCode::NOT_FOUND, "设备不存在"));
-        }
+    // 历史行本身携带采样时的归属，设备记录删除后仍可按原账号查询。
+    if let (Some(device), Some(owner)) = (device.as_deref(), scope)
+        && state
+            .db
+            .device_owner(device)
+            .await
+            .map_err(failure)?
+            .as_deref()
+            != Some(owner)
+        && !state
+            .db
+            .owns_flow_history(owner, device)
+            .await
+            .map_err(failure)?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND, "设备不存在"));
     }
     Ok(ReportSelection {
         period: query.period.clone(),
         owner: scope.map(str::to_owned),
         device,
-        by_device,
-        direct: query.is_direct()?,
+        dimension,
+        resource: query.resource.clone(),
+        direct,
         from: query.from,
         until: query.until,
     })
+}
+
+fn valid_resource(dimension: ReportDimension, key: &str) -> bool {
+    let uuid = |value: &str| Uuid::parse_str(value).is_ok_and(|parsed| parsed.to_string() == value);
+    match dimension {
+        ReportDimension::Credential => key.split_once('/').is_some_and(|(device, generation)| {
+            uuid(device)
+                && generation
+                    .parse::<i64>()
+                    .is_ok_and(|parsed| parsed >= 0 && parsed.to_string() == generation)
+        }),
+        ReportDimension::Mapping => key
+            .strip_prefix("/_xigexb/public/")
+            .map_or_else(|| tunnel_protocol::validate_path(key).is_ok(), uuid),
+        ReportDimension::Node => {
+            (1..=64).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        }
+        ReportDimension::Account | ReportDimension::Device => false,
+    }
 }
 
 pub(super) async fn report(
@@ -186,8 +252,9 @@ pub(super) async fn report(
     let page_size = query.page_size()?;
     let size = page_size.unwrap_or(REPORT_LIMIT);
     let selection = report_selection(&state, &headers, &query).await?;
-    let after = query.position(selection.by_device, selection.owner.as_deref())?;
+    let after = query.position(selection.dimension, selection.owner.as_deref())?;
     let direct = selection.direct;
+    let attribute = selection.dimension.attributed();
     let mut rows = selection
         .rows(&state, after, size + 1)
         .await
@@ -195,14 +262,16 @@ pub(super) async fn report(
     let overflow = rows.len() > size as usize;
     rows.truncate(size as usize);
     let has_more = overflow && page_size.is_some();
-    let next_cursor = rows
-        .last()
-        .filter(|_| has_more)
-        .map(|row| format!("{}.{}.{}", row.bucket, row.owner, row.device));
+    let next_cursor = rows.last().filter(|_| has_more).map(|row| match attribute {
+        Some(name) => format!("{name}:{}:{}:{}", row.bucket, row.owner, row.device),
+        None => format!("{}.{}.{}", row.bucket, row.owner, row.device),
+    });
     let rows: Vec<_> = rows.into_iter().map(|row| {
         let recorded = row.has_recorded_bytes(direct);
         json!({
-            "owner":row.owner, "device":row.device, "bucket":row.bucket,
+            "owner":row.owner,
+            "device":if attribute.is_none() { &row.device } else { "" },
+            "resource":attribute.map(|_| &row.device), "bucket":row.bucket,
             "bytes_up":recorded.then(|| row.bytes_up.to_string()),
             "bytes_down":recorded.then(|| row.bytes_down.to_string()),
             "datagrams_up":row.datagrams_up.to_string(), "datagrams_down":row.datagrams_down.to_string(),

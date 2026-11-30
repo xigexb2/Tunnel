@@ -14,6 +14,7 @@ pub struct Control {
     pub managed: bool,
     pub visits: Option<crate::VisitorLease>,
     pub commands: mpsc::Sender<Response>,
+    pub work_latency: std::sync::Arc<crate::metrics::ProviderLatency>,
     pub certificate: String,
     pub identity_generation: i64,
     pub udp_session: bool,
@@ -30,6 +31,7 @@ pub struct Control {
 
 pub struct Pending {
     pub device: String,
+    pub path: String,
     pub control_generation: Uuid,
     pub relay_protocol: Option<tunnel_protocol::relay_protocol::RelayProtocol>,
     pub relay_compression: Option<bool>,
@@ -41,6 +43,7 @@ pub struct Bound {
     pub socket: Socket,
     pub expires: i64,
     pub device_use: DeviceUse,
+    pub identity_generation: i64,
 }
 
 pub fn matches_provider(ticket: &Pending, device: &Device, generation: Option<Uuid>) -> bool {
@@ -57,6 +60,7 @@ mod tests {
         let (ready, _) = oneshot::channel();
         let pending = Pending {
             device: "a".into(),
+            path: "/mapping".into(),
             control_generation: generation,
             relay_protocol: None,
             relay_compression: None,

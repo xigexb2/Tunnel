@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { Switch as ASwitch } from 'ant-design-vue'
 import { api, type Device, type Mapping } from '../api'
 import { eventLabels, severityOptions, type Channel, type EventKind, type Rule } from './api'
+import RulePolicyFields from './RulePolicyFields.vue'
+import { policyError, rulePolicy } from './rule-policy'
 
 const props = defineProps<{ existing: Rule | null; channels: Channel[]; devices: Device[]; mappings: Mapping[]; isAdmin: boolean }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
@@ -18,6 +20,11 @@ const draft = reactive({
   mute_minutes: current?.mute_until ? Math.max(0, Math.ceil((current.mute_until * 1000 - Date.now()) / 60_000)) : 0,
 })
 const initialMute = draft.mute_minutes
+const policy = ref(rulePolicy(draft.event_type, current?.policy))
+watch(() => draft.event_type, event => {
+  draft.mapping = undefined
+  policy.value = rulePolicy(event, { ...policy.value, metric: null })
+})
 const permittedEvents = Object.entries(eventLabels)
   .filter(([value]) => value !== 'channel_test' && (props.isAdmin ||
     ['device_offline', 'certificate_expiry', 'mapping_apply_failed', 'p2p_fallback', 'route_quota_threshold', 'native_target_unhealthy'].includes(value)))
@@ -71,6 +78,11 @@ async function save() {
     error.value = '请填写有效的等待时间和静默时长'
     return
   }
+  const validation = policyError(draft.event_type, policy.value)
+  if (validation) {
+    error.value = validation
+    return
+  }
   let resource: string | null = null
   if (needsDevice.value) resource = draft.device || null
   if (mappingScope.value) resource = draft.mapping || null
@@ -84,6 +96,7 @@ async function save() {
       name: draft.name.trim(), event_type: draft.event_type, severity: draft.severity, resource,
       channel_ids: draft.channel_ids, enabled: draft.enabled, fire_after_secs: draft.fire_after_secs,
       recover_after_secs: draft.recover_after_secs, mute_until: muteUntil, revision: current?.revision,
+      policy: policy.value,
     })
     emit('saved')
   } catch (reason) {
@@ -101,7 +114,7 @@ async function save() {
     <a-form layout="vertical" :model="draft" @finish="save">
       <a-form-item label="规则名称" name="name" required><a-input v-model:value="draft.name" :maxlength="120" /></a-form-item>
       <a-form-item label="告警事件" name="event_type" required>
-        <a-select v-model:value="draft.event_type" :options="permittedEvents" @change="draft.mapping = undefined" />
+        <a-select v-model:value="draft.event_type" :options="permittedEvents" />
       </a-form-item>
       <a-form-item v-if="needsDevice" label="设备范围" name="device" extra="留空时适用于当前账号的所有设备。">
         <a-select v-model:value="draft.device" :options="deviceOptions" placeholder="所有设备" allow-clear />
@@ -129,6 +142,7 @@ async function save() {
       <a-form-item label="静默时长（分钟）" name="mute_minutes" extra="静默期间仍记录告警，设置为 0 可立即解除静默。">
         <a-input-number v-model:value="draft.mute_minutes" :min="0" :max="10080" :precision="0" />
       </a-form-item>
+      <RulePolicyFields v-model="policy" :event="draft.event_type" />
       <a-form-item label="启用规则" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
     </a-form>
   </a-modal>
