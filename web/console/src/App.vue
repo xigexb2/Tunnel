@@ -11,6 +11,7 @@ import PrivateAccessKey from './operations/PrivateAccessKey.vue'
 import MappingApplyStatus from './operations/MappingApplyStatus.vue'
 import MappingRelayField from './operations/MappingRelayField.vue'
 import MappingCompressionField from './operations/MappingCompressionField.vue'
+import MappingOwnership from './operations/ownership/MappingOwnership.vue'
 import { mappingCompressionText, mappingRelayText } from './operations/mapping-fields'
 import NativePortField from './ingress/NativePortField.vue'
 import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
@@ -124,7 +125,12 @@ const consoleTheme = useConsoleTheme()
                 </template>
               </vxe-column>
               <vxe-column field="kind" title="类型" width="82"><template #default="{ row }">{{ row.kind.toUpperCase() }}</template></vxe-column>
-              <vxe-column field="target" title="内网目标" min-width="150" />
+              <vxe-column field="target" title="内网目标" min-width="150">
+                <template #default="{ row }">
+                  <div>{{ row.target }}</div>
+                  <a-tag v-if="row.config_source === 'local'" color="blue">提供端本地</a-tag>
+                </template>
+              </vxe-column>
               <vxe-column title="设备" min-width="150">
                 <template #default="{ row }">{{ label(row.provider) }}{{ row.visitor ? ' / ' + label(row.visitor) : '' }}</template>
               </vxe-column>
@@ -144,7 +150,8 @@ const consoleTheme = useConsoleTheme()
               <vxe-column title="操作" min-width="225">
                 <template #default="{ row }">
                   <a-button type="link" @click="mappingDetail = row">详情</a-button>
-                  <a-button v-if="canConfigure" type="link" :disabled="busy || ['pending', 'committed'].includes(row.config_state)" @click="openMapping(row)">编辑</a-button>
+                  <a-button v-if="canConfigure" type="link" :disabled="busy || row.config_source === 'local' || ['pending', 'committed'].includes(row.config_state)"
+                    :title="row.config_source === 'local' ? '先在详情收回配置所有权' : undefined" @click="openMapping(row)">编辑</a-button>
                   <a-button v-if="canConfigure" type="link" :disabled="busy" @click="toggle(row)">{{ row.enabled ? '停用' : '启用' }}</a-button>
                   <a-button v-if="canConfigure" type="link" danger :disabled="busy" @click="removeMapping(row)">删除</a-button>
                 </template>
@@ -195,11 +202,17 @@ const consoleTheme = useConsoleTheme()
       <a-descriptions v-if="mappingDetail" :column="1" size="small" bordered>
         <a-descriptions-item label="外部入口">{{ mappingDetail.port == null ? mappingDetail.path : publicPort(mappingDetail.port) }}</a-descriptions-item>
         <a-descriptions-item label="内网目标">{{ mappingDetail.target }}</a-descriptions-item>
+        <a-descriptions-item v-if="mappingDetail.port == null && ['tcp', 'udp'].includes(mappingDetail.kind)" label="配置所有权">
+          <MappingOwnership :key="mappingDetail.path" :mapping="mappingDetail" :provider-label="label(mappingDetail.provider)"
+            :can-configure="canConfigure" :disabled="busy" @changed="refresh(true)" />
+          <a-button v-if="canConfigure && mappingDetail.enabled && mappingDetail.config_source === 'local'" danger type="link"
+            :disabled="busy" @click="toggle(mappingDetail, false)">紧急停用</a-button>
+        </a-descriptions-item>
         <a-descriptions-item label="工作中继">{{ mappingRelayText(mappingDetail) }}</a-descriptions-item>
         <a-descriptions-item label="中继压缩">{{ mappingCompressionText(mappingDetail) }}</a-descriptions-item>
         <a-descriptions-item label="配置生效">
           <MappingApplyStatus :config="mappingDetail" detail />
-          <a-button v-if="canConfigure && mappingDetail.config_state === 'failed' && mappingDetail.desired_mapping" type="link"
+          <a-button v-if="canConfigure && mappingDetail.config_source !== 'local' && mappingDetail.config_state === 'failed' && mappingDetail.desired_mapping" type="link"
             :disabled="busy" @click="openMapping(mappingDetail)">编辑并重试</a-button>
         </a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.port != null && mappingDetail.kind === 'tcp'" label="PROXY protocol">

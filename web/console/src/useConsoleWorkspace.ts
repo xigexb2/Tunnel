@@ -225,6 +225,7 @@ export function useConsoleWorkspace() {
   }
 
   function openMapping(row?: Mapping) {
+    if (row?.config_source === 'local') return
     error.value = ''
     editingMapping.value = row !== undefined
     editingRevision.value = row?.enabled ? row.desired_revision : undefined

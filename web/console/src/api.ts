@@ -43,7 +43,11 @@ export type MappingRelay = {
   effective_relay_compression?: boolean | null
 }
 
-export type Mapping = MappingInput & MappingConfigVersion & MappingRelay & { listening?: boolean }
+export type MappingOwnership =
+  | { config_source: 'managed' }
+  | { config_source: 'local'; local_provider: string; local_allowed_targets: string[] }
+
+export type Mapping = MappingInput & MappingConfigVersion & MappingRelay & Partial<MappingOwnership> & { listening?: boolean }
 
 export type RouteMetrics = {
   active: number
