@@ -10,6 +10,7 @@
 | `server init-pki` | 准备签发目录与离线根目录 |
 | `server run` | 检查数据库版本，初始化或加载安全材料，打开管理台和选定的业务监听 |
 | `server issue-pki-successor` | 通过离线根签发后继中间 CA |
+| `server issue-enrollment-certificate` | 从独立离线报名根签署客户端 CSR，输出短期报名证书 |
 | `server stage-pki` | 生成信任重叠、启用新签发者或撤旧阶段的材料 |
 | `server rewrap-notification-keys` | 分批重新包装通知渠道凭据，支持只读验证 |
 | `server serve-ssh-gateway` | 独立启动 Ed25519 公钥认证的反向 TCP 网关 |
@@ -33,7 +34,7 @@
 | 角色 | 默认绑定或启用参数 | 当前认证与传输 |
 | --- | --- | --- |
 | Web 管理 | `127.0.0.1:8443`，`--admin` | Axum HTTP，使用 `HttpOnly`、`SameSite=Strict` 的会话 Cookie。经受信 HTTPS 代理访问时可启用 `--admin-secure-cookie` |
-| 设备报名 | 显式设置 `--enroll` 和 `--enrollment-client-ca` | WSS、TLS 1.3、独立报名证书、通信口令与一次性邀请 |
+| 设备报名 | 按需设置 `--enroll`，使用新卷的托管报名根或通过 `--enrollment-client-ca` 指定外部报名根 | WSS、TLS 1.3、独立报名证书、通信口令与一次性邀请 |
 | 设备控制 | `127.0.0.1:8990`，`--control` | WSS、TLS 1.3、正式设备证书和通信口令 |
 | 设备业务 | `127.0.0.1:8989`，`--gateway` | WSS、TLS 1.3、正式设备证书、通信口令和映射授权 |
 | 工作中继 | WSS 默认 `127.0.0.1:8991`，QUIC／KCP 由 `--quic-relay`／`--kcp-relay` 启用 | 双向 TLS 1.3、通信口令和单次工作票据 |

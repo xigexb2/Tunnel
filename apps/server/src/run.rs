@@ -41,9 +41,9 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value = "127.0.0.1:8991")]
     relay: SocketAddr,
     /// 可选的独立设备注册入口
-    #[arg(long, requires = "enrollment_client_ca")]
+    #[arg(long)]
     enroll: Option<SocketAddr>,
-    /// 注册入口专用客户端根 CA 的 PEM 文件
+    /// 报名客户端根 CA 文件，优先于新部署生成的托管报名根
     #[arg(long, requires = "enroll")]
     enrollment_client_ca: Option<PathBuf>,
     /// 独立 QUIC 工作连接监听地址
@@ -153,22 +153,27 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     // 预留钩子端口，避免原生映射在本地插件不可用时占用其监听端口
     let reserved_ports = dedicated_ports(&endpoints)?;
     let hooks = hooks.build()?;
-    bootstrap.validate()?;
+    bootstrap.validate(enroll.is_some(), enrollment_client_ca.is_some())?;
     let data = database.data.clone();
     let db = database.open().await?;
     let bootstrap::DeploymentSecurity {
         issuer,
         root,
+        enrollment_root,
         token,
         notification_cipher,
     } = bootstrap.load(&db, &data).await?;
-    let enrollment_client_ca = match enrollment_client_ca {
-        Some(path) => Some(
+    let enrollment_client_ca = match (enroll, enrollment_client_ca) {
+        (_, Some(path)) => Some(
             tokio::fs::read_to_string(path)
                 .await
                 .context("读取注册入口客户端 CA")?,
         ),
-        None => None,
+        (Some(_), None) => Some(
+            enrollment_root
+                .context("当前部署缺少托管报名根，请提供独立的 --enrollment-client-ca")?,
+        ),
+        (None, None) => None,
     };
     let notification_worker = notification_cipher
         .clone()

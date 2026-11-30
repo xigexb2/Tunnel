@@ -31,6 +31,15 @@ enum Command {
         #[arg(long)]
         offline_root: PathBuf,
     },
+    /// 在离线环境下用独立报名根签发短期客户端证书
+    IssueEnrollmentCertificate {
+        #[arg(long)]
+        offline_root: PathBuf,
+        #[arg(long)]
+        csr: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// 在离线环境下签发接续的在线中间 CA
     IssuePkiSuccessor {
         #[arg(long)]
@@ -99,6 +108,11 @@ async fn main() -> Result<()> {
 async fn execute(command: Command) -> Result<()> {
     match command {
         Command::InitPki { pki, offline_root } => pki::initialize(&pki, &offline_root),
+        Command::IssueEnrollmentCertificate {
+            offline_root,
+            csr,
+            output,
+        } => pki::issue_enrollment_certificate(&offline_root, &csr, &output),
         Command::IssuePkiSuccessor {
             offline_root,
             output,

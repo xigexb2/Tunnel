@@ -15,6 +15,7 @@ const DATABASE_BINDING: &str = "database.id";
 const DATABASE_BINDING_TEMP: &str = ".database.tmp";
 const MATERIALS: &str = "materials";
 const MATERIALS_TEMP: &str = ".materials.tmp";
+const ENROLLMENT_ROOT: &str = "pki/enrollment-root.pem";
 const FINGERPRINT_FILES: [(&str, u64); 5] = [
     ("pki/root.pem", 64 * 1024),
     ("pki/issuer.pem", 32 * 1024),
@@ -22,6 +23,11 @@ const FINGERPRINT_FILES: [(&str, u64); 5] = [
     ("transport.token", 46),
     ("notification-keys.json", 4096),
 ];
+
+pub(super) struct ManagedMaterials {
+    pub(super) digest: String,
+    pub(super) enrollment_root: Option<String>,
+}
 
 pub(super) struct ManagedDirectory {
     path: PathBuf,
@@ -100,7 +106,7 @@ impl ManagedDirectory {
     }
 
     /// 先在固定的未发布目录写全并同步，随后原子发布整组材料
-    pub(super) fn materials(&self, expected_digest: Option<&str>) -> Result<String> {
+    pub(super) fn materials(&self, expected_digest: Option<&str>) -> Result<ManagedMaterials> {
         let materials = self.material_path();
         if !exists(&materials)? {
             ensure!(
@@ -109,12 +115,12 @@ impl ManagedDirectory {
             );
             self.publish(&materials)?;
         }
-        let digest = material_digest(&materials).context("校验托管安全材料，请检查原代次")?;
+        let materials = read_materials(&materials).context("校验托管安全材料，请检查原代次")?;
         ensure!(
-            expected_digest.is_none_or(|expected| expected == digest),
+            expected_digest.is_none_or(|expected| expected == materials.digest),
             "托管安全材料与数据库登记不一致，请恢复同一代次"
         );
-        Ok(digest)
+        Ok(materials)
     }
 
     fn publish(&self, materials: &Path) -> Result<()> {
@@ -128,6 +134,9 @@ impl ManagedDirectory {
         let online = stage.join("pki");
         let offline = stage.join("offline-root");
         pki::initialize(&online, &offline)?;
+        let offline_enrollment = offline.join("enrollment");
+        create_private_directory(&offline_enrollment)?;
+        pki::initialize_enrollment_ca(&stage.join(ENROLLMENT_ROOT), &offline_enrollment)?;
         let token = Zeroizing::new(pki::random_secret());
         pki::write_new(&stage.join("transport.token"), token.as_bytes())?;
         let notification_key = Zeroizing::new(pki::random_secret());
@@ -137,6 +146,7 @@ impl ManagedDirectory {
         ));
         pki::write_new(&stage.join("notification-keys.json"), ring.as_bytes())?;
         sync_directory(&online)?;
+        sync_directory(&offline_enrollment)?;
         sync_directory(&offline)?;
         sync_directory(&stage)?;
         fs::rename(&stage, materials).context("发布托管安全材料")?;
@@ -180,7 +190,7 @@ fn load_installation(path: &Path) -> Result<String> {
     Ok(std::str::from_utf8(&value)?.to_owned())
 }
 
-fn material_digest(path: &Path) -> Result<String> {
+fn read_materials(path: &Path) -> Result<ManagedMaterials> {
     ensure_private_directory(path)?;
     ensure!(
         fs::symlink_metadata(path.join("pki"))?.is_dir(),
@@ -192,7 +202,19 @@ fn material_digest(path: &Path) -> Result<String> {
         let bytes = read_regular(&path.join(name), limit)?;
         digests.push_str(&pki::fingerprint(&bytes));
     }
-    Ok(pki::fingerprint(digests.as_bytes()))
+    // 历史卷沿用已登记的指纹；新卷的报名根也纳入校验，缺失或替换均导致校验失败
+    let enrollment_path = path.join(ENROLLMENT_ROOT);
+    let enrollment_root = if exists(&enrollment_path)? {
+        let pem = read_regular(&enrollment_path, 64 * 1024)?;
+        digests.push_str(&pki::fingerprint(&pem));
+        Some(std::str::from_utf8(&pem)?.to_owned())
+    } else {
+        None
+    };
+    Ok(ManagedMaterials {
+        digest: pki::fingerprint(digests.as_bytes()),
+        enrollment_root,
+    })
 }
 
 fn read_regular(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>> {

@@ -13,15 +13,24 @@
 
 ## 设备注册与第一条映射
 
-本节接续快速开始。停止本机服务后，准备独立的报名 CA，再增加报名参数启动。
+本节接续快速开始。全新托管数据卷已生成独立报名根，停止本机服务后增加报名监听参数。
 
 ```powershell
-.\target\release\server.exe run --data .\data --host 127.0.0.1 --enroll 127.0.0.1:8992 --enrollment-client-ca .\enrollment-ca.pem
+.\target\release\server.exe run --data .\data --host 127.0.0.1 --enroll 127.0.0.1:8992
 $rootCert = '.\data\managed\materials\pki\root.pem'
 $transportToken = '.\data\managed\materials\transport.token'
 ```
 
-预先从独立的报名 CA 签发带 `clientAuth` 用途的报名证书，并为每台设备安全分发各自的证书和私钥。`enrollment-ca.pem` 只包含报名 CA 的公开证书。将 `data/managed/materials/offline-root` 移至独立的离线密钥存储。限制通信口令文件及报名私钥的读权限，并通过受保护的通道将通信口令分发给授权设备。
+将 `data/managed/materials/offline-root` 移至独立的离线密钥存储，保留其中正式设备根和 `enrollment/` 报名根。新卷上的报名公开根位于 `pki/enrollment-root.pem`，服务端按数据库登记的托管材料指纹校验该文件。自管 PKI 和已有外部报名 CA 的部署可继续指定 `--enrollment-client-ca`，文件仅包含独立报名 CA 的公开证书。未生成托管报名根的历史卷在启用报名监听时也需要此参数。
+
+每台设备在本地生成报名私钥和 CSR，将 CSR 交给离线签发方。以下命令以提供端为例，访问端使用自己的文件和密钥。
+
+```powershell
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -subj '/CN=provider-enrollment' -keyout provider-bootstrap.key -out provider-bootstrap.csr
+server issue-enrollment-certificate --offline-root offline-root/enrollment --csr provider-bootstrap.csr --output provider-bootstrap.pem
+```
+
+签发命令在离线设备执行，输出仅用于客户端认证的短期证书。将证书传回原设备并限制本地报名私钥和通信口令文件的读权限。通过受保护的通道将通信口令分发给授权设备。
 
 使用快速开始设置的管理员密码登录。创建提供端和访问端邀请，并分别保存一次性令牌。首次报名使用专用端口 `8992`，完成后设备使用本地生成私钥对应的正式证书。无需注册设备时可以省略 `--enroll` 和 `--enrollment-client-ca`。
 

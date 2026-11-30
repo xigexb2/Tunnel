@@ -36,16 +36,21 @@ pub(super) struct BootstrapArgs {
 pub(super) struct DeploymentSecurity {
     pub(super) issuer: Arc<pki::Issuer>,
     pub(super) root: String,
+    pub(super) enrollment_root: Option<String>,
     pub(super) token: TransportTokenGate,
     pub(super) notification_cipher: Option<Arc<NotificationCipher>>,
 }
 
 impl BootstrapArgs {
-    pub(super) fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self, enroll: bool, external_enrollment_root: bool) -> Result<()> {
         if self.pki.is_some() {
             ensure!(
                 self.transport_token_file.is_some() || self.transport_token_ring_file.is_some(),
                 "指定 --pki 时须同时提供通信口令文件或口令环文件"
+            );
+            ensure!(
+                !enroll || external_enrollment_root,
+                "外部 PKI 部署启用报名入口时须提供 --enrollment-client-ca"
             );
         } else {
             ensure!(
@@ -82,7 +87,7 @@ impl BootstrapArgs {
                 _ => anyhow::bail!("须选择外部口令文件或口令环文件"),
             };
             let cipher = NotificationCipher::from_env()?;
-            let security = DeploymentSecurity::load(pki, token, cipher)?;
+            let security = DeploymentSecurity::load(pki, token, cipher, None)?;
             database.reserve_bootstrap(EXTERNAL_INSTALLATION).await?;
             (security, None)
         } else {
@@ -107,13 +112,13 @@ impl BootstrapArgs {
             let registered = database
                 .reserve_bootstrap(directory.installation_id())
                 .await?;
-            let (directory, digest) = tokio::task::spawn_blocking(move || {
+            let (directory, materials) = tokio::task::spawn_blocking(move || {
                 directory.bind_database(
                     &registered.database_nonce,
                     registered.material_digest.is_some(),
                 )?;
-                let digest = directory.materials(registered.material_digest.as_deref())?;
-                Ok::<_, anyhow::Error>((directory, digest))
+                let materials = directory.materials(registered.material_digest.as_deref())?;
+                Ok::<_, anyhow::Error>((directory, materials))
             })
             .await??;
             let material_path = directory.material_path();
@@ -122,10 +127,14 @@ impl BootstrapArgs {
             );
             let cipher =
                 NotificationCipher::from_keyring(&material_path.join("notification-keys.json"))?;
-            let security =
-                DeploymentSecurity::load(material_path.join("pki"), token, Some(cipher))?;
+            let security = DeploymentSecurity::load(
+                material_path.join("pki"),
+                token,
+                Some(cipher),
+                materials.enrollment_root,
+            )?;
             database
-                .finish_bootstrap(directory.installation_id(), &digest)
+                .finish_bootstrap(directory.installation_id(), &materials.digest)
                 .await?;
             // 初始化账号结束前保留卷锁，同一个卷始终由一个进程执行引导
             (security, Some(directory))
@@ -142,12 +151,14 @@ impl DeploymentSecurity {
         pki: PathBuf,
         token: TransportTokenGate,
         notification_cipher: Option<NotificationCipher>,
+        enrollment_root: Option<String>,
     ) -> Result<Self> {
         let issuer = Arc::new(pki::Issuer::load(&pki).context("加载设备签发 CA")?);
         let root = std::fs::read_to_string(pki.join("root.pem")).context("读取设备根证书")?;
         Ok(Self {
             issuer,
             root,
+            enrollment_root,
             token,
             notification_cipher: notification_cipher.map(Arc::new),
         })

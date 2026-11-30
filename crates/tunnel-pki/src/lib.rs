@@ -24,8 +24,10 @@ use std::{
 use time::{Duration, OffsetDateTime};
 use x509_parser::prelude::parse_x509_certificate;
 
+mod enrollment_ca;
 mod server_certificate;
 mod trust_directory;
+pub use enrollment_ca::{initialize_enrollment_ca, issue_enrollment_certificate};
 pub use server_certificate::{ServerCertificate, verify_server, verify_server_at};
 pub use trust_directory::{TrustStage, TrustStageResult, issue_successor, prepare_trust_stage};
 
