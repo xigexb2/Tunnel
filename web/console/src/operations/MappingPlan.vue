@@ -16,7 +16,7 @@ type PlanEntry = {
   errors: string[]
 }
 type Plan = { baseline: string; valid: boolean; entries: PlanEntry[]; capacity_error: string | null }
-type Applied = { path: string; status: 'applied' | 'already_current'; effective?: 'disabled' | 'listening' | 'unavailable' | 'configured'; access_key?: string | null }
+type Applied = { path: string; status: 'applied' | 'already_current'; effective?: 'disabled' | 'listening' | 'unavailable' | 'configured' }
 
 const props = defineProps<{ mappings: Mapping[] }>()
 const emit = defineEmits<{ applied: [] }>()
@@ -127,10 +127,6 @@ function fields(entry: PlanEntry) {
       <li v-for="entry in result" :key="entry.path">
         <code>{{ entry.path }}</code> · {{ entry.status === 'applied' ? '已应用' : '当前配置已一致' }}
         <span v-if="entry.effective"> · {{ effective[entry.effective] }}</span>
-        <template v-if="entry.access_key">
-          <label :for="`plan-key-${entry.path}`">新建私有映射的访问密钥</label>
-          <a-input :id="`plan-key-${entry.path}`" :value="entry.access_key" readonly />
-        </template>
       </li>
     </ul>
     <template #footer>
@@ -145,7 +141,6 @@ function fields(entry: PlanEntry) {
 .plan-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 6px; }
 .plan-entries { list-style: none; max-height: 260px; overflow: auto; padding: 0; }
 .plan-entries li { padding: 8px 0; border-bottom: 1px solid var(--console-border); }
-.plan-entries label { display: block; margin: 4px 0; }
 .plan-hint { margin: 4px 0; color: var(--console-muted); }
 .plan-error { color: var(--console-danger, #c62828); }
 </style>

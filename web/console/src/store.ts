@@ -9,6 +9,8 @@ export const useConsole = defineStore('console', {
     project: undefined as string | undefined,
     accounts: [] as Account[],
     status: { online: 0, upload: '0', download: '0' } as Status,
+    statusObservedAt: undefined as number | undefined,
+    statusRequestMs: undefined as number | undefined,
     devices: [] as Device[],
     mappings: [] as Mapping[],
   }),
@@ -22,6 +24,8 @@ export const useConsole = defineStore('console', {
       this.devices = []
       this.mappings = []
       this.status = { online: 0, upload: '0', download: '0' }
+      this.statusObservedAt = undefined
+      this.statusRequestMs = undefined
       this.phase = 'login'
     },
     selectProject(id: string | undefined) {
@@ -31,6 +35,8 @@ export const useConsole = defineStore('console', {
       this.devices = []
       this.mappings = []
       this.status = { online: 0, upload: '0', download: '0' }
+      this.statusObservedAt = undefined
+      this.statusRequestMs = undefined
     },
     async refresh() {
       try {
@@ -43,11 +49,15 @@ export const useConsole = defineStore('console', {
         const projects = await api<Project[]>('/projects')
         if (this.project && !projects.some(item => item.id === this.project)) this.selectProject(undefined)
         const scope = this.project
-        const [status, devices, mappings, accounts] = await Promise.all([
-          api<Status>('/status'), api<Device[]>('/devices'), api<Mapping[]>('/mappings'),
+        const startedAt = performance.now()
+        const statusRequest = api<Status>('/status').then(status => ({
+          status, statusObservedAt: Date.now(), statusRequestMs: Math.round(performance.now() - startedAt),
+        }))
+        const [observed, devices, mappings, accounts] = await Promise.all([
+          statusRequest, api<Device[]>('/devices'), api<Mapping[]>('/mappings'),
           account.role === 'admin' && !scope ? api<Account[]>('/accounts') : Promise.resolve([] as Account[]),
         ])
-        if (scope === this.project) Object.assign(this, { account, accounts, status, devices, mappings, projects, phase: 'ready' })
+        if (scope === this.project) Object.assign(this, { account, accounts, ...observed, devices, mappings, projects, phase: 'ready' })
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return
         if (error instanceof ApiError && error.status === 401) this.clear()

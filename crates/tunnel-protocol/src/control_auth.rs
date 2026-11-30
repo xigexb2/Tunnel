@@ -1,10 +1,16 @@
 //! TCP/TLS 和 WS 内层 TLS 的设备控制握手
 
+use crate::device_profile::DeviceProfile;
 use serde::{Deserialize, Serialize};
 
 pub const OUTER_WS_PROTOCOL: &str = "xigexb-tunnel.control-inner-tls.v1";
 pub const TLS_ALPN: &[u8] = b"xigexb-control/native/1";
 pub const POLICY_TLS_ALPN: &[u8] = b"xigexb-control/native/policy/1";
+pub const REVISION_TLS_ALPN: &[u8] = b"xigexb-control/native/revision/1";
+pub const MANAGED_P2P_TLS_ALPN: &[u8] = b"xigexb-control/native/p2p/1";
+pub const DEVICE_LOG_TLS_ALPN: &[u8] = b"xigexb-control/native/logs/1";
+pub const MAPPING_ASSIGNMENT_TLS_ALPN: &[u8] = b"xigexb-control/native/map/1";
+pub const XTCP_RETRY_TLS_ALPN: &[u8] = b"xigexb-control/native/xtcp-retry/1";
 
 /// 能力用于选择已认证设备支持的控制命令
 #[derive(Default, Deserialize, Serialize)]
@@ -12,6 +18,8 @@ pub const POLICY_TLS_ALPN: &[u8] = b"xigexb-control/native/policy/1";
 pub struct Capabilities {
     pub udp_session: bool,
     pub proxy_protocol: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub proxy_udp: bool,
     pub p2p: bool,
     pub p2p_candidates: bool,
     pub rotation: bool,
@@ -19,6 +27,10 @@ pub struct Capabilities {
     pub relay_protocols: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relay_compression: Option<bool>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// 双向 TLS 完成后发送通信口令和可选的设备 OIDC 标头
@@ -29,6 +41,8 @@ pub struct Hello {
     pub authorization: String,
     pub oidc_access: Option<String>,
     pub capabilities: Capabilities,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<DeviceProfile>,
 }
 
 /// 网关确认通信口令与协议代次后接收控制请求

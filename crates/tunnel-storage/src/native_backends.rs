@@ -1,11 +1,14 @@
 //! 持久化原生映射的有序后端和主动探测策略。
 
+use crate::configuration_history::{Operation, Phase};
 use crate::{Database, Mapping, PublicHealthCheck, PublicKind, row};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use std::{collections::HashSet, net::SocketAddr};
 use uuid::Uuid;
+
+mod history;
 
 pub(super) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS native_route_backends (
@@ -118,11 +121,12 @@ impl Database {
     /// 在同一事务内替换成员，并在写入时核对设备归属和角色。
     pub async fn save_native_route_backends(
         &self,
-        owner: &str,
+        operation: &Operation<'_>,
         mapping: &Mapping,
         backends: &[NativeBackend],
         health: Option<&PublicHealthCheck>,
     ) -> Result<()> {
+        let owner = operation.owner;
         validate_native_backends(mapping, backends)?;
         let health = health
             .cloned()
@@ -173,6 +177,10 @@ impl Database {
             .await?;
             ensure!(inserted.rows_affected() == 1, "原生 TCP 映射已变化");
         }
+        self.supersede_pending_native_group(&mut tx, operation)
+            .await?;
+        self.append_configuration_event(&mut tx, operation, Phase::Persisted, "", "group_saved")
+            .await?;
         tx.commit().await?;
         Ok(())
     }

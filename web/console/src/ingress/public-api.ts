@@ -57,8 +57,13 @@ export type PublicRouteInfo = Omit<MappingRelay, 'relay_protocol' | 'relay_compr
   members?: PublicMember[]
   metrics: { active: number; established: string; failed: string; upload: string; download: string }
 }
-export type PublicEndpoints = Record<PublicKind | 'https_terminate', string | null>
-export type PublicSnapshot = { routes: PublicRouteInfo[]; endpoints: PublicEndpoints }
+export type PublicEndpoints = Record<PublicKind | 'https_terminate' | 'https_http3', string | null>
+export type PublicSnapshot = {
+  routes: PublicRouteInfo[]
+  endpoints: PublicEndpoints
+  bound_endpoints?: PublicEndpoints
+  listener_mode?: 'on_demand' | 'always_on'
+}
 
 export const getPublicDomains = () => api<PublicDomain[]>('/public-domains')
 export const getPublicRoutes = (signal?: AbortSignal) => api<PublicSnapshot>('/public-routes', 'GET', undefined, signal)

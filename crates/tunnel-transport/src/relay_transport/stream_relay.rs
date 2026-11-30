@@ -1,7 +1,8 @@
 //! 从 TCP 或外层 WebSocket 建立原生双向 TLS 工作中继
 
 use crate::{
-    ClientConnector, Io, Socket, WsByteStream, check_generation, limits, receive, send, tune_tcp,
+    ClientConnector, Io, Socket, WsByteStream, check_generation, limits, receive, send,
+    tune_relay_tcp,
 };
 use anyhow::{Context, Result, ensure};
 use rustls::pki_types::ServerName;
@@ -22,9 +23,10 @@ pub(super) async fn connect(
     hostname: &str,
     port: u16,
     features: relay_auth::RelayFeatures,
+    tcp_keepalive_secs: u16,
 ) -> Result<Socket> {
     let tcp = connector.dialer.connect_tcp(hostname, port).await?;
-    tune_tcp(&tcp);
+    tune_relay_tcp(&tcp, tcp_keepalive_secs);
     let mut carrier: Box<dyn Io> = Box::new(tcp);
     if endpoint.scheme_str() == Some("ws") {
         let authority = endpoint.authority().context("中继缺少主机")?;

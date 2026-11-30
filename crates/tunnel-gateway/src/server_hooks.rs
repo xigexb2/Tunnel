@@ -1,12 +1,17 @@
 //! 服务端控制、连接和映射事件的 HTTP 扩展决策
 
+mod changes;
+mod closing;
 mod exchange;
 mod oidc;
 mod routes;
 
+pub(crate) use changes::{HEADER_PREFIX, HookHeaders};
+pub use closing::CloseMapping;
 pub use routes::HookRoute;
 
 use anyhow::{Result, ensure};
+use changes::Rewrite;
 use exchange::exchange;
 use hyper::body::Bytes;
 use serde::Serialize;
@@ -37,7 +42,7 @@ pub struct HookChain(Option<Arc<Chain>>);
 struct Chain {
     endpoints: Vec<SocketAddr>,
     deadline: Duration,
-    slots: Semaphore,
+    slots: Arc<Semaphore>,
 }
 
 #[derive(Serialize)]
@@ -180,7 +185,7 @@ impl HookChain {
             Arc::new(Chain {
                 endpoints,
                 deadline,
-                slots: Semaphore::new(max_inflight),
+                slots: Arc::new(Semaphore::new(max_inflight)),
             })
         })))
     }
@@ -287,7 +292,7 @@ impl Chain {
         let body = Bytes::from(body);
         timeout(self.deadline, async {
             for &endpoint in &self.endpoints {
-                let result = exchange(endpoint, event.path(), body.clone(), false).await;
+                let result = exchange(endpoint, event.path(), body.clone(), Rewrite::None).await;
                 if let Err(reason) = result {
                     tracing::debug!(
                         request_id = %message.request_id,

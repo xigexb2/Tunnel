@@ -5,11 +5,7 @@
 use anyhow::Result;
 use rustls::ServerConfig;
 use std::sync::Arc;
-use tokio::{
-    net::TcpListener,
-    sync::{Semaphore, watch},
-    task::JoinSet,
-};
+use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 use tunnel_pki as pki;
 use tunnel_protocol::{CONTROL, ENROLL, RELAY, control_auth};
 use tunnel_session::State;
@@ -25,6 +21,7 @@ mod native;
 mod p2p;
 mod private_access;
 mod protocol_version;
+mod proxy_ingress;
 mod public_ingress;
 mod relay;
 mod server_hooks;
@@ -33,31 +30,38 @@ mod visitors;
 mod work;
 mod work_mux;
 
+pub use connections::WebHost;
 pub use datagram_relay::RelayListeners;
 pub use native::{NativeConfig, NativeIngress, PortChange, PortError};
 pub use p2p::P2pIngress;
-pub use public_ingress::{HealthSnapshot, PublicEndpoints, PublicListeners};
+pub use proxy_ingress::TrustedProxyPeers;
+pub use public_ingress::{
+    HealthSnapshot, PublicEndpoints, PublicListenerConfig, PublicListenerReservation,
+    PublicListeners,
+};
 use server_hooks::WorkTransport;
-pub use server_hooks::{HookChain, HookRoute, ServerHooks};
+pub use server_hooks::{CloseMapping, HookChain, HookRoute, ServerHooks};
 pub use stream_relay::StreamRelayListeners;
 pub use tunnel_transport::TransportTokenStatus;
 use work::{WorkOrigin, bind, request_work, request_work_with_proxy};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Role {
     Enroll,
     Control,
     Relay,
     Visit,
+    SharedWeb(WebHost),
 }
 
 impl Role {
-    fn allows(self, path: &str) -> bool {
+    fn allows(&self, path: &str) -> bool {
         match self {
             Self::Enroll => path == ENROLL,
             Self::Control => path == CONTROL,
             Self::Relay => path == RELAY,
             Self::Visit => tunnel_protocol::validate_path(path).is_ok(),
+            Self::SharedWeb(_) => matches!(path, CONTROL | RELAY) || Self::Visit.allows(path),
         }
     }
 }
@@ -67,6 +71,7 @@ pub struct Tls {
     enrollment: Option<Arc<ServerConfig>>,
     authenticated: Arc<ServerConfig>,
     control: Arc<ServerConfig>,
+    shared_web: Arc<ServerConfig>,
     pub expires_at: i64,
 }
 
@@ -85,14 +90,34 @@ impl Tls {
         let authenticated = pki::server_tls(root, identity)?;
         let mut control = authenticated.clone();
         control.alpn_protocols = vec![
+            control_auth::XTCP_RETRY_TLS_ALPN.to_vec(),
+            control_auth::MAPPING_ASSIGNMENT_TLS_ALPN.to_vec(),
+            control_auth::DEVICE_LOG_TLS_ALPN.to_vec(),
+            control_auth::MANAGED_P2P_TLS_ALPN.to_vec(),
+            control_auth::REVISION_TLS_ALPN.to_vec(),
             control_auth::POLICY_TLS_ALPN.to_vec(),
             control_auth::TLS_ALPN.to_vec(),
+            b"http/1.1".to_vec(),
+        ];
+        let mut shared_web = authenticated.clone();
+        shared_web.alpn_protocols = vec![
+            wire::http_stream::ALPN.to_vec(),
+            control_auth::XTCP_RETRY_TLS_ALPN.to_vec(),
+            control_auth::MAPPING_ASSIGNMENT_TLS_ALPN.to_vec(),
+            control_auth::DEVICE_LOG_TLS_ALPN.to_vec(),
+            wire::http_stream::H1_ALPN.to_vec(),
+            control_auth::MANAGED_P2P_TLS_ALPN.to_vec(),
+            control_auth::REVISION_TLS_ALPN.to_vec(),
+            control_auth::POLICY_TLS_ALPN.to_vec(),
+            control_auth::TLS_ALPN.to_vec(),
+            tunnel_protocol::relay_auth::TLS_ALPN.to_vec(),
             b"http/1.1".to_vec(),
         ];
         Ok(Self {
             enrollment,
             authenticated: Arc::new(authenticated),
             control: Arc::new(control),
+            shared_web: Arc::new(shared_web),
             expires_at: identity.expires_at,
         })
     }
@@ -139,21 +164,21 @@ pub async fn run_with_hooks(
     token: wire::TransportTokenGate,
     hooks: ServerHooks,
 ) -> Result<()> {
-    let slots = Arc::new(Semaphore::new(1024));
+    let slots = connections::ConnectionLimits::new(&role);
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
             item = listener.accept() => {
                 let (tcp, _) = item?;
-                let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };
+                let Some(permit) = slots.acquire() else { continue; };
                 let state = state.clone();
                 let p2p = p2p.clone();
                 let config = tls.borrow().clone();
+                let role = role.clone();
                 let token = token.clone();
                 let hooks = hooks.clone();
                 tasks.spawn(async move {
-                    let _permit = permit;
-                    if let Err(error) = connections::accept(tcp, state, config, role, &p2p, &token, &hooks).await {
+                    if let Err(error) = connections::accept(tcp, state, config, role, &p2p, (&token, &hooks), permit).await {
                         tracing::debug!(%error, "网关连接已结束");
                     }
                 });

@@ -62,7 +62,7 @@ const proxyProtocol = computed(() => draft.proxyProtocol !== 'off'
 const proxyChangeDisconnects = computed(() => original?.enabled
   && (original.proxy_protocol ?? null) !== proxyProtocol.value)
 const hasListener = computed(() => Boolean(props.endpoints[draft.kind]
-  || (draft.kind === 'http' && props.endpoints.https_terminate)))
+  || (draft.kind === 'http' && (props.endpoints.https_terminate || props.endpoints.https_http3))))
 const healthOptions = computed(() => [
   { label: '不启用', value: 'off' },
   { label: 'TCP 连接', value: 'tcp' },

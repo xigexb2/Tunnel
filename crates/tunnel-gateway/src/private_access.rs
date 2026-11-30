@@ -2,33 +2,50 @@
 
 use anyhow::Result;
 use std::net::IpAddr;
-use tunnel_protocol::{Kind, PrivateKind};
-use tunnel_session::State;
-use tunnel_storage::{self as store, Device, Mapping, SecurityProtocol};
+use tunnel_protocol::{Kind, PrivateKind, managed_visitors};
+use tunnel_session::{State, VisitorLife};
+use tunnel_storage::{Device, Mapping, SecurityProtocol};
+use uuid::Uuid;
 
-pub(super) enum VisitRequest {
-    Public(Kind),
-    Private { kind: PrivateKind, secret: String },
+pub(super) struct VisitRequest {
+    pub(super) kind: managed_visitors::Kind,
+    pub(super) grant: Uuid,
 }
 
 pub(super) struct VisitAuthorization {
     pub(super) mapping: Mapping,
     pub(super) owner: String,
     pub(super) grant_expiry: Option<i64>,
+    pub(super) managed_life: VisitorLife,
 }
 
 impl VisitRequest {
     pub(super) const fn transport(&self) -> Kind {
-        match self {
-            Self::Public(kind) => *kind,
-            Self::Private { kind, .. } => kind.transport(),
+        use managed_visitors::Kind::{Stcp, Sudp, Tcp, Udp, Xtcp};
+        match self.kind {
+            Tcp | Stcp | Xtcp => Kind::Tcp,
+            Udp | Sudp => Kind::Udp,
         }
     }
 
     fn name(&self) -> &'static str {
-        match self {
-            Self::Public(kind) => kind.name(),
-            Self::Private { kind, .. } => kind.name(),
+        match self.kind {
+            managed_visitors::Kind::Tcp => "tcp",
+            managed_visitors::Kind::Udp => "udp",
+            managed_visitors::Kind::Stcp => "stcp",
+            managed_visitors::Kind::Sudp => "sudp",
+            managed_visitors::Kind::Xtcp => "xtcp",
+        }
+    }
+
+    fn protocol(&self) -> SecurityProtocol {
+        use managed_visitors::Kind::{Stcp, Sudp, Tcp, Udp, Xtcp};
+        match self.kind {
+            Tcp => SecurityProtocol::from(Kind::Tcp),
+            Udp => SecurityProtocol::from(Kind::Udp),
+            Stcp => SecurityProtocol::from(PrivateKind::Stcp),
+            Sudp => SecurityProtocol::from(PrivateKind::Sudp),
+            Xtcp => SecurityProtocol::from(PrivateKind::Xtcp),
         }
     }
 }
@@ -36,7 +53,7 @@ impl VisitRequest {
 /// 调用方持有映射读锁，并在释放前订阅映射及授权撤销。
 pub(super) async fn authorize_visit(
     state: &State,
-    device: &Device,
+    (device, certificate): (&Device, &str),
     path: &str,
     request: &VisitRequest,
     source: IpAddr,
@@ -46,6 +63,12 @@ pub(super) async fn authorize_visit(
     if device.role != "visitor" {
         return Ok(Err(DENIED));
     }
+    let Some(managed_life) = state
+        .managed_visit(&device.id, certificate, path, request.kind, request.grant)
+        .await
+    else {
+        return Ok(Err(DENIED));
+    };
     let Some((mapping, owner, grant_expiry)) = state
         .db
         .find_mapping(path, &device.id, request.name(), tunnel_pki::now())
@@ -53,21 +76,12 @@ pub(super) async fn authorize_visit(
     else {
         return Ok(Err(DENIED));
     };
-    if let VisitRequest::Private { secret, .. } = request
-        && !store::authorize_private(&state.db, &owner, path, secret).await?
-    {
-        return Ok(Err(DENIED));
-    }
     if state
         .db
         .route_access(&owner, path)
         .await?
         .is_some_and(|access| {
-            let protocol = match request {
-                VisitRequest::Public(kind) => SecurityProtocol::from(*kind),
-                VisitRequest::Private { kind, .. } => SecurityProtocol::from(*kind),
-            };
-            !access.allows_for(source, Some(protocol), Some(local_port))
+            !access.allows_for(source, Some(request.protocol()), Some(local_port))
         })
     {
         return Ok(Err("来源地址不在安全组允许范围内"));
@@ -76,6 +90,7 @@ pub(super) async fn authorize_visit(
         mapping,
         owner,
         grant_expiry,
+        managed_life,
     }))
 }
 

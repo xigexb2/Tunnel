@@ -4,10 +4,10 @@ use crate::{
     ServerHooks, Tls, WorkOrigin, WorkTransport, bind,
     work_mux::{self, AuthorizedWork, WorkSession},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use quinn::{Connection, Endpoint};
 use rustls::pki_types::CertificateDer;
-use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
+use std::{future::pending, net::SocketAddr, sync::Arc};
 use tokio::{
     sync::{Semaphore, watch},
     task::JoinSet,
@@ -23,21 +23,35 @@ use tokio_tungstenite::{
     },
 };
 use tunnel_pki as pki;
-use tunnel_protocol::{RELAY, Request, SUBPROTOCOL};
+use tunnel_protocol::{RELAY, SUBPROTOCOL, snapshot::WorkBinding};
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage as store;
-use tunnel_transport::{self as wire, Io, KcpIo, QuicStream, TransportTokenGate};
+use tunnel_transport::{
+    self as wire, Io, KcpIo, QuicStream, RelayTransportTuning, TransportTokenGate,
+};
 
 mod slot;
 pub(super) use slot::RelayStream;
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_QUIC_CONNECTIONS: usize = 512;
 const MAX_RELAY_STREAMS: usize = 1024;
 
 pub struct RelayListeners {
     quic: Option<Endpoint>,
     kcp: Option<KcpListener>,
+    config: QuicTuning,
+}
+
+#[derive(Clone, Copy)]
+struct QuicTuning {
+    transport: RelayTransportTuning,
+    max_streams: u16,
+}
+
+impl QuicTuning {
+    fn server_config(self, tls: &Tls) -> Result<quinn::ServerConfig> {
+        wire::quic_server_config_with_tuning(&tls.authenticated, self.transport, self.max_streams)
+    }
 }
 
 impl RelayListeners {
@@ -46,16 +60,31 @@ impl RelayListeners {
         kcp: Option<SocketAddr>,
         tls: &Tls,
     ) -> Result<Self> {
+        Self::bind_with_tuning(quic, kcp, tls, RelayTransportTuning::default(), 256).await
+    }
+
+    pub async fn bind_with_tuning(
+        quic: Option<SocketAddr>,
+        kcp: Option<SocketAddr>,
+        tls: &Tls,
+        tuning: RelayTransportTuning,
+        quic_max_streams: u16,
+    ) -> Result<Self> {
+        tuning.validate()?;
+        let options = QuicTuning {
+            transport: tuning,
+            max_streams: quic_max_streams,
+        };
         let quic = quic
             .map(|address| {
-                let config = wire::quic_server_config(&tls.authenticated)?;
+                let config = options.server_config(tls)?;
                 let endpoint = Endpoint::server(config, address).context("绑定 QUIC 中继入口")?;
                 tracing::info!(address = %endpoint.local_addr()?, "QUIC 中继已绑定");
                 Ok::<_, anyhow::Error>(endpoint)
             })
             .transpose()?;
         let kcp = if let Some(address) = kcp {
-            let listener = wire::kcp_listener(address)
+            let listener = wire::kcp_listener_with_tuning(address, tuning)
                 .await
                 .context("绑定 KCP 中继入口")?;
             tracing::info!(address = %listener.local_addr()?, "KCP 中继已绑定");
@@ -63,7 +92,11 @@ impl RelayListeners {
         } else {
             None
         };
-        Ok(Self { quic, kcp })
+        Ok(Self {
+            quic,
+            kcp,
+            config: options,
+        })
     }
 
     pub async fn run(
@@ -92,7 +125,8 @@ impl RelayListeners {
                 tls.clone(),
                 streams.clone(),
                 token.clone(),
-                hooks.clone()
+                hooks.clone(),
+                self.config,
             ),
             run_kcp(self.kcp, state, tls, streams, token, hooks),
         )?;
@@ -107,6 +141,7 @@ async fn run_quic(
     streams: Arc<Semaphore>,
     token: TransportTokenGate,
     hooks: ServerHooks,
+    tuning: QuicTuning,
 ) -> Result<()> {
     let Some(endpoint) = endpoint else {
         return pending().await;
@@ -120,7 +155,7 @@ async fn run_quic(
             changed = tls.changed() => {
                 changed.context("中继证书发布通道已结束")?;
                 let config = tls.borrow_and_update();
-                endpoint.set_server_config(Some(wire::quic_server_config(&config.authenticated)?));
+                endpoint.set_server_config(Some(tuning.server_config(&config)?));
                 expires = config.expires_at;
             }
             incoming = endpoint.accept() => {
@@ -144,7 +179,7 @@ async fn run_quic(
                     let _permit = permit;
                     let result = async {
                         ensure!(expires > pki::now(), "服务端证书已过期");
-                        let connection = timeout(HANDSHAKE_TIMEOUT, incoming).await??;
+                        let connection = timeout(state.relay_handshake_timeout, incoming).await??;
                         quic_connection(connection, state, expires, streams, token, hooks).await
                     }.await;
                     if let Err(error) = result {
@@ -231,7 +266,7 @@ async fn run_kcp(
                 tasks.spawn(async move {
                     let result = async {
                         ensure!(config.expires_at > pki::now(), "服务端证书已过期");
-                        let tls = timeout(HANDSHAKE_TIMEOUT, TlsAcceptor::from(config.authenticated).accept(KcpIo::new(stream))).await??;
+                        let tls = timeout(state.relay_handshake_timeout, TlsAcceptor::from(config.authenticated).accept(KcpIo::new(stream))).await??;
                         let peer = tls.get_ref().1.peer_certificates().and_then(|chain| chain.first())
                             .context("KCP 缺少提供端证书")?;
                         let fingerprint = pki::fingerprint(peer.as_ref());
@@ -294,7 +329,7 @@ async fn bind_stream(
     };
 
     let stream = timeout(
-        HANDSHAKE_TIMEOUT,
+        state.relay_handshake_timeout,
         accept_hdr_async_with_config(stream, handshake, Some(wire::limits())),
     )
     .await??;
@@ -322,16 +357,15 @@ async fn bind_stream(
         )
         .await;
     }
-    let Request::Bind { ticket } = wire::receive(&mut socket).await? else {
-        bail!("中继入口只接受工作连接绑定");
-    };
+    let binding = WorkBinding::from_request(wire::receive(&mut socket).await?)
+        .context("中继入口只接受工作连接绑定")?;
     let (device, expires) = store::authorize(&state.db, fingerprint).await?;
     bind(
         state,
         socket,
         device,
         fingerprint,
-        ticket,
+        binding,
         (expires.min(server_expires), device_use),
         origin,
     )

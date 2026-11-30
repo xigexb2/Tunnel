@@ -17,7 +17,7 @@ pub(super) async fn certificate_use(state: &State, fingerprint: &str) -> Result<
     let device = state.db.certificate_device(fingerprint).await?;
     let device_use = state.register_device_use(&device);
     ensure!(
-        !state.db.device_revoked(&device).await? && !device_use.is_revoked(),
+        !state.db.device_admission_blocked(&device).await? && !device_use.is_revoked(),
         "设备已吊销"
     );
     Ok(device_use)

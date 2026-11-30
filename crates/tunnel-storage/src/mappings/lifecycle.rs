@@ -6,6 +6,12 @@ use sqlx::{Any, FromRow, Row, Transaction, any::AnyRow};
 use tunnel_protocol::snapshot::Version;
 use uuid::Uuid;
 
+mod assignments;
+mod receipts;
+mod writes;
+use crate::configuration_history::Phase;
+pub use assignments::MappingAssignment;
+
 pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS mapping_config_changes (
     owner VARCHAR(64) NOT NULL,
@@ -81,6 +87,19 @@ impl FromRow<'_, AnyRow> for MappingChange {
 }
 
 impl Database {
+    pub async fn mapping_applied_revision(&self, owner: &str, path: &str) -> Result<i64> {
+        Ok(sqlx::query_scalar::<_, i64>(
+            &self.sql(
+                "SELECT applied_revision FROM mapping_config_changes WHERE owner=? AND path=?",
+            ),
+        )
+        .bind(owner)
+        .bind(path)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or_default())
+    }
+
     pub async fn mapping_change(&self, owner: &str, path: &str) -> Result<Option<MappingChange>> {
         Ok(sqlx::query_as(&self.sql(GET))
             .bind(owner)
@@ -145,6 +164,8 @@ impl Database {
             detail: String::new(),
         };
         self.write_mapping_change(&mut tx, &change).await?;
+        self.append_mapping_receipt(&mut tx, &change, "update", Phase::Persisted, "", "")
+            .await?;
         tx.commit().await?;
         Ok(Some(change))
     }
@@ -166,7 +187,9 @@ impl Database {
         phase: ChangePhase,
         retry_after: i64,
         detail: &str,
+        session: &str,
     ) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
         let updated = sqlx::query(&self.sql(
             "UPDATE mapping_config_changes SET phase=?,attempt_at=?,detail=? \
              WHERE owner=? AND path=? AND operation_id=? AND phase=?",
@@ -178,9 +201,35 @@ impl Database {
         .bind(&change.desired.path)
         .bind(change.version.operation_id.to_string())
         .bind(from.name())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        Ok(updated.rows_affected() == 1)
+        if updated.rows_affected() != 1 {
+            return Ok(false);
+        }
+        if from != phase {
+            self.append_mapping_receipt(&mut tx, change, "update", Phase::Persisted, "", "resumed")
+                .await?;
+            let (event, result) = match phase {
+                ChangePhase::Committed => {
+                    self.append_mapping_receipt(
+                        &mut tx,
+                        change,
+                        "update",
+                        Phase::Prepared,
+                        session,
+                        "",
+                    )
+                    .await?;
+                    (Phase::Committed, "")
+                }
+                ChangePhase::Failed => (Phase::Failed, "prepare_not_accepted"),
+                _ => anyhow::bail!("映射配置状态转移无效"),
+            };
+            self.append_mapping_receipt(&mut tx, change, "update", event, session, result)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// 实际路由与生效回执在同一个事务落库。原生监听随后在写锁内发布。
@@ -188,6 +237,7 @@ impl Database {
         &self,
         change: &MappingChange,
         previous: &Mapping,
+        session: &str,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         let desired = &change.desired;
@@ -210,59 +260,19 @@ impl Database {
                     .await?;
             }
         }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// 兼容立即生效的接口。隐式创建前使用版本 0，实际改写递增版本。
-    pub(crate) async fn record_mapping_write(
-        &self,
-        tx: &mut Transaction<'_, Any>,
-        owner: &str,
-        desired: &Mapping,
-    ) -> Result<i64> {
-        self.record_mapping_write_id(tx, owner, desired, Uuid::new_v4())
-            .await
-    }
-
-    pub(super) async fn record_mapping_write_id(
-        &self,
-        tx: &mut Transaction<'_, Any>,
-        owner: &str,
-        desired: &Mapping,
-        operation_id: Uuid,
-    ) -> Result<i64> {
-        let previous = self.mapping_change_in(tx, owner, &desired.path).await?;
-        let revision = previous
-            .map_or(0, |entry| entry.version.revision)
-            .checked_add(1)
-            .ok_or_else(|| anyhow::anyhow!("映射版本耗尽"))?;
-        let change = MappingChange {
-            owner: owner.to_owned(),
-            version: Version {
-                operation_id,
-                revision,
-            },
-            applied_revision: revision,
-            phase: ChangePhase::Applied,
-            desired: desired.clone(),
-            detail: String::new(),
-        };
-        self.write_mapping_change(tx, &change).await?;
-        Ok(revision)
-    }
-
-    /// 删除保留单调版本，重新使用原路径时旧表单仍不能写入新映射。
-    pub(crate) async fn record_mapping_delete(
-        &self,
-        tx: &mut Transaction<'_, Any>,
-        owner: &str,
-        path: &str,
-    ) -> Result<()> {
-        if let Some(change) = self.mapping_change_in(tx, owner, path).await? {
-            self.record_mapping_write(tx, owner, &change.desired)
+        self.append_mapping_receipt(&mut tx, change, "update", Phase::Applied, session, "")
+            .await?;
+        if previous.provider != desired.provider {
+            self.write_mapping_assignment(&mut tx, change, &previous.provider, "update", false)
                 .await?;
         }
+        self.write_mapping_assignment(&mut tx, change, &desired.provider, "update", true)
+            .await?;
+        if desired.port.is_none() {
+            self.append_mapping_receipt(&mut tx, change, "update", Phase::PlatformApplied, "", "")
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 

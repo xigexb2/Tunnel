@@ -1,5 +1,11 @@
 import { api } from '../api'
 
+export type XtcpRetry = {
+  direct_timeout_ms: number
+  min_retry_interval_seconds: number
+  max_retries_per_hour: number
+}
+
 export type VisitorAccess = {
   path: string
   label: string
@@ -9,9 +15,11 @@ export type VisitorAccess = {
   primary: boolean
   mapping_enabled: boolean
   listen: string | null
+  gateway_endpoint: string | null
+  xtcp_retry?: XtcpRetry | null
 }
 
-export type VisitorDraft = Pick<VisitorAccess, 'path' | 'device' | 'enabled' | 'listen'>
+export type VisitorDraft = Pick<VisitorAccess, 'path' | 'device' | 'enabled' | 'listen' | 'gateway_endpoint' | 'xtcp_retry'>
 
 export type P2pProbeStage = 'request_missing' | 'challenge_unconfirmed' | 'confirmed'
 
@@ -37,6 +45,8 @@ export type ProxyDiagnostic = {
     fallback: string
     direct_to_relay: string
     relay_to_direct: string
+    client_cooldown_relay?: string
+    client_retry_budget_relay?: string
     last_path: 'direct' | 'relay' | null
     last_failure: string | null
     last_failure_detail?: string | null
@@ -49,6 +59,4 @@ export const listVisitors = () => api<VisitorAccess[]>('/visitors')
 export const saveVisitor = (draft: VisitorDraft) => api<{ enabled: boolean }>('/visitors', 'PUT', draft)
 export const removeVisitor = (row: VisitorAccess) =>
   api<{ deleted: boolean }>('/visitors', 'DELETE', { path: row.path, device: row.device })
-export const exportVisitors = (device: string) =>
-  api<{ visitors: Record<string, unknown>[] }>(`/visitors/config?${new URLSearchParams({ device })}`)
 export const loadDiagnostics = () => api<ProxyDiagnostic[]>('/proxy-diagnostics')

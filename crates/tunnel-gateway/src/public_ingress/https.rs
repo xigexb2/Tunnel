@@ -16,7 +16,7 @@ use tunnel_pki as pki;
 use tunnel_storage::{PublicKind, SecurityProtocol};
 use tunnel_transport as wire;
 
-mod identity;
+pub(super) mod identity;
 
 const MAX_HELLO_PREFIX: usize = 64 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -25,9 +25,11 @@ const UNRECOGNIZED_NAME: [u8; 7] = [21, 3, 3, 0, 2, 2, 112];
 
 /// 通过 SNI 选择目标，业务 TLS 仍由访问者与目标应用协商
 pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> Result<()> {
-    serve(listener, move |socket, peer| {
-        passthrough(socket, peer, routing.clone())
-    })
+    serve(
+        listener,
+        routing.trusted_proxies.clone(),
+        move |socket, peer| passthrough(socket, peer, routing.clone()),
+    )
     .await
 }
 
@@ -36,59 +38,76 @@ pub(super) async fn run_termination(
     listener: TcpListener,
     routing: Arc<PublicIngress>,
     identity_path: PathBuf,
+    initial: identity::Generation,
 ) -> Result<()> {
-    let initial = identity::load_initial(&identity_path).await?;
     let (publish, current) = tokio::sync::watch::channel(initial);
-    let listener = serve(listener, move |socket, peer| {
-        let generation = current.borrow().clone();
-        let routing = routing.clone();
-        async move {
-            ensure!(generation.expires_at > pki::now(), "业务证书已过期");
-            let tls = timeout(
-                HANDSHAKE_TIMEOUT,
-                TlsAcceptor::from(generation.config).accept(socket),
-            )
-            .await??;
-            let name = tls
-                .get_ref()
-                .1
-                .server_name()
-                .context("HTTPS 终止要求客户端提供 SNI")?
-                .to_owned();
-            let lifetime = generation.expires_at.saturating_sub(pki::now()).max(0) as u64;
-            timeout(
-                Duration::from_secs(lifetime),
-                http::serve(tls, peer, routing, Some(&name)),
-            )
-            .await
-            .context("当前业务证书代次已到期")?
-        }
-    });
+    let listener = serve(
+        listener,
+        routing.trusted_proxies.clone(),
+        move |socket, peer| {
+            let generation = current.borrow().clone();
+            let routing = routing.clone();
+            async move {
+                ensure!(generation.expires_at > pki::now(), "业务证书已过期");
+                let tls = timeout(
+                    HANDSHAKE_TIMEOUT,
+                    TlsAcceptor::from(generation.config).accept(socket),
+                )
+                .await??;
+                let name = tls
+                    .get_ref()
+                    .1
+                    .server_name()
+                    .context("HTTPS 终止要求客户端提供 SNI")?
+                    .to_owned();
+                let alpn = match tls.get_ref().1.alpn_protocol() {
+                    Some(b"h2") => http::Alpn::Http2,
+                    _ => http::Alpn::Http1,
+                };
+                let lifetime = generation.expires_at.saturating_sub(pki::now()).max(0) as u64;
+                timeout(
+                    Duration::from_secs(lifetime),
+                    http::serve(tls, peer, routing, Some((&name, alpn))),
+                )
+                .await
+                .context("当前业务证书代次已到期")?
+            }
+        },
+    );
     tokio::select! {
         result = listener => result,
         result = identity::reload(identity_path, publish) => result,
     }
 }
 
-async fn serve<F, S>(listener: TcpListener, handle: F) -> Result<()>
+async fn serve<F, S>(
+    listener: TcpListener,
+    trusted: crate::TrustedProxyPeers,
+    handle: F,
+) -> Result<()>
 where
-    F: Fn(TcpStream, IngressPeer) -> S,
+    F: Fn(TcpStream, IngressPeer) -> S + Send + Sync + 'static,
     S: Future<Output = Result<()>> + Send + 'static,
 {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let handle = Arc::new(handle);
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
             result = listener.accept() => {
-                let (socket, peer) = result.context("接受 HTTPS 业务连接")?;
+                let (mut socket, peer) = result.context("接受 HTTPS 业务连接")?;
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                 wire::tune_tcp(&socket);
-                let Ok(destination) = socket.local_addr() else { continue };
-                let peer = IngressPeer { source: peer, destination, protocol: SecurityProtocol::Https };
-                let connection = handle(socket, peer);
+                let trusted = trusted.clone();
+                let handle = handle.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = connection.await {
+                    if let Err(error) = async {
+                        let actual_local_port = socket.local_addr()?.port();
+                        let (source, destination) = trusted.connection_addresses(&mut socket, peer).await?;
+                        let peer = IngressPeer { source, destination, actual_local_port, protocol: SecurityProtocol::Https };
+                        handle(socket, peer).await
+                    }.await {
                         tracing::debug!(%error, "HTTPS 业务连接已结束");
                     }
                 });

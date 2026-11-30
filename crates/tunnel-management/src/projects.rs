@@ -66,6 +66,8 @@ fn scoped(scope: ProjectScope, permission: Permission) -> Result<Account, ApiErr
             role: role.to_owned(),
             password: String::new(),
             must_change: false,
+            enabled: true,
+            revision: 0,
         },
         permission,
     )

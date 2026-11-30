@@ -5,19 +5,18 @@ use anyhow::{Context, Result, ensure};
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode, Version,
-    body::{Bytes, Incoming},
-    header::{AUTHORIZATION, CONNECTION, EXPECT, LOCATION, WWW_AUTHENTICATE},
-    service::service_fn,
+    body::{Body, Bytes},
+    header::{ALT_SVC, AUTHORIZATION, CONNECTION, EXPECT, HeaderValue, LOCATION, WWW_AUTHENTICATE},
     upgrade::{self, OnUpgrade},
 };
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::TokioIo;
 use std::{
-    convert::Infallible,
+    error::Error,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite, copy_bidirectional},
+    io::copy_bidirectional,
     net::TcpListener,
     sync::{Semaphore, watch},
     task::JoinSet,
@@ -27,16 +26,18 @@ use tunnel_storage::{SecurityProtocol, normalize_public_host};
 
 mod body;
 mod headers;
+mod server;
 use body::{AbortDriver, ProxyStream};
+pub(super) use server::{Alpn, serve};
 
 const MAX_CONNECTIONS: usize = 512;
 const MAX_BUFFER: usize = 32 * 1024;
 const MAX_HEADERS: usize = 96;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
-const CONNECTION_LIFETIME: Duration = Duration::from_secs(3600);
 
-type ProxyBody = UnsyncBoxBody<Bytes, hyper::Error>;
-type ProxyResponse = Response<ProxyBody>;
+pub(super) type ProxyError = Box<dyn Error + Send + Sync>;
+pub(super) type ProxyBody = UnsyncBoxBody<Bytes, ProxyError>;
+pub(super) type ProxyResponse = Response<ProxyBody>;
 
 pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> Result<()> {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -44,15 +45,18 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
     loop {
         tokio::select! {
             received = listener.accept() => {
-                let (stream, peer) = received.context("接受 HTTP 业务连接")?;
+                let (mut stream, peer) = received.context("接受 HTTP 业务连接")?;
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                 let routing = routing.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
                     tunnel_transport::tune_tcp(&stream);
-                    let Ok(destination) = stream.local_addr() else { return };
-                    let peer = IngressPeer { source: peer, destination, protocol: SecurityProtocol::Http };
-                    if let Err(error) = serve(stream, peer, routing, None).await {
+                    if let Err(error) = async {
+                        let actual_local_port = stream.local_addr()?.port();
+                        let (source, destination) = routing.trusted_proxies.connection_addresses(&mut stream, peer).await?;
+                        let peer = IngressPeer { source, destination, actual_local_port, protocol: SecurityProtocol::Http };
+                        serve(stream, peer, routing, None).await
+                    }.await {
                         tracing::debug!(%error, "HTTP 业务连接已结束");
                     }
                 });
@@ -64,61 +68,68 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
     }
 }
 
-/// TLS 终止传入握手的 SNI，后续每个请求都必须使用同一规范域名
-pub(super) async fn serve<I>(
-    io: I,
+/// 已完成安全传输握手的请求复用公网路由和 HTTP 回源。
+pub(super) async fn proxy_secure<B>(
+    request: Request<B>,
     peer: IngressPeer,
-    routing: Arc<PublicIngress>,
-    tls_host: Option<&str>,
-) -> Result<()>
+    routing: &PublicIngress,
+    tls_host: &str,
+) -> ProxyResponse
 where
-    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<ProxyError>,
 {
-    let tls_host = tls_host
-        .map(normalize_public_host)
-        .transpose()?
-        .map(Arc::<str>::from);
-    let switched = Arc::new(Mutex::new(None::<Switched>));
-    let requests = service_fn(|request| {
-        let routing = routing.clone();
-        let switched = switched.clone();
-        let tls_host = tls_host.clone();
-        async move {
-            Ok::<_, Infallible>(
-                proxy(request, peer, &routing, tls_host.as_deref(), &switched).await,
-            )
-        }
-    });
-    timeout(CONNECTION_LIFETIME, async {
-        hyper::server::conn::http1::Builder::new()
-            .max_buf_size(MAX_BUFFER)
-            .max_headers(MAX_HEADERS)
-            .timer(TokioTimer::new())
-            .header_read_timeout(HEAD_TIMEOUT)
-            .serve_connection(TokioIo::new(io), requests)
-            .with_upgrades()
-            .await?;
-        let upgrade = switched.lock().ok().and_then(|mut slot| slot.take());
-        if let Some(upgrade) = upgrade {
-            upgrade.bridge().await?;
-        }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await
-    .context("HTTP 连接到达最长寿命")?
+    let Ok(host) = normalize_public_host(tls_host) else {
+        return bad_request();
+    };
+    proxy(request, peer, routing, Some(&host), None).await
 }
 
-async fn proxy(
-    mut request: Request<Incoming>,
+async fn proxy<B>(
+    request: Request<B>,
     peer: IngressPeer,
     routing: &PublicIngress,
     tls_host: Option<&str>,
-    switched: &Mutex<Option<Switched>>,
-) -> ProxyResponse {
+    switched: Option<&Mutex<Option<Switched>>>,
+) -> ProxyResponse
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<ProxyError>,
+{
+    let version = request.version();
+    let mut response = route_request(request, peer, routing, tls_host, switched).await;
+    // 外部响应使用接入协议版本，与目标返回的 HTTP 版本独立。
+    *response.version_mut() = version;
+    if matches!(version, Version::HTTP_2 | Version::HTTP_3) {
+        response.headers_mut().remove(CONNECTION);
+    }
+    // 只发布由当前网关监听的 HTTP/3 入口。
+    response.headers_mut().remove(ALT_SVC);
+    if tls_host.is_some()
+        && version != Version::HTTP_3
+        && let Some(endpoint) = routing.endpoints.https_http3
+        && let Ok(value) = HeaderValue::from_str(&format!("h3=\":{}\"; ma=300", endpoint.port()))
+    {
+        response.headers_mut().insert(ALT_SVC, value);
+    }
+    response
+}
+
+async fn route_request<B>(
+    mut request: Request<B>,
+    peer: IngressPeer,
+    routing: &PublicIngress,
+    tls_host: Option<&str>,
+    switched: Option<&Mutex<Option<Switched>>>,
+) -> ProxyResponse
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<ProxyError>,
+{
     if request.method() == Method::CONNECT {
         return error_response(StatusCode::METHOD_NOT_ALLOWED);
     }
-    let host = match headers::authority(&request) {
+    let host = match headers::authority(&mut request, tls_host.is_some()) {
         Ok(host) => host,
         Err(_) => return bad_request(),
     };
@@ -177,9 +188,19 @@ async fn proxy(
     if routing.endpoints.health(&route).status == "unhealthy" {
         return unavailable();
     }
-    let frontend_upgrade = client_ws.map(|expected| (upgrade::on(&mut request), expected));
-    if request.uri().path() != "*" && request.uri().path() != path {
-        let mut canonical = path;
+    let frontend_upgrade = match client_ws {
+        Some(expected) if switched.is_some() => Some((upgrade::on(&mut request), expected)),
+        Some(_) => return bad_request(),
+        None => None,
+    };
+    if request.uri().authority().is_some()
+        || request.uri().path() != "*" && request.uri().path() != path
+    {
+        let mut canonical = if request.uri().path() == "*" {
+            String::from("*")
+        } else {
+            path
+        };
         if let Some(query) = request.uri().query() {
             canonical.push('?');
             canonical.push_str(query);
@@ -219,13 +240,19 @@ async fn proxy(
     })
 }
 
-async fn forward(
-    work: PublicStream,
-    request: Request<Incoming>,
+async fn forward<B>(
+    mut work: PublicStream,
+    mut request: Request<B>,
     config: &tunnel_storage::PublicRouteConfig,
     frontend_upgrade: Option<(OnUpgrade, String)>,
-    switched: &Mutex<Option<Switched>>,
-) -> Result<ProxyResponse> {
+    switched: Option<&Mutex<Option<Switched>>>,
+) -> Result<ProxyResponse>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<ProxyError>,
+{
+    let hook_headers = work.take_hook_headers();
+    hook_headers.apply_request(request.headers_mut())?;
     let revoked = work.revocation();
     let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
         .max_buf_size(MAX_BUFFER)
@@ -253,8 +280,10 @@ async fn forward(
             "目标未确认 WebSocket 握手"
         );
         headers::prepare_response(response.headers_mut(), config, true)?;
+        hook_headers.apply_response(response.headers_mut())?;
         let backend = upgrade::on(&mut response);
         *switched
+            .context("当前协议未启用 WebSocket 升级")?
             .lock()
             .map_err(|_| anyhow::anyhow!("HTTP 升级状态无法使用"))? = Some(Switched {
             frontend,
@@ -265,6 +294,7 @@ async fn forward(
         return Ok(response.map(|_| empty()));
     }
     headers::prepare_response(response.headers_mut(), config, false)?;
+    hook_headers.apply_response(response.headers_mut())?;
     // 只要响应仍在转发就保留驱动，客户端提前断开时取消对应目标连接
     Ok(response.map(|body| ProxyStream::new(body, Some(driver)).boxed_unsync()))
 }

@@ -9,14 +9,15 @@ use axum::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tunnel_authorization::Permission;
-use tunnel_gateway::{NativeIngress, PortChange, PortError, ServerHooks};
+use tunnel_gateway::{CloseMapping, NativeIngress, PortError, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{self as store, Mapping};
 
 mod activation;
 pub(crate) mod lifecycle;
 mod list;
-pub(crate) mod ownership;
+mod reservations;
+use reservations::{recheck_reservation, reserve};
 pub(super) mod plan;
 pub(crate) mod quota;
 pub(crate) mod relay;
@@ -93,9 +94,12 @@ pub(super) async fn create_mapping(
             .history
             .operation(owner, &row.path, "create_private", "success");
     }
+    let path = row.path.clone();
     if row.port.is_some() {
         native.publish(&state, owner, row, change).await;
+        result["listening"] = json!(native.listening(owner, &path).await);
     }
+    result["operation_id"] = json!(lifecycle::operation_id(&state, owner, &path).await?);
     Ok(Json(result))
 }
 
@@ -167,13 +171,13 @@ pub(super) async fn update_mapping(
         if previous != row {
             state
                 .db
-                .update_native_mapping(owner, &row)
+                .update_native_mapping(owner, &row, "update")
                 .await
                 .map_err(failure)?;
         }
     } else if state
         .db
-        .update_mapping(owner, &row)
+        .update_mapping(owner, &row, "update")
         .await
         .map_err(failure)?
         .is_none()
@@ -185,14 +189,34 @@ pub(super) async fn update_mapping(
         state.stop_route(owner, &row.path).await;
     }
     let providers = backends.iter().map(|member| member.provider.as_str());
-    let result = view(&state, &row, row.port.is_some() && row.enabled, providers).await;
+    let mut result = view(&state, &row, row.port.is_some() && row.enabled, providers).await;
+    let changed = previous != row;
+    let provider_changed = previous.provider != row.provider;
+    let path = row.path.clone();
     let closed = previous.enabled && !row.enabled;
     if row.port.is_some() {
         native.publish(&state, owner, row, change).await;
+        result["listening"] = json!(native.listening(owner, &path).await);
     }
+    let operation = if changed {
+        let operation = lifecycle::operation_id(&state, owner, &path).await?;
+        result["operation_id"] = json!(operation);
+        if provider_changed {
+            state.wake_mapping_provider(&previous.provider).await;
+        }
+        operation
+    } else {
+        None
+    };
     drop(guard);
     if closed {
-        hooks.close_mapping(&state, owner, (&previous).into()).await;
+        hooks.notify_mapping_closed(
+            &state,
+            owner,
+            (&previous).into(),
+            operation,
+            CloseMapping::Disable,
+        );
     }
     Ok(Json(result))
 }
@@ -321,39 +345,6 @@ fn validate_port_choice(native: &NativeIngress, row: &Mapping) -> Result<(), Api
     Ok(())
 }
 
-async fn reserve(
-    state: &State,
-    native: &NativeIngress,
-    owner: &str,
-    row: &Mapping,
-) -> Result<PortChange, ApiError> {
-    if row.enabled {
-        relay::validate_mapping(state, owner, row).await?;
-    }
-    if row.port.is_some()
-        && !state
-            .db
-            .owns_provider(owner, &row.provider)
-            .await
-            .map_err(failure)?
-    {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号的提供端"));
-    }
-    if row.port.is_some()
-        && !state
-            .db
-            .native_port_available(owner, row)
-            .await
-            .map_err(failure)?
-    {
-        return Err(ApiError(StatusCode::CONFLICT, "该协议端口已分配"));
-    }
-    native
-        .prepare_managed(state, owner, row)
-        .await
-        .map_err(port_error)
-}
-
 pub(super) fn port_error(error: PortError) -> ApiError {
     match error {
         PortError::Disabled => ApiError(StatusCode::CONFLICT, "服务端未开启原生端口入口"),
@@ -361,6 +352,9 @@ pub(super) fn port_error(error: PortError) -> ApiError {
         PortError::PoolDenied => pool_denied(),
         PortError::Storage(error) => failure(error),
         PortError::ProviderLimit => ApiError(StatusCode::CONFLICT, "提供端已达到原生端口数量上限"),
+        PortError::ProxyDestination => {
+            ApiError(StatusCode::CONFLICT, "UDP PROXY v2 需要原生端口监听具体 IP")
+        }
         PortError::Limit => ApiError(StatusCode::SERVICE_UNAVAILABLE, "原生监听数量已达上限"),
         PortError::Bind(error) => {
             tracing::debug!(%error, "原生端口预留失败");

@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 pub(super) const SIGNAL_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[derive(Clone)]
 pub(super) struct ControlIdentity {
     pub(super) device: String,
     pub(super) certificate: String,

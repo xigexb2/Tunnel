@@ -4,6 +4,9 @@
 
 mod accounts;
 mod bandwidth;
+pub mod configuration_history;
+pub mod device_extensions;
+pub mod device_logs;
 pub mod device_rotation;
 mod enrollment;
 pub mod gateway_rotation;
@@ -21,21 +24,20 @@ mod public_ingress;
 pub use private_access::authorize_private;
 mod resources;
 mod row;
-pub use mappings::lifecycle::{ChangePhase, MappingChange};
-pub use mappings::ownership::{
-    MAX_ALLOWED_TARGETS, MappingOwnership, PublicationAuthority, PublishOutcome,
-};
+pub use mappings::lifecycle::{ChangePhase, MappingAssignment, MappingChange};
 pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
 mod schema;
 pub mod ssh_grants;
 mod upgrade;
 mod visitor_operations;
-pub use accounts::Account;
+pub use accounts::{AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate};
+pub use device_rotation::{DeviceRotationError, RotationAction};
 pub use enrollment::{Issued, authorize, authorize_control, enroll_device, invite};
 pub use native_backends::{NativeBackend, normalize_native_health, validate_native_backends};
 pub use public_ingress::{
     MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain, PublicHealthCheck, PublicHealthKind,
-    PublicKind, PublicRoute, PublicRouteConfig, normalize_public_domain, normalize_public_host,
+    PublicKind, PublicRoute, PublicRouteChange, PublicRouteConfig, normalize_public_domain,
+    normalize_public_host,
 };
 pub use resources::{
     AccessAction, AccessPolicy, BindingChange, PortAvailability, PortGroup, PortGroupInput,
@@ -44,7 +46,9 @@ pub use resources::{
 };
 pub use upgrade::gateway::{GATEWAY_LEASE_DURATION, GatewayElection, GatewayLease};
 pub use upgrade::transfer;
-pub use visitor_operations::{VisitorAccess, VisitorInput};
+pub use visitor_operations::{
+    VisitorAccess, VisitorConfigOperation, VisitorConfigWrite, VisitorDispatchOutcome, VisitorInput,
+};
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -128,11 +132,12 @@ impl Database {
     ) -> Result<Option<(Mapping, String, Option<i64>)>> {
         let row = sqlx::query(&self.sql(
             "SELECT r.*,g.expires_at AS grant_expiry,COALESCE(t.protocol,'') AS relay_protocol, \
-                    COALESCE(c.enabled,-1) AS relay_compression \
+                    COALESCE(c.enabled,-1) AS relay_compression, COALESCE(m.applied_revision,0) AS runtime_revision \
              FROM device_owners o \
              INNER JOIN account_routes r ON r.owner=o.owner \
              LEFT JOIN account_route_relay_protocols t ON t.owner=r.owner AND t.path=r.path \
              LEFT JOIN account_route_relay_compression c ON c.owner=r.owner AND c.path=r.path \
+             LEFT JOIN mapping_config_changes m ON m.owner=r.owner AND m.path=r.path \
              LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=o.device \
              LEFT JOIN private_access_grants g ON g.owner=r.owner AND g.path=r.path AND g.visitor=o.device \
                  AND r.kind IN ('stcp','sudp','xtcp') \
@@ -177,7 +182,13 @@ impl Database {
         if result.rows_affected() == 0 {
             return Ok(false);
         }
-        self.record_mapping_write(&mut tx, owner, &mapping).await?;
+        self.record_mapping_write(
+            &mut tx,
+            owner,
+            &mapping,
+            if enabled { "enable" } else { "disable" },
+        )
+        .await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -196,6 +207,7 @@ impl FromRow<'_, AnyRow> for Mapping {
             proxy_protocol: None,
             relay_protocol: mappings::relay_protocol::decode(row)?,
             relay_compression: mappings::relay_compression::decode(row)?,
+            applied_revision: Some(row.try_get("runtime_revision")?),
             target: row::utf8(row, "target")?,
             enabled: row.try_get::<i64, _>("enabled")? != 0,
         })
@@ -221,7 +233,7 @@ impl FromRow<'_, AnyRow> for Device {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Mapping {
     pub path: String,
@@ -240,9 +252,31 @@ pub struct Mapping {
     pub relay_protocol: Option<protocol::relay_protocol::RelayProtocol>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_compression: Option<bool>,
+    #[serde(skip)]
+    pub applied_revision: Option<i64>,
     pub target: String,
     pub enabled: bool,
 }
+
+impl PartialEq for Mapping {
+    fn eq(&self, other: &Self) -> bool {
+        // 工作代次只随运行快照走，业务字段比较仍面向实际配置内容。
+        self.path == other.path
+            && self.label == other.label
+            && self.kind == other.kind
+            && self.provider == other.provider
+            && self.visitor == other.visitor
+            && self.port == other.port
+            && self.udp_policy == other.udp_policy
+            && self.proxy_protocol == other.proxy_protocol
+            && self.relay_protocol == other.relay_protocol
+            && self.relay_compression == other.relay_compression
+            && self.target == other.target
+            && self.enabled == other.enabled
+    }
+}
+
+impl Eq for Mapping {}
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -255,7 +289,8 @@ pub async fn create_mapping(db: &Database, owner: &str, row: &Mapping) -> Result
     validate_mapping(row)?;
     let mut tx = db.pool.begin().await?;
     let secret = db.insert_mapping(&mut tx, owner, row).await?;
-    db.record_mapping_write(&mut tx, owner, row).await?;
+    db.record_mapping_write(&mut tx, owner, row, "create")
+        .await?;
     tx.commit().await?;
     Ok(secret)
 }
@@ -310,8 +345,12 @@ pub fn validate_mapping(row: &Mapping) -> Result<()> {
         );
     }
     ensure!(
-        row.proxy_protocol.is_none() || (row.port.is_some() && row.kind == "tcp"),
-        "仅原生 TCP 映射支持 PROXY 协议"
+        row.proxy_protocol.is_none()
+            || (row.port.is_some()
+                && (row.kind == "tcp"
+                    || (row.kind == "udp"
+                        && row.proxy_protocol == Some(protocol::proxy_protocol::Version::V2)))),
+        "原生 TCP 支持 PROXY v1/v2，原生 UDP 仅支持 PROXY v2"
     );
     Ok(())
 }

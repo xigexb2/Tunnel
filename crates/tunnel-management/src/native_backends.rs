@@ -13,7 +13,11 @@ use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_gateway::{HealthSnapshot, NativeIngress};
 use tunnel_session::State;
-use tunnel_storage::{Mapping, NativeBackend, PublicHealthCheck};
+use tunnel_storage::{
+    Mapping, NativeBackend, PublicHealthCheck,
+    configuration_history::{Operation, Phase, ResourceKind},
+};
+use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,6 +80,7 @@ async fn update(
         let _guard = guard;
         let owner = &account.username;
         let mapping = require_native(&state, owner, &path).await?;
+        mappings::lifecycle::check_idle(&state, owner, &path).await?;
         tunnel_storage::validate_native_backends(&mapping, &input.backends).map_err(failure)?;
         for backend in &mut input.backends {
             backend.normalize().map_err(failure)?;
@@ -109,7 +114,25 @@ async fn update(
         if let Some(health) = &mut health {
             tunnel_storage::normalize_native_health(&mapping, health).map_err(failure)?;
         }
-        if previous != input.backends || previous_health != health {
+        let reapply = mapping.enabled && !native.listening(owner, &path).await;
+        let changed = previous != input.backends || previous_health != health;
+        let mut event = None;
+        if changed || reapply {
+            let id = Uuid::new_v4().to_string();
+            let revision = state
+                .db
+                .next_native_group_revision(owner, &path)
+                .await
+                .map_err(failure)?;
+            let operation = Operation {
+                id: &id,
+                owner,
+                resource: &path,
+                device: "",
+                action: "configure",
+                kind: ResourceKind::NativeGroup,
+                revision,
+            };
             if !mapping.enabled
                 && !input.backends.is_empty()
                 && !state
@@ -118,28 +141,79 @@ async fn update(
                     .await
                     .map_err(failure)?
             {
+                state
+                    .db
+                    .record_configuration_event(
+                        &operation,
+                        Phase::Failed,
+                        "",
+                        "gateway_port_denied",
+                    )
+                    .await
+                    .map_err(failure)?;
                 return Err(mappings::pool_denied());
             }
-            let mut change = native
+            let mut change = match native
                 .prepare_managed_backends(&state, owner, &mapping, input.backends.clone())
                 .await
-                .map_err(mappings::port_error)?;
+            {
+                Ok(change) => change,
+                Err(error) => {
+                    state
+                        .db
+                        .record_configuration_event(
+                            &operation,
+                            Phase::Failed,
+                            "",
+                            "gateway_reservation_failed",
+                        )
+                        .await
+                        .map_err(failure)?;
+                    return Err(mappings::port_error(error));
+                }
+            };
             change.set_health_check(health.clone());
-            state
+            if let Err(error) = state
                 .db
-                .save_native_route_backends(owner, &mapping, &input.backends, health.as_ref())
+                .save_native_route_backends(&operation, &mapping, &input.backends, health.as_ref())
                 .await
-                .map_err(failure)?;
+            {
+                state
+                    .db
+                    .record_configuration_event(&operation, Phase::Failed, "", "group_write_failed")
+                    .await
+                    .map_err(failure)?;
+                return Err(failure(error));
+            }
             if previous != input.backends {
                 state.stop_route(owner, &path).await;
             }
             native.publish(&state, owner, mapping.clone(), change).await;
-            state
-                .history
-                .operation(owner, &path, "native_group_saved", "success");
+            let applied = native
+                .record_group_configuration(&state, &operation, &mapping)
+                .await
+                .map_err(failure)?;
+            state.history.operation(
+                owner,
+                &path,
+                "native_group_saved",
+                if applied { "success" } else { "failed" },
+            );
+            event = Some((id, revision, applied));
         }
         let snapshots = native.backend_health(owner, &path).await;
-        view(&state, &mapping, &input.backends, health, &snapshots).await
+        let Json(mut response) =
+            view(&state, &mapping, &input.backends, health, &snapshots).await?;
+        if let Some((id, revision, applied)) = event {
+            response["operation_id"] = json!(id);
+            response["configuration_revision"] = json!(revision.to_string());
+            response["configuration_state"] = json!(if applied {
+                "platform_applied"
+            } else {
+                "failed"
+            });
+        }
+        Ok(Json(response))
     })
     .await
     .map_err(failure)?

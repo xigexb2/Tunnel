@@ -9,6 +9,14 @@ export type Device = {
   relay_protocols?: RelayProtocol[]
   default_relay_protocol?: RelayProtocol | null
   default_relay_compression?: boolean | null
+  certificate?: string | null
+  peer_generation?: number | null
+  capabilities?: { udp_session?: boolean; proxy_protocol?: boolean; p2p?: boolean; config_snapshot?: boolean } | null
+  profile?: {
+    feature_gates?: Record<string, boolean>
+    metadata?: Record<string, string>
+    annotations?: Record<string, string>
+  } | null
 }
 
 export type MappingInput = {
@@ -43,11 +51,7 @@ export type MappingRelay = {
   effective_relay_compression?: boolean | null
 }
 
-export type MappingOwnership =
-  | { config_source: 'managed' }
-  | { config_source: 'local'; local_provider: string; local_allowed_targets: string[] }
-
-export type Mapping = MappingInput & MappingConfigVersion & MappingRelay & Partial<MappingOwnership> & { listening?: boolean }
+export type Mapping = MappingInput & MappingConfigVersion & MappingRelay & { listening?: boolean }
 
 export type RouteMetrics = {
   active: number
@@ -69,7 +73,13 @@ export type Status = {
   native?: { address: string; ports: [number, number][]; max_ports_per_provider: number } | null
   route_metrics?: Record<string, RouteMetrics>
 }
-export type Account = { username: string; role: 'admin' | 'operator' | 'viewer'; must_change: boolean }
+export type Account = {
+  username: string
+  role: 'admin' | 'operator' | 'viewer'
+  must_change: boolean
+  enabled?: boolean
+  revision?: string
+}
 export type Project = { id: string; owner: string; name: string; role: 'owner' | 'editor' | 'viewer' }
 
 let projectId: string | undefined

@@ -1,5 +1,7 @@
 //! XTCP 信令和 QUIC 直连。连接建立前的失败可由同一映射的中继接管
 
+mod backoff;
+mod bandwidth;
 mod handshake;
 mod identity;
 mod probe;
@@ -9,11 +11,7 @@ mod traffic;
 use anyhow::{Context, Result, bail, ensure};
 use identity::Identity;
 use quinn::{Endpoint, EndpointConfig, TokioRuntime};
-use std::{
-    net::SocketAddr,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpStream, UdpSocket},
@@ -31,7 +29,7 @@ use uuid::Uuid;
 const STREAM_REQUEST: u8 = 1;
 const STREAM_READY: u8 = 2;
 const STREAM_ACTIVATE: u8 = 3;
-const RETRY_COOLDOWN: Duration = Duration::from_secs(15);
+pub(super) use backoff::Backoff;
 type StreamAcknowledged = std::pin::Pin<
     Box<dyn Future<Output = Result<Option<quinn::VarInt>, quinn::StoppedError>> + Send>,
 >;
@@ -46,69 +44,54 @@ pub(super) struct Direct {
     provider: bool,
     report: bool,
     select_path: bool,
+    bandwidth: Option<tunnel_protocol::p2p::BandwidthPolicy>,
 }
 
-/// 单个访问监听的重试预算，短期失败期间新连接优先使用中继。
-#[derive(Default)]
-pub(super) struct Backoff(Mutex<Option<Instant>>);
-
-impl Backoff {
-    pub(super) fn try_direct(&self) -> bool {
-        let mut next = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(eligible) = *next {
-            let now = Instant::now();
-            if eligible > now {
-                return false;
-            }
-            *next = Some(now + RETRY_COOLDOWN);
-        }
-        true
-    }
-
-    pub(super) fn record(&self, failed: bool) {
-        let mut next = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *next = failed.then(|| Instant::now() + RETRY_COOLDOWN);
-    }
+pub(super) enum VisitAuth<'a> {
+    Secret(&'a str),
+    Managed(Uuid),
 }
 
 pub(super) async fn visit(
-    config: &Config,
+    gateway_endpoint: &str,
     identity: &ActiveIdentity,
     path: &str,
-    secret: &str,
+    authorization: VisitAuth<'_>,
     attempt: Option<&str>,
     budget: Duration,
 ) -> Result<Direct> {
     timeout(budget, async {
         let local = Identity::generate(false)?;
         let (mut control, report) =
-            wire::connect_p2p_visit(&config.endpoint, path, &identity.tls, attempt).await?;
-        wire::send(
-            &mut control,
-            &Request::P2pVisit {
-                secret: secret.to_owned(),
+            wire::connect_p2p_visit(gateway_endpoint, path, &identity.tls, attempt).await?;
+        let request = match authorization {
+            VisitAuth::Secret(secret) => Request::P2pVisit {
+                secret: secret.into(),
                 trust: local.trust.clone(),
             },
-        )
-        .await?;
-        let (udp, id, peer, trust) = probe::exchange(&mut control).await?;
-        let mut endpoint = endpoint(udp, None)?;
-        endpoint.set_default_client_config(local.client(trust)?);
-        let connection = handshake::connect(&endpoint, &peer).await?;
-        tracing::debug!(candidate = %peer.observed_by(connection.remote_address()), "XTCP 已选中候选地址");
+            VisitAuth::Managed(grant) => Request::P2pVisitManaged {
+                grant,
+                trust: local.trust.clone(),
+            },
+        };
+        wire::send(&mut control, &request).await?;
+        let exchange = probe::exchange(&mut control, local).await?;
+        let mut endpoint = endpoint(exchange.udp, None)?;
+        endpoint.set_default_client_config(exchange.identity.client(exchange.trust)?);
+        let connection =
+            handshake::connect(&endpoint, &exchange.peer, exchange.pin.as_deref()).await?;
+        tracing::debug!(
+            candidate = %exchange.peer.observed_by(connection.remote_address()),
+            managed = exchange.pin.is_some(),
+            "XTCP 已选中候选地址"
+        );
         let (mut tx, mut rx) = connection.open_bi().await?;
         tx.write_all(&[STREAM_REQUEST]).await?;
         ensure!(
             rx.read_u8().await? == STREAM_READY,
             "直连提供端未确认目标就绪"
         );
-        commit(endpoint, control, tx, rx, id, false, report).await
+        commit(endpoint, control, tx, rx, exchange.id, false, report).await
     })
     .await
     .context("XTCP 访问协商超时")?
@@ -131,19 +114,19 @@ pub(super) async fn provide(
             },
         )
         .await?;
-        let (udp, received_id, peer, trust) = probe::exchange(&mut control).await?;
-        ensure!(received_id == id, "直连访问标识不匹配");
-        let raw = udp.into_std()?;
+        let exchange = probe::exchange(&mut control, local).await?;
+        ensure!(exchange.id == id, "直连访问标识不匹配");
+        let raw = exchange.udp.into_std()?;
         let endpoint = Endpoint::new(
             EndpointConfig::default(),
-            Some(local.server(trust)?),
+            Some(exchange.identity.server(exchange.trust)?),
             raw.try_clone()?,
             Arc::new(TokioRuntime),
         )?;
         let punch = UdpSocket::from_std(raw)?;
         let (mut tx, rx) = tokio::select! {
-            result = handshake::accept(&endpoint, &peer) => result?,
-            () = probe::punch(&punch, &peer) => bail!("直连预热已结束"),
+            result = handshake::accept(&endpoint, &exchange.peer, exchange.pin.as_deref()) => result?,
+            () = probe::punch(&punch, &exchange.peer) => bail!("直连预热已结束"),
         };
         drop(punch);
         endpoint.set_server_config(None);
@@ -152,7 +135,8 @@ pub(super) async fn provide(
             .context("直连目标拨号失败")?;
         wire::tune_tcp(&tcp);
         tx.write_all(&[STREAM_READY]).await?;
-        let direct = commit(endpoint, control, tx, rx, id, true, false).await?;
+        let mut direct = commit(endpoint, control, tx, rx, id, true, false).await?;
+        direct.bandwidth = exchange.bandwidth;
         Ok::<_, anyhow::Error>((direct, tcp))
     })
     .await
@@ -195,6 +179,7 @@ async fn commit(
         provider,
         report,
         select_path,
+        bandwidth: None,
     })
 }
 
@@ -210,6 +195,7 @@ impl Direct {
             provider,
             report,
             select_path,
+            bandwidth,
         } = self;
         let counters = traffic::Counts::default();
         let sending = report.then_some(&counters);
@@ -245,7 +231,7 @@ impl Direct {
                             &mut traffic::Meter::new(&mut stream, &counters.up),
                         ).await?;
                     } else {
-                        copy_bidirectional(&mut tcp, &mut stream).await?;
+                        bandwidth::bridge(&mut tcp, &mut stream, bandwidth).await?;
                     }
                     // 等待对端确认本方向的 FIN，避免关闭端点时丢弃尚在途的数据。
                     let _ = timeout(Duration::from_secs(2), stopped).await?;

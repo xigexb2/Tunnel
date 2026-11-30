@@ -152,7 +152,7 @@ type Mutation<T> = Result<T, DeviceRotationError>;
 
 impl Database {
     /// 三种数据库均在本事务内串行处理同一设备的证书变更。
-    pub(super) async fn lock_device(&self, tx: &mut Tx<'_>, device: &str) -> Result<()> {
+    pub(crate) async fn lock_device(&self, tx: &mut Tx<'_>, device: &str) -> Result<()> {
         sqlx::query(&self.sql("UPDATE devices SET rotate=rotate WHERE id=?"))
             .bind(device)
             .execute(&mut **tx)

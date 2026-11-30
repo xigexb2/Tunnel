@@ -13,7 +13,9 @@ use tokio::{
 use tokio_tungstenite::tungstenite::Bytes;
 
 mod client;
+mod http1;
 pub use client::connect;
+pub use http1::{H1_ALPN, H1_OUTER_UPGRADE, H1_UPGRADE, connect as connect_h1};
 
 pub const ALPN: &[u8] = b"h2";
 pub const SESSION_HEADER: &str = "x-xigexb-http-session";

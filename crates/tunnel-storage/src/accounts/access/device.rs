@@ -1,0 +1,160 @@
+//! 管理的设备暂停与恢复，保留设备证书、映射和历史记录。
+
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use sqlx::{Any, Transaction};
+
+use super::{AccessChange, audit, serialize_revision};
+use crate::Database;
+
+// 所有设备业务入口及直连续租使用同一持久授权，项目设备的归属账号仍为项目本身。
+const BLOCKED: &str = "SELECT COUNT(*) FROM devices d WHERE d.id=? AND (
+    EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)
+    OR EXISTS(SELECT 1 FROM device_access_state s WHERE s.device=d.id AND s.enabled=0)
+    OR EXISTS(SELECT 1 FROM device_owners o JOIN accounts a ON a.username=o.owner
+       LEFT JOIN account_access_state s ON s.owner=a.username
+       WHERE o.device=d.id AND (a.role='viewer' OR s.enabled=0)))";
+
+#[derive(Serialize)]
+pub struct DeviceAccess {
+    pub enabled: bool,
+    #[serde(serialize_with = "serialize_revision")]
+    pub revision: i64,
+    pub revoked: bool,
+}
+
+pub struct DeviceAccessUpdate<'a> {
+    pub actor: &'a str,
+    pub expected_revision: i64,
+    pub enabled: bool,
+    pub now_ms: i64,
+}
+
+impl Database {
+    /// 与账号停用串行化，防止并发邀请获得已经暂停的属主授权。
+    pub(crate) async fn lock_device_owner(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        owner: &str,
+    ) -> Result<()> {
+        sqlx::query(&self.sql("UPDATE accounts SET role=role WHERE username=?"))
+            .bind(owner)
+            .execute(&mut **tx)
+            .await?;
+        let found: Option<String> = sqlx::query_scalar(&self.sql(
+            "SELECT a.username FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
+             WHERE a.username=? AND a.role IN ('admin','operator','project') AND COALESCE(s.enabled,1)=1",
+        )).bind(owner).fetch_optional(&mut **tx).await?;
+        ensure!(found.is_some(), "设备所属账号当前禁止接入");
+        Ok(())
+    }
+
+    pub async fn device_admission_blocked(&self, device: &str) -> Result<bool> {
+        let blocked: i64 = sqlx::query_scalar(&self.sql(BLOCKED))
+            .bind(device)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(blocked != 0)
+    }
+
+    pub(crate) async fn device_admission_blocked_in(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        device: &str,
+    ) -> Result<bool> {
+        let blocked: i64 = sqlx::query_scalar(&self.sql(BLOCKED))
+            .bind(device)
+            .fetch_one(&mut **tx)
+            .await?;
+        Ok(blocked != 0)
+    }
+
+    pub async fn device_access(&self, owner: &str, device: &str) -> Result<Option<DeviceAccess>> {
+        let access: Option<(i64, i64, i64)> = sqlx::query_as(&self.sql(
+            "SELECT COALESCE(s.enabled,1),COALESCE(s.revision,0),
+             (SELECT COUNT(*) FROM device_revocations r WHERE r.device=o.device)
+             FROM device_owners o LEFT JOIN device_access_state s ON s.device=o.device
+             WHERE o.owner=? AND o.device=?",
+        ))
+        .bind(owner)
+        .bind(device)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(access.map(|(enabled, revision, revoked)| DeviceAccess {
+            enabled: enabled != 0,
+            revision,
+            revoked: revoked != 0,
+        }))
+    }
+
+    pub async fn set_device_access(
+        &self,
+        owner: &str,
+        device: &str,
+        update: DeviceAccessUpdate<'_>,
+    ) -> Result<AccessChange<DeviceAccess>> {
+        let mut tx = self.pool.begin().await?;
+        self.lock_device(&mut tx, device).await?;
+        let found: Option<String> = sqlx::query_scalar(
+            &self.sql("SELECT device FROM device_owners WHERE owner=? AND device=?"),
+        )
+        .bind(owner)
+        .bind(device)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if found.is_none() {
+            return Ok(AccessChange::Missing);
+        }
+        let revoked: Option<i64> = sqlx::query_scalar(
+            &self.sql("SELECT revoked_at FROM device_revocations WHERE device=?"),
+        )
+        .bind(device)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if revoked.is_some() {
+            return Ok(AccessChange::Protected);
+        }
+        let access: Option<i64> = sqlx::query_scalar(
+            &self.sql("SELECT revision FROM device_access_state WHERE device=?"),
+        )
+        .bind(device)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let revision = access.unwrap_or(0);
+        if revision != update.expected_revision {
+            return Ok(AccessChange::Conflict);
+        }
+        let revision = revision.checked_add(1).context("设备授权版本超限")?;
+        if access.is_some() {
+            sqlx::query(
+                &self.sql("UPDATE device_access_state SET enabled=?,revision=? WHERE device=?"),
+            )
+            .bind(i64::from(update.enabled))
+            .bind(revision)
+            .bind(device)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                &self.sql("INSERT INTO device_access_state(device,enabled,revision) VALUES(?,?,?)"),
+            )
+            .bind(device)
+            .bind(i64::from(update.enabled))
+            .bind(revision)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let action = if update.enabled {
+            "device_enabled"
+        } else {
+            "device_disabled"
+        };
+        audit(self, &mut tx, update.actor, device, action, update.now_ms).await?;
+        tx.commit().await?;
+        Ok(AccessChange::Applied(DeviceAccess {
+            enabled: update.enabled,
+            revision,
+            revoked: false,
+        }))
+    }
+}

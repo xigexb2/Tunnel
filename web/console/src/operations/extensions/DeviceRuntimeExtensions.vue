@@ -1,0 +1,135 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { message } from 'ant-design-vue'
+import { ApiError, api, type Device } from '../../api'
+import type { ConfigurationFilters } from '../../history/configuration/api'
+
+type Profile = { plugins: unknown[]; virtual_networks: unknown[] }
+type Snapshot = { revision: string; profile: Profile; applied_revision: string; applied: boolean }
+const props = defineProps<{ device: Device; canConfigure: boolean }>()
+const emit = defineEmits<{ close: []; history: [filters: ConfigurationFilters] }>()
+const request = new AbortController()
+const path = '/devices/' + encodeURIComponent(props.device.id) + '/runtime-extensions'
+const saved = ref<Snapshot>()
+const contents = ref('')
+const busy = ref(false)
+const error = ref('')
+const conflict = ref(false)
+const draftChanged = computed(() => saved.value && contents.value !== JSON.stringify(saved.value.profile, null, 2))
+const progress = computed(() => {
+  const current = saved.value
+  if (!current || current.revision === '0') return { text: '尚未发布', color: undefined }
+  if (current.applied_revision !== current.revision) return { text: '等待设备回执', color: 'orange' }
+  return current.applied ? { text: '已生效', color: 'green' } : { text: '设备未能应用', color: 'red' }
+})
+let refreshTimer: ReturnType<typeof setInterval> | undefined
+let refreshing = false
+
+function applySnapshot(snapshot: Snapshot) {
+  saved.value = snapshot
+  contents.value = JSON.stringify(snapshot.profile, null, 2)
+  conflict.value = false
+}
+
+async function load() {
+  if (busy.value) return
+  error.value = ''
+  busy.value = true
+  try {
+    applySnapshot(await api<Snapshot>(path, 'GET', undefined, request.signal))
+  } catch (reason) {
+    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '读取扩展配置失败'
+  } finally { busy.value = false }
+}
+
+function parse(): Partial<Profile> {
+  let profile: Partial<Profile> | null
+  try {
+    profile = JSON.parse(contents.value) as Partial<Profile> | null
+  } catch {
+    throw new Error('请输入有效的 JSON。')
+  }
+  if (!profile || typeof profile !== 'object' || Array.isArray(profile)
+    || (profile.plugins !== undefined && !Array.isArray(profile.plugins))
+    || (profile.virtual_networks !== undefined && !Array.isArray(profile.virtual_networks))) {
+    throw new Error('请输入 JSON 对象。plugins 和 virtual_networks 字段需要使用数组。')
+  }
+  return profile
+}
+
+async function refreshProgress() {
+  const current = saved.value
+  if (!current || busy.value || refreshing || conflict.value) return
+  refreshing = true
+  try {
+    const latest = await api<Snapshot>(path, 'GET', undefined, request.signal)
+    if (busy.value || saved.value?.revision !== current.revision) return
+    if (latest.revision === current.revision) {
+      saved.value = latest
+      return
+    }
+    if (!draftChanged.value) applySnapshot(latest)
+    else {
+      conflict.value = true
+      error.value = '有新的设备扩展版本。当前草稿已保留，关闭后重新打开可读取新版本。'
+    }
+  } catch (reason) {
+    if (!request.signal.aborted && !error.value) error.value = reason instanceof Error ? reason.message : '读取设备回执失败'
+  } finally { refreshing = false }
+}
+
+async function save() {
+  if (!saved.value || !props.canConfigure || busy.value || conflict.value || !draftChanged.value) return
+  error.value = ''
+  busy.value = true
+  try {
+    const snapshot = await api<Snapshot>(path, 'PUT', {
+      expected_revision: saved.value.revision, profile: parse(),
+    }, request.signal)
+    request.signal.throwIfAborted()
+    applySnapshot(snapshot)
+    message.success('扩展配置已保存')
+  } catch (reason) {
+    if (request.signal.aborted) return
+    conflict.value = reason instanceof ApiError && reason.status === 409
+    error.value = conflict.value ? '配置版本已变化。草稿已保留，关闭后重新打开可读取最新版本。'
+      : reason instanceof Error ? reason.message : '保存扩展配置失败'
+  } finally { busy.value = false }
+}
+
+onMounted(() => {
+  void load()
+  refreshTimer = setInterval(() => void refreshProgress(), 4_000)
+})
+onUnmounted(() => {
+  clearInterval(refreshTimer)
+  request.abort()
+})
+</script>
+
+<template>
+  <a-modal :open="true" :title="`插件与虚拟网络 · ${device.label}`" :width="760" :confirm-loading="busy"
+    :closable="!busy" :keyboard="!busy" :mask-closable="false" ok-text="保存配置"
+    :ok-button-props="{ disabled: !canConfigure || !saved || conflict || !draftChanged }"
+    @ok="save" @cancel="!busy && emit('close')">
+    <a-alert v-if="error" type="error" :message="error" show-icon />
+    <a-spin :spinning="busy">
+      <template v-if="saved">
+        <a-space wrap>
+          <span>期望版本 {{ saved.revision }}</span>
+          <span v-if="saved.applied_revision !== '0'">设备回执版本 {{ saved.applied_revision }}</span>
+          <a-tag :color="progress.color">{{ progress.text }}</a-tag>
+          <a-button type="link" size="small" @click="emit('history', { kind: 'device_runtime', device: device.id })">配置履历</a-button>
+        </a-space>
+        <a-form layout="vertical">
+          <a-form-item label="扩展配置 JSON" html-for="device-runtime-extensions"
+            extra="plugins 配置业务插件，virtual_networks 配置虚拟网络。文件字段填写设备素材目录内的相对路径。">
+            <a-textarea id="device-runtime-extensions" v-model:value="contents" :rows="13" spellcheck="false"
+              :readonly="!canConfigure" :disabled="busy" />
+          </a-form-item>
+        </a-form>
+      </template>
+      <a-button v-else-if="!busy" @click="load">重新读取</a-button>
+    </a-spin>
+  </a-modal>
+</template>

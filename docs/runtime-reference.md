@@ -23,12 +23,9 @@
 | 命令 | 行为 |
 | --- | --- |
 | `client enroll` | 使用报名身份和一次性邀请完成注册 |
-| `client provider` | 在已注册身份下提供允许列表中的内网目标 |
-| `client visit` | 建立本地访问入口并访问映射 |
-| `client run` / `client verify` | 启动或校验 TOML／JSON 配置 |
-| `client status` / `client reload` / `client stop` | 通过已启用的回环管理 API 查询、重载或停止配置运行模式 |
+| `client run` | 使用正式设备身份连接控制入口，接收并应用平台业务配置。提供端可在启动时指定工作中继的地址及传输参数 |
 
-[客户端 CLI](../apps/client/src/main.rs) · [配置解析](../apps/client/src/config.rs) · [回环管理 API](../apps/client/src/configured/api.rs)
+[客户端 CLI](../apps/client/src/main.rs)
 
 ## 监听与认证
 
@@ -43,6 +40,10 @@
 | Prometheus | `--metrics` 按需启用 | 独立 Bearer 口令，非回环绑定须提供 PEM 证书与私钥 |
 
 管理监听只接受回环地址。普通 Docker bridge 的端口发布无法直接连接容器的管理回环监听。Linux 可用宿主机网络访问该监听。业务监听可单独配置绑定地址和发布范围。 [服务端参数](../apps/server/src/run.rs) · [管理鉴权](../crates/tunnel-management/src/accounts.rs) · [Prometheus 入口](../apps/server/src/metrics.rs)
+
+## 设备能力声明
+
+客户端随已认证的控制会话声明程序支持的能力。管理 API `GET /api/v1/devices` 返回当前的兼容代次、已启用的能力和工作中继能力。访问监听和业务映射由管理端下发。
 
 ## 设备 OIDC 认证
 

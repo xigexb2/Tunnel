@@ -250,7 +250,11 @@ async fn provider_status(state: &State, mapping: &Mapping) -> anyhow::Result<&'s
             (
                 session.certificate.clone(),
                 session.udp_session,
-                session.proxy_protocol,
+                if mapping.kind == "udp" {
+                    session.proxy_udp
+                } else {
+                    session.proxy_protocol
+                },
             )
         });
     if state.db.device_revoked(&mapping.provider).await? {

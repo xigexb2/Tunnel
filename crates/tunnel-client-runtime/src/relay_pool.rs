@@ -13,11 +13,9 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval},
 };
 use tunnel_protocol::relay_protocol::{RelayProtocol, RelayProtocols};
-use tunnel_transport::{ClientConnector, RelayConnector, RelayFeatures, Socket};
+use tunnel_transport::{ClientConnector, RelayClientTuning, RelayConnector, RelayFeatures, Socket};
 
 pub const MAX_RELAY_POOL_SIZE: u8 = 8;
-const IDLE_LIFETIME: Duration = Duration::from_secs(3);
-const REFILL_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayOptions {
@@ -25,6 +23,7 @@ pub struct RelayOptions {
     pub additional_endpoints: Vec<String>,
     pub pool_size: u8,
     pub features: RelayFeatures,
+    pub tuning: RelayClientTuning,
 }
 
 impl RelayOptions {
@@ -51,7 +50,12 @@ impl RelayOptions {
                 };
                 connectors.insert(
                     (protocol, compression),
-                    Arc::new(RelayConnector::with_features(endpoint, tls, features)?),
+                    Arc::new(RelayConnector::with_tuning(
+                        endpoint,
+                        tls,
+                        features,
+                        self.tuning,
+                    )?),
                 );
             }
         }
@@ -60,6 +64,10 @@ impl RelayOptions {
             connectors,
             default_compression: self.features.compression,
             capacity: self.pool_size,
+            timing: PoolTiming {
+                idle: Duration::from_millis(u64::from(self.tuning.pool_idle_ms)),
+                refill: Duration::from_millis(u64::from(self.tuning.pool_refill_ms)),
+            },
         })
     }
 }
@@ -69,6 +77,13 @@ pub(super) struct RelayConnectors {
     connectors: HashMap<(RelayProtocol, bool), Arc<RelayConnector>>,
     pub(super) default_compression: bool,
     capacity: u8,
+    timing: PoolTiming,
+}
+
+#[derive(Clone, Copy)]
+struct PoolTiming {
+    idle: Duration,
+    refill: Duration,
 }
 
 impl RelayConnectors {
@@ -79,7 +94,10 @@ impl RelayConnectors {
             .iter()
             .map(|(&profile, connector)| {
                 let capacity = if profile == default { self.capacity } else { 0 };
-                (profile, RelayPool::start(connector.clone(), capacity))
+                (
+                    profile,
+                    RelayPool::start(connector.clone(), capacity, self.timing),
+                )
             })
             .collect();
         RelayPools { default, pools }
@@ -111,7 +129,7 @@ pub(super) struct RelayPool {
 }
 
 impl RelayPool {
-    pub(super) fn start(connector: Arc<RelayConnector>, capacity: u8) -> Self {
+    fn start(connector: Arc<RelayConnector>, capacity: u8, timing: PoolTiming) -> Self {
         let (mut worker, access) = (
             JoinSet::new(),
             Arc::new(RelayAccess {
@@ -121,7 +139,7 @@ impl RelayPool {
             }),
         );
         if capacity != 0 {
-            worker.spawn(access.clone().fill(usize::from(capacity)));
+            worker.spawn(access.clone().fill(usize::from(capacity), timing));
         }
         Self {
             access,
@@ -168,8 +186,8 @@ impl RelayAccess {
         self.connector.connect().await
     }
 
-    async fn fill(self: Arc<Self>, capacity: usize) {
-        let mut tick = interval(REFILL_INTERVAL);
+    async fn fill(self: Arc<Self>, capacity: usize, timing: PoolTiming) {
+        let mut tick = interval(timing.refill);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut dialing = JoinSet::new();
         let mut retry_after = Instant::now();
@@ -179,7 +197,7 @@ impl RelayAccess {
                 _ = self.refill.notified() => {}
                 Some(result) = dialing.join_next() => match result {
                     Ok(Ok(socket)) => {
-                        let expires = Instant::now() + IDLE_LIFETIME;
+                        let expires = Instant::now() + timing.idle;
                         let mut guard = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
                         let Some(idle) = guard.as_mut() else { return };
                         idle.push_back(Idle { socket, expires });
@@ -187,11 +205,11 @@ impl RelayAccess {
                     }
                     Ok(Err(error)) => {
                         tracing::debug!(%error, "工作连接池预热失败");
-                        retry_after = Instant::now() + REFILL_INTERVAL;
+                        retry_after = Instant::now() + timing.refill;
                     }
                     Err(error) => {
                         tracing::debug!(%error, "工作连接池任务已结束");
-                        retry_after = Instant::now() + REFILL_INTERVAL;
+                        retry_after = Instant::now() + timing.refill;
                     }
                 }
             }

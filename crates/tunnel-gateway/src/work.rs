@@ -4,12 +4,13 @@ use super::ServerHooks;
 use super::relay::Mode;
 use super::server_hooks::{Admission, Event, Subject, WorkTransport};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc};
 use tokio::{sync::oneshot, time::timeout};
 use tunnel_pki as pki;
 use tunnel_protocol::{
     Kind, Response,
     relay_protocol::{RelayProtocol, RelayWork, RelayWorkMode},
+    snapshot::{WorkBinding, WorkRevision},
 };
 use tunnel_session::{Bound, DeviceUse, Pending, State, matches_provider};
 use tunnel_storage::{Device, Mapping};
@@ -38,10 +39,11 @@ pub(super) async fn bind(
     mut socket: Socket,
     device: Device,
     fingerprint: &str,
-    ticket: Uuid,
+    binding: WorkBinding,
     (expires, device_use): (i64, DeviceUse),
     origin: WorkOrigin<'_>,
 ) -> Result<()> {
+    let ticket = binding.ticket;
     ensure!(device.role == "provider", "设备不能绑定工作连接");
     let mut pending = {
         let controls = state.controls.lock().await;
@@ -49,11 +51,12 @@ pub(super) async fn bind(
         // 工作连接必须使用接收票据时的控制证书代次。
         let generation = controls
             .get(&device.id)
-            .filter(|control| control.certificate == fingerprint)
+            .filter(|control| control.managed && control.certificate == fingerprint)
             .map(|control| control.generation);
         ensure!(
             pending.get(&ticket).is_some_and(|item| {
                 matches_provider(item, &device, generation)
+                    && item.revision == binding.revision
                     && item
                         .relay_protocol
                         .is_none_or(|protocol| protocol == relay_protocol(origin.transport))
@@ -103,7 +106,11 @@ pub(super) async fn bind(
     if pending.ready.is_closed() {
         return Ok(());
     }
-    wire::send(&mut socket, &Response::Ready).await?;
+    let confirmed = match binding.revision {
+        Some(revision) => Response::ChannelBound { ticket, revision },
+        None => Response::Ready,
+    };
+    wire::send(&mut socket, &confirmed).await?;
     pending
         .ready
         .send(Bound {
@@ -167,10 +174,14 @@ pub(super) async fn open_work(
     let _cleanup = WorkTicket { state, ticket };
     let (ready, wait) = oneshot::channel();
     let target = mapping.target.parse()?;
+    let confirmed = crate::control::mapping_assignments::ready(state, mapping).await?;
     let mode;
     {
         let controls = state.controls.lock().await;
-        let provider = controls.get(&mapping.provider).context("设备未上线")?;
+        let provider = controls
+            .get(&mapping.provider)
+            .filter(|control| crate::control::mapping_assignments::current(control, confirmed))
+            .context("设备未上线或未启用后台托管")?;
         mode = match kind {
             Kind::Tcp => Mode::Tcp,
             Kind::Udp if requested_udp_session && provider.udp_session => Mode::UdpSession,
@@ -201,18 +212,36 @@ pub(super) async fn open_work(
             "提供端未声明逐映射工作中继压缩能力"
         );
         let relay_compression = mapping.relay_compression.or(provider.relay_compression);
+        let revision = mapping
+            .applied_revision
+            .filter(|_| provider.work_revision)
+            .map(|revision| WorkRevision {
+                revision,
+                generation: provider.generation,
+            });
         let command = if let Some(version) = mapping.proxy_protocol {
-            ensure!(
-                kind == Kind::Tcp && provider.proxy_protocol,
-                "提供端不支持 PROXY 协议 TCP"
-            );
-            let (source, destination) = addresses.context("缺少原生 TCP 接入地址")?;
-            Response::OpenProxyTcp {
-                ticket,
-                target,
-                version,
-                source,
-                destination,
+            let (source, destination) = addresses.context("缺少业务接入地址")?;
+            match kind {
+                Kind::Tcp if provider.proxy_protocol => Response::OpenProxyTcp {
+                    ticket,
+                    target,
+                    version,
+                    source,
+                    destination,
+                },
+                Kind::Udp
+                    if provider.proxy_udp
+                        && mode == Mode::UdpSession
+                        && version == tunnel_protocol::proxy_protocol::Version::V2 =>
+                {
+                    Response::OpenProxyUdp {
+                        ticket,
+                        target,
+                        source,
+                        destination,
+                    }
+                }
+                _ => bail!("提供端不支持此业务的 PROXY 协议"),
             }
         } else if mode == Mode::UdpSession {
             Response::OpenDatagrams { ticket, target }
@@ -223,28 +252,47 @@ pub(super) async fn open_work(
                 kind,
             }
         };
-        let command = if mapping.relay_protocol.is_some() || mapping.relay_compression.is_some() {
-            Response::OpenRelay {
-                protocol: protocol.context("提供端未声明默认工作中继协议")?,
-                work: RelayWork {
-                    ticket,
-                    target,
-                    compression: mapping.relay_compression,
-                    mode: match command {
-                        Response::OpenProxyTcp {
-                            version,
-                            source,
-                            destination,
-                            ..
-                        } => RelayWorkMode::ProxyTcp {
-                            version,
-                            source,
-                            destination,
-                        },
-                        Response::OpenDatagrams { .. } => RelayWorkMode::Datagrams,
-                        _ if kind == Kind::Tcp => RelayWorkMode::Tcp,
-                        _ => RelayWorkMode::Udp,
+        let command = if revision.is_some()
+            || mapping.relay_protocol.is_some()
+            || mapping.relay_compression.is_some()
+        {
+            let work = RelayWork {
+                ticket,
+                target,
+                compression: mapping.relay_compression,
+                mode: match command {
+                    Response::OpenProxyTcp {
+                        version,
+                        source,
+                        destination,
+                        ..
+                    } => RelayWorkMode::ProxyTcp {
+                        version,
+                        source,
+                        destination,
                     },
+                    Response::OpenProxyUdp {
+                        source,
+                        destination,
+                        ..
+                    } => RelayWorkMode::ProxyUdp {
+                        source,
+                        destination,
+                    },
+                    Response::OpenDatagrams { .. } => RelayWorkMode::Datagrams,
+                    _ if kind == Kind::Tcp => RelayWorkMode::Tcp,
+                    _ => RelayWorkMode::Udp,
+                },
+            };
+            match revision {
+                Some(revision) => Response::OpenVersioned {
+                    protocol: mapping.relay_protocol.or(protocol),
+                    work,
+                    revision,
+                },
+                None => Response::OpenRelay {
+                    protocol: protocol.context("提供端未声明默认工作中继协议")?,
+                    work,
                 },
             }
         } else {
@@ -257,6 +305,7 @@ pub(super) async fn open_work(
                 control_generation: provider.generation,
                 relay_protocol: protocol,
                 relay_compression,
+                revision,
                 ready,
             },
         );
@@ -264,7 +313,7 @@ pub(super) async fn open_work(
             bail!("控制连接当前不可用");
         }
     }
-    let bound = timeout(Duration::from_secs(8), wait).await??;
+    let bound = timeout(state.relay_ticket_timeout, wait).await??;
     Ok((bound, mode))
 }
 

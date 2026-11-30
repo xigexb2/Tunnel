@@ -21,7 +21,7 @@ impl HealthChecks {
         self: Arc<Self>,
         routing: Arc<PublicIngress>,
     ) -> Result<()> {
-        if !routing.endpoints.any_listening() {
+        if !routing.endpoints.any_configured() {
             return std::future::pending().await;
         }
         let mut tasks = JoinSet::new();

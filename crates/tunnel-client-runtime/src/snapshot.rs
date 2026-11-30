@@ -1,16 +1,13 @@
-//! 候选目标受本机许可约束。重连后网关会下发同一持久版本。
+//! 设备确认来自认证控制连接的候选目标。重连后网关会下发同一持久版本。
 
-use std::{
-    collections::{HashMap, HashSet},
-    net::SocketAddr,
-    time::Duration,
-};
+use std::{collections::HashMap, net::SocketAddr, time::Duration};
 use tokio::time::Instant;
 use tunnel_protocol::snapshot::{Ack, Command, Stage, Version};
 
 #[derive(Default)]
 pub(crate) struct LocalSnapshots {
     entries: HashMap<Version, Entry>,
+    assignments: HashMap<String, (Version, SocketAddr)>,
 }
 
 struct Entry {
@@ -20,28 +17,59 @@ struct Entry {
 }
 
 impl LocalSnapshots {
-    pub(crate) fn confirm(&mut self, command: Command, allowed: &HashSet<SocketAddr>) -> Ack {
+    pub(crate) fn confirm(&mut self, command: Command) -> Ack {
         let version = command.version();
         let now = Instant::now();
         self.entries.retain(|_, entry| entry.expires > now);
         let stage = match command {
             Command::Prepare { target, .. }
                 if version.revision > 0
-                    && allowed.contains(&target)
+                    && tunnel_protocol::validate_target(target).is_ok()
                     && self.prepare(version, target, now) =>
             {
                 Stage::Prepared
             }
             Command::Commit { .. } => match self.entries.get_mut(&version) {
-                Some(entry) if allowed.contains(&entry.target) => {
+                Some(entry) => {
                     entry.applied = true;
                     Stage::Applied
                 }
                 _ => Stage::Rejected,
             },
+            Command::Install { path, target, .. } => {
+                if self.install(path, version, target) {
+                    Stage::Applied
+                } else {
+                    Stage::Rejected
+                }
+            }
             _ => Stage::Rejected,
         };
         Ack { version, stage }
+    }
+
+    /// 当前控制代次的持久配置按路径覆写，以同一版本安全重放。
+    fn install(&mut self, path: String, version: Version, target: Option<SocketAddr>) -> bool {
+        if version.operation_id.is_nil()
+            || version.revision <= 0
+            || tunnel_protocol::validate_path(&path).is_err()
+            || target.is_some_and(|target| tunnel_protocol::validate_target(target).is_err())
+        {
+            return false;
+        }
+        if let Some((previous, previous_target)) = self.assignments.get(&path) {
+            if previous.revision >= version.revision {
+                return *previous == version && target == Some(*previous_target);
+            }
+        } else if target.is_some() && self.assignments.len() >= 4096 {
+            return false;
+        }
+        if let Some(target) = target {
+            self.assignments.insert(path, (version, target));
+        } else {
+            self.assignments.remove(&path);
+        }
+        true
     }
 
     fn prepare(&mut self, version: Version, target: SocketAddr, now: Instant) -> bool {

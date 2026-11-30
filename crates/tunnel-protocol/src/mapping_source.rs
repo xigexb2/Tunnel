@@ -1,4 +1,4 @@
-//! 委托映射经设备控制入口发布，字段范围在消息类型内固定。
+//! 保留旧设备的本地发布消息，网关解码后返回禁止写入。
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,10 @@ pub struct Publish {
     pub path: String,
     pub request_id: Uuid,
     pub expected_revision: i64,
-    pub edit: Edit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<Edit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 impl Publish {
@@ -37,7 +40,18 @@ impl Publish {
             path,
             request_id: Uuid::new_v4(),
             expected_revision,
-            edit,
+            edit: Some(edit),
+            enabled: None,
+        }
+    }
+
+    pub fn remove(path: String, expected_revision: i64) -> Self {
+        Self {
+            path,
+            request_id: Uuid::new_v4(),
+            expected_revision,
+            edit: None,
+            enabled: None,
         }
     }
 
@@ -47,7 +61,12 @@ impl Publish {
             !self.request_id.is_nil() && self.expected_revision >= 0,
             "映射配置基线无效"
         );
-        self.edit.validate()
+        if let Some(edit) = &self.edit {
+            edit.validate()?;
+        } else {
+            ensure!(self.enabled.is_none(), "撤除映射请求不能更改启停状态");
+        }
+        Ok(())
     }
 }
 

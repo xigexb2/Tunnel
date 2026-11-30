@@ -8,14 +8,22 @@ use tunnel_transport::Socket;
 use uuid::Uuid;
 
 pub struct Control {
+    pub peer_generation: u8,
+    pub profile: Option<std::sync::Arc<tunnel_protocol::device_profile::DeviceProfile>>,
     pub generation: Uuid,
+    pub managed: bool,
+    pub visits: Option<crate::VisitorLease>,
     pub commands: mpsc::Sender<Response>,
     pub certificate: String,
     pub identity_generation: i64,
     pub udp_session: bool,
     pub proxy_protocol: bool,
+    pub proxy_udp: bool,
     pub p2p: bool,
     pub snapshots: Option<mpsc::Sender<SnapshotExchange>>,
+    pub mapping_assignments: Option<std::collections::HashMap<String, i64>>,
+    pub mapping_updates: Option<std::sync::Arc<tokio::sync::Notify>>,
+    pub work_revision: bool,
     pub relay_protocols: Option<tunnel_protocol::relay_protocol::RelayProtocols>,
     pub relay_compression: Option<bool>,
 }
@@ -25,6 +33,7 @@ pub struct Pending {
     pub control_generation: Uuid,
     pub relay_protocol: Option<tunnel_protocol::relay_protocol::RelayProtocol>,
     pub relay_compression: Option<bool>,
+    pub revision: Option<tunnel_protocol::snapshot::WorkRevision>,
     pub ready: oneshot::Sender<Bound>,
 }
 
@@ -51,6 +60,7 @@ mod tests {
             control_generation: generation,
             relay_protocol: None,
             relay_compression: None,
+            revision: None,
             ready,
         };
         let mut device = Device {

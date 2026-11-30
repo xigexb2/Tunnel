@@ -40,14 +40,17 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
-                Ok((tcp, peer)) => {
+                Ok((mut tcp, peer)) => {
                     let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                     let routing = routing.clone();
                     tasks.spawn(async move {
                         let _permit = permit;
-                        let Ok(destination) = tcp.local_addr() else { return };
-                        let peer = IngressPeer { source: peer, destination, protocol: SecurityProtocol::Tcpmux };
-                        if let Err(error) = connect(tcp, peer, &routing).await {
+                        if let Err(error) = async {
+                            let actual_local_port = tcp.local_addr()?.port();
+                            let (source, destination) = routing.trusted_proxies.connection_addresses(&mut tcp, peer).await?;
+                            let peer = IngressPeer { source, destination, actual_local_port, protocol: SecurityProtocol::Tcpmux };
+                            connect(tcp, peer, &routing).await
+                        }.await {
                             tracing::debug!(%error, "TCPMUX 连接已结束");
                         }
                     });

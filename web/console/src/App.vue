@@ -7,11 +7,9 @@ import { useConsoleTheme } from './brand/useConsoleTheme'
 import TunnelMetrics from './TunnelMetrics.vue'
 import ProxyDiagnostics from './operations/ProxyDiagnostics.vue'
 import VisitorOperations from './operations/VisitorOperations.vue'
-import PrivateAccessKey from './operations/PrivateAccessKey.vue'
 import MappingApplyStatus from './operations/MappingApplyStatus.vue'
 import MappingRelayField from './operations/MappingRelayField.vue'
 import MappingCompressionField from './operations/MappingCompressionField.vue'
-import MappingOwnership from './operations/ownership/MappingOwnership.vue'
 import { mappingCompressionText, mappingRelayText } from './operations/mapping-fields'
 import NativePortField from './ingress/NativePortField.vue'
 import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
@@ -26,21 +24,28 @@ const ProtocolCatalog = defineAsyncComponent(() => import('./operations/Protocol
 const PublicIngress = defineAsyncComponent(() => import('./ingress/PublicIngress.vue'))
 const TrafficHistory = defineAsyncComponent(() => import('./history/TrafficHistory.vue'))
 const AuditHistory = defineAsyncComponent(() => import('./history/AuditHistory.vue'))
+const ConfigurationHistory = defineAsyncComponent(() => import('./history/configuration/ConfigurationHistory.vue'))
 const JobOperations = defineAsyncComponent(() => import('./history/JobOperations.vue'))
 const RotationCenter = defineAsyncComponent(() => import('./rotation/RotationCenter.vue'))
 const NotificationCenter = defineAsyncComponent(() => import('./notifications/NotificationCenter.vue'))
 const MappingPlan = defineAsyncComponent(() => import('./operations/MappingPlan.vue'))
 const ProjectWorkspace = defineAsyncComponent(() => import('./projects/ProjectWorkspace.vue'))
 const SshGatewayAccess = defineAsyncComponent(() => import('./operations/SshGatewayAccess.vue'))
+const AccountAdministration = defineAsyncComponent(() => import('./accounts/AccountAdministration.vue'))
+const DeviceAccessControl = defineAsyncComponent(() => import('./accounts/DeviceAccessControl.vue'))
+const DeviceRuntimeExtensions = defineAsyncComponent(() => import('./operations/extensions/DeviceRuntimeExtensions.vue'))
+const DeviceRuntimeDetails = defineAsyncComponent(() => import('./operations/extensions/DeviceRuntimeDetails.vue'))
+const DeviceLogs = defineAsyncComponent(() => import('./history/device-logs/DeviceLogs.vue'))
+const ActivityOverview = defineAsyncComponent(() => import('./overview/ActivityOverview.vue'))
 
 const {
   state, panel, rotationDevice, dialog, error, busy, loginForm, newAccount, filter,
-  credentials, privateKey, invite, change, canConfigure, isAdmin, titles, mapping, mappingProvider,
-  ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, detailMetrics, native,
+  credentials, invite, change, canConfigure, isAdmin, titles, mapping, mappingProvider,
+  ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, deviceAccess, deviceExtensions, deviceLog, deviceRuntime, detailMetrics, native,
   ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
   currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
-  options, label, refresh, selectPanel, selectProject, perform, login, logout, submit,
-  openMapping, rotatePrivateKey, removeMapping, retryMapping, toggle, openRotation,
+  options, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
+  openMapping, removeMapping, retryMapping, toggle, openRotation,
 } = useConsoleWorkspace()
 const consoleTheme = useConsoleTheme()
 </script>
@@ -76,6 +81,7 @@ const consoleTheme = useConsoleTheme()
       <aside>
         <div class="sidebar-brand"><BrandLogo /></div>
         <a-menu :selected-keys="[panel]" mode="inline" @select="selectPanel">
+          <a-menu-item key="overview">运行概览</a-menu-item>
           <a-menu-item key="mappings">穿透映射</a-menu-item>
           <a-menu-item key="public">公网域名与路由</a-menu-item>
           <a-menu-item key="visitors">访问者</a-menu-item>
@@ -87,6 +93,7 @@ const consoleTheme = useConsoleTheme()
           <a-menu-item key="diagnostics">代理诊断</a-menu-item>
           <a-menu-item key="traffic">历史流量</a-menu-item>
           <a-menu-item key="audit">审计记录</a-menu-item>
+          <a-menu-item key="configurationHistory">配置履历</a-menu-item>
           <a-menu-item v-if="isAdmin" key="jobs">任务调度</a-menu-item>
           <a-menu-item key="notifications">告警与通知</a-menu-item>
           <a-menu-item v-if="isAdmin" key="accounts">账号与权限</a-menu-item>
@@ -111,7 +118,11 @@ const consoleTheme = useConsoleTheme()
           </div>
           <a-alert v-if="error" :message="error" type="error" show-icon closable @close="error = ''" />
           <TunnelMetrics v-if="panel === 'mappings' || panel === 'diagnostics'" :status="state.status" />
-          <section v-if="panel === 'mappings'" class="table-panel">
+          <ActivityOverview v-if="panel === 'overview'" :status="state.status" :mappings="state.mappings" :devices="state.devices"
+            :observed-at="state.statusObservedAt" :request-ms="state.statusRequestMs" :refreshing="busy"
+            @refresh="perform(() => refresh(true))" @navigate="key => selectPanel({ key })" @mapping="mappingDetail = $event"
+            @failures="showConfigurationHistory({ phase: 'failed' })" />
+          <section v-else-if="panel === 'mappings'" class="table-panel">
             <div class="tools">
               <a-input-search v-model:value="filter" aria-label="筛选映射" placeholder="搜索名称、路径、端口或目标" allow-clear />
               <MappingPlan v-if="canConfigure" :mappings="visibleMappings" @applied="refresh(true)" />
@@ -125,12 +136,7 @@ const consoleTheme = useConsoleTheme()
                 </template>
               </vxe-column>
               <vxe-column field="kind" title="类型" width="82"><template #default="{ row }">{{ row.kind.toUpperCase() }}</template></vxe-column>
-              <vxe-column field="target" title="内网目标" min-width="150">
-                <template #default="{ row }">
-                  <div>{{ row.target }}</div>
-                  <a-tag v-if="row.config_source === 'local'" color="blue">提供端本地</a-tag>
-                </template>
-              </vxe-column>
+              <vxe-column field="target" title="内网目标" min-width="150" />
               <vxe-column title="设备" min-width="150">
                 <template #default="{ row }">{{ label(row.provider) }}{{ row.visitor ? ' / ' + label(row.visitor) : '' }}</template>
               </vxe-column>
@@ -150,8 +156,7 @@ const consoleTheme = useConsoleTheme()
               <vxe-column title="操作" min-width="225">
                 <template #default="{ row }">
                   <a-button type="link" @click="mappingDetail = row">详情</a-button>
-                  <a-button v-if="canConfigure" type="link" :disabled="busy || row.config_source === 'local' || ['pending', 'committed'].includes(row.config_state)"
-                    :title="row.config_source === 'local' ? '先在详情收回配置所有权' : undefined" @click="openMapping(row)">编辑</a-button>
+                  <a-button v-if="canConfigure" type="link" :disabled="busy || ['pending', 'committed'].includes(row.config_state)" @click="openMapping(row)">编辑</a-button>
                   <a-button v-if="canConfigure" type="link" :disabled="busy" @click="toggle(row)">{{ row.enabled ? '停用' : '启用' }}</a-button>
                   <a-button v-if="canConfigure" type="link" danger :disabled="busy" @click="removeMapping(row)">删除</a-button>
                 </template>
@@ -163,34 +168,39 @@ const consoleTheme = useConsoleTheme()
               <vxe-column field="label" title="设备名称" min-width="140" />
               <vxe-column field="id" title="设备 ID" min-width="220" show-overflow />
               <vxe-column title="角色" width="100"><template #default="{ row }">{{ row.role === 'provider' ? '提供端' : '访问端' }}</template></vxe-column>
-              <vxe-column title="连接" width="90"><template #default="{ row }"><a-tag :color="row.online ? 'green' : 'default'">{{ row.online ? '在线' : '离线' }}</a-tag></template></vxe-column>
+              <vxe-column title="连接" width="94"><template #default="{ row }">
+                <a-button type="link" :aria-label="`查看 ${row.label} 运行状态`" @click="deviceRuntime = row">
+                  <a-tag :color="row.online ? 'green' : undefined">{{ row.online ? '在线' : '离线' }}</a-tag>
+                </a-button>
+              </template></vxe-column>
               <vxe-column title="流量限速" width="120"><template #default="{ row }">
                 <a-button v-if="row.role === 'provider'" type="link" @click="deviceBandwidth = row">默认限速</a-button>
                 <span v-else>—</span>
               </template></vxe-column>
               <vxe-column title="证书" width="140"><template #default="{ row }"><a-button type="link" @click="openRotation(row)">轮换与记录</a-button></template></vxe-column>
+              <vxe-column title="接入" width="115"><template #default="{ row }"><a-button type="link" @click="deviceAccess = row">接入管理</a-button></template></vxe-column>
+              <vxe-column title="扩展" width="120"><template #default="{ row }"><a-button type="link" @click="deviceExtensions = row">插件与虚拟网络</a-button></template></vxe-column>
+              <vxe-column title="日志" width="96"><template #default="{ row }"><a-button type="link" @click="deviceLog = row">设备日志</a-button></template></vxe-column>
             </vxe-table>
           </section>
-          <VisitorOperations v-else-if="panel === 'visitors'" :can-configure="canConfigure" :devices="state.devices" :mappings="state.mappings" />
+          <VisitorOperations v-else-if="panel === 'visitors'" :can-configure="canConfigure" :devices="state.devices" :mappings="state.mappings"
+            @history="showConfigurationHistory" />
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" :can-configure="canConfigure" />
           <PortResources v-else-if="panel === 'ports' && isAdmin" :accounts="state.accounts" :native-enabled="Boolean(native)" />
           <SecurityGroups v-else-if="panel === 'security'" :can-configure="canConfigure" :mappings="state.mappings" />
           <ProtocolCatalog v-else-if="panel === 'protocols'" :is-admin="isAdmin" />
           <PublicIngress v-else-if="panel === 'public' && state.account" :account="state.account"
-            :accounts="state.accounts" :devices="state.devices" :can-configure="canConfigure" />
+            :accounts="state.accounts" :devices="state.devices" :can-configure="canConfigure" @history="showConfigurationHistory" />
           <TrafficHistory v-else-if="panel === 'traffic' && state.account" :account="state.account" :accounts="state.accounts" :devices="state.devices" />
           <AuditHistory v-else-if="panel === 'audit'" />
+          <ConfigurationHistory v-else-if="panel === 'configurationHistory'" :initial-filters="configurationFilters" />
           <JobOperations v-else-if="panel === 'jobs' && isAdmin" />
           <NotificationCenter v-else-if="panel === 'notifications'" :can-configure="canConfigure" :is-admin="isAdmin"
             :devices="state.devices" :mappings="state.mappings" />
           <RotationCenter v-else-if="panel === 'rotation'" :key="rotationDevice ?? 'rotation'" :devices="state.devices"
             :initial-device="rotationDevice" :can-configure="canConfigure" :is-admin="isAdmin" />
           <section v-else-if="panel === 'accounts' && isAdmin" class="table-panel">
-            <vxe-table :data="state.accounts" stripe :row-config="{ keyField: 'username' }">
-              <vxe-column field="username" title="账号" min-width="140" />
-              <vxe-column title="角色" width="140"><template #default="{ row }">{{ row.role === 'admin' ? '管理员' : row.role === 'operator' ? '操作员' : '只读' }}</template></vxe-column>
-              <vxe-column title="登录状态" width="150"><template #default="{ row }"><a-tag :color="row.must_change ? 'orange' : 'green'">{{ row.must_change ? '待首次改密' : '已启用' }}</a-tag></template></vxe-column>
-            </vxe-table>
+            <AccountAdministration :accounts="state.accounts" @changed="refresh(true)" />
             <SshGatewayAccess :accounts="state.accounts" />
           </section>
         </div>
@@ -198,28 +208,31 @@ const consoleTheme = useConsoleTheme()
     </div>
     <DeviceBandwidth v-if="deviceBandwidth" :key="deviceBandwidth.id" :device="deviceBandwidth"
       :can-configure="canConfigure" @close="deviceBandwidth = undefined" />
+    <DeviceAccessControl v-if="deviceAccess" :key="deviceAccess.id" :device="deviceAccess"
+      :can-configure="canConfigure" @close="deviceAccess = undefined" @changed="refresh(true)" />
+    <DeviceRuntimeExtensions v-if="deviceExtensions" :key="deviceExtensions.id" :device="deviceExtensions"
+      :can-configure="canConfigure" @close="deviceExtensions = undefined" @history="showConfigurationHistory" />
+    <DeviceLogs v-if="deviceLog" :key="deviceLog.id" :device="deviceLog" @close="deviceLog = undefined" />
+    <DeviceRuntimeDetails v-if="deviceRuntime" :key="deviceRuntime.id" :device="deviceRuntime"
+      @close="deviceRuntime = undefined" @logs="deviceLog = deviceRuntime; deviceRuntime = undefined" />
     <a-modal :open="mappingDetail !== undefined" :title="mappingDetail?.label ?? '映射详情'" :footer="null" @cancel="mappingDetail = undefined">
       <a-descriptions v-if="mappingDetail" :column="1" size="small" bordered>
         <a-descriptions-item label="外部入口">{{ mappingDetail.port == null ? mappingDetail.path : publicPort(mappingDetail.port) }}</a-descriptions-item>
         <a-descriptions-item label="内网目标">{{ mappingDetail.target }}</a-descriptions-item>
-        <a-descriptions-item v-if="mappingDetail.port == null && ['tcp', 'udp'].includes(mappingDetail.kind)" label="配置所有权">
-          <MappingOwnership :key="mappingDetail.path" :mapping="mappingDetail" :provider-label="label(mappingDetail.provider)"
-            :can-configure="canConfigure" :disabled="busy" @changed="refresh(true)" />
-          <a-button v-if="canConfigure && mappingDetail.enabled && mappingDetail.config_source === 'local'" danger type="link"
-            :disabled="busy" @click="toggle(mappingDetail, false)">紧急停用</a-button>
-        </a-descriptions-item>
         <a-descriptions-item label="工作中继">{{ mappingRelayText(mappingDetail) }}</a-descriptions-item>
         <a-descriptions-item label="中继压缩">{{ mappingCompressionText(mappingDetail) }}</a-descriptions-item>
         <a-descriptions-item label="配置生效">
           <MappingApplyStatus :config="mappingDetail" detail />
-          <a-button v-if="canConfigure && mappingDetail.config_source !== 'local' && mappingDetail.config_state === 'failed' && mappingDetail.desired_mapping" type="link"
+          <a-button type="link" @click="showConfigurationHistory({ kind: 'mapping', resource: mappingDetail.path })">配置履历</a-button>
+          <a-button v-if="canConfigure && mappingDetail.config_state === 'failed' && mappingDetail.desired_mapping" type="link"
             :disabled="busy" @click="openMapping(mappingDetail)">编辑并重试</a-button>
         </a-descriptions-item>
-        <a-descriptions-item v-if="mappingDetail.port != null && mappingDetail.kind === 'tcp'" label="PROXY protocol">
+        <a-descriptions-item v-if="mappingDetail.port != null && (mappingDetail.kind === 'tcp' || mappingDetail.kind === 'udp')" label="PROXY protocol">
           {{ mappingDetail.proxy_protocol ?? '关闭' }}
         </a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.port != null && (mappingDetail.kind === 'tcp' || mappingDetail.kind === 'udp')" label="负载组与健康检查">
           <NativeRouteBackends :key="mappingDetail.path" :mapping="mappingDetail" :devices="state.devices" :can-configure="canConfigure" />
+          <a-button type="link" @click="showConfigurationHistory({ kind: 'native_group', resource: mappingDetail.path })">负载组履历</a-button>
         </a-descriptions-item>
         <a-descriptions-item label="流量限速">
           <MappingBandwidth :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="canConfigure" />
@@ -239,32 +252,28 @@ const consoleTheme = useConsoleTheme()
         <a-descriptions-item label="累计建连 / 失败">{{ detailMetrics?.established ?? '0' }} / {{ detailMetrics?.failed ?? '0' }}</a-descriptions-item>
         <a-descriptions-item label="上行 / 下行字节">{{ detailMetrics?.upload ?? '0' }} / {{ detailMetrics?.download ?? '0' }}</a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.kind === 'udp' || mappingDetail.kind === 'sudp'" label="上行 / 下行数据报">{{ detailMetrics?.datagrams_up ?? '0' }} / {{ detailMetrics?.datagrams_down ?? '0' }}</a-descriptions-item>
-        <a-descriptions-item v-if="isPrivate(mappingDetail.kind)" label="访问密钥">
-          <a-button v-if="canConfigure" type="link" :disabled="busy" @click="rotatePrivateKey(mappingDetail)">轮换密钥</a-button>
-          <span v-else>由配置人员管理</span>
-        </a-descriptions-item>
       </a-descriptions>
     </a-modal>
     <a-modal :open="dialog !== null" :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '注册设备' : dialog === 'account' ? '新建账号' : '修改密码'" :confirm-loading="busy" ok-text="保存" @cancel="dialog = null" @ok="submit">
       <a-alert v-if="error" :message="error" type="error" show-icon />
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
-        <a-form-item label="名称" name="label"><a-input v-model:value="mapping.label" maxlength="60" /></a-form-item>
+        <a-form-item label="名称" name="label" html-for="mapping-label"><a-input id="mapping-label" v-model:value="mapping.label" maxlength="60" /></a-form-item>
         <a-form-item label="外部入口">
           <a-select aria-label="外部入口" v-model:value="ingress" :options="ingressOptions" :disabled="editingMapping" @change="selectIngress" />
         </a-form-item>
-        <a-form-item :label="ingress === 'wss' ? 'WSS 路径' : '映射标识'" name="path">
-          <a-input v-model:value="mapping.path" placeholder="/ssh" :readonly="editingMapping" />
+        <a-form-item :label="ingress === 'wss' ? 'WSS 路径' : '映射标识'" name="path" html-for="mapping-path">
+          <a-input id="mapping-path" v-model:value="mapping.path" placeholder="/ssh" :readonly="editingMapping" />
         </a-form-item>
-        <a-form-item label="业务类型" :extra="isPrivate(mapping.kind) ? '私有访问需要已授权的访问设备和密钥。' : undefined">
-          <a-select aria-label="业务类型" v-model:value="mapping.kind" :options="kindOptions" />
+        <a-form-item label="业务类型" html-for="mapping-kind" :extra="isPrivate(mapping.kind) ? '私有访问仅对已授权的访问设备开放。' : undefined">
+          <a-select id="mapping-kind" aria-label="业务类型" v-model:value="mapping.kind" :options="kindOptions" />
         </a-form-item>
-        <a-form-item label="提供端"><a-select aria-label="提供端" v-model:value="mapping.provider" :options="options('provider')" /></a-form-item>
+        <a-form-item label="提供端" html-for="mapping-provider"><a-select id="mapping-provider" aria-label="提供端" v-model:value="mapping.provider" :options="options('provider')" /></a-form-item>
         <MappingRelayField v-model="mapping.relay_protocol" :providers="[mappingProvider]" :disabled="busy" />
         <MappingCompressionField v-model="mapping.relay_compression" :providers="[mappingProvider]" :disabled="busy" />
-        <a-form-item v-if="ingress === 'wss'" label="访问端"><a-select aria-label="访问端" v-model:value="mapping.visitor" :options="options('visitor')" /></a-form-item>
+        <a-form-item v-if="ingress === 'wss'" label="访问端" html-for="mapping-visitor"><a-select id="mapping-visitor" aria-label="访问端" v-model:value="mapping.visitor" :options="options('visitor')" /></a-form-item>
         <NativePortField v-else v-model="mapping.port" :provider="mapping.provider" :kind="mapping.kind"
           :current-port="currentNativePort" :hint="portHint" />
-        <NativeProxyProtocolField v-if="ingress === 'native'" v-model="mapping.proxy_protocol" :available="mapping.kind === 'tcp'"
+        <NativeProxyProtocolField v-if="ingress === 'native'" v-model="mapping.proxy_protocol" :kind="mapping.kind"
           :original="originalNativeMapping" :disabled="busy" />
         <template v-if="ingress === 'native' && mapping.kind === 'udp'">
           <a-form-item label="UDP 转发策略">
@@ -279,7 +288,7 @@ const consoleTheme = useConsoleTheme()
             </a-form-item>
           </div>
         </template>
-        <a-form-item label="内网目标" name="target"><a-input v-model:value="mapping.target" placeholder="127.0.0.1:22" /></a-form-item>
+        <a-form-item label="内网目标" name="target" html-for="mapping-target"><a-input id="mapping-target" v-model:value="mapping.target" placeholder="127.0.0.1:22" /></a-form-item>
       </a-form>
       <a-form v-else-if="dialog === 'device'" :model="invite" layout="vertical" @finish="submit">
         <a-form-item label="设备名称"><a-input v-model:value="invite.label" maxlength="60" /></a-form-item>
@@ -299,6 +308,5 @@ const consoleTheme = useConsoleTheme()
       <p>将令牌保存到客户端上的临时文件，10 分钟内使用。</p>
       <a-input :value="credentials?.token" aria-label="一次性注册令牌" readonly />
     </a-modal>
-    <PrivateAccessKey v-model="privateKey" />
   </a-config-provider>
 </template>

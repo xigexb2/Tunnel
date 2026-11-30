@@ -24,7 +24,7 @@ const MAX_IDENTITY: u64 = 512 * 1024;
 const RELOAD_PERIOD: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
-pub(super) struct Generation {
+pub(in crate::public_ingress) struct Generation {
     pub config: Arc<ServerConfig>,
     pub expires_at: i64,
 }
@@ -41,13 +41,16 @@ impl ResolvesServerCert for DomainCertificate {
     }
 }
 
-pub(super) async fn load_initial(path: &Path) -> Result<Generation> {
+pub(in crate::public_ingress) async fn load_initial(path: &Path) -> Result<Generation> {
     let bytes = read(path).await.context("读取初始 HTTPS 业务证书")?;
     parse(bytes).await.context("初始 HTTPS 业务证书不可用")
 }
 
 /// 无效候选不影响当前有效证书。每次切换均替换完整配置引用
-pub(super) async fn reload(path: PathBuf, publish: watch::Sender<Generation>) -> Result<()> {
+pub(in crate::public_ingress) async fn reload(
+    path: PathBuf,
+    publish: watch::Sender<Generation>,
+) -> Result<()> {
     let mut ticks = interval(RELOAD_PERIOD);
     let mut observed = None;
     let mut last_unavailable = false;
@@ -122,7 +125,7 @@ fn build(bytes: &[u8]) -> Result<Generation> {
     let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(DomainCertificate(Arc::new(certificate))));
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Generation {
         config: Arc::new(config),
         expires_at,

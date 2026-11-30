@@ -35,7 +35,7 @@ function endpoint() {
 
 async function load() {
   const { signal } = lifetime
-  if (loading.value || signal.aborted || props.mapping.kind === 'xtcp') return
+  if (loading.value || signal.aborted) return
   loading.value = true
   loadError.value = ''
   try {
@@ -92,8 +92,8 @@ onUnmounted(() => lifetime.abort())
 </script>
 
 <template>
-  <span v-if="mapping.kind === 'xtcp'">XTCP 直连暂不支持限速</span>
-  <span v-else-if="loading" role="status">正在读取限速</span>
+  <span v-if="mapping.kind === 'xtcp'">直连限速由支持策略的提供端执行，旧版设备使用中继。</span>
+  <span v-if="loading" role="status">正在读取限速</span>
   <a-space v-else-if="loadError" wrap>
     <span role="alert">{{ loadError }}</span>
     <a-button type="link" size="small" @click="load">重试</a-button>

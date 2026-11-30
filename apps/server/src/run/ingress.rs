@@ -1,6 +1,9 @@
 //! 启动独立的访问、设备控制、中继和注册连接入口
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
+
+mod shared;
+pub(super) use shared::DeviceWebArgs;
 use std::{net::SocketAddr, ops::RangeInclusive, sync::Arc};
 use tokio::{net::TcpListener, sync::watch};
 use tunnel_gateway as gateway;
@@ -8,13 +11,52 @@ use tunnel_session as state;
 use tunnel_transport::TransportTokenGate;
 
 pub(super) struct IngressListeners {
-    pub(super) visitor: TcpListener,
-    pub(super) control: TcpListener,
-    pub(super) relay: TcpListener,
-    pub(super) enrollment: Option<TcpListener>,
+    visitor: TcpListener,
+    control: TcpListener,
+    relay: TcpListener,
+    enrollment: Option<TcpListener>,
+    device_web: Option<(TcpListener, gateway::WebHost)>,
 }
 
 impl IngressListeners {
+    pub(super) async fn bind(
+        visitor: SocketAddr,
+        control: SocketAddr,
+        relay: SocketAddr,
+        enrollment: Option<SocketAddr>,
+        shared: DeviceWebArgs,
+    ) -> Result<Self> {
+        let visitor = TcpListener::bind(visitor).await.context("绑定业务入口")?;
+        let control = TcpListener::bind(control).await.context("绑定控制入口")?;
+        let relay = TcpListener::bind(relay).await.context("绑定中继入口")?;
+        let enrollment = match enrollment {
+            Some(address) => Some(TcpListener::bind(address).await.context("绑定注册入口")?),
+            None => None,
+        };
+        let device_web = shared.bind().await?;
+        Ok(Self {
+            visitor,
+            control,
+            relay,
+            enrollment,
+            device_web,
+        })
+    }
+
+    pub(super) fn report(&self, admin: SocketAddr) -> Result<()> {
+        if let Some(enrollment) = &self.enrollment {
+            tracing::info!(enroll = %enrollment.local_addr()?, "注册入口已启动");
+        }
+        tracing::info!(
+            gateway = %self.visitor.local_addr()?,
+            control = %self.control.local_addr()?,
+            relay = %self.relay.local_addr()?,
+            %admin,
+            "服务已启动"
+        );
+        Ok(())
+    }
+
     pub(super) async fn run(
         self,
         state: Arc<state::State>,
@@ -39,8 +81,26 @@ impl IngressListeners {
                 None => std::future::pending().await,
             }
         };
+        let shared = async {
+            match self.device_web {
+                Some((listener, host)) => {
+                    gateway::run_with_hooks(
+                        listener,
+                        state.clone(),
+                        tls.clone(),
+                        Role::SharedWeb(host),
+                        p2p.clone(),
+                        token.clone(),
+                        hooks.clone(),
+                    )
+                    .await
+                }
+                None => std::future::pending().await,
+            }
+        };
         tokio::try_join!(
             registration,
+            shared,
             gateway::run_with_hooks(
                 self.control,
                 state.clone(),
@@ -64,9 +124,9 @@ impl IngressListeners {
                 state.clone(),
                 tls.clone(),
                 Role::Visit,
-                p2p,
+                p2p.clone(),
                 token.clone(),
-                hooks,
+                hooks.clone(),
             ),
         )
         .map(|_| ())
@@ -85,6 +145,36 @@ pub(super) fn dedicated_ports(endpoints: &[(&str, Option<SocketAddr>)]) -> Resul
         }
     }
     Ok(reserved.into_keys().collect())
+}
+
+pub(super) fn reserve_http3_port(
+    ports: &mut Vec<u16>,
+    http3: Option<SocketAddr>,
+    udp: [Option<SocketAddr>; 3],
+) -> Result<()> {
+    let Some(http3) = http3 else {
+        return Ok(());
+    };
+    let port = http3.port();
+    ensure!(port != 0, "HTTP/3 入口必须配置固定的非零端口");
+    ensure!(
+        udp.into_iter()
+            .flatten()
+            .all(|address| address.port() != port),
+        "HTTP/3 入口端口与其他专用 UDP 入口冲突"
+    );
+    if let Err(index) = ports.binary_search(&port) {
+        ports.insert(index, port);
+    }
+    Ok(())
+}
+
+pub(super) fn parse_native_ports(value: &str) -> Result<RangeInclusive<u16>> {
+    let (first, last) = value.split_once('-').unwrap_or((value, value));
+    let first: u16 = first.parse().context("起始端口无效")?;
+    let last: u16 = last.parse().context("结束端口无效")?;
+    ensure!(first > 0 && first <= last, "端口范围必须位于 1-65535");
+    Ok(first..=last)
 }
 
 pub(super) fn native_port_ranges(

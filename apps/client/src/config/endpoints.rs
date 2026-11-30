@@ -58,16 +58,6 @@ pub fn validate_enrollment_endpoint(endpoint: &str) -> Result<()> {
     Ok(())
 }
 
-/// 业务入口可通过 WSS 或 HTTPS 双流访问
-pub fn validate_gateway_endpoint(endpoint: &str) -> Result<()> {
-    let uri = endpoint_uri(endpoint)?;
-    ensure!(
-        matches!(uri.scheme_str(), Some("wss" | "https")) && uri.port_u16() != Some(0),
-        "业务入口需要 wss:// 或 https:// 主机[:端口]"
-    );
-    Ok(())
-}
-
 fn endpoint_uri(endpoint: &str) -> Result<Uri> {
     let uri: Uri = endpoint.parse().context("入口地址格式无效")?;
     let Some((_, address)) = endpoint.split_once("://") else {
@@ -94,12 +84,15 @@ pub fn ensure_separate_endpoints(first: &str, second: &str) -> Result<()> {
                 .trim_end_matches('.')
                 .eq_ignore_ascii_case(second.trim_end_matches('.'))
         });
-    let shared_web = first.scheme_str() == Some("ws") && second.scheme_str() == Some("ws");
+    let shared_web = matches!(
+        (first.scheme_str(), second.scheme_str()),
+        (Some("ws"), Some("ws")) | (Some("wss" | "https"), Some("wss" | "https"))
+    );
     ensure!(
         !same_host
             || first.port_u16().unwrap_or(443) != second.port_u16().unwrap_or(443)
             || shared_web,
-        "角色需要独立端口或按路径分流的 WS 内层 TLS 入口"
+        "角色需要独立端口或按路径分流的双向 TLS Web 入口"
     );
     Ok(())
 }

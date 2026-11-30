@@ -52,7 +52,13 @@ impl Database {
                 (true, false) => self.replace_mapping(&mut tx, owner, desired).await?,
                 (true, true) => self.replace_native_mapping(&mut tx, owner, desired).await?,
             }
-            self.record_mapping_write(&mut tx, owner, desired).await?;
+            let action = if previous.is_none() {
+                "batch_create"
+            } else {
+                "batch_update"
+            };
+            self.record_mapping_write(&mut tx, owner, desired, action)
+                .await?;
         }
         tx.commit().await?;
         Ok(keys)

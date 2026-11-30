@@ -35,6 +35,7 @@ pub async fn invite(
     let id = Uuid::new_v4().to_string();
     let token = pki::random_secret();
     let mut tx = db.pool.begin().await?;
+    db.lock_device_owner(&mut tx, owner).await?;
     sqlx::query(&db.sql("INSERT INTO devices (id,label,role) VALUES(?,?,?)"))
         .bind(&id)
         .bind(label)
@@ -65,7 +66,15 @@ pub async fn authorize(db: &Database, fingerprint: &str) -> Result<(Device, i64)
 impl Database {
     /// 读取正式身份的授权状态，区分凭据不可用和存储失败。
     pub async fn authorized_device(&self, fingerprint: &str) -> Result<Option<(Device, i64)>> {
-        let row = sqlx::query(&self.sql("SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? AND (i.device IS NULL OR i.fingerprint=c.fingerprint) AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)"))
+        let row = sqlx::query(&self.sql(concat!(
+            "SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id ",
+            "LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? ",
+            "AND (i.device IS NULL OR i.fingerprint=c.fingerprint) ",
+            "AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id) ",
+            "AND NOT EXISTS(SELECT 1 FROM device_access_state s WHERE s.device=d.id AND s.enabled=0) ",
+            "AND NOT EXISTS(SELECT 1 FROM device_owners o JOIN accounts a ON a.username=o.owner ",
+            "LEFT JOIN account_access_state s ON s.owner=a.username WHERE o.device=d.id AND (a.role='viewer' OR s.enabled=0))",
+        )))
             .bind(fingerprint).bind(pki::now()).fetch_optional(&self.pool).await?;
         row.map(|row| Ok((Device::from_row(&row)?, row.try_get("expires")?)))
             .transpose()
@@ -74,7 +83,17 @@ impl Database {
 
 /// 只为设备的候选证书开放控制客户端持钥确认。
 pub async fn authorize_control(db: &Database, fingerprint: &str) -> Result<(Device, i64)> {
-    let row = sqlx::query(&db.sql("SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? AND (i.device IS NULL OR i.fingerprint=c.fingerprint OR EXISTS(SELECT 1 FROM device_rotation_operations o WHERE o.device=d.id AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=i.generation AND o.status IN ('verifying','needs_attention'))) AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)"))
+    let row = sqlx::query(&db.sql(concat!(
+        "SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id ",
+        "LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? ",
+        "AND (i.device IS NULL OR i.fingerprint=c.fingerprint OR EXISTS(SELECT 1 FROM device_rotation_operations o ",
+        "WHERE o.device=d.id AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=i.generation ",
+        "AND o.status IN ('verifying','needs_attention'))) ",
+        "AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id) ",
+        "AND NOT EXISTS(SELECT 1 FROM device_access_state s WHERE s.device=d.id AND s.enabled=0) ",
+        "AND NOT EXISTS(SELECT 1 FROM device_owners o JOIN accounts a ON a.username=o.owner ",
+        "LEFT JOIN account_access_state s ON s.owner=a.username WHERE o.device=d.id AND (a.role='viewer' OR s.enabled=0))",
+    )))
         .bind(fingerprint).bind(pki::now()).fetch_one(&db.pool).await?;
     Ok((Device::from_row(&row)?, row.try_get("expires")?))
 }
@@ -96,6 +115,10 @@ pub async fn enroll_device(
     .bind(&hash)
     .fetch_one(&db.pool)
     .await?;
+    ensure!(
+        !db.device_admission_blocked(&device).await?,
+        "设备当前禁止接入"
+    );
     if let Some(cert) = existing(db, &device, &hash).await? {
         return Ok(cert);
     }

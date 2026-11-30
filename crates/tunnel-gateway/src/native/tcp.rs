@@ -3,10 +3,11 @@
 use super::Route;
 use crate::relay::{FlowQuota, lifetime};
 use anyhow::{Result, bail};
-use std::{sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Semaphore, watch},
+    task::JoinSet,
     time::{sleep, timeout},
 };
 use tunnel_protocol::Kind;
@@ -17,19 +18,26 @@ pub(super) async fn run(
     listener: TcpListener,
     mut route: watch::Receiver<Arc<Route>>,
     slots: Arc<Semaphore>,
+    trusted_proxies: crate::TrustedProxyPeers,
 ) {
+    let (shutdown, stopped) = watch::channel(());
+    let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
             biased;
-            changed = route.changed() => if changed.is_err() { return; },
+            changed = route.changed() => if changed.is_err() { break; },
+            Some(result) = tasks.join_next() => if let Err(error) = result {
+                tracing::error!(%error, "原生 TCP 会话任务异常退出");
+            },
             accepted = listener.accept() => match accepted {
                 Ok((tcp, peer)) => {
                     let current = route.borrow().clone();
-                    if !current.allows_peer(peer.ip(), SecurityProtocol::Tcp) { continue; }
                     let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };
-                    tokio::spawn(async move {
+                    let trusted = trusted_proxies.clone();
+                    let stopped = stopped.clone();
+                    tasks.spawn(async move {
                         let _permit = permit;
-                        if let Err(error) = forward(tcp, current).await {
+                        if let Err(error) = forward(tcp, current, peer, &trusted, stopped).await {
                             tracing::debug!(%error, "原生 TCP 转发已结束");
                         }
                     });
@@ -38,33 +46,47 @@ pub(super) async fn run(
                     tracing::warn!(%error, "原生 TCP 接入失败");
                     tokio::select! {
                         _ = sleep(Duration::from_millis(100)) => {},
-                        changed = route.changed() => if changed.is_err() { return; },
+                        changed = route.changed() => if changed.is_err() { break; },
                     }
                 }
             },
         }
     }
+    drop(listener);
+    drop(shutdown);
+    // 释放监听后等待这条入口上的会话关闭，确保管理响应只在原端口释放后返回。
+    while let Some(result) = tasks.join_next().await {
+        if let Err(error) = result {
+            tracing::error!(%error, "回收原生 TCP 会话失败");
+        }
+    }
 }
 
-async fn forward(tcp: TcpStream, route: Arc<Route>) -> Result<()> {
+async fn forward(
+    mut tcp: TcpStream,
+    route: Arc<Route>,
+    peer: SocketAddr,
+    trusted: &crate::TrustedProxyPeers,
+    mut stopped: watch::Receiver<()>,
+) -> Result<()> {
     let mut revoked = route.revoked.clone();
     tokio::select! {
         biased;
-        _ = revoked.changed() => Ok(()),
+        _ = stopped.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
+        _ = revoked.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
         result = async {
-            route.admit_user(tcp.peer_addr()?.ip()).await?;
+            let (source, destination) = trusted.connection_addresses(&mut tcp, peer).await?;
+            if !route.allows_peer(source.ip(), SecurityProtocol::Tcp) {
+                return Ok(());
+            }
+            route.admit_user(source.ip()).await?;
             let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
             if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
                 bail!(reason);
             }
             let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
             wire::tune_tcp(&tcp);
-            // 只使用已通过安全组检查的接入套接字地址。
-            let addresses = if route.mapping.proxy_protocol.is_some() {
-                Some((tcp.peer_addr()?, tcp.local_addr()?))
-            } else {
-                None
-            };
+            let addresses = route.mapping.proxy_protocol.map(|_| (source, destination));
             let (bound, member) = route.backends.dial(&route, Kind::Tcp, addresses, None).await
                 .inspect_err(|_| route.traffic.record_failed_attempt())?;
             let provider = route.backends.provider(&route, member);
@@ -83,7 +105,7 @@ async fn forward(tcp: TcpStream, route: Arc<Route>) -> Result<()> {
                 _ = bound.device_use.cancelled() => Ok(()),
                 result = timeout(
                     lifetime(bound.expires),
-                    wire::tcp_bridge_limited(bound.socket, tcp, bandwidth,
+                    wire::tcp_bridge_limited(bound.socket, &mut tcp, bandwidth,
                         |len| metrics.record(len, false, true),
                         |len| metrics.record(len, false, false),
                         |len, upload| quota.take(len, upload),

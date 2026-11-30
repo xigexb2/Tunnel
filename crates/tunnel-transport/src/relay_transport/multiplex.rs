@@ -18,24 +18,24 @@ use tokio::{
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 use yamux::{Config, Connection, Mode, Stream};
 
-const MAX_STREAMS: usize = 32;
+pub(super) const MAX_STREAMS: u8 = 32;
 const MAX_CARRIERS: usize = 8;
-const RECEIVE_WINDOW: usize = MAX_STREAMS * 256 * 1024;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 type Carrier = Connection<Compat<Box<dyn Io>>>;
 type Open = oneshot::Sender<yamux::Result<Stream>>;
 
-fn carrier(io: Box<dyn Io>, mode: Mode) -> Carrier {
+fn carrier(io: Box<dyn Io>, mode: Mode, max_streams: usize) -> Carrier {
     let mut config = Config::default();
     config
-        .set_max_num_streams(MAX_STREAMS)
-        .set_max_connection_receive_window(Some(RECEIVE_WINDOW));
+        .set_max_num_streams(max_streams)
+        .set_max_connection_receive_window(Some(max_streams * 256 * 1024));
     Connection::new(io.compat(), config, mode)
 }
 
 pub(super) struct MultiplexClient {
     peer: Mutex<Option<Peer>>,
     carriers: Arc<Semaphore>,
+    max_streams: usize,
 }
 
 struct Peer {
@@ -43,16 +43,15 @@ struct Peer {
     remaining: usize,
 }
 
-impl Default for MultiplexClient {
-    fn default() -> Self {
+impl MultiplexClient {
+    pub(super) fn new(max_streams: u8) -> Self {
         Self {
             peer: Mutex::new(None),
             carriers: Arc::new(Semaphore::new(MAX_CARRIERS)),
+            max_streams: usize::from(max_streams),
         }
     }
-}
 
-impl MultiplexClient {
     pub(super) async fn open(
         &self,
         dial: impl Future<Output = Result<Socket>> + Send,
@@ -74,8 +73,12 @@ impl MultiplexClient {
                     .clone()
                     .try_acquire_owned()
                     .context("工作中继复用承载已满")?;
-                let connection = carrier(dial.await?.into_relay_carrier()?, Mode::Client);
-                let (requests, pending) = mpsc::channel(MAX_STREAMS);
+                let connection = carrier(
+                    dial.await?.into_relay_carrier()?,
+                    Mode::Client,
+                    self.max_streams,
+                );
+                let (requests, pending) = mpsc::channel(self.max_streams);
                 tokio::spawn(async move {
                     let _permit = permit;
                     if let Err(error) = run_client(connection, pending).await {
@@ -84,7 +87,7 @@ impl MultiplexClient {
                 });
                 *current = Some(Peer {
                     requests: requests.clone(),
-                    remaining: MAX_STREAMS - 1,
+                    remaining: self.max_streams - 1,
                 });
                 requests
             }
@@ -184,7 +187,11 @@ pub struct MultiplexServer {
 impl MultiplexServer {
     pub fn new(socket: Socket) -> Result<Self> {
         Ok(Self {
-            connection: carrier(socket.into_relay_carrier()?, Mode::Server),
+            connection: carrier(
+                socket.into_relay_carrier()?,
+                Mode::Server,
+                usize::from(MAX_STREAMS),
+            ),
         })
     }
 

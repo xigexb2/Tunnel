@@ -19,6 +19,8 @@ struct Clock {
 struct State {
     deadline: Instant,
     stopped: bool,
+    renewal_confirmed: bool,
+    draining: bool,
 }
 
 impl Watchdog {
@@ -27,6 +29,8 @@ impl Watchdog {
             state: Mutex::new(State {
                 deadline,
                 stopped: false,
+                renewal_confirmed: true,
+                draining: false,
             }),
             changed: Condvar::new(),
         }));
@@ -57,17 +61,37 @@ impl Drop for Watchdog {
 }
 
 impl Handle {
+    pub(super) fn is_ready(&self) -> bool {
+        let state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.renewal_confirmed
+            && !state.draining
+            && !state.stopped
+            && state.deadline > Instant::now()
+    }
+
+    pub(super) fn renewal_lost(&self) {
+        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.renewal_confirmed = false;
+    }
+
+    pub(super) fn start_draining(&self) {
+        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.draining = true;
+    }
+
     pub(super) fn advance(&self, deadline: Instant) {
         let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
         // 到达本地截止点后，迟到的查询结果不能重新打开入口
         if state.deadline > Instant::now() {
             state.deadline = deadline;
+            state.renewal_confirmed = true;
             self.0.changed.notify_one();
         }
     }
 
     pub(super) fn invalidate(&self) {
         let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.renewal_confirmed = false;
         state.deadline = Instant::now();
         self.0.changed.notify_one();
     }

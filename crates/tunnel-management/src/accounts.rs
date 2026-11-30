@@ -114,12 +114,12 @@ pub(super) async fn session_account(
 ) -> Result<Account, ApiError> {
     let rejected = || ApiError(StatusCode::UNAUTHORIZED, "请登录管理后台");
     let key = session(headers).ok_or_else(rejected)?;
-    let username = {
+    let (username, revision) = {
         let sessions = state.sessions.lock().await;
         sessions
             .get(&pki::fingerprint(key.as_bytes()))
             .filter(|session| session.expires > Instant::now())
-            .map(|session| session.username.clone())
+            .map(|session| (session.username.clone(), session.revision))
             .ok_or_else(rejected)?
     };
     state
@@ -127,6 +127,7 @@ pub(super) async fn session_account(
         .account(&username)
         .await
         .map_err(failure)?
+        .filter(|account| account.enabled && account.revision == revision)
         .ok_or_else(rejected)
 }
 
@@ -134,7 +135,7 @@ pub(super) fn check_permission(
     account: Account,
     permission: Permission,
 ) -> Result<Account, ApiError> {
-    if !allows(&account.role, account.must_change, permission) {
+    if !account.enabled || !allows(&account.role, account.must_change, permission) {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             if account.must_change {
@@ -162,7 +163,7 @@ pub(super) async fn login(
         ApiError(StatusCode::TOO_MANY_REQUESTS, "请稍后重试")
     })?;
     let account = state.db.account(&input.username).await.map_err(failure)?;
-    let Some(account) = account else {
+    let Some(account) = account.filter(|account| account.enabled) else {
         state
             .history
             .login(&input.username, "", peer, "invalid_credentials");
@@ -205,6 +206,7 @@ pub(super) async fn login(
         pki::fingerprint(key.as_bytes()),
         LoginSession {
             username: account.username.clone(),
+            revision: account.revision,
             expires: Instant::now() + Duration::from_secs(3600),
         },
     );
@@ -252,8 +254,7 @@ pub(super) async fn change_password(
         .login_gate
         .try_acquire()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "请稍后重试"))?;
-    let current = account.password;
-    let check = current.clone();
+    let check = account.password.clone();
     let new = tokio::task::spawn_blocking(move || {
         anyhow::ensure!(verify(&check, &input.current), "当前密码不正确");
         hash(&input.password)
@@ -263,7 +264,7 @@ pub(super) async fn change_password(
     .map_err(failure)?;
     let affected = state
         .db
-        .change_password(&account.username, &current, &new)
+        .change_password(&account, &new)
         .await
         .map_err(failure)?;
     if !affected {
@@ -313,6 +314,6 @@ pub(super) async fn create_account(
         .await
         .map_err(failure)?;
     Ok(Json(
-        json!({"username": input.username,"role": input.role,"must_change": true}),
+        json!({"username": input.username,"role": input.role,"must_change": true,"enabled":true,"revision":"0"}),
     ))
 }

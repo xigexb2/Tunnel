@@ -46,6 +46,11 @@ pub(super) async fn connect(
         };
         let mut config = (**connector.tls.config()).clone();
         config.alpn_protocols = vec![
+            control_auth::XTCP_RETRY_TLS_ALPN.to_vec(),
+            control_auth::MAPPING_ASSIGNMENT_TLS_ALPN.to_vec(),
+            control_auth::DEVICE_LOG_TLS_ALPN.to_vec(),
+            control_auth::MANAGED_P2P_TLS_ALPN.to_vec(),
+            control_auth::REVISION_TLS_ALPN.to_vec(),
             control_auth::POLICY_TLS_ALPN.to_vec(),
             control_auth::TLS_ALPN.to_vec(),
         ];
@@ -53,7 +58,15 @@ pub(super) async fn connect(
             .connect(name, carrier)
             .await?;
         let alpn = tls.get_ref().1.alpn_protocol();
-        if alpn != Some(control_auth::POLICY_TLS_ALPN) {
+        let policy_capable = [
+            control_auth::XTCP_RETRY_TLS_ALPN,
+            control_auth::MAPPING_ASSIGNMENT_TLS_ALPN,
+            control_auth::DEVICE_LOG_TLS_ALPN,
+            control_auth::MANAGED_P2P_TLS_ALPN,
+            control_auth::REVISION_TLS_ALPN,
+            control_auth::POLICY_TLS_ALPN,
+        ];
+        if alpn.is_none_or(|protocol| !policy_capable.contains(&protocol)) {
             ensure!(
                 alpn == Some(control_auth::TLS_ALPN),
                 "未协商原生控制 TLS 应用协议"
@@ -103,6 +116,7 @@ async fn negotiate(
             authorization: connector.token.header().to_str()?.to_owned(),
             oidc_access,
             capabilities,
+            profile: None,
         },
     )
     .await?;

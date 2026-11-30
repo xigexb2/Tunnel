@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Modal, message } from 'ant-design-vue'
+import { Checkbox, Modal, Switch, message } from 'ant-design-vue'
 import type { Device, Mapping } from '../api'
-import { exportVisitors, listVisitors, removeVisitor, saveVisitor, type VisitorAccess, type VisitorDraft } from './api'
+import type { ConfigurationFilters } from '../history/configuration/api'
+import { listVisitors, removeVisitor, saveVisitor, type VisitorAccess, type VisitorDraft, type XtcpRetry } from './api'
 import PrivateGrants from './PrivateGrants.vue'
 
 const props = defineProps<{ canConfigure: boolean; devices: Device[]; mappings: Mapping[] }>()
+const emit = defineEmits<{ history: [filters: ConfigurationFilters] }>()
 const rows = ref<VisitorAccess[]>([])
 const filter = ref('')
 const busy = ref(false)
@@ -13,8 +15,28 @@ const error = ref('')
 const formError = ref('')
 const dialog = ref(false)
 const editing = ref(false)
-const exportDevice = ref<string>()
-const draft = reactive<VisitorDraft>({ path: '', device: '', enabled: true, listen: null })
+const draft = reactive<VisitorDraft>({ path: '', device: '', enabled: true, listen: null, gateway_endpoint: null })
+const defaults = { direct_timeout_ms: 3000, min_retry_interval_seconds: 15, max_retries_per_hour: 8 }
+const retry = ref<{ [Field in keyof XtcpRetry]: number | null }>({ ...defaults })
+const customRetry = ref(false)
+const isXtcp = computed(() => props.mappings.some(mapping => mapping.path === draft.path && mapping.kind === 'xtcp'))
+const retryFields = [
+  { key: 'direct_timeout_ms', label: '单次直连超时（毫秒）', min: 100, max: 3000 },
+  { key: 'min_retry_interval_seconds', label: '最短恢复探测间隔（秒）', min: 1, max: 3600 },
+  { key: 'max_retries_per_hour', label: '每小时最多恢复探测次数', min: 1, max: 60 },
+] as const
+const listenInput = computed({
+  get: () => draft.listen ?? '',
+  set: (value: string) => { draft.listen = value || null },
+})
+const gatewayInput = computed({
+  get: () => draft.gateway_endpoint ?? '',
+  set: (value: string) => { draft.gateway_endpoint = value || null },
+})
+const enabledInput = computed({
+  get: () => draft.enabled,
+  set: (value: boolean) => { draft.enabled = value },
+})
 const visitors = computed(() => props.devices.filter(device => device.role === 'visitor')
   .map(device => ({ value: device.id, label: device.label })))
 const routes = computed(() => props.mappings.filter(mapping => mapping.port == null)
@@ -22,7 +44,7 @@ const routes = computed(() => props.mappings.filter(mapping => mapping.port == n
 const names = computed(() => new Map(props.devices.map(device => [device.id, device.label])))
 const visible = computed(() => {
   const term = filter.value.trim().toLowerCase()
-  return rows.value.filter(row => [row.path, row.label, names.value.get(row.device) ?? '', row.listen ?? '']
+  return rows.value.filter(row => [row.path, row.label, names.value.get(row.device) ?? '', row.listen ?? '', row.gateway_endpoint ?? '']
     .some(value => value.toLowerCase().includes(term)))
 })
 
@@ -47,8 +69,11 @@ async function run(action: () => Promise<void>, inForm = false) {
 function open(row?: VisitorAccess) {
   editing.value = row !== undefined
   Object.assign(draft, {
-    path: row?.path ?? '', device: row?.device ?? '', enabled: row?.enabled ?? true, listen: row?.listen ?? null,
+    path: row?.path ?? '', device: row?.device ?? '', enabled: row?.enabled ?? true,
+    listen: row?.listen ?? null, gateway_endpoint: row?.gateway_endpoint ?? null,
   })
+  customRetry.value = row?.xtcp_retry != null
+  retry.value = { ...(row?.xtcp_retry ?? defaults) }
   formError.value = ''
   dialog.value = true
 }
@@ -56,7 +81,20 @@ function open(row?: VisitorAccess) {
 function save() {
   return run(async () => {
     if (!draft.path || !draft.device) throw new Error('请选择映射和访问设备')
-    await saveVisitor({ ...draft, listen: draft.listen?.trim() || null })
+    const listen = draft.listen?.trim() || null
+    const gateway_endpoint = draft.gateway_endpoint?.trim() || null
+    if (Boolean(listen) !== Boolean(gateway_endpoint)) throw new Error('请同时填写访问端监听地址和网关业务入口')
+    let xtcp_retry: XtcpRetry | null = null
+    if (isXtcp.value && customRetry.value) {
+      for (const field of retryFields) {
+        const value = retry.value[field.key]
+        if (value === null || !Number.isInteger(value) || value < field.min || value > field.max) {
+          throw new Error(`${field.label}须为 ${field.min} 至 ${field.max} 的整数`)
+        }
+      }
+      xtcp_retry = retry.value as XtcpRetry
+    }
+    await saveVisitor({ ...draft, listen, gateway_endpoint, xtcp_retry })
     dialog.value = false
     message.success('访问授权已保存')
     await reload()
@@ -69,27 +107,14 @@ function revoke(row: VisitorAccess) {
     content: `该设备将无法连接 ${row.path}，已建立的会话也会结束。`,
     okText: '撤销授权', okType: 'danger',
     onOk: () => run(async () => {
-      if (row.primary) await saveVisitor({ path: row.path, device: row.device, listen: row.listen, enabled: false })
+      if (row.primary) await saveVisitor({
+        path: row.path, device: row.device, listen: row.listen, gateway_endpoint: row.gateway_endpoint, enabled: false,
+        xtcp_retry: row.xtcp_retry,
+      })
       else await removeVisitor(row)
       await reload()
       message.success('访问授权已撤销')
     }),
-  })
-}
-
-function download() {
-  const device = exportDevice.value
-  if (!device) return
-  return run(async () => {
-    const data = await exportVisitors(device)
-    if (!data.visitors.length) throw new Error('先为设备设置至少一个本地监听地址')
-    const file = new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' })
-    const url = URL.createObjectURL(file)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'visitors.json'
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
   })
 }
 
@@ -102,11 +127,6 @@ onMounted(() => run(reload))
       <a-input-search v-model:value="filter" aria-label="搜索访问者" placeholder="搜索映射、设备或监听地址" allow-clear />
       <a-button :loading="busy" @click="run(reload)">刷新</a-button>
       <a-button v-if="canConfigure" type="primary" :disabled="busy || !routes.length || !visitors.length" @click="open()">添加访问授权</a-button>
-    </div>
-    <div class="tools export-tools">
-      <a-select v-model:value="exportDevice" :options="visitors" aria-label="导出配置的设备" placeholder="选择访问设备" allow-clear />
-      <a-button :disabled="!exportDevice || busy" @click="download">下载配置片段</a-button>
-      <span>将片段放在客户端配置目录并加入主配置的 includes 列表。</span>
     </div>
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <vxe-table :data="visible" :loading="busy" stripe empty-text="暂无访问授权">
@@ -122,6 +142,9 @@ onMounted(() => run(reload))
       <vxe-column title="本地监听" min-width="155">
         <template #default="{ row }">{{ row.listen ?? '未配置' }}</template>
       </vxe-column>
+      <vxe-column title="网关业务入口" min-width="175" show-overflow>
+        <template #default="{ row }">{{ row.gateway_endpoint ?? '未配置' }}</template>
+      </vxe-column>
       <vxe-column title="状态" min-width="130">
         <template #default="{ row }">
           <a-tag :color="row.enabled && row.mapping_enabled ? 'green' : 'default'">
@@ -129,14 +152,15 @@ onMounted(() => run(reload))
           </a-tag>
         </template>
       </vxe-column>
-      <vxe-column v-if="canConfigure" title="操作" min-width="150">
+      <vxe-column title="操作" min-width="200">
         <template #default="{ row }">
-          <a-button type="link" :disabled="busy" @click="open(row)">编辑</a-button>
-          <a-button v-if="row.enabled || !row.primary" type="link" danger :disabled="busy" @click="revoke(row)">撤销</a-button>
+          <a-button v-if="canConfigure" type="link" :disabled="busy" @click="open(row)">编辑</a-button>
+          <a-button v-if="canConfigure && (row.enabled || !row.primary)" type="link" danger :disabled="busy" @click="revoke(row)">撤销</a-button>
+          <a-button type="link" @click="emit('history', { kind: 'visitor', resource: row.path, device: row.device })">配置履历</a-button>
         </template>
       </vxe-column>
     </vxe-table>
-    <a-modal v-model:open="dialog" :title="editing ? '编辑访问授权' : '添加访问授权'" :confirm-loading="busy" @ok="save">
+    <a-modal v-model:open="dialog" :title="editing ? '编辑访问授权' : '添加访问授权'" :confirm-loading="busy" ok-text="保存访问配置" @ok="save">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" :model="draft" @finish="save">
         <a-form-item label="映射" name="path" required>
@@ -145,10 +169,22 @@ onMounted(() => run(reload))
         <a-form-item label="访问设备" name="device" required>
           <a-select v-model:value="draft.device" :options="visitors" :disabled="editing" placeholder="选择访问设备" />
         </a-form-item>
-        <a-form-item label="本地监听地址" name="listen" extra="回环地址与端口。配置片段只包含填写了此地址的授权。">
-          <a-input :value="draft.listen ?? ''" placeholder="127.0.0.1:18080" @update:value="draft.listen = $event || null" />
+        <a-form-item label="访问端监听地址" name="listen" html-for="visitor-listen" extra="填写访问设备上的回环地址和端口。">
+          <a-input id="visitor-listen" v-model:value="listenInput" placeholder="127.0.0.1:18080" />
         </a-form-item>
-        <a-form-item label="允许访问" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
+        <a-form-item label="网关业务入口" name="gateway_endpoint" html-for="visitor-gateway" extra="填写访问设备可连接的 WSS 地址。">
+          <a-input id="visitor-gateway" v-model:value="gatewayInput" placeholder="wss://gateway.example.com:8989" />
+        </a-form-item>
+        <a-form-item label="允许访问" name="enabled" html-for="visitor-enabled"><Switch id="visitor-enabled" v-model:checked="enabledInput" /></a-form-item>
+        <template v-if="isXtcp">
+          <a-form-item label="XTCP 直连恢复" extra="每小时上限只计算直连失败后的恢复探测。">
+            <Checkbox v-model:checked="customRetry">自定义直连超时与恢复探测</Checkbox>
+            <p v-if="!customRetry" class="retry-default">直连超时 3000 毫秒，最短探测间隔 15 秒，每小时最多探测 8 次。</p>
+          </a-form-item>
+          <a-form-item v-for="field in customRetry ? retryFields : []" :key="field.key" :label="field.label" :html-for="`xtcp-${field.key}`">
+            <a-input-number :id="`xtcp-${field.key}`" v-model:value="retry[field.key]" :min="field.min" :max="field.max" :precision="0" />
+          </a-form-item>
+        </template>
       </a-form>
     </a-modal>
     <PrivateGrants :can-configure="canConfigure" :devices="devices" :mappings="mappings" />
@@ -156,7 +192,7 @@ onMounted(() => run(reload))
 </template>
 
 <style scoped>
-.visitors-tools, .export-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 0.625rem; }
-.visitors-tools :deep(.ant-input-search), .export-tools :deep(.ant-select) { width: min(100%, 20rem); }
-.export-tools span { font-size: 0.875rem; }
+.visitors-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 0.625rem; }
+.visitors-tools :deep(.ant-input-search) { width: min(100%, 20rem); }
+.retry-default { margin: 4px 0 0; color: var(--console-muted); }
 </style>

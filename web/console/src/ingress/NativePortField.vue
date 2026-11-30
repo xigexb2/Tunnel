@@ -11,10 +11,12 @@ const manual = ref(false)
 const reload = ref(0)
 
 const options = computed(() => {
-  const available = choices.value?.ports.map(row => ({ value: row.port, label: `${row.port} · ${row.group_name}` })) ?? []
+  const available = choices.value?.ports
+    .filter(row => row.port !== props.currentPort)
+    .map(row => ({ value: row.port, label: `${row.port} · ${row.group_name}` })) ?? []
   return props.currentPort == null
     ? available
-    : [{ value: props.currentPort, label: `${props.currentPort} · 当前监听端口` }, ...available]
+    : [{ value: props.currentPort, label: `${props.currentPort} · 当前配置端口` }, ...available]
 })
 
 watch(() => [props.provider, props.kind, reload.value] as const, ([provider, kind], _, onCleanup) => {

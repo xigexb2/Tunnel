@@ -7,10 +7,13 @@ use uuid::Uuid;
 pub const CAPABILITY_HEADER: &str = "x-xigexb-p2p";
 /// 单次 XTCP 信令支持发布附加候选地址。
 pub const CANDIDATES_HEADER: &str = "x-xigexb-p2p-candidates";
+pub const MANAGED_HEADER: &str = "x-xigexb-p2p-managed";
 /// 在访问方的直连协商连接上协商流量自报能力。
 pub const TRAFFIC_HEADER: &str = "x-xigexb-p2p-traffic";
 /// 用同一连接标识关联直连尝试与它的中继请求。
 pub const ATTEMPT_HEADER: &str = "x-xigexb-p2p-attempt";
+/// 访问端因重试限额直接进入同一授权映射的中继。
+pub const BACKOFF_HEADER: &str = "x-xigexb-p2p-backoff";
 /// 访问方支持在提交后确认最终直连选择。
 pub const PATH_SELECTION_HEADER: &str = "x-xigexb-p2p-path-selection";
 pub const TRAFFIC_INTERVAL: Duration = Duration::from_secs(15);
@@ -20,6 +23,46 @@ pub const NEGOTIATION_BUDGET: Duration = Duration::from_secs(3);
 pub const PATH_SELECTION_TIMEOUT: Duration = Duration::from_secs(2);
 pub const LEASE_SECONDS: i64 = 30;
 pub const SESSION_SECONDS: i64 = 3600;
+
+#[derive(Clone, Copy, Debug)]
+pub enum BackoffReason {
+    Cooldown,
+    RetryBudget,
+}
+
+impl BackoffReason {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Cooldown => "cooldown",
+            Self::RetryBudget => "retry_budget",
+        }
+    }
+
+    pub fn from_header(value: &[u8]) -> Option<Self> {
+        match value {
+            b"cooldown" => Some(Self::Cooldown),
+            b"retry_budget" => Some(Self::RetryBudget),
+            _ => None,
+        }
+    }
+}
+/// 网关签发本端证书，并在认证信令上公布对端叶证书的唯一指纹。
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ManagedPeer {
+    pub access_id: Uuid,
+    pub address: SocketAddr,
+    pub report: CandidateReport,
+    pub root: Vec<u8>,
+    pub certificate: Vec<u8>,
+    pub peer_fingerprint: String,
+    pub policy: Option<BandwidthPolicy>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct BandwidthPolicy {
+    pub mapping: String,
+    pub limits: crate::bandwidth::BandwidthLimits,
+}
 
 /// 限定每端最多一条 STUN 结果与一条显式辅助地址。
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]

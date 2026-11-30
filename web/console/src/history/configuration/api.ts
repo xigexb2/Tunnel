@@ -1,0 +1,37 @@
+import { api } from '../../api'
+
+export type ConfigurationKind = 'mapping' | 'visitor' | 'device_runtime' | 'native_group' | 'public_route'
+export type ConfigurationPhase = 'persisted' | 'dispatched' | 'prepared' | 'committed' | 'applied'
+  | 'platform_applied' | 'failed' | 'superseded'
+
+export type ConfigurationFilters = {
+  kind?: ConfigurationKind
+  resource?: string
+  device?: string
+  operation_id?: string
+  phase?: ConfigurationPhase
+}
+
+export type ConfigurationEvent = {
+  operation_id: string
+  owner: string
+  kind: string
+  resource: string
+  device: string | null
+  action: string
+  revision: string | number
+  phase: string
+  session: string | null
+  result: string | null
+  at: number
+}
+
+export type ConfigurationPage = { items: ConfigurationEvent[]; total: number; page: number; page_size: number }
+
+export function loadConfigurationHistory(filters: ConfigurationFilters, page: number, size: number, signal: AbortSignal) {
+  const query = new URLSearchParams({ page: String(page), page_size: String(size) })
+  for (const [key, value] of Object.entries(filters)) {
+    if (value?.trim()) query.set(key, value.trim())
+  }
+  return api<ConfigurationPage>('/history/configuration?' + query, 'GET', undefined, signal)
+}

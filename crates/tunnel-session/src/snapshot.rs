@@ -14,13 +14,34 @@ pub struct SnapshotExchange {
 #[derive(Debug)]
 pub enum SnapshotError {
     Offline,
-    Unsupported,
+    Unsupported(Uuid),
     Replaced,
     Unconfirmed,
-    Rejected,
+    Rejected(Uuid),
 }
 
 impl State {
+    pub async fn wake_mapping_provider(&self, provider: &str) {
+        if let Some(updates) = self
+            .controls
+            .lock()
+            .await
+            .get(provider)
+            .and_then(|control| control.mapping_updates.as_ref())
+        {
+            updates.notify_one();
+        }
+    }
+
+    pub async fn snapshot_generation(&self, provider: &str) -> Result<Uuid, SnapshotError> {
+        let controls = self.controls.lock().await;
+        let control = controls.get(provider).ok_or(SnapshotError::Offline)?;
+        if !control.managed || control.snapshots.is_none() {
+            return Err(SnapshotError::Unsupported(control.generation));
+        }
+        Ok(control.generation)
+    }
+
     pub async fn verify_snapshot_generation(&self, provider: &str, generation: Uuid) -> bool {
         self.controls
             .lock()
@@ -46,9 +67,11 @@ impl State {
                 control
                     .snapshots
                     .clone()
-                    .ok_or(SnapshotError::Unsupported)?,
+                    .ok_or(SnapshotError::Unsupported(control.generation))?,
             )
         };
+        let version = command.version();
+        let expected = command.expected_stage();
         let (reply, incoming) = oneshot::channel();
         let ack = timeout(Duration::from_secs(5), async {
             sender
@@ -64,12 +87,12 @@ impl State {
         if !self.verify_snapshot_generation(provider, current).await {
             return Err(SnapshotError::Replaced);
         }
-        if ack.version != command.version() {
+        if ack.version != version {
             return Err(SnapshotError::Unconfirmed);
         }
         match ack.stage {
-            Stage::Rejected => Err(SnapshotError::Rejected),
-            stage if stage == command.expected_stage() => Ok(current),
+            Stage::Rejected => Err(SnapshotError::Rejected(current)),
+            stage if stage == expected => Ok(current),
             _ => Err(SnapshotError::Unconfirmed),
         }
     }

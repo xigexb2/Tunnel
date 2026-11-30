@@ -2,7 +2,7 @@
 
 use super::private_access::VisitRequest;
 use super::visitors::{VisitOptions, VisitRevision, visit};
-use super::{Role, ServerHooks};
+use super::{Role, ServerHooks, WebHost};
 use anyhow::{Context, Result, bail, ensure};
 use h2::{
     RecvStream,
@@ -49,6 +49,8 @@ pub(super) struct SessionOrigin<'a> {
     pub(super) server_expires: i64,
     pub(super) token: &'a wire::TransportTokenGate,
     pub(super) hooks: &'a ServerHooks,
+    pub(super) web_host: Option<&'a WebHost>,
+    pub(super) outer_path: Option<&'a str>,
 }
 
 pub(super) async fn serve(
@@ -89,9 +91,8 @@ pub(super) async fn serve(
     let active = async {
         let mut socket = socket;
         let request = match timeout(FRAME_TIMEOUT, wire::receive(&mut socket)).await?? {
-            WireRequest::Visit { kind } => VisitRequest::Public(kind),
-            WireRequest::VisitPrivate { kind, secret } => VisitRequest::Private { kind, secret },
-            _ => bail!("HTTP 双流只支持中继访问请求"),
+            WireRequest::VisitManaged { kind, grant } => VisitRequest { kind, grant },
+            _ => bail!("HTTP 双流需要服务端分配的托管租约"),
         };
         visit(
             state,
@@ -102,11 +103,13 @@ pub(super) async fn serve(
                 request,
                 hooks: origin.hooks,
                 expires,
+                certificate: &origin.fingerprint,
                 device_use: origin.device_use.clone(),
                 udp_session: true,
                 source: origin.source,
                 local_port: origin.local_port,
                 fallback: None,
+                p2p_backoff: None,
                 expected: Some(expected),
             },
         )
@@ -268,6 +271,10 @@ fn authorize(
     if request.version() != Version::HTTP_2
         || request.uri().scheme_str() != Some("https")
         || request.uri().query().is_some()
+        || origin
+            .web_host
+            .is_some_and(|host| !host.accepts(request.uri(), request.headers()))
+        || origin.outer_path.is_some_and(|outer| outer != path)
         || !Role::Visit.allows(path)
         || device.role != "visitor"
         || !origin.token.authorizes(request.headers())

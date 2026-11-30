@@ -12,7 +12,7 @@ use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_session::State;
-use tunnel_storage::device_rotation::{DeviceRotationError, RotationAction};
+use tunnel_storage::{DeviceRotationError, RotationAction};
 use uuid::Uuid;
 
 pub(super) fn router() -> Router<Arc<State>> {

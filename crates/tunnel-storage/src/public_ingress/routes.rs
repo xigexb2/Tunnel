@@ -1,5 +1,6 @@
 //! 公共路由按域名、协议、规范路径和用户选择，写入受乐观代次约束
 
+use super::history::PublicRouteChange;
 use super::{PublicKind, PublicRoute, PublicRouteConfig};
 use crate::{Database, row};
 use anyhow::{Context, Result, ensure};
@@ -44,6 +45,24 @@ impl Database {
         )).bind(owner).bind(id).fetch_optional(&self.pool).await?)
     }
 
+    /// 查询当前需要公网专用监听的业务类型，结果最多三项。
+    pub async fn enabled_public_kinds(&self) -> Result<Vec<PublicKind>> {
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT kind FROM public_routes WHERE enabled=1 ORDER BY kind",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        kinds
+            .iter()
+            .map(|kind| match kind.as_str() {
+                "http" => Ok(PublicKind::Http),
+                "https" => Ok(PublicKind::Https),
+                "tcpmux" => Ok(PublicKind::Tcpmux),
+                _ => anyhow::bail!("未知的公网业务类型 {kind}"),
+            })
+            .collect()
+    }
+
     /// 按主键分页扫描启用的路由，避免调度器一次读取全部账号的配置。
     pub async fn public_routes_for_health(&self, after_id: &str) -> Result<Vec<PublicRoute>> {
         Ok(sqlx::query_as(&self.sql(
@@ -85,7 +104,7 @@ impl Database {
         owner: &str,
         mut config: PublicRouteConfig,
         password_hash: Option<String>,
-    ) -> Result<PublicRoute> {
+    ) -> Result<PublicRouteChange> {
         let key = prepare(&mut config, password_hash.as_deref())?;
         self.check_public_backend_owners(owner, &config).await?;
         let count: i64 =
@@ -97,6 +116,7 @@ impl Database {
         self.check_public_domain_limit(owner, &config.host, "")
             .await?;
         let id = Uuid::new_v4().to_string();
+        let mut tx = self.pool.begin().await?;
         let added = sqlx::query(&self.sql(
             "INSERT INTO public_routes(id,owner,host,kind,provider,target,enabled,revision,route_key,password_hash,settings) \
              SELECT ?,?,?,?,?,?,?,1,?,?,? FROM devices d JOIN device_owners o ON d.id=o.device \
@@ -104,25 +124,38 @@ impl Database {
         )).bind(&id).bind(owner).bind(&config.host).bind(config.kind.name())
             .bind(&config.provider).bind(config.target.to_string()).bind(i64::from(config.enabled))
             .bind(key).bind(password_hash.as_deref().unwrap_or_default()).bind(serde_json::to_string(&config)?)
-            .bind(owner).bind(&config.provider).execute(&self.pool).await?.rows_affected();
+            .bind(owner).bind(&config.provider).execute(&mut *tx).await?.rows_affected();
         ensure!(added == 1, "提供端不存在或不属于当前账号");
-        Ok(make_route(id, owner, 1, config, password_hash))
+        let change =
+            PublicRouteChange::new(make_route(id, owner, 1, config, password_hash), "create", 1);
+        self.persist_public_route(&mut tx, &change).await?;
+        tx.commit().await?;
+        Ok(change)
     }
 
     pub async fn update_public_route(
         &self,
-        owner: &str,
-        id: &str,
-        revision: i64,
+        previous: &PublicRoute,
         mut config: PublicRouteConfig,
         password_hash: Option<String>,
-    ) -> Result<Option<PublicRoute>> {
+    ) -> Result<Option<PublicRouteChange>> {
+        let (owner, id, revision) = (
+            previous.owner.as_str(),
+            previous.id.as_str(),
+            previous.revision,
+        );
         let key = prepare(&mut config, password_hash.as_deref())?;
         self.check_public_backend_owners(owner, &config).await?;
         let next = revision.checked_add(1).context("路由配置代次超出范围")?;
         ensure!(revision > 0, "路由配置代次无效");
         self.check_public_domain_limit(owner, &config.host, id)
             .await?;
+        let action = match (previous.config.enabled, config.enabled) {
+            (true, false) => "disable",
+            (false, true) => "enable",
+            _ => "update",
+        };
+        let mut tx = self.pool.begin().await?;
         let changed = sqlx::query(&self.sql(
             "UPDATE public_routes SET host=?,kind=?,provider=?,target=?,enabled=?,revision=?,route_key=?,password_hash=?,settings=? \
              WHERE owner=? AND id=? AND revision=? AND EXISTS \
@@ -132,19 +165,44 @@ impl Database {
             .bind(i64::from(config.enabled)).bind(next).bind(key)
             .bind(password_hash.as_deref().unwrap_or_default()).bind(serde_json::to_string(&config)?)
             .bind(owner).bind(id).bind(revision).bind(owner).bind(&config.provider)
-            .execute(&self.pool).await?.rows_affected() == 1;
-        Ok(changed.then(|| make_route(id.to_owned(), owner, next, config, password_hash)))
+            .execute(&mut *tx).await?.rows_affected() == 1;
+        if !changed {
+            return Ok(None);
+        }
+        let route = make_route(id.to_owned(), owner, next, config, password_hash);
+        let change = PublicRouteChange::new(route, action, next);
+        self.persist_public_route(&mut tx, &change).await?;
+        tx.commit().await?;
+        Ok(Some(change))
     }
 
-    pub async fn delete_public_route(&self, route: &PublicRoute) -> Result<bool> {
-        self.delete_route_with_binding_key(
-            "DELETE FROM public_routes WHERE owner=? AND id=?",
-            &route.owner,
-            &route.id,
-            &route.runtime_path(),
-            false,
+    pub async fn delete_public_route(
+        &self,
+        route: PublicRoute,
+    ) -> Result<Option<PublicRouteChange>> {
+        let next = route
+            .revision
+            .checked_add(1)
+            .context("路由配置代次超出范围")?;
+        let mut tx = self.begin_security_write(&route.owner).await?;
+        let removed = sqlx::query(
+            &self.sql("DELETE FROM public_routes WHERE owner=? AND id=? AND revision=?"),
         )
-        .await
+        .bind(&route.owner)
+        .bind(&route.id)
+        .bind(route.revision)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if removed != 1 {
+            return Ok(None);
+        }
+        self.remove_security_binding(&mut tx, &route.owner, &route.runtime_path())
+            .await?;
+        let change = PublicRouteChange::new(route, "delete", next);
+        self.persist_public_route(&mut tx, &change).await?;
+        tx.commit().await?;
+        Ok(Some(change))
     }
 
     async fn check_public_domain_limit(

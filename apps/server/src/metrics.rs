@@ -1,5 +1,6 @@
-//! 独立 Prometheus 抓取入口与存活探针
+//! 独立 Prometheus 抓取入口与网关就绪探针
 
+use crate::run::GatewayReadiness;
 use anyhow::{Context, Result, ensure};
 use http_body_util::Full;
 use hyper::{
@@ -60,7 +61,10 @@ impl Args {
     }
 
     /// 在其他服务启动前校验证书、私钥、口令及监听地址
-    pub(crate) async fn bind(self) -> Result<Option<Listener>> {
+    pub(crate) async fn bind(
+        self,
+        readiness: Option<GatewayReadiness>,
+    ) -> Result<Option<Listener>> {
         let Some(address) = self.metrics else {
             return Ok(None);
         };
@@ -77,7 +81,12 @@ impl Args {
             .await
             .context("加载指标口令文件")?;
         let socket = TcpListener::bind(address).await.context("绑定指标入口")?;
-        Ok(Some(Listener { socket, token, tls }))
+        Ok(Some(Listener {
+            socket,
+            token,
+            tls,
+            readiness,
+        }))
     }
 }
 
@@ -85,6 +94,13 @@ pub(crate) struct Listener {
     socket: TcpListener,
     token: TransportToken,
     tls: Option<TlsAcceptor>,
+    readiness: Option<GatewayReadiness>,
+}
+
+struct Requests {
+    state: Arc<State>,
+    token: TransportToken,
+    readiness: Option<GatewayReadiness>,
 }
 
 impl Listener {
@@ -103,7 +119,17 @@ impl Listener {
     }
 
     async fn run(self, state: Arc<State>, mut shutdown: oneshot::Receiver<()>) -> Result<()> {
-        let Self { socket, token, tls } = self;
+        let Self {
+            socket,
+            token,
+            tls,
+            readiness,
+        } = self;
+        let requests = Arc::new(Requests {
+            state,
+            token,
+            readiness,
+        });
         tracing::info!(metrics = %socket.local_addr()?, tls = tls.is_some(), "指标入口已启动");
         let mut tasks = JoinSet::new();
         loop {
@@ -117,7 +143,7 @@ impl Listener {
                 }
                 accepted = socket.accept(), if tasks.len() < MAX_CONNECTIONS => {
                     let (stream, _) = accepted.context("接受指标连接")?;
-                    tasks.spawn(handle(stream, tls.clone(), token.clone(), state.clone()));
+                    tasks.spawn(handle(stream, tls.clone(), requests.clone()));
                 }
             }
         }
@@ -135,17 +161,12 @@ impl Listener {
     }
 }
 
-async fn handle(
-    stream: TcpStream,
-    tls: Option<TlsAcceptor>,
-    token: TransportToken,
-    state: Arc<State>,
-) {
+async fn handle(stream: TcpStream, tls: Option<TlsAcceptor>, requests: Arc<Requests>) {
     // 总时限覆盖握手、等待请求以及写回抓取响应
     let result = timeout(CONN_TIMEOUT, async {
         match tls {
-            Some(acceptor) => serve(acceptor.accept(stream).await?, token, state).await,
-            None => serve(stream, token, state).await,
+            Some(acceptor) => serve(acceptor.accept(stream).await?, requests).await,
+            None => serve(stream, requests).await,
         }
     })
     .await;
@@ -156,15 +177,10 @@ async fn handle(
     }
 }
 
-async fn serve(
-    stream: impl AsyncRead + AsyncWrite + Unpin,
-    token: TransportToken,
-    state: Arc<State>,
-) -> Result<()> {
+async fn serve(stream: impl AsyncRead + AsyncWrite + Unpin, requests: Arc<Requests>) -> Result<()> {
     let requests = service_fn(|request| {
-        let state = &state;
-        let token = &token;
-        async move { Ok::<_, Infallible>(dispatch(request, token, state).await) }
+        let requests = &requests;
+        async move { Ok::<_, Infallible>(dispatch(request, requests).await) }
     });
     http1::Builder::new()
         .keep_alive(false)
@@ -177,11 +193,7 @@ async fn serve(
     Ok(())
 }
 
-async fn dispatch(
-    request: Request<Incoming>,
-    token: &TransportToken,
-    state: &State,
-) -> Response<Full<Bytes>> {
+async fn dispatch(request: Request<Incoming>, requests: &Requests) -> Response<Full<Bytes>> {
     let metrics = match request.uri().path() {
         "/healthz" => false,
         "/metrics" => true,
@@ -195,12 +207,12 @@ async fn dispatch(
         return response;
     }
     if !metrics {
-        return response(StatusCode::OK, Bytes::from_static(b"ok\n"));
+        return health(requests.readiness.as_ref());
     }
     let mut auth = request.headers().get_all(AUTHORIZATION).iter();
     if !auth
         .next()
-        .is_some_and(|header| token.matches_bearer(header))
+        .is_some_and(|header| requests.token.matches_bearer(header))
         || auth.next().is_some()
     {
         let mut response = response(StatusCode::UNAUTHORIZED, Bytes::new());
@@ -209,13 +221,29 @@ async fn dispatch(
             .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         return response;
     }
-    let body = render(state.runtime_metrics().await);
+    let body = render(requests.state.runtime_metrics().await);
     let mut response = response(StatusCode::OK, Bytes::from(body));
     response.headers_mut().insert(
         CONTENT_TYPE,
         HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
     );
     response
+}
+
+fn health(readiness: Option<&GatewayReadiness>) -> Response<Full<Bytes>> {
+    let mut result = response(StatusCode::OK, Bytes::from_static(b"ok\n"));
+    if let Some(lease) = readiness {
+        let Some(generation) = lease.active_generation() else {
+            return response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                Bytes::from_static(b"unavailable\n"),
+            );
+        };
+        result
+            .headers_mut()
+            .insert("x-xigexb-gateway-generation", HeaderValue::from(generation));
+    }
+    result
 }
 
 fn response(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {

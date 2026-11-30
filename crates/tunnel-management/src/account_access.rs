@@ -1,0 +1,198 @@
+//! 账号及设备启停，持久提交后撤销已接入的对应会话。
+
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, State as AppState},
+    http::{HeaderMap, StatusCode},
+    routing::{get, patch},
+};
+use serde::Deserialize;
+use serde_json::json;
+use tunnel_authorization::Permission;
+use tunnel_session::{State, history::now_ms};
+use tunnel_storage::{AccessChange, AccountAccessUpdate, DeviceAccessUpdate};
+use uuid::Uuid;
+
+use super::{
+    Api, ApiError,
+    accounts::{auth, hash, session_account, verify},
+    failure, write_guard,
+};
+
+pub(super) fn router() -> Router<Arc<State>> {
+    Router::new()
+        .route("/api/v1/accounts/{username}", patch(update_account))
+        .route(
+            "/api/v1/devices/{id}/access",
+            get(device_access).patch(update_device),
+        )
+        .layer(DefaultBodyLimit::max(4096))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccountInput {
+    expected_revision: String,
+    password: String,
+    enabled: Option<bool>,
+    role: Option<String>,
+    reset_password: Option<String>,
+}
+
+async fn update_account(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(username): Path<String>,
+    Json(input): Json<AccountInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let revision = parse_revision(&input.expected_revision)?;
+    if !(3..=40).contains(&username.len())
+        || !username.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "账号名称无效"));
+    }
+    if input.enabled.is_none() && input.role.is_none() && input.reset_password.is_none() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "请选择修改的账号属性"));
+    }
+    // 即使请求中途断开，也要完成已提交状态的会话撤销。
+    tokio::spawn(async move {
+        let _permit = state.login_gate.try_acquire().map_err(rate_limited)?;
+        let actor = auth(&state, &headers, Permission::Accounts).await?;
+        let hash = confirm_password(actor.password, input.password, input.reset_password).await?;
+        let _guard = state.mapping_gate.write().await;
+        let changed = state
+            .db
+            .set_account_access(
+                &username,
+                AccountAccessUpdate {
+                    actor: &actor.username,
+                    expected_revision: revision,
+                    enabled: input.enabled,
+                    role: input.role.as_deref(),
+                    password_hash: hash.as_deref(),
+                    now_ms: now_ms(),
+                },
+            )
+            .await
+            .map_err(failure)?;
+        let (account, devices) = applied(changed, "账号不存在", "内置管理员受保护")?;
+        state
+            .sessions
+            .lock()
+            .await
+            .retain(|_, session| session.username != username);
+        state.stop_devices(&devices).await;
+        Ok(Json(json!(account)))
+    })
+    .await
+    .map_err(failure)?
+}
+
+async fn device_access(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(device): Path<Uuid>,
+) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    let access = state
+        .db
+        .device_access(&account.username, &device.to_string())
+        .await
+        .map_err(failure)?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "设备不存在"))?;
+    Ok(Json(json!(access)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeviceInput {
+    expected_revision: String,
+    password: String,
+    enabled: bool,
+}
+
+async fn update_device(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(device): Path<Uuid>,
+    Json(input): Json<DeviceInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let revision = parse_revision(&input.expected_revision)?;
+    tokio::spawn(async move {
+        let _permit = state.login_gate.try_acquire().map_err(rate_limited)?;
+        let actor = session_account(&state, &headers).await?;
+        let owner = auth(&state, &headers, Permission::Configure).await?;
+        confirm_password(actor.password, input.password, None).await?;
+        let _guard = state.mapping_gate.write().await;
+        let device = device.to_string();
+        let changed = state
+            .db
+            .set_device_access(
+                &owner.username,
+                &device,
+                DeviceAccessUpdate {
+                    actor: &actor.username,
+                    expected_revision: revision,
+                    enabled: input.enabled,
+                    now_ms: now_ms(),
+                },
+            )
+            .await
+            .map_err(failure)?;
+        let access = applied(changed, "设备不存在", "设备已永久吊销")?;
+        if !access.enabled {
+            state.stop_device(&device).await;
+        }
+        Ok(Json(json!(access)))
+    })
+    .await
+    .map_err(failure)?
+}
+
+async fn confirm_password(
+    snapshot: String,
+    supplied: String,
+    reset: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        if !verify(&snapshot, &supplied) {
+            return Err(ApiError(StatusCode::FORBIDDEN, "当前密码不正确"));
+        }
+        reset.as_deref().map(hash).transpose().map_err(failure)
+    })
+    .await
+    .map_err(failure)?
+}
+
+fn parse_revision(raw: &str) -> Result<i64, ApiError> {
+    raw.parse::<i64>()
+        .ok()
+        .filter(|number| *number >= 0 && number.to_string() == raw)
+        .ok_or(ApiError(StatusCode::BAD_REQUEST, "授权版本无效"))
+}
+
+fn applied<T>(
+    change: AccessChange<T>,
+    missing: &'static str,
+    protected: &'static str,
+) -> Result<T, ApiError> {
+    match change {
+        AccessChange::Applied(value) => Ok(value),
+        AccessChange::Missing => Err(ApiError(StatusCode::NOT_FOUND, missing)),
+        AccessChange::Conflict => Err(ApiError(
+            StatusCode::CONFLICT,
+            "授权版本已变更，请刷新后重试",
+        )),
+        AccessChange::Protected => Err(ApiError(StatusCode::CONFLICT, protected)),
+    }
+}
+
+fn rate_limited(_: tokio::sync::TryAcquireError) -> ApiError {
+    ApiError(StatusCode::TOO_MANY_REQUESTS, "请稍后重试")
+}

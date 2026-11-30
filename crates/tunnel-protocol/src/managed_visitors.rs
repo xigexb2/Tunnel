@@ -1,0 +1,100 @@
+//! 访问入口通过已认证的设备控制连接下发。
+
+use serde::{Deserialize, Serialize};
+use std::{fmt, net::SocketAddr};
+use uuid::Uuid;
+
+pub const LEASE_SECONDS: u8 = 12;
+pub const MAX_ROUTES: usize = 128;
+pub const XTCP_RETRY_HEADER: &str = "x-xigexb-xtcp-retry";
+
+/// 按访问监听限制协商时间和故障恢复探测频率。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct XtcpRetryPolicy {
+    pub direct_timeout_ms: u16,
+    pub min_retry_interval_seconds: u16,
+    pub max_retries_per_hour: u8,
+}
+
+impl Default for XtcpRetryPolicy {
+    fn default() -> Self {
+        Self {
+            direct_timeout_ms: 3000,
+            min_retry_interval_seconds: 15,
+            max_retries_per_hour: 8,
+        }
+    }
+}
+
+impl XtcpRetryPolicy {
+    pub fn valid(self) -> bool {
+        (100..=crate::p2p::NEGOTIATION_BUDGET.as_millis() as u16).contains(&self.direct_timeout_ms)
+            && (1..=3600).contains(&self.min_retry_interval_seconds)
+            && (1..=60).contains(&self.max_retries_per_hour)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Tcp,
+    Udp,
+    Stcp,
+    Sudp,
+    Xtcp,
+}
+
+impl Kind {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "tcp" => Some(Self::Tcp),
+            "udp" => Some(Self::Udp),
+            "stcp" => Some(Self::Stcp),
+            "sudp" => Some(Self::Sudp),
+            "xtcp" => Some(Self::Xtcp),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    pub path: String,
+    pub listen: SocketAddr,
+    pub kind: Kind,
+    pub gateway_endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xtcp_retry: Option<XtcpRetryPolicy>,
+}
+
+impl Route {
+    /// 调整重试策略只影响之后接入的连接。
+    pub fn same_entry(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.listen == other.listen
+            && self.kind == other.kind
+            && self.gateway_endpoint == other.gateway_endpoint
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub grant: Uuid,
+    pub revision: String,
+    pub lease_seconds: u8,
+    pub routes: Vec<Route>,
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Config")
+            .field("revision", &self.revision)
+            .field("lease_seconds", &self.lease_seconds)
+            .field("route_count", &self.routes.len())
+            .finish_non_exhaustive()
+    }
+}

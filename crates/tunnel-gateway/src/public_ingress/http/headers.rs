@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hyper::{
     Method, Request, StatusCode, Version,
-    body::{Body, Incoming},
+    body::Body,
     header::{
         AUTHORIZATION, CONNECTION, CONTENT_LENGTH, EXPECT, FORWARDED, HOST, HeaderMap, HeaderName,
         HeaderValue, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION, TE, TRAILER, TRANSFER_ENCODING,
@@ -16,19 +16,38 @@ use std::{collections::BTreeMap, net::IpAddr};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tunnel_storage::{PublicRouteConfig, normalize_public_host};
 
-pub(super) fn authority(request: &Request<Incoming>) -> Result<String> {
-    let host = request.headers().get(HOST).context("HTTP 请求缺少 Host")?;
+pub(super) fn authority<B>(request: &mut Request<B>, secure: bool) -> Result<String> {
     ensure!(
-        request.headers().get_all(HOST).iter().count() == 1,
+        request.headers().get_all(HOST).iter().count() <= 1,
         "HTTP Host 重复"
     );
-    let authority = Authority::try_from(host.as_bytes())?;
-    let host = parse_authority(&authority)?;
+    if matches!(request.version(), Version::HTTP_2 | Version::HTTP_3) {
+        let expected_scheme = if secure { "https" } else { "http" };
+        ensure!(
+            request.uri().scheme_str() == Some(expected_scheme),
+            "请求 scheme 与接入入口不匹配"
+        );
+        let authority = request.uri().authority().context("请求缺少 :authority")?;
+        let host = normalize_public_host(parse_authority(authority)?)?;
+        if let Some(value) = request.headers().get(HOST) {
+            let provided = Authority::try_from(value.as_bytes())?;
+            ensure!(
+                host == normalize_public_host(parse_authority(&provided)?)?
+                    && authority.port_u16() == provided.port_u16(),
+                "Host 与 :authority 不一致"
+            );
+        }
+        let host_value = HeaderValue::from_str(authority.as_str())?;
+        request.headers_mut().insert(HOST, host_value);
+        return Ok(host);
+    }
     ensure!(
         request.uri().authority().is_none() && request.uri().scheme().is_none(),
         "HTTP 反向代理只接受原点形式请求目标"
     );
-    normalize_public_host(host)
+    let host = request.headers().get(HOST).context("HTTP 请求缺少 Host")?;
+    let authority = Authority::try_from(host.as_bytes())?;
+    normalize_public_host(parse_authority(&authority)?)
 }
 
 fn parse_authority(authority: &Authority) -> Result<&str> {
@@ -87,8 +106,8 @@ fn hex(digit: u8) -> Option<u8> {
     (digit as char).to_digit(16).map(|value| value as u8)
 }
 
-pub(super) fn inspect_request(
-    request: &Request<Incoming>,
+pub(super) fn inspect_request<B: Body>(
+    request: &Request<B>,
 ) -> std::result::Result<Option<String>, StatusCode> {
     let headers = request.headers();
     let bad = StatusCode::BAD_REQUEST;
@@ -178,7 +197,7 @@ pub(super) fn prepare_request(
     strip_connection_headers(headers)?;
     let untrusted = headers
         .keys()
-        .filter(|name| forwarding_header(name))
+        .filter(|name| forwarding_header(name) || hook_header(name))
         .cloned()
         .collect::<Vec<_>>();
     for name in untrusted {
@@ -218,6 +237,14 @@ pub(super) fn prepare_response(
 ) -> Result<()> {
     supported_transfer(headers)?;
     strip_connection_headers(headers)?;
+    let untrusted = headers
+        .keys()
+        .filter(|name| hook_header(name))
+        .cloned()
+        .collect::<Vec<_>>();
+    for name in untrusted {
+        headers.remove(name);
+    }
     apply_overrides(headers, &config.response_headers)?;
     if websocket {
         headers.remove(CONTENT_LENGTH);
@@ -272,6 +299,11 @@ fn strip_connection_headers(headers: &mut HeaderMap) -> Result<()> {
 
 fn forwarding_header(name: &HeaderName) -> bool {
     *name == FORWARDED || name == "x-real-ip" || name.as_str().starts_with("x-forwarded-")
+}
+
+fn hook_header(name: &HeaderName) -> bool {
+    name.as_str()
+        .starts_with(crate::server_hooks::HEADER_PREFIX)
 }
 
 fn websocket_header(name: &HeaderName) -> bool {

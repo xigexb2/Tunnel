@@ -6,7 +6,7 @@ use super::work::UdpSessionRequired;
 use super::{P2pIngress, ServerHooks, request_work};
 use anyhow::Result;
 use std::{net::IpAddr, sync::Arc};
-use tunnel_protocol::{PrivateKind, Response};
+use tunnel_protocol::{Response, managed_visitors, p2p::BackoffReason};
 use tunnel_session::{DeviceUse, State, VisitorRoute};
 use tunnel_storage::{Device, Mapping};
 use tunnel_transport::{self as wire, Socket};
@@ -16,11 +16,13 @@ pub(super) struct VisitOptions<'a> {
     pub(super) request: VisitRequest,
     pub(super) hooks: &'a ServerHooks,
     pub(super) expires: i64,
+    pub(super) certificate: &'a str,
     pub(super) device_use: DeviceUse,
     pub(super) udp_session: bool,
     pub(super) source: IpAddr,
     pub(super) local_port: u16,
     pub(super) fallback: Option<(&'a P2pIngress, Uuid, &'a str)>,
+    pub(super) p2p_backoff: Option<BackoffReason>,
     pub(super) expected: Option<VisitRevision>,
 }
 
@@ -41,11 +43,13 @@ pub(super) async fn visit(
         request,
         hooks,
         expires,
+        certificate,
         udp_session,
         source,
         local_port,
         device_use,
         fallback,
+        p2p_backoff,
         expected,
     } = options;
     let guard = state.mapping_gate.read().await;
@@ -53,7 +57,17 @@ pub(super) async fn visit(
         mapping,
         owner,
         grant_expiry,
-    } = match authorize_visit(&state, &device, path, &request, source, local_port).await? {
+        managed_life,
+    } = match authorize_visit(
+        &state,
+        (&device, certificate),
+        path,
+        &request,
+        source,
+        local_port,
+    )
+    .await?
+    {
         Ok(route) => route,
         Err(message) => {
             drop(guard);
@@ -78,13 +92,7 @@ pub(super) async fn visit(
         )
         .await;
     }
-    let require_udp_session = matches!(
-        &request,
-        VisitRequest::Private {
-            kind: PrivateKind::Sudp,
-            ..
-        }
-    );
+    let require_udp_session = request.kind == managed_visitors::Kind::Sudp;
     if require_udp_session && !udp_session {
         drop(guard);
         return wire::send(
@@ -97,6 +105,7 @@ pub(super) async fn visit(
     }
     let kind = request.transport();
     let (mut route, traffic) = state.watch_visitor_route(&owner, path, &device.id).await;
+    let p2p_backoff = p2p_backoff.map(|reason| (reason, traffic.p2p_path_generation()));
     let bandwidth = state.route_bandwidth(&owner, path).await;
     let quota = state.route_quota(&owner, path).await;
     drop(guard);
@@ -126,6 +135,7 @@ pub(super) async fn visit(
         _ = route.cancelled() => Ok(()),
         _ = device_use.cancelled() => Ok(()),
         _ = grant_deadline(grant_expiry) => Ok(()),
+        _ = managed_life.cancelled() => Ok(()),
         result = async {
             if let Err(error) = hooks.admit_user(&state, &owner, (&mapping).into(), source, Some(&device.id)).await {
                 return wire::send(&mut socket, &Response::Error { message: error.to_string() }).await;
@@ -146,6 +156,9 @@ pub(super) async fn visit(
             wire::send(&mut socket, &ready).await?;
             if let Some((p2p, attempt, fingerprint)) = fallback {
                 p2p.relay_ready(attempt, &owner, path, &device.id, fingerprint);
+            }
+            if let Some((reason, generation)) = p2p_backoff {
+                traffic.record_p2p_backoff(generation, reason);
             }
             tokio::select! {
                 biased;

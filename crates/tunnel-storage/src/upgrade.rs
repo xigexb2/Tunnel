@@ -4,7 +4,9 @@ mod audit_width;
 mod catalog;
 mod fence;
 pub(crate) mod gateway;
+mod indexes;
 mod ledger;
+mod native_ports;
 pub mod transfer;
 
 use crate::{Backend, Database};

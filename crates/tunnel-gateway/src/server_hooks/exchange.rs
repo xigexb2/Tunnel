@@ -1,6 +1,9 @@
 //! 驱动同一任务中的 HTTP 请求与回环连接，限制扩展响应占用。
 
-use super::HookFailure;
+use super::{
+    HookFailure,
+    changes::{HookChanges, HookHeaders, Rewrite},
+};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, StatusCode,
@@ -21,6 +24,8 @@ struct HookDecision {
     decision: Decision,
     #[serde(default)]
     label: Option<String>,
+    #[serde(default)]
+    headers: HookHeaders,
 }
 
 #[derive(Deserialize)]
@@ -34,8 +39,8 @@ pub(super) async fn exchange(
     endpoint: SocketAddr,
     path: &'static str,
     payload: Bytes,
-    allow_label: bool,
-) -> Result<Option<String>, HookFailure> {
+    rewrite: Rewrite,
+) -> Result<HookChanges, HookFailure> {
     let stream = TcpStream::connect(endpoint)
         .await
         .map_err(|_| HookFailure::Unavailable)?;
@@ -67,8 +72,11 @@ pub(super) async fn exchange(
         let result: HookDecision =
             serde_json::from_slice(&body).map_err(|_| HookFailure::InvalidResponse)?;
         match result.decision {
-            Decision::Allow if allow_label || result.label.is_none() => Ok(result.label),
-            Decision::Allow => Err(HookFailure::InvalidResponse),
+            Decision::Allow => HookChanges {
+                label: result.label,
+                headers: result.headers,
+            }
+            .validate(rewrite),
             Decision::Deny => Err(HookFailure::Denied),
         }
     };

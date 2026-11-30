@@ -3,7 +3,7 @@
 use crate::{Api, ApiError, auth, failure, write_guard};
 use axum::{
     Extension, Json, Router,
-    extract::{Query, State as AppState},
+    extract::State as AppState,
     http::{HeaderMap, StatusCode},
     routing::get,
 };
@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
 use tunnel_authorization::Permission;
 use tunnel_gateway::NativeIngress;
-use tunnel_protocol::PrivateKind;
 use tunnel_session::State;
 use tunnel_storage::VisitorInput;
 
@@ -21,7 +20,6 @@ mod link_diagnostics;
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/visitors", get(visitors).put(save).delete(remove))
-        .route("/api/v1/visitors/config", get(export))
         .route("/api/v1/proxy-diagnostics", get(diagnostics))
         .route(
             "/api/v1/proxy-diagnostics/link",
@@ -32,11 +30,6 @@ pub(super) fn router() -> Router<Arc<State>> {
 #[derive(Deserialize)]
 struct Remove {
     path: String,
-    device: String,
-}
-
-#[derive(Deserialize)]
-struct Export {
     device: String,
 }
 
@@ -58,15 +51,21 @@ async fn save(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
+    input.validate().map_err(|_| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            "请检查映射标识、回环监听地址、业务入口和 XTCP 重试参数",
+        )
+    })?;
     let _guard = state.mapping_gate.write().await;
-    if !state
+    let Some(operation) = state
         .db
         .save_visitor_access(&account.username, &input)
         .await
         .map_err(failure)?
-    {
+    else {
         return Err(ApiError(StatusCode::NOT_FOUND, "未找到可授权的 WSS 映射"));
-    }
+    };
     if !input.enabled {
         state
             .stop_visitor_route(&account.username, &input.path, &input.device)
@@ -78,7 +77,9 @@ async fn save(
         "visitor_access_saved",
         "success",
     );
-    Ok(Json(json!({ "enabled": input.enabled })))
+    Ok(Json(
+        json!({ "enabled": input.enabled, "operation_id": operation.operation_id, "revision": operation.revision.to_string() }),
+    ))
 }
 
 async fn remove(
@@ -89,17 +90,17 @@ async fn remove(
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let _guard = state.mapping_gate.write().await;
-    if !state
+    let Some(operation) = state
         .db
         .remove_visitor_access(&account.username, &input.path, &input.device)
         .await
         .map_err(failure)?
-    {
+    else {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
             "未找到额外授权，默认访问者可在编辑中停用",
         ));
-    }
+    };
     state
         .stop_visitor_route(&account.username, &input.path, &input.device)
         .await;
@@ -109,39 +110,9 @@ async fn remove(
         "revoke_visitor_grant",
         "success",
     );
-    Ok(Json(json!({ "deleted": true })))
-}
-
-async fn export(
-    AppState(state): AppState<Arc<State>>,
-    Query(input): Query<Export>,
-    headers: HeaderMap,
-) -> Api {
-    let account = auth(&state, &headers, Permission::Read).await?;
-    let _guard = state.mapping_gate.read().await;
-    let rows = state
-        .db
-        .visitor_access_list(&account.username)
-        .await
-        .map_err(failure)?;
-    let mut config = Vec::new();
-    for row in rows.into_iter().filter(|row| row.device == input.device) {
-        if let Some(listen) = row.listen {
-            let mut visitor = json!({
-                "name": row.path,
-                "path": row.path,
-                "listen": listen,
-                "protocol": row.kind,
-                "enabled": row.enabled && row.mapping_enabled,
-            });
-            if PrivateKind::from_name(&row.kind).is_some() {
-                let digest = tunnel_pki::fingerprint(row.path.as_bytes()).to_ascii_lowercase();
-                visitor["secret_file"] = json!(format!("secrets/mapping-{digest}.key"));
-            }
-            config.push(visitor);
-        }
-    }
-    Ok(Json(json!({ "visitors": config })))
+    Ok(Json(
+        json!({ "deleted": true, "operation_id": operation.operation_id, "revision": operation.revision.to_string() }),
+    ))
 }
 
 async fn diagnostics(
@@ -225,6 +196,8 @@ async fn diagnostics(
                 "established": metrics.established.to_string(),
                 "failed": metrics.failed.to_string(),
                 "fallback": metrics.fallback.to_string(),
+                "client_cooldown_relay": metrics.client_cooldown_relay.to_string(),
+                "client_retry_budget_relay": metrics.client_retry_budget_relay.to_string(),
                 "direct_to_relay": metrics.direct_to_relay.to_string(),
                 "relay_to_direct": metrics.relay_to_direct.to_string(),
                 "last_path": metrics.last_path.map(|path| path.code()),

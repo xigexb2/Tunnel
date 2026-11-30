@@ -9,7 +9,11 @@ use uuid::Uuid;
 
 pub mod bandwidth;
 pub mod control_auth;
+pub mod device_extensions;
+pub mod device_logs;
+pub mod device_profile;
 pub mod frame;
+pub mod managed_visitors;
 pub mod mapping_source;
 pub mod p2p;
 pub mod proxy_protocol;
@@ -19,6 +23,7 @@ pub mod snapshot;
 
 pub const ENROLL: &str = "/_xigexb/enroll";
 pub const CONTROL: &str = "/_xigexb/control";
+pub const VISIT_OUTER_WS_PROTOCOL: &str = "xigexb-tunnel.visit-inner-tls.v1";
 pub const RELAY: &str = "/_xigexb/relay";
 pub const SUBPROTOCOL: &str = "xigexb-tunnel.v1";
 /// 原生 v1 内的设备兼容代次。无声明的历史制品按代次 0 接入
@@ -113,8 +118,37 @@ pub enum Request {
         csr: String,
     },
     Control,
+    ControlManaged,
+    DeviceLogs {
+        batch_id: Uuid,
+        records: Vec<device_logs::Record>,
+        dropped: u32,
+    },
+    DeviceRuntimeApplied {
+        #[serde(default, skip_serializing_if = "Uuid::is_nil")]
+        session: Uuid,
+        revision: String,
+        applied: bool,
+    },
+    VisitorConfigApplied {
+        grant: Uuid,
+        revision: String,
+        applied: bool,
+    },
+    VisitManaged {
+        grant: Uuid,
+        kind: managed_visitors::Kind,
+    },
+    P2pVisitManaged {
+        grant: Uuid,
+        trust: Vec<u8>,
+    },
     Bind {
         ticket: Uuid,
+    },
+    BindVersioned {
+        ticket: Uuid,
+        revision: snapshot::WorkRevision,
     },
     Visit {
         kind: Kind,
@@ -131,6 +165,9 @@ pub enum Request {
         access_id: Uuid,
         trust: Vec<u8>,
     },
+    P2pCertificateRequest {
+        csr: String,
+    },
     P2pCandidates {
         report: p2p::CandidateReport,
     },
@@ -146,6 +183,16 @@ pub enum Request {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
+    DeviceLogPoll,
+    DeviceLogAck {
+        batch_id: Uuid,
+    },
+    DeviceRuntimeConfig {
+        config: device_extensions::Config,
+    },
+    VisitorConfig {
+        config: managed_visitors::Config,
+    },
     MappingPublished {
         revision: i64,
     },
@@ -179,6 +226,12 @@ pub enum Response {
         source: SocketAddr,
         destination: SocketAddr,
     },
+    OpenProxyUdp {
+        ticket: Uuid,
+        target: SocketAddr,
+        source: SocketAddr,
+        destination: SocketAddr,
+    },
     OpenDatagrams {
         ticket: Uuid,
         target: SocketAddr,
@@ -186,6 +239,15 @@ pub enum Response {
     OpenRelay {
         protocol: relay_protocol::RelayProtocol,
         work: relay_protocol::RelayWork,
+    },
+    OpenVersioned {
+        protocol: Option<relay_protocol::RelayProtocol>,
+        work: relay_protocol::RelayWork,
+        revision: snapshot::WorkRevision,
+    },
+    ChannelBound {
+        ticket: Uuid,
+        revision: snapshot::WorkRevision,
     },
     OpenP2p {
         access_id: Uuid,
@@ -203,6 +265,10 @@ pub enum Response {
         access_id: Uuid,
         address: SocketAddr,
         trust: Vec<u8>,
+    },
+    P2pRequestCertificate,
+    P2pManagedPeer {
+        peer: p2p::ManagedPeer,
     },
     P2pPeerCandidates {
         access_id: Uuid,

@@ -18,11 +18,15 @@ use tunnel_protocol::{
 use tunnel_transport::{self as wire, Io, Socket};
 use uuid::Uuid;
 
+mod profile;
+
 pub(super) async fn negotiate(
     stream: Box<dyn Io>,
-    role: Role,
+    role: &Role,
     authenticated: bool,
     token: &wire::TransportTokenGate,
+    outer_path: Option<&str>,
+    handshake_timeout: Duration,
 ) -> anyhow::Result<Negotiated> {
     let mut path = String::new();
     let mut capabilities = ControlCapabilities::default();
@@ -36,7 +40,13 @@ pub(super) async fn negotiate(
             .headers()
             .get("sec-websocket-protocol")
             .and_then(|value| value.to_str().ok());
-        let valid = req.uri().query().is_none()
+        let allowed_host = match role {
+            Role::SharedWeb(host) => host.accepts(req.uri(), req.headers()),
+            _ => true,
+        };
+        let valid = allowed_host
+            && outer_path.is_none_or(|outer| outer == request_path)
+            && req.uri().query().is_none()
             && protocol == Some(SUBPROTOCOL)
             && role.allows(request_path)
             && token.authorizes(req.headers())
@@ -66,6 +76,11 @@ pub(super) async fn negotiate(
                 .headers()
                 .get(proxy_protocol::CAPABILITY_HEADER)
                 .is_some_and(|value| value == "1");
+        capabilities.proxy_udp = request_path == CONTROL
+            && req
+                .headers()
+                .get(proxy_protocol::UDP_CAPABILITY_HEADER)
+                .is_some_and(|value| value == "1");
         capabilities.p2p = req
             .headers()
             .get(tunnel_protocol::p2p::CAPABILITY_HEADER)
@@ -83,6 +98,18 @@ pub(super) async fn negotiate(
             .headers()
             .get(tunnel_protocol::p2p::ATTEMPT_HEADER)
             .and_then(|value| Uuid::try_parse_ascii(value.as_bytes()).ok());
+        if !matches!(request_path, CONTROL | ENROLL | RELAY) && capabilities.p2p_attempt.is_none() {
+            let mut reasons = req
+                .headers()
+                .get_all(tunnel_protocol::p2p::BACKOFF_HEADER)
+                .iter();
+            capabilities.p2p_backoff = reasons
+                .next()
+                .filter(|_| reasons.next().is_none())
+                .and_then(|value| {
+                    tunnel_protocol::p2p::BackoffReason::from_header(value.as_bytes())
+                });
+        }
         if capabilities.p2p_traffic {
             res.headers_mut().insert(
                 tunnel_protocol::p2p::TRAFFIC_HEADER,
@@ -91,9 +118,33 @@ pub(super) async fn negotiate(
         }
         capabilities.p2p_candidates =
             has_flag(req.headers(), tunnel_protocol::p2p::CANDIDATES_HEADER);
+        capabilities.p2p_managed = has_flag(req.headers(), tunnel_protocol::p2p::MANAGED_HEADER);
         capabilities.config_snapshot = request_path == CONTROL
             && has_flag(req.headers(), tunnel_protocol::snapshot::CAPABILITY_HEADER);
+        capabilities.mapping_assignment = capabilities.config_snapshot
+            && has_flag(
+                req.headers(),
+                tunnel_protocol::snapshot::MAPPING_ASSIGNMENT_HEADER,
+            );
+        capabilities.work_revision = request_path == CONTROL
+            && has_flag(
+                req.headers(),
+                tunnel_protocol::snapshot::WORK_REVISION_HEADER,
+            );
         if request_path == CONTROL {
+            capabilities.xtcp_retry = has_flag(
+                req.headers(),
+                tunnel_protocol::managed_visitors::XTCP_RETRY_HEADER,
+            );
+            capabilities.device_logs = has_flag(
+                req.headers(),
+                tunnel_protocol::device_logs::CAPABILITY_HEADER,
+            );
+            capabilities.runtime_session = has_flag(
+                req.headers(),
+                tunnel_protocol::device_extensions::SESSION_HEADER,
+            );
+            capabilities.profile = profile::negotiate(req.headers(), &mut res)?;
             capabilities.relay_protocols = relay_protocols(req)?;
             capabilities.relay_compression =
                 relay_compression(req, capabilities.relay_protocols.is_some())?;
@@ -109,7 +160,7 @@ pub(super) async fn negotiate(
         Ok(res)
     };
     let stream = timeout(
-        Duration::from_secs(5),
+        handshake_timeout,
         accept_hdr_async_with_config(stream, callback, Some(wire::limits())),
     )
     .await??;

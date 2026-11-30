@@ -14,8 +14,13 @@ const actionNames: Record<string, string> = {
   mapping_quota_saved: '修改映射流量配额',
   save_private_grant: '签发临时私有访问授权',
   revoke_private_grant: '撤销临时私有访问授权',
-  native_group_saved: '修改 TCP 负载组',
+  native_group_saved: '修改原生负载组',
   protocol_label_save: '修改协议显示名称', protocol_label_reset: '恢复协议内置名称',
+  account_enabled: '恢复账号', account_disabled: '停用账号',
+  account_role_updated: '修改账号角色', account_password_reset: '重置账号密码',
+  device_enabled: '恢复设备接入', device_disabled: '暂停设备接入',
+  mapping_creation_delegate: '委托新建映射', mapping_creation_revoke: '撤销映射委托',
+  mapping_delegate: '委托映射配置', mapping_reclaim: '收回映射配置', mapping_local_publish: '提供端发布映射',
 }
 const reasons: Record<string, string> = {
   authenticated: '认证通过', invalid_credentials: '认证失败', rate_limited: '已限频',

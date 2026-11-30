@@ -4,49 +4,47 @@ pub(super) mod compression;
 mod features;
 mod kcp_socket;
 mod multiplex;
+mod quic;
 mod quic_stream;
 mod stream_relay;
+mod tuning;
 
 use super::{
     ClientConnector, Socket,
     client_websocket::{connect_relay, upgrade_client},
 };
 use anyhow::{Context, Result, bail, ensure};
-use quinn::{
-    Connection, Endpoint, TransportConfig,
-    crypto::rustls::{QuicClientConfig, QuicServerConfig},
-};
 use std::{
     io,
     net::SocketAddr,
     pin::Pin,
-    sync::Arc,
     task::{Context as PollContext, Poll},
     time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    sync::{Mutex, Semaphore},
+    sync::Semaphore,
     time::{sleep, timeout},
 };
 use tokio_kcp::{KcpConfig, KcpListener, KcpNoDelayConfig, KcpStream};
 use tokio_tungstenite::tungstenite::http::Uri;
+use tunnel_protocol::RELAY;
 pub use tunnel_protocol::relay_auth::RelayFeatures;
-use tunnel_protocol::{IO_TIMEOUT_SECS, RELAY};
 
 pub use features::{read_relay_features, write_relay_features};
 use multiplex::MultiplexClient;
 pub use multiplex::MultiplexServer;
+use quic::QuicDialer;
+pub use quic::{quic_server_config, quic_server_config_with_tuning};
 pub use quic_stream::QuicStream;
-
-const QUIC_ALPN: &[u8] = b"xigexb-relay/1";
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(IO_TIMEOUT_SECS);
+pub use tuning::{RelayClientTuning, RelayTransportTuning, tune_relay_tcp};
 
 pub struct RelayConnector {
     endpoint: String,
     tls: ClientConnector,
     mode: RelayMode,
     features: RelayFeatures,
+    tuning: RelayClientTuning,
     multiplex: Option<MultiplexClient>,
 }
 
@@ -58,16 +56,6 @@ enum RelayMode {
     WsTls,
 }
 
-struct QuicDialer {
-    config: quinn::ClientConfig,
-    peer: Mutex<Option<QuicPeer>>,
-}
-
-struct QuicPeer {
-    _endpoint: Endpoint,
-    connection: Connection,
-}
-
 impl RelayConnector {
     pub fn new(endpoint: &str, tls: &ClientConnector) -> Result<Self> {
         Self::with_features(endpoint, tls, RelayFeatures::default())
@@ -76,8 +64,18 @@ impl RelayConnector {
     pub fn with_features(
         endpoint: &str,
         tls: &ClientConnector,
-        mut features: RelayFeatures,
+        features: RelayFeatures,
     ) -> Result<Self> {
+        Self::with_tuning(endpoint, tls, features, RelayClientTuning::default())
+    }
+
+    pub fn with_tuning(
+        endpoint: &str,
+        tls: &ClientConnector,
+        mut features: RelayFeatures,
+        tuning: RelayClientTuning,
+    ) -> Result<Self> {
+        tuning.validate()?;
         tls.dialer.validate_relay(endpoint)?;
         let uri: Uri = endpoint.parse().context("无效中继地址")?;
         ensure!(
@@ -89,17 +87,7 @@ impl RelayConnector {
         );
         let mode = match uri.scheme_str() {
             Some("wss") => RelayMode::Wss,
-            Some("quic") => {
-                let mut crypto = (**tls.tls.config()).clone();
-                crypto.alpn_protocols = vec![QUIC_ALPN.to_vec()];
-                let mut config =
-                    quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(crypto)?));
-                config.transport_config(quic_transport(false));
-                RelayMode::Quic(QuicDialer {
-                    config,
-                    peer: Mutex::new(None),
-                })
-            }
+            Some("quic") => RelayMode::Quic(QuicDialer::new(tls, tuning.transport)?),
             Some("kcp") => RelayMode::Kcp,
             Some("tls") => RelayMode::TcpTls,
             Some("ws") => RelayMode::WsTls,
@@ -117,12 +105,16 @@ impl RelayConnector {
             tls: tls.clone(),
             mode,
             features,
-            multiplex: features.multiplex.then(MultiplexClient::default),
+            tuning,
+            multiplex: features
+                .multiplex
+                .then(|| MultiplexClient::new(tuning.yamux_max_streams)),
         })
     }
 
     pub async fn connect(&self) -> Result<Socket> {
-        timeout(CONNECT_TIMEOUT, async {
+        let budget = Duration::from_millis(u64::from(self.tuning.dial_timeout_ms));
+        timeout(budget, async {
             if let Some(multiplex) = &self.multiplex {
                 return multiplex.open(self.dial(), self.features.compression).await;
             }
@@ -134,7 +126,7 @@ impl RelayConnector {
 
     async fn dial(&self) -> Result<Socket> {
         if matches!(self.mode, RelayMode::Wss) {
-            return connect_relay(&self.endpoint, &self.tls, self.features).await;
+            return connect_relay(&self.endpoint, &self.tls, self.features, self.tuning).await;
         }
         let endpoint: Uri = self.endpoint.parse()?;
         let authority = endpoint.authority().context("中继缺少主机")?;
@@ -142,11 +134,20 @@ impl RelayConnector {
         let port = endpoint.port_u16().context("中继缺少端口")?;
         let ws: Uri = format!("wss://{authority}{RELAY}").parse()?;
         if matches!(self.mode, RelayMode::TcpTls | RelayMode::WsTls) {
-            return stream_relay::connect(&self.tls, &endpoint, hostname, port, self.features)
-                .await;
+            return stream_relay::connect(
+                &self.tls,
+                &endpoint,
+                hostname,
+                port,
+                self.features,
+                self.tuning.transport.tcp_keepalive_secs,
+            )
+            .await;
         }
         let stream: Box<dyn super::Io> = match &self.mode {
-            RelayMode::Kcp => Box::new(dial_kcp(&self.tls, hostname, port).await?),
+            RelayMode::Kcp => {
+                Box::new(dial_kcp(&self.tls, hostname, port, self.tuning.transport).await?)
+            }
             RelayMode::Quic(dialer) => Box::new(dialer.stream(&self.tls, hostname, port).await?),
             RelayMode::Wss | RelayMode::TcpTls | RelayMode::WsTls => unreachable!(),
         };
@@ -158,6 +159,7 @@ async fn dial_kcp(
     tls: &ClientConnector,
     hostname: &str,
     port: u16,
+    tuning: RelayTransportTuning,
 ) -> Result<tokio_rustls::client::TlsStream<KcpIo>> {
     let name = rustls::pki_types::ServerName::try_from(hostname.to_owned())?;
     let mut error = None;
@@ -167,7 +169,9 @@ async fn dial_kcp(
             let socket = kcp_socket::bind(local)
                 .await
                 .with_context(|| format!("绑定 KCP 源地址 {local}"))?;
-            let stream = KcpStream::connect_with_socket(&kcp_config(), socket, address).await?;
+            let stream =
+                KcpStream::connect_with_socket(&kcp_config_with_tuning(tuning), socket, address)
+                    .await?;
             tls.tls
                 .connect(name.clone(), KcpIo::new(stream))
                 .await
@@ -182,83 +186,27 @@ async fn dial_kcp(
     Err(error.unwrap_or_else(|| anyhow::anyhow!("中继地址解析为空")))
 }
 
-impl QuicDialer {
-    async fn stream(&self, tls: &ClientConnector, hostname: &str, port: u16) -> Result<QuicStream> {
-        let connection = {
-            let mut guard = self.peer.lock().await;
-            if let Some(peer) = guard
-                .as_ref()
-                .filter(|peer| peer.connection.close_reason().is_none())
-            {
-                peer.connection.clone()
-            } else {
-                let peer = self.connect(tls, hostname, port).await?;
-                let connection = peer.connection.clone();
-                *guard = Some(peer);
-                connection
-            }
-        };
-        let (send, recv) = connection.open_bi().await.context("打开 QUIC 业务流")?;
-        Ok(QuicStream::new(send, recv))
-    }
-
-    async fn connect(&self, tls: &ClientConnector, hostname: &str, port: u16) -> Result<QuicPeer> {
-        let mut error = None;
-        for address in tls.dialer.resolve(hostname, port).await? {
-            let local = tls.dialer.bind_address(address);
-            let result = async {
-                let endpoint =
-                    Endpoint::client(local).with_context(|| format!("绑定 QUIC 源地址 {local}"))?;
-                let connecting = endpoint.connect_with(self.config.clone(), address, hostname)?;
-                let connection = timeout(Duration::from_secs(3), connecting).await??;
-                Ok::<_, anyhow::Error>(QuicPeer {
-                    _endpoint: endpoint,
-                    connection,
-                })
-            }
-            .await;
-            match result {
-                Ok(peer) => return Ok(peer),
-                Err(reason) => error = Some(reason),
-            }
-        }
-        Err(error.unwrap_or_else(|| anyhow::anyhow!("中继地址解析为空")))
-    }
-}
-
-pub fn quic_server_config(tls: &rustls::ServerConfig) -> Result<quinn::ServerConfig> {
-    let mut crypto = tls.clone();
-    crypto.alpn_protocols = vec![QUIC_ALPN.to_vec()];
-    let mut server =
-        quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(crypto)?));
-    server.transport_config(quic_transport(true));
-    Ok(server)
-}
-
-fn quic_transport(server: bool) -> Arc<TransportConfig> {
-    let mut config = TransportConfig::default();
-    config
-        .max_concurrent_uni_streams(0_u8.into())
-        .max_concurrent_bidi_streams(if server { 256_u32.into() } else { 0_u32.into() })
-        .max_idle_timeout(Some(Duration::from_secs(300).try_into().expect("有效超时")))
-        .keep_alive_interval(if server {
-            None
-        } else {
-            Some(Duration::from_secs(15))
-        })
-        .datagram_receive_buffer_size(None);
-    Arc::new(config)
-}
-
 pub async fn kcp_listener(address: SocketAddr) -> Result<KcpListener> {
+    kcp_listener_with_tuning(address, RelayTransportTuning::default()).await
+}
+
+pub async fn kcp_listener_with_tuning(
+    address: SocketAddr,
+    tuning: RelayTransportTuning,
+) -> Result<KcpListener> {
+    tuning.validate()?;
     let socket = kcp_socket::bind(address).await?;
     kcp_socket::configure_listener(&socket)?;
-    Ok(KcpListener::from_socket(kcp_config(), socket).await?)
+    Ok(KcpListener::from_socket(kcp_config_with_tuning(tuning), socket).await?)
 }
 
 pub fn kcp_config() -> KcpConfig {
+    kcp_config_with_tuning(RelayTransportTuning::default())
+}
+
+fn kcp_config_with_tuning(tuning: RelayTransportTuning) -> KcpConfig {
     KcpConfig {
-        mtu: 1200,
+        mtu: tuning.kcp_mtu.into(),
         nodelay: KcpNoDelayConfig {
             nodelay: true,
             interval: 10,
@@ -266,7 +214,7 @@ pub fn kcp_config() -> KcpConfig {
             nc: false,
         },
         wnd_size: (128, 256),
-        session_expire: Duration::from_secs(300),
+        session_expire: Duration::from_secs(u64::from(tuning.kcp_idle_timeout_secs)),
         flush_write: true,
         flush_acks_input: true,
         stream: true,

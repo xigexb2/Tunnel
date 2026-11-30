@@ -2,6 +2,7 @@
 
 mod config;
 mod domains;
+mod history;
 mod routes;
 
 pub use config::{
@@ -9,6 +10,7 @@ pub use config::{
     PublicRoute, PublicRouteConfig, normalize_public_host,
 };
 pub use domains::{PublicDomain, normalize_public_domain};
+pub use history::PublicRouteChange;
 
 pub(super) const PUBLIC_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS public_domains (

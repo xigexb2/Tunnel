@@ -1,0 +1,116 @@
+//! QUIC 工作中继的连接复用和传输设置。
+
+use super::{ClientConnector, QuicStream, RelayTransportTuning};
+use anyhow::{Context, Result, ensure};
+use quinn::{
+    Connection, Endpoint, TransportConfig,
+    crypto::rustls::{QuicClientConfig, QuicServerConfig},
+};
+use std::{sync::Arc, time::Duration};
+use tokio::{sync::Mutex, time::timeout};
+
+const QUIC_ALPN: &[u8] = b"xigexb-relay/1";
+
+pub(super) struct QuicDialer {
+    config: quinn::ClientConfig,
+    peer: Mutex<Option<QuicPeer>>,
+}
+
+struct QuicPeer {
+    _endpoint: Endpoint,
+    connection: Connection,
+}
+
+impl QuicDialer {
+    pub(super) fn new(tls: &ClientConnector, tuning: RelayTransportTuning) -> Result<Self> {
+        let mut crypto = (**tls.tls.config()).clone();
+        crypto.alpn_protocols = vec![QUIC_ALPN.to_vec()];
+        let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(crypto)?));
+        config.transport_config(quic_transport(tuning, None));
+        Ok(Self {
+            config,
+            peer: Mutex::new(None),
+        })
+    }
+
+    pub(super) async fn stream(
+        &self,
+        tls: &ClientConnector,
+        hostname: &str,
+        port: u16,
+    ) -> Result<QuicStream> {
+        let connection = {
+            let mut guard = self.peer.lock().await;
+            if let Some(peer) = guard
+                .as_ref()
+                .filter(|peer| peer.connection.close_reason().is_none())
+            {
+                peer.connection.clone()
+            } else {
+                let peer = self.connect(tls, hostname, port).await?;
+                let connection = peer.connection.clone();
+                *guard = Some(peer);
+                connection
+            }
+        };
+        let (send, recv) = connection.open_bi().await.context("打开 QUIC 业务流")?;
+        Ok(QuicStream::new(send, recv))
+    }
+
+    async fn connect(&self, tls: &ClientConnector, hostname: &str, port: u16) -> Result<QuicPeer> {
+        let mut error = None;
+        for address in tls.dialer.resolve(hostname, port).await? {
+            let local = tls.dialer.bind_address(address);
+            let result = async {
+                let endpoint =
+                    Endpoint::client(local).with_context(|| format!("绑定 QUIC 源地址 {local}"))?;
+                let connecting = endpoint.connect_with(self.config.clone(), address, hostname)?;
+                let connection = timeout(Duration::from_secs(3), connecting).await??;
+                Ok::<_, anyhow::Error>(QuicPeer {
+                    _endpoint: endpoint,
+                    connection,
+                })
+            }
+            .await;
+            match result {
+                Ok(peer) => return Ok(peer),
+                Err(reason) => error = Some(reason),
+            }
+        }
+        Err(error.unwrap_or_else(|| anyhow::anyhow!("中继地址解析为空")))
+    }
+}
+
+pub fn quic_server_config(tls: &rustls::ServerConfig) -> Result<quinn::ServerConfig> {
+    quic_server_config_with_tuning(tls, RelayTransportTuning::default(), 256)
+}
+
+pub fn quic_server_config_with_tuning(
+    tls: &rustls::ServerConfig,
+    tuning: RelayTransportTuning,
+    max_streams: u16,
+) -> Result<quinn::ServerConfig> {
+    tuning.validate()?;
+    ensure!(
+        (1..=256).contains(&max_streams),
+        "QUIC 工作流上限必须为 1 至 256"
+    );
+    let mut crypto = tls.clone();
+    crypto.alpn_protocols = vec![QUIC_ALPN.to_vec()];
+    let mut server =
+        quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(crypto)?));
+    server.transport_config(quic_transport(tuning, Some(max_streams)));
+    Ok(server)
+}
+
+fn quic_transport(tuning: RelayTransportTuning, server_limit: Option<u16>) -> Arc<TransportConfig> {
+    let idle = Duration::from_secs(u64::from(tuning.quic_idle_timeout_secs));
+    let mut config = TransportConfig::default();
+    config
+        .max_concurrent_uni_streams(0_u8.into())
+        .max_concurrent_bidi_streams(server_limit.unwrap_or(0).into())
+        .max_idle_timeout(Some(idle.try_into().expect("有效超时")))
+        .keep_alive_interval(tuning.quic_keepalive(server_limit.is_some()))
+        .datagram_receive_buffer_size(None);
+    Arc::new(config)
+}

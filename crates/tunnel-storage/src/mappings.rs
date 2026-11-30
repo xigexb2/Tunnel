@@ -7,6 +7,7 @@ use tunnel_protocol::proxy_protocol::Version;
 
 mod declarative;
 pub(crate) mod lifecycle;
+pub(crate) mod native_ports;
 pub(crate) mod ownership;
 pub(crate) mod relay_compression;
 pub(crate) mod relay_protocol;
@@ -59,6 +60,7 @@ impl FromRow<'_, AnyRow> for NativeRow {
                 proxy_protocol,
                 relay_protocol: relay_protocol::decode(row)?,
                 relay_compression: relay_compression::decode(row)?,
+                applied_revision: Some(row.try_get("runtime_revision")?),
                 target: row.try_get("target")?,
                 enabled: row.try_get::<i64, _>("enabled")? != 0,
             },
@@ -132,8 +134,11 @@ impl Database {
     }
 
     pub async fn native_port_available(&self, owner: &str, row: &Mapping) -> Result<bool> {
+        if !row.enabled {
+            return Ok(true);
+        }
         let used = sqlx::query_scalar::<_, i64>(&self.sql(
-            "SELECT port FROM native_routes WHERE kind=? AND port=? AND (owner<>? OR path<>?)",
+            "SELECT port FROM native_port_claims WHERE kind=? AND port=? AND (owner<>? OR path<>?)",
         ))
         .bind(&row.kind)
         .bind(row.port.map(i64::from))
@@ -148,7 +153,8 @@ impl Database {
         validate_mapping(row)?;
         let mut tx = self.pool.begin().await?;
         self.insert_native_mapping(&mut tx, owner, row).await?;
-        self.record_mapping_write(&mut tx, owner, row).await?;
+        self.record_mapping_write(&mut tx, owner, row, "create")
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -180,6 +186,7 @@ impl Database {
         .execute(&mut **tx)
         .await?;
         ensure!(result.rows_affected() == 1, "设备不存在或角色不匹配");
+        self.sync_native_port_claim(tx, owner, row).await?;
         if let Some(version) = row.proxy_protocol {
             self.insert_proxy_version(tx, owner, &row.path, version)
                 .await?;
@@ -188,11 +195,17 @@ impl Database {
         Ok(())
     }
 
-    pub async fn update_native_mapping(&self, owner: &str, row: &Mapping) -> Result<()> {
+    pub async fn update_native_mapping(
+        &self,
+        owner: &str,
+        row: &Mapping,
+        action: &str,
+    ) -> Result<()> {
         validate_mapping(row)?;
         let mut tx = self.pool.begin().await?;
         self.replace_native_mapping(&mut tx, owner, row).await?;
-        self.record_mapping_write(&mut tx, owner, row).await?;
+        self.record_mapping_write(&mut tx, owner, row, action)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -228,6 +241,7 @@ impl Database {
             result.rows_affected() == 1,
             "映射已变化或设备归属和角色无效"
         );
+        self.sync_native_port_claim(tx, owner, row).await?;
         sqlx::query(&self.sql("DELETE FROM native_route_proxy_protocol WHERE owner=? AND path=?"))
             .bind(owner)
             .bind(&row.path)
@@ -279,7 +293,12 @@ impl Database {
         .await
     }
 
-    pub async fn update_mapping(&self, owner: &str, row: &Mapping) -> Result<Option<Mapping>> {
+    pub async fn update_mapping(
+        &self,
+        owner: &str,
+        row: &Mapping,
+        action: &str,
+    ) -> Result<Option<Mapping>> {
         validate_mapping(row)?;
         let previous = self.account_mapping(owner, &row.path).await?;
         let Some(previous) = previous else {
@@ -290,7 +309,8 @@ impl Database {
         }
         let mut tx = self.pool.begin().await?;
         self.replace_mapping(&mut tx, owner, row).await?;
-        self.record_mapping_write(&mut tx, owner, row).await?;
+        self.record_mapping_write(&mut tx, owner, row, action)
+            .await?;
         tx.commit().await?;
         Ok(Some(previous))
     }

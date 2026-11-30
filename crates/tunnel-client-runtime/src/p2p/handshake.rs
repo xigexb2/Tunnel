@@ -4,12 +4,14 @@ use super::{STREAM_REQUEST, identity::SERVER_NAME, probe::PeerCandidates};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use quinn::{Endpoint, RecvStream, SendStream};
-use std::collections::HashSet;
+use rustls::pki_types::CertificateDer;
+use std::{collections::HashSet, sync::Arc};
 use tokio::{io::AsyncReadExt, task::JoinSet};
 
 pub(super) async fn connect(
     endpoint: &Endpoint,
     candidates: &PeerCandidates,
+    pin: Option<&str>,
 ) -> Result<quinn::Connection> {
     let mut attempts: FuturesUnordered<_> = candidates
         .addresses()
@@ -18,7 +20,12 @@ pub(super) async fn connect(
     let mut last = None;
     while let Some(result) = attempts.next().await {
         match result {
-            Ok(connection) => return Ok(connection),
+            Ok(connection) => {
+                if verify(&connection, pin).is_ok() {
+                    return Ok(connection);
+                }
+                connection.close(0_u8.into(), b"identity");
+            }
             Err(error) => last = Some(error),
         }
     }
@@ -31,7 +38,9 @@ pub(super) async fn connect(
 pub(super) async fn accept(
     endpoint: &Endpoint,
     candidates: &PeerCandidates,
+    pin: Option<&str>,
 ) -> Result<(SendStream, RecvStream)> {
+    let pin = pin.map(Arc::<str>::from);
     let limit = candidates.addresses().count();
     let mut tried = HashSet::with_capacity(limit);
     let mut attempts = JoinSet::new();
@@ -53,8 +62,10 @@ pub(super) async fn accept(
                     incoming.ignore();
                     continue;
                 }
+                let pin = pin.clone();
                 attempts.spawn(async move {
                     let connection = incoming.await?;
+                    verify(&connection, pin.as_deref())?;
                     let (tx, mut rx) = connection.accept_bi().await?;
                     // 仅访问端选中的握手会继续提交业务流。
                     ensure!(rx.read_u8().await? == STREAM_REQUEST, "直连数据流格式无效");
@@ -63,4 +74,20 @@ pub(super) async fn accept(
             }
         }
     }
+}
+
+fn verify(connection: &quinn::Connection, pin: Option<&str>) -> Result<()> {
+    let Some(pin) = pin else {
+        return Ok(());
+    };
+    let certificates = connection
+        .peer_identity()
+        .and_then(|identity| identity.downcast::<Vec<CertificateDer<'static>>>().ok())
+        .context("XTCP 对端未提供签发证书")?;
+    let leaf = certificates.first().context("XTCP 签发证书链为空")?;
+    ensure!(
+        tunnel_pki::fingerprint(leaf.as_ref()) == pin,
+        "XTCP 对端签发证书与本次授权不符"
+    );
+    Ok(())
 }

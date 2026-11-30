@@ -5,6 +5,7 @@ use std::sync::{
     Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
 };
+use tunnel_protocol::p2p::BackoffReason;
 
 #[derive(Clone, Copy)]
 pub enum P2pFailure {
@@ -99,6 +100,8 @@ pub struct P2pMetrics {
     pub established: u64,
     pub failed: u64,
     pub fallback: u64,
+    pub client_cooldown_relay: u64,
+    pub client_retry_budget_relay: u64,
     pub direct_to_relay: u64,
     pub relay_to_direct: u64,
     pub last_path: Option<P2pPath>,
@@ -109,6 +112,15 @@ pub struct P2pMetrics {
 pub(super) struct P2pObservation {
     active: AtomicU64,
     state: Mutex<ObservationState>,
+}
+
+impl P2pMetrics {
+    fn relay_ready(&mut self) {
+        if matches!(self.last_path, Some(P2pPath::Direct)) {
+            self.direct_to_relay = self.direct_to_relay.saturating_add(1);
+        }
+        self.last_path = Some(P2pPath::Relay);
+    }
 }
 
 #[derive(Default)]
@@ -179,11 +191,22 @@ impl Traffic {
         let mut state = self.p2p.lock();
         if state.generation == generation {
             let snapshot = &mut state.snapshot;
-            if matches!(snapshot.last_path, Some(P2pPath::Direct)) {
-                snapshot.direct_to_relay = snapshot.direct_to_relay.saturating_add(1);
-            }
-            snapshot.last_path = Some(P2pPath::Relay);
+            snapshot.relay_ready();
             snapshot.fallback = snapshot.fallback.saturating_add(1);
+        }
+    }
+
+    /// 中继实际就绪后才记录访问者随连接声明的跳过探测原因。
+    pub fn record_p2p_backoff(&self, generation: u64, reason: BackoffReason) {
+        let mut state = self.p2p.lock();
+        if state.generation == generation {
+            let snapshot = &mut state.snapshot;
+            snapshot.relay_ready();
+            let count = match reason {
+                BackoffReason::Cooldown => &mut snapshot.client_cooldown_relay,
+                BackoffReason::RetryBudget => &mut snapshot.client_retry_budget_relay,
+            };
+            *count = count.saturating_add(1);
         }
     }
 }

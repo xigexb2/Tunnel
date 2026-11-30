@@ -21,8 +21,10 @@ use tunnel_storage::{AccessPolicy, Mapping, NativeBackend, PublicHealthCheck, Se
 use tunnel_transport as wire;
 
 mod backends;
+mod configuration;
 mod health;
 mod port;
+mod receipts;
 mod tcp;
 mod udp;
 
@@ -43,6 +45,7 @@ type RouteKey = (String, String);
 
 pub struct NativeIngress {
     config: Option<NativeConfig>,
+    trusted_proxies: crate::TrustedProxyPeers,
     hooks: ServerHooks,
     listeners: Mutex<HashMap<RouteKey, Running>>,
     tcp_slots: Arc<Semaphore>,
@@ -110,6 +113,7 @@ pub enum PortError {
     PoolDenied,
     Storage(anyhow::Error),
     ProviderLimit,
+    ProxyDestination,
     Limit,
     Bind(io::Error),
 }
@@ -118,11 +122,17 @@ impl NativeIngress {
     pub fn new(config: Option<NativeConfig>) -> Self {
         Self {
             config,
+            trusted_proxies: Default::default(),
             hooks: ServerHooks::default(),
             listeners: Mutex::default(),
             tcp_slots: Arc::new(Semaphore::new(1024)),
             udp_slots: Arc::new(Semaphore::new(256)),
         }
+    }
+
+    pub fn with_trusted_proxies(mut self, peers: crate::TrustedProxyPeers) -> Self {
+        self.trusted_proxies = peers;
+        self
     }
 
     pub fn config(&self) -> Option<&NativeConfig> {
@@ -144,7 +154,9 @@ impl NativeIngress {
     }
 
     pub async fn restore(&self, state: &Arc<State>) -> Result<()> {
-        self.reconcile_ports(state).await
+        self.reconcile_ports(state).await?;
+        state.db.recover_released_mapping_receipts().await?;
+        self.recover_group_history(state).await
     }
 
     /// 调用方持有映射写锁，先撤下失去端口授权的监听，再恢复可用映射。
@@ -225,11 +237,30 @@ impl NativeIngress {
     }
 
     /// 数据库落库后才发布入口。换端口时先发布新入口，再撤旧监听。
-    pub async fn publish(&self, state: &Arc<State>, owner: &str, row: Mapping, change: PortChange) {
+    pub async fn publish(
+        &self,
+        state: &Arc<State>,
+        owner: &str,
+        mut row: Mapping,
+        change: PortChange,
+    ) {
+        let path = row.path.clone();
         if !row.enabled {
             self.remove(owner, row.path).await;
+            receipts::finish(state, owner, &path, None, true).await;
             return;
         }
+        // 原生监听只在配置切换时读取版本，数据面复用该运行快照。
+        match state.db.mapping_applied_revision(owner, &row.path).await {
+            Ok(revision) => row.applied_revision = Some(revision),
+            Err(error) => {
+                tracing::warn!(%owner, path = %row.path, %error, "无法确认原生监听的生效版本");
+                self.remove(owner, row.path).await;
+                receipts::finish(state, owner, &path, None, false).await;
+                return;
+            }
+        }
+        let revision = row.applied_revision;
         let key = (owner.to_owned(), row.path.clone());
         let (revoked, traffic) = state.watch_route(owner, &row.path).await;
         let bandwidth = state.route_bandwidth(owner, &row.path).await;
@@ -253,15 +284,28 @@ impl NativeIngress {
             listener,
         }) = change.reserved
         else {
-            if let Some(entry) = listeners.get(&key) {
+            let activated = if let Some(entry) = listeners
+                .get(&key)
+                .filter(|entry| !entry.task.is_finished())
+            {
                 entry.route.send_replace(route);
-            }
+                true
+            } else {
+                false
+            };
+            drop(listeners);
+            receipts::finish(state, owner, &path, revision, activated).await;
             return;
         };
 
         let (tx, rx) = watch::channel(route);
         let task = match listener {
-            Listener::Tcp(listener) => tokio::spawn(tcp::run(listener, rx, self.tcp_slots.clone())),
+            Listener::Tcp(listener) => tokio::spawn(tcp::run(
+                listener,
+                rx,
+                self.tcp_slots.clone(),
+                self.trusted_proxies.clone(),
+            )),
             Listener::Udp(listener) => tokio::spawn(udp::run(listener, rx, self.udp_slots.clone())),
         };
         let previous = listeners.insert(
@@ -276,6 +320,14 @@ impl NativeIngress {
         if let Some(previous) = previous {
             previous.stop().await;
         }
+        receipts::finish(
+            state,
+            owner,
+            &path,
+            revision,
+            self.listening(owner, &path).await,
+        )
+        .await;
     }
 
     pub async fn remove(&self, owner: &str, path: String) {

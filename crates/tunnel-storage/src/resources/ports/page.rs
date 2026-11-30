@@ -8,8 +8,8 @@ use sqlx::{FromRow, Row};
 const FILTER: &str = " WHERE (? = '' OR p.group_id = ?) AND (? = '' OR CONCAT('', p.port) LIKE ?)";
 const PAGE_SELECT: &str = "SELECT p.port,p.group_id,p.enabled,g.name AS group_name,\
     g.enabled AS group_enabled,g.scope,g.assignee,\
-    CASE WHEN EXISTS(SELECT 1 FROM native_routes n WHERE n.kind='tcp' AND n.port=p.port) THEN 1 ELSE 0 END AS tcp_allocated,\
-    CASE WHEN EXISTS(SELECT 1 FROM native_routes n WHERE n.kind='udp' AND n.port=p.port) THEN 1 ELSE 0 END AS udp_allocated \
+    CASE WHEN EXISTS(SELECT 1 FROM native_port_claims n WHERE n.kind='tcp' AND n.port=p.port) THEN 1 ELSE 0 END AS tcp_allocated,\
+    CASE WHEN EXISTS(SELECT 1 FROM native_port_claims n WHERE n.kind='udp' AND n.port=p.port) THEN 1 ELSE 0 END AS udp_allocated \
     FROM ingress_port_pool p JOIN ingress_port_groups g ON p.group_id=g.id";
 
 impl Database {

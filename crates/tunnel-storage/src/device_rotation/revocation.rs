@@ -48,8 +48,8 @@ impl Database {
 
     pub(crate) async fn ensure_device_usable(&self, tx: &mut Tx<'_>, device: &str) -> Result<()> {
         anyhow::ensure!(
-            self.device_revocation(tx, device).await?.is_none(),
-            "设备已吊销"
+            !self.device_admission_blocked_in(tx, device).await?,
+            "设备当前禁止接入"
         );
         Ok(())
     }

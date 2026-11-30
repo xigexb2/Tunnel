@@ -19,9 +19,13 @@ mod bootstrap;
 mod gateway_ha;
 mod hooks;
 mod ingress;
+mod relay_args;
 pub(crate) mod signal;
 pub(crate) use gateway_ha::LeaseGuard;
-use ingress::{IngressListeners, dedicated_ports, native_port_ranges};
+pub(crate) use gateway_ha::Readiness as GatewayReadiness;
+use ingress::{
+    DeviceWebArgs, IngressListeners, dedicated_ports, native_port_ranges, parse_native_ports,
+};
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
@@ -41,6 +45,8 @@ pub(crate) struct RunArgs {
     control: SocketAddr,
     #[command(flatten)]
     hooks: hooks::HookArgs,
+    #[command(flatten)]
+    device_web: DeviceWebArgs,
     /// WSS 提供端工作连接入口
     #[arg(long, default_value = "127.0.0.1:8991")]
     relay: SocketAddr,
@@ -62,6 +68,8 @@ pub(crate) struct RunArgs {
     /// 外层 WebSocket、内层双向 TLS 工作连接监听地址
     #[arg(long)]
     ws_tls_relay: Option<SocketAddr>,
+    #[command(flatten)]
+    relay_tuning: relay_args::ServerTuningArgs,
     /// 可选的 XTCP UDP 探测入口
     #[arg(long)]
     p2p_probe: Option<SocketAddr>,
@@ -80,9 +88,21 @@ pub(crate) struct RunArgs {
     /// HTTPS 终止监听地址，解密后使用 HTTP 域名路由
     #[arg(long, requires = "https_identity_pem")]
     https_terminate: Option<SocketAddr>,
+    /// 使用 QUIC 终止 HTTP/3 的 UDP 监听，可与 TCP HTTPS 同端口号
+    #[arg(long, requires = "https_identity_pem")]
+    https_http3: Option<SocketAddr>,
     /// 包含业务证书链和私钥的 PEM 文件，使用完整文件原子替换
-    #[arg(long, requires = "https_terminate")]
+    #[arg(long)]
     https_identity_pem: Option<PathBuf>,
+    /// 预先绑定公网专用入口，允许无启用的公网路由时继续监听
+    #[arg(long)]
+    public_listen_always: bool,
+    /// 公网 TCP 业务入口信任的上游代理 IP，可重复指定。
+    #[arg(long)]
+    public_trusted_proxy_ip: Vec<IpAddr>,
+    /// 原生 TCP 端口信任的上游代理 IP，可重复指定。
+    #[arg(long)]
+    native_trusted_proxy_ip: Vec<IpAddr>,
     /// 启用原生业务端口并指定监听地址
     #[arg(long)]
     native_bind: Option<IpAddr>,
@@ -122,6 +142,7 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         gateway: gateway_addr,
         control,
         hooks,
+        device_web,
         relay,
         enroll,
         enrollment_client_ca,
@@ -129,13 +150,18 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         kcp_relay,
         tcp_relay,
         ws_tls_relay,
+        relay_tuning,
         p2p_probe,
         p2p_advertise,
         http_proxy,
         https_proxy,
         tcpmux_proxy,
         https_terminate,
+        https_http3,
         https_identity_pem,
+        public_listen_always,
+        public_trusted_proxy_ip,
+        native_trusted_proxy_ip,
         native_bind,
         native_ports,
         native_max_ports_per_provider,
@@ -146,6 +172,10 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         flow_batch_devices,
         web,
     } = args;
+    let relay_transport = relay_tuning.transport();
+    relay_transport.validate()?;
+    let public_trusted_proxies = gateway::TrustedProxyPeers::new(public_trusted_proxy_ip)?;
+    let native_trusted_proxies = gateway::TrustedProxyPeers::new(native_trusted_proxy_ip)?;
     ensure!(admin_addr.ip().is_loopback(), "管理后台只能绑定回环地址");
     let mut endpoints = Vec::from([
         ("业务访问", Some(gateway_addr)),
@@ -165,8 +195,14 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         ("HTTPS 终止", https_terminate),
     ]);
     endpoints.extend(hooks.reserved_endpoints());
+    endpoints.extend(device_web.reserved_endpoints());
     // 预留钩子端口，避免原生映射在本地插件不可用时占用其监听端口
-    let reserved_ports = dedicated_ports(&endpoints)?;
+    let mut reserved_ports = dedicated_ports(&endpoints)?;
+    ingress::reserve_http3_port(
+        &mut reserved_ports,
+        https_http3,
+        [quic_relay, kcp_relay, p2p_probe],
+    )?;
     let hooks = hooks.build()?;
     bootstrap.validate(enroll.is_some(), enrollment_client_ca.is_some())?;
     let data = database.data.clone();
@@ -218,44 +254,43 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         enrollment_client_ca,
     )
     .await?;
-    let metrics = metrics.bind().await?;
-    let listener = TcpListener::bind(gateway_addr)
-        .await
-        .context("绑定业务入口")?;
-    let control = TcpListener::bind(control).await.context("绑定控制入口")?;
-    let relay = TcpListener::bind(relay).await.context("绑定中继入口")?;
-    let enrollment = match enroll {
-        Some(address) => Some(TcpListener::bind(address).await.context("绑定注册入口")?),
-        None => None,
-    };
+    let metrics = metrics
+        .bind(gateway_lease.as_ref().map(LeaseGuard::readiness))
+        .await?;
+    let ws_tls_relay_endpoint = ws_tls_relay.or(device_web.address());
+    let ingress = IngressListeners::bind(gateway_addr, control, relay, enroll, device_web).await?;
     let management = TcpListener::bind(admin_addr)
         .await
         .context("绑定管理入口")?;
-    let public = gateway::PublicListeners::bind(
-        http_proxy,
-        https_proxy,
-        tcpmux_proxy,
-        https_terminate.zip(https_identity_pem),
-    )
-    .await?;
-    let public_endpoints = public.endpoints.clone();
+    let public_config = gateway::PublicListenerConfig {
+        http: http_proxy,
+        https: https_proxy,
+        tcpmux: tcpmux_proxy,
+        termination: https_terminate.zip(https_identity_pem.clone()),
+        http3: https_http3.zip(https_identity_pem),
+    };
+    let mut public = gateway::PublicListeners::configure(public_config, public_listen_always)
+        .await?
+        .with_trusted_proxies(public_trusted_proxies);
     let rx = rotation.subscribe();
     let relay_tls = rx.borrow().clone();
-    let relay_listeners = gateway::RelayListeners::bind(quic_relay, kcp_relay, &relay_tls).await?;
+    let relay_listeners = gateway::RelayListeners::bind_with_tuning(
+        quic_relay,
+        kcp_relay,
+        &relay_tls,
+        relay_transport,
+        relay_tuning.relay_quic_max_streams,
+    )
+    .await?;
     let stream_relays = gateway::StreamRelayListeners::bind(tcp_relay, ws_tls_relay).await?;
-    let (p2p, probe_socket) = gateway::P2pIngress::bind(p2p_probe, p2p_advertise).await?;
+    let (p2p, probe_socket) =
+        gateway::P2pIngress::bind_managed(p2p_probe, p2p_advertise, data.clone()).await?;
     let mut state = state::State::new(db, issuer.clone());
-    use state::RelayProtocol;
-    for (configured, protocol) in [
-        (tcp_relay, RelayProtocol::Tcp),
-        (kcp_relay, RelayProtocol::Kcp),
-        (quic_relay, RelayProtocol::Quic),
-        (ws_tls_relay, RelayProtocol::Websocket),
-    ] {
-        if configured.is_some() {
-            state.relay_protocols.insert(protocol)?;
-        }
-    }
+    relay_tuning.apply(&mut state);
+    relay_args::enable_protocols(
+        &mut state,
+        [tcp_relay, kcp_relay, quic_relay, ws_tls_relay_endpoint],
+    )?;
     let state = Arc::new(state);
     let journal = admin::initialize_history(&state, flow_journal, flow_batch_devices).await?;
     state.restore_route_bandwidth().await?;
@@ -267,9 +302,15 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         ports: native_port_ranges(native_ports, &reserved_ports),
         max_ports_per_provider: native_max_ports_per_provider.unwrap_or(0),
     });
-    let native =
-        Arc::new(gateway::NativeIngress::new(native_config).with_server_hooks(hooks.clone()));
+    let native = Arc::new(
+        gateway::NativeIngress::new(native_config)
+            .with_server_hooks(hooks.clone())
+            .with_trusted_proxies(native_trusted_proxies),
+    );
     native.restore(&state).await?;
+    public.initialize(state.clone(), hooks.clone()).await?;
+    let public_endpoints = public.endpoints.clone();
+    admin::recover_public_configuration(&state, &public_endpoints).await?;
     let management_router = admin::router(state.clone(), native.clone(), web)
         .layer(axum::Extension(hooks.clone()))
         .layer(axum::Extension(admin::AdminCookiePolicy::new(
@@ -285,16 +326,7 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
     } else {
         management_router
     };
-    if let Some(enrollment) = &enrollment {
-        tracing::info!(enroll = %enrollment.local_addr()?, "注册入口已启动");
-    }
-    tracing::info!(gateway = %listener.local_addr()?, control = %control.local_addr()?, relay = %relay.local_addr()?, admin = %management.local_addr()?, "服务已启动");
-    let ingress = IngressListeners {
-        visitor: listener,
-        control,
-        relay,
-        enrollment,
-    };
+    ingress.report(management.local_addr()?)?;
     let (stop_metrics, metrics_shutdown) = oneshot::channel();
     let mut metrics = std::pin::pin!(metrics::Listener::run_optional(
         metrics,
@@ -322,6 +354,9 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         _ = rotation.clone().run(&state.db) => Ok(()),
         _ = material_rotation.run(&state.db) => Ok(()),
     };
+    if let Some(lease) = gateway_lease.as_ref() {
+        lease.start_draining();
+    }
     let _ = stop_metrics.send(());
     let drain_metrics = async {
         if !metrics_finished && let Err(error) = metrics.await {
@@ -336,12 +371,4 @@ pub(crate) async fn run(args: RunArgs, gateway_lease: &mut Option<LeaseGuard>) -
         )
     );
     result
-}
-
-fn parse_native_ports(value: &str) -> Result<RangeInclusive<u16>> {
-    let (first, last) = value.split_once('-').unwrap_or((value, value));
-    let first: u16 = first.parse().context("起始端口无效")?;
-    let last: u16 = last.parse().context("结束端口无效")?;
-    ensure!(first > 0 && first <= last, "端口范围必须位于 1-65535");
-    Ok(first..=last)
 }

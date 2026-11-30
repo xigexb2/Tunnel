@@ -218,7 +218,7 @@ impl Database {
     }
 
     /// 通用写语句在三种数据库中都能串行化同一账号的组与绑定变更。
-    pub(super) async fn begin_security_write(&self, owner: &str) -> Result<Transaction<'_, Any>> {
+    pub(crate) async fn begin_security_write(&self, owner: &str) -> Result<Transaction<'_, Any>> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(&self.sql("UPDATE accounts SET must_change=must_change WHERE username=?"))
             .bind(owner)

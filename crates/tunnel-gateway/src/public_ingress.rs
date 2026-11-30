@@ -3,12 +3,13 @@
 mod basic;
 pub(crate) mod health;
 mod http;
+mod http3;
 mod https;
 mod listeners;
 mod tcpmux;
 mod work;
 
-use crate::ServerHooks;
+use crate::{ServerHooks, TrustedProxyPeers};
 use anyhow::Result;
 use std::{
     net::{IpAddr, SocketAddr},
@@ -20,13 +21,16 @@ use tunnel_session::State;
 use tunnel_storage::{PublicKind, PublicRoute, SecurityProtocol, normalize_public_host};
 
 pub use health::HealthSnapshot;
-pub use listeners::{PublicEndpoints, PublicListeners};
+pub use listeners::{
+    PublicEndpoints, PublicListenerConfig, PublicListenerReservation, PublicListeners,
+};
 
 const MAX_WORK_STREAMS: usize = 1024;
 
 struct PublicIngress {
     state: Arc<State>,
     hooks: ServerHooks,
+    trusted_proxies: TrustedProxyPeers,
     work_slots: Arc<Semaphore>,
     endpoints: PublicEndpoints,
 }
@@ -43,6 +47,7 @@ struct ResolvedRoute {
 struct IngressPeer {
     source: SocketAddr,
     destination: SocketAddr,
+    actual_local_port: u16,
     protocol: SecurityProtocol,
 }
 
@@ -55,10 +60,16 @@ impl Deref for ResolvedRoute {
 }
 
 impl PublicIngress {
-    fn new(state: Arc<State>, endpoints: PublicEndpoints, hooks: ServerHooks) -> Arc<Self> {
+    fn new(
+        state: Arc<State>,
+        endpoints: PublicEndpoints,
+        hooks: ServerHooks,
+        trusted_proxies: TrustedProxyPeers,
+    ) -> Arc<Self> {
         Arc::new(Self {
             state,
             hooks,
+            trusted_proxies,
             work_slots: Arc::new(Semaphore::new(MAX_WORK_STREAMS)),
             endpoints,
         })
@@ -174,7 +185,7 @@ impl PublicIngress {
                 access.allows_for(
                     peer.source.ip(),
                     Some(peer.protocol),
-                    Some(peer.destination.port()),
+                    Some(peer.actual_local_port),
                 )
             }))
     }

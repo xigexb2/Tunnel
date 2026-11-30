@@ -29,9 +29,20 @@ pub(super) struct Args {
 
 pub(crate) struct LeaseGuard {
     renewal: JoinHandle<()>,
-    _watchdog: Watchdog,
+    watchdog: Watchdog,
     election: GatewayElection,
     lease: GatewayLease,
+}
+
+pub(crate) struct Readiness {
+    watchdog: watchdog::Handle,
+    generation: i64,
+}
+
+impl Readiness {
+    pub(crate) fn active_generation(&self) -> Option<i64> {
+        self.watchdog.is_ready().then_some(self.generation)
+    }
 }
 
 impl Args {
@@ -109,7 +120,7 @@ impl Args {
         ));
         *gateway_lease = Some(LeaseGuard {
             renewal,
-            _watchdog: watchdog,
+            watchdog,
             election,
             lease: lease.clone(),
         });
@@ -124,6 +135,17 @@ impl Args {
 }
 
 impl LeaseGuard {
+    pub(super) fn readiness(&self) -> Readiness {
+        Readiness {
+            watchdog: self.watchdog.handle(),
+            generation: self.lease.generation(),
+        }
+    }
+
+    pub(super) fn start_draining(&self) {
+        self.watchdog.handle().start_draining();
+    }
+
     pub(crate) fn release(self) {
         let result = (|| -> Result<()> {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -169,6 +191,7 @@ async fn renew(
                 return;
             }
             _ if !degraded => {
+                watchdog.renewal_lost();
                 tracing::warn!(
                     gateway_node = node,
                     gateway_generation = lease.generation(),

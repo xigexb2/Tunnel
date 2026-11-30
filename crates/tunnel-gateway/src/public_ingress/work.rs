@@ -2,9 +2,9 @@
 
 use super::{PublicIngress, ResolvedRoute};
 use crate::{
-    HookRoute,
     relay::{FlowMetrics, lifetime},
     request_work_with_proxy,
+    server_hooks::HookHeaders,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -69,18 +69,18 @@ impl PublicIngress {
         let (mut revoked, traffic) = self.state.watch_route(&route.owner, &path).await;
         drop(guard);
         let account = self.state.traffic(&route.owner).await;
-        let (bound, index) = tokio::select! {
+        let (bound, index, hook_headers) = tokio::select! {
             biased;
             _ = revoked.changed() => bail!("公共路由访问权限已变更"),
             result = async {
-                self.hooks.admit_user(
+                let hook_headers = self.hooks.admit_public(
                     &self.state,
                     &route.owner,
-                    HookRoute::public(&persisted.config),
+                    &persisted.config,
                     route.peer.source.ip(),
-                    None,
                 ).await?;
-                self.dial_candidates(&persisted, &candidates, addresses).await
+                let (bound, index) = self.dial_candidates(&persisted, &candidates, addresses).await?;
+                Ok::<_, anyhow::Error>((bound, index, hook_headers))
             } => {
                 result.inspect_err(|_| traffic.record_failed_attempt())?
             }
@@ -117,6 +117,7 @@ impl PublicIngress {
             stream,
             task,
             revoked: ingress_revocation,
+            hook_headers,
         })
     }
 
@@ -181,6 +182,7 @@ pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, Socket
         proxy_protocol: None,
         relay_protocol: route.config.relay_protocol,
         relay_compression: route.config.relay_compression,
+        applied_revision: None,
         target: target.to_string(),
         enabled: true,
     }
@@ -190,9 +192,15 @@ pub struct PublicStream {
     stream: DuplexStream,
     task: JoinHandle<()>,
     revoked: watch::Receiver<()>,
+    hook_headers: HookHeaders,
 }
 
 impl PublicStream {
+    /// 将注解交给当前 HTTP 转发任务。
+    pub(super) fn take_hook_headers(&mut self) -> HookHeaders {
+        std::mem::take(&mut self.hook_headers)
+    }
+
     /// 同一授权代次同时控制工作流和接入套接字，撤权时释放两端资源。
     pub(super) fn revocation(&self) -> watch::Receiver<()> {
         self.revoked.clone()

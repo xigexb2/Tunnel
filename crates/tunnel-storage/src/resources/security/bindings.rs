@@ -96,7 +96,8 @@ impl Database {
         owner: &str,
         path: &str,
     ) -> Result<bool> {
-        self.delete_route_with_binding_key(statement, owner, path, path, true)
+        let mapping = self.mapping(owner, path).await?;
+        self.delete_route_with_binding_key(statement, owner, path, path, mapping.as_ref())
             .await
     }
 
@@ -106,7 +107,7 @@ impl Database {
         owner: &str,
         key: &str,
         path: &str,
-        remove_bandwidth: bool,
+        retired_mapping: Option<&crate::Mapping>,
     ) -> Result<bool> {
         let mut tx = self.begin_security_write(owner).await?;
         let removed = sqlx::query(&self.sql(statement))
@@ -118,16 +119,17 @@ impl Database {
             == 1;
         if removed {
             self.remove_security_binding(&mut tx, owner, path).await?;
-            if remove_bandwidth {
+            if let Some(retired_mapping) = retired_mapping {
                 self.remove_mapping_bandwidth(&mut tx, owner, path).await?;
-                self.record_mapping_delete(&mut tx, owner, path).await?;
+                self.record_mapping_delete(&mut tx, owner, retired_mapping)
+                    .await?;
             }
         }
         tx.commit().await?;
         Ok(removed)
     }
 
-    async fn remove_security_binding(
+    pub(crate) async fn remove_security_binding(
         &self,
         tx: &mut Transaction<'_, Any>,
         owner: &str,

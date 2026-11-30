@@ -1,7 +1,7 @@
 //! 已认证的复用承载仍对每条工作流执行限额、撤权和票据校验。
 
 use super::{ServerHooks, WorkOrigin, WorkTransport, bind, datagram_relay::RelayStream};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     net::SocketAddr,
     sync::{Arc, LazyLock},
@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::{
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
 };
 use tunnel_pki as pki;
-use tunnel_protocol::Request;
+use tunnel_protocol::snapshot::WorkBinding;
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage::Device;
 use tunnel_transport::{self as wire, MultiplexServer, RelayFeatures, Socket, TransportTokenGate};
@@ -132,16 +132,15 @@ impl WorkSession {
         mut socket: Socket,
         token: &TransportTokenGate,
     ) -> Result<()> {
-        let Request::Bind { ticket } = wire::receive(&mut socket).await? else {
-            bail!("复用工作流只接受工作票据绑定");
-        };
+        let binding = WorkBinding::from_request(wire::receive(&mut socket).await?)
+            .context("复用工作流只接受工作票据绑定")?;
         ensure!(self.valid(token), "复用工作流认证已失效");
         bind(
             state,
             socket,
             self.identity.device.clone(),
             &self.identity.fingerprint,
-            ticket,
+            binding,
             (self.identity.expires, self.identity.device_use.clone()),
             WorkOrigin {
                 hooks: &self.hooks,

@@ -1,7 +1,7 @@
 //! 每台设备的在途连接共享一个吊销信号，最后一个连接退出时回收索引。
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError, Weak},
 };
 use tokio::sync::watch;
@@ -58,8 +58,8 @@ impl DeviceUses {
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(device)
-            .and_then(Weak::upgrade);
+            .remove(device)
+            .and_then(|entry| entry.upgrade());
         if let Some(signal) = signal {
             signal.revoked.send_replace(true);
         }
@@ -78,5 +78,22 @@ impl DeviceUse {
             .subscribe()
             .wait_for(|revoked| *revoked)
             .await;
+    }
+}
+
+impl crate::State {
+    /// 账号撤权时批量关闭所属设备会话和未领取票据。
+    pub async fn stop_devices(&self, devices: &[String]) {
+        if devices.is_empty() {
+            return;
+        }
+        let devices: HashSet<&str> = devices.iter().map(String::as_str).collect();
+        let mut controls = self.controls.lock().await;
+        for device in &devices {
+            self.device_uses.revoke(device);
+            controls.remove(*device);
+        }
+        self.pending()
+            .retain(|_, work| !devices.contains(work.device.as_str()));
     }
 }

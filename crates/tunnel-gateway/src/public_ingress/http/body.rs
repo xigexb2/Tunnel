@@ -1,6 +1,8 @@
 //! 流式传递数据帧，并在响应取消时关闭配套的工作连接驱动
 
-use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
+use super::{ProxyBody, ProxyError};
+use http_body_util::BodyExt;
+use hyper::body::{Body, Bytes, Frame, SizeHint};
 use std::{
     pin::Pin,
     task::{Context, Poll},
@@ -16,14 +18,18 @@ impl Drop for AbortDriver {
 }
 
 pub(super) struct ProxyStream {
-    body: Incoming,
+    body: ProxyBody,
     _driver: Option<AbortDriver>,
 }
 
 impl ProxyStream {
-    pub(super) fn new(body: Incoming, driver: Option<AbortDriver>) -> Self {
+    pub(super) fn new<B>(body: B, driver: Option<AbortDriver>) -> Self
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<ProxyError>,
+    {
         Self {
-            body,
+            body: body.map_err(Into::into).boxed_unsync(),
             _driver: driver,
         }
     }
@@ -31,7 +37,7 @@ impl ProxyStream {
 
 impl Body for ProxyStream {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = ProxyError;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,

@@ -151,4 +151,8 @@ pub enum RelayWorkMode {
         source: SocketAddr,
         destination: SocketAddr,
     },
+    ProxyUdp {
+        source: SocketAddr,
+        destination: SocketAddr,
+    },
 }

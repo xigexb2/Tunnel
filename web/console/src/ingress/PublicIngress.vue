@@ -2,20 +2,24 @@
 import { computed, onMounted, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import { ApiError, type Account, type Device } from '../api'
+import type { ConfigurationFilters } from '../history/configuration/api'
 import { getSecurity, type SecurityGroup } from './api'
 import PublicRouteEditor from './PublicRouteEditor.vue'
 import { mappingCompressionText, mappingRelayText } from '../operations/mapping-fields'
 import {
   bindPublicGroup, getPublicDomains, getPublicRoutes, removePublicDomain, removePublicRoute,
   savePublicDomain, savePublicRoute, type PublicDomain, type PublicEndpoints, type PublicHealth, type PublicRouteConfig,
-  type PublicRouteInfo,
+  type PublicRouteInfo, type PublicSnapshot,
 } from './public-api'
 
 const props = defineProps<{ account: Account; accounts: Account[]; devices: Device[]; canConfigure: boolean }>()
+const emit = defineEmits<{ history: [filters: ConfigurationFilters] }>()
 const domains = ref<PublicDomain[]>([])
 const routes = ref<PublicRouteInfo[]>([])
 const groups = ref<SecurityGroup[]>([])
-const endpoints = ref<PublicEndpoints>({ http: null, https: null, tcpmux: null, https_terminate: null })
+const endpoints = ref<PublicEndpoints>({ http: null, https: null, tcpmux: null, https_terminate: null, https_http3: null })
+const boundEndpoints = ref<PublicEndpoints>()
+const listenerMode = ref<PublicSnapshot['listener_mode']>()
 const busy = ref(false)
 const pageError = ref('')
 const formError = ref('')
@@ -53,12 +57,12 @@ const matching = computed(() => {
     config.label, config.host, config.kind, config.target, ...(config.backends ?? []).map(backend => backend.target),
   ].some(value => value.toLowerCase().includes(text)))
 })
-const listeners = computed(() => [
-  { name: 'HTTP', address: endpoints.value.http },
-  { name: 'HTTPS 透传', address: endpoints.value.https },
-  { name: 'HTTPS 终止', address: endpoints.value.https_terminate },
-  { name: 'TCPMUX', address: endpoints.value.tcpmux },
-])
+const listenerNames: Record<keyof PublicEndpoints, string> = {
+  http: 'HTTP', https: 'HTTPS 透传', https_terminate: 'HTTPS 终止', https_http3: 'HTTPS / HTTP/3', tcpmux: 'TCPMUX',
+}
+const listeners = computed(() => (Object.keys(listenerNames) as Array<keyof PublicEndpoints>).map(key => ({
+  name: listenerNames[key], configured: endpoints.value[key], bound: boundEndpoints.value?.[key],
+})))
 const groupOptions = computed(() => [
   { value: '', label: '解除绑定' },
   ...Array.from(groupLabels.value, ([value, label]) => ({ value, label, disabled: stoppedGroups.value.has(value) })),
@@ -97,6 +101,8 @@ async function refresh() {
   domains.value = updatedDomains
   routes.value = snapshot.routes
   endpoints.value = snapshot.endpoints
+  boundEndpoints.value = snapshot.bound_endpoints
+  listenerMode.value = snapshot.listener_mode
   groups.value = security.groups
 }
 
@@ -191,13 +197,18 @@ onMounted(() => void run(refresh))
 <template>
   <section class="public-ingress">
     <a-alert v-if="pageError" type="error" show-icon :message="pageError" />
-    <div class="listeners" aria-label="公网业务监听">
-      <div v-for="listener in listeners" :key="listener.name" class="listener">
-        <strong>{{ listener.name }}</strong>
-        <span v-if="listener.address" class="mono">{{ listener.address }}</span>
-        <a-tag v-else>未启用</a-tag>
+    <section aria-label="公网业务监听">
+      <p v-if="listenerMode" class="listener-mode">{{ listenerMode === 'on_demand' ? '按启用的路由启动监听' : '预先启动监听' }}</p>
+      <div class="listeners">
+        <div v-for="listener in listeners" :key="listener.name" class="listener">
+          <strong>{{ listener.name }}</strong>
+          <span v-if="listener.bound || listener.configured" class="mono">{{ listener.bound || listener.configured }}</span>
+          <a-tag v-if="listener.bound" color="green">已绑定</a-tag>
+          <a-tag v-else-if="listener.configured">{{ boundEndpoints ? '尚未绑定' : '已配置' }}</a-tag>
+          <a-tag v-else>未配置</a-tag>
+        </div>
       </div>
-    </div>
+    </section>
     <section class="table-panel">
       <div class="toolbar">
         <h2>公网路由</h2>
@@ -238,10 +249,11 @@ onMounted(() => void run(refresh))
         </template></vxe-column>
         <vxe-column title="实时连接" width="100" field="metrics.active" />
         <vxe-column title="安全组" min-width="128"><template #default="{ row }">{{ groupLabels.get(row.security_group_id) ?? '未绑定' }}</template></vxe-column>
-        <vxe-column v-if="canConfigure" title="操作" width="205"><template #default="{ row }">
-          <a-button type="link" size="small" :disabled="busy" @click="show('route', row)">编辑</a-button>
-          <a-button type="link" size="small" :disabled="busy" @click="show('group', row)">安全组</a-button>
-          <a-button danger type="link" size="small" :disabled="busy" @click="deleteRoute(row)">删除</a-button>
+        <vxe-column title="操作" :width="canConfigure ? 258 : 115"><template #default="{ row }">
+          <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="show('route', row)">编辑</a-button>
+          <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="show('group', row)">安全组</a-button>
+          <a-button v-if="canConfigure" danger type="link" size="small" :disabled="busy" @click="deleteRoute(row)">删除</a-button>
+          <a-button type="link" size="small" @click="emit('history', { kind: 'public_route', resource: row.route.id })">配置履历</a-button>
         </template></vxe-column>
       </vxe-table>
     </section>
@@ -315,6 +327,7 @@ onMounted(() => void run(refresh))
 <style scoped>
 .public-ingress { display: grid; gap: 16px; }
 .listeners { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.listener-mode { margin: 0 0 8px; color: var(--console-muted); }
 .listener { display: grid; justify-items: start; gap: 6px; padding: 12px; background: var(--console-surface); border: 1px solid var(--console-border); border-radius: 8px; overflow-wrap: anywhere; }
 .toolbar { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin: 0 0 12px; }
 .toolbar h2 { font-size: 16px; margin: 0; }

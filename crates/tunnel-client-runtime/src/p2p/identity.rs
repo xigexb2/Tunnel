@@ -29,6 +29,19 @@ pub(super) struct Identity {
 }
 
 impl Identity {
+    pub(super) fn managed(key: &str, certificate: Vec<u8>) -> Result<Self> {
+        ensure!(
+            !certificate.is_empty() && certificate.len() <= TRUST_MAX,
+            "XTCP 签发证书长度无效"
+        );
+        let key = KeyPair::from_pem(key)?;
+        Ok(Self {
+            trust: Vec::new(),
+            certificate: CertificateDer::from(certificate),
+            key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+        })
+    }
+
     pub(super) fn generate(provider: bool) -> Result<Self> {
         let now = OffsetDateTime::now_utc();
         // 临时 CA 每次访问唯一。签完一张指定用途的叶证书后即释放 CA 私钥。

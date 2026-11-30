@@ -4,7 +4,7 @@ use super::probe::ProbePairProgress;
 use super::signal::{
     ControlIdentity, SIGNAL_TIMEOUT, authorize_lease, commit, pair, validate_trust,
 };
-use super::{Access, Negotiation, P2pIngress, Peer, PendingProvider, candidates, traffic};
+use super::{Access, Negotiation, P2pIngress, Peer, PendingProvider, candidates, managed, traffic};
 use anyhow::{Context, Result, ensure};
 use std::net::SocketAddr;
 use tokio::{sync::oneshot, time::timeout};
@@ -30,16 +30,22 @@ impl P2pIngress {
         validate_trust(&visitor_trust)?;
         let id = Uuid::new_v4();
         let _cleanup = Access { ingress: self, id };
+        negotiation.phase = P2pFailure::ProviderControl;
+        let confirmed = crate::control::mapping_assignments::ready(state, &mapping).await?;
         let (wait, visitor_identity, provider_identity) = {
             let controls = state.controls.lock().await;
             let visitor_control = controls
                 .get(&visitor.device.id)
-                .filter(|control| control.certificate == visitor.certificate && control.p2p)
+                .filter(|control| {
+                    control.certificate == visitor.certificate && control.p2p && control.managed
+                })
                 .context("访问者控制连接不支持直连或证书已更新")?;
             negotiation.phase = P2pFailure::ProviderControl;
             let provider = controls
                 .get(&mapping.provider)
-                .filter(|control| control.p2p)
+                .filter(|control| {
+                    control.p2p && crate::control::mapping_assignments::current(control, confirmed)
+                })
                 .context("提供端未上线或不支持直连")?;
             let visitor_identity = ControlIdentity {
                 device: visitor.device.id.clone(),
@@ -70,7 +76,7 @@ impl P2pIngress {
                 .context("提供端控制队列繁忙")?;
             (wait, visitor_identity, provider_identity)
         };
-        let mut provider = timeout(NEGOTIATION_BUDGET, async {
+        let (mut provider, bandwidth) = timeout(NEGOTIATION_BUDGET, async {
             negotiation.phase = P2pFailure::ProbeSignal;
             let mut visitor_probe = self.probes.issue(visitor.source);
             candidates::request(&mut visitor, endpoint, visitor_probe.id).await?;
@@ -118,23 +124,52 @@ impl P2pIngress {
             } else {
                 (None, None)
             };
-            tokio::try_join!(
-                pair(
-                    &mut visitor.socket,
+            let bandwidth =
+                managed::limits(state, negotiation.owner, &mapping.path, &mapping.provider).await;
+            let policy = managed::policy(negotiation.owner, &mapping.path, bandwidth);
+            if let Some(authority) = self
+                .authority
+                .as_ref()
+                .filter(|_| visitor.managed && provider.managed)
+            {
+                let limit = visitor
+                    .expires
+                    .min(provider.expires)
+                    .min(pki::now() + SESSION_SECONDS);
+                let peers = [visitor_identity.clone(), provider_identity.clone()];
+                authorize_lease(state, &peers, limit).await?;
+                managed::pair(
+                    authority,
+                    [&mut visitor, &mut provider],
                     id,
-                    provider_addr,
-                    provider_report,
-                    provider_trust
-                ),
-                pair(
-                    &mut provider.socket,
-                    id,
-                    visitor_addr,
-                    visitor_report,
-                    visitor_trust
-                ),
-            )?;
-            Ok::<_, anyhow::Error>(provider)
+                    [
+                        (visitor_addr, visitor_report.unwrap_or_default()),
+                        (provider_addr, provider_report.unwrap_or_default()),
+                    ],
+                    limit,
+                    policy,
+                )
+                .await?;
+            } else {
+                ensure!(policy.is_none(), "提供端或访问端未协商直连限速，改用中继");
+                tokio::try_join!(
+                    pair(
+                        &mut visitor.socket,
+                        id,
+                        provider_addr,
+                        provider_report,
+                        provider_trust
+                    ),
+                    pair(
+                        &mut provider.socket,
+                        id,
+                        visitor_addr,
+                        visitor_report,
+                        visitor_trust
+                    ),
+                )?;
+            }
+            Ok::<_, anyhow::Error>((provider, bandwidth))
         })
         .await??;
         let peers = [visitor_identity, provider_identity];
@@ -165,6 +200,7 @@ impl P2pIngress {
             id,
             &mapping.provider,
             negotiation.report_traffic,
+            (&mapping.path, bandwidth),
         );
         tracing::info!(access_id = %id, "XTCP 直连已提交");
         traffic::run(

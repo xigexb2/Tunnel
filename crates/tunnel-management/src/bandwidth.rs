@@ -111,18 +111,16 @@ async fn update(
         let _guard = guard;
         let owner = &account.username;
         let mapping = require_mapping(&state, owner, &path).await?;
-        if mapping.kind == "xtcp" && limits != BandwidthLimits::default() {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "XTCP 直连暂不支持带宽限速",
-            ));
-        }
+        let previous = state.route_bandwidth(owner, &path).await.limits();
         state
             .db
             .save_mapping_bandwidth(owner, &path, limits)
             .await
             .map_err(failure)?;
         state.update_route_bandwidth(owner, &path, limits).await;
+        if mapping.kind == "xtcp" && previous != limits {
+            state.stop_route(owner, &path).await;
+        }
         state
             .history
             .operation(owner, &path, "mapping_bw_saved", "success");

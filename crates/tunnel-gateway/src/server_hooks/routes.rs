@@ -1,6 +1,10 @@
-//! 映射生命周期事件及业务入口准入。扩展只能拒绝访问或调整映射的展示名称。
+//! 映射生命周期、业务入口准入及受限的公网 HTTP 注解。
 
-use super::{Chain, HookChain, HookFailure, ServerHooks, exchange};
+use super::{
+    Chain, HookChain, HookFailure, HookHeaders, ServerHooks,
+    changes::{HookChanges, Rewrite},
+    exchange,
+};
 use anyhow::Result;
 use hyper::body::Bytes;
 use serde::Serialize;
@@ -12,14 +16,13 @@ use uuid::Uuid;
 #[derive(Clone, Default)]
 pub(super) struct RouteHooks {
     register: HookChain,
-    close: HookChain,
+    pub(super) close: HookChain,
     access: HookChain,
 }
 
 #[derive(Clone, Copy)]
 enum Event {
     Register,
-    Close,
     Access,
 }
 
@@ -27,7 +30,6 @@ impl Event {
     fn name(self) -> &'static str {
         match self {
             Self::Register => "new_proxy",
-            Self::Close => "close_proxy",
             Self::Access => "new_user_connection",
         }
     }
@@ -35,7 +37,6 @@ impl Event {
     fn path(self) -> &'static str {
         match self {
             Self::Register => "/api/v1/hooks/new-proxy",
-            Self::Close => "/api/v1/hooks/close-proxy",
             Self::Access => "/api/v1/hooks/new-user-connection",
         }
     }
@@ -43,7 +44,6 @@ impl Event {
     fn audit_action(self) -> &'static str {
         match self {
             Self::Register => "new_proxy_hook",
-            Self::Close => "close_proxy_hook",
             Self::Access => "new_user_connection_hook",
         }
     }
@@ -85,6 +85,8 @@ struct Payload<'a> {
     route: HookRoute<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    #[serde(skip_serializing_if = "HookHeaders::is_empty")]
+    headers: HookHeaders,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_ip: Option<IpAddr>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,16 +122,34 @@ impl ServerHooks {
         };
         let mut message = payload(Event::Register, owner, route);
         message.label = Some(label.to_owned());
-        let final_label = decide(state, chain, Event::Register, message).await?;
-        Ok(final_label.filter(|value| value != label))
+        let changes = decide(state, chain, Event::Register, message, Rewrite::Label).await?;
+        Ok(changes.label.filter(|value| value != label))
     }
 
-    /// 资源删除或停用完成后发送。扩展端异常只记入审计。
-    pub async fn close_mapping(&self, state: &State, owner: &str, route: HookRoute<'_>) {
-        if let Some(chain) = self.routes.close.0.as_deref() {
-            let message = payload(Event::Close, owner, route);
-            let _ = decide(state, chain, Event::Close, message).await;
+    /// 公网 HTTP 注册允许持久化受限的请求与响应注解。
+    pub async fn register_public_mapping(
+        &self,
+        state: &State,
+        owner: &str,
+        config: &mut tunnel_storage::PublicRouteConfig,
+    ) -> Result<()> {
+        let Some(chain) = self.routes.register.0.as_deref() else {
+            return Ok(());
+        };
+        let mut message = payload(Event::Register, owner, HookRoute::public(config));
+        message.label = Some(config.label.clone());
+        let rewrite = if config.kind == tunnel_storage::PublicKind::Http {
+            Rewrite::HttpRegistration
+        } else {
+            Rewrite::Label
+        };
+        let changes = decide(state, chain, Event::Register, message, rewrite).await?;
+        if let Some(label) = changes.label {
+            config.label = label;
         }
+        config.request_headers.extend(changes.headers.request);
+        config.response_headers.extend(changes.headers.response);
+        config.normalize()
     }
 
     /// 在已有授权通过后确认本次业务接入。
@@ -145,9 +165,32 @@ impl ServerHooks {
             let mut message = payload(Event::Access, owner, route);
             message.source_ip = Some(source);
             message.device_id = device;
-            decide(state, chain, Event::Access, message).await?;
+            decide(state, chain, Event::Access, message, Rewrite::None).await?;
         }
         Ok(())
+    }
+
+    /// 授权并返回此 HTTP 请求专用的改写内容。
+    pub(crate) async fn admit_public(
+        &self,
+        state: &State,
+        owner: &str,
+        config: &tunnel_storage::PublicRouteConfig,
+        source: IpAddr,
+    ) -> Result<HookHeaders> {
+        let Some(chain) = self.routes.access.0.as_deref() else {
+            return Ok(HookHeaders::default());
+        };
+        let mut message = payload(Event::Access, owner, HookRoute::public(config));
+        message.source_ip = Some(source);
+        let rewrite = if config.kind == tunnel_storage::PublicKind::Http {
+            Rewrite::HttpAccess
+        } else {
+            Rewrite::None
+        };
+        Ok(decide(state, chain, Event::Access, message, rewrite)
+            .await?
+            .headers)
     }
 }
 
@@ -170,6 +213,7 @@ fn payload<'a>(event: Event, owner: &'a str, route: HookRoute<'a>) -> Payload<'a
         owner,
         route,
         label: None,
+        headers: HookHeaders::default(),
         source_ip: None,
         device_id: None,
     }
@@ -180,18 +224,18 @@ async fn decide(
     chain: &Chain,
     event: Event,
     message: Payload<'_>,
-) -> Result<Option<String>> {
+    rewrite: Rewrite,
+) -> Result<HookChanges> {
     let owner = message.owner;
     let path = message.route.path;
-    match run_chain(chain, event, message).await {
-        Ok(label) => Ok(label),
+    match run_chain(chain, event, message, rewrite).await {
+        Ok(changes) => Ok(changes),
         Err(failure) => {
             state
                 .history
                 .operation(owner, path, event.audit_action(), failure.reason());
             let message = match event {
                 Event::Register => "映射未通过注册策略",
-                Event::Close => "映射关闭通知失败",
                 Event::Access => "业务连接未通过准入策略",
             };
             anyhow::bail!(message)
@@ -203,34 +247,23 @@ async fn run_chain(
     chain: &Chain,
     event: Event,
     mut message: Payload<'_>,
-) -> Result<Option<String>, HookFailure> {
+    rewrite: Rewrite,
+) -> Result<HookChanges, HookFailure> {
     let _slot = chain.slots.try_acquire().map_err(|_| HookFailure::Busy)?;
-    let modifies_label = matches!(event, Event::Register);
     timeout(chain.deadline, async {
-        let mut first_failure = None;
         for &endpoint in &chain.endpoints {
             let raw = serde_json::to_vec(&message).map_err(|_| HookFailure::Unavailable)?;
-            let result = exchange(endpoint, event.path(), Bytes::from(raw), modifies_label).await;
-            match result {
-                Ok(None) => {}
-                Ok(Some(label)) if valid_label(&label) => message.label = Some(label),
-                Ok(Some(_)) => return Err(HookFailure::InvalidResponse),
-                Err(failure) if matches!(event, Event::Close) => {
-                    // 关闭继续通知后续扩展，不能因一个扩展拒绝而恢复发布。
-                    first_failure.get_or_insert(failure);
-                }
-                Err(failure) => return Err(failure),
+            let changes = exchange(endpoint, event.path(), Bytes::from(raw), rewrite).await?;
+            if changes.label.is_some() {
+                message.label = changes.label;
             }
+            message.headers.extend(changes.headers)?;
         }
-        match first_failure {
-            Some(failure) => Err(failure),
-            None => Ok(message.label),
-        }
+        Ok(HookChanges {
+            label: message.label,
+            headers: message.headers,
+        })
     })
     .await
     .map_err(|_| HookFailure::Timeout)?
-}
-
-fn valid_label(label: &str) -> bool {
-    !label.trim().is_empty() && label.len() <= 120 && !label.chars().any(char::is_control)
 }

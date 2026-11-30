@@ -9,6 +9,9 @@ use std::{
 };
 
 pub const CAPABILITY_HEADER: &str = "x-xigexb-proxy-protocol";
+pub const UDP_CAPABILITY_HEADER: &str = "x-xigexb-proxy-protocol-udp";
+/// v2 的 IPv6 数据报头、签名及端口合计最多 52 字节。
+pub const MAX_UDP_HEADER_LEN: usize = 52;
 const V2_SIGNATURE: &[u8; 12] = b"\r\n\r\n\0\r\nQUIT\n";
 const HEADER_CAPACITY: usize = 107;
 /// 主动探测没有外部来源，使用专用标记生成 UNKNOWN 或 LOCAL 帧。

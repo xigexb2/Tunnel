@@ -66,6 +66,17 @@ impl NativeIngress {
         owner: &str,
         row: &Mapping,
     ) -> Result<PortChange, PortError> {
+        self.recheck_managed(state, owner, row, None).await
+    }
+
+    /// 复验当前授权和容量，同时保留同一次配置操作已预留的套接字。
+    pub async fn recheck_managed(
+        &self,
+        state: &State,
+        owner: &str,
+        row: &Mapping,
+        previous: Option<PortChange>,
+    ) -> Result<PortChange, PortError> {
         let backends = if row.port.is_some() {
             state
                 .db
@@ -75,8 +86,14 @@ impl NativeIngress {
         } else {
             Vec::new()
         };
-        self.prepare_managed_backends(state, owner, row, backends)
-            .await
+        self.prepare_with_reservation(
+            state,
+            owner,
+            row,
+            backends,
+            previous.and_then(|change| change.reserved),
+        )
+        .await
     }
 
     /// 调用方持有映射写锁。只预留套接字，持久化后才发布生效。
@@ -86,6 +103,18 @@ impl NativeIngress {
         owner: &str,
         row: &Mapping,
         backends: Vec<NativeBackend>,
+    ) -> Result<PortChange, PortError> {
+        self.prepare_with_reservation(state, owner, row, backends, None)
+            .await
+    }
+
+    async fn prepare_with_reservation(
+        &self,
+        state: &State,
+        owner: &str,
+        row: &Mapping,
+        backends: Vec<NativeBackend>,
+        reservation: Option<Reserved>,
     ) -> Result<PortChange, PortError> {
         validate_native_backends(row, &backends).map_err(PortError::Storage)?;
         let mut change = PortChange {
@@ -116,7 +145,9 @@ impl NativeIngress {
                     .await
                     .map_err(PortError::Storage)?;
             }
-            change.reserved = self.prepare(owner, row, &change.backends).await?;
+            change.reserved = self
+                .prepare(owner, row, &change.backends, reservation)
+                .await?;
         }
         Ok(change)
     }
@@ -126,6 +157,7 @@ impl NativeIngress {
         owner: &str,
         row: &Mapping,
         backends: &[NativeBackend],
+        reservation: Option<Reserved>,
     ) -> Result<Option<Reserved>, PortError> {
         let Some(port) = row.port else {
             return Ok(None);
@@ -133,6 +165,9 @@ impl NativeIngress {
         let config = self.config.as_ref().ok_or(PortError::Disabled)?;
         if !config.allows_port(port) {
             return Err(PortError::OutsideRange);
+        }
+        if row.kind == "udp" && row.proxy_protocol.is_some() && config.ip.is_unspecified() {
+            return Err(PortError::ProxyDestination);
         }
         let key = Endpoint {
             addr: SocketAddr::new(config.ip, port),
@@ -184,6 +219,11 @@ impl NativeIngress {
             return Err(PortError::Limit);
         }
         drop(listeners);
+        if let Some(reservation) = reservation
+            && reservation.key == key
+        {
+            return Ok(Some(reservation));
+        }
         let listener = match key.kind {
             Kind::Tcp => TcpListener::bind(key.addr).await.map(Listener::Tcp),
             Kind::Udp => UdpSocket::bind(key.addr).await.map(Listener::Udp),

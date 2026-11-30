@@ -1,17 +1,21 @@
 //! 保留本地监听，并在开始读写 TCP 业务字节前选择访问路径。
 
 use super::{expect_ready, p2p, udp};
-use anyhow::{Context, Result, ensure};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use anyhow::{Result, ensure};
+use std::{net::SocketAddr, sync::Arc};
 use tokio::{
-    net::{TcpListener, TcpStream, UdpSocket},
+    net::{TcpListener, UdpSocket},
     sync::{Semaphore, watch},
     task::JoinSet,
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
-use tunnel_protocol::{self as protocol, Kind, PrivateKind, Request, p2p::NEGOTIATION_BUDGET};
+use tunnel_protocol::{
+    self as protocol, Kind, PrivateKind, Request, managed_visitors, p2p::NEGOTIATION_BUDGET,
+};
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
+
+mod tcp;
 
 /// 新接入的本地连接从同一快照读取路由、密钥及备用策略。
 #[derive(Clone, PartialEq, Eq)]
@@ -19,6 +23,15 @@ pub struct VisitRoute {
     pub path: String,
     private: Option<PrivateVisit>,
     fallback: Option<XtcpFallback>,
+    managed: Option<ManagedVisit>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ManagedVisit {
+    endpoint: String,
+    grant: Uuid,
+    kind: managed_visitors::Kind,
+    xtcp_retry: Option<managed_visitors::XtcpRetryPolicy>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -40,7 +53,43 @@ impl VisitRoute {
             path,
             private,
             fallback: None,
+            managed: None,
         }
+    }
+
+    pub(super) fn managed(route: managed_visitors::Route, grant: Uuid) -> Self {
+        Self {
+            path: route.path,
+            private: None,
+            fallback: None,
+            managed: Some(ManagedVisit {
+                endpoint: route.gateway_endpoint,
+                grant,
+                kind: route.kind,
+                xtcp_retry: route.xtcp_retry,
+            }),
+        }
+    }
+
+    pub(super) fn endpoint<'a>(&'a self, default: &'a str) -> &'a str {
+        self.managed
+            .as_ref()
+            .map_or(default, |managed| managed.endpoint.as_str())
+    }
+
+    /// 租约续订只替换访问凭据，已建立的相同路由保持连接。
+    pub(super) fn same_scope(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.private == other.private
+            && self.fallback == other.fallback
+            && self
+                .managed
+                .as_ref()
+                .map(|entry| (&entry.endpoint, entry.kind))
+                == other
+                    .managed
+                    .as_ref()
+                    .map(|entry| (&entry.endpoint, entry.kind))
     }
 
     pub fn with_xtcp_fallback(
@@ -89,6 +138,12 @@ impl VisitRoute {
     }
 
     pub(super) fn request(&self, transport: Kind) -> Result<Request> {
+        if let Some(entry) = &self.managed {
+            return Ok(Request::VisitManaged {
+                grant: entry.grant,
+                kind: entry.kind,
+            });
+        }
         let Some(private) = &self.private else {
             return Ok(Request::Visit { kind: transport });
         };
@@ -136,9 +191,20 @@ impl VisitorListener {
         identity: watch::Receiver<Arc<ActiveIdentity>>,
         route: watch::Receiver<Arc<VisitRoute>>,
     ) -> Result<()> {
+        self.serve_until(config, identity, route, std::future::pending())
+            .await
+    }
+
+    pub(super) async fn serve_until(
+        self,
+        config: Config,
+        identity: watch::Receiver<Arc<ActiveIdentity>>,
+        route: watch::Receiver<Arc<VisitRoute>>,
+        shutdown: impl Future<Output = ()> + Send,
+    ) -> Result<()> {
         match self {
-            Self::Tcp(listener) => visit_tcp(listener, config, identity, route).await,
-            Self::Udp(listener) => udp::visit(listener, config, identity, route).await,
+            Self::Tcp(listener) => visit_tcp(listener, config, identity, route, shutdown).await,
+            Self::Udp(listener) => udp::visit(listener, config, identity, route, shutdown).await,
         }
     }
 }
@@ -147,7 +213,8 @@ async fn visit_tcp(
     listener: TcpListener,
     config: Config,
     id: watch::Receiver<Arc<ActiveIdentity>>,
-    route: watch::Receiver<Arc<VisitRoute>>,
+    mut route: watch::Receiver<Arc<VisitRoute>>,
+    shutdown: impl Future<Output = ()> + Send,
 ) -> Result<()> {
     let config = Arc::new(config);
     let slots = Arc::new(Semaphore::new(256));
@@ -155,14 +222,35 @@ async fn visit_tcp(
     let mut applied = route.borrow().clone();
     let mut tasks = JoinSet::new();
     tracing::info!(addr = %listener.local_addr()?, "本地 TCP 访问端口已就绪");
+    tokio::pin!(shutdown);
     loop {
         tokio::select! {
+            biased;
+            _ = &mut shutdown => {
+                tasks.shutdown().await;
+                return Ok(());
+            }
+            changed = route.changed() => {
+                if changed.is_err() {
+                    tasks.shutdown().await;
+                    return Ok(());
+                }
+                let latest = route.borrow_and_update().clone();
+                if !applied.same_scope(&latest) {
+                    tasks.shutdown().await;
+                    backoff = Arc::new(p2p::Backoff::default());
+                }
+                applied = latest;
+            }
+            Some(_) = tasks.join_next() => {}
             next = listener.accept() => {
                 let (tcp, _) = next?;
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };
-                let (config, route, id) = (config.clone(), route.borrow().clone(), id.borrow().clone());
+                let (route, id) = (route.borrow().clone(), id.borrow().clone());
+                let config = config.clone();
                 if !Arc::ptr_eq(&applied, &route) {
-                    if applied != route {
+                    if !applied.same_scope(&route) {
+                        tasks.shutdown().await;
                         backoff = Arc::new(p2p::Backoff::default());
                     }
                     applied = route.clone();
@@ -170,108 +258,31 @@ async fn visit_tcp(
                 let backoff = backoff.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = forward(tcp, &config, &id, &route, &backoff).await {
+                    if let Err(error) = tcp::forward(tcp, &config, &id, &route, &backoff).await {
                         tracing::debug!(error = %format_args!("{error:#}"), "TCP 访问已结束");
                     }
                 });
             }
-            Some(_) = tasks.join_next() => {}
         }
     }
-}
-
-async fn forward(
-    tcp: TcpStream,
-    config: &Config,
-    id: &ActiveIdentity,
-    route: &VisitRoute,
-    backoff: &p2p::Backoff,
-) -> Result<()> {
-    wire::tune_tcp(&tcp);
-    let mut attempt = None;
-    if !config.endpoint.starts_with("https://")
-        && !id.tls.uses_upstream_proxy()
-        && let Some(xtcp) = route.xtcp()
-        && backoff.try_direct()
-    {
-        // 只有同一映射的自动中继可以与这次直连关联。
-        let relay_attempt = route.fallback.is_none().then(|| Uuid::new_v4().to_string());
-        let budget = route.fallback.as_ref().map_or(NEGOTIATION_BUDGET, |entry| {
-            Duration::from_millis(entry.direct_timeout_ms)
-        });
-        match p2p::visit(
-            config,
-            id,
-            &route.path,
-            &xtcp.secret,
-            relay_attempt.as_deref(),
-            budget,
-        )
-        .await
-        {
-            Ok(direct) => {
-                backoff.record(false);
-                let result = direct.bridge(tcp).await;
-                if result.is_err() {
-                    backoff.record(true);
-                }
-                return result;
-            }
-            Err(error) => {
-                backoff.record(true);
-                attempt = relay_attempt;
-                if route.fallback.is_none() {
-                    tracing::info!(%error, "XTCP 协商结束，使用授权中继");
-                } else {
-                    tracing::debug!(%error, "XTCP 协商结束，尝试备用访问路径");
-                }
-            }
-        }
-    }
-    // 协商任务已释放信令和 QUIC 对端。收到备用授权前，本地业务流仍未被读取。
-    let socket = if let Some(fallback) = &route.fallback {
-        let socket = open(
-            config,
-            id,
-            &fallback.path,
-            None,
-            Request::VisitPrivate {
-                kind: PrivateKind::Stcp,
-                secret: fallback.secret.clone(),
-            },
-        )
-        .await
-        .context("打开 XTCP 备用 STCP 路径")?;
-        tracing::info!(path = %fallback.path, "XTCP 已使用授权备用路径");
-        socket
-    } else {
-        open(
-            config,
-            id,
-            &route.path,
-            attempt.as_deref(),
-            route.request(Kind::Tcp)?,
-        )
-        .await
-        .context("打开 TCP 业务隧道")?
-    };
-    wire::tcp_bridge(socket, tcp).await
 }
 
 pub(super) async fn open(
-    config: &Config,
+    endpoint: &str,
     id: &ActiveIdentity,
     path: &str,
     attempt: Option<&str>,
     request: Request,
 ) -> Result<Socket> {
-    let mut socket = match attempt {
-        Some(attempt) => {
-            wire::connect_p2p_fallback(&config.endpoint, path, &id.tls, attempt).await?
-        }
-        None => wire::connect_visitor(&config.endpoint, path, &id.tls, false, &request).await?,
+    let socket = match attempt {
+        Some(attempt) => wire::connect_p2p_fallback(endpoint, path, &id.tls, attempt).await?,
+        None => wire::connect_visitor(endpoint, path, &id.tls, false, &request).await?,
     };
-    wire::send(&mut socket, &request).await?;
+    ready(socket, &request).await
+}
+
+async fn ready(mut socket: Socket, request: &Request) -> Result<Socket> {
+    wire::send(&mut socket, request).await?;
     expect_ready(&mut socket).await?;
     Ok(socket)
 }

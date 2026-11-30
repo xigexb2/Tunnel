@@ -28,9 +28,10 @@ const LIST: &str = "SELECT k.owner,k.public_key,k.revision,g.port
     ORDER BY k.owner,g.port LIMIT 4097";
 const ACTIVE: &str = "SELECT k.owner,k.public_key,k.revision,g.port FROM ssh_gateway_identities k
     JOIN accounts a ON a.username=k.owner JOIN ssh_gateway_ports g ON g.owner=k.owner
+    LEFT JOIN account_access_state s ON s.owner=a.username
     CROSS JOIN ingress_port_policy q LEFT JOIN ingress_port_pool p ON p.port=g.port
     LEFT JOIN ingress_port_groups b ON b.id=p.group_id
-    WHERE q.id=1 AND a.role IN ('admin','operator') AND a.must_change=0
+    WHERE q.id=1 AND a.role IN ('admin','operator') AND a.must_change=0 AND COALESCE(s.enabled,1)=1
     AND ((p.port IS NULL AND q.pool_required=0) OR (p.enabled=1 AND b.enabled=1
         AND (b.scope='global' OR (b.scope='account' AND b.assignee=k.owner))))
     ORDER BY k.owner,g.port LIMIT 4097";
@@ -207,7 +208,8 @@ impl Database {
 
 async fn can_configure(tx: &mut Transaction<'_, Any>, db: &Database, owner: &str) -> Result<bool> {
     let eligible: Option<String> = sqlx::query_scalar(&db.sql(
-        "SELECT username FROM accounts WHERE username=? AND role IN ('admin','operator') AND must_change=0",
+        "SELECT a.username FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
+         WHERE a.username=? AND a.role IN ('admin','operator') AND a.must_change=0 AND COALESCE(s.enabled,1)=1",
     ))
     .bind(owner)
     .fetch_optional(&mut **tx)

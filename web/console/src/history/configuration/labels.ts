@@ -1,0 +1,54 @@
+import type { ConfigurationKind, ConfigurationPhase } from './api'
+
+const kinds: Record<ConfigurationKind, string> = {
+  mapping: '映射', visitor: '访问授权', device_runtime: '设备扩展配置', native_group: '原生负载组', public_route: '公网路由',
+}
+
+export const configurationKinds = Object.entries(kinds).map(([value, label]) => ({ value, label }))
+export const configurationKind = (kind: string) => label(kinds, kind)
+
+const phases: Record<ConfigurationPhase, { text: string; color?: string }> = {
+  persisted: { text: '已保存' },
+  dispatched: { text: '已下发', color: 'blue' },
+  prepared: { text: '设备已准备', color: 'blue' },
+  committed: { text: '已提交', color: 'processing' },
+  applied: { text: '设备已生效', color: 'green' },
+  platform_applied: { text: '平台已生效', color: 'green' },
+  failed: { text: '应用失败', color: 'red' },
+  superseded: { text: '已被新版本取代', color: 'orange' },
+}
+
+export function configurationPhase(phase: string) {
+  return Object.hasOwn(phases, phase) ? phases[phase as ConfigurationPhase] : { text: phase || '—', color: undefined }
+}
+
+export const configurationPhases = Object.entries(phases).map(([value, phase]) => ({ value, label: phase.text }))
+
+const actions: Record<string, string> = {
+  create: '新建', update: '更新', delete: '删除', publish: '发布', replace: '替换',
+  enable: '启用', disable: '停用', save: '保存', grant: '授权', revoke: '撤销', apply: '应用',
+}
+
+const results: Record<string, string> = {
+  ok: '成功', success: '成功', accepted: '已接受', rejected: '设备拒绝', timeout: '等待回执超时',
+  device_offline: '设备离线', disconnected: '设备会话已断开', unsupported: '设备不支持此配置',
+  stale_session: '会话已经更新', version_conflict: '配置版本已变化', superseded: '已被新版本取代',
+  prepare_rejected: '设备准备失败', apply_failed: '设备应用失败', dispatch_failed: '下发失败',
+  saved: '已保存', sent: '已发送', prepare: '请求设备准备', recovered: '恢复配置准备',
+  newer_revision: '存在更新版本', newer_operation: '存在更新操作', migrated_existing: '导入已有配置',
+  listener_applied: '监听已应用', listener_rejected: '设备拒绝监听配置', listener_activation_failed: '监听启用失败',
+  send_failed: '发送失败', ack_failed: '回执读取失败', ack_timeout: '等待回执超时',
+  device_applied: '设备确认已应用', device_apply_failed: '设备应用失败', prepare_not_accepted: '设备未确认准备',
+  group_saved: '负载组已保存', group_replaced: '负载组已替换', group_write_failed: '负载组保存失败',
+  gateway_port_denied: '网关端口未授权', gateway_reservation_failed: '网关监听预留失败',
+  gateway_listening: '网关监听已就绪', gateway_disabled: '网关已停用路由', gateway_removed: '网关已移除路由',
+  public_listener_unavailable: '公网监听未就绪', gateway_snapshot_unavailable: '网关路由快照不可用',
+}
+
+function label(catalog: Record<string, string>, value: string | null) {
+  if (!value) return '—'
+  return Object.hasOwn(catalog, value) ? catalog[value] : value
+}
+
+export const configurationAction = (action: string) => label(actions, action)
+export const configurationResult = (result: string | null) => label(results, result)

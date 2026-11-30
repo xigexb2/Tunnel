@@ -6,7 +6,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicI64, AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -28,6 +28,7 @@ pub struct History {
     pub flow: tokio::sync::Mutex<FlowCollection>,
     pub pending_audit: tokio::sync::Mutex<Vec<AuditRow>>,
     pub audit_dropped: AtomicU64,
+    pub flow_pending_at_ms: AtomicI64,
 }
 
 impl History {

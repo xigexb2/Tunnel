@@ -51,7 +51,7 @@ impl Database {
 
     pub(super) async fn port_occupation(&self) -> Result<HashMap<u16, (bool, bool)>> {
         let mut ports = HashMap::<u16, (bool, bool)>::new();
-        let rows = sqlx::query("SELECT port,kind FROM native_routes")
+        let rows = sqlx::query("SELECT port,kind FROM native_port_claims")
             .fetch_all(&self.pool)
             .await?;
         ensure!(rows.len() <= ALLOCATION_ROWS, "端口占用记录超出范围");

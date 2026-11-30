@@ -2,6 +2,7 @@
 
 mod candidates;
 mod fallback;
+mod managed;
 mod negotiation;
 mod probe;
 mod signal;
@@ -23,7 +24,6 @@ use tokio::{
     sync::{Semaphore, oneshot},
     time::Instant,
 };
-use tunnel_protocol::PrivateKind;
 use tunnel_session::{P2pFailedAttempt, P2pFailure, State, Traffic};
 use tunnel_storage::Device;
 use tunnel_transport::Socket;
@@ -36,6 +36,7 @@ pub struct P2pIngress {
     endpoint: Option<SocketAddr>,
     probes: Arc<Probes>,
     candidates: candidates::CandidatePolicy,
+    authority: Option<tunnel_pki::P2pAuthority>,
     slots: Semaphore,
     pending: Mutex<HashMap<Uuid, PendingProvider>>,
     attempts: fallback::Attempts,
@@ -49,6 +50,7 @@ pub(super) struct Peer {
     pub(super) source: IpAddr,
     pub(super) local_port: u16,
     pub(super) candidates: bool,
+    pub(super) managed: bool,
 }
 
 struct PendingProvider {
@@ -121,6 +123,31 @@ impl P2pIngress {
         listen: Option<SocketAddr>,
         advertise: Option<SocketAddr>,
     ) -> Result<(Arc<Self>, Option<UdpSocket>)> {
+        Self::bind_with_authority(listen, advertise, None).await
+    }
+
+    /// 启用直连探测时加载本节点的独立托管签发材料。
+    pub async fn bind_managed(
+        listen: Option<SocketAddr>,
+        advertise: Option<SocketAddr>,
+        data: std::path::PathBuf,
+    ) -> Result<(Arc<Self>, Option<UdpSocket>)> {
+        let authority = if listen.is_some() {
+            Some(
+                tokio::task::spawn_blocking(move || tunnel_pki::P2pAuthority::open(&data))
+                    .await??,
+            )
+        } else {
+            None
+        };
+        Self::bind_with_authority(listen, advertise, authority).await
+    }
+
+    async fn bind_with_authority(
+        listen: Option<SocketAddr>,
+        advertise: Option<SocketAddr>,
+        authority: Option<tunnel_pki::P2pAuthority>,
+    ) -> Result<(Arc<Self>, Option<UdpSocket>)> {
         ensure!(
             listen.is_some() || advertise.is_none(),
             "公布探测地址需要先启用探测监听"
@@ -163,6 +190,7 @@ impl P2pIngress {
                 endpoint,
                 probes: Arc::default(),
                 candidates,
+                authority,
                 slots: Semaphore::new(MAX_ACCESSES),
                 pending: Mutex::default(),
                 attempts: fallback::Attempts::default(),
@@ -203,7 +231,8 @@ impl P2pIngress {
                 && peer.device.id == expected.device
                 && expected.certificate == peer.certificate
                 && current.certificate == peer.certificate
-                && current.generation == expected.generation,
+                && current.generation == expected.generation
+                && current.managed,
             "直连申请身份或控制代次不符"
         );
         let expected = pending.remove(&access_id).context("直连申请已消费")?;
@@ -218,22 +247,23 @@ impl P2pIngress {
         (state, hooks): (&State, &crate::ServerHooks),
         mut visitor: Peer,
         path: &str,
-        secret: String,
+        grant: Uuid,
         trust: Vec<u8>,
         capabilities: VisitCapabilities,
     ) -> Result<()> {
-        let request = VisitRequest::Private {
-            kind: PrivateKind::Xtcp,
-            secret,
+        let request = VisitRequest {
+            kind: tunnel_protocol::managed_visitors::Kind::Xtcp,
+            grant,
         };
         let guard = state.mapping_gate.read().await;
         let VisitAuthorization {
             mapping,
             owner,
             grant_expiry,
+            managed_life,
         } = match authorize_visit(
             state,
-            &visitor.device,
+            (&visitor.device, &visitor.certificate),
             path,
             &request,
             visitor.source,
@@ -299,6 +329,7 @@ impl P2pIngress {
             biased;
             _ = access.cancelled() => Ok(()),
             _ = grant_deadline(grant_expiry) => Ok(()),
+            _ = managed_life.cancelled() => Ok(()),
             result = async {
                 if let Err(error) = hooks.admit_user(
                     state, &owner, (&mapping).into(), visitor.source, Some(&visitor.device.id),

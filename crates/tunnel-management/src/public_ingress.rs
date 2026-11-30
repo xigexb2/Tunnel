@@ -11,10 +11,11 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
-use tunnel_gateway::{HookRoute, PublicEndpoints, ServerHooks};
+use tunnel_gateway::{CloseMapping, HookRoute, PublicEndpoints, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{PublicRoute, PublicRouteConfig};
 
+pub(crate) mod configuration;
 mod status;
 use status::routes;
 
@@ -128,6 +129,7 @@ async fn password_hash(password: Option<String>) -> Result<Option<String>, ApiEr
 
 async fn create_route(
     AppState(state): AppState<Arc<State>>,
+    Extension(endpoints): Extension<PublicEndpoints>,
     Extension(hooks): Extension<ServerHooks>,
     headers: HeaderMap,
     Json(mut input): Json<RouteInput>,
@@ -145,12 +147,18 @@ async fn create_route(
         input.config.members().map(|(id, _)| id),
     )
     .await?;
-    let route = state
+    let reservation = endpoints
+        .reserve(input.config.kind, input.config.enabled)
+        .await
+        .map_err(configuration::listen_error)?;
+    let change = state
         .db
         .create_public_route(&account.username, input.config, password)
         .await
         .map_err(failure)?;
-    Ok(Json(json!(route)))
+    reservation.activate();
+    configuration::finish(&state, &endpoints, &change).await;
+    Ok(configuration::response(change))
 }
 
 async fn update_route(
@@ -192,21 +200,40 @@ async fn update_route(
         )
         .await?;
     }
-    let updated = state
+    let reservation = endpoints
+        .reserve(input.config.kind, input.config.enabled)
+        .await
+        .map_err(configuration::listen_error)?;
+    let change = state
         .db
-        .update_public_route(owner, &id, input.revision, input.config, password)
+        .update_public_route(&old, input.config, password)
         .await
         .map_err(failure)?
         .ok_or_else(conflict)?;
+    reservation.activate();
+    let updated = &change.route;
     endpoints.invalidate_health(&id);
-    if requires_revocation(&old, &updated) {
+    if requires_revocation(&old, updated) {
         state.stop_route(owner, &updated.runtime_path()).await;
     }
+    if old.config.enabled && (!updated.config.enabled || old.config.kind != updated.config.kind) {
+        endpoints
+            .close_unused(&state.db)
+            .await
+            .map_err(configuration::release_error)?;
+    }
+    configuration::finish(&state, &endpoints, &change).await;
     drop(guard);
     if old.config.enabled && !updated.config.enabled {
-        notify_close(&state, &hooks, &old).await;
+        notify_close(
+            &state,
+            &hooks,
+            &old,
+            &change.operation_id,
+            CloseMapping::DisablePublicRoute,
+        );
     }
-    Ok(Json(json!(updated)))
+    Ok(configuration::response(change))
 }
 
 fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
@@ -239,19 +266,38 @@ async fn delete_route(
     let owner = &account.username;
     let guard = state.mapping_gate.write().await;
     let route = owned_route(&state, owner, &id).await?;
-    if !state
+    let change = state
         .db
-        .delete_public_route(&route)
+        .delete_public_route(route)
         .await
         .map_err(failure)?
-    {
-        return Err(not_found("公网路由不存在"));
-    }
+        .ok_or_else(|| not_found("公网路由不存在"))?;
     endpoints.invalidate_health(&id);
-    state.forget_route(owner, &route.runtime_path()).await;
+    state
+        .forget_route(owner, &change.route.runtime_path())
+        .await;
+    if change.route.config.enabled {
+        endpoints
+            .close_unused(&state.db)
+            .await
+            .map_err(configuration::release_error)?;
+    }
+    configuration::finish(&state, &endpoints, &change).await;
     drop(guard);
-    notify_close(&state, &hooks, &route).await;
-    Ok(Json(json!({"deleted": true})))
+    if change.route.config.enabled {
+        notify_close(
+            &state,
+            &hooks,
+            &change.route,
+            &change.operation_id,
+            CloseMapping::DeletePublicRoute,
+        );
+    }
+    Ok(Json(json!({
+        "deleted": true,
+        "operation_id": change.operation_id,
+        "revision": change.revision,
+    })))
 }
 
 async fn register_route(
@@ -274,20 +320,26 @@ async fn register_route(
             return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号的提供端"));
         }
     }
-    if let Some(label) = hooks
-        .register_mapping(state, owner, HookRoute::public(config), &config.label)
+    hooks
+        .register_public_mapping(state, owner, config)
         .await
-        .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "映射未通过注册策略"))?
-    {
-        config.label = label;
-    }
-    Ok(())
+        .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "映射未通过注册策略"))
 }
 
-async fn notify_close(state: &State, hooks: &ServerHooks, route: &PublicRoute) {
-    hooks
-        .close_mapping(state, &route.owner, HookRoute::public(&route.config))
-        .await;
+fn notify_close(
+    state: &Arc<State>,
+    hooks: &ServerHooks,
+    route: &PublicRoute,
+    operation: &str,
+    action: CloseMapping,
+) {
+    hooks.notify_mapping_closed(
+        state,
+        &route.owner,
+        HookRoute::public(&route.config),
+        uuid::Uuid::parse_str(operation).ok(),
+        action,
+    );
 }
 
 async fn owned_route(state: &State, owner: &str, id: &str) -> Result<PublicRoute, ApiError> {

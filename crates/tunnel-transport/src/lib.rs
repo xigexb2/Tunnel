@@ -32,10 +32,22 @@ pub async fn connect_visitor(
     udp_session: bool,
     request: &tunnel_protocol::Request,
 ) -> Result<Socket> {
-    if endpoint.starts_with("https://") {
+    if endpoint.starts_with("https+h1://")
+        || endpoint.starts_with("http://")
+        || endpoint.starts_with("http+h1://")
+    {
+        http_stream::connect_h1(endpoint, path, tls).await
+    } else if endpoint.starts_with("https://") || endpoint.starts_with("http+h2://") {
         let kind = match request {
             tunnel_protocol::Request::Visit { kind } => kind.name(),
             tunnel_protocol::Request::VisitPrivate { kind, .. } => kind.name(),
+            tunnel_protocol::Request::VisitManaged { kind, .. } => match kind {
+                tunnel_protocol::managed_visitors::Kind::Tcp => "tcp",
+                tunnel_protocol::managed_visitors::Kind::Udp => "udp",
+                tunnel_protocol::managed_visitors::Kind::Stcp => "stcp",
+                tunnel_protocol::managed_visitors::Kind::Sudp => "sudp",
+                tunnel_protocol::managed_visitors::Kind::Xtcp => "xtcp",
+            },
             _ => bail!("HTTP 双流入口仅支持业务访问"),
         };
         http_stream::connect(endpoint, path, tls, kind).await
@@ -45,7 +57,8 @@ pub async fn connect_visitor(
 }
 mod oidc_token;
 pub use client_websocket::{
-    connect, connect_control, connect_p2p_fallback, connect_p2p_visit, connect_with_udp,
+    connect, connect_control, connect_p2p_backoff, connect_p2p_fallback, connect_p2p_visit,
+    connect_with_udp,
 };
 pub use compatibility::{
     PeerGenerationError, check_generation, generation_header, peer_generation, version_window,
@@ -74,8 +87,9 @@ mod relay_transport;
 mod socket;
 mod ws_byte_stream;
 pub use relay_transport::{
-    KcpIo, MultiplexServer, QuicStream, RelayConnector, RelayFeatures, kcp_config, kcp_listener,
-    quic_server_config, read_relay_features, write_relay_features,
+    KcpIo, MultiplexServer, QuicStream, RelayClientTuning, RelayConnector, RelayFeatures,
+    RelayTransportTuning, kcp_config, kcp_listener, kcp_listener_with_tuning, quic_server_config,
+    quic_server_config_with_tuning, read_relay_features, tune_relay_tcp, write_relay_features,
 };
 pub use socket::Socket;
 pub use ws_byte_stream::WsByteStream;
@@ -218,7 +232,7 @@ pub async fn stream_bridge_metered(
 /// 原生 TCP 桥接同时应用映射总限速和逐连接限速
 pub async fn tcp_bridge_limited<F>(
     socket: Socket,
-    tcp: TcpStream,
+    tcp: &mut TcpStream,
     bandwidth: bandwidth::ConnectionBandwidth<'_>,
     uploaded: impl Fn(usize) + Send + Sync,
     downloaded: impl Fn(usize) + Send + Sync,
@@ -227,7 +241,7 @@ pub async fn tcp_bridge_limited<F>(
 where
     F: Future<Output = Result<()>> + Send,
 {
-    let (rd, wr) = tcp.into_split();
+    let (rd, wr) = tcp.split();
     stream_bridge(
         socket,
         rd,
@@ -238,6 +252,11 @@ where
         before_write,
     )
     .await
+}
+
+/// 网关主动撤销连接时立即释放套接字，避免残留业务流占用已释放的端口。
+pub fn reset_tcp_on_drop(tcp: &TcpStream) -> std::io::Result<()> {
+    socket2::SockRef::from(tcp).set_linger(Some(std::time::Duration::ZERO))
 }
 
 async fn stream_bridge<F>(

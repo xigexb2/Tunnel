@@ -1,11 +1,13 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { ApiError, api, type Device, type Mapping, type MappingConfigVersion, type MappingInput } from './api'
+import type { ConfigurationFilters } from './history/configuration/api'
 import { useConsole } from './store'
 
 export function useConsoleWorkspace() {
   const state = useConsole()
-  const panel = ref('mappings')
+  const panel = ref('overview')
+  const configurationFilters = ref<ConfigurationFilters>()
   const rotationDevice = ref<string>()
   const dialog = ref<'mapping' | 'device' | 'password' | 'account' | null>(null)
   const error = ref('')
@@ -14,7 +16,6 @@ export function useConsoleWorkspace() {
   const newAccount = reactive({ username: '', password: '', role: 'operator' })
   const filter = ref('')
   const credentials = ref<{ id: string; token: string } | null>(null)
-  const privateKey = ref<{ path: string; value: string } | null>(null)
   const invite = reactive({ label: '', role: 'provider' })
   const change = reactive({ current: '', password: '' })
   const canConfigure = computed(() => state.project
@@ -22,11 +23,12 @@ export function useConsoleWorkspace() {
     : state.account?.role === 'admin' || state.account?.role === 'operator')
   const isAdmin = computed(() => !state.project && state.account?.role === 'admin')
   const titles = {
+    overview: '运行概览',
     mappings: '穿透映射', devices: '设备与证书', accounts: '账号与权限',
     visitors: '访问者', diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
     protocols: '协议目录',
     public: '公网域名与路由',
-    traffic: '历史流量', audit: '审计记录', jobs: '任务调度',
+    traffic: '历史流量', audit: '审计记录', configurationHistory: '配置履历', jobs: '任务调度',
     rotation: '证书与凭据轮换',
     notifications: '告警与通知',
   }
@@ -41,9 +43,21 @@ export function useConsoleWorkspace() {
     set: (row: Mapping | undefined) => { mappingDetailPath.value = row?.path },
   })
   const deviceBandwidth = ref<Device>()
+  const deviceAccess = ref<Device>()
+  const deviceExtensions = ref<Device>()
+  const deviceLog = ref<Device>()
+  const runtimeDeviceId = ref<string>()
+  const deviceRuntime = computed({
+    get: () => state.devices.find(device => device.id === runtimeDeviceId.value),
+    set: (device: Device | undefined) => { runtimeDeviceId.value = device?.id },
+  })
   watch([() => state.account?.username, () => state.project], () => {
     mappingDetail.value = undefined
     deviceBandwidth.value = undefined
+    deviceAccess.value = undefined
+    deviceExtensions.value = undefined
+    deviceLog.value = undefined
+    deviceRuntime.value = undefined
   })
   const detailMetrics = computed(() => mappingDetail.value
     ? state.status.route_metrics?.[mappingDetail.value.path]
@@ -105,17 +119,24 @@ export function useConsoleWorkspace() {
 
   function selectPanel(event: { key: string | number }) {
     rotationDevice.value = undefined
+    configurationFilters.value = undefined
     panel.value = String(event.key)
+  }
+
+  function showConfigurationHistory(filters: ConfigurationFilters) {
+    mappingDetail.value = undefined
+    deviceExtensions.value = undefined
+    selectPanel({ key: 'configurationHistory' })
+    configurationFilters.value = filters
   }
 
   async function selectProject(id: string | undefined) {
     if (id === state.project) return
     dialog.value = null
     credentials.value = null
-    privateKey.value = null
     error.value = ''
     filter.value = ''
-    selectPanel({ key: 'mappings' })
+    selectPanel({ key: 'overview' })
     state.selectProject(id)
     await refresh(true).catch(report)
   }
@@ -147,8 +168,7 @@ export function useConsoleWorkspace() {
     return perform(async () => {
       await api('/logout', 'POST')
       credentials.value = null
-      privateKey.value = null
-      panel.value = 'mappings'
+      panel.value = 'overview'
       state.clear()
     })
   }
@@ -174,7 +194,9 @@ export function useConsoleWorkspace() {
             throw new Error('端口不在服务端允许范围内')
           }
           payload.port = port
-          if (payload.kind === 'tcp') payload.proxy_protocol = mapping.proxy_protocol ?? undefined
+          if (payload.kind === 'tcp' || (payload.kind === 'udp' && mapping.proxy_protocol === 'v2')) {
+            payload.proxy_protocol = mapping.proxy_protocol ?? undefined
+          }
           if (payload.kind === 'udp' && udpMode.value === 'request') {
             if (!Number.isInteger(udpPolicy.responses) || !Number.isInteger(udpPolicy.timeout_ms)) {
               throw new Error('请填写响应次数和超时')
@@ -202,8 +224,7 @@ export function useConsoleWorkspace() {
           await api('/mappings' + payload.path, 'PUT', payload)
           message.success('映射已更新')
         } else {
-          const created = await api<{ access_key?: string }>('/mappings', 'POST', payload)
-          if (created.access_key) privateKey.value = { path: payload.path, value: created.access_key }
+          await api('/mappings', 'POST', payload)
           message.success('映射已创建')
         }
       } else if (dialog.value === 'device') {
@@ -225,7 +246,6 @@ export function useConsoleWorkspace() {
   }
 
   function openMapping(row?: Mapping) {
-    if (row?.config_source === 'local') return
     error.value = ''
     editingMapping.value = row !== undefined
     editingRevision.value = row?.enabled ? row.desired_revision : undefined
@@ -244,20 +264,6 @@ export function useConsoleWorkspace() {
       target: draft?.target ?? '', enabled: draft?.enabled ?? true,
     })
     dialog.value = 'mapping'
-  }
-
-  function rotatePrivateKey(row: Mapping) {
-    Modal.confirm({
-      title: '轮换私有访问密钥？',
-      content: '已建立的中继连接将断开。访问端更换密钥文件后可重新连接。',
-      okText: '轮换密钥',
-      cancelText: '取消',
-      onOk: () => perform(async () => {
-        const updated = await api<{ access_key: string }>('/private-access/rotate', 'POST', { path: row.path })
-        mappingDetail.value = undefined
-        privateKey.value = { path: row.path, value: updated.access_key }
-      }),
-    })
   }
 
   function removeMapping(row: Mapping) {
@@ -294,11 +300,11 @@ export function useConsoleWorkspace() {
 
   return {
     state, panel, rotationDevice, dialog, error, busy, loginForm, newAccount, filter,
-    credentials, privateKey, invite, change, canConfigure, isAdmin, titles, mapping, mappingProvider,
-    ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, detailMetrics, native,
+    credentials, invite, change, canConfigure, isAdmin, titles, mapping, mappingProvider,
+    ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, deviceAccess, deviceExtensions, deviceLog, deviceRuntime, detailMetrics, native,
     ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
     currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
-    options, label, refresh, selectPanel, selectProject, perform, login, logout, submit,
-    openMapping, rotatePrivateKey, removeMapping, retryMapping, toggle, openRotation,
+    options, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
+    openMapping, removeMapping, retryMapping, toggle, openRotation,
   }
 }

@@ -7,6 +7,7 @@ use super::{
 use serde_json::Value;
 use std::collections::HashMap;
 use tunnel_gateway::HealthSnapshot;
+use tunnel_storage::PublicKind;
 
 pub(super) async fn routes(
     AppState(state): AppState<Arc<State>>,
@@ -83,8 +84,16 @@ pub(super) async fn routes(
         .collect();
     Ok(Json(json!({
         "routes": rows,
+        "listener_mode": if endpoints.on_demand() { "on_demand" } else { "always_on" },
         "endpoints": {"http": endpoints.http, "https": endpoints.https, "tcpmux": endpoints.tcpmux,
-            "https_terminate": endpoints.https_terminate}
+            "https_terminate": endpoints.https_terminate, "https_http3": endpoints.https_http3},
+        "bound_endpoints": {
+            "http": endpoints.http.filter(|_| endpoints.listens(PublicKind::Http)),
+            "https": endpoints.https.filter(|_| endpoints.listens(PublicKind::Https)),
+            "tcpmux": endpoints.tcpmux.filter(|_| endpoints.listens(PublicKind::Tcpmux)),
+            "https_terminate": endpoints.https_terminate.filter(|_| endpoints.listens(PublicKind::Http)),
+            "https_http3": endpoints.https_http3.filter(|_| endpoints.listens(PublicKind::Http)),
+        }
     })))
 }
 

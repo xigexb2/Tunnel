@@ -4,7 +4,9 @@ use super::{
     ALPN, HEADER_BYTES, HttpStream, KIND_HEADER, SEND_BYTES, SESSION_HEADER, SESSION_SUFFIX,
     STREAM_WINDOW,
 };
-use crate::{ClientConnector, Socket, generation_header, oidc_token, peer_generation, tune_tcp};
+use crate::{
+    ClientConnector, Io, Socket, generation_header, oidc_token, peer_generation, tune_tcp,
+};
 use anyhow::{Context, Result, ensure};
 use std::{sync::Arc, time::Duration};
 use tokio::{task::JoinSet, time::timeout};
@@ -21,7 +23,16 @@ pub async fn connect(
     kind: &str,
 ) -> Result<Socket> {
     tunnel_protocol::validate_path(path)?;
-    let uri: Uri = format!("{endpoint}{path}{SESSION_SUFFIX}").parse()?;
+    let (authority, plain) = match endpoint.strip_prefix("http+h2://") {
+        Some(authority) => (authority, true),
+        None => (
+            endpoint
+                .strip_prefix("https://")
+                .context("HTTP 双流入口协议不受支持")?,
+            false,
+        ),
+    };
+    let uri: Uri = format!("https://{authority}{path}{SESSION_SUFFIX}").parse()?;
     ensure!(
         uri.scheme_str() == Some("https")
             && uri.query().is_none()
@@ -32,7 +43,7 @@ pub async fn connect(
     );
     let host = uri.host().context("入口缺少主机")?.trim_matches(['[', ']']);
     let name = rustls::pki_types::ServerName::try_from(host.to_owned())?;
-    let port = uri.port_u16().unwrap_or(443);
+    let port = uri.port_u16().unwrap_or(if plain { 80 } else { 443 });
     timeout(Duration::from_secs(IO_TIMEOUT_SECS), async {
         let tcp = connector
             .dialer
@@ -40,10 +51,16 @@ pub async fn connect(
             .await
             .context("拨号 HTTPS 入口")?;
         tune_tcp(&tcp);
+        let carrier: Box<dyn Io> = Box::new(tcp);
+        let carrier = if plain {
+            super::http1::open_outer(carrier, authority, path).await?
+        } else {
+            carrier
+        };
         let mut config = connector.tls.config().as_ref().clone();
         config.alpn_protocols = vec![ALPN.to_vec()];
         let tls = TlsConnector::from(Arc::new(config))
-            .connect(name, tcp)
+            .connect(name, carrier)
             .await?;
         ensure!(
             tls.get_ref().1.alpn_protocol() == Some(ALPN),

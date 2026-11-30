@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::sync::Semaphore;
 use tunnel_authorization::Permission;
-use tunnel_gateway::{NativeIngress, PortChange, ServerHooks};
+use tunnel_gateway::{CloseMapping, NativeIngress, PortChange, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{Mapping, NativeBackend};
 
@@ -198,14 +198,8 @@ async fn publish(
         .apply_mapping_plan(owner, &changes)
         .await
         .map_err(failure)?;
-    let mut closed = Vec::new();
     for (entry, change) in prepared {
         let row = &entry.desired;
-        if !row.enabled
-            && let Some(previous) = entry.previous.as_ref().filter(|previous| previous.enabled)
-        {
-            closed.push(previous);
-        }
         if entry.closes_sessions {
             state.stop_route(owner, &row.path).await;
         }
@@ -217,6 +211,7 @@ async fn publish(
             .operation(owner, &row.path, "mapping_plan_apply", "success");
     }
     let mut results = Vec::with_capacity(plan.entries.len());
+    let mut closed = Vec::new();
     for entry in &plan.entries {
         let row = &entry.desired;
         let key = keys
@@ -229,12 +224,39 @@ async fn publish(
             (true, Some(_)) => "unavailable",
             (true, None) => "configured",
         };
-        results.push(json!({"path": row.path, "effective": effective,
-            "status": if entry.action == "unchanged" { "already_current" } else { "applied" }, "access_key": key}));
+        let unchanged = entry.action == "unchanged";
+        let operation = if unchanged {
+            None
+        } else {
+            if let Some(previous) = entry
+                .previous
+                .as_ref()
+                .filter(|previous| previous.provider != row.provider)
+            {
+                state.wake_mapping_provider(&previous.provider).await;
+            }
+            super::lifecycle::operation_id(state, owner, &row.path).await?
+        };
+        if !unchanged
+            && !row.enabled
+            && let Some(previous) = entry.previous.as_ref().filter(|previous| previous.enabled)
+        {
+            closed.push((previous, operation));
+        }
+        results.push(
+            json!({"path": row.path, "effective": effective, "operation_id": operation,
+            "status": if unchanged { "already_current" } else { "applied" }, "access_key": key}),
+        );
     }
     drop(guard);
-    for row in closed {
-        hooks.close_mapping(state, owner, row.into()).await;
+    for (row, operation) in closed {
+        hooks.notify_mapping_closed(
+            state,
+            owner,
+            row.into(),
+            operation,
+            CloseMapping::DisableInPlan,
+        );
     }
     Ok(Json(json!({"entries": results})))
 }
@@ -262,6 +284,7 @@ async fn compile(
     let mut sockets = HashSet::new();
     let duplicates: HashSet<_> = rows
         .iter()
+        .filter(|row| row.enabled)
         .filter_map(|row| row.port.map(|port| (row.kind.clone(), port)))
         .filter(|socket| !sockets.insert(socket.clone()))
         .collect();
@@ -272,9 +295,10 @@ async fn compile(
             .iter()
             .find(|binding| binding.path == row.path)
             .map(|binding| binding.group_id.as_str());
-        let conflict = row
-            .port
-            .is_some_and(|port| duplicates.contains(&(row.kind.clone(), port)));
+        let conflict = row.enabled
+            && row
+                .port
+                .is_some_and(|port| duplicates.contains(&(row.kind.clone(), port)));
         entries.push(validation::entry(state, native, owner, row, group, conflict).await?);
     }
     let capacity: Vec<_> = entries

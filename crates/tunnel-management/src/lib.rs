@@ -22,8 +22,10 @@ use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_storage as store;
 
+mod account_access;
 mod accounts;
 mod bandwidth;
+mod device_extensions;
 mod device_rotation;
 mod gateway_rotation;
 mod notifications;
@@ -47,20 +49,22 @@ pub use accounts::{AdminCookiePolicy, hash};
 use accounts::{accounts, auth, change_password, create_account, login, logout, profile};
 pub use mappings::lifecycle::run as run_mapping_changes;
 use mappings::{create_mapping, delete_mapping, mappings, toggle, update_mapping};
+pub use public_ingress::configuration::recover_public_configuration;
 
 pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Router {
     Router::new().route("/api/v1/login", post(login))
         .route("/api/v1/logout", post(logout))
         .route("/api/v1/me", get(profile))
         .route("/api/v1/accounts", get(accounts).post(create_account))
+        .merge(account_access::router())
         .route("/api/v1/status", get(status))
         .route("/api/v1/devices", get(devices).post(invite))
         .merge(device_rotation::router())
+        .merge(device_extensions::router())
         .route("/api/v1/mappings", get(mappings).post(create_mapping))
         .route("/api/v1/mappings/{*path}", patch(toggle).put(update_mapping).delete(delete_mapping))
         .merge(mappings::plan::router())
         .merge(mappings::lifecycle::router())
-        .merge(mappings::ownership::router())
         .merge(bandwidth::router())
         .merge(mappings::quota::router())
         .merge(native_backends::router())
@@ -177,6 +181,14 @@ async fn devices(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> A
                 "rotate": device.rotate != 0,
                 "online": active.is_some(),
                 "certificate": active.map(|control| &control.certificate),
+                "peer_generation": active.map(|control| control.peer_generation),
+                "profile": active.and_then(|control| control.profile.as_deref()),
+                "capabilities": active.map(|control| json!({
+                    "udp_session": control.udp_session,
+                    "proxy_protocol": control.proxy_protocol,
+                    "p2p": control.p2p && state.p2p_enabled.load(Ordering::Relaxed),
+                    "config_snapshot": control.snapshots.is_some(),
+                })),
                 "relay_protocols": relays.into_iter().flat_map(|protocols| protocols.iter())
                     .filter(|protocol| state.relay_protocols.contains(*protocol)).collect::<Vec<_>>(),
                 "default_relay_protocol": relays.map(|protocols| protocols.default_protocol())

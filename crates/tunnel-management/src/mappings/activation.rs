@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
-use tunnel_gateway::{NativeIngress, ServerHooks};
+use tunnel_gateway::{CloseMapping, NativeIngress, ServerHooks};
 use tunnel_session::State;
 
 #[derive(Deserialize)]
@@ -35,6 +35,7 @@ pub(crate) async fn toggle(
     let changed = snapshot.enabled != input.enabled;
     let mut row = snapshot.clone();
     row.enabled = input.enabled;
+    let action = if row.enabled { "enable" } else { "disable" };
     if changed && row.enabled {
         prepare_registration_hook(&hooks, &state, owner, &mut row).await?;
     }
@@ -42,22 +43,12 @@ pub(crate) async fn toggle(
     if find(&state, owner, &path).await? != snapshot {
         return Err(ApiError(StatusCode::CONFLICT, "映射已变更，请刷新后重试"));
     }
-    if row.label != snapshot.label
-        && state
-            .db
-            .mapping_ownership(owner, &path)
-            .await
-            .map_err(failure)?
-            .is_some()
-    {
-        row.label.clone_from(&snapshot.label);
-    }
     if row.port.is_some() {
         let change = reserve(&state, &native, owner, &row).await?;
         if changed {
             state
                 .db
-                .update_native_mapping(owner, &row)
+                .update_native_mapping(owner, &row, action)
                 .await
                 .map_err(failure)?;
         }
@@ -68,7 +59,7 @@ pub(crate) async fn toggle(
     } else if changed {
         state
             .db
-            .update_mapping(owner, &row)
+            .update_mapping(owner, &row, action)
             .await
             .map_err(failure)?
             .ok_or_else(not_found)?;
@@ -76,11 +67,24 @@ pub(crate) async fn toggle(
             state.stop_route(owner, &path).await;
         }
     }
+    let operation = if changed {
+        super::lifecycle::operation_id(&state, owner, &path).await?
+    } else {
+        None
+    };
     drop(guard);
     if changed && !input.enabled {
-        hooks.close_mapping(&state, owner, (&snapshot).into()).await;
+        hooks.notify_mapping_closed(
+            &state,
+            owner,
+            (&snapshot).into(),
+            operation,
+            CloseMapping::Disable,
+        );
     }
-    Ok(Json(json!({ "enabled": input.enabled })))
+    Ok(Json(
+        json!({ "enabled": input.enabled, "operation_id": operation }),
+    ))
 }
 
 pub(crate) async fn delete_mapping(
@@ -107,9 +111,23 @@ pub(crate) async fn delete_mapping(
     }
     state.forget_route(owner, &path).await;
     if row.port.is_some() {
-        native.remove(owner, path).await;
+        native.remove(owner, path.clone()).await;
+        state
+            .db
+            .finish_native_mapping_receipt(owner, &path, None, true)
+            .await
+            .map_err(failure)?;
     }
+    let operation = super::lifecycle::operation_id(&state, owner, &path).await?;
     drop(guard);
-    hooks.close_mapping(&state, owner, (&row).into()).await;
-    Ok(Json(json!({ "deleted": true })))
+    if row.enabled {
+        hooks.notify_mapping_closed(
+            &state,
+            owner,
+            (&row).into(),
+            operation,
+            CloseMapping::Delete,
+        );
+    }
+    Ok(Json(json!({ "deleted": true, "operation_id": operation })))
 }

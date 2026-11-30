@@ -2,6 +2,7 @@
 
 use super::{ControlCapabilities, Negotiated};
 use anyhow::{Context, Result, bail, ensure};
+use std::sync::Arc;
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
     accept_hdr_async_with_config,
@@ -55,6 +56,9 @@ pub(super) async fn negotiate(
             token.set_sensitive(true);
             token
         });
+    if let Some(profile) = &hello.profile {
+        profile.validate()?;
+    }
     let caps = hello.capabilities;
     let relay_protocols = caps
         .relay_protocols
@@ -68,8 +72,10 @@ pub(super) async fn negotiate(
     );
     let capabilities = ControlCapabilities {
         peer_generation,
+        profile: hello.profile.map(Arc::new),
         udp_session: caps.udp_session,
         proxy_protocol: caps.proxy_protocol,
+        proxy_udp: caps.proxy_udp,
         p2p: caps.p2p,
         p2p_candidates: caps.p2p_candidates,
         rotation: caps.rotation,

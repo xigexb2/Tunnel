@@ -6,7 +6,12 @@ import type { PublicHealth, PublicHealthCheck } from '../ingress/public-api'
 
 type Backend = { provider: string; target: string }
 type Member = Backend & { online: boolean; health: PublicHealth | null }
-type Backends = { backends: Backend[]; members: Member[]; health_check: PublicHealthCheck | null }
+type Backends = {
+  backends: Backend[]
+  members: Member[]
+  health_check: PublicHealthCheck | null
+  configuration_state?: 'platform_applied' | 'failed'
+}
 type BackendDraft = Backend & { key: number }
 
 const props = defineProps<{ mapping: Mapping; devices: Device[]; canConfigure: boolean }>()
@@ -134,7 +139,11 @@ async function save() {
     signal.throwIfAborted()
     selection.value = result
     editing.value = false
-    message.success('负载组配置已保存')
+    if (result.configuration_state === 'failed') {
+      message.warning('负载组已保存，网关尚未应用配置。')
+    } else {
+      message.success('负载组配置已保存')
+    }
   } catch (reason) {
     if (!signal.aborted) formError.value = reason instanceof Error ? reason.message : '保存负载组失败。'
   } finally {

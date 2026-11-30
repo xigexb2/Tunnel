@@ -22,6 +22,7 @@ use tokio::{
 use tunnel_protocol::{
     Kind,
     frame::{Frame, MAX_UDP},
+    proxy_protocol,
 };
 use tunnel_storage::UdpPolicy;
 use tunnel_transport as wire;
@@ -77,6 +78,10 @@ pub(super) async fn run(
                 // 来源判定、取消信号与新会话共享同一代路由
                 let current = route.borrow().clone();
                 if !current.allows_peer(peer.ip(), tunnel_storage::SecurityProtocol::Udp) {
+                    continue;
+                }
+                if current.mapping.proxy_protocol.is_some() &&
+                    len > MAX_UDP - proxy_protocol::MAX_UDP_HEADER_LEN {
                     continue;
                 }
                 // 已撤销的会话不能接收新规则允许的首包。
@@ -150,7 +155,7 @@ async fn forward_session(
     queue: &mut mpsc::Receiver<Vec<u8>>,
     quota: FlowQuota<'_>,
 ) -> Result<()> {
-    let (bound, member) = open_work(route, None).await?;
+    let (bound, member) = open_work(route, listener, peer, None).await?;
     let provider = route.backends.provider(route, member);
     let (defaults, device) = member_resources(route, provider).await;
     let mut bandwidth = route.bandwidth.connection_with_defaults(Some(&defaults));
@@ -216,11 +221,23 @@ async fn forward_session(
 
 async fn open_work(
     route: &Route,
+    listener: &UdpSocket,
+    peer: SocketAddr,
     preferred: Option<usize>,
 ) -> Result<(tunnel_session::Bound, usize)> {
+    let addresses = if route.mapping.proxy_protocol.is_some() {
+        let local = listener.local_addr()?;
+        anyhow::ensure!(
+            !local.ip().is_unspecified(),
+            "UDP PROXY v2 需要确定的监听地址"
+        );
+        Some((peer, local))
+    } else {
+        None
+    };
     route
         .backends
-        .dial(route, Kind::Udp, None, preferred)
+        .dial(route, Kind::Udp, addresses, preferred)
         .await
         .inspect_err(|_| route.traffic.record_failed_attempt())
 }
@@ -271,7 +288,7 @@ async fn forward_queries(
         if !grouped && !bandwidths[0].ingress.try_acquire(len as u64) {
             continue;
         }
-        let (bound, member) = open_work(route, preferred).await?;
+        let (bound, member) = open_work(route, listener, peer, preferred).await?;
         if grouped && !bandwidths[member].ingress.try_acquire(len as u64) {
             continue;
         }

@@ -186,7 +186,12 @@ async fn capabilities(
         match controls.get(id) {
             Some(control)
                 if (udp && !control.udp_session)
-                    || (proxy && !control.proxy_protocol)
+                    || (proxy
+                        && !(if udp {
+                            control.proxy_udp
+                        } else {
+                            control.proxy_protocol
+                        }))
                     || (desired.relay_compression.is_some()
                         && control.relay_compression.is_none())
                     || desired.relay_protocol.is_some_and(|protocol| {

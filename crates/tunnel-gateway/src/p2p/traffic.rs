@@ -1,14 +1,14 @@
 //! 在已提交的访问端控制连接上接收累计字节和结算状态
 
 use super::{
-    RENEW_AFTER,
+    RENEW_AFTER, managed,
     signal::{ControlIdentity, SIGNAL_TIMEOUT, announce, authorize_lease, send},
 };
 use anyhow::{Result, bail, ensure};
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until, timeout};
 use tunnel_pki as pki;
-use tunnel_protocol::{Request, Response, p2p::TRAFFIC_INTERVAL};
+use tunnel_protocol::{Request, Response, bandwidth::BandwidthLimits, p2p::TRAFFIC_INTERVAL};
 use tunnel_session::{State, history::now_ms};
 use tunnel_storage::history::DirectTransfer;
 use tunnel_transport::{self as wire, Socket};
@@ -20,6 +20,8 @@ const MIN_SAMPLE_GAP: Duration = TRAFFIC_INTERVAL.saturating_sub(Duration::from_
 pub(super) struct Report<'a> {
     transfer: DirectTransfer<'a>,
     supported: bool,
+    path: &'a str,
+    bandwidth: BandwidthLimits,
     last: Option<Instant>,
     opened: bool,
 }
@@ -31,7 +33,13 @@ enum Recorded {
 }
 
 impl<'a> Report<'a> {
-    pub(super) fn new(owner: &'a str, access_id: Uuid, provider: &'a str, supported: bool) -> Self {
+    pub(super) fn new(
+        owner: &'a str,
+        access_id: Uuid,
+        provider: &'a str,
+        supported: bool,
+        (path, bandwidth): (&'a str, BandwidthLimits),
+    ) -> Self {
         Self {
             transfer: DirectTransfer {
                 access_id,
@@ -40,6 +48,8 @@ impl<'a> Report<'a> {
                 started_at: now_ms(),
             },
             supported,
+            path,
+            bandwidth,
             last: None,
             opened: false,
         }
@@ -132,6 +142,8 @@ pub(super) async fn run(
             biased;
             _ = sleep_until(renew_at) => {
                 if provider_closed { return Ok(()); }
+                let limits = managed::limits(state, report.transfer.owner, report.path, report.transfer.provider).await;
+                ensure!(limits == report.bandwidth, "XTCP 限速策略已更新，需要重新建立直连");
                 expires_at = timeout(SIGNAL_TIMEOUT, authorize_lease(state, peers, limit)).await??;
                 announce(visitor, provider, Response::P2pLease { expires_at }).await?;
                 renew_at = Instant::now() + RENEW_AFTER;

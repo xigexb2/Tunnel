@@ -1,6 +1,8 @@
 //! 流量与审计后台写入，任务通过固定处理器执行。
 
 mod api;
+mod configuration;
+mod device_logs;
 mod journal;
 
 use anyhow::{Context, Result, ensure};
@@ -178,6 +180,8 @@ async fn save_flow(
     journal: Option<&Arc<Journal>>,
     batch: Arc<FlowBatch>,
 ) -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    state.history.flow_pending_at_ms.store(batch.at, Relaxed);
     if let Some(journal) = journal {
         journal.persist(batch.clone()).await?;
         state
@@ -188,6 +192,7 @@ async fn save_flow(
     } else {
         state.db.save_flow_batch(&batch).await?;
     }
+    state.history.flow_pending_at_ms.store(0, Relaxed);
     Ok(())
 }
 

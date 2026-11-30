@@ -1,9 +1,8 @@
 //! 加载并校验提供端插件配置
 
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     net::SocketAddr,
     path::{Path, PathBuf},
 };
@@ -12,127 +11,14 @@ use tunnel_client_runtime::plugins::{
     HttpProxy, ReverseHttp, Socks5, StaticFile, StaticFileAuth, TlsRaw, UnixDomainSocket,
 };
 
+#[path = "plugins/paths.rs"]
 mod paths;
+#[path = "plugins/reverse.rs"]
 mod reverse;
 
 const MAX_PLUGINS: usize = 16;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case", tag = "type", deny_unknown_fields)]
-pub enum Plugin {
-    StaticFile {
-        listen: SocketAddr,
-        local_path: PathBuf,
-        #[serde(default)]
-        strip_prefix: String,
-        #[serde(default)]
-        directory_listing: bool,
-        http_user: Option<String>,
-        http_password_file: Option<PathBuf>,
-    },
-    UnixDomainSocket {
-        listen: SocketAddr,
-        unix_path: PathBuf,
-    },
-    HttpProxy {
-        listen: SocketAddr,
-        http_user: String,
-        http_password_file: PathBuf,
-        allowed_targets: BTreeMap<String, SocketAddr>,
-    },
-    Socks5 {
-        listen: SocketAddr,
-        username: String,
-        password_file: PathBuf,
-        allowed_targets: BTreeMap<String, SocketAddr>,
-        #[serde(default)]
-        allow_bind: bool,
-        #[serde(default)]
-        allow_udp: bool,
-    },
-    Http2http {
-        listen: SocketAddr,
-        upstream: SocketAddr,
-        rewrite_host: Option<String>,
-        #[serde(default)]
-        request_headers: BTreeMap<String, String>,
-    },
-    Http2https {
-        listen: SocketAddr,
-        upstream: SocketAddr,
-        tls_server_name: String,
-        tls_ca_file: PathBuf,
-        rewrite_host: Option<String>,
-        #[serde(default)]
-        request_headers: BTreeMap<String, String>,
-    },
-    Https2http {
-        listen: SocketAddr,
-        upstream: SocketAddr,
-        tls_cert_file: PathBuf,
-        tls_key_file: PathBuf,
-        rewrite_host: Option<String>,
-        #[serde(default)]
-        request_headers: BTreeMap<String, String>,
-    },
-    Https2https {
-        listen: SocketAddr,
-        upstream: SocketAddr,
-        tls_cert_file: PathBuf,
-        tls_key_file: PathBuf,
-        tls_server_name: String,
-        tls_ca_file: PathBuf,
-        rewrite_host: Option<String>,
-        #[serde(default)]
-        request_headers: BTreeMap<String, String>,
-    },
-    Tls2raw {
-        listen: SocketAddr,
-        upstream: SocketAddr,
-        tls_cert_file: PathBuf,
-        tls_key_file: PathBuf,
-    },
-}
-
-impl Plugin {
-    fn listen(&self) -> SocketAddr {
-        match self {
-            Self::StaticFile { listen, .. }
-            | Self::UnixDomainSocket { listen, .. }
-            | Self::HttpProxy { listen, .. }
-            | Self::Socks5 { listen, .. }
-            | Self::Http2http { listen, .. }
-            | Self::Http2https { listen, .. }
-            | Self::Https2http { listen, .. }
-            | Self::Https2https { listen, .. }
-            | Self::Tls2raw { listen, .. } => *listen,
-        }
-    }
-
-    fn upstreams(&self) -> impl Iterator<Item = SocketAddr> + '_ {
-        let single = match self {
-            Self::Http2http { upstream, .. }
-            | Self::Http2https { upstream, .. }
-            | Self::Https2http { upstream, .. }
-            | Self::Https2https { upstream, .. }
-            | Self::Tls2raw { upstream, .. } => Some(*upstream),
-            _ => None,
-        };
-        let allowed = match self {
-            Self::HttpProxy {
-                allowed_targets, ..
-            }
-            | Self::Socks5 {
-                allowed_targets, ..
-            } => Some(allowed_targets),
-            _ => None,
-        };
-        single
-            .into_iter()
-            .chain(allowed.into_iter().flat_map(BTreeMap::values).copied())
-            .map(|address| SocketAddr::new(address.ip().to_canonical(), address.port()))
-    }
-}
+pub use tunnel_protocol::device_extensions::Plugin;
 
 pub enum PreparedPlugin {
     StaticFile(StaticFile),
@@ -181,7 +67,7 @@ impl Plugins {
                 addresses.insert(listen) && !visitors.contains(&("tcp", listen)),
                 "插件 TCP 监听地址 {listen} 已使用"
             );
-            plugin.resolve_paths(base);
+            paths::resolve_paths(plugin, base);
         }
         for plugin in plugins.iter() {
             for upstream in plugin.upstreams() {
@@ -284,10 +170,6 @@ impl Plugins {
         Ok(Self(result))
     }
 
-    pub fn addresses(&self) -> impl Iterator<Item = SocketAddr> + '_ {
-        self.0.iter().map(|(listen, _)| *listen)
-    }
-
     /// 所有监听成功后才允许客户端上线
     pub async fn bind(self) -> Result<Vec<(TcpListener, PreparedPlugin)>> {
         let mut bound = Vec::with_capacity(self.0.len());
@@ -300,15 +182,9 @@ impl Plugins {
         Ok(bound)
     }
 
-    pub async fn serve(bound: Vec<(TcpListener, PreparedPlugin)>) -> Result<()> {
-        if bound.is_empty() {
-            return std::future::pending().await;
-        }
-        let mut jobs = JoinSet::new();
+    pub fn spawn(bound: Vec<(TcpListener, PreparedPlugin)>, jobs: &mut JoinSet<Result<()>>) {
         for (listener, file) in bound {
             jobs.spawn(file.serve(listener));
         }
-        // 任一监听退出时主动结束客户端，避免对服务端报告插件仍可用
-        jobs.join_next().await.context("本地插件任务意外退出")??
     }
 }

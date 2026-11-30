@@ -1,0 +1,87 @@
+//! 管理台按账号、资源或操作编号查询有界历史分页。
+
+use super::{ConfigurationEvent, Phase, ResourceKind};
+use crate::Database;
+use anyhow::Result;
+use serde::Serialize;
+
+#[derive(Default)]
+pub struct HistoryFilter<'a> {
+    pub owner: Option<&'a str>,
+    pub kind: Option<ResourceKind>,
+    pub resource: Option<&'a str>,
+    pub device: Option<&'a str>,
+    pub operation_id: Option<&'a str>,
+    pub phase: Option<Phase>,
+}
+
+#[derive(Serialize)]
+pub struct HistoryPage {
+    pub items: Vec<ConfigurationEvent>,
+    pub total: i64,
+    pub page: i64,
+    pub page_size: i64,
+}
+
+impl Database {
+    pub async fn configuration_history(
+        &self,
+        filter: HistoryFilter<'_>,
+        page: i64,
+        page_size: i64,
+    ) -> Result<HistoryPage> {
+        let filters = [
+            ("owner", filter.owner),
+            ("kind", filter.kind.map(ResourceKind::name)),
+            ("resource", filter.resource),
+            ("device", filter.device),
+            ("operation_id", filter.operation_id),
+            ("phase", filter.phase.map(Phase::name)),
+        ];
+        let mut predicate = String::from(" FROM configuration_events WHERE 1=1");
+        for (column, value) in &filters {
+            if value.is_some() {
+                predicate.push_str(" AND ");
+                predicate.push_str(column);
+                predicate.push_str("=?");
+            }
+        }
+        let count = format!("SELECT CAST(COUNT(*) AS BIGINT){predicate}");
+        let count = if matches!(self.backend, crate::Backend::Mysql) {
+            count.replace("AS BIGINT", "AS SIGNED")
+        } else {
+            count
+        };
+        // 同一毫秒的事务事件按处理阶段排序，额外键保证结果顺序稳定。
+        let select = format!(
+            "SELECT *{predicate} ORDER BY happened_at DESC,operation_id DESC, \
+             CASE phase WHEN 'persisted' THEN 0 WHEN 'dispatched' THEN 1 \
+             WHEN 'prepared' THEN 2 WHEN 'committed' THEN 3 ELSE 4 END DESC, \
+             device DESC,session DESC,phase DESC LIMIT ? OFFSET ?",
+        );
+        let count = self.adapt_sql(&count);
+        let select = self.adapt_sql(&select);
+        let mut total_query = sqlx::query_scalar::<_, i64>(&count);
+        let mut items_query = sqlx::query_as(&select);
+        for (_, value) in filters {
+            if let Some(value) = value {
+                total_query = total_query.bind(value);
+                items_query = items_query.bind(value);
+            }
+        }
+        let offset = (page - 1) * page_size;
+        let (total, items) = tokio::try_join!(
+            total_query.fetch_one(&self.pool),
+            items_query
+                .bind(page_size)
+                .bind(offset)
+                .fetch_all(&self.pool),
+        )?;
+        Ok(HistoryPage {
+            items,
+            total,
+            page,
+            page_size,
+        })
+    }
+}

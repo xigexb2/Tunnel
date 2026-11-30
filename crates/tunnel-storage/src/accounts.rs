@@ -1,5 +1,8 @@
 //! 登录账号、管理员初始化和账号列表。
 
+pub(crate) mod access;
+pub use access::{AccessChange, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate};
+
 use crate::{Database, row};
 use anyhow::Result;
 use serde::Serialize;
@@ -10,6 +13,9 @@ pub struct Account {
     pub username: String,
     pub role: String,
     pub must_change: bool,
+    pub enabled: bool,
+    #[serde(serialize_with = "access::serialize_revision")]
+    pub revision: i64,
     #[serde(skip)]
     pub password: String,
 }
@@ -20,6 +26,8 @@ impl FromRow<'_, AnyRow> for Account {
             username: row.try_get("username")?,
             role: row.try_get("role")?,
             must_change: row.try_get::<i64, _>("must_change")? != 0,
+            enabled: row.try_get::<i64, _>("access_enabled")? != 0,
+            revision: row.try_get("access_revision")?,
             password: row::utf8(row, "password")?,
         })
     }
@@ -29,7 +37,9 @@ impl Database {
     pub async fn account(&self, username: &str) -> Result<Option<Account>> {
         Ok(
             sqlx::query_as(
-                &self.sql("SELECT * FROM accounts WHERE username=? AND role<>'project'"),
+                &self.sql("SELECT a.*,COALESCE(s.enabled,1) AS access_enabled,COALESCE(s.revision,0) AS access_revision \
+                    FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
+                    WHERE a.username=? AND a.role<>'project'"),
             )
             .bind(username)
             .fetch_optional(&self.pool)
@@ -39,7 +49,9 @@ impl Database {
 
     pub async fn accounts(&self) -> Result<Vec<Account>> {
         Ok(sqlx::query_as(
-            "SELECT * FROM accounts WHERE role<>'project' ORDER BY username LIMIT 500",
+            "SELECT a.*,COALESCE(s.enabled,1) AS access_enabled,COALESCE(s.revision,0) AS access_revision \
+             FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
+             WHERE a.role<>'project' ORDER BY a.username LIMIT 500",
         )
         .fetch_all(&self.pool)
         .await?)
@@ -62,19 +74,6 @@ impl Database {
         .execute(&self.pool)
         .await?;
         Ok(())
-    }
-
-    pub async fn change_password(&self, username: &str, current: &str, new: &str) -> Result<bool> {
-        let result =
-            sqlx::query(&self.sql(
-                "UPDATE accounts SET password=?,must_change=0 WHERE username=? AND password=?",
-            ))
-            .bind(new)
-            .bind(username)
-            .bind(current)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() == 1)
     }
 
     async fn legacy_admin_password(&self) -> Result<Option<String>> {

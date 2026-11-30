@@ -18,7 +18,9 @@ use uuid::Uuid;
 mod bandwidth;
 mod device_uses;
 pub mod history;
+mod managed_visitors;
 pub mod metrics;
+pub use managed_visitors::{VisitorLease, VisitorLife};
 mod p2p;
 mod route_quota;
 mod snapshot;
@@ -84,6 +86,9 @@ pub struct State {
     pub db: Database,
     pub issuer: Arc<Issuer>,
     pub relay_protocols: RelayProtocols,
+    pub relay_tcp_keepalive_secs: u16,
+    pub relay_handshake_timeout: std::time::Duration,
+    pub relay_ticket_timeout: std::time::Duration,
     pub controls: Mutex<HashMap<String, Control>>,
     pending: std::sync::Mutex<HashMap<Uuid, Pending>>,
     pub sessions: Mutex<HashMap<String, LoginSession>>,
@@ -105,6 +110,9 @@ impl State {
             db,
             issuer,
             relay_protocols: RelayProtocols::new(RelayProtocol::Wss),
+            relay_tcp_keepalive_secs: 0,
+            relay_handshake_timeout: std::time::Duration::from_secs(5),
+            relay_ticket_timeout: std::time::Duration::from_secs(8),
             controls: Mutex::default(),
             pending: std::sync::Mutex::default(),
             sessions: Mutex::default(),
@@ -283,6 +291,7 @@ pub struct RouteMetrics {
 
 pub struct LoginSession {
     pub username: String,
+    pub revision: i64,
     pub expires: Instant,
 }
 

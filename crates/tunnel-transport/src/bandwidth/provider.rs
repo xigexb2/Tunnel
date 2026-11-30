@@ -16,6 +16,13 @@ pub struct ProviderBandwidth {
 }
 
 impl ProviderBandwidth {
+    pub fn limits(&self) -> DeviceBandwidthLimits {
+        DeviceBandwidthLimits {
+            ingress: self.ingress.current().0,
+            egress: self.egress.current().0,
+        }
+    }
+
     pub fn replace(&self, limits: DeviceBandwidthLimits) {
         self.ingress.replace(limits.ingress);
         self.egress.replace(limits.egress);

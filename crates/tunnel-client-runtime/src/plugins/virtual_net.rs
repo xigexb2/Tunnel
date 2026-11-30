@@ -14,8 +14,9 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
-use tunnel_protocol::{PrivateKind, Request};
+use tunnel_protocol::{Request, managed_visitors::Kind};
 use tunnel_transport as wire;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod auth;
@@ -103,13 +104,13 @@ impl Network {
     }
 
     /// 访问端直接连接独立的设备业务入口，由网关校验 STCP 映射权限
-    pub fn bind_visitor(self, path: String, secret: Zeroizing<String>) -> Result<Visitor> {
+    pub fn bind_visitor(self, path: String, grant: Uuid) -> Result<Visitor> {
         let device = self.open()?;
         Ok(Visitor {
             network: self,
             device,
             path,
-            secret,
+            grant,
         })
     }
 }
@@ -148,7 +149,7 @@ pub struct Visitor {
     network: Network,
     device: Device,
     path: String,
-    secret: Zeroizing<String>,
+    grant: Uuid,
 }
 
 impl Visitor {
@@ -179,13 +180,13 @@ impl Visitor {
         config: &Config,
         identity: &ActiveIdentity,
     ) -> Result<(), TransferError> {
-        let request = Request::VisitPrivate {
-            kind: PrivateKind::Stcp,
-            secret: self.secret.to_string(),
+        let request = Request::VisitManaged {
+            kind: Kind::Stcp,
+            grant: self.grant,
         };
         let socket = timeout(
             CONNECT_TIMEOUT,
-            visitor::open(config, identity, &self.path, None, request),
+            visitor::open(&config.endpoint, identity, &self.path, None, request),
         )
         .await
         .context("虚拟网络业务鉴权超时")

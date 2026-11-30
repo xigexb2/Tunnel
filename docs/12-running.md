@@ -37,11 +37,11 @@ server issue-enrollment-certificate --offline-root offline-root/enrollment --csr
 ```powershell
 .\target\release\client.exe --endpoint wss://127.0.0.1:8992 --root $rootCert --identity .\provider --transport-token-file $transportToken enroll --token-file .\provider.token --bootstrap-cert .\provider-bootstrap.pem --bootstrap-key .\provider-bootstrap.key
 .\target\release\client.exe --endpoint wss://127.0.0.1:8992 --root $rootCert --identity .\visitor --transport-token-file $transportToken enroll --token-file .\visitor.token --bootstrap-cert .\visitor-bootstrap.pem --bootstrap-key .\visitor-bootstrap.key
-.\target\release\client.exe --endpoint wss://127.0.0.1:8990 --root $rootCert --identity .\provider --transport-token-file $transportToken provider --relay-endpoint wss://127.0.0.1:8991 --allow 127.0.0.1:6379 --allow 127.0.0.1:5353
-.\target\release\client.exe --endpoint wss://127.0.0.1:8990 --root $rootCert --identity .\visitor --transport-token-file $transportToken visit --gateway-endpoint wss://127.0.0.1:8989 --path /tcp --listen 127.0.0.1:16379 --protocol tcp
+.\target\release\client.exe --endpoint wss://127.0.0.1:8990 --root $rootCert --identity .\provider --transport-token-file $transportToken run --relay-endpoint wss://127.0.0.1:8991
+.\target\release\client.exe --endpoint wss://127.0.0.1:8990 --root $rootCert --identity .\visitor --transport-token-file $transportToken run
 ```
 
-在控制台创建 `/tcp` 指向提供端的 `127.0.0.1:6379`。另建 `/udp` 指向 `127.0.0.1:5353`，使用另一套访问端身份启动 `client visit --path /udp --listen 127.0.0.1:15353 --protocol udp`。两条业务使用同一端口 `8989` 上的不同 URL。访问端应用连接本地监听，TCP 和 UDP 由客户端封装进 WSS。
+在控制台创建两条设备业务映射。TCP 可指向提供端的 `127.0.0.1:6379`，UDP 可指向 `127.0.0.1:5353`。为选定访问端分别设置回环监听 `127.0.0.1:16379` 和 `127.0.0.1:15353`。设备收到配置并应用后，本地应用连接各自的监听地址。
 
 ## 独立入口与中继传输
 
@@ -51,7 +51,7 @@ server issue-enrollment-certificate --offline-root offline-root/enrollment --csr
 
 可为 `server run` 同时启用多种工作中继监听。提供端通过 `--relay-endpoint` 指定默认地址，并可通过重复传入 `--relay-alternate-endpoint` 配置其他协议的地址。
 
-| 提供端工作连接 | `client provider --relay-endpoint` | 需发布的端口 |
+| 提供端工作连接 | `client run --relay-endpoint` | 需发布的端口 |
 | --- | --- | --- |
 | WSS | `wss://127.0.0.1:8991` | TCP 8991 |
 | QUIC | `quic://127.0.0.1:7101` | UDP 7101 |
@@ -59,35 +59,43 @@ server issue-enrollment-certificate --offline-root offline-root/enrollment --csr
 | WS 内层 TLS | `ws://127.0.0.1:7104` | `--ws-tls-relay 127.0.0.1:7104` |
 | KCP | `kcp://127.0.0.1:7102` | UDP 7102 |
 
-五种中继均要求双向 TLS 1.3 与通信口令。注册、控制及设备业务使用独立监听。JSON 和 TOML 的 `transport_token_file` 引用本地口令文件，`relay_endpoint` 用于提供端，`gateway_endpoint` 用于访问端。
-
-提供端的文件配置使用 `relay_endpoint` 指定默认地址，并通过 `relay_endpoints` 数组声明其他地址。每种协议最多一个地址。连接池只预热默认地址，其他协议按业务请求建立工作连接。
-
-```toml
-relay_endpoint = "wss://127.0.0.1:8991"
-relay_endpoints = ["quic://127.0.0.1:7101", "tls://127.0.0.1:7103"]
-```
+五种中继均要求双向 TLS 1.3 与通信口令。注册、控制及设备业务使用独立监听。`--transport-token-file` 引用本地通信口令。提供端每种协议最多使用一个工作中继地址。连接池只预热默认地址，其他协议按业务请求建立工作连接。
 
 映射和公网路由可以指定 `relay_protocol`，取值为 `tcp`、`kcp`、`quic`、`websocket` 和 `wss`。留空时，每个提供端使用自己的默认地址。管理 API 返回选定或继承的协议来源，以及在当前在线能力已确认时的有效协议。配置变更影响新工作连接，既有工作流继续使用建立时的协议。XTCP 直连继续使用其专有协议，映射的工作中继配置用于经过网关的业务路径。
 
+在专用监听之外，`server run --device-web 0.0.0.0:443 --device-web-host tunnel.example.com` 可启用设备共端口。客户端把控制 `endpoint`、提供端 `relay_endpoint` 和访问端 `gateway_endpoint` 均设为 `wss://tunnel.example.com:443`，访问端也可选择 `https://tunnel.example.com:443` 使用 HTTP 双流。网关匹配显式 Host 和保留路径，业务映射继续使用原路径。监听也支持 `ws://tunnel.example.com:80`，三个角色分别协商内层双向 TLS。业务入口绑定外层与内层路径，使用同一路径完成两层升级。设置证书和信任根时使用实际域名。
+
+访问端的管理台业务入口支持 HTTP/1.1 原生流和 HTTP/2 双流。选用 `https+h1://` 使用直接 TLS 的 HTTP/1.1，`https://` 使用 HTTP/2，`http://` 或 `http+h2://` 使用 HTTP 外层升级及内层双向 TLS。 [业务传输矩阵](06-ports-and-transports.md#4-数据封装与-http-模式)
+
 外部 Web 代理可按 Host 和路径共用一个外部 `ws://主机:端口`。控制路径 `/_xigexb/control` 转发至 `--control`，中继路径 `/_xigexb/relay` 转发至 `--ws-tls-relay`。代理需保留路径和 WebSocket 子协议并透传二进制帧。每条连接各自完成内层双向 TLS 认证。
 
-提供端可在配置文件设定 `relay_pool_size = 2`，或者在 `provider` 子命令添加 `--relay-pool-size 2`。取值范围是 `0–8`，默认 `0`。每个控制会话独立预热尚未绑定票据的认证连接。连接借出后仅服务一条业务，闲置超过三秒后回收。连接池耗尽时通过同一种中继传输即时拨号，换证或重连时回收旧控制会话的空闲连接。
+提供端启动 `client run` 时可添加 `--relay-pool-size 2`。取值范围是 `0–8`，默认 `0`。每个控制会话独立预热尚未绑定票据的认证连接。连接借出后仅服务一条业务，闲置超过三秒后回收。连接池耗尽时通过同一种中继传输即时拨号，换证或重连时回收旧控制会话的空闲连接。
 
-提供端可使用 `--relay-multiplex` 和 `--relay-compression` 单独启用工作流复用或压缩。文件配置对应 `relay_multiplex = true` 和 `relay_compression = true`。QUIC 使用自身的流复用，其他四种工作中继在已认证承载上启用 Yamux。网关必须确认启用的功能，部署时先升级网关再修改提供端配置。压缩仅作用于提供端与网关之间的工作数据，业务入口与直连保持原编码。
+提供端可使用 `--relay-multiplex` 和 `--relay-compression` 单独启用工作流复用或压缩。QUIC 使用自身的流复用，其他四种工作中继在已认证承载上启用 Yamux。网关必须确认启用的功能，部署时先升级网关再修改提供端配置。压缩仅作用于提供端与网关之间的工作数据，业务入口与直连保持原编码。
 
 映射和公网路由的「中继压缩」提供继承、开启、关闭三种选项。管理 API 使用 `relay_compression`，省略或传入 `null` 继承提供端设置，`true` 和 `false` 分别明确开启和关闭。提供端按协议和压缩策略选择连接池，压缩策略变更后新工作流使用新设置，已建立的工作流继续使用原设置。逐映射覆盖需要支持该能力的提供端。XTCP 的此项策略用于经过网关的中继。
 
-多网卡主机可以在客户端主配置中选择连接服务端时使用的源地址、DNS 和上行代理。下面的字段均可单独设置。修改拨号配置后需要重启客户端。
+### 工作中继调优
 
-```toml
-[dial]
-source_ip = "192.0.2.10"
-dns_server = "192.0.2.53:53"
-upstream_proxy = "http://proxy.example.com:3128"
-```
+| 参数 | 范围与默认值 | 生效位置 |
+| --- | --- | --- |
+| `--relay-dial-timeout-ms` | 100–30000 毫秒，默认 10000 | 提供端发起工作连接或子流的总预算 |
+| `--relay-pool-idle-ms`、`--relay-pool-refill-ms` | 空闲时间 1000–30000，默认 3000。检查和失败退避间隔 100–10000，默认 500，须小于空闲时间 | 提供端连接池。`--relay-pool-size` 仍为 0–8，只预热默认工作档位 |
+| `--relay-handshake-timeout-ms` | 100–30000 毫秒，默认 5000 | 服务端专用工作中继的握手期限 |
+| `--relay-ticket-timeout-ms` | 100–30000 毫秒，默认 8000 | 网关等待提供端绑定工作票据的期限 |
+| `--relay-tcp-keepalive-secs` | 0 或 5–600 秒，默认 0 | 提供端 TCP 工作载体和服务端专用 TCP 工作中继。0 保留系统默认设置 |
+| `--relay-quic-idle-timeout-secs`、`--relay-quic-keepalive-secs` | 空闲超时 10–900 秒，默认 300。保活间隔须小于本端空闲超时，0 关闭。提供端省略时为 15 秒或空闲超时减 1 秒的较小值，网关省略时关闭 | 双端 QUIC 工作中继 |
+| `--relay-yamux-max-streams` | 1–32，默认 32 | 提供端每条 Yamux 承载累计打开的流数。满额后切换承载，已建立的流继续转发 |
+| `--relay-quic-max-streams` | 1–256，默认 256 | 服务端每条 QUIC 工作连接的并发双向流 |
+| `--relay-kcp-mtu`、`--relay-kcp-idle-timeout-secs` | MTU 576–1400 字节，默认 1200。空闲超时 10–900 秒，默认 300 | 双端 KCP 工作中继 |
 
-`source_ip` 必须是客户端本机的单播地址。客户端只尝试同一地址族的对端地址。`dns_server` 支持 `IPv4:端口` 和 `[IPv6]:端口`，设置后由该 DNS 服务器解析入口域名。启用上行代理时，客户端解析代理主机，代理解析目标主机。TLS 仍使用原入口的主机名和证书。
+提供端可在 `client run` 后添加 `--relay-dial-timeout-ms 4000 --relay-pool-idle-ms 5000 --relay-tcp-keepalive-secs 10`。
+
+TLS 1.3、双向设备认证和协议帧的安全上限由原生协议固定。共享 Web 入口沿用该入口的握手和 TCP 设置。
+
+多网卡主机可以使用 `--source-ip`、`--dns-server` 和 `--upstream-proxy`，这些参数置于 `run` 或 `enroll` 前。
+
+`--source-ip` 必须是客户端本机的单播地址。客户端只尝试同一地址族的对端地址。`dns_server` 支持 `IPv4:端口` 和 `[IPv6]:端口`，设置后由该 DNS 服务器解析入口域名。启用上行代理时，客户端解析代理主机，代理解析目标主机。TLS 仍使用原入口的主机名和证书。
 
 上行代理支持 `http://`（HTTP CONNECT）和 `socks5://`，用于报名、控制、设备业务和 WSS 工作中继。启用上行代理的客户端通过授权中继访问 XTCP。代理配置与 QUIC 或 KCP 工作中继组合时会报错。单命令模式使用 `--source-ip`、`--dns-server` 和 `--upstream-proxy`，都写在子命令前。认证 URL 可以写为 `http://用户名:密码@代理:端口` 或对应的 SOCKS5 URL，特殊字符需百分号编码。通过 `--upstream-proxy-file` 从受保护的 UTF-8 文件读取认证 URL。在可信网络上使用需要用户名密码的上行代理。
 
@@ -97,39 +105,19 @@ upstream_proxy = "http://proxy.example.com:3128"
 
 ## STCP、SUDP 与 XTCP 私有访问
 
-新建映射时选择 WSS 路径，再选 STCP、SUDP 或 XTCP 和默认访问设备。在访问者页添加本账号的其他访问设备。客户端使用设备证书和映射专属密钥，多个映射可共用设备业务端口。密钥只在创建或轮换时显示，保存到访问端的密钥文件后通过 `--secret-file` 或 `secret_file` 引用。将下载的访问者配置片段合入客户端配置，并填写顶层 `transport_token_file` 和 `gateway_endpoint`。
+新建映射时选择设备业务入口，再选 STCP、SUDP 或 XTCP 和默认访问设备。在访问者页设置设备的回环监听。客户端使用正式设备证书接收该设备的业务配置及授权材料。多个映射可共用设备业务端口。
 
 访问者页的「临时私有访问」按映射和本账号设备设置生效与到期时间。生效时间留空时立即启用，授权最长七天。签发会关闭该设备对此映射的旧连接。到期后网关结束中继，XTCP 不会获得超过同一到期时间的直连租约。手动撤销会终止信令并停止续租，信令不可达时由当前租约控制关闭上界。到期或撤销后，可在同一页面重新签发。 [临时授权入口](../crates/tunnel-management/src/private_access/grants.rs)
 
-```powershell
-.\target\release\client.exe --endpoint wss://127.0.0.1:8990 --root .\pki\root.pem --identity .\visitor --transport-token-file .\transport.token visit --gateway-endpoint wss://127.0.0.1:8989 --path /private/ssh --listen 127.0.0.1:10022 --protocol stcp --secret-file .\private-ssh.key
-```
-
-SUDP 的本地入口使用 UDP，多个来源分别保持会话和数据报边界。停用单个访问者仅撤销该设备的存量会话。轮换映射密钥撤销该映射的旧会话，客户端可以替换本地密钥文件后执行 `client reload`。无效的重载会保留正在使用的配置。
-
-运行配置文件时，用 `client run --config client.toml --admin 127.0.0.1:18090 --admin-token-file admin.token` 启用回环管理入口。`client status`、`client reload` 和 `client stop` 使用相同的 `--admin` 和 `--admin-token-file`。通过 Bearer 认证访问 `GET /api/v1/visitors/{name}`，可查询单个访问者已生效的配置版本、监听状态和配置来源。访问者名称放在一个 URL 路径段内，中文和斜线应做百分号编码。
-
-在主配置中设置 `visitor_store_file = "visitor-store.json"` 可启用访问者存储。客户端会在首次写入时创建 JSON 文件，父目录必须预先存在，同一个存储目录由一个运行中的客户端持有。通过 `GET /api/v1/visitors` 查看全部访问者，`POST /api/v1/visitors` 新增记录，`PUT`、`PATCH` 和 `DELETE /api/v1/visitors/{name}` 分别替换、启停和删除存储中的记录。`PATCH` 请求体为 `{"enabled":false}`。主文件及包含文件中的访问者仍通过配置重载管理。
-
-新增和替换请求使用访问者的 `name`、`path`、`listen`、`protocol`、可选的 `enabled` 及私有协议所需的 `secret_file`。将密钥文件预先放到存储文件同目录的 `visitor-secrets` 子目录，请求只传其文件名。启用访问者需要配置独立的 `gateway_endpoint`。客户端会在持久化前校验配置和新增监听，失败时保留现有状态。存储文件路径变更需要重启。
-
-提供端可配置 `provider_store_file = "store/targets.json"` 和 `provider_store_allow = ["127.0.0.1:6379", "[::1]:6379"]`。预先创建存储的父目录并设置独立的 `relay_endpoint`。通过同一个回环管理入口访问 `GET /api/v1/provider/targets` 查看来自主文件、包含项、插件和存储的许可目标。对集合发出 POST 新增记录，对 `/api/v1/provider/targets/{address}` 执行 PUT、PATCH 和 DELETE 分别替换、启停和删除存储记录。对地址使用百分号编码。POST 和 PUT 使用 `{"target":"127.0.0.1:6379","enabled":true}`，PATCH 仅传 `enabled`。API 写入受主文件的精确地址清单约束。网关仍负责管理实际映射，本地撤回许可应用于新连接，现有连接继续排空。
-
-现有的设备业务 TCP 和 UDP 映射可把名称和内网目标委托给该映射的提供端。先在平台读取 `GET /api/v1/mapping-ownership/redis`，然后用同一路径提交 PUT，发送 `{"source":"local","expected_revision":"7","allowed_targets":["127.0.0.1:6379"]}`。用 GET 返回的版本替换示例中的数字。目标必须是精确的 IP 和端口。交接递增配置版本，接口返回新的 `desired_revision`。平台仍负责设备、路径、业务类型、访问权限和紧急停用。
-
-提供端启用 `provider_store_file` 和回环管理后，用本机 Bearer 令牌请求 `PUT /api/v1/provider/mappings/redis`，发送 `{"expected_revision":"8","label":"内网 Redis","target":"127.0.0.1:6379"}`。填写交接后或最近一次成功发布的配置版本。设备须在线，目标同时通过平台委托和本机已启用的许可。GET `/api/v1/provider/mappings` 返回本地记录和确认版本。若发送中断，重复相同的 PUT 会复用已落盘的请求标识。成功更新后，新连接使用新目标，已有连接继续用建立时的目标。
-
-平台可用 `{"source":"managed","expected_revision":"9"}` 对所有权接口执行 PUT，携带当前版本收回委托。现行映射随即恢复平台编辑权限，提供端先前保留的本地请求失去发布权限。
+SUDP 本地入口使用 UDP，多个来源分别保持会话和数据报边界。停用单个访问者仅撤销该设备的存量会话。轮换映射密钥会撤销旧会话，新材料随认证配置下发。
 
 XTCP 直连需要服务端启用 UDP 探测，例如 `--p2p-probe 127.0.0.1:7004`。绑定通配地址时，用 `--p2p-advertise IP:端口` 显式公布客户端可达的地址，并在防火墙或容器发布对应 UDP 端口。双方从各自建连使用的 UDP 套接字探测，复用同一套接字建立双向认证的 QUIC；服务端通过已认证 WSS 交换限本次访问使用的 CA，并在双方准备好后提交直连。初始协商最长 3 秒。未开放探测、探测超时或当前网络无法建立直连时，同一映射自动经服务器中继。运行中的 TCP 断开后由应用重新连接。
-
-可以在 XTCP 访问者配置中加入 `fallback = { path = "/backup", secret_file = "backup.key", direct_timeout_ms = 700 }`，指定另一个已授权的 STCP 路径。直连等待可设为 100 至 3000 毫秒，省略时为 3000 毫秒。配置后，直连未建立时仅尝试该 STCP 路径，备用路径失败时本次连接结束。单命令 `client visit` 对应 `--fallback-path`、`--fallback-secret-file` 和 `--fallback-timeout-ms`。备用路径使用自己的密钥和访问设备授权。
 
 代理诊断显示 XTCP 探测入口、提供端能力、活跃会话、最近一次协商失败的阶段及最近成功路径。探测诊断分开显示两端是否发出请求、是否确认回程挑战，以及本次协商耗时。只有成功接管同次失败协商的中继才记为回落。路径转换按同一映射最近两次已确认路径计数，服务重启后重新累计。历史流量页的「客户端直连」按账号或提供端设备查看与导出访问端自报的字节量。访问端每 15 秒上报有变化的累计值，正常关闭时再上报并等待入库确认。未收到末次上报的连接在其建立时间桶中保留为未结算。强制配额、计费和独立核对不使用该自报结果。
 
 默认使用网关通过 UDP 回程挑战确认的候选地址。可在客户端进程配置 `XIGEXB_P2P_STUN_SERVER=stun.example.com:3478`，使用直连套接字查询额外的 STUN 映射。网关接受与已确认候选 IP 相同的 STUN 结果，或按设备显式批准的其他 IP。STUN 查询使用协商总预算内的最多 320 毫秒，超时后继续使用网关候选。
 
-同网或拥有多出口的设备还可设置 `XIGEXB_P2P_ASSISTED_ADDRESS` 为可达的本机 IP，端口取自本次 UDP 套接字。网关通过 `XIGEXB_P2P_ASSISTED_FILE` 在启动时加载 UTF-8 JSON，内容为设备 ID 到已批准 IP 列表的映射，如 `{"设备UUID":["192.168.50.20"]}`，请用实际设备 UUID 替换键。每端最多发布一条 STUN 结果和一条辅助地址。双方都支持附加候选时才交换，QUIC 仍须通过本次访问的双向证书验证。不同出口或限制严格的 NAT 仍可能使用中继。每次直连使用临时签发 CA，独立托管 P2P 签发 CA 仍待接入。
+同网或拥有多出口的设备还可设置 `XIGEXB_P2P_ASSISTED_ADDRESS` 为可达的本机 IP，端口取自本次 UDP 套接字。网关通过 `XIGEXB_P2P_ASSISTED_FILE` 在启动时加载 UTF-8 JSON，内容为设备 ID 到已批准 IP 列表的映射，如 `{"设备UUID":["192.168.50.20"]}`，请用实际设备 UUID 替换键。每端最多发布一条 STUN 结果和一条辅助地址。双方都支持附加候选时才交换，QUIC 仍须通过本次访问的双向证书验证。不同出口或限制严格的 NAT 仍可能使用中继。双方新版设备使用网关管理的独立 XTCP 签发 CA。常规控制与登记证书在原信任域校验，直连验证用途、访问 ID 绑定和对应叶证书指纹。启用 UDP 探测时，网关在运行数据目录生成 `p2p-authority.pem`，同步并原子发布，重启沿用签发密钥。该材料含私钥，随单节点运行数据卷受保护。启用初始 180 天有效期结束前，运维停服务并归档原材料后重启，网关将生成下一代。遇到任一旧端时，无限速的访问继续使用会话临时 CA，有限速的访问走网关中继。
 
 ## HTTP、HTTPS 和 TCPMUX 公共入口
 
@@ -138,9 +126,12 @@ XTCP 直连需要服务端启用 UDP 探测，例如 `--p2p-probe 127.0.0.1:7004
 ```powershell
 --http-proxy 127.0.0.1:8080 --https-proxy 127.0.0.1:9443 --tcpmux-proxy 127.0.0.1:1337
 --https-terminate 127.0.0.1:8444 --https-identity-pem .\business.pem
+--https-http3 127.0.0.1:8444
 ```
 
-在控制台打开“公网域名与路由”。管理员先分配域名，账号再为自己的域名创建路由并绑定来源安全组。HTTP 入口按 Host、路径及配置的 HTTP 用户选路。提供端应将路由目标加入本地许可列表。可设置 Basic 认证、Host 改写、请求头和响应头改写，以及强制 HTTPS。启用 HTTPS 终止时，可用与证书匹配的 SNI 访问相同 HTTP 路由。HTTPS 透传按 SNI 分流，由目标应用提供业务证书。TCPMUX 按 CONNECT authority 分流，普通模式由网关返回 200，透传模式由目标处理 CONNECT。
+在控制台打开“公网域名与路由”。管理员先分配域名，账号再为自己的域名创建路由并绑定来源安全组。HTTP 入口按 Host、路径及配置的 HTTP 用户选路。路由目标随平台授权下发至提供端。可设置 Basic 认证、Host 改写、请求头和响应头改写，以及强制 HTTPS。启用 HTTPS 终止时，可用与证书匹配的 SNI 访问相同 HTTP 路由。HTTPS 透传按 SNI 分流，由目标应用提供业务证书。TCPMUX 按 CONNECT authority 分流，普通模式由网关返回 200，透传模式由目标处理 CONNECT。
+
+公网专用入口默认按需监听。启用某组第一条路由时，网关先校验证书并试绑套接字，再保存配置。停用或删除最后一条启用路由后，网关关闭该组监听并等待端口回收。HTTP、HTTPS 终止和 HTTP/3 共用一个路由组。HTTPS 透传和 TCPMUX 分别管理，可独立收回。页面分别显示配置地址与实际绑定状态。需预先监听的部署可设置 `--public-listen-always`。
 
 域名匹配不区分 ASCII 大小写，支持精确域名和 `*.example.net` 形式的通配域名。精确域先匹配，后续通配回退仅限同一账号。更换目标时，已有流按原目标排空。停用、删除、修改授权或更换安全组会关闭已有流。
 
@@ -150,7 +141,17 @@ HTTP、HTTPS 终止、HTTPS 透传和 TCPMUX 路由可为目标启用 PROXY prot
 
 HTTP、HTTPS 终止、HTTPS 透传和 TCPMUX 路由可在表单中配置最多 8 个同账号目标。HTTPS 透传和 TCPMUX 使用 TCP 健康探测。网关轮询已在线且未被探测判定为故障的目标。在发送业务数据前建连失败时，网关会尝试组内其他目标。路由列表显示每个成员的在线和健康状态，整组共用路由的 Basic 认证和安全组。
 
-业务证书使用一个 PEM 文件，按叶证书、可选中间证书链的顺序提供证书，并附一个匹配的私钥。替换时先写好完整文件再原子替换。服务每 5 秒核对候选文件，有效证书用于新连接，已有连接继续使用握手时的证书至对应连接或证书到期。HTTP 入口支持 HTTP/1.1 流式传输及 WebSocket。要保护外部 Basic 凭据，应使用 HTTPS 终止或在受信网络内访问。
+业务证书使用一个 PEM 文件，按叶证书、可选中间证书链的顺序提供证书，并附一个匹配的私钥。替换时先写好完整文件再原子替换。服务每 5 秒核对候选文件，有效证书用于新连接，已有连接继续使用握手时的证书至对应连接或证书到期。明文 HTTP 入口支持 HTTP/1.1 和 HTTP/2 prior knowledge。HTTPS 终止通过 ALPN 协商 `h2` 或 `http/1.1`。业务请求使用同一套 Host、路径、来源和账号授权，并使用 HTTP/1.1 流式回源。WS 和 WSS 通过 HTTP/1.1 Upgrade 转发数据帧。要保护外部 Basic 凭据，应使用 HTTPS 终止或在受信网络内访问。
+
+配置 `--https-http3` 后，网关在该 UDP 地址通过 QUIC 接收 HTTP/3，使用同一 PEM 文件、HTTP 路由和流式回源。HTTPS 终止通过 `Alt-Svc` 公布 HTTP/3，可为同一端口号分别发布 TCP 和 UDP。部署时同时开放所需的 TCP 与 UDP。
+
+## 配置履历与客户端日志
+
+在管理台打开「配置履历」，按资源、设备或操作编号查找变更。设备配置保存后，通过当前设备控制会话下发。时间线显示保存、下发、设备准备、服务端提交、设备确认和失败等实际发生的阶段。访问者和设备扩展收到新版本后应用并回复。离线时保留期望配置，设备重连后领取可应用的版本。网关侧独立生效的配置显示网关已生效，便于与设备回执区分。
+
+在设备列表打开「设备日志」查看控制连接、配置应用、证书更新、工作中继及目标拨号事件。实时跟随每三秒读取新增记录，可翻阅历史或下载 JSONL。客户端在身份目录的 `logs/device-events.log` 按每份 256 KiB 轮换，最多保留三份归档。网关每台设备保留最近 2,000 条已上传的事件。实时上报使用同一条已认证控制连接，网关持久化后确认批次。
+
+设备日志页显示当前保留记录中的设备丢弃事件总数。跟随期间若上次读取的游标落后于网关保留窗口，页面还会显示已无法补读的网关记录数，并从最早仍可查询的记录继续接收。
 
 ## 声明式映射与项目空间
 
@@ -164,21 +165,25 @@ HTTP、HTTPS 终止、HTTPS 透传和 TCPMUX 路由可在表单中配置最多 8
 
 在已有 `server run` 参数上添加 `--native-bind 127.0.0.1 --native-ports 18080,19000-19100 --native-max-ports-per-provider 8`。请根据部署环境选择监听 IP。未设置 `--native-bind` 时原生入口关闭。开启后，允许端口默认是 1024–65535，设备级上限默认不启用。TCP 和 UDP 可以共用端口号。
 
-在控制台新建映射，选择“原生端口”，填写监听端口、提供端和内网目标。访问设备直接连接服务端设置的 IP 和端口。提供端使用已注册的设备证书、目标允许列表和启动时选择的中继传输。业务端口承载目标协议自身的认证及加密，例如 SSH 或 HTTPS。
+在控制台新建映射，选择“原生端口”，填写监听端口、提供端和内网目标。访问设备直接连接服务端设置的 IP 和端口。提供端使用已注册的设备证书，根据管理端下发的目标和工作中继请求建立连接。业务端口承载目标协议自身的认证及加密，例如 SSH 或 HTTPS。
+
+停用、删除或迁移映射时，网关撤销原有转发并等待独占监听套接字退出。访问者和插件在确认配置应用前也回收旧的监听。控制、中继和 Web 共用端口随服务运行，仍有启用路由的公网业务组继续监听。
 
 管理员可在「端口资源」按端口号或端口组筛选，跨页勾选端口后批量调整。打开「协议目录」可查看实际入口状态。管理员可为内置协议保存、停用或清除展示名称，便于区分业务用途，入口状态仍随服务端配置更新。
 
 原生 TCP 和 UDP 映射的「负载组」可添加最多 7 个同账号目标，加上主目标共 8 个。TCP 新连接和 UDP 新来源在可用成员间分配，首选目标建连失败时在发送业务数据前尝试其他成员。UDP 持续会话使用同一个后端，启用响应次数和超时策略时同一来源优先沿用上次选中的后端。端口授权、来源安全组和映射级总限额作用于整组，流量按实际提供端计量。
 
+在 Web 管理台的映射详情中打开「负载组与健康检查」，添加、修改或移除提供端和目标地址。管理台保存后由网关更新监听快照。
+
 原生 TCP 映射可以对每个成员执行 TCP 建连或 HTTP 健康检查。HTTP 可设置路径和请求头，成功条件为 HTTP 2xx。失败达到配置阈值时，成员暂停接收新连接并继续接受探测。探测恢复后自动恢复接入。映射详情显示每个成员的设备在线和探测状态。
 
-管理端保存前试绑定新端口。同端口更换内网目标时，现有 TCP 连接和 UDP 会话保留原目标，新连接和新会话使用新目标。更换外部端口时，TCP 已有连接可继续使用原目标，UDP 则在新端口建立新会话。停用及删除会关闭关联会话。停用释放系统监听并保留分配，删除释放分配。重启时恢复已启用的监听，绑定失败的映射可在详情页重试。每个 UDP 来源有独立会话，空闲 60 秒回收。队列满或响应超过按请求字节计算的额度时丢弃数据报。
+管理端保存前试绑定新端口。同端口更换内网目标时，现有 TCP 连接和 UDP 会话保留原目标，新连接和新会话使用新目标。更换外部端口、停用或删除时，网关先关闭对应的旧监听和会话，释放实际套接字后才返回成功。停用映射保留期望端口，其他映射可以启用同一端口。再次启用原映射时，若同协议端口已被使用，管理台会报告冲突。重启时恢复已启用的监听，绑定失败的映射可在详情页重试。每个 UDP 来源有独立会话，空闲 60 秒回收。队列满或响应超过按请求字节计算的额度时丢弃数据报。
 
 ## 安全组与入口防火墙规则
 
 在控制台打开“安全组”，按需批量添加白名单或黑名单。每行填一个 IPv4、IPv6 或 CIDR。只允许指定来源时，将默认动作设为拒绝，再添加允许规则。需要封禁少量来源时，可将默认动作设为允许，再添加拒绝规则。数字越小优先级越高，相同优先级按列表顺序，首条命中即决定允许或拒绝。
 
-规则可同时限制协议和网关入口端口，也可填写备注。只填起始端口时匹配一个端口，同时填写起止端口时包含两个边界。TCP 和 UDP 即使使用同一个端口也可独立授权。规则按网关直接看到的对端 IP 判定。来源经反向代理时，此 IP 是代理建立连接时使用的地址。
+规则可同时限制协议和网关入口端口，也可填写备注。只填起始端口时匹配一个端口，同时填写起止端口时包含两个边界。TCP 和 UDP 即使使用同一个端口也可独立授权。默认按网关直接看到的对端 IP 判定。启用下文的可信上游设置后，TCP 入口也可使用可信 PROXY 头携带的来源地址。
 
 在映射或公网路由中绑定本账号的安全组。HTTP、HTTPS 终止、HTTPS 透传、TCPMUX、原生 TCP/UDP 和设备业务入口按实际接入协议与监听端口判定。可用“命中预览”输入来源 IP、协议和入口端口确认结果。
 
@@ -186,137 +191,58 @@ HTTP、HTTPS 终止、HTTPS 透传和 TCPMUX 路由可在表单中配置最多 8
 
 原生 TCP 映射可选择向上游发送 PROXY protocol v1 或 v2，默认关闭。开启前请确认上游能解析该版本，切换版本会关闭该映射的已有连接。协议头里的地址与端口来自网关接入连接。
 
-在「穿透映射」详情中可分别设置入向和出向的映射共享额度及单连接额度，各自设置速率与突发容量。数据同时消耗两层额度，已有连接在配置保存后使用新限额。TCP 超出额度时等待，UDP 超额时丢弃完整数据报，按数据报来源维护单会话额度。XTCP 经服务器中继时适用限速。
+服务器可重复指定 `--public-trusted-proxy-ip` 或 `--native-trusted-proxy-ip`，分别信任公网业务 TCP 入口和原生 TCP 端口的上游代理地址。受信连接需在业务数据或 TLS 握手前发送 PROXY v1/v2。安全组使用头部提供的来源地址和网关实际监听端口，出站 PROXY 使用已确认的源和目的地址。其他来源使用套接字地址。
+
+原生 UDP 映射支持出站 PROXY v2。服务器需要将 `--native-bind` 配置为确定的监听 IP。提供端须声明 UDP PROXY v2 能力，并在每个数据报前附加来源及目的地址。业务报文上限预留最多 52 字节的 v2 地址头，用于保留单个 UDP 数据报边界。
+
+在「穿透映射」详情中可分别设置入向和出向的映射共享额度及单连接额度，各自设置速率与突发容量。数据同时消耗两层额度，普通代理的已有连接随配置更新。TCP 超出额度时等待，UDP 超额时丢弃完整数据报，按数据报来源维护单会话额度。XTCP 直连的授权策略由提供端执行，直连映射共享额度在同一提供端进程内计量，网关中继沿用网关额度。修改 XTCP 映射限速会撤销已有会话并在重新建连时应用，提供端默认值变动后网关停止续租旧策略。需要网关强制核查的总流量配额继续使用中继。
 
 在设备凭据页可以设置提供端的双向单连接默认限速。映射的单连接配置按方向优先，未设置的方向继承实际接入的提供端默认值。映射共享额度独立计算，凭据变更会应用到已有的网关中继连接。
 
 XTCP 使用访问端信令连接的对端 IP 和设备业务监听端口判定。服务端通过信令撤销直连。信令失联时，直连最迟在当前租约到期后断开，单次租约最长 30 秒。控制、报名、中继和管理端口由各入口的认证及部署环境的防火墙保护。
 
-## HTTP 与 HTTPS 反向代理插件
+## 托管插件
 
-`http2http` 和 `http2https` 把回环监听上的 HTTP/1.1 请求转发给固定的私网或回环地址。将映射的提供端目标设为插件的 `listen`。启动时，客户端会把该地址加入本地允许列表。
+在「设备 → 托管扩展」发布提供端的插件，所有监听限于非零回环地址。将映射的提供端目标指向插件回环端口，再按需授权访问设备或配置公网入口。网关保存期望版本，通过正式设备控制连接下发。页面依据设备绑定回执显示生效状态。
 
-```toml
-[[plugins]]
-type = "http2http"
-listen = "127.0.0.1:18082"
-upstream = "192.168.1.20:8080"
-rewrite_host = "inventory.internal"
-request_headers = { "X-Application" = "inventory" }
+设备启动只填写连接信息。插件所用的既有内容和凭据按下表放入设备身份目录中的素材区。管理端引用相对子目录的路径。
 
-[[plugins]]
-type = "http2https"
-listen = "127.0.0.1:18083"
-upstream = "192.168.1.20:8443"
-tls_server_name = "inventory.internal"
-tls_ca_file = "inventory-ca.pem"
-rewrite_host = "inventory.internal"
+| 用途 | 子目录 | 配置字段 |
+| --- | --- | --- |
+| 发布静态目录 | `plugin-assets/files` | `local_path` |
+| 密码、证书、私钥、虚拟网络预共享密钥 | `plugin-assets/secrets` | `http_password_file`、`password_file`、`tls_cert_file`、`tls_key_file`、`tls_ca_file`、`key_file` |
+| Unix 域套接字 | `plugin-assets/sockets` | `unix_path` |
+
+下面配置在设备上监听 `127.0.0.1:8087`，发布 `plugin-assets/files/site`。相对路径由客户端核对实际位置，并拒绝越过对应素材目录的引用。
+
+```json
+{
+  "plugins": [
+    {
+      "type": "static_file",
+      "listen": "127.0.0.1:8087",
+      "local_path": "site",
+      "directory_listing": false
+    }
+  ],
+  "virtual_networks": []
+}
 ```
 
-HTTPS 上游使用 `tls_ca_file` 中的 PEM 信任根校验服务器证书和 `tls_server_name`。如果业务应用需要在提供端插件终止 TLS，可以用 `https2http` 在回环地址接收 TLS 1.3 连接，再转发到固定的 HTTP 上游。
+| 插件 | 主要字段 |
+| --- | --- |
+| `http2http` | `listen`、`upstream`，可选 `rewrite_host`、`request_headers` |
+| `http2https` | 在 HTTP 反向代理字段上提供 `tls_server_name`、`tls_ca_file` |
+| `https2http` | 在 HTTP 反向代理字段上提供 `tls_cert_file`、`tls_key_file` |
+| `https2https` | 同时配置入口证书私钥及上游 TLS 主机名、CA |
+| `tls2raw` | `listen`、`upstream`、`tls_cert_file`、`tls_key_file` |
+| `http_proxy` | `listen`、`http_user`、`http_password_file`、`allowed_targets` |
+| `socks5` | `listen`、`username`、`password_file`、`allowed_targets`，按需启用 `allow_bind` 或 `allow_udp` |
+| `static_file` | `listen`、`local_path`，可选 `strip_prefix`、`directory_listing` 或成对的 HTTP 认证字段 |
+| `unix_domain_socket` | `listen`、`unix_path`，需要设备进程本身有套接字权限 |
 
-```toml
-[[plugins]]
-type = "https2http"
-listen = "127.0.0.1:18084"
-upstream = "192.168.1.20:8080"
-tls_cert_file = "service-chain.pem"
-tls_key_file = "service-key.pem"
-```
+正向代理继续要求身份认证。目标名单将业务目标绑定到实际拨号的地址和端口。迁移时，在管理台录入旧插件条目，将原绝对路径改为相应素材区的相对路径。虚拟接口单独沿用 STCP 资源授权。 [托管虚拟网络](virtual-network.md)
 
-`https2https` 同时配置监听证书和上游信任根。下面的配置在回环地址接收 TLS 1.3 连接，然后重新建立一条 HTTPS 连接访问固定上游。监听证书用于客户端校验，`tls_server_name` 用于上游 SNI 和证书名称校验。
-
-```toml
-[[plugins]]
-type = "https2https"
-listen = "127.0.0.1:18085"
-upstream = "192.168.1.20:8443"
-tls_cert_file = "service-chain.pem"
-tls_key_file = "service-key.pem"
-tls_server_name = "inventory.internal"
-tls_ca_file = "inventory-ca.pem"
-rewrite_host = "inventory.internal"
-```
-
-相对文件路径以主配置目录为准，私钥应放在静态文件发布目录之外。`rewrite_host` 可省略，省略时保留请求的 `Host`。请求和响应体按流转发。插件会移除逐跳头和请求中的转发来源头，并拒绝 `CONNECT`、协议升级、代理形式的请求目标和 `Expect`。插件配置变更后重启客户端。
-
-## TLS 到原始 TCP 插件
-
-`tls2raw` 在客户端的独立回环端口接收 TLS 1.3，完成握手后拨号到固定的私网或回环 TCP 地址，并双向转发解密后的字节流。公开访问时，在服务端创建 TCP 映射，将目标设为插件的 `listen`。访问方通过映射进行 TLS 握手，并校验证书和服务名称。
-
-```toml
-[[plugins]]
-type = "tls2raw"
-listen = "127.0.0.1:18086"
-upstream = "192.168.1.20:9000"
-tls_cert_file = "service-chain.pem"
-tls_key_file = "service-key.pem"
-```
-
-每个插件监听最多处理 128 个连接，TLS 握手和上游拨号各限时 5 秒。证书和私钥的相对路径以主配置目录为准，私钥应放在静态文件发布目录之外。修改配置或替换证书后重启客户端。
-
-## HTTP 正向代理与 CONNECT 插件
-
-`http_proxy` 在客户端的回环端口接收 HTTP/1.1 正向代理请求和 CONNECT。它先校验 Basic 凭据，再按 `allowed_targets` 查找固定目标。普通请求以 `http://` 绝对地址到达插件，未指定端口时使用 80。HTTPS 通过 CONNECT 建立隧道。目标只允许私网或回环地址。通过穿透访问时，将受授权的私有 TCP 映射指向插件的监听地址。
-
-```toml
-[[plugins]]
-type = "http_proxy"
-listen = "127.0.0.1:18087"
-http_user = "reader"
-http_password_file = "connect.password"
-allowed_targets = { "inventory.internal:80" = "192.168.1.20:8080", "inventory.internal:443" = "192.168.1.20:8443" }
-```
-
-密码文件路径相对于主配置目录。更新配置后需重启客户端。
-
-## SOCKS5 插件
-
-`socks5` 在回环端口要求用户名和密码认证。TCP CONNECT 可使用域名、IPv4 或 IPv6，只连接 `allowed_targets` 中指定的固定地址。启用 `allow_bind` 后，BIND 在回环临时端口等待最多 15 秒，只接受白名单中对应的确定源 IP 和源端口。启用 `allow_udp` 后，同一身份的 TCP 控制连接持有回环 UDP 关联，发往白名单的 IPv4、IPv6 或域名目标。UDP 支持完整报文，TCP 关闭或 UDP 关联闲置 60 秒后释放。两个扩展命令默认关闭。
-
-```toml
-[[plugins]]
-type = "socks5"
-listen = "127.0.0.1:18088"
-username = "operator"
-password_file = "socks5.password"
-allowed_targets = { "inventory.internal:8080" = "192.168.1.20:8080" }
-allow_bind = false
-allow_udp = false
-```
-
-密码文件路径相对于主配置目录，更新配置后重启客户端。
-
-## 静态文件插件
-
-在提供端的主 TOML 配置中添加以下条目。JSON 主配置使用同名字段组成的 `plugins` 数组。相对路径以主配置所在的目录为准。
-
-```toml
-[[plugins]]
-type = "static_file"
-listen = "127.0.0.1:18081"
-local_path = "site"
-strip_prefix = "assets"
-http_user = "reader"
-http_password_file = "static-file.password"
-```
-
-`client run --config` 启动插件并把回环监听地址加入本地目标许可。将现有 TCP 或 HTTP 映射的目标设为 `127.0.0.1:18081`，通过映射入口请求 `/assets/` 或 `/assets/name.html`。若 HTTP 入口另有 Basic 认证，保留一处认证以便客户端使用单个 Authorization 请求头。使用 HTTP Basic 时，请通过 HTTPS 访问公网入口。
-
-`local_path` 是指定的发布目录。GET 和 HEAD 支持按 MIME 类型响应、条件请求和单段或多段字节范围。客户端接受 gzip 时，完整响应可流式压缩。目录地址自动补齐结尾斜线，有 `index.html` 时优先返回该文件。需要列出没有索引页的目录时设置 `directory_listing = true`。省略 `strip_prefix` 时使用根路径。省略用户名和密码文件即可关闭插件认证。插件设置变更和密码文件更换在重启客户端后生效。
-
-## Unix 域套接字插件
-
-在 Linux 或 macOS 上，将下面的条目加入提供端的主 TOML 配置。JSON 主配置使用相同字段组成的 `plugins` 数组。
-
-```toml
-[[plugins]]
-type = "unix_domain_socket"
-listen = "127.0.0.1:18082"
-unix_path = "run/service.sock"
-```
-
-`unix_path` 指向本地服务的流套接字，相对路径从主配置目录解析。将现有 TCP 映射的目标设为回环监听 `127.0.0.1:18082` 即可转发。客户端运行账号需要有权访问套接字，套接字所在目录应由该服务或本机管理员管理。目标变化需要重启客户端。Windows 上配置该插件会在校验和启动时报错。
 
 ## 数据库与账号
 
@@ -333,6 +259,10 @@ unix_path = "run/service.sock"
 托管模式通过 `managed/installation.id` 和 `managed/database.id` 将数据卷及运行材料绑定到数据库。托管材料缺失时，恢复原卷和同一代次材料再启动。升级步骤和历史制品的数据库访问隔离见 [内置逐级升级](13-deployment-and-operations.md#2-内置逐级升级)。
 
 控制台支持管理员、操作员和只读账号。操作员可以配置自己的设备和映射，只读账号可以查看自己的资源。设备、映射和运行统计均按账号隔离。映射关联的提供端和访问端必须属于同一账号，同名路径可由不同账号独立使用。当前在线情况可在概览查看，落库流量汇总可在历史流量页查询。
+
+管理员可调整操作员和只读账号的角色、禁用状态及登录密码。修改需确认当前管理员密码并匹配账号版本。修改提交后原有 Cookie 失效，管理员重置密码后用户须在首次登录时改密。禁用账号或将操作员降为只读会关闭该账号个人设备的控制与转发连接，持久化设备和映射继续保留。项目主体拥有自己的设备和服务凭据，成员账号的访问继续按账号状态和项目角色校验。
+
+设备暂停和恢复由资源所属的操作员或管理员执行，提交时确认操作人密码和设备授权版本。暂停停止新接入，并终止网关承载的存量连接。恢复后可使用仍有效的正式证书重连。永久吊销仍需重新报名。端点间的 P2P 直连按已有授权租约收敛，平台授权的独立 SSH 网关按其刷新周期应用账号停用。
 
 历史流量按筛选条件在服务端分页，最新时间桶优先，同一时间桶按账号和设备稳定排序。CSV 分批读取并导出筛选范围内的全部结果，读取批次期间仍在写入的时间桶可能更新。控制台允许取消下载，超时为 120 秒。调用 `GET /api/v1/history/traffic` 时传入 `limit` 启用分页，可将响应里的 `next_cursor` 传给后续请求，单页最多 200 条。
 
@@ -356,6 +286,8 @@ unix_path = "run/service.sock"
 为所有候选节点准备相同的在线 PKI、独立报名 CA、当前通信口令及启用的通知包装密钥，保持各节点的数据目录和流量待确认日志各自独占。托管模式可以在受控窗口内准备同代材料，确保证书、口令和数据库记录随轮换同步。节点使用一致的公布主机名、协议和原生端口范围。
 
 在两端启用独立指标入口，由负载均衡或路由接管机制通过 `/healthz` 选择活动节点，按同一结果切换访问、控制、中继、报名和业务协议的入口。清除旧节点转发和残余连接，确保直接访问旧节点也受网络入口围栏约束。跨站共用同一具备单写者围栏的数据库。既有连接在故障时中止，客户端重连后按原设备身份和已持久化的映射建立新连接。
+
+持有有效且最近确认过的外部数据库租约时，`/healthz` 返回 200，并通过 `X-Xigexb-Gateway-Generation` 标识活动代次。续租失败或节点进入停机排空时返回 503。截止前及时续租可让同一代恢复就绪。指标抓取继续通过独立的认证入口进行。
 
 数据库租约为 12 秒，每 2 秒续租。进程按请求开始时间计算本地 9 秒截止点，未续租时关闭全部入口和连接。接管还需等待旧 SQL 会话释放，测量恢复时间时包含备节点恢复监听、业务入口切换和设备重连。旧节点未落库的流量日志可在受控恢复时按原日志身份重放，统计水位留在共用数据库。
 
@@ -426,10 +358,26 @@ PostgreSQL 或 MySQL 使用 `--database postgres` 或 `--database mysql`，并�
 | 参数 | POST 路径 | 行为 |
 | --- | --- | --- |
 | `--new-proxy-hook` | `/api/v1/hooks/new-proxy` | 决定映射能否写入。放行可返回 `{"decision":"allow","label":"新展示名称"}`，后续端点读取修改后的名称。 |
-| `--close-proxy-hook` | `/api/v1/hooks/close-proxy` | 停用或删除完成并关闭存量连接后通知。扩展异常记录审计，资源保持关闭。 |
+| `--close-proxy-hook` | `/api/v1/hooks/close-proxy` | 已启用资源被停用或删除后，异步通知扩展。扩展异常记录审计，资源保持关闭。 |
 | `--new-user-connection-hook` | `/api/v1/hooks/new-user-connection` | 业务通过网关的既有授权后，在分配工作连接或协商直连前决定是否接入。UDP 按来源会话检查，XTCP 中继回退使用新接入的授权判断。 |
 
 这三类事件发送版本、事件、请求 ID、资源归属以及 `route` 内的 `path`、`kind`、`provider`。注册额外携带 `label`，业务接入额外携带来自实际套接字的 `source_ip` 和适用时的 `device_id`。管理台单条和批量应用均执行注册准入，预览只计算差异。每条链使用与已有钩子相同的时限、并发和响应契约。
+
+关闭事件的 `request_id` 与配置操作的 `operation_id` 相同。接收端可用该标识去重。`origin` 为 `web`，`source` 区分 `mapping`、`mapping_plan` 和 `public_route`，`action` 为 `disable` 或 `delete`。重复停用和删除已停用的资源沿用此前的运行关闭结果。关闭通知共享整链时限，并为后续端点预留预算。进程结束、派送额度耗尽或扩展失败时，需要依配置操作历史和审计核对实际结果。
+
+公网 HTTP 路由（含 HTTPS 终止）支持注册时持久化注解和每次业务接入的临时注解。插件可在放行响应中返回 `headers`，每个方向最多 8 个头，名称使用 `x-tunnel-hook-` 加小写字母、数字或连字符，值最多 256 字节。
+
+```json
+{
+  "decision": "allow",
+  "headers": {
+    "request": {"x-tunnel-hook-policy": "reviewed"},
+    "response": {"x-tunnel-hook-result": "accepted"}
+  }
+}
+```
+
+同一事件的后续插件收到前序已通过校验的注解。同名注解采用后序值，业务接入产生的注解优先于路由中持久化的值。网关先完成路由、来源和账号校验，再应用注解，并移除业务客户端与上游提供的同命名空间头。注册仍可改写展示名称。登录、心跳、工作连接、关闭及原生 TCP、UDP、设备隧道、HTTPS 透传和 TCPMUX 的接入使用原有决策响应。返回超出当前事件允许字段的响应会记入审计并拒绝本次准入。
 
 ## 告警与通知
 

@@ -1,6 +1,6 @@
 //! 保留同一个 UDP 套接字给探测、预热和 QUIC 握手
 
-use super::stun;
+use super::{identity::Identity, stun};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env,
@@ -13,10 +13,13 @@ use tokio::{
 };
 use tunnel_protocol::{
     Request, Response,
-    p2p::{CandidateReport, PROBE_LEN, parse_probe, probe_packet, usable_alternate},
+    p2p::{
+        BandwidthPolicy, CandidateReport, PROBE_LEN, parse_probe, probe_packet, usable_alternate,
+    },
 };
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const RETRY: Duration = Duration::from_millis(70);
 const PUNCH: &[u8] = b"XP02";
@@ -71,9 +74,17 @@ impl PeerCandidates {
     }
 }
 
-pub(super) async fn exchange(
-    control: &mut Socket,
-) -> Result<(UdpSocket, Uuid, PeerCandidates, Vec<u8>)> {
+pub(super) struct Exchange {
+    pub(super) udp: UdpSocket,
+    pub(super) id: Uuid,
+    pub(super) peer: PeerCandidates,
+    pub(super) identity: Identity,
+    pub(super) trust: Vec<u8>,
+    pub(super) pin: Option<String>,
+    pub(super) bandwidth: Option<BandwidthPolicy>,
+}
+
+pub(super) async fn exchange(control: &mut Socket, identity: Identity) -> Result<Exchange> {
     let (endpoint, ticket, candidates) = match wire::receive(control).await? {
         Response::P2pProbe { endpoint, ticket } => (endpoint, ticket, false),
         Response::P2pProbeCandidates { endpoint, ticket } => (endpoint, ticket, true),
@@ -102,30 +113,81 @@ pub(super) async fn exchange(
         };
         wire::send(control, &Request::P2pCandidates { report }).await?;
     }
+    let mut key = None;
+    let (id, address, report, trust, pin, bandwidth, identity) = loop {
+        match receive_peer(control, &udp, endpoint, &answer).await? {
+            Response::P2pRequestCertificate if key.is_none() => {
+                let (private_key, csr) = tunnel_pki::make_csr(None)?;
+                key = Some(Zeroizing::new(private_key));
+                wire::send(control, &Request::P2pCertificateRequest { csr }).await?;
+            }
+            Response::P2pManagedPeer { peer } => {
+                let key = key.context("缺少 XTCP 签发私钥")?;
+                ensure!(peer.peer_fingerprint.len() == 43, "XTCP 对端指纹格式无效");
+                let identity = Identity::managed(&key, peer.certificate)?;
+                break (
+                    peer.access_id,
+                    peer.address,
+                    peer.report,
+                    peer.root,
+                    Some(peer.peer_fingerprint),
+                    peer.policy,
+                    identity,
+                );
+            }
+            Response::P2pPeer {
+                access_id,
+                address,
+                trust,
+            } if key.is_none() => {
+                break (
+                    access_id,
+                    address,
+                    CandidateReport::default(),
+                    trust,
+                    None,
+                    None,
+                    identity,
+                );
+            }
+            Response::P2pPeerCandidates {
+                access_id,
+                address,
+                report,
+                trust,
+            } if key.is_none() && candidates => {
+                break (access_id, address, report, trust, None, None, identity);
+            }
+            Response::Error { message } => bail!("{message}"),
+            _ => bail!("直连对端响应无效"),
+        }
+    };
+    Ok(Exchange {
+        udp,
+        id,
+        peer: PeerCandidates::new(address, report, endpoint.is_ipv4())?,
+        identity,
+        trust,
+        pin,
+        bandwidth,
+    })
+}
+
+async fn receive_peer(
+    control: &mut Socket,
+    udp: &UdpSocket,
+    endpoint: SocketAddr,
+    answer: &[u8; PROBE_LEN],
+) -> Result<Response> {
     let response = wire::receive(control);
     tokio::pin!(response);
     let mut clock = retry_clock();
-    let (id, address, report, trust) = loop {
+    loop {
         tokio::select! {
-            result = &mut response => match result? {
-                Response::P2pPeer { access_id, address, trust } => {
-                    break (access_id, address, CandidateReport::default(), trust);
-                }
-                Response::P2pPeerCandidates { access_id, address, report, trust } if candidates => {
-                    break (access_id, address, report, trust);
-                }
-                Response::Error { message } => bail!("{message}"),
-                _ => bail!("直连对端响应无效"),
-            },
-            _ = clock.tick() => { udp.send_to(&answer, endpoint).await?; }
+            result = &mut response => return result,
+            _ = clock.tick() => { udp.send_to(answer, endpoint).await?; }
         }
-    };
-    Ok((
-        udp,
-        id,
-        PeerCandidates::new(address, report, endpoint.is_ipv4())?,
-        trust,
-    ))
+    }
 }
 
 fn assisted_address(port: u16, ipv4: bool) -> Option<SocketAddr> {

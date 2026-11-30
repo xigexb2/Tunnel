@@ -237,6 +237,9 @@ onUnmounted(() => { disposed = true })
             </div>
           </template>
           <div class="hint">成功回落 {{ detail.p2p.fallback }} · 直连转中继 {{ detail.p2p.direct_to_relay }} · 中继转直连 {{ detail.p2p.relay_to_direct }}</div>
+          <div v-if="detail.p2p.client_cooldown_relay != null || detail.p2p.client_retry_budget_relay != null" class="hint">
+            等待恢复探测期间走中继 {{ detail.p2p.client_cooldown_relay ?? '—' }} · 达到恢复探测上限后走中继 {{ detail.p2p.client_retry_budget_relay ?? '—' }}
+          </div>
         </a-descriptions-item>
         <a-descriptions-item label="访问遭拒时">
           <div v-if="detail.port == null">检查访问端证书、业务入口地址、访问端设备授权和来源安全组。</div>

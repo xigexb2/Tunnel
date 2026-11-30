@@ -6,7 +6,7 @@ use super::{
     device_stream,
     work_mux::{self, AuthorizedWork, WorkSession},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -23,14 +23,13 @@ use tokio_tungstenite::{
     },
 };
 use tunnel_pki as pki;
-use tunnel_protocol::{PEER_GENERATION, RELAY, Request, relay_auth};
+use tunnel_protocol::{PEER_GENERATION, RELAY, relay_auth, snapshot::WorkBinding};
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage::{self as store, Device};
 use tunnel_transport::{self as wire, Io, Socket, TransportTokenGate, WsByteStream};
 
 const PREAUTH_LIMIT: usize = 128;
 const STREAM_LIMIT: usize = 1024;
-const TLS_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct StreamRelayListeners {
     tcp_tls: Option<TcpListener>,
@@ -72,39 +71,10 @@ impl StreamRelayListeners {
                     let hooks = hooks.clone();
                     tasks.spawn(async move {
                         let outcome = async {
-                            wire::tune_tcp(&tcp);
-                            let session = timeout(TLS_TIMEOUT, authenticate(tcp, &state, &tls, &token, transport, permit)).await??;
+                            wire::tune_relay_tcp(&tcp, state.relay_tcp_keepalive_secs);
+                            let session = timeout(state.relay_handshake_timeout, authenticate(tcp, &state, &tls, &token, transport, permit)).await??;
                             drop(preauth);
-                            if session.features.multiplex {
-                                return work_mux::serve(
-                                    state,
-                                    session.socket,
-                                    &token,
-                                    WorkSession {
-                                        identity: AuthorizedWork {
-                                            device: session.device,
-                                            fingerprint: session.fingerprint,
-                                            device_use: session.device_use,
-                                            expires: session.expires,
-                                        },
-                                        authorization: session.authorization,
-                                        compression: session.features.compression,
-                                        hooks,
-                                        source,
-                                        transport,
-                                    },
-                                ).await;
-                            }
-                            let mut socket = session.socket;
-                            let Request::Bind { ticket } = wire::receive(&mut socket).await? else {
-                                bail!("原生中继只接受工作连接绑定");
-                            };
-                            ensure!(token.authorizes(&session.authorization), "中继认证已经失效");
-                            ensure!(pki::now() < session.expires && !session.device_use.is_revoked(), "中继设备认证已经失效");
-                            bind(state, socket, session.device, &session.fingerprint, ticket,
-                                (session.expires, session.device_use),
-                                WorkOrigin { hooks: &hooks, source, transport },
-                            ).await
+                            serve_authenticated(state, session, &token, (hooks, source, transport)).await
                         }.await;
                         if let Err(error) = outcome {
                             tracing::debug!(%error, "原生中继连接已结束");
@@ -195,12 +165,62 @@ async fn authenticate(
         .context("中继缺少设备证书")?;
     let fingerprint = pki::fingerprint(cert.as_ref());
     let (device, expires) = store::authorize(&state.db, &fingerprint).await?;
-    ensure!(device.role == "provider", "设备不能绑定工作连接");
     let device_use = device_stream::certificate_use(state, &fingerprint).await?;
-    let mut socket = Socket::native(Box::new(device_stream::DeviceStream::new(
+    let socket = Socket::native(Box::new(device_stream::DeviceStream::new(
         Box::new(RelayStream::new(tls, permit)),
         device_use.clone(),
     )));
+    authenticate_socket(
+        socket,
+        device,
+        device_use,
+        fingerprint,
+        expires.min(*server_expires),
+        token,
+    )
+    .await
+}
+
+pub(super) async fn serve_shared(
+    state: Arc<State>,
+    stream: Box<dyn Io>,
+    fingerprint: String,
+    device_use: DeviceUse,
+    server_expires: i64,
+    token: &TransportTokenGate,
+    (hooks, source): (&ServerHooks, SocketAddr),
+) -> Result<()> {
+    let (device, expires) = store::authorize(&state.db, &fingerprint).await?;
+    let session = timeout(
+        Duration::from_secs(5),
+        authenticate_socket(
+            Socket::native(stream),
+            device,
+            device_use,
+            fingerprint,
+            expires.min(server_expires),
+            token,
+        ),
+    )
+    .await??;
+    serve_authenticated(
+        state,
+        session,
+        token,
+        (hooks.clone(), source, WorkTransport::WsTls),
+    )
+    .await
+}
+
+async fn authenticate_socket(
+    mut socket: Socket,
+    device: Device,
+    device_use: DeviceUse,
+    fingerprint: String,
+    expires: i64,
+    token: &TransportTokenGate,
+) -> Result<Session> {
+    ensure!(device.role == "provider", "设备不能绑定工作连接");
     let hello: relay_auth::Hello = wire::receive(&mut socket).await?;
     let mut headers = HeaderMap::new();
     let mut authorization = HeaderValue::from_str(&hello.authorization)?;
@@ -221,10 +241,61 @@ async fn authenticate(
         device,
         device_use,
         fingerprint,
-        expires: expires.min(*server_expires),
+        expires,
         authorization: headers,
         features: hello.features,
     })
+}
+
+async fn serve_authenticated(
+    state: Arc<State>,
+    session: Session,
+    token: &TransportTokenGate,
+    (hooks, source, transport): (ServerHooks, SocketAddr, WorkTransport),
+) -> Result<()> {
+    if session.features.multiplex {
+        return work_mux::serve(
+            state,
+            session.socket,
+            token,
+            WorkSession {
+                identity: AuthorizedWork {
+                    device: session.device,
+                    fingerprint: session.fingerprint,
+                    device_use: session.device_use,
+                    expires: session.expires,
+                },
+                authorization: session.authorization,
+                compression: session.features.compression,
+                hooks,
+                source,
+                transport,
+            },
+        )
+        .await;
+    }
+    let mut socket = session.socket;
+    let binding = WorkBinding::from_request(wire::receive(&mut socket).await?)
+        .context("原生中继只接受工作连接绑定")?;
+    ensure!(token.authorizes(&session.authorization), "中继认证已经失效");
+    ensure!(
+        pki::now() < session.expires && !session.device_use.is_revoked(),
+        "中继设备认证已经失效"
+    );
+    bind(
+        state,
+        socket,
+        session.device,
+        &session.fingerprint,
+        binding,
+        (session.expires, session.device_use),
+        WorkOrigin {
+            hooks: &hooks,
+            source,
+            transport,
+        },
+    )
+    .await
 }
 
 #[expect(clippy::result_large_err)]
