@@ -8,9 +8,11 @@ on:
       - "Cargo.*"
       - "rust-toolchain.toml"
       - ".github/scripts/tun-smoke.py"
+      - ".github/scripts/release/**"
       - ".github/workflows/client-build.yml"
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -38,21 +40,53 @@ jobs:
             binary: client
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.13"
+      - name: 安装依赖清单生成工具
+        id: syft
+        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610
+        with:
+          syft-version: v1.57.2
       - name: 编译并验证客户端入口
         shell: bash
         run: |
-          rustc --version
+          set -euo pipefail
           cargo build --locked --release -p client
-          "./target/release/${{ matrix.binary }}" --help
+          {
+            rustc --version
+            "./target/release/${{ matrix.binary }}" --help
+            for entry in enroll run verify; do
+              "./target/release/${{ matrix.binary }}" "$entry" --help
+            done
+          } | tee "$RUNNER_TEMP/client-verification.log"
       - name: 验证 macOS 虚拟接口与路由回收
         if: runner.os == 'macOS'
         shell: bash
         run: |
+          set -euo pipefail
           cargo build --locked --release -p server
-          sudo "$(command -v python3)" .github/scripts/tun-smoke.py target/release/server target/release/client
-      - uses: actions/upload-artifact@v6
+          sudo "$(command -v python)" .github/scripts/tun-smoke.py \
+            target/release/server target/release/client | tee -a "$RUNNER_TEMP/client-verification.log"
+      - name: 记录客户端制品的版本、依赖和校验和
+        shell: bash
+        env:
+          TUNNEL_RELEASE_SYFT: ${{ steps.syft.outputs.cmd }}
+        run: |
+          set -euo pipefail
+          release_tag=""
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            release_tag="$GITHUB_REF_NAME"
+          fi
+          python .github/scripts/release/pack.py --revision "$GITHUB_SHA" --tag "$release_tag" client \
+            --platform "${{ matrix.platform }}" --binary "target/release/${{ matrix.binary }}" \
+            --output-root "$RUNNER_TEMP/tunnel-artifacts" \
+            --verification "$RUNNER_TEMP/client-verification.log" --syft "$TUNNEL_RELEASE_SYFT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: xigexb-tunnel-client-${{ matrix.platform }}
-          path: target/release/${{ matrix.binary }}
+          name: tunnel-component-client-${{ matrix.platform }}
+          path: ${{ runner.temp }}/tunnel-artifacts/client-${{ matrix.platform }}/
           if-no-files-found: error

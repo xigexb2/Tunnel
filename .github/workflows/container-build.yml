@@ -3,7 +3,6 @@ name: Linux 容器构建与验收
 on:
   push:
     branches: [main]
-    tags: ["v*"]
     paths:
       - "apps/**"
       - "crates/**"
@@ -14,6 +13,7 @@ on:
       - ".dockerignore"
       - "compose.yaml"
       - ".github/scripts/container-smoke.py"
+      - ".github/scripts/release/**"
       - ".github/workflows/container-build.yml"
   pull_request:
     paths:
@@ -26,8 +26,10 @@ on:
       - ".dockerignore"
       - "compose.yaml"
       - ".github/scripts/container-smoke.py"
+      - ".github/scripts/release/**"
       - ".github/workflows/container-build.yml"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -48,58 +50,31 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v6
-
-      - name: 构建服务端与客户端
-        shell: bash
-        run: |
-          set -euo pipefail
-          ARTIFACTS="$RUNNER_TEMP/tunnel-images"
-          mkdir -p "$ARTIFACTS"
-          printf 'ARTIFACTS=%s\n' "$ARTIFACTS" >> "$GITHUB_ENV"
-          image_tag="$GITHUB_SHA"
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            image_tag="$GITHUB_REF_NAME"
-          fi
-          [[ "$image_tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]
-          printf 'SERVER_IMAGE=xigexb-tunnels:%s\nCLIENT_IMAGE=xigexb-tunnelc:%s\n' \
-            "$image_tag" "$image_tag" >> "$GITHUB_ENV"
-          docker buildx build --pull --load --platform "linux/$ARCH" \
-            --target server --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --metadata-file "$ARTIFACTS/server-build.json" \
-            --tag "xigexb-tunnels:$image_tag" .
-          docker buildx build --load --platform "linux/$ARCH" \
-            --target client --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --metadata-file "$ARTIFACTS/client-build.json" \
-            --tag "xigexb-tunnelc:$image_tag" .
-
-      - name: 验证静态制品和 Compose 首次部署
-        shell: bash
-        run: |
-          python3 .github/scripts/container-smoke.py "$ARCH" "$SERVER_IMAGE" "$CLIENT_IMAGE" \
-            | tee "$ARTIFACTS/verification.log"
-        env:
-          TUNNEL_SMOKE_TMPDIR: ${{ runner.temp }}
-
-      - name: 安装依赖清单生成工具
-        uses: anchore/sbom-action/download-syft@v0
-
-      - name: 保存镜像、依赖清单与校验和
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker image inspect "$SERVER_IMAGE" "$CLIENT_IMAGE" > "$ARTIFACTS/images.json"
-          docker save "$SERVER_IMAGE" "$CLIENT_IMAGE" | gzip -n > "$ARTIFACTS/images.tar.gz"
-          syft scan "dir:$PWD" -o "spdx-json=$ARTIFACTS/source-sbom.spdx.json"
-          cp LICENSE Cargo.lock "$ARTIFACTS/"
-          cp web/console/pnpm-lock.yaml "$ARTIFACTS/"
-          git show --no-patch --format='%H%n%B' "$GITHUB_SHA" > "$ARTIFACTS/source.txt"
-          cd "$ARTIFACTS"
-          sha256sum -- * > SHA256SUMS
-
-      - name: 上传经过验收的同架构制品
-        uses: actions/upload-artifact@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          name: xigexb-tunnel-linux-${{ matrix.arch }}-${{ github.sha }}
-          path: ${{ env.ARTIFACTS }}
+          ref: ${{ github.sha }}
+      - name: 安装依赖清单生成工具
+        id: syft
+        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610
+        with:
+          syft-version: v1.57.2
+      - name: 从冻结源码构建、验证和归档镜像
+        shell: bash
+        env:
+          TUNNEL_RELEASE_SYFT: ${{ steps.syft.outputs.cmd }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/tunnel-source.tar"
+          release_tag=""
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            release_tag="$GITHUB_REF_NAME"
+          fi
+          git archive --format=tar --output="$archive" "$GITHUB_SHA"
+          TUNNEL_RELEASE_EXPECTED_REVISION="$GITHUB_SHA" \
+            bash .github/scripts/release/linux.sh "$archive" "$RUNNER_TEMP/tunnel-artifacts" "$ARCH" "$release_tag"
+      - name: 上传经过验收的同架构制品
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: tunnel-component-images-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/tunnel-artifacts/images-linux-${{ matrix.arch }}/
           if-no-files-found: error
