@@ -131,7 +131,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U09 | U | 跨库迁移 | — | P5/P6 | 停新流、排空、最后统计、写入冻结、资源 ID、失败回退 | 是 | 待实现 | 待实现后复验 |
 | U14 | U | 可靠统计日志 | [流量恢复日志](../crates/tunnel-management/src/operation_history/journal.rs) | P6 | 磁盘满、损坏、重放、去重、水位 | 是 | 是 | 部分 |
 | U15 | U | server / client 制品 | [原生 CLI](../apps/client/src/main.rs) | P6 | Rust 独立运行，无 Go / Java 核心依赖 | 是 | 是 | 部分 |
-| U16 | U | 两个 Docker 镜像 | [两个镜像构建目标](../Dockerfile)。构建定义已存在；镜像平台和发布待验收 | P6 | xigexb-tunnels / xigexb-tunnelc，amd64/arm64 | 是 | 部分 | 部分 |
+| U16 | U | 两个 Docker 镜像 | [两个镜像构建目标](../Dockerfile)。Linux amd64 两个目标已构建和启动，ARM64 及发布待验收 | P6 | xigexb-tunnels / xigexb-tunnelc，amd64/arm64 | 是 | 部分 | 部分 |
 | U17 | U | 完整诊断与恢复 | [运维诊断与指标](../apps/server/src/metrics.rs) | P6 | 端口发布、证书、资源泄漏、备份恢复 | 是 | 部分 | 待补证 |
 | U18 | U | 独立角色与完整中继 / Web 入口复用 | [QUIC／KCP 工作中继](../crates/tunnel-gateway/src/datagram_relay.rs)。当前三种工作中继；TCP/TLS、WS 内层 TLS 与 80/443 复用待实现 | P1/P3/P4 | 默认角色分端口；Web 80/443 显式路径复用；五种中继传输、异构两端、授权与自动回退 | 是 | 部分 | 待补证 |
 | U19 | F/U | 逐映射业务与中继传输配置 | [管理台入口](../web/console/src/App.vue)。当前中继地址按提供端配置 | P1-P4 | 八类业务、五种传输、继承来源、能力交集、配置生效与旧连接排空 | 是 | 部分 | 待补证 |
@@ -145,7 +145,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U27 | U | 加密链路与完整证书生命周期 | [PKI 与信任目录](../crates/tunnel-pki/src/lib.rs)。现行设备 mTLS 与签发；完整 CA 自动化与恢复验收待补 | P1-P6 | 控制 / 中继 TLS 1.3+强制 mTLS、可信 CSR 注册与自动短期签发 / 密钥轮换、SAN / 用途、签发幂等与原子身份代次、P2P 身份 / 授权租约、续期、吊销清理、CA 轮换、热更新、单端口 WSS 与无明文降级 | 是 | 部分 | 部分 |
 | U28 | U | 自动与 Web 手动轮换 | [设备轮换 API](../crates/tunnel-management/src/device_rotation.rs)。另见[网关轮换](../crates/tunnel-management/src/gateway_rotation.rs)及[口令代次](../crates/tunnel-transport/src/token/ring.rs) | P1/P2/P6 | 定时与点击同一状态机、资源代次、重复 / 冲突、真实进度、取消 / 重试、撤旧和外部能力限制 | 是 | 部分 | 部分 |
 | U29 | U | 最小部署与自动初始化 | [首次部署引导](../apps/server/src/run/bootstrap.rs)和[单机 Compose](../compose.yaml)。自动生成管理员、PKI、通信口令和通知密钥；报名 CA 仍需独立准备 | P1/P6 | 三库空库、只填数据库和初始密码、自动创建系统数据与安全材料、幂等续跑、网页登录 | 是 | 部分 | 部分 |
-| U30 | U | 内置逐级升级与禁止降级 | [内置版本检查与迁移](../crates/tunnel-storage/src/upgrade.rs)。支持历史无版本库导入、迁移台账及运行锁；一致备份由部署流程管理 | P6 | 三库跨版本、独占锁、强杀续跑、真实状态校验、旧版本拒绝、备份后前向恢复 | 是 | 部分 | 部分 |
+| U30 | U | 内置逐级升级与禁止降级 | [内置版本检查与迁移](../crates/tunnel-storage/src/upgrade.rs)。支持历史无版本库导入、迁移台账及运行锁。三库恢复流程已有演练，独立撤权记录由部署方维护 | P6 | 三库跨版本、独占锁、强杀续跑、真实状态校验、旧版本拒绝、备份后前向恢复 | 是 | 部分 | 部分 |
 | U31 | U | 自有客户端滚动升级 | [能力标记与会话入口](../crates/tunnel-gateway/src/lib.rs)。现有 UDP 能力标记；统一版本窗口和灰度契约待实现 | P3/P6 | 版本窗口、两端能力交集、灰度中止、异版本和离线重连 | 是 | 部分 | 待复验 |
 | U32 | U | 安全组停用与受保护入口联动 | [安全组管理 API](../crates/tunnel-management/src/resources/security.rs)和[管理台](../web/console/src/ingress/SecurityGroups.vue)。保留绑定并撤销单活动网关的存量授权 | P2/P6 | 阻止隐式放宽、批量影响预览、存量撤权、并发绑定、失败保留保护 | 是 | 部分 | 部分 |
 | U33 | U | 容量与故障恢复发布门槛 | — | P6 | 分档性能、72 小时长稳、有界拒绝、DB 故障、强杀、三库恢复 | 是 | 待实现 | 待实现后复验 |
