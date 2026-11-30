@@ -48,14 +48,16 @@ impl IngressListeners {
                 Role::Control,
                 p2p.clone(),
                 token.clone(),
-                hooks,
+                hooks.clone(),
             ),
-            gateway::run(
+            gateway::run_with_hooks(
                 self.relay,
                 state.clone(),
                 tls.clone(),
                 Role::Relay,
-                token.clone()
+                p2p.clone(),
+                token.clone(),
+                hooks,
             ),
             gateway::run_with_p2p(
                 self.visitor,

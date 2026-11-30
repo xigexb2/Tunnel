@@ -44,7 +44,8 @@ pub use p2p::P2pIngress;
 use private_access::{VisitRequest, authorize_visit};
 pub use public_ingress::{HealthSnapshot, PublicEndpoints, PublicListeners};
 use relay::{FlowMetrics, Mode, relay};
-pub use server_hooks::ServerHooks;
+use server_hooks::{Admission, Event, Subject, WorkTransport};
+pub use server_hooks::{HookChain, ServerHooks};
 pub use tunnel_transport::TransportTokenStatus;
 
 #[derive(Clone, Copy, Debug)]
@@ -376,6 +377,11 @@ async fn accept(
                 &fingerprint,
                 ticket,
                 (expires, device_use),
+                WorkOrigin {
+                    hooks,
+                    source,
+                    transport: WorkTransport::Wss,
+                },
             )
             .await
         }
@@ -440,17 +446,17 @@ async fn control(
         .device_owner(&device.id)
         .await?
         .context("设备未关联账号")?;
-    if !server_hooks::confirm_login(
-        hooks,
-        &state,
-        &mut socket,
-        &device,
-        &owner,
-        &device_use,
+    let subject = Subject {
+        state: &state,
+        device: &device,
+        owner: &owner,
+        device_use: &device_use,
         source,
-    )
-    .await?
-    {
+    };
+    if !matches!(
+        hooks.confirm(Event::Login, &mut socket, &subject).await?,
+        Admission::Allowed
+    ) {
         return Ok(());
     }
     ensure!(pki::now() < expires, "控制证书已过期");
@@ -483,13 +489,17 @@ async fn control(
             },
         );
     }
-    let mut audit =
-        state
-            .history
-            .connection(owner, device.id.clone(), source, generation, SUBPROTOCOL);
+    let mut audit = state.history.connection(
+        owner.clone(),
+        device.id.clone(),
+        source,
+        generation,
+        SUBPROTOCOL,
+    );
     let result = async {
         wire::send(&mut socket, &Response::Ready).await?;
         let mut tick = interval(Duration::from_secs(3));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 peer = wire::control_peer(&mut socket) => {
@@ -504,6 +514,19 @@ async fn control(
                     wire::send(&mut socket, &command).await?;
                 }
                 _ = tick.tick() => {
+                    ensure!(pki::now() < expires, "控制证书已过期");
+                    match hooks.confirm(Event::Heartbeat, &mut socket, &subject).await? {
+                        Admission::Allowed => {}
+                        Admission::Rejected => {
+                            end_reason = "heartbeat_hook";
+                            break;
+                        }
+                        Admission::PeerClosed => break,
+                    }
+                    if rx.is_closed() {
+                        end_reason = "replaced";
+                        break;
+                    }
                     ensure!(pki::now() < expires, "控制证书已过期");
                     let requested = state.db.requested_device_rotation(&device.id, &fingerprint).await?;
                     let next = match requested {
@@ -536,6 +559,12 @@ async fn control(
     result
 }
 
+struct WorkOrigin<'a> {
+    hooks: &'a ServerHooks,
+    source: SocketAddr,
+    transport: WorkTransport,
+}
+
 async fn bind(
     state: Arc<State>,
     mut socket: Socket,
@@ -543,9 +572,10 @@ async fn bind(
     fingerprint: &str,
     ticket: Uuid,
     (expires, device_use): (i64, DeviceUse),
+    origin: WorkOrigin<'_>,
 ) -> Result<()> {
     ensure!(device.role == "provider", "设备不能绑定工作连接");
-    let pending = {
+    let mut pending = {
         let controls = state.controls.lock().await;
         let mut pending = state.pending();
         // 工作连接必须使用接收票据时的控制证书代次。
@@ -561,6 +591,44 @@ async fn bind(
         );
         pending.remove(&ticket).context("工作票据已消费")?
     };
+    let event = Event::Work(origin.transport);
+    if origin.hooks.enabled(event) {
+        let owner = tokio::select! {
+            _ = pending.ready.closed() => return Ok(()),
+            _ = device_use.cancelled() => return Ok(()),
+            owner = state.db.device_owner(&device.id) => owner?.context("设备未关联账号")?,
+        };
+        let subject = Subject {
+            state: &state,
+            device: &device,
+            owner: &owner,
+            device_use: &device_use,
+            source: origin.source,
+        };
+        let admission = tokio::select! {
+            _ = pending.ready.closed() => return Ok(()),
+            admission = origin.hooks.confirm(event, &mut socket, &subject) => admission?,
+        };
+        if !matches!(admission, Admission::Allowed) {
+            return Ok(());
+        }
+        let controls = state.controls.lock().await;
+        // 插件等待期间上游控制会话可能已重连，旧票据不能绑定到新会话
+        ensure!(
+            controls.get(&device.id).is_some_and(|control| {
+                control.generation == pending.control_generation
+                    && control.certificate == fingerprint
+            }),
+            "工作票据的控制会话已结束"
+        );
+        ensure!(
+            !device_use.is_revoked() && pki::now() < expires,
+            "工作连接的设备认证已失效"
+        );
+    }
+    if pending.ready.is_closed() {
+        return Ok(());
+    }
     wire::send(&mut socket, &Response::Ready).await?;
     pending
         .ready
@@ -624,6 +692,11 @@ async fn visit(
     let (mut route, traffic) = state.watch_visitor_route(&owner, path, &device.id).await;
     let bandwidth = state.route_bandwidth(&owner, path).await;
     drop(guard);
+    let bandwidth_defaults = if mapping.kind == "xtcp" {
+        None
+    } else {
+        Some(state.provider_bandwidth(&mapping.provider).await)
+    };
     let account = state.traffic(&owner).await;
     let device_traffic = state
         .history
@@ -653,7 +726,10 @@ async fn visit(
             tokio::select! {
                 biased;
                 _ = provider.device_use.cancelled() => Ok(()),
-                result = relay(metrics, socket, provider.socket, mode, expires.min(provider.expires), &bandwidth) => result,
+                result = relay(
+                    metrics, socket, provider.socket, mode, expires.min(provider.expires),
+                    bandwidth.connection_with_defaults(bandwidth_defaults.as_deref()),
+                ) => result,
             }
         } => result,
     }

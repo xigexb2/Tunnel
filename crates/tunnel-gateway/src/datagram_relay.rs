@@ -1,6 +1,6 @@
 //! 独立的 QUIC 和 KCP 监听仅允许提供端绑定一次性工作票据。
 
-use crate::{Tls, bind};
+use crate::{ServerHooks, Tls, WorkOrigin, WorkTransport, bind};
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{Connection, Endpoint};
 use rustls::pki_types::CertificateDer;
@@ -75,6 +75,18 @@ impl RelayListeners {
         tls: watch::Receiver<Tls>,
         token: TransportTokenGate,
     ) -> Result<()> {
+        self.run_with_hooks(state, tls, token, ServerHooks::default())
+            .await
+    }
+
+    /// 将相同的工作准入配置用于 QUIC 和 KCP
+    pub async fn run_with_hooks(
+        self,
+        state: Arc<State>,
+        tls: watch::Receiver<Tls>,
+        token: TransportTokenGate,
+        hooks: ServerHooks,
+    ) -> Result<()> {
         let streams = Arc::new(Semaphore::new(MAX_RELAY_STREAMS));
         tokio::try_join!(
             run_quic(
@@ -82,9 +94,10 @@ impl RelayListeners {
                 state.clone(),
                 tls.clone(),
                 streams.clone(),
-                token.clone()
+                token.clone(),
+                hooks.clone()
             ),
-            run_kcp(self.kcp, state, tls, streams, token),
+            run_kcp(self.kcp, state, tls, streams, token, hooks),
         )?;
         Ok(())
     }
@@ -96,6 +109,7 @@ async fn run_quic(
     mut tls: watch::Receiver<Tls>,
     streams: Arc<Semaphore>,
     token: TransportTokenGate,
+    hooks: ServerHooks,
 ) -> Result<()> {
     let Some(endpoint) = endpoint else {
         return pending().await;
@@ -128,12 +142,13 @@ async fn run_quic(
                 let state = state.clone();
                 let streams = streams.clone();
                 let token = token.clone();
+                let hooks = hooks.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
                     let result = async {
                         ensure!(expires > pki::now(), "服务端证书已过期");
                         let connection = timeout(HANDSHAKE_TIMEOUT, incoming).await??;
-                        quic_connection(connection, state, expires, streams, token).await
+                        quic_connection(connection, state, expires, streams, token, hooks).await
                     }.await;
                     if let Err(error) = result {
                         tracing::debug!(%error, "QUIC 中继连接已结束");
@@ -153,6 +168,7 @@ async fn quic_connection(
     expires: i64,
     slots: Arc<Semaphore>,
     token: TransportTokenGate,
+    hooks: ServerHooks,
 ) -> Result<()> {
     let certificates = connection
         .peer_identity()
@@ -177,9 +193,12 @@ async fn quic_connection(
                 let fingerprint = fingerprint.clone();
                 let device_use = device_use.clone();
                 let token = token.clone();
+                let hooks = hooks.clone();
+                let source = connection.remote_address();
                 tasks.spawn(async move {
                     let stream = Box::new(RelayStream::new(QuicStream::new(send, recv), permit));
-                    if let Err(error) = bind_stream(stream, state, &fingerprint, expires, device_use, &token).await {
+                    let origin = WorkOrigin { hooks: &hooks, source, transport: WorkTransport::Quic };
+                    if let Err(error) = bind_stream(stream, state, &fingerprint, expires, device_use, &token, origin).await {
                         tracing::debug!(%error, "QUIC 工作流已结束");
                     }
                 });
@@ -197,6 +216,7 @@ async fn run_kcp(
     tls: watch::Receiver<Tls>,
     slots: Arc<Semaphore>,
     token: TransportTokenGate,
+    hooks: ServerHooks,
 ) -> Result<()> {
     let Some(mut listener) = listener else {
         return pending().await;
@@ -205,11 +225,12 @@ async fn run_kcp(
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let (stream, _) = accepted.context("KCP 中继接入失败")?;
+                let (stream, source) = accepted.context("KCP 中继接入失败")?;
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                 let config = tls.borrow().clone();
                 let state = state.clone();
                 let token = token.clone();
+                let hooks = hooks.clone();
                 tasks.spawn(async move {
                     let result = async {
                         ensure!(config.expires_at > pki::now(), "服务端证书已过期");
@@ -218,7 +239,8 @@ async fn run_kcp(
                             .context("KCP 缺少提供端证书")?;
                         let fingerprint = pki::fingerprint(peer.as_ref());
                         let device_use = super::device_stream::certificate_use(&state, &fingerprint).await?;
-                        bind_stream(Box::new(RelayStream::new(tls, permit)), state, &fingerprint, config.expires_at, device_use, &token).await
+                        let origin = WorkOrigin { hooks: &hooks, source, transport: WorkTransport::Kcp };
+                        bind_stream(Box::new(RelayStream::new(tls, permit)), state, &fingerprint, config.expires_at, device_use, &token, origin).await
                     }.await;
                     if let Err(error) = result {
                         tracing::debug!(%error, "KCP 工作连接已结束");
@@ -282,6 +304,7 @@ async fn bind_stream(
     server_expires: i64,
     device_use: DeviceUse,
     token: &TransportTokenGate,
+    origin: WorkOrigin<'_>,
 ) -> Result<()> {
     ensure!(server_expires > pki::now(), "服务端证书已过期");
     let stream: Box<dyn Io> = Box::new(super::device_stream::DeviceStream::new(
@@ -325,6 +348,7 @@ async fn bind_stream(
         fingerprint,
         ticket,
         (expires.min(server_expires), device_use),
+        origin,
     )
     .await
 }

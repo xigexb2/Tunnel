@@ -1,0 +1,88 @@
+//! 服务端插件启动参数
+
+use anyhow::{Context, Result};
+use clap::Args;
+use std::{collections::BTreeSet, net::SocketAddr, time::Duration};
+use tunnel_gateway::{HookChain, ServerHooks};
+
+#[derive(Args)]
+pub(super) struct HookArgs {
+    /// 设备控制登录的回环 HTTP 钩子，可重复指定并依次执行
+    #[arg(long, value_name = "IP:PORT")]
+    device_login_hook: Vec<SocketAddr>,
+    /// 整条登录钩子链的总超时，默认 1000 毫秒
+    #[arg(long, requires = "device_login_hook")]
+    device_login_hook_timeout_ms: Option<u64>,
+    /// 同时执行登录钩子的会话数，默认 32
+    #[arg(long, requires = "device_login_hook")]
+    device_login_hook_max_inflight: Option<usize>,
+    /// 设备控制心跳的回环 HTTP 钩子，可重复指定并依次执行
+    #[arg(long, value_name = "IP:PORT")]
+    control_heartbeat_hook: Vec<SocketAddr>,
+    /// 整条心跳钩子链的总超时，默认 1000 毫秒
+    #[arg(long, requires = "control_heartbeat_hook")]
+    control_heartbeat_hook_timeout_ms: Option<u64>,
+    /// 同时执行心跳钩子的会话数，默认 32
+    #[arg(long, requires = "control_heartbeat_hook")]
+    control_heartbeat_hook_max_inflight: Option<usize>,
+    /// 工作票据绑定的回环 HTTP 钩子，可重复指定并依次执行
+    #[arg(long, value_name = "IP:PORT")]
+    work_connection_hook: Vec<SocketAddr>,
+    /// 整条工作连接钩子链的总超时，默认 1000 毫秒
+    #[arg(long, requires = "work_connection_hook")]
+    work_connection_hook_timeout_ms: Option<u64>,
+    /// 同时执行工作连接钩子的会话数，默认 32
+    #[arg(long, requires = "work_connection_hook")]
+    work_connection_hook_max_inflight: Option<usize>,
+}
+
+impl HookArgs {
+    /// 同一个插件可处理多种事件，预留每个实际使用的端口
+    pub(super) fn reserved_endpoints(&self) -> Vec<(&'static str, Option<SocketAddr>)> {
+        let mut ports = BTreeSet::new();
+        [
+            ("设备登录钩子", &self.device_login_hook),
+            ("控制心跳钩子", &self.control_heartbeat_hook),
+            ("工作连接钩子", &self.work_connection_hook),
+        ]
+        .into_iter()
+        .flat_map(|(name, endpoints)| endpoints.iter().map(move |&address| (name, address)))
+        .filter(|(_, address)| ports.insert(address.port()))
+        .map(|(name, address)| (name, Some(address)))
+        .collect()
+    }
+
+    pub(super) fn build(self) -> Result<ServerHooks> {
+        let login = chain(
+            self.device_login_hook,
+            self.device_login_hook_timeout_ms,
+            self.device_login_hook_max_inflight,
+        )
+        .context("登录钩子配置无效")?;
+        let heartbeat = chain(
+            self.control_heartbeat_hook,
+            self.control_heartbeat_hook_timeout_ms,
+            self.control_heartbeat_hook_max_inflight,
+        )
+        .context("心跳钩子配置无效")?;
+        let work = chain(
+            self.work_connection_hook,
+            self.work_connection_hook_timeout_ms,
+            self.work_connection_hook_max_inflight,
+        )
+        .context("工作连接钩子配置无效")?;
+        Ok(ServerHooks::new(login, heartbeat, work))
+    }
+}
+
+fn chain(
+    endpoints: Vec<SocketAddr>,
+    timeout_ms: Option<u64>,
+    max_inflight: Option<usize>,
+) -> Result<HookChain> {
+    HookChain::new(
+        endpoints,
+        Duration::from_millis(timeout_ms.unwrap_or(1000)),
+        max_inflight.unwrap_or(32),
+    )
+}

@@ -17,6 +17,7 @@ use tunnel_pki as pki;
 use tunnel_session as state;
 use tunnel_transport::{TransportToken, TransportTokenGate};
 
+mod hooks;
 mod ingress;
 pub(crate) mod signal;
 use ingress::IngressListeners;
@@ -35,15 +36,8 @@ pub(crate) struct RunArgs {
     /// 设备控制入口
     #[arg(long, default_value = "127.0.0.1:8990")]
     control: SocketAddr,
-    /// 设备控制登录的回环 HTTP 钩子，可重复指定并依次执行
-    #[arg(long, value_name = "IP:PORT")]
-    device_login_hook: Vec<SocketAddr>,
-    /// 整条登录钩子链的总超时，默认 1000 毫秒
-    #[arg(long, requires = "device_login_hook")]
-    device_login_hook_timeout_ms: Option<u64>,
-    /// 同时执行登录钩子的会话数，默认 32
-    #[arg(long, requires = "device_login_hook")]
-    device_login_hook_max_inflight: Option<usize>,
+    #[command(flatten)]
+    hooks: hooks::HookArgs,
     /// WSS 提供端工作连接入口
     #[arg(long, default_value = "127.0.0.1:8991")]
     relay: SocketAddr,
@@ -117,9 +111,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         host,
         gateway: gateway_addr,
         control,
-        device_login_hook,
-        device_login_hook_timeout_ms,
-        device_login_hook_max_inflight,
+        hooks,
         relay,
         enroll,
         enrollment_client_ca,
@@ -158,18 +150,10 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         ("HTTP CONNECT", tcpmux_proxy),
         ("HTTPS 终止", https_terminate),
     ]);
-    endpoints.extend(
-        device_login_hook
-            .iter()
-            .map(|&address| ("设备登录钩子", Some(address))),
-    );
+    endpoints.extend(hooks.reserved_endpoints());
     // 预留钩子端口，避免原生映射在本地插件不可用时占用其监听端口
     let reserved_ports = dedicated_ports(&endpoints)?;
-    let hooks = gateway::ServerHooks::device_login(
-        device_login_hook,
-        Duration::from_millis(device_login_hook_timeout_ms.unwrap_or(1000)),
-        device_login_hook_max_inflight.unwrap_or(32),
-    )?;
+    let hooks = hooks.build()?;
     let metrics = metrics.bind().await?;
     let token = match (transport_token_file, transport_token_ring_file) {
         (Some(path), None) => TransportTokenGate::fixed(TransportToken::load(&path).await?),
@@ -270,9 +254,9 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     ));
     let mut metrics_finished = false;
     let result = tokio::select! {
-        result = ingress.run(state.clone(), rx.clone(), p2p.clone(), token.clone(), hooks) => result,
+        result = ingress.run(state.clone(), rx.clone(), p2p.clone(), token.clone(), hooks.clone()) => result,
         result = p2p.run(probe_socket) => result,
-        result = relay_listeners.run(state.clone(), rx, token.clone()) => result,
+        result = relay_listeners.run_with_hooks(state.clone(), rx, token.clone(), hooks) => result,
         _ = token.run_reload() => Ok(()),
         result = public.run(state.clone()) => result,
         result = &mut metrics => {

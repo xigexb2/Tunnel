@@ -1,4 +1,4 @@
-//! 设备控制登录的同步 HTTP 准入决策
+//! 服务端控制会话和工作连接的同步 HTTP 准入决策
 
 use anyhow::{Result, ensure};
 use http_body_util::{BodyExt, Full, Limited};
@@ -17,25 +17,30 @@ use tunnel_storage::Device;
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
-const LOGIN_PATH: &str = "/api/v1/hooks/device-login";
 const MAX_HOOKS: usize = 4;
 const MAX_RESPONSE_BYTES: usize = 1024;
 const MAX_HEADER_BYTES: usize = 8192;
 
-/// 由服务端启动配置确定的登录决策链
+/// 由服务端启动参数确定的独立决策链
 #[derive(Clone, Default)]
 pub struct ServerHooks {
-    device_login: Option<Arc<LoginHooks>>,
+    device_login: HookChain,
+    heartbeat: HookChain,
+    work_connection: HookChain,
 }
 
-struct LoginHooks {
+/// 单类事件的固定回环端点、总时限及并发额度
+#[derive(Clone, Default)]
+pub struct HookChain(Option<Arc<Chain>>);
+
+struct Chain {
     endpoints: Vec<SocketAddr>,
     deadline: Duration,
     slots: Semaphore,
 }
 
 #[derive(Serialize)]
-struct LoginEvent<'a> {
+struct Payload<'a> {
     version: u8,
     event: &'static str,
     request_id: Uuid,
@@ -43,11 +48,84 @@ struct LoginEvent<'a> {
     owner: &'a str,
     role: &'a str,
     source: SocketAddr,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transport: Option<WorkTransport>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Event {
+    Login,
+    Heartbeat,
+    Work(WorkTransport),
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WorkTransport {
+    Wss,
+    Quic,
+    Kcp,
+}
+
+impl Event {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Login => "/api/v1/hooks/device-login",
+            Self::Heartbeat => "/api/v1/hooks/control-heartbeat",
+            Self::Work(_) => "/api/v1/hooks/work-connection",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Login => "device_login",
+            Self::Heartbeat => "control_heartbeat",
+            Self::Work(_) => "work_connection",
+        }
+    }
+
+    fn audit_action(self) -> &'static str {
+        match self {
+            Self::Login => "device_login_hook",
+            Self::Heartbeat => "heartbeat_hook",
+            Self::Work(_) => "work_connection_hook",
+        }
+    }
+
+    fn rejection(self) -> &'static str {
+        match self {
+            Self::Login => "设备控制连接未通过准入策略",
+            Self::Heartbeat => "设备心跳未通过准入策略",
+            Self::Work(_) => "工作连接未通过准入策略",
+        }
+    }
+
+    fn transport(self) -> Option<WorkTransport> {
+        match self {
+            Self::Work(transport) => Some(transport),
+            _ => None,
+        }
+    }
+}
+
+/// 插件等待结束后的授权结果
+pub(crate) enum Admission {
+    Allowed,
+    Rejected,
+    PeerClosed,
+}
+
+pub(crate) struct Subject<'a> {
+    pub(crate) state: &'a State,
+    pub(crate) device: &'a Device,
+    pub(crate) owner: &'a str,
+    pub(crate) device_use: &'a DeviceUse,
+    pub(crate) source: SocketAddr,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LoginDecision {
+struct HookDecision {
     decision: Decision,
 }
 
@@ -59,7 +137,7 @@ enum Decision {
 }
 
 #[derive(Clone, Copy)]
-enum LoginFailure {
+enum HookFailure {
     Busy,
     Timeout,
     Unavailable,
@@ -67,7 +145,7 @@ enum LoginFailure {
     Denied,
 }
 
-impl LoginFailure {
+impl HookFailure {
     fn reason(self) -> &'static str {
         match self {
             Self::Busy => "hook_busy",
@@ -79,76 +157,137 @@ impl LoginFailure {
     }
 }
 
-impl ServerHooks {
+impl HookChain {
     /// 回环地址按声明顺序执行，超时与并发额度作用于整条决策链
-    pub fn device_login(
+    pub fn new(
         endpoints: Vec<SocketAddr>,
         deadline: Duration,
         max_inflight: usize,
     ) -> Result<Self> {
         ensure!(
             endpoints.len() <= MAX_HOOKS,
-            "登录钩子最多配置 {MAX_HOOKS} 个"
+            "每种钩子最多配置 {MAX_HOOKS} 个端点"
         );
         ensure!(
             (Duration::from_millis(25)..=Duration::from_secs(5)).contains(&deadline),
-            "登录钩子超时必须在 25 到 5000 毫秒之间"
+            "钩子超时必须在 25 到 5000 毫秒之间"
         );
         ensure!(
             (1..=256).contains(&max_inflight),
-            "登录钩子并发额度必须在 1 到 256 之间"
+            "钩子并发额度必须在 1 到 256 之间"
         );
         let mut seen = HashSet::with_capacity(endpoints.len());
         for address in &endpoints {
             ensure!(
                 address.ip().is_loopback() && address.port() != 0,
-                "登录钩子必须使用固定回环地址和非零端口"
+                "钩子必须使用固定回环地址和非零端口"
             );
-            ensure!(seen.insert(address), "登录钩子地址不能重复");
+            ensure!(seen.insert(address), "同一事件的钩子地址不能重复");
         }
-        Ok(Self {
-            device_login: (!endpoints.is_empty()).then(|| {
-                Arc::new(LoginHooks {
-                    endpoints,
-                    deadline,
-                    slots: Semaphore::new(max_inflight),
-                })
-            }),
-        })
+        Ok(Self((!endpoints.is_empty()).then(|| {
+            Arc::new(Chain {
+                endpoints,
+                deadline,
+                slots: Semaphore::new(max_inflight),
+            })
+        })))
+    }
+}
+
+impl ServerHooks {
+    /// 安装登录、心跳和工作连接各自的决策链
+    pub fn new(device_login: HookChain, heartbeat: HookChain, work_connection: HookChain) -> Self {
+        Self {
+            device_login,
+            heartbeat,
+            work_connection,
+        }
     }
 
-    async fn admit_device(
+    /// 仅安装设备登录决策链
+    pub fn device_login(
+        endpoints: Vec<SocketAddr>,
+        deadline: Duration,
+        max_inflight: usize,
+    ) -> Result<Self> {
+        Ok(Self::new(
+            HookChain::new(endpoints, deadline, max_inflight)?,
+            HookChain::default(),
+            HookChain::default(),
+        ))
+    }
+
+    fn chain(&self, event: Event) -> Option<&Chain> {
+        match event {
+            Event::Login => &self.device_login,
+            Event::Heartbeat => &self.heartbeat,
+            Event::Work(_) => &self.work_connection,
+        }
+        .0
+        .as_deref()
+    }
+
+    pub(crate) fn enabled(&self, event: Event) -> bool {
+        self.chain(event).is_some()
+    }
+
+    /// 等待策略时继续读取对端并响应吊销，使外部请求可随会话取消
+    pub(crate) async fn confirm(
         &self,
-        device_id: &str,
-        owner: &str,
-        role: &str,
-        source: SocketAddr,
-    ) -> Result<(), LoginFailure> {
-        let Some(hooks) = &self.device_login else {
-            return Ok(());
+        event: Event,
+        socket: &mut Socket,
+        subject: &Subject<'_>,
+    ) -> Result<Admission> {
+        let Some(chain) = self.chain(event) else {
+            return Ok(Admission::Allowed);
         };
+        let decision = chain.decide(event, subject);
+        tokio::pin!(decision);
+        loop {
+            tokio::select! {
+                _ = subject.device_use.cancelled() => return Ok(Admission::PeerClosed),
+                connected = wire::control_peer(socket) => {
+                    if !connected? {
+                        return Ok(Admission::PeerClosed);
+                    }
+                }
+                result = &mut decision => {
+                    let Err(failure) = result else { return Ok(Admission::Allowed); };
+                    subject.state.history.operation(subject.owner, &subject.device.id, event.audit_action(), failure.reason());
+                    wire::send(socket, &Response::Error { message: event.rejection().into() }).await?;
+                    return Ok(Admission::Rejected);
+                }
+            }
+        }
+    }
+}
+
+impl Chain {
+    async fn decide(&self, event: Event, subject: &Subject<'_>) -> Result<(), HookFailure> {
         // 不排队，避免扩展端故障时积累未登录会话或额外连接
-        let _slot = hooks.slots.try_acquire().map_err(|_| LoginFailure::Busy)?;
-        let event = LoginEvent {
+        let _slot = self.slots.try_acquire().map_err(|_| HookFailure::Busy)?;
+        let message = Payload {
             version: 1,
-            event: "device_login",
+            event: event.name(),
             request_id: Uuid::new_v4(),
-            device_id,
-            owner,
-            role,
-            source,
+            device_id: &subject.device.id,
+            owner: subject.owner,
+            role: &subject.device.role,
+            source: subject.source,
+            transport: event.transport(),
         };
-        let body = serde_json::to_vec(&event).map_err(|_| LoginFailure::Unavailable)?;
+        let body = serde_json::to_vec(&message).map_err(|_| HookFailure::Unavailable)?;
         let body = Bytes::from(body);
-        timeout(hooks.deadline, async {
-            for &endpoint in &hooks.endpoints {
-                let result = exchange(endpoint, body.clone()).await;
+        timeout(self.deadline, async {
+            for &endpoint in &self.endpoints {
+                let result = exchange(endpoint, event.path(), body.clone()).await;
                 if let Err(reason) = result {
                     tracing::debug!(
-                        request_id = %event.request_id,
+                        request_id = %message.request_id,
+                        event = event.name(),
                         %endpoint,
                         reason = reason.reason(),
-                        "设备登录钩子未放行"
+                        "服务端钩子未放行"
                     );
                     return Err(reason);
                 }
@@ -156,79 +295,48 @@ impl ServerHooks {
             Ok(())
         })
         .await
-        .map_err(|_| LoginFailure::Timeout)?
+        .map_err(|_| HookFailure::Timeout)?
     }
 }
 
-/// 等待准入决策期间继续读控制消息，使断开或吊销能立即取消外部请求
-pub(crate) async fn confirm_login(
-    hooks: &ServerHooks,
-    state: &State,
-    socket: &mut Socket,
-    device: &Device,
-    owner: &str,
-    device_use: &DeviceUse,
-    source: SocketAddr,
-) -> Result<bool> {
-    if hooks.device_login.is_none() {
-        return Ok(true);
-    }
-    let decision = hooks.admit_device(&device.id, owner, &device.role, source);
-    tokio::pin!(decision);
-    loop {
-        tokio::select! {
-            _ = device_use.cancelled() => return Ok(false),
-            connected = wire::control_peer(socket) => {
-                if !connected? {
-                    return Ok(false);
-                }
-            }
-            result = &mut decision => {
-                let Err(failure) = result else { return Ok(true); };
-                state.history.operation(owner, &device.id, "device_login_hook", failure.reason());
-                wire::send(socket, &Response::Error {
-                    message: "设备控制连接未通过准入策略".into(),
-                }).await?;
-                return Ok(false);
-            }
-        }
-    }
-}
-
-async fn exchange(endpoint: SocketAddr, payload: Bytes) -> Result<(), LoginFailure> {
+async fn exchange(
+    endpoint: SocketAddr,
+    path: &'static str,
+    payload: Bytes,
+) -> Result<(), HookFailure> {
     let stream = TcpStream::connect(endpoint)
         .await
-        .map_err(|_| LoginFailure::Unavailable)?;
-    let request = Request::post(LOGIN_PATH)
+        .map_err(|_| HookFailure::Unavailable)?;
+    let request = Request::post(path)
         .header(HOST, endpoint.to_string())
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json")
         .header(CONNECTION, "close")
         .body(Full::new(payload))
-        .map_err(|_| LoginFailure::Unavailable)?;
+        .map_err(|_| HookFailure::Unavailable)?;
     let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
         .max_buf_size(MAX_HEADER_BYTES)
         .handshake(TokioIo::new(stream))
         .await
-        .map_err(|_| LoginFailure::Unavailable)?;
+        .map_err(|_| HookFailure::Unavailable)?;
     let response = async {
         let response = sender
             .send_request(request)
             .await
-            .map_err(|_| LoginFailure::InvalidResponse)?;
+            .map_err(|_| HookFailure::InvalidResponse)?;
         if response.status() != StatusCode::OK {
-            return Err(LoginFailure::InvalidResponse);
+            return Err(HookFailure::InvalidResponse);
         }
         let body = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
             .collect()
             .await
-            .map_err(|_| LoginFailure::InvalidResponse)?
+            .map_err(|_| HookFailure::InvalidResponse)?
             .to_bytes();
-        let result: LoginDecision =
-            serde_json::from_slice(&body).map_err(|_| LoginFailure::InvalidResponse)?;
+        let result: HookDecision =
+            serde_json::from_slice(&body).map_err(|_| HookFailure::InvalidResponse)?;
         match result.decision {
             Decision::Allow => Ok(()),
-            Decision::Deny => Err(LoginFailure::Denied),
+            Decision::Deny => Err(HookFailure::Denied),
         }
     };
     tokio::pin!(response);
@@ -236,7 +344,7 @@ async fn exchange(endpoint: SocketAddr, payload: Bytes) -> Result<(), LoginFailu
     tokio::select! {
         result = &mut response => result,
         result = connection => {
-            result.map_err(|_| LoginFailure::InvalidResponse)?;
+            result.map_err(|_| HookFailure::InvalidResponse)?;
             response.await
         }
     }
