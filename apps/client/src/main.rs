@@ -44,6 +44,9 @@ struct Cli {
     /// 含用户认证的上行代理 URL 文件
     #[arg(long)]
     upstream_proxy_file: Option<PathBuf>,
+    /// 未配置显式上行代理时读取进程的代理环境变量
+    #[arg(long)]
+    use_environment_proxy: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -273,7 +276,8 @@ fn verify_file_mode(cli: &Cli) -> Result<()> {
             && cli.source_ip.is_none()
             && cli.dns_server.is_none()
             && cli.upstream_proxy.is_none()
-            && cli.upstream_proxy_file.is_none(),
+            && cli.upstream_proxy_file.is_none()
+            && !cli.use_environment_proxy,
         "配置模式请从配置文件设置设备身份、入口与拨号策略"
     );
     Ok(())

@@ -1,8 +1,10 @@
 //! 客户端入口的域名解析、源地址绑定和上行代理
 
+mod environment;
 mod proxy;
 
 use anyhow::{Context, Result, anyhow, ensure};
+use environment::ProxyPolicy;
 use hickory_resolver::{
     TokioResolver,
     config::{LookupIpStrategy, NameServerConfigGroup, ResolveHosts, ResolverConfig},
@@ -11,7 +13,6 @@ use hickory_resolver::{
 use serde::Deserialize;
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -31,10 +32,21 @@ pub struct DialConfig {
     pub source_ip: Option<IpAddr>,
     pub dns_server: Option<SocketAddr>,
     pub upstream_proxy: Option<UpstreamProxy>,
+    pub use_environment_proxy: bool,
 }
 
 impl DialConfig {
     pub fn validate(&self) -> Result<()> {
+        self.validate_addresses()?;
+        self.proxy_policy()?;
+        Ok(())
+    }
+
+    fn proxy_policy(&self) -> Result<ProxyPolicy> {
+        ProxyPolicy::read(self.upstream_proxy.as_ref(), self.use_environment_proxy)
+    }
+
+    fn validate_addresses(&self) -> Result<()> {
         if let Some(ip) = self.source_ip {
             ensure!(valid_ip(ip), "源 IP 必须是具体的单播地址");
         }
@@ -49,7 +61,7 @@ impl DialConfig {
 
     /// 上行 TCP 代理与 UDP 工作中继组合时在配置阶段拒绝
     pub fn validate_relay(&self, endpoint: &str) -> Result<()> {
-        validate_proxy_relay(self.upstream_proxy.is_some(), endpoint)
+        self.proxy_policy()?.validate_relay(endpoint)
     }
 }
 
@@ -57,12 +69,12 @@ impl DialConfig {
 pub(super) struct Dialer {
     source_ip: Option<IpAddr>,
     resolver: Option<TokioResolver>,
-    proxy: Option<Arc<UpstreamProxy>>,
+    proxy: ProxyPolicy,
 }
 
 impl Dialer {
     pub fn new(config: &DialConfig) -> Result<Self> {
-        config.validate()?;
+        config.validate_addresses()?;
         let resolver = config.dns_server.map(|server| {
             let resolvers =
                 NameServerConfigGroup::from_ips_clear(&[server.ip()], server.port(), true);
@@ -84,12 +96,16 @@ impl Dialer {
         Ok(Self {
             source_ip: config.source_ip,
             resolver,
-            proxy: config.upstream_proxy.clone().map(Arc::new),
+            proxy: config.proxy_policy()?,
         })
     }
 
     pub fn validate_relay(&self, endpoint: &str) -> Result<()> {
-        validate_proxy_relay(self.proxy.is_some(), endpoint)
+        self.proxy.validate_relay(endpoint)
+    }
+
+    pub fn uses_upstream_proxy(&self) -> bool {
+        self.proxy.is_configured()
     }
 
     /// IP 字面量不发起 DNS 查询。域名遵循显式 DNS 或系统 DNS 的一种来源
@@ -152,7 +168,7 @@ impl Dialer {
 
     /// 代理先建立 TCP 隧道，调用方随后仍以原入口主机名握手
     pub async fn connect_tcp(&self, host: &str, port: u16) -> Result<TcpStream> {
-        let Some(proxy) = &self.proxy else {
+        let Some(proxy) = self.proxy.select(host, port) else {
             return self.connect_direct(host, port).await;
         };
         let mut tcp = self
@@ -197,12 +213,4 @@ fn valid_ip(ip: IpAddr) -> bool {
             IpAddr::V4(ip) => !ip.is_broadcast(),
             IpAddr::V6(ip) => ip.to_ipv4_mapped().is_none(),
         }
-}
-
-fn validate_proxy_relay(proxy: bool, endpoint: &str) -> Result<()> {
-    ensure!(
-        !proxy || endpoint.starts_with("wss://"),
-        "上行代理仅支持 WSS，工作中继不能使用 QUIC 或 KCP"
-    );
-    Ok(())
 }

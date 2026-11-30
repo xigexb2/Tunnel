@@ -39,6 +39,13 @@ pub struct ClientConnector {
     token: TransportToken,
     dialer: dialer::Dialer,
 }
+
+impl ClientConnector {
+    /// 存在上行规则时不向任意 XTCP 对端发送直连报文
+    pub fn uses_upstream_proxy(&self) -> bool {
+        self.dialer.uses_upstream_proxy()
+    }
+}
 use tunnel_protocol::{IO_TIMEOUT_SECS, MAX_FRAME, SUBPROTOCOL, UDP_SESSION_HEADER, frame::Frame};
 
 mod relay_transport;

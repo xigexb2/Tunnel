@@ -42,6 +42,7 @@ pub async fn load(cli: &Cli) -> Result<DialConfig> {
         source_ip: cli.source_ip,
         dns_server: cli.dns_server,
         upstream_proxy,
+        use_environment_proxy: cli.use_environment_proxy,
     };
     config.validate()?;
     Ok(config)

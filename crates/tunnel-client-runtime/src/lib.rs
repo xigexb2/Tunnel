@@ -115,7 +115,7 @@ async fn control(
     relay: Option<&Arc<wire::RelayConnector>>,
     online: Option<&watch::Sender<bool>>,
 ) -> Result<ActiveIdentity> {
-    let p2p_enabled = config.dial.upstream_proxy.is_none();
+    let p2p_enabled = !id.tls.uses_upstream_proxy();
     let mut socket = wire::connect_control(&config.endpoint, &id.tls, p2p_enabled, true).await?;
     wire::send(&mut socket, &Request::Control).await?;
     expect_ready(&mut socket).await?;
@@ -376,7 +376,7 @@ async fn visit_tcp(
                     let result = async {
                         wire::tune_tcp(&tcp);
                         let mut fallback = None;
-                        if config.dial.upstream_proxy.is_none()
+                        if !id.tls.uses_upstream_proxy()
                             && let Some(private) = route.private.as_ref().filter(|entry| entry.kind == PrivateKind::Xtcp)
                             && backoff.try_direct()
                         {
