@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { message } from 'ant-design-vue'
+import { Popconfirm, message } from 'ant-design-vue'
 import { api, type Account } from '../api'
 
 type Identity = {
@@ -134,9 +134,9 @@ onUnmounted(() => lifetime.abort())
         <template #default="{ row }">
           <a-space :size="0">
             <a-button type="link" size="small" :disabled="busy || loading" @click="open(row)">编辑</a-button>
-            <a-popconfirm title="撤销后将断开该账号已有的 SSH 转发。" ok-text="撤销" cancel-text="取消" @confirm="revoke(row)">
+            <Popconfirm title="撤销后将断开该账号已有的 SSH 转发。" ok-text="撤销" cancel-text="取消" @confirm="revoke(row)">
               <a-button type="link" size="small" danger :disabled="busy || loading">撤销</a-button>
-            </a-popconfirm>
+            </Popconfirm>
           </a-space>
         </template>
       </vxe-column>

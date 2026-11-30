@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
-import { message } from 'ant-design-vue'
+import { Switch, message } from 'ant-design-vue'
 import { clearProtocolLabel, protocolCatalog, saveProtocolLabel, type ProtocolEntry, type ProtocolLabel } from './protocol-api'
 
 const props = defineProps<{ canMaintain: boolean }>()
@@ -107,7 +107,7 @@ onUnmounted(() => lifetime.abort())
             placeholder="输入 1 至 60 个字符" />
         </a-form-item>
         <a-form-item label="使用自定义名称" html-for="protocol-label-enabled">
-          <a-switch id="protocol-label-enabled" v-model:checked="draft.enabled" :disabled="saving" aria-label="使用自定义名称" />
+          <Switch id="protocol-label-enabled" v-model:checked="draft.enabled" :disabled="saving" aria-label="使用自定义名称" />
         </a-form-item>
       </a-form>
       <template #footer>

@@ -211,11 +211,11 @@ onUnmounted(() => {
       <a-form-item label="结束日期">
         <a-input v-model:value="filters.until" type="date" aria-label="结束日期" />
       </a-form-item>
-      <a-space wrap class="buttons">
+      <div class="buttons">
         <a-button html-type="submit" type="primary" :loading="loading" :disabled="downloading">查询</a-button>
         <a-button :disabled="!lastQuery || filtersChanged || loading" :loading="downloading" @click="download">导出到 CSV</a-button>
         <a-button v-if="downloading" @click="cancelDownload">取消导出</a-button>
-      </a-space>
+      </div>
     </a-form>
     <p v-if="report" class="summary" role="status">
       第 {{ pageIndex + 1 }} 页 · 本页 {{ rows.length }} 条 · 时区 {{ report.timezone }}
@@ -266,9 +266,9 @@ onUnmounted(() => {
 
 <style scoped>
 .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 0 12px; align-items: end; }
-.buttons { margin-bottom: 24px; grid-column: span 2; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; grid-column: span 2; }
 .summary { color: var(--console-muted); margin: 0 0 10px; }
 .ant-alert { margin-bottom: 12px; }
 .report-pages { display: flex; justify-content: flex-end; margin-top: 12px; }
-@media (max-width: 500px) { .buttons { grid-column: auto; } }
+@media (max-width: 500px) { .buttons { grid-column: 1 / -1; margin-bottom: 12px; } }
 </style>

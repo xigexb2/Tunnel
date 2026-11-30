@@ -124,6 +124,15 @@ body { min-width: 300px; margin: 0; }
 @media (max-width: 720px) {
   .shell { display: block; }
   .topbar, .content { padding-inline: 12px; }
+  .topbar { flex-wrap: wrap; gap: 4px 12px; padding-block: 6px; }
+  .topbar > span { min-width: 0; overflow-wrap: anywhere; }
+  .topbar > .ant-space { flex-wrap: wrap; max-width: 100%; }
+  .ant-message .ant-message-notice-content {
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
+    text-align: start;
+    white-space: normal;
+  }
   .table-panel { padding: 8px; }
   .shell > aside { border-inline-end: 0; }
   .sidebar-brand { --console-logo-width: 174px; padding: 12px; }

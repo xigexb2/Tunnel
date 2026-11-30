@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Modal, message } from 'ant-design-vue'
+import { Modal, Tooltip, message } from 'ant-design-vue'
 import { ApiError, type Account, type Device } from '../api'
 import { useConsole } from '../store'
 import type { ConfigurationFilters } from '../history/configuration/api'
@@ -250,9 +250,9 @@ onMounted(() => void run(refresh))
         </template></vxe-column>
         <vxe-column title="健康检查" width="135"><template #default="{ row }">
           <a-space direction="vertical" :size="0" align="start">
-            <a-tooltip :title="healthDetails(row.health)">
+            <Tooltip :title="healthDetails(row.health)">
               <a-tag :color="healthLabel(row.health.status).color">{{ healthLabel(row.health.status).title }}</a-tag>
-            </a-tooltip>
+            </Tooltip>
             <a-button type="link" size="small" class="backend-link"
               :aria-label="`查看 ${row.route.config.label} 的后端状态`" @click="healthRouteId = row.route.id">
               {{ 1 + (row.route.config.backends?.length ?? 0) }} 个后端
