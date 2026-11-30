@@ -70,7 +70,7 @@ function addBackend() {
 }
 
 function backendSettings(primary: PublicBackend): PublicBackend[] | undefined {
-  if (draft.kind !== 'http' || !draft.backends.length) return undefined
+  if (!draft.backends.length) return undefined
   const seen = new Set([JSON.stringify([primary.provider, primary.target])])
   return draft.backends.map((backend, index) => {
     const provider = backend.provider
@@ -184,12 +184,12 @@ function save() {
           <a-input id="public-target" v-model:value="draft.target" placeholder="127.0.0.1:8080" />
         </a-form-item>
       </div>
-      <section v-if="draft.kind === 'http'" class="public-backends" aria-labelledby="public-backends-title">
+      <section class="public-backends" aria-labelledby="public-backends-title">
         <div class="public-backends-bar">
           <h2 id="public-backends-title">其他后端</h2>
           <a-button :disabled="busy || draft.backends.length >= maxExtraBackends" @click="addBackend">添加后端</a-button>
         </div>
-        <p class="public-backends-help">每条路由最多 8 个后端。所有后端共用路由的安全组和健康检查配置。</p>
+        <p class="public-backends-help">含主目标最多 8 个后端，共用安全组和健康检查。拨号失败时尝试其他可用后端，已转发的流量不会重放。</p>
         <div v-for="(backend, index) in draft.backends" :key="backend.id" class="public-backend">
           <div class="public-backends-bar">
             <strong>后端 {{ index + 2 }}</strong>
@@ -208,8 +208,6 @@ function save() {
           </div>
         </div>
       </section>
-      <a-alert v-else-if="draft.backends.length" type="warning" show-icon
-        message="此业务类型只支持一个后端。保存将移除其他后端。" />
       <template v-if="draft.kind === 'http'">
         <div class="form-pair">
           <a-form-item label="路径前缀" html-for="public-path">

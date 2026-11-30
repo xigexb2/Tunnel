@@ -134,6 +134,7 @@ pub struct PublicRouteConfig {
     pub proxy_protocol: Option<proxy_protocol::Version>,
     #[serde(default)]
     pub health_check: Option<PublicHealthCheck>,
+    /// 与主目标共用公网路由认证、安全组和健康检查的额外目标
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backends: Vec<PublicBackend>,
 }
@@ -249,10 +250,6 @@ impl PublicRouteConfig {
         ensure!(
             self.backends.len() < MAX_PUBLIC_BACKENDS,
             "单个公网路由最多配置 8 个目标"
-        );
-        ensure!(
-            self.backends.is_empty() || self.kind == PublicKind::Http,
-            "只有 HTTP 公网路由支持多目标"
         );
         let mut targets = HashSet::with_capacity(self.backends.len() + 1);
         for (provider, target) in std::iter::once((&mut self.provider, self.target)).chain(
