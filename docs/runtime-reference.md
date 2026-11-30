@@ -7,7 +7,7 @@
 | 命令 | 行为 |
 | --- | --- |
 | `server init-admin` | 使用交互密码或 `--password-file` 初始化管理员，数据库选项与 `run` 共用 |
-| `server init-pki` | 准备签发目录与离线根目录 |
+| `server init-pki` | 用部署方已有的 `root.pem` 和 `root.key` 签发在线中间 CA，并发布公开根与中间 CA 材料 |
 | `server run` | 检查数据库版本，初始化或加载安全材料，打开管理台和选定的业务监听 |
 | `server admin` | 读取本机项目状态、设备和映射，执行映射启停、配置变更和进度查询 |
 | `server export-openapi` | 将管理 API 契约以纯 JSON 写入标准输出，可在服务离线时用于生成接口类型 |
@@ -22,6 +22,8 @@
 | `server secure-recovery` | 在隔离恢复点查询阶段、进入围栏、重置授权、核验设备、签发短期邀请及确认退出 |
 
 [服务端 CLI](../apps/server/src/main.rs) · [服务端启动参数](../apps/server/src/run.rs)
+
+托管首次安装通过 `--managed-pki-seed DIR` 或 `XIGEXB_MANAGED_PKI_SEED` 导入 `root.pem`、`issuer.pem`、`issuer.key` 和可选的独立 `enrollment-root.pem`。服务端验证签发链、密钥和用途后才登记材料。已完成首次安装的部署从数据库登记的数据卷加载材料。
 
 ## 客户端命令
 
@@ -57,7 +59,7 @@ cargo run --locked --quiet -p server -- export-openapi | pnpm --dir web/console 
 | 角色 | 默认绑定或启用参数 | 当前认证与传输 |
 | --- | --- | --- |
 | Web 管理 | `127.0.0.1:8443`，`--admin` | Axum HTTP，使用 `HttpOnly`、`SameSite=Strict` 的会话 Cookie。经受信 HTTPS 代理访问时可启用 `--admin-secure-cookie` |
-| 设备报名 | 按需设置 `--enroll`，使用新卷的托管报名根或通过 `--enrollment-client-ca` 指定外部报名根 | WSS、TLS 1.3、独立报名证书、通信口令与一次性邀请 |
+| 设备报名 | 按需设置 `--enroll`，使用已导入的独立报名根或通过 `--enrollment-client-ca` 指定公开报名根 | WSS、TLS 1.3、独立报名证书、通信口令与一次性邀请 |
 | 设备控制 | `127.0.0.1:8990`，`--control` | WSS、TCP/TLS 或 WS 内层 TLS。均要求双向 TLS 1.3、正式设备证书和通信口令 |
 | 设备业务 | `127.0.0.1:8989`，`--gateway` | WSS、TLS 1.3、正式设备证书、通信口令和映射授权 |
 | 工作中继 | WSS 默认 `127.0.0.1:8991`。使用 `--quic-relay`、`--kcp-relay`、`--tcp-relay` 或 `--ws-tls-relay` 启用独立端口 | 双向 TLS 1.3、通信口令和单次工作票据 |

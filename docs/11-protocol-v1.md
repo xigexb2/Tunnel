@@ -39,13 +39,15 @@ TCP 在两个方向均完成半关闭时结束。途中关闭 WebSocket 或收�
 
 新版信令连接使用 `x-xigexb-p2p-candidates: 1`，原生控制使用 `Hello` 的对应能力字段。网关在已认证信令上向新版端发送 `p2p_probe_candidates`，字段与原 `p2p_probe` 相同。客户端使用本次 QUIC 的 UDP 套接字确认网关挑战并发送 `p2p_candidates`，其 `report` 包含可空的 `reflexive` 和 `assisted` 地址。
 
-网关等待两端完成原 UDP 回程验证，按设备地址策略过滤候选。双方均支持时各收到 `p2p_peer_candidates`，由原 `p2p_peer` 的字段和附加的 `report` 组成。任一端使用旧信令时双方均收到 `p2p_peer`。附加地址和主地址共用本次会话的双向 QUIC 身份和直连租约。提供端只为收到访问端选定流的一条连接拨号，其他尝试随协商释放。
+网关等待两端完成原 UDP 回程验证，按设备地址策略过滤候选。双方声明附加候选能力时，`p2p_managed_peer` 的 `report` 携带过滤后的候选。附加地址和主地址共用本次会话的双向 QUIC 身份和直连租约。提供端收到选定会话的业务流后才拨号，其他尝试随协商释放。
 
 ### 托管直连身份
 
-WSS 信令用 `x-xigexb-p2p-managed: 1` 声明本端支持托管签发，原生控制用 `xigexb-control/native/p2p/1` ALPN 协商。双方均支持且网关已启用独立签发 CA 时，网关在完成两端 UDP 回程验证后发送 `p2p_request_certificate`，两端分别提交 `p2p_certificate_request`，字段 `csr` 为本地生成的 PEM CSR。网关只为已认证且匹配本次访问的设备签发，叶证书 URI SAN 包含本次访问 ID、设备 ID 和角色。提供端证书用于 serverAuth，访问端用于 clientAuth。
+WSS 信令用 `x-xigexb-p2p-managed: 1` 声明本端支持托管签发，原生控制用 `xigexb-control/native/p2p/1` ALPN 协商。双方均支持时，网关在两端 UDP 回程验证完成后发送 `p2p_request_certificate`。两端分别提交 `p2p_certificate_request`，字段 `csr` 为本地生成的 PEM CSR。网关用当前中间 CA 为已认证且匹配本次访问的设备签发短期叶证书。URI SAN 包含本次访问 ID、设备 ID 和角色。提供端证书用于 serverAuth，访问端用于 clientAuth。
 
-网关发送 `p2p_managed_peer`，包含访问 ID、对端候选、独立根、本端短期证书、对端叶证书 SHA-256 指纹，向提供端还可发送授权的带宽策略。QUIC 通过双向验证并匹配对端指纹后才建立业务流。现有路径提交及租约消息继续适用。任一端缺少该能力时，无限速访问保留原协商，有限速访问采用网关中继。
+网关发送 `p2p_managed_peer`，包含访问 ID、对端候选、部署根签署的中间 CA、本端短期证书、对端叶证书 SHA-256 指纹，向提供端还可发送授权的带宽策略。QUIC 通过双向验证并匹配对端指纹后才建立业务流。缺少托管签发能力的访问采用已授权中继。
+
+双方声明 `x-xigexb-p2p-signed-lease: 1` 时，网关通过这条信令下发当代授权签名公钥和各端作用域。路径提交后的首份租约和续租均使用 `p2p_signed_lease`。Ed25519 签名覆盖访问 ID、资源版本、两端控制身份与代次、直连身份、受众、序号和绝对有效期。接受签名作用域后，客户端只接受通过验证的签名租约。读写前同时检查系统时间和本地单调时钟截止。
 
 ## 原生 TCP/TLS 与 WS 内层 TLS 设备控制
 

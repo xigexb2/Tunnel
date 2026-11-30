@@ -14,12 +14,18 @@ cargo build --release --workspace --locked
 
 ## 2. 首次启动
 
-使用新的 `data` 目录，输入 12–256 字节的初始管理员密码。服务端会初始化 SQLite，生成签发材料、通信口令和通知包装密钥。密码也可由部署环境通过 `--admin-password-file` 提供。
+在离线环境用自己的 PKI 工具生成根 CA。准备包含 `root.pem` 和对应无口令 PKCS #8 `root.key` 的目录。根须为有效自签名 CA，包含 `keyCertSign` 用途并允许签发至少一层下级 CA。用已有的根签发在线中间 CA，输出目录须尚不存在。
+
+```powershell
+.\target\release\server.exe init-pki --offline-root .\offline-root --pki .\deployment-pki
+```
+
+将 `deployment-pki` 提供给服务端，根私钥继续保存在离线环境。首次启动使用新的 `data` 目录，并输入 12–256 字节的初始管理员密码。服务端导入签发材料，初始化 SQLite，并生成通信口令和通知包装密钥。密码也可通过 `--admin-password-file` 提供。
 
 ```powershell
 $env:XIGEXB_ADMIN_PASSWORD = Read-Host '初始管理员密码' -MaskInput
 try {
-    .\target\release\server.exe run --data .\data
+    .\target\release\server.exe run --data .\data --managed-pki-seed .\deployment-pki
 } finally {
     Remove-Item Env:XIGEXB_ADMIN_PASSWORD -ErrorAction SilentlyContinue
 }

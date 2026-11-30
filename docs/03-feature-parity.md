@@ -29,8 +29,8 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | F09 | F | TCPMUX HTTP CONNECT | [CONNECT 入口](../crates/tunnel-gateway/src/public_ingress/tcpmux.rs) | P2 | 认证、分流、透传、头大小限制 | 是 | 是 | 待补证 |
 | F10 | F | STCP provider / visitor | [私有访问入口](../crates/tunnel-gateway/src/private_access.rs) | P3 | 私有访问、允许用户、密钥、未授权拒绝 | 是 | 是 | 待补证 |
 | F11 | F | SUDP provider / visitor | [私有访问入口](../crates/tunnel-gateway/src/private_access.rs) | P3 | UDP 私有访问、会话隔离、编码差异 | 是 | 是 | 待补证 |
-| F12 | F/U | server 辅助 NAT 探测 / 打洞 | [XTCP 协商与回退](../crates/tunnel-gateway/src/p2p.rs)。网关探测、可选 STUN 和辅助候选均可用，托管 P2P CA 为授权访问签发短期证书。 | P4 | server 信令、授权候选、辅助地址策略、失败原因 | 是 | 是 | 部分 |
-| F13 | F/U | XTCP 保活 / 自动 server 中继回退 | [XTCP 协商与回退](../crates/tunnel-gateway/src/p2p.rs)。支持同一托管授权下的 QUIC 会话复用、有界空闲关闭及独立 STCP 备用路径。主动预建和长期重建仍待实现。 | P4 | 打洞超时自动中继、迟到成功去重、断流后新连接回退、重试间隔 | 是 | 部分 | 部分 |
+| F12 | F/U | server 辅助 NAT 探测 / 打洞 | [XTCP 协商与回退](../crates/tunnel-gateway/src/p2p.rs)。支持网关探测、可选 STUN 和辅助候选。部署根下的中间 CA 为授权访问签发短期叶证书。 | P4 | server 信令、授权候选、辅助地址策略、失败原因 | 是 | 是 | 部分 |
+| F13 | F/U | XTCP 保活 / 自动 server 中继回退 | [XTCP 协商与回退](../crates/tunnel-gateway/src/p2p.rs)。支持同一托管授权下的 QUIC 会话复用、主动预热、保活、有界退避重建和独立 STCP 备用路径。 | P4 | 预热、打洞超时自动中继、迟到成功去重、断流后新连接回退、重试间隔 | 是 | 是 | 部分 |
 | F14 | F | 负载均衡组 | [原生 TCP / UDP 负载组](../crates/tunnel-gateway/src/native/backends.rs)和[公网路由](../crates/tunnel-gateway/src/public_ingress.rs)都由管理台配置成员 | P3 | 管理台成员变更、目标分配与失效 | 是 | 是 | 部分 |
 | F15 | F | TCP / HTTP 健康检查 | [原生 TCP 主动探测](../crates/tunnel-gateway/src/native/health.rs)及[公网主动探测](../crates/tunnel-gateway/src/public_ingress/health.rs) | P3 | 公网路由的超时、失败阈值、间隔、路径与请求头 | 是 | 是 | 部分 |
 | F16 | F | PROXY protocol v1 / v2 | [PROXY 头编码](../crates/tunnel-protocol/src/proxy_protocol.rs)。支持显式可信上游入站 PROXY v1/v2、原生 UDP 出站 v2 以及适用 TCP 入口出站 v1/v2。 | P3 | 目标收到正确来源，非可信上游拒绝 | 是 | 是 | 部分 |
@@ -124,7 +124,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U01 | U | 期望 / 实际配置版本 | [映射生效流程](../crates/tunnel-management/src/mappings/lifecycle.rs)与[历史回滚](../crates/tunnel-management/src/mappings/rollback.rs)。已应用版本可回滚为新版本，TCP 和 STCP 停用支持限时排空。 | P1 | 两阶段生效、重放、旧版在途和存量、迟到回执、预留监听、崩溃恢复、回滚和停用 | 是 | 是 | 部分 |
 | U02 | U | 客户端能力协商 | [设备公开配置](runtime-reference.md#设备能力声明)、兼容代次与已启用能力的在线 API，逐映射中继和压缩交集在保存和运行时检查 | P1/P3 | 不支持配置拒绝，禁止静默降级 | 是 | 是 | 部分 |
 | U03 | U | 平台业务配置下发 | [映射版本管理](../crates/tunnel-management/src/mappings/lifecycle.rs)。平台统一下发映射、访问者监听、插件和虚拟网络配置。设备以身份和入口启动；旧端业务发布和本地访问均被拒绝。 | P1/P5 | 正式认证、租户隔离、离线重连、撤销与存量排空 | 是 | 是 | 部分 |
-| U04 | U | 64 位实时统计与批次去重 | [64 位流量采样](../crates/tunnel-session/src/history/flow.rs)。访问端可重启补报已落盘的末次样本，提供端的独立末次样本用于核对，两端字节只归集一次。 | P1/P2/P4 | 长连接、2GiB+、重放水位、JS 大整数；直连报告与中继计量分离 | 是 | 部分 | 部分 |
+| U04 | U | 64 位实时统计与批次去重 | [64 位流量采样](../crates/tunnel-session/src/history/flow.rs)。访问端与提供端均可重连补报已落盘样本。提供端样本单独核对，部分水位保留未结算状态，访问端字节只归集一次。 | P1/P2/P4 | 长连接、2GiB+、重放水位、JS 大整数；直连报告与中继计量分离 | 是 | 部分 | 部分 |
 | U05 | U | 流量总配额 | [持久化映射配额](../crates/tunnel-storage/src/mappings/route_quota.rs)。双向预留，受限 XTCP 使用中继 | P3/P6 | 持久化预留、重启不重发额度；中心硬配额强制中继 | 是 | 是 | 部分 |
 | U06 | U | SQLite 默认 WAL | [SQLite 初始化](../crates/tunnel-storage-sqlite/src/lib.rs)与[双写队列](../crates/tunnel-storage/src/write_queue.rs)。管理和流量各自限量等待，两类同时积压时交替放行。 | P1 | 短事务、锁等待、队列公平与饱和、checkpoint、备份 | 是 | 是 | 部分 |
 | U07 | U | PostgreSQL 支持 | [PostgreSQL 初始化](../crates/tunnel-storage-postgres/src/lib.rs)。账号、协议目录、端口资源、引导登记和网关租约使用原生连接，其余域仍使用兼容仓储。 | P2 | 同场景、迁移、锁、重试、备份恢复 | 是 | 部分 | 部分 |
@@ -143,9 +143,9 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U24 | U | SMTP 邮件通知 | [SMTP 发送](../crates/tunnel-notifications/src/email.rs) | P2 | TLS / STARTTLS、认证、收件人授权、部分拒收与退信边界 | 是 | 是 | 部分 |
 | U25 | U | 告警规则与可靠投递 | [投递后台任务](../crates/tunnel-notifications/src/worker.rs)。支持持久限频、故障恢复抑制旧重试、HTTP 重领复用投递 ID、SMTP 未知结果及租户积压诊断。 | P2/P6 | 故障 / 恢复、去重、静默、租约、防风暴、有界重试、人工重发与跨租户隔离 | 是 | 部分 | 部分 |
 | U26 | U | 专用业务端口 URL 路径穿透 TCP / UDP | [设备业务入口](06-ports-and-transports.md#4-数据封装与-http-模式)。专用和共端口支持 WSS、WS 内层双向 TLS，以及 HTTP/1.1 和 HTTP/2 承载。 | P2/P3 | 多路径多内网目标、UDP 边界、TCP 半关闭、专用和共端口 | 是 | 部分 | 部分 |
-| U27 | U | 加密链路与完整证书生命周期 | [PKI 与信任目录](../crates/tunnel-pki/src/lib.rs)。现行设备 mTLS 与签发；完整 CA 自动化与恢复验收待补 | P1-P6 | 控制 / 中继 TLS 1.3+强制 mTLS、可信 CSR 注册与自动短期签发 / 密钥轮换、SAN / 用途、签发幂等与原子身份代次、P2P 身份 / 授权租约、续期、吊销清理、CA 轮换、热更新、单端口 WSS 与无明文降级 | 是 | 部分 | 部分 |
-| U28 | U | 自动与 Web 手动轮换 | [统一轮换操作](../crates/tunnel-management/src/gateway_rotation/operations.rs)。支持设备、网关及材料统一入口、实际代次、独立权限和 TOTP，材料请求跨重启幂等。 | P1/P2/P6 | 定时与点击同一状态机、资源代次、重复 / 冲突、真实进度、取消 / 重试、撤旧和外部能力限制 | 是 | 部分 | 部分 |
-| U29 | U | 最小部署与自动初始化 | [首次部署引导](../apps/server/src/run/bootstrap.rs)和[单机 Compose](../compose.yaml)。自动生成正式 PKI、独立托管报名 CA、通信口令和通知密钥 | P1/P6 | 三库空库、只填数据库和初始密码、自动创建系统数据与安全材料、幂等续跑、网页登录 | 是 | 部分 | 部分 |
+| U27 | U | 加密链路与完整证书生命周期 | [PKI 与信任目录](../crates/tunnel-pki/src/lib.rs)。支持部署根导入、设备 mTLS、XTCP 短期证书和独立签名租约、托管中间 CA 实际切换。 | P1-P6 | 控制 / 中继 TLS 1.3+强制 mTLS、可信 CSR 注册与自动短期签发 / 密钥轮换、SAN / 用途、签发幂等与原子身份代次、P2P 身份 / 授权租约、续期、吊销清理、CA 轮换、热更新、单端口 WSS 与无明文降级 | 是 | 部分 | 部分 |
+| U28 | U | 自动与 Web 手动轮换 | [统一轮换操作](../crates/tunnel-management/src/gateway_rotation/operations.rs)。设备、网关和托管中间 CA 支持定时和页面操作。公网证书支持自动与手动加载签发方发布的材料。材料请求跨重启幂等。 | P1/P2/P6 | 定时与点击同一状态机、资源代次、重复 / 冲突、真实进度、取消 / 重试、撤旧和外部能力限制 | 是 | 部分 | 部分 |
+| U29 | U | 最小部署与自动初始化 | [首次部署引导](../apps/server/src/run/bootstrap.rs)和[单机 Compose](../compose.pki.yaml)。导入部署方根与中间 CA，按需导入独立报名根。自动创建网关叶身份、通信口令和通知密钥。 | P1/P6 | 三库空库、缺根拒绝、初始密码、自动创建系统数据、幂等续跑、原数据卷升级、网页登录 | 是 | 是 | 部分 |
 | U30 | U | 内置逐级升级与禁止降级 | [内置版本检查与迁移](../crates/tunnel-storage/src/upgrade.rs)。支持历史无版本库导入、迁移台账及运行锁。SQLite 原生备份带恢复围栏。受控恢复命令可废止旧凭据、重新核验设备和分阶段恢复 | P6 | 三库跨版本、独占锁、强杀续跑、真实状态校验、旧版本拒绝、备份后前向恢复 | 是 | 部分 | 部分 |
 | U31 | U | 自有客户端滚动升级 | [协议兼容窗口](11-protocol-v1.md)。原生 v1 的设备代次支持 0–1，双方能力按协商结果使用 | P3/P6 | 版本窗口、两端能力交集、灰度中止、异版本和离线重连 | 是 | 是 | 是 |
 | U32 | U | 安全组停用与受保护入口联动 | [安全组管理 API](../crates/tunnel-management/src/resources/security.rs)和[管理台](../web/console/src/ingress/SecurityGroups.vue)。支持按影响版本批量原子换绑，提交后撤销旧授权。 | P2/P6 | 阻止隐式放宽、批量影响预览、存量撤权、并发绑定、失败保留保护 | 是 | 部分 | 部分 |
