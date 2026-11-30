@@ -146,6 +146,24 @@ impl Database {
         tx: &mut Transaction<'_, Any>,
         request: &QueueRequest<'_>,
     ) -> Result<String> {
+        let encoded_message = serde_json::to_string(request.message)?;
+        // 单条编码上限和活动、历史条数上限共同约束正文占用。
+        ensure!(
+            encoded_message.len() <= MAX_DELIVERY_MESSAGE_BYTES,
+            NotificationStoreError::Invalid
+        );
+        let mut skip_reason = request.skip_reason;
+        if skip_reason.is_none()
+            && !self
+                .notification_has_capacity(tx, &request.channel.owner)
+                .await?
+        {
+            ensure!(
+                request.alert.is_some() && request.parent_id.is_none(),
+                NotificationStoreError::Capacity
+            );
+            skip_reason = Some("queue_capacity");
+        }
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notification_deliveries")
             .fetch_one(&mut **tx)
             .await?;
@@ -162,25 +180,13 @@ impl Database {
                 .execute(&mut **tx)
                 .await?;
         }
-        let active: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notification_deliveries WHERE status IN ('queued','retry_wait','sending')")
-            .fetch_one(&mut **tx).await?;
-        ensure!(
-            active < MAX_ACTIVE_DELIVERIES,
-            NotificationStoreError::Capacity
-        );
-        let for_owner: i64 = sqlx::query_scalar(&self.sql("SELECT COUNT(*) FROM notification_deliveries WHERE owner=? AND status IN ('queued','retry_wait','sending')"))
-            .bind(&request.channel.owner).fetch_one(&mut **tx).await?;
-        ensure!(
-            for_owner < MAX_OWNER_DELIVERIES,
-            NotificationStoreError::Capacity
-        );
         let id = Uuid::new_v4().to_string();
-        let status = if request.skip_reason.is_some() {
+        let status = if skip_reason.is_some() {
             "suppressed"
         } else {
             "queued"
         };
-        let finished_at = request.skip_reason.map(|_| request.at);
+        let finished_at = skip_reason.map(|_| request.at);
         let alert_id = request.alert.map(|alert| alert.0);
         let alert_revision = request.alert.map(|alert| alert.1);
         let deduplication_key = match request.alert {
@@ -197,8 +203,31 @@ impl Database {
             .bind(request.channel.revision).bind(alert_id).bind(alert_revision).bind(&request.message.event_type)
             .bind(&request.message.severity).bind(status).bind(request.source)
             .bind(MAX_ATTEMPTS).bind(request.at).bind(request.at).bind(request.at.saturating_add(DELIVERY_TTL))
-            .bind(finished_at).bind(request.skip_reason).bind(request.parent_id).bind(deduplication_key)
-            .bind(serde_json::to_string(request.message)?).execute(&mut **tx).await?;
+            .bind(finished_at).bind(skip_reason).bind(request.parent_id).bind(deduplication_key)
+            .bind(encoded_message).execute(&mut **tx).await?;
+        if skip_reason.is_some()
+            && let Some(alert_id) = alert_id
+        {
+            self.count_suppressed_notifications(tx, alert_id, 1).await?;
+        }
         Ok(id)
+    }
+
+    async fn notification_has_capacity(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        owner: &str,
+    ) -> Result<bool> {
+        let counts = sqlx::query(&self.sql(
+            "SELECT COUNT(*) AS active_count,COUNT(CASE WHEN owner=? THEN 1 END) AS owner_count
+             FROM notification_deliveries WHERE status IN ('queued','retry_wait','sending')",
+        ))
+        .bind(owner)
+        .fetch_one(&mut **tx)
+        .await?;
+        Ok(
+            counts.try_get::<i64, _>("active_count")? < MAX_ACTIVE_DELIVERIES
+                && counts.try_get::<i64, _>("owner_count")? < MAX_OWNER_DELIVERIES,
+        )
     }
 }

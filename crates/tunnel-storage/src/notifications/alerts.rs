@@ -127,6 +127,15 @@ impl Database {
                 sqlx::query(&self.sql("UPDATE notification_alerts SET status='resolved',rule_revision=?,revision=revision+1,changed_at=?,last_observed_at=?,recovery_since=NULL WHERE rule_id=? AND resource=?"))
                     .bind(rule.revision).bind(observation.at).bind(observation.at).bind(&rule.id).bind(&observation.resource)
                     .execute(&mut **tx).await?;
+                if let Some(alert) = &prior {
+                    self.suppress_superseded_deliveries(
+                        tx,
+                        &alert.id,
+                        alert.revision + 1,
+                        observation.at,
+                    )
+                    .await?;
+                }
             }
             return Ok(());
         };
@@ -142,6 +151,10 @@ impl Database {
                 .bind(rule.revision).bind(&rule.event_type).bind(&rule.severity).bind(change.status)
                 .bind(revision).bind(at).bind(changed_at).bind(change.recovery_since).bind(&alert.id)
                 .execute(&mut **tx).await?;
+            if transitioned {
+                self.suppress_superseded_deliveries(tx, &alert.id, revision, at)
+                    .await?;
+            }
             (alert.id, revision)
         } else {
             let count: i64 = sqlx::query_scalar(
@@ -225,22 +238,15 @@ impl Database {
                 )
                 .await;
             match result {
-                Ok(_) => suppressed += i64::from(skip_reason.is_some()),
+                Ok(_) => {}
                 Err(error) if error.downcast_ref() == Some(&NotificationStoreError::Capacity) => {
                     suppressed += 1
                 }
                 Err(error) => return Err(error),
             }
         }
-        if suppressed > 0 {
-            sqlx::query(
-                &self.sql("UPDATE notification_alerts SET suppressed=suppressed+? WHERE id=?"),
-            )
-            .bind(suppressed)
-            .bind(id)
-            .execute(&mut **tx)
+        self.count_suppressed_notifications(tx, id, suppressed)
             .await?;
-        }
         Ok(())
     }
 }

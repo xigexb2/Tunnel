@@ -1,6 +1,7 @@
 //! 通知渠道、告警观察与带租约的投递仓储
 
 mod alerts;
+mod backlog;
 mod catalog;
 mod cipher;
 mod delivery;
@@ -13,6 +14,7 @@ mod queue;
 mod rewrap;
 mod schema;
 
+pub use backlog::NotificationBacklog;
 pub use cipher::NotificationCipher;
 pub(crate) use job_events::SCHEMA as JOB_EVENT_SCHEMA;
 pub use policy::{AlertGroup, MetricThreshold, QuietHours, RulePolicy};
@@ -32,6 +34,7 @@ const MAX_CHANNELS_PER_RULE: usize = 8;
 const MAX_DELIVERIES: i64 = 20_000;
 const MAX_ACTIVE_DELIVERIES: i64 = 2_000;
 const MAX_OWNER_DELIVERIES: i64 = 250;
+const MAX_DELIVERY_MESSAGE_BYTES: usize = 10 * 1024;
 const MAX_ATTEMPTS: i64 = 6;
 const DELIVERY_TTL: i64 = 3600;
 const RETENTION_SECS: i64 = 30 * 86_400;
@@ -198,9 +201,9 @@ pub enum DeliveryOutcome {
 impl Database {
     pub(super) async fn seed_notifications(&self) -> Result<()> {
         let statement = if matches!(self.backend, Backend::Mysql) {
-            "INSERT INTO notification_gate (id,epoch) VALUES(1,0) ON DUPLICATE KEY UPDATE id=id"
+            "INSERT INTO notification_gate (id,epoch) VALUES(1,0),(2,0) ON DUPLICATE KEY UPDATE id=id"
         } else {
-            "INSERT INTO notification_gate (id,epoch) VALUES(1,0) ON CONFLICT(id) DO NOTHING"
+            "INSERT INTO notification_gate (id,epoch) VALUES(1,0),(2,0) ON CONFLICT(id) DO NOTHING"
         };
         sqlx::query(statement)
             .execute(&mut *self.write_connection().await?)

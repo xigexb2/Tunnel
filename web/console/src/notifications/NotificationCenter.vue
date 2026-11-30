@@ -7,7 +7,7 @@ import ChannelEditor from './ChannelEditor.vue'
 import RuleEditor from './RuleEditor.vue'
 import {
   activity, channels, channelLabels, enqueue, eventLabels, phaseLabels, rules, when,
-  type Alert, type Channel, type Delivery, type Rule,
+  type Alert, type Channel, type Delivery, type NotificationBacklog, type Rule,
 } from './api'
 
 const props = defineProps<{ canConfigure: boolean; isAdmin: boolean; devices: Device[]; mappings: Mapping[] }>()
@@ -24,6 +24,9 @@ const channelRows = ref<Channel[]>([])
 const ruleRows = ref<Rule[]>([])
 const alerts = ref<Alert[]>([])
 const deliveries = ref<Delivery[]>([])
+const backlog = ref<NotificationBacklog>()
+const activeDeliveries = computed(() => backlog.value
+  ? backlog.value.queued + backlog.value.sending + backlog.value.retry_wait : 0)
 const channelDialog = ref<Channel | null>()
 const channelDetails = ref<Channel>()
 const ruleDialog = ref<Rule | null>()
@@ -43,6 +46,7 @@ const explainResult: Record<string, string> = {
   rule_cooldown: '规则正在抑制重复故障', short_incident: '故障在首次发送前已恢复',
   stale_configuration: '渠道或告警版本已变更', channel_deleted: '渠道已删除',
   delivery_expired: '已超过投递截止时间', destination_denied: '目标被出站策略拒绝',
+  queue_capacity: '已达到投递队列容量', alert_superseded: '告警已进入新阶段', dispatch_pending: '已领取，正在准备发送',
 }
 let disposed = false
 let timer: number | undefined
@@ -57,6 +61,7 @@ async function load(silent = false) {
     ruleRows.value = configured.rules
     alerts.value = observed.alerts
     deliveries.value = sent.deliveries
+    backlog.value = sent.backlog
     if (sent.deliveries.some(row => row.id === waitingFor.value && !pendingStates.has(row.status))) waitingFor.value = ''
     enabled.value = catalog.enabled
     ready.value = true
@@ -145,7 +150,7 @@ function resourceLabel(id: string | null) {
 onMounted(() => {
   void load()
   timer = window.setInterval(() => {
-    if (tab.value === 'deliveries' && (waitingFor.value || deliveries.value.some(row => pendingStates.has(row.status)))) {
+    if (tab.value === 'deliveries' && (waitingFor.value || activeDeliveries.value > 0)) {
       void load(true)
     }
   }, 3000)
@@ -208,6 +213,11 @@ onUnmounted(() => {
         </vxe-table>
       </a-tab-pane>
       <a-tab-pane key="deliveries" tab="投递记录">
+        <div v-if="backlog" class="delivery-backlog" aria-label="当前账号的通知投递队列">
+          <span>待处理 {{ activeDeliveries }} / {{ backlog.owner_limit }}</span>
+          <span>待发送 {{ backlog.queued }} · 发送中 {{ backlog.sending }} · 待重试 {{ backlog.retry_wait }}</span>
+          <span v-if="backlog.oldest_active_at !== null">最早入队 {{ when(backlog.oldest_active_at) }}</span>
+        </div>
         <div class="filters">
           <a-select v-model:value="selectedChannel" :options="channelOptions" placeholder="所有渠道" aria-label="按渠道筛选" allow-clear />
           <a-select v-model:value="selectedStatus" :options="statusOptions" placeholder="所有状态" aria-label="按投递状态筛选" allow-clear />
@@ -244,6 +254,7 @@ onUnmounted(() => {
 .notification-panel { padding: 0 16px 16px; }
 .notification-panel > .ant-alert { margin-top: 12px; }
 .actions, .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.delivery-backlog { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 12px; }
 .filters > * { min-width: 140px; }
 .current { color: var(--console-link); font-size: 12px; }
 </style>

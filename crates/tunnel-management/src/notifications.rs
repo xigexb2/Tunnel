@@ -89,16 +89,16 @@ async fn deliveries(
     if let Some(id) = &query.channel_id {
         validate_id(id)?;
     }
-    let rows = state
-        .db
-        .notification_deliveries(
+    let (rows, backlog) = tokio::try_join!(
+        state.db.notification_deliveries(
             &account.username,
             query.channel_id.as_deref(),
             query.limit.unwrap_or(100),
-        )
-        .await
-        .map_err(store_error)?;
-    Ok(Json(json!({ "deliveries": rows })))
+        ),
+        state.db.notification_backlog(&account.username),
+    )
+    .map_err(store_error)?;
+    Ok(Json(json!({ "deliveries": rows, "backlog": backlog })))
 }
 
 async fn retry(

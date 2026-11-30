@@ -3,6 +3,45 @@
 use super::{AlertEvent, *};
 
 impl Database {
+    pub(in crate::notifications) async fn count_suppressed_notifications(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        alert_id: &str,
+        count: i64,
+    ) -> Result<()> {
+        if count != 0 {
+            sqlx::query(
+                &self.sql("UPDATE notification_alerts SET suppressed=suppressed+? WHERE id=?"),
+            )
+            .bind(count)
+            .bind(alert_id)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn suppress_superseded_deliveries(
+        &self,
+        tx: &mut Transaction<'_, Any>,
+        alert_id: &str,
+        revision: i64,
+        at: i64,
+    ) -> Result<()> {
+        // 保留正在发送的租约，由发送前校验和迟到结果围栏处理。
+        let updated = sqlx::query(&self.sql(
+            "UPDATE notification_deliveries SET status='suppressed',finished_at=?,result_code='alert_superseded'
+             WHERE alert_id=? AND alert_revision<? AND status IN ('queued','retry_wait')",
+        ))
+        .bind(at)
+        .bind(alert_id)
+        .bind(revision)
+        .execute(&mut **tx)
+        .await?;
+        self.count_suppressed_notifications(tx, alert_id, i64::try_from(updated.rows_affected())?)
+            .await
+    }
+
     pub(super) async fn alert_suppression(
         &self,
         tx: &mut Transaction<'_, Any>,

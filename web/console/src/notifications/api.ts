@@ -28,6 +28,9 @@ export type Delivery = {
   max_attempts: number; created_at: number; next_at: number; finished_at: number | null
   elapsed_ms: number | null; result_code: string | null
 }
+export type NotificationBacklog = {
+  queued: number; sending: number; retry_wait: number; oldest_active_at: number | null; owner_limit: number
+}
 export type ChannelDetails = Channel & {
   references: Pick<Rule, 'id' | 'name' | 'enabled'>[]
   recent_deliveries: Delivery[]
@@ -58,7 +61,7 @@ export const when = (seconds: number) => seconds > 0 ? new Date(seconds * 1000).
 export const channels = () => api<{ enabled: boolean; channels: Channel[] }>('/notification-channels')
 export const rules = () => api<{ rules: Rule[] }>('/alert-rules')
 export const activity = () => Promise.all([
-  api<{ alerts: Alert[] }>('/alerts'), api<{ deliveries: Delivery[] }>('/notification-deliveries?limit=100'),
+  api<{ alerts: Alert[] }>('/alerts'), api<{ deliveries: Delivery[]; backlog: NotificationBacklog }>('/notification-deliveries?limit=100'),
 ])
 export const enqueue = (path: string) => api<{ operation_id: string }>(path, 'POST')
 export const channelDetails = (id: string, signal: AbortSignal) =>

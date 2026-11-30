@@ -50,9 +50,20 @@ pub(super) fn register(document: &mut Value) {
     paths["/alerts"] = json!({"get":Access::Read.operation("listAlerts", "查询当前空间的告警实例", std::slice::from_ref(&limit), None, object(&["alerts"],json!({"alerts":array("AlertInstance")})))});
     paths["/notification-deliveries"] = json!({"get":Access::Read.operation("listDeliveries", "查询通知投递历史", &[limit,parameter(
         "channel_id","query",false,super::uuid_schema()
-    )], None, object(&["deliveries"],json!({"deliveries":array("NotificationDelivery")})))});
+    )], None, object(&["deliveries","backlog"],json!({"deliveries":array("NotificationDelivery"),"backlog":reference("NotificationBacklog")})))});
     paths["/notification-deliveries/{id}/retry"] = json!({"post":success(Access::Write.operation("retryDelivery", "重新排队投递", &[id], None, reference("OperationId")), "202", "重试已入队")});
     let schemas = &mut document["components"]["schemas"];
+    schemas["NotificationBacklog"] = object(
+        &[
+            "queued",
+            "sending",
+            "retry_wait",
+            "oldest_active_at",
+            "owner_limit",
+        ],
+        json!({"queued":int,"sending":int,"retry_wait":int,
+            "oldest_active_at":{"type":["integer","null"],"format":"int64"},"owner_limit":int}),
+    );
     schemas["NotificationChannelKind"] =
         json!({"type":"string","enum":["dingtalk","wecom","feishu","webhook","email"]});
     schemas["NotificationChannel"] = object(

@@ -68,7 +68,7 @@ impl NotificationWorker {
         loop {
             tokio::select! {
                 () = tokio::time::sleep_until(next_poll), if jobs.len() < CONCURRENCY => {
-                    let result = state.db.claim_notification(tunnel_pki::now(), LEASE_SECS).await;
+                    let result = state.db.claim_notification(LEASE_SECS).await;
                     let delay = match result {
                         Ok(Some(lease)) => {
                             let state = state.clone();
@@ -98,26 +98,28 @@ impl NotificationWorker {
         }
     }
 
-    async fn perform(&self, db: &Database, lease: ClaimedDelivery) -> Result<()> {
+    async fn perform(&self, db: &Database, mut lease: ClaimedDelivery) -> Result<()> {
         let start = Instant::now();
-        let sendable = db
-            .notification_still_sendable(&lease, tunnel_pki::now())
-            .await?;
         // 留出结果写回窗口，发送请求不会跨过本次租约截止时间
         let deadline = lease
             .delivery
             .expires_at
             .min(lease.delivery.next_at.saturating_sub(2));
-        let budget = deadline
-            .saturating_sub(tunnel_pki::now())
-            .clamp(0, ATTEMPT_LIMIT_SECS) as u64;
         let mut smtp = lease.smtp;
         let email = is_email(&lease.channel.kind);
-        let outcome = if budget == 0 || !sendable {
+        let outcome = if deadline <= tunnel_pki::now() {
+            DeliveryOutcome::Failed {
+                code: "delivery_expired",
+            }
+        } else if !db.begin_notification_send(&lease).await? {
             DeliveryOutcome::Suppressed {
                 code: "stale_configuration",
             }
         } else {
+            lease.delivery.attempts += 1;
+            let budget = deadline
+                .saturating_sub(tunnel_pki::now())
+                .clamp(0, ATTEMPT_LIMIT_SECS) as u64;
             let result = self
                 .send(&lease, &mut smtp, Duration::from_secs(budget))
                 .await;
