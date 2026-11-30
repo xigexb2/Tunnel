@@ -8,6 +8,7 @@ pub mod device_rotation;
 pub mod gateway_rotation;
 pub mod history;
 mod mappings;
+mod native_backends;
 pub mod notifications;
 mod private_access;
 pub mod protocol_catalog;
@@ -18,6 +19,7 @@ mod row;
 mod schema;
 mod visitor_operations;
 pub use accounts::Account;
+pub use native_backends::{NativeBackend, validate_native_backends};
 pub use public_ingress::{
     MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain, PublicHealthCheck, PublicHealthKind,
     PublicKind, PublicRoute, PublicRouteConfig, normalize_public_domain, normalize_public_host,
@@ -54,6 +56,7 @@ impl Database {
         let statements = [
             SCHEMA,
             bandwidth::SCHEMA,
+            native_backends::SCHEMA,
             device_rotation::SCHEMA,
             gateway_rotation::GATEWAY_ROTATION_SCHEMA,
             history::HISTORY_SCHEMA,

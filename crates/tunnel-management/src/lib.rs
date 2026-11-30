@@ -33,6 +33,7 @@ pub use operation_history::{
     Journal, flush as flush_history, initialize as initialize_history, run as run_history,
 };
 mod mappings;
+mod native_backends;
 mod operations;
 mod private_access;
 mod protocol_catalog;
@@ -53,6 +54,7 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .route("/api/v1/mappings", get(mappings).post(create_mapping))
         .route("/api/v1/mappings/{*path}", patch(toggle).put(update_mapping).delete(delete_mapping))
         .merge(bandwidth::router())
+        .merge(native_backends::router())
         .route("/api/v1/password", post(change_password))
         .merge(resources::router())
         .merge(notifications::router())

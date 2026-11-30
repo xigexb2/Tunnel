@@ -70,6 +70,8 @@ pub struct State {
     pub p2p_enabled: AtomicBool,
     pub history: history::History,
     device_uses: device_uses::DeviceUses,
+    provider_bandwidth:
+        RwLock<HashMap<String, Arc<tunnel_transport::bandwidth::ProviderBandwidth>>>,
     routes: Mutex<Routes>,
 }
 
@@ -87,6 +89,7 @@ impl State {
             p2p_enabled: AtomicBool::default(),
             history: history::History::default(),
             device_uses: device_uses::DeviceUses::default(),
+            provider_bandwidth: RwLock::default(),
             routes: Mutex::default(),
         }
     }

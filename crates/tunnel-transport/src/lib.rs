@@ -391,12 +391,12 @@ pub async fn stream_bridge_metered(
 pub async fn tcp_bridge_limited(
     socket: Socket,
     tcp: TcpStream,
-    limiter: &bandwidth::BandwidthLimiter,
+    bandwidth: bandwidth::ConnectionBandwidth<'_>,
     uploaded: impl Fn(usize) + Send + Sync,
     downloaded: impl Fn(usize) + Send + Sync,
 ) -> Result<()> {
     let (rd, wr) = tcp.into_split();
-    stream_bridge(socket, rd, wr, uploaded, downloaded, Some(limiter)).await
+    stream_bridge(socket, rd, wr, uploaded, downloaded, Some(bandwidth)).await
 }
 
 async fn stream_bridge(
@@ -405,14 +405,11 @@ async fn stream_bridge(
     mut wr: impl AsyncWrite + Unpin + Send,
     uploaded: impl Fn(usize) + Send + Sync,
     downloaded: impl Fn(usize) + Send + Sync,
-    limiter: Option<&bandwidth::BandwidthLimiter>,
+    bandwidth: Option<bandwidth::ConnectionBandwidth<'_>>,
 ) -> Result<()> {
     let (mut out, mut input) = split(socket);
-    let (mut ingress, mut egress) = match limiter {
-        Some(limiter) => {
-            let bandwidth = limiter.connection();
-            (Some(bandwidth.ingress), Some(bandwidth.egress))
-        }
+    let (mut ingress, mut egress) = match bandwidth {
+        Some(bandwidth) => (Some(bandwidth.ingress), Some(bandwidth.egress)),
         None => (None, None),
     };
     let upload = async {

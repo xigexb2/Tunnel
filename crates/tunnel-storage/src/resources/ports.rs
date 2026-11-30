@@ -310,6 +310,16 @@ impl Database {
     }
 
     pub async fn native_port_permitted(&self, owner: &str, mapping: &Mapping) -> Result<bool> {
+        self.native_port_permitted_for(owner, mapping, &[]).await
+    }
+
+    /// 一个入口只能转发给均获端口组授权的提供端。
+    pub async fn native_port_permitted_for(
+        &self,
+        owner: &str,
+        mapping: &Mapping,
+        backends: &[crate::NativeBackend],
+    ) -> Result<bool> {
         let Some(port) = mapping.port else {
             return Ok(true);
         };
@@ -318,7 +328,11 @@ impl Database {
         )).bind(i64::from(port)).fetch_one(&self.pool).await?;
         Ok(match access.permit {
             Some((scope, assignee, enabled)) => {
-                enabled && scope.allows(&assignee, owner, &mapping.provider)
+                enabled
+                    && scope.allows(&assignee, owner, &mapping.provider)
+                    && backends
+                        .iter()
+                        .all(|backend| scope.allows(&assignee, owner, &backend.provider))
             }
             None => !access.required,
         })

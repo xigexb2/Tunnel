@@ -11,7 +11,7 @@ use tunnel_protocol::frame::Frame;
 use tunnel_session::Traffic;
 use tunnel_transport::{
     self as wire, Socket,
-    bandwidth::{BandwidthLimiter, ConnectionBucket},
+    bandwidth::{ConnectionBandwidth, ConnectionBucket},
 };
 
 const UDP_IDLE: Duration = Duration::from_secs(60);
@@ -100,14 +100,13 @@ pub(super) async fn relay(
     provider: Socket,
     mode: Mode,
     expires: i64,
-    bandwidth: &BandwidthLimiter,
+    bandwidth: ConnectionBandwidth<'_>,
 ) -> Result<()> {
     let (mut visitor_out, mut visitor_in) = wire::split(visitor);
     let (mut provider_out, mut provider_in) = wire::split(provider);
     let _active = metrics.route.track_session();
     let _udp_session = (mode != Mode::Tcp).then(|| metrics.account.track_udp());
     let activity = (mode == Mode::UdpSession).then(Activity::new);
-    let bandwidth = bandwidth.connection();
     let upload = pump(
         &mut visitor_in,
         &mut provider_out,

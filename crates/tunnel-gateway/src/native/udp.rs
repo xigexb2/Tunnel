@@ -27,7 +27,7 @@ use tunnel_protocol::{
     frame::{Frame, MAX_UDP},
 };
 use tunnel_storage::UdpPolicy;
-use tunnel_transport as wire;
+use tunnel_transport::{self as wire, bandwidth::ConnectionBandwidth};
 
 const PER_PORT_PEERS: usize = 128;
 const PEER_QUEUE: usize = 4;
@@ -132,9 +132,11 @@ async fn forward(
         biased;
         _ = revoked.changed() => Ok(()),
         result = async {
+            let defaults = route.state.provider_bandwidth(&route.mapping.provider).await;
+            let bandwidth = route.bandwidth.connection_with_defaults(Some(&defaults));
             match route.mapping.udp_policy {
-                Some(policy) => forward_queries(listener, peer, &route, policy, &mut queue).await,
-                None => forward_session(listener, peer, &route, &mut queue).await,
+                Some(policy) => forward_queries(listener, peer, &route, policy, &mut queue, bandwidth).await,
+                None => forward_session(listener, peer, &route, &mut queue, bandwidth).await,
             }
         } => result,
     }
@@ -145,6 +147,7 @@ async fn forward_session(
     peer: SocketAddr,
     route: &Route,
     queue: &mut mpsc::Receiver<Vec<u8>>,
+    mut bandwidth: ConnectionBandwidth<'_>,
 ) -> Result<()> {
     let bound = open_work(route).await?;
     let (mut out, mut input) = wire::split(bound.socket);
@@ -153,7 +156,6 @@ async fn forward_session(
     let _udp = metrics.account.track_udp();
     let activity = Activity::new();
     let budget = AtomicUsize::new(0);
-    let mut bandwidth = route.bandwidth.connection();
     let upload = async {
         while let Some(raw) = queue.recv().await {
             let len = raw.len() - 1;
@@ -219,8 +221,8 @@ async fn forward_queries(
     route: &Route,
     policy: UdpPolicy,
     queue: &mut mpsc::Receiver<Vec<u8>>,
+    mut bandwidth: ConnectionBandwidth<'_>,
 ) -> Result<()> {
-    let mut bandwidth = route.bandwidth.connection();
     // 每条请求使用独立目标套接字，迟到响应不会被计入下一条请求。
     while let Ok(Some(raw)) = timeout(Duration::from_secs(60), queue.recv()).await {
         let len = raw.len() - 1;

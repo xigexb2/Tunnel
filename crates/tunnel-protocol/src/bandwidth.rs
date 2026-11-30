@@ -24,3 +24,11 @@ pub struct BandwidthLimits {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_egress: Option<ByteRate>,
 }
+
+/// 每个提供设备凭据的默认逐连接限额
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeviceBandwidthLimits {
+    pub ingress: Option<ByteRate>,
+    pub egress: Option<ByteRate>,
+}

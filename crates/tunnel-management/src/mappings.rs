@@ -177,15 +177,23 @@ pub(super) async fn update_mapping(
     if !row.enabled
         && row.port.is_some()
         && (row.port != previous.port || row.provider != previous.provider)
-        && !state
+    {
+        let backends = state
             .db
-            .native_port_permitted(owner, &row)
+            .native_route_backends(owner, &row.path)
+            .await
+            .map_err(failure)?;
+        if !state
+            .db
+            .native_port_permitted_for(owner, &row, &backends)
             .await
             .map_err(failure)?
-    {
-        return Err(pool_denied());
+        {
+            return Err(pool_denied());
+        }
     }
     let change = reserve(&state, &native, owner, &row).await?;
+    let grouped = change.has_backends();
     if row.port.is_some() {
         if previous != row {
             state
@@ -209,6 +217,7 @@ pub(super) async fn update_mapping(
         || row.visitor != previous.visitor
         || row.kind != previous.kind
         || row.proxy_protocol != previous.proxy_protocol
+        || (grouped && row.target != previous.target)
     {
         state.stop_route(owner, &row.path).await;
     }
@@ -310,24 +319,24 @@ async fn reserve(
     native
         .prepare_managed(state, owner, row)
         .await
-        .map_err(|error| match error {
-            PortError::Disabled => ApiError(StatusCode::CONFLICT, "服务端未开启原生端口入口"),
-            PortError::OutsideRange => {
-                ApiError(StatusCode::BAD_REQUEST, "端口不在服务端允许范围内")
-            }
-            PortError::PoolDenied => pool_denied(),
-            PortError::Storage(error) => failure(error),
-            PortError::ProviderLimit => {
-                ApiError(StatusCode::CONFLICT, "提供端已达到原生端口数量上限")
-            }
-            PortError::Limit => ApiError(StatusCode::SERVICE_UNAVAILABLE, "原生监听数量已达上限"),
-            PortError::Bind(error) => {
-                tracing::debug!(%error, "原生端口预留失败");
-                ApiError(StatusCode::CONFLICT, "无法绑定该端口，请检查是否已被占用")
-            }
-        })
+        .map_err(port_error)
 }
 
-fn pool_denied() -> ApiError {
+pub(super) fn port_error(error: PortError) -> ApiError {
+    match error {
+        PortError::Disabled => ApiError(StatusCode::CONFLICT, "服务端未开启原生端口入口"),
+        PortError::OutsideRange => ApiError(StatusCode::BAD_REQUEST, "端口不在服务端允许范围内"),
+        PortError::PoolDenied => pool_denied(),
+        PortError::Storage(error) => failure(error),
+        PortError::ProviderLimit => ApiError(StatusCode::CONFLICT, "提供端已达到原生端口数量上限"),
+        PortError::Limit => ApiError(StatusCode::SERVICE_UNAVAILABLE, "原生监听数量已达上限"),
+        PortError::Bind(error) => {
+            tracing::debug!(%error, "原生端口预留失败");
+            ApiError(StatusCode::CONFLICT, "无法绑定该端口，请检查是否已被占用")
+        }
+    }
+}
+
+pub(super) fn pool_denied() -> ApiError {
     ApiError(StatusCode::FORBIDDEN, "端口池未向该账号或提供端授权此端口")
 }
