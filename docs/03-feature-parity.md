@@ -50,7 +50,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | T05 | F | 按角色隔离的流复用 | [工作流与传输参数](../crates/tunnel-transport/src/relay_transport.rs)。QUIC 工作流使用原生复用，其余四类工作中继支持在认证承载上启用 Yamux | P3 | 流级窗口、慢流、并发限制、断连影响 | 是 | 部分 | 部分 |
 | T06 | F/N | 工作连接池 | [提供端工作连接池](../crates/tunnel-client-runtime/src/relay_pool.rs)。支持预热、空闲回收和耗尽后拨号 | P1/P3 | 借还、耗尽、空闲过期、补充与上限 | 是 | 是 | 是 |
 | T07 | F/N | 心跳 / 重连 / 在线状态 | [客户端会话循环](../crates/tunnel-client-runtime/src/lib.rs) | P1 | 抖动、退避、重复设备、旧会话清理 | 是 | 是 | 待补证 |
-| T08 | F | 业务压缩与加密选项 | [认证传输](../crates/tunnel-transport/src/lib.rs)。强制 TLS；五类工作中继支持经协商、有界的逐帧 Deflate，当前由提供端启用 | P3/P5 | 自有压缩协商、解压边界、传输加密层次与非法组合 | 是 | 部分 | 部分 |
+| T08 | F | 业务压缩与加密选项 | [工作中继特性](../crates/tunnel-transport/src/relay_transport/features.rs)。五类工作中继强制 TLS，支持逐映射继承、启用或关闭有界 Deflate | P3/P5 | 自有压缩协商、解压边界、传输加密层次与非法组合 | 是 | 是 | 部分 |
 | T09 | F | 通信口令与凭据来源 | [WSS 与通信口令](../crates/tunnel-transport/src/lib.rs) | P3 | 口令加载、控制与工作连接的校验范围、错误处理和轮换 | 是 | 是 | 部分 |
 | T10 | F | OIDC 客户端 / 服务端 | [设备 OIDC](runtime-reference.md#设备-oidc-认证)。设备身份绑定、RS256/ES256、公钥集合和 HTTPS 客户端凭据 | P3 | issuer、audience、expiry、凭据和 CA | 是 | 是 | 是 |
 | T11 | F | DNS、上行代理、本地源 IP | [客户端拨号器](../crates/tunnel-transport/src/dialer.rs) | P3 | 目标解析、自定义 DNS、代理 URL、地址族 | 是 | 是 | 部分 |
@@ -122,7 +122,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | U01 | U | 期望 / 实际配置版本 | [映射生效流程](../crates/tunnel-management/src/mappings/lifecycle.rs)。已启用映射支持持久化两阶段更新，原有各写入入口共同推进版本 | P1 | 原子保存、重试、旧 revision 在途请求 / 既有连接续租、迟到回执、预留监听未接入、持久化 Commit 崩溃恢复 | 是 | 部分 | 部分 |
 | U02 | U | 客户端能力协商 | [能力标记与会话入口](../crates/tunnel-gateway/src/lib.rs) | P1/P3 | 不支持配置拒绝，禁止静默降级 | 是 | 部分 | 待补证 |
-| U03 | U | 原生配置归属 | [客户端文件配置](../apps/client/src/config.rs) | P1/P5 | 本地配置与平台托管配置各自生效 | 是 | 部分 | 待补证 |
+| U03 | U | 原生配置归属 | [映射所有权](../crates/tunnel-management/src/mappings/ownership.rs)。平台可对已有设备业务 TCP/UDP 映射委托或收回名称、目标配置，受托提供端持久化本地发布 | P1/P5 | 本地配置与平台托管配置各自生效 | 是 | 部分 | 部分 |
 | U04 | U | 64 位实时统计与批次去重 | [64 位流量采样](../crates/tunnel-session/src/history/flow.rs)。现有 64 位统计与批次水位；部分用例见验收记录 | P1/P2/P4 | 长连接、2GiB+、重放水位、JS 大整数；直连报告与中继计量分离 | 是 | 部分 | 部分 |
 | U05 | U | 流量总配额 | [持久化映射配额](../crates/tunnel-storage/src/mappings/route_quota.rs)。双向预留，受限 XTCP 使用中继 | P3/P6 | 持久化预留、重启不重发额度；中心硬配额强制中继 | 是 | 是 | 部分 |
 | U06 | U | SQLite 默认 WAL | [SQLite 初始化](../crates/tunnel-storage-sqlite/src/lib.rs) | P1 | 短事务、busy timeout、写队列、checkpoint、备份 | 是 | 部分 | 部分 |
