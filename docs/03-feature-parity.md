@@ -104,7 +104,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | N10 | N | 上下行限速 | [映射与凭据限速 API](../crates/tunnel-management/src/bandwidth.rs)。设备默认值可继承，支持新版 XTCP 提供端执行直连带宽策略。 | P2 | 单连接与聚合、热更新、继承规则 | 是 | 是 | 部分 |
 | N11 | N | 首页指标与图表 | [状态与统计 API](../crates/tunnel-management/src/lib.rs)。管理台显示在线、连接、异常和中继速率图表。 | P1/P2 | 在线、连接、流量、异常、延迟提示 | 是 | 部分 | 部分 |
 | N12 | N | 用户流量报表 / 月报 | [历史流量与导出入口](../crates/tunnel-management/src/operation_history/api/traffic.rs) | P2 | 时间、用户权限、汇总与导出 | 是 | 是 | 部分 |
-| N13 | N | License 流量报表 / 月报 | [历史流量与导出入口](../crates/tunnel-management/src/operation_history/api/traffic.rs) | P2 | 凭据轮换后历史可追踪，不重复累计 | 是 | 部分 | 部分 |
+| N13 | N | License 流量报表 / 月报 | [历史流量与导出入口](../crates/tunnel-management/src/operation_history/api/traffic.rs)，支持按凭据代次查询、分页和后台 CSV 导出 | P2 | 凭据轮换后历史可追踪，不重复累计 | 是 | 是 | 部分 |
 | N14 | N | 分钟 / 小时 / 日 / 月聚合 | [聚合与报表](../crates/tunnel-storage/src/history/report.rs) | P2 | 幂等、迟到、失败恢复、时区 | 是 | 是 | 待补证 |
 | N15 | N | 定时任务管理 | [任务调度与清理](../crates/tunnel-management/src/operation_history.rs) | P2 | Quartz 秒 / 问号、时区 / DST、白名单、手动执行、停用、互斥与补偿 | 是 | 是 | 待补证 |
 | N16 | N | 任务执行日志 | [运维记录 API](../crates/tunnel-management/src/operation_history/api.rs) | P2 | 状态、耗时、重试与错误详情 | 是 | 是 | 待补证 |
@@ -127,8 +127,8 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U04 | U | 64 位实时统计与批次去重 | [64 位流量采样](../crates/tunnel-session/src/history/flow.rs)。访问端与提供端均可重连补报已落盘样本。提供端样本单独核对，部分水位保留未结算状态，访问端字节只归集一次。 | P1/P2/P4 | 长连接、2GiB+、重放水位、JS 大整数；直连报告与中继计量分离 | 是 | 部分 | 部分 |
 | U05 | U | 流量总配额 | [持久化映射配额](../crates/tunnel-storage/src/mappings/route_quota.rs)。双向预留，受限 XTCP 使用中继 | P3/P6 | 持久化预留、重启不重发额度；中心硬配额强制中继 | 是 | 是 | 部分 |
 | U06 | U | SQLite 默认 WAL | [SQLite 初始化](../crates/tunnel-storage-sqlite/src/lib.rs)与[双写队列](../crates/tunnel-storage/src/write_queue.rs)。管理和流量各自限量等待，两类同时积压时交替放行。 | P1 | 短事务、锁等待、队列公平与饱和、checkpoint、备份 | 是 | 是 | 部分 |
-| U07 | U | PostgreSQL 支持 | [PostgreSQL 初始化](../crates/tunnel-storage-postgres/src/lib.rs)。账号、协议目录、端口资源、引导登记和网关租约使用原生连接，其余域仍使用兼容仓储。 | P2 | 同场景、迁移、锁、重试、备份恢复 | 是 | 部分 | 部分 |
-| U08 | U | MySQL 支持 | [MySQL 初始化](../crates/tunnel-storage-mysql/src/lib.rs)。账号、协议目录、端口资源、引导登记和网关租约使用原生连接，其余域仍使用兼容仓储。 | P2 | InnoDB、方言、排序规则、死锁、DDL 恢复 | 是 | 部分 | 部分 |
+| U07 | U | PostgreSQL 支持 | [PostgreSQL 初始化](../crates/tunnel-storage-postgres/src/lib.rs)。账号、协议目录、端口资源、引导登记、网关租约和历史流量查询使用原生连接，其余域仍使用兼容仓储。 | P2 | 同场景、迁移、锁、重试、备份恢复 | 是 | 部分 | 部分 |
+| U08 | U | MySQL 支持 | [MySQL 初始化](../crates/tunnel-storage-mysql/src/lib.rs)。账号、协议目录、端口资源、引导登记、网关租约和历史流量查询使用原生连接，其余域仍使用兼容仓储。 | P2 | InnoDB、方言、排序规则、死锁、DDL 恢复 | 是 | 部分 | 部分 |
 | U09 | U | 跨库迁移 | [跨库迁移入口](../apps/server/src/transfer.rs)。兼容三库六种迁移方向 | P5/P6 | 停新流、排空、最后统计、写入冻结、资源 ID、失败回退 | 是 | 是 | 是 |
 | U14 | U | 可靠统计日志 | [流量恢复日志](../crates/tunnel-management/src/operation_history/journal.rs) | P6 | 磁盘满、损坏、重放、去重、水位 | 是 | 是 | 部分 |
 | U15 | U | server / client 制品 | [原生 CLI](../apps/client/src/main.rs) | P6 | Rust 独立运行，无 Go / Java 核心依赖 | 是 | 是 | 部分 |
