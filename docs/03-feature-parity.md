@@ -154,7 +154,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U35 | U | 临时私有访问授权 | [临时授权管理](../crates/tunnel-management/src/private_access/grants.rs)。时窗和撤销绑定设备与映射，收敛中继与直连授权 | P4/P6 | 资源和时段约束、到期、人工撤销、存量切断、审计及直连 | 是 | 是 | 部分 |
 | U36 | U | 声明式配置与变更预览 | [声明式映射管理](../web/console/src/operations/MappingPlan.vue)。支持映射批量预览、校验和原子应用 | P5/P6 | 差异、端口冲突、能力与访问范围、基线过期、幂等应用 | 是 | 是 | 部分 |
 | U37 | U | 团队与项目空间 | [项目空间管理](../web/console/src/projects/ProjectWorkspace.vue)。个人与项目空间、成员和可撤销服务账号 | P5/P6 | 个人资源迁移、项目隔离、服务账号、移除成员后资源保留 | 是 | 是 | 是 |
-| U38 | U | 主备网关与站点容灾 | [主备网关](../apps/server/src/run/gateway_ha.rs)。双宿主基线通过正常退出、数据库分区与强杀接管。成都 2 和成都 3 使用 PostgreSQL 完成网关强杀、公网测试入口切换与三端重连 | P6 | 接管时间、网络分区围栏、自动重连、计量去重和权限收敛 | 是 | 是 | 部分 |
+| U38 | U | 主备网关与站点容灾 | [主备网关](../apps/server/src/run/gateway_ha.rs)。双宿主基线通过正常退出、数据库分区与强杀接管。成都 2 和成都 3 使用 PostgreSQL、MySQL 完成网关强杀、公网测试入口切换与三端重连 | P6 | 接管时间、网络分区围栏、自动重连、计量去重和权限收敛 | 是 | 是 | 部分 |
 
 新增条目的完整契约见 [部署、升级与运维验收方案](13-deployment-and-operations.md)。端口及业务组合见 [端口与传输规范](06-ports-and-transports.md)。U20–U25、U27 和 U28 为必交付项。
 
