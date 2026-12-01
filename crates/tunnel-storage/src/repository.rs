@@ -31,6 +31,12 @@ pub(super) enum Repository {
     Mysql(MySqlRepository),
 }
 
+pub(super) enum ReadPool<'a> {
+    Sqlite(&'a SqlitePool),
+    Postgres(&'a PgPool),
+    Mysql(&'a MySqlPool),
+}
+
 pub(super) struct SqliteRepository {
     read: SqlitePool,
     write: SqlitePool,
@@ -47,6 +53,14 @@ pub(super) struct MySqlRepository {
 }
 
 impl Repository {
+    pub(super) fn read(&self) -> ReadPool<'_> {
+        match self {
+            Self::Sqlite(repository) => ReadPool::Sqlite(&repository.read),
+            Self::Postgres(repository) => ReadPool::Postgres(&repository.pool),
+            Self::Mysql(repository) => ReadPool::Mysql(&repository.pool),
+        }
+    }
+
     pub(super) fn open(url: &str, backend: Backend) -> Result<Self> {
         match backend {
             Backend::Sqlite => {

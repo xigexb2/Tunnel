@@ -1,9 +1,9 @@
 //! 用户和设备流量历史的稳定分页读取
 
-use crate::Database;
+use crate::{Database, repository::ReadPool};
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use sqlx::{Any, Execute, FromRow, QueryBuilder};
+use sqlx::{Encode, FromRow, QueryBuilder, Type};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ReportDimension {
@@ -52,7 +52,9 @@ impl ReportOrder {
 
 #[derive(FromRow)]
 pub struct ReportRow {
+    #[sqlx(rename = "report_owner")]
     pub owner: String,
+    #[sqlx(rename = "report_device")]
     pub device: String,
     pub bucket: i64,
     pub bytes_up: i64,
@@ -104,118 +106,158 @@ pub struct ReportPosition<'a> {
 impl Database {
     pub async fn owns_flow_history(&self, owner: &str, device: &str) -> Result<bool> {
         let query = self.sql(
-            "SELECT device FROM flow_history WHERE period='month' AND owner=? AND device=? UNION ALL SELECT device FROM flow_direct_history WHERE period='month' AND owner=? AND device=? LIMIT 1",
+            "SELECT 1 FROM flow_history WHERE period='month' AND owner=? AND device=? UNION ALL SELECT 1 FROM flow_direct_history WHERE period='month' AND owner=? AND device=? LIMIT 1",
         );
-        Ok(sqlx::query_scalar::<_, String>(&query)
-            .bind(owner)
-            .bind(device)
-            .bind(owner)
-            .bind(device)
-            .fetch_optional(self.read_pool())
-            .await?
-            .is_some())
+        macro_rules! exists {
+            ($pool:expr) => {
+                sqlx::query_scalar::<_, i32>(&query)
+                    .bind(owner)
+                    .bind(device)
+                    .bind(owner)
+                    .bind(device)
+                    .fetch_optional($pool)
+                    .await?
+                    .is_some()
+            };
+        }
+        Ok(match self.repository.read() {
+            ReadPool::Sqlite(pool) => exists!(pool),
+            ReadPool::Postgres(pool) => exists!(pool),
+            ReadPool::Mysql(pool) => exists!(pool),
+        })
     }
 
     pub async fn flow_report(&self, input: ReportFilter<'_>) -> Result<Vec<ReportRow>> {
-        let attribute = input.dimension.attributed();
-        let statement = if attribute.is_some() {
-            "SELECT owner,resource AS device,bucket,bytes_up,bytes_down,datagrams_up,datagrams_down,bytes_up-bytes_up AS unsettled FROM flow_attributed_history WHERE period="
-        } else if input.direct {
-            concat!(
-                "SELECT h.owner,h.device,h.bucket,h.bytes_up,h.bytes_down,h.bytes_up-h.bytes_up AS datagrams_up,",
-                "h.bytes_down-h.bytes_down AS datagrams_down,h.starts AS unsettled,h.finishes,",
-                "COALESCE((SELECT matched FROM flow_direct_audit_history a WHERE a.period=h.period AND a.owner=h.owner AND a.device=h.device AND a.bucket=h.bucket),h.starts-h.starts) AS provider_matched,",
-                "COALESCE((SELECT mismatched FROM flow_direct_audit_history a WHERE a.period=h.period AND a.owner=h.owner AND a.device=h.device AND a.bucket=h.bucket),h.starts-h.starts) AS provider_mismatched ",
-                "FROM flow_direct_history h WHERE period="
-            )
-        } else {
-            "SELECT owner,device,bucket,bytes_up,bytes_down,datagrams_up,datagrams_down,bytes_up-bytes_up AS unsettled FROM flow_history WHERE period="
-        };
-        let mut query = QueryBuilder::<Any>::new(statement);
-        query.push_bind(input.period);
-        if let Some(dimension) = attribute {
-            query.push(" AND dimension=").push_bind(dimension);
-            if let Some(resource) = input.resource {
-                query.push(" AND resource=").push_bind(resource);
-            }
-        } else {
-            match input.device {
-                Some(device) => {
-                    query.push(" AND device=").push_bind(device);
-                }
-                None if input.dimension == ReportDimension::Device => {
-                    query.push(" AND device<>''");
-                }
-                None => {
-                    query.push(" AND device=''");
-                }
-            }
-        }
-        if let Some(owner) = input.scope {
-            query.push(" AND owner=").push_bind(owner);
-        }
-        query
-            .push(" AND bucket>=")
-            .push_bind(input.from)
-            .push(" AND bucket<")
-            .push_bind(input.until);
-        if let Some(after) = input.after {
-            // 同一时间桶可能包含多个账号和设备，续页必须使用完整排序键
-            query
-                .push(match input.order {
-                    ReportOrder::Newest => " AND (bucket<",
-                    ReportOrder::Oldest => " AND (bucket>",
-                })
-                .push_bind(after.bucket)
-                .push(" OR (bucket=")
-                .push_bind(after.bucket)
-                .push(" AND (owner>")
-                .push_bind(after.owner)
-                .push(" OR (owner=")
-                .push_bind(after.owner)
-                .push(if attribute.is_some() {
-                    " AND resource>"
+        macro_rules! fetch {
+            ($pool:expr, $driver:ty) => {{
+                let mut query = report_query::<$driver>(&input, self.backend);
+                if input.direct {
+                    let rows = query
+                        .build_query_as::<DirectReportRow>()
+                        .fetch_all($pool)
+                        .await?;
+                    settle(rows)
                 } else {
-                    " AND device>"
-                })
-                .push_bind(after.device)
-                .push("))))");
+                    Ok(query.build_query_as::<ReportRow>().fetch_all($pool).await?)
+                }
+            }};
         }
+        match self.repository.read() {
+            ReadPool::Sqlite(pool) => fetch!(pool, sqlx::Sqlite),
+            ReadPool::Postgres(pool) => fetch!(pool, sqlx::Postgres),
+            ReadPool::Mysql(pool) => fetch!(pool, sqlx::MySql),
+        }
+    }
+}
+
+fn report_query<'a, DB: sqlx::Database>(
+    input: &ReportFilter<'a>,
+    backend: crate::Backend,
+) -> QueryBuilder<'a, DB>
+where
+    &'a str: Encode<'a, DB> + Type<DB>,
+    i64: Encode<'a, DB> + Type<DB>,
+{
+    let attribute = input.dimension.attributed();
+    let statement = if attribute.is_some() {
+        "bucket,bytes_up,bytes_down,datagrams_up,datagrams_down,bytes_up-bytes_up AS unsettled FROM flow_attributed_history WHERE period="
+    } else if input.direct {
+        concat!(
+            "h.bucket,h.bytes_up,h.bytes_down,h.bytes_up-h.bytes_up AS datagrams_up,",
+            "h.bytes_down-h.bytes_down AS datagrams_down,h.starts AS unsettled,h.finishes,",
+            "COALESCE((SELECT matched FROM flow_direct_audit_history a WHERE a.period=h.period AND a.owner=h.owner AND a.device=h.device AND a.bucket=h.bucket),h.starts-h.starts) AS provider_matched,",
+            "COALESCE((SELECT mismatched FROM flow_direct_audit_history a WHERE a.period=h.period AND a.owner=h.owner AND a.device=h.device AND a.bucket=h.bucket),h.starts-h.starts) AS provider_mismatched ",
+            "FROM flow_direct_history h WHERE period="
+        )
+    } else {
+        "bucket,bytes_up,bytes_down,datagrams_up,datagrams_down,bytes_up-bytes_up AS unsettled FROM flow_history WHERE period="
+    };
+    // 原生驱动依据当前方言生成绑定参数。
+    // MySQL 历史标识按二进制排序存储。只转换输出，游标和比较继续使用原列。
+    let identifiers = match (backend, attribute.is_some()) {
+        (crate::Backend::Mysql, true) => {
+            "SELECT CONVERT(owner USING utf8mb4) COLLATE utf8mb4_0900_ai_ci AS report_owner,CONVERT(resource USING utf8mb4) COLLATE utf8mb4_0900_ai_ci AS report_device,"
+        }
+        (crate::Backend::Mysql, false) => {
+            "SELECT CONVERT(owner USING utf8mb4) COLLATE utf8mb4_0900_ai_ci AS report_owner,CONVERT(device USING utf8mb4) COLLATE utf8mb4_0900_ai_ci AS report_device,"
+        }
+        (_, true) => "SELECT owner AS report_owner,resource AS report_device,",
+        (_, false) => "SELECT owner AS report_owner,device AS report_device,",
+    };
+    let mut query = QueryBuilder::<DB>::new(identifiers);
+    query.push(statement);
+    query.push_bind(input.period);
+    if let Some(dimension) = attribute {
+        query.push(" AND dimension=").push_bind(dimension);
+        if let Some(resource) = input.resource {
+            query.push(" AND resource=").push_bind(resource);
+        }
+    } else {
+        match input.device {
+            Some(device) => {
+                query.push(" AND device=").push_bind(device);
+            }
+            None if input.dimension == ReportDimension::Device => {
+                query.push(" AND device<>''");
+            }
+            None => {
+                query.push(" AND device=''");
+            }
+        }
+    }
+    if let Some(owner) = input.scope {
+        query.push(" AND owner=").push_bind(owner);
+    }
+    query
+        .push(" AND bucket>=")
+        .push_bind(input.from)
+        .push(" AND bucket<")
+        .push_bind(input.until);
+    if let Some(after) = &input.after {
+        // 同一时间桶可能包含多个账号和设备，续页必须使用完整排序键
         query
             .push(match input.order {
-                ReportOrder::Newest => " ORDER BY bucket DESC,owner,",
-                ReportOrder::Oldest => " ORDER BY bucket ASC,owner,",
+                ReportOrder::Newest => " AND (bucket<",
+                ReportOrder::Oldest => " AND (bucket>",
             })
+            .push_bind(after.bucket)
+            .push(" OR (bucket=")
+            .push_bind(after.bucket)
+            .push(" AND (owner>")
+            .push_bind(after.owner)
+            .push(" OR (owner=")
+            .push_bind(after.owner)
             .push(if attribute.is_some() {
-                "resource LIMIT "
+                " AND resource>"
             } else {
-                "device LIMIT "
+                " AND device>"
             })
-            .push_bind(i64::from(input.limit));
-        let adapted = self.adapt_sql(query.sql()).into_owned();
-        let arguments = query
-            .build()
-            .take_arguments()
-            .map_err(sqlx::Error::Encode)?
-            .context("缺少历史查询参数")?;
-        if input.direct {
-            let rows: Vec<DirectReportRow> = sqlx::query_as_with(&adapted, arguments)
-                .fetch_all(self.read_pool())
-                .await?;
-            // 只校验本页的计数，避免数据库在应用排序和行数上限之前计算差值。
-            return rows
-                .into_iter()
-                .map(|DirectReportRow { mut row, finishes }| {
-                    row.unsettled = row
-                        .unsettled
-                        .checked_sub(finishes)
-                        .context("直连流量未结算计数超出范围")?;
-                    Ok(row)
-                })
-                .collect();
-        }
-        Ok(sqlx::query_as_with(&adapted, arguments)
-            .fetch_all(self.read_pool())
-            .await?)
+            .push_bind(after.device)
+            .push("))))");
     }
+    query
+        .push(match input.order {
+            ReportOrder::Newest => " ORDER BY bucket DESC,owner,",
+            ReportOrder::Oldest => " ORDER BY bucket ASC,owner,",
+        })
+        .push(if attribute.is_some() {
+            "resource LIMIT "
+        } else {
+            "device LIMIT "
+        })
+        .push_bind(i64::from(input.limit));
+    query
+}
+
+fn settle(rows: Vec<DirectReportRow>) -> Result<Vec<ReportRow>> {
+    // 只校验本页的计数，避免在数据库应用排序和行数上限前计算差值。
+    rows.into_iter()
+        .map(|DirectReportRow { mut row, finishes }| {
+            row.unsettled = row
+                .unsettled
+                .checked_sub(finishes)
+                .context("直连流量未结算计数超出范围")?;
+            Ok(row)
+        })
+        .collect()
 }
