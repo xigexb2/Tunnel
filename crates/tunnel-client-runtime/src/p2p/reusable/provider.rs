@@ -2,8 +2,7 @@
 
 use super::{
     super::{
-        Direct, STREAM_ACTIVATE, STREAM_READY, bandwidth, lease, provider_report, report_queue,
-        traffic,
+        Direct, STREAM_ACTIVATE, STREAM_READY, bandwidth, lease, report_queue, reporting, traffic,
     },
     MAX_STREAMS, NORMAL_CLOSE, OPEN_BUDGET, STREAM_APPLICATION,
 };
@@ -16,7 +15,7 @@ use tunnel_transport::{self as wire, QuicStream};
 pub(in crate::p2p) async fn provide(
     mut direct: Direct,
     target: SocketAddr,
-    report: Option<provider_report::Context<'_>>,
+    report: Option<reporting::Context<'_>>,
 ) -> Result<()> {
     let connection = direct.connection.take().context("缺少 XTCP 复用连接")?;
     direct.lease.guard().check()?;
@@ -41,14 +40,14 @@ pub(in crate::p2p) async fn provide(
     let normal = tokio::select! {
         biased;
         _ = traffic::signal(&mut control, &mut lease, None) => false,
-        () = provider_report::checkpoint(report.as_ref(), &counters) => unreachable!(),
+        () = reporting::checkpoint(report.as_ref(), &counters) => unreachable!(),
         result = accept_applications(&connection, target, counters.clone(), bandwidth, &guard, &mut tasks) => {
             matches!(result, quinn::ConnectionError::ApplicationClosed(close) if close.error_code == NORMAL_CLOSE.into())
         },
     };
     tasks.shutdown().await;
     let counts = counters.snapshot();
-    let queued = provider_report::persist(report.as_ref(), counts, normal).await;
+    let queued = reporting::persist(report.as_ref(), counts, normal).await;
     if normal && traffic::finish(&mut control, counts).await.is_ok() {
         report_queue::acknowledge(queued).await;
     }

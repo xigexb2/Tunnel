@@ -274,24 +274,30 @@ async fn run_client(direct: Direct, link: Arc<Link>, config: Config, replay: Opt
     // 首条流只用于互相确认复用会话已建立，释放后不承载应用数据。
     drop(stream);
     tracing::info!(%access_id, "XTCP 已使用 QUIC 直连");
+    let local_report = replay.map(|until| {
+        super::reporting::Context::visitor(
+            &config,
+            access_id,
+            until,
+            control.p2p_traffic_checkpoint(),
+        )
+    });
     let idle_result = tokio::select! {
         biased;
         _ = traffic::signal(&mut control, &mut lease, Some(&link.counters)) => false,
         _ = link.connection.closed() => false,
         () = wait_idle(&link) => true,
+        () = super::reporting::checkpoint(local_report.as_ref(), &link.counters) => unreachable!(),
     };
     if idle_result {
         // 提供端观察到明确的正常关闭码后提交独立末次样本。
         link.closing.store(true, Ordering::Release);
         link.connection.close(NORMAL_CLOSE.into(), b"idle");
-        let counts = link.counters.snapshot();
-        let queued = match replay {
-            Some(until) => report_queue::persist(&config, access_id, until, counts).await,
-            None => None,
-        };
-        if traffic::finish(&mut control, counts).await.is_ok() {
-            report_queue::acknowledge(queued).await;
-        }
+    }
+    let counts = link.counters.snapshot();
+    let queued = super::reporting::persist(local_report.as_ref(), counts, idle_result).await;
+    if idle_result && traffic::finish(&mut control, counts).await.is_ok() {
+        report_queue::acknowledge(queued).await;
     }
     endpoint.close(0_u8.into(), b"closed");
 }

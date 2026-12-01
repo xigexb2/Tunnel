@@ -31,6 +31,8 @@ struct Report {
     endpoint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider_sample: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    visitor_checkpoint: bool,
 }
 
 impl Report {
@@ -49,9 +51,19 @@ impl Report {
                 sampled_at_ms: self.sampled_at_ms,
                 bytes_up: self.bytes_up,
                 bytes_down: self.bytes_down,
+                checkpoint: self.visitor_checkpoint,
             }
         }
     }
+
+    fn is_checkpoint(&self) -> bool {
+        self.visitor_checkpoint || self.provider_sample == Some(false)
+    }
+}
+
+pub(super) enum Sample {
+    Visitor { final_sample: bool },
+    Provider { final_sample: bool },
 }
 
 pub(super) async fn grant(control: &mut Socket) -> Result<Option<i64>> {
@@ -61,21 +73,12 @@ pub(super) async fn grant(control: &mut Socket) -> Result<Option<i64>> {
     }
 }
 
-pub(super) async fn persist(
-    config: &Config,
-    access_id: Uuid,
-    expires_at: i64,
-    counts: (u64, u64),
-) -> Option<PathBuf> {
-    persist_sample(config, access_id, expires_at, counts, None).await
-}
-
 pub(super) async fn persist_sample(
     config: &Config,
     access_id: Uuid,
     expires_at: i64,
     (bytes_up, bytes_down): (u64, u64),
-    provider_sample: Option<bool>,
+    sample: Sample,
 ) -> Option<PathBuf> {
     let sampled_at_ms = now_ms()?;
     let report = Report {
@@ -85,13 +88,22 @@ pub(super) async fn persist_sample(
         bytes_up,
         bytes_down,
         endpoint: config.endpoint.clone(),
-        provider_sample,
+        provider_sample: match sample {
+            Sample::Provider { final_sample } => Some(final_sample),
+            Sample::Visitor { .. } => None,
+        },
+        visitor_checkpoint: matches!(
+            sample,
+            Sample::Visitor {
+                final_sample: false
+            }
+        ),
     };
     let dir = queue_path(config);
     match tokio::task::spawn_blocking(move || store(&dir, report)).await {
         Ok(Ok(path)) => Some(path),
         failure => {
-            tracing::warn!(?failure, %access_id, "直连末次样本未保存到本机补报队列");
+            tracing::warn!(?failure, %access_id, "直连样本未保存到本机补报队列");
             None
         }
     }
@@ -185,7 +197,7 @@ fn store(dir: &Path, report: Report) -> Result<PathBuf> {
         .find(|(_, entry)| entry.access_id == report.access_id)
     {
         // 周期落盘任务晚于末次样本完成时，只保留末次报告与单调水位。
-        if previous.provider_sample == Some(true)
+        if !previous.is_checkpoint()
             || report.bytes_up < previous.bytes_up
             || report.bytes_down < previous.bytes_down
         {
@@ -231,12 +243,13 @@ fn ready(dir: &Path, endpoint: &str) -> Result<Vec<(PathBuf, Report)>> {
     let _lock = lock_queue(dir)?;
     let mut entries = live_entries(dir)?;
     let cutoff = now_ms().unwrap_or(0).saturating_sub(30_000);
-    entries.sort_unstable_by_key(|(_, report)| report.sampled_at_ms);
+    // 先提交末次样本，旧网关暂时无法确认部分样本时仍可处理末次报告。
+    entries.sort_unstable_by_key(|(_, report)| (report.is_checkpoint(), report.sampled_at_ms));
     Ok(entries
         .into_iter()
         .filter(|(_, report)| {
             report.endpoint == endpoint
-                && (report.provider_sample != Some(false) || report.sampled_at_ms <= cutoff)
+                && (!report.is_checkpoint() || report.sampled_at_ms <= cutoff)
         })
         .take(REPLAY_PAGE)
         .collect())

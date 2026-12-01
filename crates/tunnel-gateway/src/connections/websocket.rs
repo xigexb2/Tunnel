@@ -119,6 +119,17 @@ pub(super) async fn negotiate(
                 tokio_tungstenite::tungstenite::http::HeaderValue::from_static("1"),
             );
         }
+        if capabilities.p2p_traffic_replay
+            && has_flag(
+                req.headers(),
+                tunnel_protocol::p2p::TRAFFIC_CHECKPOINT_HEADER,
+            )
+        {
+            res.headers_mut().insert(
+                tunnel_protocol::p2p::TRAFFIC_CHECKPOINT_HEADER,
+                HeaderValue::from_static("1"),
+            );
+        }
         capabilities.p2p_candidates =
             has_flag(req.headers(), tunnel_protocol::p2p::CANDIDATES_HEADER);
         capabilities.p2p_managed = has_flag(req.headers(), tunnel_protocol::p2p::MANAGED_HEADER);

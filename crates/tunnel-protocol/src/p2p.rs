@@ -13,6 +13,7 @@ pub const MANAGED_HEADER: &str = "x-xigexb-p2p-managed";
 /// 在访问方的直连协商连接上协商流量自报能力。
 pub const TRAFFIC_HEADER: &str = "x-xigexb-p2p-traffic";
 pub const TRAFFIC_REPLAY_HEADER: &str = "x-xigexb-p2p-traffic-replay";
+pub const TRAFFIC_CHECKPOINT_HEADER: &str = "x-xigexb-p2p-traffic-checkpoint";
 pub const PROVIDER_AUDIT_HEADER: &str = "x-xigexb-p2p-provider-audit";
 pub const PROVIDER_REPLAY_HEADER: &str = "x-xigexb-p2p-provider-replay";
 pub const REUSE_HEADER: &str = "x-xigexb-p2p-reuse";

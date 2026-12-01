@@ -148,22 +148,28 @@ impl Database {
         (sampled_at, up, down, final_sample): (i64, i64, i64, bool),
     ) -> Result<()> {
         let id = transfer.access_id.to_string();
-        let row: Cursor = sqlx::query_as(&self.sql(
-            "SELECT started_at,bytes_up,bytes_down,finished FROM flow_direct_transfers WHERE access_id=? AND owner=? AND device=?",
-        ))
-        .bind(&id)
-        .bind(transfer.owner)
-        .bind(transfer.provider)
-        .fetch_one(&mut **tx)
-        .await?;
+        let select = match self.backend {
+            Backend::Sqlite => {
+                "SELECT started_at,bytes_up,bytes_down,finished FROM flow_direct_transfers WHERE access_id=? AND owner=? AND device=?"
+            }
+            _ => {
+                "SELECT started_at,bytes_up,bytes_down,finished FROM flow_direct_transfers WHERE access_id=? AND owner=? AND device=? FOR UPDATE"
+            }
+        };
+        let row: Cursor = sqlx::query_as(&self.sql(select))
+            .bind(&id)
+            .bind(transfer.owner)
+            .bind(transfer.provider)
+            .fetch_one(&mut **tx)
+            .await?;
         ensure!(row.started_at == transfer.started_at, "直连流量会话不匹配");
+        // 同一连接已收到更新累计值时，迟到的部分样本可直接确认。
+        if !final_sample && up <= row.bytes_up && down <= row.bytes_down {
+            return Ok(());
+        }
         if row.finished != 0 {
             ensure!(
-                if final_sample {
-                    (up, down) == (row.bytes_up, row.bytes_down)
-                } else {
-                    up <= row.bytes_up && down <= row.bytes_down
-                },
+                final_sample && (up, down) == (row.bytes_up, row.bytes_down),
                 "直连已按其他流量水位结算"
             );
             return Ok(());
@@ -172,9 +178,6 @@ impl Database {
             up >= row.bytes_up && down >= row.bytes_down,
             "直连上报累计值回退"
         );
-        if !final_sample && up == row.bytes_up && down == row.bytes_down {
-            return Ok(());
-        }
         let changed = sqlx::query(&self.sql(
             "UPDATE flow_direct_transfers SET bytes_up=?,bytes_down=?,finished=? WHERE access_id=? AND owner=? AND device=? AND bytes_up=? AND bytes_down=? AND finished=0",
         ))

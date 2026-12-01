@@ -184,6 +184,8 @@ pub enum Request {
         sampled_at_ms: i64,
         bytes_up: u64,
         bytes_down: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        checkpoint: bool,
     },
     P2pProviderReplay {
         access_id: Uuid,

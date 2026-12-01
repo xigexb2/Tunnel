@@ -39,6 +39,7 @@ pub struct Socket {
     relay_compression: bool,
     work_counter: Option<WorkCounter>,
     control_heartbeat_secs: Option<u16>,
+    p2p_traffic_checkpoint: bool,
 }
 
 impl Socket {
@@ -61,6 +62,7 @@ impl Socket {
             relay_compression: false,
             work_counter: None,
             control_heartbeat_secs: None,
+            p2p_traffic_checkpoint: false,
         }
     }
 
@@ -72,6 +74,16 @@ impl Socket {
     /// 网关认证握手确认的主动心跳间隔。
     pub fn control_heartbeat_secs(&self) -> Option<u16> {
         self.control_heartbeat_secs
+    }
+
+    pub(crate) fn with_p2p_traffic_checkpoint(mut self, enabled: bool) -> Self {
+        self.p2p_traffic_checkpoint = enabled;
+        self
+    }
+
+    /// 网关已确认访问端可以补报直连中途样本。
+    pub fn p2p_traffic_checkpoint(&self) -> bool {
+        self.p2p_traffic_checkpoint
     }
 
     /// 计数保持到票据对应套接字的最后一个收发方向释放。

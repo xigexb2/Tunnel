@@ -1,4 +1,4 @@
-//! 已提交直连的末次样本可以由原访问设备通过正式控制连接补报。
+//! 原访问设备可通过正式控制连接补报直连累计样本。
 
 use super::DirectTransfer;
 use crate::Database;
@@ -20,7 +20,7 @@ impl Database {
         access_id: Uuid,
         sampled_at_ms: i64,
         now_ms: i64,
-        counts: (i64, i64),
+        (up, down, final_sample): (i64, i64, bool),
     ) -> Result<bool> {
         let mut tx = self.begin_traffic_write().await?;
         let row: Option<(String, String, i64, i64)> = sqlx::query_as(&self.sql(
@@ -45,7 +45,7 @@ impl Database {
         };
         // 允许设备时钟偏差，但只能补入原直连建立至该次会话的最长授权期限。
         let sampled_at = sampled_at_ms.clamp(started_at, now_ms.min(limit).max(started_at));
-        self.record_direct_sample(&mut tx, &transfer, (sampled_at, counts.0, counts.1, true))
+        self.record_direct_sample(&mut tx, &transfer, (sampled_at, up, down, final_sample))
             .await?;
         tx.commit().await?;
         Ok(true)

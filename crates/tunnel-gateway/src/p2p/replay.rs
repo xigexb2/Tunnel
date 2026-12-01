@@ -15,13 +15,20 @@ pub(crate) async fn submit(
     (state, mut socket, device, expires): (&State, Socket, Device, i64),
     request: Request,
 ) -> Result<()> {
-    let (access_id, sampled_at_ms, up, down, provider_sample) = match request {
+    let (access_id, sampled_at_ms, up, down, sample) = match request {
         Request::P2pTrafficReplay {
             access_id,
             sampled_at_ms,
             bytes_up,
             bytes_down,
-        } if device.role == "visitor" => (access_id, sampled_at_ms, bytes_up, bytes_down, None),
+            checkpoint,
+        } if device.role == "visitor" => (
+            access_id,
+            sampled_at_ms,
+            bytes_up,
+            bytes_down,
+            Sample::Visitor(!checkpoint),
+        ),
         Request::P2pProviderReplay {
             access_id,
             sampled_at_ms,
@@ -33,7 +40,7 @@ pub(crate) async fn submit(
             sampled_at_ms,
             bytes_up,
             bytes_down,
-            Some(final_sample),
+            Sample::Provider(final_sample),
         ),
         _ => bail!("当前设备角色不允许提交该直连补报样本"),
     };
@@ -46,27 +53,30 @@ pub(crate) async fn submit(
         "待补报的直连流量样本无效"
     );
     let accepted = timeout(SIGNAL_TIMEOUT, async {
-        if let Some(final_sample) = provider_sample {
-            state
-                .db
-                .replay_direct_provider_audit(
-                    &device.id,
-                    access_id,
-                    (sampled_at_ms, now_ms()),
-                    (up as i64, down as i64, final_sample),
-                )
-                .await
-        } else {
-            state
-                .db
-                .replay_direct_traffic(
-                    &device.id,
-                    access_id,
-                    sampled_at_ms,
-                    now_ms(),
-                    (up as i64, down as i64),
-                )
-                .await
+        match sample {
+            Sample::Provider(final_sample) => {
+                state
+                    .db
+                    .replay_direct_provider_audit(
+                        &device.id,
+                        access_id,
+                        (sampled_at_ms, now_ms()),
+                        (up as i64, down as i64, final_sample),
+                    )
+                    .await
+            }
+            Sample::Visitor(final_sample) => {
+                state
+                    .db
+                    .replay_direct_traffic(
+                        &device.id,
+                        access_id,
+                        sampled_at_ms,
+                        now_ms(),
+                        (up as i64, down as i64, final_sample),
+                    )
+                    .await
+            }
         }
     })
     .await??;
@@ -76,4 +86,9 @@ pub(crate) async fn submit(
         Response::P2pTrafficReplayExpired
     };
     send(&mut socket, &response).await
+}
+
+enum Sample {
+    Visitor(bool),
+    Provider(bool),
 }

@@ -6,8 +6,8 @@ mod handshake;
 mod identity;
 mod lease;
 mod probe;
-mod provider_report;
 pub(super) mod report_queue;
+mod reporting;
 pub(super) mod reusable;
 mod stun;
 mod traffic;
@@ -206,7 +206,7 @@ pub(super) async fn provide(
         direct.replay = false;
         report_queue::grant(&mut direct.control)
             .await?
-            .map(|until| provider_report::Context::new(config, direct.access_id, until))
+            .map(|until| reporting::Context::provider(config, direct.access_id, until))
     } else {
         None
     };
@@ -271,7 +271,7 @@ impl Direct {
         self,
         mut tcp: TcpStream,
         config: Option<&Config>,
-        provider_report: Option<provider_report::Context<'_>>,
+        mut local_report: Option<reporting::Context<'_>>,
     ) -> Result<()> {
         let Direct {
             access_id,
@@ -290,7 +290,6 @@ impl Direct {
         let guard = lease.guard();
         let counters = traffic::Counts::default();
         let sending = (report && !provider).then_some(&counters);
-        let mut replay_until = None;
         let result = async {
             if select_path {
                 // 此时当前连接已经选择直连，确认过程超时也不会开启中继。
@@ -302,14 +301,22 @@ impl Direct {
                 .context("向网关确认直连超时")??;
             }
             if replay {
-                replay_until = report_queue::grant(&mut control).await?;
+                let until = report_queue::grant(&mut control).await?;
+                local_report = config.zip(until).map(|(config, until)| {
+                    reporting::Context::visitor(
+                        config,
+                        access_id,
+                        until,
+                        control.p2p_traffic_checkpoint(),
+                    )
+                });
             }
             let signal = traffic::signal(&mut control, &mut lease, sending);
             tokio::pin!(signal);
             tokio::select! {
                 biased;
                 result = &mut signal => result,
-                () = provider_report::checkpoint(provider_report.as_ref(), &counters) => unreachable!(),
+                () = reporting::checkpoint(local_report.as_ref(), &counters) => unreachable!(),
                 result = async {
                     let mut tcp = guard.wrap(&mut tcp);
                     let mut stream = guard.wrap(&mut stream);
@@ -344,20 +351,9 @@ impl Direct {
             }
         }
         .await;
-        let provider_sample = provider_report::persist(
-            provider_report.as_ref(),
-            counters.snapshot(),
-            result.is_ok(),
-        )
-        .await;
+        let counts = counters.snapshot();
+        let queued = reporting::persist(local_report.as_ref(), counts, result.is_ok()).await;
         if result.is_ok() && report {
-            let counts = counters.snapshot();
-            let queued = match config.zip(replay_until) {
-                Some((config, until)) => {
-                    report_queue::persist(config, access_id, until, counts).await
-                }
-                None => provider_sample,
-            };
             match traffic::finish(&mut control, counts).await {
                 Ok(()) => report_queue::acknowledge(queued).await,
                 Err(error) => tracing::debug!(%error, "XTCP 末次流量未确认"),
