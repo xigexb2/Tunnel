@@ -39,7 +39,7 @@ export type Report = {
   collection?: TrafficCollection | null
   rows: ReportRow[]
 }
-export type AuditCategory = 'login' | 'connection' | 'operation'
+export type AuditCategory = 'login' | 'connection' | 'operation' | 'notification'
 export type AuditRow = {
   happened_at: number
   id: string

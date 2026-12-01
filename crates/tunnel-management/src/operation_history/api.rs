@@ -70,7 +70,7 @@ async fn audit(
     let account = auth(&state, &headers, Permission::Read).await?;
     if !matches!(
         query.category.as_str(),
-        "login" | "connection" | "operation"
+        "login" | "connection" | "operation" | "notification"
     ) || query.before.is_some() != query.cursor.is_some()
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "无效的审计类别或游标"));

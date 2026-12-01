@@ -6,6 +6,7 @@ const categories = [
   { label: '登录记录', value: 'login' },
   { label: '设备连接', value: 'connection' },
   { label: '管理操作', value: 'operation' },
+  { label: '通知记录', value: 'notification' },
 ]
 const actionNames: Record<string, string> = {
   success: '登录成功', failure: '登录失败', connect: '建立连接', disconnect: '断开连接',
@@ -21,6 +22,7 @@ const actionNames: Record<string, string> = {
   device_enabled: '恢复设备接入', device_disabled: '暂停设备接入',
   mapping_creation_delegate: '委托新建映射', mapping_creation_revoke: '撤销映射委托',
   mapping_delegate: '委托映射配置', mapping_reclaim: '收回映射配置', mapping_local_publish: '提供端发布映射',
+  recovered: '数据库恢复',
 }
 const reasons: Record<string, string> = {
   authenticated: '认证通过', invalid_credentials: '认证失败', rate_limited: '已限频',
@@ -28,6 +30,7 @@ const reasons: Record<string, string> = {
   service_stopped: '服务停止', certificate_expired: '证书过期', connection_error: '连接异常',
   saved: '已保存', succeeded: '已完成', success: '成功', failed: '失败',
   enabled: '已启用', disabled: '已停用',
+  non_persistent_notification_attempted: '已尝试发送非持久化通知',
 }
 const selected = ref<AuditCategory>('login')
 const displayed = ref<AuditCategory>('login')

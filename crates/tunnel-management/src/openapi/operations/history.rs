@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 
 pub(super) fn register(document: &mut Value) {
     let integer = json!({"type":"integer","format":"int64"});
-    let audit_category = json!({"enum":["login","connection","operation"]});
+    let audit_category =
+        json!({"type":"string","enum":["login","connection","operation","notification"]});
     let device = path_uuid("device");
     let mut download = Access::Read.operation(
         "downloadDeviceLogs",
