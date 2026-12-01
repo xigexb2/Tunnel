@@ -10,6 +10,7 @@ use std::{
 use tunnel_session as state;
 
 mod bootstrap;
+pub(crate) use bootstrap::verify_recovery_material;
 mod gateway_ha;
 mod generation;
 mod hooks;

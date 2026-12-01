@@ -25,6 +25,11 @@ pub(crate) struct RecoveryArgs {
 enum Command {
     /// 查看恢复编号、阶段及旧网关隔离时间
     Status,
+    /// 校验托管备份的数据库结构以及同一恢复点的安全材料
+    Verify {
+        #[arg(long)]
+        recovery_id: String,
+    },
     /// 确认旧网关和入口已隔离，废止旧报名邀请并阻止普通服务启动
     Enter {
         #[arg(long)]
@@ -63,11 +68,32 @@ enum Command {
 }
 
 pub(crate) async fn recover(args: RecoveryArgs) -> Result<()> {
-    let writable = !matches!(args.command, Command::Status | Command::Devices { .. });
+    let writable = !matches!(
+        args.command,
+        Command::Status | Command::Verify { .. } | Command::Devices { .. }
+    );
+    let data = args.database.data.clone();
     let location = Location::resolve(args.database, writable).await?;
     let database = location.endpoint();
     let value = match args.command {
         Command::Status => json!(recovery::status(database).await?),
+        Command::Verify { recovery_id } => {
+            let recovery_id = recovery_id.parse().context("恢复编号无效")?;
+            recovery::verify_managed(database, recovery_id, |binding| async {
+                let digest = binding
+                    .material_digest
+                    .context("恢复点未完成托管材料登记")?;
+                crate::run::verify_recovery_material(
+                    &data,
+                    binding.installation_id,
+                    binding.database_nonce,
+                    digest,
+                )
+                .await
+            })
+            .await?;
+            json!({"recovery_id": recovery_id, "verified": true, "materials": "managed"})
+        }
         Command::Enter { confirm_isolation } => {
             require_isolation(confirm_isolation)?;
             json!(recovery::enter(database).await?)

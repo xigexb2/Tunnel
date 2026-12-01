@@ -18,6 +18,17 @@ mod transport_token;
 
 const GENERATIONS: &str = "generations";
 
+pub(super) fn published_generation(volume: &Path, digest: &str) -> Result<Option<PathBuf>> {
+    ensure!(valid_digest(digest.as_bytes()), "数据库登记的材料代次无效");
+    let generations = volume.join(GENERATIONS);
+    if !exists(&generations)? {
+        return Ok(None);
+    }
+    ensure_private_directory(&generations)?;
+    let path = generations.join(digest);
+    Ok(exists(&path)?.then_some(path))
+}
+
 pub(in crate::run) struct Publisher {
     volume: PathBuf,
     installation: String,
@@ -69,14 +80,7 @@ impl ManagedMaterialPublisher for Publisher {
 
 impl ManagedDirectory {
     pub(super) fn published_generation(&self, digest: &str) -> Result<Option<PathBuf>> {
-        ensure!(valid_digest(digest.as_bytes()), "数据库登记的材料代次无效");
-        let generations = self.path.join(GENERATIONS);
-        if !exists(&generations)? {
-            return Ok(None);
-        }
-        ensure_private_directory(&generations)?;
-        let path = generations.join(digest);
-        Ok(exists(&path)?.then_some(path))
+        published_generation(&self.path, digest)
     }
 
     fn publish_generation(

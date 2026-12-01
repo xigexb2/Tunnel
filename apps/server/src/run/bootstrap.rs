@@ -17,6 +17,32 @@ use directory::{ManagedDirectory, Publisher};
 
 const EXTERNAL_INSTALLATION: &str = "external";
 
+/// 使用恢复点登记的信息检查托管材料，不执行首次部署或选择新代次。
+pub(crate) async fn verify_recovery_material(
+    data: &Path,
+    installation_id: String,
+    database_nonce: String,
+    digest: String,
+) -> Result<()> {
+    let path = data.join("managed");
+    let materials = tokio::task::spawn_blocking(move || {
+        directory::verify_recovery(&path, &installation_id, &database_nonce, &digest)
+    })
+    .await??;
+    let token = materials.transport_token().await?;
+    let cipher = NotificationCipher::from_keyring(&materials.path.join("notification-keys.json"))?;
+    let enroll = materials.enrollment_root.is_some();
+    let _ = DeploymentSecurity::load(
+        materials.path.join("pki"),
+        token,
+        Some(cipher),
+        None,
+        materials.enrollment_root,
+        enroll,
+    )?;
+    Ok(())
+}
+
 #[derive(Args, Clone)]
 pub(super) struct BootstrapArgs {
     /// 外部签发 CA 目录，使用时须同时提供外部通信口令

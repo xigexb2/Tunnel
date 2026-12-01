@@ -56,6 +56,31 @@ pub(super) struct ManagedDirectory {
     _lock: File,
 }
 
+pub(super) fn verify_recovery(
+    path: &Path,
+    installation: &str,
+    database: &str,
+    digest: &str,
+) -> Result<ManagedMaterials> {
+    ensure_private_directory(path).context("读取恢复数据卷的托管安全目录")?;
+    ensure!(
+        load_installation(&path.join(INSTALLATION))? == installation,
+        "数据库与数据卷实例标识不一致，请恢复原数据卷"
+    );
+    ensure!(
+        load_installation(&path.join(DATABASE_BINDING))? == database,
+        "数据卷绑定到其他数据库，请检查数据库连接和数据卷"
+    );
+    let materials =
+        generation::published_generation(path, digest)?.unwrap_or_else(|| path.join(MATERIALS));
+    let materials = read_materials(&materials).context("校验恢复数据卷材料")?;
+    ensure!(
+        materials.digest == digest,
+        "托管安全材料与数据库登记不一致，请恢复同一代次"
+    );
+    Ok(materials)
+}
+
 impl ManagedDirectory {
     /// 已登记数据库只接收原目录，首次启动则建立独立目录和随机实例标识
     pub(super) fn open(path: PathBuf, expected: Option<&str>) -> Result<Self> {

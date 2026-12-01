@@ -6,10 +6,11 @@ mod reset;
 pub use lifecycle::enter;
 
 use super::{LockedConnection, open};
-use crate::{Backend, row, transfer::Endpoint};
+use crate::{Backend, managed_bootstrap::BootstrapBinding, row, transfer::Endpoint};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use sqlx::{Any, AnyConnection, Connection, Row, SqliteConnection, Transaction};
+use sqlx::{Any, AnyConnection, Connection, Row, SqliteConnection, Transaction, ValueRef};
+use std::future::Future;
 use tunnel_pki as pki;
 use uuid::Uuid;
 
@@ -126,6 +127,38 @@ pub(super) async fn read_state(connection: &mut AnyConnection) -> Result<Option<
 
 pub async fn status(endpoint: Endpoint<'_>) -> Result<Option<RecoveryState>> {
     Ok(super::inspect(endpoint).await?.secure_recovery)
+}
+
+/// 持恢复排他权核对登记代次与调用方提供的托管材料。
+pub async fn verify_managed<F>(
+    endpoint: Endpoint<'_>,
+    recovery_id: Uuid,
+    verify: impl FnOnce(BootstrapBinding) -> F,
+) -> Result<()>
+where
+    F: Future<Output = Result<()>>,
+{
+    let (mut locked, _) = active(endpoint, recovery_id).await?;
+    let record = sqlx::query(
+        "SELECT installation_id,database_nonce,material_digest FROM managed_bootstrap WHERE id=1",
+    )
+    .fetch_optional(&mut locked.connection)
+    .await?
+    .context("恢复点没有托管部署登记")?;
+    let installation_id = row::utf8(&record, "installation_id")?;
+    ensure!(installation_id != "external", "恢复点采用外部部署材料");
+    let binding = BootstrapBinding {
+        installation_id,
+        database_nonce: row::utf8(&record, "database_nonce")?,
+        material_digest: if record.try_get_raw("material_digest")?.is_null() {
+            None
+        } else {
+            Some(row::utf8(&record, "material_digest")?)
+        },
+    };
+    verify(binding).await?;
+    locked.connection.close().await?;
+    Ok(())
 }
 
 pub async fn devices(
