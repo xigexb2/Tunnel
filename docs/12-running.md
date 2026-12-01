@@ -6,6 +6,7 @@
 
 | 操作 | 章节 |
 | --- | --- |
+| 部署入口 | [Nginx 管理入口](#nginx-管理入口) · [Tunnel 公网业务入口](#httphttps-和-tcpmux-公共入口) |
 | 注册设备、选择工作中继 | [设备注册](#设备注册与第一条映射) · [中继配置](#独立入口与中继传输) |
 | 私有访问和公网入口 | [私有访问](#stcpsudp-与-xtcp-私有访问) · [原生端口](#原生-tcp-和-udp-端口) · [安全组](#安全组与入口防火墙规则) |
 | 维护实例 | [数据库与账号](#数据库与账号) · [容器构建](#容器构建) · [证书与凭据轮换](#证书与凭据轮换) |
@@ -150,11 +151,23 @@ XTCP 直连需要服务端启用 UDP 探测，例如 `--p2p-probe 127.0.0.1:7004
 
 同网或拥有多出口的设备还可设置 `XIGEXB_P2P_ASSISTED_ADDRESS` 为可达的本机 IP，端口取自本次 UDP 套接字。网关通过 `XIGEXB_P2P_ASSISTED_FILE` 在启动时加载 UTF-8 JSON，内容为设备 ID 到已批准 IP 列表的映射，如 `{"设备UUID":["192.168.50.20"]}`，请用实际设备 UUID 替换键。每端最多发布一条 STUN 结果和一条辅助地址。双方都支持附加候选时才交换，QUIC 仍须通过本次访问的双向证书验证。不同出口或限制严格的 NAT 仍可能使用中继。网关使用部署根签署的当前中间 CA，为双方签发绑定访问 ID、设备和角色的短期证书。双方经认证信令获得本次会话的签发链和对端叶证书指纹。未协商这种签发方式的访问经已授权中继。
 
-支持签名租约的双方校验网关签发的绝对期限和单调序号。双方的样本分别记录，访问端统计用于直连报表，提供端独立对账。提供端可在重连后补报已落盘水位，异常退出只有部分样本时，对账显示缺少提供端末次样本。
+支持签名租约的双方校验网关签发的绝对期限和单调序号。访问端用于直连报表，提供端独立对账。已协商检查点的设备每 15 秒保存有变化的累计水位，重连后可补报已落盘样本。网关按授权访问和累计水位去重。异常退出后可能缺少最后一份持久化样本之后的数据，对账保留未结算状态。
 
 ## HTTP、HTTPS 和 TCPMUX 公共入口
 
-按需在 `server run` 添加对应的监听参数。以下示例使用回环地址，外部部署应将入口绑定到业务网络并发布对应端口。
+Tunnel 直接监听穿透业务端口。明文入口接收 HTTP/1.1、HTTP/2 prior knowledge 和 WS。HTTPS 入口直接加载业务证书，通过 ALPN 协商 HTTP/1.1 或 HTTP/2，也处理 WSS 升级。HTTP/3 由 Tunnel 在 UDP 上通过 QUIC 接收。以下配置可加入 `server.yml`，请使用实际业务地址和证书路径。
+
+```yaml
+http_proxy: "0.0.0.0:8080"
+https_terminate: "0.0.0.0:8444"
+https_http3: "0.0.0.0:8444"
+https_identity_chain_pem: cert/business-fullchain.pem
+https_identity_key_pem: cert/business-privkey.pem
+```
+
+此例将 TCP 和 UDP 的 `8444` 分配给业务。HTTPS 客户端可经 `Alt-Svc` 发现同端口的 HTTP/3。按部署分配给 Nginx 和 Tunnel 不同的 TCP 地址或端口，同一宿主机上的同一个 TCP 监听地址只由一个进程占用。
+
+也可以按需通过 `server run` 的命令行配置各监听。以下为回环测试示例。
 
 ```powershell
 --http-proxy 127.0.0.1:8080 --https-proxy 127.0.0.1:9443 --tcpmux-proxy 127.0.0.1:1337
@@ -233,6 +246,8 @@ HTTP、HTTPS 终止、HTTPS 透传和 TCPMUX 路由可在表单中配置最多 8
 在映射或公网路由中绑定本账号的安全组。HTTP、HTTPS 终止、HTTPS 透传、TCPMUX、原生 TCP/UDP 和设备业务入口按实际接入协议与监听端口判定。可用“命中预览”输入来源 IP、协议和入口端口确认结果。
 
 安全组存在绑定时，编辑停用和删除操作会返回冲突。通过安全组列表的停用操作预览受影响的入口并确认，系统会保留绑定、拒绝这些入口的新连接，并发起对存量会话的撤权。预览后规则或绑定发生变化时需要重新确认。重新启用后按规则处理新连接。更换安全组或解除绑定需单独确认，解除绑定会撤去该安全组的来源限制。失联的 XTCP 直连按其授权租约收敛。
+
+要一次更换全部关联入口，在源安全组选择“批量换绑”，核对入口列表并选中启用的目标组。直接调用 API 时，向 `POST /api/v1/security-groups/{id}/replace` 提交影响预览中的 `source_revision`、目标组 ID `target_id` 和目标组的 `target_revision`。任一确认版本失效会返回 HTTP 409，原绑定仍生效。换绑成功后网关向列出的入口发出存量连接撤销信号，新连接由目标组判定。
 
 直接调用管理 API 编辑安全组时，从列表读取该组的 `revision`，在保存时传入 `expected_revision`。替换已有绑定或解除绑定时传入 `previous_group_id`。控制台同时提交新旧组的规则版本，避免在规则变化后应用旧确认。停用整组继续使用影响预览返回的 `revision`。
 
@@ -485,7 +500,7 @@ unset XIGEXB_ADMIN_PASSWORD
 
 在宿主机打开 `http://127.0.0.1:8443`，用 `admin` 和初始密码登录。登录成功后可执行 `docker compose up -d --force-recreate` 清除容器环境中的初始密码。保留同一个 Compose 项目及其数据卷，重建后继续使用现有密码。接入外部数据库时配置 `XIGEXB_DATABASE=postgres` 或 `mysql`，并提供 `XIGEXB_DATABASE_URL`。
 
-远程访问通过部署主机上的受信 HTTPS 反向代理，后端仍指向回环管理入口。二进制使用 `--admin-secure-cookie`，Compose 设置 `XIGEXB_ADMIN_SECURE_COOKIE=true`，使登录及退出响应都携带 `Secure`。将反向代理设为控制台唯一的远程入口，并在外部 URL 使用 HTTPS。
+远程管理访问使用部署主机上的 Nginx，后端连接回环管理入口。 [Nginx 管理入口](#nginx-管理入口)
 
 ```sh
 docker build --target server -t xigexb-tunnels .
@@ -495,6 +510,14 @@ docker build --target client -t xigexb-tunnelc .
 构建主机无法拉取构建镜像时，可用 `Dockerfile.runtime` 打包预编译产物。构建上下文包含与运行平台匹配的静态 `server`、`client` 和前端 `console/`。使用 `install -d -m 0700 state/data` 准备服务端的空数据目录，镜像会将其归属设置为 UID/GID 10001。
 
 客户端原生构建覆盖 Windows x64、Linux x64 和 ARM64、macOS Intel 和 Apple Silicon。仓库的客户端构建工作流在对应平台编译并检查入口。
+
+## Nginx 管理入口
+
+Tunnel 管理监听保持 `127.0.0.1:8443`。浏览器使用 Nginx 上的 HTTPS 管理域名，Nginx 同机代理到回环地址。运行二进制时启用 `--admin-secure-cookie`，也可以在 `server.yml` 设置 `admin_secure_cookie: true`。Compose 可设置 `XIGEXB_ADMIN_SECURE_COOKIE=true`。登录和退出响应的会话 Cookie 均携带 `Secure`。
+
+Nginx 示例在 `443/TCP` 加载管理域名的证书，保留 WebSocket 的 Upgrade，关闭管理状态和设备日志 SSE 的响应缓冲。浏览器重连游标和项目请求头随请求转发。示例可放在 Nginx `http` 块内包含的配置目录。 [Nginx 配置示例](../examples/nginx-console.conf)
+
+公网业务域名及其证书由 Tunnel 的独立业务端口处理。设备控制、注册和工作中继仍使用各自的设备入口及双向认证。 [Tunnel 公网业务入口](#httphttps-和-tcpmux-公共入口)
 
 ## 证书与凭据轮换
 
