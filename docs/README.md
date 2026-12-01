@@ -4,7 +4,8 @@
 
 | 入口 | 适用场景 |
 | --- | --- |
-| [快速开始](quickstart.md) | 构建程序，初始化本机 SQLite 与管理员，启动 Web 管理台 |
+| [部署指南](../deploy/README.md) | 用 GitHub Release 程序或 Docker Hub 镜像启动服务端、登录管理台并接入客户端 |
+| [从源码快速开始](quickstart.md) | 在开发机上构建程序并运行本机管理台 |
 | [运行指南](12-running.md) | 注册设备，配置映射，使用容器、告警、证书轮换和日志 |
 | [运行参考](runtime-reference.md) | 查找服务端与客户端命令、默认监听、认证方式和源码入口 |
 | [虚拟网络](virtual-network.md) | 将两台客户端的 TUN 接口通过已授权的 STCP 映射连接 |

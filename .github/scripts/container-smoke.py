@@ -21,10 +21,6 @@ from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_ope
 from smoke_pki import create_seed
 
 
-SEED_TARGET = "/run/xigexb/bootstrap-pki"
-SEED_FILES = ("root.pem", "issuer.pem", "issuer.key")
-
-
 def command(*args, env=None):
     result = run(args, capture_output=True, text=True, env=env, timeout=90)
     if result.returncode:
@@ -66,7 +62,7 @@ def check_image(root, arch, role, image, emulator):
             verify_state_directory(container)
     finally:
         command("docker", "rm", container)
-    header = command("readelf", "-h", str(binary))
+    header = command("readelf", "-h", str(binary), env={**os.environ, "LC_ALL": "C"})
     machine = {"amd64": "Advanced Micro Devices X86-64", "arm64": "AArch64"}[arch]
     assert re.search(rf"Machine:\s+{re.escape(machine)}$", header, re.MULTILINE)
     assert "INTERP" not in command("readelf", "-Wl", str(binary))
@@ -133,20 +129,32 @@ def emulator_override(root, arch, emulator):
     return ["-f", str(override)]
 
 
-def initial_compose(root, compose, base, emulator):
+def deployment_config(root, emulator, ports, password):
     server_command = [root / "server"]
     if emulator:
         server_command.insert(0, emulator)
-    seed = create_seed(root, server_command)
-    # 测试容器保留生产 UID，仅在首次运行时加入宿主测试用户组
+    config = root / "config"
+    config.mkdir(mode=0o750)
+    seed = config / "pki"
+    create_seed(root, server_command).rename(seed)
+    secrets_dir = config / "secrets"
+    secrets_dir.mkdir(mode=0o750)
+    password_file = secrets_dir / "admin-password"
+    password_file.write_text(password, encoding="utf-8")
+    # CI 将测试用户组加入生产 UID 的补充组，仅开放测试配置的读取权限。
     seed.chmod(0o750)
-    for item in seed.iterdir():
-        item.chmod(0o640)
-    permissions = root / "compose-seed-group.json"
-    permissions.write_text(json.dumps({"services": {"server": {
-        "group_add": [str(os.getgid())],
-    }}}), encoding="utf-8")
-    return [*compose, "-f", str(base.with_name("compose.pki.yaml")), "-f", str(permissions)], seed
+    for path in (*seed.iterdir(), password_file):
+        path.chmod(0o640)
+    source = Path(__file__).resolve().parents[2] / "deploy" / "server.yml"
+    template = source.read_text(encoding="utf-8")
+    settings = {"host": "127.0.0.1"}
+    settings.update({name.lower(): f"127.0.0.1:{port}" for name, port in ports.items()})
+    lines = []
+    for line in template.splitlines():
+        key = line.partition(":")[0]
+        lines.append(f'{key}: "{settings[key]}"' if key in settings else line)
+    (config / "server.yml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return config, seed, password_file
 
 
 def verify_deployment(root, arch, server, emulator):
@@ -155,15 +163,19 @@ def verify_deployment(root, arch, server, emulator):
     compose = [*compose_executable(), "-p", project, "-f", str(compose_file)]
     if emulator:
         compose.extend(emulator_override(root, arch, emulator))
-    first_compose, seed = initial_compose(root, compose, compose_file, emulator)
+    permissions = root / "compose-test-group.json"
+    permissions.write_text(json.dumps({"services": {"server": {
+        "group_add": [str(os.getgid())],
+    }}}), encoding="utf-8")
+    compose.extend(["-f", str(permissions), "--profile", "server"])
     ports = reserve_loopback_ports()
     password = secrets.token_urlsafe(24)
-    env = {key: value for key, value in os.environ.items() if not key.startswith("XIGEXB_")}
-    env.update(XIGEXB_DATABASE="sqlite", XIGEXB_SERVER_IMAGE=server, XIGEXB_ADMIN_PASSWORD=password)
-    env.update({f"XIGEXB_{name}_ADDR": f"127.0.0.1:{port}" for name, port in ports.items()})
+    config, seed, password_file = deployment_config(root, emulator, ports, password)
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("XIGEXB_", "TUNNEL_"))}
+    env.update(TUNNEL_SERVER_IMAGE=server, TUNNEL_SERVER_CONFIG_DIR=str(config))
 
-    def start(configuration, *options):
-        command(*configuration, "up", "-d", "--no-build", *options, env=env)
+    def start(*options):
+        command(*compose, "up", "-d", "--pull", "never", *options, "server", env=env)
         verify_console(ports["ADMIN"], password)
 
     def root_certificate(configuration, name):
@@ -171,25 +183,19 @@ def verify_deployment(root, arch, server, emulator):
         command(*configuration, "cp", "server:/opt/xigexb/data/managed/materials/pki/root.pem", str(output), env=env)
         return output.read_bytes()
 
-    def seed_mounts(configuration):
-        container = command(*configuration, "ps", "-q", "server", env=env).strip()
-        inspect = command("docker", "inspect", "--format", "{{json .Mounts}}", container)
-        return [item for item in json.loads(inspect) if item["Destination"].startswith(SEED_TARGET)]
-
     try:
-        env["XIGEXB_MANAGED_PKI_SEED_DIR"] = str(seed)
-        start(first_compose)
-        mounts = {(item["Source"], item["Destination"], item["RW"]) for item in seed_mounts(first_compose)}
-        expected = {(str(seed / name), f"{SEED_TARGET}/{name}", False) for name in SEED_FILES}
-        assert mounts == expected, "首次安装只读挂载的材料与预期不一致"
-        initial_ca = root_certificate(first_compose, "initial-ca.pem")
+        start()
+        container = command(*compose, "ps", "-q", "server", env=env).strip()
+        mounts = json.loads(command("docker", "inspect", "--format", "{{json .Mounts}}", container))
+        mount, = [item for item in mounts if item["Destination"] == "/run/xigexb"]
+        assert (mount["Source"], mount["RW"]) == (str(config), False), "部署配置须只读挂载"
+        initial_ca = root_certificate(compose, "initial-ca.pem")
         assert initial_ca == (root / "offline-root/root.pem").read_bytes(), "运行根证书与部署方的根证书不一致"
-        del env["XIGEXB_ADMIN_PASSWORD"]
-        del env["XIGEXB_MANAGED_PKI_SEED_DIR"]
-        start(compose, "--force-recreate")
-        assert not seed_mounts(compose), "重建后仍挂载首次安装的种子目录"
+        seed.rename(root / "imported-pki")
+        password_file.unlink()
+        start("--force-recreate")
         assert root_certificate(compose, "restored-ca.pem") == initial_ca, "重建后根证书发生变化"
-        print("Compose 使用用户根 CA 和只读种子首次启动，移除挂载重建后保留账号和根证书", flush=True)
+        print("同一 Compose 配置完成首次登录，移除导入材料后重建仍保留账号和根证书", flush=True)
     finally:
         command(*compose, "down", "--volumes", env=env)
 

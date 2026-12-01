@@ -92,7 +92,7 @@ cargo run --locked --quiet -p server -- export-openapi | pnpm --dir web/console 
 
 ## 数据库和运行状态
 
-SQLite 为默认数据库，`--data` 默认指向 `data`。PostgreSQL 和 MySQL 通过 `--database` 选择并从 `XIGEXB_DATABASE_URL` 读取连接字符串。数据库打开时检查 `tunnel_schema_versions` 并执行制品内置的迁移。管理与业务入口在启动校验完成后提供服务。 [数据库入口](../apps/server/src/main.rs) · [数据库升级](../crates/tunnel-storage/src/upgrade.rs)
+SQLite 为默认数据库，`--data` 默认指向 `data`。PostgreSQL 和 MySQL 通过 `--database` 选择并从 `TUNNEL_DATABASE_URL` 读取连接字符串。数据库打开时检查 `tunnel_schema_versions` 并执行制品内置的迁移。管理与业务入口在启动校验完成后提供服务。 [数据库入口](../apps/server/src/main.rs) · [数据库升级](../crates/tunnel-storage/src/upgrade.rs)
 
 SQLite 的迁移锁和运行锁位于数据目录，部署文件系统须支持文件锁。PostgreSQL 与 MySQL 的锁与数据库连接同寿命，客户端连接需要保持会话。MySQL 每个库提供 32 个运行连接锁槽，每个服务实例的连接池上限为 8。 [升级锁](../crates/tunnel-storage/src/upgrade/fence.rs)
 

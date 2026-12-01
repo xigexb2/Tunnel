@@ -2,19 +2,19 @@
 
 本文记录当前版本的运行命令、部署模式和恢复步骤。完整交付目标见 [部署、升级与运维方案](13-deployment-and-operations.md)。
 
-首次构建和本机登录按 [快速开始](quickstart.md) 完成。默认监听、CLI 和认证方式见 [运行参考](runtime-reference.md)。
+首次部署使用 GitHub Release 二进制或 Docker Hub 镜像。开发机也可从源码构建。 [部署指南](../deploy/README.md) · [源码快速开始](quickstart.md) · [运行参考](runtime-reference.md)
 
 | 操作 | 章节 |
 | --- | --- |
-| 部署入口 | [Nginx 管理入口](#nginx-管理入口) · [Tunnel 公网业务入口](#httphttps-和-tcpmux-公共入口) |
+| 部署入口 | [原生和 Docker Compose 部署](../deploy/README.md) · [Nginx 管理入口](#nginx-管理入口) · [Tunnel 公网业务入口](#httphttps-和-tcpmux-公共入口) |
 | 注册设备、选择工作中继 | [设备注册](#设备注册与第一条映射) · [中继配置](#独立入口与中继传输) |
 | 私有访问和公网入口 | [私有访问](#stcpsudp-与-xtcp-私有访问) · [原生端口](#原生-tcp-和-udp-端口) · [安全组](#安全组与入口防火墙规则) |
-| 维护实例 | [数据库与账号](#数据库与账号) · [容器构建](#容器构建) · [证书与凭据轮换](#证书与凭据轮换) |
+| 维护实例 | [数据库与账号](#数据库与账号) · [证书与凭据轮换](#证书与凭据轮换) |
 | 观察运行状态 | [告警与通知](#告警与通知) · [文件日志](#文件日志) · [Prometheus 指标](#prometheus-指标) |
 
 ## 设备注册与第一条映射
 
-本节接续快速开始。先在离线环境准备独立报名根 CA。首次安装可将其公开证书放在签发材料目录的 `enrollment-root.pem`。也可在启用报名时通过 `--enrollment-client-ca` 指定该公开证书。停止本机服务后增加报名监听参数。
+本节以从源码快速开始的本机环境为例。已部署的服务端可在 `server.yml` 使用相同选项启用报名。先在离线环境准备独立报名根 CA。首次安装可将其公开证书放在签发材料目录的 `enrollment-root.pem`。也可在启用报名时通过 `--enrollment-client-ca` 指定该公开证书。停止本机服务后增加报名监听参数。
 
 ```powershell
 .\target\release\server.exe run --data .\data --host 127.0.0.1 --enroll 127.0.0.1:8992 --enrollment-client-ca .\enrollment-root.pem
@@ -311,7 +311,7 @@ XTCP 使用访问端信令连接的对端 IP 和设备业务监听端口判定�
 | 数据库 | 启动方式 |
 | --- | --- |
 | SQLite | 默认，`--data` 指定目录。自动创建 `state.db`，WAL、短事务、外键和 5 秒锁等待 |
-| PostgreSQL | `init-admin` 与 `run` 均加 `--database postgres`，设置环境变量 `XIGEXB_DATABASE_URL` 为 PostgreSQL 连接字符串 |
+| PostgreSQL | `init-admin` 与 `run` 均加 `--database postgres`，设置环境变量 `TUNNEL_DATABASE_URL` 为 PostgreSQL 连接字符串 |
 | MySQL | `init-admin` 与 `run` 均加 `--database mysql`，设置同名环境变量为 MySQL 连接字符串 |
 
 首次部署 PostgreSQL 或 MySQL 时，请创建专用数据库，并授予服务端使用的数据库账号建表和写入权限。
@@ -347,7 +347,7 @@ XTCP 报表区分服务端计量、有端点数据、部分上报和未收到数
 1. 排空业务并停止 Tunnel 服务及自动拉起机制。在同一停机窗口保存数据库、`--data` 数据目录、已启用的流量日志目录和部署所需的外部密钥材料。离线根按原有权限单独归档。在备份清单记下数据库引擎版本、服务端版本、备份时间和配套数据卷。把备份之后发生的吊销、邀请撤销和授权变更保存在独立的运维记录中。
 2. SQLite 可在停机窗口执行 `server backup-sqlite --data ./data --output ./backup/state.db`，快照通过完整性检查后才发布，目标目录须支持同目录硬链接。PostgreSQL 可使用 `pg_dump --format=custom` 和 `pg_restore`。MySQL 使用受控在线备份工具的原生备份包，或停库后按数据库引擎文档恢复存储快照。外部数据库的账号、对象归属及写权限按目标实例准备。托管部署需要同一恢复点的数据库和数据卷，外部部署需要原 PKI、通信口令及对应的通知包装密钥。
 3. 历史制品首次迁入带版本门槛的实例时，SQLite 切换到独立服务账号并收紧恢复卷权限。PostgreSQL 停用旧登录角色并终止其活动会话。MySQL 锁定旧账号、回收旧写权限并终止其活动会话。部署前检查旧账号已无写入路径。
-4. 将备份还原到隔离目标。使用目标制品执行 `server inspect-database --database sqlite --data ./restore` 核对台账和结构。PostgreSQL 或 MySQL 使用相应的 `--database`，并通过 `XIGEXB_DATABASE_URL` 指向隔离库。SQLite 原生备份带恢复围栏。外部引擎备份和历史 SQLite 备份在启动前须先进入恢复围栏。
+4. 将备份还原到隔离目标。使用目标制品执行 `server inspect-database --database sqlite --data ./restore` 核对台账和结构。PostgreSQL 或 MySQL 使用相应的 `--database`，并通过 `TUNNEL_DATABASE_URL` 指向隔离库。SQLite 原生备份带恢复围栏。外部引擎备份和历史 SQLite 备份在启动前须先进入恢复围栏。
 5. 用 `server secure-recovery --data ./restore enter --confirm-isolation` 进入恢复，记录结果中的 `recovery_id`。确认旧网关和入口已隔离。命令会废止保存在备份中的邀请。用 `server secure-recovery --data ./restore devices --recovery-id <编号>` 核对设备。
 6. 用 `reset --recovery-id <编号> --admin-password-file <文件>` 设置新管理员密码并废止旧凭据、会话和授权。已有映射和公网路由保留配置并停用。为重新核验的设备执行 `invite --recovery-id <编号> --device <设备编号> --output <新文件>`。邀请有效期为 10 分钟。尚未获得新证书且未被停用或吊销的设备，可以在后续停机窗口为其重签邀请。
 7. 用 `finish --recovery-id <编号> --confirm-isolation` 完成恢复围栏检查。隔离后至少等待 30 秒，使旧直连授权收敛。启动服务后以新管理员密码登录，让核验过的设备用邀请重新报名。在管理台核对并恢复所需账号、授权、映射和通知渠道，再开放外部入口。 [证书恢复约束](08-certificates-and-security.md)
@@ -356,7 +356,7 @@ XTCP 报表区分服务端计量、有端点数据、部分上报和未收到数
 
 ### PostgreSQL 与 MySQL 主备网关
 
-两个候选网关连接同一套 PostgreSQL 或 MySQL，由写库授予单一活动租约。两台的 `server.yml` 都将 `database` 配为 `postgres` 或 `mysql`，并通过 `XIGEXB_DATABASE_URL` 指向同一个写入地址。每台设置不同的 `gateway_node_id`，也可通过 `--gateway-node-id` 或 `XIGEXB_GATEWAY_NODE_ID` 设置。网关之间的选举状态由数据库传递。候选节点查验数据库版本，在接管前等待租约和旧业务数据库会话释放。普通外部库实例也参加选举，数据库已有活动网关时退出。SQLite 使用本机数据卷。
+两个候选网关连接同一套 PostgreSQL 或 MySQL，由写库授予单一活动租约。两台的 `server.yml` 都将 `database` 配为 `postgres` 或 `mysql`，并通过 `TUNNEL_DATABASE_URL` 指向同一个写入地址。每台设置不同的 `gateway_node_id`，也可通过 `--gateway-node-id` 或 `XIGEXB_GATEWAY_NODE_ID` 设置。网关之间的选举状态由数据库传递。候选节点查验数据库版本，在接管前等待租约和旧业务数据库会话释放。普通外部库实例也参加选举，数据库已有活动网关时退出。SQLite 使用本机数据卷。
 
 候选网关遇到数据库长断时，先回收旧代的监听与连接。数据库恢复后，同一进程可重新竞选。旧代被明确更替或未能在租约硬截止内收敛时，进程退出并由服务管理器负责拉起。两个网关同时无法访问写库时，入口停止向失去运行权的网关转发，等待写库恢复并重新选出活动节点。跨站部署时，数据库写入地址和公网前置入口都需要在目标站点故障期间继续可用。
 
@@ -419,7 +419,7 @@ server serve-ssh-gateway --listen 127.0.0.1:7022 --data ./data \
   --managed-forward-bind 127.0.0.1 --managed-forward-ports 22022,22023
 ```
 
-PostgreSQL 或 MySQL 使用 `--database postgres` 或 `--database mysql`，并配置与平台服务一致的 `XIGEXB_DATABASE_URL`。网关每 2 秒刷新授权，单次读取最多等待 3 秒。账号、公钥或端口撤权后关闭对应业务流。授权查询失败时关闭当前平台授权，查询恢复后接受重新认证和申请监听。主机私钥由部署方保存，管理台只接收客户端公钥。
+PostgreSQL 或 MySQL 使用 `--database postgres` 或 `--database mysql`，并配置与平台服务一致的 `TUNNEL_DATABASE_URL`。网关每 2 秒刷新授权，单次读取最多等待 3 秒。账号、公钥或端口撤权后关闭对应业务流。授权查询失败时关闭当前平台授权，查询恢复后接受重新认证和申请监听。主机私钥由部署方保存，管理台只接收客户端公钥。
 
 ## 服务端准入钩子
 
@@ -487,24 +487,7 @@ PostgreSQL 或 MySQL 使用 `--database postgres` 或 `--database mysql`，并�
 
 ## 容器构建
 
-`deploy/Dockerfile` 提供 `server` 与 `client` 两个构建目标。两个镜像均基于 `scratch`，运行身份为 UID/GID 10001。Linux Compose 使用宿主机网络，浏览器直接访问宿主机回环管理入口。默认数据卷在首次挂载时继承运行用户的权限。使用自定义绑定目录时需授予 UID/GID 10001 读写权限。以下命令从仓库根目录执行。
-
-首次启动时，先按快速开始准备已签的在线 PKI 目录。使用 `deploy/compose.pki.yaml` 只读挂载公开根和在线中间 CA 材料。确保容器 UID/GID 10001 可读取这三个在线文件。安装的 Compose 命令为 `docker-compose` 时可直接替换下方的 `docker compose`。
-
-```bash
-read -rsp '初始管理员密码：' XIGEXB_ADMIN_PASSWORD
-printf '\n'
-export XIGEXB_ADMIN_PASSWORD
-export XIGEXB_MANAGED_PKI_SEED_DIR=/path/to/deployment-pki
-docker compose -f deploy/compose.yaml -f deploy/compose.pki.yaml up -d --build
-unset XIGEXB_ADMIN_PASSWORD
-```
-
-在宿主机打开 `http://127.0.0.1:8443`，用 `admin` 和初始密码登录。登录成功后可执行 `docker compose -f deploy/compose.yaml up -d --force-recreate` 清除容器环境中的初始密码。后续启动只加载 `deploy/compose.yaml`。接入外部数据库时配置 `XIGEXB_DATABASE=postgres` 或 `mysql`，并提供 `XIGEXB_DATABASE_URL`。
-
-从仓库根目录的旧 Compose 文件切换时，先用 `docker compose ls --all` 查找原项目名。在每条新命令中沿用原 `-p` 参数，或导出原项目名到 `COMPOSE_PROJECT_NAME`。Compose 根据项目名查找原 `state` 数据卷，重建后继续使用原账号和证书。
-
-远程管理访问使用部署主机上的 Nginx，后端连接回环管理入口。 [Nginx 管理入口](#nginx-管理入口)
+部署时使用发布的 Docker Hub 镜像。维护者可从仓库根目录构建 `server` 和 `client` 镜像，两者均基于 `scratch`，运行身份为 UID/GID 10001。 [Docker Compose 部署](../deploy/README.md#docker-compose-部署)
 
 ```sh
 docker build -f deploy/Dockerfile --target server -t xigexb-tunnels .
@@ -517,7 +500,7 @@ docker build -f deploy/Dockerfile --target client -t xigexb-tunnelc .
 
 ## Nginx 管理入口
 
-Tunnel 管理监听保持 `127.0.0.1:8443`。浏览器使用 Nginx 上的 HTTPS 管理域名，Nginx 同机代理到回环地址。运行二进制时启用 `--admin-secure-cookie`，也可以在 `server.yml` 设置 `admin_secure_cookie: true`。Compose 可设置 `XIGEXB_ADMIN_SECURE_COOKIE=true`。登录和退出响应的会话 Cookie 均携带 `Secure`。
+Tunnel 管理监听保持 `127.0.0.1:8443`。浏览器使用 Nginx 上的 HTTPS 管理域名，Nginx 同机代理到回环地址。原生和 Compose 部署均可在 `server.yml` 设置 `admin_secure_cookie: true`。原生程序也支持 `--admin-secure-cookie`。登录和退出响应的会话 Cookie 均携带 `Secure`。
 
 Nginx 示例在 `443/TCP` 加载管理域名的证书，保留 WebSocket 的 Upgrade，关闭管理状态和设备日志 SSE 的响应缓冲。浏览器重连游标和项目请求头随请求转发。示例可放在 Nginx `http` 块内包含的配置目录。 [Nginx 配置示例](../deploy/nginx-console.conf)
 

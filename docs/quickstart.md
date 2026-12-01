@@ -1,6 +1,8 @@
-# 快速开始
+# 从源码快速开始
 
 本页从源码在 Windows 上的 PowerShell 7 中启动本机管理台，使用默认 SQLite 数据库。需要项目锁定的 Rust 工具链、Node.js 24 和 pnpm 12.23.0。 [Rust 工具链](../rust-toolchain.toml) · [控制台依赖](../web/console/package.json)
+
+部署已发布的二进制或 Docker Hub 镜像时，按部署指南准备启动配置。 [部署指南](../deploy/README.md)
 
 ## 1. 构建制品
 

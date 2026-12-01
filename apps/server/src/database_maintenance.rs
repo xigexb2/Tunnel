@@ -4,8 +4,8 @@ mod recovery;
 pub(crate) use recovery::{RecoveryArgs, recover};
 
 use crate::{DatabaseArgs, Driver};
-use anyhow::{Context, Result, ensure};
-use std::{env, path::PathBuf};
+use anyhow::{Result, ensure};
+use std::path::PathBuf;
 use tunnel_storage::{Backend, maintenance, transfer::Endpoint};
 
 #[derive(clap::Args)]
@@ -52,7 +52,7 @@ impl Location {
                     Driver::Mysql => (Backend::Mysql, "mysql://"),
                     Driver::Sqlite => unreachable!("SQLite 目录已单独处理"),
                 };
-                let url = env::var("XIGEXB_DATABASE_URL").context("请配置数据库连接字符串")?;
+                let url = DatabaseArgs::connection_url()?;
                 ensure!(url.starts_with(scheme), "数据库连接字符串协议不匹配");
                 Self {
                     url,

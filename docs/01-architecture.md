@@ -410,7 +410,7 @@ intermediate_secret_ref = "device-issuer-secret"
 
 原生通信与中继使用自动管理的设备 / 网关证书与签发密钥，运行态强制 mTLS。设备在独立的报名入口使用独立报名 CA 签发的证书完成认证。示例中的 7000 和 7003 是可选高级 TCP 监听。管理回环端口若由反代提供 TLS，需显式声明可信反代与内部 HTTP 模式，不能仅因端口是 8443 就假设已经加密。
 
-选择外部数据库时将 backend 改为 `postgres` 或 `mysql`，对应 DSN 从 `XIGEXB_DATABASE_URL` 读取，schema 仍由对应后端迁移初始化。默认优先级明确为 CLI > 环境变量 > 文件 > 安全默认值；文件和环境变量冲突时诊断输出只显示来源，不输出 secret。
+选择外部数据库时将 backend 改为 `postgres` 或 `mysql`，对应 DSN 从 `TUNNEL_DATABASE_URL` 读取，schema 仍由对应后端迁移初始化。默认优先级明确为 CLI > 环境变量 > 文件 > 安全默认值；文件和环境变量冲突时诊断输出只显示来源，不输出 secret。
 
 客户端引导配置：
 

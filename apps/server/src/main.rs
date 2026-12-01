@@ -262,17 +262,23 @@ struct DatabaseArgs {
 }
 
 impl DatabaseArgs {
+    fn connection_url() -> Result<String> {
+        match std::env::var("TUNNEL_DATABASE_URL") {
+            Err(std::env::VarError::NotPresent) => std::env::var("XIGEXB_DATABASE_URL"),
+            result => result,
+        }
+        .context("请通过 TUNNEL_DATABASE_URL 配置数据库连接字符串")
+    }
+
     async fn open(&self) -> Result<Database> {
         match self.database {
             Driver::Sqlite => tunnel_storage_sqlite::open(&self.data).await,
             Driver::Postgres => {
-                let url =
-                    std::env::var("XIGEXB_DATABASE_URL").context("请配置 PostgreSQL 连接字符串")?;
+                let url = Self::connection_url()?;
                 tunnel_storage_postgres::open(&url).await
             }
             Driver::Mysql => {
-                let url =
-                    std::env::var("XIGEXB_DATABASE_URL").context("请配置 MySQL 连接字符串")?;
+                let url = Self::connection_url()?;
                 tunnel_storage_mysql::open(&url).await
             }
         }

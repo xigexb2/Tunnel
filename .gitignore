@@ -32,6 +32,8 @@ Thumbs.db
 /data/
 /pki/
 /offline-root/
+/deploy/server/
+/deploy/client/
 *.db
 *.db-shm
 *.db-wal
