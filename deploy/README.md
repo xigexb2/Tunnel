@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [文档](../docs/zh-cn/README.md)
 
-原生部署和 Docker Compose 共用 [server.yml](server.yml) 与 [client.yml](client.yml)。配置文件内的相对路径以文件所在目录为基准。需要编译程序时参见 [安装与上手](../docs/zh-cn/setup.md)。
+原生部署使用与目标系统和架构匹配的已有二进制。Docker Compose 使用已有镜像。两种方式共用配置模板，文件内的相对路径以该文件所在目录为基准。 [server.yml](server.yml) · [client.yml](client.yml) · [从源码编译](../docs/zh-cn/build.md)
 
 ## 服务端
 
@@ -25,6 +25,11 @@
 
 在对应配置目录执行所需角色的命令。服务端管理台资源放在 `server.yml` 同级目录下的 `web/console/dist/`。Windows 使用相应的 `.exe`。
 
+| 服务端部署目录 | 客户端部署目录 |
+| --- | --- |
+| `server`、`server.yml`、`web/console/dist/` | `client`、`client.yml` |
+| `pki/`、`secrets/admin-password` | `pki/root.pem`、`device/`、`secrets/transport.token` |
+
 ```sh
 ./server --config ./server.yml run
 ./client --config ./client.yml run
@@ -42,5 +47,7 @@ docker compose up -d server
 docker compose pull client
 docker compose up -d client
 ```
+
+如果镜像已在部署主机上，将 `.env` 设置为本地镜像的名称和标签，执行 `docker compose up -d --pull never server` 或 `docker compose up -d --pull never client`。
 
 已有部署换目录或模板时，通过 `docker compose ls --all` 查找原项目名，使用 `-p` 或 `COMPOSE_PROJECT_NAME` 沿用该名称。

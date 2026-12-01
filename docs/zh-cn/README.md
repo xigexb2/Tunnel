@@ -9,3 +9,4 @@
 5. [功能说明](features.md)
 6. [配置与命令参考](reference.md)
 7. [常见问题](faq.md)
+8. [从源码编译](build.md)

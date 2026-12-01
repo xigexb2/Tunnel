@@ -10,7 +10,7 @@ Run `server` on a reachable host and `client` near the private service. Once the
 
 ## Quick start
 
-1. Deploy the server with a prebuilt binary or Docker Compose. [Deployment guide](deploy/README.en.md)
+1. Deploy the server with a prebuilt binary or Docker image. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
 2. Enroll a client device and connect it. [Setup](docs/en/setup.md)
 3. Create a mapping in the console. [Examples](docs/en/examples.md)
 

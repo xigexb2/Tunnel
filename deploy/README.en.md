@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [Documentation](../docs/en/README.md)
 
-Native binaries and Docker Compose use the same [server.yml](server.yml) and [client.yml](client.yml). Relative paths in each file are resolved from its directory. To build the binaries from source, see [Setup](../docs/en/setup.md).
+Native deployment uses prebuilt binaries for the target operating system and architecture. Docker Compose uses existing images. Both use the same configuration templates, with paths resolved relative to each file. [server.yml](server.yml) · [client.yml](client.yml) · [Build from source](../docs/en/build.md)
 
 ## Server
 
@@ -25,6 +25,11 @@ Set `endpoint` in `client.yml` and set `relay_endpoint` for a provider. Install 
 
 Run the command for the role you want from its configuration directory. Place the server's console assets under `web/console/dist/` alongside `server.yml`. On Windows, use the corresponding `.exe`.
 
+| Server deployment directory | Client deployment directory |
+| --- | --- |
+| `server`, `server.yml`, `web/console/dist/` | `client`, `client.yml` |
+| `pki/`, `secrets/admin-password` | `pki/root.pem`, `device/`, `secrets/transport.token` |
+
 ```sh
 ./server --config ./server.yml run
 ./client --config ./client.yml run
@@ -42,5 +47,7 @@ docker compose up -d server
 docker compose pull client
 docker compose up -d client
 ```
+
+If the image is already on the deployment host, set the local image name and tag in `.env`, then run `docker compose up -d --pull never server` or `docker compose up -d --pull never client`.
 
 When moving an existing deployment to a new directory or template, find the original project name with `docker compose ls --all` and keep it using `-p` or `COMPOSE_PROJECT_NAME`.

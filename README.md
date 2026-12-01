@@ -10,7 +10,7 @@ xigexb-tunnel 是用 Rust 编写的内网穿透工具。它通过公网网关发
 
 ## 快速开始
 
-1. 使用预编译程序或 Docker Compose 部署服务端。 [部署指南](deploy/README.md)
+1. 使用已有二进制或 Docker 镜像部署服务端。 [部署指南](deploy/README.md) · [从源码编译](docs/zh-cn/build.md)
 2. 注册客户端设备并启动连接。 [安装与上手](docs/zh-cn/setup.md)
 3. 在管理台创建映射。 [使用示例](docs/zh-cn/examples.md)
 

@@ -2,19 +2,12 @@
 
 [文档首页](README.md) · [English](../en/setup.md)
 
-## 安装
+## 准备已有制品
 
-原生部署使用与系统架构匹配的 `server` 和 `client`。Docker Compose 部署使用 Linux 主机和对应的服务端、客户端镜像。 [部署指南](../../deploy/README.md)
+- **原生程序**使用与目标系统和架构匹配的 `server`、`client`。服务端还需要同版本的 Web 管理台资源。将配置模板复制到各自的部署目录。下文以 `server`、`client` 表示已在 `PATH` 中的命令，直接从当前目录运行时用 `./server`、`./client`，Windows PowerShell 用 `.\server.exe`、`.\client.exe`。 [原生部署布局](../../deploy/README.md#原生启动)
+- **Docker 镜像**在 Linux 上使用 Compose。将已有镜像的完整名称和标签填入 `.env` 的 `TUNNEL_SERVER_IMAGE`、`TUNNEL_CLIENT_IMAGE`，按对应角色放置配置文件。 [Compose 部署布局](../../deploy/README.md#docker-compose-启动)
 
-从源码构建需要锁定的 Rust 工具链、Node.js 24 和 pnpm 12.23.0。在仓库根目录执行以下命令。 [Rust 工具链](../../rust-toolchain.toml) · [前端依赖](../../web/console/package.json)
-
-```sh
-pnpm --dir web/console install --frozen-lockfile
-pnpm --dir web/console build
-cargo build --release --workspace --locked
-```
-
-程序生成到 `target/release/`，控制台资源生成到 `web/console/dist/`。Windows 的可执行文件带 `.exe`。下文命令假定 `server` 和 `client` 已加入 `PATH`。
+需要自行生成程序时，参见 [从源码编译](build.md)。
 
 ## 首次启动服务端
 
@@ -26,7 +19,9 @@ server init-pki --offline-root ./offline-root --pki ./pki
 
 按模板填写 `server.yml` 中的网关地址和数据库类型。`managed_pki_seed` 指向 `pki/`，`admin_password_file` 指向含 12–256 字节初始密码的文件。根私钥留在离线环境。 [服务端配置模板](../../deploy/server.yml)
 
-源码构建后可将填写好的 `server.yml` 放在仓库根目录，执行 `./target/release/server --config ./server.yml run`。Windows 使用 `target/release/server.exe`。其他部署方式使用部署指南中的启动命令。首次启动初始化数据库、`admin` 账号和网关身份。服务端主机上打开 `http://127.0.0.1:8443`，用 `admin` 和初始密码登录。后续启动需保留原数据库及数据目录或 Compose 的 `state` 卷。
+原生部署执行 `server --config ./server.yml run`。Compose 部署从 `compose.yaml` 所在目录执行 `docker compose pull server` 和 `docker compose up -d server`。镜像已在本机时，执行 `docker compose up -d --pull never server`。
+
+在服务端主机打开 `http://127.0.0.1:8443`，用 `admin` 和初始密码登录。后续启动需保留原数据库及数据目录或 Compose 的 `state` 卷。
 
 ## 注册并启动客户端
 
@@ -59,4 +54,4 @@ client --config ./client.yml --endpoint wss://tunnel.example.com:8992 enroll \
 
 在 Compose 部署中，可将三个报名文件放入宿主机的客户端配置目录，用 `docker compose run --rm client` 替换上述命令开头的 `client`，并将文件路径从 `./` 改为容器内的 `/run/xigexb/`。
 
-使用配置中的控制地址启动客户端，在控制台的设备列表确认上线。 [使用示例](examples.md)
+原生部署执行 `client --config ./client.yml run`。Compose 部署执行 `docker compose pull client` 和 `docker compose up -d client`。镜像已在本机时，执行 `docker compose up -d --pull never client`。在控制台的设备列表确认上线。 [使用示例](examples.md)

@@ -9,3 +9,4 @@
 5. [Features](features.md)
 6. [Configuration and command reference](reference.md)
 7. [FAQ](faq.md)
+8. [Build from source](build.md)

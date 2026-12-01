@@ -2,19 +2,12 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/setup.md)
 
-## Install
+## Prepare the binaries or images
 
-For native deployment, use `server` and `client` binaries that match your operating system and architecture. For Docker Compose, use a Linux host with the corresponding server and client images. [Deployment guide](../../deploy/README.en.md)
+- **Native binaries.** Use prebuilt `server` and `client` binaries for the target operating system and architecture. Include the matching web console assets with the server. Copy the configuration templates to the respective deployment directories. The commands below assume `server` and `client` are on your `PATH`. To run them from the current directory, use `./server` and `./client`, or `.\server.exe` and `.\client.exe` in Windows PowerShell. [Native deployment layout](../../deploy/README.en.md#start-native-binaries)
+- **Docker images.** Use Compose on Linux. Set `TUNNEL_SERVER_IMAGE` and `TUNNEL_CLIENT_IMAGE` in `.env` to the image names and tags you have, and place the configuration files in the directory for each role. [Compose deployment layout](../../deploy/README.en.md#start-with-docker-compose)
 
-To build from source, install the pinned Rust toolchain, Node.js 24, and pnpm 12.23.0. Run these commands from the repository root. [Rust toolchain](../../rust-toolchain.toml) · [Console dependencies](../../web/console/package.json)
-
-```sh
-pnpm --dir web/console install --frozen-lockfile
-pnpm --dir web/console build
-cargo build --release --workspace --locked
-```
-
-The binaries are in `target/release/`, and the console assets are in `web/console/dist/`. Windows binaries have an `.exe` extension. The commands below assume `server` and `client` are on your `PATH`.
+To produce the binaries yourself, see [Build from source](build.md).
 
 ## Start the server for the first time
 
@@ -26,7 +19,9 @@ server init-pki --offline-root ./offline-root --pki ./pki
 
 Set the gateway address and database type in `server.yml`. Point `managed_pki_seed` to `pki/` and `admin_password_file` to a file containing a 12–256 byte initial password. Keep the root private key offline. [Server configuration template](../../deploy/server.yml)
 
-After building from source, put the completed `server.yml` in the repository root and run `./target/release/server --config ./server.yml run`. On Windows, use `target/release/server.exe`. For other deployment methods, use the commands in the deployment guide. The first startup initializes the database, the `admin` account, and the gateway identity. On the server host, open `http://127.0.0.1:8443` and sign in as `admin` with the initial password. Keep the original database and data directory or Compose `state` volume for subsequent starts.
+For native deployment, run `server --config ./server.yml run`. For Compose, run `docker compose pull server` and `docker compose up -d server` from the directory containing `compose.yaml`. If the image is already on the host, run `docker compose up -d --pull never server`.
+
+On the server host, open `http://127.0.0.1:8443` and sign in as `admin` with the initial password. Keep the original database and data directory or Compose `state` volume for subsequent starts.
 
 ## Enroll and start a client
 
@@ -59,4 +54,4 @@ client --config ./client.yml --endpoint wss://tunnel.example.com:8992 enroll \
 
 For Compose enrollment, put the three enrollment files in the host's client configuration directory. Replace the leading `client` in the command above with `docker compose run --rm client` and replace the `./` path prefixes with `/run/xigexb/` inside the container.
 
-Start the client using the configured control address and check that the device is online in the console. [Usage examples](examples.md)
+For native deployment, run `client --config ./client.yml run`. For Compose, run `docker compose pull client` and `docker compose up -d client`. If the image is already on the host, run `docker compose up -d --pull never client`. Check that the device is online in the console. [Usage examples](examples.md)
