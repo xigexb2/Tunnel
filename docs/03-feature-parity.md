@@ -18,17 +18,17 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 
 | ID | 来源 | 功能 | 当前代码入口与边界 | 阶段 | 必须验证 | 设计完成 | 已实现 | 已复验 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| F01 | F/N | TCP 多映射 | [TCP 原生入口](../crates/tunnel-gateway/src/native/tcp.rs) | P1 | 多目标、多端口、半关闭、大文件、拨号失败 | 是 | 是 | 待补证 |
-| F02 | F/N | UDP 多映射 | [UDP 原生入口](../crates/tunnel-gateway/src/native/udp.rs) | P2 | 数据报边界、来源隔离、TTL、响应次数与超时 | 是 | 是 | 待补证 |
-| F03 | F/N | HTTP 域名 / 子域名 | [公网 HTTP 入口](../crates/tunnel-gateway/src/public_ingress/http.rs) | P2 | Host 规范化、重复域名、路由优先级 | 是 | 是 | 待补证 |
-| F04 | F | HTTP 路径 / 用户路由 | [公网 HTTP 入口](../crates/tunnel-gateway/src/public_ingress/http.rs) | P2 | 基本认证、路径规则、按 HTTP 用户路由及冲突优先级 | 是 | 是 | 待补证 |
-| F05 | F | HTTP 头与 Host 改写 | [公网 HTTP 入口](../crates/tunnel-gateway/src/public_ingress/http.rs) | P2 | 请求 / 响应头、跳跃头、长连接多请求 | 是 | 是 | 待补证 |
-| F06 | F/N | HTTPS 透传 / SNI | [HTTPS 入口](../crates/tunnel-gateway/src/public_ingress/https.rs) | P2 | 分片 ClientHello、无 SNI、非法报文 | 是 | 是 | 待补证 |
-| F07 | F/N | TLS 终止与强制 HTTPS | [HTTPS 入口](../crates/tunnel-gateway/src/public_ingress/https.rs) | P2/P4 | 证书信任、轮换、域名策略与 HTTP 转换 | 是 | 是 | 待补证 |
-| F08 | F | WebSocket / 流式业务 | [公网 HTTP 入口](../crates/tunnel-gateway/src/public_ingress/http.rs) | P2 | 升级、长响应、背压、断线 | 是 | 是 | 待补证 |
-| F09 | F | TCPMUX HTTP CONNECT | [CONNECT 入口](../crates/tunnel-gateway/src/public_ingress/tcpmux.rs) | P2 | 认证、分流、透传、头大小限制 | 是 | 是 | 待补证 |
-| F10 | F | STCP provider / visitor | [私有访问入口](../crates/tunnel-gateway/src/private_access.rs) | P3 | 私有访问、允许用户、密钥、未授权拒绝 | 是 | 是 | 待补证 |
-| F11 | F | SUDP provider / visitor | [私有访问入口](../crates/tunnel-gateway/src/private_access.rs) | P3 | UDP 私有访问、会话隔离、编码差异 | 是 | 是 | 待补证 |
+| F01 | F/N | TCP 多映射 | [TCP 原生入口](../crates/tunnel-gateway/src/native/tcp.rs) | P1 | 多目标、多端口、半关闭、大文件、拨号失败 | 是 | 是 | 部分 |
+| F02 | F/N | UDP 多映射 | [UDP 原生入口](../crates/tunnel-gateway/src/native/udp.rs) | P2 | 数据报边界、来源隔离、TTL、响应次数与超时 | 是 | 是 | 部分 |
+| F03 | F/N | HTTP 域名 / 子域名 | [公网 HTTP 入口](../crates/tunnel-gateway/src/public_ingress/http.rs) | P2 | Host 规范化、重复域名、路由优先级 | 是 | 是 | 部分 |
+| F04 | F | HTTP 路径 / 用户路由 | [公网 HTTP 入口](../crates/tunnel-gateway/src/public_ingress/http.rs) | P2 | 基本认证、路径规则、按 HTTP 用户路由及冲突优先级 | 是 | 是 | 部分 |
+| F05 | F | HTTP 头与 Host 改写 | [公网 HTTP 入口](../crates/tunnel-gateway/src/public_ingress/http.rs) | P2 | 请求 / 响应头、跳跃头、长连接多请求 | 是 | 是 | 部分 |
+| F06 | F/N | HTTPS 透传 / SNI | [HTTPS 入口](../crates/tunnel-gateway/src/public_ingress/https.rs) | P2 | 分片 ClientHello、无 SNI、非法报文 | 是 | 是 | 部分 |
+| F07 | F/N | TLS 终止与强制 HTTPS | [HTTPS 入口](../crates/tunnel-gateway/src/public_ingress/https.rs) | P2/P4 | 证书信任、轮换、域名策略与 HTTP 转换 | 是 | 是 | 部分 |
+| F08 | F | WebSocket / 流式业务 | [公网 HTTP 入口](../crates/tunnel-gateway/src/public_ingress/http.rs) | P2 | 升级、长响应、背压、断线 | 是 | 是 | 部分 |
+| F09 | F | TCPMUX HTTP CONNECT | [CONNECT 入口](../crates/tunnel-gateway/src/public_ingress/tcpmux.rs) | P2 | 认证、分流、透传、头大小限制 | 是 | 是 | 部分 |
+| F10 | F | STCP provider / visitor | [私有访问入口](../crates/tunnel-gateway/src/private_access.rs) | P3 | 私有访问、允许用户、密钥、未授权拒绝 | 是 | 是 | 部分 |
+| F11 | F | SUDP provider / visitor | [私有访问入口](../crates/tunnel-gateway/src/private_access.rs) | P3 | UDP 私有访问、会话隔离、编码差异 | 是 | 是 | 部分 |
 | F12 | F/U | server 辅助 NAT 探测 / 打洞 | [XTCP 协商与回退](../crates/tunnel-gateway/src/p2p.rs)。支持网关探测、可选 STUN 和辅助候选。部署根下的中间 CA 为授权访问签发短期叶证书。 | P4 | server 信令、授权候选、辅助地址策略、失败原因 | 是 | 是 | 部分 |
 | F13 | F/U | XTCP 保活 / 自动 server 中继回退 | [XTCP 协商与回退](../crates/tunnel-gateway/src/p2p.rs)。支持同一托管授权下的 QUIC 会话复用、主动预热、保活、有界退避重建和独立 STCP 备用路径。 | P4 | 预热、打洞超时自动中继、迟到成功去重、断流后新连接回退、重试间隔 | 是 | 是 | 部分 |
 | F14 | F | 负载均衡组 | [原生 TCP / UDP 负载组](../crates/tunnel-gateway/src/native/backends.rs)和[公网路由](../crates/tunnel-gateway/src/public_ingress.rs)都由管理台配置成员 | P3 | 管理台成员变更、目标分配与失效 | 是 | 是 | 部分 |
@@ -49,7 +49,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | T04 | F | WebSocket / WSS 接入与业务中继 | [WSS](../crates/tunnel-transport/src/client_websocket.rs)与[控制 WS 内层 TLS](../crates/tunnel-gateway/src/connections/native_control.rs)。工作中继支持同类承载 | P2/P3 | 反代环境、分帧、背压、TLS | 是 | 是 | 部分 |
 | T05 | F | 按角色隔离的流复用 | [工作流与传输参数](../crates/tunnel-transport/src/relay_transport.rs)。QUIC 工作流使用原生复用，其余四类工作中继支持在认证承载上启用 Yamux | P3 | 流级窗口、慢流、并发限制、断连影响 | 是 | 部分 | 部分 |
 | T06 | F/N | 工作连接池 | [提供端工作连接池](../crates/tunnel-client-runtime/src/relay_pool.rs)。支持预热、空闲回收和耗尽后拨号 | P1/P3 | 借还、耗尽、空闲过期、补充与上限 | 是 | 是 | 是 |
-| T07 | F/N | 心跳 / 重连 / 在线状态 | [客户端会话循环](../crates/tunnel-client-runtime/src/lib.rs) | P1 | 抖动、退避、重复设备、旧会话清理 | 是 | 是 | 待补证 |
+| T07 | F/N | 心跳 / 重连 / 在线状态 | [客户端会话循环](../crates/tunnel-client-runtime/src/lib.rs) | P1 | 抖动、退避、重复设备、旧会话清理 | 是 | 是 | 部分 |
 | T08 | F | 业务压缩与加密选项 | [工作中继特性](../crates/tunnel-transport/src/relay_transport/features.rs)。五类工作中继强制 TLS，支持逐映射继承、启用或关闭有界 Deflate | P3/P5 | 自有压缩协商、解压边界、传输加密层次与非法组合 | 是 | 是 | 部分 |
 | T09 | F | 通信口令与凭据来源 | [WSS 与通信口令](../crates/tunnel-transport/src/lib.rs) | P3 | 口令加载、控制与工作连接的校验范围、错误处理和轮换 | 是 | 是 | 部分 |
 | T10 | F | OIDC 客户端 / 服务端 | [设备 OIDC](runtime-reference.md#设备-oidc-认证)。设备身份绑定、RS256/ES256、公钥集合和 HTTPS 客户端凭据 | P3 | issuer、audience、expiry、凭据和 CA | 是 | 是 | 是 |
@@ -59,7 +59,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | T14 | F | 访问者与映射配置 | [Web 管理入口](../crates/tunnel-management/src/lib.rs)。映射和监听由管理台保存，访问端经认证控制会话应用短期配置，变更及下线会收回监听。 | P3 | 发布、重载、启停、权限与恢复 | 是 | 是 | 部分 |
 | T15 | F/U | 日志、独立 metrics 与诊断 | [独立指标入口](../apps/server/src/metrics.rs)及[设备日志](12-running.md#配置履历与客户端日志)。管理台支持授权范围内实时跟随、历史和导出。 | P1/P6 | 级别、输出、保留、认证、端口隔离 | 是 | 部分 | 部分 |
 | T16 | F | Feature gates、metadata、annotations | [设备公开配置](runtime-reference.md#设备能力声明)列出已认证的程序能力和在线设备 API，元数据协议保留给兼容客户端 | P3 | 能力声明、未知 gate、元数据透传 | 是 | 是 | 部分 |
-| T17 | F | 端口范围与每客户端端口上限 | [原生端口分配](../crates/tunnel-gateway/src/native/port.rs) | P2 | 申请、冲突、释放、额度和双栈 | 是 | 是 | 待补证 |
+| T17 | F | 端口范围与每客户端端口上限 | [原生端口分配](../crates/tunnel-gateway/src/native/port.rs) | P2 | 申请、冲突、释放、额度和双栈 | 是 | 是 | 部分 |
 | T18 | F | CLI / SDK 运维入口 | [原生 CLI](../apps/client/src/main.rs)。支持本机运行、报名、校验、状态、重载和停机。Rust 自动化使用同一 [运维接口](../crates/tunnel-client-runtime/src/operations.rs) | P3/P5 | 启停、校验、状态、重载、自动化接入 | 是 | 是 | 是 |
 | T19 | U | 公网 HTTP/1.1、HTTP/2、HTTP/3 和 WS/WSS | [公网运行指南](12-running.md#httphttps-和-tcpmux-公共入口)。各 HTTP 版本共用路由，WS/WSS 通过 HTTP/1.1 Upgrade。 | P3 | 实际协商与转发、HTTP/3 证书热更新、撤销存量流 | 是 | 部分 | 部分 |
 
@@ -71,15 +71,15 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 
 | ID | 来源 | 功能 | 当前代码入口与边界 | 阶段 | 必须验证 | 设计完成 | 已实现 | 已复验 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| P01 | F | http2http | [反向代理插件](../crates/tunnel-client-runtime/src/plugins/reverse_http.rs) | P4 | 固定内网上游、Header / Host 设置、流式转发、目标故障 | 是 | 是 | 待补证 |
-| P02 | F | http2https | [反向代理插件](../crates/tunnel-client-runtime/src/plugins/reverse_http.rs) | P4 | 固定内网上游、显式 CA、证书名称与 SNI、Header | 是 | 是 | 待补证 |
-| P03 | F | https2http | [反向代理插件](../crates/tunnel-client-runtime/src/plugins/reverse_http.rs) | P4 | 回环 TLS 1.3 终止、HTTP/1.1 转发、监听证书 | 是 | 是 | 待补证 |
-| P04 | F | https2https | [反向代理插件](../crates/tunnel-client-runtime/src/plugins/reverse_http.rs) | P4 | 回环 TLS 1.3 终止、上游 SNI 与证书校验、超时 | 是 | 是 | 待补证 |
+| P01 | F | http2http | [反向代理插件](../crates/tunnel-client-runtime/src/plugins/reverse_http.rs) | P4 | 固定内网上游、Header / Host 设置、流式转发、目标故障 | 是 | 是 | 部分 |
+| P02 | F | http2https | [反向代理插件](../crates/tunnel-client-runtime/src/plugins/reverse_http.rs) | P4 | 固定内网上游、显式 CA、证书名称与 SNI、Header | 是 | 是 | 部分 |
+| P03 | F | https2http | [反向代理插件](../crates/tunnel-client-runtime/src/plugins/reverse_http.rs) | P4 | 回环 TLS 1.3 终止、HTTP/1.1 转发、监听证书 | 是 | 是 | 部分 |
+| P04 | F | https2https | [反向代理插件](../crates/tunnel-client-runtime/src/plugins/reverse_http.rs) | P4 | 回环 TLS 1.3 终止、上游 SNI 与证书校验、超时 | 是 | 是 | 部分 |
 | P05 | F | http_proxy | [HTTP 正向代理](../crates/tunnel-client-runtime/src/plugins/http_proxy.rs) | P4 | CONNECT、认证、目标授权 | 是 | 是 | 部分 |
 | P06 | F | socks5 | [SOCKS5 插件](../crates/tunnel-client-runtime/src/plugins/socks5.rs)。固定目标 CONNECT，支持按需启用受限 BIND 和 UDP ASSOCIATE | P4 | 认证、地址类型、支持的命令与 UDP 行为 | 是 | 是 | 部分 |
 | P07 | F | static_file | [静态文件插件](../crates/tunnel-client-runtime/src/plugins/static_file.rs) | P4 | 目录、权限、路径穿越、符号链接 | 是 | 是 | 部分 |
-| P08 | F | unix_domain_socket | [Unix Socket 插件](../crates/tunnel-client-runtime/src/plugins/unix_domain_socket.rs) | P4 | Linux / macOS 本地路径、半关闭与权限，Windows 明确拒绝 | 是 | 是 | 待补证 |
-| P09 | F | tls2raw | [TLS 转 TCP 插件](../crates/tunnel-client-runtime/src/plugins/tls_raw.rs) | P4 | 回环 TLS 1.3、固定私网上游、双向半关闭、握手失败不拨号 | 是 | 是 | 待补证 |
+| P08 | F | unix_domain_socket | [Unix Socket 插件](../crates/tunnel-client-runtime/src/plugins/unix_domain_socket.rs) | P4 | Linux / macOS 本地路径、半关闭与权限，Windows 明确拒绝 | 是 | 是 | 部分 |
+| P09 | F | tls2raw | [TLS 转 TCP 插件](../crates/tunnel-client-runtime/src/plugins/tls_raw.rs) | P4 | 回环 TLS 1.3、固定私网上游、双向半关闭、握手失败不拨号 | 是 | 是 | 部分 |
 | P10 | F | virtual_net 客户端插件 | [虚拟网络提供端](virtual-network.md)。使用本机 TUN 和 STCP 目标 | P4 | 地址、接口、路由和资源清理 | 是 | 是 | 部分 |
 | P11 | F | virtual_net visitor 插件 | [虚拟网络访问端](virtual-network.md)。按已授权地址安装单主机路由 | P4 | destinationIP、授权与返回路径 | 是 | 是 | 部分 |
 | P12 | F | 服务端 Login / NewProxy 钩子 | [服务端准入链](../apps/server/src/run/hooks.rs) | P4 | 拒绝、修改内容、顺序、超时 | 是 | 部分 | 部分 |
@@ -95,21 +95,21 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | N01 | N | 登录、退出、密码、会话 | [控制台账号与登录审计](../crates/tunnel-management/src/accounts.rs)。账号支持禁用、恢复、角色变更和重置密码，旧会话按授权版本失效。 | P1/P2 | 禁用、过期、限速、脱敏与审计 | 是 | 是 | 部分 |
 | N02 | N | 用户管理与归属 | [平台角色](../crates/tunnel-authorization/src/lib.rs)。支持管理员、运维人员、操作员、只读审计员。个人空间沿用账号归属，团队空间独立校验项目角色。 | P2 | 四类账号数据与权限边界、停用、降权及跨项目组合 | 是 | 是 | 部分 |
 | N03 | N | License 管理 | [设备轮换与吊销入口](../crates/tunnel-management/src/device_rotation.rs)。设备可暂停和恢复，凭据吊销和设备接入状态分别管理。 | P1/P2 | 创建、轮换、启停、吊销、历史关联 | 是 | 是 | 部分 |
-| N04 | N | 端口映射 CRUD / 启停 | [平台映射入口](../crates/tunnel-management/src/mappings.rs) | P1/P2 | 页面保存到真实生效、失败反馈 | 是 | 是 | 待补证 |
+| N04 | N | 端口映射 CRUD / 启停 | [平台映射入口](../crates/tunnel-management/src/mappings.rs) | P1/P2 | 页面保存到真实生效、失败反馈 | 是 | 是 | 部分 |
 | N05 | N | 端口池 | [端口资源](../crates/tunnel-storage/src/resources/ports.rs) | P2 | 可分配、禁用联动、占用与批量 | 是 | 是 | 部分 |
 | N06 | N | 端口组 | [端口资源](../crates/tunnel-storage/src/resources/ports.rs) | P2 | 分组授权、变更与关联 | 是 | 是 | 部分 |
 | N07 | N | 协议管理 | [协议目录](../crates/tunnel-management/src/protocol_catalog.rs) | P2 | 支持类型、展示、自定义标签，不伪装任意协议解析能力 | 是 | 是 | 是 |
-| N08 | N | 域名 / 子域名 / HTTPS 策略 | [域名与公网路由](../crates/tunnel-management/src/public_ingress.rs) | P2 | 归属、唯一、禁用、强制 HTTPS | 是 | 是 | 待补证 |
+| N08 | N | 域名 / 子域名 / HTTPS 策略 | [域名与公网路由](../crates/tunnel-management/src/public_ingress.rs) | P2 | 归属、唯一、禁用、强制 HTTPS | 是 | 是 | 部分 |
 | N09 | N | 安全组与规则 | [安全组策略](../crates/tunnel-storage/src/resources/security.rs) | P2 | IPv4 / IPv6 白名单和黑名单、协议、入口端口、默认动作、命中预览和存量撤权 | 是 | 部分 | 部分 |
 | N10 | N | 上下行限速 | [映射与凭据限速 API](../crates/tunnel-management/src/bandwidth.rs)。设备默认值可继承，支持新版 XTCP 提供端执行直连带宽策略。 | P2 | 单连接与聚合、热更新、继承规则 | 是 | 是 | 部分 |
 | N11 | N | 首页指标与图表 | [状态与统计 API](../crates/tunnel-management/src/lib.rs)。管理台显示在线、连接、异常和中继速率图表。 | P1/P2 | 在线、连接、流量、异常、延迟提示 | 是 | 部分 | 部分 |
 | N12 | N | 用户流量报表 / 月报 | [历史流量与导出入口](../crates/tunnel-management/src/operation_history/api/traffic.rs) | P2 | 时间、用户权限、汇总与导出 | 是 | 是 | 部分 |
 | N13 | N | License 流量报表 / 月报 | [历史流量与导出入口](../crates/tunnel-management/src/operation_history/api/traffic.rs)，支持按凭据代次查询、分页和后台 CSV 导出 | P2 | 凭据轮换后历史可追踪，不重复累计 | 是 | 是 | 部分 |
-| N14 | N | 分钟 / 小时 / 日 / 月聚合 | [聚合与报表](../crates/tunnel-storage/src/history/report.rs) | P2 | 幂等、迟到、失败恢复、时区 | 是 | 是 | 待补证 |
-| N15 | N | 定时任务管理 | [任务调度与清理](../crates/tunnel-management/src/operation_history.rs) | P2 | Quartz 秒 / 问号、时区 / DST、白名单、手动执行、停用、互斥与补偿 | 是 | 是 | 待补证 |
-| N16 | N | 任务执行日志 | [运维记录 API](../crates/tunnel-management/src/operation_history/api.rs) | P2 | 状态、耗时、重试与错误详情 | 是 | 是 | 待补证 |
-| N17 | N | 登录记录 | [控制台账号与登录审计](../crates/tunnel-management/src/accounts.rs) | P2 | 成败、来源、权限与保留期 | 是 | 是 | 待补证 |
-| N18 | N | 客户端连接记录 | [运维记录 API](../crates/tunnel-management/src/operation_history/api.rs) | P2 | 连接 / 断开、代次、原因与版本 | 是 | 是 | 待补证 |
+| N14 | N | 分钟 / 小时 / 日 / 月聚合 | [聚合与报表](../crates/tunnel-storage/src/history/report.rs) | P2 | 幂等、迟到、失败恢复、时区 | 是 | 是 | 部分 |
+| N15 | N | 定时任务管理 | [任务调度与清理](../crates/tunnel-management/src/operation_history.rs) | P2 | Quartz 秒 / 问号、时区 / DST、白名单、手动执行、停用、互斥与补偿 | 是 | 是 | 部分 |
+| N16 | N | 任务执行日志 | [运维记录 API](../crates/tunnel-management/src/operation_history/api.rs) | P2 | 状态、耗时、重试与错误详情 | 是 | 是 | 部分 |
+| N17 | N | 登录记录 | [控制台账号与登录审计](../crates/tunnel-management/src/accounts.rs) | P2 | 成败、来源、权限与保留期 | 是 | 是 | 部分 |
+| N18 | N | 客户端连接记录 | [运维记录 API](../crates/tunnel-management/src/operation_history/api.rs) | P2 | 连接 / 断开、代次、原因与版本 | 是 | 是 | 部分 |
 | N19 | N | 历史数据清理 | [任务调度与清理](../crates/tunnel-management/src/operation_history.rs) | P2 | 分批、汇总水位、资源删除后报表 | 是 | 是 | 是 |
 | N20 | N | 管理前端完整重建 | [管理台入口](../web/console/src/App.vue)与 [OpenAPI](../crates/tunnel-management/src/openapi.rs)。业务接口按方法核对，核心 TypeScript 类型由服务端定义生成。 | P1-P6 | Vue3 / AntDV / VXE、业务接口合约、权限与主要流程 | 是 | 是 | 部分 |
 
