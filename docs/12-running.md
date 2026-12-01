@@ -2,7 +2,7 @@
 
 本文记录当前版本的运行命令、部署模式和恢复步骤。完整交付目标见 [部署、升级与运维方案](13-deployment-and-operations.md)。
 
-首次部署使用 GitHub Release 二进制或 Docker Hub 镜像。开发机也可从源码构建。 [部署指南](../deploy/README.md) · [源码快速开始](quickstart.md) · [运行参考](runtime-reference.md)
+首次部署使用预编译程序或 Docker Hub 镜像。开发机也可从源码构建。 [部署指南](../deploy/README.md) · [源码快速开始](quickstart.md) · [运行参考](runtime-reference.md)
 
 | 操作 | 章节 |
 | --- | --- |
@@ -496,7 +496,7 @@ docker build -f deploy/Dockerfile --target client -t xigexb-tunnelc .
 
 构建主机无法拉取构建镜像时，可用 `deploy/Dockerfile.runtime` 打包预编译产物。将 `docker build` 的 `-f` 参数设为 `deploy/Dockerfile.runtime`，最后一个参数设为预编译产物目录。该目录包含与运行平台匹配的静态 `server`、`client` 和前端 `console/`。在该目录内用 `install -d -m 0700 state/data` 准备服务端的空数据目录，镜像会将其归属设置为 UID/GID 10001。
 
-客户端原生构建覆盖 Windows x64、Linux x64 和 ARM64、macOS Intel 和 Apple Silicon。仓库的客户端构建工作流在对应平台编译并检查入口。
+客户端原生构建覆盖 Windows x64、Linux x64 和 ARM64、macOS Intel 和 Apple Silicon。
 
 ## Nginx 管理入口
 

@@ -2,7 +2,7 @@
 
 xigexb-tunnel 是 Rust 内网穿透与集中管理平台，由 `server`、`client` 和 Web 管理台组成。当前支持原生 TCP／UDP 和 WSS 路径映射、HTTP 路由、HTTPS 透传和终止、TCPMUX，以及 STCP／SUDP／XTCP 私有访问。提供端工作中继支持 WSS、QUIC 和 KCP。SQLite 为默认数据库，也可接入 PostgreSQL 或 MySQL。
 
-- 从 GitHub Releases 下载平台对应的服务端或客户端程序，也可通过 Docker Compose 从 Docker Hub 拉取镜像。两种方式共用启动配置。 [部署指南](deploy/README.md)
+- 使用对应平台的预编译程序进行原生部署，也可通过 Docker Compose 从 Docker Hub 拉取镜像。两种方式共用启动配置。 [部署指南](deploy/README.md)
 - [文档首页](docs/README.md) 查找运行操作、参数参考、协议和设计。
 - [功能状态](docs/03-feature-parity.md) 查看每项能力的设计、代码入口和复验状态。
 - [贡献指南](CONTRIBUTING.md) · [安全问题报告](SECURITY.md)
