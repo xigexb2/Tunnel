@@ -89,22 +89,51 @@ export function loadReport(query: ReportQuery, limit: number, cursor: string | u
 
 export async function exportReport(query: ReportQuery, signal: AbortSignal) {
   const project = projectRequest()
-  const response = await fetch('/api/v1/history/traffic.csv?' + reportParams(query), {
-    headers: project.headers,
-    signal: AbortSignal.any([signal, project.signal, AbortSignal.timeout(120_000)]),
-  })
-  if (!response.ok) {
-    const error = await response.json().catch(() => null) as { error?: string } | null
-    throw new ApiError(response.status, error?.error ?? '下载失败，请重试')
+  const request = AbortSignal.any([signal, project.signal, AbortSignal.timeout(240_000)])
+  const path = '/history/traffic/exports'
+  type ExportReceipt = { id: string; status: 'pending' | 'ready' | 'failed'; error: string | null }
+  let receipt = await api<ExportReceipt>(path, 'POST', query, request)
+  const task = path + '/' + encodeURIComponent(receipt.id)
+  try {
+    while (receipt.status === 'pending') {
+      await waitForExport(request)
+      receipt = await api<ExportReceipt>(task, 'GET', undefined, request)
+    }
+    if (receipt.status === 'failed') throw new Error(receipt.error ?? '导出失败，请重试')
+    const response = await fetch('/api/v1' + task + '/download', {
+      headers: project.headers,
+      signal: request,
+    })
+    if (!response.ok) {
+      const error = await response.json().catch(() => null) as { error?: string } | null
+      throw new ApiError(response.status, error?.error ?? '下载失败，请重试')
+    }
+    const contents = await response.blob()
+    request.throwIfAborted()
+    const url = URL.createObjectURL(contents)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = query.source === 'direct' ? 'direct-traffic-history.csv' : 'traffic-history.csv'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } finally {
+    if (!project.signal.aborted) void api<void>(task, 'DELETE').catch(() => {})
   }
-  const contents = await response.blob()
+}
+
+function waitForExport(signal: AbortSignal) {
   signal.throwIfAborted()
-  const url = URL.createObjectURL(contents)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = query.source === 'direct' ? 'direct-traffic-history.csv' : 'traffic-history.csv'
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort)
+      resolve()
+    }, 750)
+    function abort() {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', abort, { once: true })
+  })
 }
 
 export function auditPage(category: AuditCategory, cursor?: AuditCursor) {

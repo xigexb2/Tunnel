@@ -21,6 +21,7 @@ use tunnel_storage::history::{ReportDimension, ReportPosition, ReportRow};
 const PAGE_SIZE: u32 = 256;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(110);
+const MAX_JOB_BYTES: usize = 16 * 1024 * 1024;
 static QUERY_SLOTS: Semaphore = Semaphore::const_new(2);
 
 pub(in crate::operation_history::api) async fn export_report(
@@ -35,13 +36,7 @@ pub(in crate::operation_history::api) async fn export_report(
         ));
     }
     let selection = report_selection(&state, &headers, &query).await?;
-    let mut export = Export {
-        state,
-        selection,
-        deadline: Instant::now() + EXPORT_TIMEOUT,
-        after: None,
-        finished: false,
-    };
+    let mut export = Export::new(state, selection);
     // 先读取首批，让查询失败仍能通过普通 HTTP 错误返回给客户端。
     let first = export.next_page(true).await.map_err(|error| {
         tracing::warn!(%error, "读取首批流量报表失败");
@@ -59,17 +54,37 @@ pub(in crate::operation_history::api) async fn export_report(
             })?;
             Ok::<_, io::Error>(page.map(|page| (page, export)))
         }));
-    Ok((
+    Ok(csv_response(Body::from_stream(stream)))
+}
+
+pub(super) fn csv_response(body: Body) -> Response {
+    (
         [
             (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
             (
                 header::CONTENT_DISPOSITION,
                 "attachment; filename=traffic-history.csv",
             ),
         ],
-        Body::from_stream(stream),
+        body,
     )
-        .into_response())
+        .into_response()
+}
+
+pub(super) async fn collect(
+    state: Arc<State>,
+    selection: ReportSelection,
+) -> Result<Option<Bytes>> {
+    let mut export = Export::new(state, selection);
+    let mut contents = Vec::new();
+    while let Some(page) = export.next_page(contents.is_empty()).await? {
+        if contents.len() + page.len() > MAX_JOB_BYTES {
+            return Ok(None);
+        }
+        contents.extend_from_slice(&page);
+    }
+    Ok(Some(Bytes::from(contents)))
 }
 
 struct Export {
@@ -87,6 +102,16 @@ struct Cursor {
 }
 
 impl Export {
+    fn new(state: Arc<State>, selection: ReportSelection) -> Self {
+        Self {
+            state,
+            selection,
+            deadline: Instant::now() + EXPORT_TIMEOUT,
+            after: None,
+            finished: false,
+        }
+    }
+
     async fn next_page(&mut self, first: bool) -> Result<Option<Bytes>> {
         if self.finished {
             return Ok(None);

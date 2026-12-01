@@ -81,7 +81,7 @@ pub(super) fn verify(hash: &str, supplied: &str) -> bool {
         })
 }
 
-fn session(headers: &HeaderMap) -> Option<&str> {
+pub(super) fn session(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::COOKIE)?
         .to_str()

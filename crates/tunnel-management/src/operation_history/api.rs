@@ -22,6 +22,19 @@ pub(crate) fn routes() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/history/traffic", get(traffic::report))
         .route("/api/v1/history/traffic.csv", get(traffic::export_report))
+        .route(
+            "/api/v1/history/traffic/exports",
+            post(traffic::exports::create),
+        )
+        .route(
+            "/api/v1/history/traffic/exports/{id}",
+            get(traffic::exports::status).delete(traffic::exports::remove),
+        )
+        .route(
+            "/api/v1/history/traffic/exports/{id}/download",
+            get(traffic::exports::download),
+        )
+        .layer(axum::Extension(traffic::exports::Jobs::default()))
         .route("/api/v1/history/audit", get(audit))
         .route(
             "/api/v1/history/configuration",

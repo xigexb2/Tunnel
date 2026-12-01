@@ -82,6 +82,18 @@ pub(super) fn register(document: &mut Value) {
     export["responses"]["200"]["headers"]["Content-Disposition"] =
         json!({"schema":{"type":"string"}});
     export["responses"]["503"] = super::error("首批查询超时或暂时无法导出");
+    let mut background_download = export.clone();
+    background_download["operationId"] = json!("downloadTrafficExport");
+    background_download["summary"] = json!("下载后台导出文件");
+    let properties = filters
+        .iter()
+        .filter_map(|parameter| {
+            Some((
+                parameter["name"].as_str()?.to_owned(),
+                parameter["schema"].clone(),
+            ))
+        })
+        .collect();
     filters.push(parameter(
         "limit",
         "query",
@@ -92,6 +104,7 @@ pub(super) fn register(document: &mut Value) {
     let paths = &mut document["paths"];
     paths["/history/traffic"] = json!({"get":Access::Read.operation("trafficHistory", "按时间窗口及资源维度查询流量", &filters, None, reference("TrafficReport"))});
     paths["/history/traffic.csv"] = json!({"get":export});
+    background_exports(paths, Value::Object(properties), background_download);
     paths["/jobs"] = json!({"get":Access::MaintenanceRead.operation("listJobs", "列出维护任务", &[], None, array("OperationJob"))});
     paths["/jobs/runs"] = json!({"get":Access::MaintenanceRead.operation("listJobRuns", "查询最近维护任务执行记录", &[], None, array("JobRun"))});
     paths["/jobs/preview"] = json!({"post":Access::MaintenanceWrite.operation("previewJobSchedule", "预览维护任务的五次执行时间", &[], Some(
@@ -103,6 +116,11 @@ pub(super) fn register(document: &mut Value) {
     ), object(&["updated"],json!({"updated":{"type":"boolean"}})))});
     paths["/jobs/{id}/run"] = json!({"post":Access::MaintenanceWrite.operation("runJob", "立即执行维护任务", &[job], None, reference("JobRun"))});
     let schemas = &mut document["components"]["schemas"];
+    schemas["TrafficExport"] = object(
+        &["id", "status", "error"],
+        json!({"id":super::uuid_schema(), "status":{"type":"string","enum":["pending","ready","failed"]},
+            "error":nullable("string")}),
+    );
     schemas["TrafficReport"] = object(
         &[
             "timezone",
@@ -184,6 +202,54 @@ pub(super) fn register(document: &mut Value) {
             "scheduled_at":int,"started_at":int,"finished_at":int,"status":{"type":"string"},"result_text":{"type":"string"}
         }),
     );
+}
+
+fn background_exports(paths: &mut Value, properties: Value, mut download: Value) {
+    let id = parameter("id", "path", true, super::uuid_schema());
+    let guard = parameter(
+        "X-Xigexb-Request",
+        "header",
+        true,
+        json!({"type":"string","enum":["1"]}),
+    );
+    let status = Access::Read.operation(
+        "trafficExportStatus",
+        "查询后台导出进度",
+        std::slice::from_ref(&id),
+        None,
+        reference("TrafficExport"),
+    );
+    let mut create = Access::Read.operation(
+        "createTrafficExport",
+        "提交后台流量导出",
+        std::slice::from_ref(&guard),
+        Some(object(&["period", "from", "until"], properties)),
+        reference("TrafficExport"),
+    );
+    create = super::success(create, "202", "已受理");
+    create["responses"]["429"] = super::error("后台导出队列已满");
+    let remove = super::success(
+        Access::Read.operation(
+            "removeTrafficExport",
+            "取消并清除后台导出",
+            &[id.clone(), guard],
+            None,
+            json!({}),
+        ),
+        "204",
+        "任务已清除",
+    );
+    download["parameters"] = status["parameters"].clone();
+    download["description"] = json!("导出文件仅向原提交凭据及当前授权范围开放。");
+    download["responses"]["404"] = super::error("任务不存在或已过期");
+    download["responses"]["409"] = super::error("文件尚不可下载");
+    download["responses"]
+        .as_object_mut()
+        .expect("导出响应定义")
+        .remove("503");
+    paths["/history/traffic/exports"] = json!({"post":create});
+    paths["/history/traffic/exports/{id}"] = json!({"get":status,"delete":remove});
+    paths["/history/traffic/exports/{id}/download"] = json!({"get":download});
 }
 
 fn nullable_counter() -> Value {
