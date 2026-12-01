@@ -1,8 +1,12 @@
 //! 在独立表中保存映射限速和提供设备默认限速
 
-use crate::{Backend, Database, row};
+use crate::{
+    Backend, Database,
+    repository::{native_read, native_write},
+    write_queue::Lane,
+};
 use anyhow::Result;
-use sqlx::{Any, Row, Transaction};
+use sqlx::{Any, FromRow, Row, Transaction, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use tunnel_protocol::bandwidth::{BandwidthLimits, DeviceBandwidthLimits};
 
 pub(super) const SCHEMA: &str = r#"
@@ -16,27 +20,56 @@ CREATE TABLE IF NOT EXISTS device_bandwidth (
 );
 "#;
 
+struct StoredPolicy(String);
+struct DevicePolicy(String, String);
+struct MappingPolicy(String, String, String);
+
+macro_rules! policy_rows {
+    ($row:ty, $text:ident) => {
+        impl FromRow<'_, $row> for StoredPolicy {
+            fn from_row(row: &$row) -> sqlx::Result<Self> {
+                Ok(Self(row.$text("policy")?))
+            }
+        }
+
+        impl FromRow<'_, $row> for DevicePolicy {
+            fn from_row(row: &$row) -> sqlx::Result<Self> {
+                Ok(Self(row.$text("device")?, row.$text("policy")?))
+            }
+        }
+
+        impl FromRow<'_, $row> for MappingPolicy {
+            fn from_row(row: &$row) -> sqlx::Result<Self> {
+                Ok(Self(
+                    row.$text("owner")?,
+                    row.$text("path")?,
+                    row.$text("policy")?,
+                ))
+            }
+        }
+    };
+}
+
+policy_rows!(SqliteRow, try_get);
+policy_rows!(PgRow, try_get);
+policy_rows!(MySqlRow, try_get_unchecked);
+
 impl Database {
     pub async fn owns_bandwidth_provider(&self, owner: &str, device: &str) -> Result<bool> {
-        Ok(sqlx::query_scalar::<_, String>(&self.sql(
-            "SELECT d.id FROM devices d JOIN device_owners o ON o.device=d.id \
-             WHERE d.id=? AND o.owner=? AND d.role='provider'",
-        ))
-        .bind(device)
-        .bind(owner)
-        .fetch_optional(self.read_pool())
-        .await?
-        .is_some())
+        self.owns_provider(owner, device).await
     }
 
     pub async fn device_bandwidth(&self, device: &str) -> Result<DeviceBandwidthLimits> {
-        let policy = sqlx::query(&self.sql("SELECT policy FROM device_bandwidth WHERE device=?"))
-            .bind(device)
-            .fetch_optional(self.read_pool())
-            .await?;
+        let statement = self.sql("SELECT policy FROM device_bandwidth WHERE device=?");
+        let policy = native_read!(self, pool, {
+            sqlx::query_as(&statement)
+                .bind(device)
+                .fetch_optional(pool)
+                .await?
+        });
         match policy {
             None => Ok(DeviceBandwidthLimits::default()),
-            Some(row) => Ok(serde_json::from_str(&row::utf8(&row, "policy")?)?),
+            Some(StoredPolicy(policy)) => Ok(serde_json::from_str(&policy)?),
         }
     }
 
@@ -46,11 +79,14 @@ impl Database {
         limits: DeviceBandwidthLimits,
     ) -> Result<()> {
         if limits == DeviceBandwidthLimits::default() {
-            sqlx::query(&self.sql("DELETE FROM device_bandwidth WHERE device=?"))
-                .bind(device)
-                .execute(&mut *self.write_connection().await?)
-                .await?;
-            return Ok(());
+            let statement = self.sql("DELETE FROM device_bandwidth WHERE device=?");
+            return native_write!(self, Lane::Management, connection, {
+                sqlx::query(&statement)
+                    .bind(device)
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            });
         }
         let query = match self.backend {
             Backend::Mysql => {
@@ -62,12 +98,16 @@ impl Database {
                  ON CONFLICT(device) DO UPDATE SET policy=excluded.policy"
             }
         };
-        sqlx::query(&self.sql(query))
-            .bind(device)
-            .bind(serde_json::to_string(&limits)?)
-            .execute(&mut *self.write_connection().await?)
-            .await?;
-        Ok(())
+        let statement = self.sql(query);
+        let policy = serde_json::to_string(&limits)?;
+        native_write!(self, Lane::Management, connection, {
+            sqlx::query(&statement)
+                .bind(device)
+                .bind(&policy)
+                .execute(connection)
+                .await?;
+            Ok(())
+        })
     }
 
     /// 逐批装载已配置的提供设备策略，监听开放前恢复
@@ -75,32 +115,33 @@ impl Database {
         &self,
         after: &str,
     ) -> Result<Vec<(String, DeviceBandwidthLimits)>> {
-        let rows = sqlx::query(&self.sql(
+        let statement = self.sql(
             "SELECT device,policy FROM device_bandwidth WHERE device>? ORDER BY device LIMIT 128",
-        ))
-        .bind(after)
-        .fetch_all(self.read_pool())
-        .await?;
+        );
+        let rows = native_read!(self, pool, {
+            sqlx::query_as(&statement)
+                .bind(after)
+                .fetch_all(pool)
+                .await?
+        });
+        let rows: Vec<DevicePolicy> = rows;
         rows.into_iter()
-            .map(|row| {
-                Ok((
-                    row.try_get("device")?,
-                    serde_json::from_str(&row::utf8(&row, "policy")?)?,
-                ))
-            })
+            .map(|DevicePolicy(device, policy)| Ok((device, serde_json::from_str(&policy)?)))
             .collect()
     }
 
     pub async fn mapping_bandwidth(&self, owner: &str, path: &str) -> Result<BandwidthLimits> {
-        let stored =
-            sqlx::query(&self.sql("SELECT policy FROM mapping_bandwidth WHERE owner=? AND path=?"))
+        let statement = self.sql("SELECT policy FROM mapping_bandwidth WHERE owner=? AND path=?");
+        let stored = native_read!(self, pool, {
+            sqlx::query_as(&statement)
                 .bind(owner)
                 .bind(path)
-                .fetch_optional(self.read_pool())
-                .await?;
+                .fetch_optional(pool)
+                .await?
+        });
         match stored {
             None => Ok(BandwidthLimits::default()),
-            Some(stored) => Ok(serde_json::from_str(&row::utf8(&stored, "policy")?)?),
+            Some(StoredPolicy(policy)) => Ok(serde_json::from_str(&policy)?),
         }
     }
 
@@ -111,12 +152,15 @@ impl Database {
         limits: BandwidthLimits,
     ) -> Result<()> {
         if limits == BandwidthLimits::default() {
-            sqlx::query(&self.sql("DELETE FROM mapping_bandwidth WHERE owner=? AND path=?"))
-                .bind(owner)
-                .bind(path)
-                .execute(&mut *self.write_connection().await?)
-                .await?;
-            return Ok(());
+            let statement = self.sql("DELETE FROM mapping_bandwidth WHERE owner=? AND path=?");
+            return native_write!(self, Lane::Management, connection, {
+                sqlx::query(&statement)
+                    .bind(owner)
+                    .bind(path)
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            });
         }
         let query = match self.backend {
             Backend::Mysql => {
@@ -128,13 +172,17 @@ impl Database {
                   ON CONFLICT(owner,path) DO UPDATE SET policy=excluded.policy"
             }
         };
-        sqlx::query(&self.sql(query))
-            .bind(owner)
-            .bind(path)
-            .bind(serde_json::to_string(&limits)?)
-            .execute(&mut *self.write_connection().await?)
-            .await?;
-        Ok(())
+        let statement = self.sql(query);
+        let policy = serde_json::to_string(&limits)?;
+        native_write!(self, Lane::Management, connection, {
+            sqlx::query(&statement)
+                .bind(owner)
+                .bind(path)
+                .bind(&policy)
+                .execute(connection)
+                .await?;
+            Ok(())
+        })
     }
 
     /// 分批恢复，避免启动时同时给全部持久行分配内存。
@@ -143,22 +191,21 @@ impl Database {
         owner: &str,
         path: &str,
     ) -> Result<Vec<(String, String, BandwidthLimits)>> {
-        let rows = sqlx::query(&self.sql(
+        let statement = self.sql(
             "SELECT owner,path,policy FROM mapping_bandwidth WHERE owner>? OR (owner=? AND path>?) \
              ORDER BY owner,path LIMIT 128",
-        ))
-        .bind(owner)
-        .bind(owner)
-        .bind(path)
-        .fetch_all(self.read_pool())
-        .await?;
+        );
+        let rows: Vec<MappingPolicy> = native_read!(self, pool, {
+            sqlx::query_as(&statement)
+                .bind(owner)
+                .bind(owner)
+                .bind(path)
+                .fetch_all(pool)
+                .await?
+        });
         rows.into_iter()
-            .map(|row| {
-                Ok((
-                    row.try_get("owner")?,
-                    row.try_get("path")?,
-                    serde_json::from_str(&row::utf8(&row, "policy")?)?,
-                ))
+            .map(|MappingPolicy(owner, path, policy)| {
+                Ok((owner, path, serde_json::from_str(&policy)?))
             })
             .collect()
     }

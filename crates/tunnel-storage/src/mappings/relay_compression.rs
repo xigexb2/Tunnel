@@ -2,7 +2,7 @@
 
 use crate::{Database, Mapping};
 use anyhow::Result;
-use sqlx::{Any, Row, Transaction, any::AnyRow};
+use sqlx::{Any, Transaction};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS account_route_relay_compression (
@@ -16,8 +16,8 @@ CREATE TABLE IF NOT EXISTS native_route_relay_compression (
     FOREIGN KEY(owner,path) REFERENCES native_routes(owner,path) ON DELETE CASCADE
 );";
 
-pub(crate) fn decode(row: &AnyRow) -> Result<Option<bool>, sqlx::Error> {
-    match row.try_get::<i64, _>("relay_compression")? {
+pub(super) fn decode(enabled: i64) -> Result<Option<bool>, sqlx::Error> {
+    match enabled {
         -1 => Ok(None),
         0 => Ok(Some(false)),
         1 => Ok(Some(true)),

@@ -2,10 +2,12 @@
 
 mod accounts;
 mod bootstrap;
+mod native;
 mod port_groups;
 pub(crate) mod port_pool;
 pub(super) mod protocol_catalog;
 mod session;
+pub(super) use native::{native_read, native_write, native_write_transaction};
 
 use crate::{
     Backend, GatewayLease,

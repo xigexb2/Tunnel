@@ -2,8 +2,7 @@
 
 use crate::{Database, Mapping};
 use anyhow::Result;
-use sqlx::{Any, Transaction, any::AnyRow};
-use std::collections::HashMap;
+use sqlx::{Any, Transaction};
 use tunnel_protocol::relay_protocol::RelayProtocol;
 
 pub(crate) const SCHEMA: &str = "
@@ -33,8 +32,7 @@ pub(crate) const NATIVE_SELECT: &str = "SELECT r.*,COALESCE(p.version,0) AS prox
     LEFT JOIN native_route_relay_compression c ON c.owner=r.owner AND c.path=r.path \
     LEFT JOIN mapping_config_changes m ON m.owner=r.owner AND m.path=r.path";
 
-pub(crate) fn decode(row: &AnyRow) -> Result<Option<RelayProtocol>, sqlx::Error> {
-    let protocol = crate::row::utf8(row, "relay_protocol")?;
+pub(super) fn decode(protocol: &str) -> Result<Option<RelayProtocol>, sqlx::Error> {
     if protocol.is_empty() {
         return Ok(None);
     }
@@ -48,26 +46,6 @@ pub(crate) fn decode(row: &AnyRow) -> Result<Option<RelayProtocol>, sqlx::Error>
 }
 
 impl Database {
-    /// 批量读取当前映射列表的附加提供端，单批最多 3500 项。
-    pub async fn native_mapping_providers(
-        &self,
-        owner: &str,
-    ) -> Result<HashMap<String, Vec<String>>> {
-        let rows = sqlx::query_as::<_, (String, String)>(&self.sql(
-            "SELECT b.path,b.provider FROM native_route_backends b \
-             JOIN (SELECT owner,path FROM native_routes WHERE owner=? ORDER BY path LIMIT 500) r \
-             ON b.owner=r.owner AND b.path=r.path",
-        ))
-        .bind(owner)
-        .fetch_all(self.read_pool())
-        .await?;
-        let mut providers: HashMap<String, Vec<String>> = HashMap::new();
-        for (path, provider) in rows {
-            providers.entry(path).or_default().push(provider);
-        }
-        Ok(providers)
-    }
-
     pub(crate) async fn store_relay_protocol(
         &self,
         tx: &mut Transaction<'_, Any>,

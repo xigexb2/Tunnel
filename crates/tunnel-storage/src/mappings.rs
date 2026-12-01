@@ -1,154 +1,20 @@
 //! 映射编辑与删除始终限定账号，并重新校验映射两端的设备关系。
 
-use crate::{Database, Mapping, UdpPolicy, validate_mapping};
+use crate::{Database, Mapping, validate_mapping};
 use anyhow::{Result, ensure};
-use sqlx::{Any, FromRow, Row, Transaction, any::AnyRow};
+use sqlx::{Any, Transaction};
 use tunnel_protocol::proxy_protocol::Version;
 
 mod declarative;
 pub(crate) mod lifecycle;
 pub(crate) mod native_ports;
 pub(crate) mod ownership;
+mod read;
 pub(crate) mod relay_compression;
 pub(crate) mod relay_protocol;
 pub(crate) mod route_quota;
 
-struct NativeRow(Mapping, String);
-
-fn unsigned<T: TryFrom<i64, Error = std::num::TryFromIntError>>(
-    value: i64,
-    column: &str,
-) -> Result<T, sqlx::Error> {
-    T::try_from(value).map_err(|source| sqlx::Error::ColumnDecode {
-        index: column.to_owned(),
-        source: Box::new(source),
-    })
-}
-
-impl FromRow<'_, AnyRow> for NativeRow {
-    fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        let port = unsigned(row.try_get("port")?, "port")?;
-        let responses = row.try_get::<i64, _>("udp_responses")?;
-        let timeout_ms = row.try_get::<i64, _>("udp_timeout_ms")?;
-        let udp_policy = if responses == -1 && timeout_ms == -1 {
-            None
-        } else {
-            Some(UdpPolicy {
-                responses: unsigned(responses, "udp_responses")?,
-                timeout_ms: unsigned(timeout_ms, "udp_timeout_ms")?,
-            })
-        };
-        let proxy_protocol = match row.try_get("proxy_version")? {
-            0_i64 => None,
-            1 => Some(Version::V1),
-            2 => Some(Version::V2),
-            _ => {
-                return Err(sqlx::Error::Protocol(
-                    "原生映射的 PROXY 协议版本无效".into(),
-                ));
-            }
-        };
-        Ok(Self(
-            Mapping {
-                path: row.try_get("path")?,
-                label: row.try_get("label")?,
-                kind: row.try_get("kind")?,
-                provider: row.try_get("provider")?,
-                visitor: None,
-                port: Some(port),
-                udp_policy,
-                proxy_protocol,
-                relay_protocol: relay_protocol::decode(row)?,
-                relay_compression: relay_compression::decode(row)?,
-                applied_revision: Some(row.try_get("runtime_revision")?),
-                target: row.try_get("target")?,
-                enabled: row.try_get::<i64, _>("enabled")? != 0,
-            },
-            row.try_get("owner")?,
-        ))
-    }
-}
-
 impl Database {
-    pub async fn mapping(&self, owner: &str, path: &str) -> Result<Option<Mapping>> {
-        if let Some(NativeRow(row, _)) = sqlx::query_as(&self.adapt_sql(&format!(
-            "{} WHERE r.owner=? AND r.path=?",
-            relay_protocol::NATIVE_SELECT
-        )))
-        .bind(owner)
-        .bind(path)
-        .fetch_optional(self.read_pool())
-        .await?
-        {
-            return Ok(Some(row));
-        }
-        self.account_mapping(owner, path).await
-    }
-
-    pub(crate) async fn account_mapping(&self, owner: &str, path: &str) -> Result<Option<Mapping>> {
-        Ok(sqlx::query_as(&self.adapt_sql(&format!(
-            "{} WHERE r.owner=? AND r.path=?",
-            relay_protocol::ACCOUNT_SELECT
-        )))
-        .bind(owner)
-        .bind(path)
-        .fetch_optional(self.read_pool())
-        .await?)
-    }
-
-    pub async fn native_mappings(&self, owner: &str) -> Result<Vec<Mapping>> {
-        let rows: Vec<NativeRow> = sqlx::query_as(&self.adapt_sql(&format!(
-            "{} WHERE r.owner=? ORDER BY r.path LIMIT 500",
-            relay_protocol::NATIVE_SELECT
-        )))
-        .bind(owner)
-        .fetch_all(self.read_pool())
-        .await?;
-        Ok(rows.into_iter().map(|NativeRow(row, _)| row).collect())
-    }
-
-    pub async fn enabled_native_mappings(&self, offset: i64) -> Result<Vec<(Mapping, String)>> {
-        let rows: Vec<NativeRow> = sqlx::query_as(&self.adapt_sql(&format!(
-            "{} WHERE r.enabled=1 ORDER BY r.kind,r.port LIMIT 256 OFFSET ?",
-            relay_protocol::NATIVE_SELECT
-        )))
-        .bind(offset)
-        .fetch_all(self.read_pool())
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|NativeRow(row, owner)| (row, owner))
-            .collect())
-    }
-
-    pub async fn owns_provider(&self, owner: &str, provider: &str) -> Result<bool> {
-        let owned = sqlx::query_scalar::<_, String>(&self.sql(
-            "SELECT d.id FROM devices d JOIN device_owners o ON o.device=d.id \
-             WHERE o.owner=? AND d.id=? AND d.role='provider'",
-        ))
-        .bind(owner)
-        .bind(provider)
-        .fetch_optional(self.read_pool())
-        .await?;
-        Ok(owned.is_some())
-    }
-
-    pub async fn native_port_available(&self, owner: &str, row: &Mapping) -> Result<bool> {
-        if !row.enabled {
-            return Ok(true);
-        }
-        let used = sqlx::query_scalar::<_, i64>(&self.sql(
-            "SELECT port FROM native_port_claims WHERE kind=? AND port=? AND (owner<>? OR path<>?)",
-        ))
-        .bind(&row.kind)
-        .bind(row.port.map(i64::from))
-        .bind(owner)
-        .bind(&row.path)
-        .fetch_optional(self.read_pool())
-        .await?;
-        Ok(used.is_none())
-    }
-
     pub async fn create_native_mapping(&self, owner: &str, row: &Mapping) -> Result<()> {
         validate_mapping(row)?;
         let mut tx = self.begin_write().await?;

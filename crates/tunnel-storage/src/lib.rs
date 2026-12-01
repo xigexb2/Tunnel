@@ -118,65 +118,6 @@ impl Database {
         self.create_account("admin", "admin", password, false).await
     }
 
-    pub async fn devices(&self, owner: &str) -> Result<Vec<Device>> {
-        Ok(
-            sqlx::query_as(&self.sql("SELECT d.id,d.label,d.role,COALESCE(NULLIF(d.rotate,0),(SELECT r.updated_at FROM device_rotation_operations r WHERE r.device=d.id AND r.status IN ('waiting_client','verifying','needs_attention') LIMIT 1),0) AS rotate FROM devices d JOIN device_owners o ON o.device=d.id WHERE o.owner=? ORDER BY d.label,d.id LIMIT 500"))
-                .bind(owner)
-                .fetch_all(self.read_pool())
-                .await?,
-        )
-    }
-
-    pub async fn mappings(&self, owner: &str) -> Result<Vec<Mapping>> {
-        Ok(sqlx::query_as(&self.adapt_sql(&format!(
-            "{} WHERE r.owner=? ORDER BY r.path LIMIT 500",
-            mappings::relay_protocol::ACCOUNT_SELECT
-        )))
-        .bind(owner)
-        .fetch_all(self.read_pool())
-        .await?)
-    }
-
-    pub async fn find_mapping(
-        &self,
-        path: &str,
-        visitor: &str,
-        kind: &str,
-        now: i64,
-    ) -> Result<Option<(Mapping, String, Option<i64>)>> {
-        let row = sqlx::query(&self.sql(
-            "SELECT r.*,g.expires_at AS grant_expiry,COALESCE(t.protocol,'') AS relay_protocol, \
-                    COALESCE(c.enabled,-1) AS relay_compression, COALESCE(m.applied_revision,0) AS runtime_revision \
-             FROM device_owners o \
-             INNER JOIN account_routes r ON r.owner=o.owner \
-             LEFT JOIN account_route_relay_protocols t ON t.owner=r.owner AND t.path=r.path \
-             LEFT JOIN account_route_relay_compression c ON c.owner=r.owner AND c.path=r.path \
-             LEFT JOIN mapping_config_changes m ON m.owner=r.owner AND m.path=r.path \
-             LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=o.device \
-             LEFT JOIN private_access_grants g ON g.owner=r.owner AND g.path=r.path AND g.visitor=o.device \
-                 AND r.kind IN ('stcp','sudp','xtcp') \
-             WHERE o.device=? AND r.path=? AND r.kind=? AND r.enabled=1 \
-               AND COALESCE(a.enabled,1)=1 AND ( \
-                   (g.visitor IS NULL AND (r.visitor=o.device OR a.additional=1)) OR \
-                   (g.revoked=0 AND g.starts_at<=? AND g.expires_at>?))",
-        ))
-        .bind(visitor)
-        .bind(path)
-        .bind(kind)
-        .bind(now)
-        .bind(now)
-        .fetch_optional(self.read_pool())
-        .await?;
-        row.map(|row| {
-            Ok((
-                Mapping::from_row(&row)?,
-                row.try_get("owner")?,
-                row.try_get("grant_expiry")?,
-            ))
-        })
-        .transpose()
-    }
-
     pub async fn toggle_mapping(&self, owner: &str, path: &str, enabled: bool) -> Result<bool> {
         let Some(mut mapping) = self.account_mapping(owner, path).await? else {
             return Ok(false);
@@ -205,26 +146,6 @@ impl Database {
         .await?;
         tx.commit().await?;
         Ok(true)
-    }
-}
-
-impl FromRow<'_, AnyRow> for Mapping {
-    fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            path: row.try_get("path")?,
-            label: row::utf8(row, "label")?,
-            kind: row::utf8(row, "kind")?,
-            provider: row.try_get("provider")?,
-            visitor: Some(row.try_get("visitor")?),
-            port: None,
-            udp_policy: None,
-            proxy_protocol: None,
-            relay_protocol: mappings::relay_protocol::decode(row)?,
-            relay_compression: mappings::relay_compression::decode(row)?,
-            applied_revision: Some(row.try_get("runtime_revision")?),
-            target: row::utf8(row, "target")?,
-            enabled: row.try_get::<i64, _>("enabled")? != 0,
-        })
     }
 }
 
