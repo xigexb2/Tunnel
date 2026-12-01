@@ -132,7 +132,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U09 | U | 跨库迁移 | [跨库迁移入口](../apps/server/src/transfer.rs)。兼容三库六种迁移方向 | P5/P6 | 停新流、排空、最后统计、写入冻结、资源 ID、失败回退 | 是 | 是 | 是 |
 | U14 | U | 可靠统计日志 | [流量恢复日志](../crates/tunnel-management/src/operation_history/journal.rs) | P6 | 磁盘满、损坏、重放、去重、水位 | 是 | 是 | 部分 |
 | U15 | U | server / client 制品 | [原生 CLI](../apps/client/src/main.rs) | P6 | Rust 独立运行，无 Go / Java 核心依赖 | 是 | 是 | 部分 |
-| U16 | U | 两个 Docker 镜像 | [两个镜像构建目标](../Dockerfile)和[双架构流水线](../.github/workflows/container-build.yml)。已有 AMD64 和交叉构建的 ARM64 scratch 制品运行证据，GitHub Actions 实跑待补 | P6 | xigexb-tunnels / xigexb-tunnelc，amd64/arm64 | 是 | 是 | 部分 |
+| U16 | U | 两个 Docker 镜像 | [两个镜像构建目标](../Dockerfile)和[双架构流水线](../.github/workflows/container-build.yml)。AMD64 有原生运行证据，ARM64 在成都 3 实机验证了 scratch 镜像和 Compose 重建。GitHub Actions 实跑待补 | P6 | xigexb-tunnels / xigexb-tunnelc，amd64/arm64 | 是 | 是 | 部分 |
 | U17 | U | 完整诊断与恢复 | [运维诊断与指标](../apps/server/src/metrics.rs)。分开报告原生入口监听、宿主端口发布声明和主动拨号结果，SQLite WAL 检查点及持续积压已接入指标。 | P6 | 端口发布、证书、资源泄漏、备份恢复 | 是 | 部分 | 部分 |
 | U18 | U | 独立角色与完整中继 / Web 入口复用 | [独立与共端口设备入口](06-ports-and-transports.md#5-默认独立监听与受限部署)。五种独立中继、按 Host 和路径的 WSS、WS 内层 TLS、HTTPS 双流 | P1/P3/P4 | 默认角色分端口；Web 80/443 显式路径复用；五种中继传输、异构两端、授权与自动回退 | 是 | 是 | 部分 |
 | U19 | F/U | 逐映射业务与中继传输配置 | [管理台入口](../web/console/src/App.vue)。映射和公网路由可选择五种工作中继，留空继承提供端默认值。网关检查提供端能力并将工作票据绑定实际使用的协议 | P1-P4 | 八类业务、五种传输、继承来源、能力交集、配置生效与旧连接排空 | 是 | 是 | 部分 |
@@ -154,7 +154,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U35 | U | 临时私有访问授权 | [临时授权管理](../crates/tunnel-management/src/private_access/grants.rs)。时窗和撤销绑定设备与映射，收敛中继与直连授权 | P4/P6 | 资源和时段约束、到期、人工撤销、存量切断、审计及直连 | 是 | 是 | 部分 |
 | U36 | U | 声明式配置与变更预览 | [声明式映射管理](../web/console/src/operations/MappingPlan.vue)。支持映射批量预览、校验和原子应用 | P5/P6 | 差异、端口冲突、能力与访问范围、基线过期、幂等应用 | 是 | 是 | 部分 |
 | U37 | U | 团队与项目空间 | [项目空间管理](../web/console/src/projects/ProjectWorkspace.vue)。个人与项目空间、成员和可撤销服务账号 | P5/P6 | 个人资源迁移、项目隔离、服务账号、移除成员后资源保留 | 是 | 是 | 是 |
-| U38 | U | 主备网关与站点容灾 | [主备网关](../apps/server/src/run/gateway_ha.rs)。外部数据库租约、会话围栏和设备重连。双宿主基线已复验正常退出、数据库分区与强杀接管 | P6 | 接管时间、网络分区围栏、自动重连、计量去重和权限收敛 | 是 | 是 | 部分 |
+| U38 | U | 主备网关与站点容灾 | [主备网关](../apps/server/src/run/gateway_ha.rs)。双宿主基线通过正常退出、数据库分区与强杀接管。成都 2 和成都 3 使用 PostgreSQL 完成网关强杀、公网测试入口切换与三端重连 | P6 | 接管时间、网络分区围栏、自动重连、计量去重和权限收敛 | 是 | 是 | 部分 |
 
 新增条目的完整契约见 [部署、升级与运维验收方案](13-deployment-and-operations.md)。端口及业务组合见 [端口与传输规范](06-ports-and-transports.md)。U20–U25、U27 和 U28 为必交付项。
 

@@ -18,6 +18,8 @@ macOS utun 和公网 IPv6 本批按代码核对。macOS 后端配置虚拟接口
 
 N12、N13 和 U07、U08 的历史查询专项在 2.53 使用 SQLite、PostgreSQL 19.0、MySQL 8.4 实测，覆盖同桶游标、凭据代次、54 位计数、300 行跨批 CSV、同步及后台结果逐字节一致、跨会话与跨账号拒绝、取消后回收和直连未结算计数。MySQL 按原二进制列比较、排序和续页，在结果投影中转换为可解码的 UTF-8。服务端 SHA-256 为 `ee2645e865684b877616c6a137a020a48bb3e37fc995f9444cbf484e25b7cc76`。
 
+Chrome 登录管理台后从历史流量页提交后台导出，收到 202 任务回执并下载了带中文列名的 CSV。
+
 ## XTCP、部署根与证书轮换
 
 2.53 统一候选工作目录为 `/home/ucthings/xigexb/test/tunnel-plan-20.o23pSoUY`。Linux amd64 优化制品的源码归档 SHA-256 为 `9030d972ba27e6289f3d51547ef1944711d3aae5586bb5fef8456fb7881751c9`，服务端为 `442611a6dea25ddc7eff8b8607348d68070847f4c80ce453b45d9120c8f3e691`，客户端为 `d7d8eb1c796cc81d281c726cfeb0f508aee0b6bb645637291a6aa30a20e117d6`。本机通过 Rustfmt、严格 Clippy、工作区现有测试、Vue 类型检查和生产构建。
