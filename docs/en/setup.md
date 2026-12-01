@@ -19,7 +19,7 @@ server init-pki --offline-root ./offline-root --pki ./pki
 
 Set the gateway address and database type in `server.yml`. Point `managed_pki_seed` to `pki/` and `admin_password_file` to a file containing a 12–256 byte initial password. Keep the root private key offline. [Server configuration template](../../deploy/server.yml)
 
-For native deployment, run `server --config ./server.yml run`. For Compose, run `docker compose pull server` and `docker compose up -d server` from the directory containing `compose.yaml`. If the image is already on the host, run `docker compose up -d --pull never server`.
+For native deployment, run `server --config ./server.yml run`. For Compose, run `docker compose pull server` and `docker compose up -d server` from the directory containing `docker-compose.yml`. If the image is already on the host, run `docker compose up -d --pull never server`.
 
 On the server host, open `http://127.0.0.1:8443` and sign in as `admin` with the initial password. Keep the original database and data directory or Compose `state` volume for subsequent starts.
 

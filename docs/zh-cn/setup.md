@@ -19,7 +19,7 @@ server init-pki --offline-root ./offline-root --pki ./pki
 
 按模板填写 `server.yml` 中的网关地址和数据库类型。`managed_pki_seed` 指向 `pki/`，`admin_password_file` 指向含 12–256 字节初始密码的文件。根私钥留在离线环境。 [服务端配置模板](../../deploy/server.yml)
 
-原生部署执行 `server --config ./server.yml run`。Compose 部署从 `compose.yaml` 所在目录执行 `docker compose pull server` 和 `docker compose up -d server`。镜像已在本机时，执行 `docker compose up -d --pull never server`。
+原生部署执行 `server --config ./server.yml run`。Compose 部署从 `docker-compose.yml` 所在目录执行 `docker compose pull server` 和 `docker compose up -d server`。镜像已在本机时，执行 `docker compose up -d --pull never server`。
 
 在服务端主机打开 `http://127.0.0.1:8443`，用 `admin` 和初始密码登录。后续启动需保留原数据库及数据目录或 Compose 的 `state` 卷。
 
