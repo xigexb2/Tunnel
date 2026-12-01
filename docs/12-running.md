@@ -43,32 +43,30 @@ server issue-enrollment-certificate --offline-root offline-root/enrollment --csr
 
 在控制台创建两条设备业务映射。TCP 可指向提供端的 `127.0.0.1:6379`，UDP 可指向 `127.0.0.1:5353`。为选定访问端分别设置回环监听 `127.0.0.1:16379` 和 `127.0.0.1:15353`。设备收到配置并应用后，本地应用连接各自的监听地址。
 
-### 客户端启动配置
+### 服务端和客户端启动配置
 
-`client --config client.json verify` 离线核验正式设备身份和中继参数。核验通过后，使用 `client --config client.json run` 连接网关。`--config` 读取 UTF-8 JSON，保存连接、身份文件和工作中继参数。映射、访问者和插件由管理台配置并下发。
+`server run` 默认读取当前目录的 `server.yml`。启动参数的连字符在配置键中替换为下划线，列表参数可用 YAML 序列。配置内的证书、数据、日志等相对路径以配置文件所在目录为基准。显式命令行参数和对应环境变量优先于配置文件。 [服务端配置示例](../examples/server.yml)
 
-`client.json` 可包含同目录的身份配置。
+`client run` 默认读取当前目录的 `client.yml`，可先用 `client verify` 核验正式身份及中继配置。客户端配置包括服务端地址、信任根、设备身份、主动心跳间隔、日志级别、日志目录和工作中继参数。映射、访问者和插件由管理台配置并下发。 [客户端配置示例](../examples/client.yml)
 
-```json
-{
-  "includes": ["device.json"],
-  "endpoint": "wss://127.0.0.1:8990",
-  "relay_endpoint": "wss://127.0.0.1:8991",
-  "relay_pool_size": 2
-}
+连接配置和主动心跳间隔可通过 `client reload` 生效。修改日志级别或日志目录后，重启客户端生效。
+
+启动配置使用 UTF-8，支持通过 `--config <路径>` 显式选择 `.yml`、`.yaml` 或 `.toml`。旧 JSON 启动文件需要改写为 YAML 或 TOML。每份配置最多 64 KiB。客户端的 `includes` 以声明它的文件所在目录为基准，最多读取 32 份文件，最多嵌套 8 层。证书、身份目录、口令和代理认证文件的相对路径也按各自声明文件解析。
+
+选用 TOML 时可以运行 `server --config ./server.toml run` 和 `client --config ./client.toml run`。配置键沿用 YAML 示例，TOML 中的字符串加引号，例如 `control = "0.0.0.0:8990"` 和 `endpoint = "wss://tunnel.example.com:8990"`。
+
+YAML 配置值支持 `${VAR}` 和 `${VAR:-默认值}`。`${VAR}` 读取进程环境变量，变量未设置时启动报告变量名，已设置为空时保留空字符串。`${VAR:-默认值}` 在变量未设置或为空时使用默认值。变量可占据整个值，也可嵌入带引号的监听地址、URL 或路径。整个值为变量时，整数和布尔字段会按各自类型解析。用 `$$` 写字面量 `$`。TOML 配置请直接填写值。
+
+```yaml
+# server.yml
+control: "${XIGEXB_TUNNEL_BIND:-0.0.0.0}:${XIGEXB_TUNNEL_CONTROL_PORT:-8990}"
+admin: "127.0.0.1:${XIGEXB_TUNNEL_ADMIN_PORT:-8443}"
 ```
 
-`device.json` 引用本机文件。
-
-```json
-{
-  "root": "pki/root.pem",
-  "identity": "provider",
-  "transport_token_file": "secrets/transport.token"
-}
+```yaml
+# client.yml
+endpoint: "${XIGEXB_TUNNEL_ENDPOINT:-wss://tunnel.example.com:8990}"
 ```
-
-`includes`、证书、身份目录、口令和代理认证文件的相对路径以声明它们的文件所在目录为准。每个文件最多 64 KiB，合计最多 32 份，根配置下最多嵌套 8 层。客户端拒绝未知字段、`null`、重复声明的启动键、重复包含和循环引用。
 
 显式命令行参数覆盖文件默认值。普通参数对应同名下划线字段，备用工作中继使用 `relay_endpoints` 字符串数组。可用 `--relay-multiplex=false`、`--relay-compression=false` 或 `--use-environment-proxy=false` 覆盖文件里的开启设置。新设备报名时，可以复用身份文件配置并通过 `--endpoint` 指向报名入口，一次性报名令牌和报名证书仍由 `enroll` 子命令参数提供。
 
@@ -79,6 +77,8 @@ server issue-enrollment-certificate --offline-root offline-root/enrollment --csr
 控制监听同时接受 `--endpoint wss://127.0.0.1:8990`、`--endpoint tls://127.0.0.1:8990` 和 `--endpoint ws://127.0.0.1:8990`。`tcp://` 是控制端 TCP/TLS 的别名。报名时 `--endpoint` 使用独立的 WSS 报名地址。
 
 设备身份有效时，客户端持续尝试恢复中断的控制连接。每次建连和认证最多等待 12 秒，失败后按 1、2、4、8、16、30 秒的基数退避，每次加入向下最多 25% 的随机抖动。稳定在线满 15 秒或完成身份轮换后，退避回到起步间隔。恢复后按当前控制会话重新确认设备配置和工作中继。
+
+客户端上线时在已认证控制握手中上报版本、系统、架构、可取得的主机名、控制能力和主动心跳间隔。间隔由客户端的 `control_heartbeat_secs` 决定，范围 1 至 300 秒，默认 10 秒。服务端按客户端声明的间隔计时。每连续缺失 6 次为一个周期，连续缺失 12 次确认离线，默认在最后一次收到心跳约 120 秒后确认。收到新的心跳即重新计时，告警还会遵循规则配置的触发等待时间。
 
 可为 `server run` 同时启用多种工作中继监听。提供端通过 `--relay-endpoint` 指定默认地址，并可通过重复传入 `--relay-alternate-endpoint` 配置其他协议的地址。
 
@@ -130,7 +130,7 @@ TLS 1.3、双向设备认证和协议帧的安全上限由原生协议固定。�
 
 上行代理支持 `http://`（HTTP CONNECT）和 `socks5://`，用于报名、控制、设备业务和 WSS 工作中继。启用上行代理的客户端通过授权中继访问 XTCP。代理配置与 QUIC 或 KCP 工作中继组合时会报错。单命令模式使用 `--source-ip`、`--dns-server` 和 `--upstream-proxy`，都写在子命令前。认证 URL 可以写为 `http://用户名:密码@代理:端口` 或对应的 SOCKS5 URL，特殊字符需百分号编码。通过 `--upstream-proxy-file` 从受保护的 UTF-8 文件读取认证 URL。在可信网络上使用需要用户名密码的上行代理。
 
-需要沿用进程的代理环境时，在客户端启动 JSON 中设置 `"use_environment_proxy": true`，也可以在子命令前加 `--use-environment-proxy`。客户端依次从 `https_proxy`、`HTTPS_PROXY`、`http_proxy`、`all_proxy`、`ALL_PROXY` 选择第一个非空值。大写 `HTTP_PROXY` 不参与选择。显式配置的代理优先且适用于全部入口。
+需要沿用进程的代理环境时，在 `client.yml` 中设置 `use_environment_proxy: true`，也可以在子命令前加 `--use-environment-proxy`。客户端依次从 `https_proxy`、`HTTPS_PROXY`、`http_proxy`、`all_proxy`、`ALL_PROXY` 选择第一个非空值。大写 `HTTP_PROXY` 不参与选择。显式配置的代理优先且适用于全部入口。
 
 `no_proxy` 或 `NO_PROXY` 为环境代理指定直连范围。两者同时存在时使用小写值，包括空值。逗号分隔的条目可为域名、IP、IP 网段或 `*`。`example.com` 匹配该域名及其子域，`.example.com` 和 `*.example.com` 仅匹配子域。主机可用 `example.com:443` 或 `[::1]:443` 限定端口。网段只匹配入口中直接填写的 IP。QUIC 和 KCP 工作中继可使用匹配直连规则的入口。
 
@@ -369,29 +369,26 @@ xigexb-tunnels migrate-database \
 
 ## SSH 反向 TCP 接入
 
-独立网关适合已有 OpenSSH 的主机。为网关准备 Ed25519 主机私钥，配置每个用户可用的 Ed25519 公钥和固定反向监听地址。
+独立网关适合已有 OpenSSH 的主机。为网关准备 Ed25519 主机私钥，配置每个用户可用的 Ed25519 公钥和固定反向监听地址。独立 SSH 网关默认读取当前目录的 `ssh-gateway.yml`，也可以用 `--config <路径>` 选择 YAML 或 TOML。它使用独立于主网关 `server.yml` 的本地授权配置。
 
-```json
-{
-  "host_key": "ssh_host_ed25519_key",
-  "users": [
-    {
-      "username": "edge",
-      "public_keys": ["ssh-ed25519 <替换为设备公钥内容>"],
-      "listen": ["127.0.0.1:22022"]
-    }
-  ]
-}
+```yaml
+host_key: ssh_host_ed25519_key
+users:
+  - username: edge
+    public_keys:
+      - "ssh-ed25519 <替换为设备公钥内容>"
+    listen:
+      - "127.0.0.1:22022"
 ```
 
 ```sh
-server serve-ssh-gateway --listen 127.0.0.1:7022 --config ssh-gateway.json
+server serve-ssh-gateway --listen 127.0.0.1:7022
 ssh -N -o ExitOnForwardFailure=yes -R 127.0.0.1:22022:127.0.0.1:22 -p 7022 edge@gateway.example.net
 ```
 
 实际远程接入时将网关监听改为设备可达的地址，并在设备端预置网关主机公钥。配置授权固定 TCP 端口。每个用户名独占其配置的监听端点，设备离线后网关释放端口。业务目标由发起 OpenSSH 连接的设备选择。
 
-网关每 2 秒读取授权 JSON。请写好完整文件后原子替换。删除公钥后，网关断开使用该公钥认证的会话。撤销监听端点后，网关立即关闭对应监听和业务流。无效配置保留最近通过校验的授权。更换主机密钥需要重启网关。
+网关每 2 秒读取授权配置。请写好完整文件后原子替换。删除公钥后，网关断开使用该公钥认证的会话。撤销监听端点后，网关立即关闭对应监听和业务流。无效配置保留最近通过校验的授权。更换主机密钥需要重启网关。
 
 ### 使用平台账号授权
 
@@ -447,7 +444,7 @@ PostgreSQL 或 MySQL 使用 `--database postgres` 或 `--database mysql`，并�
 
 持久化告警支持设备离线、设备证书到期、定时任务失败、网关证书到期和网关轮换失败。数据库不可用场景使用最近验证的运维渠道尽力发送，故障期间不产生持久化投递记录。Webhook 可用 `X-Notification-Id` 去重。启用 HMAC 时，对 UTF-8 文本 `Unix秒.投递ID.` 后接原始 JSON 字节计算 HMAC-SHA256，结果使用标准 Base64 编码。
 
-管理员还可配置业务工作连接失败率、活跃会话、中继速率和工作中继不可用告警。分别设置观察窗口、触发和恢复阈值，并按需要启用每日静默、重复故障抑制和短暂故障合并。告警详情中可查看抑制次数，投递记录在结果中显示抑制原因。 [指标口径](07-notifications.md#网关运维规则)
+在告警规则中选择事件、资源和接收渠道。管理员可配置业务工作连接失败率、活跃会话、中继总流量、中继平均速率、Linux CPU、内存和数据盘使用率，以及工作中继不可用告警。指标规则按观察窗口、触发阈值、恢复阈值及各自持续时间判断。客户端离线规则在心跳确认离线后执行触发等待，恢复在线后执行恢复等待。相同持续故障在进入告警时发出故障通知，状态恢复后按原规则投递恢复通知。可按需设置每日静默及重复故障抑制，告警详情显示抑制次数，投递记录显示抑制原因。 [指标口径](07-notifications.md#网关运维规则)
 
 ## 文件日志
 

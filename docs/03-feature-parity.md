@@ -49,16 +49,16 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | T04 | F | WebSocket / WSS 接入与业务中继 | [WSS](../crates/tunnel-transport/src/client_websocket.rs)与[控制 WS 内层 TLS](../crates/tunnel-gateway/src/connections/native_control.rs)。工作中继支持同类承载 | P2/P3 | 反代环境、分帧、背压、TLS | 是 | 是 | 部分 |
 | T05 | F | 按角色隔离的流复用 | [工作流与传输参数](../crates/tunnel-transport/src/relay_transport.rs)。QUIC 工作流使用原生复用，其余四类工作中继支持在认证承载上启用 Yamux | P3 | 流级窗口、慢流、并发限制、断连影响 | 是 | 部分 | 部分 |
 | T06 | F/N | 工作连接池 | [提供端工作连接池](../crates/tunnel-client-runtime/src/relay_pool.rs)。支持预热、空闲回收和耗尽后拨号 | P1/P3 | 借还、耗尽、空闲过期、补充与上限 | 是 | 是 | 是 |
-| T07 | F/N | 心跳 / 重连 / 在线状态 | [客户端会话循环](../crates/tunnel-client-runtime/src/lib.rs) | P1 | 抖动、退避、重复设备、旧会话清理 | 是 | 是 | 部分 |
+| T07 | F/N | 心跳 / 重连 / 在线状态 | 客户端在认证握手中声明主动心跳间隔，默认 10 秒，由服务端按声明计时。连续缺 6 次为一个周期，连续两个周期确认离线。 [客户端会话循环](../crates/tunnel-client-runtime/src/lib.rs) · [运行指南](12-running.md#独立入口与中继传输) | P1 | 两周期离线、短断重连、稳定恢复、退避、重复设备、旧会话清理 | 是 | 是 | 部分 |
 | T08 | F | 业务压缩与加密选项 | [工作中继特性](../crates/tunnel-transport/src/relay_transport/features.rs)。五类工作中继强制 TLS，支持逐映射继承、启用或关闭有界 Deflate | P3/P5 | 自有压缩协商、解压边界、传输加密层次与非法组合 | 是 | 是 | 部分 |
 | T09 | F | 通信口令与凭据来源 | [WSS 与通信口令](../crates/tunnel-transport/src/lib.rs) | P3 | 口令加载、控制与工作连接的校验范围、错误处理和轮换 | 是 | 是 | 部分 |
 | T10 | F | OIDC 客户端 / 服务端 | [设备 OIDC](runtime-reference.md#设备-oidc-认证)。设备身份绑定、RS256/ES256、公钥集合和 HTTPS 客户端凭据 | P3 | issuer、audience、expiry、凭据和 CA | 是 | 是 | 是 |
 | T11 | F | DNS、上行代理、本地源 IP | [客户端拨号器](../crates/tunnel-transport/src/dialer.rs) | P3 | 目标解析、自定义 DNS、代理 URL、地址族 | 是 | 是 | 部分 |
 | T12 | F | 连接池与传输细项 | [工作流与传输参数](../crates/tunnel-transport/src/relay_transport.rs)。支持有界连接池和拨号预算、专用握手、票据期限以及各中继的保活和包长参数。 | P3 | keepalive、timeout、包长、pool、TLS 字段 | 是 | 是 | 部分 |
-| T13 | F | 文件配置与 includes | [客户端文件配置](../apps/client/src/config.rs)。支持嵌套、相对路径和显式 CLI 覆盖，业务配置由平台下发。 | P1/P5 | 文件报名和上线、离线核验、重复与未知字段、循环引用、限制与脱敏 | 是 | 是 | 是 |
+| T13 | F | 服务端和客户端启动配置 | 当工作目录有 `server.yml` 或 `client.yml` 时，相关程序读取对应默认文件。支持 YAML 环境变量与默认值、显式 TOML 和客户端 `includes`。 [启动配置](12-running.md#服务端和客户端启动配置) · [专项复验](verification.md#启动配置主动心跳与告警复验) | P1/P5 | 两端默认文件、显式 TOML、相对路径、参数优先级、离线核验、重复与未知字段、循环引用与脱敏 | 是 | 是 | 是 |
 | T14 | F | 访问者与映射配置 | [Web 管理入口](../crates/tunnel-management/src/lib.rs)。映射和监听由管理台保存，访问端经认证控制会话应用短期配置，变更及下线会收回监听。 | P3 | 发布、重载、启停、权限与恢复 | 是 | 是 | 部分 |
 | T15 | F/U | 日志、独立 metrics 与诊断 | [独立指标入口](../apps/server/src/metrics.rs)及[设备日志](12-running.md#配置履历与客户端日志)。管理台支持授权范围内实时跟随、历史和导出。 | P1/P6 | 级别、输出、保留、认证、端口隔离 | 是 | 部分 | 部分 |
-| T16 | F | Feature gates、metadata、annotations | [设备公开配置](runtime-reference.md#设备能力声明)列出已认证的程序能力和在线设备 API，元数据协议保留给兼容客户端 | P3 | 能力声明、未知 gate、元数据透传 | 是 | 是 | 部分 |
+| T16 | F | Feature gates、metadata、annotations | 设备认证上线时上报版本、系统、架构、可取得的主机名、控制能力和主动心跳间隔。 [设备能力声明](runtime-reference.md#设备能力声明) · [运行指南](12-running.md#独立入口与中继传输) | P3 | 能力声明、未知 gate、公开元数据、在线状态与权限 | 是 | 是 | 部分 |
 | T17 | F | 端口范围与每客户端端口上限 | [原生端口分配](../crates/tunnel-gateway/src/native/port.rs) | P2 | 申请、冲突、释放、额度和双栈 | 是 | 是 | 部分 |
 | T18 | F | CLI / SDK 运维入口 | [原生 CLI](../apps/client/src/main.rs)。支持本机运行、报名、校验、状态、重载和停机。Rust 自动化使用同一 [运维接口](../crates/tunnel-client-runtime/src/operations.rs) | P3/P5 | 启停、校验、状态、重载、自动化接入 | 是 | 是 | 是 |
 | T19 | U | 公网 HTTP/1.1、HTTP/2、HTTP/3 和 WS/WSS | [公网运行指南](12-running.md#httphttps-和-tcpmux-公共入口)。各 HTTP 版本共用路由，WS/WSS 通过 HTTP/1.1 Upgrade。 | P3 | 实际协商与转发、HTTP/3 证书热更新、撤销存量流 | 是 | 部分 | 部分 |
@@ -127,8 +127,8 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U04 | U | 64 位实时统计与批次去重 | [64 位流量采样](../crates/tunnel-session/src/history/flow.rs)。访问端与提供端均可重连补报已落盘样本。提供端样本单独核对，部分水位保留未结算状态，访问端字节只归集一次。 | P1/P2/P4 | 长连接、2GiB+、重放水位、JS 大整数；直连报告与中继计量分离 | 是 | 部分 | 部分 |
 | U05 | U | 流量总配额 | [持久化映射配额](../crates/tunnel-storage/src/mappings/route_quota.rs)。双向预留，受限 XTCP 使用中继 | P3/P6 | 持久化预留、重启不重发额度；中心硬配额强制中继 | 是 | 是 | 部分 |
 | U06 | U | SQLite 默认 WAL | [SQLite 初始化](../crates/tunnel-storage-sqlite/src/lib.rs)与[双写队列](../crates/tunnel-storage/src/write_queue.rs)。管理和流量各自限量等待，两类同时积压时交替放行。 | P1 | 短事务、锁等待、队列公平与饱和、checkpoint、备份 | 是 | 是 | 部分 |
-| U07 | U | PostgreSQL 支持 | [PostgreSQL 初始化](../crates/tunnel-storage-postgres/src/lib.rs)。账号、协议目录、端口资源、引导登记、网关租约和历史流量查询使用原生连接，其余域仍使用兼容仓储。 | P2 | 同场景、迁移、锁、重试、备份恢复 | 是 | 部分 | 部分 |
-| U08 | U | MySQL 支持 | [MySQL 初始化](../crates/tunnel-storage-mysql/src/lib.rs)。账号、协议目录、端口资源、引导登记、网关租约和历史流量查询使用原生连接，其余域仍使用兼容仓储。 | P2 | InnoDB、方言、排序规则、死锁、DDL 恢复 | 是 | 部分 | 部分 |
+| U07 | U | PostgreSQL 支持 | [PostgreSQL 初始化](../crates/tunnel-storage-postgres/src/lib.rs)。账号、协议目录、端口资源、引导登记、网关租约、历史查询、流量采集写入和审计使用原生连接，其余域仍使用兼容仓储。 | P2 | 同场景、迁移、锁、重试、备份恢复 | 是 | 部分 | 部分 |
+| U08 | U | MySQL 支持 | [MySQL 初始化](../crates/tunnel-storage-mysql/src/lib.rs)。账号、协议目录、端口资源、引导登记、网关租约、历史查询、流量采集写入和审计使用原生连接，其余域仍使用兼容仓储。 | P2 | InnoDB、方言、排序规则、死锁、DDL 恢复 | 是 | 部分 | 部分 |
 | U09 | U | 跨库迁移 | [跨库迁移入口](../apps/server/src/transfer.rs)。兼容三库六种迁移方向 | P5/P6 | 停新流、排空、最后统计、写入冻结、资源 ID、失败回退 | 是 | 是 | 是 |
 | U14 | U | 可靠统计日志 | [流量恢复日志](../crates/tunnel-management/src/operation_history/journal.rs) | P6 | 磁盘满、损坏、重放、去重、水位 | 是 | 是 | 部分 |
 | U15 | U | server / client 制品 | [原生 CLI](../apps/client/src/main.rs) | P6 | Rust 独立运行，无 Go / Java 核心依赖 | 是 | 是 | 部分 |
@@ -136,12 +136,12 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U17 | U | 完整诊断与恢复 | [运维诊断与指标](../apps/server/src/metrics.rs)。分开报告原生入口监听、宿主端口发布声明和主动拨号结果，SQLite WAL 检查点及持续积压已接入指标。 | P6 | 端口发布、证书、资源泄漏、备份恢复 | 是 | 部分 | 部分 |
 | U18 | U | 独立角色与完整中继 / Web 入口复用 | [独立与共端口设备入口](06-ports-and-transports.md#5-默认独立监听与受限部署)。五种独立中继、按 Host 和路径的 WSS、WS 内层 TLS、HTTPS 双流 | P1/P3/P4 | 默认角色分端口；Web 80/443 显式路径复用；五种中继传输、异构两端、授权与自动回退 | 是 | 是 | 部分 |
 | U19 | F/U | 逐映射业务与中继传输配置 | [管理台入口](../web/console/src/App.vue)。映射和公网路由可选择五种工作中继，留空继承提供端默认值。网关检查提供端能力并将工作票据绑定实际使用的协议 | P1-P4 | 八类业务、五种传输、继承来源、能力交集、配置生效与旧连接排空 | 是 | 是 | 部分 |
-| U20 | U | 钉钉通知 | [机器人消息适配](../crates/tunnel-notifications/src/http_sender/payload.rs) | P2 | 机器人密钥、签名 / 关键词策略、业务码、限频与测试 | 是 | 是 | 部分 |
-| U21 | U | 企业微信通知 | [机器人消息适配](../crates/tunnel-notifications/src/http_sender/payload.rs) | P2 | 群机器人、接收策略、业务码、脱敏和发送记录 | 是 | 是 | 部分 |
-| U22 | U | 飞书通知 | [机器人消息适配](../crates/tunnel-notifications/src/http_sender/payload.rs) | P2 | 自定义机器人、签名、业务码、版本化消息适配 | 是 | 是 | 部分 |
+| U20 | U | 钉钉通知 | 隔离实例已完成正式群机器人投递。 [机器人消息适配](../crates/tunnel-notifications/src/http_sender/payload.rs) · [验收记录](verification.md#2026-年-12-月成都公网复验) | P2 | 机器人密钥、签名 / 关键词策略、业务码、限频与测试 | 是 | 是 | 部分 |
+| U21 | U | 企业微信通知 | [机器人消息适配](../crates/tunnel-notifications/src/http_sender/payload.rs) | P2 | 按确认范围验收代码支持，已有受控接收端记录 | 是 | 是 | 是 |
+| U22 | U | 飞书通知 | [机器人消息适配](../crates/tunnel-notifications/src/http_sender/payload.rs) | P2 | 按确认范围验收代码支持，已有受控接收端记录 | 是 | 是 | 是 |
 | U23 | U | 通用 Webhook 通知 | [Webhook 发送](../crates/tunnel-notifications/src/http_sender.rs) | P2 | JSON、可选 HMAC、自定义受控头、幂等键、SSRF 与重定向 | 是 | 是 | 部分 |
-| U24 | U | SMTP 邮件通知 | [SMTP 发送](../crates/tunnel-notifications/src/email.rs) | P2 | TLS / STARTTLS、认证、收件人授权、部分拒收与退信边界 | 是 | 是 | 部分 |
-| U25 | U | 告警规则与可靠投递 | [投递后台任务](../crates/tunnel-notifications/src/worker.rs)。支持持久限频、故障恢复抑制旧重试、HTTP 重领复用投递 ID、SMTP 未知结果及租户积压诊断。 | P2/P6 | 故障 / 恢复、去重、静默、租约、防风暴、有界重试、人工重发与跨租户隔离 | 是 | 部分 | 部分 |
+| U24 | U | SMTP 邮件通知 | 成都 2 隔离实例以 465 隐式 TLS 完成认证，SMTP 服务端接受测试邮件。 [SMTP 发送](../crates/tunnel-notifications/src/email.rs) · [验收记录](verification.md#2026-年-12-月成都公网复验) | P2 | TLS / STARTTLS、认证、收件人授权、部分拒收与退信边界 | 是 | 是 | 部分 |
+| U25 | U | 告警规则与可靠投递 | 客户端离线、中继总流量和速率、Linux CPU、内存和数据盘支持配置规则。故障和恢复按规则绑定的渠道投递，支持持久限频、旧任务抑制和有界重试。 [规则与采样](07-notifications.md#网关运维规则) · [专项复验](verification.md#启动配置主动心跳与告警复验) | P2/P6 | 触发与恢复等待、短断、持续故障去重、静默、频控、租约、人工重发与跨租户隔离 | 是 | 部分 | 部分 |
 | U26 | U | 专用业务端口 URL 路径穿透 TCP / UDP | [设备业务入口](06-ports-and-transports.md#4-数据封装与-http-模式)。专用和共端口支持 WSS、WS 内层双向 TLS，以及 HTTP/1.1 和 HTTP/2 承载。 | P2/P3 | 多路径多内网目标、UDP 边界、TCP 半关闭、专用和共端口 | 是 | 部分 | 部分 |
 | U27 | U | 加密链路与完整证书生命周期 | [PKI 与信任目录](../crates/tunnel-pki/src/lib.rs)。支持部署根导入、设备 mTLS、XTCP 短期证书和独立签名租约、托管中间 CA 实际切换。 | P1-P6 | 控制 / 中继 TLS 1.3+强制 mTLS、可信 CSR 注册与自动短期签发 / 密钥轮换、SAN / 用途、签发幂等与原子身份代次、P2P 身份 / 授权租约、续期、吊销清理、CA 轮换、热更新、单端口 WSS 与无明文降级 | 是 | 部分 | 部分 |
 | U28 | U | 自动与 Web 手动轮换 | [统一轮换操作](../crates/tunnel-management/src/gateway_rotation/operations.rs)。设备、网关和托管中间 CA 支持定时和页面操作。公网证书支持自动与手动加载签发方发布的材料。材料请求跨重启幂等。 | P1/P2/P6 | 定时与点击同一状态机、资源代次、重复 / 冲突、真实进度、取消 / 重试、撤旧和外部能力限制 | 是 | 部分 | 部分 |
