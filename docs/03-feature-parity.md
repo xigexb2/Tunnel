@@ -127,8 +127,8 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U04 | U | 64 位实时统计与批次去重 | [64 位流量采样](../crates/tunnel-session/src/history/flow.rs)。访问端与提供端均可重连补报已落盘样本。提供端样本单独核对，部分水位保留未结算状态，访问端字节只归集一次。 | P1/P2/P4 | 长连接、2GiB+、重放水位、JS 大整数；直连报告与中继计量分离 | 是 | 部分 | 部分 |
 | U05 | U | 流量总配额 | [持久化映射配额](../crates/tunnel-storage/src/mappings/route_quota.rs)。双向预留，受限 XTCP 使用中继 | P3/P6 | 持久化预留、重启不重发额度；中心硬配额强制中继 | 是 | 是 | 部分 |
 | U06 | U | SQLite 默认 WAL | [SQLite 初始化](../crates/tunnel-storage-sqlite/src/lib.rs)与[双写队列](../crates/tunnel-storage/src/write_queue.rs)。管理和流量各自限量等待，两类同时积压时交替放行。 | P1 | 短事务、锁等待、队列公平与饱和、checkpoint、备份 | 是 | 是 | 部分 |
-| U07 | U | PostgreSQL 支持 | [PostgreSQL 初始化](../crates/tunnel-storage-postgres/src/lib.rs)。账号、协议目录、端口资源、引导登记、网关租约、历史查询、流量采集写入、审计、设备目录、映射读取、限速和硬配额使用原生连接，其余域仍使用兼容仓储。 | P2 | 同场景、迁移、锁、重试、备份恢复 | 是 | 部分 | 部分 |
-| U08 | U | MySQL 支持 | [MySQL 初始化](../crates/tunnel-storage-mysql/src/lib.rs)。账号、协议目录、端口资源、引导登记、网关租约、历史查询、流量采集写入、审计、设备目录、映射读取、限速和硬配额使用原生连接，其余域仍使用兼容仓储。 | P2 | InnoDB、方言、排序规则、死锁、DDL 恢复 | 是 | 部分 | 部分 |
+| U07 | U | PostgreSQL 支持 | 业务读写、升级、备份恢复和跨库迁移使用 PostgreSQL 专用 SQLx 连接与事务，网关选举和业务连接分别准入。[PostgreSQL 初始化](../crates/tunnel-storage-postgres/src/lib.rs) · [验收记录](verification.md#三库原生仓储与接管复验) | P2 | 同场景、迁移、锁、重试、备份恢复 | 是 | 是 | 是 |
+| U08 | U | MySQL 支持 | 业务读写、升级、备份恢复和跨库迁移使用 MySQL 专用 SQLx 连接与事务，按已声明的数据类型读取二进制排序规则的文本列。[MySQL 初始化](../crates/tunnel-storage-mysql/src/lib.rs) · [验收记录](verification.md#三库原生仓储与接管复验) | P2 | InnoDB、方言、排序规则、死锁、DDL 恢复 | 是 | 是 | 是 |
 | U09 | U | 跨库迁移 | [跨库迁移入口](../apps/server/src/transfer.rs)。兼容三库六种迁移方向 | P5/P6 | 停新流、排空、最后统计、写入冻结、资源 ID、失败回退 | 是 | 是 | 是 |
 | U14 | U | 可靠统计日志 | [流量恢复日志](../crates/tunnel-management/src/operation_history/journal.rs) | P6 | 磁盘满、损坏、重放、去重、水位 | 是 | 是 | 是 |
 | U15 | U | server / client 制品 | [原生 CLI](../apps/client/src/main.rs) | P6 | Rust 独立运行，无 Go / Java 核心依赖 | 是 | 是 | 部分 |
@@ -154,7 +154,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U35 | U | 临时私有访问授权 | [临时授权管理](../crates/tunnel-management/src/private_access/grants.rs)。时窗和撤销绑定设备与映射，收敛中继与直连授权 | P4/P6 | 资源和时段约束、到期、人工撤销、存量切断、审计及直连 | 是 | 是 | 部分 |
 | U36 | U | 声明式配置与变更预览 | [声明式映射管理](../web/console/src/operations/MappingPlan.vue)。支持映射批量预览、校验和原子应用 | P5/P6 | 差异、端口冲突、能力与访问范围、基线过期、幂等应用 | 是 | 是 | 部分 |
 | U37 | U | 团队与项目空间 | [项目空间管理](../web/console/src/projects/ProjectWorkspace.vue)。个人与项目空间、成员和可撤销服务账号 | P5/P6 | 个人资源迁移、项目隔离、服务账号、移除成员后资源保留 | 是 | 是 | 是 |
-| U38 | U | 主备网关与站点容灾 | 双宿主基线通过正常退出、数据库分区与强杀接管。成都 2 测试网关强杀后，成都 3 分别在 PostgreSQL、MySQL 场景下接管，171、172 和广元 Dell 的客户端恢复业务，测试公网转发入口仍由成都 2 提供。成都 2 整站或公网入口不可达时，由独立入口接管同一公网访问地址的场景待验收。[主备网关](../apps/server/src/run/gateway_ha.rs) · [验收记录](verification.md#2026-年-12-月成都公网复验) | P6 | 整站失联与公网入口接管、业务恢复时间、网络分区围栏、自动重连、计量去重和权限收敛 | 是 | 是 | 部分 |
+| U38 | U | 主备网关与站点容灾 | 双宿主通过正常退出、数据库分区与强杀接管。关闭成都 2 的隔离网关和全部站点测试通道后，独立于成都 2 的固定公网入口按活动代次自动切至成都 3。PostgreSQL 和 MySQL 均复验 171、172 和广元 Dell 原客户端重连与业务恢复。[主备网关](../apps/server/src/run/gateway_ha.rs) · [验收记录](verification.md#2026-年-12-月成都公网复验) | P6 | 隔离演练整站接入路径失联、固定公网入口切换、业务恢复时间、网络分区围栏、自动重连、计量去重和权限收敛 | 是 | 是 | 是 |
 
 新增条目的完整契约见 [部署、升级与运维验收方案](13-deployment-and-operations.md)。端口及业务组合见 [端口与传输规范](06-ports-and-transports.md)。U20–U25、U27 和 U28 为必交付项。
 
