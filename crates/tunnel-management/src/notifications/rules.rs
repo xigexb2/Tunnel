@@ -212,13 +212,15 @@ pub(super) async fn validate_scope(
                 return Err(bad_request("指定任务不存在"));
             }
         }
-        "gateway_certificate_expiry"
-        | "gateway_rotation_failed"
-        | "flow_collection_delayed"
-        | "gateway_access_failure_rate"
-        | "gateway_active_sessions"
-        | "gateway_traffic_rate"
-        | "relay_unavailable" => {
+        event
+            if RulePolicy::is_runtime_event(event)
+                || matches!(
+                    event,
+                    "gateway_certificate_expiry"
+                        | "gateway_rotation_failed"
+                        | "flow_collection_delayed"
+                ) =>
+        {
             if !tunnel_authorization::allows(
                 &account.role,
                 account.must_change,

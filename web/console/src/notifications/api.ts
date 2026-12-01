@@ -6,6 +6,7 @@ export type EventKind = 'device_offline' | 'certificate_expiry' | 'job_failed'
   | 'gateway_certificate_expiry' | 'gateway_rotation_failed' | 'database_unavailable' | 'mapping_apply_failed' | 'p2p_fallback'
   | 'route_quota_threshold' | 'native_target_unhealthy' | 'flow_collection_delayed'
   | 'gateway_access_failure_rate' | 'gateway_active_sessions' | 'gateway_traffic_rate' | 'relay_unavailable'
+  | 'gateway_traffic_volume' | 'gateway_cpu_usage' | 'gateway_memory_usage' | 'gateway_disk_usage'
 export type MetricThreshold = { trigger: number; recovery: number; window_secs: number; min_samples: number }
 export type RulePolicy = {
   metric: MetricThreshold | null
@@ -25,6 +26,7 @@ export type Alert = {
 }
 export type Delivery = {
   id: string; channel_id: string; channel_name: string; event_type: EventKind | 'channel_test'; status: string; attempts: number
+  source: 'fault' | 'recovery' | 'test' | 'manual'
   max_attempts: number; created_at: number; next_at: number; finished_at: number | null
   elapsed_ms: number | null; result_code: string | null
 }
@@ -48,6 +50,8 @@ export const eventLabels: Record<EventKind | 'channel_test', string> = {
   native_target_unhealthy: '原生映射目标健康异常', flow_collection_delayed: '流量统计积压',
   gateway_access_failure_rate: '业务工作连接失败率', gateway_active_sessions: '网关活跃会话',
   gateway_traffic_rate: '网关中继速率', relay_unavailable: '工作中继不可用',
+  gateway_traffic_volume: '网关中继流量', gateway_cpu_usage: '网关 CPU 使用率',
+  gateway_memory_usage: '网关内存使用率', gateway_disk_usage: '网关数据盘使用率',
 }
 export const severityOptions = [
   { value: 'info', label: '提示' }, { value: 'warning', label: '警告' }, { value: 'critical', label: '严重' },
@@ -55,7 +59,15 @@ export const severityOptions = [
 export const phaseLabels: Record<string, string> = {
   queued: '等待发送', sending: '发送中', retry_wait: '等待重试', succeeded: '接收端已确认',
   failed: '失败', uncertain: '结果需核对', suppressed: '已抑制', cancelled: '已取消',
-  pending: '等待阈值', firing: '告警中', resolved: '已恢复', active: '告警中',
+  pending: '确认中', firing: '告警中', resolved: '已恢复', active: '告警中',
+}
+const deliverySources: Partial<Record<Delivery['source'], string>> = {
+  fault: '故障', recovery: '恢复', manual: '手动重发',
+}
+export function deliveryEventLabel(delivery: Delivery) {
+  const event = eventLabels[delivery.event_type] ?? delivery.event_type
+  const source = deliverySources[delivery.source]
+  return source ? `${event} · ${source}` : event
 }
 export const when = (seconds: number) => seconds > 0 ? new Date(seconds * 1000).toLocaleString('zh-CN') : '—'
 export const channels = () => api<{ enabled: boolean; channels: Channel[] }>('/notification-channels')

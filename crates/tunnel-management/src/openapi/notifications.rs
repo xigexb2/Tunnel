@@ -98,9 +98,14 @@ pub(super) fn register(document: &mut Value) {
             "name":{"type":"string"},"event_type":{"type":"string","enum":["device_offline","certificate_expiry","job_failed",
                 "gateway_certificate_expiry","gateway_rotation_failed","database_unavailable","mapping_apply_failed","p2p_fallback",
                 "route_quota_threshold","native_target_unhealthy","flow_collection_delayed","gateway_access_failure_rate",
-                "gateway_active_sessions","gateway_traffic_rate","relay_unavailable"]},"severity":{"type":"string","enum":["info","warning","critical"]},
+                "gateway_active_sessions","gateway_traffic_rate","gateway_traffic_volume","gateway_cpu_usage",
+                "gateway_memory_usage","gateway_disk_usage","relay_unavailable"]},"severity":{"type":"string","enum":["info","warning","critical"]},
             "resource":nullable("string"),"channel_ids":{"type":"array","items":super::uuid_schema()},"enabled":{"type":"boolean"},
-            "fire_after_secs":int,"recover_after_secs":int,"mute_until":int,"policy":{"anyOf":[reference("AlertRulePolicy"),{"type":"null"}]}
+            "fire_after_secs":{"type":"integer","minimum":0,"maximum":86400,
+                "description":"故障持续时间。客户端离线事件从两个心跳周期未收到心跳后开始计时。"},
+            "recover_after_secs":{"type":"integer","minimum":0,"maximum":86400,
+                "description":"恢复条件必须连续成立的时长，单位为秒。"},
+            "mute_until":int,"policy":{"anyOf":[reference("AlertRulePolicy"),{"type":"null"}]}
         }),
     );
     let keys = ["event_type", "severity", "channel_ids"];
@@ -121,14 +126,19 @@ pub(super) fn register(document: &mut Value) {
     schemas["AlertRule"] = json!({"allOf":[reference("AlertRuleUpdate"),object(&["id"],json!({"id":super::uuid_schema()}))]});
     schemas["AlertRulePolicy"] = json!({"type":"object","properties":{
         "metric":{"type":["object","null"],"required":["trigger","recovery","window_secs","min_samples"],"properties":{
-            "trigger":{"type":"integer","minimum":0},"recovery":{"type":"integer","minimum":0},
-            "window_secs":{"type":"integer","minimum":0},"min_samples":{"type":"integer","minimum":0}
+            "trigger":{"type":"integer","minimum":1,"maximum":1000000000},
+            "recovery":{"type":"integer","minimum":0,"description":"须小于触发阈值。"},
+            "window_secs":{"type":"integer","minimum":15,"maximum":300},
+            "min_samples":{"type":"integer","minimum":0,"maximum":10000,
+                "description":"业务接入失败率规则须大于零，其余指标填零。"}
         }},
         "quiet_hours":{"type":["object","null"],"required":["timezone","start_minute","end_minute"],"properties":{
             "timezone":{"type":"string"},"start_minute":{"type":"integer","minimum":0,"maximum":1439},
             "end_minute":{"type":"integer","minimum":0,"maximum":1439}
         }},
-        "cooldown_secs":int,"group_by":{"type":"string","enum":["resource","rule"]},"skip_unsent_recovery":{"type":"boolean"}
+        "cooldown_secs":{"type":"integer","minimum":0,"maximum":86400},
+        "group_by":{"type":"string","enum":["resource","rule"]},
+        "skip_unsent_recovery":{"type":"boolean","description":"仅向已尝试发送且尚未成功发送恢复的渠道补发恢复。"}
     }});
     schemas["AlertInstance"] = object(
         &[
@@ -151,6 +161,7 @@ pub(super) fn register(document: &mut Value) {
             "channel_id",
             "channel_name",
             "event_type",
+            "source",
             "status",
             "attempts",
             "max_attempts",
@@ -159,6 +170,7 @@ pub(super) fn register(document: &mut Value) {
         ],
         json!({
             "id":super::uuid_schema(),"channel_id":super::uuid_schema(),"channel_name":{"type":"string"},"event_type":{"type":"string"},
+            "source":{"type":"string","enum":["fault","recovery","test","manual"]},
             "status":{"type":"string"},"attempts":int,"max_attempts":int,"created_at":int,"next_at":int,"finished_at":nullable("integer"),
             "elapsed_ms":nullable("integer"),"result_code":nullable("string")
         }),

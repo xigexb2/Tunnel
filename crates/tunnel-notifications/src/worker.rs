@@ -5,7 +5,7 @@ use crate::{
     http_sender, is_email, observation,
 };
 use anyhow::Result;
-use std::{future::pending, sync::Arc, time::Duration};
+use std::{future::pending, path::Path, sync::Arc, time::Duration};
 use tokio::{
     task::JoinSet,
     time::{Instant, MissedTickBehavior, interval_at, timeout},
@@ -48,7 +48,12 @@ impl NotificationWorker {
         self.templates.clone()
     }
 
-    pub async fn run_optional(worker: Option<Self>, state: Arc<State>, native: Arc<NativeIngress>) {
+    pub async fn run_optional(
+        worker: Option<Self>,
+        state: Arc<State>,
+        native: Arc<NativeIngress>,
+        data: &Path,
+    ) {
         let Some(worker) = worker else {
             return pending().await;
         };
@@ -56,7 +61,7 @@ impl NotificationWorker {
         tokio::join!(
             worker.clone().schedule(state.clone()),
             database_health::run(worker, state.clone()),
-            observation::run(state, native),
+            observation::run(state, native, data),
         );
     }
 

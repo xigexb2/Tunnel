@@ -99,6 +99,10 @@ fn sample_title(event: &str) -> &'static str {
         "gateway_access_failure_rate" => "业务工作连接失败率告警",
         "gateway_active_sessions" => "网关活跃会话数量告警",
         "gateway_traffic_rate" => "网关中继速率告警",
+        "gateway_traffic_volume" => "网关中继流量告警",
+        "gateway_cpu_usage" => "网关 CPU 使用率告警",
+        "gateway_memory_usage" => "网关内存使用率告警",
+        "gateway_disk_usage" => "网关数据盘使用率告警",
         "relay_unavailable" => "工作中继不可用",
         _ => "告警",
     }

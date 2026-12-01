@@ -94,7 +94,11 @@ impl Database {
             .map(|row| row.try_get::<i64, _>("rule_revision"))
             .transpose()?;
         let behind = prior_rule_revision.is_some_and(|revision| revision != rule.revision);
-        let interrupted = metric.is_some()
+        let interrupted = prior.as_ref().is_some_and(|alert| {
+            observation
+                .continuous_since
+                .is_some_and(|since| since > alert.last_observed_at)
+        }) || metric.is_some()
             && rule.policy.metric.as_ref().is_some_and(|policy| {
                 prior.as_ref().is_some_and(|alert| {
                     observation.at.saturating_sub(alert.last_observed_at)

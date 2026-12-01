@@ -20,14 +20,17 @@ const draft = reactive({
   severity: current?.severity ?? 'warning', device: current?.resource ?? undefined, job: current?.resource ?? '',
   mapping: current?.resource ?? undefined,
   channel_ids: [...(current?.channel_ids ?? [])], enabled: current?.enabled ?? true,
-  fire_after_secs: current?.fire_after_secs ?? 15, recover_after_secs: current?.recover_after_secs ?? 5,
+  fire_after_secs: current?.fire_after_secs ?? 0, recover_after_secs: current?.recover_after_secs ?? 15,
   mute_minutes: current?.mute_until ? Math.max(0, Math.ceil((current.mute_until * 1000 - Date.now()) / 60_000)) : 0,
 })
 const initialMute = draft.mute_minutes
 const policy = ref(rulePolicy(draft.event_type, current?.policy))
-watch(() => draft.event_type, event => {
+watch(() => draft.event_type, (event, previous) => {
   draft.mapping = undefined
   policy.value = rulePolicy(event, { ...policy.value, metric: null })
+  if (!current && draft.fire_after_secs === (previous === 'device_offline' ? 0 : 60)) {
+    draft.fire_after_secs = event === 'device_offline' ? 0 : 60
+  }
 })
 const permittedEvents = Object.entries(eventLabels)
   .filter(([value]) => value !== 'channel_test' && (props.isAdmin ||
@@ -35,6 +38,11 @@ const permittedEvents = Object.entries(eventLabels)
   .map(([value, label]) => ({ value, label }))
 const needsDevice = computed(() => ['device_offline', 'certificate_expiry'].includes(draft.event_type))
 const deviceOptions = computed(() => props.devices.map(device => ({ value: device.id, label: device.label })))
+const offlineConfirmation = computed(() => {
+  const interval = props.devices.find(device => device.id === draft.device)?.control_heartbeat_secs
+  const period = interval == null ? '默认心跳间隔下约 120 秒' : `当前设备约 ${interval * 12} 秒`
+  return `连续 2 个周期（每周期 6 次）未收到心跳后确认离线（${period}），再开始计算额外等待。`
+})
 const mappingScopes = {
   p2p_fallback: {
     name: 'XTCP 映射', filter: (mapping: Mapping) => mapping.kind === 'xtcp',
@@ -143,13 +151,14 @@ async function save() {
 </script>
 
 <template>
-  <a-modal :open="true" :title="current ? '编辑告警规则' : '新建告警规则'" :confirm-loading="busy"
+  <a-modal :open="true" :title="current ? '编辑告警规则' : '新建告警规则'" :confirm-loading="busy" ok-text="保存规则"
+    :width="600" :style="{ top: 'min(5vh, 28px)' }" :body-style="{ maxHeight: 'calc(90dvh - 128px)', overflowY: 'auto' }"
     :mask-closable="!busy" @ok="save" @cancel="emit('close')">
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <a-form layout="vertical" :model="draft" @finish="save">
       <a-form-item label="规则名称" name="name" required><a-input v-model:value="draft.name" :maxlength="120" /></a-form-item>
       <a-form-item label="告警事件" name="event_type" required>
-        <a-select v-model:value="draft.event_type" :options="permittedEvents" />
+        <a-select v-model:value="draft.event_type" :options="permittedEvents" option-filter-prop="label" show-search />
       </a-form-item>
       <a-form-item v-if="needsDevice" label="设备范围" name="device" extra="留空时适用于当前账号的所有设备。">
         <a-select v-model:value="draft.device" :options="deviceOptions" placeholder="所有设备" allow-clear />
@@ -181,17 +190,19 @@ async function save() {
         </div>
       </a-form-item>
       <div class="times">
-        <a-form-item label="触发等待（秒）" name="fire_after_secs">
+        <a-form-item :label="draft.event_type === 'device_offline' ? '离线后额外等待（秒）' : '触发持续时间（秒）'"
+          name="fire_after_secs" :extra="draft.event_type === 'device_offline' ? offlineConfirmation : '条件连续满足此时长后发送告警。'">
           <a-input-number v-model:value="draft.fire_after_secs" :min="0" :max="86400" :precision="0" />
         </a-form-item>
-        <a-form-item label="恢复等待（秒）" name="recover_after_secs">
+        <a-form-item label="恢复持续时间（秒）" name="recover_after_secs" extra="恢复条件连续满足此时长后发送恢复通知。">
           <a-input-number v-model:value="draft.recover_after_secs" :min="0" :max="86400" :precision="0" />
         </a-form-item>
       </div>
       <a-form-item label="静默时长（分钟）" name="mute_minutes" extra="静默期间仍记录告警，设置为 0 可立即解除静默。">
         <a-input-number v-model:value="draft.mute_minutes" :min="0" :max="10080" :precision="0" />
       </a-form-item>
-      <RulePolicyFields v-model="policy" :event="draft.event_type" />
+      <RulePolicyFields v-model="policy" :event="draft.event_type" :fire-after="draft.fire_after_secs"
+        :recover-after="draft.recover_after_secs" />
       <a-form-item label="启用规则" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
     </a-form>
   </a-modal>

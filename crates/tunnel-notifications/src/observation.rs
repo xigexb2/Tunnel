@@ -1,22 +1,24 @@
 //! 周期采样仅产生业务摘要，支持可重复推进的故障与恢复状态
 
 use anyhow::Result;
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 use tokio::time::{MissedTickBehavior, interval};
 use tunnel_gateway::NativeIngress;
-use tunnel_session::State;
+use tunnel_protocol::control_auth::{HEARTBEAT_DEFAULT_SECS, heartbeat_timeout_secs};
+use tunnel_session::{DevicePresence, State};
 use tunnel_storage::notifications::{AlertObservation, AlertRule};
 
 mod flow_backlog;
 mod job_events;
 mod native_health;
 mod quota;
+mod resources;
 mod runtime;
 
 const BATCH: i64 = 32;
 const CERT_WARNING_SECS: i64 = 6 * 3600;
 
-pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>) {
+pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>, data: &Path) {
     let mut timer = interval(Duration::from_secs(5));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut devices = Cursor::default();
@@ -41,7 +43,7 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>) {
             flow_backlog::observe(&state, &mut flow, now),
             job_events::observe(&state, now),
             observe_gateway(&state, &mut gateway, now),
-            runtime.observe(&state, now),
+            runtime.observe(&state, data, now),
         );
         if devices.is_err()
             || certificates.is_err()
@@ -68,7 +70,9 @@ struct Cursor {
 
 async fn observe_devices(state: &State, event: &str, cursor: &mut Cursor, now: i64) -> Result<()> {
     // 规则页和设备页都保存稳定游标，单轮采样最多处理固定数量的设备
+    let resuming_rule = cursor.unfinished.is_some();
     let rules = cursor.rules(state, event).await?;
+    let last_rule_page = !resuming_rule && rules.len() < BATCH as usize;
     let mut remaining = BATCH;
     for rule in rules {
         cursor.unfinished = Some(rule.clone());
@@ -88,26 +92,19 @@ async fn observe_devices(state: &State, event: &str, cursor: &mut Cursor, now: i
                 .notification_certificate_expiry(&rule.owner, &device.id)
                 .await?;
             if let Some(expires) = lease {
-                let (active, fault, recovery) = if event == "device_offline" {
-                    (
-                        !state.controls.lock().await.contains_key(&device.id),
-                        "客户端离线",
-                        "客户端恢复上线",
-                    )
+                if event == "device_offline" {
+                    observe_device_presence(state, &rule, &device.id, now).await?;
                 } else {
-                    (
+                    let observation = event_record(
+                        &rule,
+                        &device.id,
                         expires.saturating_sub(now) <= CERT_WARNING_SECS,
+                        now,
                         "客户端证书即将到期",
                         "客户端证书恢复有效期",
-                    )
-                };
-                state
-                    .db
-                    .observe_alert(
-                        &rule,
-                        &event_record(&rule, &device.id, active, now, fault, recovery),
-                    )
-                    .await?;
+                    );
+                    state.db.observe_alert(&rule, &observation).await?;
+                }
             }
             cursor.after_resource = Some(device.id);
         }
@@ -117,7 +114,47 @@ async fn observe_devices(state: &State, event: &str, cursor: &mut Cursor, now: i
         cursor.finish(rule);
         remaining -= count;
     }
+    if last_rule_page {
+        *cursor = Cursor::default();
+    }
     Ok(())
+}
+
+async fn observe_device_presence(
+    state: &State,
+    rule: &AlertRule,
+    device: &str,
+    now: i64,
+) -> Result<()> {
+    let mut fallback = None;
+    let (active, since) = match state.device_presence(device).await {
+        DevicePresence::Connected(since) => (false, since),
+        DevicePresence::Waiting => return Ok(()),
+        DevicePresence::Disconnected(since) => (true, since),
+        DevicePresence::Unobserved(since) => {
+            // 网关冷启动时按默认心跳周期确认缺少现场基准的设备。
+            let wait = heartbeat_timeout_secs(HEARTBEAT_DEFAULT_SECS) as i64;
+            let mut effective = rule.clone();
+            effective.fire_after_secs = rule.fire_after_secs.saturating_add(wait);
+            fallback = Some(effective);
+            (true, since)
+        }
+    };
+    let mut observation = event_record(rule, device, active, now, "客户端离线", "客户端恢复上线");
+    // 存储按整秒记录，向后覆盖断点所在秒以隔离同秒的旧采样。
+    observation.continuous_since = Some(since.saturating_add(1).min(now));
+    observation.body = if observation.active {
+        "设备控制通道在两个心跳周期内持续不可达，已确认离线。".to_owned()
+    } else {
+        format!(
+            "认证控制连接已恢复，连续在线达到 {} 秒。",
+            rule.recover_after_secs
+        )
+    };
+    state
+        .db
+        .observe_alert(fallback.as_ref().unwrap_or(rule), &observation)
+        .await
 }
 
 impl Cursor {
@@ -286,6 +323,7 @@ fn event_record(
         event_type: rule.event_type.clone(),
         active,
         at: now,
+        continuous_since: None,
         title: title.to_owned(),
         body: title.to_owned(),
     }

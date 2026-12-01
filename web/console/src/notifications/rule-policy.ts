@@ -1,6 +1,10 @@
 import type { EventKind, MetricThreshold, RulePolicy } from './api'
 
-type MetricSetting = { label: string; maximum: number; initial: MetricThreshold }
+type MetricSetting = { label: string; maximum: number; initial: MetricThreshold; hint?: string }
+
+const resourceSetting = (hint: string): MetricSetting => ({
+  label: '%', maximum: 100, initial: { trigger: 85, recovery: 75, window_secs: 60, min_samples: 0 }, hint,
+})
 
 const metrics: Partial<Record<EventKind, MetricSetting>> = {
   gateway_access_failure_rate: {
@@ -11,7 +15,15 @@ const metrics: Partial<Record<EventKind, MetricSetting>> = {
   },
   gateway_traffic_rate: {
     label: 'KiB/s', maximum: 1_000_000_000, initial: { trigger: 10_240, recovery: 8_192, window_secs: 60, min_samples: 0 },
+    hint: '观察窗口内网关中继上行和下行的合计平均速率。',
   },
+  gateway_traffic_volume: {
+    label: 'MiB', maximum: 1_000_000_000, initial: { trigger: 600, recovery: 480, window_secs: 60, min_samples: 0 },
+    hint: '观察窗口内网关中继上行和下行的累计流量。',
+  },
+  gateway_cpu_usage: resourceSetting('Linux 网关当前可见的主机 CPU 平均使用率。'),
+  gateway_memory_usage: resourceSetting('Linux 网关当前可见的主机内存平均使用率。'),
+  gateway_disk_usage: resourceSetting('Linux 网关服务数据目录所在文件系统的平均使用率。'),
   relay_unavailable: {
     label: '次', maximum: 1_000_000_000, initial: { trigger: 3, recovery: 0, window_secs: 60, min_samples: 0 },
   },
@@ -24,13 +36,13 @@ export function rulePolicy(event: EventKind, current?: RulePolicy): RulePolicy {
   return {
     metric: setting ? { ...(current?.metric ?? setting.initial) } : null,
     quiet_hours: current?.quiet_hours ? { ...current.quiet_hours } : null,
-    cooldown_secs: current?.cooldown_secs ?? 0,
+    cooldown_secs: current?.cooldown_secs ?? 300,
     group_by: current?.group_by ?? 'resource',
-    skip_unsent_recovery: current?.skip_unsent_recovery ?? false,
+    skip_unsent_recovery: current?.skip_unsent_recovery ?? true,
   }
 }
 
-function within(value: number, low: number, high: number) {
+export function within(value: number, low: number, high: number) {
   return Number.isInteger(value) && value >= low && value <= high
 }
 

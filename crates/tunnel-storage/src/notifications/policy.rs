@@ -54,9 +54,13 @@ impl RulePolicy {
         let metric_ok = match (event, &self.metric) {
             ("gateway_access_failure_rate", Some(value)) => value.valid(100, true),
             ("gateway_active_sessions", Some(value)) => value.valid(1_000_000, false),
-            ("gateway_traffic_rate" | "relay_unavailable", Some(value)) => {
-                value.valid(1_000_000_000, false)
+            ("gateway_cpu_usage" | "gateway_memory_usage" | "gateway_disk_usage", Some(value)) => {
+                value.valid(100, false)
             }
+            (
+                "gateway_traffic_rate" | "gateway_traffic_volume" | "relay_unavailable",
+                Some(value),
+            ) => value.valid(1_000_000_000, false),
             (event, None) => !Self::is_runtime_event(event),
             _ => false,
         };
@@ -73,6 +77,10 @@ impl RulePolicy {
             "gateway_access_failure_rate"
                 | "gateway_active_sessions"
                 | "gateway_traffic_rate"
+                | "gateway_traffic_volume"
+                | "gateway_cpu_usage"
+                | "gateway_memory_usage"
+                | "gateway_disk_usage"
                 | "relay_unavailable"
         )
     }

@@ -6,7 +6,7 @@ import ChannelDetailsDialog from './ChannelDetailsDialog.vue'
 import ChannelEditor from './ChannelEditor.vue'
 import RuleEditor from './RuleEditor.vue'
 import {
-  activity, channels, channelLabels, enqueue, eventLabels, phaseLabels, rules, when,
+  activity, channels, channelLabels, deliveryEventLabel, enqueue, eventLabels, phaseLabels, rules, when,
   type Alert, type Channel, type Delivery, type NotificationBacklog, type Rule,
 } from './api'
 
@@ -224,7 +224,9 @@ onUnmounted(() => {
         </div>
         <vxe-table :data="visibleDeliveries" :row-config="{ keyField: 'id' }" empty-text="暂无匹配的投递记录">
           <vxe-column field="channel_name" title="渠道" min-width="116" show-overflow />
-          <vxe-column title="事件" min-width="120"><template #default="{ row }">{{ labels.get(row.event_type) ?? row.event_type }}</template></vxe-column>
+          <vxe-column title="事件" min-width="150" show-overflow>
+            <template #default="{ row }">{{ deliveryEventLabel(row) }}</template>
+          </vxe-column>
           <vxe-column title="状态" min-width="138">
             <template #default="{ row }">
               <a-tag :color="statusColor(row.status)">{{ phaseLabels[row.status] ?? row.status }}</a-tag>

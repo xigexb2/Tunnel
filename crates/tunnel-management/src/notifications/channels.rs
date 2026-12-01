@@ -58,7 +58,7 @@ pub(super) async fn get_one(
     result["references"] = json!(rules);
     result["recent_deliveries"] = json!(deliveries.into_iter().map(|row| json!({
         "id": row.id, "channel_id": row.channel_id, "channel_name": row.channel_name,
-        "event_type": row.event_type, "status": row.status, "attempts": row.attempts,
+        "event_type": row.event_type, "source": row.source, "status": row.status, "attempts": row.attempts,
         "max_attempts": row.max_attempts, "created_at": row.created_at, "next_at": row.next_at,
         "finished_at": row.finished_at, "elapsed_ms": row.elapsed_ms, "result_code": row.result_code,
     })).collect::<Vec<_>>());

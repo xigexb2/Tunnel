@@ -272,6 +272,7 @@ fn job_observation(rule: &AlertRule, job_id: &str, active: bool, at: i64) -> Ale
         event_type: KIND.into(),
         active,
         at,
+        continuous_since: None,
         title: text.into(),
         body: text.into(),
     }

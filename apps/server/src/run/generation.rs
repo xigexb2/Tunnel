@@ -263,7 +263,7 @@ pub(super) async fn run(
         _ = admin::run_history(state.clone(), journal.clone()) => Ok(()),
         _ = state.db.run_sqlite_checkpoint() => Ok(()),
         _ = admin::run_mapping_changes(state.clone(), native.clone()) => Ok(()),
-        _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone()) => Ok(()),
+        _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &data) => Ok(()),
         result = shutdown.as_mut() => result,
         _ = rotation.clone().run(&state.db) => Ok(()),
         generation = material_rotation.run(&state.db) => {

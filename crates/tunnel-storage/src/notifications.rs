@@ -104,6 +104,8 @@ pub struct AlertObservation {
     pub active: bool,
     /// 观测时间以 UTC 秒计。
     pub at: i64,
+    /// 已知观测中断后的连续证据起点，取 UTC 秒。
+    pub continuous_since: Option<i64>,
     pub title: String,
     pub body: String,
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, ApiError } from '../api'
-import { channelDetails, channelLabels, eventLabels, phaseLabels, when, type Channel, type ChannelDetails } from './api'
+import { channelDetails, channelLabels, deliveryEventLabel, phaseLabels, when, type Channel, type ChannelDetails } from './api'
 
 const props = defineProps<{ channel: Channel; canConfigure: boolean }>()
 const emit = defineEmits<{ close: []; deleted: [] }>()
@@ -66,7 +66,7 @@ onUnmounted(() => controller.abort())
         <h4>最近投递</h4>
         <ul v-if="details.recent_deliveries.length" class="list">
           <li v-for="delivery in details.recent_deliveries" :key="delivery.id">
-            <span>{{ eventLabels[delivery.event_type] ?? delivery.event_type }} · {{ phaseLabels[delivery.status] ?? delivery.status }}</span>
+            <span>{{ deliveryEventLabel(delivery) }} · {{ phaseLabels[delivery.status] ?? delivery.status }}</span>
             <time class="metadata">{{ when(delivery.finished_at ?? delivery.created_at) }}</time>
           </li>
         </ul>
