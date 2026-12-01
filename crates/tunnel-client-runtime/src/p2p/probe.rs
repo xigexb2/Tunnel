@@ -24,6 +24,8 @@ use zeroize::Zeroizing;
 const RETRY: Duration = Duration::from_millis(70);
 const PUNCH: &[u8] = b"XP02";
 const ASSISTED_ADDRESS: &str = "XIGEXB_P2P_ASSISTED_ADDRESS";
+const MAX_OBSERVED_PORT_STEP: u16 = 8;
+const PREDICTION_COUNT: u16 = 12;
 
 pub(super) struct PeerCandidates {
     primary: SocketAddr,
@@ -58,9 +60,35 @@ impl PeerCandidates {
             .report
             .assisted
             .filter(|address| *address != self.primary && Some(*address) != reflexive);
+        let predicted = self
+            .predict_ports()
+            .filter(move |address| Some(*address) != assisted);
         [Some(self.primary), reflexive, assisted]
             .into_iter()
             .flatten()
+            .chain(predicted)
+    }
+
+    fn predict_ports(&self) -> impl Iterator<Item = SocketAddr> {
+        // 同一 IPv4 的小幅端口变化可提供分配方向，并为并发映射保留有限余量。
+        // 预测地址仍须完成 QUIC 双向认证，并通过本次访问的对端证书校验。
+        let primary_port = self.primary.port();
+        let observed = self.report.reflexive.filter(|address| {
+            self.primary.is_ipv4()
+                && address.ip() == self.primary.ip()
+                && (1..=MAX_OBSERVED_PORT_STEP).contains(&address.port().abs_diff(primary_port))
+        });
+        observed.into_iter().flat_map(move |address| {
+            (1..=PREDICTION_COUNT).filter_map(move |offset| {
+                let port = if address.port() > primary_port {
+                    address.port().checked_add(offset)?
+                } else {
+                    address.port().checked_sub(offset)?
+                };
+                let predicted = SocketAddr::new(address.ip(), port);
+                usable_alternate(predicted).then_some(predicted)
+            })
+        })
     }
 
     pub(super) fn observed_by(&self, address: SocketAddr) -> &'static str {
@@ -68,8 +96,10 @@ impl PeerCandidates {
             "gateway"
         } else if Some(address) == self.report.reflexive {
             "stun"
-        } else {
+        } else if Some(address) == self.report.assisted {
             "assisted"
+        } else {
+            "predicted_port"
         }
     }
 }
