@@ -151,7 +151,7 @@ def initial_compose(root, compose, base, emulator):
 
 def verify_deployment(root, arch, server, emulator):
     project = f"tunnel-image-{secrets.token_hex(6)}"
-    compose_file = Path(__file__).resolve().parents[2] / "compose.yaml"
+    compose_file = Path(__file__).resolve().parents[2] / "deploy" / "compose.yaml"
     compose = [*compose_executable(), "-p", project, "-f", str(compose_file)]
     if emulator:
         compose.extend(emulator_override(root, arch, emulator))

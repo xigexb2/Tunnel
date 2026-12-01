@@ -61,6 +61,7 @@ fi
 build_image() {
     local role=$1 image=$2
     docker buildx build --load --platform "linux/$architecture" --target "$role" \
+        --file "$source_root/deploy/Dockerfile" \
         --label "org.opencontainers.image.revision=$revision" \
         --label "org.opencontainers.image.version=$version" \
         --label "org.opencontainers.image.source=https://github.com/xigexb2/Tunnel" \

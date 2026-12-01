@@ -46,9 +46,9 @@ server issue-enrollment-certificate --offline-root offline-root/enrollment --csr
 
 ### 服务端和客户端启动配置
 
-`server run` 默认读取当前目录的 `server.yml`。启动参数的连字符在配置键中替换为下划线，列表参数可用 YAML 序列。配置内的证书、数据、日志等相对路径以配置文件所在目录为基准。显式命令行参数和对应环境变量优先于配置文件。 [服务端配置示例](../examples/server.yml)
+`server run` 默认读取当前目录的 `server.yml`。启动参数的连字符在配置键中替换为下划线，列表参数可用 YAML 序列。配置内的证书、数据、日志等相对路径以配置文件所在目录为基准。显式命令行参数和对应环境变量优先于配置文件。 [服务端配置示例](../deploy/server.yml)
 
-`client run` 默认读取当前目录的 `client.yml`，可先用 `client verify` 核验正式身份及中继配置。客户端配置包括服务端地址、信任根、设备身份、主动心跳间隔、日志级别、日志目录和工作中继参数。映射、访问者和插件由管理台配置并下发。 [客户端配置示例](../examples/client.yml)
+`client run` 默认读取当前目录的 `client.yml`，可先用 `client verify` 核验正式身份及中继配置。客户端配置包括服务端地址、信任根、设备身份、主动心跳间隔、日志级别、日志目录和工作中继参数。映射、访问者和插件由管理台配置并下发。 [客户端配置示例](../deploy/client.yml)
 
 连接配置和主动心跳间隔可通过 `client reload` 生效。修改日志级别或日志目录后，重启客户端生效。
 
@@ -487,29 +487,31 @@ PostgreSQL 或 MySQL 使用 `--database postgres` 或 `--database mysql`，并�
 
 ## 容器构建
 
-Dockerfile 提供 `server` 与 `client` 两个构建目标。两个镜像均基于 `scratch`，运行身份为 UID/GID 10001。Linux Compose 使用宿主机网络，浏览器直接访问宿主机回环管理入口。默认数据卷在首次挂载时继承运行用户的权限。使用自定义绑定目录时需授予 UID/GID 10001 读写权限。
+`deploy/Dockerfile` 提供 `server` 与 `client` 两个构建目标。两个镜像均基于 `scratch`，运行身份为 UID/GID 10001。Linux Compose 使用宿主机网络，浏览器直接访问宿主机回环管理入口。默认数据卷在首次挂载时继承运行用户的权限。使用自定义绑定目录时需授予 UID/GID 10001 读写权限。以下命令从仓库根目录执行。
 
-首次启动时，先按快速开始准备已签的在线 PKI 目录。使用 Compose 的 PKI 叠加配置，只读挂载公开根和在线中间 CA 材料。确保容器 UID/GID 10001 可读取这三个在线文件。安装的 Compose 命令为 `docker-compose` 时可直接替换下方的 `docker compose`。
+首次启动时，先按快速开始准备已签的在线 PKI 目录。使用 `deploy/compose.pki.yaml` 只读挂载公开根和在线中间 CA 材料。确保容器 UID/GID 10001 可读取这三个在线文件。安装的 Compose 命令为 `docker-compose` 时可直接替换下方的 `docker compose`。
 
 ```bash
 read -rsp '初始管理员密码：' XIGEXB_ADMIN_PASSWORD
 printf '\n'
 export XIGEXB_ADMIN_PASSWORD
 export XIGEXB_MANAGED_PKI_SEED_DIR=/path/to/deployment-pki
-docker compose -f compose.yaml -f compose.pki.yaml up -d --build
+docker compose -f deploy/compose.yaml -f deploy/compose.pki.yaml up -d --build
 unset XIGEXB_ADMIN_PASSWORD
 ```
 
-在宿主机打开 `http://127.0.0.1:8443`，用 `admin` 和初始密码登录。登录成功后可执行 `docker compose up -d --force-recreate` 清除容器环境中的初始密码。保留同一个 Compose 项目及其数据卷，重建后继续使用现有密码。接入外部数据库时配置 `XIGEXB_DATABASE=postgres` 或 `mysql`，并提供 `XIGEXB_DATABASE_URL`。
+在宿主机打开 `http://127.0.0.1:8443`，用 `admin` 和初始密码登录。登录成功后可执行 `docker compose -f deploy/compose.yaml up -d --force-recreate` 清除容器环境中的初始密码。后续启动只加载 `deploy/compose.yaml`。接入外部数据库时配置 `XIGEXB_DATABASE=postgres` 或 `mysql`，并提供 `XIGEXB_DATABASE_URL`。
+
+从仓库根目录的旧 Compose 文件切换时，先用 `docker compose ls --all` 查找原项目名。在每条新命令中沿用原 `-p` 参数，或导出原项目名到 `COMPOSE_PROJECT_NAME`。Compose 根据项目名查找原 `state` 数据卷，重建后继续使用原账号和证书。
 
 远程管理访问使用部署主机上的 Nginx，后端连接回环管理入口。 [Nginx 管理入口](#nginx-管理入口)
 
 ```sh
-docker build --target server -t xigexb-tunnels .
-docker build --target client -t xigexb-tunnelc .
+docker build -f deploy/Dockerfile --target server -t xigexb-tunnels .
+docker build -f deploy/Dockerfile --target client -t xigexb-tunnelc .
 ```
 
-构建主机无法拉取构建镜像时，可用 `Dockerfile.runtime` 打包预编译产物。构建上下文包含与运行平台匹配的静态 `server`、`client` 和前端 `console/`。使用 `install -d -m 0700 state/data` 准备服务端的空数据目录，镜像会将其归属设置为 UID/GID 10001。
+构建主机无法拉取构建镜像时，可用 `deploy/Dockerfile.runtime` 打包预编译产物。将 `docker build` 的 `-f` 参数设为 `deploy/Dockerfile.runtime`，最后一个参数设为预编译产物目录。该目录包含与运行平台匹配的静态 `server`、`client` 和前端 `console/`。在该目录内用 `install -d -m 0700 state/data` 准备服务端的空数据目录，镜像会将其归属设置为 UID/GID 10001。
 
 客户端原生构建覆盖 Windows x64、Linux x64 和 ARM64、macOS Intel 和 Apple Silicon。仓库的客户端构建工作流在对应平台编译并检查入口。
 
@@ -517,7 +519,7 @@ docker build --target client -t xigexb-tunnelc .
 
 Tunnel 管理监听保持 `127.0.0.1:8443`。浏览器使用 Nginx 上的 HTTPS 管理域名，Nginx 同机代理到回环地址。运行二进制时启用 `--admin-secure-cookie`，也可以在 `server.yml` 设置 `admin_secure_cookie: true`。Compose 可设置 `XIGEXB_ADMIN_SECURE_COOKIE=true`。登录和退出响应的会话 Cookie 均携带 `Secure`。
 
-Nginx 示例在 `443/TCP` 加载管理域名的证书，保留 WebSocket 的 Upgrade，关闭管理状态和设备日志 SSE 的响应缓冲。浏览器重连游标和项目请求头随请求转发。示例可放在 Nginx `http` 块内包含的配置目录。 [Nginx 配置示例](../examples/nginx-console.conf)
+Nginx 示例在 `443/TCP` 加载管理域名的证书，保留 WebSocket 的 Upgrade，关闭管理状态和设备日志 SSE 的响应缓冲。浏览器重连游标和项目请求头随请求转发。示例可放在 Nginx `http` 块内包含的配置目录。 [Nginx 配置示例](../deploy/nginx-console.conf)
 
 公网业务域名及其证书由 Tunnel 的独立业务端口处理。设备控制、注册和工作中继仍使用各自的设备入口及双向认证。 [Tunnel 公网业务入口](#httphttps-和-tcpmux-公共入口)
 

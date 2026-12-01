@@ -3,7 +3,8 @@ services:
     image: ${XIGEXB_SERVER_IMAGE:-xigexb-tunnel-server:local}
     pull_policy: never
     build:
-      context: .
+      context: ..
+      dockerfile: deploy/Dockerfile
       target: server
     # 与 Linux 宿主共用网络，使管理台可保留回环监听
     network_mode: host

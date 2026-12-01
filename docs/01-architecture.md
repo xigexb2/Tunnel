@@ -628,7 +628,7 @@ xigexb-tunnel/
 │   ├── tunnel-storage-mysql/
 │   └── tunnel-transport/
 ├── web/console/
-├── deploy/docker/
+├── deploy/
 ├── integration/
 ├── benchmarks/
 └── docs/

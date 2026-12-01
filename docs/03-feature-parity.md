@@ -132,7 +132,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U09 | U | 跨库迁移 | [跨库迁移入口](../apps/server/src/transfer.rs)。兼容三库六种迁移方向 | P5/P6 | 停新流、排空、最后统计、写入冻结、资源 ID、失败回退 | 是 | 是 | 是 |
 | U14 | U | 可靠统计日志 | [流量恢复日志](../crates/tunnel-management/src/operation_history/journal.rs) | P6 | 磁盘满、损坏、重放、去重、水位 | 是 | 是 | 是 |
 | U15 | U | server / client 制品 | [原生 CLI](../apps/client/src/main.rs) | P6 | Rust 独立运行，无 Go / Java 核心依赖 | 是 | 是 | 部分 |
-| U16 | U | 两个 Docker 镜像 | AMD64 已验证服务端、客户端镜像运行及 Compose 重建。ARM64 在成都 3 实机验证了两个 scratch 镜像及 Compose 重建。GitHub Actions 实跑移出本批验收。[镜像构建目标](../Dockerfile) · [验收记录](verification.md) | P6 | xigexb-tunnels / xigexb-tunnelc 在 amd64/arm64 上运行，Compose 重建后保留持久化数据 | 是 | 是 | 是 |
+| U16 | U | 两个 Docker 镜像 | AMD64 已验证服务端、客户端镜像运行及 Compose 重建。ARM64 在成都 3 实机验证了两个 scratch 镜像及 Compose 重建。GitHub Actions 实跑移出本批验收。[镜像构建目标](../deploy/Dockerfile) · [验收记录](verification.md) | P6 | xigexb-tunnels / xigexb-tunnelc 在 amd64/arm64 上运行，Compose 重建后保留持久化数据 | 是 | 是 | 是 |
 | U17 | U | 完整诊断与恢复 | [运维诊断与指标](../apps/server/src/metrics.rs)。分开报告原生入口监听、宿主端口发布声明和主动拨号结果，SQLite WAL 检查点及持续积压已接入指标。 | P6 | 端口发布、证书、资源泄漏、备份恢复 | 是 | 部分 | 部分 |
 | U18 | U | 独立角色与完整中继 / Web 入口复用 | [独立与共端口设备入口](06-ports-and-transports.md#5-默认独立监听与受限部署)。五种独立中继、按 Host 和路径的 WSS、WS 内层 TLS、HTTPS 双流 | P1/P3/P4 | 默认角色分端口；Web 80/443 显式路径复用；五种中继传输、异构两端、授权与自动回退 | 是 | 是 | 部分 |
 | U19 | F/U | 逐映射业务与中继传输配置 | [管理台入口](../web/console/src/App.vue)。映射和公网路由可选择五种工作中继，留空继承提供端默认值。网关检查提供端能力并将工作票据绑定实际使用的协议 | P1-P4 | 八类业务、五种传输、继承来源、能力交集、配置生效与旧连接排空 | 是 | 是 | 部分 |
@@ -145,7 +145,7 @@ F 表示 FRP，N 表示中微子，U 表示融合平台新增的机制。来源�
 | U26 | U | 专用业务端口 URL 路径穿透 TCP / UDP | [设备业务入口](06-ports-and-transports.md#4-数据封装与-http-模式)。专用和共端口支持 WSS、WS 内层双向 TLS，以及 HTTP/1.1 和 HTTP/2 承载。 | P2/P3 | 多路径多内网目标、UDP 边界、TCP 半关闭、专用和共端口 | 是 | 是 | 是 |
 | U27 | U | 加密链路与完整证书生命周期 | [PKI 与信任目录](../crates/tunnel-pki/src/lib.rs)。支持部署根导入、设备 mTLS、XTCP 短期证书和独立签名租约、托管中间 CA 实际切换。 | P1-P6 | 控制 / 中继 TLS 1.3+强制 mTLS、可信 CSR 注册与自动短期签发 / 密钥轮换、SAN / 用途、签发幂等与原子身份代次、P2P 身份 / 授权租约、续期、吊销清理、CA 轮换、热更新、单端口 WSS 与无明文降级 | 是 | 部分 | 部分 |
 | U28 | U | 自动与 Web 手动轮换 | [统一轮换操作](../crates/tunnel-management/src/gateway_rotation/operations.rs)。设备、网关和托管中间 CA 支持定时和页面操作。公网证书支持自动与手动加载签发方发布的材料。材料请求跨重启幂等。 | P1/P2/P6 | 定时与点击同一状态机、资源代次、重复 / 冲突、真实进度、取消 / 重试、撤旧和外部能力限制 | 是 | 部分 | 部分 |
-| U29 | U | 最小部署与自动初始化 | [首次部署引导](../apps/server/src/run/bootstrap.rs)和[单机 Compose](../compose.pki.yaml)。导入部署方根与中间 CA，按需导入独立报名根。自动创建网关叶身份、通信口令和通知密钥。 | P1/P6 | 三库空库、缺根拒绝、初始密码、自动创建系统数据、幂等续跑、原数据卷升级、网页登录 | 是 | 是 | 部分 |
+| U29 | U | 最小部署与自动初始化 | [首次部署引导](../apps/server/src/run/bootstrap.rs)和[单机 Compose](../deploy/compose.yaml)。导入部署方根与中间 CA，按需导入独立报名根。自动创建网关叶身份、通信口令和通知密钥。 | P1/P6 | 三库空库、缺根拒绝、初始密码、自动创建系统数据、幂等续跑、原数据卷升级、网页登录 | 是 | 是 | 部分 |
 | U30 | U | 内置逐级升级与禁止降级 | [内置版本检查与迁移](../crates/tunnel-storage/src/upgrade.rs)。支持历史无版本库导入、迁移台账及运行锁。SQLite 原生备份带恢复围栏。受控恢复命令可预检备份恢复点的绑定和安全材料、废止旧凭据、重新核验设备和分阶段恢复 | P6 | 三库跨版本、独占锁、强杀续跑、真实状态校验、旧版本拒绝、备份后前向恢复 | 是 | 部分 | 部分 |
 | U31 | U | 自有客户端滚动升级 | [协议兼容窗口](11-protocol-v1.md)。原生 v1 的设备代次支持 0–1，双方能力按协商结果使用 | P3/P6 | 版本窗口、两端能力交集、灰度中止、异版本和离线重连 | 是 | 是 | 是 |
 | U32 | U | 安全组停用与受保护入口联动 | [安全组管理 API](../crates/tunnel-management/src/resources/security.rs)和[管理台](../web/console/src/ingress/SecurityGroups.vue)。支持按影响版本批量原子换绑，提交后撤销旧授权。 | P2/P6 | 阻止隐式放宽、批量影响预览、存量撤权、并发绑定、失败保留保护 | 是 | 是 | 是 |
