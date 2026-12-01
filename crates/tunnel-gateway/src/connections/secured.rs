@@ -25,6 +25,7 @@ pub(super) struct Secured {
     pub(super) device_logs: bool,
     pub(super) mapping_assignment: bool,
     pub(super) xtcp_retry: bool,
+    pub(super) control_liveness: bool,
     pub(super) outer_path: Option<String>,
 }
 
@@ -66,7 +67,8 @@ pub(super) async fn accept(
     })
     .await??;
     let alpn = tls.get_ref().1.alpn_protocol();
-    let xtcp_retry = alpn == Some(control_auth::XTCP_RETRY_TLS_ALPN);
+    let control_liveness = alpn == Some(control_auth::LIVENESS_TLS_ALPN);
+    let xtcp_retry = control_liveness || alpn == Some(control_auth::XTCP_RETRY_TLS_ALPN);
     let mapping_assignment = xtcp_retry || alpn == Some(control_auth::MAPPING_ASSIGNMENT_TLS_ALPN);
     let device_logs = mapping_assignment || alpn == Some(control_auth::DEVICE_LOG_TLS_ALPN);
     let p2p_managed = device_logs || alpn == Some(control_auth::MANAGED_P2P_TLS_ALPN);
@@ -119,6 +121,7 @@ pub(super) async fn accept(
         device_logs,
         mapping_assignment,
         xtcp_retry,
+        control_liveness,
         outer_path: outer_path.as_ref().map(|outer| outer.path().to_owned()),
     })
 }

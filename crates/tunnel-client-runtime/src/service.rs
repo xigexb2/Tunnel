@@ -51,6 +51,7 @@ pub async fn prepare_control(
             relay
                 .as_ref()
                 .map(|connectors| connectors.default_compression),
+            config.control_heartbeat_secs,
         )
         .await?;
         wire::send(&mut socket, &Request::ControlManaged).await?;

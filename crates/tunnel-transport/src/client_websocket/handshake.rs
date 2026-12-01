@@ -4,6 +4,7 @@ use super::Capabilities;
 use crate::relay_transport::{read_relay_features, write_relay_features};
 use crate::{Io, Socket, TransportToken, generation_header, limits, peer_generation};
 use anyhow::{Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use tokio_tungstenite::{
     client_async_with_config,
     tungstenite::{
@@ -14,7 +15,7 @@ use tokio_tungstenite::{
 };
 use tunnel_protocol::{
     CONTROL, PEER_GENERATION, PEER_GENERATION_HEADER, PEER_WINDOW_HEADER, SUBPROTOCOL,
-    UDP_SESSION_HEADER,
+    UDP_SESSION_HEADER, control_auth,
 };
 
 pub(super) async fn upgrade_with_capabilities(
@@ -54,6 +55,24 @@ pub(super) async fn upgrade_with_capabilities(
         );
     }
     if uri.path() == tunnel_protocol::CONTROL {
+        if let Some(profile) = &caps.profile {
+            use tunnel_protocol::device_profile::{PROFILE_HEADER, PROFILE_MAX_BYTES};
+            profile.validate()?;
+            let content = serde_json::to_vec(profile)?;
+            ensure!(
+                content.len() <= PROFILE_MAX_BYTES,
+                "设备公开信息超出长度限制"
+            );
+            request.headers_mut().insert(
+                PROFILE_HEADER,
+                HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(content))?,
+            );
+        }
+        if let Some(interval) = caps.control_heartbeat {
+            request
+                .headers_mut()
+                .insert(control_auth::HEARTBEAT_HEADER, HeaderValue::from(interval));
+        }
         request.headers_mut().insert(
             tunnel_protocol::ROTATION_HEADER,
             HeaderValue::from_static("1"),
@@ -207,6 +226,29 @@ pub(super) async fn upgrade_with_capabilities(
         read_relay_features(response.headers())? == caps.relay_features,
         "网关未确认请求的工作中继功能"
     );
-    let socket = Socket::websocket(ws).with_relay_compression(caps.relay_features.compression);
+    let heartbeat = if let Some(requested) = caps.control_heartbeat {
+        let mut values = response
+            .headers()
+            .get_all(control_auth::HEARTBEAT_HEADER)
+            .iter();
+        values
+            .next()
+            .map(|value| {
+                let interval = value.to_str()?.parse::<u16>()?;
+                ensure!(
+                    control_auth::valid_heartbeat_secs(interval)
+                        && requested == interval
+                        && values.next().is_none(),
+                    "网关控制心跳间隔无效"
+                );
+                Ok::<_, anyhow::Error>(interval)
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    let socket = Socket::websocket(ws)
+        .with_relay_compression(caps.relay_features.compression)
+        .with_control_heartbeat(heartbeat);
     Ok((socket, p2p_traffic))
 }

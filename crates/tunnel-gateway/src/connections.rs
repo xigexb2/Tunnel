@@ -69,6 +69,7 @@ pub(super) async fn accept(
         device_logs,
         mapping_assignment,
         xtcp_retry,
+        control_liveness,
         outer_path,
     } = secured::accept(tcp, &config, &role, handshake_timeout, tcp_keepalive_secs).await?;
     let device_use = match &fingerprint {
@@ -123,7 +124,7 @@ pub(super) async fn accept(
         access_token,
         work,
     } = if native {
-        native_control::negotiate(stream, token, compression_policy).await?
+        native_control::negotiate(stream, token, compression_policy, control_liveness).await?
     } else if http1 {
         http1::negotiate(stream, &role, token, outer_path.as_deref()).await?
     } else {

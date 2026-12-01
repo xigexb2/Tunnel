@@ -2,16 +2,17 @@
 
 //! 设备只处理经过网关认证的工作命令和管理端下发的业务配置。
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     sync::{Semaphore, mpsc, watch},
     task::JoinSet,
-    time::Instant,
+    time::{Instant, MissedTickBehavior, interval, timeout_at},
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
 use tunnel_protocol::{
-    Kind, Request, Response, device_logs::Event, proxy_protocol, relay_protocol::RelayWorkMode,
+    IO_TIMEOUT_SECS, Kind, Request, Response, device_logs::Event, proxy_protocol,
+    relay_protocol::RelayWorkMode,
 };
 use tunnel_transport as wire;
 
@@ -52,6 +53,13 @@ async fn control(
 ) -> Result<ActiveIdentity> {
     let p2p_enabled = !id.tls.uses_upstream_proxy();
     let PreparedControl { mut socket, relay } = prepared;
+    let mut heartbeat = socket.control_heartbeat_secs().map(|secs| {
+        let mut heartbeat = interval(Duration::from_secs(u64::from(secs)));
+        heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        heartbeat
+    });
+    let receive_timeout = Duration::from_secs(IO_TIMEOUT_SECS);
+    let mut receive_deadline = Instant::now() + receive_timeout;
     extensions.logs.record(Event::ControlConnected);
     tracing::info!("控制连接已就绪");
     let relay_pool = relay.as_ref().map(relay_pool::RelayConnectors::start);
@@ -65,7 +73,21 @@ async fn control(
         while jobs.try_join_next().is_some() {}
         // 换证在独立连接进行，签发慢或失败时保持原控制连接正常收发。
         let response = tokio::select! {
-            response = wire::receive(&mut socket) => response?,
+            response = timeout_at(receive_deadline, wire::control_value(&mut socket)) => {
+                let response = response.context("等待网关控制消息超时")??
+                    .context("网关控制连接已结束")?;
+                receive_deadline = Instant::now() + receive_timeout;
+                response
+            }
+            _ = async {
+                match &mut heartbeat {
+                    Some(heartbeat) => { heartbeat.tick().await; }
+                    None => pending().await,
+                }
+            } => {
+                wire::send(&mut socket, &Request::ControlHeartbeat).await?;
+                continue;
+            }
             applied = extensions.applied.recv() => {
                 let (session, revision, applied) = applied.ok_or_else(|| anyhow::anyhow!("设备运行配置任务已停止"))?;
                 let current = (revision.as_str(), applied);

@@ -91,6 +91,7 @@ impl Tls {
         let authenticated = pki::server_tls(root, identity)?;
         let mut control = authenticated.clone();
         control.alpn_protocols = vec![
+            control_auth::LIVENESS_TLS_ALPN.to_vec(),
             control_auth::XTCP_RETRY_TLS_ALPN.to_vec(),
             control_auth::MAPPING_ASSIGNMENT_TLS_ALPN.to_vec(),
             control_auth::DEVICE_LOG_TLS_ALPN.to_vec(),
@@ -103,6 +104,7 @@ impl Tls {
         let mut shared_web = authenticated.clone();
         shared_web.alpn_protocols = vec![
             wire::http_stream::ALPN.to_vec(),
+            control_auth::LIVENESS_TLS_ALPN.to_vec(),
             control_auth::XTCP_RETRY_TLS_ALPN.to_vec(),
             control_auth::MAPPING_ASSIGNMENT_TLS_ALPN.to_vec(),
             control_auth::DEVICE_LOG_TLS_ALPN.to_vec(),

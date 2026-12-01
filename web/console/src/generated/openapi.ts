@@ -21,6 +21,7 @@ export type Decimal = string
 export type Device = {
   capabilities: ((DeviceCapabilities) | (null))
   certificate: (string | null)
+  control_heartbeat_secs: (number | null)
   default_relay_compression: (boolean | null)
   default_relay_protocol: ((RelayProtocol) | (null))
   id: string

@@ -212,6 +212,7 @@ async fn devices(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> A
                 "online": active.is_some(),
                 "certificate": active.map(|control| &control.certificate),
                 "peer_generation": active.map(|control| control.peer_generation),
+                "control_heartbeat_secs": active.and_then(|control| control.heartbeat_secs),
                 "profile": active.and_then(|control| control.profile.as_deref()),
                 "capabilities": active.map(|control| json!({
                     "udp_session": control.udp_session,

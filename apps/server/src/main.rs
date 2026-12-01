@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod admin_cli;
+mod config;
 mod database_maintenance;
 mod metrics;
 mod run;
@@ -22,6 +23,9 @@ use tunnel_storage::Database;
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 服务端")]
 struct Cli {
+    /// 服务端启动配置文件，默认读取当前目录的 server.yml。
+    #[arg(long)]
+    config: Option<PathBuf>,
     #[command(flatten)]
     log: LogArgs,
     #[command(subcommand)]
@@ -112,7 +116,7 @@ enum PkiPhase {
 }
 
 fn main() -> Result<()> {
-    let Cli { log, command } = Cli::parse();
+    let Cli { log, command, .. } = config::parse()?;
     if matches!(&command, Command::ExportOpenapi) {
         return export_openapi();
     }

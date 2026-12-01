@@ -11,6 +11,20 @@ pub const MANAGED_P2P_TLS_ALPN: &[u8] = b"xigexb-control/native/p2p/1";
 pub const DEVICE_LOG_TLS_ALPN: &[u8] = b"xigexb-control/native/logs/1";
 pub const MAPPING_ASSIGNMENT_TLS_ALPN: &[u8] = b"xigexb-control/native/map/1";
 pub const XTCP_RETRY_TLS_ALPN: &[u8] = b"xigexb-control/native/xtcp-retry/1";
+pub const LIVENESS_TLS_ALPN: &[u8] = b"xigexb-control/native/liveness/1";
+pub const HEARTBEAT_HEADER: &str = "x-xigexb-control-heartbeat-secs";
+pub const HEARTBEAT_DEFAULT_SECS: u16 = 10;
+pub const HEARTBEAT_MAX_SECS: u16 = 300;
+pub const HEARTBEAT_MISSES_PER_CYCLE: u64 = 6;
+pub const HEARTBEAT_OFFLINE_CYCLES: u64 = 2;
+
+pub fn heartbeat_timeout_secs(interval_secs: u16) -> u64 {
+    u64::from(interval_secs) * HEARTBEAT_MISSES_PER_CYCLE * HEARTBEAT_OFFLINE_CYCLES
+}
+
+pub fn valid_heartbeat_secs(value: u16) -> bool {
+    (1..=HEARTBEAT_MAX_SECS).contains(&value)
+}
 
 /// 能力用于选择已认证设备支持的控制命令
 #[derive(Default, Deserialize, Serialize)]
@@ -27,6 +41,8 @@ pub struct Capabilities {
     pub relay_protocols: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relay_compression: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heartbeat_secs: Option<u16>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -50,4 +66,6 @@ pub struct Hello {
 #[serde(deny_unknown_fields)]
 pub struct Ready {
     pub generation: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heartbeat_secs: Option<u16>,
 }

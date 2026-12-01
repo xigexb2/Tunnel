@@ -6,7 +6,7 @@ use std::{io, path::PathBuf};
 use tracing::Level;
 use tracing_subscriber::{Layer, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt};
 
-#[derive(Args)]
+#[derive(Args, Eq, PartialEq)]
 pub struct LogArgs {
     /// 文件日志目录，省略时只写标准输出
     #[arg(long, global = true, env = "XIGEXB_LOG_DIR", value_name = "DIR")]
@@ -16,7 +16,7 @@ pub struct LogArgs {
     log_level: Option<LogLevel>,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, Eq, PartialEq, ValueEnum)]
 enum LogLevel {
     Debug,
     Info,
@@ -38,6 +38,24 @@ impl LogLevel {
 pub struct ProcessLog(Option<RollingFile>);
 
 impl LogArgs {
+    /// 启动配置作为命令行与环境变量之后的默认值。
+    pub fn apply_config(
+        &mut self,
+        level: Option<&str>,
+        directory: Option<PathBuf>,
+    ) -> Result<(), String> {
+        if self.log_level.is_none() {
+            self.log_level = level
+                .map(|value| LogLevel::from_str(value, true))
+                .transpose()
+                .map_err(|_| "日志级别须为 debug、info、warn 或 error".to_owned())?;
+        }
+        if self.log_dir.is_none() {
+            self.log_dir = directory;
+        }
+        Ok(())
+    }
+
     pub fn init(&self, active_name: &str, long_running: bool) -> io::Result<ProcessLog> {
         let file = self
             .log_dir

@@ -33,6 +33,7 @@ impl VisitorControl<'_> {
         &self,
         state: &State,
         socket: &mut Socket,
+        liveness: &super::liveness::Liveness,
         mut runtime: Option<&mut super::device_extensions::RuntimeControl<'_>>,
     ) -> Result<()> {
         let session = self.generation.to_string();
@@ -91,7 +92,8 @@ impl VisitorControl<'_> {
         }
         let applied = tokio::time::timeout(Duration::from_secs(4), async {
             loop {
-                let request = wire::control_value::<Request>(socket)
+                let request = liveness
+                    .read(socket)
                     .await?
                     .context("访问端控制连接已关闭")?;
                 if let Some(runtime) = runtime.as_deref_mut()

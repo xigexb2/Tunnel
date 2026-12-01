@@ -24,13 +24,17 @@ mod relay_args;
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 客户端")]
 struct Cli {
-    /// 客户端启动配置文件，支持相对路径 includes
+    /// 客户端启动配置文件，默认读取当前目录的 client.yml。
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     #[command(flatten)]
     log: LogArgs,
     #[arg(long)]
     endpoint: Option<String>,
+    /// 客户端主动控制心跳间隔，默认 10 秒。
+    #[arg(long, default_value_t = tunnel_protocol::control_auth::HEARTBEAT_DEFAULT_SECS,
+        value_parser = clap::value_parser!(u16).range(1..=i64::from(tunnel_protocol::control_auth::HEARTBEAT_MAX_SECS)))]
+    control_heartbeat_secs: u16,
     #[arg(long)]
     root: Option<PathBuf>,
     #[arg(long)]
@@ -65,7 +69,7 @@ enum Command {
     Verify(RelayConfig),
     /// 查询本机设备进程和已确认的控制连接状态，输出 JSON
     Status,
-    /// 重读运行实例的启动配置，切换控制连接时结束存量业务连接
+    /// 重读连接配置，切换控制连接时结束存量业务连接
     Reload,
     /// 停止设备进程，完成本地资源回收后返回
     Stop,
@@ -157,7 +161,11 @@ async fn main() -> Result<()> {
 
 fn resolve_cli(matches: &ArgMatches) -> Result<Cli> {
     let mut cli = Cli::from_arg_matches(matches)?;
-    if let Some(file) = cli.config.take() {
+    // 显式身份目录允许在默认启动文件内容无效时操作已有进程。
+    if cli.command.local_operation().is_some() && cli.identity.is_some() && cli.config.is_none() {
+        return Ok(cli);
+    }
+    if let Some(file) = tunnel_config::select(cli.config.take(), "client.yml")? {
         config::load(&file)?.apply(&mut cli, matches)?;
     }
     Ok(cli)
@@ -195,6 +203,7 @@ impl Cli {
             directory: directory.clone(),
             transport_token: identity::TransportToken::load(token_file).await?,
             dial: dial_args::load(self).await?,
+            control_heartbeat_secs: self.control_heartbeat_secs,
         })
     }
 }
@@ -231,11 +240,12 @@ async fn execute(cli: Cli, matches: &ArgMatches) -> Result<()> {
                 "valid": true,
                 "identity_expires_at": identity.identity.expires_at,
                 "relay_configured": relay.is_some(),
+                "control_heartbeat_secs": config.control_heartbeat_secs,
             }))
         }
         Command::Run(relay) => {
             let settings = operation_runtime::Settings::load(config, relay).await?;
-            operation_runtime::run(settings, matches).await
+            operation_runtime::run(settings, matches, &cli.log).await
         }
         Command::Status | Command::Reload | Command::Stop => anyhow::bail!("缺少本机运维入口"),
     }

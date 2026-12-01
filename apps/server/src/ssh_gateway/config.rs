@@ -75,7 +75,7 @@ pub(super) fn parse(
     bind: SocketAddr,
     bytes: &[u8],
 ) -> Result<(PrivateKey, UsersConfig)> {
-    let file: GatewayFile = serde_json::from_slice(bytes).context("解析 SSH 网关 JSON 配置")?;
+    let file: GatewayFile = tunnel_config::decode(path, bytes).context("解析 SSH 网关授权配置")?;
     ensure!(
         file.users.len() <= MAX_USERS,
         "SSH 网关最多配置 {MAX_USERS} 个授权身份"

@@ -6,13 +6,10 @@ use clap::{ArgMatches, parser::ValueSource};
 use serde::{Deserialize, Deserializer};
 use std::{
     collections::HashSet,
-    fs::File,
-    io::Read,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
 };
 
-const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 const MAX_CONFIG_FILES: usize = 32;
 const MAX_INCLUDE_DEPTH: usize = 8;
 
@@ -42,8 +39,11 @@ macro_rules! settings {
 
 settings! {
     endpoint: String,
+    control_heartbeat_secs: u16,
     root: PathBuf,
     identity: PathBuf,
+    log_level: String,
+    log_dir: PathBuf,
     transport_token_file: PathBuf,
     source_ip: IpAddr,
     dns_server: SocketAddr,
@@ -99,33 +99,7 @@ fn read(
         "配置文件重复包含或形成循环 {}",
         path.display()
     );
-    ensure!(path.is_file(), "启动配置必须是普通文件");
-    let file = File::open(&path).with_context(|| format!("无法打开启动配置 {}", path.display()))?;
-    ensure!(file.metadata()?.is_file(), "启动配置必须是普通文件");
-    let mut content = Vec::new();
-    file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut content)?;
-    ensure!(
-        content.len() as u64 <= MAX_CONFIG_BYTES,
-        "单份配置文件超过 64 KiB"
-    );
-    ensure!(
-        content
-            .iter()
-            .copied()
-            .find(|byte| !byte.is_ascii_whitespace())
-            == Some(b'{'),
-        "启动配置必须是 JSON 对象 {}",
-        path.display()
-    );
-    // JSON 解析错误只报告位置，避免回显用户误填的口令或代理地址。
-    let mut settings: Settings = serde_json::from_slice(&content).map_err(|error| {
-        anyhow::anyhow!(
-            "启动配置字段或 JSON 格式无效，文件 {}，第 {} 行第 {} 列",
-            path.display(),
-            error.line(),
-            error.column()
-        )
-    })?;
+    let mut settings: Settings = tunnel_config::read(&path)?;
     let parent = path.parent().context("配置文件缺少父目录")?;
     for include in settings.includes.drain(..) {
         read(&parent.join(include), depth + 1, visited, result)?;
@@ -135,6 +109,7 @@ fn read(
         &mut settings.identity,
         &mut settings.transport_token_file,
         &mut settings.upstream_proxy_file,
+        &mut settings.log_dir,
     ]
     .into_iter()
     .flatten()
@@ -167,6 +142,14 @@ impl Settings {
             };
         }
         option!(cli.endpoint, matches, endpoint);
+        value!(cli.control_heartbeat_secs, matches, control_heartbeat_secs);
+        ensure!(
+            tunnel_protocol::control_auth::valid_heartbeat_secs(cli.control_heartbeat_secs),
+            "控制心跳间隔须为 1 至 300 秒"
+        );
+        cli.log
+            .apply_config(self.log_level.as_deref(), self.log_dir)
+            .map_err(anyhow::Error::msg)?;
         option!(cli.root, matches, root);
         option!(cli.identity, matches, identity);
         option!(cli.transport_token_file, matches, transport_token_file);

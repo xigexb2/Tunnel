@@ -19,6 +19,7 @@ tracing.workspace = true
 uuid.workspace = true
 zeroize = "1"
 tunnel-client-runtime = { path = "../../crates/tunnel-client-runtime" }
+tunnel-config = { path = "../../crates/tunnel-config" }
 tunnel-device-identity = { path = "../../crates/tunnel-device-identity" }
 tunnel-logging = { path = "../../crates/tunnel-logging" }
 tunnel-protocol = { path = "../../crates/tunnel-protocol" }

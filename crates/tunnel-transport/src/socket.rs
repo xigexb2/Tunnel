@@ -34,45 +34,65 @@ impl Drop for WorkCounter {
     }
 }
 
-pub struct Socket(Carrier, bool, Option<WorkCounter>);
+pub struct Socket {
+    carrier: Carrier,
+    relay_compression: bool,
+    work_counter: Option<WorkCounter>,
+    control_heartbeat_secs: Option<u16>,
+}
 
 impl Socket {
     pub fn websocket(stream: WebSocketStream<Box<dyn Io>>) -> Self {
-        Self(Carrier::WebSocket(Box::new(stream)), false, None)
+        Self::new(Carrier::WebSocket(Box::new(stream)))
     }
 
     /// 长度前缀为四字节大端无符号整数，不计入载荷长度
     pub fn native(stream: Box<dyn Io>) -> Self {
-        Self(
-            Carrier::Native(
-                LengthDelimitedCodec::builder()
-                    .max_frame_length(MAX_FRAME)
-                    .new_framed(stream),
-            ),
-            false,
-            None,
-        )
+        Self::new(Carrier::Native(
+            LengthDelimitedCodec::builder()
+                .max_frame_length(MAX_FRAME)
+                .new_framed(stream),
+        ))
+    }
+
+    fn new(carrier: Carrier) -> Self {
+        Self {
+            carrier,
+            relay_compression: false,
+            work_counter: None,
+            control_heartbeat_secs: None,
+        }
+    }
+
+    pub(crate) fn with_control_heartbeat(mut self, interval_secs: Option<u16>) -> Self {
+        self.control_heartbeat_secs = interval_secs;
+        self
+    }
+
+    /// 网关认证握手确认的主动心跳间隔。
+    pub fn control_heartbeat_secs(&self) -> Option<u16> {
+        self.control_heartbeat_secs
     }
 
     /// 计数保持到票据对应套接字的最后一个收发方向释放。
     pub fn with_work_counter(mut self, counter: Arc<AtomicUsize>) -> Self {
         counter.fetch_add(1, Relaxed);
-        self.2 = Some(WorkCounter(counter));
+        self.work_counter = Some(WorkCounter(counter));
         self
     }
 
     pub fn with_relay_compression(mut self, enabled: bool) -> Self {
-        self.1 = enabled;
+        self.relay_compression = enabled;
         self
     }
 
     pub fn relay_compression(&self) -> bool {
-        self.1
+        self.relay_compression
     }
 
     /// 将已经认证的承载切换为复用字节流。
     pub fn into_relay_carrier(self) -> AnyResult<Box<dyn Io>> {
-        match self.0 {
+        match self.carrier {
             Carrier::WebSocket(stream) => Ok(Box::new(WsByteStream::new(*stream))),
             Carrier::Native(stream) => {
                 let parts = stream.into_parts();
@@ -86,7 +106,7 @@ impl Socket {
     }
 
     pub async fn close(&mut self, frame: Option<CloseFrame>) -> Result<(), Error> {
-        match &mut self.0 {
+        match &mut self.carrier {
             Carrier::WebSocket(stream) => WebSocketStream::close(stream.as_mut(), frame).await,
             Carrier::Native(_) => SinkExt::close(self).await,
         }
@@ -98,7 +118,7 @@ impl Stream for Socket {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        let message = match &mut this.0 {
+        let message = match &mut this.carrier {
             Carrier::WebSocket(stream) => Pin::new(stream).poll_next(cx),
             Carrier::Native(stream) => Pin::new(stream).poll_next(cx).map(|result| {
                 result.map(|result| {
@@ -110,9 +130,10 @@ impl Stream for Socket {
         };
         message.map(|message| {
             message.map(|result| match result? {
-                Message::Binary(payload) => {
-                    Ok(Message::Binary(compression::decode(payload, this.1)?))
-                }
+                Message::Binary(payload) => Ok(Message::Binary(compression::decode(
+                    payload,
+                    this.relay_compression,
+                )?)),
                 message => Ok(message),
             })
         })
@@ -123,7 +144,7 @@ impl Sink<Message> for Socket {
     type Error = Error;
 
     fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        match &mut self.get_mut().0 {
+        match &mut self.get_mut().carrier {
             Carrier::WebSocket(stream) => Pin::new(stream).poll_ready(cx),
             Carrier::Native(stream) => {
                 <Native as Sink<Bytes>>::poll_ready(Pin::new(stream), cx).map_err(Error::Io)
@@ -134,10 +155,12 @@ impl Sink<Message> for Socket {
     fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Error> {
         let this = self.get_mut();
         let message = match message {
-            Message::Binary(payload) if this.1 => Message::Binary(compression::encode(payload)),
+            Message::Binary(payload) if this.relay_compression => {
+                Message::Binary(compression::encode(payload))
+            }
             message => message,
         };
-        match &mut this.0 {
+        match &mut this.carrier {
             Carrier::WebSocket(stream) => Pin::new(stream).start_send(message),
             Carrier::Native(stream) => match message {
                 Message::Binary(payload) => Pin::new(stream).start_send(payload).map_err(Error::Io),
@@ -149,7 +172,7 @@ impl Sink<Message> for Socket {
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        match &mut self.get_mut().0 {
+        match &mut self.get_mut().carrier {
             Carrier::WebSocket(stream) => Pin::new(stream).poll_flush(cx),
             Carrier::Native(stream) => {
                 <Native as Sink<Bytes>>::poll_flush(Pin::new(stream), cx).map_err(Error::Io)
@@ -158,7 +181,7 @@ impl Sink<Message> for Socket {
     }
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        match &mut self.get_mut().0 {
+        match &mut self.get_mut().carrier {
             Carrier::WebSocket(stream) => Pin::new(stream).poll_close(cx),
             Carrier::Native(stream) => {
                 <Native as Sink<Bytes>>::poll_close(Pin::new(stream), cx).map_err(Error::Io)

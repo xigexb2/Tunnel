@@ -1,0 +1,11 @@
+# 服务端控制入口须与信任根和网关证书的域名匹配。
+endpoint: "${XIGEXB_TUNNEL_ENDPOINT:-wss://tunnel.example.com:8990}"
+root: pki/root.pem
+identity: device
+transport_token_file: secrets/transport.token
+control_heartbeat_secs: 10
+log_level: info
+log_dir: logs
+
+# 提供端使用工作中继。仅作为访问端时可删除该项。
+relay_endpoint: wss://tunnel.example.com:8991

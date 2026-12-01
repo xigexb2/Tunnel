@@ -72,7 +72,7 @@ impl ClientOperations {
         self.execute(Operation::Status)
     }
 
-    /// 重新读取运行实例原有启动参数引用的文件，成功后重新建立控制连接。
+    /// 重新读取运行实例原有连接配置，变更生效时重新建立控制连接。
     pub fn reload(&self) -> Result<ClientStatus> {
         self.execute(Operation::Reload)
     }
@@ -191,6 +191,7 @@ pub enum OperationError {
     ConfigurationRejected,
     GatewayUnavailable,
     IdentityChanged,
+    LoggingRestartRequired,
 }
 
 impl std::fmt::Display for OperationError {
@@ -199,6 +200,7 @@ impl std::fmt::Display for OperationError {
             Self::ConfigurationRejected => "启动配置校验失败，未切换配置",
             Self::GatewayUnavailable => "新配置的网关预检失败，未切换配置",
             Self::IdentityChanged => "设备身份在重载时发生变化，未切换配置",
+            Self::LoggingRestartRequired => "日志级别或日志目录已变更，请重启客户端生效",
         })
     }
 }

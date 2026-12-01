@@ -1,0 +1,15 @@
+# 证书和数据路径相对于本文件。托管模式首次安装须准备签发材料及初始口令。
+host: tunnel.example.com
+database: sqlite
+data: data
+managed_pki_seed: pki
+admin_password_file: secrets/admin-password
+
+# 三个设备入口共享监听地址，管理入口的地址固定为回环
+control: "${XIGEXB_TUNNEL_BIND:-0.0.0.0}:${XIGEXB_TUNNEL_CONTROL_PORT:-8990}"
+relay: "${XIGEXB_TUNNEL_BIND:-0.0.0.0}:${XIGEXB_TUNNEL_RELAY_PORT:-8991}"
+gateway: "${XIGEXB_TUNNEL_BIND:-0.0.0.0}:${XIGEXB_TUNNEL_GATEWAY_PORT:-8989}"
+admin: "127.0.0.1:${XIGEXB_TUNNEL_ADMIN_PORT:-8443}"
+web: web/console/dist
+log_level: info
+log_dir: logs

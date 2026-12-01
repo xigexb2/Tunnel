@@ -11,6 +11,10 @@ pub struct Control {
     pub peer_generation: u8,
     pub profile: Option<std::sync::Arc<tunnel_protocol::device_profile::DeviceProfile>>,
     pub generation: Uuid,
+    /// 本代认证控制连接的建立时间，用于连续在线确认。
+    pub connected_at: i64,
+    pub heartbeat_secs: Option<u16>,
+    pub heartbeat: Option<std::sync::Arc<crate::ControlHeartbeat>>,
     pub managed: bool,
     pub visits: Option<crate::VisitorLease>,
     pub commands: mpsc::Sender<Response>,

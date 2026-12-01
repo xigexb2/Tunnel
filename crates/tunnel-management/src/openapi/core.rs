@@ -56,6 +56,7 @@ fn device_schemas(schemas: &mut Value) {
             "online",
             "certificate",
             "peer_generation",
+            "control_heartbeat_secs",
             "profile",
             "capabilities",
             "relay_protocols",
@@ -64,7 +65,8 @@ fn device_schemas(schemas: &mut Value) {
         ],
         json!({
             "id":uuid_schema(),"label":{"type":"string"},"role":reference("DeviceRole"),
-            "rotate":{"type":"boolean"},"online":{"type":"boolean"},"certificate":nullable("string"),
+                "rotate":{"type":"boolean"},"online":{"type":"boolean"},"certificate":nullable("string"),
+                "control_heartbeat_secs":nullable("integer"),
             "peer_generation":nullable("integer"),"profile":nullable_ref("DeviceProfile"),
             "capabilities":nullable_ref("DeviceCapabilities"),"relay_protocols":array("RelayProtocol"),
             "default_relay_protocol":nullable_ref("RelayProtocol"),"default_relay_compression":nullable("boolean")

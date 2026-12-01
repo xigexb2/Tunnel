@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 mod device_extensions;
 mod device_logs;
+mod liveness;
 mod managed_visitors;
 pub(crate) mod mapping_assignments;
 
@@ -47,6 +48,7 @@ pub(super) struct ControlCapabilities {
     pub(super) device_logs: bool,
     pub(super) runtime_session: bool,
     pub(super) xtcp_retry: bool,
+    pub(super) heartbeat_secs: Option<u16>,
 }
 
 pub(super) async fn control(
@@ -99,19 +101,15 @@ pub(super) async fn control(
         .confirm_device_identity(&device.id, &fingerprint)
         .await?;
     let mut end_reason = "peer_closed";
-    {
-        let mut controls = state.controls.lock().await;
-        ensure!(!device_use.is_revoked(), "设备已吊销");
-        ensure!(
-            controls
-                .get(&device.id)
-                .is_none_or(|control| control.identity_generation <= identity_generation),
-            "已有更新证书的控制连接"
-        );
-        controls.insert(
-            device.id.clone(),
+    let heartbeat_state = state
+        .register_control(
+            &device.id,
+            &device_use,
             Control {
                 generation,
+                connected_at: pki::now(),
+                heartbeat_secs: capabilities.heartbeat_secs,
+                heartbeat: None,
                 managed: capabilities.managed,
                 visits: None,
                 peer_generation: capabilities.peer_generation,
@@ -131,8 +129,8 @@ pub(super) async fn control(
                 relay_protocols: capabilities.relay_protocols,
                 relay_compression: capabilities.relay_compression,
             },
-        );
-    }
+        )
+        .await?;
     let mut audit = state.history.connection(
         owner.clone(),
         device.id.clone(),
@@ -149,6 +147,7 @@ pub(super) async fn control(
             capabilities.runtime_session,
         )
     });
+    let liveness = liveness::Liveness::new(heartbeat_state);
     let result = async {
         wire::send(&mut socket, &Response::Ready).await?;
         let _mapping_sync = mapping_updates.map(|updates| {
@@ -163,7 +162,7 @@ pub(super) async fn control(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
-                peer = wire::control_value::<Request>(&mut socket) => {
+                peer = liveness.read(&mut socket) => {
                     let Some(request) = peer? else { break; };
                     handle_peer(&state, &mut socket, request, capabilities.config_snapshot, visits.is_some(), runtime.as_mut()).await?;
                 }
@@ -173,8 +172,8 @@ pub(super) async fn control(
                         break;
                     };
                     ensure!(pki::now() < expires && !device_use.is_revoked(), "控制证书已失效");
-                    handle_snapshot(&mut socket, exchange, expires, &device_use, &state,
-                        (&owner, &device.id, generation), runtime.as_mut()).await?;
+                    handle_snapshot((&mut socket, &liveness), exchange, expires, &device_use,
+                        &state, (&owner, &device.id, generation), runtime.as_mut()).await?;
                 }
                 command = rx.recv() => {
                     let Some(command) = command else {
@@ -186,8 +185,13 @@ pub(super) async fn control(
                 }
                 _ = tick.tick() => {
                     ensure!(pki::now() < expires, "控制证书已过期");
+                    if liveness.expired() {
+                        end_reason = "heartbeat_timeout";
+                        break;
+                    }
                     match heartbeat(
-                        hooks, &subject, &mut socket, capabilities.config_snapshot, visits.is_some(), runtime.as_mut(),
+                        hooks, &subject, (&mut socket, &liveness),
+                        capabilities.config_snapshot, visits.is_some(), runtime.as_mut(),
                     ).await? {
                         Admission::Allowed => {}
                         Admission::Rejected => {
@@ -205,7 +209,7 @@ pub(super) async fn control(
                     }
                     ensure!(pki::now() < expires, "控制证书已过期");
                     if let Some(visits) = &visits {
-                        visits.renew(&state, &mut socket, runtime.as_mut()).await?;
+                        visits.renew(&state, &mut socket, &liveness, runtime.as_mut()).await?;
                     }
                     if let Some(runtime) = &mut runtime {
                         runtime.send(&state, &mut socket, visits.as_ref()).await?;
@@ -227,23 +231,19 @@ pub(super) async fn control(
         "certificate_revoked"
     } else if pki::now() >= expires {
         "certificate_expired"
+    } else if liveness.expired() {
+        "heartbeat_timeout"
     } else if result.is_err() {
         "connection_error"
     } else {
         end_reason
     });
-    let mut controls = state.controls.lock().await;
-    if controls
-        .get(&device.id)
-        .is_some_and(|value| value.generation == generation)
-    {
-        controls.remove(&device.id);
-    }
+    state.close_control(&device.id, generation).await;
     result
 }
 
 async fn handle_snapshot(
-    socket: &mut Socket,
+    (socket, liveness): (&mut Socket, &liveness::Liveness),
     exchange: SnapshotExchange,
     expires: i64,
     device_use: &DeviceUse,
@@ -267,9 +267,7 @@ async fn handle_snapshot(
         .await?;
         mapping_assignments::record_dispatch(state, provider, &command).await?;
         loop {
-            let request = wire::control_value::<Request>(socket)
-                .await?
-                .context("主控制连接已关闭")?;
+            let request = liveness.read(socket).await?.context("主控制连接已关闭")?;
             if let Some(runtime) = runtime.as_deref_mut()
                 && runtime.handle_request(state, socket, &request).await?
             {
@@ -322,7 +320,7 @@ async fn handle_peer(
 async fn heartbeat(
     hooks: &ServerHooks,
     subject: &Subject<'_>,
-    socket: &mut Socket,
+    (socket, liveness): (&mut Socket, &liveness::Liveness),
     snapshots: bool,
     visitor: bool,
     mut runtime: Option<&mut device_extensions::RuntimeControl<'_>>,
@@ -336,7 +334,7 @@ async fn heartbeat(
             allowed = &mut decision => {
                 return Ok(if allowed { Admission::Allowed } else { Admission::Rejected });
             }
-            incoming = wire::control_value(socket) => {
+            incoming = liveness.read(socket) => {
                 let Some(request) = incoming? else { return Ok(Admission::PeerClosed); };
                 handle_peer(subject.state, socket, request, snapshots, visitor, runtime.as_deref_mut()).await?;
             }

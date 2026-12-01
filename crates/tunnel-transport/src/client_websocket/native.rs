@@ -13,12 +13,15 @@ use tokio_tungstenite::{
         http::{HeaderValue, Uri},
     },
 };
-use tunnel_protocol::{CONTROL, IO_TIMEOUT_SECS, PEER_GENERATION, control_auth};
+use tunnel_protocol::{
+    CONTROL, IO_TIMEOUT_SECS, PEER_GENERATION, control_auth, device_profile::DeviceProfile,
+};
 
 pub(super) async fn connect(
     endpoint: &Uri,
     connector: &ClientConnector,
     mut capabilities: control_auth::Capabilities,
+    profile: Option<DeviceProfile>,
 ) -> Result<Socket> {
     ensure!(
         endpoint.path() == "/"
@@ -45,7 +48,7 @@ pub(super) async fn connect(
             carrier
         };
         let mut config = (**connector.tls.config()).clone();
-        config.alpn_protocols = vec![
+        let mut protocols = vec![
             control_auth::XTCP_RETRY_TLS_ALPN.to_vec(),
             control_auth::MAPPING_ASSIGNMENT_TLS_ALPN.to_vec(),
             control_auth::DEVICE_LOG_TLS_ALPN.to_vec(),
@@ -54,11 +57,21 @@ pub(super) async fn connect(
             control_auth::POLICY_TLS_ALPN.to_vec(),
             control_auth::TLS_ALPN.to_vec(),
         ];
+        // 换证和统计补报等单次控制请求不建立心跳会话。
+        if capabilities.heartbeat_secs.is_some() {
+            protocols.insert(0, control_auth::LIVENESS_TLS_ALPN.to_vec());
+        }
+        config.alpn_protocols = protocols;
         let tls = TlsConnector::from(Arc::new(config))
             .connect(name, carrier)
             .await?;
         let alpn = tls.get_ref().1.alpn_protocol();
+        let liveness = alpn == Some(control_auth::LIVENESS_TLS_ALPN);
+        if !liveness {
+            capabilities.heartbeat_secs = None;
+        }
         let policy_capable = [
+            control_auth::LIVENESS_TLS_ALPN,
             control_auth::XTCP_RETRY_TLS_ALPN,
             control_auth::MAPPING_ASSIGNMENT_TLS_ALPN,
             control_auth::DEVICE_LOG_TLS_ALPN,
@@ -73,7 +86,14 @@ pub(super) async fn connect(
             );
             capabilities.relay_compression = None;
         }
-        negotiate(connector, Socket::native(Box::new(tls)), capabilities).await
+        negotiate(
+            connector,
+            Socket::native(Box::new(tls)),
+            capabilities,
+            liveness,
+            profile,
+        )
+        .await
     })
     .await
     .context("原生控制连接超时")?
@@ -103,12 +123,15 @@ async fn negotiate(
     connector: &ClientConnector,
     mut socket: Socket,
     capabilities: control_auth::Capabilities,
+    liveness: bool,
+    profile: Option<DeviceProfile>,
 ) -> Result<Socket> {
     let oidc_access = match crate::oidc_token::load().await? {
         Some(value) => Some(value.to_str()?.to_owned()),
         None => None,
     };
     let report_generation = capabilities.udp_session;
+    let requested_heartbeat = capabilities.heartbeat_secs;
     crate::send(
         &mut socket,
         &control_auth::Hello {
@@ -116,7 +139,7 @@ async fn negotiate(
             authorization: connector.token.header().to_str()?.to_owned(),
             oidc_access,
             capabilities,
-            profile: None,
+            profile,
         },
     )
     .await?;
@@ -124,8 +147,18 @@ async fn negotiate(
         .await
         .context("原生控制认证失败")?;
     let generation = crate::check_generation(ready.generation)?;
+    ensure!(
+        match ready.heartbeat_secs {
+            Some(secs) =>
+                liveness
+                    && control_auth::valid_heartbeat_secs(secs)
+                    && requested_heartbeat == Some(secs),
+            None => !liveness,
+        },
+        "网关控制心跳间隔无效"
+    );
     if report_generation {
         tracing::info!(peer_generation = generation, "已协商网关兼容代次");
     }
-    Ok(socket)
+    Ok(socket.with_control_heartbeat(ready.heartbeat_secs))
 }

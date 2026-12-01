@@ -7,6 +7,9 @@ const emit = defineEmits<{ close: []; logs: [] }>()
 const features: Record<string, string> = {
   udp_session: 'UDP 会话', proxy_protocol: 'PROXY protocol', p2p: 'XTCP 直连', config_snapshot: '配置下发',
 }
+const metadataLabels: Record<string, string> = {
+  client_version: '客户端版本', os: '操作系统', arch: 'CPU 架构', hostname: '主机名',
+}
 function featureName(key: string) {
   return Object.hasOwn(features, key) ? features[key] : key
 }
@@ -19,6 +22,9 @@ function featureName(key: string) {
         <a-tag :color="device.online ? 'green' : undefined">{{ device.online ? '在线' : '离线' }}</a-tag>
       </a-descriptions-item>
       <a-descriptions-item label="协商协议代次">{{ device.peer_generation ?? '—' }}</a-descriptions-item>
+      <a-descriptions-item label="客户端心跳间隔">
+        {{ device.control_heartbeat_secs == null ? '—' : device.control_heartbeat_secs + ' 秒' }}
+      </a-descriptions-item>
       <a-descriptions-item label="证书指纹"><code class="runtime-value">{{ device.certificate || '—' }}</code></a-descriptions-item>
       <a-descriptions-item label="当前连接能力">
         <a-space v-if="device.capabilities" wrap>
@@ -39,7 +45,9 @@ function featureName(key: string) {
       </a-descriptions-item>
       <a-descriptions-item v-if="Object.keys(device.profile?.metadata ?? {}).length" label="设备公开元数据">
         <dl class="runtime-meta">
-          <template v-for="(value, key) in device.profile?.metadata" :key="key"><dt>{{ key }}</dt><dd>{{ value }}</dd></template>
+          <template v-for="(value, key) in device.profile?.metadata" :key="key">
+            <dt>{{ Object.hasOwn(metadataLabels, key) ? metadataLabels[key] : key }}</dt><dd>{{ value }}</dd>
+          </template>
         </dl>
       </a-descriptions-item>
       <a-descriptions-item v-if="Object.keys(device.profile?.annotations ?? {}).length" label="设备公开注解">

@@ -37,12 +37,8 @@ pub(crate) struct SshGatewayArgs {
     /// SSH 认证入口地址
     #[arg(long, default_value = "127.0.0.1:7022")]
     listen: SocketAddr,
-    /// 指定主机私钥和用户授权的 JSON 文件
-    #[arg(
-        long,
-        required_unless_present = "managed_host_key",
-        conflicts_with = "managed_host_key"
-    )]
+    /// 本地主机私钥和用户授权配置，默认读取当前目录的 ssh-gateway.yml。
+    #[arg(long, conflicts_with = "managed_host_key")]
     config: Option<PathBuf>,
     /// 平台授权模式的 Ed25519 主机私钥
     #[arg(long, requires_all = ["managed_forward_bind", "managed_forward_ports"])]

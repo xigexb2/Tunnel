@@ -11,6 +11,7 @@ use tokio::{
     sync::{mpsc, watch},
     time::{MissedTickBehavior, interval, timeout},
 };
+use tunnel_logging::LogArgs;
 
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -40,6 +41,7 @@ impl Settings {
             && self.config.root == other.config.root
             && self.config.transport_token == other.config.transport_token
             && self.config.dial == other.config.dial
+            && self.config.control_heartbeat_secs == other.config.control_heartbeat_secs
             && self.relay == other.relay
     }
 }
@@ -49,7 +51,7 @@ enum Switch {
     Reload(Request, Box<(Settings, forward::PreparedControl)>),
 }
 
-pub(super) async fn run(mut settings: Settings, matches: &ArgMatches) -> Result<()> {
+pub(super) async fn run(mut settings: Settings, matches: &ArgMatches, log: &LogArgs) -> Result<()> {
     let host = OperationsHost::acquire(&settings.config.directory)?;
     let (logs, archive) = forward::DeviceLogCapture::open(settings.config.directory.clone());
     let shutdown = shutdown();
@@ -73,6 +75,7 @@ pub(super) async fn run(mut settings: Settings, matches: &ArgMatches) -> Result<
                 host: &host,
                 matches,
                 current: &settings,
+                log,
                 generation,
                 phase: observed_phase,
                 active: observed_identity.clone(),
@@ -121,7 +124,7 @@ pub(super) async fn run(mut settings: Settings, matches: &ArgMatches) -> Result<
                     if host.respond(request, Ok(status)).is_err() {
                         tracing::warn!(generation, "启动配置已切换，本机运维应答未写入");
                     } else {
-                        tracing::info!(generation, "启动配置已重新载入，网关已确认控制连接");
+                        tracing::info!(generation, "连接配置已重新载入，网关已确认控制连接");
                     }
                 }
                 Some(Switch::Stop(request)) => {
@@ -144,6 +147,7 @@ struct LocalOperations<'a> {
     host: &'a OperationsHost,
     matches: &'a ArgMatches,
     current: &'a Settings,
+    log: &'a LogArgs,
     generation: u64,
     phase: watch::Receiver<ConnectionPhase>,
     active: watch::Receiver<Arc<identity::ActiveIdentity>>,
@@ -183,10 +187,13 @@ impl LocalOperations<'_> {
     async fn reload(
         &self,
     ) -> std::result::Result<Option<(Settings, forward::PreparedControl)>, OperationError> {
-        let candidate = timeout(RELOAD_TIMEOUT, self.load_candidate())
+        let (candidate, log) = timeout(RELOAD_TIMEOUT, self.load_candidate())
             .await
             .map_err(|_| OperationError::ConfigurationRejected)?
             .map_err(|_| OperationError::ConfigurationRejected)?;
+        if &log != self.log {
+            return Err(OperationError::LoggingRestartRequired);
+        }
         let previous = self.active.borrow().clone();
         if candidate.active.identity.chain != previous.identity.chain {
             return Err(OperationError::IdentityChanged);
@@ -210,7 +217,7 @@ impl LocalOperations<'_> {
         Ok(Some((candidate, connection)))
     }
 
-    async fn load_candidate(&self) -> Result<Settings> {
+    async fn load_candidate(&self) -> Result<(Settings, LogArgs)> {
         let matches = self.matches.clone();
         let cli = tokio::task::spawn_blocking(move || resolve_cli(&matches)).await??;
         let config = cli.device_config().await?;
@@ -223,7 +230,7 @@ impl LocalOperations<'_> {
                 && self.generation < u64::MAX,
             "重载不能修改设备身份目录"
         );
-        Ok(candidate)
+        Ok((candidate, cli.log))
     }
 }
 

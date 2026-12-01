@@ -35,7 +35,9 @@ pub(super) async fn open_policy(
     args: &SshGatewayArgs,
 ) -> Result<(PrivateKey, UsersConfig, Source)> {
     let listen = args.listen;
-    if let Some(path) = args.config.clone() {
+    if args.managed_host_key.is_none() {
+        let path = tunnel_config::select(args.config.clone(), "ssh-gateway.yml")?
+            .context("请提供 SSH 网关授权配置或平台授权主机私钥")?;
         return tokio::task::spawn_blocking(move || {
             let bytes = config::read_policy_file(&path)?;
             let (key, users) = config::parse(&path, listen, &bytes)?;

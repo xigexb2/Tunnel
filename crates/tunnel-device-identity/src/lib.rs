@@ -29,6 +29,7 @@ pub struct Config {
     pub directory: PathBuf,
     pub transport_token: TransportToken,
     pub dial: DialConfig,
+    pub control_heartbeat_secs: u16,
 }
 
 #[derive(Deserialize, Serialize)]

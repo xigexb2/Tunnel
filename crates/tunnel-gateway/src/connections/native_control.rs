@@ -36,6 +36,7 @@ pub(super) async fn negotiate(
     stream: Box<dyn Io>,
     token: &wire::TransportTokenGate,
     compression_policy: bool,
+    liveness: bool,
 ) -> Result<Negotiated> {
     let mut socket = Socket::native(stream);
     let hello: control_auth::Hello = wire::receive(&mut socket).await?;
@@ -60,6 +61,14 @@ pub(super) async fn negotiate(
         profile.validate()?;
     }
     let caps = hello.capabilities;
+    ensure!(
+        caps.heartbeat_secs.is_some() == liveness
+            && caps
+                .heartbeat_secs
+                .is_none_or(control_auth::valid_heartbeat_secs),
+        "设备控制心跳间隔无效"
+    );
+    let heartbeat_secs = caps.heartbeat_secs;
     let relay_protocols = caps
         .relay_protocols
         .as_deref()
@@ -80,6 +89,7 @@ pub(super) async fn negotiate(
         p2p_candidates: caps.p2p_candidates,
         rotation: caps.rotation,
         config_snapshot: caps.config_snapshot,
+        heartbeat_secs,
         relay_protocols,
         relay_compression: caps.relay_compression,
         ..ControlCapabilities::default()
@@ -88,6 +98,7 @@ pub(super) async fn negotiate(
         &mut socket,
         &control_auth::Ready {
             generation: PEER_GENERATION,
+            heartbeat_secs,
         },
     )
     .await?;

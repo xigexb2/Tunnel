@@ -12,7 +12,7 @@ use tokio_tungstenite::{
     },
 };
 use tunnel_protocol::{
-    CONTROL, ENROLL, RELAY, SUBPROTOCOL, UDP_SESSION_HEADER, proxy_protocol,
+    CONTROL, ENROLL, RELAY, SUBPROTOCOL, UDP_SESSION_HEADER, control_auth, proxy_protocol,
     relay_protocol::{COMPRESSION_POLICY_HEADER, RELAY_PROTOCOLS_HEADER, RelayProtocols},
 };
 use tunnel_transport::{self as wire, Io, Socket};
@@ -151,6 +151,7 @@ pub(super) async fn negotiate(
                 tunnel_protocol::snapshot::WORK_REVISION_HEADER,
             );
         if request_path == CONTROL {
+            capabilities.heartbeat_secs = heartbeat_interval(req.headers(), &mut res)?;
             capabilities.xtcp_retry = has_flag(
                 req.headers(),
                 tunnel_protocol::managed_visitors::XTCP_RETRY_HEADER,
@@ -195,6 +196,32 @@ pub(super) async fn negotiate(
 fn has_flag(headers: &HeaderMap, header: &'static str) -> bool {
     let mut values = headers.get_all(header).iter();
     values.next().is_some_and(|value| value == "1") && values.next().is_none()
+}
+
+#[expect(clippy::result_large_err)]
+fn heartbeat_interval(
+    headers: &HeaderMap,
+    response: &mut HttpResponse,
+) -> Result<Option<u16>, ErrorResponse> {
+    let mut values = headers.get_all(control_auth::HEARTBEAT_HEADER).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    let parsed = value
+        .to_str()
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok());
+    if let Some(seconds) = parsed.filter(|value| control_auth::valid_heartbeat_secs(*value))
+        && values.next().is_none()
+    {
+        response
+            .headers_mut()
+            .insert(control_auth::HEARTBEAT_HEADER, HeaderValue::from(seconds));
+        return Ok(Some(seconds));
+    }
+    let mut error = ErrorResponse::new(Some("设备控制心跳间隔无效".into()));
+    *error.status_mut() = StatusCode::BAD_REQUEST;
+    Err(error)
 }
 
 #[expect(clippy::result_large_err)]

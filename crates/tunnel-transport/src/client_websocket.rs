@@ -6,10 +6,13 @@ use anyhow::{Context, Result, ensure};
 use std::time::Duration;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::http::Uri;
-use tunnel_protocol::{CONTROL, IO_TIMEOUT_SECS, relay_protocol::RelayProtocols};
+use tunnel_protocol::{
+    CONTROL, IO_TIMEOUT_SECS, device_profile::DeviceProfile, relay_protocol::RelayProtocols,
+};
 
 mod handshake;
 mod native;
+mod profile;
 use handshake::upgrade_with_capabilities;
 mod visitor_carrier;
 
@@ -46,7 +49,12 @@ pub async fn connect_control(
     proxy_protocol: bool,
     relay_protocols: Option<RelayProtocols>,
     relay_compression: Option<bool>,
+    heartbeat_secs: u16,
 ) -> Result<Socket> {
+    ensure!(
+        tunnel_protocol::control_auth::valid_heartbeat_secs(heartbeat_secs),
+        "客户端控制心跳间隔无效"
+    );
     Ok(connect_with_capabilities(
         endpoint,
         tunnel_protocol::CONTROL,
@@ -57,6 +65,8 @@ pub async fn connect_control(
             proxy_protocol,
             relay_protocols,
             relay_compression,
+            control_heartbeat: Some(heartbeat_secs),
+            profile: Some(profile::local().await),
             config_snapshot: true,
             ..Capabilities::default()
         },
@@ -161,6 +171,8 @@ struct Capabilities<'a> {
     proxy_protocol: bool,
     relay_protocols: Option<RelayProtocols>,
     relay_compression: Option<bool>,
+    control_heartbeat: Option<u16>,
+    profile: Option<DeviceProfile>,
     config_snapshot: bool,
     p2p: bool,
     p2p_traffic: bool,
@@ -191,7 +203,9 @@ async fn connect_with_capabilities(
                 config_snapshot: caps.config_snapshot,
                 relay_protocols: caps.relay_protocols.map(|protocols| protocols.to_string()),
                 relay_compression: caps.relay_compression,
+                heartbeat_secs: caps.control_heartbeat,
             },
+            caps.profile,
         )
         .await?;
         return Ok((socket, false));
