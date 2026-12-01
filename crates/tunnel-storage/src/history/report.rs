@@ -1,6 +1,6 @@
 //! 用户和设备流量历史的稳定分页读取
 
-use crate::{Database, repository::ReadPool};
+use crate::{Database, repository::NativePool};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use sqlx::{Encode, FromRow, QueryBuilder, Type};
@@ -121,9 +121,9 @@ impl Database {
             };
         }
         Ok(match self.repository.read() {
-            ReadPool::Sqlite(pool) => exists!(pool),
-            ReadPool::Postgres(pool) => exists!(pool),
-            ReadPool::Mysql(pool) => exists!(pool),
+            NativePool::Sqlite(pool) => exists!(pool),
+            NativePool::Postgres(pool) => exists!(pool),
+            NativePool::Mysql(pool) => exists!(pool),
         })
     }
 
@@ -143,9 +143,9 @@ impl Database {
             }};
         }
         match self.repository.read() {
-            ReadPool::Sqlite(pool) => fetch!(pool, sqlx::Sqlite),
-            ReadPool::Postgres(pool) => fetch!(pool, sqlx::Postgres),
-            ReadPool::Mysql(pool) => fetch!(pool, sqlx::MySql),
+            NativePool::Sqlite(pool) => fetch!(pool, sqlx::Sqlite),
+            NativePool::Postgres(pool) => fetch!(pool, sqlx::Postgres),
+            NativePool::Mysql(pool) => fetch!(pool, sqlx::MySql),
         }
     }
 }

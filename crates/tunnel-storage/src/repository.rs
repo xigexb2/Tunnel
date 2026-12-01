@@ -31,7 +31,7 @@ pub(super) enum Repository {
     Mysql(MySqlRepository),
 }
 
-pub(super) enum ReadPool<'a> {
+pub(super) enum NativePool<'a> {
     Sqlite(&'a SqlitePool),
     Postgres(&'a PgPool),
     Mysql(&'a MySqlPool),
@@ -53,11 +53,18 @@ pub(super) struct MySqlRepository {
 }
 
 impl Repository {
-    pub(super) fn read(&self) -> ReadPool<'_> {
+    pub(super) fn read(&self) -> NativePool<'_> {
         match self {
-            Self::Sqlite(repository) => ReadPool::Sqlite(&repository.read),
-            Self::Postgres(repository) => ReadPool::Postgres(&repository.pool),
-            Self::Mysql(repository) => ReadPool::Mysql(&repository.pool),
+            Self::Sqlite(repository) => NativePool::Sqlite(&repository.read),
+            Self::Postgres(repository) => NativePool::Postgres(&repository.pool),
+            Self::Mysql(repository) => NativePool::Mysql(&repository.pool),
+        }
+    }
+
+    pub(super) fn write(&self) -> NativePool<'_> {
+        match self {
+            Self::Sqlite(repository) => NativePool::Sqlite(&repository.write),
+            _ => self.read(),
         }
     }
 

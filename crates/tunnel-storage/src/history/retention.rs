@@ -28,6 +28,17 @@ pub(super) struct Cutoffs {
 }
 
 impl Cutoffs {
+    pub(super) fn query(backend: Backend) -> &'static str {
+        match backend {
+            Backend::Postgres | Backend::Mysql => {
+                "SELECT minute_before,hour_before,day_before FROM flow_retention WHERE slot=1 FOR SHARE"
+            }
+            Backend::Sqlite => {
+                "SELECT minute_before,hour_before,day_before FROM flow_retention WHERE slot=1"
+            }
+        }
+    }
+
     fn periods(&self) -> [(&'static str, i64); 3] {
         [
             ("minute", self.minute_before),
@@ -51,15 +62,7 @@ impl Cutoffs {
 
 impl Database {
     pub(super) async fn flow_retention(&self, tx: &mut Transaction<'_, Any>) -> Result<Cutoffs> {
-        let query = match self.backend {
-            Backend::Postgres | Backend::Mysql => {
-                "SELECT minute_before,hour_before,day_before FROM flow_retention WHERE slot=1 FOR SHARE"
-            }
-            Backend::Sqlite => {
-                "SELECT minute_before,hour_before,day_before FROM flow_retention WHERE slot=1"
-            }
-        };
-        Ok(sqlx::query_as(query)
+        Ok(sqlx::query_as(Cutoffs::query(self.backend))
             .fetch_optional(&mut **tx)
             .await?
             .unwrap_or_default())

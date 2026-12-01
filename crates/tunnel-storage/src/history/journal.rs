@@ -1,8 +1,8 @@
 //! 统计日志数据库身份与各采样源的提交水位。
 
+use super::native_traffic_transaction;
 use crate::{Backend, Database};
-use anyhow::{Context, Result, ensure};
-use sqlx::{Any, Transaction};
+use anyhow::{Context, Result};
 use uuid::Uuid;
 
 pub(crate) const FLOW_JOURNAL_SCHEMA: &str = r#"
@@ -18,13 +18,17 @@ impl Database {
                 "INSERT INTO flow_journal_identity(slot,id) VALUES(1,?) ON CONFLICT(slot) DO NOTHING"
             }
         };
-        sqlx::query(&self.sql(insert))
-            .bind(Uuid::new_v4().to_string())
-            .execute(&mut *self.traffic_connection().await?)
-            .await?;
-        let value: String = sqlx::query_scalar("SELECT id FROM flow_journal_identity WHERE slot=1")
-            .fetch_one(self.read_pool())
-            .await?;
+        let statement = self.sql(insert);
+        let value: String = native_traffic_transaction!(self, tx, Driver, {
+            sqlx::query::<Driver>(&statement)
+                .bind(Uuid::new_v4().to_string())
+                .execute(&mut **tx)
+                .await?;
+            let row = sqlx::query("SELECT id FROM flow_journal_identity WHERE slot=1")
+                .fetch_one(&mut **tx)
+                .await?;
+            Ok(sqlx::Row::try_get_unchecked(&row, 0)?)
+        })?;
         value.parse().context("统计日志数据库身份无效")
     }
 
@@ -35,37 +39,13 @@ impl Database {
                 "INSERT INTO flow_journal_sources(id,last_batch) VALUES(?,'') ON CONFLICT(id) DO NOTHING"
             }
         };
-        sqlx::query(&self.sql(insert))
-            .bind(source.to_string())
-            .execute(&mut *self.traffic_connection().await?)
-            .await?;
-        Ok(())
-    }
-
-    pub(super) async fn advance_flow_journal(
-        &self,
-        tx: &mut Transaction<'_, Any>,
-        source: Uuid,
-        batch: &str,
-    ) -> Result<bool> {
-        let source = source.to_string();
-        let updated = sqlx::query(
-            &self.sql("UPDATE flow_journal_sources SET last_batch=? WHERE id=? AND last_batch<>?"),
-        )
-        .bind(batch)
-        .bind(&source)
-        .bind(batch)
-        .execute(&mut **tx)
-        .await?;
-        if updated.rows_affected() != 0 {
-            return Ok(true);
-        }
-        let last: String =
-            sqlx::query_scalar(&self.sql("SELECT last_batch FROM flow_journal_sources WHERE id=?"))
-                .bind(&source)
-                .fetch_one(&mut **tx)
+        let statement = self.sql(insert);
+        native_traffic_transaction!(self, tx, Driver, {
+            sqlx::query::<Driver>(&statement)
+                .bind(source.to_string())
+                .execute(&mut **tx)
                 .await?;
-        ensure!(last == batch, "统计日志确认水位与批次不一致");
-        Ok(false)
+            Ok(())
+        })
     }
 }
