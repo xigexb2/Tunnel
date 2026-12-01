@@ -2,26 +2,30 @@
 
 use super::{Database, MappingChange};
 use crate::configuration_history::{Operation, Phase, ResourceKind};
+use crate::repository::{NativeTransaction, native_read, native_transaction};
 use anyhow::Result;
-use sqlx::{Any, Transaction};
+use sqlx::Row;
 
 impl Database {
     /// 重启后的监听集合为空，补写崩溃窗口中已持久撤销但缺失的运行回执。
     pub async fn recover_released_mapping_receipts(&self) -> Result<()> {
+        let statement = self.sql(
+            "SELECT c.* FROM mapping_config_changes c WHERE c.phase='applied'
+             AND c.operation_id>? AND NOT EXISTS (SELECT 1 FROM native_routes r
+             WHERE r.owner=c.owner AND r.path=c.path AND r.enabled=1) AND EXISTS
+             (SELECT 1 FROM configuration_events e WHERE e.operation_id=c.operation_id
+             AND e.kind='mapping' AND e.phase='committed' AND e.session='') AND NOT EXISTS
+             (SELECT 1 FROM configuration_events e WHERE e.operation_id=c.operation_id
+             AND e.kind='mapping' AND e.phase='platform_applied') ORDER BY c.operation_id LIMIT 64",
+        );
         let mut after = String::new();
         loop {
-            let changes: Vec<MappingChange> = sqlx::query_as(&self.sql(
-                "SELECT c.* FROM mapping_config_changes c WHERE c.phase='applied' \
-                 AND c.operation_id>? AND NOT EXISTS (SELECT 1 FROM native_routes r \
-                 WHERE r.owner=c.owner AND r.path=c.path AND r.enabled=1) AND EXISTS \
-                 (SELECT 1 FROM configuration_events e WHERE e.operation_id=c.operation_id \
-                 AND e.kind='mapping' AND e.phase='committed' AND e.session='') AND NOT EXISTS \
-                 (SELECT 1 FROM configuration_events e WHERE e.operation_id=c.operation_id \
-                 AND e.kind='mapping' AND e.phase='platform_applied') ORDER BY c.operation_id LIMIT 64",
-            ))
-            .bind(&after)
-            .fetch_all(self.read_pool())
-            .await?;
+            let changes: Vec<MappingChange> = native_read!(self, pool, {
+                sqlx::query_as(&statement)
+                    .bind(&after)
+                    .fetch_all(pool)
+                    .await?
+            });
             if changes.is_empty() {
                 return Ok(());
             }
@@ -42,7 +46,7 @@ impl Database {
 
     pub(super) async fn append_mapping_receipt(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         change: &MappingChange,
         action: &str,
         phase: Phase,
@@ -50,7 +54,7 @@ impl Database {
         result: &str,
     ) -> Result<()> {
         let id = change.version.operation_id.to_string();
-        self.append_configuration_event(
+        self.append_configuration_event_native(
             tx,
             &Operation {
                 id: &id,
@@ -70,23 +74,27 @@ impl Database {
 
     pub(super) async fn mapping_operation_action(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         change: &MappingChange,
     ) -> Result<String> {
-        Ok(sqlx::query_scalar(&self.sql(
-            "SELECT action FROM configuration_events WHERE operation_id=? AND device=? \
+        let statement = self.sql(
+            "SELECT action FROM configuration_events WHERE operation_id=? AND device=?
              AND kind='mapping' AND phase='persisted' AND session=''",
-        ))
-        .bind(change.version.operation_id.to_string())
-        .bind(&change.desired.provider)
-        .fetch_optional(&mut **tx)
-        .await?
+        );
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query(&statement)
+                .bind(change.version.operation_id.to_string())
+                .bind(&change.desired.provider)
+                .try_map(|row| Row::try_get_unchecked(&row, 0))
+                .fetch_optional(connection)
+                .await?
+        })
         .unwrap_or_else(|| "update".into()))
     }
 
     pub(super) async fn append_mapping_progress(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         change: &MappingChange,
         phase: Phase,
         session: &str,
@@ -107,7 +115,7 @@ impl Database {
         session: &str,
         result: &str,
     ) -> Result<bool> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         let current = self
             .mapping_change_in(&mut tx, &change.owner, &change.desired.path)
             .await?;
@@ -130,7 +138,7 @@ impl Database {
         revision: Option<i64>,
         applied: bool,
     ) -> Result<()> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         let Some(change) = self.mapping_change_in(&mut tx, owner, path).await? else {
             return Ok(());
         };

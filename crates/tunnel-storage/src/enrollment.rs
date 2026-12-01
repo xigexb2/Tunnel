@@ -1,8 +1,11 @@
 //! 设备邀请、证书签发和凭据授权
 
-use crate::{Database, Device, row};
+use crate::{
+    Database, Device,
+    repository::{native_read, native_transaction},
+};
 use anyhow::{Result, ensure};
-use sqlx::{FromRow, Row, any::AnyRow};
+use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use std::sync::Arc;
 use tunnel_pki as pki;
 use uuid::Uuid;
@@ -12,14 +15,22 @@ pub struct Issued {
     pub expires: i64,
 }
 
-impl FromRow<'_, AnyRow> for Issued {
-    fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            chain: row::utf8(row, "chain")?,
-            expires: row.try_get("expires")?,
-        })
-    }
+macro_rules! issued_row {
+    ($driver_row:ty, $text:ident) => {
+        impl FromRow<'_, $driver_row> for Issued {
+            fn from_row(row: &$driver_row) -> sqlx::Result<Self> {
+                Ok(Self {
+                    chain: row.$text("chain")?,
+                    expires: row.try_get("expires")?,
+                })
+            }
+        }
+    };
 }
+
+issued_row!(SqliteRow, try_get);
+issued_row!(PgRow, try_get);
+issued_row!(MySqlRow, try_get_unchecked);
 
 pub async fn invite(
     db: &Database,
@@ -34,25 +45,27 @@ pub async fn invite(
     ensure!(matches!(role, "provider" | "visitor"), "设备角色无效");
     let id = Uuid::new_v4().to_string();
     let token = pki::random_secret();
-    let mut tx = db.begin_write().await?;
+    let mut tx = db.begin_native_write().await?;
     db.lock_device_owner(&mut tx, owner).await?;
-    sqlx::query(&db.sql("INSERT INTO devices (id,label,role) VALUES(?,?,?)"))
-        .bind(&id)
-        .bind(label)
-        .bind(role)
-        .execute(&mut **tx)
-        .await?;
-    sqlx::query(&db.sql("INSERT INTO device_owners(device,owner) VALUES(?,?)"))
-        .bind(&id)
-        .bind(owner)
-        .execute(&mut **tx)
-        .await?;
-    sqlx::query(&db.sql("INSERT INTO enrollment (digest,device,expires) VALUES(?,?,?)"))
-        .bind(pki::fingerprint(token.as_bytes()))
-        .bind(&id)
-        .bind(pki::now() + 600)
-        .execute(&mut **tx)
-        .await?;
+    native_transaction!(&mut tx, connection, {
+        sqlx::query(&db.sql("INSERT INTO devices (id,label,role) VALUES(?,?,?)"))
+            .bind(&id)
+            .bind(label)
+            .bind(role)
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query(&db.sql("INSERT INTO device_owners(device,owner) VALUES(?,?)"))
+            .bind(&id)
+            .bind(owner)
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query(&db.sql("INSERT INTO enrollment (digest,device,expires) VALUES(?,?,?)"))
+            .bind(pki::fingerprint(token.as_bytes()))
+            .bind(&id)
+            .bind(pki::now() + 600)
+            .execute(connection)
+            .await?;
+    });
     tx.commit().await?;
     Ok((id, token))
 }
@@ -66,7 +79,7 @@ pub async fn authorize(db: &Database, fingerprint: &str) -> Result<(Device, i64)
 impl Database {
     /// 读取正式身份的授权状态，区分凭据不可用和存储失败。
     pub async fn authorized_device(&self, fingerprint: &str) -> Result<Option<(Device, i64)>> {
-        let row = sqlx::query(&self.sql(concat!(
+        let statement = self.sql(concat!(
             "SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id ",
             "LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? ",
             "AND (i.device IS NULL OR i.fingerprint=c.fingerprint) ",
@@ -74,16 +87,22 @@ impl Database {
             "AND NOT EXISTS(SELECT 1 FROM device_access_state s WHERE s.device=d.id AND s.enabled=0) ",
             "AND NOT EXISTS(SELECT 1 FROM device_owners o JOIN accounts a ON a.username=o.owner ",
             "LEFT JOIN account_access_state s ON s.owner=a.username WHERE o.device=d.id AND (a.role='viewer' OR s.enabled=0))",
-        )))
-            .bind(fingerprint).bind(pki::now()).fetch_optional(self.read_pool()).await?;
-        row.map(|row| Ok((Device::from_row(&row)?, row.try_get("expires")?)))
-            .transpose()
+        ));
+        native_read!(self, pool, {
+            let row = sqlx::query(&statement)
+                .bind(fingerprint)
+                .bind(pki::now())
+                .fetch_optional(pool)
+                .await?;
+            row.map(|row| Ok((Device::from_row(&row)?, row.try_get("expires")?)))
+                .transpose()
+        })
     }
 }
 
 /// 只为设备的候选证书开放控制客户端持钥确认。
 pub async fn authorize_control(db: &Database, fingerprint: &str) -> Result<(Device, i64)> {
-    let row = sqlx::query(&db.sql(concat!(
+    let statement = db.sql(concat!(
         "SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id ",
         "LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? ",
         "AND (i.device IS NULL OR i.fingerprint=c.fingerprint OR EXISTS(SELECT 1 FROM device_rotation_operations o ",
@@ -93,9 +112,15 @@ pub async fn authorize_control(db: &Database, fingerprint: &str) -> Result<(Devi
         "AND NOT EXISTS(SELECT 1 FROM device_access_state s WHERE s.device=d.id AND s.enabled=0) ",
         "AND NOT EXISTS(SELECT 1 FROM device_owners o JOIN accounts a ON a.username=o.owner ",
         "LEFT JOIN account_access_state s ON s.owner=a.username WHERE o.device=d.id AND (a.role='viewer' OR s.enabled=0))",
-    )))
-        .bind(fingerprint).bind(pki::now()).fetch_one(db.read_pool()).await?;
-    Ok((Device::from_row(&row)?, row.try_get("expires")?))
+    ));
+    native_read!(db, pool, {
+        let row = sqlx::query(&statement)
+            .bind(fingerprint)
+            .bind(pki::now())
+            .fetch_one(pool)
+            .await?;
+        Ok((Device::from_row(&row)?, row.try_get("expires")?))
+    })
 }
 
 pub async fn enroll_device(
@@ -107,14 +132,18 @@ pub async fn enroll_device(
     ensure!(csr.len() <= 4096, "证书申请过大");
     let hash = pki::fingerprint(csr.as_bytes());
     let digest = pki::fingerprint(token.as_bytes());
-    let device = sqlx::query_scalar::<_, String>(&db.sql(
+    let lookup = db.sql(
         "SELECT device FROM enrollment WHERE digest=? AND expires>? AND (csr IS NULL OR csr=?)",
-    ))
-    .bind(&digest)
-    .bind(pki::now())
-    .bind(&hash)
-    .fetch_one(db.read_pool())
-    .await?;
+    );
+    let device: String = native_read!(db, pool, {
+        let row = sqlx::query(&lookup)
+            .bind(&digest)
+            .bind(pki::now())
+            .bind(&hash)
+            .fetch_one(pool)
+            .await?;
+        row.try_get_unchecked(0)?
+    });
     ensure!(
         !db.device_admission_blocked(&device).await?,
         "设备当前禁止接入"
@@ -127,41 +156,45 @@ pub async fn enroll_device(
     let (chain, expires) =
         tokio::task::spawn_blocking(move || issuer.device(&device_name, &csr)).await??;
     let fingerprint = pki::fingerprint(pki::certificates(&chain)?[0].as_ref());
-    let mut tx = db.begin_write().await?;
+    let mut tx = db.begin_native_write().await?;
     db.lock_device(&mut tx, &device).await?;
     db.ensure_device_usable(&mut tx, &device).await?;
-    let affected = sqlx::query(
-        &db.sql("UPDATE enrollment SET csr=? WHERE digest=? AND expires>? AND csr IS NULL"),
-    )
-    .bind(&hash)
-    .bind(&digest)
-    .bind(pki::now())
-    .execute(&mut **tx)
-    .await?
-    .rows_affected();
-    if affected == 0 {
-        let authorized: Option<String> = sqlx::query_scalar(
-            &db.sql("SELECT device FROM enrollment WHERE digest=? AND expires>? AND csr=?"),
+    let stored: String = native_transaction!(&mut tx, connection, {
+        let affected = sqlx::query(
+            &db.sql("UPDATE enrollment SET csr=? WHERE digest=? AND expires>? AND csr IS NULL"),
         )
+        .bind(&hash)
         .bind(&digest)
         .bind(pki::now())
-        .bind(&hash)
-        .fetch_optional(&mut **tx)
-        .await?;
-        ensure!(
-            authorized.as_deref() == Some(device.as_str()),
-            "注册授权已使用或过期"
-        );
-    }
-    sqlx::query(&db.sql("INSERT INTO certificates (fingerprint,device,csr,chain,expires) VALUES(?,?,?,?,?) ON CONFLICT(device,csr) DO NOTHING"))
-        .bind(fingerprint).bind(&device).bind(&hash).bind(chain).bind(expires).execute(&mut **tx).await?;
-    let stored = sqlx::query_scalar::<_, String>(
-        &db.sql("SELECT fingerprint FROM certificates WHERE device=? AND csr=?"),
-    )
-    .bind(&device)
-    .bind(&hash)
-    .fetch_one(&mut **tx)
-    .await?;
+        .execute(&mut *connection)
+        .await?
+        .rows_affected();
+        if affected == 0 {
+            let authorized = sqlx::query(
+                &db.sql("SELECT device FROM enrollment WHERE digest=? AND expires>? AND csr=?"),
+            )
+            .bind(&digest)
+            .bind(pki::now())
+            .bind(&hash)
+            .fetch_optional(&mut *connection)
+            .await?
+            .map(|row| row.try_get_unchecked::<String, _>(0))
+            .transpose()?;
+            ensure!(
+                authorized.as_deref() == Some(device.as_str()),
+                "注册授权已使用或过期"
+            );
+        }
+        sqlx::query(&db.sql("INSERT INTO certificates (fingerprint,device,csr,chain,expires) VALUES(?,?,?,?,?) ON CONFLICT(device,csr) DO NOTHING"))
+        .bind(&fingerprint).bind(&device).bind(&hash).bind(&chain).bind(expires).execute(&mut *connection).await?;
+        let row =
+            sqlx::query(&db.sql("SELECT fingerprint FROM certificates WHERE device=? AND csr=?"))
+                .bind(&device)
+                .bind(&hash)
+                .fetch_one(connection)
+                .await?;
+        row.try_get_unchecked(0)?
+    });
     db.activate_enrollment(&mut tx, &device, &stored).await?;
     tx.commit().await?;
     existing(db, &device, &hash)
@@ -170,12 +203,14 @@ pub async fn enroll_device(
 }
 
 async fn existing(db: &Database, device: &str, hash: &str) -> Result<Option<Issued>> {
-    Ok(sqlx::query_as(
-        &db.sql("SELECT chain,expires FROM certificates WHERE device=? AND csr=? AND expires>?"),
-    )
-    .bind(device)
-    .bind(hash)
-    .bind(pki::now())
-    .fetch_optional(db.read_pool())
-    .await?)
+    let statement =
+        db.sql("SELECT chain,expires FROM certificates WHERE device=? AND csr=? AND expires>?");
+    Ok(native_read!(db, pool, {
+        sqlx::query_as(&statement)
+            .bind(device)
+            .bind(hash)
+            .bind(pki::now())
+            .fetch_optional(pool)
+            .await?
+    }))
 }

@@ -1,8 +1,8 @@
 //! 通过数据库目录校验内置建表步骤的真实结果与历史库结构。
 
-use crate::{Backend, row};
+use super::connection::MigrationSession;
+use crate::Backend;
 use anyhow::{Context, Result, ensure};
-use sqlx::{AnyConnection, Row};
 use std::collections::BTreeMap;
 
 const SQLITE: &str = "SELECT m.name AS table_name, c.name AS column_name, c.type AS column_type, \
@@ -44,26 +44,29 @@ struct Column {
 }
 
 impl Catalog {
-    pub(super) async fn read(connection: &mut AnyConnection, backend: Backend) -> Result<Self> {
+    pub(super) async fn read(
+        connection: &mut MigrationSession<'_>,
+        backend: Backend,
+    ) -> Result<Self> {
         let statement = match backend {
             Backend::Sqlite => SQLITE,
             Backend::Postgres => POSTGRES,
             Backend::Mysql => MYSQL,
         };
-        let rows = sqlx::query(statement)
-            .fetch_all(connection)
+        let rows = connection
+            .fetch_all(statement, &[])
             .await
             .context("读取数据库结构目录失败")?;
         ensure!(rows.len() < 8193, "数据库结构目录超出支持范围");
         let mut catalog = Self::default();
         for entry in &rows {
-            let table_name = row::utf8(entry, "table_name")?;
-            let kind = row::utf8(entry, "table_kind")?;
+            let table_name = entry.required_text(0)?;
+            let kind = entry.required_text(3)?;
             let valid_kind = match backend {
                 Backend::Sqlite => kind == "table",
                 Backend::Postgres => kind == "r",
                 Backend::Mysql => {
-                    let collation = row::utf8(entry, "table_collation")?;
+                    let collation = entry.required_text(4)?;
                     kind.eq_ignore_ascii_case("innodb") && collation == "utf8mb4_bin"
                 }
             };
@@ -76,10 +79,10 @@ impl Catalog {
                 })
                 .columns
                 .push(Column {
-                    name: row::utf8(entry, "column_name")?,
-                    data_type: normalized_type(&row::utf8(entry, "column_type")?),
-                    primary_position: entry.try_get("primary_position")?,
-                    required: entry.try_get::<i64, _>("required")? != 0,
+                    name: entry.required_text(1)?,
+                    data_type: normalized_type(&entry.required_text(2)?),
+                    primary_position: entry.required_number(5)?,
+                    required: entry.required_number(6)? != 0,
                 });
         }
         Ok(catalog)

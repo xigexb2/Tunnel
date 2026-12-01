@@ -1,9 +1,13 @@
 //! 私有映射的定时授权保留撤销状态，过期后也禁止回落到长期授权
 
-use crate::{Backend, Database};
+use crate::{
+    Backend, Database,
+    repository::{native_read, native_transaction, native_write},
+    write_queue::Lane,
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use sqlx::Row;
 use tunnel_protocol::validate_path;
 
 pub(crate) const SCHEMA: &str = r#"
@@ -35,7 +39,7 @@ pub struct PrivateGrantInput {
     pub expires_at: i64,
 }
 
-#[derive(FromRow, Serialize)]
+#[derive(Serialize)]
 pub struct PrivateGrant {
     pub device: String,
     pub starts_at: i64,
@@ -60,14 +64,27 @@ impl PrivateGrant {
 impl Database {
     pub async fn private_grants(&self, owner: &str, path: &str) -> Result<Vec<PrivateGrant>> {
         validate_path(path)?;
-        Ok(sqlx::query_as(&self.sql(
+        let sql = self.sql(
             "SELECT visitor AS device,starts_at,expires_at,revoked FROM private_access_grants \
              WHERE owner=? AND path=? ORDER BY visitor LIMIT 500",
-        ))
-        .bind(owner)
-        .bind(path)
-        .fetch_all(self.read_pool())
-        .await?)
+        );
+        Ok(native_read!(self, pool, {
+            sqlx::query(&sql)
+                .bind(owner)
+                .bind(path)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|row| {
+                    Ok(PrivateGrant {
+                        device: row.try_get_unchecked(0)?,
+                        starts_at: row.try_get(1)?,
+                        expires_at: row.try_get(2)?,
+                        revoked: row.try_get(3)?,
+                    })
+                })
+                .collect::<sqlx::Result<_>>()?
+        }))
     }
 
     /// 由管理面在映射写锁下签发，并在释放锁之前撤回该设备的旧连接
@@ -85,22 +102,25 @@ impl Database {
                 && (1..=MAX_DURATION).contains(&input.expires_at.saturating_sub(input.starts_at)),
             "授权须在未来 30 天内开始且有效期为 1 秒至 7 天"
         );
-        let mut tx = self.begin_write().await?;
-        let eligible = sqlx::query_scalar::<_, String>(&self.sql(
-            "SELECT d.id FROM account_routes r \
+        let mut tx = self.begin_native_write().await?;
+        let eligible = native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql(
+                "SELECT 1 FROM account_routes r \
              JOIN device_owners o ON o.owner=r.owner \
              JOIN devices d ON d.id=o.device AND d.role='visitor' \
              LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=d.id \
              WHERE r.owner=? AND r.path=? AND d.id=? AND r.kind IN ('stcp','sudp','xtcp') \
                AND COALESCE(a.enabled,1)=1 \
                AND NOT EXISTS(SELECT 1 FROM device_revocations v WHERE v.device=d.id)",
-        ))
-        .bind(owner)
-        .bind(&input.target.path)
-        .bind(&input.target.device)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if eligible.is_none() {
+            ))
+            .bind(owner)
+            .bind(&input.target.path)
+            .bind(&input.target.device)
+            .fetch_optional(connection)
+            .await?
+            .is_some()
+        });
+        if !eligible {
             return Ok(false);
         }
         let sql = self.sql(match self.backend {
@@ -111,28 +131,34 @@ impl Database {
                 VALUES(?,?,?,?,?,0) ON CONFLICT(owner,path,visitor) DO UPDATE SET \
                 starts_at=excluded.starts_at,expires_at=excluded.expires_at,revoked=0",
         });
-        sqlx::query(&sql)
-            .bind(owner)
-            .bind(&input.target.path)
-            .bind(&input.target.device)
-            .bind(input.starts_at)
-            .bind(input.expires_at)
-            .execute(&mut **tx)
-            .await?;
+        native_transaction!(&mut tx, connection, {
+            sqlx::query(&sql)
+                .bind(owner)
+                .bind(&input.target.path)
+                .bind(&input.target.device)
+                .bind(input.starts_at)
+                .bind(input.expires_at)
+                .execute(connection)
+                .await?;
+        });
         tx.commit().await?;
         Ok(true)
     }
 
     pub async fn revoke_private_grant(&self, owner: &str, target: &GrantTarget) -> Result<bool> {
         validate_path(&target.path)?;
-        let result = sqlx::query(&self.sql(
+        let sql = self.sql(
             "UPDATE private_access_grants SET revoked=1 WHERE owner=? AND path=? AND visitor=? AND revoked=0",
-        ))
-        .bind(owner)
-        .bind(&target.path)
-        .bind(&target.device)
-        .execute(&mut *self.write_connection().await?)
-        .await?;
-        Ok(result.rows_affected() != 0)
+        );
+        native_write!(self, Lane::Management, connection, {
+            Ok(sqlx::query(&sql)
+                .bind(owner)
+                .bind(&target.path)
+                .bind(&target.device)
+                .execute(connection)
+                .await?
+                .rows_affected()
+                != 0)
+        })
     }
 }

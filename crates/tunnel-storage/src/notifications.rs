@@ -5,8 +5,10 @@ mod backlog;
 mod catalog;
 mod cipher;
 mod delivery;
+mod delivery_cleanup;
 mod health;
 mod job_events;
+pub(crate) mod native;
 mod observation;
 pub use observation::QuotaObservation;
 mod policy;
@@ -22,10 +24,14 @@ pub use rewrap::{RewrapBatch, RewrapValidation};
 pub(crate) use schema::RULE_POLICY_SCHEMA;
 pub(super) use schema::SCHEMA;
 
-use crate::{Backend, Database, write_queue::WriteTransaction};
+use crate::{
+    Backend, Database,
+    repository::{NativeTransaction, native_read, native_transaction, native_write},
+    write_queue::Lane,
+};
 use anyhow::{Result, ensure};
+use native::native_rows;
 use serde::{Deserialize, Serialize};
-use sqlx::{Any, FromRow, Transaction};
 use std::{error::Error, fmt};
 
 const MAX_CHANNELS: i64 = 32;
@@ -63,7 +69,6 @@ impl fmt::Display for NotificationStoreError {
 impl Error for NotificationStoreError {}
 
 /// 完整渠道配置仅供服务层解密，不实现调试或网络序列化。
-#[derive(FromRow)]
 pub struct NotificationChannel {
     pub owner: String,
     pub id: String,
@@ -73,6 +78,16 @@ pub struct NotificationChannel {
     pub enabled: i64,
     pub revision: i64,
 }
+
+native_rows!(NotificationChannel {
+    owner: text,
+    id: text,
+    name: text,
+    kind: text,
+    sealed_config: text,
+    enabled: integer,
+    revision: integer,
+});
 
 #[derive(Clone, Serialize)]
 pub struct AlertRule {
@@ -110,7 +125,7 @@ pub struct AlertObservation {
     pub body: String,
 }
 
-#[derive(FromRow, Serialize)]
+#[derive(Serialize)]
 pub struct AlertInstance {
     pub id: String,
     pub owner: String,
@@ -125,7 +140,21 @@ pub struct AlertInstance {
     pub suppressed: i64,
 }
 
-#[derive(FromRow, Serialize)]
+native_rows!(AlertInstance {
+    id: text,
+    owner: text,
+    rule_id: text,
+    resource: text,
+    event_type: text,
+    severity: text,
+    status: text,
+    revision: integer,
+    last_observed_at: integer,
+    changed_at: integer,
+    suppressed: integer,
+});
+
+#[derive(Serialize)]
 pub struct NotificationDelivery {
     pub id: String,
     pub owner: String,
@@ -146,6 +175,27 @@ pub struct NotificationDelivery {
     pub result_code: Option<String>,
     pub parent_id: Option<String>,
 }
+
+native_rows!(NotificationDelivery {
+    id: text,
+    owner: text,
+    channel_id: text,
+    channel_name: text,
+    alert_id: text,
+    event_type: text,
+    severity: text,
+    status: text,
+    source: text,
+    attempts: integer,
+    max_attempts: integer,
+    created_at: integer,
+    next_at: integer,
+    expires_at: integer,
+    finished_at: integer,
+    elapsed_ms: integer,
+    result_code: text,
+    parent_id: text,
+});
 
 #[derive(Deserialize, Serialize)]
 pub struct NotificationMessage {
@@ -186,11 +236,16 @@ pub struct ClaimedDelivery {
 }
 
 /// 各位对应当前渠道版本内的收件人序号，不保存地址。
-#[derive(Clone, Copy, Default, FromRow)]
+#[derive(Clone, Copy, Default)]
 pub struct SmtpProgress {
     pub accepted: i64,
     pub refused: i64,
 }
+
+native_rows!(SmtpProgress {
+    accepted: integer,
+    refused: integer
+});
 
 pub enum DeliveryOutcome {
     Succeeded,
@@ -207,18 +262,20 @@ impl Database {
         } else {
             "INSERT INTO notification_gate (id,epoch) VALUES(1,0),(2,0) ON CONFLICT(id) DO NOTHING"
         };
-        sqlx::query(statement)
-            .execute(&mut *self.write_connection().await?)
-            .await?;
-        Ok(())
+        native_write!(self, Lane::Management, connection, {
+            sqlx::query(statement).execute(connection).await?;
+            Ok(())
+        })
     }
 
     /// 在分配容量或修改关联之前取得数据库写锁，跨实例保持同一顺序。
-    pub(crate) async fn lock_notifications(&self) -> Result<WriteTransaction> {
-        let mut tx = self.begin_write().await?;
-        sqlx::query("UPDATE notification_gate SET epoch=1-epoch WHERE id=1")
-            .execute(&mut **tx)
-            .await?;
+    pub(crate) async fn lock_native_notifications(&self) -> Result<NativeTransaction> {
+        let mut tx = self.begin_native_write().await?;
+        native_transaction!(&mut tx, connection, {
+            sqlx::query("UPDATE notification_gate SET epoch=1-epoch WHERE id=1")
+                .execute(connection)
+                .await?;
+        });
         Ok(tx)
     }
 }

@@ -7,7 +7,9 @@ mod port_groups;
 pub(crate) mod port_pool;
 pub(super) mod protocol_catalog;
 mod session;
+mod transaction;
 pub(super) use native::{native_read, native_write, native_write_transaction};
+pub(crate) use transaction::{DriverTransaction, NativeTransaction, native_transaction};
 
 use crate::{
     Backend, GatewayLease,
@@ -24,8 +26,8 @@ use std::time::Duration;
 
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(8);
 const RUNTIME_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
-pub(super) const EXTERNAL_CONNECTIONS: u32 = 1;
-pub(super) const SQLITE_READ_CONNECTIONS: u32 = 1;
+pub(super) const EXTERNAL_CONNECTIONS: u32 = 8;
+const SQLITE_READ_CONNECTIONS: u32 = 4;
 
 pub(super) enum Repository {
     Sqlite(SqliteRepository),
@@ -88,12 +90,12 @@ impl Repository {
             }
             Backend::Postgres => {
                 let options = url.parse().context("PostgreSQL 仓储连接参数无效")?;
-                let pool = postgres_pool(&options, None);
+                let pool = postgres_pool(&options, None, EXTERNAL_CONNECTIONS);
                 Ok(Self::Postgres(PostgresRepository { options, pool }))
             }
             Backend::Mysql => {
                 let options = url.parse().context("MySQL 仓储连接参数无效")?;
-                let pool = mysql_pool(&options, None);
+                let pool = mysql_pool(&options, None, EXTERNAL_CONNECTIONS);
                 Ok(Self::Mysql(MySqlRepository { options, pool }))
             }
         }
@@ -103,10 +105,18 @@ impl Repository {
         match self {
             Self::Sqlite(_) => {}
             Self::Postgres(repository) => {
-                repository.pool = postgres_pool(&repository.options, Some(lease.clone()));
+                repository.pool = postgres_pool(
+                    &repository.options,
+                    Some(lease.clone()),
+                    EXTERNAL_CONNECTIONS,
+                );
             }
             Self::Mysql(repository) => {
-                repository.pool = mysql_pool(&repository.options, Some(lease.clone()));
+                repository.pool = mysql_pool(
+                    &repository.options,
+                    Some(lease.clone()),
+                    EXTERNAL_CONNECTIONS,
+                );
             }
         }
     }
@@ -114,9 +124,26 @@ impl Repository {
     pub(super) fn election_pool(&self) -> Option<ElectionPool> {
         match self {
             Self::Sqlite(_) => None,
-            Self::Postgres(repository) => Some(ElectionPool::Postgres(repository.pool.clone())),
-            Self::Mysql(repository) => Some(ElectionPool::Mysql(repository.pool.clone())),
+            Self::Postgres(repository) => Some(ElectionPool::Postgres(postgres_pool(
+                &repository.options,
+                None,
+                1,
+            ))),
+            Self::Mysql(repository) => Some(ElectionPool::Mysql(mysql_pool(
+                &repository.options,
+                None,
+                1,
+            ))),
         }
+    }
+
+    pub(super) async fn verify_write_session(&self) -> sqlx::Result<()> {
+        match self.write() {
+            NativePool::Sqlite(pool) => drop(pool.acquire().await?),
+            NativePool::Postgres(pool) => drop(pool.acquire().await?),
+            NativePool::Mysql(pool) => drop(pool.acquire().await?),
+        }
+        Ok(())
     }
 }
 
@@ -139,10 +166,15 @@ fn sqlite_pool(max_connections: u32, options: SqliteConnectOptions) -> SqlitePoo
         .connect_lazy_with(options)
 }
 
-fn postgres_pool(options: &PgConnectOptions, lease: Option<GatewayLease>) -> PgPool {
+fn postgres_pool(
+    options: &PgConnectOptions,
+    lease: Option<GatewayLease>,
+    max_connections: u32,
+) -> PgPool {
+    let timeout = external_timeout(&lease);
     PgPoolOptions::new()
-        .max_connections(EXTERNAL_CONNECTIONS)
-        .acquire_timeout(ACQUIRE_TIMEOUT)
+        .max_connections(max_connections)
+        .acquire_timeout(timeout)
         .idle_timeout(RUNTIME_IDLE_TIMEOUT)
         .after_connect(move |connection, _| {
             let lease = lease.clone();
@@ -153,10 +185,15 @@ fn postgres_pool(options: &PgConnectOptions, lease: Option<GatewayLease>) -> PgP
         .connect_lazy_with(options.clone())
 }
 
-fn mysql_pool(options: &MySqlConnectOptions, lease: Option<GatewayLease>) -> MySqlPool {
+fn mysql_pool(
+    options: &MySqlConnectOptions,
+    lease: Option<GatewayLease>,
+    max_connections: u32,
+) -> MySqlPool {
+    let timeout = external_timeout(&lease);
     MySqlPoolOptions::new()
-        .max_connections(EXTERNAL_CONNECTIONS)
-        .acquire_timeout(ACQUIRE_TIMEOUT)
+        .max_connections(max_connections)
+        .acquire_timeout(timeout)
         .idle_timeout(RUNTIME_IDLE_TIMEOUT)
         .after_connect(move |connection, _| {
             let lease = lease.clone();
@@ -165,4 +202,12 @@ fn mysql_pool(options: &MySqlConnectOptions, lease: Option<GatewayLease>) -> MyS
             )
         })
         .connect_lazy_with(options.clone())
+}
+
+fn external_timeout(lease: &Option<GatewayLease>) -> Duration {
+    if lease.is_some() {
+        Duration::from_secs(4)
+    } else {
+        ACQUIRE_TIMEOUT
+    }
 }

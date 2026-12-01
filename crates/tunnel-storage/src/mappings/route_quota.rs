@@ -6,7 +6,7 @@ use crate::{
     write_queue::Lane,
 };
 use anyhow::{Result, ensure};
-use sqlx::{FromRow, Row, any::AnyRow, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
+use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 
 const SELECT: &str = "SELECT * FROM route_quotas WHERE owner=? AND path=?";
 const INSERT: &str =
@@ -68,7 +68,6 @@ macro_rules! quota_row {
     };
 }
 
-quota_row!(AnyRow, try_get);
 quota_row!(SqliteRow, try_get);
 quota_row!(PgRow, try_get);
 quota_row!(MySqlRow, try_get_unchecked);

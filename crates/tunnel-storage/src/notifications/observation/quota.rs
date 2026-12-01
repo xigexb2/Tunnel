@@ -2,10 +2,9 @@
 
 use super::AlertRule;
 use crate::Database;
+use crate::{notifications::native::native_rows, repository::native_read};
 use anyhow::Result;
-use sqlx::FromRow;
 
-#[derive(FromRow)]
 pub struct QuotaObservation {
     pub path: String,
     pub enabled: i64,
@@ -15,6 +14,16 @@ pub struct QuotaObservation {
     pub egress_limit: i64,
     pub egress_reserved: i64,
 }
+
+native_rows!(QuotaObservation {
+    path: text,
+    enabled: integer,
+    status: text,
+    ingress_limit: integer,
+    ingress_reserved: integer,
+    egress_limit: integer,
+    egress_reserved: integer,
+});
 
 impl Database {
     /// 游标覆盖配额配置和未恢复告警，停用或删除映射后也能清理告警状态。
@@ -26,7 +35,8 @@ impl Database {
     ) -> Result<Vec<QuotaObservation>> {
         let exact = rule.resource.as_deref().unwrap_or("");
         let after = after.unwrap_or("");
-        Ok(sqlx::query_as(&self.sql(
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(&self.sql(
             "SELECT candidates.path,
                 COALESCE(n.enabled,a.enabled,0) AS enabled,
                 COALESCE(alert.status,'') AS status,
@@ -61,7 +71,8 @@ impl Database {
         .bind(&rule.owner)
         .bind(&rule.id)
         .bind(limit.clamp(1, 100))
-        .fetch_all(self.read_pool())
-        .await?)
+        .fetch_all(pool)
+        .await?
+        }))
     }
 }

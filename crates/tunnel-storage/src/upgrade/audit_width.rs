@@ -1,9 +1,9 @@
 //! 放宽操作审计的动作字段，保留 SQLite 历史记录中的完整动作名
 
 use super::catalog::Catalog;
+use super::connection::{MigrationSession, RuntimeConnection};
 use crate::{Backend, history};
 use anyhow::{Context, Result};
-use sqlx::AnyConnection;
 
 pub(super) const VERSION: usize = 9;
 pub(super) const TABLE: &str = "operation_audit";
@@ -31,7 +31,7 @@ pub(super) fn validate_pending(catalog: &Catalog) -> Result<()> {
 }
 
 pub(super) async fn apply(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationSession<'_>,
     backend: Backend,
     current: &Catalog,
 ) -> Result<()> {
@@ -57,8 +57,8 @@ pub(super) async fn apply(
     };
     // PostgreSQL 和 SQLite 由调用方持有同一事务，MySQL 变更可按目录状态重试
     for statement in statements {
-        sqlx::query(statement)
-            .execute(&mut *connection)
+        connection
+            .statement(statement)
             .await
             .context("扩展审计动作字段失败")?;
     }

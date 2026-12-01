@@ -1,7 +1,7 @@
 //! 将代次变更与已进入业务执行的数据库会话互斥
 
-use super::{GatewayLease, RUNTIME_CONNECTIONS, active_condition};
-use crate::{Backend, upgrade::connection::RuntimeConnection};
+use super::{GatewayLease, active_condition};
+use crate::{Backend, repository::EXTERNAL_CONNECTIONS, upgrade::connection::RuntimeConnection};
 use anyhow::{Context, Result, ensure};
 
 const PG_EXCLUSIVE: &str =
@@ -10,6 +10,8 @@ const PG_SHARED: &str =
     "SELECT CASE WHEN pg_try_advisory_lock_shared(1414876750,3) THEN 1::bigint ELSE 0::bigint END";
 const MYSQL_GATE: &str =
     "SELECT CAST(GET_LOCK(CONCAT('xigexb-tunnel:ha:g:',MD5(DATABASE())),0) AS SIGNED)";
+const MYSQL_GATE_ADMISSION: &str =
+    "SELECT CAST(GET_LOCK(CONCAT('xigexb-tunnel:ha:g:',MD5(DATABASE())),1) AS SIGNED)";
 const MYSQL_RELEASE: &str =
     "SELECT CAST(RELEASE_LOCK(CONCAT('xigexb-tunnel:ha:g:',MD5(DATABASE()))) AS SIGNED)";
 const MYSQL_FREE: &str = "SELECT CAST(IS_FREE_LOCK(\
@@ -17,7 +19,7 @@ const MYSQL_FREE: &str = "SELECT CAST(IS_FREE_LOCK(\
 const MYSQL_SLOT: &str = "SELECT CAST(GET_LOCK(\
     CONCAT('xigexb-tunnel:ha:',MD5(DATABASE()),':',?),0) AS SIGNED)";
 // 留出已经关闭但服务器尚未回收的会话槽位
-const MYSQL_SLOTS: i64 = 2 * RUNTIME_CONNECTIONS as i64;
+const MYSQL_SLOTS: i64 = 2 * EXTERNAL_CONNECTIONS as i64;
 
 pub(super) async fn can_take_over(
     connection: &mut impl RuntimeConnection,
@@ -62,8 +64,9 @@ pub(crate) async fn enter(
             check_lease(connection, backend, lease).await
         }
         Backend::Mysql => {
+            // 业务连接可以短暂排队，接管探测仍立即返回。取得锁后再校验代次。
             ensure!(
-                connection.flag(MYSQL_GATE, None).await?,
+                connection.flag(MYSQL_GATE_ADMISSION, None).await?,
                 "网关正在切换运行代次"
             );
             check_lease(connection, backend, lease).await?;

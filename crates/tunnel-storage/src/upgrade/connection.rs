@@ -1,9 +1,13 @@
 //! 让迁移与运行连接复用版本、迁移和会话锁校验。
 
+mod native;
+pub(super) use native::{
+    Bind, MigrationConnection, MigrationRow, MigrationSession, configure_migration,
+};
+
 use super::{ledger::LEDGER_ROWS, maintenance::recovery::BLOCKING_SLOT_SQL, transfer::ownership};
-use crate::row;
 use anyhow::{Context, Result};
-use sqlx::{AnyConnection, MySqlConnection, PgConnection, Row};
+use sqlx::{MySqlConnection, PgConnection, Row, SqliteConnection};
 use std::future::Future;
 
 pub(super) type LedgerRow = (i64, String, i64, i64);
@@ -64,38 +68,34 @@ macro_rules! statement_and_flags {
             let blocked = sqlx::query_scalar::<_, i64>(BLOCKING_SLOT_SQL)
                 .fetch_optional(self)
                 .await?;
-            anyhow::ensure!(blocked.is_none(), "数据库正在受控恢复");
+            anyhow::ensure!(
+                blocked.is_none(),
+                "数据库已进入受控恢复，请使用 secure-recovery status 检查状态"
+            );
             Ok(())
         }
     };
 }
 
-impl RuntimeConnection for AnyConnection {
+impl RuntimeConnection for PgConnection {
     statement_and_flags!();
 
     async fn ledger_rows(&mut self) -> Result<Vec<LedgerRow>> {
-        sqlx::query(LEDGER_ROWS)
+        sqlx::query_as(LEDGER_ROWS)
             .fetch_all(self)
             .await
-            .context("读取数据库版本台账失败")?
-            .into_iter()
-            .map(|record| {
-                Ok((
-                    record.try_get(0)?,
-                    row::utf8(&record, 1)?,
-                    record.try_get(2)?,
-                    record.try_get(3)?,
-                ))
-            })
-            .collect()
+            .context("读取数据库版本台账失败")
     }
 
     async fn verify_cutover(&mut self) -> Result<()> {
-        ownership::ensure_startable(self).await
+        let row: Option<ownership::StateRow> = sqlx::query_as(ownership::SELECT)
+            .fetch_optional(self)
+            .await?;
+        ownership::verify_startable(row.map(ownership::decode_state).transpose()?)
     }
 }
 
-impl RuntimeConnection for PgConnection {
+impl RuntimeConnection for SqliteConnection {
     statement_and_flags!();
 
     async fn ledger_rows(&mut self) -> Result<Vec<LedgerRow>> {

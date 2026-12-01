@@ -1,6 +1,6 @@
 //! 持久化已消费的认证器时段，阻止重启或主备接管后的重放。
 
-use crate::{Backend, Database};
+use crate::{Backend, Database, repository::native_write_transaction, write_queue::Lane};
 use anyhow::Result;
 
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS rotation_verification (
@@ -14,7 +14,6 @@ impl Database {
         credential_id: &str,
         step: i64,
     ) -> Result<bool> {
-        let mut tx = self.begin_write().await?;
         let init = match self.backend {
             Backend::Mysql => {
                 "INSERT INTO rotation_verification(credential_id,last_step) VALUES(?,-1) \
@@ -25,20 +24,21 @@ impl Database {
                  ON CONFLICT(credential_id) DO NOTHING"
             }
         };
-        sqlx::query(&self.sql(init))
+        native_write_transaction!(self, Lane::Management, connection, {
+            sqlx::query(&self.sql(init))
+                .bind(credential_id)
+                .execute(&mut *connection)
+                .await?;
+            let affected = sqlx::query(&self.sql(
+                "UPDATE rotation_verification SET last_step=? WHERE credential_id=? AND last_step<?",
+            ))
+            .bind(step)
             .bind(credential_id)
-            .execute(&mut **tx)
-            .await?;
-        let affected = sqlx::query(&self.sql(
-            "UPDATE rotation_verification SET last_step=? WHERE credential_id=? AND last_step<?",
-        ))
-        .bind(step)
-        .bind(credential_id)
-        .bind(step)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected();
-        tx.commit().await?;
-        Ok(affected == 1)
+            .bind(step)
+            .execute(connection)
+            .await?
+            .rows_affected();
+            Ok(affected == 1)
+        })
     }
 }

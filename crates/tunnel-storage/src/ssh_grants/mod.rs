@@ -3,10 +3,14 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use sqlx::{Any, Row, Transaction};
+use sqlx::Row;
 use uuid::Uuid;
 
-use crate::Database;
+use crate::{
+    Database,
+    repository::{NativeTransaction, native_read, native_transaction, native_write},
+    write_queue::Lane,
+};
 
 pub(crate) const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS ssh_gateway_identities (
@@ -75,22 +79,35 @@ fn canonical_key(text: &str) -> Result<String> {
 impl Database {
     /// 活动快照按当前账号角色及端口组状态过滤，撤权无需修改网关配置。
     pub async fn ssh_gateway_identities(&self, active_only: bool) -> Result<Vec<SshIdentity>> {
-        let rows = sqlx::query(if active_only { ACTIVE } else { LIST })
-            .fetch_all(self.read_pool())
-            .await?;
+        let statement = if active_only { ACTIVE } else { LIST };
+        let rows: Vec<(String, String, String, i64)> = native_read!(self, pool, {
+            sqlx::query(statement)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|row| {
+                    // MySQL 的二进制排序规则仍使用 UTF-8 文本解码。
+                    Ok((
+                        row.try_get_unchecked("owner")?,
+                        row.try_get_unchecked("public_key")?,
+                        row.try_get_unchecked("revision")?,
+                        row.try_get("port")?,
+                    ))
+                })
+                .collect::<sqlx::Result<_>>()?
+        });
         ensure!(rows.len() as i64 <= MAX_PORT_GRANTS, "SSH 网关授权数量超限");
         let mut identities: Vec<SshIdentity> = Vec::new();
-        for row in rows {
-            let owner: String = row.try_get("owner")?;
-            let port = u16::try_from(row.try_get::<i64, _>("port")?)?;
+        for (owner, public_key, revision, port) in rows {
+            let port = u16::try_from(port)?;
             if let Some(identity) = identities.last_mut().filter(|item| item.owner == owner) {
                 identity.ports.push(port);
                 continue;
             }
             identities.push(SshIdentity {
                 owner,
-                public_key: row.try_get("public_key")?,
-                revision: row.try_get::<String, _>("revision")?.parse()?,
+                public_key,
+                revision: revision.parse()?,
                 ports: vec![port],
             });
         }
@@ -114,11 +131,13 @@ impl Database {
             "SSH 端口重复"
         );
         let revision = Uuid::new_v4();
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         // 以现有端口策略行串行化授权写入，并与端口组策略达成一致。
-        sqlx::query("UPDATE ingress_port_policy SET pool_required=pool_required WHERE id=1")
-            .execute(&mut **tx)
-            .await?;
+        native_transaction!(&mut tx, connection, {
+            sqlx::query("UPDATE ingress_port_policy SET pool_required=pool_required WHERE id=1")
+                .execute(connection)
+                .await?;
+        });
         if !can_configure(&mut tx, self, owner).await? {
             return Ok(SshIdentityChange::Ineligible);
         }
@@ -134,28 +153,31 @@ impl Database {
         if !applied(affected)? {
             return Ok(SshIdentityChange::Conflict);
         }
-        sqlx::query(&self.sql("DELETE FROM ssh_gateway_ports WHERE owner=?"))
-            .bind(owner)
-            .execute(&mut **tx)
-            .await?;
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ssh_gateway_ports")
-            .fetch_one(&mut **tx)
-            .await?;
-        ensure!(
-            count + ports.len() as i64 <= MAX_PORT_GRANTS,
-            "SSH 网关授权数量超限"
-        );
-        for port in &ports {
-            let result =
-                sqlx::query(&self.sql("INSERT INTO ssh_gateway_ports(port,owner) VALUES(?,?)"))
-                    .bind(i64::from(*port))
-                    .bind(owner)
-                    .execute(&mut **tx)
-                    .await;
-            if !applied(result)? {
-                return Ok(SshIdentityChange::Conflict);
+        native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql("DELETE FROM ssh_gateway_ports WHERE owner=?"))
+                .bind(owner)
+                .execute(&mut *connection)
+                .await?;
+            let count: i64 = sqlx::query_scalar(&self.native_count_sql("FROM ssh_gateway_ports"))
+                .fetch_one(&mut *connection)
+                .await?;
+            ensure!(
+                count + ports.len() as i64 <= MAX_PORT_GRANTS,
+                "SSH 网关授权数量超限"
+            );
+            for port in &ports {
+                let result =
+                    sqlx::query(&self.sql("INSERT INTO ssh_gateway_ports(port,owner) VALUES(?,?)"))
+                        .bind(i64::from(*port))
+                        .bind(owner)
+                        .execute(&mut *connection)
+                        .await
+                        .map(|result| result.rows_affected());
+                if !applied(result)? {
+                    return Ok(SshIdentityChange::Conflict);
+                }
             }
-        }
+        });
         tx.commit().await?;
         Ok(SshIdentityChange::Applied(SshIdentity {
             owner: owner.to_owned(),
@@ -167,59 +189,68 @@ impl Database {
 
     async fn store_ssh_identity(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         key: &str,
         revision: Uuid,
         expected: Option<Uuid>,
-    ) -> std::result::Result<sqlx::any::AnyQueryResult, sqlx::Error> {
-        if let Some(expected) = expected {
-            return sqlx::query(&self.sql("UPDATE ssh_gateway_identities SET public_key=?,revision=? WHERE owner=? AND revision=?"))
+    ) -> std::result::Result<u64, sqlx::Error> {
+        native_transaction!(tx, connection, {
+            if let Some(expected) = expected {
+                sqlx::query(&self.sql("UPDATE ssh_gateway_identities SET public_key=?,revision=? WHERE owner=? AND revision=?"))
                 .bind(key)
                 .bind(revision.to_string())
                 .bind(owner)
                 .bind(expected.to_string())
-                .execute(&mut **tx)
-                .await;
-        }
-        sqlx::query(
-            &self
-                .sql("INSERT INTO ssh_gateway_identities(owner,public_key,revision) VALUES(?,?,?)"),
-        )
-        .bind(owner)
-        .bind(key)
-        .bind(revision.to_string())
-        .execute(&mut **tx)
-        .await
+                .execute(connection)
+                .await.map(|result| result.rows_affected())
+            } else {
+                sqlx::query(&self.sql(
+                    "INSERT INTO ssh_gateway_identities(owner,public_key,revision) VALUES(?,?,?)",
+                ))
+                .bind(owner)
+                .bind(key)
+                .bind(revision.to_string())
+                .execute(connection)
+                .await
+                .map(|result| result.rows_affected())
+            }
+        })
     }
 
     /// 比较管理台所见版本后撤权，数据库同时释放端口归属。
     pub async fn revoke_ssh_gateway_identity(&self, owner: &str, expected: Uuid) -> Result<bool> {
-        let removed = sqlx::query(
-            &self.sql("DELETE FROM ssh_gateway_identities WHERE owner=? AND revision=?"),
-        )
-        .bind(owner)
-        .bind(expected.to_string())
-        .execute(&mut *self.write_connection().await?)
-        .await?;
-        Ok(removed.rows_affected() == 1)
+        native_write!(self, Lane::Management, connection, {
+            let removed = sqlx::query(
+                &self.sql("DELETE FROM ssh_gateway_identities WHERE owner=? AND revision=?"),
+            )
+            .bind(owner)
+            .bind(expected.to_string())
+            .execute(connection)
+            .await?;
+            Ok(removed.rows_affected() == 1)
+        })
     }
 }
 
-async fn can_configure(tx: &mut Transaction<'_, Any>, db: &Database, owner: &str) -> Result<bool> {
-    let eligible: Option<String> = sqlx::query_scalar(&db.sql(
-        "SELECT a.username FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
-         WHERE a.username=? AND a.role IN ('admin','maintainer','operator') AND a.must_change=0 AND COALESCE(s.enabled,1)=1",
-    ))
-    .bind(owner)
-    .fetch_optional(&mut **tx)
-    .await?;
-    Ok(eligible.is_some())
+async fn can_configure(tx: &mut NativeTransaction, db: &Database, owner: &str) -> Result<bool> {
+    let statement = db.sql(
+        "SELECT 1 FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
+         WHERE a.username=? AND a.role IN ('admin','maintainer','operator') \
+         AND a.must_change=0 AND COALESCE(s.enabled,1)=1",
+    );
+    Ok(native_transaction!(tx, connection, {
+        sqlx::query(&statement)
+            .bind(owner)
+            .fetch_optional(connection)
+            .await?
+            .is_some()
+    }))
 }
 
-fn applied(result: std::result::Result<sqlx::any::AnyQueryResult, sqlx::Error>) -> Result<bool> {
+fn applied(result: std::result::Result<u64, sqlx::Error>) -> Result<bool> {
     match result {
-        Ok(value) => Ok(value.rows_affected() == 1),
+        Ok(value) => Ok(value == 1),
         Err(error)
             if error
                 .as_database_error()

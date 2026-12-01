@@ -1,8 +1,8 @@
 //! 映射编辑与删除始终限定账号，并重新校验映射两端的设备关系。
 
+use crate::repository::{NativeTransaction, native_transaction};
 use crate::{Database, Mapping, validate_mapping};
 use anyhow::{Result, ensure};
-use sqlx::{Any, Transaction};
 use tunnel_protocol::proxy_protocol::Version;
 
 mod declarative;
@@ -17,7 +17,7 @@ pub(crate) mod route_quota;
 impl Database {
     pub async fn create_native_mapping(&self, owner: &str, row: &Mapping) -> Result<()> {
         validate_mapping(row)?;
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         self.insert_native_mapping(&mut tx, owner, row).await?;
         self.record_mapping_write(&mut tx, owner, row, "create")
             .await?;
@@ -27,31 +27,41 @@ impl Database {
 
     async fn insert_native_mapping(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         row: &Mapping,
     ) -> Result<()> {
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
-        let result = sqlx::query(&self.sql(
-            "INSERT INTO native_routes(owner,path,label,kind,provider,target,enabled,port,udp_responses,udp_timeout_ms) \
-             SELECT ?,?,?,?,?,?,?,?,?,? FROM devices d JOIN device_owners o ON o.device=d.id \
+        let statement = self.sql(
+            "INSERT INTO native_routes(owner,path,label,kind,provider,target,enabled,port,udp_responses,udp_timeout_ms)
+             SELECT ?,?,?,?,?,?,?,?,?,? FROM devices d JOIN device_owners o ON o.device=d.id
              WHERE d.id=? AND d.role='provider' AND o.owner=?",
-        ))
-        .bind(owner)
-        .bind(&row.path)
-        .bind(&row.label)
-        .bind(&row.kind)
-        .bind(&row.provider)
-        .bind(&row.target)
-        .bind(i64::from(row.enabled))
-        .bind(i64::from(port))
-        .bind(row.udp_policy.map_or(-1, |policy| i64::from(policy.responses)))
-        .bind(row.udp_policy.map_or(-1, |policy| i64::from(policy.timeout_ms)))
-        .bind(&row.provider)
-        .bind(owner)
-        .execute(&mut **tx)
-        .await?;
-        ensure!(result.rows_affected() == 1, "设备不存在或角色不匹配");
+        );
+        let result = native_transaction!(tx, connection, {
+            sqlx::query(&statement)
+                .bind(owner)
+                .bind(&row.path)
+                .bind(&row.label)
+                .bind(&row.kind)
+                .bind(&row.provider)
+                .bind(&row.target)
+                .bind(i64::from(row.enabled))
+                .bind(i64::from(port))
+                .bind(
+                    row.udp_policy
+                        .map_or(-1, |policy| i64::from(policy.responses)),
+                )
+                .bind(
+                    row.udp_policy
+                        .map_or(-1, |policy| i64::from(policy.timeout_ms)),
+                )
+                .bind(&row.provider)
+                .bind(owner)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        });
+        ensure!(result == 1, "设备不存在或角色不匹配");
         self.sync_native_port_claim(tx, owner, row).await?;
         if let Some(version) = row.proxy_protocol {
             self.insert_proxy_version(tx, owner, &row.path, version)
@@ -68,7 +78,7 @@ impl Database {
         action: &str,
     ) -> Result<()> {
         validate_mapping(row)?;
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         self.replace_native_mapping(&mut tx, owner, row).await?;
         self.record_mapping_write(&mut tx, owner, row, action)
             .await?;
@@ -78,51 +88,64 @@ impl Database {
 
     async fn replace_native_mapping(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         row: &Mapping,
     ) -> Result<()> {
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
-        let result = sqlx::query(&self.sql(
-            "UPDATE native_routes SET label=?,kind=?,provider=?,target=?,enabled=?,port=?,udp_responses=?,udp_timeout_ms=? \
-             WHERE owner=? AND path=? \
-             AND EXISTS(SELECT 1 FROM devices d JOIN device_owners o ON o.device=d.id \
+        let statement = self.sql(
+            "UPDATE native_routes SET label=?,kind=?,provider=?,target=?,enabled=?,port=?,udp_responses=?,udp_timeout_ms=?
+             WHERE owner=? AND path=?
+             AND EXISTS(SELECT 1 FROM devices d JOIN device_owners o ON o.device=d.id
                         WHERE d.id=? AND d.role='provider' AND o.owner=?)",
-        ))
-        .bind(&row.label)
-        .bind(&row.kind)
-        .bind(&row.provider)
-        .bind(&row.target)
-        .bind(i64::from(row.enabled))
-        .bind(i64::from(port))
-        .bind(row.udp_policy.map_or(-1, |policy| i64::from(policy.responses)))
-        .bind(row.udp_policy.map_or(-1, |policy| i64::from(policy.timeout_ms)))
-        .bind(owner)
-        .bind(&row.path)
-        .bind(&row.provider)
-        .bind(owner)
-        .execute(&mut **tx)
-        .await?;
-        ensure!(
-            result.rows_affected() == 1,
-            "映射已变化或设备归属和角色无效"
         );
+        let result = native_transaction!(tx, connection, {
+            sqlx::query(&statement)
+                .bind(&row.label)
+                .bind(&row.kind)
+                .bind(&row.provider)
+                .bind(&row.target)
+                .bind(i64::from(row.enabled))
+                .bind(i64::from(port))
+                .bind(
+                    row.udp_policy
+                        .map_or(-1, |policy| i64::from(policy.responses)),
+                )
+                .bind(
+                    row.udp_policy
+                        .map_or(-1, |policy| i64::from(policy.timeout_ms)),
+                )
+                .bind(owner)
+                .bind(&row.path)
+                .bind(&row.provider)
+                .bind(owner)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        });
+        ensure!(result == 1, "映射已变化或设备归属和角色无效");
         self.sync_native_port_claim(tx, owner, row).await?;
-        sqlx::query(&self.sql("DELETE FROM native_route_proxy_protocol WHERE owner=? AND path=?"))
+        native_transaction!(tx, connection, {
+            sqlx::query(
+                &self.sql("DELETE FROM native_route_proxy_protocol WHERE owner=? AND path=?"),
+            )
             .bind(owner)
             .bind(&row.path)
-            .execute(&mut **tx)
+            .execute(connection)
             .await?;
+        });
         if let Some(version) = row.proxy_protocol {
             self.insert_proxy_version(tx, owner, &row.path, version)
                 .await?;
         }
         if row.kind == "udp" {
-            sqlx::query(&self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"))
-                .bind(owner)
-                .bind(&row.path)
-                .execute(&mut **tx)
-                .await?;
+            native_transaction!(tx, connection, {
+                sqlx::query(&self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"))
+                    .bind(owner)
+                    .bind(&row.path)
+                    .execute(connection)
+                    .await?;
+            });
         }
         self.store_relay_protocol(tx, owner, row).await?;
         Ok(())
@@ -130,7 +153,7 @@ impl Database {
 
     async fn insert_proxy_version(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         path: &str,
         version: Version,
@@ -139,24 +162,23 @@ impl Database {
             Version::V1 => 1_i64,
             Version::V2 => 2,
         };
-        sqlx::query(
-            &self.sql("INSERT INTO native_route_proxy_protocol(owner,path,version) VALUES(?,?,?)"),
-        )
-        .bind(owner)
-        .bind(path)
-        .bind(code)
-        .execute(&mut **tx)
-        .await?;
+        native_transaction!(tx, connection, {
+            sqlx::query(
+                &self.sql(
+                    "INSERT INTO native_route_proxy_protocol(owner,path,version) VALUES(?,?,?)",
+                ),
+            )
+            .bind(owner)
+            .bind(path)
+            .bind(code)
+            .execute(connection)
+            .await?;
+        });
         Ok(())
     }
 
     pub async fn delete_native_mapping(&self, owner: &str, path: &str) -> Result<bool> {
-        self.delete_route_with_binding(
-            "DELETE FROM native_routes WHERE owner=? AND path=?",
-            owner,
-            path,
-        )
-        .await
+        self.delete_mapping_in_store(owner, path, true).await
     }
 
     pub async fn update_mapping(
@@ -166,14 +188,14 @@ impl Database {
         action: &str,
     ) -> Result<Option<Mapping>> {
         validate_mapping(row)?;
-        let previous = self.account_mapping(owner, &row.path).await?;
+        let mut tx = self.begin_native_write().await?;
+        let previous = self.account_mapping_in(&mut tx, owner, &row.path).await?;
         let Some(previous) = previous else {
             return Ok(None);
         };
         if previous == *row {
             return Ok(Some(previous));
         }
-        let mut tx = self.begin_write().await?;
         self.replace_mapping(&mut tx, owner, row).await?;
         self.record_mapping_write(&mut tx, owner, row, action)
             .await?;
@@ -183,46 +205,78 @@ impl Database {
 
     async fn replace_mapping(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         row: &Mapping,
     ) -> Result<()> {
-        let result = sqlx::query(&self.sql(
-            "UPDATE account_routes SET label=?,kind=?,provider=?,visitor=?,target=?,enabled=? \
+        let result = native_transaction!(tx, connection, {
+            sqlx::query(&self.sql(
+                "UPDATE account_routes SET label=?,kind=?,provider=?,visitor=?,target=?,enabled=? \
              WHERE owner=? AND path=? \
              AND EXISTS(SELECT 1 FROM devices d JOIN device_owners o ON o.device=d.id \
                         WHERE d.id=? AND d.role='provider' AND o.owner=?) \
              AND EXISTS(SELECT 1 FROM devices d JOIN device_owners o ON o.device=d.id \
                         WHERE d.id=? AND d.role='visitor' AND o.owner=?)",
-        ))
-        .bind(&row.label)
-        .bind(&row.kind)
-        .bind(&row.provider)
-        .bind(&row.visitor)
-        .bind(&row.target)
-        .bind(i64::from(row.enabled))
-        .bind(owner)
-        .bind(&row.path)
-        .bind(&row.provider)
-        .bind(owner)
-        .bind(&row.visitor)
-        .bind(owner)
-        .execute(&mut **tx)
-        .await?;
-        ensure!(
-            result.rows_affected() == 1,
-            "映射已变化或设备归属和角色无效"
-        );
+            ))
+            .bind(&row.label)
+            .bind(&row.kind)
+            .bind(&row.provider)
+            .bind(&row.visitor)
+            .bind(&row.target)
+            .bind(i64::from(row.enabled))
+            .bind(owner)
+            .bind(&row.path)
+            .bind(&row.provider)
+            .bind(owner)
+            .bind(&row.visitor)
+            .bind(owner)
+            .execute(connection)
+            .await?
+            .rows_affected()
+        });
+        ensure!(result == 1, "映射已变化或设备归属和角色无效");
         self.store_relay_protocol(tx, owner, row).await?;
         Ok(())
     }
 
     pub async fn delete_mapping(&self, owner: &str, path: &str) -> Result<bool> {
-        self.delete_route_with_binding(
-            "DELETE FROM account_routes WHERE owner=? AND path=?",
-            owner,
-            path,
-        )
-        .await
+        self.delete_mapping_in_store(owner, path, false).await
+    }
+
+    /// 保持安全组写入的锁顺序，解绑、限速清理和删除版本随映射提交。
+    async fn delete_mapping_in_store(&self, owner: &str, path: &str, native: bool) -> Result<bool> {
+        let mut tx = self.begin_native_security_write(owner).await?;
+        let (statement, previous) = if native {
+            (
+                "DELETE FROM native_routes WHERE owner=? AND path=?",
+                self.native_mapping_in(&mut tx, owner, path).await?,
+            )
+        } else {
+            (
+                "DELETE FROM account_routes WHERE owner=? AND path=?",
+                self.account_mapping_in(&mut tx, owner, path).await?,
+            )
+        };
+        let Some(previous) = previous else {
+            return Ok(false);
+        };
+        let statement = self.sql(statement);
+        let removed = native_transaction!(&mut tx, connection, {
+            sqlx::query(&statement)
+                .bind(owner)
+                .bind(path)
+                .execute(connection)
+                .await?
+                .rows_affected()
+                == 1
+        });
+        if removed {
+            self.remove_security_binding(&mut tx, owner, path).await?;
+            self.remove_mapping_bandwidth(&mut tx, owner, path).await?;
+            self.record_mapping_write(&mut tx, owner, &previous, "delete")
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(removed)
     }
 }

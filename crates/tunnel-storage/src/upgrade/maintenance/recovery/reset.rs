@@ -2,11 +2,11 @@
 
 use super::sql;
 use crate::Backend;
+use crate::upgrade::connection::{MigrationSession, RuntimeConnection};
 use anyhow::Result;
-use sqlx::{Any, Transaction};
 
 pub(super) async fn reset(
-    tx: &mut Transaction<'_, Any>,
+    tx: &mut MigrationSession<'_>,
     backend: Backend,
     password_hash: &str,
 ) -> Result<()> {
@@ -14,23 +14,20 @@ pub(super) async fn reset(
         backend,
         "UPDATE accounts SET password=?,must_change=0 WHERE username='admin' AND role='admin'",
     );
-    sqlx::query(&admin)
-        .bind(password_hash)
-        .execute(&mut **tx)
-        .await?;
-    let exists: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE username='admin' AND role='admin'")
-            .fetch_one(&mut **tx)
-            .await?;
+    tx.execute(&admin, &[password_hash.into()]).await?;
+    let exists: i64 = tx
+        .fetch_one(
+            "SELECT COUNT(*) FROM accounts WHERE username='admin' AND role='admin'",
+            &[],
+        )
+        .await?
+        .required_number(0)?;
     if exists == 0 {
         let insert = sql(
             backend,
             "INSERT INTO accounts(username,role,password,must_change) VALUES('admin','admin',?,0)",
         );
-        sqlx::query(&insert)
-            .bind(password_hash)
-            .execute(&mut **tx)
-            .await?;
+        tx.execute(&insert, &[password_hash.into()]).await?;
     }
 
     // 保留资源主键、归属和历史，旧证书、旧令牌与待执行授权均失效。
@@ -76,7 +73,7 @@ pub(super) async fn reset(
          WHERE status IN ('queued','retry_wait','sending')",
     ];
     for statement in statements {
-        sqlx::query(statement).execute(&mut **tx).await?;
+        tx.statement(statement).await?;
     }
     Ok(())
 }

@@ -1,7 +1,11 @@
 //! 分批迁移通知密文，保留正在排队或重试中的渠道版本
 
 use super::{NotificationChannel, NotificationCipher};
-use crate::Database;
+use crate::{
+    Database,
+    repository::{native_read, native_write},
+    write_queue::Lane,
+};
 use anyhow::{Result, ensure};
 
 #[derive(Debug)]
@@ -42,13 +46,15 @@ impl Database {
         if let Some(id) = after_id {
             ensure!(uuid::Uuid::parse_str(id).is_ok(), "通知密钥迁移游标无效");
         }
-        let rows: Vec<NotificationChannel> = sqlx::query_as(
-            &self.sql("SELECT * FROM notification_channels WHERE id>? ORDER BY id LIMIT ?"),
-        )
-        .bind(after_id.unwrap_or_default())
-        .bind(limit)
-        .fetch_all(self.read_pool())
-        .await?;
+        let rows: Vec<NotificationChannel> = native_read!(self, pool, {
+            sqlx::query_as(
+                &self.sql("SELECT * FROM notification_channels WHERE id>? ORDER BY id LIMIT ?"),
+            )
+            .bind(after_id.unwrap_or_default())
+            .bind(limit)
+            .fetch_all(pool)
+            .await?
+        });
         let mut batch = RewrapBatch {
             active_key_id: cipher.active_id().to_owned(),
             scanned: rows.len(),
@@ -68,13 +74,15 @@ impl Database {
                 return Err(invalid().into());
             }
             // 原密文参与比较，避免两个迁移进程覆盖对方刚提交的密文
-            let changed = sqlx::query(&self.sql(
-                "UPDATE notification_channels SET sealed_config=? WHERE owner=? AND id=? AND revision=? AND sealed_config=?",
-            ))
-            .bind(sealed).bind(row.owner).bind(row.id).bind(row.revision).bind(row.sealed_config)
-            .execute(&mut *self.write_connection().await?)
-            .await?
-            .rows_affected();
+            let changed = native_write!(self, Lane::Management, connection, {
+                Ok(sqlx::query(&self.sql(
+                    "UPDATE notification_channels SET sealed_config=? WHERE owner=? AND id=? AND revision=? AND sealed_config=?",
+                ))
+                .bind(sealed).bind(row.owner).bind(row.id).bind(row.revision).bind(row.sealed_config)
+                .execute(connection)
+                .await?
+                .rows_affected())
+            })?;
             if changed == 1 {
                 batch.updated += 1
             } else {

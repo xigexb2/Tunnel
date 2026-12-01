@@ -4,11 +4,11 @@ pub(crate) mod checkpoint;
 pub mod recovery;
 pub use checkpoint::CheckpointSnapshot;
 
-use super::{CONNECTION_TIMEOUT, configure_session, fence, ledger, sqlite_journal_mode, transfer};
+use super::{connection::MigrationConnection, fence, ledger, transfer};
 use crate::{Backend, transfer::Endpoint};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use sqlx::{AnyConnection, Connection, any::AnyConnectOptions};
+use sqlx::Connection;
 use std::{fs, path::Path};
 use uuid::Uuid;
 
@@ -64,9 +64,10 @@ pub async fn backup_sqlite(endpoint: Endpoint<'_>, destination: &Path) -> Result
     let temporary = TemporarySnapshot(temporary);
     let name = temporary.0.to_str().context("快照路径必须使用 UTF-8")?;
     let sqlite_name = name.strip_prefix(r"\\?\").unwrap_or(name);
-    sqlx::query("VACUUM INTO ?")
-        .bind(sqlite_name)
-        .execute(&mut source.connection)
+    source
+        .connection
+        .session()
+        .execute("VACUUM INTO ?", &[sqlite_name.into()])
         .await
         .context("写入 SQLite 一致快照失败")?;
     report.secure_recovery = Some(seal_snapshot(&temporary.0).await?);
@@ -82,7 +83,7 @@ pub async fn backup_sqlite(endpoint: Endpoint<'_>, destination: &Path) -> Result
 }
 
 struct LockedConnection {
-    connection: AnyConnection,
+    connection: MigrationConnection,
     _sqlite_locks: Option<fence::SqliteLocks>,
 }
 
@@ -93,9 +94,7 @@ async fn open(endpoint: Endpoint<'_>, exclusive: bool) -> Result<(Inspection, Lo
         (Backend::Postgres | Backend::Mysql, None) => None,
         _ => anyhow::bail!("数据库类型与本地数据目录不匹配"),
     };
-    sqlx::any::install_default_drivers();
-    let mut connection = connect(endpoint.url).await?;
-    configure_session(&mut connection, backend).await?;
+    let mut connection = MigrationConnection::connect(endpoint.url, backend).await?;
     fence::lock_migration_gate(&mut connection, backend).await?;
     if exclusive {
         fence::lock_schema(&mut connection, backend, sqlite.as_ref()).await?;
@@ -108,8 +107,11 @@ async fn open(endpoint: Endpoint<'_>, exclusive: bool) -> Result<(Inspection, Lo
         ),
         Backend::Mysql => ("mysql", "SELECT VERSION() AS version"),
     };
-    let row = sqlx::query(engine_query).fetch_one(&mut connection).await?;
-    let engine_version = crate::row::utf8(&row, "version")?;
+    let engine_version = connection
+        .session()
+        .fetch_one(engine_query, &[])
+        .await?
+        .required_text(0)?;
     let version = ledger::inspect(&mut connection, backend).await?;
     if version.complete() {
         transfer::ensure_startable(&mut connection).await?;
@@ -121,7 +123,7 @@ async fn open(endpoint: Endpoint<'_>, exclusive: bool) -> Result<(Inspection, Lo
     };
     let journal_mode = if matches!(backend, Backend::Sqlite) {
         sqlite_quick_check(&mut connection).await?;
-        Some(sqlite_journal_mode(&mut connection, false).await?)
+        Some(connection.sqlite_journal_mode(false).await?)
     } else {
         None
     };
@@ -144,14 +146,6 @@ async fn open(endpoint: Endpoint<'_>, exclusive: bool) -> Result<(Inspection, Lo
     ))
 }
 
-async fn connect(url: &str) -> Result<AnyConnection> {
-    let options: AnyConnectOptions = url.parse().context("数据库连接参数无效")?;
-    tokio::time::timeout(CONNECTION_TIMEOUT, AnyConnection::connect_with(&options))
-        .await
-        .context("连接数据库超时")?
-        .context("连接数据库失败")
-}
-
 const QUICK_CHECK: &str = "PRAGMA quick_check(1)";
 
 async fn seal_snapshot(path: &Path) -> Result<recovery::RecoveryState> {
@@ -171,11 +165,13 @@ async fn seal_snapshot(path: &Path) -> Result<recovery::RecoveryState> {
     Ok(state)
 }
 
-async fn sqlite_quick_check(connection: &mut AnyConnection) -> Result<()> {
-    let result: String = sqlx::query_scalar(QUICK_CHECK)
-        .fetch_one(connection)
+async fn sqlite_quick_check(connection: &mut MigrationConnection) -> Result<()> {
+    let result = connection
+        .session()
+        .fetch_one(QUICK_CHECK, &[])
         .await
-        .context("读取 SQLite 完整性检查结果失败")?;
+        .context("读取 SQLite 完整性检查结果失败")?
+        .required_text(0)?;
     ensure!(result == "ok", "SQLite 完整性检查失败");
     Ok(())
 }

@@ -2,8 +2,8 @@
 
 use super::{ChangePhase, Database, Mapping, MappingChange};
 use crate::configuration_history::Phase;
+use crate::repository::NativeTransaction;
 use anyhow::Result;
-use sqlx::{Any, Transaction};
 use tunnel_protocol::snapshot::Version;
 use uuid::Uuid;
 
@@ -11,7 +11,7 @@ impl Database {
     /// 在业务事务中保存期望版本，保持旧路由和原生监听，等待提供端确认。
     pub(crate) async fn queue_mapping_change_in(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         expected: Option<i64>,
         desired: &Mapping,
@@ -55,7 +55,7 @@ impl Database {
         desired: &Mapping,
     ) -> Result<Option<String>> {
         crate::validate_mapping(desired)?;
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         let secret = self
             .insert_unpublished_mapping(&mut tx, owner, desired)
             .await?;
@@ -68,7 +68,7 @@ impl Database {
 
     pub(in crate::mappings) async fn insert_unpublished_mapping(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         desired: &Mapping,
     ) -> Result<Option<String>> {
@@ -88,7 +88,7 @@ impl Database {
         desired: &Mapping,
         action: &str,
     ) -> Result<Option<MappingChange>> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         let change = self
             .queue_mapping_change_in(&mut tx, owner, None, desired, action)
             .await?;
@@ -99,7 +99,7 @@ impl Database {
     /// 已无实际入口时，取消待启用版本仍须持久化设备撤销指令。
     pub async fn cancel_mapping_activation(&self, owner: &str, row: &Mapping) -> Result<()> {
         anyhow::ensure!(!row.enabled, "仅可取消尚未启用的映射");
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         self.record_mapping_write(&mut tx, owner, row, "disable")
             .await?;
         tx.commit().await?;
@@ -109,7 +109,7 @@ impl Database {
     /// 停用与删除在网关立即生效，设备撤销使用独立回执。
     pub(crate) async fn record_mapping_write(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         desired: &Mapping,
         action: &str,
@@ -164,17 +164,5 @@ impl Database {
         self.append_mapping_receipt(tx, &change, action, stage, "", "")
             .await?;
         Ok(revision)
-    }
-
-    /// 删除保留单调版本，重新使用原路径时旧表单仍不能写入新映射。
-    pub(crate) async fn record_mapping_delete(
-        &self,
-        tx: &mut Transaction<'_, Any>,
-        owner: &str,
-        previous: &Mapping,
-    ) -> Result<()> {
-        self.record_mapping_write(tx, owner, previous, "delete")
-            .await?;
-        Ok(())
     }
 }

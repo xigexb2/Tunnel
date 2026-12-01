@@ -1,8 +1,8 @@
 //! 仅持久化显式压缩策略。没有记录时继承提供端设置。
 
+use crate::repository::{NativeTransaction, native_transaction};
 use crate::{Database, Mapping};
 use anyhow::Result;
-use sqlx::{Any, Transaction};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS account_route_relay_compression (
@@ -28,7 +28,7 @@ pub(super) fn decode(enabled: i64) -> Result<Option<bool>, sqlx::Error> {
 impl Database {
     pub(super) async fn store_relay_compression(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         mapping: &Mapping,
     ) -> Result<()> {
@@ -38,19 +38,23 @@ impl Database {
             "account_route_relay_compression"
         };
         let delete = format!("DELETE FROM {table} WHERE owner=? AND path=?");
-        sqlx::query(&self.adapt_sql(&delete))
-            .bind(owner)
-            .bind(&mapping.path)
-            .execute(&mut **tx)
-            .await?;
-        if let Some(enabled) = mapping.relay_compression {
-            let insert = format!("INSERT INTO {table}(owner,path,enabled) VALUES(?,?,?)");
-            sqlx::query(&self.adapt_sql(&insert))
+        native_transaction!(tx, connection, {
+            sqlx::query(&self.adapt_sql(&delete))
                 .bind(owner)
                 .bind(&mapping.path)
-                .bind(i64::from(enabled))
-                .execute(&mut **tx)
+                .execute(connection)
                 .await?;
+        });
+        if let Some(enabled) = mapping.relay_compression {
+            let insert = format!("INSERT INTO {table}(owner,path,enabled) VALUES(?,?,?)");
+            native_transaction!(tx, connection, {
+                sqlx::query(&self.adapt_sql(&insert))
+                    .bind(owner)
+                    .bind(&mapping.path)
+                    .bind(i64::from(enabled))
+                    .execute(connection)
+                    .await?;
+            });
         }
         Ok(())
     }

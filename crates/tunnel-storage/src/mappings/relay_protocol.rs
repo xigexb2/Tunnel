@@ -1,8 +1,8 @@
 //! 仅显式选定的中继协议需要持久化，历史记录沿用提供端配置。
 
+use crate::repository::{NativeTransaction, native_transaction};
 use crate::{Database, Mapping};
 use anyhow::Result;
-use sqlx::{Any, Transaction};
 use tunnel_protocol::relay_protocol::RelayProtocol;
 
 pub(crate) const SCHEMA: &str = "
@@ -48,7 +48,7 @@ pub(super) fn decode(protocol: &str) -> Result<Option<RelayProtocol>, sqlx::Erro
 impl Database {
     pub(crate) async fn store_relay_protocol(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         mapping: &Mapping,
     ) -> Result<()> {
@@ -58,19 +58,23 @@ impl Database {
             "account_route_relay_protocols"
         };
         let delete = format!("DELETE FROM {table} WHERE owner=? AND path=?");
-        sqlx::query(&self.adapt_sql(&delete))
-            .bind(owner)
-            .bind(&mapping.path)
-            .execute(&mut **tx)
-            .await?;
-        if let Some(protocol) = mapping.relay_protocol {
-            let insert = format!("INSERT INTO {table}(owner,path,protocol) VALUES(?,?,?)");
-            sqlx::query(&self.adapt_sql(&insert))
+        native_transaction!(tx, connection, {
+            sqlx::query(&self.adapt_sql(&delete))
                 .bind(owner)
                 .bind(&mapping.path)
-                .bind(protocol.name())
-                .execute(&mut **tx)
+                .execute(connection)
                 .await?;
+        });
+        if let Some(protocol) = mapping.relay_protocol {
+            let insert = format!("INSERT INTO {table}(owner,path,protocol) VALUES(?,?,?)");
+            native_transaction!(tx, connection, {
+                sqlx::query(&self.adapt_sql(&insert))
+                    .bind(owner)
+                    .bind(&mapping.path)
+                    .bind(protocol.name())
+                    .execute(connection)
+                    .await?;
+            });
         }
         self.store_relay_compression(tx, owner, mapping).await
     }

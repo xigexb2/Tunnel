@@ -1,12 +1,10 @@
 //! 设备配置与管理写入同事务保存，由每条正式控制连接按代次重放。
 
 use super::{Database, MappingChange};
-use crate::{
-    configuration_history::{Operation, Phase, ResourceKind},
-    row,
-};
+use crate::configuration_history::{Operation, Phase, ResourceKind};
+use crate::repository::{NativeTransaction, native_read, native_transaction};
 use anyhow::Result;
-use sqlx::{Any, FromRow, Row, Transaction, any::AnyRow};
+use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use std::net::SocketAddr;
 use tunnel_protocol::snapshot::Version;
 use uuid::Uuid;
@@ -34,27 +32,35 @@ impl MappingAssignment {
     }
 }
 
-impl FromRow<'_, AnyRow> for MappingAssignment {
-    fn from_row(value: &AnyRow) -> sqlx::Result<Self> {
-        let id = row::utf8(value, "operation_id")?;
-        let target = row::utf8(value, "target")?;
-        Ok(Self {
-            version: Version {
-                operation_id: Uuid::parse_str(&id).map_err(decode)?,
-                revision: value.try_get("revision")?,
-            },
-            path: row::utf8(value, "resource")?,
-            target: if target.is_empty() {
-                None
-            } else {
-                Some(target.parse().map_err(decode)?)
-            },
-            device: row::utf8(value, "device")?,
-            owner: row::utf8(value, "owner")?,
-            action: row::utf8(value, "action")?,
-        })
-    }
+macro_rules! mapping_assignment_row {
+    ($driver_row:ty, $text:expr) => {
+        impl FromRow<'_, $driver_row> for MappingAssignment {
+            fn from_row(value: &$driver_row) -> sqlx::Result<Self> {
+                let id = $text(value, "operation_id")?;
+                let target = $text(value, "target")?;
+                Ok(Self {
+                    version: Version {
+                        operation_id: Uuid::parse_str(&id).map_err(decode)?,
+                        revision: value.try_get("revision")?,
+                    },
+                    path: $text(value, "resource")?,
+                    target: if target.is_empty() {
+                        None
+                    } else {
+                        Some(target.parse().map_err(decode)?)
+                    },
+                    device: $text(value, "device")?,
+                    owner: $text(value, "owner")?,
+                    action: $text(value, "action")?,
+                })
+            }
+        }
+    };
 }
+
+mapping_assignment_row!(SqliteRow, SqliteRow::try_get::<String, _>);
+mapping_assignment_row!(PgRow, PgRow::try_get::<String, _>);
+mapping_assignment_row!(MySqlRow, MySqlRow::try_get_unchecked::<String, _>);
 
 fn decode(error: impl std::error::Error + Send + Sync + 'static) -> sqlx::Error {
     sqlx::Error::Decode(Box::new(error))
@@ -66,35 +72,39 @@ impl Database {
         assignment: &MappingAssignment,
     ) -> Result<bool> {
         let id = assignment.version.operation_id.to_string();
-        let revision = sqlx::query_scalar::<_, i64>(&self.sql(CURRENT))
-            .bind(&assignment.device)
-            .bind(&assignment.path)
-            .bind(&id)
-            .fetch_optional(self.read_pool())
-            .await?;
+        let revision = native_read!(self, pool, {
+            sqlx::query_scalar::<_, i64>(&self.sql(CURRENT))
+                .bind(&assignment.device)
+                .bind(&assignment.path)
+                .bind(&id)
+                .fetch_optional(pool)
+                .await?
+        });
         Ok(revision == Some(assignment.version.revision))
     }
 
     pub(super) async fn write_mapping_assignment(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         change: &MappingChange,
         device: &str,
         action: &str,
         enabled: bool,
     ) -> Result<()> {
-        let previous: Option<MappingAssignment> = sqlx::query_as(&self.sql(
+        let previous: Option<MappingAssignment> = native_transaction!(tx, connection, {
+            sqlx::query_as(&self.sql(
             "SELECT a.* FROM mapping_device_assignments a WHERE a.device=? AND a.resource=? \
              AND NOT EXISTS (SELECT 1 FROM configuration_events e WHERE e.operation_id=a.operation_id \
              AND e.device=a.device AND e.phase='applied')",
         ))
         .bind(device)
         .bind(&change.desired.path)
-        .fetch_optional(&mut **tx)
-        .await?;
+        .fetch_optional(connection)
+        .await?
+        });
         if let Some(previous) = previous.filter(|previous| previous.version != change.version) {
             let id = previous.version.operation_id.to_string();
-            self.append_configuration_event(
+            self.append_configuration_event_native(
                 tx,
                 &previous.operation(&id),
                 Phase::Superseded,
@@ -103,30 +113,34 @@ impl Database {
             )
             .await?;
         }
-        sqlx::query(
-            &self.sql("DELETE FROM mapping_device_assignments WHERE device=? AND resource=?"),
-        )
-        .bind(device)
-        .bind(&change.desired.path)
-        .execute(&mut **tx)
-        .await?;
-        sqlx::query(&self.sql(
-            "INSERT INTO mapping_device_assignments \
+        native_transaction!(tx, connection, {
+            sqlx::query(
+                &self.sql("DELETE FROM mapping_device_assignments WHERE device=? AND resource=?"),
+            )
+            .bind(device)
+            .bind(&change.desired.path)
+            .execute(connection)
+            .await?;
+        });
+        native_transaction!(tx, connection, {
+            sqlx::query(&self.sql(
+                "INSERT INTO mapping_device_assignments \
             (device,resource,operation_id,owner,action,revision,target) VALUES(?,?,?,?,?,?,?)",
-        ))
-        .bind(device)
-        .bind(&change.desired.path)
-        .bind(change.version.operation_id.to_string())
-        .bind(&change.owner)
-        .bind(action)
-        .bind(change.version.revision)
-        .bind(if enabled {
-            change.desired.target.as_str()
-        } else {
-            ""
-        })
-        .execute(&mut **tx)
-        .await?;
+            ))
+            .bind(device)
+            .bind(&change.desired.path)
+            .bind(change.version.operation_id.to_string())
+            .bind(&change.owner)
+            .bind(action)
+            .bind(change.version.revision)
+            .bind(if enabled {
+                change.desired.target.as_str()
+            } else {
+                ""
+            })
+            .execute(connection)
+            .await?;
+        });
         Ok(())
     }
 
@@ -138,19 +152,21 @@ impl Database {
         session: &str,
         after: &str,
     ) -> Result<Vec<MappingAssignment>> {
-        Ok(sqlx::query_as(&self.sql(
-            "SELECT a.* FROM mapping_device_assignments a \
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(&self.sql(
+                "SELECT a.* FROM mapping_device_assignments a \
             WHERE a.device=? AND a.owner=? AND a.resource>? AND NOT EXISTS \
             (SELECT 1 FROM configuration_events e WHERE e.operation_id=a.operation_id \
              AND e.device=a.device AND e.session=? AND e.phase='applied') \
             ORDER BY a.resource LIMIT 16",
-        ))
-        .bind(device)
-        .bind(owner)
-        .bind(after)
-        .bind(session)
-        .fetch_all(self.read_pool())
-        .await?)
+            ))
+            .bind(device)
+            .bind(owner)
+            .bind(after)
+            .bind(session)
+            .fetch_all(pool)
+            .await?
+        }))
     }
 
     pub async fn mapping_assignment_pending(
@@ -160,18 +176,20 @@ impl Database {
         revision: i64,
         session: &str,
     ) -> Result<bool> {
-        Ok(sqlx::query_scalar::<_, i64>(&self.sql(
-            "SELECT a.revision FROM mapping_device_assignments a \
+        Ok(native_read!(self, pool, {
+            sqlx::query_scalar::<_, i64>(&self.sql(
+                "SELECT a.revision FROM mapping_device_assignments a \
             WHERE a.device=? AND a.resource=? AND a.revision=? AND a.target<>'' AND NOT EXISTS \
             (SELECT 1 FROM configuration_events e WHERE e.operation_id=a.operation_id \
              AND e.device=a.device AND e.session=? AND e.phase='applied')",
-        ))
-        .bind(device)
-        .bind(path)
-        .bind(revision)
-        .bind(session)
-        .fetch_optional(self.read_pool())
-        .await?
+            ))
+            .bind(device)
+            .bind(path)
+            .bind(revision)
+            .bind(session)
+            .fetch_optional(pool)
+            .await?
+        })
         .is_some())
     }
 
@@ -182,18 +200,20 @@ impl Database {
         session: &str,
         result: &str,
     ) -> Result<bool> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         let id = assignment.version.operation_id.to_string();
-        let current = sqlx::query_scalar::<_, i64>(&self.sql(CURRENT))
-            .bind(&assignment.device)
-            .bind(&assignment.path)
-            .bind(&id)
-            .fetch_optional(&mut **tx)
-            .await?;
+        let current = native_transaction!(&mut tx, connection, {
+            sqlx::query_scalar::<_, i64>(&self.sql(CURRENT))
+                .bind(&assignment.device)
+                .bind(&assignment.path)
+                .bind(&id)
+                .fetch_optional(connection)
+                .await?
+        });
         if current != Some(assignment.version.revision) {
             return Ok(false);
         }
-        self.append_configuration_event(
+        self.append_configuration_event_native(
             &mut tx,
             &assignment.operation(&id),
             phase,
@@ -203,16 +223,18 @@ impl Database {
         .await?;
         if phase == Phase::Applied && assignment.target.is_none() {
             // 设备已确认撤销。保留历史，条件删除只允许清理该操作的撤销项。
-            sqlx::query(&self.sql(
-                "DELETE FROM mapping_device_assignments WHERE device=? AND resource=? \
+            native_transaction!(&mut tx, connection, {
+                sqlx::query(&self.sql(
+                    "DELETE FROM mapping_device_assignments WHERE device=? AND resource=? \
                  AND operation_id=? AND revision=? AND target=''",
-            ))
-            .bind(&assignment.device)
-            .bind(&assignment.path)
-            .bind(&id)
-            .bind(assignment.version.revision)
-            .execute(&mut **tx)
-            .await?;
+                ))
+                .bind(&assignment.device)
+                .bind(&assignment.path)
+                .bind(&id)
+                .bind(assignment.version.revision)
+                .execute(connection)
+                .await?;
+            });
         }
         tx.commit().await?;
         Ok(true)
@@ -227,17 +249,19 @@ impl Database {
         session: &str,
     ) -> Result<()> {
         let id = version.operation_id.to_string();
-        let item: Option<MappingAssignment> = sqlx::query_as(&self.sql(
-            "SELECT * FROM mapping_device_assignments WHERE device=? AND resource=? \
+        let item: Option<MappingAssignment> = native_read!(self, pool, {
+            sqlx::query_as(&self.sql(
+                "SELECT * FROM mapping_device_assignments WHERE device=? AND resource=? \
              AND operation_id=? AND owner=? AND revision=?",
-        ))
-        .bind(device)
-        .bind(path)
-        .bind(&id)
-        .bind(owner)
-        .bind(version.revision)
-        .fetch_optional(self.read_pool())
-        .await?;
+            ))
+            .bind(device)
+            .bind(path)
+            .bind(&id)
+            .bind(owner)
+            .bind(version.revision)
+            .fetch_optional(pool)
+            .await?
+        });
         if let Some(item) = item {
             self.record_configuration_event(
                 &item.operation(&id),

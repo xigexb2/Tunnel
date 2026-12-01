@@ -1,9 +1,12 @@
 //! 项目资源沿用账号归属键，成员与服务账号独立授权。
 
-use crate::Database;
+use crate::{
+    Database,
+    repository::{NativeTransaction, native_read, native_transaction},
+};
 use anyhow::{Result, ensure};
 use serde::Serialize;
-use sqlx::{Any, FromRow, Transaction};
+use sqlx::Row;
 use uuid::Uuid;
 
 mod grants;
@@ -30,7 +33,7 @@ CREATE TABLE IF NOT EXISTS project_service_accounts (
 
 const MAX_PROJECTS: i64 = 128;
 
-#[derive(FromRow, Serialize)]
+#[derive(Serialize)]
 pub struct Project {
     pub id: String,
     pub owner: String,
@@ -46,28 +49,48 @@ pub struct ProjectScope {
 
 impl Database {
     pub async fn projects(&self, username: &str) -> Result<Vec<Project>> {
-        Ok(sqlx::query_as(&self.sql(
+        let statement = self.sql(
             "SELECT p.id,p.owner,p.name,m.role FROM projects p JOIN project_members m \
              ON m.project=p.id WHERE m.username=? ORDER BY p.name,p.id LIMIT 512",
-        ))
-        .bind(username)
-        .fetch_all(self.read_pool())
-        .await?)
+        );
+        Ok(native_read!(self, pool, {
+            sqlx::query(&statement)
+                .bind(username)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|row| {
+                    // MySQL 的二进制排序规则仍使用 UTF-8 文本解码。
+                    Ok(Project {
+                        id: row.try_get_unchecked("id")?,
+                        owner: row.try_get_unchecked("owner")?,
+                        name: row.try_get_unchecked("name")?,
+                        role: row.try_get_unchecked("role")?,
+                    })
+                })
+                .collect::<sqlx::Result<_>>()?
+        }))
     }
 
     pub async fn project_scope(&self, id: &str, username: &str) -> Result<Option<ProjectScope>> {
-        let row: Option<(String, String)> = sqlx::query_as(&self.sql(
+        let statement = self.sql(
             "SELECT p.owner,m.role FROM projects p JOIN project_members m \
              ON m.project=p.id WHERE p.id=? AND m.username=?",
-        ))
-        .bind(id)
-        .bind(username)
-        .fetch_optional(self.read_pool())
-        .await?;
-        Ok(row.map(|(owner, role)| ProjectScope {
-            project: id.to_owned(),
-            owner,
-            role,
+        );
+        Ok(native_read!(self, pool, {
+            sqlx::query(&statement)
+                .bind(id)
+                .bind(username)
+                .fetch_optional(pool)
+                .await?
+                .map(|row| -> sqlx::Result<_> {
+                    Ok(ProjectScope {
+                        project: id.to_owned(),
+                        owner: row.try_get_unchecked("owner")?,
+                        role: row.try_get_unchecked("role")?,
+                    })
+                })
+                .transpose()?
         }))
     }
 
@@ -77,37 +100,39 @@ impl Database {
         let id = Uuid::new_v4();
         let owner = format!("p-{}", id.simple());
         let id = id.to_string();
-        let mut tx = self.begin_write().await?;
-        sqlx::query(&self.sql("UPDATE accounts SET role=role WHERE username=?"))
+        let mut tx = self.begin_native_write().await?;
+        native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql("UPDATE accounts SET role=role WHERE username=?"))
+                .bind(username)
+                .execute(&mut *connection)
+                .await?;
+            let count: i64 = sqlx::query_scalar(
+                &self.native_count_sql("FROM project_members WHERE username=? AND role='owner'"),
+            )
             .bind(username)
-            .execute(&mut **tx)
+            .fetch_one(&mut *connection)
             .await?;
-        let count: i64 = sqlx::query_scalar(
-            &self.sql("SELECT COUNT(*) FROM project_members WHERE username=? AND role='owner'"),
-        )
-        .bind(username)
-        .fetch_one(&mut **tx)
-        .await?;
-        ensure!(count < MAX_PROJECTS, "个人创建的项目数已达上限");
-        sqlx::query(&self.sql(
-            "INSERT INTO accounts(username,role,password,must_change) VALUES(?,'project','-',0)",
-        ))
-        .bind(&owner)
-        .execute(&mut **tx)
-        .await?;
-        sqlx::query(&self.sql("INSERT INTO projects(id,owner,name,revision) VALUES(?,?,?,0)"))
-            .bind(&id)
+            ensure!(count < MAX_PROJECTS, "个人创建的项目数已达上限");
+            sqlx::query(&self.sql(
+                "INSERT INTO accounts(username,role,password,must_change) VALUES(?,'project','-',0)",
+            ))
             .bind(&owner)
-            .bind(name)
-            .execute(&mut **tx)
+            .execute(&mut *connection)
             .await?;
-        sqlx::query(
-            &self.sql("INSERT INTO project_members(project,username,role) VALUES(?,?,'owner')"),
-        )
-        .bind(&id)
-        .bind(username)
-        .execute(&mut **tx)
-        .await?;
+            sqlx::query(&self.sql("INSERT INTO projects(id,owner,name,revision) VALUES(?,?,?,0)"))
+                .bind(&id)
+                .bind(&owner)
+                .bind(name)
+                .execute(&mut *connection)
+                .await?;
+            sqlx::query(
+                &self.sql("INSERT INTO project_members(project,username,role) VALUES(?,?,'owner')"),
+            )
+            .bind(&id)
+            .bind(username)
+            .execute(&mut *connection)
+            .await?;
+        });
         tx.commit().await?;
         Ok(Project {
             id,
@@ -119,19 +144,23 @@ impl Database {
 
     async fn lock_project_owner(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         project: &str,
         actor: &str,
     ) -> Result<bool> {
-        Ok(sqlx::query(&self.sql(
+        let statement = self.sql(
             "UPDATE projects SET revision=revision+1 WHERE id=? AND EXISTS (\
              SELECT 1 FROM project_members m WHERE m.project=projects.id AND m.username=? AND m.role='owner')",
-        ))
-        .bind(project)
-        .bind(actor)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected() == 1)
+        );
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query(&statement)
+                .bind(project)
+                .bind(actor)
+                .execute(connection)
+                .await?
+                .rows_affected()
+                == 1
+        }))
     }
 }
 

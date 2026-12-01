@@ -1,10 +1,13 @@
 //! 按认证直连的访问标识维护累计水位，和中继分别归集
 
-use crate::{Backend, Database};
+use crate::{
+    Backend, Database,
+    repository::{NativeTransaction, native_transaction},
+};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Datelike, TimeZone};
 use chrono_tz::Asia::Shanghai;
-use sqlx::{Any, Execute, FromRow, QueryBuilder, Transaction};
+use sqlx::{FromRow, QueryBuilder};
 use uuid::Uuid;
 
 mod audit;
@@ -72,7 +75,7 @@ impl Database {
         transfer: &DirectTransfer<'_>,
         replay: Option<DirectReportGrant<'_>>,
     ) -> Result<()> {
-        let mut tx = self.begin_traffic_write().await?;
+        let mut tx = self.begin_native_traffic_write().await?;
         let statement = match self.backend {
             Backend::Mysql => {
                 "INSERT IGNORE INTO flow_direct_transfers(access_id,owner,device,started_at,bytes_up,bytes_down,finished) VALUES(?,?,?,?,0,0,0)"
@@ -81,26 +84,31 @@ impl Database {
                 "INSERT INTO flow_direct_transfers(access_id,owner,device,started_at,bytes_up,bytes_down,finished) VALUES(?,?,?,?,0,0,0) ON CONFLICT(access_id) DO NOTHING"
             }
         };
-        let inserted = sqlx::query(&self.sql(statement))
-            .bind(transfer.access_id.to_string())
-            .bind(transfer.owner)
-            .bind(transfer.provider)
-            .bind(transfer.started_at)
-            .execute(&mut **tx)
-            .await?;
-        if inserted.rows_affected() == 0 {
+        let inserted = native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql(statement))
+                .bind(transfer.access_id.to_string())
+                .bind(transfer.owner)
+                .bind(transfer.provider)
+                .bind(transfer.started_at)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        });
+        if inserted == 0 {
             return Ok(());
         }
         if let Some(grant) = replay {
-            sqlx::query(&self.sql(
-                "INSERT INTO flow_direct_report_grants(access_id,visitor,deadline,session_limit) VALUES(?,?,?,?)",
-            ))
-            .bind(transfer.access_id.to_string())
-            .bind(grant.visitor)
-            .bind(grant.deadline_ms)
-            .bind(grant.limit_ms)
-            .execute(&mut **tx)
-            .await?;
+            native_transaction!(&mut tx, connection, {
+                sqlx::query(&self.sql(
+                    "INSERT INTO flow_direct_report_grants(access_id,visitor,deadline,session_limit) VALUES(?,?,?,?)",
+                ))
+                .bind(transfer.access_id.to_string())
+                .bind(grant.visitor)
+                .bind(grant.deadline_ms)
+                .bind(grant.limit_ms)
+                .execute(connection)
+                .await?;
+            });
             if grant.provider_replay {
                 self.open_provider_replay(
                     &mut tx,
@@ -134,7 +142,7 @@ impl Database {
         down: i64,
         final_sample: bool,
     ) -> Result<()> {
-        let mut tx = self.begin_traffic_write().await?;
+        let mut tx = self.begin_native_traffic_write().await?;
         self.record_direct_sample(&mut tx, transfer, (sampled_at, up, down, final_sample))
             .await?;
         tx.commit().await?;
@@ -143,7 +151,7 @@ impl Database {
 
     async fn record_direct_sample(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         transfer: &DirectTransfer<'_>,
         (sampled_at, up, down, final_sample): (i64, i64, i64, bool),
     ) -> Result<()> {
@@ -156,12 +164,14 @@ impl Database {
                 "SELECT started_at,bytes_up,bytes_down,finished FROM flow_direct_transfers WHERE access_id=? AND owner=? AND device=? FOR UPDATE"
             }
         };
-        let row: Cursor = sqlx::query_as(&self.sql(select))
-            .bind(&id)
-            .bind(transfer.owner)
-            .bind(transfer.provider)
-            .fetch_one(&mut **tx)
-            .await?;
+        let row: Cursor = native_transaction!(tx, connection, {
+            sqlx::query_as(&self.sql(select))
+                .bind(&id)
+                .bind(transfer.owner)
+                .bind(transfer.provider)
+                .fetch_one(connection)
+                .await?
+        });
         ensure!(row.started_at == transfer.started_at, "直连流量会话不匹配");
         // 同一连接已收到更新累计值时，迟到的部分样本可直接确认。
         if !final_sample && up <= row.bytes_up && down <= row.bytes_down {
@@ -178,20 +188,23 @@ impl Database {
             up >= row.bytes_up && down >= row.bytes_down,
             "直连上报累计值回退"
         );
-        let changed = sqlx::query(&self.sql(
-            "UPDATE flow_direct_transfers SET bytes_up=?,bytes_down=?,finished=? WHERE access_id=? AND owner=? AND device=? AND bytes_up=? AND bytes_down=? AND finished=0",
-        ))
-        .bind(up)
-        .bind(down)
-        .bind(i64::from(final_sample))
-        .bind(&id)
-        .bind(transfer.owner)
-        .bind(transfer.provider)
-        .bind(row.bytes_up)
-        .bind(row.bytes_down)
-        .execute(&mut **tx)
-        .await?;
-        ensure!(changed.rows_affected() == 1, "直连流量上报存在并发写入");
+        let changed = native_transaction!(tx, connection, {
+            sqlx::query(&self.sql(
+                "UPDATE flow_direct_transfers SET bytes_up=?,bytes_down=?,finished=? WHERE access_id=? AND owner=? AND device=? AND bytes_up=? AND bytes_down=? AND finished=0",
+            ))
+            .bind(up)
+            .bind(down)
+            .bind(i64::from(final_sample))
+            .bind(&id)
+            .bind(transfer.owner)
+            .bind(transfer.provider)
+            .bind(row.bytes_up)
+            .bind(row.bytes_down)
+            .execute(connection)
+            .await?
+            .rows_affected()
+        });
+        ensure!(changed == 1, "直连流量上报存在并发写入");
         let delta = Delta {
             up: up - row.bytes_up,
             down: down - row.bytes_down,
@@ -210,32 +223,13 @@ impl Database {
 
     async fn add_direct(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         transfer: &DirectTransfer<'_>,
         at: i64,
         delta: Delta,
     ) -> Result<()> {
-        let buckets = self.flow_retention(tx).await?.retained(&flow_buckets(at)?);
-        let mut statement = QueryBuilder::<Any>::new(
-            "INSERT INTO flow_direct_history(period,owner,device,bucket,bytes_up,bytes_down,starts,finishes) ",
-        );
-        statement.push_values(
-            buckets.into_iter().flat_map(|(period, bucket)| {
-                ["", transfer.provider].map(|device| (period, bucket, device))
-            }),
-            |mut value, (period, bucket, device)| {
-                value
-                    .push_bind(period)
-                    .push_bind(transfer.owner)
-                    .push_bind(device)
-                    .push_bind(bucket);
-                value
-                    .push_bind(delta.up)
-                    .push_bind(delta.down)
-                    .push_bind(delta.starts)
-                    .push_bind(0_i64);
-            },
-        );
+        let cutoffs = self.flow_retention(tx).await?;
+        let buckets = cutoffs.retained(&flow_buckets(at)?);
         // 先截断本次增量再相加，避免多个不可信客户端长期重复上报造成聚合溢出。
         let suffix = match self.backend {
             Backend::Mysql => {
@@ -248,76 +242,67 @@ impl Database {
                 " ON CONFLICT(period,owner,device,bucket) DO UPDATE SET bytes_up=flow_direct_history.bytes_up+MIN(9223372036854775807-flow_direct_history.bytes_up,excluded.bytes_up),bytes_down=flow_direct_history.bytes_down+MIN(9223372036854775807-flow_direct_history.bytes_down,excluded.bytes_down),starts=flow_direct_history.starts+excluded.starts"
             }
         };
-        statement.push(suffix);
-        execute(&mut statement, self, &mut **tx).await?;
+        native_transaction!(tx, connection, {
+            let mut statement = QueryBuilder::new(
+                "INSERT INTO flow_direct_history(period,owner,device,bucket,bytes_up,bytes_down,starts,finishes) ",
+            );
+            statement.push_values(
+                buckets.iter().flat_map(|(period, bucket)| {
+                    ["", transfer.provider].map(|device| (*period, *bucket, device))
+                }),
+                |mut value, (period, bucket, device)| {
+                    value
+                        .push_bind(period)
+                        .push_bind(transfer.owner)
+                        .push_bind(device)
+                        .push_bind(bucket)
+                        .push_bind(delta.up)
+                        .push_bind(delta.down)
+                        .push_bind(delta.starts)
+                        .push_bind(0_i64);
+                },
+            );
+            statement.push(suffix).build().execute(connection).await?;
+        });
         Ok(())
     }
 
     async fn finish_direct(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         transfer: &DirectTransfer<'_>,
     ) -> Result<()> {
         // 结算只更新已有起始桶，避免重建已清理的历史。
-        let mut statement = QueryBuilder::<Any>::new(
-            "UPDATE flow_direct_history SET finishes=finishes+1 WHERE owner=",
-        );
-        statement
-            .push_bind(transfer.owner)
-            .push(" AND (device='' OR device=")
-            .push_bind(transfer.provider)
-            .push(") AND (");
-        for (index, (period, bucket)) in flow_buckets(transfer.started_at)?.into_iter().enumerate()
-        {
-            if index != 0 {
-                statement.push(" OR ");
-            }
+        let buckets = flow_buckets(transfer.started_at)?;
+        native_transaction!(tx, connection, {
+            let mut statement = QueryBuilder::new(
+                "UPDATE flow_direct_history SET finishes=finishes+1 WHERE owner=",
+            );
             statement
-                .push("(period=")
-                .push_bind(period)
-                .push(" AND bucket=")
-                .push_bind(bucket)
-                .push(")");
-        }
-        statement.push(")");
-        execute(&mut statement, self, &mut **tx).await?;
+                .push_bind(transfer.owner)
+                .push(" AND (device='' OR device=")
+                .push_bind(transfer.provider)
+                .push(") AND (");
+            let mut terms = statement.separated(" OR ");
+            for (period, bucket) in buckets {
+                terms
+                    .push("(period=")
+                    .push_bind_unseparated(period)
+                    .push_unseparated(" AND bucket=")
+                    .push_bind_unseparated(bucket)
+                    .push_unseparated(")");
+            }
+            terms.push_unseparated(")");
+            statement.build().execute(connection).await?;
+        });
         Ok(())
     }
 
     pub(super) async fn clean_direct_transfers(&self, cutoff: i64) -> Result<u64> {
-        let keys: Vec<String> = sqlx::query_scalar(&self.sql(
-            "SELECT access_id FROM flow_direct_transfers WHERE started_at<? ORDER BY started_at,access_id LIMIT 500",
-        ))
-        .bind(cutoff)
-        .fetch_all(self.read_pool())
-        .await?;
-        if keys.is_empty() {
-            return Ok(0);
-        }
-        let mut statement =
-            QueryBuilder::<Any>::new("DELETE FROM flow_direct_transfers WHERE access_id IN (");
-        let mut ids = statement.separated(",");
-        for id in &keys {
-            ids.push_bind(id);
-        }
-        ids.push_unseparated(")");
-        execute(&mut statement, self, &mut *self.traffic_connection().await?).await
+        self.clean_ids(
+            "DELETE FROM flow_direct_transfers WHERE access_id IN (",
+            "SELECT access_id FROM flow_direct_transfers WHERE started_at<? ORDER BY started_at,access_id LIMIT ?",
+            cutoff,
+        ).await
     }
-}
-
-async fn execute<'e>(
-    statement: &mut QueryBuilder<'_, Any>,
-    db: &Database,
-    executor: impl sqlx::Executor<'e, Database = Any>,
-) -> Result<u64> {
-    let adapted = db.adapt_sql(statement.sql()).into_owned();
-    let args = statement
-        .build()
-        .take_arguments()
-        .map_err(sqlx::Error::Encode)?
-        .context("缺少直连流量写入参数")?;
-    Ok(sqlx::query_with(&adapted, args)
-        .execute(executor)
-        .await?
-        .rows_affected())
 }

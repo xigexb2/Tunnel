@@ -1,9 +1,13 @@
 //! 共享安全材料按资源串行轮换，批次与外部阶段可在重启后继续
 
-use crate::{Database, write_queue::WriteTransaction};
+use crate::{
+    Database,
+    repository::{NativeTransaction, native_read, native_transaction, native_write},
+    write_queue::Lane,
+};
 use anyhow::Result;
 use serde::Serialize;
-use sqlx::{FromRow, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 pub const MANAGED_CA_RELOAD_REQUIRED: &str = "managed_ca_reload_required";
@@ -28,7 +32,7 @@ CREATE TABLE IF NOT EXISTS material_rotation_requests (
 );
 "#;
 
-#[derive(FromRow, Serialize)]
+#[derive(Serialize)]
 pub struct Operation {
     pub id: String,
     pub resource: String,
@@ -88,22 +92,25 @@ impl Database {
         candidate_digest: &str,
         reopen: bool,
     ) -> Result<bool> {
-        let mut tx = self.lock_notifications().await?;
-        let selected = sqlx::query(&self.sql(
-            "UPDATE managed_bootstrap SET material_digest=? WHERE id=1 AND installation_id=? \
+        let mut tx = self.lock_native_notifications().await?;
+        let selected = native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql(
+                "UPDATE managed_bootstrap SET material_digest=? WHERE id=1 AND installation_id=? \
              AND database_nonce=? AND material_digest=?",
-        ))
-        .bind(candidate_digest)
-        .bind(installation)
-        .bind(nonce)
-        .bind(current_digest)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected();
+            ))
+            .bind(candidate_digest)
+            .bind(installation)
+            .bind(nonce)
+            .bind(current_digest)
+            .execute(connection)
+            .await?
+            .rows_affected()
+        });
         if selected != 1 {
             return Ok(false);
         }
-        let recorded = sqlx::query(&self.sql(
+        let recorded = native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql(
             "UPDATE material_rotations SET status='waiting_external',target_generation=?,cursor_id=NULL, \
              result_code=?,revision=revision+1,updated_at=? \
              WHERE id=? AND revision=? AND status IN ('queued','preparing','verifying')",
@@ -111,7 +118,8 @@ impl Database {
         .bind(candidate_digest)
         .bind(if reopen { MANAGED_CA_RELOAD_REQUIRED } else { "managed_restart_required" })
         .bind(tunnel_pki::now()).bind(&operation.id).bind(operation.revision)
-        .execute(&mut **tx).await?.rows_affected();
+        .execute(connection).await?.rows_affected()
+        });
         if recorded != 1 {
             return Ok(false);
         }
@@ -125,7 +133,7 @@ impl Database {
         request: Request<'_>,
         active_generation: &str,
     ) -> Result<Option<String>> {
-        let mut tx = self.lock_notifications().await?;
+        let mut tx = self.lock_native_notifications().await?;
         if let Some(existing) = self
             .material_operation_by_request(&mut tx, &request)
             .await?
@@ -139,13 +147,15 @@ impl Database {
         if request.expected_generation != active_generation {
             return Ok(None);
         }
-        let active: Option<Operation> = sqlx::query_as(&self.sql(
-            "SELECT * FROM material_rotations WHERE resource=? AND status IN \
+        let active: Option<Operation> = native_transaction!(&mut tx, connection, {
+            sqlx::query_as(&self.sql(
+                "SELECT * FROM material_rotations WHERE resource=? AND status IN \
              ('queued','preparing','verifying','waiting_external') ORDER BY updated_at,id LIMIT 1",
-        ))
-        .bind(request.resource)
-        .fetch_optional(&mut **tx)
-        .await?;
+            ))
+            .bind(request.resource)
+            .fetch_optional(connection)
+            .await?
+        });
         if let Some(existing) = active {
             if existing.action != request.action
                 || existing.expected_generation != request.expected_generation
@@ -158,14 +168,16 @@ impl Database {
             return Ok(Some(existing.id));
         }
         let id = Uuid::new_v4().to_string();
-        sqlx::query(&self.sql(
+        native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql(
             "INSERT INTO material_rotations \
              (id,resource,action,actor,request_key,source,expected_generation,status,revision,updated_at,scanned,changed) \
              VALUES(?,?,?,?,?,?,?,'queued',1,?,0,0)",
         ))
         .bind(&id).bind(request.resource).bind(request.action).bind(request.actor)
         .bind(request.request_key).bind(request.source).bind(request.expected_generation)
-        .bind(tunnel_pki::now()).execute(&mut **tx).await?;
+        .bind(tunnel_pki::now()).execute(connection).await?;
+        });
         self.bind_material_request(&mut tx, &request, &id).await?;
         tx.commit().await?;
         Ok(Some(id))
@@ -173,66 +185,74 @@ impl Database {
 
     async fn material_operation_by_request(
         &self,
-        tx: &mut WriteTransaction,
+        tx: &mut NativeTransaction,
         request: &Request<'_>,
     ) -> Result<Option<Operation>> {
-        let operation = sqlx::query_as(&self.sql(
-            "SELECT o.* FROM material_rotation_requests r JOIN material_rotations o \
+        let operation = native_transaction!(tx, connection, {
+            sqlx::query_as(&self.sql(
+                "SELECT o.* FROM material_rotation_requests r JOIN material_rotations o \
              ON o.id=r.operation_id WHERE r.resource=? AND r.actor=? AND r.request_key=?",
-        ))
-        .bind(request.resource)
-        .bind(request.actor)
-        .bind(request.request_key)
-        .fetch_optional(&mut ***tx)
-        .await?;
+            ))
+            .bind(request.resource)
+            .bind(request.actor)
+            .bind(request.request_key)
+            .fetch_optional(connection)
+            .await?
+        });
         if operation.is_some() {
             return Ok(operation);
         }
         // 升级前的原始请求键仍绑定历史操作，兼容恢复的旧记录。
-        Ok(sqlx::query_as(&self.sql(
-            "SELECT * FROM material_rotations WHERE resource=? AND actor=? AND request_key=?",
-        ))
-        .bind(request.resource)
-        .bind(request.actor)
-        .bind(request.request_key)
-        .fetch_optional(&mut ***tx)
-        .await?)
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query_as(&self.sql(
+                "SELECT * FROM material_rotations WHERE resource=? AND actor=? AND request_key=?",
+            ))
+            .bind(request.resource)
+            .bind(request.actor)
+            .bind(request.request_key)
+            .fetch_optional(connection)
+            .await?
+        }))
     }
 
     async fn bind_material_request(
         &self,
-        tx: &mut WriteTransaction,
+        tx: &mut NativeTransaction,
         request: &Request<'_>,
         id: &str,
     ) -> Result<()> {
-        sqlx::query(&self.sql(
-            "INSERT INTO material_rotation_requests(resource,actor,request_key,operation_id) \
+        native_transaction!(tx, connection, {
+            sqlx::query(&self.sql(
+                "INSERT INTO material_rotation_requests(resource,actor,request_key,operation_id) \
              VALUES(?,?,?,?)",
-        ))
-        .bind(request.resource)
-        .bind(request.actor)
-        .bind(request.request_key)
-        .bind(id)
-        .execute(&mut ***tx)
-        .await?;
+            ))
+            .bind(request.resource)
+            .bind(request.actor)
+            .bind(request.request_key)
+            .bind(id)
+            .execute(connection)
+            .await?;
+        });
         Ok(())
     }
 
     pub async fn material_rotations(&self) -> Result<Vec<Operation>> {
-        Ok(sqlx::query_as(
-            "SELECT * FROM material_rotations ORDER BY updated_at DESC,id DESC LIMIT 32",
-        )
-        .fetch_all(self.read_pool())
-        .await?)
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(
+                "SELECT * FROM material_rotations ORDER BY updated_at DESC,id DESC LIMIT 32",
+            )
+            .fetch_all(pool)
+            .await?
+        }))
     }
 
     pub async fn material_rotation(&self, id: &str) -> Result<Option<Operation>> {
-        Ok(
+        Ok(native_read!(self, pool, {
             sqlx::query_as(&self.sql("SELECT * FROM material_rotations WHERE id=?"))
                 .bind(id)
-                .fetch_optional(self.read_pool())
-                .await?,
-        )
+                .fetch_optional(pool)
+                .await?
+        }))
     }
 
     /// 用同一版本条件协调后台开始准备和管理员取消，避免取消后发布候选。
@@ -241,28 +261,32 @@ impl Database {
         operation: &Operation,
         next: &str,
     ) -> Result<bool> {
-        let changed = sqlx::query(&self.sql(
-            "UPDATE material_rotations SET status=?,revision=revision+1,updated_at=? \
+        let changed = native_write!(self, Lane::Management, connection, {
+            Ok(sqlx::query(&self.sql(
+                "UPDATE material_rotations SET status=?,revision=revision+1,updated_at=? \
              WHERE id=? AND revision=? AND status='queued'",
-        ))
-        .bind(next)
-        .bind(tunnel_pki::now())
-        .bind(&operation.id)
-        .bind(operation.revision)
-        .execute(&mut *self.write_connection().await?)
-        .await?
-        .rows_affected();
+            ))
+            .bind(next)
+            .bind(tunnel_pki::now())
+            .bind(&operation.id)
+            .bind(operation.revision)
+            .execute(connection)
+            .await?
+            .rows_affected())
+        })?;
         Ok(changed == 1)
     }
 
     pub async fn current_material_rotation(&self, resource: &str) -> Result<Option<Operation>> {
-        let operation: Option<Operation> = sqlx::query_as(&self.sql(
-            "SELECT * FROM material_rotations WHERE resource=? AND status IN \
+        let operation: Option<Operation> = native_read!(self, pool, {
+            sqlx::query_as(&self.sql(
+                "SELECT * FROM material_rotations WHERE resource=? AND status IN \
              ('queued','preparing','verifying','waiting_external') ORDER BY updated_at,id LIMIT 1",
-        ))
-        .bind(resource)
-        .fetch_optional(self.read_pool())
-        .await?;
+            ))
+            .bind(resource)
+            .fetch_optional(pool)
+            .await?
+        });
         let Some(mut operation) = operation else {
             return Ok(None);
         };
@@ -281,7 +305,7 @@ impl Database {
 
     /// 撤旧检查覆盖仍有效的活动证书与可用于持钥确认的证书，包括离线设备
     pub async fn active_certificate_chains(&self, after: &str) -> Result<Vec<(String, String)>> {
-        let rows = sqlx::query(&self.sql(
+        let statement = self.sql(
             "SELECT c.fingerprint,c.chain FROM certificates c LEFT JOIN device_identities i ON i.device=c.device \
              WHERE c.fingerprint>? AND c.expires>? AND (i.device IS NULL OR i.fingerprint=c.fingerprint \
              OR EXISTS(SELECT 1 FROM device_rotation_operations o WHERE o.device=c.device \
@@ -289,11 +313,22 @@ impl Database {
              AND o.status IN ('verifying','needs_attention'))) \
              AND NOT EXISTS (SELECT 1 FROM device_revocations r WHERE r.device=c.device) \
              ORDER BY c.fingerprint LIMIT 64",
-        ))
-        .bind(after).bind(tunnel_pki::now()).fetch_all(self.read_pool()).await?;
-        rows.iter()
-            .map(|row| Ok((row.try_get("fingerprint")?, crate::row::utf8(row, "chain")?)))
-            .collect()
+        );
+        Ok(native_read!(self, pool, {
+            sqlx::query(&statement)
+                .bind(after)
+                .bind(tunnel_pki::now())
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|row| {
+                    Ok((
+                        row.try_get_unchecked("fingerprint")?,
+                        row.try_get_unchecked("chain")?,
+                    ))
+                })
+                .collect::<sqlx::Result<_>>()?
+        }))
     }
 
     /// 过期视图无法覆盖新的执行阶段
@@ -302,7 +337,8 @@ impl Database {
         operation: &Operation,
         progress: Progress<'_>,
     ) -> Result<bool> {
-        let changed = sqlx::query(&self.sql(
+        let changed = native_write!(self, Lane::Management, connection, {
+            Ok(sqlx::query(&self.sql(
             "UPDATE material_rotations SET status=?,target_generation=COALESCE(?,target_generation), \
              cursor_id=?,scanned=scanned+?,changed=changed+?,result_code=?,revision=revision+1,updated_at=? \
              WHERE id=? AND revision=?",
@@ -310,7 +346,8 @@ impl Database {
         .bind(progress.status).bind(progress.target).bind(progress.cursor)
         .bind(progress.scanned).bind(progress.changed).bind(progress.code)
         .bind(tunnel_pki::now()).bind(&operation.id).bind(operation.revision)
-        .execute(&mut *self.write_connection().await?).await?.rows_affected();
+        .execute(connection).await?.rows_affected())
+        })?;
         Ok(changed == 1)
     }
 }

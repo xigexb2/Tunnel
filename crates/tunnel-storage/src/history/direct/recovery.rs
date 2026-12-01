@@ -1,8 +1,9 @@
 //! 原访问设备可通过正式控制连接补报直连累计样本。
 
 use super::DirectTransfer;
-use crate::Database;
+use crate::{Database, repository::native_transaction};
 use anyhow::Result;
+use sqlx::Row;
 use uuid::Uuid;
 
 pub(crate) const SCHEMA: &str = r#"
@@ -22,18 +23,28 @@ impl Database {
         now_ms: i64,
         (up, down, final_sample): (i64, i64, bool),
     ) -> Result<bool> {
-        let mut tx = self.begin_traffic_write().await?;
-        let row: Option<(String, String, i64, i64)> = sqlx::query_as(&self.sql(
-            concat!(
-                "SELECT t.owner,t.device,t.started_at,g.session_limit FROM flow_direct_transfers t JOIN flow_direct_report_grants g ",
-                "ON t.access_id=g.access_id WHERE g.access_id=? AND g.visitor=? AND g.deadline>?"
-            ),
-        ))
-        .bind(access_id.to_string())
-        .bind(visitor)
-        .bind(now_ms)
-        .fetch_optional(&mut **tx)
-        .await?;
+        let mut tx = self.begin_native_traffic_write().await?;
+        let query = self.sql(concat!(
+            "SELECT t.owner,t.device,t.started_at,g.session_limit FROM flow_direct_transfers t JOIN flow_direct_report_grants g ",
+            "ON t.access_id=g.access_id WHERE g.access_id=? AND g.visitor=? AND g.deadline>?"
+        ));
+        let row: Option<(String, String, i64, i64)> = native_transaction!(&mut tx, connection, {
+            sqlx::query(&query)
+                .bind(access_id.to_string())
+                .bind(visitor)
+                .bind(now_ms)
+                .fetch_optional(connection)
+                .await?
+                .map(|row| -> sqlx::Result<_> {
+                    Ok((
+                        row.try_get_unchecked(0)?,
+                        row.try_get_unchecked(1)?,
+                        row.try_get(2)?,
+                        row.try_get(3)?,
+                    ))
+                })
+                .transpose()?
+        });
         let Some((owner, provider, started_at, limit)) = row else {
             return Ok(false);
         };

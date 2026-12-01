@@ -1,9 +1,9 @@
 //! 解除停用映射的端口占用，启用映射通过独立登记表保证唯一。
 
 use super::catalog::Catalog;
-use crate::{Backend, mappings, row};
+use super::connection::{MigrationSession, RuntimeConnection};
+use crate::{Backend, mappings};
 use anyhow::{Context, Result, ensure};
-use sqlx::{AnyConnection, Row};
 
 pub(super) const SQL_VERSION: i64 = 18;
 pub(super) const DDL: &str = "CREATE TABLE IF NOT EXISTS native_routes (
@@ -49,7 +49,7 @@ const POSTGRES_INDEX: &str = "SELECT CAST(idx.relname AS TEXT) AS name,
     AND ((a.attname='kind' AND b.attname='port') OR (a.attname='port' AND b.attname='kind'))";
 
 async fn former_unique(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationSession<'_>,
     backend: Backend,
 ) -> Result<Option<(String, String)>> {
     let query = match backend {
@@ -57,20 +57,15 @@ async fn former_unique(
         Backend::Postgres => POSTGRES_INDEX,
         Backend::Mysql => MYSQL_INDEX,
     };
-    let rows = sqlx::query(query).fetch_all(connection).await?;
+    let rows = connection.fetch_all(query, &[]).await?;
     ensure!(rows.len() <= 1, "原生映射存在多个历史端口唯一约束");
     rows.first()
-        .map(|entry| {
-            Ok((
-                row::utf8(entry, "name")?,
-                row::utf8(entry, "constraint_name")?,
-            ))
-        })
+        .map(|entry| Ok((entry.required_text(0)?, entry.required_text(1)?)))
         .transpose()
 }
 
 pub(super) async fn inspect(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationSession<'_>,
     backend: Backend,
     catalog: &Catalog,
     applied: usize,
@@ -95,13 +90,16 @@ pub(super) async fn inspect(
 }
 
 pub(super) async fn apply(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationSession<'_>,
     backend: Backend,
     catalog: &Catalog,
 ) -> Result<()> {
     catalog.validate(DDL, true)?;
-    let invalid = sqlx::query("SELECT owner FROM native_routes WHERE enabled NOT IN (0,1) LIMIT 1")
-        .fetch_optional(&mut *connection)
+    let invalid = connection
+        .fetch_optional(
+            "SELECT owner FROM native_routes WHERE enabled NOT IN (0,1) LIMIT 1",
+            &[],
+        )
         .await?;
     ensure!(invalid.is_none(), "原生映射存在无效启用状态");
     if let Some((index, constraint)) = former_unique(connection, backend).await? {
@@ -116,46 +114,47 @@ pub(super) async fn apply(
                         constraint.replace('"', "\"\""),
                     )
                 };
-                sqlx::query(&statement).execute(&mut *connection).await?;
+                connection.statement(&statement).await?;
             }
             Backend::Mysql => {
                 let quote = char::from(96);
                 let quoted = index.replace(quote, &format!("{quote}{quote}"));
                 let statement =
                     format!("ALTER TABLE native_routes DROP INDEX {quote}{quoted}{quote}");
-                sqlx::query(&statement).execute(&mut *connection).await?;
+                connection.statement(&statement).await?;
             }
         }
     }
     if !catalog.contains(CLAIMS) {
         let schema = mappings::native_ports::SCHEMA.trim().trim_end_matches(';');
         let statement = super::ledger::dialect_ddl(backend, schema);
-        sqlx::query(&statement).execute(&mut *connection).await?;
+        connection.statement(&statement).await?;
     }
-    sqlx::query(
+    connection.statement(
         "INSERT INTO native_port_claims(kind,port,owner,path)
          SELECT n.kind,n.port,n.owner,n.path FROM native_routes n WHERE n.enabled=1
          AND NOT EXISTS(SELECT 1 FROM native_port_claims c WHERE c.owner=n.owner AND c.path=n.path)",
     )
-    .execute(&mut *connection)
     .await?;
     validate_claims(connection).await
 }
 
-async fn validate_claims(connection: &mut AnyConnection) -> Result<()> {
-    let stray = sqlx::query(
-        "SELECT c.port FROM native_port_claims c LEFT JOIN native_routes n
+async fn validate_claims(connection: &mut MigrationSession<'_>) -> Result<()> {
+    let stray = connection
+        .fetch_optional(
+            "SELECT c.port FROM native_port_claims c LEFT JOIN native_routes n
          ON n.owner=c.owner AND n.path=c.path
          WHERE n.path IS NULL OR n.enabled<>1 OR n.kind<>c.kind OR n.port<>c.port LIMIT 1",
-    )
-    .fetch_optional(&mut *connection)
-    .await?;
-    let missing = sqlx::query(
-        "SELECT n.path FROM native_routes n LEFT JOIN native_port_claims c
+            &[],
+        )
+        .await?;
+    let missing = connection
+        .fetch_optional(
+            "SELECT n.path FROM native_routes n LEFT JOIN native_port_claims c
          ON c.owner=n.owner AND c.path=n.path WHERE n.enabled=1 AND c.path IS NULL LIMIT 1",
-    )
-    .fetch_optional(&mut *connection)
-    .await?;
+            &[],
+        )
+        .await?;
     ensure!(
         stray.is_none() && missing.is_none(),
         "原生映射和端口登记状态不匹配"
@@ -164,7 +163,7 @@ async fn validate_claims(connection: &mut AnyConnection) -> Result<()> {
 }
 
 pub(super) async fn sqlite_foreign_keys(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationSession<'_>,
     enabled: bool,
 ) -> Result<()> {
     let statement = if enabled {
@@ -172,11 +171,11 @@ pub(super) async fn sqlite_foreign_keys(
     } else {
         "PRAGMA foreign_keys=OFF"
     };
-    sqlx::query(statement).execute(&mut *connection).await?;
-    let actual: i64 = sqlx::query("PRAGMA foreign_keys")
-        .fetch_one(connection)
+    connection.statement(statement).await?;
+    let actual = connection
+        .fetch_one("PRAGMA foreign_keys", &[])
         .await?
-        .try_get(0)?;
+        .required_number(0)?;
     ensure!(
         actual == i64::from(enabled),
         "无法设置 SQLite 迁移连接外键开关"
@@ -184,40 +183,37 @@ pub(super) async fn sqlite_foreign_keys(
     Ok(())
 }
 
-async fn rebuild_sqlite(connection: &mut AnyConnection) -> Result<()> {
-    let unexpected = sqlx::query(
-        "SELECT name FROM sqlite_schema WHERE tbl_name='native_routes'
+async fn rebuild_sqlite(connection: &mut MigrationSession<'_>) -> Result<()> {
+    let unexpected = connection
+        .fetch_optional(
+            "SELECT name FROM sqlite_schema WHERE tbl_name='native_routes'
          AND type IN ('index','trigger') AND sql IS NOT NULL LIMIT 1",
-    )
-    .fetch_optional(&mut *connection)
-    .await?;
+            &[],
+        )
+        .await?;
     ensure!(
         unexpected.is_none(),
         "原生映射存在外部索引或触发器，无法安全升级"
     );
     let create = DDL.replacen("IF NOT EXISTS native_routes", "native_routes_v18", 1);
-    sqlx::query(&create).execute(&mut *connection).await?;
+    connection.statement(&create).await?;
     let copy =
         format!("INSERT INTO native_routes_v18({FIELDS}) SELECT {FIELDS} FROM native_routes");
-    let copied = sqlx::query(&copy)
-        .execute(&mut *connection)
+    let copied = connection.execute(&copy, &[]).await?;
+    let expected = connection
+        .fetch_one("SELECT COUNT(*) FROM native_routes", &[])
         .await?
-        .rows_affected();
-    let expected: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM native_routes")
-        .fetch_one(&mut *connection)
-        .await?;
+        .required_number(0)?;
     ensure!(
         u64::try_from(expected)? == copied,
         "复制 SQLite 原生映射记录不完整"
     );
-    sqlx::query("DROP TABLE native_routes")
-        .execute(&mut *connection)
+    connection.statement("DROP TABLE native_routes").await?;
+    connection
+        .statement("ALTER TABLE native_routes_v18 RENAME TO native_routes")
         .await?;
-    sqlx::query("ALTER TABLE native_routes_v18 RENAME TO native_routes")
-        .execute(&mut *connection)
-        .await?;
-    let invalid = sqlx::query("PRAGMA foreign_key_check")
-        .fetch_optional(connection)
+    let invalid = connection
+        .fetch_optional("PRAGMA foreign_key_check", &[])
         .await
         .context("核对 SQLite 外键失败")?;
     ensure!(invalid.is_none(), "SQLite 原生端口升级后的外键校验失败");

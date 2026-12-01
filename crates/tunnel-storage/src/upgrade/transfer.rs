@@ -4,12 +4,12 @@ pub(super) mod ownership;
 mod rows;
 
 use super::{
-    CONNECTION_TIMEOUT, catalog::Catalog, configure_migration, configure_session, fence, ledger,
-    sqlite_journal_mode,
+    catalog::Catalog,
+    connection::{MigrationConnection, RuntimeConnection, configure_migration},
+    fence, ledger,
 };
 use crate::Backend;
 use anyhow::{Context, Result, ensure};
-use sqlx::{AnyConnection, Connection, any::AnyConnectOptions};
 use std::path::Path;
 
 pub(crate) use ownership::{SCHEMA, ensure_startable};
@@ -31,7 +31,7 @@ pub struct Outcome {
 }
 
 struct LockedDatabase {
-    connection: AnyConnection,
+    connection: MigrationConnection,
     backend: Backend,
     _sqlite_locks: Option<fence::SqliteLocks>,
 }
@@ -46,19 +46,18 @@ pub async fn cutover(
         std::mem::discriminant(&source.backend) != std::mem::discriminant(&destination.backend),
         "跨库迁移需要不同的数据库引擎"
     );
-    sqlx::any::install_default_drivers();
     let mut source = LockedDatabase::open(source, false)
         .await
         .context("锁定源库失败")?;
     let mut target = LockedDatabase::open(destination, !abort)
         .await
         .context("锁定目标库失败")?;
-    let source_state = ownership::load(&mut source.connection, source.backend).await?;
-    let target_state = ownership::load(&mut target.connection, target.backend).await?;
-    let tables = rows::plan(&mut source.connection, source.backend).await?;
+    let source_state = ownership::load(&mut source.connection.session(), source.backend).await?;
+    let target_state = ownership::load(&mut target.connection.session(), target.backend).await?;
+    let tables = rows::plan(&mut source.connection.session(), source.backend).await?;
     if !target_state.incoming_complete {
         // 中断后目标数据应已一起回滚。预检仍防止覆盖越过应用围栏写入的数据
-        rows::require_empty(&mut target.connection, target.backend, &tables).await?;
+        rows::require_empty(&mut target.connection.session(), target.backend, &tables).await?;
     }
     if abort {
         let id = ownership::abort(&mut source, &source_state, &mut target, &target_state).await?;
@@ -83,26 +82,33 @@ pub async fn cutover(
     let source_backend = source.backend;
     let target_backend = target.backend;
     if matches!(source_backend, Backend::Mysql) {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut source.connection)
+        source
+            .connection
+            .statement("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .await?;
     }
-    let mut read = source.connection.begin().await?;
+    let mut read = source.connection.begin(false).await?;
     if matches!(source_backend, Backend::Postgres) {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *read)
+        read.session()
+            .statement("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await?;
     }
-    let mut write = target.connection.begin().await?;
+    let mut write = target.connection.begin(false).await?;
     let mut copied_rows = 0_u64;
     for table in &tables {
-        let count = rows::copy(table, source_backend, &mut read, target_backend, &mut write)
-            .await
-            .with_context(|| format!("迁移表 [{}] 失败", table.name()))?;
+        let count = rows::copy(
+            table,
+            source_backend,
+            &mut read.session(),
+            target_backend,
+            &mut write.session(),
+        )
+        .await
+        .with_context(|| format!("迁移表 [{}] 失败", table.name()))?;
         copied_rows = copied_rows.checked_add(count).context("迁移行数超出范围")?;
     }
     read.commit().await.context("结束源库一致性快照失败")?;
-    ownership::finish(&mut write, target_backend, &prepared).await?;
+    ownership::finish(&mut write.session(), target_backend, &prepared).await?;
     write
         .commit()
         .await
@@ -117,23 +123,17 @@ pub async fn cutover(
 
 impl LockedDatabase {
     async fn open(endpoint: Endpoint<'_>, initialize: bool) -> Result<Self> {
-        let options: AnyConnectOptions = endpoint.url.parse().context("数据库连接参数无效")?;
         let sqlite = match (endpoint.sqlite_dir, endpoint.backend) {
             (Some(dir), Backend::Sqlite) => Some(fence::SqliteLocks::open(dir).await?),
             (None, Backend::Postgres | Backend::Mysql) => None,
             _ => anyhow::bail!("数据库类型与本地数据目录不匹配"),
         };
-        let mut connection =
-            tokio::time::timeout(CONNECTION_TIMEOUT, AnyConnection::connect_with(&options))
-                .await
-                .context("连接数据库超时")?
-                .context("连接数据库失败")?;
-        configure_session(&mut connection, endpoint.backend).await?;
+        let mut connection = MigrationConnection::connect(endpoint.url, endpoint.backend).await?;
         fence::lock_migration_gate(&mut connection, endpoint.backend).await?;
         let version = ledger::inspect(&mut connection, endpoint.backend).await?;
         if !version.complete() {
             ensure!(initialize, "请先将数据库升级到当前版本并完成停机");
-            let catalog = Catalog::read(&mut connection, endpoint.backend).await?;
+            let catalog = Catalog::read(&mut connection.session(), endpoint.backend).await?;
             let known = ledger::installed_statements()
                 .map(|statement| super::catalog::table_definition(statement).map(|(name, _)| name))
                 .collect::<Result<std::collections::BTreeSet<_>>>()?;
@@ -142,14 +142,15 @@ impl LockedDatabase {
                 .filter(|name| !ledger::is_internal_table(name))
             {
                 ensure!(known.contains(table), "目标数据库含未登记的表 [{table}]");
-                rows::require_table_empty(&mut connection, endpoint.backend, table).await?;
+                rows::require_table_empty(&mut connection.session(), endpoint.backend, table)
+                    .await?;
             }
         }
         configure_migration(&mut connection, endpoint.backend).await?;
         fence::lock_schema(&mut connection, endpoint.backend, sqlite.as_ref()).await?;
         if sqlite.is_some() {
             ensure!(
-                sqlite_journal_mode(&mut connection, true).await? == "wal",
+                connection.sqlite_journal_mode(true).await? == "wal",
                 "SQLite 未能启用 WAL"
             );
         }

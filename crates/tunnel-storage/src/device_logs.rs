@@ -1,9 +1,12 @@
 //! 每台设备保留固定数量的运行日志，批次提交与重放确认共用一个事务。
 
-use crate::{Backend, Database, row};
+use crate::{
+    Backend, Database,
+    repository::{NativeTransaction, native_read, native_transaction},
+};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use sqlx::{Any, FromRow, Row, Transaction, any::AnyRow};
+use sqlx::Row;
 use tunnel_protocol::device_logs::{MAX_BATCH, Record};
 use uuid::Uuid;
 
@@ -42,19 +45,6 @@ pub struct DeviceLog {
     pub dropped: i64,
 }
 
-impl FromRow<'_, AnyRow> for DeviceLog {
-    fn from_row(value: &AnyRow) -> sqlx::Result<Self> {
-        Ok(Self {
-            cursor: value.try_get("log_cursor")?,
-            happened_at: value.try_get("happened_at")?,
-            occurred_at: value.try_get("occurred_at")?,
-            event: row::utf8(value, "event")?,
-            level: row::utf8(value, "log_level")?,
-            dropped: value.try_get("dropped")?,
-        })
-    }
-}
-
 #[derive(Serialize)]
 pub struct DeviceLogsPage {
     pub items: Vec<DeviceLog>,
@@ -81,7 +71,7 @@ impl Database {
                 && records.iter().all(|record| record.occurred_at >= 0),
             "设备日志批次格式无效"
         );
-        let mut tx = self.begin_traffic_write().await?;
+        let mut tx = self.begin_native_traffic_write().await?;
         let lock = match self.backend {
             Backend::Mysql => {
                 "INSERT INTO device_log_heads(device,latest_cursor) VALUES(?,0) \
@@ -92,28 +82,33 @@ impl Database {
                 ON CONFLICT(device) DO UPDATE SET latest_cursor=device_log_heads.latest_cursor"
             }
         };
-        sqlx::query(&self.sql(lock))
-            .bind(device)
-            .execute(&mut **tx)
-            .await?;
         let batch_id = batch_id.to_string();
-        let received = sqlx::query_scalar::<_, i64>(
-            &self.sql("SELECT end_cursor FROM device_log_batches WHERE device=? AND batch_id=?"),
-        )
-        .bind(device)
-        .bind(&batch_id)
-        .fetch_optional(&mut **tx)
-        .await?;
+        let received = native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql(lock))
+                .bind(device)
+                .execute(&mut *connection)
+                .await?;
+            sqlx::query_scalar::<_, i64>(
+                &self
+                    .sql("SELECT end_cursor FROM device_log_batches WHERE device=? AND batch_id=?"),
+            )
+            .bind(device)
+            .bind(&batch_id)
+            .fetch_optional(connection)
+            .await?
+        });
         if received.is_some() {
             tx.commit().await?;
             return Ok(());
         }
-        let cursor = sqlx::query_scalar::<_, i64>(
-            &self.sql("SELECT latest_cursor FROM device_log_heads WHERE device=?"),
-        )
-        .bind(device)
-        .fetch_one(&mut **tx)
-        .await?;
+        let cursor = native_transaction!(&mut tx, connection, {
+            sqlx::query_scalar::<_, i64>(
+                &self.sql("SELECT latest_cursor FROM device_log_heads WHERE device=?"),
+            )
+            .bind(device)
+            .fetch_one(connection)
+            .await?
+        });
         let mut rows = Vec::with_capacity(records.len() + 1);
         if dropped > 0 {
             rows.push((
@@ -136,18 +131,20 @@ impl Database {
             .ok_or_else(|| anyhow::anyhow!("设备日志游标耗尽"))?;
         let insert = self.sql("INSERT INTO device_log_rows \
             (device,log_cursor,happened_at,occurred_at,event,log_level,dropped) VALUES(?,?,?,?,?,?,?)");
-        for (cursor, (occurred_at, event, level, dropped)) in (cursor + 1..=end).zip(rows) {
-            sqlx::query(&insert)
-                .bind(device)
-                .bind(cursor)
-                .bind(now)
-                .bind(occurred_at)
-                .bind(event)
-                .bind(level)
-                .bind(dropped)
-                .execute(&mut **tx)
-                .await?;
-        }
+        native_transaction!(&mut tx, connection, {
+            for (cursor, (occurred_at, event, level, dropped)) in (cursor + 1..=end).zip(rows) {
+                sqlx::query(&insert)
+                    .bind(device)
+                    .bind(cursor)
+                    .bind(now)
+                    .bind(occurred_at)
+                    .bind(event)
+                    .bind(level)
+                    .bind(dropped)
+                    .execute(&mut *connection)
+                    .await?;
+            }
+        });
         self.finish_device_logs(&mut tx, device, &batch_id, end)
             .await?;
         tx.commit().await?;
@@ -156,38 +153,42 @@ impl Database {
 
     async fn finish_device_logs(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         device: &str,
         batch_id: &str,
         end: i64,
     ) -> Result<()> {
-        sqlx::query(
-            &self.sql("INSERT INTO device_log_batches(device,batch_id,end_cursor) VALUES(?,?,?)"),
-        )
-        .bind(device)
-        .bind(batch_id)
-        .bind(end)
-        .execute(&mut **tx)
-        .await?;
-        sqlx::query(&self.sql("UPDATE device_log_heads SET latest_cursor=? WHERE device=?"))
-            .bind(end)
+        native_transaction!(tx, connection, {
+            sqlx::query(
+                &self.sql(
+                    "INSERT INTO device_log_batches(device,batch_id,end_cursor) VALUES(?,?,?)",
+                ),
+            )
             .bind(device)
-            .execute(&mut **tx)
+            .bind(batch_id)
+            .bind(end)
+            .execute(&mut *connection)
             .await?;
-        if end > RETAINED_ROWS {
-            let threshold = end - RETAINED_ROWS;
-            for statement in [
-                "DELETE FROM device_log_rows WHERE device=? AND log_cursor<=?",
-                "DELETE FROM device_log_batches WHERE device=? AND end_cursor<=?",
-            ] {
-                sqlx::query(&self.sql(statement))
-                    .bind(device)
-                    .bind(threshold)
-                    .execute(&mut **tx)
-                    .await?;
+            sqlx::query(&self.sql("UPDATE device_log_heads SET latest_cursor=? WHERE device=?"))
+                .bind(end)
+                .bind(device)
+                .execute(&mut *connection)
+                .await?;
+            if end > RETAINED_ROWS {
+                let threshold = end - RETAINED_ROWS;
+                for statement in [
+                    "DELETE FROM device_log_rows WHERE device=? AND log_cursor<=?",
+                    "DELETE FROM device_log_batches WHERE device=? AND end_cursor<=?",
+                ] {
+                    sqlx::query(&self.sql(statement))
+                        .bind(device)
+                        .bind(threshold)
+                        .execute(&mut *connection)
+                        .await?;
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     pub async fn device_logs_page(
@@ -221,18 +222,36 @@ impl Database {
              FROM retained r LEFT JOIN device_log_heads h ON h.device=?
              LEFT JOIN window_page p ON 1=1 ORDER BY p.log_cursor {order}"
         );
-        let rows = sqlx::query(&self.adapt_sql(&statement))
-            .bind(device)
-            .bind(device)
-            .bind(boundary)
-            .bind(limit + 1)
-            .bind(device)
-            .fetch_all(self.read_pool())
-            .await?;
-        let window = rows.first().context("设备日志查询未返回保留窗口")?;
-        let oldest_cursor: i64 = window.try_get("oldest_cursor")?;
-        let latest_cursor: i64 = window.try_get("latest_cursor")?;
-        let retained_dropped = window.try_get("retained_dropped")?;
+        let query = self.adapt_sql(&statement);
+        let (oldest_cursor, latest_cursor, retained_dropped, mut items) =
+            native_read!(self, pool, {
+                let rows = sqlx::query(&query)
+                    .bind(device)
+                    .bind(device)
+                    .bind(boundary)
+                    .bind(limit + 1)
+                    .bind(device)
+                    .fetch_all(pool)
+                    .await?;
+                let window = rows.first().context("设备日志查询未返回保留窗口")?;
+                let oldest_cursor: i64 = window.try_get("oldest_cursor")?;
+                let latest_cursor: i64 = window.try_get("latest_cursor")?;
+                let retained_dropped = window.try_get("retained_dropped")?;
+                let mut items = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    if let Some(cursor) = row.try_get::<Option<i64>, _>("log_cursor")? {
+                        items.push(DeviceLog {
+                            cursor,
+                            happened_at: row.try_get("happened_at")?,
+                            occurred_at: row.try_get("occurred_at")?,
+                            event: row.try_get_unchecked("event")?,
+                            level: row.try_get_unchecked("log_level")?,
+                            dropped: row.try_get("dropped")?,
+                        });
+                    }
+                }
+                (oldest_cursor, latest_cursor, retained_dropped, items)
+            });
         let pruned_since_after = after.map_or(0, |cursor| {
             let expired_through = if oldest_cursor > 0 {
                 oldest_cursor - 1
@@ -241,12 +260,6 @@ impl Database {
             };
             expired_through.saturating_sub(cursor).max(0)
         });
-        let mut items = Vec::with_capacity(rows.len());
-        for row in &rows {
-            if row.try_get::<Option<i64>, _>("log_cursor")?.is_some() {
-                items.push(DeviceLog::from_row(row)?);
-            }
-        }
         let has_more = items.len() > limit as usize;
         items.truncate(limit as usize);
         Ok(DeviceLogsPage {

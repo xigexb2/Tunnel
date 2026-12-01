@@ -1,7 +1,7 @@
 //! 已配置的监听和前端入口由设备控制连接按租户重新读取。
 
 use super::xtcp_retry::read_policy;
-use crate::{Database, row};
+use crate::{Database, repository::native_read};
 use anyhow::{Context, Result, ensure};
 use futures_util::TryStreamExt;
 use sqlx::Row;
@@ -41,39 +41,41 @@ impl Database {
                AND (g.visitor IS NULL OR (g.revoked=0 AND g.starts_at<=? AND g.expires_at>?)) \
              ORDER BY r.enabled DESC,a.path",
         );
-        let mut rows = sqlx::query(&sql)
-            .bind(owner)
-            .bind(device)
-            .bind(i64::from(!draining.is_empty()))
-            .bind(now)
-            .bind(now)
-            .fetch(self.read_pool());
         let mut routes = Vec::new();
-        while let Some(value) = rows.try_next().await? {
-            let path = row::utf8(&value, "path")?;
-            let enabled = value.try_get::<i64, _>("route_enabled")? != 0;
-            if !enabled && !draining.contains(&path) {
-                continue;
+        native_read!(self, pool, {
+            let mut rows = sqlx::query(&sql)
+                .bind(owner)
+                .bind(device)
+                .bind(i64::from(!draining.is_empty()))
+                .bind(now)
+                .bind(now)
+                .fetch(pool);
+            while let Some(value) = rows.try_next().await? {
+                let path: String = value.try_get_unchecked("path")?;
+                let enabled = value.try_get::<i64, _>("route_enabled")? != 0;
+                if !enabled && !draining.contains(&path) {
+                    continue;
+                }
+                if routes.len() >= MAX_ROUTES {
+                    ensure!(!enabled, "设备访问者监听超过配置上限");
+                    break;
+                }
+                let kind = Kind::from_name(value.try_get_unchecked("kind")?)
+                    .context("访问者映射业务类型无效")?;
+                let listen: String = value.try_get_unchecked("listen_addr")?;
+                routes.push(Route {
+                    path,
+                    listen: listen.parse()?,
+                    kind,
+                    gateway_endpoint: value.try_get_unchecked("endpoint")?,
+                    xtcp_retry: if xtcp_retry && kind == Kind::Xtcp {
+                        read_policy(&value)?
+                    } else {
+                        None
+                    },
+                });
             }
-            if routes.len() >= MAX_ROUTES {
-                ensure!(!enabled, "设备访问者监听超过配置上限");
-                break;
-            }
-            let kind =
-                Kind::from_name(&row::utf8(&value, "kind")?).context("访问者映射业务类型无效")?;
-            let listen: String = value.try_get("listen_addr")?;
-            routes.push(Route {
-                path,
-                listen: listen.parse()?,
-                kind,
-                gateway_endpoint: row::utf8(&value, "endpoint")?,
-                xtcp_retry: if xtcp_retry && kind == Kind::Xtcp {
-                    read_policy(&value)?
-                } else {
-                    None
-                },
-            });
-        }
+        });
         routes.sort_unstable_by(|left, right| left.path.cmp(&right.path));
         Ok(routes)
     }

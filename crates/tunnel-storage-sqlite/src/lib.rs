@@ -8,7 +8,6 @@ use tunnel_storage::Database;
 
 pub async fn open(dir: &Path) -> Result<Database> {
     let (url, dir) = location(dir).await?;
-    sqlx::any::install_default_drivers();
     Database::open_sqlite(&url, &dir).await
 }
 

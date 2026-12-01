@@ -1,7 +1,7 @@
 //! 在同一事务内将源安全组的全部绑定切换到目标组。
 
 use super::{AccessPolicy, SecurityChange, catalog::impact};
-use crate::Database;
+use crate::{Database, repository::native_transaction};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use uuid::Uuid;
@@ -17,41 +17,35 @@ impl Database {
     ) -> Result<SecurityChange<(Vec<String>, AccessPolicy)>> {
         ensure!(source_id != target_id, "源安全组与目标安全组相同");
         // 组编辑、停用、单条换绑与入口删除共享账号行锁。
-        let mut tx = self.begin_security_write(owner).await?;
-        let Some(source) = self
-            .read_security_group(&mut **tx, owner, source_id)
-            .await?
-        else {
+        let mut tx = self.begin_native_security_write(owner).await?;
+        let Some(source) = self.read_security_group(&mut tx, owner, source_id).await? else {
             return Ok(SecurityChange::Missing);
         };
-        let paths = self
-            .security_group_paths(&mut **tx, owner, source_id)
-            .await?;
+        let paths = self.security_group_paths(&mut tx, owner, source_id).await?;
         let current = impact(&source, paths)?;
         if current.revision != source_revision || current.paths.is_empty() {
             return Ok(SecurityChange::Conflict(current));
         }
-        let Some(target) = self
-            .read_security_group(&mut **tx, owner, target_id)
-            .await?
-        else {
+        let Some(target) = self.read_security_group(&mut tx, owner, target_id).await? else {
             return Ok(SecurityChange::Missing);
         };
         if !target.config.enabled || target.revision()? != target_revision {
             return Ok(SecurityChange::Conflict(current));
         }
         let access = AccessPolicy::compile(&target.config)?;
-        let changed =
-            sqlx::query(&self.sql(
-                "UPDATE ingress_security_bindings SET group_id=? WHERE owner=? AND group_id=?",
-            ))
-            .bind(target_id)
-            .bind(owner)
-            .bind(source_id)
-            .execute(&mut **tx)
-            .await?;
+        let statement = self
+            .sql("UPDATE ingress_security_bindings SET group_id=? WHERE owner=? AND group_id=?");
+        let changed = native_transaction!(&mut tx, connection, {
+            sqlx::query(&statement)
+                .bind(target_id)
+                .bind(owner)
+                .bind(source_id)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        });
         ensure!(
-            changed.rows_affected() == current.paths.len() as u64,
+            changed == current.paths.len() as u64,
             "安全组换绑数量与已确认的入口数量不同"
         );
         // 保留完整目标 UUID 和入口数，摘要在 64 位平台最多占用 48 字节。

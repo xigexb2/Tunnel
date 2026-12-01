@@ -1,8 +1,11 @@
 //! 在访问授权事务内存储 XTCP 的恢复探测策略。
 
-use crate::Database;
+use crate::{
+    Database,
+    repository::{NativeTransaction, native_transaction},
+};
 use anyhow::{Result, ensure};
-use sqlx::{Any, Row, Transaction, any::AnyRow};
+use sqlx::{ColumnIndex, Decode, Row, Type};
 use tunnel_protocol::managed_visitors::XtcpRetryPolicy;
 
 pub(crate) const SCHEMA: &str = r#"
@@ -18,7 +21,12 @@ CREATE TABLE IF NOT EXISTS managed_visitor_xtcp_retry (
 );
 "#;
 
-pub(super) fn read_policy(row: &AnyRow) -> Result<Option<XtcpRetryPolicy>, sqlx::Error> {
+pub(super) fn read_policy<R: Row>(row: &R) -> sqlx::Result<Option<XtcpRetryPolicy>>
+where
+    for<'r> &'r str: ColumnIndex<R>,
+    for<'r> i64: Decode<'r, R::Database> + Type<R::Database>,
+    for<'r> Option<i64>: Decode<'r, R::Database> + Type<R::Database>,
+{
     let Some(timeout) = row.try_get::<Option<i64>, _>("direct_timeout_ms")? else {
         return Ok(None);
     };
@@ -42,34 +50,34 @@ pub(super) fn read_policy(row: &AnyRow) -> Result<Option<XtcpRetryPolicy>, sqlx:
 impl Database {
     pub(super) async fn save_xtcp_retry(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         (owner, path, visitor): (&str, &str, &str),
         policy: Option<XtcpRetryPolicy>,
     ) -> Result<()> {
-        sqlx::query(
-            &self.sql(
-                "DELETE FROM managed_visitor_xtcp_retry WHERE owner=? AND path=? AND visitor=?",
-            ),
-        )
-        .bind(owner)
-        .bind(path)
-        .bind(visitor)
-        .execute(&mut **tx)
-        .await?;
-        if let Some(policy) = policy {
+        native_transaction!(tx, connection, {
             sqlx::query(&self.sql(
-                "INSERT INTO managed_visitor_xtcp_retry(owner,path,visitor,direct_timeout_ms,\
-                 min_retry_interval_seconds,max_retries_per_hour) VALUES(?,?,?,?,?,?)",
+                "DELETE FROM managed_visitor_xtcp_retry WHERE owner=? AND path=? AND visitor=?",
             ))
             .bind(owner)
             .bind(path)
             .bind(visitor)
-            .bind(i64::from(policy.direct_timeout_ms))
-            .bind(i64::from(policy.min_retry_interval_seconds))
-            .bind(i64::from(policy.max_retries_per_hour))
-            .execute(&mut **tx)
+            .execute(&mut *connection)
             .await?;
-        }
+            if let Some(policy) = policy {
+                sqlx::query(&self.sql(
+                    "INSERT INTO managed_visitor_xtcp_retry(owner,path,visitor,direct_timeout_ms,\
+                     min_retry_interval_seconds,max_retries_per_hour) VALUES(?,?,?,?,?,?)",
+                ))
+                .bind(owner)
+                .bind(path)
+                .bind(visitor)
+                .bind(i64::from(policy.direct_timeout_ms))
+                .bind(i64::from(policy.min_retry_interval_seconds))
+                .bind(i64::from(policy.max_retries_per_hour))
+                .execute(connection)
+                .await?;
+            }
+        });
         Ok(())
     }
 }

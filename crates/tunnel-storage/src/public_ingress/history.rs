@@ -4,9 +4,9 @@ use super::PublicRoute;
 use crate::{
     Database,
     configuration_history::{ConfigurationEvent, Operation, Phase, ResourceKind},
+    repository::{NativeTransaction, native_read},
 };
 use anyhow::Result;
-use sqlx::{Any, Transaction};
 use uuid::Uuid;
 
 pub struct PublicRouteChange {
@@ -42,19 +42,26 @@ impl PublicRouteChange {
 impl Database {
     pub(super) async fn persist_public_route(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         change: &PublicRouteChange,
     ) -> Result<()> {
-        self.append_configuration_event(tx, &change.operation(), Phase::Persisted, "", "saved")
-            .await
+        self.append_configuration_event_native(
+            tx,
+            &change.operation(),
+            Phase::Persisted,
+            "",
+            "saved",
+        )
+        .await
     }
 
     pub async fn pending_public_routes(&self) -> Result<Vec<ConfigurationEvent>> {
-        Ok(sqlx::query_as(&self.sql(
-            "SELECT e.* FROM configuration_events e WHERE e.kind='public_route' AND e.phase='persisted' \
+        let statement = "SELECT e.* FROM configuration_events e WHERE e.kind='public_route' AND e.phase='persisted' \
              AND NOT EXISTS (SELECT 1 FROM configuration_events finished WHERE finished.operation_id=e.operation_id \
              AND finished.owner=e.owner AND finished.phase IN ('platform_applied','failed','superseded')) \
-             ORDER BY e.happened_at,e.operation_id LIMIT 128",
-        )).fetch_all(self.read_pool()).await?)
+             ORDER BY e.happened_at,e.operation_id LIMIT 128";
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(statement).fetch_all(pool).await?
+        }))
     }
 }

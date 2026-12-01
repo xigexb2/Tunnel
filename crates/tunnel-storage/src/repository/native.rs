@@ -1,5 +1,19 @@
 //! 根据已配置的后端选择具体驱动，在 SQLite 上共用写入许可。
 
+use crate::{Backend, Database};
+
+impl Database {
+    /// 使用有符号整数返回计数，查询谓词中的外部参数仍须绑定。
+    pub(crate) fn native_count_sql(&self, predicate: &str) -> String {
+        let kind = match self.backend {
+            Backend::Mysql => "SIGNED",
+            _ => "BIGINT",
+        };
+        self.adapt_sql(&format!("SELECT CAST(COUNT(*) AS {kind}) {predicate}"))
+            .into_owned()
+    }
+}
+
 macro_rules! native_read {
     ($database:expr, $pool:ident, $operation:block) => {
         match $database.repository.read() {

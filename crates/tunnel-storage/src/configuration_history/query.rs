@@ -2,6 +2,7 @@
 
 use super::{ConfigurationEvent, Phase, ResourceKind};
 use crate::Database;
+use crate::repository::native_read;
 use anyhow::Result;
 use serde::Serialize;
 
@@ -61,22 +62,19 @@ impl Database {
         );
         let count = self.adapt_sql(&count);
         let select = self.adapt_sql(&select);
-        let mut total_query = sqlx::query_scalar::<_, i64>(&count);
-        let mut items_query = sqlx::query_as(&select);
-        for (_, value) in filters {
-            if let Some(value) = value {
+        let offset = (page - 1) * page_size;
+        let (total, items) = native_read!(self, pool, {
+            let mut total_query = sqlx::query_scalar::<_, i64>(&count);
+            let mut items_query = sqlx::query_as(&select);
+            for value in filters.into_iter().filter_map(|(_, value)| value) {
                 total_query = total_query.bind(value);
                 items_query = items_query.bind(value);
             }
-        }
-        let offset = (page - 1) * page_size;
-        let (total, items) = tokio::try_join!(
-            total_query.fetch_one(self.read_pool()),
-            items_query
-                .bind(page_size)
-                .bind(offset)
-                .fetch_all(self.read_pool()),
-        )?;
+            tokio::try_join!(
+                total_query.fetch_one(pool),
+                items_query.bind(page_size).bind(offset).fetch_all(pool),
+            )?
+        });
         Ok(HistoryPage {
             items,
             total,

@@ -3,8 +3,10 @@
 pub(crate) mod grants;
 
 use crate::Database;
+use crate::repository::{NativeTransaction, native_read, native_transaction, native_write};
+use crate::write_queue::Lane;
 use anyhow::Result;
-use sqlx::{Any, Transaction};
+use sqlx::Row;
 use subtle::ConstantTimeEq;
 use tunnel_pki as pki;
 use tunnel_protocol::valid_private_secret;
@@ -23,32 +25,38 @@ impl Database {
     /// 与映射创建共用一个事务，密钥原值只返回本次调用。
     pub(super) async fn insert_private_access(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         path: &str,
     ) -> Result<String> {
         let secret = pki::random_secret();
-        sqlx::query(&self.sql("INSERT INTO private_route_access(owner,path,digest) VALUES(?,?,?)"))
+        native_transaction!(tx, connection, {
+            sqlx::query(
+                &self.sql("INSERT INTO private_route_access(owner,path,digest) VALUES(?,?,?)"),
+            )
             .bind(owner)
             .bind(path)
             .bind(pki::fingerprint(secret.as_bytes()))
-            .execute(&mut **tx)
+            .execute(connection)
             .await?;
+        });
         Ok(secret)
     }
 
     /// 调用方持有映射写锁，提交后撤销旧会话。
     pub async fn rotate_private_access(&self, owner: &str, path: &str) -> Result<Option<String>> {
         let secret = pki::random_secret();
-        let count = sqlx::query(
-            &self.sql("UPDATE private_route_access SET digest=? WHERE owner=? AND path=?"),
-        )
-        .bind(pki::fingerprint(secret.as_bytes()))
-        .bind(owner)
-        .bind(path)
-        .execute(&mut *self.write_connection().await?)
-        .await?
-        .rows_affected();
+        let count = native_write!(self, Lane::Management, connection, {
+            Ok(sqlx::query(
+                &self.sql("UPDATE private_route_access SET digest=? WHERE owner=? AND path=?"),
+            )
+            .bind(pki::fingerprint(secret.as_bytes()))
+            .bind(owner)
+            .bind(path)
+            .execute(connection)
+            .await?
+            .rows_affected())
+        })?;
         Ok((count == 1).then_some(secret))
     }
 }
@@ -63,13 +71,15 @@ pub async fn authorize_private(
     if !valid_private_secret(secret) {
         return Ok(false);
     }
-    let digest: Option<String> = sqlx::query_scalar(
-        &db.sql("SELECT digest FROM private_route_access WHERE owner=? AND path=?"),
-    )
-    .bind(owner)
-    .bind(path)
-    .fetch_optional(db.read_pool())
-    .await?;
+    let statement = db.sql("SELECT digest FROM private_route_access WHERE owner=? AND path=?");
+    let digest: Option<String> = native_read!(db, pool, {
+        sqlx::query(&statement)
+            .bind(owner)
+            .bind(path)
+            .try_map(|row| Row::try_get_unchecked(&row, 0))
+            .fetch_optional(pool)
+            .await?
+    });
     let candidate = pki::fingerprint(secret.as_bytes());
     Ok(digest.is_some_and(|stored| bool::from(stored.as_bytes().ct_eq(candidate.as_bytes()))))
 }

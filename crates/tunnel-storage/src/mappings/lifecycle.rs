@@ -1,8 +1,9 @@
 //! 映射版本、提交决定与重试恢复共用同一条持久状态。
 
-use crate::{Database, Mapping, row};
+use crate::repository::{NativeTransaction, native_read, native_transaction};
+use crate::{Database, Mapping};
 use anyhow::{Result, ensure};
-use sqlx::{Any, FromRow, Row, Transaction, any::AnyRow};
+use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use tunnel_protocol::snapshot::Version;
 use uuid::Uuid;
 
@@ -62,63 +63,75 @@ pub struct MappingChange {
 
 const GET: &str = "SELECT * FROM mapping_config_changes WHERE owner=? AND path=?";
 
-impl FromRow<'_, AnyRow> for MappingChange {
-    fn from_row(value: &AnyRow) -> Result<Self, sqlx::Error> {
-        let phase = match row::utf8(value, "phase")?.as_str() {
-            "pending" => ChangePhase::Pending,
-            "committed" => ChangePhase::Committed,
-            "applied" => ChangePhase::Applied,
-            "failed" => ChangePhase::Failed,
-            _ => return Err(sqlx::Error::Protocol("映射配置状态无效".into())),
-        };
-        Ok(Self {
-            owner: row::utf8(value, "owner")?,
-            version: Version {
-                operation_id: Uuid::parse_str(&row::utf8(value, "operation_id")?)
-                    .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
-                revision: value.try_get("desired_revision")?,
-            },
-            applied_revision: value.try_get("applied_revision")?,
-            phase,
-            desired: serde_json::from_str(&row::utf8(value, "desired")?)
-                .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
-            detail: row::utf8(value, "detail")?,
-        })
-    }
+macro_rules! mapping_change_row {
+    ($driver_row:ty, $text:expr) => {
+        impl FromRow<'_, $driver_row> for MappingChange {
+            fn from_row(value: &$driver_row) -> Result<Self, sqlx::Error> {
+                let phase = match $text(value, "phase")?.as_str() {
+                    "pending" => ChangePhase::Pending,
+                    "committed" => ChangePhase::Committed,
+                    "applied" => ChangePhase::Applied,
+                    "failed" => ChangePhase::Failed,
+                    _ => return Err(sqlx::Error::Protocol("映射配置状态无效".into())),
+                };
+                Ok(Self {
+                    owner: $text(value, "owner")?,
+                    version: Version {
+                        operation_id: Uuid::parse_str(&$text(value, "operation_id")?)
+                            .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
+                        revision: value.try_get("desired_revision")?,
+                    },
+                    applied_revision: value.try_get("applied_revision")?,
+                    phase,
+                    desired: serde_json::from_str(&$text(value, "desired")?)
+                        .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
+                    detail: $text(value, "detail")?,
+                })
+            }
+        }
+    };
 }
+
+mapping_change_row!(SqliteRow, SqliteRow::try_get::<String, _>);
+mapping_change_row!(PgRow, PgRow::try_get::<String, _>);
+mapping_change_row!(MySqlRow, MySqlRow::try_get_unchecked::<String, _>);
 
 impl Database {
     pub async fn mapping_applied_revision(&self, owner: &str, path: &str) -> Result<i64> {
-        Ok(sqlx::query_scalar::<_, i64>(
-            &self.sql(
+        Ok(native_read!(self, pool, {
+            sqlx::query_scalar::<_, i64>(&self.sql(
                 "SELECT applied_revision FROM mapping_config_changes WHERE owner=? AND path=?",
-            ),
-        )
-        .bind(owner)
-        .bind(path)
-        .fetch_optional(self.read_pool())
-        .await?
+            ))
+            .bind(owner)
+            .bind(path)
+            .fetch_optional(pool)
+            .await?
+        })
         .unwrap_or_default())
     }
 
     pub async fn mapping_change(&self, owner: &str, path: &str) -> Result<Option<MappingChange>> {
-        Ok(sqlx::query_as(&self.sql(GET))
-            .bind(owner)
-            .bind(path)
-            .fetch_optional(self.read_pool())
-            .await?)
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(&self.sql(GET))
+                .bind(owner)
+                .bind(path)
+                .fetch_optional(pool)
+                .await?
+        }))
     }
 
     pub async fn mapping_changes(&self, owner: &str) -> Result<Vec<MappingChange>> {
-        Ok(sqlx::query_as(&self.sql(
-            "SELECT c.* FROM mapping_config_changes c WHERE c.owner=? AND \
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(&self.sql(
+                "SELECT c.* FROM mapping_config_changes c WHERE c.owner=? AND \
              (EXISTS(SELECT 1 FROM native_routes n WHERE n.owner=c.owner AND n.path=c.path) \
              OR EXISTS(SELECT 1 FROM account_routes a WHERE a.owner=c.owner AND a.path=c.path)) \
              ORDER BY c.path",
-        ))
-        .bind(owner)
-        .fetch_all(self.read_pool())
-        .await?)
+            ))
+            .bind(owner)
+            .fetch_all(pool)
+            .await?
+        }))
     }
 
     pub async fn mapping_change_by_id(
@@ -126,13 +139,15 @@ impl Database {
         owner: &str,
         id: Uuid,
     ) -> Result<Option<MappingChange>> {
-        Ok(sqlx::query_as(
-            &self.sql("SELECT * FROM mapping_config_changes WHERE owner=? AND operation_id=?"),
-        )
-        .bind(owner)
-        .bind(id.to_string())
-        .fetch_optional(self.read_pool())
-        .await?)
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(
+                &self.sql("SELECT * FROM mapping_config_changes WHERE owner=? AND operation_id=?"),
+            )
+            .bind(owner)
+            .bind(id.to_string())
+            .fetch_optional(pool)
+            .await?
+        }))
     }
 
     /// 调用方持有映射写锁。持久保存期望版本时不改变实际路由。
@@ -142,7 +157,7 @@ impl Database {
         expected: i64,
         desired: &Mapping,
     ) -> Result<Option<MappingChange>> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         let change = self
             .queue_mapping_change_in(&mut tx, owner, Some(expected), desired, "update")
             .await?;
@@ -151,13 +166,15 @@ impl Database {
     }
 
     pub async fn due_mapping_changes(&self) -> Result<Vec<MappingChange>> {
-        Ok(sqlx::query_as(&self.sql(
-            "SELECT * FROM mapping_config_changes WHERE phase IN ('pending','committed') \
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(&self.sql(
+                "SELECT * FROM mapping_config_changes WHERE phase IN ('pending','committed') \
              AND attempt_at<=? ORDER BY attempt_at,operation_id LIMIT 8",
-        ))
-        .bind(tunnel_pki::now())
-        .fetch_all(self.read_pool())
-        .await?)
+            ))
+            .bind(tunnel_pki::now())
+            .fetch_all(pool)
+            .await?
+        }))
     }
 
     pub async fn set_mapping_change_phase(
@@ -169,21 +186,24 @@ impl Database {
         detail: &str,
         session: &str,
     ) -> Result<bool> {
-        let mut tx = self.begin_write().await?;
-        let updated = sqlx::query(&self.sql(
-            "UPDATE mapping_config_changes SET phase=?,attempt_at=?,detail=? \
+        let mut tx = self.begin_native_write().await?;
+        let updated = native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql(
+                "UPDATE mapping_config_changes SET phase=?,attempt_at=?,detail=? \
              WHERE owner=? AND path=? AND operation_id=? AND phase=?",
-        ))
-        .bind(phase.name())
-        .bind(tunnel_pki::now().saturating_add(retry_after))
-        .bind(detail)
-        .bind(&change.owner)
-        .bind(&change.desired.path)
-        .bind(change.version.operation_id.to_string())
-        .bind(from.name())
-        .execute(&mut **tx)
-        .await?;
-        if updated.rows_affected() != 1 {
+            ))
+            .bind(phase.name())
+            .bind(tunnel_pki::now().saturating_add(retry_after))
+            .bind(detail)
+            .bind(&change.owner)
+            .bind(&change.desired.path)
+            .bind(change.version.operation_id.to_string())
+            .bind(from.name())
+            .execute(connection)
+            .await?
+            .rows_affected()
+        });
+        if updated != 1 {
             return Ok(false);
         }
         if from != phase {
@@ -210,18 +230,22 @@ impl Database {
         previous: &Mapping,
         session: &str,
     ) -> Result<()> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         let desired = &change.desired;
-        let changed = sqlx::query(&self.sql(
-            "UPDATE mapping_config_changes SET phase='applied',applied_revision=desired_revision,detail='' \
+        let statement = self.sql(
+            "UPDATE mapping_config_changes SET phase='applied',applied_revision=desired_revision,detail=''
              WHERE owner=? AND path=? AND operation_id=? AND phase='committed'",
-        ))
-        .bind(&change.owner)
-        .bind(&desired.path)
-        .bind(change.version.operation_id.to_string())
-        .execute(&mut **tx)
-        .await?;
-        ensure!(changed.rows_affected() == 1, "映射配置操作已变化");
+        );
+        let changed = native_transaction!(&mut tx, connection, {
+            sqlx::query(&statement)
+                .bind(&change.owner)
+                .bind(&desired.path)
+                .bind(change.version.operation_id.to_string())
+                .execute(connection)
+                .await?
+                .rows_affected()
+        });
+        ensure!(changed == 1, "映射配置操作已变化");
         self.save_mapping_baseline(&mut tx, change, previous)
             .await?;
         if previous != desired {
@@ -254,42 +278,48 @@ impl Database {
 
     pub(super) async fn mapping_change_in(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         path: &str,
     ) -> Result<Option<MappingChange>> {
-        Ok(sqlx::query_as(&self.sql(GET))
-            .bind(owner)
-            .bind(path)
-            .fetch_optional(&mut **tx)
-            .await?)
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query_as(&self.sql(GET))
+                .bind(owner)
+                .bind(path)
+                .fetch_optional(connection)
+                .await?
+        }))
     }
 
     async fn write_mapping_change(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         change: &MappingChange,
     ) -> Result<()> {
-        sqlx::query(&self.sql("DELETE FROM mapping_config_changes WHERE owner=? AND path=?"))
+        native_transaction!(tx, connection, {
+            sqlx::query(&self.sql("DELETE FROM mapping_config_changes WHERE owner=? AND path=?"))
+                .bind(&change.owner)
+                .bind(&change.desired.path)
+                .execute(connection)
+                .await?;
+        });
+        native_transaction!(tx, connection, {
+            sqlx::query(&self.sql(
+                "INSERT INTO mapping_config_changes(owner,path,operation_id,desired_revision, \
+             applied_revision,phase,desired,attempt_at,detail) VALUES(?,?,?,?,?,?,?,?,?)",
+            ))
             .bind(&change.owner)
             .bind(&change.desired.path)
-            .execute(&mut **tx)
+            .bind(change.version.operation_id.to_string())
+            .bind(change.version.revision)
+            .bind(change.applied_revision)
+            .bind(change.phase.name())
+            .bind(serde_json::to_string(&change.desired)?)
+            .bind(tunnel_pki::now())
+            .bind(&change.detail)
+            .execute(connection)
             .await?;
-        sqlx::query(&self.sql(
-            "INSERT INTO mapping_config_changes(owner,path,operation_id,desired_revision, \
-             applied_revision,phase,desired,attempt_at,detail) VALUES(?,?,?,?,?,?,?,?,?)",
-        ))
-        .bind(&change.owner)
-        .bind(&change.desired.path)
-        .bind(change.version.operation_id.to_string())
-        .bind(change.version.revision)
-        .bind(change.applied_revision)
-        .bind(change.phase.name())
-        .bind(serde_json::to_string(&change.desired)?)
-        .bind(tunnel_pki::now())
-        .bind(&change.detail)
-        .execute(&mut **tx)
-        .await?;
+        });
         Ok(())
     }
 }

@@ -2,11 +2,11 @@
 
 use crate::{
     Backend, Database,
-    repository::{native_read, native_write},
+    repository::{NativeTransaction, native_read, native_transaction, native_write},
     write_queue::Lane,
 };
 use anyhow::Result;
-use sqlx::{Any, FromRow, Row, Transaction, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
+use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use tunnel_protocol::bandwidth::{BandwidthLimits, DeviceBandwidthLimits};
 
 pub(super) const SCHEMA: &str = r#"
@@ -212,15 +212,18 @@ impl Database {
 
     pub(crate) async fn remove_mapping_bandwidth(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         path: &str,
     ) -> Result<()> {
-        sqlx::query(&self.sql("DELETE FROM mapping_bandwidth WHERE owner=? AND path=?"))
-            .bind(owner)
-            .bind(path)
-            .execute(&mut **tx)
-            .await?;
+        let statement = self.sql("DELETE FROM mapping_bandwidth WHERE owner=? AND path=?");
+        native_transaction!(tx, connection, {
+            sqlx::query(&statement)
+                .bind(owner)
+                .bind(path)
+                .execute(connection)
+                .await?;
+        });
         Ok(())
     }
 }

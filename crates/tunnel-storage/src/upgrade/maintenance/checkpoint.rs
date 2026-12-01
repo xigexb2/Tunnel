@@ -1,8 +1,8 @@
 //! 定期执行 SQLite 被动检查点，并在写入路径之外报告 WAL 积压。
 
-use crate::Database;
+use crate::{Database, repository::NativePool};
 use anyhow::{Context, Result, ensure};
-use sqlx::{AnyConnection, Row, sqlite::SqliteConnectOptions};
+use sqlx::{Row, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
     future,
     path::{Path, PathBuf},
@@ -159,7 +159,10 @@ impl Database {
             else {
                 return Sweep::Skipped;
             };
-            let Some(mut connection) = self.pool.try_acquire() else {
+            let NativePool::Sqlite(pool) = self.repository.write() else {
+                return Sweep::Skipped;
+            };
+            let Some(mut connection) = pool.try_acquire() else {
                 return Sweep::Skipped;
             };
             checkpoint_pages(&mut connection).await
@@ -176,7 +179,7 @@ impl Database {
     }
 }
 
-async fn checkpoint_pages(connection: &mut AnyConnection) -> Result<Option<(u64, u64)>> {
+async fn checkpoint_pages(connection: &mut SqliteConnection) -> Result<Option<(u64, u64)>> {
     let result = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
         .fetch_one(connection)
         .await?;

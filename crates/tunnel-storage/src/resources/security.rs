@@ -7,10 +7,10 @@ mod replacement;
 pub use bindings::BindingChange;
 pub use catalog::{SecurityChange, SecurityGroupImpact};
 
-use crate::{PublicKind, row};
+use crate::PublicKind;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, Row, any::AnyRow};
+use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use tunnel_protocol::{Kind, PrivateKind};
 
@@ -34,8 +34,8 @@ impl AccessAction {
         }
     }
 
-    fn read(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        match row.try_get::<String, _>("default_action")?.as_str() {
+    fn read(value: &str) -> Result<Self, sqlx::Error> {
+        match value {
             "allow" => Ok(Self::Allow),
             "deny" => Ok(Self::Deny),
             _ => Err(sqlx::Error::Protocol("安全组动作无效".into())),
@@ -130,28 +130,42 @@ impl SecurityGroup {
     }
 }
 
-impl FromRow<'_, AnyRow> for SecurityGroup {
-    fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        let raw = row::utf8(row, "rules")?;
-        if raw.len() > MAX_RULES_JSON_BYTES {
-            return Err(sqlx::Error::Protocol("安全组规则超过存储上限".into()));
+macro_rules! security_group_row {
+    ($driver_row:ty, $text:ident) => {
+        impl FromRow<'_, $driver_row> for SecurityGroup {
+            fn from_row(row: &$driver_row) -> Result<Self, sqlx::Error> {
+                let id: Option<String> = row.$text("id")?;
+                let id = id.ok_or_else(|| sqlx::Error::Protocol("绑定的安全组不存在".into()))?;
+                let raw: String = row.$text("rules")?;
+                if raw.len() > MAX_RULES_JSON_BYTES {
+                    return Err(sqlx::Error::Protocol("安全组规则超过存储上限".into()));
+                }
+                let rules =
+                    serde_json::from_str(&raw).map_err(|source| sqlx::Error::ColumnDecode {
+                        index: "rules".into(),
+                        source: Box::new(source),
+                    })?;
+                Ok(Self {
+                    id,
+                    config: SecurityGroupInput {
+                        name: row.$text("name")?,
+                        description: row.$text("description")?,
+                        enabled: row.try_get::<i64, _>("enabled")? != 0,
+                        default_action: AccessAction::read(
+                            &row.$text::<String, _>("default_action")?,
+                        )?,
+                        rules,
+                    },
+                })
+            }
         }
-        let rules = serde_json::from_str(&raw).map_err(|source| sqlx::Error::ColumnDecode {
-            index: "rules".into(),
-            source: Box::new(source),
-        })?;
-        Ok(Self {
-            id: row.try_get("id")?,
-            config: SecurityGroupInput {
-                name: row.try_get("name")?,
-                description: row.try_get("description")?,
-                enabled: row.try_get::<i64, _>("enabled")? != 0,
-                default_action: AccessAction::read(row)?,
-                rules,
-            },
-        })
-    }
+    };
 }
+
+security_group_row!(SqliteRow, try_get);
+security_group_row!(PgRow, try_get);
+// MySQL 为二进制排序规则的字符列设置标记，仍需执行 UTF-8 校验。
+security_group_row!(MySqlRow, try_get_unchecked);
 
 #[derive(Clone, Copy)]
 enum Network {

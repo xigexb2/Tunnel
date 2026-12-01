@@ -1,7 +1,7 @@
 //! 告警去抖、代次切换及事务内投递展开
 
-use super::{queue::QueueRequest, *};
-use sqlx::Row;
+use super::{native::query_for, queue::QueueRequest, *};
+use sqlx::{FromRow, Row};
 use uuid::Uuid;
 
 const MAX_ALERTS_PER_RULE: i64 = 1000;
@@ -10,8 +10,10 @@ mod suppression;
 
 impl Database {
     pub async fn alert_instances(&self, owner: &str, limit: i64) -> Result<Vec<AlertInstance>> {
-        Ok(sqlx::query_as(&self.sql("SELECT * FROM notification_alerts WHERE owner=? ORDER BY changed_at DESC,id DESC LIMIT ?"))
-            .bind(owner).bind(limit.clamp(1,500)).fetch_all(self.read_pool()).await?)
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(&self.sql("SELECT * FROM notification_alerts WHERE owner=? ORDER BY changed_at DESC,id DESC LIMIT ?"))
+            .bind(owner).bind(limit.clamp(1,500)).fetch_all(pool).await?
+        }))
     }
 
     pub async fn observe_alert(
@@ -37,7 +39,7 @@ impl Database {
         observation: &AlertObservation,
         metric: Option<u64>,
     ) -> Result<()> {
-        let mut tx = self.lock_notifications().await?;
+        let mut tx = self.lock_native_notifications().await?;
         self.apply_alert_tx(&mut tx, rule, observation, metric)
             .await?;
         tx.commit().await?;
@@ -46,7 +48,7 @@ impl Database {
 
     pub(super) async fn apply_alert_tx(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         rule: &AlertRule,
         observation: &AlertObservation,
         metric: Option<u64>,
@@ -60,7 +62,8 @@ impl Database {
         {
             return Ok(());
         }
-        let current: Option<i64> = sqlx::query_scalar(&self.sql(
+        let current: Option<i64> = native_transaction!(tx, connection, {
+            sqlx::query_scalar(&self.sql(
             "SELECT r.revision FROM notification_rules r JOIN accounts a ON a.username=r.owner
              LEFT JOIN account_access_state s ON s.owner=r.owner
              WHERE r.owner=? AND r.id=? AND r.revision=? AND r.enabled=1 AND a.must_change=0
@@ -70,30 +73,41 @@ impl Database {
         .bind(&rule.id)
         .bind(rule.revision)
         .bind(i64::from(RulePolicy::is_admin_event(&rule.event_type)))
-        .fetch_optional(&mut **tx)
-        .await?;
+        .fetch_optional(connection)
+        .await?
+        });
         if current.is_none() {
             return Ok(());
         }
-        let existing = sqlx::query(
-            &self.sql("SELECT * FROM notification_alerts WHERE rule_id=? AND resource=?"),
-        )
-        .bind(&rule.id)
-        .bind(&observation.resource)
-        .fetch_optional(&mut **tx)
-        .await?;
-        let prior = existing.as_ref().map(AlertInstance::from_row).transpose()?;
+        let existing = native_transaction!(tx, connection, {
+            query_for(
+                &mut *connection,
+                &self.sql("SELECT * FROM notification_alerts WHERE rule_id=? AND resource=?"),
+            )
+            .bind(&rule.id)
+            .bind(&observation.resource)
+            .try_map(|row| {
+                Ok((
+                    AlertInstance::from_row(&row)?,
+                    row.try_get::<i64, _>("rule_revision")?,
+                    row.try_get::<Option<i64>, _>("recovery_since")?,
+                ))
+            })
+            .fetch_optional(connection)
+            .await?
+        });
+        let (prior, behind, recovery_since) = match existing {
+            Some((alert, revision, recovery_since)) => {
+                (Some(alert), revision != rule.revision, recovery_since)
+            }
+            None => (None, false, None),
+        };
         if prior
             .as_ref()
             .is_some_and(|alert| observation.at < alert.last_observed_at)
         {
             return Ok(());
         }
-        let prior_rule_revision = existing
-            .as_ref()
-            .map(|row| row.try_get::<i64, _>("rule_revision"))
-            .transpose()?;
-        let behind = prior_rule_revision.is_some_and(|revision| revision != rule.revision);
         let interrupted = prior.as_ref().is_some_and(|alert| {
             observation
                 .continuous_since
@@ -114,11 +128,6 @@ impl Database {
             (Some(value), Some(policy)) => value >= policy.trigger,
             _ => observation.active,
         };
-        let recovery_since = existing
-            .as_ref()
-            .map(|row| row.try_get::<Option<i64>, _>("recovery_since"))
-            .transpose()?
-            .flatten();
         let Some(change) = progress(
             rule,
             observation,
@@ -128,9 +137,11 @@ impl Database {
             interrupted,
         ) else {
             if behind {
-                sqlx::query(&self.sql("UPDATE notification_alerts SET status='resolved',rule_revision=?,revision=revision+1,changed_at=?,last_observed_at=?,recovery_since=NULL WHERE rule_id=? AND resource=?"))
+                native_transaction!(tx, connection, {
+                    sqlx::query(&self.sql("UPDATE notification_alerts SET status='resolved',rule_revision=?,revision=revision+1,changed_at=?,last_observed_at=?,recovery_since=NULL WHERE rule_id=? AND resource=?"))
                     .bind(rule.revision).bind(observation.at).bind(observation.at).bind(&rule.id).bind(&observation.resource)
-                    .execute(&mut **tx).await?;
+                    .execute(connection).await?;
+                });
                 if let Some(alert) = &prior {
                     self.suppress_superseded_deliveries(
                         tx,
@@ -151,30 +162,36 @@ impl Database {
                 || (interrupted && change.status == "pending");
             let revision = alert.revision + i64::from(transitioned);
             let changed_at = if transitioned { at } else { alert.changed_at };
-            sqlx::query(&self.sql("UPDATE notification_alerts SET rule_revision=?,event_type=?,severity=?,status=?,revision=?,last_observed_at=?,changed_at=?,recovery_since=? WHERE id=?"))
+            native_transaction!(tx, connection, {
+                sqlx::query(&self.sql("UPDATE notification_alerts SET rule_revision=?,event_type=?,severity=?,status=?,revision=?,last_observed_at=?,changed_at=?,recovery_since=? WHERE id=?"))
                 .bind(rule.revision).bind(&rule.event_type).bind(&rule.severity).bind(change.status)
                 .bind(revision).bind(at).bind(changed_at).bind(change.recovery_since).bind(&alert.id)
-                .execute(&mut **tx).await?;
+                .execute(connection).await?;
+            });
             if transitioned {
                 self.suppress_superseded_deliveries(tx, &alert.id, revision, at)
                     .await?;
             }
             (alert.id, revision)
         } else {
-            let count: i64 = sqlx::query_scalar(
-                &self.sql("SELECT COUNT(*) FROM notification_alerts WHERE rule_id=?"),
-            )
-            .bind(&rule.id)
-            .fetch_one(&mut **tx)
-            .await?;
+            let count: i64 = native_transaction!(tx, connection, {
+                sqlx::query_scalar(
+                    &self.sql("SELECT COUNT(*) FROM notification_alerts WHERE rule_id=?"),
+                )
+                .bind(&rule.id)
+                .fetch_one(connection)
+                .await?
+            });
             if count >= MAX_ALERTS_PER_RULE {
                 return Ok(());
             }
             let id = Uuid::new_v4().to_string();
-            sqlx::query(&self.sql("INSERT INTO notification_alerts (id,owner,rule_id,rule_revision,resource,event_type,severity,status,revision,last_observed_at,changed_at,recovery_since,suppressed) VALUES(?,?,?,?,?,?,?,?,1,?,?,NULL,0)"))
+            native_transaction!(tx, connection, {
+                sqlx::query(&self.sql("INSERT INTO notification_alerts (id,owner,rule_id,rule_revision,resource,event_type,severity,status,revision,last_observed_at,changed_at,recovery_since,suppressed) VALUES(?,?,?,?,?,?,?,?,1,?,?,NULL,0)"))
                 .bind(&id).bind(&rule.owner).bind(&rule.id).bind(rule.revision).bind(&observation.resource)
                 .bind(&rule.event_type).bind(&rule.severity).bind(change.status).bind(at).bind(at)
-                .execute(&mut **tx).await?;
+                .execute(connection).await?;
+            });
             (id, 1)
         };
         if let Some(source) = change.source {
@@ -193,11 +210,7 @@ impl Database {
         Ok(())
     }
 
-    async fn expand_alert(
-        &self,
-        tx: &mut Transaction<'_, Any>,
-        event: AlertEvent<'_>,
-    ) -> Result<()> {
+    async fn expand_alert(&self, tx: &mut NativeTransaction, event: AlertEvent<'_>) -> Result<()> {
         let AlertEvent {
             id,
             revision,
@@ -205,11 +218,13 @@ impl Database {
             rule,
             observation,
         } = event;
-        let channels: Vec<NotificationChannel> = sqlx::query_as(&self.sql(
+        let channels: Vec<NotificationChannel> = native_transaction!(tx, connection, {
+            sqlx::query_as(&self.sql(
             "SELECT c.* FROM notification_channels c JOIN notification_rule_channels rc ON rc.channel_id=c.id AND rc.owner=c.owner
              WHERE rc.rule_id=? AND rc.owner=? ORDER BY c.id LIMIT 8",
         ))
-        .bind(&rule.id).bind(&rule.owner).fetch_all(&mut **tx).await?;
+        .bind(&rule.id).bind(&rule.owner).fetch_all(connection).await?
+        });
         let message = NotificationMessage {
             title: observation.title.clone(),
             body: observation.body.clone(),

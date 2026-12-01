@@ -2,7 +2,6 @@
 
 use super::{connection::RuntimeConnection, ledger};
 use anyhow::{Context, Result, ensure};
-use sqlx::AnyConnection;
 use std::{
     fs::{File, OpenOptions, TryLockError},
     path::Path,
@@ -108,7 +107,7 @@ pub(super) async fn lock_migration_gate(
 }
 
 pub(super) async fn lock_schema(
-    connection: &mut AnyConnection,
+    connection: &mut impl RuntimeConnection,
     backend: Backend,
     sqlite: Option<&SqliteLocks>,
 ) -> Result<()> {
@@ -122,18 +121,17 @@ pub(super) async fn lock_schema(
                 .context("SQLite 仍有存活的运行实例，请先停止并排空该数据库的服务")?;
             true
         }
-        Backend::Postgres => flag(connection, POSTGRES_UPGRADE).await?,
+        Backend::Postgres => connection.flag(POSTGRES_UPGRADE, None).await?,
         Backend::Mysql => {
             // 入口锁已持有，现有会话只能释放槽位，此时不会有新会话占用已检查的槽位。
             for slot in 0..MYSQL_SLOTS {
-                let free: Option<i64> = sqlx::query_scalar(
+                let free = connection.flag(
                     "SELECT CAST(IS_FREE_LOCK(CONCAT('xigexb-tunnel:r:',MD5(DATABASE()),':',?)) AS SIGNED)",
+                    Some(slot),
                 )
-                .bind(slot)
-                .fetch_one(&mut *connection)
                 .await?;
                 ensure!(
-                    free == Some(1),
+                    free,
                     "MySQL 仍有存活的运行实例，请先停止并排空该数据库的服务"
                 );
             }
@@ -204,8 +202,4 @@ async fn configure_external_runtime(
             .context("配置数据库业务会话锁等待失败")?;
     }
     Ok(())
-}
-
-async fn flag(connection: &mut AnyConnection, query: &str) -> Result<bool> {
-    Ok(connection.flag(query, None).await?)
 }

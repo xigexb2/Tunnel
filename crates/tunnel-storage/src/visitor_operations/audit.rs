@@ -3,10 +3,11 @@
 use crate::{
     Database,
     configuration_history::{Operation, Phase, ResourceKind},
+    repository::{NativeTransaction, native_read, native_transaction},
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use sqlx::{Any, Transaction};
+use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use uuid::Uuid;
 
 pub(crate) const SCHEMA: &str = r#"
@@ -29,7 +30,6 @@ pub struct VisitorConfigWrite {
     pub revision: i64,
 }
 
-#[derive(sqlx::FromRow)]
 pub struct VisitorConfigOperation {
     pub operation_id: String,
     pub path: String,
@@ -38,6 +38,27 @@ pub struct VisitorConfigOperation {
     dispatch_session: String,
     applied: i64,
 }
+
+macro_rules! visitor_operation_row {
+    ($row:ty) => {
+        impl FromRow<'_, $row> for VisitorConfigOperation {
+            fn from_row(row: &$row) -> sqlx::Result<Self> {
+                Ok(Self {
+                    operation_id: row.try_get_unchecked("operation_id")?,
+                    path: row.try_get_unchecked("path")?,
+                    revision: row.try_get("revision")?,
+                    action: row.try_get_unchecked("action")?,
+                    dispatch_session: row.try_get_unchecked("dispatch_session")?,
+                    applied: row.try_get("applied")?,
+                })
+            }
+        }
+    };
+}
+
+visitor_operation_row!(SqliteRow);
+visitor_operation_row!(PgRow);
+visitor_operation_row!(MySqlRow);
 
 impl VisitorConfigOperation {
     pub fn needs_dispatch(&self, session: &str) -> bool {
@@ -65,19 +86,21 @@ impl VisitorConfigOperation {
 impl Database {
     pub(super) async fn save_visitor_operation(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         (owner, path, device): (&str, &str, &str),
         action: &'static str,
     ) -> Result<VisitorConfigWrite> {
-        let previous: Option<VisitorConfigOperation> = sqlx::query_as(&self.sql(
-            "SELECT operation_id,path,revision,action,dispatch_session,applied \
-              FROM visitor_config_head WHERE owner=? AND visitor=? AND path=?",
-        ))
-        .bind(owner)
-        .bind(device)
-        .bind(path)
-        .fetch_optional(&mut **tx)
-        .await?;
+        let previous: Option<VisitorConfigOperation> = native_transaction!(tx, connection, {
+            sqlx::query_as(&self.sql(
+                "SELECT operation_id,path,revision,action,dispatch_session,applied \
+                  FROM visitor_config_head WHERE owner=? AND visitor=? AND path=?",
+            ))
+            .bind(owner)
+            .bind(device)
+            .bind(path)
+            .fetch_optional(connection)
+            .await?
+        });
         let revision = previous
             .as_ref()
             .map_or(0, |previous| previous.revision)
@@ -85,22 +108,25 @@ impl Database {
             .context("访问配置版本已达上限")?;
         let operation_id = Uuid::new_v4().to_string();
         if let Some(previous) = &previous {
-            let updated = sqlx::query(&self.sql(
-                "UPDATE visitor_config_head SET operation_id=?,revision=?,action=?,dispatch_session='',applied=0 \
-                  WHERE owner=? AND visitor=? AND path=? AND revision=?",
-            ))
-            .bind(&operation_id)
-            .bind(revision)
-            .bind(action)
-            .bind(owner)
-            .bind(device)
-            .bind(path)
-            .bind(previous.revision)
-            .execute(&mut **tx)
-            .await?;
-            ensure!(updated.rows_affected() == 1, "访问配置版本已变更");
+            let updated = native_transaction!(tx, connection, {
+                sqlx::query(&self.sql(
+                    "UPDATE visitor_config_head SET operation_id=?,revision=?,action=?,dispatch_session='',applied=0 \
+                      WHERE owner=? AND visitor=? AND path=? AND revision=?",
+                ))
+                .bind(&operation_id)
+                .bind(revision)
+                .bind(action)
+                .bind(owner)
+                .bind(device)
+                .bind(path)
+                .bind(previous.revision)
+                .execute(connection)
+                .await?
+                .rows_affected()
+            });
+            ensure!(updated == 1, "访问配置版本已变更");
             if previous.applied == 0 {
-                self.append_configuration_event(
+                self.append_configuration_event_native(
                     tx,
                     &previous.operation(owner, device),
                     Phase::Superseded,
@@ -110,18 +136,20 @@ impl Database {
                 .await?;
             }
         } else {
-            sqlx::query(&self.sql(
-                "INSERT INTO visitor_config_head(owner,visitor,path,operation_id,revision,action,dispatch_session,applied) \
-                  VALUES(?,?,?,?,?,?,'',0)",
-            ))
-            .bind(owner)
-            .bind(device)
-            .bind(path)
-            .bind(&operation_id)
-            .bind(revision)
-            .bind(action)
-            .execute(&mut **tx)
-            .await?;
+            native_transaction!(tx, connection, {
+                sqlx::query(&self.sql(
+                    "INSERT INTO visitor_config_head(owner,visitor,path,operation_id,revision,action,dispatch_session,applied) \
+                      VALUES(?,?,?,?,?,?,'',0)",
+                ))
+                .bind(owner)
+                .bind(device)
+                .bind(path)
+                .bind(&operation_id)
+                .bind(revision)
+                .bind(action)
+                .execute(connection)
+                .await?;
+            });
         }
         let op = Operation {
             id: &operation_id,
@@ -132,7 +160,7 @@ impl Database {
             kind: ResourceKind::Visitor,
             revision,
         };
-        self.append_configuration_event(tx, &op, Phase::Persisted, "", "saved")
+        self.append_configuration_event_native(tx, &op, Phase::Persisted, "", "saved")
             .await?;
         Ok(VisitorConfigWrite {
             operation_id,
@@ -147,19 +175,22 @@ impl Database {
         device: &str,
         session: &str,
     ) -> Result<Vec<VisitorConfigOperation>> {
-        Ok(sqlx::query_as(&self.sql(
+        let sql = self.sql(
             "SELECT h.operation_id,h.path,h.revision,h.action,h.dispatch_session,h.applied \
               FROM visitor_config_head h WHERE h.owner=? AND h.visitor=? AND (h.applied=0 OR \
                  (h.dispatch_session<>? AND h.action='enable' AND EXISTS( \
                   SELECT 1 FROM visitor_access a JOIN account_routes r ON r.owner=a.owner AND r.path=a.path \
                   WHERE a.owner=h.owner AND a.visitor=h.visitor AND a.path=h.path AND a.enabled=1 AND r.enabled=1))) \
               ORDER BY h.path LIMIT 256",
-        ))
-        .bind(owner)
-        .bind(device)
-        .bind(session)
-        .fetch_all(self.read_pool())
-        .await?)
+        );
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(&sql)
+                .bind(owner)
+                .bind(device)
+                .bind(session)
+                .fetch_all(pool)
+                .await?
+        }))
     }
 
     /// 每代会话只登记一次下发，重传租约时可继续等候确认。
@@ -168,25 +199,28 @@ impl Database {
         (owner, device, session): (&str, &str, &str),
         operations: &[VisitorConfigOperation],
     ) -> Result<()> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         for operation in operations {
             if operation.dispatch_session == session {
                 continue;
             }
-            let updated = sqlx::query(&self.sql(
-                "UPDATE visitor_config_head SET dispatch_session=?,applied=0 \
-                  WHERE owner=? AND visitor=? AND path=? AND operation_id=? AND revision=?",
-            ))
-            .bind(session)
-            .bind(owner)
-            .bind(device)
-            .bind(&operation.path)
-            .bind(&operation.operation_id)
-            .bind(operation.revision)
-            .execute(&mut **tx)
-            .await?;
-            ensure!(updated.rows_affected() == 1, "访问配置版本已变更");
-            self.append_configuration_event(
+            let updated = native_transaction!(&mut tx, connection, {
+                sqlx::query(&self.sql(
+                    "UPDATE visitor_config_head SET dispatch_session=?,applied=0 \
+                      WHERE owner=? AND visitor=? AND path=? AND operation_id=? AND revision=?",
+                ))
+                .bind(session)
+                .bind(owner)
+                .bind(device)
+                .bind(&operation.path)
+                .bind(&operation.operation_id)
+                .bind(operation.revision)
+                .execute(connection)
+                .await?
+                .rows_affected()
+            });
+            ensure!(updated == 1, "访问配置版本已变更");
+            self.append_configuration_event_native(
                 &mut tx,
                 &operation.operation(owner, device),
                 Phase::Dispatched,
@@ -209,39 +243,43 @@ impl Database {
         if operations.is_empty() {
             return Ok(());
         }
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         for operation in operations {
-            let current = sqlx::query_scalar::<_, i64>(&self.sql(
-                "SELECT applied FROM visitor_config_head WHERE owner=? AND visitor=? AND path=? \
-                  AND operation_id=? AND revision=? AND dispatch_session=?",
-            ))
-            .bind(owner)
-            .bind(device)
-            .bind(&operation.path)
-            .bind(&operation.operation_id)
-            .bind(operation.revision)
-            .bind(session)
-            .fetch_optional(&mut **tx)
-            .await?;
+            let current: Option<i64> = native_transaction!(&mut tx, connection, {
+                sqlx::query_scalar(&self.sql(
+                    "SELECT applied FROM visitor_config_head WHERE owner=? AND visitor=? AND path=? \
+                      AND operation_id=? AND revision=? AND dispatch_session=?",
+                ))
+                .bind(owner)
+                .bind(device)
+                .bind(&operation.path)
+                .bind(&operation.operation_id)
+                .bind(operation.revision)
+                .bind(session)
+                .fetch_optional(connection)
+                .await?
+            });
             if current != Some(0) {
                 continue;
             }
             let op = operation.operation(owner, device);
             match outcome {
                 VisitorDispatchOutcome::Applied => {
-                    sqlx::query(&self.sql(
-                        "UPDATE visitor_config_head SET applied=1 WHERE owner=? AND visitor=? AND path=? \
-                          AND operation_id=? AND revision=? AND dispatch_session=?",
-                    ))
-                    .bind(owner)
-                    .bind(device)
-                    .bind(&operation.path)
-                    .bind(&operation.operation_id)
-                    .bind(operation.revision)
-                    .bind(session)
-                    .execute(&mut **tx)
-                    .await?;
-                    self.append_configuration_event(
+                    native_transaction!(&mut tx, connection, {
+                        sqlx::query(&self.sql(
+                            "UPDATE visitor_config_head SET applied=1 WHERE owner=? AND visitor=? AND path=? \
+                              AND operation_id=? AND revision=? AND dispatch_session=?",
+                        ))
+                        .bind(owner)
+                        .bind(device)
+                        .bind(&operation.path)
+                        .bind(&operation.operation_id)
+                        .bind(operation.revision)
+                        .bind(session)
+                        .execute(connection)
+                        .await?;
+                    });
+                    self.append_configuration_event_native(
                         &mut tx,
                         &op,
                         Phase::Applied,
@@ -249,7 +287,7 @@ impl Database {
                         "listener_applied",
                     )
                     .await?;
-                    self.append_configuration_event(
+                    self.append_configuration_event_native(
                         &mut tx,
                         &op,
                         Phase::PlatformApplied,
@@ -259,7 +297,7 @@ impl Database {
                     .await?;
                 }
                 failure => {
-                    self.append_configuration_event(
+                    self.append_configuration_event_native(
                         &mut tx,
                         &op,
                         Phase::Failed,

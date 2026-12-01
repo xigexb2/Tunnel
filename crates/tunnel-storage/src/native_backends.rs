@@ -1,10 +1,11 @@
 //! 持久化原生映射的有序后端和主动探测策略。
 
 use crate::configuration_history::{Operation, Phase};
-use crate::{Database, Mapping, PublicHealthCheck, PublicKind, row};
+use crate::repository::{native_read, native_transaction};
+use crate::{Database, Mapping, PublicHealthCheck, PublicKind};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
+use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use std::{collections::HashSet, net::SocketAddr};
 use uuid::Uuid;
 
@@ -45,6 +46,39 @@ impl NativeBackend {
     }
 }
 
+macro_rules! native_backend_rows {
+    ($driver_row:ty, $text:expr) => {
+        impl FromRow<'_, $driver_row> for NativeBackend {
+            fn from_row(row: &$driver_row) -> sqlx::Result<Self> {
+                Ok(Self {
+                    provider: $text(row, "provider")?,
+                    target: $text(row, "target")?.parse().map_err(|source| {
+                        sqlx::Error::ColumnDecode {
+                            index: "target".to_owned(),
+                            source: Box::new(source),
+                        }
+                    })?,
+                })
+            }
+        }
+
+        impl FromRow<'_, $driver_row> for PublicHealthCheck {
+            fn from_row(row: &$driver_row) -> sqlx::Result<Self> {
+                serde_json::from_str(&$text(row, "config")?).map_err(|source| {
+                    sqlx::Error::ColumnDecode {
+                        index: "config".to_owned(),
+                        source: Box::new(source),
+                    }
+                })
+            }
+        }
+    };
+}
+
+native_backend_rows!(SqliteRow, SqliteRow::try_get::<String, _>);
+native_backend_rows!(PgRow, PgRow::try_get::<String, _>);
+native_backend_rows!(MySqlRow, MySqlRow::try_get_unchecked::<String, _>);
+
 /// 校验主目标与附加目标的组合，配置变更和恢复监听共用此约束。
 pub fn validate_native_backends(mapping: &Mapping, backends: &[NativeBackend]) -> Result<()> {
     if backends.is_empty() {
@@ -84,22 +118,17 @@ impl Database {
         owner: &str,
         path: &str,
     ) -> Result<Vec<NativeBackend>> {
-        let rows = sqlx::query(&self.sql(
+        let statement = self.sql(
             "SELECT provider,target FROM native_route_backends WHERE owner=? AND path=? \
              ORDER BY member_order",
-        ))
-        .bind(owner)
-        .bind(path)
-        .fetch_all(self.read_pool())
-        .await?;
-        rows.into_iter()
-            .map(|row| {
-                Ok(NativeBackend {
-                    provider: row.try_get("provider")?,
-                    target: row::utf8(&row, "target")?.parse()?,
-                })
-            })
-            .collect()
+        );
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(&statement)
+                .bind(owner)
+                .bind(path)
+                .fetch_all(pool)
+                .await?
+        }))
     }
 
     pub async fn native_route_health(
@@ -107,15 +136,14 @@ impl Database {
         owner: &str,
         path: &str,
     ) -> Result<Option<PublicHealthCheck>> {
-        let row = sqlx::query(
-            &self.sql("SELECT config FROM native_route_health WHERE owner=? AND path=?"),
-        )
-        .bind(owner)
-        .bind(path)
-        .fetch_optional(self.read_pool())
-        .await?;
-        row.map(|row| Ok(serde_json::from_str(&row::utf8(&row, "config")?)?))
-            .transpose()
+        let statement = self.sql("SELECT config FROM native_route_health WHERE owner=? AND path=?");
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(&statement)
+                .bind(owner)
+                .bind(path)
+                .fetch_optional(pool)
+                .await?
+        }))
     }
 
     /// 在同一事务内替换成员，并在写入时核对设备归属和角色。
@@ -135,12 +163,6 @@ impl Database {
                 serde_json::to_string(&health).map_err(anyhow::Error::from)
             })
             .transpose()?;
-        let mut tx = self.begin_write().await?;
-        sqlx::query(&self.sql("DELETE FROM native_route_backends WHERE owner=? AND path=?"))
-            .bind(owner)
-            .bind(&mapping.path)
-            .execute(&mut **tx)
-            .await?;
         let add = self.sql(
             "INSERT INTO native_route_backends(owner,path,member_order,provider,target) \
              SELECT r.owner,r.path,?,d.id,? FROM native_routes r \
@@ -148,39 +170,53 @@ impl Database {
              JOIN devices d ON d.id=o.device AND d.role='provider' \
              WHERE r.owner=? AND r.path=? AND r.kind=?",
         );
-        for (index, backend) in backends.iter().enumerate() {
-            let inserted = sqlx::query(&add)
-                .bind((index + 1) as i64)
-                .bind(backend.target.to_string())
-                .bind(&backend.provider)
+        let mut tx = self.begin_native_write().await?;
+        native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql("DELETE FROM native_route_backends WHERE owner=? AND path=?"))
                 .bind(owner)
                 .bind(&mapping.path)
-                .bind(&mapping.kind)
-                .execute(&mut **tx)
+                .execute(&mut *connection)
                 .await?;
-            ensure!(inserted.rows_affected() == 1, "请选择本账号的提供端");
-        }
-        sqlx::query(&self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"))
-            .bind(owner)
-            .bind(&mapping.path)
-            .execute(&mut **tx)
-            .await?;
-        if let Some(health) = health {
-            let inserted = sqlx::query(&self.sql(
-                "INSERT INTO native_route_health(owner,path,config) \
-                 SELECT owner,path,? FROM native_routes WHERE owner=? AND path=? AND kind='tcp'",
-            ))
-            .bind(health)
-            .bind(owner)
-            .bind(&mapping.path)
-            .execute(&mut **tx)
-            .await?;
-            ensure!(inserted.rows_affected() == 1, "原生 TCP 映射已变化");
-        }
+            for (index, backend) in backends.iter().enumerate() {
+                let inserted = sqlx::query(&add)
+                    .bind((index + 1) as i64)
+                    .bind(backend.target.to_string())
+                    .bind(&backend.provider)
+                    .bind(owner)
+                    .bind(&mapping.path)
+                    .bind(&mapping.kind)
+                    .execute(&mut *connection)
+                    .await?;
+                ensure!(inserted.rows_affected() == 1, "请选择本账号的提供端");
+            }
+            sqlx::query(&self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"))
+                .bind(owner)
+                .bind(&mapping.path)
+                .execute(&mut *connection)
+                .await?;
+            if let Some(health) = health {
+                let inserted = sqlx::query(&self.sql(
+                    "INSERT INTO native_route_health(owner,path,config) \
+                     SELECT owner,path,? FROM native_routes WHERE owner=? AND path=? AND kind='tcp'",
+                ))
+                .bind(health)
+                .bind(owner)
+                .bind(&mapping.path)
+                .execute(connection)
+                .await?;
+                ensure!(inserted.rows_affected() == 1, "原生 TCP 映射已变化");
+            }
+        });
         self.supersede_pending_native_group(&mut tx, operation)
             .await?;
-        self.append_configuration_event(&mut tx, operation, Phase::Persisted, "", "group_saved")
-            .await?;
+        self.append_configuration_event_native(
+            &mut tx,
+            operation,
+            Phase::Persisted,
+            "",
+            "group_saved",
+        )
+        .await?;
         tx.commit().await?;
         Ok(())
     }

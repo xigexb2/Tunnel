@@ -2,13 +2,13 @@
 
 use super::super::{
     catalog::{Catalog, table_definition},
+    connection::{Bind, MigrationRow, MigrationSession},
     ledger,
 };
-use crate::{Backend, row};
+use crate::Backend;
 use anyhow::{Context, Result, ensure};
 use futures_util::TryStreamExt;
 use ring::digest::{Context as Hash, SHA256};
-use sqlx::{Any, AnyConnection, Row, Transaction, ValueRef, any::AnyRow};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -46,7 +46,7 @@ impl Table<'_> {
 }
 
 pub(super) async fn plan(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationSession<'_>,
     backend: Backend,
 ) -> Result<Vec<Table<'static>>> {
     let actual = Catalog::read(connection, backend).await?;
@@ -107,7 +107,7 @@ fn dependencies(fields: &str) -> BTreeSet<&str> {
 }
 
 pub(super) async fn require_empty(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationSession<'_>,
     backend: Backend,
     tables: &[Table<'_>],
 ) -> Result<()> {
@@ -128,7 +128,7 @@ pub(super) async fn require_empty(
 }
 
 pub(super) async fn require_table_empty(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationSession<'_>,
     backend: Backend,
     name: &str,
 ) -> Result<()> {
@@ -141,9 +141,7 @@ pub(super) async fn require_table_empty(
         "SELECT CAST(1 AS {integer}) FROM {} LIMIT 1",
         identifier(backend, name)
     );
-    let any = sqlx::query_scalar::<_, i64>(&statement)
-        .fetch_optional(connection)
-        .await?;
+    let any = connection.fetch_optional(&statement, &[]).await?;
     ensure!(any.is_none(), "目标库业务表 [{name}] 已有数据");
     Ok(())
 }
@@ -151,16 +149,16 @@ pub(super) async fn require_table_empty(
 pub(super) async fn copy(
     table: &Table<'_>,
     source_backend: Backend,
-    source: &mut Transaction<'_, Any>,
+    source: &mut MigrationSession<'_>,
     target_backend: Backend,
-    target: &mut Transaction<'_, Any>,
+    target: &mut MigrationSession<'_>,
 ) -> Result<u64> {
     let mut expected = Summary::default();
     let mut records = Vec::with_capacity(MAX_BATCH_ROWS);
     let mut bytes = 0;
     {
         let select = select(source_backend, table);
-        let mut stream = sqlx::query(&select).fetch(&mut **source);
+        let mut stream = source.fetch(&select, &[]);
         while let Some(record) = stream.try_next().await? {
             let values = record_values(table, &record)?;
             expected.append(&values)?;
@@ -178,7 +176,7 @@ pub(super) async fn copy(
     }
     let mut actual = Summary::default();
     let select = select(target_backend, table);
-    let mut stream = sqlx::query(&select).fetch(&mut **target);
+    let mut stream = target.fetch(&select, &[]);
     while let Some(record) = stream.try_next().await? {
         let values = record_values(table, &record)?;
         actual.append(&values)?;
@@ -190,7 +188,7 @@ pub(super) async fn copy(
 async fn insert(
     backend: Backend,
     table: &Table<'_>,
-    target: &mut Transaction<'_, Any>,
+    target: &mut MigrationSession<'_>,
     records: &[Vec<Value>],
 ) -> Result<()> {
     let mut next = 1;
@@ -215,32 +213,27 @@ async fn insert(
         }
         statement.push(')');
     }
-    let mut query = sqlx::query(&statement);
-    for record in records {
-        for value in record {
-            query = match value {
-                Value::Number(value) => query.bind(*value),
-                Value::Text(value) => query.bind(value.as_deref()),
-            };
-        }
-    }
-    let result = query.execute(&mut **target).await?;
-    ensure!(
-        result.rows_affected() == records.len() as u64,
-        "目标写入行数不匹配"
-    );
+    let bindings: Vec<_> = records
+        .iter()
+        .flatten()
+        .map(|value| match value {
+            Value::Number(value) => Bind::Number(*value),
+            Value::Text(value) => Bind::Text(value.as_deref()),
+        })
+        .collect();
+    let inserted = target.execute(&statement, &bindings).await?;
+    ensure!(inserted == records.len() as u64, "目标写入行数不匹配");
     Ok(())
 }
 
-fn record_values(table: &Table<'_>, record: &AnyRow) -> Result<Vec<Value>> {
+fn record_values(table: &Table<'_>, record: &MigrationRow) -> Result<Vec<Value>> {
     table
         .columns
         .iter()
         .enumerate()
         .map(|(index, (_, kind))| match kind {
-            Kind::Number => Ok(Value::Number(record.try_get(index)?)),
-            Kind::Text if record.try_get_raw(index)?.is_null() => Ok(Value::Text(None)),
-            Kind::Text => Ok(Value::Text(Some(row::utf8(record, index)?))),
+            Kind::Number => Ok(Value::Number(record.number(index)?)),
+            Kind::Text => Ok(Value::Text(record.text(index)?)),
         })
         .collect()
 }

@@ -1,11 +1,10 @@
 //! SQLite 写事务按管理与流量两类分别限量，两个队列同时等待时交替放行。
 
 use crate::Database;
-use sqlx::{Any, AnyConnection, Error, Transaction, pool::PoolConnection};
+use sqlx::Error;
 use std::{
     collections::VecDeque,
     future::Future,
-    ops::{Deref, DerefMut},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -119,98 +118,7 @@ impl Drop for Permit {
     }
 }
 
-/// 事务先交给 SQLx 提交或回收。取消后连接回池前完成回滚，排队许可随事务释放。
-pub(crate) struct WriteTransaction {
-    tx: Transaction<'static, Any>,
-    _permit: Option<Permit>,
-}
-
-impl WriteTransaction {
-    pub(super) async fn commit(self) -> sqlx::Result<()> {
-        let Self {
-            tx,
-            _permit: permit,
-        } = self;
-        let result = tx.commit().await;
-        drop(permit);
-        result
-    }
-}
-
-impl Deref for WriteTransaction {
-    type Target = Transaction<'static, Any>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.tx
-    }
-}
-
-impl DerefMut for WriteTransaction {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.tx
-    }
-}
-
-/// 单语句写入持有同一许可，避免绕过单写队列。
-pub(super) struct WriteConnection {
-    connection: PoolConnection<Any>,
-    _permit: Option<Permit>,
-}
-
-impl Deref for WriteConnection {
-    type Target = AnyConnection;
-
-    fn deref(&self) -> &Self::Target {
-        &self.connection
-    }
-}
-
-impl DerefMut for WriteConnection {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.connection
-    }
-}
-
 impl Database {
-    pub(super) async fn begin_write(&self) -> sqlx::Result<WriteTransaction> {
-        self.begin_in_lane(Lane::Management).await
-    }
-
-    pub(super) async fn begin_traffic_write(&self) -> sqlx::Result<WriteTransaction> {
-        self.begin_in_lane(Lane::Traffic).await
-    }
-
-    async fn begin_in_lane(&self, lane: Lane) -> sqlx::Result<WriteTransaction> {
-        let operation = async {
-            if self.sqlite_writer.is_some() {
-                self.pool.begin_with("BEGIN IMMEDIATE").await
-            } else {
-                self.pool.begin().await
-            }
-        };
-        let (tx, permit) = self.admit(lane, operation).await?;
-        Ok(WriteTransaction {
-            tx,
-            _permit: permit,
-        })
-    }
-
-    pub(super) async fn write_connection(&self) -> sqlx::Result<WriteConnection> {
-        self.write_in_lane(Lane::Management).await
-    }
-
-    pub(super) async fn traffic_connection(&self) -> sqlx::Result<WriteConnection> {
-        self.write_in_lane(Lane::Traffic).await
-    }
-
-    async fn write_in_lane(&self, lane: Lane) -> sqlx::Result<WriteConnection> {
-        let (connection, permit) = self.admit(lane, self.pool.acquire()).await?;
-        Ok(WriteConnection {
-            connection,
-            _permit: permit,
-        })
-    }
-
     pub(super) async fn admit<T>(
         &self,
         lane: Lane,

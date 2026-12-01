@@ -9,6 +9,5 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 percent-encoding.workspace = true
-sqlx.workspace = true
 tokio.workspace = true
 tunnel-storage = { path = "../tunnel-storage" }

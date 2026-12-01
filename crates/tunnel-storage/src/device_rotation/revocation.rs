@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[derive(FromRow, Serialize)]
+#[derive(Serialize)]
 pub struct DeviceRevocation {
     pub actor: String,
     pub revoked_at: i64,
@@ -13,40 +13,49 @@ pub struct DeviceRevocation {
 impl Database {
     /// 在 TLS 已验证证书的前提下定位设备，用于登记在途字节流。
     pub async fn certificate_device(&self, fingerprint: &str) -> Result<String> {
-        Ok(sqlx::query_scalar(
-            &self.sql("SELECT device FROM certificates WHERE fingerprint=? AND expires>?"),
-        )
-        .bind(fingerprint)
-        .bind(pki::now())
-        .fetch_one(self.read_pool())
-        .await?)
+        Ok(native_read!(self, pool, {
+            sqlx::query(
+                &self.sql("SELECT device FROM certificates WHERE fingerprint=? AND expires>?"),
+            )
+            .bind(fingerprint)
+            .bind(pki::now())
+            .fetch_one(pool)
+            .await?
+            .try_get_unchecked(0)?
+        }))
     }
 
     /// 以持久状态判定设备是否已被永久吊销。
     pub async fn device_revoked(&self, device: &str) -> Result<bool> {
-        Ok(sqlx::query_scalar::<_, i64>(
-            &self.sql("SELECT revoked_at FROM device_revocations WHERE device=?"),
-        )
-        .bind(device)
-        .fetch_optional(self.read_pool())
-        .await?
+        Ok(native_read!(self, pool, {
+            sqlx::query_scalar::<_, i64>(
+                &self.sql("SELECT revoked_at FROM device_revocations WHERE device=?"),
+            )
+            .bind(device)
+            .fetch_optional(pool)
+            .await?
+        })
         .is_some())
     }
 
     pub(super) async fn device_revocation(
         &self,
-        tx: &mut Tx<'_>,
+        tx: &mut NativeTransaction,
         device: &str,
     ) -> Result<Option<DeviceRevocation>> {
-        Ok(
+        Ok(native_transaction!(tx, connection, {
             sqlx::query_as(&self.sql("SELECT * FROM device_revocations WHERE device=?"))
                 .bind(device)
-                .fetch_optional(&mut **tx)
-                .await?,
-        )
+                .fetch_optional(connection)
+                .await?
+        }))
     }
 
-    pub(crate) async fn ensure_device_usable(&self, tx: &mut Tx<'_>, device: &str) -> Result<()> {
+    pub(crate) async fn ensure_device_usable(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+    ) -> Result<()> {
         anyhow::ensure!(
             !self.device_admission_blocked_in(tx, device).await?,
             "设备当前禁止接入"
@@ -54,7 +63,11 @@ impl Database {
         Ok(())
     }
 
-    pub(super) async fn ensure_manageable(&self, tx: &mut Tx<'_>, device: &str) -> Mutation<()> {
+    pub(super) async fn ensure_manageable(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+    ) -> Mutation<()> {
         if self.device_revocation(tx, device).await?.is_some() {
             return Err(DeviceRotationError::Conflict("设备已吊销，需要重新注册"));
         }
@@ -63,7 +76,7 @@ impl Database {
 
     /// 串行化同设备签发和吊销。再次提交时返回首次吊销记录。
     pub async fn revoke_device(&self, owner: &str, device: &str) -> Mutation<DeviceRevocation> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.owner_matches(&mut tx, owner, device).await?;
         if let Some(record) = self.device_revocation(&mut tx, device).await? {
@@ -77,25 +90,33 @@ impl Database {
             generation: identity.as_ref().map_or(0, |identity| identity.generation),
             fingerprint: identity.map(|identity| identity.fingerprint),
         };
-        sqlx::query(&self.sql(
+        native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql(
             "INSERT INTO device_revocations (device,actor,revoked_at,generation,fingerprint) VALUES (?,?,?,?,?)",
         ))
         .bind(device).bind(&record.actor).bind(record.revoked_at)
         .bind(record.generation).bind(&record.fingerprint)
-        .execute(&mut **tx).await?;
-        sqlx::query(&self.sql("DELETE FROM enrollment WHERE device=?"))
-            .bind(device)
-            .execute(&mut **tx)
-            .await?;
-        sqlx::query(&self.sql("UPDATE devices SET rotate=0 WHERE id=?"))
-            .bind(device)
-            .execute(&mut **tx)
-            .await?;
-        sqlx::query(&self.sql(
+        .execute(connection).await?;
+        });
+        native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql("DELETE FROM enrollment WHERE device=?"))
+                .bind(device)
+                .execute(connection)
+                .await?;
+        });
+        native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql("UPDATE devices SET rotate=0 WHERE id=?"))
+                .bind(device)
+                .execute(connection)
+                .await?;
+        });
+        native_transaction!(&mut tx, connection, {
+            sqlx::query(&self.sql(
             "UPDATE device_rotation_operations SET status='failed',updated_at=?,error='设备已紧急吊销' \
              WHERE device=? AND status IN ('waiting_client','verifying','draining','needs_attention')",
         ))
-        .bind(record.revoked_at).bind(device).execute(&mut **tx).await?;
+        .bind(record.revoked_at).bind(device).execute(connection).await?;
+        });
         self.audit_rotation(
             &mut tx,
             device,

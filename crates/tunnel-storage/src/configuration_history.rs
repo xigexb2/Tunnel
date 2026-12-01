@@ -2,10 +2,13 @@
 
 mod query;
 
-use crate::{Backend, Database, row};
+use crate::{
+    Backend, Database,
+    repository::{NativeTransaction, native_read, native_transaction},
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use sqlx::{Any, FromRow, Row, Transaction, any::AnyRow};
+use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const SCHEMA: &str = r#"
@@ -149,57 +152,72 @@ impl ConfigurationEvent {
     }
 }
 
-impl FromRow<'_, AnyRow> for ConfigurationEvent {
-    fn from_row(value: &AnyRow) -> sqlx::Result<Self> {
-        Ok(Self {
-            operation_id: row::utf8(value, "operation_id")?,
-            owner: row::utf8(value, "owner")?,
-            kind: ResourceKind::parse(&row::utf8(value, "kind")?)?,
-            resource: row::utf8(value, "resource")?,
-            device: row::utf8(value, "device")?,
-            action: row::utf8(value, "action")?,
-            revision: value.try_get("revision")?,
-            phase: Phase::parse(&row::utf8(value, "phase")?)?,
-            session: row::utf8(value, "session")?,
-            result: row::utf8(value, "result")?,
-            at: value.try_get("happened_at")?,
-        })
-    }
+macro_rules! configuration_event_row {
+    ($driver_row:ty, $text:expr) => {
+        impl FromRow<'_, $driver_row> for ConfigurationEvent {
+            fn from_row(value: &$driver_row) -> sqlx::Result<Self> {
+                Ok(Self {
+                    operation_id: $text(value, "operation_id")?,
+                    owner: $text(value, "owner")?,
+                    kind: ResourceKind::parse(&$text(value, "kind")?)?,
+                    resource: $text(value, "resource")?,
+                    device: $text(value, "device")?,
+                    action: $text(value, "action")?,
+                    revision: value.try_get("revision")?,
+                    phase: Phase::parse(&$text(value, "phase")?)?,
+                    session: $text(value, "session")?,
+                    result: $text(value, "result")?,
+                    at: value.try_get("happened_at")?,
+                })
+            }
+        }
+    };
 }
+
+configuration_event_row!(SqliteRow, SqliteRow::try_get::<String, _>);
+configuration_event_row!(PgRow, PgRow::try_get::<String, _>);
+// MySQL 使用二进制排序规则，仍按显式声明的 UTF-8 业务文本解码。
+configuration_event_row!(MySqlRow, MySqlRow::try_get_unchecked::<String, _>);
+
+const INSERT: &str = "INSERT INTO configuration_events
+    (operation_id,owner,kind,resource,device,action,revision,phase,session,result,happened_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?)";
+const REVISION: &str = "SELECT * FROM configuration_events WHERE owner=? AND kind=? AND resource=?
+    AND device=? AND revision=? AND phase='persisted' ORDER BY happened_at DESC LIMIT 1";
 
 impl Database {
     /// 业务写入方可以在同一事务内追加事件。重放保留首次记录的时间和结果。
-    pub async fn append_configuration_event(
+    pub(crate) async fn append_configuration_event_native(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         operation: &Operation<'_>,
         phase: Phase,
         session: &str,
         result: &str,
     ) -> Result<()> {
-        const INSERT: &str = "INSERT INTO configuration_events \
-            (operation_id,owner,kind,resource,device,action,revision,phase,session,result,happened_at) \
-            VALUES(?,?,?,?,?,?,?,?,?,?,?)";
         let conflict = match self.backend {
             Backend::Mysql => " ON DUPLICATE KEY UPDATE operation_id=operation_id",
             _ => " ON CONFLICT(operation_id,device,session,phase) DO NOTHING",
         };
-        let statement = format!("{INSERT}{conflict}");
+        let query = format!("{INSERT}{conflict}");
+        let statement = self.adapt_sql(&query);
         let at = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
-        sqlx::query(&self.adapt_sql(&statement))
-            .bind(operation.id)
-            .bind(operation.owner)
-            .bind(operation.kind.name())
-            .bind(operation.resource)
-            .bind(operation.device)
-            .bind(operation.action)
-            .bind(operation.revision)
-            .bind(phase.name())
-            .bind(session)
-            .bind(result)
-            .bind(at)
-            .execute(&mut **tx)
-            .await?;
+        native_transaction!(tx, connection, {
+            sqlx::query(&statement)
+                .bind(operation.id)
+                .bind(operation.owner)
+                .bind(operation.kind.name())
+                .bind(operation.resource)
+                .bind(operation.device)
+                .bind(operation.action)
+                .bind(operation.revision)
+                .bind(phase.name())
+                .bind(session)
+                .bind(result)
+                .bind(at)
+                .execute(connection)
+                .await?;
+        });
         Ok(())
     }
 
@@ -211,8 +229,8 @@ impl Database {
         session: &str,
         result: &str,
     ) -> Result<()> {
-        let mut tx = self.begin_write().await?;
-        self.append_configuration_event(&mut tx, operation, phase, session, result)
+        let mut tx = self.begin_native_write().await?;
+        self.append_configuration_event_native(&mut tx, operation, phase, session, result)
             .await?;
         tx.commit().await?;
         Ok(())
@@ -223,36 +241,39 @@ impl Database {
         owner: &str,
         id: &str,
     ) -> Result<Option<ConfigurationEvent>> {
-        Ok(sqlx::query_as(&self.sql(
+        let statement = self.sql(
             "SELECT * FROM configuration_events WHERE operation_id=? AND owner=? \
              AND phase='persisted' ORDER BY device LIMIT 1",
-        ))
-        .bind(id)
-        .bind(owner)
-        .fetch_optional(self.read_pool())
-        .await?)
+        );
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(&statement)
+                .bind(id)
+                .bind(owner)
+                .fetch_optional(pool)
+                .await?
+        }))
     }
 
-    pub async fn configuration_revision(
+    pub(crate) async fn configuration_revision_native(
         &self,
-        tx: &mut Transaction<'_, Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         kind: ResourceKind,
         resource: &str,
         device: &str,
         revision: i64,
     ) -> Result<Option<ConfigurationEvent>> {
-        Ok(sqlx::query_as(&self.sql(
-            "SELECT * FROM configuration_events WHERE owner=? AND kind=? AND resource=? \
-             AND device=? AND revision=? AND phase='persisted' ORDER BY happened_at DESC LIMIT 1",
-        ))
-        .bind(owner)
-        .bind(kind.name())
-        .bind(resource)
-        .bind(device)
-        .bind(revision)
-        .fetch_optional(&mut **tx)
-        .await?)
+        let statement = self.sql(REVISION);
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query_as(&statement)
+                .bind(owner)
+                .bind(kind.name())
+                .bind(resource)
+                .bind(device)
+                .bind(revision)
+                .fetch_optional(connection)
+                .await?
+        }))
     }
 }
 

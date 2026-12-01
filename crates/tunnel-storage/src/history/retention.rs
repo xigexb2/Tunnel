@@ -1,8 +1,13 @@
 //! 在清理细粒度流量前持久化水位，延迟重放只进入尚保留的时间桶。
 
-use crate::{Backend, Database};
-use anyhow::{Context, Result};
-use sqlx::{Any, Execute, FromRow, QueryBuilder, Transaction};
+use super::native_traffic_transaction;
+use crate::{
+    Backend, Database,
+    repository::{NativeTransaction, native_read, native_transaction, native_write},
+    write_queue::Lane,
+};
+use anyhow::Result;
+use sqlx::{FromRow, QueryBuilder, Row};
 
 const DAY_MS: i64 = 86_400_000;
 const RETENTION_BATCH: i64 = 500;
@@ -61,11 +66,12 @@ impl Cutoffs {
 }
 
 impl Database {
-    pub(super) async fn flow_retention(&self, tx: &mut Transaction<'_, Any>) -> Result<Cutoffs> {
-        Ok(sqlx::query_as(Cutoffs::query(self.backend))
-            .fetch_optional(&mut **tx)
-            .await?
-            .unwrap_or_default())
+    pub(super) async fn flow_retention(&self, tx: &mut NativeTransaction) -> Result<Cutoffs> {
+        let query = Cutoffs::query(self.backend);
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query_as(query).fetch_optional(connection).await?
+        })
+        .unwrap_or_default())
     }
 
     pub async fn initialize_flow_retention(&self) -> Result<()> {
@@ -77,21 +83,22 @@ impl Database {
                 "INSERT INTO flow_retention(slot,minute_before,hour_before,day_before,pending) VALUES(1,0,0,0,0) ON CONFLICT(slot) DO NOTHING"
             }
         };
-        sqlx::query(sql)
-            .execute(&mut *self.traffic_connection().await?)
-            .await?;
-        Ok(())
+        native_write!(self, Lane::Traffic, connection, {
+            sqlx::query(sql).execute(connection).await?;
+            Ok(())
+        })
     }
 
     pub async fn history_cleanup_pending(&self) -> Result<bool> {
-        let pending: i64 = sqlx::query_scalar("SELECT pending FROM flow_retention WHERE slot=1")
-            .fetch_one(self.read_pool())
-            .await?;
+        let pending: i64 = native_read!(self, pool, {
+            sqlx::query_scalar("SELECT pending FROM flow_retention WHERE slot=1")
+                .fetch_one(pool)
+                .await?
+        });
         Ok(pending != 0)
     }
 
     async fn advance_retention(&self, now: i64) -> Result<Cutoffs> {
-        let mut tx = self.begin_traffic_write().await?;
         let maximum = match self.backend {
             Backend::Sqlite => "MAX",
             Backend::Postgres | Backend::Mysql => "GREATEST",
@@ -100,15 +107,17 @@ impl Database {
             "UPDATE flow_retention SET minute_before={maximum}(minute_before,?),hour_before={maximum}(hour_before,?),day_before={maximum}(day_before,?),pending=1 WHERE slot=1"
         );
         let sql = self.adapt_sql(&sql);
-        sqlx::query(&sql)
-            .bind(now.saturating_sub(7 * DAY_MS))
-            .bind(now.saturating_sub(90 * DAY_MS))
-            .bind(now.saturating_sub(730 * DAY_MS))
-            .execute(&mut **tx)
-            .await?;
-        let cutoffs = self.flow_retention(&mut tx).await?;
-        tx.commit().await?;
-        Ok(cutoffs)
+        native_traffic_transaction!(self, tx, _Driver, {
+            sqlx::query(&sql)
+                .bind(now.saturating_sub(7 * DAY_MS))
+                .bind(now.saturating_sub(90 * DAY_MS))
+                .bind(now.saturating_sub(730 * DAY_MS))
+                .execute(&mut **tx)
+                .await?;
+            Ok(sqlx::query_as(Cutoffs::query(self.backend))
+                .fetch_one(&mut **tx)
+                .await?)
+        })
     }
 
     pub async fn clean_history(&self, now: i64) -> Result<Cleanup> {
@@ -117,11 +126,13 @@ impl Database {
     }
 
     pub async fn continue_history_cleanup(&self) -> Result<Cleanup> {
-        let cutoffs = sqlx::query_as(
-            "SELECT minute_before,hour_before,day_before FROM flow_retention WHERE slot=1",
-        )
-        .fetch_one(self.read_pool())
-        .await?;
+        let cutoffs = native_read!(self, pool, {
+            sqlx::query_as(
+                "SELECT minute_before,hour_before,day_before FROM flow_retention WHERE slot=1",
+            )
+            .fetch_one(pool)
+            .await?
+        });
         self.clean_history_page(&cutoffs).await
     }
 
@@ -145,9 +156,12 @@ impl Database {
         // 可回收有独立摘要的旧索引项。摘要和没有摘要的旧 ID 继续阻止历史重放重复累计。
         result.add(self.clean_batch_index(cutoffs.minute_before).await?);
         if !result.pending {
-            sqlx::query("UPDATE flow_retention SET pending=0 WHERE slot=1")
-                .execute(&mut *self.traffic_connection().await?)
-                .await?;
+            native_write!(self, Lane::Traffic, connection, {
+                sqlx::query("UPDATE flow_retention SET pending=0 WHERE slot=1")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })?;
         }
         Ok(result)
     }
@@ -168,63 +182,84 @@ impl Database {
             "SELECT owner,{dimensions},bucket FROM {table} WHERE period=? AND bucket<? ORDER BY bucket,owner,{order} LIMIT ?"
         );
         let sql = self.adapt_sql(&sql);
-        let keys: Vec<(String, String, String, i64)> = sqlx::query_as(&sql)
-            .bind(period)
-            .bind(cutoff)
-            .bind(RETENTION_BATCH)
-            .fetch_all(self.read_pool())
-            .await?;
+        let keys: Vec<(String, String, String, i64)> = native_read!(self, pool, {
+            let rows = sqlx::query(&sql)
+                .bind(period)
+                .bind(cutoff)
+                .bind(RETENTION_BATCH)
+                .fetch_all(pool)
+                .await?;
+            rows.iter()
+                .map(|row| {
+                    Ok((
+                        // MySQL 的二进制排序规则不改变逻辑字段的 UTF-8 编码。
+                        row.try_get_unchecked(0)?,
+                        row.try_get_unchecked(1)?,
+                        row.try_get_unchecked(2)?,
+                        row.try_get(3)?,
+                    ))
+                })
+                .collect::<sqlx::Result<_>>()?
+        });
         let mut count = 0;
         for chunk in keys.chunks(100) {
-            let mut query = QueryBuilder::<Any>::new(format!("DELETE FROM {table} WHERE period="));
-            query.push_bind(period).push(" AND (");
-            let mut terms = query.separated(" OR ");
-            for (owner, dimension, resource, bucket) in chunk {
-                terms
-                    .push("(owner=")
-                    .push_bind_unseparated(owner)
-                    .push_unseparated(" AND bucket=")
-                    .push_bind_unseparated(*bucket);
-                if attributed {
+            count += native_write!(self, Lane::Traffic, connection, {
+                let mut query = QueryBuilder::new(format!("DELETE FROM {table} WHERE period="));
+                query.push_bind(period).push(" AND (");
+                let mut terms = query.separated(" OR ");
+                for (owner, dimension, resource, bucket) in chunk {
                     terms
-                        .push_unseparated(" AND dimension=")
-                        .push_bind_unseparated(dimension)
-                        .push_unseparated(" AND resource=");
-                } else {
-                    terms.push_unseparated(" AND device=");
+                        .push("(owner=")
+                        .push_bind_unseparated(owner)
+                        .push_unseparated(" AND bucket=")
+                        .push_bind_unseparated(*bucket);
+                    if attributed {
+                        terms
+                            .push_unseparated(" AND dimension=")
+                            .push_bind_unseparated(dimension)
+                            .push_unseparated(" AND resource=");
+                    } else {
+                        terms.push_unseparated(" AND device=");
+                    }
+                    terms.push_bind_unseparated(resource).push_unseparated(")");
                 }
-                terms.push_bind_unseparated(resource).push_unseparated(")");
-            }
-            terms.push_unseparated(")");
-            count += self.execute_history_delete(&mut query).await?;
+                terms.push_unseparated(")");
+                Ok(query.build().execute(connection).await?.rows_affected())
+            })?;
         }
         Ok(count)
     }
 
     async fn clean_operations(&self, cutoff: i64) -> Result<(u64, u64)> {
-        let audit_keys: Vec<(i64, String)> = sqlx::query_as(
-            &self.sql("SELECT happened_at,id FROM operation_audit WHERE happened_at<? ORDER BY happened_at,id LIMIT ?"),
-        )
-        .bind(cutoff)
-        .bind(RETENTION_BATCH)
-        .fetch_all(self.read_pool())
-        .await?;
+        let sql = self.sql("SELECT happened_at,id FROM operation_audit WHERE happened_at<? ORDER BY happened_at,id LIMIT ?");
+        let audit_keys: Vec<(i64, String)> = native_read!(self, pool, {
+            let rows = sqlx::query(&sql)
+                .bind(cutoff)
+                .bind(RETENTION_BATCH)
+                .fetch_all(pool)
+                .await?;
+            rows.iter()
+                .map(|row| Ok((row.try_get(0)?, row.try_get_unchecked(1)?)))
+                .collect::<sqlx::Result<_>>()?
+        });
         let mut audit = 0;
         for chunk in audit_keys.chunks(100) {
-            let mut query = QueryBuilder::<Any>::new("DELETE FROM operation_audit WHERE ");
-            let mut terms = query.separated(" OR ");
-            for (at, id) in chunk {
-                terms
-                    .push("(happened_at=")
-                    .push_bind_unseparated(*at)
-                    .push_unseparated(" AND id=")
-                    .push_bind_unseparated(id)
-                    .push_unseparated(")");
-            }
-            audit += self.execute_history_delete(&mut query).await?;
+            audit += native_write!(self, Lane::Traffic, connection, {
+                let mut query = QueryBuilder::new("DELETE FROM operation_audit WHERE ");
+                let mut terms = query.separated(" OR ");
+                for (at, id) in chunk {
+                    terms
+                        .push("(happened_at=")
+                        .push_bind_unseparated(*at)
+                        .push_unseparated(" AND id=")
+                        .push_bind_unseparated(id)
+                        .push_unseparated(")");
+                }
+                Ok(query.build().execute(connection).await?.rows_affected())
+            })?;
         }
         let runs = self.clean_ids(
-            "operation_job_runs",
+            "DELETE FROM operation_job_runs WHERE id IN (",
             "SELECT id FROM operation_job_runs WHERE started_at<? AND status<>'running' ORDER BY started_at,id LIMIT ?",
             cutoff,
         ).await?;
@@ -233,40 +268,40 @@ impl Database {
 
     async fn clean_batch_index(&self, cutoff: i64) -> Result<u64> {
         self.clean_ids(
-            "flow_batches",
+            "DELETE FROM flow_batches WHERE id IN (",
             "SELECT b.id FROM flow_batches b INNER JOIN flow_batch_digests d ON d.id=b.id WHERE b.sampled_at<? ORDER BY b.sampled_at,b.id LIMIT ?",
             cutoff,
         ).await
     }
 
-    async fn clean_ids(&self, table: &str, sql: &'static str, cutoff: i64) -> Result<u64> {
-        let ids: Vec<String> = sqlx::query_scalar(&self.sql(sql))
-            .bind(cutoff)
-            .bind(RETENTION_BATCH)
-            .fetch_all(self.read_pool())
-            .await?;
+    pub(super) async fn clean_ids(
+        &self,
+        delete: &'static str,
+        select: &'static str,
+        cutoff: i64,
+    ) -> Result<u64> {
+        let select = self.sql(select);
+        let ids: Vec<String> = native_read!(self, pool, {
+            let rows = sqlx::query(&select)
+                .bind(cutoff)
+                .bind(RETENTION_BATCH)
+                .fetch_all(pool)
+                .await?;
+            rows.iter()
+                .map(|row| row.try_get_unchecked(0))
+                .collect::<sqlx::Result<_>>()?
+        });
         if ids.is_empty() {
             return Ok(0);
         }
-        let mut query = QueryBuilder::<Any>::new(format!("DELETE FROM {table} WHERE id IN ("));
-        let mut list = query.separated(",");
-        for id in ids {
-            list.push_bind(id);
-        }
-        list.push_unseparated(")");
-        self.execute_history_delete(&mut query).await
-    }
-
-    async fn execute_history_delete(&self, query: &mut QueryBuilder<'_, Any>) -> Result<u64> {
-        let adapted = self.adapt_sql(query.sql()).into_owned();
-        let arguments = query
-            .build()
-            .take_arguments()
-            .map_err(sqlx::Error::Encode)?
-            .context("缺少历史清理参数")?;
-        Ok(sqlx::query_with(&adapted, arguments)
-            .execute(&mut *self.traffic_connection().await?)
-            .await?
-            .rows_affected())
+        native_write!(self, Lane::Traffic, connection, {
+            let mut query = QueryBuilder::new(delete);
+            let mut list = query.separated(",");
+            for id in &ids {
+                list.push_bind(id);
+            }
+            list.push_unseparated(")");
+            Ok(query.build().execute(connection).await?.rows_affected())
+        })
     }
 }

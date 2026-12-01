@@ -2,14 +2,18 @@
 
 mod operations;
 mod revocation;
+mod rows;
 mod runtime;
 pub use operations::RotationAction;
 pub use revocation::DeviceRevocation;
 
-use crate::{Database, pki};
+use crate::{
+    Database, pki,
+    repository::{NativeTransaction, native_read, native_transaction},
+};
 use anyhow::{Context, Result};
 use serde::Serialize;
-use sqlx::{Any, FromRow, Transaction};
+use sqlx::{FromRow, Row};
 use uuid::Uuid;
 
 pub(crate) const SCHEMA: &str = r#"
@@ -44,13 +48,11 @@ CREATE TABLE IF NOT EXISTS device_revocations (
 );
 "#;
 
-type Tx<'a> = Transaction<'a, Any>;
-
 const DEFAULT_RENEW_BEFORE: i64 = 43_200;
 const OPERATION_WINDOW: i64 = 21_600;
 const DRAIN_SECONDS: i64 = 3600;
 
-#[derive(Clone, FromRow)]
+#[derive(Clone)]
 struct Identity {
     generation: i64,
     fingerprint: String,
@@ -79,7 +81,7 @@ fn serialize_flag<S: serde::Serializer>(value: &i64, serializer: S) -> Result<S:
     serializer.serialize_bool(*value != 0)
 }
 
-#[derive(FromRow, Serialize)]
+#[derive(Serialize)]
 pub struct DeviceRotation {
     pub id: String,
     pub status: String,
@@ -96,9 +98,7 @@ pub struct DeviceRotation {
     pub deadline: i64,
     pub drain_until: Option<i64>,
     pub error: Option<String>,
-    #[sqlx(skip)]
     pub can_cancel: bool,
-    #[sqlx(skip)]
     pub can_retry: bool,
 }
 
@@ -152,54 +152,67 @@ type Mutation<T> = Result<T, DeviceRotationError>;
 
 impl Database {
     /// 三种数据库均在本事务内串行处理同一设备的证书变更。
-    pub(crate) async fn lock_device(&self, tx: &mut Tx<'_>, device: &str) -> Result<()> {
-        sqlx::query(&self.sql("UPDATE devices SET rotate=rotate WHERE id=?"))
-            .bind(device)
-            .execute(&mut **tx)
-            .await?;
+    pub(crate) async fn lock_device(&self, tx: &mut NativeTransaction, device: &str) -> Result<()> {
+        native_transaction!(tx, connection, {
+            sqlx::query(&self.sql("UPDATE devices SET rotate=rotate WHERE id=?"))
+                .bind(device)
+                .execute(connection)
+                .await?;
+        });
         Ok(())
     }
 
-    async fn identity(&self, tx: &mut Tx<'_>, device: &str) -> Result<Option<Identity>> {
-        Ok(
+    async fn identity(&self, tx: &mut NativeTransaction, device: &str) -> Result<Option<Identity>> {
+        Ok(native_transaction!(tx, connection, {
             sqlx::query_as(&self.sql("SELECT * FROM device_identities WHERE device=?"))
                 .bind(device)
-                .fetch_optional(&mut **tx)
-                .await?,
-        )
+                .fetch_optional(connection)
+                .await?
+        }))
     }
 
-    async fn policy(&self, tx: &mut Tx<'_>, device: &str) -> Result<DeviceRotationPolicy> {
-        Ok(
+    async fn policy(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+    ) -> Result<DeviceRotationPolicy> {
+        Ok(native_transaction!(tx, connection, {
             sqlx::query_as(&self.sql("SELECT * FROM device_rotation_policies WHERE device=?"))
                 .bind(device)
-                .fetch_optional(&mut **tx)
+                .fetch_optional(connection)
                 .await?
-                .unwrap_or_default(),
-        )
+        })
+        .unwrap_or_default())
     }
 
-    async fn owner_matches(&self, tx: &mut Tx<'_>, owner: &str, device: &str) -> Mutation<()> {
-        let owner = sqlx::query_scalar::<_, String>(
-            &self.sql("SELECT device FROM device_owners WHERE device=? AND owner=?"),
-        )
-        .bind(device)
-        .bind(owner)
-        .fetch_optional(&mut **tx)
-        .await?;
-        owner.map(|_| ()).ok_or(DeviceRotationError::Missing)
+    async fn owner_matches(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        device: &str,
+    ) -> Mutation<()> {
+        let found = native_transaction!(tx, connection, {
+            sqlx::query(&self.sql("SELECT device FROM device_owners WHERE device=? AND owner=?"))
+                .bind(device)
+                .bind(owner)
+                .fetch_optional(connection)
+                .await?
+                .is_some()
+        });
+        found.then_some(()).ok_or(DeviceRotationError::Missing)
     }
 
     /// 操作与审计在同一事务内提交，只记录资源编号和结果。
     async fn audit_rotation(
         &self,
-        tx: &mut Tx<'_>,
+        tx: &mut NativeTransaction,
         device: &str,
         generation: i64,
         action: &str,
         reason: &str,
     ) -> Result<()> {
-        sqlx::query(&self.sql(
+        native_transaction!(tx, connection, {
+            sqlx::query(&self.sql(
             "INSERT INTO operation_audit(happened_at,id,category,owner,subject,source_addr,action,reason,generation,protocol_version) \
              SELECT ?,?,'operation',owner,device,'',?,?,?,'' FROM device_owners WHERE device=?",
         ))
@@ -209,30 +222,35 @@ impl Database {
         .bind(reason)
         .bind(generation.to_string())
         .bind(device)
-        .execute(&mut **tx)
+        .execute(connection)
         .await?;
+        });
         Ok(())
     }
 
     async fn adopt_device_identity(
         &self,
-        tx: &mut Tx<'_>,
+        tx: &mut NativeTransaction,
         device: &str,
         certificate: &str,
     ) -> Result<Identity> {
         if let Some(identity) = self.identity(tx, device).await? {
             return Ok(identity);
         }
-        let expires_at = sqlx::query_scalar(
-            &self.sql("SELECT expires FROM certificates WHERE device=? AND fingerprint=?"),
-        )
-        .bind(device)
-        .bind(certificate)
-        .fetch_optional(&mut **tx)
-        .await?
+        let expires_at = native_transaction!(tx, connection, {
+            sqlx::query_scalar(
+                &self.sql("SELECT expires FROM certificates WHERE device=? AND fingerprint=?"),
+            )
+            .bind(device)
+            .bind(certificate)
+            .fetch_optional(connection)
+            .await?
+        })
         .context("设备证书不存在")?;
-        sqlx::query(&self.sql("INSERT INTO device_identities (device,generation,fingerprint,expires_at) VALUES (?,1,?,?)"))
-            .bind(device).bind(certificate).bind(expires_at).execute(&mut **tx).await?;
+        native_transaction!(tx, connection, {
+            sqlx::query(&self.sql("INSERT INTO device_identities (device,generation,fingerprint,expires_at) VALUES (?,1,?,?)"))
+            .bind(device).bind(certificate).bind(expires_at).execute(connection).await?;
+        });
         Ok(Identity {
             generation: 1,
             fingerprint: certificate.to_owned(),
@@ -242,51 +260,66 @@ impl Database {
 
     async fn identity_for_management(
         &self,
-        tx: &mut Tx<'_>,
+        tx: &mut NativeTransaction,
         device: &str,
     ) -> Result<Option<Identity>> {
         if let Some(identity) = self.identity(tx, device).await? {
             return Ok(Some(identity));
         }
-        let latest: Option<(String, i64)> = sqlx::query_as(&self.sql(
+        native_transaction!(tx, connection, {
+            let latest = sqlx::query(&self.sql(
             "SELECT fingerprint, expires FROM certificates WHERE device=? ORDER BY expires DESC,fingerprint DESC LIMIT 1",
-        )).bind(device).fetch_optional(&mut **tx).await?;
-        Ok(latest.map(|(fingerprint, expires_at)| Identity {
-            generation: 1,
-            fingerprint,
-            expires_at,
-        }))
+            )).bind(device).fetch_optional(connection).await?;
+            latest
+                .map(|row| {
+                    Ok(Identity {
+                        generation: 1,
+                        fingerprint: row.try_get_unchecked("fingerprint")?,
+                        expires_at: row.try_get("expires")?,
+                    })
+                })
+                .transpose()
+        })
     }
 
-    async fn refresh_rotation(&self, tx: &mut Tx<'_>, device: &str, now: i64) -> Result<()> {
+    async fn refresh_rotation(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+        now: i64,
+    ) -> Result<()> {
         for query in [
             "UPDATE device_rotation_operations SET status='failed',updated_at=?,error='设备未在截止前领取证书' WHERE device=? AND status='waiting_client' AND deadline<=?",
             "UPDATE device_rotation_operations SET status='failed',updated_at=?,error='候选证书到期，设备未确认' WHERE device=? AND status IN ('verifying','needs_attention') AND candidate_expires<=?",
             "UPDATE device_rotation_operations SET status='needs_attention',updated_at=?,error='设备尚未用候选证书重新连接' WHERE device=? AND status='verifying' AND deadline<=?",
             "UPDATE device_rotation_operations SET status='succeeded',updated_at=? WHERE device=? AND status='draining' AND drain_until<=?",
         ] {
-            sqlx::query(&self.sql(query))
-                .bind(now)
-                .bind(device)
-                .bind(now)
-                .execute(&mut **tx)
-                .await?;
+            native_transaction!(tx, connection, {
+                sqlx::query(&self.sql(query))
+                    .bind(now)
+                    .bind(device)
+                    .bind(now)
+                    .execute(connection)
+                    .await?;
+            });
         }
         Ok(())
     }
 
     async fn active_rotation(
         &self,
-        tx: &mut Tx<'_>,
+        tx: &mut NativeTransaction,
         device: &str,
     ) -> Result<Option<DeviceRotation>> {
-        Ok(sqlx::query_as(&self.sql("SELECT * FROM device_rotation_operations WHERE device=? AND status IN ('waiting_client','verifying','draining','needs_attention') LIMIT 1"))
-            .bind(device).fetch_optional(&mut **tx).await?)
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query_as(&self.sql("SELECT * FROM device_rotation_operations WHERE device=? AND status IN ('waiting_client','verifying','draining','needs_attention') LIMIT 1"))
+            .bind(device).fetch_optional(connection).await?
+        }))
     }
 
     pub(crate) async fn activate_enrollment(
         &self,
-        tx: &mut Tx<'_>,
+        tx: &mut NativeTransaction,
         device: &str,
         certificate: &str,
     ) -> Result<()> {

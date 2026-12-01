@@ -8,5 +8,4 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-sqlx.workspace = true
 tunnel-storage = { path = "../tunnel-storage" }

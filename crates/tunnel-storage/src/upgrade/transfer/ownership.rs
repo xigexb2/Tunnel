@@ -1,9 +1,11 @@
 //! 持久化迁移双方身份与回执，遇到连接中断时保留安全的重试点
 
 use super::LockedDatabase;
-use crate::{Backend, row};
+use crate::{
+    Backend,
+    upgrade::connection::{MigrationSession, RuntimeConnection},
+};
 use anyhow::{Context, Result, ensure};
-use sqlx::{Any, AnyConnection, Row, Transaction};
 use std::borrow::Cow;
 use uuid::Uuid;
 
@@ -31,8 +33,8 @@ pub(in crate::upgrade) struct State {
     pub(super) incoming_complete: bool,
 }
 
-pub(crate) async fn ensure_startable(connection: &mut AnyConnection) -> Result<()> {
-    verify_startable(read(connection).await?)
+pub(crate) async fn ensure_startable(connection: &mut impl RuntimeConnection) -> Result<()> {
+    connection.verify_cutover().await
 }
 
 pub(in crate::upgrade) fn verify_startable(state: Option<State>) -> Result<()> {
@@ -51,7 +53,7 @@ pub(in crate::upgrade) fn verify_startable(state: Option<State>) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn load(connection: &mut AnyConnection, backend: Backend) -> Result<State> {
+pub(super) async fn load(connection: &mut MigrationSession<'_>, backend: Backend) -> Result<State> {
     if let Some(state) = read(connection).await? {
         return Ok(state);
     }
@@ -60,9 +62,8 @@ pub(super) async fn load(connection: &mut AnyConnection, backend: Backend) -> Re
         backend,
         "INSERT INTO database_cutover(slot,database_id) VALUES(1,?)",
     );
-    sqlx::query(&statement)
-        .bind(&id)
-        .execute(&mut *connection)
+    connection
+        .execute(&statement, &[id.as_str().into()])
         .await?;
     read(connection).await?.context("缺少迁移数据库标识")
 }
@@ -97,10 +98,13 @@ pub(super) async fn prepare(
             target.backend,
             "UPDATE database_cutover SET incoming_source=?,incoming_id=? WHERE slot=1",
         );
-        sqlx::query(&statement)
-            .bind(&from.database_id)
-            .bind(&id)
-            .execute(&mut target.connection)
+        target
+            .connection
+            .session()
+            .execute(
+                &statement,
+                &[from.database_id.as_str().into(), id.as_str().into()],
+            )
             .await
             .context("预留目标数据库失败")?;
         id
@@ -112,10 +116,13 @@ pub(super) async fn prepare(
             source.backend,
             "UPDATE database_cutover SET outgoing_target=?,outgoing_id=? WHERE slot=1",
         );
-        sqlx::query(&statement)
-            .bind(&to.database_id)
-            .bind(&id)
-            .execute(&mut source.connection)
+        source
+            .connection
+            .session()
+            .execute(
+                &statement,
+                &[to.database_id.as_str().into(), id.as_str().into()],
+            )
             .await
             .context("持久化源数据库冻结状态失败")?;
     } else {
@@ -125,7 +132,7 @@ pub(super) async fn prepare(
 }
 
 pub(super) async fn finish(
-    tx: &mut Transaction<'_, Any>,
+    tx: &mut MigrationSession<'_>,
     backend: Backend,
     id: &str,
 ) -> Result<()> {
@@ -133,8 +140,8 @@ pub(super) async fn finish(
         backend,
         "UPDATE database_cutover SET incoming_complete=1 WHERE slot=1 AND incoming_id=? AND incoming_complete=0",
     );
-    let updated = sqlx::query(&statement).bind(id).execute(&mut **tx).await?;
-    ensure!(updated.rows_affected() == 1, "保存迁移回执失败");
+    let updated = tx.execute(&statement, &[id.into()]).await?;
+    ensure!(updated == 1, "保存迁移回执失败");
     Ok(())
 }
 
@@ -154,29 +161,31 @@ pub(super) async fn abort(
             from.outgoing_id == to.incoming_id && from.outgoing_target == to.database_id,
             "双方迁移身份不匹配"
         );
-        sqlx::query("UPDATE database_cutover SET outgoing_target='',outgoing_id='' WHERE slot=1")
-            .execute(&mut source.connection)
+        source
+            .connection
+            .statement("UPDATE database_cutover SET outgoing_target='',outgoing_id='' WHERE slot=1")
             .await
             .context("解除源数据库冻结失败")?;
     }
-    sqlx::query("UPDATE database_cutover SET incoming_source='',incoming_id='' WHERE slot=1")
-        .execute(&mut target.connection)
+    target
+        .connection
+        .statement("UPDATE database_cutover SET incoming_source='',incoming_id='' WHERE slot=1")
         .await
         .context("清除目标数据库预留失败")?;
     Ok(to.incoming_id.clone())
 }
 
-async fn read(connection: &mut AnyConnection) -> Result<Option<State>> {
-    let Some(record) = sqlx::query(SELECT).fetch_optional(connection).await? else {
+async fn read(connection: &mut MigrationSession<'_>) -> Result<Option<State>> {
+    let Some(record) = connection.fetch_optional(SELECT, &[]).await? else {
         return Ok(None);
     };
     decode_state((
-        row::utf8(&record, "database_id")?,
-        row::utf8(&record, "outgoing_target")?,
-        row::utf8(&record, "outgoing_id")?,
-        row::utf8(&record, "incoming_source")?,
-        row::utf8(&record, "incoming_id")?,
-        record.try_get("incoming_complete")?,
+        record.required_text(0)?,
+        record.required_text(1)?,
+        record.required_text(2)?,
+        record.required_text(3)?,
+        record.required_text(4)?,
+        record.required_number(5)?,
     ))
     .map(Some)
 }

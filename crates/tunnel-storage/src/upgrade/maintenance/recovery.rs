@@ -2,15 +2,20 @@
 
 mod lifecycle;
 mod reset;
+mod verification;
 
 pub use lifecycle::enter;
+pub use verification::verify_managed;
 
 use super::{LockedConnection, open};
-use crate::{Backend, managed_bootstrap::BootstrapBinding, row, transfer::Endpoint};
+use crate::{
+    Backend,
+    transfer::Endpoint,
+    upgrade::connection::{MigrationConnection, MigrationSession, RuntimeConnection},
+};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use sqlx::{Any, AnyConnection, Connection, Row, SqliteConnection, Transaction, ValueRef};
-use std::future::Future;
+use sqlx::SqliteConnection;
 use tunnel_pki as pki;
 use uuid::Uuid;
 
@@ -84,15 +89,8 @@ impl RecoveryState {
     }
 }
 
-pub(crate) async fn ensure_inactive(connection: &mut AnyConnection) -> Result<()> {
-    let blocked: Option<i64> = sqlx::query_scalar(BLOCKING_SLOT_SQL)
-        .fetch_optional(connection)
-        .await?;
-    ensure!(
-        blocked.is_none(),
-        "数据库已进入受控恢复，请使用 secure-recovery status 检查状态"
-    );
-    Ok(())
+pub(crate) async fn ensure_inactive(connection: &mut impl RuntimeConnection) -> Result<()> {
+    connection.verify_recovery_idle().await
 }
 
 pub(super) async fn seal_snapshot(connection: &mut SqliteConnection) -> Result<RecoveryState> {
@@ -110,16 +108,18 @@ pub(super) async fn seal_snapshot(connection: &mut SqliteConnection) -> Result<R
     Ok(state)
 }
 
-pub(super) async fn read_state(connection: &mut AnyConnection) -> Result<Option<RecoveryState>> {
-    let row = sqlx::query(SELECT).fetch_optional(connection).await?;
+pub(super) async fn read_state(
+    connection: &mut MigrationConnection,
+) -> Result<Option<RecoveryState>> {
+    let row = connection.session().fetch_optional(SELECT, &[]).await?;
     row.map(|record| {
-        let recovery_id = row::utf8(&record, "recovery_id")?;
-        let phase = row::utf8(&record, "phase")?;
+        let recovery_id = record.required_text(0)?;
+        let phase = record.required_text(1)?;
         Ok(RecoveryState {
             recovery_id: Uuid::parse_str(&recovery_id).context("恢复编号无效")?,
             phase: Phase::parse(&phase)?,
-            isolated_at: record.try_get("isolated_at")?,
-            updated_at: record.try_get("updated_at")?,
+            isolated_at: record.required_number(2)?,
+            updated_at: record.required_number(3)?,
         })
     })
     .transpose()
@@ -129,38 +129,6 @@ pub async fn status(endpoint: Endpoint<'_>) -> Result<Option<RecoveryState>> {
     Ok(super::inspect(endpoint).await?.secure_recovery)
 }
 
-/// 持恢复排他权核对登记代次与调用方提供的托管材料。
-pub async fn verify_managed<F>(
-    endpoint: Endpoint<'_>,
-    recovery_id: Uuid,
-    verify: impl FnOnce(BootstrapBinding) -> F,
-) -> Result<()>
-where
-    F: Future<Output = Result<()>>,
-{
-    let (mut locked, _) = active(endpoint, recovery_id).await?;
-    let record = sqlx::query(
-        "SELECT installation_id,database_nonce,material_digest FROM managed_bootstrap WHERE id=1",
-    )
-    .fetch_optional(&mut locked.connection)
-    .await?
-    .context("恢复点没有托管部署登记")?;
-    let installation_id = row::utf8(&record, "installation_id")?;
-    ensure!(installation_id != "external", "恢复点采用外部部署材料");
-    let binding = BootstrapBinding {
-        installation_id,
-        database_nonce: row::utf8(&record, "database_nonce")?,
-        material_digest: if record.try_get_raw("material_digest")?.is_null() {
-            None
-        } else {
-            Some(row::utf8(&record, "material_digest")?)
-        },
-    };
-    verify(binding).await?;
-    locked.connection.close().await?;
-    Ok(())
-}
-
 pub async fn devices(
     endpoint: Endpoint<'_>,
     recovery_id: Uuid,
@@ -168,27 +136,28 @@ pub async fn devices(
 ) -> Result<RecoveryDevices> {
     let backend = endpoint.backend;
     let (mut locked, _) = active(endpoint, recovery_id).await?;
-    let rows = sqlx::query(&sql(
+    let after = after.map(|id| id.to_string()).unwrap_or_default();
+    let query = sql(
         backend,
         "SELECT d.id,d.label,d.role,o.owner,r.device AS revoked_device \
         FROM devices d LEFT JOIN device_owners o ON o.device=d.id \
         LEFT JOIN device_revocations r ON r.device=d.id WHERE d.id>? ORDER BY d.id LIMIT 101",
-    ))
-    .bind(after.map(|id| id.to_string()).unwrap_or_default())
-    .fetch_all(&mut locked.connection)
-    .await?;
+    );
+    let rows = locked
+        .connection
+        .session()
+        .fetch_all(&query, &[after.as_str().into()])
+        .await?;
     let items: Vec<RecoveryDevice> = rows
         .iter()
         .take(100)
         .map(|record| -> Result<_> {
             Ok(RecoveryDevice {
-                id: record.try_get("id")?,
-                label: row::utf8(record, "label")?,
-                role: record.try_get("role")?,
-                owner: record.try_get("owner")?,
-                administratively_revoked: record
-                    .try_get::<Option<String>, _>("revoked_device")?
-                    .is_some(),
+                id: record.required_text(0)?,
+                label: record.required_text(1)?,
+                role: record.required_text(2)?,
+                owner: record.text(3)?,
+                administratively_revoked: record.text(4)?.is_some(),
             })
         })
         .collect::<Result<_>>()?;
@@ -213,10 +182,11 @@ pub async fn reset(
         state.phase == Phase::Isolated,
         "仅可在隔离阶段重新建立安全授权"
     );
-    let mut tx = locked.connection.begin().await?;
-    reset::reset(&mut tx, backend, password_hash).await?;
-    transition(&mut tx, backend, "reenrollment").await?;
-    audit(&mut tx, backend, recovery_id, "recovery_reset", "").await?;
+    let mut tx = locked.connection.begin(false).await?;
+    let session = &mut tx.session();
+    reset::reset(session, backend, password_hash).await?;
+    transition(session, backend, "reenrollment").await?;
+    audit(session, backend, recovery_id, "recovery_reset", "").await?;
     tx.commit().await?;
     required_state(&mut locked.connection).await
 }
@@ -232,33 +202,40 @@ pub async fn invite(endpoint: Endpoint<'_>, recovery_id: Uuid, device: Uuid) -> 
     let id = device.to_string();
     let token = pki::random_secret();
     let expires_at = pki::now() + INVITATION_TTL;
-    let mut tx = locked.connection.begin().await?;
-    let eligible: Option<String> = sqlx::query_scalar(&sql(backend, "SELECT d.id FROM devices d \
+    let mut tx = locked.connection.begin(false).await?;
+    let session = &mut tx.session();
+    let eligible = session.fetch_optional(&sql(backend, "SELECT d.id FROM devices d \
         JOIN device_owners o ON o.device=d.id JOIN accounts a ON a.username=o.owner \
         LEFT JOIN account_access_state s ON s.owner=a.username \
         LEFT JOIN device_access_state z ON z.device=d.id LEFT JOIN device_revocations r ON r.device=d.id \
         WHERE d.id=? AND r.device IS NULL AND COALESCE(z.enabled,1)=1 \
         AND NOT EXISTS(SELECT 1 FROM certificates c WHERE c.device=d.id) \
-        AND a.role IN ('admin','maintainer','operator','project') AND COALESCE(s.enabled,1)=1"))
-        .bind(&id).fetch_optional(&mut *tx).await?;
+        AND a.role IN ('admin','maintainer','operator','project') AND COALESCE(s.enabled,1)=1"),
+        &[id.as_str().into()]).await?;
     ensure!(
         eligible.is_some(),
         "设备不存在、已有证书、已吊销、被停用或归属账号尚未重新授权"
     );
-    sqlx::query(&sql(backend, "DELETE FROM enrollment WHERE device=?"))
-        .bind(&id)
-        .execute(&mut *tx)
+    session
+        .execute(
+            &sql(backend, "DELETE FROM enrollment WHERE device=?"),
+            &[id.as_str().into()],
+        )
         .await?;
-    sqlx::query(&sql(
-        backend,
-        "INSERT INTO enrollment(digest,device,expires) VALUES(?,?,?)",
-    ))
-    .bind(pki::fingerprint(token.as_bytes()))
-    .bind(&id)
-    .bind(expires_at)
-    .execute(&mut *tx)
-    .await?;
-    audit(&mut tx, backend, recovery_id, "recovery_invite", &id).await?;
+    session
+        .execute(
+            &sql(
+                backend,
+                "INSERT INTO enrollment(digest,device,expires) VALUES(?,?,?)",
+            ),
+            &[
+                pki::fingerprint(token.as_bytes()).as_str().into(),
+                id.as_str().into(),
+                expires_at.into(),
+            ],
+        )
+        .await?;
+    audit(session, backend, recovery_id, "recovery_invite", &id).await?;
     tx.commit().await?;
     Ok(Invitation { token, expires_at })
 }
@@ -280,9 +257,10 @@ pub async fn finish(endpoint: Endpoint<'_>, recovery_id: Uuid) -> Result<Recover
         pki::now() >= safe_after,
         "旧直连授权仍在收敛，请等待至 Unix 时间 {safe_after}"
     );
-    let mut tx = locked.connection.begin().await?;
-    transition(&mut tx, backend, "completed").await?;
-    audit(&mut tx, backend, recovery_id, "recovery_finished", "").await?;
+    let mut tx = locked.connection.begin(false).await?;
+    let session = &mut tx.session();
+    transition(session, backend, "completed").await?;
+    audit(session, backend, recovery_id, "recovery_finished", "").await?;
     tx.commit().await?;
     required_state(&mut locked.connection).await
 }
@@ -301,24 +279,24 @@ async fn active(
     Ok((locked, state))
 }
 
-async fn required_state(connection: &mut AnyConnection) -> Result<RecoveryState> {
+async fn required_state(connection: &mut MigrationConnection) -> Result<RecoveryState> {
     read_state(connection).await?.context("尚未进入受控恢复")
 }
 
-async fn transition(tx: &mut Transaction<'_, Any>, backend: Backend, phase: &str) -> Result<()> {
-    sqlx::query(&sql(
-        backend,
-        "UPDATE secure_recovery SET phase=?,updated_at=? WHERE slot=1",
-    ))
-    .bind(phase)
-    .bind(pki::now())
-    .execute(&mut **tx)
+async fn transition(tx: &mut MigrationSession<'_>, backend: Backend, phase: &str) -> Result<()> {
+    tx.execute(
+        &sql(
+            backend,
+            "UPDATE secure_recovery SET phase=?,updated_at=? WHERE slot=1",
+        ),
+        &[phase.into(), pki::now().into()],
+    )
     .await?;
     Ok(())
 }
 
 async fn audit(
-    tx: &mut Transaction<'_, Any>,
+    tx: &mut MigrationSession<'_>,
     backend: Backend,
     recovery_id: Uuid,
     action: &str,
@@ -329,14 +307,17 @@ async fn audit(
         "INSERT INTO operation_audit(happened_at,id,category,owner,subject,source_addr,action,reason,generation,protocol_version) \
         VALUES(?,?,'security','admin',?,'local-cli',?,'controlled_restore',?,'')",
     );
-    sqlx::query(&statement)
-        .bind(pki::now().saturating_mul(1000))
-        .bind(Uuid::new_v4().to_string())
-        .bind(subject)
-        .bind(action)
-        .bind(recovery_id.to_string())
-        .execute(&mut **tx)
-        .await?;
+    tx.execute(
+        &statement,
+        &[
+            pki::now().saturating_mul(1000).into(),
+            Uuid::new_v4().to_string().as_str().into(),
+            subject.into(),
+            action.into(),
+            recovery_id.to_string().as_str().into(),
+        ],
+    )
+    .await?;
     Ok(())
 }
 

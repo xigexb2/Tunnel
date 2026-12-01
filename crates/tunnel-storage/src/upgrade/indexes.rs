@@ -1,8 +1,8 @@
 //! 内置迁移中的索引声明、可重入安装和目录校验。
 
-use crate::{Backend, row};
+use super::connection::{MigrationSession, RuntimeConnection};
+use crate::Backend;
 use anyhow::{Context, Result, ensure};
-use sqlx::AnyConnection;
 
 pub(super) const PREFIX: &str = "CREATE INDEX ";
 pub(super) const HISTORY: &str = "
@@ -54,7 +54,7 @@ impl<'a> Definition<'a> {
 }
 
 pub(super) async fn validate(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationSession<'_>,
     backend: Backend,
     statement: &str,
 ) -> Result<()> {
@@ -64,15 +64,13 @@ pub(super) async fn validate(
         Backend::Postgres => POSTGRES,
         Backend::Mysql => MYSQL,
     };
-    let rows = sqlx::query(catalog)
-        .bind(definition.table)
-        .bind(definition.name)
-        .fetch_all(connection)
+    let rows = connection
+        .fetch_all(catalog, &[definition.table.into(), definition.name.into()])
         .await
         .with_context(|| format!("读取数据库索引 {} 的结构失败", definition.name))?;
     let actual = rows
         .iter()
-        .map(|entry| row::utf8(entry, "column_name"))
+        .map(|entry| entry.required_text(0))
         .collect::<Result<Vec<_>, _>>()?;
     ensure!(
         actual
@@ -86,27 +84,27 @@ pub(super) async fn validate(
 }
 
 pub(super) async fn install(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationSession<'_>,
     backend: Backend,
     statement: &str,
 ) -> Result<()> {
     let definition = Definition::parse(statement)?;
     if matches!(backend, Backend::Mysql) {
         // MySQL 的建索引操作会隐式提交，重入时查询目录，避免重复创建。
-        let current: i64 = sqlx::query_scalar(
-            "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.statistics \
+        let current = connection
+            .fetch_one(
+                "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.statistics \
              WHERE table_schema=DATABASE() AND table_name=? AND index_name=?",
-        )
-        .bind(definition.table)
-        .bind(definition.name)
-        .fetch_one(&mut *connection)
-        .await?;
+                &[definition.table.into(), definition.name.into()],
+            )
+            .await?
+            .required_number(0)?;
         if current == 0 {
-            sqlx::query(statement).execute(&mut *connection).await?;
+            connection.statement(statement).await?;
         }
     } else {
         let create = statement.replacen(PREFIX, "CREATE INDEX IF NOT EXISTS ", 1);
-        sqlx::query(&create).execute(&mut *connection).await?;
+        connection.statement(&create).await?;
     }
     validate(connection, backend, statement).await
 }

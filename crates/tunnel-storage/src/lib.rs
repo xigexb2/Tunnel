@@ -25,7 +25,6 @@ pub use private_access::authorize_private;
 mod repository;
 mod resources;
 mod rotation_authorization;
-mod row;
 pub use mappings::lifecycle::{ChangePhase, MappingAssignment, MappingChange};
 pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
 mod schema;
@@ -55,8 +54,8 @@ pub use visitor_operations::{
 };
 
 use anyhow::{Result, ensure};
+use repository::{NativeTransaction, native_transaction};
 use serde::{Deserialize, Serialize};
-use sqlx::{AnyPool, FromRow, Row, any::AnyRow};
 use std::{borrow::Cow, sync::Arc};
 use tunnel_pki as pki;
 use tunnel_protocol as protocol;
@@ -70,8 +69,6 @@ pub enum Backend {
 }
 
 pub struct Database {
-    pool: AnyPool,
-    sqlite_read_pool: Option<AnyPool>,
     sqlite_writer: Option<Arc<WriteQueue>>,
     sqlite_checkpoint: Option<upgrade::maintenance::checkpoint::Checkpoint>,
     backend: Backend,
@@ -80,11 +77,6 @@ pub struct Database {
 }
 
 impl Database {
-    /// 分页、报表等纯读取使用 SQLite 的只读池，避免占用唯一写连接。
-    fn read_pool(&self) -> &AnyPool {
-        self.sqlite_read_pool.as_ref().unwrap_or(&self.pool)
-    }
-
     fn sql(&self, query: &'static str) -> Cow<'static, str> {
         let query = if matches!(self.backend, Backend::Mysql)
             && query.contains("ON CONFLICT(device,csr)")
@@ -119,22 +111,24 @@ impl Database {
     }
 
     pub async fn toggle_mapping(&self, owner: &str, path: &str, enabled: bool) -> Result<bool> {
-        let Some(mut mapping) = self.account_mapping(owner, path).await? else {
+        let mut tx = self.begin_native_write().await?;
+        let Some(mut mapping) = self.account_mapping_in(&mut tx, owner, path).await? else {
             return Ok(false);
         };
         if mapping.enabled == enabled {
             return Ok(true);
         }
         mapping.enabled = enabled;
-        let mut tx = self.begin_write().await?;
-        let result =
+        let result = native_transaction!(&mut tx, connection, {
             sqlx::query(&self.sql("UPDATE account_routes SET enabled=? WHERE owner=? AND path=?"))
                 .bind(i64::from(enabled))
                 .bind(owner)
                 .bind(path)
-                .execute(&mut **tx)
-                .await?;
-        if result.rows_affected() == 0 {
+                .execute(connection)
+                .await?
+                .rows_affected()
+        });
+        if result == 0 {
             return Ok(false);
         }
         self.record_mapping_write(
@@ -155,17 +149,6 @@ pub struct Device {
     pub label: String,
     pub role: String,
     pub rotate: i64,
-}
-
-impl FromRow<'_, AnyRow> for Device {
-    fn from_row(row: &AnyRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            id: row.try_get("id")?,
-            label: row::utf8(row, "label")?,
-            role: row.try_get("role")?,
-            rotate: row.try_get("rotate")?,
-        })
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -222,7 +205,7 @@ pub struct UdpPolicy {
 
 pub async fn create_mapping(db: &Database, owner: &str, row: &Mapping) -> Result<Option<String>> {
     validate_mapping(row)?;
-    let mut tx = db.begin_write().await?;
+    let mut tx = db.begin_native_write().await?;
     let secret = db.insert_mapping(&mut tx, owner, row).await?;
     db.record_mapping_write(&mut tx, owner, row, "create")
         .await?;
@@ -233,15 +216,36 @@ pub async fn create_mapping(db: &Database, owner: &str, row: &Mapping) -> Result
 impl Database {
     async fn insert_mapping(
         &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+        tx: &mut NativeTransaction,
         owner: &str,
         row: &Mapping,
     ) -> Result<Option<String>> {
-        let result = sqlx::query(&self.sql("INSERT INTO account_routes(owner,path,label,kind,provider,visitor,target,enabled) SELECT ?,?,?,?,?,?,?,? FROM devices d JOIN device_owners o ON o.device=d.id WHERE d.id=? AND d.role='provider' AND o.owner=? AND EXISTS(SELECT 1 FROM devices v JOIN device_owners vo ON vo.device=v.id WHERE v.id=? AND v.role='visitor' AND vo.owner=?)"))
-        .bind(owner).bind(&row.path).bind(&row.label).bind(&row.kind).bind(&row.provider).bind(&row.visitor)
-        .bind(&row.target).bind(i64::from(row.enabled)).bind(&row.provider).bind(owner)
-        .bind(&row.visitor).bind(owner).execute(&mut **tx).await?;
-        ensure!(result.rows_affected() == 1, "设备不存在或角色不匹配");
+        let statement = self.sql(
+            "INSERT INTO account_routes(owner,path,label,kind,provider,visitor,target,enabled)
+             SELECT ?,?,?,?,?,?,?,? FROM devices d JOIN device_owners o ON o.device=d.id
+             WHERE d.id=? AND d.role='provider' AND o.owner=?
+             AND EXISTS(SELECT 1 FROM devices v JOIN device_owners vo ON vo.device=v.id
+                        WHERE v.id=? AND v.role='visitor' AND vo.owner=?)",
+        );
+        let result = native_transaction!(tx, connection, {
+            sqlx::query(&statement)
+                .bind(owner)
+                .bind(&row.path)
+                .bind(&row.label)
+                .bind(&row.kind)
+                .bind(&row.provider)
+                .bind(&row.visitor)
+                .bind(&row.target)
+                .bind(i64::from(row.enabled))
+                .bind(&row.provider)
+                .bind(owner)
+                .bind(&row.visitor)
+                .bind(owner)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        });
+        ensure!(result == 1, "设备不存在或角色不匹配");
         self.store_relay_protocol(tx, owner, row).await?;
         let secret = if protocol::PrivateKind::from_name(&row.kind).is_some() {
             Some(self.insert_private_access(tx, owner, &row.path).await?)

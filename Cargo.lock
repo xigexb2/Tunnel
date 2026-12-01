@@ -4566,7 +4566,6 @@ name = "tunnel-storage-mysql"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "sqlx",
  "tunnel-storage",
 ]
 
@@ -4575,7 +4574,6 @@ name = "tunnel-storage-postgres"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "sqlx",
  "tunnel-storage",
 ]
 
@@ -4585,7 +4583,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "percent-encoding",
- "sqlx",
  "tokio",
  "tunnel-storage",
 ]

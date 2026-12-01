@@ -1,9 +1,12 @@
 //! 设备目录、网关启动与访问请求从原生数据库读取映射。
 
 use super::{relay_compression, relay_protocol};
-use crate::{Database, Device, Mapping, UdpPolicy, repository::native_read, row};
+use crate::{
+    Database, Device, Mapping, UdpPolicy,
+    repository::{NativeTransaction, native_read, native_transaction},
+};
 use anyhow::Result;
-use sqlx::{FromRow, Row, any::AnyRow, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
+use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use std::collections::HashMap;
 use tunnel_protocol::proxy_protocol::Version;
 
@@ -144,13 +147,47 @@ macro_rules! native_mapping_rows {
     };
 }
 
-account_mapping_row!(AnyRow, row::utf8);
 native_mapping_rows!(SqliteRow, SqliteRow::try_get::<String, _>);
 native_mapping_rows!(PgRow, PgRow::try_get::<String, _>);
 // MySQL 对二进制排序规则的列单独按 UTF-8 解码。
 native_mapping_rows!(MySqlRow, MySqlRow::try_get_unchecked::<String, _>);
 
 impl Database {
+    pub(super) async fn native_mapping_in(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        path: &str,
+    ) -> Result<Option<Mapping>> {
+        let query = format!("{}{MAPPING_FILTER}", relay_protocol::NATIVE_SELECT);
+        let statement = self.adapt_sql(&query);
+        let row = native_transaction!(tx, connection, {
+            sqlx::query_as::<_, NativeMapping>(&statement)
+                .bind(owner)
+                .bind(path)
+                .fetch_optional(connection)
+                .await?
+        });
+        Ok(row.map(|NativeMapping(mapping, _)| mapping))
+    }
+
+    pub(crate) async fn account_mapping_in(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        path: &str,
+    ) -> Result<Option<Mapping>> {
+        let query = format!("{}{MAPPING_FILTER}", relay_protocol::ACCOUNT_SELECT);
+        let statement = self.adapt_sql(&query);
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query_as(&statement)
+                .bind(owner)
+                .bind(path)
+                .fetch_optional(connection)
+                .await?
+        }))
+    }
+
     pub async fn devices(&self, owner: &str) -> Result<Vec<Device>> {
         let statement = self.sql(DEVICES);
         Ok(native_read!(self, pool, {

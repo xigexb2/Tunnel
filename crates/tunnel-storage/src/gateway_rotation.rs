@@ -1,11 +1,16 @@
 //! 网关轮换记录仅保存叶证书代次与操作状态
 
 pub mod material;
+mod rows;
 
-use super::{Backend, Database, write_queue::WriteTransaction};
+use super::{
+    Backend, Database,
+    repository::{NativeTransaction, native_read, native_transaction, native_write},
+    write_queue::Lane,
+};
 use anyhow::Result;
 use serde::Serialize;
-use sqlx::FromRow;
+use sqlx::{FromRow, Row};
 use tunnel_pki::now;
 use uuid::Uuid;
 
@@ -44,7 +49,7 @@ pub struct GatewayRotationPolicy {
     pub version: i64,
 }
 
-#[derive(FromRow, Serialize)]
+#[derive(Serialize)]
 pub struct GatewayRotationOperation {
     pub id: String,
     pub expected_generation: String,
@@ -62,11 +67,13 @@ pub struct GatewayRotationOperation {
 const ACTIVE: &str = "SELECT * FROM gateway_rotation_operations WHERE status IN ('queued','preparing','verifying','activating') ORDER BY requested_at,id LIMIT 1";
 
 /// 单资源事务锁保证活动轮换的查询和插入不会并发穿越
-async fn serialize(db: &Database) -> Result<WriteTransaction> {
-    let mut tx = db.begin_write().await?;
-    sqlx::query("UPDATE gateway_rotation_policy SET version=version WHERE id=1")
-        .execute(&mut **tx)
-        .await?;
+async fn serialize(db: &Database) -> Result<NativeTransaction> {
+    let mut tx = db.begin_native_write().await?;
+    native_transaction!(&mut tx, connection, {
+        sqlx::query("UPDATE gateway_rotation_policy SET version=version WHERE id=1")
+            .execute(connection)
+            .await?;
+    });
     Ok(tx)
 }
 
@@ -80,27 +87,32 @@ impl Database {
                 "INSERT INTO gateway_leaf_health(id,expires_at) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET expires_at=excluded.expires_at"
             }
         };
-        sqlx::query(&self.sql(query))
-            .bind(expires_at)
-            .execute(&mut *self.write_connection().await?)
-            .await?;
+        native_write!(self, Lane::Management, connection, {
+            sqlx::query(&self.sql(query))
+                .bind(expires_at)
+                .execute(connection)
+                .await?;
+            Ok(())
+        })?;
         Ok(())
     }
 
     /// 返回当前叶证书到期时间及最新终态失败标记，后续成功可恢复告警
     pub async fn gateway_leaf_health(&self) -> Result<Option<(i64, bool)>> {
-        let Some(expires_at) =
+        let Some(expires_at) = native_read!(self, pool, {
             sqlx::query_scalar::<_, i64>("SELECT expires_at FROM gateway_leaf_health WHERE id=1")
-                .fetch_optional(self.read_pool())
+                .fetch_optional(pool)
                 .await?
-        else {
+        }) else {
             return Ok(None);
         };
-        let latest = sqlx::query_as::<_, (i64, i64)>(
-            "SELECT failed,updated_at FROM gateway_leaf_last_outcome WHERE id=1",
-        )
-        .fetch_optional(self.read_pool())
-        .await?;
+        let latest = native_read!(self, pool, {
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT failed,updated_at FROM gateway_leaf_last_outcome WHERE id=1",
+            )
+            .fetch_optional(pool)
+            .await?
+        });
         let failed =
             latest.is_some_and(|(failed, updated_at)| failed != 0 && updated_at >= now() - 86400);
         Ok(Some((expires_at, failed)))
@@ -115,18 +127,21 @@ impl Database {
                 "INSERT INTO gateway_rotation_policy(id,enabled,interval_secs,version) VALUES(1,1,43200,1) ON CONFLICT(id) DO NOTHING"
             }
         };
-        sqlx::query(query)
-            .execute(&mut *self.write_connection().await?)
-            .await?;
+        native_write!(self, Lane::Management, connection, {
+            sqlx::query(query).execute(connection).await?;
+            Ok(())
+        })?;
         Ok(())
     }
 
     pub async fn gateway_rotation_policy(&self) -> Result<GatewayRotationPolicy> {
-        Ok(sqlx::query_as(
-            "SELECT enabled,interval_secs,version FROM gateway_rotation_policy WHERE id=1",
-        )
-        .fetch_one(self.read_pool())
-        .await?)
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(
+                "SELECT enabled,interval_secs,version FROM gateway_rotation_policy WHERE id=1",
+            )
+            .fetch_one(pool)
+            .await?
+        }))
     }
 
     pub async fn set_gateway_rotation_policy(
@@ -135,34 +150,38 @@ impl Database {
         interval: i64,
         version: i64,
     ) -> Result<bool> {
-        Ok(sqlx::query(&self.sql("UPDATE gateway_rotation_policy SET enabled=?,interval_secs=?,version=version+1 WHERE id=1 AND version=?"))
-            .bind(i64::from(enabled)).bind(interval).bind(version).execute(&mut *self.write_connection().await?).await?.rows_affected() == 1)
+        Ok(native_write!(self, Lane::Management, connection, {
+            Ok(sqlx::query(&self.sql("UPDATE gateway_rotation_policy SET enabled=?,interval_secs=?,version=version+1 WHERE id=1 AND version=?"))
+            .bind(i64::from(enabled)).bind(interval).bind(version).execute(connection).await?.rows_affected())
+        })? == 1)
     }
 
     pub async fn gateway_rotation_operations(&self) -> Result<Vec<GatewayRotationOperation>> {
-        Ok(sqlx::query_as(
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(
             "SELECT * FROM gateway_rotation_operations ORDER BY requested_at DESC,id DESC LIMIT 50",
         )
-        .fetch_all(self.read_pool())
-        .await?)
+        .fetch_all(pool)
+        .await?
+        }))
     }
 
     pub async fn gateway_rotation_operation(
         &self,
         id: &str,
     ) -> Result<Option<GatewayRotationOperation>> {
-        Ok(
+        Ok(native_read!(self, pool, {
             sqlx::query_as(&self.sql("SELECT * FROM gateway_rotation_operations WHERE id=?"))
                 .bind(id)
-                .fetch_optional(self.read_pool())
-                .await?,
-        )
+                .fetch_optional(pool)
+                .await?
+        }))
     }
 
     pub async fn active_gateway_rotation(&self) -> Result<Option<GatewayRotationOperation>> {
-        Ok(sqlx::query_as(ACTIVE)
-            .fetch_optional(self.read_pool())
-            .await?)
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(ACTIVE).fetch_optional(pool).await?
+        }))
     }
 
     /// 同一调用者的幂等键只关联原轮换意图，自动与手动可合并相同意图
@@ -176,45 +195,48 @@ impl Database {
     ) -> Result<Option<String>> {
         let (actor, key) = request;
         let mut tx = serialize(self).await?;
-        let previous: Option<GatewayRotationOperation> = sqlx::query_as(&self.sql(
+        let id = native_transaction!(&mut tx, connection, {
+            let previous: Option<GatewayRotationOperation> = sqlx::query_as(&self.sql(
             "SELECT o.* FROM gateway_rotation_requests r JOIN gateway_rotation_operations o ON o.id=r.operation_id WHERE r.actor=? AND r.idempotency_key=?",
-        )).bind(actor).bind(key).fetch_optional(&mut **tx).await?;
-        if let Some(operation) = previous {
-            return Ok(
-                (operation.expected_generation == expected && operation.action == action)
-                    .then_some(operation.id),
-            );
-        }
-        if current != expected {
-            return Ok(None);
-        }
-        if let Some(version) = policy_version {
-            let policy: GatewayRotationPolicy = sqlx::query_as(
-                "SELECT enabled,interval_secs,version FROM gateway_rotation_policy WHERE id=1",
-            )
-            .fetch_one(&mut **tx)
-            .await?;
-            if policy.enabled == 0 || policy.version != version {
+        )).bind(actor).bind(key).fetch_optional(&mut *connection).await?;
+            if let Some(operation) = previous {
+                return Ok((operation.expected_generation == expected
+                    && operation.action == action)
+                    .then_some(operation.id));
+            }
+            if current != expected {
                 return Ok(None);
             }
-        }
-        let pending: Option<GatewayRotationOperation> =
-            sqlx::query_as(ACTIVE).fetch_optional(&mut **tx).await?;
-        let id = if let Some(operation) = pending {
-            if operation.expected_generation != expected || operation.action != action {
-                return Ok(None);
+            if let Some(version) = policy_version {
+                let policy: GatewayRotationPolicy = sqlx::query_as(
+                    "SELECT enabled,interval_secs,version FROM gateway_rotation_policy WHERE id=1",
+                )
+                .fetch_one(&mut *connection)
+                .await?;
+                if policy.enabled == 0 || policy.version != version {
+                    return Ok(None);
+                }
             }
-            operation.id
-        } else {
-            let id = Uuid::new_v4().to_string();
-            let time = now();
-            sqlx::query(&self.sql("INSERT INTO gateway_rotation_operations(id,expected_generation,trigger_kind,actor,action,status,requested_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?)"))
+            let pending: Option<GatewayRotationOperation> = sqlx::query_as(ACTIVE)
+                .fetch_optional(&mut *connection)
+                .await?;
+            let id = if let Some(operation) = pending {
+                if operation.expected_generation != expected || operation.action != action {
+                    return Ok(None);
+                }
+                operation.id
+            } else {
+                let id = Uuid::new_v4().to_string();
+                let time = now();
+                sqlx::query(&self.sql("INSERT INTO gateway_rotation_operations(id,expected_generation,trigger_kind,actor,action,status,requested_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?)"))
                 .bind(&id).bind(expected).bind(if policy_version.is_some() { "automatic" } else { "manual" })
-                .bind(actor).bind(action).bind(time).bind(time).execute(&mut **tx).await?;
+                .bind(actor).bind(action).bind(time).bind(time).execute(&mut *connection).await?;
+                id
+            };
+            sqlx::query(&self.sql("INSERT INTO gateway_rotation_requests(actor,idempotency_key,operation_id) VALUES(?,?,?)"))
+            .bind(actor).bind(key).bind(&id).execute(&mut *connection).await?;
             id
-        };
-        sqlx::query(&self.sql("INSERT INTO gateway_rotation_requests(actor,idempotency_key,operation_id) VALUES(?,?,?)"))
-            .bind(actor).bind(key).bind(&id).execute(&mut **tx).await?;
+        });
         tx.commit().await?;
         Ok(Some(id))
     }
@@ -229,22 +251,28 @@ impl Database {
     ) -> Result<bool> {
         let now = now();
         let update = self.sql("UPDATE gateway_rotation_operations SET status=?,generation=COALESCE(?,generation),error=?,updated_at=? WHERE id=? AND status=?");
-        let update = sqlx::query(&update)
-            .bind(to)
-            .bind(generation)
-            .bind(error)
-            .bind(now)
-            .bind(id)
-            .bind(from);
-        if !matches!(to, "succeeded" | "failed" | "needs_attention") {
-            return Ok(update
-                .execute(&mut *self.write_connection().await?)
-                .await?
-                .rows_affected()
-                == 1);
+        macro_rules! update_rotation {
+            ($connection:expr) => {
+                sqlx::query(&update)
+                    .bind(to)
+                    .bind(generation)
+                    .bind(error)
+                    .bind(now)
+                    .bind(id)
+                    .bind(from)
+                    .execute($connection)
+                    .await?
+                    .rows_affected()
+                    == 1
+            };
         }
-        let mut tx = self.begin_write().await?;
-        let updated = update.execute(&mut **tx).await?.rows_affected() == 1;
+        if !matches!(to, "succeeded" | "failed" | "needs_attention") {
+            return native_write!(self, Lane::Management, connection, {
+                Ok(update_rotation!(connection))
+            });
+        }
+        let mut tx = self.begin_native_write().await?;
+        let updated = native_transaction!(&mut tx, connection, { update_rotation!(connection) });
         if updated {
             // 结果和状态同一事务写入，避免同一秒内连续重试时按 UUID 猜测先后
             let outcome = match self.backend {
@@ -255,11 +283,13 @@ impl Database {
                     "INSERT INTO gateway_leaf_last_outcome(id,failed,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET failed=excluded.failed,updated_at=excluded.updated_at"
                 }
             };
-            sqlx::query(&self.sql(outcome))
-                .bind(i64::from(to != "succeeded"))
-                .bind(now)
-                .execute(&mut **tx)
-                .await?;
+            native_transaction!(&mut tx, connection, {
+                sqlx::query(&self.sql(outcome))
+                    .bind(i64::from(to != "succeeded"))
+                    .bind(now)
+                    .execute(connection)
+                    .await?;
+            });
         }
         tx.commit().await?;
         Ok(updated)
@@ -267,23 +297,34 @@ impl Database {
 
     /// 进入激活后文件和监听端可能已切换，只允许激活协调器继续处理
     pub async fn cancel_gateway_rotation(&self, id: &str) -> Result<bool> {
-        Ok(sqlx::query(&self.sql("UPDATE gateway_rotation_operations SET status='cancelled',updated_at=? WHERE id=? AND status IN ('queued','preparing','verifying')"))
-            .bind(now()).bind(id).execute(&mut *self.write_connection().await?).await?.rows_affected() == 1)
+        Ok(native_write!(self, Lane::Management, connection, {
+            Ok(sqlx::query(&self.sql("UPDATE gateway_rotation_operations SET status='cancelled',updated_at=? WHERE id=? AND status IN ('queued','preparing','verifying')"))
+            .bind(now()).bind(id).execute(connection).await?.rows_affected())
+        })? == 1)
     }
 
     /// 每轮清理一小批终态操作，从操作时间起保留九十天的审计和幂等记录
     pub async fn trim_gateway_rotations(&self, before: i64) -> Result<()> {
-        let ids: Vec<String> = sqlx::query_scalar(&self.sql("SELECT id FROM gateway_rotation_operations WHERE requested_at<? AND status IN ('succeeded','failed','cancelled','needs_attention') LIMIT 64"))
-            .bind(before).fetch_all(self.read_pool()).await?;
+        let ids: Vec<String> = native_read!(self, pool, {
+            sqlx::query(&self.sql("SELECT id FROM gateway_rotation_operations WHERE requested_at<? AND status IN ('succeeded','failed','cancelled','needs_attention') LIMIT 64"))
+                .bind(before)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|row| row.try_get_unchecked("id"))
+                .collect::<sqlx::Result<_>>()?
+        });
         if ids.is_empty() {
             return Ok(());
         }
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_native_write().await?;
         for id in ids {
-            sqlx::query(&self.sql("DELETE FROM gateway_rotation_operations WHERE id=?"))
-                .bind(&id)
-                .execute(&mut **tx)
-                .await?;
+            native_transaction!(&mut tx, connection, {
+                sqlx::query(&self.sql("DELETE FROM gateway_rotation_operations WHERE id=?"))
+                    .bind(&id)
+                    .execute(connection)
+                    .await?;
+            });
         }
         tx.commit().await?;
         Ok(())

@@ -2,14 +2,14 @@
 
 use super::{native_ports, run_step};
 use crate::Backend;
+use crate::upgrade::connection::MigrationConnection;
 use anyhow::{Context, Result};
-use sqlx::{AnyConnection, Connection};
 use std::time::Duration;
 
 const MAX_ATTEMPTS: u32 = 3;
 
 pub(super) async fn run(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationConnection,
     backend: Backend,
     number: i64,
     step: &[&str],
@@ -29,36 +29,32 @@ pub(super) async fn run(
 }
 
 async fn execute(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationConnection,
     backend: Backend,
     number: i64,
     step: &[&str],
 ) -> Result<()> {
     if matches!(backend, Backend::Mysql) {
         // MySQL DDL 可能隐式提交，重试时仍逐表核对真实结构。
-        return run_step(connection, backend, number, step).await;
+        return run_step(&mut connection.session(), backend, number, step).await;
     }
     if matches!(backend, Backend::Sqlite) && number == native_ports::SQL_VERSION {
-        native_ports::sqlite_foreign_keys(connection, false).await?;
+        native_ports::sqlite_foreign_keys(&mut connection.session(), false).await?;
         let result = transactional(connection, backend, number, step).await;
-        native_ports::sqlite_foreign_keys(connection, true).await?;
+        native_ports::sqlite_foreign_keys(&mut connection.session(), true).await?;
         return result;
     }
     transactional(connection, backend, number, step).await
 }
 
 async fn transactional(
-    connection: &mut AnyConnection,
+    connection: &mut MigrationConnection,
     backend: Backend,
     number: i64,
     step: &[&str],
 ) -> Result<()> {
-    let mut transaction = if matches!(backend, Backend::Sqlite) {
-        connection.begin_with("BEGIN IMMEDIATE").await?
-    } else {
-        connection.begin().await?
-    };
-    if let Err(error) = run_step(&mut transaction, backend, number, step).await {
+    let mut transaction = connection.begin(matches!(backend, Backend::Sqlite)).await?;
+    if let Err(error) = run_step(&mut transaction.session(), backend, number, step).await {
         if let Err(rollback) = transaction.rollback().await {
             // 回滚失败时当前连接状态未知，不允许按业务错误分类重试。
             anyhow::bail!("回滚数据库升级步骤失败：{rollback}");
