@@ -15,6 +15,8 @@ pub struct Control {
     pub connected_at: i64,
     pub heartbeat_secs: Option<u16>,
     pub heartbeat: Option<std::sync::Arc<crate::ControlHeartbeat>>,
+    /// 正式设备身份是否允许作为业务提供端。
+    pub provider: bool,
     pub managed: bool,
     pub visits: Option<crate::VisitorLease>,
     pub commands: mpsc::Sender<Response>,

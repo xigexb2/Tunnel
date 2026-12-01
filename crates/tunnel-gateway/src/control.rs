@@ -83,7 +83,8 @@ pub(super) async fn control(
     let (tx, mut rx) = mpsc::channel(32);
     let (snapshot_tx, mut snapshot_rx) = mpsc::channel(8);
     let generation = Uuid::new_v4();
-    let managed_provider = capabilities.managed && device.role == "provider";
+    let provider = device.role == "provider";
+    let managed_provider = capabilities.managed && provider;
     let synchronize_mappings =
         managed_provider && capabilities.mapping_assignment && capabilities.config_snapshot;
     let mapping_updates = synchronize_mappings.then(|| Arc::new(tokio::sync::Notify::new()));
@@ -110,6 +111,7 @@ pub(super) async fn control(
                 connected_at: pki::now(),
                 heartbeat_secs: capabilities.heartbeat_secs,
                 heartbeat: None,
+                provider,
                 managed: capabilities.managed,
                 visits: None,
                 peer_generation: capabilities.peer_generation,

@@ -38,7 +38,13 @@ pub struct RuntimeMetrics {
 impl State {
     /// 短暂借用各运行态索引，分别记录抓取时的快照
     pub async fn runtime_metrics(&self) -> RuntimeMetrics {
-        let online_providers = self.controls.lock().await.len();
+        let online_providers = self
+            .controls
+            .lock()
+            .await
+            .values()
+            .filter(|control| control.provider)
+            .count();
         let pending_work = self.pending().len();
         let mut metrics = RuntimeMetrics {
             online_providers,
