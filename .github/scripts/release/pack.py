@@ -19,7 +19,7 @@ SOURCE_URL = "https://github.com/xigexb2/Tunnel"
 CLIENTS = ("linux-x64", "linux-arm64", "windows-x64", "macos-x64", "macos-arm64")
 ARCHITECTURES = ("amd64", "arm64")
 COMPONENTS = tuple(f"client-{name}" for name in CLIENTS) + tuple(
-    f"images-linux-{arch}" for arch in ARCHITECTURES
+    f"{kind}-linux-{arch}" for arch in ARCHITECTURES for kind in ("server", "images")
 )
 FULL_REVISION = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?")
@@ -115,6 +115,29 @@ def generate_sbom(syft, output, source_version):
     return run(syft, "version")
 
 
+def archive_bundle(destination, inputs):
+    """将程序、静态资源与配置打包到固定的归档路径。"""
+    if destination.suffix == ".zip":
+        with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for path, name, _ in inputs:
+                archive.write(path, name)
+        return
+    with destination.open("wb") as file:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=file, mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w|") as archive:
+                for path, name, mode in inputs:
+                    metadata = tarfile.TarInfo(name)
+                    metadata.size = path.stat().st_size
+                    metadata.mode = mode
+                    with path.open("rb") as contents:
+                        archive.addfile(metadata, contents)
+
+
+def bundle_name(kind, platform_name):
+    extension = "zip" if platform_name == "windows-x64" else "tar.gz"
+    return f"xigexb-tunnel-{kind}-{platform_name}.{extension}"
+
+
 def pack_client(args, output):
     system = {"Darwin": "macos", "Windows": "windows", "Linux": "linux"}.get(platform.system())
     processor = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}
@@ -124,30 +147,54 @@ def pack_client(args, output):
     expected_binary = "client.exe" if args.platform == "windows-x64" else "client"
     if args.binary.name != expected_binary:
         raise ValueError(f"客户端文件名应为 {expected_binary}")
-    license_path = args.source / "LICENSE"
-    inputs = ((args.binary, expected_binary, 0o755), (license_path, "LICENSE", 0o644))
-    if args.platform == "windows-x64":
-        bundle = "client.zip"
-        with zipfile.ZipFile(output / bundle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for path, name, _ in inputs:
-                archive.write(path, name)
-    else:
-        bundle = "client.tar.gz"
-        with (output / bundle).open("wb") as destination:
-            with gzip.GzipFile(filename="", mode="wb", fileobj=destination, mtime=0) as compressed:
-                with tarfile.open(fileobj=compressed, mode="w|") as archive:
-                    for path, name, mode in inputs:
-                        metadata = tarfile.TarInfo(name)
-                        metadata.size = path.stat().st_size
-                        metadata.mode = mode
-                        with path.open("rb") as contents:
-                            archive.addfile(metadata, contents)
+    bundle = bundle_name("client", args.platform)
+    inputs = (
+        (args.binary, expected_binary, 0o755),
+        (args.source / "LICENSE", "LICENSE", 0o644),
+        (args.source / "deploy/client.yml", "client.yml", 0o644),
+    )
+    archive_bundle(output / bundle, inputs)
     return {
         "kind": "client",
         "platform": args.platform,
         "binary": expected_binary,
         "bundle": bundle,
         "kernel": platform.release(),
+    }
+
+
+def pack_server(args, output, source):
+    platform_name = f"linux-{args.arch}"
+    bundle = bundle_name("server", platform_name)
+    image = f"xigexb-tunnels:{source['tag']}"
+    image_info = inspect_image(image, "server", args.arch, source)
+    with tempfile.TemporaryDirectory(prefix="tunnel-native-") as directory:
+        root = Path(directory)
+        container = run("docker", "create", "--platform", f"linux/{args.arch}", image_info["image_id"])
+        try:
+            run("docker", "cp", f"{container}:/usr/local/bin/server", root / "server")
+            run("docker", "cp", f"{container}:/opt/xigexb/web/console/dist", root / "dist")
+        finally:
+            run("docker", "rm", container)
+        if not (root / "dist/index.html").is_file():
+            raise ValueError("已验收的服务端镜像缺少 Web 控制台入口")
+        inputs = [
+            (root / "server", "server", 0o755),
+            (args.source / "LICENSE", "LICENSE", 0o644),
+            (args.source / "deploy/server.yml", "server.yml", 0o644),
+        ]
+        inputs.extend(
+            (path, f"web/console/{path.relative_to(root).as_posix()}", 0o644)
+            for path in sorted((root / "dist").rglob("*")) if path.is_file()
+        )
+        archive_bundle(output / bundle, inputs)
+    return {
+        "kind": "server",
+        "platform": platform_name,
+        "binary": "server",
+        "bundle": bundle,
+        "source_image_id": image_info["image_id"],
+        "execution": args.execution,
     }
 
 
@@ -215,7 +262,12 @@ def package(args, source):
         staging = Path(directory) / output.name
         staging.mkdir()
         is_client = args.operation == "client"
-        data = pack_client(args, staging) if is_client else pack_container(args, staging, source)
+        if is_client:
+            data = pack_client(args, staging)
+        elif args.operation == "server":
+            data = pack_server(args, staging, source)
+        else:
+            data = pack_container(args, staging, source)
         shutil.copyfile(args.source / "LICENSE", staging / "LICENSE")
         copy_dependencies(args.source, staging, include_web=not is_client)
         shutil.copyfile(args.verification, staging / "verification.log")
@@ -250,12 +302,14 @@ def main():
     client = operations.add_parser("client")
     client.add_argument("--platform", choices=CLIENTS, required=True)
     client.add_argument("--binary", type=Path, required=True)
+    server = operations.add_parser("server")
     container = operations.add_parser("container")
-    container.add_argument("--arch", choices=ARCHITECTURES, required=True)
     container.add_argument("--server-build", type=Path, required=True)
     container.add_argument("--client-build", type=Path, required=True)
-    container.add_argument("--execution", choices=("native", "emulated"), required=True)
-    for operation in (client, container):
+    for operation in (server, container):
+        operation.add_argument("--arch", choices=ARCHITECTURES, required=True)
+        operation.add_argument("--execution", choices=("native", "emulated"), required=True)
+    for operation in (client, server, container):
         operation.add_argument("--output-root", type=Path, required=True)
         operation.add_argument("--verification", type=Path, required=True)
         operation.add_argument("--syft", default="syft")
@@ -264,7 +318,11 @@ def main():
     if args.operation == "source":
         print(json.dumps(source, ensure_ascii=False))
         return
-    name = f"client-{args.platform}" if args.operation == "client" else f"images-linux-{args.arch}"
+    if args.operation == "client":
+        name = f"client-{args.platform}"
+    else:
+        kind = "server" if args.operation == "server" else "images"
+        name = f"{kind}-linux-{args.arch}"
     args.output = args.output_root.resolve() / name
     package(args, source)
 

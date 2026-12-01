@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 基于冻结源码构建、验证并归档单架构的 Linux 镜像
+# 基于冻结源码构建、验证并归档同架构 Linux 镜像及服务端程序
 set -euo pipefail
 
 if (( $# < 3 || $# > 5 )); then
@@ -53,7 +53,7 @@ fi
 
 server_image="xigexb-tunnels:$image_tag"
 client_image="xigexb-tunnelc:$image_tag"
-if [[ -e "$output_root/images-linux-$architecture" ]]; then
+if [[ -e "$output_root/images-linux-$architecture" || -e "$output_root/server-linux-$architecture" ]]; then
     echo "目标架构已有制品，请选择新的输出目录" >&2
     exit 2
 fi
@@ -75,4 +75,7 @@ python3 "$source_root/.github/scripts/container-smoke.py" \
 python3 "$packer" "${source_options[@]}" container \
     --arch "$architecture" --execution "$execution" --output-root "$output_root" \
     --server-build "$scratch/server-build.json" --client-build "$scratch/client-build.json" \
+    --verification "$scratch/verification.log" --syft "${TUNNEL_RELEASE_SYFT:-syft}"
+python3 "$packer" "${source_options[@]}" server \
+    --arch "$architecture" --execution "$execution" --output-root "$output_root" \
     --verification "$scratch/verification.log" --syft "${TUNNEL_RELEASE_SYFT:-syft}"

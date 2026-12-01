@@ -8,12 +8,13 @@ import re
 import shutil
 import tempfile
 
-from pack import COMPONENTS, FULL_REVISION, digest, write_json, write_text
+from pack import ARCHITECTURES, COMPONENTS, FULL_REVISION, archive_bundle, bundle_name, digest, write_json, write_text
 
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
 BASE_FILES = {"Cargo.lock", "LICENSE", "dependencies.spdx.json", "verification.log"}
 IMAGE_FILES = {"pnpm-lock.yaml", "images.tar.gz", "server-build.json", "client-build.json"}
+COMPOSE_FILES = ("compose.yaml", ".env.example", "server.yml", "client.yml", "nginx-console.conf", "README.md")
 
 
 def read_json(path):
@@ -31,12 +32,22 @@ def component(directory, revision):
     if directory.name.startswith("client-"):
         platform = directory.name[len("client-"):]
         binary = "client.exe" if platform == "windows-x64" else "client"
-        bundle = "client.zip" if platform == "windows-x64" else "client.tar.gz"
+        bundle = bundle_name("client", platform)
         if (manifest["kind"], manifest["platform"], manifest["binary"], manifest["bundle"]) != (
             "client", platform, binary, bundle
         ):
             raise ValueError(f"{directory.name} 的程序或平台不匹配")
         expected = BASE_FILES | {bundle}
+    elif directory.name.startswith("server-"):
+        platform = directory.name[len("server-"):]
+        bundle = bundle_name("server", platform)
+        if (manifest["kind"], manifest["platform"], manifest["binary"], manifest["bundle"]) != (
+            "server", platform, "server", bundle
+        ) or manifest["execution"] not in {"native", "emulated"}:
+            raise ValueError(f"{directory.name} 的程序或验收平台不匹配")
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest["source_image_id"]):
+            raise ValueError(f"{directory.name} 缺少对应服务端镜像 ID")
+        expected = BASE_FILES | {"pnpm-lock.yaml", bundle}
     else:
         platform = directory.name[len("images-"):]
         if manifest["kind"] != "images" or manifest["platform"] != platform:
@@ -85,7 +96,10 @@ def release_note(source, manifests, completeness):
     for item in manifests:
         name = item["component"]
         execution = item.get("execution")
-        label = {"native": "原生镜像运行", "emulated": "QEMU 镜像运行"}.get(execution, "原生客户端运行")
+        if item["kind"] == "server":
+            label = "从已验收的对应架构镜像提取服务端与 Web 控制台"
+        else:
+            label = {"native": "原生镜像运行", "emulated": "QEMU 镜像运行"}.get(execution, "原生客户端运行")
         lines.append(f"- {name}，{label}。证据见 {name}/verification.log。")
     lines += [
         "",
@@ -96,6 +110,33 @@ def release_note(source, manifests, completeness):
         "",
     ]
     return "\n".join(lines)
+
+
+def check_server_images(manifests):
+    by_name = {item["component"]: item for item in manifests}
+    for arch in ARCHITECTURES:
+        server = by_name.get(f"server-linux-{arch}")
+        images = by_name.get(f"images-linux-{arch}")
+        if server and images and (
+            server["source_image_id"] != images["images"]["server"]["image_id"]
+            or server["execution"] != images["execution"]
+        ):
+            raise ValueError(f"linux-{arch} 原生服务端与已验收镜像不一致")
+
+
+def create_downloads(inputs, staging, manifests):
+    downloads = staging / "downloads"
+    downloads.mkdir()
+    for item in manifests:
+        if "bundle" in item:
+            shutil.copyfile(inputs / item["component"] / item["bundle"], downloads / item["bundle"])
+    source = Path(__file__).resolve().parents[3]
+    compose = [(source / "deploy" / name, name, 0o644) for name in COMPOSE_FILES]
+    compose.append((source / "LICENSE", "LICENSE", 0o644))
+    archive_bundle(downloads / "xigexb-tunnel-compose.tar.gz", compose)
+    write_text(downloads / "SHA256SUMS", "".join(
+        f"{digest(path)}  {path.name}\n" for path in sorted(downloads.iterdir())
+    ))
 
 
 def assemble(inputs, output, revision, platform_check):
@@ -110,6 +151,7 @@ def assemble(inputs, output, revision, platform_check):
     source = manifests[0]["source"]
     if any(manifest["source"] != source for manifest in manifests):
         raise ValueError("全部制品的仓库、版本、标签及提交必须相同")
+    check_server_images(manifests)
     if platform_check == "full" and any(item.get("execution") == "emulated" for item in manifests):
         raise ValueError("完整模式需要两个原生架构的镜像验收证据")
     completeness = "full" if names == required and all(
@@ -132,6 +174,7 @@ def assemble(inputs, output, revision, platform_check):
         write_text(staging / "release-notes.md", release_note(source, manifests, completeness))
         for name in sorted(names):
             shutil.copytree(inputs / name, staging / name)
+        create_downloads(inputs, staging, manifests)
         paths = sorted(path for path in staging.rglob("*") if path.is_file())
         write_text(
             staging / "SHA256SUMS",
