@@ -13,7 +13,7 @@
 | `data` | Data and managed identity directory. Defaults to `data`. Compose uses the named volume `state`. |
 | `managed_pki_seed` | Directory containing `root.pem`, `issuer.pem`, and `issuer.key` for first-time setup. |
 | `admin_password_file` | Initial administrator password file. The server reads it when it initializes the administrator account. |
-| `admin` | HTTP listener for the console and management API. Accepts loopback addresses only and defaults to `127.0.0.1:8443`. |
+| `admin` | HTTP listener for the console and management API. Defaults to `127.0.0.1:8443`. Set a local interface IP or `0.0.0.0` as needed. Enable `admin_secure_cookie` behind an HTTPS reverse proxy. |
 | `gateway` | Visitor data listener. Defaults to `127.0.0.1:8989`. |
 | `control` | Device control listener. Defaults to `127.0.0.1:8990`. |
 | `relay` | Provider WSS work relay listener. Defaults to `127.0.0.1:8991`. |

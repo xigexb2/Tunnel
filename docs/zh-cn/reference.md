@@ -13,7 +13,7 @@
 | `data` | 数据与托管身份目录，默认 `data`。Compose 使用命名卷 `state`。 |
 | `managed_pki_seed` | 首次安装用的 `root.pem`、`issuer.pem` 和 `issuer.key` 所在目录。 |
 | `admin_password_file` | 初始管理员密码文件。服务端只在初始化管理员时读取。 |
-| `admin` | 管理台与管理 API 的 HTTP 监听。仅允许回环地址，默认 `127.0.0.1:8443`。 |
+| `admin` | 管理台与管理 API 的 HTTP 监听。默认 `127.0.0.1:8443`，可设为本机接口 IP 或 `0.0.0.0`。经 HTTPS 反代时启用 `admin_secure_cookie`。 |
 | `gateway` | 访问端业务入口，默认 `127.0.0.1:8989`。 |
 | `control` | 设备控制入口，默认 `127.0.0.1:8990`。 |
 | `relay` | 提供端 WSS 工作中继入口，默认 `127.0.0.1:8991`。 |

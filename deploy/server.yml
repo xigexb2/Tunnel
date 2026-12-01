@@ -5,7 +5,7 @@ data: data
 managed_pki_seed: pki
 admin_password_file: secrets/admin-password
 
-# 三个设备入口共享监听地址，管理入口的地址固定为回环
+# 设备入口监听所有网卡，管理入口默认监听回环
 control: "0.0.0.0:8990"
 relay: "0.0.0.0:8991"
 gateway: "0.0.0.0:8989"

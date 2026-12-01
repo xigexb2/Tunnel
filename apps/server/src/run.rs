@@ -117,6 +117,7 @@ pub(crate) struct RunArgs {
     /// 单个提供端可同时启用的原生端口映射数，0 表示不设设备级上限
     #[arg(long, requires = "native_bind")]
     native_max_ports_per_provider: Option<usize>,
+    /// 管理台和管理 API 的 HTTP 监听地址
     #[arg(long, default_value = "127.0.0.1:8443")]
     admin: SocketAddr,
     /// 经受信 HTTPS 入口访问管理台时，为会话设置 Secure 属性

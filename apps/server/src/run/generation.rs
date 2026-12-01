@@ -8,7 +8,7 @@ use super::{
     supervisor::Recovery,
 };
 use crate::metrics;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot};
 use tunnel_gateway as gateway;
@@ -73,7 +73,7 @@ pub(super) async fn run(
     relay_transport.validate()?;
     let public_trusted_proxies = gateway::TrustedProxyPeers::new(public_trusted_proxy_ip)?;
     let native_trusted_proxies = gateway::TrustedProxyPeers::new(native_trusted_proxy_ip)?;
-    ensure!(admin_addr.ip().is_loopback(), "管理后台只能绑定回环地址");
+
     let mut endpoints = Vec::from([
         ("业务访问", Some(gateway_addr)),
         ("控制", Some(control)),
