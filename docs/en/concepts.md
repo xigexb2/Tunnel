@@ -1,0 +1,15 @@
+# Concepts
+
+[Documentation](README.md) · [简体中文](../zh-cn/concepts.md)
+
+| Concept | Meaning |
+| --- | --- |
+| Gateway | Runs `server`, accepts device connections, and provides service ingress and the web console. |
+| Provider | Runs `client` and can reach the private service targeted by a mapping. |
+| Visitor | Runs `client` and reaches an authorized private mapping through a local entry point. |
+| Mapping | Defines the entry point, provider, and target. Public mappings use gateway ingress. Private mappings are available to authorized devices. |
+| Project | Groups devices, mappings, and access permissions in the console. |
+
+A client device can act as a provider or visitor according to its mappings and permissions. Devices connect using operational certificates trusted by the gateway. Enrollment invitations and credentials are used to obtain the device identity.
+
+[Setup](setup.md) · [Examples](examples.md)

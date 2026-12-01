@@ -1,10 +1,24 @@
 # xigexb-tunnel
 
-xigexb-tunnel 是 Rust 内网穿透与集中管理平台，由 `server`、`client` 和 Web 管理台组成。当前支持原生 TCP／UDP 和 WSS 路径映射、HTTP 路由、HTTPS 透传和终止、TCPMUX，以及 STCP／SUDP／XTCP 私有访问。提供端工作中继支持 WSS、QUIC 和 KCP。SQLite 为默认数据库，也可接入 PostgreSQL 或 MySQL。
+**简体中文** · [English](README.en.md)
 
-- 使用对应平台的预编译程序进行原生部署，也可通过 Docker Compose 从 Docker Hub 拉取镜像。两种方式共用启动配置。 [部署指南](deploy/README.md)
-- [文档首页](docs/README.md) 查找运行操作、参数参考、协议和设计。
-- [功能状态](docs/03-feature-parity.md) 查看每项能力的设计、代码入口和复验状态。
-- [贡献指南](CONTRIBUTING.md) · [安全问题报告](SECURITY.md)
+xigexb-tunnel 是用 Rust 编写的内网穿透工具。它通过公网网关发布内网的 SSH、Web 等服务，也支持仅授权设备访问的私有映射。
 
-FRP 和中微子代理是功能参考。交付和验收使用 [Xigexb Tunnel Protocol v1](docs/11-protocol-v1.md) 和本项目客户端。
+## 工作方式
+
+在可达的主机上运行 `server`，在内网服务旁运行 `client`。设备连接网关后，在 Web 管理台创建映射、指定目标并管理访问权限。私有映射由访问端设备在本机提供入口。
+
+## 快速开始
+
+1. 使用预编译程序或 Docker Compose 部署服务端。 [部署指南](deploy/README.md)
+2. 注册客户端设备并启动连接。 [安装与上手](docs/zh-cn/setup.md)
+3. 在管理台创建映射。 [使用示例](docs/zh-cn/examples.md)
+
+## 功能
+
+- 使用 TCP、UDP 或 WSS 路径映射转发内网服务。
+- 使用域名发布 HTTP 和 HTTPS 服务，支持 HTTPS 透传、终止以及 TCPMUX。
+- 使用 STCP、SUDP、XTCP 或虚拟网络连接授权设备。
+- 在管理台集中配置设备、映射、访问权限和告警。 [功能说明](docs/zh-cn/features.md)
+
+[文档](docs/zh-cn/README.md) · [配置参考](docs/zh-cn/reference.md) · [贡献指南](CONTRIBUTING.md) · [Apache-2.0 许可证](LICENSE)

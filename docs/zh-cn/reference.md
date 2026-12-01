@@ -1,0 +1,62 @@
+# 配置与命令参考
+
+[文档首页](README.md) · [English](../en/reference.md) · [安装与上手](setup.md)
+
+## 服务端配置
+
+`server run` 默认读取当前目录的 `server.yml`，也可通过 `--config` 指定文件。启动参数可写成下划线形式的 YAML 键，例如 `--admin-secure-cookie` 对应 `admin_secure_cookie`。命令行和对应环境变量优先于文件。文件内的相对路径以配置文件所在目录为基准。 [服务端模板](../../deploy/server.yml)
+
+| 配置键 | 作用与默认值 |
+| --- | --- |
+| `host` | 客户端连接时使用的网关域名或 IP。默认 `127.0.0.1`，网关证书使用此地址。 |
+| `database` | 默认 `sqlite`。可选 `postgres`、`mysql`，通过 `TUNNEL_DATABASE_URL` 设置连接字符串。 |
+| `data` | 数据与托管身份目录，默认 `data`。Compose 使用命名卷 `state`。 |
+| `managed_pki_seed` | 首次安装用的 `root.pem`、`issuer.pem` 和 `issuer.key` 所在目录。 |
+| `admin_password_file` | 初始管理员密码文件。服务端只在初始化管理员时读取。 |
+| `admin` | 管理台与管理 API 的 HTTP 监听。仅允许回环地址，默认 `127.0.0.1:8443`。 |
+| `gateway` | 访问端业务入口，默认 `127.0.0.1:8989`。 |
+| `control` | 设备控制入口，默认 `127.0.0.1:8990`。 |
+| `relay` | 提供端 WSS 工作中继入口，默认 `127.0.0.1:8991`。 |
+| `enroll`、`enrollment_client_ca` | 可选的独立报名监听和公开报名根。报名根也可随首次安装材料导入为 `enrollment-root.pem`。 |
+| `native_bind`、`native_ports` | 启用原生 TCP/UDP 映射并限定可绑定的端口。 |
+| `http_proxy`、`https_proxy`、`https_terminate`、`tcpmux_proxy` | 按需启用 HTTP 域名路由、HTTPS 透传、HTTPS 终止、HTTP CONNECT 监听。 |
+| `web` | 管理台静态资源目录，默认 `web/console/dist`。 |
+
+表中端口是程序默认值。部署模板将 `gateway`、`control` 和 `relay` 绑定到 `0.0.0.0`。经 Nginx 的 HTTPS 入口访问管理台时，将 `admin_secure_cookie` 设置为 `true`。 [Nginx 示例](../../deploy/nginx-console.conf)
+
+## 客户端配置
+
+客户端默认读取当前目录的 `client.yml`，也可通过 `--config` 指定文件。`includes` 可加载独立文件，相对路径从各自所在的文件解析，同一个配置键只声明一次。 [客户端模板](../../deploy/client.yml)
+
+| 配置键 | 作用 |
+| --- | --- |
+| `endpoint` | 设备控制入口，例如 `wss://tunnel.example.com:8990`。 |
+| `root` | 与服务端匹配的公开根 CA 证书文件。 |
+| `identity` | 本设备身份目录。 |
+| `transport_token_file` | 设备通信口令文件。 |
+| `relay_endpoint` / `relay_endpoints` | 提供端使用的一个或多个工作中继入口。 |
+| `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
+| `source_ip`、`dns_server` | 按需设置出站源 IP 或 DNS 服务器。 |
+| `log_level`、`log_dir` | 设置日志级别和可选文件日志目录。 |
+
+映射和访问权限通过管理台配置。客户端连接后接收授权配置。
+
+## 常用命令
+
+| 命令 | 用途 |
+| --- | --- |
+| `server run --config server.yml` | 启动网关、管理台和已配置的入口。 |
+| `server init-pki --offline-root offline-root --pki pki` | 使用离线根 CA 签发在线中间 CA。 |
+| `server inspect-database` / `server backup-sqlite` | 查看数据库版本与迁移状态，或在停机窗口生成 SQLite 快照。 |
+| `client --config client.yml enroll --help` | 查看使用短期报名身份和一次性邀请的参数。 |
+| `client --config client.yml verify` | 离线验证正式设备身份和中继配置。 |
+| `client --config client.yml run` | 连接网关并运行已授权的映射。 |
+| `client --config client.yml status` / `reload` / `stop` | 查询、重载或停止对应身份目录的本机实例。 |
+
+运行 `server run --help`、`server --help` 或 `client --help` 查看当前制品支持的完整参数。
+
+## 管理 API
+
+`GET /api/v1/openapi.json` 提供 OpenAPI 定义，`server export-openapi` 可离线导出同一契约。浏览器使用登录会话 Cookie，自动化可使用项目服务账号的 `Authorization: Bearer <token>`。浏览器的写请求须携带 `X-Xigexb-Request: 1`，可通过 `X-Xigexb-Project` 选择项目。
+
+本机可通过 `server admin --token-file project.token status` 查询项目状态，也可使用 `devices` 和 `mappings` 列出资源。
