@@ -54,6 +54,9 @@ pub(super) async fn forward(
             let socket = relay(endpoint, id, route, None, None).await?;
             return wire::tcp_bridge(socket, tcp).await;
         };
+        if managed.is_some() {
+            reusable.recovery.notify_one();
+        }
         let identity = tunnel_pki::fingerprint(id.identity.chain.as_bytes());
         if let Some(application) = reusable.open(&identity).await {
             drop(negotiation);

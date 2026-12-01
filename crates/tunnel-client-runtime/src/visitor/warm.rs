@@ -1,4 +1,4 @@
-//! 已下发的托管 XTCP 监听可以在首条业务连接前预建直连。
+//! 托管 XTCP 监听支持后台重建以及首条业务前预热。
 
 use super::VisitRoute;
 use crate::p2p::{self, Backoff, reusable::Pool};
@@ -34,6 +34,7 @@ impl Supervisor {
         identity: &watch::Receiver<Arc<ActiveIdentity>>,
         route: &watch::Receiver<Arc<VisitRoute>>,
         pool: &Arc<Pool>,
+        backoff: &Arc<Backoff>,
     ) -> Self {
         let mut supervisor = Self {
             config: config.clone(),
@@ -41,24 +42,27 @@ impl Supervisor {
             route: route.clone(),
             task: None,
         };
-        supervisor.replace(pool);
+        supervisor.replace(pool, backoff);
         supervisor
     }
 
-    pub(super) fn replace(&mut self, pool: &Arc<Pool>) {
+    pub(super) fn replace(&mut self, pool: &Arc<Pool>, backoff: &Arc<Backoff>) {
         if let Some(task) = self.task.take() {
             task.abort();
         }
-        if env::var_os(ENABLE_ENV).is_some_and(|value| value == "1")
-            && self.route.borrow().managed.as_ref().is_some_and(|entry| {
-                entry.kind == Kind::Xtcp && !entry.endpoint.starts_with("http")
-            })
+        if self
+            .route
+            .borrow()
+            .managed
+            .as_ref()
+            .is_some_and(|entry| entry.kind == Kind::Xtcp && !entry.endpoint.starts_with("http"))
         {
             self.task = Some(tokio::spawn(run(
                 self.config.clone(),
                 self.identity.clone(),
                 self.route.clone(),
                 pool.clone(),
+                backoff.clone(),
             )));
         }
     }
@@ -77,9 +81,12 @@ async fn run(
     identity: watch::Receiver<Arc<ActiveIdentity>>,
     route: watch::Receiver<Arc<VisitRoute>>,
     pool: Arc<Pool>,
+    backoff: Arc<Backoff>,
 ) {
     let original = route.borrow().clone();
-    let backoff = Backoff::default();
+    if !env::var_os(ENABLE_ENV).is_some_and(|value| value == "1") {
+        pool.recovery.notified().await;
+    }
     let mut clock = time::interval_at(time::Instant::now() + START_DELAY, CHECK_INTERVAL);
     clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {

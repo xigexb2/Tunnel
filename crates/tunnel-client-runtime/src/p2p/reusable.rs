@@ -17,7 +17,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::TcpStream,
-    sync::{OwnedSemaphorePermit, RwLock, Semaphore},
+    sync::{Notify, OwnedSemaphorePermit, RwLock, Semaphore},
     task::JoinHandle,
     time::{Instant, interval, timeout},
 };
@@ -114,6 +114,7 @@ impl Drop for Session {
 pub(crate) struct Pool {
     // 预热协商独占，前台按需协商可并行。
     pub(crate) negotiation: RwLock<()>,
+    pub(crate) recovery: Notify,
     session: tokio::sync::Mutex<Option<Session>>,
 }
 

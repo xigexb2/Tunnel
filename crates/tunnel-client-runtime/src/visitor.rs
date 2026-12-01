@@ -222,7 +222,7 @@ async fn visit_tcp(
     let mut backoff = Arc::new(p2p::Backoff::default());
     let mut reusable = Arc::new(p2p::reusable::Pool::default());
     let mut applied = route.borrow().clone();
-    let mut prewarm = warm::Supervisor::start(&config, &id, &route, &reusable);
+    let mut prewarm = warm::Supervisor::start(&config, &id, &route, &reusable, &backoff);
     let mut tasks = JoinSet::new();
     tracing::info!(addr = %listener.local_addr()?, "本地 TCP 访问端口已就绪");
     tokio::pin!(shutdown);
@@ -243,7 +243,7 @@ async fn visit_tcp(
                     tasks.shutdown().await;
                     backoff = Arc::new(p2p::Backoff::default());
                     reusable = Arc::new(p2p::reusable::Pool::default());
-                    prewarm.replace(&reusable);
+                    prewarm.replace(&reusable, &backoff);
                 }
                 applied = latest;
             }
@@ -258,7 +258,7 @@ async fn visit_tcp(
                         tasks.shutdown().await;
                         backoff = Arc::new(p2p::Backoff::default());
                         reusable = Arc::new(p2p::reusable::Pool::default());
-                        prewarm.replace(&reusable);
+                        prewarm.replace(&reusable, &backoff);
                     }
                     applied = route.clone();
                 }
