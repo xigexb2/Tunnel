@@ -1,24 +1,49 @@
-# xigexb-tunnel
+<h1 align="center">
+  <a href="https://tunnel-projects.xigexb.top/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="web/console/src/brand/logo-dark.svg">
+      <img src="web/console/src/brand/logo.svg" width="420" alt="xigexb-tunnel">
+    </picture>
+  </a>
+</h1>
 
-[简体中文](README.md) · **English**
+<p align="center">A reverse proxy for private networks, written in Rust</p>
 
-xigexb-tunnel is a reverse proxy written in Rust. It exposes private services such as SSH and web applications through a reachable gateway and supports private mappings for authorized devices.
+<p align="center">
+  <a href="https://tunnel-projects.xigexb.top/en/">Website</a> ·
+  <a href="https://tunnel-projects.xigexb.top/en/docs/">Official documentation</a> ·
+  <a href="https://tunnel-projects.xigexb.top/en/docs/quick-start.html">Quick start</a> ·
+  <a href="README.md">简体中文</a>
+</p>
+
+## What is xigexb-tunnel?
+
+xigexb-tunnel connects private services such as SSH and web applications to a reachable gateway. It also supports private access between authorized devices. It consists of a `server`, a `client`, and a web console.
 
 ## How it works
 
-Run `server` on a reachable host and `client` near the private service. Once the device connects, use the web console to create a mapping, set its target, and manage access. For private mappings, a visitor device provides a local entry point.
+Run `server` on a reachable host and `client` on a host that can reach the private service. Once the device connects, choose the provider, target, and entry point in the console. Public mappings use a gateway port or domain. Private mappings provide a local entry point on an authorized visitor device.
 
 ## Quick start
 
-1. Deploy the server with a prebuilt binary or Docker image. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
-2. Enroll a client device and connect it. [Setup](docs/en/setup.md)
-3. Create a mapping in the console. [Examples](docs/en/examples.md)
+1. Deploy the server with a prebuilt binary or Docker image. Prepare the gateway hostname, CA material, and initial administrator password. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
+2. Sign in to the console, enroll a client, and connect it to the gateway. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
+3. Create a mapping and reach the private service through the configured entry point. [Examples](https://tunnel-projects.xigexb.top/en/docs/examples.html)
+
+## Use cases
+
+| Scenario | Feature |
+| --- | --- |
+| Reach a private SSH server or forward a UDP service | TCP / UDP port mapping |
+| Reach an internal web application through your own domain | HTTP / HTTPS routing, TLS passthrough, or TLS termination |
+| Give only authorized devices access to a private service | STCP / SUDP, or XTCP for direct connection attempts |
+| Reach several services through one TCP entry point | TCPMUX |
+| Forward IP traffic between authorized devices | Virtual networking |
 
 ## Features
 
-- Forward private services with TCP, UDP, or WSS path mappings.
-- Publish HTTP and HTTPS services by domain, with HTTPS passthrough, TLS termination, and TCPMUX.
-- Connect authorized devices through STCP, SUDP, XTCP, or virtual networks.
-- Manage devices, mappings, access, and alerts in the web console. [Features](docs/en/features.md)
+- Authenticate devices with certificates and transport tokens. Manage devices, mappings, and project permissions in the web console.
+- Use WSS path mappings. Providers can use WSS, QUIC, or KCP for work relays.
+- View device status, traffic, and logs in the console. Configure alerts and Prometheus metrics. The server supports SQLite, PostgreSQL, and MySQL. [Features](docs/en/features.md)
 
-[Documentation](docs/en/README.md) · [Configuration reference](docs/en/reference.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 license](LICENSE)
+[Repository documentation](docs/en/README.md) · [Configuration reference](docs/en/reference.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 license](LICENSE)
