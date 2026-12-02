@@ -137,11 +137,22 @@ async fn serve_authorized(
         )
         .await
     };
-    let result = tokio::select! {
-        biased;
-        _ = sleep(remaining(expires)) => Ok(()),
-        result = active => result,
-        result = reject_extra(&mut connection) => return result,
+    let result = {
+        let mut active = std::pin::pin!(active);
+        let mut expiry = std::pin::pin!(sleep(remaining(expires)));
+        tokio::select! {
+            biased;
+            _ = &mut expiry => Ok(()),
+            result = &mut active => result,
+            driver_result = reject_extra(&mut connection) => {
+                // 驱动退出时，业务读取仍可收到已经缓冲的 DATA 和结束标志。
+                return tokio::select! {
+                    biased;
+                    _ = &mut expiry => Ok(()),
+                    result = timeout(DRAIN_TIMEOUT, &mut active) => result.unwrap_or(driver_result),
+                };
+            }
+        }
     };
     drain(&mut connection).await;
     result

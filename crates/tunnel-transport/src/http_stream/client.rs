@@ -81,7 +81,10 @@ pub async fn connect(
             .await?;
         let mut driver = JoinSet::new();
         let (driver_lifetime, stream_released) = oneshot::channel();
+        let connection_handle = sender.clone();
         driver.spawn(async move {
+            // 保留连接引用，避免最后一个流释放时 h2 抢在待发尾帧之前关闭连接。
+            let _connection_handle = connection_handle;
             let result = tokio::select! {
                 result = &mut connection => result,
                 _ = stream_released => match timeout(DRAIN_TIMEOUT, connection).await {
