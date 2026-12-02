@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError, api, type Device } from '../api'
+import { useConsole } from '../store'
+import { credentialApi } from './credential-api'
 
 type Access = { enabled: boolean; revoked: boolean; revision: string }
-const props = defineProps<{ device: Device; canConfigure: boolean }>()
+const props = defineProps<{ device: Device }>()
+const consoleState = useConsole()
+const canConfigure = computed(() => consoleState.can('devices.configure'))
 const emit = defineEmits<{ close: []; changed: [] }>()
 const request = new AbortController()
 const path = '/devices/' + encodeURIComponent(props.device.id) + '/access'
@@ -28,7 +32,7 @@ async function read() {
 
 async function toggle() {
   const current = access.value
-  if (!current || current.revoked || !props.canConfigure || busy.value || conflict.value) return
+  if (!current || current.revoked || !canConfigure.value || busy.value || conflict.value) return
   if (!password.value) {
     error.value = '请输入当前账号密码确认操作。'
     return
@@ -36,7 +40,7 @@ async function toggle() {
   busy.value = true
   error.value = ''
   try {
-    access.value = await api<Access>(path, 'PATCH', {
+    access.value = await credentialApi<Access>(path, 'PATCH', {
       enabled: !current.enabled, expected_revision: current.revision, password: password.value,
     }, request.signal)
     request.signal.throwIfAborted()
@@ -55,6 +59,7 @@ async function toggle() {
 
 onMounted(read)
 onUnmounted(() => request.abort())
+watch(canConfigure, allowed => { if (!allowed) password.value = '' })
 </script>
 
 <template>

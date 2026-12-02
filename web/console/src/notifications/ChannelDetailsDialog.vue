@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, ApiError } from '../api'
 import { channelDetails, channelLabels, deliveryEventLabel, phaseLabels, when, type Channel, type ChannelDetails } from './api'
 
@@ -25,7 +25,7 @@ async function load() {
 }
 
 async function remove() {
-  if (!details.value || !canDelete.value || !confirming.value) return
+  if (!props.canConfigure || !details.value || !canDelete.value || !confirming.value) return
   deleting.value = true
   error.value = ''
   try {
@@ -47,6 +47,7 @@ async function remove() {
 
 onMounted(load)
 onUnmounted(() => controller.abort())
+watch(() => props.canConfigure, allowed => { if (!allowed) confirming.value = false })
 </script>
 
 <template>

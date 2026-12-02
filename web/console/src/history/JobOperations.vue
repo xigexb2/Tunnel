@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api } from '../api'
+import { useConsole } from '../store'
 import { dateTime, jobName, type Job, type JobRun } from './api'
 
 const jobs = ref<Job[]>([])
+const consoleState = useConsole()
+const canManage = computed(() => consoleState.can('jobs.manage'))
 const runs = ref<JobRun[]>([])
 const busy = ref(false)
 const testing = ref(false)
@@ -37,6 +40,7 @@ async function perform(action: () => Promise<void>, target = error) {
 }
 
 function edit(job: Job) {
+  if (!canManage.value) return
   editing.value = job
   formError.value = ''
   preview.value = undefined
@@ -51,7 +55,7 @@ function schedule() {
 }
 
 async function previewSchedule() {
-  if (busy.value || testing.value) return
+  if (!canManage.value || busy.value || testing.value) return
   testing.value = true
   formError.value = ''
   preview.value = undefined
@@ -68,7 +72,7 @@ async function previewSchedule() {
 
 function save() {
   const job = editing.value
-  if (!job) return
+  if (!canManage.value || !job) return
   return perform(async () => {
     await api('/jobs/' + encodeURIComponent(job.id), 'PUT', {
       ...schedule(), enabled: draft.enabled, revision: job.revision,
@@ -82,13 +86,14 @@ function save() {
 }
 
 function confirmRun(job: Job) {
+  if (!canManage.value) return
   formError.value = ''
   executing.value = job
 }
 
 function runJob() {
   const job = executing.value
-  if (!job) return
+  if (!canManage.value || !job) return
   return perform(async () => {
     const run = await api<JobRun>('/jobs/' + encodeURIComponent(job.id) + '/run', 'POST')
     executing.value = undefined
@@ -100,6 +105,11 @@ function runJob() {
 }
 
 onMounted(() => perform(refresh))
+watch(canManage, allowed => {
+  if (allowed) return
+  editing.value = undefined
+  executing.value = undefined
+})
 </script>
 
 <template>
@@ -116,7 +126,7 @@ onMounted(() => perform(refresh))
         <vxe-column field="timezone" title="时区" min-width="135" />
         <vxe-column title="下次执行" min-width="170"><template #default="{ row }">{{ dateTime(row.next_at, row.timezone) }}</template></vxe-column>
         <vxe-column title="计划状态" width="105"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
-        <vxe-column title="操作" width="185">
+        <vxe-column v-if="canManage" title="操作" width="185">
           <template #default="{ row }">
             <a-button type="link" :disabled="busy" @click="edit(row)">编辑计划</a-button>
             <a-button type="link" :disabled="busy" @click="confirmRun(row)">运行一次</a-button>

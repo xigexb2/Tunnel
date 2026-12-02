@@ -19,7 +19,7 @@ security_opt:
 
 1. Set the device-facing hostname in `app.yml`. Set the existing host MySQL connection in `TUNNEL_DATABASE_URL` under `environment` in `docker-compose.yml`. The example connects to host port `39036`. Create a dedicated database and grant its account schema and write permissions. Protect the Compose file with mode `600`.
 2. Create `pki/`, `secrets/`, `data/`, and `logs/`. Prepare the signing materials, [enrollment CA](../docs/en/setup.md#enroll-and-start-a-client), and initial administrator password. Grant the container read access to configuration and secrets and write access to `data/` and `logs/`. [Initial server setup](../docs/en/setup.md#start-the-server-for-the-first-time)
-3. Run `docker compose up -d server`. Set the public console domain in the Nginx configuration, point `proxy-ip` to the host IP from inside Nginx, and use HTTPS. Restrict direct access to port `9650` to the reverse proxy or trusted networks. [Nginx configuration](nginx-console.conf)
+3. Set `admin_trusted_proxies` in `app.yml` to the Nginx connection source IP that Tunnel sees, then run `docker compose up -d server`. Set the public console domain in the Nginx configuration, point `proxy-ip` to the host IP from inside Nginx, and use HTTPS. Restrict direct access to port `9650` to the reverse proxy or trusted networks. [Nginx configuration](nginx-console.conf)
 
 The production example uses `9650` for the console, `9651` for control, `9652` for WSS relay, `9653` for visitor traffic, and `9654` for enrollment. Native mappings can use `9655–9659`.
 

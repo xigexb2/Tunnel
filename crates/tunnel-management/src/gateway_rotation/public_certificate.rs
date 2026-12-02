@@ -1,6 +1,7 @@
 //! 读取和手动重载部署指定的公网证书材料。
 
 use super::authorization::{Resource, RotationAuthorization, rotation_account};
+use crate::credential_input::{CredentialJson, Password};
 use crate::{Api, ApiError, failure};
 use axum::{
     Extension, Json, Router,
@@ -24,7 +25,7 @@ pub(super) fn router() -> Router<Arc<State>> {
 #[serde(deny_unknown_fields)]
 struct Request {
     expected_generation: Option<String>,
-    password: String,
+    password: Password,
     verification_code: String,
 }
 
@@ -42,7 +43,7 @@ async fn reload(
     Extension(endpoints): Extension<PublicEndpoints>,
     Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
-    Json(input): Json<Request>,
+    CredentialJson(input): CredentialJson<Request>,
 ) -> Api {
     let account = rotation_account(&state, &headers).await?;
     let expected = input.expected_generation.as_deref();

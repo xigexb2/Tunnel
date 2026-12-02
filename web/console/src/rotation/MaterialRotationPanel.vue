@@ -2,13 +2,14 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api } from '../api'
+import { credentialApi } from '../accounts/credential-api'
 import {
   inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationBlocker, seconds, stateColor, stateLabel,
   validVerificationCode, type RotationCapabilities,
 } from './api'
 import RotationVerificationFields from './RotationVerificationFields.vue'
 
-const props = defineProps<{ capabilities?: RotationCapabilities }>()
+const props = defineProps<{ capabilities?: RotationCapabilities; canManage: boolean }>()
 
 type Resource = 'wrapping_key' | 'pki_trust' | 'transport_token'
 type Action = 'rewrap' | 'verify' | 'publish' | 'generate' | 'trust' | 'activate' | 'rotate' | 'retire'
@@ -117,7 +118,7 @@ async function load() {
 }
 
 function open(resource: Resource, action: Action, generation: string) {
-  if (unavailable(resource)) return
+  if (!props.canManage || unavailable(resource)) return
   actionError.value = ''
   confirmed.value = false
   selected.value = { resource, action, generation, key: newRequestId() }
@@ -134,7 +135,7 @@ function close() {
 }
 async function submit() {
   const operation = selected.value
-  if (!operation || unavailable(operation.resource) || !password.value || !validVerificationCode(verificationCode.value)
+  if (!props.canManage || !operation || unavailable(operation.resource) || !password.value || !validVerificationCode(verificationCode.value)
     || (confirmation.value && !confirmed.value)) return
   const verification = { password: password.value, verification_code: verificationCode.value }
   password.value = ''
@@ -145,11 +146,11 @@ async function submit() {
   activeRequest = undefined
   try {
     if (operation.existing) {
-      await api(operationPath(operation.existing.id, operation.resource, undefined, true), 'POST', {
+      await credentialApi(operationPath(operation.existing.id, operation.resource, undefined, true), 'POST', {
         action: operation.existing.action, idempotency_key: operation.key, confirmed: confirmed.value, ...verification,
       })
     } else {
-      await api('/rotation-operations', 'POST', {
+      await credentialApi('/rotation-operations', 'POST', {
         resource: operation.resource, action: operation.action, expected_generation: operation.generation,
         idempotency_key: operation.key, confirmed: confirmed.value, ...verification,
       })
@@ -189,7 +190,7 @@ onUnmounted(() => {
           <p>当前代次 <code>{{ state.trust.generation }}</code> · 信任根 {{ state.trust.active.trusted_roots.length }} 个</p>
           <p>签发者 <code>{{ state.trust.active.issuer }}</code></p>
           <p v-if="lastSuccess('pki_trust')">最近完成于 {{ seconds(lastSuccess('pki_trust')) }}。</p>
-          <a-space wrap>
+          <a-space v-if="canManage" wrap>
             <a-button v-if="state.trust.successor_source !== 'authorized_signer'"
               :disabled="!state.trust.successor_configured || running('pki_trust') || unavailable('pki_trust')"
               @click="open('pki_trust', 'trust', state.trust.generation)">准备重叠信任</a-button>
@@ -211,7 +212,7 @@ onUnmounted(() => {
         <template v-if="state.wrapping">
           <p>当前写入代次 <code>{{ state.wrapping.generation }}</code> · 可读密钥 {{ state.wrapping.key_count }} 把 · {{ state.wrapping.auto_rewrap ? '启动时自动迁移' : '手动迁移' }}</p>
           <p v-if="lastSuccess('wrapping_key')">最近完成于 {{ seconds(lastSuccess('wrapping_key')) }}。</p>
-          <a-space wrap>
+          <a-space v-if="canManage" wrap>
             <a-button v-if="state.managed" :disabled="state.wrapping.key_count >= 8 || running('wrapping_key') || unavailable('wrapping_key')"
               @click="open('wrapping_key', 'generate', state.wrapping.generation)">生成并发布新包装密钥</a-button>
             <a-button v-if="state.wrapping.successor_configured" :disabled="running('wrapping_key') || unavailable('wrapping_key')"
@@ -231,7 +232,7 @@ onUnmounted(() => {
           <p>当前代次 <code>{{ state.transport_token.generation }}</code></p>
           <p v-if="lastSuccess('transport_token')">最近完成于 {{ seconds(lastSuccess('transport_token')) }}。</p>
           <p v-if="state.transport_token.accepts_previous">双代兼容截止时间 {{ seconds(state.transport_token.previous_expires_at) }}。</p>
-          <a-space wrap>
+          <a-space v-if="canManage" wrap>
             <a-button :disabled="state.transport_token.accepts_previous || running('transport_token') || unavailable('transport_token')"
               @click="open('transport_token', 'rotate', state.transport_token.generation)">生成并发布新通信口令</a-button>
             <a-button v-if="state.transport_token.previous_expires_at !== null"
@@ -264,9 +265,9 @@ onUnmounted(() => {
       <vxe-column title="处理" min-width="110">
         <template #default="{ row }">
           <a-button type="link" size="small" @click="detailId = row.id">详情</a-button>
-          <a-button v-if="row.status === 'queued'" type="link" size="small" :disabled="unavailable(row.resource)"
+          <a-button v-if="canManage && row.status === 'queued'" type="link" size="small" :disabled="unavailable(row.resource)"
             @click="openExisting(row, 'cancel')">取消</a-button>
-          <a-button v-else-if="row.status === 'failed' || row.status === 'cancelled'" type="link" size="small"
+          <a-button v-else-if="canManage && (row.status === 'failed' || row.status === 'cancelled')" type="link" size="small"
             :disabled="unavailable(row.resource)" @click="openExisting(row, 'retry')">重试</a-button>
         </template>
       </vxe-column>
@@ -283,7 +284,7 @@ onUnmounted(() => {
         <a-descriptions-item label="更新时间">{{ seconds(detail.updated_at) }}</a-descriptions-item>
       </a-descriptions>
     </a-modal>
-    <a-modal :open="Boolean(selected)" :title="selected ? (selected.existing?.action === 'cancel' ? '取消' : selected.existing?.action === 'retry' ? '重试' : '') + label(selected.resource, selected.action) : ''" ok-text="确认"
+    <a-modal :open="canManage && Boolean(selected)" :title="selected ? (selected.existing?.action === 'cancel' ? '取消' : selected.existing?.action === 'retry' ? '重试' : '') + label(selected.resource, selected.action) : ''" ok-text="确认"
       :confirm-loading="busy" :mask-closable="false" :closable="!busy" :keyboard="!busy"
       :ok-button-props="{ disabled: !password || !validVerificationCode(verificationCode)
         || Boolean(error || selectedBlocker) || (Boolean(confirmation) && !confirmed) }"

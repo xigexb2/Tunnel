@@ -123,6 +123,9 @@ pub(crate) struct RunArgs {
     /// 经受信 HTTPS 入口访问管理台时，为会话设置 Secure 属性
     #[arg(long, env = "XIGEXB_ADMIN_SECURE_COOKIE")]
     admin_secure_cookie: bool,
+    /// 管理接口信任的 HTTP 反向代理 IP 或 CIDR，可重复指定
+    #[arg(long, env = "XIGEXB_ADMIN_TRUSTED_PROXIES", value_delimiter = ',')]
+    admin_trusted_proxies: Vec<String>,
     /// 用于保护网关与凭据轮换的管理员验证配置
     #[arg(long, env = "XIGEXB_ROTATION_AUTH_FILE")]
     rotation_auth_file: Option<PathBuf>,

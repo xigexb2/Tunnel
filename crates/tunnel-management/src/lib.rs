@@ -8,7 +8,7 @@ use axum::{
     extract::State as AppState,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, get_service, patch, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,7 +16,10 @@ use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering},
 };
-use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
+use tower_http::{
+    services::{ServeDir, ServeFile},
+    set_header::SetResponseHeaderLayer,
+};
 use tunnel_authorization::Permission;
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
@@ -25,10 +28,17 @@ use tunnel_storage as store;
 mod account_access;
 mod accounts;
 mod bandwidth;
+mod client_ip;
+mod credential_input;
+pub use client_ip::{ClientIp, TrustedAdminProxies};
 mod device_extensions;
 mod device_rotation;
 mod events;
 mod gateway_rotation;
+mod login_captcha;
+mod login_ip_bans;
+mod login_security;
+pub use login_ip_bans::LoginIpBans;
 mod notifications;
 mod openapi;
 pub use gateway_rotation::{
@@ -49,16 +59,55 @@ mod projects;
 mod protocol_catalog;
 mod public_ingress;
 mod resources;
+mod role_permissions;
+pub use role_permissions::RolePermissions;
+mod security_policy;
 mod ssh_grants;
 pub use accounts::{AdminCookiePolicy, hash};
 use accounts::{accounts, auth, change_password, create_account, login, logout, profile};
 pub use mappings::lifecycle::run as run_mapping_changes;
 use mappings::{create_mapping, delete_mapping, mappings, toggle, update_mapping};
 pub use public_ingress::configuration::recover_public_configuration;
+pub use security_policy::{SecurityPolicy, SecurityPolicyDocument, SecuritySettings};
+
+// 与控制台的 History 页面地址对应，未注册的路径继续由静态服务处理
+const CONSOLE_PATHS: &[&str] = &[
+    "/console/overview",
+    "/console/mappings",
+    "/console/public",
+    "/console/visitors",
+    "/console/devices",
+    "/console/rotation",
+    "/console/ports",
+    "/console/security",
+    "/console/security-management",
+    "/console/protocols",
+    "/console/diagnostics",
+    "/console/traffic",
+    "/console/audit",
+    "/console/configuration-history",
+    "/console/jobs",
+    "/console/notifications",
+    "/console/accounts",
+];
 
 pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Router {
-    Router::new().route("/api/v1/login", post(login))
+    let credentials = Arc::new(credential_input::Challenges::new(Arc::clone(&state)));
+    let index = get_service(ServeFile::new(web.join("index.html")));
+    let mut router = Router::new()
+        .route("/console", index.clone())
+        .route("/console/", index.clone());
+    for path in CONSOLE_PATHS {
+        router = router
+            .route(path, index.clone())
+            .route(&format!("{path}/"), index.clone());
+    }
+    let router = router
+        .route("/api/v1/login", post(login))
+        .merge(credential_input::router(Arc::clone(&credentials)))
         .route("/api/v1/logout", post(logout))
+        .merge(login_captcha::router())
+        .merge(login_security::router())
         .route("/api/v1/me", get(profile))
         .route("/api/v1/accounts", get(accounts).post(create_account))
         .merge(account_access::router())
@@ -69,7 +118,10 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(device_rotation::router())
         .merge(device_extensions::router())
         .route("/api/v1/mappings", get(mappings).post(create_mapping))
-        .route("/api/v1/mappings/{*path}", patch(toggle).put(update_mapping).delete(delete_mapping))
+        .route(
+            "/api/v1/mappings/{*path}",
+            patch(toggle).put(update_mapping).delete(delete_mapping),
+        )
         .merge(mappings::plan::router())
         .merge(mappings::lifecycle::router())
         .merge(bandwidth::router())
@@ -85,13 +137,16 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(projects::router())
         .merge(public_ingress::router())
         .merge(operation_history::routes())
-        .merge(ssh_grants::router())
+        .merge(ssh_grants::router());
+    role_permissions::attach(router, state.clone())
         .fallback_service(ServeDir::new(web))
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
         .layer(SetResponseHeaderLayer::overriding(header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")))
+        .layer(Extension(login_captcha::LoginCaptcha::default()))
         .layer(Extension(native))
+        .layer(Extension(credentials))
         .with_state(state)
 }
 
@@ -107,6 +162,9 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let code = match self.0 {
             StatusCode::BAD_REQUEST => "invalid_request",
+            StatusCode::UNAUTHORIZED if self.1 == login_captcha::REQUIRED_MESSAGE => {
+                "captcha_required"
+            }
             StatusCode::UNAUTHORIZED => "authentication_required",
             StatusCode::FORBIDDEN => "forbidden",
             StatusCode::NOT_FOUND => "not_found",

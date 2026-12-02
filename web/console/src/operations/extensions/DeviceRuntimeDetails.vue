@@ -2,7 +2,7 @@
 import type { Device } from '../../api'
 import { relayLabels } from '../mapping-fields'
 
-defineProps<{ device: Device }>()
+defineProps<{ device: Device; canReadLogs: boolean }>()
 const emit = defineEmits<{ close: []; logs: [] }>()
 const features: Record<string, string> = {
   udp_session: 'UDP 会话', proxy_protocol: 'PROXY protocol', p2p: 'XTCP 直连', config_snapshot: '配置下发',
@@ -56,7 +56,7 @@ function featureName(key: string) {
         </dl>
       </a-descriptions-item>
     </a-descriptions>
-    <a-button type="link" class="runtime-logs" @click="emit('logs')">查看设备日志</a-button>
+    <a-button v-if="canReadLogs" type="link" class="runtime-logs" @click="emit('logs')">查看设备日志</a-button>
   </a-modal>
 </template>
 

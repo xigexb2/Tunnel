@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, State as AppState},
     http::{HeaderMap, StatusCode},
     routing::{get, patch},
@@ -16,8 +16,9 @@ use tunnel_storage::{AccessChange, AccountAccessUpdate, DeviceAccessUpdate};
 use uuid::Uuid;
 
 use super::{
-    Api, ApiError,
+    Api, ApiError, SecurityPolicy,
     accounts::{auth, hash, session_account, verify},
+    credential_input::{CredentialJson, Password},
     failure, write_guard,
 };
 
@@ -35,17 +36,18 @@ pub(super) fn router() -> Router<Arc<State>> {
 #[serde(deny_unknown_fields)]
 struct AccountInput {
     expected_revision: String,
-    password: String,
+    password: Password,
     enabled: Option<bool>,
     role: Option<String>,
-    reset_password: Option<String>,
+    reset_password: Option<Password>,
 }
 
 async fn update_account(
     AppState(state): AppState<Arc<State>>,
+    Extension(policy): Extension<SecurityPolicy>,
     headers: HeaderMap,
     Path(username): Path<String>,
-    Json(input): Json<AccountInput>,
+    CredentialJson(input): CredentialJson<AccountInput>,
 ) -> Api {
     write_guard(&headers)?;
     let revision = parse_revision(&input.expected_revision)?;
@@ -70,6 +72,9 @@ async fn update_account(
     tokio::spawn(async move {
         let _permit = state.login_gate.try_acquire().map_err(rate_limited)?;
         let actor = auth(&state, &headers, Permission::Accounts).await?;
+        if let Some(password) = input.reset_password.as_ref() {
+            policy.validate_password(password).await?;
+        }
         let hash = confirm_password(actor.password, input.password, input.reset_password).await?;
         let _guard = state.mapping_gate.write().await;
         let changed = state
@@ -119,7 +124,7 @@ async fn device_access(
 #[serde(deny_unknown_fields)]
 struct DeviceInput {
     expected_revision: String,
-    password: String,
+    password: Password,
     enabled: bool,
 }
 
@@ -127,7 +132,7 @@ async fn update_device(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
     Path(device): Path<Uuid>,
-    Json(input): Json<DeviceInput>,
+    CredentialJson(input): CredentialJson<DeviceInput>,
 ) -> Api {
     write_guard(&headers)?;
     let revision = parse_revision(&input.expected_revision)?;
@@ -172,14 +177,18 @@ async fn update_device(
 
 async fn confirm_password(
     snapshot: String,
-    supplied: String,
-    reset: Option<String>,
+    supplied: Password,
+    reset: Option<Password>,
 ) -> Result<Option<String>, ApiError> {
     tokio::task::spawn_blocking(move || {
         if !verify(&snapshot, &supplied) {
             return Err(ApiError(StatusCode::FORBIDDEN, "当前密码不正确"));
         }
-        reset.as_deref().map(hash).transpose().map_err(failure)
+        reset
+            .as_deref()
+            .map(|value| hash(value))
+            .transpose()
+            .map_err(failure)
     })
     .await
     .map_err(failure)?

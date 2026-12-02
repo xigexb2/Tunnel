@@ -2,12 +2,16 @@
 
 mod access;
 mod core;
+mod credentials;
 mod history;
 mod ingress;
+mod login_captcha;
+mod login_security;
 mod mappings;
 mod notifications;
 mod operations;
 mod ports;
+mod role_permissions;
 mod rotation;
 mod security;
 
@@ -164,6 +168,10 @@ pub fn openapi_document() -> Value {
     history::register(&mut document);
     notifications::register(&mut document);
     rotation::register(&mut document);
+    credentials::register(&mut document, &write);
+    login_captcha::register(&mut document, &write);
+    login_security::register(&mut document, &write);
+    role_permissions::register(&mut document, &write, &project);
     document
 }
 

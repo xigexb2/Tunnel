@@ -58,12 +58,14 @@ watch(path, () => {
 })
 
 function open() {
+  if (!props.canConfigure) return
   Object.assign(draft, { device: '', start: '', expiry: '' })
   error.value = ''
   dialog.value = true
 }
 
 function save() {
+  if (!props.canConfigure) return
   return perform(async () => {
     const now = Math.floor(Date.now() / 1000)
     const start = draft.start ? Math.floor(new Date(draft.start).getTime() / 1000) : now
@@ -83,7 +85,7 @@ function save() {
 
 function revoke(grant: Grant) {
   const selected = path.value
-  if (!selected) return
+  if (!props.canConfigure || !selected) return
   Modal.confirm({
     title: `撤销「${nameById.value.get(grant.device) ?? grant.device}」的临时授权？`,
     content: `该设备访问 ${selected} 的存量连接将结束。`,
@@ -125,7 +127,7 @@ function revoke(grant: Grant) {
         </template>
       </vxe-column>
     </vxe-table>
-    <a-modal v-model:open="dialog" title="设置临时授权" :confirm-loading="busy" @ok="save">
+    <a-modal v-if="canConfigure" v-model:open="dialog" title="设置临时授权" :confirm-loading="busy" @ok="save">
       <a-alert v-if="error" type="error" :message="error" show-icon />
       <a-form layout="vertical" :model="draft" @finish="save">
         <a-form-item label="访问设备" name="device" required>

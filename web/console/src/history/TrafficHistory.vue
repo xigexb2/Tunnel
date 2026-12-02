@@ -2,8 +2,11 @@
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import type { Account, Device } from '../api'
 import { dateTime, exportReport, loadReport, type Period, type Report, type ReportQuery, type ReportRow } from './api'
+import { useConsole } from '../store'
 
 const props = defineProps<{ accounts: Account[]; devices: Device[]; account: Account }>()
+const consoleState = useConsole()
+const canExport = computed(() => consoleState.can('traffic.export'))
 const shanghaiDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' })
 const now = Date.now()
 const day = 86_400_000
@@ -148,7 +151,7 @@ function changePage(direction: -1 | 1) {
 }
 
 async function download() {
-  if (!lastQuery.value || filtersChanged.value || loading.value || downloading.value) return
+  if (!canExport.value || !lastQuery.value || filtersChanged.value || loading.value || downloading.value) return
   const request = new AbortController()
   downloadRequest = request
   downloading.value = true
@@ -172,6 +175,7 @@ function cancelDownload() {
 }
 
 onMounted(load)
+watch(canExport, allowed => { if (!allowed) cancelDownload() })
 onUnmounted(() => {
   lifetime.abort()
   cancelDownload()
@@ -213,7 +217,7 @@ onUnmounted(() => {
       </a-form-item>
       <div class="buttons">
         <a-button html-type="submit" type="primary" :loading="loading" :disabled="downloading">查询</a-button>
-        <a-button :disabled="!lastQuery || filtersChanged || loading" :loading="downloading" @click="download">导出到 CSV</a-button>
+        <a-button v-if="canExport" :disabled="!lastQuery || filtersChanged || loading" :loading="downloading" @click="download">导出到 CSV</a-button>
         <a-button v-if="downloading" @click="cancelDownload">取消导出</a-button>
       </div>
     </a-form>

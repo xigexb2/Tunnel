@@ -1,19 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { Popconfirm } from 'ant-design-vue'
-import { api, type Account, type Project } from '../api'
-import { canConfigurePersonal } from '../accounts/platform-roles'
+import { api, type Project } from '../api'
+import { useConsole } from '../store'
 
 type Access = 'viewer' | 'editor'
 type Member = { username: string; role: Access | 'owner' }
 type Service = { id: string; name: string; role: Access; revoked: number }
 
-const props = defineProps<{ current?: string; projects: Project[]; account: Account | null }>()
+const props = defineProps<{ current?: string; projects: Project[] }>()
 const emit = defineEmits<{ select: [id?: string]; changed: [] }>()
+const consoleState = useConsole()
 const options = computed(() => [{ value: '', label: '个人空间' }, ...props.projects.map(item => ({ value: item.id, label: item.name }))])
 const project = computed(() => props.projects.find(item => item.id === props.current))
-const owner = computed(() => project.value?.role === 'owner')
-const canCreate = computed(() => canConfigurePersonal(props.account?.role))
+const canCreate = computed(() => consoleState.can('projects.create'))
+const canManage = computed(() => project.value?.role === 'owner' && consoleState.can('projects.manage'))
 const show = ref(false)
 const busy = ref(false)
 const error = ref('')
@@ -38,9 +39,9 @@ function select(value: unknown) {
 
 async function refresh() {
   const current = project.value?.id
-  if (!owner.value || !current) return
+  if (!canManage.value || !current) return
   const [nextMembers, nextServices] = await Promise.all([api<Member[]>(endpoint('members')), api<Service[]>(endpoint('services'))])
-  if (current === project.value?.id && show.value) {
+  if (current === project.value?.id && show.value && canManage.value) {
     members.value = nextMembers
     services.value = nextServices
   }
@@ -56,6 +57,7 @@ async function perform(operation: () => Promise<void>) {
 }
 
 function manage() {
+  if (!canCreate.value && !canManage.value) return
   show.value = true
   void perform(refresh)
 }
@@ -69,6 +71,7 @@ function close() {
 }
 
 function create() {
+  if (!canCreate.value) return
   return perform(async () => {
     await api('/projects', 'POST', { name: teamName.value.trim() })
     teamName.value = ''
@@ -78,6 +81,7 @@ function create() {
 }
 
 function saveMember(account: string, role: Access | null) {
+  if (!canManage.value) return
   return perform(async () => {
     await api(endpoint('members'), 'PUT', { username: account.trim(), role })
     username.value = ''
@@ -86,8 +90,11 @@ function saveMember(account: string, role: Access | null) {
 }
 
 function createService() {
+  if (!canManage.value) return
+  const current = project.value?.id
   return perform(async () => {
     const result = await api<{ token: string }>(endpoint('services'), 'POST', { name: serviceName.value.trim(), role: serviceRole.value })
+    if (current !== project.value?.id || !canManage.value || !show.value) return
     issued.value = result.token
     serviceName.value = ''
     await refresh()
@@ -95,6 +102,7 @@ function createService() {
 }
 
 function revoke(service: Service) {
+  if (!canManage.value) return
   return perform(async () => {
     await api(endpoint(`services/${service.id}`), 'DELETE')
     issued.value = ''
@@ -103,14 +111,25 @@ function revoke(service: Service) {
 }
 
 watch(() => props.current, close)
+watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
+  if (manageAllowed) return
+  if (!createAllowed) {
+    close()
+    return
+  }
+  issued.value = ''
+  members.value = []
+  services.value = []
+})
 </script>
 
 <template>
   <div class="project-workspace">
-    <a-select aria-label="项目空间" :value="current ?? ''" :options="options" class="project-select" @change="select" />
-    <a-button v-if="canCreate || owner" type="text" @click="manage">管理项目</a-button>
+    <label for="workspace-project-select" class="project-select-label">项目空间</label>
+    <a-select id="workspace-project-select" :value="current ?? ''" :options="options" class="project-select" @change="select" />
+    <a-button v-if="canCreate || canManage" type="text" @click="manage">管理项目</a-button>
   </div>
-  <a-modal :open="show" :title="owner ? `${project?.name} · 项目管理` : '项目管理'" :footer="null" :closable="!busy" :mask-closable="false" :keyboard="!busy" @cancel="close">
+  <a-modal :open="show" :title="canManage ? `${project?.name} · 项目管理` : '项目管理'" :footer="null" :closable="!busy" :mask-closable="false" :keyboard="!busy" @cancel="close">
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <a-form v-if="canCreate" layout="inline" class="project-form" @finish="create">
       <a-form-item label="项目名称" html-for="workspace-project-name">
@@ -118,7 +137,7 @@ watch(() => props.current, close)
       </a-form-item>
       <a-button html-type="submit" :disabled="!teamName.trim() || busy">创建项目</a-button>
     </a-form>
-    <template v-if="owner">
+    <template v-if="canManage">
       <h3>项目成员</h3>
       <a-form layout="inline" class="project-form" @finish="saveMember(username, memberRole)">
         <a-form-item label="已有账号" html-for="workspace-member-name">
@@ -160,9 +179,22 @@ watch(() => props.current, close)
 
 <style scoped>
 .project-workspace { display: flex; align-items: center; gap: 4px; }
+.project-select-label { position: absolute; clip-path: inset(50%); white-space: nowrap; }
 .project-select { min-width: 112px; max-width: 195px; }
 .project-form { margin: 8px 0; row-gap: 8px; }
 .role { width: 75px; }
 .project-list { margin: 8px 0 16px; padding: 0; list-style: none; }
 .project-list li { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
+@media (max-width: 900px) {
+  .project-workspace > .ant-btn { min-height: 44px; }
+  .project-select { height: 44px; }
+  .project-select :deep(.ant-select-selector) { min-height: 44px; align-items: center; }
+}
+@media (max-width: 580px) {
+  .project-workspace { gap: 8px; }
+  .project-select { flex: 1; max-width: none; }
+  .project-workspace > .ant-btn { flex: 0 0 auto; }
+  .project-form { gap: 8px; }
+  .project-form > .ant-form-item { min-width: 0; margin-inline-end: 0; }
+}
 </style>

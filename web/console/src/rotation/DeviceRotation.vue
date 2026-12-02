@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api, ApiError, type Device } from '../api'
+import { credentialApi } from '../accounts/credential-api'
 import {
   brief, inProgress, lastSuccessfulRotation, newRequestId, operationPath, seconds, stateColor, stateLabel,
   type DeviceOperation, type DeviceRotation, type RotationAction,
@@ -88,6 +89,7 @@ function closeDialog() {
 }
 
 function open(mode: 'policy' | 'start' | 'revoke') {
+  if (!props.canConfigure) return
   if (!info.value) return
   if (mode === 'policy') {
     const policy = info.value.policy
@@ -104,6 +106,7 @@ function open(mode: 'policy' | 'start' | 'revoke') {
 }
 
 function openAction(mode: RotationAction, row: DeviceOperation) {
+  if (!props.canConfigure) return
   formError.value = ''
   dialog.value = { mode, id: row.id }
 }
@@ -130,7 +133,7 @@ async function submit() {
       message.success('设备轮换策略已保存')
     } else if (selected.mode === 'revoke') {
       if (!password) throw new Error('请输入当前登录密码')
-      await api(path + '/revoke', 'POST', { password })
+      await credentialApi(path + '/revoke', 'POST', { password })
       message.success('设备证书和注册授权已吊销')
     } else {
       const result = selected.mode === 'start'
@@ -219,7 +222,7 @@ onUnmounted(() => {
         </vxe-column>
       </vxe-table>
     </section>
-    <a-modal :open="Boolean(dialog)" :title="title"
+    <a-modal :open="canConfigure && Boolean(dialog)" :title="title"
       :ok-text="dialog?.mode === 'policy' ? '保存策略' : dialog?.mode === 'revoke' ? '吊销设备' : '确认操作'"
       :ok-button-props="{ danger: dialog?.mode === 'revoke',
         disabled: Boolean(issue) || (dialog?.mode === 'revoke' && !revokePassword) || (dialog?.mode === 'start' && expired) }"

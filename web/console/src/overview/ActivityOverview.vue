@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import TunnelMetrics from '../TunnelMetrics.vue'
 import MappingApplyStatus from '../operations/MappingApplyStatus.vue'
 import type { Device, Mapping, Status } from '../api'
+import { useConsole } from '../store'
 
 type Sample = { observed: number; up: bigint; down: bigint }
 const props = defineProps<{
@@ -15,6 +16,7 @@ const emit = defineEmits<{
   failures: []
 }>()
 const samples = ref<Sample[]>([])
+const consoleState = useConsole()
 const now = ref(Date.now())
 let previous: Sample | undefined
 let timer: ReturnType<typeof setInterval> | undefined
@@ -113,7 +115,7 @@ onUnmounted(() => clearInterval(timer))
         </p>
       </div>
       <a-statistic title="离线设备" :value="offline.length" />
-      <div>
+      <div class="latency-metric">
         <a-statistic title="最近一次成功绑定耗时"
           :value="workLatency ? latencyNumber.format(workLatency.milliseconds) : '待采样'"
           :suffix="workLatency ? '毫秒' : undefined" />
@@ -123,7 +125,7 @@ onUnmounted(() => clearInterval(timer))
     <figure class="table-panel live-traffic">
       <figcaption class="overview-toolbar">
         <h2>实时中继速率</h2>
-        <a-button size="small" @click="emit('navigate', 'traffic')">历史流量</a-button>
+        <a-button v-if="consoleState.can('page.traffic')" size="small" @click="emit('navigate', 'traffic')">历史流量</a-button>
       </figcaption>
       <div v-if="latest" class="traffic-summary">
         <span class="traffic-key up">上行 <strong>{{ rate(latest.up) }}</strong></span>
@@ -141,22 +143,24 @@ onUnmounted(() => clearInterval(timer))
     <section v-if="mappingOverview.problems.length" class="table-panel overview-pending" aria-label="待处理配置">
       <header class="overview-toolbar">
         <h2>待处理配置</h2>
-        <a-button size="small" @click="emit('failures')">查看失败履历</a-button>
+        <a-button v-if="consoleState.can('page.configurationHistory')" size="small" @click="emit('failures')">查看失败履历</a-button>
       </header>
       <ul class="overview-problems">
         <li v-for="row in mappingOverview.problems" :key="row.path">
-          <a-button type="link" @click="emit('mapping', row)">{{ row.label }}</a-button>
+          <a-button v-if="consoleState.can('page.mappings')" type="link" @click="emit('mapping', row)">{{ row.label }}</a-button>
+          <strong v-else>{{ row.label }}</strong>
           <code>{{ row.path }}</code>
           <MappingApplyStatus :config="row" />
           <a-tag v-if="row.enabled && row.port != null && row.listening !== true" color="orange">监听未就绪</a-tag>
         </li>
       </ul>
     </section>
-    <div class="overview-toolbar overview-actions">
+    <div v-if="consoleState.can('page.mappings') || consoleState.can('page.devices') || consoleState.can('page.diagnostics')"
+      class="overview-toolbar overview-actions">
       <a-space wrap>
-        <a-button @click="emit('navigate', 'mappings')">查看映射状态</a-button>
-        <a-button @click="emit('navigate', 'devices')">查看设备状态</a-button>
-        <a-button @click="emit('navigate', 'diagnostics')">链路诊断与延迟</a-button>
+        <a-button v-if="consoleState.can('page.mappings')" @click="emit('navigate', 'mappings')">查看映射状态</a-button>
+        <a-button v-if="consoleState.can('page.devices')" @click="emit('navigate', 'devices')">查看设备状态</a-button>
+        <a-button v-if="consoleState.can('page.diagnostics')" @click="emit('navigate', 'diagnostics')">链路诊断与延迟</a-button>
       </a-space>
     </div>
   </section>
@@ -166,7 +170,7 @@ onUnmounted(() => clearInterval(timer))
 .overview-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .overview-toolbar h2 { margin: 0; font-size: 17px; }
 .overview-counts { margin-top: 0; }
-.work-latency-age { margin: 2px 0 0; color: var(--console-muted); font-size: 12px; }
+.work-latency-age { margin: 6px 0 0; color: var(--console-muted); font-size: 12px; }
 .overview-refresh { color: var(--console-muted); margin-block-end: 12px; }
 .live-traffic { margin: 0; }
 .traffic-summary { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 12px 0; color: var(--console-muted); }
@@ -184,4 +188,10 @@ onUnmounted(() => clearInterval(timer))
 .overview-problems li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-block: 6px; border-bottom: 1px solid var(--console-border); }
 .overview-problems li:last-child { border-bottom: 0; }
 .overview-problems .ant-btn { padding-inline: 0; }
+@media (max-width: 767px) {
+  .overview-refresh .ant-btn, .overview-toolbar .ant-btn { min-block-size: 36px; }
+  .latency-metric { grid-column: 1 / -1; }
+  .traffic-chart { height: 88px; }
+  .overview-problems code { min-inline-size: 0; overflow-wrap: anywhere; }
+}
 </style>

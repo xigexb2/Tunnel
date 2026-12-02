@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { message, Radio } from 'ant-design-vue'
-import { ApiError, api, type Account } from '../api'
+import { ApiError, type Account } from '../api'
+import { useConsole } from '../store'
+import { credentialApi } from './credential-api'
 import { delegatedRoleOptions, platformRoleLabels, type DelegatedPlatformRole } from './platform-roles'
 
 const props = defineProps<{ accounts: Account[] }>()
 const emit = defineEmits<{ changed: [] }>()
+const state = useConsole()
 const editing = ref<Account>()
 const form = reactive({ login: 'allowed' as 'allowed' | 'disabled', role: 'operator' as DelegatedPlatformRole, password: '', replacement: '' })
 const busy = ref(false)
@@ -16,7 +19,7 @@ const changed = computed(() => editing.value && (editing.value.role !== form.rol
   || (editing.value.enabled !== false) !== enabled.value || form.replacement.length > 0))
 
 function open(account: Account) {
-  if (account.role === 'admin' || account.revision === undefined) return
+  if (!state.can('accounts.manage') || account.role === 'admin' || account.revision === undefined) return
   editing.value = { ...account }
   Object.assign(form, { role: account.role, login: account.enabled === false ? 'disabled' : 'allowed', password: '', replacement: '' })
   error.value = ''
@@ -33,7 +36,7 @@ function close() {
 
 async function save() {
   const account = editing.value
-  if (!account || !changed.value || busy.value || conflict.value) return
+  if (!state.can('accounts.manage') || !account || !changed.value || busy.value || conflict.value) return
   if (!form.password) {
     error.value = '请填写当前管理员密码确认操作。'
     return
@@ -48,7 +51,7 @@ async function save() {
   error.value = ''
   busy.value = true
   try {
-    await api('/accounts/' + encodeURIComponent(account.username), 'PATCH', patch)
+    await credentialApi('/accounts/' + encodeURIComponent(account.username), 'PATCH', patch)
     message.success('账号设置已更新')
     busy.value = false
     close()
@@ -74,7 +77,7 @@ async function save() {
       <a-tag v-if="row.enabled === false" color="red">已停用</a-tag>
       <a-tag v-else :color="row.must_change ? 'orange' : 'green'">{{ row.must_change ? '待首次改密' : '已启用' }}</a-tag>
     </template></vxe-column>
-    <vxe-column title="操作" width="105"><template #default="{ row }">
+    <vxe-column v-if="state.can('accounts.manage')" title="操作" width="105"><template #default="{ row }">
       <a-button v-if="row.role !== 'admin' && row.revision !== undefined" type="link" @click="open(row)">管理</a-button>
     </template></vxe-column>
   </vxe-table>

@@ -87,7 +87,7 @@ function time(seconds: number) {
 }
 
 async function diagnose(probe: boolean) {
-  if (busy.value) return
+  if (busy.value || (probe && !props.canProbe)) return
   busy.value = true
   active.value = probe
   error.value = ''

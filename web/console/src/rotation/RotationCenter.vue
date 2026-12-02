@@ -17,10 +17,10 @@ const tab = ref('device')
         <DeviceRotation :devices="devices" :initial-device="initialDevice" :can-configure="canConfigure" />
       </TabPane>
       <TabPane key="gateway" tab="网关与凭据">
-        <GatewayRotation />
+        <GatewayRotation :can-manage="canConfigure" />
       </TabPane>
       <TabPane key="public" tab="公网业务证书">
-        <PublicCertificatePanel />
+        <PublicCertificatePanel :can-manage="canConfigure" />
       </TabPane>
     </Tabs>
     <DeviceRotation v-else :devices="devices" :initial-device="initialDevice" :can-configure="canConfigure" />

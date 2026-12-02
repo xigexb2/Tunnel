@@ -15,6 +15,8 @@ chrono-tz = "0.10"
 croner = "5.0.1"
 data-encoding = "2.11.1"
 futures-util.workspace = true
+ipnet = "2"
+png = "0.18"
 rand_core.workspace = true
 ring = "0.17"
 serde.workspace = true
@@ -25,7 +27,7 @@ tokio.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-zeroize = "1"
+zeroize = { version = "1", features = ["serde"] }
 tunnel-authorization = { path = "../tunnel-authorization" }
 tunnel-gateway = { path = "../tunnel-gateway" }
 tunnel-notifications = { path = "../tunnel-notifications" }

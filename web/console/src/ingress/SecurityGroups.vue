@@ -7,10 +7,14 @@ import {
   type AccessAction, type SecurityDraft, type SecurityGroup, type SecurityProbe, type SecurityResources,
 } from './api'
 import { publicRoutePathPrefix } from './public-api'
+import { useCompactContent } from '../layout/useCompactContent'
+import SecurityBindingCards from './SecurityBindingCards.vue'
 import SecurityGroupAction from './SecurityGroupAction.vue'
+import SecurityGroupRowActions from './SecurityGroupRowActions.vue'
 import SecurityRuleEditor from './SecurityRuleEditor.vue'
 
 const props = defineProps<{ canConfigure: boolean; mappings: Mapping[] }>()
+const compact = useCompactContent()
 const resources = ref<SecurityResources>()
 const dialog = ref<'edit' | 'preview' | 'binding'>()
 const groupAction = ref<{ group: SecurityGroup; action: 'disable' | 'delete' | 'replace' }>()
@@ -82,6 +86,7 @@ const load = () => run(refresh).catch(() => undefined)
 onMounted(load)
 
 function openGroup(row?: SecurityGroup) {
+  if (!props.canConfigure) return
   groupId.value = row?.id ?? ''
   previousEnabled.value = row?.enabled
   expectedRevision.value = row?.revision
@@ -105,6 +110,7 @@ function updatePath(path: string) {
 }
 
 function openBinding(path = '') {
+  if (!props.canConfigure) return
   updatePath(path)
   open('binding')
 }
@@ -171,6 +177,7 @@ async function saveBinding() {
 }
 
 function submit() {
+  if (dialog.value !== 'preview' && !props.canConfigure) return
   return run(async () => {
     if (dialog.value === 'preview') {
       decision.value = undefined
@@ -219,7 +226,27 @@ function refreshAfterAction() {
         </a-space>
       </div>
       <p class="hint">安全组按来源地址、业务协议和网关入口的本地端口判断。绑定到原生映射时，按接入 TCP 或 UDP 数据的来源地址检查。</p>
-      <vxe-table :data="resources?.groups ?? []" stripe :row-config="{ keyField: 'id' }" empty-text="暂无安全组">
+      <template v-if="compact">
+        <ul v-if="resources?.groups.length" class="compact-list">
+          <li v-for="row in resources.groups" :key="row.id" class="compact-card">
+            <div class="compact-card__header">
+              <h3 class="compact-card__title">{{ row.name }}</h3>
+              <a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
+            </div>
+            <p v-if="row.description" class="compact-card__description">{{ row.description }}</p>
+            <dl class="compact-card__facts">
+              <div><dt>默认动作</dt><dd>{{ actionLabel(row.default_action) }}</dd></div>
+              <div><dt>规则数</dt><dd>{{ row.rules.length }}</dd></div>
+            </dl>
+            <div class="compact-card__actions">
+              <SecurityGroupRowActions :busy="busy" :can-configure="canConfigure" :bound="groupsWithBindings.has(row.id)"
+                :enabled="row.enabled" @preview="openPreview(row)" @edit="openGroup(row)" @action="action => groupAction = { group: row, action }" />
+            </div>
+          </li>
+        </ul>
+        <p v-else class="compact-empty">{{ busy && !resources ? '正在加载安全组' : '暂无安全组' }}</p>
+      </template>
+      <vxe-table v-else :data="resources?.groups ?? []" stripe :row-config="{ keyField: 'id' }" empty-text="暂无安全组">
         <vxe-column field="name" title="名称" min-width="140" show-overflow />
         <vxe-column field="description" title="说明" min-width="160" show-overflow />
         <vxe-column title="默认动作" width="110">
@@ -233,14 +260,8 @@ function refreshAfterAction() {
         </vxe-column>
         <vxe-column title="操作" min-width="320">
           <template #default="{ row }">
-            <a-button type="link" size="small" :disabled="busy" @click="openPreview(row)">预览匹配</a-button>
-            <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="openGroup(row)">编辑</a-button>
-            <a-button v-if="canConfigure && groupsWithBindings.has(row.id)" type="link" size="small" :disabled="busy"
-              @click="groupAction = { group: row, action: 'replace' }">批量换绑</a-button>
-            <a-button v-if="canConfigure && row.enabled" type="link" size="small" danger :disabled="busy"
-              @click="groupAction = { group: row, action: 'disable' }">停用</a-button>
-            <a-button v-if="canConfigure" type="link" size="small" danger :disabled="busy"
-              @click="groupAction = { group: row, action: 'delete' }">删除</a-button>
+            <SecurityGroupRowActions :busy="busy" :can-configure="canConfigure" :bound="groupsWithBindings.has(row.id)"
+              :enabled="row.enabled" @preview="openPreview(row)" @edit="openGroup(row)" @action="action => groupAction = { group: row, action }" />
           </template>
         </vxe-column>
       </vxe-table>
@@ -250,7 +271,9 @@ function refreshAfterAction() {
         <h2>映射绑定</h2>
         <a-button v-if="canConfigure" :disabled="busy || !mappings.length || !resources?.groups.length" @click="openBinding()">绑定映射</a-button>
       </div>
-      <vxe-table :data="bindingRows" stripe :row-config="{ keyField: 'path' }" empty-text="暂无安全组绑定">
+      <SecurityBindingCards v-if="compact" :rows="bindingRows" :loading="busy && !resources"
+        :can-configure="canConfigure" :busy="busy" @edit="openBinding" />
+      <vxe-table v-else :data="bindingRows" stripe :row-config="{ keyField: 'path' }" empty-text="暂无安全组绑定">
         <vxe-column field="mapping" title="入口名称" min-width="130" show-overflow />
         <vxe-column field="path" title="入口标识" min-width="130" show-overflow />
         <vxe-column field="group" title="安全组" min-width="130" show-overflow />
@@ -265,10 +288,10 @@ function refreshAfterAction() {
         </vxe-column>
       </vxe-table>
     </section>
-    <SecurityGroupAction v-if="groupAction" :group="groupAction.group" :action="groupAction.action"
+    <SecurityGroupAction v-if="canConfigure && groupAction" :group="groupAction.group" :action="groupAction.action"
       :mappings="mappings" @close="groupAction = undefined" @changed="refreshAfterAction" />
     <a-modal
-      :open="dialog !== undefined"
+      :open="dialog === 'preview' || (canConfigure && dialog !== undefined)"
       :title="dialog === 'preview' ? '预览 ' + groupName : dialog === 'binding' ? '修改映射绑定' : groupId ? '编辑安全组' : '新建安全组'"
       :width="dialog === 'edit' ? 820 : 520"
       :confirm-loading="busy"

@@ -33,7 +33,7 @@ export function projectRequest() {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, text: string) {
+  constructor(public status: number, text: string, public code?: string) {
     super(text)
   }
 }
@@ -49,7 +49,7 @@ export async function api<T>(path: string, method = 'GET', data?: unknown, signa
   })
   if (!response.ok) {
     const payload = await response.json().catch((): null => null) as ApiErrorResponse | null
-    throw new ApiError(response.status, payload?.error ?? '请求失败，请稍后重试')
+    throw new ApiError(response.status, payload?.error ?? '请求失败，请稍后重试', payload?.code)
   }
   if (response.status === 204) return undefined as T
   return await response.json() as T

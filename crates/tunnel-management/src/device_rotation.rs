@@ -1,6 +1,7 @@
 //! 设备轮换管理接口，所有操作由所属账号按资源权限访问。
 
 use super::{Api, ApiError, accounts::auth, failure, write_guard};
+use crate::credential_input::{CredentialJson, Password};
 use axum::{
     Json, Router,
     extract::{Path, State as AppState},
@@ -30,14 +31,14 @@ pub(super) fn router() -> Router<Arc<State>> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Revoke {
-    password: String,
+    password: Password,
 }
 
 async fn revoke(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Json(input): Json<Revoke>,
+    CredentialJson(input): CredentialJson<Revoke>,
 ) -> Api {
     write_guard(&headers)?;
     let id = id.to_string();

@@ -61,6 +61,15 @@ impl Database {
     }
 
     pub async fn change_password(&self, account: &Account, new: &str) -> Result<bool> {
-        self.repository.change_password(self, account, new).await
+        self.repository
+            .write_password(self, account, new, true)
+            .await
+    }
+
+    /// 只替换仍匹配原密码和权限版本的密码散列，保留会话版本和首次改密标记
+    pub async fn rehash_password(&self, account: &Account, new: &str) -> Result<bool> {
+        self.repository
+            .write_password(self, account, new, false)
+            .await
     }
 }

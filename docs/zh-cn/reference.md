@@ -14,6 +14,7 @@
 | `managed_pki_seed` | 首次安装用的 `root.pem`、`issuer.pem` 和 `issuer.key` 所在目录。 |
 | `admin_password_file` | 初始管理员密码文件。服务端只在初始化管理员时读取。 |
 | `admin` | 管理台与管理 API 的 HTTP 监听。默认 `127.0.0.1:8443`，可设为本机接口 IP 或 `0.0.0.0`。经 HTTPS 反代时启用 `admin_secure_cookie`。 |
+| `admin_trusted_proxies` | 管理 API 信任的反向代理 IP 或 CIDR 列表，默认为空。也可重复使用 `--admin-trusted-proxies`，或在 `XIGEXB_ADMIN_TRUSTED_PROXIES` 中用逗号分隔。 |
 | `gateway` | 访问端业务入口，默认 `127.0.0.1:8989`。 |
 | `control` | 设备控制入口，默认 `127.0.0.1:8990`。 |
 | `relay` | 提供端 WSS 工作中继入口，默认 `127.0.0.1:8991`。 |
@@ -23,6 +24,10 @@
 | `web` | 管理台静态资源目录，默认 `web/console/dist`。 |
 
 表中端口是程序默认值。部署模板将 `gateway`、`control` 和 `relay` 绑定到 `0.0.0.0`。经 Nginx 的 HTTPS 入口访问管理台时，将 `admin_secure_cookie` 设置为 `true`。 [Nginx 示例](../../deploy/nginx-console.conf)
+
+直连管理接口时，服务端使用 TCP 对端地址。经 Nginx 访问时，在 `admin_trusted_proxies` 填入 Tunnel 实际收到的反代连接源 IP。Nginx 作为公网入口时，用其观测到的客户端 IP 覆盖 `X-Forwarded-For`。多级反代从公网入口开始建立转发链，后续反代依次追加其对端地址。服务端从右向左跳过已配置的代理地址，采用第一个非代理地址。
+
+同一客户端 IP 第 11 次连续密码验证失败时，管理入口将该 IP 封禁 30 天。封禁记录保存在本地数据目录，服务重启后继续生效，最多保留 10,000 个有效封禁，容量满时淘汰最早的记录。命中封禁的请求在管理台页面、静态资源和管理 API 路由前被拦截，已建立的实时事件流在下一次采样时结束。直连返回空的 HTTP 444 并关闭 HTTP/1.x 连接。Nginx 部署示例收到上游 444 时直接断开客户端连接。
 
 ## 客户端配置
 
@@ -57,6 +62,12 @@
 
 ## 管理 API
 
-`GET /api/v1/openapi.json` 提供 OpenAPI 定义，`server export-openapi` 可离线导出同一契约。浏览器使用登录会话 Cookie，自动化可使用项目服务账号的 `Authorization: Bearer <token>`。浏览器的写请求须携带 `X-Xigexb-Request: 1`，可通过 `X-Xigexb-Project` 选择项目。
+管理接口统一使用 `/api/v1` 前缀。`GET /api/v1/openapi.json` 提供 OpenAPI 定义，`server export-openapi` 可离线导出同一契约。浏览器登录会话 Cookie 的默认有效期为 24 小时，自动化可使用项目服务账号的 `Authorization: Bearer <token>`。浏览器的写请求须携带 `X-Xigexb-Request: 1`，可通过 `X-Xigexb-Project` 选择项目。
+
+提交控制台账号密码时，浏览器使用一次性加密挑战生成密文。公网或局域网部署须通过 HTTPS 访问控制台，服务端本机可使用回环地址。服务端使用独立随机盐和 Argon2id 保存密码哈希。连续五次密码验证失败后，登录需要输入验证码。
+
+系统管理员可在「安全 → 安全管理」调整密码强度规则、登录失败与验证码阈值、封禁时长及容量，查看或清除失败记录，并添加、调整或解除 IP 封禁。密码强度规则在设置新密码时应用。
+
+系统管理员可在「系统 → 账号与权限」为平台角色分配页面与操作权限。控制台根据当前权限显示菜单和按钮，管理 API 对操作独立校验。进入项目后，项目成员还受其项目角色和资源归属限制。
 
 本机可通过 `server admin --token-file project.token status` 查询项目状态，也可使用 `devices` 和 `mappings` 列出资源。

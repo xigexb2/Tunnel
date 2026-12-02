@@ -16,6 +16,18 @@ export type ConsoleSnapshot = {
   status: Status
 }
 
+export type CredentialChallenge = {
+  id: string
+  public_key: string
+}
+
+export type CredentialEnvelope = {
+  challenge_id: string
+  ciphertext: string
+  nonce: string
+  public_key: string
+}
+
 export type Decimal = string
 
 export type Device = {

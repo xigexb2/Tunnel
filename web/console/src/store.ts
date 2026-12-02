@@ -15,6 +15,16 @@ function emptyStatus(): Status {
   }
 }
 
+type EffectivePermissions = { grants: string[] }
+
+const statusPages = ['overview', 'mappings', 'diagnostics', 'ports']
+const devicePages = ['overview', 'devices', 'mappings', 'public', 'visitors', 'rotation', 'diagnostics', 'traffic', 'configurationHistory', 'notifications']
+const mappingPages = ['overview', 'mappings', 'public', 'visitors', 'security', 'diagnostics', 'traffic', 'configurationHistory', 'notifications']
+
+function permitsPage(grants: ReadonlySet<string>, pages: string[]) {
+  return pages.some(page => grants.has('page.' + page))
+}
+
 export const useConsole = defineStore('console', {
   state: () => ({
     phase: 'loading' as 'loading' | 'login' | 'change' | 'ready' | 'error',
@@ -22,12 +32,19 @@ export const useConsole = defineStore('console', {
     projects: [] as Project[],
     project: undefined as string | undefined,
     accounts: [] as Account[],
+    grants: new Set<string>(),
+    permissionsReady: false,
     status: emptyStatus(),
     statusObservedAt: undefined as number | undefined,
     statusRequestMs: undefined as number | undefined,
     devices: [] as Device[],
     mappings: [] as Mapping[],
   }),
+  getters: {
+    can: state => (permission: string) => state.permissionsReady && state.grants.has(permission),
+    canReadSnapshot: state => state.permissionsReady && permitsPage(state.grants, statusPages)
+      && permitsPage(state.grants, devicePages) && permitsPage(state.grants, mappingPages),
+  },
   actions: {
     clear() {
       setConsoleProject(undefined)
@@ -35,6 +52,8 @@ export const useConsole = defineStore('console', {
       this.projects = []
       this.project = undefined
       this.accounts = []
+      this.grants = new Set()
+      this.permissionsReady = false
       this.devices = []
       this.mappings = []
       this.status = emptyStatus()
@@ -46,6 +65,9 @@ export const useConsole = defineStore('console', {
       if (id === this.project) return
       setConsoleProject(id)
       this.project = id
+      this.grants = new Set()
+      this.permissionsReady = false
+      this.accounts = []
       this.devices = []
       this.mappings = []
       this.status = emptyStatus()
@@ -63,20 +85,32 @@ export const useConsole = defineStore('console', {
         const projects = await api<Project[]>('/projects')
         if (this.project && !projects.some(item => item.id === this.project)) this.selectProject(undefined)
         const scope = this.project
+        const permission = await api<EffectivePermissions>('/permissions')
+        if (scope !== this.project) return
+        const grants = new Set(permission.grants)
         const startedAt = performance.now()
-        const statusRequest = api<Status>('/status').then(status => ({
-          status, statusObservedAt: Date.now(), statusRequestMs: Math.round(performance.now() - startedAt),
-        }))
+        const statusRequest = permitsPage(grants, statusPages)
+          ? api<Status>('/status').then(status => ({
+            status, statusObservedAt: Date.now(), statusRequestMs: Math.round(performance.now() - startedAt),
+          }))
+          : Promise.resolve({ status: emptyStatus(), statusObservedAt: undefined, statusRequestMs: undefined })
         const [observed, devices, mappings, accounts] = await Promise.all([
-          statusRequest, api<Device[]>('/devices'), api<Mapping[]>('/mappings'),
-          account.role === 'admin' && !scope ? api<Account[]>('/accounts') : Promise.resolve([] as Account[]),
+          statusRequest,
+          permitsPage(grants, devicePages) ? api<Device[]>('/devices') : Promise.resolve([]),
+          permitsPage(grants, mappingPages) ? api<Mapping[]>('/mappings') : Promise.resolve([]),
+          grants.has('page.accounts') ? api<Account[]>('/accounts') : Promise.resolve([]),
         ])
-        if (scope === this.project) Object.assign(this, { account, accounts, ...observed, devices, mappings, projects, phase: 'ready' })
+        if (scope === this.project) Object.assign(this, {
+          account, accounts, ...observed, devices, mappings, projects, grants, permissionsReady: true, phase: 'ready',
+        })
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return
         if (error instanceof ApiError && error.status === 401) this.clear()
         else {
-          if (this.phase === 'loading') this.phase = 'error'
+          if (!this.permissionsReady || error instanceof ApiError && error.status === 403) {
+            this.permissionsReady = false
+            this.phase = 'error'
+          }
           throw error
         }
       }

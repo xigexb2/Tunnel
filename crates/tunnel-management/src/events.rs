@@ -2,7 +2,7 @@
 
 mod device_logs;
 
-use crate::{ApiError, accounts::auth, devices, mappings, status};
+use crate::{ApiError, ClientIp, LoginIpBans, accounts::auth, devices, mappings, status};
 use axum::{
     Extension, Router,
     extract::State as AppState,
@@ -18,6 +18,7 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     convert::Infallible,
+    net::IpAddr,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
@@ -114,11 +115,14 @@ struct Snapshot {
 }
 
 struct ConsoleStream {
+    permissions: crate::RolePermissions,
     subscription: Subscription,
     limits: Arc<Limits>,
     state: Arc<State>,
     native: Arc<NativeIngress>,
     headers: HeaderMap,
+    client_ip: IpAddr,
+    bans: LoginIpBans,
     interval: Interval,
     deadline: Instant,
     previous: Option<Arc<str>>,
@@ -128,6 +132,14 @@ struct ConsoleStream {
 
 impl ConsoleStream {
     async fn sample(&self) -> Result<Arc<str>, ApiError> {
+        crate::role_permissions::authorize(
+            &self.permissions,
+            &self.state,
+            &self.headers,
+            "/api/v1/events",
+            &axum::http::Method::GET,
+        )
+        .await?;
         // 先核对本连接权限，再读取同一资源归属的快照缓存。
         let account = auth(&self.state, &self.headers, Permission::Read).await?;
         if account.username != self.subscription.scope.owner {
@@ -174,10 +186,14 @@ impl ConsoleStream {
             return None;
         }
         self.interval.tick().await;
-        if Instant::now() >= self.deadline {
+        if Instant::now() >= self.deadline || self.bans.locked_until(self.client_ip).is_some() {
             return None;
         }
-        match timeout(SAMPLE_TIMEOUT, self.sample()).await {
+        let sample = timeout(SAMPLE_TIMEOUT, self.sample()).await;
+        if self.bans.locked_until(self.client_ip).is_some() {
+            return None;
+        }
+        match sample {
             Ok(Ok(encoded)) if self.previous.as_ref() != Some(&encoded) => {
                 let name = if self.previous.is_none() && self.resumed {
                     "reset"
@@ -229,8 +245,11 @@ pub(super) fn router() -> Router<Arc<State>> {
 
 async fn events(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<crate::RolePermissions>,
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(limits): Extension<Arc<Limits>>,
+    Extension(ClientIp(client_ip)): Extension<ClientIp>,
+    Extension(bans): Extension<LoginIpBans>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let account = auth(&state, &headers, Permission::Read).await?;
@@ -241,11 +260,14 @@ async fn events(
     let mut interval = interval(SAMPLE_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let stream = ConsoleStream {
+        permissions,
         subscription,
         limits,
         state,
         native,
         headers,
+        client_ip,
+        bans,
         interval,
         deadline: Instant::now() + STREAM_LIFETIME,
         previous: None,

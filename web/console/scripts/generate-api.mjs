@@ -2,7 +2,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const sourceSchemas = [
-  'Account', 'AccountRole', 'ConsoleSnapshot', 'Device', 'Error', 'Mapping',
+  'Account', 'AccountRole', 'ConsoleSnapshot', 'CredentialChallenge', 'CredentialEnvelope',
+  'Device', 'Error', 'Mapping',
   'MappingConfigVersion', 'MappingInput', 'MappingRelay', 'Project', 'RelayProtocol',
   'RouteMetrics', 'Status',
 ]

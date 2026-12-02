@@ -5,8 +5,10 @@ import type { Device, Mapping } from '../api'
 import type { ConfigurationFilters } from '../history/configuration/api'
 import { listVisitors, removeVisitor, saveVisitor, type VisitorAccess, type VisitorDraft, type XtcpRetry } from './api'
 import PrivateGrants from './PrivateGrants.vue'
+import { useConsole } from '../store'
 
 const props = defineProps<{ canConfigure: boolean; devices: Device[]; mappings: Mapping[] }>()
+const workspace = useConsole()
 const emit = defineEmits<{ history: [filters: ConfigurationFilters] }>()
 const rows = ref<VisitorAccess[]>([])
 const filter = ref('')
@@ -74,6 +76,7 @@ async function run(action: () => Promise<void>, inForm = false) {
 }
 
 function open(row?: VisitorAccess) {
+  if (!props.canConfigure) return
   editing.value = row !== undefined
   Object.assign(draft, {
     path: row?.path ?? '', device: row?.device ?? '', enabled: row?.enabled ?? true,
@@ -96,6 +99,7 @@ function validateGatewayEndpoint(endpoint: string) {
 }
 
 function save() {
+  if (!props.canConfigure) return
   return run(async () => {
     if (!draft.path || !draft.device) throw new Error('请选择映射和访问设备')
     const listen = draft.listen?.trim() || null
@@ -121,6 +125,7 @@ function save() {
 }
 
 function revoke(row: VisitorAccess) {
+  if (!props.canConfigure) return
   Modal.confirm({
     title: `撤销「${names.value.get(row.device) ?? row.device}」的访问授权？`,
     content: `该设备将无法连接 ${row.path}，已建立的会话也会结束。`,
@@ -178,11 +183,11 @@ onMounted(() => run(reload))
         <template #default="{ row }">
           <a-button v-if="canConfigure" type="link" :disabled="busy" @click="open(row)">编辑</a-button>
           <a-button v-if="canConfigure && (row.enabled || !row.primary)" type="link" danger :disabled="busy" @click="revoke(row)">撤销</a-button>
-          <a-button type="link" @click="emit('history', { kind: 'visitor', resource: row.path, device: row.device })">配置履历</a-button>
+          <a-button v-if="workspace.can('page.configurationHistory')" type="link" @click="emit('history', { kind: 'visitor', resource: row.path, device: row.device })">配置履历</a-button>
         </template>
       </vxe-column>
     </vxe-table>
-    <a-modal v-model:open="dialog" :title="editing ? '编辑访问授权' : '添加访问授权'" :confirm-loading="busy" ok-text="保存访问配置" @ok="save">
+    <a-modal v-if="canConfigure" v-model:open="dialog" :title="editing ? '编辑访问授权' : '添加访问授权'" :confirm-loading="busy" ok-text="保存访问配置" @ok="save">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" :model="draft" @finish="save">
         <a-form-item label="映射" name="path" required>

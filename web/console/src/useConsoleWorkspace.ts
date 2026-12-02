@@ -1,10 +1,13 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError, api, type Device, type Mapping, type MappingConfigVersion, type MappingInput } from './api'
-import { canConfigurePersonal, canMaintainPlatform, type DelegatedPlatformRole } from './accounts/platform-roles'
+import { canMaintainPlatform, type DelegatedPlatformRole } from './accounts/platform-roles'
+import { credentialApi } from './accounts/credential-api'
+import { useLoginCaptcha } from './accounts/useLoginCaptcha'
 import { followConsoleEvents } from './console-events'
 import type { ConfigurationFilters } from './history/configuration/api'
 import { useConsole } from './store'
+import { useConsoleNavigation } from './useConsoleNavigation'
 
 function preserveMappingDraft(reason: unknown): never {
   if (reason instanceof ApiError && reason.status === 409) {
@@ -15,13 +18,11 @@ function preserveMappingDraft(reason: unknown): never {
 
 export function useConsoleWorkspace() {
   const state = useConsole()
-  const panel = ref('overview')
-  const configurationFilters = ref<ConfigurationFilters>()
-  const rotationDevice = ref<string>()
   const dialog = ref<'mapping' | 'device' | 'password' | 'account' | null>(null)
   const error = ref('')
   const busy = ref(false)
   const loginForm = reactive({ username: 'admin', password: '' })
+  const loginCaptchaState = useLoginCaptcha(() => loginForm.username, () => state.phase === 'login')
   const newAccount = reactive<{ username: string; password: string; role: DelegatedPlatformRole }>({
     username: '', password: '', role: 'operator',
   })
@@ -29,20 +30,22 @@ export function useConsoleWorkspace() {
   const credentials = ref<{ id: string; token: string } | null>(null)
   const invite = reactive({ label: '', role: 'provider' })
   const change = reactive({ current: '', password: '' })
-  const canConfigure = computed(() => state.project
-    ? state.projects.some(item => item.id === state.project && item.role !== 'viewer')
-    : canConfigurePersonal(state.account?.role))
   const isAdmin = computed(() => !state.project && state.account?.role === 'admin')
   const canMaintain = computed(() => !state.project && canMaintainPlatform(state.account?.role))
+  const { panel, visiblePanels, configurationFilters, rotationDevice, selectPanel, navigate, resetLocation } = useConsoleNavigation({
+    ready: () => state.phase === 'ready' && state.permissionsReady,
+    canOpen: panel => state.can('page.' + panel) && (panel !== 'securityManagement' || isAdmin.value),
+  })
   const titles = {
     overview: '运行概览',
-    mappings: '穿透映射', devices: '设备与证书', accounts: '账号与权限',
+    mappings: '穿透映射', devices: '设备管理', accounts: '账号与权限',
     visitors: '访问者', diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
     protocols: '协议目录',
     public: '公网域名与路由',
     traffic: '历史流量', audit: '审计记录', configurationHistory: '配置履历', jobs: '任务调度',
     rotation: '证书与凭据轮换',
     notifications: '告警与通知',
+    securityManagement: '安全管理',
   }
   const mapping = reactive<MappingInput>({ path: '', label: '', kind: 'tcp', provider: '', target: '', enabled: true })
   const mappingProvider = computed(() => state.devices.find(device => device.id === mapping.provider))
@@ -67,7 +70,9 @@ export function useConsoleWorkspace() {
     get: () => state.devices.find(device => device.id === runtimeDeviceId.value),
     set: (device: Device | undefined) => { runtimeDeviceId.value = device?.id },
   })
-  watch([() => state.account?.username, () => state.project], () => {
+  watch([panel, () => state.account?.username, () => state.project], () => {
+    dialog.value = null
+    credentials.value = null
     mappingDetail.value = undefined
     mappingVersionsPath.value = undefined
     disablingMappingPath.value = undefined
@@ -96,6 +101,12 @@ export function useConsoleWorkspace() {
   const editingMapping = ref(false)
   const editingRevision = ref<string>()
   const originalNativeMapping = ref<Mapping>()
+  const canSubmitDialog = computed(() => {
+    if (dialog.value === 'mapping') return state.can(editingMapping.value ? 'mappings.edit' : 'mappings.create')
+    if (dialog.value === 'device') return state.can('devices.create')
+    if (dialog.value === 'account') return state.can('accounts.manage')
+    return dialog.value === 'password' || state.phase === 'change'
+  })
   const currentNativePort = computed(() => {
     const original = originalNativeMapping.value
     return original?.provider === mapping.provider && original.kind === mapping.kind ? original.port : undefined
@@ -134,17 +145,10 @@ export function useConsoleWorkspace() {
     error.value = reason instanceof Error ? reason.message : '操作失败，请重试'
   }
 
-  function selectPanel(event: { key: string | number }) {
-    rotationDevice.value = undefined
-    configurationFilters.value = undefined
-    panel.value = String(event.key)
-  }
-
   function showConfigurationHistory(filters: ConfigurationFilters) {
     mappingDetail.value = undefined
     deviceExtensions.value = undefined
-    selectPanel({ key: 'configurationHistory' })
-    configurationFilters.value = filters
+    navigate('configurationHistory', filters)
   }
 
   async function selectProject(id: string | undefined) {
@@ -153,30 +157,39 @@ export function useConsoleWorkspace() {
     credentials.value = null
     error.value = ''
     filter.value = ''
-    selectPanel({ key: 'overview' })
     state.selectProject(id)
     await refresh(true).catch(report)
   }
 
   onMounted(() => void refresh().catch(report))
-  watch([() => state.phase, () => state.project], ([phase, project], _, cleanup) => {
-    if (phase !== 'ready') return
-    const stream = new AbortController()
-    cleanup(() => stream.abort())
-    followConsoleEvents(stream.signal, {
-      refresh: () => refresh(),
-      refreshReady: () => !busy.value && !pendingRefresh,
-      current: () => {
-        if (state.phase !== 'ready' || state.project !== project) return
-        state.status = { ...state.status }
-        state.statusObservedAt = Date.now()
-      },
-      snapshot: snapshot => {
-        if (state.phase !== 'ready' || state.project !== project) return
-        Object.assign(state, { ...snapshot, statusObservedAt: Date.now() })
-      },
-    })
-  })
+  watch(
+    [() => state.phase, () => state.project, () => state.permissionsReady, () => state.canReadSnapshot],
+    ([phase, project, permissionsReady, canReadSnapshot], _, cleanup) => {
+      if (phase !== 'ready' || !permissionsReady) return
+      if (!canReadSnapshot) {
+        const interval = setInterval(() => {
+          if (!busy.value && !pendingRefresh) void refresh().catch(() => undefined)
+        }, 30_000)
+        cleanup(() => clearInterval(interval))
+        return
+      }
+      const stream = new AbortController()
+      cleanup(() => stream.abort())
+      followConsoleEvents(stream.signal, {
+        refresh: () => refresh(),
+        refreshReady: () => !busy.value && !pendingRefresh,
+        current: () => {
+          if (state.phase !== 'ready' || state.project !== project || !state.canReadSnapshot) return
+          state.status = { ...state.status }
+          state.statusObservedAt = Date.now()
+        },
+        snapshot: snapshot => {
+          if (state.phase !== 'ready' || state.project !== project || !state.canReadSnapshot) return
+          Object.assign(state, { ...snapshot, statusObservedAt: Date.now() })
+        },
+      })
+    },
+  )
 
   async function perform(action: () => Promise<void>) {
     if (busy.value) return
@@ -186,8 +199,17 @@ export function useConsoleWorkspace() {
   }
 
   function login() {
+    const { captchaLoading, captchaRequired, captchaSubmission, retryCaptcha } = loginCaptchaState
+    const captcha = captchaSubmission()
+    if (captchaLoading.value || (captchaRequired.value && (!captcha || !/^\d{6}$/.test(captcha.answer)))) return
     return perform(async () => {
-      await api('/login', 'POST', loginForm)
+      const { username, password } = loginForm
+      try {
+        await credentialApi('/login', 'POST', { username, password, captcha })
+      } catch (reason) {
+        if (username === loginForm.username) await retryCaptcha(reason, captcha !== undefined)
+        throw reason
+      }
       loginForm.password = ''
       await refresh()
     })
@@ -197,12 +219,13 @@ export function useConsoleWorkspace() {
     return perform(async () => {
       await api('/logout', 'POST')
       credentials.value = null
-      panel.value = 'overview'
       state.clear()
+      resetLocation()
     })
   }
 
   function submit() {
+    if (!canSubmitDialog.value) return
     return perform(async () => {
       if (dialog.value === 'mapping') {
         if (!mapping.label.trim() || !mapping.path.trim() || !mapping.provider || !mapping.target.trim()) {
@@ -261,11 +284,11 @@ export function useConsoleWorkspace() {
         credentials.value = await api('/devices', 'POST', invite)
         invite.label = ''
       } else if (dialog.value === 'account') {
-        await api('/accounts', 'POST', newAccount)
+        await credentialApi('/accounts', 'POST', newAccount)
         Object.assign(newAccount, { username: '', password: '', role: 'operator' })
         message.success('账号已创建')
       } else if (dialog.value === 'password' || state.phase === 'change') {
-        await api('/password', 'POST', change)
+        await credentialApi('/password', 'POST', change)
         Object.assign(change, { current: '', password: '' })
         state.clear()
         message.success('密码已更改，请重新登录')
@@ -276,6 +299,7 @@ export function useConsoleWorkspace() {
   }
 
   function openMapping(row?: Mapping) {
+    if (!state.can(row ? 'mappings.edit' : 'mappings.create')) return
     error.value = ''
     editingMapping.value = row !== undefined
     editingRevision.value = row?.desired_revision
@@ -302,6 +326,7 @@ export function useConsoleWorkspace() {
   }
 
   function toggle(row: Mapping, enabled?: boolean) {
+    if (!state.can('mappings.edit')) return
     const activating = row.config_state === 'pending' || row.config_state === 'committed'
     const next = enabled ?? !(row.enabled || (activating && row.desired_mapping?.enabled))
     if (!next) {
@@ -320,13 +345,12 @@ export function useConsoleWorkspace() {
   }
 
   function openRotation(row: Device) {
-    rotationDevice.value = row.id
-    panel.value = 'rotation'
+    navigate('rotation', { device: row.id })
   }
 
   return {
-    state, panel, rotationDevice, dialog, error, busy, loginForm, newAccount, filter,
-    credentials, invite, change, canConfigure, isAdmin, canMaintain, titles, mapping, mappingProvider,
+    state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount, filter, ...loginCaptchaState,
+    credentials, invite, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
     ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, deviceAccess, deviceExtensions, deviceLog, deviceRuntime, detailMetrics, native,
     ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
     currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,

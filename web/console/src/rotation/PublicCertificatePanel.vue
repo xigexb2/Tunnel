@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
+import { credentialApi } from '../accounts/credential-api'
 import { type RotationCapabilities, rotationBlocker } from './api'
 import RotationVerificationFields from './RotationVerificationFields.vue'
+
+const props = defineProps<{ canManage: boolean }>()
 
 type Certificate = {
   generation: string | null
@@ -72,6 +75,7 @@ async function refresh(showError = true) {
 }
 
 function show() {
+  if (!props.canManage) return
   expected.value = certificate.value?.generation ?? null
   submitError.value = ''
   receipt.value = ''
@@ -84,11 +88,11 @@ function clearVerification() {
 }
 
 async function reload() {
-  if (!canConfirm.value || submitting.value || blocked.value) return
+  if (!props.canManage || !canConfirm.value || submitting.value || blocked.value) return
   submitting.value = true
   submitError.value = ''
   try {
-    state.value = await api<Status>('/public-certificate', 'POST', {
+    state.value = await credentialApi<Status>('/public-certificate', 'POST', {
       expected_generation: expected.value,
       password: password.value,
       verification_code: code.value,
@@ -120,7 +124,7 @@ onUnmounted(() => {
   <section aria-label="公网业务证书" class="certificate-panel">
     <a-space wrap>
       <a-button :loading="checking" @click="refresh()">刷新状态</a-button>
-      <a-button type="primary" :disabled="checking || !certificate || !!blocked" @click="show">重载部署证书</a-button>
+      <a-button v-if="canManage" type="primary" :disabled="checking || !certificate || !!blocked" @click="show">重载部署证书</a-button>
     </a-space>
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <a-alert v-else-if="state && !certificate" message="此网关尚未配置公网 HTTPS 或 HTTP/3 业务证书。" type="info" />
@@ -137,7 +141,7 @@ onUnmounted(() => {
       </a-descriptions>
     </template>
 
-    <a-modal v-model:open="open" title="重载公网业务证书" ok-text="验证并重载" cancel-text="取消"
+    <a-modal v-if="canManage" v-model:open="open" title="重载公网业务证书" ok-text="验证并重载" cancel-text="取消"
       :confirm-loading="submitting" :closable="!submitting" :mask-closable="!submitting"
       :ok-button-props="{ disabled: !canConfirm }" :cancel-button-props="{ disabled: submitting }"
       @ok="reload" @cancel="clearVerification">

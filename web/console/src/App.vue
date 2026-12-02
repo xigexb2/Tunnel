@@ -5,6 +5,7 @@ import { delegatedRoleOptions } from './accounts/platform-roles'
 import { useConsoleWorkspace } from './useConsoleWorkspace'
 import BrandLogo from './brand/BrandLogo.vue'
 import { useConsoleTheme } from './brand/useConsoleTheme'
+import ConsoleShell from './layout/ConsoleShell.vue'
 import TunnelMetrics from './TunnelMetrics.vue'
 import ProxyDiagnostics from './operations/ProxyDiagnostics.vue'
 import VisitorOperations from './operations/VisitorOperations.vue'
@@ -36,6 +37,8 @@ const MappingPlan = defineAsyncComponent(() => import('./operations/MappingPlan.
 const ProjectWorkspace = defineAsyncComponent(() => import('./projects/ProjectWorkspace.vue'))
 const SshGatewayAccess = defineAsyncComponent(() => import('./operations/SshGatewayAccess.vue'))
 const AccountAdministration = defineAsyncComponent(() => import('./accounts/AccountAdministration.vue'))
+const RolePermissions = defineAsyncComponent(() => import('./accounts/RolePermissions.vue'))
+const LoginSecurity = defineAsyncComponent(() => import('./accounts/security/LoginSecurity.vue'))
 const DeviceAccessControl = defineAsyncComponent(() => import('./accounts/DeviceAccessControl.vue'))
 const DeviceRuntimeExtensions = defineAsyncComponent(() => import('./operations/extensions/DeviceRuntimeExtensions.vue'))
 const DeviceRuntimeDetails = defineAsyncComponent(() => import('./operations/extensions/DeviceRuntimeDetails.vue'))
@@ -43,8 +46,9 @@ const DeviceLogs = defineAsyncComponent(() => import('./history/device-logs/Devi
 const ActivityOverview = defineAsyncComponent(() => import('./overview/ActivityOverview.vue'))
 
 const {
-  state, panel, rotationDevice, dialog, error, busy, loginForm, newAccount, filter,
-  credentials, invite, change, canConfigure, isAdmin, canMaintain, titles, mapping, mappingProvider,
+  state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount, filter,
+  loginCaptcha, captchaAnswer, captchaRequired, captchaLoading, captchaError, refreshLoginCaptcha,
+  credentials, invite, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
   ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, deviceAccess, deviceExtensions, deviceLog, deviceRuntime, detailMetrics, native,
   ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
   currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
@@ -64,12 +68,24 @@ const consoleTheme = useConsoleTheme()
         <a-alert v-if="error" :message="error" type="error" show-icon />
         <a-form v-if="state.phase === 'login'" name="login" :model="loginForm" layout="vertical" @finish="login">
           <a-form-item label="账号" name="username">
-            <a-input v-model:value="loginForm.username" autocomplete="username" />
+            <a-input v-model:value="loginForm.username" autocomplete="username" :disabled="busy" />
           </a-form-item>
           <a-form-item label="密码" name="password">
             <a-input-password v-model:value="loginForm.password" autocomplete="current-password" autofocus />
           </a-form-item>
-          <a-button type="primary" html-type="submit" block :loading="busy" :disabled="!loginForm.username || !loginForm.password">登录控制台</a-button>
+          <a-form-item v-if="captchaRequired || loginCaptcha" label="图形验证码" html-for="login-captcha-code">
+            <div class="captcha-controls" :aria-busy="captchaLoading">
+              <a-input id="login-captcha-code" v-model:value="captchaAnswer" inputmode="numeric" autocomplete="off" :maxlength="6"
+                :disabled="busy || captchaLoading || !loginCaptcha" />
+              <a-button html-type="button" :loading="captchaLoading" :disabled="busy" @click="refreshLoginCaptcha">换一张</a-button>
+              <img v-if="loginCaptcha" :src="loginCaptcha.image" alt="本次登录的图形验证码" class="captcha-image" />
+              <span v-else-if="captchaLoading" class="captcha-status" role="status">正在加载验证码</span>
+              <span v-if="captchaError" class="captcha-status" role="alert">{{ captchaError }}</span>
+            </div>
+          </a-form-item>
+          <a-button type="primary" html-type="submit" block :loading="busy"
+            :disabled="!loginForm.username || !loginForm.password || captchaLoading
+              || (captchaRequired && (!loginCaptcha || !/^\d{6}$/.test(captchaAnswer.trim())))">登录控制台</a-button>
         </a-form>
         <a-form v-else-if="state.phase === 'change'" name="first-password" :model="change" layout="vertical" @finish="submit">
           <a-alert message="首次登录需要修改密码" type="info" show-icon />
@@ -82,57 +98,36 @@ const consoleTheme = useConsoleTheme()
         <a-button v-else @click="perform(refresh)">重新连接</a-button>
       </section>
     </main>
-    <div v-else class="shell">
-      <aside>
-        <div class="sidebar-brand"><BrandLogo /></div>
-        <a-menu :selected-keys="[panel]" mode="inline" @select="selectPanel">
-          <a-menu-item key="overview">运行概览</a-menu-item>
-          <a-menu-item key="mappings">穿透映射</a-menu-item>
-          <a-menu-item key="public">公网域名与路由</a-menu-item>
-          <a-menu-item key="visitors">访问者</a-menu-item>
-          <a-menu-item key="devices">设备与证书</a-menu-item>
-          <a-menu-item key="rotation">证书轮换</a-menu-item>
-          <a-menu-item v-if="isAdmin" key="ports">端口资源</a-menu-item>
-          <a-menu-item key="security">安全组</a-menu-item>
-          <a-menu-item key="protocols">协议目录</a-menu-item>
-          <a-menu-item key="diagnostics">代理诊断</a-menu-item>
-          <a-menu-item key="traffic">历史流量</a-menu-item>
-          <a-menu-item key="audit">审计记录</a-menu-item>
-          <a-menu-item key="configurationHistory">配置履历</a-menu-item>
-          <a-menu-item v-if="canMaintain" key="jobs">任务调度</a-menu-item>
-          <a-menu-item key="notifications">告警与通知</a-menu-item>
-          <a-menu-item v-if="isAdmin" key="accounts">账号与权限</a-menu-item>
-        </a-menu>
-      </aside>
-      <main class="workspace">
-        <header class="topbar">
-          <span>{{ state.account?.username }}</span>
-          <a-space>
-            <ProjectWorkspace :current="state.project" :projects="state.projects" :account="state.account"
-              @select="selectProject" @changed="refresh(true)" />
-            <a-button type="text" @click="dialog = 'password'">修改密码</a-button>
-            <a-button type="text" @click="logout">退出</a-button>
-          </a-space>
-        </header>
+    <ConsoleShell v-else :panel="panel" :username="state.account?.username" :visible-panels="visiblePanels"
+      @select="key => selectPanel({ key })" @password="dialog = 'password'" @logout="logout">
+      <template #project>
+        <ProjectWorkspace :current="state.project" :projects="state.projects"
+          @select="selectProject" @changed="refresh(true)" />
+      </template>
         <div :key="state.project ?? 'personal'" class="content">
-          <div class="page-title">
-            <h1>{{ titles[panel as keyof typeof titles] }}</h1>
-            <a-button v-if="canConfigure && ['mappings', 'devices', 'accounts'].includes(panel)" type="primary" @click="panel === 'mappings' ? openMapping() : dialog = panel === 'devices' ? 'device' : 'account'">
+          <div v-if="panel" class="page-title">
+            <h1>{{ titles[panel] }}</h1>
+            <a-button v-if="panel === 'mappings' && state.can('mappings.create')
+              || panel === 'devices' && state.can('devices.create')
+              || panel === 'accounts' && state.can('accounts.manage')" type="primary"
+              @click="panel === 'mappings' ? openMapping() : dialog = panel === 'devices' ? 'device' : 'account'">
               {{ panel === 'mappings' ? '新建映射' : panel === 'devices' ? '注册设备' : '新建账号' }}
             </a-button>
           </div>
           <a-alert v-if="error" :message="error" type="error" show-icon closable @close="error = ''" />
+          <a-spin v-if="!state.permissionsReady" />
+          <a-alert v-else-if="!panel" type="info" show-icon message="当前空间暂无可访问的功能" />
           <TunnelMetrics v-if="panel === 'mappings' || panel === 'diagnostics'" :status="state.status" />
           <ActivityOverview v-if="panel === 'overview'" :status="state.status" :mappings="state.mappings" :devices="state.devices"
             :observed-at="state.statusObservedAt" :request-ms="state.statusRequestMs" :refreshing="busy"
             @refresh="perform(() => refresh(true))" @navigate="key => selectPanel({ key })" @mapping="mappingDetail = $event"
             @failures="showConfigurationHistory({ phase: 'failed' })" />
-          <MappingTable v-else-if="panel === 'mappings'" :mappings="visibleMappings" :can-configure="canConfigure"
+          <MappingTable v-else-if="panel === 'mappings'" :mappings="visibleMappings"
             :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort" :device-label="label"
             @detail="mappingDetail = $event" @edit="openMapping" @toggle="toggle" @updated="refresh(true)">
             <template #tools>
               <a-input-search v-model:value="filter" aria-label="筛选映射" placeholder="搜索名称、路径、端口或目标" allow-clear />
-              <MappingPlan v-if="canConfigure" :mappings="visibleMappings" @applied="refresh(true)" />
+              <MappingPlan v-if="state.can('mappings.batch')" :mappings="visibleMappings" @applied="refresh(true)" />
             </template>
           </MappingTable>
           <section v-else-if="panel === 'devices'" class="table-panel">
@@ -149,47 +144,50 @@ const consoleTheme = useConsoleTheme()
                 <a-button v-if="row.role === 'provider'" type="link" @click="deviceBandwidth = row">默认限速</a-button>
                 <span v-else>—</span>
               </template></vxe-column>
-              <vxe-column title="证书" width="140"><template #default="{ row }"><a-button type="link" @click="openRotation(row)">轮换与记录</a-button></template></vxe-column>
+              <vxe-column v-if="state.can('page.rotation')" title="证书" width="140"><template #default="{ row }"><a-button type="link" @click="openRotation(row)">查看证书</a-button></template></vxe-column>
               <vxe-column title="接入" width="115"><template #default="{ row }"><a-button type="link" @click="deviceAccess = row">接入管理</a-button></template></vxe-column>
               <vxe-column title="扩展" width="120"><template #default="{ row }"><a-button type="link" @click="deviceExtensions = row">插件与虚拟网络</a-button></template></vxe-column>
-              <vxe-column title="日志" width="96"><template #default="{ row }"><a-button type="link" @click="deviceLog = row">设备日志</a-button></template></vxe-column>
+              <vxe-column v-if="state.can('devices.logs')" title="日志" width="96"><template #default="{ row }"><a-button type="link" @click="deviceLog = row">设备日志</a-button></template></vxe-column>
             </vxe-table>
           </section>
-          <VisitorOperations v-else-if="panel === 'visitors'" :can-configure="canConfigure" :devices="state.devices" :mappings="state.mappings"
+          <VisitorOperations v-else-if="panel === 'visitors'" :can-configure="state.can('visitors.manage')" :devices="state.devices" :mappings="state.mappings"
             @history="showConfigurationHistory" />
-          <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" :can-configure="canConfigure" />
-          <PortResources v-else-if="panel === 'ports' && isAdmin" :accounts="state.accounts" :native-enabled="Boolean(native)" />
-          <SecurityGroups v-else-if="panel === 'security'" :can-configure="canConfigure" :mappings="state.mappings" />
-          <ProtocolCatalog v-else-if="panel === 'protocols'" :can-maintain="canMaintain" />
+          <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" :can-configure="state.can('diagnostics.run')" />
+          <PortResources v-else-if="panel === 'ports'" :accounts="state.accounts" :native-enabled="Boolean(native)" />
+          <SecurityGroups v-else-if="panel === 'security'" :can-configure="state.can('security.manage')" :mappings="state.mappings" />
+          <ProtocolCatalog v-else-if="panel === 'protocols'" :can-maintain="state.can('protocols.manage')" />
           <PublicIngress v-else-if="panel === 'public' && state.account" :account="state.account"
-            :accounts="state.accounts" :devices="state.devices" :can-configure="canConfigure" @history="showConfigurationHistory" />
+            :accounts="state.accounts" :devices="state.devices" :can-configure="state.can('public.manage')" @history="showConfigurationHistory" />
           <TrafficHistory v-else-if="panel === 'traffic' && state.account" :account="state.account" :accounts="state.accounts" :devices="state.devices" />
           <AuditHistory v-else-if="panel === 'audit'" />
           <ConfigurationHistory v-else-if="panel === 'configurationHistory'" :initial-filters="configurationFilters" />
-          <JobOperations v-else-if="panel === 'jobs' && canMaintain" />
-          <NotificationCenter v-else-if="panel === 'notifications'" :can-configure="canConfigure" :is-admin="isAdmin"
+          <JobOperations v-else-if="panel === 'jobs'" />
+          <NotificationCenter v-else-if="panel === 'notifications'" :is-admin="isAdmin"
             :devices="state.devices" :mappings="state.mappings" />
           <RotationCenter v-else-if="panel === 'rotation'" :key="rotationDevice ?? 'rotation'" :devices="state.devices"
-            :initial-device="rotationDevice" :can-configure="canConfigure" :can-view-gateway="canMaintain" />
-          <section v-else-if="panel === 'accounts' && isAdmin" class="table-panel">
-            <AccountAdministration :accounts="state.accounts" @changed="refresh(true)" />
-            <SshGatewayAccess :accounts="state.accounts" />
-          </section>
+            :initial-device="rotationDevice" :can-configure="state.can('rotation.manage')" :can-view-gateway="canMaintain" />
+          <div v-else-if="panel === 'accounts'" class="account-settings">
+            <section class="table-panel" aria-label="账号与 SSH 网关访问">
+              <AccountAdministration :accounts="state.accounts" @changed="refresh(true)" />
+              <SshGatewayAccess :accounts="state.accounts" />
+            </section>
+            <RolePermissions />
+          </div>
+          <LoginSecurity v-else-if="panel === 'securityManagement'" />
         </div>
-      </main>
-    </div>
+    </ConsoleShell>
     <DeviceBandwidth v-if="deviceBandwidth" :key="deviceBandwidth.id" :device="deviceBandwidth"
-      :can-configure="canConfigure" @close="deviceBandwidth = undefined" />
+      :can-configure="state.can('devices.configure')" @close="deviceBandwidth = undefined" />
     <DeviceAccessControl v-if="deviceAccess" :key="deviceAccess.id" :device="deviceAccess"
-      :can-configure="canConfigure" @close="deviceAccess = undefined" @changed="refresh(true)" />
+      @close="deviceAccess = undefined" @changed="refresh(true)" />
     <DeviceRuntimeExtensions v-if="deviceExtensions" :key="deviceExtensions.id" :device="deviceExtensions"
-      :can-configure="canConfigure" @close="deviceExtensions = undefined" @history="showConfigurationHistory" />
-    <DeviceLogs v-if="deviceLog" :key="deviceLog.id" :device="deviceLog" @close="deviceLog = undefined" />
-    <DeviceRuntimeDetails v-if="deviceRuntime" :key="deviceRuntime.id" :device="deviceRuntime"
+      :can-configure="state.can('devices.configure')" @close="deviceExtensions = undefined" @history="showConfigurationHistory" />
+    <DeviceLogs v-if="deviceLog && state.can('devices.logs')" :key="deviceLog.id" :device="deviceLog" @close="deviceLog = undefined" />
+    <DeviceRuntimeDetails v-if="deviceRuntime" :key="deviceRuntime.id" :device="deviceRuntime" :can-read-logs="state.can('devices.logs')"
       @close="deviceRuntime = undefined" @logs="deviceLog = deviceRuntime; deviceRuntime = undefined" />
-    <MappingDisableDialog v-if="disablingMapping && canConfigure" :key="disablingMapping.path" :mapping="disablingMapping"
+    <MappingDisableDialog v-if="disablingMapping && state.can('mappings.edit')" :key="disablingMapping.path" :mapping="disablingMapping"
       @close="disablingMappingPath = undefined" @changed="perform(() => refresh(true))" />
-    <MappingVersionDialog v-if="versionMapping" :key="versionMapping.path" :mapping="versionMapping" :can-configure="canConfigure"
+    <MappingVersionDialog v-if="versionMapping" :key="versionMapping.path" :mapping="versionMapping" :can-configure="state.can('mappings.rollback')"
       @close="mappingVersionsPath = undefined" @changed="perform(() => refresh(true))" />
     <a-modal :open="mappingDetail !== undefined && !versionMapping && !disablingMapping" :title="mappingDetail?.label ?? '映射详情'" :footer="null" @cancel="mappingDetail = undefined">
       <a-descriptions v-if="mappingDetail" :column="1" size="small" bordered>
@@ -199,28 +197,28 @@ const consoleTheme = useConsoleTheme()
         <a-descriptions-item label="中继压缩">{{ mappingCompressionText(mappingDetail) }}</a-descriptions-item>
         <a-descriptions-item label="配置生效">
           <MappingApplyStatus :config="mappingDetail" detail />
-          <a-button type="link" @click="showConfigurationHistory({ kind: 'mapping', resource: mappingDetail.path })">配置履历</a-button>
+          <a-button v-if="state.can('page.configurationHistory')" type="link" @click="showConfigurationHistory({ kind: 'mapping', resource: mappingDetail.path })">配置履历</a-button>
           <a-button type="link" @click="mappingVersionsPath = mappingDetail.path">历史版本</a-button>
-          <a-button v-if="canConfigure && mappingDetail.config_state === 'failed' && mappingDetail.desired_mapping" type="link"
+          <a-button v-if="state.can('mappings.edit') && mappingDetail.config_state === 'failed' && mappingDetail.desired_mapping" type="link"
             :disabled="busy" @click="openMapping(mappingDetail)">编辑并重试</a-button>
         </a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.drain_until && mappingDetail.drain_until * 1000 > (state.statusObservedAt ?? Date.now())" label="排空截止">
           {{ new Date(mappingDetail.drain_until * 1000).toLocaleString('zh-CN') }}
-          <a-button v-if="canConfigure && !mappingDetail.enabled" type="link" danger
+          <a-button v-if="state.can('mappings.edit') && !mappingDetail.enabled" type="link" danger
             @click="disablingMappingPath = mappingDetail.path">立即结束排空</a-button>
         </a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.port != null && (mappingDetail.kind === 'tcp' || mappingDetail.kind === 'udp')" label="PROXY protocol">
           {{ mappingDetail.proxy_protocol ?? '关闭' }}
         </a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.port != null && (mappingDetail.kind === 'tcp' || mappingDetail.kind === 'udp')" label="负载组与健康检查">
-          <NativeRouteBackends :key="mappingDetail.path" :mapping="mappingDetail" :devices="state.devices" :can-configure="canConfigure" />
-          <a-button type="link" @click="showConfigurationHistory({ kind: 'native_group', resource: mappingDetail.path })">负载组履历</a-button>
+          <NativeRouteBackends :key="mappingDetail.path" :mapping="mappingDetail" :devices="state.devices" :can-configure="state.can('mappings.configure')" />
+          <a-button v-if="state.can('page.configurationHistory')" type="link" @click="showConfigurationHistory({ kind: 'native_group', resource: mappingDetail.path })">负载组履历</a-button>
         </a-descriptions-item>
         <a-descriptions-item label="流量限速">
-          <MappingBandwidth :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="canConfigure" />
+          <MappingBandwidth :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="state.can('mappings.configure')" />
         </a-descriptions-item>
         <a-descriptions-item label="流量配额">
-          <MappingQuota :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="canConfigure" />
+          <MappingQuota :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="state.can('mappings.configure')" />
         </a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.udp_policy" label="UDP 回包预算">
           <template v-if="!mappingDetail.udp_policy.responses || !mappingDetail.udp_policy.timeout_ms">只转发请求</template>
@@ -228,7 +226,7 @@ const consoleTheme = useConsoleTheme()
         </a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.enabled && mappingDetail.listening === false" label="状态">
           {{ native ? '端口尚未绑定' : '服务端未开启原生入口' }}
-          <a-button v-if="native && canConfigure" type="link" :disabled="busy" @click="retryMapping(mappingDetail)">重试监听</a-button>
+          <a-button v-if="native && state.can('mappings.edit')" type="link" :disabled="busy" @click="retryMapping(mappingDetail)">重试监听</a-button>
         </a-descriptions-item>
         <a-descriptions-item label="活跃会话">{{ detailMetrics?.active ?? 0 }}</a-descriptions-item>
         <a-descriptions-item label="累计建连 / 失败">{{ detailMetrics?.established ?? '0' }} / {{ detailMetrics?.failed ?? '0' }}</a-descriptions-item>
@@ -236,7 +234,7 @@ const consoleTheme = useConsoleTheme()
         <a-descriptions-item v-if="mappingDetail.kind === 'udp' || mappingDetail.kind === 'sudp'" label="上行 / 下行数据报">{{ detailMetrics?.datagrams_up ?? '0' }} / {{ detailMetrics?.datagrams_down ?? '0' }}</a-descriptions-item>
       </a-descriptions>
     </a-modal>
-    <a-modal :open="dialog !== null" :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '注册设备' : dialog === 'account' ? '新建账号' : '修改密码'" :confirm-loading="busy" ok-text="保存" @cancel="dialog = null" @ok="submit">
+    <a-modal :open="dialog !== null && canSubmitDialog" :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '注册设备' : dialog === 'account' ? '新建账号' : '修改密码'" :confirm-loading="busy" ok-text="保存" @cancel="dialog = null" @ok="submit">
       <a-alert v-if="error" :message="error" type="error" show-icon />
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
         <a-form-item label="名称" name="label" html-for="mapping-label"><a-input id="mapping-label" v-model:value="mapping.label" maxlength="60" /></a-form-item>
@@ -292,3 +290,16 @@ const consoleTheme = useConsoleTheme()
     </a-modal>
   </a-config-provider>
 </template>
+
+<style scoped>
+.account-settings { display: grid; gap: 14px; }
+.captcha-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.captcha-image, .captcha-status { grid-column: 1 / -1; }
+.captcha-image { grid-row: 1; max-width: 100%; max-height: 64px; border-radius: 6px; }
+.captcha-status { overflow-wrap: anywhere; }
+</style>

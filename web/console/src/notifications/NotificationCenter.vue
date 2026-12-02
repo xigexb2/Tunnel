@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Modal, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import { api, type Device, type Mapping } from '../api'
+import { useConsole } from '../store'
 import ChannelDetailsDialog from './ChannelDetailsDialog.vue'
 import ChannelEditor from './ChannelEditor.vue'
 import RuleEditor from './RuleEditor.vue'
@@ -10,7 +11,9 @@ import {
   type Alert, type Channel, type Delivery, type NotificationBacklog, type Rule,
 } from './api'
 
-const props = defineProps<{ canConfigure: boolean; isAdmin: boolean; devices: Device[]; mappings: Mapping[] }>()
+const props = defineProps<{ isAdmin: boolean; devices: Device[]; mappings: Mapping[] }>()
+const consoleState = useConsole()
+const canConfigure = computed(() => consoleState.can('notifications.manage'))
 const tab = ref('channels')
 const ready = ref(false)
 const loading = ref(false)
@@ -74,6 +77,7 @@ async function load(silent = false) {
 }
 
 function confirmRuleRemoval(row: Rule) {
+  if (!canConfigure.value) return
   Modal.confirm({
     title: '删除告警规则',
     content: '删除“' + row.name + '”后不再处理该规则的新告警。',
@@ -81,6 +85,7 @@ function confirmRuleRemoval(row: Rule) {
     okType: 'danger',
     cancelText: '取消',
     async onOk() {
+      if (!canConfigure.value) return
       try {
         await api('/alert-rules/' + encodeURIComponent(row.id) + '?revision=' + row.revision, 'DELETE')
         await load()
@@ -92,7 +97,7 @@ function confirmRuleRemoval(row: Rule) {
 }
 
 async function submit(id: string, retry: boolean) {
-  if (actionKey.value) return
+  if (!canConfigure.value || actionKey.value) return
   actionKey.value = id
   error.value = ''
   accepted.value = ''
@@ -115,6 +120,7 @@ async function submit(id: string, retry: boolean) {
 }
 
 function confirmRetry(delivery: Delivery) {
+  if (!canConfigure.value) return
   if (delivery.status !== 'uncertain') {
     void submit(delivery.id, true)
     return
@@ -146,6 +152,12 @@ function statusColor(status: string) {
 function resourceLabel(id: string | null) {
   return id ? props.devices.find(device => device.id === id)?.label ?? id : '全部'
 }
+
+watch(canConfigure, allowed => {
+  if (allowed) return
+  channelDialog.value = undefined
+  ruleDialog.value = undefined
+})
 
 onMounted(() => {
   void load()

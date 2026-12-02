@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Popconfirm, message } from 'ant-design-vue'
 import { api, type Account } from '../api'
+import { useConsole } from '../store'
 
 type Identity = {
   owner: string
@@ -11,6 +12,8 @@ type Identity = {
 }
 
 const props = defineProps<{ accounts: Account[] }>()
+const consoleState = useConsole()
+const canConfigure = computed(() => consoleState.can('accounts.manage'))
 const endpoint = '/ssh-gateway-identities'
 const lifetime = new AbortController()
 const identities = ref<Identity[]>([])
@@ -48,6 +51,7 @@ async function load() {
 }
 
 function open(row?: Identity) {
+  if (!canConfigure.value) return
   draft.owner = row?.owner ?? ''
   draft.publicKey = row?.public_key ?? ''
   draft.ports = row?.ports.join(', ') ?? ''
@@ -67,7 +71,7 @@ function portList(text: string) {
 }
 
 async function save() {
-  if (busy.value) return
+  if (!canConfigure.value || busy.value) return
   const { signal } = lifetime
   busy.value = true
   formError.value = ''
@@ -90,7 +94,7 @@ async function save() {
 }
 
 async function revoke(row: Identity) {
-  if (busy.value) return
+  if (!canConfigure.value || busy.value) return
   const { signal } = lifetime
   busy.value = true
   try {
@@ -120,7 +124,7 @@ onUnmounted(() => lifetime.abort())
       <h2 id="ssh-access-title">SSH 反向监听授权</h2>
       <a-space wrap>
         <a-button :loading="loading" :disabled="busy" @click="load">刷新授权</a-button>
-        <a-button type="primary" :disabled="loading || busy || !!loadError || !eligible.length" @click="open()">新增授权</a-button>
+        <a-button v-if="canConfigure" type="primary" :disabled="loading || busy || !!loadError || !eligible.length" @click="open()">新增授权</a-button>
       </a-space>
     </div>
     <a-alert v-if="loadError" type="error" show-icon :message="loadError" />
@@ -130,7 +134,7 @@ onUnmounted(() => lifetime.abort())
       <vxe-column title="反向 TCP 端口" min-width="180" show-overflow>
         <template #default="{ row }">{{ row.ports.join(', ') }}</template>
       </vxe-column>
-      <vxe-column title="操作" width="140">
+      <vxe-column v-if="canConfigure" title="操作" width="140">
         <template #default="{ row }">
           <a-space :size="0">
             <a-button type="link" size="small" :disabled="busy || loading" @click="open(row)">编辑</a-button>
@@ -141,7 +145,7 @@ onUnmounted(() => lifetime.abort())
         </template>
       </vxe-column>
     </vxe-table>
-    <a-modal :open="editing" :title="draft.revision ? '编辑 SSH 授权' : '新增 SSH 授权'" :footer="null"
+    <a-modal :open="canConfigure && editing" :title="draft.revision ? '编辑 SSH 授权' : '新增 SSH 授权'" :footer="null"
       :mask-closable="!busy" :keyboard="!busy" @cancel="close">
       <a-form layout="vertical" :disabled="busy" @finish="save">
         <a-form-item label="平台账号" name="owner" required>

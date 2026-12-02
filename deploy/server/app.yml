@@ -7,6 +7,9 @@ managed_pki_seed: pki
 admin_password_file: secrets/admin-password
 admin: "0.0.0.0:9650"
 admin_secure_cookie: true
+# 使用 Nginx 时，取消注释并填入 Tunnel 实际收到的反代连接源 IP。
+# admin_trusted_proxies:
+#   - "192.0.2.10/32"
 control: "0.0.0.0:9651"
 relay: "0.0.0.0:9652"
 gateway: "0.0.0.0:9653"

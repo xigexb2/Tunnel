@@ -62,6 +62,7 @@ pub(super) async fn run(
         native_max_ports_per_provider,
         admin: admin_addr,
         admin_secure_cookie,
+        admin_trusted_proxies,
         rotation_auth_file,
         metrics,
         flow_journal,
@@ -69,6 +70,8 @@ pub(super) async fn run(
         web,
     } = args;
     let port_publication = admin::PortPublication::from_env()?;
+    let admin_trusted_proxies =
+        admin::TrustedAdminProxies::new(admin_trusted_proxies).context("管理面可信代理配置无效")?;
     let relay_transport = relay_tuning.transport();
     relay_transport.validate()?;
     let public_trusted_proxies = gateway::TrustedProxyPeers::new(public_trusted_proxy_ip)?;
@@ -236,6 +239,23 @@ pub(super) async fn run(
         Some(journal) => management_router.layer(axum::Extension(journal.clone())),
         None => management_router,
     };
+    let security_policy = admin::SecurityPolicy::open(&data)
+        .await
+        .context("加载管理入口安全策略")?;
+    let login_ip_bans = admin::LoginIpBans::open(
+        &data,
+        security_policy.settings().await.max_ip_locks as usize,
+    )
+    .await
+    .context("加载管理入口 IP 封禁记录")?;
+    let role_permissions = admin::RolePermissions::open(&data)
+        .await
+        .context("加载管理台角色授权")?;
+    let management_router = admin_trusted_proxies
+        .attach(management_router)
+        .layer(axum::Extension(login_ip_bans))
+        .layer(axum::Extension(security_policy))
+        .layer(axum::Extension(role_permissions));
     ingress.report(management.local_addr()?)?;
     let (stop_metrics, metrics_shutdown) = oneshot::channel();
     let mut metrics = std::pin::pin!(metrics::Listener::run_optional(

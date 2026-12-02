@@ -42,7 +42,7 @@
   --vxe-ui-table-row-hover-striped-background-color: var(--console-selected);
 }
 
-body { min-width: 300px; margin: 0; }
+body { margin: 0; }
 
 .entry {
   min-height: 100dvh;
@@ -60,7 +60,7 @@ body { min-width: 300px; margin: 0; }
   border-radius: 15px;
 }
 
-.login h1, .page-title h1 {
+.login h1 {
   margin: 16px 0;
   color: var(--console-text);
   font-size: 26px;
@@ -69,73 +69,98 @@ body { min-width: 300px; margin: 0; }
 
 .login .ant-alert, .content > .ant-alert { margin: 0 0 16px; }
 
-.shell {
-  display: grid;
-  grid-template-columns: 222px minmax(0, 1fr);
-  min-height: 100dvh;
+.content {
+  max-inline-size: 1560px;
+  margin-inline: auto;
+  padding: clamp(18px, 2vw, 32px) clamp(16px, 2.4vw, 36px) 40px;
+  container-type: inline-size;
 }
 
-.shell > aside {
-  border-inline-end: 1px solid var(--console-border);
-  background: var(--console-surface);
-}
+.content > * { min-inline-size: 0; }
 
-.sidebar-brand { padding: 16px 16px 14px; }
-.shell > aside .ant-menu { border-inline-end: 0; }
-
-.topbar {
-  min-height: 64px;
-  background: var(--console-surface);
-  border-bottom: 1px solid var(--console-border);
+.page-title {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 0 24px;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-block-end: 18px;
 }
 
-.content { padding: 20px 24px 32px; max-width: 1540px; margin: auto; }
-.page-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.page-title h1 {
+  margin: 0;
+  color: var(--console-text);
+  font-size: clamp(22px, 2.3vw, 29px);
+  font-weight: 680;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
 
 .metrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin: 4px 0 16px;
 }
 
-.metrics .ant-statistic, .table-panel {
+.metrics > *, .table-panel {
   background: var(--console-surface);
   border: 1px solid var(--console-border);
   border-radius: 10px;
   padding: 14px;
 }
 
-.metrics .ant-statistic { min-width: 0; font-variant-numeric: tabular-nums; }
+.metrics > * { min-width: 0; font-variant-numeric: tabular-nums; }
+.metrics .ant-statistic-title { color: var(--console-muted); line-height: 1.35; }
 .metrics .ant-statistic-content { overflow-wrap: anywhere; }
-.table-panel { overflow: auto; }
-.tools { max-width: 320px; margin-bottom: 12px; }
+.table-panel { min-inline-size: 0; max-inline-size: 100%; overflow: auto; }
+.table-panel h2 { min-inline-size: 0; overflow-wrap: anywhere; }
+.tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; }
+.tools .ant-input-search { flex: 1 1 190px; max-inline-size: 320px; }
+.content :where(.section-bar, .resource-toolbar, .toolbar, .catalog-toolbar, .version-toolbar) { flex-wrap: wrap; }
+.content .ant-tabs-content-holder { min-inline-size: 0; }
 .udp-budget { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .udp-budget .ant-input-number { width: 100%; }
 
-@media (max-width: 870px) {
-  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.compact-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.compact-card { min-inline-size: 0; padding: 12px; border: 1px solid var(--console-border); border-radius: 8px; }
+.compact-card__header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
+.compact-card__title { min-inline-size: 0; margin: 0; font-size: 15px; font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
+.compact-card__description { margin: 6px 0 0; color: var(--console-muted); overflow-wrap: anywhere; }
+.compact-card__facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr)); gap: 8px 12px; margin: 10px 0 0; }
+.compact-card__facts > div { min-inline-size: 0; }
+.compact-card__facts dt { color: var(--console-muted); font-size: 12px; }
+.compact-card__facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.compact-card__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-block-start: 10px; padding-block-start: 8px; border-block-start: 1px solid var(--console-border); }
+.compact-card__actions .ant-btn { min-block-size: 36px; padding-inline: 6px; }
+.compact-empty { margin: 0; padding: 18px 12px; border-radius: 8px; background: var(--console-surface-muted); color: var(--console-muted); text-align: center; }
+
+@container (min-width: 680px) {
+  .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
-@media (max-width: 720px) {
-  .shell { display: block; }
-  .topbar, .content { padding-inline: 12px; }
-  .topbar { flex-wrap: wrap; gap: 4px 12px; padding-block: 6px; }
-  .topbar > span { min-width: 0; overflow-wrap: anywhere; }
-  .topbar > .ant-space { flex-wrap: wrap; max-width: 100%; }
+@container (min-width: 980px) {
+  .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@media (max-width: 767px) {
+  .content { padding-inline: clamp(10px, 3.3vw, 20px); padding-block-end: max(28px, env(safe-area-inset-bottom)); }
+  .page-title { margin-block-end: 14px; }
+  .page-title .ant-btn, .table-panel > :where(.section-bar, .resource-toolbar, .toolbar) .ant-btn { min-block-size: 36px; }
+  .metrics { gap: 8px; margin-block-end: 12px; }
+  .metrics > *, .table-panel { padding: 12px; }
+  .metrics .ant-statistic-content { font-size: 20px; line-height: 1.3; }
+  .tools .ant-input-search { max-inline-size: 100%; }
+  .ant-modal { inset-block-start: 12px; max-inline-size: calc(100% - 24px); padding-block-end: max(12px, env(safe-area-inset-bottom)); }
+  .ant-modal .ant-modal-content { padding: 16px; }
+  .ant-modal .ant-modal-title { padding-inline-end: 24px; overflow-wrap: anywhere; }
+  .ant-modal .ant-modal-footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+  .ant-modal .ant-modal-footer .ant-btn + .ant-btn { margin-inline-start: 0; }
+  .ant-modal .ant-form-item-control, .ant-modal .ant-input-number { min-inline-size: 0; max-inline-size: 100%; }
   .ant-message .ant-message-notice-content {
     max-inline-size: 100%;
     overflow-wrap: anywhere;
     text-align: start;
     white-space: normal;
   }
-  .table-panel { padding: 8px; }
-  .shell > aside { border-inline-end: 0; }
-  .sidebar-brand { --console-logo-width: 174px; padding: 12px; }
-  .shell > aside .ant-menu { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 8px; }
-  .shell > aside .ant-menu-item { width: auto; height: 36px; margin: 0; padding-inline: 10px !important; line-height: 36px; }
 }

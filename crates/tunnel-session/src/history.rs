@@ -3,7 +3,7 @@
 use super::Traffic;
 use std::{
     collections::{BTreeMap, VecDeque},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
@@ -66,7 +66,7 @@ impl History {
         self.counters.write().await.entry(key).or_default().clone()
     }
 
-    pub fn login(&self, username: &str, owner: &str, peer: SocketAddr, reason: &'static str) {
+    pub fn login(&self, username: &str, owner: &str, client: IpAddr, reason: &'static str) {
         // 只保留与账号字段匹配的输入，避免控制字符或任意文本进入审计。
         let subject: String = username
             .chars()
@@ -81,7 +81,7 @@ impl History {
             category: "login".into(),
             owner: owner.into(),
             subject,
-            source_addr: peer.ip().to_string(),
+            source_addr: client.to_string(),
             action: if reason == "authenticated" {
                 "success"
             } else {

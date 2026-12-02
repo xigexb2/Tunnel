@@ -1,7 +1,7 @@
 //! 使用设备日志持久游标续接历史跟随，保留窗口外的缺口随分页返回。
 
 use super::{LAST_EVENT_ID, Limits, SAMPLE_TIMEOUT, STREAM_LIFETIME, Subscription};
-use crate::{ApiError, failure, operation_history::device_logs::authorize};
+use crate::{ApiError, ClientIp, LoginIpBans, failure, operation_history::device_logs::authorize};
 use axum::{
     Extension,
     extract::{Path, State as AppState},
@@ -14,6 +14,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::{
     convert::Infallible,
+    net::IpAddr,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -23,9 +24,12 @@ use tunnel_storage::device_logs::DeviceLogsPage;
 use uuid::Uuid;
 
 struct LogStream {
+    permissions: crate::RolePermissions,
     subscription: Subscription,
     state: Arc<State>,
     headers: HeaderMap,
+    client_ip: IpAddr,
+    bans: LoginIpBans,
     device: String,
     after: Option<i64>,
     interval: Interval,
@@ -35,6 +39,14 @@ struct LogStream {
 
 impl LogStream {
     async fn page(&self) -> Result<DeviceLogsPage, ApiError> {
+        crate::role_permissions::authorize(
+            &self.permissions,
+            &self.state,
+            &self.headers,
+            "/api/v1/devices/{device}/logs/events",
+            &axum::http::Method::GET,
+        )
+        .await?;
         let owner = authorize(&self.state, &self.headers, &self.device).await?;
         if owner != self.subscription.scope.owner {
             return Err(ApiError(StatusCode::FORBIDDEN, "管理空间授权已变更"));
@@ -62,10 +74,14 @@ impl LogStream {
     async fn next(&mut self) -> Option<Event> {
         while !self.ended {
             self.interval.tick().await;
-            if Instant::now() >= self.deadline {
+            if Instant::now() >= self.deadline || self.bans.locked_until(self.client_ip).is_some() {
                 return None;
             }
-            let page = match timeout(SAMPLE_TIMEOUT, self.page()).await {
+            let page = timeout(SAMPLE_TIMEOUT, self.page()).await;
+            if self.bans.locked_until(self.client_ip).is_some() {
+                return None;
+            }
+            let page = match page {
                 Ok(Ok(page)) => page,
                 Ok(Err(ApiError(code, _)))
                     if matches!(
@@ -121,7 +137,10 @@ fn stream_page(page: DeviceLogsPage) -> Value {
 
 pub(super) async fn events(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<crate::RolePermissions>,
     Extension(limits): Extension<Arc<Limits>>,
+    Extension(ClientIp(client_ip)): Extension<ClientIp>,
+    Extension(bans): Extension<LoginIpBans>,
     Path(device): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -142,9 +161,12 @@ pub(super) async fn events(
     let mut cadence = interval(Duration::from_secs(2));
     cadence.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let stream = LogStream {
+        permissions,
         subscription,
         state,
         headers,
+        client_ip,
+        bans,
         device,
         after,
         interval: cadence,

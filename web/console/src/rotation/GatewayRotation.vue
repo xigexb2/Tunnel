@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api, ApiError } from '../api'
+import { credentialApi } from '../accounts/credential-api'
 import {
   inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationBlocker, seconds, stateColor, stateLabel, validVerificationCode,
   type GatewayOperation, type GatewayRotation, type RotationAction, type RotationCapabilities,
@@ -9,6 +10,8 @@ import {
 import TransportTokenPanel from './TransportTokenPanel.vue'
 import MaterialRotationPanel from './MaterialRotationPanel.vue'
 import RotationVerificationFields from './RotationVerificationFields.vue'
+
+const props = defineProps<{ canManage: boolean }>()
 
 type Change = 'renew' | 'rekey'
 type Dialog = { mode: 'policy' } | { mode: 'start'; action: Change; generation: string; key: string }
@@ -81,7 +84,7 @@ async function load(spinner = true) {
 
 function open(action: Change | 'policy') {
   const state = panel.value
-  if (!state || busy.value || error.value) return
+  if (!props.canManage || !state || busy.value || error.value) return
   if (action === 'policy') {
     if (policyBlocker.value) return
     Object.assign(draft, { enabled: state.policy.enabled, interval: state.policy.interval_secs, version: state.policy.version })
@@ -94,7 +97,7 @@ function open(action: Change | 'policy') {
 }
 
 function openAction(action: RotationAction, operation: GatewayOperation) {
-  if (busy.value || error.value || leafBlocker.value) return
+  if (!props.canManage || busy.value || error.value || leafBlocker.value) return
   selected.value = { mode: 'operation', action, id: operation.id, key: newRequestId() }
   formError.value = ''
 }
@@ -107,7 +110,7 @@ function close() {
 
 async function submit() {
   const dialog = selected.value
-  if (!dialog || busy.value || error.value || selectedBlocker.value
+  if (!props.canManage || !dialog || busy.value || error.value || selectedBlocker.value
     || !password.value || !validVerificationCode(verificationCode.value)) return
   const verification = { password: password.value, verification_code: verificationCode.value }
   password.value = ''
@@ -123,17 +126,17 @@ async function submit() {
       if (interval == null || !Number.isInteger(interval) || interval < 3600 || interval > 43200) {
         throw new Error('请填写 3,600 至 43,200 秒的整数')
       }
-      await api('/rotation-policies/gateway_leaf', 'PATCH', {
+      await credentialApi('/rotation-policies/gateway_leaf', 'PATCH', {
         enabled: draft.enabled, interval_seconds: interval, expected_version: draft.version, ...verification,
       })
       message.success('网关自动轮换策略已保存')
     } else {
       const result = dialog.mode === 'start'
-        ? await api<{ operation_id: string }>('/rotation-operations', 'POST', {
+        ? await credentialApi<{ operation_id: string }>('/rotation-operations', 'POST', {
           resource: 'gateway_leaf', expected_generation: dialog.generation, idempotency_key: dialog.key,
           action: dialog.action, ...verification,
         })
-        : await api<{ operation_id: string }>(operationPath(dialog.id, 'gateway_leaf', undefined, true), 'POST', {
+        : await credentialApi<{ operation_id: string }>(operationPath(dialog.id, 'gateway_leaf', undefined, true), 'POST', {
           action: dialog.action, idempotency_key: dialog.action === 'retry' ? dialog.key : undefined, ...verification,
         })
       message.success(dialog.action === 'cancel' ? '轮换操作已取消' : '轮换请求已受理，可在记录中查看进度')
@@ -173,9 +176,11 @@ onUnmounted(() => {
         <h2>当前网关证书</h2>
         <a-space wrap>
           <a-button :loading="loading" :disabled="busy" @click="load()">刷新</a-button>
-          <a-button v-if="panel" :disabled="busy || Boolean(error || policyBlocker)" @click="open('policy')">自动策略</a-button>
-          <a-button v-if="panel" :disabled="busy || progress || Boolean(error || leafBlocker)" @click="open('renew')">立即续签</a-button>
-          <a-button v-if="panel" type="primary" :disabled="busy || progress || Boolean(error || leafBlocker)" @click="open('rekey')">轮换证书与私钥</a-button>
+          <template v-if="canManage && panel">
+            <a-button :disabled="busy || Boolean(error || policyBlocker)" @click="open('policy')">自动策略</a-button>
+            <a-button :disabled="busy || progress || Boolean(error || leafBlocker)" @click="open('renew')">立即续签</a-button>
+            <a-button type="primary" :disabled="busy || progress || Boolean(error || leafBlocker)" @click="open('rekey')">轮换证书与私钥</a-button>
+          </template>
         </a-space>
       </div>
       <a-alert v-if="error" :message="error" type="error" show-icon />
@@ -198,7 +203,7 @@ onUnmounted(() => {
       </a-descriptions>
     </section>
     <TransportTokenPanel v-if="panel?.transport_token" :status="panel.transport_token" :stale="Boolean(error)" />
-    <MaterialRotationPanel v-if="panel" :capabilities="capabilities" />
+    <MaterialRotationPanel v-if="panel" :capabilities="capabilities" :can-manage="canManage" />
     <section v-if="panel" class="table-panel">
       <h2>网关轮换记录</h2>
       <vxe-table :data="panel.operations" stripe :row-config="{ keyField: 'id' }" empty-text="暂无网关轮换记录">
@@ -209,8 +214,8 @@ onUnmounted(() => {
         <vxe-column title="操作" min-width="130">
           <template #default="{ row }">
             <a-button type="link" @click="selectedId = row.id">详情</a-button>
-            <a-button v-if="row.can_cancel" type="link" danger :disabled="busy || Boolean(error || leafBlocker)" @click="openAction('cancel', row)">取消</a-button>
-            <a-button v-if="row.can_retry" type="link" :disabled="busy || Boolean(error || leafBlocker)" @click="openAction('retry', row)">重试</a-button>
+            <a-button v-if="canManage && row.can_cancel" type="link" danger :disabled="busy || Boolean(error || leafBlocker)" @click="openAction('cancel', row)">取消</a-button>
+            <a-button v-if="canManage && row.can_retry" type="link" :disabled="busy || Boolean(error || leafBlocker)" @click="openAction('retry', row)">重试</a-button>
           </template>
         </vxe-column>
       </vxe-table>
@@ -223,7 +228,7 @@ onUnmounted(() => {
         <vxe-column field="reason" title="操作与限制" min-width="290" />
       </vxe-table>
     </section>
-    <a-modal :open="Boolean(selected)" :title="title" :ok-text="submitLabel" :confirm-loading="busy"
+    <a-modal :open="canManage && Boolean(selected)" :title="title" :ok-text="submitLabel" :confirm-loading="busy"
       :ok-button-props="{ disabled: !password || !validVerificationCode(verificationCode) || Boolean(error || selectedBlocker),
         danger: selected?.mode === 'operation' && selected.action === 'cancel' }"
       :cancel-button-props="{ disabled: busy }" :closable="!busy" :keyboard="!busy" :mask-closable="false" @ok="submit" @cancel="close">

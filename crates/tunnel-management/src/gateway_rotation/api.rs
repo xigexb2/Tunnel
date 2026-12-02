@@ -2,6 +2,7 @@
 
 use super::authorization::{Resource, RotationAuthorization, rotation_account};
 use super::{GatewayRotation, next_at};
+use crate::credential_input::{CredentialJson, Password};
 use crate::{Api, ApiError, failure};
 use axum::{
     Extension, Json, Router,
@@ -39,7 +40,7 @@ pub(super) struct Queue {
     pub(super) expected_generation: String,
     pub(super) idempotency_key: String,
     pub(super) action: String,
-    pub(super) password: String,
+    pub(super) password: Password,
     pub(super) verification_code: String,
 }
 
@@ -49,7 +50,7 @@ pub(super) struct SetPolicy {
     pub(super) enabled: bool,
     pub(super) interval_secs: i64,
     pub(super) version: i64,
-    pub(super) password: String,
+    pub(super) password: Password,
     pub(super) verification_code: String,
 }
 
@@ -57,7 +58,7 @@ pub(super) struct SetPolicy {
 #[serde(deny_unknown_fields)]
 pub(super) struct OperationAction {
     pub(super) action: String,
-    pub(super) password: String,
+    pub(super) password: Password,
     pub(super) verification_code: String,
     pub(super) idempotency_key: Option<String>,
 }
@@ -120,7 +121,7 @@ pub(super) async fn queue(
     Extension(runtime): Extension<Arc<GatewayRotation>>,
     Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
-    Json(input): Json<Queue>,
+    CredentialJson(input): CredentialJson<Queue>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let account = rotation_account(&state, &headers).await?;
     if !matches!(input.action.as_str(), "renew" | "rekey") {
@@ -162,7 +163,7 @@ pub(super) async fn policy(
     Extension(runtime): Extension<Arc<GatewayRotation>>,
     Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
-    Json(input): Json<SetPolicy>,
+    CredentialJson(input): CredentialJson<SetPolicy>,
 ) -> Api {
     let account = rotation_account(&state, &headers).await?;
     if !(3600..=43200).contains(&input.interval_secs) || input.version < 1 {
@@ -201,7 +202,7 @@ pub(super) async fn action(
     Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(input): Json<OperationAction>,
+    CredentialJson(input): CredentialJson<OperationAction>,
 ) -> Api {
     let account = rotation_account(&state, &headers).await?;
     authorization

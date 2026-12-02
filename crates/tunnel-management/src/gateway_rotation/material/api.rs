@@ -1,6 +1,7 @@
 //! 材料接口只接受已部署的签发来源和密钥代次，不接收私钥或文件路径
 
 use super::{MaterialRotation, TRANSPORT_TOKEN, TRUST, WRAPPING};
+use crate::credential_input::{CredentialJson, Password};
 use crate::{
     Api, ApiError, failure,
     gateway_rotation::{
@@ -34,7 +35,7 @@ pub(in crate::gateway_rotation) struct Queue {
     pub(in crate::gateway_rotation) expected_generation: String,
     pub(in crate::gateway_rotation) idempotency_key: String,
     pub(in crate::gateway_rotation) confirmed: bool,
-    pub(in crate::gateway_rotation) password: String,
+    pub(in crate::gateway_rotation) password: Password,
     pub(in crate::gateway_rotation) verification_code: String,
 }
 
@@ -45,7 +46,7 @@ pub(in crate::gateway_rotation) struct Action {
     pub(in crate::gateway_rotation) idempotency_key: Option<String>,
     #[serde(default)]
     pub(in crate::gateway_rotation) confirmed: bool,
-    pub(in crate::gateway_rotation) password: String,
+    pub(in crate::gateway_rotation) password: Password,
     pub(in crate::gateway_rotation) verification_code: String,
 }
 
@@ -86,7 +87,7 @@ pub(in crate::gateway_rotation) async fn queue(
     Extension(material): Extension<Arc<MaterialRotation>>,
     Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
-    Json(input): Json<Queue>,
+    CredentialJson(input): CredentialJson<Queue>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let account = rotation_account(&state, &headers).await?;
     validate_key(&input.idempotency_key)?;
@@ -162,7 +163,7 @@ pub(in crate::gateway_rotation) async fn action(
     Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
     Path(id): Path<uuid::Uuid>,
-    Json(input): Json<Action>,
+    CredentialJson(input): CredentialJson<Action>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let account = rotation_account(&state, &headers).await?;
     let operation = state

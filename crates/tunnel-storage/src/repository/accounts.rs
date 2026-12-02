@@ -8,6 +8,9 @@ use anyhow::{Context, Result};
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use uuid::Uuid;
 
+mod access;
+use access::apply_access;
+
 const ACCOUNT: &str = "SELECT a.username,a.role,a.password,a.must_change, \
     COALESCE(s.enabled,1) AS access_enabled,COALESCE(s.revision,0) AS access_revision \
     FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
@@ -20,6 +23,7 @@ const CREATE: &str = "INSERT INTO accounts(username,role,password,must_change) V
 const LOCK: &str = "UPDATE accounts SET role=role WHERE username=? AND role<>'project'";
 const UPDATE: &str = "UPDATE accounts SET role=?,password=?,must_change=? WHERE username=?";
 const CHANGE_PASSWORD: &str = "UPDATE accounts SET password=?,must_change=0 WHERE username=?";
+const REHASH_PASSWORD: &str = "UPDATE accounts SET password=? WHERE username=?";
 const DEVICES: &str = "SELECT device FROM device_owners WHERE owner=?";
 const UPDATE_ACCESS: &str = "UPDATE account_access_state SET enabled=?,revision=? WHERE owner=?";
 const INSERT_ACCESS: &str =
@@ -67,6 +71,7 @@ enum Write<'a> {
     Password {
         expected: &'a Account,
         password: &'a str,
+        reset: bool,
     },
     Import,
 }
@@ -179,41 +184,26 @@ impl Repository {
         }
     }
 
-    pub(crate) async fn change_password(
+    pub(crate) async fn write_password(
         &self,
         database: &Database,
         expected: &Account,
         password: &str,
+        reset: bool,
     ) -> Result<bool> {
         Ok(matches!(
-            self.write_account(database, Write::Password { expected, password })
-                .await?,
+            self.write_account(
+                database,
+                Write::Password {
+                    expected,
+                    password,
+                    reset
+                }
+            )
+            .await?,
             Outcome::Done
         ))
     }
-}
-
-fn apply_access(
-    mut account: Account,
-    update: &AccountAccessUpdate<'_>,
-) -> AccessChange<(Account, bool)> {
-    if account.role == "admin" {
-        return AccessChange::Protected;
-    }
-    if account.revision != update.expected_revision {
-        return AccessChange::Conflict;
-    }
-    let was_usable = account.enabled && account.role != "viewer";
-    account.enabled = update.enabled.unwrap_or(account.enabled);
-    if let Some(role) = update.role {
-        account.role = role.to_owned();
-    }
-    if let Some(password) = update.password_hash {
-        account.password = password.to_owned();
-        account.must_change = true;
-    }
-    let revoke = was_usable && (!account.enabled || account.role == "viewer");
-    AccessChange::Applied((account, revoke))
 }
 
 macro_rules! lock_account {
@@ -330,7 +320,11 @@ macro_rules! write_account {
                 }
                 Outcome::Access(AccessChange::Applied((account, devices)))
             }
-            Write::Password { expected, password } => {
+            Write::Password {
+                expected,
+                password,
+                reset,
+            } => {
                 let Some(current) = lock_account!($db, tx, &expected.username) else {
                     return Ok(Outcome::Rejected);
                 };
@@ -340,12 +334,19 @@ macro_rules! write_account {
                 {
                     return Ok(Outcome::Rejected);
                 }
-                sqlx::query(&$db.sql(CHANGE_PASSWORD))
+                let statement = if reset {
+                    CHANGE_PASSWORD
+                } else {
+                    REHASH_PASSWORD
+                };
+                sqlx::query(&$db.sql(statement))
                     .bind(password)
                     .bind(&expected.username)
                     .execute(&mut *tx)
                     .await?;
-                save_access!($db, tx, current);
+                if reset {
+                    save_access!($db, tx, current);
+                }
                 Outcome::Done
             }
         };

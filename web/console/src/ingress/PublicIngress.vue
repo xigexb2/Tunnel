@@ -37,6 +37,7 @@ const groupChanged = computed(() => !!current.value && selectedGroup.value !== c
 const unbindingGroup = computed(() => groupChanged.value && !selectedGroup.value)
 const activeProject = computed(() => workspace.projects.find(project => project.id === workspace.project))
 const isAdmin = computed(() => props.account.role === 'admin' && !workspace.project)
+const canManageDomains = computed(() => isAdmin.value && props.canConfigure)
 const devicesById = computed(() => new Map(props.devices.map(device => [device.id, device])))
 const healthRoute = computed(() => routes.value.find(row => row.route.id === healthRouteId.value))
 const healthMembers = computed(() => {
@@ -129,6 +130,7 @@ async function run(operation: () => Promise<void>, form = false) {
 }
 
 function show(kind: NonNullable<typeof editor.value>, row?: PublicRouteInfo) {
+  if (kind === 'domain' ? !canManageDomains.value : !props.canConfigure) return
   formError.value = ''
   current.value = row
   if (kind === 'domain') {
@@ -140,6 +142,7 @@ function show(kind: NonNullable<typeof editor.value>, row?: PublicRouteInfo) {
 }
 
 function saveRoute(config: PublicRouteConfig, password?: string) {
+  if (!props.canConfigure) return
   void run(async () => {
     await savePublicRoute(config, password, current.value?.route)
     editor.value = undefined
@@ -149,6 +152,7 @@ function saveRoute(config: PublicRouteConfig, password?: string) {
 }
 
 function saveDomain() {
+  if (!canManageDomains.value) return
   void run(async () => {
     const host = domainHost.value.trim()
     if (!host || !domainOwner.value) throw new Error('请填写域名和使用账号')
@@ -161,7 +165,7 @@ function saveDomain() {
 
 function saveGroup() {
   const id = current.value?.route.id
-  if (!id || !groupChanged.value) return
+  if (!props.canConfigure || !id || !groupChanged.value) return
   void run(async () => {
     const target = groups.value.find(group => group.id === selectedGroup.value)
     const previous = groups.value.find(group => group.id === currentGroup.value)
@@ -196,10 +200,12 @@ function confirmDelete(title: string, detail: string, remove: () => Promise<unkn
 }
 
 function deleteRoute(row: PublicRouteInfo) {
+  if (!props.canConfigure) return
   confirmDelete(`删除 ${row.route.config.label}？`, '删除后将关闭存量连接。', () => removePublicRoute(row.route.id))
 }
 
 function deleteDomain(row: PublicDomain) {
+  if (!canManageDomains.value) return
   confirmDelete(`取消 ${row.host} 的域名授权？`, '请先删除此域名关联的所有路由。', () => removePublicDomain(row.host))
 }
 
@@ -265,19 +271,19 @@ onMounted(() => void run(refresh))
           <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="show('route', row)">编辑</a-button>
           <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="show('group', row)">安全组</a-button>
           <a-button v-if="canConfigure" danger type="link" size="small" :disabled="busy" @click="deleteRoute(row)">删除</a-button>
-          <a-button type="link" size="small" @click="emit('history', { kind: 'public_route', resource: row.route.id })">配置履历</a-button>
+          <a-button v-if="workspace.can('page.configurationHistory')" type="link" size="small" @click="emit('history', { kind: 'public_route', resource: row.route.id })">配置履历</a-button>
         </template></vxe-column>
       </vxe-table>
     </section>
     <section class="table-panel">
       <div class="toolbar">
         <h2>域名授权</h2>
-        <a-button v-if="isAdmin" :disabled="busy" @click="show('domain')">分配域名</a-button>
+        <a-button v-if="canManageDomains" :disabled="busy" @click="show('domain')">分配域名</a-button>
       </div>
       <vxe-table :data="domains" stripe max-height="420" empty-text="尚未分配公网域名">
         <vxe-column title="域名" field="host" min-width="230" />
         <vxe-column title="使用账号" field="owner" width="170" />
-        <vxe-column v-if="isAdmin" title="操作" width="105"><template #default="{ row }">
+        <vxe-column v-if="canManageDomains" title="操作" width="105"><template #default="{ row }">
           <a-button danger type="link" size="small" :disabled="busy" @click="deleteDomain(row)">删除</a-button>
         </template></vxe-column>
       </vxe-table>
@@ -305,10 +311,10 @@ onMounted(() => void run(refresh))
         </template></vxe-column>
       </vxe-table>
     </a-modal>
-    <PublicRouteEditor v-if="editor === 'route'" :key="current?.route.id ?? 'new'" :route="current?.route"
+    <PublicRouteEditor v-if="canConfigure && editor === 'route'" :key="current?.route.id ?? 'new'" :route="current?.route"
       :domains="mine" :devices="devices" :endpoints="endpoints" :busy="busy" :error="formError"
       @close="editor = undefined" @save="saveRoute" />
-    <a-modal :open="editor === 'domain'" title="分配域名" :confirm-loading="busy" :closable="!busy"
+    <a-modal :open="canManageDomains && editor === 'domain'" title="分配域名" :confirm-loading="busy" :closable="!busy"
       :mask-closable="false" :keyboard="!busy" ok-text="分配" @ok="saveDomain" @cancel="!busy && (editor = undefined)">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" @submit.prevent="saveDomain">
@@ -320,7 +326,7 @@ onMounted(() => void run(refresh))
         </a-form-item>
       </a-form>
     </a-modal>
-    <a-modal :open="editor === 'group'" title="绑定安全组" :confirm-loading="busy" :closable="!busy"
+    <a-modal :open="canConfigure && editor === 'group'" title="绑定安全组" :confirm-loading="busy" :closable="!busy"
       :mask-closable="false" :keyboard="!busy" :ok-text="unbindingGroup ? '解除绑定' : '保存'"
       :ok-button-props="{ disabled: !groupChanged, danger: unbindingGroup }" :cancel-button-props="{ disabled: busy }"
       @ok="saveGroup" @cancel="!busy && (editor = undefined)">

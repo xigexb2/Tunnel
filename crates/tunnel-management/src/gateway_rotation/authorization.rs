@@ -218,7 +218,7 @@ impl RotationAuthorization {
         headers: &HeaderMap,
         account: &Account,
         resource: Resource,
-        password: String,
+        password: crate::credential_input::Password,
         code: &str,
     ) -> Result<(), ApiError> {
         write_guard(headers)?;
