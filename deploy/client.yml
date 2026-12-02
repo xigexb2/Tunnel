@@ -1,11 +1,8 @@
-# 服务端控制入口须与信任根和网关证书的域名匹配。
+# 地址须与网关证书域名匹配，首次启动会通过该地址签发本机身份。
 endpoint: "wss://tunnel.example.com:8990"
 root: pki/root.pem
-identity: device
-device_key_endpoint: "wss://tunnel.example.com:8992"
-device_key_file: secrets/device.key
-control_heartbeat_secs: 10
-log_level: info
+client_key_file: secrets/client.key
 
-# 提供端使用工作中继。仅作为访问端时可删除该项。
-relay_endpoint: wss://tunnel.example.com:8991
+# 提供端可配置独立的工作中继；专用签发监听也可单独配置。
+# relay_endpoint: "wss://tunnel.example.com:8991"
+# client_key_endpoint: "wss://tunnel.example.com:8992"

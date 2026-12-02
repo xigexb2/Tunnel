@@ -18,7 +18,7 @@ security_opt:
 ### 服务端
 
 1. 在 `app.yml` 填写设备使用的网关域名。在 `docker-compose.yml` 的 `environment` 中设置 `TUNNEL_DATABASE_URL`，连接宿主机已有的 MySQL。示例使用宿主机端口 `39036`。创建专用数据库，给账号授予建表和写入权限，将 Compose 文件权限设为 `600`。
-2. 创建 `pki/`、`secrets/`、`data/` 和 `logs/`，准备在线签发材料与初始管理员密码。容器需要读取配置和凭据，并能写入 `data/`、`logs/`。 [首次启动](../docs/zh-cn/setup.md#首次启动服务端)
+2. 创建 `bootstrap-ca/`、`secrets/`、`data/` 和 `logs/`。把部署根证书和相符的 PKCS #8 根私钥分别放在 `bootstrap-ca/root.pem` 和 `bootstrap-ca/root.key`，初始管理员密码放在 `secrets/admin-password`。将根私钥文件属主设为容器账号 `10001`，权限设为 `0600`。首次启动后可移除根材料的绑定挂载，后续启动保留原数据库和 `data/`。 [首次启动](../docs/zh-cn/setup.md#首次启动服务端)
 3. 在 `app.yml` 的 `admin_trusted_proxies` 填入 Tunnel 实际收到的 Nginx 连接源 IP，再执行 `docker compose up -d server`。填写 Nginx 的管理台域名和 HTTPS 证书，让容器内的 `proxy-ip` 指向宿主机 IP。通过 HTTPS 登录，将 `9650` 的直连访问限制在反代或受信网络。 [Nginx 配置](nginx-console.conf)
 
 示例端口为管理台 `9650`、控制 `9651`、WSS 中继 `9652`、业务访问 `9653`、设备 key 签发 `9654`。端口池和端口组初始为空。
@@ -37,7 +37,7 @@ security_opt:
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -e XIGEXB_PORT_PUBLICATION=host -e TUNNEL_DATABASE_URL \
-  -v "$PWD/app.yml:/app/app.yml:ro" -v "$PWD/pki:/app/pki:ro" \
+  -v "$PWD/app.yml:/app/app.yml:ro" -v "$PWD/bootstrap-ca:/app/bootstrap-ca:ro" \
   -v "$PWD/secrets:/app/secrets:ro" -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \
   xigexb/xigexb-tunnels:RELEASE_TAG run --config /app/app.yml
 ```

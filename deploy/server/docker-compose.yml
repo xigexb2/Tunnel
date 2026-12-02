@@ -13,7 +13,7 @@ services:
     command: [run, --config, /app/app.yml]
     volumes:
       - ./app.yml:/app/app.yml:ro
-      - ./pki:/app/pki:ro
+      - ./bootstrap-ca:/app/bootstrap-ca:ro
       - ./secrets:/app/secrets:ro
       - ./data:/app/data
       - ./logs:/app/logs

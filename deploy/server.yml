@@ -1,8 +1,9 @@
-# 证书和数据路径相对于本文件。托管模式首次安装须准备签发材料及初始口令。
+# 证书和数据路径相对于本文件。首次启动读取部署根 CA 和初始口令。
 host: tunnel.example.com
 database: sqlite
 data: data
-managed_pki_seed: pki
+# 首次启动读取 root.pem 和受保护的 root.key，随后从 data 加载在线签发材料。
+managed_root_ca: bootstrap-ca
 admin_password_file: secrets/admin-password
 
 # 管理台和设备入口监听所有 IPv4 网卡

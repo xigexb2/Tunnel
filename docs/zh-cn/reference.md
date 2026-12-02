@@ -11,6 +11,7 @@
 | `host` | 客户端连接时使用的网关域名或 IP。默认 `127.0.0.1`，网关证书使用此地址。 |
 | `database` | 默认 `sqlite`。可选 `postgres`、`mysql`，通过 `TUNNEL_DATABASE_URL` 设置连接字符串。 |
 | `data` | 数据与托管身份目录，默认 `data`。Compose 示例直接挂载 `./data`。 |
+| `managed_root_ca` | 首次运行时签发中间 CA 使用的部署根目录，包含 `root.pem` 和相符的 PKCS #8 `root.key`。复用原数据卷时无需挂载。 |
 | `managed_pki_seed` | 首次安装用的 `root.pem`、`issuer.pem` 和 `issuer.key` 所在目录。 |
 | `admin_password_file` | 初始管理员密码文件。服务端只在初始化管理员时读取。 |
 | `admin` | 管理台与管理 API 的 HTTP 监听。默认 `127.0.0.1:8443`，可设为本机接口 IP 或 `0.0.0.0`。经 HTTPS 反代时启用 `admin_secure_cookie`。 |
@@ -40,8 +41,8 @@
 | `endpoint` | 设备控制入口，例如 `wss://tunnel.example.com:8990`。 |
 | `root` | 与服务端匹配的公开根 CA 证书文件。 |
 | `identity` | 本设备身份目录。 |
-| `device_key_file` | 从管理台获取的设备 key 文件。 |
-| `device_key_endpoint` | 设备证书签发地址，使用 `wss://`。 |
+| `client_key_file` | 保存管理台生成的客户端 key。新签发的 key 为 64 个小写十六进制字符。 |
+| `client_key_endpoint` | 可选的客户端证书签发地址，使用 `wss://`，默认复用 `endpoint`。 |
 | `relay_endpoint` / `relay_endpoints` | 提供端使用的一个或多个工作中继入口。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
 | `source_ip`、`dns_server` | 按需设置出站源 IP 或 DNS 服务器。 |

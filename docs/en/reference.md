@@ -11,6 +11,7 @@
 | `host` | Gateway DNS name or IP that clients connect to. Defaults to `127.0.0.1`. The gateway certificate uses this address. |
 | `database` | Defaults to `sqlite`. Select `postgres` or `mysql` and set the connection string through `TUNNEL_DATABASE_URL`. |
 | `data` | Data and managed identity directory. Defaults to `data`. The Compose example binds `./data` to the server's data directory. |
+| `managed_root_ca` | Deployment root directory used to issue the intermediate CA on first boot. Supply `root.pem` and its matching PKCS #8 `root.key`. Subsequent starts use the original data volume. |
 | `managed_pki_seed` | Directory containing `root.pem`, `issuer.pem`, and `issuer.key` for first-time setup. |
 | `admin_password_file` | Initial administrator password file. The server reads it when it initializes the administrator account. |
 | `admin` | HTTP listener for the console and management API. Defaults to `127.0.0.1:8443`. Set a local interface IP or `0.0.0.0` as needed. Enable `admin_secure_cookie` behind an HTTPS reverse proxy. |
@@ -40,8 +41,8 @@ The client reads `client.yml` in the current directory by default. Use `--config
 | `endpoint` | Device control endpoint, for example `wss://tunnel.example.com:8990`. |
 | `root` | Public root CA certificate file that matches the server. |
 | `identity` | Identity directory for this device. |
-| `device_key_file` | File containing the device key from the console. |
-| `device_key_endpoint` | Certificate issuance endpoint using `wss://`. |
+| `client_key_file` | File containing the client key from the console. Newly issued keys use 64 lowercase hexadecimal characters. |
+| `client_key_endpoint` | Optional certificate issuance endpoint using `wss://`. Defaults to `endpoint`. |
 | `relay_endpoint` / `relay_endpoints` | One or more work relay endpoints for providers. |
 | `control_heartbeat_secs` | Client control heartbeat interval. Defaults to 10 seconds and accepts 1–300 seconds. |
 | `source_ip`, `dns_server` | Optional outbound source IP or DNS server. |

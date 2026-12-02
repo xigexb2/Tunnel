@@ -3,7 +3,8 @@ database: mysql
 data: data
 log_dir: logs
 web: /app/web/console/dist
-managed_pki_seed: pki
+# 首次启动读取部署根 CA，在线签发材料持久保存在 data。
+managed_root_ca: bootstrap-ca
 admin_password_file: secrets/admin-password
 admin: "0.0.0.0:9650"
 admin_secure_cookie: true

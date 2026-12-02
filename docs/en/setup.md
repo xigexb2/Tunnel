@@ -11,13 +11,15 @@ To produce the binaries yourself, see [Build from source](build.md).
 
 ## Start the server for the first time
 
-Prepare an offline root CA. Put the root certificate `root.pem` and its unencrypted PKCS #8 private key `root.key` in `offline-root/` for signing. Use a valid self-signed CA that allows at least one level of intermediate CAs. Sign the online intermediate CA with the offline root and use a new output path for `pki/`.
+Set the gateway address and database configuration. Store the deployment's valid self-signed root certificate in `bootstrap-ca/root.pem` and its matching PKCS #8 private key in `bootstrap-ca/root.key`. Protect the key with permission mode `0600` on Linux. The root CA must allow at least one level of intermediate CAs. Point `managed_root_ca` to this directory and `admin_password_file` to a file containing a 12–256 byte initial password.
+
+On first boot, the server initializes the schema and administrator account, issues the intermediate CA, and persists the public root certificate plus the intermediate CA certificate and key under `data/`. You can remove the root key mount after this. For MySQL or PostgreSQL, provision a dedicated database and an account with schema permissions before first boot.
+
+If the root must stay offline, run the following command, set `managed_pki_seed` to the output directory, and remove `managed_root_ca`. [Server configuration template](../../deploy/server.yml)
 
 ```sh
 server init-pki --offline-root ./offline-root --pki ./pki
 ```
-
-Set the gateway address and database type in `server.yml`. Point `managed_pki_seed` to `pki/` and `admin_password_file` to a file containing a 12–256 byte initial password. Keep the root private key offline. [Server configuration template](../../deploy/server.yml)
 
 For native deployment, run `server --config ./server.yml run`. For Compose, run `docker compose pull server` and `docker compose up -d server` from the server deployment directory. If the image is already on the host, run `docker compose up -d --pull never server`.
 
@@ -26,7 +28,7 @@ Sign in as `admin` with the initial password. For native setup, open `http://127
 ## Enroll and start a client
 
 1. Register the device from Device Management. With permission to view its device key, save the key to `secrets/device.key` on the client and copy the server CA certificate to `pki/root.pem`.
-2. Set `endpoint`, `device_key_endpoint`, `root`, and `device_key_file` in the client configuration. Provider devices also need `relay_endpoint`. The native example uses port `8992` for device key requests. The Compose example uses port `9654`.
+2. Set `endpoint`, `root`, and `client_key_file` in the client configuration. On first launch, the client requests its certificate through the WSS control address. A provider can configure `relay_endpoint` for work connections. Set `client_key_endpoint` when operating a separate enrollment listener.
 3. Run `client --config ./client.yml run` or `docker compose up -d client`. Check that the device is online. The client generates its private key locally, requests a certificate, and connects to the control listener.
 
 To move a client to a new machine, configure the same device key, server CA, and connection addresses, then start it with a fresh local identity directory. The device ID and its mapping associations carry over. [Client configuration template](../../deploy/client.yml) · [Examples](examples.md)
