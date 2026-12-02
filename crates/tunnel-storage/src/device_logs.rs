@@ -1,5 +1,8 @@
 //! 每台设备保留固定数量的运行日志，批次提交与重放确认共用一个事务。
 
+mod history;
+pub use history::DeviceLogHistory;
+
 use crate::{
     Backend, Database,
     repository::{NativeTransaction, native_read, native_transaction},

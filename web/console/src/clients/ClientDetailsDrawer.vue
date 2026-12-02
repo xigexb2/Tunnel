@@ -1,0 +1,119 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { TabPane as ATabPane, Tabs as ATabs } from 'ant-design-vue'
+import type { Client } from '../api'
+import type { ConfigurationFilters } from '../history/configuration/api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import { useConsole } from '../store'
+import ClientDeleteDialog from './ClientDeleteDialog.vue'
+import ClientKeyPanel from './ClientKeyPanel.vue'
+
+const DeviceRuntimeDetails = defineAsyncComponent(() => import('../operations/extensions/DeviceRuntimeDetails.vue'))
+const DeviceAccessControl = defineAsyncComponent(() => import('../accounts/DeviceAccessControl.vue'))
+const DeviceBandwidth = defineAsyncComponent(() => import('../operations/DeviceBandwidth.vue'))
+const DeviceRuntimeExtensions = defineAsyncComponent(() => import('../operations/extensions/DeviceRuntimeExtensions.vue'))
+const DeviceRotation = defineAsyncComponent(() => import('../rotation/DeviceRotation.vue'))
+const DeviceLogs = defineAsyncComponent(() => import('../history/device-logs/DeviceLogs.vue'))
+const ConfigurationHistory = defineAsyncComponent(() => import('../history/configuration/ConfigurationHistory.vue'))
+
+const props = defineProps<{ client: Client; busy: boolean }>()
+const emit = defineEmits<{ close: []; changed: [] }>()
+const state = useConsole()
+const tab = ref('runtime')
+const saving = ref(false)
+const deleteOpen = ref(false)
+const canConfigure = computed(() => state.can('clients.configure'))
+const canDelete = computed(() => state.can('clients.delete'))
+const canViewKey = computed(() => state.can('clients.key'))
+const canReadLogs = computed(() => state.can('clients.logs'))
+const canRotate = computed(() => state.can('page.rotation'))
+const canReadHistory = computed(() => state.can('page.configurationHistory'))
+const historyScope = computed(() => ({ device: props.client.id }))
+const historyFilters = ref<ConfigurationFilters>()
+
+function showHistory(filters: ConfigurationFilters) {
+  historyFilters.value = filters
+  tab.value = 'history'
+}
+
+function deleted() {
+  emit('changed')
+  emit('close')
+}
+
+watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory, () => props.client.role], () => {
+  if (!canDelete.value) deleteOpen.value = false
+  if ((!canViewKey.value && tab.value === 'key') || (!canReadLogs.value && tab.value === 'logs')
+    || (!canRotate.value && tab.value === 'certificate') || (!canReadHistory.value && tab.value === 'history')
+    || (props.client.role !== 'provider' && tab.value === 'bandwidth')) {
+    saving.value = false
+    tab.value = 'runtime'
+  }
+})
+</script>
+
+<template>
+  <BusinessDrawer :title="client.label" description="客户端详情" :width="840" :busy="saving" @close="emit('close')">
+    <template #summary>
+      <div class="client-summary">
+        <a-tag :color="client.online ? 'green' : undefined">{{ client.online ? '在线' : '离线' }}</a-tag>
+        <a-tag>{{ client.role === 'provider' ? '提供端' : '访问端' }}</a-tag>
+        <span>客户端 ID <code>{{ client.id }}</code></span>
+      </div>
+    </template>
+    <a-tabs v-model:active-key="tab" class="client-tabs">
+      <a-tab-pane key="runtime" tab="运行状态" :disabled="saving && tab !== 'runtime'">
+        <DeviceRuntimeDetails :device="client" />
+      </a-tab-pane>
+      <a-tab-pane key="access" tab="接入管理" :disabled="saving && tab !== 'access'">
+        <DeviceAccessControl v-if="tab === 'access'" :device="client" @saving="saving = $event" @changed="emit('changed')" />
+        <a-button v-if="canDelete" class="client-delete" danger :disabled="busy || saving" @click="deleteOpen = true">
+          删除客户端
+        </a-button>
+      </a-tab-pane>
+      <a-tab-pane v-if="canViewKey" key="key" tab="客户端 key" :disabled="saving">
+        <ClientKeyPanel v-if="tab === 'key'" :client="client" />
+      </a-tab-pane>
+      <a-tab-pane v-if="client.role === 'provider'" key="bandwidth" tab="默认限速" :disabled="saving && tab !== 'bandwidth'">
+        <DeviceBandwidth :device="client" :can-configure="canConfigure" @saving="saving = $event" />
+      </a-tab-pane>
+      <a-tab-pane key="extensions" tab="插件与虚拟网络" :disabled="saving && tab !== 'extensions'">
+        <DeviceRuntimeExtensions :device="client" :can-configure="canConfigure" :can-read-history="canReadHistory"
+          :active="tab === 'extensions'" @saving="saving = $event" @history="showHistory" />
+      </a-tab-pane>
+      <a-tab-pane v-if="canRotate" key="certificate" tab="证书" :disabled="saving && tab !== 'certificate'">
+        <DeviceRotation v-if="tab === 'certificate'" :devices="[client]" :initial-device="client.id" fixed-device
+          :can-configure="state.can('rotation.manage')" @saving="saving = $event" />
+      </a-tab-pane>
+      <a-tab-pane v-if="canReadLogs" key="logs" tab="客户端日志" :disabled="saving">
+        <DeviceLogs v-if="tab === 'logs'" :device="client" />
+      </a-tab-pane>
+      <a-tab-pane v-if="canReadHistory" key="history" tab="配置履历" :disabled="saving">
+        <ConfigurationHistory v-if="tab === 'history'" :initial-filters="historyFilters" :locked-filters="historyScope" />
+      </a-tab-pane>
+    </a-tabs>
+    <ClientDeleteDialog v-if="deleteOpen && canDelete" :device="client" @changed="emit('changed')"
+      @deleted="deleted" @close="deleteOpen = false" />
+  </BusinessDrawer>
+</template>
+
+<style scoped>
+.client-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
+.client-summary :deep(.ant-tag) { margin-inline-end: 0; }
+.client-delete { margin-block-start: 20px; }
+@media (max-width: 767px) {
+  .client-tabs :deep(.ant-tabs-nav-list) {
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    min-inline-size: 0;
+    transform: none !important;
+  }
+  .client-tabs :deep(.ant-tabs-nav-wrap::before),
+  .client-tabs :deep(.ant-tabs-nav-wrap::after),
+  .client-tabs :deep(.ant-tabs-nav-operations),
+  .client-tabs :deep(.ant-tabs-ink-bar) { display: none; }
+  .client-tabs :deep(.ant-tabs-tab) { margin: 0; padding: 0; }
+  .client-tabs :deep(.ant-tabs-tab-btn) { padding: 9px 10px; border-radius: 6px; }
+  .client-tabs :deep(.ant-tabs-tab-active .ant-tabs-tab-btn) { background: var(--console-surface-muted); }
+}
+</style>

@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { Checkbox, message } from 'ant-design-vue'
+import { Checkbox, message, TabPane, Tabs } from 'ant-design-vue'
 import { ApiError } from '../../api'
+import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import { getLoginPolicy, updateLoginPolicy, type LoginSecurityPolicy } from './api'
 
 const request = new AbortController()
 const saved = ref<LoginSecurityPolicy>()
 const draft = ref<LoginSecurityPolicy>()
 const busy = ref(false)
+const editing = ref(false)
 const error = ref('')
 const conflict = ref(false)
 const changed = computed(() => JSON.stringify(saved.value) !== JSON.stringify(draft.value))
@@ -15,6 +17,17 @@ const rules = [
   ['require_uppercase', '包含大写字母'], ['require_lowercase', '包含小写字母'],
   ['require_digit', '包含数字'], ['require_symbol', '包含符号'],
 ] as const
+
+function resetDraft() {
+  draft.value = saved.value && { ...saved.value }
+  error.value = ''
+}
+
+function closeEditor() {
+  if (busy.value) return
+  editing.value = false
+  resetDraft()
+}
 
 function apply(policy: LoginSecurityPolicy) {
   saved.value = policy
@@ -82,57 +95,72 @@ onUnmounted(() => request.abort())
 
 <template>
   <section class="table-panel policy-panel" aria-label="登录与密码策略" :aria-busy="busy">
-    <a-alert v-if="error" :message="error" type="error" show-icon />
-    <a-form v-if="draft" :model="draft" layout="vertical" @finish="save">
-      <fieldset>
-        <legend>连续失败处理</legend>
-        <div class="policy-fields">
-          <a-form-item v-for="field in failureFields" :key="field.key" :label="field.label" :html-for="field.key">
-            <a-input-number :id="field.key" v-model:value="draft[field.key]" :min="field.min" :max="field.max" :precision="0" :disabled="busy" />
-          </a-form-item>
-        </div>
-      </fieldset>
-      <fieldset>
-        <legend>密码强度</legend>
-        <div class="policy-fields">
-          <a-form-item v-for="field in passwordFields" :key="field.key" :label="field.label" :html-for="field.key">
-            <a-input-number :id="field.key" v-model:value="draft[field.key]" :min="field.min" :max="field.max" :precision="0" :disabled="busy" />
-          </a-form-item>
-        </div>
-        <div class="password-options">
-          <Checkbox v-for="[key, label] in rules" :key="key" v-model:checked="draft[key]" :disabled="busy">{{ label }}</Checkbox>
-        </div>
-      </fieldset>
+    <a-alert v-if="error && !editing" :message="error" type="error" show-icon />
+    <template v-if="saved">
+      <a-descriptions :column="{ xs: 1, sm: 2, lg: 3 }" size="small" bordered>
+        <a-descriptions-item label="要求验证码的失败次数">{{ saved.captcha_after_failures }}</a-descriptions-item>
+        <a-descriptions-item label="自动封禁的失败次数">{{ saved.lock_after_failures }}</a-descriptions-item>
+        <a-descriptions-item label="自动封禁时长">{{ saved.ip_lock_seconds }} 秒</a-descriptions-item>
+        <a-descriptions-item label="最大封禁 IP 数">{{ saved.max_ip_locks }}</a-descriptions-item>
+        <a-descriptions-item label="密码长度">{{ saved.password_min_bytes }}–{{ saved.password_max_bytes }} 字节</a-descriptions-item>
+        <a-descriptions-item label="密码复杂度">{{ rules.filter(([key]) => saved?.[key]).map(([, label]) => label).join('、') || '—' }}</a-descriptions-item>
+      </a-descriptions>
       <div class="policy-actions">
-        <a-button type="primary" html-type="submit" :loading="busy" :disabled="!changed || conflict">保存策略</a-button>
-        <a-button :disabled="busy || !changed || conflict" @click="draft = saved && { ...saved }; error = ''">还原修改</a-button>
-        <a-button v-if="conflict" :disabled="busy" @click="load">重新读取</a-button>
+        <a-button type="primary" :disabled="busy" @click="editing = true">编辑策略</a-button>
       </div>
-    </a-form>
+    </template>
     <a-spin v-else-if="busy" />
     <a-button v-else :disabled="busy" @click="load">重新读取</a-button>
   </section>
+  <BusinessDrawer v-if="editing && draft && saved" title="登录与密码策略" description="安全管理" :busy="busy" @close="closeEditor">
+    <template #summary>
+      <a-descriptions :column="1" size="small">
+        <a-descriptions-item label="当前验证码阈值">{{ saved.captcha_after_failures }} 次</a-descriptions-item>
+        <a-descriptions-item label="当前封禁阈值">{{ saved.lock_after_failures }} 次</a-descriptions-item>
+      </a-descriptions>
+    </template>
+    <a-alert v-if="error" :message="error" type="error" show-icon />
+    <a-form :model="draft" layout="vertical" @finish="save">
+      <Tabs>
+        <TabPane key="failures" tab="连续失败处理">
+          <div class="policy-fields">
+            <a-form-item v-for="field in failureFields" :key="field.key" :label="field.label" :html-for="field.key">
+              <a-input-number :id="field.key" v-model:value="draft[field.key]" :min="field.min" :max="field.max" :precision="0" :disabled="busy" />
+            </a-form-item>
+          </div>
+        </TabPane>
+        <TabPane key="password" tab="密码强度">
+          <div class="policy-fields">
+            <a-form-item v-for="field in passwordFields" :key="field.key" :label="field.label" :html-for="field.key">
+              <a-input-number :id="field.key" v-model:value="draft[field.key]" :min="field.min" :max="field.max" :precision="0" :disabled="busy" />
+            </a-form-item>
+          </div>
+          <div class="password-options">
+            <Checkbox v-for="[key, label] in rules" :key="key" v-model:checked="draft[key]" :disabled="busy">{{ label }}</Checkbox>
+          </div>
+        </TabPane>
+      </Tabs>
+    </a-form>
+    <template #footer>
+      <a-space wrap>
+        <a-button :disabled="busy" @click="closeEditor">关闭</a-button>
+        <a-button :disabled="busy || !changed || conflict" @click="resetDraft">还原修改</a-button>
+        <a-button v-if="conflict" :disabled="busy" @click="load">重新读取</a-button>
+        <a-button type="primary" :loading="busy" :disabled="!changed || conflict" @click="save">保存策略</a-button>
+      </a-space>
+    </template>
+  </BusinessDrawer>
 </template>
 
 <style scoped>
 .policy-panel { display: grid; gap: 12px; }
-.policy-panel form { display: grid; gap: 16px; }
-fieldset {
-  min-inline-size: 0;
-  margin: 0;
-  padding: 14px;
-  border: 1px solid var(--console-border);
-  border-radius: 10px;
-}
-legend { float: none; width: auto; margin: 0; padding-inline: 4px; color: var(--console-text); font-size: 16px; font-weight: 650; }
-.policy-fields { display: grid; clear: both; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px 16px; }
+.policy-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px 16px; }
 .policy-fields :deep(.ant-form-item) { margin-block-end: 0; }
 .policy-fields :deep(.ant-input-number) { width: 100%; }
 .password-options, .policy-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .password-options { margin-block-start: 12px; }
 .password-options :deep(.ant-checkbox-wrapper) { margin-inline-start: 0; }
 @media (max-width: 580px) {
-  fieldset { padding: 12px; }
   .password-options { gap: 0 12px; }
   .password-options :deep(.ant-checkbox-wrapper) { min-block-size: 36px; align-items: center; }
   .policy-actions > button { flex: 1; }

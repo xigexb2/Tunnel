@@ -59,6 +59,7 @@ impl Database {
             "owner",
             "resource",
             "device",
+            "session",
             "operation_id",
             "kind",
             "phase",

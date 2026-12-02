@@ -107,6 +107,9 @@ export type MappingInput = {
   relay_compression?: (boolean | null)
   relay_protocol?: ((RelayProtocol) | (null))
   target: string
+  target_adapter?: TargetAdapter
+  target_idle_ms?: number
+  target_protocol?: TargetProtocol
   udp_policy?: {
     responses: number
     timeout_ms: number
@@ -120,6 +123,9 @@ export type MappingRelay = {
   relay_compression?: (boolean | null)
   relay_protocol?: ((RelayProtocol) | (null))
   relay_protocol_source?: ("mapping" | "provider")
+  target_adapter?: TargetAdapter
+  target_idle_ms?: number
+  target_protocol?: TargetProtocol
 }
 
 export type NativeIngressStatus = {
@@ -158,6 +164,17 @@ export type Status = {
   upload: Decimal
   work_latency: ((WorkLatency) | (null))
 }
+
+export type TargetAdapter = {
+  encoding: TargetEncoding
+  key?: string
+  method: ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS")
+  path: string
+}
+
+export type TargetEncoding = ("raw" | "query" | "json" | "form" | "multipart")
+
+export type TargetProtocol = ("tcp" | "udp" | "http" | "https" | "ws" | "wss")
 
 export type WorkLatency = {
   age_ms: number

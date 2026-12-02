@@ -94,7 +94,7 @@ onUnmounted(() => lifetime.abort())
     </div>
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <a-spin v-if="busy && !entries" aria-label="加载协议目录" />
-    <vxe-table v-else-if="entries" :data="visibleRows" stripe :row-config="{ keyField: 'id' }" empty-text="暂无协议">
+    <business-table v-else-if="entries" :data="visibleRows" stripe :row-config="{ keyField: 'id' }" empty-text="暂无协议" :first-row="((page) - 1) * (pageSize)">
       <vxe-column title="协议" min-width="140">
         <template #default="{ row }">
           <span>{{ row.display_name ?? row.name }}</span>
@@ -116,7 +116,7 @@ onUnmounted(() => lifetime.abort())
           <a-button type="link" size="small" :disabled="busy" @click="edit(row)">修改名称</a-button>
         </template>
       </vxe-column>
-    </vxe-table>
+    </business-table>
 
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <a-modal :open="Boolean(editing)" :title="`${editing?.name ?? ''} · 显示名称`" :confirm-loading="saving"

@@ -2,8 +2,7 @@
 import type { Client } from '../../api'
 import { relayLabels } from '../mapping-fields'
 
-defineProps<{ device: Client; canReadLogs: boolean }>()
-const emit = defineEmits<{ close: []; logs: [] }>()
+defineProps<{ device: Client }>()
 const features: Record<string, string> = {
   udp_session: 'UDP 会话', proxy_protocol: 'PROXY protocol', p2p: 'XTCP 直连', config_snapshot: '配置下发',
 }
@@ -16,11 +15,8 @@ function featureName(key: string) {
 </script>
 
 <template>
-  <a-modal :open="true" :title="`客户端运行状态 · ${device.label}`" :footer="null" @cancel="emit('close')">
+  <section aria-label="客户端运行状态">
     <a-descriptions :column="1" size="small" bordered>
-      <a-descriptions-item label="控制连接">
-        <a-tag :color="device.online ? 'green' : undefined">{{ device.online ? '在线' : '离线' }}</a-tag>
-      </a-descriptions-item>
       <a-descriptions-item label="协商协议代次">{{ device.peer_generation ?? '—' }}</a-descriptions-item>
       <a-descriptions-item label="客户端心跳间隔">
         {{ device.control_heartbeat_secs == null ? '—' : device.control_heartbeat_secs + ' 秒' }}
@@ -56,13 +52,11 @@ function featureName(key: string) {
         </dl>
       </a-descriptions-item>
     </a-descriptions>
-    <a-button v-if="canReadLogs" type="link" class="runtime-logs" @click="emit('logs')">查看客户端日志</a-button>
-  </a-modal>
+  </section>
 </template>
 
 <style scoped>
 .runtime-value, .runtime-meta { overflow-wrap: anywhere; }
 .runtime-meta { display: grid; grid-template-columns: minmax(0, auto) 1fr; gap: 4px 10px; margin: 0; }
 .runtime-meta dd { margin: 0; color: var(--console-muted); }
-.runtime-logs { margin-block-start: 8px; padding-inline: 0; }
 </style>

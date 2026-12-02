@@ -112,7 +112,17 @@ pub(super) fn register(document: &mut Value) {
     paths["/history/traffic.csv"] = json!({"get":export});
     background_exports(paths, Value::Object(properties), background_download);
     paths["/jobs"] = json!({"get":Access::MaintenanceRead.operation("listJobs", "列出维护任务", &[], None, array("OperationJob"))});
-    paths["/jobs/runs"] = json!({"get":Access::MaintenanceRead.operation("listJobRuns", "查询最近维护任务执行记录", &[], None, array("JobRun"))});
+    paths["/jobs/runs"] = json!({"get":Access::MaintenanceRead.operation("listJobRuns", "按关键字和状态分页查询维护任务执行记录", &[
+        parameter("job_id","query",false,json!({"type":"string","maxLength":40})),
+        parameter("trigger_type","query",false,json!({"type":"string","enum":["manual","scheduled"]})),
+        parameter("status","query",false,json!({"type":"string","maxLength":16})),
+        parameter("keyword","query",false,json!({"type":"string","maxLength":384})),
+        parameter("keyword_codes","query",false,json!({"type":"string","maxLength":4096})),
+        parameter("page","query",false,json!({"type":"integer","minimum":1,"maximum":2147483647,"default":1})),
+        parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":10})),
+    ], None, object(&["items","total","page","page_size"],json!({
+        "items":array("JobRun"),"total":int,"page":int,"page_size":int,
+    })))});
     paths["/jobs/preview"] = json!({"post":Access::MaintenanceWrite.operation("previewJobSchedule", "预览维护任务的五次执行时间", &[], Some(
         object(&["cron","timezone"],json!({"cron":{"type":"string"},"timezone":{"type":"string"}}))
     ), object(&["times"],json!({"times":{"type":"array","items":int}})))});

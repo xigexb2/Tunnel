@@ -20,6 +20,10 @@ pub(super) struct LogQuery {
     after: Option<i64>,
     before: Option<i64>,
     limit: Option<i64>,
+    page: Option<i64>,
+    page_size: Option<i64>,
+    keyword: Option<String>,
+    level: Option<String>,
 }
 
 pub(super) async fn page(
@@ -30,11 +34,18 @@ pub(super) async fn page(
 ) -> Api {
     let device = device.to_string();
     authorize(&state, &headers, &device).await?;
+    if query.after.is_none() && query.before.is_none() && query.limit.is_none() {
+        return history(&state, &device, query).await;
+    }
     let limit = query.limit.unwrap_or(100);
     if !(1..=200).contains(&limit)
         || query.after.is_some_and(|cursor| cursor < 0)
         || query.before.is_some_and(|cursor| cursor < 1)
         || query.after.zip(query.before).is_some()
+        || query.page.is_some()
+        || query.page_size.is_some()
+        || query.keyword.is_some()
+        || query.level.is_some()
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "设备日志查询参数无效"));
     }
@@ -44,6 +55,26 @@ pub(super) async fn page(
         .await
         .map_err(failure)?;
     Ok(Json(json!(page)))
+}
+
+async fn history(state: &State, device: &str, query: LogQuery) -> Api {
+    let page = query.page.unwrap_or(1);
+    let size = query.page_size.unwrap_or(10);
+    let keyword = query.keyword.as_deref().unwrap_or_default().trim();
+    let level = query.level.as_deref().unwrap_or_default();
+    if !(1..=RETAINED_ROWS).contains(&page)
+        || !(1..=100).contains(&size)
+        || keyword.len() > 384
+        || !matches!(level, "" | "info" | "warn" | "error")
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "客户端日志筛选参数无效"));
+    }
+    let history = state
+        .db
+        .device_log_history(device, keyword, level, page, size)
+        .await
+        .map_err(failure)?;
+    Ok(Json(json!(history)))
 }
 
 pub(super) async fn download(

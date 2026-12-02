@@ -2,30 +2,14 @@
 import { computed, ref, watch } from 'vue'
 import { api, type Client } from '../api'
 import ListPagination from '../lists/ListPagination.vue'
-import { useCompactContent } from '../layout/useCompactContent'
 import { useConsole } from '../store'
-import ClientDeleteDialog from './ClientDeleteDialog.vue'
-import ClientKeyDialog from './ClientKeyDialog.vue'
+import ClientDetailsDrawer from './ClientDetailsDrawer.vue'
 
 const props = defineProps<{ devices: Client[]; busy: boolean }>()
-const emit = defineEmits<{
-  runtime: [device: Client]
-  bandwidth: [device: Client]
-  rotation: [device: Client]
-  access: [device: Client]
-  extensions: [device: Client]
-  logs: [device: Client]
-  changed: []
-}>()
+const emit = defineEmits<{ changed: [] }>()
 
 const state = useConsole()
-const compact = useCompactContent()
-const canDelete = computed(() => state.can('clients.delete'))
-const canViewKey = computed(() => state.can('clients.key'))
-const canRotate = computed(() => state.can('page.rotation'))
-const canReadLogs = computed(() => state.can('clients.logs'))
 const selected = ref<Client>()
-const keyDevice = ref<Client>()
 const keyword = ref('')
 const role = ref('')
 const status = ref('')
@@ -36,6 +20,10 @@ const total = ref(0)
 const loading = ref(false)
 const error = ref('')
 const revision = ref(0)
+const current = computed(() => {
+  const client = selected.value
+  return client && (props.devices.find(row => row.id === client.id) ?? rows.value.find(row => row.id === client.id) ?? client)
+})
 const roleOptions = [
   { label: '全部类型', value: '' }, { label: '提供端', value: 'provider' }, { label: '访问端', value: 'visitor' },
 ]
@@ -88,9 +76,7 @@ function reloadClients() {
   emit('changed')
 }
 
-// 项目、账号或权限变化后，确认窗口必须重新选择客户端
-watch([() => state.project, () => state.account?.username, canDelete], () => { selected.value = undefined })
-watch([() => state.project, () => state.account?.username, canViewKey], () => { keyDevice.value = undefined })
+watch([() => state.project, () => state.account?.username], () => { selected.value = undefined })
 </script>
 
 <template>
@@ -99,94 +85,43 @@ watch([() => state.project, () => state.account?.username, canViewKey], () => { 
       <a-input-search v-model:value="keyword" aria-label="搜索客户端" placeholder="搜索名称、客户端 ID" allow-clear :maxlength="128" />
       <a-select v-model:value="role" :options="roleOptions" aria-label="客户端类型" />
       <a-select v-model:value="status" :options="statusOptions" aria-label="客户端连接状态" />
+      <a-button :loading="loading" @click="revision++">刷新</a-button>
     </div>
     <a-alert v-if="error" type="error" show-icon :message="error">
       <template #action><a-button size="small" @click="revision++">重试</a-button></template>
     </a-alert>
-    <template v-if="compact">
-      <ul v-if="rows.length" class="compact-list">
-        <li v-for="row in rows" :key="row.id" class="compact-card">
-          <div class="compact-card__header">
-            <h2 class="compact-card__title">{{ row.label }}</h2>
-            <a-button class="device-state" type="text" size="small" :aria-label="`查看 ${row.label} 运行状态`" @click="emit('runtime', row)">
-              <a-tag :color="row.online ? 'green' : undefined">{{ row.online ? '在线' : '离线' }}</a-tag>
-            </a-button>
-          </div>
-          <p class="compact-card__description">{{ row.role === 'provider' ? '提供端' : '访问端' }} · <code>{{ row.id }}</code></p>
-          <div class="compact-card__actions">
-            <a-button size="small" @click="emit('access', row)">接入管理</a-button>
-            <a-button v-if="canViewKey" type="text" size="small" :aria-label="`查看客户端 key · ${row.label}`"
-              @click="keyDevice = row">查看客户端 key</a-button>
-            <a-button v-if="row.role === 'provider'" type="text" size="small" @click="emit('bandwidth', row)">默认限速</a-button>
-            <a-button v-if="canRotate" type="text" size="small" @click="emit('rotation', row)">查看证书</a-button>
-            <a-button type="text" size="small" @click="emit('extensions', row)">插件与虚拟网络</a-button>
-            <a-button v-if="canReadLogs" type="text" size="small" @click="emit('logs', row)">客户端日志</a-button>
-            <a-button v-if="canDelete" type="text" size="small" danger :disabled="busy"
-              :aria-label="`删除客户端 ${row.label}`" @click="selected = row">删除客户端</a-button>
-          </div>
-        </li>
-      </ul>
-      <p v-else class="compact-empty" role="status">{{ loading ? "正在加载…" : empty }}</p>
-    </template>
-    <vxe-table v-else :data="rows" :loading="loading" stripe :row-config="{ keyField: 'id' }" :empty-text="empty">
-      <vxe-column field="label" title="客户端名称" min-width="140" />
-      <vxe-column field="id" title="客户端 ID" min-width="220" show-overflow />
-      <vxe-column title="角色" width="100">
+    <business-table :data="rows" :loading="loading" stripe :row-config="{ keyField: 'id' }" :empty-text="empty" :first-row="((page) - 1) * (pageSize)">
+      <vxe-column field="label" title="客户端名称" min-width="150" show-overflow>
+        <template #default="{ row }">
+          <a-button class="client-name" type="link" :aria-label="`查看客户端 ${row.label}`"
+            @click="selected = row">{{ row.label }}</a-button>
+        </template>
+      </vxe-column>
+      <vxe-column title="连接" width="80">
+        <template #default="{ row }">
+          <a-tag :color="row.online ? 'green' : undefined">{{ row.online ? '在线' : '离线' }}</a-tag>
+        </template>
+      </vxe-column>
+      <vxe-column title="类型" width="92">
         <template #default="{ row }">{{ row.role === 'provider' ? '提供端' : '访问端' }}</template>
       </vxe-column>
-      <vxe-column title="连接" width="94">
-        <template #default="{ row }">
-          <a-button class="device-state" type="text" size="small" :aria-label="`查看 ${row.label} 运行状态`" @click="emit('runtime', row)">
-            <a-tag :color="row.online ? 'green' : undefined">{{ row.online ? '在线' : '离线' }}</a-tag>
-          </a-button>
-        </template>
+      <vxe-column field="id" title="客户端 ID" min-width="220" show-overflow />
+      <vxe-column title="操作" width="90" fixed="right">
+        <template #default="{ row }"><a-button size="small" @click="selected = row">详情</a-button></template>
       </vxe-column>
-      <vxe-column title="流量限速" width="120">
-        <template #default="{ row }">
-          <a-button v-if="row.role === 'provider'" type="text" size="small" @click="emit('bandwidth', row)">默认限速</a-button>
-          <span v-else>—</span>
-        </template>
-      </vxe-column>
-      <vxe-column v-if="canRotate" title="证书" width="140">
-        <template #default="{ row }"><a-button type="text" size="small" @click="emit('rotation', row)">查看证书</a-button></template>
-      </vxe-column>
-      <vxe-column title="接入" width="115">
-        <template #default="{ row }"><a-button size="small" @click="emit('access', row)">接入管理</a-button></template>
-      </vxe-column>
-      <vxe-column v-if="canViewKey" title="客户端 key" width="130">
-        <template #default="{ row }">
-          <a-button type="text" size="small" :aria-label="`查看客户端 key · ${row.label}`"
-            @click="keyDevice = row">查看客户端 key</a-button>
-        </template>
-      </vxe-column>
-      <vxe-column title="扩展" width="140">
-        <template #default="{ row }"><a-button type="text" size="small" @click="emit('extensions', row)">插件与虚拟网络</a-button></template>
-      </vxe-column>
-      <vxe-column v-if="canReadLogs" title="日志" width="96">
-        <template #default="{ row }"><a-button type="text" size="small" @click="emit('logs', row)">客户端日志</a-button></template>
-      </vxe-column>
-      <vxe-column v-if="canDelete" title="操作" width="112" fixed="right">
-        <template #default="{ row }">
-          <a-button type="text" size="small" danger :disabled="busy"
-            :aria-label="`删除客户端 ${row.label}`" @click="selected = row">删除客户端</a-button>
-        </template>
-      </vxe-column>
-    </vxe-table>
+    </business-table>
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
-    <ClientDeleteDialog v-if="selected && canDelete" :key="selected.id" :device="selected"
+    <ClientDetailsDrawer v-if="current" :key="current.id" :client="current" :busy="busy"
       @changed="reloadClients" @close="selected = undefined" />
-    <ClientKeyDialog v-if="keyDevice && canViewKey" :key="keyDevice.id" :client="keyDevice"
-      @close="keyDevice = undefined" />
   </section>
 </template>
 
 <style scoped>
-.client-list-filters { display: grid; grid-template-columns: minmax(140px, 320px) repeat(2, minmax(100px, 130px)); gap: 8px; margin-bottom: 12px; }
-.device-state { padding-inline: 6px; }
-.device-state .ant-tag { margin-inline: 0; }
+.client-list-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.client-list-filters :deep(.ant-input-search) { flex: 1 1 180px; max-inline-size: 320px; }
+.client-list-filters :deep(.ant-select) { min-inline-size: 100px; }
+.client-name { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; padding-inline: 0; }
 @media (max-width: 767px) {
-  .client-list-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .client-list-filters :deep(.ant-input-search) { grid-column: 1 / -1; }
-  .device-state { min-block-size: 36px; }
+  .client-list-filters :deep(.ant-input-search) { flex-basis: 100%; max-inline-size: none; }
 }
 </style>

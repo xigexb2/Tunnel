@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
+import BusinessDrawer from './layout/BusinessDrawer.vue'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import { delegatedRoleOptions } from './accounts/platform-roles'
 import { useConsoleWorkspace } from './useConsoleWorkspace'
@@ -19,17 +21,20 @@ import MappingCompressionField from './operations/MappingCompressionField.vue'
 import { mappingCompressionText, mappingRelayText } from './operations/mapping-fields'
 import NativePortField from './ingress/NativePortField.vue'
 import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
+import MappingTargetAddress from './operations/mapping-editor/MappingTargetAddress.vue'
+import NativeTargetFields from './operations/mapping-editor/NativeTargetFields.vue'
 
 const MappingBandwidth = defineAsyncComponent(() => import('./operations/MappingBandwidth.vue'))
 const MappingQuota = defineAsyncComponent(() => import('./operations/MappingQuota.vue'))
 const MappingDisableDialog = defineAsyncComponent(() => import('./operations/MappingDisableDialog.vue'))
 const MappingVersionDialog = defineAsyncComponent(() => import('./operations/MappingVersionDialog.vue'))
-const DeviceBandwidth = defineAsyncComponent(() => import('./operations/DeviceBandwidth.vue'))
 const NativeRouteBackends = defineAsyncComponent(() => import('./operations/NativeRouteBackends.vue'))
 const PortResources = defineAsyncComponent(() => import('./ingress/PortResources.vue'))
 const SecurityGroups = defineAsyncComponent(() => import('./ingress/SecurityGroups.vue'))
 const ProtocolCatalog = defineAsyncComponent(() => import('./operations/ProtocolCatalog.vue'))
 const PublicIngress = defineAsyncComponent(() => import('./ingress/PublicIngress.vue'))
+const PublicDomains = defineAsyncComponent(() => import('./ingress/domains/PublicDomains.vue'))
+const RouteIngressList = defineAsyncComponent(() => import('./ingress/route/RouteIngressList.vue'))
 const TrafficHistory = defineAsyncComponent(() => import('./history/TrafficHistory.vue'))
 const AuditHistory = defineAsyncComponent(() => import('./history/AuditHistory.vue'))
 const ConfigurationHistory = defineAsyncComponent(() => import('./history/configuration/ConfigurationHistory.vue'))
@@ -42,10 +47,6 @@ const SshGatewayAccess = defineAsyncComponent(() => import('./operations/SshGate
 const AccountAdministration = defineAsyncComponent(() => import('./accounts/AccountAdministration.vue'))
 const RolePermissions = defineAsyncComponent(() => import('./accounts/RolePermissions.vue'))
 const LoginSecurity = defineAsyncComponent(() => import('./accounts/security/LoginSecurity.vue'))
-const DeviceAccessControl = defineAsyncComponent(() => import('./accounts/DeviceAccessControl.vue'))
-const DeviceRuntimeExtensions = defineAsyncComponent(() => import('./operations/extensions/DeviceRuntimeExtensions.vue'))
-const DeviceRuntimeDetails = defineAsyncComponent(() => import('./operations/extensions/DeviceRuntimeDetails.vue'))
-const DeviceLogs = defineAsyncComponent(() => import('./history/device-logs/DeviceLogs.vue'))
 const OperationsMonitor = defineAsyncComponent(() => import('./monitoring/OperationsMonitor.vue'))
 const AlertEventRecords = defineAsyncComponent(() => import('./monitoring/AlertEventRecords.vue'))
 const SystemLogRecords = defineAsyncComponent(() => import('./monitoring/SystemLogRecords.vue'))
@@ -58,14 +59,38 @@ const {
   state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount,
   loginCaptcha, captchaAnswer, captchaRequired, captchaLoading, captchaError, refreshLoginCaptcha,
   newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
-  ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, deviceAccess, deviceExtensions, deviceLog, deviceRuntime, detailMetrics, native,
-  ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
-  currentNativePort, isPrivate, kindOptions, selectIngress,
+  mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
+  ingress, udpMode, udpPolicy, mappingDetail, detailMetrics, native,
+  portHint, publicPort, editingMapping, originalNativeMapping,
+  currentNativePort, isPrivate, kindOptions,
   options, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
-  openMapping, retryMapping, toggle, openRotation,
+  openMapping, retryMapping, toggle,
   mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
 } = useConsoleWorkspace()
-watch(panel, () => { rulesOpen.value = false })
+const mappingTab = ref('native')
+const mappingType = ref<'native' | 'route'>('native')
+const chooseMappingType = ref(false)
+const routeCreateRevision = ref(0)
+const nativeMappings = computed(() => state.mappings.filter(row => row.port != null))
+const privateMappings = computed(() => state.mappings.filter(row => row.port == null))
+const currentOwner = computed(() => state.projects.find(project => project.id === state.project)?.owner ?? state.account?.username ?? '')
+function startMapping() {
+  chooseMappingType.value = false
+  if (!state.can('mappings.create')) return
+  if (mappingType.value === 'native') {
+    mappingTab.value = 'native'
+    openMapping()
+  } else {
+    mappingTab.value = 'route'
+    routeCreateRevision.value += 1
+  }
+}
+watch([panel, () => state.project], () => {
+  rulesOpen.value = false
+  mappingTab.value = 'native'
+  chooseMappingType.value = false
+  routeCreateRevision.value = 0
+})
 const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
 </script>
 
@@ -117,14 +142,14 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
       @select="key => selectPanel({ key })" @password="dialog = 'password'" @logout="logout">
       <template #project>
         <ProjectWorkspace :current="state.project" :projects="state.projects"
-          @select="selectProject" @changed="refresh(true)" />
+          @select="selectProject" @changed="perform(() => refresh(true))" />
       </template>
         <div :key="state.project ?? 'personal'" class="content">
           <div v-if="panel === 'mappings' && state.can('mappings.create')
               || panel === 'clients' && state.can('clients.create')
               || panel === 'accounts' && state.can('accounts.manage')" class="page-title console-page-actions">
             <a-button type="primary"
-              @click="panel === 'mappings' ? openMapping() : dialog = panel === 'clients' ? 'device' : 'account'">
+              @click="panel === 'mappings' ? chooseMappingType = true : dialog = panel === 'clients' ? 'device' : 'account'">
               <template #icon><span aria-hidden="true" class="create-symbol">+</span></template>
               {{ panel === 'mappings' ? '新建映射' : panel === 'clients' ? '添加客户端' : '新建账号' }}
             </a-button>
@@ -149,16 +174,35 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
               :devices="state.devices" :mappings="state.mappings" :is-admin="isAdmin"
               @close="rulesOpen = false" @changed="eventsVersion++" />
           </OperationsMonitor>
-          <MappingTable v-else-if="panel === 'mappings'" :mappings="state.mappings"
-            :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort" :device-label="label"
-            @detail="mappingDetail = $event" @edit="openMapping" @toggle="toggle" @updated="refresh(true)">
-            <template #tools="{ matching }">
-              <MappingPlan v-if="state.can('mappings.batch')" :mappings="matching" @applied="refresh(true)" />
-            </template>
-          </MappingTable>
+          <a-tabs v-else-if="panel === 'mappings'" v-model:active-key="mappingTab">
+            <a-tab-pane key="native" tab="原生穿透">
+              <MappingTable :mappings="nativeMappings" :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort"
+                :device-label="label" @detail="mappingDetail = $event" @edit="openMapping" @toggle="toggle"
+                @refresh="perform(() => refresh())" @updated="perform(() => refresh(true))">
+                <template #tools="{ matching }">
+                  <MappingPlan v-if="state.can('mappings.batch')" :mappings="matching" @applied="perform(() => refresh(true))" />
+                </template>
+              </MappingTable>
+            </a-tab-pane>
+            <a-tab-pane key="route" tab="路由穿透">
+              <RouteIngressList :owner="currentOwner" :clients="state.devices" :create-revision="routeCreateRevision" />
+            </a-tab-pane>
+            <a-tab-pane key="private" tab="专用访问">
+              <MappingTable :mappings="privateMappings" :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort"
+                :device-label="label" @detail="mappingDetail = $event" @edit="openMapping" @toggle="toggle"
+                @refresh="perform(() => refresh())" @updated="perform(() => refresh(true))">
+                <template #tools="{ matching }">
+                  <a-button v-if="state.can('mappings.create')" @click="openMapping(undefined, 'wss')">添加专用访问</a-button>
+                  <MappingPlan v-if="state.can('mappings.batch')" :mappings="matching" @applied="perform(() => refresh(true))" />
+                </template>
+              </MappingTable>
+            </a-tab-pane>
+            <a-tab-pane v-if="state.can('page.public') && state.account" key="http" tab="HTTP 代理">
+              <PublicIngress :account="state.account" :devices="state.devices" :can-configure="state.can('public.manage')"
+                @history="showConfigurationHistory" />
+            </a-tab-pane>
+          </a-tabs>
           <ClientList v-else-if="panel === 'clients'" :devices="state.devices" :busy="busy"
-            @runtime="deviceRuntime = $event" @bandwidth="deviceBandwidth = $event" @rotation="openRotation"
-            @access="deviceAccess = $event" @extensions="deviceExtensions = $event" @logs="deviceLog = $event"
             @changed="perform(() => refresh(true))" />
           <VisitorOperations v-else-if="panel === 'visitors'" :can-configure="state.can('visitors.manage')" :devices="state.devices" :mappings="state.mappings"
             @history="showConfigurationHistory" />
@@ -166,8 +210,8 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
           <PortResources v-else-if="panel === 'ports'" :accounts="state.accounts" :native-enabled="Boolean(native)" />
           <SecurityGroups v-else-if="panel === 'security'" :can-configure="state.can('security.manage')" :mappings="state.mappings" />
           <ProtocolCatalog v-else-if="panel === 'protocols'" :can-maintain="state.can('protocols.manage')" />
-          <PublicIngress v-else-if="panel === 'public' && state.account" :account="state.account"
-            :accounts="state.accounts" :devices="state.devices" :can-configure="state.can('public.manage')" @history="showConfigurationHistory" />
+          <PublicDomains v-else-if="panel === 'public' && state.account" :account="state.account"
+            :accounts="state.accounts" :can-configure="state.can('public.manage')" />
           <TrafficHistory v-else-if="panel === 'traffic' && state.account" :account="state.account" :accounts="state.accounts" :devices="state.devices" />
           <AuditHistory v-else-if="panel === 'audit'" />
           <ConfigurationHistory v-else-if="panel === 'configurationHistory'" :initial-filters="configurationFilters" />
@@ -178,7 +222,8 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
             :initial-device="rotationDevice" :can-configure="state.can('rotation.manage')" :can-view-gateway="canMaintain" />
           <div v-else-if="panel === 'accounts'" class="account-settings">
             <section class="table-panel" aria-label="账号与 SSH 网关访问">
-              <AccountAdministration :accounts="state.accounts" @changed="refresh(true)" />
+              <AccountAdministration :accounts="state.accounts" :refreshing="busy"
+                @refresh="perform(() => refresh())" @changed="perform(() => refresh(true))" />
               <SshGatewayAccess :accounts="state.accounts" />
             </section>
             <RolePermissions />
@@ -186,20 +231,13 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
           <LoginSecurity v-else-if="panel === 'securityManagement'" />
         </div>
     </ConsoleShell>
-    <DeviceBandwidth v-if="deviceBandwidth" :key="deviceBandwidth.id" :device="deviceBandwidth"
-      :can-configure="state.can('clients.configure')" @close="deviceBandwidth = undefined" />
-    <DeviceAccessControl v-if="deviceAccess" :key="deviceAccess.id" :device="deviceAccess"
-      @close="deviceAccess = undefined" @changed="refresh(true)" />
-    <DeviceRuntimeExtensions v-if="deviceExtensions" :key="deviceExtensions.id" :device="deviceExtensions"
-      :can-configure="state.can('clients.configure')" @close="deviceExtensions = undefined" @history="showConfigurationHistory" />
-    <DeviceLogs v-if="deviceLog && state.can('clients.logs')" :key="deviceLog.id" :device="deviceLog" @close="deviceLog = undefined" />
-    <DeviceRuntimeDetails v-if="deviceRuntime" :key="deviceRuntime.id" :device="deviceRuntime" :can-read-logs="state.can('clients.logs')"
-      @close="deviceRuntime = undefined" @logs="deviceLog = deviceRuntime; deviceRuntime = undefined" />
     <MappingDisableDialog v-if="disablingMapping && state.can('mappings.edit')" :key="disablingMapping.path" :mapping="disablingMapping"
       @close="disablingMappingPath = undefined" @changed="perform(() => refresh(true))" />
     <MappingVersionDialog v-if="versionMapping" :key="versionMapping.path" :mapping="versionMapping" :can-configure="state.can('mappings.rollback')"
       @close="mappingVersionsPath = undefined" @changed="perform(() => refresh(true))" />
-    <a-modal :open="mappingDetail !== undefined && !versionMapping && !disablingMapping" :title="mappingDetail?.label ?? '映射详情'" :footer="null" @cancel="mappingDetail = undefined">
+    <BusinessDrawer v-if="mappingDetail && !versionMapping && !disablingMapping" :title="mappingDetail.label" @close="mappingDetail = undefined">
+      <template #summary>{{ mappingDetail.kind.toUpperCase() }} · {{ mappingDetail.target }}</template>
+      <a-tabs><a-tab-pane key="overview" tab="概况">
       <a-descriptions v-if="mappingDetail" :column="1" size="small" bordered>
         <a-descriptions-item label="外部入口">{{ mappingDetail.port == null ? mappingDetail.path : publicPort(mappingDetail.port) }}</a-descriptions-item>
         <a-descriptions-item label="内网目标">{{ mappingDetail.target }}</a-descriptions-item>
@@ -220,16 +258,6 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
         <a-descriptions-item v-if="mappingDetail.port != null && (mappingDetail.kind === 'tcp' || mappingDetail.kind === 'udp')" label="PROXY protocol">
           {{ mappingDetail.proxy_protocol ?? '关闭' }}
         </a-descriptions-item>
-        <a-descriptions-item v-if="mappingDetail.port != null && (mappingDetail.kind === 'tcp' || mappingDetail.kind === 'udp')" label="负载组与健康检查">
-          <NativeRouteBackends :key="mappingDetail.path" :mapping="mappingDetail" :devices="state.devices" :can-configure="state.can('mappings.configure')" />
-          <a-button v-if="state.can('page.configurationHistory')" type="link" @click="showConfigurationHistory({ kind: 'native_group', resource: mappingDetail.path })">负载组履历</a-button>
-        </a-descriptions-item>
-        <a-descriptions-item label="流量限速">
-          <MappingBandwidth :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="state.can('mappings.configure')" />
-        </a-descriptions-item>
-        <a-descriptions-item label="流量配额">
-          <MappingQuota :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="state.can('mappings.configure')" />
-        </a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.udp_policy" label="UDP 回包预算">
           <template v-if="!mappingDetail.udp_policy.responses || !mappingDetail.udp_policy.timeout_ms">只转发请求</template>
           <template v-else>{{ mappingDetail.udp_policy.responses }} 个响应 / {{ mappingDetail.udp_policy.timeout_ms }} 毫秒</template>
@@ -243,30 +271,58 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
         <a-descriptions-item label="上行 / 下行字节">{{ detailMetrics?.upload ?? '0' }} / {{ detailMetrics?.download ?? '0' }}</a-descriptions-item>
         <a-descriptions-item v-if="mappingDetail.kind === 'udp' || mappingDetail.kind === 'sudp'" label="上行 / 下行数据报">{{ detailMetrics?.datagrams_up ?? '0' }} / {{ detailMetrics?.datagrams_down ?? '0' }}</a-descriptions-item>
       </a-descriptions>
+      </a-tab-pane>
+      <a-tab-pane v-if="mappingDetail.port != null" key="backends" tab="负载与健康">
+        <NativeRouteBackends :key="mappingDetail.path" :mapping="mappingDetail" :devices="state.devices"
+          :can-configure="state.can('mappings.configure')" />
+      </a-tab-pane>
+      <a-tab-pane key="traffic" tab="限速与配额">
+        <MappingBandwidth :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="state.can('mappings.configure')" />
+        <MappingQuota :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="state.can('mappings.configure')" />
+      </a-tab-pane>
+      <a-tab-pane v-if="state.can('page.configurationHistory')" key="changes" tab="配置履历">
+        <ConfigurationHistory :locked-filters="{ kind: 'mapping', resource: mappingDetail.path }" />
+      </a-tab-pane></a-tabs>
+    </BusinessDrawer>
+    <a-modal v-if="chooseMappingType && state.can('mappings.create')" :open="true" title="选择穿透类型"
+      ok-text="继续" cancel-text="取消" @ok="startMapping" @cancel="chooseMappingType = false">
+      <a-form layout="vertical" @submit.prevent="startMapping">
+        <a-form-item label="穿透类型" html-for="mapping-type">
+          <a-select id="mapping-type" v-model:value="mappingType" :options="[
+            { label: '原生穿透', value: 'native', disabled: !native }, { label: '路由穿透', value: 'route' },
+          ]" />
+        </a-form-item>
+        <p v-if="mappingType === 'native'">选择已登记的 TCP 或 UDP 端口，以及目标客户端和内网地址。</p>
+        <p v-else>选择域名和 WebSocket 入口端口，再添加 URL 路径和各路径对应的目标。</p>
+      </a-form>
     </a-modal>
     <ClientKeyDialog v-if="createdClient && state.can('clients.key')" :client="createdClient" @close="createdClient = undefined" />
-    <a-modal :open="dialog !== null && canSubmitDialog" :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '添加客户端' : dialog === 'account' ? '新建账号' : '修改密码'" :confirm-loading="busy" ok-text="保存" @cancel="dialog = null" @ok="submit">
+    <BusinessDrawer v-if="dialog !== null && canSubmitDialog" :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '添加客户端' : dialog === 'account' ? '新建账号' : '修改密码'" :busy="busy" @close="dialog = null">
       <a-alert v-if="error" :message="error" type="error" show-icon />
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
         <a-form-item label="名称" name="label" html-for="mapping-label"><a-input id="mapping-label" v-model:value="mapping.label" maxlength="60" /></a-form-item>
-        <a-form-item label="外部入口">
-          <a-select aria-label="外部入口" v-model:value="ingress" :options="ingressOptions" :disabled="editingMapping" @change="selectIngress" />
-        </a-form-item>
+
         <a-form-item :label="ingress === 'wss' ? 'WSS 路径' : '映射标识'" name="path" html-for="mapping-path">
           <a-input id="mapping-path" v-model:value="mapping.path" placeholder="/ssh" :readonly="editingMapping" />
         </a-form-item>
         <a-form-item label="业务类型" html-for="mapping-kind" :extra="isPrivate(mapping.kind) ? '私有访问仅对已授权的访问客户端开放。' : undefined">
           <a-select id="mapping-kind" aria-label="业务类型" v-model:value="mapping.kind" :options="kindOptions" />
         </a-form-item>
-        <a-form-item label="提供端" html-for="mapping-provider"><a-select id="mapping-provider" aria-label="提供端" v-model:value="mapping.provider" :options="options('provider')" /></a-form-item>
+        <a-form-item label="目标客户端" html-for="mapping-provider" required>
+          <a-select id="mapping-provider" v-model:value="mapping.provider" :options="options('provider')" show-search option-filter-prop="label" />
+        </a-form-item>
         <MappingRelayField v-model="mapping.relay_protocol" :providers="[mappingProvider]" :disabled="busy" />
         <MappingCompressionField v-model="mapping.relay_compression" :providers="[mappingProvider]" :disabled="busy" />
         <a-form-item v-if="ingress === 'wss'" label="访问端" html-for="mapping-visitor"><a-select id="mapping-visitor" aria-label="访问端" v-model:value="mapping.visitor" :options="options('visitor')" /></a-form-item>
         <NativePortField v-else v-model="mapping.port" :provider="mapping.provider" :kind="mapping.kind"
           :current-port="currentNativePort" :hint="portHint" />
-        <NativeProxyProtocolField v-if="ingress === 'native'" v-model="mapping.proxy_protocol" :kind="mapping.kind"
+        <MappingTargetAddress v-model:host="mappingTargetAddress.host" v-model:port="mappingTargetAddress.port" />
+        <NativeTargetFields v-if="ingress === 'native' && (mapping.kind === 'tcp' || mapping.kind === 'udp')"
+          :ingress="mapping.kind" v-model:target="mappingTargetProtocol" v-model:idle-ms="mappingTargetIdleMs" v-model:adapter="mappingTargetAdapter" />
+        <NativeProxyProtocolField v-if="ingress === 'native' && mapping.kind === mappingTargetProtocol"
+          v-model="mapping.proxy_protocol" :kind="mapping.kind"
           :original="originalNativeMapping" :disabled="busy" />
-        <template v-if="ingress === 'native' && mapping.kind === 'udp'">
+        <template v-if="ingress === 'native' && mapping.kind === 'udp' && mappingTargetProtocol === 'udp'">
           <a-form-item label="UDP 转发策略">
             <a-select aria-label="UDP 转发策略" v-model:value="udpMode" :options="[{ label: '按来源复用会话', value: 'session' }, { label: '按请求限制响应', value: 'request' }]" />
           </a-form-item>
@@ -279,7 +335,6 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
             </a-form-item>
           </div>
         </template>
-        <a-form-item label="内网目标" name="target" html-for="mapping-target"><a-input id="mapping-target" v-model:value="mapping.target" placeholder="127.0.0.1:22" /></a-form-item>
       </a-form>
       <a-form v-else-if="dialog === 'device'" :model="newDevice" layout="vertical" @finish="submit">
         <a-form-item label="客户端名称"><a-input v-model:value="newDevice.label" maxlength="60" /></a-form-item>
@@ -294,36 +349,12 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
         <a-form-item label="当前密码"><a-input-password v-model:value="change.current" autocomplete="current-password" /></a-form-item>
         <a-form-item label="新密码"><a-input-password v-model:value="change.password" autocomplete="new-password" /></a-form-item>
       </a-form>
-    </a-modal>
+      <template #footer>
+        <a-button :disabled="busy" @click="dialog = null">取消</a-button>
+        <a-button type="primary" :loading="busy" @click="submit">保存</a-button>
+      </template>
+    </BusinessDrawer>
   </a-config-provider>
 </template>
 
-<style scoped>
-.account-settings { display: grid; gap: 14px; }
-.login-brand { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
-.login-theme {
-  display: grid;
-  place-items: center;
-  flex: 0 0 40px;
-  block-size: 40px;
-  border: 1px solid var(--console-border);
-  border-radius: 10px;
-  color: var(--console-muted);
-  background: var(--console-surface-muted);
-  cursor: pointer;
-}
-.login-theme:hover { color: var(--console-link); }
-.login-theme:focus-visible { outline: 2px solid var(--console-link); outline-offset: 2px; }
-.login-theme svg { width: 18px; height: 18px; }
-.console-page-actions { justify-content: flex-end; }
-.create-symbol { margin-inline-end: 5px; font-size: 17px; font-weight: 400; line-height: 1; }
-.captcha-controls {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-}
-.captcha-image, .captcha-status { grid-column: 1 / -1; }
-.captcha-image { grid-row: 1; max-width: 100%; max-height: 64px; border-radius: 6px; }
-.captcha-status { overflow-wrap: anywhere; }
-</style>
+<style scoped src="./layout/console-app.css"></style>

@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
-import { Switch as ASwitch } from 'ant-design-vue'
+import { Switch as ASwitch, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import { api, type Client, type Mapping } from '../api'
 import { eventLabels, previewRule, severityOptions, type Channel, type EventKind, type Rule, type RuleMessagePreview } from './api'
 import RulePolicyFields from './RulePolicyFields.vue'
+import { getPublicDomains, type PublicDomain } from '../ingress/public-api'
+import { useConsole } from '../store'
 import { metricSetting, policyError, rulePolicy } from './rule-policy'
 
 const props = defineProps<{
@@ -17,6 +20,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const current = props.existing
+const tab = ref('basic')
 const busy = ref(false)
 const error = ref('')
 const previews = ref<RuleMessagePreview[]>()
@@ -28,6 +32,7 @@ const draft = reactive({
   name: current?.name ?? '', event_type: initialEvent,
   severity: current?.severity ?? 'warning', device: current?.resource ?? undefined, job: current?.resource ?? '',
   mapping: current?.resource ?? undefined,
+  certificate: current?.resource ?? undefined,
   channel_ids: [...(current?.channel_ids ?? [])], enabled: current?.enabled ?? true,
   fire_after_secs: current?.fire_after_secs ?? (props.eventTypes && initialEvent !== 'device_offline' ? 60 : 0), recover_after_secs: current?.recover_after_secs ?? 15,
   mute_minutes: current?.mute_until ? Math.max(0, Math.ceil((current.mute_until * 1000 - Date.now()) / 60_000)) : 0,
@@ -36,6 +41,7 @@ const initialMute = draft.mute_minutes
 const policy = ref(rulePolicy(draft.event_type, current?.policy))
 watch(() => draft.event_type, (event, previous) => {
   draft.mapping = undefined
+  draft.certificate = undefined
   policy.value = rulePolicy(event, { ...policy.value, metric: null })
   if (!current && draft.fire_after_secs === (previous === 'device_offline' ? 0 : 60)) {
     draft.fire_after_secs = event === 'device_offline' ? 0 : 60
@@ -43,9 +49,31 @@ watch(() => draft.event_type, (event, previous) => {
 })
 const permittedEvents = Object.entries(eventLabels)
   .filter(([value]) => value !== 'channel_test' && (props.isAdmin ||
-    ['device_offline', 'certificate_expiry', 'mapping_apply_failed', 'p2p_fallback', 'route_quota_threshold', 'native_target_unhealthy'].includes(value)))
+    ['device_offline', 'certificate_expiry', 'mapping_apply_failed', 'p2p_fallback', 'route_quota_threshold', 'native_target_unhealthy', 'public_domain_certificate_expiry'].includes(value)))
   .filter(([value]) => !props.eventTypes || props.eventTypes.includes(value as EventKind))
   .map(([value, label]) => ({ value, label }))
+const workspace = useConsole()
+const domainEvent = computed(() => draft.event_type === 'public_domain_certificate_expiry')
+const domainError = ref('')
+const domains = ref<PublicDomain[]>([])
+const domainOptions = computed(() => {
+  const owner = workspace.projects.find(project => project.id === workspace.project)?.owner ?? workspace.account?.username
+  return domains.value.flatMap(row => row.owner === owner && row.certificate
+    ? [{ value: row.certificate.resource_id, label: row.host }]
+    : [])
+})
+watch(domainEvent, async (active, _, cleanup) => {
+  if (!active || !workspace.can('page.public') && !workspace.can('page.mappings')) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  domainError.value = ''
+  try {
+    const result = await getPublicDomains(controller.signal)
+    if (!controller.signal.aborted) domains.value = result
+  } catch {
+    if (!controller.signal.aborted) domainError.value = '域名列表加载失败，可以留空监控所有业务证书。'
+  }
+}, { immediate: true })
 const needsDevice = computed(() => ['device_offline', 'certificate_expiry'].includes(draft.event_type))
 const deviceOptions = computed(() => props.devices.map(device => ({ value: device.id, label: device.label })))
 const offlineConfirmation = computed(() => {
@@ -88,6 +116,7 @@ const channelOptions = computed(() => props.channels.map(channel => ({
 })))
 const resource = computed(() => {
   if (needsDevice.value) return draft.device || null
+  if (domainEvent.value) return draft.certificate || null
   if (mappingScope.value) return draft.mapping || null
   return draft.event_type === 'job_failed' ? draft.job.trim() || null : null
 })
@@ -130,21 +159,25 @@ async function save() {
   if (busy.value) return
   error.value = ''
   if (!draft.name.trim()) {
+    tab.value = 'basic'
     error.value = '请输入规则名称'
     return
   }
   if (!validChannelSelection.value) {
+    tab.value = 'delivery'
     error.value = requiresChannel.value ? '请选择一至八个渠道' : '最多可选择八个渠道'
     return
   }
   const integers = [draft.fire_after_secs, draft.recover_after_secs, draft.mute_minutes]
   if (integers.some(value => !Number.isInteger(value) || value < 0) ||
     draft.fire_after_secs > 86_400 || draft.recover_after_secs > 86_400 || draft.mute_minutes > 10_080) {
+    tab.value = 'policy'
     error.value = '请填写有效的等待时间和静默时长'
     return
   }
   const validation = policyError(draft.event_type, policy.value)
   if (validation) {
+    tab.value = 'policy'
     error.value = validation
     return
   }
@@ -169,63 +202,78 @@ async function save() {
 </script>
 
 <template>
-  <a-modal :open="true" :title="current ? '编辑告警规则' : '新建告警规则'" :confirm-loading="busy" ok-text="保存规则"
-    :width="600" :style="{ top: 'min(5vh, 28px)' }" :body-style="{ maxHeight: 'calc(90dvh - 128px)', overflowY: 'auto' }"
-    :mask-closable="!busy" @ok="save" @cancel="emit('close')">
+  <BusinessDrawer :title="current ? '编辑告警规则' : '新建告警规则'" :description="current?.name"
+    :width="640" :busy="busy" @close="emit('close')">
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <a-form layout="vertical" :model="draft" @finish="save">
-      <a-form-item label="规则名称" name="name" required><a-input v-model:value="draft.name" :maxlength="120" /></a-form-item>
-      <a-form-item label="告警事件" name="event_type" required>
-        <a-select v-model:value="draft.event_type" :options="permittedEvents" option-filter-prop="label" show-search />
-      </a-form-item>
-      <a-form-item v-if="needsDevice" label="设备范围" name="device" extra="留空时适用于当前账号的所有设备。">
-        <a-select v-model:value="draft.device" :options="deviceOptions" placeholder="所有设备" allow-clear />
-      </a-form-item>
-      <a-form-item v-else-if="mappingScope" :label="mappingScope.name + '范围'" name="mapping"
-        :extra="`留空时覆盖当前空间的所有${mappingScope.name}。${mappingScope.hint}`">
-        <a-select v-model:value="draft.mapping" :options="mappingOptions" :placeholder="'所有' + mappingScope.name"
-          option-filter-prop="label" show-search allow-clear />
-      </a-form-item>
-      <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务 ID" name="job" extra="留空时适用于所有定时任务。">
-        <a-input v-model:value="draft.job" :maxlength="40" />
-      </a-form-item>
-      <a-form-item label="严重级别" name="severity"><a-select v-model:value="draft.severity" :options="severityOptions" /></a-form-item>
-      <a-form-item label="投递渠道" name="channel_ids" :required="requiresChannel"
-        :extra="requiresChannel ? undefined : '留空时，告警仅记录在运维监控中。'">
-        <a-select v-model:value="draft.channel_ids" :options="channelOptions" mode="multiple"
-          :placeholder="requiresChannel ? '选择一至八个渠道' : '可选，最多八个渠道'" />
-      </a-form-item>
-      <a-form-item>
-        <a-button html-type="button" :disabled="!canPreview || busy" :loading="previewBusy" @click="preview">
-          预览消息
-        </a-button>
-        <a-alert v-if="previewError" class="preview" :message="previewError" type="error" show-icon />
-        <div v-if="previews" class="preview" aria-live="polite">
-          <p class="preview-note">基于示例事件和当前部署模板生成，预览时不会发送通知。</p>
-          <section v-for="item in previews" :key="item.kind" class="preview-item">
-            <h4>{{ item.kind === 'email' ? 'SMTP 邮件' : '通用通知' }}</h4>
-            <p><strong>{{ item.title }}</strong></p>
-            <pre>{{ item.body }}</pre>
-          </section>
-        </div>
-      </a-form-item>
-      <div class="times">
-        <a-form-item :label="draft.event_type === 'device_offline' ? '离线后额外等待（秒）' : '触发持续时间（秒）'"
-          name="fire_after_secs" :extra="draft.event_type === 'device_offline' ? offlineConfirmation : '条件连续满足此时长后发送告警。'">
-          <a-input-number v-model:value="draft.fire_after_secs" :min="0" :max="86400" :precision="0" />
-        </a-form-item>
-        <a-form-item label="恢复持续时间（秒）" name="recover_after_secs" extra="恢复条件连续满足此时长后发送恢复通知。">
-          <a-input-number v-model:value="draft.recover_after_secs" :min="0" :max="86400" :precision="0" />
-        </a-form-item>
-      </div>
-      <a-form-item label="静默时长（分钟）" name="mute_minutes" extra="静默期间仍记录告警，设置为 0 可立即解除静默。">
-        <a-input-number v-model:value="draft.mute_minutes" :min="0" :max="10080" :precision="0" />
-      </a-form-item>
-      <RulePolicyFields v-model="policy" :event="draft.event_type" :fire-after="draft.fire_after_secs"
-        :recover-after="draft.recover_after_secs" />
-      <a-form-item label="启用规则" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
+      <a-tabs v-model:active-key="tab">
+        <a-tab-pane key="basic" tab="基本信息">
+          <a-form-item label="规则名称" name="name" required><a-input v-model:value="draft.name" :maxlength="120" /></a-form-item>
+          <a-form-item label="告警事件" name="event_type" required>
+            <a-select v-model:value="draft.event_type" :options="permittedEvents" option-filter-prop="label" show-search />
+          </a-form-item>
+          <a-form-item v-if="needsDevice" label="设备范围" name="device" extra="留空时适用于当前账号的所有设备。">
+            <a-select v-model:value="draft.device" :options="deviceOptions" placeholder="所有设备" allow-clear />
+          </a-form-item>
+          <a-form-item v-else-if="domainEvent" label="业务证书范围" :extra="domainError || '留空时监控当前空间的所有业务证书。'">
+            <a-select v-model:value="draft.certificate" :options="domainOptions" placeholder="所有业务证书"
+              show-search option-filter-prop="label" allow-clear />
+          </a-form-item>
+          <a-form-item v-else-if="mappingScope" :label="mappingScope.name + '范围'" name="mapping"
+            :extra="`留空时覆盖当前空间的所有${mappingScope.name}。${mappingScope.hint}`">
+            <a-select v-model:value="draft.mapping" :options="mappingOptions" :placeholder="'所有' + mappingScope.name"
+              option-filter-prop="label" show-search allow-clear />
+          </a-form-item>
+          <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务 ID" name="job" extra="留空时适用于所有定时任务。">
+            <a-input v-model:value="draft.job" :maxlength="40" />
+          </a-form-item>
+          <a-form-item label="严重级别" name="severity"><a-select v-model:value="draft.severity" :options="severityOptions" /></a-form-item>
+          <a-form-item label="启用规则" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
+        </a-tab-pane>
+        <a-tab-pane key="delivery" tab="投递渠道">
+          <a-form-item label="投递渠道" name="channel_ids" :required="requiresChannel"
+            :extra="requiresChannel ? undefined : '留空时，告警仅记录在运维监控中。'">
+            <a-select v-model:value="draft.channel_ids" :options="channelOptions" mode="multiple"
+              :placeholder="requiresChannel ? '选择一至八个渠道' : '可选，最多八个渠道'" />
+          </a-form-item>
+          <a-form-item>
+            <a-button html-type="button" :disabled="!canPreview || busy" :loading="previewBusy" @click="preview">
+              预览消息
+            </a-button>
+            <a-alert v-if="previewError" class="preview" :message="previewError" type="error" show-icon />
+            <div v-if="previews" class="preview" aria-live="polite">
+              <p class="preview-note">基于示例事件和当前部署模板生成，预览时不会发送通知。</p>
+              <section v-for="item in previews" :key="item.kind" class="preview-item">
+                <h4>{{ item.kind === 'email' ? 'SMTP 邮件' : '通用通知' }}</h4>
+                <p><strong>{{ item.title }}</strong></p>
+                <pre>{{ item.body }}</pre>
+              </section>
+            </div>
+          </a-form-item>
+        </a-tab-pane>
+        <a-tab-pane key="policy" tab="触发与恢复">
+          <div class="times">
+            <a-form-item :label="draft.event_type === 'device_offline' ? '离线后额外等待（秒）' : '触发持续时间（秒）'"
+              name="fire_after_secs" :extra="draft.event_type === 'device_offline' ? offlineConfirmation : '条件连续满足此时长后发送告警。'">
+              <a-input-number v-model:value="draft.fire_after_secs" :min="0" :max="86400" :precision="0" />
+            </a-form-item>
+            <a-form-item label="恢复持续时间（秒）" name="recover_after_secs" extra="恢复条件连续满足此时长后发送恢复通知。">
+              <a-input-number v-model:value="draft.recover_after_secs" :min="0" :max="86400" :precision="0" />
+            </a-form-item>
+          </div>
+          <a-form-item label="静默时长（分钟）" name="mute_minutes" extra="静默期间仍记录告警，设置为 0 可立即解除静默。">
+            <a-input-number v-model:value="draft.mute_minutes" :min="0" :max="10080" :precision="0" />
+          </a-form-item>
+          <RulePolicyFields v-model="policy" :event="draft.event_type" :fire-after="draft.fire_after_secs"
+            :recover-after="draft.recover_after_secs" />
+        </a-tab-pane>
+      </a-tabs>
     </a-form>
-  </a-modal>
+    <template #footer>
+      <a-button :disabled="busy" @click="emit('close')">取消</a-button>
+      <a-button type="primary" :loading="busy" @click="save">保存</a-button>
+    </template>
+  </BusinessDrawer>
 </template>
 
 <style scoped>

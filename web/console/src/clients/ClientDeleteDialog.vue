@@ -2,9 +2,10 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError, api, type Client } from '../api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
 
 const props = defineProps<{ device: Client }>()
-const emit = defineEmits<{ changed: []; close: [] }>()
+const emit = defineEmits<{ changed: []; close: []; deleted: [] }>()
 const scope = new AbortController()
 const deleting = ref(false)
 const error = ref<{ message: string; detail?: string }>()
@@ -22,8 +23,7 @@ async function submit() {
     if (scope.signal.aborted) return
     if (!result.deleted) throw new Error('客户端删除结果未确认')
     message.success('客户端已删除')
-    emit('changed')
-    emit('close')
+    emit('deleted')
   } catch (reason) {
     if (scope.signal.aborted) return
     if (reason instanceof ApiError && reason.status === 409) {
@@ -43,14 +43,17 @@ async function submit() {
 </script>
 
 <template>
-  <a-modal :open="true" :title="`删除客户端 · ${device.label}`" :confirm-loading="deleting"
-    :ok-button-props="{ danger: true }" :cancel-button-props="{ disabled: deleting }" :closable="!deleting"
-    :keyboard="!deleting" :mask-closable="false" ok-text="确认删除" cancel-text="取消"
-    @ok="submit" @cancel="emit('close')">
+  <BusinessDrawer title="删除客户端" :description="device.label" :width="480" :busy="deleting" @close="emit('close')">
+    <template #summary>
+      <span>客户端 ID <code class="device-id">{{ device.id }}</code></span>
+    </template>
     <p>删除后该客户端的接入凭据将失效，在线连接会断开。再次使用时需要重新注册。</p>
-    <p>客户端 ID <code class="device-id">{{ device.id }}</code></p>
     <a-alert v-if="error" :message="error.message" :description="error.detail" type="error" show-icon />
-  </a-modal>
+    <template #footer>
+      <a-button :disabled="deleting" @click="emit('close')">取消</a-button>
+      <a-button type="primary" danger :loading="deleting" @click="submit">确认删除</a-button>
+    </template>
+  </BusinessDrawer>
 </template>
 
 <style scoped>

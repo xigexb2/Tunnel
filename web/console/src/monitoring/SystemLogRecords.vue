@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
+import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import { when } from '../notifications/api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import LogSettingsForm from './LogSettingsForm.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import {
-  clearSystemLogs, getSystemLogs, logLevels, saveLogSettings, type LogLevel, type LogSettings, type SystemLogFilter,
+  clearSystemLogs, getSystemLogs, logLevels, saveLogSettings, type LogLevel, type LogSettings, type SystemLogFilter, type SystemLogRow,
 } from './log-api'
 import './records.css'
 
@@ -17,15 +19,18 @@ const ranges = [
 const tones = { debug: 'info', info: 'ok', warn: 'warn', error: 'danger' }
 const initialFilters = () => ({ range: 3600, from: '', to: '', level: undefined as LogLevel | undefined, component: '', keyword: '' })
 const draft = reactive(initialFilters())
+const applied = shallowRef(initialFilters())
 const result = ref<Awaited<ReturnType<typeof getSystemLogs>>>()
+const details = ref<SystemLogRow>()
 const busy = ref(false)
 const saving = ref(false)
 const clearing = ref(false)
-const settingsOpen = ref(false)
+const runtimeSettings = ref<LogSettings>()
 const active = ref<SystemLogFilter>({})
 const page = ref(1)
 const pageSize = ref(10)
 const error = ref('')
+const settingsError = ref('')
 const notice = ref('')
 const clearTarget = ref<{ filter: SystemLogFilter; total: number }>()
 const lifetime = new AbortController()
@@ -47,6 +52,11 @@ async function load(filter: SystemLogFilter, nextPage = 1, size = pageSize.value
   try {
     const data = await getSystemLogs(filter, nextPage, size, controller.signal)
     if (controller.signal.aborted) return
+    const lastPage = Math.max(1, Math.ceil(data.total / data.page_size))
+    if (data.page > lastPage) {
+      await load(filter, lastPage, size)
+      return
+    }
     active.value = filter
     result.value = data
     page.value = data.page
@@ -61,19 +71,33 @@ async function load(filter: SystemLogFilter, nextPage = 1, size = pageSize.value
   }
 }
 
-function search() {
-  if (saving.value || clearing.value) return
+function resolveFilter(selected: ReturnType<typeof initialFilters>): SystemLogFilter | undefined {
   const now = Math.floor(Date.now() / 1000)
-  const custom = draft.range === 0
-  const from = custom ? (draft.from ? Math.floor(Date.parse(draft.from) / 1000) : undefined) : now - draft.range
-  const to = custom && draft.to ? Math.floor(Date.parse(draft.to) / 1000) : now
-  if (custom && (from === undefined && !draft.to || !Number.isFinite(to)
+  const custom = selected.range === 0
+  const from = custom ? (selected.from ? Math.floor(Date.parse(selected.from) / 1000) : undefined) : now - selected.range
+  const to = custom && selected.to ? Math.floor(Date.parse(selected.to) / 1000) : now
+  if (custom && (from === undefined && !selected.to || !Number.isFinite(to)
     || from !== undefined && (!Number.isFinite(from) || from > to))) {
     error.value = '请选择有效的时间范围。'
     return
   }
+  return { from, to, level: selected.level, component: selected.component.trim() || undefined, keyword: selected.keyword.trim() || undefined }
+}
+
+function search() {
+  if (saving.value || clearing.value) return
+  const selected = { ...draft }
+  const filter = resolveFilter(selected)
+  if (!filter) return
+  applied.value = selected
   notice.value = ''
-  void load({ from, to, level: draft.level, component: draft.component.trim() || undefined, keyword: draft.keyword.trim() || undefined })
+  void load(filter)
+}
+
+function refresh() {
+  if (saving.value || clearing.value) return
+  const filter = resolveFilter(applied.value)
+  if (filter) void load(filter, page.value)
 }
 
 function reset() {
@@ -88,18 +112,27 @@ function changePage(nextPage: number, size: number) {
 async function save(settings: LogSettings) {
   if (!props.canManage || saving.value) return
   saving.value = true
-  error.value = ''
+  settingsError.value = ''
   notice.value = ''
   try {
     const saved = await saveLogSettings(settings, lifetime.signal)
+    if (lifetime.signal.aborted) return
+    runtimeSettings.value = saved
     if (result.value) result.value = { ...result.value, settings: saved }
     notice.value = '日志配置已应用'
     await load(active.value, page.value)
   } catch (reason) {
-    if (!lifetime.signal.aborted) error.value = reason instanceof Error ? reason.message : '无法保存日志配置'
+    if (!lifetime.signal.aborted) settingsError.value = reason instanceof Error ? reason.message : '无法保存日志配置'
   } finally {
     saving.value = false
   }
+}
+
+function openSettings() {
+  if (!result.value) return
+  settingsError.value = ''
+  notice.value = ''
+  runtimeSettings.value = result.value.settings
 }
 
 function confirmClear() {
@@ -143,9 +176,6 @@ onUnmounted(() => {
         <span :class="{ 'log-stats__dropped': result.stats.dropped > 0 }">已丢弃 {{ result.stats.dropped }}</span>
       </div>
     </header>
-    <a-button v-if="canManage && result" class="settings-toggle" :aria-expanded="settingsOpen"
-      @click="settingsOpen = !settingsOpen">{{ settingsOpen ? '收起运行时配置' : '运行时配置' }}</a-button>
-    <LogSettingsForm v-if="canManage && result && settingsOpen" :settings="result.settings" :busy="saving" @apply="save" />
     <form @submit.prevent="search">
       <div class="monitor-records__filters">
         <label>时间范围 <a-select v-model:value="draft.range" aria-label="日志时间范围" :options="ranges" /></label>
@@ -159,28 +189,59 @@ onUnmounted(() => {
       </div>
       <div class="monitor-records__actions">
         <a-button type="primary" html-type="submit" :disabled="saving || clearing" :loading="busy">搜索</a-button>
+        <a-button :disabled="saving || clearing" :loading="busy" @click="refresh">刷新</a-button>
         <a-button :disabled="busy || saving || clearing" @click="reset">重置</a-button>
+        <a-button v-if="canManage && result" @click="openSettings">运行时配置</a-button>
         <a-button v-if="canManage" danger :disabled="!canClear" @click="confirmClear">清理当前筛选结果</a-button>
       </div>
     </form>
     <a-alert v-if="error" class="monitor-records__notice" :message="error" type="error" show-icon />
     <a-alert v-if="notice" class="monitor-records__notice" :message="notice" type="success" show-icon />
     <div class="monitor-records__surface" :aria-busy="busy">
-      <table v-if="result?.items.length" class="monitor-records__table" aria-label="系统日志记录" role="table">
-        <colgroup><col width="155"><col width="75"><col width="150"><col></colgroup>
-        <thead role="rowgroup"><tr role="row"><th scope="col">时间</th><th scope="col">级别</th><th scope="col">组件</th><th scope="col">日志详情</th></tr></thead>
-        <tbody role="rowgroup">
-          <tr v-for="row in result.items" :key="row.id" role="row">
-            <td role="cell" data-label="时间">{{ when(row.occurred_at) }}</td>
-            <td role="cell" data-label="级别"><div><span class="monitor-records__badge" :data-tone="tones[row.level]">{{ levelLabel(row.level) }}</span></div></td>
-            <td role="cell" data-label="组件">{{ row.component }}</td>
-            <td role="cell" data-label="日志详情"><span class="log-message">{{ row.message }}</span></td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-else class="monitor-records__empty" role="status">{{ busy ? '正在读取系统日志…' : error ? '日志读取失败' : '没有符合筛选条件的日志' }}</div>
+      <business-table :data="result?.items ?? []" :loading="busy" :row-config="{ keyField: 'id' }"
+        :empty-text="error ? '日志读取失败' : '没有符合筛选条件的日志'" :first-row="((page) - 1) * (pageSize)">
+        <vxe-column field="message" title="日志" min-width="170" show-overflow />
+        <vxe-column title="时间" min-width="156">
+          <template #default="{ row }">{{ when(row.occurred_at) }}</template>
+        </vxe-column>
+        <vxe-column title="级别" width="90">
+          <template #default="{ row }"><span class="monitor-records__badge" :data-tone="tones[(row as SystemLogRow).level]">{{ levelLabel(row.level) }}</span></template>
+        </vxe-column>
+        <vxe-column field="component" title="组件" min-width="158" show-overflow />
+        <vxe-column title="操作" width="84" fixed="right">
+          <template #default="{ row }"><a-button type="link" @click="details = row">详情</a-button></template>
+        </vxe-column>
+      </business-table>
       <ListPagination :page="page" :page-size="pageSize" :total="result?.total ?? 0" :disabled="busy || clearing || saving" @change="changePage" />
     </div>
+    <BusinessDrawer v-if="details" title="日志详情" :description="details.component" @close="details = undefined">
+      <template #summary>
+        <div class="monitor-records__summary">
+          <span>{{ when(details.occurred_at) }}</span>
+          <span class="monitor-records__badge" :data-tone="tones[details.level]">{{ levelLabel(details.level) }}</span>
+        </div>
+      </template>
+      <a-tabs>
+        <a-tab-pane key="content" tab="日志内容">
+          <pre class="monitor-records__message">{{ details.message }}</pre>
+        </a-tab-pane>
+      </a-tabs>
+    </BusinessDrawer>
+    <BusinessDrawer v-if="canManage && runtimeSettings" title="运行时日志配置" :width="620" :busy="saving" @close="runtimeSettings = undefined">
+      <template #summary>
+        <div class="log-stats">
+          <span v-if="result">已保留 {{ result.stats.stored }} / {{ result.stats.capacity }}</span>
+          <span>当前保留 {{ runtimeSettings.retention_hours }} 小时</span>
+        </div>
+      </template>
+      <a-alert v-if="settingsError" class="monitor-records__notice" :message="settingsError" type="error" show-icon />
+      <a-alert v-if="notice" class="monitor-records__notice" :message="notice" type="success" show-icon />
+      <a-tabs>
+        <a-tab-pane key="settings" tab="采样与保留">
+          <LogSettingsForm :settings="runtimeSettings" :busy="saving" @apply="save" />
+        </a-tab-pane>
+      </a-tabs>
+    </BusinessDrawer>
     <a-modal v-if="canManage && clearTarget" :open="true" title="清理系统日志" ok-text="确认清理"
       :ok-button-props="{ danger: true }" :confirm-loading="clearing" :mask-closable="!clearing"
       @ok="clear" @cancel="!clearing && (clearTarget = undefined)">
@@ -194,6 +255,4 @@ onUnmounted(() => {
 .log-stats { display: flex; flex-wrap: wrap; gap: 6px; color: var(--console-muted); }
 .log-stats span { padding: 3px 8px; border-radius: 6px; background: var(--console-surface-muted); font-size: 12px; }
 .log-stats__dropped { color: var(--console-warning); }
-.settings-toggle { margin-block-end: 12px; }
-.log-message { white-space: pre-wrap; }
 </style>

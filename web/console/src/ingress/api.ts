@@ -15,6 +15,7 @@ export type PortEntry = {
 export type PortResources = {
   required: boolean
   allowed_ranges?: [number, number][]
+  route_ports?: number[]
   entries: PortEntry[]
   groups: PortGroup[]
   providers: { id: string; owner: string; label: string }[]

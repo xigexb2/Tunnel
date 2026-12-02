@@ -3,6 +3,9 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api } from '../api'
 import { credentialApi } from '../accounts/credential-api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import {
   inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationBlocker, seconds, stateColor, stateLabel,
   validVerificationCode, type RotationCapabilities,
@@ -55,6 +58,13 @@ const confirmed = ref(false)
 const error = ref('')
 const actionError = ref('')
 const busy = ref(false)
+const loading = ref(false)
+const keyword = ref('')
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => (state.value?.operations ?? []).filter(row =>
+  matchesKeyword(keyword.value, row.id, row.actor, row.resource, row.action, label(row.resource, row.action),
+    row.status, stateLabel(row.status), row.source, row.source === 'automatic' ? '自动' : '手动',
+    row.expected_generation, row.target_generation, row.result_code, row.result_code ? outcomes[row.result_code] : null)),
+  () => keyword.value)
 const confirmation = computed(() => {
   const operation = selected.value
   if (!operation || operation.existing?.action === 'cancel') return ''
@@ -101,10 +111,11 @@ function currentGeneration(resource: Resource) {
   return state.value?.transport_token?.generation
 }
 
-async function load() {
+async function load(showLoading = true) {
   if (activeRequest || disposed) return
   const request = new AbortController()
   activeRequest = request
+  loading.value = showLoading
   try {
     const next = await api<Status>('/material-rotation', 'GET', undefined, request.signal)
     if (activeRequest !== request) return
@@ -113,7 +124,10 @@ async function load() {
   } catch (reason) {
     if (activeRequest === request) error.value = reason instanceof Error ? reason.message : '无法读取材料轮换状态'
   } finally {
-    if (activeRequest === request) activeRequest = undefined
+    if (activeRequest === request) {
+      loading.value = false
+      activeRequest = undefined
+    }
   }
 }
 
@@ -168,7 +182,7 @@ async function submit() {
 onMounted(() => {
   void load()
   timer = setInterval(() => {
-    if (!busy.value && document.visibilityState === 'visible') void load()
+    if (!busy.value && document.visibilityState === 'visible') void load(false)
   }, 4000)
 })
 onUnmounted(() => {
@@ -244,7 +258,11 @@ onUnmounted(() => {
         <span v-else>等待运维更新外部口令材料及设备配置。</span>
       </a-descriptions-item>
     </a-descriptions>
-    <vxe-table v-if="state" :data="state.operations" :row-config="{ keyField: 'id' }" stripe empty-text="暂无材料轮换记录">
+    <div class="tools">
+      <a-input-search v-model:value="keyword" placeholder="搜索操作、阶段或操作人" aria-label="搜索材料轮换记录" allow-clear />
+      <a-button :loading="loading" :disabled="busy" @click="load()">刷新</a-button>
+    </div>
+    <business-table :data="visibleRows" :row-config="{ keyField: 'id' }" stripe empty-text="暂无匹配的材料轮换记录" :first-row="((page) - 1) * (pageSize)">
       <vxe-column title="操作" min-width="140"><template #default="{ row }">{{ label(row.resource, row.action) }}</template></vxe-column>
       <vxe-column title="触发" width="80"><template #default="{ row }">{{ row.source === 'automatic' ? '自动' : '手动' }}</template></vxe-column>
       <vxe-column title="阶段" min-width="120"><template #default="{ row }"><a-tag :color="stateColor(row.status)">{{ stateLabel(row.status) }}</a-tag></template></vxe-column>
@@ -271,8 +289,10 @@ onUnmounted(() => {
             :disabled="unavailable(row.resource)" @click="openExisting(row, 'retry')">重试</a-button>
         </template>
       </vxe-column>
-    </vxe-table>
-    <a-modal :open="Boolean(detail)" title="材料轮换详情" :footer="null" @cancel="detailId = undefined">
+    </business-table>
+    <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
+    <BusinessDrawer :open="Boolean(detail)" title="材料轮换详情" @close="detailId = undefined">
+      <template #summary><a-tag v-if="detail" :color="stateColor(detail.status)">{{ stateLabel(detail.status) }}</a-tag></template>
       <a-descriptions v-if="detail" :column="1" size="small" bordered>
         <a-descriptions-item label="操作">{{ label(detail.resource, detail.action) }}</a-descriptions-item>
         <a-descriptions-item label="操作 ID"><code>{{ detail.id }}</code></a-descriptions-item>
@@ -283,7 +303,7 @@ onUnmounted(() => {
         <a-descriptions-item label="当前生效代次"><code>{{ currentGeneration(detail.resource) ?? '—' }}</code></a-descriptions-item>
         <a-descriptions-item label="更新时间">{{ seconds(detail.updated_at) }}</a-descriptions-item>
       </a-descriptions>
-    </a-modal>
+    </BusinessDrawer>
     <a-modal :open="canManage && Boolean(selected)" :title="selected ? (selected.existing?.action === 'cancel' ? '取消' : selected.existing?.action === 'retry' ? '重试' : '') + label(selected.resource, selected.action) : ''" ok-text="确认"
       :confirm-loading="busy" :mask-closable="false" :closable="!busy" :keyboard="!busy"
       :ok-button-props="{ disabled: !password || !validVerificationCode(verificationCode)

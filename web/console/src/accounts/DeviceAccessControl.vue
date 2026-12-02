@@ -9,7 +9,7 @@ type Access = { enabled: boolean; revoked: boolean; revision: string }
 const props = defineProps<{ device: Client }>()
 const consoleState = useConsole()
 const canConfigure = computed(() => consoleState.can('clients.configure'))
-const emit = defineEmits<{ close: []; changed: [] }>()
+const emit = defineEmits<{ saving: [value: boolean]; changed: [] }>()
 const request = new AbortController()
 const path = '/clients/' + encodeURIComponent(props.device.id) + '/access'
 const access = ref<Access>()
@@ -26,7 +26,7 @@ async function read() {
     access.value = await api<Access>(path, 'GET', undefined, request.signal)
     conflict.value = false
   } catch (reason) {
-    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '读取设备接入状态失败'
+    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '读取客户端接入状态失败'
   } finally { loading.value = false }
 }
 
@@ -38,33 +38,37 @@ async function toggle() {
     return
   }
   busy.value = true
+  emit('saving', true)
   error.value = ''
   try {
     access.value = await credentialApi<Access>(path, 'PATCH', {
       enabled: !current.enabled, expected_revision: current.revision, password: password.value,
     }, request.signal)
     request.signal.throwIfAborted()
-    message.success(access.value.enabled ? '设备接入已恢复' : '设备接入已暂停')
+    message.success(access.value.enabled ? '客户端接入已恢复' : '客户端接入已暂停')
     emit('changed')
   } catch (reason) {
     if (request.signal.aborted) return
     conflict.value = reason instanceof ApiError && reason.status === 409
-    error.value = conflict.value ? '设备接入状态已变化，请重新读取。'
-      : reason instanceof Error ? reason.message : '更新设备接入状态失败'
+    error.value = conflict.value ? '客户端接入状态已变化，请重新读取。'
+      : reason instanceof Error ? reason.message : '更新客户端接入状态失败'
   } finally {
     password.value = ''
     busy.value = false
+    emit('saving', false)
   }
 }
 
 onMounted(read)
-onUnmounted(() => request.abort())
+onUnmounted(() => {
+  request.abort()
+  password.value = ''
+})
 watch(canConfigure, allowed => { if (!allowed) password.value = '' })
 </script>
 
 <template>
-  <a-modal :open="true" :title="`设备接入 · ${device.label}`" :footer="null" :closable="!busy"
-    :keyboard="!busy" :mask-closable="false" @cancel="!busy && emit('close')">
+  <section aria-label="客户端接入管理">
     <a-alert v-if="error" type="error" :message="error" show-icon />
     <a-spin :spinning="loading">
       <p v-if="access" class="device-access-status">接入状态
@@ -76,12 +80,12 @@ watch(canConfigure, allowed => { if (!allowed) password.value = '' })
           <a-input-password id="device-access-confirm" v-model:value="password" autocomplete="current-password" :disabled="busy || loading" />
         </a-form-item>
         <a-button type="primary" html-type="submit" :danger="access.enabled" :loading="busy" :disabled="conflict || loading">
-          {{ access.enabled ? '暂停设备接入' : '恢复设备接入' }}
+          {{ access.enabled ? '暂停客户端接入' : '恢复客户端接入' }}
         </a-button>
       </a-form>
       <a-button v-if="conflict || (!access && !loading)" :disabled="busy" @click="read">重新读取</a-button>
     </a-spin>
-  </a-modal>
+  </section>
 </template>
 
 <style scoped>

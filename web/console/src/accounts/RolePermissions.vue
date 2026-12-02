@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { Checkbox } from 'ant-design-vue'
+import { Checkbox, TabPane, Tabs } from 'ant-design-vue'
 import { ApiError, api } from '../api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
-import { delegatedRoleOptions, platformRoleLabels, type DelegatedPlatformRole } from './platform-roles'
+import { platformRoleLabels, type DelegatedPlatformRole } from './platform-roles'
 
 type Capability = { key: string; label: string; group: string; page?: string; action?: boolean }
 type RoleGrant = {
@@ -18,8 +19,9 @@ type RolePolicy = { roles: RoleGrant[]; catalog: Capability[] }
 type PermissionSection = { page: Capability; actions: Capability[] }
 
 const policy = shallowRef<RolePolicy>()
-const role = ref<DelegatedPlatformRole>('operator')
-const selectedGroup = ref('')
+const role = ref<DelegatedPlatformRole>()
+const roleKeyword = ref('')
+const selectedGroup = ref<string>()
 const keyword = ref('')
 const draft = shallowRef<Set<string>>(new Set())
 const loading = ref(false)
@@ -33,30 +35,33 @@ const lifecycle = new AbortController()
 const current = computed(() => policy.value?.roles.find(entry => entry.role === role.value))
 const limits = computed(() => new Set(current.value?.max_grants))
 const busy = computed(() => loading.value || saving.value)
-const dirty = computed(() => !sameGrants(current.value?.grants ?? []))
+const dirty = computed(() => Boolean(current.value && !sameGrants(current.value.grants)))
 const atDefaults = computed(() => sameGrants(current.value?.default_grants ?? []))
 const groups = computed(() => {
   const catalog = policy.value?.catalog ?? []
   const sections = new Map<string, PermissionSection>()
-  const result = new Map<string, PermissionSection[]>()
   for (const item of catalog) {
     if (item.action) continue
-    const section = { page: item, actions: [] }
-    sections.set(item.key, section)
-    if (!result.has(item.group)) result.set(item.group, [])
-    result.get(item.group)?.push(section)
+    sections.set(item.key, { page: item, actions: [] })
   }
   for (const item of catalog) {
     if (item.action && item.page) sections.get(item.page)?.actions.push(item)
   }
-  return result
+  return [...sections.values()]
 })
-const activeGroup = computed(() => groups.value.has(selectedGroup.value) ? selectedGroup.value : groups.value.keys().next().value)
-const sections = computed(() => activeGroup.value ? groups.value.get(activeGroup.value) ?? [] : [])
+const groupOptions = computed(() => [...new Set(groups.value.map(section => section.page.group))]
+  .map(value => ({ value, label: value })))
 const { page, pageSize, total, visibleRows, setPage } = useListPage(
-  () => sections.value.filter(section => matchesKeyword(
-    keyword.value, section.page.label, ...section.actions.map(item => item.label))),
-  () => [keyword.value, activeGroup.value, role.value],
+  () => groups.value.filter(({ page, actions }) =>
+    (!selectedGroup.value || page.group === selectedGroup.value)
+    && matchesKeyword(keyword.value, page.key, page.label, page.group, ...actions.flatMap(item => [item.key, item.label]))),
+  () => [keyword.value, selectedGroup.value, role.value],
+)
+const {
+  page: rolePage, pageSize: rolePageSize, total: roleTotal, visibleRows: visibleRoles, setPage: setRolePage,
+} = useListPage(
+  () => (policy.value?.roles ?? []).filter(entry => matchesKeyword(roleKeyword.value, entry.role, platformRoleLabels[entry.role])),
+  () => [roleKeyword.value],
 )
 
 function sameGrants(grants: string[]) {
@@ -78,14 +83,24 @@ function confirmChange() {
   change?.()
 }
 
-function switchRole(next: DelegatedPlatformRole) {
-  if (next === role.value || busy.value) return
+function openRole(next: DelegatedPlatformRole) {
+  if (busy.value) return
+  role.value = next
+  resetDraft(current.value?.grants ?? [])
+  selectedGroup.value = undefined
+  keyword.value = ''
+  conflict.value = false
+  error.value = ''
+  notice.value = ''
+}
+
+function closeRole() {
+  if (busy.value) return
   controlledChange(() => {
-    role.value = next
-    resetDraft(current.value?.grants ?? [])
+    role.value = undefined
+    resetDraft([])
     conflict.value = false
     error.value = ''
-    notice.value = ''
   })
 }
 
@@ -164,61 +179,65 @@ onUnmounted(() => lifecycle.abort())
         <h2 id="role-permissions-title">角色权限</h2>
         <p>管理员拥有全部权限。其他角色可按功能设置页面访问和操作权限。</p>
       </div>
-      <a-button v-if="!policy || conflict" :loading="loading" @click="controlledChange(() => void load())">重新读取</a-button>
+      <a-button :loading="loading" :disabled="saving" @click="controlledChange(() => void load())">刷新</a-button>
     </header>
-    <a-alert v-if="error" :message="error" type="error" show-icon />
-    <a-alert v-if="notice" :message="notice" type="success" show-icon />
-    <a-spin v-if="loading && !policy" />
-    <form v-if="policy && current" class="permissions-form" @submit.prevent="save">
-      <div class="permissions-toolbar">
-        <div class="permissions-role">
-          <label for="role-permissions-select">编辑角色</label>
-          <a-select
-            id="role-permissions-select" :value="role" :options="delegatedRoleOptions"
-            :disabled="busy" @change="switchRole"
-          />
-        </div>
-        <div class="permissions-actions">
-          <a-button html-type="button" :disabled="busy || conflict || atDefaults" @click="restoreDefaults">恢复默认选项</a-button>
-          <a-button type="primary" html-type="submit" :loading="saving" :disabled="!dirty || loading || conflict">
-            保存权限
-          </a-button>
-        </div>
-      </div>
-
-      <div v-if="groups.size > 1" class="permissions-groups" role="group" aria-label="功能分类">
-        <a-button v-for="group in groups.keys()" :key="group" html-type="button"
-          :type="activeGroup === group ? 'primary' : 'default'" :aria-pressed="activeGroup === group"
-          @click="selectedGroup = group">
-          {{ group }}
-        </a-button>
-      </div>
-
-      <div class="tools">
-        <a-input-search v-model:value="keyword" allow-clear aria-label="搜索权限" placeholder="搜索页面或操作权限" />
-      </div>
-      <div class="permissions-sections">
-        <fieldset v-for="section in visibleRows" :key="section.page.key" class="permissions-section">
-          <legend>{{ section.page.label }}</legend>
-          <div class="permissions-view">
-            <Checkbox
-              :checked="draft.has(section.page.key)" :disabled="busy || conflict || !allowed(section.page)"
-              @update:checked="checked => toggle(section.page, checked)">
-              访问页面
-            </Checkbox>
+    <a-alert v-if="error && !current" :message="error" type="error" show-icon />
+    <a-alert v-if="notice && !current" :message="notice" type="success" show-icon />
+    <div>
+      <div class="tools"><a-input-search v-model:value="roleKeyword" allow-clear aria-label="搜索角色" placeholder="搜索角色名称" /></div>
+      <business-table :data="visibleRoles" :loading="loading" :row-config="{ keyField: 'role' }" empty-text="暂无匹配的角色" :first-row="((rolePage) - 1) * (rolePageSize)">
+        <vxe-column title="角色" min-width="140"><template #default="{ row }">{{ platformRoleLabels[row.role as DelegatedPlatformRole] }}</template></vxe-column>
+        <vxe-column title="权限数" width="104"><template #default="{ row }">{{ row.grants.length }}</template></vxe-column>
+        <vxe-column title="操作" width="104"><template #default="{ row }"><a-button type="link" @click="openRole(row.role)">管理</a-button></template></vxe-column>
+      </business-table>
+      <ListPagination :page="rolePage" :page-size="rolePageSize" :total="roleTotal" @change="setRolePage" />
+    </div>
+    <BusinessDrawer v-if="current" :title="platformRoleLabels[current.role]" description="角色权限" :width="880" :busy="busy" @close="closeRole">
+      <template #summary>
+        <a-descriptions :column="1" size="small">
+          <a-descriptions-item label="已授权项">{{ current.grants.length }}</a-descriptions-item>
+          <a-descriptions-item label="权限范围上限">{{ current.max_grants.length }}</a-descriptions-item>
+        </a-descriptions>
+      </template>
+      <a-alert v-if="error" :message="error" type="error" show-icon />
+      <a-alert v-if="notice" :message="notice" type="success" show-icon />
+      <Tabs>
+        <TabPane key="permissions" tab="菜单与操作">
+          <div class="tools">
+            <a-input-search v-model:value="keyword" allow-clear aria-label="搜索权限" placeholder="搜索页面或操作权限" />
+            <a-select v-model:value="selectedGroup" :options="groupOptions" allow-clear aria-label="权限分类" placeholder="全部分类" />
+            <a-button :loading="loading" :disabled="saving" @click="controlledChange(() => void load())">刷新</a-button>
           </div>
-          <div v-if="section.actions.length" class="permissions-items">
-            <Checkbox v-for="item in section.actions" :key="item.key"
-              :checked="draft.has(item.key)" :disabled="busy || conflict || !allowed(item)"
-              @update:checked="checked => toggle(item, checked)">
-              {{ item.label }}
-            </Checkbox>
-          </div>
-        </fieldset>
-      </div>
-      <p v-if="!total" class="compact-empty">暂无匹配的权限</p>
-      <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
-    </form>
+          <business-table :data="visibleRows" :loading="loading" empty-text="暂无匹配的权限" :first-row="((page) - 1) * (pageSize)">
+            <vxe-column field="page.group" title="分类" min-width="118" show-overflow />
+            <vxe-column field="page.label" title="页面" min-width="130" show-overflow />
+            <vxe-column title="页面访问" width="105"><template #default="{ row }">
+              <Checkbox :aria-label="`访问${row.page.label}`"
+                :checked="draft.has(row.page.key)" :disabled="busy || conflict || !allowed(row.page)"
+                @update:checked="checked => toggle(row.page, checked)" />
+            </template></vxe-column>
+            <vxe-column title="允许操作" min-width="260"><template #default="{ row }">
+              <div v-if="row.actions.length" class="permissions-items">
+                <Checkbox v-for="item in row.actions" :key="item.key"
+                  :checked="draft.has(item.key)" :disabled="busy || conflict || !allowed(item)"
+                  @update:checked="checked => toggle(item, checked)">
+                  {{ item.label }}
+                </Checkbox>
+              </div>
+              <span v-else>—</span>
+            </template></vxe-column>
+          </business-table>
+          <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
+        </TabPane>
+      </Tabs>
+      <template #footer>
+        <a-space wrap>
+          <a-button :disabled="busy" @click="closeRole">关闭</a-button>
+          <a-button :disabled="busy || conflict || atDefaults" @click="restoreDefaults">恢复默认选项</a-button>
+          <a-button type="primary" :loading="saving" :disabled="!dirty || loading || conflict" @click="save">保存权限</a-button>
+        </a-space>
+      </template>
+    </BusinessDrawer>
 
     <a-modal :open="Boolean(pendingChange)" title="放弃当前修改？" ok-text="放弃修改" cancel-text="继续编辑"
       :ok-button-props="{ danger: true }" @ok="confirmChange" @cancel="pendingChange = undefined">
@@ -229,40 +248,24 @@ onUnmounted(() => lifecycle.abort())
 
 <style scoped>
 .role-permissions { display: grid; gap: 16px; }
-.permissions-header, .permissions-toolbar, .permissions-role, .permissions-actions, .permissions-groups {
+.permissions-header {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
+  justify-content: space-between;
 }
-.permissions-header, .permissions-toolbar { justify-content: space-between; }
 .permissions-header h2 { margin: 0 0 4px; font-size: 18px; }
 .permissions-header p { margin: 0; color: var(--console-muted); }
-.permissions-role :deep(.ant-select) { min-width: 132px; }
-.permissions-toolbar, .permissions-groups { margin-block-end: 16px; }
-.permissions-sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr)); gap: 12px; }
-.permissions-section {
-  min-inline-size: 0;
-  margin: 0;
-  padding: 12px;
-  background: var(--console-surface-muted);
-  border: 1px solid var(--console-border);
-  border-radius: 10px;
-}
-.permissions-section legend { float: none; width: auto; margin: 0; padding-inline: 4px; color: inherit; font-size: 14px; font-weight: 600; }
 .permissions-items {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 12px;
-  margin-block-start: 8px;
-  padding-block-start: 8px;
-  border-block-start: 1px solid var(--console-border);
+  padding-block: 6px;
+  white-space: normal;
 }
 .permissions-items :deep(.ant-checkbox-wrapper) { margin-inline-start: 0; }
 @media (max-width: 560px) {
-  .permissions-role, .permissions-actions { flex: 1 0 100%; }
-  .permissions-role :deep(.ant-select) { flex: 1; }
-  .permissions-actions > button { flex: 1; }
-  .permissions-section :deep(.ant-checkbox-wrapper) { min-block-size: 36px; align-items: center; }
+  .permissions-items :deep(.ant-checkbox-wrapper) { min-block-size: 36px; align-items: center; }
 }
 </style>

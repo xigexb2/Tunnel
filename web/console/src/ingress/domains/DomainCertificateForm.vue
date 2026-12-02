@@ -1,0 +1,99 @@
+<script setup lang="ts">
+import { ref, watch } from 'vue'
+import { removeDomainCertificate, saveDomainCertificate, type PublicDomain } from '../public-api'
+
+const props = defineProps<{ domain: PublicDomain }>()
+const emit = defineEmits<{ busy: [busy: boolean]; changed: [] }>()
+const certificate = ref('')
+const privateKey = ref('')
+const certificateFile = ref('')
+const privateKeyFile = ref('')
+const busy = ref(false)
+const reading = ref(false)
+const remove = ref(false)
+const error = ref('')
+const maxBytes = 65536
+
+watch(busy, value => emit('busy', value), { flush: 'sync' })
+
+async function loadFile(event: Event, kind: 'certificate' | 'privateKey') {
+  const input = event.currentTarget as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file || reading.value || busy.value) return
+  error.value = ''
+  reading.value = true
+  try {
+    if (file.size > maxBytes) throw new Error('单个 PEM 文件须小于 64 KiB')
+    const content = await file.text()
+    if (kind === 'certificate') {
+      certificate.value = content
+      certificateFile.value = file.name
+    } else {
+      privateKey.value = content
+      privateKeyFile.value = file.name
+    }
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '读取 PEM 文件失败'
+  } finally {
+    input.value = ''
+    reading.value = false
+  }
+}
+
+async function submit() {
+  if (busy.value || reading.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    if (remove.value) {
+      await removeDomainCertificate(props.domain.host)
+    } else {
+      if (!certificate.value.includes('-----BEGIN CERTIFICATE-----') || !/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(privateKey.value)) {
+        throw new Error('请选择 PEM 证书链和对应的私钥文件')
+      }
+      await saveDomainCertificate(props.domain.host, certificate.value, privateKey.value)
+    }
+    certificate.value = ''
+    privateKey.value = ''
+    emit('changed')
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '证书保存失败'
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="certificate-form">
+    <a-alert v-if="error" type="error" show-icon :message="error" />
+    <a-alert v-if="remove" type="warning" show-icon message="移除此域名的业务 TLS 证书？"
+      description="移除后依赖该证书的 WSS 入口无法接收新连接。" />
+    <a-form v-else layout="vertical" @submit="submit">
+      <a-form-item label="证书链（PEM）" html-for="domain-certificate-chain" required>
+        <input id="domain-certificate-chain" type="file" accept=".pem,.crt,.cer,text/plain" :disabled="busy || reading"
+          @change="loadFile($event, 'certificate')" />
+        <p v-if="certificateFile" class="file-name">{{ certificateFile }}</p>
+      </a-form-item>
+      <a-form-item label="证书私钥（PEM）" html-for="domain-certificate-key" required>
+        <input id="domain-certificate-key" type="file" accept=".pem,.key,text/plain" :disabled="busy || reading"
+          @change="loadFile($event, 'privateKey')" />
+        <p v-if="privateKeyFile" class="file-name">{{ privateKeyFile }}</p>
+      </a-form-item>
+      <a-button v-if="domain.certificate" danger type="link" :disabled="busy" @click="remove = true; error = ''">移除当前证书</a-button>
+      <a-space wrap>
+        <a-button type="primary" html-type="submit" :disabled="reading" :loading="busy">上传证书</a-button>
+      </a-space>
+    </a-form>
+    <a-space v-if="remove" wrap>
+      <a-button :disabled="busy" @click="remove = false">返回</a-button>
+      <a-button type="primary" danger :loading="busy" @click="submit">确认移除</a-button>
+    </a-space>
+  </div>
+</template>
+
+<style scoped>
+.certificate-form { display: flex; flex-direction: column; gap: 12px; }
+.file-name { color: var(--console-muted); overflow-wrap: anywhere; font-size: 13px; margin: 4px 0 0; }
+input[type='file'] { width: 100%; }
+</style>

@@ -1,0 +1,141 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { Modal, message, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
+import BusinessDrawer from '../../layout/BusinessDrawer.vue'
+import type { Client } from '../../api'
+import ListPagination from '../../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../../lists/useListPage'
+import { useConsole } from '../../store'
+import RoutePathEditor from './RoutePathEditor.vue'
+import { removeRoutePath, routeEndpoint, routePaths, type RouteIngress, type RoutePath, type RouteTarget } from './route-ingress-api'
+
+const props = defineProps<{ route: RouteIngress; clients: Client[] }>()
+const emit = defineEmits<{ close: [] }>()
+const workspace = useConsole()
+const tab = ref('paths')
+const keyword = ref('')
+const status = ref<'on' | 'off'>()
+const rows = ref<RoutePath[]>([])
+const error = ref('')
+const loading = ref(false)
+const removing = ref(false)
+const reload = ref(0)
+const editor = ref<{ row?: RoutePath }>()
+const clientsById = computed(() => new Map(props.clients.map(client => [client.id, client.label])))
+const statuses = [{ value: 'on', label: '已启用' }, { value: 'off', label: '已停用' }]
+const endpoint = computed(() => routeEndpoint(props.route))
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => rows.value.filter(row =>
+  (!status.value || row.enabled === (status.value === 'on')) &&
+  matchesKeyword(keyword.value, row.label, row.path, endpoint.value + row.path,
+    ...row.targets.flatMap(target => [target.protocol, target.target, clientsById.value.get(target.provider)]))),
+  () => [keyword.value, status.value, props.route.id],
+)
+
+watch([() => props.route.id, reload], async ([id], _, cleanup) => {
+  const request = new AbortController()
+  cleanup(() => request.abort())
+  loading.value = true
+  error.value = ''
+  try {
+    const result = await routePaths(id, request.signal)
+    if (!request.signal.aborted) rows.value = result
+  } catch (reason) {
+    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '路径列表加载失败'
+  } finally {
+    if (!request.signal.aborted) loading.value = false
+  }
+}, { immediate: true })
+
+function targetText(row: RouteTarget) {
+  return row.protocol.toUpperCase() + ' · ' + row.target + ' · ' + (clientsById.value.get(row.provider) ?? row.provider)
+}
+
+function confirmRemoval(row: RoutePath) {
+  if (!workspace.can('mappings.delete') || removing.value) return
+  Modal.confirm({
+    title: '删除路径 ' + row.path,
+    content: '此路径下的所有目标也会删除，现有连接将关闭。',
+    okText: '删除', okType: 'danger', cancelText: '取消',
+    onOk: async () => {
+      removing.value = true
+      error.value = ''
+      try {
+        await removeRoutePath(props.route.id, row)
+        reload.value += 1
+        message.success('路径已删除')
+      } catch (reason) {
+        message.error(reason instanceof Error ? reason.message : '路径删除失败')
+      } finally {
+        removing.value = false
+      }
+    },
+  })
+}
+
+function saved() {
+  editor.value = undefined
+  reload.value += 1
+  message.success('路径已保存')
+}
+</script>
+
+<template>
+  <BusinessDrawer :title="route.label" :description="endpoint" :width="860" @close="emit('close')">
+    <template #summary>
+      <a-space wrap>
+        <a-tag>{{ route.kind.toUpperCase() }}</a-tag>
+        <span>外部端口 {{ route.port }}</span>
+        <span v-if="!loading && !error">{{ rows.length }} 条路径</span>
+      </a-space>
+    </template>
+    <a-tabs v-model:active-key="tab">
+      <a-tab-pane key="paths" tab="URL 路径">
+        <a-alert v-if="error" type="error" show-icon :message="error" />
+        <div class="tools path-tools">
+          <a-input-search v-model:value="keyword" aria-label="搜索 URL 路径" placeholder="搜索路径、名称、目标或客户端" allow-clear />
+          <a-select v-model:value="status" aria-label="按路径状态筛选" placeholder="全部状态" :options="statuses" allow-clear />
+          <a-button :loading="loading" @click="reload += 1">刷新</a-button>
+          <a-button v-if="workspace.can('mappings.create')" type="primary" @click="editor = {}">添加 URL 路径</a-button>
+        </div>
+        <business-table :data="visibleRows" :loading="loading" stripe empty-text="暂无 URL 路径" :first-row="(page - 1) * pageSize">
+          <vxe-column title="名称" field="label" min-width="100" show-overflow />
+          <vxe-column title="路径" field="path" min-width="140" show-overflow />
+          <vxe-column title="目标" min-width="220">
+            <template #default="{ row }">
+              <ul class="target-list">
+                <li v-for="target in row.targets" :key="targetText(target)">{{ targetText(target) }}</li>
+              </ul>
+            </template>
+          </vxe-column>
+          <vxe-column title="状态" width="92"><template #default="{ row }">
+            <a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
+          </template></vxe-column>
+          <vxe-column v-if="workspace.can('mappings.edit') || workspace.can('mappings.delete')" title="操作" width="130">
+            <template #default="{ row }">
+              <a-button v-if="workspace.can('mappings.edit')" size="small" type="link" @click="editor = { row }">编辑</a-button>
+              <a-button v-if="workspace.can('mappings.delete')" size="small" type="link" danger @click="confirmRemoval(row)">删除</a-button>
+            </template>
+          </vxe-column>
+        </business-table>
+        <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
+      </a-tab-pane>
+      <a-tab-pane key="entry" tab="入口信息">
+        <dl class="compact-card__facts route-entry-details">
+          <div><dt>域名</dt><dd>{{ route.host }}</dd></div>
+          <div><dt>协议</dt><dd>{{ route.kind.toUpperCase() }}</dd></div>
+          <div><dt>外部端口</dt><dd>{{ route.port }}</dd></div>
+          <div><dt>连接地址</dt><dd><code>{{ endpoint }}</code></dd></div>
+        </dl>
+      </a-tab-pane>
+    </a-tabs>
+    <RoutePathEditor v-if="editor && workspace.can(editor.row ? 'mappings.edit' : 'mappings.create')"
+      :key="editor.row?.id ?? 'new'" :route="route" :path="editor.row" :clients="clients"
+      @changed="saved" @close="editor = undefined" />
+  </BusinessDrawer>
+</template>
+
+<style scoped>
+.route-entry-details { margin-block: 12px; }
+.path-tools { margin-block: 12px; }
+.target-list { margin: 4px 0; padding-inline-start: 18px; overflow-wrap: anywhere; white-space: normal; }
+</style>

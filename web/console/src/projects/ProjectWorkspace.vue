@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Popconfirm } from 'ant-design-vue'
+import { Popconfirm, TabPane as ATabPane, Tabs as ATabs } from 'ant-design-vue'
 import { api, type Project } from '../api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
 
 type Access = 'viewer' | 'editor'
@@ -28,6 +31,18 @@ const services = ref<Service[]>([])
 const issued = ref('')
 const roles = [{ value: 'viewer', label: '只读' }, { value: 'editor', label: '编辑' }]
 const roleName = { viewer: '只读', editor: '编辑', owner: '所有者' }
+const memberSearch = ref('')
+const memberFilter = ref<Member['role']>()
+const serviceSearch = ref('')
+const serviceFilter = ref<Service['role']>()
+const memberRoles = [...roles, { value: 'owner', label: '所有者' }]
+const memberPage = useListPage(() => members.value.filter(row =>
+  (!memberFilter.value || row.role === memberFilter.value) && matchesKeyword(memberSearch.value, row.username, row.role, roleName[row.role])),
+  () => [memberSearch.value, memberFilter.value, props.current])
+const servicePage = useListPage(() => services.value.filter(row =>
+  (!serviceFilter.value || row.role === serviceFilter.value) && matchesKeyword(serviceSearch.value, row.name, row.id,
+    row.role, roleName[row.role], row.revoked ? '已撤销' : '有效')),
+  () => [serviceSearch.value, serviceFilter.value, props.current])
 
 function endpoint(resource: string) {
   return `/projects/${project.value?.id}/${resource}`
@@ -129,16 +144,19 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
     <a-select id="workspace-project-select" :value="current ?? ''" :options="options" class="project-select" @change="select" />
     <a-button v-if="canCreate || canManage" type="text" @click="manage">管理项目</a-button>
   </div>
-  <a-modal :open="show" :title="canManage ? `${project?.name} · 项目管理` : '项目管理'" :footer="null" :closable="!busy" :mask-closable="false" :keyboard="!busy" @cancel="close">
+  <BusinessDrawer :open="show" title="项目管理" :busy="busy" @close="close">
+    <template #summary>
+      <p v-if="canManage">{{ project?.name }} · {{ roleName.owner }}</p>
+      <a-form v-if="canCreate" layout="inline" class="project-form" @finish="create">
+        <a-form-item label="项目名称" html-for="workspace-project-name">
+          <a-input id="workspace-project-name" v-model:value="teamName" :maxlength="80" />
+        </a-form-item>
+        <a-button html-type="submit" :disabled="!teamName.trim() || busy">创建项目</a-button>
+      </a-form>
+    </template>
     <a-alert v-if="error" :message="error" type="error" show-icon />
-    <a-form v-if="canCreate" layout="inline" class="project-form" @finish="create">
-      <a-form-item label="项目名称" html-for="workspace-project-name">
-        <a-input id="workspace-project-name" v-model:value="teamName" :maxlength="80" />
-      </a-form-item>
-      <a-button html-type="submit" :disabled="!teamName.trim() || busy">创建项目</a-button>
-    </a-form>
-    <template v-if="canManage">
-      <h3>项目成员</h3>
+    <a-tabs v-if="canManage">
+      <a-tab-pane key="members" tab="项目成员">
       <a-form layout="inline" class="project-form" @finish="saveMember(username, memberRole)">
         <a-form-item label="已有账号" html-for="workspace-member-name">
           <a-input id="workspace-member-name" v-model:value="username" :maxlength="40" />
@@ -146,15 +164,28 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
         <a-form-item><a-select v-model:value="memberRole" aria-label="成员权限" :options="roles" class="role" /></a-form-item>
         <a-button html-type="submit" :disabled="!username.trim() || busy">保存成员</a-button>
       </a-form>
-      <ul class="project-list">
-        <li v-for="member in members" :key="member.username">
-          <span>{{ member.username }} · {{ roleName[member.role] }}</span>
-          <Popconfirm v-if="member.role !== 'owner'" title="移除后该成员无法继续访问项目。" ok-text="移除" cancel-text="取消" @confirm="saveMember(member.username, null)">
-            <a-button type="link" danger :disabled="busy">移除成员</a-button>
-          </Popconfirm>
-        </li>
-      </ul>
-      <h3>服务账号</h3>
+      <div class="tools">
+        <a-input-search v-model:value="memberSearch" placeholder="搜索账号或角色" aria-label="搜索项目成员" allow-clear />
+        <a-select v-model:value="memberFilter" :options="memberRoles" placeholder="全部角色" aria-label="筛选成员角色" allow-clear />
+        <a-button :loading="busy" @click="perform(refresh)">刷新</a-button>
+      </div>
+      <business-table :data="memberPage.visibleRows.value" :row-config="{ keyField: 'username' }" stripe empty-text="暂无匹配的项目成员" :first-row="((memberPage.page.value) - 1) * (memberPage.pageSize.value)">
+        <vxe-column field="username" title="账号" min-width="145" show-overflow />
+        <vxe-column title="角色" min-width="100">
+          <template #default="{ row }">{{ roleName[row.role as Member['role']] }}</template>
+        </vxe-column>
+        <vxe-column title="操作" width="128">
+          <template #default="{ row }">
+            <Popconfirm v-if="row.role !== 'owner'" title="移除后该成员无法继续访问项目。" ok-text="移除" cancel-text="取消" @confirm="saveMember(row.username, null)">
+              <a-button type="link" danger :disabled="busy">移除成员</a-button>
+            </Popconfirm>
+          </template>
+        </vxe-column>
+      </business-table>
+      <ListPagination :page="memberPage.page.value" :page-size="memberPage.pageSize.value"
+        :total="memberPage.total.value" @change="memberPage.setPage" />
+      </a-tab-pane>
+      <a-tab-pane key="services" tab="服务账号">
       <a-form layout="inline" class="project-form" @finish="createService">
         <a-form-item label="凭据名称" html-for="workspace-service-name">
           <a-input id="workspace-service-name" v-model:value="serviceName" :maxlength="80" />
@@ -165,16 +196,32 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
       <a-form-item v-if="issued" label="服务凭据只显示一次" html-for="workspace-token">
         <a-input id="workspace-token" :value="issued" readonly />
       </a-form-item>
-      <ul class="project-list">
-        <li v-for="service in services" :key="service.id">
-          <span>{{ service.name }} · {{ roleName[service.role] }}<template v-if="service.revoked"> · 已撤销</template></span>
-          <Popconfirm v-if="!service.revoked" title="撤销后该凭据立即失效。" ok-text="撤销" cancel-text="取消" @confirm="revoke(service)">
-            <a-button type="link" danger :disabled="busy">撤销凭据</a-button>
-          </Popconfirm>
-        </li>
-      </ul>
-    </template>
-  </a-modal>
+      <div class="tools">
+        <a-input-search v-model:value="serviceSearch" placeholder="搜索名称、角色或状态" aria-label="搜索服务账号" allow-clear />
+        <a-select v-model:value="serviceFilter" :options="roles" placeholder="全部角色" aria-label="筛选服务账号角色" allow-clear />
+        <a-button :loading="busy" @click="perform(refresh)">刷新</a-button>
+      </div>
+      <business-table :data="servicePage.visibleRows.value" :row-config="{ keyField: 'id' }" stripe empty-text="暂无匹配的服务账号" :first-row="((servicePage.page.value) - 1) * (servicePage.pageSize.value)">
+        <vxe-column field="name" title="名称" min-width="145" show-overflow />
+        <vxe-column title="角色" min-width="86">
+          <template #default="{ row }">{{ roleName[row.role as Service['role']] }}</template>
+        </vxe-column>
+        <vxe-column title="状态" min-width="90">
+          <template #default="{ row }">{{ row.revoked ? '已撤销' : '有效' }}</template>
+        </vxe-column>
+        <vxe-column title="操作" width="128">
+          <template #default="{ row }">
+            <Popconfirm v-if="!row.revoked" title="撤销后该凭据立即失效。" ok-text="撤销" cancel-text="取消" @confirm="revoke(row)">
+              <a-button type="link" danger :disabled="busy">撤销凭据</a-button>
+            </Popconfirm>
+          </template>
+        </vxe-column>
+      </business-table>
+      <ListPagination :page="servicePage.page.value" :page-size="servicePage.pageSize.value"
+        :total="servicePage.total.value" @change="servicePage.setPage" />
+      </a-tab-pane>
+    </a-tabs>
+  </BusinessDrawer>
 </template>
 
 <style scoped>
@@ -183,8 +230,6 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
 .project-select { min-width: 112px; max-width: 195px; }
 .project-form { margin: 8px 0; row-gap: 8px; }
 .role { width: 75px; }
-.project-list { margin: 8px 0 16px; padding: 0; list-style: none; }
-.project-list li { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
 @media (max-width: 900px) {
   .project-workspace > .ant-btn { min-height: 44px; }
   .project-select { height: 44px; }

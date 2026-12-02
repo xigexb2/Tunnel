@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useCompactContent } from '../layout/useCompactContent'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { TabPane, Tabs } from 'ant-design-vue'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import ListCursorPagination from '../lists/ListCursorPagination.vue'
 import { listPageSizes, matchesKeyword } from '../lists/useListPage'
 import { auditPage, dateTime, type AuditCategory, type AuditCursor, type AuditPage, type AuditRow } from './api'
 
-const compact = useCompactContent()
 const categories = [
   { label: '登录记录', value: 'login' },
   { label: '设备连接', value: 'connection' },
@@ -41,7 +42,6 @@ const displayed = ref<AuditCategory>('login')
 const keyword = ref('')
 const activeKeyword = ref('')
 const pageSize = ref<number>(listPageSizes[0])
-const sizes = listPageSizes.map(value => ({ value, label: value + ' 条/页' }))
 const page = ref<AuditPage>()
 const cursors = ref<(AuditCursor | undefined)[]>([undefined])
 const index = ref(0)
@@ -49,15 +49,20 @@ const busy = ref(false)
 const error = ref('')
 const details = ref<AuditRow>()
 const hasContext = computed(() => displayed.value === 'connection')
+const lifecycle = new AbortController()
 
-async function load(category = selected.value, target = 0, cursor?: AuditCursor, size = pageSize.value, query = keyword.value.trim()) {
+async function load(category: AuditCategory, target: number, cursor: AuditCursor | undefined, size: number, query: string) {
   if (busy.value) return
   busy.value = true
   error.value = ''
   try {
     const codes = query ? [...new Set([...Object.entries(actionNames), ...Object.entries(reasons)]
       .filter(([, label]) => matchesKeyword(query, label)).map(([code]) => code))] : []
-    const result = await auditPage(category, size, query, codes, cursor)
+    let result = await auditPage(category, size, query, codes, cursor, lifecycle.signal)
+    if (target > 0 && !result.rows.length) {
+      result = await auditPage(category, size, query, codes, undefined, lifecycle.signal)
+      target = 0
+    }
     if (!target) cursors.value = [undefined]
     else cursors.value[target] = cursor
     page.value = result
@@ -66,19 +71,41 @@ async function load(category = selected.value, target = 0, cursor?: AuditCursor,
     pageSize.value = size
     index.value = target
   } catch (reason) {
-    selected.value = displayed.value
-    error.value = reason instanceof Error ? reason.message : '审计记录查询失败'
+    if (!lifecycle.signal.aborted) {
+      selected.value = displayed.value
+      error.value = reason instanceof Error ? reason.message : '审计记录查询失败'
+    }
   } finally {
     busy.value = false
   }
 }
 
-function next() {
-  const last = page.value?.rows.at(-1)
-  if (last) void load(displayed.value, index.value + 1, { before: last.happened_at, cursor: last.id }, pageSize.value, activeKeyword.value)
+function search() {
+  void load(selected.value, 0, undefined, pageSize.value, keyword.value.trim())
 }
 
-onMounted(() => load())
+function refresh() {
+  void load(displayed.value, index.value, cursors.value[index.value], pageSize.value, activeKeyword.value)
+}
+
+function resize(size: number) {
+  void load(displayed.value, 0, undefined, size, activeKeyword.value)
+}
+
+function move(direction: -1 | 1) {
+  const target = index.value + direction
+  if (direction < 0 && target >= 0) {
+    void load(displayed.value, target, cursors.value[target], pageSize.value, activeKeyword.value)
+    return
+  }
+  const last = page.value?.rows.at(-1)
+  if (direction > 0 && last && page.value?.has_more) {
+    void load(displayed.value, target, { before: last.happened_at, cursor: last.id }, pageSize.value, activeKeyword.value)
+  }
+}
+
+onMounted(search)
+onUnmounted(() => lifecycle.abort())
 </script>
 
 <template>
@@ -86,30 +113,12 @@ onMounted(() => load())
     <a-alert v-if="error" :message="error" show-icon type="error" />
     <div class="toolbar">
       <a-input-search v-model:value="keyword" aria-label="搜索审计记录" placeholder="搜索账号、对象、来源或结果" :maxlength="96"
-        allow-clear :disabled="busy" @search="load()" />
-      <a-select v-model:value="selected" aria-label="审计类别" :options="categories" :disabled="busy" @change="load()" />
-      <a-button :loading="busy" @click="load()">刷新</a-button>
+        allow-clear :disabled="busy" @search="search" />
+      <a-select v-model:value="selected" aria-label="审计类别" :options="categories" :disabled="busy" @change="search" />
+      <a-button :loading="busy" @click="refresh">刷新</a-button>
     </div>
-    <template v-if="compact">
-      <a-spin v-if="busy && !page" />
-      <ul v-else-if="page?.rows.length" class="compact-list">
-        <li v-for="row in page.rows" :key="row.id" class="compact-card">
-          <h2 class="compact-card__title">{{ actionNames[row.action] ?? row.action }}</h2>
-          <p class="compact-card__description">{{ dateTime(row.happened_at) }}</p>
-          <dl class="compact-card__facts">
-            <div><dt>账号</dt><dd>{{ row.owner || '—' }}</dd></div>
-            <div><dt>对象</dt><dd>{{ row.subject || '—' }}</dd></div>
-            <div><dt>来源</dt><dd>{{ row.source_addr || '—' }}</dd></div>
-            <div><dt>结果</dt><dd>{{ reasons[row.reason] ?? row.reason }}</dd></div>
-          </dl>
-          <div class="compact-card__actions">
-            <a-button type="link" @click="details = row">查看详情</a-button>
-          </div>
-        </li>
-      </ul>
-      <p v-else class="compact-empty">暂无审计记录</p>
-    </template>
-    <vxe-table v-else :data="page?.rows ?? []" :loading="busy" :row-config="{ keyField: 'id' }" empty-text="暂无审计记录">
+    <business-table :data="page?.rows ?? []" :loading="busy" :row-config="{ keyField: 'id' }"
+      empty-text="暂无审计记录" :first-row="index * pageSize">
       <vxe-column title="时间" min-width="180"><template #default="{ row }">{{ dateTime(row.happened_at) }}</template></vxe-column>
       <vxe-column field="owner" title="账号" min-width="102" show-overflow />
       <vxe-column title="动作" min-width="112"><template #default="{ row }">{{ actionNames[row.action] ?? row.action }}</template></vxe-column>
@@ -117,25 +126,33 @@ onMounted(() => load())
       <vxe-column field="source_addr" title="来源" min-width="140" show-overflow />
       <vxe-column title="结果" min-width="130" show-overflow><template #default="{ row }">{{ reasons[row.reason] ?? row.reason }}</template></vxe-column>
       <vxe-column title="明细" width="76"><template #default="{ row }"><a-button type="link" @click="details = row">查看</a-button></template></vxe-column>
-    </vxe-table>
-    <a-space class="pager" wrap>
-      <a-select :value="pageSize" :options="sizes" aria-label="每页条数" :disabled="busy"
-        @change="(size: unknown) => load(displayed, 0, undefined, Number(size), activeKeyword)" />
-      <a-button :disabled="busy || index === 0" @click="load(displayed, index - 1, cursors[index - 1], pageSize, activeKeyword)">上一页</a-button>
-      <span role="status">第 {{ index + 1 }} 页</span>
-      <a-button :disabled="busy || !page?.has_more" @click="next">下一页</a-button>
-    </a-space>
-    <a-modal :open="Boolean(details)" title="审计详情" :footer="null" @cancel="details = undefined">
-      <a-descriptions v-if="details" :column="1" size="small" bordered>
-        <a-descriptions-item label="时间">{{ dateTime(details.happened_at) }}</a-descriptions-item>
-        <a-descriptions-item label="账号">{{ details.owner || '—' }}</a-descriptions-item>
-        <a-descriptions-item label="对象">{{ details.subject || '—' }}</a-descriptions-item>
-        <a-descriptions-item label="来源">{{ details.source_addr || '—' }}</a-descriptions-item>
-        <a-descriptions-item label="结果">{{ reasons[details.reason] ?? details.reason }}</a-descriptions-item>
-        <a-descriptions-item v-if="hasContext" label="连接代次">{{ details.generation || '—' }}</a-descriptions-item>
-        <a-descriptions-item v-if="hasContext" label="协议版本">{{ details.protocol_version || '—' }}</a-descriptions-item>
-      </a-descriptions>
-    </a-modal>
+    </business-table>
+    <ListCursorPagination :page="index + 1" :page-size="pageSize" :count="page?.rows.length ?? 0"
+      :has-next="Boolean(page?.has_more)" :disabled="busy" @move="move" @resize="resize" />
+    <BusinessDrawer v-if="details" :title="actionNames[details.action] ?? details.action" description="审计详情" @close="details = undefined">
+      <template #summary>
+        <a-descriptions :column="1" size="small">
+          <a-descriptions-item label="时间">{{ dateTime(details.happened_at) }}</a-descriptions-item>
+          <a-descriptions-item label="结果">{{ reasons[details.reason] ?? details.reason }}</a-descriptions-item>
+        </a-descriptions>
+      </template>
+      <Tabs>
+        <TabPane key="event" tab="事件信息">
+          <a-descriptions :column="1" size="small" bordered>
+            <a-descriptions-item label="审计 ID">{{ details.id }}</a-descriptions-item>
+            <a-descriptions-item label="账号">{{ details.owner || '—' }}</a-descriptions-item>
+            <a-descriptions-item label="对象">{{ details.subject || '—' }}</a-descriptions-item>
+            <a-descriptions-item label="来源">{{ details.source_addr || '—' }}</a-descriptions-item>
+          </a-descriptions>
+        </TabPane>
+        <TabPane v-if="hasContext" key="connection" tab="连接信息">
+          <a-descriptions :column="1" size="small" bordered>
+            <a-descriptions-item label="连接代次">{{ details.generation || '—' }}</a-descriptions-item>
+            <a-descriptions-item label="协议版本">{{ details.protocol_version || '—' }}</a-descriptions-item>
+          </a-descriptions>
+        </TabPane>
+      </Tabs>
+    </BusinessDrawer>
   </section>
 </template>
 
@@ -143,7 +160,6 @@ onMounted(() => load())
 .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block-end: 14px; }
 .toolbar .ant-select { flex: 1 1 160px; max-inline-size: 240px; min-inline-size: 0; }
 .toolbar .ant-input-search { flex: 1 1 228px; max-inline-size: 320px; min-inline-size: 0; }
-.pager { margin-top: 14px; }
 .ant-alert { margin-bottom: 12px; }
 :deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; }
 </style>

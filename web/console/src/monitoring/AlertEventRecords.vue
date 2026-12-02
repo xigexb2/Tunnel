@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import { eventLabels, phaseLabels, severityOptions, when } from '../notifications/api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
-import { alertEvents, type AlertEventSeverity, type AlertEventStatus } from './alert-api'
+import { alertEvents, type AlertEvent, type AlertEventSeverity, type AlertEventStatus } from './alert-api'
 import './records.css'
 
 const props = defineProps<{ revision?: number }>()
@@ -21,6 +23,7 @@ const since = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
 const result = ref<Awaited<ReturnType<typeof alertEvents>>>()
+const details = ref<AlertEvent>()
 const busy = ref(false)
 const error = ref('')
 let request: AbortController | undefined
@@ -32,6 +35,18 @@ function duration(seconds: number | null) {
   return Math.floor(seconds / 3600) + ' 小时 ' + Math.floor(seconds % 3600 / 60) + ' 分'
 }
 
+function severityLabel(value: AlertEventSeverity) {
+  return severityOptions.find(option => option.value === value)?.label ?? value
+}
+
+function statusLabel(value: AlertEventStatus) {
+  return statuses.find(option => option.value === value)?.label ?? phaseLabels[value] ?? value
+}
+
+function eventLabel(row: AlertEvent) {
+  return row.rule_name || eventLabels[row.event_type] || row.event_type
+}
+
 async function load(nextPage: number, size: number) {
   request?.abort()
   const controller = new AbortController()
@@ -39,12 +54,17 @@ async function load(nextPage: number, size: number) {
   busy.value = true
   error.value = ''
   try {
-    const data = await alertEvents({ since: since.value, severity: severity.value, status: status.value, keyword: keyword.value || undefined }, nextPage, size, controller.signal)
-    if (!controller.signal.aborted) {
-      result.value = data
-      page.value = data.page
-      pageSize.value = data.page_size
+    const filter = { since: since.value, severity: severity.value, status: status.value, keyword: keyword.value || undefined }
+    const data = await alertEvents(filter, nextPage, size, controller.signal)
+    if (controller.signal.aborted) return
+    const lastPage = Math.max(1, Math.ceil(data.total / data.page_size))
+    if (data.page > lastPage) {
+      await load(lastPage, size)
+      return
     }
+    result.value = data
+    page.value = data.page
+    pageSize.value = data.page_size
   } catch (reason) {
     if (!controller.signal.aborted) {
       error.value = reason instanceof Error ? reason.message : '无法读取告警事件'
@@ -55,22 +75,23 @@ async function load(nextPage: number, size: number) {
   }
 }
 
-function refresh() {
+function refresh(nextPage = page.value) {
   since.value = Math.floor(Date.now() / 1000) - range.value
-  void load(1, pageSize.value)
+  void load(nextPage, pageSize.value)
 }
 
 function changePage(nextPage: number, size: number) {
   void load(size === pageSize.value ? nextPage : 1, size)
 }
 
-watch([range, severity, status, () => props.revision], refresh)
+watch([range, severity, status], () => refresh(1))
+watch(() => props.revision, () => refresh())
 
 function search() {
   keyword.value = keywordDraft.value.trim()
-  refresh()
+  refresh(1)
 }
-onMounted(refresh)
+onMounted(() => refresh())
 onUnmounted(() => request?.abort())
 </script>
 
@@ -81,7 +102,7 @@ onUnmounted(() => request?.abort())
         <h2 id="monitor-alert-events">告警事件</h2>
         <p>网关运行告警的触发及恢复记录</p>
       </div>
-      <a-button :loading="busy" @click="refresh">刷新</a-button>
+      <a-button :loading="busy" @click="refresh()">刷新</a-button>
     </header>
     <form class="monitor-records__filters" @submit.prevent="search">
       <label>时间范围 <a-select v-model:value="range" aria-label="告警时间范围" :options="ranges" /></label>
@@ -93,32 +114,53 @@ onUnmounted(() => request?.abort())
     </form>
     <a-alert v-if="error" class="monitor-records__notice" type="error" show-icon :message="error" />
     <div class="monitor-records__surface" :aria-busy="busy">
-      <table v-if="result?.events.length" class="monitor-records__table" aria-label="告警事件记录" role="table">
-        <colgroup><col width="150"><col width="90"><col width="88"><col><col width="130"></colgroup>
-        <thead role="rowgroup"><tr role="row">
-          <th scope="col">时间</th><th scope="col">级别</th><th scope="col">状态</th><th scope="col">告警详情</th><th scope="col">持续时长</th>
-        </tr></thead>
-        <tbody role="rowgroup">
-          <tr v-for="event in result.events" :key="event.id" role="row">
-            <td role="cell" data-label="时间">{{ when(event.occurred_at) }}</td>
-            <td role="cell" data-label="级别"><div><span class="monitor-records__badge" :data-tone="severityTones[event.severity]">
-              {{ severityOptions.find(option => option.value === event.severity)?.label ?? event.severity }}
-            </span></div></td>
-            <td role="cell" data-label="状态"><div><span class="monitor-records__badge" :data-tone="event.status === 'resolved' ? 'ok' : 'warn'">
-              {{ statuses.find(option => option.value === event.status)?.label ?? phaseLabels[event.status] ?? event.status }}
-            </span></div></td>
-            <td role="cell" data-label="告警详情"><div>
-              <strong>{{ event.title }}</strong>
-              <p>{{ event.rule_name || eventLabels[event.event_type] }}{{ event.resource ? ' · ' + event.resource : '' }}</p>
-              <p v-if="event.body">{{ event.body }}</p>
-            </div></td>
-            <td role="cell" data-label="持续时长">{{ duration(event.duration_secs) }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-else class="monitor-records__empty" role="status">{{ busy ? '正在读取告警事件…' : error ? '告警事件读取失败' : '没有符合筛选条件的告警事件' }}</div>
+      <business-table :data="result?.events ?? []" :loading="busy" :row-config="{ keyField: 'id' }"
+        :empty-text="error ? '告警事件读取失败' : '没有符合筛选条件的告警事件'" :first-row="((page) - 1) * (pageSize)">
+        <vxe-column title="告警" field="title" min-width="165" show-overflow />
+        <vxe-column title="时间" min-width="150">
+          <template #default="{ row }">{{ when(row.occurred_at) }}</template>
+        </vxe-column>
+        <vxe-column title="级别" width="96">
+          <template #default="{ row }"><span class="monitor-records__badge" :data-tone="severityTones[(row as AlertEvent).severity]">{{ severityLabel(row.severity) }}</span></template>
+        </vxe-column>
+        <vxe-column title="状态" width="96">
+          <template #default="{ row }"><span class="monitor-records__badge" :data-tone="row.status === 'resolved' ? 'ok' : 'warn'">{{ statusLabel(row.status) }}</span></template>
+        </vxe-column>
+        <vxe-column title="持续时长" min-width="108">
+          <template #default="{ row }">{{ duration(row.duration_secs) }}</template>
+        </vxe-column>
+        <vxe-column title="操作" width="84" fixed="right">
+          <template #default="{ row }"><a-button type="link" @click="details = row">详情</a-button></template>
+        </vxe-column>
+      </business-table>
       <ListPagination :page="page" :page-size="pageSize" :total="result?.total ?? 0" :disabled="busy" @change="changePage" />
     </div>
+    <BusinessDrawer v-if="details" :title="details.title" description="告警事件" @close="details = undefined">
+      <template #summary>
+        <div class="monitor-records__summary">
+          <span>{{ when(details.occurred_at) }}</span>
+          <span class="monitor-records__badge" :data-tone="severityTones[details.severity]">{{ severityLabel(details.severity) }}</span>
+          <span class="monitor-records__badge" :data-tone="details.status === 'resolved' ? 'ok' : 'warn'">{{ statusLabel(details.status) }}</span>
+        </div>
+      </template>
+      <a-tabs>
+        <a-tab-pane key="content" tab="告警详情">
+          <dl class="monitor-records__facts">
+            <div><dt>规则</dt><dd>{{ eventLabel(details) }}</dd></div>
+            <div><dt>事件</dt><dd>{{ eventLabels[details.event_type] ?? details.event_type }}</dd></div>
+            <div><dt>资源</dt><dd>{{ details.resource || '—' }}</dd></div>
+          </dl>
+          <pre class="monitor-records__message">{{ details.body || '暂无补充详情' }}</pre>
+        </a-tab-pane>
+        <a-tab-pane key="time" tab="时间信息">
+          <dl class="monitor-records__facts">
+            <div><dt>触发时间</dt><dd>{{ when(details.active_since) }}</dd></div>
+            <div><dt>记录时间</dt><dd>{{ when(details.occurred_at) }}</dd></div>
+            <div><dt>持续时长</dt><dd>{{ duration(details.duration_secs) }}</dd></div>
+          </dl>
+        </a-tab-pane>
+      </a-tabs>
+    </BusinessDrawer>
   </section>
 </template>
 

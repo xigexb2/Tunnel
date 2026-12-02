@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import { api, type Client, type Mapping } from '../api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import RuleEditor from '../notifications/RuleEditor.vue'
-import { eventLabels, type Channel, type Rule } from '../notifications/api'
+import { eventLabels, type Channel, type EventKind, type Rule } from '../notifications/api'
 import { runtimeEvents } from './alert-api'
 import './records.css'
 
@@ -20,13 +22,18 @@ const removal = ref<Rule>()
 const removing = ref(false)
 const lifetime = new AbortController()
 const keyword = ref('')
+const event = ref<EventKind>()
 const status = ref<'enabled' | 'disabled'>()
 const statuses = [{ value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }]
+const eventOptions = runtimeEvents.map(value => ({ value, label: eventLabels[value] }))
+const eventLabel = (value: EventKind) => eventLabels[value] ?? value
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => configured.value.filter(rule =>
   runtimeEvents.includes(rule.event_type) &&
+  (!event.value || rule.event_type === event.value) &&
   (status.value === undefined || rule.enabled === (status.value === 'enabled')) &&
-  matchesKeyword(keyword.value, rule.name, rule.id, rule.event_type, eventLabels[rule.event_type], rule.enabled ? '已启用' : '已停用'),
-), () => [keyword.value, status.value])
+  matchesKeyword(keyword.value, rule.name, rule.id, rule.event_type, eventLabel(rule.event_type), rule.resource,
+    rule.severity, rule.enabled ? '已启用' : '已停用'),
+), () => [keyword.value, event.value, status.value])
 
 async function load() {
   if (busy.value) return
@@ -75,35 +82,43 @@ onUnmounted(() => lifetime.abort())
 </script>
 
 <template>
-  <a-modal :open="true" title="运维告警规则" :width="680" :footer="null"
-    :style="{ top: 'min(5vh, 28px)' }" :body-style="{ maxHeight: 'calc(90dvh - 112px)', overflowY: 'auto' }"
-    :mask-closable="draft === undefined && !removal" :keyboard="draft === undefined && !removal"
-    @cancel="draft === undefined && !removal && emit('close')">
-    <div class="rule-actions">
-      <a-button type="primary" :disabled="!loaded || busy || !isAdmin" @click="draft = null">新建规则</a-button>
-      <a-button :loading="busy" @click="load">刷新</a-button>
-    </div>
+  <BusinessDrawer title="运维告警规则" description="管理网关运行指标的告警规则" :width="840"
+    :busy="draft !== undefined || Boolean(removal)" @close="emit('close')">
     <a-alert v-if="error" class="monitor-records__notice" type="error" show-icon :message="error" />
-    <div class="monitor-records__filters rule-filters">
-      <label>关键词 <a-input v-model:value="keyword" allow-clear placeholder="搜索规则名称或事件" /></label>
-      <label>状态 <a-select v-model:value="status" aria-label="规则状态" :options="statuses" allow-clear placeholder="全部状态" /></label>
-    </div>
-    <ul v-if="visibleRows.length" class="rule-rows">
-      <li v-for="row in visibleRows" :key="row.id" class="rule-row">
-        <div>
-          <strong>{{ row.name }}</strong>
-          <p>{{ eventLabels[row.event_type] }}</p>
-          <p v-if="row.policy?.metric">触发阈值 {{ row.policy.metric.trigger }} · 恢复阈值 {{ row.policy.metric.recovery }}</p>
+    <a-tabs>
+      <a-tab-pane key="rules" tab="规则列表">
+        <div class="monitor-records__actions">
+          <a-button v-if="isAdmin" type="primary" :disabled="!loaded || busy" @click="draft = null">新建规则</a-button>
+          <a-button :loading="busy" @click="load">刷新</a-button>
         </div>
-        <a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
-        <div v-if="isAdmin" class="rule-actions">
-          <a-button size="small" @click="draft = row">编辑</a-button>
-          <a-button size="small" danger @click="removal = row">删除</a-button>
+        <div class="monitor-records__filters">
+          <label>关键词 <a-input v-model:value="keyword" allow-clear placeholder="搜索名称、事件或资源" /></label>
+          <label>事件 <a-select v-model:value="event" :options="eventOptions" allow-clear placeholder="全部事件" /></label>
+          <label>状态 <a-select v-model:value="status" :options="statuses" allow-clear placeholder="全部状态" /></label>
         </div>
-      </li>
-    </ul>
-    <p v-else-if="loaded" class="monitor-records__empty">没有符合筛选条件的运维告警规则</p>
-    <ListPagination :page="page" :page-size="pageSize" :total="total" :disabled="busy" @change="setPage" />
+        <business-table :data="visibleRows" :loading="busy" :row-config="{ keyField: 'id' }" empty-text="没有符合筛选条件的规则" :first-row="((page) - 1) * (pageSize)">
+          <vxe-column field="name" title="名称" min-width="138" show-overflow />
+          <vxe-column title="事件" min-width="145" show-overflow>
+            <template #default="{ row }">{{ eventLabel(row.event_type) }}</template>
+          </vxe-column>
+          <vxe-column title="阈值" min-width="144">
+            <template #default="{ row }">
+              {{ row.policy?.metric ? `触发 ${row.policy.metric.trigger} · 恢复 ${row.policy.metric.recovery}` : '—' }}
+            </template>
+          </vxe-column>
+          <vxe-column title="状态" width="90">
+            <template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template>
+          </vxe-column>
+          <vxe-column v-if="isAdmin" title="操作" width="126" fixed="right">
+            <template #default="{ row }">
+              <a-button type="link" @click="draft = row">编辑</a-button>
+              <a-button type="link" danger @click="removal = row">删除</a-button>
+            </template>
+          </vxe-column>
+        </business-table>
+        <ListPagination :page="page" :page-size="pageSize" :total="total" :disabled="busy" @change="setPage" />
+      </a-tab-pane>
+    </a-tabs>
     <RuleEditor v-if="draft !== undefined" :existing="draft" :channels="channelRows" :devices="devices"
       :mappings="mappings" :is-admin="isAdmin" :event-types="runtimeEvents" initial-event="gateway_cpu_usage"
       @close="draft = undefined" @saved="saved" />
@@ -112,28 +127,5 @@ onUnmounted(() => lifetime.abort())
       <p>删除「{{ removal.name }}」后将停止评估该规则。</p>
       <a-alert v-if="error" :message="error" type="error" show-icon />
     </a-modal>
-  </a-modal>
+  </BusinessDrawer>
 </template>
-
-<style scoped>
-.rule-rows { padding: 0; list-style: none; display: grid; gap: 8px; margin: 12px 0 0; }
-.rule-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 8px;
-  border: 1px solid var(--console-border);
-  border-radius: 10px;
-  background: var(--console-surface-muted);
-  padding: 12px;
-  overflow-wrap: anywhere;
-}
-.rule-row p { margin: 4px 0 0; color: var(--console-muted); }
-.rule-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.rule-filters { margin-block-start: 12px; }
-@media (max-width: 540px) {
-  .rule-row { grid-template-columns: minmax(0, 1fr) auto; }
-  .rule-row .rule-actions { grid-column: 1 / -1; }
-  .rule-row .rule-actions .ant-btn { min-height: 36px; }
-}
-</style>

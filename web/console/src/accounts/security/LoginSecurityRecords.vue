@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { message } from 'ant-design-vue'
+import { message, TabPane, Tabs } from 'ant-design-vue'
+import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import ListPagination from '../../lists/ListPagination.vue'
 import { listPageSizes } from '../../lists/useListPage'
-import { clearLoginRecords, listLoginRecords, saveLoginBan, type LoginBan, type RecordType, type SecurityPage } from './api'
+import { clearLoginRecords, listLoginRecords, saveLoginBan, type LoginAttempt, type LoginBan, type RecordType, type SecurityPage } from './api'
 
 const props = defineProps<{ type: RecordType }>()
 const bans = computed(() => props.type === 'bans')
@@ -18,6 +19,7 @@ const draftIp = ref('')
 const filterIp = ref('')
 const deletion = ref<{ ip?: string }>()
 const editor = ref<'new' | 'edit'>()
+const selected = ref<LoginAttempt | LoginBan>()
 const dialogError = ref('')
 const form = reactive({ ip: '', duration: 30 as number | null, unit: 86400, until: '', mode: 'duration' as 'duration' | 'date' })
 const units = [{ value: 60, label: '分钟' }, { value: 3600, label: '小时' }, { value: 86400, label: '天' }]
@@ -69,6 +71,21 @@ function openDeletion(ip?: string) {
   deletion.value = { ip }
 }
 
+function openRecord(row: LoginAttempt | LoginBan) {
+  dialogError.value = ''
+  selected.value = row
+}
+
+function closeDrawer() {
+  if (mutating.value) return
+  editor.value = undefined
+  selected.value = undefined
+}
+
+function editSelected() {
+  if (selected.value && 'locked_at' in selected.value) openEditor(selected.value)
+}
+
 async function mutate(operation: () => Promise<unknown>, feedback: string) {
   if (mutating.value) return
   mutating.value = true
@@ -77,6 +94,7 @@ async function mutate(operation: () => Promise<unknown>, feedback: string) {
     await operation()
     deletion.value = undefined
     editor.value = undefined
+    selected.value = undefined
     message.success(feedback)
     await load()
   } catch (reason) {
@@ -127,28 +145,22 @@ onUnmounted(() => {
       </div>
     </div>
     <a-alert v-if="error" :message="error" type="error" show-icon />
-    <a-spin v-if="loading && !result" />
-    <ul v-else-if="result?.items.length" class="compact-list">
-      <li v-for="row in result.items" :key="row.ip" class="compact-card record-row">
-        <div class="record-data">
-          <h3 class="compact-card__title mono">{{ row.ip }}</h3>
-          <dl class="compact-card__facts">
-            <template v-if="'failures' in row">
-              <div><dt>失败次数</dt><dd>{{ row.failures }}</dd></div>
-              <div><dt>最近失败</dt><dd>{{ dateText(row.last_failed_at) }}</dd></div>
-            </template>
-            <div v-else><dt>封禁时间</dt><dd>{{ dateText(row.locked_at) }}</dd></div>
-            <div><dt>{{ bans ? '封禁到期' : '记录到期' }}</dt><dd>{{ dateText(row.expires_at) }}</dd></div>
-          </dl>
-        </div>
-        <div class="compact-card__actions record-row-actions">
-          <a-button v-if="bans" type="link" size="small" @click="openEditor(row)">修改到期时间</a-button>
-          <a-button type="link" size="small" danger @click="openDeletion(row.ip)">{{ action }}</a-button>
-        </div>
-      </li>
-    </ul>
-    <p v-else-if="result" class="compact-empty">{{ bans ? '暂无封禁 IP' : '暂无登录失败记录' }}</p>
-    <ListPagination v-if="result" :page="result.page" :page-size="result.page_size" :total="result.total" @change="load" />
+    <business-table :data="result?.items ?? []" :loading="loading" :row-config="{ keyField: 'ip' }"
+      :empty-text="bans ? '暂无封禁 IP' : '暂无登录失败记录'" :first-row="((result?.page ?? 1) - 1) * (result?.page_size ?? 10)">
+      <vxe-column field="ip" title="IP 地址" min-width="170" show-overflow />
+      <vxe-column v-if="!bans" field="failures" title="失败次数" width="100" />
+      <vxe-column :title="bans ? '封禁时间' : '最近失败'" min-width="174"><template #default="{ row }">
+        {{ dateText(bans ? row.locked_at : row.last_failed_at) }}
+      </template></vxe-column>
+      <vxe-column :title="bans ? '封禁到期' : '记录到期'" min-width="174"><template #default="{ row }">
+        {{ dateText(row.expires_at) }}
+      </template></vxe-column>
+      <vxe-column title="操作" width="145"><template #default="{ row }">
+        <a-button type="link" size="small" @click="openRecord(row)">查看</a-button>
+        <a-button type="link" size="small" danger @click="openDeletion(row.ip)">{{ action }}</a-button>
+      </template></vxe-column>
+    </business-table>
+    <ListPagination v-if="result" :page="result.page" :page-size="result.page_size" :total="result.total" :disabled="loading || mutating" @change="load" />
   </section>
 
   <a-modal :open="!!deletion" :title="deletion?.ip ? `${action} ${deletion.ip}` : bulkAction"
@@ -160,29 +172,53 @@ onUnmounted(() => {
     <p v-else>{{ bans ? '解除所有 IP 的封禁，包括当前筛选未显示的记录？' : '清空所有 IP 的连续失败记录，包括当前筛选未显示的记录？' }}</p>
   </a-modal>
 
-  <a-modal :open="!!editor" :title="editor === 'edit' ? '修改封禁时间' : '手动封禁 IP'" :confirm-loading="mutating"
-    :closable="!mutating" :keyboard="!mutating" :mask-closable="false" ok-text="保存"
-    @cancel="!mutating && (editor = undefined)" @ok="applyBan">
+  <BusinessDrawer v-if="editor || selected" :title="selected?.ip ?? '手动封禁 IP'"
+    :description="title" :busy="mutating" @close="closeDrawer">
+    <template v-if="selected" #summary>
+      <a-descriptions :column="1" size="small">
+        <a-descriptions-item :label="bans ? '封禁到期' : '记录到期'">{{ dateText(selected.expires_at) }}</a-descriptions-item>
+      </a-descriptions>
+    </template>
     <a-alert v-if="dialogError" :message="dialogError" type="error" show-icon />
-    <a-form :model="form" layout="vertical" @finish="applyBan">
-      <a-form-item label="IP 地址" html-for="login-ban-ip" required>
-        <a-input id="login-ban-ip" v-model:value="form.ip" :maxlength="45" :disabled="mutating || editor === 'edit'" />
-      </a-form-item>
-      <a-form-item label="时间设置" html-for="login-ban-mode">
-        <a-select id="login-ban-mode" v-model:value="form.mode" :disabled="mutating"
-          :options="[{ value: 'duration', label: '从现在起指定时长' }, { value: 'date', label: '指定到期时间' }]" />
-      </a-form-item>
-      <a-form-item v-if="form.mode === 'duration'" label="封禁时长" html-for="login-ban-duration" required>
-        <div class="duration-controls">
-          <a-input-number id="login-ban-duration" v-model:value="form.duration" :disabled="mutating" :min="1" :precision="0" />
-          <a-select v-model:value="form.unit" aria-label="时长单位" :options="units" :disabled="mutating" />
-        </div>
-      </a-form-item>
-      <a-form-item v-else label="到期时间（本地时区）" html-for="login-ban-until" required>
-        <a-input id="login-ban-until" v-model:value="form.until" type="datetime-local" step="1" :disabled="mutating" />
-      </a-form-item>
-    </a-form>
-  </a-modal>
+    <Tabs :active-key="editor ? 'edit' : 'record'">
+      <TabPane v-if="selected && !editor" key="record" tab="记录详情">
+        <a-descriptions :column="1" size="small" bordered>
+          <template v-if="'failures' in selected">
+            <a-descriptions-item label="失败次数">{{ selected.failures }}</a-descriptions-item>
+            <a-descriptions-item label="最近失败">{{ dateText(selected.last_failed_at) }}</a-descriptions-item>
+          </template>
+          <a-descriptions-item v-else label="封禁时间">{{ dateText(selected.locked_at) }}</a-descriptions-item>
+        </a-descriptions>
+      </TabPane>
+      <TabPane v-if="editor" key="edit" tab="封禁配置">
+        <a-form :model="form" layout="vertical" @finish="applyBan">
+          <a-form-item label="IP 地址" html-for="login-ban-ip" required>
+            <a-input id="login-ban-ip" v-model:value="form.ip" :maxlength="45" :disabled="mutating || editor === 'edit'" />
+          </a-form-item>
+          <a-form-item label="时间设置" html-for="login-ban-mode">
+            <a-select id="login-ban-mode" v-model:value="form.mode" :disabled="mutating"
+              :options="[{ value: 'duration', label: '从现在起指定时长' }, { value: 'date', label: '指定到期时间' }]" />
+          </a-form-item>
+          <a-form-item v-if="form.mode === 'duration'" label="封禁时长" html-for="login-ban-duration" required>
+            <div class="duration-controls">
+              <a-input-number id="login-ban-duration" v-model:value="form.duration" :disabled="mutating" :min="1" :precision="0" />
+              <a-select v-model:value="form.unit" aria-label="时长单位" :options="units" :disabled="mutating" />
+            </div>
+          </a-form-item>
+          <a-form-item v-else label="到期时间（本地时区）" html-for="login-ban-until" required>
+            <a-input id="login-ban-until" v-model:value="form.until" type="datetime-local" step="1" :disabled="mutating" />
+          </a-form-item>
+        </a-form>
+      </TabPane>
+    </Tabs>
+    <template #footer>
+      <a-space wrap>
+        <a-button :disabled="mutating" @click="closeDrawer">{{ editor ? '取消' : '关闭' }}</a-button>
+        <a-button v-if="editor" type="primary" :loading="mutating" @click="applyBan">保存</a-button>
+        <a-button v-else-if="bans" type="primary" @click="editSelected">修改到期时间</a-button>
+      </a-space>
+    </template>
+  </BusinessDrawer>
 </template>
 
 <style scoped>
@@ -191,15 +227,11 @@ onUnmounted(() => {
 .record-toolbar .record-filter { display: flex; flex: 1 1 225px; gap: 8px; max-inline-size: 340px; }
 .record-filter :deep(.ant-input-affix-wrapper) { min-inline-size: 0; }
 .record-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.record-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; align-items: center; }
-.record-row .record-row-actions { margin: 0; padding: 0; border: 0; }
 .duration-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 96px); gap: 8px; }
 .duration-controls :deep(.ant-input-number) { width: 100%; }
 @container (max-width: 530px) {
   .record-toolbar .record-filter { max-inline-size: none; flex-basis: 100%; }
   .record-actions { flex: 1; }
   .record-actions > button { flex: 1; }
-  .record-row { grid-template-columns: minmax(0, 1fr); }
-  .record-row .record-row-actions { padding-block-start: 6px; border-block-start: 1px solid var(--console-border); }
 }
 </style>

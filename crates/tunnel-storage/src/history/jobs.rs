@@ -31,6 +31,22 @@ pub struct JobRun {
     pub result_text: String,
 }
 
+pub struct JobRunFilter<'a> {
+    pub job_id: Option<&'a str>,
+    pub trigger_type: Option<&'a str>,
+    pub status: Option<&'a str>,
+    pub keyword: Option<&'a str>,
+    pub keyword_codes: &'a [&'a str],
+}
+
+#[derive(Serialize)]
+pub struct JobRunPage {
+    pub items: Vec<JobRun>,
+    pub total: i64,
+    pub page: i64,
+    pub page_size: i64,
+}
+
 native_rows!(OperationJob {
     id: text,
     cron: text,
@@ -205,14 +221,74 @@ impl Database {
         Ok(())
     }
 
-    pub async fn job_runs(&self, limit: i64) -> Result<Vec<JobRun>> {
-        Ok(native_read!(self, pool, {
-            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
-                "SELECT * FROM operation_job_runs ORDER BY started_at DESC,id DESC LIMIT ?",
-            )))
-            .bind(limit)
-            .fetch_all(pool)
-            .await?
-        }))
+    pub async fn job_runs(
+        &self,
+        filter: JobRunFilter<'_>,
+        page: i64,
+        page_size: i64,
+    ) -> Result<JobRunPage> {
+        let mut predicate = String::from(" FROM operation_job_runs WHERE 1=1");
+        let mut values = Vec::new();
+        for (field, value) in [
+            ("job_id", filter.job_id),
+            ("trigger_type", filter.trigger_type),
+            ("status", filter.status),
+        ] {
+            if let Some(value) = value {
+                predicate.push_str(&format!(" AND {field}=?"));
+                values.push(value);
+            }
+        }
+        let pattern = filter.keyword.map(crate::repository::keyword_pattern);
+        if let Some(pattern) = pattern.as_deref() {
+            predicate.push_str(" AND (");
+            for (index, field) in ["id", "job_id", "trigger_type", "status", "result_text"]
+                .iter()
+                .enumerate()
+            {
+                if index != 0 {
+                    predicate.push_str(" OR ");
+                }
+                predicate.push_str(&format!("LOWER({field}) LIKE ? ESCAPE '!'"));
+                values.push(pattern);
+            }
+            if !filter.keyword_codes.is_empty() {
+                let parameters = vec!["?"; filter.keyword_codes.len()].join(",");
+                for field in ["job_id", "trigger_type", "status"] {
+                    predicate.push_str(&format!(" OR {field} IN ({parameters})"));
+                    values.extend_from_slice(filter.keyword_codes);
+                }
+            }
+            predicate.push(')');
+        }
+        let count_type = if matches!(self.backend, Backend::Mysql) {
+            "SIGNED"
+        } else {
+            "BIGINT"
+        };
+        let count = format!("SELECT CAST(COUNT(*) AS {count_type}){predicate}");
+        let rows = format!("SELECT *{predicate} ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?");
+        let count = self.adapt_sql(&count);
+        let rows = self.adapt_sql(&rows);
+        let (total, items) = native_read!(self, pool, {
+            let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*count));
+            let mut rows = sqlx::query_as(sqlx::AssertSqlSafe(&*rows));
+            for value in values {
+                count = count.bind(value);
+                rows = rows.bind(value);
+            }
+            tokio::try_join!(
+                count.fetch_one(pool),
+                rows.bind(page_size)
+                    .bind((page - 1) * page_size)
+                    .fetch_all(pool),
+            )?
+        });
+        Ok(JobRunPage {
+            items,
+            total,
+            page,
+            page_size,
+        })
     }
 }

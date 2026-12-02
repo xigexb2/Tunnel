@@ -3,8 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { Checkbox, Modal, message } from 'ant-design-vue'
 import { api, type Account } from '../api'
 import { getPorts, type PortGroup, type PortGroupDraft, type PortResources } from './api'
-import { useCompactContent } from '../layout/useCompactContent'
-import PortEntriesCards from './PortEntriesCards.vue'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import PortGroupList from './PortGroupList.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { maxBatchPorts, parsePorts } from './ports-input'
@@ -12,7 +11,6 @@ import { useConsole } from '../store'
 
 const props = defineProps<{ accounts: Account[]; nativeEnabled: boolean }>()
 const consoleState = useConsole()
-const compact = useCompactContent()
 const canManage = computed(() => consoleState.can('ports.manage'))
 const resources = ref<PortResources>()
 const busy = ref(false)
@@ -39,11 +37,17 @@ const draft = reactive<PortGroupDraft>({ name: '', enabled: true, scope: 'global
 const scopeOptions = [
   { value: 'global', label: '所有账号' },
   { value: 'account', label: '指定账号' },
-  { value: 'provider', label: '指定提供端设备' },
+  { value: 'provider', label: '指定提供端客户端' },
 ]
 const groupOptions = computed(() => resources.value?.groups.map(row => ({ value: row.id, label: row.name })) ?? [])
 const allowedPorts = computed(() => resources.value?.allowed_ranges?.map(([first, last]) =>
   first === last ? String(first) : `${first}–${last}`).join('、'))
+const routePorts = computed(() => new Set(resources.value?.route_ports ?? []))
+const supported = computed(() => props.nativeEnabled || routePorts.value.size > 0)
+const portHelp = computed(() => [
+  allowedPorts.value ? '原生穿透端口 ' + allowedPorts.value : undefined,
+  routePorts.value.size ? '路由穿透专用端口 ' + [...routePorts.value].join('、') : undefined,
+].filter(Boolean).join('。'))
 const assignees = computed(() => draft.scope === 'account'
   ? props.accounts.map(row => ({ value: row.username, label: row.username }))
   : resources.value?.providers.map(row => ({ value: row.id, label: `${row.label}（${row.owner}）` })) ?? [])
@@ -189,8 +193,9 @@ function saveBatch() {
     const ports = adding ? parsePorts(batchText.value) : selected.value
     if (!ports.length) throw new Error('请选择端口')
     const ranges = resources.value?.allowed_ranges
-    const invalid = adding && ranges?.length ? ports.find(port => !ranges.some(([first, last]) => first <= port && port <= last)) : undefined
-    if (invalid !== undefined) throw new Error(`端口 ${invalid} 超出允许范围（${allowedPorts.value}）`)
+    const invalid = adding && ranges ? ports.find(port =>
+      !routePorts.value.has(port) && !ranges.some(([first, last]) => first <= port && port <= last)) : undefined
+    if (invalid !== undefined) throw new Error(`端口 ${invalid} 不在当前允许登记的范围内`)
     await api('/port-resources/entries', adding ? 'POST' : 'PATCH', { ports, group_id: batchGroup.value })
     entriesDialog.value = null
     selected.value = []
@@ -239,18 +244,18 @@ function scopeLabel(row: PortGroup) {
 <template>
   <div class="resource-stack">
     <a-alert v-if="readyError" :message="readyError" type="error" show-icon />
-    <a-alert v-if="!nativeEnabled" message="服务端未开启原生端口入口" type="info" show-icon />
+    <a-alert v-if="resources && !supported" message="服务端尚未配置可用端口入口" type="info" show-icon />
     <section class="table-panel">
       <div class="resource-toolbar">
         <h2>端口池</h2>
         <a-space wrap>
           <a-tag v-if="resources" color="blue">映射需使用已登记端口</a-tag>
           <a-button :loading="busy" @click="run(() => refresh())">刷新</a-button>
-          <a-button v-if="canManage" type="primary" :disabled="busy || !resources || !nativeEnabled || !groupOptions.length" @click="openBatch('add')">添加端口</a-button>
+          <a-button v-if="canManage" type="primary" :disabled="busy || !resources || !supported || !groupOptions.length" @click="openBatch('add')">添加端口</a-button>
         </a-space>
       </div>
       <p v-if="resources && !groupOptions.length" class="port-hint">请先新建端口组，再添加端口。</p>
-      <p v-else-if="resources && !nativeEnabled" class="port-hint">服务端尚未启用原生端口入口。</p>
+
       <div class="resource-toolbar resource-filters">
         <div class="port-search">
           <a-input-search v-model:value="filter" aria-label="搜索端口" placeholder="搜索端口号或端口组"
@@ -271,21 +276,23 @@ function scopeLabel(row: PortGroup) {
           <a-button size="small" type="link" :disabled="busy" @click="selected = []">清除选择</a-button>
         </a-space>
       </div>
-      <PortEntriesCards v-if="compact" :rows="pageRows" :busy="busy" :can-manage="canManage"
-        :selected="selectedSet" :page-selection="pageSelection" :all-selected="allPageSelected"
-        @select-port="selectPort" @select-page="selectPage" />
-      <vxe-table v-else :data="pageRows" :loading="busy" :row-config="{ keyField: 'port' }" empty-text="暂无匹配的端口">
-        <vxe-column v-if="canManage" title="选择" width="66">
-          <template #header>
-            <Checkbox aria-label="选择当前页全部端口" :checked="allPageSelected" :disabled="busy || !pageRows.length"
-              :indeterminate="pageSelection > 0 && !allPageSelected" @update:checked="selectPage(Boolean($event))" />
-          </template>
-          <template #default="{ row }">
-            <Checkbox :aria-label="`选择端口 ${row.port}`" :checked="selectedSet.has(row.port)" :disabled="busy"
-              @update:checked="selectPort(row.port, Boolean($event))" />
-          </template>
-        </vxe-column>
-        <vxe-column field="port" title="端口" width="94" />
+      <business-table :data="pageRows" :loading="busy" :row-config="{ keyField: 'port' }" empty-text="暂无匹配的端口"
+        custom-selection :first-row="(page - 1) * pageSize">
+        <template #selection>
+          <vxe-column v-if="canManage" title="选择" width="66">
+            <template #header>
+              <Checkbox aria-label="选择当前页全部端口" :checked="allPageSelected" :disabled="busy || !pageRows.length"
+                :indeterminate="pageSelection > 0 && !allPageSelected" @update:checked="selectPage(Boolean($event))" />
+            </template>
+            <template #default="{ row }">
+              <Checkbox :aria-label="`选择端口 ${row.port}`" :checked="selectedSet.has(row.port)" :disabled="busy"
+                @update:checked="selectPort(row.port, Boolean($event))" />
+            </template>
+          </vxe-column>
+        </template>
+        <vxe-column title="端口" width="144"><template #default="{ row }">
+          <span>{{ row.port }}</span> <a-tag v-if="routePorts.has(row.port)" color="blue">路由专用</a-tag>
+        </template></vxe-column>
         <vxe-column field="group_name" title="端口组" min-width="130" />
         <vxe-column title="状态" width="105">
           <template #default="{ row }">
@@ -303,15 +310,15 @@ function scopeLabel(row: PortGroup) {
             <span v-else>空闲</span>
           </template>
         </vxe-column>
-      </vxe-table>
+      </business-table>
       <ListPagination :page="page" :page-size="pageSize" :total="resources?.total ?? 0" :disabled="busy" @change="changePage" />
     </section>
     <PortGroupList :rows="resources?.groups ?? []" :busy="busy" :ready="!!resources" :can-manage="canManage"
-      :scope-label="scopeLabel" @edit="openGroup" @remove="removeGroup" />
-    <a-modal :open="canManage && groupDialog" :title="groupId ? '编辑端口组' : '新建端口组'" ok-text="保存" :confirm-loading="busy"
-      :mask-closable="!busy" :closable="!busy" :cancel-button-props="{ disabled: busy }" @cancel="groupDialog = false" @ok="saveGroup">
+      :scope-label="scopeLabel" @edit="openGroup" @remove="removeGroup" @refresh="run(() => refresh())" />
+    <BusinessDrawer :open="canManage && groupDialog" :title="groupId ? '编辑端口组' : '新建端口组'"
+      :busy="busy" @close="groupDialog = false">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
-      <a-form layout="vertical" :model="draft" @finish="saveGroup">
+      <a-form layout="vertical" :model="draft" :disabled="busy" @finish="saveGroup">
         <a-form-item label="组名" name="name"><a-input v-model:value="draft.name" maxlength="40" /></a-form-item>
         <a-form-item label="授权范围" name="scope">
           <a-select v-model:value="draft.scope" :options="scopeOptions" @change="draft.assignee = ''" />
@@ -323,20 +330,28 @@ function scopeLabel(row: PortGroup) {
           <a-select v-model:value="draft.enabled" :options="[{ value: true, label: '启用' }, { value: false, label: '停用' }]" />
         </a-form-item>
       </a-form>
-    </a-modal>
-    <a-modal :open="canManage && entriesDialog !== null" :title="entriesDialog === 'add' ? '添加端口' : `移动 ${selected.length} 个端口`"
-      ok-text="保存" :confirm-loading="busy" :mask-closable="!busy" :closable="!busy" :cancel-button-props="{ disabled: busy }"
-      @cancel="entriesDialog = null" @ok="saveBatch">
+      <template #footer>
+        <a-button :disabled="busy" @click="groupDialog = false">取消</a-button>
+        <a-button type="primary" :loading="busy" @click="saveGroup">保存</a-button>
+      </template>
+    </BusinessDrawer>
+    <BusinessDrawer :open="canManage && entriesDialog !== null"
+      :title="entriesDialog === 'add' ? '添加端口' : `移动 ${selected.length} 个端口`"
+      :busy="busy" @close="entriesDialog = null">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
-      <a-form layout="vertical" :model="{ batchText, batchGroup }" @finish="saveBatch">
-        <a-form-item v-if="entriesDialog === 'add'" label="端口或端口范围" name="batchText" :extra="allowedPorts ? '服务端允许范围 ' + allowedPorts : undefined">
+      <a-form layout="vertical" :model="{ batchText, batchGroup }" :disabled="busy" @finish="saveBatch">
+        <a-form-item v-if="entriesDialog === 'add'" label="端口或端口范围" name="batchText" :extra="portHelp || undefined">
           <a-textarea v-model:value="batchText" placeholder="输入单个端口或范围，多项用逗号分隔" :rows="3" maxlength="16000" />
         </a-form-item>
         <a-form-item label="目标端口组" name="batchGroup">
           <a-select v-model:value="batchGroup" :options="groupOptions" show-search option-filter-prop="label" />
         </a-form-item>
       </a-form>
-    </a-modal>
+      <template #footer>
+        <a-button :disabled="busy" @click="entriesDialog = null">取消</a-button>
+        <a-button type="primary" :loading="busy" @click="saveBatch">保存</a-button>
+      </template>
+    </BusinessDrawer>
   </div>
 </template>
 

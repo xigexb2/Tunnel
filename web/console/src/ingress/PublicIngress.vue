@@ -6,17 +6,16 @@ import { useConsole } from '../store'
 import type { ConfigurationFilters } from '../history/configuration/api'
 import { getSecurity, type SecurityGroup } from './api'
 import PublicRouteEditor from './PublicRouteEditor.vue'
-import PublicDomainList from './PublicDomainList.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { mappingCompressionText, mappingRelayText } from '../operations/mapping-fields'
 import {
-  bindPublicGroup, getPublicDomains, getPublicRoutes, removePublicDomain, removePublicRoute,
-  savePublicDomain, savePublicRoute, type PublicDomain, type PublicEndpoints, type PublicHealth, type PublicRouteConfig,
+  bindPublicGroup, getPublicDomains, getPublicRoutes, removePublicRoute,
+  savePublicRoute, type PublicDomain, type PublicEndpoints, type PublicHealth, type PublicRouteConfig,
   type PublicRouteInfo, type PublicSnapshot,
 } from './public-api'
 
-const props = defineProps<{ account: Account; accounts: Account[]; devices: Client[]; canConfigure: boolean }>()
+const props = defineProps<{ account: Account; devices: Client[]; canConfigure: boolean }>()
 const emit = defineEmits<{ history: [filters: ConfigurationFilters] }>()
 const workspace = useConsole()
 const domains = ref<PublicDomain[]>([])
@@ -29,18 +28,14 @@ const busy = ref(false)
 const pageError = ref('')
 const formError = ref('')
 const filter = ref('')
-const editor = ref<'route' | 'domain' | 'group'>()
+const editor = ref<'route' | 'group'>()
 const current = ref<PublicRouteInfo>()
 const healthRouteId = ref<string>()
-const domainHost = ref('')
-const domainOwner = ref('')
 const selectedGroup = ref('')
 const currentGroup = computed(() => current.value?.security_group_id ?? '')
 const groupChanged = computed(() => !!current.value && selectedGroup.value !== currentGroup.value)
 const unbindingGroup = computed(() => groupChanged.value && !selectedGroup.value)
 const activeProject = computed(() => workspace.projects.find(project => project.id === workspace.project))
-const isAdmin = computed(() => props.account.role === 'admin' && !workspace.project)
-const canManageDomains = computed(() => isAdmin.value && props.canConfigure)
 const devicesById = computed(() => new Map(props.devices.map(device => [device.id, device])))
 const healthRoute = computed(() => routes.value.find(row => row.route.id === healthRouteId.value))
 const healthMembers = computed(() => {
@@ -59,9 +54,6 @@ const groupLabels = computed(() => new Map(groups.value.map(group => [
   group.id, group.enabled ? group.name : `${group.name}（已停用）`,
 ])))
 const stoppedGroups = computed(() => new Set(groups.value.filter(group => !group.enabled).map(group => group.id)))
-const owners = computed(() => [...new Set([props.account.username, ...props.accounts.map(item => item.username)])]
-  .map(username => ({ label: username, value: username }))
-  .concat(workspace.projects.map(project => ({ label: `项目 · ${project.name}`, value: project.owner }))))
 const kind = ref<PublicRouteConfig['kind']>()
 const status = ref<string>()
 const kinds = ['http', 'https', 'tcpmux'].map(value => ({ value, label: value.toUpperCase() }))
@@ -152,13 +144,9 @@ async function run(operation: () => Promise<void>, form = false) {
 }
 
 function show(kind: NonNullable<typeof editor.value>, row?: PublicRouteInfo) {
-  if (kind === 'domain' ? !canManageDomains.value : !props.canConfigure) return
+  if (!props.canConfigure) return
   formError.value = ''
   current.value = row
-  if (kind === 'domain') {
-    domainHost.value = ''
-    domainOwner.value = props.account.username
-  }
   if (kind === 'group') selectedGroup.value = row?.security_group_id ?? ''
   editor.value = kind
 }
@@ -169,18 +157,6 @@ function saveRoute(config: PublicRouteConfig, password?: string) {
     await savePublicRoute(config, password, current.value?.route)
     editor.value = undefined
     message.success('已保存公网路由')
-    await refresh()
-  }, true)
-}
-
-function saveDomain() {
-  if (!canManageDomains.value) return
-  void run(async () => {
-    const host = domainHost.value.trim()
-    if (!host || !domainOwner.value) throw new Error('请填写域名和使用账号')
-    await savePublicDomain(host, domainOwner.value)
-    editor.value = undefined
-    message.success('已分配域名')
     await refresh()
   }, true)
 }
@@ -226,11 +202,6 @@ function deleteRoute(row: PublicRouteInfo) {
   confirmDelete(`删除 ${row.route.config.label}？`, '删除后将关闭存量连接。', () => removePublicRoute(row.route.id))
 }
 
-function deleteDomain(row: PublicDomain) {
-  if (!canManageDomains.value) return
-  confirmDelete(`取消 ${row.host} 的域名授权？`, '请先删除此域名关联的所有路由。', () => removePublicDomain(row.host))
-}
-
 onMounted(() => void run(refresh))
 </script>
 
@@ -262,7 +233,7 @@ onMounted(() => void run(refresh))
       </div>
       <a-alert v-if="canConfigure && !canCreateRoute" message="创建公网路由前，请为当前账号分配域名并注册提供端。"
         type="info" show-icon />
-      <vxe-table :data="visibleRows" :loading="busy" stripe empty-text="没有符合条件的公网路由">
+      <business-table :data="visibleRows" :loading="busy" stripe empty-text="没有符合条件的公网路由" :first-row="((page) - 1) * (pageSize)">
         <vxe-column title="名称" min-width="140"><template #default="{ row }">{{ row.route.config.label }}</template></vxe-column>
         <vxe-column title="域名与路径" min-width="210"><template #default="{ row }">
           <span class="mono">{{ row.route.config.host }}{{ row.route.config.kind === 'http' ? row.route.config.path : '' }}</span>
@@ -297,11 +268,9 @@ onMounted(() => void run(refresh))
           <a-button v-if="canConfigure" danger type="link" size="small" :disabled="busy" @click="deleteRoute(row)">删除</a-button>
           <a-button v-if="workspace.can('page.configurationHistory')" type="link" size="small" @click="emit('history', { kind: 'public_route', resource: row.route.id })">配置履历</a-button>
         </template></vxe-column>
-      </vxe-table>
+      </business-table>
       <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     </section>
-    <PublicDomainList :domains="domains" :busy="busy" :can-manage-domains="canManageDomains"
-      @add="show('domain')" @remove="deleteDomain" />
     <a-modal :open="Boolean(healthRoute)" :title="`${healthRoute?.route.config.label ?? ''} · 后端状态`"
       :width="780" :footer="null" @cancel="healthRouteId = undefined">
       <div class="toolbar">
@@ -313,7 +282,7 @@ onMounted(() => void run(refresh))
         <a-input-search v-model:value="memberKeyword" aria-label="搜索后端" placeholder="搜索提供端、地址或状态" allow-clear />
         <a-select v-model:value="memberHealth" aria-label="按健康状态筛选后端" placeholder="全部健康状态" :options="healthOptions" allow-clear />
       </div>
-      <vxe-table :data="memberPage.visibleRows.value" stripe empty-text="暂无后端状态">
+      <business-table :data="memberPage.visibleRows.value" stripe empty-text="暂无后端状态" :first-row="((memberPage.page.value) - 1) * (memberPage.pageSize.value)">
         <vxe-column title="提供端" min-width="130" show-overflow><template #default="{ row }">
           {{ devicesById.get(row.provider)?.label ?? row.provider }}
         </template></vxe-column>
@@ -327,24 +296,12 @@ onMounted(() => void run(refresh))
           <a-tag :color="healthLabel(row.health.status).color">{{ healthLabel(row.health.status).title }}</a-tag>
           <div v-if="healthDetails(row.health)" class="health-detail">{{ healthDetails(row.health) }}</div>
         </template></vxe-column>
-      </vxe-table>
+      </business-table>
       <ListPagination :page="memberPage.page.value" :page-size="memberPage.pageSize.value" :total="memberPage.total.value" @change="memberPage.setPage" />
     </a-modal>
     <PublicRouteEditor v-if="canConfigure && editor === 'route'" :key="current?.route.id ?? 'new'" :route="current?.route"
       :domains="mine" :devices="devices" :endpoints="endpoints" :busy="busy" :error="formError"
       @close="editor = undefined" @save="saveRoute" />
-    <a-modal :open="canManageDomains && editor === 'domain'" title="分配域名" :confirm-loading="busy" :closable="!busy"
-      :mask-closable="false" :keyboard="!busy" ok-text="分配" @ok="saveDomain" @cancel="!busy && (editor = undefined)">
-      <a-alert v-if="formError" :message="formError" type="error" show-icon />
-      <a-form layout="vertical" @submit.prevent="saveDomain">
-        <a-form-item label="公网域名" html-for="authorize-public-host" required>
-          <a-input id="authorize-public-host" v-model:value="domainHost" placeholder="app.example.net 或 *.example.net" />
-        </a-form-item>
-        <a-form-item label="使用账号" html-for="authorize-public-owner" required>
-          <a-select id="authorize-public-owner" v-model:value="domainOwner" :options="owners" />
-        </a-form-item>
-      </a-form>
-    </a-modal>
     <a-modal :open="canConfigure && editor === 'group'" title="绑定安全组" :confirm-loading="busy" :closable="!busy"
       :mask-closable="false" :keyboard="!busy" :ok-text="unbindingGroup ? '解除绑定' : '保存'"
       :ok-button-props="{ disabled: !groupChanged, danger: unbindingGroup }" :cancel-button-props="{ disabled: busy }"

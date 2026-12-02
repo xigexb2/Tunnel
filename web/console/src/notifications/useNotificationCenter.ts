@@ -130,6 +130,15 @@ export function useNotificationCenter(props: { devices: Client[] }) {
     void loadDeliveries(page, size)
   }
 
+  function refresh() {
+    if (tab.value === 'deliveries') {
+      error.value = ''
+      void loadDeliveries(deliveryTimer === undefined ? deliveryPage.page : 1)
+    } else {
+      void load()
+    }
+  }
+
   async function load(silent = false) {
     if (loading.value) return
     loading.value = true
@@ -271,6 +280,6 @@ export function useNotificationCenter(props: { devices: Client[] }) {
     alertEvent, alertState, deliveryKeyword, channelKinds, eventOptions, enabledOptions, alertStates,
     channelPage: reactive(channelPage), rulePage: reactive(rulePage), alertPage: reactive(alertPage),
     deliveryPage, deliveryLoading, setDeliveryPage,
-    load, confirmRuleRemoval, submit, confirmRetry, saved, statusColor, resourceLabel,
+    refresh, confirmRuleRemoval, submit, confirmRetry, saved, statusColor, resourceLabel,
   }
 }

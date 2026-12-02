@@ -19,8 +19,7 @@ watch(() => props.settings, (value, previous) => {
 </script>
 
 <template>
-  <section class="log-settings" aria-labelledby="log-settings-title">
-    <h3 id="log-settings-title">运行时日志配置</h3>
+  <section class="log-settings" aria-label="采样与保留">
     <form @submit.prevent="valid && changed && !busy && emit('apply', { ...draft })">
       <div class="monitor-records__fields">
         <label>最低级别 <a-select v-model:value="draft.level" aria-label="最低级别" :options="logLevels" /></label>
@@ -39,14 +38,6 @@ watch(() => props.settings, (value, previous) => {
 </template>
 
 <style scoped>
-.log-settings {
-  margin-block-end: 16px;
-  padding: 14px;
-  background: var(--console-surface-muted);
-  border: 1px solid var(--console-border);
-  border-radius: 10px;
-}
-.log-settings h3 { margin-block-end: 12px; }
 .log-settings__hint { margin: 6px 0 0; color: var(--console-muted); }
 .log-settings .monitor-records__actions { margin-block-end: 0; }
 </style>

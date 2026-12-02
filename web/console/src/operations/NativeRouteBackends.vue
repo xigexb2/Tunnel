@@ -2,6 +2,9 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, useId } from 'vue'
 import { message } from 'ant-design-vue'
 import { api, type Client, type Mapping } from '../api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import type { PublicHealth, PublicHealthCheck } from '../ingress/public-api'
 
 type Backend = { provider: string; target: string }
@@ -37,6 +40,14 @@ const statusColors: Partial<Record<PublicHealth['status'], string>> =
   { healthy: 'success', degraded: 'warning', unhealthy: 'error' }
 
 const deviceLabels = computed(() => new Map(props.devices.map(device => [device.id, device.label])))
+const keyword = ref('')
+const online = ref<string>()
+const onlineOptions = [{ value: 'online', label: '在线' }, { value: 'offline', label: '离线' }]
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => (selection.value?.members ?? [])
+  .map((member, index) => ({ ...member, key: JSON.stringify([member.provider, member.target]), primary: index === 0 }))
+  .filter(row => (!online.value || row.online === (online.value === 'online')) && matchesKeyword(keyword.value,
+    row.provider, deviceLabels.value.get(row.provider), row.target, row.online ? '在线' : '离线', row.primary ? '主目标' : '后端',
+    row.health?.status, row.health ? statusLabels[row.health.status] : undefined)), () => [keyword.value, online.value])
 const providerOptions = computed(() => props.devices.filter(device => device.role === 'provider').map(device => ({
   value: device.id, label: `${device.label}（${device.online ? '在线' : '离线'}）`,
 })))
@@ -162,27 +173,39 @@ onUnmounted(() => lifetime.abort())
     <a-button size="small" type="link" @click="load">重试</a-button>
   </a-space>
   <template v-if="selection">
-    <ul class="backend-members">
-      <li v-for="(member, index) in selection.members" :key="JSON.stringify([member.provider, member.target])">
-        <span>{{ deviceLabels.get(member.provider) ?? member.provider }} · {{ member.target }}</span>
-        <a-tag v-if="index === 0">主目标</a-tag>
-        <a-tag :color="member.online ? 'green' : 'default'">{{ member.online ? '设备在线' : '设备离线' }}</a-tag>
-        <a-tag v-if="member.health" :color="statusColors[member.health.status]">{{ statusLabels[member.health.status] }}</a-tag>
-        <span v-if="member.health?.http_status">HTTP {{ member.health.http_status }}</span>
-        <span v-if="member.health?.consecutive_failures">连续失败 {{ member.health.consecutive_failures }} 次</span>
-      </li>
-    </ul>
-    <a-space wrap>
-      <a-button v-if="canConfigure" size="small" type="link" :disabled="loading" @click="open">
+    <div class="tools">
+      <a-input-search v-model:value="keyword" placeholder="搜索客户端、目标或探测状态" aria-label="搜索负载组后端" allow-clear />
+      <a-select v-model:value="online" :options="onlineOptions" placeholder="全部在线状态" aria-label="筛选后端在线状态" allow-clear />
+      <a-button size="small" :loading="loading" @click="load">刷新</a-button>
+      <a-button v-if="canConfigure" size="small" :disabled="loading" @click="open">
         {{ mapping.kind === 'tcp' ? '配置负载组与探测' : '配置负载组' }}
       </a-button>
-      <a-button size="small" type="link" :loading="loading" @click="load">刷新状态</a-button>
-    </a-space>
+    </div>
+    <business-table :data="visibleRows" :row-config="{ keyField: 'key' }" stripe empty-text="暂无匹配的负载组后端" :first-row="((page) - 1) * (pageSize)">
+      <vxe-column title="客户端" min-width="138" show-overflow>
+        <template #default="{ row }">{{ deviceLabels.get(row.provider) ?? row.provider }}</template>
+      </vxe-column>
+      <vxe-column field="target" title="目标地址" min-width="166" show-overflow />
+      <vxe-column title="类型" width="90">
+        <template #default="{ row }">{{ row.primary ? '主目标' : '后端' }}</template>
+      </vxe-column>
+      <vxe-column title="在线状态" width="100">
+        <template #default="{ row }"><a-tag :color="row.online ? 'green' : 'default'">{{ row.online ? '在线' : '离线' }}</a-tag></template>
+      </vxe-column>
+      <vxe-column title="探测状态" min-width="250" show-overflow>
+        <template #default="{ row }">
+          <a-tag v-if="row.health" :color="statusColors[row.health.status as PublicHealth['status']]">{{ statusLabels[row.health.status as PublicHealth['status']] }}</a-tag>
+          <span v-else>—</span>
+          <span v-if="row.health?.http_status"> HTTP {{ row.health.http_status }}</span>
+          <span v-if="row.health?.consecutive_failures"> 连续失败 {{ row.health.consecutive_failures }} 次</span>
+        </template>
+      </vxe-column>
+    </business-table>
+    <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
   </template>
 
-  <a-modal :open="editing" :title="`${mapping.label} · ${mapping.kind.toUpperCase()} 负载组`" :width="640" :confirm-loading="saving"
-    :ok-button-props="{ disabled: !changed }" :cancel-button-props="{ disabled: saving }" :closable="!saving"
-    :keyboard="!saving" :mask-closable="false" ok-text="保存" @ok="save" @cancel="!saving && (editing = false)">
+  <BusinessDrawer :open="editing" :title="`${mapping.label} · ${mapping.kind.toUpperCase()} 负载组`" :width="640"
+    :busy="saving" @close="editing = false">
     <a-alert v-if="formError" :message="formError" show-icon type="error" />
     <p>{{ mapping.kind === 'udp' ? '新的 UDP 来源在可用后端之间分配。' : '新连接在可用后端之间分配。' }}主目标在映射表单中编辑，最多添加 {{ maxExtras }} 个后端。</p>
     <a-alert v-if="mapping.enabled" message="更改负载成员会断开此映射的现有连接。" show-icon type="warning" />
@@ -235,7 +258,11 @@ onUnmounted(() => lifetime.abort())
         </template>
       </section>
     </a-form>
-  </a-modal>
+    <template #footer>
+      <a-button :disabled="saving" @click="editing = false">取消</a-button>
+      <a-button type="primary" :loading="saving" :disabled="!changed" @click="save">保存</a-button>
+    </template>
+  </BusinessDrawer>
 </template>
 
 <style scoped>

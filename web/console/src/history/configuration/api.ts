@@ -30,10 +30,16 @@ export type ConfigurationEvent = {
 
 export type ConfigurationPage = { items: ConfigurationEvent[]; total: number; page: number; page_size: number }
 
-export function loadConfigurationHistory(filters: ConfigurationFilters, page: number, size: number, signal: AbortSignal) {
+async function requestPage(filters: ConfigurationFilters, page: number, size: number, signal: AbortSignal) {
   const query = new URLSearchParams({ page: String(page), page_size: String(size) })
   for (const [key, value] of Object.entries(filters)) {
     if (value?.trim()) query.set(key, value.trim())
   }
   return api<ConfigurationPage>('/history/configuration?' + query, 'GET', undefined, signal)
+}
+
+export async function loadConfigurationHistory(filters: ConfigurationFilters, page: number, size: number, signal: AbortSignal) {
+  const response = await requestPage(filters, page, size, signal)
+  const last = Math.max(1, Math.ceil(response.total / size))
+  return page > last ? requestPage(filters, last, size, signal) : response
 }

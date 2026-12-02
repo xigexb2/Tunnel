@@ -1,14 +1,11 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useCompactContent } from '../layout/useCompactContent'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
-import SecurityBindingCards from './SecurityBindingCards.vue'
 
 type Binding = { path: string; mapping: string; group: string; publicRoute: boolean; editable: boolean; blocked: boolean }
 const props = defineProps<{ rows: Binding[]; busy: boolean; loading: boolean; canConfigure: boolean; canBind: boolean }>()
-const emit = defineEmits<{ edit: [path?: string] }>()
-const compact = useCompactContent()
+const emit = defineEmits<{ edit: [path?: string]; refresh: [] }>()
 const keyword = ref('')
 const kind = ref<string>()
 const status = ref<string>()
@@ -25,16 +22,17 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => props.
   <section class="table-panel" aria-label="映射绑定">
     <div class="section-bar">
       <h2>映射绑定</h2>
-      <a-button v-if="canConfigure" :disabled="busy || !canBind" @click="emit('edit')">绑定映射</a-button>
+      <a-space wrap>
+        <a-button :loading="loading" :disabled="busy" @click="emit('refresh')">刷新</a-button>
+        <a-button v-if="canConfigure" :disabled="busy || !canBind" @click="emit('edit')">绑定映射</a-button>
+      </a-space>
     </div>
     <div class="tools">
       <a-input-search v-model:value="keyword" aria-label="搜索映射绑定" placeholder="搜索入口名称、标识或安全组" allow-clear />
       <a-select v-model:value="kind" aria-label="按入口类型筛选绑定" placeholder="全部入口" :options="kinds" allow-clear />
       <a-select v-model:value="status" aria-label="按策略状态筛选绑定" placeholder="全部状态" :options="statuses" allow-clear />
     </div>
-    <SecurityBindingCards v-if="compact" :rows="visibleRows" :loading="loading"
-      :can-configure="canConfigure" :busy="busy" @edit="emit('edit', $event)" />
-    <vxe-table v-else :data="visibleRows" stripe :row-config="{ keyField: 'path' }" empty-text="暂无安全组绑定">
+    <business-table :data="visibleRows" :loading="loading" stripe :row-config="{ keyField: 'path' }" empty-text="暂无安全组绑定" :first-row="((page) - 1) * (pageSize)">
       <vxe-column field="mapping" title="入口名称" min-width="130" show-overflow />
       <vxe-column field="path" title="入口标识" min-width="130" show-overflow />
       <vxe-column field="group" title="安全组" min-width="130" show-overflow />
@@ -47,7 +45,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => props.
           <span v-else-if="row.publicRoute">在公网路由中修改</span>
         </template>
       </vxe-column>
-    </vxe-table>
+    </business-table>
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
   </section>
 </template>

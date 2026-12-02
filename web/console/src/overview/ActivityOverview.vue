@@ -88,7 +88,8 @@ const problems = useListPage(() => mappingOverview.value.problems.filter(row => 
   const matchesState = !problemStatus.value || (problemStatus.value === 'listener'
     ? row.enabled && row.port != null && row.listening !== true
     : row.config_state === problemStatus.value)
-  return matchesState && matchesKeyword(problemKeyword.value, row.label, row.path)
+  return matchesState && matchesKeyword(problemKeyword.value, row.label, row.path, row.target, row.kind,
+    row.config_state, row.config_error, row.provider, row.visitor)
 }), () => [problemKeyword.value, problemStatus.value])
 const offline = computed(() => props.devices.filter(device => !device.online))
 const stale = computed(() => props.observedAt !== undefined && now.value - props.observedAt >= 12_000)
@@ -179,21 +180,28 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
         <div><dt>待设备确认</dt><dd>{{ mappingOverview.confirming }}</dd></div>
         <div><dt>工作连接准备失败</dt><dd>{{ format(failed) }}</dd></div>
       </dl>
-      <div v-if="mappingOverview.problems.length" class="overview-problem-filters">
-        <a-input v-model:value="problemKeyword" placeholder="搜索映射名称或路径" aria-label="搜索待处理配置" allow-clear />
+      <div class="overview-problem-filters">
+        <a-input v-model:value="problemKeyword" placeholder="搜索映射名称、路径或目标" aria-label="搜索待处理配置" allow-clear />
         <a-select v-model:value="problemStatus" :options="problemStates" aria-label="筛选配置状态" />
       </div>
-      <p v-if="mappingOverview.problems.length && !problems.total.value" class="compact-empty">没有符合条件的配置</p>
-      <ul v-if="problems.total.value" class="overview-problems">
-        <li v-for="row in problems.visibleRows.value" :key="row.path">
-          <a-button v-if="consoleState.can('page.mappings')" type="link" @click="emit('mapping', row)">{{ row.label }}</a-button>
-          <strong v-else>{{ row.label }}</strong>
-          <code>{{ row.path }}</code>
-          <MappingApplyStatus :config="row" />
-          <a-tag v-if="row.enabled && row.port != null && row.listening !== true" color="orange">监听未就绪</a-tag>
-        </li>
-      </ul>
-      <ListPagination v-if="mappingOverview.problems.length" :page="problems.page.value"
+      <business-table :data="problems.visibleRows.value" :loading="refreshing" :row-config="{ keyField: 'path' }"
+        stripe empty-text="没有符合条件的待处理配置" :first-row="((problems.page.value) - 1) * (problems.pageSize.value)">
+        <vxe-column field="label" title="映射名称" min-width="140" show-overflow />
+        <vxe-column field="path" title="路径" min-width="160" show-overflow />
+        <vxe-column title="配置状态" min-width="150">
+          <template #default="{ row }"><MappingApplyStatus :config="row" /></template>
+        </vxe-column>
+        <vxe-column title="监听状态" min-width="110">
+          <template #default="{ row }">
+            <a-tag v-if="row.enabled && row.port != null && row.listening !== true" color="orange">未就绪</a-tag>
+            <span v-else>—</span>
+          </template>
+        </vxe-column>
+        <vxe-column v-if="consoleState.can('page.mappings')" title="操作" width="84">
+          <template #default="{ row }"><a-button type="link" @click="emit('mapping', row)">详情</a-button></template>
+        </vxe-column>
+      </business-table>
+      <ListPagination :page="problems.page.value"
         :page-size="problems.pageSize.value" :total="problems.total.value" @change="problems.setPage" />
     </section>
   </section>
@@ -263,11 +271,6 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
 .overview-problem-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
 .overview-problem-filters .ant-input-affix-wrapper { flex: 1 1 220px; max-inline-size: 320px; }
 .overview-problem-filters .ant-select { flex: 0 1 154px; max-inline-size: 100%; }
-.overview-problems { margin: 8px 0 0; padding: 0; list-style: none; }
-.overview-problems li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-block: 6px; border-bottom: 1px solid var(--console-border); }
-.overview-problems li:last-child { border-bottom: 0; }
-.overview-problems code, .overview-problems strong { min-inline-size: 0; overflow-wrap: anywhere; }
-.overview-problems .ant-btn { max-inline-size: 100%; block-size: auto; padding-inline: 0; text-align: start; white-space: normal; overflow-wrap: anywhere; }
 @container (min-width: 950px) {
   .overview-charts.has-history { grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr); }
 }

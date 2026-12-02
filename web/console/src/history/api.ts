@@ -65,6 +65,22 @@ export type JobRun = {
   status: string
   result_text: string
 }
+export type JobRunPage = { items: JobRun[]; total: number; page: number; page_size: number }
+export type JobRunFilters = {
+  job_id?: string
+  trigger_type?: string
+  status?: string
+  keyword?: string
+  keyword_codes?: string
+}
+
+export function loadJobRuns(filters: JobRunFilters, page: number, size: number, signal: AbortSignal) {
+  const query = new URLSearchParams({ page: String(page), page_size: String(size) })
+  for (const [key, value] of Object.entries(filters)) {
+    if (value?.trim()) query.set(key, value.trim())
+  }
+  return api<JobRunPage>('/jobs/runs?' + query, 'GET', undefined, signal)
+}
 
 function reportParams(query: ReportQuery) {
   const params = new URLSearchParams({
@@ -138,7 +154,9 @@ function waitForExport(signal: AbortSignal) {
   })
 }
 
-export function auditPage(category: AuditCategory, pageSize: number, keyword: string, codes: readonly string[], cursor?: AuditCursor) {
+export function auditPage(
+  category: AuditCategory, pageSize: number, keyword: string, codes: readonly string[], cursor?: AuditCursor, signal?: AbortSignal,
+) {
   const params = new URLSearchParams({ category, page_size: String(pageSize) })
   if (keyword) params.set('keyword', keyword)
   if (codes.length) params.set('keyword_codes', codes.join(','))
@@ -146,7 +164,7 @@ export function auditPage(category: AuditCategory, pageSize: number, keyword: st
     params.set('before', String(cursor.before))
     params.set('cursor', cursor.cursor)
   }
-  return api<AuditPage>('/history/audit?' + params)
+  return api<AuditPage>('/history/audit?' + params, 'GET', undefined, signal)
 }
 
 export function dateTime(value: number, timeZone = 'Asia/Shanghai') {
@@ -154,9 +172,13 @@ export function dateTime(value: number, timeZone = 'Asia/Shanghai') {
   return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', timeZone }).format(value)
 }
 
-const jobNames: Record<string, string> = {
+export const jobNames: Record<string, string> = {
   collect: '归集历史流量',
   retention: '清理过期历史',
 }
 
+export const jobRunStatuses: Record<string, string> = {
+  running: '运行中', success: '已完成', failed: '失败', interrupted: '已中断', abandoned: '已中断',
+}
+export const jobRunTriggers: Record<string, string> = { manual: '手动', scheduled: '定时' }
 export const jobName = (id: string) => jobNames[id] ?? id

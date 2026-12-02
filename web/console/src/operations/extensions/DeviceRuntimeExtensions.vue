@@ -6,8 +6,8 @@ import type { ConfigurationFilters } from '../../history/configuration/api'
 
 type Profile = { plugins: unknown[]; virtual_networks: unknown[] }
 type Snapshot = { revision: string; profile: Profile; applied_revision: string; applied: boolean }
-const props = defineProps<{ device: Client; canConfigure: boolean }>()
-const emit = defineEmits<{ close: []; history: [filters: ConfigurationFilters] }>()
+const props = defineProps<{ device: Client; canConfigure: boolean; canReadHistory: boolean; active: boolean }>()
+const emit = defineEmits<{ saving: [value: boolean]; history: [filters: ConfigurationFilters] }>()
 const request = new AbortController()
 const path = '/clients/' + encodeURIComponent(props.device.id) + '/runtime-extensions'
 const saved = ref<Snapshot>()
@@ -19,8 +19,8 @@ const draftChanged = computed(() => saved.value && contents.value !== JSON.strin
 const progress = computed(() => {
   const current = saved.value
   if (!current || current.revision === '0') return { text: '尚未发布', color: undefined }
-  if (current.applied_revision !== current.revision) return { text: '等待设备回执', color: 'orange' }
-  return current.applied ? { text: '已生效', color: 'green' } : { text: '设备未能应用', color: 'red' }
+  if (current.applied_revision !== current.revision) return { text: '等待客户端回执', color: 'orange' }
+  return current.applied ? { text: '已生效', color: 'green' } : { text: '客户端未能应用', color: 'red' }
 })
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 let refreshing = false
@@ -59,7 +59,7 @@ function parse(): Partial<Profile> {
 
 async function refreshProgress() {
   const current = saved.value
-  if (!current || busy.value || refreshing || conflict.value) return
+  if (!props.active || document.visibilityState !== 'visible' || !current || busy.value || refreshing || conflict.value) return
   refreshing = true
   try {
     const latest = await api<Snapshot>(path, 'GET', undefined, request.signal)
@@ -71,10 +71,10 @@ async function refreshProgress() {
     if (!draftChanged.value) applySnapshot(latest)
     else {
       conflict.value = true
-      error.value = '有新的设备扩展版本。当前草稿已保留，关闭后重新打开可读取新版本。'
+      error.value = '有新的客户端扩展版本。当前草稿已保留，复制后可重新读取最新版本。'
     }
   } catch (reason) {
-    if (!request.signal.aborted && !error.value) error.value = reason instanceof Error ? reason.message : '读取设备回执失败'
+    if (!request.signal.aborted && !error.value) error.value = reason instanceof Error ? reason.message : '读取客户端回执失败'
   } finally { refreshing = false }
 }
 
@@ -82,6 +82,7 @@ async function save() {
   if (!saved.value || !props.canConfigure || busy.value || conflict.value || !draftChanged.value) return
   error.value = ''
   busy.value = true
+  emit('saving', true)
   try {
     const snapshot = await api<Snapshot>(path, 'PUT', {
       expected_revision: saved.value.revision, profile: parse(),
@@ -92,9 +93,12 @@ async function save() {
   } catch (reason) {
     if (request.signal.aborted) return
     conflict.value = reason instanceof ApiError && reason.status === 409
-    error.value = conflict.value ? '配置版本已变化。草稿已保留，关闭后重新打开可读取最新版本。'
+    error.value = conflict.value ? '配置版本已变化。当前草稿已保留，复制后可重新读取最新版本。'
       : reason instanceof Error ? reason.message : '保存扩展配置失败'
-  } finally { busy.value = false }
+  } finally {
+    busy.value = false
+    emit('saving', false)
+  }
 }
 
 onMounted(() => {
@@ -108,28 +112,31 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <a-modal :open="true" :title="`插件与虚拟网络 · ${device.label}`" :width="760" :confirm-loading="busy"
-    :closable="!busy" :keyboard="!busy" :mask-closable="false" ok-text="保存配置"
-    :ok-button-props="{ disabled: !canConfigure || !saved || conflict || !draftChanged }"
-    @ok="save" @cancel="!busy && emit('close')">
+  <section aria-label="客户端插件与虚拟网络">
     <a-alert v-if="error" type="error" :message="error" show-icon />
     <a-spin :spinning="busy">
       <template v-if="saved">
         <a-space wrap>
           <span>期望版本 {{ saved.revision }}</span>
-          <span v-if="saved.applied_revision !== '0'">设备回执版本 {{ saved.applied_revision }}</span>
+          <span v-if="saved.applied_revision !== '0'">客户端回执版本 {{ saved.applied_revision }}</span>
           <a-tag :color="progress.color">{{ progress.text }}</a-tag>
-          <a-button type="link" size="small" @click="emit('history', { kind: 'device_runtime', device: device.id })">配置履历</a-button>
+          <a-button v-if="canReadHistory" type="link" size="small" :disabled="busy"
+            @click="emit('history', { kind: 'device_runtime', device: device.id })">配置履历</a-button>
         </a-space>
-        <a-form layout="vertical">
+        <a-form layout="vertical" @finish="save">
           <a-form-item label="扩展配置 JSON" html-for="device-runtime-extensions"
-            extra="plugins 配置业务插件，virtual_networks 配置虚拟网络。文件字段填写设备素材目录内的相对路径。">
+            extra="plugins 配置业务插件，virtual_networks 配置虚拟网络。文件字段填写客户端素材目录内的相对路径。">
             <a-textarea id="device-runtime-extensions" v-model:value="contents" :rows="13" spellcheck="false"
               :readonly="!canConfigure" :disabled="busy" />
           </a-form-item>
+          <a-space v-if="canConfigure || conflict" wrap>
+            <a-button v-if="canConfigure" type="primary" html-type="submit" :loading="busy"
+              :disabled="conflict || !draftChanged">保存配置</a-button>
+            <a-button v-if="conflict" :disabled="busy" @click="load">重新读取并替换草稿</a-button>
+          </a-space>
         </a-form>
       </template>
       <a-button v-else-if="!busy" @click="load">重新读取</a-button>
     </a-spin>
-  </a-modal>
+  </section>
 </template>

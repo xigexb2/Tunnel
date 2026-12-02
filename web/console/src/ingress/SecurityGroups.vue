@@ -7,7 +7,6 @@ import {
   type AccessAction, type SecurityDraft, type SecurityGroup, type SecurityProbe, type SecurityResources,
 } from './api'
 import { publicRoutePathPrefix } from './public-api'
-import { useCompactContent } from '../layout/useCompactContent'
 import SecurityBindingList from './SecurityBindingList.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
@@ -16,7 +15,6 @@ import SecurityGroupRowActions from './SecurityGroupRowActions.vue'
 import SecurityRuleEditor from './SecurityRuleEditor.vue'
 
 const props = defineProps<{ canConfigure: boolean; mappings: Mapping[] }>()
-const compact = useCompactContent()
 const resources = ref<SecurityResources>()
 const dialog = ref<'edit' | 'preview' | 'binding'>()
 const groupAction = ref<{ group: SecurityGroup; action: 'disable' | 'delete' | 'replace' }>()
@@ -242,27 +240,7 @@ function refreshAfterAction() {
         <a-select v-model:value="groupActionFilter" aria-label="按默认动作筛选安全组" placeholder="全部默认动作" :options="presets" allow-clear />
         <a-select v-model:value="groupStatus" aria-label="按状态筛选安全组" placeholder="全部状态" :options="groupStatuses" allow-clear />
       </div>
-      <template v-if="compact">
-        <ul v-if="visibleRows.length" class="compact-list">
-          <li v-for="row in visibleRows" :key="row.id" class="compact-card">
-            <div class="compact-card__header">
-              <h3 class="compact-card__title">{{ row.name }}</h3>
-              <a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
-            </div>
-            <p v-if="row.description" class="compact-card__description">{{ row.description }}</p>
-            <dl class="compact-card__facts">
-              <div><dt>默认动作</dt><dd>{{ actionLabel(row.default_action) }}</dd></div>
-              <div><dt>规则数</dt><dd>{{ row.rules.length }}</dd></div>
-            </dl>
-            <div class="compact-card__actions">
-              <SecurityGroupRowActions :busy="busy" :can-configure="canConfigure" :bound="groupsWithBindings.has(row.id)"
-                :enabled="row.enabled" @preview="openPreview(row)" @edit="openGroup(row)" @action="action => groupAction = { group: row, action }" />
-            </div>
-          </li>
-        </ul>
-        <p v-else class="compact-empty">{{ busy && !resources ? '正在加载安全组' : '暂无安全组' }}</p>
-      </template>
-      <vxe-table v-else :data="visibleRows" stripe :row-config="{ keyField: 'id' }" empty-text="暂无安全组">
+      <business-table :data="visibleRows" :loading="busy && !dialog" stripe :row-config="{ keyField: 'id' }" empty-text="暂无安全组" :first-row="((page) - 1) * (pageSize)">
         <vxe-column field="name" title="名称" min-width="140" show-overflow />
         <vxe-column field="description" title="说明" min-width="160" show-overflow />
         <vxe-column title="默认动作" width="110">
@@ -282,11 +260,11 @@ function refreshAfterAction() {
             </div>
           </template>
         </vxe-column>
-      </vxe-table>
+      </business-table>
       <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     </section>
-    <SecurityBindingList :rows="bindingRows" :busy="busy" :loading="busy && !resources" :can-configure="canConfigure"
-      :can-bind="!!(mappings.length && resources?.groups.length)" @edit="openBinding" />
+    <SecurityBindingList :rows="bindingRows" :busy="busy" :loading="busy && !dialog" :can-configure="canConfigure"
+      :can-bind="!!(mappings.length && resources?.groups.length)" @edit="openBinding" @refresh="load" />
     <SecurityGroupAction v-if="canConfigure && groupAction" :group="groupAction.group" :action="groupAction.action"
       :mappings="mappings" @close="groupAction = undefined" @changed="refreshAfterAction" />
     <a-modal

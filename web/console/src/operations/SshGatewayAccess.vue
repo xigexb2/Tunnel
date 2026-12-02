@@ -2,6 +2,8 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Popconfirm, message } from 'ant-design-vue'
 import { api, type Account } from '../api'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
 
 type Identity = {
@@ -17,6 +19,9 @@ const canConfigure = computed(() => consoleState.can('accounts.manage'))
 const endpoint = '/ssh-gateway-identities'
 const lifetime = new AbortController()
 const identities = ref<Identity[]>([])
+const keyword = ref('')
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => identities.value.filter(row =>
+  matchesKeyword(keyword.value, row.owner, row.public_key, row.ports.join(', '))), () => keyword.value)
 const loadError = ref('')
 const formError = ref('')
 const loading = ref(false)
@@ -127,9 +132,12 @@ onUnmounted(() => lifetime.abort())
         <a-button v-if="canConfigure" type="primary" :disabled="loading || busy || !!loadError || !eligible.length" @click="open()">新增授权</a-button>
       </a-space>
     </div>
+    <div class="tools">
+      <a-input-search v-model:value="keyword" aria-label="搜索 SSH 授权" placeholder="搜索账号、公钥或端口" allow-clear />
+    </div>
     <a-alert v-if="loadError" type="error" show-icon :message="loadError" />
-    <vxe-table v-else :data="identities" :loading="loading" stripe :row-config="{ keyField: 'owner' }"
-      empty-text="暂无 SSH 授权">
+    <business-table :data="visibleRows" :loading="loading" stripe :row-config="{ keyField: 'owner' }"
+      empty-text="暂无 SSH 授权" :first-row="((page) - 1) * (pageSize)">
       <vxe-column field="owner" title="平台账号" min-width="130" />
       <vxe-column title="反向 TCP 端口" min-width="180" show-overflow>
         <template #default="{ row }">{{ row.ports.join(', ') }}</template>
@@ -144,7 +152,8 @@ onUnmounted(() => lifetime.abort())
           </a-space>
         </template>
       </vxe-column>
-    </vxe-table>
+    </business-table>
+    <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <a-modal :open="canConfigure && editing" :title="draft.revision ? '编辑 SSH 授权' : '新增 SSH 授权'" :footer="null"
       :mask-closable="!busy" :keyboard="!busy" @cancel="close">
       <a-form layout="vertical" :disabled="busy" @finish="save">

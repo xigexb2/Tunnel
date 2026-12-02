@@ -1,4 +1,5 @@
-import type { Mapping, MappingInput, MappingRelay, RelayProtocol } from '../api'
+import type { MappingRelay, RelayProtocol } from '../api'
+import type { MappingDraftInput } from './mapping-editor/mapping-target'
 
 export const relayLabels: Record<RelayProtocol, string> = {
   tcp: 'TCP/TLS',
@@ -8,20 +9,21 @@ export const relayLabels: Record<RelayProtocol, string> = {
   wss: 'WSS',
 }
 
-const mappingFields: Array<[keyof MappingInput, string]> = [
+const mappingFields: Array<[keyof MappingDraftInput, string]> = [
   ['label', '名称'], ['kind', '协议'], ['provider', '提供端'], ['visitor', '访问设备'],
   ['port', '端口'], ['target', '目标'], ['enabled', '启用状态'],
   ['udp_policy', 'UDP 策略'], ['proxy_protocol', 'PROXY 协议'], ['relay_protocol', '工作中继'],
-  ['relay_compression', '中继压缩'],
+  ['relay_compression', '中继压缩'], ['target_protocol', '目的协议'],
+  ['target_idle_ms', '连接空闲超时'], ['target_adapter', '请求格式'],
 ]
 
-export function mappingChanges(previous: MappingInput, desired: MappingInput): string[] {
+export function mappingChanges(previous: MappingDraftInput, desired: MappingDraftInput): string[] {
   return mappingFields.filter(([key]) => JSON.stringify(previous[key] ?? null) !== JSON.stringify(desired[key] ?? null))
     .map(([, label]) => label)
 }
 
 // 清单写入只携带映射配置，运行状态与版本由服务端生成。
-export function mappingInput(mapping: Mapping): MappingInput {
+export function mappingInput(mapping: MappingDraftInput): MappingDraftInput {
   return {
     path: mapping.path,
     label: mapping.label,
@@ -34,6 +36,9 @@ export function mappingInput(mapping: Mapping): MappingInput {
     relay_protocol: mapping.relay_protocol ?? undefined,
     relay_compression: mapping.relay_compression ?? undefined,
     target: mapping.target,
+    target_protocol: mapping.target_protocol,
+    target_idle_ms: mapping.target_idle_ms,
+    target_adapter: mapping.target_adapter,
     enabled: mapping.enabled,
   }
 }

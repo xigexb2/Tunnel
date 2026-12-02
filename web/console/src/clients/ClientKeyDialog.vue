@@ -1,67 +1,21 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
-import { api, type Client, type ClientKey } from '../api'
+import type { Client } from '../api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import ClientKeyPanel from './ClientKeyPanel.vue'
 
-const props = defineProps<{ client: Pick<Client, 'id' | 'label'> }>()
+defineProps<{ client: Pick<Client, 'id' | 'label'> }>()
 const emit = defineEmits<{ close: [] }>()
-const request = new AbortController()
-const clientKey = ref('')
-const error = ref('')
-const copyStatus = ref('')
-const loading = ref(true)
-
-onMounted(async () => {
-  try {
-    const result = await api<ClientKey>(`/clients/${props.client.id}/key`, 'POST', undefined, request.signal)
-    if (!request.signal.aborted) clientKey.value = result.client_key
-  } catch (reason) {
-    if (!request.signal.aborted) {
-      error.value = reason instanceof Error ? reason.message : '读取客户端 key 失败'
-    }
-  } finally {
-    loading.value = false
-  }
-})
-
-onUnmounted(() => {
-  request.abort()
-  clientKey.value = ''
-})
-
-async function copyKey() {
-  try {
-    await navigator.clipboard.writeText(clientKey.value)
-    copyStatus.value = '已复制客户端 key'
-  } catch {
-    copyStatus.value = '无法自动复制，请选中客户端 key 手动复制'
-  }
-}
 </script>
 
 <template>
-  <a-modal :open="true" title="客户端 key" :footer="null" @cancel="emit('close')">
-    <p class="key-device">{{ client.label }} · <code>{{ client.id }}</code></p>
-    <a-alert v-if="error" type="error" :message="error" show-icon />
-    <p v-else-if="loading" role="status">正在读取客户端 key…</p>
-    <template v-else>
-      <p>启动或迁移客户端时，配置服务器地址、客户根 CA 公共证书和此 key。连接成功后由服务器自动签发业务证书。</p>
-      <a-textarea :value="clientKey" aria-label="完整客户端 key" :rows="2" readonly
-        autocomplete="off" spellcheck="false" />
-      <p class="key-actions">
-        <a-button type="primary" @click="copyKey">复制客户端 key</a-button>
-        <span role="status">{{ copyStatus }}</span>
-      </p>
+  <BusinessDrawer title="客户端 key" :description="client.label" :width="560" @close="emit('close')">
+    <template #summary>
+      <span class="client-id">客户端 ID <code>{{ client.id }}</code></span>
     </template>
-  </a-modal>
+    <ClientKeyPanel :key="client.id" :client="client" />
+  </BusinessDrawer>
 </template>
 
 <style scoped>
-.key-device { overflow-wrap: anywhere; }
-.key-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 12px 0 0;
-}
+.client-id { overflow-wrap: anywhere; }
 </style>

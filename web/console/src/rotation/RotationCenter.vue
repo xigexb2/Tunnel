@@ -13,7 +13,7 @@ const tab = ref('device')
 <template>
   <section aria-label="证书与凭据轮换">
     <Tabs v-if="canViewGateway" v-model:active-key="tab" destroy-inactive-tab-pane>
-      <TabPane key="device" tab="设备证书">
+      <TabPane key="device" tab="客户端证书">
         <DeviceRotation :devices="devices" :initial-device="initialDevice" :can-configure="canConfigure" />
       </TabPane>
       <TabPane key="gateway" tab="网关与凭据">

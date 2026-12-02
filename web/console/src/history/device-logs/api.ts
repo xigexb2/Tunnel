@@ -19,10 +19,26 @@ export type DeviceLogPage = {
   pruned_since_after: string
 }
 
-export function deviceLogs(device: string, bounds: { after?: LogCursor; before?: LogCursor }, signal: AbortSignal) {
+export type DeviceLogHistory = Pick<DeviceLogPage, 'items' | 'retained_dropped'> & {
+  total: number
+  page: number
+  page_size: number
+}
+
+export function deviceLogHistory(
+  device: string,
+  filters: { keyword: string; level: string; page: number; pageSize: number },
+  signal: AbortSignal,
+) {
+  const params = new URLSearchParams({ page: String(filters.page), page_size: String(filters.pageSize) })
+  if (filters.keyword) params.set('keyword', filters.keyword)
+  if (filters.level) params.set('level', filters.level)
+  return api<DeviceLogHistory>('/clients/' + encodeURIComponent(device) + '/logs?' + params, 'GET', undefined, signal)
+}
+
+export function deviceLiveLogs(device: string, after: LogCursor | undefined, signal: AbortSignal) {
   const params = new URLSearchParams({ limit: '100' })
-  if (bounds.after !== undefined) params.set('after', String(bounds.after))
-  if (bounds.before !== undefined) params.set('before', String(bounds.before))
+  if (after !== undefined) params.set('after', String(after))
   return api<DeviceLogPage>('/clients/' + encodeURIComponent(device) + '/logs?' + params, 'GET', undefined, signal)
 }
 

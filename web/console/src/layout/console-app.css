@@ -1,0 +1,27 @@
+.account-settings { display: grid; gap: 14px; }
+.login-brand { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.login-theme {
+  display: grid;
+  place-items: center;
+  flex: 0 0 40px;
+  block-size: 40px;
+  border: 1px solid var(--console-border);
+  border-radius: 10px;
+  color: var(--console-muted);
+  background: var(--console-surface-muted);
+  cursor: pointer;
+}
+.login-theme:hover { color: var(--console-link); }
+.login-theme:focus-visible { outline: 2px solid var(--console-link); outline-offset: 2px; }
+.login-theme svg { width: 18px; height: 18px; }
+.console-page-actions { justify-content: flex-end; }
+.create-symbol { margin-inline-end: 5px; font-size: 17px; font-weight: 400; line-height: 1; }
+.captcha-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.captcha-image, .captcha-status { grid-column: 1 / -1; }
+.captcha-image { grid-row: 1; max-width: 100%; max-height: 64px; border-radius: 6px; }
+.captcha-status { overflow-wrap: anywhere; }

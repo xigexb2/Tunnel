@@ -122,7 +122,7 @@ function revoke(grant: Grant) {
       <a-input-search v-model:value="keyword" aria-label="搜索临时授权" placeholder="搜索设备或时间" allow-clear />
       <a-select v-model:value="status" aria-label="按状态筛选临时授权" placeholder="全部状态" :options="statuses" allow-clear />
     </div>
-    <vxe-table v-if="path" :data="visibleRows" stripe empty-text="该映射暂无临时授权">
+    <business-table v-if="path" :data="visibleRows" stripe empty-text="该映射暂无临时授权" :first-row="((page) - 1) * (pageSize)">
       <vxe-column title="访问设备" min-width="160" show-overflow>
         <template #default="{ row }">{{ nameById.get(row.device) ?? row.device }}</template>
       </vxe-column>
@@ -140,7 +140,7 @@ function revoke(grant: Grant) {
           <a-button v-if="row.status === 'active' || row.status === 'scheduled'" type="link" danger :disabled="busy" @click="revoke(row)">撤销</a-button>
         </template>
       </vxe-column>
-    </vxe-table>
+    </business-table>
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <a-modal v-if="canConfigure" v-model:open="dialog" title="设置临时授权" :confirm-loading="busy" @ok="save">
       <a-alert v-if="error" type="error" :message="error" show-icon />

@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useCompactContent } from '../layout/useCompactContent'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
-import PortGroupCards from './PortGroupCards.vue'
 import type { PortGroup, PortScope } from './api'
 
 const props = defineProps<{
@@ -13,15 +11,14 @@ const props = defineProps<{
   ready: boolean
   scopeLabel: (row: PortGroup) => string
 }>()
-const emit = defineEmits<{ edit: [row?: PortGroup]; remove: [row: PortGroup] }>()
-const compact = useCompactContent()
+const emit = defineEmits<{ edit: [row?: PortGroup]; remove: [row: PortGroup]; refresh: [] }>()
 const keyword = ref('')
 const scope = ref<PortScope>()
 const status = ref<string>()
 const scopes = [
   { value: 'global', label: '所有账号' },
   { value: 'account', label: '指定账号' },
-  { value: 'provider', label: '指定提供端设备' },
+  { value: 'provider', label: '指定提供端客户端' },
 ]
 const statuses = [{ value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }]
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => props.rows.filter(row =>
@@ -40,10 +37,10 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => props.
       <a-input-search v-model:value="keyword" aria-label="搜索端口组" placeholder="搜索组名或授权目标" allow-clear />
       <a-select v-model:value="scope" aria-label="按授权范围筛选端口组" placeholder="全部授权范围" :options="scopes" allow-clear />
       <a-select v-model:value="status" aria-label="按状态筛选端口组" placeholder="全部状态" :options="statuses" allow-clear />
+      <a-button :loading="busy" @click="emit('refresh')">刷新</a-button>
     </div>
-    <PortGroupCards v-if="compact" :rows="visibleRows" :busy="busy" :can-manage="canManage"
-      :scope-label="scopeLabel" @edit="emit('edit', $event)" @remove="emit('remove', $event)" />
-    <vxe-table v-else :data="visibleRows" :loading="busy" :row-config="{ keyField: 'id' }" empty-text="暂无端口组">
+    <business-table :data="visibleRows" :loading="busy" :row-config="{ keyField: 'id' }" empty-text="暂无端口组"
+      :first-row="(page - 1) * pageSize">
       <vxe-column field="name" title="组名" min-width="140" />
       <vxe-column title="授权目标" min-width="140">
         <template #default="{ row }">{{ scopeLabel(row) }}</template>
@@ -59,7 +56,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => props.
           <a-button size="small" type="link" danger :disabled="busy" @click="emit('remove', row)">删除</a-button>
         </template>
       </vxe-column>
-    </vxe-table>
+    </business-table>
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
   </section>
 </template>

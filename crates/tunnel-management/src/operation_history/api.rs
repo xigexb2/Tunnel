@@ -15,7 +15,7 @@ use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_session::{State, history::now_ms};
-use tunnel_storage::history::OperationJob;
+use tunnel_storage::history::{JobRunFilter, OperationJob};
 use uuid::Uuid;
 
 pub(crate) fn routes() -> Router<Arc<State>> {
@@ -120,9 +120,60 @@ async fn jobs(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
     Ok(Json(json!(state.db.jobs().await.map_err(failure)?)))
 }
 
-async fn job_runs(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
+#[derive(Deserialize)]
+struct JobRunQuery {
+    job_id: Option<String>,
+    trigger_type: Option<String>,
+    status: Option<String>,
+    keyword: Option<String>,
+    keyword_codes: Option<String>,
+    page: Option<i64>,
+    page_size: Option<i64>,
+}
+
+async fn job_runs(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Query(query): Query<JobRunQuery>,
+) -> Api {
     auth(&state, &headers, Permission::Maintenance).await?;
-    Ok(Json(json!(state.db.job_runs(100).await.map_err(failure)?)))
+    let page = query.page.unwrap_or(1);
+    let page_size = query.page_size.unwrap_or(10);
+    let keyword = query
+        .keyword
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty());
+    if !(1..=2_147_483_647).contains(&page)
+        || !(1..=100).contains(&page_size)
+        || keyword.is_some_and(|value| value.len() > 384)
+        || query.job_id.as_ref().is_some_and(|value| value.len() > 40)
+        || query
+            .trigger_type
+            .as_ref()
+            .is_some_and(|value| value.len() > 12)
+        || query.status.as_ref().is_some_and(|value| value.len() > 16)
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "任务执行记录查询参数无效",
+        ));
+    }
+    let codes = keyword_codes(query.keyword_codes.as_deref())?;
+    let filters = JobRunFilter {
+        job_id: query.job_id.as_deref(),
+        trigger_type: query.trigger_type.as_deref(),
+        status: query.status.as_deref(),
+        keyword,
+        keyword_codes: &codes,
+    };
+    Ok(Json(json!(
+        state
+            .db
+            .job_runs(filters, page, page_size)
+            .await
+            .map_err(failure)?
+    )))
 }
 
 #[derive(Deserialize)]

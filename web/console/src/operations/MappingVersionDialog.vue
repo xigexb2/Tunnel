@@ -2,6 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError, type Mapping } from '../api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { mappingChanges } from './mapping-fields'
 import { mappingVersions, rollbackMapping, type MappingRevision, type MappingVersions } from './mapping-lifecycle-api'
 
@@ -14,6 +17,13 @@ const loading = ref(false)
 const submitting = ref(false)
 const error = ref('')
 const labels: Record<string, string> = { create: '创建', update: '编辑', rollback: '回滚', enable: '启用', disable: '停用', delete: '删除' }
+const keyword = ref('')
+const action = ref<string>()
+const actions = Object.entries(labels).map(([value, label]) => ({ value, label }))
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => (versions.value?.items ?? []).filter(row =>
+  (!action.value || row.action === action.value) && matchesKeyword(keyword.value, String(row.revision),
+    labels[row.action], row.operation_id, row.mapping.label, row.mapping.path, row.mapping.target, row.mapping.kind)),
+  () => [keyword.value, action.value])
 const canRollback = computed(() => props.canConfigure && props.mapping.enabled && !loading.value && !submitting.value
   && props.mapping.config_state !== 'pending' && props.mapping.config_state !== 'committed')
 const changes = computed(() => selected.value ? mappingChanges(props.mapping, selected.value.mapping) : [])
@@ -65,15 +75,18 @@ function dateLabel(seconds: number) {
 </script>
 
 <template>
-  <a-modal :open="true" :title="`历史版本 · ${mapping.label}`" :width="720" :mask-closable="false"
-    :closable="!submitting" :keyboard="!submitting" @cancel="emit('close')">
+  <BusinessDrawer :title="`历史版本 · ${mapping.label}`" :width="720" :busy="submitting" @close="emit('close')">
+    <template #summary>
+      <span v-if="versions">期望版本 {{ versions.desired_revision }} · 生效版本 {{ versions.applied_revision }}</span>
+    </template>
     <a-alert v-if="error" :message="error" type="error" show-icon />
-    <div class="version-toolbar">
-      <span v-if="versions">期望 {{ versions.desired_revision }} · 生效 {{ versions.applied_revision }}</span>
+    <div class="tools">
+      <a-input-search v-model:value="keyword" aria-label="搜索历史版本" placeholder="搜索版本、映射或目标" allow-clear />
+      <a-select v-model:value="action" aria-label="筛选版本来源" placeholder="全部来源" :options="actions" allow-clear />
       <a-button :loading="loading" :disabled="submitting" @click="load">刷新</a-button>
     </div>
-    <vxe-table :data="versions?.items ?? []" :loading="loading" :row-config="{ keyField: 'revision' }"
-      max-height="320" empty-text="暂无历史版本">
+    <business-table :data="visibleRows" :loading="loading" :row-config="{ keyField: 'revision' }"
+      max-height="320" empty-text="暂无历史版本" :first-row="((page) - 1) * (pageSize)">
       <vxe-column title="版本" width="120"><template #default="{ row }">
         {{ row.revision }} <a-tag v-if="row.revision === versions?.applied_revision" color="green">生效中</a-tag>
       </template></vxe-column>
@@ -83,7 +96,8 @@ function dateLabel(seconds: number) {
       <vxe-column title="操作" width="96"><template #default="{ row }">
         <a-button type="link" :disabled="submitting" @click="selected = row">查看</a-button>
       </template></vxe-column>
-    </vxe-table>
+    </business-table>
+    <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <a-descriptions v-if="selected" :title="`版本 ${selected.revision}`" :column="1" size="small" bordered class="version-details">
       <a-descriptions-item label="名称 / 协议">{{ selected.mapping.label }} · {{ selected.mapping.kind.toUpperCase() }}</a-descriptions-item>
       <a-descriptions-item label="外部入口">{{ selected.mapping.port ?? selected.mapping.path }}</a-descriptions-item>
@@ -96,10 +110,9 @@ function dateLabel(seconds: number) {
       <a-button v-if="canConfigure && mapping.enabled && selected && selected.revision !== versions?.applied_revision" type="primary"
         :loading="submitting" :disabled="!canRollback" @click="rollback">回滚到版本 {{ selected.revision }}</a-button>
     </template>
-  </a-modal>
+  </BusinessDrawer>
 </template>
 
 <style scoped>
-.version-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-block: 12px; }
 .version-details { margin-block-start: 12px; overflow-wrap: anywhere; }
 </style>

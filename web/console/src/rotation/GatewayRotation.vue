@@ -3,6 +3,9 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api, ApiError } from '../api'
 import { credentialApi } from '../accounts/credential-api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import {
   inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationBlocker, seconds, stateColor, stateLabel, validVerificationCode,
   type GatewayOperation, type GatewayRotation, type RotationAction, type RotationCapabilities,
@@ -17,6 +20,15 @@ type Change = 'renew' | 'rekey'
 type Dialog = { mode: 'policy' } | { mode: 'start'; action: Change; generation: string; key: string }
   | { mode: 'operation'; action: RotationAction; id: string; key: string }
 const panel = ref<GatewayRotation>()
+const operationSearch = ref('')
+const capabilitySearch = ref('')
+const operationPage = useListPage(() => (panel.value?.operations ?? []).filter(row =>
+  matchesKeyword(operationSearch.value, row.id, row.actor, row.action, actionName(row.action), row.status, stateLabel(row.status),
+    row.trigger, row.trigger === 'automatic' ? '自动' : '手动', row.expected_generation, row.generation, row.error)),
+  () => operationSearch.value)
+const capabilityPage = useListPage(() => (panel.value?.capabilities ?? []).filter(row =>
+  matchesKeyword(capabilitySearch.value, row.resource, resources[row.resource], row.mode, modes[row.mode], row.reason)),
+  () => capabilitySearch.value)
 const capabilities = ref<RotationCapabilities>()
 const selected = ref<Dialog>()
 const selectedId = ref<string>()
@@ -206,7 +218,11 @@ onUnmounted(() => {
     <MaterialRotationPanel v-if="panel" :capabilities="capabilities" :can-manage="canManage" />
     <section v-if="panel" class="table-panel">
       <h2>网关轮换记录</h2>
-      <vxe-table :data="panel.operations" stripe :row-config="{ keyField: 'id' }" empty-text="暂无网关轮换记录">
+      <div class="tools">
+        <a-input-search v-model:value="operationSearch" placeholder="搜索动作、阶段或操作人" aria-label="搜索网关轮换记录" allow-clear />
+        <a-button :loading="loading" :disabled="busy" @click="load()">刷新</a-button>
+      </div>
+      <business-table :data="operationPage.visibleRows.value" stripe :row-config="{ keyField: 'id' }" empty-text="暂无匹配的网关轮换记录" :first-row="((operationPage.page.value) - 1) * (operationPage.pageSize.value)">
         <vxe-column title="触发" width="85"><template #default="{ row }">{{ row.trigger === 'automatic' ? '自动' : '手动' }}</template></vxe-column>
         <vxe-column title="动作" min-width="140"><template #default="{ row }">{{ actionName(row.action) }}</template></vxe-column>
         <vxe-column title="阶段" min-width="125"><template #default="{ row }"><a-tag :color="stateColor(row.status)">{{ stateLabel(row.status) }}</a-tag></template></vxe-column>
@@ -218,15 +234,23 @@ onUnmounted(() => {
             <a-button v-if="canManage && row.can_retry" type="link" :disabled="busy || Boolean(error || leafBlocker)" @click="openAction('retry', row)">重试</a-button>
           </template>
         </vxe-column>
-      </vxe-table>
+      </business-table>
+      <ListPagination :page="operationPage.page.value" :page-size="operationPage.pageSize.value"
+        :total="operationPage.total.value" @change="operationPage.setPage" />
     </section>
     <section v-if="panel" class="table-panel">
       <h2>证书与凭据能力</h2>
-      <vxe-table :data="panel.capabilities" :row-config="{ keyField: 'resource' }" stripe>
+      <div class="tools">
+        <a-input-search v-model:value="capabilitySearch" placeholder="搜索资源、方式或限制" aria-label="搜索证书与凭据能力" allow-clear />
+        <a-button :loading="loading" :disabled="busy" @click="load()">刷新</a-button>
+      </div>
+      <business-table :data="capabilityPage.visibleRows.value" :row-config="{ keyField: 'resource' }" stripe empty-text="暂无匹配的证书与凭据能力" :first-row="((capabilityPage.page.value) - 1) * (capabilityPage.pageSize.value)">
         <vxe-column title="资源" min-width="130"><template #default="{ row }">{{ resources[row.resource] ?? row.resource }}</template></vxe-column>
         <vxe-column title="方式" min-width="130"><template #default="{ row }">{{ modes[row.mode] ?? row.mode }}</template></vxe-column>
         <vxe-column field="reason" title="操作与限制" min-width="290" />
-      </vxe-table>
+      </business-table>
+      <ListPagination :page="capabilityPage.page.value" :page-size="capabilityPage.pageSize.value"
+        :total="capabilityPage.total.value" @change="capabilityPage.setPage" />
     </section>
     <a-modal :open="canManage && Boolean(selected)" :title="title" :ok-text="submitLabel" :confirm-loading="busy"
       :ok-button-props="{ disabled: !password || !validVerificationCode(verificationCode) || Boolean(error || selectedBlocker),
@@ -249,7 +273,8 @@ onUnmounted(() => {
         <button type="submit" hidden />
       </a-form>
     </a-modal>
-    <a-modal :open="Boolean(detail)" title="网关轮换详情" :footer="null" @cancel="selectedId = undefined">
+    <BusinessDrawer :open="Boolean(detail)" title="网关轮换详情" @close="selectedId = undefined">
+      <template #summary><a-tag v-if="detail" :color="stateColor(detail.status)">{{ stateLabel(detail.status) }}</a-tag></template>
       <a-descriptions v-if="detail" :column="1" size="small" bordered>
         <a-descriptions-item label="阶段">{{ stateLabel(detail.status) }}</a-descriptions-item>
         <a-descriptions-item label="操作 ID">{{ detail.id }}</a-descriptions-item>
@@ -260,7 +285,7 @@ onUnmounted(() => {
         <a-descriptions-item label="发起时间">{{ seconds(detail.requested_at) }}</a-descriptions-item>
         <a-descriptions-item v-if="detail.error" label="错误">{{ detail.error }}</a-descriptions-item>
       </a-descriptions>
-    </a-modal>
+    </BusinessDrawer>
   </div>
 </template>
 

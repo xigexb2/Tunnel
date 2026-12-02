@@ -3,19 +3,39 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api, ApiError, type Client } from '../api'
 import { credentialApi } from '../accounts/credential-api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import {
   brief, inProgress, lastSuccessfulRotation, newRequestId, operationPath, seconds, stateColor, stateLabel,
   type DeviceOperation, type DeviceRotation, type RotationAction,
 } from './api'
 
-const props = defineProps<{ devices: Client[]; initialDevice?: string; canConfigure: boolean }>()
+const props = defineProps<{ devices: Client[]; initialDevice?: string; canConfigure: boolean; fixedDevice?: boolean }>()
+const emit = defineEmits<{ saving: [value: boolean] }>()
 const current = ref(props.initialDevice ?? props.devices[0]?.id)
 const info = ref<DeviceRotation>()
 const picked = computed(() => props.devices.find(device => device.id === current.value))
 const options = computed(() => props.devices.map(device => ({ label: device.label, value: device.id })))
 const sourceLabels: Record<DeviceOperation['source'], string> = {
-  manual: '手动', automatic: '自动', device_key: '设备 key',
+  manual: '手动', automatic: '自动', device_key: '客户端 key',
 }
+const keyword = ref('')
+const source = ref('')
+const phase = ref('')
+const sourceOptions = [{ label: '全部触发方式', value: '' },
+  ...Object.entries(sourceLabels).map(([value, label]) => ({ value, label }))]
+const phaseOptions = computed(() => [
+  { label: '全部阶段', value: '' },
+  ...Array.from(new Set(info.value?.operations.map(row => row.status)), value => ({ value, label: stateLabel(value) })),
+])
+const { page, pageSize, total, visibleRows, setPage } = useListPage(
+  () => (info.value?.operations ?? []).filter(row => (!source.value || row.source === source.value)
+    && (!phase.value || row.status === phase.value)
+    && matchesKeyword(keyword.value, row.id, row.status, stateLabel(row.status), row.source, sourceLabels[row.source],
+      row.old_fingerprint, row.candidate_fingerprint, row.error)),
+  () => [current.value, keyword.value, source.value, phase.value],
+)
 const details = ref<string>()
 const operation = computed(() => info.value?.operations.find(row => row.id === details.value))
 const active = computed(() => info.value?.operations.some(row => inProgress(row.status) || row.status === 'needs_attention') ?? false)
@@ -35,10 +55,14 @@ const revokePassword = ref('')
 const draft = reactive({ enabled: true, lead: undefined as number | undefined, version: 0 })
 type Dialog = { mode: 'policy' } | { mode: 'revoke' } | { mode: 'start'; key: string; generation: number } | { mode: RotationAction; id: string }
 const dialog = ref<Dialog>()
-const title = computed(() => dialog.value?.mode === 'policy' ? '修改设备自动轮换'
+const title = computed(() => dialog.value?.mode === 'policy' ? '修改客户端自动轮换'
   : dialog.value?.mode === 'cancel' ? '取消轮换？'
     : dialog.value?.mode === 'retry' ? '重试轮换？'
-      : dialog.value?.mode === 'revoke' ? '紧急吊销设备' : '轮换设备证书和私钥？')
+      : dialog.value?.mode === 'revoke' ? '紧急吊销客户端' : '轮换客户端证书和私钥？')
+const submitDisabled = computed(() => Boolean(issue.value)
+  || (dialog.value?.mode === 'revoke' && !revokePassword.value)
+  || (dialog.value?.mode === 'start' && expired.value))
+const writes = new AbortController()
 let timer: ReturnType<typeof setInterval> | undefined
 let activeRequest: AbortController | undefined
 let disposed = false
@@ -60,7 +84,7 @@ async function load(showBusy = true) {
     }
   } catch (error) {
     if (activeRequest === request && current.value === id) {
-      issue.value = error instanceof Error ? error.message : '无法读取设备证书状态'
+      issue.value = error instanceof Error ? error.message : '无法读取客户端证书状态'
     }
   } finally {
     if (activeRequest === request) stopReading()
@@ -78,6 +102,7 @@ watch(current, () => {
   stopReading()
   info.value = undefined
   details.value = undefined
+  phase.value = ''
   issue.value = ''
   closeDialog()
   void load()
@@ -122,6 +147,7 @@ async function submit() {
   const password = revokePassword.value
   revokePassword.value = ''
   busy.value = true
+  emit('saving', true)
   stopReading()
   formError.value = ''
   const path = devicePath(id)
@@ -132,32 +158,37 @@ async function submit() {
       }
       await api('/rotation-policies/device', 'PATCH', {
         device_id: id, enabled: draft.enabled, interval_seconds: draft.lead, expected_version: draft.version,
-      })
-      message.success('设备轮换策略已保存')
+      }, writes.signal)
+      writes.signal.throwIfAborted()
+      message.success('客户端轮换策略已保存')
     } else if (selected.mode === 'revoke') {
       if (!password) throw new Error('请输入当前登录密码')
-      await credentialApi(path + '/revoke', 'POST', { password })
-      message.success('设备证书和设备 key 已吊销')
+      await credentialApi(path + '/revoke', 'POST', { password }, writes.signal)
+      writes.signal.throwIfAborted()
+      message.success('客户端证书和客户端 key 已吊销')
     } else {
       const result = selected.mode === 'start'
         ? await api<{ operation_id: string }>('/rotation-operations', 'POST', {
           resource: 'device', device_id: id, action: 'rekey',
           expected_generation: String(selected.generation), idempotency_key: selected.key,
-        })
+        }, writes.signal)
         : await api<{ operation_id: string }>(operationPath(selected.id, 'device', id, true), 'POST', {
           action: selected.mode,
-        })
+        }, writes.signal)
+      writes.signal.throwIfAborted()
       message.success(selected.mode === 'cancel' ? '轮换操作已取消' : '轮换请求已受理，可在记录中查看进度')
       details.value = result.operation_id
     }
     closeDialog()
   } catch (error) {
+    if (writes.signal.aborted) return
     formError.value = error instanceof Error ? error.message : '操作未完成，请重试'
     if (error instanceof ApiError && error.status === 409) {
       formError.value += '。请关闭此窗口，查看刷新后的状态再操作。'
     }
   } finally {
     busy.value = false
+    emit('saving', false)
   }
   await load()
 }
@@ -170,6 +201,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   disposed = true
+  writes.abort()
   stopReading()
   clearInterval(timer)
   closeDialog()
@@ -180,7 +212,7 @@ onUnmounted(() => {
   <div class="rotation-stack">
     <section class="table-panel" :aria-busy="loading">
       <div class="section-bar">
-        <a-select v-model:value="current" aria-label="轮换设备" placeholder="选择设备" :options="options" :disabled="busy"
+        <a-select v-if="!fixedDevice" v-model:value="current" aria-label="轮换客户端" placeholder="选择客户端" :options="options" :disabled="busy"
           class="device-select" show-search option-filter-prop="label" />
         <a-space wrap>
           <a-button :loading="loading" :disabled="!current || busy" @click="load()">刷新</a-button>
@@ -191,11 +223,11 @@ onUnmounted(() => {
         </a-space>
       </div>
       <a-alert v-if="issue" :message="issue" type="error" show-icon />
-      <a-alert v-if="info?.revocation" :message="'设备已吊销 · ' + seconds(info.revocation.revoked_at)"
-        description="此设备的全部证书和设备 key 均已失效。请注册新设备接入。" type="warning" show-icon />
-      <a-alert v-else-if="expired" message="设备证书已过期"
-        description="请通过设备注册流程恢复身份，过期证书无法续期。" type="warning" show-icon />
-      <p v-if="!devices.length">注册设备后可查看它的证书和轮换记录。</p>
+      <a-alert v-if="info?.revocation" :message="'客户端已吊销 · ' + seconds(info.revocation.revoked_at)"
+        description="该客户端的全部证书和 key 均已失效。请添加新的客户端接入。" type="warning" show-icon />
+      <a-alert v-else-if="expired" message="客户端证书已过期"
+        description="请通过客户端注册流程恢复身份，过期证书无法续期。" type="warning" show-icon />
+      <p v-if="!devices.length">添加客户端后可查看它的证书和轮换记录。</p>
       <a-spin v-if="!info && loading" />
       <a-descriptions v-if="info" :column="{ xs: 1, sm: 2 }" size="small" bordered>
         <a-descriptions-item label="当前代次">{{ info.generation || '尚未签发' }}</a-descriptions-item>
@@ -203,15 +235,20 @@ onUnmounted(() => {
         <a-descriptions-item label="控制连接">{{ !info.revocation && picked?.online ? '在线' : '离线' }}</a-descriptions-item>
         <a-descriptions-item label="自动策略">{{ info.policy.enabled ? '到期前 ' + info.policy.renew_before_seconds.toLocaleString('zh-CN') + ' 秒轮换' : '仅手动轮换' }}</a-descriptions-item>
         <a-descriptions-item label="自动轮换窗口">
-          {{ automaticWindow ? seconds(automaticWindow) + ' 起，设备需在线' : '—' }}
+          {{ automaticWindow ? seconds(automaticWindow) + ' 起，客户端需在线' : '—' }}
         </a-descriptions-item>
         <a-descriptions-item label="最近完成">{{ seconds(lastSuccess) }}</a-descriptions-item>
         <a-descriptions-item label="指纹"><code>{{ info.fingerprint || '—' }}</code></a-descriptions-item>
       </a-descriptions>
     </section>
     <section v-if="info" class="table-panel">
-      <h2>设备轮换记录</h2>
-      <vxe-table :data="info.operations" stripe :row-config="{ keyField: 'id' }" empty-text="该设备暂无轮换记录">
+      <h2>证书轮换记录</h2>
+      <div class="rotation-filters">
+        <a-input-search v-model:value="keyword" placeholder="搜索操作、阶段或指纹" aria-label="搜索轮换记录" allow-clear />
+        <a-select v-model:value="source" :options="sourceOptions" aria-label="轮换触发方式" />
+        <a-select v-model:value="phase" :options="phaseOptions" aria-label="轮换阶段" />
+      </div>
+      <business-table :data="visibleRows" stripe :row-config="{ keyField: 'id' }" empty-text="暂无匹配的轮换记录" :first-row="((page) - 1) * (pageSize)">
         <vxe-column title="触发" width="88">
           <template #default="{ row }">{{ sourceLabels[row.source as DeviceOperation['source']] }}</template>
         </vxe-column>
@@ -225,14 +262,11 @@ onUnmounted(() => {
             <a-button v-if="canConfigure && row.can_retry" type="link" :disabled="busy || Boolean(issue)" @click="openAction('retry', row)">重试</a-button>
           </template>
         </vxe-column>
-      </vxe-table>
+      </business-table>
+      <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     </section>
-    <a-modal :open="canConfigure && Boolean(dialog)" :title="title"
-      :ok-text="dialog?.mode === 'policy' ? '保存策略' : dialog?.mode === 'revoke' ? '吊销设备' : '确认操作'"
-      :ok-button-props="{ danger: dialog?.mode === 'revoke',
-        disabled: Boolean(issue) || (dialog?.mode === 'revoke' && !revokePassword) || (dialog?.mode === 'start' && expired) }"
-      :confirm-loading="busy"
-      :cancel-button-props="{ disabled: busy }" :keyboard="!busy" :closable="!busy" :mask-closable="false" @ok="submit" @cancel="closeDialog()">
+    <BusinessDrawer v-if="canConfigure && dialog" :title="title" :description="picked?.label" :width="520" :busy="busy"
+      @close="closeDialog()">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form v-if="dialog?.mode === 'policy'" :model="draft" layout="vertical" @finish="submit">
         <a-form-item><Checkbox v-model:checked="draft.enabled">启用自动轮换</Checkbox></a-form-item>
@@ -240,19 +274,27 @@ onUnmounted(() => {
           <a-input-number v-model:value="draft.lead" aria-label="到期前多久开始，单位秒" :min="3600" :max="82800" :precision="0" />
         </a-form-item>
       </a-form>
-      <p v-else-if="dialog?.mode === 'start'">{{ picked?.label }} 将在设备本机生成新私钥。轮换可能重建控制连接；离线设备须在操作期限内上线。</p>
+      <p v-else-if="dialog?.mode === 'start'">客户端将在本机生成新私钥。轮换可能重建控制连接，离线客户端须在操作期限内上线。</p>
       <p v-else-if="dialog?.mode === 'cancel'">将停止该轮换操作，当前证书保持有效。</p>
       <a-form v-else-if="dialog?.mode === 'revoke'" layout="vertical" @finish="submit">
-        <p>将立即断开设备 {{ picked?.label }} 的连接，并永久吊销全部证书和设备 key。</p>
+        <p>将立即断开该客户端的连接，并永久吊销全部证书和客户端 key。</p>
         <a-form-item label="当前登录密码">
           <a-input-password v-model:value="revokePassword" aria-label="当前登录密码" autocomplete="current-password" :maxlength="256" />
         </a-form-item>
       </a-form>
       <p v-else>服务端将确认当前代次和操作期限后开始重试。</p>
-    </a-modal>
-    <a-modal :open="Boolean(operation)" title="设备轮换详情" :footer="null" @cancel="details = undefined">
-      <a-descriptions v-if="operation" :column="1" size="small" bordered>
-        <a-descriptions-item label="操作 ID">{{ operation.id }}</a-descriptions-item>
+      <template #footer>
+        <a-button :disabled="busy" @click="closeDialog">取消</a-button>
+        <a-button type="primary" :danger="dialog.mode === 'revoke'" :disabled="submitDisabled" :loading="busy" @click="submit">
+          {{ dialog.mode === 'policy' ? '保存策略' : dialog.mode === 'revoke' ? '吊销客户端' : '确认操作' }}
+        </a-button>
+      </template>
+    </BusinessDrawer>
+    <BusinessDrawer v-if="operation" title="证书轮换详情" :description="picked?.label" :width="620" @close="details = undefined">
+      <template #summary>
+        <span class="operation-id">操作 ID <code>{{ operation.id }}</code></span>
+      </template>
+      <a-descriptions :column="1" size="small" bordered>
         <a-descriptions-item label="触发">{{ sourceLabels[operation.source] }}</a-descriptions-item>
         <a-descriptions-item label="阶段">{{ stateLabel(operation.status) }}</a-descriptions-item>
         <a-descriptions-item label="预期 / 目标代次">{{ operation.expected_generation }} / {{ operation.target_generation }}</a-descriptions-item>
@@ -263,7 +305,7 @@ onUnmounted(() => {
         <a-descriptions-item label="旧证排空期限">{{ seconds(operation.drain_until) }}</a-descriptions-item>
         <a-descriptions-item v-if="operation.error" label="错误">{{ operation.error }}</a-descriptions-item>
       </a-descriptions>
-    </a-modal>
+    </BusinessDrawer>
   </div>
 </template>
 
@@ -271,6 +313,10 @@ onUnmounted(() => {
 .rotation-stack { display: grid; gap: 16px; }
 .section-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
 .device-select { width: min(320px, 100%); }
+.rotation-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-block-end: 12px; }
+.rotation-filters :deep(.ant-input-search) { flex: 1 1 210px; max-inline-size: 320px; }
+.rotation-filters :deep(.ant-select) { min-inline-size: 112px; }
+.operation-id { overflow-wrap: anywhere; }
 h2 { margin: 0 0 12px; font-size: 16px; }
 .ant-alert { margin-bottom: 12px; }
 :deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; }

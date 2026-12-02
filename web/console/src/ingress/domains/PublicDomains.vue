@@ -1,0 +1,124 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { Modal, message } from 'ant-design-vue'
+import type { Account } from '../../api'
+import { useConsole } from '../../store'
+import BusinessDrawer from '../../layout/BusinessDrawer.vue'
+import PublicDomainList from './PublicDomainList.vue'
+import DomainCertificateDialog from './DomainCertificateDialog.vue'
+import { getPublicDomains, removePublicDomain, savePublicDomain, updatePublicDomain, type PublicDomain } from '../public-api'
+
+const props = defineProps<{ account: Account; accounts: Account[]; canConfigure: boolean }>()
+const workspace = useConsole()
+const canManageDomains = computed(() => props.canConfigure && props.account.role === 'admin' && !workspace.project)
+const domains = ref<PublicDomain[]>([])
+const busy = ref(false)
+const writing = ref(false)
+const error = ref('')
+const formError = ref('')
+const revision = ref(0)
+const editor = ref<{ previous?: PublicDomain; host: string; owner: string }>()
+const certificateHost = ref<string>()
+const certificate = computed(() => domains.value.find(row => row.host === certificateHost.value))
+const owners = computed(() => [...new Set([props.account.username, ...props.accounts.map(item => item.username)])]
+  .map(username => ({ label: username, value: username }))
+  .concat(workspace.projects.map(project => ({ label: '项目 · ' + project.name, value: project.owner }))))
+
+watch([() => workspace.project, () => props.account.username, revision], async (_, __, cleanup) => {
+  const request = new AbortController()
+  cleanup(() => request.abort())
+  busy.value = true
+  error.value = ''
+  try {
+    const result = await getPublicDomains(request.signal)
+    if (!request.signal.aborted) domains.value = result
+  } catch (reason) {
+    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '域名列表加载失败'
+  } finally {
+    if (!request.signal.aborted) busy.value = false
+  }
+}, { immediate: true })
+
+function edit(row?: PublicDomain) {
+  if (!canManageDomains.value) return
+  formError.value = ''
+  editor.value = { previous: row, host: row?.host ?? '', owner: row?.owner ?? props.account.username }
+}
+
+async function save() {
+  if (!editor.value || !canManageDomains.value || writing.value) return
+  const newHost = editor.value.host.trim()
+  const owner = editor.value.owner
+  const previous = editor.value.previous
+  formError.value = ''
+  if (!newHost || !owner) {
+    formError.value = '请填写域名并选择使用账号'
+    return
+  }
+  writing.value = true
+  try {
+    if (previous) await updatePublicDomain(previous.host, newHost, owner)
+    else await savePublicDomain(newHost, owner)
+    editor.value = undefined
+    revision.value += 1
+    message.success(previous ? '域名已更新' : '域名已添加')
+  } catch (reason) {
+    formError.value = reason instanceof Error ? reason.message : '域名保存失败'
+  } finally {
+    writing.value = false
+  }
+}
+
+function remove(row: PublicDomain) {
+  if (!canManageDomains.value || writing.value) return
+  Modal.confirm({
+    title: '删除域名 ' + row.host,
+    content: '请先移除此域名下的穿透入口和已上传的证书。',
+    okText: '删除', cancelText: '取消', okType: 'danger',
+    onOk: async () => {
+      writing.value = true
+      try {
+        await removePublicDomain(row.host)
+        revision.value += 1
+        message.success('域名已删除')
+      } catch (reason) {
+        message.error(reason instanceof Error ? reason.message : '域名删除失败')
+      } finally {
+        writing.value = false
+      }
+    },
+  })
+}
+
+function certificateChanged() {
+  certificateHost.value = undefined
+  revision.value += 1
+  message.success('证书配置已更新')
+}
+</script>
+
+<template>
+  <section>
+    <a-alert v-if="error" type="error" show-icon :message="error" />
+    <PublicDomainList :domains="domains" :busy="busy || writing" :can-manage-domains="canManageDomains"
+      @add="edit()" @edit="edit" @remove="remove" @refresh="revision += 1" @certificate="certificateHost = $event.host" />
+    <BusinessDrawer v-if="canManageDomains && editor" :title="editor.previous ? '编辑域名' : '添加域名'"
+      :width="520" @close="!writing && (editor = undefined)">
+      <a-alert v-if="formError" type="error" show-icon :message="formError" />
+      <a-form layout="vertical" @submit.prevent="save">
+        <a-form-item label="公网域名" html-for="public-domain-host" required>
+          <a-input id="public-domain-host" v-model:value="editor.host" :maxlength="253" placeholder="app.example.net" :disabled="writing" />
+        </a-form-item>
+        <a-form-item label="使用账号" html-for="public-domain-owner" required>
+          <a-select id="public-domain-owner" v-model:value="editor.owner" :options="owners" show-search option-filter-prop="label" :disabled="writing" />
+        </a-form-item>
+      </a-form>
+      <template #footer>
+        <a-button :disabled="writing" @click="editor = undefined">取消</a-button>
+        <a-button type="primary" :loading="writing" @click="save">保存域名</a-button>
+      </template>
+    </BusinessDrawer>
+    <DomainCertificateDialog v-if="certificate" :key="certificate.host" :domain="certificate" :can-manage="canManageDomains"
+      @close="certificateHost = undefined" @changed="certificateChanged" @renewed="revision += 1" />
+  </section>
+</template>

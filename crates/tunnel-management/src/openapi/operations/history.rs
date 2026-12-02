@@ -67,13 +67,20 @@ pub(super) fn register(document: &mut Value) {
         ],None,reference("ConfigurationHistoryPage"))
     });
     paths["/clients/{client}/logs"] = json!({
-        "get":Access::Read.operation("listDeviceLogs","按游标读取授权设备的保留日志",&[
+        "get":Access::Read.operation("listDeviceLogs","分页查询授权客户端的保留日志",&[
             device,
+            parameter("page","query",false,json!({"type":"integer","minimum":1,"maximum":2000,"default":1})),
+            parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":10})),
+            parameter("keyword","query",false,json!({"type":"string","maxLength":384,"description":"事件编码、中文事件名称或级别，UTF-8 字节数最多 384"})),
+            parameter("level","query",false,json!({"type":"string","enum":["info","warn","error"]})),
             parameter("after","query",false,json!({"type":"integer","format":"int64","minimum":0,"description":"向新记录续读，与 before 互斥"})),
             parameter("before","query",false,json!({"type":"integer","format":"int64","minimum":1,"description":"向旧记录翻页，与 after 互斥"})),
-            parameter("limit","query",false,json!({"type":"integer","minimum":1,"maximum":200,"default":100}))
-        ],None,reference("DeviceLogsPage"))
+            parameter("limit","query",false,json!({"type":"integer","minimum":1,"maximum":200,"description":"游标模式批量大小，缺省时为 100"}))
+        ],None,json!({"oneOf":[reference("DeviceLogHistory"),reference("DeviceLogsPage")]}))
     });
+    paths["/clients/{client}/logs"]["get"]["description"] = json!(
+        "默认按页读取保留日志。提供 after、before 或 limit 时使用游标模式，游标模式与分页及筛选参数互斥。"
+    );
     paths["/clients/{client}/logs.jsonl"] = json!({"get":download});
 
     let schemas = &mut document["components"]["schemas"];
@@ -153,6 +160,13 @@ pub(super) fn register(document: &mut Value) {
         json!({
             "items":array("DeviceLog"),"oldest_cursor":integer,"latest_cursor":integer,
             "has_more":{"type":"boolean"},"retained_dropped":integer,"pruned_since_after":reference("Decimal")
+        }),
+    );
+    schemas["DeviceLogHistory"] = object(
+        &["items", "total", "page", "page_size", "retained_dropped"],
+        json!({
+            "items":array("DeviceLog"),"total":integer,"page":integer,
+            "page_size":integer,"retained_dropped":integer
         }),
     );
 }

@@ -2,6 +2,9 @@
 import { ref } from 'vue'
 import { Checkbox } from 'ant-design-vue'
 import { api, type Mapping, type MappingInput } from '../api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { mappingChanges, mappingInput } from './mapping-fields'
 
 type PlanEntry = {
@@ -36,12 +39,23 @@ const error = ref('')
 const actions = { create: '新建', update: '更新', unchanged: '无变更' }
 const capabilities = { not_required: '未启用', unsupported: '能力不足', offline: '离线待确认', compatible: '已确认' }
 const effective = { disabled: '已停用', listening: '已监听', unavailable: '监听未就绪', configured: '映射配置已启用', pending: '等待设备确认' }
+const keyword = ref('')
+const previewPage = useListPage(() => (plan.value?.entries ?? [])
+  .map((entry, index) => ({ ...entry, index }))
+  .filter(row => matchesKeyword(keyword.value, row.desired.label, row.desired.path, row.desired.target,
+    row.action, actions[row.action], capabilities[row.capabilities], fields(row), ...row.errors)), () => keyword.value)
+const resultPage = useListPage(() => (result.value ?? []).filter(row =>
+  matchesKeyword(keyword.value, row.path, resultLabel[row.status], row.effective ? effective[row.effective] : undefined)),
+  () => keyword.value)
 
 function resetPreview() {
   plan.value = undefined
   result.value = undefined
   error.value = ''
   confirmed.value = false
+  keyword.value = ''
+  previewPage.setPage(1)
+  resultPage.setPage(1)
 }
 
 function seed() {
@@ -90,6 +104,7 @@ async function apply() {
     })
     result.value = entries
     plan.value = undefined
+    keyword.value = ''
     emit('applied')
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '应用失败'
@@ -106,7 +121,7 @@ function fields(entry: PlanEntry) {
 
 <template>
   <a-button @click="launch">清单预览与应用</a-button>
-  <a-modal :open="open" title="清单预览与应用" :width="820" :closable="!busy" :mask-closable="false" :keyboard="!busy" @cancel="close">
+  <BusinessDrawer :open="open" title="清单预览与应用" :width="820" :busy="Boolean(busy)" @close="close">
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <template v-if="!result">
       <div class="plan-summary">
@@ -116,36 +131,56 @@ function fields(entry: PlanEntry) {
       <a-textarea id="mapping-plan-json" v-model:value="text" :rows="7" :disabled="!!busy" spellcheck="false" @change="resetPreview" />
       <p class="plan-hint">每次应用 1–64 条映射，清单之外的映射保留。预览通过后可一次提交整批变更。</p>
       <a-alert v-if="plan?.capacity_error" :message="plan.capacity_error" type="error" show-icon />
-      <ul v-if="plan" class="plan-entries" aria-label="清单预览">
-        <li v-for="entry in plan.entries" :key="entry.desired.path">
-          <div><strong>{{ entry.desired.label }}</strong> <code>{{ entry.desired.path }}</code> · {{ actions[entry.action] }} <span v-if="entry.action !== 'unchanged'">· {{ fields(entry) }}</span></div>
-          <div class="plan-hint">设备能力 {{ capabilities[entry.capabilities] }} · 当前会话 {{ entry.active_sessions }}<span v-if="entry.closes_sessions"> · 应用后结束当前会话</span></div>
-          <div v-if="entry.access_may_expand" class="plan-hint">访问范围可能改变<span v-if="entry.protected"> · 已有安全组继续生效</span></div>
-          <div v-for="detail in entry.errors" :key="detail" class="plan-error">{{ detail }}</div>
-        </li>
-      </ul>
+      <template v-if="plan">
+        <div class="tools"><a-input-search v-model:value="keyword" placeholder="搜索映射、变更或错误" aria-label="搜索清单预览" allow-clear /></div>
+        <business-table :data="previewPage.visibleRows.value" :row-config="{ keyField: 'index' }" stripe empty-text="暂无匹配的清单项目" :first-row="((previewPage.page.value) - 1) * (previewPage.pageSize.value)">
+          <vxe-column title="映射" min-width="185" show-overflow>
+            <template #default="{ row }">{{ row.desired.label }} · <code>{{ row.desired.path }}</code></template>
+          </vxe-column>
+          <vxe-column title="变更" min-width="150">
+            <template #default="{ row }">
+              {{ actions[row.action as PlanEntry['action']] }}<template v-if="row.action !== 'unchanged'"> · {{ fields(row) }}</template>
+            </template>
+          </vxe-column>
+          <vxe-column title="影响" min-width="300">
+            <template #default="{ row }">
+              <div>客户端能力 {{ capabilities[row.capabilities as PlanEntry['capabilities']] }} · 当前会话 {{ row.active_sessions }}<span v-if="row.closes_sessions"> · 应用后结束当前会话</span></div>
+              <div v-if="row.access_may_expand">访问范围可能改变<span v-if="row.protected"> · 已有安全组继续生效</span></div>
+              <div v-for="detail in row.errors" :key="detail" class="plan-error">{{ detail }}</div>
+            </template>
+          </vxe-column>
+        </business-table>
+        <ListPagination :page="previewPage.page.value" :page-size="previewPage.pageSize.value"
+          :total="previewPage.total.value" @change="previewPage.setPage" />
+      </template>
       <Checkbox v-if="plan?.valid && plan.entries.some(entry => entry.action !== 'unchanged')" v-model:checked="confirmed" :disabled="!!busy">
         已核对差异、访问范围和现有会话影响
       </Checkbox>
     </template>
-    <ul v-else class="plan-entries" aria-label="应用结果">
-      <li v-for="entry in result" :key="entry.path">
-        <code>{{ entry.path }}</code> · {{ resultLabel[entry.status] }}
-        <span v-if="entry.effective"> · {{ effective[entry.effective] }}</span>
-      </li>
-    </ul>
+    <template v-else>
+      <div class="tools"><a-input-search v-model:value="keyword" placeholder="搜索路径或状态" aria-label="搜索应用结果" allow-clear /></div>
+      <business-table :data="resultPage.visibleRows.value" :row-config="{ keyField: 'path' }" stripe empty-text="暂无匹配的应用结果" :first-row="((resultPage.page.value) - 1) * (resultPage.pageSize.value)">
+        <vxe-column field="path" title="路径" min-width="160" show-overflow />
+        <vxe-column title="提交结果" min-width="160">
+          <template #default="{ row }">{{ resultLabel[row.status as Applied['status']] }}</template>
+        </vxe-column>
+        <vxe-column title="生效状态" min-width="165">
+          <template #default="{ row }">{{ row.effective ? effective[row.effective as NonNullable<Applied['effective']>] : '—' }}</template>
+        </vxe-column>
+      </business-table>
+      <ListPagination :page="resultPage.page.value" :page-size="resultPage.pageSize.value"
+        :total="resultPage.total.value" @change="resultPage.setPage" />
+    </template>
     <template #footer>
       <a-button :disabled="!!busy" @click="close">{{ result ? '关闭' : '取消' }}</a-button>
       <a-button v-if="!result" :loading="busy === 'preview'" :disabled="busy === 'apply' || !text.trim()" @click="preview">预览差异</a-button>
       <a-button v-if="!result" type="primary" :loading="busy === 'apply'" :disabled="!confirmed || !plan?.valid || busy === 'preview'" @click="apply">应用清单</a-button>
     </template>
-  </a-modal>
+  </BusinessDrawer>
 </template>
 
 <style scoped>
 .plan-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 6px; }
-.plan-entries { list-style: none; max-height: 260px; overflow: auto; padding: 0; }
-.plan-entries li { padding: 8px 0; border-bottom: 1px solid var(--console-border); }
 .plan-hint { margin: 4px 0; color: var(--console-muted); }
 .plan-error { color: var(--console-danger, #c62828); }
 </style>

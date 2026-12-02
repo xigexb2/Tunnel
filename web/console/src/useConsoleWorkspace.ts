@@ -1,11 +1,12 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { ApiError, api, type Client, type Mapping, type MappingConfigVersion, type MappingInput } from './api'
+import { ApiError, api, type Client, type Mapping, type MappingConfigVersion } from './api'
 import { canMaintainPlatform, type DelegatedPlatformRole } from './accounts/platform-roles'
 import { credentialApi } from './accounts/credential-api'
 import { useLoginCaptcha } from './accounts/useLoginCaptcha'
 import { followConsoleEvents } from './console-events'
 import type { ConfigurationFilters } from './history/configuration/api'
+import { defaultAdapter, splitTarget, targetAuthority, targetSettings, type MappingDraftInput, type TargetAddress, type TargetProtocol } from './operations/mapping-editor/mapping-target'
 import { useConsole } from './store'
 import { useConsoleNavigation } from './useConsoleNavigation'
 
@@ -41,13 +42,17 @@ export function useConsoleWorkspace() {
     mappings: '穿透映射', clients: '客户端列表', accounts: '账号与权限',
     visitors: '访问者', diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
     protocols: '协议目录',
-    public: '公网域名与路由',
+    public: '域名与证书',
     traffic: '历史流量', audit: '审计记录', configurationHistory: '配置履历', jobs: '任务调度',
     rotation: '证书与凭据轮换',
     notifications: '告警与通知',
     securityManagement: '安全管理',
   }
-  const mapping = reactive<MappingInput>({ path: '', label: '', kind: 'tcp', provider: '', target: '', enabled: true })
+  const mapping = reactive<MappingDraftInput>({ path: '', label: '', kind: 'tcp', provider: '', target: '', enabled: true })
+  const mappingTargetAddress = reactive<TargetAddress>({ host: '' })
+  const mappingTargetProtocol = ref<TargetProtocol>('tcp')
+  const mappingTargetIdleMs = ref<number | undefined>(30000)
+  const mappingTargetAdapter = ref(defaultAdapter())
   const mappingProvider = computed(() => state.devices.find(device => device.id === mapping.provider))
   const ingress = ref<'wss' | 'native'>('wss')
   const udpMode = ref<'session' | 'request'>('session')
@@ -61,25 +66,11 @@ export function useConsoleWorkspace() {
     get: () => state.mappings.find(row => row.path === mappingDetailPath.value),
     set: (row: Mapping | undefined) => { mappingDetailPath.value = row?.path },
   })
-  const deviceBandwidth = ref<Client>()
-  const deviceAccess = ref<Client>()
-  const deviceExtensions = ref<Client>()
-  const deviceLog = ref<Client>()
-  const runtimeDeviceId = ref<string>()
-  const deviceRuntime = computed({
-    get: () => state.devices.find(device => device.id === runtimeDeviceId.value),
-    set: (device: Client | undefined) => { runtimeDeviceId.value = device?.id },
-  })
   watch([panel, () => state.account?.username, () => state.project], () => {
     dialog.value = null
     mappingDetail.value = undefined
     mappingVersionsPath.value = undefined
     disablingMappingPath.value = undefined
-    deviceBandwidth.value = undefined
-    deviceAccess.value = undefined
-    deviceExtensions.value = undefined
-    deviceLog.value = undefined
-    deviceRuntime.value = undefined
     createdClient.value = undefined
   })
   const detailMetrics = computed(() => mappingDetail.value
@@ -111,6 +102,11 @@ export function useConsoleWorkspace() {
     const original = originalNativeMapping.value
     return original?.provider === mapping.provider && original.kind === mapping.kind ? original.port : undefined
   })
+  watch(() => mapping.kind, (kind, previous) => {
+    if (ingress.value === 'native' && mappingTargetProtocol.value === previous && (kind === 'tcp' || kind === 'udp')) {
+      mappingTargetProtocol.value = kind
+    }
+  }, { flush: 'sync' })
   watch(() => [mapping.provider, mapping.kind], () => {
     if (dialog.value === 'mapping' && ingress.value === 'native') mapping.port = currentNativePort.value
   }, { flush: 'sync' })
@@ -144,7 +140,6 @@ export function useConsoleWorkspace() {
 
   function showConfigurationHistory(filters: ConfigurationFilters) {
     mappingDetail.value = undefined
-    deviceExtensions.value = undefined
     navigate('configurationHistory', filters)
   }
 
@@ -222,12 +217,12 @@ export function useConsoleWorkspace() {
     if (!canSubmitDialog.value) return
     return perform(async () => {
       if (dialog.value === 'mapping') {
-        if (!mapping.label.trim() || !mapping.path.trim() || !mapping.provider || !mapping.target.trim()) {
-          throw new Error('请填写名称、映射标识、提供端和内网目标')
+        if (!mapping.label.trim() || !mapping.path.trim() || !mapping.provider) {
+          throw new Error('请填写名称、映射标识并选择目标客户端')
         }
-        const payload: MappingInput = {
+        const payload: MappingDraftInput = {
           label: mapping.label.trim(), path: mapping.path.trim(), kind: mapping.kind,
-          provider: mapping.provider, target: mapping.target.trim(), enabled: mapping.enabled,
+          provider: mapping.provider, target: targetAuthority(mappingTargetAddress), enabled: mapping.enabled,
           relay_protocol: mapping.relay_protocol ?? undefined,
           relay_compression: mapping.relay_compression ?? undefined,
         }
@@ -240,10 +235,11 @@ export function useConsoleWorkspace() {
             throw new Error('端口不在服务端允许范围内')
           }
           payload.port = port
-          if (payload.kind === 'tcp' || (payload.kind === 'udp' && mapping.proxy_protocol === 'v2')) {
+          Object.assign(payload, targetSettings(payload.kind, mappingTargetProtocol.value, mappingTargetIdleMs.value, mappingTargetAdapter.value))
+          if (payload.kind === mappingTargetProtocol.value && (payload.kind === 'tcp' || mapping.proxy_protocol === 'v2')) {
             payload.proxy_protocol = mapping.proxy_protocol ?? undefined
           }
-          if (payload.kind === 'udp' && udpMode.value === 'request') {
+          if (payload.kind === 'udp' && mappingTargetProtocol.value === 'udp' && udpMode.value === 'request') {
             if (!Number.isInteger(udpPolicy.responses) || !Number.isInteger(udpPolicy.timeout_ms)) {
               throw new Error('请填写响应次数和超时')
             }
@@ -296,15 +292,15 @@ export function useConsoleWorkspace() {
     })
   }
 
-  function openMapping(row?: Mapping) {
+  function openMapping(row?: Mapping, mode: 'wss' | 'native' = 'native') {
     if (!state.can(row ? 'mappings.edit' : 'mappings.create')) return
     error.value = ''
     editingMapping.value = row !== undefined
     editingRevision.value = row?.desired_revision
     if (row?.path === mappingDetailPath.value) mappingDetailPath.value = undefined
-    const draft = row?.desired_mapping ?? row
+    const draft: MappingDraftInput | undefined = row?.desired_mapping ?? row
     originalNativeMapping.value = row?.port == null ? undefined : row
-    ingress.value = draft?.port == null ? 'wss' : 'native'
+    ingress.value = draft ? (draft.port == null ? 'wss' : 'native') : mode
     udpMode.value = draft?.udp_policy ? 'request' : 'session'
     Object.assign(udpPolicy, draft?.udp_policy ?? { responses: 1, timeout_ms: 3000 })
     Object.assign(mapping, {
@@ -315,6 +311,12 @@ export function useConsoleWorkspace() {
       relay_compression: draft?.relay_compression ?? undefined,
       target: draft?.target ?? '', enabled: draft?.enabled ?? true,
     })
+    const target = splitTarget(draft?.target ?? '')
+    mappingTargetAddress.host = target.host
+    mappingTargetAddress.port = target.port
+    mappingTargetProtocol.value = draft?.target_protocol ?? (draft?.kind === 'udp' ? 'udp' : 'tcp')
+    mappingTargetIdleMs.value = draft?.target_idle_ms ?? 30000
+    mappingTargetAdapter.value = { ...defaultAdapter(), ...draft?.target_adapter }
     dialog.value = 'mapping'
   }
 
@@ -342,18 +344,16 @@ export function useConsoleWorkspace() {
     })
   }
 
-  function openRotation(row: Client) {
-    navigate('rotation', { device: row.id })
-  }
 
   return {
     state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount, ...loginCaptchaState,
     newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
-    ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, deviceAccess, deviceExtensions, deviceLog, deviceRuntime, detailMetrics, native,
+    mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
+    ingress, udpMode, udpPolicy, mappingDetail, detailMetrics, native,
     ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
     currentNativePort, isPrivate, kindOptions, selectIngress,
     options, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
-    openMapping, retryMapping, toggle, openRotation,
+    openMapping, retryMapping, toggle,
     mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
   }
 }

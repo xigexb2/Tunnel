@@ -2,6 +2,9 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { Radio } from 'ant-design-vue'
 import type { Mapping } from '../api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { toggleMappingBatch, type MappingBatchResult, type MappingDisableMode } from './mapping-lifecycle-api'
 
 const props = defineProps<{ rows: Mapping[]; enabled: boolean }>()
@@ -20,6 +23,11 @@ const states = {
   pending: { label: '等待设备确认', color: 'orange' },
   failed: { label: '未完成', color: 'red' },
 }
+const keyword = ref('')
+const review = useListPage(() => props.rows.filter(row => matchesKeyword(keyword.value, row.path, row.label, row.target)),
+  () => keyword.value)
+const outcome = useListPage(() => (results.value ?? []).filter(row => matchesKeyword(keyword.value, row.path,
+  rowsByPath.value.get(row.path), states[row.status].label, row.error, row.operation_id)), () => keyword.value)
 
 onBeforeUnmount(() => scope.abort())
 
@@ -38,6 +46,7 @@ async function submit() {
     const response = await toggleMappingBatch(props.enabled, entries, disableMode,
       disableMode === 'drain' ? seconds.value ?? undefined : undefined, scope.signal)
     results.value = response.items
+    keyword.value = ''
     emit('changed', response.items.filter(item => item.status !== 'failed').map(item => item.path))
   } catch (reason) {
     if (scope.signal.aborted) return
@@ -50,30 +59,44 @@ async function submit() {
 </script>
 
 <template>
-  <a-modal :open="true" :title="enabled ? '批量启用映射' : '批量停用映射'" :footer="null"
-    :mask-closable="false" :closable="!busy" :keyboard="!busy" @cancel="emit('close')">
-    <div v-if="results" aria-live="polite">
-      <p>共 {{ results.length }} 项，{{ failures }} 项未完成。</p>
-      <ul class="batch-items">
-        <li v-for="item in results" :key="item.path">
-          <a-tag :color="states[item.status].color">{{ states[item.status].label }}</a-tag>
-          <span>{{ rowsByPath.get(item.path) }} <code>{{ item.path }}</code></span>
-          <div v-if="item.error">{{ item.error }}</div>
-          <div v-if="item.drain_until">排空至 {{ new Date(item.drain_until * 1000).toLocaleString('zh-CN') }}</div>
-          <div v-if="item.operation_id">操作 ID <code>{{ item.operation_id }}</code></div>
-        </li>
-      </ul>
-      <div class="batch-footer">
-        <a-button type="primary" @click="emit('close')">关闭</a-button>
-      </div>
-    </div>
+  <BusinessDrawer :title="enabled ? '批量启用映射' : '批量停用映射'" :busy="busy" @close="emit('close')">
+    <template #summary>
+      <p v-if="results" role="status">共 {{ results.length }} 项，{{ failures }} 项未完成。</p>
+      <p v-else-if="enabled">启用 {{ rows.length }} 条映射。已提交的激活操作会等待客户端确认。</p>
+      <p v-else>停用 {{ rows.length }} 条映射并停止新接入。{{ canDrain ? '' : '存量连接将立即断开。' }}</p>
+    </template>
+    <div class="tools"><a-input-search v-model:value="keyword" placeholder="搜索映射或路径" aria-label="搜索批量映射" allow-clear /></div>
+    <template v-if="results">
+      <business-table :data="outcome.visibleRows.value" :row-config="{ keyField: 'path' }" stripe empty-text="暂无匹配的结果" :first-row="((outcome.page.value) - 1) * (outcome.pageSize.value)">
+        <vxe-column title="映射" min-width="150" show-overflow>
+          <template #default="{ row }">{{ rowsByPath.get(row.path) }}</template>
+        </vxe-column>
+        <vxe-column field="path" title="路径" min-width="160" show-overflow />
+        <vxe-column title="状态" min-width="150">
+          <template #default="{ row }">
+            <a-tag :color="states[row.status as MappingBatchResult['status']].color">{{ states[row.status as MappingBatchResult['status']].label }}</a-tag>
+          </template>
+        </vxe-column>
+        <vxe-column title="详情" min-width="220">
+          <template #default="{ row }">
+            <div v-if="row.error">{{ row.error }}</div>
+            <div v-if="row.drain_until">排空至 {{ new Date(row.drain_until * 1000).toLocaleString('zh-CN') }}</div>
+            <div v-if="row.operation_id">操作 ID <code>{{ row.operation_id }}</code></div>
+          </template>
+        </vxe-column>
+      </business-table>
+      <ListPagination :page="outcome.page.value" :page-size="outcome.pageSize.value"
+        :total="outcome.total.value" @change="outcome.setPage" />
+    </template>
     <template v-else>
       <a-alert v-if="error" :message="error" description="列表正在刷新，请核对当前状态后再提交。" type="error" show-icon />
-      <p v-if="enabled">启用 {{ rows.length }} 条映射。已提交的激活操作会等待设备确认。</p>
-      <p v-else>停用 {{ rows.length }} 条映射并停止新接入。{{ canDrain ? '' : '存量连接将立即断开。' }}</p>
-      <ul class="batch-items">
-        <li v-for="row in rows" :key="row.path">{{ row.label }} <code>{{ row.path }}</code></li>
-      </ul>
+      <business-table :data="review.visibleRows.value" :row-config="{ keyField: 'path' }" stripe empty-text="暂无匹配的映射" :first-row="((review.page.value) - 1) * (review.pageSize.value)">
+        <vxe-column field="label" title="映射" min-width="150" show-overflow />
+        <vxe-column field="path" title="路径" min-width="160" show-overflow />
+        <vxe-column field="target" title="目标" min-width="160" show-overflow />
+      </business-table>
+      <ListPagination :page="review.page.value" :page-size="review.pageSize.value"
+        :total="review.total.value" @change="review.setPage" />
       <a-form v-if="canDrain" layout="vertical" @finish="submit">
         <a-form-item label="存量连接处理" html-for="batch-mapping-force">
           <Radio.Group v-model:value="mode" :disabled="busy">
@@ -86,17 +109,11 @@ async function submit() {
             :min="1" :max="300" :disabled="busy" />
         </a-form-item>
       </a-form>
-      <div class="batch-footer">
-        <a-button :disabled="busy" @click="emit('close')">取消</a-button>
-        <a-button type="primary" :danger="!enabled && mode === 'force'" :loading="busy" :disabled="Boolean(error)"
-          @click="submit">{{ enabled ? '启用映射' : '停用映射' }}</a-button>
-      </div>
     </template>
-  </a-modal>
+    <template #footer>
+      <a-button :disabled="busy" @click="emit('close')">{{ results ? '关闭' : '取消' }}</a-button>
+      <a-button v-if="!results" type="primary" :danger="!enabled && mode === 'force'" :loading="busy" :disabled="Boolean(error)"
+        @click="submit">{{ enabled ? '启用映射' : '停用映射' }}</a-button>
+    </template>
+  </BusinessDrawer>
 </template>
-
-<style scoped>
-.batch-items { max-height: 245px; overflow: auto; padding-inline-start: 22px; overflow-wrap: anywhere; }
-.batch-items li { padding-block: 4px; }
-.batch-footer { display: flex; justify-content: end; gap: 8px; margin-top: 16px; }
-</style>

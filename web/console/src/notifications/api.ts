@@ -3,6 +3,7 @@ import { api } from '../api'
 export type ChannelKind = 'dingtalk' | 'wecom' | 'feishu' | 'webhook' | 'email'
 export type Channel = { id: string; name: string; kind: ChannelKind; enabled: boolean; revision: number }
 export type EventKind = 'device_offline' | 'certificate_expiry' | 'job_failed'
+  | 'public_domain_certificate_expiry'
   | 'gateway_certificate_expiry' | 'gateway_rotation_failed' | 'database_unavailable' | 'mapping_apply_failed' | 'p2p_fallback'
   | 'route_quota_threshold' | 'native_target_unhealthy' | 'flow_collection_delayed'
   | 'gateway_access_failure_rate' | 'gateway_active_sessions' | 'gateway_traffic_rate' | 'relay_unavailable'
@@ -43,6 +44,7 @@ export const channelLabels: Record<ChannelKind, string> = {
   dingtalk: '钉钉', wecom: '企业微信', feishu: '飞书', webhook: 'Webhook', email: 'SMTP 邮件',
 }
 export const eventLabels: Record<EventKind | 'channel_test', string> = {
+  public_domain_certificate_expiry: '业务域名证书即将到期',
   device_offline: '设备离线', certificate_expiry: '设备证书到期', job_failed: '定时任务失败',
   gateway_certificate_expiry: '网关证书到期', gateway_rotation_failed: '网关轮换失败', channel_test: '渠道测试',
   database_unavailable: '数据库不可用', mapping_apply_failed: '原生映射监听失败',

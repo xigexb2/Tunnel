@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { ApiError, type Client } from '../api'
 import { loadDiagnostics, type P2pProbeStage, type ProxyDiagnostic } from './api'
 import { publicationStatuses } from './diagnostic-publication'
@@ -112,18 +114,16 @@ function publicationWarning(row: ProxyDiagnostic) {
   }
 }
 
-const visible = computed(() => {
-  const term = filter.value.trim().toLowerCase()
-  return (rows.value ?? []).filter(row => {
+const { page, pageSize, total, visibleRows, setPage } = useListPage(
+  () => (rows.value ?? []).filter(row => {
     if (ingress.value === 'native' && row.port == null) return false
     if (ingress.value === 'visitor' && row.port != null) return false
     if (status.value === 'attention' && !attention(row)) return false
     if (status.value === 'active' && !row.active && !row.p2p?.active) return false
     if (status.value === 'disabled' && row.state !== 'disabled') return false
-    return [row.path, row.label, row.target, row.protocol, String(row.port ?? ''), devices.value.get(row.provider)?.label ?? '']
-      .some(value => value.toLowerCase().includes(term))
-  })
-})
+    return matchesKeyword(filter.value, row.path, row.label, row.target, row.protocol, row.state, row.provider,
+      row.port?.toString(), devices.value.get(row.provider)?.label)
+  }), () => [filter.value, ingress.value, status.value])
 const filtered = computed(() => filter.value.trim() || ingress.value !== 'all' || status.value !== 'all')
 const countAttention = computed(() => rows.value?.filter(attention).length ?? 0)
 const emptyText = computed(() => error.value ? '诊断暂不可用，请刷新重试'
@@ -176,14 +176,14 @@ onUnmounted(() => { disposed = true })
     </div>
     <p class="diagnostics-summary" role="status">
       <template v-if="rows">
-        {{ filtered ? `显示 ${visible.length} / ${rows.length} 条` : `${rows.length} 条映射` }}
+        {{ filtered ? `匹配 ${total} / ${rows.length} 条` : `${rows.length} 条映射` }}
         · {{ countAttention }} 条待排查 · {{ error ? '上次更新' : '更新于' }} {{ checkedTime }}
       </template>
       <template v-else>原生端口和访问端业务 WSS 映射</template>
     </p>
     <a-alert v-if="error" :message="error" :description="rows ? '下方保留上次载入的记录。' : undefined" type="error" show-icon />
     <p class="hint">HTTP、HTTPS 和 TCPMUX 路由的配置与监听状态在「公网域名与路由」查看。</p>
-    <vxe-table :data="visible" :loading="busy" stripe :row-config="{ keyField: 'path' }" :empty-text="emptyText">
+    <business-table :data="visibleRows" :loading="busy" stripe :row-config="{ keyField: 'path' }" :empty-text="emptyText" :first-row="((page) - 1) * (pageSize)">
       <vxe-column title="映射 / 业务入口" min-width="175" show-overflow>
         <template #default="{ row }">
           <div>{{ row.label }}</div>
@@ -212,7 +212,8 @@ onUnmounted(() => { disposed = true })
       <vxe-column title="操作" width="82">
         <template #default="{ row }"><a-button type="link" :aria-label="`查看 ${row.label} 的诊断详情`" @click="detailPath = row.path">详情</a-button></template>
       </vxe-column>
-    </vxe-table>
+    </business-table>
+    <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
   </section>
 
   <a-modal :open="Boolean(detail)" :title="detail ? `${detail.label} · 诊断详情` : '诊断详情'" :footer="null" @cancel="detailPath = undefined">

@@ -1,0 +1,218 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { Modal, message } from 'ant-design-vue'
+import { ApiError } from '../../api'
+import DomainRenewalEditor from './DomainRenewalEditor.vue'
+import {
+  deleteRenewal, dnsProviders, readRenewal, runRenewal, saveRenewal,
+  type DnsCredentials, type RenewalPolicy, type RenewalPolicyInput, type RenewalView,
+} from './certificate-renewal-api'
+
+const props = defineProps<{ host: string; active: boolean; canManage: boolean; certificateUploadedAt?: number }>()
+const emit = defineEmits<{ busy: [busy: boolean]; renewed: [] }>()
+const scope = new AbortController()
+const view = ref<RenewalView>()
+const editing = ref<{ policy?: RenewalPolicy }>()
+const loading = ref(false)
+const writing = ref(false)
+const error = ref('')
+const policy = computed(() => view.value?.policy)
+let readRequest: AbortController | undefined
+let reportedSuccess: number | undefined
+
+const statuses: Record<RenewalPolicy['status'], { label: string; color?: string }> = {
+  idle: { label: '等待签发' },
+  scheduled: { label: '已排期', color: 'blue' },
+  running: { label: '正在签发', color: 'processing' },
+  succeeded: { label: '签发成功', color: 'green' },
+  failed: { label: '签发失败', color: 'red' },
+}
+const failureLabels: Record<string, string> = {
+  credential: 'DNS 凭据无效，请检查权限或替换凭据。',
+  provider: 'DNS 服务商或 ACME 签发失败，请检查域名的 DNS 配置和服务商权限。',
+  timeout: '签发超时，请检查 DNS 记录传播情况。',
+  certificate: '签发结果校验失败。',
+  unavailable: '签发服务暂不可用。',
+}
+const formatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+
+function dateTime(timestamp: number | null) {
+  return timestamp === null ? '—' : formatter.format(timestamp * 1000)
+}
+
+function applyView(next: RenewalView) {
+  view.value = next
+  const success = next.policy?.last_success_at
+  if (success && success > (props.certificateUploadedAt ?? 0) && success !== reportedSuccess) {
+    reportedSuccess = success
+    emit('renewed')
+  }
+}
+
+function errorText(reason: unknown, fallback: string) {
+  return reason instanceof ApiError ? reason.message : fallback
+}
+
+function cancelRead() {
+  readRequest?.abort()
+  readRequest = undefined
+  loading.value = false
+}
+
+async function load(background = false) {
+  if (writing.value || (readRequest && (background || loading.value))) return
+  cancelRead()
+  const request = new AbortController()
+  readRequest = request
+  loading.value = !background
+  try {
+    const next = await readRenewal(props.host, AbortSignal.any([scope.signal, request.signal]))
+    if (scope.signal.aborted || request.signal.aborted) return
+    applyView(next)
+    if (!background) error.value = ''
+  } catch (reason) {
+    if (!scope.signal.aborted && !request.signal.aborted && !background) {
+      error.value = errorText(reason, '读取续签配置失败，请重试。')
+    }
+  } finally {
+    if (readRequest === request) {
+      readRequest = undefined
+      loading.value = false
+    }
+  }
+}
+
+watch(() => props.active, active => {
+  if (active) void load()
+  else cancelRead()
+}, { immediate: true })
+
+watch([() => props.active, () => policy.value?.status, () => policy.value?.enabled, () => view.value?.available, writing],
+  ([active, status, enabled, available, saving], _, cleanup) => {
+    if (!active || saving || !available || !enabled || (status !== 'scheduled' && status !== 'running')) return
+    const timer = window.setInterval(() => void load(true), 5000)
+    cleanup(() => window.clearInterval(timer))
+  }, { immediate: true })
+
+onBeforeUnmount(() => scope.abort())
+
+async function mutate(action: () => Promise<void>, fallback: string) {
+  if (!props.canManage || writing.value || scope.signal.aborted) return
+  cancelRead()
+  error.value = ''
+  writing.value = true
+  emit('busy', true)
+  try {
+    await action()
+  } catch (reason) {
+    if (!scope.signal.aborted) error.value = errorText(reason, fallback)
+  } finally {
+    if (!scope.signal.aborted) {
+      writing.value = false
+      emit('busy', false)
+    }
+  }
+}
+
+function edit() {
+  error.value = ''
+  editing.value = { policy: policy.value ?? undefined }
+}
+
+function cancelEdit() {
+  error.value = ''
+  editing.value = undefined
+}
+
+function save(input: RenewalPolicyInput & { credentials?: DnsCredentials }) {
+  return mutate(async () => {
+    const next = await saveRenewal(props.host, input, scope.signal)
+    if (scope.signal.aborted) return
+    applyView(next)
+    editing.value = undefined
+    message.success('续签配置已保存')
+  }, '保存续签配置失败，请重试。')
+}
+
+function run() {
+  const saved = policy.value
+  if (!view.value?.available || !saved?.enabled || saved.status === 'running' || saved.status === 'scheduled') return
+  return mutate(async () => {
+    const next = await runRenewal(props.host, saved.revision, scope.signal)
+    if (scope.signal.aborted) return
+    applyView(next)
+    message.success('签发任务已提交')
+  }, '提交签发任务失败，请重试。')
+}
+
+function remove() {
+  const saved = policy.value
+  if (!saved || writing.value) return
+  Modal.confirm({
+    title: '删除自动续签配置？',
+    content: '后续签发将停止，当前证书可使用至其到期。',
+    okText: '删除', okType: 'danger', cancelText: '取消',
+    onOk: () => mutate(async () => {
+      const result = await deleteRenewal(props.host, saved.revision, scope.signal)
+      if (scope.signal.aborted) return
+      if (result.deleted && view.value) {
+        applyView({ available: view.value.available, policy: null })
+        message.success('续签配置已删除')
+      }
+    }, '删除续签配置失败，请重试。'),
+  })
+}
+</script>
+
+<template>
+  <section class="renewal-panel" aria-label="DNS-01 自动续签" :aria-busy="loading || writing">
+    <a-alert v-if="error" type="error" show-icon :message="error" />
+    <a-spin v-if="loading && !view" />
+    <a-button v-else-if="!view" :loading="loading" @click="load()">重试</a-button>
+    <template v-else>
+      <a-alert v-if="!view.available" type="info" show-icon message="服务端尚未启用 DNS-01 签发" />
+      <a-space v-if="!editing" wrap>
+        <a-button :loading="loading" :disabled="writing" @click="load()">刷新状态</a-button>
+        <a-button v-if="canManage && view.available && policy?.enabled" type="primary"
+          :disabled="loading || writing || policy.status === 'running' || policy.status === 'scheduled'" @click="run">
+          {{ certificateUploadedAt === undefined ? '立即签发' : '立即续签' }}
+        </a-button>
+        <a-button v-if="canManage" :type="policy ? 'default' : 'primary'" :disabled="writing || loading" @click="edit">
+          {{ policy ? '编辑续签配置' : '配置自动续签' }}
+        </a-button>
+        <a-button v-if="canManage && policy" danger type="text" :disabled="writing || loading" @click="remove">
+          删除续签配置
+        </a-button>
+      </a-space>
+      <DomainRenewalEditor v-if="editing && canManage" :policy="editing.policy" :available="view.available" :busy="writing"
+        @save="save" @cancel="cancelEdit" />
+      <template v-else-if="policy">
+        <dl class="renewal-details" aria-live="polite">
+          <div><dt>DNS 服务商</dt><dd>{{ dnsProviders[policy.provider].label }}</dd></div>
+          <div><dt>验证方式</dt><dd>DNS-01</dd></div>
+          <div><dt>自动续签</dt><dd>{{ policy.enabled ? '已启用' : '已停用' }}</dd></div>
+          <div><dt>执行状态</dt><dd><a-tag :color="statuses[policy.status].color">{{ statuses[policy.status].label }}</a-tag></dd></div>
+          <div><dt>最近尝试</dt><dd>{{ dateTime(policy.last_attempt_at) }}</dd></div>
+          <div><dt>最近签发</dt><dd>{{ dateTime(policy.last_success_at) }}</dd></div>
+          <div><dt>下次尝试</dt><dd>{{ dateTime(policy.next_attempt_at) }}</dd></div>
+          <div><dt>联系邮箱</dt><dd>{{ policy.email }}</dd></div>
+        </dl>
+        <a-alert v-if="policy.last_error" type="warning" show-icon
+          :message="failureLabels[policy.last_error] ?? '签发失败，请检查续签配置。'" />
+      </template>
+      <p v-else class="renewal-empty">尚未配置 DNS-01 自动续签。</p>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.renewal-panel { display: flex; flex-direction: column; gap: 12px; }
+.renewal-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; margin: 0; }
+.renewal-details > div { min-inline-size: 0; }
+.renewal-details dt, .renewal-empty { color: var(--console-muted); }
+.renewal-details dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.renewal-empty { margin: 0; }
+@media (max-width: 480px) {
+  .renewal-details { grid-template-columns: minmax(0, 1fr); }
+}
+</style>

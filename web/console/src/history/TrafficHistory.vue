@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import type { Account, Client } from '../api'
-import TrafficReportCards from './TrafficReportCards.vue'
-import { useCompactContent } from '../layout/useCompactContent'
 import ListCursorPagination from '../lists/ListCursorPagination.vue'
 import { listPageSizes } from '../lists/useListPage'
 import { dateTime, exportReport, loadReport, type Period, type Report, type ReportQuery, type ReportRow } from './api'
@@ -10,7 +8,6 @@ import { useConsole } from '../store'
 
 const props = defineProps<{ accounts: Account[]; devices: Client[]; account: Account }>()
 const consoleState = useConsole()
-const compact = useCompactContent()
 const canExport = computed(() => consoleState.can('traffic.export'))
 const shanghaiDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' })
 const now = Date.now()
@@ -163,6 +160,12 @@ function resize(size: number) {
   return showPage(lastQuery.value, 0, undefined, true, size)
 }
 
+function refresh() {
+  if (loading.value || downloading.value) return
+  if (!lastQuery.value || filtersChanged.value) return load()
+  return showPage(lastQuery.value, pageIndex.value, cursors[pageIndex.value - 1])
+}
+
 async function download() {
   if (!canExport.value || !lastQuery.value || filtersChanged.value || loading.value || downloading.value) return
   const request = new AbortController()
@@ -234,6 +237,7 @@ onUnmounted(() => {
       </a-form-item>
       <div class="buttons">
         <a-button html-type="submit" type="primary" :loading="loading" :disabled="downloading">查询</a-button>
+        <a-button :loading="loading" :disabled="downloading || filtersChanged" @click="refresh">刷新</a-button>
         <a-button v-if="canExport" :disabled="!lastQuery || filtersChanged || loading" :loading="downloading" @click="download">导出到 CSV</a-button>
         <a-button v-if="downloading" @click="cancelDownload">取消导出</a-button>
       </div>
@@ -256,17 +260,12 @@ onUnmounted(() => {
       show-icon
     />
     <a-alert v-if="attributeReport" message="新增维度仅显示升级后采集的中继流量。" type="info" show-icon />
-    <a-spin v-if="compact && (report || loading)" :spinning="loading">
-      <TrafficReportCards :rows="rows" :device-labels="deviceLabels" :show-device="lastQuery?.dimension === 'device'"
-        :resource-label="attributeReport?.label" :timezone="report?.timezone" :direct="directReport"
-        :format-count="formatCount" :reporting-label="reportingLabel" />
-    </a-spin>
-    <vxe-table v-else-if="report || loading" :data="rows" :loading="loading" stripe empty-text="当前范围暂无流量记录">
+    <business-table :data="rows" :loading="loading" stripe empty-text="当前范围暂无流量记录" :first-row="((pageIndex + 1) - 1) * (pageSize)">
       <vxe-column title="时间桶起点" min-width="180">
         <template #default="{ row }">{{ dateTime(row.bucket, report?.timezone) }}</template>
       </vxe-column>
       <vxe-column field="owner" title="账号" min-width="110" show-overflow />
-      <vxe-column v-if="lastQuery?.dimension === 'device'" title="设备" min-width="180" show-overflow>
+      <vxe-column v-if="lastQuery?.dimension === 'device'" title="客户端" min-width="180" show-overflow>
         <template #default="{ row }">{{ deviceLabels.get(row.device) ?? row.device }}</template>
       </vxe-column>
       <vxe-column v-if="attributeReport" field="resource" :title="attributeReport.label" min-width="200" show-overflow />
@@ -280,7 +279,7 @@ onUnmounted(() => {
       </vxe-column>
       <vxe-column v-if="!directReport" title="上行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_up) }}</template></vxe-column>
       <vxe-column v-if="!directReport" title="下行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_down) }}</template></vxe-column>
-    </vxe-table>
+    </business-table>
     <ListCursorPagination v-if="report" :page="pageIndex + 1" :page-size="pageSize" :count="rows.length"
       :has-next="Boolean(nextCursor)" :disabled="filtersChanged || loading || downloading"
       @move="changePage" @resize="resize" />

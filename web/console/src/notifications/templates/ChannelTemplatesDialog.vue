@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { message, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import { ApiError } from '../../api'
+import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import ListPagination from '../../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../../lists/useListPage'
 import { channelLabels, eventLabels, type Channel, type EventKind } from '../api'
@@ -17,6 +18,7 @@ const catalog = shallowRef<ChannelTemplateCatalog>()
 const keyword = ref('')
 const eventType = ref<string>()
 const phase = ref<TemplatePhase>()
+const tab = ref('content')
 const editing = shallowRef<ChannelTemplate>()
 const draft = ref<TemplateContent>({ title: '', body: '' })
 const preview = shallowRef<TemplateContent>()
@@ -56,6 +58,7 @@ watch(draft, () => { preview.value = undefined })
 function edit(row: ChannelTemplate) {
   conflict.value = false
   editing.value = row
+  tab.value = 'content'
   draft.value = { title: row.title, body: row.body }
   preview.value = undefined
   confirmation.value = undefined
@@ -130,7 +133,11 @@ async function apply(next: 'preview' | 'save' | 'reset') {
   const content = { ...draft.value }
   try {
     if (next === 'preview') {
-      preview.value = await previewTemplate(props.channel.id, row, content, lifetime.signal)
+      const result = await previewTemplate(props.channel.id, row, content, lifetime.signal)
+      if (!lifetime.signal.aborted) {
+        preview.value = result
+        tab.value = 'preview'
+      }
     } else {
       const updated = next === 'save'
         ? await saveTemplate(props.channel.id, row, content, lifetime.signal)
@@ -159,47 +166,63 @@ onUnmounted(() => lifetime.abort())
 </script>
 
 <template>
-  <a-modal :open="true" :title="'通知模板 · ' + channel.name" :width="740"
-    :mask-closable="false" :keyboard="action !== 'save' && action !== 'reset'"
-    :closable="action !== 'save' && action !== 'reset'" @cancel="closeOrBack">
+  <BusinessDrawer :title="editing ? labelForEvent(editing.event_type) : '通知模板'" :description="channel.name"
+    :width="780" :busy="Boolean(editing && action)" @close="closeOrBack">
+    <template #summary>
+      <div class="template-summary">
+        <span>{{ channelLabels[channel.kind] }}</span>
+        <a-tag v-if="editing">{{ templatePhaseLabels[editing.phase] }}</a-tag>
+        <span v-if="editing">{{ stateLabel(editing) }}</span>
+      </div>
+    </template>
     <a-alert v-if="error" type="error" show-icon :message="error" class="template-feedback" />
-    <a-spin v-if="action === 'load'" />
-    <a-button v-else-if="!catalog" @click="load">重新加载</a-button>
-    <section v-else-if="!editing" aria-label="渠道模板列表">
-      <p class="template-channel-kind">{{ channelLabels[catalog.kind] }}</p>
+    <section v-if="!editing" aria-label="渠道模板列表">
       <div class="template-filters">
         <a-input-search v-model:value="keyword" aria-label="搜索通知模板" placeholder="搜索场景、标题、正文" allow-clear :maxlength="150" />
         <a-select v-model:value="eventType" aria-label="通知场景" placeholder="全部场景" :options="eventOptions" allow-clear />
         <a-select v-model:value="phase" aria-label="通知阶段" placeholder="全部阶段" :options="phaseOptions" allow-clear />
+        <a-button :loading="action === 'load'" @click="load">刷新</a-button>
       </div>
-      <ul v-if="visibleRows.length" class="template-rows">
-        <li v-for="row in visibleRows" :key="row.event_type + '/' + row.phase">
-          <div class="template-row-content">
-            <strong>{{ labelForEvent(row.event_type) }}</strong>
-            <div class="template-row-meta">{{ templatePhaseLabels[row.phase] }} · {{ stateLabel(row) }}</div>
-            <p v-if="row.title">{{ row.title }}</p>
-          </div>
-          <a-button :aria-label="'编辑' + labelForEvent(row.event_type) + ' · ' + templatePhaseLabels[row.phase]" @click="edit(row)">编辑</a-button>
-        </li>
-      </ul>
-      <p v-else class="template-empty">没有符合条件的模板。</p>
-      <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
+      <business-table :data="visibleRows" :loading="action === 'load'" :empty-text="error && !catalog ? '模板读取失败' : '没有符合条件的模板'"
+        :first-row="((page) - 1) * (pageSize)">
+        <vxe-column title="场景" min-width="148" show-overflow>
+          <template #default="{ row }">{{ labelForEvent(row.event_type) }}</template>
+        </vxe-column>
+        <vxe-column title="阶段" width="90">
+          <template #default="{ row }">{{ templatePhaseLabels[(row as ChannelTemplate).phase] }}</template>
+        </vxe-column>
+        <vxe-column title="状态" width="92">
+          <template #default="{ row }">{{ stateLabel(row as ChannelTemplate) }}</template>
+        </vxe-column>
+        <vxe-column title="标题" field="title" min-width="160" show-overflow />
+        <vxe-column title="操作" width="84" fixed="right">
+          <template #default="{ row }">
+            <a-button type="link" :disabled="action === 'load'" :aria-label="'编辑' + labelForEvent(row.event_type)" @click="edit(row)">编辑</a-button>
+          </template>
+        </vxe-column>
+      </business-table>
+      <ListPagination :page="page" :page-size="pageSize" :total="total" :disabled="action === 'load'" @change="setPage" />
     </section>
-    <section v-else aria-label="编辑通知模板">
-      <h2 class="template-edit-heading">{{ labelForEvent(editing.event_type) }} · {{ templatePhaseLabels[editing.phase] }}</h2>
+    <section v-else-if="catalog" aria-label="编辑通知模板">
       <a-button v-if="conflict" class="template-feedback" :loading="action === 'review'"
         @click="reviewLatest">加载当前版本并保留草稿</a-button>
-      <details v-if="!conflict && editing && dirty" class="template-current">
-        <summary>查看当前已保存版本</summary>
-        <p>{{ editing.title || '空标题' }}</p>
-        <pre>{{ editing.body || '空正文' }}</pre>
-      </details>
-      <TemplateContentEditor v-model="draft" :variables="catalog.variables" :limits="catalog.limits" :busy="Boolean(action)" />
-      <div v-if="preview" class="template-preview" aria-live="polite">
-        <h3>预览示例</h3>
-        <p class="template-preview-title">{{ preview.title }}</p>
-        <pre>{{ preview.body }}</pre>
-      </div>
+      <a-tabs v-model:active-key="tab">
+        <a-tab-pane key="content" tab="模板内容">
+          <details v-if="!conflict && dirty" class="template-current">
+            <summary>查看当前已保存版本</summary>
+            <p>{{ editing.title || '空标题' }}</p>
+            <pre>{{ editing.body || '空正文' }}</pre>
+          </details>
+          <TemplateContentEditor v-model="draft" :variables="catalog.variables" :limits="catalog.limits" :busy="Boolean(action)" />
+        </a-tab-pane>
+        <a-tab-pane key="preview" tab="消息预览">
+          <div v-if="preview" class="template-preview" aria-live="polite">
+            <p class="template-preview-title">{{ preview.title }}</p>
+            <pre>{{ preview.body }}</pre>
+          </div>
+          <p v-else class="template-empty">填写模板后，点击「预览」生成示例消息。</p>
+        </a-tab-pane>
+      </a-tabs>
       <div v-if="confirmation" class="template-confirmation" role="alert">
         <span>{{ confirmation === 'reset' ? '恢复默认将移除此场景的自定义内容。' : '当前修改尚未保存。' }}</span>
         <a-button size="small" :disabled="Boolean(action)" @click="confirmation = undefined">取消</a-button>
@@ -217,31 +240,20 @@ onUnmounted(() => lifetime.abort())
         </template>
       </div>
     </template>
-  </a-modal>
+  </BusinessDrawer>
 </template>
 
 <style scoped>
 .template-feedback { margin-block-end: 12px; }
-.template-channel-kind { color: var(--console-muted); margin-block: 0 10px; }
-.template-filters { display: grid; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); gap: 8px; }
-.template-rows { display: grid; gap: 6px; list-style: none; padding: 0; margin-block: 12px 0; }
-.template-rows li {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--console-border);
-  border-radius: 8px;
+.template-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.template-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)) auto;
+  gap: 8px;
+  margin-block-end: 12px;
 }
-.template-row-content { min-width: 0; overflow-wrap: anywhere; }
-.template-row-content p { margin: 4px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.template-row-meta, .template-empty { color: var(--console-muted); }
-.template-row-meta { font-size: 12px; }
-.template-empty { padding-block: 18px 8px; text-align: center; }
-.template-edit-heading { font-size: 16px; margin-block: 0 10px; overflow-wrap: anywhere; }
+.template-empty { padding-block: 18px 8px; text-align: center; color: var(--console-muted); }
 .template-preview { margin-block-start: 14px; background: var(--console-surface-muted); border-radius: 8px; padding: 12px; }
-.template-preview h3 { font-size: 13px; color: var(--console-muted); margin-block: 0 8px; }
 .template-preview-title { font-weight: 600; overflow-wrap: anywhere; }
 .template-current { margin-block-end: 10px; color: var(--console-muted); }
 .template-current p { overflow-wrap: anywhere; }
@@ -250,8 +262,8 @@ onUnmounted(() => lifetime.abort())
 .template-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .template-footer :deep(.ant-btn + .ant-btn) { margin-inline-start: 0; }
 @media (max-width: 767px) {
-  .template-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .template-filters { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
   .template-filters :deep(.ant-input-search) { grid-column: 1 / -1; }
-  .template-rows :deep(.ant-btn), .template-footer :deep(.ant-btn) { min-height: 40px; }
+  .template-footer :deep(.ant-btn) { min-height: 40px; }
 }
 </style>

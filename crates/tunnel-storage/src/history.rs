@@ -20,7 +20,7 @@ pub(crate) use direct::{
     FLOW_DIRECT_PROVIDER_AUDIT_SCHEMA, FLOW_DIRECT_PROVIDER_REPLAY_SCHEMA,
     FLOW_DIRECT_REPORT_SCHEMA,
 };
-pub use jobs::{JobRun, OperationJob};
+pub use jobs::{JobRun, JobRunFilter, JobRunPage, OperationJob};
 pub(crate) use journal::FLOW_JOURNAL_SCHEMA;
 use native::native_traffic_transaction;
 pub use report::{ReportDimension, ReportFilter, ReportOrder, ReportPosition, ReportRow};

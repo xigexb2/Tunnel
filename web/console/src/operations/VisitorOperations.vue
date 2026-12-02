@@ -162,7 +162,7 @@ onMounted(() => run(reload))
       <a-button v-if="canConfigure" type="primary" :disabled="busy || !routes.length || !visitors.length" @click="open()">添加访问授权</a-button>
     </div>
     <a-alert v-if="error" :message="error" type="error" show-icon />
-    <vxe-table :data="visibleRows" :loading="busy" stripe empty-text="暂无访问授权">
+    <business-table :data="visibleRows" :loading="busy" stripe empty-text="暂无访问授权" :first-row="((page) - 1) * (pageSize)">
       <vxe-column title="映射" min-width="175" show-overflow>
         <template #default="{ row }">
           {{ row.label }} <code>{{ row.path }}</code>
@@ -195,7 +195,7 @@ onMounted(() => run(reload))
           <a-button v-if="workspace.can('page.configurationHistory')" type="link" @click="emit('history', { kind: 'visitor', resource: row.path, device: row.device })">配置履历</a-button>
         </template>
       </vxe-column>
-    </vxe-table>
+    </business-table>
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <a-modal v-if="canConfigure" v-model:open="dialog" :title="editing ? '编辑访问授权' : '添加访问授权'" :confirm-loading="busy" ok-text="保存访问配置" @ok="save">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />

@@ -146,7 +146,16 @@ where
     if let Some(pattern) = pattern {
         query.push(" AND (");
         let mut fields = query.separated(" OR ");
-        for column in ["owner", "subject", "source_addr", "action", "reason"] {
+        for column in [
+            "id",
+            "owner",
+            "subject",
+            "source_addr",
+            "action",
+            "reason",
+            "generation",
+            "protocol_version",
+        ] {
             fields.push(format!("LOWER({column}) LIKE "));
             fields.push_bind_unseparated(pattern);
             fields.push_unseparated(" ESCAPE '!'");

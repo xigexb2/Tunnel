@@ -18,7 +18,8 @@ export type PublicHealth = {
   reason: 'timeout' | 'backend_connection_failed' | 'invalid_http_response' | 'unexpected_http_status' | null
   http_status: number | null
 }
-export type PublicDomain = { host: string; owner: string }
+export type PublicDomainCertificate = { fingerprint: string; expires_at: number; uploaded_at: number; resource_id: string }
+export type PublicDomain = { host: string; owner: string; certificate?: PublicDomainCertificate | null }
 export type PublicBackend = { provider: string; target: string }
 export type PublicMember = PublicBackend & { online: boolean; health: PublicHealth }
 export type PublicRouteConfig = {
@@ -65,10 +66,17 @@ export type PublicSnapshot = {
   listener_mode?: 'on_demand' | 'always_on'
 }
 
-export const getPublicDomains = () => api<PublicDomain[]>('/public-domains')
+export const getPublicDomains = (signal?: AbortSignal) => api<PublicDomain[]>('/public-domains', 'GET', undefined, signal)
 export const getPublicRoutes = (signal?: AbortSignal) => api<PublicSnapshot>('/public-routes', 'GET', undefined, signal)
 export const savePublicDomain = (host: string, owner: string) => api<PublicDomain>('/public-domains', 'POST', { host, owner })
-export const removePublicDomain = (host: string) => api('/public-domains/' + encodeURIComponent(host), 'DELETE')
+const domainPath = (host: string) => '/public-domains/' + encodeURIComponent(host)
+export const removePublicDomain = (host: string) => api(domainPath(host), 'DELETE')
+export const updatePublicDomain = (previousHost: string, host: string, owner: string) =>
+  api<PublicDomain>(domainPath(previousHost), 'PUT', { host, owner })
+export const saveDomainCertificate = (host: string, certificate_pem: string, private_key_pem: string) =>
+  api<PublicDomainCertificate>(domainPath(host) + '/certificate', 'PUT', { certificate_pem, private_key_pem })
+export const removeDomainCertificate = (host: string) =>
+  api(domainPath(host) + '/certificate', 'DELETE')
 
 export function savePublicRoute(config: PublicRouteConfig, password?: string, current?: PublicRoute) {
   const data = { config, password, revision: current?.revision }
