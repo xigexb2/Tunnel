@@ -153,6 +153,9 @@ impl NotificationWorker {
         smtp: &mut SmtpProgress,
         budget: Duration,
     ) -> SendResult {
+        if budget.is_zero() {
+            return SendResult::Retry("request_timeout", None);
+        }
         let notice = Notice {
             id: &lease.delivery.id,
             title: &lease.message.title,
@@ -207,6 +210,9 @@ impl NotificationWorker {
         smtp: &mut SmtpProgress,
         budget: Duration,
     ) -> SendResult {
+        if budget.is_zero() {
+            return SendResult::Retry("request_timeout", None);
+        }
         let Ok(config) = self.cipher.open(channel) else {
             return SendResult::Failed("channel_secret_unavailable");
         };

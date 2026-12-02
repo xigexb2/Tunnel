@@ -77,7 +77,12 @@ pub(super) fn render_notice(
     } else if let Some((title, body)) = built_in_template(kind, notice.event_type, phase) {
         render_selected(kind, &title, &body, notice)
     } else {
-        Ok((notice.title.to_owned(), notice.body.to_owned()))
+        let mut title = String::new();
+        let mut body = String::new();
+        append(&mut title, notice.title, TITLE_BYTES, true);
+        append(&mut body, notice.body, body_bytes(kind), false);
+        ensure!(!title.trim().is_empty(), "通知标题为空");
+        Ok((title, body))
     }
 }
 
@@ -106,6 +111,7 @@ fn render(
 ) -> Result<String> {
     let mut output = String::new();
     let mut rest = template;
+    let mut truncated = false;
     while let Some((literal, field)) = rest.split_once("{{") {
         ensure!(!literal.contains("}}"), "模板含多余的变量结束符");
         let Some((name, remaining)) = field.split_once("}}") else {
@@ -121,20 +127,21 @@ fn render(
             "body" => bail!("模板标题不能使用正文变量"),
             _ => bail!("模板含未知变量"),
         };
-        if notice.is_some() {
-            append(&mut output, literal, limit, subject);
-            append(&mut output, value.unwrap_or_default(), limit, subject);
+        if notice.is_some() && !truncated {
+            truncated = !append(&mut output, literal, limit, subject)
+                || !append(&mut output, value.unwrap_or_default(), limit, subject);
         }
         rest = remaining;
     }
     ensure!(!rest.contains("}}"), "模板含多余的变量结束符");
-    if notice.is_some() {
+    if notice.is_some() && !truncated {
         append(&mut output, rest, limit, subject);
     }
     Ok(output)
 }
 
-fn append(output: &mut String, input: &str, limit: usize, subject: bool) {
+/// 返回输入是否完整写入，长度不足时保留有效 UTF-8 前缀
+fn append(output: &mut String, input: &str, limit: usize, subject: bool) -> bool {
     for raw in input.chars() {
         let ch = if disallowed(raw) && (subject || !matches!(raw, '\n' | '\t')) {
             ' '
@@ -142,8 +149,9 @@ fn append(output: &mut String, input: &str, limit: usize, subject: bool) {
             raw
         };
         if output.len() + ch.len_utf8() > limit {
-            break;
+            return false;
         }
         output.push(ch);
     }
+    true
 }

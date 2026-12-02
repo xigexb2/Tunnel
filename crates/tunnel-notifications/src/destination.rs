@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     env, fs,
     io::BufReader,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
@@ -181,6 +181,7 @@ pub(super) fn local_http_endpoint() -> Result<Option<SocketAddr>> {
 }
 
 fn hard_denied(address: IpAddr) -> bool {
+    // 云平台内部端点也不能作为通知出站目标，显式私网批准不能覆盖
     match address {
         IpAddr::V4(ip) => {
             ip.is_unspecified()
@@ -188,6 +189,7 @@ fn hard_denied(address: IpAddr) -> bool {
                 || ip.is_multicast()
                 || ip.is_broadcast()
                 || ip == Ipv4Addr::new(100, 100, 100, 200)
+                || ip == Ipv4Addr::new(168, 63, 129, 16)
         }
         IpAddr::V6(ip) => {
             ip.is_unspecified()
@@ -195,6 +197,8 @@ fn hard_denied(address: IpAddr) -> bool {
                 || ip.is_multicast()
                 || ip.to_ipv4_mapped().is_some()
                 || ip.segments()[0] == 0x0064
+                || ip == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+                || ip == Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254)
         }
     }
 }

@@ -11,11 +11,16 @@ const REPLY_LINE: usize = 512;
 const REPLY_LINES: usize = 32;
 const STEP: Duration = Duration::from_secs(2);
 
-pub(super) struct Connection<S>(BufReader<S>);
+pub(super) struct Connection<S> {
+    stream: BufReader<S>,
+    line: Vec<u8>,
+}
 
+#[derive(Default)]
 pub(super) struct Reply {
     code: u16,
-    lines: Vec<Vec<u8>>,
+    starttls: bool,
+    auth_plain: bool,
 }
 
 impl Reply {
@@ -32,33 +37,39 @@ impl Reply {
     }
 
     pub(super) fn supports_starttls(&self) -> bool {
-        self.lines
-            .iter()
-            .any(|line| line.eq_ignore_ascii_case(b"STARTTLS"))
+        self.starttls
     }
 
     pub(super) fn supports_auth_plain(&self) -> bool {
-        self.lines.iter().any(|line| {
+        self.auth_plain
+    }
+
+    fn observe_extension(&mut self, line: &[u8]) {
+        self.starttls |= line.eq_ignore_ascii_case(b"STARTTLS");
+        if !self.auth_plain {
             let mut words = line.split(|byte| *byte == b' ' || *byte == b'=');
-            words
+            self.auth_plain = words
                 .next()
                 .is_some_and(|v| v.eq_ignore_ascii_case(b"AUTH"))
-                && words.any(|v| v.eq_ignore_ascii_case(b"PLAIN"))
-        })
+                && words.any(|v| v.eq_ignore_ascii_case(b"PLAIN"));
+        }
     }
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     pub(super) fn new(inner: S) -> Self {
-        Self(BufReader::with_capacity(2048, inner))
+        Self {
+            stream: BufReader::with_capacity(2048, inner),
+            line: Vec::with_capacity(REPLY_LINE),
+        }
     }
 
     pub(super) fn into_inner(self) -> Result<S, SendResult> {
         // 明文服务端不得在 STARTTLS 确认后附带其他预读数据
-        if !self.0.buffer().is_empty() {
+        if !self.stream.buffer().is_empty() {
             return Err(SendResult::Failed("smtp_starttls_unexpected_data"));
         }
-        Ok(self.0.into_inner())
+        Ok(self.stream.into_inner())
     }
 
     pub(super) async fn reply(&mut self) -> Result<Reply, SendResult> {
@@ -68,14 +79,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 
     async fn read_reply(&mut self) -> Result<Reply, SendResult> {
-        let mut lines = Vec::new();
-        let mut line = Vec::with_capacity(REPLY_LINE);
-        let mut expected = None;
+        let mut reply = Reply::default();
+        let line = &mut self.line;
         for _ in 0..REPLY_LINES {
             line.clear();
-            let size = (&mut self.0)
+            let size = (&mut self.stream)
                 .take(REPLY_LINE as u64)
-                .read_until(b'\n', &mut line)
+                .read_until(b'\n', line)
                 .await
                 .map_err(|_| SendResult::Retry("smtp_reply_missing", None))?;
             if size == 0 {
@@ -87,19 +97,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             let code = u16::from(line[0] - b'0') * 100
                 + u16::from(line[1] - b'0') * 10
                 + u16::from(line[2] - b'0');
-            if !(200..=599).contains(&code) || expected.is_some_and(|prior| prior != code) {
+            if !(200..=599).contains(&code) || (reply.code != 0 && reply.code != code) {
                 return Err(SendResult::Failed("smtp_reply_invalid"));
             }
+            reply.code = code;
             match line[3] {
-                b'\r' if size == 5 => return Ok(Reply { code, lines }),
-                b' ' if size >= 6 => {
-                    lines.push(line[4..size - 2].to_vec());
-                    return Ok(Reply { code, lines });
+                b'\r' if size == 5 => return Ok(reply),
+                separator @ (b' ' | b'-') if size >= 6 => {
+                    if code == 250 {
+                        reply.observe_extension(&line[4..size - 2]);
+                    }
+                    if separator == b' ' {
+                        return Ok(reply);
+                    }
                 }
-                b'-' if size >= 6 => lines.push(line[4..size - 2].to_vec()),
                 _ => return Err(SendResult::Failed("smtp_reply_invalid")),
             }
-            expected = Some(code);
         }
         Err(SendResult::Failed("smtp_reply_too_large"))
     }
@@ -123,7 +136,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 
     async fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
-        self.0.get_mut().write_all(data).await?;
-        self.0.get_mut().flush().await
+        self.stream.get_mut().write_all(data).await?;
+        self.stream.get_mut().flush().await
     }
 }
