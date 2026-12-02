@@ -2,6 +2,7 @@ import { api } from '../../api'
 import type { ChannelKind } from '../api'
 
 export type TemplatePhase = 'fault' | 'recovery' | 'test'
+export type TemplateFormat = 'markdown' | 'html' | 'json'
 
 export type TemplateContent = {
   title: string
@@ -13,6 +14,7 @@ export type ChannelTemplate = TemplateContent & {
   phase: TemplatePhase
   customized: boolean
   built_in: boolean
+  default_content?: TemplateContent | null
   revision: string | null
 }
 
@@ -20,6 +22,7 @@ export type TemplateVariable = { name: string; label: string }
 export type TemplateLimits = { title_bytes: number; body_bytes: number }
 export type ChannelTemplateCatalog = {
   kind: ChannelKind
+  format: TemplateFormat
   items: ChannelTemplate[]
   variables: TemplateVariable[]
   limits: TemplateLimits
@@ -45,4 +48,4 @@ export const resetTemplate = (channel: string, template: ChannelTemplate, signal
   api<ChannelTemplate>(templatePath(channel, template) + '?' + new URLSearchParams({ revision: template.revision ?? '' }), 'DELETE', undefined, signal)
 
 export const previewTemplate = (channel: string, template: ChannelTemplate, content: TemplateContent, signal: AbortSignal) =>
-  api<TemplateContent>(templatePath(channel, template) + '/preview', 'POST', content, signal)
+  api<TemplateContent & { format: TemplateFormat }>(templatePath(channel, template) + '/preview', 'POST', content, signal)

@@ -4,6 +4,7 @@ import { Checkbox as ACheckbox, Radio as ARadio, RadioGroup as ARadioGroup, Swit
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import { api } from '../api'
 import { channelLabels, type Channel, type ChannelKind } from './api'
+import { templateFormatLabels, templateFormats } from './templates/presentation'
 
 const props = defineProps<{ existing: Channel | null }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
@@ -17,14 +18,11 @@ const draft = reactive({
   enabled: current?.enabled ?? true, url: '', signature: '', keyword: '',
   host: '', mode: 'tls', sender: '', senderName: '', replyTo: '', recipients: '', username: '', password: '',
   headerName: '', headerValue: '', responseField: '', responseCode: 0,
-  format: 'text' as 'text' | 'markdown', mentions: '', mentionAll: false,
+  mentions: '', mentionAll: false,
 })
 const types = Object.entries(channelLabels).map(([value, label]) => ({ value, label }))
 const canSign = computed(() => ['webhook', 'dingtalk', 'feishu'].includes(draft.kind))
-const supportsMarkdown = computed(() => draft.kind === 'wecom')
-const supportsMentions = computed(() => draft.kind === 'dingtalk' || draft.kind === 'wecom')
-const format = computed(() => supportsMarkdown.value ? draft.format : 'text')
-const canMention = computed(() => supportsMentions.value && format.value === 'text')
+const canMention = computed(() => draft.kind === 'dingtalk')
 const urlHints: Partial<Record<ChannelKind, string>> = {
   dingtalk: '粘贴自定义机器人的 Webhook 地址，其中应包含 access_token。',
   wecom: '粘贴群机器人的 Webhook 地址，其中应包含 key。',
@@ -32,7 +30,6 @@ const urlHints: Partial<Record<ChannelKind, string>> = {
   webhook: '填写接收通知的 HTTPS 地址。',
 }
 
-watch(() => draft.kind, () => { draft.format = 'text' })
 watch(editingConfig, replacing => {
   if (current && !replacing) draft.kind = current.kind
 })
@@ -56,7 +53,6 @@ function configuration() {
     url: draft.url.trim(),
     signing_secret: canSign.value ? draft.signature || undefined : undefined,
     keyword: draft.kind === 'dingtalk' ? draft.keyword.trim() || undefined : undefined,
-    format: supportsMentions.value ? format.value : undefined,
     mentions: canMention.value ? draft.mentions.split(/[\s,，]+/).filter(Boolean) : undefined,
     mention_all: canMention.value ? draft.mentionAll : undefined,
     headers: draft.kind === 'webhook' && draft.headerName.trim() ? { [draft.headerName.trim()]: draft.headerValue } : undefined,
@@ -104,7 +100,10 @@ async function save() {
       <a-tabs v-model:active-key="tab">
         <a-tab-pane key="basic" tab="基本信息">
           <a-form-item label="渠道名称" name="name" required><a-input v-model:value="draft.name" :maxlength="120" /></a-form-item>
-          <a-form-item label="渠道类型" name="kind"><a-select v-model:value="draft.kind" :options="types" :disabled="Boolean(current) && !editingConfig" /></a-form-item>
+          <div class="channel-fields">
+            <a-form-item label="渠道类型" name="kind"><a-select v-model:value="draft.kind" :options="types" :disabled="Boolean(current) && !editingConfig" /></a-form-item>
+            <a-form-item label="模板格式"><span class="channel-format">{{ templateFormatLabels[templateFormats[draft.kind]] }}</span></a-form-item>
+          </div>
           <a-form-item label="启用渠道" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
         </a-tab-pane>
         <a-tab-pane key="connection" tab="连接配置">
@@ -146,15 +145,6 @@ async function save() {
                 <a-input v-model:value="draft.keyword" />
               </a-form-item>
             </div>
-            <a-form-item v-if="supportsMarkdown" label="消息格式" name="format">
-              <a-radio-group v-model:value="draft.format">
-                <a-radio value="text">文本</a-radio>
-                <a-radio value="markdown">Markdown</a-radio>
-              </a-radio-group>
-            </a-form-item>
-            <a-form-item v-else-if="draft.kind === 'dingtalk'" label="消息格式">
-              <span class="channel-format">文本</span>
-            </a-form-item>
             <template v-if="canMention">
               <a-form-item label="提醒对象" name="mentions" extra="可使用逗号或换行分隔多个成员。">
                 <a-textarea v-model:value="draft.mentions" :rows="2" />

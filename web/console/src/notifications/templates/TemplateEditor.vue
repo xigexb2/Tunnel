@@ -7,9 +7,9 @@ import { channelLabels, type Channel } from '../api'
 import TemplateContentEditor from './TemplateContentEditor.vue'
 import {
   channelTemplates, previewTemplate, resetTemplate, saveTemplate, templatePhaseLabels,
-  type ChannelTemplate, type ChannelTemplateCatalog, type TemplateContent,
+  type ChannelTemplate, type ChannelTemplateCatalog, type TemplateContent, type TemplateFormat,
 } from './api'
-import { templateEventLabel, templateStateLabel } from './presentation'
+import { templateEventLabel, templateFormatLabels, templateFormats, templateStateLabel } from './presentation'
 
 const props = defineProps<{ channel: Channel; template: ChannelTemplate; catalog: ChannelTemplateCatalog }>()
 const emit = defineEmits<{ close: []; updated: [template: ChannelTemplate] }>()
@@ -17,12 +17,13 @@ const catalog = shallowRef(props.catalog)
 const tab = ref('content')
 const editing = shallowRef(props.template)
 const draft = ref<TemplateContent>({ title: editing.value.title, body: editing.value.body })
-const preview = shallowRef<TemplateContent>()
+const preview = shallowRef<TemplateContent & { format: TemplateFormat }>()
 const action = ref<'review' | 'preview' | 'save' | 'reset'>()
 const confirmation = ref<'reset' | 'discard'>()
 const conflict = ref(false)
 const error = ref('')
 const lifetime = new AbortController()
+const format = computed(() => catalog.value.format ?? templateFormats[props.channel.kind])
 
 const encoder = new TextEncoder()
 const canSubmit = computed(() => {
@@ -112,6 +113,7 @@ onUnmounted(() => lifetime.abort())
       <div class="template-summary">
         <span>{{ channelLabels[channel.kind] }}</span>
         <a-tag>{{ templatePhaseLabels[editing.phase] }}</a-tag>
+        <a-tag>{{ templateFormatLabels[format] }}</a-tag>
         <span>{{ templateStateLabel(editing) }}</span>
       </div>
     </template>
@@ -126,12 +128,20 @@ onUnmounted(() => lifetime.abort())
             <p>{{ editing.title || '空标题' }}</p>
             <pre>{{ editing.body || '空正文' }}</pre>
           </details>
-          <TemplateContentEditor v-model="draft" :variables="catalog.variables" :limits="catalog.limits" :busy="Boolean(action)" />
+          <TemplateContentEditor v-model="draft" :format="format" :variables="catalog.variables"
+            :limits="catalog.limits" :busy="Boolean(action)" />
+        </a-tab-pane>
+        <a-tab-pane v-if="editing.default_content" key="default" tab="渠道默认">
+          <div class="template-preview">
+            <p class="template-preview-title">{{ editing.default_content.title }}</p>
+            <pre><code>{{ editing.default_content.body }}</code></pre>
+          </div>
         </a-tab-pane>
         <a-tab-pane key="preview" tab="消息预览">
           <div v-if="preview" class="template-preview" aria-live="polite">
             <p class="template-preview-title">{{ preview.title }}</p>
-            <pre>{{ preview.body }}</pre>
+            <p class="template-preview-format">{{ templateFormatLabels[preview.format ?? format] }} 正文</p>
+            <pre><code>{{ preview.body }}</code></pre>
           </div>
           <p v-else class="template-empty">填写模板后，点击「预览」生成示例消息。</p>
         </a-tab-pane>
@@ -158,6 +168,7 @@ onUnmounted(() => lifetime.abort())
 .template-empty { padding-block: 18px 8px; text-align: center; color: var(--console-muted); }
 .template-preview { background: var(--console-surface-muted); border-radius: 8px; padding: 16px; }
 .template-preview-title { font-weight: 600; overflow-wrap: anywhere; }
+.template-preview-format { color: var(--console-muted); font-size: 12px; margin-block-end: 8px; }
 .template-current { margin-block-end: 16px; color: var(--console-muted); }
 .template-current p { overflow-wrap: anywhere; }
 .template-preview pre, .template-current pre { margin: 0; font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }

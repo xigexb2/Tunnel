@@ -6,7 +6,7 @@ import { useConsole } from '../store'
 import { channelLabels, channels, type Channel } from './api'
 import TemplateEditor from './templates/TemplateEditor.vue'
 import { channelTemplates, templatePhaseLabels, type ChannelTemplate, type ChannelTemplateCatalog, type TemplatePhase } from './templates/api'
-import { templateEventLabel, templateStateLabel } from './templates/presentation'
+import { templateEventLabel, templateFormatLabels, templateFormats, templateStateLabel } from './templates/presentation'
 
 const state = useConsole()
 const filterId = useId()
@@ -16,7 +16,7 @@ const channelId = ref<string>()
 const selectedChannel = computed(() => channelList.value.find(channel => channel.id === channelId.value))
 const channelOptions = computed(() => channelList.value.map(channel => ({
   value: channel.id,
-  label: channel.name + ' · ' + channelLabels[channel.kind],
+  label: `${channel.name} · ${channelLabels[channel.kind]} · ${templateFormatLabels[templateFormats[channel.kind]]}`,
 })))
 const catalog = shallowRef<ChannelTemplateCatalog>()
 const editing = shallowRef<ChannelTemplate>()
@@ -71,6 +71,7 @@ async function load(refreshChannels = false) {
 
 function selectChannel(id: string) {
   if (channelId.value === id) return
+  editing.value = undefined
   channelId.value = id
   catalog.value = undefined
   void load()
