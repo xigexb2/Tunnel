@@ -38,7 +38,7 @@ impl Database {
         );
         native_transaction!(&mut tx, connection, {
             if let Some(current) = &current {
-                let changed = sqlx::query(&self.sql("UPDATE device_identities SET generation=?,fingerprint=?,expires_at=? WHERE device=? AND generation=? AND fingerprint=?"))
+                let changed = sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE device_identities SET generation=?,fingerprint=?,expires_at=? WHERE device=? AND generation=? AND fingerprint=?")))
                     .bind(op.target_generation).bind(certificate).bind(expires).bind(device)
                     .bind(current.generation).bind(&current.fingerprint).execute(connection).await?.rows_affected();
                 ensure!(changed == 1, "活动证书代次已变化");
@@ -47,7 +47,7 @@ impl Database {
                     op.source == DEVICE_KEY_SOURCE,
                     "首次确认需要设备 key 签发的证书"
                 );
-                sqlx::query(&self.sql("INSERT INTO device_identities (device,generation,fingerprint,expires_at) VALUES(?,?,?,?)"))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO device_identities (device,generation,fingerprint,expires_at) VALUES(?,?,?,?)")))
                     .bind(device).bind(op.target_generation).bind(certificate).bind(expires).execute(connection).await?;
             }
         });
@@ -61,7 +61,7 @@ impl Database {
             "succeeded"
         };
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql("UPDATE device_rotation_operations SET status=?,updated_at=?,drain_until=?,error=NULL WHERE id=?"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE device_rotation_operations SET status=?,updated_at=?,drain_until=?,error=NULL WHERE id=?")))
             .bind(status).bind(now).bind(drain_until).bind(&op.id).execute(connection).await?;
         });
         self.audit_rotation(
@@ -94,12 +94,12 @@ impl Database {
             i64,
             i64,
         ) = native_read!(self, pool, {
-            let row = sqlx::query(&self.sql(
+            let row = sqlx::query(sqlx::AssertSqlSafe(self.sql(
             "SELECT i.fingerprint,i.expires_at,COALESCE(p.enabled,1),COALESCE(p.renew_before_seconds,43200),d.rotate,\
              COALESCE((SELECT o.updated_at FROM device_rotation_operations o WHERE o.device=i.device AND o.status IN ('waiting_client','verifying','draining','needs_attention') LIMIT 1),0) \
-             FROM device_identities i JOIN devices d ON d.id=i.device LEFT JOIN device_rotation_policies p ON p.device=i.device \
+             FROM device_identities i JOIN clients d ON d.id=i.device LEFT JOIN device_rotation_policies p ON p.device=i.device \
              WHERE i.device=? AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=i.device)",
-            )).bind(device).fetch_one(pool).await?;
+            ))).bind(device).fetch_one(pool).await?;
             (
                 row.try_get_unchecked(0)?,
                 row.try_get(1)?,
@@ -132,20 +132,24 @@ impl Database {
         let active = self.active_rotation(&mut tx, device).await?;
         let policy = self.policy(&mut tx, device).await?;
         let legacy = native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql("UPDATE devices SET rotate=0 WHERE id=? AND rotate=1"))
-                .bind(device)
-                .execute(connection)
-                .await?
-                .rows_affected()
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("UPDATE clients SET rotate=0 WHERE id=? AND rotate=1"),
+            ))
+            .bind(device)
+            .execute(connection)
+            .await?
+            .rows_affected()
         }) == 1;
         let active = match active {
             None if legacy => {
                 let owner: String = native_transaction!(&mut tx, connection, {
-                    sqlx::query(&self.sql("SELECT owner FROM device_owners WHERE device=?"))
-                        .bind(device)
-                        .fetch_one(connection)
-                        .await?
-                        .try_get_unchecked(0)?
+                    sqlx::query(sqlx::AssertSqlSafe(
+                        self.sql("SELECT owner FROM client_owners WHERE client_id=?"),
+                    ))
+                    .bind(device)
+                    .fetch_one(connection)
+                    .await?
+                    .try_get_unchecked(0)?
                 });
                 Some(
                     self.new_rotation(&mut tx, device, &identity, Some(&owner), now)
@@ -190,9 +194,9 @@ impl Database {
         })
         .await??;
         let old_chain: String = native_read!(self, pool, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "SELECT chain FROM certificates WHERE device=? AND fingerprint=? AND expires>?",
-            ))
+            )))
             .bind(device)
             .bind(old)
             .bind(pki::now())
@@ -240,9 +244,9 @@ impl Database {
             "证书轮换超时"
         );
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
             "INSERT INTO certificates (fingerprint,device,public_key_digest,chain,expires) VALUES (?,?,?,?,?)",
-        ))
+        )))
         .bind(&fingerprint)
         .bind(device)
         .bind(&hash)
@@ -252,7 +256,7 @@ impl Database {
         .await?;
         });
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql("UPDATE device_rotation_operations SET status='verifying',candidate_fingerprint=?,candidate_expires=?,updated_at=? WHERE id=? AND status='waiting_client'"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE device_rotation_operations SET status='verifying',candidate_fingerprint=?,candidate_expires=?,updated_at=? WHERE id=? AND status='waiting_client'")))
             .bind(fingerprint).bind(expires).bind(now).bind(&latest.id).execute(connection).await?;
         });
         self.audit_rotation(
@@ -315,7 +319,7 @@ impl Database {
             return Ok(None);
         };
         let previous = native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql("SELECT chain,expires FROM certificates WHERE device=? AND fingerprint=? AND public_key_digest=? AND expires>?"))
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql("SELECT chain,expires FROM certificates WHERE device=? AND fingerprint=? AND public_key_digest=? AND expires>?")))
             .bind(device).bind(candidate).bind(hash).bind(pki::now()).fetch_optional(connection).await?
         });
         ensure!(previous.is_some(), "该轮换已绑定其他申请密钥");

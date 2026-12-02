@@ -9,6 +9,7 @@ pub(super) fn render(
     accepted: &[&str],
 ) -> Result<Vec<u8>, SendResult> {
     if notice.title.len() > 192
+        || notice.title.chars().any(char::is_control)
         || notice.body.len() > 8192
         || !notice
             .id

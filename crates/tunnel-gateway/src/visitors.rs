@@ -8,7 +8,7 @@ use anyhow::Result;
 use std::{net::IpAddr, sync::Arc};
 use tunnel_protocol::{Response, managed_visitors, p2p::BackoffReason};
 use tunnel_session::{DeviceUse, State, VisitorRoute};
-use tunnel_storage::{Device, Mapping};
+use tunnel_storage::{Client, Mapping};
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
@@ -37,7 +37,7 @@ pub(super) struct VisitRevision {
 pub(super) async fn visit(
     state: Arc<State>,
     mut socket: Socket,
-    device: Device,
+    device: Client,
     path: &str,
     options: VisitOptions<'_>,
 ) -> Result<()> {

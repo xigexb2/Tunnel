@@ -8,11 +8,11 @@ use sqlx::Row;
 impl Database {
     pub async fn owns_visitor(&self, owner: &str, visitor: &str) -> Result<bool> {
         let statement = self.sql(
-            "SELECT 1 FROM devices d JOIN device_owners o ON o.device=d.id
+            "SELECT 1 FROM clients d JOIN client_owners o ON o.client_id=d.id
              WHERE o.owner=? AND d.id=? AND d.role='visitor'",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(visitor)
                 .fetch_optional(pool)
@@ -32,7 +32,7 @@ impl Database {
              WHERE owner=? AND path=? ORDER BY visitor",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 // MySQL 二进制排序规则下仍按字段约定验证并解码 UTF-8。

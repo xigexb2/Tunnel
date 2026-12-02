@@ -11,7 +11,7 @@ mod suppression;
 impl Database {
     pub async fn alert_instances(&self, owner: &str, limit: i64) -> Result<Vec<AlertInstance>> {
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&self.sql("SELECT * FROM notification_alerts WHERE owner=? ORDER BY changed_at DESC,id DESC LIMIT ?"))
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql("SELECT * FROM notification_alerts WHERE owner=? ORDER BY changed_at DESC,id DESC LIMIT ?")))
             .bind(owner).bind(limit.clamp(1,500)).fetch_all(pool).await?
         }))
     }
@@ -63,12 +63,12 @@ impl Database {
             return Ok(());
         }
         let current: Option<i64> = native_transaction!(tx, connection, {
-            sqlx::query_scalar(&self.sql(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(
             "SELECT r.revision FROM notification_rules r JOIN accounts a ON a.username=r.owner
              LEFT JOIN account_access_state s ON s.owner=r.owner
              WHERE r.owner=? AND r.id=? AND r.revision=? AND r.enabled=1 AND a.must_change=0
                AND COALESCE(s.enabled,1)=1 AND (a.role='admin' OR (?=0 AND a.role IN ('maintainer','operator')))",
-        ))
+        )))
         .bind(&rule.owner)
         .bind(&rule.id)
         .bind(rule.revision)
@@ -138,7 +138,7 @@ impl Database {
         ) else {
             if behind {
                 native_transaction!(tx, connection, {
-                    sqlx::query(&self.sql("UPDATE notification_alerts SET status='resolved',rule_revision=?,revision=revision+1,changed_at=?,last_observed_at=?,recovery_since=NULL WHERE rule_id=? AND resource=?"))
+                    sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE notification_alerts SET status='resolved',rule_revision=?,revision=revision+1,changed_at=?,last_observed_at=?,recovery_since=NULL WHERE rule_id=? AND resource=?")))
                     .bind(rule.revision).bind(observation.at).bind(observation.at).bind(&rule.id).bind(&observation.resource)
                     .execute(connection).await?;
                 });
@@ -155,6 +155,10 @@ impl Database {
             return Ok(());
         };
         let at = observation.at;
+        let active_since = prior
+            .as_ref()
+            .filter(|alert| alert.status == "firing" && change.status == "resolved")
+            .map_or(at, |alert| alert.changed_at);
         let (id, revision) = if let Some(alert) = prior {
             let transitioned = behind
                 || alert.status != change.status
@@ -163,7 +167,7 @@ impl Database {
             let revision = alert.revision + i64::from(transitioned);
             let changed_at = if transitioned { at } else { alert.changed_at };
             native_transaction!(tx, connection, {
-                sqlx::query(&self.sql("UPDATE notification_alerts SET rule_revision=?,event_type=?,severity=?,status=?,revision=?,last_observed_at=?,changed_at=?,recovery_since=? WHERE id=?"))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE notification_alerts SET rule_revision=?,event_type=?,severity=?,status=?,revision=?,last_observed_at=?,changed_at=?,recovery_since=? WHERE id=?")))
                 .bind(rule.revision).bind(&rule.event_type).bind(&rule.severity).bind(change.status)
                 .bind(revision).bind(at).bind(changed_at).bind(change.recovery_since).bind(&alert.id)
                 .execute(connection).await?;
@@ -175,9 +179,9 @@ impl Database {
             (alert.id, revision)
         } else {
             let count: i64 = native_transaction!(tx, connection, {
-                sqlx::query_scalar(
-                    &self.sql("SELECT COUNT(*) FROM notification_alerts WHERE rule_id=?"),
-                )
+                sqlx::query_scalar(sqlx::AssertSqlSafe(
+                    self.sql("SELECT COUNT(*) FROM notification_alerts WHERE rule_id=?"),
+                ))
                 .bind(&rule.id)
                 .fetch_one(connection)
                 .await?
@@ -187,7 +191,7 @@ impl Database {
             }
             let id = Uuid::new_v4().to_string();
             native_transaction!(tx, connection, {
-                sqlx::query(&self.sql("INSERT INTO notification_alerts (id,owner,rule_id,rule_revision,resource,event_type,severity,status,revision,last_observed_at,changed_at,recovery_since,suppressed) VALUES(?,?,?,?,?,?,?,?,1,?,?,NULL,0)"))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO notification_alerts (id,owner,rule_id,rule_revision,resource,event_type,severity,status,revision,last_observed_at,changed_at,recovery_since,suppressed) VALUES(?,?,?,?,?,?,?,?,1,?,?,NULL,0)")))
                 .bind(&id).bind(&rule.owner).bind(&rule.id).bind(rule.revision).bind(&observation.resource)
                 .bind(&rule.event_type).bind(&rule.severity).bind(change.status).bind(at).bind(at)
                 .execute(connection).await?;
@@ -195,6 +199,8 @@ impl Database {
             (id, 1)
         };
         if let Some(source) = change.source {
+            self.record_alert_history(tx, rule, observation, change.status, active_since)
+                .await?;
             self.expand_alert(
                 tx,
                 AlertEvent {
@@ -219,13 +225,14 @@ impl Database {
             observation,
         } = event;
         let channels: Vec<NotificationChannel> = native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
             "SELECT c.* FROM notification_channels c JOIN notification_rule_channels rc ON rc.channel_id=c.id AND rc.owner=c.owner
              WHERE rc.rule_id=? AND rc.owner=? ORDER BY c.id LIMIT 8",
-        ))
+        )))
         .bind(&rule.id).bind(&rule.owner).fetch_all(connection).await?
         });
         let message = NotificationMessage {
+            phase: Some(source.into()),
             title: observation.title.clone(),
             body: observation.body.clone(),
             resource: observation.resource.clone(),

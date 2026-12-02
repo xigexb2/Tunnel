@@ -1,127 +1,149 @@
-//! 通知与邮件使用各自独立的模板，仅渲染投递摘要字段。
+//! 从显式业务摘要替换纯文本变量，渲染过程中只解析模板原文。
+
+mod catalog;
 
 use crate::Notice;
-use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
-use std::{env, fs::File, io::Read};
-use tunnel_storage::notifications::NotificationMessage;
+use anyhow::{Result, bail, ensure};
+pub use catalog::{SCENARIOS, built_in_template, scenario_title};
+use tunnel_storage::notifications::{ChannelTemplate, NotificationMessage};
 
-const FILE_LIMIT: u64 = 16 * 1024;
+pub const TITLE_BYTES: usize = 192;
 
-/// 投递和预览共用启动时加载的模板快照。
-pub struct NotificationTemplates {
-    notification: Template,
-    email: Template,
-}
+pub const VARIABLES: &[(&str, &str)] = &[
+    ("title", "场景标题"),
+    ("body", "事件摘要（仅正文）"),
+    ("resource", "资源标识"),
+    ("event_type", "场景类型"),
+    ("severity", "告警级别"),
+    ("delivery_id", "投递标识"),
+];
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Template {
-    title: String,
-    body: String,
-}
-
-impl NotificationTemplates {
-    pub(super) fn load() -> Result<Self> {
-        Ok(Self {
-            notification: Template::load(
-                "XIGEXB_NOTIFICATION_TEMPLATE_FILE",
-                include_str!("../templates/notification.json"),
-            )?,
-            email: Template::load(
-                "XIGEXB_EMAIL_TEMPLATE_FILE",
-                include_str!("../templates/email.json"),
-            )?,
-        })
-    }
-
-    /// 使用示例消息预览模板，渲染过程只读取摘要。
-    pub fn preview(&self, kind: &str, message: &NotificationMessage) -> Result<(String, String)> {
-        self.render(
-            kind,
-            &Notice {
-                id: "preview-delivery",
-                title: &message.title,
-                body: &message.body,
-                resource: &message.resource,
-                event_type: &message.event_type,
-                severity: &message.severity,
-            },
-        )
-    }
-
-    pub(super) fn render(&self, kind: &str, notice: &Notice<'_>) -> Result<(String, String)> {
-        let template = if crate::is_email(kind) {
-            &self.email
-        } else {
-            &self.notification
-        };
-        let title = render(&template.title, notice, 192)?;
-        let body = render(&template.body, notice, 8192)?;
-        ensure!(!title.trim().is_empty(), "通知标题为空");
-        Ok((title, body))
+pub fn body_bytes(kind: &str) -> usize {
+    if matches!(kind, "dingtalk" | "wecom") {
+        1024
+    } else {
+        4096
     }
 }
 
-impl Template {
-    fn load(variable: &str, built_in: &str) -> Result<Self> {
-        let value = match env::var_os(variable) {
-            Some(path) => {
-                let mut input = String::new();
-                File::open(path)
-                    .with_context(|| format!("无法打开 {variable}"))?
-                    .take(FILE_LIMIT + 1)
-                    .read_to_string(&mut input)
-                    .with_context(|| format!("无法读取 {variable}"))?;
-                ensure!(input.len() as u64 <= FILE_LIMIT, "通知模板文件过大");
-                serde_json::from_str(&input)
-            }
-            None => serde_json::from_str(built_in),
-        };
-        let template: Self = value.map_err(|_| anyhow::anyhow!("{variable} 模板格式无效"))?;
-        ensure!(
-            !template.title.trim().is_empty() && !template.title.chars().any(char::is_control),
-            "通知模板标题无效"
-        );
-        let empty = Notice {
-            id: "",
-            title: "",
-            body: "",
-            resource: "",
-            event_type: "",
-            severity: "",
-        };
-        render(&template.title, &empty, 192)?;
-        render(&template.body, &empty, 8192)?;
-        Ok(template)
+pub fn validate_template(kind: &str, title: &str, body: &str) -> Result<()> {
+    ensure!(!title.trim().is_empty(), "模板标题不能为空");
+    ensure!(
+        title.len() <= TITLE_BYTES && body.len() <= body_bytes(kind),
+        "模板已超过长度限制"
+    );
+    ensure!(!title.chars().any(disallowed), "模板标题须为单行纯文本");
+    ensure!(
+        !body
+            .chars()
+            .any(|ch| disallowed(ch) && ch != '\n' && ch != '\t'),
+        "模板正文包含不支持的字符"
+    );
+    render(title, None, TITLE_BYTES, true)?;
+    render(body, None, body_bytes(kind), false)?;
+    Ok(())
+}
+
+pub fn render_sample(
+    kind: &str,
+    title: &str,
+    body: &str,
+    message: &NotificationMessage,
+) -> Result<(String, String)> {
+    validate_template(kind, title, body)?;
+    render_selected(
+        kind,
+        title,
+        body,
+        &Notice {
+            id: "00000000-0000-4000-8000-000000000000",
+            title: &message.title,
+            body: &message.body,
+            resource: &message.resource,
+            event_type: &message.event_type,
+            severity: &message.severity,
+        },
+    )
+}
+
+pub(super) fn render_notice(
+    kind: &str,
+    phase: &str,
+    notice: &Notice<'_>,
+    custom: Option<&ChannelTemplate>,
+) -> Result<(String, String)> {
+    if let Some(template) = custom {
+        render_selected(kind, &template.title, &template.body, notice)
+    } else if let Some((title, body)) = built_in_template(kind, notice.event_type, phase) {
+        render_selected(kind, &title, &body, notice)
+    } else {
+        Ok((notice.title.to_owned(), notice.body.to_owned()))
     }
 }
 
-fn render(template: &str, notice: &Notice<'_>, limit: usize) -> Result<String> {
+fn render_selected(
+    kind: &str,
+    title: &str,
+    body: &str,
+    notice: &Notice<'_>,
+) -> Result<(String, String)> {
+    let title = render(title, Some(notice), TITLE_BYTES, true)?;
+    let body = render(body, Some(notice), body_bytes(kind), false)?;
+    ensure!(!title.trim().is_empty(), "模板渲染后的标题为空");
+    Ok((title, body))
+}
+
+fn disallowed(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn render(
+    template: &str,
+    notice: Option<&Notice<'_>>,
+    limit: usize,
+    subject: bool,
+) -> Result<String> {
     let mut output = String::new();
     let mut rest = template;
     while let Some((literal, field)) = rest.split_once("{{") {
+        ensure!(!literal.contains("}}"), "模板含多余的变量结束符");
         let Some((name, remaining)) = field.split_once("}}") else {
-            bail!("通知模板变量缺少结束符");
+            bail!("模板变量缺少结束符")
         };
         let value = match name {
-            "title" => notice.title,
-            "body" => notice.body,
-            "resource" => notice.resource,
-            "event_type" => notice.event_type,
-            "severity" => notice.severity,
-            "delivery_id" => notice.id,
-            _ => bail!("通知模板含未知变量"),
+            "title" => notice.map(|n| n.title),
+            "body" if !subject => notice.map(|n| n.body),
+            "resource" => notice.map(|n| n.resource),
+            "event_type" => notice.map(|n| n.event_type),
+            "severity" => notice.map(|n| n.severity),
+            "delivery_id" => notice.map(|n| n.id),
+            "body" => bail!("模板标题不能使用正文变量"),
+            _ => bail!("模板含未知变量"),
         };
-        ensure!(
-            output.len() + literal.len() + value.len() <= limit,
-            "通知渲染结果过长"
-        );
-        output.push_str(literal);
-        output.push_str(value);
+        if notice.is_some() {
+            append(&mut output, literal, limit, subject);
+            append(&mut output, value.unwrap_or_default(), limit, subject);
+        }
         rest = remaining;
     }
-    ensure!(output.len() + rest.len() <= limit, "通知渲染结果过长");
-    output.push_str(rest);
+    ensure!(!rest.contains("}}"), "模板含多余的变量结束符");
+    if notice.is_some() {
+        append(&mut output, rest, limit, subject);
+    }
     Ok(output)
+}
+
+fn append(output: &mut String, input: &str, limit: usize, subject: bool) {
+    for raw in input.chars() {
+        let ch = if disallowed(raw) && (subject || !matches!(raw, '\n' | '\t')) {
+            ' '
+        } else {
+            raw
+        };
+        if output.len() + ch.len_utf8() > limit {
+            break;
+        }
+        output.push(ch);
+    }
 }

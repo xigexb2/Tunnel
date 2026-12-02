@@ -30,10 +30,10 @@ native_rows!(DeliveryState {
 impl Database {
     pub async fn notification_backlog(&self, owner: &str) -> Result<NotificationBacklog> {
         let rows: Vec<DeliveryState> = native_read!(self, pool, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
             "SELECT status,COUNT(*) AS items,MIN(created_at) AS oldest_at FROM notification_deliveries
              WHERE owner=? AND status IN ('queued','sending','retry_wait') GROUP BY status",
-        ))
+        )))
         .bind(owner)
         .fetch_all(pool)
         .await?

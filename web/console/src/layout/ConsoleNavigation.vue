@@ -1,33 +1,33 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
 import { consolePaths, type ConsolePanel } from '../useConsoleNavigation'
+import ConsoleIcon from './ConsoleIcon.vue'
 
-const props = defineProps<{ panel?: ConsolePanel; visiblePanels: ConsolePanel[] }>()
-const emit = defineEmits<{ select: [panel: ConsolePanel] }>()
-
-const groups: readonly { title: string; items: readonly (readonly [ConsolePanel, string])[] }[] = [
-  { title: '运行状态', items: [
-    ['overview', '运行概览'], ['diagnostics', '代理诊断'], ['traffic', '历史流量'],
+const props = defineProps<{ panel?: ConsolePanel; visiblePanels: ConsolePanel[]; collapsed?: boolean }>()
+const emit = defineEmits<{ select: [panel: ConsolePanel]; expand: [] }>()
+const groups = [
+  { title: '运行状态', icon: 'activity', items: [
+    ['overview', '运行概览', 'overview'], ['monitoring', '运维监控', 'activity'], ['diagnostics', '代理诊断', 'activity'], ['traffic', '历史流量', 'traffic'],
   ] },
-  { title: '客户端', items: [
-    ['devices', '设备管理'], ['visitors', '访问者'],
+  { title: '客户端', icon: 'devices', items: [
+    ['clients', '列表', 'devices'], ['visitors', '访问者', 'visitors'],
   ] },
-  { title: '系统', items: [
-    ['audit', '审计记录'], ['configurationHistory', '配置履历'],
-    ['jobs', '任务调度'], ['accounts', '账号与权限'],
+  { title: '系统', icon: 'system', items: [
+    ['audit', '审计记录', 'audit'], ['configurationHistory', '配置履历', 'history'],
+    ['jobs', '任务调度', 'calendar'], ['accounts', '账号与权限', 'visitors'],
   ] },
-  { title: '通知', items: [['notifications', '告警与通知']] },
-  { title: '资源', items: [
-    ['mappings', '穿透映射'], ['public', '公网域名与路由'], ['rotation', '证书轮换'], ['ports', '端口资源'],
-    ['protocols', '协议目录'],
+  { title: '通知', icon: 'bell', items: [['notifications', '告警与通知', 'bell']] },
+  { title: '资源', icon: 'resources', items: [
+    ['mappings', '穿透映射', 'mapping'], ['public', '公网域名与路由', 'globe'], ['rotation', '证书轮换', 'certificate'],
+    ['ports', '端口资源', 'ports'], ['protocols', '协议目录', 'protocols'],
   ] },
-  { title: '安全', items: [
-    ['security', '安全组'], ['securityManagement', '安全管理'],
+  { title: '安全', icon: 'security', items: [
+    ['security', '安全组', 'security'], ['securityManagement', '安全管理', 'lock'],
   ] },
-]
+] as const
 
 const visibleGroups = computed(() => groups.map(group => ({
-  title: group.title,
+  ...group,
   items: group.items.filter(([panel]) => props.visiblePanels.includes(panel)),
 })).filter(group => group.items.length))
 
@@ -41,6 +41,11 @@ watch([() => props.panel, activeGroup], () => {
 }, { immediate: true })
 
 function toggleGroup(title: string) {
+  if (props.collapsed) {
+    openGroup.value = title
+    emit('expand')
+    return
+  }
   openGroup.value = openGroup.value === title ? undefined : title
 }
 
@@ -52,18 +57,23 @@ function follow(event: MouseEvent, panel: ConsolePanel) {
 </script>
 
 <template>
-  <nav class="console-nav" aria-label="控制台导航">
+  <nav class="console-nav" :class="{ 'nav-collapsed': collapsed }" aria-label="控制台导航">
     <section v-for="(group, index) in visibleGroups" :key="group.title" :aria-label="group.title">
       <h2>
         <button type="button" class="group-toggle" :class="{ 'contains-current': activeGroup === group.title }"
-          :aria-expanded="openGroup === group.title" :aria-controls="`${navigationId}-${index}`" @click="toggleGroup(group.title)">
-          {{ group.title }}
-          <span class="group-chevron" aria-hidden="true"></span>
+          :aria-expanded="!collapsed && openGroup === group.title" :aria-controls="navigationId + '-' + index"
+          :aria-label="group.title" :title="collapsed ? group.title : undefined" @click="toggleGroup(group.title)">
+          <ConsoleIcon :name="group.icon" />
+          <span v-if="!collapsed">{{ group.title }}</span>
+          <ConsoleIcon v-if="!collapsed" name="chevron" class="group-chevron" />
         </button>
       </h2>
-      <ul v-show="openGroup === group.title" :id="`${navigationId}-${index}`">
-        <li v-for="[key, label] in group.items" :key="key">
-          <a :href="consolePaths[key]" :aria-current="panel === key ? 'page' : undefined" @click="follow($event, key)">{{ label }}</a>
+      <ul v-show="!collapsed && openGroup === group.title" :id="navigationId + '-' + index">
+        <li v-for="[key, label, icon] in group.items" :key="key">
+          <a :href="consolePaths[key]" :aria-current="panel === key ? 'page' : undefined" @click="follow($event, key)">
+            <ConsoleIcon :name="icon" />
+            <span>{{ label }}</span>
+          </a>
         </li>
       </ul>
     </section>
@@ -71,50 +81,51 @@ function follow(event: MouseEvent, panel: ConsolePanel) {
 </template>
 
 <style scoped>
-.console-nav { display: grid; align-content: start; gap: 4px; padding: 12px 10px; }
+.console-nav { display: grid; align-content: start; gap: 4px; padding: 14px 12px; }
 .console-nav h2 { margin: 0; font-size: inherit; }
-.group-toggle {
+.group-toggle, .console-nav a {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 11px;
   width: 100%;
-  min-block-size: 38px;
-  padding-inline: 12px;
+  min-block-size: 40px;
+  padding: 7px 11px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 9px;
   background: transparent;
   color: var(--console-muted);
   font: inherit;
-  font-weight: 600;
+  text-align: start;
+  text-decoration: none;
   cursor: pointer;
 }
-.group-toggle:hover { background: var(--console-surface-muted); }
-.group-toggle.contains-current { color: var(--console-link); }
-.group-chevron {
-  inline-size: 7px;
-  block-size: 7px;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
+.group-toggle { font-weight: 560; }
+.group-toggle:hover, .console-nav a:hover { background: var(--console-surface-muted); color: var(--console-text); }
+.group-toggle.contains-current { color: var(--console-accent-text, var(--console-link)); }
+.group-toggle .console-icon { font-size: 18px; }
+.group-toggle .group-chevron { margin-inline-start: auto; font-size: 14px; }
+.group-toggle[aria-expanded='true'] .group-chevron { transform: rotate(90deg); }
+.console-nav ul {
+  display: grid;
+  gap: 2px;
+  margin: 3px 0 6px 19px;
+  padding: 0 0 0 10px;
+  border-inline-start: 1px solid var(--console-border);
+  list-style: none;
 }
-.group-toggle[aria-expanded='true'] .group-chevron { transform: translateY(-2px) rotate(45deg); }
-.console-nav ul { display: grid; gap: 2px; margin: 2px 0 4px; padding: 0 0 0 10px; list-style: none; }
-.console-nav a {
-  display: flex;
-  align-items: center;
-  min-block-size: 35px;
-  padding: 6px 12px;
-  border-radius: 7px;
-  color: var(--console-text);
-  text-decoration: none;
-}
-.console-nav a:hover { background: var(--console-surface-muted); }
-.console-nav a[aria-current='page'] {
-  background: var(--console-selected);
-  box-shadow: inset 3px 0 var(--console-link);
+.console-nav a { min-block-size: 37px; }
+.console-nav a .console-icon { font-size: 16px; }
+.console-nav a[aria-current='page'], .nav-collapsed .group-toggle.contains-current {
+  background: var(--console-accent-muted, var(--console-selected));
+  color: var(--console-accent-text, var(--console-link));
   font-weight: 650;
 }
-.console-nav :is(a, button):focus-visible { outline: 2px solid var(--console-link); outline-offset: -2px; }
+.nav-collapsed { padding-inline: 9px; }
+.nav-collapsed .group-toggle { justify-content: center; min-block-size: 44px; padding: 0; }
+.console-nav :is(a, button):focus-visible {
+  outline: 2px solid var(--console-accent, var(--console-link));
+  outline-offset: -2px;
+}
 @media (max-width: 900px) {
   .console-nav :is(a, button) { min-block-size: 44px; }
 }

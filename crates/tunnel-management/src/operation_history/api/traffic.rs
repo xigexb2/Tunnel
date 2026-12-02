@@ -34,6 +34,7 @@ pub(super) struct ReportQuery {
     owner: Option<String>,
     device: Option<Uuid>,
     resource: Option<String>,
+    keyword: Option<String>,
     #[serde(default)]
     order: ReportOrder,
     from: i64,
@@ -143,6 +144,7 @@ struct ReportSelection {
     device: Option<String>,
     dimension: ReportDimension,
     resource: Option<String>,
+    keyword_pattern: Option<String>,
     direct: bool,
     observe_gateway: bool,
     order: ReportOrder,
@@ -165,7 +167,12 @@ impl ReportSelection {
             self.from,
             self.until
         ]);
-        format!("{:x}", Sha256::digest(scope.to_string()))
+        let mut context = Sha256::new();
+        context.update(scope.to_string());
+        if let Some(pattern) = &self.keyword_pattern {
+            context.update(pattern);
+        }
+        format!("{:x}", context.finalize())
     }
 
     fn cursor(&self, row: &ReportRow) -> String {
@@ -193,6 +200,7 @@ impl ReportSelection {
                 device: self.device.as_deref(),
                 dimension: self.dimension,
                 resource: self.resource.as_deref(),
+                keyword_pattern: self.keyword_pattern.as_deref(),
                 direct: self.direct,
                 from: self.from,
                 until: self.until,
@@ -219,6 +227,18 @@ async fn report_selection(
         _ => return Err(ApiError(StatusCode::BAD_REQUEST, "无效的统计维度")),
     };
     let direct = query.is_direct()?;
+    let keyword = query.keyword.as_deref().unwrap_or_default().trim();
+    if keyword.chars().count() > 128 || keyword.chars().any(char::is_control) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "无效的流量查询关键词"));
+    }
+    let keyword_pattern = (!keyword.is_empty()).then(|| {
+        let escaped = keyword
+            .to_lowercase()
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_");
+        format!("%{escaped}%")
+    });
     if !matches!(query.period.as_str(), "minute" | "hour" | "day" | "month")
         || query.from < 0
         || query.from >= query.until
@@ -270,6 +290,7 @@ async fn report_selection(
         device,
         dimension,
         resource: query.resource.clone(),
+        keyword_pattern,
         direct,
         observe_gateway: !direct && matches!(account.role.as_str(), "admin" | "maintainer"),
         order: query.order,

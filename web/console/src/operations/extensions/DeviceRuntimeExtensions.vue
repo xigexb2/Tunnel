@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { ApiError, api, type Device } from '../../api'
+import { ApiError, api, type Client } from '../../api'
 import type { ConfigurationFilters } from '../../history/configuration/api'
 
 type Profile = { plugins: unknown[]; virtual_networks: unknown[] }
 type Snapshot = { revision: string; profile: Profile; applied_revision: string; applied: boolean }
-const props = defineProps<{ device: Device; canConfigure: boolean }>()
+const props = defineProps<{ device: Client; canConfigure: boolean }>()
 const emit = defineEmits<{ close: []; history: [filters: ConfigurationFilters] }>()
 const request = new AbortController()
-const path = '/devices/' + encodeURIComponent(props.device.id) + '/runtime-extensions'
+const path = '/clients/' + encodeURIComponent(props.device.id) + '/runtime-extensions'
 const saved = ref<Snapshot>()
 const contents = ref('')
 const busy = ref(false)

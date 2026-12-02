@@ -65,10 +65,10 @@ const REMOVE: &[&str] = &[
     "DELETE FROM device_access_state WHERE device=?",
     "DELETE FROM device_runtime_extensions WHERE device=?",
     "DELETE FROM device_identities WHERE device=?",
-    "DELETE FROM device_keys WHERE device=?",
+    "DELETE FROM client_keys WHERE client_id=?",
     "DELETE FROM certificates WHERE device=?",
-    "DELETE FROM device_owners WHERE device=?",
-    "DELETE FROM devices WHERE id=?",
+    "DELETE FROM client_owners WHERE client_id=?",
+    "DELETE FROM clients WHERE id=?",
 ];
 
 impl Database {
@@ -83,12 +83,14 @@ impl Database {
         let mut tx = self.begin_native_security_write(owner).await?;
         self.lock_device(&mut tx, &device).await?;
         let found = native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql("SELECT 1 FROM device_owners WHERE device=? AND owner=?"))
-                .bind(&device)
-                .bind(owner)
-                .fetch_optional(connection)
-                .await?
-                .is_some()
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("SELECT 1 FROM client_owners WHERE client_id=? AND owner=?"),
+            ))
+            .bind(&device)
+            .bind(owner)
+            .fetch_optional(connection)
+            .await?
+            .is_some()
         });
         if !found {
             return Ok(DeviceDeletion::Missing);
@@ -98,12 +100,12 @@ impl Database {
         }
         native_transaction!(&mut tx, connection, {
             for statement in REMOVE {
-                sqlx::query(&self.sql(statement))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(statement)))
                     .bind(&device)
                     .execute(&mut *connection)
                     .await?;
             }
-            sqlx::query(&self.sql(ACCESS_AUDIT))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(ACCESS_AUDIT)))
                 .bind(tunnel_pki::now() * 1000)
                 .bind(Uuid::new_v4().to_string())
                 .bind(actor)
@@ -124,7 +126,7 @@ impl Database {
     ) -> Result<Option<&'static str>> {
         for &(statement, message) in REFERENCES {
             let found = native_transaction!(tx, connection, {
-                sqlx::query(&self.sql(statement))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(statement)))
                     .bind(device)
                     .fetch_optional(connection)
                     .await?
@@ -135,10 +137,10 @@ impl Database {
             }
         }
         let alert = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "SELECT 1 FROM notification_rules WHERE owner=? AND resource=? \
                  AND event_type IN ('device_offline','certificate_expiry') LIMIT 1",
-            ))
+            )))
             .bind(owner)
             .bind(device)
             .fetch_optional(connection)
@@ -152,9 +154,9 @@ impl Database {
         // UUID 只含固定字符，先筛选包含该值的配置，再按结构核对设备引用
         let pattern = format!("%\"{device}\"%");
         let public: Vec<String> = native_transaction!(tx, connection, {
-            let rows = sqlx::query(
-                &self.sql("SELECT settings FROM public_routes WHERE owner=? AND settings LIKE ?"),
-            )
+            let rows = sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("SELECT settings FROM public_routes WHERE owner=? AND settings LIKE ?"),
+            ))
             .bind(owner)
             .bind(&pattern)
             .fetch_all(connection)
@@ -171,10 +173,10 @@ impl Database {
         }
 
         let pending: Vec<String> = native_transaction!(tx, connection, {
-            let rows = sqlx::query(&self.sql(
+            let rows = sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "SELECT desired FROM mapping_config_changes WHERE owner=? AND phase IN ('pending','committed') \
                  AND desired LIKE ?",
-            ))
+            )))
             .bind(owner)
             .bind(&pattern)
             .fetch_all(connection)

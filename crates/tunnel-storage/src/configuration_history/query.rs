@@ -13,6 +13,8 @@ pub struct HistoryFilter<'a> {
     pub resource: Option<&'a str>,
     pub device: Option<&'a str>,
     pub operation_id: Option<&'a str>,
+    pub keyword: Option<&'a str>,
+    pub keyword_codes: &'a [&'a str],
     pub phase: Option<Phase>,
 }
 
@@ -47,6 +49,40 @@ impl Database {
                 predicate.push_str("=?");
             }
         }
+        let pattern = filter.keyword.map(crate::repository::keyword_pattern);
+        let revision = if matches!(self.backend, crate::Backend::Mysql) {
+            "CAST(revision AS CHAR)"
+        } else {
+            "CAST(revision AS TEXT)"
+        };
+        let columns = [
+            "owner",
+            "resource",
+            "device",
+            "operation_id",
+            "kind",
+            "phase",
+            "action",
+            "result",
+            revision,
+        ];
+        let code_columns = ["kind", "phase", "action", "result"];
+        if pattern.is_some() {
+            predicate.push_str(" AND (");
+            for (index, column) in columns.iter().enumerate() {
+                if index != 0 {
+                    predicate.push_str(" OR ");
+                }
+                predicate.push_str(&format!("LOWER({column}) LIKE ? ESCAPE '!'"));
+            }
+            if !filter.keyword_codes.is_empty() {
+                let placeholders = vec!["?"; filter.keyword_codes.len()].join(",");
+                for column in code_columns {
+                    predicate.push_str(&format!(" OR {column} IN ({placeholders})"));
+                }
+            }
+            predicate.push(')');
+        }
         let count = format!("SELECT CAST(COUNT(*) AS BIGINT){predicate}");
         let count = if matches!(self.backend, crate::Backend::Mysql) {
             count.replace("AS BIGINT", "AS SIGNED")
@@ -64,11 +100,23 @@ impl Database {
         let select = self.adapt_sql(&select);
         let offset = (page - 1) * page_size;
         let (total, items) = native_read!(self, pool, {
-            let mut total_query = sqlx::query_scalar::<_, i64>(&count);
-            let mut items_query = sqlx::query_as(&select);
+            let mut total_query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*count));
+            let mut items_query = sqlx::query_as(sqlx::AssertSqlSafe(&*select));
             for value in filters.into_iter().filter_map(|(_, value)| value) {
                 total_query = total_query.bind(value);
                 items_query = items_query.bind(value);
+            }
+            if let Some(pattern) = pattern.as_deref() {
+                for _ in columns {
+                    total_query = total_query.bind(pattern);
+                    items_query = items_query.bind(pattern);
+                }
+                for _ in code_columns {
+                    for &code in filter.keyword_codes {
+                        total_query = total_query.bind(code);
+                        items_query = items_query.bind(code);
+                    }
+                }
             }
             tokio::try_join!(
                 total_query.fetch_one(pool),

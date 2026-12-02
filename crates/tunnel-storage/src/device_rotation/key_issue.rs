@@ -3,9 +3,8 @@
 use super::*;
 use crate::Issued;
 use anyhow::ensure;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::sync::Arc;
-use tunnel_protocol::device_key::MAX_CSR_BYTES;
+use tunnel_protocol::device_key::{MAX_CSR_BYTES, valid_client_key};
 
 struct KeyIssueState {
     identity: Option<Identity>,
@@ -26,13 +25,7 @@ impl Database {
         csr: String,
         refresh_only: bool,
     ) -> Result<Issued> {
-        ensure!(
-            device_key.len() == 43
-                && URL_SAFE_NO_PAD
-                    .decode(device_key)
-                    .is_ok_and(|key| key.len() == 32),
-            "设备 key 格式无效"
-        );
+        ensure!(valid_client_key(device_key), "客户端 key 格式无效");
         ensure!(csr.len() <= MAX_CSR_BYTES, "证书申请过大");
         let digest = pki::fingerprint(device_key.as_bytes());
         let device = self
@@ -94,11 +87,12 @@ impl Database {
 
     async fn device_for_key(&self, digest: &str) -> Result<Option<String>> {
         let row: Option<(String, String)> = native_read!(self, pool, {
-            let row =
-                sqlx::query(&self.sql("SELECT device,digest FROM device_keys WHERE digest=?"))
-                    .bind(digest)
-                    .fetch_optional(pool)
-                    .await?;
+            let row = sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("SELECT client_id,digest FROM client_keys WHERE digest=?"),
+            ))
+            .bind(digest)
+            .fetch_optional(pool)
+            .await?;
             row.map(|row| {
                 Ok::<_, sqlx::Error>((row.try_get_unchecked(0)?, row.try_get_unchecked(1)?))
             })
@@ -117,11 +111,13 @@ impl Database {
         self.lock_device(tx, device).await?;
         self.ensure_device_usable(tx, device).await?;
         let actual: String = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("SELECT digest FROM device_keys WHERE device=?"))
-                .bind(device)
-                .fetch_one(connection)
-                .await?
-                .try_get_unchecked(0)?
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("SELECT digest FROM client_keys WHERE client_id=?"),
+            ))
+            .bind(device)
+            .fetch_one(connection)
+            .await?
+            .try_get_unchecked(0)?
         });
         ensure!(actual == digest, "设备 key 已失效");
         let now = pki::now();
@@ -140,9 +136,9 @@ impl Database {
                 .and_then(|op| op.candidate_fingerprint.clone()),
         };
         let stored: Option<(String, Issued)> = native_transaction!(tx, connection, {
-            let row = sqlx::query(&self.sql(
+            let row = sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "SELECT fingerprint,chain,expires FROM certificates WHERE device=? AND public_key_digest=?",
-            ))
+            )))
             .bind(device)
             .bind(key_digest)
             .fetch_optional(connection)
@@ -182,26 +178,26 @@ impl Database {
         let generation = identity.map_or(0, |id| id.generation);
         let target = generation.checked_add(1).context("证书代次已达上限")?;
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE device_rotation_operations SET status='cancelled',updated_at=?,error='设备 key 已发起迁移'
                  WHERE device=? AND status IN ('waiting_client','verifying','needs_attention')",
-            ))
+            )))
             .bind(now)
             .bind(device)
             .execute(&mut *connection)
             .await?;
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE device_rotation_operations SET status='succeeded',updated_at=?,drain_until=?
                  WHERE device=? AND status='draining'",
-            ))
+            )))
             .bind(now)
             .bind(now)
             .bind(device)
             .execute(&mut *connection)
             .await?;
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO certificates (fingerprint,device,public_key_digest,chain,expires) VALUES (?,?,?,?,?)",
-            ))
+            )))
             .bind(fingerprint)
             .bind(device)
             .bind(key_digest)
@@ -209,11 +205,11 @@ impl Database {
             .bind(issued.expires)
             .execute(&mut *connection)
             .await?;
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO device_rotation_operations
                  (id,device,status,source,actor,expected_generation,target_generation,old_fingerprint,candidate_fingerprint,
                  candidate_expires,created_at,updated_at,deadline) VALUES (?,?,'verifying','device_key','',?,?,?,?,?,?,?,?)",
-            ))
+            )))
             .bind(Uuid::new_v4().to_string())
             .bind(device)
             .bind(generation)

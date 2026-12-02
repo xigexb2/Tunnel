@@ -73,7 +73,7 @@ impl Database {
     ) -> Result<bool> {
         let id = assignment.version.operation_id.to_string();
         let revision = native_read!(self, pool, {
-            sqlx::query_scalar::<_, i64>(&self.sql(CURRENT))
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(self.sql(CURRENT)))
                 .bind(&assignment.device)
                 .bind(&assignment.path)
                 .bind(&id)
@@ -92,11 +92,11 @@ impl Database {
         enabled: bool,
     ) -> Result<()> {
         let previous: Option<MappingAssignment> = native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
             "SELECT a.* FROM mapping_device_assignments a WHERE a.device=? AND a.resource=? \
              AND NOT EXISTS (SELECT 1 FROM configuration_events e WHERE e.operation_id=a.operation_id \
              AND e.device=a.device AND e.phase='applied')",
-        ))
+        )))
         .bind(device)
         .bind(&change.desired.path)
         .fetch_optional(connection)
@@ -114,19 +114,19 @@ impl Database {
             .await?;
         }
         native_transaction!(tx, connection, {
-            sqlx::query(
-                &self.sql("DELETE FROM mapping_device_assignments WHERE device=? AND resource=?"),
-            )
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "DELETE FROM mapping_device_assignments WHERE device=? AND resource=?",
+            )))
             .bind(device)
             .bind(&change.desired.path)
             .execute(connection)
             .await?;
         });
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO mapping_device_assignments \
             (device,resource,operation_id,owner,action,revision,target) VALUES(?,?,?,?,?,?,?)",
-            ))
+            )))
             .bind(device)
             .bind(&change.desired.path)
             .bind(change.version.operation_id.to_string())
@@ -153,13 +153,13 @@ impl Database {
         after: &str,
     ) -> Result<Vec<MappingAssignment>> {
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
                 "SELECT a.* FROM mapping_device_assignments a \
             WHERE a.device=? AND a.owner=? AND a.resource>? AND NOT EXISTS \
             (SELECT 1 FROM configuration_events e WHERE e.operation_id=a.operation_id \
              AND e.device=a.device AND e.session=? AND e.phase='applied') \
             ORDER BY a.resource LIMIT 16",
-            ))
+            )))
             .bind(device)
             .bind(owner)
             .bind(after)
@@ -177,12 +177,12 @@ impl Database {
         session: &str,
     ) -> Result<bool> {
         Ok(native_read!(self, pool, {
-            sqlx::query_scalar::<_, i64>(&self.sql(
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(self.sql(
                 "SELECT a.revision FROM mapping_device_assignments a \
             WHERE a.device=? AND a.resource=? AND a.revision=? AND a.target<>'' AND NOT EXISTS \
             (SELECT 1 FROM configuration_events e WHERE e.operation_id=a.operation_id \
              AND e.device=a.device AND e.session=? AND e.phase='applied')",
-            ))
+            )))
             .bind(device)
             .bind(path)
             .bind(revision)
@@ -203,7 +203,7 @@ impl Database {
         let mut tx = self.begin_native_write().await?;
         let id = assignment.version.operation_id.to_string();
         let current = native_transaction!(&mut tx, connection, {
-            sqlx::query_scalar::<_, i64>(&self.sql(CURRENT))
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(self.sql(CURRENT)))
                 .bind(&assignment.device)
                 .bind(&assignment.path)
                 .bind(&id)
@@ -224,10 +224,10 @@ impl Database {
         if phase == Phase::Applied && assignment.target.is_none() {
             // 设备已确认撤销。保留历史，条件删除只允许清理该操作的撤销项。
             native_transaction!(&mut tx, connection, {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "DELETE FROM mapping_device_assignments WHERE device=? AND resource=? \
                  AND operation_id=? AND revision=? AND target=''",
-                ))
+                )))
                 .bind(&assignment.device)
                 .bind(&assignment.path)
                 .bind(&id)
@@ -250,10 +250,10 @@ impl Database {
     ) -> Result<()> {
         let id = version.operation_id.to_string();
         let item: Option<MappingAssignment> = native_read!(self, pool, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
                 "SELECT * FROM mapping_device_assignments WHERE device=? AND resource=? \
              AND operation_id=? AND owner=? AND revision=?",
-            ))
+            )))
             .bind(device)
             .bind(path)
             .bind(&id)

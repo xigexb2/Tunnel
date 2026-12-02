@@ -1,10 +1,13 @@
 //! 通知渠道、告警观察与带租约的投递仓储
 
+mod alert_history;
 mod alerts;
 mod backlog;
 mod catalog;
 mod cipher;
 mod delivery;
+mod delivery_history;
+pub use delivery_history::DeliveryHistoryFilter;
 mod delivery_cleanup;
 mod health;
 mod job_events;
@@ -15,7 +18,10 @@ mod policy;
 mod queue;
 mod rewrap;
 mod schema;
+mod templates;
 
+pub(crate) use alert_history::SCHEMA as ALERT_HISTORY_SCHEMA;
+pub use alert_history::{AlertHistoryEvent, AlertHistoryFilter};
 pub use backlog::NotificationBacklog;
 pub use cipher::NotificationCipher;
 pub(crate) use job_events::SCHEMA as JOB_EVENT_SCHEMA;
@@ -23,6 +29,8 @@ pub use policy::{AlertGroup, MetricThreshold, QuietHours, RulePolicy};
 pub use rewrap::{RewrapBatch, RewrapValidation};
 pub(crate) use schema::RULE_POLICY_SCHEMA;
 pub(super) use schema::SCHEMA;
+pub use templates::ChannelTemplate;
+pub(crate) use templates::SCHEMA as TEMPLATE_SCHEMA;
 
 use crate::{
     Backend, Database,
@@ -199,6 +207,8 @@ native_rows!(NotificationDelivery {
 
 #[derive(Deserialize, Serialize)]
 pub struct NotificationMessage {
+    #[serde(default)]
+    pub phase: Option<String>,
     pub title: String,
     pub body: String,
     pub resource: String,

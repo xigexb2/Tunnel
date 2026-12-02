@@ -8,7 +8,7 @@ use tunnel_session::State;
 use tunnel_storage::{
     Database,
     history::AuditRow,
-    notifications::{AlertRule, NotificationChannel, SmtpProgress},
+    notifications::{AlertRule, ChannelTemplate, NotificationChannel, SmtpProgress},
 };
 use uuid::Uuid;
 
@@ -23,6 +23,8 @@ const SEND_DEADLINE: Duration = Duration::from_secs(6);
 struct Target {
     rule: AlertRule,
     channel: NotificationChannel,
+    fault_template: Option<ChannelTemplate>,
+    recovery_template: Option<ChannelTemplate>,
 }
 
 #[derive(Default)]
@@ -145,9 +147,15 @@ async fn read_targets(worker: &NotificationWorker, db: &Database) -> Result<Vec<
                 && channel.enabled == 1
                 && worker.valid_channel(&channel)
             {
+                let (fault_template, recovery_template) = tokio::try_join!(
+                    db.notification_template(&channel, KIND, "fault"),
+                    db.notification_template(&channel, KIND, "recovery"),
+                )?;
                 result.push(Target {
                     rule: rule.clone(),
                     channel,
+                    fault_template,
+                    recovery_template,
                 });
                 if result.len() == CHANNEL_LIMIT {
                     return Ok(result);
@@ -173,10 +181,22 @@ async fn direct(worker: &NotificationWorker, target: &Target, active: bool) -> S
         event_type: KIND,
         severity: &target.rule.severity,
     };
+    let (phase, template) = if active {
+        ("fault", &target.fault_template)
+    } else {
+        ("recovery", &target.recovery_template)
+    };
     let mut smtp = SmtpProgress::default();
     if !matches!(
         worker
-            .send_channel(&target.channel, &notice, &mut smtp, SEND_DEADLINE)
+            .send_channel(
+                &target.channel,
+                &notice,
+                phase,
+                template.as_ref(),
+                &mut smtp,
+                SEND_DEADLINE
+            )
             .await,
         SendResult::Success
     ) {

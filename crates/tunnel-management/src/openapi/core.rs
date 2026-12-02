@@ -19,27 +19,35 @@ pub(super) fn schemas() -> Value {
             "enabled":{"type":"boolean"},"revision":reference("Decimal")
         })),
         "RelayProtocol":{"type":"string","enum":["tcp","kcp","quic","websocket","wss"]},
-        "ConsoleSnapshot":object(&["status","devices","mappings"], json!({
-            "status":reference("Status"),"devices":array("Device"),"mappings":array("Mapping")
+        "ConsoleSnapshot":object(&["status","clients","mappings"], json!({
+            "status":reference("Status"),"clients":array("Client"),"mappings":array("Mapping")
         })),
         "Snapshot":reference("ConsoleSnapshot")
     });
-    device_schemas(&mut schemas);
+    client_schemas(&mut schemas);
     mapping_schemas(&mut schemas);
     status_schemas(&mut schemas);
     schemas
 }
 
-fn device_schemas(schemas: &mut Value) {
-    schemas["DeviceRole"] = json!({"type":"string","enum":["provider","visitor"]});
-    schemas["DeviceCapabilities"] = object(
+fn client_schemas(schemas: &mut Value) {
+    schemas["ClientPage"] = object(
+        &["items", "total", "page", "page_size"],
+        json!({
+            "items":array("Client"), "total":{"type":"integer","minimum":0},
+            "page":{"type":"integer","minimum":1},
+            "page_size":{"type":"integer","minimum":1,"maximum":100}
+        }),
+    );
+    schemas["ClientRole"] = json!({"type":"string","enum":["provider","visitor"]});
+    schemas["ClientCapabilities"] = object(
         &["udp_session", "proxy_protocol", "p2p", "config_snapshot"],
         json!({
             "udp_session":{"type":"boolean"},"proxy_protocol":{"type":"boolean"},
             "p2p":{"type":"boolean"},"config_snapshot":{"type":"boolean"}
         }),
     );
-    schemas["DeviceProfile"] = object(
+    schemas["ClientProfile"] = object(
         &["feature_gates", "metadata", "annotations"],
         json!({
             "feature_gates":{"type":"object","additionalProperties":{"type":"boolean"}},
@@ -47,7 +55,7 @@ fn device_schemas(schemas: &mut Value) {
             "annotations":{"type":"object","additionalProperties":{"type":"string"}}
         }),
     );
-    schemas["Device"] = object(
+    schemas["Client"] = object(
         &[
             "id",
             "label",
@@ -64,11 +72,11 @@ fn device_schemas(schemas: &mut Value) {
             "default_relay_compression",
         ],
         json!({
-            "id":uuid_schema(),"label":{"type":"string"},"role":reference("DeviceRole"),
+            "id":uuid_schema(),"label":{"type":"string"},"role":reference("ClientRole"),
                 "rotate":{"type":"boolean"},"online":{"type":"boolean"},"certificate":nullable("string"),
                 "control_heartbeat_secs":nullable("integer"),
-            "peer_generation":nullable("integer"),"profile":nullable_ref("DeviceProfile"),
-            "capabilities":nullable_ref("DeviceCapabilities"),"relay_protocols":array("RelayProtocol"),
+            "peer_generation":nullable("integer"),"profile":nullable_ref("ClientProfile"),
+            "capabilities":nullable_ref("ClientCapabilities"),"relay_protocols":array("RelayProtocol"),
             "default_relay_protocol":nullable_ref("RelayProtocol"),"default_relay_compression":nullable("boolean")
         }),
     );

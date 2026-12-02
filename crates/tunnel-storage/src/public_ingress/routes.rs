@@ -30,7 +30,7 @@ impl Database {
             .await?;
         let statement = self.native_count_sql("FROM public_routes WHERE owner=?");
         let count: i64 = native_transaction!(&mut tx, connection, {
-            sqlx::query_scalar(&statement)
+            sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .fetch_one(connection)
                 .await?
@@ -41,11 +41,11 @@ impl Database {
         let id = Uuid::new_v4().to_string();
         let statement = self.sql(
             "INSERT INTO public_routes(id,owner,host,kind,provider,target,enabled,revision,route_key,password_hash,settings) \
-             SELECT ?,?,?,?,?,?,?,1,?,?,? FROM devices d JOIN device_owners o ON d.id=o.device \
+             SELECT ?,?,?,?,?,?,?,1,?,?,? FROM clients d JOIN client_owners o ON d.id=o.client_id \
              WHERE o.owner=? AND d.id=? AND d.role='provider'",
         );
         let added = native_transaction!(&mut tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&id)
                 .bind(owner)
                 .bind(&config.host)
@@ -98,11 +98,11 @@ impl Database {
         let statement = self.sql(
             "UPDATE public_routes SET host=?,kind=?,provider=?,target=?,enabled=?,revision=?,route_key=?,password_hash=?,settings=? \
              WHERE owner=? AND id=? AND revision=? AND EXISTS \
-             (SELECT 1 FROM devices d JOIN device_owners o ON d.id=o.device \
+             (SELECT 1 FROM clients d JOIN client_owners o ON d.id=o.client_id \
               WHERE o.owner=? AND d.id=? AND d.role='provider')",
         );
         let changed = native_transaction!(&mut tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&config.host)
                 .bind(config.kind.name())
                 .bind(&config.provider)
@@ -143,7 +143,7 @@ impl Database {
         let mut tx = self.begin_native_security_write(&route.owner).await?;
         let statement = self.sql("DELETE FROM public_routes WHERE owner=? AND id=? AND revision=?");
         let removed = native_transaction!(&mut tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&route.owner)
                 .bind(&route.id)
                 .bind(route.revision)
@@ -172,14 +172,14 @@ impl Database {
         let domain = self.sql("SELECT 1 FROM public_domains WHERE host=? AND owner=?");
         let routes = self.native_count_sql("FROM public_routes WHERE host=? AND owner=? AND id<>?");
         let count: i64 = native_transaction!(tx, connection, {
-            let authorized = sqlx::query(&domain)
+            let authorized = sqlx::query(sqlx::AssertSqlSafe(&*domain))
                 .bind(host)
                 .bind(owner)
                 .fetch_optional(&mut *connection)
                 .await?
                 .is_some();
             ensure!(authorized, "域名未授权给当前账号");
-            sqlx::query_scalar(&routes)
+            sqlx::query_scalar(sqlx::AssertSqlSafe(&*routes))
                 .bind(host)
                 .bind(owner)
                 .bind(except_id)
@@ -207,12 +207,12 @@ impl Database {
             return Ok(());
         }
         let statement = self.native_count_sql(
-            "FROM devices d JOIN device_owners o ON d.id=o.device \
+            "FROM clients d JOIN client_owners o ON d.id=o.client_id \
              WHERE o.owner=? AND d.role='provider' AND d.id IN (?,?,?,?,?,?,?)",
         );
         let expected = providers.len() as i64;
         let matched: i64 = native_transaction!(tx, connection, {
-            let mut query = sqlx::query_scalar(&statement).bind(owner);
+            let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement)).bind(owner);
             for provider in providers
                 .into_iter()
                 .chain(std::iter::repeat(""))

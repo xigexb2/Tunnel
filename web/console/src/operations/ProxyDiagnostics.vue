@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { ApiError, type Device } from '../api'
+import { ApiError, type Client } from '../api'
 import { loadDiagnostics, type P2pProbeStage, type ProxyDiagnostic } from './api'
 import { publicationStatuses } from './diagnostic-publication'
 import { describeRate, type DirectionRates, type ByteRate } from './bandwidth-fields'
@@ -10,7 +10,7 @@ import { relayLabels } from './mapping-fields'
 type Connections = Partial<Record<'connection_ingress' | 'connection_egress', ByteRate | null>>
 type DiagnosticWithLimits = ProxyDiagnostic & { bandwidth?: { supported: boolean; limits: DirectionRates & Connections } }
 
-const props = defineProps<{ devices: Device[]; canConfigure: boolean }>()
+const props = defineProps<{ devices: Client[]; canConfigure: boolean }>()
 const rows = ref<DiagnosticWithLimits[]>()
 const filter = ref('')
 const ingress = ref<'all' | 'native' | 'visitor'>('all')

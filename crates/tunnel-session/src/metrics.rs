@@ -13,6 +13,8 @@ use std::sync::atomic::Ordering;
 /// 网关级快照，仅保留固定数量的指标，不暴露租户或映射标识
 #[derive(Default)]
 pub struct RuntimeMetrics {
+    /// 当前有控制连接的设备数量
+    pub online_devices: usize,
     /// 当前有控制连接的提供端数量
     pub online_providers: usize,
     /// 当前已登记且可领取的工作票据数量
@@ -38,15 +40,14 @@ pub struct RuntimeMetrics {
 impl State {
     /// 短暂借用各运行态索引，分别记录抓取时的快照
     pub async fn runtime_metrics(&self) -> RuntimeMetrics {
-        let online_providers = self
-            .controls
-            .lock()
-            .await
-            .values()
-            .filter(|control| control.provider)
-            .count();
+        let (online_devices, online_providers) = {
+            let controls = self.controls.lock().await;
+            let providers = controls.values().filter(|control| control.provider).count();
+            (controls.len(), providers)
+        };
         let pending_work = self.pending().len();
         let mut metrics = RuntimeMetrics {
+            online_devices,
             online_providers,
             pending_work,
             dropped_audit_events: self.history.audit_dropped.load(Ordering::Relaxed),

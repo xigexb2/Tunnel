@@ -32,7 +32,7 @@ impl Database {
             .await?;
         ensure!(channel.enabled == 1, NotificationStoreError::Conflict);
         let admitted = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("UPDATE notification_channels SET next_test_at=? WHERE owner=? AND id=? AND next_test_at<=?"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE notification_channels SET next_test_at=? WHERE owner=? AND id=? AND next_test_at<=?")))
             .bind(now.saturating_add(10)).bind(owner).bind(channel_id).bind(now)
             .execute(connection).await?.rows_affected()
         });
@@ -65,9 +65,9 @@ impl Database {
     ) -> Result<String> {
         let mut tx = self.lock_native_notifications().await?;
         let original: Option<DeliveryData> = native_transaction!(tx, connection, {
-            sqlx::query_as(
-                &self.sql("SELECT * FROM notification_deliveries WHERE owner=? AND id=?"),
-            )
+            sqlx::query_as(sqlx::AssertSqlSafe(
+                self.sql("SELECT * FROM notification_deliveries WHERE owner=? AND id=?"),
+            ))
             .bind(owner)
             .bind(delivery_id)
             .fetch_optional(connection)
@@ -98,22 +98,33 @@ impl Database {
             .notification_channel_tx(&mut tx, owner, &old.channel_id)
             .await?;
         ensure!(channel.enabled == 1, NotificationStoreError::Conflict);
-        let smtp: Option<SmtpProgress> =
-            native_transaction!(tx, connection, {
-                sqlx::query_as(&self.sql(
-                    "SELECT accepted,refused FROM notification_smtp_progress WHERE delivery_id=?",
-                ))
-                .bind(delivery_id)
-                .fetch_optional(connection)
-                .await?
-            });
+        let smtp: Option<SmtpProgress> = native_transaction!(tx, connection, {
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
+                "SELECT accepted,refused FROM notification_smtp_progress WHERE delivery_id=?",
+            )))
+            .bind(delivery_id)
+            .fetch_optional(connection)
+            .await?
+        });
         ensure!(
             smtp.is_none()
                 || (channel.revision == original_channel_revision
                     && old.result_code.as_deref() != Some("smtp_partial_acceptance")),
             NotificationStoreError::Conflict
         );
-        let message = serde_json::from_str(&message)?;
+        let mut message: NotificationMessage = serde_json::from_str(&message)?;
+        if message.phase.is_none() {
+            message.phase = Some(
+                if old.event_type == "channel_test" {
+                    "test"
+                } else if old.source == "recovery" {
+                    "recovery"
+                } else {
+                    "fault"
+                }
+                .into(),
+            );
+        }
         let id = self
             .queue_notification(
                 &mut tx,
@@ -132,7 +143,7 @@ impl Database {
             .await?;
         if let Some(smtp) = smtp {
             native_transaction!(tx, connection, {
-                sqlx::query(&self.sql("INSERT INTO notification_smtp_progress(delivery_id,accepted,refused) VALUES(?,?,?)"))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO notification_smtp_progress(delivery_id,accepted,refused) VALUES(?,?,?)")))
                 .bind(&id).bind(smtp.accepted).bind(smtp.refused).execute(connection).await?;
             });
         }
@@ -147,11 +158,13 @@ impl Database {
         id: &str,
     ) -> Result<NotificationChannel> {
         native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql("SELECT * FROM notification_channels WHERE owner=? AND id=?"))
-                .bind(owner)
-                .bind(id)
-                .fetch_optional(connection)
-                .await?
+            sqlx::query_as(sqlx::AssertSqlSafe(
+                self.sql("SELECT * FROM notification_channels WHERE owner=? AND id=?"),
+            ))
+            .bind(owner)
+            .bind(id)
+            .fetch_optional(connection)
+            .await?
         })
         .ok_or_else(|| NotificationStoreError::NotFound.into())
     }
@@ -195,10 +208,12 @@ impl Database {
                 return Err(NotificationStoreError::Capacity.into());
             };
             native_transaction!(tx, connection, {
-                sqlx::query(&self.sql("DELETE FROM notification_deliveries WHERE id=?"))
-                    .bind(oldest)
-                    .execute(connection)
-                    .await?;
+                sqlx::query(sqlx::AssertSqlSafe(
+                    self.sql("DELETE FROM notification_deliveries WHERE id=?"),
+                ))
+                .bind(oldest)
+                .execute(connection)
+                .await?;
             });
         }
         let id = Uuid::new_v4().to_string();
@@ -220,7 +235,7 @@ impl Database {
             _ => id.clone(),
         };
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("INSERT INTO notification_deliveries (id,owner,channel_id,channel_name,channel_revision,alert_id,alert_revision,event_type,severity,status,source,attempts,max_attempts,created_at,next_at,expires_at,finished_at,result_code,parent_id,deduplication_key,message) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?)"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO notification_deliveries (id,owner,channel_id,channel_name,channel_revision,alert_id,alert_revision,event_type,severity,status,source,attempts,max_attempts,created_at,next_at,expires_at,finished_at,result_code,parent_id,deduplication_key,message) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?)")))
             .bind(&id).bind(&request.channel.owner).bind(&request.channel.id).bind(&request.channel.name)
             .bind(request.channel.revision).bind(alert_id).bind(alert_revision).bind(&request.message.event_type)
             .bind(&request.message.severity).bind(status).bind(request.source)
@@ -242,10 +257,10 @@ impl Database {
         owner: &str,
     ) -> Result<bool> {
         let (active, for_owner): (i64, i64) = native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
                 "SELECT COUNT(*) AS active_count,COUNT(CASE WHEN owner=? THEN 1 END) AS owner_count
              FROM notification_deliveries WHERE status IN ('queued','retry_wait','sending')",
-            ))
+            )))
             .bind(owner)
             .fetch_one(connection)
             .await?

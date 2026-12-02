@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
-import { api, type Device, type Mapping } from '../api'
+import { api, type Client, type Mapping } from '../api'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 
 type GrantStatus = 'active' | 'scheduled' | 'expired' | 'revoked'
 type Grant = { device: string; starts_at: number; expires_at: number; status: GrantStatus }
 
-const props = defineProps<{ canConfigure: boolean; devices: Device[]; mappings: Mapping[] }>()
+const props = defineProps<{ canConfigure: boolean; devices: Client[]; mappings: Mapping[] }>()
 const path = ref<string>()
 const rows = ref<Grant[]>([])
 const dialog = ref(false)
@@ -24,6 +26,14 @@ const deviceOptions = computed(() => props.devices
   .filter(device => device.role === 'visitor')
   .map(device => ({ value: device.id, label: device.label })))
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
+const keyword = ref('')
+const status = ref<GrantStatus>()
+const statuses = Object.entries(statusLabel).map(([value, label]) => ({ value, label }))
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => rows.value.filter(row =>
+  (!status.value || row.status === status.value)
+  && matchesKeyword(keyword.value, nameById.value.get(row.device) ?? row.device, statusLabel[row.status],
+    dateFormat.format(row.starts_at * 1000), dateFormat.format(row.expires_at * 1000))),
+  () => [keyword.value, status.value, path.value])
 let listRequest = 0
 
 async function perform(action: () => Promise<void>) {
@@ -108,7 +118,11 @@ function revoke(grant: Grant) {
       <a-button v-if="canConfigure" type="primary" :disabled="!path || !deviceOptions.length || busy" @click="open">设置临时授权</a-button>
     </div>
     <a-alert v-if="error && !dialog" type="error" :message="error" show-icon />
-    <vxe-table v-if="path" :data="rows" stripe empty-text="该映射暂无临时授权">
+    <div v-if="path" class="tools">
+      <a-input-search v-model:value="keyword" aria-label="搜索临时授权" placeholder="搜索设备或时间" allow-clear />
+      <a-select v-model:value="status" aria-label="按状态筛选临时授权" placeholder="全部状态" :options="statuses" allow-clear />
+    </div>
+    <vxe-table v-if="path" :data="visibleRows" stripe empty-text="该映射暂无临时授权">
       <vxe-column title="访问设备" min-width="160" show-overflow>
         <template #default="{ row }">{{ nameById.get(row.device) ?? row.device }}</template>
       </vxe-column>
@@ -127,6 +141,7 @@ function revoke(grant: Grant) {
         </template>
       </vxe-column>
     </vxe-table>
+    <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <a-modal v-if="canConfigure" v-model:open="dialog" title="设置临时授权" :confirm-loading="busy" @ok="save">
       <a-alert v-if="error" type="error" :message="error" show-icon />
       <a-form layout="vertical" :model="draft" @finish="save">

@@ -50,7 +50,7 @@ impl Database {
             }
         };
         let expected: (i64, i64, i64, i64) = native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql(select))
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(select)))
                 .bind(&id)
                 .bind(transfer.owner)
                 .bind(transfer.provider)
@@ -59,9 +59,9 @@ impl Database {
         });
         ensure!(expected.0 == transfer.started_at, "直连核对对象不匹配");
         let verified: Option<(i64, i64)> = native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
                 "SELECT bytes_up,bytes_down FROM flow_direct_provider_replay WHERE access_id=?",
-            ))
+            )))
             .bind(&id)
             .fetch_optional(connection)
             .await?
@@ -81,7 +81,7 @@ impl Database {
             }
         };
         let inserted = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(insert))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(insert)))
                 .bind(&id)
                 .bind(up)
                 .bind(down)
@@ -91,9 +91,9 @@ impl Database {
         });
         if inserted == 0 {
             let recorded: (i64, i64) = native_transaction!(tx, connection, {
-                sqlx::query_as(&self.sql(
+                sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
                     "SELECT provider_bytes_up,provider_bytes_down FROM flow_direct_provider_audit WHERE access_id=?",
-                ))
+                )))
                 .bind(&id)
                 .fetch_one(connection)
                 .await?
@@ -115,9 +115,9 @@ impl Database {
     ) -> Result<()> {
         let id = transfer.access_id.to_string();
         let changed = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE flow_direct_provider_audit SET compared=CASE WHEN provider_bytes_up=? AND provider_bytes_down=? THEN 1 ELSE 2 END WHERE access_id=? AND compared=0",
-            ))
+            )))
             .bind(up)
             .bind(down)
             .bind(&id)
@@ -127,9 +127,9 @@ impl Database {
         });
         if changed != 0 {
             let result: i64 = native_transaction!(tx, connection, {
-                sqlx::query_scalar(
-                    &self.sql("SELECT compared FROM flow_direct_provider_audit WHERE access_id=?"),
-                )
+                sqlx::query_scalar(sqlx::AssertSqlSafe(
+                    self.sql("SELECT compared FROM flow_direct_provider_audit WHERE access_id=?"),
+                ))
                 .bind(&id)
                 .fetch_one(connection)
                 .await?

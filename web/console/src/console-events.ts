@@ -27,7 +27,7 @@ export function followConsoleEvents(signal: AbortSignal, updates: Updates) {
         }
         if (kind !== 'snapshot' && kind !== 'reset') return
         const snapshot = JSON.parse(data) as ConsoleSnapshot
-        if (!snapshot.status || !Array.isArray(snapshot.devices) || !Array.isArray(snapshot.mappings)) {
+        if (!snapshot.status || !Array.isArray(snapshot.clients) || !Array.isArray(snapshot.mappings)) {
           throw new Error('管理快照格式无效')
         }
         cursor = id

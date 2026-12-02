@@ -1,13 +1,13 @@
 //! 握手后移交角色匹配的双向 TLS 流和证书指纹
 
 use super::{
-    super::{Role, Tls},
+    super::{Role, Tls, device_key},
     shared_web::Outer,
 };
 use anyhow::{Context, Result, ensure};
 use std::{sync::Arc, time::Duration};
-use tokio::{net::TcpStream, time::timeout};
-use tokio_rustls::TlsAcceptor;
+use tokio::{net::TcpStream, sync::OwnedSemaphorePermit, time::timeout};
+use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 use tunnel_pki as pki;
 use tunnel_protocol::{CONTROL, RELAY, control_auth, relay_auth};
 use tunnel_transport::{self as wire, Io};
@@ -29,13 +29,20 @@ pub(super) struct Secured {
     pub(super) outer_path: Option<String>,
 }
 
+pub(super) enum Connection {
+    Authenticated(Secured),
+    Enrollment(Box<dyn Io>, OwnedSemaphorePermit),
+}
+
 pub(super) async fn accept(
     tcp: TcpStream,
     config: &Tls,
     role: &Role,
     handshake_timeout: Duration,
     tcp_keepalive_secs: u16,
-) -> Result<Secured> {
+    enrollment: &device_key::Limits,
+) -> Result<Connection> {
+    let signing = config.device_key.clone();
     let config = match role {
         Role::Visit => {
             let mut business = config.authenticated.as_ref().clone();
@@ -50,7 +57,7 @@ pub(super) async fn accept(
         Role::SharedWeb(_) => config.shared_web.clone(),
     };
     wire::tune_relay_tcp(&tcp, tcp_keepalive_secs);
-    let (tls, outer_path) = timeout(handshake_timeout, async {
+    let (tls, outer_path, enrollment) = timeout(handshake_timeout, async {
         let (carrier, outer_path) = match role {
             Role::SharedWeb(host) => super::shared_web::accept(tcp, Some(host)).await?,
             Role::Visit => super::shared_web::accept(tcp, None).await?,
@@ -60,10 +67,27 @@ pub(super) async fn accept(
             }
             _ => (Box::new(tcp) as Box<dyn Io>, None),
         };
+        if outer_path.is_none() && matches!(role, Role::Control | Role::SharedWeb(_)) {
+            let start =
+                LazyConfigAcceptor::new(rustls::server::Acceptor::default(), carrier).await?;
+            // 仅明确请求签发协议的连接进入专用服务端认证 TLS，其余流量要求客户端证书。
+            if start
+                .client_hello()
+                .alpn()
+                .is_some_and(|protocols| protocols.eq([tunnel_protocol::device_key::TLS_ALPN]))
+            {
+                let permit = enrollment.acquire()?;
+                return Ok((start.into_stream(signing).await?, None, Some(permit)));
+            }
+            return Ok((start.into_stream(config).await?, outer_path, None));
+        }
         let tls = TlsAcceptor::from(config).accept(carrier).await?;
-        Ok::<_, anyhow::Error>((tls, outer_path))
+        Ok::<_, anyhow::Error>((tls, outer_path, None))
     })
     .await??;
+    if let Some(permit) = enrollment {
+        return Ok(Connection::Enrollment(Box::new(tls), permit));
+    }
     let alpn = tls.get_ref().1.alpn_protocol();
     let control_liveness = alpn == Some(control_auth::LIVENESS_TLS_ALPN);
     let xtcp_retry = control_liveness || alpn == Some(control_auth::XTCP_RETRY_TLS_ALPN);
@@ -105,7 +129,7 @@ pub(super) async fn accept(
         .and_then(|chain| chain.first())
         .context("缺少客户端证书")?;
     let fingerprint = pki::fingerprint(certificate.as_ref());
-    Ok(Secured {
+    Ok(Connection::Authenticated(Secured {
         stream: Box::new(tls),
         fingerprint,
         native,
@@ -120,5 +144,5 @@ pub(super) async fn accept(
         xtcp_retry,
         control_liveness,
         outer_path: outer_path.as_ref().map(|outer| outer.path().to_owned()),
-    })
+    }))
 }

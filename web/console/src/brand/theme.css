@@ -1,0 +1,81 @@
+:root {
+  color-scheme: light;
+  font-family: var(--console-font);
+  color: var(--console-text);
+  background: var(--console-background);
+  --console-font: Inter, system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --console-background: #f6f8f9;
+  --console-workspace-bg: radial-gradient(ellipse at 34% 0%, #d9f2f0 0%, transparent 60%),
+    linear-gradient(150deg, #eef6f6 0%, #f6f8f9 62%);
+  --console-surface: #fff;
+  --console-surface-muted: #f5f7f9;
+  --console-elevated: #fff;
+  --console-sidebar-bg: #fff;
+  --console-header-bg: #fbfdfd;
+  --console-border: #e3eaf0;
+  --console-control-border: #d5dee8;
+  --console-text: #111b2e;
+  --console-muted: #566478;
+  --console-placeholder: #66758a;
+  --console-primary: #087b70;
+  --console-on-primary: #fff;
+  --console-link: #087b70;
+  --console-accent: #087b70;
+  --console-accent-text: var(--console-accent);
+  --console-accent-muted: #e8f8f5;
+  --console-selected: var(--console-accent-muted);
+  --console-success: #087c58;
+  --console-warning: #986103;
+  --console-danger: #bc2944;
+  --console-focus: #008779;
+  --console-shadow: 0 1px 2px #172b4010, 0 3px 8px #172b4008;
+  --console-radius: 14px;
+  --console-chart-grid: #dce5ec;
+  --console-chart-in: #2868d8;
+  --console-chart-out: #008268;
+}
+
+:root[data-console-theme="dark"] {
+  color-scheme: dark;
+  --console-background: #070d1b;
+  --console-workspace-bg: radial-gradient(ellipse at 35% 0%, #082a37 0%, transparent 61%),
+    linear-gradient(150deg, #091524 0%, #070d1b 68%);
+  --console-surface: #131f2f;
+  --console-surface-muted: #1a293b;
+  --console-elevated: #1b283a;
+  --console-sidebar-bg: #101828;
+  --console-header-bg: #182435;
+  --console-border: #29394d;
+  --console-control-border: #435469;
+  --console-text: #f1f5fa;
+  --console-muted: #abb8ca;
+  --console-placeholder: #91a1b6;
+  --console-primary: #36d3bf;
+  --console-on-primary: #071b20;
+  --console-link: #63e1d0;
+  --console-accent: #55ddcf;
+  --console-accent-muted: #13323e;
+  --console-success: #4ee3a8;
+  --console-warning: #f5c069;
+  --console-danger: #ff889a;
+  --console-focus: #5debd8;
+  --console-shadow: 0 1px 2px #02061140;
+  --console-chart-grid: #34455c;
+  --console-chart-in: #72a8ff;
+  --console-chart-out: #31d4a7;
+}
+
+:root[data-vxe-ui-theme] {
+  --vxe-ui-font-color: var(--console-text);
+  --vxe-ui-font-primary-color: var(--console-link);
+  --vxe-ui-layout-background-color: var(--console-surface);
+  --vxe-ui-input-border-color: var(--console-control-border);
+  --vxe-ui-input-placeholder-color: var(--console-placeholder);
+  --vxe-ui-table-border-color: var(--console-border);
+  --vxe-ui-table-header-background-color: var(--console-surface-muted);
+  --vxe-ui-table-header-font-color: var(--console-muted);
+  --vxe-ui-table-row-striped-background-color: var(--console-surface-muted);
+  --vxe-ui-table-row-hover-background-color: var(--console-selected);
+  --vxe-ui-table-row-hover-striped-background-color: var(--console-selected);
+  --vxe-ui-table-row-current-background-color: var(--console-selected);
+}

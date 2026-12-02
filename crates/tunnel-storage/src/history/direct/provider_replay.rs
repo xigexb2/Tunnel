@@ -26,9 +26,9 @@ impl Database {
         limit: i64,
     ) -> Result<()> {
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO flow_direct_provider_replay(access_id,deadline,session_limit,sampled_at,bytes_up,bytes_down) VALUES(?,?,?,0,0,0)",
-            ))
+            )))
             .bind(access_id.to_string())
             .bind(deadline)
             .bind(limit)
@@ -56,7 +56,7 @@ impl Database {
             }
         };
         let row: Option<(String, i64, i64)> = native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql(query))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(query)))
                 .bind(&id)
                 .bind(provider)
                 .bind(now)
@@ -86,9 +86,9 @@ impl Database {
         } else {
             // 中途样本只更新可观测水位，双端核对仍要求各自的末次样本。
             native_transaction!(&mut tx, connection, {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "UPDATE flow_direct_provider_replay SET sampled_at=?,bytes_up=?,bytes_down=? WHERE access_id=? AND sampled_at<=? AND bytes_up<=? AND bytes_down<=? AND NOT EXISTS (SELECT 1 FROM flow_direct_provider_audit WHERE access_id=?)",
-                ))
+                )))
                 .bind(at)
                 .bind(up)
                 .bind(down)

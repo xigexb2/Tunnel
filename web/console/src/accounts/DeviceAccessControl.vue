@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { ApiError, api, type Device } from '../api'
+import { ApiError, api, type Client } from '../api'
 import { useConsole } from '../store'
 import { credentialApi } from './credential-api'
 
 type Access = { enabled: boolean; revoked: boolean; revision: string }
-const props = defineProps<{ device: Device }>()
+const props = defineProps<{ device: Client }>()
 const consoleState = useConsole()
-const canConfigure = computed(() => consoleState.can('devices.configure'))
+const canConfigure = computed(() => consoleState.can('clients.configure'))
 const emit = defineEmits<{ close: []; changed: [] }>()
 const request = new AbortController()
-const path = '/devices/' + encodeURIComponent(props.device.id) + '/access'
+const path = '/clients/' + encodeURIComponent(props.device.id) + '/access'
 const access = ref<Access>()
 const password = ref('')
 const loading = ref(false)

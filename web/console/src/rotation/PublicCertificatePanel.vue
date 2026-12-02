@@ -121,7 +121,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section aria-label="公网业务证书" class="certificate-panel">
+  <section aria-label="公网业务证书" class="table-panel certificate-panel">
     <a-space wrap>
       <a-button :loading="checking" @click="refresh()">刷新状态</a-button>
       <a-button v-if="canManage" type="primary" :disabled="checking || !certificate || !!blocked" @click="show">重载部署证书</a-button>

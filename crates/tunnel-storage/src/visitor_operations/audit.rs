@@ -91,10 +91,10 @@ impl Database {
         action: &'static str,
     ) -> Result<VisitorConfigWrite> {
         let previous: Option<VisitorConfigOperation> = native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
                 "SELECT operation_id,path,revision,action,dispatch_session,applied \
                   FROM visitor_config_head WHERE owner=? AND visitor=? AND path=?",
-            ))
+            )))
             .bind(owner)
             .bind(device)
             .bind(path)
@@ -109,10 +109,10 @@ impl Database {
         let operation_id = Uuid::new_v4().to_string();
         if let Some(previous) = &previous {
             let updated = native_transaction!(tx, connection, {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "UPDATE visitor_config_head SET operation_id=?,revision=?,action=?,dispatch_session='',applied=0 \
                       WHERE owner=? AND visitor=? AND path=? AND revision=?",
-                ))
+                )))
                 .bind(&operation_id)
                 .bind(revision)
                 .bind(action)
@@ -137,10 +137,10 @@ impl Database {
             }
         } else {
             native_transaction!(tx, connection, {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "INSERT INTO visitor_config_head(owner,visitor,path,operation_id,revision,action,dispatch_session,applied) \
                       VALUES(?,?,?,?,?,?,'',0)",
-                ))
+                )))
                 .bind(owner)
                 .bind(device)
                 .bind(path)
@@ -184,7 +184,7 @@ impl Database {
               ORDER BY h.path LIMIT 256",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&sql)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
                 .bind(owner)
                 .bind(device)
                 .bind(session)
@@ -205,10 +205,10 @@ impl Database {
                 continue;
             }
             let updated = native_transaction!(&mut tx, connection, {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "UPDATE visitor_config_head SET dispatch_session=?,applied=0 \
                       WHERE owner=? AND visitor=? AND path=? AND operation_id=? AND revision=?",
-                ))
+                )))
                 .bind(session)
                 .bind(owner)
                 .bind(device)
@@ -246,10 +246,10 @@ impl Database {
         let mut tx = self.begin_native_write().await?;
         for operation in operations {
             let current: Option<i64> = native_transaction!(&mut tx, connection, {
-                sqlx::query_scalar(&self.sql(
+                sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(
                     "SELECT applied FROM visitor_config_head WHERE owner=? AND visitor=? AND path=? \
                       AND operation_id=? AND revision=? AND dispatch_session=?",
-                ))
+                )))
                 .bind(owner)
                 .bind(device)
                 .bind(&operation.path)
@@ -266,10 +266,10 @@ impl Database {
             match outcome {
                 VisitorDispatchOutcome::Applied => {
                     native_transaction!(&mut tx, connection, {
-                        sqlx::query(&self.sql(
+                        sqlx::query(sqlx::AssertSqlSafe(self.sql(
                             "UPDATE visitor_config_head SET applied=1 WHERE owner=? AND visitor=? AND path=? \
                               AND operation_id=? AND revision=? AND dispatch_session=?",
-                        ))
+                        )))
                         .bind(owner)
                         .bind(device)
                         .bind(&operation.path)

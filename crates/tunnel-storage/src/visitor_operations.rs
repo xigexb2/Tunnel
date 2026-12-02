@@ -99,11 +99,11 @@ impl Database {
     ) -> Result<Option<VisitorConfigWrite>> {
         input.validate()?;
         let sql = self.sql(
-            "SELECT 1 FROM devices d INNER JOIN device_owners o ON o.device=d.id \
+            "SELECT 1 FROM clients d INNER JOIN client_owners o ON o.client_id=d.id \
              WHERE o.owner=? AND d.id=? AND d.role='visitor'",
         );
         let device_exists = native_read!(self, pool, {
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(owner)
                 .bind(&input.device)
                 .fetch_optional(pool)
@@ -114,9 +114,9 @@ impl Database {
 
         let mut tx = self.begin_native_write().await?;
         let route: Option<(String, String)> = native_transaction!(&mut tx, connection, {
-            sqlx::query(
-                &self.sql("SELECT visitor,kind FROM account_routes WHERE owner=? AND path=?"),
-            )
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "SELECT visitor,kind FROM account_routes WHERE owner=? AND path=?",
+            )))
             .bind(owner)
             .bind(&input.path)
             .fetch_optional(connection)
@@ -141,12 +141,12 @@ impl Database {
             .map_or_else(String::new, |addr| addr.to_string());
         if input.enabled && !listen.is_empty() {
             let conflict = native_transaction!(&mut tx, connection, {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "SELECT 1 FROM visitor_access a JOIN account_routes r ON a.owner=r.owner AND a.path=r.path \
                      WHERE a.owner=? AND a.visitor=? AND a.listen_addr=? AND a.path<>? AND a.enabled=1 \
                        AND (a.additional=1 OR r.visitor=a.visitor) \
                        AND (CASE WHEN r.kind IN ('stcp','xtcp') THEN 'tcp' WHEN r.kind='sudp' THEN 'udp' ELSE r.kind END)=? LIMIT 1",
-                ))
+                )))
                 .bind(owner)
                 .bind(&input.device)
                 .bind(&listen)
@@ -159,9 +159,9 @@ impl Database {
             ensure!(!conflict, "该设备的同协议监听地址已使用");
         }
         let exists: Option<i64> = native_transaction!(&mut tx, connection, {
-            sqlx::query_scalar(&self.sql(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(
                 "SELECT additional FROM visitor_access WHERE owner=? AND path=? AND visitor=?",
-            ))
+            )))
             .bind(owner)
             .bind(&input.path)
             .bind(&input.device)
@@ -172,9 +172,9 @@ impl Database {
         let additional = i64::from(!primary || exists == Some(1));
         native_transaction!(&mut tx, connection, {
             if exists.is_some() {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "UPDATE visitor_access SET enabled=?,additional=?,listen_addr=? WHERE owner=? AND path=? AND visitor=?",
-                ))
+                )))
                 .bind(enabled)
                 .bind(additional)
                 .bind(&listen)
@@ -184,9 +184,9 @@ impl Database {
                 .execute(&mut *connection)
                 .await?;
             } else {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "INSERT INTO visitor_access(owner,path,visitor,enabled,additional,listen_addr) VALUES (?,?,?,?,?,?)",
-                ))
+                )))
                 .bind(owner)
                 .bind(&input.path)
                 .bind(&input.device)
@@ -196,9 +196,9 @@ impl Database {
                 .execute(&mut *connection)
                 .await?;
             }
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "DELETE FROM managed_visitor_endpoints WHERE owner=? AND path=? AND visitor=?",
-            ))
+            )))
             .bind(owner)
             .bind(&input.path)
             .bind(&input.device)
@@ -207,7 +207,7 @@ impl Database {
             if let Some(endpoint) = &input.gateway_endpoint {
                 let count = self
                     .native_count_sql("FROM managed_visitor_endpoints WHERE owner=? AND visitor=?");
-                let saved = sqlx::query_scalar::<_, i64>(&count)
+                let saved = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*count))
                     .bind(owner)
                     .bind(&input.device)
                     .fetch_one(&mut *connection)
@@ -216,9 +216,9 @@ impl Database {
                     saved < tunnel_protocol::managed_visitors::MAX_ROUTES as i64,
                     "设备访问者监听超过配置上限"
                 );
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "INSERT INTO managed_visitor_endpoints(owner,path,visitor,endpoint) VALUES(?,?,?,?)",
-                ))
+                )))
                 .bind(owner)
                 .bind(&input.path)
                 .bind(&input.device)
@@ -263,10 +263,10 @@ impl Database {
         validate_path(path)?;
         let mut tx = self.begin_native_write().await?;
         native_transaction!(&mut tx, connection, {
-            let deleted = sqlx::query(&self.sql(
+            let deleted = sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "DELETE FROM visitor_access WHERE owner=? AND path=? AND visitor=? AND additional=1 \
                  AND EXISTS(SELECT 1 FROM account_routes r WHERE r.owner=? AND r.path=? AND r.visitor<>?)",
-            ))
+            )))
             .bind(owner)
             .bind(path)
             .bind(device)
@@ -279,9 +279,9 @@ impl Database {
             if deleted == 0 {
                 return Ok(None);
             }
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE private_access_grants SET revoked=1 WHERE owner=? AND path=? AND visitor=?",
-            ))
+            )))
             .bind(owner)
             .bind(path)
             .bind(device)

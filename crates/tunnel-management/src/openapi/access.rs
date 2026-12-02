@@ -58,7 +58,7 @@ pub(super) fn register(document: &mut Value) {
         )), reference("Account"))
     });
     let mut deletion = Access::Write.operation(
-        "deleteDevice",
+        "deleteClient",
         "删除已注册设备",
         std::slice::from_ref(&device),
         None,
@@ -66,31 +66,31 @@ pub(super) fn register(document: &mut Value) {
     );
     deletion["security"] = json!([{"sessionCookie":[]}]);
     deletion["description"] = json!(
-        "需要管理会话和 devices.delete 权限。映射、公网路由或告警规则引用设备时返回 409。删除后设备凭据失效，已连接会话被关闭。"
+        "需要管理会话和 clients.delete 权限。映射、公网路由或告警规则引用设备时返回 409。删除后设备凭据失效，已连接会话被关闭。"
     );
-    paths["/devices/{id}"] = json!({"delete":deletion});
+    paths["/clients/{id}"] = json!({"delete":deletion});
     let mut reveal = Access::ProjectSessionWrite.operation(
-        "revealDeviceKey",
+        "revealClientKey",
         "查看完整设备 key",
         std::slice::from_ref(&device),
         None,
-        reference("DeviceKey"),
+        reference("ClientKey"),
     );
     reveal["description"] =
-        json!("需要管理会话和 devices.key 权限。仅查询当前空间内的设备，成功读取时记录审计。");
+        json!("需要管理会话和 clients.key 权限。仅查询当前空间内的设备，成功读取时记录审计。");
     reveal["responses"]["200"]["headers"]["Cache-Control"] =
         json!({"schema":{"type":"string","const":"no-store"}});
-    paths["/devices/{id}/key"]["post"] = reveal;
-    paths["/devices/{id}/access"] = json!({
+    paths["/clients/{id}/key"]["post"] = reveal;
+    paths["/clients/{id}/access"] = json!({
         "get":Access::Read.operation("deviceAccess", "读取设备接入状态及授权版本", std::slice::from_ref(&device), None, reference("DeviceAccess")),
         "patch":Access::ProjectSessionWrite.operation("setDeviceAccess", "暂停或恢复设备接入", &[device], Some(object(
             &["expected_revision","password","enabled"], json!({"expected_revision":reference("Decimal"),"password":password,"enabled":{"type":"boolean"}})
         )), reference("DeviceAccess"))
     });
     let schemas = &mut document["components"]["schemas"];
-    schemas["DeviceKey"] = object(
-        &["device_key"],
-        json!({"device_key":{"type":"string","readOnly":true}}),
+    schemas["ClientKey"] = object(
+        &["client_key"],
+        json!({"client_key":{"type":"string","readOnly":true,"description":"新签发客户端 key 为 64 个小写十六进制字符，已签发的客户端 key 长期有效"}}),
     );
     schemas["Project"] = object(
         &["id", "owner", "name", "role"],

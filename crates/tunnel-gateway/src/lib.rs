@@ -78,7 +78,10 @@ pub struct Tls {
 
 impl Tls {
     pub fn new(root: &str, identity: &pki::Identity) -> Result<Self> {
-        let device_key = Arc::new(pki::device_key_tls(identity)?);
+        let mut device_key = pki::device_key_tls(identity)?;
+        device_key
+            .alpn_protocols
+            .push(tunnel_protocol::device_key::TLS_ALPN.to_vec());
         let authenticated = pki::server_tls(root, identity)?;
         let mut control = authenticated.clone();
         control.alpn_protocols = vec![
@@ -108,7 +111,7 @@ impl Tls {
             b"http/1.1".to_vec(),
         ];
         Ok(Self {
-            device_key,
+            device_key: Arc::new(device_key),
             authenticated: Arc::new(authenticated),
             control: Arc::new(control),
             shared_web: Arc::new(shared_web),
@@ -178,7 +181,7 @@ pub async fn run_with_hooks(
                 });
             }
             Some(result) = tasks.join_next() => if let Err(error) = result {
-                tracing::error!(%error, "网关连接任务异常退出");
+                tracing::error!(runtime_event = "gateway.runtime_failed", %error, "网关连接任务异常退出");
             },
         }
     }

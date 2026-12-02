@@ -25,13 +25,13 @@ impl Database {
             }
         };
         native_write_transaction!(self, Lane::Management, connection, {
-            sqlx::query(&self.sql(init))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(init)))
                 .bind(credential_id)
                 .execute(&mut *connection)
                 .await?;
-            let affected = sqlx::query(&self.sql(
+            let affected = sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE rotation_verification SET last_step=? WHERE credential_id=? AND last_step<?",
-            ))
+            )))
             .bind(step)
             .bind(credential_id)
             .bind(step)

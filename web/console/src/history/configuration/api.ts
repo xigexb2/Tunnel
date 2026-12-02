@@ -5,6 +5,8 @@ export type ConfigurationPhase = 'persisted' | 'dispatched' | 'prepared' | 'comm
   | 'platform_applied' | 'failed' | 'superseded'
 
 export type ConfigurationFilters = {
+  keyword?: string
+  keyword_codes?: string
   kind?: ConfigurationKind
   resource?: string
   device?: string

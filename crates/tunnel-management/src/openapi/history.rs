@@ -61,6 +61,12 @@ pub(super) fn register(document: &mut Value) {
             json!({"type":"string","description":"凭据维度使用设备 UUID/代次，映射维度使用映射路径，节点维度使用节点标识"}),
         ),
         parameter(
+            "keyword",
+            "query",
+            false,
+            json!({"type":"string","maxLength":128,"description":"按账号、客户端标识或名称以及当前维度资源值搜索"}),
+        ),
+        parameter(
             "order",
             "query",
             false,

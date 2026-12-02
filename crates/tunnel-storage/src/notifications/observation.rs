@@ -5,7 +5,7 @@ use super::{
     catalog::AlertRuleRow,
     native::{query_for, text},
 };
-use crate::{Database, Device, repository::native_read};
+use crate::{Client, Database, repository::native_read};
 use anyhow::Result;
 use sqlx::{FromRow, Row};
 
@@ -85,13 +85,13 @@ impl Database {
         exact: Option<&str>,
         after: Option<&str>,
         limit: i64,
-    ) -> Result<Vec<Device>> {
+    ) -> Result<Vec<Client>> {
         let exact = exact.unwrap_or("");
         Ok(native_read!(self, pool, {
             query_for(
                 pool,
                 &self.sql(
-                    "SELECT d.* FROM devices d JOIN device_owners o ON o.device=d.id
+                    "SELECT d.* FROM clients d JOIN client_owners o ON o.client_id=d.id
              WHERE o.owner=? AND d.id>? AND (?='' OR d.id=?) ORDER BY d.id LIMIT ?",
                 ),
             )
@@ -101,7 +101,7 @@ impl Database {
             .bind(exact)
             .bind(limit.clamp(1, 500))
             .try_map(|row| {
-                Ok(Device {
+                Ok(Client {
                     id: text(&row, "id")?,
                     label: text(&row, "label")?,
                     role: text(&row, "role")?,
@@ -196,11 +196,11 @@ impl Database {
         device: &str,
     ) -> Result<Option<i64>> {
         Ok(native_read!(self, pool, {
-            sqlx::query_scalar(&self.sql(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(
                 "SELECT i.expires_at
-             FROM device_owners o LEFT JOIN device_identities i ON i.device=o.device
-             WHERE o.owner=? AND o.device=?",
-            ))
+             FROM client_owners o LEFT JOIN device_identities i ON i.device=o.client_id
+             WHERE o.owner=? AND o.client_id=?",
+            )))
             .bind(owner)
             .bind(device)
             .fetch_optional(pool)

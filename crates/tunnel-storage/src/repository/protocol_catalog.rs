@@ -119,7 +119,7 @@ macro_rules! change_label {
         let permit = admitted.1;
         let mut transaction = admitted.0;
         let audit = if let Some(label) = change.label {
-            sqlx::query(&$database.sql($upsert))
+            sqlx::query(sqlx::AssertSqlSafe($database.sql($upsert)))
                 .bind(change.id.0)
                 .bind(&label.label)
                 .bind(i64::from(label.enabled))
@@ -130,14 +130,14 @@ macro_rules! change_label {
                 if label.enabled { "enabled" } else { "disabled" },
             ))
         } else {
-            let deleted = sqlx::query(&$database.sql(REMOVE))
+            let deleted = sqlx::query(sqlx::AssertSqlSafe($database.sql(REMOVE)))
                 .bind(change.id.0)
                 .execute(&mut *transaction)
                 .await?;
             (deleted.rows_affected() != 0).then_some(("protocol_label_reset", ""))
         };
         if let Some((action, reason)) = audit {
-            sqlx::query(&$database.sql(AUDIT))
+            sqlx::query(sqlx::AssertSqlSafe($database.sql(AUDIT)))
                 .bind(change.now_ms)
                 .bind(Uuid::new_v4().to_string())
                 .bind(change.owner)

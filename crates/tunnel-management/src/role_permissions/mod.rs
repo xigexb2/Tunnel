@@ -52,7 +52,20 @@ impl RolePermissions {
     pub async fn open(data: &Path) -> Result<Self> {
         let path = data.join("console-role-permissions.json");
         let read = path.clone();
-        let policy = tokio::task::spawn_blocking(move || persistence::load(&read)).await??;
+        let mut policy = tokio::task::spawn_blocking(move || persistence::load(&read)).await??;
+        for stored in policy.0.values_mut() {
+            stored.grants = std::mem::take(&mut stored.grants)
+                .into_iter()
+                .map(|grant| {
+                    if grant == "page.devices" {
+                        return "page.clients".to_owned();
+                    }
+                    grant
+                        .strip_prefix("devices.")
+                        .map_or_else(|| grant.clone(), |action| format!("clients.{action}"))
+                })
+                .collect();
+        }
         for (role, stored) in &policy.0 {
             ensure!(ROLES.contains(&role.as_str()), "角色授权包含未知或保留角色");
             ensure!(stored.revision > 0, "角色授权版本无效");
@@ -137,7 +150,9 @@ fn allows(grants: &Grants, requirement: Required) -> bool {
     match requirement {
         Required::Baseline => true,
         Required::Any(items) => any(items),
-        Required::All(items) => items.iter().all(|item| grants.contains(*item)),
+        Required::Personal(items) | Required::All(items) => {
+            items.iter().all(|item| grants.contains(*item))
+        }
         Required::Snapshot => any(STATUS) && any(DEVICES) && any(MAPPINGS),
         Required::ProjectOwner => grants.contains("projects.manage"),
         Required::Unknown => false,
@@ -190,7 +205,7 @@ async fn effective(
             grants.remove(key);
         }
         let personal = personal_grants(permissions, &account.role).await;
-        for key in ["devices.delete", "devices.key"] {
+        for key in ["clients.delete", "clients.key"] {
             if !personal.contains(key) {
                 grants.remove(key);
             }
@@ -245,6 +260,12 @@ pub(super) async fn authorize(
     if matches!(requirement, Required::Baseline) {
         return Ok(());
     }
+    let personal_only = matches!(requirement, Required::Personal(_));
+    if personal_only
+        && (headers.contains_key(header::AUTHORIZATION) || projects::requested(headers)?.is_some())
+    {
+        return Err(denied());
+    }
     if headers.contains_key(header::AUTHORIZATION) {
         // 服务凭据进入原有项目授权链，拒绝同时携带可被处理器用于网页认证的会话。
         if accounts::session(headers).is_some() || matches!(requirement, Required::Unknown) {
@@ -253,7 +274,9 @@ pub(super) async fn authorize(
         return Ok(());
     }
     let account = session(state, headers).await?;
-    let personal = matches!(requirement, Required::ProjectOwner) || template == "/api/v1/projects";
+    let personal = personal_only
+        || matches!(requirement, Required::ProjectOwner)
+        || template == "/api/v1/projects";
     let grants = effective(permissions, state, headers, &account, personal).await?;
     if !allows(&grants, requirement) {
         return Err(denied());

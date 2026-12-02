@@ -39,11 +39,14 @@ pub(crate) trait RuntimeConnection: Send {
 macro_rules! statement_and_flags {
     () => {
         async fn statement(&mut self, sql: &str) -> sqlx::Result<()> {
-            sqlx::query(sql).execute(self).await.map(|_| ())
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(self)
+                .await
+                .map(|_| ())
         }
 
         async fn flag(&mut self, sql: &str, argument: Option<i64>) -> sqlx::Result<bool> {
-            let mut query = sqlx::query_scalar::<_, Option<i64>>(sql);
+            let mut query = sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(sql));
             if let Some(argument) = argument {
                 query = query.bind(argument);
             }
@@ -56,7 +59,7 @@ macro_rules! statement_and_flags {
             instance: &str,
             generation: i64,
         ) -> sqlx::Result<bool> {
-            Ok(sqlx::query_scalar::<_, i64>(sql)
+            Ok(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
                 .bind(instance)
                 .bind(generation)
                 .fetch_optional(self)

@@ -67,7 +67,7 @@ fn null_column(index: usize) -> sqlx::Error {
 macro_rules! query_for {
     ($name:ident, $database:ty, $arguments:ty) => {
         fn $name<'a>(sql: &'a str, bindings: &[Bind<'a>]) -> Query<'a, $database, $arguments> {
-            let mut query = sqlx::query(sql);
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
             for value in bindings {
                 query = match value {
                     Bind::Number(value) => query.bind(*value),
@@ -79,7 +79,7 @@ macro_rules! query_for {
     };
 }
 
-query_for!(sqlite_query, Sqlite, SqliteArguments<'a>);
+query_for!(sqlite_query, Sqlite, SqliteArguments);
 query_for!(postgres_query, Postgres, PgArguments);
 query_for!(mysql_query, MySql, MySqlArguments);
 

@@ -154,25 +154,30 @@ impl Database {
             return Ok(SshIdentityChange::Conflict);
         }
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql("DELETE FROM ssh_gateway_ports WHERE owner=?"))
-                .bind(owner)
-                .execute(&mut *connection)
-                .await?;
-            let count: i64 = sqlx::query_scalar(&self.native_count_sql("FROM ssh_gateway_ports"))
-                .fetch_one(&mut *connection)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("DELETE FROM ssh_gateway_ports WHERE owner=?"),
+            ))
+            .bind(owner)
+            .execute(&mut *connection)
+            .await?;
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(
+                &*self.native_count_sql("FROM ssh_gateway_ports"),
+            ))
+            .fetch_one(&mut *connection)
+            .await?;
             ensure!(
                 count + ports.len() as i64 <= MAX_PORT_GRANTS,
                 "SSH 网关授权数量超限"
             );
             for port in &ports {
-                let result =
-                    sqlx::query(&self.sql("INSERT INTO ssh_gateway_ports(port,owner) VALUES(?,?)"))
-                        .bind(i64::from(*port))
-                        .bind(owner)
-                        .execute(&mut *connection)
-                        .await
-                        .map(|result| result.rows_affected());
+                let result = sqlx::query(sqlx::AssertSqlSafe(
+                    self.sql("INSERT INTO ssh_gateway_ports(port,owner) VALUES(?,?)"),
+                ))
+                .bind(i64::from(*port))
+                .bind(owner)
+                .execute(&mut *connection)
+                .await
+                .map(|result| result.rows_affected());
                 if !applied(result)? {
                     return Ok(SshIdentityChange::Conflict);
                 }
@@ -197,7 +202,7 @@ impl Database {
     ) -> std::result::Result<u64, sqlx::Error> {
         native_transaction!(tx, connection, {
             if let Some(expected) = expected {
-                sqlx::query(&self.sql("UPDATE ssh_gateway_identities SET public_key=?,revision=? WHERE owner=? AND revision=?"))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE ssh_gateway_identities SET public_key=?,revision=? WHERE owner=? AND revision=?")))
                 .bind(key)
                 .bind(revision.to_string())
                 .bind(owner)
@@ -205,9 +210,9 @@ impl Database {
                 .execute(connection)
                 .await.map(|result| result.rows_affected())
             } else {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "INSERT INTO ssh_gateway_identities(owner,public_key,revision) VALUES(?,?,?)",
-                ))
+                )))
                 .bind(owner)
                 .bind(key)
                 .bind(revision.to_string())
@@ -221,9 +226,9 @@ impl Database {
     /// 比较管理台所见版本后撤权，数据库同时释放端口归属。
     pub async fn revoke_ssh_gateway_identity(&self, owner: &str, expected: Uuid) -> Result<bool> {
         native_write!(self, Lane::Management, connection, {
-            let removed = sqlx::query(
-                &self.sql("DELETE FROM ssh_gateway_identities WHERE owner=? AND revision=?"),
-            )
+            let removed = sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("DELETE FROM ssh_gateway_identities WHERE owner=? AND revision=?"),
+            ))
             .bind(owner)
             .bind(expected.to_string())
             .execute(connection)
@@ -240,7 +245,7 @@ async fn can_configure(tx: &mut NativeTransaction, db: &Database, owner: &str) -
          AND a.must_change=0 AND COALESCE(s.enabled,1)=1",
     );
     Ok(native_transaction!(tx, connection, {
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(&*statement))
             .bind(owner)
             .fetch_optional(connection)
             .await?

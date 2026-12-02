@@ -21,7 +21,7 @@ impl Database {
         let mut after = String::new();
         loop {
             let changes: Vec<MappingChange> = native_read!(self, pool, {
-                sqlx::query_as(&statement)
+                sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                     .bind(&after)
                     .fetch_all(pool)
                     .await?
@@ -82,7 +82,7 @@ impl Database {
              AND kind='mapping' AND phase='persisted' AND session=''",
         );
         Ok(native_transaction!(tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(change.version.operation_id.to_string())
                 .bind(&change.desired.provider)
                 .try_map(|row| Row::try_get_unchecked(&row, 0))

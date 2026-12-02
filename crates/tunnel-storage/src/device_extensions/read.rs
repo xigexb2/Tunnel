@@ -32,7 +32,7 @@ impl Database {
     pub async fn extension_role(&self, owner: &str, device: &str) -> Result<Option<String>> {
         let statement = self.sql(ROLE);
         Ok(native_read!(self, pool, {
-            let row = sqlx::query(&statement)
+            let row = sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(device)
                 .fetch_optional(pool)
@@ -44,7 +44,9 @@ impl Database {
 
     pub async fn device_extensions(&self, device: &str) -> Result<Extensions> {
         let statement = self.sql(PROFILE);
-        native_read!(self, pool, { load_extensions!(&statement, device, pool) })
+        native_read!(self, pool, {
+            load_extensions!(sqlx::AssertSqlSafe(&*statement), device, pool)
+        })
     }
 
     pub async fn owned_device_extensions(
@@ -56,7 +58,7 @@ impl Database {
         let mut tx = self.begin_native_read().await?;
         let statement = self.sql(PROFILE);
         let mut value = native_transaction!(&mut tx, connection, {
-            load_extensions!(&statement, device, connection)?
+            load_extensions!(sqlx::AssertSqlSafe(&*statement), device, connection)?
         });
         let revision = value.revision.parse()?;
         if let Some(event) = self
@@ -69,10 +71,10 @@ impl Database {
             value.applied = match (active_session, value.operation_id.as_deref()) {
                 (Some(session), Some(operation)) => {
                     native_transaction!(&mut tx, connection, {
-                        sqlx::query(&self.sql(
+                        sqlx::query(sqlx::AssertSqlSafe(self.sql(
                         "SELECT phase FROM configuration_events WHERE operation_id=? AND device=?
                          AND session=? AND phase='applied'",
-                    ))
+                    )))
                     .bind(operation)
                     .bind(device)
                     .bind(session.to_string())

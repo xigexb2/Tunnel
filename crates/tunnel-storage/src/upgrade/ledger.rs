@@ -1,5 +1,6 @@
 //! 版本台账在首个 DDL 前提交待迁移记录，进程重启时按实际结构重放。
 
+pub(super) mod client_registry;
 mod retry;
 mod steps;
 
@@ -67,7 +68,10 @@ pub(super) async fn inspect(
                 // 审计表只有一个当前结构，由台账状态选出 V1、V9 或可续跑的过渡状态
                 continue;
             }
-            catalog.validate(ddl, index < version.applied)?;
+            let (table, _) = table_definition(ddl)?;
+            if !client_registry::allow_partial(&catalog, table, version.applied, version.pending)? {
+                catalog.validate(ddl, index < version.applied)?;
+            }
         }
         if index < version.applied {
             for ddl in index_statements(step) {
@@ -219,6 +223,8 @@ async fn run_step(
         audit_width::apply(connection, backend, &current).await?;
     } else if number == native_ports::SQL_VERSION {
         native_ports::apply(connection, backend, &current).await?;
+    } else if number == client_registry::VERSION as i64 {
+        client_registry::apply(connection, backend).await?;
     } else {
         for ddl in tables(step) {
             let (name, _) = table_definition(ddl)?;
@@ -269,6 +275,11 @@ fn checksum(step: &[&str]) -> String {
 
 pub(super) fn installed_statements() -> impl Iterator<Item = &'static str> {
     STEPS.iter().flat_map(|step| tables(step)).filter(|ddl| {
+        if let Ok((name, _)) = table_definition(ddl)
+            && name != client_registry::canonical_table(name)
+        {
+            return false;
+        }
         (!ddl.starts_with("CREATE TABLE IF NOT EXISTS operation_audit (")
             || *ddl == audit_width::DDL)
             && (!ddl.starts_with("CREATE TABLE IF NOT EXISTS native_routes (")

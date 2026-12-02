@@ -5,7 +5,7 @@ use crate::{Backend, Database, repository::NativePool};
 use anyhow::Result;
 use sqlx::{Encode, QueryBuilder, Row, Type};
 
-const DEVICE_OWNER: &str = "SELECT owner FROM device_owners WHERE device=?";
+const DEVICE_OWNER: &str = "SELECT owner FROM client_owners WHERE client_id=?";
 const AUDIT_COLUMNS: &str =
     "happened_at,id,category,owner,subject,source_addr,action,reason,generation,protocol_version";
 
@@ -14,18 +14,18 @@ impl Database {
         let statement = self.sql(DEVICE_OWNER);
         let owner = match self.repository.read() {
             NativePool::Sqlite(pool) => {
-                sqlx::query_scalar(&statement)
+                sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement))
                     .bind(device)
                     .fetch_optional(pool)
                     .await?
             }
             NativePool::Postgres(pool) => {
-                sqlx::query_scalar(&statement)
+                sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement))
                     .bind(device)
                     .fetch_optional(pool)
                     .await?
             }
-            NativePool::Mysql(pool) => sqlx::query(&statement)
+            NativePool::Mysql(pool) => sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(device)
                 .fetch_optional(pool)
                 .await?
@@ -60,34 +60,48 @@ impl Database {
         category: &str,
         scope: Option<&str>,
         before: Option<(i64, &str)>,
+        keyword: Option<&str>,
+        keyword_codes: &[&str],
         limit: i64,
     ) -> Result<Vec<AuditRow>> {
+        let pattern = keyword.map(crate::repository::keyword_pattern);
         macro_rules! read {
             ($pool:expr, $driver:ty) => {
-                audit_select::<$driver>(category, scope, before, limit)
-                    .build_query_as()
-                    .fetch_all($pool)
-                    .await?
+                audit_select::<$driver>(
+                    category,
+                    scope,
+                    before,
+                    pattern.as_deref(),
+                    keyword_codes,
+                    limit,
+                )
+                .build_query_as()
+                .fetch_all($pool)
+                .await?
             };
         }
         Ok(match self.repository.read() {
             NativePool::Sqlite(pool) => read!(pool, sqlx::Sqlite),
             NativePool::Postgres(pool) => read!(pool, sqlx::Postgres),
             NativePool::Mysql(pool) => {
-                let rows = audit_select::<sqlx::MySql>(category, scope, before, limit)
-                    .build()
-                    .fetch_all(pool)
-                    .await?;
+                let rows = audit_select::<sqlx::MySql>(
+                    category,
+                    scope,
+                    before,
+                    pattern.as_deref(),
+                    keyword_codes,
+                    limit,
+                )
+                .build()
+                .fetch_all(pool)
+                .await?;
                 rows.iter().map(mysql_audit).collect::<sqlx::Result<_>>()?
             }
         })
     }
 }
 
-fn audit_insert<'a, DB: sqlx::Database>(
-    events: &'a [AuditRow],
-    conflict: &str,
-) -> QueryBuilder<'a, DB>
+fn audit_insert<'a, DB: sqlx::Database>(events: &'a [AuditRow], conflict: &str) -> QueryBuilder<DB>
 where
     &'a str: Encode<'a, DB> + Type<DB>,
     i64: Encode<'a, DB> + Type<DB>,
@@ -114,8 +128,10 @@ fn audit_select<'a, DB: sqlx::Database>(
     category: &'a str,
     scope: Option<&'a str>,
     before: Option<(i64, &'a str)>,
+    pattern: Option<&'a str>,
+    keyword_codes: &'a [&'a str],
     limit: i64,
-) -> QueryBuilder<'a, DB>
+) -> QueryBuilder<DB>
 where
     &'a str: Encode<'a, DB> + Type<DB>,
     i64: Encode<'a, DB> + Type<DB>,
@@ -126,6 +142,29 @@ where
     query.push_bind(category);
     if let Some(owner) = scope {
         query.push(" AND owner=").push_bind(owner);
+    }
+    if let Some(pattern) = pattern {
+        query.push(" AND (");
+        let mut fields = query.separated(" OR ");
+        for column in ["owner", "subject", "source_addr", "action", "reason"] {
+            fields.push(format!("LOWER({column}) LIKE "));
+            fields.push_bind_unseparated(pattern);
+            fields.push_unseparated(" ESCAPE '!'");
+        }
+        for column in ["action", "reason"]
+            .into_iter()
+            .filter(|_| !keyword_codes.is_empty())
+        {
+            fields.push(format!("{column} IN ("));
+            for (index, &code) in keyword_codes.iter().enumerate() {
+                if index != 0 {
+                    fields.push_unseparated(",");
+                }
+                fields.push_bind_unseparated(code);
+            }
+            fields.push_unseparated(")");
+        }
+        fields.push_unseparated(")");
     }
     if let Some((at, id)) = before {
         query

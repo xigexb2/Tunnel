@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Device, RelayProtocol } from '../api'
+import type { Client, RelayProtocol } from '../api'
 import { relayLabels } from './mapping-fields'
 
 const protocol = defineModel<RelayProtocol | null | undefined>({ required: true })
 const props = defineProps<{
-  providers: Array<Pick<Device, 'online' | 'relay_protocols' | 'default_relay_protocol'> | undefined>
+  providers: Array<Pick<Client, 'online' | 'relay_protocols' | 'default_relay_protocol'> | undefined>
   disabled?: boolean
   id?: string
 }>()

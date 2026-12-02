@@ -2,12 +2,12 @@
 
 use crate::control::ControlCapabilities;
 use std::net::IpAddr;
-use tunnel_storage::Device;
+use tunnel_storage::Client;
 use tunnel_transport::Socket;
 
 pub(crate) struct Peer {
     pub(crate) socket: Socket,
-    pub(crate) device: Device,
+    pub(crate) device: Client,
     pub(crate) certificate: String,
     pub(crate) expires: i64,
     pub(crate) source: IpAddr,
@@ -23,7 +23,7 @@ pub(crate) struct Peer {
 impl Peer {
     pub(crate) fn authenticated(
         socket: Socket,
-        device: Device,
+        device: Client,
         certificate: String,
         (expires, source, local_port): (i64, IpAddr, u16),
         capabilities: &ControlCapabilities,

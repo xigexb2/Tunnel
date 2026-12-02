@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
 import { Switch, message } from 'ant-design-vue'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { clearProtocolLabel, protocolCatalog, saveProtocolLabel, type ProtocolEntry, type ProtocolLabel } from './protocol-api'
 
 const props = defineProps<{ canMaintain: boolean }>()
+const keyword = ref('')
+const ingress = ref<string>()
+const status = ref<string>()
 const entries = shallowRef<ProtocolEntry[]>()
 const busy = ref(false)
 const error = ref('')
@@ -13,6 +18,16 @@ const saving = ref(false)
 const formError = ref('')
 const lifetime = new AbortController()
 const { signal } = lifetime
+
+const ingresses = computed(() => [...new Set(entries.value?.flatMap(row => row.ingresses.map(item => item.name)))]
+  .map(value => ({ value, label: value })))
+const statuses = [{ value: 'configured', label: '已配置' }, { value: 'unconfigured', label: '未配置' }]
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => (entries.value ?? []).filter(row =>
+  ((!ingress.value && !status.value) || row.ingresses.some(item => (!ingress.value || ingress.value === item.name)
+    && (!status.value || item.enabled === (status.value === 'configured'))))
+  && matchesKeyword(keyword.value, row.name, row.display_name, row.description,
+    ...row.ingresses.flatMap(item => [item.name, item.enabled ? '已配置' : '未配置']))),
+  () => [keyword.value, ingress.value, status.value])
 
 async function refresh() {
   if (busy.value) return
@@ -72,9 +87,14 @@ onUnmounted(() => lifetime.abort())
       <p>查看本服务端支持的业务和已配置入口。单条映射的监听与连接状态可在代理诊断中查看。</p>
       <a-button :loading="busy" @click="refresh">刷新</a-button>
     </div>
+    <div class="tools">
+      <a-input-search v-model:value="keyword" aria-label="搜索协议" placeholder="搜索协议、入口或适用场景" allow-clear />
+      <a-select v-model:value="ingress" aria-label="按入口筛选协议" placeholder="全部入口" :options="ingresses" allow-clear />
+      <a-select v-model:value="status" aria-label="按配置状态筛选协议" placeholder="全部状态" :options="statuses" allow-clear />
+    </div>
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <a-spin v-if="busy && !entries" aria-label="加载协议目录" />
-    <vxe-table v-else-if="entries" :data="entries" stripe :row-config="{ keyField: 'id' }" empty-text="暂无协议">
+    <vxe-table v-else-if="entries" :data="visibleRows" stripe :row-config="{ keyField: 'id' }" empty-text="暂无协议">
       <vxe-column title="协议" min-width="140">
         <template #default="{ row }">
           <span>{{ row.display_name ?? row.name }}</span>
@@ -98,6 +118,7 @@ onUnmounted(() => lifetime.abort())
       </vxe-column>
     </vxe-table>
 
+    <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <a-modal :open="Boolean(editing)" :title="`${editing?.name ?? ''} · 显示名称`" :confirm-loading="saving"
       :closable="!saving" :keyboard="!saving" :mask-closable="false" @cancel="!saving && (editing = undefined)">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />

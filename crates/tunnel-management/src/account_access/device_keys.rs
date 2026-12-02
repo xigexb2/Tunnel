@@ -1,4 +1,4 @@
-//! 注册设备及按管理会话读取完整设备 key。
+//! 注册客户端及按管理会话读取完整客户端 key。
 
 use std::sync::Arc;
 
@@ -22,7 +22,7 @@ use crate::{
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct DeviceInput {
+pub(crate) struct ClientInput {
     label: String,
     role: String,
 }
@@ -31,13 +31,13 @@ pub(crate) async fn create(
     AppState(state): AppState<Arc<State>>,
     Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
     headers: HeaderMap,
-    Json(input): Json<DeviceInput>,
+    Json(input): Json<ClientInput>,
 ) -> Api {
     write_guard(&headers)?;
     let owner = auth(&state, &headers, Permission::Configure).await?;
     let (id, _) = state
         .db
-        .create_device(&cipher, &owner.username, &input.label, &input.role)
+        .create_client(&cipher, &owner.username, &input.label, &input.role)
         .await
         .map_err(failure)?;
     Ok(Json(json!({"id": id})))
@@ -51,15 +51,18 @@ pub(crate) async fn reveal(
 ) -> Api {
     write_guard(&headers)?;
     if headers.contains_key(header::AUTHORIZATION) {
-        return Err(ApiError(StatusCode::FORBIDDEN, "查看设备 key 需要管理会话"));
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "查看客户端 key 需要管理会话",
+        ));
     }
     let actor = session_account(&state, &headers).await?;
     let owner = auth(&state, &headers, Permission::Configure).await?;
     let key = state
         .db
-        .reveal_device_key(&cipher, &owner.username, &actor.username, device)
+        .reveal_client_key(&cipher, &owner.username, &actor.username, device)
         .await
         .map_err(failure)?
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "设备不存在"))?;
-    Ok(Json(json!({"device_key": key})))
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "客户端不存在"))?;
+    Ok(Json(json!({"client_key": key})))
 }

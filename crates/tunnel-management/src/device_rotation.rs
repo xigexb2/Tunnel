@@ -18,12 +18,12 @@ use uuid::Uuid;
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
-        .route("/api/v1/devices/{id}/rotation", get(inspect))
-        .route("/api/v1/devices/{id}/rotate", post(start))
-        .route("/api/v1/devices/{id}/rotation-policy", patch(policy))
-        .route("/api/v1/devices/{id}/revoke", post(revoke))
+        .route("/api/v1/clients/{id}/rotation", get(inspect))
+        .route("/api/v1/clients/{id}/rotate", post(start))
+        .route("/api/v1/clients/{id}/rotation-policy", patch(policy))
+        .route("/api/v1/clients/{id}/revoke", post(revoke))
         .route(
-            "/api/v1/devices/{id}/rotation/{operation}/actions",
+            "/api/v1/clients/{id}/rotation/{operation}/actions",
             post(action),
         )
 }

@@ -31,7 +31,7 @@ impl Database {
             "SELECT username,role FROM project_members WHERE project=? ORDER BY username LIMIT 128",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(project)
                 .fetch_all(pool)
                 .await?
@@ -59,9 +59,9 @@ impl Database {
             return Ok(false);
         }
         native_transaction!(&mut tx, connection, {
-            let previous: Option<String> = sqlx::query(
-                &self.sql("SELECT role FROM project_members WHERE project=? AND username=?"),
-            )
+            let previous: Option<String> = sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("SELECT role FROM project_members WHERE project=? AND username=?"),
+            ))
             .bind(project)
             .bind(member)
             .fetch_optional(&mut *connection)
@@ -74,9 +74,9 @@ impl Database {
             );
             match role {
                 None => {
-                    sqlx::query(
-                        &self.sql("DELETE FROM project_members WHERE project=? AND username=?"),
-                    )
+                    sqlx::query(sqlx::AssertSqlSafe(
+                        self.sql("DELETE FROM project_members WHERE project=? AND username=?"),
+                    ))
                     .bind(project)
                     .bind(member)
                     .execute(&mut *connection)
@@ -85,22 +85,22 @@ impl Database {
                 Some(role) => {
                     ensure!(matches!(role, "editor" | "viewer"), "成员角色无效");
                     if previous.is_none() {
-                        let count: i64 = sqlx::query_scalar(
-                            &self.native_count_sql("FROM project_members WHERE project=?"),
-                        )
+                        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(
+                            &*self.native_count_sql("FROM project_members WHERE project=?"),
+                        ))
                         .bind(project)
                         .fetch_one(&mut *connection)
                         .await?;
                         ensure!(count < MAX_MEMBERS, "项目成员数已达上限");
-                        let inserted = sqlx::query(&self.sql(
+                        let inserted = sqlx::query(sqlx::AssertSqlSafe(self.sql(
                             "INSERT INTO project_members(project,username,role) SELECT ?,username,? FROM accounts \
                              WHERE username=? AND role IN ('admin','maintainer','operator','viewer')",
-                        )).bind(project).bind(role).bind(member).execute(&mut *connection).await?;
+                        ))).bind(project).bind(role).bind(member).execute(&mut *connection).await?;
                         ensure!(inserted.rows_affected() == 1, "成员账号不存在");
                     } else {
-                        sqlx::query(&self.sql(
+                        sqlx::query(sqlx::AssertSqlSafe(self.sql(
                             "UPDATE project_members SET role=? WHERE project=? AND username=?",
-                        ))
+                        )))
                         .bind(role)
                         .bind(project)
                         .bind(member)
@@ -120,7 +120,7 @@ impl Database {
              WHERE project=? ORDER BY created_at DESC,id LIMIT 128",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(project)
                 .fetch_all(pool)
                 .await?
@@ -153,9 +153,9 @@ impl Database {
         }
         let (service, token) = native_transaction!(&mut tx, connection, {
             let count: i64 =
-                sqlx::query_scalar(&self.native_count_sql(
+                sqlx::query_scalar(sqlx::AssertSqlSafe(&*self.native_count_sql(
                     "FROM project_service_accounts WHERE project=? AND revoked=0",
-                ))
+                )))
                 .bind(project)
                 .fetch_one(&mut *connection)
                 .await?;
@@ -168,9 +168,9 @@ impl Database {
                 created_at: tunnel_pki::now(),
                 revoked: 0,
             };
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO project_service_accounts(id,project,name,role,digest,created_at,revoked) VALUES(?,?,?,?,?,?,0)",
-            )).bind(&service.id).bind(project).bind(name).bind(role)
+            ))).bind(&service.id).bind(project).bind(name).bind(role)
                 .bind(tunnel_pki::fingerprint(token.as_bytes())).bind(service.created_at)
                 .execute(&mut *connection).await?;
             (service, token)
@@ -190,9 +190,9 @@ impl Database {
             return Ok(false);
         }
         native_transaction!(&mut tx, connection, {
-            let exists = sqlx::query(
-                &self.sql("SELECT 1 FROM project_service_accounts WHERE project=? AND id=?"),
-            )
+            let exists = sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("SELECT 1 FROM project_service_accounts WHERE project=? AND id=?"),
+            ))
             .bind(project)
             .bind(id)
             .fetch_optional(&mut *connection)
@@ -201,9 +201,9 @@ impl Database {
             if !exists {
                 return Ok(false);
             }
-            sqlx::query(
-                &self.sql("UPDATE project_service_accounts SET revoked=1 WHERE project=? AND id=?"),
-            )
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "UPDATE project_service_accounts SET revoked=1 WHERE project=? AND id=?",
+            )))
             .bind(project)
             .bind(id)
             .execute(&mut *connection)
@@ -220,7 +220,7 @@ impl Database {
              WHERE s.digest=? AND s.revoked=0",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(digest)
                 .fetch_optional(pool)
                 .await?

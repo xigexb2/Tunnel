@@ -123,7 +123,7 @@ impl Database {
              ORDER BY member_order",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .fetch_all(pool)
@@ -138,7 +138,7 @@ impl Database {
     ) -> Result<Option<PublicHealthCheck>> {
         let statement = self.sql("SELECT config FROM native_route_health WHERE owner=? AND path=?");
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .fetch_optional(pool)
@@ -166,19 +166,21 @@ impl Database {
         let add = self.sql(
             "INSERT INTO native_route_backends(owner,path,member_order,provider,target) \
              SELECT r.owner,r.path,?,d.id,? FROM native_routes r \
-             JOIN device_owners o ON o.owner=r.owner AND o.device=? \
-             JOIN devices d ON d.id=o.device AND d.role='provider' \
+             JOIN client_owners o ON o.owner=r.owner AND o.client_id=? \
+             JOIN clients d ON d.id=o.client_id AND d.role='provider' \
              WHERE r.owner=? AND r.path=? AND r.kind=?",
         );
         let mut tx = self.begin_native_write().await?;
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql("DELETE FROM native_route_backends WHERE owner=? AND path=?"))
-                .bind(owner)
-                .bind(&mapping.path)
-                .execute(&mut *connection)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("DELETE FROM native_route_backends WHERE owner=? AND path=?"),
+            ))
+            .bind(owner)
+            .bind(&mapping.path)
+            .execute(&mut *connection)
+            .await?;
             for (index, backend) in backends.iter().enumerate() {
-                let inserted = sqlx::query(&add)
+                let inserted = sqlx::query(sqlx::AssertSqlSafe(&*add))
                     .bind((index + 1) as i64)
                     .bind(backend.target.to_string())
                     .bind(&backend.provider)
@@ -189,16 +191,18 @@ impl Database {
                     .await?;
                 ensure!(inserted.rows_affected() == 1, "请选择本账号的提供端");
             }
-            sqlx::query(&self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"))
-                .bind(owner)
-                .bind(&mapping.path)
-                .execute(&mut *connection)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"),
+            ))
+            .bind(owner)
+            .bind(&mapping.path)
+            .execute(&mut *connection)
+            .await?;
             if let Some(health) = health {
-                let inserted = sqlx::query(&self.sql(
+                let inserted = sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "INSERT INTO native_route_health(owner,path,config) \
                      SELECT owner,path,? FROM native_routes WHERE owner=? AND path=? AND kind='tcp'",
-                ))
+                )))
                 .bind(health)
                 .bind(owner)
                 .bind(&mapping.path)

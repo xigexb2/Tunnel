@@ -139,16 +139,17 @@ impl LoginIpBans {
     pub fn page(
         &self,
         ip: Option<IpAddr>,
+        keyword: Option<&str>,
         offset: usize,
         limit: usize,
     ) -> (Vec<LoginIpBan>, usize) {
         let entries = self.read();
         let now = now();
         if let Some(ip) = ip {
-            let entry = entries
-                .by_ip
-                .get(&ip.to_canonical())
-                .filter(|entry| entry.ban.expires_at > now);
+            let entry = entries.by_ip.get(&ip.to_canonical()).filter(|entry| {
+                entry.ban.expires_at > now
+                    && keyword.is_none_or(|value| ip.to_canonical().to_string().contains(value))
+            });
             let rows = entry
                 .into_iter()
                 .skip(offset)
@@ -156,6 +157,21 @@ impl LoginIpBans {
                 .map(|entry| entry.ban)
                 .collect();
             return (rows, usize::from(entry.is_some()));
+        }
+        if let Some(keyword) = keyword {
+            let mut rows = Vec::with_capacity(limit);
+            let mut total = 0;
+            for ban in entries
+                .active(now)
+                .rev()
+                .filter(|ban| ban.ip.to_string().contains(keyword))
+            {
+                if total >= offset && rows.len() < limit {
+                    rows.push(ban);
+                }
+                total += 1;
+            }
+            return (rows, total);
         }
         let expired = entries
             .by_expiry

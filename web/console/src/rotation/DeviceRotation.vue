@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
-import { api, ApiError, type Device } from '../api'
+import { api, ApiError, type Client } from '../api'
 import { credentialApi } from '../accounts/credential-api'
 import {
   brief, inProgress, lastSuccessfulRotation, newRequestId, operationPath, seconds, stateColor, stateLabel,
   type DeviceOperation, type DeviceRotation, type RotationAction,
 } from './api'
 
-const props = defineProps<{ devices: Device[]; initialDevice?: string; canConfigure: boolean }>()
+const props = defineProps<{ devices: Client[]; initialDevice?: string; canConfigure: boolean }>()
 const current = ref(props.initialDevice ?? props.devices[0]?.id)
 const info = ref<DeviceRotation>()
 const picked = computed(() => props.devices.find(device => device.id === current.value))
@@ -43,7 +43,7 @@ let timer: ReturnType<typeof setInterval> | undefined
 let activeRequest: AbortController | undefined
 let disposed = false
 
-const devicePath = (id: string) => '/devices/' + encodeURIComponent(id)
+const devicePath = (id: string) => '/clients/' + encodeURIComponent(id)
 
 async function load(showBusy = true) {
   const id = current.value

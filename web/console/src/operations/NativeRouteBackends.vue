@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, useId } from 'vue'
 import { message } from 'ant-design-vue'
-import { api, type Device, type Mapping } from '../api'
+import { api, type Client, type Mapping } from '../api'
 import type { PublicHealth, PublicHealthCheck } from '../ingress/public-api'
 
 type Backend = { provider: string; target: string }
@@ -14,7 +14,7 @@ type Backends = {
 }
 type BackendDraft = Backend & { key: number }
 
-const props = defineProps<{ mapping: Mapping; devices: Device[]; canConfigure: boolean }>()
+const props = defineProps<{ mapping: Mapping; devices: Client[]; canConfigure: boolean }>()
 const maxExtras = 7
 const endpoint = '/native-route-backends' + props.mapping.path.split('/').map(encodeURIComponent).join('/')
 const formId = useId()

@@ -69,7 +69,7 @@ impl Database {
              WHERE owner=? AND path=? ORDER BY visitor LIMIT 500",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(owner)
                 .bind(path)
                 .fetch_all(pool)
@@ -104,15 +104,15 @@ impl Database {
         );
         let mut tx = self.begin_native_write().await?;
         let eligible = native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "SELECT 1 FROM account_routes r \
-             JOIN device_owners o ON o.owner=r.owner \
-             JOIN devices d ON d.id=o.device AND d.role='visitor' \
+             JOIN client_owners o ON o.owner=r.owner \
+             JOIN clients d ON d.id=o.client_id AND d.role='visitor' \
              LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=d.id \
              WHERE r.owner=? AND r.path=? AND d.id=? AND r.kind IN ('stcp','sudp','xtcp') \
                AND COALESCE(a.enabled,1)=1 \
                AND NOT EXISTS(SELECT 1 FROM device_revocations v WHERE v.device=d.id)",
-            ))
+            )))
             .bind(owner)
             .bind(&input.target.path)
             .bind(&input.target.device)
@@ -132,7 +132,7 @@ impl Database {
                 starts_at=excluded.starts_at,expires_at=excluded.expires_at,revoked=0",
         });
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(owner)
                 .bind(&input.target.path)
                 .bind(&input.target.device)
@@ -151,7 +151,7 @@ impl Database {
             "UPDATE private_access_grants SET revoked=1 WHERE owner=? AND path=? AND visitor=? AND revoked=0",
         );
         native_write!(self, Lane::Management, connection, {
-            Ok(sqlx::query(&sql)
+            Ok(sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(owner)
                 .bind(&target.path)
                 .bind(&target.device)

@@ -15,9 +15,9 @@ impl Database {
     ) -> Result<()> {
         if count != 0 {
             native_transaction!(tx, connection, {
-                sqlx::query(
-                    &self.sql("UPDATE notification_alerts SET suppressed=suppressed+? WHERE id=?"),
-                )
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                    "UPDATE notification_alerts SET suppressed=suppressed+? WHERE id=?",
+                )))
                 .bind(count)
                 .bind(alert_id)
                 .execute(connection)
@@ -36,10 +36,10 @@ impl Database {
     ) -> Result<()> {
         // 保留正在发送的租约，由发送前校验和迟到结果围栏处理。
         let updated = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
             "UPDATE notification_deliveries SET status='suppressed',finished_at=?,result_code='alert_superseded'
              WHERE alert_id=? AND alert_revision<? AND status IN ('queued','retry_wait')",
-        ))
+        )))
         .bind(at)
         .bind(alert_id)
         .bind(revision)
@@ -94,12 +94,12 @@ impl Database {
             .at
             .saturating_sub(i64::from(policy.cooldown_secs));
         let recent: Option<i64> = native_transaction!(tx, connection, {
-            sqlx::query_scalar(&self.sql(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(
             "SELECT d.created_at FROM notification_deliveries d JOIN notification_alerts a ON a.id=d.alert_id AND a.owner=d.owner
              WHERE d.owner=? AND d.channel_id=? AND d.channel_revision=? AND d.source='fault'
                AND (d.attempts>0 OR d.status NOT IN ('suppressed','cancelled'))
                AND d.created_at>? AND a.rule_id=? AND a.rule_revision=? AND (?=0 OR d.alert_id=?) LIMIT 1",
-        ))
+        )))
         .bind(&channel.owner)
         .bind(&channel.id)
         .bind(channel.revision)

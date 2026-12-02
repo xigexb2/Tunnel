@@ -1,0 +1,158 @@
+//! 客户端注册表的分页查询和管理快照。
+
+use axum::{
+    Json,
+    extract::{Query, State as AppState},
+    http::{HeaderMap, StatusCode},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    sync::{Arc, atomic::Ordering},
+};
+use tunnel_authorization::Permission;
+use tunnel_session::{Control, State};
+use tunnel_storage::Client;
+
+use crate::{Api, ApiError, accounts::auth, failure};
+
+const DEFAULT_PAGE_SIZE: u32 = 10;
+const MAX_PAGE_SIZE: u32 = 100;
+const BATCH_SIZE: usize = 256;
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Filters {
+    keyword: String,
+    role: Option<String>,
+    status: Option<String>,
+    page: Option<u32>,
+    page_size: Option<u32>,
+}
+
+pub(crate) async fn list(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Query(filters): Query<Filters>,
+) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    let keyword = filters.keyword.trim();
+    let page = filters.page.unwrap_or(1);
+    let page_size = filters.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
+    if page == 0
+        || !(1..=MAX_PAGE_SIZE).contains(&page_size)
+        || keyword.chars().count() > 128
+        || filters
+            .role
+            .as_deref()
+            .is_some_and(|role| !matches!(role, "provider" | "visitor"))
+        || filters
+            .status
+            .as_deref()
+            .is_some_and(|status| !matches!(status, "online" | "offline"))
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "客户端列表筛选条件无效"));
+    }
+    let keyword = keyword.to_lowercase();
+    let skip = u64::from(page - 1) * u64::from(page_size);
+    let presence = presence(&state).await;
+    let mut total = 0_u64;
+    let mut cursor = (String::new(), String::new());
+    let mut selected = Vec::with_capacity(page_size as usize);
+    loop {
+        let batch = state
+            .db
+            .client_batch(&account.username, &cursor, BATCH_SIZE as i64)
+            .await
+            .map_err(failure)?;
+        let length = batch.len();
+        let Some(last) = batch.last() else { break };
+        cursor = (last.label.clone(), last.id.clone());
+        for client in batch {
+            let online = presence.contains(client.id.as_str());
+            if matches(
+                &client,
+                online,
+                &keyword,
+                filters.role.as_deref(),
+                filters.status.as_deref(),
+            ) {
+                if total >= skip && selected.len() < page_size as usize {
+                    selected.push((client, online));
+                }
+                total += 1;
+            }
+        }
+        if length < BATCH_SIZE {
+            break;
+        }
+    }
+    let controls = state.controls.lock().await;
+    let items: Vec<_> = selected
+        .into_iter()
+        .map(|(client, online)| describe(&client, online, controls.get(&client.id), &state))
+        .collect();
+    Ok(Json(
+        json!({"items": items, "total": total, "page": page, "page_size": page_size}),
+    ))
+}
+
+async fn presence(state: &State) -> HashSet<String> {
+    // 分批读取数据库时使用同一份在线状态，避免跨页计数口径变化。
+    state.controls.lock().await.keys().cloned().collect()
+}
+
+fn matches(
+    client: &Client,
+    online: bool,
+    keyword: &str,
+    role: Option<&str>,
+    status: Option<&str>,
+) -> bool {
+    role.is_none_or(|role| client.role == role)
+        && status.is_none_or(|status| online == (status == "online"))
+        && (keyword.is_empty()
+            || client.id.to_lowercase().contains(keyword)
+            || client.label.to_lowercase().contains(keyword))
+}
+
+pub(crate) async fn options(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    let rows = state.db.clients(&account.username).await.map_err(failure)?;
+    let controls = state.controls.lock().await;
+    let response: Vec<_> = rows
+        .into_iter()
+        .map(|client| {
+            let active = controls.get(&client.id);
+            describe(&client, active.is_some(), active, &state)
+        })
+        .collect();
+    Ok(Json(json!(response)))
+}
+
+fn describe(client: &Client, online: bool, active: Option<&Control>, state: &State) -> Value {
+    let relays = active.and_then(|control| control.relay_protocols);
+    json!({
+        "id": client.id,
+        "label": client.label,
+        "role": client.role,
+        "rotate": client.rotate != 0,
+        "online": online,
+        "certificate": active.map(|control| &control.certificate),
+        "peer_generation": active.map(|control| control.peer_generation),
+        "control_heartbeat_secs": active.and_then(|control| control.heartbeat_secs),
+        "profile": active.and_then(|control| control.profile.as_deref()),
+        "capabilities": active.map(|control| json!({
+            "udp_session": control.udp_session,
+            "proxy_protocol": control.proxy_protocol,
+            "p2p": control.p2p && state.p2p_enabled.load(Ordering::Relaxed),
+            "config_snapshot": control.snapshots.is_some(),
+        })),
+        "relay_protocols": relays.into_iter().flat_map(|protocols| protocols.iter())
+            .filter(|protocol| state.relay_protocols.contains(*protocol)).collect::<Vec<_>>(),
+        "default_relay_protocol": relays.map(|protocols| protocols.default_protocol())
+            .filter(|protocol| state.relay_protocols.contains(*protocol)),
+        "default_relay_compression": active.and_then(|control| control.relay_compression),
+    })
+}

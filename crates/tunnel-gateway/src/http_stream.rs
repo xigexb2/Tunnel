@@ -19,7 +19,7 @@ use tunnel_protocol::{
     managed_visitors::Kind,
 };
 use tunnel_session::{DeviceUse, State};
-use tunnel_storage::{self as store, Device};
+use tunnel_storage::{self as store, Client};
 use tunnel_transport::{
     self as wire, Io, Socket,
     http_stream::{
@@ -75,7 +75,7 @@ async fn serve_authorized(
     stream: Box<dyn Io>,
     state: Arc<State>,
     origin: &SessionOrigin<'_>,
-    device: Device,
+    device: Client,
     expires: i64,
 ) -> Result<()> {
     let mut connection = timeout(
@@ -154,7 +154,7 @@ fn remaining(expires: i64) -> Duration {
 async fn pair(
     connection: &mut HttpConnection,
     state: &State,
-    device: &Device,
+    device: &Client,
     origin: &SessionOrigin<'_>,
     mut expires: i64,
 ) -> Result<Option<Paired>> {
@@ -274,7 +274,7 @@ async fn pair(
     }))
 }
 
-async fn control_epoch(state: &State, device: &Device, origin: &SessionOrigin<'_>) -> Option<Uuid> {
+async fn control_epoch(state: &State, device: &Client, origin: &SessionOrigin<'_>) -> Option<Uuid> {
     state
         .controls
         .lock()
@@ -289,7 +289,7 @@ async fn control_epoch(state: &State, device: &Device, origin: &SessionOrigin<'_
 fn authorize(
     request: &Request<RecvStream>,
     path: &str,
-    device: &Device,
+    device: &Client,
     origin: &SessionOrigin<'_>,
 ) -> Result<i64, StatusCode> {
     if request.version() != Version::HTTP_2

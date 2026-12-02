@@ -87,6 +87,8 @@ pub struct ReportFilter<'a> {
     pub device: Option<&'a str>,
     pub dimension: ReportDimension,
     pub resource: Option<&'a str>,
+    /// 已转义的包含匹配模式，空值表示查询完整范围
+    pub keyword_pattern: Option<&'a str>,
     pub direct: bool,
     pub from: i64,
     pub until: i64,
@@ -110,7 +112,7 @@ impl Database {
         );
         macro_rules! exists {
             ($pool:expr) => {
-                sqlx::query_scalar::<_, i32>(&query)
+                sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(&*query))
                     .bind(owner)
                     .bind(device)
                     .bind(owner)
@@ -153,7 +155,7 @@ impl Database {
 fn report_query<'a, DB: sqlx::Database>(
     input: &ReportFilter<'a>,
     backend: crate::Backend,
-) -> QueryBuilder<'a, DB>
+) -> QueryBuilder<DB>
 where
     &'a str: Encode<'a, DB> + Type<DB>,
     i64: Encode<'a, DB> + Type<DB>,
@@ -213,6 +215,9 @@ where
         .push_bind(input.from)
         .push(" AND bucket<")
         .push_bind(input.until);
+    if let Some(pattern) = input.keyword_pattern {
+        append_keyword(&mut query, input, backend, pattern);
+    }
     if let Some(after) = &input.after {
         // 同一时间桶可能包含多个账号和设备，续页必须使用完整排序键
         query
@@ -247,6 +252,55 @@ where
         })
         .push_bind(i64::from(input.limit));
     query
+}
+
+fn append_keyword<'a, DB: sqlx::Database>(
+    query: &mut QueryBuilder<DB>,
+    input: &ReportFilter<'a>,
+    backend: crate::Backend,
+    pattern: &'a str,
+) where
+    &'a str: Encode<'a, DB> + Type<DB>,
+{
+    let from = if input.dimension.attributed().is_some() {
+        "flow_attributed_history"
+    } else if input.direct {
+        "h"
+    } else {
+        "flow_history"
+    };
+    let dimension_key = match input.dimension {
+        ReportDimension::Account => None,
+        ReportDimension::Device => Some("device"),
+        _ => Some("resource"),
+    };
+    let expression = |column: &str| match backend {
+        crate::Backend::Mysql => format!("LOWER(CONVERT({from}.{column} USING utf8mb4))"),
+        _ => format!("LOWER({from}.{column})"),
+    };
+    query
+        .push(" AND (")
+        .push(expression("owner"))
+        .push(" LIKE ")
+        .push_bind(pattern)
+        .push(" ESCAPE '!'");
+    if let Some(key) = dimension_key {
+        query
+            .push(" OR ")
+            .push(expression(key))
+            .push(" LIKE ")
+            .push_bind(pattern)
+            .push(" ESCAPE '!'");
+    }
+    // 名称只取当前仍归属于采集账号的客户端，历史标识始终可以搜索
+    if input.dimension == ReportDimension::Device {
+        query
+            .push(" OR EXISTS (SELECT 1 FROM clients d JOIN client_owners o ON o.client_id=d.id WHERE d.id=")
+            .push(format!("{from}.device AND o.owner={from}.owner AND LOWER(d.label) LIKE "))
+            .push_bind(pattern)
+            .push(" ESCAPE '!')");
+    }
+    query.push(")");
 }
 
 fn settle(rows: Vec<DirectReportRow>) -> Result<Vec<ReportRow>> {

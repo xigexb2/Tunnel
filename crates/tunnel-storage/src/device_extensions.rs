@@ -36,7 +36,7 @@ pub enum ExtensionUpdate {
     Missing,
 }
 
-const ROLE: &str = "SELECT d.role FROM devices d JOIN device_owners o ON o.device=d.id
+const ROLE: &str = "SELECT d.role FROM clients d JOIN client_owners o ON o.client_id=d.id
                    WHERE o.owner=? AND d.id=?";
 impl Database {
     pub async fn set_device_extensions(
@@ -49,7 +49,7 @@ impl Database {
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, device).await?;
         let role = native_transaction!(&mut tx, connection, {
-            let row = sqlx::query(&self.sql(ROLE))
+            let row = sqlx::query(sqlx::AssertSqlSafe(self.sql(ROLE)))
                 .bind(owner)
                 .bind(device)
                 .fetch_optional(connection)
@@ -64,9 +64,9 @@ impl Database {
         let json = serde_json::to_string(&config)?;
         ensure!(json.len() <= MAX_CONFIG_BYTES, "设备扩展超出上限");
         let stored: Option<(i64, i64, i64)> = native_transaction!(&mut tx, connection, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
             "SELECT revision,applied_revision,applied FROM device_runtime_extensions WHERE device=?",
-        ))
+        )))
         .bind(device)
         .fetch_optional(connection)
         .await?
@@ -92,9 +92,9 @@ impl Database {
                 .await?;
             }
             native_transaction!(&mut tx, connection, {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE device_runtime_extensions SET revision=?,profile=?,applied=0 WHERE device=?",
-            ))
+            )))
             .bind(revision)
             .bind(&json)
             .bind(device)
@@ -103,9 +103,9 @@ impl Database {
             });
         } else {
             native_transaction!(&mut tx, connection, {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO device_runtime_extensions (device,revision,profile) VALUES (?,?,?)",
-            ))
+            )))
             .bind(device)
             .bind(revision)
             .bind(&json)
@@ -137,9 +137,9 @@ impl Database {
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, device).await?;
         let updated = native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE device_runtime_extensions SET applied=0 WHERE device=? AND revision=?",
-            ))
+            )))
             .bind(device)
             .bind(revision)
             .execute(connection)
@@ -206,10 +206,10 @@ impl Database {
             return Ok(());
         };
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE device_runtime_extensions SET applied_revision=?,applied=?
              WHERE device=? AND revision=?",
-            ))
+            )))
             .bind(revision)
             .bind(i64::from(applied))
             .bind(device)
@@ -235,9 +235,9 @@ impl Database {
         revision: i64,
     ) -> Result<bool> {
         let current: Option<i64> = native_transaction!(tx, connection, {
-            sqlx::query_scalar(
-                &self.sql("SELECT revision FROM device_runtime_extensions WHERE device=?"),
-            )
+            sqlx::query_scalar(sqlx::AssertSqlSafe(
+                self.sql("SELECT revision FROM device_runtime_extensions WHERE device=?"),
+            ))
             .bind(device)
             .fetch_optional(connection)
             .await?

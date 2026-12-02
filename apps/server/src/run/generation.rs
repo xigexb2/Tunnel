@@ -136,9 +136,7 @@ pub(super) async fn run(
         .clone()
         .map(tunnel_notifications::NotificationWorker::load)
         .transpose()?;
-    let notification_templates = notification_worker
-        .as_ref()
-        .map(tunnel_notifications::NotificationWorker::templates);
+
     let rotation_authorization = admin::RotationAuthorization::load(rotation_auth_file).await?;
     let material_rotation = admin::MaterialRotation::load(
         Some((&pki_path, issuer.fingerprint(), root.as_str())),
@@ -222,7 +220,6 @@ pub(super) async fn run(
         )))
         .layer(axum::Extension(notification_cipher))
         .layer(axum::Extension(device_key_cipher))
-        .layer(axum::Extension(notification_templates))
         .layer(axum::Extension(rotation_authorization))
         .layer(axum::Extension(rotation.clone()))
         .layer(axum::Extension(public_endpoints.clone()))

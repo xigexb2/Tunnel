@@ -62,7 +62,7 @@ impl Database {
         };
         let statement = self.sql(sql);
         native_write!(self, Lane::Management, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&job.id)
                 .bind(&job.cron)
                 .bind(&job.timezone)
@@ -85,17 +85,19 @@ impl Database {
 
     pub async fn job(&self, id: &str) -> Result<Option<OperationJob>> {
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&self.sql("SELECT * FROM operation_jobs WHERE id=?"))
-                .bind(id)
-                .fetch_optional(pool)
-                .await?
+            sqlx::query_as(sqlx::AssertSqlSafe(
+                self.sql("SELECT * FROM operation_jobs WHERE id=?"),
+            ))
+            .bind(id)
+            .fetch_optional(pool)
+            .await?
         }))
     }
 
     pub async fn update_job(&self, job: &OperationJob) -> Result<bool> {
         let statement = self.sql("UPDATE operation_jobs SET cron=?,timezone=?,enabled=?,next_at=?,revision=revision+1 WHERE id=? AND revision=?");
         native_write!(self, Lane::Management, connection, {
-            let changed = sqlx::query(&statement)
+            let changed = sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&job.cron)
                 .bind(&job.timezone)
                 .bind(job.enabled)
@@ -118,14 +120,14 @@ impl Database {
         let mut tx = self.begin_native_traffic_write().await?;
         native_transaction!(&mut tx, connection, {
             if let Some(next) = next {
-                let changed = sqlx::query(&self.sql("UPDATE operation_jobs SET next_at=? WHERE id=? AND enabled=1 AND revision=? AND next_at=?"))
+                let changed = sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE operation_jobs SET next_at=? WHERE id=? AND enabled=1 AND revision=? AND next_at=?")))
                     .bind(next).bind(&job.id).bind(job.revision).bind(job.next_at)
                     .execute(&mut *connection).await?.rows_affected();
                 if changed == 0 {
                     return Ok(false);
                 }
             }
-            sqlx::query(&self.sql("INSERT INTO operation_job_runs(id,job_id,trigger_type,scheduled_at,started_at,finished_at,status,result_text) VALUES(?,?,?,?,?,?,?,?)"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO operation_job_runs(id,job_id,trigger_type,scheduled_at,started_at,finished_at,status,result_text) VALUES(?,?,?,?,?,?,?,?)")))
                 .bind(&run.id).bind(&run.job_id).bind(&run.trigger_type).bind(run.scheduled_at).bind(run.started_at)
                 .bind(run.finished_at).bind(&run.status).bind(&run.result_text).execute(connection).await?;
         });
@@ -185,9 +187,9 @@ impl Database {
         result_text: &str,
     ) -> Result<()> {
         let changed = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE operation_job_runs SET finished_at=?,status=?,result_text=? WHERE id=? AND job_id=? AND status='running'",
-            ))
+            )))
             .bind(finished_at)
             .bind(status)
             .bind(result_text)
@@ -205,11 +207,9 @@ impl Database {
 
     pub async fn job_runs(&self, limit: i64) -> Result<Vec<JobRun>> {
         Ok(native_read!(self, pool, {
-            sqlx::query_as(
-                &self.sql(
-                    "SELECT * FROM operation_job_runs ORDER BY started_at DESC,id DESC LIMIT ?",
-                ),
-            )
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
+                "SELECT * FROM operation_job_runs ORDER BY started_at DESC,id DESC LIMIT ?",
+            )))
             .bind(limit)
             .fetch_all(pool)
             .await?

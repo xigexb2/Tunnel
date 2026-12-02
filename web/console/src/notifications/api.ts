@@ -61,7 +61,7 @@ export const phaseLabels: Record<string, string> = {
   failed: '失败', uncertain: '结果需核对', suppressed: '已抑制', cancelled: '已取消',
   pending: '确认中', firing: '告警中', resolved: '已恢复', active: '告警中',
 }
-const deliverySources: Partial<Record<Delivery['source'], string>> = {
+export const deliverySources: Partial<Record<Delivery['source'], string>> = {
   fault: '故障', recovery: '恢复', manual: '手动重发',
 }
 export function deliveryEventLabel(delivery: Delivery) {
@@ -72,9 +72,10 @@ export function deliveryEventLabel(delivery: Delivery) {
 export const when = (seconds: number) => seconds > 0 ? new Date(seconds * 1000).toLocaleString('zh-CN') : '—'
 export const channels = () => api<{ enabled: boolean; channels: Channel[] }>('/notification-channels')
 export const rules = () => api<{ rules: Rule[] }>('/alert-rules')
-export const activity = () => Promise.all([
-  api<{ alerts: Alert[] }>('/alerts'), api<{ deliveries: Delivery[]; backlog: NotificationBacklog }>('/notification-deliveries?limit=100'),
-])
+export const alertInstances = () => api<{ alerts: Alert[] }>('/alerts')
+export type DeliveryPage = { deliveries: Delivery[]; backlog: NotificationBacklog; total: number; page: number; page_size: number }
+export const listDeliveries = (query: URLSearchParams, signal: AbortSignal) =>
+  api<DeliveryPage>('/notification-deliveries?' + query, 'GET', undefined, signal)
 export const enqueue = (path: string) => api<{ operation_id: string }>(path, 'POST')
 export const channelDetails = (id: string, signal: AbortSignal) =>
   api<ChannelDetails>('/notification-channels/' + encodeURIComponent(id), 'GET', undefined, signal)

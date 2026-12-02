@@ -31,9 +31,12 @@ pub(super) fn register(document: &mut Value) {
     paths["/port-resources/entries"] = json!({
         "get":Access::AdminRead.operation("listPortEntries","分页读取端口池条目",&[
             parameter("page","query",false,json!({"type":"integer","minimum":1,"default":1})),
-            parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":40})),
+            parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":10})),
             parameter("group_id","query",false,json!({"type":"string","maxLength":36})),
-            parameter("port","query",false,json!({"type":"string","pattern":"^[0-9]{0,5}$","description":"端口号码筛选"}))
+            parameter("port","query",false,json!({"type":"string","pattern":"^[0-9]{0,5}$","description":"端口号码筛选"})),
+            parameter("keyword","query",false,json!({"type":"string","maxLength":100,"description":"搜索端口号、端口组、状态或占用"})),
+            parameter("status","query",false,json!({"type":"string","enum":["enabled","disabled","group_disabled"]})),
+            parameter("occupation","query",false,json!({"type":"string","enum":["tcp","udp","free"]}))
         ],None,reference("PortResourcesPage")),
         "post":Access::AdminWrite.operation("addPortEntries","向指定端口组批量添加端口",&[],Some(object(
             &["group_id","ports"],json!({"group_id":uuid_schema(),"ports":batch})

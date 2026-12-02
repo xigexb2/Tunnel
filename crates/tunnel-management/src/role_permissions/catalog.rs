@@ -50,12 +50,20 @@ macro_rules! action {
 
 pub(super) const CATALOG: &[Capability] = &[
     page!(overview, "运行概览", "运行状态", Read),
-    page!(devices, "设备管理", "客户端", Read),
-    action!(devices.create, "注册设备", "客户端", Configure),
-    action!(devices.key, "查看设备 key", "客户端", Configure),
-    action!(devices.delete, "删除设备", "客户端", Configure),
-    action!(devices.configure, "配置设备", "客户端", Configure),
-    action!(devices.logs, "查看及导出设备日志", "客户端", Read),
+    page!(monitoring, "运维监控", "运行状态", Maintain),
+    action!(monitoring.logs, "查看系统日志", "运行状态", Maintain),
+    action!(
+        monitoring.manageLogs,
+        "配置及清理系统日志",
+        "运行状态",
+        Admin
+    ),
+    page!(clients, "列表", "客户端", Read),
+    action!(clients.create, "注册客户端", "客户端", Configure),
+    action!(clients.key, "查看客户端 key", "客户端", Configure),
+    action!(clients.delete, "删除客户端", "客户端", Configure),
+    action!(clients.configure, "配置客户端", "客户端", Configure),
+    action!(clients.logs, "查看及导出客户端日志", "客户端", Read),
     page!(visitors, "访问者", "客户端", Read),
     action!(visitors.manage, "配置访问者", "客户端", Configure),
     page!(rotation, "证书轮换", "资源", Read),

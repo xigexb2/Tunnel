@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Device } from '../api'
+import type { Client } from '../api'
 
 type Selection = 'inherit' | 'enabled' | 'disabled'
 
 const compression = defineModel<boolean | null | undefined>({ required: true })
 const props = defineProps<{
-  providers: Array<Pick<Device, 'online' | 'default_relay_compression'> | undefined>
+  providers: Array<Pick<Client, 'online' | 'default_relay_compression'> | undefined>
   disabled?: boolean
   id?: string
 }>()

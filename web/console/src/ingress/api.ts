@@ -47,10 +47,12 @@ export type SecurityGroup = SecurityDraft & { id: string; revision: string }
 export type SecurityResources = { groups: SecurityGroup[]; bindings: { path: string; group_id: string }[] }
 export type SecurityImpact = { paths: string[]; revision: string }
 
-export function getPorts(page: number, pageSize: number, port: string, groupId?: string) {
+export function getPorts(page: number, pageSize: number, filters: { keyword: string; group: string; status: string; occupation: string }) {
   const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
-  if (port) params.set('port', port)
-  if (groupId) params.set('group_id', groupId)
+  if (filters.keyword) params.set('keyword', filters.keyword)
+  if (filters.group) params.set('group_id', filters.group)
+  if (filters.status) params.set('status', filters.status)
+  if (filters.occupation) params.set('occupation', filters.occupation)
   return api<PortResources>(`/port-resources/entries?${params}`)
 }
 export const getSecurity = (signal?: AbortSignal) => api<SecurityResources>('/security-groups', 'GET', undefined, signal)

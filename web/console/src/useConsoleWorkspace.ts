@@ -1,6 +1,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { ApiError, api, type Device, type Mapping, type MappingConfigVersion, type MappingInput } from './api'
+import { ApiError, api, type Client, type Mapping, type MappingConfigVersion, type MappingInput } from './api'
 import { canMaintainPlatform, type DelegatedPlatformRole } from './accounts/platform-roles'
 import { credentialApi } from './accounts/credential-api'
 import { useLoginCaptcha } from './accounts/useLoginCaptcha'
@@ -26,18 +26,19 @@ export function useConsoleWorkspace() {
   const newAccount = reactive<{ username: string; password: string; role: DelegatedPlatformRole }>({
     username: '', password: '', role: 'operator',
   })
-  const filter = ref('')
-  const newDevice = reactive<{ label: string; role: Device['role'] }>({ label: '', role: 'provider' })
+  const createdClient = ref<Pick<Client, 'id' | 'label'>>()
+  const newDevice = reactive<{ label: string; role: Client['role'] }>({ label: '', role: 'provider' })
   const change = reactive({ current: '', password: '' })
   const isAdmin = computed(() => !state.project && state.account?.role === 'admin')
   const canMaintain = computed(() => !state.project && canMaintainPlatform(state.account?.role))
   const { panel, visiblePanels, configurationFilters, rotationDevice, selectPanel, navigate, resetLocation } = useConsoleNavigation({
     ready: () => state.phase === 'ready' && state.permissionsReady,
-    canOpen: panel => state.can('page.' + panel) && (panel !== 'securityManagement' || isAdmin.value),
+    canOpen: panel => state.can('page.' + panel) && (panel !== 'securityManagement' || isAdmin.value)
+      && (panel !== 'monitoring' || !state.project),
   })
   const titles = {
-    overview: '运行概览',
-    mappings: '穿透映射', devices: '设备管理', accounts: '账号与权限',
+    overview: '运行概览', monitoring: '运维监控',
+    mappings: '穿透映射', clients: '客户端列表', accounts: '账号与权限',
     visitors: '访问者', diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
     protocols: '协议目录',
     public: '公网域名与路由',
@@ -60,14 +61,14 @@ export function useConsoleWorkspace() {
     get: () => state.mappings.find(row => row.path === mappingDetailPath.value),
     set: (row: Mapping | undefined) => { mappingDetailPath.value = row?.path },
   })
-  const deviceBandwidth = ref<Device>()
-  const deviceAccess = ref<Device>()
-  const deviceExtensions = ref<Device>()
-  const deviceLog = ref<Device>()
+  const deviceBandwidth = ref<Client>()
+  const deviceAccess = ref<Client>()
+  const deviceExtensions = ref<Client>()
+  const deviceLog = ref<Client>()
   const runtimeDeviceId = ref<string>()
   const deviceRuntime = computed({
     get: () => state.devices.find(device => device.id === runtimeDeviceId.value),
-    set: (device: Device | undefined) => { runtimeDeviceId.value = device?.id },
+    set: (device: Client | undefined) => { runtimeDeviceId.value = device?.id },
   })
   watch([panel, () => state.account?.username, () => state.project], () => {
     dialog.value = null
@@ -79,6 +80,7 @@ export function useConsoleWorkspace() {
     deviceExtensions.value = undefined
     deviceLog.value = undefined
     deviceRuntime.value = undefined
+    createdClient.value = undefined
   })
   const detailMetrics = computed(() => mappingDetail.value
     ? state.status.route_metrics?.[mappingDetail.value.path]
@@ -101,7 +103,7 @@ export function useConsoleWorkspace() {
   const originalNativeMapping = ref<Mapping>()
   const canSubmitDialog = computed(() => {
     if (dialog.value === 'mapping') return state.can(editingMapping.value ? 'mappings.edit' : 'mappings.create')
-    if (dialog.value === 'device') return state.can('devices.create')
+    if (dialog.value === 'device') return state.can('clients.create')
     if (dialog.value === 'account') return state.can('accounts.manage')
     return dialog.value === 'password' || state.phase === 'change'
   })
@@ -123,10 +125,7 @@ export function useConsoleWorkspace() {
   function selectIngress(value: 'wss' | 'native') {
     if (value === 'native' && isPrivate(mapping.kind)) mapping.kind = 'tcp'
   }
-  const visibleMappings = computed(() => state.mappings.filter(row =>
-    [row.label, row.path, row.target, row.kind, row.port?.toString() ?? '']
-      .some(value => value.toLowerCase().includes(filter.value.trim().toLowerCase()))))
-  const options = (role: Device['role']) => state.devices.filter(device => device.role === role).map(device => ({ value: device.id, label: device.label }))
+  const options = (role: Client['role']) => state.devices.filter(device => device.role === role).map(device => ({ value: device.id, label: device.label }))
   const label = (id: string) => state.devices.find(device => device.id === id)?.label ?? id
   let pendingRefresh: Promise<void> | undefined
 
@@ -153,7 +152,6 @@ export function useConsoleWorkspace() {
     if (id === state.project) return
     dialog.value = null
     error.value = ''
-    filter.value = ''
     state.selectProject(id)
     await refresh(true).catch(report)
   }
@@ -182,7 +180,7 @@ export function useConsoleWorkspace() {
         },
         snapshot: snapshot => {
           if (state.phase !== 'ready' || state.project !== project || !state.canReadSnapshot) return
-          Object.assign(state, { ...snapshot, statusObservedAt: Date.now() })
+          Object.assign(state, { status: snapshot.status, devices: snapshot.clients, mappings: snapshot.mappings, statusObservedAt: Date.now() })
         },
       })
     },
@@ -271,17 +269,18 @@ export function useConsoleWorkspace() {
           const saved = await api<MappingConfigVersion>('/mappings', 'POST', payload)
           if (saved.config_state === 'pending' || saved.config_state === 'committed') {
             mappingDetailPath.value = payload.path
-            message.info('已保存映射，正在等待设备确认')
+            message.info('已保存映射，正在等待客户端确认')
           } else {
             message.success('映射已创建')
           }
         }
       } else if (dialog.value === 'device') {
         const label = newDevice.label.trim()
-        if (!label) throw new Error('请输入设备名称')
-        await api('/devices', 'POST', { label, role: newDevice.role })
+        if (!label) throw new Error('请输入客户端名称')
+        const { id } = await api<{ id: string }>('/clients', 'POST', { label, role: newDevice.role })
+        if (state.can('clients.key')) createdClient.value = { id, label }
         newDevice.label = ''
-        message.success('设备已注册')
+        message.success('客户端已注册')
       } else if (dialog.value === 'account') {
         await credentialApi('/accounts', 'POST', newAccount)
         Object.assign(newAccount, { username: '', password: '', role: 'operator' })
@@ -337,22 +336,22 @@ export function useConsoleWorkspace() {
         enabled: next, expected_revision: row.desired_revision ?? '0',
       })
       if (saved.config_state === 'pending' || saved.config_state === 'committed') {
-        message.info('等待设备确认后启用')
+        message.info('等待客户端确认后启用')
       }
       await refresh(true)
     })
   }
 
-  function openRotation(row: Device) {
+  function openRotation(row: Client) {
     navigate('rotation', { device: row.id })
   }
 
   return {
-    state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount, filter, ...loginCaptchaState,
-    newDevice, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
+    state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount, ...loginCaptchaState,
+    newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
     ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, deviceAccess, deviceExtensions, deviceLog, deviceRuntime, detailMetrics, native,
     ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
-    currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
+    currentNativePort, isPrivate, kindOptions, selectIngress,
     options, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
     openMapping, retryMapping, toggle, openRotation,
     mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,

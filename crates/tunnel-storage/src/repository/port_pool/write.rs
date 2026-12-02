@@ -75,7 +75,7 @@ impl Database {
             transaction,
             _external,
             async {
-                sqlx::query(&statement)
+                sqlx::query(sqlx::AssertSqlSafe(&*statement))
                     .bind(i64::from(required))
                     .execute(transaction)
                     .await?;
@@ -103,7 +103,7 @@ impl Database {
                 };
                 if let Some(group) = group {
                     let statement = self.sql(if external { LOCK_GROUP } else { GROUP });
-                    let exists = sqlx::query_scalar::<_, i64>(&statement)
+                    let exists = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*statement))
                         .bind(group)
                         .fetch_optional(&mut *transaction)
                         .await?
@@ -120,20 +120,21 @@ impl Database {
                     let port = i64::from(port);
                     match change {
                         PoolChange::Add(group) => {
-                            sqlx::query(&add)
+                            sqlx::query(sqlx::AssertSqlSafe(&*add))
                                 .bind(port)
                                 .bind(group)
                                 .execute(&mut *transaction)
                                 .await?;
                         }
                         PoolChange::Update { group, enabled } => {
-                            let exists = sqlx::query_scalar::<_, i64>(&port_lock)
-                                .bind(port)
-                                .fetch_optional(&mut *transaction)
-                                .await?
-                                .is_some();
+                            let exists =
+                                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*port_lock))
+                                    .bind(port)
+                                    .fetch_optional(&mut *transaction)
+                                    .await?
+                                    .is_some();
                             ensure!(exists, "部分端口不在端口池");
-                            sqlx::query(&update)
+                            sqlx::query(sqlx::AssertSqlSafe(&*update))
                                 .bind(group)
                                 .bind(enabled.map(i64::from))
                                 .bind(port)
@@ -141,13 +142,14 @@ impl Database {
                                 .await?;
                         }
                         PoolChange::Delete => {
-                            let occupied = sqlx::query_scalar::<_, i64>(&used)
-                                .bind(port)
-                                .fetch_optional(&mut *transaction)
-                                .await?
-                                .is_some();
+                            let occupied =
+                                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*used))
+                                    .bind(port)
+                                    .fetch_optional(&mut *transaction)
+                                    .await?
+                                    .is_some();
                             ensure!(!occupied, "请先删除或移走占用端口的映射");
-                            let removed = sqlx::query(&delete)
+                            let removed = sqlx::query(sqlx::AssertSqlSafe(&*delete))
                                 .bind(port)
                                 .execute(&mut *transaction)
                                 .await?;

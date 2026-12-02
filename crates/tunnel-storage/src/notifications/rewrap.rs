@@ -47,9 +47,9 @@ impl Database {
             ensure!(uuid::Uuid::parse_str(id).is_ok(), "通知密钥迁移游标无效");
         }
         let rows: Vec<NotificationChannel> = native_read!(self, pool, {
-            sqlx::query_as(
-                &self.sql("SELECT * FROM notification_channels WHERE id>? ORDER BY id LIMIT ?"),
-            )
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
+                "SELECT * FROM notification_channels WHERE id>? ORDER BY id LIMIT ?",
+            )))
             .bind(after_id.unwrap_or_default())
             .bind(limit)
             .fetch_all(pool)
@@ -75,9 +75,9 @@ impl Database {
             }
             // 原密文参与比较，避免两个迁移进程覆盖对方刚提交的密文
             let changed = native_write!(self, Lane::Management, connection, {
-                Ok(sqlx::query(&self.sql(
+                Ok(sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "UPDATE notification_channels SET sealed_config=? WHERE owner=? AND id=? AND revision=? AND sealed_config=?",
-                ))
+                )))
                 .bind(sealed).bind(row.owner).bind(row.id).bind(row.revision).bind(row.sealed_config)
                 .execute(connection)
                 .await?

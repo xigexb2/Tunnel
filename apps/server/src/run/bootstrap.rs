@@ -44,10 +44,18 @@ pub(super) struct BootstrapArgs {
     #[arg(
         long,
         env = "XIGEXB_MANAGED_PKI_SEED",
-        conflicts_with = "pki",
+        conflicts_with_all = ["pki", "managed_root_ca"],
         value_name = "DIR"
     )]
     managed_pki_seed: Option<PathBuf>,
+    /// 首次托管安装使用的部署根目录，包含 root.pem 和受保护的 root.key
+    #[arg(
+        long,
+        env = "TUNNEL_MANAGED_ROOT_CA",
+        conflicts_with = "pki",
+        value_name = "DIR"
+    )]
+    managed_root_ca: Option<PathBuf>,
     /// 外部隧道入口口令文件
     #[arg(long, requires = "pki", conflicts_with = "transport_token_ring_file")]
     transport_token_file: Option<PathBuf>,
@@ -95,7 +103,7 @@ impl BootstrapArgs {
             crate::device_key_secret::load(
                 data,
                 self.device_key_secret_file,
-                !database.has_device_keys().await?,
+                !database.has_client_keys().await?,
             )
             .await?,
         );
@@ -138,6 +146,7 @@ impl BootstrapArgs {
             );
             let path = data.join("managed");
             let seed_path = self.managed_pki_seed;
+            let root_path = self.managed_root_ca;
             let (directory, seed) = tokio::task::spawn_blocking(move || {
                 let expected = registered
                     .as_ref()
@@ -148,6 +157,7 @@ impl BootstrapArgs {
                         .as_ref()
                         .and_then(|binding| binding.material_digest.as_deref()),
                     seed_path.as_deref(),
+                    root_path.as_deref(),
                 )?;
                 Ok::<_, anyhow::Error>((directory, seed))
             })

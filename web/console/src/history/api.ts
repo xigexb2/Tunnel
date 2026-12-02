@@ -11,6 +11,7 @@ export type ReportQuery = {
   owner?: string
   device?: string
   resource?: string
+  keyword?: string
 }
 export type ReportRow = {
   owner: string
@@ -77,6 +78,7 @@ function reportParams(query: ReportQuery) {
   if (query.owner) params.set('owner', query.owner)
   if (query.device) params.set('device', query.device)
   if (query.resource) params.set('resource', query.resource)
+  if (query.keyword) params.set('keyword', query.keyword)
   return params
 }
 
@@ -136,8 +138,10 @@ function waitForExport(signal: AbortSignal) {
   })
 }
 
-export function auditPage(category: AuditCategory, cursor?: AuditCursor) {
-  const params = new URLSearchParams({ category })
+export function auditPage(category: AuditCategory, pageSize: number, keyword: string, codes: readonly string[], cursor?: AuditCursor) {
+  const params = new URLSearchParams({ category, page_size: String(pageSize) })
+  if (keyword) params.set('keyword', keyword)
+  if (codes.length) params.set('keyword_codes', codes.join(','))
   if (cursor) {
     params.set('before', String(cursor.before))
     params.set('cursor', cursor.cursor)

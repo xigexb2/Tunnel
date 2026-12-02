@@ -56,7 +56,7 @@ impl Database {
         let statement = format!("SELECT host,owner FROM public_domains WHERE host IN ({args})");
         let statement = self.adapt_sql(&statement);
         Ok(native_read!(self, pool, {
-            let mut query = sqlx::query_as(&statement);
+            let mut query = sqlx::query_as(sqlx::AssertSqlSafe(&*statement));
             for host in hosts {
                 query = query.bind(host);
             }
@@ -70,7 +70,7 @@ impl Database {
                 let statement = self.sql(
                     "SELECT host,owner FROM public_domains WHERE owner=? ORDER BY host LIMIT 500",
                 );
-                sqlx::query_as(&statement)
+                sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                     .bind(owner)
                     .fetch_all(pool)
                     .await?
@@ -90,12 +90,12 @@ impl Database {
             "INSERT INTO public_domains(host,owner) SELECT ?,username FROM accounts WHERE username=?",
         );
         let affected = native_transaction!(&mut tx, connection, {
-            let count: i64 = sqlx::query_scalar(&count_statement)
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(&*count_statement))
                 .bind(owner)
                 .fetch_one(&mut *connection)
                 .await?;
             ensure!(count < 500, "账号最多登记 500 个域名");
-            sqlx::query(&insert_statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*insert_statement))
                 .bind(&host)
                 .bind(owner)
                 .execute(connection)
@@ -115,7 +115,7 @@ impl Database {
         let host = normalize_public_domain(host)?;
         let statement = self.sql("DELETE FROM public_domains WHERE host=?");
         native_write!(self, Lane::Management, connection, {
-            Ok(sqlx::query(&statement)
+            Ok(sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(host)
                 .execute(connection)
                 .await?

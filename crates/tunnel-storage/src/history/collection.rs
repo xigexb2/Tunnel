@@ -58,7 +58,7 @@ impl Database {
         let journal_update = self.sql(ADVANCE_JOURNAL);
         let cutoff_query = Cutoffs::query(self.backend);
         native_traffic_transaction!(self, tx, Driver, {
-            let claimed = sqlx::query(&digest_claim)
+            let claimed = sqlx::query(sqlx::AssertSqlSafe(&*digest_claim))
                 .bind(&id)
                 .bind(&digest)
                 .bind(source.as_deref().unwrap_or_default())
@@ -67,7 +67,7 @@ impl Database {
                 .await?;
             if claimed.rows_affected() == 0 {
                 // 摘要与水位是 ASCII 文本。按字节解码，兼容 MySQL 的二进制排序规则。
-                let row = sqlx::query(&digest_query)
+                let row = sqlx::query(sqlx::AssertSqlSafe(&*digest_query))
                     .bind(&id)
                     .fetch_one(&mut **tx)
                     .await?;
@@ -75,7 +75,7 @@ impl Database {
                 ensure!(stored == digest, "流量批次编号重复且内容不同");
                 return Ok(());
             }
-            let claimed = sqlx::query(&batch_claim)
+            let claimed = sqlx::query(sqlx::AssertSqlSafe(&*batch_claim))
                 .bind(&id)
                 .bind(batch.at)
                 .execute(&mut **tx)
@@ -85,14 +85,14 @@ impl Database {
             }
             // 兼容旧日志的最后一个确认批次，摘要、时间桶和水位同事务提交。
             if let Some(source) = &source {
-                let updated = sqlx::query(&journal_update)
+                let updated = sqlx::query(sqlx::AssertSqlSafe(&*journal_update))
                     .bind(&id)
                     .bind(source)
                     .bind(&id)
                     .execute(&mut **tx)
                     .await?;
                 if updated.rows_affected() == 0 {
-                    let row = sqlx::query(&journal_query)
+                    let row = sqlx::query(sqlx::AssertSqlSafe(&*journal_query))
                         .bind(source)
                         .fetch_one(&mut **tx)
                         .await?;
@@ -144,7 +144,7 @@ fn history_rows<'a, DB: sqlx::Database>(
     rows: &'a [super::TrafficSample],
     buckets: &[(&'static str, i64)],
     conflict: &str,
-) -> QueryBuilder<'a, DB>
+) -> QueryBuilder<DB>
 where
     &'a str: Encode<'a, DB> + Type<DB>,
     i64: Encode<'a, DB> + Type<DB>,
@@ -175,7 +175,7 @@ fn attributed_rows<'a, DB: sqlx::Database>(
     rows: &'a [super::AttributedSample],
     buckets: &[(&'static str, i64)],
     conflict: &str,
-) -> QueryBuilder<'a, DB>
+) -> QueryBuilder<DB>
 where
     &'a str: Encode<'a, DB> + Type<DB>,
     i64: Encode<'a, DB> + Type<DB>,

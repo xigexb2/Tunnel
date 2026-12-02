@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Checkbox, Modal, Pagination, message } from 'ant-design-vue'
+import { Checkbox, Modal, message } from 'ant-design-vue'
 import { api, type Account } from '../api'
 import { getPorts, type PortGroup, type PortGroupDraft, type PortResources } from './api'
+import { useCompactContent } from '../layout/useCompactContent'
+import PortEntriesCards from './PortEntriesCards.vue'
+import PortGroupList from './PortGroupList.vue'
+import ListPagination from '../lists/ListPagination.vue'
 import { maxBatchPorts, parsePorts } from './ports-input'
 import { useConsole } from '../store'
 
 const props = defineProps<{ accounts: Account[]; nativeEnabled: boolean }>()
 const consoleState = useConsole()
+const compact = useCompactContent()
 const canManage = computed(() => consoleState.can('ports.manage'))
 const resources = ref<PortResources>()
 const busy = ref(false)
@@ -21,9 +26,15 @@ const batchText = ref('')
 const filter = ref('')
 const activeFilter = ref('')
 const filterGroup = ref('')
+const filterStatus = ref('')
+const occupation = ref('')
+const statuses = [
+  { value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }, { value: 'group_disabled', label: '组已停用' },
+]
+const occupations = [{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }, { value: 'free', label: '空闲' }]
 const page = ref(1)
 const selected = ref<number[]>([])
-const pageSize = ref(40)
+const pageSize = ref(10)
 const draft = reactive<PortGroupDraft>({ name: '', enabled: true, scope: 'global', assignee: '' })
 const scopeOptions = [
   { value: 'global', label: '所有账号' },
@@ -45,12 +56,18 @@ function explain(reason: unknown) {
   return reason instanceof Error ? reason.message : '操作失败，请重试'
 }
 
-async function refresh(nextPage = page.value, nextSize = pageSize.value, port = activeFilter.value, group = filterGroup.value) {
-  const result = await getPorts(nextPage, nextSize, port, group)
-  if (group !== filterGroup.value || port !== activeFilter.value) selected.value = []
+async function refresh(
+  nextPage = page.value, nextSize = pageSize.value, keyword = activeFilter.value, group = filterGroup.value,
+  status = filterStatus.value, occupied = occupation.value,
+) {
+  const result = await getPorts(nextPage, nextSize, { keyword, group, status, occupation: occupied })
+  if (group !== filterGroup.value || keyword !== activeFilter.value
+    || status !== filterStatus.value || occupied !== occupation.value) selected.value = []
   resources.value = result
-  activeFilter.value = port
+  activeFilter.value = keyword
   filterGroup.value = group
+  filterStatus.value = status
+  occupation.value = occupied
   page.value = result.page
   pageSize.value = result.page_size
 }
@@ -72,15 +89,23 @@ async function run(action: () => Promise<void>, dialog = false) {
 onMounted(() => void run(() => refresh()))
 
 function searchPorts(input: string) {
-  return run(async () => {
-    const port = input.trim()
-    if (!/^\d{0,5}$/.test(port)) throw new Error('请输入 1 至 5 位数字搜索端口')
-    await refresh(1, pageSize.value, port)
-  })
+  return run(() => refresh(1, pageSize.value, input.trim()))
 }
 
 function selectGroup(group: string | undefined) {
   return run(() => refresh(1, pageSize.value, activeFilter.value, group ?? ''))
+}
+
+function selectStatus(value: unknown) {
+  return run(() => refresh(1, pageSize.value, activeFilter.value, filterGroup.value, String(value ?? '')))
+}
+
+function selectOccupation(value: unknown) {
+  return run(() => refresh(1, pageSize.value, activeFilter.value, filterGroup.value, filterStatus.value, String(value ?? '')))
+}
+
+function changePage(next: number, size: number) {
+  return run(() => refresh(size === pageSize.value ? next : 1, size))
 }
 
 function openGroup(row?: PortGroup) {
@@ -246,12 +271,16 @@ function scopeLabel(row: PortGroup) {
       <p v-if="resources && !groupOptions.length" class="port-hint">请先新建端口组，再添加端口。</p>
       <p v-else-if="resources && !nativeEnabled" class="port-hint">服务端尚未启用原生端口入口。</p>
       <div class="resource-toolbar resource-filters">
-        <a-space wrap>
-          <a-input-search v-model:value="filter" aria-label="筛选端口号" placeholder="搜索端口号" inputmode="numeric"
-            :maxlength="5" :disabled="busy" allow-clear @search="searchPorts" />
-          <a-select :value="filterGroup || undefined" aria-label="筛选端口组" placeholder="全部端口组" style="min-width: 160px"
+        <div class="port-search">
+          <a-input-search v-model:value="filter" aria-label="搜索端口" placeholder="搜索端口号或端口组"
+            :maxlength="100" :disabled="busy" allow-clear @search="searchPorts" />
+          <a-select :value="filterGroup || undefined" aria-label="筛选端口组" placeholder="全部端口组"
             :options="groupOptions" :disabled="busy" allow-clear @change="selectGroup($event ? String($event) : undefined)" />
-        </a-space>
+          <a-select :value="filterStatus || undefined" aria-label="按状态筛选端口" placeholder="全部状态" :options="statuses"
+            :disabled="busy" allow-clear @change="selectStatus" />
+          <a-select :value="occupation || undefined" aria-label="按占用筛选端口" placeholder="全部占用" :options="occupations"
+            :disabled="busy" allow-clear @change="selectOccupation" />
+        </div>
         <a-space v-if="canManage && selected.length" wrap>
           <span>已选 {{ selected.length }} 个</span>
           <a-button size="small" :disabled="busy" @click="openBatch('move')">移动到组</a-button>
@@ -261,7 +290,10 @@ function scopeLabel(row: PortGroup) {
           <a-button size="small" type="link" :disabled="busy" @click="selected = []">清除选择</a-button>
         </a-space>
       </div>
-      <vxe-table :data="pageRows" :loading="busy" :row-config="{ keyField: 'port' }" empty-text="暂无匹配的端口">
+      <PortEntriesCards v-if="compact" :rows="pageRows" :busy="busy" :can-manage="canManage"
+        :selected="selectedSet" :page-selection="pageSelection" :all-selected="allPageSelected"
+        @select-port="selectPort" @select-page="selectPage" />
+      <vxe-table v-else :data="pageRows" :loading="busy" :row-config="{ keyField: 'port' }" empty-text="暂无匹配的端口">
         <vxe-column v-if="canManage" title="选择" width="66">
           <template #header>
             <Checkbox aria-label="选择当前页全部端口" :checked="allPageSelected" :disabled="busy || !pageRows.length"
@@ -291,34 +323,10 @@ function scopeLabel(row: PortGroup) {
           </template>
         </vxe-column>
       </vxe-table>
-      <Pagination v-if="resources && resources.total > 0" :current="page" class="resource-pages" :page-size="pageSize"
-        :total="resources.total" :disabled="busy" :show-total="total => `共 ${total} 个端口`" show-size-changer
-        :page-size-options="['20', '40', '60', '100']" size="small"
-        @change="(next, size) => run(() => refresh(size === pageSize ? next : 1, size))" />
+      <ListPagination :page="page" :page-size="pageSize" :total="resources?.total ?? 0" :disabled="busy" @change="changePage" />
     </section>
-    <section class="table-panel">
-      <div class="resource-toolbar">
-        <h2>端口组</h2>
-        <a-button v-if="canManage" :disabled="busy || !resources" @click="openGroup()">新建端口组</a-button>
-      </div>
-      <vxe-table :data="resources?.groups ?? []" :loading="busy" :row-config="{ keyField: 'id' }" empty-text="暂无端口组">
-        <vxe-column field="name" title="组名" min-width="140" />
-        <vxe-column title="授权目标" min-width="140">
-          <template #default="{ row }">{{ scopeLabel(row) }}</template>
-        </vxe-column>
-        <vxe-column title="状态" width="100">
-          <template #default="{ row }">
-            <a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
-          </template>
-        </vxe-column>
-        <vxe-column v-if="canManage" title="操作" width="140">
-          <template #default="{ row }">
-            <a-button size="small" type="link" :disabled="busy" @click="openGroup(row)">编辑</a-button>
-            <a-button size="small" type="link" danger :disabled="busy" @click="removeGroup(row)">删除</a-button>
-          </template>
-        </vxe-column>
-      </vxe-table>
-    </section>
+    <PortGroupList :rows="resources?.groups ?? []" :busy="busy" :ready="!!resources" :can-manage="canManage"
+      :scope-label="scopeLabel" @edit="openGroup" @remove="removeGroup" />
     <a-modal :open="canManage && groupDialog" :title="groupId ? '编辑端口组' : '新建端口组'" ok-text="保存" :confirm-loading="busy"
       :mask-closable="!busy" :closable="!busy" :cancel-button-props="{ disabled: busy }" @cancel="groupDialog = false" @ok="saveGroup">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
@@ -356,5 +364,9 @@ function scopeLabel(row: PortGroup) {
 .port-hint { color: var(--console-muted); }
 .resource-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .resource-toolbar h2 { margin: 0; font-size: 18px; font-weight: 650; }
-.resource-pages { margin-top: 12px; text-align: end; }
+.port-search { display: flex; flex-wrap: wrap; gap: 8px; min-inline-size: 0; }
+.port-search > * { flex: 1 1 160px; min-inline-size: 0; }
+@media (max-width: 767px) {
+  .port-search { inline-size: 100%; }
+}
 </style>

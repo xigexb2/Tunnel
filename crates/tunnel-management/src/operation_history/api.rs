@@ -41,11 +41,11 @@ pub(crate) fn routes() -> Router<Arc<State>> {
             get(super::configuration::history),
         )
         .route(
-            "/api/v1/devices/{device}/logs",
+            "/api/v1/clients/{client}/logs",
             get(super::device_logs::page),
         )
         .route(
-            "/api/v1/devices/{device}/logs.jsonl",
+            "/api/v1/clients/{client}/logs.jsonl",
             get(super::device_logs::download),
         )
         .route("/api/v1/jobs", get(jobs))
@@ -60,6 +60,9 @@ struct AuditQuery {
     category: String,
     before: Option<i64>,
     cursor: Option<Uuid>,
+    keyword: Option<String>,
+    keyword_codes: Option<String>,
+    page_size: Option<i64>,
 }
 
 async fn audit(
@@ -68,24 +71,48 @@ async fn audit(
     Query(query): Query<AuditQuery>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    let size = query.page_size.unwrap_or(10);
+    let keyword = query
+        .keyword
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
     if !matches!(
         query.category.as_str(),
         "login" | "connection" | "operation" | "notification"
     ) || query.before.is_some() != query.cursor.is_some()
+        || !(1..=100).contains(&size)
+        || keyword.is_some_and(|value| value.len() > 384)
     {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "无效的审计类别或游标"));
+        return Err(ApiError(StatusCode::BAD_REQUEST, "审计查询参数无效"));
     }
     let scope = (account.role != "admin").then_some(account.username.as_str());
     let cursor = query.cursor.map(|id| id.to_string());
     let before = query.before.zip(cursor.as_deref());
+    let codes = keyword_codes(query.keyword_codes.as_deref())?;
     let mut rows = state
         .db
-        .audit(&query.category, scope, before, 51)
+        .audit(&query.category, scope, before, keyword, &codes, size + 1)
         .await
         .map_err(failure)?;
-    let has_more = rows.len() > 50;
-    rows.truncate(50);
+    let has_more = rows.len() > size as usize;
+    rows.truncate(size as usize);
     Ok(Json(json!({"rows":rows, "has_more":has_more})))
+}
+
+pub(crate) fn keyword_codes(input: Option<&str>) -> Result<Vec<&str>, ApiError> {
+    let Some(input) = input.filter(|value| !value.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let valid = input.len() <= 4096
+        && input.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b',')
+        })
+        && input.split(',').count() <= 100;
+    if !valid {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "检索词编码无效"));
+    }
+    Ok(input.split(',').filter(|value| !value.is_empty()).collect())
 }
 
 async fn jobs(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {

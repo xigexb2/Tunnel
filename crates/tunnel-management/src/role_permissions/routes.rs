@@ -10,7 +10,7 @@ pub(super) const STATUS: &[&str] = &[
 ];
 pub(super) const DEVICES: &[&str] = &[
     "page.overview",
-    "page.devices",
+    "page.clients",
     "page.mappings",
     "page.public",
     "page.visitors",
@@ -34,6 +34,7 @@ pub(super) const MAPPINGS: &[&str] = &[
 
 pub(super) enum Required {
     Baseline,
+    Personal(&'static [&'static str]),
     Any(&'static [&'static str]),
     All(&'static [&'static str]),
     Snapshot,
@@ -42,7 +43,7 @@ pub(super) enum Required {
 }
 
 pub(super) fn required(template: &str, method: &Method) -> Required {
-    use Required::{All, Any, Baseline, ProjectOwner, Snapshot, Unknown};
+    use Required::{All, Any, Baseline, Personal, ProjectOwner, Snapshot, Unknown};
     let read = matches!(*method, Method::GET | Method::HEAD);
     let prefix = template.strip_prefix("/api/v1/").unwrap_or(template);
     match prefix {
@@ -57,6 +58,11 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "role-permissions"
         | "role-permissions/{role}" => Baseline,
         "status" => Any(STATUS),
+        "monitoring/runtime" if read => Personal(&["page.monitoring"]),
+        "system-logs" if read => Personal(&["monitoring.logs"]),
+        "system-logs" | "system-logs/settings" => {
+            Personal(&["monitoring.logs", "monitoring.manageLogs"])
+        }
         "events" => Snapshot,
         "projects" if read => Baseline,
         "projects" => Any(&["projects.create"]),
@@ -67,19 +73,20 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
             true => Any(&["page.accounts"]),
             false => Any(&["accounts.manage"]),
         },
-        "devices" if read => Any(DEVICES),
-        "devices" => Any(&["devices.create"]),
-        "devices/{id}/key" if *method == Method::POST => Any(&["devices.key"]),
-        "devices/{id}" if *method == Method::DELETE => Any(&["devices.delete"]),
-        "devices/{id}/access" | "devices/{id}/bandwidth" | "devices/{id}/runtime-extensions" => {
+        "clients/options" if read => Any(DEVICES),
+        "clients" if read => Any(&["page.clients"]),
+        "clients" => Any(&["clients.create"]),
+        "clients/{id}/key" if *method == Method::POST => Any(&["clients.key"]),
+        "clients/{id}" if *method == Method::DELETE => Any(&["clients.delete"]),
+        "clients/{id}/access" | "clients/{id}/bandwidth" | "clients/{id}/runtime-extensions" => {
             match read {
-                true => Any(&["page.devices"]),
-                false => Any(&["devices.configure"]),
+                true => Any(&["page.clients"]),
+                false => Any(&["clients.configure"]),
             }
         }
-        "devices/{device}/logs"
-        | "devices/{device}/logs.jsonl"
-        | "devices/{device}/logs/events" => Any(&["devices.logs"]),
+        "clients/{client}/logs"
+        | "clients/{client}/logs.jsonl"
+        | "clients/{client}/logs/events" => Any(&["clients.logs"]),
         "mappings" if read => Any(MAPPINGS),
         "mappings" => Any(&["mappings.create"]),
         "mappings/{*path}" if *method == Method::DELETE => Any(&["mappings.delete"]),
@@ -147,6 +154,11 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         {
             Any(&["page.notifications"])
         }
+        "notification-channels/{id}/templates"
+        | "notification-channels/{id}/templates/{event_type}/{phase}"
+        | "notification-channels/{id}/templates/{event_type}/{phase}/preview" => {
+            All(&["page.notifications", "notifications.manage"])
+        }
         "notification-channels"
         | "notification-channels/{id}"
         | "notification-channels/{id}/test"
@@ -154,6 +166,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "alert-rules/{id}"
         | "alert-rules/preview"
         | "notification-deliveries/{id}/retry" => Any(&["notifications.manage"]),
+        "operations/alert-events" if read => Required::Personal(&["page.monitoring"]),
         "history/traffic" => Any(&["page.traffic"]),
         "history/traffic.csv"
         | "history/traffic/exports"
@@ -163,7 +176,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "history/configuration" => Any(&["page.configurationHistory"]),
         "jobs" | "jobs/runs" => Any(&["page.jobs"]),
         "jobs/preview" | "jobs/{id}" | "jobs/{id}/run" => Any(&["jobs.manage"]),
-        "devices/{id}/rotation"
+        "clients/{id}/rotation"
         | "rotation-capabilities"
         | "gateway-rotation/{id}"
         | "rotation-operations/{id}" => Any(&["page.rotation"]),
@@ -176,10 +189,10 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "material-rotation"
         | "material-rotation/{id}/actions"
         | "public-certificate"
-        | "devices/{id}/rotate"
-        | "devices/{id}/rotation-policy"
-        | "devices/{id}/revoke"
-        | "devices/{id}/rotation/{operation}/actions"
+        | "clients/{id}/rotate"
+        | "clients/{id}/rotation-policy"
+        | "clients/{id}/revoke"
+        | "clients/{id}/rotation/{operation}/actions"
         | "rotation-operations"
         | "rotation-operations/{id}/actions"
         | "rotation-policies/{resource}" => Any(&["rotation.manage"]),

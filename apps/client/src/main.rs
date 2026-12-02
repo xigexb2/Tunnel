@@ -39,12 +39,12 @@ struct Cli {
     root: Option<PathBuf>,
     #[arg(long)]
     identity: Option<PathBuf>,
-    /// 设备 key 文件
-    #[arg(long)]
-    device_key_file: Option<PathBuf>,
-    /// 独立的设备 key 签发地址，默认使用 WSS 控制地址
-    #[arg(long)]
-    device_key_endpoint: Option<String>,
+    /// 客户端 key 文件
+    #[arg(long, alias = "device-key-file")]
+    client_key_file: Option<PathBuf>,
+    /// 独立的客户端 key 签发地址，默认使用 WSS 控制地址
+    #[arg(long, alias = "device-key-endpoint")]
+    client_key_endpoint: Option<String>,
     /// 为出站服务器连接绑定指定的本地源 IP
     #[arg(long)]
     source_ip: Option<IpAddr>,
@@ -185,18 +185,18 @@ impl Cli {
     }
 
     async fn device_config(&self) -> Result<identity::Config> {
-        let (Some(endpoint), Some(root), Some(device_key_file)) =
-            (&self.endpoint, &self.root, &self.device_key_file)
+        let (Some(endpoint), Some(root), Some(client_key_file)) =
+            (&self.endpoint, &self.root, &self.client_key_file)
         else {
-            anyhow::bail!("请设置控制地址、CA 证书和设备 key 文件");
+            anyhow::bail!("请设置服务端地址、根 CA 证书和客户端 key 文件");
         };
         endpoints::validate_endpoint(endpoint, false)?;
-        let device_key_endpoint = self.device_key_endpoint.as_ref().unwrap_or(endpoint);
-        endpoints::validate_device_key_endpoint(device_key_endpoint)?;
+        let client_key_endpoint = self.client_key_endpoint.as_ref().unwrap_or(endpoint);
+        endpoints::validate_client_key_endpoint(client_key_endpoint)?;
         Ok(identity::Config {
             endpoint: endpoint.clone(),
-            device_key_endpoint: device_key_endpoint.clone(),
-            device_key_file: device_key_file.clone(),
+            client_key_endpoint: client_key_endpoint.clone(),
+            client_key_file: client_key_file.clone(),
             root: tokio::fs::read_to_string(root).await?,
             directory: self.identity_directory(),
             dial: dial_args::load(self).await?,

@@ -43,7 +43,7 @@ impl Database {
         );
         let mut routes = Vec::new();
         native_read!(self, pool, {
-            let mut rows = sqlx::query(&sql)
+            let mut rows = sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(owner)
                 .bind(device)
                 .bind(i64::from(!draining.is_empty()))

@@ -1,4 +1,5 @@
 import type { ConfigurationKind, ConfigurationPhase } from './api'
+import { matchesKeyword } from '../../lists/useListPage'
 
 const kinds: Record<ConfigurationKind, string> = {
   mapping: '映射', visitor: '访问授权', device_runtime: '设备扩展配置', native_group: '原生负载组', public_route: '公网路由',
@@ -52,3 +53,13 @@ function label(catalog: Record<string, string>, value: string | null) {
 
 export const configurationAction = (action: string) => label(actions, action)
 export const configurationResult = (result: string | null) => label(results, result)
+
+export function configurationKeywordCodes(keyword?: string) {
+  if (!keyword?.trim()) return ''
+  return [...new Set([
+    ...configurationKinds.map(({ value, label }) => [value, label]),
+    ...configurationPhases.map(({ value, label }) => [value, label]),
+    ...Object.entries(actions),
+    ...Object.entries(results),
+  ].filter(([, label]) => matchesKeyword(keyword, label)).map(([code]) => code))].join(',')
+}

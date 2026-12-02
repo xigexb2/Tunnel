@@ -7,6 +7,12 @@ pub(super) fn register(document: &mut Value, write: &Value) {
     let address = json!({"type":"string","description":"IPv4 或 IPv6 地址"});
     let ip = parameter("ip", "path", true, address.clone());
     let filter = parameter("ip", "query", false, address.clone());
+    let keyword = parameter(
+        "keyword",
+        "query",
+        false,
+        json!({"type":"string","maxLength":256,"description":"按显示的 IP 地址检索，失败记录也可检索失败次数"}),
+    );
     let page = parameter(
         "page",
         "query",
@@ -17,7 +23,7 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         "page_size",
         "query",
         false,
-        json!({"type":"integer","minimum":1,"maximum":100,"default":20}),
+        json!({"type":"integer","minimum":1,"maximum":100,"default":10}),
     );
     let ok = object(&["ok"], json!({"ok":{"type":"boolean"}}));
     let duration = json!({"type":"integer","minimum":60,"maximum":31536000});
@@ -27,14 +33,14 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         "patch":admin("updateLoginSecurityPolicy", "按版本更新登录安全策略", &[write], Some(reference("LoginSecurityPolicyUpdate")), reference("LoginSecurityPolicy"))
     });
     active["/login-security/attempts"] = json!({
-        "get":admin("getLoginSecurityAttempts", "查询有效的 IP 登录失败记录", &[&filter,&page,&page_size], None, paginated("LoginFailureSnapshot")),
+        "get":admin("getLoginSecurityAttempts", "查询有效的 IP 登录失败记录", &[&filter,&keyword,&page,&page_size], None, paginated("LoginFailureSnapshot")),
         "delete":admin("clearLoginSecurityAttempts", "清除全部 IP 登录失败记录", &[write], None, ok.clone())
     });
     active["/login-security/attempts/{ip}"] = json!({
         "delete":admin("clearLoginSecurityAttempt", "清除指定 IP 的登录失败记录", &[write,&ip], None, ok.clone())
     });
     active["/login-security/bans"] = json!({
-        "get":admin("getLoginSecurityBans", "查询有效的管理入口 IP 封禁", &[&filter,&page,&page_size], None, paginated("LoginIpBan")),
+        "get":admin("getLoginSecurityBans", "查询有效的管理入口 IP 封禁", &[&filter,&keyword,&page,&page_size], None, paginated("LoginIpBan")),
         "delete":admin("clearLoginSecurityBans", "解除全部管理入口 IP 封禁", &[write], None, ok.clone())
     });
     active["/login-security/bans/{ip}"] = json!({

@@ -117,13 +117,24 @@ onUnmounted(() => request.abort())
 <style scoped>
 .policy-panel { display: grid; gap: 12px; }
 .policy-panel form { display: grid; gap: 16px; }
-fieldset { min-inline-size: 0; padding: 0; border: 0; }
-fieldset + fieldset { padding-block-start: 14px; border-block-start: 1px solid var(--console-border); }
-legend { float: inline-start; width: 100%; margin-block-end: 10px; color: var(--console-text); font-size: 16px; font-weight: 650; }
+fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--console-border);
+  border-radius: 10px;
+}
+legend { float: none; width: auto; margin: 0; padding-inline: 4px; color: var(--console-text); font-size: 16px; font-weight: 650; }
 .policy-fields { display: grid; clear: both; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px 16px; }
 .policy-fields :deep(.ant-form-item) { margin-block-end: 0; }
 .policy-fields :deep(.ant-input-number) { width: 100%; }
 .password-options, .policy-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .password-options { margin-block-start: 12px; }
 .password-options :deep(.ant-checkbox-wrapper) { margin-inline-start: 0; }
+@media (max-width: 580px) {
+  fieldset { padding: 12px; }
+  .password-options { gap: 0 12px; }
+  .password-options :deep(.ant-checkbox-wrapper) { min-block-size: 36px; align-items: center; }
+  .policy-actions > button { flex: 1; }
+}
 </style>

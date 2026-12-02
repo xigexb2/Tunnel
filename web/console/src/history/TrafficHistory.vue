@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
-import type { Account, Device } from '../api'
+import type { Account, Client } from '../api'
+import TrafficReportCards from './TrafficReportCards.vue'
+import { useCompactContent } from '../layout/useCompactContent'
+import ListCursorPagination from '../lists/ListCursorPagination.vue'
+import { listPageSizes } from '../lists/useListPage'
 import { dateTime, exportReport, loadReport, type Period, type Report, type ReportQuery, type ReportRow } from './api'
 import { useConsole } from '../store'
 
-const props = defineProps<{ accounts: Account[]; devices: Device[]; account: Account }>()
+const props = defineProps<{ accounts: Account[]; devices: Client[]; account: Account }>()
 const consoleState = useConsole()
+const compact = useCompactContent()
 const canExport = computed(() => consoleState.can('traffic.export'))
 const shanghaiDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' })
 const now = Date.now()
@@ -18,6 +23,7 @@ const filters = reactive({
   owner: undefined as string | undefined,
   device: undefined as string | undefined,
   resource: '',
+  keyword: '',
   from: shanghaiDate.format(now - 6 * day),
   until: shanghaiDate.format(now),
 })
@@ -55,7 +61,7 @@ const loading = ref(false)
 const downloading = ref(false)
 const error = ref('')
 const pageIndex = ref(0)
-const pageSize = 40
+const pageSize = ref<number>(listPageSizes[0])
 let cursors: string[] = []
 const lifetime = new AbortController()
 let downloadRequest: AbortController | undefined
@@ -109,6 +115,7 @@ function query(): ReportQuery {
     owner: filters.owner,
     device: showDevices.value ? filters.device : undefined,
     resource: resourceFilter.value ? filters.resource.trim() || undefined : undefined,
+    keyword: filters.keyword.trim() || undefined,
     from,
     until,
   }
@@ -123,17 +130,18 @@ async function load() {
   }
 }
 
-async function showPage(submitted: ReportQuery, index: number, cursor?: string, reset = false) {
+async function showPage(submitted: ReportQuery, index: number, cursor?: string, reset = false, size = pageSize.value) {
   error.value = ''
   loading.value = true
   try {
-    const result = await loadReport(submitted, pageSize, cursor, lifetime.signal)
+    const result = await loadReport(submitted, size, cursor, lifetime.signal)
     if (lifetime.signal.aborted) return
     if (reset) cursors = []
     else if (index > 0 && cursor) cursors[index - 1] = cursor
     report.value = result
     lastQuery.value = submitted
     pageIndex.value = index
+    pageSize.value = size
   } catch (reason) {
     if (!lifetime.signal.aborted) error.value = reason instanceof Error ? reason.message : '报表查询失败'
   } finally {
@@ -148,6 +156,11 @@ function changePage(direction: -1 | 1) {
   const cursor = direction === 1 ? nextCursor.value : cursors[index - 1]
   if (index > 0 && !cursor) return
   return showPage(lastQuery.value, index, cursor ?? undefined)
+}
+
+function resize(size: number) {
+  if (!lastQuery.value || filtersChanged.value || loading.value || downloading.value) return
+  return showPage(lastQuery.value, 0, undefined, true, size)
 }
 
 async function download() {
@@ -186,6 +199,10 @@ onUnmounted(() => {
   <section class="table-panel" :aria-busy="loading">
     <a-alert v-if="error" :message="error" show-icon type="error" />
     <a-form :model="filters" class="filters" layout="vertical" @finish="load">
+      <a-form-item label="关键词">
+        <a-input v-model:value="filters.keyword" aria-label="搜索流量记录" placeholder="账号、客户端、资源"
+          :maxlength="128" allow-clear />
+      </a-form-item>
       <a-form-item label="统计维度">
         <a-select v-model:value="filters.dimension" aria-label="统计维度" :options="dimensions" />
       </a-form-item>
@@ -222,7 +239,7 @@ onUnmounted(() => {
       </div>
     </a-form>
     <p v-if="report" class="summary" role="status">
-      第 {{ pageIndex + 1 }} 页 · 本页 {{ rows.length }} 条 · 时区 {{ report.timezone }}
+      时区 {{ report.timezone }}
       <template v-if="lastQuery?.period === 'month'"> · 按日期范围覆盖的整月统计</template>
     </p>
     <p v-if="collection" class="summary" role="status">
@@ -239,7 +256,12 @@ onUnmounted(() => {
       show-icon
     />
     <a-alert v-if="attributeReport" message="新增维度仅显示升级后采集的中继流量。" type="info" show-icon />
-    <vxe-table v-if="report || loading" :data="rows" :loading="loading" stripe empty-text="当前范围暂无流量记录">
+    <a-spin v-if="compact && (report || loading)" :spinning="loading">
+      <TrafficReportCards :rows="rows" :device-labels="deviceLabels" :show-device="lastQuery?.dimension === 'device'"
+        :resource-label="attributeReport?.label" :timezone="report?.timezone" :direct="directReport"
+        :format-count="formatCount" :reporting-label="reportingLabel" />
+    </a-spin>
+    <vxe-table v-else-if="report || loading" :data="rows" :loading="loading" stripe empty-text="当前范围暂无流量记录">
       <vxe-column title="时间桶起点" min-width="180">
         <template #default="{ row }">{{ dateTime(row.bucket, report?.timezone) }}</template>
       </vxe-column>
@@ -259,20 +281,21 @@ onUnmounted(() => {
       <vxe-column v-if="!directReport" title="上行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_up) }}</template></vxe-column>
       <vxe-column v-if="!directReport" title="下行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_down) }}</template></vxe-column>
     </vxe-table>
-    <nav v-if="pageIndex > 0 || nextCursor" class="report-pages" aria-label="流量报表分页">
-      <a-space>
-        <a-button :disabled="pageIndex === 0 || filtersChanged || loading || downloading" @click="changePage(-1)">上一页</a-button>
-        <a-button :disabled="!nextCursor || filtersChanged || loading || downloading" @click="changePage(1)">下一页</a-button>
-      </a-space>
-    </nav>
+    <ListCursorPagination v-if="report" :page="pageIndex + 1" :page-size="pageSize" :count="rows.length"
+      :has-next="Boolean(nextCursor)" :disabled="filtersChanged || loading || downloading"
+      @move="changePage" @resize="resize" />
   </section>
 </template>
 
 <style scoped>
-.filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 0 12px; align-items: end; }
+.filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr)); gap: 0 12px; align-items: end; }
+.filters > * { min-inline-size: 0; }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; grid-column: span 2; }
 .summary { color: var(--console-muted); margin: 0 0 10px; }
 .ant-alert { margin-bottom: 12px; }
-.report-pages { display: flex; justify-content: flex-end; margin-top: 12px; }
-@media (max-width: 500px) { .buttons { grid-column: 1 / -1; margin-bottom: 12px; } }
+@media (max-width: 500px) {
+  .filters .ant-form-item { margin-block-end: 12px; }
+  .buttons { grid-column: 1 / -1; margin-bottom: 12px; }
+  .buttons .ant-btn { min-block-size: 40px; }
+}
 </style>

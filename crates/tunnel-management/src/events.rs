@@ -2,7 +2,7 @@
 
 mod device_logs;
 
-use crate::{ApiError, ClientIp, LoginIpBans, accounts::auth, devices, mappings, status};
+use crate::{ApiError, ClientIp, LoginIpBans, accounts::auth, client_registry, mappings, status};
 use axum::{
     Extension, Router,
     extract::State as AppState,
@@ -110,7 +110,7 @@ impl Limits {
 #[derive(Serialize)]
 struct Snapshot {
     status: Value,
-    devices: Value,
+    clients: Value,
     mappings: Value,
 }
 
@@ -151,13 +151,13 @@ impl ConsoleStream {
         {
             return Ok(data.clone());
         }
-        let (status, devices, mappings) = tokio::try_join!(
+        let (status, clients, mappings) = tokio::try_join!(
             status(
                 AppState(self.state.clone()),
                 Extension(self.native.clone()),
                 self.headers.clone()
             ),
-            devices(AppState(self.state.clone()), self.headers.clone()),
+            client_registry::options(AppState(self.state.clone()), self.headers.clone()),
             mappings(
                 AppState(self.state.clone()),
                 Extension(self.native.clone()),
@@ -166,7 +166,7 @@ impl ConsoleStream {
         )?;
         let snapshot = Snapshot {
             status: status.0,
-            devices: devices.0,
+            clients: clients.0,
             mappings: mappings.0,
         };
         let encoded = serde_json::to_string(&snapshot).map_err(crate::failure)?;
@@ -237,7 +237,7 @@ pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/events", get(events))
         .route(
-            "/api/v1/devices/{device}/logs/events",
+            "/api/v1/clients/{client}/logs/events",
             get(device_logs::events),
         )
         .layer(Extension(Arc::new(limits)))

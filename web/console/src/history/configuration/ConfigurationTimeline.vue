@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import { Pagination } from 'ant-design-vue'
+import ListPagination from '../../lists/ListPagination.vue'
+import { listPageSizes } from '../../lists/useListPage'
 import { dateTime } from '../api'
 import { loadConfigurationHistory, type ConfigurationEvent, type ConfigurationPage } from './api'
 import { configurationAction, configurationKind, configurationPhase, configurationResult } from './labels'
@@ -12,14 +13,14 @@ const error = ref('')
 const loading = ref(false)
 let pending: AbortController | undefined
 
-async function load(page = 1) {
+async function load(page = 1, size = response.value?.page_size ?? listPageSizes[0]) {
   pending?.abort()
   const request = new AbortController()
   pending = request
   loading.value = true
   error.value = ''
   try {
-    const data = await loadConfigurationHistory({ operation_id: props.event.operation_id }, page, 20, request.signal)
+    const data = await loadConfigurationHistory({ operation_id: props.event.operation_id }, page, size, request.signal)
     if (!request.signal.aborted) response.value = data
   } catch (reason) {
     if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '读取操作时间线失败'
@@ -55,8 +56,7 @@ onUnmounted(() => pending?.abort())
     </a-spin>
     <div class="timeline-footer">
       <a-button size="small" :loading="loading" @click="load(response?.page)">刷新</a-button>
-      <Pagination v-if="response && response.total > response.page_size" size="small" :current="response.page"
-        :page-size="response.page_size" :total="response.total" :show-size-changer="false" :disabled="loading" @change="load" />
+      <ListPagination v-if="response" :page="response.page" :page-size="response.page_size" :total="response.total" @change="load" />
     </div>
   </a-modal>
 </template>

@@ -62,7 +62,7 @@ impl Database {
     pub async fn device_bandwidth(&self, device: &str) -> Result<DeviceBandwidthLimits> {
         let statement = self.sql("SELECT policy FROM device_bandwidth WHERE device=?");
         let policy = native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(device)
                 .fetch_optional(pool)
                 .await?
@@ -81,7 +81,7 @@ impl Database {
         if limits == DeviceBandwidthLimits::default() {
             let statement = self.sql("DELETE FROM device_bandwidth WHERE device=?");
             return native_write!(self, Lane::Management, connection, {
-                sqlx::query(&statement)
+                sqlx::query(sqlx::AssertSqlSafe(&*statement))
                     .bind(device)
                     .execute(connection)
                     .await?;
@@ -101,7 +101,7 @@ impl Database {
         let statement = self.sql(query);
         let policy = serde_json::to_string(&limits)?;
         native_write!(self, Lane::Management, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(device)
                 .bind(&policy)
                 .execute(connection)
@@ -119,7 +119,7 @@ impl Database {
             "SELECT device,policy FROM device_bandwidth WHERE device>? ORDER BY device LIMIT 128",
         );
         let rows = native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(after)
                 .fetch_all(pool)
                 .await?
@@ -133,7 +133,7 @@ impl Database {
     pub async fn mapping_bandwidth(&self, owner: &str, path: &str) -> Result<BandwidthLimits> {
         let statement = self.sql("SELECT policy FROM mapping_bandwidth WHERE owner=? AND path=?");
         let stored = native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .fetch_optional(pool)
@@ -154,7 +154,7 @@ impl Database {
         if limits == BandwidthLimits::default() {
             let statement = self.sql("DELETE FROM mapping_bandwidth WHERE owner=? AND path=?");
             return native_write!(self, Lane::Management, connection, {
-                sqlx::query(&statement)
+                sqlx::query(sqlx::AssertSqlSafe(&*statement))
                     .bind(owner)
                     .bind(path)
                     .execute(connection)
@@ -175,7 +175,7 @@ impl Database {
         let statement = self.sql(query);
         let policy = serde_json::to_string(&limits)?;
         native_write!(self, Lane::Management, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .bind(&policy)
@@ -196,7 +196,7 @@ impl Database {
              ORDER BY owner,path LIMIT 128",
         );
         let rows: Vec<MappingPolicy> = native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(owner)
                 .bind(path)
@@ -218,7 +218,7 @@ impl Database {
     ) -> Result<()> {
         let statement = self.sql("DELETE FROM mapping_bandwidth WHERE owner=? AND path=?");
         native_transaction!(tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .execute(connection)

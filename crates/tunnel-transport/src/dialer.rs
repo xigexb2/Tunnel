@@ -7,8 +7,8 @@ use anyhow::{Context, Result, anyhow, ensure};
 use environment::ProxyPolicy;
 use hickory_resolver::{
     TokioResolver,
-    config::{LookupIpStrategy, NameServerConfigGroup, ResolveHosts, ResolverConfig},
-    name_server::TokioConnectionProvider,
+    config::{LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig},
+    net::runtime::TokioRuntimeProvider,
 };
 use serde::Deserialize;
 use std::{
@@ -75,24 +75,29 @@ pub(super) struct Dialer {
 impl Dialer {
     pub fn new(config: &DialConfig) -> Result<Self> {
         config.validate_addresses()?;
-        let resolver = config.dns_server.map(|server| {
-            let resolvers =
-                NameServerConfigGroup::from_ips_clear(&[server.ip()], server.port(), true);
-            let mut builder = TokioResolver::builder_with_config(
-                ResolverConfig::from_parts(None, Vec::new(), resolvers),
-                TokioConnectionProvider::default(),
-            );
-            let options = builder.options_mut();
-            options.ip_strategy = match config.source_ip {
-                Some(IpAddr::V4(_)) => LookupIpStrategy::Ipv4Only,
-                Some(IpAddr::V6(_)) => LookupIpStrategy::Ipv6Only,
-                None => LookupIpStrategy::Ipv4AndIpv6,
-            };
-            options.use_hosts_file = ResolveHosts::Never;
-            options.timeout = TCP_ATTEMPT_TIMEOUT;
-            options.attempts = 1;
-            builder.build()
-        });
+        let resolver = config
+            .dns_server
+            .map(|server| {
+                let mut nameserver = NameServerConfig::udp_and_tcp(server.ip());
+                for connection in &mut nameserver.connections {
+                    connection.port = server.port();
+                }
+                let mut builder = TokioResolver::builder_with_config(
+                    ResolverConfig::from_name_servers(vec![nameserver]),
+                    TokioRuntimeProvider::default(),
+                );
+                let options = builder.options_mut();
+                options.ip_strategy = match config.source_ip {
+                    Some(IpAddr::V4(_)) => LookupIpStrategy::Ipv4Only,
+                    Some(IpAddr::V6(_)) => LookupIpStrategy::Ipv6Only,
+                    None => LookupIpStrategy::Ipv4AndIpv6,
+                };
+                options.use_hosts_file = ResolveHosts::Never;
+                options.timeout = TCP_ATTEMPT_TIMEOUT;
+                options.attempts = 1;
+                builder.build().context("初始化配置的 DNS 解析器")
+            })
+            .transpose()?;
         Ok(Self {
             source_ip: config.source_ip,
             resolver,

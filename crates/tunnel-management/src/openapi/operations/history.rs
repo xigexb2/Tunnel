@@ -7,7 +7,7 @@ pub(super) fn register(document: &mut Value) {
     let integer = json!({"type":"integer","format":"int64"});
     let audit_category =
         json!({"type":"string","enum":["login","connection","operation","notification"]});
-    let device = path_uuid("device");
+    let device = path_uuid("client");
     let mut download = Access::Read.operation(
         "downloadDeviceLogs",
         "下载设备当前保留的日志",
@@ -24,11 +24,24 @@ pub(super) fn register(document: &mut Value) {
     let paths = &mut document["paths"];
     let mut audit = Access::Read.operation(
         "listAuditHistory",
-        "按类别查询最近 50 条审计事件",
+        "按类别和关键字分页查询审计事件",
         &[
             parameter("category", "query", true, audit_category.clone()),
+            parameter("keyword_codes", "query", false, json!({"type":"string","maxLength":4096,"description":"与检索词匹配的界面标签编码，以逗号分隔"})),
             parameter("before", "query", false, integer.clone()),
             parameter("cursor", "query", false, uuid_schema()),
+            parameter(
+                "keyword",
+                "query",
+                false,
+                json!({"type":"string","maxLength":384}),
+            ),
+            parameter(
+                "page_size",
+                "query",
+                false,
+                json!({"type":"integer","minimum":1,"maximum":100,"default":10}),
+            ),
         ],
         None,
         object(
@@ -47,11 +60,13 @@ pub(super) fn register(document: &mut Value) {
             parameter("device","query",false,json!({"type":"string","maxLength":36})),
             parameter("operation_id","query",false,uuid_schema()),
             parameter("phase","query",false,reference("ConfigurationPhase")),
+            parameter("keyword","query",false,json!({"type":"string","maxLength":384})),
+            parameter("keyword_codes","query",false,json!({"type":"string","maxLength":4096,"description":"与检索词匹配的界面标签编码，以逗号分隔"})),
             parameter("page","query",false,json!({"type":"integer","minimum":1,"maximum":10000,"default":1})),
-            parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":50}))
+            parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":10}))
         ],None,reference("ConfigurationHistoryPage"))
     });
-    paths["/devices/{device}/logs"] = json!({
+    paths["/clients/{client}/logs"] = json!({
         "get":Access::Read.operation("listDeviceLogs","按游标读取授权设备的保留日志",&[
             device,
             parameter("after","query",false,json!({"type":"integer","format":"int64","minimum":0,"description":"向新记录续读，与 before 互斥"})),
@@ -59,7 +74,7 @@ pub(super) fn register(document: &mut Value) {
             parameter("limit","query",false,json!({"type":"integer","minimum":1,"maximum":200,"default":100}))
         ],None,reference("DeviceLogsPage"))
     });
-    paths["/devices/{device}/logs.jsonl"] = json!({"get":download});
+    paths["/clients/{client}/logs.jsonl"] = json!({"get":download});
 
     let schemas = &mut document["components"]["schemas"];
     schemas["AuditEvent"] = object(

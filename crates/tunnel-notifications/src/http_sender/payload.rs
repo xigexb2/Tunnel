@@ -48,6 +48,8 @@ pub(super) fn render(
             json!({"msgtype":"text", "text": {"content": text, "mentioned_list": mentions}})
         }
         "feishu" => {
+            // 飞书文本支持提及标记，使用全角括号保持字面含义。
+            let text = text.replace('<', "＜").replace('>', "＞");
             let mut message = json!({"msg_type": "text", "content": {"text": text}});
             if let Some(secret) = &config.signing_secret {
                 let timestamp = now.to_string();

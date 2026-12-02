@@ -20,7 +20,7 @@ impl Database {
         };
         let statement = self.sql(insert);
         let value: String = native_traffic_transaction!(self, tx, Driver, {
-            sqlx::query::<Driver>(&statement)
+            sqlx::query::<Driver>(sqlx::AssertSqlSafe(&*statement))
                 .bind(Uuid::new_v4().to_string())
                 .execute(&mut **tx)
                 .await?;
@@ -41,7 +41,7 @@ impl Database {
         };
         let statement = self.sql(insert);
         native_traffic_transaction!(self, tx, Driver, {
-            sqlx::query::<Driver>(&statement)
+            sqlx::query::<Driver>(sqlx::AssertSqlSafe(&*statement))
                 .bind(source.to_string())
                 .execute(&mut **tx)
                 .await?;

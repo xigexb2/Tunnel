@@ -2,6 +2,8 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { Checkbox } from 'ant-design-vue'
 import { ApiError, api } from '../api'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { delegatedRoleOptions, platformRoleLabels, type DelegatedPlatformRole } from './platform-roles'
 
 type Capability = { key: string; label: string; group: string; page?: string; action?: boolean }
@@ -18,6 +20,7 @@ type PermissionSection = { page: Capability; actions: Capability[] }
 const policy = shallowRef<RolePolicy>()
 const role = ref<DelegatedPlatformRole>('operator')
 const selectedGroup = ref('')
+const keyword = ref('')
 const draft = shallowRef<Set<string>>(new Set())
 const loading = ref(false)
 const saving = ref(false)
@@ -50,6 +53,11 @@ const groups = computed(() => {
 })
 const activeGroup = computed(() => groups.value.has(selectedGroup.value) ? selectedGroup.value : groups.value.keys().next().value)
 const sections = computed(() => activeGroup.value ? groups.value.get(activeGroup.value) ?? [] : [])
+const { page, pageSize, total, visibleRows, setPage } = useListPage(
+  () => sections.value.filter(section => matchesKeyword(
+    keyword.value, section.page.label, ...section.actions.map(item => item.label))),
+  () => [keyword.value, activeGroup.value, role.value],
+)
 
 function sameGrants(grants: string[]) {
   return draft.value.size === grants.length && grants.every(key => draft.value.has(key))
@@ -186,8 +194,11 @@ onUnmounted(() => lifecycle.abort())
         </a-button>
       </div>
 
+      <div class="tools">
+        <a-input-search v-model:value="keyword" allow-clear aria-label="搜索权限" placeholder="搜索页面或操作权限" />
+      </div>
       <div class="permissions-sections">
-        <fieldset v-for="section in sections" :key="section.page.key" class="permissions-section">
+        <fieldset v-for="section in visibleRows" :key="section.page.key" class="permissions-section">
           <legend>{{ section.page.label }}</legend>
           <div class="permissions-view">
             <Checkbox
@@ -205,6 +216,8 @@ onUnmounted(() => lifecycle.abort())
           </div>
         </fieldset>
       </div>
+      <p v-if="!total" class="compact-empty">暂无匹配的权限</p>
+      <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     </form>
 
     <a-modal :open="Boolean(pendingChange)" title="放弃当前修改？" ok-text="放弃修改" cancel-text="继续编辑"
@@ -232,8 +245,9 @@ onUnmounted(() => lifecycle.abort())
   min-inline-size: 0;
   margin: 0;
   padding: 12px;
+  background: var(--console-surface-muted);
   border: 1px solid var(--console-border);
-  border-radius: 8px;
+  border-radius: 10px;
 }
 .permissions-section legend { float: none; width: auto; margin: 0; padding-inline: 4px; color: inherit; font-size: 14px; font-weight: 600; }
 .permissions-items {
@@ -246,8 +260,9 @@ onUnmounted(() => lifecycle.abort())
 }
 .permissions-items :deep(.ant-checkbox-wrapper) { margin-inline-start: 0; }
 @media (max-width: 560px) {
-  .permissions-actions { flex: 1 0 100%; }
+  .permissions-role, .permissions-actions { flex: 1 0 100%; }
+  .permissions-role :deep(.ant-select) { flex: 1; }
   .permissions-actions > button { flex: 1; }
-  .permissions-section :deep(.ant-checkbox-wrapper) { min-block-size: 28px; align-items: center; }
+  .permissions-section :deep(.ant-checkbox-wrapper) { min-block-size: 36px; align-items: center; }
 }
 </style>

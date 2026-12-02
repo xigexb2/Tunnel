@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 pub(super) fn register(document: &mut Value) {
     let id = [path_uuid("id")];
-    document["paths"]["/devices/{id}/runtime-extensions"] = json!({
+    document["paths"]["/clients/{id}/runtime-extensions"] = json!({
         "get":Access::Read.operation("deviceRuntimeExtensions","读取设备插件、虚拟网络和生效版本",&id,None,reference("DeviceRuntimeExtensions")),
         "put":Access::Write.operation("setDeviceRuntimeExtensions","按版本发布设备插件和虚拟网络配置",&id,Some(object(
             &["expected_revision","profile"],json!({

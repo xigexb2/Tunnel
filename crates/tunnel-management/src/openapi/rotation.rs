@@ -17,7 +17,7 @@ pub(super) fn register(document: &mut Value) {
     let generation = json!({"type":"string","minLength":43,"maxLength":43});
     let actions = json!({"type":"string","enum":["cancel","retry"]});
     let paths = &mut document["paths"];
-    paths["/devices/{id}/rotation"] = json!({"get":Access::Read.operation("deviceRotation", "读取设备证书和轮换状态", std::slice::from_ref(&id), None, reference("DeviceRotation"))});
+    paths["/clients/{id}/rotation"] = json!({"get":Access::Read.operation("deviceRotation", "读取设备证书和轮换状态", std::slice::from_ref(&id), None, reference("DeviceRotation"))});
     let mut start = Access::Write.operation(
         "startDeviceRotation",
         "提交设备身份轮换",
@@ -31,14 +31,14 @@ pub(super) fn register(document: &mut Value) {
         reference("DeviceRotationResult"),
     );
     start["requestBody"]["required"] = false.into();
-    paths["/devices/{id}/rotate"] = json!({"post":start});
-    paths["/devices/{id}/rotation-policy"] = json!({"patch":Access::Write.operation("updateDeviceRotationPolicy", "更新设备自动轮换策略", std::slice::from_ref(&id), Some(object(
+    paths["/clients/{id}/rotate"] = json!({"post":start});
+    paths["/clients/{id}/rotation-policy"] = json!({"patch":Access::Write.operation("updateDeviceRotationPolicy", "更新设备自动轮换策略", std::slice::from_ref(&id), Some(object(
         &["enabled","renew_before_seconds","expected_version"], json!({"enabled":{"type":"boolean"},"renew_before_seconds":int,"expected_version":int})
     )), reference("DeviceRotationPolicy"))});
-    paths["/devices/{id}/revoke"] = json!({"post":Access::AccountWrite.operation("revokeDeviceIdentity", "使用账号密码紧急吊销正式设备身份", std::slice::from_ref(&id), Some(object(
+    paths["/clients/{id}/revoke"] = json!({"post":Access::AccountWrite.operation("revokeDeviceIdentity", "使用账号密码紧急吊销正式设备身份", std::slice::from_ref(&id), Some(object(
         &["password"], json!({"password":password})
     )), reference("DeviceRevocation"))});
-    paths["/devices/{id}/rotation/{operation}/actions"] = json!({"post":Access::Write.operation("deviceRotationAction", "取消或重试设备轮换", &[id.clone(),path_uuid("operation")], Some(object(
+    paths["/clients/{id}/rotation/{operation}/actions"] = json!({"post":Access::Write.operation("deviceRotationAction", "取消或重试设备轮换", &[id.clone(),path_uuid("operation")], Some(object(
         &["action"],json!({"action":actions})
     )), reference("DeviceRotationResult"))});
     paths["/rotation-capabilities"] = json!({"get":Access::MaintenanceRead.operation("rotationCapabilities", "读取部署的独立认证和当前账号的各资源授权", &[], None, reference("RotationCapabilities"))});

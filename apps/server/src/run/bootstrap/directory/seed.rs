@@ -1,4 +1,4 @@
-//! 首次安装只接收部署方已经签署的在线材料。
+//! 首次安装可从部署方的根 CA 签发中间 CA，也可导入已签发的在线材料。
 
 use super::{ManagedDirectory, exists, read_regular};
 use anyhow::{Context, Result, ensure};
@@ -22,17 +22,48 @@ impl ManagedDirectory {
         &self,
         expected_digest: Option<&str>,
         path: Option<&Path>,
+        root_path: Option<&Path>,
     ) -> Result<Option<Seed>> {
         if expected_digest.is_some() || exists(&self.material_path())? {
             return Ok(None);
         }
-        let path =
-            path.context("首次托管安装须通过 --managed-pki-seed 提供部署方已签的 PKI 材料")?;
+        if let Some(root_path) = root_path {
+            return Seed::issue(root_path)
+                .context("签发首次安装的中间 CA")
+                .map(Some);
+        }
+        let path = path.context("首次托管安装须提供 --managed-root-ca 或 --managed-pki-seed")?;
         Seed::load(path).context("校验首次安装 PKI 材料").map(Some)
     }
 }
 
 impl Seed {
+    fn issue(directory: &Path) -> Result<Self> {
+        let root = read_pem(&directory.join(ROOT), ROOT_LIMIT, "CERTIFICATE", 1)
+            .context("读取部署根证书 root.pem")?;
+        let key_path = directory.join("root.key");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let metadata = fs::symlink_metadata(&key_path).context("读取部署根私钥文件信息")?;
+            ensure!(
+                metadata.permissions().mode() & 0o077 == 0,
+                "部署根私钥文件仅允许所有者访问"
+            );
+        }
+        let key =
+            read_pem(&key_path, 8 * 1024, "PRIVATE KEY", 1).context("读取部署根私钥 root.key")?;
+        let issued =
+            pki::issue_intermediate(std::str::from_utf8(&root)?, std::str::from_utf8(&key)?)?;
+        let seed = Self {
+            root: Zeroizing::new(issued.root.into_bytes()),
+            issuer: Zeroizing::new(issued.certificate.into_bytes()),
+            key: Zeroizing::new(issued.key.as_bytes().to_vec()),
+        };
+        seed.validate()?;
+        Ok(seed)
+    }
+
     fn load(path: &Path) -> Result<Self> {
         ensure!(
             fs::metadata(path)?.is_dir(),
@@ -46,17 +77,21 @@ impl Seed {
             key: read_pem(&path.join(KEY), 8 * 1024, "PRIVATE KEY", 1)
                 .context("读取 issuer.key")?,
         };
-        let root = std::str::from_utf8(&seed.root)?;
+        seed.validate()?;
+        Ok(seed)
+    }
+
+    fn validate(&self) -> Result<()> {
         let issuer = pki::Issuer::from_pem(
-            root,
-            std::str::from_utf8(&seed.issuer)?.to_owned(),
-            std::str::from_utf8(&seed.key)?.to_owned(),
+            std::str::from_utf8(&self.root)?,
+            std::str::from_utf8(&self.issuer)?.to_owned(),
+            std::str::from_utf8(&self.key)?.to_owned(),
         )?;
         ensure!(
             issuer.expires_at() >= pki::now() + 3600,
             "中间 CA 剩余有效期不足一小时"
         );
-        Ok(seed)
+        Ok(())
     }
 
     pub(super) fn write(&self, directory: &Path) -> Result<()> {

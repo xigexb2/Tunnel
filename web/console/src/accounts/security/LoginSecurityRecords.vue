@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { message, Pagination } from 'ant-design-vue'
+import { message } from 'ant-design-vue'
+import ListPagination from '../../lists/ListPagination.vue'
+import { listPageSizes } from '../../lists/useListPage'
 import { clearLoginRecords, listLoginRecords, saveLoginBan, type LoginBan, type RecordType, type SecurityPage } from './api'
 
 const props = defineProps<{ type: RecordType }>()
@@ -25,7 +27,7 @@ const dateText = (value: number) => dates.format(new Date(value * 1000))
 let pending: AbortController | undefined
 let timer: number | undefined
 
-async function load(page = result.value?.page ?? 1, size = result.value?.page_size ?? 20, quiet = false) {
+async function load(page = result.value?.page ?? 1, size = result.value?.page_size ?? listPageSizes[0], quiet = false) {
   if (quiet && (pending || mutating.value || document.visibilityState !== 'visible')) return
   pending?.abort()
   const current = new AbortController()
@@ -115,7 +117,7 @@ onUnmounted(() => {
   <section class="table-panel record-panel" :aria-label="title" :aria-busy="loading">
     <div class="record-toolbar">
       <form class="record-filter" role="search" @submit.prevent="search">
-        <a-input v-model:value="draftIp" aria-label="筛选 IP 地址" placeholder="按 IP 地址筛选" allow-clear />
+        <a-input v-model:value="draftIp" aria-label="搜索安全记录" :placeholder="bans ? '搜索 IP 地址' : '搜索 IP 地址或失败次数'" :maxlength="64" allow-clear />
         <a-button html-type="submit" :disabled="loading || mutating">筛选</a-button>
       </form>
       <div class="record-actions">
@@ -146,11 +148,7 @@ onUnmounted(() => {
       </li>
     </ul>
     <p v-else-if="result" class="compact-empty">{{ bans ? '暂无封禁 IP' : '暂无登录失败记录' }}</p>
-    <div v-if="result" class="record-footer">
-      <span role="status">共 {{ result.total }} 条</span>
-      <Pagination v-if="result.total > 0" size="small" :current="result.page" :page-size="result.page_size"
-        :total="result.total" :page-size-options="['20', '50', '100']" :disabled="loading || mutating" show-size-changer @change="load" />
-    </div>
+    <ListPagination v-if="result" :page="result.page" :page-size="result.page_size" :total="result.total" @change="load" />
   </section>
 
   <a-modal :open="!!deletion" :title="deletion?.ip ? `${action} ${deletion.ip}` : bulkAction"
@@ -189,15 +187,18 @@ onUnmounted(() => {
 
 <style scoped>
 .record-panel { display: grid; gap: 12px; }
-.record-toolbar, .record-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.record-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 .record-toolbar .record-filter { display: flex; flex: 1 1 225px; gap: 8px; max-inline-size: 340px; }
+.record-filter :deep(.ant-input-affix-wrapper) { min-inline-size: 0; }
 .record-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .record-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; align-items: center; }
 .record-row .record-row-actions { margin: 0; padding: 0; border: 0; }
-.record-footer { color: var(--console-muted); }
 .duration-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 96px); gap: 8px; }
 .duration-controls :deep(.ant-input-number) { width: 100%; }
 @container (max-width: 530px) {
+  .record-toolbar .record-filter { max-inline-size: none; flex-basis: 100%; }
+  .record-actions { flex: 1; }
+  .record-actions > button { flex: 1; }
   .record-row { grid-template-columns: minmax(0, 1fr); }
   .record-row .record-row-actions { padding-block-start: 6px; border-block-start: 1px solid var(--console-border); }
 }

@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { defineAsyncComponent } from 'vue'
+import { defineAsyncComponent, ref, watch } from 'vue'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import { delegatedRoleOptions } from './accounts/platform-roles'
 import { useConsoleWorkspace } from './useConsoleWorkspace'
 import BrandLogo from './brand/BrandLogo.vue'
-import { useConsoleTheme } from './brand/useConsoleTheme'
+import { useConsoleAppearance } from './brand/useConsoleAppearance'
+import ConsoleIcon from './layout/ConsoleIcon.vue'
 import ConsoleShell from './layout/ConsoleShell.vue'
-import RegisteredDevices from './devices/RegisteredDevices.vue'
+import ClientList from './clients/ClientList.vue'
+import ClientKeyDialog from './clients/ClientKeyDialog.vue'
 import TunnelMetrics from './TunnelMetrics.vue'
 import ProxyDiagnostics from './operations/ProxyDiagnostics.vue'
 import VisitorOperations from './operations/VisitorOperations.vue'
@@ -44,28 +46,40 @@ const DeviceAccessControl = defineAsyncComponent(() => import('./accounts/Device
 const DeviceRuntimeExtensions = defineAsyncComponent(() => import('./operations/extensions/DeviceRuntimeExtensions.vue'))
 const DeviceRuntimeDetails = defineAsyncComponent(() => import('./operations/extensions/DeviceRuntimeDetails.vue'))
 const DeviceLogs = defineAsyncComponent(() => import('./history/device-logs/DeviceLogs.vue'))
+const OperationsMonitor = defineAsyncComponent(() => import('./monitoring/OperationsMonitor.vue'))
+const AlertEventRecords = defineAsyncComponent(() => import('./monitoring/AlertEventRecords.vue'))
+const SystemLogRecords = defineAsyncComponent(() => import('./monitoring/SystemLogRecords.vue'))
+const AlertRuleSettings = defineAsyncComponent(() => import('./monitoring/AlertRuleSettings.vue'))
+const rulesOpen = ref(false)
+const eventsVersion = ref(0)
 const ActivityOverview = defineAsyncComponent(() => import('./overview/ActivityOverview.vue'))
 
 const {
-  state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount, filter,
+  state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount,
   loginCaptcha, captchaAnswer, captchaRequired, captchaLoading, captchaError, refreshLoginCaptcha,
-  newDevice, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
+  newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
   ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, deviceAccess, deviceExtensions, deviceLog, deviceRuntime, detailMetrics, native,
   ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
-  currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
+  currentNativePort, isPrivate, kindOptions, selectIngress,
   options, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
   openMapping, retryMapping, toggle, openRotation,
   mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
 } = useConsoleWorkspace()
-const consoleTheme = useConsoleTheme()
+watch(panel, () => { rulesOpen.value = false })
+const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
 </script>
 
 <template>
   <a-config-provider :locale="zhCN" :theme="consoleTheme">
     <main v-if="state.phase !== 'ready'" class="entry">
-      <section class="login">
-        <BrandLogo />
-        <h1>穿透控制台</h1>
+      <section class="login" aria-labelledby="console-login-title">
+        <div class="login-brand">
+          <BrandLogo />
+          <button type="button" class="login-theme" :aria-label="isDark ? '切换浅色模式' : '切换深色模式'" @click="toggleTheme">
+            <ConsoleIcon :name="isDark ? 'sun' : 'moon'" />
+          </button>
+        </div>
+        <h1 id="console-login-title">穿透控制台</h1>
         <a-alert v-if="error" :message="error" type="error" show-icon />
         <a-form v-if="state.phase === 'login'" name="login" :model="loginForm" layout="vertical" @finish="login">
           <a-form-item label="账号" name="username">
@@ -99,20 +113,20 @@ const consoleTheme = useConsoleTheme()
         <a-button v-else @click="perform(refresh)">重新连接</a-button>
       </section>
     </main>
-    <ConsoleShell v-else :panel="panel" :username="state.account?.username" :visible-panels="visiblePanels"
+    <ConsoleShell v-else :panel="panel" :title="panel ? titles[panel] : undefined" :username="state.account?.username" :visible-panels="visiblePanels"
       @select="key => selectPanel({ key })" @password="dialog = 'password'" @logout="logout">
       <template #project>
         <ProjectWorkspace :current="state.project" :projects="state.projects"
           @select="selectProject" @changed="refresh(true)" />
       </template>
         <div :key="state.project ?? 'personal'" class="content">
-          <div v-if="panel" class="page-title">
-            <h1>{{ titles[panel] }}</h1>
-            <a-button v-if="panel === 'mappings' && state.can('mappings.create')
-              || panel === 'devices' && state.can('devices.create')
-              || panel === 'accounts' && state.can('accounts.manage')" type="primary"
-              @click="panel === 'mappings' ? openMapping() : dialog = panel === 'devices' ? 'device' : 'account'">
-              {{ panel === 'mappings' ? '新建映射' : panel === 'devices' ? '注册设备' : '新建账号' }}
+          <div v-if="panel === 'mappings' && state.can('mappings.create')
+              || panel === 'clients' && state.can('clients.create')
+              || panel === 'accounts' && state.can('accounts.manage')" class="page-title console-page-actions">
+            <a-button type="primary"
+              @click="panel === 'mappings' ? openMapping() : dialog = panel === 'clients' ? 'device' : 'account'">
+              <template #icon><span aria-hidden="true" class="create-symbol">+</span></template>
+              {{ panel === 'mappings' ? '新建映射' : panel === 'clients' ? '添加客户端' : '新建账号' }}
             </a-button>
           </div>
           <a-alert v-if="error" :message="error" type="error" show-icon closable @close="error = ''" />
@@ -123,15 +137,26 @@ const consoleTheme = useConsoleTheme()
             :observed-at="state.statusObservedAt" :request-ms="state.statusRequestMs" :refreshing="busy"
             @refresh="perform(() => refresh(true))" @navigate="key => selectPanel({ key })" @mapping="mappingDetail = $event"
             @failures="showConfigurationHistory({ phase: 'failed' })" />
-          <MappingTable v-else-if="panel === 'mappings'" :mappings="visibleMappings"
+          <OperationsMonitor v-else-if="panel === 'monitoring'">
+            <template #actions>
+              <a-button v-if="isAdmin && state.can('page.notifications') && state.can('notifications.manage')" @click="rulesOpen = true">
+                <ConsoleIcon name="bell" /> 告警规则
+              </a-button>
+            </template>
+            <AlertEventRecords :revision="eventsVersion" />
+            <SystemLogRecords v-if="state.can('monitoring.logs')" :can-manage="state.can('monitoring.manageLogs')" />
+            <AlertRuleSettings v-if="rulesOpen && isAdmin && state.can('page.notifications') && state.can('notifications.manage')"
+              :devices="state.devices" :mappings="state.mappings" :is-admin="isAdmin"
+              @close="rulesOpen = false" @changed="eventsVersion++" />
+          </OperationsMonitor>
+          <MappingTable v-else-if="panel === 'mappings'" :mappings="state.mappings"
             :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort" :device-label="label"
             @detail="mappingDetail = $event" @edit="openMapping" @toggle="toggle" @updated="refresh(true)">
-            <template #tools>
-              <a-input-search v-model:value="filter" aria-label="筛选映射" placeholder="搜索名称、路径、端口或目标" allow-clear />
-              <MappingPlan v-if="state.can('mappings.batch')" :mappings="visibleMappings" @applied="refresh(true)" />
+            <template #tools="{ matching }">
+              <MappingPlan v-if="state.can('mappings.batch')" :mappings="matching" @applied="refresh(true)" />
             </template>
           </MappingTable>
-          <RegisteredDevices v-else-if="panel === 'devices'" :devices="state.devices" :busy="busy"
+          <ClientList v-else-if="panel === 'clients'" :devices="state.devices" :busy="busy"
             @runtime="deviceRuntime = $event" @bandwidth="deviceBandwidth = $event" @rotation="openRotation"
             @access="deviceAccess = $event" @extensions="deviceExtensions = $event" @logs="deviceLog = $event"
             @changed="perform(() => refresh(true))" />
@@ -162,13 +187,13 @@ const consoleTheme = useConsoleTheme()
         </div>
     </ConsoleShell>
     <DeviceBandwidth v-if="deviceBandwidth" :key="deviceBandwidth.id" :device="deviceBandwidth"
-      :can-configure="state.can('devices.configure')" @close="deviceBandwidth = undefined" />
+      :can-configure="state.can('clients.configure')" @close="deviceBandwidth = undefined" />
     <DeviceAccessControl v-if="deviceAccess" :key="deviceAccess.id" :device="deviceAccess"
       @close="deviceAccess = undefined" @changed="refresh(true)" />
     <DeviceRuntimeExtensions v-if="deviceExtensions" :key="deviceExtensions.id" :device="deviceExtensions"
-      :can-configure="state.can('devices.configure')" @close="deviceExtensions = undefined" @history="showConfigurationHistory" />
-    <DeviceLogs v-if="deviceLog && state.can('devices.logs')" :key="deviceLog.id" :device="deviceLog" @close="deviceLog = undefined" />
-    <DeviceRuntimeDetails v-if="deviceRuntime" :key="deviceRuntime.id" :device="deviceRuntime" :can-read-logs="state.can('devices.logs')"
+      :can-configure="state.can('clients.configure')" @close="deviceExtensions = undefined" @history="showConfigurationHistory" />
+    <DeviceLogs v-if="deviceLog && state.can('clients.logs')" :key="deviceLog.id" :device="deviceLog" @close="deviceLog = undefined" />
+    <DeviceRuntimeDetails v-if="deviceRuntime" :key="deviceRuntime.id" :device="deviceRuntime" :can-read-logs="state.can('clients.logs')"
       @close="deviceRuntime = undefined" @logs="deviceLog = deviceRuntime; deviceRuntime = undefined" />
     <MappingDisableDialog v-if="disablingMapping && state.can('mappings.edit')" :key="disablingMapping.path" :mapping="disablingMapping"
       @close="disablingMappingPath = undefined" @changed="perform(() => refresh(true))" />
@@ -219,7 +244,8 @@ const consoleTheme = useConsoleTheme()
         <a-descriptions-item v-if="mappingDetail.kind === 'udp' || mappingDetail.kind === 'sudp'" label="上行 / 下行数据报">{{ detailMetrics?.datagrams_up ?? '0' }} / {{ detailMetrics?.datagrams_down ?? '0' }}</a-descriptions-item>
       </a-descriptions>
     </a-modal>
-    <a-modal :open="dialog !== null && canSubmitDialog" :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '注册设备' : dialog === 'account' ? '新建账号' : '修改密码'" :confirm-loading="busy" ok-text="保存" @cancel="dialog = null" @ok="submit">
+    <ClientKeyDialog v-if="createdClient && state.can('clients.key')" :client="createdClient" @close="createdClient = undefined" />
+    <a-modal :open="dialog !== null && canSubmitDialog" :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '添加客户端' : dialog === 'account' ? '新建账号' : '修改密码'" :confirm-loading="busy" ok-text="保存" @cancel="dialog = null" @ok="submit">
       <a-alert v-if="error" :message="error" type="error" show-icon />
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
         <a-form-item label="名称" name="label" html-for="mapping-label"><a-input id="mapping-label" v-model:value="mapping.label" maxlength="60" /></a-form-item>
@@ -229,7 +255,7 @@ const consoleTheme = useConsoleTheme()
         <a-form-item :label="ingress === 'wss' ? 'WSS 路径' : '映射标识'" name="path" html-for="mapping-path">
           <a-input id="mapping-path" v-model:value="mapping.path" placeholder="/ssh" :readonly="editingMapping" />
         </a-form-item>
-        <a-form-item label="业务类型" html-for="mapping-kind" :extra="isPrivate(mapping.kind) ? '私有访问仅对已授权的访问设备开放。' : undefined">
+        <a-form-item label="业务类型" html-for="mapping-kind" :extra="isPrivate(mapping.kind) ? '私有访问仅对已授权的访问客户端开放。' : undefined">
           <a-select id="mapping-kind" aria-label="业务类型" v-model:value="mapping.kind" :options="kindOptions" />
         </a-form-item>
         <a-form-item label="提供端" html-for="mapping-provider"><a-select id="mapping-provider" aria-label="提供端" v-model:value="mapping.provider" :options="options('provider')" /></a-form-item>
@@ -256,7 +282,7 @@ const consoleTheme = useConsoleTheme()
         <a-form-item label="内网目标" name="target" html-for="mapping-target"><a-input id="mapping-target" v-model:value="mapping.target" placeholder="127.0.0.1:22" /></a-form-item>
       </a-form>
       <a-form v-else-if="dialog === 'device'" :model="newDevice" layout="vertical" @finish="submit">
-        <a-form-item label="设备名称"><a-input v-model:value="newDevice.label" maxlength="60" /></a-form-item>
+        <a-form-item label="客户端名称"><a-input v-model:value="newDevice.label" maxlength="60" /></a-form-item>
         <a-form-item label="角色"><a-select v-model:value="newDevice.role" :options="[{ label: '提供端', value: 'provider' }, { label: '访问端', value: 'visitor' }]" /></a-form-item>
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">
@@ -274,6 +300,23 @@ const consoleTheme = useConsoleTheme()
 
 <style scoped>
 .account-settings { display: grid; gap: 14px; }
+.login-brand { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.login-theme {
+  display: grid;
+  place-items: center;
+  flex: 0 0 40px;
+  block-size: 40px;
+  border: 1px solid var(--console-border);
+  border-radius: 10px;
+  color: var(--console-muted);
+  background: var(--console-surface-muted);
+  cursor: pointer;
+}
+.login-theme:hover { color: var(--console-link); }
+.login-theme:focus-visible { outline: 2px solid var(--console-link); outline-offset: 2px; }
+.login-theme svg { width: 18px; height: 18px; }
+.console-page-actions { justify-content: flex-end; }
+.create-symbol { margin-inline-end: 5px; font-size: 17px; font-weight: 400; line-height: 1; }
 .captcha-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

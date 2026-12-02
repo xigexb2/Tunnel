@@ -116,6 +116,6 @@ impl HealthChecks {
 
 fn log_join(joined: Option<Result<(), tokio::task::JoinError>>) {
     if let Some(Err(error)) = joined {
-        tracing::error!(%error, "公网健康检查任务异常退出");
+        tracing::error!(runtime_event = "ingress.health_failed", %error, "公网健康检查任务异常退出");
     }
 }

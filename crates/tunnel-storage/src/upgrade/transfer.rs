@@ -141,7 +141,10 @@ impl LockedDatabase {
                 .tables()
                 .filter(|name| !ledger::is_internal_table(name))
             {
-                ensure!(known.contains(table), "目标数据库含未登记的表 [{table}]");
+                ensure!(
+                    known.contains(ledger::client_registry::canonical_table(table)),
+                    "目标数据库含未登记的表 [{table}]"
+                );
                 rows::require_table_empty(&mut connection.session(), endpoint.backend, table)
                     .await?;
             }

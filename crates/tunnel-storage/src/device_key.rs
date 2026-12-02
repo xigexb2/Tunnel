@@ -2,9 +2,10 @@
 
 mod cipher;
 pub use cipher::DeviceKeyCipher;
+pub(crate) use cipher::generate_client_key;
 
 use crate::{
-    Database, Device,
+    Client, Database,
     accounts::ACCESS_AUDIT,
     pki,
     repository::{native_read, native_transaction},
@@ -37,9 +38,9 @@ issued_row!(MySqlRow, try_get_unchecked);
 
 impl Database {
     /// 检查与数据库配套的部署密钥是否必须已经存在。
-    pub async fn has_device_keys(&self) -> Result<bool> {
+    pub async fn has_client_keys(&self) -> Result<bool> {
         Ok(native_read!(self, pool, {
-            sqlx::query("SELECT 1 FROM device_keys LIMIT 1")
+            sqlx::query("SELECT 1 FROM client_keys LIMIT 1")
                 .fetch_optional(pool)
                 .await?
                 .is_some()
@@ -47,7 +48,7 @@ impl Database {
     }
 
     /// 设备、归属和永久凭据在同一事务内建立。
-    pub async fn create_device(
+    pub async fn create_client(
         &self,
         cipher: &DeviceKeyCipher,
         owner: &str,
@@ -60,25 +61,29 @@ impl Database {
         );
         ensure!(matches!(role, "provider" | "visitor"), "设备角色无效");
         let device = Uuid::new_v4().to_string();
-        let key = pki::random_secret();
+        let key = generate_client_key()?;
         let sealed = cipher.seal(&device, &key)?;
         let mut tx = self.begin_native_write().await?;
         self.lock_device_owner(&mut tx, owner).await?;
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql("INSERT INTO devices (id,label,role) VALUES(?,?,?)"))
-                .bind(&device)
-                .bind(label)
-                .bind(role)
-                .execute(&mut *connection)
-                .await?;
-            sqlx::query(&self.sql("INSERT INTO device_owners(device,owner) VALUES(?,?)"))
-                .bind(&device)
-                .bind(owner)
-                .execute(&mut *connection)
-                .await?;
-            sqlx::query(
-                &self.sql("INSERT INTO device_keys(device,digest,sealed_key) VALUES(?,?,?)"),
-            )
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("INSERT INTO clients (id,label,role) VALUES(?,?,?)"),
+            ))
+            .bind(&device)
+            .bind(label)
+            .bind(role)
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("INSERT INTO client_owners(client_id,owner) VALUES(?,?)"),
+            ))
+            .bind(&device)
+            .bind(owner)
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "INSERT INTO client_keys(client_id,digest,sealed_key) VALUES(?,?,?)",
+            )))
             .bind(&device)
             .bind(pki::fingerprint(key.as_bytes()))
             .bind(sealed)
@@ -90,7 +95,7 @@ impl Database {
     }
 
     /// 按工作区归属获取设备 key，成功查看前持久化审计。
-    pub async fn reveal_device_key(
+    pub async fn reveal_client_key(
         &self,
         cipher: &DeviceKeyCipher,
         owner: &str,
@@ -101,10 +106,10 @@ impl Database {
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, &device).await?;
         let sealed: Option<String> = native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql(concat!(
-                "SELECT k.sealed_key FROM device_keys k JOIN device_owners o ON o.device=k.device ",
-                "WHERE k.device=? AND o.owner=?",
-            )))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(concat!(
+                "SELECT k.sealed_key FROM client_keys k JOIN client_owners o ON o.client_id=k.client_id ",
+                "WHERE k.client_id=? AND o.owner=?",
+            ))))
             .bind(&device)
             .bind(owner)
             .fetch_optional(connection)
@@ -117,7 +122,7 @@ impl Database {
         };
         let key = cipher.open(&device, &sealed)?;
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql(ACCESS_AUDIT))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(ACCESS_AUDIT)))
                 .bind(pki::now() * 1000)
                 .bind(Uuid::new_v4().to_string())
                 .bind(actor)
@@ -131,19 +136,19 @@ impl Database {
     }
 
     /// 正式数据入口仅接受当前活动证书。
-    pub async fn authorized_device(&self, fingerprint: &str) -> Result<Option<(Device, i64)>> {
+    pub async fn authorized_client(&self, fingerprint: &str) -> Result<Option<(Client, i64)>> {
         certificate_device(self, fingerprint, false).await
     }
 }
 
-pub async fn authorize(db: &Database, fingerprint: &str) -> Result<(Device, i64)> {
-    db.authorized_device(fingerprint)
+pub async fn authorize(db: &Database, fingerprint: &str) -> Result<(Client, i64)> {
+    db.authorized_client(fingerprint)
         .await?
         .ok_or_else(|| sqlx::Error::RowNotFound.into())
 }
 
 /// 控制入口允许候选证书完成持钥确认。
-pub async fn authorize_control(db: &Database, fingerprint: &str) -> Result<(Device, i64)> {
+pub async fn authorize_control(db: &Database, fingerprint: &str) -> Result<(Client, i64)> {
     certificate_device(db, fingerprint, true)
         .await?
         .ok_or_else(|| sqlx::Error::RowNotFound.into())
@@ -153,28 +158,28 @@ async fn certificate_device(
     db: &Database,
     fingerprint: &str,
     allow_candidate: bool,
-) -> Result<Option<(Device, i64)>> {
+) -> Result<Option<(Client, i64)>> {
     let statement = db.sql(concat!(
-        "SELECT d.id,d.label,d.role,d.rotate,c.expires FROM devices d JOIN certificates c ON c.device=d.id ",
+        "SELECT d.id,d.label,d.role,d.rotate,c.expires FROM clients d JOIN certificates c ON c.device=d.id ",
         "LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? ",
         "AND (i.fingerprint=c.fingerprint OR (?=1 AND EXISTS(SELECT 1 FROM device_rotation_operations o ",
         "WHERE o.device=d.id AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=COALESCE(i.generation,0) ",
         "AND o.status IN ('verifying','needs_attention') AND (o.source<>'device_key' OR o.deadline>?)))) ",
         "AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id) ",
         "AND NOT EXISTS(SELECT 1 FROM device_access_state s WHERE s.device=d.id AND s.enabled=0) ",
-        "AND NOT EXISTS(SELECT 1 FROM device_owners o JOIN accounts a ON a.username=o.owner ",
-        "LEFT JOIN account_access_state s ON s.owner=a.username WHERE o.device=d.id AND (a.role='viewer' OR s.enabled=0))",
+        "AND NOT EXISTS(SELECT 1 FROM client_owners o JOIN accounts a ON a.username=o.owner ",
+        "LEFT JOIN account_access_state s ON s.owner=a.username WHERE o.client_id=d.id AND (a.role='viewer' OR s.enabled=0))",
     ));
     let now = pki::now();
     native_read!(db, pool, {
-        let row = sqlx::query(&statement)
+        let row = sqlx::query(sqlx::AssertSqlSafe(&*statement))
             .bind(fingerprint)
             .bind(now)
             .bind(i64::from(allow_candidate))
             .bind(now)
             .fetch_optional(pool)
             .await?;
-        row.map(|row| Ok((Device::from_row(&row)?, row.try_get("expires")?)))
+        row.map(|row| Ok((Client::from_row(&row)?, row.try_get("expires")?)))
             .transpose()
     })
 }

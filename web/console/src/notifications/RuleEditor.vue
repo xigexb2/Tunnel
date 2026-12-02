@@ -1,12 +1,20 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { Switch as ASwitch } from 'ant-design-vue'
-import { api, type Device, type Mapping } from '../api'
+import { api, type Client, type Mapping } from '../api'
 import { eventLabels, previewRule, severityOptions, type Channel, type EventKind, type Rule, type RuleMessagePreview } from './api'
 import RulePolicyFields from './RulePolicyFields.vue'
-import { policyError, rulePolicy } from './rule-policy'
+import { metricSetting, policyError, rulePolicy } from './rule-policy'
 
-const props = defineProps<{ existing: Rule | null; channels: Channel[]; devices: Device[]; mappings: Mapping[]; isAdmin: boolean }>()
+const props = defineProps<{
+  existing: Rule | null
+  channels: Channel[]
+  devices: Client[]
+  mappings: Mapping[]
+  isAdmin: boolean
+  eventTypes?: readonly EventKind[]
+  initialEvent?: EventKind
+}>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const current = props.existing
 const busy = ref(false)
@@ -15,12 +23,13 @@ const previews = ref<RuleMessagePreview[]>()
 const previewBusy = ref(false)
 const previewError = ref('')
 let previewRequest: AbortController | undefined
+const initialEvent = current?.event_type ?? props.initialEvent ?? props.eventTypes?.[0] ?? 'device_offline'
 const draft = reactive({
-  name: current?.name ?? '', event_type: current?.event_type ?? 'device_offline' as EventKind,
+  name: current?.name ?? '', event_type: initialEvent,
   severity: current?.severity ?? 'warning', device: current?.resource ?? undefined, job: current?.resource ?? '',
   mapping: current?.resource ?? undefined,
   channel_ids: [...(current?.channel_ids ?? [])], enabled: current?.enabled ?? true,
-  fire_after_secs: current?.fire_after_secs ?? 0, recover_after_secs: current?.recover_after_secs ?? 15,
+  fire_after_secs: current?.fire_after_secs ?? (props.eventTypes && initialEvent !== 'device_offline' ? 60 : 0), recover_after_secs: current?.recover_after_secs ?? 15,
   mute_minutes: current?.mute_until ? Math.max(0, Math.ceil((current.mute_until * 1000 - Date.now()) / 60_000)) : 0,
 })
 const initialMute = draft.mute_minutes
@@ -35,6 +44,7 @@ watch(() => draft.event_type, (event, previous) => {
 const permittedEvents = Object.entries(eventLabels)
   .filter(([value]) => value !== 'channel_test' && (props.isAdmin ||
     ['device_offline', 'certificate_expiry', 'mapping_apply_failed', 'p2p_fallback', 'route_quota_threshold', 'native_target_unhealthy'].includes(value)))
+  .filter(([value]) => !props.eventTypes || props.eventTypes.includes(value as EventKind))
   .map(([value, label]) => ({ value, label }))
 const needsDevice = computed(() => ['device_offline', 'certificate_expiry'].includes(draft.event_type))
 const deviceOptions = computed(() => props.devices.map(device => ({ value: device.id, label: device.label })))
@@ -81,7 +91,11 @@ const resource = computed(() => {
   if (mappingScope.value) return draft.mapping || null
   return draft.event_type === 'job_failed' ? draft.job.trim() || null : null
 })
-const validChannelSelection = computed(() => draft.channel_ids.length >= 1 && draft.channel_ids.length <= 8)
+const requiresChannel = computed(() => !metricSetting(draft.event_type))
+const validChannelSelection = computed(() =>
+  draft.channel_ids.length <= 8 && (!requiresChannel.value || draft.channel_ids.length >= 1),
+)
+const canPreview = computed(() => draft.channel_ids.length > 0 && validChannelSelection.value)
 const previewInput = computed(() => ({
   event_type: draft.event_type, severity: draft.severity, resource: resource.value, channel_ids: [...draft.channel_ids],
 }))
@@ -94,7 +108,7 @@ watch(previewInput, () => {
 onUnmounted(() => previewRequest?.abort())
 
 async function preview() {
-  if (!validChannelSelection.value || previewBusy.value) return
+  if (!canPreview.value || previewBusy.value) return
   const controller = new AbortController()
   previewRequest = controller
   previewBusy.value = true
@@ -115,8 +129,12 @@ async function preview() {
 async function save() {
   if (busy.value) return
   error.value = ''
-  if (!draft.name.trim() || !validChannelSelection.value) {
-    error.value = '请输入规则名称，并选择一至八个渠道'
+  if (!draft.name.trim()) {
+    error.value = '请输入规则名称'
+    return
+  }
+  if (!validChannelSelection.value) {
+    error.value = requiresChannel.value ? '请选择一至八个渠道' : '最多可选择八个渠道'
     return
   }
   const integers = [draft.fire_after_secs, draft.recover_after_secs, draft.mute_minutes]
@@ -172,11 +190,13 @@ async function save() {
         <a-input v-model:value="draft.job" :maxlength="40" />
       </a-form-item>
       <a-form-item label="严重级别" name="severity"><a-select v-model:value="draft.severity" :options="severityOptions" /></a-form-item>
-      <a-form-item label="投递渠道" name="channel_ids" required>
-        <a-select v-model:value="draft.channel_ids" :options="channelOptions" mode="multiple" placeholder="选择一至八个渠道" />
+      <a-form-item label="投递渠道" name="channel_ids" :required="requiresChannel"
+        :extra="requiresChannel ? undefined : '留空时，告警仅记录在运维监控中。'">
+        <a-select v-model:value="draft.channel_ids" :options="channelOptions" mode="multiple"
+          :placeholder="requiresChannel ? '选择一至八个渠道' : '可选，最多八个渠道'" />
       </a-form-item>
       <a-form-item>
-        <a-button html-type="button" :disabled="!validChannelSelection || busy" :loading="previewBusy" @click="preview">
+        <a-button html-type="button" :disabled="!canPreview || busy" :loading="previewBusy" @click="preview">
           预览消息
         </a-button>
         <a-alert v-if="previewError" class="preview" :message="previewError" type="error" show-icon />

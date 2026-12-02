@@ -9,7 +9,7 @@ use std::{net::SocketAddr, sync::Arc};
 use tunnel_pki as pki;
 use tunnel_protocol::{Response, relay_protocol::RelayProtocol, snapshot::WorkBinding};
 use tunnel_session::{Bound, DeviceUse, State, matches_provider};
-use tunnel_storage::Device;
+use tunnel_storage::Client;
 use tunnel_transport::{self as wire, Socket};
 
 pub(crate) struct WorkOrigin<'a> {
@@ -21,7 +21,7 @@ pub(crate) struct WorkOrigin<'a> {
 pub(crate) async fn bind(
     state: Arc<State>,
     mut socket: Socket,
-    device: Device,
+    device: Client,
     fingerprint: &str,
     binding: WorkBinding,
     (expires, device_use): (i64, DeviceUse),

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { Checkbox } from 'ant-design-vue'
-import type { Device, RelayProtocol } from '../api'
+import type { Client, RelayProtocol } from '../api'
 import MappingRelayField from '../operations/MappingRelayField.vue'
 import MappingCompressionField from '../operations/MappingCompressionField.vue'
 import type { PublicBackend, PublicEndpoints, PublicHealthCheck, PublicKind, PublicRoute, PublicRouteConfig } from './public-api'
@@ -9,7 +9,7 @@ import type { PublicBackend, PublicEndpoints, PublicHealthCheck, PublicKind, Pub
 const props = defineProps<{
   route?: PublicRoute
   domains: string[]
-  devices: Device[]
+  devices: Client[]
   endpoints: PublicEndpoints
   busy: boolean
   error: string

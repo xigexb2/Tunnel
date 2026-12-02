@@ -2,10 +2,14 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api } from '../api'
+import { useCompactContent } from '../layout/useCompactContent'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
 import { dateTime, jobName, type Job, type JobRun } from './api'
 
 const jobs = ref<Job[]>([])
+const compact = useCompactContent()
 const consoleState = useConsole()
 const canManage = computed(() => consoleState.can('jobs.manage'))
 const runs = ref<JobRun[]>([])
@@ -19,6 +23,23 @@ const formError = ref('')
 const preview = ref<number[]>()
 const draft = reactive({ enabled: false, cron: '', timezone: '' })
 const statusLabel: Record<string, string> = { running: '运行中', success: '已完成', failed: '失败', abandoned: '已中断' }
+const keyword = ref('')
+const scheduleStatus = ref<string>()
+const runStatus = ref<string>()
+const runType = ref<string>()
+const jobPage = useListPage(() => jobs.value.filter(row => {
+  const status = row.enabled ? '已启用' : '已停用'
+  return (!scheduleStatus.value || status === scheduleStatus.value)
+    && matchesKeyword(keyword.value, jobName(row.id), row.cron, row.timezone, status, dateTime(row.next_at, row.timezone))
+}), () => [keyword.value, scheduleStatus.value])
+const runPage = useListPage(() => runs.value.filter(row => {
+  const trigger = row.trigger_type === 'manual' ? '手动' : '定时'
+  return (!runStatus.value || row.status === runStatus.value) && (!runType.value || row.trigger_type === runType.value)
+    && matchesKeyword(keyword.value, jobName(row.job_id), trigger, dateTime(row.started_at), statusLabel[row.status] ?? row.status)
+}), () => [keyword.value, runStatus.value, runType.value])
+const { page: plansPage, pageSize: plansSize, total: plansTotal, visibleRows: visibleJobs, setPage: setPlansPage } = jobPage
+const { page: runsPage, pageSize: runsSize, total: runsTotal, visibleRows: visibleRuns, setPage: setRunsPage } = runPage
+const statusOptions = Object.entries(statusLabel).map(([value, label]) => ({ value, label }))
 
 async function refresh() {
   const [definitions, history] = await Promise.all([api<Job[]>('/jobs'), api<JobRun[]>('/jobs/runs')])
@@ -120,23 +141,75 @@ watch(canManage, allowed => {
         <h2>任务计划</h2>
         <a-button :loading="busy && !editing && !executing" @click="perform(refresh)">刷新</a-button>
       </div>
-      <vxe-table :data="jobs" stripe :row-config="{ keyField: 'id' }" empty-text="暂无任务">
+      <div class="tools">
+        <a-input-search v-model:value="keyword" allow-clear aria-label="搜索任务和执行记录" placeholder="搜索任务、时间或状态" />
+        <a-select v-model:value="scheduleStatus" :options="['已启用', '已停用'].map(value => ({ value }))"
+          allow-clear aria-label="计划状态" placeholder="全部计划状态" />
+      </div>
+      <template v-if="compact">
+        <ul v-if="visibleJobs.length" class="compact-list">
+          <li v-for="row in visibleJobs" :key="row.id" class="compact-card">
+            <div class="compact-card__header">
+              <h3 class="compact-card__title">{{ jobName(row.id) }}</h3>
+              <a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
+            </div>
+            <dl class="compact-card__facts">
+              <div><dt>Quartz 表达式</dt><dd>{{ row.cron }}</dd></div>
+              <div><dt>时区</dt><dd>{{ row.timezone }}</dd></div>
+              <div><dt>下次执行</dt><dd>{{ dateTime(row.next_at, row.timezone) }}</dd></div>
+            </dl>
+            <div v-if="canManage" class="compact-card__actions">
+              <a-button type="link" :disabled="busy" @click="edit(row)">编辑计划</a-button>
+              <a-button type="link" :disabled="busy" @click="confirmRun(row)">运行一次</a-button>
+            </div>
+          </li>
+        </ul>
+        <p v-else class="compact-empty">暂无匹配的任务</p>
+      </template>
+      <vxe-table v-else :data="visibleJobs" :row-config="{ keyField: 'id' }" empty-text="暂无匹配的任务">
         <vxe-column title="任务" min-width="155"><template #default="{ row }">{{ jobName(row.id) }}</template></vxe-column>
         <vxe-column field="cron" title="Quartz 表达式" min-width="145" show-overflow />
         <vxe-column field="timezone" title="时区" min-width="135" />
         <vxe-column title="下次执行" min-width="170"><template #default="{ row }">{{ dateTime(row.next_at, row.timezone) }}</template></vxe-column>
         <vxe-column title="计划状态" width="105"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
-        <vxe-column v-if="canManage" title="操作" width="185">
+        <vxe-column v-if="canManage" title="操作" width="160">
           <template #default="{ row }">
             <a-button type="link" :disabled="busy" @click="edit(row)">编辑计划</a-button>
             <a-button type="link" :disabled="busy" @click="confirmRun(row)">运行一次</a-button>
           </template>
         </vxe-column>
       </vxe-table>
+      <ListPagination :page="plansPage" :page-size="plansSize" :total="plansTotal" @change="setPlansPage" />
     </section>
     <section class="table-panel">
       <div class="section-bar"><h2>最近 100 次执行</h2></div>
-      <vxe-table :data="runs" stripe :row-config="{ keyField: 'id' }" empty-text="暂无执行记录">
+      <div class="tools">
+        <a-select v-model:value="runType" :options="[{ value: 'manual', label: '手动' }, { value: 'scheduled', label: '定时' }]"
+          allow-clear aria-label="触发方式" placeholder="全部触发方式" />
+        <a-select v-model:value="runStatus" :options="statusOptions" allow-clear aria-label="执行状态" placeholder="全部执行状态" />
+      </div>
+      <template v-if="compact">
+        <ul v-if="visibleRuns.length" class="compact-list">
+          <li v-for="row in visibleRuns" :key="row.id" class="compact-card">
+            <div class="compact-card__header">
+              <h3 class="compact-card__title">{{ jobName(row.job_id) }}</h3>
+              <a-tag :color="row.status === 'success' ? 'green' : row.status === 'failed' ? 'red' : 'default'">
+                {{ statusLabel[row.status] ?? row.status }}
+              </a-tag>
+            </div>
+            <dl class="compact-card__facts">
+              <div><dt>触发方式</dt><dd>{{ row.trigger_type === 'manual' ? '手动' : '定时' }}</dd></div>
+              <div><dt>开始时间（北京时间）</dt><dd>{{ dateTime(row.started_at) }}</dd></div>
+              <div><dt>耗时</dt><dd>{{ row.finished_at ? (row.finished_at - row.started_at) + ' 毫秒' : '—' }}</dd></div>
+            </dl>
+            <div class="compact-card__actions">
+              <a-button type="link" @click="detail = row">查看详情</a-button>
+            </div>
+          </li>
+        </ul>
+        <p v-else class="compact-empty">暂无匹配的执行记录</p>
+      </template>
+      <vxe-table v-else :data="visibleRuns" :row-config="{ keyField: 'id' }" empty-text="暂无匹配的执行记录">
         <vxe-column title="任务" min-width="155"><template #default="{ row }">{{ jobName(row.job_id) }}</template></vxe-column>
         <vxe-column title="触发方式" width="105"><template #default="{ row }">{{ row.trigger_type === 'manual' ? '手动' : '定时' }}</template></vxe-column>
         <vxe-column title="开始时间（北京时间）" min-width="195"><template #default="{ row }">{{ dateTime(row.started_at) }}</template></vxe-column>
@@ -144,8 +217,9 @@ watch(canManage, allowed => {
         <vxe-column title="状态" width="100">
           <template #default="{ row }"><a-tag :color="row.status === 'success' ? 'green' : row.status === 'failed' ? 'red' : 'default'">{{ statusLabel[row.status] ?? row.status }}</a-tag></template>
         </vxe-column>
-        <vxe-column title="详情" width="90"><template #default="{ row }"><a-button type="link" @click="detail = row">查看</a-button></template></vxe-column>
+        <vxe-column title="详情" width="76"><template #default="{ row }"><a-button type="link" @click="detail = row">查看</a-button></template></vxe-column>
       </vxe-table>
+      <ListPagination :page="runsPage" :page-size="runsSize" :total="runsTotal" @change="setRunsPage" />
     </section>
     <a-modal :open="Boolean(editing)" :title="'编辑' + jobName(editing?.id ?? '')" ok-text="保存计划" :confirm-loading="busy"
       :cancel-button-props="{ disabled: busy || testing }" :closable="!busy && !testing" :keyboard="!busy && !testing" :mask-closable="false"

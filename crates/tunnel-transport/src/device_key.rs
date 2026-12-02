@@ -14,7 +14,7 @@ use tokio_tungstenite::{
 };
 use tunnel_protocol::{
     IO_TIMEOUT_SECS, SUBPROTOCOL,
-    device_key::{PATH, Request, Response},
+    device_key::{PATH, Request, Response, TLS_ALPN},
 };
 
 pub async fn issue(
@@ -40,7 +40,9 @@ pub async fn issue(
     let name = rustls::pki_types::ServerName::try_from(host.to_owned())?;
     let port = uri.port_u16().unwrap_or(443);
     let dialer = Dialer::new(dial)?;
-    let tls = TlsConnector::from(Arc::new(tunnel_pki::client_tls(root, None)?));
+    let mut config = tunnel_pki::client_tls(root, None)?;
+    config.alpn_protocols.push(TLS_ALPN.to_vec());
+    let tls = TlsConnector::from(Arc::new(config));
     let mut handshake = uri.to_string().into_client_request()?;
     handshake.headers_mut().insert(
         "sec-websocket-protocol",

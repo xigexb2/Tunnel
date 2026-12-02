@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::{
 use tunnel_pki as pki;
 use tunnel_protocol::snapshot::WorkBinding;
 use tunnel_session::{DeviceUse, State};
-use tunnel_storage::Device;
+use tunnel_storage::Client;
 use tunnel_transport::{self as wire, MultiplexServer, RelayFeatures, Socket, TransportTokenGate};
 
 static SESSIONS: Semaphore = Semaphore::const_new(128);
@@ -27,7 +27,7 @@ static WORK_STREAMS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaph
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) struct AuthorizedWork {
-    pub(super) device: Device,
+    pub(super) device: Client,
     pub(super) fingerprint: String,
     pub(super) device_use: DeviceUse,
     pub(super) expires: i64,

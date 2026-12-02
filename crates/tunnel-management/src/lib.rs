@@ -27,6 +27,7 @@ mod account_access;
 mod accounts;
 mod bandwidth;
 mod client_ip;
+mod client_registry;
 mod credential_input;
 pub use client_ip::{ClientIp, TrustedAdminProxies};
 mod device_extensions;
@@ -51,6 +52,8 @@ pub use operation_history::{
 mod mappings;
 mod native_backends;
 mod operations;
+#[path = "monitoring/runtime/mod.rs"]
+mod runtime_monitor;
 pub use operations::PortPublication;
 mod private_access;
 mod projects;
@@ -61,6 +64,7 @@ mod role_permissions;
 pub use role_permissions::RolePermissions;
 mod security_policy;
 mod ssh_grants;
+mod system_logs;
 pub use accounts::{AdminCookiePolicy, hash};
 use accounts::{accounts, auth, change_password, create_account, login, logout, profile};
 pub use mappings::lifecycle::run as run_mapping_changes;
@@ -71,10 +75,11 @@ pub use security_policy::{SecurityPolicy, SecurityPolicyDocument, SecuritySettin
 // 与控制台的 History 页面地址对应，未注册的路径继续由静态服务处理
 const CONSOLE_PATHS: &[&str] = &[
     "/console/overview",
+    "/console/monitoring",
     "/console/mappings",
     "/console/public",
     "/console/visitors",
-    "/console/devices",
+    "/console/clients",
     "/console/rotation",
     "/console/ports",
     "/console/security",
@@ -111,17 +116,19 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(account_access::router())
         .route("/api/v1/status", get(status))
         .merge(events::router())
+        .merge(runtime_monitor::route())
         .route("/api/v1/openapi.json", get(openapi::document))
         .route(
-            "/api/v1/devices",
-            get(devices).post(account_access::device_keys::create),
+            "/api/v1/clients",
+            get(client_registry::list).post(account_access::device_keys::create),
         )
+        .route("/api/v1/clients/options", get(client_registry::options))
         .route(
-            "/api/v1/devices/{id}/key",
+            "/api/v1/clients/{id}/key",
             post(account_access::device_keys::reveal),
         )
         .route(
-            "/api/v1/devices/{id}",
+            "/api/v1/clients/{id}",
             axum::routing::delete(account_access::delete_device),
         )
         .merge(device_rotation::router())
@@ -146,8 +153,10 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(projects::router())
         .merge(public_ingress::router())
         .merge(operation_history::routes())
-        .merge(ssh_grants::router());
-    role_permissions::attach(router, state.clone())
+        .merge(ssh_grants::router())
+        .merge(system_logs::router());
+    let router = role_permissions::attach(router, state.clone());
+    runtime_monitor::attach(router, &state)
         .fallback_service(ServeDir::new(web))
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
@@ -202,7 +211,7 @@ async fn status(
     headers: HeaderMap,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
-    let devices = state.db.devices(&account.username).await.map_err(failure)?;
+    let devices = state.db.clients(&account.username).await.map_err(failure)?;
     let controls = state.controls.lock().await;
     let online = devices
         .iter()
@@ -254,40 +263,4 @@ async fn status(
         "datagrams_up": traffic.datagrams_up.load(Ordering::Relaxed).to_string(),
         "datagrams_down": traffic.datagrams_down.load(Ordering::Relaxed).to_string(),
     })))
-}
-
-async fn devices(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
-    let account = auth(&state, &headers, Permission::Read).await?;
-    let rows = state.db.devices(&account.username).await.map_err(failure)?;
-    let online = state.controls.lock().await;
-    let response: Vec<_> = rows
-        .into_iter()
-        .map(|device| {
-            let active = online.get(&device.id);
-            let relays = active.and_then(|control| control.relay_protocols);
-            json!({
-                "id": device.id,
-                "label": device.label,
-                "role": device.role,
-                "rotate": device.rotate != 0,
-                "online": active.is_some(),
-                "certificate": active.map(|control| &control.certificate),
-                "peer_generation": active.map(|control| control.peer_generation),
-                "control_heartbeat_secs": active.and_then(|control| control.heartbeat_secs),
-                "profile": active.and_then(|control| control.profile.as_deref()),
-                "capabilities": active.map(|control| json!({
-                    "udp_session": control.udp_session,
-                    "proxy_protocol": control.proxy_protocol,
-                    "p2p": control.p2p && state.p2p_enabled.load(Ordering::Relaxed),
-                    "config_snapshot": control.snapshots.is_some(),
-                })),
-                "relay_protocols": relays.into_iter().flat_map(|protocols| protocols.iter())
-                    .filter(|protocol| state.relay_protocols.contains(*protocol)).collect::<Vec<_>>(),
-                "default_relay_protocol": relays.map(|protocols| protocols.default_protocol())
-                    .filter(|protocol| state.relay_protocols.contains(*protocol)),
-                "default_relay_compression": active.and_then(|control| control.relay_compression),
-            })
-        })
-        .collect();
-    Ok(Json(json!(response)))
 }

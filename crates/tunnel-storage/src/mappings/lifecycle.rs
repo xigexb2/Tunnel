@@ -99,9 +99,9 @@ mapping_change_row!(MySqlRow, MySqlRow::try_get_unchecked::<String, _>);
 impl Database {
     pub async fn mapping_applied_revision(&self, owner: &str, path: &str) -> Result<i64> {
         Ok(native_read!(self, pool, {
-            sqlx::query_scalar::<_, i64>(&self.sql(
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(self.sql(
                 "SELECT applied_revision FROM mapping_config_changes WHERE owner=? AND path=?",
-            ))
+            )))
             .bind(owner)
             .bind(path)
             .fetch_optional(pool)
@@ -112,7 +112,7 @@ impl Database {
 
     pub async fn mapping_change(&self, owner: &str, path: &str) -> Result<Option<MappingChange>> {
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&self.sql(GET))
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(GET)))
                 .bind(owner)
                 .bind(path)
                 .fetch_optional(pool)
@@ -122,12 +122,12 @@ impl Database {
 
     pub async fn mapping_changes(&self, owner: &str) -> Result<Vec<MappingChange>> {
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
                 "SELECT c.* FROM mapping_config_changes c WHERE c.owner=? AND \
              (EXISTS(SELECT 1 FROM native_routes n WHERE n.owner=c.owner AND n.path=c.path) \
              OR EXISTS(SELECT 1 FROM account_routes a WHERE a.owner=c.owner AND a.path=c.path)) \
              ORDER BY c.path",
-            ))
+            )))
             .bind(owner)
             .fetch_all(pool)
             .await?
@@ -140,9 +140,9 @@ impl Database {
         id: Uuid,
     ) -> Result<Option<MappingChange>> {
         Ok(native_read!(self, pool, {
-            sqlx::query_as(
-                &self.sql("SELECT * FROM mapping_config_changes WHERE owner=? AND operation_id=?"),
-            )
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
+                "SELECT * FROM mapping_config_changes WHERE owner=? AND operation_id=?",
+            )))
             .bind(owner)
             .bind(id.to_string())
             .fetch_optional(pool)
@@ -167,10 +167,10 @@ impl Database {
 
     pub async fn due_mapping_changes(&self) -> Result<Vec<MappingChange>> {
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
                 "SELECT * FROM mapping_config_changes WHERE phase IN ('pending','committed') \
              AND attempt_at<=? ORDER BY attempt_at,operation_id LIMIT 8",
-            ))
+            )))
             .bind(tunnel_pki::now())
             .fetch_all(pool)
             .await?
@@ -188,10 +188,10 @@ impl Database {
     ) -> Result<bool> {
         let mut tx = self.begin_native_write().await?;
         let updated = native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE mapping_config_changes SET phase=?,attempt_at=?,detail=? \
              WHERE owner=? AND path=? AND operation_id=? AND phase=?",
-            ))
+            )))
             .bind(phase.name())
             .bind(tunnel_pki::now().saturating_add(retry_after))
             .bind(detail)
@@ -237,7 +237,7 @@ impl Database {
              WHERE owner=? AND path=? AND operation_id=? AND phase='committed'",
         );
         let changed = native_transaction!(&mut tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&change.owner)
                 .bind(&desired.path)
                 .bind(change.version.operation_id.to_string())
@@ -283,7 +283,7 @@ impl Database {
         path: &str,
     ) -> Result<Option<MappingChange>> {
         Ok(native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql(GET))
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(GET)))
                 .bind(owner)
                 .bind(path)
                 .fetch_optional(connection)
@@ -297,17 +297,19 @@ impl Database {
         change: &MappingChange,
     ) -> Result<()> {
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("DELETE FROM mapping_config_changes WHERE owner=? AND path=?"))
-                .bind(&change.owner)
-                .bind(&change.desired.path)
-                .execute(connection)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("DELETE FROM mapping_config_changes WHERE owner=? AND path=?"),
+            ))
+            .bind(&change.owner)
+            .bind(&change.desired.path)
+            .execute(connection)
+            .await?;
         });
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO mapping_config_changes(owner,path,operation_id,desired_revision, \
              applied_revision,phase,desired,attempt_at,detail) VALUES(?,?,?,?,?,?,?,?,?)",
-            ))
+            )))
             .bind(&change.owner)
             .bind(&change.desired.path)
             .bind(change.version.operation_id.to_string())

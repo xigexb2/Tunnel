@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { api, type Device } from '../api'
+import { api, type Client } from '../api'
 import BandwidthRateField from './BandwidthRateField.vue'
 import { bandwidthFields, describeRate, rateDraft, readRate, type DirectionRates } from './bandwidth-fields'
 
-const props = defineProps<{ device: Device; canConfigure: boolean }>()
+const props = defineProps<{ device: Client; canConfigure: boolean }>()
 const emit = defineEmits<{ close: [] }>()
-const endpoint = `/devices/${encodeURIComponent(props.device.id)}/bandwidth`
+const endpoint = `/clients/${encodeURIComponent(props.device.id)}/bandwidth`
 const draft = reactive({ ingress: rateDraft(), egress: rateDraft() })
 const rates = ref<DirectionRates>()
 const loading = ref(false)

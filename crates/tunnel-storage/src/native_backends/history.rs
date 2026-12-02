@@ -20,7 +20,7 @@ impl Database {
              WHERE owner=? AND kind='native_group' AND resource=?",
         );
         let revision: i64 = native_read!(self, pool, {
-            sqlx::query_scalar(&statement)
+            sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(resource)
                 .fetch_one(pool)
@@ -36,7 +36,9 @@ impl Database {
         );
         let statement = self.adapt_sql(&query);
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement).fetch_all(pool).await?
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                .fetch_all(pool)
+                .await?
         }))
     }
 
@@ -51,7 +53,7 @@ impl Database {
         );
         let statement = self.adapt_sql(&query);
         let pending: Vec<ConfigurationEvent> = native_transaction!(tx, connection, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(operation.owner)
                 .bind(operation.resource)
                 .fetch_all(connection)

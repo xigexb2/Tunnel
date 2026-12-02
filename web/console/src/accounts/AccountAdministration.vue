@@ -2,6 +2,9 @@
 import { computed, reactive, ref } from 'vue'
 import { message, Radio } from 'ant-design-vue'
 import { ApiError, type Account } from '../api'
+import { useCompactContent } from '../layout/useCompactContent'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
 import { credentialApi } from './credential-api'
 import { delegatedRoleOptions, platformRoleLabels, type DelegatedPlatformRole } from './platform-roles'
@@ -9,6 +12,21 @@ import { delegatedRoleOptions, platformRoleLabels, type DelegatedPlatformRole } 
 const props = defineProps<{ accounts: Account[] }>()
 const emit = defineEmits<{ changed: [] }>()
 const state = useConsole()
+const compact = useCompactContent()
+const keyword = ref('')
+const roleFilter = ref<string>()
+const loginFilter = ref<string>()
+const accountRoles = Object.entries(platformRoleLabels).map(([value, label]) => ({ value, label }))
+const loginStatuses = ['已启用', '待首次改密', '已停用']
+const loginStatus = (account: Account) => account.enabled === false ? '已停用' : account.must_change ? '待首次改密' : '已启用'
+const roleLabel = (role: string) => platformRoleLabels[role as keyof typeof platformRoleLabels] ?? role
+const { page, pageSize, total, visibleRows, setPage } = useListPage(
+  () => props.accounts.filter(account =>
+    (!roleFilter.value || account.role === roleFilter.value)
+    && (!loginFilter.value || loginStatus(account) === loginFilter.value)
+    && matchesKeyword(keyword.value, account.username, roleLabel(account.role), loginStatus(account))),
+  () => [keyword.value, roleFilter.value, loginFilter.value],
+)
 const editing = ref<Account>()
 const form = reactive({ login: 'allowed' as 'allowed' | 'disabled', role: 'operator' as DelegatedPlatformRole, password: '', replacement: '' })
 const busy = ref(false)
@@ -70,9 +88,29 @@ async function save() {
 </script>
 
 <template>
-  <vxe-table :data="props.accounts" stripe :row-config="{ keyField: 'username' }">
+  <div class="tools">
+    <a-input-search v-model:value="keyword" allow-clear aria-label="搜索账号" placeholder="搜索账号、角色或状态" />
+    <a-select v-model:value="roleFilter" :options="accountRoles" allow-clear aria-label="角色" placeholder="全部角色" />
+    <a-select v-model:value="loginFilter" :options="loginStatuses.map(value => ({ value }))" allow-clear aria-label="登录状态" placeholder="全部状态" />
+  </div>
+  <template v-if="compact">
+    <ul v-if="visibleRows.length" class="compact-list">
+      <li v-for="row in visibleRows" :key="row.username" class="compact-card">
+        <div class="compact-card__header">
+          <h3 class="compact-card__title">{{ row.username }}</h3>
+          <a-tag :color="row.enabled === false ? 'red' : row.must_change ? 'orange' : 'green'">{{ loginStatus(row) }}</a-tag>
+        </div>
+        <p class="compact-card__description">{{ roleLabel(row.role) }}</p>
+        <div v-if="state.can('accounts.manage') && row.role !== 'admin' && row.revision !== undefined" class="compact-card__actions">
+          <a-button type="link" @click="open(row)">管理</a-button>
+        </div>
+      </li>
+    </ul>
+    <p v-else class="compact-empty">暂无匹配的账号</p>
+  </template>
+  <vxe-table v-else :data="visibleRows" empty-text="暂无匹配的账号" :row-config="{ keyField: 'username' }">
     <vxe-column field="username" title="账号" min-width="140" />
-    <vxe-column title="角色" width="130"><template #default="{ row }">{{ platformRoleLabels[row.role as keyof typeof platformRoleLabels] }}</template></vxe-column>
+    <vxe-column title="角色" width="130"><template #default="{ row }">{{ roleLabel(row.role) }}</template></vxe-column>
     <vxe-column title="登录状态" width="150"><template #default="{ row }">
       <a-tag v-if="row.enabled === false" color="red">已停用</a-tag>
       <a-tag v-else :color="row.must_change ? 'orange' : 'green'">{{ row.must_change ? '待首次改密' : '已启用' }}</a-tag>
@@ -81,6 +119,7 @@ async function save() {
       <a-button v-if="row.role !== 'admin' && row.revision !== undefined" type="link" @click="open(row)">管理</a-button>
     </template></vxe-column>
   </vxe-table>
+  <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
   <a-modal :open="Boolean(editing)" :title="`管理账号 · ${editing?.username ?? ''}`" :confirm-loading="busy"
     :closable="!busy" :mask-closable="false" :keyboard="!busy" :ok-button-props="{ disabled: !changed || conflict }"
     ok-text="保存账号设置" @ok="save" @cancel="close">

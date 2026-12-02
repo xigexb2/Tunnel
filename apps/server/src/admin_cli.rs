@@ -35,7 +35,7 @@ enum Operation {
     /// 读取网关及当前项目状态
     Status,
     /// 列出当前项目设备
-    Devices,
+    Clients,
     /// 列出当前项目映射与生效版本
     Mappings,
     /// 启用映射并返回生效操作编号
@@ -133,7 +133,7 @@ async fn operation(command: Operation) -> Result<(Method, String, Bytes)> {
     let empty = Bytes::new();
     let endpoint = match command {
         Operation::Status => (Method::GET, "/api/v1/status".into(), empty),
-        Operation::Devices => (Method::GET, "/api/v1/devices".into(), empty),
+        Operation::Clients => (Method::GET, "/api/v1/clients".into(), empty),
         Operation::Mappings => (Method::GET, "/api/v1/mappings".into(), empty),
         Operation::Enable { path } => toggle(&path, true)?,
         Operation::Disable { path } => toggle(&path, false)?,

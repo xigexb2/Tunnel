@@ -3,6 +3,9 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { loadReport, type Period, type ReportQuery } from '../history/api'
 import { useConsole } from '../store'
 
+import ConsoleIcon from '../layout/ConsoleIcon.vue'
+import TrafficChart from './TrafficChart.vue'
+
 const store = useConsole()
 const day = 86_400_000
 const hour = day / 24
@@ -27,7 +30,6 @@ const error = ref('')
 type Bucket = { in: bigint; out: bigint }
 type Window = { from: number; until: number; period: Period; step: number }
 const result = shallowRef(new Map<number, Bucket>())
-const number = new Intl.NumberFormat('zh-CN')
 const time = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false })
 const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric' })
 
@@ -101,15 +103,6 @@ const labels = computed(() => {
   const points = buckets.value
   return [points[0]?.label, points[Math.floor((points.length - 1) / 2)]?.label, points.at(-1)?.label]
 })
-const peak = computed(() => {
-  let maximum = 0n
-  for (const item of result.value.values()) {
-    if (item.in > maximum) maximum = item.in
-    if (item.out > maximum) maximum = item.out
-  }
-  return maximum
-})
-const height = (value: bigint) => peak.value ? Number(value * 10_000n / peak.value) / 100 + '%' : '0%'
 const caption = computed(() => error.value || (loading.value ? '正在加载流量' : result.value.size ? '' : '所选时段暂无流量数据'))
 </script>
 
@@ -118,58 +111,49 @@ const caption = computed(() => error.value || (loading.value ? '正在加载流�
     <figcaption class="trend-heading">
       <h2>中继流量趋势</h2>
       <div class="trend-controls">
-        <select v-model="selected" class="trend-range" aria-label="流量时间范围">
-          <option v-for="range in ranges" :key="range.value" :value="range.value">{{ range.label }}</option>
-        </select>
-        <a-button aria-label="刷新流量趋势" @click="requestedAt = Date.now()">刷新</a-button>
+        <label class="trend-range">
+          <ConsoleIcon name="calendar" />
+          <select v-model="selected" aria-label="流量时间范围">
+            <option v-for="range in ranges" :key="range.value" :value="range.value">{{ range.label }}</option>
+          </select>
+        </label>
+        <a-button aria-label="刷新流量趋势" :loading="loading" @click="requestedAt = Date.now()">刷新</a-button>
       </div>
     </figcaption>
-    <div class="trend-legend"><span class="key inbound">入 · 上行</span><span class="key outbound">出 · 下行</span><span>单位 B</span></div>
-    <div class="trend-axis">
-      <span class="axis-high">{{ number.format(peak) }}</span>
-      <span class="axis-zero">0</span>
-      <div class="trend-plot">
-        <div v-for="bucket in buckets" :key="bucket.at" class="trend-bucket"
-          :title="bucket.value ? bucket.label + ' · 入 ' + number.format(bucket.value.in) + ' B · 出 ' + number.format(bucket.value.out) + ' B' : undefined">
-          <template v-if="bucket.value">
-            <span class="inbound" :style="{ height: height(bucket.value.in) }"></span>
-            <span class="outbound" :style="{ height: height(bucket.value.out) }"></span>
-          </template>
-        </div>
-        <span v-if="caption" class="trend-status" role="status">{{ caption }}</span>
-      </div>
-      <div class="trend-times"><span v-for="(label, index) in labels" :key="index">{{ label }}</span></div>
-    </div>
+    <TrafficChart :key="selected" :points="buckets" :labels="labels" unit="B" :status="caption" />
   </figure>
 </template>
 
 <style scoped>
-.traffic-trend { margin: 0 0 12px; }
-.trend-heading, .trend-controls, .trend-legend { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
-.trend-heading { justify-content: space-between; margin-bottom: 10px; }
-.trend-heading h2 { margin: 0; font-size: 16px; }
-.trend-range { min-width: 106px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--console-border); border-radius: 6px; background: var(--console-surface); color: var(--console-text); font: inherit; }
-.trend-range:focus-visible { outline: 2px solid var(--console-link); outline-offset: 2px; }
-.trend-legend, .trend-axis { color: var(--console-muted); font-size: 12px; }
-.key::before { content: ''; display: inline-block; width: .68em; height: .68em; margin-inline-end: 4px; background: var(--series); border-radius: 2px; }
-.inbound { --series: #547bb5; }
-.outbound { --series: #368b7a; }
-.trend-axis { display: grid; grid-template: auto auto / auto minmax(0, 1fr); margin-top: 10px; column-gap: 8px; }
-.axis-high, .axis-zero { grid-area: 1 / 1; text-align: right; line-height: 1; }
-.axis-zero { align-self: end; }
-.axis-high { align-self: start; }
-.trend-plot {
-  grid-area: 1 / 2;
+.traffic-trend { margin: 0; }
+.trend-heading, .trend-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.trend-heading { justify-content: space-between; }
+.trend-heading h2 { margin: 0; color: var(--console-text); font-size: 16px; font-weight: 690; }
+.trend-range {
   position: relative;
-  display: flex;
-  height: 140px;
-  border: solid var(--console-border);
-  border-width: 1px 0 1px 1px;
-  background: linear-gradient(var(--console-border), var(--console-border)) center / 100% 1px no-repeat;
+  flex: 1 1 auto;
+  min-inline-size: 110px;
 }
-.trend-bucket { display: flex; flex: 1; justify-content: center; align-items: end; gap: 1px; min-width: 0; }
-.trend-bucket span { width: min(36%, 12px); min-height: 2px; background: var(--series); border-radius: 2px 2px 0 0; }
-.trend-status { position: absolute; top: 50%; left: 50%; translate: -50% -50%; max-width: 90%; text-align: center; background: var(--console-surface); padding: 3px 8px; }
-.trend-times { grid-area: 2 / 2; display: flex; justify-content: space-between; margin-top: 4px; }
-@media (max-width: 480px) { .trend-plot { height: 106px; } }
+.trend-range svg {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 9px;
+  translate: 0 -50%;
+  color: var(--console-muted);
+  pointer-events: none;
+}
+.trend-range select {
+  inline-size: 100%;
+  min-block-size: 34px;
+  padding: 4px 8px 4px 28px;
+  border: 1px solid var(--console-border);
+  border-radius: 7px;
+  background: var(--console-surface);
+  color: var(--console-text);
+  font: inherit;
+}
+.trend-range select:focus-visible { outline: 2px solid var(--console-link); outline-offset: 2px; }
+@media (max-width: 767px) {
+  .trend-controls .ant-btn, .trend-range select { min-block-size: 44px; }
+}
 </style>

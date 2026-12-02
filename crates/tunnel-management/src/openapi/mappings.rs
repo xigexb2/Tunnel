@@ -103,7 +103,7 @@ pub(super) fn register(document: &mut Value) {
         "get":Access::Read.operation("mappingBandwidth","查看映射限速",&path,None,reference("MappingBandwidth")),
         "put":Access::Write.operation("setMappingBandwidth","设置映射及单连接双向限速",&path,Some(reference("MappingBandwidth")),reference("MappingBandwidth"))
     });
-    paths["/devices/{id}/bandwidth"] = json!({
+    paths["/clients/{id}/bandwidth"] = json!({
         "get":Access::Read.operation("deviceBandwidth","查看提供端默认单连接限速",&id,None,reference("DeviceBandwidth")),
         "put":Access::Write.operation("setDeviceBandwidth","设置提供端默认单连接限速",&id,Some(reference("DeviceBandwidth")),reference("DeviceBandwidth"))
     });

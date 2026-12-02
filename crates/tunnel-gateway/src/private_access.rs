@@ -4,7 +4,7 @@ use anyhow::Result;
 use std::net::IpAddr;
 use tunnel_protocol::{Kind, PrivateKind, managed_visitors};
 use tunnel_session::{State, VisitorLife};
-use tunnel_storage::{Device, Mapping, SecurityProtocol};
+use tunnel_storage::{Client, Mapping, SecurityProtocol};
 use uuid::Uuid;
 
 pub(super) struct VisitRequest {
@@ -53,7 +53,7 @@ impl VisitRequest {
 /// 调用方持有映射读锁，并在释放前订阅映射及授权撤销。
 pub(super) async fn authorize_visit(
     state: &State,
-    (device, certificate): (&Device, &str),
+    (device, certificate): (&Client, &str),
     path: &str,
     request: &VisitRequest,
     source: IpAddr,

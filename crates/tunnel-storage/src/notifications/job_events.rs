@@ -60,14 +60,14 @@ impl Database {
         finished_at: i64,
     ) -> Result<()> {
         let subscribed: Option<i64> = native_transaction!(tx, connection, {
-            sqlx::query_scalar(&self.sql(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(
                 "SELECT r.revision FROM notification_rules r
              JOIN accounts a ON a.username=r.owner
              LEFT JOIN account_access_state s ON s.owner=r.owner
              WHERE r.event_type='job_failed' AND r.enabled=1 AND a.role='admin'
                AND a.must_change=0 AND COALESCE(s.enabled,1)=1
                AND (r.resource IS NULL OR r.resource=?) LIMIT 1",
-            ))
+            )))
             .bind(job_id)
             .fetch_optional(connection)
             .await?
@@ -99,19 +99,20 @@ impl Database {
             sqlx::query("UPDATE notification_job_sequence SET next_event=next_event+1 WHERE id=1")
                 .execute(&mut *connection)
                 .await?;
-            let overflow: Option<i64> = sqlx::query_scalar(&self.sql(capacity_query))
-                .bind(EVENT_LIMIT - 1)
-                .fetch_optional(&mut *connection)
-                .await?;
+            let overflow: Option<i64> =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(capacity_query)))
+                    .bind(EVENT_LIMIT - 1)
+                    .fetch_optional(&mut *connection)
+                    .await?;
             if overflow.is_some() {
                 tracing::warn!(job_id, "任务通知事件达到容量上限，任务结果仍将保存");
                 return Ok(());
             }
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO notification_job_events (event_order,run_id,job_id,status,finished_at,after_rule)
                  SELECT next_event,?,?,?,?,''
                  FROM notification_job_sequence WHERE id=1",
-            ))
+            )))
             .bind(run_id)
             .bind(job_id)
             .bind(status)
@@ -182,17 +183,18 @@ impl Database {
         }
         if last_batch {
             native_transaction!(tx, connection, {
-                sqlx::query(&self.sql("DELETE FROM notification_job_events WHERE event_order=?"))
-                    .bind(event.event_order)
-                    .execute(connection)
-                    .await?;
+                sqlx::query(sqlx::AssertSqlSafe(
+                    self.sql("DELETE FROM notification_job_events WHERE event_order=?"),
+                ))
+                .bind(event.event_order)
+                .execute(connection)
+                .await?;
             });
         } else {
             native_transaction!(tx, connection, {
-                sqlx::query(
-                    &self
-                        .sql("UPDATE notification_job_events SET after_rule=? WHERE event_order=?"),
-                )
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                    "UPDATE notification_job_events SET after_rule=? WHERE event_order=?",
+                )))
                 .bind(after_rule)
                 .bind(event.event_order)
                 .execute(connection)
@@ -265,10 +267,10 @@ impl Database {
         job_id: &str,
     ) -> Result<Option<JobAlert>> {
         Ok(native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
                 "SELECT status,changed_at,last_observed_at,recovery_since FROM notification_alerts
              WHERE rule_id=? AND resource=? AND rule_revision=?",
-            ))
+            )))
             .bind(&rule.id)
             .bind(job_id)
             .bind(rule.revision)

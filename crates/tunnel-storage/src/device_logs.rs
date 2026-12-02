@@ -84,14 +84,13 @@ impl Database {
         };
         let batch_id = batch_id.to_string();
         let received = native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql(lock))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(lock)))
                 .bind(device)
                 .execute(&mut *connection)
                 .await?;
-            sqlx::query_scalar::<_, i64>(
-                &self
-                    .sql("SELECT end_cursor FROM device_log_batches WHERE device=? AND batch_id=?"),
-            )
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(
+                self.sql("SELECT end_cursor FROM device_log_batches WHERE device=? AND batch_id=?"),
+            ))
             .bind(device)
             .bind(&batch_id)
             .fetch_optional(connection)
@@ -102,9 +101,9 @@ impl Database {
             return Ok(());
         }
         let cursor = native_transaction!(&mut tx, connection, {
-            sqlx::query_scalar::<_, i64>(
-                &self.sql("SELECT latest_cursor FROM device_log_heads WHERE device=?"),
-            )
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(
+                self.sql("SELECT latest_cursor FROM device_log_heads WHERE device=?"),
+            ))
             .bind(device)
             .fetch_one(connection)
             .await?
@@ -133,7 +132,7 @@ impl Database {
             (device,log_cursor,happened_at,occurred_at,event,log_level,dropped) VALUES(?,?,?,?,?,?,?)");
         native_transaction!(&mut tx, connection, {
             for (cursor, (occurred_at, event, level, dropped)) in (cursor + 1..=end).zip(rows) {
-                sqlx::query(&insert)
+                sqlx::query(sqlx::AssertSqlSafe(&*insert))
                     .bind(device)
                     .bind(cursor)
                     .bind(now)
@@ -159,28 +158,28 @@ impl Database {
         end: i64,
     ) -> Result<()> {
         native_transaction!(tx, connection, {
-            sqlx::query(
-                &self.sql(
-                    "INSERT INTO device_log_batches(device,batch_id,end_cursor) VALUES(?,?,?)",
-                ),
-            )
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "INSERT INTO device_log_batches(device,batch_id,end_cursor) VALUES(?,?,?)",
+            )))
             .bind(device)
             .bind(batch_id)
             .bind(end)
             .execute(&mut *connection)
             .await?;
-            sqlx::query(&self.sql("UPDATE device_log_heads SET latest_cursor=? WHERE device=?"))
-                .bind(end)
-                .bind(device)
-                .execute(&mut *connection)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("UPDATE device_log_heads SET latest_cursor=? WHERE device=?"),
+            ))
+            .bind(end)
+            .bind(device)
+            .execute(&mut *connection)
+            .await?;
             if end > RETAINED_ROWS {
                 let threshold = end - RETAINED_ROWS;
                 for statement in [
                     "DELETE FROM device_log_rows WHERE device=? AND log_cursor<=?",
                     "DELETE FROM device_log_batches WHERE device=? AND end_cursor<=?",
                 ] {
-                    sqlx::query(&self.sql(statement))
+                    sqlx::query(sqlx::AssertSqlSafe(self.sql(statement)))
                         .bind(device)
                         .bind(threshold)
                         .execute(&mut *connection)
@@ -225,7 +224,7 @@ impl Database {
         let query = self.adapt_sql(&statement);
         let (oldest_cursor, latest_cursor, retained_dropped, mut items) =
             native_read!(self, pool, {
-                let rows = sqlx::query(&query)
+                let rows = sqlx::query(sqlx::AssertSqlSafe(&*query))
                     .bind(device)
                     .bind(device)
                     .bind(boundary)

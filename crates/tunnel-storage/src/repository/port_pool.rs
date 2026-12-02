@@ -1,6 +1,7 @@
 //! 原生仓储负责端口池数据的读取、分页及批量变更。
 
 mod read;
+pub use read::PortPoolFilter;
 mod write;
 
 use crate::{PortPoolEntry, PortScope};

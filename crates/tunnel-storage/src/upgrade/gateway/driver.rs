@@ -64,7 +64,7 @@ impl GatewayElection {
              expires_at_ms={now}+{duration} WHERE slot=1 AND expires_at_ms<={now}"
         );
         dispatch!(self, pool, {
-            let available = sqlx::query_scalar::<_, i64>(&expired)
+            let available = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*expired))
                 .fetch_optional(pool)
                 .await
                 .context("读取网关租约失败")?;
@@ -78,7 +78,7 @@ impl GatewayElection {
             if !sessions::can_take_over(&mut *transaction, self.backend).await? {
                 return Ok(None);
             }
-            let changed = sqlx::query(&claim)
+            let changed = sqlx::query(sqlx::AssertSqlSafe(&*claim))
                 .bind(&self.instance_id)
                 .execute(&mut *transaction)
                 .await?;
@@ -107,7 +107,7 @@ impl GatewayElection {
             "UPDATE gateway_runtime_lease SET expires_at_ms={now}+{duration} WHERE {condition}"
         );
         dispatch!(self, pool, {
-            let changed = sqlx::query(&statement)
+            let changed = sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&lease.instance_id)
                 .bind(lease.generation)
                 .execute(pool)
@@ -124,7 +124,7 @@ impl GatewayElection {
         let statement =
             format!("UPDATE gateway_runtime_lease SET expires_at_ms=0 WHERE {condition}");
         dispatch!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&lease.instance_id)
                 .bind(lease.generation)
                 .execute(pool)

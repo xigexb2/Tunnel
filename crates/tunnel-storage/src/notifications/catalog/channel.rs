@@ -5,11 +5,9 @@ use super::*;
 impl Database {
     pub async fn notification_channels(&self, owner: &str) -> Result<Vec<NotificationChannel>> {
         Ok(native_read!(self, pool, {
-            sqlx::query_as(
-                &self.sql(
-                    "SELECT * FROM notification_channels WHERE owner=? ORDER BY name,id LIMIT 32",
-                ),
-            )
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
+                "SELECT * FROM notification_channels WHERE owner=? ORDER BY name,id LIMIT 32",
+            )))
             .bind(owner)
             .fetch_all(pool)
             .await?
@@ -22,11 +20,13 @@ impl Database {
         id: &str,
     ) -> Result<Option<NotificationChannel>> {
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&self.sql("SELECT * FROM notification_channels WHERE owner=? AND id=?"))
-                .bind(owner)
-                .bind(id)
-                .fetch_optional(pool)
-                .await?
+            sqlx::query_as(sqlx::AssertSqlSafe(
+                self.sql("SELECT * FROM notification_channels WHERE owner=? AND id=?"),
+            ))
+            .bind(owner)
+            .bind(id)
+            .fetch_optional(pool)
+            .await?
         }))
     }
 
@@ -34,16 +34,16 @@ impl Database {
         validate_channel(channel)?;
         let mut tx = self.lock_native_notifications().await?;
         let count: i64 = native_transaction!(tx, connection, {
-            sqlx::query_scalar(
-                &self.sql("SELECT COUNT(*) FROM notification_channels WHERE owner=?"),
-            )
+            sqlx::query_scalar(sqlx::AssertSqlSafe(
+                self.sql("SELECT COUNT(*) FROM notification_channels WHERE owner=?"),
+            ))
             .bind(&channel.owner)
             .fetch_one(connection)
             .await?
         });
         ensure!(count < MAX_CHANNELS, NotificationStoreError::Capacity);
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("INSERT INTO notification_channels (id,owner,name,kind,sealed_config,enabled,revision,next_send_at,next_test_at) VALUES(?,?,?,?,?,?,1,0,0)"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO notification_channels (id,owner,name,kind,sealed_config,enabled,revision,next_send_at,next_test_at) VALUES(?,?,?,?,?,?,1,0,0)")))
             .bind(&channel.id).bind(&channel.owner).bind(&channel.name).bind(&channel.kind)
             .bind(&channel.sealed_config).bind(channel.enabled).execute(connection).await.map_err(classify)?;
         });
@@ -63,7 +63,7 @@ impl Database {
         validate_channel(channel)?;
         let mut tx = self.lock_native_notifications().await?;
         let changed = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("UPDATE notification_channels SET name=?,kind=?,sealed_config=?,enabled=?,revision=revision+1 WHERE owner=? AND id=? AND revision=?"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE notification_channels SET name=?,kind=?,sealed_config=?,enabled=?,revision=revision+1 WHERE owner=? AND id=? AND revision=?")))
             .bind(&channel.name).bind(&channel.kind).bind(&channel.sealed_config).bind(channel.enabled)
             .bind(&channel.owner).bind(&channel.id).bind(channel.revision)
             .execute(connection).await.map_err(classify)?.rows_affected()
@@ -90,7 +90,7 @@ impl Database {
     ) -> Result<bool> {
         let mut tx = self.lock_native_notifications().await?;
         let changed = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("DELETE FROM notification_channels WHERE owner=? AND id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM notification_rule_channels WHERE owner=? AND channel_id=?)"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("DELETE FROM notification_channels WHERE owner=? AND id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM notification_rule_channels WHERE owner=? AND channel_id=?)")))
             .bind(owner).bind(id).bind(revision).bind(owner).bind(id)
             .execute(connection).await.map_err(classify)?.rows_affected()
         }) == 1;

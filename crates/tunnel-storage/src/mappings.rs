@@ -34,11 +34,11 @@ impl Database {
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
         let statement = self.sql(
             "INSERT INTO native_routes(owner,path,label,kind,provider,target,enabled,port,udp_responses,udp_timeout_ms)
-             SELECT ?,?,?,?,?,?,?,?,?,? FROM devices d JOIN device_owners o ON o.device=d.id
+             SELECT ?,?,?,?,?,?,?,?,?,? FROM clients d JOIN client_owners o ON o.client_id=d.id
              WHERE d.id=? AND d.role='provider' AND o.owner=?",
         );
         let result = native_transaction!(tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(&row.path)
                 .bind(&row.label)
@@ -96,11 +96,11 @@ impl Database {
         let statement = self.sql(
             "UPDATE native_routes SET label=?,kind=?,provider=?,target=?,enabled=?,port=?,udp_responses=?,udp_timeout_ms=?
              WHERE owner=? AND path=?
-             AND EXISTS(SELECT 1 FROM devices d JOIN device_owners o ON o.device=d.id
+             AND EXISTS(SELECT 1 FROM clients d JOIN client_owners o ON o.client_id=d.id
                         WHERE d.id=? AND d.role='provider' AND o.owner=?)",
         );
         let result = native_transaction!(tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&row.label)
                 .bind(&row.kind)
                 .bind(&row.provider)
@@ -126,9 +126,9 @@ impl Database {
         ensure!(result == 1, "映射已变化或设备归属和角色无效");
         self.sync_native_port_claim(tx, owner, row).await?;
         native_transaction!(tx, connection, {
-            sqlx::query(
-                &self.sql("DELETE FROM native_route_proxy_protocol WHERE owner=? AND path=?"),
-            )
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "DELETE FROM native_route_proxy_protocol WHERE owner=? AND path=?",
+            )))
             .bind(owner)
             .bind(&row.path)
             .execute(connection)
@@ -140,11 +140,13 @@ impl Database {
         }
         if row.kind == "udp" {
             native_transaction!(tx, connection, {
-                sqlx::query(&self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"))
-                    .bind(owner)
-                    .bind(&row.path)
-                    .execute(connection)
-                    .await?;
+                sqlx::query(sqlx::AssertSqlSafe(
+                    self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"),
+                ))
+                .bind(owner)
+                .bind(&row.path)
+                .execute(connection)
+                .await?;
             });
         }
         self.store_relay_protocol(tx, owner, row).await?;
@@ -163,11 +165,9 @@ impl Database {
             Version::V2 => 2,
         };
         native_transaction!(tx, connection, {
-            sqlx::query(
-                &self.sql(
-                    "INSERT INTO native_route_proxy_protocol(owner,path,version) VALUES(?,?,?)",
-                ),
-            )
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "INSERT INTO native_route_proxy_protocol(owner,path,version) VALUES(?,?,?)",
+            )))
             .bind(owner)
             .bind(path)
             .bind(code)
@@ -210,14 +210,14 @@ impl Database {
         row: &Mapping,
     ) -> Result<()> {
         let result = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE account_routes SET label=?,kind=?,provider=?,visitor=?,target=?,enabled=? \
              WHERE owner=? AND path=? \
-             AND EXISTS(SELECT 1 FROM devices d JOIN device_owners o ON o.device=d.id \
+             AND EXISTS(SELECT 1 FROM clients d JOIN client_owners o ON o.client_id=d.id \
                         WHERE d.id=? AND d.role='provider' AND o.owner=?) \
-             AND EXISTS(SELECT 1 FROM devices d JOIN device_owners o ON o.device=d.id \
+             AND EXISTS(SELECT 1 FROM clients d JOIN client_owners o ON o.client_id=d.id \
                         WHERE d.id=? AND d.role='visitor' AND o.owner=?)",
-            ))
+            )))
             .bind(&row.label)
             .bind(&row.kind)
             .bind(&row.provider)
@@ -262,7 +262,7 @@ impl Database {
         };
         let statement = self.sql(statement);
         let removed = native_transaction!(&mut tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .execute(connection)

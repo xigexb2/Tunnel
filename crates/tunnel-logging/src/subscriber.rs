@@ -79,31 +79,35 @@ impl LogArgs {
             .unwrap_or(LogLevel::Info)
             .as_tracing();
         let writes_file = file.is_some();
+        let output_enabled = move |metadata: &tracing::Metadata<'_>| {
+            // 协议库的内部诊断可能包含口令和业务数据，两个输出都禁止开启。
+            let target = metadata.target();
+            *metadata.level() <= level
+                && !target.starts_with("russh")
+                && !target.starts_with("tokio_kcp::session")
+                && !target.starts_with("tungstenite::handshake")
+                && !target.starts_with("tungstenite::protocol")
+        };
         let terminal = tracing_subscriber::fmt::layer().with_filter(filter_fn(move |metadata| {
-            !writes_file || *metadata.level() == Level::ERROR
+            output_enabled(metadata) && (!writes_file || *metadata.level() == Level::ERROR)
         }));
         let archive = file.as_ref().map(|writer| {
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
                 .with_writer(writer.clone())
+                .with_filter(filter_fn(output_enabled))
         });
+        let runtime = (long_running && active_name == "server.log")
+            .then(|| crate::runtime::RuntimeLayer.with_filter(filter_fn(crate::runtime::enabled)));
         tracing_subscriber::registry()
             .with(terminal)
             .with(archive)
-            .with(filter_fn(move |metadata| {
-                // 协议库的内部诊断可能包含口令和业务数据，两个输出都禁止开启。
-                let target = metadata.target();
-                *metadata.level() <= level
-                    && !target.starts_with("russh")
-                    && !target.starts_with("tokio_kcp::session")
-                    && !target.starts_with("tungstenite::handshake")
-                    && !target.starts_with("tungstenite::protocol")
-            }))
+            .with(runtime)
             .try_init()
             .map_err(io::Error::other)?;
         if long_running || writes_file {
-            tracing::debug!("日志设置已生效");
-            tracing::info!("命令已启动");
+            tracing::debug!(runtime_event = "logging.configured", "日志设置已生效");
+            tracing::info!(runtime_event = "server.started", "命令已启动");
         }
         Ok(ProcessLog(file))
     }
@@ -113,7 +117,7 @@ impl ProcessLog {
     pub fn finish<T, E>(self, result: Result<T, E>) -> Result<T, E> {
         if result.is_err() {
             // 命令行仍报告详细错误，避免把配置内容或凭据写入长期保存的日志。
-            tracing::error!("命令执行失败");
+            tracing::error!(runtime_event = "server.failed", "命令执行失败");
         }
         result
     }

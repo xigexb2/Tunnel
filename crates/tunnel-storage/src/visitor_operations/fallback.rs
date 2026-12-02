@@ -25,7 +25,7 @@ impl Database {
     ) -> Result<Option<String>> {
         let sql = self.sql("SELECT fallback_path FROM managed_visitor_xtcp_fallback WHERE owner=? AND path=? AND visitor=?");
         Ok(native_read!(self, pool, {
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(owner)
                 .bind(path)
                 .bind(visitor)
@@ -44,12 +44,12 @@ impl Database {
     ) -> Result<()> {
         if let Some(fallback) = fallback {
             let allowed = native_transaction!(tx, connection, {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "SELECT 1 FROM account_routes r JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path
                  JOIN managed_visitor_endpoints e ON e.owner=a.owner AND e.path=a.path AND e.visitor=a.visitor
                  WHERE r.owner=? AND r.path=? AND a.visitor=? AND r.kind='stcp'
                    AND r.enabled=1 AND a.enabled=1 AND a.listen_addr<>'' AND (a.additional=1 OR r.visitor=a.visitor)",
-                ))
+                )))
                 .bind(owner)
                 .bind(fallback)
                 .bind(visitor)
@@ -60,18 +60,18 @@ impl Database {
             ensure!(allowed, "备用路径须为同一设备已启用的托管 STCP 访问");
         }
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "DELETE FROM managed_visitor_xtcp_fallback WHERE owner=? AND path=? AND visitor=?",
-            ))
+            )))
             .bind(owner)
             .bind(path)
             .bind(visitor)
             .execute(&mut *connection)
             .await?;
             if let Some(fallback) = fallback {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "INSERT INTO managed_visitor_xtcp_fallback(owner,path,visitor,fallback_path) VALUES(?,?,?,?)",
-                ))
+                )))
                 .bind(owner)
                 .bind(path)
                 .bind(visitor)

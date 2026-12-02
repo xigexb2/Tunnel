@@ -24,7 +24,7 @@ pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/mapping-bandwidth/{*path}", get(read).put(update))
         .route(
-            "/api/v1/devices/{id}/bandwidth",
+            "/api/v1/clients/{id}/bandwidth",
             get(read_device).put(update_device),
         )
 }

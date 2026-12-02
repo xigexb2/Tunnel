@@ -22,9 +22,9 @@ export type SecurityPage = { items: (LoginAttempt | LoginBan)[]; total: number; 
 const root = '/login-security'
 const recordPath = (type: RecordType, ip?: string) => `${root}/${type}${ip ? '/' + encodeURIComponent(ip) : ''}`
 
-export function listLoginRecords(type: RecordType, ip: string, page: number, size: number, signal: AbortSignal) {
+export function listLoginRecords(type: RecordType, keyword: string, page: number, size: number, signal: AbortSignal) {
   const query = new URLSearchParams({ page: String(page), page_size: String(size) })
-  if (ip) query.set('ip', ip)
+  if (keyword) query.set('keyword', keyword)
   return api<SecurityPage>(`${recordPath(type)}?${query}`, 'GET', undefined, signal)
 }
 

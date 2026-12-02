@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ApiError, api, setConsoleProject, type Account, type Device, type Mapping, type Project, type Status } from './api'
+import { ApiError, api, setConsoleProject, type Account, type Client, type Mapping, type Project, type Status } from './api'
 
 function emptyStatus(): Status {
   return {
@@ -18,7 +18,7 @@ function emptyStatus(): Status {
 type EffectivePermissions = { grants: string[] }
 
 const statusPages = ['overview', 'mappings', 'diagnostics', 'ports']
-const devicePages = ['overview', 'devices', 'mappings', 'public', 'visitors', 'rotation', 'diagnostics', 'traffic', 'configurationHistory', 'notifications']
+const devicePages = ['overview', 'clients', 'mappings', 'public', 'visitors', 'rotation', 'diagnostics', 'traffic', 'configurationHistory', 'notifications']
 const mappingPages = ['overview', 'mappings', 'public', 'visitors', 'security', 'diagnostics', 'traffic', 'configurationHistory', 'notifications']
 
 function permitsPage(grants: ReadonlySet<string>, pages: string[]) {
@@ -37,7 +37,7 @@ export const useConsole = defineStore('console', {
     status: emptyStatus(),
     statusObservedAt: undefined as number | undefined,
     statusRequestMs: undefined as number | undefined,
-    devices: [] as Device[],
+    devices: [] as Client[],
     mappings: [] as Mapping[],
   }),
   getters: {
@@ -96,7 +96,7 @@ export const useConsole = defineStore('console', {
           : Promise.resolve({ status: emptyStatus(), statusObservedAt: undefined, statusRequestMs: undefined })
         const [observed, devices, mappings, accounts] = await Promise.all([
           statusRequest,
-          permitsPage(grants, devicePages) ? api<Device[]>('/devices') : Promise.resolve([]),
+          permitsPage(grants, devicePages) ? api<Client[]>('/clients/options') : Promise.resolve([]),
           permitsPage(grants, mappingPages) ? api<Mapping[]>('/mappings') : Promise.resolve([]),
           grants.has('page.accounts') ? api<Account[]>('/accounts') : Promise.resolve([]),
         ])

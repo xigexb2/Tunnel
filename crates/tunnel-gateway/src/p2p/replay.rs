@@ -4,7 +4,7 @@ use anyhow::{Result, bail, ensure};
 use tokio::time::timeout;
 use tunnel_protocol::{Request, Response, p2p::TRAFFIC_MAX_BYTES};
 use tunnel_session::{State, history::now_ms};
-use tunnel_storage::Device;
+use tunnel_storage::Client;
 use tunnel_transport::Socket;
 
 use super::signal::{SIGNAL_TIMEOUT, send};
@@ -12,7 +12,7 @@ use super::signal::{SIGNAL_TIMEOUT, send};
 pub(crate) const RETENTION_SECS: i64 = 7 * 86_400;
 
 pub(crate) async fn submit(
-    (state, mut socket, device, expires): (&State, Socket, Device, i64),
+    (state, mut socket, device, expires): (&State, Socket, Client, i64),
     request: Request,
 ) -> Result<()> {
     let (access_id, sampled_at_ms, up, down, sample) = match request {

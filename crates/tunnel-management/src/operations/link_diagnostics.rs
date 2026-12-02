@@ -321,7 +321,7 @@ async fn observe_provider(state: &State, mapping: &Mapping) -> anyhow::Result<Pr
     };
     let Some((_, expires_at)) = state
         .db
-        .authorized_device(&certificate)
+        .authorized_client(&certificate)
         .await?
         .filter(|(device, _)| device.id == mapping.provider && device.role == "provider")
     else {

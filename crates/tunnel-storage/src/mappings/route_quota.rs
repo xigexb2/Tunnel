@@ -76,7 +76,7 @@ impl Database {
     pub async fn route_quota(&self, owner: &str, path: &str) -> Result<Option<RouteQuotaRow>> {
         let statement = self.sql(SELECT);
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .fetch_optional(pool)
@@ -103,7 +103,7 @@ impl Database {
         let select = self.sql(SELECT);
         let result = native_write_transaction!(self, Lane::Management, connection, {
             let changed = if revision == 0 {
-                sqlx::query(&insert)
+                sqlx::query(sqlx::AssertSqlSafe(&*insert))
                     .bind(owner)
                     .bind(path)
                     .bind(ingress)
@@ -112,7 +112,7 @@ impl Database {
                     .execute(&mut *connection)
                     .await?
             } else {
-                sqlx::query(&update)
+                sqlx::query(sqlx::AssertSqlSafe(&*update))
                     .bind(ingress)
                     .bind(egress)
                     .bind(relay_after)
@@ -125,7 +125,7 @@ impl Database {
             if changed.rows_affected() != 1 {
                 return Ok(None);
             }
-            let stored = sqlx::query_as(&select)
+            let stored = sqlx::query_as(sqlx::AssertSqlSafe(&*select))
                 .bind(owner)
                 .bind(path)
                 .fetch_one(connection)
@@ -171,7 +171,7 @@ impl Database {
         };
         let statement = self.sql(sql);
         native_write!(self, Lane::Traffic, connection, {
-            let changed = sqlx::query(&statement)
+            let changed = sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(amount)
                 .bind(owner)
                 .bind(path)
@@ -190,7 +190,7 @@ impl Database {
              AND (owner>? OR (owner=? AND path>?)) ORDER BY owner,path LIMIT 128",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(owner)
                 .bind(path)

@@ -3,6 +3,7 @@
 mod active;
 mod archive;
 mod paths;
+pub mod runtime;
 mod subscriber;
 
 pub use subscriber::LogArgs;

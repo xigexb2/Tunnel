@@ -23,6 +23,7 @@ pub mod protocol_catalog;
 mod public_ingress;
 pub use private_access::authorize_private;
 mod repository;
+pub use repository::PortPoolFilter;
 mod resources;
 mod rotation_authorization;
 pub use mappings::lifecycle::{ChangePhase, MappingAssignment, MappingChange};
@@ -122,13 +123,15 @@ impl Database {
         }
         mapping.enabled = enabled;
         let result = native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql("UPDATE account_routes SET enabled=? WHERE owner=? AND path=?"))
-                .bind(i64::from(enabled))
-                .bind(owner)
-                .bind(path)
-                .execute(connection)
-                .await?
-                .rows_affected()
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "UPDATE account_routes SET enabled=? WHERE owner=? AND path=?",
+            )))
+            .bind(i64::from(enabled))
+            .bind(owner)
+            .bind(path)
+            .execute(connection)
+            .await?
+            .rows_affected()
         });
         if result == 0 {
             return Ok(false);
@@ -146,7 +149,7 @@ impl Database {
 }
 
 #[derive(Serialize, Clone)]
-pub struct Device {
+pub struct Client {
     pub id: String,
     pub label: String,
     pub role: String,
@@ -224,13 +227,13 @@ impl Database {
     ) -> Result<Option<String>> {
         let statement = self.sql(
             "INSERT INTO account_routes(owner,path,label,kind,provider,visitor,target,enabled)
-             SELECT ?,?,?,?,?,?,?,? FROM devices d JOIN device_owners o ON o.device=d.id
+             SELECT ?,?,?,?,?,?,?,? FROM clients d JOIN client_owners o ON o.client_id=d.id
              WHERE d.id=? AND d.role='provider' AND o.owner=?
-             AND EXISTS(SELECT 1 FROM devices v JOIN device_owners vo ON vo.device=v.id
+             AND EXISTS(SELECT 1 FROM clients v JOIN client_owners vo ON vo.client_id=v.id
                         WHERE v.id=? AND v.role='visitor' AND vo.owner=?)",
         );
         let result = native_transaction!(tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(&row.path)
                 .bind(&row.label)

@@ -1,23 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="554" height="118" viewBox="13 16 554 118" role="img" aria-labelledby="title desc">
-  <title id="title">xigexb-tunnel · 麦芽金 × 深海蓝横版标志</title>
+  <title id="title">xigexb-tunnel · 控制台标志</title>
   <desc id="desc">内外网互通。两个节点通过边界中间的圆形端口相连。 横版标志，包含项目名 xigexb-tunnel。</desc>
   <g transform="translate(15 19) scale(.875)">
     <defs>
       <clipPath id="tile"><rect x="4" y="4" width="120" height="120" rx="30"/></clipPath>
     </defs>
     <g clip-path="url(#tile)">
-      <path d="M4 4h60v120H4z" fill="#FAE6BC"/>
-      <path d="M64 4h60v120H64z" fill="#253A4B"/>
-      <path d="M64 15v33m0 32v33" fill="none" stroke="#EFA95C" stroke-width="2.5" stroke-linecap="round"/>
-      <circle cx="64" cy="64" r="21" fill="#EFA95C"/>
-      <circle cx="64" cy="64" r="12" fill="#253A4B"/>
-      <path d="M37 64h27" stroke="#253A4B" stroke-width="7" stroke-linecap="round"/>
-      <path d="M64 64h30" stroke="#FAE6BC" stroke-width="7" stroke-linecap="round"/>
-      <circle cx="33" cy="64" r="9" fill="#FAE6BC" stroke="#253A4B" stroke-width="5"/>
-      <circle cx="95" cy="64" r="9" fill="#253A4B" stroke="#FAE6BC" stroke-width="5"/>
+      <path d="M4 4h60v120H4z" fill="#71EADA"/>
+      <path d="M64 4h60v120H64z" fill="#153449"/>
+      <path d="M64 15v33m0 32v33" fill="none" stroke="#32B6F0" stroke-width="2.5" stroke-linecap="round"/>
+      <circle cx="64" cy="64" r="21" fill="#32B6F0"/>
+      <circle cx="64" cy="64" r="12" fill="#153449"/>
+      <path d="M37 64h27" stroke="#153449" stroke-width="7" stroke-linecap="round"/>
+      <path d="M64 64h30" stroke="#71EADA" stroke-width="7" stroke-linecap="round"/>
+      <circle cx="33" cy="64" r="9" fill="#71EADA" stroke="#153449" stroke-width="5"/>
+      <circle cx="95" cy="64" r="9" fill="#153449" stroke="#71EADA" stroke-width="5"/>
     </g>
   </g>
-  <g fill="#FAE6BC" transform="translate(147 92.0371) scale(0.03027344 -0.03027344)">
+  <g fill="#F1F5FA" transform="translate(147 92.0371) scale(0.03027344 -0.03027344)">
     <path transform="translate(0)" d="M45.35 0 478.86 684.18 478.33 463.82 66.94 1118H375.68L481.92 936.1Q530.78 850.22 569.57 766.93Q608.37 683.63 648.03 605.81H536.72Q578.31 683.17 615.92 766.7Q653.53 850.22 704.31 936.1L814.49 1118H1117.36L699.3 460.03V677.26L1133.49 0H826.69L697.31 215.9Q647.59 301.18 608.15 384.08Q568.72 466.98 528.19 543.21H640.03Q600.9 466.98 564.03 384.08Q527.16 301.18 477.84 215.9L348.81 0Z"/>
     <path transform="translate(1157)" d="M131.79 0V1118H415.68V0ZM273.8 1268.71Q208.3 1268.71 161.47 1312.63Q114.64 1356.54 114.64 1418.03Q114.64 1480.76 161.47 1524.15Q208.3 1567.55 273.8 1567.55Q339.71 1567.55 386.6 1524.2Q433.49 1480.86 433.49 1418.05Q433.49 1356.49 386.6 1312.6Q339.71 1268.71 273.8 1268.71Z"/>
     <path transform="translate(1682)" d="M622.7 -442Q485.13 -442 383.16 -407.22Q281.2 -372.45 216.75 -311.79Q152.31 -251.13 126.2 -173.76L369.07 -99.41Q384.64 -130.47 414.76 -161.28Q444.88 -192.1 495.32 -212.11Q545.76 -232.12 621.76 -232.12Q738.92 -232.12 807.4 -177.95Q875.88 -123.78 875.88 -9.17V198.92H853.27Q833.33 155.69 795.79 113.56Q758.25 71.43 696.32 43.78Q634.4 16.13 541.37 16.13Q414.39 16.13 310.67 75.88Q206.94 135.64 145.64 256.7Q84.35 377.77 84.35 561.19Q84.35 748.23 146.52 875.26Q208.69 1002.3 312.68 1067.15Q416.67 1132 542.56 1132Q638.86 1132 702.66 1099.78Q766.46 1067.55 805.44 1020.62Q844.42 973.68 864.82 931.04H877.61V1118H1156.96V4.22Q1156.96 -145.86 1087.98 -245.08Q1019.01 -344.3 898.45 -393.15Q777.89 -442 622.7 -442ZM626.59 235.09Q707.06 235.09 762.79 274.1Q818.52 313.12 847.73 386.81Q876.95 460.51 876.95 563.32Q876.95 665.47 848 741.47Q819.05 817.46 763.32 859.84Q707.6 902.21 626.59 902.21Q544.46 902.21 488.43 858.24Q432.41 814.27 403.92 738.01Q375.44 661.75 375.44 563.32Q375.44 463.76 404.19 389.8Q432.94 315.84 488.96 275.47Q544.99 235.09 626.59 235.09Z"/>

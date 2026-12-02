@@ -1,11 +1,11 @@
 //! 领取、重试与发送之间以持久化租约隔离，取消时由租约自然回收
 
 use crate::{
-    Notice, NotificationTemplates, SendResult, database_health, destination::Destination, email,
-    http_sender, is_email, observation,
+    Notice, SendResult, database_health, destination::Destination, email, http_sender, is_email,
+    observation, templates::render_notice,
 };
 use anyhow::Result;
-use std::{future::pending, path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 use tokio::{
     task::JoinSet,
     time::{Instant, MissedTickBehavior, interval_at, timeout},
@@ -15,7 +15,8 @@ use tunnel_session::State;
 use tunnel_storage::{
     Database,
     notifications::{
-        ClaimedDelivery, DeliveryOutcome, NotificationChannel, NotificationCipher, SmtpProgress,
+        ChannelTemplate, ClaimedDelivery, DeliveryOutcome, NotificationChannel, NotificationCipher,
+        SmtpProgress,
     },
 };
 
@@ -27,11 +28,26 @@ const IDLE_POLL: Duration = Duration::from_secs(2);
 const ERROR_POLL: Duration = Duration::from_secs(5);
 const HOUSEKEEPING: Duration = Duration::from_secs(300);
 
+async fn prune_history(state: Arc<State>) {
+    let mut timer = interval_at(Instant::now() + HOUSEKEEPING, HOUSEKEEPING);
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        if state
+            .db
+            .prune_notifications(tunnel_pki::now())
+            .await
+            .is_err()
+        {
+            tracing::warn!("通知历史清理暂时不可用");
+        }
+    }
+}
+
 /// 启动时一次读取出站配置，运行过程中只租赁可发送的持久化投递
 pub struct NotificationWorker {
     destination: Destination,
     cipher: Arc<NotificationCipher>,
-    templates: Arc<NotificationTemplates>,
 }
 
 impl NotificationWorker {
@@ -39,13 +55,7 @@ impl NotificationWorker {
         Ok(Self {
             destination: Destination::load()?,
             cipher,
-            templates: Arc::new(NotificationTemplates::load()?),
         })
-    }
-
-    /// 返回与当前投递流程一致的模板快照。
-    pub fn templates(&self) -> Arc<NotificationTemplates> {
-        self.templates.clone()
     }
 
     pub async fn run_optional(
@@ -55,21 +65,24 @@ impl NotificationWorker {
         data: &Path,
     ) {
         let Some(worker) = worker else {
-            return pending().await;
+            tokio::join!(
+                observation::run(state.clone(), native, data),
+                prune_history(state),
+            );
+            return;
         };
         let worker = Arc::new(worker);
         tokio::join!(
             worker.clone().schedule(state.clone()),
             database_health::run(worker, state.clone()),
-            observation::run(state, native, data),
+            observation::run(state.clone(), native, data),
+            prune_history(state),
         );
     }
 
     async fn schedule(self: Arc<Self>, state: Arc<State>) {
         let mut jobs = JoinSet::new();
         let mut next_poll = Instant::now();
-        let mut retention = interval_at(Instant::now() + HOUSEKEEPING, HOUSEKEEPING);
-        retention.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 () = tokio::time::sleep_until(next_poll), if jobs.len() < CONCURRENCY => {
@@ -92,11 +105,6 @@ impl NotificationWorker {
                 Some(result) = jobs.join_next() => {
                     if !matches!(result, Ok(Ok(()))) {
                         tracing::warn!("通知结果写入失败，租约超时后重新协调");
-                    }
-                }
-                _ = retention.tick() => {
-                    if state.db.prune_notifications(tunnel_pki::now()).await.is_err() {
-                        tracing::warn!("通知历史清理暂时不可用");
                     }
                 }
             }
@@ -126,7 +134,7 @@ impl NotificationWorker {
                 .saturating_sub(tunnel_pki::now())
                 .clamp(0, ATTEMPT_LIMIT_SECS) as u64;
             let result = self
-                .send(&lease, &mut smtp, Duration::from_secs(budget))
+                .send(db, &lease, &mut smtp, Duration::from_secs(budget))
                 .await;
             classify(&lease, result, tunnel_pki::now())
         };
@@ -140,6 +148,7 @@ impl NotificationWorker {
 
     async fn send(
         &self,
+        db: &Database,
         lease: &ClaimedDelivery,
         smtp: &mut SmtpProgress,
         budget: Duration,
@@ -152,8 +161,35 @@ impl NotificationWorker {
             event_type: &lease.message.event_type,
             severity: &lease.message.severity,
         };
-        self.send_channel(&lease.channel, &notice, smtp, budget)
-            .await
+        let phase = match lease
+            .message
+            .phase
+            .as_deref()
+            .unwrap_or(&lease.delivery.source)
+        {
+            "recovery" => "recovery",
+            _ if notice.event_type == "channel_test" => "test",
+            _ => "fault",
+        };
+        let start = Instant::now();
+        let Ok(Ok(custom)) = timeout(
+            budget,
+            db.notification_template(&lease.channel, notice.event_type, phase),
+        )
+        .await
+        else {
+            return SendResult::Retry("template_storage_unavailable", None);
+        };
+        let remaining = budget.saturating_sub(start.elapsed());
+        self.send_channel(
+            &lease.channel,
+            &notice,
+            phase,
+            custom.as_ref(),
+            smtp,
+            remaining,
+        )
+        .await
     }
 
     pub(super) fn valid_channel(&self, channel: &NotificationChannel) -> bool {
@@ -166,6 +202,8 @@ impl NotificationWorker {
         &self,
         channel: &NotificationChannel,
         notice: &Notice<'_>,
+        phase: &str,
+        custom: Option<&ChannelTemplate>,
         smtp: &mut SmtpProgress,
         budget: Duration,
     ) -> SendResult {
@@ -173,7 +211,7 @@ impl NotificationWorker {
             return SendResult::Failed("channel_secret_unavailable");
         };
         let kind = channel.kind.as_str();
-        let Ok((title, body)) = self.templates.render(kind, notice) else {
+        let Ok((title, body)) = render_notice(kind, phase, notice, custom) else {
             return SendResult::Failed("invalid_template_output");
         };
         let notice = &Notice {

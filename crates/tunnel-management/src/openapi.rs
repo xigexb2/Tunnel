@@ -8,12 +8,15 @@ mod ingress;
 mod login_captcha;
 mod login_security;
 mod mappings;
+#[path = "openapi/monitoring/runtime.rs"]
+mod monitor_runtime;
 mod notifications;
 mod operations;
 mod ports;
 mod role_permissions;
 mod rotation;
 mod security;
+mod system_logs;
 
 use axum::Json;
 use serde_json::{Value, json};
@@ -44,8 +47,8 @@ pub fn openapi_document() -> Value {
         json!({"type":"string","description":"映射标识，去除首个斜杠后对整个路径参数进行编码"}),
     );
     let operation_id = parameter("id", "path", true, json!({"type":"string","format":"uuid"}));
-    let device = parameter(
-        "device",
+    let client = parameter(
+        "client",
         "path",
         true,
         json!({"type":"string","format":"uuid"}),
@@ -89,7 +92,7 @@ pub fn openapi_document() -> Value {
         json!({}),
     );
     event_stream["responses"]["200"]["content"] = json!({"text/event-stream":{
-        "schema":{"type":"string"}, "example":"event: snapshot\nid: epoch:1\ndata: {\"status\":{\"online\":0,\"work_latency\":null,\"native\":null,\"route_metrics\":{},\"upload\":\"0\",\"download\":\"0\",\"udp_active\":0,\"datagrams_up\":\"0\",\"datagrams_down\":\"0\"},\"devices\":[],\"mappings\":[]}\n\n"
+        "schema":{"type":"string"}, "example":"event: snapshot\nid: epoch:1\ndata: {\"status\":{\"online\":0,\"work_latency\":null,\"native\":null,\"route_metrics\":{},\"upload\":\"0\",\"download\":\"0\",\"udp_active\":0,\"datagrams_up\":\"0\",\"datagrams_down\":\"0\"},\"clients\":[],\"mappings\":[]}\n\n"
     }});
     event_stream["description"] = json!(
         "snapshot 与 reset 携带 Snapshot。重连以 reset 重建视图。current 表示内容未变。access_changed 通知权限失效，snapshot_limit 指示使用普通查询接口。"
@@ -97,7 +100,7 @@ pub fn openapi_document() -> Value {
     let mut log_stream = operation(
         "followDeviceLogs",
         "按游标跟随设备日志",
-        &[&device, &project, &cursor],
+        &[&client, &project, &cursor],
         None,
         json!({}),
     );
@@ -130,12 +133,17 @@ pub fn openapi_document() -> Value {
             "/logout":{"post":logout},
             "/me":{"get":profile},
             "/status":{"get":operation("gatewayStatus", "读取网关状态", &[&project], None, reference("Status"))},
-            "/devices":{
-                "get":operation("listDevices", "列出当前空间设备", &[&project], None, array("Device")),
-                "post":Access::Write.operation("createDevice", "为当前空间注册设备并生成设备 key", &[], Some(object(
-                    &["label","role"],json!({"label":{"type":"string"},"role":reference("DeviceRole")}))),
+            "/clients":{
+                "get":operation("listClients", "分页查询当前空间客户端", &[&project, &parameter("keyword", "query", false, json!({"type":"string","maxLength":128})),
+                    &parameter("role", "query", false, reference("ClientRole")),
+                    &parameter("status", "query", false, json!({"enum":["online","offline"]})),
+                    &parameter("page", "query", false, json!({"type":"integer","minimum":1,"default":1})),
+                    &parameter("page_size", "query", false, json!({"type":"integer","minimum":1,"maximum":100,"default":10}))], None, reference("ClientPage")),
+                "post":Access::Write.operation("createClient", "为当前空间注册客户端并生成客户端 key", &[], Some(object(
+                    &["label","role"],json!({"label":{"type":"string"},"role":reference("ClientRole")}))),
                     object(&["id"],json!({"id":uuid_schema()})))
             },
+            "/clients/options":{"get":operation("getClientOptions", "列出当前空间客户端选项", &[&project], None, array("Client"))},
             "/mappings":{
                 "get":operation("listMappings", "列出当前空间映射", &[&project], None, array("Mapping")),
                 "post":operation("createMapping", "创建映射", &[&project,&write], Some(reference("MappingInput")), reference("Mapping"))
@@ -149,7 +157,7 @@ pub fn openapi_document() -> Value {
             "/mapping-changes":{"post":submit},
             "/mapping-changes/{id}":{"get":operation("mappingChange", "查询映射变更进度", &[&project,&operation_id], None, reference("MappingChange"))},
             "/events":{"get":event_stream},
-            "/devices/{device}/logs/events":{"get":log_stream}
+            "/clients/{client}/logs/events":{"get":log_stream}
         },
         "components": {
             "securitySchemes":{
@@ -164,6 +172,7 @@ pub fn openapi_document() -> Value {
     ingress::register(&mut document);
     mappings::register(&mut document);
     operations::register(&mut document);
+    monitor_runtime::register(&mut document);
     security::register(&mut document);
     history::register(&mut document);
     notifications::register(&mut document);
@@ -172,6 +181,7 @@ pub fn openapi_document() -> Value {
     login_captcha::register(&mut document, &write);
     login_security::register(&mut document, &write);
     role_permissions::register(&mut document, &write, &project);
+    system_logs::register(&mut document, &write);
     document
 }
 

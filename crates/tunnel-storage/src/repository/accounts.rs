@@ -24,13 +24,13 @@ const LOCK: &str = "UPDATE accounts SET role=role WHERE username=? AND role<>'pr
 const UPDATE: &str = "UPDATE accounts SET role=?,password=?,must_change=? WHERE username=?";
 const CHANGE_PASSWORD: &str = "UPDATE accounts SET password=?,must_change=0 WHERE username=?";
 const REHASH_PASSWORD: &str = "UPDATE accounts SET password=? WHERE username=?";
-const DEVICES: &str = "SELECT device FROM device_owners WHERE owner=?";
+const DEVICES: &str = "SELECT client_id FROM client_owners WHERE owner=?";
 const UPDATE_ACCESS: &str = "UPDATE account_access_state SET enabled=?,revision=? WHERE owner=?";
 const INSERT_ACCESS: &str =
     "INSERT INTO account_access_state(owner,enabled,revision) VALUES(?,?,?)";
 const LEGACY_PASSWORD: &str = "SELECT password FROM admin WHERE id=1";
-const IMPORT_DEVICES: &str = "INSERT INTO device_owners(device,owner) SELECT id,'admin' FROM devices d \
-    WHERE NOT EXISTS(SELECT 1 FROM device_owners o WHERE o.device=d.id)";
+const IMPORT_DEVICES: &str = "INSERT INTO client_owners(client_id,owner) SELECT id,'admin' FROM clients d \
+    WHERE NOT EXISTS(SELECT 1 FROM client_owners o WHERE o.client_id=d.id)";
 const IMPORT_ROUTES: &str = "INSERT INTO account_routes(owner,path,label,kind,provider,visitor,target,enabled) \
     SELECT 'admin',m.path,m.label,m.kind,m.provider,m.visitor,m.target,m.enabled FROM mappings m \
     WHERE NOT EXISTS(SELECT 1 FROM account_routes a WHERE a.owner='admin' AND a.path=m.path)";
@@ -91,19 +91,19 @@ impl Repository {
         let sql = database.sql(ACCOUNT);
         Ok(match self {
             Self::Sqlite(repository) => {
-                sqlx::query_as(&sql)
+                sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
                     .bind(owner)
                     .fetch_optional(&repository.read)
                     .await?
             }
             Self::Postgres(repository) => {
-                sqlx::query_as(&sql)
+                sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
                     .bind(owner)
                     .fetch_optional(&repository.pool)
                     .await?
             }
             Self::Mysql(repository) => {
-                sqlx::query_as(&sql)
+                sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
                     .bind(owner)
                     .fetch_optional(&repository.pool)
                     .await?
@@ -208,11 +208,11 @@ impl Repository {
 
 macro_rules! lock_account {
     ($db:ident, $tx:ident, $owner:expr) => {{
-        sqlx::query(&$db.sql(LOCK))
+        sqlx::query(sqlx::AssertSqlSafe($db.sql(LOCK)))
             .bind($owner)
             .execute(&mut *$tx)
             .await?;
-        sqlx::query_as::<_, Account>(&$db.sql(ACCOUNT))
+        sqlx::query_as::<_, Account>(sqlx::AssertSqlSafe($db.sql(ACCOUNT)))
             .bind($owner)
             .fetch_optional(&mut *$tx)
             .await?
@@ -222,7 +222,7 @@ macro_rules! lock_account {
 macro_rules! save_access {
     ($db:ident, $tx:ident, $account:ident) => {{
         let revision = $account.revision.checked_add(1).context("账号版本超限")?;
-        let affected = sqlx::query(&$db.sql(UPDATE_ACCESS))
+        let affected = sqlx::query(sqlx::AssertSqlSafe($db.sql(UPDATE_ACCESS)))
             .bind(i64::from($account.enabled))
             .bind(revision)
             .bind(&$account.username)
@@ -230,7 +230,7 @@ macro_rules! save_access {
             .await?
             .rows_affected();
         if affected == 0 {
-            sqlx::query(&$db.sql(INSERT_ACCESS))
+            sqlx::query(sqlx::AssertSqlSafe($db.sql(INSERT_ACCESS)))
                 .bind(&$account.username)
                 .bind(i64::from($account.enabled))
                 .bind(revision)
@@ -254,7 +254,7 @@ macro_rules! write_account {
                 password,
                 must_change,
             } => {
-                sqlx::query(&$db.sql(CREATE))
+                sqlx::query(sqlx::AssertSqlSafe($db.sql(CREATE)))
                     .bind(owner)
                     .bind(role)
                     .bind(password)
@@ -278,7 +278,7 @@ macro_rules! write_account {
                     AccessChange::Conflict => return Ok(Outcome::Access(AccessChange::Conflict)),
                     AccessChange::Missing => return Ok(Outcome::Access(AccessChange::Missing)),
                 };
-                sqlx::query(&$db.sql(UPDATE))
+                sqlx::query(sqlx::AssertSqlSafe($db.sql(UPDATE)))
                     .bind(&account.role)
                     .bind(&account.password)
                     .bind(i64::from(account.must_change))
@@ -287,7 +287,7 @@ macro_rules! write_account {
                     .await?;
                 account.revision = save_access!($db, tx, account);
                 let devices = if revoke {
-                    sqlx::query(&$db.sql(DEVICES))
+                    sqlx::query(sqlx::AssertSqlSafe($db.sql(DEVICES)))
                         .bind(owner)
                         .fetch_all(&mut *tx)
                         .await?
@@ -309,7 +309,7 @@ macro_rules! write_account {
                     update.password_hash.map(|_| "account_password_reset"),
                 ];
                 for action in actions.into_iter().flatten() {
-                    sqlx::query(&$db.sql(ACCESS_AUDIT))
+                    sqlx::query(sqlx::AssertSqlSafe($db.sql(ACCESS_AUDIT)))
                         .bind(update.now_ms)
                         .bind(Uuid::new_v4().to_string())
                         .bind(update.actor)
@@ -339,7 +339,7 @@ macro_rules! write_account {
                 } else {
                     REHASH_PASSWORD
                 };
-                sqlx::query(&$db.sql(statement))
+                sqlx::query(sqlx::AssertSqlSafe($db.sql(statement)))
                     .bind(password)
                     .bind(&expected.username)
                     .execute(&mut *tx)

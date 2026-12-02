@@ -31,8 +31,8 @@ pub use server_certificate::{
     ServerCertificate, validate_server_leaf, verify_server, verify_server_at,
 };
 pub use trust_directory::{
-    TrustStage, TrustStageResult, describe_trust, issue_successor, prepare_trust_stage,
-    verify_p2p_anchor,
+    IssuedIntermediate, TrustStage, TrustStageResult, describe_trust, issue_intermediate,
+    issue_successor, prepare_trust_stage, verify_p2p_anchor,
 };
 
 #[derive(Deserialize, Serialize)]

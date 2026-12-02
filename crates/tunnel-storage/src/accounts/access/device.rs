@@ -12,12 +12,12 @@ use crate::{
 };
 
 // 所有设备业务入口及直连续租使用同一持久授权，项目设备的归属账号仍为项目本身。
-const ADMITTED: &str = "SELECT COUNT(*) FROM devices d WHERE d.id=?
+const ADMITTED: &str = "SELECT COUNT(*) FROM clients d WHERE d.id=?
     AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)
     AND NOT EXISTS(SELECT 1 FROM device_access_state s WHERE s.device=d.id AND s.enabled=0)
-    AND NOT EXISTS(SELECT 1 FROM device_owners o JOIN accounts a ON a.username=o.owner
+    AND NOT EXISTS(SELECT 1 FROM client_owners o JOIN accounts a ON a.username=o.owner
        LEFT JOIN account_access_state s ON s.owner=a.username
-       WHERE o.device=d.id AND (a.role='viewer' OR s.enabled=0))";
+       WHERE o.client_id=d.id AND (a.role='viewer' OR s.enabled=0))";
 
 #[derive(Serialize)]
 pub struct DeviceAccess {
@@ -47,11 +47,11 @@ impl Database {
              WHERE a.username=? AND a.role IN ('admin','maintainer','operator','project') AND COALESCE(s.enabled,1)=1",
         );
         let found = native_transaction!(tx, connection, {
-            sqlx::query(&lock)
+            sqlx::query(sqlx::AssertSqlSafe(&*lock))
                 .bind(owner)
                 .execute(&mut *connection)
                 .await?;
-            sqlx::query(&lookup)
+            sqlx::query(sqlx::AssertSqlSafe(&*lookup))
                 .bind(owner)
                 .fetch_optional(connection)
                 .await?
@@ -64,7 +64,7 @@ impl Database {
     pub async fn device_admission_blocked(&self, device: &str) -> Result<bool> {
         let query = self.sql(ADMITTED);
         let admitted = native_read!(self, pool, {
-            sqlx::query_scalar::<_, i64>(&query)
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*query))
                 .bind(device)
                 .fetch_one(pool)
                 .await
@@ -79,7 +79,7 @@ impl Database {
     ) -> Result<bool> {
         let query = self.sql(ADMITTED);
         let admitted = native_transaction!(tx, connection, {
-            sqlx::query_scalar::<_, i64>(&query)
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*query))
                 .bind(device)
                 .fetch_one(connection)
                 .await
@@ -90,12 +90,12 @@ impl Database {
     pub async fn device_access(&self, owner: &str, device: &str) -> Result<Option<DeviceAccess>> {
         let query = self.sql(
             "SELECT COALESCE(s.enabled,1),COALESCE(s.revision,0),
-             (SELECT COUNT(*) FROM device_revocations r WHERE r.device=o.device)
-             FROM device_owners o LEFT JOIN device_access_state s ON s.device=o.device
-             WHERE o.owner=? AND o.device=?",
+             (SELECT COUNT(*) FROM device_revocations r WHERE r.device=o.client_id)
+             FROM client_owners o LEFT JOIN device_access_state s ON s.device=o.client_id
+             WHERE o.owner=? AND o.client_id=?",
         );
         let access: Option<(i64, i64, i64)> = native_read!(self, pool, {
-            sqlx::query_as(&query)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*query))
                 .bind(owner)
                 .bind(device)
                 .fetch_optional(pool)
@@ -116,9 +116,9 @@ impl Database {
     ) -> Result<AccessChange<DeviceAccess>> {
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, device).await?;
-        let query = self.sql("SELECT device FROM device_owners WHERE owner=? AND device=?");
+        let query = self.sql("SELECT client_id FROM client_owners WHERE owner=? AND client_id=?");
         let found = native_transaction!(&mut tx, connection, {
-            sqlx::query(&query)
+            sqlx::query(sqlx::AssertSqlSafe(&*query))
                 .bind(owner)
                 .bind(device)
                 .fetch_optional(connection)
@@ -130,7 +130,7 @@ impl Database {
         }
         let query = self.sql("SELECT revoked_at FROM device_revocations WHERE device=?");
         let revoked = native_transaction!(&mut tx, connection, {
-            sqlx::query_scalar::<_, i64>(&query)
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*query))
                 .bind(device)
                 .fetch_optional(connection)
                 .await
@@ -140,7 +140,7 @@ impl Database {
         }
         let query = self.sql("SELECT revision FROM device_access_state WHERE device=?");
         let access = native_transaction!(&mut tx, connection, {
-            sqlx::query_scalar::<_, i64>(&query)
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*query))
                 .bind(device)
                 .fetch_optional(connection)
                 .await
@@ -152,9 +152,9 @@ impl Database {
         let revision = revision.checked_add(1).context("设备授权版本超限")?;
         if access.is_some() {
             native_transaction!(&mut tx, connection, {
-                sqlx::query(
-                    &self.sql("UPDATE device_access_state SET enabled=?,revision=? WHERE device=?"),
-                )
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                    "UPDATE device_access_state SET enabled=?,revision=? WHERE device=?",
+                )))
                 .bind(i64::from(update.enabled))
                 .bind(revision)
                 .bind(device)
@@ -163,11 +163,9 @@ impl Database {
             });
         } else {
             native_transaction!(&mut tx, connection, {
-                sqlx::query(
-                    &self.sql(
-                        "INSERT INTO device_access_state(device,enabled,revision) VALUES(?,?,?)",
-                    ),
-                )
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                    "INSERT INTO device_access_state(device,enabled,revision) VALUES(?,?,?)",
+                )))
                 .bind(device)
                 .bind(i64::from(update.enabled))
                 .bind(revision)
@@ -181,7 +179,7 @@ impl Database {
             "device_disabled"
         };
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql(ACCESS_AUDIT))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(ACCESS_AUDIT)))
                 .bind(update.now_ms)
                 .bind(Uuid::new_v4().to_string())
                 .bind(update.actor)

@@ -21,20 +21,20 @@ impl Database {
         row: &Mapping,
     ) -> Result<()> {
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("DELETE FROM native_port_claims WHERE owner=? AND path=?"))
-                .bind(owner)
-                .bind(&row.path)
-                .execute(connection)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("DELETE FROM native_port_claims WHERE owner=? AND path=?"),
+            ))
+            .bind(owner)
+            .bind(&row.path)
+            .execute(connection)
+            .await?;
         });
         if row.enabled {
             let port = row.port.context("原生映射缺少端口")?;
             native_transaction!(tx, connection, {
-                sqlx::query(
-                    &self.sql(
-                        "INSERT INTO native_port_claims(kind,port,owner,path) VALUES(?,?,?,?)",
-                    ),
-                )
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                    "INSERT INTO native_port_claims(kind,port,owner,path) VALUES(?,?,?,?)",
+                )))
                 .bind(&row.kind)
                 .bind(i64::from(port))
                 .bind(owner)

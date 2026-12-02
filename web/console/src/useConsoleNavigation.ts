@@ -4,10 +4,11 @@ import { configurationKinds, configurationPhases } from './history/configuration
 
 const paths = {
   overview: '/console/overview',
+  monitoring: '/console/monitoring',
   mappings: '/console/mappings',
   public: '/console/public',
   visitors: '/console/visitors',
-  devices: '/console/devices',
+  clients: '/console/clients',
   rotation: '/console/rotation',
   ports: '/console/ports',
   security: '/console/security',

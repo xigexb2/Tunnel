@@ -56,6 +56,27 @@ pub(super) async fn accept(
     } else {
         (Duration::from_secs(5), 0)
     };
+    let secured = match secured::accept(
+        tcp,
+        &config,
+        &role,
+        handshake_timeout,
+        tcp_keepalive_secs,
+        permit.enrollment(),
+    )
+    .await?
+    {
+        secured::Connection::Authenticated(secured) => secured,
+        secured::Connection::Enrollment(stream, _permit) => {
+            return super::device_key::serve(
+                stream,
+                &state,
+                token,
+                &permit.enrollment().signatures,
+            )
+            .await;
+        }
+    };
     let secured::Secured {
         stream,
         fingerprint,
@@ -71,7 +92,7 @@ pub(super) async fn accept(
         xtcp_retry,
         control_liveness,
         outer_path,
-    } = secured::accept(tcp, &config, &role, handshake_timeout, tcp_keepalive_secs).await?;
+    } = secured;
     let device_use = device_stream::certificate_use(&state, &fingerprint).await?;
     let stream: Box<dyn Io> =
         Box::new(device_stream::DeviceStream::new(stream, device_use.clone()));

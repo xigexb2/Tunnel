@@ -157,20 +157,24 @@ impl Database {
     /// 三种数据库均在本事务内串行处理同一设备的证书变更。
     pub(crate) async fn lock_device(&self, tx: &mut NativeTransaction, device: &str) -> Result<()> {
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("UPDATE devices SET rotate=rotate WHERE id=?"))
-                .bind(device)
-                .execute(connection)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("UPDATE clients SET rotate=rotate WHERE id=?"),
+            ))
+            .bind(device)
+            .execute(connection)
+            .await?;
         });
         Ok(())
     }
 
     async fn identity(&self, tx: &mut NativeTransaction, device: &str) -> Result<Option<Identity>> {
         Ok(native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql("SELECT * FROM device_identities WHERE device=?"))
-                .bind(device)
-                .fetch_optional(connection)
-                .await?
+            sqlx::query_as(sqlx::AssertSqlSafe(
+                self.sql("SELECT * FROM device_identities WHERE device=?"),
+            ))
+            .bind(device)
+            .fetch_optional(connection)
+            .await?
         }))
     }
 
@@ -180,10 +184,12 @@ impl Database {
         device: &str,
     ) -> Result<DeviceRotationPolicy> {
         Ok(native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql("SELECT * FROM device_rotation_policies WHERE device=?"))
-                .bind(device)
-                .fetch_optional(connection)
-                .await?
+            sqlx::query_as(sqlx::AssertSqlSafe(
+                self.sql("SELECT * FROM device_rotation_policies WHERE device=?"),
+            ))
+            .bind(device)
+            .fetch_optional(connection)
+            .await?
         })
         .unwrap_or_default())
     }
@@ -195,12 +201,14 @@ impl Database {
         device: &str,
     ) -> Mutation<()> {
         let found = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("SELECT device FROM device_owners WHERE device=? AND owner=?"))
-                .bind(device)
-                .bind(owner)
-                .fetch_optional(connection)
-                .await?
-                .is_some()
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "SELECT client_id FROM client_owners WHERE client_id=? AND owner=?",
+            )))
+            .bind(device)
+            .bind(owner)
+            .fetch_optional(connection)
+            .await?
+            .is_some()
         });
         found.then_some(()).ok_or(DeviceRotationError::Missing)
     }
@@ -215,10 +223,10 @@ impl Database {
         reason: &str,
     ) -> Result<()> {
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
             "INSERT INTO operation_audit(happened_at,id,category,owner,subject,source_addr,action,reason,generation,protocol_version) \
-             SELECT ?,?,'operation',owner,device,'',?,?,?,'' FROM device_owners WHERE device=?",
-        ))
+             SELECT ?,?,'operation',owner,client_id,'',?,?,?,'' FROM client_owners WHERE client_id=?",
+        )))
         .bind(pki::now() * 1000)
         .bind(Uuid::new_v4().to_string())
         .bind(action)
@@ -244,7 +252,7 @@ impl Database {
             "UPDATE device_rotation_operations SET status='succeeded',updated_at=? WHERE device=? AND status='draining' AND drain_until<=?",
         ] {
             native_transaction!(tx, connection, {
-                sqlx::query(&self.sql(query))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(query)))
                     .bind(now)
                     .bind(device)
                     .bind(now)
@@ -261,7 +269,7 @@ impl Database {
         device: &str,
     ) -> Result<Option<DeviceRotation>> {
         Ok(native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql("SELECT * FROM device_rotation_operations WHERE device=? AND status IN ('waiting_client','verifying','draining','needs_attention') LIMIT 1"))
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql("SELECT * FROM device_rotation_operations WHERE device=? AND status IN ('waiting_client','verifying','draining','needs_attention') LIMIT 1")))
             .bind(device).fetch_optional(connection).await?
         }))
     }

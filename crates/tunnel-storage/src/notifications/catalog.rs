@@ -49,14 +49,16 @@ impl Database {
         validate_rule(rule)?;
         let mut tx = self.lock_native_notifications().await?;
         let count: i64 = native_transaction!(tx, connection, {
-            sqlx::query_scalar(&self.sql("SELECT COUNT(*) FROM notification_rules WHERE owner=?"))
-                .bind(&rule.owner)
-                .fetch_one(connection)
-                .await?
+            sqlx::query_scalar(sqlx::AssertSqlSafe(
+                self.sql("SELECT COUNT(*) FROM notification_rules WHERE owner=?"),
+            ))
+            .bind(&rule.owner)
+            .fetch_one(connection)
+            .await?
         });
         ensure!(count < MAX_RULES, NotificationStoreError::Capacity);
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("INSERT INTO notification_rules (id,owner,name,event_type,severity,resource,enabled,fire_after_secs,recover_after_secs,mute_until,revision) VALUES(?,?,?,?,?,?,?,?,?,?,1)"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO notification_rules (id,owner,name,event_type,severity,resource,enabled,fire_after_secs,recover_after_secs,mute_until,revision) VALUES(?,?,?,?,?,?,?,?,?,?,1)")))
             .bind(&rule.id).bind(&rule.owner).bind(&rule.name).bind(&rule.event_type).bind(&rule.severity)
             .bind(&rule.resource).bind(rule.enabled).bind(rule.fire_after_secs)
             .bind(rule.recover_after_secs).bind(rule.mute_until).execute(connection).await.map_err(classify)?;
@@ -79,7 +81,7 @@ impl Database {
         validate_rule(rule)?;
         let mut tx = self.lock_native_notifications().await?;
         let changed = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("UPDATE notification_rules SET name=?,event_type=?,severity=?,resource=?,enabled=?,fire_after_secs=?,recover_after_secs=?,mute_until=?,revision=revision+1 WHERE owner=? AND id=? AND revision=?"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE notification_rules SET name=?,event_type=?,severity=?,resource=?,enabled=?,fire_after_secs=?,recover_after_secs=?,mute_until=?,revision=revision+1 WHERE owner=? AND id=? AND revision=?")))
             .bind(&rule.name).bind(&rule.event_type).bind(&rule.severity).bind(&rule.resource)
             .bind(rule.enabled).bind(rule.fire_after_secs).bind(rule.recover_after_secs).bind(rule.mute_until)
             .bind(&rule.owner).bind(&rule.id).bind(rule.revision).execute(connection).await.map_err(classify)?
@@ -87,9 +89,9 @@ impl Database {
         }) == 1;
         if changed {
             native_transaction!(tx, connection, {
-                sqlx::query(
-                    &self.sql("DELETE FROM notification_rule_channels WHERE owner=? AND rule_id=?"),
-                )
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                    "DELETE FROM notification_rule_channels WHERE owner=? AND rule_id=?",
+                )))
                 .bind(&rule.owner)
                 .bind(&rule.id)
                 .execute(connection)
@@ -113,9 +115,9 @@ impl Database {
     pub async fn delete_alert_rule(&self, owner: &str, id: &str, revision: i64) -> Result<bool> {
         let mut tx = self.lock_native_notifications().await?;
         let matches: Option<i64> = native_transaction!(tx, connection, {
-            sqlx::query_scalar(&self.sql(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(
                 "SELECT revision FROM notification_rules WHERE owner=? AND id=? AND revision=?",
-            ))
+            )))
             .bind(owner)
             .bind(id)
             .bind(revision)
@@ -127,20 +129,22 @@ impl Database {
             return Ok(false);
         }
         native_transaction!(tx, connection, {
-            sqlx::query(
-                &self.sql("DELETE FROM notification_rule_channels WHERE owner=? AND rule_id=?"),
-            )
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "DELETE FROM notification_rule_channels WHERE owner=? AND rule_id=?",
+            )))
             .bind(owner)
             .bind(id)
             .execute(connection)
             .await?;
         });
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("DELETE FROM notification_rules WHERE owner=? AND id=?"))
-                .bind(owner)
-                .bind(id)
-                .execute(connection)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("DELETE FROM notification_rules WHERE owner=? AND id=?"),
+            ))
+            .bind(owner)
+            .bind(id)
+            .execute(connection)
+            .await?;
         });
         self.notification_audit(&mut tx, owner, "rule_delete", id, tunnel_pki::now())
             .await?;
@@ -155,7 +159,7 @@ impl Database {
     ) -> Result<()> {
         for id in &rule.channel_ids {
             let inserted = native_transaction!(tx, connection, {
-                sqlx::query(&self.sql("INSERT INTO notification_rule_channels (owner,rule_id,channel_id) SELECT owner,?,id FROM notification_channels WHERE owner=? AND id=?"))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO notification_rule_channels (owner,rule_id,channel_id) SELECT owner,?,id FROM notification_channels WHERE owner=? AND id=?")))
                 .bind(&rule.id).bind(&rule.owner).bind(id).execute(connection).await.map_err(classify)?.rows_affected()
             });
             ensure!(inserted == 1, NotificationStoreError::Invalid);
@@ -165,15 +169,17 @@ impl Database {
 
     async fn store_rule_policy(&self, tx: &mut NativeTransaction, rule: &AlertRule) -> Result<()> {
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("DELETE FROM notification_rule_policies WHERE rule_id=?"))
-                .bind(&rule.id)
-                .execute(connection)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("DELETE FROM notification_rule_policies WHERE rule_id=?"),
+            ))
+            .bind(&rule.id)
+            .execute(connection)
+            .await?;
         });
         native_transaction!(tx, connection, {
-            sqlx::query(
-                &self.sql("INSERT INTO notification_rule_policies(rule_id,config) VALUES(?,?)"),
-            )
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "INSERT INTO notification_rule_policies(rule_id,config) VALUES(?,?)",
+            )))
             .bind(&rule.id)
             .bind(serde_json::to_string(&rule.policy)?)
             .execute(connection)
@@ -191,7 +197,7 @@ impl Database {
         at: i64,
     ) -> Result<()> {
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("INSERT INTO notification_audit (id,owner,action,subject,happened_at) VALUES(?,?,?,?,?)"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO notification_audit (id,owner,action,subject,happened_at) VALUES(?,?,?,?,?)")))
             .bind(Uuid::new_v4().to_string()).bind(owner).bind(action).bind(subject).bind(at)
             .execute(connection).await?;
         });
@@ -227,7 +233,8 @@ fn validate_rule(row: &AlertRule) -> Result<()> {
             && (0..=86_400).contains(&row.fire_after_secs)
             && (0..=86_400).contains(&row.recover_after_secs)
             && row.mute_until >= 0
-            && (1..=MAX_CHANNELS_PER_RULE).contains(&row.channel_ids.len())
+            && row.channel_ids.len() <= MAX_CHANNELS_PER_RULE
+            && (!row.channel_ids.is_empty() || RulePolicy::is_runtime_event(&row.event_type))
             && row
                 .channel_ids
                 .iter()

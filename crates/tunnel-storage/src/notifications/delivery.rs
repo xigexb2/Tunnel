@@ -53,7 +53,7 @@ impl Database {
     ) -> Result<Vec<NotificationDelivery>> {
         let channel = channel_id.unwrap_or("");
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&self.sql("SELECT * FROM notification_deliveries WHERE owner=? AND (?='' OR channel_id=?) ORDER BY created_at DESC,id DESC LIMIT ?"))
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql("SELECT * FROM notification_deliveries WHERE owner=? AND (?='' OR channel_id=?) ORDER BY created_at DESC,id DESC LIMIT ?")))
             .bind(owner).bind(channel).bind(channel).bind(limit.clamp(1,500))
             .fetch_all(pool).await?
         }))
@@ -62,10 +62,10 @@ impl Database {
     pub async fn claim_notification(&self, lease_secs: i64) -> Result<Option<ClaimedDelivery>> {
         // 空队列轮询无需与配置、统计争用数据库写入窗口。
         let due: Option<i64> = native_read!(self, pool, {
-            sqlx::query_scalar(&self.sql(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(
                 "SELECT next_at FROM notification_deliveries
              WHERE status IN ('queued','retry_wait','sending') AND next_at<=? LIMIT 1",
-            ))
+            )))
             .bind(tunnel_pki::now())
             .fetch_optional(pool)
             .await?
@@ -87,14 +87,14 @@ impl Database {
         }
         self.expire_notification_attempts(&mut tx, now).await?;
         let row: Option<DeliveryData> = native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
             "SELECT d.* FROM notification_deliveries d JOIN notification_channels c ON c.id=d.channel_id AND c.owner=d.owner
              WHERE d.status IN ('queued','retry_wait','sending') AND d.attempts<d.max_attempts AND d.next_at<=?
                AND c.next_send_at<=?
                AND NOT EXISTS (SELECT 1 FROM notification_deliveries running
                  WHERE running.channel_id=d.channel_id AND running.status='sending' AND running.next_at>?)
              ORDER BY d.next_at,d.id LIMIT 1",
-        ))
+        )))
         .bind(now).bind(now).bind(now).fetch_optional(connection).await?
         });
         let Some(DeliveryData {
@@ -108,11 +108,13 @@ impl Database {
             return Ok(None);
         };
         let channel: NotificationChannel = native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql("SELECT * FROM notification_channels WHERE owner=? AND id=?"))
-                .bind(&delivery.owner)
-                .bind(&delivery.channel_id)
-                .fetch_one(connection)
-                .await?
+            sqlx::query_as(sqlx::AssertSqlSafe(
+                self.sql("SELECT * FROM notification_channels WHERE owner=? AND id=?"),
+            ))
+            .bind(&delivery.owner)
+            .bind(&delivery.channel_id)
+            .fetch_one(connection)
+            .await?
         });
         if channel.enabled != 1
             || channel.revision != channel_revision
@@ -125,37 +127,40 @@ impl Database {
             return Ok(None);
         }
         let message = serde_json::from_str(&message)?;
-        let smtp =
-            native_transaction!(tx, connection, {
-                sqlx::query_as(&self.sql(
-                    "SELECT accepted,refused FROM notification_smtp_progress WHERE delivery_id=?",
-                ))
-                .bind(&delivery.id)
-                .fetch_optional(connection)
-                .await?
-            })
-            .unwrap_or_default();
+        let smtp = native_transaction!(tx, connection, {
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
+                "SELECT accepted,refused FROM notification_smtp_progress WHERE delivery_id=?",
+            )))
+            .bind(&delivery.id)
+            .fetch_optional(connection)
+            .await?
+        })
+        .unwrap_or_default();
         let attempt_id = Uuid::new_v4().to_string();
         let lease_until = now
             .saturating_add(lease_secs.clamp(5, 90))
             .min(delivery.expires_at);
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("UPDATE notification_deliveries SET status='sending',attempt_id=?,lease_until=?,next_at=?,result_code='dispatch_pending' WHERE id=?"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE notification_deliveries SET status='sending',attempt_id=?,lease_until=?,next_at=?,result_code='dispatch_pending' WHERE id=?")))
             .bind(&attempt_id).bind(lease_until).bind(lease_until).bind(&delivery.id)
             .execute(connection).await?;
         });
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("UPDATE notification_channels SET next_send_at=? WHERE id=?"))
-                .bind(now.saturating_add(2))
-                .bind(&channel.id)
-                .execute(connection)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("UPDATE notification_channels SET next_send_at=? WHERE id=?"),
+            ))
+            .bind(now.saturating_add(2))
+            .bind(&channel.id)
+            .execute(connection)
+            .await?;
         });
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("UPDATE notification_gate SET epoch=? WHERE id=2"))
-                .bind(now_ms.saturating_add(GLOBAL_SEND_INTERVAL_MS))
-                .execute(connection)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("UPDATE notification_gate SET epoch=? WHERE id=2"),
+            ))
+            .bind(now_ms.saturating_add(GLOBAL_SEND_INTERVAL_MS))
+            .execute(connection)
+            .await?;
         });
         tx.commit().await?;
         delivery.status = "sending".into();
@@ -198,7 +203,7 @@ impl Database {
         if sendable {
             // 清除待发送标识后，重领取的 SMTP 才需要按外部结果未知处理。
             native_transaction!(tx, connection, {
-                sqlx::query(&self.sql("UPDATE notification_deliveries SET attempts=attempts+1,result_code=NULL WHERE id=? AND attempt_id=?"))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE notification_deliveries SET attempts=attempts+1,result_code=NULL WHERE id=? AND attempt_id=?")))
                 .bind(&lease.delivery.id)
                 .bind(&lease.attempt_id)
                 .execute(connection)
@@ -239,11 +244,11 @@ impl Database {
             && let Some(alert_id) = &lease.delivery.alert_id
         {
             let current: Option<i64> = native_transaction!(tx, connection, {
-                sqlx::query_scalar(&self.sql(
+                sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(
                     "SELECT a.revision FROM notification_alerts a JOIN notification_deliveries d
                  ON d.alert_id=a.id AND d.alert_revision=a.revision AND d.owner=a.owner
                  WHERE a.id=? AND d.id=?",
-                ))
+                )))
                 .bind(alert_id)
                 .bind(&lease.delivery.id)
                 .fetch_optional(connection)
@@ -264,10 +269,10 @@ impl Database {
         });
         let final_at = (status != "retry_wait").then_some(finished_at);
         let updated = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
             "UPDATE notification_deliveries SET status=?,next_at=?,finished_at=?,elapsed_ms=?,result_code=?,attempt_id=NULL,lease_until=NULL
              WHERE id=? AND attempt_id=? AND status='sending' AND lease_until>?",
-        ))
+        )))
         .bind(status).bind(next_at).bind(final_at).bind(elapsed_ms.max(0)).bind(result_code)
         .bind(&lease.delivery.id).bind(&lease.attempt_id).bind(finished_at)
         .execute(connection).await?.rows_affected()
@@ -290,7 +295,7 @@ impl Database {
                 }
             };
             native_transaction!(tx, connection, {
-                sqlx::query(&self.sql(statement))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(statement)))
                     .bind(&lease.delivery.id)
                     .bind(smtp.accepted)
                     .bind(smtp.refused)
@@ -337,7 +342,7 @@ impl Database {
         at: i64,
     ) -> Result<()> {
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("UPDATE notification_deliveries SET status='suppressed',finished_at=?,result_code='stale_configuration',attempt_id=NULL,lease_until=NULL WHERE id=?"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE notification_deliveries SET status='suppressed',finished_at=?,result_code='stale_configuration',attempt_id=NULL,lease_until=NULL WHERE id=?")))
             .bind(at).bind(&delivery.id).execute(connection).await?;
         });
         if let Some(alert_id) = &delivery.alert_id {

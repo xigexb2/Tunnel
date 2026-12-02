@@ -28,7 +28,7 @@ pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/accounts/{username}", patch(update_account))
         .route(
-            "/api/v1/devices/{id}/access",
+            "/api/v1/clients/{id}/access",
             get(device_access).patch(update_device),
         )
         .layer(DefaultBodyLimit::max(4096))

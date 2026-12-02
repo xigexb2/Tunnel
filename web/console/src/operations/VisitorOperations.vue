@@ -1,17 +1,24 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Checkbox, Modal, Switch, message } from 'ant-design-vue'
-import type { Device, Mapping } from '../api'
+import type { Client, Mapping } from '../api'
 import type { ConfigurationFilters } from '../history/configuration/api'
 import { listVisitors, removeVisitor, saveVisitor, type VisitorAccess, type VisitorDraft, type XtcpRetry } from './api'
 import PrivateGrants from './PrivateGrants.vue'
 import { useConsole } from '../store'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 
-const props = defineProps<{ canConfigure: boolean; devices: Device[]; mappings: Mapping[] }>()
+const props = defineProps<{ canConfigure: boolean; devices: Client[]; mappings: Mapping[] }>()
 const workspace = useConsole()
 const emit = defineEmits<{ history: [filters: ConfigurationFilters] }>()
 const rows = ref<VisitorAccess[]>([])
 const filter = ref('')
+const kind = ref<VisitorAccess['kind']>()
+const status = ref<string>()
+const kinds = ['stcp', 'sudp', 'xtcp'].map(value => ({ value, label: value.toUpperCase() }))
+const statuses = ['已授权', '授权已停用', '映射已停用'].map(value => ({ value, label: value }))
+const statusLabel = (row: VisitorAccess) => !row.enabled ? '授权已停用' : row.mapping_enabled ? '已授权' : '映射已停用'
 const busy = ref(false)
 const error = ref('')
 const formError = ref('')
@@ -51,11 +58,11 @@ const fallbackRoutes = computed(() => rows.value.filter(row =>
   row.device === draft.device && row.kind === 'stcp' && row.enabled && row.mapping_enabled && row.listen,
 ).map(row => ({ value: row.path, label: `${row.label} · ${row.path}` })))
 const names = computed(() => new Map(props.devices.map(device => [device.id, device.label])))
-const visible = computed(() => {
-  const term = filter.value.trim().toLowerCase()
-  return rows.value.filter(row => [row.path, row.label, names.value.get(row.device) ?? '', row.listen ?? '', row.gateway_endpoint ?? '']
-    .some(value => value.toLowerCase().includes(term)))
-})
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => rows.value.filter(row =>
+  (!kind.value || row.kind === kind.value) && (!status.value || statusLabel(row) === status.value)
+  && matchesKeyword(filter.value, row.label, row.path, row.kind, names.value.get(row.device) ?? row.device,
+    row.listen ?? '未配置', row.gateway_endpoint ?? '未配置', row.xtcp_fallback, statusLabel(row))),
+  () => [filter.value, kind.value, status.value, workspace.project])
 
 async function reload() {
   rows.value = await listVisitors()
@@ -149,11 +156,13 @@ onMounted(() => run(reload))
   <section class="table-panel">
     <div class="tools visitors-tools">
       <a-input-search v-model:value="filter" aria-label="搜索访问者" placeholder="搜索映射、设备或监听地址" allow-clear />
+      <a-select v-model:value="kind" aria-label="按协议筛选访问授权" placeholder="全部协议" :options="kinds" allow-clear />
+      <a-select v-model:value="status" aria-label="按状态筛选访问授权" placeholder="全部状态" :options="statuses" allow-clear />
       <a-button :loading="busy" @click="run(reload)">刷新</a-button>
       <a-button v-if="canConfigure" type="primary" :disabled="busy || !routes.length || !visitors.length" @click="open()">添加访问授权</a-button>
     </div>
     <a-alert v-if="error" :message="error" type="error" show-icon />
-    <vxe-table :data="visible" :loading="busy" stripe empty-text="暂无访问授权">
+    <vxe-table :data="visibleRows" :loading="busy" stripe empty-text="暂无访问授权">
       <vxe-column title="映射" min-width="175" show-overflow>
         <template #default="{ row }">
           {{ row.label }} <code>{{ row.path }}</code>
@@ -175,7 +184,7 @@ onMounted(() => run(reload))
       <vxe-column title="状态" min-width="130">
         <template #default="{ row }">
           <a-tag :color="row.enabled && row.mapping_enabled ? 'green' : 'default'">
-            {{ !row.enabled ? '授权已停用' : row.mapping_enabled ? '已授权' : '映射已停用' }}
+            {{ statusLabel(row) }}
           </a-tag>
         </template>
       </vxe-column>
@@ -187,6 +196,7 @@ onMounted(() => run(reload))
         </template>
       </vxe-column>
     </vxe-table>
+    <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <a-modal v-if="canConfigure" v-model:open="dialog" :title="editing ? '编辑访问授权' : '添加访问授权'" :confirm-loading="busy" ok-text="保存访问配置" @ok="save">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" :model="draft" @finish="save">

@@ -29,7 +29,7 @@ impl Database {
             "ON t.access_id=g.access_id WHERE g.access_id=? AND g.visitor=? AND g.deadline>?"
         ));
         let row: Option<(String, String, i64, i64)> = native_transaction!(&mut tx, connection, {
-            sqlx::query(&query)
+            sqlx::query(sqlx::AssertSqlSafe(&*query))
                 .bind(access_id.to_string())
                 .bind(visitor)
                 .bind(now_ms)

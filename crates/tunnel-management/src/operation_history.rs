@@ -1,6 +1,7 @@
 //! 流量与审计后台写入，任务通过固定处理器执行。
 
 mod api;
+pub(crate) use api::keyword_codes;
 mod configuration;
 pub(super) mod device_logs;
 mod journal;
@@ -128,17 +129,21 @@ pub async fn run(state: Arc<State>, journal: Option<Arc<Journal>>) {
     loop {
         timer.tick().await;
         if let Err(error) = flush_audit(&state).await {
-            tracing::warn!(%error, "审计数据库暂时不可写");
+            tracing::warn!(runtime_event = "history.unavailable", %error, "审计数据库暂时不可写");
         }
         let dropped = state
             .history
             .audit_dropped
             .swap(0, std::sync::atomic::Ordering::Relaxed);
         if dropped != 0 {
-            tracing::warn!(dropped, "审计队列达到容量上限");
+            tracing::warn!(
+                runtime_event = "history.full",
+                dropped,
+                "审计队列达到容量上限"
+            );
         }
         if let Err(error) = run_due(&state, journal.as_ref()).await {
-            tracing::warn!(%error, "无法调度后台任务");
+            tracing::warn!(runtime_event = "jobs.schedule_failed", %error, "无法调度后台任务");
         }
     }
 }
@@ -305,7 +310,7 @@ async fn execute(
             run.result_text = text;
         }
         Err(error) => {
-            tracing::warn!(job_id = %job.id, %error, "后台任务失败");
+            tracing::warn!(runtime_event = "jobs.failed", job_id = %job.id, %error, "后台任务失败");
             run.status = "failed".into();
             run.result_text = "任务执行失败，请检查服务日志".into();
         }

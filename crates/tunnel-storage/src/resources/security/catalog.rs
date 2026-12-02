@@ -45,7 +45,7 @@ impl Database {
              FROM ingress_security_groups WHERE owner=? ORDER BY name,id LIMIT 256",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .fetch_all(pool)
                 .await?
@@ -55,7 +55,7 @@ impl Database {
     pub async fn security_group(&self, owner: &str, id: &str) -> Result<Option<SecurityGroup>> {
         let statement = self.sql(SELECT_GROUP);
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(id)
                 .fetch_optional(pool)
@@ -71,7 +71,7 @@ impl Database {
     ) -> Result<Option<SecurityGroup>> {
         let statement = self.sql(SELECT_GROUP);
         Ok(native_transaction!(tx, connection, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(id)
                 .fetch_optional(connection)
@@ -89,7 +89,7 @@ impl Database {
         };
         let statement = self.sql(SELECT_PATHS);
         let paths = native_read!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(id)
                 .fetch_all(pool)
@@ -109,7 +109,7 @@ impl Database {
     ) -> Result<Vec<String>> {
         let statement = self.sql(SELECT_PATHS);
         Ok(native_transaction!(tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(id)
                 .fetch_all(connection)
@@ -130,7 +130,7 @@ impl Database {
         let mut tx = self.begin_native_security_write(owner).await?;
         let statement = self.native_count_sql("FROM ingress_security_groups WHERE owner=?");
         let count: i64 = native_transaction!(&mut tx, connection, {
-            sqlx::query_scalar(&statement)
+            sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .fetch_one(connection)
                 .await?
@@ -142,7 +142,7 @@ impl Database {
              VALUES(?,?,?,?,?,?,?)",
         );
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(&id)
                 .bind(&config.name)
@@ -186,7 +186,7 @@ impl Database {
              WHERE owner=? AND id=?",
         );
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(config.name.trim())
                 .bind(&config.description)
                 .bind(i64::from(config.enabled))
@@ -227,7 +227,7 @@ impl Database {
             let statement =
                 self.sql("UPDATE ingress_security_groups SET enabled=0 WHERE owner=? AND id=?");
             native_transaction!(&mut tx, connection, {
-                sqlx::query(&statement)
+                sqlx::query(sqlx::AssertSqlSafe(&*statement))
                     .bind(owner)
                     .bind(id)
                     .execute(connection)
@@ -252,7 +252,7 @@ impl Database {
         }
         let statement = self.sql("DELETE FROM ingress_security_groups WHERE owner=? AND id=?");
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(id)
                 .execute(connection)
@@ -272,7 +272,7 @@ impl Database {
         let mut tx = self.begin_native_write().await?;
         let statement = self.sql(LOCK_OWNER);
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .execute(connection)
                 .await?;
@@ -299,7 +299,7 @@ impl Database {
              VALUES(?,?,'operation',?,?,'',?,?,'','')",
         );
         native_transaction!(tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(now_ms)
                 .bind(Uuid::new_v4().to_string())
                 .bind(owner)

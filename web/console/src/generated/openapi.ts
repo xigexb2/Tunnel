@@ -10,8 +10,50 @@ export type Account = {
 
 export type AccountRole = ("admin" | "maintainer" | "operator" | "viewer")
 
+export type Client = {
+  capabilities: ((ClientCapabilities) | (null))
+  certificate: (string | null)
+  control_heartbeat_secs: (number | null)
+  default_relay_compression: (boolean | null)
+  default_relay_protocol: ((RelayProtocol) | (null))
+  id: string
+  label: string
+  online: boolean
+  peer_generation: (number | null)
+  profile: ((ClientProfile) | (null))
+  relay_protocols: Array<RelayProtocol>
+  role: ClientRole
+  rotate: boolean
+}
+
+export type ClientCapabilities = {
+  config_snapshot: boolean
+  p2p: boolean
+  proxy_protocol: boolean
+  udp_session: boolean
+}
+
+export type ClientKey = {
+  client_key: string
+}
+
+export type ClientPage = {
+  items: Array<Client>
+  page: number
+  page_size: number
+  total: number
+}
+
+export type ClientProfile = {
+  annotations: Record<string, string>
+  feature_gates: Record<string, boolean>
+  metadata: Record<string, string>
+}
+
+export type ClientRole = ("provider" | "visitor")
+
 export type ConsoleSnapshot = {
-  devices: Array<Device>
+  clients: Array<Client>
   mappings: Array<Mapping>
   status: Status
 }
@@ -29,41 +71,6 @@ export type CredentialEnvelope = {
 }
 
 export type Decimal = string
-
-export type Device = {
-  capabilities: ((DeviceCapabilities) | (null))
-  certificate: (string | null)
-  control_heartbeat_secs: (number | null)
-  default_relay_compression: (boolean | null)
-  default_relay_protocol: ((RelayProtocol) | (null))
-  id: string
-  label: string
-  online: boolean
-  peer_generation: (number | null)
-  profile: ((DeviceProfile) | (null))
-  relay_protocols: Array<RelayProtocol>
-  role: DeviceRole
-  rotate: boolean
-}
-
-export type DeviceCapabilities = {
-  config_snapshot: boolean
-  p2p: boolean
-  proxy_protocol: boolean
-  udp_session: boolean
-}
-
-export type DeviceKey = {
-  device_key: string
-}
-
-export type DeviceProfile = {
-  annotations: Record<string, string>
-  feature_gates: Record<string, boolean>
-  metadata: Record<string, string>
-}
-
-export type DeviceRole = ("provider" | "visitor")
 
 export type Error = {
   code?: string

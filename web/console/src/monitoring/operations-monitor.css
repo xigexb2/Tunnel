@@ -1,0 +1,86 @@
+.operations-monitor { display: grid; gap: 18px; min-width: 0; }
+.monitor-panel {
+  min-width: 0;
+  padding: clamp(12px, 2vw, 22px);
+  border: 1px solid var(--console-border);
+  border-radius: var(--console-radius);
+  background: var(--console-surface);
+  box-shadow: var(--console-shadow);
+}
+.monitor-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--console-border);
+}
+.monitor-heading h2, .monitor-chart-grid h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 6px;
+  color: var(--console-text);
+  font-size: 16px;
+}
+.monitor-heading h2 svg, .monitor-chart-grid h2 svg { color: var(--console-chart-in); }
+.monitor-refresh-state, .monitor-note, .monitor-details dt, .monitor-tile h3 { color: var(--console-muted); font-size: 12px; }
+.monitor-refresh-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.monitor-refresh-state i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.monitor-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.monitor-controls :deep(.ant-select) { min-width: 122px; }
+.monitor-controls :deep(.ant-btn) { display: inline-flex; align-items: center; gap: 5px; }
+.monitor-error { margin-bottom: 16px; }
+.monitor-primary { display: grid; grid-template-columns: minmax(208px, .7fr) minmax(0, 2fr); gap: 12px; }
+.monitor-metrics, .monitor-resources { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.monitor-resources { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 14px; }
+.monitor-tile { min-width: 0; padding: 14px; background: var(--console-surface-muted); border-radius: 11px; }
+.monitor-tile h3 { margin: 0 0 7px; font-weight: 600; }
+.monitor-tile strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; color: var(--console-text); }
+.monitor-value { display: block; font-size: clamp(17px, 2vw, 25px); line-height: 1.25; }
+.monitor-note { margin-top: 5px; }
+.monitor-tile progress { display: block; width: 100%; height: 8px; margin-top: 9px; accent-color: var(--console-success); }
+.monitor-tile .success, .monitor-refresh-state .success, .health-ring.success { color: var(--console-success); }
+.monitor-tile .danger, .monitor-refresh-state .danger, .health-ring.danger { color: var(--console-danger); }
+.health-tile { display: grid; align-content: center; justify-items: center; gap: 10px; }
+.health-ring {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  width: 104px;
+  aspect-ratio: 1;
+  color: var(--console-muted);
+  border: 6px solid currentColor;
+  border-radius: 50%;
+  background: var(--console-surface);
+}
+.health-ring strong { font-size: 20px; color: inherit; }
+.health-ring small { font-size: 12px; }
+.monitor-details { display: grid; width: 100%; gap: 4px; margin: 0; }
+.monitor-details div { display: flex; justify-content: space-between; gap: 6px; }
+.monitor-details dd { margin: 0; }
+.monitor-chart-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.monitor-wide { grid-column: 1 / -1; }
+.monitor-throughput { grid-column: span 2; }
+.gateway-details { margin-top: 12px; gap: 0; }
+.gateway-details div { align-items: center; padding: 9px 0; border-bottom: 1px solid var(--console-border); }
+.gateway-details div:last-child { border-bottom: 0; }
+.gateway-details dd { font-variant-numeric: tabular-nums; font-weight: 600; }
+@media (max-width: 1050px) {
+  .monitor-chart-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 767px) {
+  .operations-monitor, .monitor-chart-grid { gap: 12px; }
+  .monitor-throughput { grid-column: auto; }
+  .monitor-primary, .monitor-chart-grid { grid-template-columns: minmax(0, 1fr); }
+  .monitor-metrics, .monitor-resources { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .health-tile { grid-template-columns: auto minmax(0, 1fr); justify-items: stretch; align-items: center; gap: 12px; }
+  .health-ring { width: 80px; border-width: 4px; }
+  .health-ring strong { font-size: 16px; }
+  .monitor-tile { padding: 11px; }
+  .monitor-controls { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .monitor-controls :deep(.ant-select) { min-width: 0; }
+  .monitor-controls :deep(.ant-btn) { justify-content: center; min-height: 40px; }
+}

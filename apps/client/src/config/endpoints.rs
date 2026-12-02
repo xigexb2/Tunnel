@@ -49,11 +49,11 @@ pub fn validate_endpoint(endpoint: &str, relay: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_device_key_endpoint(endpoint: &str) -> Result<()> {
+pub fn validate_client_key_endpoint(endpoint: &str) -> Result<()> {
     let uri = endpoint_uri(endpoint)?;
     ensure!(
         uri.scheme_str() == Some("wss") && uri.port_u16() != Some(0),
-        "设备 key 签发入口需要 wss://主机[:端口]，控制地址使用原生传输时须明确配置签发地址"
+        "客户端 key 签发入口需要 wss://主机[:端口]，控制地址使用原生传输时须明确配置签发地址"
     );
     Ok(())
 }

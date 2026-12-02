@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { Device } from '../../api'
+import type { Client } from '../../api'
 import { relayLabels } from '../mapping-fields'
 
-defineProps<{ device: Device; canReadLogs: boolean }>()
+defineProps<{ device: Client; canReadLogs: boolean }>()
 const emit = defineEmits<{ close: []; logs: [] }>()
 const features: Record<string, string> = {
   udp_session: 'UDP 会话', proxy_protocol: 'PROXY protocol', p2p: 'XTCP 直连', config_snapshot: '配置下发',
@@ -16,7 +16,7 @@ function featureName(key: string) {
 </script>
 
 <template>
-  <a-modal :open="true" :title="`设备运行状态 · ${device.label}`" :footer="null" @cancel="emit('close')">
+  <a-modal :open="true" :title="`客户端运行状态 · ${device.label}`" :footer="null" @cancel="emit('close')">
     <a-descriptions :column="1" size="small" bordered>
       <a-descriptions-item label="控制连接">
         <a-tag :color="device.online ? 'green' : undefined">{{ device.online ? '在线' : '离线' }}</a-tag>
@@ -38,25 +38,25 @@ function featureName(key: string) {
         {{ device.relay_protocols?.map(protocol => relayLabels[protocol]).join('、') || '—' }}
         <div v-if="device.default_relay_protocol">默认 {{ relayLabels[device.default_relay_protocol] }}</div>
       </a-descriptions-item>
-      <a-descriptions-item v-if="Object.keys(device.profile?.feature_gates ?? {}).length" label="设备声明的功能开关">
+      <a-descriptions-item v-if="Object.keys(device.profile?.feature_gates ?? {}).length" label="客户端声明的功能开关">
         <a-space wrap>
           <a-tag v-for="(enabled, key) in device.profile?.feature_gates" :key="key">{{ featureName(key) }} {{ enabled ? '开启' : '关闭' }}</a-tag>
         </a-space>
       </a-descriptions-item>
-      <a-descriptions-item v-if="Object.keys(device.profile?.metadata ?? {}).length" label="设备公开元数据">
+      <a-descriptions-item v-if="Object.keys(device.profile?.metadata ?? {}).length" label="客户端公开元数据">
         <dl class="runtime-meta">
           <template v-for="(value, key) in device.profile?.metadata" :key="key">
             <dt>{{ Object.hasOwn(metadataLabels, key) ? metadataLabels[key] : key }}</dt><dd>{{ value }}</dd>
           </template>
         </dl>
       </a-descriptions-item>
-      <a-descriptions-item v-if="Object.keys(device.profile?.annotations ?? {}).length" label="设备公开注解">
+      <a-descriptions-item v-if="Object.keys(device.profile?.annotations ?? {}).length" label="客户端公开注解">
         <dl class="runtime-meta">
           <template v-for="(value, key) in device.profile?.annotations" :key="key"><dt>{{ key }}</dt><dd>{{ value }}</dd></template>
         </dl>
       </a-descriptions-item>
     </a-descriptions>
-    <a-button v-if="canReadLogs" type="link" class="runtime-logs" @click="emit('logs')">查看设备日志</a-button>
+    <a-button v-if="canReadLogs" type="link" class="runtime-logs" @click="emit('logs')">查看客户端日志</a-button>
   </a-modal>
 </template>
 

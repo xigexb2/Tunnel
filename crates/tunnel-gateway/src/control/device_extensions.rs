@@ -7,13 +7,13 @@ use tunnel_protocol::{
     device_extensions::{Config, LEASE_SECONDS, VirtualNetwork},
 };
 use tunnel_session::State;
-use tunnel_storage::Device;
+use tunnel_storage::Client;
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
 pub(super) struct RuntimeControl<'a> {
     owner: &'a str,
-    device: &'a Device,
+    device: &'a Client,
     generation: Uuid,
     wire_session: Uuid,
     session: String,
@@ -26,7 +26,7 @@ pub(super) struct RuntimeControl<'a> {
 impl<'a> RuntimeControl<'a> {
     pub(super) fn new(
         owner: &'a str,
-        device: &'a Device,
+        device: &'a Client,
         generation: Uuid,
         logs_enabled: bool,
         runtime_session: bool,

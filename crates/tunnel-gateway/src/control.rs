@@ -8,7 +8,7 @@ use tokio::{sync::mpsc, time::interval};
 use tunnel_pki as pki;
 use tunnel_protocol::{Request, Response, SUBPROTOCOL, relay_protocol::RelayProtocols};
 use tunnel_session::{Control, DeviceUse, SnapshotExchange, State};
-use tunnel_storage::Device;
+use tunnel_storage::Client;
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
@@ -54,7 +54,7 @@ pub(super) struct ControlCapabilities {
 pub(super) async fn control(
     state: Arc<State>,
     mut socket: Socket,
-    device: Device,
+    device: Client,
     fingerprint: String,
     expires: i64,
     (capabilities, device_use): (ControlCapabilities, DeviceUse),

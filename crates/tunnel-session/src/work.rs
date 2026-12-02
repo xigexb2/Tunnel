@@ -3,7 +3,7 @@
 use crate::{DeviceUse, SnapshotExchange};
 use tokio::sync::{mpsc, oneshot};
 use tunnel_protocol::Response;
-use tunnel_storage::Device;
+use tunnel_storage::Client;
 use tunnel_transport::Socket;
 use uuid::Uuid;
 
@@ -52,7 +52,7 @@ pub struct Bound {
     pub identity_generation: i64,
 }
 
-pub fn matches_provider(ticket: &Pending, device: &Device, generation: Option<Uuid>) -> bool {
+pub fn matches_provider(ticket: &Pending, device: &Client, generation: Option<Uuid>) -> bool {
     ticket.device == device.id && generation == Some(ticket.control_generation)
 }
 
@@ -73,7 +73,7 @@ mod tests {
             revision: None,
             ready,
         };
-        let mut device = Device {
+        let mut device = Client {
             id: "b".into(),
             label: "设备".into(),
             role: "provider".into(),

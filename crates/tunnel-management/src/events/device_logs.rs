@@ -43,7 +43,7 @@ impl LogStream {
             &self.permissions,
             &self.state,
             &self.headers,
-            "/api/v1/devices/{device}/logs/events",
+            "/api/v1/clients/{client}/logs/events",
             &axum::http::Method::GET,
         )
         .await?;

@@ -14,13 +14,13 @@ const MAX_CONFIG_FILES: usize = 32;
 const MAX_INCLUDE_DEPTH: usize = 8;
 
 macro_rules! settings {
-    ($($field:ident: $value:ty),+ $(,)?) => {
+    ($($(#[$meta:meta])* $field:ident: $value:ty),+ $(,)?) => {
         #[derive(Default, Deserialize)]
         #[serde(deny_unknown_fields)]
         pub(super) struct Settings {
             #[serde(default)]
             includes: Vec<PathBuf>,
-            $(#[serde(default, deserialize_with = "present")] $field: Option<$value>,)+
+            $( $(#[$meta])* #[serde(default, deserialize_with = "present")] $field: Option<$value>,)+
         }
 
         impl Settings {
@@ -44,8 +44,10 @@ settings! {
     identity: PathBuf,
     log_level: String,
     log_dir: PathBuf,
-    device_key_file: PathBuf,
-    device_key_endpoint: String,
+    #[serde(alias = "device_key_file")]
+    client_key_file: PathBuf,
+    #[serde(alias = "device_key_endpoint")]
+    client_key_endpoint: String,
     source_ip: IpAddr,
     dns_server: SocketAddr,
     upstream_proxy: String,
@@ -108,7 +110,7 @@ fn read(
     for value in [
         &mut settings.root,
         &mut settings.identity,
-        &mut settings.device_key_file,
+        &mut settings.client_key_file,
         &mut settings.upstream_proxy_file,
         &mut settings.log_dir,
     ]
@@ -153,8 +155,8 @@ impl Settings {
             .map_err(anyhow::Error::msg)?;
         option!(cli.root, matches, root);
         option!(cli.identity, matches, identity);
-        option!(cli.device_key_file, matches, device_key_file);
-        option!(cli.device_key_endpoint, matches, device_key_endpoint);
+        option!(cli.client_key_file, matches, client_key_file);
+        option!(cli.client_key_endpoint, matches, client_key_endpoint);
         option!(cli.source_ip, matches, source_ip);
         option!(cli.dns_server, matches, dns_server);
         if !explicit(matches, "upstream_proxy") && !explicit(matches, "upstream_proxy_file") {

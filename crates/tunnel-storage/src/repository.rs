@@ -5,6 +5,7 @@ mod bootstrap;
 mod native;
 mod port_groups;
 pub(crate) mod port_pool;
+pub use port_pool::PortPoolFilter;
 pub(super) mod protocol_catalog;
 mod session;
 mod transaction;
@@ -28,6 +29,19 @@ const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(8);
 const RUNTIME_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const EXTERNAL_CONNECTIONS: u32 = 8;
 const SQLITE_READ_CONNECTIONS: u32 = 4;
+
+pub(crate) fn keyword_pattern(keyword: &str) -> String {
+    let mut pattern = String::with_capacity(keyword.len() + 2);
+    pattern.push('%');
+    for ch in keyword.chars().flat_map(char::to_lowercase) {
+        if matches!(ch, '%' | '_' | '!') {
+            pattern.push('!');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
+    pattern
+}
 
 pub(super) enum Repository {
     Sqlite(SqliteRepository),

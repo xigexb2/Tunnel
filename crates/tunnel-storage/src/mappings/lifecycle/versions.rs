@@ -73,7 +73,7 @@ impl Database {
     pub async fn mapping_versions(&self, owner: &str, path: &str) -> Result<Vec<MappingVersion>> {
         let query = format!("{SELECT} ORDER BY v.revision DESC LIMIT 64");
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&self.adapt_sql(&query))
+            sqlx::query_as(sqlx::AssertSqlSafe(&*self.adapt_sql(&query)))
                 .bind(owner)
                 .bind(path)
                 .fetch_all(pool)
@@ -89,7 +89,7 @@ impl Database {
     ) -> Result<Option<MappingVersion>> {
         let query = format!("{SELECT} AND v.revision=?");
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&self.adapt_sql(&query))
+            sqlx::query_as(sqlx::AssertSqlSafe(&*self.adapt_sql(&query)))
                 .bind(owner)
                 .bind(path)
                 .bind(revision)
@@ -127,10 +127,10 @@ impl Database {
             return Ok(None);
         };
         let affected = native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE configuration_events SET result=? WHERE owner=? AND operation_id=? \
              AND kind='mapping' AND action='rollback' AND phase='persisted' AND session=''",
-            ))
+            )))
             .bind(target.to_string())
             .bind(owner)
             .bind(change.version.operation_id.to_string())
@@ -157,7 +157,7 @@ impl Database {
             "SELECT revision FROM mapping_config_versions WHERE owner=? AND path=? AND revision=?",
         );
         let recorded = native_transaction!(tx, connection, {
-            sqlx::query_scalar::<_, i64>(&statement)
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*statement))
                 .bind(&change.owner)
                 .bind(&previous.path)
                 .bind(change.applied_revision)
@@ -232,16 +232,18 @@ impl Database {
             serde_json::to_string(mapping)?
         };
         native_transaction!(tx, connection, {
-            sqlx::query(&self.adapt_sql(&format!("{INSERT}{conflict}")))
-                .bind(owner)
-                .bind(&mapping.path)
-                .bind(revision)
-                .bind(operation)
-                .bind(action)
-                .bind(tunnel_pki::now())
-                .bind(snapshot)
-                .execute(connection)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                &*self.adapt_sql(&format!("{INSERT}{conflict}")),
+            ))
+            .bind(owner)
+            .bind(&mapping.path)
+            .bind(revision)
+            .bind(operation)
+            .bind(action)
+            .bind(tunnel_pki::now())
+            .bind(snapshot)
+            .execute(connection)
+            .await?;
         });
         Ok(())
     }

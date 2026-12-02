@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { TabPane, Tabs } from 'ant-design-vue'
-import type { Device } from '../api'
+import type { Client } from '../api'
 import DeviceRotation from './DeviceRotation.vue'
 import GatewayRotation from './GatewayRotation.vue'
 import PublicCertificatePanel from './PublicCertificatePanel.vue'
 
-defineProps<{ devices: Device[]; initialDevice?: string; canConfigure: boolean; canViewGateway: boolean }>()
+defineProps<{ devices: Client[]; initialDevice?: string; canConfigure: boolean; canViewGateway: boolean }>()
 const tab = ref('device')
 </script>
 

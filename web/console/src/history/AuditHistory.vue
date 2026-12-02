@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useCompactContent } from '../layout/useCompactContent'
+import { listPageSizes, matchesKeyword } from '../lists/useListPage'
 import { auditPage, dateTime, type AuditCategory, type AuditCursor, type AuditPage, type AuditRow } from './api'
 
+const compact = useCompactContent()
 const categories = [
   { label: '登录记录', value: 'login' },
   { label: '设备连接', value: 'connection' },
@@ -35,6 +38,10 @@ const reasons: Record<string, string> = {
 }
 const selected = ref<AuditCategory>('login')
 const displayed = ref<AuditCategory>('login')
+const keyword = ref('')
+const activeKeyword = ref('')
+const pageSize = ref<number>(listPageSizes[0])
+const sizes = listPageSizes.map(value => ({ value, label: value + ' 条/页' }))
 const page = ref<AuditPage>()
 const cursors = ref<(AuditCursor | undefined)[]>([undefined])
 const index = ref(0)
@@ -43,16 +50,20 @@ const error = ref('')
 const details = ref<AuditRow>()
 const hasContext = computed(() => displayed.value === 'connection')
 
-async function load(category = selected.value, target = 0, cursor?: AuditCursor) {
+async function load(category = selected.value, target = 0, cursor?: AuditCursor, size = pageSize.value, query = keyword.value.trim()) {
   if (busy.value) return
   busy.value = true
   error.value = ''
   try {
-    const result = await auditPage(category, cursor)
+    const codes = query ? [...new Set([...Object.entries(actionNames), ...Object.entries(reasons)]
+      .filter(([, label]) => matchesKeyword(query, label)).map(([code]) => code))] : []
+    const result = await auditPage(category, size, query, codes, cursor)
     if (!target) cursors.value = [undefined]
     else cursors.value[target] = cursor
     page.value = result
     displayed.value = category
+    activeKeyword.value = query
+    pageSize.value = size
     index.value = target
   } catch (reason) {
     selected.value = displayed.value
@@ -64,7 +75,7 @@ async function load(category = selected.value, target = 0, cursor?: AuditCursor)
 
 function next() {
   const last = page.value?.rows.at(-1)
-  if (last) void load(displayed.value, index.value + 1, { before: last.happened_at, cursor: last.id })
+  if (last) void load(displayed.value, index.value + 1, { before: last.happened_at, cursor: last.id }, pageSize.value, activeKeyword.value)
 }
 
 onMounted(() => load())
@@ -74,20 +85,43 @@ onMounted(() => load())
   <section class="table-panel" :aria-busy="busy">
     <a-alert v-if="error" :message="error" show-icon type="error" />
     <div class="toolbar">
+      <a-input-search v-model:value="keyword" aria-label="搜索审计记录" placeholder="搜索账号、对象、来源或结果" :maxlength="96"
+        allow-clear :disabled="busy" @search="load()" />
       <a-select v-model:value="selected" aria-label="审计类别" :options="categories" :disabled="busy" @change="load()" />
       <a-button :loading="busy" @click="load()">刷新</a-button>
     </div>
-    <vxe-table :data="page?.rows ?? []" stripe :row-config="{ keyField: 'id' }" empty-text="暂无审计记录">
+    <template v-if="compact">
+      <a-spin v-if="busy && !page" />
+      <ul v-else-if="page?.rows.length" class="compact-list">
+        <li v-for="row in page.rows" :key="row.id" class="compact-card">
+          <h2 class="compact-card__title">{{ actionNames[row.action] ?? row.action }}</h2>
+          <p class="compact-card__description">{{ dateTime(row.happened_at) }}</p>
+          <dl class="compact-card__facts">
+            <div><dt>账号</dt><dd>{{ row.owner || '—' }}</dd></div>
+            <div><dt>对象</dt><dd>{{ row.subject || '—' }}</dd></div>
+            <div><dt>来源</dt><dd>{{ row.source_addr || '—' }}</dd></div>
+            <div><dt>结果</dt><dd>{{ reasons[row.reason] ?? row.reason }}</dd></div>
+          </dl>
+          <div class="compact-card__actions">
+            <a-button type="link" @click="details = row">查看详情</a-button>
+          </div>
+        </li>
+      </ul>
+      <p v-else class="compact-empty">暂无审计记录</p>
+    </template>
+    <vxe-table v-else :data="page?.rows ?? []" :loading="busy" :row-config="{ keyField: 'id' }" empty-text="暂无审计记录">
       <vxe-column title="时间" min-width="180"><template #default="{ row }">{{ dateTime(row.happened_at) }}</template></vxe-column>
       <vxe-column field="owner" title="账号" min-width="102" show-overflow />
       <vxe-column title="动作" min-width="112"><template #default="{ row }">{{ actionNames[row.action] ?? row.action }}</template></vxe-column>
       <vxe-column field="subject" title="对象" min-width="145" show-overflow />
       <vxe-column field="source_addr" title="来源" min-width="140" show-overflow />
       <vxe-column title="结果" min-width="130" show-overflow><template #default="{ row }">{{ reasons[row.reason] ?? row.reason }}</template></vxe-column>
-      <vxe-column title="明细" width="88"><template #default="{ row }"><a-button type="link" @click="details = row">查看</a-button></template></vxe-column>
+      <vxe-column title="明细" width="76"><template #default="{ row }"><a-button type="link" @click="details = row">查看</a-button></template></vxe-column>
     </vxe-table>
-    <a-space class="pager">
-      <a-button :disabled="busy || index === 0" @click="load(displayed, index - 1, cursors[index - 1])">上一页</a-button>
+    <a-space class="pager" wrap>
+      <a-select :value="pageSize" :options="sizes" aria-label="每页条数" :disabled="busy"
+        @change="(size: unknown) => load(displayed, 0, undefined, Number(size), activeKeyword)" />
+      <a-button :disabled="busy || index === 0" @click="load(displayed, index - 1, cursors[index - 1], pageSize, activeKeyword)">上一页</a-button>
       <span role="status">第 {{ index + 1 }} 页</span>
       <a-button :disabled="busy || !page?.has_more" @click="next">下一页</a-button>
     </a-space>
@@ -106,8 +140,9 @@ onMounted(() => load())
 </template>
 
 <style scoped>
-.toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-.toolbar .ant-select { min-width: 160px; }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block-end: 14px; }
+.toolbar .ant-select { flex: 1 1 160px; max-inline-size: 240px; min-inline-size: 0; }
+.toolbar .ant-input-search { flex: 1 1 228px; max-inline-size: 320px; min-inline-size: 0; }
 .pager { margin-top: 14px; }
 .ant-alert { margin-bottom: 12px; }
 :deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; }

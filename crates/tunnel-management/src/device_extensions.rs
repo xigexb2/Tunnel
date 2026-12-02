@@ -24,7 +24,7 @@ struct Update {
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new().route(
-        "/api/v1/devices/{id}/runtime-extensions",
+        "/api/v1/clients/{id}/runtime-extensions",
         get(read).put(write),
     )
 }

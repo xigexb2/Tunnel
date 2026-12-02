@@ -36,7 +36,7 @@ impl Database {
         let statement = self
             .sql("UPDATE ingress_security_bindings SET group_id=? WHERE owner=? AND group_id=?");
         let changed = native_transaction!(&mut tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(target_id)
                 .bind(owner)
                 .bind(source_id)

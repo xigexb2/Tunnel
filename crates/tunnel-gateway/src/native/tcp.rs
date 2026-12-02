@@ -45,7 +45,7 @@ pub(super) async fn run(
                     });
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "原生 TCP 接入失败");
+                    tracing::warn!(runtime_event = "ingress.tcp_accept_failed", %error, "原生 TCP 接入失败");
                     tokio::select! {
                         request = &mut drain => break request.ok(),
                         _ = sleep(Duration::from_millis(100)) => {},

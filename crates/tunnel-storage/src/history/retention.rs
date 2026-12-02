@@ -108,7 +108,7 @@ impl Database {
         );
         let sql = self.adapt_sql(&sql);
         native_traffic_transaction!(self, tx, _Driver, {
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(now.saturating_sub(7 * DAY_MS))
                 .bind(now.saturating_sub(90 * DAY_MS))
                 .bind(now.saturating_sub(730 * DAY_MS))
@@ -183,7 +183,7 @@ impl Database {
         );
         let sql = self.adapt_sql(&sql);
         let keys: Vec<(String, String, String, i64)> = native_read!(self, pool, {
-            let rows = sqlx::query(&sql)
+            let rows = sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(period)
                 .bind(cutoff)
                 .bind(RETENTION_BATCH)
@@ -233,7 +233,7 @@ impl Database {
     async fn clean_operations(&self, cutoff: i64) -> Result<(u64, u64)> {
         let sql = self.sql("SELECT happened_at,id FROM operation_audit WHERE happened_at<? ORDER BY happened_at,id LIMIT ?");
         let audit_keys: Vec<(i64, String)> = native_read!(self, pool, {
-            let rows = sqlx::query(&sql)
+            let rows = sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(cutoff)
                 .bind(RETENTION_BATCH)
                 .fetch_all(pool)
@@ -282,7 +282,7 @@ impl Database {
     ) -> Result<u64> {
         let select = self.sql(select);
         let ids: Vec<String> = native_read!(self, pool, {
-            let rows = sqlx::query(&select)
+            let rows = sqlx::query(sqlx::AssertSqlSafe(&*select))
                 .bind(cutoff)
                 .bind(RETENTION_BATCH)
                 .fetch_all(pool)

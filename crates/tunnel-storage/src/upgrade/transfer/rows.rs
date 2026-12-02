@@ -103,6 +103,7 @@ fn dependencies(fields: &str) -> BTreeSet<&str> {
         .split("REFERENCES ")
         .skip(1)
         .filter_map(|part| part.trim_start().split(['(', ' ', '\n']).next())
+        .map(ledger::client_registry::canonical_table)
         .collect()
 }
 

@@ -25,7 +25,7 @@ use tokio_tungstenite::{
 use tunnel_pki as pki;
 use tunnel_protocol::{PEER_GENERATION, RELAY, relay_auth, snapshot::WorkBinding};
 use tunnel_session::{DeviceUse, State};
-use tunnel_storage::{self as store, Device};
+use tunnel_storage::{self as store, Client};
 use tunnel_transport::{self as wire, Io, Socket, TransportTokenGate, WsByteStream};
 
 const PREAUTH_LIMIT: usize = 128;
@@ -130,7 +130,7 @@ async fn accept(
 
 struct Session {
     socket: Socket,
-    device: Device,
+    device: Client,
     device_use: DeviceUse,
     fingerprint: String,
     expires: i64,
@@ -214,7 +214,7 @@ pub(super) async fn serve_shared(
 
 async fn authenticate_socket(
     mut socket: Socket,
-    device: Device,
+    device: Client,
     device_use: DeviceUse,
     fingerprint: String,
     expires: i64,

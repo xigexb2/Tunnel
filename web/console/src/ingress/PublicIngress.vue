@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { Modal, Tooltip, message } from 'ant-design-vue'
-import { ApiError, type Account, type Device } from '../api'
+import { ApiError, type Account, type Client } from '../api'
 import { useConsole } from '../store'
 import type { ConfigurationFilters } from '../history/configuration/api'
 import { getSecurity, type SecurityGroup } from './api'
 import PublicRouteEditor from './PublicRouteEditor.vue'
+import PublicDomainList from './PublicDomainList.vue'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { mappingCompressionText, mappingRelayText } from '../operations/mapping-fields'
 import {
   bindPublicGroup, getPublicDomains, getPublicRoutes, removePublicDomain, removePublicRoute,
@@ -13,7 +16,7 @@ import {
   type PublicRouteInfo, type PublicSnapshot,
 } from './public-api'
 
-const props = defineProps<{ account: Account; accounts: Account[]; devices: Device[]; canConfigure: boolean }>()
+const props = defineProps<{ account: Account; accounts: Account[]; devices: Client[]; canConfigure: boolean }>()
 const emit = defineEmits<{ history: [filters: ConfigurationFilters] }>()
 const workspace = useConsole()
 const domains = ref<PublicDomain[]>([])
@@ -59,12 +62,24 @@ const stoppedGroups = computed(() => new Set(groups.value.filter(group => !group
 const owners = computed(() => [...new Set([props.account.username, ...props.accounts.map(item => item.username)])]
   .map(username => ({ label: username, value: username }))
   .concat(workspace.projects.map(project => ({ label: `项目 · ${project.name}`, value: project.owner }))))
-const matching = computed(() => {
-  const text = filter.value.trim().toLowerCase()
-  return routes.value.filter(({ route: { config } }) => [
-    config.label, config.host, config.kind, config.target, ...(config.backends ?? []).map(backend => backend.target),
-  ].some(value => value.toLowerCase().includes(text)))
-})
+const kind = ref<PublicRouteConfig['kind']>()
+const status = ref<string>()
+const kinds = ['http', 'https', 'tcpmux'].map(value => ({ value, label: value.toUpperCase() }))
+const statuses = ['监听就绪', '未监听', '已停用', '拒绝接入'].map(value => ({ value, label: value }))
+function routeStatus(row: PublicRouteInfo) {
+  if (row.route.config.enabled && row.security_group_id && stoppedGroups.value.has(row.security_group_id)) return '拒绝接入'
+  return row.listening ? '监听就绪' : row.route.config.enabled ? '未监听' : '已停用'
+}
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => routes.value.filter(row => {
+  const { config, requires_password } = row.route
+  return (!kind.value || config.kind === kind.value) && (!status.value || routeStatus(row) === status.value)
+    && matchesKeyword(filter.value, config.label, config.host, config.path, config.kind, config.target,
+      ...(config.backends ?? []).map(backend => backend.target), requires_password ? 'Basic' : undefined,
+      config.proxy_protocol ? 'PROXY ' + config.proxy_protocol : undefined,
+      row.security_group_id ? groupLabels.value.get(row.security_group_id) : '未绑定',
+      mappingRelayText({ ...row, relay_protocol: config.relay_protocol }, Boolean(config.backends?.length)),
+      mappingCompressionText({ ...row, relay_compression: config.relay_compression }), healthLabel(row.health.status).title, routeStatus(row))
+}), () => [filter.value, kind.value, status.value, workspace.project])
 const listenerNames: Record<keyof PublicEndpoints, string> = {
   http: 'HTTP', https: 'HTTPS 透传', https_terminate: 'HTTPS 终止', https_http3: 'HTTPS / HTTP/3', tcpmux: 'TCPMUX',
 }
@@ -92,6 +107,13 @@ const healthReasons: Record<NonNullable<PublicHealth['reason']>, string> = {
 }
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' })
 
+const memberKeyword = ref('')
+const memberHealth = ref<PublicHealth['status']>()
+const healthOptions = Object.entries(healthLabels).map(([value, { title: label }]) => ({ value, label }))
+const memberPage = useListPage(() => healthMembers.value.filter(row => (!memberHealth.value || row.health.status === memberHealth.value)
+  && matchesKeyword(memberKeyword.value, devicesById.value.get(row.provider)?.label ?? row.provider, row.target,
+    row.online == null ? '未知' : row.online ? '在线' : '离线', healthLabel(row.health.status).title, healthDetails(row.health))),
+  () => [memberKeyword.value, memberHealth.value, healthRouteId.value])
 function healthLabel(state: PublicHealth['status']) {
   return healthLabels[state]
 }
@@ -231,14 +253,16 @@ onMounted(() => void run(refresh))
       <div class="toolbar">
         <h2>公网路由</h2>
         <a-space wrap>
-          <a-input v-model:value="filter" aria-label="筛选公网路由" placeholder="搜索名称、域名或目标" allow-clear />
+          <a-input v-model:value="filter" aria-label="筛选公网路由" placeholder="搜索名称、域名、路径或目标" allow-clear />
+          <a-select v-model:value="kind" aria-label="按协议筛选公网路由" placeholder="全部协议" :options="kinds" allow-clear />
+          <a-select v-model:value="status" aria-label="按状态筛选公网路由" placeholder="全部状态" :options="statuses" allow-clear />
           <a-button :loading="busy" @click="run(refresh)">刷新</a-button>
           <a-button v-if="canConfigure" type="primary" :disabled="busy || !canCreateRoute" @click="show('route')">新建路由</a-button>
         </a-space>
       </div>
       <a-alert v-if="canConfigure && !canCreateRoute" message="创建公网路由前，请为当前账号分配域名并注册提供端。"
         type="info" show-icon />
-      <vxe-table :data="matching" :loading="busy" stripe empty-text="没有符合条件的公网路由">
+      <vxe-table :data="visibleRows" :loading="busy" stripe empty-text="没有符合条件的公网路由">
         <vxe-column title="名称" min-width="140"><template #default="{ row }">{{ row.route.config.label }}</template></vxe-column>
         <vxe-column title="域名与路径" min-width="210"><template #default="{ row }">
           <span class="mono">{{ row.route.config.host }}{{ row.route.config.kind === 'http' ? row.route.config.path : '' }}</span>
@@ -251,8 +275,8 @@ onMounted(() => void run(refresh))
           <div>压缩 {{ mappingCompressionText({ ...row, relay_compression: row.route.config.relay_compression }) }}</div>
         </template></vxe-column>
         <vxe-column title="接入状态" width="118"><template #default="{ row }">
-          <a-tag v-if="row.route.config.enabled && stoppedGroups.has(row.security_group_id)" color="red">拒绝接入</a-tag>
-          <a-tag v-else :color="row.listening ? 'green' : undefined">{{ row.listening ? '监听就绪' : row.route.config.enabled ? '未监听' : '已停用' }}</a-tag>
+          <a-tag v-if="routeStatus(row) === '拒绝接入'" color="red">拒绝接入</a-tag>
+          <a-tag v-else :color="row.listening ? 'green' : undefined">{{ routeStatus(row) }}</a-tag>
         </template></vxe-column>
         <vxe-column title="健康检查" width="135"><template #default="{ row }">
           <a-space direction="vertical" :size="0" align="start">
@@ -274,20 +298,10 @@ onMounted(() => void run(refresh))
           <a-button v-if="workspace.can('page.configurationHistory')" type="link" size="small" @click="emit('history', { kind: 'public_route', resource: row.route.id })">配置履历</a-button>
         </template></vxe-column>
       </vxe-table>
+      <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     </section>
-    <section class="table-panel">
-      <div class="toolbar">
-        <h2>域名授权</h2>
-        <a-button v-if="canManageDomains" :disabled="busy" @click="show('domain')">分配域名</a-button>
-      </div>
-      <vxe-table :data="domains" stripe max-height="420" empty-text="尚未分配公网域名">
-        <vxe-column title="域名" field="host" min-width="230" />
-        <vxe-column title="使用账号" field="owner" width="170" />
-        <vxe-column v-if="canManageDomains" title="操作" width="105"><template #default="{ row }">
-          <a-button danger type="link" size="small" :disabled="busy" @click="deleteDomain(row)">删除</a-button>
-        </template></vxe-column>
-      </vxe-table>
-    </section>
+    <PublicDomainList :domains="domains" :busy="busy" :can-manage-domains="canManageDomains"
+      @add="show('domain')" @remove="deleteDomain" />
     <a-modal :open="Boolean(healthRoute)" :title="`${healthRoute?.route.config.label ?? ''} · 后端状态`"
       :width="780" :footer="null" @cancel="healthRouteId = undefined">
       <div class="toolbar">
@@ -295,7 +309,11 @@ onMounted(() => void run(refresh))
         <a-button :loading="busy" @click="run(refresh)">刷新状态</a-button>
       </div>
       <a-alert v-if="pageError" :message="pageError" type="error" show-icon />
-      <vxe-table :data="healthMembers" stripe empty-text="暂无后端状态">
+      <div class="tools">
+        <a-input-search v-model:value="memberKeyword" aria-label="搜索后端" placeholder="搜索提供端、地址或状态" allow-clear />
+        <a-select v-model:value="memberHealth" aria-label="按健康状态筛选后端" placeholder="全部健康状态" :options="healthOptions" allow-clear />
+      </div>
+      <vxe-table :data="memberPage.visibleRows.value" stripe empty-text="暂无后端状态">
         <vxe-column title="提供端" min-width="130" show-overflow><template #default="{ row }">
           {{ devicesById.get(row.provider)?.label ?? row.provider }}
         </template></vxe-column>
@@ -310,6 +328,7 @@ onMounted(() => void run(refresh))
           <div v-if="healthDetails(row.health)" class="health-detail">{{ healthDetails(row.health) }}</div>
         </template></vxe-column>
       </vxe-table>
+      <ListPagination :page="memberPage.page.value" :page-size="memberPage.pageSize.value" :total="memberPage.total.value" @change="memberPage.setPage" />
     </a-modal>
     <PublicRouteEditor v-if="canConfigure && editor === 'route'" :key="current?.route.id ?? 'new'" :route="current?.route"
       :domains="mine" :devices="devices" :endpoints="endpoints" :busy="busy" :error="formError"

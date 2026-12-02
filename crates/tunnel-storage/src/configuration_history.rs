@@ -203,7 +203,7 @@ impl Database {
         let statement = self.adapt_sql(&query);
         let at = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
         native_transaction!(tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(operation.id)
                 .bind(operation.owner)
                 .bind(operation.kind.name())
@@ -246,7 +246,7 @@ impl Database {
              AND phase='persisted' ORDER BY device LIMIT 1",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(id)
                 .bind(owner)
                 .fetch_optional(pool)
@@ -265,7 +265,7 @@ impl Database {
     ) -> Result<Option<ConfigurationEvent>> {
         let statement = self.sql(REVISION);
         Ok(native_transaction!(tx, connection, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(kind.name())
                 .bind(resource)

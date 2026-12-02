@@ -45,10 +45,10 @@ pub(super) async fn reset(
         "UPDATE project_service_accounts SET revoked=1",
         "DELETE FROM ssh_gateway_ports",
         "DELETE FROM ssh_gateway_identities",
-        "DELETE FROM device_keys",
+        "DELETE FROM client_keys",
         "DELETE FROM device_identities",
         "DELETE FROM certificates",
-        "UPDATE devices SET rotate=0 WHERE rotate<>0",
+        "UPDATE clients SET rotate=0 WHERE rotate<>0",
         "UPDATE device_rotation_operations SET status='cancelled',error='受控恢复已废止原凭据' \
          WHERE status IN ('waiting_client','verifying','draining','needs_attention')",
         "UPDATE visitor_access SET enabled=0 WHERE enabled<>0",

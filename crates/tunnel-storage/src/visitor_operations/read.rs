@@ -46,8 +46,8 @@ impl Database {
         now: i64,
     ) -> Result<Option<(String, i64)>> {
         let sql = self.sql(
-            "SELECT d.id,COALESCE(g.expires_at,0) FROM account_routes r JOIN device_owners o ON o.owner=r.owner \
-             JOIN devices d ON d.id=o.device AND d.role='visitor' \
+            "SELECT d.id,COALESCE(g.expires_at,0) FROM account_routes r JOIN client_owners o ON o.owner=r.owner \
+             JOIN clients d ON d.id=o.client_id AND d.role='visitor' \
              LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=d.id \
              LEFT JOIN private_access_grants g ON g.owner=r.owner AND g.path=r.path AND g.visitor=d.id \
                  AND r.kind IN ('stcp','sudp','xtcp') \
@@ -57,7 +57,7 @@ impl Database {
              AND NOT EXISTS(SELECT 1 FROM device_revocations v WHERE v.device=d.id) ORDER BY d.id LIMIT 1",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(owner)
                 .bind(path)
                 .bind(now)
@@ -95,13 +95,13 @@ impl Database {
              ORDER BY r.path,a.visitor LIMIT 500",
         );
         Ok(native_read!(self, pool, {
-            let mut entries = sqlx::query(&primary_sql)
+            let mut entries = sqlx::query(sqlx::AssertSqlSafe(&*primary_sql))
                 .bind(owner)
                 .try_map(|row| decode_visitor(&row))
                 .fetch_all(pool)
                 .await?;
             entries.extend(
-                sqlx::query(&additional_sql)
+                sqlx::query(sqlx::AssertSqlSafe(&*additional_sql))
                     .bind(owner)
                     .try_map(|row| decode_visitor(&row))
                     .fetch_all(pool)

@@ -39,7 +39,7 @@ impl Database {
         };
         let delete = format!("DELETE FROM {table} WHERE owner=? AND path=?");
         native_transaction!(tx, connection, {
-            sqlx::query(&self.adapt_sql(&delete))
+            sqlx::query(sqlx::AssertSqlSafe(&*self.adapt_sql(&delete)))
                 .bind(owner)
                 .bind(&mapping.path)
                 .execute(connection)
@@ -48,7 +48,7 @@ impl Database {
         if let Some(enabled) = mapping.relay_compression {
             let insert = format!("INSERT INTO {table}(owner,path,enabled) VALUES(?,?,?)");
             native_transaction!(tx, connection, {
-                sqlx::query(&self.adapt_sql(&insert))
+                sqlx::query(sqlx::AssertSqlSafe(&*self.adapt_sql(&insert)))
                     .bind(owner)
                     .bind(&mapping.path)
                     .bind(i64::from(enabled))

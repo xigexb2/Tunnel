@@ -2,7 +2,7 @@
 
 use super::{relay_compression, relay_protocol};
 use crate::{
-    Database, Device, Mapping, UdpPolicy,
+    Client, Database, Mapping, UdpPolicy,
     repository::{NativeTransaction, native_read, native_transaction},
 };
 use anyhow::Result;
@@ -11,26 +11,26 @@ use std::collections::HashMap;
 use tunnel_protocol::proxy_protocol::Version;
 
 const MAPPING_FILTER: &str = " WHERE r.owner=? AND r.path=?";
-const PROVIDER_FILTER: &str = "SELECT 1 FROM devices d JOIN device_owners o ON o.device=d.id
+const PROVIDER_FILTER: &str = "SELECT 1 FROM clients d JOIN client_owners o ON o.client_id=d.id
     WHERE o.owner=? AND d.id=? AND d.role='provider'";
 const DEVICES: &str = "SELECT d.id,d.label,d.role,
     COALESCE(NULLIF(d.rotate,0),(SELECT r.updated_at FROM device_rotation_operations r
         WHERE r.device=d.id AND r.status IN ('waiting_client','verifying','needs_attention') LIMIT 1),0) AS rotate
-    FROM devices d JOIN device_owners o ON o.device=d.id WHERE o.owner=? ORDER BY d.label,d.id LIMIT 500";
+    FROM clients d JOIN client_owners o ON o.client_id=d.id WHERE o.owner=?";
 const VISITOR_MAPPING: &str =
     "SELECT r.*,g.expires_at AS grant_expiry,COALESCE(t.protocol,'') AS relay_protocol,
     COALESCE(c.enabled,-1) AS relay_compression,COALESCE(m.applied_revision,0) AS runtime_revision
-    FROM device_owners o
+    FROM client_owners o
     INNER JOIN account_routes r ON r.owner=o.owner
     LEFT JOIN account_route_relay_protocols t ON t.owner=r.owner AND t.path=r.path
     LEFT JOIN account_route_relay_compression c ON c.owner=r.owner AND c.path=r.path
     LEFT JOIN mapping_config_changes m ON m.owner=r.owner AND m.path=r.path
-    LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=o.device
-    LEFT JOIN private_access_grants g ON g.owner=r.owner AND g.path=r.path AND g.visitor=o.device
+    LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=o.client_id
+    LEFT JOIN private_access_grants g ON g.owner=r.owner AND g.path=r.path AND g.visitor=o.client_id
         AND r.kind IN ('stcp','sudp','xtcp')
-    WHERE o.device=? AND r.path=? AND r.kind=? AND r.enabled=1
+    WHERE o.client_id=? AND r.path=? AND r.kind=? AND r.enabled=1
         AND COALESCE(a.enabled,1)=1 AND (
-            (g.visitor IS NULL AND (r.visitor=o.device OR a.additional=1)) OR
+            (g.visitor IS NULL AND (r.visitor=o.client_id OR a.additional=1)) OR
             (g.revoked=0 AND g.starts_at<=? AND g.expires_at>?))";
 
 struct NativeMapping(Mapping, String);
@@ -88,7 +88,7 @@ macro_rules! native_mapping_rows {
     ($driver_row:ty, $text:expr) => {
         account_mapping_row!($driver_row, $text);
 
-        impl FromRow<'_, $driver_row> for Device {
+        impl FromRow<'_, $driver_row> for Client {
             fn from_row(row: &$driver_row) -> sqlx::Result<Self> {
                 Ok(Self {
                     id: $text(row, "id")?,
@@ -162,7 +162,7 @@ impl Database {
         let query = format!("{}{MAPPING_FILTER}", relay_protocol::NATIVE_SELECT);
         let statement = self.adapt_sql(&query);
         let row = native_transaction!(tx, connection, {
-            sqlx::query_as::<_, NativeMapping>(&statement)
+            sqlx::query_as::<_, NativeMapping>(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .fetch_optional(connection)
@@ -180,7 +180,7 @@ impl Database {
         let query = format!("{}{MAPPING_FILTER}", relay_protocol::ACCOUNT_SELECT);
         let statement = self.adapt_sql(&query);
         Ok(native_transaction!(tx, connection, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .fetch_optional(connection)
@@ -188,11 +188,34 @@ impl Database {
         }))
     }
 
-    pub async fn devices(&self, owner: &str) -> Result<Vec<Device>> {
-        let statement = self.sql(DEVICES);
+    pub async fn clients(&self, owner: &str) -> Result<Vec<Client>> {
+        let query = format!("{DEVICES} ORDER BY d.label,d.id LIMIT 500");
+        let statement = self.adapt_sql(&query);
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
+                .fetch_all(pool)
+                .await?
+        }))
+    }
+
+    pub async fn client_batch(
+        &self,
+        owner: &str,
+        cursor: &(String, String),
+        limit: i64,
+    ) -> Result<Vec<Client>> {
+        let query = format!(
+            "{DEVICES} AND (d.label>? OR (d.label=? AND d.id>?)) ORDER BY d.label,d.id LIMIT ?"
+        );
+        let statement = self.adapt_sql(&query);
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                .bind(owner)
+                .bind(&cursor.0)
+                .bind(&cursor.0)
+                .bind(&cursor.1)
+                .bind(limit)
                 .fetch_all(pool)
                 .await?
         }))
@@ -202,7 +225,7 @@ impl Database {
         let query = format!("{}{MAPPING_FILTER}", relay_protocol::NATIVE_SELECT);
         let statement = self.adapt_sql(&query);
         let native = native_read!(self, pool, {
-            sqlx::query_as::<_, NativeMapping>(&statement)
+            sqlx::query_as::<_, NativeMapping>(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .fetch_optional(pool)
@@ -218,7 +241,7 @@ impl Database {
         let query = format!("{}{MAPPING_FILTER}", relay_protocol::ACCOUNT_SELECT);
         let statement = self.adapt_sql(&query);
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .fetch_optional(pool)
@@ -233,7 +256,7 @@ impl Database {
         );
         let statement = self.adapt_sql(&query);
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .fetch_all(pool)
                 .await?
@@ -247,7 +270,7 @@ impl Database {
         );
         let statement = self.adapt_sql(&query);
         let rows: Vec<NativeMapping> = native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .fetch_all(pool)
                 .await?
@@ -262,7 +285,7 @@ impl Database {
         );
         let statement = self.adapt_sql(&query);
         let rows: Vec<NativeMapping> = native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(offset)
                 .fetch_all(pool)
                 .await?
@@ -282,7 +305,7 @@ impl Database {
     ) -> Result<Option<(Mapping, String, Option<i64>)>> {
         let statement = self.sql(VISITOR_MAPPING);
         let row: Option<VisitorMapping> = native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(visitor)
                 .bind(path)
                 .bind(kind)
@@ -297,7 +320,7 @@ impl Database {
     pub async fn owns_provider(&self, owner: &str, provider: &str) -> Result<bool> {
         let statement = self.sql(PROVIDER_FILTER);
         Ok(native_read!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(provider)
                 .fetch_optional(pool)
@@ -314,7 +337,7 @@ impl Database {
             "SELECT 1 FROM native_port_claims WHERE kind=? AND port=? AND (owner<>? OR path<>?)",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&row.kind)
                 .bind(row.port.map(i64::from))
                 .bind(owner)
@@ -336,7 +359,7 @@ impl Database {
              ON b.owner=r.owner AND b.path=r.path",
         );
         let rows: Vec<BackendRow> = native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .fetch_all(pool)
                 .await?

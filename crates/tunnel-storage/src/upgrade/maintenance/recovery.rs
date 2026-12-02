@@ -138,7 +138,7 @@ pub async fn devices(
     let query = sql(
         backend,
         "SELECT d.id,d.label,d.role,o.owner,r.device AS revoked_device \
-        FROM devices d LEFT JOIN device_owners o ON o.device=d.id \
+        FROM clients d LEFT JOIN client_owners o ON o.client_id=d.id \
         LEFT JOIN device_revocations r ON r.device=d.id WHERE d.id>? ORDER BY d.id LIMIT 101",
     );
     let rows = locked
@@ -205,8 +205,8 @@ pub async fn issue_device_key(
     let id = device.to_string();
     let mut tx = locked.connection.begin(false).await?;
     let session = &mut tx.session();
-    let eligible = session.fetch_optional(&sql(backend, "SELECT d.id FROM devices d \
-        JOIN device_owners o ON o.device=d.id JOIN accounts a ON a.username=o.owner \
+    let eligible = session.fetch_optional(&sql(backend, "SELECT d.id FROM clients d \
+        JOIN client_owners o ON o.client_id=d.id JOIN accounts a ON a.username=o.owner \
         LEFT JOIN account_access_state s ON s.owner=a.username \
         LEFT JOIN device_access_state z ON z.device=d.id LEFT JOIN device_revocations r ON r.device=d.id \
         WHERE d.id=? AND r.device IS NULL AND COALESCE(z.enabled,1)=1 \
@@ -219,21 +219,24 @@ pub async fn issue_device_key(
     );
     let existing = session
         .fetch_optional(
-            &sql(backend, "SELECT sealed_key FROM device_keys WHERE device=?"),
+            &sql(
+                backend,
+                "SELECT sealed_key FROM client_keys WHERE client_id=?",
+            ),
             &[id.as_str().into()],
         )
         .await?;
     let device_key = if let Some(row) = existing {
         cipher.open(&id, &row.required_text(0)?)?
     } else {
-        let key = pki::random_secret();
+        let key = crate::device_key::generate_client_key()?;
         let digest = pki::fingerprint(key.as_bytes());
         let sealed = cipher.seal(&id, &key)?;
         session
             .execute(
                 &sql(
                     backend,
-                    "INSERT INTO device_keys(device,digest,sealed_key) VALUES(?,?,?)",
+                    "INSERT INTO client_keys(client_id,digest,sealed_key) VALUES(?,?,?)",
                 ),
                 &[
                     id.as_str().into(),

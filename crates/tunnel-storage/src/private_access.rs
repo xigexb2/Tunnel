@@ -31,9 +31,9 @@ impl Database {
     ) -> Result<String> {
         let secret = pki::random_secret();
         native_transaction!(tx, connection, {
-            sqlx::query(
-                &self.sql("INSERT INTO private_route_access(owner,path,digest) VALUES(?,?,?)"),
-            )
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "INSERT INTO private_route_access(owner,path,digest) VALUES(?,?,?)",
+            )))
             .bind(owner)
             .bind(path)
             .bind(pki::fingerprint(secret.as_bytes()))
@@ -47,9 +47,9 @@ impl Database {
     pub async fn rotate_private_access(&self, owner: &str, path: &str) -> Result<Option<String>> {
         let secret = pki::random_secret();
         let count = native_write!(self, Lane::Management, connection, {
-            Ok(sqlx::query(
-                &self.sql("UPDATE private_route_access SET digest=? WHERE owner=? AND path=?"),
-            )
+            Ok(sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "UPDATE private_route_access SET digest=? WHERE owner=? AND path=?",
+            )))
             .bind(pki::fingerprint(secret.as_bytes()))
             .bind(owner)
             .bind(path)
@@ -73,7 +73,7 @@ pub async fn authorize_private(
     }
     let statement = db.sql("SELECT digest FROM private_route_access WHERE owner=? AND path=?");
     let digest: Option<String> = native_read!(db, pool, {
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(&*statement))
             .bind(owner)
             .bind(path)
             .try_map(|row| Row::try_get_unchecked(&row, 0))

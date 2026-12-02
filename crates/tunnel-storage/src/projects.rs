@@ -54,7 +54,7 @@ impl Database {
              ON m.project=p.id WHERE m.username=? ORDER BY p.name,p.id LIMIT 512",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(username)
                 .fetch_all(pool)
                 .await?
@@ -78,7 +78,7 @@ impl Database {
              ON m.project=p.id WHERE p.id=? AND m.username=?",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(id)
                 .bind(username)
                 .fetch_optional(pool)
@@ -102,32 +102,36 @@ impl Database {
         let id = id.to_string();
         let mut tx = self.begin_native_write().await?;
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql("UPDATE accounts SET role=role WHERE username=?"))
-                .bind(username)
-                .execute(&mut *connection)
-                .await?;
-            let count: i64 = sqlx::query_scalar(
-                &self.native_count_sql("FROM project_members WHERE username=? AND role='owner'"),
-            )
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("UPDATE accounts SET role=role WHERE username=?"),
+            ))
+            .bind(username)
+            .execute(&mut *connection)
+            .await?;
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(
+                &*self.native_count_sql("FROM project_members WHERE username=? AND role='owner'"),
+            ))
             .bind(username)
             .fetch_one(&mut *connection)
             .await?;
             ensure!(count < MAX_PROJECTS, "个人创建的项目数已达上限");
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO accounts(username,role,password,must_change) VALUES(?,'project','-',0)",
-            ))
+            )))
             .bind(&owner)
             .execute(&mut *connection)
             .await?;
-            sqlx::query(&self.sql("INSERT INTO projects(id,owner,name,revision) VALUES(?,?,?,0)"))
-                .bind(&id)
-                .bind(&owner)
-                .bind(name)
-                .execute(&mut *connection)
-                .await?;
-            sqlx::query(
-                &self.sql("INSERT INTO project_members(project,username,role) VALUES(?,?,'owner')"),
-            )
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "INSERT INTO projects(id,owner,name,revision) VALUES(?,?,?,0)",
+            )))
+            .bind(&id)
+            .bind(&owner)
+            .bind(name)
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "INSERT INTO project_members(project,username,role) VALUES(?,?,'owner')",
+            )))
             .bind(&id)
             .bind(username)
             .execute(&mut *connection)
@@ -153,7 +157,7 @@ impl Database {
              SELECT 1 FROM project_members m WHERE m.project=projects.id AND m.username=? AND m.role='owner')",
         );
         Ok(native_transaction!(tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(project)
                 .bind(actor)
                 .execute(connection)

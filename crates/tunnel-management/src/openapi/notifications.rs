@@ -1,9 +1,12 @@
 //! 渠道、告警规则和异步投递操作契约。
 
+mod templates;
+
 use super::{Access, array, nullable, object, parameter, path_uuid, reference, success};
 use serde_json::{Value, json};
 
 pub(super) fn register(document: &mut Value) {
+    templates::register(document);
     let id = path_uuid("id");
     let int = json!({"type":"integer","format":"int64"});
     let revision = parameter("revision", "query", true, int.clone());
@@ -39,7 +42,7 @@ pub(super) fn register(document: &mut Value) {
         "post":success(Access::Write.operation("createAlertRule", "创建告警规则，网关和数据库类规则需系统管理员", &[], Some(reference("AlertRuleInput")), reference("AlertRule")), "201", "规则已创建")
     });
     paths["/alert-rules/preview"] = json!({
-        "post":Access::Write.operation("previewAlertRule", "以示例摘要渲染所选渠道使用的部署模板，不发送通知", &[], Some(reference("AlertRulePreviewInput")),
+        "post":Access::Write.operation("previewAlertRule", "分别渲染所选渠道的场景模板预览", &[], Some(reference("AlertRulePreviewInput")),
             object(&["previews"],json!({"previews":array("AlertRuleMessagePreview")})))
     });
     paths["/alert-rules/{id}"] = json!({
@@ -48,11 +51,55 @@ pub(super) fn register(document: &mut Value) {
         "delete":success(Access::Write.operation("deleteAlertRule", "按版本删除告警规则", &[id.clone(),revision], None, json!({})), "204", "规则已删除")
     });
     paths["/alerts"] = json!({"get":Access::Read.operation("listAlerts", "查询当前空间的告警实例", std::slice::from_ref(&limit), None, object(&["alerts"],json!({"alerts":array("AlertInstance")})))});
-    paths["/notification-deliveries"] = json!({"get":Access::Read.operation("listDeliveries", "查询通知投递历史", &[limit,parameter(
-        "channel_id","query",false,super::uuid_schema()
-    )], None, object(&["deliveries","backlog"],json!({"deliveries":array("NotificationDelivery"),"backlog":reference("NotificationBacklog")})))});
+    paths["/notification-deliveries"] = json!({"get":Access::Read.operation("listDeliveries", "分页查询通知投递历史", &[
+        parameter("limit","query",false,json!({"type":"integer","minimum":1,"maximum":500,"description":"未传 page_size 时使用的条数上限"})),
+        parameter("channel_id","query",false,super::uuid_schema()),
+        parameter("event_type","query",false,json!({"type":"string","maxLength":64})),
+        parameter("status","query",false,json!({"type":"string","maxLength":32})),
+        parameter("keyword","query",false,json!({"type":"string","maxLength":384})),
+        parameter("keyword_codes","query",false,json!({"type":"string","maxLength":4096,"description":"与检索词匹配的界面标签编码，以逗号分隔"})),
+        parameter("page","query",false,json!({"type":"integer","minimum":1,"maximum":2147483647,"default":1})),
+        parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":10})),
+    ], None, object(&["deliveries","backlog","total","page","page_size"],json!({
+        "deliveries":array("NotificationDelivery"),"backlog":reference("NotificationBacklog"),"total":int,"page":int,"page_size":int
+    })))});
     paths["/notification-deliveries/{id}/retry"] = json!({"post":success(Access::Write.operation("retryDelivery", "重新排队投递", &[id], None, reference("OperationId")), "202", "重试已入队")});
+    paths["/operations/alert-events"] = json!({"get":Access::Read.operation("operationsAlertEvents", "分页列出个人工作区的告警触发和恢复记录", &[
+        parameter("since", "query", false, json!({"type":"integer","format":"int64","description":"Unix 秒，默认过去 24 小时，最多查询 30 天"})),
+        parameter("severity", "query", false, json!({"type":"string","enum":["info","warning","critical"]})),
+        parameter("status", "query", false, json!({"type":"string","enum":["firing","resolved"]})),
+        parameter("rule_id", "query", false, super::uuid_schema()),
+        parameter("keyword", "query", false, json!({"type":"string","maxLength":128,"description":"跨告警文本字段查找关键词"})),
+        parameter("page", "query", false, json!({"type":"integer","minimum":1,"default":1})),
+        parameter("page_size", "query", false, json!({"type":"integer","minimum":1,"maximum":100,"default":10})),
+    ], None, object(&["events","total","page","page_size"], json!({
+        "events":array("AlertHistoryEvent"),"total":int,"page":int,"page_size":int
+    })))});
     let schemas = &mut document["components"]["schemas"];
+    schemas["AlertHistoryEvent"] = object(
+        &[
+            "id",
+            "rule_id",
+            "rule_name",
+            "event_type",
+            "resource",
+            "severity",
+            "status",
+            "title",
+            "body",
+            "occurred_at",
+            "active_since",
+            "duration_secs",
+        ],
+        json!({
+            "id":super::uuid_schema(),"rule_id":super::uuid_schema(),"rule_name":{"type":"string"},
+            "event_type":{"type":"string"},"resource":{"type":"string"},
+            "severity":{"type":"string","enum":["info","warning","critical"]},
+            "status":{"type":"string","enum":["firing","resolved"]},
+            "title":{"type":"string"},"body":{"type":"string"},
+            "occurred_at":int,"active_since":int,"duration_secs":json!({"type":["integer","null"],"format":"int64"})
+        }),
+    );
     schemas["NotificationBacklog"] = object(
         &[
             "queued",
@@ -118,8 +165,8 @@ pub(super) fn register(document: &mut Value) {
         }),
     );
     schemas["AlertRuleMessagePreview"] = object(
-        &["kind", "title", "body"],
-        json!({"kind":{"type":"string","enum":["notification","email"]},"title":{"type":"string"},"body":{"type":"string"}}),
+        &["kind", "channel_id", "channel_name", "title", "body"],
+        json!({"kind":{"type":"string","enum":["notification","email"]},"channel_id":super::uuid_schema(),"channel_name":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"}}),
     );
     schemas["AlertRuleInput"] = rule_input;
     schemas["AlertRuleUpdate"] = json!({"allOf":[reference("AlertRuleInput"),object(&["revision"],json!({"revision":int}))]});

@@ -47,9 +47,9 @@ impl Database {
         let revocation = self.device_revocation(&mut tx, device).await?;
         let policy = self.policy(&mut tx, device).await?;
         let operations = native_transaction!(&mut tx, connection, {
-            sqlx::query_as::<_, DeviceRotation>(&self.sql(
+            sqlx::query_as::<_, DeviceRotation>(sqlx::AssertSqlSafe(self.sql(
             "SELECT * FROM device_rotation_operations WHERE device=? ORDER BY created_at DESC,updated_at DESC,id DESC LIMIT 50",
-        )).bind(device).fetch_all(connection).await?
+        ))).bind(device).fetch_all(connection).await?
         });
         tx.commit().await?;
         Ok(DeviceRotationView {
@@ -91,19 +91,19 @@ impl Database {
         let version = expected + 1;
         if expected == 0 {
             native_transaction!(&mut tx, connection, {
-                sqlx::query(&self.sql("INSERT INTO device_rotation_policies (enabled,renew_before_seconds,version,device) VALUES(?,?,?,?)"))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO device_rotation_policies (enabled,renew_before_seconds,version,device) VALUES(?,?,?,?)")))
                 .bind(enabled).bind(renew_before_seconds).bind(version).bind(device).execute(connection).await?;
             });
         } else {
             native_transaction!(&mut tx, connection, {
-                sqlx::query(&self.sql("UPDATE device_rotation_policies SET enabled=?,renew_before_seconds=?,version=? WHERE device=? AND version=?"))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE device_rotation_policies SET enabled=?,renew_before_seconds=?,version=? WHERE device=? AND version=?")))
                 .bind(enabled).bind(renew_before_seconds).bind(version).bind(device).bind(expected).execute(connection).await?;
             });
         }
         if enabled == 0 {
             let now = pki::now();
             native_transaction!(&mut tx, connection, {
-                sqlx::query(&self.sql("UPDATE device_rotation_operations SET status='cancelled',updated_at=?,error='自动轮换策略已关闭' WHERE device=? AND source='automatic' AND status='waiting_client'"))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE device_rotation_operations SET status='cancelled',updated_at=?,error='自动轮换策略已关闭' WHERE device=? AND source='automatic' AND status='waiting_client'")))
                 .bind(now).bind(device).execute(connection).await?;
             });
         }
@@ -135,9 +135,9 @@ impl Database {
         let key = key.map(|key| key.to_string());
         if let Some(key) = &key {
             let existing = native_transaction!(&mut tx, connection, {
-                sqlx::query_as::<_, DeviceRotation>(&self.sql(
+                sqlx::query_as::<_, DeviceRotation>(sqlx::AssertSqlSafe(self.sql(
                 "SELECT o.* FROM device_rotation_requests r JOIN device_rotation_operations o ON o.id=r.operation_id WHERE r.device=? AND r.request_key=?",
-            )).bind(device).bind(key).fetch_optional(connection).await?
+            ))).bind(device).bind(key).fetch_optional(connection).await?
             });
             if let Some(existing) = existing {
                 if expected.is_some_and(|expected| existing.expected_generation != expected) {
@@ -173,7 +173,7 @@ impl Database {
         };
         if let Some(key) = key {
             native_transaction!(&mut tx, connection, {
-                sqlx::query(&self.sql("INSERT INTO device_rotation_requests (device,request_key,operation_id,expected_generation) VALUES (?,?,?,?)"))
+                sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO device_rotation_requests (device,request_key,operation_id,expected_generation) VALUES (?,?,?,?)")))
                 .bind(device).bind(key).bind(&op.id).bind(identity.generation).execute(connection).await?;
             });
         }
@@ -204,7 +204,7 @@ impl Database {
         match action {
             RotationAction::Cancel if op.can_cancel => {
                 native_transaction!(&mut tx, connection, {
-                    sqlx::query(&self.sql("UPDATE device_rotation_operations SET status='cancelled',updated_at=? WHERE id=? AND status='waiting_client'"))
+                    sqlx::query(sqlx::AssertSqlSafe(self.sql("UPDATE device_rotation_operations SET status='cancelled',updated_at=? WHERE id=? AND status='waiting_client'")))
                     .bind(now).bind(&op.id).execute(connection).await?;
                 });
                 op.status = "cancelled".to_owned();
@@ -251,9 +251,9 @@ impl Database {
         id: &str,
     ) -> Result<Option<DeviceRotation>> {
         Ok(native_transaction!(tx, connection, {
-            sqlx::query_as(
-                &self.sql("SELECT * FROM device_rotation_operations WHERE device=? AND id=?"),
-            )
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
+                "SELECT * FROM device_rotation_operations WHERE device=? AND id=?",
+            )))
             .bind(device)
             .bind(id)
             .fetch_optional(connection)
@@ -297,7 +297,7 @@ impl Database {
             can_retry: false,
         };
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("INSERT INTO device_rotation_operations (id,device,status,source,actor,expected_generation,target_generation,old_fingerprint,created_at,updated_at,deadline) VALUES (?,?,?,?,?,?,?,?,?,?,?)"))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO device_rotation_operations (id,device,status,source,actor,expected_generation,target_generation,old_fingerprint,created_at,updated_at,deadline) VALUES (?,?,?,?,?,?,?,?,?,?,?)")))
             .bind(&operation.id).bind(device).bind(&operation.status).bind(&operation.source).bind(&operation.actor)
             .bind(operation.expected_generation).bind(operation.target_generation).bind(&operation.old_fingerprint)
             .bind(now).bind(now).bind(operation.deadline).execute(connection).await?;

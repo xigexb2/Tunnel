@@ -7,10 +7,8 @@ mod destination;
 mod email;
 mod http_sender;
 mod observation;
-mod templates;
+pub mod templates;
 mod worker;
-
-pub use templates::NotificationTemplates;
 pub use worker::NotificationWorker;
 
 use anyhow::{Result, bail};

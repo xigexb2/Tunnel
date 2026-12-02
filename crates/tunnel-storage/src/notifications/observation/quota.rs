@@ -36,7 +36,7 @@ impl Database {
         let exact = rule.resource.as_deref().unwrap_or("");
         let after = after.unwrap_or("");
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&self.sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
             "SELECT candidates.path,
                 COALESCE(n.enabled,a.enabled,0) AS enabled,
                 COALESCE(alert.status,'') AS status,
@@ -56,7 +56,7 @@ impl Database {
              LEFT JOIN account_routes a ON a.owner=? AND a.path=candidates.path
              LEFT JOIN notification_alerts alert ON alert.rule_id=? AND alert.resource=candidates.path
              ORDER BY candidates.path LIMIT ?",
-        ))
+        )))
         .bind(&rule.owner)
         .bind(after)
         .bind(exact)

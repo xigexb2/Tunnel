@@ -85,7 +85,7 @@ impl Database {
             }
         };
         let inserted = native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql(statement))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(statement)))
                 .bind(transfer.access_id.to_string())
                 .bind(transfer.owner)
                 .bind(transfer.provider)
@@ -99,9 +99,9 @@ impl Database {
         }
         if let Some(grant) = replay {
             native_transaction!(&mut tx, connection, {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "INSERT INTO flow_direct_report_grants(access_id,visitor,deadline,session_limit) VALUES(?,?,?,?)",
-                ))
+                )))
                 .bind(transfer.access_id.to_string())
                 .bind(grant.visitor)
                 .bind(grant.deadline_ms)
@@ -165,7 +165,7 @@ impl Database {
             }
         };
         let row: Cursor = native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql(select))
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(select)))
                 .bind(&id)
                 .bind(transfer.owner)
                 .bind(transfer.provider)
@@ -189,9 +189,9 @@ impl Database {
             "直连上报累计值回退"
         );
         let changed = native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE flow_direct_transfers SET bytes_up=?,bytes_down=?,finished=? WHERE access_id=? AND owner=? AND device=? AND bytes_up=? AND bytes_down=? AND finished=0",
-            ))
+            )))
             .bind(up)
             .bind(down)
             .bind(i64::from(final_sample))

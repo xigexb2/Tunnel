@@ -25,8 +25,8 @@ pub struct ActiveIdentity {
 #[derive(Clone)]
 pub struct Config {
     pub endpoint: String,
-    pub device_key_endpoint: String,
-    pub device_key_file: PathBuf,
+    pub client_key_endpoint: String,
+    pub client_key_file: PathBuf,
     pub root: String,
     pub directory: PathBuf,
     pub dial: DialConfig,

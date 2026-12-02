@@ -8,7 +8,9 @@ import {
 } from './api'
 import { publicRoutePathPrefix } from './public-api'
 import { useCompactContent } from '../layout/useCompactContent'
-import SecurityBindingCards from './SecurityBindingCards.vue'
+import SecurityBindingList from './SecurityBindingList.vue'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
 import SecurityGroupAction from './SecurityGroupAction.vue'
 import SecurityGroupRowActions from './SecurityGroupRowActions.vue'
 import SecurityRuleEditor from './SecurityRuleEditor.vue'
@@ -35,6 +37,15 @@ const presets = [
   { value: 'allow', label: '黑名单 · 默认允许' },
 ]
 const actionLabel = (action: AccessAction) => action === 'allow' ? '允许' : '拒绝'
+const keyword = ref('')
+const groupActionFilter = ref<AccessAction>()
+const groupStatus = ref<string>()
+const groupStatuses = [{ value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }]
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => (resources.value?.groups ?? []).filter(row =>
+  (!groupActionFilter.value || row.default_action === groupActionFilter.value)
+  && (!groupStatus.value || row.enabled === (groupStatus.value === 'enabled'))
+  && matchesKeyword(keyword.value, row.name, row.description, actionLabel(row.default_action), row.enabled ? '已启用' : '已停用')),
+  () => [keyword.value, groupActionFilter.value, groupStatus.value])
 const groupOptions = computed(() => [
   { value: '', label: '解除绑定' },
   ...(resources.value?.groups ?? []).map(row => ({
@@ -226,9 +237,14 @@ function refreshAfterAction() {
         </a-space>
       </div>
       <p class="hint">安全组按来源地址、业务协议和网关入口的本地端口判断。绑定到原生映射时，按接入 TCP 或 UDP 数据的来源地址检查。</p>
+      <div class="tools">
+        <a-input-search v-model:value="keyword" aria-label="搜索安全组" placeholder="搜索名称或说明" allow-clear />
+        <a-select v-model:value="groupActionFilter" aria-label="按默认动作筛选安全组" placeholder="全部默认动作" :options="presets" allow-clear />
+        <a-select v-model:value="groupStatus" aria-label="按状态筛选安全组" placeholder="全部状态" :options="groupStatuses" allow-clear />
+      </div>
       <template v-if="compact">
-        <ul v-if="resources?.groups.length" class="compact-list">
-          <li v-for="row in resources.groups" :key="row.id" class="compact-card">
+        <ul v-if="visibleRows.length" class="compact-list">
+          <li v-for="row in visibleRows" :key="row.id" class="compact-card">
             <div class="compact-card__header">
               <h3 class="compact-card__title">{{ row.name }}</h3>
               <a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
@@ -246,7 +262,7 @@ function refreshAfterAction() {
         </ul>
         <p v-else class="compact-empty">{{ busy && !resources ? '正在加载安全组' : '暂无安全组' }}</p>
       </template>
-      <vxe-table v-else :data="resources?.groups ?? []" stripe :row-config="{ keyField: 'id' }" empty-text="暂无安全组">
+      <vxe-table v-else :data="visibleRows" stripe :row-config="{ keyField: 'id' }" empty-text="暂无安全组">
         <vxe-column field="name" title="名称" min-width="140" show-overflow />
         <vxe-column field="description" title="说明" min-width="160" show-overflow />
         <vxe-column title="默认动作" width="110">
@@ -260,34 +276,17 @@ function refreshAfterAction() {
         </vxe-column>
         <vxe-column title="操作" min-width="320">
           <template #default="{ row }">
-            <SecurityGroupRowActions :busy="busy" :can-configure="canConfigure" :bound="groupsWithBindings.has(row.id)"
-              :enabled="row.enabled" @preview="openPreview(row)" @edit="openGroup(row)" @action="action => groupAction = { group: row, action }" />
+            <div class="security-row-actions">
+              <SecurityGroupRowActions :busy="busy" :can-configure="canConfigure" :bound="groupsWithBindings.has(row.id)"
+                :enabled="row.enabled" @preview="openPreview(row)" @edit="openGroup(row)" @action="action => groupAction = { group: row, action }" />
+            </div>
           </template>
         </vxe-column>
       </vxe-table>
+      <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     </section>
-    <section class="table-panel" aria-label="映射绑定">
-      <div class="section-bar">
-        <h2>映射绑定</h2>
-        <a-button v-if="canConfigure" :disabled="busy || !mappings.length || !resources?.groups.length" @click="openBinding()">绑定映射</a-button>
-      </div>
-      <SecurityBindingCards v-if="compact" :rows="bindingRows" :loading="busy && !resources"
-        :can-configure="canConfigure" :busy="busy" @edit="openBinding" />
-      <vxe-table v-else :data="bindingRows" stripe :row-config="{ keyField: 'path' }" empty-text="暂无安全组绑定">
-        <vxe-column field="mapping" title="入口名称" min-width="130" show-overflow />
-        <vxe-column field="path" title="入口标识" min-width="130" show-overflow />
-        <vxe-column field="group" title="安全组" min-width="130" show-overflow />
-        <vxe-column title="策略状态" width="110">
-          <template #default="{ row }"><a-tag v-if="row.blocked" color="red">拒绝接入</a-tag><span v-else>规则生效</span></template>
-        </vxe-column>
-        <vxe-column v-if="canConfigure" title="操作" width="100">
-          <template #default="{ row }">
-            <a-button v-if="row.editable" type="link" :disabled="busy" @click="openBinding(row.path)">修改</a-button>
-            <span v-else-if="row.publicRoute">在公网路由中修改</span>
-          </template>
-        </vxe-column>
-      </vxe-table>
-    </section>
+    <SecurityBindingList :rows="bindingRows" :busy="busy" :loading="busy && !resources" :can-configure="canConfigure"
+      :can-bind="!!(mappings.length && resources?.groups.length)" @edit="openBinding" />
     <SecurityGroupAction v-if="canConfigure && groupAction" :group="groupAction.group" :action="groupAction.action"
       :mappings="mappings" @close="groupAction = undefined" @changed="refreshAfterAction" />
     <a-modal
@@ -349,6 +348,7 @@ function refreshAfterAction() {
 
 <style scoped>
 .security-page { display: grid; gap: 16px; }
+.security-row-actions { display: flex; align-items: center; gap: 4px; }
 .section-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 h2 { margin: 0; font-size: 16px; }
 .hint { color: var(--console-muted); }

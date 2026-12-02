@@ -7,6 +7,7 @@ use rustls::pki_types::CertificateDer;
 use serde::Serialize;
 use std::{fs, path::Path};
 use x509_parser::prelude::{X509Certificate, parse_x509_certificate};
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy)]
 pub enum TrustStage {
@@ -38,7 +39,24 @@ pub(super) fn read(dir: &Path) -> Result<Material> {
 
 /// 使用离线根生成独立后继中间 CA，输出目录只保存在线签发材料
 pub fn issue_successor(offline: &Path, output: &Path) -> Result<TrustStageResult> {
-    let roots = certificates(&fs::read_to_string(offline.join("root.pem"))?)?;
+    let root = fs::read_to_string(offline.join("root.pem"))?;
+    let key = Zeroizing::new(fs::read_to_string(offline.join("root.key"))?);
+    let issued = issue_intermediate(&root, &key)?;
+    write_stage(output, &issued.root, &issued.certificate, &issued.key)?;
+    Ok(issued.trust)
+}
+
+/// 首次启动所需的在线签发材料。输出中只保留公开的根证书。
+pub struct IssuedIntermediate {
+    pub root: String,
+    pub certificate: String,
+    pub key: Zeroizing<String>,
+    trust: TrustStageResult,
+}
+
+/// 用部署方的根 CA 和相符的私钥签发中间 CA，签发有效期不超过根证书。
+pub fn issue_intermediate(root_pem: &str, root_key_pem: &str) -> Result<IssuedIntermediate> {
+    let roots = certificates(root_pem)?;
     let [root_der] = &roots[..] else {
         anyhow::bail!("离线根目录必须只包含一个根证书");
     };
@@ -50,7 +68,7 @@ pub fn issue_successor(offline: &Path, output: &Path) -> Result<TrustStageResult
             && root.verify_signature(None).is_ok(),
         "离线根证书签名或有效期无效"
     );
-    let root_key = KeyPair::from_pem(&fs::read_to_string(offline.join("root.key"))?)?;
+    let root_key = KeyPair::from_pem(root_key_pem)?;
     ensure!(
         root_key.public_key_der() == root.public_key().raw,
         "离线根私钥与证书不匹配"
@@ -77,18 +95,16 @@ pub fn issue_successor(offline: &Path, output: &Path) -> Result<TrustStageResult
         "部署根的主题名称或公钥无法用于签发，请检查 CA 证书格式"
     );
     let signing_root = fingerprint(root_der.as_ref());
-    let result = TrustStageResult {
-        issuer: fingerprint(issuer.der().as_ref()),
-        trusted_roots: vec![signing_root.clone()],
-        signing_root,
-    };
-    write_stage(
-        output,
-        &pem_cert(root_der),
-        &issuer.pem(),
-        &issuer_key.serialize_pem(),
-    )?;
-    Ok(result)
+    Ok(IssuedIntermediate {
+        root: pem_cert(root_der),
+        certificate: issuer.pem(),
+        key: Zeroizing::new(issuer_key.serialize_pem()),
+        trust: TrustStageResult {
+            issuer: fingerprint(issuer.der().as_ref()),
+            trusted_roots: vec![signing_root.clone()],
+            signing_root,
+        },
+    })
 }
 
 impl Material {

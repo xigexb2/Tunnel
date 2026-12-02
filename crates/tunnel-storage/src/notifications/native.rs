@@ -5,8 +5,8 @@ use sqlx::{ColumnIndex, Database, Decode, Executor, Row, query::Query};
 pub(super) fn query_for<'q, 'e, DB: Database>(
     _: impl Executor<'e, Database = DB>,
     sql: &'q str,
-) -> Query<'q, DB, DB::Arguments<'q>> {
-    sqlx::query(sql)
+) -> Query<'q, DB, DB::Arguments> {
+    sqlx::query(sqlx::AssertSqlSafe(sql))
 }
 
 pub(crate) fn text<'r, R, I, T>(row: &'r R, index: I) -> sqlx::Result<T>

@@ -55,19 +55,19 @@ impl Database {
         policy: Option<XtcpRetryPolicy>,
     ) -> Result<()> {
         native_transaction!(tx, connection, {
-            sqlx::query(&self.sql(
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "DELETE FROM managed_visitor_xtcp_retry WHERE owner=? AND path=? AND visitor=?",
-            ))
+            )))
             .bind(owner)
             .bind(path)
             .bind(visitor)
             .execute(&mut *connection)
             .await?;
             if let Some(policy) = policy {
-                sqlx::query(&self.sql(
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "INSERT INTO managed_visitor_xtcp_retry(owner,path,visitor,direct_timeout_ms,\
                      min_retry_interval_seconds,max_retries_per_hour) VALUES(?,?,?,?,?,?)",
-                ))
+                )))
                 .bind(owner)
                 .bind(path)
                 .bind(visitor)

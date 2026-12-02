@@ -1,11 +1,11 @@
-//! 设备 key 引导只允许在独立的服务端认证 TLS 监听上执行。
+//! 客户端 key 签发使用独立 TLS 监听或控制入口的专用 ALPN。
 
 use super::Tls;
 use anyhow::{Context, Result, ensure};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -21,8 +21,7 @@ use tokio_tungstenite::{
 };
 use tunnel_protocol::{
     SUBPROTOCOL,
-    device_key::{MAX_CSR_BYTES, PATH, Request, Response},
-    valid_private_secret,
+    device_key::{MAX_CSR_BYTES, PATH, Request, Response, valid_client_key},
 };
 use tunnel_session::State;
 use tunnel_transport::{self as wire, Io, Socket, TransportTokenGate};
@@ -34,27 +33,49 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const SIGN_TIMEOUT: Duration = Duration::from_secs(10);
 
+pub(super) struct Limits {
+    connections: Arc<Semaphore>,
+    pub(super) signatures: Semaphore,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connections: Arc::new(Semaphore::new(CONNECTIONS)),
+            signatures: Semaphore::new(SIGNATURES),
+        }
+    }
+}
+
+impl Limits {
+    pub(super) fn acquire(&self) -> Result<OwnedSemaphorePermit> {
+        self.connections
+            .clone()
+            .try_acquire_owned()
+            .context("客户端签发连接已达上限")
+    }
+}
+
 pub async fn run(
     listener: TcpListener,
     state: Arc<State>,
     tls: watch::Receiver<Tls>,
     token: TransportTokenGate,
 ) -> Result<()> {
-    let connections = Arc::new(Semaphore::new(CONNECTIONS));
-    let signatures = Arc::new(Semaphore::new(SIGNATURES));
+    let limits = Arc::new(Limits::default());
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
             result = listener.accept() => {
                 let (tcp, source) = result?;
-                let Ok(connection) = connections.clone().try_acquire_owned() else { continue; };
+                let Ok(connection) = limits.acquire() else { continue; };
                 let state = state.clone();
                 let token = token.clone();
-                let signatures = signatures.clone();
+                let limits = limits.clone();
                 let config = tls.borrow().clone();
                 tasks.spawn(async move {
                     let _connection = connection;
-                    if accept(tcp, config, &state, &token, &signatures).await.is_err() {
+                    if accept(tcp, config, &state, &token, &limits.signatures).await.is_err() {
                         tracing::debug!(%source, "设备 key 引导连接已结束");
                     }
                 });
@@ -76,15 +97,27 @@ async fn accept(
     ensure!(config.expires_at > tunnel_pki::now(), "服务端证书已过期");
     let stream = timeout(HANDSHAKE_TIMEOUT, async {
         let tls = TlsAcceptor::from(config.device_key).accept(tcp).await?;
-        let tls: Box<dyn Io> = Box::new(tls);
-        let limits = wire::limits()
-            .max_frame_size(Some(MAX_REQUEST_BYTES))
-            .max_message_size(Some(MAX_REQUEST_BYTES));
-        let stream = accept_hdr_async_with_config(tls, upgrade, Some(limits)).await?;
-        Ok::<_, anyhow::Error>(stream)
+        Ok::<Box<dyn Io>, anyhow::Error>(Box::new(tls))
     })
     .await??;
-    let mut socket = Socket::websocket(stream);
+    serve(stream, state, token, signatures).await
+}
+
+pub(super) async fn serve(
+    stream: Box<dyn Io>,
+    state: &State,
+    token: &TransportTokenGate,
+    signatures: &Semaphore,
+) -> Result<()> {
+    let limits = wire::limits()
+        .max_frame_size(Some(MAX_REQUEST_BYTES))
+        .max_message_size(Some(MAX_REQUEST_BYTES));
+    let websocket = timeout(
+        HANDSHAKE_TIMEOUT,
+        accept_hdr_async_with_config(stream, upgrade, Some(limits)),
+    )
+    .await??;
+    let mut socket = Socket::websocket(websocket);
     let request = timeout(REQUEST_TIMEOUT, wire::receive(&mut socket)).await??;
     let response = match issue(state, signatures, request).await {
         Ok(cert) => Response::Issued {
@@ -102,7 +135,7 @@ async fn issue(
     signatures: &Semaphore,
     request: Request,
 ) -> Result<tunnel_storage::Issued> {
-    ensure!(valid_private_secret(&request.device_key), "设备 key 无效");
+    ensure!(valid_client_key(&request.device_key), "客户端 key 无效");
     ensure!(
         !request.csr.is_empty() && request.csr.len() <= MAX_CSR_BYTES,
         "设备证书请求长度无效"

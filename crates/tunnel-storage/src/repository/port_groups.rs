@@ -102,7 +102,7 @@ macro_rules! write_group {
                     .fetch_one(&mut *transaction)
                     .await?;
                 ensure!(count < limit as i64, "端口组数量已达上限");
-                sqlx::query(&$db.sql(ADD))
+                sqlx::query(sqlx::AssertSqlSafe($db.sql(ADD)))
                     .bind($id)
                     .bind(config.name.trim())
                     .bind(i64::from(config.enabled))
@@ -114,13 +114,13 @@ macro_rules! write_group {
             }
             Change::Edit(config) => {
                 let current = $db.sql(if $external { LOCK_GROUP } else { GROUP_ENABLED });
-                let exists = sqlx::query_scalar::<_, i64>(&current)
+                let exists = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*current))
                     .bind($id)
                     .fetch_optional(&mut *transaction)
                     .await?
                     .is_some();
                 if exists {
-                    sqlx::query(&$db.sql(EDIT))
+                    sqlx::query(sqlx::AssertSqlSafe($db.sql(EDIT)))
                         .bind(config.name.trim())
                         .bind(i64::from(config.enabled))
                         .bind(config.scope.name())
@@ -132,7 +132,7 @@ macro_rules! write_group {
                 exists
             }
             Change::Remove => {
-                sqlx::query(&$db.sql(REMOVE))
+                sqlx::query(sqlx::AssertSqlSafe($db.sql(REMOVE)))
                     .bind($id)
                     .execute(&mut *transaction)
                     .await?

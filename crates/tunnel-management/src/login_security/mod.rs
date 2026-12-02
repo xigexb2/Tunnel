@@ -109,6 +109,7 @@ async fn update_policy(
 #[derive(Deserialize)]
 struct Search {
     ip: Option<IpAddr>,
+    keyword: Option<String>,
     page: Option<usize>,
     page_size: Option<usize>,
 }
@@ -116,8 +117,11 @@ struct Search {
 impl Search {
     fn bounds(&self) -> Result<(usize, usize, usize), ApiError> {
         let page = self.page.unwrap_or(1);
-        let size = self.page_size.unwrap_or(20);
-        if page == 0 || !(1..=100).contains(&size) {
+        let size = self.page_size.unwrap_or(10);
+        if page == 0
+            || !(1..=100).contains(&size)
+            || self.keyword.as_ref().is_some_and(|value| value.len() > 256)
+        {
             return Err(ApiError(StatusCode::BAD_REQUEST, "分页参数无效"));
         }
         Ok((page, size, (page - 1).saturating_mul(size)))
@@ -125,6 +129,14 @@ impl Search {
 
     fn matches(&self, ip: IpAddr) -> bool {
         self.ip.is_none_or(|target| target.to_canonical() == ip)
+    }
+
+    fn keyword(&self) -> Option<String> {
+        self.keyword
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_ascii_lowercase)
     }
 }
 
@@ -143,7 +155,13 @@ async fn attempts(
     admin(&state, &headers, false).await?;
     let (page, size, offset) = search.bounds()?;
     let mut rows = protection.failures()?;
-    rows.retain(|row| search.matches(row.ip));
+    let keyword = search.keyword();
+    rows.retain(|row| {
+        search.matches(row.ip)
+            && keyword.as_ref().is_none_or(|value| {
+                row.ip.to_string().contains(value) || row.failures.to_string().contains(value)
+            })
+    });
     rows.sort_unstable_by_key(|row| (Reverse(row.last_failed_at), row.ip));
     let total = rows.len();
     page_response(
@@ -198,7 +216,8 @@ async fn bans(
 ) -> Api {
     admin(&state, &headers, false).await?;
     let (page, size, offset) = search.bounds()?;
-    let (items, total) = bans.page(search.ip, offset, size);
+    let keyword = search.keyword();
+    let (items, total) = bans.page(search.ip, keyword.as_deref(), offset, size);
     page_response(items, total, page, size)
 }
 

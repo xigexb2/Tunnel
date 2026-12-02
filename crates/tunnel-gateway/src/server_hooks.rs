@@ -19,7 +19,7 @@ use std::{collections::HashSet, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, time::timeout};
 use tunnel_protocol::Response;
 use tunnel_session::{DeviceUse, State};
-use tunnel_storage::Device;
+use tunnel_storage::Client;
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
@@ -138,7 +138,7 @@ pub(crate) enum Admission {
 
 pub(crate) struct Subject<'a> {
     pub(crate) state: &'a State,
-    pub(crate) device: &'a Device,
+    pub(crate) device: &'a Client,
     pub(crate) owner: &'a str,
     pub(crate) device_use: &'a DeviceUse,
     pub(crate) source: SocketAddr,

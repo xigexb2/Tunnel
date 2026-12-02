@@ -12,7 +12,7 @@ const RESERVE: &str =
 const COMPLETE: &str = "UPDATE managed_bootstrap SET material_digest=? \
     WHERE id=1 AND installation_id=? AND material_digest IS NULL";
 const HAS_EXTERNAL: &str =
-    "SELECT EXISTS(SELECT 1 FROM devices) OR EXISTS(SELECT 1 FROM notification_channels)";
+    "SELECT EXISTS(SELECT 1 FROM clients) OR EXISTS(SELECT 1 FROM notification_channels)";
 
 macro_rules! write_binding {
     ($database:expr, $connection:ident, $query:expr) => {{
@@ -73,7 +73,7 @@ impl Database {
         let inserted = write_binding!(
             self,
             connection,
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(installation_id)
                 .bind(&nonce)
                 .execute(connection)
@@ -99,7 +99,7 @@ impl Database {
         write_binding!(
             self,
             connection,
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(digest)
                 .bind(installation_id)
                 .execute(connection)

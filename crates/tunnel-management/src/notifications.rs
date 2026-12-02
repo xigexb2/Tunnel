@@ -1,8 +1,10 @@
 //! 通知管理 API 只返回脱敏配置与持久化状态
 
+mod alert_history;
 mod channels;
 mod preview;
 mod rules;
+mod templates;
 
 use crate::{Api, ApiError, auth, write_guard};
 use axum::{
@@ -16,7 +18,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_session::State;
-use tunnel_storage::notifications::{NotificationCipher, NotificationStoreError};
+use tunnel_storage::notifications::{
+    DeliveryHistoryFilter, NotificationCipher, NotificationStoreError,
+};
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
@@ -34,6 +38,18 @@ pub(super) fn router() -> Router<Arc<State>> {
             "/api/v1/notification-channels/{id}/test",
             post(channels::test),
         )
+        .route(
+            "/api/v1/notification-channels/{id}/templates",
+            get(templates::list),
+        )
+        .route(
+            "/api/v1/notification-channels/{id}/templates/{event_type}/{phase}",
+            axum::routing::put(templates::save).delete(templates::reset),
+        )
+        .route(
+            "/api/v1/notification-channels/{id}/templates/{event_type}/{phase}/preview",
+            post(templates::preview),
+        )
         .route("/api/v1/alert-rules", get(rules::list).post(rules::create))
         .route("/api/v1/alert-rules/preview", post(preview::render))
         .route(
@@ -41,6 +57,7 @@ pub(super) fn router() -> Router<Arc<State>> {
             get(rules::get_one).put(rules::update).delete(rules::delete),
         )
         .route("/api/v1/alerts", get(alerts))
+        .route("/api/v1/operations/alert-events", get(alert_history::list))
         .route("/api/v1/notification-deliveries", get(deliveries))
         .route("/api/v1/notification-deliveries/{id}/retry", post(retry))
         .layer(DefaultBodyLimit::max(16 * 1024))
@@ -63,7 +80,18 @@ pub(super) struct Revision {
 #[derive(Deserialize)]
 struct ListQuery {
     limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct DeliveryQuery {
+    limit: Option<i64>,
     channel_id: Option<String>,
+    event_type: Option<String>,
+    status: Option<String>,
+    keyword: Option<String>,
+    keyword_codes: Option<String>,
+    page: Option<i64>,
+    page_size: Option<i64>,
 }
 
 async fn alerts(
@@ -83,22 +111,54 @@ async fn alerts(
 async fn deliveries(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<DeliveryQuery>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     if let Some(id) = &query.channel_id {
         validate_id(id)?;
     }
-    let (rows, backlog) = tokio::try_join!(
-        state.db.notification_deliveries(
-            &account.username,
-            query.channel_id.as_deref(),
-            query.limit.unwrap_or(100),
-        ),
+    let page = query.page.unwrap_or(1);
+    let page_size = query
+        .page_size
+        .unwrap_or_else(|| query.limit.map_or(10, |limit| limit.clamp(1, 500)));
+    let keyword = query
+        .keyword
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if !(1..=i32::MAX as i64).contains(&page)
+        || query
+            .page_size
+            .is_some_and(|size| !(1..=100).contains(&size))
+        || keyword.is_some_and(|value| value.len() > 384)
+        || query
+            .event_type
+            .as_ref()
+            .is_some_and(|value| value.len() > 64)
+        || query.status.as_ref().is_some_and(|value| value.len() > 32)
+    {
+        return Err(bad_request("投递记录查询参数无效"));
+    }
+    let codes = crate::operation_history::keyword_codes(query.keyword_codes.as_deref())?;
+    let filter = DeliveryHistoryFilter {
+        channel_id: query.channel_id.as_deref(),
+        event_type: query.event_type.as_deref(),
+        status: query.status.as_deref(),
+        keyword,
+        keyword_codes: &codes,
+        page,
+        page_size,
+    };
+    let ((total, rows), backlog) = tokio::try_join!(
+        state
+            .db
+            .notification_delivery_history(&account.username, filter),
         state.db.notification_backlog(&account.username),
     )
     .map_err(store_error)?;
-    Ok(Json(json!({ "deliveries": rows, "backlog": backlog })))
+    Ok(Json(
+        json!({ "deliveries": rows, "backlog": backlog, "total": total, "page": page, "page_size": page_size }),
+    ))
 }
 
 async fn retry(

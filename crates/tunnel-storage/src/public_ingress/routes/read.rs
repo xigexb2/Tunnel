@@ -41,7 +41,7 @@ impl Database {
              WHERE owner=? ORDER BY host,id LIMIT 500",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .fetch_all(pool)
                 .await?
@@ -53,7 +53,7 @@ impl Database {
             "SELECT id,owner,revision,settings,password_hash FROM public_routes WHERE owner=? AND id=?",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(id)
                 .fetch_optional(pool)
@@ -90,7 +90,7 @@ impl Database {
              WHERE id>? AND enabled=1 ORDER BY id LIMIT 128",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(after_id)
                 .fetch_all(pool)
                 .await?
@@ -108,7 +108,7 @@ impl Database {
              WHERE host=? AND kind=? AND enabled=1 LIMIT 128",
         );
         Ok(native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(host)
                 .bind(kind.name())
                 .fetch_all(pool)
@@ -119,7 +119,7 @@ impl Database {
     pub async fn public_domain_owner(&self, host: &str) -> Result<Option<String>> {
         let statement = self.sql("SELECT owner FROM public_domains WHERE host=?");
         Ok(native_read!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(host)
                 .fetch_optional(pool)
                 .await?

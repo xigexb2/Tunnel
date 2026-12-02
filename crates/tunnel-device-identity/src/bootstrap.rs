@@ -1,19 +1,19 @@
-//! 从设备 key 签发本地证书，再原子保存证书、私钥及传输口令。
+//! 从客户端 key 签发本地证书，再原子保存证书、私钥及传输口令。
 
 use super::{ActiveIdentity, Config, IdentityStore, StoredIdentity};
 use anyhow::{Context, Result, bail, ensure};
 use std::path::Path;
 use tokio::io::AsyncReadExt;
 use tunnel_pki::{self as pki, Identity};
-use tunnel_protocol::device_key::{Request, Response};
+use tunnel_protocol::device_key::{CLIENT_KEY_LENGTH, Request, Response, valid_client_key};
 use tunnel_transport as wire;
 
-const MAX_DEVICE_KEY_BYTES: u64 = 45;
+const MAX_DEVICE_KEY_BYTES: u64 = CLIENT_KEY_LENGTH as u64 + 2;
 
 impl Config {
     /// 离线验证签发材料。首次启动前，本机可以暂无身份文件。
     pub async fn verify(&self) -> Result<Option<ActiveIdentity>> {
-        let device_key = read_device_key(&self.device_key_file).await?;
+        let device_key = read_device_key(&self.client_key_file).await?;
         match IdentityStore::current(&self.directory)? {
             Some(stored) => {
                 verify_key(&stored, &pki::fingerprint(device_key.as_bytes()))?;
@@ -28,7 +28,7 @@ impl Config {
 
     /// 恢复当前身份或使用新的本地私钥签发设备证书。
     pub async fn ensure_identity(&self) -> Result<ActiveIdentity> {
-        let device_key = read_device_key(&self.device_key_file).await?;
+        let device_key = read_device_key(&self.client_key_file).await?;
         let fingerprint = pki::fingerprint(device_key.as_bytes());
         let store = IdentityStore::lock(&self.directory)?;
         let current = IdentityStore::current(&self.directory)?;
@@ -44,7 +44,7 @@ impl Config {
             refresh_only: false,
         };
         let response =
-            wire::device_key::issue(&self.device_key_endpoint, &self.root, &self.dial, &request)
+            wire::device_key::issue(&self.client_key_endpoint, &self.root, &self.dial, &request)
                 .await?;
         let Response::Issued {
             chain,
@@ -52,7 +52,7 @@ impl Config {
             transport_token,
         } = response
         else {
-            bail!("服务器拒绝设备 key 签发申请")
+            bail!("服务器拒绝客户端 key 签发申请")
         };
         self.install(
             &store,
@@ -73,7 +73,7 @@ impl Config {
         &self,
         active: &ActiveIdentity,
     ) -> Result<Option<ActiveIdentity>> {
-        let device_key = read_device_key(&self.device_key_file).await?;
+        let device_key = read_device_key(&self.client_key_file).await?;
         let store = IdentityStore::lock(&self.directory)?;
         let mut stored = IdentityStore::current(&self.directory)?.context("设备身份文件已丢失")?;
         verify_key(&stored, &pki::fingerprint(device_key.as_bytes()))?;
@@ -87,7 +87,7 @@ impl Config {
             refresh_only: true,
         };
         let response =
-            wire::device_key::issue(&self.device_key_endpoint, &self.root, &self.dial, &request)
+            wire::device_key::issue(&self.client_key_endpoint, &self.root, &self.dial, &request)
                 .await?;
         let Response::Issued {
             chain,
@@ -117,7 +117,7 @@ impl Config {
 fn verify_key(stored: &StoredIdentity, fingerprint: &str) -> Result<()> {
     ensure!(
         stored.device_key_fingerprint == fingerprint,
-        "设备 key 与已保存身份不匹配，请为新的设备 key 指定独立身份目录"
+        "客户端 key 与已保存身份不匹配，请为新的客户端 key 指定独立身份目录"
     );
     Ok(())
 }
@@ -125,22 +125,27 @@ fn verify_key(stored: &StoredIdentity, fingerprint: &str) -> Result<()> {
 async fn read_device_key(path: &Path) -> Result<String> {
     ensure!(
         tokio::fs::metadata(path).await?.is_file(),
-        "设备 key 必须为普通文件"
+        "客户端 key 必须为普通文件"
     );
     let file = tokio::fs::File::open(path)
         .await
-        .context("打开设备 key 文件")?;
-    ensure!(file.metadata().await?.is_file(), "设备 key 必须为普通文件");
+        .context("打开客户端 key 文件")?;
+    ensure!(
+        file.metadata().await?.is_file(),
+        "客户端 key 必须为普通文件"
+    );
     let mut bytes = Vec::with_capacity(MAX_DEVICE_KEY_BYTES as usize + 1);
     file.take(MAX_DEVICE_KEY_BYTES + 1)
         .read_to_end(&mut bytes)
         .await?;
-    let raw = std::str::from_utf8(&bytes).context("设备 key 文件须使用 UTF-8")?;
+    let raw = std::str::from_utf8(&bytes).context("客户端 key 文件须使用 UTF-8")?;
     let value = raw
         .strip_suffix("\r\n")
         .or_else(|| raw.strip_suffix('\n'))
         .unwrap_or(raw);
-    wire::TransportToken::from_encoded(value.as_bytes())
-        .map_err(|_| anyhow::anyhow!("设备 key 必须为 32 字节随机值的无填充 Base64URL 编码"))?;
+    ensure!(
+        valid_client_key(value),
+        "客户端 key 格式无效，新的客户端 key 由 64 个小写十六进制字符组成"
+    );
     Ok(value.to_owned())
 }

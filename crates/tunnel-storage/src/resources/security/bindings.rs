@@ -30,7 +30,7 @@ impl Database {
         let statement = self
             .sql("SELECT path,group_id FROM ingress_security_bindings WHERE owner=? ORDER BY path");
         Ok(native_read!(self, pool, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .fetch_all(pool)
                 .await?
@@ -58,7 +58,7 @@ impl Database {
         let statement =
             self.sql("SELECT group_id FROM ingress_security_bindings WHERE owner=? AND path=?");
         let previous: Option<String> = native_transaction!(&mut tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .fetch_optional(connection)
@@ -106,7 +106,7 @@ impl Database {
             let statement = self
                 .sql("INSERT INTO ingress_security_bindings(owner,path,group_id) VALUES(?,?,?)");
             native_transaction!(&mut tx, connection, {
-                sqlx::query(&statement)
+                sqlx::query(sqlx::AssertSqlSafe(&*statement))
                     .bind(owner)
                     .bind(path)
                     .bind(id)
@@ -132,7 +132,7 @@ impl Database {
     ) -> Result<()> {
         let statement = self.sql(DELETE_BINDING);
         native_transaction!(tx, connection, {
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .execute(connection)
@@ -149,7 +149,7 @@ impl Database {
              ON b.owner=g.owner AND b.group_id=g.id WHERE b.owner=? AND b.path=?",
         );
         let group: Option<SecurityGroup> = native_read!(self, pool, {
-            sqlx::query_as(&statement)
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(path)
                 .fetch_optional(pool)

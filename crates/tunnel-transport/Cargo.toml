@@ -13,7 +13,7 @@ base64.workspace = true
 futures-util.workspace = true
 flate2 = "1"
 h2 = "0.4"
-hickory-resolver = { version = "0.25.2", default-features = false, features = ["tokio"] }
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio"] }
 httparse = "1.10"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
