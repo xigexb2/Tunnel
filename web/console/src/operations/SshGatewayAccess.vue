@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { Popconfirm, message } from 'ant-design-vue'
+import { message } from 'ant-design-vue'
 import { api, type Account } from '../api'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
@@ -24,9 +24,11 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => identi
   matchesKeyword(keyword.value, row.owner, row.public_key, row.ports.join(', '))), () => keyword.value)
 const loadError = ref('')
 const formError = ref('')
+const revokeError = ref('')
 const loading = ref(false)
 const busy = ref(false)
 const editing = ref(false)
+const revoking = ref<Identity>()
 const draft = reactive({ owner: '', publicKey: '', ports: '', revision: undefined as string | undefined })
 
 const eligible = computed(() => {
@@ -98,18 +100,27 @@ async function save() {
   }
 }
 
-async function revoke(row: Identity) {
-  if (!canConfigure.value || busy.value) return
+function confirmRevocation(row?: Identity) {
+  if (!canConfigure.value || busy.value || loading.value) return
+  revoking.value = row
+  revokeError.value = ''
+}
+
+async function revoke() {
+  const row = revoking.value
+  if (!canConfigure.value || busy.value || !row) return
   const { signal } = lifetime
   busy.value = true
+  revokeError.value = ''
   try {
     const query = new URLSearchParams({ expected_revision: row.revision })
     await api(`${endpoint}/${encodeURIComponent(row.owner)}?${query}`, 'DELETE', undefined, signal)
     if (signal.aborted) return
     identities.value = identities.value.filter(identity => identity.owner !== row.owner)
+    revoking.value = undefined
     message.success('SSH 反向监听授权已撤销')
   } catch (error) {
-    if (!signal.aborted) message.error(errorText(error))
+    if (!signal.aborted) revokeError.value = errorText(error)
   } finally {
     if (!signal.aborted) busy.value = false
   }
@@ -146,16 +157,21 @@ onUnmounted(() => lifetime.abort())
         <template #default="{ row }">
           <a-space :size="0">
             <a-button type="link" size="small" :disabled="busy || loading" @click="open(row)">编辑</a-button>
-            <Popconfirm title="撤销后将断开该账号已有的 SSH 转发。" ok-text="撤销" cancel-text="取消" @confirm="revoke(row)">
-              <a-button type="link" size="small" danger :disabled="busy || loading">撤销</a-button>
-            </Popconfirm>
+            <a-button type="link" size="small" danger :disabled="busy || loading" @click="confirmRevocation(row)">撤销</a-button>
           </a-space>
         </template>
       </vxe-column>
     </business-table>
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
+    <a-modal :open="canConfigure && Boolean(revoking)" centered :title="`撤销「${revoking?.owner ?? ''}」的 SSH 授权？`"
+      ok-text="撤销授权" cancel-text="取消" :ok-button-props="{ danger: true }" :confirm-loading="busy"
+      :mask-closable="false" :keyboard="!busy" :closable="!busy" :cancel-button-props="{ disabled: busy }"
+      @ok="revoke" @cancel="confirmRevocation()">
+      <p>撤销后将断开该账号已有的 SSH 转发。</p>
+      <a-alert v-if="revokeError" type="error" show-icon :message="revokeError" />
+    </a-modal>
     <a-modal :open="canConfigure && editing" :title="draft.revision ? '编辑 SSH 授权' : '新增 SSH 授权'" :footer="null"
-      :mask-closable="!busy" :keyboard="!busy" @cancel="close">
+      :mask-closable="false" :keyboard="!busy" @cancel="close">
       <a-form layout="vertical" :disabled="busy" @finish="save">
         <a-form-item label="平台账号" name="owner" required>
           <a-input v-if="draft.revision" :value="draft.owner" disabled />

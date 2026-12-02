@@ -92,8 +92,20 @@ export function useConsoleWorkspace() {
     return address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`
   }
   const editingMapping = ref(false)
+  const nestedMappingEditor = ref(false)
   const editingRevision = ref<string>()
   const originalNativeMapping = ref<Mapping>()
+  const initialMappingDraft = ref('')
+  const mappingDraft = () => JSON.stringify([
+    mapping, mappingTargetAddress, mappingTargetProtocol.value, mappingTargetIdleMs.value,
+    mappingTargetAdapter.value, udpMode.value, udpPolicy,
+  ])
+  const dialogDirty = computed(() => {
+    if (dialog.value === 'mapping') return mappingDraft() !== initialMappingDraft.value
+    if (dialog.value === 'device') return Boolean(newDevice.label)
+    if (dialog.value === 'account') return Boolean(newAccount.username || newAccount.password || newAccount.role !== 'operator')
+    return dialog.value === 'password' && Boolean(change.current || change.password)
+  })
   const canSubmitDialog = computed(() => {
     if (dialog.value === 'mapping') return state.can(editingMapping.value ? 'mappings.edit' : 'mappings.create')
     if (dialog.value === 'device') return state.can('clients.create')
@@ -292,12 +304,13 @@ export function useConsoleWorkspace() {
     })
   }
 
-  function openMapping(row?: Mapping, mode: 'visitor' | 'native' = 'native') {
+  function openMapping(row?: Mapping, mode: 'visitor' | 'native' = 'native', fromDetails = false) {
     if (!state.can(row ? 'mappings.edit' : 'mappings.create')) return
     error.value = ''
     editingMapping.value = row !== undefined
+    nestedMappingEditor.value = fromDetails
     editingRevision.value = row?.desired_revision
-    if (row?.path === mappingDetailPath.value) mappingDetailPath.value = undefined
+    if (!fromDetails && row?.path === mappingDetailPath.value) mappingDetailPath.value = undefined
     const draft: MappingDraftInput | undefined = row?.desired_mapping ?? row
     originalNativeMapping.value = row?.port == null ? undefined : row
     ingress.value = draft ? (draft.port == null ? 'visitor' : 'native') : mode
@@ -317,6 +330,7 @@ export function useConsoleWorkspace() {
     mappingTargetProtocol.value = draft?.target_protocol ?? (draft?.kind === 'udp' ? 'udp' : 'tcp')
     mappingTargetIdleMs.value = draft?.target_idle_ms ?? 30000
     mappingTargetAdapter.value = { ...defaultAdapter(), ...draft?.target_adapter }
+    initialMappingDraft.value = mappingDraft()
     dialog.value = 'mapping'
   }
 
@@ -346,11 +360,11 @@ export function useConsoleWorkspace() {
 
 
   return {
-    state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount, ...loginCaptchaState,
+    state, panel, visiblePanels, rotationDevice, dialog, dialogDirty, canSubmitDialog, error, busy, loginForm, newAccount, ...loginCaptchaState,
     newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
     mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
     ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
-    portHint, publicPort, editingMapping, originalNativeMapping,
+    portHint, publicPort, editingMapping, nestedMappingEditor, originalNativeMapping,
     currentNativePort, isPrivate, kindOptions,
     clientOptions, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
     openMapping, retryMapping, toggle,

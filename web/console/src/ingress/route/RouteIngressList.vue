@@ -65,6 +65,7 @@ async function edit(row: RouteIngress) {
 function remove(row: RouteIngress) {
   if (!workspace.can('mappings.delete')) return
   Modal.confirm({
+    centered: true, autoFocusButton: 'cancel', maskClosable: false,
     title: '删除入口 ' + row.label,
     content: '请先删除此入口下的所有 URL 路径。',
     okText: '删除', okType: 'danger', cancelText: '取消',

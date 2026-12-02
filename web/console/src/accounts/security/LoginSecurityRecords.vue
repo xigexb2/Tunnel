@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { message, TabPane, Tabs } from 'ant-design-vue'
+import { message } from 'ant-design-vue'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import ListPagination from '../../lists/ListPagination.vue'
 import { listPageSizes } from '../../lists/useListPage'
@@ -22,6 +22,7 @@ const editor = ref<'new' | 'edit'>()
 const selected = ref<LoginAttempt | LoginBan>()
 const dialogError = ref('')
 const form = reactive({ ip: '', duration: 30 as number | null, unit: 86400, until: '', mode: 'duration' as 'duration' | 'date' })
+const initialForm = ref('')
 const units = [{ value: 60, label: '分钟' }, { value: 3600, label: '小时' }, { value: 86400, label: '天' }]
 const request = new AbortController()
 const dates = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
@@ -62,6 +63,7 @@ function openEditor(row?: Pick<LoginBan, 'ip' | 'expires_at'>) {
   const date = new Date((row?.expires_at ?? Date.now() / 1000 + 30 * 86400) * 1000)
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 19)
   Object.assign(form, { ip: row?.ip ?? '', duration: 30, unit: 86400, until: local, mode: row ? 'date' : 'duration' })
+  initialForm.value = JSON.stringify(form)
   dialogError.value = ''
   editor.value = row ? 'edit' : 'new'
 }
@@ -76,10 +78,10 @@ function openRecord(row: LoginAttempt | LoginBan) {
   selected.value = row
 }
 
-function closeDrawer() {
+function closeEditor() {
   if (mutating.value) return
   editor.value = undefined
-  selected.value = undefined
+  dialogError.value = ''
 }
 
 function editSelected() {
@@ -163,60 +165,62 @@ onUnmounted(() => {
     <ListPagination v-if="result" :page="result.page" :page-size="result.page_size" :total="result.total" :disabled="loading || mutating" @change="load" />
   </section>
 
-  <a-modal :open="!!deletion" :title="deletion?.ip ? `${action} ${deletion.ip}` : bulkAction"
+  <a-modal :open="!!deletion" centered :title="deletion?.ip ? `${action} ${deletion.ip}` : bulkAction"
     :confirm-loading="mutating" :closable="!mutating" :keyboard="!mutating" :mask-closable="false"
-    ok-text="确认" :ok-button-props="{ danger: true }" @cancel="!mutating && (deletion = undefined)"
+    ok-text="确认" cancel-text="取消" :ok-button-props="{ danger: true }" :cancel-button-props="{ disabled: mutating }"
+    @cancel="!mutating && (deletion = undefined)"
     @ok="mutate(() => clearLoginRecords(type, deletion?.ip, request.signal), bans ? '封禁已解除' : '失败记录已清除')">
     <a-alert v-if="dialogError" :message="dialogError" type="error" show-icon />
     <p v-if="deletion?.ip">{{ bans ? '解除该 IP 的封禁？' : '清除该 IP 的连续失败次数？' }}</p>
     <p v-else>{{ bans ? '解除所有 IP 的封禁，包括当前筛选未显示的记录？' : '清空所有 IP 的连续失败记录，包括当前筛选未显示的记录？' }}</p>
   </a-modal>
 
-  <BusinessDrawer v-if="editor || selected" :title="selected?.ip ?? '手动封禁 IP'"
-    :description="title" :busy="mutating" @close="closeDrawer">
-    <template v-if="selected" #summary>
+  <BusinessDrawer v-if="selected" :title="selected.ip" :description="title"
+    :busy="mutating || Boolean(editor)" @close="selected = undefined">
+    <template #summary>
       <a-descriptions :column="1" size="small">
         <a-descriptions-item :label="bans ? '封禁到期' : '记录到期'">{{ dateText(selected.expires_at) }}</a-descriptions-item>
       </a-descriptions>
     </template>
-    <a-alert v-if="dialogError" :message="dialogError" type="error" show-icon />
-    <Tabs :active-key="editor ? 'edit' : 'record'">
-      <TabPane v-if="selected && !editor" key="record" tab="记录详情">
-        <a-descriptions :column="1" size="small" bordered>
-          <template v-if="'failures' in selected">
-            <a-descriptions-item label="失败次数">{{ selected.failures }}</a-descriptions-item>
-            <a-descriptions-item label="最近失败">{{ dateText(selected.last_failed_at) }}</a-descriptions-item>
-          </template>
-          <a-descriptions-item v-else label="封禁时间">{{ dateText(selected.locked_at) }}</a-descriptions-item>
-        </a-descriptions>
-      </TabPane>
-      <TabPane v-if="editor" key="edit" tab="封禁配置">
-        <a-form :model="form" layout="vertical" @finish="applyBan">
-          <a-form-item label="IP 地址" html-for="login-ban-ip" required>
-            <a-input id="login-ban-ip" v-model:value="form.ip" :maxlength="45" :disabled="mutating || editor === 'edit'" />
-          </a-form-item>
-          <a-form-item label="时间设置" html-for="login-ban-mode">
-            <a-select id="login-ban-mode" v-model:value="form.mode" :disabled="mutating"
-              :options="[{ value: 'duration', label: '从现在起指定时长' }, { value: 'date', label: '指定到期时间' }]" />
-          </a-form-item>
-          <a-form-item v-if="form.mode === 'duration'" label="封禁时长" html-for="login-ban-duration" required>
-            <div class="duration-controls">
-              <a-input-number id="login-ban-duration" v-model:value="form.duration" :disabled="mutating" :min="1" :precision="0" />
-              <a-select v-model:value="form.unit" aria-label="时长单位" :options="units" :disabled="mutating" />
-            </div>
-          </a-form-item>
-          <a-form-item v-else label="到期时间（本地时区）" html-for="login-ban-until" required>
-            <a-input id="login-ban-until" v-model:value="form.until" type="datetime-local" step="1" :disabled="mutating" />
-          </a-form-item>
-        </a-form>
-      </TabPane>
-    </Tabs>
+    <a-descriptions :column="1" size="small" bordered>
+      <template v-if="'failures' in selected">
+        <a-descriptions-item label="失败次数">{{ selected.failures }}</a-descriptions-item>
+        <a-descriptions-item label="最近失败">{{ dateText(selected.last_failed_at) }}</a-descriptions-item>
+      </template>
+      <a-descriptions-item v-else label="封禁时间">{{ dateText(selected.locked_at) }}</a-descriptions-item>
+    </a-descriptions>
     <template #footer>
       <a-space wrap>
-        <a-button :disabled="mutating" @click="closeDrawer">{{ editor ? '取消' : '关闭' }}</a-button>
-        <a-button v-if="editor" type="primary" :loading="mutating" @click="applyBan">保存</a-button>
-        <a-button v-else-if="bans" type="primary" @click="editSelected">修改到期时间</a-button>
+        <a-button :disabled="mutating" @click="selected = undefined">关闭</a-button>
+        <a-button v-if="bans" type="primary" @click="editSelected">修改到期时间</a-button>
       </a-space>
+    </template>
+  </BusinessDrawer>
+  <BusinessDrawer v-if="editor" :title="editor === 'edit' ? '修改封禁到期时间' : '手动封禁 IP'"
+    :modal="editor === 'edit'" :description="editor === 'edit' ? selected?.ip : undefined"
+    :busy="mutating" :dirty="JSON.stringify(form) !== initialForm" @close="closeEditor">
+    <a-alert v-if="dialogError" :message="dialogError" type="error" show-icon />
+    <a-form :model="form" layout="vertical" @finish="applyBan">
+      <a-form-item label="IP 地址" html-for="login-ban-ip" required>
+        <a-input id="login-ban-ip" v-model:value="form.ip" :maxlength="45" :disabled="mutating || editor === 'edit'" />
+      </a-form-item>
+      <a-form-item label="时间设置" html-for="login-ban-mode">
+        <a-select id="login-ban-mode" v-model:value="form.mode" :disabled="mutating"
+          :options="[{ value: 'duration', label: '从现在起指定时长' }, { value: 'date', label: '指定到期时间' }]" />
+      </a-form-item>
+      <a-form-item v-if="form.mode === 'duration'" label="封禁时长" html-for="login-ban-duration" required>
+        <div class="duration-controls">
+          <a-input-number id="login-ban-duration" v-model:value="form.duration" :disabled="mutating" :min="1" :precision="0" />
+          <a-select v-model:value="form.unit" aria-label="时长单位" :options="units" :disabled="mutating" />
+        </div>
+      </a-form-item>
+      <a-form-item v-else label="到期时间（本地时区）" html-for="login-ban-until" required>
+        <a-input id="login-ban-until" v-model:value="form.until" type="datetime-local" step="1" :disabled="mutating" />
+      </a-form-item>
+    </a-form>
+    <template #footer="{ requestClose }">
+      <a-button :disabled="mutating" @click="requestClose">取消</a-button>
+      <a-button type="primary" :loading="mutating" @click="applyBan">保存</a-button>
     </template>
   </BusinessDrawer>
 </template>

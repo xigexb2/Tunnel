@@ -273,7 +273,7 @@ function refreshAfterAction() {
       :width="dialog === 'edit' ? 820 : 520"
       :confirm-loading="busy"
       :closable="!busy"
-      :mask-closable="!busy"
+      :mask-closable="false"
       :keyboard="!busy"
       :cancel-button-props="{ disabled: busy }"
       :ok-button-props="{ disabled: dialog === 'binding' && !bindingChanged, danger: dialog === 'binding' && bindingChanged && !binding.group }"

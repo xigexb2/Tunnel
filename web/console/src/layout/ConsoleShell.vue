@@ -120,7 +120,7 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
     </div>
 
     <dialog id="console-drawer" ref="drawer" class="console-drawer" aria-label="控制台导航"
-      @cancel.prevent="closeNavigation" @click.self="closeNavigation">
+      @cancel.prevent="closeNavigation" @dblclick.self="closeNavigation">
       <div class="drawer-layout">
         <div class="drawer-heading">
           <BrandLogo />

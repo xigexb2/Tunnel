@@ -120,10 +120,12 @@ onUnmounted(() => lifetime.abort())
       </a-tab-pane>
     </a-tabs>
     <RuleEditor v-if="draft !== undefined" :existing="draft" :channels="channelRows" :devices="devices"
-      :mappings="mappings" :is-admin="isAdmin" :event-types="runtimeEvents" initial-event="gateway_cpu_usage"
+      :mappings="mappings" :is-admin="isAdmin" :event-types="runtimeEvents" initial-event="gateway_cpu_usage" modal
       @close="draft = undefined" @saved="saved" />
-    <a-modal v-if="removal" :open="true" title="删除告警规则" ok-text="删除" :ok-button-props="{ danger: true }"
-      :confirm-loading="removing" :mask-closable="!removing" @ok="remove" @cancel="!removing && (removal = undefined)">
+    <a-modal v-if="removal" :open="true" centered title="删除告警规则" ok-text="删除" cancel-text="取消"
+      :ok-button-props="{ danger: true }" :confirm-loading="removing" :mask-closable="false"
+      :keyboard="!removing" :closable="!removing" :cancel-button-props="{ disabled: removing }"
+      @ok="remove" @cancel="!removing && (removal = undefined)">
       <p>删除「{{ removal.name }}」后将停止评估该规则。</p>
       <a-alert v-if="error" :message="error" type="error" show-icon />
     </a-modal>

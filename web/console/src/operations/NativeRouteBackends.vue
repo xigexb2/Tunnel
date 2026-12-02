@@ -204,8 +204,8 @@ onUnmounted(() => lifetime.abort())
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
   </template>
 
-  <BusinessDrawer :open="editing" :title="`${mapping.label} · ${mapping.kind.toUpperCase()} 负载组`" :width="640"
-    :busy="saving" @close="editing = false">
+  <BusinessDrawer :open="editing" modal :title="`${mapping.label} · ${mapping.kind.toUpperCase()} 负载组`" :width="640"
+    :busy="saving" :dirty="changed" @close="editing = false">
     <a-alert v-if="formError" :message="formError" show-icon type="error" />
     <p>{{ mapping.kind === 'udp' ? '新的 UDP 来源在可用后端之间分配。' : '新连接在可用后端之间分配。' }}主目标在映射表单中编辑，最多添加 {{ maxExtras }} 个后端。</p>
     <a-alert v-if="mapping.enabled" message="更改负载成员会断开此映射的现有连接。" show-icon type="warning" />
@@ -258,8 +258,8 @@ onUnmounted(() => lifetime.abort())
         </template>
       </section>
     </a-form>
-    <template #footer>
-      <a-button :disabled="saving" @click="editing = false">取消</a-button>
+    <template #footer="{ requestClose }">
+      <a-button :disabled="saving" @click="requestClose">取消</a-button>
       <a-button type="primary" :loading="saving" :disabled="!changed" @click="save">保存</a-button>
     </template>
   </BusinessDrawer>

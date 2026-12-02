@@ -151,6 +151,7 @@ function remove() {
   Modal.confirm({
     title: '删除自动续签配置？',
     content: '后续签发将停止，当前证书可使用至其到期。',
+    centered: true, autoFocusButton: 'cancel', maskClosable: false,
     okText: '删除', okType: 'danger', cancelText: '取消',
     onOk: () => mutate(async () => {
       const result = await deleteRenewal(props.host, saved.revision, scope.signal)

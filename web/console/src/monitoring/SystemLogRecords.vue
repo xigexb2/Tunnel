@@ -242,8 +242,9 @@ onUnmounted(() => {
         </a-tab-pane>
       </a-tabs>
     </BusinessDrawer>
-    <a-modal v-if="canManage && clearTarget" :open="true" title="清理系统日志" ok-text="确认清理"
-      :ok-button-props="{ danger: true }" :confirm-loading="clearing" :mask-closable="!clearing"
+    <a-modal v-if="canManage && clearTarget" :open="true" centered title="清理系统日志" ok-text="确认清理" cancel-text="取消"
+      :ok-button-props="{ danger: true }" :confirm-loading="clearing" :mask-closable="false"
+      :keyboard="!clearing" :closable="!clearing" :cancel-button-props="{ disabled: clearing }"
       @ok="clear" @cancel="!clearing && (clearTarget = undefined)">
       <p>将永久清理符合当前筛选条件的系统日志，当前共 {{ clearTarget.total }} 条。</p>
       <a-alert v-if="error" :message="error" type="error" show-icon />

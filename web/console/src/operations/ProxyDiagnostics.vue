@@ -216,7 +216,8 @@ onUnmounted(() => { disposed = true })
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
   </section>
 
-  <a-modal :open="Boolean(detail)" :title="detail ? `${detail.label} · 诊断详情` : '诊断详情'" :footer="null" @cancel="detailPath = undefined">
+  <a-modal :open="Boolean(detail)" :title="detail ? `${detail.label} · 诊断详情` : '诊断详情'" :footer="null"
+    :mask-closable="false" @cancel="detailPath = undefined">
     <template v-if="detail">
       <p v-if="error" class="hint">上次更新于 {{ checkedTime }}</p>
       <a-alert :message="detail.detail" :type="attention(detail) ? 'warning' : 'info'" show-icon />

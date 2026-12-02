@@ -28,6 +28,8 @@ const domainOptions = computed(() => eligibleDomains.value.map(row => ({
 })))
 const eligiblePorts = computed(() => listeners.value?.[draft.kind] ?? [])
 const ports = computed(() => eligiblePorts.value.map(value => ({ value, label: String(value) })))
+const dirty = computed(() => draft.label !== (props.current?.label ?? '') || draft.host !== (props.current?.host ?? '')
+  || draft.kind !== (props.current?.kind ?? 'ws') || draft.port !== (props.current?.port ?? eligiblePorts.value[0]))
 
 watch([() => props.owner, reload], async ([owner], _, cleanup) => {
   const request = new AbortController()
@@ -73,7 +75,8 @@ async function save() {
 </script>
 
 <template>
-  <BusinessDrawer :title="current ? '编辑路由入口' : '新建路由穿透'" :width="520" :busy="busy" @close="!busy && emit('close')">
+  <BusinessDrawer :title="current ? '编辑路由入口' : '新建路由穿透'" :width="520" :busy="busy" :dirty="dirty"
+    @close="!busy && emit('close')">
     <a-form :id="formId" layout="vertical" class="route-entry-form" @submit="save">
       <div v-if="error || loadingError" class="route-entry-feedback">
         <a-alert type="error" show-icon :message="error || loadingError" />
@@ -101,8 +104,8 @@ async function save() {
       </a-form-item>
       <p v-if="!locked" class="entry-help">保存后，在入口详情添加 URL 路径和内网目标。</p>
     </a-form>
-    <template #footer>
-      <a-button :disabled="busy" @click="emit('close')">取消</a-button>
+    <template #footer="{ requestClose }">
+      <a-button :disabled="busy" @click="requestClose">取消</a-button>
       <a-button type="primary" html-type="submit" :form="formId" :loading="busy" :disabled="loading">保存入口</a-button>
     </template>
   </BusinessDrawer>

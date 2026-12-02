@@ -17,6 +17,7 @@ const props = defineProps<{
   isAdmin: boolean
   eventTypes?: readonly EventKind[]
   initialEvent?: EventKind
+  modal?: boolean
 }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const current = props.existing
@@ -39,6 +40,8 @@ const draft = reactive({
 })
 const initialMute = draft.mute_minutes
 const policy = ref(rulePolicy(draft.event_type, current?.policy))
+const initialDraft = JSON.stringify({ draft, policy: policy.value })
+const dirty = computed(() => JSON.stringify({ draft, policy: policy.value }) !== initialDraft)
 watch(() => draft.event_type, (event, previous) => {
   draft.mapping = undefined
   draft.certificate = undefined
@@ -202,7 +205,7 @@ async function save() {
 </script>
 
 <template>
-  <BusinessDrawer :title="current ? '编辑告警规则' : '新建告警规则'" :description="current?.name"
+  <BusinessDrawer :title="current ? '编辑告警规则' : '新建告警规则'" :description="current?.name" :modal="modal" :dirty="dirty"
     :width="640" :busy="busy" @close="emit('close')">
     <a-alert v-if="error" class="rule-error" :message="error" type="error" show-icon />
     <a-form class="rule-form" layout="vertical" :model="draft" :disabled="busy" @finish="save">
@@ -271,8 +274,8 @@ async function save() {
         </a-tab-pane>
       </a-tabs>
     </a-form>
-    <template #footer>
-      <a-button :disabled="busy" @click="emit('close')">取消</a-button>
+    <template #footer="{ requestClose }">
+      <a-button :disabled="busy" @click="requestClose">取消</a-button>
       <a-button type="primary" :loading="busy" @click="save">保存</a-button>
     </template>
   </BusinessDrawer>

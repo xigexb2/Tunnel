@@ -17,6 +17,7 @@ const canReadHistory = computed(() => workspace.can('page.configurationHistory')
 const canConfigureTemporary = computed(() => props.canConfigure || workspace.can('mappings.configure'))
 const emit = defineEmits<{ history: [filters: ConfigurationFilters] }>()
 const rows = ref<VisitorAccess[]>([])
+const listReady = ref(false)
 const filter = ref('')
 const status = ref<string>()
 const statuses = ['已授权', '授权已停用'].map(value => ({ value, label: value }))
@@ -71,17 +72,21 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => rows.v
   () => [filter.value, status.value])
 
 async function reload() {
+  listReady.value = false
   rows.value = await listVisitors(props.mapping.path, request.signal)
+  listReady.value = true
+  error.value = ''
 }
 
 async function run(action: () => Promise<void>, inForm = false) {
   if (busy.value || request.signal.aborted) return
   busy.value = true
-  const target = inForm ? formError : error
-  target.value = ''
+  if (inForm) formError.value = ''
+  else error.value = ''
   try {
     await action()
   } catch (reason) {
+    const target = inForm && dialog.value ? formError : error
     if (!request.signal.aborted) target.value = reason instanceof Error ? reason.message : '请求失败，请重试'
   } finally {
     busy.value = false
@@ -89,7 +94,7 @@ async function run(action: () => Promise<void>, inForm = false) {
 }
 
 function open(row?: VisitorAccess) {
-  if (!props.canConfigure || busy.value) return
+  if (!props.canConfigure || busy.value || (!row && !listReady.value)) return
   editing.value = row !== undefined
   Object.assign(draft, {
     device: row?.device ?? '', enabled: row?.enabled ?? true,
@@ -130,9 +135,15 @@ function save() {
       xtcp_retry = retry.value as XtcpRetry
     }
     const xtcp_fallback = isXtcp.value && listen ? draft.xtcp_fallback ?? null : null
-    await saveVisitor(props.mapping.path, draft.device, {
+    const device = draft.device
+    const settings = {
       enabled: draft.enabled, listen, gateway_endpoint, xtcp_retry, xtcp_fallback,
-    }, request.signal)
+    }
+    const saved = await saveVisitor(props.mapping.path, device, settings, request.signal)
+    const updated = { ...settings, device, enabled: saved.enabled }
+    const index = rows.value.findIndex(row => row.device === device)
+    if (index < 0) rows.value.push(updated)
+    else rows.value.splice(index, 1, updated)
     dialog.value = false
     message.success('访问授权已保存')
     await reload()
@@ -142,13 +153,15 @@ function save() {
 function revoke(row: VisitorAccess) {
   if (!props.canConfigure || busy.value) return
   Modal.confirm({
+    centered: true, autoFocusButton: 'cancel', maskClosable: false,
     title: `撤销「${names.value.get(row.device) ?? row.device}」的访问授权？`,
     content: `该设备将无法连接 ${props.mapping.path}，已建立的会话也会结束。`,
     okText: '撤销授权', okType: 'danger',
     onOk: () => run(async () => {
       await removeVisitor(props.mapping.path, row.device, request.signal)
-      await reload()
+      rows.value = rows.value.filter(current => current.device !== row.device)
       message.success('访问授权已撤销')
+      await reload()
     }),
   })
 }
@@ -163,7 +176,7 @@ onBeforeUnmount(() => request.abort())
       <a-input-search v-model:value="filter" aria-label="搜索访问授权" placeholder="搜索设备或监听地址" allow-clear />
       <a-select v-model:value="status" aria-label="按状态筛选访问授权" placeholder="全部状态" :options="statuses" allow-clear />
       <a-button :loading="busy" @click="run(reload)">刷新</a-button>
-      <a-button v-if="canConfigure" type="primary" :disabled="busy || !visitors.length" @click="open()">添加访问授权</a-button>
+      <a-button v-if="canConfigure" type="primary" :disabled="busy || !listReady || !visitors.length" @click="open()">添加访问授权</a-button>
     </div>
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <business-table :data="visibleRows" :loading="busy" stripe custom-selection empty-text="暂无访问授权" :first-row="(page - 1) * pageSize">
@@ -202,7 +215,7 @@ onBeforeUnmount(() => request.abort())
       </vxe-column>
     </business-table>
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
-    <a-modal v-if="canConfigure" v-model:open="dialog" :title="editing ? '编辑访问授权' : '添加访问授权'"
+    <a-modal v-if="canConfigure" v-model:open="dialog" centered :title="editing ? '编辑访问授权' : '添加访问授权'"
       :keyboard="!busy" :closable="!busy" :mask-closable="false" :confirm-loading="busy"
       :cancel-button-props="{ disabled: busy }" ok-text="保存访问配置" @ok="save">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />

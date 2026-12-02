@@ -53,6 +53,7 @@ function targetText(row: RouteTarget) {
 function confirmRemoval(row: RoutePath) {
   if (!workspace.can('mappings.delete') || removing.value) return
   Modal.confirm({
+    centered: true, autoFocusButton: 'cancel', maskClosable: false,
     title: '删除路径 ' + row.path,
     content: '此路径下的所有目标也会删除，现有连接将关闭。',
     okText: '删除', okType: 'danger', cancelText: '取消',

@@ -112,7 +112,8 @@ onUnmounted(() => request.abort())
     <a-spin v-else-if="busy" />
     <a-button v-else :disabled="busy" @click="load">重新读取</a-button>
   </section>
-  <BusinessDrawer v-if="editing && draft && saved" title="登录与密码策略" description="安全管理" :busy="busy" @close="closeEditor">
+  <BusinessDrawer v-if="editing && draft && saved" title="登录与密码策略" description="安全管理" :busy="busy"
+    :dirty="changed" @close="closeEditor">
     <template #summary>
       <a-descriptions :column="1" size="small">
         <a-descriptions-item label="当前验证码阈值">{{ saved.captcha_after_failures }} 次</a-descriptions-item>
@@ -141,9 +142,9 @@ onUnmounted(() => request.abort())
         </TabPane>
       </Tabs>
     </a-form>
-    <template #footer>
+    <template #footer="{ requestClose }">
       <a-space wrap>
-        <a-button :disabled="busy" @click="closeEditor">关闭</a-button>
+        <a-button :disabled="busy" @click="requestClose">关闭</a-button>
         <a-button :disabled="busy || !changed || conflict" @click="resetDraft">还原修改</a-button>
         <a-button v-if="conflict" :disabled="busy" @click="load">重新读取</a-button>
         <a-button type="primary" :loading="busy" :disabled="!changed || conflict" @click="save">保存策略</a-button>

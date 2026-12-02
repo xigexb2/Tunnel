@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
+import { message, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import { api, ApiError } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
@@ -14,6 +14,7 @@ const loading = ref(false)
 const deleting = ref(false)
 const confirming = ref(false)
 const error = ref('')
+const deleteError = ref('')
 const controller = new AbortController()
 const currentChannel = computed(() => details.value ?? props.channel)
 const canDelete = computed(() => details.value && !details.value.references.length && !loading.value && !deleting.value && !error.value)
@@ -50,22 +51,30 @@ async function load() {
 async function remove() {
   if (!props.canConfigure || !details.value || !canDelete.value || !confirming.value) return
   deleting.value = true
-  error.value = ''
+  deleteError.value = ''
   try {
     const path = '/notification-channels/' + encodeURIComponent(details.value.id)
     await api(path + '?revision=' + details.value.revision, 'DELETE', undefined, controller.signal)
     emit('deleted')
   } catch (reason) {
     if (controller.signal.aborted) return
-    confirming.value = false
     if (reason instanceof ApiError && reason.status === 409) {
+      confirming.value = false
       details.value = undefined
       await load()
+      if (!controller.signal.aborted && details.value) message.warning(reason.message)
+    } else {
+      deleteError.value = reason instanceof Error ? reason.message : '无法删除渠道'
     }
-    error.value = reason instanceof Error ? reason.message : '无法删除渠道'
   } finally {
     deleting.value = false
   }
+}
+
+function confirmRemoval(open: boolean) {
+  if (deleting.value) return
+  deleteError.value = ''
+  confirming.value = open
 }
 
 onMounted(load)
@@ -74,7 +83,7 @@ watch(() => props.canConfigure, allowed => { if (!allowed) confirming.value = fa
 </script>
 
 <template>
-  <BusinessDrawer :title="currentChannel.name" description="通知渠道" :width="760" :busy="deleting" @close="emit('close')">
+  <BusinessDrawer :title="currentChannel.name" description="通知渠道" :width="760" :busy="confirming || deleting" @close="emit('close')">
     <template #summary>
       <div class="summary">
         <span>{{ channelLabels[currentChannel.kind] }}</span>
@@ -121,22 +130,22 @@ watch(() => props.canConfigure, allowed => { if (!allowed) confirming.value = fa
           :disabled="loading" @change="deliveries.setPage" />
       </a-tab-pane>
     </a-tabs>
-    <a-alert v-if="confirming" class="feedback" type="warning" show-icon message="确认删除该渠道？"
-      description="渠道删除后停止后续发送，进行中的发送请求可能完成。现有投递记录按原保留策略清理。" />
     <template #footer>
-      <a-button :disabled="deleting" @click="confirming ? confirming = false : emit('close')">
-        {{ confirming ? '返回' : '关闭' }}
-      </a-button>
-      <template v-if="canConfigure && !confirming">
+      <a-button :disabled="deleting" @click="emit('close')">关闭</a-button>
+      <template v-if="canConfigure">
         <a-button :disabled="!canSend || !currentChannel.enabled" :loading="testing" @click="emit('test')">测试</a-button>
         <a-button type="primary" :disabled="!canSend" @click="emit('edit')">编辑</a-button>
       </template>
-      <a-button v-if="canConfigure && details" danger :type="confirming ? 'primary' : 'default'"
-        :disabled="!canDelete && !deleting" :loading="deleting" @click="confirming ? remove() : confirming = true">
-        {{ confirming ? '确认删除' : '删除渠道' }}
-      </a-button>
+      <a-button v-if="canConfigure && details" danger :disabled="!canDelete" @click="confirmRemoval(true)">删除渠道</a-button>
     </template>
   </BusinessDrawer>
+  <a-modal :open="confirming" centered :title="`删除通知渠道「${currentChannel.name}」？`"
+    ok-text="删除渠道" cancel-text="取消" :ok-button-props="{ danger: true, disabled: !canConfigure || !canDelete }"
+    :confirm-loading="deleting" :mask-closable="false" :keyboard="!deleting" :closable="!deleting"
+    :cancel-button-props="{ disabled: deleting }" @ok="remove" @cancel="confirmRemoval(false)">
+    <p>渠道删除后停止后续发送，进行中的发送请求可能完成。现有投递记录按原保留策略清理。</p>
+    <a-alert v-if="deleteError" type="error" show-icon :message="deleteError" />
+  </a-modal>
 </template>
 
 <style scoped>

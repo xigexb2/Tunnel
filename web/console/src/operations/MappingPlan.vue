@@ -31,6 +31,7 @@ const emit = defineEmits<{ applied: [] }>()
 
 const open = ref(false)
 const text = ref('')
+const initialText = ref('')
 const busy = ref<'preview' | 'apply'>()
 const confirmed = ref(false)
 const plan = ref<Plan>()
@@ -70,6 +71,7 @@ function launch() {
   open.value = true
   if (props.mappings.length && props.mappings.length <= 64) seed()
   else text.value = '{\n  "mappings": []\n}'
+  initialText.value = text.value
 }
 
 function close() {
@@ -103,6 +105,7 @@ async function apply() {
       mappings: plan.value.entries.map(entry => entry.desired),
     })
     result.value = entries
+    initialText.value = text.value
     plan.value = undefined
     keyword.value = ''
     emit('applied')
@@ -121,7 +124,7 @@ function fields(entry: PlanEntry) {
 
 <template>
   <a-button @click="launch">清单预览与应用</a-button>
-  <BusinessDrawer :open="open" title="清单预览与应用" :width="820" :busy="Boolean(busy)" @close="close">
+  <BusinessDrawer :open="open" title="清单预览与应用" :width="820" :busy="Boolean(busy)" :dirty="text !== initialText" @close="close">
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <template v-if="!result">
       <div class="plan-summary">
@@ -171,8 +174,8 @@ function fields(entry: PlanEntry) {
       <ListPagination :page="resultPage.page.value" :page-size="resultPage.pageSize.value"
         :total="resultPage.total.value" @change="resultPage.setPage" />
     </template>
-    <template #footer>
-      <a-button :disabled="!!busy" @click="close">{{ result ? '关闭' : '取消' }}</a-button>
+    <template #footer="{ requestClose }">
+      <a-button :disabled="!!busy" @click="requestClose">{{ result ? '关闭' : '取消' }}</a-button>
       <a-button v-if="!result" :loading="busy === 'preview'" :disabled="busy === 'apply' || !text.trim()" @click="preview">预览差异</a-button>
       <a-button v-if="!result" type="primary" :loading="busy === 'apply'" :disabled="!confirmed || !plan?.valid || busy === 'preview'" @click="apply">应用清单</a-button>
     </template>

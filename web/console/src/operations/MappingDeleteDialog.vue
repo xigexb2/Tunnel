@@ -51,7 +51,7 @@ async function submit() {
 </script>
 
 <template>
-  <a-modal :open="true" :title="preview ? `删除映射 · ${preview.label}` : '删除映射'"
+  <a-modal :open="true" centered :title="preview ? `删除映射 · ${preview.label}` : '删除映射'"
     :mask-closable="false" :closable="!deleting" :keyboard="!deleting"
     :confirm-loading="deleting" :ok-button-props="{ danger: true, disabled: !preview }"
     :cancel-button-props="{ disabled: deleting }" ok-text="删除映射" cancel-text="取消"

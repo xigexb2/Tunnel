@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError, api, projectRequest, type Client } from '../api'
-import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import { useCompactContent } from '../layout/useCompactContent'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
@@ -96,61 +95,64 @@ async function submit() {
 </script>
 
 <template>
-  <BusinessDrawer :title="batch ? '批量删除客户端' : '删除客户端'" :description="batch ? undefined : client.label"
-    :width="batch ? 680 : 480" :busy="deleting" @close="emit('close')">
-    <template #summary>
-      <span v-if="batch" role="status">
+  <a-modal :open="true" centered :title="batch ? '批量删除客户端' : '删除客户端'"
+    :width="batch ? 720 : 480" :mask-closable="false" :closable="!deleting"
+    :keyboard="!deleting" @cancel="emit('close')">
+    <div class="delete-dialog-content">
+      <p v-if="batch" role="status">
         {{ attempted
           ? `已删除 ${deleted} 个，${missing ? `${missing} 个已不在当前工作区，` : ''}${pending.length} 个待完成`
           : `已选 ${clients.length} 个客户端` }}
-      </span>
-      <span v-else>客户端 ID <code class="client-id">{{ client.id }}</code></span>
-    </template>
-    <p>删除后客户端的接入凭据将失效，在线连接会断开。再次使用时需要重新注册。</p>
-    <template v-if="batch">
-      <div class="delete-review-search">
-        <a-input-search v-model:value="keyword" aria-label="搜索待删除客户端" placeholder="搜索名称、客户端 ID 或结果" allow-clear />
-      </div>
-      <business-table :data="rows.visibleRows.value" :row-config="{ keyField: 'id' }" custom-selection stripe
-        :first-row="(rows.page.value - 1) * rows.pageSize.value" empty-text="暂无匹配的客户端">
-        <vxe-column field="label" title="客户端名称" :min-width="compact ? 112 : 126" :show-overflow="!compact">
-          <template #default="{ row }">
-            <div class="delete-client-label">
-              <span>{{ row.label }}</span>
-              <code v-if="compact" class="client-id">{{ row.id }}</code>
-            </div>
-          </template>
-        </vxe-column>
-        <vxe-column v-if="!compact" field="id" title="客户端 ID" min-width="150" show-overflow />
-        <vxe-column v-if="attempted" title="删除结果" :min-width="compact ? 112 : 175">
-          <template #default="{ row }">
-            <div v-if="row.outcome?.status === 'failed'" class="delete-row-error">
-              <a-tag color="error">未完成</a-tag>
-              <span>{{ row.outcome.error }}</span>
-              <span v-if="row.outcome.detail">{{ row.outcome.detail }}</span>
-            </div>
-            <a-tag v-else-if="row.outcome?.status === 'deleted'" color="success">已删除</a-tag>
-            <a-tag v-else>{{ row.outcome?.status === 'missing' ? '已不在当前工作区' : '待处理' }}</a-tag>
-          </template>
-        </vxe-column>
-      </business-table>
-      <ListPagination :page="rows.page.value" :page-size="rows.pageSize.value" :total="rows.total.value" @change="rows.setPage" />
-    </template>
-    <a-alert v-else-if="error?.status === 'failed'" :message="error.error" :description="error.detail" type="error" show-icon />
+      </p>
+      <p v-else><strong>{{ client.label }}</strong><br />客户端 ID <code class="client-id">{{ client.id }}</code></p>
+      <p>删除后客户端的接入凭据将失效，在线连接会断开。再次使用时需要重新注册。</p>
+      <template v-if="batch">
+        <div class="delete-review-search">
+          <a-input-search v-model:value="keyword" aria-label="搜索待删除客户端" placeholder="搜索名称、客户端 ID 或结果" allow-clear />
+        </div>
+        <business-table :data="rows.visibleRows.value" :row-config="{ keyField: 'id' }" custom-selection stripe
+          :first-row="(rows.page.value - 1) * rows.pageSize.value" empty-text="暂无匹配的客户端">
+          <vxe-column field="label" title="客户端名称" :min-width="compact ? 82 : 126" :show-overflow="!compact">
+            <template #default="{ row }">
+              <div class="delete-client-label">
+                <span>{{ row.label }}</span>
+                <code v-if="compact" class="client-id">{{ row.id }}</code>
+              </div>
+            </template>
+          </vxe-column>
+          <vxe-column v-if="!compact" field="id" title="客户端 ID" min-width="150" show-overflow />
+          <vxe-column v-if="attempted" title="删除结果" :min-width="compact ? 94 : 175">
+            <template #default="{ row }">
+              <div v-if="row.outcome?.status === 'failed'" class="delete-row-error">
+                <a-tag color="error">未完成</a-tag>
+                <span>{{ row.outcome.error }}</span>
+                <span v-if="row.outcome.detail">{{ row.outcome.detail }}</span>
+              </div>
+              <a-tag v-else-if="row.outcome?.status === 'deleted'" color="success">已删除</a-tag>
+              <a-tag v-else>{{ row.outcome?.status === 'missing' ? '已不在当前工作区' : '待处理' }}</a-tag>
+            </template>
+          </vxe-column>
+        </business-table>
+        <ListPagination :page="rows.page.value" :page-size="rows.pageSize.value" :total="rows.total.value" @change="rows.setPage" />
+      </template>
+      <a-alert v-else-if="error?.status === 'failed'" :message="error.error" :description="error.detail" type="error" show-icon />
+    </div>
     <template #footer>
       <a-button :disabled="deleting" @click="emit('close')">{{ attempted ? '关闭' : '取消' }}</a-button>
       <a-button type="primary" danger :loading="deleting" :disabled="!pending.length"
         @click="submit">{{ attempted && !deleting ? (batch ? '重试未完成项' : '重试删除') : '确认删除' }}</a-button>
     </template>
-  </BusinessDrawer>
+  </a-modal>
 </template>
 
 <style scoped>
 .client-id, .delete-row-error { overflow-wrap: anywhere; }
+.delete-dialog-content { max-block-size: min(64dvh, 640px); overflow-y: auto; overscroll-behavior: contain; }
 .delete-review-search { margin-block-end: 12px; }
 .delete-row-error { display: grid; justify-items: start; gap: 4px; padding-block: 6px; }
 @media (max-width: 767px) {
   .delete-client-label { display: grid; gap: 4px; padding-block: 6px; overflow-wrap: anywhere; }
   .delete-client-label .client-id { color: var(--console-muted); font-size: 12px; }
+  .delete-dialog-content :deep(.ant-tag) { margin-inline-end: 0; white-space: normal; }
 }
 </style>

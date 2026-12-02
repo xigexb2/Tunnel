@@ -117,7 +117,7 @@ onUnmounted(() => lifetime.abort())
     </div>
   </section>
 
-  <a-modal :open="open" :title="`${mapping.label} · 限速`" :confirm-loading="saving" ok-text="保存限速" :width="600"
+  <a-modal :open="open" centered :title="`${mapping.label} · 限速`" :confirm-loading="saving" ok-text="保存限速" :width="600"
     :closable="!saving" :keyboard="!saving" :mask-closable="false" :cancel-button-props="{ disabled: saving }"
     @ok="save" @cancel="!saving && (open = false)">
     <a-alert v-if="formError" :message="formError" type="error" show-icon class="traffic-settings-feedback" />

@@ -10,7 +10,7 @@ const certificateFile = ref('')
 const privateKeyFile = ref('')
 const busy = ref(false)
 const reading = ref(false)
-const remove = ref(false)
+const confirmingRemoval = ref(false)
 const error = ref('')
 const maxBytes = 65536
 
@@ -40,12 +40,12 @@ async function loadFile(event: Event, kind: 'certificate' | 'privateKey') {
   }
 }
 
-async function submit() {
+async function submit(remove = false) {
   if (busy.value || reading.value) return
   busy.value = true
   error.value = ''
   try {
-    if (remove.value) {
+    if (remove) {
       await removeDomainCertificate(props.domain.host)
     } else {
       if (!certificate.value.includes('-----BEGIN CERTIFICATE-----') || !/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(privateKey.value)) {
@@ -55,21 +55,26 @@ async function submit() {
     }
     certificate.value = ''
     privateKey.value = ''
+    confirmingRemoval.value = false
     emit('changed')
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '证书保存失败'
+    error.value = reason instanceof Error ? reason.message : remove ? '证书移除失败' : '证书保存失败'
   } finally {
     busy.value = false
   }
+}
+
+function confirmRemoval(open: boolean) {
+  if (busy.value) return
+  error.value = ''
+  confirmingRemoval.value = open
 }
 </script>
 
 <template>
   <div class="certificate-form">
-    <a-alert v-if="error" type="error" show-icon :message="error" />
-    <a-alert v-if="remove" type="warning" show-icon message="移除此域名的业务 TLS 证书？"
-      description="移除后依赖该证书的 WSS 入口无法接收新连接。" />
-    <a-form v-else layout="vertical" @submit="submit">
+    <a-alert v-if="error && !confirmingRemoval" type="error" show-icon :message="error" />
+    <a-form layout="vertical" @submit="submit()">
       <a-form-item label="证书链（PEM）" html-for="domain-certificate-chain" required>
         <input id="domain-certificate-chain" type="file" accept=".pem,.crt,.cer,text/plain" :disabled="busy || reading"
           @change="loadFile($event, 'certificate')" />
@@ -81,14 +86,17 @@ async function submit() {
         <p v-if="privateKeyFile" class="file-name">{{ privateKeyFile }}</p>
       </a-form-item>
       <div class="certificate-actions">
-        <a-button v-if="domain.certificate" danger type="text" :disabled="busy || reading" @click="remove = true; error = ''">移除当前证书</a-button>
+        <a-button v-if="domain.certificate" danger type="text" :disabled="busy || reading" @click="confirmRemoval(true)">移除当前证书</a-button>
         <a-button type="primary" html-type="submit" :disabled="reading" :loading="busy">上传证书</a-button>
       </div>
     </a-form>
-    <div v-if="remove" class="certificate-actions">
-      <a-button :disabled="busy" @click="remove = false">返回</a-button>
-      <a-button type="primary" danger :loading="busy" @click="submit">确认移除</a-button>
-    </div>
+    <a-modal :open="confirmingRemoval" centered :title="`移除「${domain.host}」的业务 TLS 证书？`"
+      ok-text="移除证书" cancel-text="取消" :ok-button-props="{ danger: true }" :confirm-loading="busy"
+      :mask-closable="false" :keyboard="!busy" :closable="!busy" :cancel-button-props="{ disabled: busy }"
+      @ok="submit(true)" @cancel="confirmRemoval(false)">
+      <p>移除后依赖该证书的 WSS 入口无法接收新连接。</p>
+      <a-alert v-if="error" type="error" show-icon :message="error" />
+    </a-modal>
   </div>
 </template>
 

@@ -142,7 +142,7 @@ onUnmounted(() => {
     </template>
 
     <a-modal v-if="canManage" v-model:open="open" title="重载公网业务证书" ok-text="验证并重载" cancel-text="取消"
-      :confirm-loading="submitting" :closable="!submitting" :mask-closable="!submitting"
+      :confirm-loading="submitting" :closable="!submitting" :mask-closable="false"
       :ok-button-props="{ disabled: !canConfirm }" :cancel-button-props="{ disabled: submitting }"
       @ok="reload" @cancel="clearVerification">
       <p>网关将重新读取部署中指定的证书材料，验证通过后由新连接使用。</p>

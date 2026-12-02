@@ -164,6 +164,9 @@ export function useNotificationCenter(props: { devices: Client[] }) {
     Modal.confirm({
       title: '删除告警规则',
       content: '删除“' + row.name + '”后不再处理该规则的新告警。',
+      centered: true,
+      autoFocusButton: 'cancel',
+      maskClosable: false,
       okText: '删除',
       okType: 'danger',
       cancelText: '取消',

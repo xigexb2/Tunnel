@@ -148,7 +148,8 @@ function retryDelivery(delivery: Delivery) {
     <NotificationRecordDetails v-if="selectedRecord" :record="selectedRecord" :resource-label="resourceLabel"
       :status-color="statusColor" :result-labels="explainResult" :can-retry="canConfigure"
       :retry-disabled="!enabled || Boolean(actionKey)" @close="selectedRecord = undefined" @retry="retryDelivery" />
-    <ChannelEditor v-if="channelDialog !== undefined" :existing="channelDialog" @close="channelDialog = undefined" @saved="saved" />
+    <ChannelEditor v-if="channelDialog !== undefined" :existing="channelDialog" :modal="Boolean(channelDetails)"
+      @close="channelDialog = undefined" @saved="saved" />
     <RuleEditor v-if="ruleDialog !== undefined" :existing="ruleDialog" :channels="channelRows" :devices="devices"
       :mappings="mappings" :is-admin="isAdmin" @close="ruleDialog = undefined" @saved="saved" />
   </section>

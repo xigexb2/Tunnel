@@ -59,7 +59,7 @@ async function submit() {
 </script>
 
 <template>
-  <BusinessDrawer :title="enabled ? '批量启用映射' : '批量停用映射'" :busy="busy" @close="emit('close')">
+  <BusinessDrawer :title="enabled ? '批量启用映射' : '批量停用映射'" :busy="busy" :dirty="false" @close="emit('close')">
     <template #summary>
       <p v-if="results" role="status">共 {{ results.length }} 项，{{ failures }} 项未完成。</p>
       <p v-else-if="enabled">启用 {{ rows.length }} 条映射。已提交的激活操作会等待客户端确认。</p>

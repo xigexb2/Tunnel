@@ -188,6 +188,7 @@ function saveGroup() {
 
 function confirmDelete(title: string, detail: string, remove: () => Promise<unknown>) {
   Modal.confirm({
+    centered: true, autoFocusButton: 'cancel', maskClosable: false,
     title, content: detail, okText: '删除', cancelText: '取消', okType: 'danger',
     onOk: () => run(async () => {
       await remove()
@@ -272,7 +273,7 @@ onMounted(() => void run(refresh))
       <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     </section>
     <a-modal :open="Boolean(healthRoute)" :title="`${healthRoute?.route.config.label ?? ''} · 后端状态`"
-      :width="780" :footer="null" @cancel="healthRouteId = undefined">
+      :width="780" :footer="null" :mask-closable="false" @cancel="healthRouteId = undefined">
       <div class="toolbar">
         <span>{{ healthMembers.length }} 个后端</span>
         <a-button :loading="busy" @click="run(refresh)">刷新状态</a-button>

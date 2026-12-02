@@ -6,7 +6,7 @@ import { api } from '../api'
 import { channelLabels, type Channel, type ChannelKind } from './api'
 import { templateFormatLabels, templateFormats } from './templates/presentation'
 
-const props = defineProps<{ existing: Channel | null }>()
+const props = defineProps<{ existing: Channel | null; modal?: boolean }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const current = props.existing
 const tab = ref('basic')
@@ -20,6 +20,8 @@ const draft = reactive({
   headerName: '', headerValue: '', responseField: '', responseCode: 0,
   mentions: '', mentionAll: false,
 })
+const initialDraft = JSON.stringify(draft)
+const dirty = computed(() => JSON.stringify(draft) !== initialDraft || editingConfig.value !== !current)
 const types = Object.entries(channelLabels).map(([value, label]) => ({ value, label }))
 const canSign = computed(() => ['webhook', 'dingtalk', 'feishu'].includes(draft.kind))
 const canMention = computed(() => draft.kind === 'dingtalk')
@@ -93,7 +95,7 @@ async function save() {
 </script>
 
 <template>
-  <BusinessDrawer :title="current ? '编辑通知渠道' : '新建通知渠道'" :description="current?.name"
+  <BusinessDrawer :title="current ? '编辑通知渠道' : '新建通知渠道'" :description="current?.name" :modal="modal" :dirty="dirty"
     :width="640" :busy="busy" @close="emit('close')">
     <a-alert v-if="error" class="channel-error" :message="error" type="error" show-icon />
     <a-form class="channel-form" layout="vertical" :model="draft" :disabled="busy" @finish="save">
@@ -161,8 +163,8 @@ async function save() {
         </a-tab-pane>
       </a-tabs>
     </a-form>
-    <template #footer>
-      <a-button :disabled="busy" @click="emit('close')">取消</a-button>
+    <template #footer="{ requestClose }">
+      <a-button :disabled="busy" @click="requestClose">取消</a-button>
       <a-button type="primary" :loading="busy" @click="save">保存</a-button>
     </template>
   </BusinessDrawer>

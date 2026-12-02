@@ -156,7 +156,9 @@ onMounted(() => perform(refresh))
       <div class="section-bar"><h2>执行记录</h2></div>
       <JobRunRecords ref="runs" @detail="detail = $event" />
     </section>
-    <BusinessDrawer v-if="editing" :title="jobName(editing.id)" description="任务计划" :busy="busy || testing" @close="closeSchedule">
+    <BusinessDrawer v-if="editing" :title="jobName(editing.id)" description="任务计划" :busy="busy || testing"
+      :dirty="draft.enabled !== Boolean(editing.enabled) || draft.cron !== editing.cron || draft.timezone !== editing.timezone"
+      @close="closeSchedule">
       <template #summary>
         <a-descriptions :column="1" size="small">
           <a-descriptions-item label="计划状态">{{ editing.enabled ? '已启用' : '已停用' }}</a-descriptions-item>
@@ -192,9 +194,9 @@ onMounted(() => perform(refresh))
           <JobRunRecords ref="jobRuns" :job-id="editing.id" @detail="detail = $event" />
         </TabPane>
       </Tabs>
-      <template #footer>
+      <template #footer="{ requestClose }">
         <a-space wrap>
-          <a-button :disabled="busy || testing" @click="closeSchedule">关闭</a-button>
+          <a-button :disabled="busy || testing" @click="requestClose">关闭</a-button>
           <a-button v-if="canManage && selectedTab === 'schedule'" type="primary" :loading="busy" :disabled="testing" @click="save">保存计划</a-button>
         </a-space>
       </template>

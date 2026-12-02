@@ -75,8 +75,10 @@ function remove(row: PublicDomain) {
   Modal.confirm({
     title: '删除域名 ' + row.host,
     content: '请先移除此域名下的穿透入口和已上传的证书。',
+    centered: true, autoFocusButton: 'cancel', maskClosable: false,
     okText: '删除', cancelText: '取消', okType: 'danger',
     onOk: async () => {
+      if (!canManageDomains.value || writing.value) return
       writing.value = true
       try {
         await removePublicDomain(row.host)
@@ -104,7 +106,8 @@ function certificateChanged() {
     <PublicDomainList :domains="domains" :busy="busy || writing" :can-manage-domains="canManageDomains"
       @add="edit()" @edit="edit" @remove="remove" @refresh="revision += 1" @certificate="certificateHost = $event.host" />
     <BusinessDrawer v-if="canManageDomains && editor" :title="editor.previous ? '编辑域名' : '添加域名'"
-      :width="520" :busy="writing" @close="editor = undefined">
+      :width="520" :busy="writing" :dirty="editor.host !== (editor.previous?.host ?? '') || editor.owner !== (editor.previous?.owner ?? account.username)"
+      @close="editor = undefined">
       <a-form :id="formId" layout="vertical" class="public-domain-form" @submit="save">
         <a-alert v-if="formError" type="error" show-icon :message="formError" />
         <a-form-item label="公网域名" html-for="public-domain-host" required>
@@ -115,8 +118,8 @@ function certificateChanged() {
           <a-select id="public-domain-owner" v-model:value="editor.owner" :options="owners" show-search option-filter-prop="label" :disabled="writing" />
         </a-form-item>
       </a-form>
-      <template #footer>
-        <a-button :disabled="writing" @click="editor = undefined">取消</a-button>
+      <template #footer="{ requestClose }">
+        <a-button :disabled="writing" @click="requestClose">取消</a-button>
         <a-button type="primary" html-type="submit" :form="formId" :loading="writing">保存域名</a-button>
       </template>
     </BusinessDrawer>

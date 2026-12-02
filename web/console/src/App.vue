@@ -52,12 +52,12 @@ const eventsVersion = ref(0)
 const ActivityOverview = defineAsyncComponent(() => import('./overview/ActivityOverview.vue'))
 
 const {
-  state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount,
+  state, panel, visiblePanels, rotationDevice, dialog, dialogDirty, canSubmitDialog, error, busy, loginForm, newAccount,
   loginCaptcha, captchaAnswer, captchaRequired, captchaLoading, captchaError, refreshLoginCaptcha,
   newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
   mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
   ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
-  portHint, publicPort, editingMapping, originalNativeMapping,
+  portHint, publicPort, editingMapping, nestedMappingEditor, originalNativeMapping,
   currentNativePort, isPrivate, kindOptions,
   clientOptions, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
   openMapping, retryMapping, toggle,
@@ -246,18 +246,19 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
           <LoginSecurity v-else-if="panel === 'securityManagement'" />
         </div>
     </ConsoleShell>
+    <MappingDetailsDrawer v-if="mappingDetail" :key="mappingDetail.path"
+      :mapping="mappingDetail" :details-tab="mappingDetailTab" :detail-metrics="detailMetrics" :devices="state.devices" :busy="busy"
+      :observed-at="state.statusObservedAt" :native="Boolean(native)" :public-port="publicPort"
+      @close="mappingDetail = undefined" @edit="openMapping(mappingDetail, undefined, true)" @retry="retryMapping(mappingDetail)"
+      @versions="mappingVersionsPath = mappingDetail.path" @disable="disablingMappingPath = mappingDetail.path"
+      @history="showConfigurationHistory" />
     <MappingDisableDialog v-if="disablingMapping && state.can('mappings.edit')" :key="disablingMapping.path" :mapping="disablingMapping"
       @close="disablingMappingPath = undefined" @changed="perform(() => refresh(true))" />
     <MappingVersionDialog v-if="versionMapping" :key="versionMapping.path" :mapping="versionMapping" :can-configure="state.can('mappings.rollback')"
       @close="mappingVersionsPath = undefined" @changed="perform(() => refresh(true))" />
-    <MappingDetailsDrawer v-if="mappingDetail && !versionMapping && !disablingMapping" :key="mappingDetail.path"
-      :mapping="mappingDetail" :details-tab="mappingDetailTab" :detail-metrics="detailMetrics" :devices="state.devices" :busy="busy"
-      :observed-at="state.statusObservedAt" :native="Boolean(native)" :public-port="publicPort"
-      @close="mappingDetail = undefined" @edit="openMapping(mappingDetail)" @retry="retryMapping(mappingDetail)"
-      @versions="mappingVersionsPath = mappingDetail.path" @disable="disablingMappingPath = mappingDetail.path"
-      @history="showConfigurationHistory" />
     <a-modal v-if="chooseMappingType && state.can('mappings.create')" :open="true" title="选择穿透类型"
-      ok-text="继续" cancel-text="取消" :ok-button-props="{ disabled: mappingType === 'native' && !native }" @ok="startMapping" @cancel="chooseMappingType = false">
+      :mask-closable="false" ok-text="继续" cancel-text="取消" :ok-button-props="{ disabled: mappingType === 'native' && !native }"
+      @ok="startMapping" @cancel="chooseMappingType = false">
       <a-form layout="vertical" @submit.prevent="startMapping">
         <a-form-item label="穿透类型" html-for="mapping-type">
           <a-select id="mapping-type" v-model:value="mappingType" :options="[
@@ -271,7 +272,9 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
       </a-form>
     </a-modal>
     <ClientKeyDialog v-if="createdClient && state.can('clients.key')" :client="createdClient" @close="createdClient = undefined" />
-    <BusinessDrawer v-if="dialog !== null && canSubmitDialog" :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '添加客户端' : dialog === 'account' ? '新建账号' : '修改密码'" :busy="busy" @close="dialog = null">
+    <BusinessDrawer v-if="dialog !== null && canSubmitDialog" :modal="dialog === 'mapping' && nestedMappingEditor" :dirty="dialogDirty"
+      :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '添加客户端' : dialog === 'account' ? '新建账号' : '修改密码'"
+      :busy="busy" @close="dialog = null">
       <a-alert v-if="error" :message="error" type="error" show-icon />
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
         <a-form-item label="名称" name="label" html-for="mapping-label"><a-input id="mapping-label" v-model:value="mapping.label" maxlength="60" /></a-form-item>
@@ -310,7 +313,9 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
         </template>
       </a-form>
       <a-form v-else-if="dialog === 'device'" :model="newDevice" layout="vertical" @finish="submit">
-        <a-form-item label="客户端名称"><a-input v-model:value="newDevice.label" maxlength="60" /></a-form-item>
+        <a-form-item label="客户端名称" html-for="new-client-label">
+          <a-input id="new-client-label" v-model:value="newDevice.label" maxlength="60" />
+        </a-form-item>
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">
         <a-form-item label="账号"><a-input v-model:value="newAccount.username" placeholder="3 至 40 位小写字母、数字、短横线或下划线" /></a-form-item>
@@ -321,8 +326,8 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
         <a-form-item label="当前密码"><a-input-password v-model:value="change.current" autocomplete="current-password" /></a-form-item>
         <a-form-item label="新密码"><a-input-password v-model:value="change.password" autocomplete="new-password" /></a-form-item>
       </a-form>
-      <template #footer>
-        <a-button :disabled="busy" @click="dialog = null">取消</a-button>
+      <template #footer="{ requestClose }">
+        <a-button :disabled="busy" @click="requestClose">取消</a-button>
         <a-button type="primary" :loading="busy" @click="submit">保存</a-button>
       </template>
     </BusinessDrawer>

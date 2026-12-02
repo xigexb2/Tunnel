@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Popconfirm, TabPane as ATabPane, Tabs as ATabs } from 'ant-design-vue'
+import { TabPane as ATabPane, Tabs as ATabs } from 'ant-design-vue'
 import { api, type Project } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
@@ -10,6 +10,7 @@ import { useConsole } from '../store'
 type Access = 'viewer' | 'editor'
 type Member = { username: string; role: Access | 'owner' }
 type Service = { id: string; name: string; role: Access; revoked: number }
+type Removal = { member: Member } | { service: Service }
 
 const props = defineProps<{ current?: string; projects: Project[] }>()
 const emit = defineEmits<{ select: [id?: string]; changed: [] }>()
@@ -28,9 +29,12 @@ const serviceName = ref('')
 const serviceRole = ref<Access>('viewer')
 const members = ref<Member[]>([])
 const services = ref<Service[]>([])
+const removal = ref<Removal>()
 const issued = ref('')
 const roles = [{ value: 'viewer', label: '只读' }, { value: 'editor', label: '编辑' }]
 const roleName = { viewer: '只读', editor: '编辑', owner: '所有者' }
+const removingMember = computed(() => removal.value && 'member' in removal.value ? removal.value.member : undefined)
+const removalName = computed(() => removal.value && ('member' in removal.value ? removal.value.member.username : removal.value.service.name))
 const memberSearch = ref('')
 const memberFilter = ref<Member['role']>()
 const serviceSearch = ref('')
@@ -79,8 +83,14 @@ function manage() {
 
 function close() {
   show.value = false
+  removal.value = undefined
   error.value = ''
   issued.value = ''
+  teamName.value = ''
+  username.value = ''
+  serviceName.value = ''
+  memberRole.value = 'viewer'
+  serviceRole.value = 'viewer'
   members.value = []
   services.value = []
 }
@@ -95,11 +105,12 @@ function create() {
   })
 }
 
-function saveMember(account: string, role: Access | null) {
+function saveMember(account: string, role: Access) {
   if (!canManage.value) return
   return perform(async () => {
     await api(endpoint('members'), 'PUT', { username: account.trim(), role })
     username.value = ''
+    memberRole.value = 'viewer'
     await refresh()
   })
 }
@@ -112,15 +123,35 @@ function createService() {
     if (current !== project.value?.id || !canManage.value || !show.value) return
     issued.value = result.token
     serviceName.value = ''
+    serviceRole.value = 'viewer'
     await refresh()
   })
 }
 
-function revoke(service: Service) {
-  if (!canManage.value) return
+function confirmRemoval(target?: Removal) {
+  if (busy.value || !canManage.value) return
+  removal.value = target
+  error.value = ''
+}
+
+function remove() {
+  const target = removal.value
+  const current = project.value?.id
+  if (!canManage.value || !target || !current) return
   return perform(async () => {
-    await api(endpoint(`services/${service.id}`), 'DELETE')
-    issued.value = ''
+    if ('member' in target) {
+      await api(endpoint('members'), 'PUT', { username: target.member.username, role: null })
+    } else {
+      await api(endpoint(`services/${target.service.id}`), 'DELETE')
+    }
+    if (current !== project.value?.id || !canManage.value || !show.value) return
+    if ('member' in target) {
+      members.value = members.value.filter(row => row.username !== target.member.username)
+    } else {
+      services.value = services.value.map(row => row.id === target.service.id ? { ...row, revoked: 1 } : row)
+      issued.value = ''
+    }
+    removal.value = undefined
     await refresh()
   })
 }
@@ -133,6 +164,7 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
     return
   }
   issued.value = ''
+  removal.value = undefined
   members.value = []
   services.value = []
 })
@@ -144,7 +176,8 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
     <a-select id="workspace-project-select" :value="current ?? ''" :options="options" class="project-select" @change="select" />
     <a-button v-if="canCreate || canManage" type="text" @click="manage">管理项目</a-button>
   </div>
-  <BusinessDrawer :open="show" title="项目管理" :busy="busy" @close="close">
+  <BusinessDrawer :open="show" title="项目管理" :busy="busy || Boolean(removal)"
+    :dirty="Boolean(teamName || username || serviceName || memberRole !== 'viewer' || serviceRole !== 'viewer')" @close="close">
     <template #summary>
       <p v-if="canManage">{{ project?.name }} · {{ roleName.owner }}</p>
       <a-form v-if="canCreate" layout="inline" class="project-form" @finish="create">
@@ -176,9 +209,8 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
         </vxe-column>
         <vxe-column title="操作" width="128">
           <template #default="{ row }">
-            <Popconfirm v-if="row.role !== 'owner'" title="移除后该成员无法继续访问项目。" ok-text="移除" cancel-text="取消" @confirm="saveMember(row.username, null)">
-              <a-button type="link" danger :disabled="busy">移除成员</a-button>
-            </Popconfirm>
+            <a-button v-if="row.role !== 'owner'" type="link" danger :disabled="busy"
+              @click="confirmRemoval({ member: row })">移除成员</a-button>
           </template>
         </vxe-column>
       </business-table>
@@ -211,9 +243,8 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
         </vxe-column>
         <vxe-column title="操作" width="128">
           <template #default="{ row }">
-            <Popconfirm v-if="!row.revoked" title="撤销后该凭据立即失效。" ok-text="撤销" cancel-text="取消" @confirm="revoke(row)">
-              <a-button type="link" danger :disabled="busy">撤销凭据</a-button>
-            </Popconfirm>
+            <a-button v-if="!row.revoked" type="link" danger :disabled="busy"
+              @click="confirmRemoval({ service: row })">撤销凭据</a-button>
           </template>
         </vxe-column>
       </business-table>
@@ -222,6 +253,14 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
       </a-tab-pane>
     </a-tabs>
   </BusinessDrawer>
+  <a-modal :open="canManage && Boolean(removal)" centered
+    :title="removingMember ? `移除成员「${removalName}」？` : `撤销凭据「${removalName}」？`"
+    :ok-text="removingMember ? '移除成员' : '撤销凭据'" cancel-text="取消"
+    :ok-button-props="{ danger: true }" :confirm-loading="busy" :cancel-button-props="{ disabled: busy }"
+    :mask-closable="false" :keyboard="!busy" :closable="!busy" @ok="remove" @cancel="confirmRemoval()">
+    <p>{{ removingMember ? '移除后该成员无法继续访问项目。' : '撤销后该凭据立即失效。' }}</p>
+    <a-alert v-if="error" type="error" show-icon :message="error" />
+  </a-modal>
 </template>
 
 <style scoped>

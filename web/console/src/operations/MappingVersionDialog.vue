@@ -75,7 +75,7 @@ function dateLabel(seconds: number) {
 </script>
 
 <template>
-  <BusinessDrawer :title="`历史版本 · ${mapping.label}`" :width="720" :busy="submitting" @close="emit('close')">
+  <BusinessDrawer modal :dirty="false" :title="`历史版本 · ${mapping.label}`" :width="720" :busy="submitting" @close="emit('close')">
     <template #summary>
       <span v-if="versions">期望版本 {{ versions.desired_revision }} · 生效版本 {{ versions.applied_revision }}</span>
     </template>

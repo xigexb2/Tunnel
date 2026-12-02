@@ -87,20 +87,32 @@ async function apply(next: 'preview' | 'save' | 'reset') {
       tab.value = 'content'
       draft.value = { title: updated.title, body: updated.body }
       emit('updated', updated)
+      confirmation.value = undefined
       message.success(next === 'save' ? '模板已保存' : '已恢复渠道默认模板')
     }
   } catch (reason) {
     if (lifetime.signal.aborted) return
     if (reason instanceof ApiError && reason.status === 409) {
       conflict.value = true
+      confirmation.value = undefined
       error.value = '模板已被其他操作更新，当前草稿已保留。'
     } else {
       error.value = reason instanceof Error ? reason.message : '模板操作失败'
     }
   } finally {
     action.value = undefined
-    confirmation.value = undefined
   }
+}
+
+function confirmReset() {
+  error.value = ''
+  confirmation.value = 'reset'
+}
+
+function cancelConfirmation() {
+  if (action.value) return
+  if (confirmation.value === 'reset') error.value = ''
+  confirmation.value = undefined
 }
 
 onUnmounted(() => lifetime.abort())
@@ -108,7 +120,7 @@ onUnmounted(() => lifetime.abort())
 
 <template>
   <BusinessDrawer :title="templateEventLabel(editing.event_type)" :description="channel.name"
-    :width="780" :busy="Boolean(action)" @close="close">
+    :width="780" :busy="Boolean(action || confirmation)" :dirty="false" @close="close">
     <template #summary>
       <div class="template-summary">
         <span>{{ channelLabels[channel.kind] }}</span>
@@ -117,7 +129,7 @@ onUnmounted(() => lifetime.abort())
         <span>{{ templateStateLabel(editing) }}</span>
       </div>
     </template>
-    <a-alert v-if="error" type="error" show-icon :message="error" class="template-feedback" />
+    <a-alert v-if="error && confirmation !== 'reset'" type="error" show-icon :message="error" class="template-feedback" />
     <section aria-label="编辑通知模板">
       <a-button v-if="conflict" class="template-feedback" :loading="action === 'review'"
         @click="reviewLatest">加载当前版本并保留草稿</a-button>
@@ -146,20 +158,22 @@ onUnmounted(() => lifetime.abort())
           <p v-else class="template-empty">填写模板后，点击「预览」生成示例消息。</p>
         </a-tab-pane>
       </a-tabs>
-      <div v-if="confirmation" class="template-confirmation" role="alert">
-        <span>{{ confirmation === 'reset' ? '恢复默认将移除此场景的自定义内容。' : '当前修改尚未保存。' }}</span>
-        <a-button size="small" :disabled="Boolean(action)" @click="confirmation = undefined">取消</a-button>
-        <a-button v-if="confirmation === 'reset'" size="small" danger :loading="action === 'reset'" @click="apply('reset')">确认恢复</a-button>
-        <a-button v-else size="small" danger @click="emit('close')">舍弃修改</a-button>
-      </div>
     </section>
     <template #footer>
       <a-button :disabled="Boolean(action)" @click="close">关闭</a-button>
-      <a-button v-if="editing.customized" :disabled="conflict || Boolean(action || confirmation)" @click="confirmation = 'reset'">恢复默认</a-button>
+      <a-button v-if="editing.customized" :disabled="conflict || Boolean(action || confirmation)" @click="confirmReset">恢复默认</a-button>
       <a-button :loading="action === 'preview'" :disabled="!canSubmit || Boolean(action || confirmation)" @click="apply('preview')">预览</a-button>
       <a-button type="primary" :loading="action === 'save'" :disabled="!canSubmit || !dirty || conflict || Boolean(action || confirmation)" @click="apply('save')">保存</a-button>
     </template>
   </BusinessDrawer>
+  <a-modal :open="Boolean(confirmation)" centered :title="confirmation === 'reset' ? '恢复默认模板？' : '舍弃未保存的修改？'"
+    :ok-text="confirmation === 'reset' ? '恢复默认' : '舍弃修改'" :cancel-text="confirmation === 'reset' ? '取消' : '继续编辑'"
+    :ok-button-props="{ danger: true }" :confirm-loading="action === 'reset'" :cancel-button-props="{ disabled: Boolean(action) }"
+    :mask-closable="false" :keyboard="!action" :closable="!action"
+    @ok="confirmation === 'reset' ? apply('reset') : emit('close')" @cancel="cancelConfirmation">
+    <p>{{ confirmation === 'reset' ? '恢复默认将移除此场景的自定义内容。' : '当前修改尚未保存。' }}</p>
+    <a-alert v-if="error && confirmation === 'reset'" type="error" show-icon :message="error" />
+  </a-modal>
 </template>
 
 <style scoped>
@@ -172,5 +186,4 @@ onUnmounted(() => lifetime.abort())
 .template-current { margin-block-end: 16px; color: var(--console-muted); }
 .template-current p { overflow-wrap: anywhere; }
 .template-preview pre, .template-current pre { margin: 0; font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-.template-confirmation { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-block-start: 16px; color: var(--console-warning); }
 </style>

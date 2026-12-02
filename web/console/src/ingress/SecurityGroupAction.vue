@@ -106,7 +106,7 @@ onUnmounted(() => request.abort())
 </script>
 
 <template>
-  <a-modal :open="true" :title="`${actionLabel}安全组「${group.name}」`" :width="620" :ok-text="`确认${actionLabel}`"
+  <a-modal :open="true" centered :title="`${actionLabel}安全组「${group.name}」`" :width="620" :ok-text="`确认${actionLabel}`" cancel-text="取消"
     :ok-button-props="{ danger: !replacing, disabled: !canSubmit }" :confirm-loading="saving" :closable="!saving"
     :keyboard="!saving" :mask-closable="false" :cancel-button-props="{ disabled: saving }"
     @ok="submit" @cancel="emit('close')">

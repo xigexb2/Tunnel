@@ -20,6 +20,8 @@ const draft = reactive({
   enabled: props.path?.enabled ?? true,
   targets: props.path?.targets.map(newTarget) ?? [newTarget()],
 })
+const initialDraft = JSON.stringify(draft)
+const dirty = computed(() => JSON.stringify(draft) !== initialDraft)
 const providers = computed(() => props.clients.map(device => ({
   label: device.label + (device.online ? '' : '（离线）'), value: device.id,
 })))
@@ -63,7 +65,8 @@ async function save() {
 </script>
 
 <template>
-  <BusinessDrawer :title="path ? '编辑 URL 路径' : '添加 URL 路径'" :width="640" :busy="busy" @close="!busy && emit('close')">
+  <BusinessDrawer modal :title="path ? '编辑 URL 路径' : '添加 URL 路径'" :width="640" :busy="busy" :dirty="dirty"
+    @close="!busy && emit('close')">
     <a-form :id="formId" layout="vertical" class="route-path-form" @submit="save">
       <a-alert v-if="error" type="error" show-icon :message="error" />
       <div class="field-pair">
@@ -104,8 +107,8 @@ async function save() {
         <ASwitch :id="enabledId" v-model:checked="draft.enabled" aria-label="启用路径" :disabled="busy" />
       </div>
     </a-form>
-    <template #footer>
-      <a-button :disabled="busy" @click="emit('close')">取消</a-button>
+    <template #footer="{ requestClose }">
+      <a-button :disabled="busy" @click="requestClose">取消</a-button>
       <a-button type="primary" html-type="submit" :form="formId" :loading="busy">保存路径</a-button>
     </template>
   </BusinessDrawer>

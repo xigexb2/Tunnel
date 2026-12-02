@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
-import { Switch, message } from 'ant-design-vue'
+import { Modal, Switch, message } from 'ant-design-vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { clearProtocolLabel, protocolCatalog, saveProtocolLabel, type ProtocolEntry, type ProtocolLabel } from './protocol-api'
@@ -77,6 +77,18 @@ async function applyLabel(clear = false) {
   }
 }
 
+function confirmRestore() {
+  const entry = editing.value
+  if (!props.canMaintain || !entry?.label_override || saving.value) return
+  Modal.confirm({
+    title: `恢复「${entry.name}」的内置名称？`,
+    content: '保存的自定义显示名称将被移除。',
+    centered: true, autoFocusButton: 'cancel', maskClosable: false,
+    okText: '恢复内置名称', cancelText: '取消', okType: 'danger',
+    onOk: () => editing.value?.id === entry.id ? applyLabel(true) : undefined,
+  })
+}
+
 onMounted(refresh)
 onUnmounted(() => lifetime.abort())
 </script>
@@ -132,7 +144,7 @@ onUnmounted(() => lifetime.abort())
         </a-form-item>
       </a-form>
       <template #footer>
-        <a-button v-if="editing?.label_override" :disabled="saving" @click="applyLabel(true)">恢复内置名称</a-button>
+        <a-button v-if="editing?.label_override" :disabled="saving" @click="confirmRestore">恢复内置名称</a-button>
         <a-button :disabled="saving" @click="editing = undefined">取消</a-button>
         <a-button type="primary" :loading="saving" @click="applyLabel()">保存</a-button>
       </template>

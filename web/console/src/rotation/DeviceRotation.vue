@@ -55,6 +55,12 @@ const revokePassword = ref('')
 const draft = reactive({ enabled: true, lead: undefined as number | undefined, version: 0 })
 type Dialog = { mode: 'policy' } | { mode: 'revoke' } | { mode: 'start'; key: string; generation: number } | { mode: RotationAction; id: string }
 const dialog = ref<Dialog>()
+const dirty = computed(() => {
+  if (dialog.value?.mode === 'revoke') return Boolean(revokePassword.value)
+  if (dialog.value?.mode !== 'policy') return false
+  const policy = info.value?.policy
+  return Boolean(policy && (draft.enabled !== policy.enabled || draft.lead !== policy.renew_before_seconds))
+})
 const title = computed(() => dialog.value?.mode === 'policy' ? '修改客户端自动轮换'
   : dialog.value?.mode === 'cancel' ? '取消轮换？'
     : dialog.value?.mode === 'retry' ? '重试轮换？'
@@ -265,7 +271,8 @@ onUnmounted(() => {
       </business-table>
       <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     </section>
-    <BusinessDrawer v-if="canConfigure && dialog" :title="title" :description="picked?.label" :width="520" :busy="busy"
+    <BusinessDrawer v-if="canConfigure && dialog" :modal="fixedDevice || dialog.mode === 'revoke'"
+      :title="title" :description="picked?.label" :width="520" :busy="busy" :dirty="dirty"
       @close="closeDialog()">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form v-if="dialog?.mode === 'policy'" :model="draft" layout="vertical" @finish="submit">
@@ -283,14 +290,15 @@ onUnmounted(() => {
         </a-form-item>
       </a-form>
       <p v-else>服务端将确认当前代次和操作期限后开始重试。</p>
-      <template #footer>
-        <a-button :disabled="busy" @click="closeDialog">取消</a-button>
+      <template #footer="{ requestClose }">
+        <a-button :disabled="busy" @click="requestClose">取消</a-button>
         <a-button type="primary" :danger="dialog.mode === 'revoke'" :disabled="submitDisabled" :loading="busy" @click="submit">
           {{ dialog.mode === 'policy' ? '保存策略' : dialog.mode === 'revoke' ? '吊销客户端' : '确认操作' }}
         </a-button>
       </template>
     </BusinessDrawer>
-    <BusinessDrawer v-if="operation" title="证书轮换详情" :description="picked?.label" :width="620" @close="details = undefined">
+    <BusinessDrawer v-if="operation" :modal="fixedDevice" :dirty="false" title="证书轮换详情"
+      :description="picked?.label" :width="620" @close="details = undefined">
       <template #summary>
         <span class="operation-id">操作 ID <code>{{ operation.id }}</code></span>
       </template>

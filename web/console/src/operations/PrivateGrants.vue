@@ -85,6 +85,7 @@ function revoke(grant: Grant) {
   const path = props.mapping.path
   if (!props.canConfigure || busy.value) return
   Modal.confirm({
+    centered: true, autoFocusButton: 'cancel', maskClosable: false,
     title: `撤销「${nameById.value.get(grant.device) ?? grant.device}」的临时授权？`,
     content: `该设备访问 ${path} 的存量连接将结束。`,
     okText: '撤销授权', okType: 'danger',
@@ -134,7 +135,7 @@ function revoke(grant: Grant) {
       </vxe-column>
     </business-table>
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
-    <a-modal v-if="canConfigure" v-model:open="dialog" title="设置临时授权" :confirm-loading="busy"
+    <a-modal v-if="canConfigure" v-model:open="dialog" centered title="设置临时授权" :confirm-loading="busy"
       :keyboard="!busy" :closable="!busy" :mask-closable="false" :cancel-button-props="{ disabled: busy }" @ok="save">
       <a-alert v-if="error" type="error" :message="error" show-icon />
       <a-form layout="vertical" :model="draft" @finish="save">

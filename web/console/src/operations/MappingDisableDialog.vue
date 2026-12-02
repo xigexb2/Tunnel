@@ -41,7 +41,7 @@ async function submit() {
 </script>
 
 <template>
-  <a-modal :open="true" :title="`停用映射 · ${mapping.label}`" :mask-closable="false" :closable="!busy"
+  <a-modal :open="true" centered :title="`停用映射 · ${mapping.label}`" :mask-closable="false" :closable="!busy"
     :keyboard="!busy" :confirm-loading="busy" :cancel-button-props="{ disabled: busy }"
     ok-text="停用映射" cancel-text="取消" :ok-button-props="{ danger: mode === 'force' }"
     @cancel="emit('close')" @ok="submit">

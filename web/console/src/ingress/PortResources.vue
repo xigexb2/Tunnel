@@ -17,6 +17,7 @@ const busy = ref(false)
 const readyError = ref('')
 const formError = ref('')
 const groupDialog = ref(false)
+const initialGroup = ref('')
 const entriesDialog = ref<'add' | 'move' | null>(null)
 const groupId = ref('')
 const batchGroup = ref('')
@@ -119,6 +120,7 @@ function openGroup(row?: PortGroup) {
     name: row?.name ?? '', enabled: row?.enabled ?? true,
     scope: row?.scope ?? 'global', assignee: row?.assignee ?? '',
   })
+  initialGroup.value = JSON.stringify(draft)
   formError.value = ''
   groupDialog.value = true
 }
@@ -145,8 +147,10 @@ function removeGroup(row: PortGroup) {
   Modal.confirm({
     title: `删除「${row.name}」？`,
     content: '请先移走或删除组内端口。仅空端口组可以删除。',
-    okText: '删除', okType: 'danger',
+    centered: true, autoFocusButton: 'cancel', maskClosable: false,
+    okText: '删除端口组', cancelText: '取消', okType: 'danger',
     onOk: () => run(async () => {
+      if (!canManage.value) return
       await api('/port-resources/groups/' + row.id, 'DELETE')
       if (filterGroup.value === row.id) await refresh(1, pageSize.value, activeFilter.value, '')
       else await refresh()
@@ -219,13 +223,16 @@ function updateSelected(enabled: boolean) {
 }
 
 function removeSelected() {
-  if (!canManage.value) return
+  if (!canManage.value || !selected.value.length) return
+  const ports = [...selected.value]
   Modal.confirm({
-    title: `从端口池删除 ${selected.value.length} 个端口？`,
+    title: `从端口池删除 ${ports.length} 个端口？`,
     content: '请先删除或移走占用这些端口的映射。',
-    okText: '删除', okType: 'danger',
+    centered: true, autoFocusButton: 'cancel', maskClosable: false,
+    okText: '删除端口', cancelText: '取消', okType: 'danger',
     onOk: () => run(async () => {
-      await api('/port-resources/entries', 'DELETE', { ports: selected.value })
+      if (!canManage.value) return
+      await api('/port-resources/entries', 'DELETE', { ports })
       selected.value = []
       await refresh()
       message.success('选中端口已删除')
@@ -316,7 +323,7 @@ function scopeLabel(row: PortGroup) {
     <PortGroupList :rows="resources?.groups ?? []" :busy="busy" :ready="!!resources" :can-manage="canManage"
       :scope-label="scopeLabel" @edit="openGroup" @remove="removeGroup" @refresh="run(() => refresh())" />
     <BusinessDrawer :open="canManage && groupDialog" :title="groupId ? '编辑端口组' : '新建端口组'"
-      :busy="busy" @close="groupDialog = false">
+      :busy="busy" :dirty="JSON.stringify(draft) !== initialGroup" @close="groupDialog = false">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" :model="draft" :disabled="busy" @finish="saveGroup">
         <a-form-item label="组名" name="name"><a-input v-model:value="draft.name" maxlength="40" /></a-form-item>
@@ -330,14 +337,14 @@ function scopeLabel(row: PortGroup) {
           <a-select v-model:value="draft.enabled" :options="[{ value: true, label: '启用' }, { value: false, label: '停用' }]" />
         </a-form-item>
       </a-form>
-      <template #footer>
-        <a-button :disabled="busy" @click="groupDialog = false">取消</a-button>
+      <template #footer="{ requestClose }">
+        <a-button :disabled="busy" @click="requestClose">取消</a-button>
         <a-button type="primary" :loading="busy" @click="saveGroup">保存</a-button>
       </template>
     </BusinessDrawer>
     <BusinessDrawer :open="canManage && entriesDialog !== null"
       :title="entriesDialog === 'add' ? '添加端口' : `移动 ${selected.length} 个端口`"
-      :busy="busy" @close="entriesDialog = null">
+      :busy="busy" :dirty="Boolean(batchText || batchGroup)" @close="entriesDialog = null">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" :model="{ batchText, batchGroup }" :disabled="busy" @finish="saveBatch">
         <a-form-item v-if="entriesDialog === 'add'" label="端口或端口范围" name="batchText" :extra="portHelp || undefined">
@@ -347,8 +354,8 @@ function scopeLabel(row: PortGroup) {
           <a-select v-model:value="batchGroup" :options="groupOptions" show-search option-filter-prop="label" />
         </a-form-item>
       </a-form>
-      <template #footer>
-        <a-button :disabled="busy" @click="entriesDialog = null">取消</a-button>
+      <template #footer="{ requestClose }">
+        <a-button :disabled="busy" @click="requestClose">取消</a-button>
         <a-button type="primary" :loading="busy" @click="saveBatch">保存</a-button>
       </template>
     </BusinessDrawer>

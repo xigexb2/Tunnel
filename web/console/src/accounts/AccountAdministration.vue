@@ -105,7 +105,8 @@ async function save() {
     </template></vxe-column>
   </business-table>
   <ListPagination :page="page" :page-size="pageSize" :total="total" :disabled="refreshing" @change="setPage" />
-  <BusinessDrawer v-if="editing" :title="editing.username" description="账号管理" :busy="busy" @close="close">
+  <BusinessDrawer v-if="editing" :title="editing.username" description="账号管理" :busy="busy"
+    :dirty="Boolean(changed || form.password)" @close="close">
     <template #summary>
       <a-descriptions :column="1" size="small">
         <a-descriptions-item label="当前角色">{{ roleLabel(editing.role) }}</a-descriptions-item>
@@ -136,9 +137,9 @@ async function save() {
         <a-input-password id="account-editor-password" v-model:value="form.password" autocomplete="current-password" :disabled="busy" />
       </a-form-item>
     </a-form>
-    <template #footer>
+    <template #footer="{ requestClose }">
       <a-space wrap>
-        <a-button :disabled="busy" @click="close">取消</a-button>
+        <a-button :disabled="busy" @click="requestClose">取消</a-button>
         <a-button type="primary" :loading="busy" :disabled="!changed || conflict" @click="save">保存账号设置</a-button>
       </a-space>
     </template>

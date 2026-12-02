@@ -192,7 +192,8 @@ onUnmounted(() => lifecycle.abort())
       </business-table>
       <ListPagination :page="rolePage" :page-size="rolePageSize" :total="roleTotal" @change="setRolePage" />
     </div>
-    <BusinessDrawer v-if="current" :title="platformRoleLabels[current.role]" description="角色权限" :width="880" :busy="busy" @close="closeRole">
+    <BusinessDrawer v-if="current" :title="platformRoleLabels[current.role]" description="角色权限" :width="880" :busy="busy"
+      :dirty="false" @close="closeRole">
       <template #summary>
         <a-descriptions :column="1" size="small">
           <a-descriptions-item label="已授权项">{{ current.grants.length }}</a-descriptions-item>
