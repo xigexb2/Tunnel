@@ -14,6 +14,3 @@ control: "0.0.0.0:9651"
 relay: "0.0.0.0:9652"
 gateway: "0.0.0.0:9653"
 device_key_listen: "0.0.0.0:9654"
-# 需要原生 TCP/UDP 映射时，取消以下两行的注释并填写允许的端口范围。
-# native_bind: 0.0.0.0
-# native_ports: "9655-9659"

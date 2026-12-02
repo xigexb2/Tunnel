@@ -57,7 +57,7 @@ pub(super) async fn run(
         public_trusted_proxy_ip,
         native_trusted_proxy_ip,
         native_bind,
-        native_ports,
+        ssh_gateway_listen,
         native_max_ports_per_provider,
         admin: admin_addr,
         admin_secure_cookie,
@@ -92,6 +92,7 @@ pub(super) async fn run(
         ("HTTPS 透传", https_proxy),
         ("HTTP CONNECT", tcpmux_proxy),
         ("HTTPS 终止", https_terminate),
+        ("SSH 网关", ssh_gateway_listen),
     ]);
     endpoints.extend(hooks.reserved_endpoints());
     endpoints.extend(device_web.reserved_endpoints());
@@ -202,7 +203,6 @@ pub(super) async fn run(
         .store(p2p.enabled(), std::sync::atomic::Ordering::Relaxed);
     let native = ingress::native_ingress(
         native_bind,
-        native_ports,
         &reserved_ports,
         native_max_ports_per_provider,
         hooks.clone(),

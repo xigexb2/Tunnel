@@ -20,11 +20,6 @@ impl PoolEntry {
     }
 }
 
-pub(crate) struct PortAccess {
-    pub(crate) permit: Option<(PortScope, String, bool)>,
-    pub(crate) required: bool,
-}
-
 pub(crate) fn port_number(value: i64) -> sqlx::Result<u16> {
     u16::try_from(value).map_err(|_| sqlx::Error::Protocol("端口值超出范围".into()))
 }

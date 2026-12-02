@@ -4,7 +4,6 @@ use crate::{DatabaseArgs, metrics};
 use clap::Args;
 use std::{
     net::{IpAddr, SocketAddr},
-    ops::RangeInclusive,
     path::PathBuf,
 };
 use tunnel_session as state;
@@ -19,7 +18,7 @@ mod relay_args;
 pub(crate) mod signal;
 pub(crate) use gateway_ha::Readiness as GatewayReadiness;
 mod supervisor;
-use ingress::{DeviceWebArgs, parse_native_ports};
+use ingress::DeviceWebArgs;
 pub(crate) use supervisor::supervise;
 
 #[derive(Args, Clone)]
@@ -105,14 +104,14 @@ pub(crate) struct RunArgs {
     /// 原生 TCP 端口信任的上游代理 IP，可重复指定。
     #[arg(long)]
     native_trusted_proxy_ip: Vec<IpAddr>,
-    /// 启用原生业务端口并指定监听地址
-    #[arg(long)]
-    native_bind: Option<IpAddr>,
-    /// 允许原生业务监听的端口，支持以逗号分隔多个端口或范围
-    #[arg(long, requires = "native_bind", value_delimiter = ',', value_parser = parse_native_ports)]
-    native_ports: Vec<RangeInclusive<u16>>,
+    /// 原生业务端口监听地址
+    #[arg(long, default_value = "0.0.0.0")]
+    native_bind: IpAddr,
+    /// 同机独立 SSH 网关的认证入口，用于排除原生资源端口冲突
+    #[arg(long, env = "TUNNEL_SSH_GATEWAY_LISTEN")]
+    ssh_gateway_listen: Option<SocketAddr>,
     /// 单个提供端可同时启用的原生端口映射数，0 表示不设设备级上限
-    #[arg(long, requires = "native_bind")]
+    #[arg(long)]
     native_max_ports_per_provider: Option<usize>,
     /// 管理台和管理 API 的 HTTP 监听地址
     #[arg(long, default_value = "127.0.0.1:8443")]

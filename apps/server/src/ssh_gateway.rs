@@ -35,7 +35,11 @@ const MAX_SESSION_FLOWS: usize = 32;
 #[derive(Args)]
 pub(crate) struct SshGatewayArgs {
     /// SSH 认证入口地址
-    #[arg(long, default_value = "127.0.0.1:7022")]
+    #[arg(
+        long,
+        env = "TUNNEL_SSH_GATEWAY_LISTEN",
+        default_value = "127.0.0.1:7022"
+    )]
     listen: SocketAddr,
     /// 本地主机私钥和用户授权配置，默认读取当前目录的 ssh-gateway.yml。
     #[arg(long, conflicts_with = "managed_host_key")]

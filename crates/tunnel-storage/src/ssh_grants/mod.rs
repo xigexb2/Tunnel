@@ -33,11 +33,10 @@ const LIST: &str = "SELECT k.owner,k.public_key,k.revision,g.port
 const ACTIVE: &str = "SELECT k.owner,k.public_key,k.revision,g.port FROM ssh_gateway_identities k
     JOIN accounts a ON a.username=k.owner JOIN ssh_gateway_ports g ON g.owner=k.owner
     LEFT JOIN account_access_state s ON s.owner=a.username
-    CROSS JOIN ingress_port_policy q LEFT JOIN ingress_port_pool p ON p.port=g.port
-    LEFT JOIN ingress_port_groups b ON b.id=p.group_id
-    WHERE q.id=1 AND a.role IN ('admin','maintainer','operator') AND a.must_change=0 AND COALESCE(s.enabled,1)=1
-    AND ((p.port IS NULL AND q.pool_required=0) OR (p.enabled=1 AND b.enabled=1
-        AND (b.scope='global' OR (b.scope='account' AND b.assignee=k.owner))))
+    JOIN ingress_port_pool p ON p.port=g.port
+    JOIN ingress_port_groups b ON b.id=p.group_id
+    WHERE a.role IN ('admin','maintainer','operator') AND a.must_change=0 AND COALESCE(s.enabled,1)=1
+    AND p.enabled=1 AND b.enabled=1 AND (b.scope='global' OR (b.scope='account' AND b.assignee=k.owner))
     ORDER BY k.owner,g.port LIMIT 4097";
 
 #[derive(Serialize)]
@@ -60,6 +59,7 @@ pub enum SshIdentityChange {
     Applied(SshIdentity),
     Conflict,
     Ineligible,
+    PortDenied,
 }
 
 /// 规范化 OpenSSH 公钥文本，注释不参与身份比较。
@@ -170,6 +170,19 @@ impl Database {
                 "SSH 网关授权数量超限"
             );
             for port in &ports {
+                let registered: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(
+                    "SELECT p.port FROM ingress_port_pool p
+                        JOIN ingress_port_groups b ON b.id=p.group_id
+                        WHERE p.port=? AND p.enabled=1 AND b.enabled=1
+                        AND (b.scope='global' OR (b.scope='account' AND b.assignee=?))",
+                )))
+                .bind(i64::from(*port))
+                .bind(owner)
+                .fetch_optional(&mut *connection)
+                .await?;
+                if registered.is_none() {
+                    return Ok(SshIdentityChange::PortDenied);
+                }
                 let result = sqlx::query(sqlx::AssertSqlSafe(
                     self.sql("INSERT INTO ssh_gateway_ports(port,owner) VALUES(?,?)"),
                 ))

@@ -21,7 +21,6 @@ pub(super) mod security;
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/port-resources", get(list_ports))
-        .route("/api/v1/port-resources/required", put(pool_required))
         .route("/api/v1/port-resources/groups", post(create_port_group))
         .route(
             "/api/v1/port-resources/groups/{id}",
@@ -55,6 +54,19 @@ fn allowed_ranges(native: &NativeIngress) -> Vec<(u16, u16)> {
         .unwrap_or_default()
 }
 
+fn validate_port_resources(native: &NativeIngress, ports: &[u16]) -> Result<(), ApiError> {
+    let config = native
+        .config()
+        .ok_or(ApiError(StatusCode::CONFLICT, "服务端未开启原生端口入口"))?;
+    if !ports.iter().all(|port| config.allows_port(*port)) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "端口须为 1–65535 且避开服务端专用入口端口",
+        ));
+    }
+    Ok(())
+}
+
 async fn list_ports(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
@@ -62,41 +74,16 @@ async fn list_ports(
 ) -> Api {
     auth(&state, &headers, Permission::Accounts).await?;
     let _guard = state.mapping_gate.read().await;
-    let (groups, entries, required, providers) = tokio::try_join!(
+    let (groups, entries, providers) = tokio::try_join!(
         state.db.port_groups(),
         state.db.port_pool_entries(),
-        state.db.port_pool_required(),
         state.db.port_providers(),
     )
     .map_err(failure)?;
     Ok(Json(json!({
-        "groups": groups, "entries": entries, "required": required, "providers": providers,
+        "groups": groups, "entries": entries, "required": true, "providers": providers,
         "allowed_ranges": allowed_ranges(&native),
     })))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RequiredInput {
-    required: bool,
-}
-
-async fn pool_required(
-    AppState(state): AppState<Arc<State>>,
-    Extension(native): Extension<Arc<NativeIngress>>,
-    headers: HeaderMap,
-    Json(input): Json<RequiredInput>,
-) -> Api {
-    write_guard(&headers)?;
-    auth(&state, &headers, Permission::Accounts).await?;
-    let _guard = state.mapping_gate.write().await;
-    state
-        .db
-        .set_port_pool_required(input.required)
-        .await
-        .map_err(failure)?;
-    native.reconcile_ports(&state).await.map_err(failure)?;
-    Ok(Json(json!({ "required": input.required })))
 }
 
 async fn create_port_group(
@@ -182,15 +169,7 @@ async fn add_ports(
 ) -> Api {
     write_guard(&headers)?;
     auth(&state, &headers, Permission::Accounts).await?;
-    let config = native
-        .config()
-        .ok_or(ApiError(StatusCode::CONFLICT, "服务端未开启原生端口入口"))?;
-    if !input.ports.iter().all(|port| config.allows_port(*port)) {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "部分端口不在服务端允许范围内",
-        ));
-    }
+    validate_port_resources(&native, &input.ports)?;
     let _guard = state.mapping_gate.write().await;
     state
         .db
@@ -209,6 +188,9 @@ async fn update_ports(
 ) -> Api {
     write_guard(&headers)?;
     auth(&state, &headers, Permission::Accounts).await?;
+    if input.enabled == Some(true) {
+        validate_port_resources(&native, &input.ports)?;
+    }
     let _guard = state.mapping_gate.write().await;
     state
         .db
@@ -271,8 +253,7 @@ async fn available_ports(
         None => Vec::new(),
     };
     if query.include_policy {
-        let required = state.db.port_pool_required().await.map_err(failure)?;
-        return Ok(Json(json!({ "ports": ports, "required": required })));
+        return Ok(Json(json!({ "ports": ports, "required": true })));
     }
     Ok(Json(json!(ports)))
 }

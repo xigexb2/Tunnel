@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State as AppState},
     http::{HeaderMap, StatusCode},
     routing::{get, put},
@@ -11,6 +11,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 use tunnel_authorization::Permission;
+use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_storage::ssh_grants::{SshIdentityChange, SshIdentityInput};
 use uuid::Uuid;
@@ -39,6 +40,7 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
 
 async fn set(
     AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     headers: HeaderMap,
     Path(owner): Path<String>,
     Json(input): Json<SshIdentityInput>,
@@ -46,6 +48,16 @@ async fn set(
     write_guard(&headers)?;
     let actor = auth(&state, &headers, Permission::Accounts).await?;
     validate_owner(&owner)?;
+    let _guard = state.mapping_gate.write().await;
+    if !native
+        .config()
+        .is_some_and(|config| input.ports.iter().all(|port| config.allows_port(*port)))
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "反向 TCP 端口与服务端专用入口冲突或超出范围",
+        ));
+    }
     match state
         .db
         .set_ssh_gateway_identity(&owner, input)
@@ -62,6 +74,10 @@ async fn set(
         SshIdentityChange::Ineligible => Err(ApiError(
             StatusCode::BAD_REQUEST,
             "SSH 归属账号须有配置权限并完成首次密码修改",
+        )),
+        SshIdentityChange::PortDenied => Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "反向 TCP 端口未登记或未获授权",
         )),
     }
 }

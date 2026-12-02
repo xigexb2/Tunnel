@@ -9,15 +9,11 @@ pub(super) fn register(document: &mut Value) {
         json!({"type":"array","items":port,"minItems":1,"maxItems":2048,"uniqueItems":true});
     let flag = |field: &str| object(&[field], json!({(field):{"type":"boolean"}}));
     let count = object(&["count"], json!({"count":{"type":"integer","minimum":0}}));
-    let required = flag("required");
     let group = [path_uuid("id")];
 
     let paths = &mut document["paths"];
     paths["/port-resources"] = json!({
         "get":Access::AdminRead.operation("portResources","读取端口池及授权范围",&[],None,reference("PortResources"))
-    });
-    paths["/port-resources/required"] = json!({
-        "put":Access::AdminWrite.operation("setPortPoolRequired","设置是否强制通过端口池授权",&[],Some(required.clone()),required)
     });
     paths["/port-resources/groups"] = json!({
         "post":Access::AdminWrite.operation("createPortGroup","创建端口授权组",&[],Some(reference("PortGroupInput")),reference("PortGroup"))

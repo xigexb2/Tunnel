@@ -56,15 +56,14 @@ pub(super) async fn list(
     // 映射及端口池写入共用此锁，避免总数、页面与占用状态来自不同变更
     let _guard = state.mapping_gate.read().await;
     let db = &state.db;
-    let (groups, (page, total, entries), required, providers) = tokio::try_join!(
+    let (groups, (page, total, entries), providers) = tokio::try_join!(
         db.port_groups(),
         db.port_pool_page(page, page_size, filter),
-        db.port_pool_required(),
         db.port_providers(),
     )
     .map_err(failure)?;
     Ok(Json(json!({
-        "groups": groups, "entries": entries, "required": required, "providers": providers,
+        "groups": groups, "entries": entries, "required": true, "providers": providers,
         "allowed_ranges": allowed_ranges(&native),
         "page": page, "page_size": page_size, "total": total,
     })))

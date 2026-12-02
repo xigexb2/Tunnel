@@ -15,18 +15,20 @@
 | `managed_pki_seed` | 首次安装用的 `root.pem`、`issuer.pem` 和 `issuer.key` 所在目录。 |
 | `admin_password_file` | 初始管理员密码文件。服务端只在初始化管理员时读取。 |
 | `admin` | 管理台与管理 API 的 HTTP 监听。默认 `127.0.0.1:8443`，可设为本机接口 IP 或 `0.0.0.0`。经 HTTPS 反代时启用 `admin_secure_cookie`。 |
-| `admin_trusted_proxies` | 管理 API 信任的反向代理 IP 或 CIDR 列表，默认为空。也可重复使用 `--admin-trusted-proxies`，或在 `XIGEXB_ADMIN_TRUSTED_PROXIES` 中用逗号分隔。 |
+| `admin_trusted_proxies` | 管理 API 信任的反向代理 IP 或 CIDR 列表，默认为空。也可重复使用 `--admin-trusted-proxies`，或在 `TUNNEL_ADMIN_TRUSTED_PROXIES` 中用逗号分隔。 |
 | `gateway` | 访问端业务入口，默认 `127.0.0.1:8989`。 |
 | `control` | 设备控制入口，默认 `127.0.0.1:8990`。 |
 | `relay` | 提供端 WSS 工作中继入口，默认 `127.0.0.1:8991`。 |
 | `device_key_listen` | 客户端使用设备 key 请求证书的独立 TLS 入口。 |
-| `native_bind`、`native_ports` | 按需启用原生 TCP/UDP 映射并限定可绑定的端口，默认关闭。 |
 | `http_proxy`、`https_proxy`、`https_terminate`、`tcpmux_proxy` | 按需启用 HTTP 域名路由、HTTPS 透传、HTTPS 终止、HTTP CONNECT 监听。 |
+| `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。 |
 | `web` | 管理台静态资源目录，默认 `web/console/dist`。 |
+
+部署模板通过 `TUNNEL_ADMIN_PASSWORD` 环境变量设置初始管理员密码。若另行配置了 `admin_password_file`，服务端优先读取文件。管理员初始化完成后，后续启动可省略该变量。
 
 表中端口是程序默认值。部署模板将 `gateway`、`control` 和 `relay` 绑定到 `0.0.0.0`。经 Nginx 的 HTTPS 入口访问管理台时，将 `admin_secure_cookie` 设置为 `true`。 [Nginx 示例](../../deploy/nginx-console.conf)
 
-新装实例的端口组和端口池为空。需要添加端口时，先配置服务端允许的端口范围，再在管理台创建端口组并向该组添加端口。删除端口组前，须将组内端口移至其他组或从端口池删除。
+新装实例的端口组和端口池为空。在「资源 → 端口资源」创建端口组并登记 `1–65535` 范围内的外部端口后，才能创建使用该端口的原生 TCP 或 UDP 映射。服务端自身的监听端口按端口号保留，TCP 和 UDP 均不可用于穿透。TCP 和 UDP 可分别使用同一业务端口号。服务端在映射启用并生效后按需监听，实际绑定受宿主机端口占用和操作系统权限约束。删除端口组前，须将组内端口移至其他组或从端口池删除。
 
 直连管理接口时，服务端使用 TCP 对端地址。经 Nginx 访问时，在 `admin_trusted_proxies` 填入 Tunnel 实际收到的反代连接源 IP。Nginx 作为公网入口时，用其观测到的客户端 IP 覆盖 `X-Forwarded-For`。多级反代从公网入口开始建立转发链，后续反代依次追加其对端地址。服务端从右向左跳过已配置的代理地址，采用第一个非代理地址。
 

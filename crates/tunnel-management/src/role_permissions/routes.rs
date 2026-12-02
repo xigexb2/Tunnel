@@ -130,7 +130,6 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "public-routes/{id}/security-group" => Any(&["public.manage"]),
         "port-resources/available" => Any(&["page.ports", "mappings.create", "mappings.edit"]),
         "port-resources"
-        | "port-resources/required"
         | "port-resources/groups"
         | "port-resources/groups/{id}"
         | "port-resources/entries" => match read {

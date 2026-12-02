@@ -151,22 +151,6 @@ function removeGroup(row: PortGroup) {
   })
 }
 
-function changeRequired() {
-  if (!canManage.value) return
-  const required = !resources.value?.required
-  Modal.confirm({
-    title: required ? '启用端口池约束？' : '允许使用池外端口？',
-    content: required
-      ? '池外映射会停止监听，已有会话将断开。'
-      : '可使用服务端白名单内的池外端口，端口池内的分组限制仍然生效。',
-    onOk: () => run(async () => {
-      await api('/port-resources/required', 'PUT', { required })
-      await refresh()
-      message.success('端口池策略已更新')
-    }),
-  })
-}
-
 function selectPort(port: number, checked: boolean) {
   if (checked && selected.value.length === maxBatchPorts) {
     message.warning(`每次最多操作 ${maxBatchPorts} 个端口`)
@@ -260,11 +244,8 @@ function scopeLabel(row: PortGroup) {
       <div class="resource-toolbar">
         <h2>端口池</h2>
         <a-space wrap>
-          <a-tag v-if="resources" :color="resources.required ? 'blue' : 'default'">
-            {{ resources.required ? '仅允许池内端口' : '允许使用池外端口' }}
-          </a-tag>
+          <a-tag v-if="resources" color="blue">映射需使用已登记端口</a-tag>
           <a-button :loading="busy" @click="run(() => refresh())">刷新</a-button>
-          <a-button v-if="canManage" :disabled="busy || !resources" @click="changeRequired">调整约束</a-button>
           <a-button v-if="canManage" type="primary" :disabled="busy || !resources || !nativeEnabled || !groupOptions.length" @click="openBatch('add')">添加端口</a-button>
         </a-space>
       </div>

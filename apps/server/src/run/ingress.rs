@@ -171,56 +171,38 @@ pub(super) fn reserve_http3_port(
     Ok(())
 }
 
-pub(super) fn parse_native_ports(value: &str) -> Result<RangeInclusive<u16>> {
-    let (first, last) = value.split_once('-').unwrap_or((value, value));
-    let first: u16 = first.parse().context("起始端口无效")?;
-    let last: u16 = last.parse().context("结束端口无效")?;
-    ensure!(first > 0 && first <= last, "端口范围必须位于 1-65535");
-    Ok(first..=last)
-}
-
 pub(super) fn native_ingress(
-    address: Option<IpAddr>,
-    ports: Vec<RangeInclusive<u16>>,
+    address: IpAddr,
     reserved: &[u16],
     max_ports_per_provider: Option<usize>,
     hooks: gateway::ServerHooks,
     proxies: gateway::TrustedProxyPeers,
 ) -> Arc<gateway::NativeIngress> {
-    let config = address.map(|ip| gateway::NativeConfig {
-        ip,
-        ports: native_port_ranges(ports, reserved),
+    let config = gateway::NativeConfig {
+        ip: address,
+        ports: native_port_ranges(reserved),
         max_ports_per_provider: max_ports_per_provider.unwrap_or(0),
-    });
+    };
     Arc::new(
-        gateway::NativeIngress::new(config)
+        gateway::NativeIngress::new(Some(config))
             .with_server_hooks(hooks)
             .with_trusted_proxies(proxies),
     )
 }
 
-fn native_port_ranges(
-    mut configured: Vec<RangeInclusive<u16>>,
-    reserved: &[u16],
-) -> Vec<RangeInclusive<u16>> {
-    if configured.is_empty() {
-        configured.push(1024..=u16::MAX);
+fn native_port_ranges(reserved: &[u16]) -> Vec<RangeInclusive<u16>> {
+    // 按已排序的专用端口切分区间，避免在启动时展开整张端口表。
+    let mut allowed = Vec::with_capacity(reserved.len() + 1);
+    let mut start = 1_u32;
+    for &port in reserved {
+        let port = u32::from(port);
+        if start < port {
+            allowed.push(start as u16..=(port - 1) as u16);
+        }
+        start = port + 1;
     }
-    // 从原生端口白名单移除全部专用入口，避免后续映射占用其他角色的端口。
-    let mut allowed = Vec::new();
-    for range in configured {
-        let mut start = u32::from(*range.start());
-        let end = u32::from(*range.end());
-        for port in reserved.iter().copied().filter(|port| range.contains(port)) {
-            let port = u32::from(port);
-            if start < port {
-                allowed.push(start as u16..=(port - 1) as u16);
-            }
-            start = port + 1;
-        }
-        if start <= end {
-            allowed.push(start as u16..=end as u16);
-        }
+    if start <= u32::from(u16::MAX) {
+        allowed.push(start as u16..=u16::MAX);
     }
     allowed
 }

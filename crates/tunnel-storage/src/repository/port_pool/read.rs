@@ -1,6 +1,6 @@
 //! 三种驱动使用各自的类型读取端口池、占用和授权。
 
-use super::{PoolEntry, PortAccess, port_number};
+use super::{PoolEntry, port_number};
 use crate::{Backend, Database, PortPoolEntry, PortScope, repository::Repository};
 use anyhow::{Result, ensure};
 use sqlx::Row;
@@ -45,11 +45,9 @@ impl PortPoolFilter<'_> {
             && matches!(self.occupation, "" | "tcp" | "udp" | "free")
     }
 }
-const ACCESS: &str = "SELECT q.pool_required,p.enabled AS port_enabled,g.enabled AS group_enabled,g.scope,g.assignee \
-    FROM ingress_port_policy q LEFT JOIN ingress_port_pool p ON p.port=? \
-    LEFT JOIN ingress_port_groups g ON p.group_id=g.id WHERE q.id=1";
+const ACCESS: &str = "SELECT p.enabled AS port_enabled,g.enabled AS group_enabled,g.scope,g.assignee \
+    FROM ingress_port_pool p JOIN ingress_port_groups g ON p.group_id=g.id WHERE p.port=?";
 const OCCUPATION: &str = "SELECT port,kind FROM native_port_claims LIMIT 131071";
-const REQUIRED: &str = "SELECT pool_required FROM ingress_port_policy WHERE id=1";
 const PROVIDERS: &str = "SELECT d.id,o.owner,d.label FROM clients d JOIN client_owners o ON d.id=o.client_id \
     WHERE d.role='provider' ORDER BY o.owner,d.id LIMIT 1000";
 const PROVIDER_EXISTS: &str = "SELECT o.client_id FROM clients d JOIN client_owners o ON o.client_id=d.id \
@@ -170,52 +168,25 @@ impl Database {
         })
     }
 
-    pub async fn port_pool_required(&self) -> Result<bool> {
-        let required: i64 = match &self.repository {
-            Repository::Sqlite(repository) => {
-                sqlx::query_scalar(REQUIRED)
-                    .fetch_one(&repository.read)
-                    .await?
-            }
-            Repository::Postgres(repository) => {
-                sqlx::query_scalar(REQUIRED)
-                    .fetch_one(&repository.pool)
-                    .await?
-            }
-            Repository::Mysql(repository) => {
-                sqlx::query_scalar(REQUIRED)
-                    .fetch_one(&repository.pool)
-                    .await?
-            }
-        };
-        Ok(required != 0)
-    }
-
-    pub(crate) async fn port_access(&self, port: u16) -> Result<PortAccess> {
+    pub(crate) async fn port_access(&self, port: u16) -> Result<Option<(PortScope, String, bool)>> {
         let database = self;
         let statement = self.sql(ACCESS);
         read_driver!(database, pool, text, {
             let row = sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(i64::from(port))
-                .fetch_one(pool)
+                .fetch_optional(pool)
                 .await?;
-            let permit =
-                if let Some(port_enabled) = row.try_get::<Option<i64>, _>("port_enabled")? {
-                    Some((
-                        PortScope::parse(&text!(row, "scope"))?,
-                        text!(row, "assignee"),
-                        port_enabled != 0 && row.try_get::<i64, _>("group_enabled")? != 0,
-                    ))
-                } else {
-                    None
-                };
-            Ok(PortAccess {
-                permit,
-                required: row.try_get::<i64, _>("pool_required")? != 0,
+            row.map(|row| {
+                Ok((
+                    PortScope::parse(&text!(row, "scope"))?,
+                    text!(row, "assignee"),
+                    row.try_get::<i64, _>("port_enabled")? != 0
+                        && row.try_get::<i64, _>("group_enabled")? != 0,
+                ))
             })
+            .transpose()
         })
     }
-
     /// 返回筛选后的总数与本页记录，调用方持有映射读锁。
     pub async fn port_pool_page(
         &self,

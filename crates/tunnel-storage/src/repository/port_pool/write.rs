@@ -5,8 +5,7 @@ use crate::{Database, repository::Repository, write_queue::Lane};
 use anyhow::{Result, ensure};
 use std::collections::BTreeSet;
 
-const POLICY: &str = "UPDATE ingress_port_policy SET pool_required=? WHERE id=1";
-const SEED_POLICY: &str = "INSERT INTO ingress_port_policy(id,pool_required) SELECT 1,0 \
+const SEED_POLICY: &str = "INSERT INTO ingress_port_policy(id,pool_required) SELECT 1,1 \
     WHERE NOT EXISTS(SELECT 1 FROM ingress_port_policy WHERE id=1)";
 const GROUP: &str = "SELECT enabled FROM ingress_port_groups WHERE id=?";
 const LOCK_GROUP: &str = "SELECT enabled FROM ingress_port_groups WHERE id=? FOR UPDATE";
@@ -61,24 +60,6 @@ impl Database {
             _external,
             async {
                 sqlx::query(SEED_POLICY).execute(transaction).await?;
-                Ok(())
-            }
-            .await
-        )
-    }
-
-    pub async fn set_port_pool_required(&self, required: bool) -> Result<()> {
-        let database = self;
-        let statement = self.sql(POLICY);
-        native_transaction!(
-            database,
-            transaction,
-            _external,
-            async {
-                sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                    .bind(i64::from(required))
-                    .execute(transaction)
-                    .await?;
                 Ok(())
             }
             .await

@@ -181,8 +181,7 @@ impl Database {
         let Some(port) = mapping.port else {
             return Ok(true);
         };
-        let access = self.port_access(port).await?;
-        Ok(match access.permit {
+        Ok(match self.port_access(port).await? {
             Some((scope, assignee, enabled)) => {
                 enabled
                     && scope.allows(&assignee, owner, &mapping.provider)
@@ -190,7 +189,7 @@ impl Database {
                         .iter()
                         .all(|backend| scope.allows(&assignee, owner, &backend.provider))
             }
-            None => !access.required,
+            None => false,
         })
     }
 }

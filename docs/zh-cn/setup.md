@@ -11,7 +11,7 @@
 
 ## 首次启动服务端
 
-按模板配置网关地址和数据库。将部署方的有效自签名根 CA 存为 `bootstrap-ca/root.pem`，将相符的 PKCS #8 根私钥存为 `bootstrap-ca/root.key`，并在 Linux 上将私钥权限设为 `0600`。这个根 CA 需要允许签发至少一层中间 CA。设置 `managed_root_ca` 指向该目录，`admin_password_file` 指向含 12–256 字节初始密码的文件。
+按模板配置网关地址和数据库。将部署方的有效自签名根 CA 存为 `bootstrap-ca/root.pem`，将相符的 PKCS #8 根私钥存为 `bootstrap-ca/root.key`，并在 Linux 上将私钥权限设为 `0600`。这个根 CA 需要允许签发至少一层中间 CA。设置 `managed_root_ca` 指向该目录，并在启动服务端或运行 Compose 的 shell 中设置 `TUNNEL_ADMIN_PASSWORD` 环境变量，值为 12–256 字节的初始密码。管理员初始化完成后，后续启动可省略该变量。
 
 首次启动自动初始化表结构和管理员，并签发在线中间 CA。服务端将公开根证书、中间 CA 证书和中间 CA 私钥保存到 `data/`。首次启动结束后即可卸载根私钥。使用 MySQL 或 PostgreSQL 时，先创建专用数据库并配置可建表的账号。
 
@@ -32,3 +32,5 @@ server init-pki --offline-root ./offline-root --pki ./pki
 3. 执行 `client --config ./client.yml run` 或 `docker compose up -d client`，并在设备列表确认上线。客户端会在本机生成正式私钥，申请证书，然后连接控制入口。
 
 迁移时，在新机器配置同一设备的 key、服务端 CA 和连接地址，使用新的本机身份目录启动。新客户端使用原设备 ID，已有映射继续关联该设备。 [客户端配置模板](../../deploy/client.yml) · [使用示例](examples.md)
+
+创建原生 TCP 或 UDP 映射前，先在「资源 → 端口资源」登记外部端口。可登记的范围为 `1–65535`，服务端自身的监听端口除外。同一业务端口号可分别用于 TCP 和 UDP。 [原生端口映射示例](examples.md#通过-tcp-端口访问内网-ssh)

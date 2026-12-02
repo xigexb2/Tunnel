@@ -6,12 +6,7 @@ Start the server and enroll a provider. For private services and virtual network
 
 ## Reach an internal SSH server over TCP
 
-1. Add the following settings to the gateway's `server.yml` and restart it. Use the address that should accept connections.
-
-   ```yaml
-   native_bind: 0.0.0.0
-   native_ports: "16022"
-   ```
+1. Under **Resources → Port Resources** (资源 → 端口资源), create a port group and add `16022` to it.
 
 2. Under **Mappings** (穿透映射), create and enable a TCP mapping. Select the native-port ingress, enter external port `16022`, select the device running SSH, and set target `127.0.0.1:22`.
 3. Once the mapping takes effect, connect from an allowed host. Use an account on the target SSH server.
@@ -20,7 +15,7 @@ Start the server and enroll a provider. For private services and virtual network
    ssh -p 16022 user@tunnel.example.com
    ```
 
-UDP uses the same native-port ingress. Select UDP in the mapping and allow the corresponding UDP port through the firewall.
+To publish a UDP service, register its external port, create a UDP mapping, and allow the corresponding UDP port through the firewall. A port number used by a TCP mapping can also be used by a UDP mapping.
 
 ## Publish an internal HTTP service on a domain
 

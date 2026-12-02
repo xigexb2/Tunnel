@@ -11,7 +11,7 @@ To produce the binaries yourself, see [Build from source](build.md).
 
 ## Start the server for the first time
 
-Set the gateway address and database configuration. Store the deployment's valid self-signed root certificate in `bootstrap-ca/root.pem` and its matching PKCS #8 private key in `bootstrap-ca/root.key`. Protect the key with permission mode `0600` on Linux. The root CA must allow at least one level of intermediate CAs. Point `managed_root_ca` to this directory and `admin_password_file` to a file containing a 12–256 byte initial password.
+Set the gateway address and database configuration. Store the deployment's valid self-signed root certificate in `bootstrap-ca/root.pem` and its matching PKCS #8 private key in `bootstrap-ca/root.key`. Protect the key with permission mode `0600` on Linux. The root CA must allow at least one level of intermediate CAs. Point `managed_root_ca` to this directory. Set the `TUNNEL_ADMIN_PASSWORD` environment variable to a 12–256 byte initial password in the shell that starts the server or runs Compose. After the administrator account is initialized, subsequent starts can omit the variable.
 
 On first boot, the server initializes the schema and administrator account, issues the intermediate CA, and persists the public root certificate plus the intermediate CA certificate and key under `data/`. You can remove the root key mount after this. For MySQL or PostgreSQL, provision a dedicated database and an account with schema permissions before first boot.
 
@@ -32,3 +32,5 @@ Sign in as `admin` with the initial password. For native setup, open `http://127
 3. Run `client --config ./client.yml run` or `docker compose up -d client`. Check that the device is online. The client generates its private key locally, requests a certificate, and connects to the control listener.
 
 To move a client to a new machine, configure the same device key, server CA, and connection addresses, then start it with a fresh local identity directory. The device ID and its mapping associations carry over. [Client configuration template](../../deploy/client.yml) · [Examples](examples.md)
+
+Register the external port under **Resources → Port Resources** before creating a native TCP or UDP mapping. You can register ports `1–65535` except for Tunnel service listeners. TCP and UDP can use the same business port number independently. [Native port mapping example](examples.md#reach-an-internal-ssh-server-over-tcp)
