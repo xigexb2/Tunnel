@@ -41,7 +41,7 @@ export type RotationOperation = {
 }
 
 export type DeviceOperation = RotationOperation & {
-  source: 'manual' | 'automatic'
+  source: 'manual' | 'automatic' | 'device_key'
   expected_generation: number
   target_generation: number
   old_fingerprint: string | null

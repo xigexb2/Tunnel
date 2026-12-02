@@ -39,9 +39,12 @@ struct Cli {
     root: Option<PathBuf>,
     #[arg(long)]
     identity: Option<PathBuf>,
-    /// 原生传输口令文件
+    /// 设备 key 文件
     #[arg(long)]
-    transport_token_file: Option<PathBuf>,
+    device_key_file: Option<PathBuf>,
+    /// 独立的设备 key 签发地址，默认使用 WSS 控制地址
+    #[arg(long)]
+    device_key_endpoint: Option<String>,
     /// 为出站服务器连接绑定指定的本地源 IP
     #[arg(long)]
     source_ip: Option<IpAddr>,
@@ -73,15 +76,6 @@ enum Command {
     Reload,
     /// 停止设备进程，完成本地资源回收后返回
     Stop,
-    /// 使用一次性报名材料创建设备身份
-    Enroll {
-        #[arg(long)]
-        token_file: PathBuf,
-        #[arg(long)]
-        bootstrap_cert: PathBuf,
-        #[arg(long)]
-        bootstrap_key: PathBuf,
-    },
 }
 
 #[derive(clap::Args)]
@@ -141,10 +135,7 @@ async fn main() -> Result<()> {
     let matches = Cli::command().get_matches();
     let cli = resolve_cli(&matches)?;
     if let Some(operation) = cli.command.local_operation() {
-        let client = ClientOperations::new(
-            cli.identity
-                .context("请设置 --identity 或 --config 中的 identity")?,
-        );
+        let client = ClientOperations::new(cli.identity_directory());
         let status = tokio::task::spawn_blocking(move || match operation {
             Operation::Status => client.status(),
             Operation::Reload => client.reload(),
@@ -167,6 +158,10 @@ fn resolve_cli(matches: &ArgMatches) -> Result<Cli> {
     }
     if let Some(file) = tunnel_config::select(cli.config.take(), "client.yml")? {
         config::load(&file)?.apply(&mut cli, matches)?;
+        if cli.identity.is_none() {
+            let file = file.canonicalize().context("定位客户端启动配置文件")?;
+            cli.identity = Some(file.with_file_name("identity"));
+        }
     }
     Ok(cli)
 }
@@ -183,25 +178,27 @@ impl Command {
 }
 
 impl Cli {
+    fn identity_directory(&self) -> PathBuf {
+        self.identity
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("identity"))
+    }
+
     async fn device_config(&self) -> Result<identity::Config> {
-        let (Some(endpoint), Some(root), Some(directory), Some(token_file)) = (
-            &self.endpoint,
-            &self.root,
-            &self.identity,
-            &self.transport_token_file,
-        ) else {
-            anyhow::bail!("请设置 --endpoint、--root、--identity 和 --transport-token-file");
+        let (Some(endpoint), Some(root), Some(device_key_file)) =
+            (&self.endpoint, &self.root, &self.device_key_file)
+        else {
+            anyhow::bail!("请设置控制地址、CA 证书和设备 key 文件");
         };
-        if matches!(&self.command, Command::Enroll { .. }) {
-            endpoints::validate_enrollment_endpoint(endpoint)?;
-        } else {
-            endpoints::validate_endpoint(endpoint, false)?;
-        }
+        endpoints::validate_endpoint(endpoint, false)?;
+        let device_key_endpoint = self.device_key_endpoint.as_ref().unwrap_or(endpoint);
+        endpoints::validate_device_key_endpoint(device_key_endpoint)?;
         Ok(identity::Config {
             endpoint: endpoint.clone(),
+            device_key_endpoint: device_key_endpoint.clone(),
+            device_key_file: device_key_file.clone(),
             root: tokio::fs::read_to_string(root).await?,
-            directory: directory.clone(),
-            transport_token: identity::TransportToken::load(token_file).await?,
+            directory: self.identity_directory(),
             dial: dial_args::load(self).await?,
             control_heartbeat_secs: self.control_heartbeat_secs,
         })
@@ -218,33 +215,21 @@ fn write_json(value: &impl serde::Serialize) -> Result<()> {
 async fn execute(cli: Cli, matches: &ArgMatches) -> Result<()> {
     let config = cli.device_config().await?;
     match cli.command {
-        Command::Enroll {
-            token_file,
-            bootstrap_cert,
-            bootstrap_key,
-        } => {
-            ensure!(
-                !config.directory.join("current.json").exists(),
-                "目录已有设备身份"
-            );
-            let token = std::fs::read_to_string(token_file)?;
-            config
-                .enroll(token.trim().to_owned(), &bootstrap_cert, &bootstrap_key)
-                .await?;
-            Ok(())
-        }
         Command::Verify(relay) => {
             let relay = relay.resolve(&config)?;
-            let identity = config.load()?;
+            let identity = config.verify().await?;
+            if let Some(active) = &identity {
+                forward::validate_relay(active, relay.as_ref())?;
+            }
             write_json(&serde_json::json!({
                 "valid": true,
-                "identity_expires_at": identity.identity.expires_at,
+                "identity_expires_at": identity.map(|active| active.identity.expires_at),
                 "relay_configured": relay.is_some(),
                 "control_heartbeat_secs": config.control_heartbeat_secs,
             }))
         }
         Command::Run(relay) => {
-            let settings = operation_runtime::Settings::load(config, relay).await?;
+            let settings = operation_runtime::Settings::load(config, relay, true).await?;
             operation_runtime::run(settings, matches, &cli.log).await
         }
         Command::Status | Command::Reload | Command::Stop => anyhow::bail!("缺少本机运维入口"),

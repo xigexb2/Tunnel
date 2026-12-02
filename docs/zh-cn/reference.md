@@ -18,7 +18,7 @@
 | `gateway` | 访问端业务入口，默认 `127.0.0.1:8989`。 |
 | `control` | 设备控制入口，默认 `127.0.0.1:8990`。 |
 | `relay` | 提供端 WSS 工作中继入口，默认 `127.0.0.1:8991`。 |
-| `enroll`、`enrollment_client_ca` | 可选的独立报名监听和公开报名根。报名根也可随首次安装材料导入为 `enrollment-root.pem`。 |
+| `device_key_listen` | 客户端使用设备 key 请求证书的独立 TLS 入口。 |
 | `native_bind`、`native_ports` | 按需启用原生 TCP/UDP 映射并限定可绑定的端口，默认关闭。 |
 | `http_proxy`、`https_proxy`、`https_terminate`、`tcpmux_proxy` | 按需启用 HTTP 域名路由、HTTPS 透传、HTTPS 终止、HTTP CONNECT 监听。 |
 | `web` | 管理台静态资源目录，默认 `web/console/dist`。 |
@@ -40,7 +40,8 @@
 | `endpoint` | 设备控制入口，例如 `wss://tunnel.example.com:8990`。 |
 | `root` | 与服务端匹配的公开根 CA 证书文件。 |
 | `identity` | 本设备身份目录。 |
-| `transport_token_file` | 设备通信口令文件。 |
+| `device_key_file` | 从管理台获取的设备 key 文件。 |
+| `device_key_endpoint` | 设备证书签发地址，使用 `wss://`。 |
 | `relay_endpoint` / `relay_endpoints` | 提供端使用的一个或多个工作中继入口。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
 | `source_ip`、`dns_server` | 按需设置出站源 IP 或 DNS 服务器。 |
@@ -55,7 +56,6 @@
 | `server run --config server.yml` | 启动网关、管理台和已配置的入口。 |
 | `server init-pki --offline-root offline-root --pki pki` | 使用离线根 CA 签发在线中间 CA。 |
 | `server inspect-database` / `server backup-sqlite` | 查看数据库版本与迁移状态，或在停机窗口生成 SQLite 快照。 |
-| `client --config client.yml enroll --help` | 查看使用短期报名身份和一次性邀请的参数。 |
 | `client --config client.yml verify` | 离线验证正式设备身份和中继配置。 |
 | `client --config client.yml run` | 连接网关并运行已授权的映射。 |
 | `client --config client.yml status` / `reload` / `stop` | 查询、重载或停止对应身份目录的本机实例。 |

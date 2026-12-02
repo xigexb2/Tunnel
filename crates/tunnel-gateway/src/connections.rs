@@ -12,7 +12,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tunnel_pki as pki;
-use tunnel_protocol::{CONTROL, ENROLL, RELAY, Request, Response};
+use tunnel_protocol::{CONTROL, RELAY, Request, Response};
 use tunnel_session::State;
 use tunnel_storage as store;
 use tunnel_transport::{self as wire, Io, Socket};
@@ -72,21 +72,16 @@ pub(super) async fn accept(
         control_liveness,
         outer_path,
     } = secured::accept(tcp, &config, &role, handshake_timeout, tcp_keepalive_secs).await?;
-    let device_use = match &fingerprint {
-        Some(fingerprint) => Some(device_stream::certificate_use(&state, fingerprint).await?),
-        None => None,
-    };
-    let stream: Box<dyn Io> = match &device_use {
-        Some(device) => Box::new(device_stream::DeviceStream::new(stream, device.clone())),
-        None => stream,
-    };
+    let device_use = device_stream::certificate_use(&state, &fingerprint).await?;
+    let stream: Box<dyn Io> =
+        Box::new(device_stream::DeviceStream::new(stream, device_use.clone()));
     if relay {
         let _permit = permit.admit(RELAY)?;
         return super::stream_relay::serve_shared(
             state,
             stream,
-            fingerprint.context("缺少中继设备证书")?,
-            device_use.context("缺少设备吊销信号")?,
+            fingerprint,
+            device_use,
             server_expires,
             token,
             (hooks, source),
@@ -104,8 +99,8 @@ pub(super) async fn accept(
             stream,
             state,
             super::http_stream::SessionOrigin {
-                fingerprint: fingerprint.context("缺少客户端证书")?,
-                device_use: device_use.context("缺少设备吊销信号")?,
+                fingerprint,
+                device_use,
                 source: source.ip(),
                 local_port,
                 server_expires,
@@ -131,7 +126,6 @@ pub(super) async fn accept(
         websocket::negotiate(
             stream,
             &role,
-            fingerprint.is_some(),
             token,
             outer_path.as_deref(),
             handshake_timeout,
@@ -149,8 +143,6 @@ pub(super) async fn accept(
         capabilities.runtime_session = device_logs;
     }
     if work.features.multiplex {
-        let fingerprint = fingerprint.context("缺少中继客户端证书")?;
-        let device_use = device_use.context("缺少设备吊销信号")?;
         let (device, expires) = store::authorize(&state.db, &fingerprint).await?;
         return work_mux::serve(
             state,
@@ -181,15 +173,6 @@ pub(super) async fn accept(
         });
         wire::receive(&mut socket).await?
     };
-    if path == ENROLL {
-        let Request::Enroll { token, csr } = request else {
-            bail!("注册路径只能提交注册请求");
-        };
-        let result = store::enroll_device(&state.db, &state.issuer, token, csr).await;
-        return finish_issue(socket, result).await;
-    }
-    let fingerprint = fingerprint.context("缺少客户端证书")?;
-    let device_use = device_use.context("缺少设备吊销信号")?;
     let (device, expires) =
         if path == CONTROL && matches!(request, Request::Control | Request::ControlManaged) {
             store::authorize_control(&state.db, &fingerprint).await?

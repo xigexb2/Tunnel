@@ -27,8 +27,7 @@ export function useConsoleWorkspace() {
     username: '', password: '', role: 'operator',
   })
   const filter = ref('')
-  const credentials = ref<{ id: string; token: string } | null>(null)
-  const invite = reactive({ label: '', role: 'provider' })
+  const newDevice = reactive<{ label: string; role: Device['role'] }>({ label: '', role: 'provider' })
   const change = reactive({ current: '', password: '' })
   const isAdmin = computed(() => !state.project && state.account?.role === 'admin')
   const canMaintain = computed(() => !state.project && canMaintainPlatform(state.account?.role))
@@ -72,7 +71,6 @@ export function useConsoleWorkspace() {
   })
   watch([panel, () => state.account?.username, () => state.project], () => {
     dialog.value = null
-    credentials.value = null
     mappingDetail.value = undefined
     mappingVersionsPath.value = undefined
     disablingMappingPath.value = undefined
@@ -154,7 +152,6 @@ export function useConsoleWorkspace() {
   async function selectProject(id: string | undefined) {
     if (id === state.project) return
     dialog.value = null
-    credentials.value = null
     error.value = ''
     filter.value = ''
     state.selectProject(id)
@@ -218,7 +215,6 @@ export function useConsoleWorkspace() {
   function logout() {
     return perform(async () => {
       await api('/logout', 'POST')
-      credentials.value = null
       state.clear()
       resetLocation()
     })
@@ -281,8 +277,11 @@ export function useConsoleWorkspace() {
           }
         }
       } else if (dialog.value === 'device') {
-        credentials.value = await api('/devices', 'POST', invite)
-        invite.label = ''
+        const label = newDevice.label.trim()
+        if (!label) throw new Error('请输入设备名称')
+        await api('/devices', 'POST', { label, role: newDevice.role })
+        newDevice.label = ''
+        message.success('设备已注册')
       } else if (dialog.value === 'account') {
         await credentialApi('/accounts', 'POST', newAccount)
         Object.assign(newAccount, { username: '', password: '', role: 'operator' })
@@ -350,7 +349,7 @@ export function useConsoleWorkspace() {
 
   return {
     state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount, filter, ...loginCaptchaState,
-    credentials, invite, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
+    newDevice, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
     ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, deviceAccess, deviceExtensions, deviceLog, deviceRuntime, detailMetrics, native,
     ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
     currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,

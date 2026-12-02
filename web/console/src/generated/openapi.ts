@@ -53,6 +53,10 @@ export type DeviceCapabilities = {
   udp_session: boolean
 }
 
+export type DeviceKey = {
+  device_key: string
+}
+
 export type DeviceProfile = {
   annotations: Record<string, string>
   feature_gates: Record<string, boolean>

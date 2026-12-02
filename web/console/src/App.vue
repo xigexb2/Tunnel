@@ -49,7 +49,7 @@ const ActivityOverview = defineAsyncComponent(() => import('./overview/ActivityO
 const {
   state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount, filter,
   loginCaptcha, captchaAnswer, captchaRequired, captchaLoading, captchaError, refreshLoginCaptcha,
-  credentials, invite, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
+  newDevice, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
   ingress, udpMode, udpPolicy, mappingDetail, deviceBandwidth, deviceAccess, deviceExtensions, deviceLog, deviceRuntime, detailMetrics, native,
   ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
   currentNativePort, isPrivate, kindOptions, selectIngress, visibleMappings,
@@ -255,9 +255,9 @@ const consoleTheme = useConsoleTheme()
         </template>
         <a-form-item label="内网目标" name="target" html-for="mapping-target"><a-input id="mapping-target" v-model:value="mapping.target" placeholder="127.0.0.1:22" /></a-form-item>
       </a-form>
-      <a-form v-else-if="dialog === 'device'" :model="invite" layout="vertical" @finish="submit">
-        <a-form-item label="设备名称"><a-input v-model:value="invite.label" maxlength="60" /></a-form-item>
-        <a-form-item label="角色"><a-select v-model:value="invite.role" :options="[{ label: '提供端', value: 'provider' }, { label: '访问端', value: 'visitor' }]" /></a-form-item>
+      <a-form v-else-if="dialog === 'device'" :model="newDevice" layout="vertical" @finish="submit">
+        <a-form-item label="设备名称"><a-input v-model:value="newDevice.label" maxlength="60" /></a-form-item>
+        <a-form-item label="角色"><a-select v-model:value="newDevice.role" :options="[{ label: '提供端', value: 'provider' }, { label: '访问端', value: 'visitor' }]" /></a-form-item>
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">
         <a-form-item label="账号"><a-input v-model:value="newAccount.username" placeholder="3 至 40 位小写字母、数字、短横线或下划线" /></a-form-item>
@@ -268,10 +268,6 @@ const consoleTheme = useConsoleTheme()
         <a-form-item label="当前密码"><a-input-password v-model:value="change.current" autocomplete="current-password" /></a-form-item>
         <a-form-item label="新密码"><a-input-password v-model:value="change.password" autocomplete="new-password" /></a-form-item>
       </a-form>
-    </a-modal>
-    <a-modal :open="credentials !== null" title="一次性注册授权" :cancel-button-props="{ style: { display: 'none' } }" ok-text="已保存" @cancel="credentials = null" @ok="credentials = null">
-      <p>将令牌保存到客户端上的临时文件，10 分钟内使用。</p>
-      <a-input :value="credentials?.token" aria-label="一次性注册令牌" readonly />
     </a-modal>
   </a-config-provider>
 </template>

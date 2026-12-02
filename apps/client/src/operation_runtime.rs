@@ -22,12 +22,21 @@ pub(super) struct Settings {
 }
 
 impl Settings {
-    pub(super) async fn load(mut config: identity::Config, relay: RelayConfig) -> Result<Self> {
+    pub(super) async fn load(
+        mut config: identity::Config,
+        relay: RelayConfig,
+        allow_issue: bool,
+    ) -> Result<Self> {
+        let relay = relay.resolve(&config)?;
+        let active = if allow_issue {
+            config.ensure_identity().await?
+        } else {
+            config.verify().await?.context("设备身份尚未签发")?
+        };
         config.directory = tokio::fs::canonicalize(&config.directory)
             .await
             .context("定位设备身份目录")?;
-        let relay = relay.resolve(&config)?;
-        let active = Arc::new(config.load()?);
+        let active = Arc::new(active);
         forward::validate_relay(&active, relay.as_ref())?;
         Ok(Self {
             config,
@@ -39,7 +48,8 @@ impl Settings {
     fn same_configuration(&self, other: &Self) -> bool {
         self.config.endpoint == other.config.endpoint
             && self.config.root == other.config.root
-            && self.config.transport_token == other.config.transport_token
+            && self.config.device_key_file == other.config.device_key_file
+            && self.config.device_key_endpoint == other.config.device_key_endpoint
             && self.config.dial == other.config.dial
             && self.config.control_heartbeat_secs == other.config.control_heartbeat_secs
             && self.relay == other.relay
@@ -224,7 +234,7 @@ impl LocalOperations<'_> {
         let Command::Run(relay) = cli.command else {
             anyhow::bail!("只能重载设备启动配置");
         };
-        let candidate = Settings::load(config, relay).await?;
+        let candidate = Settings::load(config, relay, false).await?;
         ensure!(
             candidate.config.directory == self.current.config.directory
                 && self.generation < u64::MAX,

@@ -7,13 +7,14 @@ use rustls::ServerConfig;
 use std::sync::Arc;
 use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 use tunnel_pki as pki;
-use tunnel_protocol::{CONTROL, ENROLL, RELAY, control_auth};
+use tunnel_protocol::{CONTROL, RELAY, control_auth};
 use tunnel_session::State;
 use tunnel_transport as wire;
 
 mod connections;
 mod control;
 mod datagram_relay;
+mod device_key;
 mod device_stream;
 pub mod diagnostics;
 mod http_stream;
@@ -32,6 +33,7 @@ mod work_mux;
 
 pub use connections::WebHost;
 pub use datagram_relay::RelayListeners;
+pub use device_key::run as run_device_key;
 pub use native::{NativeConfig, NativeIngress, NativeMetrics, PortChange, PortError};
 pub use p2p::P2pIngress;
 pub use proxy_ingress::TrustedProxyPeers;
@@ -48,7 +50,6 @@ use work::{WorkOrigin, bind, request_work, request_work_with_proxy};
 
 #[derive(Clone, Debug)]
 pub enum Role {
-    Enroll,
     Control,
     Relay,
     Visit,
@@ -58,7 +59,6 @@ pub enum Role {
 impl Role {
     fn allows(&self, path: &str) -> bool {
         match self {
-            Self::Enroll => path == ENROLL,
             Self::Control => path == CONTROL,
             Self::Relay => path == RELAY,
             Self::Visit => tunnel_protocol::validate_path(path).is_ok(),
@@ -69,7 +69,7 @@ impl Role {
 
 #[derive(Clone)]
 pub struct Tls {
-    enrollment: Option<Arc<ServerConfig>>,
+    device_key: Arc<ServerConfig>,
     authenticated: Arc<ServerConfig>,
     control: Arc<ServerConfig>,
     shared_web: Arc<ServerConfig>,
@@ -77,17 +77,8 @@ pub struct Tls {
 }
 
 impl Tls {
-    pub fn new(
-        root: &str,
-        identity: &pki::Identity,
-        enrollment_client_ca: Option<&str>,
-    ) -> Result<Self> {
-        let enrollment = enrollment_client_ca
-            .map(|ca| {
-                pki::ensure_separate_client_ca(root, &identity.chain, ca)?;
-                pki::server_tls(ca, identity).map(Arc::new)
-            })
-            .transpose()?;
+    pub fn new(root: &str, identity: &pki::Identity) -> Result<Self> {
+        let device_key = Arc::new(pki::device_key_tls(identity)?);
         let authenticated = pki::server_tls(root, identity)?;
         let mut control = authenticated.clone();
         control.alpn_protocols = vec![
@@ -117,7 +108,7 @@ impl Tls {
             b"http/1.1".to_vec(),
         ];
         Ok(Self {
-            enrollment,
+            device_key,
             authenticated: Arc::new(authenticated),
             control: Arc::new(control),
             shared_web: Arc::new(shared_web),

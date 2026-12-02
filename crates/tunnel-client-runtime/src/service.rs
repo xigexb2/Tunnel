@@ -19,6 +19,7 @@ const CONTROL_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const CONTROL_RETRY_INITIAL: Duration = Duration::from_secs(1);
 const CONTROL_RETRY_MAX: Duration = Duration::from_secs(30);
 const CONTROL_STABLE_AFTER: Duration = Duration::from_secs(15);
+const TOKEN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 /// 候选设置下已经通过网关认证并收到就绪确认的控制连接。
 pub struct PreparedControl {
@@ -96,12 +97,14 @@ pub async fn serve_monitored(
     let slots = Arc::new(Semaphore::new(256));
     let random = SystemRandom::new();
     let mut retry = CONTROL_RETRY_INITIAL;
+    let mut refresh_after = Instant::now();
     loop {
         let old = identity.borrow().clone();
         let connection = match prepared.take() {
             Some(connection) => Ok(connection),
             None => prepare_control(&config, &old, relay.as_ref()).await,
         };
+        let connection_failed = connection.is_err();
         let outcome = match connection {
             Ok(connection) => {
                 phase.send_replace(ConnectionPhase::Online);
@@ -148,6 +151,19 @@ pub async fn serve_monitored(
                     identity.borrow().identity.expires_at > tunnel_pki::now(),
                     "设备身份已过期"
                 );
+                if connection_failed && Instant::now() >= refresh_after {
+                    refresh_after = Instant::now() + TOKEN_REFRESH_INTERVAL;
+                    match config.refresh_transport_token(&old).await {
+                        Ok(Some(updated)) => {
+                            identity.send_replace(Arc::new(updated));
+                            retry = CONTROL_RETRY_INITIAL;
+                            tracing::info!("已更新设备传输口令");
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(error) => tracing::debug!(%error, "未能更新设备传输口令"),
+                    }
+                }
                 sleep(delay).await;
                 retry = (retry * 2).min(CONTROL_RETRY_MAX);
             }

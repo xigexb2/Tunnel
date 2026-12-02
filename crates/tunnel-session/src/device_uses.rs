@@ -1,4 +1,4 @@
-//! 每台设备的在途连接共享一个吊销信号，最后一个连接退出时回收索引。
+//! 同设备、同证书的在途连接共享吊销信号，最后一个连接退出时回收索引。
 
 use std::{
     collections::{HashMap, HashSet},
@@ -6,7 +6,8 @@ use std::{
 };
 use tokio::sync::watch;
 
-type Entries = Mutex<HashMap<Arc<str>, Weak<Signal>>>;
+type Certificates = HashMap<Arc<str>, Weak<Signal>>;
+type Entries = Mutex<HashMap<Arc<str>, Certificates>>;
 
 #[derive(Default)]
 pub(crate) struct DeviceUses(Arc<Entries>);
@@ -17,6 +18,7 @@ pub struct DeviceUse(Arc<Signal>);
 
 struct Signal {
     device: Arc<str>,
+    certificate: Arc<str>,
     entries: Weak<Entries>,
     revoked: watch::Sender<bool>,
 }
@@ -28,38 +30,72 @@ impl Drop for Signal {
         };
         let mut entries = entries.lock().unwrap_or_else(PoisonError::into_inner);
         // 同设备可能已经登记了新连接，不能删除替换后的信号。
-        if entries
-            .get(&self.device)
-            .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self))
-        {
-            entries.remove(&self.device);
+        if let Some(certificates) = entries.get_mut(&self.device) {
+            if certificates
+                .get(&self.certificate)
+                .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self))
+            {
+                certificates.remove(&self.certificate);
+            }
+            if certificates.is_empty() {
+                entries.remove(&self.device);
+            }
         }
     }
 }
 
 impl DeviceUses {
-    pub(crate) fn register(&self, device: &str) -> DeviceUse {
+    pub(crate) fn register(&self, device: &str, certificate: &str) -> DeviceUse {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(sender) = entries.get(device).and_then(Weak::upgrade) {
+        if let Some(sender) = entries
+            .get(device)
+            .and_then(|certificates| certificates.get(certificate))
+            .and_then(Weak::upgrade)
+        {
             return DeviceUse(sender);
         }
         let device = Arc::<str>::from(device);
+        let certificates = entries.entry(device.clone()).or_default();
+        let certificate = Arc::<str>::from(certificate);
         let signal = Arc::new(Signal {
-            device: device.clone(),
+            device,
+            certificate: certificate.clone(),
             entries: Arc::downgrade(&self.0),
             revoked: watch::Sender::new(false),
         });
-        entries.insert(device, Arc::downgrade(&signal));
+        certificates.insert(certificate, Arc::downgrade(&signal));
         DeviceUse(signal)
     }
 
     pub(crate) fn revoke(&self, device: &str) {
-        let signal = self
+        let certificates = self
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(device)
-            .and_then(|entry| entry.upgrade());
+            .remove(device);
+        for signal in certificates
+            .into_iter()
+            .flat_map(HashMap::into_values)
+            .filter_map(|signal| signal.upgrade())
+        {
+            signal.revoked.send_replace(true);
+        }
+    }
+
+    pub(crate) fn revoke_certificate(&self, device: &str, certificate: &str) {
+        let signal = {
+            let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(certificates) = entries.get_mut(device) else {
+                return;
+            };
+            let signal = certificates
+                .remove(certificate)
+                .and_then(|entry| entry.upgrade());
+            if certificates.is_empty() {
+                entries.remove(device);
+            }
+            signal
+        };
         if let Some(signal) = signal {
             signal.revoked.send_replace(true);
         }

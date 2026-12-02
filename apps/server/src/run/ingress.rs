@@ -1,4 +1,4 @@
-//! 启动独立的访问、设备控制、中继和注册连接入口
+//! 启动独立的访问、设备控制、中继和设备 key 引导入口
 
 use anyhow::{Context, Result, ensure};
 
@@ -18,7 +18,7 @@ pub(super) struct IngressListeners {
     visitor: TcpListener,
     control: TcpListener,
     relay: TcpListener,
-    enrollment: Option<TcpListener>,
+    device_key: Option<TcpListener>,
     device_web: Option<(TcpListener, gateway::WebHost)>,
 }
 
@@ -27,14 +27,18 @@ impl IngressListeners {
         visitor: SocketAddr,
         control: SocketAddr,
         relay: SocketAddr,
-        enrollment: Option<SocketAddr>,
+        device_key: Option<SocketAddr>,
         shared: DeviceWebArgs,
     ) -> Result<Self> {
         let visitor = TcpListener::bind(visitor).await.context("绑定业务入口")?;
         let control = TcpListener::bind(control).await.context("绑定控制入口")?;
         let relay = TcpListener::bind(relay).await.context("绑定中继入口")?;
-        let enrollment = match enrollment {
-            Some(address) => Some(TcpListener::bind(address).await.context("绑定注册入口")?),
+        let device_key = match device_key {
+            Some(address) => Some(
+                TcpListener::bind(address)
+                    .await
+                    .context("绑定设备 key 入口")?,
+            ),
             None => None,
         };
         let device_web = shared.bind().await?;
@@ -42,14 +46,14 @@ impl IngressListeners {
             visitor,
             control,
             relay,
-            enrollment,
+            device_key,
             device_web,
         })
     }
 
     pub(super) fn report(&self, admin: SocketAddr) -> Result<()> {
-        if let Some(enrollment) = &self.enrollment {
-            tracing::info!(enroll = %enrollment.local_addr()?, "注册入口已启动");
+        if let Some(device_key) = &self.device_key {
+            tracing::info!(device_key = %device_key.local_addr()?, "设备 key 入口已启动");
         }
         tracing::info!(
             gateway = %self.visitor.local_addr()?,
@@ -70,17 +74,11 @@ impl IngressListeners {
         hooks: gateway::ServerHooks,
     ) -> Result<()> {
         use gateway::Role;
-        let registration = async {
-            match self.enrollment {
+        let device_key = async {
+            match self.device_key {
                 Some(listener) => {
-                    gateway::run(
-                        listener,
-                        state.clone(),
-                        tls.clone(),
-                        Role::Enroll,
-                        token.clone(),
-                    )
-                    .await
+                    gateway::run_device_key(listener, state.clone(), tls.clone(), token.clone())
+                        .await
                 }
                 None => std::future::pending().await,
             }
@@ -103,7 +101,7 @@ impl IngressListeners {
             }
         };
         tokio::try_join!(
-            registration,
+            device_key,
             shared,
             gateway::run_with_hooks(
                 self.control,

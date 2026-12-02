@@ -24,7 +24,6 @@ pub(super) fn load(
     root: &str,
     host: &str,
     issuer: &Issuer,
-    enrollment_client_ca: Option<&str>,
 ) -> Result<(File, Candidate)> {
     fs::create_dir_all(dir).context("创建网关身份目录")?;
     let lock = OpenOptions::new()
@@ -45,27 +44,15 @@ pub(super) fn load(
             let saved_issuer = chain.get(1).context("落盘网关身份缺少签发证书")?;
             if saved.host == host && pki::fingerprint(saved_issuer.as_ref()) == issuer.fingerprint()
             {
-                Candidate::new(root, host, saved.identity, true, enrollment_client_ca)?
+                Candidate::new(root, host, saved.identity, true)?
             } else {
                 // 切换主机名或签发 CA 时，使用本次配置生成新的叶证书和私钥
-                Candidate::new(
-                    root,
-                    host,
-                    issuer.server(host)?,
-                    false,
-                    enrollment_client_ca,
-                )?
-                .install(dir)?
+                Candidate::new(root, host, issuer.server(host)?, false)?.install(dir)?
             }
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => Candidate::new(
-            root,
-            host,
-            issuer.server(host)?,
-            false,
-            enrollment_client_ca,
-        )?
-        .install(dir)?,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            Candidate::new(root, host, issuer.server(host)?, false)?.install(dir)?
+        }
         Err(error) => return Err(error.into()),
     };
     Ok((lock, candidate))
@@ -77,14 +64,13 @@ impl Candidate {
         host: &str,
         identity: Identity,
         allow_expired: bool,
-        enrollment_client_ca: Option<&str>,
     ) -> Result<Self> {
         let certificate = if allow_expired && identity.expires_at <= pki::now() {
             pki::verify_server_at(root, host, &identity, identity.expires_at.saturating_sub(1))?
         } else {
             pki::verify_server(root, host, &identity)?
         };
-        let tls = Tls::new(root, &identity, enrollment_client_ca)?;
+        let tls = Tls::new(root, &identity)?;
         Ok(Self {
             published: Published {
                 identity: Arc::new(identity),

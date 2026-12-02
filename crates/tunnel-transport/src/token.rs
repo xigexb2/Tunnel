@@ -45,7 +45,7 @@ impl TransportToken {
         Self::from_encoded(value)
     }
 
-    fn from_encoded(value: &[u8]) -> Result<Self> {
+    pub fn from_encoded(value: &[u8]) -> Result<Self> {
         let mut decoded = [0; 33];
         ensure!(
             value.len() == ENCODED_LEN
@@ -71,6 +71,11 @@ impl TransportToken {
 
     pub(super) fn header(&self) -> HeaderValue {
         self.0.clone()
+    }
+
+    pub(super) fn encoded(&self) -> &str {
+        std::str::from_utf8(&self.0.as_bytes()[SCHEME.len()..])
+            .expect("通信口令已经过 Base64URL 校验")
     }
 }
 

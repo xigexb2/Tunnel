@@ -195,15 +195,17 @@ impl Database {
         owner: &str,
         device: &str,
     ) -> Result<Option<i64>> {
-        Ok(native_read!(self, pool, {sqlx::query_scalar(&self.sql(
-            "SELECT COALESCE(i.expires_at, (SELECT MAX(c.expires) FROM certificates c WHERE c.device=o.device))
+        Ok(native_read!(self, pool, {
+            sqlx::query_scalar(&self.sql(
+                "SELECT i.expires_at
              FROM device_owners o LEFT JOIN device_identities i ON i.device=o.device
              WHERE o.owner=? AND o.device=?",
-        ))
-        .bind(owner)
-        .bind(device)
-        .fetch_optional(pool)
-        .await?})
+            ))
+            .bind(owner)
+            .bind(device)
+            .fetch_optional(pool)
+            .await?
+        })
         .flatten())
     }
 }

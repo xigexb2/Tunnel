@@ -10,7 +10,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, get_service, patch, post},
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -23,7 +22,6 @@ use tower_http::{
 use tunnel_authorization::Permission;
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
-use tunnel_storage as store;
 
 mod account_access;
 mod accounts;
@@ -114,7 +112,14 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .route("/api/v1/status", get(status))
         .merge(events::router())
         .route("/api/v1/openapi.json", get(openapi::document))
-        .route("/api/v1/devices", get(devices).post(invite))
+        .route(
+            "/api/v1/devices",
+            get(devices).post(account_access::device_keys::create),
+        )
+        .route(
+            "/api/v1/devices/{id}/key",
+            post(account_access::device_keys::reveal),
+        )
         .route(
             "/api/v1/devices/{id}",
             axum::routing::delete(account_access::delete_device),
@@ -152,12 +157,6 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .layer(Extension(native))
         .layer(Extension(credentials))
         .with_state(state)
-}
-
-#[derive(Deserialize)]
-struct Invite {
-    label: String,
-    role: String,
 }
 
 type Api = std::result::Result<Json<Value>, ApiError>;
@@ -291,17 +290,4 @@ async fn devices(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> A
         })
         .collect();
     Ok(Json(json!(response)))
-}
-
-async fn invite(
-    AppState(state): AppState<Arc<State>>,
-    headers: HeaderMap,
-    Json(input): Json<Invite>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let (id, token) = store::invite(&state.db, &account.username, &input.label, &input.role)
-        .await
-        .map_err(failure)?;
-    Ok(Json(json!({"id":id,"token":token})))
 }

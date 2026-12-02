@@ -1,6 +1,6 @@
 //! 本地证书申请与活动身份由同一个卷锁串行提交。
 
-use super::Pending;
+use super::{Pending, StoredIdentity};
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -41,11 +41,11 @@ impl<'a> IdentityStore<'a> {
             .open(dir.join("identity.lock"))
             .context("打开设备身份轮换锁")?;
         lock.try_lock()
-            .context("设备身份正在注册或轮换，稍后重试")?;
+            .context("设备身份正在签发或轮换，稍后重试")?;
         Ok(Self { dir, _lock: lock })
     }
 
-    pub(super) fn current(dir: &Path) -> Result<Option<Identity>> {
+    pub(super) fn current(dir: &Path) -> Result<Option<StoredIdentity>> {
         read_json(&dir.join(CURRENT)).context("读取已提交设备身份")
     }
 
@@ -53,17 +53,15 @@ impl<'a> IdentityStore<'a> {
         &self,
         old: Option<&Identity>,
         operation_id: Option<Uuid>,
+        device_key_fingerprint: Option<&str>,
     ) -> Result<Pending> {
         let previous = old.map(|identity| pki::fingerprint(identity.chain.as_bytes()));
         if let Some(saved) = read_json::<Pending>(&self.dir.join(PENDING))?
             && !old.is_some_and(|identity| identity.key == saved.key)
-            && saved
-                .previous
-                .as_ref()
-                .is_none_or(|fingerprint| Some(fingerprint) == previous.as_ref())
+            && saved.previous == previous
             && saved.operation_id.is_none_or(|id| Some(id) == operation_id)
+            && saved.device_key_fingerprint.as_deref() == device_key_fingerprint
         {
-            // 旧版本申请缺少前序证书指纹，保留其候选密钥以便重取签发结果。
             return Ok(saved);
         }
         let (key, csr) = pki::make_csr(None)?;
@@ -72,16 +70,21 @@ impl<'a> IdentityStore<'a> {
             csr,
             operation_id,
             previous,
+            device_key_fingerprint: device_key_fingerprint.map(str::to_owned),
         };
         self.write(PENDING, &pending)?;
         Ok(pending)
     }
 
-    pub(super) fn install(&self, identity: &Identity) -> Result<()> {
-        self.write(CURRENT, identity)?;
+    pub(super) fn install(&self, identity: &StoredIdentity) -> Result<()> {
+        self.replace_current(identity)?;
         // 当前代次与候选使用同一把密钥时，重试会忽略遗留申请。
         let _ = fs::remove_file(self.dir.join(PENDING));
         Ok(())
+    }
+
+    pub(super) fn replace_current(&self, identity: &StoredIdentity) -> Result<()> {
+        self.write(CURRENT, identity)
     }
 
     fn write(&self, name: &str, value: &impl Serialize) -> Result<()> {

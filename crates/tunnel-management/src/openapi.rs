@@ -132,9 +132,9 @@ pub fn openapi_document() -> Value {
             "/status":{"get":operation("gatewayStatus", "读取网关状态", &[&project], None, reference("Status"))},
             "/devices":{
                 "get":operation("listDevices", "列出当前空间设备", &[&project], None, array("Device")),
-                "post":Access::Write.operation("inviteDevice", "为当前空间创建设备报名邀请", &[], Some(object(
+                "post":Access::Write.operation("createDevice", "为当前空间注册设备并生成设备 key", &[], Some(object(
                     &["label","role"],json!({"label":{"type":"string"},"role":reference("DeviceRole")}))),
-                    object(&["id","token"],json!({"id":uuid_schema(),"token":{"type":"string","readOnly":true}})))
+                    object(&["id"],json!({"id":uuid_schema()})))
             },
             "/mappings":{
                 "get":operation("listMappings", "列出当前空间映射", &[&project], None, array("Mapping")),

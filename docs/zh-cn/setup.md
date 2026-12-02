@@ -25,41 +25,8 @@ server init-pki --offline-root ./offline-root --pki ./pki
 
 ## 注册并启动客户端
 
-已有正式设备身份时，填写 `client.yml` 中的 `endpoint`、`root`、`identity` 和 `transport_token_file`，按部署指南启动客户端。提供端还需填写 `relay_endpoint`。 [客户端配置模板](../../deploy/client.yml)
+1. 在管理台「设备管理」注册设备，按权限查看设备 key。把设备 key 保存到客户端的 `secrets/device.key`，把服务端公开根证书复制到 `pki/root.pem`。
+2. 在客户端配置 `endpoint`、`device_key_endpoint`、`root` 和 `device_key_file`。提供端还需要设置 `relay_endpoint`。原生示例的设备 key 入口使用 `8992`，Compose 示例使用 `9654`。
+3. 执行 `client --config ./client.yml run` 或 `docker compose up -d client`，并在设备列表确认上线。客户端会在本机生成正式私钥，申请证书，然后连接控制入口。
 
-新设备按以下步骤注册一次。
-
-1. 准备与正式设备根 CA 独立的离线报名 CA。在 `server.yml` 中设置 `enroll: "0.0.0.0:8992"` 和 `enrollment_client_ca: pki/enrollment-root.pem`，在该路径放置报名 CA 的公开证书后重启服务端。设备通过网关证书上的域名连接报名端口。
-2. 从控制台创建该设备的邀请，将一次性令牌保存为 `invite.token`。客户端还需持有正式根公开证书和管理员分发的通信口令，并在 `client.yml` 中配置这两个文件及身份目录。
-3. 在设备上用 OpenSSL 3 生成独立的报名私钥和 CSR，将 CSR 交给离线签发方。
-
-```sh
-openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
-  -subj '/CN=device-enrollment' -keyout bootstrap.key -out bootstrap.csr
-```
-
-在离线设备签发短期报名证书，并把证书传回原设备。`offline-root/enrollment` 存放报名根证书及对应私钥。
-
-```sh
-server issue-enrollment-certificate --offline-root ./offline-root/enrollment \
-  --csr ./bootstrap.csr --output ./bootstrap.pem
-```
-
-在设备上执行报名。正式私钥由客户端生成，并写入配置指定的身份目录。
-
-```sh
-client --config ./client.yml --endpoint wss://tunnel.example.com:8992 enroll \
-  --token-file ./invite.token --bootstrap-cert ./bootstrap.pem --bootstrap-key ./bootstrap.key
-```
-
-Compose 部署将三个报名文件放入客户端部署目录下的 `secrets/`。报名地址使用设备可达的 API 域名与实际报名端口，服务端 Compose 模板使用 `9654`。
-
-```sh
-docker compose run --rm client --config /app/app.yml \
-  --endpoint wss://api.tunnel.example.com:9654 enroll \
-  --token-file /app/secrets/invite.token \
-  --bootstrap-cert /app/secrets/bootstrap.pem \
-  --bootstrap-key /app/secrets/bootstrap.key
-```
-
-原生部署执行 `client --config ./client.yml run`。Compose 部署执行 `docker compose pull client` 和 `docker compose up -d client`。镜像已在本机时，执行 `docker compose up -d --pull never client`。在控制台的设备列表确认上线。 [使用示例](examples.md)
+迁移时，在新机器配置同一设备的 key、服务端 CA 和连接地址，使用新的本机身份目录启动。新客户端使用原设备 ID，已有映射继续关联该设备。 [客户端配置模板](../../deploy/client.yml) · [使用示例](examples.md)

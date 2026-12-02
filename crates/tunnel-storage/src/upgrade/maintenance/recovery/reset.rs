@@ -45,7 +45,7 @@ pub(super) async fn reset(
         "UPDATE project_service_accounts SET revoked=1",
         "DELETE FROM ssh_gateway_ports",
         "DELETE FROM ssh_gateway_identities",
-        "DELETE FROM enrollment",
+        "DELETE FROM device_keys",
         "DELETE FROM device_identities",
         "DELETE FROM certificates",
         "UPDATE devices SET rotate=0 WHERE rotate<>0",

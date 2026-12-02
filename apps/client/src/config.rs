@@ -44,7 +44,8 @@ settings! {
     identity: PathBuf,
     log_level: String,
     log_dir: PathBuf,
-    transport_token_file: PathBuf,
+    device_key_file: PathBuf,
+    device_key_endpoint: String,
     source_ip: IpAddr,
     dns_server: SocketAddr,
     upstream_proxy: String,
@@ -107,7 +108,7 @@ fn read(
     for value in [
         &mut settings.root,
         &mut settings.identity,
-        &mut settings.transport_token_file,
+        &mut settings.device_key_file,
         &mut settings.upstream_proxy_file,
         &mut settings.log_dir,
     ]
@@ -152,7 +153,8 @@ impl Settings {
             .map_err(anyhow::Error::msg)?;
         option!(cli.root, matches, root);
         option!(cli.identity, matches, identity);
-        option!(cli.transport_token_file, matches, transport_token_file);
+        option!(cli.device_key_file, matches, device_key_file);
+        option!(cli.device_key_endpoint, matches, device_key_endpoint);
         option!(cli.source_ip, matches, source_ip);
         option!(cli.dns_server, matches, dns_server);
         if !explicit(matches, "upstream_proxy") && !explicit(matches, "upstream_proxy_file") {
@@ -162,8 +164,7 @@ impl Settings {
         value!(cli.use_environment_proxy, matches, use_environment_proxy);
         let relay = match &mut cli.command {
             Command::Run(relay) | Command::Verify(relay) => relay,
-            // 报名可与运行共用同一份配置，报名过程只使用身份和连接参数。
-            Command::Enroll { .. } | Command::Status | Command::Reload | Command::Stop => {
+            Command::Status | Command::Reload | Command::Stop => {
                 return Ok(());
             }
         };

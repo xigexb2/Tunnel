@@ -97,10 +97,13 @@ pub(super) async fn control(
             xtcp_retry: capabilities.xtcp_retry,
         }
     });
-    let identity_generation = state
+    let (identity_generation, retired_certificate) = state
         .db
         .confirm_device_identity(&device.id, &fingerprint)
         .await?;
+    if let Some(retired) = retired_certificate {
+        state.stop_certificate(&device.id, &retired);
+    }
     let mut end_reason = "peer_closed";
     let heartbeat_state = state
         .register_control(

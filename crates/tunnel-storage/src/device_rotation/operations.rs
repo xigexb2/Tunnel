@@ -22,7 +22,7 @@ impl Database {
         self.owner_matches(&mut tx, owner, device).await?;
         let now = pki::now();
         self.refresh_rotation(&mut tx, device, now).await?;
-        let identity = self.identity_for_management(&mut tx, device).await?;
+        let identity = self.identity(&mut tx, device).await?;
         let revocation = self.device_revocation(&mut tx, device).await?;
         let operation = self
             .rotation_by_id(&mut tx, device, operation)
@@ -43,7 +43,7 @@ impl Database {
         self.owner_matches(&mut tx, owner, device).await?;
         let now = pki::now();
         self.refresh_rotation(&mut tx, device, now).await?;
-        let identity = self.identity_for_management(&mut tx, device).await?;
+        let identity = self.identity(&mut tx, device).await?;
         let revocation = self.device_revocation(&mut tx, device).await?;
         let policy = self.policy(&mut tx, device).await?;
         let operations = native_transaction!(&mut tx, connection, {
@@ -131,7 +131,7 @@ impl Database {
         self.ensure_manageable(&mut tx, device).await?;
         let now = pki::now();
         self.refresh_rotation(&mut tx, device, now).await?;
-        let identity = self.identity_for_management(&mut tx, device).await?;
+        let identity = self.identity(&mut tx, device).await?;
         let key = key.map(|key| key.to_string());
         if let Some(key) = &key {
             let existing = native_transaction!(&mut tx, connection, {
@@ -161,6 +161,9 @@ impl Database {
             ));
         }
         let op = match self.active_rotation(&mut tx, device).await? {
+            Some(op) if op.source == DEVICE_KEY_SOURCE => {
+                return Err(DeviceRotationError::Conflict("设备 key 签发的证书等待确认"));
+            }
             Some(op) if op.expected_generation == identity.generation => op,
             Some(_) => return Err(DeviceRotationError::Conflict("上一代连接仍在排空")),
             None => {
@@ -222,6 +225,9 @@ impl Database {
             RotationAction::Retry if op.can_retry => {
                 let id = identity.as_ref().context("设备缺少活动证书")?;
                 op = match self.active_rotation(&mut tx, device).await? {
+                    Some(active) if active.source == DEVICE_KEY_SOURCE => {
+                        return Err(DeviceRotationError::Conflict("设备 key 签发的证书等待确认"));
+                    }
                     Some(active) if active.expected_generation == id.generation => active,
                     Some(_) => return Err(DeviceRotationError::Conflict("上一代连接仍在排空")),
                     None => {

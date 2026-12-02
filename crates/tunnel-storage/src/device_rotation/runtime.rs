@@ -7,19 +7,21 @@ use std::sync::Arc;
 
 impl Database {
     /// 完成双向 TLS 并发送控制请求后，证明设备已持有候选私钥。
-    pub async fn confirm_device_identity(&self, device: &str, certificate: &str) -> Result<i64> {
+    pub async fn confirm_device_identity(
+        &self,
+        device: &str,
+        certificate: &str,
+    ) -> Result<(i64, Option<String>)> {
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.ensure_device_usable(&mut tx, device).await?;
         let now = pki::now();
-        let current = self
-            .adopt_device_identity(&mut tx, device, certificate)
-            .await?;
+        let current = self.identity(&mut tx, device).await?;
         self.refresh_rotation(&mut tx, device, now).await?;
-        if current.fingerprint == certificate {
+        if let Some(current) = current.as_ref().filter(|id| id.fingerprint == certificate) {
             ensure!(current.expires_at > now, "活动证书已过期");
             tx.commit().await?;
-            return Ok(current.generation);
+            return Ok((current.generation, None));
         }
         let op = self
             .active_rotation(&mut tx, device)
@@ -29,17 +31,30 @@ impl Database {
         ensure!(
             matches!(op.status.as_str(), "verifying" | "needs_attention")
                 && op.candidate_fingerprint.as_deref() == Some(certificate)
-                && op.expected_generation == current.generation
+                && op.expected_generation == current.as_ref().map_or(0, |id| id.generation)
+                && (op.source != DEVICE_KEY_SOURCE || op.deadline > now)
                 && expires > now,
             "候选证书已失效或代次不匹配"
         );
-        let changed = native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql("UPDATE device_identities SET generation=?,fingerprint=?,expires_at=? WHERE device=? AND generation=? AND fingerprint=?"))
-            .bind(op.target_generation).bind(certificate).bind(expires).bind(device)
-            .bind(current.generation).bind(&current.fingerprint).execute(connection).await?.rows_affected()
+        native_transaction!(&mut tx, connection, {
+            if let Some(current) = &current {
+                let changed = sqlx::query(&self.sql("UPDATE device_identities SET generation=?,fingerprint=?,expires_at=? WHERE device=? AND generation=? AND fingerprint=?"))
+                    .bind(op.target_generation).bind(certificate).bind(expires).bind(device)
+                    .bind(current.generation).bind(&current.fingerprint).execute(connection).await?.rows_affected();
+                ensure!(changed == 1, "活动证书代次已变化");
+            } else {
+                ensure!(
+                    op.source == DEVICE_KEY_SOURCE,
+                    "首次确认需要设备 key 签发的证书"
+                );
+                sqlx::query(&self.sql("INSERT INTO device_identities (device,generation,fingerprint,expires_at) VALUES(?,?,?,?)"))
+                    .bind(device).bind(op.target_generation).bind(certificate).bind(expires).execute(connection).await?;
+            }
         });
-        ensure!(changed == 1, "活动证书代次已变化");
-        let drain_until = (now + DRAIN_SECONDS).min(current.expires_at);
+        let drain_until = current
+            .as_ref()
+            .filter(|_| op.source != DEVICE_KEY_SOURCE)
+            .map_or(now, |current| (now + DRAIN_SECONDS).min(current.expires_at));
         let status = if drain_until > now {
             "draining"
         } else {
@@ -58,7 +73,10 @@ impl Database {
         )
         .await?;
         tx.commit().await?;
-        Ok(op.target_generation)
+        let retired = current
+            .filter(|_| op.source == DEVICE_KEY_SOURCE)
+            .map(|identity| identity.fingerprint);
+        Ok((op.target_generation, retired))
     }
 
     /// 只在临近到期或存在未结束操作时开启写事务，健康心跳通常是只读查询。
@@ -150,7 +168,8 @@ impl Database {
                 matches!(
                     op.status.as_str(),
                     "waiting_client" | "verifying" | "needs_attention"
-                ) && op.expected_generation == identity.generation
+                ) && op.source != DEVICE_KEY_SOURCE
+                    && op.expected_generation == identity.generation
             })
             .map(|op| Uuid::parse_str(&op.id).map_err(Into::into))
             .transpose()
@@ -166,7 +185,10 @@ impl Database {
         csr: String,
     ) -> Result<Issued> {
         ensure!(csr.len() <= 4096, "证书申请过大");
-        let hash = pki::fingerprint(csr.as_bytes());
+        let (hash, csr) = tokio::task::spawn_blocking(move || {
+            Ok::<_, anyhow::Error>((pki::csr_public_key_digest(&csr)?, csr))
+        })
+        .await??;
         let old_chain: String = native_read!(self, pool, {
             sqlx::query(&self.sql(
                 "SELECT chain FROM certificates WHERE device=? AND fingerprint=? AND expires>?",
@@ -219,7 +241,7 @@ impl Database {
         );
         native_transaction!(&mut tx, connection, {
             sqlx::query(&self.sql(
-            "INSERT INTO certificates (fingerprint,device,csr,chain,expires) VALUES (?,?,?,?,?)",
+            "INSERT INTO certificates (fingerprint,device,public_key_digest,chain,expires) VALUES (?,?,?,?,?)",
         ))
         .bind(&fingerprint)
         .bind(device)
@@ -272,6 +294,10 @@ impl Database {
             "轮换代次不匹配"
         );
         ensure!(
+            op.source != DEVICE_KEY_SOURCE,
+            "设备 key 签发的证书等待确认"
+        );
+        ensure!(
             operation_id.is_none_or(|id| op.id == id.to_string()),
             "轮换操作已经更新或取消"
         );
@@ -289,7 +315,7 @@ impl Database {
             return Ok(None);
         };
         let previous = native_transaction!(tx, connection, {
-            sqlx::query_as(&self.sql("SELECT chain,expires FROM certificates WHERE device=? AND fingerprint=? AND csr=? AND expires>?"))
+            sqlx::query_as(&self.sql("SELECT chain,expires FROM certificates WHERE device=? AND fingerprint=? AND public_key_digest=? AND expires>?"))
             .bind(device).bind(candidate).bind(hash).bind(pki::now()).fetch_optional(connection).await?
         });
         ensure!(previous.is_some(), "该轮换已绑定其他申请密钥");

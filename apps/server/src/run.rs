@@ -49,12 +49,9 @@ pub(crate) struct RunArgs {
     /// WSS 提供端工作连接入口
     #[arg(long, default_value = "127.0.0.1:8991")]
     relay: SocketAddr,
-    /// 可选的独立设备注册入口
+    /// 可选的独立设备 key 引导入口
     #[arg(long)]
-    enroll: Option<SocketAddr>,
-    /// 报名客户端根 CA 文件，优先于托管材料中的公开报名根
-    #[arg(long, requires = "enroll")]
-    enrollment_client_ca: Option<PathBuf>,
+    device_key_listen: Option<SocketAddr>,
     /// 独立 QUIC 工作连接监听地址
     #[arg(long)]
     quic_relay: Option<SocketAddr>,

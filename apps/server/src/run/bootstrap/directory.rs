@@ -19,7 +19,6 @@ mod generation;
 mod seed;
 pub(super) use generation::Publisher;
 use seed::Seed;
-const ENROLLMENT_ROOT: &str = "pki/enrollment-root.pem";
 const TRANSPORT_RING: &str = "transport-ring.json";
 const TRANSPORT_RING_LIMIT: u64 = 1024;
 const FINGERPRINT_FILES: [(&str, u64); 5] = [
@@ -33,7 +32,6 @@ const FINGERPRINT_FILES: [(&str, u64); 5] = [
 pub(super) struct ManagedMaterials {
     pub(super) path: PathBuf,
     pub(super) digest: String,
-    pub(super) enrollment_root: Option<String>,
 }
 
 impl ManagedMaterials {
@@ -268,19 +266,9 @@ fn read_materials(path: &Path) -> Result<ManagedMaterials> {
         digests.push_str(&pki::fingerprint(b"managed-transport-ring"));
         digests.push_str(&pki::fingerprint(&bytes));
     }
-    // 历史卷沿用已登记的指纹；新卷的报名根也纳入校验，缺失或替换均导致校验失败
-    let enrollment_path = path.join(ENROLLMENT_ROOT);
-    let enrollment_root = if exists(&enrollment_path)? {
-        let pem = read_regular(&enrollment_path, 64 * 1024)?;
-        digests.push_str(&pki::fingerprint(&pem));
-        Some(std::str::from_utf8(&pem)?.to_owned())
-    } else {
-        None
-    };
     Ok(ManagedMaterials {
         path: path.to_owned(),
         digest: pki::fingerprint(digests.as_bytes()),
-        enrollment_root,
     })
 }
 

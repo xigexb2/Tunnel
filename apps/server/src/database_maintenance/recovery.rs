@@ -1,4 +1,4 @@
-//! 安全恢复仅通过本地命令访问，邀请明文写入调用方指定的新文件。
+//! 安全恢复仅通过本地命令访问，设备 key 写入调用方指定的新文件。
 
 use super::Location;
 use crate::DatabaseArgs;
@@ -30,7 +30,7 @@ enum Command {
         #[arg(long)]
         recovery_id: String,
     },
-    /// 确认旧网关和入口已隔离，废止旧报名邀请并阻止普通服务启动
+    /// 确认旧网关和入口已隔离，废止旧设备 key 并阻止普通服务启动
     Enter {
         #[arg(long)]
         confirm_isolation: bool,
@@ -49,14 +49,16 @@ enum Command {
         #[arg(long)]
         admin_password_file: PathBuf,
     },
-    /// 为已重新核验的设备签发短期邀请并写入尚不存在的普通文件
-    Invite {
+    /// 为已重新核验的设备配置新设备 key 并写入尚不存在的普通文件
+    IssueDeviceKey {
         #[arg(long)]
         recovery_id: String,
         #[arg(long)]
         device: String,
         #[arg(long)]
         output: PathBuf,
+        #[arg(long, env = "XIGEXB_DEVICE_KEY_SECRET_FILE", value_name = "FILE")]
+        device_key_secret_file: Option<PathBuf>,
     },
     /// 确认恢复点和隔离状态，完成恢复并允许正常启动
     Finish {
@@ -126,20 +128,24 @@ pub(crate) async fn recover(args: RecoveryArgs) -> Result<()> {
                 .await?
             )
         }
-        Command::Invite {
+        Command::IssueDeviceKey {
             recovery_id,
             device,
             output,
+            device_key_secret_file,
         } => {
-            let mut file = create_invitation_file(&output)?;
-            let invitation = recovery::invite(
+            let cipher =
+                crate::device_key_secret::load(&data, device_key_secret_file, false).await?;
+            let mut file = create_key_file(&output)?;
+            let issued = recovery::issue_device_key(
                 database,
                 recovery_id.parse().context("恢复编号无效")?,
                 device.parse().context("设备编号无效")?,
+                &cipher,
             )
             .await?;
-            file.write(Zeroizing::new(invitation.token).as_bytes())?;
-            json!({"device": device, "expires_at": invitation.expires_at})
+            file.write(Zeroizing::new(issued.device_key).as_bytes())?;
+            json!({"device": device, "issued": true})
         }
         Command::Finish {
             recovery_id,
@@ -176,13 +182,13 @@ fn new_password_hash(path: &Path) -> Result<Zeroizing<String>> {
     Ok(Zeroizing::new(tunnel_management::hash(password)?))
 }
 
-struct InvitationFile<'a> {
+struct KeyFile<'a> {
     path: &'a Path,
     file: Option<File>,
     completed: bool,
 }
 
-fn create_invitation_file(path: &Path) -> Result<InvitationFile<'_>> {
+fn create_key_file(path: &Path) -> Result<KeyFile<'_>> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -190,26 +196,26 @@ fn create_invitation_file(path: &Path) -> Result<InvitationFile<'_>> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let file = options.open(path).context("创建恢复邀请文件失败")?;
-    Ok(InvitationFile {
+    let file = options.open(path).context("创建恢复设备 key 文件失败")?;
+    Ok(KeyFile {
         path,
         file: Some(file),
         completed: false,
     })
 }
 
-impl InvitationFile<'_> {
+impl KeyFile<'_> {
     fn write(&mut self, value: &[u8]) -> Result<()> {
         use std::io::Write;
-        let file = self.file.as_mut().context("恢复邀请文件已关闭")?;
-        file.write_all(value).context("写入恢复邀请失败")?;
-        file.sync_all().context("同步恢复邀请失败")?;
+        let file = self.file.as_mut().context("恢复设备 key 文件已关闭")?;
+        file.write_all(value).context("写入恢复设备 key 失败")?;
+        file.sync_all().context("同步恢复设备 key 失败")?;
         self.completed = true;
         Ok(())
     }
 }
 
-impl Drop for InvitationFile<'_> {
+impl Drop for KeyFile<'_> {
     fn drop(&mut self) {
         drop(self.file.take());
         if !self.completed {

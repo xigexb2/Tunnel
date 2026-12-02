@@ -35,7 +35,7 @@ pub struct DeviceAccessUpdate<'a> {
 }
 
 impl Database {
-    /// 与账号停用串行化，防止并发邀请获得已经暂停的属主授权。
+    /// 与账号停用串行化，防止并发创建设备时获得已经暂停的属主授权。
     pub(crate) async fn lock_device_owner(
         &self,
         tx: &mut NativeTransaction,

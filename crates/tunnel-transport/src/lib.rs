@@ -21,6 +21,7 @@ use tunnel_pki::{self as pki, Identity};
 pub mod bandwidth;
 mod client_websocket;
 mod compatibility;
+pub mod device_key;
 mod dialer;
 pub mod http_stream;
 
@@ -76,6 +77,11 @@ pub struct ClientConnector {
 }
 
 impl ClientConnector {
+    /// 检查当前连接工厂是否已使用指定口令。
+    pub fn uses_transport_token(&self, token: &TransportToken) -> bool {
+        self.token == *token
+    }
+
     /// 存在上行规则时不向任意 XTCP 对端发送直连报文
     pub fn uses_upstream_proxy(&self) -> bool {
         self.dialer.uses_upstream_proxy()

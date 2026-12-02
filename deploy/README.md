@@ -18,16 +18,16 @@ security_opt:
 ### 服务端
 
 1. 在 `app.yml` 填写设备使用的网关域名。在 `docker-compose.yml` 的 `environment` 中设置 `TUNNEL_DATABASE_URL`，连接宿主机已有的 MySQL。示例使用宿主机端口 `39036`。创建专用数据库，给账号授予建表和写入权限，将 Compose 文件权限设为 `600`。
-2. 创建 `pki/`、`secrets/`、`data/` 和 `logs/`，准备在线签发材料、[报名 CA](../docs/zh-cn/setup.md#注册并启动客户端)与初始管理员密码。容器需要读取配置和凭据，并能写入 `data/`、`logs/`。 [首次启动](../docs/zh-cn/setup.md#首次启动服务端)
+2. 创建 `pki/`、`secrets/`、`data/` 和 `logs/`，准备在线签发材料与初始管理员密码。容器需要读取配置和凭据，并能写入 `data/`、`logs/`。 [首次启动](../docs/zh-cn/setup.md#首次启动服务端)
 3. 在 `app.yml` 的 `admin_trusted_proxies` 填入 Tunnel 实际收到的 Nginx 连接源 IP，再执行 `docker compose up -d server`。填写 Nginx 的管理台域名和 HTTPS 证书，让容器内的 `proxy-ip` 指向宿主机 IP。通过 HTTPS 登录，将 `9650` 的直连访问限制在反代或受信网络。 [Nginx 配置](nginx-console.conf)
 
-示例端口为管理台 `9650`、控制 `9651`、WSS 中继 `9652`、业务访问 `9653`、报名 `9654`。原生映射使用 `9655–9659`。
+示例端口为管理台 `9650`、控制 `9651`、WSS 中继 `9652`、业务访问 `9653`、设备 key 签发 `9654`。端口池和端口组初始为空。
 
-监听 `0.0.0.0:9650` 需要包含提交 `561ef5c` 或等效修改的服务端。`v0.0.1` 服务端仅支持回环监听。若所选发行镜像未包含该功能，可构建服务端镜像。 [从源码部署](#从源码部署)
+`v0.0.1` 已废弃。当前版本使用空数据库、全新数据目录和同版本客户端安装。
 
 ### 客户端
 
-在 `app.yml` 填写 API 域名及控制端口 `9651`、中继端口 `9652`。将公开根证书放入 `pki/`，通信口令放入 `secrets/`，并准备可写的 `device/` 和 `logs/`。通过 `9654` 报名一次，然后执行 `docker compose up -d client`。升级时保留 `device/`。 [设备报名](../docs/zh-cn/setup.md#注册并启动客户端)
+在 `app.yml` 填写控制、中继和设备 key 签发地址，将设备 key 保存为 `secrets/device.key`，将服务端 CA 保存为 `pki/root.pem`。准备可写的 `device/` 和 `logs/`，再执行 `docker compose up -d client`。 [注册并启动客户端](../docs/zh-cn/setup.md#注册并启动客户端)
 
 ## Docker 启动
 

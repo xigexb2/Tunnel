@@ -1,7 +1,7 @@
 //! 发布的材料目录不可变，选择权由数据库代次指针提供
 
 use super::{
-    ENROLLMENT_ROOT, FINGERPRINT_FILES, ManagedDirectory, TRANSPORT_RING, TRANSPORT_RING_LIMIT,
+    FINGERPRINT_FILES, ManagedDirectory, TRANSPORT_RING, TRANSPORT_RING_LIMIT,
     create_private_directory, ensure_private_directory, exists, load_installation, publish_id,
     read_materials, read_regular, sync_directory, valid_digest,
 };
@@ -146,11 +146,6 @@ impl ManagedDirectory {
         } else if exists(&current.join(TRANSPORT_RING))? {
             let ring = read_regular(&current.join(TRANSPORT_RING), TRANSPORT_RING_LIMIT)?;
             pki::write_new(&pending.join(TRANSPORT_RING), &ring)?;
-        }
-        // 历史卷可能没有托管报名根。只复制公开报名根，离线材料始终留在原目录
-        if exists(&current.join(ENROLLMENT_ROOT))? {
-            let enrollment = read_regular(&current.join(ENROLLMENT_ROOT), 64 * 1024)?;
-            pki::write_new(&pending.join(ENROLLMENT_ROOT), &enrollment)?;
         }
         if let ManagedReplacement::Trust { generation, .. } = replacement {
             let described = pki::describe_trust(&pending.join("pki"))?;

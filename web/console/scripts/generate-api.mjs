@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 
 const sourceSchemas = [
   'Account', 'AccountRole', 'ConsoleSnapshot', 'CredentialChallenge', 'CredentialEnvelope',
-  'Device', 'Error', 'Mapping',
+  'Device', 'DeviceKey', 'Error', 'Mapping',
   'MappingConfigVersion', 'MappingInput', 'MappingRelay', 'Project', 'RelayProtocol',
   'RouteMetrics', 'Status',
 ]

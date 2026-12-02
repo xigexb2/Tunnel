@@ -124,6 +124,17 @@ impl TransportTokenGate {
         TransportTokenStatus(self.inner.clone())
     }
 
+    /// 已通过设备 key 验证的引导会话使用当前口令建立双向认证连接。
+    pub fn active_for_device_key(&self) -> String {
+        self.inner
+            .current
+            .borrow()
+            .credentials
+            .active
+            .encoded()
+            .to_owned()
+    }
+
     /// 每条加密连接的升级请求只允许携带一个认证请求头。
     pub fn authorizes(&self, headers: &HeaderMap) -> bool {
         let mut values = headers.get_all(AUTHORIZATION).iter();

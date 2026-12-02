@@ -37,8 +37,7 @@ pub(super) async fn run(
         hooks,
         device_web,
         relay,
-        enroll,
-        enrollment_client_ca,
+        device_key_listen,
         quic_relay,
         kcp_relay,
         tcp_relay,
@@ -81,7 +80,7 @@ pub(super) async fn run(
         ("业务访问", Some(gateway_addr)),
         ("控制", Some(control)),
         ("WSS 中继", Some(relay)),
-        ("注册", enroll),
+        ("设备 key", device_key_listen),
         ("管理", Some(admin_addr)),
         ("指标", metrics.address()),
         ("QUIC 中继", quic_relay),
@@ -104,7 +103,7 @@ pub(super) async fn run(
         [quic_relay, kcp_relay, p2p_probe],
     )?;
     let hooks = hooks.build()?;
-    bootstrap.validate(enroll.is_some(), enrollment_client_ca.is_some())?;
+    bootstrap.validate()?;
     let data = database.data.clone();
     let _sqlite_gateway = if matches!(database.database, crate::Driver::Sqlite) {
         Some(tunnel_storage_sqlite::lock_gateway(&data).await?)
@@ -128,13 +127,11 @@ pub(super) async fn run(
         pki_path,
         issuer,
         root,
-        enrollment_client_ca,
         token,
         notification_cipher,
+        device_key_cipher,
         managed,
-    } = bootstrap
-        .load(&db, &data, enroll.is_some(), enrollment_client_ca)
-        .await?;
+    } = bootstrap.load(&db, &data).await?;
     let notification_worker = notification_cipher
         .clone()
         .map(tunnel_notifications::NotificationWorker::load)
@@ -151,19 +148,14 @@ pub(super) async fn run(
         managed,
         token.status(),
     )?;
-    let rotation = admin::GatewayRotation::load(
-        data.join("gateway"),
-        host,
-        root,
-        issuer.clone(),
-        enrollment_client_ca,
-    )
-    .await?;
+    let rotation =
+        admin::GatewayRotation::load(data.join("gateway"), host, root, issuer.clone()).await?;
     let metrics = metrics
         .bind(gateway_lease.as_ref().map(LeaseGuard::readiness))
         .await?;
     let ws_tls_relay_endpoint = ws_tls_relay.or(device_web.address());
-    let ingress = IngressListeners::bind(gateway_addr, control, relay, enroll, device_web).await?;
+    let ingress =
+        IngressListeners::bind(gateway_addr, control, relay, device_key_listen, device_web).await?;
     let management = TcpListener::bind(admin_addr)
         .await
         .context("绑定管理入口")?;
@@ -229,6 +221,7 @@ pub(super) async fn run(
             admin_secure_cookie,
         )))
         .layer(axum::Extension(notification_cipher))
+        .layer(axum::Extension(device_key_cipher))
         .layer(axum::Extension(notification_templates))
         .layer(axum::Extension(rotation_authorization))
         .layer(axum::Extension(rotation.clone()))

@@ -307,17 +307,19 @@ impl Database {
     pub async fn active_certificate_chains(&self, after: &str) -> Result<Vec<(String, String)>> {
         let statement = self.sql(
             "SELECT c.fingerprint,c.chain FROM certificates c LEFT JOIN device_identities i ON i.device=c.device \
-             WHERE c.fingerprint>? AND c.expires>? AND (i.device IS NULL OR i.fingerprint=c.fingerprint \
+             WHERE c.fingerprint>? AND c.expires>? AND (i.fingerprint=c.fingerprint \
              OR EXISTS(SELECT 1 FROM device_rotation_operations o WHERE o.device=c.device \
-             AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=i.generation \
-             AND o.status IN ('verifying','needs_attention'))) \
+             AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=COALESCE(i.generation,0) \
+             AND o.status IN ('verifying','needs_attention') AND (o.source<>'device_key' OR o.deadline>?))) \
              AND NOT EXISTS (SELECT 1 FROM device_revocations r WHERE r.device=c.device) \
              ORDER BY c.fingerprint LIMIT 64",
         );
+        let now = tunnel_pki::now();
         Ok(native_read!(self, pool, {
             sqlx::query(&statement)
                 .bind(after)
-                .bind(tunnel_pki::now())
+                .bind(now)
+                .bind(now)
                 .fetch_all(pool)
                 .await?
                 .into_iter()

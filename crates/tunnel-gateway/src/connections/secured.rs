@@ -14,7 +14,7 @@ use tunnel_transport::{self as wire, Io};
 
 pub(super) struct Secured {
     pub(super) stream: Box<dyn Io>,
-    pub(super) fingerprint: Option<String>,
+    pub(super) fingerprint: String,
     pub(super) native: bool,
     pub(super) relay: bool,
     pub(super) http2: bool,
@@ -36,9 +36,7 @@ pub(super) async fn accept(
     handshake_timeout: Duration,
     tcp_keepalive_secs: u16,
 ) -> Result<Secured> {
-    // 报名使用独立 CA，证书不作为正式设备身份查询。
     let config = match role {
-        Role::Enroll => config.enrollment.clone().context("注册入口未启用")?,
         Role::Visit => {
             let mut business = config.authenticated.as_ref().clone();
             business.alpn_protocols = vec![
@@ -106,8 +104,7 @@ pub(super) async fn accept(
         .peer_certificates()
         .and_then(|chain| chain.first())
         .context("缺少客户端证书")?;
-    let fingerprint =
-        (!matches!(role, Role::Enroll)).then(|| pki::fingerprint(certificate.as_ref()));
+    let fingerprint = pki::fingerprint(certificate.as_ref());
     Ok(Secured {
         stream: Box::new(tls),
         fingerprint,

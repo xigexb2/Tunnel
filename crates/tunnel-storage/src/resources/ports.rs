@@ -60,8 +60,6 @@ pub struct PortGroup {
     pub id: String,
     #[serde(flatten)]
     pub config: PortGroupInput,
-    /// 供旧版 API 调用方读取，当前所有组均为普通组
-    pub builtin: bool,
 }
 
 impl PortGroup {
@@ -69,7 +67,6 @@ impl PortGroup {
         (id, name, enabled, scope, assignee): (String, String, i64, String, String),
     ) -> Result<Self, sqlx::Error> {
         Ok(Self {
-            builtin: false,
             id,
             config: PortGroupInput {
                 name,
@@ -146,11 +143,7 @@ impl Database {
         self.repository
             .add_port_group(self, &id, &input, MAX_GROUPS)
             .await?;
-        Ok(PortGroup {
-            id,
-            config: input,
-            builtin: false,
-        })
+        Ok(PortGroup { id, config: input })
     }
 
     pub async fn update_port_group(&self, id: &str, input: PortGroupInput) -> Result<bool> {

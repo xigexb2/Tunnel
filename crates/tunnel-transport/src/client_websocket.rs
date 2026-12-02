@@ -252,7 +252,7 @@ async fn connect_with_capabilities(
             .await
             .context("建立入口 TLS 会话")?;
         let stream: Box<dyn Io> = Box::new(secured);
-        let access = if !matches!(path, tunnel_protocol::ENROLL | tunnel_protocol::RELAY) {
+        let access = if path != tunnel_protocol::RELAY {
             super::oidc_token::load().await?
         } else {
             None

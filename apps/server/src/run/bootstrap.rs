@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 use tunnel_pki as pki;
-use tunnel_storage::{Database, notifications::NotificationCipher};
+use tunnel_storage::{Database, DeviceKeyCipher, notifications::NotificationCipher};
 use tunnel_transport::{TransportToken, TransportTokenGate};
 
 mod directory;
@@ -29,17 +29,9 @@ pub(crate) async fn verify_recovery_material(
         directory::verify_recovery(&path, &installation_id, &database_nonce, &digest)
     })
     .await??;
-    let token = materials.transport_token().await?;
-    let cipher = NotificationCipher::from_keyring(&materials.path.join("notification-keys.json"))?;
-    let enroll = materials.enrollment_root.is_some();
-    let _ = DeploymentSecurity::load(
-        materials.path.join("pki"),
-        token,
-        Some(cipher),
-        None,
-        materials.enrollment_root,
-        enroll,
-    )?;
+    let _ = materials.transport_token().await?;
+    NotificationCipher::from_keyring(&materials.path.join("notification-keys.json"))?;
+    let _ = load_pki(&materials.path.join("pki"))?;
     Ok(())
 }
 
@@ -65,28 +57,27 @@ pub(super) struct BootstrapArgs {
     /// 首次启动的管理员密码文件，已有管理员时忽略
     #[arg(long, env = "XIGEXB_ADMIN_PASSWORD_FILE", value_name = "FILE")]
     admin_password_file: Option<PathBuf>,
+    /// 设备 key 加密文件。默认在数据目录中创建并持久保存
+    #[arg(long, env = "XIGEXB_DEVICE_KEY_SECRET_FILE", value_name = "FILE")]
+    device_key_secret_file: Option<PathBuf>,
 }
 
 pub(super) struct DeploymentSecurity {
     pub(super) pki_path: PathBuf,
     pub(super) issuer: Arc<pki::Issuer>,
     pub(super) root: String,
-    pub(super) enrollment_client_ca: Option<String>,
     pub(super) token: TransportTokenGate,
     pub(super) notification_cipher: Option<Arc<NotificationCipher>>,
+    pub(super) device_key_cipher: Arc<DeviceKeyCipher>,
     pub(super) managed: Option<Arc<dyn tunnel_management::ManagedMaterialPublisher>>,
 }
 
 impl BootstrapArgs {
-    pub(super) fn validate(&self, enroll: bool, external_enrollment_root: bool) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         if self.pki.is_some() {
             ensure!(
                 self.transport_token_file.is_some() || self.transport_token_ring_file.is_some(),
                 "指定 --pki 时须同时提供通信口令文件或口令环文件"
-            );
-            ensure!(
-                !enroll || external_enrollment_root,
-                "外部 PKI 部署启用报名入口时须提供 --enrollment-client-ca"
             );
         } else {
             ensure!(
@@ -98,19 +89,16 @@ impl BootstrapArgs {
         Ok(())
     }
 
-    pub(super) async fn load(
-        self,
-        database: &Database,
-        data: &Path,
-        enroll: bool,
-        external_enrollment: Option<PathBuf>,
-    ) -> Result<DeploymentSecurity> {
-        let external_enrollment = if let Some(path) = external_enrollment {
-            Some(read_enrollment_roots(path).await?)
-        } else {
-            None
-        };
+    pub(super) async fn load(self, database: &Database, data: &Path) -> Result<DeploymentSecurity> {
         let registered = database.bootstrap_binding().await?;
+        let device_key_cipher = Arc::new(
+            crate::device_key_secret::load(
+                data,
+                self.device_key_secret_file,
+                !database.has_device_keys().await?,
+            )
+            .await?,
+        );
         let initial_hash = if database.needs_admin_password().await? {
             Some(
                 tokio::task::spawn_blocking(move || {
@@ -134,8 +122,7 @@ impl BootstrapArgs {
                 _ => anyhow::bail!("须选择外部口令文件或口令环文件"),
             };
             let cipher = NotificationCipher::from_env()?;
-            let security =
-                DeploymentSecurity::load(pki, token, cipher, external_enrollment, None, enroll)?;
+            let security = DeploymentSecurity::load(pki, token, cipher, device_key_cipher)?;
             database.reserve_bootstrap(EXTERNAL_INSTALLATION).await?;
             (security, None)
         } else {
@@ -151,7 +138,7 @@ impl BootstrapArgs {
             );
             let path = data.join("managed");
             let seed_path = self.managed_pki_seed;
-            let (directory, seed, external_enrollment) = tokio::task::spawn_blocking(move || {
+            let (directory, seed) = tokio::task::spawn_blocking(move || {
                 let expected = registered
                     .as_ref()
                     .map(|binding| binding.installation_id.as_str());
@@ -161,10 +148,8 @@ impl BootstrapArgs {
                         .as_ref()
                         .and_then(|binding| binding.material_digest.as_deref()),
                     seed_path.as_deref(),
-                    enroll,
-                    external_enrollment.as_deref(),
                 )?;
-                Ok::<_, anyhow::Error>((directory, seed, external_enrollment))
+                Ok::<_, anyhow::Error>((directory, seed))
             })
             .await??;
             let registered = database
@@ -187,9 +172,7 @@ impl BootstrapArgs {
                 material_path.join("pki"),
                 token,
                 Some(cipher),
-                external_enrollment,
-                materials.enrollment_root,
-                enroll,
+                device_key_cipher,
             )?;
             database
                 .finish_bootstrap(directory.installation_id(), &materials.digest)
@@ -211,57 +194,26 @@ impl BootstrapArgs {
 
 impl DeploymentSecurity {
     fn load(
-        pki: PathBuf,
+        pki_path: PathBuf,
         token: TransportTokenGate,
         notification_cipher: Option<NotificationCipher>,
-        external_enrollment: Option<String>,
-        managed_enrollment: Option<String>,
-        enroll: bool,
+        device_key_cipher: Arc<DeviceKeyCipher>,
     ) -> Result<Self> {
-        let issuer = Arc::new(pki::Issuer::load(&pki).context("加载设备签发 CA")?);
-        let root = std::fs::read_to_string(pki.join("root.pem")).context("读取设备根证书")?;
-        let enrollment_client_ca = if let Some(external) = external_enrollment {
-            Some(external)
-        } else if enroll {
-            Some(
-                managed_enrollment
-                    .context("当前部署缺少托管报名根，请提供独立的 --enrollment-client-ca")?,
-            )
-        } else {
-            None
-        };
-        if let Some(enrollment) = &enrollment_client_ca {
-            issuer.verify_enrollment_roots(&root, enrollment)?;
-        }
+        let (issuer, root) = load_pki(&pki_path)?;
         Ok(Self {
-            pki_path: pki,
+            pki_path,
             issuer,
             root,
-            enrollment_client_ca,
             token,
             notification_cipher: notification_cipher.map(Arc::new),
+            device_key_cipher,
             managed: None,
         })
     }
 }
 
-async fn read_enrollment_roots(path: PathBuf) -> Result<String> {
-    use tokio::io::AsyncReadExt;
-    const LIMIT: u64 = 64 * 1024;
-    ensure!(
-        tokio::fs::metadata(&path).await?.is_file(),
-        "报名根 CA 必须使用普通文件"
-    );
-    let file = tokio::fs::File::open(path).await.context("读取报名根 CA")?;
-    ensure!(
-        file.metadata().await?.is_file(),
-        "报名根 CA 必须使用普通文件"
-    );
-    let mut pem = String::new();
-    file.take(LIMIT + 1)
-        .read_to_string(&mut pem)
-        .await
-        .context("读取报名根 CA PEM")?;
-    ensure!(pem.len() as u64 <= LIMIT, "报名根 CA 文件超过 64 KiB");
-    Ok(pem)
+fn load_pki(path: &Path) -> Result<(Arc<pki::Issuer>, String)> {
+    let issuer = Arc::new(pki::Issuer::load(path).context("加载设备签发 CA")?);
+    let root = std::fs::read_to_string(path.join("root.pem")).context("读取设备根证书")?;
+    Ok((issuer, root))
 }

@@ -128,7 +128,16 @@ impl State {
 
     /// 调用方登记后须读取持久吊销状态。
     pub fn register_device_use(&self, device: &str) -> DeviceUse {
-        self.device_uses.register(device)
+        self.device_uses.register(device, "")
+    }
+
+    /// 按证书登记连接，设备迁移时只终止旧证书上的流量。
+    pub fn register_certificate_use(&self, device: &str, certificate: &str) -> DeviceUse {
+        self.device_uses.register(device, certificate)
+    }
+
+    pub fn stop_certificate(&self, device: &str, certificate: &str) {
+        self.device_uses.revoke_certificate(device, certificate);
     }
 
     /// 持久提交吊销后终止同设备的控制连接及未领取票据。

@@ -25,41 +25,8 @@ Sign in as `admin` with the initial password. For native setup, open `http://127
 
 ## Enroll and start a client
 
-If the device already has an enrolled identity, set `endpoint`, `root`, `identity`, and `transport_token_file` in `client.yml`, then start the client as described in the deployment guide. Provider devices also need `relay_endpoint`. [Client configuration template](../../deploy/client.yml)
+1. Register the device from Device Management. With permission to view its device key, save the key to `secrets/device.key` on the client and copy the server CA certificate to `pki/root.pem`.
+2. Set `endpoint`, `device_key_endpoint`, `root`, and `device_key_file` in the client configuration. Provider devices also need `relay_endpoint`. The native example uses port `8992` for device key requests. The Compose example uses port `9654`.
+3. Run `client --config ./client.yml run` or `docker compose up -d client`. Check that the device is online. The client generates its private key locally, requests a certificate, and connects to the control listener.
 
-Enroll each new device once.
-
-1. Prepare an offline enrollment CA separate from the device root CA. In `server.yml`, set `enroll: "0.0.0.0:8992"` and `enrollment_client_ca: pki/enrollment-root.pem`. Put the public enrollment CA certificate at that path and restart the server. The device connects to the enrollment port using the hostname from the gateway certificate.
-2. Create a device invitation in the console and save its one-time token as `invite.token`. The client also needs the public device root certificate and the transport token provided by the administrator. Configure their paths and the device identity directory in `client.yml`.
-3. On the device, use OpenSSL 3 to generate a key and CSR for enrollment. Send the CSR to the offline signer.
-
-```sh
-openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
-  -subj '/CN=device-enrollment' -keyout bootstrap.key -out bootstrap.csr
-```
-
-On the offline machine, sign the short-lived enrollment certificate and return it to the device. `offline-root/enrollment` contains the enrollment root certificate and its private key.
-
-```sh
-server issue-enrollment-certificate --offline-root ./offline-root/enrollment \
-  --csr ./bootstrap.csr --output ./bootstrap.pem
-```
-
-Run enrollment on the device. The client generates the device private key and stores it in the configured identity directory.
-
-```sh
-client --config ./client.yml --endpoint wss://tunnel.example.com:8992 enroll \
-  --token-file ./invite.token --bootstrap-cert ./bootstrap.pem --bootstrap-key ./bootstrap.key
-```
-
-For Compose enrollment, put the three enrollment files in `secrets/` in the client deployment directory. Use the device-facing API domain and the deployment's enrollment port. The Compose server template uses `9654`.
-
-```sh
-docker compose run --rm client --config /app/app.yml \
-  --endpoint wss://api.tunnel.example.com:9654 enroll \
-  --token-file /app/secrets/invite.token \
-  --bootstrap-cert /app/secrets/bootstrap.pem \
-  --bootstrap-key /app/secrets/bootstrap.key
-```
-
-For native deployment, run `client --config ./client.yml run`. For Compose, run `docker compose pull client` and `docker compose up -d client`. If the image is already on the host, run `docker compose up -d --pull never client`. Check that the device is online in the console. [Usage examples](examples.md)
+To move a client to a new machine, configure the same device key, server CA, and connection addresses, then start it with a fresh local identity directory. The device ID and its mapping associations carry over. [Client configuration template](../../deploy/client.yml) · [Examples](examples.md)

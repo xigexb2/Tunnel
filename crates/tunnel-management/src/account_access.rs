@@ -1,5 +1,7 @@
 //! 账号及设备启停，持久提交后撤销已接入的对应会话。
 
+pub(super) mod device_keys;
+
 use std::sync::Arc;
 
 use axum::{

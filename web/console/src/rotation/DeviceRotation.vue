@@ -13,6 +13,9 @@ const current = ref(props.initialDevice ?? props.devices[0]?.id)
 const info = ref<DeviceRotation>()
 const picked = computed(() => props.devices.find(device => device.id === current.value))
 const options = computed(() => props.devices.map(device => ({ label: device.label, value: device.id })))
+const sourceLabels: Record<DeviceOperation['source'], string> = {
+  manual: '手动', automatic: '自动', device_key: '设备 key',
+}
 const details = ref<string>()
 const operation = computed(() => info.value?.operations.find(row => row.id === details.value))
 const active = computed(() => info.value?.operations.some(row => inProgress(row.status) || row.status === 'needs_attention') ?? false)
@@ -134,7 +137,7 @@ async function submit() {
     } else if (selected.mode === 'revoke') {
       if (!password) throw new Error('请输入当前登录密码')
       await credentialApi(path + '/revoke', 'POST', { password })
-      message.success('设备证书和注册授权已吊销')
+      message.success('设备证书和设备 key 已吊销')
     } else {
       const result = selected.mode === 'start'
         ? await api<{ operation_id: string }>('/rotation-operations', 'POST', {
@@ -189,7 +192,7 @@ onUnmounted(() => {
       </div>
       <a-alert v-if="issue" :message="issue" type="error" show-icon />
       <a-alert v-if="info?.revocation" :message="'设备已吊销 · ' + seconds(info.revocation.revoked_at)"
-        description="此设备的全部证书和注册授权均已失效。恢复接入需要重新创建设备并注册。" type="warning" show-icon />
+        description="此设备的全部证书和设备 key 均已失效。请注册新设备接入。" type="warning" show-icon />
       <a-alert v-else-if="expired" message="设备证书已过期"
         description="请通过设备注册流程恢复身份，过期证书无法续期。" type="warning" show-icon />
       <p v-if="!devices.length">注册设备后可查看它的证书和轮换记录。</p>
@@ -209,7 +212,9 @@ onUnmounted(() => {
     <section v-if="info" class="table-panel">
       <h2>设备轮换记录</h2>
       <vxe-table :data="info.operations" stripe :row-config="{ keyField: 'id' }" empty-text="该设备暂无轮换记录">
-        <vxe-column title="触发" width="88"><template #default="{ row }">{{ row.source === 'automatic' ? '自动' : '手动' }}</template></vxe-column>
+        <vxe-column title="触发" width="88">
+          <template #default="{ row }">{{ sourceLabels[row.source as DeviceOperation['source']] }}</template>
+        </vxe-column>
         <vxe-column title="代次" width="105"><template #default="{ row }">{{ row.expected_generation }} → {{ row.target_generation }}</template></vxe-column>
         <vxe-column title="阶段" min-width="125"><template #default="{ row }"><a-tag :color="stateColor(row.status)">{{ stateLabel(row.status) }}</a-tag></template></vxe-column>
         <vxe-column title="更新时间（北京时间）" min-width="185"><template #default="{ row }">{{ seconds(row.updated_at) }}</template></vxe-column>
@@ -238,7 +243,7 @@ onUnmounted(() => {
       <p v-else-if="dialog?.mode === 'start'">{{ picked?.label }} 将在设备本机生成新私钥。轮换可能重建控制连接；离线设备须在操作期限内上线。</p>
       <p v-else-if="dialog?.mode === 'cancel'">将停止该轮换操作，当前证书保持有效。</p>
       <a-form v-else-if="dialog?.mode === 'revoke'" layout="vertical" @finish="submit">
-        <p>将立即断开设备 {{ picked?.label }} 的连接，并永久吊销全部证书和注册授权。</p>
+        <p>将立即断开设备 {{ picked?.label }} 的连接，并永久吊销全部证书和设备 key。</p>
         <a-form-item label="当前登录密码">
           <a-input-password v-model:value="revokePassword" aria-label="当前登录密码" autocomplete="current-password" :maxlength="256" />
         </a-form-item>
@@ -248,6 +253,7 @@ onUnmounted(() => {
     <a-modal :open="Boolean(operation)" title="设备轮换详情" :footer="null" @cancel="details = undefined">
       <a-descriptions v-if="operation" :column="1" size="small" bordered>
         <a-descriptions-item label="操作 ID">{{ operation.id }}</a-descriptions-item>
+        <a-descriptions-item label="触发">{{ sourceLabels[operation.source] }}</a-descriptions-item>
         <a-descriptions-item label="阶段">{{ stateLabel(operation.status) }}</a-descriptions-item>
         <a-descriptions-item label="预期 / 目标代次">{{ operation.expected_generation }} / {{ operation.target_generation }}</a-descriptions-item>
         <a-descriptions-item label="当前活动代次">{{ info?.generation || '—' }}</a-descriptions-item>

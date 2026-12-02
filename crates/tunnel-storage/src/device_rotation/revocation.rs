@@ -1,4 +1,4 @@
-//! 紧急吊销按稳定设备编号生效，覆盖现有证书、候选代次及注册授权。
+//! 紧急吊销按稳定设备编号生效，覆盖现有证书、候选代次及设备 key。
 
 use super::*;
 
@@ -83,7 +83,7 @@ impl Database {
             tx.commit().await?;
             return Ok(record);
         }
-        let identity = self.identity_for_management(&mut tx, device).await?;
+        let identity = self.identity(&mut tx, device).await?;
         let record = DeviceRevocation {
             actor: owner.to_owned(),
             revoked_at: pki::now(),
@@ -99,7 +99,7 @@ impl Database {
         .execute(connection).await?;
         });
         native_transaction!(&mut tx, connection, {
-            sqlx::query(&self.sql("DELETE FROM enrollment WHERE device=?"))
+            sqlx::query(&self.sql("DELETE FROM device_keys WHERE device=?"))
                 .bind(device)
                 .execute(connection)
                 .await?;

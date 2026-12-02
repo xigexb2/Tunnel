@@ -20,6 +20,7 @@ const actionNames: Record<string, string> = {
   account_enabled: '恢复账号', account_disabled: '停用账号',
   account_role_updated: '修改账号角色', account_password_reset: '重置账号密码',
   device_enabled: '恢复设备接入', device_disabled: '暂停设备接入',
+  device_key_revealed: '查看设备 key', device_key_issue: '通过设备 key 签发证书',
   mapping_creation_delegate: '委托新建映射', mapping_creation_revoke: '撤销映射委托',
   mapping_delegate: '委托映射配置', mapping_reclaim: '收回映射配置', mapping_local_publish: '提供端发布映射',
   recovered: '数据库恢复',

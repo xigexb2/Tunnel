@@ -12,7 +12,7 @@ use tokio_tungstenite::{
     },
 };
 use tunnel_protocol::{
-    CONTROL, ENROLL, RELAY, SUBPROTOCOL, UDP_SESSION_HEADER, control_auth, proxy_protocol,
+    CONTROL, RELAY, SUBPROTOCOL, UDP_SESSION_HEADER, control_auth, proxy_protocol,
     relay_protocol::{COMPRESSION_POLICY_HEADER, RELAY_PROTOCOLS_HEADER, RelayProtocols},
 };
 use tunnel_transport::{self as wire, Io, Socket};
@@ -23,7 +23,6 @@ mod profile;
 pub(super) async fn negotiate(
     stream: Box<dyn Io>,
     role: &Role,
-    authenticated: bool,
     token: &wire::TransportTokenGate,
     outer_path: Option<&str>,
     handshake_timeout: Duration,
@@ -49,8 +48,7 @@ pub(super) async fn negotiate(
             && req.uri().query().is_none()
             && protocol == Some(SUBPROTOCOL)
             && role.allows(request_path)
-            && token.authorizes(req.headers())
-            && (request_path == ENROLL || authenticated);
+            && token.authorizes(req.headers());
         if !valid {
             let mut error =
                 tokio_tungstenite::tungstenite::http::Response::new(Some("入口认证失败".into()));
@@ -85,7 +83,7 @@ pub(super) async fn negotiate(
             .headers()
             .get(tunnel_protocol::p2p::CAPABILITY_HEADER)
             .is_some_and(|value| value == "1");
-        capabilities.p2p_traffic = !matches!(request_path, CONTROL | ENROLL | RELAY)
+        capabilities.p2p_traffic = !matches!(request_path, CONTROL | RELAY)
             && req
                 .headers()
                 .get(tunnel_protocol::p2p::TRAFFIC_HEADER)
@@ -101,7 +99,7 @@ pub(super) async fn negotiate(
             .headers()
             .get(tunnel_protocol::p2p::ATTEMPT_HEADER)
             .and_then(|value| Uuid::try_parse_ascii(value.as_bytes()).ok());
-        if !matches!(request_path, CONTROL | ENROLL | RELAY) && capabilities.p2p_attempt.is_none() {
+        if !matches!(request_path, CONTROL | RELAY) && capabilities.p2p_attempt.is_none() {
             let mut reasons = req
                 .headers()
                 .get_all(tunnel_protocol::p2p::BACKOFF_HEADER)

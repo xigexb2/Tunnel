@@ -36,7 +36,6 @@ struct Published {
 pub struct GatewayRotation {
     host: String,
     root: String,
-    enrollment_client_ca: Option<String>,
     dir: PathBuf,
     issuer: Arc<Issuer>,
     _directory_lock: File,
@@ -51,16 +50,14 @@ impl GatewayRotation {
         host: String,
         root: String,
         issuer: Arc<Issuer>,
-        enrollment_client_ca: Option<String>,
     ) -> Result<Arc<Self>> {
         tokio::task::spawn_blocking(move || {
             let (file, Candidate { published, tls }) =
-                identity_file::load(&dir, &root, &host, &issuer, enrollment_client_ca.as_deref())?;
+                identity_file::load(&dir, &root, &host, &issuer)?;
             let (tls, _) = watch::channel(tls);
             Ok(Arc::new(Self {
                 host,
                 root,
-                enrollment_client_ca,
                 dir,
                 issuer,
                 _directory_lock: file,
@@ -221,13 +218,7 @@ impl GatewayRotation {
         }
         let context = self.clone();
         let verified = tokio::task::spawn_blocking(move || {
-            Candidate::new(
-                &context.root,
-                &context.host,
-                identity,
-                false,
-                context.enrollment_client_ca.as_deref(),
-            )
+            Candidate::new(&context.root, &context.host, identity, false)
         })
         .await?;
         let candidate = match verified {

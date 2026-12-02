@@ -86,7 +86,7 @@ pub(super) fn register(document: &mut Value) {
         ],
         json!({
             "id":uuid_schema(), "resource":resource, "device_id":nullable("string"), "status":{"type":"string"},
-            "source":{"type":"string","enum":["manual","automatic"]}, "updated_at":{"type":"integer"},
+            "source":{"type":"string","enum":["manual","automatic","device_key"]}, "updated_at":{"type":"integer"},
             "expected_generation":{"type":"string"}, "target_generation":nullable("string"),
             "active_generation":nullable("string"), "error":nullable("string"), "result_code":nullable("string"),
             "can_cancel":{"type":"boolean"}, "can_retry":{"type":"boolean"}, "detail":{"type":"object"}

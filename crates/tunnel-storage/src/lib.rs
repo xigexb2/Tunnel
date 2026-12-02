@@ -6,9 +6,9 @@ mod accounts;
 mod bandwidth;
 pub mod configuration_history;
 pub mod device_extensions;
+mod device_key;
 pub mod device_logs;
 pub mod device_rotation;
-mod enrollment;
 pub mod gateway_rotation;
 pub mod history;
 mod managed_bootstrap;
@@ -35,8 +35,8 @@ mod write_queue;
 pub use accounts::{
     AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
 };
+pub use device_key::{DeviceKeyCipher, Issued, authorize, authorize_control};
 pub use device_rotation::{DeviceRotationError, RotationAction};
-pub use enrollment::{Issued, authorize, authorize_control, enroll_device, invite};
 pub use native_backends::{NativeBackend, normalize_native_health, validate_native_backends};
 pub use public_ingress::{
     MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain, PublicHealthCheck, PublicHealthKind,

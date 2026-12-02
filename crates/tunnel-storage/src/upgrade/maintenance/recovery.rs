@@ -9,7 +9,7 @@ pub use verification::verify_managed;
 
 use super::{LockedConnection, open};
 use crate::{
-    Backend,
+    Backend, DeviceKeyCipher,
     transfer::Endpoint,
     upgrade::connection::{MigrationConnection, MigrationSession, RuntimeConnection},
 };
@@ -28,7 +28,6 @@ pub(crate) const BLOCKING_SLOT_SQL: &str =
     "SELECT slot FROM secure_recovery WHERE slot=1 AND phase<>'completed'";
 const SELECT: &str =
     "SELECT recovery_id,phase,isolated_at,updated_at FROM secure_recovery WHERE slot=1";
-const INVITATION_TTL: i64 = 600;
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,9 +73,8 @@ pub struct RecoveryDevices {
     next_cursor: Option<String>,
 }
 
-pub struct Invitation {
-    pub token: String,
-    pub expires_at: i64,
+pub struct RecoveryDeviceKey {
+    pub device_key: String,
 }
 
 impl RecoveryState {
@@ -191,17 +189,20 @@ pub async fn reset(
     required_state(&mut locked.connection).await
 }
 
-/// 待启动后将邀请交给已重新核验的设备，旧证书继续失效。
-pub async fn invite(endpoint: Endpoint<'_>, recovery_id: Uuid, device: Uuid) -> Result<Invitation> {
+/// 安全重置后为重新核验的设备签发永久 key，重复操作读取同一凭据。
+pub async fn issue_device_key(
+    endpoint: Endpoint<'_>,
+    recovery_id: Uuid,
+    device: Uuid,
+    cipher: &DeviceKeyCipher,
+) -> Result<RecoveryDeviceKey> {
     let backend = endpoint.backend;
     let (mut locked, state) = active(endpoint, recovery_id).await?;
     ensure!(
         matches!(state.phase, Phase::Reenrollment | Phase::Completed),
-        "完成安全授权重置后才能签发恢复邀请"
+        "完成安全授权重置后才能签发设备 key"
     );
     let id = device.to_string();
-    let token = pki::random_secret();
-    let expires_at = pki::now() + INVITATION_TTL;
     let mut tx = locked.connection.begin(false).await?;
     let session = &mut tx.session();
     let eligible = session.fetch_optional(&sql(backend, "SELECT d.id FROM devices d \
@@ -216,28 +217,36 @@ pub async fn invite(endpoint: Endpoint<'_>, recovery_id: Uuid, device: Uuid) -> 
         eligible.is_some(),
         "设备不存在、已有证书、已吊销、被停用或归属账号尚未重新授权"
     );
-    session
-        .execute(
-            &sql(backend, "DELETE FROM enrollment WHERE device=?"),
+    let existing = session
+        .fetch_optional(
+            &sql(backend, "SELECT sealed_key FROM device_keys WHERE device=?"),
             &[id.as_str().into()],
         )
         .await?;
-    session
-        .execute(
-            &sql(
-                backend,
-                "INSERT INTO enrollment(digest,device,expires) VALUES(?,?,?)",
-            ),
-            &[
-                pki::fingerprint(token.as_bytes()).as_str().into(),
-                id.as_str().into(),
-                expires_at.into(),
-            ],
-        )
-        .await?;
-    audit(session, backend, recovery_id, "recovery_invite", &id).await?;
+    let device_key = if let Some(row) = existing {
+        cipher.open(&id, &row.required_text(0)?)?
+    } else {
+        let key = pki::random_secret();
+        let digest = pki::fingerprint(key.as_bytes());
+        let sealed = cipher.seal(&id, &key)?;
+        session
+            .execute(
+                &sql(
+                    backend,
+                    "INSERT INTO device_keys(device,digest,sealed_key) VALUES(?,?,?)",
+                ),
+                &[
+                    id.as_str().into(),
+                    digest.as_str().into(),
+                    sealed.as_str().into(),
+                ],
+            )
+            .await?;
+        key
+    };
+    audit(session, backend, recovery_id, "recovery_device_key", &id).await?;
     tx.commit().await?;
-    Ok(Invitation { token, expires_at })
+    Ok(RecoveryDeviceKey { device_key })
 }
 
 pub async fn finish(endpoint: Endpoint<'_>, recovery_id: Uuid) -> Result<RecoveryState> {

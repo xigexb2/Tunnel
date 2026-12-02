@@ -1,0 +1,233 @@
+//! 持永久设备 key 申请候选证书，首次控制连接确认后才替换身份。
+
+use super::*;
+use crate::Issued;
+use anyhow::ensure;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use std::sync::Arc;
+use tunnel_protocol::device_key::MAX_CSR_BYTES;
+
+struct KeyIssueState {
+    identity: Option<Identity>,
+    candidate: Option<String>,
+}
+
+impl KeyIssueState {
+    fn generation(&self) -> i64 {
+        self.identity.as_ref().map_or(0, |id| id.generation)
+    }
+}
+
+impl Database {
+    pub async fn issue_device_key(
+        &self,
+        issuer: &Arc<pki::Issuer>,
+        device_key: &str,
+        csr: String,
+        refresh_only: bool,
+    ) -> Result<Issued> {
+        ensure!(
+            device_key.len() == 43
+                && URL_SAFE_NO_PAD
+                    .decode(device_key)
+                    .is_ok_and(|key| key.len() == 32),
+            "设备 key 格式无效"
+        );
+        ensure!(csr.len() <= MAX_CSR_BYTES, "证书申请过大");
+        let digest = pki::fingerprint(device_key.as_bytes());
+        let device = self
+            .device_for_key(&digest)
+            .await?
+            .context("设备 key 无效")?;
+        ensure!(
+            !self.device_admission_blocked(&device).await?,
+            "设备当前禁止接入"
+        );
+        let (key_digest, csr) = tokio::task::spawn_blocking(move || {
+            Ok::<_, anyhow::Error>((pki::csr_public_key_digest(&csr)?, csr))
+        })
+        .await??;
+
+        let initial = {
+            let mut tx = self.begin_native_write().await?;
+            let (state, existing) = self
+                .prepare_key_issue(&mut tx, &device, &digest, &key_digest)
+                .await?;
+            tx.commit().await?;
+            if let Some(existing) = existing {
+                return Ok(existing);
+            }
+            ensure!(!refresh_only, "当前公钥无可用的设备证书");
+            state
+        };
+
+        let issuer = issuer.clone();
+        let subject = device.clone();
+        let (chain, expires) =
+            tokio::task::spawn_blocking(move || issuer.device(&subject, &csr)).await??;
+        let fingerprint = pki::fingerprint(pki::certificates(&chain)?[0].as_ref());
+        let mut tx = self.begin_native_write().await?;
+        let (state, existing) = self
+            .prepare_key_issue(&mut tx, &device, &digest, &key_digest)
+            .await?;
+        if let Some(existing) = existing {
+            tx.commit().await?;
+            return Ok(existing);
+        }
+        ensure!(
+            initial.generation() == state.generation() && initial.candidate == state.candidate,
+            "设备已有更新的证书申请"
+        );
+        let issued = Issued { chain, expires };
+        self.store_key_candidate(
+            &mut tx,
+            &device,
+            state.identity.as_ref(),
+            &fingerprint,
+            &key_digest,
+            &issued,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(issued)
+    }
+
+    async fn device_for_key(&self, digest: &str) -> Result<Option<String>> {
+        let row: Option<(String, String)> = native_read!(self, pool, {
+            let row =
+                sqlx::query(&self.sql("SELECT device,digest FROM device_keys WHERE digest=?"))
+                    .bind(digest)
+                    .fetch_optional(pool)
+                    .await?;
+            row.map(|row| {
+                Ok::<_, sqlx::Error>((row.try_get_unchecked(0)?, row.try_get_unchecked(1)?))
+            })
+            .transpose()?
+        });
+        Ok(row.filter(|row| row.1 == digest).map(|row| row.0))
+    }
+
+    async fn prepare_key_issue(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+        digest: &str,
+        key_digest: &str,
+    ) -> Result<(KeyIssueState, Option<Issued>)> {
+        self.lock_device(tx, device).await?;
+        self.ensure_device_usable(tx, device).await?;
+        let actual: String = native_transaction!(tx, connection, {
+            sqlx::query(&self.sql("SELECT digest FROM device_keys WHERE device=?"))
+                .bind(device)
+                .fetch_one(connection)
+                .await?
+                .try_get_unchecked(0)?
+        });
+        ensure!(actual == digest, "设备 key 已失效");
+        let now = pki::now();
+        self.refresh_rotation(tx, device, now).await?;
+        let identity = self.identity(tx, device).await?;
+        let active = self.active_rotation(tx, device).await?.filter(|op| {
+            matches!(op.status.as_str(), "verifying" | "needs_attention")
+                && op.expected_generation == identity.as_ref().map_or(0, |id| id.generation)
+                && (op.source != DEVICE_KEY_SOURCE || op.deadline > now)
+        });
+        let state = KeyIssueState {
+            identity,
+            candidate: active
+                .as_ref()
+                .filter(|op| op.source == DEVICE_KEY_SOURCE)
+                .and_then(|op| op.candidate_fingerprint.clone()),
+        };
+        let stored: Option<(String, Issued)> = native_transaction!(tx, connection, {
+            let row = sqlx::query(&self.sql(
+                "SELECT fingerprint,chain,expires FROM certificates WHERE device=? AND public_key_digest=?",
+            ))
+            .bind(device)
+            .bind(key_digest)
+            .fetch_optional(connection)
+            .await?;
+            row.map(|row| {
+                Ok::<_, sqlx::Error>((row.try_get_unchecked(0)?, Issued::from_row(&row)?))
+            })
+            .transpose()?
+        });
+        if let Some((fingerprint, issued)) = stored {
+            let current = state
+                .identity
+                .as_ref()
+                .is_some_and(|id| id.fingerprint == fingerprint);
+            let candidate = active.and_then(|op| op.candidate_fingerprint).as_deref()
+                == Some(fingerprint.as_str());
+            ensure!(
+                (current || candidate) && issued.expires > now,
+                "该申请公钥已经退出接入"
+            );
+            return Ok((state, Some(issued)));
+        }
+        Ok((state, None))
+    }
+
+    async fn store_key_candidate(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+        identity: Option<&Identity>,
+        fingerprint: &str,
+        key_digest: &str,
+        issued: &Issued,
+    ) -> Result<()> {
+        let now = pki::now();
+        ensure!(issued.expires > now, "设备证书已经过期");
+        let generation = identity.map_or(0, |id| id.generation);
+        let target = generation.checked_add(1).context("证书代次已达上限")?;
+        native_transaction!(tx, connection, {
+            sqlx::query(&self.sql(
+                "UPDATE device_rotation_operations SET status='cancelled',updated_at=?,error='设备 key 已发起迁移'
+                 WHERE device=? AND status IN ('waiting_client','verifying','needs_attention')",
+            ))
+            .bind(now)
+            .bind(device)
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query(&self.sql(
+                "UPDATE device_rotation_operations SET status='succeeded',updated_at=?,drain_until=?
+                 WHERE device=? AND status='draining'",
+            ))
+            .bind(now)
+            .bind(now)
+            .bind(device)
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query(&self.sql(
+                "INSERT INTO certificates (fingerprint,device,public_key_digest,chain,expires) VALUES (?,?,?,?,?)",
+            ))
+            .bind(fingerprint)
+            .bind(device)
+            .bind(key_digest)
+            .bind(&issued.chain)
+            .bind(issued.expires)
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query(&self.sql(
+                "INSERT INTO device_rotation_operations
+                 (id,device,status,source,actor,expected_generation,target_generation,old_fingerprint,candidate_fingerprint,
+                 candidate_expires,created_at,updated_at,deadline) VALUES (?,?,'verifying','device_key','',?,?,?,?,?,?,?,?)",
+            ))
+            .bind(Uuid::new_v4().to_string())
+            .bind(device)
+            .bind(generation)
+            .bind(target)
+            .bind(identity.map_or("", |id| id.fingerprint.as_str()))
+            .bind(fingerprint)
+            .bind(issued.expires)
+            .bind(now)
+            .bind(now)
+            .bind(issued.expires)
+            .execute(connection)
+            .await?;
+        });
+        self.audit_rotation(tx, device, target, "device_key_issue", "certificate_issued")
+            .await
+    }
+}

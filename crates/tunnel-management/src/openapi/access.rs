@@ -69,6 +69,18 @@ pub(super) fn register(document: &mut Value) {
         "需要管理会话和 devices.delete 权限。映射、公网路由或告警规则引用设备时返回 409。删除后设备凭据失效，已连接会话被关闭。"
     );
     paths["/devices/{id}"] = json!({"delete":deletion});
+    let mut reveal = Access::ProjectSessionWrite.operation(
+        "revealDeviceKey",
+        "查看完整设备 key",
+        std::slice::from_ref(&device),
+        None,
+        reference("DeviceKey"),
+    );
+    reveal["description"] =
+        json!("需要管理会话和 devices.key 权限。仅查询当前空间内的设备，成功读取时记录审计。");
+    reveal["responses"]["200"]["headers"]["Cache-Control"] =
+        json!({"schema":{"type":"string","const":"no-store"}});
+    paths["/devices/{id}/key"]["post"] = reveal;
     paths["/devices/{id}/access"] = json!({
         "get":Access::Read.operation("deviceAccess", "读取设备接入状态及授权版本", std::slice::from_ref(&device), None, reference("DeviceAccess")),
         "patch":Access::ProjectSessionWrite.operation("setDeviceAccess", "暂停或恢复设备接入", &[device], Some(object(
@@ -76,6 +88,10 @@ pub(super) fn register(document: &mut Value) {
         )), reference("DeviceAccess"))
     });
     let schemas = &mut document["components"]["schemas"];
+    schemas["DeviceKey"] = object(
+        &["device_key"],
+        json!({"device_key":{"type":"string","readOnly":true}}),
+    );
     schemas["Project"] = object(
         &["id", "owner", "name", "role"],
         json!({

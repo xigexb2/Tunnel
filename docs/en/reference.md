@@ -18,7 +18,7 @@
 | `gateway` | Visitor data listener. Defaults to `127.0.0.1:8989`. |
 | `control` | Device control listener. Defaults to `127.0.0.1:8990`. |
 | `relay` | Provider WSS work relay listener. Defaults to `127.0.0.1:8991`. |
-| `enroll`, `enrollment_client_ca` | Optional dedicated enrollment listener and public enrollment root. You can also import the enrollment root during first-time setup as `enrollment-root.pem`. |
+| `device_key_listen` | Dedicated TLS listener that issues client certificates after verifying a device key. |
 | `native_bind`, `native_ports` | Enable native TCP/UDP mappings and restrict their listening ports. Disabled by default. |
 | `http_proxy`, `https_proxy`, `https_terminate`, `tcpmux_proxy` | Enable HTTP domain routing, HTTPS passthrough, HTTPS termination, or an HTTP CONNECT listener. |
 | `web` | Console static assets directory. Defaults to `web/console/dist`. |
@@ -40,7 +40,8 @@ The client reads `client.yml` in the current directory by default. Use `--config
 | `endpoint` | Device control endpoint, for example `wss://tunnel.example.com:8990`. |
 | `root` | Public root CA certificate file that matches the server. |
 | `identity` | Identity directory for this device. |
-| `transport_token_file` | Device transport token file. |
+| `device_key_file` | File containing the device key from the console. |
+| `device_key_endpoint` | Certificate issuance endpoint using `wss://`. |
 | `relay_endpoint` / `relay_endpoints` | One or more work relay endpoints for providers. |
 | `control_heartbeat_secs` | Client control heartbeat interval. Defaults to 10 seconds and accepts 1–300 seconds. |
 | `source_ip`, `dns_server` | Optional outbound source IP or DNS server. |
@@ -55,7 +56,6 @@ Configure mappings and access in the console. The client receives its authorized
 | `server run --config server.yml` | Start the gateway, console, and configured listeners. |
 | `server init-pki --offline-root offline-root --pki pki` | Use an offline root CA to sign an online intermediate CA. |
 | `server inspect-database` / `server backup-sqlite` | Inspect database version and migration status or create a SQLite snapshot during downtime. |
-| `client --config client.yml enroll --help` | Show enrollment options for a short-lived enrollment identity and a one-time invitation. |
 | `client --config client.yml verify` | Check the device identity and relay configuration offline. |
 | `client --config client.yml run` | Connect to the gateway and run authorized mappings. |
 | `client --config client.yml status` / `reload` / `stop` | Query, reload, or stop the local instance for this identity directory. |

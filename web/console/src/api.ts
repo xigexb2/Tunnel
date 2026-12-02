@@ -5,6 +5,7 @@ export type {
   AccountRole,
   ConsoleSnapshot,
   Device,
+  DeviceKey,
   Mapping,
   MappingConfigVersion,
   MappingInput,

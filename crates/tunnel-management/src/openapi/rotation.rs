@@ -119,7 +119,7 @@ pub(super) fn register(document: &mut Value) {
     );
     schemas["DeviceRotationOperation"] = json!({"allOf":[reference("RotationOperation"),object(
         &["source","expected_generation","target_generation","created_at","deadline"],json!({
-            "source":{"type":"string"},"expected_generation":int,"target_generation":int,"created_at":int,"deadline":int,
+            "source":{"type":"string","enum":["manual","automatic","device_key"]},"expected_generation":int,"target_generation":int,"created_at":int,"deadline":int,
             "old_fingerprint":{"type":"string"},"candidate_fingerprint":nullable("string"),"drain_until":nullable("integer")
         })
     )]});

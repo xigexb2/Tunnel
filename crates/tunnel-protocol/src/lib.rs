@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub mod bandwidth;
 pub mod control_auth;
 pub mod device_extensions;
+pub mod device_key;
 pub mod device_logs;
 pub mod device_profile;
 pub mod frame;
@@ -21,7 +22,6 @@ pub mod relay_auth;
 pub mod relay_protocol;
 pub mod snapshot;
 
-pub const ENROLL: &str = "/_xigexb/enroll";
 pub const CONTROL: &str = "/_xigexb/control";
 pub const VISIT_OUTER_WS_PROTOCOL: &str = "xigexb-tunnel.visit-inner-tls.v1";
 pub const RELAY: &str = "/_xigexb/relay";
@@ -106,10 +106,6 @@ pub enum Request {
     },
     ConfigSnapshot {
         message: snapshot::Ack,
-    },
-    Enroll {
-        token: String,
-        csr: String,
     },
     Renew {
         csr: String,

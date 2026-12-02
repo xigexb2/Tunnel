@@ -24,11 +24,9 @@ use std::{
 use time::{Duration, OffsetDateTime};
 use x509_parser::prelude::parse_x509_certificate;
 
-mod enrollment_ca;
 mod p2p_authority;
 mod server_certificate;
 mod trust_directory;
-pub use enrollment_ca::issue_enrollment_certificate;
 pub use server_certificate::{
     ServerCertificate, validate_server_leaf, verify_server, verify_server_at,
 };
@@ -135,11 +133,6 @@ impl Issuer {
         &self.fingerprint
     }
 
-    /// 校验报名信任材料和运行态签发链的用途隔离。
-    pub fn verify_enrollment_roots(&self, root: &str, enrollment_ca: &str) -> Result<()> {
-        verify_enrollment_roots(root, certificates(&self.chain)?, enrollment_ca)
-    }
-
     fn leaf(
         &self,
         mut params: CertificateParams,
@@ -223,6 +216,12 @@ pub fn make_csr(key_pem: Option<&str>) -> Result<(String, String)> {
     Ok((key.serialize_pem(), csr.pem()?))
 }
 
+/// 按经签名校验的公钥计算摘要，重签相同公钥的 CSR 不会获得新身份。
+pub fn csr_public_key_digest(csr: &str) -> Result<String> {
+    let request = CertificateSigningRequestParams::from_pem(csr)?;
+    Ok(fingerprint(request.public_key.der_bytes()))
+}
+
 /// 本地提交新代次之前验证证书链、用途、有效期、私钥和证书有效期元数据。
 pub fn verify_device(root: &str, identity: &Identity) -> Result<()> {
     let chain = certificates(&identity.chain)?;
@@ -251,51 +250,18 @@ pub fn verify_registered_device(root: &str, pem: &str) -> Result<()> {
     Ok(())
 }
 
-/// 注册信任包使用独立根，且不能复用设备根或当前签发者的公钥。
-pub fn ensure_separate_client_ca(
-    device_ca: &str,
-    gateway_chain: &str,
-    enrollment_ca: &str,
-) -> Result<()> {
-    let gateway_chain = certificates(gateway_chain)?;
-    verify_enrollment_roots(device_ca, gateway_chain.into_iter().skip(1), enrollment_ca)
-}
-
-fn verify_enrollment_roots(
-    device_ca: &str,
-    issuer_chain: impl IntoIterator<Item = CertificateDer<'static>>,
-    enrollment_ca: &str,
-) -> Result<()> {
-    let mut device_ca_keys = std::collections::HashSet::new();
-    for cert in certificates(device_ca)?.into_iter().chain(issuer_chain) {
-        let (_, parsed) =
-            parse_x509_certificate(cert.as_ref()).map_err(|_| anyhow!("正式设备 CA 证书无效"))?;
-        device_ca_keys.insert(fingerprint(parsed.public_key().raw));
-    }
-    let mut has_valid_root = false;
-    for cert in certificates(enrollment_ca)? {
-        let (_, parsed) =
-            parse_x509_certificate(cert.as_ref()).map_err(|_| anyhow!("注册入口 CA 证书无效"))?;
-        ensure!(
-            parsed.is_ca()
-                && parsed.subject() == parsed.issuer()
-                && parsed.verify_signature(None).is_ok(),
-            "注册入口信任文件必须包含自签名根 CA 证书"
-        );
-        ensure!(
-            !device_ca_keys.contains(&fingerprint(parsed.public_key().raw)),
-            "注册入口 CA 必须独立于正式设备 CA"
-        );
-        has_valid_root |= parsed.validity().is_valid();
-    }
-    ensure!(has_valid_root, "注册入口没有有效的报名根 CA 证书");
-    Ok(())
-}
-
 pub fn server_tls(root: &str, identity: &Identity) -> Result<ServerConfig> {
     let verifier = WebPkiClientVerifier::builder(Arc::new(roots(root)?)).build()?;
     let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_client_cert_verifier(verifier)
+        .with_single_cert(certificates(&identity.chain)?, key(&identity.key)?)?;
+    config.send_tls13_tickets = 0;
+    Ok(config)
+}
+
+pub fn device_key_tls(identity: &Identity) -> Result<ServerConfig> {
+    let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_no_client_auth()
         .with_single_cert(certificates(&identity.chain)?, key(&identity.key)?)?;
     config.send_tls13_tickets = 0;
     Ok(config)

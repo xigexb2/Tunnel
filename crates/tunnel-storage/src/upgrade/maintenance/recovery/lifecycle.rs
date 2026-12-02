@@ -42,8 +42,8 @@ pub async fn enter(endpoint: Endpoint<'_>) -> Result<RecoveryState> {
         "UPDATE secure_recovery SET phase='isolated',isolated_at=?,updated_at=? WHERE slot=1",
     ), &[now.into(), now.into()])
     .await?;
-    // 隔离状态与废止旧邀请在同一事务内提交。
-    session.statement("DELETE FROM enrollment").await?;
+    // 隔离状态与废止旧设备 key 在同一事务内提交。
+    session.statement("DELETE FROM device_keys").await?;
     audit(session, backend, sealed.recovery_id, "recovery_entered", "").await?;
     tx.commit().await?;
     required_state(connection).await

@@ -1,5 +1,6 @@
 //! 设备叶证书的持久化代次、策略和轮换操作。
 
+mod key_issue;
 mod operations;
 mod revocation;
 mod rows;
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS device_revocations (
 const DEFAULT_RENEW_BEFORE: i64 = 43_200;
 const OPERATION_WINDOW: i64 = 21_600;
 const DRAIN_SECONDS: i64 = 3600;
+const DEVICE_KEY_SOURCE: &str = "device_key";
 
 #[derive(Clone)]
 struct Identity {
@@ -112,7 +114,8 @@ impl DeviceRotation {
 
     fn with_actions(mut self, identity: Option<&Identity>, now: i64) -> Self {
         self.can_cancel = self.status == "waiting_client" && self.deadline > now;
-        self.can_retry = matches!(self.status.as_str(), "failed" | "cancelled")
+        self.can_retry = self.source != DEVICE_KEY_SOURCE
+            && matches!(self.status.as_str(), "failed" | "cancelled")
             && identity
                 .is_some_and(|id| id.generation == self.expected_generation && id.expires_at > now);
         self
@@ -228,60 +231,6 @@ impl Database {
         Ok(())
     }
 
-    async fn adopt_device_identity(
-        &self,
-        tx: &mut NativeTransaction,
-        device: &str,
-        certificate: &str,
-    ) -> Result<Identity> {
-        if let Some(identity) = self.identity(tx, device).await? {
-            return Ok(identity);
-        }
-        let expires_at = native_transaction!(tx, connection, {
-            sqlx::query_scalar(
-                &self.sql("SELECT expires FROM certificates WHERE device=? AND fingerprint=?"),
-            )
-            .bind(device)
-            .bind(certificate)
-            .fetch_optional(connection)
-            .await?
-        })
-        .context("设备证书不存在")?;
-        native_transaction!(tx, connection, {
-            sqlx::query(&self.sql("INSERT INTO device_identities (device,generation,fingerprint,expires_at) VALUES (?,1,?,?)"))
-            .bind(device).bind(certificate).bind(expires_at).execute(connection).await?;
-        });
-        Ok(Identity {
-            generation: 1,
-            fingerprint: certificate.to_owned(),
-            expires_at,
-        })
-    }
-
-    async fn identity_for_management(
-        &self,
-        tx: &mut NativeTransaction,
-        device: &str,
-    ) -> Result<Option<Identity>> {
-        if let Some(identity) = self.identity(tx, device).await? {
-            return Ok(Some(identity));
-        }
-        native_transaction!(tx, connection, {
-            let latest = sqlx::query(&self.sql(
-            "SELECT fingerprint, expires FROM certificates WHERE device=? ORDER BY expires DESC,fingerprint DESC LIMIT 1",
-            )).bind(device).fetch_optional(connection).await?;
-            latest
-                .map(|row| {
-                    Ok(Identity {
-                        generation: 1,
-                        fingerprint: row.try_get_unchecked("fingerprint")?,
-                        expires_at: row.try_get("expires")?,
-                    })
-                })
-                .transpose()
-        })
-    }
-
     async fn refresh_rotation(
         &self,
         tx: &mut NativeTransaction,
@@ -315,19 +264,5 @@ impl Database {
             sqlx::query_as(&self.sql("SELECT * FROM device_rotation_operations WHERE device=? AND status IN ('waiting_client','verifying','draining','needs_attention') LIMIT 1"))
             .bind(device).fetch_optional(connection).await?
         }))
-    }
-
-    pub(crate) async fn activate_enrollment(
-        &self,
-        tx: &mut NativeTransaction,
-        device: &str,
-        certificate: &str,
-    ) -> Result<()> {
-        let identity = self.adopt_device_identity(tx, device, certificate).await?;
-        anyhow::ensure!(
-            identity.fingerprint == certificate,
-            "注册授权不能覆盖活动证书"
-        );
-        Ok(())
     }
 }

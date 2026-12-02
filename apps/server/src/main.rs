@@ -3,6 +3,7 @@
 mod admin_cli;
 mod config;
 mod database_maintenance;
+mod device_key_secret;
 mod metrics;
 mod run;
 mod ssh_gateway;
@@ -40,15 +41,6 @@ enum Command {
         pki: PathBuf,
         #[arg(long)]
         offline_root: PathBuf,
-    },
-    /// 在离线环境下用独立报名根签发短期客户端证书
-    IssueEnrollmentCertificate {
-        #[arg(long)]
-        offline_root: PathBuf,
-        #[arg(long)]
-        csr: PathBuf,
-        #[arg(long)]
-        output: PathBuf,
     },
     /// 在离线环境下签发接续的在线中间 CA
     IssuePkiSuccessor {
@@ -153,11 +145,6 @@ async fn execute(command: Command) -> Result<()> {
             pki::issue_successor(&offline_root, &pki)?;
             Ok(())
         }
-        Command::IssueEnrollmentCertificate {
-            offline_root,
-            csr,
-            output,
-        } => pki::issue_enrollment_certificate(&offline_root, &csr, &output),
         Command::IssuePkiSuccessor {
             offline_root,
             output,

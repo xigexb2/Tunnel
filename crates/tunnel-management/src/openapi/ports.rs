@@ -65,7 +65,7 @@ pub(super) fn register(document: &mut Value) {
         }),
     );
     schemas["PortGroup"] = json!({"allOf":[reference("PortGroupInput"),object(
-        &["id","builtin","assignee"],json!({"id":uuid_schema(),"builtin":{"const":false,"deprecated":true},"assignee":{"type":"string"}})
+        &["id","assignee"],json!({"id":uuid_schema(),"assignee":{"type":"string"}})
     )]});
     schemas["PortEntry"] = object(
         &[
