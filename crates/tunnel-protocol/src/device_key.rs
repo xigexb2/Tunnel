@@ -31,8 +31,9 @@ pub fn decode_client_key(encoded: &str) -> Option<[u8; CLIENT_KEY_BYTES]> {
         return None;
     }
     let mut key = [0; CLIENT_KEY_BYTES];
-    for (output, pair) in key.iter_mut().zip(encoded.as_bytes().chunks_exact(2)) {
-        *output = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    let (pairs, _) = encoded.as_bytes().as_chunks::<2>();
+    for (output, &[high, low]) in key.iter_mut().zip(pairs) {
+        *output = (nibble(high)? << 4) | nibble(low)?;
     }
     Some(key)
 }

@@ -8,7 +8,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    task::JoinSet,
+    sync::oneshot,
 };
 use tokio_tungstenite::tungstenite::Bytes;
 
@@ -31,7 +31,8 @@ pub struct HttpStream {
     outbound: SendStream<Bytes>,
     received: Bytes,
     sent_eof: bool,
-    driver: Option<JoinSet<()>>,
+    // 最后释放通知发送端，确保驱动先观察到业务流句柄已释放。
+    driver_lifetime: Option<oneshot::Sender<()>>,
 }
 
 impl HttpStream {
@@ -41,7 +42,7 @@ impl HttpStream {
             outbound,
             received: Bytes::new(),
             sent_eof: false,
-            driver: None,
+            driver_lifetime: None,
         }
     }
 }
