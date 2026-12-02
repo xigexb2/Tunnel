@@ -6,6 +6,15 @@
 
 Use independent deployment directories on the Linux server and each client. Copy the files for the corresponding role, set an image tag, and retain the relative bind mounts. The containers run as UID/GID `10001:10001` and use `restart: always`. [Server files](server/) · [Client files](client/)
 
+Both roles set container privileges using block lists in their Compose service definitions.
+
+```yaml
+cap_drop:
+  - ALL
+security_opt:
+  - "no-new-privileges:true"
+```
+
 ### Server
 
 1. Set the device-facing hostname in `app.yml`. Set the existing host MySQL connection in `TUNNEL_DATABASE_URL` under `environment` in `docker-compose.yml`. The example connects to host port `39036`. Create a dedicated database and grant its account schema and write permissions. Protect the Compose file with mode `600`.

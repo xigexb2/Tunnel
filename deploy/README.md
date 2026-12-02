@@ -6,6 +6,15 @@
 
 在 Linux 服务端和各客户端分别建部署目录，复制对应角色的文件并填写镜像标签。文件通过相对路径挂载，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
 
+两个角色在 Compose 的服务定义中使用逐行列表设置容器权限。
+
+```yaml
+cap_drop:
+  - ALL
+security_opt:
+  - "no-new-privileges:true"
+```
+
 ### 服务端
 
 1. 在 `app.yml` 填写设备使用的网关域名。在 `docker-compose.yml` 的 `environment` 中设置 `TUNNEL_DATABASE_URL`，连接宿主机已有的 MySQL。示例使用宿主机端口 `39036`。创建专用数据库，给账号授予建表和写入权限，将 Compose 文件权限设为 `600`。

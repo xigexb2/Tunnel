@@ -3,8 +3,10 @@ services:
     image: xigexb/xigexb-tunnels:RELEASE_TAG
     network_mode: host
     restart: always
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
     environment:
       XIGEXB_PORT_PUBLICATION: host
       TUNNEL_DATABASE_URL: "mysql://tunnel:DB_PASSWORD@127.0.0.1:39036/tunnel"
