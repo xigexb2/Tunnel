@@ -2,7 +2,24 @@ FROM scratch AS runtime
 WORKDIR /app
 USER 10001:10001
 
-FROM goacme/lego:v5.8.2@sha256:35bc1a435059c2404229a97485668e74c1152dd0233fbe896bfc18c3961e6392 AS acme
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd AS acme
+ARG TARGETOS
+ARG TARGETARCH
+ENV GOTOOLCHAIN=local
+WORKDIR /lego-src
+# 上游 v5.8.2 固定源码，升级 WebSocket 依赖以修复 GO-2026-6278。
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    lego_version=v5.8.2 && \
+    websocket_version=v1.5.4-0.20240701034025-d67f41855da4 && \
+    go mod download "github.com/go-acme/lego/v5@$lego_version" && \
+    cp -R "$(go env GOMODCACHE)/github.com/go-acme/lego/v5@$lego_version/." . && \
+    chmod u+w go.mod go.sum && \
+    go mod edit "-require=github.com/gorilla/websocket@$websocket_version" && \
+    go mod download "github.com/gorilla/websocket@$websocket_version" && \
+    CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -mod=readonly -trimpath \
+        -tags=urfave_cli_no_template,ozzo_validation_no_template,grpcnotrace,validator_novalidatefn \
+        -ldflags="-s -w -X main.version=${lego_version#v}" -o /lego . && \
+    test -s /etc/ssl/certs/ca-certificates.crt
 
 FROM runtime AS server
 COPY server /app/xts
