@@ -1,4 +1,4 @@
-//! 端口组使用原生仓储读写，删组与端口归还在同一事务执行。
+//! 端口组使用原生仓储读写，外键约束阻止删除仍有端口引用的组。
 
 use super::Repository;
 use crate::{Database, PortGroup, PortGroupInput, write_queue::Lane};
@@ -16,7 +16,6 @@ const LOCK_GROUP: &str = "SELECT enabled FROM ingress_port_groups WHERE id=? FOR
 const ADD: &str =
     "INSERT INTO ingress_port_groups(id,name,enabled,scope,assignee) VALUES(?,?,?,?,?)";
 const EDIT: &str = "UPDATE ingress_port_groups SET name=?,enabled=?,scope=?,assignee=? WHERE id=?";
-const RESET_PORTS: &str = "UPDATE ingress_port_pool SET group_id=? WHERE group_id=?";
 const REMOVE: &str = "DELETE FROM ingress_port_groups WHERE id=?";
 
 type GroupRow = (String, String, i64, String, String);
@@ -27,9 +26,7 @@ enum Change<'a> {
         limit: usize,
     },
     Edit(&'a PortGroupInput),
-    Remove {
-        default_group: &'static str,
-    },
+    Remove,
 }
 
 impl Repository {
@@ -81,14 +78,8 @@ impl Repository {
         self.change(database, id, Change::Edit(config)).await
     }
 
-    pub(crate) async fn remove_port_group(
-        &self,
-        database: &Database,
-        id: &str,
-        default_group: &'static str,
-    ) -> Result<bool> {
-        self.change(database, id, Change::Remove { default_group })
-            .await
+    pub(crate) async fn remove_port_group(&self, database: &Database, id: &str) -> Result<bool> {
+        self.change(database, id, Change::Remove).await
     }
 }
 
@@ -140,12 +131,7 @@ macro_rules! write_group {
                 }
                 exists
             }
-            Change::Remove { default_group } => {
-                sqlx::query(&$db.sql(RESET_PORTS))
-                    .bind(default_group)
-                    .bind($id)
-                    .execute(&mut *transaction)
-                    .await?;
+            Change::Remove => {
                 sqlx::query(&$db.sql(REMOVE))
                     .bind($id)
                     .execute(&mut *transaction)

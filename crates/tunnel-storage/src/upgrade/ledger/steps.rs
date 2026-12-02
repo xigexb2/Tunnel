@@ -67,7 +67,11 @@ const V26: &[&str] = &[
 ];
 const V27: &[&str] = &[material_rotation::REQUEST_SCHEMA];
 const V28: &[&str] = &[history::FLOW_DIRECT_PROVIDER_REPLAY_SCHEMA];
+// 仅清理从未分配端口或升级时已清空的旧默认组，已分配的组保留原授权。
+pub(super) const REMOVE_EMPTY_BUILTIN_PORT_GROUP: &str = "DELETE FROM ingress_port_groups WHERE id='00000000-0000-0000-0000-000000000000' \
+     AND NOT EXISTS(SELECT 1 FROM ingress_port_pool WHERE group_id=ingress_port_groups.id)";
+const V29: &[&str] = &[REMOVE_EMPTY_BUILTIN_PORT_GROUP];
 pub(super) const STEPS: &[&[&str]] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27, V28,
+    V22, V23, V24, V25, V26, V27, V28, V29,
 ];

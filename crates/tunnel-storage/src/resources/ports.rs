@@ -8,7 +8,6 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-const DEFAULT_GROUP: &str = "00000000-0000-0000-0000-000000000000";
 const MAX_GROUPS: usize = 256;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -61,6 +60,7 @@ pub struct PortGroup {
     pub id: String,
     #[serde(flatten)]
     pub config: PortGroupInput,
+    /// 供旧版 API 调用方读取，当前所有组均为普通组
     pub builtin: bool,
 }
 
@@ -69,7 +69,7 @@ impl PortGroup {
         (id, name, enabled, scope, assignee): (String, String, i64, String, String),
     ) -> Result<Self, sqlx::Error> {
         Ok(Self {
-            builtin: id == DEFAULT_GROUP,
+            builtin: false,
             id,
             config: PortGroupInput {
                 name,
@@ -79,6 +79,13 @@ impl PortGroup {
             },
         })
     }
+}
+
+/// 删除端口组的结果，仍有端口引用时保留组和端口归属
+pub enum PortGroupDeletion {
+    Deleted,
+    NotFound,
+    InUse,
 }
 
 #[derive(Serialize)]
@@ -115,10 +122,6 @@ impl Database {
             .collect())
     }
 
-    pub(crate) async fn seed_port_resources(&self) -> Result<()> {
-        self.ensure_port_resources(DEFAULT_GROUP).await
-    }
-
     pub async fn port_groups(&self) -> Result<Vec<PortGroup>> {
         self.repository.port_groups().await
     }
@@ -151,16 +154,24 @@ impl Database {
     }
 
     pub async fn update_port_group(&self, id: &str, input: PortGroupInput) -> Result<bool> {
-        ensure!(id != DEFAULT_GROUP, "默认端口组不可编辑");
         self.validate_port_group(&input).await?;
         self.repository.edit_port_group(self, id, &input).await
     }
 
-    pub async fn delete_port_group(&self, id: &str) -> Result<bool> {
-        ensure!(id != DEFAULT_GROUP, "默认端口组不可删除");
-        self.repository
-            .remove_port_group(self, id, DEFAULT_GROUP)
-            .await
+    pub async fn delete_port_group(&self, id: &str) -> Result<PortGroupDeletion> {
+        match self.repository.remove_port_group(self, id).await {
+            Ok(true) => Ok(PortGroupDeletion::Deleted),
+            Ok(false) => Ok(PortGroupDeletion::NotFound),
+            Err(error)
+                if error
+                    .downcast_ref::<sqlx::Error>()
+                    .and_then(sqlx::Error::as_database_error)
+                    .is_some_and(|error| error.is_foreign_key_violation()) =>
+            {
+                Ok(PortGroupDeletion::InUse)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn native_port_permitted(&self, owner: &str, mapping: &Mapping) -> Result<bool> {

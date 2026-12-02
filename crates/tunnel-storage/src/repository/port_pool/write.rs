@@ -8,8 +8,6 @@ use std::collections::BTreeSet;
 const POLICY: &str = "UPDATE ingress_port_policy SET pool_required=? WHERE id=1";
 const SEED_POLICY: &str = "INSERT INTO ingress_port_policy(id,pool_required) SELECT 1,0 \
     WHERE NOT EXISTS(SELECT 1 FROM ingress_port_policy WHERE id=1)";
-const SEED_GROUP: &str = "INSERT INTO ingress_port_groups(id,name,enabled,scope,assignee) \
-    SELECT ?,?,1,'global','' WHERE NOT EXISTS(SELECT 1 FROM ingress_port_groups WHERE id=?)";
 const GROUP: &str = "SELECT enabled FROM ingress_port_groups WHERE id=?";
 const LOCK_GROUP: &str = "SELECT enabled FROM ingress_port_groups WHERE id=? FOR UPDATE";
 const PORT: &str = "SELECT port FROM ingress_port_pool WHERE port=?";
@@ -55,21 +53,14 @@ macro_rules! native_transaction {
 }
 
 impl Database {
-    pub(crate) async fn ensure_port_resources(&self, default_group: &str) -> Result<()> {
+    pub(crate) async fn ensure_port_policy(&self) -> Result<()> {
         let database = self;
-        let statement = self.sql(SEED_GROUP);
         native_transaction!(
             database,
             transaction,
             _external,
             async {
-                sqlx::query(SEED_POLICY).execute(&mut *transaction).await?;
-                sqlx::query(&statement)
-                    .bind(default_group)
-                    .bind("默认全局组")
-                    .bind(default_group)
-                    .execute(transaction)
-                    .await?;
+                sqlx::query(SEED_POLICY).execute(transaction).await?;
                 Ok(())
             }
             .await

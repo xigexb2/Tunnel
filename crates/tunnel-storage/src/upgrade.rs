@@ -82,10 +82,10 @@ impl Database {
         };
         database.seed_gateway_rotation().await?;
         for attempt in 0..3 {
-            match database.seed_port_resources().await {
+            match database.ensure_port_policy().await {
                 Ok(()) => break,
                 Err(error) if attempt < 2 && is_unique_violation(&error) => {
-                    // 同版本启动可能分别观察到两个内置资源尚未提交，重读后补全。
+                    // 并发启动时另一实例可能已创建策略行，重读后确认
                 }
                 Err(error) => return Err(error),
             }

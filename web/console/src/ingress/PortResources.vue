@@ -31,6 +31,8 @@ const scopeOptions = [
   { value: 'provider', label: '指定提供端设备' },
 ]
 const groupOptions = computed(() => resources.value?.groups.map(row => ({ value: row.id, label: row.name })) ?? [])
+const allowedPorts = computed(() => resources.value?.allowed_ranges?.map(([first, last]) =>
+  first === last ? String(first) : `${first}–${last}`).join('、'))
 const assignees = computed(() => draft.scope === 'account'
   ? props.accounts.map(row => ({ value: row.username, label: row.username }))
   : resources.value?.providers.map(row => ({ value: row.id, label: `${row.label}（${row.owner}）` })) ?? [])
@@ -113,7 +115,7 @@ function removeGroup(row: PortGroup) {
   if (!canManage.value) return
   Modal.confirm({
     title: `删除「${row.name}」？`,
-    content: '组内端口将移到默认全局组，所有账号都可使用其中已启用且未占用的端口。',
+    content: '请先移走或删除组内端口。仅空端口组可以删除。',
     okText: '删除', okType: 'danger',
     onOk: () => run(async () => {
       await api('/port-resources/groups/' + row.id, 'DELETE')
@@ -164,7 +166,7 @@ function selectPage(checked: boolean) {
 
 function openBatch(mode: 'add' | 'move') {
   if (!canManage.value) return
-  batchGroup.value = mode === 'add' ? resources.value?.groups.find(row => row.builtin)?.id ?? '' : ''
+  batchGroup.value = ''
   batchText.value = ''
   formError.value = ''
   entriesDialog.value = mode
@@ -177,6 +179,9 @@ function saveBatch() {
     const adding = entriesDialog.value === 'add'
     const ports = adding ? parsePorts(batchText.value) : selected.value
     if (!ports.length) throw new Error('请选择端口')
+    const ranges = resources.value?.allowed_ranges
+    const invalid = adding && ranges?.length ? ports.find(port => !ranges.some(([first, last]) => first <= port && port <= last)) : undefined
+    if (invalid !== undefined) throw new Error(`端口 ${invalid} 超出允许范围（${allowedPorts.value}）`)
     await api('/port-resources/entries', adding ? 'POST' : 'PATCH', { ports, group_id: batchGroup.value })
     entriesDialog.value = null
     selected.value = []
@@ -235,9 +240,11 @@ function scopeLabel(row: PortGroup) {
           </a-tag>
           <a-button :loading="busy" @click="run(() => refresh())">刷新</a-button>
           <a-button v-if="canManage" :disabled="busy || !resources" @click="changeRequired">调整约束</a-button>
-          <a-button v-if="canManage" type="primary" :disabled="busy || !resources || !nativeEnabled" @click="openBatch('add')">添加端口</a-button>
+          <a-button v-if="canManage" type="primary" :disabled="busy || !resources || !nativeEnabled || !groupOptions.length" @click="openBatch('add')">添加端口</a-button>
         </a-space>
       </div>
+      <p v-if="resources && !groupOptions.length" class="port-hint">请先新建端口组，再添加端口。</p>
+      <p v-else-if="resources && !nativeEnabled" class="port-hint">服务端尚未启用原生端口入口。</p>
       <div class="resource-toolbar resource-filters">
         <a-space wrap>
           <a-input-search v-model:value="filter" aria-label="筛选端口号" placeholder="搜索端口号" inputmode="numeric"
@@ -306,11 +313,8 @@ function scopeLabel(row: PortGroup) {
         </vxe-column>
         <vxe-column v-if="canManage" title="操作" width="140">
           <template #default="{ row }">
-            <template v-if="!row.builtin">
-              <a-button size="small" type="link" :disabled="busy" @click="openGroup(row)">编辑</a-button>
-              <a-button size="small" type="link" danger :disabled="busy" @click="removeGroup(row)">删除</a-button>
-            </template>
-            <span v-else>内置组</span>
+            <a-button size="small" type="link" :disabled="busy" @click="openGroup(row)">编辑</a-button>
+            <a-button size="small" type="link" danger :disabled="busy" @click="removeGroup(row)">删除</a-button>
           </template>
         </vxe-column>
       </vxe-table>
@@ -336,8 +340,8 @@ function scopeLabel(row: PortGroup) {
       @cancel="entriesDialog = null" @ok="saveBatch">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" :model="{ batchText, batchGroup }" @finish="saveBatch">
-        <a-form-item v-if="entriesDialog === 'add'" label="端口或端口范围" name="batchText">
-          <a-textarea v-model:value="batchText" placeholder="8080, 9000-9010" :rows="3" maxlength="16000" />
+        <a-form-item v-if="entriesDialog === 'add'" label="端口或端口范围" name="batchText" :extra="allowedPorts ? '服务端允许范围 ' + allowedPorts : undefined">
+          <a-textarea v-model:value="batchText" placeholder="输入单个端口或范围，多项用逗号分隔" :rows="3" maxlength="16000" />
         </a-form-item>
         <a-form-item label="目标端口组" name="batchGroup">
           <a-select v-model:value="batchGroup" :options="groupOptions" show-search option-filter-prop="label" />
@@ -349,6 +353,7 @@ function scopeLabel(row: PortGroup) {
 
 <style scoped>
 .resource-stack { display: grid; gap: 16px; }
+.port-hint { color: var(--console-muted); }
 .resource-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .resource-toolbar h2 { margin: 0; font-size: 18px; font-weight: 650; }
 .resource-pages { margin-top: 12px; text-align: end; }

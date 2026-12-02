@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
-use tunnel_storage::PortGroupInput;
+use tunnel_storage::{PortGroupDeletion, PortGroupInput};
 
 mod port_page;
 pub(super) mod security;
@@ -42,7 +42,24 @@ fn not_found(message: &'static str) -> ApiError {
     ApiError(StatusCode::NOT_FOUND, message)
 }
 
-async fn list_ports(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
+fn allowed_ranges(native: &NativeIngress) -> Vec<(u16, u16)> {
+    native
+        .config()
+        .map(|config| {
+            config
+                .ports
+                .iter()
+                .map(|range| (*range.start(), *range.end()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn list_ports(
+    AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
+    headers: HeaderMap,
+) -> Api {
     auth(&state, &headers, Permission::Accounts).await?;
     let _guard = state.mapping_gate.read().await;
     let (groups, entries, required, providers) = tokio::try_join!(
@@ -52,9 +69,10 @@ async fn list_ports(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -
         state.db.port_providers(),
     )
     .map_err(failure)?;
-    Ok(Json(
-        json!({ "groups": groups, "entries": entries, "required": required, "providers": providers }),
-    ))
+    Ok(Json(json!({
+        "groups": groups, "entries": entries, "required": required, "providers": providers,
+        "allowed_ranges": allowed_ranges(&native),
+    })))
 }
 
 #[derive(Deserialize)]
@@ -124,8 +142,12 @@ async fn delete_port_group(
     write_guard(&headers)?;
     auth(&state, &headers, Permission::Accounts).await?;
     let _guard = state.mapping_gate.write().await;
-    if !state.db.delete_port_group(&id).await.map_err(failure)? {
-        return Err(not_found("端口组不存在"));
+    match state.db.delete_port_group(&id).await.map_err(failure)? {
+        PortGroupDeletion::Deleted => {}
+        PortGroupDeletion::NotFound => return Err(not_found("端口组不存在")),
+        PortGroupDeletion::InUse => {
+            return Err(ApiError(StatusCode::CONFLICT, "请先移走或删除该组内的端口"));
+        }
     }
     native.reconcile_ports(&state).await.map_err(failure)?;
     Ok(Json(json!({ "deleted": true })))

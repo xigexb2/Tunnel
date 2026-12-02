@@ -240,6 +240,11 @@ async fn run_step(
     if number == mapping_versions::UPGRADE_VERSION {
         connection.statement(mapping_versions::BACKFILL).await?;
     }
+    if step.contains(&steps::REMOVE_EMPTY_BUILTIN_PORT_GROUP) {
+        connection
+            .statement(steps::REMOVE_EMPTY_BUILTIN_PORT_GROUP)
+            .await?;
+    }
     let upgraded = Catalog::read(connection, backend).await?;
     for ddl in tables(step) {
         upgraded.validate(ddl, true)?;
@@ -288,8 +293,11 @@ fn statements<'a>(step: &'a [&str]) -> impl Iterator<Item = &'a str> {
 }
 
 fn tables<'a>(step: &'a [&str]) -> impl Iterator<Item = &'a str> {
-    statements(step)
-        .filter(|ddl| !ddl.starts_with(indexes::PREFIX) && *ddl != mapping_versions::BACKFILL)
+    statements(step).filter(|ddl| {
+        !ddl.starts_with(indexes::PREFIX)
+            && *ddl != mapping_versions::BACKFILL
+            && *ddl != steps::REMOVE_EMPTY_BUILTIN_PORT_GROUP
+    })
 }
 
 fn index_statements<'a>(step: &'a [&str]) -> impl Iterator<Item = &'a str> {

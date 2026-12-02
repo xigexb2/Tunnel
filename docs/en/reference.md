@@ -19,11 +19,13 @@
 | `control` | Device control listener. Defaults to `127.0.0.1:8990`. |
 | `relay` | Provider WSS work relay listener. Defaults to `127.0.0.1:8991`. |
 | `enroll`, `enrollment_client_ca` | Optional dedicated enrollment listener and public enrollment root. You can also import the enrollment root during first-time setup as `enrollment-root.pem`. |
-| `native_bind`, `native_ports` | Enable native TCP/UDP mappings and restrict their listening ports. |
+| `native_bind`, `native_ports` | Enable native TCP/UDP mappings and restrict their listening ports. Disabled by default. |
 | `http_proxy`, `https_proxy`, `https_terminate`, `tcpmux_proxy` | Enable HTTP domain routing, HTTPS passthrough, HTTPS termination, or an HTTP CONNECT listener. |
 | `web` | Console static assets directory. Defaults to `web/console/dist`. |
 
 The table lists binary defaults. The deployment template binds `gateway`, `control`, and `relay` to `0.0.0.0`. Set `admin_secure_cookie` to `true` when you access the console through an HTTPS endpoint on Nginx. [Nginx example](../../deploy/nginx-console.conf)
+
+New installations start with an empty port pool and no port groups. Configure the allowed ports on the server, then create a group and add ports to it in the console. Before deleting a group, move its ports to another group or remove them from the pool.
 
 The management API uses the TCP peer address for direct connections. When deploying behind Nginx, set `admin_trusted_proxies` to the proxy source IP that Tunnel sees. The public Nginx endpoint overwrites `X-Forwarded-For` with the client IP it observes. In a proxy chain, start the forwarding list at the public endpoint and append each downstream proxy's peer address. Tunnel reads the list from right to left, skips trusted proxy addresses, and uses the first address outside that list.
 

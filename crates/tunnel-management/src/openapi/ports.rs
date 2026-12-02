@@ -24,8 +24,10 @@ pub(super) fn register(document: &mut Value) {
     });
     paths["/port-resources/groups/{id}"] = json!({
         "put":Access::AdminWrite.operation("updatePortGroup","更新端口授权组",&group,Some(reference("PortGroupInput")),flag("updated")),
-        "delete":Access::AdminWrite.operation("deletePortGroup","删除端口授权组",&group,None,flag("deleted"))
+        "delete":Access::AdminWrite.operation("deletePortGroup","删除空的端口授权组",&group,None,flag("deleted"))
     });
+    paths["/port-resources/groups/{id}"]["delete"]["responses"]["409"]["description"] =
+        json!("端口组仍关联端口，请先移走或删除组内端口");
     paths["/port-resources/entries"] = json!({
         "get":Access::AdminRead.operation("listPortEntries","分页读取端口池条目",&[
             parameter("page","query",false,json!({"type":"integer","minimum":1,"default":1})),
@@ -63,7 +65,7 @@ pub(super) fn register(document: &mut Value) {
         }),
     );
     schemas["PortGroup"] = json!({"allOf":[reference("PortGroupInput"),object(
-        &["id","builtin","assignee"],json!({"id":uuid_schema(),"builtin":{"type":"boolean"},"assignee":{"type":"string"}})
+        &["id","builtin","assignee"],json!({"id":uuid_schema(),"builtin":{"const":false,"deprecated":true},"assignee":{"type":"string"}})
     )]});
     schemas["PortEntry"] = object(
         &[
@@ -94,9 +96,19 @@ pub(super) fn register(document: &mut Value) {
         }),
     );
     schemas["PortResources"] = object(
-        &["groups", "entries", "required", "providers"],
+        &[
+            "groups",
+            "entries",
+            "required",
+            "providers",
+            "allowed_ranges",
+        ],
         json!({
-            "groups":array("PortGroup"),"entries":array("PortEntry"),"required":{"type":"boolean"},"providers":array("PortProvider")
+            "groups":array("PortGroup"),"entries":array("PortEntry"),"required":{"type":"boolean"},"providers":array("PortProvider"),
+            "allowed_ranges":{
+                "type":"array","description":"原生端口入口允许的闭区间，入口未启用时为空",
+                "items":{"type":"array","items":port,"minItems":2,"maxItems":2}
+            }
         }),
     );
     schemas["PortResourcesPage"] = json!({"allOf":[reference("PortResources"),object(

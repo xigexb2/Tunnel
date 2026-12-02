@@ -19,11 +19,13 @@
 | `control` | 设备控制入口，默认 `127.0.0.1:8990`。 |
 | `relay` | 提供端 WSS 工作中继入口，默认 `127.0.0.1:8991`。 |
 | `enroll`、`enrollment_client_ca` | 可选的独立报名监听和公开报名根。报名根也可随首次安装材料导入为 `enrollment-root.pem`。 |
-| `native_bind`、`native_ports` | 启用原生 TCP/UDP 映射并限定可绑定的端口。 |
+| `native_bind`、`native_ports` | 按需启用原生 TCP/UDP 映射并限定可绑定的端口，默认关闭。 |
 | `http_proxy`、`https_proxy`、`https_terminate`、`tcpmux_proxy` | 按需启用 HTTP 域名路由、HTTPS 透传、HTTPS 终止、HTTP CONNECT 监听。 |
 | `web` | 管理台静态资源目录，默认 `web/console/dist`。 |
 
 表中端口是程序默认值。部署模板将 `gateway`、`control` 和 `relay` 绑定到 `0.0.0.0`。经 Nginx 的 HTTPS 入口访问管理台时，将 `admin_secure_cookie` 设置为 `true`。 [Nginx 示例](../../deploy/nginx-console.conf)
+
+新装实例的端口组和端口池为空。需要添加端口时，先配置服务端允许的端口范围，再在管理台创建端口组并向该组添加端口。删除端口组前，须将组内端口移至其他组或从端口池删除。
 
 直连管理接口时，服务端使用 TCP 对端地址。经 Nginx 访问时，在 `admin_trusted_proxies` 填入 Tunnel 实际收到的反代连接源 IP。Nginx 作为公网入口时，用其观测到的客户端 IP 覆盖 `X-Forwarded-For`。多级反代从公网入口开始建立转发链，后续反代依次追加其对端地址。服务端从右向左跳过已配置的代理地址，采用第一个非代理地址。
 

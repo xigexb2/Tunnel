@@ -1,8 +1,9 @@
 //! 管理员端口池分页和筛选入口
 
+use super::allowed_ranges;
 use crate::{Api, ApiError, auth, failure};
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Query, State as AppState},
     http::{HeaderMap, StatusCode},
 };
@@ -10,6 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
+use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 
 #[derive(Deserialize)]
@@ -23,6 +25,7 @@ pub(super) struct PageQuery {
 
 pub(super) async fn list(
     AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     headers: HeaderMap,
     Query(query): Query<PageQuery>,
 ) -> Api {
@@ -53,6 +56,7 @@ pub(super) async fn list(
     .map_err(failure)?;
     Ok(Json(json!({
         "groups": groups, "entries": entries, "required": required, "providers": providers,
+        "allowed_ranges": allowed_ranges(&native),
         "page": page, "page_size": page_size, "total": total,
     })))
 }

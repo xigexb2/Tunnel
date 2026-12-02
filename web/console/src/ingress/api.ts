@@ -2,7 +2,7 @@ import { api } from '../api'
 
 export type PortScope = 'global' | 'account' | 'provider'
 export type PortGroupDraft = { name: string; enabled: boolean; scope: PortScope; assignee: string }
-export type PortGroup = PortGroupDraft & { id: string; builtin: boolean }
+export type PortGroup = PortGroupDraft & { id: string }
 export type PortEntry = {
   port: number
   group_id: string
@@ -14,6 +14,7 @@ export type PortEntry = {
 }
 export type PortResources = {
   required: boolean
+  allowed_ranges?: [number, number][]
   entries: PortEntry[]
   groups: PortGroup[]
   providers: { id: string; owner: string; label: string }[]

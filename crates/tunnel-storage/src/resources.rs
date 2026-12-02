@@ -2,7 +2,9 @@
 
 mod ports;
 mod security;
-pub use ports::{PortAvailability, PortGroup, PortGroupInput, PortPoolEntry, PortScope};
+pub use ports::{
+    PortAvailability, PortGroup, PortGroupDeletion, PortGroupInput, PortPoolEntry, PortScope,
+};
 pub use security::{
     AccessAction, AccessPolicy, BindingChange, SecurityChange, SecurityGroup, SecurityGroupImpact,
     SecurityGroupInput, SecurityProtocol, SecurityRule,

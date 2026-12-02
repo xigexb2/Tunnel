@@ -44,8 +44,8 @@ pub use public_ingress::{
     normalize_public_host,
 };
 pub use resources::{
-    AccessAction, AccessPolicy, BindingChange, PortAvailability, PortGroup, PortGroupInput,
-    PortPoolEntry, PortScope, SecurityChange, SecurityGroup, SecurityGroupImpact,
+    AccessAction, AccessPolicy, BindingChange, PortAvailability, PortGroup, PortGroupDeletion,
+    PortGroupInput, PortPoolEntry, PortScope, SecurityChange, SecurityGroup, SecurityGroupImpact,
     SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
 pub use upgrade::gateway::{GATEWAY_LEASE_DURATION, GatewayElection, GatewayLease};
