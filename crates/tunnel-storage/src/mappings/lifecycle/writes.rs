@@ -28,6 +28,10 @@ impl Database {
         {
             return Ok(None);
         }
+        if desired.port.is_none() {
+            self.ensure_visitor_transport_change(tx, owner, desired)
+                .await?;
+        }
         let version = Version {
             operation_id: Uuid::new_v4(),
             revision: revision

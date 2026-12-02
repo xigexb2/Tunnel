@@ -8,10 +8,11 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use std::net::SocketAddr;
-use tunnel_protocol::{PrivateKind, managed_visitors::XtcpRetryPolicy, validate_path};
+use tunnel_protocol::{managed_visitors::XtcpRetryPolicy, validate_path};
 
 pub(crate) mod audit;
 mod fallback;
+mod listeners;
 pub(crate) mod managed;
 mod read;
 pub(crate) mod xtcp_retry;
@@ -168,40 +169,35 @@ impl Database {
             .is_some()
         });
         ensure!(owned, "请选择当前工作区的客户端");
-        let pending = self.mapping_change_in(&mut tx, owner, path).await?;
+        let pending = self
+            .mapping_change_in(&mut tx, owner, path)
+            .await?
+            .filter(|change| change.phase.active());
         ensure!(
             provider != device
-                && pending.is_none_or(
-                    |change| !change.phase.active() || change.desired.provider != device
-                ),
+                && pending
+                    .as_ref()
+                    .is_none_or(|change| change.desired.provider != device),
             "同一客户端不能同时作为这条映射的提供端和访问端"
         );
         ensure!(
             (input.xtcp_retry.is_none() && input.xtcp_fallback.is_none()) || kind == "xtcp",
             "仅 XTCP 映射允许设置重试策略或备用路径"
         );
-        let transport =
-            PrivateKind::from_name(&kind).map_or(kind.as_str(), |kind| kind.transport().name());
         let listen = input
             .listen
             .map_or_else(String::new, |addr| addr.to_string());
         if input.enabled && !listen.is_empty() {
-            let conflict = native_transaction!(&mut tx, connection, {
-                sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                    "SELECT 1 FROM visitor_access a JOIN account_routes r ON a.owner=r.owner AND a.path=r.path \
-                     WHERE a.owner=? AND a.visitor=? AND a.listen_addr=? AND a.path<>? AND a.enabled=1 \
-                       AND (CASE WHEN r.kind IN ('stcp','xtcp') THEN 'tcp' WHEN r.kind='sudp' THEN 'udp' ELSE r.kind END)=? LIMIT 1",
-                )))
-                .bind(owner)
-                .bind(device)
-                .bind(&listen)
-                .bind(path)
-                .bind(transport)
-                .fetch_optional(connection)
-                .await?
-                .is_some()
-            });
-            ensure!(!conflict, "该设备的同协议监听地址已使用");
+            self.ensure_visitor_listener(
+                &mut tx,
+                (owner, path, device),
+                &listen,
+                (
+                    &kind,
+                    pending.as_ref().map(|change| change.desired.kind.as_str()),
+                ),
+            )
+            .await?;
         }
         let exists = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(

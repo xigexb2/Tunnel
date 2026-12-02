@@ -214,6 +214,7 @@ impl Database {
     ) -> Result<()> {
         self.lock_visitor_mapping(tx, owner, &row.path).await?;
         self.ensure_visitor_provider(tx, owner, row).await?;
+        self.ensure_visitor_transport_change(tx, owner, row).await?;
         let result = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE account_routes SET label=?,kind=?,provider=?,target=?,enabled=? \
