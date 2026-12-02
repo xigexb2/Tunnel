@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{Backend, mappings::lifecycle::versions as mapping_versions};
 use anyhow::{Context, Result, ensure};
-use std::{borrow::Cow, collections::BTreeSet};
+use std::{borrow::Cow, collections::BTreeSet, sync::LazyLock};
 use steps::{STEPS, V1};
 
 const LEDGER_TABLE: &str = "tunnel_schema_versions";
@@ -22,6 +22,10 @@ const LEDGER_DDL: &str = "CREATE TABLE IF NOT EXISTS tunnel_schema_versions (\
 pub(super) const LEDGER_ROWS: &str = "SELECT version,checksum,started_at,applied_at FROM tunnel_schema_versions ORDER BY version DESC LIMIT 1024";
 
 const TARGET: usize = STEPS.len();
+// 每个新业务会话仍逐项比对数据库台账，本地内置语句摘要仅计算一次。
+static CHECKSUMS: LazyLock<[String; TARGET]> = LazyLock::new(|| {
+    std::array::from_fn(|index| tunnel_pki::fingerprint(STEPS[index].concat().as_bytes()))
+});
 
 #[derive(Default)]
 pub(super) struct Version {
@@ -127,7 +131,13 @@ pub(super) async fn upgrade(
         let number = (index + 1) as i64;
         tracing::info!(step = number, target_version = TARGET, "执行数据库升级步骤");
         if !(version.pending && index == version.applied) {
-            start_step(&mut connection.session(), backend, number, step).await?;
+            start_step(
+                &mut connection.session(),
+                backend,
+                number,
+                &CHECKSUMS[index],
+            )
+            .await?;
         }
         retry::run(connection, backend, number, step).await?;
         tracing::info!(step = number, "数据库升级步骤已通过结构校验");
@@ -158,7 +168,7 @@ fn validate_version(rows: Vec<super::connection::LedgerRow>) -> Result<Version> 
             "数据库升级记录时间不合法"
         );
         ensure!(
-            stored_checksum == checksum(STEPS[index]),
+            stored_checksum == CHECKSUMS[index],
             "数据库升级步骤 {number} 的校验标识不匹配"
         );
         if applied == 0 {
@@ -190,7 +200,7 @@ async fn start_step(
     connection: &mut MigrationSession<'_>,
     backend: Backend,
     number: i64,
-    step: &[&str],
+    checksum: &str,
 ) -> Result<()> {
     let insert = match backend {
         Backend::Postgres => {
@@ -201,11 +211,7 @@ async fn start_step(
     connection
         .execute(
             insert,
-            &[
-                number.into(),
-                checksum(step).as_str().into(),
-                tunnel_pki::now().into(),
-            ],
+            &[number.into(), checksum.into(), tunnel_pki::now().into()],
         )
         .await
         .context("保存数据库最低版本门槛失败")?;
@@ -267,10 +273,6 @@ async fn run_step(
         .context("保存数据库升级结果失败")?;
     ensure!(updated == 1, "数据库升级记录已变更");
     Ok(())
-}
-
-fn checksum(step: &[&str]) -> String {
-    tunnel_pki::fingerprint(step.concat().as_bytes())
 }
 
 pub(super) fn installed_statements() -> impl Iterator<Item = &'static str> {

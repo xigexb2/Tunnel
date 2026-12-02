@@ -58,8 +58,14 @@ impl Database {
     pub(crate) async fn begin_native_read(&self) -> sqlx::Result<NativeTransaction> {
         let driver = match self.repository.read() {
             NativePool::Sqlite(pool) => DriverTransaction::Sqlite(pool.begin().await?),
-            NativePool::Postgres(pool) => DriverTransaction::Postgres(pool.begin().await?),
-            NativePool::Mysql(pool) => DriverTransaction::Mysql(pool.begin().await?),
+            // 多条查询读取同一快照，避免配置和回执来自不同版本。
+            NativePool::Postgres(pool) => DriverTransaction::Postgres(
+                pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    .await?,
+            ),
+            NativePool::Mysql(pool) => {
+                DriverTransaction::Mysql(pool.begin_with("START TRANSACTION READ ONLY").await?)
+            }
         };
         Ok(NativeTransaction {
             driver,

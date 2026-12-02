@@ -36,8 +36,9 @@ impl Database {
             !self.device_admission_blocked(&device).await?,
             "设备当前禁止接入"
         );
-        let (key_digest, csr) = tokio::task::spawn_blocking(move || {
-            Ok::<_, anyhow::Error>((pki::csr_public_key_digest(&csr)?, csr))
+        let (key_digest, request) = tokio::task::spawn_blocking(move || {
+            let request = pki::DeviceCsr::parse(&csr)?;
+            Ok::<_, anyhow::Error>((request.public_key_digest(), request))
         })
         .await??;
 
@@ -56,9 +57,11 @@ impl Database {
 
         let issuer = issuer.clone();
         let subject = device.clone();
-        let (chain, expires) =
-            tokio::task::spawn_blocking(move || issuer.device(&subject, &csr)).await??;
-        let fingerprint = pki::fingerprint(pki::certificates(&chain)?[0].as_ref());
+        let pki::IssuedDevice {
+            chain,
+            expires_at: expires,
+            fingerprint,
+        } = tokio::task::spawn_blocking(move || issuer.device(&subject, request)).await??;
         let mut tx = self.begin_native_write().await?;
         let (state, existing) = self
             .prepare_key_issue(&mut tx, &device, &digest, &key_digest)

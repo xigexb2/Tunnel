@@ -1,12 +1,15 @@
 //! PKI 轮换通过独立目录准备完整签发材料，服务端按指定目录启动
 
-use super::{Issuer, certificates, fingerprint, issuer_params, now, verify_server, write_new};
-use anyhow::{Context, Result, anyhow, ensure};
+use super::{
+    Issuer, certificates, fingerprint, issuer_params, now, parse_certificate, verify_server,
+    write_new,
+};
+use anyhow::{Context, Result, ensure};
 use rcgen::{CertificateParams, KeyPair};
 use rustls::pki_types::CertificateDer;
 use serde::Serialize;
 use std::{fs, path::Path};
-use x509_parser::prelude::{X509Certificate, parse_x509_certificate};
+use x509_parser::prelude::X509Certificate;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy)]
@@ -25,7 +28,7 @@ pub struct TrustStageResult {
 
 pub(super) struct Material {
     issuer_cert: String,
-    issuer_key: String,
+    issuer_key: Zeroizing<String>,
     roots: Vec<CertificateDer<'static>>,
 }
 
@@ -109,6 +112,7 @@ pub fn issue_intermediate(root_pem: &str, root_key_pem: &str) -> Result<IssuedIn
 
 impl Material {
     pub(super) fn from_pem(root: &str, issuer_cert: String, issuer_key: String) -> Result<Self> {
+        let issuer_key = Zeroizing::new(issuer_key);
         let roots = certificates(root)?;
         ensure!(
             (1..=2).contains(&roots.len()),
@@ -153,6 +157,11 @@ impl Material {
         let root = parse(self.signing_root()?)?;
         let certs = certificates(&self.issuer_cert)?;
         let cert = parse(&certs[0])?;
+        let not_before = cert
+            .validity()
+            .not_before
+            .to_datetime()
+            .max(root.validity().not_before.to_datetime());
         let expires_at = cert
             .validity()
             .not_after
@@ -171,6 +180,7 @@ impl Material {
             key,
             chain,
             certificate_der: certs[0].clone(),
+            not_before,
             expires_at,
             fingerprint: fingerprint(certs[0].as_ref()),
         })
@@ -291,7 +301,19 @@ fn write_stage(output: &Path, roots: &str, issuer_cert: &str, issuer_key: &str) 
         let certs = certificates(issuer_cert)?;
         write_new(&staging.join("issuer.pem"), pem_cert(&certs[0]).as_bytes())?;
         write_new(&staging.join("issuer.key"), issuer_key.as_bytes())?;
-        fs::rename(&staging, output).context("发布签发目录")
+        #[cfg(unix)]
+        fs::File::open(&staging)?
+            .sync_all()
+            .context("同步暂存签发目录")?;
+        fs::rename(&staging, output).context("发布签发目录")?;
+        #[cfg(unix)]
+        {
+            let parent = output.parent().filter(|path| !path.as_os_str().is_empty());
+            fs::File::open(parent.unwrap_or(Path::new(".")))?
+                .sync_all()
+                .context("同步已发布签发目录的父目录")?;
+        }
+        Ok(())
     })();
     if result.is_err() {
         for name in ["root.pem", "issuer.pem", "issuer.key"] {
@@ -315,15 +337,12 @@ fn pem_cert(cert: &CertificateDer<'_>) -> String {
 }
 
 fn parse<'a>(cert: &'a CertificateDer<'_>) -> Result<X509Certificate<'a>> {
-    parse_x509_certificate(cert.as_ref())
-        .map(|(_, cert)| cert)
-        .map_err(|_| anyhow!("CA 证书无效"))
+    parse_certificate(cert.as_ref()).context("CA 证书无效")
 }
 
 /// 校验认证信令上的 XTCP 中间签发证书由本地信任包中的有效部署根签署。
 pub fn verify_p2p_anchor(root: &str, der: &[u8]) -> Result<()> {
-    let anchor = CertificateDer::from(der);
-    let anchor = parse(&anchor)?;
+    let anchor = parse_certificate(der).context("XTCP 签发证书无效")?;
     ca(&anchor, false)?;
     ensure!(anchor.validity().is_valid(), "XTCP 签发证书未生效或已过期");
     for root in certificates(root)? {

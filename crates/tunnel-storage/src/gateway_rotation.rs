@@ -99,23 +99,20 @@ impl Database {
 
     /// 返回当前叶证书到期时间及最新终态失败标记，后续成功可恢复告警
     pub async fn gateway_leaf_health(&self) -> Result<Option<(i64, bool)>> {
-        let Some(expires_at) = native_read!(self, pool, {
-            sqlx::query_scalar::<_, i64>("SELECT expires_at FROM gateway_leaf_health WHERE id=1")
-                .fetch_optional(pool)
-                .await?
-        }) else {
-            return Ok(None);
-        };
-        let latest = native_read!(self, pool, {
-            sqlx::query_as::<_, (i64, i64)>(
-                "SELECT failed,updated_at FROM gateway_leaf_last_outcome WHERE id=1",
+        let health = native_read!(self, pool, {
+            sqlx::query_as::<_, (i64, Option<i64>, Option<i64>)>(
+                "SELECT h.expires_at,o.failed,o.updated_at FROM gateway_leaf_health h
+                 LEFT JOIN gateway_leaf_last_outcome o ON o.id=h.id WHERE h.id=1",
             )
             .fetch_optional(pool)
             .await?
         });
-        let failed =
-            latest.is_some_and(|(failed, updated_at)| failed != 0 && updated_at >= now() - 86400);
-        Ok(Some((expires_at, failed)))
+        Ok(health.map(|(expires_at, failed, updated_at)| {
+            let recent_failure = failed
+                .zip(updated_at)
+                .is_some_and(|(failed, updated_at)| failed != 0 && updated_at >= now() - 86400);
+            (expires_at, recent_failure)
+        }))
     }
 
     pub async fn seed_gateway_rotation(&self) -> Result<()> {

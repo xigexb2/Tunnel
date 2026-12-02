@@ -167,9 +167,7 @@ where
         concat!(
             "h.bucket,h.bytes_up,h.bytes_down,h.bytes_up-h.bytes_up AS datagrams_up,",
             "h.bytes_down-h.bytes_down AS datagrams_down,h.starts AS unsettled,h.finishes,",
-            "COALESCE((SELECT matched FROM flow_direct_audit_history a WHERE a.period=h.period AND a.owner=h.owner AND a.device=h.device AND a.bucket=h.bucket),h.starts-h.starts) AS provider_matched,",
-            "COALESCE((SELECT mismatched FROM flow_direct_audit_history a WHERE a.period=h.period AND a.owner=h.owner AND a.device=h.device AND a.bucket=h.bucket),h.starts-h.starts) AS provider_mismatched ",
-            "FROM flow_direct_history h WHERE period="
+            "h.period,h.owner,h.device FROM flow_direct_history h WHERE period="
         )
     } else {
         "bucket,bytes_up,bytes_down,datagrams_up,datagrams_down,bytes_up-bytes_up AS unsettled FROM flow_history WHERE period="
@@ -186,7 +184,16 @@ where
         (_, true) => "SELECT owner AS report_owner,resource AS report_device,",
         (_, false) => "SELECT owner AS report_owner,device AS report_device,",
     };
-    let mut query = QueryBuilder::<DB>::new(identifiers);
+    let mut query = QueryBuilder::<DB>::new(if input.direct {
+        // 先取当前页，再按主键一次读取两项核对计数。
+        "SELECT p.report_owner,p.report_device,p.bucket,p.bytes_up,p.bytes_down,
+         p.datagrams_up,p.datagrams_down,p.unsettled,p.finishes,
+         COALESCE(a.matched,p.unsettled-p.unsettled) AS provider_matched,
+         COALESCE(a.mismatched,p.unsettled-p.unsettled) AS provider_mismatched FROM ("
+    } else {
+        ""
+    });
+    query.push(identifiers);
     query.push(statement);
     query.push_bind(input.period);
     if let Some(dimension) = attribute {
@@ -240,17 +247,24 @@ where
             .push_bind(after.device)
             .push("))))");
     }
+    let order = match input.order {
+        ReportOrder::Newest => " ORDER BY bucket DESC,owner,",
+        ReportOrder::Oldest => " ORDER BY bucket ASC,owner,",
+    };
     query
-        .push(match input.order {
-            ReportOrder::Newest => " ORDER BY bucket DESC,owner,",
-            ReportOrder::Oldest => " ORDER BY bucket ASC,owner,",
-        })
+        .push(order)
         .push(if attribute.is_some() {
             "resource LIMIT "
         } else {
             "device LIMIT "
         })
         .push_bind(i64::from(input.limit));
+    if input.direct {
+        query
+            .push(") p LEFT JOIN flow_direct_audit_history a USING(period,owner,device,bucket)")
+            .push(order)
+            .push("device");
+    }
     query
 }
 

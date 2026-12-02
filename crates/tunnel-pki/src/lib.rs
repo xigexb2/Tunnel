@@ -22,7 +22,7 @@ use std::{
     sync::Arc,
 };
 use time::{Duration, OffsetDateTime};
-use x509_parser::prelude::parse_x509_certificate;
+use x509_parser::prelude::{X509Certificate, parse_x509_certificate};
 
 mod p2p_authority;
 mod server_certificate;
@@ -42,11 +42,33 @@ pub struct Identity {
     pub expires_at: i64,
 }
 
+/// 已通过签名验证的设备证书申请，可在查询与签发之间复用
+pub struct DeviceCsr(CertificateSigningRequestParams);
+
+impl DeviceCsr {
+    pub fn parse(pem: &str) -> Result<Self> {
+        Ok(Self(CertificateSigningRequestParams::from_pem(pem)?))
+    }
+
+    /// 同一公钥的多次 CSR 提交共享同一个摘要
+    pub fn public_key_digest(&self) -> String {
+        fingerprint(self.0.public_key.der_bytes())
+    }
+}
+
+/// 签发后的证书链与从叶证书 DER 直接计算的指纹
+pub struct IssuedDevice {
+    pub chain: String,
+    pub expires_at: i64,
+    pub fingerprint: String,
+}
+
 pub struct Issuer {
     certificate: Certificate,
     key: KeyPair,
     chain: String,
     certificate_der: CertificateDer<'static>,
+    not_before: OffsetDateTime,
     expires_at: i64,
     fingerprint: String,
 }
@@ -101,6 +123,13 @@ pub fn certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
     Ok(certs)
 }
 
+fn parse_certificate(bytes: &[u8]) -> Result<X509Certificate<'_>> {
+    let (trailing, certificate) =
+        parse_x509_certificate(bytes).map_err(|_| anyhow!("证书 DER 解码失败"))?;
+    ensure!(trailing.is_empty(), "证书 DER 包含额外数据");
+    Ok(certificate)
+}
+
 fn key(pem: &str) -> Result<PrivateKeyDer<'static>> {
     rustls_pemfile::private_key(&mut BufReader::new(pem.as_bytes()))?.context("没有可读取的私钥")
 }
@@ -139,6 +168,7 @@ impl Issuer {
         usage: ExtendedKeyUsagePurpose,
     ) -> Result<CertificateParams> {
         bounds(&mut params, 1);
+        params.not_before = params.not_before.max(self.not_before);
         let expiry = params.not_after.unix_timestamp().min(self.expires_at);
         ensure!(expiry >= now() + 3600, "签发 CA 剩余有效期不足");
         params.not_after = OffsetDateTime::from_unix_timestamp(expiry)?;
@@ -172,38 +202,40 @@ impl Issuer {
         })
     }
 
-    pub fn device(&self, device: &str, csr: &str) -> Result<(String, i64)> {
-        self.sign_device(device, CertificateSigningRequestParams::from_pem(csr)?)
+    pub fn device(&self, device: &str, csr: DeviceCsr) -> Result<IssuedDevice> {
+        self.sign_device(device, csr.0)
     }
 
     /// 叶证书轮换须提交新的私钥所对应的公钥。
     pub fn renew_device(
         &self,
         device: &str,
-        csr: &str,
+        csr: DeviceCsr,
         previous_chain: &str,
-    ) -> Result<(String, i64)> {
-        let csr = CertificateSigningRequestParams::from_pem(csr)?;
+    ) -> Result<IssuedDevice> {
         let previous = certificates(previous_chain)?;
-        let (_, leaf) =
-            parse_x509_certificate(previous[0].as_ref()).map_err(|_| anyhow!("旧设备证书无效"))?;
+        let leaf = parse_certificate(previous[0].as_ref()).context("旧设备证书无效")?;
         ensure!(
-            csr.public_key.der_bytes() != leaf.public_key().subject_public_key.data.as_ref(),
+            csr.0.public_key.der_bytes() != leaf.public_key().subject_public_key.data.as_ref(),
             "轮换必须生成新的设备密钥"
         );
-        self.sign_device(device, csr)
+        self.sign_device(device, csr.0)
     }
 
     fn sign_device(
         &self,
         device: &str,
         mut csr: CertificateSigningRequestParams,
-    ) -> Result<(String, i64)> {
+    ) -> Result<IssuedDevice> {
         // 签发参数由服务器构造，避免复制申请方的 CA 权限或别名
         csr.params = self.leaf(named(device, 1), ExtendedKeyUsagePurpose::ClientAuth)?;
         let expires_at = csr.params.not_after.unix_timestamp();
         let leaf = csr.signed_by(&self.certificate, &self.key)?;
-        Ok((leaf.pem() + &self.chain, expires_at))
+        Ok(IssuedDevice {
+            chain: leaf.pem() + &self.chain,
+            expires_at,
+            fingerprint: fingerprint(leaf.der().as_ref()),
+        })
     }
 }
 
@@ -216,20 +248,13 @@ pub fn make_csr(key_pem: Option<&str>) -> Result<(String, String)> {
     Ok((key.serialize_pem(), csr.pem()?))
 }
 
-/// 按经签名校验的公钥计算摘要，重签相同公钥的 CSR 不会获得新身份。
-pub fn csr_public_key_digest(csr: &str) -> Result<String> {
-    let request = CertificateSigningRequestParams::from_pem(csr)?;
-    Ok(fingerprint(request.public_key.der_bytes()))
-}
-
 /// 本地提交新代次之前验证证书链、用途、有效期、私钥和证书有效期元数据。
 pub fn verify_device(root: &str, identity: &Identity) -> Result<()> {
     let chain = certificates(&identity.chain)?;
     let (leaf, intermediates) = chain.split_first().context("缺少设备叶证书")?;
     let verifier = WebPkiClientVerifier::builder(Arc::new(roots(root)?)).build()?;
     verifier.verify_client_cert(leaf, intermediates, UnixTime::now())?;
-    let (_, parsed) =
-        parse_x509_certificate(leaf.as_ref()).map_err(|_| anyhow!("设备叶证书无效"))?;
+    let parsed = parse_certificate(leaf.as_ref()).context("设备叶证书无效")?;
     ensure!(
         identity.expires_at == parsed.validity().not_after.timestamp(),
         "设备证书有效期与签发元数据不一致"

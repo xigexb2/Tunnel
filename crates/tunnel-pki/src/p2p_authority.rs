@@ -36,7 +36,9 @@ impl Issuer {
         params
             .distinguished_name
             .push(rcgen::DnType::CommonName, device);
-        params.not_before = OffsetDateTime::from_unix_timestamp(timestamp)? - Duration::minutes(1);
+        params.not_before = (OffsetDateTime::from_unix_timestamp(timestamp)?
+            - Duration::minutes(1))
+        .max(self.not_before);
         params.not_after = OffsetDateTime::from_unix_timestamp(limit)?;
         params.serial_number = Some(rcgen::SerialNumber::from_slice(&rand::random::<[u8; 16]>()));
         params.extended_key_usages = vec![if provider {

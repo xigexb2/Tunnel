@@ -1,14 +1,13 @@
 //! TLS 服务端身份的证书信息和信任验证
 
-use super::{Identity, certificates, fingerprint, now, roots};
-use anyhow::{Context, Result, anyhow, ensure};
+use super::{Identity, certificates, fingerprint, now, parse_certificate, roots};
+use anyhow::{Context, Result, ensure};
 use rustls::{
     client::{WebPkiServerVerifier, danger::ServerCertVerifier},
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
 use serde::Serialize;
 use std::{sync::Arc, time::Duration};
-use x509_parser::prelude::parse_x509_certificate;
 
 /// 已按信任链和主机名验证的网关叶证书元数据
 #[derive(Clone, Serialize)]
@@ -21,8 +20,7 @@ pub struct ServerCertificate {
 
 /// 核对本地 TLS 1.3 服务端叶证书的时间和用途。证书链与名称由握手对端验证。
 pub fn validate_server_leaf(leaf: &CertificateDer<'_>) -> Result<i64> {
-    let (_, certificate) =
-        parse_x509_certificate(leaf.as_ref()).map_err(|_| anyhow!("TLS 服务端叶证书解码失败"))?;
+    let certificate = parse_certificate(leaf.as_ref()).context("TLS 服务端叶证书无效")?;
     let validity = certificate.validity();
     let expires = validity.not_after.timestamp();
     let current = now();
@@ -66,8 +64,7 @@ pub fn verify_server_at(
             &[],
             UnixTime::since_unix_epoch(Duration::from_secs(at.try_into()?)),
         )?;
-    let (_, cert) =
-        parse_x509_certificate(leaf.as_ref()).map_err(|_| anyhow!("网关叶证书解码失败"))?;
+    let cert = parse_certificate(leaf.as_ref()).context("网关叶证书无效")?;
     let expires_at = cert.validity().not_after.timestamp();
     ensure!(
         expires_at == identity.expires_at,

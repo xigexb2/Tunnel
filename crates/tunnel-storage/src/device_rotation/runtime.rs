@@ -189,8 +189,9 @@ impl Database {
         csr: String,
     ) -> Result<Issued> {
         ensure!(csr.len() <= 4096, "证书申请过大");
-        let (hash, csr) = tokio::task::spawn_blocking(move || {
-            Ok::<_, anyhow::Error>((pki::csr_public_key_digest(&csr)?, csr))
+        let (hash, request) = tokio::task::spawn_blocking(move || {
+            let request = pki::DeviceCsr::parse(&csr)?;
+            Ok::<_, anyhow::Error>((request.public_key_digest(), request))
         })
         .await??;
         let old_chain: String = native_read!(self, pool, {
@@ -221,11 +222,14 @@ impl Database {
         };
         let device_name = device.to_owned();
         let issuer = issuer.clone();
-        let (chain, expires) = tokio::task::spawn_blocking(move || {
-            issuer.renew_device(&device_name, &csr, &old_chain)
+        let pki::IssuedDevice {
+            chain,
+            expires_at: expires,
+            fingerprint,
+        } = tokio::task::spawn_blocking(move || {
+            issuer.renew_device(&device_name, request, &old_chain)
         })
         .await??;
-        let fingerprint = pki::fingerprint(pki::certificates(&chain)?[0].as_ref());
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, device).await?;
         let latest = self
