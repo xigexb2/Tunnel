@@ -90,11 +90,11 @@ pub(crate) async fn bind(
             }),
             "工作票据的控制会话已结束"
         );
-        ensure!(
-            !device_use.is_revoked() && pki::now() < expires,
-            "工作连接的设备认证已失效"
-        );
     }
+    ensure!(
+        !device_use.is_revoked() && pki::now() < expires,
+        "工作连接的设备认证已失效"
+    );
     if pending.ready.is_closed() {
         return Ok(());
     }
@@ -102,7 +102,12 @@ pub(crate) async fn bind(
         Some(revision) => Response::ChannelBound { ticket, revision },
         None => Response::Ready,
     };
-    wire::send(&mut socket, &confirmed).await?;
+    tokio::select! {
+        biased;
+        _ = pending.ready.closed() => return Ok(()),
+        _ = device_use.cancelled() => return Ok(()),
+        result = wire::send(&mut socket, &confirmed) => result?,
+    }
     pending
         .ready
         .send(Bound {

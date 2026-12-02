@@ -35,30 +35,28 @@ impl Endpoint {
         Ok(host.trim_start_matches('[').trim_end_matches(']'))
     }
 
-    async fn addresses(&self) -> Result<Vec<SocketAddr>> {
-        if let Ok(address) = self.0.parse::<SocketAddr>() {
-            return Ok(vec![address]);
-        }
-        let result: Vec<_> = tokio::net::lookup_host(self.authority())
+    async fn resolve(&self) -> Result<impl Iterator<Item = SocketAddr>> {
+        Ok(tokio::net::lookup_host(self.authority())
             .await?
             .filter(|&address| tunnel_protocol::validate_target(address).is_ok())
-            .take(16)
-            .collect();
-        ensure!(!result.is_empty(), "目标域名没有可用地址");
-        Ok(result)
+            .take(16))
     }
 
     async fn address(&self) -> Result<SocketAddr> {
-        self.addresses()
-            .await?
-            .into_iter()
-            .next()
-            .context("目标地址无效")
+        if let Ok(address) = self.0.parse::<SocketAddr>() {
+            return Ok(address);
+        }
+        self.resolve().await?.next().context("目标域名没有可用地址")
     }
 
     async fn connect_tcp(&self) -> Result<TcpStream> {
-        let addresses = self.addresses().await?;
-        let stream = TcpStream::connect(addresses.as_slice()).await?;
+        let stream = if let Ok(address) = self.0.parse::<SocketAddr>() {
+            TcpStream::connect(address).await?
+        } else {
+            let addresses: Vec<_> = self.resolve().await?.collect();
+            ensure!(!addresses.is_empty(), "目标域名没有可用地址");
+            TcpStream::connect(addresses.as_slice()).await?
+        };
         wire::tune_tcp(&stream);
         Ok(stream)
     }

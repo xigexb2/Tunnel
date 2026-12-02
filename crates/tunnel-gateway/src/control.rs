@@ -80,10 +80,11 @@ pub(super) async fn control(
         return Ok(());
     }
     ensure!(pki::now() < expires, "控制证书已过期");
-    let (tx, mut rx) = mpsc::channel(32);
+    let provider = device.role == "provider";
+    // 提供端允许 256 条并发工作，控制队列也应能容纳同一批建连请求。
+    let (tx, mut rx) = mpsc::channel(if provider { 256 } else { 32 });
     let (snapshot_tx, mut snapshot_rx) = mpsc::channel(8);
     let generation = Uuid::new_v4();
-    let provider = device.role == "provider";
     let managed_provider = capabilities.managed && provider;
     let synchronize_mappings =
         managed_provider && capabilities.mapping_assignment && capabilities.config_snapshot;

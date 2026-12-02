@@ -4,6 +4,7 @@ use super::{Route, health::NativeHealth};
 use crate::request_work_with_proxy;
 use anyhow::{Result, bail};
 use std::{
+    borrow::Cow,
     net::SocketAddr,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
@@ -63,7 +64,11 @@ impl Backends {
     ) -> Result<(Bound, usize)> {
         let datagrams = kind == Kind::Udp;
         let dial = |index| async move {
-            let mapping = self.mapping(route, index);
+            let mapping = if index == 0 {
+                Cow::Borrowed(&route.mapping)
+            } else {
+                Cow::Owned(self.mapping(route, index))
+            };
             request_work_with_proxy(
                 &route.state,
                 &mapping,

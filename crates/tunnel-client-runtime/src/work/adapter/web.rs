@@ -109,7 +109,7 @@ impl<'a> Target<'a> {
         messages::finish(&mut out, kind).await
     }
 
-    async fn request(&self, bytes: Vec<u8>) -> Result<Bytes> {
+    async fn request(&self, bytes: Bytes) -> Result<Bytes> {
         let request = self.encode_request(bytes)?;
         let stream = self.stream().await?;
         let (mut sender, driver) = http1::Builder::new()
@@ -126,7 +126,7 @@ impl<'a> Target<'a> {
         Ok(to_bytes(Body::new(reply.into_body()), MAX_UDP).await?)
     }
 
-    fn encode_request(&self, bytes: Vec<u8>) -> Result<Request<Body>> {
+    fn encode_request(&self, bytes: Bytes) -> Result<Request<Body>> {
         let mut path = self.adapter.path.clone();
         let mut request = Request::builder()
             .method(self.adapter.method.parse::<Method>()?)

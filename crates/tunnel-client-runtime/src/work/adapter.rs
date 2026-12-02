@@ -6,6 +6,7 @@ use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UdpSocket,
+    sync::oneshot,
     time::{Instant, sleep_until, timeout},
 };
 use tunnel_protocol::{
@@ -108,35 +109,48 @@ async fn tcp(
     let mut reply = vec![0; MAX_UDP];
     // 入站 UDP 闲置时关闭实际 TCP 连接，保留中继以接收后续数据报。
     while let Some(first) = input.next().await? {
-        let stream = timeout(OPEN_TIMEOUT, endpoint.connect_tcp()).await??;
-        let (mut reader, mut writer) = stream.into_split();
-        timeout(IO_TIMEOUT, writer.write_all(&first)).await??;
+        let mut stream = timeout(OPEN_TIMEOUT, endpoint.connect_tcp()).await??;
+        let (mut reader, mut writer) = stream.split();
+        let (target_closed, mut target_eof) = oneshot::channel();
+        let (input_stopped, mut stop_reading) = oneshot::channel();
         let upload = async {
-            loop {
-                match timeout(idle, input.next()).await {
-                    Ok(Ok(Some(payload))) => {
-                        timeout(IO_TIMEOUT, writer.write_all(&payload)).await??;
-                    }
-                    Ok(Ok(None)) => return Ok::<_, anyhow::Error>(false),
+            let mut payload = first;
+            let keep_relay = loop {
+                timeout(IO_TIMEOUT, writer.write_all(&payload)).await??;
+                // 只在完整写入一个数据报后处理目标关闭，避免取消正在写入的负载
+                let next = tokio::select! {
+                    biased;
+                    _ = &mut target_eof => break true,
+                    next = timeout(idle, input.next()) => next,
+                };
+                match next {
+                    Ok(Ok(Some(next))) => payload = next,
+                    Ok(Ok(None)) => break false,
                     Ok(Err(error)) => return Err(error),
-                    Err(_) => return Ok(true),
+                    Err(_) => break true,
                 }
-            }
+            };
+            writer.shutdown().await?;
+            let _ = input_stopped.send(());
+            Ok::<_, anyhow::Error>(keep_relay)
         };
         let download = async {
             loop {
-                let len = reader.read(&mut reply).await?;
+                // 写入中继的帧完整发送后，才允许空闲回收或断开
+                let len = tokio::select! {
+                    biased;
+                    _ = &mut stop_reading => break,
+                    result = reader.read(&mut reply) => result?,
+                };
                 if len == 0 {
-                    return Ok::<_, anyhow::Error>(true);
+                    let _ = target_closed.send(());
+                    break;
                 }
                 messages::send(&mut out, kind, &reply[..len]).await?;
             }
+            Ok::<_, anyhow::Error>(())
         };
-        let keep_relay = tokio::select! {
-            result = upload => result?,
-            result = download => result?,
-        };
-        writer.shutdown().await?;
+        let (keep_relay, ()) = tokio::try_join!(upload, download)?;
         if !keep_relay {
             break;
         }

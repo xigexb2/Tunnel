@@ -2,7 +2,7 @@
 
 use super::relay::Mode;
 use anyhow::{Context, Result, bail, ensure};
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 use tokio::{sync::oneshot, time::timeout};
 use tunnel_protocol::{
     Kind, Response,
@@ -17,6 +17,9 @@ use uuid::Uuid;
 
 mod binding;
 pub(super) use binding::{WorkOrigin, bind};
+
+// TLS 建连和 WebSocket 升级各有独立期限，额外预留回执传输时间。
+const TARGET_READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug)]
 pub(super) struct UdpSessionRequired;
@@ -91,7 +94,15 @@ pub(super) async fn probe_work(
 }
 
 async fn confirm_target(mut bound: Bound, mode: Mode) -> Result<(Bound, Mode)> {
-    let response: Response = wire::receive(&mut bound.socket).await?;
+    let wait = super::relay::lifetime(bound.expires).min(TARGET_READY_TIMEOUT);
+    ensure!(!wait.is_zero(), "工作连接的设备认证已过期");
+    let response: Response = tokio::select! {
+        biased;
+        _ = bound.device_use.cancelled() => bail!("工作连接的设备认证已撤销"),
+        result = timeout(wait, wire::receive(&mut bound.socket)) => {
+            result.context("等待业务目标连接确认超时")??
+        }
+    };
     ensure!(matches!(response, Response::Ready), "目标连接失败");
     Ok((bound, mode))
 }

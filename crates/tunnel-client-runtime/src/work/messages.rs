@@ -1,6 +1,7 @@
 //! 在 TCP 字节流上按两字节大端长度读取消息，UDP 则保持原有数据报边界。
 
 use anyhow::{Result, bail, ensure};
+use axum::body::Bytes;
 use tunnel_protocol::frame::{Frame, MAX_TCP, MAX_UDP};
 use tunnel_transport::{self as wire, In, Out};
 
@@ -27,7 +28,7 @@ impl Messages {
         }
     }
 
-    pub(super) async fn next(&mut self) -> Result<Option<Vec<u8>>> {
+    pub(super) async fn next(&mut self) -> Result<Option<Bytes>> {
         loop {
             if matches!(self.kind, InputKind::Tcp) {
                 let pending = &self.buffer[self.offset..];
@@ -36,7 +37,7 @@ impl Messages {
                     ensure!(length <= MAX_UDP, "跨协议消息超长");
                     if let Some(message) = pending.get(2..length + 2) {
                         self.offset += length + 2;
-                        return Ok(Some(message.to_vec()));
+                        return Ok(Some(Bytes::copy_from_slice(message)));
                     }
                 }
                 self.buffer.drain(..self.offset);
@@ -48,13 +49,16 @@ impl Messages {
             match (self.kind, Frame::decode(&raw)?) {
                 (InputKind::Tcp, Frame::Tcp(bytes)) => self.buffer.extend_from_slice(bytes),
                 (InputKind::Tcp, Frame::HalfClose) => return self.finish(),
-                (InputKind::Udp, Frame::Datagram(bytes)) => return Ok(Some(bytes.to_vec())),
+                (InputKind::Udp, Frame::Datagram(bytes)) => {
+                    let start = raw.len() - bytes.len();
+                    return Ok(Some(raw.slice(start..)));
+                }
                 _ => bail!("跨协议映射收到了不匹配的数据帧"),
             }
         }
     }
 
-    fn finish(&self) -> Result<Option<Vec<u8>>> {
+    fn finish(&self) -> Result<Option<Bytes>> {
         ensure!(
             self.buffer.len() == self.offset,
             "跨协议消息在完整接收前已断开"

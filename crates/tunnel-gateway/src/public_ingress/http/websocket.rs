@@ -27,6 +27,10 @@ const QUEUE_DEPTH: usize = 4;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "升级后直接移交会话，避免为每条连接额外分配堆对象"
+)]
 pub(super) enum Switched {
     Proxied {
         frontend: OnUpgrade,

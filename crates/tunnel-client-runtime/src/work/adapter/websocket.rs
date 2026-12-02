@@ -44,7 +44,7 @@ pub(super) async fn forward(
             _ = sleep_until(deadline) => break,
             message = input.next(), if !input_closed => match message? {
                 Some(payload) => {
-                    timeout(IO_TIMEOUT, peer.send(Message::Binary(payload.into()))).await??;
+                    timeout(IO_TIMEOUT, peer.send(Message::Binary(payload))).await??;
                     deadline = Instant::now() + idle;
                 }
                 None => {
