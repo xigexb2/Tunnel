@@ -93,7 +93,9 @@ pub fn validate_native_backends(mapping: &Mapping, backends: &[NativeBackend]) -
         "原生映射最多配置 8 个目标"
     );
     let mut seen = HashSet::with_capacity(backends.len() + 1);
-    seen.insert((Uuid::parse_str(&mapping.provider)?, mapping.target.parse()?));
+    if let Ok(address) = mapping.target.parse::<SocketAddr>() {
+        seen.insert((Uuid::parse_str(&mapping.provider)?, address));
+    }
     for backend in backends {
         tunnel_protocol::validate_target(backend.target)?;
         ensure!(
@@ -106,8 +108,8 @@ pub fn validate_native_backends(mapping: &Mapping, backends: &[NativeBackend]) -
 
 pub fn normalize_native_health(mapping: &Mapping, health: &mut PublicHealthCheck) -> Result<()> {
     ensure!(
-        mapping.port.is_some() && mapping.kind == "tcp",
-        "原生健康检查需要 TCP 映射"
+        mapping.supports_native_health(),
+        "原生健康检查需要直接连接 TCP 目标"
     );
     health.normalize(PublicKind::Http)
 }

@@ -21,10 +21,15 @@ FROM scratch AS runtime
 WORKDIR /app
 USER 10001:10001
 
+FROM goacme/lego:v5.8.2@sha256:35bc1a435059c2404229a97485668e74c1152dd0233fbe896bfc18c3961e6392 AS acme
+
 FROM runtime AS server
 COPY --from=rust /build/target/container/server /app/xts
 COPY --from=web /build/dist /app/web/console/dist
 COPY --from=rust --chown=10001:10001 /runtime/data/ /app/data/
+COPY --from=acme /lego /app/lego
+COPY --from=acme /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+ENV TUNNEL_ACME_LEGO=/app/lego
 EXPOSE 8989/tcp
 ENTRYPOINT ["/app/xts"]
 CMD ["run", "--config", "/app/app.yml"]

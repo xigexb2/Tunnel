@@ -167,6 +167,38 @@ impl Database {
         }
     }
 
+    /// 选择入口端口时按工作区判定；路径写入时再校验每一个目标客户端。
+    pub async fn public_socket_port_available_to(&self, owner: &str, port: u16) -> Result<bool> {
+        let Some((scope, assignee, true)) = self.port_access(port).await? else {
+            return Ok(false);
+        };
+        match scope {
+            PortScope::Global => Ok(true),
+            PortScope::Account => Ok(assignee == owner),
+            PortScope::Provider => self.owns_provider(owner, &assignee).await,
+        }
+    }
+
+    /// 所有目的客户端必须获准使用同一个登记入口。
+    pub async fn public_socket_ports_permitted(
+        &self,
+        owner: &str,
+        config: &crate::PublicRouteConfig,
+    ) -> Result<bool> {
+        let Some(port) = config.port else {
+            return Ok(!config.kind.is_socket());
+        };
+        Ok(self
+            .port_access(port)
+            .await?
+            .is_some_and(|(scope, assignee, enabled)| {
+                enabled
+                    && config
+                        .members()
+                        .all(|(provider, _)| scope.allows(&assignee, owner, provider))
+            }))
+    }
+
     pub async fn native_port_permitted(&self, owner: &str, mapping: &Mapping) -> Result<bool> {
         self.native_port_permitted_for(owner, mapping, &[]).await
     }

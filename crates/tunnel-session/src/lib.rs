@@ -70,6 +70,7 @@ impl Route {
 pub struct State {
     pub db: Database,
     pub issuer: Arc<Issuer>,
+    pub domain_key_cipher: Option<Arc<tunnel_storage::DeviceKeyCipher>>,
     pub relay_protocols: RelayProtocols,
     pub relay_tcp_keepalive_secs: u16,
     pub relay_handshake_timeout: std::time::Duration,
@@ -97,6 +98,7 @@ impl State {
         Self {
             db,
             issuer,
+            domain_key_cipher: None,
             relay_protocols: RelayProtocols::new(RelayProtocol::Wss),
             relay_tcp_keepalive_secs: 0,
             relay_handshake_timeout: std::time::Duration::from_secs(5),

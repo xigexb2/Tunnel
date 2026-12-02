@@ -8,6 +8,7 @@ use tunnel_protocol::control_auth::{HEARTBEAT_DEFAULT_SECS, heartbeat_timeout_se
 use tunnel_session::{DevicePresence, State};
 use tunnel_storage::notifications::{AlertObservation, AlertRule};
 
+mod domain_certificates;
 mod flow_backlog;
 mod job_events;
 mod native_health;
@@ -23,6 +24,7 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>, data: &Pa
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut devices = Cursor::default();
     let mut certificates = Cursor::default();
+    let mut domain_certificates = Cursor::default();
     let mut mappings = Cursor::default();
     let mut xtcp = Cursor::default();
     let mut quotas = Cursor::default();
@@ -33,9 +35,22 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>, data: &Pa
     loop {
         timer.tick().await;
         let now = tunnel_pki::now();
-        let (devices, certificates, mappings, xtcp, quotas, targets, flow, jobs, gateway, runtime) = tokio::join!(
+        let (
+            devices,
+            certificates,
+            domains,
+            mappings,
+            xtcp,
+            quotas,
+            targets,
+            flow,
+            jobs,
+            gateway,
+            runtime,
+        ) = tokio::join!(
             observe_devices(&state, "device_offline", &mut devices, now),
             observe_devices(&state, "certificate_expiry", &mut certificates, now),
+            domain_certificates::observe(&state, &mut domain_certificates, now),
             observe_mappings(&state, &native, &mut mappings, now),
             observe_xtcp(&state, &mut xtcp, now),
             quota::observe(&state, &mut quotas, now),
@@ -47,6 +62,7 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>, data: &Pa
         );
         if devices.is_err()
             || certificates.is_err()
+            || domains.is_err()
             || mappings.is_err()
             || xtcp.is_err()
             || quotas.is_err()

@@ -135,6 +135,10 @@ impl std::error::Error for InvalidRelayProtocols {}
 pub struct RelayWork {
     pub ticket: Uuid,
     pub target: SocketAddr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_authority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_settings: Option<super::target::TargetSettings>,
     pub mode: RelayWorkMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compression: Option<bool>,

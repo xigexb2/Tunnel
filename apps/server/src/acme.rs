@@ -1,0 +1,37 @@
+//! 由当前网关代次运行 DNS-01 签发任务。
+
+mod lego;
+
+use anyhow::Result;
+use std::{
+    future::pending,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tunnel_management::acme::{Availability, Issuer};
+use tunnel_session::State;
+
+pub(crate) struct Renewal(Option<Arc<dyn Issuer>>);
+
+impl Renewal {
+    pub(crate) fn load(executable: Option<PathBuf>, data: &Path, staging: bool) -> Result<Self> {
+        let Some(executable) = executable else {
+            return Ok(Self(None));
+        };
+        let issuer = lego::Lego::new(executable, data.join("acme"), staging)?;
+        Ok(Self(Some(Arc::new(issuer))))
+    }
+
+    pub(crate) fn availability(&self) -> Availability {
+        Availability(self.0.is_some())
+    }
+
+    pub(crate) async fn run(&self, state: Arc<State>) {
+        let Some(issuer) = &self.0 else {
+            return pending().await;
+        };
+        // 代次退出时直接撤销此任务和当前签发进程。
+        let (_keep_open, stop) = tokio::sync::watch::channel(false);
+        tunnel_management::acme::run(state, issuer.clone(), stop).await;
+    }
+}

@@ -16,16 +16,16 @@ use tunnel_session::State;
 use tunnel_storage::{PublicRoute, PublicRouteConfig};
 
 pub(crate) mod configuration;
+mod domains;
+pub(crate) use domains::prepare_certificate;
+mod ingresses;
 mod status;
 use status::routes;
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
-        .route("/api/v1/public-domains", get(domains).post(create_domain))
-        .route(
-            "/api/v1/public-domains/{host}",
-            axum::routing::delete(delete_domain),
-        )
+        .merge(ingresses::router())
+        .merge(domains::router())
         .route("/api/v1/public-routes", get(routes).post(create_route))
         .route(
             "/api/v1/public-routes/{id}",
@@ -35,58 +35,6 @@ pub(super) fn router() -> Router<Arc<State>> {
             "/api/v1/public-routes/{id}/security-group",
             axum::routing::put(super::resources::security::bind_public),
         )
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DomainInput {
-    host: String,
-    owner: Option<String>,
-}
-
-async fn domains(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
-    let account = auth(&state, &headers, Permission::Read).await?;
-    let owner = (account.role != "admin").then_some(account.username.as_str());
-    Ok(Json(json!(
-        state.db.public_domains(owner).await.map_err(failure)?
-    )))
-}
-
-async fn create_domain(
-    AppState(state): AppState<Arc<State>>,
-    headers: HeaderMap,
-    Json(input): Json<DomainInput>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Accounts).await?;
-    let owner = input.owner.as_deref().unwrap_or(&account.username);
-    let _guard = state.mapping_gate.write().await;
-    Ok(Json(json!(
-        state
-            .db
-            .create_public_domain(&input.host, owner)
-            .await
-            .map_err(failure)?
-    )))
-}
-
-async fn delete_domain(
-    AppState(state): AppState<Arc<State>>,
-    headers: HeaderMap,
-    Path(host): Path<String>,
-) -> Api {
-    write_guard(&headers)?;
-    auth(&state, &headers, Permission::Accounts).await?;
-    let _guard = state.mapping_gate.write().await;
-    if !state
-        .db
-        .delete_public_domain(&host)
-        .await
-        .map_err(failure)?
-    {
-        return Err(not_found("域名不存在"));
-    }
-    Ok(Json(json!({"deleted": true})))
 }
 
 #[derive(Deserialize)]
@@ -135,6 +83,7 @@ async fn create_route(
     Json(mut input): Json<RouteInput>,
 ) -> Api {
     write_guard(&headers)?;
+    reject_grouped_config(&input.config)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let password = password_hash(input.password).await?;
     register_route(&state, &hooks, &account.username, &mut input.config).await?;
@@ -170,9 +119,11 @@ async fn update_route(
     Json(mut input): Json<RouteUpdate>,
 ) -> Api {
     write_guard(&headers)?;
+    reject_grouped_config(&input.config)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let owner = &account.username;
     let old = owned_route(&state, owner, &id).await?;
+    reject_grouped_config(&old.config)?;
     if old.revision != input.revision {
         return Err(conflict());
     }
@@ -268,6 +219,7 @@ async fn delete_route(
     let owner = &account.username;
     let guard = state.mapping_gate.write().await;
     let route = owned_route(&state, owner, &id).await?;
+    reject_grouped_config(&route.config)?;
     let change = state
         .db
         .delete_public_route(route)
@@ -358,6 +310,16 @@ fn conflict() -> ApiError {
         StatusCode::CONFLICT,
         "路由已变更或提供端不可用，请刷新后重试",
     )
+}
+
+fn reject_grouped_config(config: &PublicRouteConfig) -> Result<(), ApiError> {
+    if config.ingress_id.is_some() || config.kind.is_socket() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请在路由穿透入口下管理 URL 路径",
+        ));
+    }
+    Ok(())
 }
 
 fn not_found(message: &'static str) -> ApiError {

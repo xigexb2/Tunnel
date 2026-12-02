@@ -1,6 +1,7 @@
 //! 描述管理台与自动化客户端使用的操作契约。
 
 mod access;
+mod acme;
 mod core;
 mod credentials;
 mod history;
@@ -15,6 +16,7 @@ mod operations;
 mod ports;
 mod role_permissions;
 mod rotation;
+mod route_ingress;
 mod security;
 mod system_logs;
 
@@ -170,6 +172,8 @@ pub fn openapi_document() -> Value {
     access::register(&mut document);
     ports::register(&mut document);
     ingress::register(&mut document);
+    acme::register(&mut document);
+    route_ingress::register(&mut document);
     mappings::register(&mut document);
     operations::register(&mut document);
     monitor_runtime::register(&mut document);

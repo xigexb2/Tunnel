@@ -34,6 +34,8 @@ The management API uses the TCP peer address for direct connections. When deploy
 
 The management listener bans a client IP for 30 days on its eleventh consecutive failed password verification. Bans are saved in the local data directory and survive a restart. The listener keeps up to 10,000 active bans and evicts the oldest when the list fills up. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
 
+For ACME DNS-01 issuance, set `acme_lego` or `TUNNEL_ACME_LEGO` to the local lego executable. The server container image includes lego. Use `acme_staging: true` in an isolated test instance with its own database and data directory. Public browsers do not trust the Let's Encrypt staging certificates.
+
 ## Client configuration
 
 The client reads `client.yml` in the current directory by default. Use `--config` to select a file. Use `includes` to load separate files. Each relative path resolves from the file that declares it. Declare each key once across all files. [Client template](../../deploy/client.yml)

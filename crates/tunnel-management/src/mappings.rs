@@ -209,6 +209,7 @@ fn revokes_sessions(previous: &Mapping, row: &Mapping, grouped: bool) -> bool {
         || row.visitor != previous.visitor
         || row.kind != previous.kind
         || row.proxy_protocol != previous.proxy_protocol
+        || row.target_settings() != previous.target_settings()
         || (grouped && row.target != previous.target)
 }
 

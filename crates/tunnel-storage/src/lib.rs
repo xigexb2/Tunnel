@@ -39,10 +39,15 @@ pub use accounts::{
 pub use device_key::{DeviceKeyCipher, Issued, authorize, authorize_control};
 pub use device_rotation::{DeviceRotationError, RotationAction};
 pub use native_backends::{NativeBackend, normalize_native_health, validate_native_backends};
+pub use public_ingress::acme::{
+    DomainAcmeFailure, DomainAcmeJob, DomainAcmeOutcome, DomainAcmePolicy, DomainAcmePolicyInput,
+    DomainAcmeProvider,
+};
 pub use public_ingress::{
-    MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain, PublicHealthCheck, PublicHealthKind,
-    PublicKind, PublicRoute, PublicRouteChange, PublicRouteConfig, normalize_public_domain,
-    normalize_public_host,
+    DomainCertificate, DomainCertificateMaterial, MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain,
+    PublicHealthCheck, PublicHealthKind, PublicKind, PublicRoute, PublicRouteChange,
+    PublicRouteConfig, PublicSocketProtocol, PublicSocketTarget, RouteIngress,
+    normalize_public_domain, normalize_public_host,
 };
 pub use resources::{
     AccessAction, AccessPolicy, BindingChange, PortAvailability, PortGroup, PortGroupDeletion,
@@ -170,6 +175,12 @@ pub struct Mapping {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub udp_policy: Option<UdpPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_protocol: Option<protocol::target::TargetProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_idle_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_adapter: Option<protocol::target::TargetAdapter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_protocol: Option<protocol::proxy_protocol::Version>,
     #[serde(default)]
     pub relay_protocol: Option<protocol::relay_protocol::RelayProtocol>,
@@ -179,6 +190,25 @@ pub struct Mapping {
     pub applied_revision: Option<i64>,
     pub target: String,
     pub enabled: bool,
+}
+
+impl Mapping {
+    pub fn supports_native_health(&self) -> bool {
+        self.port.is_some()
+            && self.kind == "tcp"
+            && matches!(
+                self.target_protocol,
+                None | Some(protocol::target::TargetProtocol::Tcp)
+            )
+    }
+
+    pub fn target_settings(&self) -> protocol::target::TargetSettings {
+        protocol::target::TargetSettings {
+            target_protocol: self.target_protocol,
+            target_idle_ms: self.target_idle_ms,
+            target_adapter: self.target_adapter.clone(),
+        }
+    }
 }
 
 impl PartialEq for Mapping {
@@ -191,6 +221,9 @@ impl PartialEq for Mapping {
             && self.visitor == other.visitor
             && self.port == other.port
             && self.udp_policy == other.udp_policy
+            && self.target_protocol == other.target_protocol
+            && self.target_idle_ms == other.target_idle_ms
+            && self.target_adapter == other.target_adapter
             && self.proxy_protocol == other.proxy_protocol
             && self.relay_protocol == other.relay_protocol
             && self.relay_compression == other.relay_compression
@@ -263,7 +296,33 @@ impl Database {
 
 pub fn validate_mapping(row: &Mapping) -> Result<()> {
     protocol::validate_path(&row.path)?;
-    protocol::validate_target(row.target.parse()?)?;
+    let settings = row.target_settings();
+    if row.port.is_some() {
+        protocol::validate_target_endpoint(&row.target)?;
+        let ingress = if row.kind == "udp" {
+            protocol::Kind::Udp
+        } else {
+            protocol::Kind::Tcp
+        };
+        settings.validate(ingress)?;
+        let target = settings.protocol(ingress);
+        ensure!(
+            !settings.requires_datagrams() || row.udp_policy.is_none(),
+            "跨协议 UDP 映射需要会话模式"
+        );
+        ensure!(
+            row.proxy_protocol.is_none()
+                || matches!(
+                    (ingress, target),
+                    (protocol::Kind::Tcp, protocol::target::TargetProtocol::Tcp)
+                        | (protocol::Kind::Udp, protocol::target::TargetProtocol::Udp)
+                ),
+            "跨协议映射不支持 PROXY 协议"
+        );
+    } else {
+        ensure!(settings.is_empty(), "目标协议选项仅用于原生端口映射");
+        protocol::validate_target(row.target.parse()?)?;
+    }
     ensure!(
         (matches!(row.kind.as_str(), "tcp" | "udp")
             || protocol::PrivateKind::from_name(&row.kind).is_some())

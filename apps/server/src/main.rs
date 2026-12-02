@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod acme;
 mod admin_cli;
 mod config;
 mod database_maintenance;

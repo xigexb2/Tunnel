@@ -16,15 +16,27 @@ pub enum PublicKind {
     Http,
     Https,
     Tcpmux,
+    Ws,
+    Wss,
 }
 
 impl PublicKind {
-    pub(super) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Http => "http",
             Self::Https => "https",
             Self::Tcpmux => "tcpmux",
+            Self::Ws => "ws",
+            Self::Wss => "wss",
         }
+    }
+    pub fn is_socket(self) -> bool {
+        matches!(self, Self::Ws | Self::Wss)
+    }
+
+    /// WS 和 WSS 与 HTTP 共享监听器生命周期。
+    pub fn listener_kind(self) -> Self {
+        if self.is_socket() { Self::Http } else { self }
     }
 }
 
@@ -102,17 +114,23 @@ impl PublicHealthCheck {
 #[serde(deny_unknown_fields)]
 pub struct PublicBackend {
     pub provider: String,
-    pub target: SocketAddr,
+    pub target: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicRouteConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress_id: Option<uuid::Uuid>,
     pub label: String,
     pub host: String,
     pub kind: PublicKind,
     pub provider: String,
-    pub target: SocketAddr,
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<PublicSocketTarget>,
     pub enabled: bool,
     #[serde(default = "root_path")]
     pub path: String,
@@ -147,21 +165,40 @@ fn root_path() -> String {
     "/".into()
 }
 
+mod headers;
+mod socket;
+
+use headers::normalize_headers;
+pub use socket::{PublicSocketProtocol, PublicSocketTarget};
+
 impl PublicRouteConfig {
-    pub fn members(&self) -> impl Iterator<Item = (&str, SocketAddr)> {
-        std::iter::once((self.provider.as_str(), self.target)).chain(
-            self.backends
+    pub fn members(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.members_except_socket().into_iter().flatten().chain(
+            self.targets
                 .iter()
-                .map(|member| (member.provider.as_str(), member.target)),
+                .map(|target| (target.provider.as_str(), target.target.as_str())),
         )
     }
 
-    pub fn member(&self, index: usize) -> (&str, SocketAddr) {
-        if index == 0 {
-            (&self.provider, self.target)
+    fn members_except_socket(&self) -> Option<impl Iterator<Item = (&str, &str)>> {
+        (!self.kind.is_socket()).then(|| {
+            std::iter::once((self.provider.as_str(), self.target.as_str())).chain(
+                self.backends
+                    .iter()
+                    .map(|member| (member.provider.as_str(), member.target.as_str())),
+            )
+        })
+    }
+
+    pub fn member(&self, index: usize) -> (&str, &str) {
+        if self.kind.is_socket() {
+            let member = &self.targets[index];
+            (&member.provider, &member.target)
+        } else if index == 0 {
+            (&self.provider, &self.target)
         } else {
             let member = &self.backends[index - 1];
-            (&member.provider, member.target)
+            (&member.provider, &member.target)
         }
     }
 
@@ -175,7 +212,15 @@ impl PublicRouteConfig {
                 && !self.label.chars().any(char::is_control),
             "路由名称需要 1–120 字节且不能包含控制字符"
         );
-        self.normalize_backends()?;
+        if self.kind.is_socket() {
+            self.normalize_socket()?;
+        } else {
+            ensure!(
+                self.port.is_none() && self.targets.is_empty(),
+                "仅 WS/WSS 可设置入口端口和多协议目标"
+            );
+            self.normalize_backends()?;
+        }
         ensure!(
             self.path.starts_with('/')
                 && self.path.len() <= 128
@@ -209,7 +254,7 @@ impl PublicRouteConfig {
             || !self.request_headers.is_empty()
             || !self.response_headers.is_empty()
             || self.force_https
-            || self.path != "/";
+            || (self.path != "/" && !self.kind.is_socket());
         ensure!(
             !has_http_options || self.kind == PublicKind::Http,
             "只有 HTTP 支持路径与 HTTP 头选项"
@@ -251,15 +296,19 @@ impl PublicRouteConfig {
             "单个公网路由最多配置 8 个目标"
         );
         let mut targets = HashSet::with_capacity(self.backends.len() + 1);
-        for (provider, target) in std::iter::once((&mut self.provider, self.target)).chain(
+        for (provider, target) in std::iter::once((&mut self.provider, &mut self.target)).chain(
             self.backends
                 .iter_mut()
-                .map(|member| (&mut member.provider, member.target)),
+                .map(|member| (&mut member.provider, &mut member.target)),
         ) {
             let id = uuid::Uuid::parse_str(provider).context("提供端 ID 无效")?;
             *provider = id.to_string();
-            tunnel_protocol::validate_target(target)?;
-            ensure!(targets.insert((id, target)), "公网路由目标重复");
+            *target = target
+                .parse::<SocketAddr>()
+                .context("公网路由目标地址无效")?
+                .to_string();
+            tunnel_protocol::validate_target(target.parse()?)?;
+            ensure!(targets.insert((id, target.clone())), "公网路由目标重复");
         }
         Ok(())
     }
@@ -306,41 +355,4 @@ pub fn normalize_public_host(host: &str) -> Result<String> {
     }
     ensure!(count <= 32, "域名标签数超过 32");
     Ok(host.to_ascii_lowercase())
-}
-
-fn normalize_headers(headers: &mut BTreeMap<String, String>) -> Result<()> {
-    ensure!(headers.len() <= 24, "单个方向最多支持 24 个改写头");
-    let mut normalized = BTreeMap::new();
-    for (name, value) in std::mem::take(headers) {
-        let name = http::HeaderName::from_bytes(name.as_bytes()).context("改写头名称无效")?;
-        let name = name.as_str();
-        ensure!(
-            !matches!(
-                name,
-                "connection"
-                    | "keep-alive"
-                    | "proxy-connection"
-                    | "proxy-authenticate"
-                    | "proxy-authorization"
-                    | "te"
-                    | "trailer"
-                    | "transfer-encoding"
-                    | "upgrade"
-                    | "content-length"
-                    | "host"
-                    | "forwarded"
-                    | "authorization"
-            ) && !name.starts_with("x-forwarded-")
-                && !name.starts_with("sec-websocket-"),
-            "不允许改写连接控制、认证、握手或来源头"
-        );
-        ensure!(value.len() <= 1024 && name.len() <= 64, "改写头过长");
-        http::HeaderValue::from_str(&value).context("改写头内容无效")?;
-        ensure!(
-            normalized.insert(name.into(), value).is_none(),
-            "改写头重复"
-        );
-    }
-    *headers = normalized;
-    Ok(())
 }

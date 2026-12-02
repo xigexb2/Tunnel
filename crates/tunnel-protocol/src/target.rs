@@ -1,0 +1,140 @@
+//! 原生入口到业务目标的协议与数据格式。
+
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_IDLE_MS: u32 = 30_000;
+pub const MIN_IDLE_MS: u32 = 1_000;
+pub const MAX_IDLE_MS: u32 = 300_000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetProtocol {
+    Tcp,
+    Udp,
+    Http,
+    Https,
+    Ws,
+    Wss,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetEncoding {
+    Raw,
+    Query,
+    Json,
+    Form,
+    Multipart,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetAdapter {
+    pub path: String,
+    pub method: String,
+    pub encoding: TargetEncoding,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TargetSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_protocol: Option<TargetProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_idle_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_adapter: Option<TargetAdapter>,
+}
+
+impl TargetSettings {
+    pub fn is_empty(&self) -> bool {
+        self.target_protocol.is_none()
+            && self.target_idle_ms.is_none()
+            && self.target_adapter.is_none()
+    }
+
+    pub fn idle_ms(&self) -> u32 {
+        self.target_idle_ms.unwrap_or(DEFAULT_IDLE_MS)
+    }
+
+    pub fn protocol(&self, ingress: crate::Kind) -> TargetProtocol {
+        self.target_protocol.unwrap_or(match ingress {
+            crate::Kind::Tcp => TargetProtocol::Tcp,
+            crate::Kind::Udp => TargetProtocol::Udp,
+        })
+    }
+
+    pub fn requires_datagrams(&self) -> bool {
+        self.target_protocol
+            .is_some_and(|protocol| protocol != TargetProtocol::Udp)
+    }
+
+    pub fn validate(&self, ingress: crate::Kind) -> Result<()> {
+        let protocol = self.protocol(ingress);
+        ensure!(
+            self.target_idle_ms
+                .is_none_or(|value| (MIN_IDLE_MS..=MAX_IDLE_MS).contains(&value)),
+            "目标空闲超时须为 1000 至 300000 毫秒"
+        );
+        match (protocol, &self.target_adapter) {
+            (TargetProtocol::Tcp | TargetProtocol::Udp, None) => Ok(()),
+            (
+                TargetProtocol::Http
+                | TargetProtocol::Https
+                | TargetProtocol::Ws
+                | TargetProtocol::Wss,
+                Some(adapter),
+            ) => adapter.validate(protocol),
+            _ => anyhow::bail!("目标请求格式与协议不匹配"),
+        }
+    }
+}
+
+impl TargetAdapter {
+    fn validate(&self, protocol: TargetProtocol) -> Result<()> {
+        ensure!(
+            self.path.starts_with('/')
+                && !self.path.starts_with("//")
+                && self.path.len() <= 1024
+                && self
+                    .path
+                    .bytes()
+                    .all(|byte| (b'!'..=b'~').contains(&byte) && !matches!(byte, b'#' | b'\\')),
+            "目标路径须为 / 开头的路径，可包含查询参数"
+        );
+        if matches!(protocol, TargetProtocol::Ws | TargetProtocol::Wss) {
+            ensure!(
+                self.method == "GET" && self.encoding == TargetEncoding::Raw && self.key.is_none(),
+                "WebSocket 目标仅使用 GET 握手与原始二进制帧"
+            );
+            return Ok(());
+        }
+        ensure!(
+            matches!(
+                self.method.as_str(),
+                "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
+            ),
+            "目标 HTTP 请求方法无效"
+        );
+        ensure!(
+            !matches!(self.method.as_str(), "GET" | "HEAD")
+                || self.encoding == TargetEncoding::Query,
+            "GET 和 HEAD 必须通过查询参数传递数据"
+        );
+        ensure!(
+            match (&self.encoding, &self.key) {
+                (TargetEncoding::Raw, None) => true,
+                (TargetEncoding::Raw, Some(_)) | (_, None) => false,
+                (_, Some(key)) =>
+                    !key.is_empty()
+                        && key.len() <= 64
+                        && key.bytes().all(|byte| byte.is_ascii_alphanumeric()
+                            || matches!(byte, b'_' | b'-' | b'.')),
+            },
+            "非原始格式须配置有效的参数名"
+        );
+        Ok(())
+    }
+}

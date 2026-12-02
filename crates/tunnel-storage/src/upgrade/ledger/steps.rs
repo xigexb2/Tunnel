@@ -70,7 +70,11 @@ const V28: &[&str] = &[history::FLOW_DIRECT_PROVIDER_REPLAY_SCHEMA];
 const V29: &[&str] = &[notifications::ALERT_HISTORY_SCHEMA];
 const V30: &[&str] = super::client_registry::DECLARATIONS;
 const V31: &[&str] = &[notifications::TEMPLATE_SCHEMA];
+const V32: &[&str] = &[crate::mappings::target::SCHEMA];
+const V33: &[&str] = &[public_ingress::CERTIFICATE_SCHEMA];
+const V34: &[&str] = &[public_ingress::ingresses::SCHEMA];
+const V35: &[&str] = &[public_ingress::acme::SCHEMA];
 pub(super) const STEPS: &[&[&str]] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27, V28, V29, V30, V31,
+    V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35,
 ];

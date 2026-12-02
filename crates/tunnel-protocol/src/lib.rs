@@ -21,6 +21,9 @@ pub mod proxy_protocol;
 pub mod relay_auth;
 pub mod relay_protocol;
 pub mod snapshot;
+pub mod target;
+mod target_endpoint;
+pub use target_endpoint::validate_target_endpoint;
 
 pub const CONTROL: &str = "/_xigexb/control";
 pub const VISIT_OUTER_WS_PROTOCOL: &str = "xigexb-tunnel.visit-inner-tls.v1";

@@ -5,6 +5,9 @@ data: data
 # 首次启动读取 root.pem 和受保护的 root.key，随后从 data 加载在线签发材料。
 managed_root_ca: bootstrap-ca
 
+# 原生部署启用 DNS-01 签发时，填写 lego 可执行文件的路径。
+# acme_lego: ./lego
+
 # 管理台和设备入口监听所有 IPv4 网卡
 control: "0.0.0.0:8990"
 relay: "0.0.0.0:8991"

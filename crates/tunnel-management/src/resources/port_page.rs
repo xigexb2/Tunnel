@@ -1,6 +1,6 @@
 //! 管理员端口池分页和筛选入口
 
-use super::allowed_ranges;
+use super::{allowed_ranges, socket_resource_ports};
 use crate::{Api, ApiError, auth, failure};
 use axum::{
     Extension, Json,
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
-use tunnel_gateway::NativeIngress;
+use tunnel_gateway::{NativeIngress, PublicEndpoints};
 use tunnel_session::State;
 use tunnel_storage::PortPoolFilter;
 
@@ -30,6 +30,7 @@ pub(super) struct PageQuery {
 pub(super) async fn list(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(endpoints): Extension<PublicEndpoints>,
     headers: HeaderMap,
     Query(query): Query<PageQuery>,
 ) -> Api {
@@ -65,6 +66,7 @@ pub(super) async fn list(
     Ok(Json(json!({
         "groups": groups, "entries": entries, "required": true, "providers": providers,
         "allowed_ranges": allowed_ranges(&native),
+        "route_ports": socket_resource_ports(&endpoints).into_iter().flatten().collect::<Vec<_>>(),
         "page": page, "page_size": page_size, "total": total,
     })))
 }

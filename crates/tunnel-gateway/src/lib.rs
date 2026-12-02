@@ -40,7 +40,7 @@ pub use proxy_ingress::TrustedProxyPeers;
 pub use public_ingress::{
     CertificateReloadError, CertificateSnapshot, HealthSnapshot, PublicCertificates,
     PublicEndpoints, PublicIdentitySource, PublicListenerConfig, PublicListenerReservation,
-    PublicListeners,
+    PublicListeners, validate_uploaded_certificate,
 };
 use server_hooks::WorkTransport;
 pub use server_hooks::{CloseMapping, HookChain, HookRoute, ServerHooks};

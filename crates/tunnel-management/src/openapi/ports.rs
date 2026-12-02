@@ -12,6 +12,11 @@ pub(super) fn register(document: &mut Value) {
     let group = [path_uuid("id")];
 
     let paths = &mut document["paths"];
+    paths["/route-ingresses/ports"] = json!({
+        "get":Access::Read.operation("routeIngressPorts","读取本工作区已登记的 WS/WSS 入口端口",&[],None,object(
+            &["ws","wss"],json!({"ws":{"type":"array","items":port},"wss":{"type":"array","items":port}})
+        ))
+    });
     paths["/port-resources"] = json!({
         "get":Access::AdminRead.operation("portResources","读取端口池及授权范围",&[],None,reference("PortResources"))
     });
@@ -101,9 +106,11 @@ pub(super) fn register(document: &mut Value) {
             "required",
             "providers",
             "allowed_ranges",
+            "route_ports",
         ],
         json!({
             "groups":array("PortGroup"),"entries":array("PortEntry"),"required":{"type":"boolean"},"providers":array("PortProvider"),
+            "route_ports":{"type":"array","description":"可登记为路由专用的监听端口","items":port},
             "allowed_ranges":{
                 "type":"array","description":"原生端口入口允许的闭区间，入口未启用时为空",
                 "items":{"type":"array","items":port,"minItems":2,"maxItems":2}

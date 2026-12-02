@@ -119,6 +119,7 @@ pub(super) async fn entry(
                 || row.visitor != desired.visitor
                 || row.provider != desired.provider
                 || row.target != desired.target
+                || row.target_settings() != desired.target_settings()
         });
     let grants = if desired.port.is_none() {
         db.mapping_visitor_configuration(owner, path)

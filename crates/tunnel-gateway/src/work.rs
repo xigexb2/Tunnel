@@ -108,7 +108,12 @@ pub(super) async fn open_work(
     let ticket = Uuid::new_v4();
     let _cleanup = WorkTicket { state, ticket };
     let (ready, wait) = oneshot::channel();
-    let target = mapping.target.parse()?;
+    let target_settings = mapping.target_settings();
+    let target = mapping.target.parse::<SocketAddr>();
+    let target_authority = target.is_err().then(|| mapping.target.clone());
+    // 新格式携带完整域名，由提供端解析。旧字段使用不可连接的保留端口作占位。
+    let target = target.unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 0)));
+    let target_extensions = target_authority.is_some() || !target_settings.is_empty();
     let confirmed = crate::control::mapping_assignments::ready(state, mapping).await?;
     let (mode, latency, observation);
     {
@@ -117,12 +122,15 @@ pub(super) async fn open_work(
             .get(&mapping.provider)
             .filter(|control| crate::control::mapping_assignments::current(control, confirmed))
             .context("设备未上线或未启用后台托管")?;
+        let adapted_udp = kind == Kind::Udp && target_settings.requires_datagrams();
         mode = match kind {
             Kind::Tcp => Mode::Tcp,
-            Kind::Udp if requested_udp_session && provider.udp_session => Mode::UdpSession,
+            Kind::Udp if (requested_udp_session || adapted_udp) && provider.udp_session => {
+                Mode::UdpSession
+            }
             Kind::Udp => Mode::UdpSingle,
         };
-        if require_udp_session && mode != Mode::UdpSession {
+        if (require_udp_session || adapted_udp) && mode != Mode::UdpSession {
             return Err(UdpSessionRequired.into());
         }
         let protocol = if let Some(protocol) = mapping.relay_protocol {
@@ -187,13 +195,16 @@ pub(super) async fn open_work(
                 kind,
             }
         };
-        let command = if revision.is_some()
+        let command = if target_extensions
+            || revision.is_some()
             || mapping.relay_protocol.is_some()
             || mapping.relay_compression.is_some()
         {
             let work = RelayWork {
                 ticket,
                 target,
+                target_authority,
+                target_settings: (!target_settings.is_empty()).then_some(target_settings),
                 compression: mapping.relay_compression,
                 mode: match command {
                     Response::OpenProxyTcp {

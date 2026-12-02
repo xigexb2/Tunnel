@@ -51,7 +51,7 @@ impl Database {
                 .bind(&config.host)
                 .bind(config.kind.name())
                 .bind(&config.provider)
-                .bind(config.target.to_string())
+                .bind(shadow_target(&config.target))
                 .bind(i64::from(config.enabled))
                 .bind(key)
                 .bind(password_hash.as_deref().unwrap_or_default())
@@ -63,6 +63,8 @@ impl Database {
                 .rows_affected()
         });
         ensure!(added == 1, "提供端不存在或不属于当前账号");
+        self.add_route_ingress_path(&mut tx, owner, &id, &config)
+            .await?;
         let change =
             PublicRouteChange::new(make_route(id, owner, 1, config, password_hash), "create", 1);
         self.persist_public_route(&mut tx, &change).await?;
@@ -76,6 +78,14 @@ impl Database {
         mut config: PublicRouteConfig,
         password_hash: Option<String>,
     ) -> Result<Option<PublicRouteChange>> {
+        ensure!(
+            previous.config.ingress_id == config.ingress_id
+                && (config.ingress_id.is_none()
+                    || (previous.config.host == config.host
+                        && previous.config.kind == config.kind
+                        && previous.config.port == config.port)),
+            "URL 路径必须属于原有路由入口"
+        );
         let (owner, id, revision) = (
             previous.owner.as_str(),
             previous.id.as_str(),
@@ -106,7 +116,7 @@ impl Database {
                 .bind(&config.host)
                 .bind(config.kind.name())
                 .bind(&config.provider)
-                .bind(config.target.to_string())
+                .bind(shadow_target(&config.target))
                 .bind(i64::from(config.enabled))
                 .bind(next)
                 .bind(key)
@@ -198,9 +208,8 @@ impl Database {
     ) -> Result<()> {
         // 主目标已由写入语句核对，此处只检查其余提供端。
         let providers: HashSet<_> = config
-            .backends
-            .iter()
-            .map(|member| member.provider.as_str())
+            .members()
+            .map(|(provider, _)| provider)
             .filter(|provider| *provider != config.provider)
             .collect();
         if providers.is_empty() {
@@ -236,8 +245,22 @@ fn prepare(config: &mut PublicRouteConfig, password_hash: Option<&str>) -> Resul
         config.username.is_some() == password_hash.is_some_and(|hash| !hash.is_empty()),
         "配置 Basic 用户名时必须配置密码"
     );
-    let key = serde_json::to_vec(&(&config.path, &config.route_user))?;
-    Ok(pki::fingerprint(&key))
+    if config.kind.is_socket() {
+        return socket_route_key(config.port.context("路由入口缺少端口")?, &config.path);
+    }
+    Ok(pki::fingerprint(&serde_json::to_vec(&(
+        &config.path,
+        &config.route_user,
+    ))?))
+}
+
+fn socket_route_key(port: u16, path: &str) -> Result<String> {
+    Ok(pki::fingerprint(&serde_json::to_vec(&(port, path))?))
+}
+
+fn shadow_target(target: &str) -> &str {
+    // settings 保存完整目标，旧摘要列维持原有宽度。
+    if target.len() <= 80 { target } else { "" }
 }
 
 fn make_route(

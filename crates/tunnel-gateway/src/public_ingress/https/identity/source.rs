@@ -22,6 +22,54 @@ pub(super) enum Candidate {
     External { chain: Vec<u8>, key: Vec<u8> },
 }
 
+pub(super) fn parse_uploaded(
+    certificates: &[u8],
+    private_key: &[u8],
+) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+    let mut chain = Vec::new();
+    strict_pem(certificates, &["CERTIFICATE"])?;
+    strict_pem(
+        private_key,
+        &["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"],
+    )?;
+    read_pem(certificates, Some(&mut chain), None)?;
+    let mut parsed_key = None;
+    read_pem(private_key, None, Some(&mut parsed_key))?;
+    Ok((chain, parsed_key.context("HTTPS 证书材料缺少私钥")?))
+}
+
+fn strict_pem(bytes: &[u8], types: &[&str]) -> Result<()> {
+    let text = std::str::from_utf8(bytes).context("PEM 文件必须为 UTF-8")?;
+    let mut current = None;
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        match current {
+            Some(label)
+                if line
+                    .strip_prefix("-----END ")
+                    .and_then(|value| value.strip_suffix("-----"))
+                    == Some(label) =>
+            {
+                current = None;
+            }
+            Some(_) => ensure!(
+                line.bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')),
+                "PEM 数据包含无效内容"
+            ),
+            None => {
+                let label = line
+                    .strip_prefix("-----BEGIN ")
+                    .and_then(|value| value.strip_suffix("-----"))
+                    .filter(|label| types.contains(label))
+                    .context("PEM 块类型无效")?;
+                current = Some(label);
+            }
+        }
+    }
+    ensure!(current.is_none(), "PEM 块未结束");
+    Ok(())
+}
+
 impl PublicIdentitySource {
     pub(super) async fn read(&self) -> Result<Candidate> {
         match self {

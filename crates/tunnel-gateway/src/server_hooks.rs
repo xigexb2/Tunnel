@@ -178,6 +178,9 @@ impl std::fmt::Display for AccessRejection {
 impl std::error::Error for AccessRejection {}
 
 impl AccessRejection {
+    pub(crate) const fn rejected() -> Self {
+        Self(HookFailure::Denied)
+    }
     pub(crate) fn denied(&self) -> bool {
         matches!(self.0, HookFailure::Denied)
     }

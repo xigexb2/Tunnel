@@ -11,11 +11,12 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::LazyConfigAcceptor;
 use tunnel_pki as pki;
 use tunnel_storage::{PublicKind, SecurityProtocol};
 use tunnel_transport as wire;
 
+mod domain_tls;
 pub(super) mod identity;
 
 const MAX_HELLO_PREFIX: usize = 64 * 1024;
@@ -37,37 +38,50 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
 pub(super) async fn run_termination(
     listener: TcpListener,
     routing: Arc<PublicIngress>,
-    runtime: Arc<identity::PublicCertificates>,
+    runtime: Option<Arc<identity::PublicCertificates>>,
 ) -> Result<()> {
-    let current = runtime.subscribe();
-    let lease = runtime.lease(identity::Lane::Https);
-    let initial = current.borrow().clone().context("公网证书尚未加载")?;
-    lease.applied(&initial);
+    let current = runtime.as_ref().map(|runtime| runtime.subscribe());
+    let lease = runtime
+        .as_ref()
+        .map(|runtime| runtime.lease(identity::Lane::Https));
+    if let (Some(current), Some(lease)) = (&current, &lease)
+        && let Some(initial) = current.borrow().as_ref()
+    {
+        lease.applied(initial);
+    }
+    let domains = Arc::new(domain_tls::DomainTls::default());
     serve(
         listener,
         routing.trusted_proxies.clone(),
         move |socket, peer| {
-            let generation = current.borrow().clone();
+            let fallback = current
+                .as_ref()
+                .and_then(|current| current.borrow().clone());
+            let domains = domains.clone();
             let routing = routing.clone();
             async move {
-                let generation = generation.context("公网证书尚未加载")?;
-                ensure!(generation.expires_at > pki::now(), "业务证书已过期");
-                let tls = timeout(
-                    HANDSHAKE_TIMEOUT,
-                    TlsAcceptor::from(generation.config).accept(socket),
-                )
+                let (tls, name, expires_at) = timeout(HANDSHAKE_TIMEOUT, async {
+                    let start = LazyConfigAcceptor::new(Acceptor::default(), socket).await?;
+                    let name = start
+                        .client_hello()
+                        .server_name()
+                        .context("HTTPS 终止要求客户端提供 SNI")?
+                        .to_owned();
+                    let generation = domains
+                        .resolve(&routing.state, &name)
+                        .await?
+                        .or(fallback)
+                        .context("未配置匹配该域名的公网证书")?;
+                    ensure!(generation.expires_at > pki::now(), "业务证书已过期");
+                    let tls = start.into_stream(generation.config).await?;
+                    Ok::<_, anyhow::Error>((tls, name, generation.expires_at))
+                })
                 .await??;
-                let name = tls
-                    .get_ref()
-                    .1
-                    .server_name()
-                    .context("HTTPS 终止要求客户端提供 SNI")?
-                    .to_owned();
                 let alpn = match tls.get_ref().1.alpn_protocol() {
                     Some(b"h2") => http::Alpn::Http2,
                     _ => http::Alpn::Http1,
                 };
-                let lifetime = generation.expires_at.saturating_sub(pki::now()).max(0) as u64;
+                let lifetime = expires_at.saturating_sub(pki::now()).max(0) as u64;
                 timeout(
                     Duration::from_secs(lifetime),
                     http::serve(tls, peer, routing, Some((&name, alpn))),

@@ -1,0 +1,222 @@
+//! 保存经过校验的公网证书，并将私钥密文绑定到域名及其归属。
+
+use crate::{
+    Database, NativeTransaction,
+    notifications::AlertRule,
+    repository::{native_read, native_transaction},
+};
+use anyhow::{Result, ensure};
+use serde::Serialize;
+use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
+
+pub(crate) const CERTIFICATE_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS public_domain_certificates (
+    host VARCHAR(253) PRIMARY KEY, owner VARCHAR(40) NOT NULL,
+    resource_id VARCHAR(64) NOT NULL, fingerprint VARCHAR(64) NOT NULL,
+    expires_at BIGINT NOT NULL, uploaded_at BIGINT NOT NULL,
+    certificate_pem TEXT NOT NULL, sealed_key TEXT NOT NULL,
+    UNIQUE(owner,resource_id),
+    FOREIGN KEY(host,owner) REFERENCES public_domains(host,owner) ON DELETE CASCADE
+);
+"#;
+
+#[derive(Clone, Serialize)]
+pub struct DomainCertificate {
+    pub resource_id: String,
+    pub fingerprint: String,
+    pub expires_at: i64,
+    pub uploaded_at: i64,
+}
+
+impl DomainCertificate {
+    pub fn resource_id(host: &str) -> String {
+        tunnel_pki::fingerprint(host.as_bytes())
+    }
+}
+
+pub struct DomainCertificateMaterial {
+    pub certificate_pem: String,
+    pub sealed_key: String,
+}
+
+pub struct DomainCertificateObservation {
+    pub resource_id: String,
+    pub host: Option<String>,
+    pub expires_at: Option<i64>,
+}
+
+macro_rules! rows {
+    ($row:ty, $text:ident) => {
+        impl FromRow<'_, $row> for DomainCertificateMaterial {
+            fn from_row(row: &$row) -> sqlx::Result<Self> {
+                Ok(Self {
+                    certificate_pem: row.$text("certificate_pem")?,
+                    sealed_key: row.$text("sealed_key")?,
+                })
+            }
+        }
+
+        impl FromRow<'_, $row> for DomainCertificateObservation {
+            fn from_row(row: &$row) -> sqlx::Result<Self> {
+                Ok(Self {
+                    resource_id: row.$text("resource_id")?,
+                    host: row.$text("host")?,
+                    expires_at: row.try_get("expires_at")?,
+                })
+            }
+        }
+    };
+}
+
+rows!(SqliteRow, try_get);
+rows!(PgRow, try_get);
+rows!(MySqlRow, try_get_unchecked);
+
+impl Database {
+    pub async fn put_domain_certificate(
+        &self,
+        host: &str,
+        owner: &str,
+        certificate: &DomainCertificate,
+        material: &DomainCertificateMaterial,
+    ) -> Result<bool> {
+        let mut tx = self.begin_native_write().await?;
+        if !self.lock_acme_domain(&mut tx, host, owner).await? {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        let changed = self
+            .replace_domain_certificate(&mut tx, host, owner, certificate, material)
+            .await?;
+        if changed {
+            self.update_acme_after_manual_certificate(
+                &mut tx,
+                host,
+                owner,
+                Some(certificate.expires_at),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(changed)
+    }
+
+    pub(super) async fn replace_domain_certificate(
+        &self,
+        tx: &mut NativeTransaction,
+        host: &str,
+        owner: &str,
+        certificate: &DomainCertificate,
+        material: &DomainCertificateMaterial,
+    ) -> Result<bool> {
+        let delete = self.sql("DELETE FROM public_domain_certificates WHERE host=? AND owner=?");
+        let insert = self.sql(
+            "INSERT INTO public_domain_certificates
+                (host,owner,resource_id,fingerprint,expires_at,uploaded_at,certificate_pem,sealed_key)
+             SELECT host,owner,?,?,?,?,?,? FROM public_domains WHERE host=? AND owner=?",
+        );
+        let changed = native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*delete))
+                .bind(host)
+                .bind(owner)
+                .execute(&mut *connection)
+                .await?;
+            let result = sqlx::query(sqlx::AssertSqlSafe(&*insert))
+                .bind(&certificate.resource_id)
+                .bind(&certificate.fingerprint)
+                .bind(certificate.expires_at)
+                .bind(certificate.uploaded_at)
+                .bind(&material.certificate_pem)
+                .bind(&material.sealed_key)
+                .bind(host)
+                .bind(owner)
+                .execute(connection)
+                .await?;
+            result.rows_affected() == 1
+        });
+        Ok(changed)
+    }
+
+    pub async fn delete_domain_certificate(&self, host: &str, owner: &str) -> Result<bool> {
+        let mut tx = self.begin_native_write().await?;
+        if !self.lock_acme_domain(&mut tx, host, owner).await? {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        let sql = self.sql("DELETE FROM public_domain_certificates WHERE host=? AND owner=?");
+        let changed = native_transaction!(&mut tx, connection, {
+            let result = sqlx::query(sqlx::AssertSqlSafe(&*sql))
+                .bind(host)
+                .bind(owner)
+                .execute(connection)
+                .await?;
+            result.rows_affected() == 1
+        });
+        self.update_acme_after_manual_certificate(&mut tx, host, owner, None)
+            .await?;
+        tx.commit().await?;
+        Ok(changed)
+    }
+
+    /// 用完整证书链的指纹读取同一代材料，包含叶证书未变化的续签链。
+    pub async fn domain_certificate_material(
+        &self,
+        host: &str,
+        owner: &str,
+        fingerprint: &str,
+    ) -> Result<Option<DomainCertificateMaterial>> {
+        let sql = self.sql(
+            "SELECT certificate_pem,sealed_key FROM public_domain_certificates
+             WHERE host=? AND owner=? AND fingerprint=?",
+        );
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+                .bind(host)
+                .bind(owner)
+                .bind(fingerprint)
+                .fetch_optional(pool)
+                .await?
+        }))
+    }
+
+    /// 续期和解绑后仍采样未恢复的告警，直到恢复等待期结束。
+    pub async fn observe_domain_certificates(
+        &self,
+        rule: &AlertRule,
+        after: Option<&str>,
+        warning_at: i64,
+        limit: i64,
+    ) -> Result<Vec<DomainCertificateObservation>> {
+        ensure!((1..=500).contains(&limit), "域名证书查询数量无效");
+        let sql = self.sql(
+            "SELECT resource_id,host,expires_at FROM (
+                 SELECT c.resource_id,c.host,c.expires_at FROM public_domain_certificates c
+                 WHERE c.owner=? AND c.resource_id>? AND c.expires_at<=?
+                 UNION ALL
+                 SELECT a.resource,c.host,c.expires_at FROM notification_alerts a
+                 LEFT JOIN public_domain_certificates c ON c.owner=a.owner AND c.resource_id=a.resource
+                 WHERE a.rule_id=? AND a.owner=? AND a.resource>? AND a.status IN ('pending','firing')
+                   AND a.event_type=? AND (c.expires_at IS NULL OR c.expires_at>?)
+             ) certificate_observations
+             WHERE (?='' OR resource_id=?) ORDER BY resource_id LIMIT ?",
+        );
+        let after = after.unwrap_or("");
+        let resource = rule.resource.as_deref().unwrap_or("");
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+                .bind(&rule.owner)
+                .bind(after)
+                .bind(warning_at)
+                .bind(&rule.id)
+                .bind(&rule.owner)
+                .bind(after)
+                .bind(&rule.event_type)
+                .bind(warning_at)
+                .bind(resource)
+                .bind(resource)
+                .bind(limit)
+                .fetch_all(pool)
+                .await?
+        }))
+    }
+}

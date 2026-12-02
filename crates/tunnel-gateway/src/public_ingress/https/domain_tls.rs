@@ -1,0 +1,98 @@
+//! 按握手域名校验上传证书的归属、代次和有效期。
+
+use super::identity::{Generation, uploaded};
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, PoisonError},
+};
+use tokio::sync::Semaphore;
+use tunnel_session::State;
+use tunnel_storage::{PublicDomain, normalize_public_host};
+
+const MAX_CACHED_CERTIFICATES: usize = 256;
+static LOAD_SLOTS: Semaphore = Semaphore::const_new(8);
+
+#[derive(Default)]
+pub(super) struct DomainTls(Mutex<HashMap<String, (String, Generation)>>);
+
+impl DomainTls {
+    pub(super) async fn resolve(&self, state: &State, name: &str) -> Result<Option<Generation>> {
+        let name = normalize_public_host(name)?;
+        let mut names = vec![name.clone()];
+        if let Some((_, suffix)) = name.split_once('.')
+            && suffix.contains('.')
+        {
+            names.push(format!("*.{suffix}"));
+        }
+        let matched = state.db.public_domain_candidates(&names).await?;
+        let Some(domain) = select_domain(&names, &matched) else {
+            return Ok(None);
+        };
+        let Some(certificate) = &domain.certificate else {
+            return Ok(None);
+        };
+        let now = tunnel_pki::now();
+        ensure!(certificate.expires_at > now, "公网业务证书已过期");
+        let host = domain.host.clone();
+        let owner = domain.owner.clone();
+        let fingerprint = certificate.fingerprint.clone();
+        let cache_key = format!("{owner}/{host}");
+        if let Some((_, generation)) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&cache_key)
+            .filter(|(cached, generation)| *cached == fingerprint && generation.expires_at > now)
+            .cloned()
+        {
+            return Ok(Some(generation));
+        }
+        let cipher = state
+            .domain_key_cipher
+            .as_ref()
+            .context("未配置公网证书私钥解密密钥")?
+            .clone();
+        let slot = LOAD_SLOTS.try_acquire().context("公网证书加载繁忙")?;
+        let material = state
+            .db
+            .domain_certificate_material(&host, &owner, &fingerprint)
+            .await?
+            .context("公网证书代次已变化")?;
+        let generation = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            let key = cipher.open_domain_key(&owner, &host, &fingerprint, &material.sealed_key)?;
+            let generation = uploaded(&host, material.certificate_pem.as_bytes(), &key)?;
+            ensure!(generation.fingerprint == fingerprint, "公网证书指纹不匹配");
+            Ok::<_, anyhow::Error>(generation)
+        })
+        .await??;
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.retain(|_, (_, generation)| generation.expires_at > now);
+        if cache.len() >= MAX_CACHED_CERTIFICATES
+            && !cache.contains_key(&cache_key)
+            && let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (_, generation))| generation.loaded_at)
+                .map(|(key, _)| key.clone())
+        {
+            cache.remove(&oldest);
+        }
+        cache.insert(
+            cache_key,
+            (generation.fingerprint.clone(), generation.clone()),
+        );
+        Ok(Some(generation))
+    }
+}
+
+fn select_domain<'a>(names: &[String], matched: &'a [PublicDomain]) -> Option<&'a PublicDomain> {
+    let mut candidates = names
+        .iter()
+        .filter_map(|name| matched.iter().find(|domain| &domain.host == name));
+    let first = candidates.next()?;
+    if first.certificate.is_some() {
+        return Some(first);
+    }
+    candidates.find(|domain| domain.owner == first.owner && domain.certificate.is_some())
+}

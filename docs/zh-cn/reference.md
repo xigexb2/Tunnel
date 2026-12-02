@@ -21,6 +21,8 @@
 | `relay` | 提供端 WSS 工作中继入口，默认 `127.0.0.1:8991`。 |
 | `device_key_listen` | 客户端使用设备 key 请求证书的独立 TLS 入口。 |
 | `http_proxy`、`https_proxy`、`https_terminate`、`tcpmux_proxy` | 按需启用 HTTP 域名路由、HTTPS 透传、HTTPS 终止、HTTP CONNECT 监听。 |
+| `acme_lego` | DNS-01 签发使用的 lego 可执行文件，也可通过 `TUNNEL_ACME_LEGO` 设置。服务端镜像内置 lego。 |
+| `acme_staging` | 切换至 Let's Encrypt 测试环境，默认 `false`。请在使用独立数据库和数据目录的测试实例启用，签发的测试证书不受公共浏览器信任。 |
 | `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。 |
 | `web` | 管理台静态资源目录，默认 `web/console/dist`。 |
 

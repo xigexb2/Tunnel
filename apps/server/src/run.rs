@@ -81,7 +81,7 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     tcpmux_proxy: Option<SocketAddr>,
     /// HTTPS 终止监听地址，解密后使用 HTTP 域名路由
-    #[arg(long, requires = "https_identity")]
+    #[arg(long)]
     https_terminate: Option<SocketAddr>,
     /// 使用 QUIC 终止 HTTP/3 的 UDP 监听，可与 TCP HTTPS 同端口号
     #[arg(long, requires = "https_identity")]
@@ -125,6 +125,12 @@ pub(crate) struct RunArgs {
     /// 用于保护网关与凭据轮换的管理员验证配置
     #[arg(long, env = "TUNNEL_ROTATION_AUTH_FILE")]
     rotation_auth_file: Option<PathBuf>,
+    /// 用于 DNS-01 证书签发及续签的 lego 可执行文件。
+    #[arg(long, env = "TUNNEL_ACME_LEGO")]
+    acme_lego: Option<PathBuf>,
+    /// 使用隔离的 ACME 测试账户和 Let's Encrypt 测试环境。
+    #[arg(long, env = "TUNNEL_ACME_STAGING", requires = "acme_lego")]
+    acme_staging: bool,
     #[command(flatten)]
     metrics: metrics::Args,
     /// 持久化待确认的流量统计批次，目录由单个服务进程独占

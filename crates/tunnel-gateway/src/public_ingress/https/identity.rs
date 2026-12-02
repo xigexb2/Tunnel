@@ -1,11 +1,11 @@
 //! 单文件导入业务叶证书、证书链和私钥，确认完整后热切换
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use rustls::{
     ServerConfig,
     client::verify_server_name,
     crypto::ring,
-    pki_types::{CertificateDer, ServerName},
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName},
     server::{ClientHello, ParsedCertificate, ResolvesServerCert},
     sign::CertifiedKey,
 };
@@ -29,14 +29,20 @@ pub(in crate::public_ingress) struct Generation {
 }
 
 #[derive(Debug)]
-struct DomainCertificate(Arc<CertifiedKey>);
+struct DomainCertificate {
+    key: Arc<CertifiedKey>,
+    expires_at: i64,
+}
 
 impl ResolvesServerCert for DomainCertificate {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let name = ServerName::try_from(hello.server_name()?).ok()?;
-        let leaf = ParsedCertificate::try_from(self.0.end_entity_cert().ok()?).ok()?;
+        if self.expires_at <= pki::now() {
+            return None;
+        }
+        let leaf = ParsedCertificate::try_from(self.key.end_entity_cert().ok()?).ok()?;
         verify_server_name(&leaf, &name).ok()?;
-        Some(self.0.clone())
+        Some(self.key.clone())
     }
 }
 
@@ -46,7 +52,41 @@ async fn parse(candidate: Candidate) -> Result<Generation> {
 
 fn build(candidate: Candidate) -> Result<Generation> {
     let (chain, key) = candidate.parse()?;
+    generation(chain, key, None)
+}
+
+pub(in crate::public_ingress) fn uploaded(
+    host: &str,
+    certificate_pem: &[u8],
+    private_key_pem: &[u8],
+) -> Result<Generation> {
+    ensure!(
+        certificate_pem.len() <= 48 * 1024 && private_key_pem.len() <= 16 * 1024,
+        "证书链最大 48 KiB，私钥最大 16 KiB"
+    );
+    let (chain, key) = source::parse_uploaded(certificate_pem, private_key_pem)?;
+    generation(chain, key, Some(host))
+}
+
+/// 验证上传材料，返回可公开的指纹和证书链的最早到期时间。
+pub fn validate_uploaded_certificate(
+    host: &str,
+    certificate_pem: &[u8],
+    private_key_pem: &[u8],
+) -> Result<(String, i64)> {
+    let generation = uploaded(host, certificate_pem, private_key_pem)?;
+    Ok((generation.fingerprint, generation.expires_at))
+}
+
+fn generation(
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+    host: Option<&str>,
+) -> Result<Generation> {
     let expires_at = validate_chain(&chain)?;
+    if let Some(host) = host {
+        validate_domain(&chain[0], host)?;
+    }
     // 代次取自公开证书链 DER，包含各证书长度，私钥摘要不进入可见状态。
     let mut public_chain = Vec::new();
     for certificate in &chain {
@@ -56,9 +96,15 @@ fn build(candidate: Candidate) -> Result<Generation> {
     }
     let fingerprint = pki::fingerprint(&public_chain);
     let certificate = CertifiedKey::from_der(chain, key, &ring::default_provider())?;
+    if host.is_some() {
+        certificate.keys_match().context("HTTPS 证书与私钥不匹配")?;
+    }
     let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_no_client_auth()
-        .with_cert_resolver(Arc::new(DomainCertificate(Arc::new(certificate))));
+        .with_cert_resolver(Arc::new(DomainCertificate {
+            key: Arc::new(certificate),
+            expires_at,
+        }));
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Generation {
         config: Arc::new(config),
@@ -66,6 +112,27 @@ fn build(candidate: Candidate) -> Result<Generation> {
         fingerprint,
         loaded_at: pki::now(),
     })
+}
+
+fn validate_domain(leaf: &CertificateDer<'_>, host: &str) -> Result<()> {
+    if host.starts_with("*.") {
+        let (_, parsed) = parse_x509_certificate(leaf.as_ref())
+            .map_err(|_| anyhow::anyhow!("HTTPS 证书格式无效"))?;
+        ensure!(
+            parsed.subject_alternative_name()?.is_some_and(|names| {
+                names.value.general_names.iter().any(|name| {
+                    matches!(name, x509_parser::extensions::GeneralName::DNSName(value)
+                        if value.eq_ignore_ascii_case(host))
+                })
+            }),
+            "HTTPS 证书不覆盖该通配域名"
+        );
+        return Ok(());
+    }
+    let name = ServerName::try_from(host).context("HTTPS 证书域名无效")?;
+    let leaf = ParsedCertificate::try_from(leaf)?;
+    verify_server_name(&leaf, &name).context("HTTPS 证书不覆盖该域名")?;
+    Ok(())
 }
 
 fn validate_chain(chain: &[CertificateDer<'_>]) -> Result<i64> {
@@ -118,6 +185,22 @@ fn validate_chain(chain: &[CertificateDer<'_>]) -> Result<i64> {
                 "HTTPS 证书链顺序或签发者无效"
             );
             child.verify_signature(Some(cert.public_key()))?;
+            if let Some(usage) = cert.key_usage()? {
+                ensure!(usage.value.key_cert_sign(), "中间证书不允许签发证书");
+            }
+            if let Some(constraints) = cert.basic_constraints()? {
+                let subordinate_cas = parsed[1..index]
+                    .iter()
+                    .filter(|candidate| candidate.issuer() != candidate.subject())
+                    .count();
+                ensure!(
+                    constraints
+                        .value
+                        .path_len_constraint
+                        .is_none_or(|limit| subordinate_cas <= limit as usize),
+                    "HTTPS 证书链超出签发者路径长度约束"
+                );
+            }
         }
     }
     Ok(expires_at)

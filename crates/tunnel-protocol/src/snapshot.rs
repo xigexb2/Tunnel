@@ -1,7 +1,6 @@
 //! 映射版本下发与确认只在双方声明能力的主控制连接使用。
 
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
 use uuid::Uuid;
 
 pub const CAPABILITY_HEADER: &str = "x-xigexb-config-snapshot";
@@ -62,7 +61,7 @@ pub struct Version {
 pub enum Command {
     Prepare {
         version: Version,
-        target: SocketAddr,
+        target: String,
     },
     Commit {
         version: Version,
@@ -70,7 +69,7 @@ pub enum Command {
     Install {
         version: Version,
         path: String,
-        target: Option<SocketAddr>,
+        target: Option<String>,
     },
 }
 

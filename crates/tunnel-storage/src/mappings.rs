@@ -13,6 +13,7 @@ mod read;
 pub(crate) mod relay_compression;
 pub(crate) mod relay_protocol;
 pub(crate) mod route_quota;
+pub(crate) mod target;
 
 impl Database {
     pub async fn create_native_mapping(&self, owner: &str, row: &Mapping) -> Result<()> {
@@ -44,7 +45,7 @@ impl Database {
                 .bind(&row.label)
                 .bind(&row.kind)
                 .bind(&row.provider)
-                .bind(&row.target)
+                .bind(target::legacy_authority(&row.target))
                 .bind(i64::from(row.enabled))
                 .bind(i64::from(port))
                 .bind(
@@ -67,6 +68,7 @@ impl Database {
             self.insert_proxy_version(tx, owner, &row.path, version)
                 .await?;
         }
+        self.save_native_target(tx, owner, row).await?;
         self.store_relay_protocol(tx, owner, row).await?;
         Ok(())
     }
@@ -104,7 +106,7 @@ impl Database {
                 .bind(&row.label)
                 .bind(&row.kind)
                 .bind(&row.provider)
-                .bind(&row.target)
+                .bind(target::legacy_authority(&row.target))
                 .bind(i64::from(row.enabled))
                 .bind(i64::from(port))
                 .bind(
@@ -138,7 +140,7 @@ impl Database {
             self.insert_proxy_version(tx, owner, &row.path, version)
                 .await?;
         }
-        if row.kind == "udp" {
+        if !row.supports_native_health() {
             native_transaction!(tx, connection, {
                 sqlx::query(sqlx::AssertSqlSafe(
                     self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"),
@@ -149,6 +151,7 @@ impl Database {
                 .await?;
             });
         }
+        self.save_native_target(tx, owner, row).await?;
         self.store_relay_protocol(tx, owner, row).await?;
         Ok(())
     }

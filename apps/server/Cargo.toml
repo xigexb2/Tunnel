@@ -20,7 +20,8 @@ rustls.workspace = true
 rustls-pemfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["process"] }
 tokio-rustls.workspace = true
 tracing.workspace = true
 tunnel-config = { path = "../../crates/tunnel-config" }

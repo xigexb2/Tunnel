@@ -2,17 +2,17 @@
 
 use super::{Database, MappingChange};
 use crate::configuration_history::{Operation, Phase, ResourceKind};
+use crate::mappings::target::{INLINE_AUTHORITY_LIMIT, legacy_authority};
 use crate::repository::{NativeTransaction, native_read, native_transaction};
 use anyhow::Result;
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
-use std::net::SocketAddr;
 use tunnel_protocol::snapshot::Version;
 use uuid::Uuid;
 
 pub struct MappingAssignment {
     pub version: Version,
     pub path: String,
-    pub target: Option<SocketAddr>,
+    pub target: Option<String>,
     pub device: String,
     owner: String,
     action: String,
@@ -37,18 +37,14 @@ macro_rules! mapping_assignment_row {
         impl FromRow<'_, $driver_row> for MappingAssignment {
             fn from_row(value: &$driver_row) -> sqlx::Result<Self> {
                 let id = $text(value, "operation_id")?;
-                let target = $text(value, "target")?;
+                let target = $text(value, "target_authority")?;
                 Ok(Self {
                     version: Version {
                         operation_id: Uuid::parse_str(&id).map_err(decode)?,
                         revision: value.try_get("revision")?,
                     },
                     path: $text(value, "resource")?,
-                    target: if target.is_empty() {
-                        None
-                    } else {
-                        Some(target.parse().map_err(decode)?)
-                    },
+                    target: (!target.is_empty()).then_some(target),
                     device: $text(value, "device")?,
                     owner: $text(value, "owner")?,
                     action: $text(value, "action")?,
@@ -93,7 +89,9 @@ impl Database {
     ) -> Result<()> {
         let previous: Option<MappingAssignment> = native_transaction!(tx, connection, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
-            "SELECT a.* FROM mapping_device_assignments a WHERE a.device=? AND a.resource=? \
+            "SELECT a.*,COALESCE(t.authority,a.target) AS target_authority FROM mapping_device_assignments a \
+             LEFT JOIN mapping_assignment_targets t ON t.device=a.device AND t.resource=a.resource \
+             WHERE a.device=? AND a.resource=? \
              AND NOT EXISTS (SELECT 1 FROM configuration_events e WHERE e.operation_id=a.operation_id \
              AND e.device=a.device AND e.phase='applied')",
         )))
@@ -134,13 +132,25 @@ impl Database {
             .bind(action)
             .bind(change.version.revision)
             .bind(if enabled {
-                change.desired.target.as_str()
+                legacy_authority(&change.desired.target)
             } else {
                 ""
             })
             .execute(connection)
             .await?;
         });
+        if enabled && change.desired.target.len() > INLINE_AUTHORITY_LIMIT {
+            native_transaction!(tx, connection, {
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                    "INSERT INTO mapping_assignment_targets(device,resource,authority) VALUES(?,?,?)",
+                )))
+                .bind(device)
+                .bind(&change.desired.path)
+                .bind(&change.desired.target)
+                .execute(connection)
+                .await?;
+            });
+        }
         Ok(())
     }
 
@@ -154,7 +164,8 @@ impl Database {
     ) -> Result<Vec<MappingAssignment>> {
         Ok(native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
-                "SELECT a.* FROM mapping_device_assignments a \
+                "SELECT a.*,COALESCE(t.authority,a.target) AS target_authority FROM mapping_device_assignments a \
+            LEFT JOIN mapping_assignment_targets t ON t.device=a.device AND t.resource=a.resource \
             WHERE a.device=? AND a.owner=? AND a.resource>? AND NOT EXISTS \
             (SELECT 1 FROM configuration_events e WHERE e.operation_id=a.operation_id \
              AND e.device=a.device AND e.session=? AND e.phase='applied') \
@@ -251,8 +262,9 @@ impl Database {
         let id = version.operation_id.to_string();
         let item: Option<MappingAssignment> = native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
-                "SELECT * FROM mapping_device_assignments WHERE device=? AND resource=? \
-             AND operation_id=? AND owner=? AND revision=?",
+                "SELECT a.*,COALESCE(t.authority,a.target) AS target_authority FROM mapping_device_assignments a \
+             LEFT JOIN mapping_assignment_targets t ON t.device=a.device AND t.resource=a.resource \
+             WHERE a.device=? AND a.resource=? AND a.operation_id=? AND a.owner=? AND a.revision=?",
             )))
             .bind(device)
             .bind(path)

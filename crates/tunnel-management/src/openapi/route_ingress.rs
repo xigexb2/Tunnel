@@ -1,0 +1,61 @@
+//! WebSocket 路由入口、URL 路径和多目标配置。
+
+use super::{Access, array, object, parameter, path_uuid, reference, uuid_schema};
+use serde_json::{Value, json};
+
+pub(super) fn register(document: &mut Value) {
+    let schema = &mut document["components"]["schemas"];
+    schema["RouteIngressInput"] = object(
+        &["label", "host", "kind", "port"],
+        json!({
+            "label":{"type":"string","minLength":1,"maxLength":120}, "host":{"type":"string"},
+            "kind":{"type":"string","enum":["ws","wss"]},
+            "port":{"type":"integer","minimum":1,"maximum":65535}
+        }),
+    );
+    let revision = json!({"type":"integer","minimum":1});
+    let metadata = object(
+        &["id", "revision"],
+        json!({"id":uuid_schema(),"revision":revision}),
+    );
+    schema["RouteIngress"] = json!({"allOf":[reference("RouteIngressInput"),metadata]});
+    schema["RouteSocketTarget"] = object(
+        &["provider", "target", "protocol"],
+        json!({
+            "provider":uuid_schema(), "target":{"type":"string"},
+            "protocol":{"type":"string","enum":["tcp","udp"]}
+        }),
+    );
+    schema["RoutePathInput"] = object(
+        &["label", "path", "enabled", "targets"],
+        json!({
+            "label":{"type":"string"},"path":{"type":"string"},"enabled":{"type":"boolean"},
+            "targets":{"type":"array","items":reference("RouteSocketTarget"),"minItems":1,"maxItems":8}
+        }),
+    );
+    schema["RoutePath"] = json!({"allOf":[reference("RoutePathInput"),metadata]});
+
+    let revision_input = object(&["revision"], json!({"revision":revision}));
+    let update = |name| json!({"allOf":[reference(name),revision_input]});
+    let removed = object(&["deleted"], json!({"deleted":{"type":"boolean"}}));
+    let id = path_uuid("id");
+    let path_id = path_uuid("path_id");
+    let query = parameter("revision", "query", true, revision);
+    let paths = &mut document["paths"];
+    paths["/route-ingresses"] = json!({
+        "get":Access::Read.operation("routeIngresses","列出路由穿透入口",&[],None,array("RouteIngress")),
+        "post":Access::Write.operation("createRouteIngress","创建路由穿透入口",&[],Some(reference("RouteIngressInput")),reference("RouteIngress"))
+    });
+    paths["/route-ingresses/{id}"] = json!({
+        "put":Access::Write.operation("updateRouteIngress","更新路由穿透入口",&[id.clone()],Some(update("RouteIngressInput")),reference("RouteIngress")),
+        "delete":Access::Write.operation("deleteRouteIngress","删除空的路由穿透入口",&[id.clone(),query.clone()],None,removed.clone())
+    });
+    paths["/route-ingresses/{id}/paths"] = json!({
+        "get":Access::Read.operation("routeIngressPaths","列出入口的 URL 路径",&[id.clone()],None,array("RoutePath")),
+        "post":Access::Write.operation("createRouteIngressPath","创建 URL 路径及转发目标",&[id.clone()],Some(reference("RoutePathInput")),reference("RoutePath"))
+    });
+    paths["/route-ingresses/{id}/paths/{path_id}"] = json!({
+        "put":Access::Write.operation("updateRouteIngressPath","更新 URL 路径及转发目标",&[id.clone(),path_id.clone()],Some(update("RoutePathInput")),reference("RoutePath")),
+        "delete":Access::Write.operation("deleteRouteIngressPath","删除 URL 路径",&[id,path_id,query],None,removed)
+    });
+}

@@ -101,7 +101,7 @@ impl Managed {
     }
 
     pub(super) async fn close_unused(&self, db: &Database) -> Result<()> {
-        let enabled = db.enabled_public_kinds().await?;
+        let enabled = listener_kinds(db).await?;
         for kind in KINDS.into_iter().filter(|kind| !enabled.contains(kind)) {
             self.close(kind).await?;
         }
@@ -109,7 +109,7 @@ impl Managed {
     }
 
     pub(super) async fn recover(&self, routing: Arc<PublicIngress>) -> Result<()> {
-        let enabled = routing.state.db.enabled_public_kinds().await?;
+        let enabled = listener_kinds(&routing.state.db).await?;
         for kind in KINDS.into_iter().filter(|kind| !enabled.contains(kind)) {
             self.close(kind).await?;
         }
@@ -155,10 +155,23 @@ impl Managed {
     }
 }
 
+async fn listener_kinds(db: &Database) -> Result<Vec<PublicKind>> {
+    let configured = db.enabled_public_kinds().await?;
+    let mut enabled = Vec::new();
+    for kind in configured {
+        let kind = kind.listener_kind();
+        if !enabled.contains(&kind) {
+            enabled.push(kind);
+        }
+    }
+    Ok(enabled)
+}
+
 fn index(kind: PublicKind) -> usize {
     match kind {
         PublicKind::Http => 0,
         PublicKind::Https => 1,
         PublicKind::Tcpmux => 2,
+        PublicKind::Ws | PublicKind::Wss => 0,
     }
 }

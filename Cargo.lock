@@ -3445,6 +3445,7 @@ dependencies = [
  "rustls-pemfile",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tokio-rustls",
  "tracing",
@@ -4394,6 +4395,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
  "tokio-util",
  "tracing",
  "tun-rs",
@@ -4402,6 +4404,7 @@ dependencies = [
  "tunnel-protocol",
  "tunnel-transport",
  "uuid",
+ "webpki-roots",
  "zeroize",
 ]
 
@@ -4436,6 +4439,7 @@ dependencies = [
  "anyhow",
  "argon2 0.5.3",
  "base64",
+ "futures-util",
  "h2",
  "h3",
  "h3-quinn",
@@ -4602,6 +4606,7 @@ dependencies = [
  "tunnel-pki",
  "tunnel-protocol",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

@@ -138,7 +138,7 @@ impl NativeIngress {
                 .await
                 .map_err(PortError::Storage)?
                 .map(Arc::new);
-            if row.kind == "tcp" {
+            if row.supports_native_health() {
                 change.health_check = state
                     .db
                     .native_route_health(owner, &row.path)

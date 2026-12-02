@@ -82,6 +82,8 @@ impl From<PublicKind> for SecurityProtocol {
             PublicKind::Http => Self::Http,
             PublicKind::Https => Self::Https,
             PublicKind::Tcpmux => Self::Tcpmux,
+            PublicKind::Ws => Self::Http,
+            PublicKind::Wss => Self::Https,
         }
     }
 }

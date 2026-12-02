@@ -175,7 +175,7 @@ impl PublicIngress {
 }
 
 /// 生成后端拨号参数。健康检查没有访问端地址，仅检查目标连通性
-pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, SocketAddr)) -> Mapping {
+pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, &str)) -> Mapping {
     Mapping {
         path: route.runtime_path(),
         label: route.config.label.clone(),
@@ -188,7 +188,10 @@ pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, Socket
         relay_protocol: route.config.relay_protocol,
         relay_compression: route.config.relay_compression,
         applied_revision: None,
-        target: target.to_string(),
+        target: target.to_owned(),
+        target_protocol: None,
+        target_idle_ms: None,
+        target_adapter: None,
         enabled: true,
     }
 }

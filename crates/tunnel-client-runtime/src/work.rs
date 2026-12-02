@@ -2,16 +2,78 @@
 
 use super::{DeviceLogCapture, ProxyTcp, RelayWork, expect_ready, udp};
 use crate::relay_pool::RelayAccess;
-use anyhow::{Result, ensure};
-use std::{net::SocketAddr, time::Duration};
+use anyhow::{Context, Result, ensure};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
-use tunnel_protocol::{Kind, Response, device_logs::Event, proxy_protocol};
+use tunnel_protocol::{
+    Kind, Response,
+    device_logs::Event,
+    proxy_protocol,
+    target::{TargetProtocol, TargetSettings},
+    validate_target_endpoint,
+};
 use tunnel_transport as wire;
+
+mod adapter;
+mod messages;
+
+pub(super) struct Endpoint(String);
+
+impl Endpoint {
+    pub(super) fn new(address: SocketAddr, authority: Option<String>) -> Result<Self> {
+        let authority = authority.unwrap_or_else(|| address.to_string());
+        validate_target_endpoint(&authority)?;
+        Ok(Self(authority))
+    }
+
+    pub(super) fn authority(&self) -> &str {
+        &self.0
+    }
+
+    fn host(&self) -> Result<&str> {
+        let (host, _) = self.0.rsplit_once(':').context("目标缺少端口")?;
+        Ok(host.trim_start_matches('[').trim_end_matches(']'))
+    }
+
+    async fn addresses(&self) -> Result<Vec<SocketAddr>> {
+        if let Ok(address) = self.0.parse::<SocketAddr>() {
+            return Ok(vec![address]);
+        }
+        let result: Vec<_> = tokio::net::lookup_host(self.authority())
+            .await?
+            .filter(|&address| tunnel_protocol::validate_target(address).is_ok())
+            .take(16)
+            .collect();
+        ensure!(!result.is_empty(), "目标域名没有可用地址");
+        Ok(result)
+    }
+
+    async fn address(&self) -> Result<SocketAddr> {
+        self.addresses()
+            .await?
+            .into_iter()
+            .next()
+            .context("目标地址无效")
+    }
+
+    async fn connect_tcp(&self) -> Result<TcpStream> {
+        let addresses = self.addresses().await?;
+        let stream = TcpStream::connect(addresses.as_slice()).await?;
+        wire::tune_tcp(&stream);
+        Ok(stream)
+    }
+}
+
+pub(super) struct WorkTarget {
+    pub endpoint: Endpoint,
+    pub settings: Option<TargetSettings>,
+    pub trust: Arc<str>,
+}
 
 pub(super) async fn work(
     relay: &RelayAccess,
     binding: tunnel_protocol::snapshot::WorkBinding,
-    target: SocketAddr,
+    target: WorkTarget,
     action: RelayWork,
     logs: &DeviceLogCapture,
 ) -> Result<()> {
@@ -22,9 +84,40 @@ pub(super) async fn work(
             return Err(error);
         }
     };
+    let kind = match action {
+        RelayWork::Tcp(_) => Kind::Tcp,
+        RelayWork::Udp { .. } => Kind::Udp,
+    };
+    if let Some(settings) = target.settings.as_ref() {
+        settings.validate(kind)?;
+        if !matches!(
+            (kind, settings.protocol(kind)),
+            (Kind::Tcp, TargetProtocol::Tcp) | (Kind::Udp, TargetProtocol::Udp)
+        ) {
+            let input = match action {
+                RelayWork::Tcp(None) => messages::InputKind::Tcp,
+                RelayWork::Udp {
+                    session: true,
+                    proxy: None,
+                } => messages::InputKind::Udp,
+                _ => anyhow::bail!("跨协议映射要求无 PROXY 头的 TCP 或会话式 UDP"),
+            };
+            let result =
+                adapter::forward(socket, &target.endpoint, settings, input, &target.trust).await;
+            if result.is_err() {
+                logs.record(Event::WorkTargetUnavailable);
+            }
+            return result;
+        }
+    }
     match action {
         RelayWork::Tcp(proxy) => {
-            let tcp = match timeout(Duration::from_secs(5), open_tcp_target(target, proxy)).await {
+            let tcp = match timeout(
+                Duration::from_secs(5),
+                open_tcp_target(&target.endpoint, proxy),
+            )
+            .await
+            {
                 Ok(Ok(tcp)) => tcp,
                 _ => {
                     logs.record(Event::WorkTargetUnavailable);
@@ -40,7 +133,10 @@ pub(super) async fn work(
             wire::send(&mut socket, &Response::Ready).await?;
             wire::tcp_bridge(socket, tcp).await
         }
-        RelayWork::Udp { session, proxy } => udp::provide(socket, target, session, proxy).await,
+        RelayWork::Udp { session, proxy } => {
+            let address = timeout(Duration::from_secs(5), target.endpoint.address()).await??;
+            udp::provide(socket, address, session, proxy).await
+        }
     }
 }
 
@@ -64,7 +160,7 @@ async fn bind(
     Ok(socket)
 }
 
-async fn open_tcp_target(target: SocketAddr, proxy: Option<ProxyTcp>) -> Result<TcpStream> {
+async fn open_tcp_target(target: &Endpoint, proxy: Option<ProxyTcp>) -> Result<TcpStream> {
     let header = proxy
         .map(|metadata| {
             proxy_protocol::encode(
@@ -75,8 +171,7 @@ async fn open_tcp_target(target: SocketAddr, proxy: Option<ProxyTcp>) -> Result<
             )
         })
         .transpose()?;
-    let mut tcp = TcpStream::connect(target).await?;
-    wire::tune_tcp(&tcp);
+    let mut tcp = target.connect_tcp().await?;
     if let Some(header) = header {
         // 先完整写入协议头，随后才通知网关开始转发业务数据。
         tcp.write_all(header.as_ref()).await?;

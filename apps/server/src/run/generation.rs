@@ -7,7 +7,7 @@ use super::{
     relay_args,
     supervisor::Recovery,
 };
-use crate::metrics;
+use crate::{acme, metrics};
 use anyhow::{Context, Result};
 use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot};
@@ -63,6 +63,8 @@ pub(super) async fn run(
         admin_secure_cookie,
         admin_trusted_proxies,
         rotation_auth_file,
+        acme_lego,
+        acme_staging,
         metrics,
         flow_journal,
         flow_batch_devices,
@@ -106,6 +108,7 @@ pub(super) async fn run(
     let hooks = hooks.build()?;
     bootstrap.validate()?;
     let data = database.data.clone();
+    let acme = acme::Renewal::load(acme_lego, &data, acme_staging)?;
     let _sqlite_gateway = if matches!(database.database, crate::Driver::Sqlite) {
         Some(tunnel_storage_sqlite::lock_gateway(&data).await?)
     } else {
@@ -169,7 +172,7 @@ pub(super) async fn run(
         http: http_proxy,
         https: https_proxy,
         tcpmux: tcpmux_proxy,
-        termination: https_terminate.zip(https_identity.clone()),
+        termination: https_terminate.map(|address| (address, https_identity.clone())),
         http3: https_http3.zip(https_identity),
     };
     let mut public = gateway::PublicListeners::configure(public_config, public_listen_always)
@@ -189,6 +192,7 @@ pub(super) async fn run(
     let (p2p, probe_socket) =
         gateway::P2pIngress::bind_managed(p2p_probe, p2p_advertise, issuer.clone()).await?;
     let mut state = state::State::new(db, issuer.clone());
+    state.domain_key_cipher = Some(device_key_cipher.clone());
     state.history.set_gateway_node(history_node);
     relay_tuning.apply(&mut state);
     relay_args::enable_protocols(
@@ -213,6 +217,7 @@ pub(super) async fn run(
     let public_endpoints = public.endpoints.clone();
     admin::recover_public_configuration(&state, &public_endpoints).await?;
     let management_router = admin::router(state.clone(), native.clone(), web)
+        .layer(axum::Extension(acme.availability()))
         .layer(axum::Extension(port_publication))
         .layer(axum::Extension(hooks.clone()))
         .layer(axum::Extension(admin::AdminCookiePolicy::new(
@@ -273,6 +278,7 @@ pub(super) async fn run(
         _ = admin::run_history(state.clone(), journal.clone()) => Ok(()),
         _ = state.db.run_sqlite_checkpoint() => Ok(()),
         _ = admin::run_mapping_changes(state.clone(), native.clone()) => Ok(()),
+        _ = acme.run(state.clone()) => Ok(()),
         _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &data) => Ok(()),
         result = shutdown.as_mut() => result,
         _ = rotation.clone().run(&state.db) => Ok(()),

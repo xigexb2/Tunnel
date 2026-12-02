@@ -6,6 +6,7 @@ mod http;
 mod http3;
 mod https;
 mod listeners;
+mod socket_route;
 mod tcpmux;
 mod work;
 
@@ -23,6 +24,7 @@ use tunnel_storage::{PublicKind, PublicRoute, SecurityProtocol, normalize_public
 pub use health::HealthSnapshot;
 pub use https::identity::{
     CertificateReloadError, CertificateSnapshot, PublicCertificates, PublicIdentitySource,
+    validate_uploaded_certificate,
 };
 pub use listeners::{
     PublicEndpoints, PublicListenerConfig, PublicListenerReservation, PublicListeners,
@@ -92,6 +94,17 @@ impl PublicIngress {
         self.resolve(PublicKind::Http, host, path, user, peer).await
     }
 
+    async fn resolve_socket(
+        &self,
+        kind: PublicKind,
+        host: &str,
+        path: &str,
+        user: Option<&str>,
+        peer: IngressPeer,
+    ) -> Result<Option<ResolvedRoute>> {
+        self.resolve(kind, host, path, user, peer).await
+    }
+
     async fn resolve_stream(
         &self,
         kind: PublicKind,
@@ -135,6 +148,9 @@ impl PublicIngress {
         user: Option<&str>,
         peer: IngressPeer,
     ) -> Result<Option<PublicRoute>> {
+        if kind.is_socket() {
+            return self.select_socket(kind, host, path, peer).await;
+        }
         let mut candidates = Vec::with_capacity(4);
         if host.parse::<IpAddr>().is_err() {
             let mut labels = host;

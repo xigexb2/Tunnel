@@ -25,6 +25,7 @@ use tunnel_session::State;
 
 mod account_access;
 mod accounts;
+pub mod acme;
 mod bandwidth;
 mod client_ip;
 mod client_registry;
@@ -151,6 +152,7 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(private_access::router())
         .merge(protocol_catalog::router())
         .merge(projects::router())
+        .merge(acme::router())
         .merge(public_ingress::router())
         .merge(operation_history::routes())
         .merge(ssh_grants::router())

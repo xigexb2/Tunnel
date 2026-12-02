@@ -1,17 +1,17 @@
 //! 设备确认来自认证控制连接的候选目标。重连后网关会下发同一持久版本。
 
-use std::{collections::HashMap, net::SocketAddr, time::Duration};
+use std::{collections::HashMap, time::Duration};
 use tokio::time::Instant;
 use tunnel_protocol::snapshot::{Ack, Command, Stage, Version};
 
 #[derive(Default)]
 pub(crate) struct LocalSnapshots {
     entries: HashMap<Version, Entry>,
-    assignments: HashMap<String, (Version, SocketAddr)>,
+    assignments: HashMap<String, (Version, String)>,
 }
 
 struct Entry {
-    target: SocketAddr,
+    target: String,
     expires: Instant,
     applied: bool,
 }
@@ -24,8 +24,8 @@ impl LocalSnapshots {
         let stage = match command {
             Command::Prepare { target, .. }
                 if version.revision > 0
-                    && tunnel_protocol::validate_target(target).is_ok()
-                    && self.prepare(version, target, now) =>
+                    && tunnel_protocol::validate_target_endpoint(&target).is_ok()
+                    && self.prepare(version, &target, now) =>
             {
                 Stage::Prepared
             }
@@ -49,17 +49,19 @@ impl LocalSnapshots {
     }
 
     /// 当前控制代次的持久配置按路径覆写，以同一版本安全重放。
-    fn install(&mut self, path: String, version: Version, target: Option<SocketAddr>) -> bool {
+    fn install(&mut self, path: String, version: Version, target: Option<String>) -> bool {
         if version.operation_id.is_nil()
             || version.revision <= 0
             || tunnel_protocol::validate_path(&path).is_err()
-            || target.is_some_and(|target| tunnel_protocol::validate_target(target).is_err())
+            || target
+                .as_deref()
+                .is_some_and(|target| tunnel_protocol::validate_target_endpoint(target).is_err())
         {
             return false;
         }
         if let Some((previous, previous_target)) = self.assignments.get(&path) {
             if previous.revision >= version.revision {
-                return *previous == version && target == Some(*previous_target);
+                return *previous == version && target.as_ref() == Some(previous_target);
             }
         } else if target.is_some() && self.assignments.len() >= 4096 {
             return false;
@@ -72,7 +74,7 @@ impl LocalSnapshots {
         true
     }
 
-    fn prepare(&mut self, version: Version, target: SocketAddr, now: Instant) -> bool {
+    fn prepare(&mut self, version: Version, target: &str, now: Instant) -> bool {
         let expires = now + Duration::from_secs(30);
         if let Some(entry) = self.entries.get_mut(&version) {
             if entry.target != target {
@@ -94,7 +96,7 @@ impl LocalSnapshots {
         self.entries.insert(
             version,
             Entry {
-                target,
+                target: target.to_owned(),
                 expires,
                 applied: false,
             },

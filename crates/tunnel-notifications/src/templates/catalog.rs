@@ -11,6 +11,11 @@ pub const SCENARIOS: &[(&str, &str, &str)] = &[
         "客户端证书即将到期",
         "检查证书有效期并安排轮换。",
     ),
+    (
+        "public_domain_certificate_expiry",
+        "公网域名证书即将到期",
+        "在域名资源中上传新的业务证书。",
+    ),
     ("job_failed", "定时任务执行失败", "查看任务调度的执行结果。"),
     (
         "gateway_certificate_expiry",

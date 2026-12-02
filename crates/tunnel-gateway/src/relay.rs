@@ -46,13 +46,18 @@ impl Activity {
     }
 
     pub(super) async fn idle(&self) {
-        let mut delay = UDP_IDLE;
+        self.idle_at_least(UDP_IDLE).await;
+    }
+
+    pub(super) async fn idle_at_least(&self, requested: Duration) {
+        let window = UDP_IDLE.max(requested);
+        let mut delay = window;
         loop {
             sleep(delay).await;
             let elapsed = self.elapsed_ms();
             let idle =
                 Duration::from_millis(elapsed.saturating_sub(self.last_ms.load(Ordering::Relaxed)));
-            delay = UDP_IDLE.saturating_sub(idle);
+            delay = window.saturating_sub(idle);
             if delay.is_zero() {
                 return;
             }

@@ -83,6 +83,18 @@ fn client_schemas(schemas: &mut Value) {
 }
 
 fn mapping_schemas(schemas: &mut Value) {
+    schemas["TargetProtocol"] =
+        json!({"type":"string","enum":["tcp","udp","http","https","ws","wss"]});
+    schemas["TargetEncoding"] =
+        json!({"type":"string","enum":["raw","query","json","form","multipart"]});
+    schemas["TargetAdapter"] = object(
+        &["path", "method", "encoding"],
+        json!({
+            "path":{"type":"string","maxLength":1024},
+            "method":{"type":"string","enum":["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"]},
+            "encoding":reference("TargetEncoding"),"key":{"type":"string","maxLength":64}
+        }),
+    );
     schemas["MappingInput"] = object(
         &["path", "label", "kind", "provider", "target", "enabled"],
         json!({
@@ -93,6 +105,9 @@ fn mapping_schemas(schemas: &mut Value) {
                 "timeout_ms":{"type":"integer","minimum":0,"maximum":60000}
             })),
             "proxy_protocol":{"enum":["v1","v2",null]},"relay_protocol":nullable_ref("RelayProtocol"),
+            "target_protocol":reference("TargetProtocol"),
+            "target_idle_ms":{"type":"integer","minimum":1000,"maximum":300000,"default":30000},
+            "target_adapter":reference("TargetAdapter"),
             "relay_compression":nullable("boolean")
         }),
     );
@@ -116,6 +131,9 @@ fn mapping_schemas(schemas: &mut Value) {
         json!({
             "relay_protocol":nullable_ref("RelayProtocol"),"effective_relay_protocol":nullable_ref("RelayProtocol"),
             "relay_protocol_source":{"type":"string","enum":["mapping","provider"]},
+            "target_protocol":reference("TargetProtocol"),
+            "target_idle_ms":{"type":"integer","minimum":1000,"maximum":300000,"default":30000},
+            "target_adapter":reference("TargetAdapter"),
             "relay_compression":nullable("boolean"),"effective_relay_compression":nullable("boolean")
         }),
     );

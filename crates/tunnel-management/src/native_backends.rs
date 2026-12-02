@@ -242,13 +242,12 @@ async fn view(
     health: Option<PublicHealthCheck>,
     snapshots: &[HealthSnapshot],
 ) -> Api {
-    let primary = mapping.target.parse().map_err(failure)?;
     let controls = state.controls.lock().await;
-    let members: Vec<_> = std::iter::once((mapping.provider.as_str(), primary))
+    let members: Vec<_> = std::iter::once((mapping.provider.as_str(), mapping.target.clone()))
         .chain(
             backends
                 .iter()
-                .map(|item| (item.provider.as_str(), item.target)),
+                .map(|item| (item.provider.as_str(), item.target.to_string())),
         )
         .enumerate()
         .map(|(index, (provider, target))| {

@@ -1,30 +1,30 @@
 //! HTTP 入口按请求解析映射，并通过独立工作连接流式转发
 
-use super::{IngressPeer, PublicIngress, basic, work::PublicStream};
+use super::{IngressPeer, PublicIngress, basic};
 use crate::server_hooks::AccessRejection;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode, Version,
     body::{Body, Bytes},
     header::{ALT_SVC, AUTHORIZATION, CONNECTION, EXPECT, HeaderValue, LOCATION, WWW_AUTHENTICATE},
-    upgrade::{self, OnUpgrade},
+    upgrade,
 };
-use hyper_util::rt::TokioIo;
 use std::{
     error::Error,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
-use tunnel_storage::{SecurityProtocol, normalize_public_host};
+use tunnel_storage::{PublicKind, SecurityProtocol, normalize_public_host};
 
 mod body;
+mod forward;
 mod headers;
 mod server;
 mod websocket;
 pub(super) use body::RouteAccess;
-use body::{AbortDriver, ProxyStream};
+use forward::forward;
 pub(super) use server::{Alpn, serve};
 use websocket::Switched;
 
@@ -146,18 +146,33 @@ where
         .headers()
         .get(AUTHORIZATION)
         .and_then(|value| basic::credentials(value.as_bytes()));
-    let route = routing
-        .resolve_http(
-            &host,
-            &path,
-            credentials.as_ref().map(|claim| claim.username.as_str()),
-            peer,
-        )
-        .await;
+    let user = credentials.as_ref().map(|claim| claim.username.as_str());
+    let socket_kind = if tls_host.is_some() {
+        PublicKind::Wss
+    } else {
+        PublicKind::Ws
+    };
+    let socket_route = if client_ws.is_some() && switched.is_some() {
+        routing
+            .resolve_socket(socket_kind, &host, &path, user, peer)
+            .await
+    } else {
+        Ok(None)
+    };
+    let route = match socket_route {
+        Ok(None) => routing.resolve_http(&host, &path, user, peer).await,
+        result => result,
+    };
     let route = match route {
         Ok(Some(route)) => route,
         Ok(None) => return error_response(StatusCode::NOT_FOUND),
         Err(error) => {
+            if error
+                .downcast_ref::<AccessRejection>()
+                .is_some_and(AccessRejection::denied)
+            {
+                return error_response(StatusCode::FORBIDDEN);
+            }
             tracing::debug!(%error, "HTTP 业务路由查询失败");
             return unavailable();
         }
@@ -182,6 +197,19 @@ where
             tracing::debug!(%error, "HTTP 入口认证未完成");
             return unavailable();
         }
+    }
+    if route.config.kind.is_socket() {
+        let (Some(expected), Some(switched)) = (client_ws, switched) else {
+            return bad_request();
+        };
+        return websocket::accept(
+            routing,
+            &route,
+            upgrade::on(&mut request),
+            &expected,
+            switched,
+        )
+        .await;
     }
     if routing.endpoints.health(&route).status == "unhealthy" {
         return unavailable();
@@ -243,75 +271,6 @@ where
         tracing::debug!(%error, "HTTP 业务转发未完成");
         error_response(StatusCode::BAD_GATEWAY)
     })
-}
-
-async fn forward<B>(
-    mut work: PublicStream,
-    mut request: Request<B>,
-    config: &tunnel_storage::PublicRouteConfig,
-    frontend_upgrade: Option<(OnUpgrade, String)>,
-    switched: Option<&Mutex<Option<Switched>>>,
-) -> Result<ProxyResponse>
-where
-    B: Body<Data = Bytes> + Send + 'static,
-    B::Error: Into<ProxyError>,
-{
-    let hook_headers = work.take_hook_headers();
-    hook_headers.apply_request(request.headers_mut())?;
-    let mut revoked = work.revocation();
-    let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
-        .max_buf_size(MAX_BUFFER)
-        .max_headers(MAX_HEADERS)
-        .handshake(TokioIo::new(work))
-        .await?;
-    let driver = AbortDriver(tokio::spawn(async move {
-        if let Err(error) = connection.with_upgrades().await {
-            tracing::debug!(%error, "HTTP 目标连接已结束");
-        }
-    }));
-    let mut response = tokio::select! {
-        biased;
-        _ = revoked.changed() => anyhow::bail!("HTTP 路由授权已撤销"),
-        response = sender.send_request(request.map(ProxyStream::new)) => response?,
-    };
-    let is_upgrade = response.status() == StatusCode::SWITCHING_PROTOCOLS;
-    if is_upgrade {
-        let (frontend, expected) = frontend_upgrade.context("请求未授权连接升级")?;
-        ensure!(
-            headers::is_websocket(response.headers())?,
-            "目标返回未协商的升级协议"
-        );
-        let mut accept = response.headers().get_all("sec-websocket-accept").iter();
-        ensure!(
-            accept.next().is_some_and(|value| value == &expected) && accept.next().is_none(),
-            "目标未确认 WebSocket 握手"
-        );
-        headers::prepare_response(response.headers_mut(), config, true)?;
-        hook_headers.apply_response(response.headers_mut())?;
-        let backend = upgrade::on(&mut response);
-        *switched
-            .context("当前协议未启用 WebSocket 升级")?
-            .lock()
-            .map_err(|_| anyhow::anyhow!("HTTP 升级状态无法使用"))? = Some(Switched {
-            frontend,
-            backend,
-            _driver: driver,
-            revoked,
-        });
-        return Ok(response.map(|_| empty()));
-    }
-    headers::prepare_response(response.headers_mut(), config, false)?;
-    hook_headers.apply_response(response.headers_mut())?;
-    // 只要响应仍在转发就保留驱动，客户端提前断开时取消对应目标连接
-    let access = RouteAccess(revoked);
-    let body_access = access.clone();
-    let mut response = response.map(|body| {
-        ProxyStream::new(body)
-            .with_response(driver, body_access)
-            .boxed_unsync()
-    });
-    response.extensions_mut().insert(access);
-    Ok(response)
 }
 
 fn redirect_https(host: &str, port: u16, uri: &hyper::Uri, path: &str) -> ProxyResponse {

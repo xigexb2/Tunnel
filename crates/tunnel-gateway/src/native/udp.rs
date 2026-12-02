@@ -165,6 +165,7 @@ async fn forward_session(
     let _active = metrics.route.track_session();
     let _udp = metrics.account.track_udp();
     let activity = Activity::new();
+    let target_idle = Duration::from_millis(u64::from(route.mapping.target_settings().idle_ms()));
     let budget = AtomicUsize::new(0);
     let upload = async {
         while let Some(raw) = queue.recv().await {
@@ -214,7 +215,7 @@ async fn forward_session(
             _ = bound.device_use.cancelled() => Ok(()),
             result = upload => result,
             result = download => result,
-            _ = activity.idle() => Ok(()),
+            _ = activity.idle_at_least(target_idle) => Ok(()),
         }
     })
     .await?

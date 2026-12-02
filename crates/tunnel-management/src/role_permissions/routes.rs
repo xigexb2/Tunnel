@@ -88,6 +88,22 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "clients/{client}/logs.jsonl"
         | "clients/{client}/logs/events" => Any(&["clients.logs"]),
         "mappings" if read => Any(MAPPINGS),
+        "route-ingresses/ports" if read => Any(&["page.mappings", "page.public"]),
+        "route-ingresses"
+        | "route-ingresses/{id}"
+        | "route-ingresses/{id}/paths"
+        | "route-ingresses/{id}/paths/{path_id}"
+            if read =>
+        {
+            Any(&["page.mappings"])
+        }
+        "route-ingresses" | "route-ingresses/{id}/paths" => Any(&["mappings.create"]),
+        "route-ingresses/{id}" | "route-ingresses/{id}/paths/{path_id}"
+            if *method == Method::DELETE =>
+        {
+            Any(&["mappings.delete"])
+        }
+        "route-ingresses/{id}" | "route-ingresses/{id}/paths/{path_id}" => Any(&["mappings.edit"]),
         "mappings" => Any(&["mappings.create"]),
         "mappings/{*path}" if *method == Method::DELETE => Any(&["mappings.delete"]),
         "mappings/{*path}" | "mapping-changes" => Any(&["mappings.edit"]),
@@ -119,14 +135,22 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "proxy-diagnostics/link" => Any(&["diagnostics.run"]),
         "protocol-catalog" => Any(&["page.protocols"]),
         "protocol-catalog/{id}/label" => Any(&["protocols.manage"]),
-        "public-domains" | "public-domains/{host}" | "public-routes" | "public-routes/{id}"
+        "public-domains"
+        | "public-domains/{host}"
+        | "public-domains/{host}/renewal"
+        | "public-routes"
+        | "public-routes/{id}"
             if read =>
         {
-            Any(&["page.public"])
+            Any(&["page.public", "page.mappings"])
         }
-        "public-domains" | "public-domains/{host}" | "public-routes" | "public-routes/{id}" => {
-            Any(&["public.manage"])
-        }
+        "public-domains"
+        | "public-domains/{host}"
+        | "public-domains/{host}/certificate"
+        | "public-domains/{host}/renewal"
+        | "public-domains/{host}/renewal/run"
+        | "public-routes"
+        | "public-routes/{id}" => Any(&["public.manage"]),
         "public-routes/{id}/security-group" => Any(&["public.manage"]),
         "port-resources/available" => Any(&["page.ports", "mappings.create", "mappings.edit"]),
         "port-resources"

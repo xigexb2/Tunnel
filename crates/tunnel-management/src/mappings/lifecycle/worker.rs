@@ -65,7 +65,7 @@ async fn advance(
             Some(expected),
             Command::Prepare {
                 version: change.version,
-                target: row.target.parse()?,
+                target: row.target.clone(),
             },
         )
         .await;

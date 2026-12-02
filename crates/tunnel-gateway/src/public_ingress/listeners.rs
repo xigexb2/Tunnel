@@ -12,7 +12,9 @@ use tokio::net::TcpListener;
 use tunnel_session::State;
 use tunnel_storage::{Database, PublicKind, PublicRoute};
 
+mod config;
 mod managed;
+pub use config::PublicListenerConfig;
 use https::identity::PublicCertificates;
 use managed::Managed;
 pub use managed::PublicListenerReservation;
@@ -25,6 +27,7 @@ pub struct PublicEndpoints {
     pub https_terminate: Option<SocketAddr>,
     pub https_http3: Option<SocketAddr>,
     health: Arc<HealthChecks>,
+    socket_ports: Arc<tokio::sync::watch::Sender<()>>,
     managed: Option<Weak<Managed>>,
     routing: Weak<PublicIngress>,
     certificates: Option<Arc<PublicCertificates>>,
@@ -43,7 +46,39 @@ impl PublicEndpoints {
             || self.https_http3.is_some()
     }
 
+    pub fn validate_socket_route(&self, config: &tunnel_storage::PublicRouteConfig) -> Result<()> {
+        if config.kind.is_socket() {
+            ensure!(
+                config.port.is_some_and(|port| self
+                    .socket_endpoint(config.kind)
+                    .is_some_and(|endpoint| endpoint.port() == port)),
+                "请选择已配置的 WS/WSS 入口端口"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn socket_endpoint(&self, kind: PublicKind) -> Option<SocketAddr> {
+        match kind {
+            PublicKind::Ws => self.http,
+            PublicKind::Wss => self.https_terminate,
+            _ => None,
+        }
+    }
+
+    pub fn invalidate_socket_ports(&self) {
+        self.socket_ports.send_replace(());
+    }
+
+    pub(super) fn watch_socket_ports(&self) -> tokio::sync::watch::Receiver<()> {
+        self.socket_ports.subscribe()
+    }
+
     pub fn listens(&self, kind: PublicKind) -> bool {
+        if kind.is_socket() && self.socket_endpoint(kind).is_none() {
+            return false;
+        }
+        let kind = kind.listener_kind();
         if let Some(managed) = &self.managed {
             return managed
                 .upgrade()
@@ -59,6 +94,8 @@ impl PublicEndpoints {
             }
             PublicKind::Https => self.https.is_some(),
             PublicKind::Tcpmux => self.tcpmux.is_some(),
+            PublicKind::Ws => self.http.is_some(),
+            PublicKind::Wss => self.https_terminate.is_some(),
         }
     }
 
@@ -81,7 +118,7 @@ impl PublicEndpoints {
             .and_then(Weak::upgrade)
             .context("公网专用入口已停止")?;
         let routing = self.routing.upgrade().context("公网专用入口尚未初始化")?;
-        managed.reserve(kind, routing).await
+        managed.reserve(kind.listener_kind(), routing).await
     }
 
     /// 关闭最后一条启用路由占用的专用入口。
@@ -111,67 +148,6 @@ impl PublicEndpoints {
 
     pub fn invalidate_health(&self, id: &str) {
         self.health.invalidate(id);
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct PublicListenerConfig {
-    pub http: Option<SocketAddr>,
-    pub https: Option<SocketAddr>,
-    pub tcpmux: Option<SocketAddr>,
-    pub termination: Option<(SocketAddr, https::identity::PublicIdentitySource)>,
-    pub http3: Option<(SocketAddr, https::identity::PublicIdentitySource)>,
-}
-
-impl PublicListenerConfig {
-    fn certificate_source(&self) -> Result<Option<https::identity::PublicIdentitySource>> {
-        let https = self.termination.as_ref().map(|(_, source)| source);
-        let http3 = self.http3.as_ref().map(|(_, source)| source);
-        ensure!(
-            https.zip(http3).is_none_or(|(left, right)| left == right),
-            "HTTPS 与 HTTP/3 必须使用同一公网证书源"
-        );
-        Ok(https.or(http3).cloned())
-    }
-
-    fn endpoints(&self) -> PublicEndpoints {
-        PublicEndpoints {
-            http: self.http,
-            https: self.https,
-            tcpmux: self.tcpmux,
-            https_terminate: self.termination.as_ref().map(|(address, _)| *address),
-            https_http3: self.http3.as_ref().map(|(address, _)| *address),
-            ..PublicEndpoints::default()
-        }
-    }
-
-    fn configures(&self, kind: PublicKind) -> bool {
-        match kind {
-            PublicKind::Http => {
-                self.http.is_some() || self.termination.is_some() || self.http3.is_some()
-            }
-            PublicKind::Https => self.https.is_some(),
-            PublicKind::Tcpmux => self.tcpmux.is_some(),
-        }
-    }
-
-    fn for_kind(&self, kind: PublicKind) -> Self {
-        match kind {
-            PublicKind::Http => Self {
-                http: self.http,
-                termination: self.termination.clone(),
-                http3: self.http3.clone(),
-                ..Self::default()
-            },
-            PublicKind::Https => Self {
-                https: self.https,
-                ..Self::default()
-            },
-            PublicKind::Tcpmux => Self {
-                tcpmux: self.tcpmux,
-                ..Self::default()
-            },
-        }
     }
 }
 
@@ -214,12 +190,8 @@ impl PublicListeners {
         let (tcpmux, tcpmux_addr) = bind(config.tcpmux, "绑定 TCPMUX 域名入口").await?;
         let https_terminate = config.termination.map(|(address, _)| address);
         let https_http3 = config.http3.map(|(address, _)| address);
-        if https_terminate.is_some() {
-            certificates
-                .as_ref()
-                .context("未配置公网业务证书")?
-                .initial()
-                .await?;
+        if let Some(runtime) = certificates.as_ref().filter(|_| https_terminate.is_some()) {
+            runtime.initial().await?;
         }
         let (termination, termination_addr) = bind(https_terminate, "绑定 HTTPS 终止入口").await?;
         let http3 = match https_http3 {
@@ -333,11 +305,12 @@ impl PublicListeners {
             async {
                 match self.termination {
                     Some(listener) => {
-                        let runtime = self
-                            .endpoints
-                            .certificates
-                            .context("未加载公网证书运行状态")?;
-                        https::run_termination(listener, routing.clone(), runtime).await
+                        https::run_termination(
+                            listener,
+                            routing.clone(),
+                            self.endpoints.certificates,
+                        )
+                        .await
                     }
                     None => pending().await,
                 }

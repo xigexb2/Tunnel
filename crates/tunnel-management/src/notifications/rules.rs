@@ -157,6 +157,22 @@ pub(super) async fn validate_scope(
                 }
             }
         }
+        "public_domain_certificate_expiry" => {
+            if let Some(id) = resource {
+                let domains = state
+                    .db
+                    .public_domains(Some(&account.username))
+                    .await
+                    .map_err(store_error)?;
+                if !domains.into_iter().any(|domain| {
+                    domain
+                        .certificate
+                        .is_some_and(|certificate| certificate.resource_id == id)
+                }) {
+                    return Err(bad_request("域名证书不存在或不属于当前账号"));
+                }
+            }
+        }
         "mapping_apply_failed" | "native_target_unhealthy" => {
             if let Some(path) = resource {
                 tunnel_protocol::validate_path(path).map_err(|_| bad_request("映射路径无效"))?;

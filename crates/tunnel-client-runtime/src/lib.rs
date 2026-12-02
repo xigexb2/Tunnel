@@ -28,7 +28,7 @@ mod udp;
 mod visitor;
 mod work;
 use service::expect_ready;
-use work::work;
+use work::{Endpoint, WorkTarget, work};
 
 pub use device_logs::{DeviceLogArchive, DeviceLogCapture};
 pub use relay_pool::{MAX_RELAY_POOL_SIZE, RelayOptions};
@@ -67,6 +67,7 @@ async fn control(
     let mut rotation: Option<std::pin::Pin<Box<_>>> = None;
     let mut retry_at = Instant::now();
     let mut snapshots = snapshot::LocalSnapshots::default();
+    let target_trust: Arc<str> = Arc::from(config.root.as_str());
     let mut last_runtime = None;
     let mut last_visitor_applied = true;
     loop {
@@ -117,6 +118,8 @@ async fn control(
             }
         };
         let mut revision = None;
+        let mut target_authority = None;
+        let mut target_settings = None;
         let (ticket, target, action, (protocol, compression)) = match response {
             Response::DeviceLogPoll => {
                 if let Some(batch) = extensions.logs.batch() {
@@ -216,12 +219,16 @@ async fn control(
                 },
                 (None, None),
             ),
-            Response::OpenRelay { protocol, work } => (
-                work.ticket,
-                work.target,
-                work.mode.into(),
-                (Some(protocol), work.compression),
-            ),
+            Response::OpenRelay { protocol, work } => {
+                target_authority = work.target_authority;
+                target_settings = work.target_settings;
+                (
+                    work.ticket,
+                    work.target,
+                    work.mode.into(),
+                    (Some(protocol), work.compression),
+                )
+            }
             Response::OpenVersioned {
                 protocol,
                 work,
@@ -231,6 +238,8 @@ async fn control(
                     bail!("工作票据配置版本无效");
                 }
                 revision = Some(issued);
+                target_authority = work.target_authority;
+                target_settings = work.target_settings;
                 (
                     work.ticket,
                     work.target,
@@ -255,10 +264,10 @@ async fn control(
             }
             _ => bail!("控制响应无效"),
         };
-        if tunnel_protocol::validate_target(target).is_err() {
+        let Ok(endpoint) = Endpoint::new(target, target_authority) else {
             tracing::warn!("网关下发的目标地址无效");
             continue;
-        }
+        };
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             continue;
         };
@@ -271,9 +280,15 @@ async fn control(
             continue;
         };
         let logs = extensions.logs.clone();
+        let trust = target_trust.clone();
         jobs.spawn(async move {
             let _permit = permit;
             let binding = tunnel_protocol::snapshot::WorkBinding { ticket, revision };
+            let target = WorkTarget {
+                endpoint,
+                settings: target_settings,
+                trust,
+            };
             if let Err(error) = work(&relay, binding, target, action, &logs).await {
                 tracing::debug!(%error, "工作连接已结束");
             }

@@ -1,37 +1,203 @@
-//! WebSocket 升级后转发字节流，路由撤权立即关闭两端连接。
+//! WebSocket 升级后的字节流和多目标业务转发。
 
-use super::{HEAD_TIMEOUT, body::AbortDriver};
-use anyhow::Result;
-use hyper::upgrade::OnUpgrade;
+use super::{HEAD_TIMEOUT, ProxyResponse, body::AbortDriver, error_response};
+use crate::public_ingress::{PublicIngress, ResolvedRoute, socket_route::SocketSession};
+use anyhow::{Context, Result, ensure};
+use futures_util::{SinkExt, StreamExt};
+use hyper::{
+    StatusCode,
+    header::{CONNECTION, UPGRADE},
+    upgrade::OnUpgrade,
+};
 use hyper_util::rt::TokioIo;
-use tokio::{io::copy_bidirectional, sync::watch, time::timeout};
+use std::{sync::Mutex, time::Duration};
+use tokio::{
+    io::copy_bidirectional,
+    sync::{mpsc, watch},
+    task::JoinSet,
+    time::timeout,
+};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{Message, protocol::Role},
+};
+use tunnel_protocol::frame::MAX_UDP;
 
-pub(super) struct Switched {
-    pub(super) frontend: OnUpgrade,
-    pub(super) backend: OnUpgrade,
-    pub(super) _driver: AbortDriver,
-    pub(super) revoked: watch::Receiver<()>,
+const QUEUE_DEPTH: usize = 4;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
+pub(super) enum Switched {
+    Proxied {
+        frontend: OnUpgrade,
+        backend: OnUpgrade,
+        _driver: AbortDriver,
+        revoked: watch::Receiver<()>,
+    },
+    Socket {
+        frontend: OnUpgrade,
+        session: SocketSession,
+    },
+}
+
+pub(super) async fn accept(
+    routing: &PublicIngress,
+    route: &ResolvedRoute,
+    frontend: OnUpgrade,
+    expected: &str,
+    switched: &Mutex<Option<Switched>>,
+) -> ProxyResponse {
+    let session = match routing.open_socket(route).await {
+        Ok(session) => session,
+        Err(error) => {
+            tracing::debug!(%error, "WebSocket 业务目标未就绪");
+            return error_response(StatusCode::BAD_GATEWAY);
+        }
+    };
+    let mut slot = match switched.lock() {
+        Ok(slot) => slot,
+        Err(_) => return error_response(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let mut response = error_response(StatusCode::SWITCHING_PROTOCOLS);
+    let headers = response.headers_mut();
+    headers.insert(
+        CONNECTION,
+        hyper::header::HeaderValue::from_static("Upgrade"),
+    );
+    headers.insert(
+        UPGRADE,
+        hyper::header::HeaderValue::from_static("websocket"),
+    );
+    let Ok(expected) = hyper::header::HeaderValue::from_str(expected) else {
+        return error_response(StatusCode::BAD_REQUEST);
+    };
+    headers.insert("sec-websocket-accept", expected);
+    *slot = Some(Switched::Socket { frontend, session });
+    response
 }
 
 impl Switched {
     pub(super) async fn bridge(self) -> Result<()> {
-        let Self {
-            frontend,
-            backend,
-            _driver,
-            mut revoked,
-        } = self;
-        tokio::select! {
-            biased;
-            _ = revoked.changed() => Ok(()),
-            result = async {
-                let (client, target) = timeout(HEAD_TIMEOUT, async {
-                    tokio::try_join!(frontend, backend)
-                })
-                .await??;
-                copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(target)).await?;
-                Ok(())
-            } => result,
+        match self {
+            Self::Socket { frontend, session } => {
+                let frontend = timeout(HEAD_TIMEOUT, frontend).await??;
+                let limits = tunnel_transport::limits()
+                    .max_message_size(Some(MAX_UDP))
+                    .max_frame_size(Some(MAX_UDP));
+                let socket = WebSocketStream::from_raw_socket(
+                    TokioIo::new(frontend),
+                    Role::Server,
+                    Some(limits),
+                )
+                .await;
+                fanout(socket, session).await
+            }
+            Self::Proxied {
+                frontend,
+                backend,
+                _driver,
+                mut revoked,
+            } => {
+                tokio::select! {
+                    biased;
+                    _ = revoked.changed() => Ok(()),
+                    result = async {
+                        let (client, target) = timeout(HEAD_TIMEOUT, async {
+                            tokio::try_join!(frontend, backend)
+                        }).await??;
+                        copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(target)).await?;
+                        Ok(())
+                    } => result,
+                }
+            }
         }
     }
+}
+
+async fn fanout<I>(socket: WebSocketStream<I>, session: SocketSession) -> Result<()>
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let SocketSession {
+        targets,
+        mut revoked,
+        mut permissions,
+        route,
+        state,
+    } = session;
+    let capacity = targets.len() * QUEUE_DEPTH;
+    let (replies, mut output) = mpsc::channel(capacity);
+    let mut inputs = Vec::with_capacity(targets.len());
+    let mut tasks = JoinSet::new();
+    for target in targets {
+        let (send, receive) = mpsc::channel(QUEUE_DEPTH);
+        inputs.push(send);
+        tasks.spawn(target.forward(receive, replies.clone()));
+    }
+    drop(replies);
+
+    let (mut sender, mut receiver) = socket.split();
+    let (flush, mut control) = mpsc::channel(1);
+    let receive = async {
+        while let Some(message) = receiver.next().await {
+            let payload = match message? {
+                Message::Binary(payload) => payload,
+                Message::Text(payload) => payload.into(),
+                Message::Ping(_) => {
+                    let _ = flush.try_send(());
+                    continue;
+                }
+                Message::Close(_) => {
+                    let _ = flush.try_send(());
+                    return Ok(());
+                }
+                Message::Pong(_) | Message::Frame(_) => continue,
+            };
+            // 先取得全部队列名额，避免部分目标接收同一条消息。
+            let pending =
+                futures_util::future::try_join_all(inputs.iter().map(|input| input.reserve()));
+            for permit in timeout(WRITE_TIMEOUT, pending)
+                .await?
+                .context("有业务目标已断开")?
+            {
+                permit.send(payload.clone());
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let send = async {
+        loop {
+            tokio::select! {
+                biased;
+                Some(()) = control.recv() => timeout(WRITE_TIMEOUT, sender.flush()).await??,
+                response = output.recv() => {
+                    let Some(response) = response else { return Ok(()); };
+                    timeout(WRITE_TIMEOUT, sender.send(Message::Binary(response))).await??;
+                }
+            }
+        }
+    };
+    let watch_permissions = async {
+        loop {
+            permissions.changed().await?;
+            ensure!(
+                state
+                    .db
+                    .public_socket_ports_permitted(&route.owner, &route.config)
+                    .await?,
+                "WebSocket 入口端口授权已撤销"
+            );
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        _ = revoked.changed() => Ok(()),
+        result = watch_permissions => result,
+        result = receive => result,
+        result = send => result,
+    };
+    tasks.shutdown().await;
+    // 发送关闭帧，向外部客户端结束会话；已收到关闭帧时完成握手。
+    let _ = timeout(CLOSE_TIMEOUT, sender.close()).await;
+    result
 }

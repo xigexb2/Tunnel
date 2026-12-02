@@ -62,11 +62,7 @@ pub struct HookRoute<'a> {
 impl<'a> HookRoute<'a> {
     /// 从已授权的公网路由构建钩子字段。
     pub fn public(route: &'a tunnel_storage::PublicRouteConfig) -> Self {
-        let kind = match route.kind {
-            tunnel_storage::PublicKind::Http => "http",
-            tunnel_storage::PublicKind::Https => "https",
-            tunnel_storage::PublicKind::Tcpmux => "tcpmux",
-        };
+        let kind = route.kind.name();
         Self {
             path: &route.path,
             kind,

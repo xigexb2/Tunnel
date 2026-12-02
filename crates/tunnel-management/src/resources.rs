@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
-use tunnel_gateway::NativeIngress;
+use tunnel_gateway::{NativeIngress, PublicEndpoints};
 use tunnel_session::State;
 use tunnel_storage::{PortGroupDeletion, PortGroupInput};
 
@@ -54,11 +54,26 @@ fn allowed_ranges(native: &NativeIngress) -> Vec<(u16, u16)> {
         .unwrap_or_default()
 }
 
-fn validate_port_resources(native: &NativeIngress, ports: &[u16]) -> Result<(), ApiError> {
+pub(super) fn socket_resource_ports(endpoints: &PublicEndpoints) -> [Option<u16>; 2] {
+    [
+        endpoints.http.map(|addr| addr.port()),
+        endpoints.https_terminate.map(|addr| addr.port()),
+    ]
+}
+
+fn validate_port_resources(
+    native: &NativeIngress,
+    endpoints: &PublicEndpoints,
+    ports: &[u16],
+) -> Result<(), ApiError> {
     let config = native
         .config()
         .ok_or(ApiError(StatusCode::CONFLICT, "服务端未开启原生端口入口"))?;
-    if !ports.iter().all(|port| config.allows_port(*port)) {
+    let route_ports = socket_resource_ports(endpoints);
+    if !ports
+        .iter()
+        .all(|port| config.allows_port(*port) || route_ports.contains(&Some(*port)))
+    {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "端口须为 1–65535 且避开服务端专用入口端口",
@@ -70,6 +85,7 @@ fn validate_port_resources(native: &NativeIngress, ports: &[u16]) -> Result<(), 
 async fn list_ports(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(endpoints): Extension<PublicEndpoints>,
     headers: HeaderMap,
 ) -> Api {
     auth(&state, &headers, Permission::Accounts).await?;
@@ -83,6 +99,7 @@ async fn list_ports(
     Ok(Json(json!({
         "groups": groups, "entries": entries, "required": true, "providers": providers,
         "allowed_ranges": allowed_ranges(&native),
+        "route_ports": socket_resource_ports(&endpoints).into_iter().flatten().collect::<Vec<_>>(),
     })))
 }
 
@@ -102,6 +119,7 @@ async fn update_port_group(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     headers: HeaderMap,
+    Extension(endpoints): Extension<PublicEndpoints>,
     Path(id): Path<String>,
     Json(input): Json<PortGroupInput>,
 ) -> Api {
@@ -117,6 +135,7 @@ async fn update_port_group(
         return Err(not_found("端口组不存在"));
     }
     native.reconcile_ports(&state).await.map_err(failure)?;
+    endpoints.invalidate_socket_ports();
     Ok(Json(json!({ "updated": true })))
 }
 
@@ -165,11 +184,12 @@ async fn add_ports(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     headers: HeaderMap,
+    Extension(endpoints): Extension<PublicEndpoints>,
     Json(input): Json<PortBatchAdd>,
 ) -> Api {
     write_guard(&headers)?;
     auth(&state, &headers, Permission::Accounts).await?;
-    validate_port_resources(&native, &input.ports)?;
+    validate_port_resources(&native, &endpoints, &input.ports)?;
     let _guard = state.mapping_gate.write().await;
     state
         .db
@@ -184,12 +204,13 @@ async fn update_ports(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     headers: HeaderMap,
+    Extension(endpoints): Extension<PublicEndpoints>,
     Json(input): Json<PortBatchUpdate>,
 ) -> Api {
     write_guard(&headers)?;
     auth(&state, &headers, Permission::Accounts).await?;
     if input.enabled == Some(true) {
-        validate_port_resources(&native, &input.ports)?;
+        validate_port_resources(&native, &endpoints, &input.ports)?;
     }
     let _guard = state.mapping_gate.write().await;
     state
@@ -197,6 +218,7 @@ async fn update_ports(
         .update_port_pool(&input.ports, input.group_id.as_deref(), input.enabled)
         .await
         .map_err(failure)?;
+    endpoints.invalidate_socket_ports();
     native.reconcile_ports(&state).await.map_err(failure)?;
     Ok(Json(json!({ "count": input.ports.len() })))
 }
@@ -204,6 +226,7 @@ async fn update_ports(
 async fn delete_ports(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
+    Extension(endpoints): Extension<PublicEndpoints>,
     Json(input): Json<PortBatchDelete>,
 ) -> Api {
     write_guard(&headers)?;
@@ -214,6 +237,7 @@ async fn delete_ports(
         .delete_port_pool(&input.ports)
         .await
         .map_err(failure)?;
+    endpoints.invalidate_socket_ports();
     Ok(Json(json!({ "count": input.ports.len() })))
 }
 

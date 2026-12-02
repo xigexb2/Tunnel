@@ -17,6 +17,18 @@ Start the server and enroll a provider. For private services and virtual network
 
 To publish a UDP service, register its external port, create a UDP mapping, and allow the corresponding UDP port through the firewall. A port number used by a TCP mapping can also be used by a UDP mapping.
 
+## Forward a WebSocket path to TCP and UDP targets
+
+Register the domain under **Resources → Domains and Certificates**. For WSS, upload a valid certificate or configure DNS-01 issuance. Register the WS or WSS listener port under **Port Resources**. Create an entry under **Mappings → Route Tunnels**, then open the entry to add URL paths and choose their client, protocol, and target address.
+
+Each path can have up to eight TCP or UDP targets. Every WebSocket message goes to all targets. UDP preserves message boundaries, and TCP receives the payload as a byte stream. Raw replies reach the caller as binary WebSocket messages and may interleave.
+
+## Issue and renew a certificate with DNS-01
+
+In the domain's certificate drawer, open **DNS-01 Auto Renewal**, select Cloudflare, Alibaba Cloud DNS, Tencent Cloud DNSPod, or AWS Route 53, and enter an ACME contact email and credentials with access to the domain's challenge TXT records. Enable the policy and save it. The same tab shows the last result and next scheduled attempt and allows manual scheduling.
+
+Issuance and renewal use the `_acme-challenge` TXT record. After successful validation, new TLS connections use the issued certificate. The server container image includes lego. Native installations enable issuance by configuring the local lego executable. [Server configuration](reference.md#server-configuration)
+
 ## Publish an internal HTTP service on a domain
 
 1. Set `http_proxy: "0.0.0.0:8080"` in `server.yml` and restart the server. Point `app.example.com` at the gateway.

@@ -1,16 +1,23 @@
 //! 域名授权和公共业务路由的持久化入口
 
+pub(crate) mod acme;
+mod certificates;
 mod config;
 mod domains;
 mod history;
+pub(crate) mod ingresses;
 mod routes;
 
+pub(super) use certificates::CERTIFICATE_SCHEMA;
+pub use certificates::{DomainCertificate, DomainCertificateMaterial};
 pub use config::{
     MAX_PUBLIC_BACKENDS, PublicBackend, PublicHealthCheck, PublicHealthKind, PublicKind,
-    PublicRoute, PublicRouteConfig, normalize_public_host,
+    PublicRoute, PublicRouteConfig, PublicSocketProtocol, PublicSocketTarget,
+    normalize_public_host,
 };
 pub use domains::{PublicDomain, normalize_public_domain};
 pub use history::PublicRouteChange;
+pub use ingresses::RouteIngress;
 
 pub(super) const PUBLIC_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS public_domains (

@@ -80,7 +80,7 @@ async fn deliver(
             Command::Install {
                 version: item.version,
                 path: item.path.clone(),
-                target: item.target,
+                target: item.target.clone(),
             },
         )
         .await;

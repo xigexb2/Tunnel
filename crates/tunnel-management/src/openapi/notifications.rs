@@ -143,7 +143,7 @@ pub(super) fn register(document: &mut Value) {
         ],
         json!({
             "name":{"type":"string"},"event_type":{"type":"string","enum":["device_offline","certificate_expiry","job_failed",
-                "gateway_certificate_expiry","gateway_rotation_failed","database_unavailable","mapping_apply_failed","p2p_fallback",
+                "gateway_certificate_expiry","public_domain_certificate_expiry","gateway_rotation_failed","database_unavailable","mapping_apply_failed","p2p_fallback",
                 "route_quota_threshold","native_target_unhealthy","flow_collection_delayed","gateway_access_failure_rate",
                 "gateway_active_sessions","gateway_traffic_rate","gateway_traffic_volume","gateway_cpu_usage",
                 "gateway_memory_usage","gateway_disk_usage","relay_unavailable"]},"severity":{"type":"string","enum":["info","warning","critical"]},

@@ -58,7 +58,21 @@ pub(super) fn register(document: &mut Value) {
         )),reference("PublicDomain"))
     });
     paths["/public-domains/{host}"] = json!({
+        "put":Access::AdminWrite.operation("updatePublicDomain","修改未关联证书或路由的公网域名",&host,Some(object(
+            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"]}})
+        )),reference("PublicDomain")),
         "delete":Access::AdminWrite.operation("deletePublicDomain","删除域名登记",&host,None,object(
+            &["deleted"],json!({"deleted":{"type":"boolean"}})
+        ))
+    });
+    paths["/public-domains/{host}/certificate"] = json!({
+        "put":Access::AdminWrite.operation("uploadPublicDomainCertificate","校验并保存域名 TLS 证书",&host,Some(object(
+            &["certificate_pem","private_key_pem"],json!({
+               "certificate_pem":{"type":"string","maxLength":49152},
+               "private_key_pem":{"type":"string","maxLength":16384,"writeOnly":true}
+            })
+        )),reference("PublicDomainCertificate")),
+        "delete":Access::AdminWrite.operation("deletePublicDomainCertificate","删除域名 TLS 证书",&host,None,object(
             &["deleted"],json!({"deleted":{"type":"boolean"}})
         ))
     });
@@ -75,9 +89,17 @@ pub(super) fn register(document: &mut Value) {
 fn public_schemas(schemas: &mut Value) {
     let headers = json!({"type":"object","additionalProperties":{"type":"string"}});
     schemas["PublicDomain"] = object(
-        &["host", "owner"],
+        &["host", "owner", "certificate"],
         json!({
-            "host":{"type":"string"},"owner":{"type":"string"}
+            "host":{"type":"string"},"owner":{"type":"string"},
+            "certificate":{"anyOf":[reference("PublicDomainCertificate"),{"type":"null"}]}
+        }),
+    );
+    schemas["PublicDomainCertificate"] = object(
+        &["resource_id", "fingerprint", "expires_at", "uploaded_at"],
+        json!({
+            "resource_id":{"type":"string"},"fingerprint":{"type":"string"},
+            "expires_at":{"type":"integer","format":"int64"},"uploaded_at":{"type":"integer","format":"int64"}
         }),
     );
     schemas["RouteBackend"] = object(
@@ -119,8 +141,13 @@ fn public_schemas(schemas: &mut Value) {
     schemas["PublicRouteConfig"] = object(
         &["label", "host", "kind", "provider", "target", "enabled"],
         json!({
-            "label":{"type":"string"},"host":{"type":"string"},"kind":{"enum":["http","https","tcpmux"]},
+            "label":{"type":"string"},"host":{"type":"string"},"kind":{"enum":["http","https","tcpmux","ws","wss"]},
             "provider":uuid_schema(),"target":{"type":"string"},"enabled":{"type":"boolean"},
+            "port":{"type":"integer","minimum":1,"maximum":65535},
+            "targets":{"type":"array","minItems":1,"maxItems":8,"items":object(
+                &["provider","target","protocol"],
+                json!({"provider":uuid_schema(),"target":{"type":"string"},"protocol":{"enum":["tcp","udp"]}})
+            )},
             "path":{"type":"string","default":"/"},"username":nullable("string"),"route_user":nullable("string"),
             "rewrite_host":nullable("string"),"request_headers":headers,"response_headers":headers,
             "force_https":{"type":"boolean","default":false},"connect_passthrough":{"type":"boolean","default":false},

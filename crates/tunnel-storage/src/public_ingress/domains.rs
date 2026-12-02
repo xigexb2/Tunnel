@@ -1,10 +1,9 @@
 //! 公网域名由管理员授权，路由只能使用本账号登记的域名
 
-use super::normalize_public_host;
+use super::{DomainCertificate, normalize_public_host};
 use crate::{
     Database,
-    repository::{native_read, native_transaction, native_write},
-    write_queue::Lane,
+    repository::{native_read, native_transaction},
 };
 use anyhow::{Result, ensure};
 use serde::Serialize;
@@ -15,15 +14,34 @@ use std::net::Ipv4Addr;
 pub struct PublicDomain {
     pub host: String,
     pub owner: String,
+    pub certificate: Option<DomainCertificate>,
 }
+
+const DOMAIN_SELECT: &str =
+    "SELECT d.host,d.owner,c.resource_id,c.fingerprint,c.expires_at,c.uploaded_at
+    FROM public_domains d LEFT JOIN public_domain_certificates c
+    ON c.host=d.host AND c.owner=d.owner";
 
 macro_rules! domain_row {
     ($driver_row:ty, $text:ident) => {
         impl FromRow<'_, $driver_row> for PublicDomain {
             fn from_row(row: &$driver_row) -> sqlx::Result<Self> {
+                let host: String = row.$text("host")?;
+                let fingerprint: Option<String> = row.$text("fingerprint")?;
+                let certificate = fingerprint
+                    .map(|fingerprint| -> sqlx::Result<_> {
+                        Ok(DomainCertificate {
+                            resource_id: row.$text("resource_id")?,
+                            fingerprint,
+                            expires_at: row.try_get("expires_at")?,
+                            uploaded_at: row.try_get("uploaded_at")?,
+                        })
+                    })
+                    .transpose()?;
                 Ok(Self {
-                    host: row.$text("host")?,
+                    host,
                     owner: row.$text("owner")?,
+                    certificate,
                 })
             }
         }
@@ -53,7 +71,7 @@ impl Database {
     pub async fn public_domain_candidates(&self, hosts: &[String]) -> Result<Vec<PublicDomain>> {
         ensure!(!hosts.is_empty() && hosts.len() <= 32, "域名候选数量无效");
         let args = vec!["?"; hosts.len()].join(",");
-        let statement = format!("SELECT host,owner FROM public_domains WHERE host IN ({args})");
+        let statement = format!("{DOMAIN_SELECT} WHERE d.host IN ({args})");
         let statement = self.adapt_sql(&statement);
         Ok(native_read!(self, pool, {
             let mut query = sqlx::query_as(sqlx::AssertSqlSafe(&*statement));
@@ -64,21 +82,24 @@ impl Database {
         }))
     }
 
+    pub async fn public_domain(&self, host: &str) -> Result<Option<PublicDomain>> {
+        let host = normalize_public_domain(host)?;
+        Ok(self.public_domain_candidates(&[host]).await?.pop())
+    }
+
     pub async fn public_domains(&self, owner: Option<&str>) -> Result<Vec<PublicDomain>> {
+        let statement = if owner.is_some() {
+            format!("{DOMAIN_SELECT} WHERE d.owner=? ORDER BY d.host LIMIT 500")
+        } else {
+            format!("{DOMAIN_SELECT} ORDER BY d.host LIMIT 500")
+        };
+        let statement = self.adapt_sql(&statement);
         Ok(native_read!(self, pool, {
+            let mut query = sqlx::query_as(sqlx::AssertSqlSafe(&*statement));
             if let Some(owner) = owner {
-                let statement = self.sql(
-                    "SELECT host,owner FROM public_domains WHERE owner=? ORDER BY host LIMIT 500",
-                );
-                sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
-                    .bind(owner)
-                    .fetch_all(pool)
-                    .await?
-            } else {
-                sqlx::query_as("SELECT host,owner FROM public_domains ORDER BY host LIMIT 500")
-                    .fetch_all(pool)
-                    .await?
+                query = query.bind(owner);
             }
+            query.fetch_all(pool).await?
         }))
     }
 
@@ -107,20 +128,106 @@ impl Database {
         Ok(PublicDomain {
             host,
             owner: owner.to_owned(),
+            certificate: None,
         })
+    }
+
+    /// 变更域名或归属前释放关联的路由和证书，防止静默迁移接入权限。
+    pub async fn update_public_domain(
+        &self,
+        previous: &PublicDomain,
+        host: &str,
+        owner: &str,
+    ) -> Result<bool> {
+        let mut tx = self.begin_native_security_write(owner).await?;
+        if !self
+            .lock_acme_domain(&mut tx, &previous.host, &previous.owner)
+            .await?
+            || !self
+                .clear_acme_for_domain_change(&mut tx, &previous.host, &previous.owner)
+                .await?
+        {
+            return Ok(false);
+        }
+        let count_statement = self.native_count_sql("FROM public_domains WHERE owner=?");
+        let update = self.sql(
+            "UPDATE public_domains SET host=?,owner=? WHERE host=? AND owner=?
+              AND EXISTS(SELECT 1 FROM accounts WHERE username=?)
+              AND NOT EXISTS(SELECT 1 FROM public_routes WHERE host=?)
+              AND NOT EXISTS(SELECT 1 FROM route_ingresses WHERE host=?)
+              AND NOT EXISTS(SELECT 1 FROM public_domain_certificates WHERE host=?)",
+        );
+        let changed = native_transaction!(&mut tx, connection, {
+            if owner != previous.owner {
+                let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(&*count_statement))
+                    .bind(owner)
+                    .fetch_one(&mut *connection)
+                    .await?;
+                ensure!(count < 500, "账号最多登记 500 个域名");
+            }
+            let affected = sqlx::query(sqlx::AssertSqlSafe(&*update))
+                .bind(host)
+                .bind(owner)
+                .bind(&previous.host)
+                .bind(&previous.owner)
+                .bind(owner)
+                .bind(&previous.host)
+                .bind(&previous.host)
+                .bind(&previous.host)
+                .execute(connection)
+                .await?
+                .rows_affected();
+            affected == 1
+        });
+        if changed {
+            tx.commit().await?;
+        }
+        Ok(changed)
     }
 
     /// 域名外键保留配置，释放授权前必须删除关联路由
     pub async fn delete_public_domain(&self, host: &str) -> Result<bool> {
-        let host = normalize_public_domain(host)?;
-        let statement = self.sql("DELETE FROM public_domains WHERE host=?");
-        native_write!(self, Lane::Management, connection, {
-            Ok(sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(host)
+        let Some(domain) = self.public_domain(host).await? else {
+            return Ok(false);
+        };
+        let mut tx = self.begin_native_write().await?;
+        if !self
+            .lock_acme_domain(&mut tx, &domain.host, &domain.owner)
+            .await?
+            || !self
+                .clear_acme_for_domain_change(&mut tx, &domain.host, &domain.owner)
+                .await?
+        {
+            return Ok(false);
+        }
+        let statement = self.sql("DELETE FROM public_domains WHERE host=? AND owner=?");
+        let deleted = native_transaction!(&mut tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(&domain.host)
+                .bind(&domain.owner)
                 .execute(connection)
                 .await?
                 .rows_affected()
-                == 1)
-        })
+                == 1
+        });
+        if deleted {
+            tx.commit().await?;
+        }
+        Ok(deleted)
+    }
+
+    pub async fn public_domain_in_use(&self, host: &str) -> Result<bool> {
+        let sql = self.sql(
+            "SELECT host FROM public_domains WHERE host=?
+             AND (EXISTS(SELECT 1 FROM public_routes WHERE host=public_domains.host)
+                  OR EXISTS(SELECT 1 FROM route_ingresses WHERE host=public_domains.host))",
+        );
+        Ok(native_read!(self, pool, {
+            let row = sqlx::query(sqlx::AssertSqlSafe(&*sql))
+                .bind(host)
+                .fetch_optional(pool)
+                .await?;
+            row.is_some()
+        }))
     }
 }

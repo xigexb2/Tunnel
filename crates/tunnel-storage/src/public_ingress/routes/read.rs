@@ -1,5 +1,6 @@
 //! 网关转发、健康检查和管理台通过原生连接查询公网路由。
 
+use super::socket_route_key;
 use crate::{Database, PublicKind, PublicRoute, repository::native_read};
 use anyhow::Result;
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
@@ -61,7 +62,7 @@ impl Database {
         }))
     }
 
-    /// 查询当前需要公网专用监听的业务类型，结果最多三项。
+    /// 查询当前需要公网专用监听的业务类型。
     pub async fn enabled_public_kinds(&self) -> Result<Vec<PublicKind>> {
         let statement = "SELECT DISTINCT kind FROM public_routes WHERE enabled=1 ORDER BY kind";
         let kinds: Vec<String> = native_read!(self, pool, {
@@ -78,6 +79,8 @@ impl Database {
                 "http" => Ok(PublicKind::Http),
                 "https" => Ok(PublicKind::Https),
                 "tcpmux" => Ok(PublicKind::Tcpmux),
+                "ws" => Ok(PublicKind::Ws),
+                "wss" => Ok(PublicKind::Wss),
                 _ => anyhow::bail!("未知的公网业务类型 {kind}"),
             })
             .collect()
@@ -112,6 +115,29 @@ impl Database {
                 .bind(host)
                 .bind(kind.name())
                 .fetch_all(pool)
+                .await?
+        }))
+    }
+
+    pub async fn public_socket_route(
+        &self,
+        host: &str,
+        kind: PublicKind,
+        port: u16,
+        path: &str,
+    ) -> Result<Option<PublicRoute>> {
+        let key = socket_route_key(port, path)?;
+        let statement = self.sql(
+            "SELECT r.id,r.owner,r.revision,r.settings,r.password_hash FROM public_domains d \
+             JOIN public_routes r ON r.host=d.host AND r.owner=d.owner \
+             WHERE d.host=? AND r.kind=? AND r.route_key=? AND r.enabled=1",
+        );
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                .bind(host)
+                .bind(kind.name())
+                .bind(key)
+                .fetch_optional(pool)
                 .await?
         }))
     }
