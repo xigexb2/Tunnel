@@ -49,6 +49,7 @@ pub(super) async fn create(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
+    let _guard = state.mapping_gate.read().await;
     validate_change(&state, &account, &change).await?;
     let rule = updated(account.username, Uuid::new_v4().to_string(), 1, change);
     state
@@ -67,6 +68,7 @@ pub(super) async fn update(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
+    let _guard = state.mapping_gate.read().await;
     let previous = required(&state, &account.username, &id).await?;
     if change.policy.is_none() && previous.event_type == change.event_type {
         change.policy = Some(previous.policy);

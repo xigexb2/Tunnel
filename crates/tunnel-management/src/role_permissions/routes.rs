@@ -69,6 +69,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         },
         "devices" if read => Any(DEVICES),
         "devices" => Any(&["devices.create"]),
+        "devices/{id}" if *method == Method::DELETE => Any(&["devices.delete"]),
         "devices/{id}/access" | "devices/{id}/bandwidth" | "devices/{id}/runtime-extensions" => {
             match read {
                 true => Any(&["page.devices"]),

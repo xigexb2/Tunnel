@@ -1,7 +1,9 @@
 //! 登录账号、管理员初始化和账号列表。
 
 pub(crate) mod access;
-pub use access::{AccessChange, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate};
+pub use access::{
+    AccessChange, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
+};
 
 use crate::Database;
 use anyhow::Result;

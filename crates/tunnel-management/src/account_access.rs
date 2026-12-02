@@ -175,6 +175,41 @@ async fn update_device(
     .map_err(failure)?
 }
 
+pub(super) async fn delete_device(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(device): Path<Uuid>,
+) -> Api {
+    use tunnel_storage::DeviceDeletion;
+
+    write_guard(&headers)?;
+    // 删除仅允许管理会话，角色权限由统一路由授权检查。
+    if headers.contains_key(axum::http::header::AUTHORIZATION) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "删除设备需要管理会话"));
+    }
+    // 请求退出后也要终止已删除设备所持有的连接。
+    tokio::spawn(async move {
+        let _guard = state.mapping_gate.write().await;
+        let actor = session_account(&state, &headers).await?;
+        let owner = auth(&state, &headers, Permission::Configure).await?;
+        match state
+            .db
+            .delete_device(&owner.username, &actor.username, device)
+            .await
+            .map_err(failure)?
+        {
+            DeviceDeletion::Deleted => {
+                state.finalize_device_deletion(&device.to_string()).await;
+                Ok(Json(json!({"deleted":true})))
+            }
+            DeviceDeletion::Missing => Err(ApiError(StatusCode::NOT_FOUND, "设备不存在")),
+            DeviceDeletion::Referenced(message) => Err(ApiError(StatusCode::CONFLICT, message)),
+        }
+    })
+    .await
+    .map_err(failure)?
+}
+
 async fn confirm_password(
     snapshot: String,
     supplied: Password,

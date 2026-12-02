@@ -57,6 +57,18 @@ pub(super) fn register(document: &mut Value) {
                 "reset_password":{"type":["string","null"],"format":"password","writeOnly":true}})
         )), reference("Account"))
     });
+    let mut deletion = Access::Write.operation(
+        "deleteDevice",
+        "删除已注册设备",
+        std::slice::from_ref(&device),
+        None,
+        object(&["deleted"], json!({"deleted":{"const":true}})),
+    );
+    deletion["security"] = json!([{"sessionCookie":[]}]);
+    deletion["description"] = json!(
+        "需要管理会话和 devices.delete 权限。映射、公网路由或告警规则引用设备时返回 409。删除后设备凭据失效，已连接会话被关闭。"
+    );
+    paths["/devices/{id}"] = json!({"delete":deletion});
     paths["/devices/{id}/access"] = json!({
         "get":Access::Read.operation("deviceAccess", "读取设备接入状态及授权版本", std::slice::from_ref(&device), None, reference("DeviceAccess")),
         "patch":Access::ProjectSessionWrite.operation("setDeviceAccess", "暂停或恢复设备接入", &[device], Some(object(

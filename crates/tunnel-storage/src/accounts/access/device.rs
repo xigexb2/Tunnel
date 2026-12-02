@@ -12,12 +12,12 @@ use crate::{
 };
 
 // 所有设备业务入口及直连续租使用同一持久授权，项目设备的归属账号仍为项目本身。
-const BLOCKED: &str = "SELECT COUNT(*) FROM devices d WHERE d.id=? AND (
-    EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)
-    OR EXISTS(SELECT 1 FROM device_access_state s WHERE s.device=d.id AND s.enabled=0)
-    OR EXISTS(SELECT 1 FROM device_owners o JOIN accounts a ON a.username=o.owner
+const ADMITTED: &str = "SELECT COUNT(*) FROM devices d WHERE d.id=?
+    AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)
+    AND NOT EXISTS(SELECT 1 FROM device_access_state s WHERE s.device=d.id AND s.enabled=0)
+    AND NOT EXISTS(SELECT 1 FROM device_owners o JOIN accounts a ON a.username=o.owner
        LEFT JOIN account_access_state s ON s.owner=a.username
-       WHERE o.device=d.id AND (a.role='viewer' OR s.enabled=0)))";
+       WHERE o.device=d.id AND (a.role='viewer' OR s.enabled=0))";
 
 #[derive(Serialize)]
 pub struct DeviceAccess {
@@ -62,14 +62,14 @@ impl Database {
     }
 
     pub async fn device_admission_blocked(&self, device: &str) -> Result<bool> {
-        let query = self.sql(BLOCKED);
-        let blocked = native_read!(self, pool, {
+        let query = self.sql(ADMITTED);
+        let admitted = native_read!(self, pool, {
             sqlx::query_scalar::<_, i64>(&query)
                 .bind(device)
                 .fetch_one(pool)
                 .await
         })?;
-        Ok(blocked != 0)
+        Ok(admitted == 0)
     }
 
     pub(crate) async fn device_admission_blocked_in(
@@ -77,14 +77,14 @@ impl Database {
         tx: &mut NativeTransaction,
         device: &str,
     ) -> Result<bool> {
-        let query = self.sql(BLOCKED);
-        let blocked = native_transaction!(tx, connection, {
+        let query = self.sql(ADMITTED);
+        let admitted = native_transaction!(tx, connection, {
             sqlx::query_scalar::<_, i64>(&query)
                 .bind(device)
                 .fetch_one(connection)
                 .await
         })?;
-        Ok(blocked != 0)
+        Ok(admitted == 0)
     }
 
     pub async fn device_access(&self, owner: &str, device: &str) -> Result<Option<DeviceAccess>> {

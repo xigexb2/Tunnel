@@ -115,6 +115,10 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(events::router())
         .route("/api/v1/openapi.json", get(openapi::document))
         .route("/api/v1/devices", get(devices).post(invite))
+        .route(
+            "/api/v1/devices/{id}",
+            axum::routing::delete(account_access::delete_device),
+        )
         .merge(device_rotation::router())
         .merge(device_extensions::router())
         .route("/api/v1/mappings", get(mappings).post(create_mapping))

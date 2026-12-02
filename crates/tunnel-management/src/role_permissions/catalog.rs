@@ -52,6 +52,7 @@ pub(super) const CATALOG: &[Capability] = &[
     page!(overview, "运行概览", "运行状态", Read),
     page!(devices, "设备管理", "客户端", Read),
     action!(devices.create, "注册设备", "客户端", Configure),
+    action!(devices.delete, "删除设备", "客户端", Configure),
     action!(devices.configure, "配置设备", "客户端", Configure),
     action!(devices.logs, "查看及导出设备日志", "客户端", Read),
     page!(visitors, "访问者", "客户端", Read),

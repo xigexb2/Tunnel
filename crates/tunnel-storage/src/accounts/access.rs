@@ -1,5 +1,7 @@
 //! 账号及设备的可恢复启停状态，历史记录默认为启用。
 
+mod deletion;
+pub use deletion::DeviceDeletion;
 mod device;
 pub use device::{DeviceAccess, DeviceAccessUpdate};
 

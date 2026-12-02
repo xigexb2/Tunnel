@@ -32,7 +32,9 @@ pub mod ssh_grants;
 mod upgrade;
 mod visitor_operations;
 mod write_queue;
-pub use accounts::{AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate};
+pub use accounts::{
+    AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
+};
 pub use device_rotation::{DeviceRotationError, RotationAction};
 pub use enrollment::{Issued, authorize, authorize_control, enroll_device, invite};
 pub use native_backends::{NativeBackend, normalize_native_health, validate_native_backends};

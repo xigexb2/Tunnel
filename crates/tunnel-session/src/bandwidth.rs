@@ -5,6 +5,12 @@ use std::sync::Arc;
 use tunnel_transport::bandwidth::{BandwidthLimiter, BandwidthLimits, ProviderBandwidth};
 
 impl State {
+    /// 终止已删除设备的连接并释放默认限速对象
+    pub async fn finalize_device_deletion(&self, device: &str) {
+        self.stop_device(device).await;
+        self.provider_bandwidth.write().await.remove(device);
+    }
+
     /// 已认证的连接共享提供设备默认值，改速只修改同一个对象
     pub async fn provider_bandwidth(&self, device: &str) -> Arc<ProviderBandwidth> {
         if let Some(limits) = self.provider_bandwidth.read().await.get(device) {

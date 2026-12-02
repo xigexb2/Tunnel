@@ -190,6 +190,9 @@ async fn effective(
             grants.remove(key);
         }
         let personal = personal_grants(permissions, &account.role).await;
+        if !personal.contains("devices.delete") {
+            grants.remove("devices.delete");
+        }
         // 项目工作区保留成员角色的资源边界，项目创建始终检查个人角色授权。
         if personal.contains("projects.create") {
             grants.insert("projects.create".into());

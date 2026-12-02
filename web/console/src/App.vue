@@ -6,6 +6,7 @@ import { useConsoleWorkspace } from './useConsoleWorkspace'
 import BrandLogo from './brand/BrandLogo.vue'
 import { useConsoleTheme } from './brand/useConsoleTheme'
 import ConsoleShell from './layout/ConsoleShell.vue'
+import RegisteredDevices from './devices/RegisteredDevices.vue'
 import TunnelMetrics from './TunnelMetrics.vue'
 import ProxyDiagnostics from './operations/ProxyDiagnostics.vue'
 import VisitorOperations from './operations/VisitorOperations.vue'
@@ -130,26 +131,10 @@ const consoleTheme = useConsoleTheme()
               <MappingPlan v-if="state.can('mappings.batch')" :mappings="visibleMappings" @applied="refresh(true)" />
             </template>
           </MappingTable>
-          <section v-else-if="panel === 'devices'" class="table-panel">
-            <vxe-table :data="state.devices" stripe :row-config="{ keyField: 'id' }" empty-text="注册第一个设备后即可创建映射">
-              <vxe-column field="label" title="设备名称" min-width="140" />
-              <vxe-column field="id" title="设备 ID" min-width="220" show-overflow />
-              <vxe-column title="角色" width="100"><template #default="{ row }">{{ row.role === 'provider' ? '提供端' : '访问端' }}</template></vxe-column>
-              <vxe-column title="连接" width="94"><template #default="{ row }">
-                <a-button type="link" :aria-label="`查看 ${row.label} 运行状态`" @click="deviceRuntime = row">
-                  <a-tag :color="row.online ? 'green' : undefined">{{ row.online ? '在线' : '离线' }}</a-tag>
-                </a-button>
-              </template></vxe-column>
-              <vxe-column title="流量限速" width="120"><template #default="{ row }">
-                <a-button v-if="row.role === 'provider'" type="link" @click="deviceBandwidth = row">默认限速</a-button>
-                <span v-else>—</span>
-              </template></vxe-column>
-              <vxe-column v-if="state.can('page.rotation')" title="证书" width="140"><template #default="{ row }"><a-button type="link" @click="openRotation(row)">查看证书</a-button></template></vxe-column>
-              <vxe-column title="接入" width="115"><template #default="{ row }"><a-button type="link" @click="deviceAccess = row">接入管理</a-button></template></vxe-column>
-              <vxe-column title="扩展" width="120"><template #default="{ row }"><a-button type="link" @click="deviceExtensions = row">插件与虚拟网络</a-button></template></vxe-column>
-              <vxe-column v-if="state.can('devices.logs')" title="日志" width="96"><template #default="{ row }"><a-button type="link" @click="deviceLog = row">设备日志</a-button></template></vxe-column>
-            </vxe-table>
-          </section>
+          <RegisteredDevices v-else-if="panel === 'devices'" :devices="state.devices" :busy="busy"
+            @runtime="deviceRuntime = $event" @bandwidth="deviceBandwidth = $event" @rotation="openRotation"
+            @access="deviceAccess = $event" @extensions="deviceExtensions = $event" @logs="deviceLog = $event"
+            @changed="perform(() => refresh(true))" />
           <VisitorOperations v-else-if="panel === 'visitors'" :can-configure="state.can('visitors.manage')" :devices="state.devices" :mappings="state.mappings"
             @history="showConfigurationHistory" />
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" :can-configure="state.can('diagnostics.run')" />
