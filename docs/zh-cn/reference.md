@@ -10,7 +10,7 @@
 | --- | --- |
 | `host` | 客户端连接时使用的网关域名或 IP。默认 `127.0.0.1`，网关证书使用此地址。 |
 | `database` | 默认 `sqlite`。可选 `postgres`、`mysql`，通过 `TUNNEL_DATABASE_URL` 设置连接字符串。 |
-| `data` | 数据与托管身份目录，默认 `data`。Compose 使用命名卷 `state`。 |
+| `data` | 数据与托管身份目录，默认 `data`。Compose 示例直接挂载 `./data`。 |
 | `managed_pki_seed` | 首次安装用的 `root.pem`、`issuer.pem` 和 `issuer.key` 所在目录。 |
 | `admin_password_file` | 初始管理员密码文件。服务端只在初始化管理员时读取。 |
 | `admin` | 管理台与管理 API 的 HTTP 监听。默认 `127.0.0.1:8443`，可设为本机接口 IP 或 `0.0.0.0`。经 HTTPS 反代时启用 `admin_secure_cookie`。 |

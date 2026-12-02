@@ -4,7 +4,7 @@
 
 ## 为什么远程打不开管理台？
 
-管理台默认在服务端的 `127.0.0.1:8443`。从服务端本机访问，或在同机用 Nginx 提供 HTTPS 管理域名并在 `server.yml` 启用 `admin_secure_cookie: true`。 [Nginx 示例](../../deploy/nginx-console.conf)
+管理台默认在服务端的 `127.0.0.1:8443`。原生部署可从服务端本机访问。Compose 示例监听 `9650`，Nginx 通过 `proxy-ip:9650` 转发，并在 `server.yml` 启用 `admin_secure_cookie: true`。 [Nginx 示例](../../deploy/nginx-console.conf)
 
 ## 设备连接失败查什么？
 
@@ -16,4 +16,4 @@
 
 ## 重启或升级要保留哪些文件？
 
-服务端保留原数据库、数据目录或 Compose 的 `state` 卷。使用外部数据库时，一并备份数据库和服务端数据目录。Compose 换目录或模板时沿用原项目名。客户端保留设备身份目录和通信口令。 [部署指南](../../deploy/README.md)
+服务端保留原数据库和 `data/`。Compose 将服务端数据和日志绑定到部署目录下。客户端保留 `device/` 和通信口令。 [部署指南](../../deploy/README.md)

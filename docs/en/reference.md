@@ -10,7 +10,7 @@
 | --- | --- |
 | `host` | Gateway DNS name or IP that clients connect to. Defaults to `127.0.0.1`. The gateway certificate uses this address. |
 | `database` | Defaults to `sqlite`. Select `postgres` or `mysql` and set the connection string through `TUNNEL_DATABASE_URL`. |
-| `data` | Data and managed identity directory. Defaults to `data`. Compose uses the named volume `state`. |
+| `data` | Data and managed identity directory. Defaults to `data`. The Compose example binds `./data` to the server's data directory. |
 | `managed_pki_seed` | Directory containing `root.pem`, `issuer.pem`, and `issuer.key` for first-time setup. |
 | `admin_password_file` | Initial administrator password file. The server reads it when it initializes the administrator account. |
 | `admin` | HTTP listener for the console and management API. Defaults to `127.0.0.1:8443`. Set a local interface IP or `0.0.0.0` as needed. Enable `admin_secure_cookie` behind an HTTPS reverse proxy. |

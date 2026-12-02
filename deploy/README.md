@@ -2,51 +2,60 @@
 
 [English](README.en.md) · [GitHub Releases](https://github.com/xigexb2/Tunnel/releases/latest)
 
-- **服务端**修改 [server.yml](server.yml) 的 `host`。首次启动准备 `pki/` 下的 `root.pem`、`issuer.pem`、`issuer.key`，以及 `secrets/admin-password`。默认 SQLite。 [准备 CA](../docs/zh-cn/setup.md#首次启动服务端)
-- **客户端**修改 [client.yml](client.yml) 的 `endpoint`，提供端另填 `relay_endpoint`。放入 `pki/root.pem` 和 `secrets/transport.token`。 [首次设备报名](../docs/zh-cn/setup.md#注册并启动客户端)
+## Docker Compose 启动
+
+在 Linux 服务端和各客户端分别建部署目录，复制对应角色的文件并填写镜像标签。文件通过相对路径挂载，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
+
+### 服务端
+
+1. 在 `server.yml` 填写设备使用的网关域名。在 `docker-compose.yml` 的 `environment` 中设置 `TUNNEL_DATABASE_URL`，连接宿主机已有的 MySQL。示例使用宿主机端口 `39036`。创建专用数据库，给账号授予建表和写入权限，将 Compose 文件权限设为 `600`。
+2. 创建 `pki/`、`secrets/`、`data/` 和 `logs/`，准备在线签发材料、[报名 CA](../docs/zh-cn/setup.md#注册并启动客户端)与初始管理员密码。容器需要读取配置和凭据，并能写入 `data/`、`logs/`。 [首次启动](../docs/zh-cn/setup.md#首次启动服务端)
+3. 执行 `docker compose up -d server`。填写 Nginx 的管理台域名和 HTTPS 证书，让容器内的 `proxy-ip` 指向宿主机 IP。通过 HTTPS 登录，将 `9650` 的直连访问限制在反代或受信网络。 [Nginx 配置](nginx-console.conf)
+
+示例端口为管理台 `9650`、控制 `9651`、WSS 中继 `9652`、业务访问 `9653`、报名 `9654`。原生映射使用 `9655–9659`。
+
+监听 `0.0.0.0:9650` 需要包含提交 `561ef5c` 或等效修改的服务端。`v0.0.1` 服务端仅支持回环监听。若所选发行镜像未包含该功能，可构建服务端镜像。 [从源码部署](#从源码部署)
+
+### 客户端
+
+在 `client.yml` 填写 API 域名及控制端口 `9651`、中继端口 `9652`。将公开根证书放入 `pki/`，通信口令放入 `secrets/`，并准备可写的 `device/` 和 `logs/`。通过 `9654` 报名一次，然后执行 `docker compose up -d client`。升级时保留 `device/`。 [设备报名](../docs/zh-cn/setup.md#注册并启动客户端)
+
+## Docker 启动
+
+使用相同的角色目录并准备所需文件。将 `RELEASE_TAG` 替换为支持对应功能的镜像标签，启动服务端前在当前 shell 中设置 `TUNNEL_DATABASE_URL`。
+
+```sh
+docker run -d --restart always --name tunnel-server --network host \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  -e XIGEXB_PORT_PUBLICATION=host -e TUNNEL_DATABASE_URL \
+  -v "$PWD/server.yml:/srv/tunnel/server.yml:ro" -v "$PWD/pki:/srv/tunnel/pki:ro" \
+  -v "$PWD/secrets:/srv/tunnel/secrets:ro" -v "$PWD/data:/srv/tunnel/data" -v "$PWD/logs:/srv/tunnel/logs" \
+  xigexb/xigexb-tunnels:RELEASE_TAG run --config /srv/tunnel/server.yml
+```
+
+```sh
+docker run -d --restart always --name tunnel-client --network host \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  -v "$PWD/client.yml:/srv/tunnel/client.yml:ro" -v "$PWD/pki:/srv/tunnel/pki:ro" \
+  -v "$PWD/secrets:/srv/tunnel/secrets:ro" -v "$PWD/device:/srv/tunnel/device" -v "$PWD/logs:/srv/tunnel/logs" \
+  xigexb/xigexb-tunnelc:RELEASE_TAG run --config /srv/tunnel/client.yml
+```
 
 ## 原生启动
 
-下载并解压对应发行包，保留随包提供的管理台文件。在各自解压目录执行。Windows 使用 `.\server.exe` 或 `.\client.exe`。
+从 GitHub Releases 下载并校验对应平台的发行包，使用根目录的 [server.yml](server.yml) 和 [client.yml](client.yml) 作为本机模板，服务端保留随包的管理台文件。从本机访问 `http://127.0.0.1:8443`。Windows 使用 `.\server.exe` 或 `.\client.exe`。
 
 ```sh
 ./server --config ./server.yml run
 ./client --config ./client.yml run
 ```
 
-## Docker 启动
-
-使用 Linux 宿主机网络。将文件分别放入 `server/` 和 `client/`。容器用户 `10001:10001` 须能读取文件并写入 `client/device/`。将 `RELEASE_TAG` 换成所选发行标签，执行对应命令。
-
-```sh
-docker run -d --pull always --name tunnel-server --network host --cap-drop ALL --security-opt no-new-privileges:true \
-  -e XIGEXB_PORT_PUBLICATION=host -e TUNNEL_DATABASE_URL \
-  -v "$PWD/server:/run/xigexb:ro" -v xigexb-tunnel-state:/opt/xigexb/data \
-  xigexb/xigexb-tunnels:RELEASE_TAG run --config /run/xigexb/server.yml \
-  --data /opt/xigexb/data --web /opt/xigexb/web/console/dist
-
-docker run -d --pull always --name tunnel-client --network host --cap-drop ALL --security-opt no-new-privileges:true \
-  -v "$PWD/client:/run/xigexb" \
-  xigexb/xigexb-tunnelc:RELEASE_TAG run --config /run/xigexb/client.yml
-```
-
-## Docker Compose 启动
-
-解压 Compose 发行包，将 `.env.example` 复制为 `.env`，填写同版本镜像标签。文件同样放入 `server/` 或 `client/`，执行对应命令。
-
-```sh
-docker compose up -d --pull always server
-docker compose up -d --pull always client
-```
-
-从服务端主机打开 `http://127.0.0.1:8443`，以 `admin` 登录。升级时保留服务端数据和客户端 `device/`。使用外部数据库时，在 `server.yml` 选择引擎并设置 `TUNNEL_DATABASE_URL`。
-
 ## 从源码部署
 
+在仓库根目录构建服务端镜像，然后把镜像标签填入服务端 Compose 文件。
+
 ```sh
-pnpm --dir web/console install --frozen-lockfile
-pnpm --dir web/console build
-cargo build --release --locked -p server -p client
+docker build -f deploy/Dockerfile --target server -t tunnel-server:local .
 ```
 
-在仓库根目录构建，使用 `target/release/` 下的程序，按原生方式启动。 [构建产物布局](../docs/zh-cn/build.md)
+需要原生程序时，编译后按原生命令启动。 [构建说明](../docs/zh-cn/build.md)

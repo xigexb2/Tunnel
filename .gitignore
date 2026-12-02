@@ -32,8 +32,12 @@ Thumbs.db
 /data/
 /pki/
 /offline-root/
-/deploy/server/
-/deploy/client/
+/deploy/server/*
+!/deploy/server/docker-compose.yml
+!/deploy/server/server.yml
+/deploy/client/*
+!/deploy/client/docker-compose.yml
+!/deploy/client/client.yml
 *.db
 *.db-shm
 *.db-wal

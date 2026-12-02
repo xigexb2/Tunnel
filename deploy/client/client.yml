@@ -1,0 +1,6 @@
+endpoint: "wss://api.tunnel.example.com:9651"
+relay_endpoint: "wss://api.tunnel.example.com:9652"
+root: pki/root.pem
+transport_token_file: secrets/transport.token
+identity: device
+log_dir: logs

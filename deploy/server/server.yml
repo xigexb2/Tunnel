@@ -1,0 +1,16 @@
+host: api.tunnel.example.com
+database: mysql
+data: data
+log_dir: logs
+web: /opt/xigexb/web/console/dist
+managed_pki_seed: pki
+admin_password_file: secrets/admin-password
+admin: "0.0.0.0:9650"
+admin_secure_cookie: true
+control: "0.0.0.0:9651"
+relay: "0.0.0.0:9652"
+gateway: "0.0.0.0:9653"
+enroll: "0.0.0.0:9654"
+enrollment_client_ca: pki/enrollment-root.pem
+native_bind: 0.0.0.0
+native_ports: "9655-9659"
