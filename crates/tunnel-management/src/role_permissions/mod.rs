@@ -14,20 +14,18 @@ use axum::{
     response::Response,
     routing::get,
 };
-use catalog::{CATALOG, ROLES, level};
+use catalog::{CATALOG, EMPTY_GRANTS, Grants, ROLES, default_grants};
 use routes::{DEVICES, MAPPINGS, Required, STATUS, required};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
 use tokio::sync::{Mutex, RwLock};
 use tunnel_session::State;
 use tunnel_storage::Account;
-
-type Grants = BTreeSet<String>;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct Policy(BTreeMap<String, StoredGrant>);
@@ -36,7 +34,7 @@ struct Policy(BTreeMap<String, StoredGrant>);
 #[serde(deny_unknown_fields)]
 struct StoredGrant {
     revision: u64,
-    grants: Grants,
+    grants: Arc<Grants>,
 }
 
 #[derive(Clone)]
@@ -54,15 +52,17 @@ impl RolePermissions {
         let read = path.clone();
         let mut policy = tokio::task::spawn_blocking(move || persistence::load(&read)).await??;
         for stored in policy.0.values_mut() {
-            stored.grants = std::mem::take(&mut stored.grants)
+            let grants = Arc::make_mut(&mut stored.grants);
+            *grants = std::mem::take(grants)
                 .into_iter()
                 .map(|grant| {
                     if grant == "page.devices" {
-                        return "page.clients".to_owned();
+                        "page.clients".to_owned()
+                    } else if let Some(action) = grant.strip_prefix("devices.") {
+                        format!("clients.{action}")
+                    } else {
+                        grant
                     }
-                    grant
-                        .strip_prefix("devices.")
-                        .map_or_else(|| grant.clone(), |action| format!("clients.{action}"))
                 })
                 .collect();
         }
@@ -110,18 +110,10 @@ impl RolePermissions {
     }
 }
 
-fn default_grants(role: &str) -> Grants {
-    CATALOG
-        .iter()
-        .filter(|capability| level(role).is_some_and(|maximum| capability.level <= maximum))
-        .map(|capability| capability.key.to_string())
-        .collect()
-}
-
 fn validate(role: &str, grants: &Grants) -> Result<()> {
     let allowed = default_grants(role);
     ensure!(
-        grants.is_subset(&allowed),
+        grants.is_subset(allowed),
         "授权包含未定义或超出该角色上限的权限"
     );
     ensure!(
@@ -138,7 +130,7 @@ fn describe(policy: &Policy, role: &str) -> serde_json::Value {
     let stored = policy.0.get(role);
     json!({
         "role": role,
-        "grants": stored.map_or(&defaults, |entry| &entry.grants),
+        "grants": stored.map_or(defaults, |entry| &entry.grants),
         "default_grants": defaults,
         "max_grants": defaults,
         "revision": stored.map_or(0, |entry| entry.revision)
@@ -184,9 +176,9 @@ async fn effective(
     headers: &HeaderMap,
     account: &Account,
     personal: bool,
-) -> Result<Grants, ApiError> {
+) -> Result<Arc<Grants>, ApiError> {
     if account.must_change {
-        return Ok(Grants::new());
+        return Ok(Arc::clone(&EMPTY_GRANTS));
     }
     if !personal && let Some(project) = projects::requested(headers)? {
         let scope = state
@@ -200,7 +192,7 @@ async fn effective(
             "viewer" => "viewer",
             _ => return Err(denied()),
         };
-        let mut grants = default_grants(role);
+        let mut grants = default_grants(role).as_ref().clone();
         for key in ["protocols.manage", "projects.create", "projects.manage"] {
             grants.remove(key);
         }
@@ -217,20 +209,16 @@ async fn effective(
         if scope.role == "owner" && personal.contains("projects.manage") {
             grants.insert("projects.manage".into());
         }
-        return Ok(grants);
+        return Ok(Arc::new(grants));
     }
     Ok(personal_grants(permissions, &account.role).await)
 }
 
-async fn personal_grants(permissions: &RolePermissions, role: &str) -> Grants {
-    permissions
-        .0
-        .policy
-        .read()
-        .await
-        .0
-        .get(role)
-        .map_or_else(|| default_grants(role), |custom| custom.grants.clone())
+async fn personal_grants(permissions: &RolePermissions, role: &str) -> Arc<Grants> {
+    permissions.0.policy.read().await.0.get(role).map_or_else(
+        || Arc::clone(default_grants(role)),
+        |custom| Arc::clone(&custom.grants),
+    )
 }
 
 pub(super) async fn mapping_plan_access(

@@ -1,6 +1,6 @@
 //! 解析管理接口的客户端 IP，并在路由处理前拒绝已封禁的来源。
 
-use crate::LoginIpBans;
+use crate::{ApiError, LoginIpBans};
 use anyhow::{Result, ensure};
 use axum::{
     Extension, Router,
@@ -59,36 +59,41 @@ impl TrustedAdminProxies {
         self.0.iter().any(|net| net.contains(&address))
     }
 
-    fn forwarded_ip(&self, peer: IpAddr, headers: &HeaderMap) -> Option<IpAddr> {
+    fn forwarded_ip(&self, peer: IpAddr, headers: &HeaderMap) -> Result<IpAddr, ApiError> {
         if !self.contains(peer) {
-            return None;
+            return Ok(peer);
         }
         let forwarded = headers.get_all("x-forwarded-for");
-        let mut address = None;
+        let mut address = peer;
         let mut bytes = 0;
         let mut hops = 0;
+        let invalid = || ApiError(StatusCode::BAD_REQUEST, "代理转发的客户端地址无效");
         // 从连接侧向客户端逐跳回溯，遇到首个不受信地址便停止。
         for value in forwarded.iter().rev() {
             bytes += value.as_bytes().len();
             if bytes > MAX_FORWARDED_BYTES {
-                return None;
+                return Err(invalid());
             }
-            for hop in value.to_str().ok()?.rsplit(',') {
+            for hop in value.to_str().map_err(|_| invalid())?.rsplit(',') {
                 hops += 1;
                 if hops > MAX_FORWARDED_HOPS {
-                    return None;
+                    return Err(invalid());
                 }
-                let next = hop.trim().parse::<IpAddr>().ok()?.to_canonical();
+                let next = hop
+                    .trim()
+                    .parse::<IpAddr>()
+                    .map_err(|_| invalid())?
+                    .to_canonical();
                 if next.is_unspecified() || next.is_multicast() {
-                    return None;
+                    return Err(invalid());
                 }
                 if !self.contains(next) {
-                    return Some(next);
+                    return Ok(next);
                 }
-                address = Some(next);
+                address = next;
             }
         }
-        address
+        Ok(address)
     }
 }
 
@@ -125,9 +130,17 @@ async fn identify(
     next: Next,
 ) -> Response {
     let peer = peer.ip().to_canonical();
-    let client = proxies
-        .forwarded_ip(peer, request.headers())
-        .unwrap_or(peer);
+    let client = match proxies.forwarded_ip(peer, request.headers()) {
+        Ok(client) => client,
+        Err(error) => {
+            // 转发链错误不得把失败计入代理地址。
+            let mut response = error.into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return response;
+        }
+    };
     let version = request.version();
     let mut response = if bans.locked_until(client).is_some() {
         denied_response()

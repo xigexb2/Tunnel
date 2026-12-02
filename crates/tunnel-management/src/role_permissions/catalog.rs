@@ -1,6 +1,13 @@
 //! 管理台页面和操作能力，以及内置角色允许分配的范围。
 
 use serde::Serialize;
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, LazyLock},
+};
+
+pub(super) type Grants = BTreeSet<String>;
+pub(super) static EMPTY_GRANTS: LazyLock<Arc<Grants>> = LazyLock::new(Arc::default);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Level {
@@ -124,12 +131,27 @@ pub(super) const CATALOG: &[Capability] = &[
 
 pub(super) const ROLES: [&str; 3] = ["viewer", "operator", "maintainer"];
 
-pub(super) fn level(role: &str) -> Option<Level> {
+pub(super) fn default_grants(role: &str) -> &'static Arc<Grants> {
+    fn build(maximum: Level) -> Arc<Grants> {
+        Arc::new(
+            CATALOG
+                .iter()
+                .filter(|capability| capability.level <= maximum)
+                .map(|capability| capability.key.to_owned())
+                .collect(),
+        )
+    }
+
+    // 默认角色授权固定，查询时共享构建好的权限集合。
+    static READ: LazyLock<Arc<Grants>> = LazyLock::new(|| build(Level::Read));
+    static CONFIGURE: LazyLock<Arc<Grants>> = LazyLock::new(|| build(Level::Configure));
+    static MAINTAIN: LazyLock<Arc<Grants>> = LazyLock::new(|| build(Level::Maintain));
+    static ADMIN: LazyLock<Arc<Grants>> = LazyLock::new(|| build(Level::Admin));
     match role {
-        "viewer" => Some(Level::Read),
-        "operator" => Some(Level::Configure),
-        "maintainer" => Some(Level::Maintain),
-        "admin" => Some(Level::Admin),
-        _ => None,
+        "viewer" => &READ,
+        "operator" => &CONFIGURE,
+        "maintainer" => &MAINTAIN,
+        "admin" => &ADMIN,
+        _ => &EMPTY_GRANTS,
     }
 }

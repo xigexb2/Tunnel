@@ -229,7 +229,7 @@ pub(super) async fn change_password(
         .try_acquire_owned()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "请稍后重试"))?;
     let check = account.password.clone();
-    let (_permit, new) = tokio::task::spawn_blocking(move || {
+    let (permit, new) = tokio::task::spawn_blocking(move || {
         let result = if verify(&check, &input.current) {
             hash(&input.password)
         } else {
@@ -240,17 +240,23 @@ pub(super) async fn change_password(
     .await
     .map_err(failure)?;
     let new = new.map_err(failure)?;
-    let affected = state
-        .db
-        .change_password(&account, &new)
-        .await
-        .map_err(failure)?;
-    if !affected {
-        return Err(ApiError(StatusCode::CONFLICT, "密码已变化，请重试"));
-    }
-    let mut sessions = state.sessions.lock().await;
-    sessions.retain(|_, session| session.username != account.username);
-    Ok(Json(json!({"ok":true})))
+    // 密码写入与会话清理一旦开始，就在连接断开后继续完成。
+    tokio::spawn(async move {
+        let _permit = permit;
+        let affected = state
+            .db
+            .change_password(&account, &new)
+            .await
+            .map_err(failure)?;
+        if !affected {
+            return Err(ApiError(StatusCode::CONFLICT, "密码已变化，请重试"));
+        }
+        let mut sessions = state.sessions.lock().await;
+        sessions.retain(|_, session| session.username != account.username);
+        Ok(Json(json!({"ok":true})))
+    })
+    .await
+    .map_err(failure)?
 }
 
 pub(super) async fn profile(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {

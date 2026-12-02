@@ -46,6 +46,17 @@ pub(crate) fn verify(hash: &str, supplied: &str) -> bool {
     verified_hash(hash, supplied).is_some()
 }
 
+/// 不存在或已停用的账号同样完成有界的 Argon2id 计算。
+pub(super) async fn mask_missing_account(supplied: Password) -> Result<(), ApiError> {
+    if supplied.len() > 256 {
+        return Ok(());
+    }
+    tokio::task::spawn_blocking(move || hash_verified(&supplied).map(|_| ()))
+        .await
+        .map_err(failure)?
+        .map_err(failure)
+}
+
 enum Verification {
     Rejected,
     Verified(Option<String>),

@@ -1,4 +1,4 @@
-//! 在管理入口限制同一来源与账号的连续密码校验。
+//! 按来源 IP 统计连续密码错误，并为当前账号签发一次性验证码。
 
 mod image;
 
@@ -7,6 +7,7 @@ use super::{
 };
 use axum::{
     Extension, Json, Router,
+    extract::DefaultBodyLimit,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
@@ -14,13 +15,13 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     net::IpAddr,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::sync::Semaphore;
 use tunnel_session::State;
 use uuid::Uuid;
 
@@ -28,24 +29,17 @@ const FAILURE_TTL: Duration = Duration::from_secs(15 * 60);
 const CHALLENGE_TTL: Duration = Duration::from_secs(2 * 60);
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(30);
 const ENTRY_LIMIT: usize = 32_768;
+const CHALLENGES_PER_IP: usize = 8;
+static IMAGE_WORKERS: Semaphore = Semaphore::const_new(4);
 pub(super) const REQUIRED_MESSAGE: &str = "请输入图形验证码";
-
-type AttemptKey = (IpAddr, String);
 
 #[derive(Clone, Default)]
 pub(super) struct LoginCaptcha(Arc<Mutex<Attempts>>);
 
 #[derive(Default)]
 struct Attempts {
-    entries: HashMap<AttemptKey, Arc<AsyncMutex<LoginAttempt>>>,
-    ip_failures: HashMap<IpAddr, IpFailures>,
+    entries: HashMap<IpAddr, LoginAttempt>,
     next_cleanup: Option<Instant>,
-}
-
-struct IpFailures {
-    count: u8,
-    expires: Instant,
-    last_failed_at: u64,
 }
 
 #[derive(Serialize)]
@@ -58,6 +52,7 @@ pub(super) struct FailureSnapshot {
 
 pub(super) enum LoginError {
     Api(ApiError),
+    InvalidPassword(ApiError),
     Blocked,
 }
 
@@ -70,20 +65,22 @@ impl From<ApiError> for LoginError {
 impl IntoResponse for LoginError {
     fn into_response(self) -> Response {
         match self {
-            Self::Api(error) => error.into_response(),
+            Self::Api(error) | Self::InvalidPassword(error) => error.into_response(),
             Self::Blocked => denied_response(),
         }
     }
 }
 
-pub(super) struct LoginAttempt {
+struct LoginAttempt {
     failures: u8,
     expires: Instant,
-    challenge: Option<Challenge>,
+    last_failed_at: u64,
+    challenges: VecDeque<Challenge>,
 }
 
 struct Challenge {
     id: Uuid,
+    username: String,
     digits: [u8; image::DIGIT_COUNT],
     expires: Instant,
 }
@@ -100,14 +97,16 @@ struct CaptchaRequest {
 }
 
 pub(super) fn router() -> Router<Arc<State>> {
-    Router::new().route("/api/v1/login-captcha", post(challenge))
+    Router::new()
+        .route("/api/v1/login-captcha", post(challenge))
+        .layer(DefaultBodyLimit::max(1024))
 }
 
-fn key(ip: IpAddr, username: &str) -> Result<AttemptKey, ApiError> {
+pub(super) fn validate_username(username: &str) -> Result<(), ApiError> {
     if username.is_empty() || username.len() > 96 {
         return Err(ApiError(StatusCode::BAD_REQUEST, "账号名称无效"));
     }
-    Ok((ip, username.trim_end_matches(' ').to_ascii_lowercase()))
+    Ok(())
 }
 
 fn busy() -> ApiError {
@@ -131,61 +130,105 @@ async fn challenge(
 ) -> Result<Json<Value>, LoginError> {
     write_guard(&headers)?;
     verify_ip(&bans, ip)?;
+    validate_username(&input.username)?;
     let limit = policy.get().await?.captcha_after_failures;
-    let key = key(ip, &input.username)?;
-    let Some(mut attempt) = protection.lock_attempt(key, false)? else {
-        return Ok(Json(json!({ "required": false })));
-    };
-    if !attempt.required(limit) {
+    if !protection.required(ip, limit)? {
         return Ok(Json(json!({ "required": false })));
     }
-    let now = Instant::now();
-    let challenge = Challenge {
-        id: Uuid::new_v4(),
-        digits: image::digits(),
-        expires: now + CHALLENGE_TTL,
-    };
-    let rendered = image::data_url(&challenge.digits)?;
+    let slot = IMAGE_WORKERS.try_acquire().map_err(|_| busy())?;
+    let (rendered, challenge) = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let digits = image::digits();
+        let rendered = image::data_url(&digits)?;
+        Ok::<_, ApiError>((
+            rendered,
+            Challenge {
+                id: Uuid::new_v4(),
+                username: input.username,
+                digits,
+                expires: Instant::now() + CHALLENGE_TTL,
+            },
+        ))
+    })
+    .await
+    .map_err(crate::failure)??;
     let id = challenge.id;
-    attempt.challenge = Some(challenge);
+    if !protection.set_challenge(ip, limit, challenge)? {
+        return Ok(Json(json!({ "required": false })));
+    }
     Ok(Json(
         json!({ "required": true, "challenge_id": id, "image": rendered }),
     ))
 }
 
 impl LoginCaptcha {
-    pub(super) fn ip_failed(&self, ip: IpAddr, limit: u8) -> Result<bool, ApiError> {
+    pub(super) fn verify(
+        &self,
+        ip: IpAddr,
+        username: &str,
+        input: Option<CaptchaAnswer>,
+        limit: u8,
+    ) -> Result<(), ApiError> {
         let now = Instant::now();
         let mut attempts = self.0.lock().map_err(|_| busy())?;
-        if attempts.ip_failures.len() >= ENTRY_LIMIT && !attempts.ip_failures.contains_key(&ip) {
+        attempts.prune(now);
+        let Some(attempt) = attempts.entries.get_mut(&ip) else {
+            return if attempts.entries.len() >= ENTRY_LIMIT {
+                Err(busy())
+            } else {
+                Ok(())
+            };
+        };
+        if !attempt.required(limit, now) {
+            return Ok(());
+        }
+        if let Some(input) = input
+            && let Some(index) = attempt.challenges.iter().position(|challenge| {
+                input.challenge_id == challenge.id && username == challenge.username
+            })
+            && let Some(challenge) = attempt.challenges.remove(index)
+            && challenge.expires > now
+            && challenge.digits.ct_eq(input.answer.as_bytes()).into()
+        {
+            return Ok(());
+        }
+        Err(captcha_required())
+    }
+
+    pub(super) fn failed(&self, ip: IpAddr) -> Result<u8, ApiError> {
+        let now = Instant::now();
+        let mut attempts = self.0.lock().map_err(|_| busy())?;
+        if attempts.entries.len() >= ENTRY_LIMIT && !attempts.entries.contains_key(&ip) {
             return Err(busy());
         }
-        let failure = attempts.ip_failures.entry(ip).or_insert(IpFailures {
-            count: 0,
+        let attempt = attempts.entries.entry(ip).or_insert(LoginAttempt {
+            failures: 0,
             expires: now,
             last_failed_at: 0,
+            challenges: VecDeque::new(),
         });
-        if failure.expires <= now {
-            failure.count = 0;
+        if attempt.expires <= now {
+            attempt.failures = 0;
+            attempt.challenges.clear();
         }
-        failure.count = failure.count.saturating_add(1);
-        failure.expires = now + FAILURE_TTL;
-        failure.last_failed_at = SystemTime::now()
+        attempt.failures = attempt.failures.saturating_add(1);
+        attempt.expires = now + FAILURE_TTL;
+        attempt.last_failed_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |value| value.as_secs());
-        Ok(failure.count >= limit)
+        Ok(attempt.failures)
     }
 
     pub(super) fn failures(&self) -> Result<Vec<FailureSnapshot>, ApiError> {
         let now = Instant::now();
         let attempts = self.0.lock().map_err(|_| busy())?;
         Ok(attempts
-            .ip_failures
+            .entries
             .iter()
             .filter(|(_, failure)| failure.expires > now)
             .map(|(&ip, failure)| FailureSnapshot {
                 ip,
-                failures: failure.count,
+                failures: failure.failures,
                 last_failed_at: failure.last_failed_at,
                 expires_at: failure.last_failed_at.saturating_add(FAILURE_TTL.as_secs()),
             })
@@ -195,10 +238,8 @@ impl LoginCaptcha {
     pub(super) fn clear_attempts(&self, ip: Option<IpAddr>) -> Result<(), ApiError> {
         let mut attempts = self.0.lock().map_err(|_| busy())?;
         if let Some(ip) = ip {
-            attempts.ip_failures.remove(&ip);
-            attempts.entries.retain(|(source, _), _| *source != ip);
+            attempts.entries.remove(&ip);
         } else {
-            attempts.ip_failures.clear();
             attempts.entries.clear();
         }
         Ok(())
@@ -206,105 +247,54 @@ impl LoginCaptcha {
 
     pub(super) fn clear_matching(&self, matches: impl Fn(IpAddr) -> bool) -> Result<(), ApiError> {
         let mut attempts = self.0.lock().map_err(|_| busy())?;
-        attempts.ip_failures.retain(|&ip, _| !matches(ip));
-        attempts.entries.retain(|(ip, _), _| !matches(*ip));
+        attempts.entries.retain(|&ip, _| !matches(ip));
         Ok(())
     }
 
-    pub(super) fn clear_ip(&self, ip: IpAddr) -> Result<(), ApiError> {
-        self.0.lock().map_err(|_| busy())?.ip_failures.remove(&ip);
-        Ok(())
+    fn required(&self, ip: IpAddr, limit: u8) -> Result<bool, ApiError> {
+        let now = Instant::now();
+        let attempts = self.0.lock().map_err(|_| busy())?;
+        Ok(attempts
+            .entries
+            .get(&ip)
+            .is_some_and(|attempt| attempt.required(limit, now)))
     }
 
-    pub(super) fn begin(
-        &self,
-        ip: IpAddr,
-        username: &str,
-    ) -> Result<OwnedMutexGuard<LoginAttempt>, ApiError> {
-        self.lock_attempt(key(ip, username)?, true)?
-            .ok_or_else(busy)
-    }
-
-    fn lock_attempt(
-        &self,
-        key: AttemptKey,
-        create: bool,
-    ) -> Result<Option<OwnedMutexGuard<LoginAttempt>>, ApiError> {
+    fn set_challenge(&self, ip: IpAddr, limit: u8, challenge: Challenge) -> Result<bool, ApiError> {
         let now = Instant::now();
         let mut attempts = self.0.lock().map_err(|_| busy())?;
-        if attempts.next_cleanup.is_none_or(|next| now >= next) {
-            // 活跃校验由其独占锁保留，清理后仍保持同键请求串行。
-            attempts.entries.retain(|_, entry| {
-                entry
-                    .try_lock()
-                    .map_or(true, |attempt| attempt.expires > now)
-            });
-            attempts
-                .ip_failures
-                .retain(|_, failure| failure.expires > now);
-            attempts.next_cleanup = Some(now + CLEANUP_INTERVAL);
-        }
-        let entry = match attempts.entries.get(&key) {
-            Some(entry) => Arc::clone(entry),
-            None if !create => return Ok(None),
-            None if attempts.entries.len() >= ENTRY_LIMIT => return Err(busy()),
-            None => {
-                let entry = Arc::new(AsyncMutex::new(LoginAttempt {
-                    failures: 0,
-                    expires: now + FAILURE_TTL,
-                    challenge: None,
-                }));
-                attempts.entries.insert(key, Arc::clone(&entry));
-                entry
+        if let Some(attempt) = attempts.entries.get_mut(&ip)
+            && attempt.required(limit, now)
+        {
+            // 同一 NAT 下的不同账号可以并行获取验证码，每个账号只保留最新一张。
+            attempt
+                .challenges
+                .retain(|item| item.expires > now && item.username != challenge.username);
+            if attempt.challenges.len() == CHALLENGES_PER_IP {
+                attempt.challenges.pop_front();
             }
-        };
-        let mut attempt = entry.try_lock_owned().map_err(|_| busy())?;
-        if attempt.expires <= now {
-            attempt.clear();
-            attempt.expires = now + FAILURE_TTL;
+            attempt.challenges.push_back(challenge);
+            return Ok(true);
         }
-        Ok(Some(attempt))
+        Ok(false)
+    }
+}
+
+impl Attempts {
+    fn prune(&mut self, now: Instant) {
+        if self.next_cleanup.is_none_or(|next| now >= next) {
+            self.entries.retain(|_, attempt| attempt.expires > now);
+            self.next_cleanup = Some(now + CLEANUP_INTERVAL);
+        }
     }
 }
 
 impl LoginAttempt {
-    fn required(&self, limit: u8) -> bool {
-        self.failures >= limit
+    fn required(&self, limit: u8, now: Instant) -> bool {
+        self.expires > now && self.failures >= limit
     }
+}
 
-    pub(super) fn verify(
-        &mut self,
-        input: Option<CaptchaAnswer>,
-        limit: u8,
-    ) -> Result<(), ApiError> {
-        if !self.required(limit) {
-            return Ok(());
-        }
-        if let (Some(input), Some(challenge)) = (input, self.challenge.as_ref())
-            && input.challenge_id == challenge.id
-            && let Some(challenge) = self.challenge.take()
-            && challenge.expires > Instant::now()
-            && challenge.digits.ct_eq(input.answer.as_bytes()).into()
-        {
-            return Ok(());
-        }
-        Err(ApiError(StatusCode::UNAUTHORIZED, REQUIRED_MESSAGE))
-    }
-
-    pub(super) fn failed(&mut self, limit: u8) -> ApiError {
-        self.failures = self.failures.saturating_add(1);
-        self.expires = Instant::now() + FAILURE_TTL;
-        let message = if self.required(limit) {
-            REQUIRED_MESSAGE
-        } else {
-            "账号或密码不正确"
-        };
-        ApiError(StatusCode::UNAUTHORIZED, message)
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.failures = 0;
-        self.challenge = None;
-        self.expires = Instant::now();
-    }
+pub(super) fn captcha_required() -> ApiError {
+    ApiError(StatusCode::UNAUTHORIZED, REQUIRED_MESSAGE)
 }
