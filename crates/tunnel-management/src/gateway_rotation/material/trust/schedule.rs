@@ -6,7 +6,7 @@ use std::{env, path::Path};
 use tunnel_pki::{self as pki, Issuer, TrustStageResult};
 use tunnel_storage::{Database, material_rotation::Request};
 
-const BEFORE_EXPIRY: &str = "XIGEXB_PKI_AUTO_ADVANCE_BEFORE_SECS";
+const BEFORE_EXPIRY: &str = "TUNNEL_PKI_AUTO_ADVANCE_BEFORE_SECS";
 
 pub(in crate::gateway_rotation::material) struct Schedule {
     pub due_at: i64,

@@ -33,8 +33,8 @@ struct KeyRing {
 
 impl NotificationCipher {
     pub fn from_env() -> Result<Option<Self>> {
-        let ring = env::var_os("XIGEXB_NOTIFICATION_KEYRING_FILE");
-        let legacy = env::var_os("XIGEXB_NOTIFICATION_KEY_FILE");
+        let ring = env::var_os("TUNNEL_NOTIFICATION_KEYRING_FILE");
+        let legacy = env::var_os("TUNNEL_NOTIFICATION_KEY_FILE");
         ensure!(
             ring.is_none() || legacy.is_none(),
             "通知密钥环与单密钥文件只能配置一种"

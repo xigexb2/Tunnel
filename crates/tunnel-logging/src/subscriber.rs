@@ -9,10 +9,10 @@ use tracing_subscriber::{Layer, filter::filter_fn, layer::SubscriberExt, util::S
 #[derive(Args, Eq, PartialEq)]
 pub struct LogArgs {
     /// 文件日志目录，省略时只写标准输出
-    #[arg(long, global = true, env = "XIGEXB_LOG_DIR", value_name = "DIR")]
+    #[arg(long, global = true, env = "TUNNEL_LOG_DIR", value_name = "DIR")]
     log_dir: Option<PathBuf>,
     /// 最低日志级别，默认 info
-    #[arg(long, global = true, env = "XIGEXB_LOG_LEVEL", value_enum)]
+    #[arg(long, global = true, env = "TUNNEL_LOG_LEVEL", value_enum)]
     log_level: Option<LogLevel>,
 }
 
@@ -70,14 +70,7 @@ impl LogArgs {
                 })
             })
             .transpose()?;
-        let level = self
-            .log_level
-            .or_else(|| {
-                let value = std::env::var("RUST_LOG").ok()?;
-                LogLevel::from_str(&value, true).ok()
-            })
-            .unwrap_or(LogLevel::Info)
-            .as_tracing();
+        let level = self.log_level.unwrap_or(LogLevel::Info).as_tracing();
         let writes_file = file.is_some();
         let output_enabled = move |metadata: &tracing::Metadata<'_>| {
             // 协议库的内部诊断可能包含口令和业务数据，两个输出都禁止开启。

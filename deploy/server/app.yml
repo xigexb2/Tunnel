@@ -5,7 +5,6 @@ log_dir: logs
 web: /app/web/console/dist
 # 首次启动读取部署根 CA，在线签发材料持久保存在 data。
 managed_root_ca: bootstrap-ca
-admin_password_file: secrets/admin-password
 admin: "0.0.0.0:9650"
 admin_secure_cookie: true
 # 使用 Nginx 时，取消注释并填入 Tunnel 实际收到的反代连接源 IP。

@@ -15,10 +15,10 @@ pub(in crate::gateway_rotation::material) enum Successor {
 
 impl Successor {
     pub(super) fn load() -> Option<Self> {
-        if let Some(directory) = env::var_os("XIGEXB_PKI_SUCCESSOR_DIR") {
+        if let Some(directory) = env::var_os("TUNNEL_PKI_SUCCESSOR_DIR") {
             return Some(Self::Prepared(directory.into()));
         }
-        env::var_os("XIGEXB_PKI_ROTATION_SIGNER_DIR")
+        env::var_os("TUNNEL_PKI_ROTATION_SIGNER_DIR")
             .map(|directory| Self::AuthorizedSigner(directory.into()))
     }
 

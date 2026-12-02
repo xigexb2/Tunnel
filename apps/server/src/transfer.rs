@@ -74,9 +74,9 @@ impl Location {
             Driver::Sqlite => unreachable!("SQLite 目录已单独处理"),
         };
         let name = if source {
-            "XIGEXB_SOURCE_DATABASE_URL"
+            "TUNNEL_SOURCE_DATABASE_URL"
         } else {
-            "XIGEXB_TARGET_DATABASE_URL"
+            "TUNNEL_TARGET_DATABASE_URL"
         };
         let url = env::var(name).with_context(|| format!("请配置 {name}"))?;
         ensure!(url.starts_with(protocol), "数据库连接字符串协议不匹配");

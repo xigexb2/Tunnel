@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 const RETRY: Duration = Duration::from_millis(70);
 const PUNCH: &[u8] = b"XP02";
-const ASSISTED_ADDRESS: &str = "XIGEXB_P2P_ASSISTED_ADDRESS";
+const ASSISTED_ADDRESS: &str = "TUNNEL_P2P_ASSISTED_ADDRESS";
 const MAX_OBSERVED_PORT_STEP: u16 = 8;
 const PREDICTION_COUNT: u16 = 12;
 

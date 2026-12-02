@@ -15,7 +15,7 @@ use tokio::{
 use tunnel_device_identity::{ActiveIdentity, Config};
 use tunnel_protocol::managed_visitors::Kind;
 
-const ENABLE_ENV: &str = "XIGEXB_XTCP_PREWARM";
+const ENABLE_ENV: &str = "TUNNEL_XTCP_PREWARM";
 // 留出设备接收配置回执后由网关写入访问租约的时间。
 const START_DELAY: Duration = Duration::from_secs(1);
 const CHECK_INTERVAL: Duration = Duration::from_secs(2);

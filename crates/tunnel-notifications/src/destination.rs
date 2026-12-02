@@ -23,7 +23,7 @@ impl Destination {
     pub(super) fn load() -> Result<Self> {
         let mut roots =
             rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        if let Some(path) = env::var_os("XIGEXB_NOTIFICATION_CA_FILE") {
+        if let Some(path) = env::var_os("TUNNEL_NOTIFICATION_CA_FILE") {
             let file = fs::File::open(path).context("无法读取通知信任根")?;
             let mut certs = rustls_pemfile::certs(&mut BufReader::new(file))
                 .collect::<std::io::Result<Vec<_>>>()?;
@@ -36,7 +36,7 @@ impl Destination {
             .with_root_certificates(roots)
             .with_no_client_auth();
         let mut private_addresses: HashMap<String, Vec<IpAddr>> = HashMap::new();
-        if let Ok(setting) = env::var("XIGEXB_NOTIFICATION_PRIVATE_HOSTS") {
+        if let Ok(setting) = env::var("TUNNEL_NOTIFICATION_PRIVATE_HOSTS") {
             ensure!(setting.len() <= 4096, "通知私网目标配置超限");
             for item in setting.split(';').filter(|item| !item.is_empty()) {
                 let (host, address) = item.split_once('=').context("通知私网目标须为域名=IP")?;
@@ -164,7 +164,7 @@ pub(super) fn server_name(input: &str) -> Result<String> {
 }
 
 pub(super) fn local_http_endpoint() -> Result<Option<SocketAddr>> {
-    env::var_os("XIGEXB_NOTIFICATION_DEV_HTTP")
+    env::var_os("TUNNEL_NOTIFICATION_DEV_HTTP")
         .map(|setting| {
             let endpoint = setting
                 .to_str()

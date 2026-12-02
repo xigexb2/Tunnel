@@ -43,7 +43,7 @@ pub(super) struct BootstrapArgs {
     /// 首次托管安装使用的已签 PKI 目录，只含公开根和在线签发材料
     #[arg(
         long,
-        env = "XIGEXB_MANAGED_PKI_SEED",
+        env = "TUNNEL_MANAGED_PKI_SEED",
         conflicts_with_all = ["pki", "managed_root_ca"],
         value_name = "DIR"
     )]
@@ -63,10 +63,10 @@ pub(super) struct BootstrapArgs {
     #[arg(long, requires = "pki", value_name = "FILE")]
     transport_token_ring_file: Option<PathBuf>,
     /// 首次启动的管理员密码文件，已有管理员时忽略
-    #[arg(long, env = "XIGEXB_ADMIN_PASSWORD_FILE", value_name = "FILE")]
+    #[arg(long, env = "TUNNEL_ADMIN_PASSWORD_FILE", value_name = "FILE")]
     admin_password_file: Option<PathBuf>,
     /// 设备 key 加密文件。默认在数据目录中创建并持久保存
-    #[arg(long, env = "XIGEXB_DEVICE_KEY_SECRET_FILE", value_name = "FILE")]
+    #[arg(long, env = "TUNNEL_DEVICE_KEY_SECRET_FILE", value_name = "FILE")]
     device_key_secret_file: Option<PathBuf>,
 }
 
@@ -89,8 +89,8 @@ impl BootstrapArgs {
             );
         } else {
             ensure!(
-                env::var_os("XIGEXB_NOTIFICATION_KEY_FILE").is_none()
-                    && env::var_os("XIGEXB_NOTIFICATION_KEYRING_FILE").is_none(),
+                env::var_os("TUNNEL_NOTIFICATION_KEY_FILE").is_none()
+                    && env::var_os("TUNNEL_NOTIFICATION_KEYRING_FILE").is_none(),
                 "外部通知密钥须与外部 PKI 和通信口令一起配置"
             );
         }

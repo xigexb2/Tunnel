@@ -250,11 +250,8 @@ struct DatabaseArgs {
 
 impl DatabaseArgs {
     fn connection_url() -> Result<String> {
-        match std::env::var("TUNNEL_DATABASE_URL") {
-            Err(std::env::VarError::NotPresent) => std::env::var("XIGEXB_DATABASE_URL"),
-            result => result,
-        }
-        .context("请通过 TUNNEL_DATABASE_URL 配置数据库连接字符串")
+        std::env::var("TUNNEL_DATABASE_URL")
+            .context("请通过 TUNNEL_DATABASE_URL 配置数据库连接字符串")
     }
 
     async fn open(&self) -> Result<Database> {

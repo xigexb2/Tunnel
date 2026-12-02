@@ -57,7 +57,7 @@ enum Command {
         device: String,
         #[arg(long)]
         output: PathBuf,
-        #[arg(long, env = "XIGEXB_DEVICE_KEY_SECRET_FILE", value_name = "FILE")]
+        #[arg(long, env = "TUNNEL_DEVICE_KEY_SECRET_FILE", value_name = "FILE")]
         device_key_secret_file: Option<PathBuf>,
     },
     /// 确认恢复点和隔离状态，完成恢复并允许正常启动

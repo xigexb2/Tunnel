@@ -8,7 +8,7 @@ use tunnel_gateway::{HookChain, ServerHooks};
 #[derive(Args, Clone)]
 pub(super) struct HookArgs {
     /// 控制和访问入口的 OIDC 策略文件，绑定签发者、受众和设备主体
-    #[arg(long, env = "XIGEXB_OIDC_SERVER_FILE", value_name = "FILE")]
+    #[arg(long, env = "TUNNEL_OIDC_SERVER_FILE", value_name = "FILE")]
     oidc_server_file: Option<PathBuf>,
     /// 设备控制登录的回环 HTTP 钩子，可重复指定并依次执行
     #[arg(long, value_name = "IP:PORT")]

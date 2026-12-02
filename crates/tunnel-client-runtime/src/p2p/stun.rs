@@ -12,7 +12,7 @@ use tokio::{
 };
 use tunnel_protocol::p2p::usable_alternate;
 
-const STUN_SERVER: &str = "XIGEXB_P2P_STUN_SERVER";
+const STUN_SERVER: &str = "TUNNEL_P2P_STUN_SERVER";
 const BINDING_REQUEST: u16 = 0x0001;
 const BINDING_SUCCESS: u16 = 0x0101;
 const XOR_MAPPED_ADDRESS: u16 = 0x0020;

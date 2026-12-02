@@ -16,7 +16,7 @@ use tunnel_protocol::{
 use tunnel_transport as wire;
 use uuid::Uuid;
 
-const POLICY_FILE: &str = "XIGEXB_P2P_ASSISTED_FILE";
+const POLICY_FILE: &str = "TUNNEL_P2P_ASSISTED_FILE";
 const MAX_POLICY_BYTES: usize = 64 * 1024;
 const MAX_DEVICE_ADDRESSES: usize = 8;
 

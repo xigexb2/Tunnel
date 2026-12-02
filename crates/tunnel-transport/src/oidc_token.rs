@@ -10,8 +10,8 @@ mod endpoint;
 const MAX_JWT_BYTES: u64 = 4096;
 
 pub(super) async fn load() -> Result<Option<HeaderValue>> {
-    let file = std::env::var_os("XIGEXB_OIDC_TOKEN_FILE");
-    let client = std::env::var_os("XIGEXB_OIDC_CLIENT_FILE");
+    let file = std::env::var_os("TUNNEL_OIDC_TOKEN_FILE");
+    let client = std::env::var_os("TUNNEL_OIDC_CLIENT_FILE");
     ensure!(
         file.is_none() || client.is_none(),
         "OIDC 只接受一种客户端凭据来源"

@@ -118,18 +118,18 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value = "127.0.0.1:8443")]
     admin: SocketAddr,
     /// 经受信 HTTPS 入口访问管理台时，为会话设置 Secure 属性
-    #[arg(long, env = "XIGEXB_ADMIN_SECURE_COOKIE")]
+    #[arg(long, env = "TUNNEL_ADMIN_SECURE_COOKIE")]
     admin_secure_cookie: bool,
     /// 管理接口信任的 HTTP 反向代理 IP 或 CIDR，可重复指定
-    #[arg(long, env = "XIGEXB_ADMIN_TRUSTED_PROXIES", value_delimiter = ',')]
+    #[arg(long, env = "TUNNEL_ADMIN_TRUSTED_PROXIES", value_delimiter = ',')]
     admin_trusted_proxies: Vec<String>,
     /// 用于保护网关与凭据轮换的管理员验证配置
-    #[arg(long, env = "XIGEXB_ROTATION_AUTH_FILE")]
+    #[arg(long, env = "TUNNEL_ROTATION_AUTH_FILE")]
     rotation_auth_file: Option<PathBuf>,
     #[command(flatten)]
     metrics: metrics::Args,
     /// 持久化待确认的流量统计批次，目录由单个服务进程独占
-    #[arg(long, env = "XIGEXB_FLOW_JOURNAL", value_name = "DIR")]
+    #[arg(long, env = "TUNNEL_FLOW_JOURNAL", value_name = "DIR")]
     flow_journal: Option<PathBuf>,
     /// 单个统计批次扫描的设备、凭据和映射组合数量
     #[arg(

@@ -50,11 +50,11 @@ impl MaterialRotation {
         Ok(Arc::new(Self {
             trust,
             cipher,
-            auto_rewrap: env::var("XIGEXB_NOTIFICATION_AUTO_REWRAP")
+            auto_rewrap: env::var("TUNNEL_NOTIFICATION_AUTO_REWRAP")
                 .is_ok_and(|value| value == "true"),
             successor_keyring: managed
                 .as_ref()
-                .and_then(|_| env::var_os("XIGEXB_NOTIFICATION_SUCCESSOR_KEYRING_FILE"))
+                .and_then(|_| env::var_os("TUNNEL_NOTIFICATION_SUCCESSOR_KEYRING_FILE"))
                 .map(PathBuf::from),
             managed,
             transport_token,

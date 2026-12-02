@@ -5,7 +5,7 @@ use std::{env, ops::RangeInclusive, sync::Arc};
 use tunnel_gateway::NativeIngress;
 use tunnel_storage::Mapping;
 
-const VARIABLE: &str = "XIGEXB_PORT_PUBLICATION";
+const VARIABLE: &str = "TUNNEL_PORT_PUBLICATION";
 const MAX_CONFIGURATION_BYTES: usize = 4096;
 const MAX_RANGES: usize = 128;
 

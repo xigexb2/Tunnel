@@ -24,7 +24,7 @@ const LOCAL_LEASE: Duration = GATEWAY_LEASE_DURATION.saturating_sub(Duration::fr
 #[group(id = "GatewayHaArgs")]
 pub(super) struct Args {
     /// 共享数据库中的候选网关名称，配置后等待取得运行权再开放入口
-    #[arg(long, env = "XIGEXB_GATEWAY_NODE_ID", value_parser = node_id)]
+    #[arg(long, env = "TUNNEL_GATEWAY_NODE_ID", value_parser = node_id)]
     gateway_node_id: Option<String>,
 }
 

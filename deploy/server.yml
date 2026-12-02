@@ -4,7 +4,6 @@ database: sqlite
 data: data
 # 首次启动读取 root.pem 和受保护的 root.key，随后从 data 加载在线签发材料。
 managed_root_ca: bootstrap-ca
-admin_password_file: secrets/admin-password
 
 # 管理台和设备入口监听所有 IPv4 网卡
 control: "0.0.0.0:8990"
