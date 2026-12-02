@@ -4,6 +4,8 @@ import TunnelMetrics from '../TunnelMetrics.vue'
 import MappingApplyStatus from '../operations/MappingApplyStatus.vue'
 import type { Device, Mapping, Status } from '../api'
 import { useConsole } from '../store'
+import RelayRateChart from './RelayRateChart.vue'
+import TrafficTrend from './TrafficTrend.vue'
 
 type Sample = { observed: number; up: bigint; down: bigint }
 const props = defineProps<{
@@ -79,12 +81,7 @@ const workLatency = computed(() => {
   return { milliseconds: sample.milliseconds, age }
 })
 const latencyNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
-const latest = computed(() => samples.value.at(-1))
-const peak = computed(() => samples.value.flatMap(sample => [sample.up, sample.down])
-  .reduce((maximum, current) => current > maximum ? current : maximum, 0n))
 const format = (value: bigint) => value.toLocaleString('zh-CN')
-const rate = (value: bigint) => `${format(value)} B/s`
-const height = (value: bigint) => `${peak.value ? Number(value) / Number(peak.value) * 100 : 0}%`
 
 onMounted(() => { timer = setInterval(() => { now.value = Date.now() }, 1_000) })
 onUnmounted(() => clearInterval(timer))
@@ -127,19 +124,9 @@ onUnmounted(() => clearInterval(timer))
         <h2>实时中继速率</h2>
         <a-button v-if="consoleState.can('page.traffic')" size="small" @click="emit('navigate', 'traffic')">历史流量</a-button>
       </figcaption>
-      <div v-if="latest" class="traffic-summary">
-        <span class="traffic-key up">上行 <strong>{{ rate(latest.up) }}</strong></span>
-        <span class="traffic-key down">下行 <strong>{{ rate(latest.down) }}</strong></span>
-        <span>图表峰值 {{ rate(peak) }}</span>
-      </div>
-      <div v-if="samples.length" class="traffic-chart" aria-hidden="true">
-        <div v-for="sample in samples" :key="sample.observed" class="traffic-point" :title="`上行 ${rate(sample.up)} / 下行 ${rate(sample.down)}`">
-          <span class="up" :style="{ height: height(sample.up) }" />
-          <span class="down" :style="{ height: height(sample.down) }" />
-        </div>
-      </div>
-      <p v-else class="traffic-empty">等待下一次采样</p>
+      <RelayRateChart :samples="samples" />
     </figure>
+    <TrafficTrend v-if="consoleState.can('page.traffic')" />
     <section v-if="mappingOverview.problems.length" class="table-panel overview-pending" aria-label="待处理配置">
       <header class="overview-toolbar">
         <h2>待处理配置</h2>
@@ -173,15 +160,6 @@ onUnmounted(() => clearInterval(timer))
 .work-latency-age { margin: 6px 0 0; color: var(--console-muted); font-size: 12px; }
 .overview-refresh { color: var(--console-muted); margin-block-end: 12px; }
 .live-traffic { margin: 0; }
-.traffic-summary { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 12px 0; color: var(--console-muted); }
-.traffic-summary strong { color: var(--console-text); font-variant-numeric: tabular-nums; }
-.traffic-key::before { display: inline-block; width: 9px; height: 9px; margin-inline-end: 5px; content: ''; }
-.traffic-chart { display: flex; align-items: stretch; gap: 3px; height: 110px; border-bottom: 1px solid var(--console-border); }
-.traffic-point { flex: 1; max-width: 34px; display: flex; align-items: flex-end; gap: 2px; }
-.traffic-point span { flex: 1; min-width: 2px; }
-.traffic-key.up::before, .traffic-point .up { background: #6385ba; }
-.traffic-key.down::before, .traffic-point .down { background: #4d9b89; }
-.traffic-empty { color: var(--console-muted); margin-bottom: 0; }
 .overview-actions { margin-top: 12px; }
 .overview-pending { margin-top: 12px; }
 .overview-problems { margin: 8px 0 0; padding: 0; list-style: none; }
@@ -191,7 +169,6 @@ onUnmounted(() => clearInterval(timer))
 @media (max-width: 767px) {
   .overview-refresh .ant-btn, .overview-toolbar .ant-btn { min-block-size: 36px; }
   .latency-metric { grid-column: 1 / -1; }
-  .traffic-chart { height: 88px; }
   .overview-problems code { min-inline-size: 0; overflow-wrap: anywhere; }
 }
 </style>
