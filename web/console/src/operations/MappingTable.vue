@@ -40,9 +40,9 @@ const statuses = Object.entries(mappingStatuses).map(([value, { label }]) => ({ 
 const matching = computed(() => props.mappings.filter(row =>
   (!kind.value || row.kind === kind.value)
   && (!status.value || mappingStatus(row, props.observedAt) === status.value)
-  && matchesKeyword(keyword.value, row.label, row.path, row.target, row.kind, mappingProtocol(row), row.port?.toString(), row.port == null ? 'WSS' : '原生', row.port == null ? undefined : props.publicPort(row.port),
+  && matchesKeyword(keyword.value, row.label, row.path, row.target, row.kind, mappingProtocol(row), row.port?.toString(), row.port == null ? '访问者穿透' : '原生穿透', row.port == null ? undefined : props.publicPort(row.port),
     mappingStatuses[mappingStatus(row, props.observedAt)].label,
-    props.deviceLabel(row.provider), row.visitor ? props.deviceLabel(row.visitor) : undefined, mappingRelayText(row))))
+    props.deviceLabel(row.provider), mappingRelayText(row))))
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => matching.value,
   () => [keyword.value, kind.value, status.value, consoleState.project])
 const selected = ref(new Set<string>())
@@ -117,7 +117,7 @@ function activating(row: Mapping) {
       <vxe-column field="label" title="名称" min-width="130" />
       <vxe-column title="入口" min-width="170">
         <template #default="{ row }">
-          <a-tag>{{ row.port == null ? '专用访问' : '原生穿透' }}</a-tag>
+          <a-tag>{{ row.port == null ? '访问者穿透' : '原生穿透' }}</a-tag>
           <code>{{ row.port == null ? row.path : publicPort(row.port) }}</code>
         </template>
       </vxe-column>
@@ -125,8 +125,8 @@ function activating(row: Mapping) {
         <template #default="{ row }">{{ mappingProtocol(row) }}</template>
       </vxe-column>
       <vxe-column field="target" title="内网目标" min-width="150" />
-      <vxe-column title="客户端" min-width="150">
-        <template #default="{ row }">{{ deviceLabel(row.provider) }}{{ row.visitor ? ' / ' + deviceLabel(row.visitor) : '' }}</template>
+      <vxe-column title="目标客户端" min-width="150">
+        <template #default="{ row }">{{ deviceLabel(row.provider) }}</template>
       </vxe-column>
       <vxe-column title="工作中继" min-width="165">
         <template #default="{ row }">{{ mappingRelayText(row) }}</template>

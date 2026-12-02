@@ -6,29 +6,14 @@ use anyhow::Result;
 use sqlx::Row;
 
 impl Database {
-    pub async fn owns_visitor(&self, owner: &str, visitor: &str) -> Result<bool> {
-        let statement = self.sql(
-            "SELECT 1 FROM clients d JOIN client_owners o ON o.client_id=d.id
-             WHERE o.owner=? AND d.id=? AND d.role='visitor'",
-        );
-        Ok(native_read!(self, pool, {
-            sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
-                .bind(visitor)
-                .fetch_optional(pool)
-                .await?
-                .is_some()
-        }))
-    }
-
     /// 按设备固定排序，保障访问授权调整后旧预览失效。
     pub async fn mapping_visitor_configuration(
         &self,
         owner: &str,
         path: &str,
-    ) -> Result<Vec<(String, i64, i64, String)>> {
+    ) -> Result<Vec<(String, i64, String)>> {
         let statement = self.sql(
-            "SELECT visitor,enabled,additional,listen_addr FROM visitor_access
+            "SELECT visitor,enabled,listen_addr FROM visitor_access
              WHERE owner=? AND path=? ORDER BY visitor",
         );
         Ok(native_read!(self, pool, {
@@ -40,7 +25,6 @@ impl Database {
                     Ok((
                         Row::try_get_unchecked(&row, "visitor")?,
                         Row::try_get(&row, "enabled")?,
-                        Row::try_get(&row, "additional")?,
                         Row::try_get_unchecked(&row, "listen_addr")?,
                     ))
                 })

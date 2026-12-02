@@ -20,7 +20,7 @@ const draft = reactive({
   enabled: props.path?.enabled ?? true,
   targets: props.path?.targets.map(newTarget) ?? [newTarget()],
 })
-const providers = computed(() => props.clients.filter(device => device.role === 'provider').map(device => ({
+const providers = computed(() => props.clients.map(device => ({
   label: device.label + (device.online ? '' : '（离线）'), value: device.id,
 })))
 const protocols = [{ label: 'TCP', value: 'tcp' }, { label: 'UDP', value: 'udp' }]

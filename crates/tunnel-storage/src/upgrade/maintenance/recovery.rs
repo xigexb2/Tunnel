@@ -62,7 +62,6 @@ pub struct RecoveryState {
 pub struct RecoveryDevice {
     id: String,
     label: String,
-    role: String,
     owner: Option<String>,
     administratively_revoked: bool,
 }
@@ -137,7 +136,7 @@ pub async fn devices(
     let after = after.map(|id| id.to_string()).unwrap_or_default();
     let query = sql(
         backend,
-        "SELECT d.id,d.label,d.role,o.owner,r.device AS revoked_device \
+        "SELECT d.id,d.label,o.owner,r.device AS revoked_device \
         FROM clients d LEFT JOIN client_owners o ON o.client_id=d.id \
         LEFT JOIN device_revocations r ON r.device=d.id WHERE d.id>? ORDER BY d.id LIMIT 101",
     );
@@ -153,9 +152,8 @@ pub async fn devices(
             Ok(RecoveryDevice {
                 id: record.required_text(0)?,
                 label: record.required_text(1)?,
-                role: record.required_text(2)?,
-                owner: record.text(3)?,
-                administratively_revoked: record.text(4)?.is_some(),
+                owner: record.text(2)?,
+                administratively_revoked: record.text(3)?.is_some(),
             })
         })
         .collect::<Result<_>>()?;

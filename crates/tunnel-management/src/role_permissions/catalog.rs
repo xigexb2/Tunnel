@@ -71,12 +71,16 @@ pub(super) const CATALOG: &[Capability] = &[
     action!(clients.delete, "删除客户端", "客户端", Configure),
     action!(clients.configure, "配置客户端", "客户端", Configure),
     action!(clients.logs, "查看及导出客户端日志", "客户端", Read),
-    page!(visitors, "访问者", "客户端", Read),
-    action!(visitors.manage, "配置访问者", "客户端", Configure),
     page!(rotation, "证书轮换", "资源", Read),
     action!(rotation.manage, "管理证书轮换", "资源", Configure),
     page!(mappings, "穿透映射", "资源", Read),
     action!(mappings.create, "新建映射", "资源", Configure),
+    action!(
+        mappings.configureVisitors,
+        "配置访问者授权",
+        "资源",
+        Configure
+    ),
     action!(mappings.edit, "编辑映射与启停", "资源", Configure),
     action!(mappings.delete, "删除映射", "资源", Configure),
     action!(mappings.batch, "执行批量映射计划", "资源", Configure),

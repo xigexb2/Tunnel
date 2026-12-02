@@ -26,13 +26,12 @@ fn unsigned<T: TryFrom<i64, Error = std::num::TryFromIntError>>(
 }
 
 macro_rules! mapping_fields {
-    ($row:ident, $text:expr, $target:expr, $settings:expr, $visitor:expr, $port:expr, $udp:expr, $proxy:expr) => {
+    ($row:ident, $text:expr, $target:expr, $settings:expr, $port:expr, $udp:expr, $proxy:expr) => {
         Mapping {
             path: $text($row, "path")?,
             label: $text($row, "label")?,
             kind: $text($row, "kind")?,
             provider: $text($row, "provider")?,
-            visitor: $visitor,
             port: $port,
             udp_policy: $udp,
             target_protocol: $settings.target_protocol,
@@ -58,7 +57,6 @@ macro_rules! account_mapping_row {
                     $text,
                     $text(row, "target")?,
                     settings,
-                    Some($text(row, "visitor")?),
                     None,
                     None,
                     None
@@ -77,7 +75,6 @@ macro_rules! native_mapping_rows {
                 Ok(Self {
                     id: $text(row, "id")?,
                     label: $text(row, "label")?,
-                    role: $text(row, "role")?,
                     rotate: row.try_get("rotate")?,
                 })
             }
@@ -113,7 +110,6 @@ macro_rules! native_mapping_rows {
                         $text,
                         $text(row, "target_authority")?,
                         settings,
-                        None,
                         Some(port),
                         udp_policy,
                         proxy_protocol

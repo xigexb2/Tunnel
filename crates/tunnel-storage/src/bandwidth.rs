@@ -56,7 +56,7 @@ policy_rows!(MySqlRow, try_get_unchecked);
 
 impl Database {
     pub async fn owns_bandwidth_provider(&self, owner: &str, device: &str) -> Result<bool> {
-        self.owns_provider(owner, device).await
+        self.owns_client(owner, device).await
     }
 
     pub async fn device_bandwidth(&self, device: &str) -> Result<DeviceBandwidthLimits> {

@@ -42,7 +42,7 @@ impl Database {
         let statement = self.sql(
             "INSERT INTO public_routes(id,owner,host,kind,provider,target,enabled,revision,route_key,password_hash,settings) \
              SELECT ?,?,?,?,?,?,?,1,?,?,? FROM clients d JOIN client_owners o ON d.id=o.client_id \
-             WHERE o.owner=? AND d.id=? AND d.role='provider'",
+             WHERE o.owner=? AND d.id=?",
         );
         let added = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -109,7 +109,7 @@ impl Database {
             "UPDATE public_routes SET host=?,kind=?,provider=?,target=?,enabled=?,revision=?,route_key=?,password_hash=?,settings=? \
              WHERE owner=? AND id=? AND revision=? AND EXISTS \
              (SELECT 1 FROM clients d JOIN client_owners o ON d.id=o.client_id \
-              WHERE o.owner=? AND d.id=? AND d.role='provider')",
+              WHERE o.owner=? AND d.id=?)",
         );
         let changed = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -217,7 +217,7 @@ impl Database {
         }
         let statement = self.native_count_sql(
             "FROM clients d JOIN client_owners o ON d.id=o.client_id \
-             WHERE o.owner=? AND d.role='provider' AND d.id IN (?,?,?,?,?,?,?)",
+             WHERE o.owner=? AND d.id IN (?,?,?,?,?,?,?)",
         );
         let expected = providers.len() as i64;
         let matched: i64 = native_transaction!(tx, connection, {

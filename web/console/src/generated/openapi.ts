@@ -22,7 +22,6 @@ export type Client = {
   peer_generation: (number | null)
   profile: ((ClientProfile) | (null))
   relay_protocols: Array<RelayProtocol>
-  role: ClientRole
   rotate: boolean
 }
 
@@ -49,8 +48,6 @@ export type ClientProfile = {
   feature_gates: Record<string, boolean>
   metadata: Record<string, string>
 }
-
-export type ClientRole = ("provider" | "visitor")
 
 export type ConsoleSnapshot = {
   clients: Array<Client>
@@ -114,7 +111,6 @@ export type MappingInput = {
     responses: number
     timeout_ms: number
   }
-  visitor?: string
 }
 
 export type MappingRelay = {

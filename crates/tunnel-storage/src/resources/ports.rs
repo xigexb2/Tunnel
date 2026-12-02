@@ -175,7 +175,7 @@ impl Database {
         match scope {
             PortScope::Global => Ok(true),
             PortScope::Account => Ok(assignee == owner),
-            PortScope::Provider => self.owns_provider(owner, &assignee).await,
+            PortScope::Provider => self.owns_client(owner, &assignee).await,
         }
     }
 

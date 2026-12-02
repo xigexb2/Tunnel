@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/examples.md)
 
-Start the server and enroll a provider. For private services and virtual networking, enroll a visitor as well. [Setup](setup.md)
+Start the server and enroll the clients that will provide services or need access to private mappings. [Setup](setup.md)
 
 ## Reach an internal SSH server over TCP
 
@@ -37,8 +37,8 @@ Issuance and renewal use the `_acme-challenge` TXT record. After successful vali
 
 ## Allow access from a specific device
 
-1. Under **Mappings** (穿透映射), create a device-ingress mapping of type STCP. Set its path to `/internal-web` and its target to `127.0.0.1:3000` on the provider.
-2. Under **Visitors** (访问者), choose the mapping and visitor device. Enter `wss://tunnel.example.com:8989` as the gateway ingress, set the local listener to `127.0.0.1:13000`, and enable access.
+1. Under **Mappings** (穿透映射), create a **Visitor Mapping** (访问者穿透) and select STCP. Set the path to `/internal-web`, choose the client that can reach the service, and set the target to `127.0.0.1:3000`.
+2. Open the mapping details and add an access grant. Choose the client that needs access, enter `wss://tunnel.example.com:8989` as the gateway ingress, set the local listener to `127.0.0.1:13000`, and enable access. Add a grant for each client that needs access to this mapping.
 3. Open `http://127.0.0.1:13000/` on the visitor. For a private UDP service, use SUDP and connect the visitor application to its local UDP listener.
 
 ## Connect two devices over a virtual network

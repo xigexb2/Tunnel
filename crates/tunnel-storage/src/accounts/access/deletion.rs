@@ -18,18 +18,13 @@ pub enum DeviceDeletion {
 }
 
 const MAPPING: &str = "请先移除使用该设备的穿透映射";
-const VISITOR: &str = "请先移除使用该设备的访问者配置";
+const VISITOR: &str = "请先从穿透映射中移除该客户端的访问授权";
 const PUBLIC: &str = "请先从公网路由中移除该设备";
 
 const REFERENCES: &[(&str, &str)] = &[
     ("SELECT 1 FROM mappings WHERE provider=? LIMIT 1", MAPPING),
-    ("SELECT 1 FROM mappings WHERE visitor=? LIMIT 1", MAPPING),
     (
         "SELECT 1 FROM account_routes WHERE provider=? LIMIT 1",
-        MAPPING,
-    ),
-    (
-        "SELECT 1 FROM account_routes WHERE visitor=? LIMIT 1",
         MAPPING,
     ),
     (
@@ -187,7 +182,7 @@ impl Database {
         });
         for desired in pending {
             let config: Mapping = serde_json::from_str(&desired)?;
-            if config.provider == device || config.visitor.as_deref() == Some(device) {
+            if config.provider == device {
                 return Ok(Some("请先处理引用该设备的待应用映射"));
             }
         }

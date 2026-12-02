@@ -229,19 +229,13 @@ pub(super) async fn validate_edit(
         ));
     }
     validate_port_choice(native, desired)?;
-    let (provider, visitor) =
-        tokio::try_join!(state.db.owns_provider(owner, &desired.provider), async {
-            match &desired.visitor {
-                Some(visitor) => state.db.owns_visitor(owner, visitor).await,
-                None => Ok(true),
-            }
-        })
-        .map_err(failure)?;
-    if !provider || !visitor {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "请选择本账号的提供端和访问端",
-        ));
+    if !state
+        .db
+        .owns_client(owner, &desired.provider)
+        .await
+        .map_err(failure)?
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号的提供端"));
     }
     Ok(())
 }

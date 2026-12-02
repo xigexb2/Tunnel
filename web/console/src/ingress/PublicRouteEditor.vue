@@ -43,7 +43,7 @@ const draft = reactive({
 })
 const validation = ref('')
 const domainOptions = computed(() => props.domains.map(host => ({ label: host, value: host })))
-const providerOptions = computed(() => props.devices.filter(item => item.role === 'provider').map(item => ({
+const providerOptions = computed(() => props.devices.map(item => ({
   label: `${item.label}（${item.online ? '在线' : '离线'}）`, value: item.id,
 })))
 const relayProviders = computed(() => {

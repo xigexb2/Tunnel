@@ -17,6 +17,7 @@ pub(super) struct VisitorControl<'a> {
     pub generation: Uuid,
     pub grant: Uuid,
     pub xtcp_retry: bool,
+    pub active: bool,
 }
 
 impl VisitorControl<'_> {
@@ -30,7 +31,7 @@ impl VisitorControl<'_> {
     }
 
     pub(super) async fn renew(
-        &self,
+        &mut self,
         state: &State,
         socket: &mut Socket,
         liveness: &super::liveness::Liveness,
@@ -64,6 +65,10 @@ impl VisitorControl<'_> {
             }
             (routes, operations)
         };
+        if routes.is_empty() && operations.is_empty() && !self.active {
+            return Ok(());
+        }
+        let has_routes = !routes.is_empty();
         // 相同路由也有独立的续租回执，避免重放先前确认延长访问。
         let revision = Uuid::new_v4().to_string();
         let config = Config {
@@ -122,6 +127,7 @@ impl VisitorControl<'_> {
         };
         self.finish(state, &session, &operations, outcome, Some(&config))
             .await?;
+        self.active = has_routes;
         match error {
             Some(error) => Err(error).context("访问端配置确认失败"),
             None => Ok(()),

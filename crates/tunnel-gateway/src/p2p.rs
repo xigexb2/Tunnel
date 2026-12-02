@@ -212,8 +212,7 @@ impl P2pIngress {
         let mut pending = self.pending();
         let expected = pending.get(&access_id).context("直连申请已结束")?;
         ensure!(
-            peer.device.role == "provider"
-                && peer.device.id == expected.device
+            peer.device.id == expected.device
                 && expected.certificate == peer.certificate
                 && current.certificate == peer.certificate
                 && current.generation == expected.generation

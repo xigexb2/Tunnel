@@ -10,7 +10,7 @@ export const relayLabels: Record<RelayProtocol, string> = {
 }
 
 const mappingFields: Array<[keyof MappingDraftInput, string]> = [
-  ['label', '名称'], ['kind', '协议'], ['provider', '提供端'], ['visitor', '访问设备'],
+  ['label', '名称'], ['kind', '协议'], ['provider', '提供端'],
   ['port', '端口'], ['target', '目标'], ['enabled', '启用状态'],
   ['udp_policy', 'UDP 策略'], ['proxy_protocol', 'PROXY 协议'], ['relay_protocol', '工作中继'],
   ['relay_compression', '中继压缩'], ['target_protocol', '目的协议'],
@@ -29,7 +29,6 @@ export function mappingInput(mapping: MappingDraftInput): MappingDraftInput {
     label: mapping.label,
     kind: mapping.kind,
     provider: mapping.provider,
-    visitor: mapping.visitor,
     port: mapping.port,
     udp_policy: mapping.udp_policy,
     proxy_protocol: mapping.proxy_protocol,

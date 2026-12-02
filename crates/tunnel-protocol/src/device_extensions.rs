@@ -29,7 +29,6 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "uuid::Uuid::is_nil")]
     pub session: uuid::Uuid,
     pub revision: String,
-    pub role: String,
     pub lease_seconds: u64,
     pub visitor_grant: Option<uuid::Uuid>,
     pub visitor_routes: Vec<crate::managed_visitors::Route>,
@@ -54,14 +53,10 @@ pub enum VirtualNetwork {
 }
 
 impl Profile {
-    pub fn validate(&self, role: &str) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         ensure!(
             self.plugins.len() <= MAX_ENTRIES && self.virtual_networks.len() <= MAX_ENTRIES,
             "每类设备扩展不能超过 {MAX_ENTRIES} 项"
-        );
-        ensure!(
-            self.plugins.is_empty() || role == "provider",
-            "提供端才能运行内置插件"
         );
         let mut listeners = HashSet::new();
         let mut networks = HashSet::new();
@@ -81,7 +76,6 @@ impl Profile {
                     key_file,
                     listen,
                 } => {
-                    ensure!(role == "provider", "虚拟网络提供端与设备角色不符");
                     validate_listener(*listen)?;
                     ensure!(listeners.insert(*listen), "托管扩展监听端口重复");
                     validate_asset(key_file)?;
@@ -93,7 +87,6 @@ impl Profile {
                     key_file,
                     path,
                 } => {
-                    ensure!(role == "visitor", "虚拟网络访问端与设备角色不符");
                     crate::validate_path(path)?;
                     validate_asset(key_file)?;
                     (*local_ip, *destination_ip)

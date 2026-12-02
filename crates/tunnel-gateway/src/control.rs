@@ -80,24 +80,23 @@ pub(super) async fn control(
         return Ok(());
     }
     ensure!(pki::now() < expires, "控制证书已过期");
-    let provider = device.role == "provider";
-    // 提供端允许 256 条并发工作，控制队列也应能容纳同一批建连请求。
-    let (tx, mut rx) = mpsc::channel(if provider { 256 } else { 32 });
+    // 控制队列可容纳同一批并发工作请求。
+    let (tx, mut rx) = mpsc::channel(256);
     let (snapshot_tx, mut snapshot_rx) = mpsc::channel(8);
     let generation = Uuid::new_v4();
-    let managed_provider = capabilities.managed && provider;
     let synchronize_mappings =
-        managed_provider && capabilities.mapping_assignment && capabilities.config_snapshot;
+        capabilities.managed && capabilities.mapping_assignment && capabilities.config_snapshot;
     let mapping_updates = synchronize_mappings.then(|| Arc::new(tokio::sync::Notify::new()));
-    let visits = (capabilities.managed && device.role == "visitor").then(|| {
-        managed_visitors::VisitorControl {
+    let mut visits = capabilities
+        .managed
+        .then(|| managed_visitors::VisitorControl {
             owner: &owner,
             device: &device.id,
             generation,
             grant: Uuid::new_v4(),
             xtcp_retry: capabilities.xtcp_retry,
-        }
-    });
+            active: false,
+        });
     let (identity_generation, retired_certificate) = state
         .db
         .confirm_device_identity(&device.id, &fingerprint)
@@ -115,7 +114,6 @@ pub(super) async fn control(
                 connected_at: pki::now(),
                 heartbeat_secs: capabilities.heartbeat_secs,
                 heartbeat: None,
-                provider,
                 managed: capabilities.managed,
                 visits: None,
                 peer_generation: capabilities.peer_generation,
@@ -129,7 +127,7 @@ pub(super) async fn control(
                 proxy_udp: capabilities.proxy_udp,
                 p2p: capabilities.p2p,
                 snapshots: capabilities.config_snapshot.then_some(snapshot_tx),
-                mapping_assignments: managed_provider.then(Default::default),
+                mapping_assignments: capabilities.managed.then(Default::default),
                 mapping_updates: mapping_updates.clone(),
                 work_revision: capabilities.work_revision,
                 relay_protocols: capabilities.relay_protocols,
@@ -214,7 +212,7 @@ pub(super) async fn control(
                         break;
                     }
                     ensure!(pki::now() < expires, "控制证书已过期");
-                    if let Some(visits) = &visits {
+                    if let Some(visits) = &mut visits {
                         visits.renew(&state, &mut socket, &liveness, runtime.as_mut()).await?;
                     }
                     if let Some(runtime) = &mut runtime {
@@ -274,6 +272,9 @@ async fn handle_snapshot(
         mapping_assignments::record_dispatch(state, provider, &command).await?;
         loop {
             let request = liveness.read(socket).await?.context("主控制连接已关闭")?;
+            if matches!(request, Request::VisitorConfigApplied { .. }) {
+                continue;
+            }
             if let Some(runtime) = runtime.as_deref_mut()
                 && runtime.handle_request(state, socket, &request).await?
             {

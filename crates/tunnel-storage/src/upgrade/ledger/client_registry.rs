@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Result, ensure};
 
 pub(super) const VERSION: usize = 30;
-pub(super) const CLIENTS: &str = "CREATE TABLE IF NOT EXISTS clients (id VARCHAR(36) PRIMARY KEY, label TEXT NOT NULL, role VARCHAR(16) NOT NULL, rotate BIGINT NOT NULL DEFAULT 0)";
+pub(super) const CLIENTS: &str = "CREATE TABLE IF NOT EXISTS clients (id VARCHAR(36) PRIMARY KEY, label TEXT NOT NULL, rotate BIGINT NOT NULL DEFAULT 0)";
 pub(super) const KEYS: &str = "CREATE TABLE IF NOT EXISTS client_keys (client_id VARCHAR(36) PRIMARY KEY, digest VARCHAR(64) NOT NULL UNIQUE, sealed_key VARCHAR(96) NOT NULL, FOREIGN KEY(client_id) REFERENCES clients(id))";
 pub(super) const OWNERS: &str = "CREATE TABLE IF NOT EXISTS client_owners (client_id VARCHAR(36) PRIMARY KEY, owner VARCHAR(40) NOT NULL, FOREIGN KEY(client_id) REFERENCES clients(id), FOREIGN KEY(owner) REFERENCES accounts(username))";
 pub(super) const DECLARATIONS: &[&str] = &[CLIENTS, KEYS, OWNERS];

@@ -17,6 +17,10 @@ impl Database {
         desired: &Mapping,
         action: &str,
     ) -> Result<Option<MappingChange>> {
+        if desired.port.is_none() {
+            self.lock_visitor_mapping(tx, owner, &desired.path).await?;
+            self.ensure_visitor_provider(tx, owner, desired).await?;
+        }
         let previous = self.mapping_change_in(tx, owner, &desired.path).await?;
         let revision = previous.as_ref().map_or(0, |entry| entry.version.revision);
         if expected.is_some_and(|expected| expected != revision)

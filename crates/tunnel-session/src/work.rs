@@ -15,8 +15,6 @@ pub struct Control {
     pub connected_at: i64,
     pub heartbeat_secs: Option<u16>,
     pub heartbeat: Option<std::sync::Arc<crate::ControlHeartbeat>>,
-    /// 正式设备身份是否允许作为业务提供端。
-    pub provider: bool,
     pub managed: bool,
     pub visits: Option<crate::VisitorLease>,
     pub commands: mpsc::Sender<Response>,
@@ -76,7 +74,6 @@ mod tests {
         let mut device = Client {
             id: "b".into(),
             label: "设备".into(),
-            role: "provider".into(),
             rotate: 0,
         };
         assert!(!matches_provider(&pending, &device, Some(generation)));

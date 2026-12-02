@@ -1,120 +1,25 @@
 //! 访问者运维和代理诊断只返回当前账号有权限查看的资源。
 
-use crate::{Api, ApiError, auth, failure, write_guard};
-use axum::{
-    Extension, Json, Router,
-    extract::State as AppState,
-    http::{HeaderMap, StatusCode},
-    routing::get,
-};
-use serde::Deserialize;
+use crate::{Api, auth, failure};
+use axum::{Extension, Json, Router, extract::State as AppState, http::HeaderMap, routing::get};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
 use tunnel_authorization::Permission;
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
-use tunnel_storage::VisitorInput;
 
 mod link_diagnostics;
 mod publication;
+mod visitors;
 pub use publication::PortPublication;
 
 pub(super) fn router() -> Router<Arc<State>> {
-    Router::new()
-        .route("/api/v1/visitors", get(visitors).put(save).delete(remove))
+    visitors::router()
         .route("/api/v1/proxy-diagnostics", get(diagnostics))
         .route(
             "/api/v1/proxy-diagnostics/link",
             get(link_diagnostics::inspect).post(link_diagnostics::probe),
         )
-}
-
-#[derive(Deserialize)]
-struct Remove {
-    path: String,
-    device: String,
-}
-
-async fn visitors(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
-    let account = auth(&state, &headers, Permission::Read).await?;
-    let _guard = state.mapping_gate.read().await;
-    let rows = state
-        .db
-        .visitor_access_list(&account.username)
-        .await
-        .map_err(failure)?;
-    Ok(Json(json!(rows)))
-}
-
-async fn save(
-    AppState(state): AppState<Arc<State>>,
-    headers: HeaderMap,
-    Json(input): Json<VisitorInput>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    input.validate().map_err(|_| {
-        ApiError(
-            StatusCode::BAD_REQUEST,
-            "请检查映射标识、回环监听地址、业务入口和 XTCP 重试参数",
-        )
-    })?;
-    let _guard = state.mapping_gate.write().await;
-    let Some(operation) = state
-        .db
-        .save_visitor_access(&account.username, &input)
-        .await
-        .map_err(failure)?
-    else {
-        return Err(ApiError(StatusCode::NOT_FOUND, "未找到可授权的 WSS 映射"));
-    };
-    if !input.enabled {
-        state
-            .stop_visitor_route(&account.username, &input.path, &input.device)
-            .await;
-    }
-    state.history.operation(
-        &account.username,
-        &input.path,
-        "visitor_access_saved",
-        "success",
-    );
-    Ok(Json(
-        json!({ "enabled": input.enabled, "operation_id": operation.operation_id, "revision": operation.revision.to_string() }),
-    ))
-}
-
-async fn remove(
-    AppState(state): AppState<Arc<State>>,
-    headers: HeaderMap,
-    Json(input): Json<Remove>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let _guard = state.mapping_gate.write().await;
-    let Some(operation) = state
-        .db
-        .remove_visitor_access(&account.username, &input.path, &input.device)
-        .await
-        .map_err(failure)?
-    else {
-        return Err(ApiError(
-            StatusCode::NOT_FOUND,
-            "未找到额外授权，默认访问者可在编辑中停用",
-        ));
-    };
-    state
-        .stop_visitor_route(&account.username, &input.path, &input.device)
-        .await;
-    state.history.operation(
-        &account.username,
-        &input.path,
-        "revoke_visitor_grant",
-        "success",
-    );
-    Ok(Json(
-        json!({ "deleted": true, "operation_id": operation.operation_id, "revision": operation.revision.to_string() }),
-    ))
 }
 
 async fn diagnostics(
@@ -129,20 +34,13 @@ async fn diagnostics(
         .unwrap_or_default();
     let _guard = state.mapping_gate.read().await;
     let owner = &account.username;
-    let (mut mappings, native_mappings, access) = tokio::try_join!(
+    let (mut mappings, native_mappings, allowed) = tokio::try_join!(
         state.db.mappings(owner),
         state.db.native_mappings(owner),
-        state.db.visitor_access_list(owner),
+        state.db.visitor_access_counts(owner),
     )
     .map_err(failure)?;
     mappings.extend(native_mappings);
-    let allowed = access.into_iter().filter(|row| row.enabled).fold(
-        HashMap::<String, usize>::new(),
-        |mut counts, row| {
-            *counts.entry(row.path).or_default() += 1;
-            counts
-        },
-    );
     let metrics: HashMap<_, _> = state.route_metrics(owner).await.into_iter().collect();
     let providers: HashMap<_, _> = {
         let controls = state.controls.lock().await;

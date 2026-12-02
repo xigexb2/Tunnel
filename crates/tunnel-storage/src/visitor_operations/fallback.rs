@@ -48,7 +48,7 @@ impl Database {
                     "SELECT 1 FROM account_routes r JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path
                  JOIN managed_visitor_endpoints e ON e.owner=a.owner AND e.path=a.path AND e.visitor=a.visitor
                  WHERE r.owner=? AND r.path=? AND a.visitor=? AND r.kind='stcp'
-                   AND r.enabled=1 AND a.enabled=1 AND a.listen_addr<>'' AND (a.additional=1 OR r.visitor=a.visitor)",
+                   AND r.enabled=1 AND a.enabled=1 AND a.listen_addr<>'' AND r.provider<>a.visitor",
                 )))
                 .bind(owner)
                 .bind(fallback)

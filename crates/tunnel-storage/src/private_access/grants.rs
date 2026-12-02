@@ -103,15 +103,16 @@ impl Database {
             "授权须在未来 30 天内开始且有效期为 1 秒至 7 天"
         );
         let mut tx = self.begin_native_write().await?;
+        self.lock_visitor_mapping(&mut tx, owner, &input.target.path)
+            .await?;
         let eligible = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "SELECT 1 FROM account_routes r \
-             JOIN client_owners o ON o.owner=r.owner \
-             JOIN clients d ON d.id=o.client_id AND d.role='visitor' \
-             LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=d.id \
-             WHERE r.owner=? AND r.path=? AND d.id=? AND r.kind IN ('stcp','sudp','xtcp') \
-               AND COALESCE(a.enabled,1)=1 \
-               AND NOT EXISTS(SELECT 1 FROM device_revocations v WHERE v.device=d.id)",
+             JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path \
+             JOIN client_owners o ON o.owner=r.owner AND o.client_id=a.visitor \
+             WHERE r.owner=? AND r.path=? AND a.visitor=? AND r.kind IN ('stcp','sudp','xtcp') \
+               AND r.provider<>a.visitor AND a.enabled=1 \
+               AND NOT EXISTS(SELECT 1 FROM device_revocations v WHERE v.device=a.visitor)",
             )))
             .bind(owner)
             .bind(&input.target.path)

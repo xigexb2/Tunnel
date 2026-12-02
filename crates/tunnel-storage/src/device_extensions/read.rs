@@ -1,6 +1,6 @@
 //! 原生读事务核对设备运行配置与当前会话回执
 
-use super::{Database, Extensions, MAX_CONFIG_BYTES, Profile, ROLE, Result, Uuid, ensure};
+use super::{Database, Extensions, MAX_CONFIG_BYTES, Profile, Result, Uuid, ensure};
 use crate::repository::{native_read, native_transaction};
 use sqlx::Row;
 
@@ -29,19 +29,6 @@ macro_rules! load_extensions {
 }
 
 impl Database {
-    pub async fn extension_role(&self, owner: &str, device: &str) -> Result<Option<String>> {
-        let statement = self.sql(ROLE);
-        Ok(native_read!(self, pool, {
-            let row = sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
-                .bind(device)
-                .fetch_optional(pool)
-                .await?;
-            row.map(|row| row.try_get_unchecked::<String, _>(0))
-                .transpose()?
-        }))
-    }
-
     pub async fn device_extensions(&self, device: &str) -> Result<Extensions> {
         let statement = self.sql(PROFILE);
         native_read!(self, pool, {

@@ -18,8 +18,8 @@ function emptyStatus(): Status {
 type EffectivePermissions = { grants: string[] }
 
 const statusPages = ['overview', 'mappings', 'diagnostics', 'ports']
-const devicePages = ['overview', 'clients', 'mappings', 'public', 'visitors', 'rotation', 'diagnostics', 'traffic', 'configurationHistory', 'notifications']
-const mappingPages = ['overview', 'mappings', 'public', 'visitors', 'security', 'diagnostics', 'traffic', 'configurationHistory', 'notifications']
+const devicePages = ['overview', 'clients', 'mappings', 'public', 'rotation', 'diagnostics', 'traffic', 'configurationHistory', 'notifications']
+const mappingPages = ['overview', 'mappings', 'public', 'security', 'diagnostics', 'traffic', 'configurationHistory', 'notifications']
 
 function permitsPage(grants: ReadonlySet<string>, pages: string[]) {
   return pages.some(page => grants.has('page.' + page))

@@ -1,34 +1,38 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { Checkbox, Modal, Switch, message } from 'ant-design-vue'
 import type { Client, Mapping } from '../api'
 import type { ConfigurationFilters } from '../history/configuration/api'
+import { useCompactContent } from '../layout/useCompactContent'
 import { listVisitors, removeVisitor, saveVisitor, type VisitorAccess, type VisitorDraft, type XtcpRetry } from './api'
 import PrivateGrants from './PrivateGrants.vue'
 import { useConsole } from '../store'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 
-const props = defineProps<{ canConfigure: boolean; devices: Client[]; mappings: Mapping[] }>()
+const props = defineProps<{ canConfigure: boolean; mapping: Mapping; devices: Client[]; mappings: Mapping[] }>()
 const workspace = useConsole()
+const compact = useCompactContent()
+const canReadHistory = computed(() => workspace.can('page.configurationHistory'))
+const canConfigureTemporary = computed(() => props.canConfigure || workspace.can('mappings.configure'))
 const emit = defineEmits<{ history: [filters: ConfigurationFilters] }>()
 const rows = ref<VisitorAccess[]>([])
 const filter = ref('')
-const kind = ref<VisitorAccess['kind']>()
 const status = ref<string>()
-const kinds = ['stcp', 'sudp', 'xtcp'].map(value => ({ value, label: value.toUpperCase() }))
-const statuses = ['已授权', '授权已停用', '映射已停用'].map(value => ({ value, label: value }))
-const statusLabel = (row: VisitorAccess) => !row.enabled ? '授权已停用' : row.mapping_enabled ? '已授权' : '映射已停用'
+const statuses = ['已授权', '授权已停用'].map(value => ({ value, label: value }))
+const statusLabel = (row: VisitorAccess) => row.enabled ? '已授权' : '授权已停用'
 const busy = ref(false)
 const error = ref('')
 const formError = ref('')
 const dialog = ref(false)
 const editing = ref(false)
-const draft = reactive<VisitorDraft>({ path: '', device: '', enabled: true, listen: null, gateway_endpoint: null })
+const draft = reactive<VisitorDraft & { device: string }>({ device: '', enabled: true, listen: null, gateway_endpoint: null })
+const request = new AbortController()
 const defaults = { direct_timeout_ms: 3000, min_retry_interval_seconds: 15, max_retries_per_hour: 8 }
 const retry = ref<{ [Field in keyof XtcpRetry]: number | null }>({ ...defaults })
 const customRetry = ref(false)
-const isXtcp = computed(() => props.mappings.some(mapping => mapping.path === draft.path && mapping.kind === 'xtcp'))
+const isXtcp = computed(() => props.mapping.kind === 'xtcp')
+const isPrivate = computed(() => ['stcp', 'sudp', 'xtcp'].includes(props.mapping.kind))
 const retryFields = [
   { key: 'direct_timeout_ms', label: '单次直连超时（毫秒）', min: 100, max: 3000 },
   { key: 'min_retry_interval_seconds', label: '最短恢复探测间隔（秒）', min: 1, max: 3600 },
@@ -50,43 +54,45 @@ const fallbackInput = computed({
   get: () => draft.xtcp_fallback ?? undefined,
   set: (value: string | undefined) => { draft.xtcp_fallback = value ?? null },
 })
-const visitors = computed(() => props.devices.filter(device => device.role === 'visitor')
-  .map(device => ({ value: device.id, label: device.label })))
-const routes = computed(() => props.mappings.filter(mapping => mapping.port == null)
+const visitors = computed(() => {
+  const assigned = new Set(rows.value.map(row => row.device))
+  return props.devices
+    .filter(device => device.id !== props.mapping.provider && !assigned.has(device.id))
+    .map(device => ({ value: device.id, label: device.label }))
+})
+const fallbackRoutes = computed(() => props.mappings
+  .filter(mapping => mapping.kind === 'stcp' && mapping.enabled)
   .map(mapping => ({ value: mapping.path, label: `${mapping.label} · ${mapping.path}` })))
-const fallbackRoutes = computed(() => rows.value.filter(row =>
-  row.device === draft.device && row.kind === 'stcp' && row.enabled && row.mapping_enabled && row.listen,
-).map(row => ({ value: row.path, label: `${row.label} · ${row.path}` })))
 const names = computed(() => new Map(props.devices.map(device => [device.id, device.label])))
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => rows.value.filter(row =>
-  (!kind.value || row.kind === kind.value) && (!status.value || statusLabel(row) === status.value)
-  && matchesKeyword(filter.value, row.label, row.path, row.kind, names.value.get(row.device) ?? row.device,
+  (!status.value || statusLabel(row) === status.value)
+  && matchesKeyword(filter.value, names.value.get(row.device) ?? row.device,
     row.listen ?? '未配置', row.gateway_endpoint ?? '未配置', row.xtcp_fallback, statusLabel(row))),
-  () => [filter.value, kind.value, status.value, workspace.project])
+  () => [filter.value, status.value])
 
 async function reload() {
-  rows.value = await listVisitors()
+  rows.value = await listVisitors(props.mapping.path, request.signal)
 }
 
 async function run(action: () => Promise<void>, inForm = false) {
-  if (busy.value) return
+  if (busy.value || request.signal.aborted) return
   busy.value = true
   const target = inForm ? formError : error
   target.value = ''
   try {
     await action()
   } catch (reason) {
-    target.value = reason instanceof Error ? reason.message : '请求失败，请重试'
+    if (!request.signal.aborted) target.value = reason instanceof Error ? reason.message : '请求失败，请重试'
   } finally {
     busy.value = false
   }
 }
 
 function open(row?: VisitorAccess) {
-  if (!props.canConfigure) return
+  if (!props.canConfigure || busy.value) return
   editing.value = row !== undefined
   Object.assign(draft, {
-    path: row?.path ?? '', device: row?.device ?? '', enabled: row?.enabled ?? true,
+    device: row?.device ?? '', enabled: row?.enabled ?? true,
     listen: row?.listen ?? null, gateway_endpoint: row?.gateway_endpoint ?? null,
     xtcp_fallback: row?.xtcp_fallback ?? null,
   })
@@ -108,7 +114,7 @@ function validateGatewayEndpoint(endpoint: string) {
 function save() {
   if (!props.canConfigure) return
   return run(async () => {
-    if (!draft.path || !draft.device) throw new Error('请选择映射和访问设备')
+    if (!draft.device) throw new Error('请选择访问设备')
     const listen = draft.listen?.trim() || null
     const gateway_endpoint = draft.gateway_endpoint?.trim() || null
     if (Boolean(listen) !== Boolean(gateway_endpoint)) throw new Error('请同时填写访问端监听地址和网关业务入口')
@@ -124,7 +130,9 @@ function save() {
       xtcp_retry = retry.value as XtcpRetry
     }
     const xtcp_fallback = isXtcp.value && listen ? draft.xtcp_fallback ?? null : null
-    await saveVisitor({ ...draft, listen, gateway_endpoint, xtcp_retry, xtcp_fallback })
+    await saveVisitor(props.mapping.path, draft.device, {
+      enabled: draft.enabled, listen, gateway_endpoint, xtcp_retry, xtcp_fallback,
+    }, request.signal)
     dialog.value = false
     message.success('访问授权已保存')
     await reload()
@@ -132,17 +140,13 @@ function save() {
 }
 
 function revoke(row: VisitorAccess) {
-  if (!props.canConfigure) return
+  if (!props.canConfigure || busy.value) return
   Modal.confirm({
     title: `撤销「${names.value.get(row.device) ?? row.device}」的访问授权？`,
-    content: `该设备将无法连接 ${row.path}，已建立的会话也会结束。`,
+    content: `该设备将无法连接 ${props.mapping.path}，已建立的会话也会结束。`,
     okText: '撤销授权', okType: 'danger',
     onOk: () => run(async () => {
-      if (row.primary) await saveVisitor({
-        path: row.path, device: row.device, listen: row.listen, gateway_endpoint: row.gateway_endpoint, enabled: false,
-        xtcp_retry: row.xtcp_retry,
-      })
-      else await removeVisitor(row)
+      await removeVisitor(props.mapping.path, row.device, request.signal)
       await reload()
       message.success('访问授权已撤销')
     }),
@@ -150,61 +154,62 @@ function revoke(row: VisitorAccess) {
 }
 
 onMounted(() => run(reload))
+onBeforeUnmount(() => request.abort())
 </script>
 
 <template>
-  <section class="table-panel">
+  <section aria-label="访问授权">
     <div class="tools visitors-tools">
-      <a-input-search v-model:value="filter" aria-label="搜索访问者" placeholder="搜索映射、设备或监听地址" allow-clear />
-      <a-select v-model:value="kind" aria-label="按协议筛选访问授权" placeholder="全部协议" :options="kinds" allow-clear />
+      <a-input-search v-model:value="filter" aria-label="搜索访问授权" placeholder="搜索设备或监听地址" allow-clear />
       <a-select v-model:value="status" aria-label="按状态筛选访问授权" placeholder="全部状态" :options="statuses" allow-clear />
       <a-button :loading="busy" @click="run(reload)">刷新</a-button>
-      <a-button v-if="canConfigure" type="primary" :disabled="busy || !routes.length || !visitors.length" @click="open()">添加访问授权</a-button>
+      <a-button v-if="canConfigure" type="primary" :disabled="busy || !visitors.length" @click="open()">添加访问授权</a-button>
     </div>
     <a-alert v-if="error" :message="error" type="error" show-icon />
-    <business-table :data="visibleRows" :loading="busy" stripe empty-text="暂无访问授权" :first-row="((page) - 1) * (pageSize)">
-      <vxe-column title="映射" min-width="175" show-overflow>
+    <business-table :data="visibleRows" :loading="busy" stripe custom-selection empty-text="暂无访问授权" :first-row="(page - 1) * pageSize">
+      <vxe-column title="访问设备" :min-width="compact ? 126 : 150" :show-overflow="!compact">
         <template #default="{ row }">
-          {{ row.label }} <code>{{ row.path }}</code>
+          <div class="visitor-device-name">{{ names.get(row.device) ?? row.device }}</div>
+          <div v-if="compact" class="visitor-device-status">
+            <div>{{ statusLabel(row) }}</div>
+            <div>监听 {{ row.listen ?? '未配置' }}</div>
+            <div>网关 {{ row.gateway_endpoint ?? '未配置' }}</div>
+          </div>
           <div v-if="row.xtcp_fallback" class="retry-default">备用 <code>{{ row.xtcp_fallback }}</code></div>
         </template>
       </vxe-column>
-      <vxe-column title="协议" width="100">
-        <template #default="{ row }">{{ row.kind.toUpperCase() }}</template>
-      </vxe-column>
-      <vxe-column title="访问设备" min-width="150" show-overflow>
-        <template #default="{ row }">{{ names.get(row.device) ?? row.device }}</template>
-      </vxe-column>
-      <vxe-column title="本地监听" min-width="155">
+      <vxe-column v-if="!compact" title="本地监听" min-width="155">
         <template #default="{ row }">{{ row.listen ?? '未配置' }}</template>
       </vxe-column>
-      <vxe-column title="网关业务入口" min-width="175" show-overflow>
+      <vxe-column v-if="!compact" title="网关业务入口" min-width="175" show-overflow>
         <template #default="{ row }">{{ row.gateway_endpoint ?? '未配置' }}</template>
       </vxe-column>
-      <vxe-column title="状态" min-width="130">
+      <vxe-column v-if="!compact" title="状态" min-width="130">
         <template #default="{ row }">
-          <a-tag :color="row.enabled && row.mapping_enabled ? 'green' : 'default'">
+          <a-tag :color="row.enabled ? 'green' : 'default'">
             {{ statusLabel(row) }}
           </a-tag>
         </template>
       </vxe-column>
-      <vxe-column title="操作" min-width="200">
+      <vxe-column v-if="canConfigure || canReadHistory" title="操作" :min-width="compact ? 96 : 200">
         <template #default="{ row }">
-          <a-button v-if="canConfigure" type="link" :disabled="busy" @click="open(row)">编辑</a-button>
-          <a-button v-if="canConfigure && (row.enabled || !row.primary)" type="link" danger :disabled="busy" @click="revoke(row)">撤销</a-button>
-          <a-button v-if="workspace.can('page.configurationHistory')" type="link" @click="emit('history', { kind: 'visitor', resource: row.path, device: row.device })">配置履历</a-button>
+          <div class="visitor-row-actions" :class="{ 'visitor-row-actions-compact': compact }">
+            <a-button v-if="canConfigure" type="link" :disabled="busy" @click="open(row)">编辑</a-button>
+            <a-button v-if="canConfigure" type="link" danger :disabled="busy" @click="revoke(row)">撤销</a-button>
+            <a-button v-if="canReadHistory" type="link" @click="emit('history', { kind: 'visitor', resource: mapping.path, device: row.device })">配置履历</a-button>
+          </div>
         </template>
       </vxe-column>
     </business-table>
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
-    <a-modal v-if="canConfigure" v-model:open="dialog" :title="editing ? '编辑访问授权' : '添加访问授权'" :confirm-loading="busy" ok-text="保存访问配置" @ok="save">
+    <a-modal v-if="canConfigure" v-model:open="dialog" :title="editing ? '编辑访问授权' : '添加访问授权'"
+      :keyboard="!busy" :closable="!busy" :mask-closable="false" :confirm-loading="busy"
+      :cancel-button-props="{ disabled: busy }" ok-text="保存访问配置" @ok="save">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" :model="draft" @finish="save">
-        <a-form-item label="映射" name="path" required>
-          <a-select v-model:value="draft.path" :options="routes" :disabled="editing" placeholder="选择映射" />
-        </a-form-item>
-        <a-form-item label="访问设备" name="device" required>
-          <a-select v-model:value="draft.device" :options="visitors" :disabled="editing" placeholder="选择访问设备" />
+        <a-form-item label="访问设备" name="device" html-for="visitor-device" required>
+          <a-input v-if="editing" id="visitor-device" :value="names.get(draft.device) ?? draft.device" readonly />
+          <a-select v-else id="visitor-device" v-model:value="draft.device" :options="visitors" show-search option-filter-prop="label" placeholder="选择访问设备" />
         </a-form-item>
         <a-form-item label="访问端监听地址" name="listen" html-for="visitor-listen" extra="填写访问设备上的回环地址和端口。">
           <a-input id="visitor-listen" v-model:value="listenInput" placeholder="127.0.0.1:18080" />
@@ -230,7 +235,8 @@ onMounted(() => run(reload))
         </template>
       </a-form>
     </a-modal>
-    <PrivateGrants :can-configure="canConfigure" :devices="devices" :mappings="mappings" />
+    <PrivateGrants v-if="isPrivate" :can-configure="canConfigureTemporary"
+      :devices="devices" :mapping="mapping" />
   </section>
 </template>
 
@@ -238,4 +244,9 @@ onMounted(() => run(reload))
 .visitors-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 0.625rem; }
 .visitors-tools :deep(.ant-input-search) { width: min(100%, 20rem); }
 .retry-default { margin: 4px 0 0; color: var(--console-muted); }
+.visitor-device-name { overflow-wrap: anywhere; }
+.visitor-device-status { color: var(--console-muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.visitor-row-actions { display: flex; flex-wrap: wrap; gap: 2px; }
+.visitor-row-actions-compact { align-items: flex-start; flex-direction: column; }
+.visitor-row-actions-compact :deep(.ant-btn) { padding-inline: 4px; }
 </style>

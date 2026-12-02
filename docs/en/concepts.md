@@ -10,6 +10,6 @@
 | Mapping | Defines the entry point, provider, and target. Public mappings use gateway ingress. Private mappings are available to authorized devices. |
 | Project | Groups devices, mappings, and access permissions in the console. |
 
-A client device can act as a provider or visitor according to its mappings and permissions. Devices connect using operational certificates trusted by the gateway. Clients use a device key to request an operational certificate. On a new machine, the same device key and server CA preserve the device identity.
+A client device can provide a service through one mapping and access another device's service through a different mapping. For visitor mappings, grant access per device in the mapping details. Each authorized device opens its own local listener. Devices connect using operational certificates trusted by the gateway. Clients use a device key to request an operational certificate. On a new machine, the same device key and server CA preserve the device identity.
 
 [Setup](setup.md) · [Examples](examples.md)

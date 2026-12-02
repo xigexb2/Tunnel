@@ -1,4 +1,4 @@
-//! 通过正式控制入口按设备角色核对并提交已授权的补报。
+//! 通过正式控制入口按访问会话核对并提交已授权的补报。
 
 use anyhow::{Result, bail, ensure};
 use tokio::time::timeout;
@@ -22,7 +22,7 @@ pub(crate) async fn submit(
             bytes_up,
             bytes_down,
             checkpoint,
-        } if device.role == "visitor" => (
+        } => (
             access_id,
             sampled_at_ms,
             bytes_up,
@@ -35,14 +35,14 @@ pub(crate) async fn submit(
             bytes_up,
             bytes_down,
             final_sample,
-        } if device.role == "provider" => (
+        } => (
             access_id,
             sampled_at_ms,
             bytes_up,
             bytes_down,
             Sample::Provider(final_sample),
         ),
-        _ => bail!("当前设备角色不允许提交该直连补报样本"),
+        _ => bail!("直连流量补报请求类型无效"),
     };
     ensure!(
         expires > tunnel_pki::now(),

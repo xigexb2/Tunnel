@@ -30,7 +30,7 @@ function featureName(key: string) {
         </a-space>
         <span v-else>暂无控制连接上报</span>
       </a-descriptions-item>
-      <a-descriptions-item v-if="device.role === 'provider'" label="工作中继">
+      <a-descriptions-item label="工作中继">
         {{ device.relay_protocols?.map(protocol => relayLabels[protocol]).join('、') || '—' }}
         <div v-if="device.default_relay_protocol">默认 {{ relayLabels[device.default_relay_protocol] }}</div>
       </a-descriptions-item>

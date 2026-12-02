@@ -28,7 +28,7 @@ export function useConsoleWorkspace() {
     username: '', password: '', role: 'operator',
   })
   const createdClient = ref<Pick<Client, 'id' | 'label'>>()
-  const newDevice = reactive<{ label: string; role: Client['role'] }>({ label: '', role: 'provider' })
+  const newDevice = reactive({ label: '' })
   const change = reactive({ current: '', password: '' })
   const isAdmin = computed(() => !state.project && state.account?.role === 'admin')
   const canMaintain = computed(() => !state.project && canMaintainPlatform(state.account?.role))
@@ -42,7 +42,7 @@ export function useConsoleWorkspace() {
   const titles = {
     overview: '运行概览', monitoring: '运维监控',
     mappings: '穿透映射', clients: '客户端列表', accounts: '账号与权限',
-    visitors: '访问者', diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
+    diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
     protocols: '协议目录',
     public: '域名与证书',
     traffic: '历史流量', audit: '审计记录', configurationHistory: '配置履历', jobs: '任务调度',
@@ -56,17 +56,21 @@ export function useConsoleWorkspace() {
   const mappingTargetIdleMs = ref<number | undefined>(30000)
   const mappingTargetAdapter = ref(defaultAdapter())
   const mappingProvider = computed(() => state.devices.find(device => device.id === mapping.provider))
-  const ingress = ref<'wss' | 'native'>('wss')
+  const ingress = ref<'visitor' | 'native'>('native')
   const udpMode = ref<'session' | 'request'>('session')
   const udpPolicy = reactive({ responses: 1, timeout_ms: 3000 })
   const mappingDetailPath = ref<string>()
+  const mappingDetailTab = ref<'overview' | 'access'>('overview')
   const mappingVersionsPath = ref<string>()
   const disablingMappingPath = ref<string>()
   const versionMapping = computed(() => state.mappings.find(row => row.path === mappingVersionsPath.value))
   const disablingMapping = computed(() => state.mappings.find(row => row.path === disablingMappingPath.value))
   const mappingDetail = computed({
     get: () => state.mappings.find(row => row.path === mappingDetailPath.value),
-    set: (row: Mapping | undefined) => { mappingDetailPath.value = row?.path },
+    set: (row: Mapping | undefined) => {
+      mappingDetailTab.value = 'overview'
+      mappingDetailPath.value = row?.path
+    },
   })
   watch([panel, () => state.account?.username, () => state.project], () => {
     dialog.value = null
@@ -79,10 +83,6 @@ export function useConsoleWorkspace() {
     ? state.status.route_metrics?.[mappingDetail.value.path]
     : undefined)
   const native = computed(() => state.status.native)
-  const ingressOptions = computed(() => [
-    { label: 'WSS 路径', value: 'wss' },
-    { label: '原生端口', value: 'native', disabled: !native.value },
-  ])
   const portHint = computed(() => native.value
     ? `监听 ${native.value.address}，可用端口 ${native.value.ports.map(([first, last]) => first === last ? first : `${first}–${last}`).join('、')}`
     : '服务端未开启原生端口入口')
@@ -120,10 +120,7 @@ export function useConsoleWorkspace() {
     return available.map(value => ({ label: value.toUpperCase(), value,
       disabled: editingMapping.value && value !== mapping.kind && (isPrivate(value) || isPrivate(mapping.kind)) }))
   })
-  function selectIngress(value: 'wss' | 'native') {
-    if (value === 'native' && isPrivate(mapping.kind)) mapping.kind = 'tcp'
-  }
-  const options = (role: Client['role']) => state.devices.filter(device => device.role === role).map(device => ({ value: device.id, label: device.label }))
+  const clientOptions = computed(() => state.devices.map(device => ({ value: device.id, label: device.label })))
   const label = (id: string) => state.devices.find(device => device.id === id)?.label ?? id
   let pendingRefresh: Promise<void> | undefined
 
@@ -247,9 +244,6 @@ export function useConsoleWorkspace() {
             }
             payload.udp_policy = { ...udpPolicy }
           }
-        } else {
-          if (!mapping.visitor) throw new Error('请选择访问端')
-          payload.visitor = mapping.visitor
         }
         if (editingMapping.value && payload.enabled && editingRevision.value !== undefined) {
           const saved = await api<MappingConfigVersion>('/mapping-changes', 'POST', {
@@ -265,6 +259,10 @@ export function useConsoleWorkspace() {
           message.success('映射已更新')
         } else {
           const saved = await api<MappingConfigVersion>('/mappings', 'POST', payload)
+          if (ingress.value === 'visitor') {
+            mappingDetailTab.value = 'access'
+            mappingDetailPath.value = payload.path
+          }
           if (saved.config_state === 'pending' || saved.config_state === 'committed') {
             mappingDetailPath.value = payload.path
             message.info('已保存映射，正在等待客户端确认')
@@ -275,7 +273,7 @@ export function useConsoleWorkspace() {
       } else if (dialog.value === 'device') {
         const label = newDevice.label.trim()
         if (!label) throw new Error('请输入客户端名称')
-        const { id } = await api<{ id: string }>('/clients', 'POST', { label, role: newDevice.role })
+        const { id } = await api<{ id: string }>('/clients', 'POST', { label })
         if (state.can('clients.key')) createdClient.value = { id, label }
         newDevice.label = ''
         message.success('客户端已注册')
@@ -294,7 +292,7 @@ export function useConsoleWorkspace() {
     })
   }
 
-  function openMapping(row?: Mapping, mode: 'wss' | 'native' = 'native') {
+  function openMapping(row?: Mapping, mode: 'visitor' | 'native' = 'native') {
     if (!state.can(row ? 'mappings.edit' : 'mappings.create')) return
     error.value = ''
     editingMapping.value = row !== undefined
@@ -302,12 +300,12 @@ export function useConsoleWorkspace() {
     if (row?.path === mappingDetailPath.value) mappingDetailPath.value = undefined
     const draft: MappingDraftInput | undefined = row?.desired_mapping ?? row
     originalNativeMapping.value = row?.port == null ? undefined : row
-    ingress.value = draft ? (draft.port == null ? 'wss' : 'native') : mode
+    ingress.value = draft ? (draft.port == null ? 'visitor' : 'native') : mode
     udpMode.value = draft?.udp_policy ? 'request' : 'session'
     Object.assign(udpPolicy, draft?.udp_policy ?? { responses: 1, timeout_ms: 3000 })
     Object.assign(mapping, {
-      path: draft?.path ?? '', label: draft?.label ?? '', kind: draft?.kind ?? 'tcp',
-      provider: draft?.provider ?? '', visitor: draft?.visitor, port: draft?.port,
+      path: draft?.path ?? '', label: draft?.label ?? '', kind: draft?.kind ?? (mode === 'visitor' ? 'stcp' : 'tcp'),
+      provider: draft?.provider ?? '', port: draft?.port,
       proxy_protocol: draft?.proxy_protocol ?? null,
       relay_protocol: draft?.relay_protocol ?? undefined,
       relay_compression: draft?.relay_compression ?? undefined,
@@ -351,10 +349,10 @@ export function useConsoleWorkspace() {
     state, panel, visiblePanels, rotationDevice, dialog, canSubmitDialog, error, busy, loginForm, newAccount, ...loginCaptchaState,
     newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
     mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
-    ingress, udpMode, udpPolicy, mappingDetail, detailMetrics, native,
-    ingressOptions, portHint, publicPort, editingMapping, originalNativeMapping,
-    currentNativePort, isPrivate, kindOptions, selectIngress,
-    options, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
+    ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
+    portHint, publicPort, editingMapping, originalNativeMapping,
+    currentNativePort, isPrivate, kindOptions,
+    clientOptions, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
     openMapping, retryMapping, toggle,
     mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
   }

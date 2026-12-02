@@ -104,7 +104,6 @@ impl Database {
                 Ok(Client {
                     id: text(&row, "id")?,
                     label: text(&row, "label")?,
-                    role: text(&row, "role")?,
                     rotate: row.try_get("rotate")?,
                 })
             })

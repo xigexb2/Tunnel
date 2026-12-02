@@ -56,7 +56,7 @@ const states: Record<string, { label: string; color: string; next: string }> = {
   },
   visitor_required: {
     label: '缺少访问授权', color: 'orange',
-    next: '在访问者页为该映射启用对应访问端，并加载最新的客户端配置。',
+    next: '在映射详情的「访问授权」中启用对应设备，并检查客户端配置是否已生效。',
   },
   active: {
     label: '正在转发', color: 'green',

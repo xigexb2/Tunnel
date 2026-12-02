@@ -232,6 +232,10 @@ impl Database {
     ) -> Result<()> {
         let mut tx = self.begin_native_write().await?;
         let desired = &change.desired;
+        if desired.port.is_none() {
+            self.lock_visitor_mapping(&mut tx, &change.owner, &desired.path)
+                .await?;
+        }
         let statement = self.sql(
             "UPDATE mapping_config_changes SET phase='applied',applied_revision=desired_revision,detail=''
              WHERE owner=? AND path=? AND operation_id=? AND phase='committed'",
@@ -276,7 +280,7 @@ impl Database {
         Ok(())
     }
 
-    pub(super) async fn mapping_change_in(
+    pub(crate) async fn mapping_change_in(
         &self,
         tx: &mut NativeTransaction,
         owner: &str,

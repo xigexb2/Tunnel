@@ -60,9 +60,6 @@ pub(super) async fn authorize_visit(
     local_port: u16,
 ) -> Result<Result<VisitAuthorization, &'static str>> {
     const DENIED: &str = "映射不存在、已停用或未授权";
-    if device.role != "visitor" {
-        return Ok(Err(DENIED));
-    }
     let Some(managed_life) = state
         .managed_visit(&device.id, certificate, path, request.kind, request.grant)
         .await

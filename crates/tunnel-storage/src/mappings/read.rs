@@ -12,9 +12,8 @@ mod row;
 use row::{BackendRow, NativeMapping, VisitorMapping};
 
 const MAPPING_FILTER: &str = " WHERE r.owner=? AND r.path=?";
-const PROVIDER_FILTER: &str = "SELECT 1 FROM clients d JOIN client_owners o ON o.client_id=d.id
-    WHERE o.owner=? AND d.id=? AND d.role='provider'";
-const DEVICES: &str = "SELECT d.id,d.label,d.role,
+const CLIENT_FILTER: &str = "SELECT 1 FROM client_owners WHERE owner=? AND client_id=?";
+const DEVICES: &str = "SELECT d.id,d.label,
     COALESCE(NULLIF(d.rotate,0),(SELECT r.updated_at FROM device_rotation_operations r
         WHERE r.device=d.id AND r.status IN ('waiting_client','verifying','needs_attention') LIMIT 1),0) AS rotate
     FROM clients d JOIN client_owners o ON o.client_id=d.id WHERE o.owner=?";
@@ -26,13 +25,12 @@ const VISITOR_MAPPING: &str =
     LEFT JOIN account_route_relay_protocols t ON t.owner=r.owner AND t.path=r.path
     LEFT JOIN account_route_relay_compression c ON c.owner=r.owner AND c.path=r.path
     LEFT JOIN mapping_config_changes m ON m.owner=r.owner AND m.path=r.path
-    LEFT JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=o.client_id
+    JOIN visitor_access a ON a.owner=r.owner AND a.path=r.path AND a.visitor=o.client_id
     LEFT JOIN private_access_grants g ON g.owner=r.owner AND g.path=r.path AND g.visitor=o.client_id
         AND r.kind IN ('stcp','sudp','xtcp')
     WHERE o.client_id=? AND r.path=? AND r.kind=? AND r.enabled=1
-        AND COALESCE(a.enabled,1)=1 AND (
-            (g.visitor IS NULL AND (r.visitor=o.client_id OR a.additional=1)) OR
-            (g.revoked=0 AND g.starts_at<=? AND g.expires_at>?))";
+        AND r.provider<>o.client_id AND a.enabled=1
+        AND (g.visitor IS NULL OR (g.revoked=0 AND g.starts_at<=? AND g.expires_at>?))";
 
 impl Database {
     pub(super) async fn native_mapping_in(
@@ -199,12 +197,12 @@ impl Database {
         Ok(row.map(|VisitorMapping(mapping, owner, expiry)| (mapping, owner, expiry)))
     }
 
-    pub async fn owns_provider(&self, owner: &str, provider: &str) -> Result<bool> {
-        let statement = self.sql(PROVIDER_FILTER);
+    pub async fn owns_client(&self, owner: &str, client: &str) -> Result<bool> {
+        let statement = self.sql(CLIENT_FILTER);
         Ok(native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
-                .bind(provider)
+                .bind(client)
                 .fetch_optional(pool)
                 .await?
                 .is_some()

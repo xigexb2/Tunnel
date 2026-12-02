@@ -169,7 +169,7 @@ impl Database {
             "INSERT INTO native_route_backends(owner,path,member_order,provider,target) \
              SELECT r.owner,r.path,?,d.id,? FROM native_routes r \
              JOIN client_owners o ON o.owner=r.owner AND o.client_id=? \
-             JOIN clients d ON d.id=o.client_id AND d.role='provider' \
+             JOIN clients d ON d.id=o.client_id \
              WHERE r.owner=? AND r.path=? AND r.kind=?",
         );
         let mut tx = self.begin_native_write().await?;

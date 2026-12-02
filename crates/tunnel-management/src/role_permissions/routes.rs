@@ -13,7 +13,6 @@ pub(super) const DEVICES: &[&str] = &[
     "page.clients",
     "page.mappings",
     "page.public",
-    "page.visitors",
     "page.rotation",
     "page.diagnostics",
     "page.traffic",
@@ -24,7 +23,6 @@ pub(super) const MAPPINGS: &[&str] = &[
     "page.overview",
     "page.mappings",
     "page.public",
-    "page.visitors",
     "page.security",
     "page.diagnostics",
     "page.traffic",
@@ -114,9 +112,9 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
             Any(&["page.mappings", "page.configurationHistory"])
         }
         "mapping-rollbacks/{*path}" => Any(&["mappings.rollback"]),
-        "private-access/grants" if read => Any(&["page.mappings", "page.visitors"]),
+        "private-access/grants" if read => Any(&["page.mappings"]),
         "private-access/grants" | "private-access/grants/revoke" | "private-access/rotate" => {
-            Any(&["mappings.configure", "visitors.manage"])
+            Any(&["mappings.configure", "mappings.configureVisitors"])
         }
         "mapping-bandwidth/{*path}"
         | "mapping-quotas/{*path}"
@@ -128,8 +126,8 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "mapping-bandwidth/{*path}"
         | "mapping-quotas/{*path}"
         | "native-route-backends/{*path}" => Any(&["mappings.configure"]),
-        "visitors" if read => Any(&["page.visitors"]),
-        "visitors" => Any(&["visitors.manage"]),
+        "mapping-visitors/{path}" if read => Any(&["page.mappings"]),
+        "mapping-visitors/{path}/{device}" => Any(&["mappings.configureVisitors"]),
         "proxy-diagnostics" => Any(&["page.diagnostics"]),
         "proxy-diagnostics/link" if read => Any(&["page.diagnostics"]),
         "proxy-diagnostics/link" => Any(&["diagnostics.run"]),

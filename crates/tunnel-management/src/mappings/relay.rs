@@ -49,7 +49,7 @@ pub(crate) async fn validate<'a>(
     }
     let mut ids = Vec::new();
     for id in providers {
-        if !state.db.owns_provider(owner, id).await.map_err(failure)? {
+        if !state.db.owns_client(owner, id).await.map_err(failure)? {
             return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号的提供端"));
         }
         ids.push(id);

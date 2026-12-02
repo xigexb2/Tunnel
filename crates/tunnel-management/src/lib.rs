@@ -79,7 +79,6 @@ const CONSOLE_PATHS: &[&str] = &[
     "/console/monitoring",
     "/console/mappings",
     "/console/public",
-    "/console/visitors",
     "/console/clients",
     "/console/rotation",
     "/console/ports",

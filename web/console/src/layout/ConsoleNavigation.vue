@@ -10,7 +10,7 @@ const groups = [
     ['overview', '运行概览', 'overview'], ['monitoring', '运维监控', 'activity'], ['diagnostics', '代理诊断', 'activity'], ['traffic', '历史流量', 'traffic'],
   ] },
   { title: '客户端', icon: 'devices', items: [
-    ['clients', '列表', 'devices'], ['visitors', '访问者', 'visitors'],
+    ['clients', '列表', 'devices'],
   ] },
   { title: '系统', icon: 'system', items: [
     ['audit', '审计记录', 'audit'], ['configurationHistory', '配置履历', 'history'],

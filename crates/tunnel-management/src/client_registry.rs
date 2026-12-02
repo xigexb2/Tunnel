@@ -25,7 +25,6 @@ const BATCH_SIZE: usize = 256;
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Filters {
     keyword: String,
-    role: Option<String>,
     status: Option<String>,
     page: Option<u32>,
     page_size: Option<u32>,
@@ -43,10 +42,6 @@ pub(crate) async fn list(
     if page == 0
         || !(1..=MAX_PAGE_SIZE).contains(&page_size)
         || keyword.chars().count() > 128
-        || filters
-            .role
-            .as_deref()
-            .is_some_and(|role| !matches!(role, "provider" | "visitor"))
         || filters
             .status
             .as_deref()
@@ -71,13 +66,7 @@ pub(crate) async fn list(
         cursor = (last.label.clone(), last.id.clone());
         for client in batch {
             let online = presence.contains(client.id.as_str());
-            if matches(
-                &client,
-                online,
-                &keyword,
-                filters.role.as_deref(),
-                filters.status.as_deref(),
-            ) {
+            if matches(&client, online, &keyword, filters.status.as_deref()) {
                 if total >= skip && selected.len() < page_size as usize {
                     selected.push((client, online));
                 }
@@ -103,15 +92,8 @@ async fn presence(state: &State) -> HashSet<String> {
     state.controls.lock().await.keys().cloned().collect()
 }
 
-fn matches(
-    client: &Client,
-    online: bool,
-    keyword: &str,
-    role: Option<&str>,
-    status: Option<&str>,
-) -> bool {
-    role.is_none_or(|role| client.role == role)
-        && status.is_none_or(|status| online == (status == "online"))
+fn matches(client: &Client, online: bool, keyword: &str, status: Option<&str>) -> bool {
+    status.is_none_or(|status| online == (status == "online"))
         && (keyword.is_empty()
             || client.id.to_lowercase().contains(keyword)
             || client.label.to_lowercase().contains(keyword))
@@ -136,7 +118,6 @@ fn describe(client: &Client, online: bool, active: Option<&Control>, state: &Sta
     json!({
         "id": client.id,
         "label": client.label,
-        "role": client.role,
         "rotate": client.rotate != 0,
         "online": online,
         "certificate": active.map(|control| &control.certificate),

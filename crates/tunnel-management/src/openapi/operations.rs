@@ -15,12 +15,21 @@ pub(super) fn register(document: &mut Value) {
     );
     let updated = object(&["updated"], json!({"updated":{"type":"boolean"}}));
     let paths = &mut document["paths"];
-    paths["/visitors"] = json!({
-        "get":Access::Read.operation("listVisitors","读取当前空间的访问者授权和监听",&[],None,array("VisitorAccess")),
-        "put":Access::Write.operation("saveVisitor","保存访问者授权、监听及 XTCP 策略",&[],Some(reference("VisitorInput")),json!({
+    let grant_path = parameter(
+        "path",
+        "path",
+        true,
+        json!({"type":"string","description":"将含首个斜杠的完整映射路径编码为一个 URL 路径段"}),
+    );
+    paths["/mapping-visitors/{path}"] = json!({
+        "get":Access::Read.operation("listMappingVisitors","读取指定映射的访问者授权和监听",std::slice::from_ref(&grant_path),None,array("VisitorAccess"))
+    });
+    let grant_target = [grant_path, parameter("device", "path", true, uuid_schema())];
+    paths["/mapping-visitors/{path}/{device}"] = json!({
+        "put":Access::Write.operation("saveMappingVisitor","保存映射中的访问者授权、监听及 XTCP 策略",&grant_target,Some(reference("VisitorInput")),json!({
             "allOf":[reference("VisitorChange"),object(&["enabled"],json!({"enabled":{"type":"boolean"}}))]
         })),
-        "delete":Access::Write.operation("removeVisitor","撤销访问者授权并断开存量连接",&[],Some(reference("VisitorTarget")),json!({
+        "delete":Access::Write.operation("removeMappingVisitor","撤销指定设备授权并断开存量连接",&grant_target,None,json!({
             "allOf":[reference("VisitorChange"),object(&["deleted"],json!({"deleted":{"type":"boolean"}}))]
         }))
     });
@@ -116,15 +125,18 @@ fn schemas(schemas: &mut Value) {
             "max_retries_per_hour":{"type":"integer","minimum":1,"maximum":60}
         }),
     );
-    schemas["VisitorInput"] = json!({"allOf":[reference("VisitorTarget"),object(&["enabled"],json!({
-        "enabled":{"type":"boolean"},"listen":{"type":["string","null"],"description":"非零回环端口的套接字地址"},
-        "gateway_endpoint":{"type":["string","null"],"description":"与 listen 同时填写或同时留空"},
-        "xtcp_retry":{"anyOf":[reference("XtcpRetryPolicy"),{"type":"null"}]},
-        "xtcp_fallback":{"type":["string","null"],"description":"该设备已有托管访问授权的 STCP 备用路径"}
-    }))]});
-    schemas["VisitorAccess"] = json!({"allOf":[reference("VisitorInput"),object(
-        &["label","kind","primary","mapping_enabled","listen","gateway_endpoint","xtcp_retry","xtcp_fallback"],json!({
-            "label":{"type":"string"},"kind":{"type":"string"},"primary":{"type":"boolean"},"mapping_enabled":{"type":"boolean"}
+    schemas["VisitorInput"] = object(
+        &["enabled"],
+        json!({
+            "enabled":{"type":"boolean"},"listen":{"type":["string","null"],"description":"非零回环端口的套接字地址"},
+            "gateway_endpoint":{"type":["string","null"],"description":"与 listen 同时填写或同时留空"},
+            "xtcp_retry":{"anyOf":[reference("XtcpRetryPolicy"),{"type":"null"}]},
+            "xtcp_fallback":{"type":["string","null"],"description":"该设备已有托管访问授权的 STCP 备用路径"}
+        }),
+    );
+    schemas["VisitorAccess"] = json!({"allOf":[reference("VisitorTarget"),reference("VisitorInput"),object(
+        &["label","kind","mapping_enabled","listen","gateway_endpoint","xtcp_retry","xtcp_fallback"],json!({
+            "label":{"type":"string"},"kind":{"type":"string"},"mapping_enabled":{"type":"boolean"}
         })
     )]});
     schemas["VisitorChange"] = object(

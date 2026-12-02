@@ -48,7 +48,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => (selec
   .filter(row => (!online.value || row.online === (online.value === 'online')) && matchesKeyword(keyword.value,
     row.provider, deviceLabels.value.get(row.provider), row.target, row.online ? '在线' : '离线', row.primary ? '主目标' : '后端',
     row.health?.status, row.health ? statusLabels[row.health.status] : undefined)), () => [keyword.value, online.value])
-const providerOptions = computed(() => props.devices.filter(device => device.role === 'provider').map(device => ({
+const providerOptions = computed(() => props.devices.map(device => ({
   value: device.id, label: `${device.label}（${device.online ? '在线' : '离线'}）`,
 })))
 const changed = computed(() => {

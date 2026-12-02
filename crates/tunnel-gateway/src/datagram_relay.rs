@@ -199,8 +199,7 @@ async fn quic_connection(
         .map_err(|_| anyhow::anyhow!("QUIC 提供端证书类型无效"))?;
     let fingerprint = pki::fingerprint(certificates.first().context("QUIC 证书链为空")?.as_ref());
     let device_use = super::device_stream::certificate_use(&state, &fingerprint).await?;
-    let (device, device_expires) = store::authorize(&state.db, &fingerprint).await?;
-    ensure!(device.role == "provider", "设备不能建立 QUIC 工作中继");
+    let (_, device_expires) = store::authorize(&state.db, &fingerprint).await?;
     let expires = expires.min(device_expires);
     let remaining = u64::try_from(expires.saturating_sub(pki::now())).unwrap_or(0);
     let deadline = sleep(Duration::from_secs(remaining));

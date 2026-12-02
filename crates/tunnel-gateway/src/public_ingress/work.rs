@@ -181,7 +181,6 @@ pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, &str))
         label: route.config.label.clone(),
         kind: Kind::Tcp.name().into(),
         provider: provider.to_owned(),
-        visitor: None,
         port: None,
         udp_policy: None,
         proxy_protocol: None,

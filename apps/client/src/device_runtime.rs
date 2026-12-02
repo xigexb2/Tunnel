@@ -165,7 +165,7 @@ struct Prepared {
 }
 
 async fn prepare(config: &ExtensionConfig, control: &Config) -> Result<Prepared> {
-    config.profile.validate(&config.role)?;
+    config.profile.validate()?;
     let mut profile = config.profile.clone();
     let root = tokio::fs::canonicalize(&control.directory).await?;
     let assets = root.join("plugin-assets");

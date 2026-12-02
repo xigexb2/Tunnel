@@ -311,7 +311,6 @@ fn authorize(
             .is_some_and(|host| !host.accepts(request.uri(), request.headers()))
         || origin.outer_path.is_some_and(|outer| outer != path)
         || !Role::Visit.allows(path)
-        || device.role != "visitor"
         || !origin.token.authorizes(request.headers())
         || origin.device_use.is_revoked()
     {

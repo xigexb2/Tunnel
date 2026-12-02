@@ -85,7 +85,7 @@ impl CandidatePolicy {
         };
         if report.reflexive.is_some() || report.assisted.is_some() {
             tracing::debug!(
-                device_role = %peer.device.role,
+                device = %peer.device.id,
                 stun_reported = report.reflexive.is_some(),
                 assisted_reported = report.assisted.is_some(),
                 stun_accepted = accepted.reflexive.is_some(),

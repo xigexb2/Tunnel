@@ -84,10 +84,6 @@ pub(super) async fn serve(
     token: &TransportTokenGate,
     session: WorkSession,
 ) -> Result<()> {
-    ensure!(
-        session.identity.device.role == "provider",
-        "设备不能建立复用工作中继"
-    );
     ensure!(session.valid(token), "复用工作中继认证已失效");
     let _session_permit = SESSIONS.try_acquire().context("复用工作中继连接已满")?;
     let mut multiplexer = MultiplexServer::new(socket)?;

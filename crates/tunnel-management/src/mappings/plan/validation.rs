@@ -37,7 +37,7 @@ pub(super) async fn entry(
         errors.push(error.1);
     }
     let provider = db
-        .owns_provider(owner, &desired.provider)
+        .owns_client(owner, &desired.provider)
         .await
         .map_err(failure)?;
     let provider_revoked = provider
@@ -47,16 +47,6 @@ pub(super) async fn entry(
             .map_err(failure)?;
     if !provider || (desired.enabled && provider_revoked) {
         errors.push("请选择本账号未吊销的提供端");
-    }
-    let visitor = match &desired.visitor {
-        Some(visitor) => {
-            let owned = db.owns_visitor(owner, visitor).await.map_err(failure)?;
-            owned && (!desired.enabled || !db.device_revoked(visitor).await.map_err(failure)?)
-        }
-        None => desired.port.is_some(),
-    };
-    if !visitor {
-        errors.push("请选择本账号未吊销的访问设备");
     }
 
     let mut backends = Vec::new();
@@ -116,7 +106,6 @@ pub(super) async fn entry(
             !row.enabled
                 || row.port != desired.port
                 || row.kind != desired.kind
-                || row.visitor != desired.visitor
                 || row.provider != desired.provider
                 || row.target != desired.target
                 || row.target_settings() != desired.target_settings()
@@ -128,6 +117,12 @@ pub(super) async fn entry(
     } else {
         Vec::new()
     };
+    if grants
+        .iter()
+        .any(|(device, ..)| device == &desired.provider)
+    {
+        errors.push("请选择未获得本映射访问授权的提供端");
+    }
     let temporary =
         if shape_valid && tunnel_protocol::PrivateKind::from_name(&desired.kind).is_some() {
             db.private_grants(owner, path).await.map_err(failure)?
@@ -141,7 +136,6 @@ pub(super) async fn entry(
         available,
         provider,
         provider_revoked,
-        visitor,
         grants,
         temporary,
     ))

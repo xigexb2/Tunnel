@@ -220,7 +220,6 @@ async fn authenticate_socket(
     expires: i64,
     token: &TransportTokenGate,
 ) -> Result<Session> {
-    ensure!(device.role == "provider", "设备不能绑定工作连接");
     let hello: relay_auth::Hello = wire::receive(&mut socket).await?;
     let mut headers = HeaderMap::new();
     let mut authorization = HeaderValue::from_str(&hello.authorization)?;

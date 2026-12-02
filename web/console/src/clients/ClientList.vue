@@ -19,7 +19,6 @@ const checkedIds = ref(new Set<string>())
 type TableSelection = { getCheckboxRecords(): Client[]; clearCheckboxRow(): Promise<unknown> }
 let tableSelection: TableSelection | undefined
 const keyword = ref('')
-const role = ref('')
 const status = ref('')
 const page = ref(1)
 const pageSize = ref(10)
@@ -33,13 +32,10 @@ const current = computed(() => {
   const client = selected.value
   return client && (props.devices.find(row => row.id === client.id) ?? rows.value.find(row => row.id === client.id) ?? client)
 })
-const roleOptions = [
-  { label: '全部类型', value: '' }, { label: '提供端', value: 'provider' }, { label: '访问端', value: 'visitor' },
-]
 const statusOptions = [
   { label: '全部状态', value: '' }, { label: '在线', value: 'online' }, { label: '离线', value: 'offline' },
 ]
-const empty = computed(() => keyword.value || role.value || status.value ? '暂无匹配的客户端' : '注册第一个客户端后即可创建映射')
+const empty = computed(() => keyword.value || status.value ? '暂无匹配的客户端' : '注册第一个客户端后即可创建映射')
 
 function setPage(current: number, size: number) {
   page.value = pageSize.value === size ? current : 1
@@ -56,10 +52,10 @@ function clearChecked() {
   void tableSelection?.clearCheckboxRow()
 }
 
-watch([keyword, role, status, page, pageSize], clearChecked)
-watch([keyword, role, status], () => { page.value = 1 })
-const clientRevision = computed(() => JSON.stringify(props.devices.map(({ id, label, role, online }) => [id, label, role, online])))
-watch([keyword, role, status, page, pageSize, revision, clientRevision, () => state.project, () => state.account?.username], (_, previous, cleanup) => {
+watch([keyword, status, page, pageSize], clearChecked)
+watch([keyword, status], () => { page.value = 1 })
+const clientRevision = computed(() => JSON.stringify(props.devices.map(({ id, label, online }) => [id, label, online])))
+watch([keyword, status, page, pageSize, revision, clientRevision, () => state.project, () => state.account?.username], (_, previous, cleanup) => {
   const request = new AbortController()
   const filtersChanged = previous?.[0] !== keyword.value
   loading.value = true
@@ -67,7 +63,6 @@ watch([keyword, role, status, page, pageSize, revision, clientRevision, () => st
     try {
       const query = new URLSearchParams({ page: String(page.value), page_size: String(pageSize.value) })
       if (keyword.value.trim()) query.set('keyword', keyword.value.trim())
-      if (role.value) query.set('role', role.value)
       if (status.value) query.set('status', status.value)
       const result = await api<{ items: Client[]; total: number }>('/clients?' + query, 'GET', undefined, request.signal)
       if (request.signal.aborted) return
@@ -123,7 +118,6 @@ watch(canDelete, allowed => { if (!allowed) deletion.value = undefined })
   <section class="table-panel" aria-label="客户端列表">
     <div class="client-list-filters">
       <a-input-search v-model:value="keyword" aria-label="搜索客户端" placeholder="搜索名称、客户端 ID" allow-clear :maxlength="128" />
-      <a-select v-model:value="role" :options="roleOptions" aria-label="客户端类型" />
       <a-select v-model:value="status" :options="statusOptions" aria-label="客户端连接状态" />
       <a-button :loading="loading" @click="revision++">刷新</a-button>
       <div v-if="$slots.actions" class="client-list-actions"><slot name="actions" /></div>
@@ -145,7 +139,6 @@ watch(canDelete, allowed => { if (!allowed) deletion.value = undefined })
               @click="selected = row">{{ row.label }}</a-button>
             <span v-if="compact" class="client-cell-status">
               <a-tag :color="row.online ? 'success' : undefined">{{ row.online ? '在线' : '离线' }}</a-tag>
-              {{ row.role === 'provider' ? '提供端' : '访问端' }}
             </span>
           </div>
         </template>
@@ -154,9 +147,6 @@ watch(canDelete, allowed => { if (!allowed) deletion.value = undefined })
         <template #default="{ row }">
           <a-tag :color="row.online ? 'success' : undefined">{{ row.online ? '在线' : '离线' }}</a-tag>
         </template>
-      </vxe-column>
-      <vxe-column v-if="!compact" title="类型" width="92">
-        <template #default="{ row }">{{ row.role === 'provider' ? '提供端' : '访问端' }}</template>
       </vxe-column>
       <vxe-column v-if="!compact" field="id" title="客户端 ID" min-width="220" show-overflow />
       <vxe-column title="操作" :width="canDelete ? 116 : 70" fixed="right" align="center">

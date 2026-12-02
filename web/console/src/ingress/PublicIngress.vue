@@ -49,7 +49,7 @@ const mine = computed(() => {
   const owner = activeProject.value?.owner ?? props.account.username
   return domains.value.filter(item => item.owner === owner).map(item => item.host)
 })
-const canCreateRoute = computed(() => mine.value.length > 0 && props.devices.some(item => item.role === 'provider'))
+const canCreateRoute = computed(() => mine.value.length > 0 && props.devices.length > 0)
 const groupLabels = computed(() => new Map(groups.value.map(group => [
   group.id, group.enabled ? group.name : `${group.name}（已停用）`,
 ])))

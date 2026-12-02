@@ -59,8 +59,8 @@ async fn write(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    let role = require_owned(&state, &account.username, &id).await?;
-    input.profile.validate(&role).map_err(failure)?;
+    require_owned(&state, &account.username, &id).await?;
+    input.profile.validate().map_err(failure)?;
     let revision = input
         .expected_revision
         .parse::<i64>()
@@ -100,11 +100,9 @@ async fn write(
     }
 }
 
-async fn require_owned(state: &State, owner: &str, id: &str) -> Result<String, ApiError> {
-    state
-        .db
-        .extension_role(owner, id)
-        .await
-        .map_err(failure)?
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "设备不存在"))
+async fn require_owned(state: &State, owner: &str, id: &str) -> Result<(), ApiError> {
+    if !state.db.owns_client(owner, id).await.map_err(failure)? {
+        return Err(ApiError(StatusCode::NOT_FOUND, "设备不存在"));
+    }
+    Ok(())
 }

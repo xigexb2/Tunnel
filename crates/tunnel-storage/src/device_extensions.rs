@@ -9,7 +9,6 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use sqlx::Row;
 use tunnel_protocol::device_extensions::{MAX_CONFIG_BYTES, Profile};
 use uuid::Uuid;
 
@@ -36,8 +35,7 @@ pub enum ExtensionUpdate {
     Missing,
 }
 
-const ROLE: &str = "SELECT d.role FROM clients d JOIN client_owners o ON o.client_id=d.id
-                   WHERE o.owner=? AND d.id=?";
+const CLIENT: &str = "SELECT 1 FROM client_owners WHERE owner=? AND client_id=?";
 impl Database {
     pub async fn set_device_extensions(
         &self,
@@ -48,19 +46,18 @@ impl Database {
     ) -> Result<ExtensionUpdate> {
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, device).await?;
-        let role = native_transaction!(&mut tx, connection, {
-            let row = sqlx::query(sqlx::AssertSqlSafe(self.sql(ROLE)))
+        let owned = native_transaction!(&mut tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(CLIENT)))
                 .bind(owner)
                 .bind(device)
                 .fetch_optional(connection)
-                .await?;
-            row.map(|row| row.try_get_unchecked::<String, _>(0))
-                .transpose()?
+                .await?
+                .is_some()
         });
-        let Some(role) = role else {
+        if !owned {
             return Ok(ExtensionUpdate::Missing);
-        };
-        config.validate(&role)?;
+        }
+        config.validate()?;
         let json = serde_json::to_string(&config)?;
         ensure!(json.len() <= MAX_CONFIG_BYTES, "设备扩展超出上限");
         let stored: Option<(i64, i64, i64)> = native_transaction!(&mut tx, connection, {

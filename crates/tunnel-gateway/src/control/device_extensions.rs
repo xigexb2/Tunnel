@@ -79,7 +79,6 @@ impl<'a> RuntimeControl<'a> {
         let config = Config {
             session: self.wire_session,
             revision: extensions.revision,
-            role: self.device.role.clone(),
             lease_seconds: LEASE_SECONDS,
             visitor_grant: grant,
             visitor_routes: routes,

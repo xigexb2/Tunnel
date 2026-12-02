@@ -89,7 +89,7 @@ const problems = useListPage(() => mappingOverview.value.problems.filter(row => 
     ? row.enabled && row.port != null && row.listening !== true
     : row.config_state === problemStatus.value)
   return matchesState && matchesKeyword(problemKeyword.value, row.label, row.path, row.target, row.kind,
-    row.config_state, row.config_error, row.provider, row.visitor)
+    row.config_state, row.config_error, row.provider)
 }), () => [problemKeyword.value, problemStatus.value])
 const offline = computed(() => props.devices.filter(device => !device.online))
 const stale = computed(() => props.observedAt !== undefined && now.value - props.observedAt >= 12_000)

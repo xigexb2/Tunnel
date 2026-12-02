@@ -146,7 +146,7 @@ pub(super) async fn update_mapping(
     {
         return Err(not_found());
     }
-    // 普通目标更新保留旧会话。停用、变更授权设备或业务协议时立即撤销旧会话。
+    // 普通目标更新保留旧会话，停用或变更提供端及业务协议时立即撤销旧会话。
     if revokes_sessions(&previous, &row, change.has_backends()) {
         state.stop_route(owner, &row.path).await;
     }
@@ -206,7 +206,6 @@ fn validate_transition(previous: &Mapping, desired: &Mapping) -> Result<(), ApiE
 fn revokes_sessions(previous: &Mapping, row: &Mapping, grouped: bool) -> bool {
     !row.enabled
         || row.provider != previous.provider
-        || row.visitor != previous.visitor
         || row.kind != previous.kind
         || row.proxy_protocol != previous.proxy_protocol
         || row.target_settings() != previous.target_settings()
@@ -224,18 +223,10 @@ async fn prepare_registration_hook(
     }
     let provider_owned = state
         .db
-        .owns_provider(owner, &row.provider)
+        .owns_client(owner, &row.provider)
         .await
         .map_err(failure)?;
-    let visitor_owned = match &row.visitor {
-        Some(visitor) => state
-            .db
-            .owns_visitor(owner, visitor)
-            .await
-            .map_err(failure)?,
-        None => true,
-    };
-    if !(provider_owned && visitor_owned) {
+    if !provider_owned {
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号所属的设备"));
     }
     if let Some(label) = hooks

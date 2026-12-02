@@ -157,7 +157,6 @@ impl Database {
 pub struct Client {
     pub id: String,
     pub label: String,
-    pub role: String,
     pub rotate: i64,
 }
 
@@ -168,8 +167,6 @@ pub struct Mapping {
     pub label: String,
     pub kind: String,
     pub provider: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visitor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,7 +215,6 @@ impl PartialEq for Mapping {
             && self.label == other.label
             && self.kind == other.kind
             && self.provider == other.provider
-            && self.visitor == other.visitor
             && self.port == other.port
             && self.udp_policy == other.udp_policy
             && self.target_protocol == other.target_protocol
@@ -259,11 +255,9 @@ impl Database {
         row: &Mapping,
     ) -> Result<Option<String>> {
         let statement = self.sql(
-            "INSERT INTO account_routes(owner,path,label,kind,provider,visitor,target,enabled)
-             SELECT ?,?,?,?,?,?,?,? FROM clients d JOIN client_owners o ON o.client_id=d.id
-             WHERE d.id=? AND d.role='provider' AND o.owner=?
-             AND EXISTS(SELECT 1 FROM clients v JOIN client_owners vo ON vo.client_id=v.id
-                        WHERE v.id=? AND v.role='visitor' AND vo.owner=?)",
+            "INSERT INTO account_routes(owner,path,label,kind,provider,target,enabled)
+             SELECT ?,?,?,?,?,?,? FROM client_owners
+             WHERE client_id=? AND owner=?",
         );
         let result = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -272,18 +266,15 @@ impl Database {
                 .bind(&row.label)
                 .bind(&row.kind)
                 .bind(&row.provider)
-                .bind(&row.visitor)
                 .bind(&row.target)
                 .bind(i64::from(row.enabled))
                 .bind(&row.provider)
-                .bind(owner)
-                .bind(&row.visitor)
                 .bind(owner)
                 .execute(connection)
                 .await?
                 .rows_affected()
         });
-        ensure!(result == 1, "设备不存在或角色不匹配");
+        ensure!(result == 1, "提供端客户端不存在或不属于当前工作区");
         self.store_relay_protocol(tx, owner, row).await?;
         let secret = if protocol::PrivateKind::from_name(&row.kind).is_some() {
             Some(self.insert_private_access(tx, owner, &row.path).await?)
@@ -331,12 +322,9 @@ pub fn validate_mapping(row: &Mapping) -> Result<()> {
         "映射类型或名称无效"
     );
     ensure!(
-        match row.port {
-            Some(port) =>
-                port != 0 && row.visitor.is_none() && matches!(row.kind.as_str(), "tcp" | "udp"),
-            None => row.visitor.as_ref().is_some_and(|id| !id.is_empty()),
-        },
-        "原生端口映射需要端口，WSS 映射需要访问端"
+        row.port
+            .is_none_or(|port| port != 0 && matches!(row.kind.as_str(), "tcp" | "udp")),
+        "原生穿透仅支持非零端口的 TCP 或 UDP"
     );
     if let Some(policy) = row.udp_policy {
         ensure!(

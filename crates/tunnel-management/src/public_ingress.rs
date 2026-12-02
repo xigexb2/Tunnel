@@ -267,7 +267,7 @@ async fn register_route(
     for (provider, _) in config.members() {
         if !state
             .db
-            .owns_provider(owner, provider)
+            .owns_client(owner, provider)
             .await
             .map_err(failure)?
         {

@@ -137,12 +137,11 @@ pub fn openapi_document() -> Value {
             "/status":{"get":operation("gatewayStatus", "读取网关状态", &[&project], None, reference("Status"))},
             "/clients":{
                 "get":operation("listClients", "分页查询当前空间客户端", &[&project, &parameter("keyword", "query", false, json!({"type":"string","maxLength":128})),
-                    &parameter("role", "query", false, reference("ClientRole")),
                     &parameter("status", "query", false, json!({"enum":["online","offline"]})),
                     &parameter("page", "query", false, json!({"type":"integer","minimum":1,"default":1})),
                     &parameter("page_size", "query", false, json!({"type":"integer","minimum":1,"maximum":100,"default":10}))], None, reference("ClientPage")),
                 "post":Access::Write.operation("createClient", "为当前空间注册客户端并生成客户端 key", &[], Some(object(
-                    &["label","role"],json!({"label":{"type":"string"},"role":reference("ClientRole")}))),
+                    &["label"],json!({"label":{"type":"string"}}))),
                     object(&["id"],json!({"id":uuid_schema()})))
             },
             "/clients/options":{"get":operation("getClientOptions", "列出当前空间客户端选项", &[&project], None, array("Client"))},

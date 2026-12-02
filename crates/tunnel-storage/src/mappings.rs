@@ -36,7 +36,7 @@ impl Database {
         let statement = self.sql(
             "INSERT INTO native_routes(owner,path,label,kind,provider,target,enabled,port,udp_responses,udp_timeout_ms)
              SELECT ?,?,?,?,?,?,?,?,?,? FROM clients d JOIN client_owners o ON o.client_id=d.id
-             WHERE d.id=? AND d.role='provider' AND o.owner=?",
+             WHERE d.id=? AND o.owner=?",
         );
         let result = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -99,7 +99,7 @@ impl Database {
             "UPDATE native_routes SET label=?,kind=?,provider=?,target=?,enabled=?,port=?,udp_responses=?,udp_timeout_ms=?
              WHERE owner=? AND path=?
              AND EXISTS(SELECT 1 FROM clients d JOIN client_owners o ON o.client_id=d.id
-                        WHERE d.id=? AND d.role='provider' AND o.owner=?)",
+                        WHERE d.id=? AND o.owner=?)",
         );
         let result = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -125,7 +125,7 @@ impl Database {
                 .await?
                 .rows_affected()
         });
-        ensure!(result == 1, "映射已变化或设备归属和角色无效");
+        ensure!(result == 1, "映射已变化或提供端客户端不属于当前工作区");
         self.sync_native_port_claim(tx, owner, row).await?;
         native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
@@ -212,32 +212,28 @@ impl Database {
         owner: &str,
         row: &Mapping,
     ) -> Result<()> {
+        self.lock_visitor_mapping(tx, owner, &row.path).await?;
+        self.ensure_visitor_provider(tx, owner, row).await?;
         let result = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "UPDATE account_routes SET label=?,kind=?,provider=?,visitor=?,target=?,enabled=? \
+                "UPDATE account_routes SET label=?,kind=?,provider=?,target=?,enabled=? \
              WHERE owner=? AND path=? \
-             AND EXISTS(SELECT 1 FROM clients d JOIN client_owners o ON o.client_id=d.id \
-                        WHERE d.id=? AND d.role='provider' AND o.owner=?) \
-             AND EXISTS(SELECT 1 FROM clients d JOIN client_owners o ON o.client_id=d.id \
-                        WHERE d.id=? AND d.role='visitor' AND o.owner=?)",
+             AND EXISTS(SELECT 1 FROM client_owners WHERE client_id=? AND owner=?)",
             )))
             .bind(&row.label)
             .bind(&row.kind)
             .bind(&row.provider)
-            .bind(&row.visitor)
             .bind(&row.target)
             .bind(i64::from(row.enabled))
             .bind(owner)
             .bind(&row.path)
             .bind(&row.provider)
             .bind(owner)
-            .bind(&row.visitor)
-            .bind(owner)
             .execute(connection)
             .await?
             .rows_affected()
         });
-        ensure!(result == 1, "映射已变化或设备归属和角色无效");
+        ensure!(result == 1, "映射已变化或提供端客户端不属于当前工作区");
         self.store_relay_protocol(tx, owner, row).await?;
         Ok(())
     }

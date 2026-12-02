@@ -31,8 +31,8 @@ const INSERT_ACCESS: &str =
 const LEGACY_PASSWORD: &str = "SELECT password FROM admin WHERE id=1";
 const IMPORT_DEVICES: &str = "INSERT INTO client_owners(client_id,owner) SELECT id,'admin' FROM clients d \
     WHERE NOT EXISTS(SELECT 1 FROM client_owners o WHERE o.client_id=d.id)";
-const IMPORT_ROUTES: &str = "INSERT INTO account_routes(owner,path,label,kind,provider,visitor,target,enabled) \
-    SELECT 'admin',m.path,m.label,m.kind,m.provider,m.visitor,m.target,m.enabled FROM mappings m \
+const IMPORT_ROUTES: &str = "INSERT INTO account_routes(owner,path,label,kind,provider,target,enabled) \
+    SELECT 'admin',m.path,m.label,m.kind,m.provider,m.target,m.enabled FROM mappings m \
     WHERE NOT EXISTS(SELECT 1 FROM account_routes a WHERE a.owner='admin' AND a.path=m.path)";
 
 macro_rules! account_row {

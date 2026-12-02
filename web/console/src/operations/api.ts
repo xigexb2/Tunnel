@@ -7,20 +7,15 @@ export type XtcpRetry = {
 }
 
 export type VisitorAccess = {
-  path: string
-  label: string
-  kind: string
   device: string
   enabled: boolean
-  primary: boolean
-  mapping_enabled: boolean
   listen: string | null
   gateway_endpoint: string | null
   xtcp_retry?: XtcpRetry | null
   xtcp_fallback?: string | null
 }
 
-export type VisitorDraft = Pick<VisitorAccess, 'path' | 'device' | 'enabled' | 'listen' | 'gateway_endpoint' | 'xtcp_retry' | 'xtcp_fallback'>
+export type VisitorDraft = Pick<VisitorAccess, 'enabled' | 'listen' | 'gateway_endpoint' | 'xtcp_retry' | 'xtcp_fallback'>
 
 export type P2pProbeStage = 'request_missing' | 'challenge_unconfirmed' | 'confirmed'
 export type PortPublication = 'not_applicable' | 'publication_unknown' | 'host_network'
@@ -59,8 +54,12 @@ export type ProxyDiagnostic = {
   } | null
 }
 
-export const listVisitors = () => api<VisitorAccess[]>('/visitors')
-export const saveVisitor = (draft: VisitorDraft) => api<{ enabled: boolean }>('/visitors', 'PUT', draft)
-export const removeVisitor = (row: VisitorAccess) =>
-  api<{ deleted: boolean }>('/visitors', 'DELETE', { path: row.path, device: row.device })
+const mappingVisitors = (path: string) => `/mapping-visitors/${encodeURIComponent(path)}`
+
+export const listVisitors = (path: string, signal?: AbortSignal) =>
+  api<VisitorAccess[]>(mappingVisitors(path), 'GET', undefined, signal)
+export const saveVisitor = (path: string, device: string, draft: VisitorDraft, signal?: AbortSignal) =>
+  api<{ enabled: boolean }>(`${mappingVisitors(path)}/${encodeURIComponent(device)}`, 'PUT', draft, signal)
+export const removeVisitor = (path: string, device: string, signal?: AbortSignal) =>
+  api<{ deleted: boolean }>(`${mappingVisitors(path)}/${encodeURIComponent(device)}`, 'DELETE', undefined, signal)
 export const loadDiagnostics = () => api<ProxyDiagnostic[]>('/proxy-diagnostics')

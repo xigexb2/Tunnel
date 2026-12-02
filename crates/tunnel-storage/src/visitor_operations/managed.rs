@@ -37,7 +37,7 @@ impl Database {
              LEFT JOIN private_access_grants g ON g.owner=a.owner AND g.path=a.path \
                 AND g.visitor=a.visitor AND r.kind IN ('stcp','sudp','xtcp') \
              WHERE a.owner=? AND a.visitor=? AND a.enabled=1 AND (r.enabled=1 OR ?=1) AND a.listen_addr<>'' \
-               AND (a.additional=1 OR r.visitor=a.visitor) \
+               AND r.provider<>a.visitor \
                AND (g.visitor IS NULL OR (g.revoked=0 AND g.starts_at<=? AND g.expires_at>?)) \
              ORDER BY r.enabled DESC,a.path",
         );

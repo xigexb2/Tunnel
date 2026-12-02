@@ -53,13 +53,11 @@ impl Database {
         cipher: &DeviceKeyCipher,
         owner: &str,
         label: &str,
-        role: &str,
     ) -> Result<(String, String)> {
         ensure!(
             !label.trim().is_empty() && label.len() <= 120,
             "设备名称无效"
         );
-        ensure!(matches!(role, "provider" | "visitor"), "设备角色无效");
         let device = Uuid::new_v4().to_string();
         let key = generate_client_key()?;
         let sealed = cipher.seal(&device, &key)?;
@@ -67,11 +65,10 @@ impl Database {
         self.lock_device_owner(&mut tx, owner).await?;
         native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(
-                self.sql("INSERT INTO clients (id,label,role) VALUES(?,?,?)"),
+                self.sql("INSERT INTO clients (id,label) VALUES(?,?)"),
             ))
             .bind(&device)
             .bind(label)
-            .bind(role)
             .execute(&mut *connection)
             .await?;
             sqlx::query(sqlx::AssertSqlSafe(
@@ -160,7 +157,7 @@ async fn certificate_device(
     allow_candidate: bool,
 ) -> Result<Option<(Client, i64)>> {
     let statement = db.sql(concat!(
-        "SELECT d.id,d.label,d.role,d.rotate,c.expires FROM clients d JOIN certificates c ON c.device=d.id ",
+        "SELECT d.id,d.label,d.rotate,c.expires FROM clients d JOIN certificates c ON c.device=d.id ",
         "LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? ",
         "AND (i.fingerprint=c.fingerprint OR (?=1 AND EXISTS(SELECT 1 FROM device_rotation_operations o ",
         "WHERE o.device=d.id AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=COALESCE(i.generation,0) ",

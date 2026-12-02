@@ -24,7 +24,6 @@ use crate::{
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClientInput {
     label: String,
-    role: String,
 }
 
 pub(crate) async fn create(
@@ -37,7 +36,7 @@ pub(crate) async fn create(
     let owner = auth(&state, &headers, Permission::Configure).await?;
     let (id, _) = state
         .db
-        .create_client(&cipher, &owner.username, &input.label, &input.role)
+        .create_client(&cipher, &owner.username, &input.label)
         .await
         .map_err(failure)?;
     Ok(Json(json!({"id": id})))

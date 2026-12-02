@@ -11,6 +11,8 @@ To produce the binaries yourself, see [Build from source](build.md).
 
 ## Start the server for the first time
 
+When moving from a version that sets the provider or visitor role at enrollment, provision a fresh database and `data/` directory for the unified-client version. Enroll the clients and configure their mappings again.
+
 Set the gateway address and database configuration. Store the deployment's valid self-signed root certificate in `bootstrap-ca/root.pem` and its matching PKCS #8 private key in `bootstrap-ca/root.key`. Protect the key with permission mode `0600` on Linux. The root CA must allow at least one level of intermediate CAs. Point `managed_root_ca` to this directory. Set the `TUNNEL_ADMIN_PASSWORD` environment variable to a 12–256 byte initial password in the shell that starts the server or runs Compose. After the administrator account is initialized, subsequent starts can omit the variable.
 
 On first boot, the server initializes the schema and administrator account, issues the intermediate CA, and persists the public root certificate plus the intermediate CA certificate and key under `data/`. You can remove the root key mount after this. For MySQL or PostgreSQL, provision a dedicated database and an account with schema permissions before first boot.

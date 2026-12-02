@@ -323,7 +323,7 @@ async fn observe_provider(state: &State, mapping: &Mapping) -> anyhow::Result<Pr
         .db
         .authorized_client(&certificate)
         .await?
-        .filter(|(device, _)| device.id == mapping.provider && device.role == "provider")
+        .filter(|(device, _)| device.id == mapping.provider)
     else {
         return Ok(ProviderObservation::unavailable("certificate_unavailable"));
     };

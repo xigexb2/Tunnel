@@ -39,7 +39,6 @@ fn client_schemas(schemas: &mut Value) {
             "page_size":{"type":"integer","minimum":1,"maximum":100}
         }),
     );
-    schemas["ClientRole"] = json!({"type":"string","enum":["provider","visitor"]});
     schemas["ClientCapabilities"] = object(
         &["udp_session", "proxy_protocol", "p2p", "config_snapshot"],
         json!({
@@ -59,7 +58,6 @@ fn client_schemas(schemas: &mut Value) {
         &[
             "id",
             "label",
-            "role",
             "rotate",
             "online",
             "certificate",
@@ -72,7 +70,7 @@ fn client_schemas(schemas: &mut Value) {
             "default_relay_compression",
         ],
         json!({
-            "id":uuid_schema(),"label":{"type":"string"},"role":reference("ClientRole"),
+            "id":uuid_schema(),"label":{"type":"string"},
                 "rotate":{"type":"boolean"},"online":{"type":"boolean"},"certificate":nullable("string"),
                 "control_heartbeat_secs":nullable("integer"),
             "peer_generation":nullable("integer"),"profile":nullable_ref("ClientProfile"),
@@ -99,7 +97,7 @@ fn mapping_schemas(schemas: &mut Value) {
         &["path", "label", "kind", "provider", "target", "enabled"],
         json!({
             "path":{"type":"string"},"label":{"type":"string"},"kind":{"type":"string","enum":["tcp","udp","stcp","sudp","xtcp"]},
-            "provider":uuid_schema(),"visitor":uuid_schema(),"target":{"type":"string"},"enabled":{"type":"boolean"},"port":port(),
+            "provider":uuid_schema(),"target":{"type":"string"},"enabled":{"type":"boolean"},"port":port(),
             "udp_policy":object(&["responses","timeout_ms"], json!({
                 "responses":{"type":"integer","minimum":0,"maximum":1024},
                 "timeout_ms":{"type":"integer","minimum":0,"maximum":60000}

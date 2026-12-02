@@ -1,8 +1,8 @@
-//! 访问者授权与业务映射分开保存，默认访问者兼容既有配置。
+//! 以穿透映射和客户端为授权边界，持久化监听配置与生效回执。
 
 use crate::{
-    Database,
-    repository::{native_read, native_transaction},
+    Database, Mapping,
+    repository::{NativeTransaction, native_transaction},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ pub(crate) use fallback::SCHEMA as MANAGED_VISITOR_XTCP_FALLBACK_SCHEMA;
 pub(super) const VISITOR_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS visitor_access (
     owner VARCHAR(40) NOT NULL, path VARCHAR(128) NOT NULL, visitor VARCHAR(36) NOT NULL,
-    enabled BIGINT NOT NULL CHECK(enabled IN (0,1)), additional BIGINT NOT NULL CHECK(additional IN (0,1)),
+    enabled BIGINT NOT NULL CHECK(enabled IN (0,1)),
     listen_addr VARCHAR(80) NOT NULL DEFAULT '',
     PRIMARY KEY(owner,path,visitor),
     FOREIGN KEY(owner,path) REFERENCES account_routes(owner,path) ON DELETE CASCADE,
@@ -36,7 +36,6 @@ pub struct VisitorAccess {
     pub kind: String,
     pub device: String,
     pub enabled: bool,
-    pub primary: bool,
     pub mapping_enabled: bool,
     pub listen: Option<SocketAddr>,
     pub gateway_endpoint: Option<String>,
@@ -47,8 +46,6 @@ pub struct VisitorAccess {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisitorInput {
-    pub path: String,
-    pub device: String,
     pub enabled: bool,
     pub listen: Option<SocketAddr>,
     #[serde(default)]
@@ -59,8 +56,8 @@ pub struct VisitorInput {
 }
 
 impl VisitorInput {
-    pub fn validate(&self) -> Result<()> {
-        validate_path(&self.path)?;
+    pub fn validate(&self, path: &str) -> Result<()> {
+        validate_path(path)?;
         ensure!(
             self.listen
                 .is_none_or(|addr| addr.ip().is_loopback() && addr.port() != 0),
@@ -79,10 +76,10 @@ impl VisitorInput {
                 .is_none_or(|policy| self.listen.is_some() && policy.valid()),
             "XTCP 重试需要配置监听，且参数须在允许范围内"
         );
-        if let Some(path) = &self.xtcp_fallback {
-            validate_path(path)?;
+        if let Some(fallback) = &self.xtcp_fallback {
+            validate_path(fallback)?;
             ensure!(
-                self.listen.is_some() && path != &self.path,
+                self.listen.is_some() && fallback != path,
                 "XTCP 备用路径须使用另一个 STCP 映射"
             );
         }
@@ -91,34 +88,65 @@ impl VisitorInput {
 }
 
 impl Database {
-    /// 调用方串行化映射和授权更新。
+    /// 映射提供端变更与访问授权同时锁定映射行，避免两端身份在并发写入时冲突。
+    pub(crate) async fn lock_visitor_mapping(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        path: &str,
+    ) -> Result<()> {
+        native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "UPDATE account_routes SET enabled=enabled WHERE owner=? AND path=?",
+            )))
+            .bind(owner)
+            .bind(path)
+            .execute(connection)
+            .await?;
+        });
+        Ok(())
+    }
+
+    pub(crate) async fn ensure_visitor_provider(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        mapping: &Mapping,
+    ) -> Result<()> {
+        let conflict = native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "SELECT 1 FROM visitor_access WHERE owner=? AND path=? AND visitor=?",
+            )))
+            .bind(owner)
+            .bind(&mapping.path)
+            .bind(&mapping.provider)
+            .fetch_optional(connection)
+            .await?
+            .is_some()
+        });
+        ensure!(!conflict, "请选择其他提供端，或先移除该客户端的访问授权");
+        Ok(())
+    }
+
+    /// 调用方持有映射写锁，在同一事务内提交授权和访问配置操作。
     pub async fn save_visitor_access(
         &self,
         owner: &str,
+        path: &str,
+        device: &str,
         input: &VisitorInput,
     ) -> Result<Option<VisitorConfigWrite>> {
-        input.validate()?;
-        let sql = self.sql(
-            "SELECT 1 FROM clients d INNER JOIN client_owners o ON o.client_id=d.id \
-             WHERE o.owner=? AND d.id=? AND d.role='visitor'",
-        );
-        let device_exists = native_read!(self, pool, {
-            sqlx::query(sqlx::AssertSqlSafe(&*sql))
-                .bind(owner)
-                .bind(&input.device)
-                .fetch_optional(pool)
-                .await?
-                .is_some()
-        });
-        ensure!(device_exists, "请选择本账号的访问设备");
-
+        input.validate(path)?;
         let mut tx = self.begin_native_write().await?;
+        self.lock_visitor_mapping(&mut tx, owner, path).await?;
+        // 同一客户端的各条映射共享本地端口空间，串行处理其监听分配。
+        self.lock_device(&mut tx, device).await?;
         let route: Option<(String, String)> = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "SELECT visitor,kind FROM account_routes WHERE owner=? AND path=?",
+                "SELECT provider,kind FROM account_routes WHERE owner=? AND path=?",
             )))
             .bind(owner)
-            .bind(&input.path)
+            .bind(path)
             .fetch_optional(connection)
             .await?
             .map(|row| -> sqlx::Result<_> {
@@ -126,16 +154,34 @@ impl Database {
             })
             .transpose()?
         });
-        let Some((visitor, kind)) = route else {
+        let Some((provider, kind)) = route else {
             return Ok(None);
         };
+        let owned = native_transaction!(&mut tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("SELECT 1 FROM client_owners WHERE owner=? AND client_id=?"),
+            ))
+            .bind(owner)
+            .bind(device)
+            .fetch_optional(connection)
+            .await?
+            .is_some()
+        });
+        ensure!(owned, "请选择当前工作区的客户端");
+        let pending = self.mapping_change_in(&mut tx, owner, path).await?;
+        ensure!(
+            provider != device
+                && pending.is_none_or(
+                    |change| !change.phase.active() || change.desired.provider != device
+                ),
+            "同一客户端不能同时作为这条映射的提供端和访问端"
+        );
         ensure!(
             (input.xtcp_retry.is_none() && input.xtcp_fallback.is_none()) || kind == "xtcp",
             "仅 XTCP 映射允许设置重试策略或备用路径"
         );
         let transport =
             PrivateKind::from_name(&kind).map_or(kind.as_str(), |kind| kind.transport().name());
-        let primary = visitor == input.device;
         let listen = input
             .listen
             .map_or_else(String::new, |addr| addr.to_string());
@@ -144,13 +190,12 @@ impl Database {
                 sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "SELECT 1 FROM visitor_access a JOIN account_routes r ON a.owner=r.owner AND a.path=r.path \
                      WHERE a.owner=? AND a.visitor=? AND a.listen_addr=? AND a.path<>? AND a.enabled=1 \
-                       AND (a.additional=1 OR r.visitor=a.visitor) \
                        AND (CASE WHEN r.kind IN ('stcp','xtcp') THEN 'tcp' WHEN r.kind='sudp' THEN 'udp' ELSE r.kind END)=? LIMIT 1",
                 )))
                 .bind(owner)
-                .bind(&input.device)
+                .bind(device)
                 .bind(&listen)
-                .bind(&input.path)
+                .bind(path)
                 .bind(transport)
                 .fetch_optional(connection)
                 .await?
@@ -158,40 +203,38 @@ impl Database {
             });
             ensure!(!conflict, "该设备的同协议监听地址已使用");
         }
-        let exists: Option<i64> = native_transaction!(&mut tx, connection, {
-            sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(
-                "SELECT additional FROM visitor_access WHERE owner=? AND path=? AND visitor=?",
+        let exists = native_transaction!(&mut tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "SELECT 1 FROM visitor_access WHERE owner=? AND path=? AND visitor=?",
             )))
             .bind(owner)
-            .bind(&input.path)
-            .bind(&input.device)
+            .bind(path)
+            .bind(device)
             .fetch_optional(connection)
             .await?
+            .is_some()
         });
         let enabled = i64::from(input.enabled);
-        let additional = i64::from(!primary || exists == Some(1));
         native_transaction!(&mut tx, connection, {
-            if exists.is_some() {
+            if exists {
                 sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                    "UPDATE visitor_access SET enabled=?,additional=?,listen_addr=? WHERE owner=? AND path=? AND visitor=?",
+                    "UPDATE visitor_access SET enabled=?,listen_addr=? WHERE owner=? AND path=? AND visitor=?",
                 )))
                 .bind(enabled)
-                .bind(additional)
                 .bind(&listen)
                 .bind(owner)
-                .bind(&input.path)
-                .bind(&input.device)
+                .bind(path)
+                .bind(device)
                 .execute(&mut *connection)
                 .await?;
             } else {
                 sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                    "INSERT INTO visitor_access(owner,path,visitor,enabled,additional,listen_addr) VALUES (?,?,?,?,?,?)",
+                    "INSERT INTO visitor_access(owner,path,visitor,enabled,listen_addr) VALUES (?,?,?,?,?)",
                 )))
                 .bind(owner)
-                .bind(&input.path)
-                .bind(&input.device)
+                .bind(path)
+                .bind(device)
                 .bind(enabled)
-                .bind(additional)
                 .bind(&listen)
                 .execute(&mut *connection)
                 .await?;
@@ -200,8 +243,8 @@ impl Database {
                 "DELETE FROM managed_visitor_endpoints WHERE owner=? AND path=? AND visitor=?",
             )))
             .bind(owner)
-            .bind(&input.path)
-            .bind(&input.device)
+            .bind(path)
+            .bind(device)
             .execute(&mut *connection)
             .await?;
             if let Some(endpoint) = &input.gateway_endpoint {
@@ -209,7 +252,7 @@ impl Database {
                     .native_count_sql("FROM managed_visitor_endpoints WHERE owner=? AND visitor=?");
                 let saved = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*count))
                     .bind(owner)
-                    .bind(&input.device)
+                    .bind(device)
                     .fetch_one(&mut *connection)
                     .await?;
                 ensure!(
@@ -220,22 +263,18 @@ impl Database {
                     "INSERT INTO managed_visitor_endpoints(owner,path,visitor,endpoint) VALUES(?,?,?,?)",
                 )))
                 .bind(owner)
-                .bind(&input.path)
-                .bind(&input.device)
+                .bind(path)
+                .bind(device)
                 .bind(endpoint)
                 .execute(connection)
                 .await?;
             }
         });
-        self.save_xtcp_retry(
-            &mut tx,
-            (owner, &input.path, &input.device),
-            input.xtcp_retry,
-        )
-        .await?;
+        self.save_xtcp_retry(&mut tx, (owner, path, device), input.xtcp_retry)
+            .await?;
         self.save_xtcp_fallback(
             &mut tx,
-            (owner, &input.path, &input.device),
+            (owner, path, device),
             input.xtcp_fallback.as_deref(),
         )
         .await?;
@@ -247,13 +286,13 @@ impl Database {
             "enable"
         };
         let operation = self
-            .save_visitor_operation(&mut tx, (owner, &input.path, &input.device), action)
+            .save_visitor_operation(&mut tx, (owner, path, device), action)
             .await?;
         tx.commit().await?;
         Ok(Some(operation))
     }
 
-    /// 仅删除额外授权；默认访问者经停用保留明确拒绝记录。
+    /// 删除访问授权及其定时限制，后续重新授权可以独立配置。
     pub async fn remove_visitor_access(
         &self,
         owner: &str,
@@ -262,14 +301,11 @@ impl Database {
     ) -> Result<Option<VisitorConfigWrite>> {
         validate_path(path)?;
         let mut tx = self.begin_native_write().await?;
+        self.lock_visitor_mapping(&mut tx, owner, path).await?;
         native_transaction!(&mut tx, connection, {
-            let deleted = sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "DELETE FROM visitor_access WHERE owner=? AND path=? AND visitor=? AND additional=1 \
-                 AND EXISTS(SELECT 1 FROM account_routes r WHERE r.owner=? AND r.path=? AND r.visitor<>?)",
-            )))
-            .bind(owner)
-            .bind(path)
-            .bind(device)
+            let deleted = sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("DELETE FROM visitor_access WHERE owner=? AND path=? AND visitor=?"),
+            ))
             .bind(owner)
             .bind(path)
             .bind(device)
@@ -280,7 +316,7 @@ impl Database {
                 return Ok(None);
             }
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "UPDATE private_access_grants SET revoked=1 WHERE owner=? AND path=? AND visitor=?",
+                "DELETE FROM private_access_grants WHERE owner=? AND path=? AND visitor=?",
             )))
             .bind(owner)
             .bind(path)

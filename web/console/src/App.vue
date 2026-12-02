@@ -13,22 +13,17 @@ import ClientList from './clients/ClientList.vue'
 import ClientKeyDialog from './clients/ClientKeyDialog.vue'
 import TunnelMetrics from './TunnelMetrics.vue'
 import ProxyDiagnostics from './operations/ProxyDiagnostics.vue'
-import VisitorOperations from './operations/VisitorOperations.vue'
-import MappingApplyStatus from './operations/MappingApplyStatus.vue'
 import MappingTable from './operations/MappingTable.vue'
+import MappingDetailsDrawer from './operations/mapping-list/MappingDetailsDrawer.vue'
 import MappingRelayField from './operations/MappingRelayField.vue'
 import MappingCompressionField from './operations/MappingCompressionField.vue'
-import { mappingCompressionText, mappingRelayText } from './operations/mapping-fields'
 import NativePortField from './ingress/NativePortField.vue'
 import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
 import MappingTargetAddress from './operations/mapping-editor/MappingTargetAddress.vue'
 import NativeTargetFields from './operations/mapping-editor/NativeTargetFields.vue'
 
-const MappingBandwidth = defineAsyncComponent(() => import('./operations/MappingBandwidth.vue'))
-const MappingQuota = defineAsyncComponent(() => import('./operations/MappingQuota.vue'))
 const MappingDisableDialog = defineAsyncComponent(() => import('./operations/MappingDisableDialog.vue'))
 const MappingVersionDialog = defineAsyncComponent(() => import('./operations/MappingVersionDialog.vue'))
-const NativeRouteBackends = defineAsyncComponent(() => import('./operations/NativeRouteBackends.vue'))
 const PortResources = defineAsyncComponent(() => import('./ingress/PortResources.vue'))
 const SecurityGroups = defineAsyncComponent(() => import('./ingress/SecurityGroups.vue'))
 const ProtocolCatalog = defineAsyncComponent(() => import('./operations/ProtocolCatalog.vue'))
@@ -61,29 +56,40 @@ const {
   loginCaptcha, captchaAnswer, captchaRequired, captchaLoading, captchaError, refreshLoginCaptcha,
   newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
   mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
-  ingress, udpMode, udpPolicy, mappingDetail, detailMetrics, native,
+  ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
   portHint, publicPort, editingMapping, originalNativeMapping,
   currentNativePort, isPrivate, kindOptions,
-  options, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
+  clientOptions, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
   openMapping, retryMapping, toggle,
   mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
 } = useConsoleWorkspace()
-const mappingTab = ref('native')
-const mappingType = ref<'native' | 'route'>('native')
+type MappingType = 'native' | 'route' | 'visitor'
+const mappingTab = ref<MappingType>('native')
+const mappingType = ref<MappingType>('native')
+const routeTab = ref('websocket')
 const chooseMappingType = ref(false)
 const routeCreateRevision = ref(0)
 const nativeMappings = computed(() => state.mappings.filter(row => row.port != null))
-const privateMappings = computed(() => state.mappings.filter(row => row.port == null))
+const visitorMappings = computed(() => state.mappings.filter(row => row.port == null))
 const currentOwner = computed(() => state.projects.find(project => project.id === state.project)?.owner ?? state.account?.username ?? '')
+function openMappingType() {
+  mappingType.value = mappingTab.value === 'native' && !native.value ? 'visitor' : mappingTab.value
+  chooseMappingType.value = true
+}
+
 function startMapping() {
+  if (!state.can('mappings.create') || (mappingType.value === 'native' && !native.value)) return
   chooseMappingType.value = false
-  if (!state.can('mappings.create')) return
   if (mappingType.value === 'native') {
     mappingTab.value = 'native'
     openMapping()
-  } else {
+  } else if (mappingType.value === 'route') {
     mappingTab.value = 'route'
+    routeTab.value = 'websocket'
     routeCreateRevision.value += 1
+  } else {
+    mappingTab.value = 'visitor'
+    openMapping(undefined, 'visitor')
   }
 }
 watch([panel, () => state.project], () => {
@@ -91,6 +97,7 @@ watch([panel, () => state.project], () => {
   mappingTab.value = 'native'
   chooseMappingType.value = false
   routeCreateRevision.value = 0
+  routeTab.value = 'websocket'
 })
 const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
 </script>
@@ -150,7 +157,7 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
         <div :key="state.project ?? 'personal'" class="content">
           <div v-if="panel === 'mappings' && state.can('mappings.create')
               || panel === 'accounts' && state.can('accounts.manage')" class="page-title console-page-actions">
-            <a-button type="primary" @click="panel === 'mappings' ? chooseMappingType = true : dialog = 'account'">
+            <a-button type="primary" @click="panel === 'mappings' ? openMappingType() : dialog = 'account'">
               <template #icon><span aria-hidden="true" class="create-symbol">+</span></template>
               {{ panel === 'mappings' ? '新建映射' : '新建账号' }}
             </a-button>
@@ -186,21 +193,25 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
               </MappingTable>
             </a-tab-pane>
             <a-tab-pane key="route" tab="路由穿透">
-              <RouteIngressList :owner="currentOwner" :clients="state.devices" :create-revision="routeCreateRevision" />
+              <a-tabs v-if="state.can('page.public') && state.account" v-model:active-key="routeTab">
+                <a-tab-pane key="websocket" tab="WebSocket 路由">
+                  <RouteIngressList :owner="currentOwner" :clients="state.devices" :create-revision="routeCreateRevision" />
+                </a-tab-pane>
+                <a-tab-pane key="http" tab="HTTP 代理">
+                  <PublicIngress :account="state.account" :devices="state.devices" :can-configure="state.can('public.manage')"
+                    @history="showConfigurationHistory" />
+                </a-tab-pane>
+              </a-tabs>
+              <RouteIngressList v-else :owner="currentOwner" :clients="state.devices" :create-revision="routeCreateRevision" />
             </a-tab-pane>
-            <a-tab-pane key="private" tab="专用访问">
-              <MappingTable :mappings="privateMappings" :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort"
+            <a-tab-pane key="visitor" tab="访问者穿透">
+              <MappingTable :mappings="visitorMappings" :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort"
                 :device-label="label" @detail="mappingDetail = $event" @edit="openMapping" @toggle="toggle"
                 @refresh="perform(() => refresh())" @updated="perform(() => refresh(true))">
                 <template #tools="{ matching }">
-                  <a-button v-if="state.can('mappings.create')" @click="openMapping(undefined, 'wss')">添加专用访问</a-button>
                   <MappingPlan v-if="state.can('mappings.batch')" :mappings="matching" @applied="perform(() => refresh(true))" />
                 </template>
               </MappingTable>
-            </a-tab-pane>
-            <a-tab-pane v-if="state.can('page.public') && state.account" key="http" tab="HTTP 代理">
-              <PublicIngress :account="state.account" :devices="state.devices" :can-configure="state.can('public.manage')"
-                @history="showConfigurationHistory" />
             </a-tab-pane>
           </a-tabs>
           <ClientList v-else-if="panel === 'clients'" :devices="state.devices" :busy="busy"
@@ -209,8 +220,6 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
               <a-button type="primary" @click="dialog = 'device'">添加客户端</a-button>
             </template>
           </ClientList>
-          <VisitorOperations v-else-if="panel === 'visitors'" :can-configure="state.can('visitors.manage')" :devices="state.devices" :mappings="state.mappings"
-            @history="showConfigurationHistory" />
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" :can-configure="state.can('diagnostics.run')" />
           <PortResources v-else-if="panel === 'ports'" :accounts="state.accounts" :native-enabled="Boolean(native)" />
           <SecurityGroups v-else-if="panel === 'security'" :can-configure="state.can('security.manage')" :mappings="state.mappings" />
@@ -241,65 +250,24 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
       @close="disablingMappingPath = undefined" @changed="perform(() => refresh(true))" />
     <MappingVersionDialog v-if="versionMapping" :key="versionMapping.path" :mapping="versionMapping" :can-configure="state.can('mappings.rollback')"
       @close="mappingVersionsPath = undefined" @changed="perform(() => refresh(true))" />
-    <BusinessDrawer v-if="mappingDetail && !versionMapping && !disablingMapping" :title="mappingDetail.label" @close="mappingDetail = undefined">
-      <template #summary>{{ mappingDetail.kind.toUpperCase() }} · {{ mappingDetail.target }}</template>
-      <a-tabs><a-tab-pane key="overview" tab="概况">
-      <a-descriptions v-if="mappingDetail" :column="1" size="small" bordered>
-        <a-descriptions-item label="外部入口">{{ mappingDetail.port == null ? mappingDetail.path : publicPort(mappingDetail.port) }}</a-descriptions-item>
-        <a-descriptions-item label="内网目标">{{ mappingDetail.target }}</a-descriptions-item>
-        <a-descriptions-item label="工作中继">{{ mappingRelayText(mappingDetail) }}</a-descriptions-item>
-        <a-descriptions-item label="中继压缩">{{ mappingCompressionText(mappingDetail) }}</a-descriptions-item>
-        <a-descriptions-item label="配置生效">
-          <MappingApplyStatus :config="mappingDetail" detail />
-          <a-button v-if="state.can('page.configurationHistory')" type="link" @click="showConfigurationHistory({ kind: 'mapping', resource: mappingDetail.path })">配置履历</a-button>
-          <a-button type="link" @click="mappingVersionsPath = mappingDetail.path">历史版本</a-button>
-          <a-button v-if="state.can('mappings.edit') && mappingDetail.config_state === 'failed' && mappingDetail.desired_mapping" type="link"
-            :disabled="busy" @click="openMapping(mappingDetail)">编辑并重试</a-button>
-        </a-descriptions-item>
-        <a-descriptions-item v-if="mappingDetail.drain_until && mappingDetail.drain_until * 1000 > (state.statusObservedAt ?? Date.now())" label="排空截止">
-          {{ new Date(mappingDetail.drain_until * 1000).toLocaleString('zh-CN') }}
-          <a-button v-if="state.can('mappings.edit') && !mappingDetail.enabled" type="link" danger
-            @click="disablingMappingPath = mappingDetail.path">立即结束排空</a-button>
-        </a-descriptions-item>
-        <a-descriptions-item v-if="mappingDetail.port != null && (mappingDetail.kind === 'tcp' || mappingDetail.kind === 'udp')" label="PROXY protocol">
-          {{ mappingDetail.proxy_protocol ?? '关闭' }}
-        </a-descriptions-item>
-        <a-descriptions-item v-if="mappingDetail.udp_policy" label="UDP 回包预算">
-          <template v-if="!mappingDetail.udp_policy.responses || !mappingDetail.udp_policy.timeout_ms">只转发请求</template>
-          <template v-else>{{ mappingDetail.udp_policy.responses }} 个响应 / {{ mappingDetail.udp_policy.timeout_ms }} 毫秒</template>
-        </a-descriptions-item>
-        <a-descriptions-item v-if="mappingDetail.enabled && mappingDetail.listening === false" label="状态">
-          {{ native ? '端口尚未绑定' : '服务端未开启原生入口' }}
-          <a-button v-if="native && state.can('mappings.edit')" type="link" :disabled="busy" @click="retryMapping(mappingDetail)">重试监听</a-button>
-        </a-descriptions-item>
-        <a-descriptions-item label="活跃会话">{{ detailMetrics?.active ?? 0 }}</a-descriptions-item>
-        <a-descriptions-item label="累计建连 / 失败">{{ detailMetrics?.established ?? '0' }} / {{ detailMetrics?.failed ?? '0' }}</a-descriptions-item>
-        <a-descriptions-item label="上行 / 下行字节">{{ detailMetrics?.upload ?? '0' }} / {{ detailMetrics?.download ?? '0' }}</a-descriptions-item>
-        <a-descriptions-item v-if="mappingDetail.kind === 'udp' || mappingDetail.kind === 'sudp'" label="上行 / 下行数据报">{{ detailMetrics?.datagrams_up ?? '0' }} / {{ detailMetrics?.datagrams_down ?? '0' }}</a-descriptions-item>
-      </a-descriptions>
-      </a-tab-pane>
-      <a-tab-pane v-if="mappingDetail.port != null" key="backends" tab="负载与健康">
-        <NativeRouteBackends :key="mappingDetail.path" :mapping="mappingDetail" :devices="state.devices"
-          :can-configure="state.can('mappings.configure')" />
-      </a-tab-pane>
-      <a-tab-pane key="traffic" tab="限速与配额">
-        <MappingBandwidth :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="state.can('mappings.configure')" />
-        <MappingQuota :key="mappingDetail.path" :mapping="mappingDetail" :can-configure="state.can('mappings.configure')" />
-      </a-tab-pane>
-      <a-tab-pane v-if="state.can('page.configurationHistory')" key="changes" tab="配置履历">
-        <ConfigurationHistory :locked-filters="{ kind: 'mapping', resource: mappingDetail.path }" />
-      </a-tab-pane></a-tabs>
-    </BusinessDrawer>
+    <MappingDetailsDrawer v-if="mappingDetail && !versionMapping && !disablingMapping" :key="mappingDetail.path"
+      :mapping="mappingDetail" :details-tab="mappingDetailTab" :detail-metrics="detailMetrics" :devices="state.devices" :busy="busy"
+      :observed-at="state.statusObservedAt" :native="Boolean(native)" :public-port="publicPort"
+      @close="mappingDetail = undefined" @edit="openMapping(mappingDetail)" @retry="retryMapping(mappingDetail)"
+      @versions="mappingVersionsPath = mappingDetail.path" @disable="disablingMappingPath = mappingDetail.path"
+      @history="showConfigurationHistory" />
     <a-modal v-if="chooseMappingType && state.can('mappings.create')" :open="true" title="选择穿透类型"
-      ok-text="继续" cancel-text="取消" @ok="startMapping" @cancel="chooseMappingType = false">
+      ok-text="继续" cancel-text="取消" :ok-button-props="{ disabled: mappingType === 'native' && !native }" @ok="startMapping" @cancel="chooseMappingType = false">
       <a-form layout="vertical" @submit.prevent="startMapping">
         <a-form-item label="穿透类型" html-for="mapping-type">
           <a-select id="mapping-type" v-model:value="mappingType" :options="[
             { label: '原生穿透', value: 'native', disabled: !native }, { label: '路由穿透', value: 'route' },
+            { label: '访问者穿透', value: 'visitor' },
           ]" />
         </a-form-item>
         <p v-if="mappingType === 'native'">选择已登记的 TCP 或 UDP 端口，以及目标客户端和内网地址。</p>
-        <p v-else>选择域名和 WebSocket 入口端口，再添加 URL 路径和各路径对应的目标。</p>
+        <p v-else-if="mappingType === 'route'">选择域名和 WebSocket 入口端口，再添加 URL 路径和各路径对应的目标。</p>
+        <p v-else>设置目标客户端和内网地址，再在映射详情中授权访问设备及其本地监听地址。</p>
       </a-form>
     </a-modal>
     <ClientKeyDialog v-if="createdClient && state.can('clients.key')" :client="createdClient" @close="createdClient = undefined" />
@@ -308,19 +276,18 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
         <a-form-item label="名称" name="label" html-for="mapping-label"><a-input id="mapping-label" v-model:value="mapping.label" maxlength="60" /></a-form-item>
 
-        <a-form-item :label="ingress === 'wss' ? 'WSS 路径' : '映射标识'" name="path" html-for="mapping-path">
+        <a-form-item :label="ingress === 'visitor' ? '映射路径' : '映射标识'" name="path" html-for="mapping-path">
           <a-input id="mapping-path" v-model:value="mapping.path" placeholder="/ssh" :readonly="editingMapping" />
         </a-form-item>
         <a-form-item label="业务类型" html-for="mapping-kind" :extra="isPrivate(mapping.kind) ? '私有访问仅对已授权的访问客户端开放。' : undefined">
           <a-select id="mapping-kind" aria-label="业务类型" v-model:value="mapping.kind" :options="kindOptions" />
         </a-form-item>
         <a-form-item label="目标客户端" html-for="mapping-provider" required>
-          <a-select id="mapping-provider" v-model:value="mapping.provider" :options="options('provider')" show-search option-filter-prop="label" />
+          <a-select id="mapping-provider" aria-label="目标客户端" v-model:value="mapping.provider" :options="clientOptions" show-search option-filter-prop="label" />
         </a-form-item>
         <MappingRelayField v-model="mapping.relay_protocol" :providers="[mappingProvider]" :disabled="busy" />
         <MappingCompressionField v-model="mapping.relay_compression" :providers="[mappingProvider]" :disabled="busy" />
-        <a-form-item v-if="ingress === 'wss'" label="访问端" html-for="mapping-visitor"><a-select id="mapping-visitor" aria-label="访问端" v-model:value="mapping.visitor" :options="options('visitor')" /></a-form-item>
-        <NativePortField v-else v-model="mapping.port" :provider="mapping.provider" :kind="mapping.kind"
+        <NativePortField v-if="ingress === 'native'" v-model="mapping.port" :provider="mapping.provider" :kind="mapping.kind"
           :current-port="currentNativePort" :hint="portHint" />
         <MappingTargetAddress v-model:host="mappingTargetAddress.host" v-model:port="mappingTargetAddress.port" />
         <NativeTargetFields v-if="ingress === 'native' && (mapping.kind === 'tcp' || mapping.kind === 'udp')"
@@ -344,7 +311,6 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
       </a-form>
       <a-form v-else-if="dialog === 'device'" :model="newDevice" layout="vertical" @finish="submit">
         <a-form-item label="客户端名称"><a-input v-model:value="newDevice.label" maxlength="60" /></a-form-item>
-        <a-form-item label="角色"><a-select v-model:value="newDevice.role" :options="[{ label: '提供端', value: 'provider' }, { label: '访问端', value: 'visitor' }]" /></a-form-item>
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">
         <a-form-item label="账号"><a-input v-model:value="newAccount.username" placeholder="3 至 40 位小写字母、数字、短横线或下划线" /></a-form-item>

@@ -259,7 +259,7 @@ async fn available_ports(
     let _guard = state.mapping_gate.read().await;
     if !state
         .db
-        .owns_provider(&account.username, &query.provider)
+        .owns_client(&account.username, &query.provider)
         .await
         .map_err(failure)?
     {

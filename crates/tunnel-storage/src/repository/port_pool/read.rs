@@ -49,9 +49,9 @@ const ACCESS: &str = "SELECT p.enabled AS port_enabled,g.enabled AS group_enable
     FROM ingress_port_pool p JOIN ingress_port_groups g ON p.group_id=g.id WHERE p.port=?";
 const OCCUPATION: &str = "SELECT port,kind FROM native_port_claims LIMIT 131071";
 const PROVIDERS: &str = "SELECT d.id,o.owner,d.label FROM clients d JOIN client_owners o ON d.id=o.client_id \
-    WHERE d.role='provider' ORDER BY o.owner,d.id LIMIT 1000";
+    ORDER BY o.owner,d.id LIMIT 1000";
 const PROVIDER_EXISTS: &str = "SELECT o.client_id FROM clients d JOIN client_owners o ON o.client_id=d.id \
-    WHERE d.id=? AND d.role='provider'";
+    WHERE d.id=?";
 
 // MySQL 的二进制排序规则把文本结果标记为字节类型，驱动仍验证 UTF-8。
 macro_rules! read_driver {

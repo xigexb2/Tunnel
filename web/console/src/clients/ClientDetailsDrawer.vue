@@ -40,11 +40,10 @@ function deleted() {
   emit('close')
 }
 
-watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory, () => props.client.role], () => {
+watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
   if (!canDelete.value) deleteOpen.value = false
   if ((!canViewKey.value && tab.value === 'key') || (!canReadLogs.value && tab.value === 'logs')
-    || (!canRotate.value && tab.value === 'certificate') || (!canReadHistory.value && tab.value === 'history')
-    || (props.client.role !== 'provider' && tab.value === 'bandwidth')) {
+    || (!canRotate.value && tab.value === 'certificate') || (!canReadHistory.value && tab.value === 'history')) {
     saving.value = false
     tab.value = 'runtime'
   }
@@ -56,7 +55,6 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory, () => prop
     <template #summary>
       <div class="client-summary">
         <a-tag :color="client.online ? 'success' : undefined">{{ client.online ? '在线' : '离线' }}</a-tag>
-        <a-tag>{{ client.role === 'provider' ? '提供端' : '访问端' }}</a-tag>
         <span>客户端 ID <code>{{ client.id }}</code></span>
       </div>
     </template>
@@ -73,7 +71,7 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory, () => prop
       <a-tab-pane v-if="canViewKey" key="key" tab="客户端 key" :disabled="saving">
         <ClientKeyPanel v-if="tab === 'key'" :client="client" />
       </a-tab-pane>
-      <a-tab-pane v-if="client.role === 'provider'" key="bandwidth" tab="默认限速" :disabled="saving && tab !== 'bandwidth'">
+      <a-tab-pane key="bandwidth" tab="默认限速" :disabled="saving && tab !== 'bandwidth'">
         <DeviceBandwidth :device="client" :can-configure="canConfigure" @saving="saving = $event" />
       </a-tab-pane>
       <a-tab-pane key="extensions" tab="插件与虚拟网络" :disabled="saving && tab !== 'extensions'">

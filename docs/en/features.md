@@ -9,7 +9,7 @@
 | Native TCP / UDP | Publish a port on the gateway. The client forwards traffic to the selected internal target. |
 | Public HTTP / HTTPS | Publish web services by domain and path. Supports header rewriting, Basic authentication, HTTPS termination, and HTTP/3. With HTTPS passthrough, the gateway routes by SNI and the target handles TLS. |
 | TCPMUX | Share a TCP listener and route by the target name in HTTP CONNECT. |
-| Device ingress | Authenticated visitors reach mappings by path. STCP carries TCP, SUDP carries UDP, and XTCP attempts a direct connection with gateway relay fallback. |
+| Visitor mapping | Authorized clients provide a local entry point. STCP carries TCP, SUDP carries UDP, and XTCP attempts a direct connection with gateway relay fallback. |
 
 Work relays support TCP/TLS, KCP, QUIC, WS with inner TLS, and WSS. Each mapping can select a relay protocol or inherit the provider default. XTCP requires both devices to reach the gateway's advertised UDP probe address for direct connections. If negotiation fails, it uses the authorized relay. [Configuration reference](reference.md)
 

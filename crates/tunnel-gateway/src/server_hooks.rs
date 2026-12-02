@@ -52,7 +52,6 @@ struct Payload<'a> {
     request_id: Uuid,
     device_id: &'a str,
     owner: &'a str,
-    role: &'a str,
     source: SocketAddr,
     #[serde(skip_serializing_if = "Option::is_none")]
     transport: Option<WorkTransport>,
@@ -337,7 +336,6 @@ impl Chain {
             request_id: Uuid::new_v4(),
             device_id: &subject.device.id,
             owner: subject.owner,
-            role: &subject.device.role,
             source: subject.source,
             transport: event.transport(),
             work: if let Event::Work(work) = event {

@@ -28,7 +28,6 @@ pub(crate) async fn bind(
     origin: WorkOrigin<'_>,
 ) -> Result<()> {
     let ticket = binding.ticket;
-    ensure!(device.role == "provider", "设备不能绑定工作连接");
     let (mut pending, identity_generation) = {
         let controls = state.controls.lock().await;
         let mut pending = state.pending();
