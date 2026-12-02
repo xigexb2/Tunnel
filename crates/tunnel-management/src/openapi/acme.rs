@@ -41,7 +41,7 @@ pub(super) fn register(document: &mut Value) {
     schedule["responses"]["503"] = error("服务端未启用 DNS-01 签发组件");
     let paths = &mut document["paths"];
     paths["/public-domains/{host}/renewal"] = json!({
-        "get":Access::Read.operation("getDomainRenewal","读取域名续签状态",&[host.clone()],None,reference("DomainRenewalResponse")),
+        "get":Access::Read.operation("getDomainRenewal","读取域名续签状态",std::slice::from_ref(&host),None,reference("DomainRenewalResponse")),
         "put":save,
         "delete":Access::AdminWrite.operation("deleteDomainRenewal","删除续签策略及其 DNS 凭据",&[host,revision_query],None,object(
             &["deleted"],json!({"deleted":{"type":"boolean"}})

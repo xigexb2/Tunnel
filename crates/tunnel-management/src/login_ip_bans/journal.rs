@@ -37,7 +37,8 @@ impl Journal {
         ensure!(bytes.len() <= max_bytes, "管理入口 IP 封禁日志超过上限");
         let mut entries = Entries::new(capacity);
         let mut records = 0;
-        let mut chunks = bytes.chunks_exact(RECORD_BYTES).peekable();
+        let (complete_records, _) = bytes.as_chunks::<RECORD_BYTES>();
+        let mut chunks = complete_records.iter().peekable();
         // 下次追加会清除损坏的尾部，避免将断电中的部分记录作为有效封禁。
         while let Some(record) = chunks.next() {
             let (payload, checksum) = record.split_at(PAYLOAD_BYTES);

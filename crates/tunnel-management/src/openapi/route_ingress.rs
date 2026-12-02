@@ -47,12 +47,12 @@ pub(super) fn register(document: &mut Value) {
         "post":Access::Write.operation("createRouteIngress","创建路由穿透入口",&[],Some(reference("RouteIngressInput")),reference("RouteIngress"))
     });
     paths["/route-ingresses/{id}"] = json!({
-        "put":Access::Write.operation("updateRouteIngress","更新路由穿透入口",&[id.clone()],Some(update("RouteIngressInput")),reference("RouteIngress")),
+        "put":Access::Write.operation("updateRouteIngress","更新路由穿透入口",std::slice::from_ref(&id),Some(update("RouteIngressInput")),reference("RouteIngress")),
         "delete":Access::Write.operation("deleteRouteIngress","删除空的路由穿透入口",&[id.clone(),query.clone()],None,removed.clone())
     });
     paths["/route-ingresses/{id}/paths"] = json!({
-        "get":Access::Read.operation("routeIngressPaths","列出入口的 URL 路径",&[id.clone()],None,array("RoutePath")),
-        "post":Access::Write.operation("createRouteIngressPath","创建 URL 路径及转发目标",&[id.clone()],Some(reference("RoutePathInput")),reference("RoutePath"))
+        "get":Access::Read.operation("routeIngressPaths","列出入口的 URL 路径",std::slice::from_ref(&id),None,array("RoutePath")),
+        "post":Access::Write.operation("createRouteIngressPath","创建 URL 路径及转发目标",std::slice::from_ref(&id),Some(reference("RoutePathInput")),reference("RoutePath"))
     });
     paths["/route-ingresses/{id}/paths/{path_id}"] = json!({
         "put":Access::Write.operation("updateRouteIngressPath","更新 URL 路径及转发目标",&[id.clone(),path_id.clone()],Some(update("RoutePathInput")),reference("RoutePath")),
