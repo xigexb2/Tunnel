@@ -9,6 +9,7 @@ use tunnel_protocol::device_key::{MAX_CSR_BYTES, valid_client_key};
 struct KeyIssueState {
     identity: Option<Identity>,
     candidate: Option<String>,
+    operation: Option<DeviceRotation>,
 }
 
 impl KeyIssueState {
@@ -75,15 +76,8 @@ impl Database {
             "设备已有更新的证书申请"
         );
         let issued = Issued { chain, expires };
-        self.store_key_candidate(
-            &mut tx,
-            &device,
-            state.identity.as_ref(),
-            &fingerprint,
-            &key_digest,
-            &issued,
-        )
-        .await?;
+        self.store_key_candidate(&mut tx, &device, &state, &fingerprint, &key_digest, &issued)
+            .await?;
         tx.commit().await?;
         Ok(issued)
     }
@@ -126,18 +120,12 @@ impl Database {
         let now = pki::now();
         self.refresh_rotation(tx, device, now).await?;
         let identity = self.identity(tx, device).await?;
-        let active = self.active_rotation(tx, device).await?.filter(|op| {
+        let operation = self.active_rotation(tx, device).await?;
+        let active = operation.as_ref().filter(|op| {
             matches!(op.status.as_str(), "verifying" | "needs_attention")
                 && op.expected_generation == identity.as_ref().map_or(0, |id| id.generation)
                 && (op.source != DEVICE_KEY_SOURCE || op.deadline > now)
         });
-        let state = KeyIssueState {
-            identity,
-            candidate: active
-                .as_ref()
-                .filter(|op| op.source == DEVICE_KEY_SOURCE)
-                .and_then(|op| op.candidate_fingerprint.clone()),
-        };
         let stored: Option<(String, Issued)> = native_transaction!(tx, connection, {
             let row = sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "SELECT fingerprint,chain,expires FROM certificates WHERE device=? AND public_key_digest=?",
@@ -151,53 +139,65 @@ impl Database {
             })
             .transpose()?
         });
-        if let Some((fingerprint, issued)) = stored {
-            let current = state
-                .identity
+        let issued = if let Some((fingerprint, issued)) = stored {
+            let current = identity
                 .as_ref()
                 .is_some_and(|id| id.fingerprint == fingerprint);
-            let candidate = active.and_then(|op| op.candidate_fingerprint).as_deref()
+            let candidate = active.and_then(|op| op.candidate_fingerprint.as_deref())
                 == Some(fingerprint.as_str());
             ensure!(
                 (current || candidate) && issued.expires > now,
                 "该申请公钥已经退出接入"
             );
-            return Ok((state, Some(issued)));
-        }
-        Ok((state, None))
+            Some(issued)
+        } else {
+            None
+        };
+        let state = KeyIssueState {
+            identity,
+            candidate: active
+                .filter(|op| op.source == DEVICE_KEY_SOURCE)
+                .and_then(|op| op.candidate_fingerprint.clone()),
+            operation,
+        };
+        Ok((state, issued))
     }
 
     async fn store_key_candidate(
         &self,
         tx: &mut NativeTransaction,
         device: &str,
-        identity: Option<&Identity>,
+        state: &KeyIssueState,
         fingerprint: &str,
         key_digest: &str,
         issued: &Issued,
     ) -> Result<()> {
         let now = pki::now();
         ensure!(issued.expires > now, "设备证书已经过期");
-        let generation = identity.map_or(0, |id| id.generation);
+        let generation = state.generation();
         let target = generation.checked_add(1).context("证书代次已达上限")?;
         native_transaction!(tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "UPDATE device_rotation_operations SET status='cancelled',updated_at=?,error='设备 key 已发起迁移'
-                 WHERE device=? AND status IN ('waiting_client','verifying','needs_attention')",
-            )))
-            .bind(now)
-            .bind(device)
-            .execute(&mut *connection)
-            .await?;
-            sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "UPDATE device_rotation_operations SET status='succeeded',updated_at=?,drain_until=?
-                 WHERE device=? AND status='draining'",
-            )))
-            .bind(now)
-            .bind(now)
-            .bind(device)
-            .execute(&mut *connection)
-            .await?;
+            if let Some(operation) = &state.operation {
+                let (status, drain_until, error) = if operation.status == "draining" {
+                    ("succeeded", Some(now), operation.error.as_deref())
+                } else {
+                    (
+                        "cancelled",
+                        operation.drain_until,
+                        Some("设备 key 已发起迁移"),
+                    )
+                };
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                    "UPDATE device_rotation_operations SET status=?,updated_at=?,drain_until=?,error=? WHERE id=?",
+                )))
+                .bind(status)
+                .bind(now)
+                .bind(drain_until)
+                .bind(error)
+                .bind(&operation.id)
+                .execute(&mut *connection)
+                .await?;
+            }
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO certificates (fingerprint,device,public_key_digest,chain,expires) VALUES (?,?,?,?,?)",
             )))
@@ -217,7 +217,7 @@ impl Database {
             .bind(device)
             .bind(generation)
             .bind(target)
-            .bind(identity.map_or("", |id| id.fingerprint.as_str()))
+            .bind(state.identity.as_ref().map_or("", |id| id.fingerprint.as_str()))
             .bind(fingerprint)
             .bind(issued.expires)
             .bind(now)

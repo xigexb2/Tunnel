@@ -245,21 +245,40 @@ impl Database {
         device: &str,
         now: i64,
     ) -> Result<()> {
-        for query in [
-            "UPDATE device_rotation_operations SET status='failed',updated_at=?,error='设备未在截止前领取证书' WHERE device=? AND status='waiting_client' AND deadline<=?",
-            "UPDATE device_rotation_operations SET status='failed',updated_at=?,error='候选证书到期，设备未确认' WHERE device=? AND status IN ('verifying','needs_attention') AND candidate_expires<=?",
-            "UPDATE device_rotation_operations SET status='needs_attention',updated_at=?,error='设备尚未用候选证书重新连接' WHERE device=? AND status='verifying' AND deadline<=?",
-            "UPDATE device_rotation_operations SET status='succeeded',updated_at=? WHERE device=? AND status='draining' AND drain_until<=?",
-        ] {
-            native_transaction!(tx, connection, {
-                sqlx::query(sqlx::AssertSqlSafe(self.sql(query)))
-                    .bind(now)
-                    .bind(device)
-                    .bind(now)
-                    .execute(connection)
-                    .await?;
-            });
-        }
+        // 调用方已锁定设备。先读取操作编号，避免 MySQL 范围更新锁住其他设备的插入间隙。
+        let Some(operation) = self.active_rotation(tx, device).await? else {
+            return Ok(());
+        };
+        let (status, error) = match operation.status.as_str() {
+            "waiting_client" if operation.deadline <= now => {
+                ("failed", Some("设备未在截止前领取证书"))
+            }
+            "verifying" | "needs_attention"
+                if operation
+                    .candidate_expires
+                    .is_some_and(|expires| expires <= now) =>
+            {
+                ("failed", Some("候选证书到期，设备未确认"))
+            }
+            "verifying" if operation.deadline <= now => {
+                ("needs_attention", Some("设备尚未用候选证书重新连接"))
+            }
+            "draining" if operation.drain_until.is_some_and(|until| until <= now) => {
+                ("succeeded", None)
+            }
+            _ => return Ok(()),
+        };
+        native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "UPDATE device_rotation_operations SET status=?,updated_at=?,error=COALESCE(?,error) WHERE id=?",
+            )))
+            .bind(status)
+            .bind(now)
+            .bind(error)
+            .bind(&operation.id)
+            .execute(connection)
+            .await?;
+        });
         Ok(())
     }
 
