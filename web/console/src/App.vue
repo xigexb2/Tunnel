@@ -41,6 +41,7 @@ const ConfigurationHistory = defineAsyncComponent(() => import('./history/config
 const JobOperations = defineAsyncComponent(() => import('./history/JobOperations.vue'))
 const RotationCenter = defineAsyncComponent(() => import('./rotation/RotationCenter.vue'))
 const NotificationCenter = defineAsyncComponent(() => import('./notifications/NotificationCenter.vue'))
+const NotificationTemplates = defineAsyncComponent(() => import('./notifications/NotificationTemplates.vue'))
 const MappingPlan = defineAsyncComponent(() => import('./operations/MappingPlan.vue'))
 const ProjectWorkspace = defineAsyncComponent(() => import('./projects/ProjectWorkspace.vue'))
 const SshGatewayAccess = defineAsyncComponent(() => import('./operations/SshGatewayAccess.vue'))
@@ -222,6 +223,7 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
           <JobOperations v-else-if="panel === 'jobs'" />
           <NotificationCenter v-else-if="panel === 'notifications'" :is-admin="isAdmin"
             :devices="state.devices" :mappings="state.mappings" />
+          <NotificationTemplates v-else-if="panel === 'notificationTemplates'" />
           <RotationCenter v-else-if="panel === 'rotation'" :key="rotationDevice ?? 'rotation'" :devices="state.devices"
             :initial-device="rotationDevice" :can-configure="state.can('rotation.manage')" :can-view-gateway="canMaintain" />
           <div v-else-if="panel === 'accounts'" class="account-settings">

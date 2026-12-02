@@ -80,6 +80,10 @@ function setQuiet(enabled: boolean) {
 </template>
 
 <style scoped>
-.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(142px, 1fr)); gap: 0 12px; }
-.metric-description { color: var(--console-muted); margin-block-end: 12px; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); column-gap: 20px; }
+.metric-description { color: var(--console-muted); margin-block-end: 16px; }
+
+@media (max-width: 560px) {
+  .fields { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

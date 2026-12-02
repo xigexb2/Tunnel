@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import type { Client, Mapping } from '../api'
 import ConsoleIcon from '../layout/ConsoleIcon.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import ChannelDetailsDialog from './ChannelDetailsDialog.vue'
 import ChannelEditor from './ChannelEditor.vue'
-import ChannelTemplatesDialog from './templates/ChannelTemplatesDialog.vue'
 import NotificationRecordDetails from './NotificationRecordDetails.vue'
 import RuleEditor from './RuleEditor.vue'
 import { channelLabels, deliveryEventLabel, phaseLabels, when, type Alert, type Channel, type Delivery } from './api'
@@ -22,7 +21,6 @@ const {
   channelPage, rulePage, alertPage, deliveryPage, deliveryLoading, setDeliveryPage,
   refresh, confirmRuleRemoval, submit, confirmRetry, saved, statusColor, resourceLabel,
 } = useNotificationCenter(props)
-const selectedTemplateChannel = ref<Channel>()
 const selectedRecord = ref<Alert | Delivery>()
 
 function testChannel() {
@@ -35,7 +33,6 @@ function retryDelivery(delivery: Delivery) {
   selectedRecord.value = undefined
   confirmRetry(delivery)
 }
-watch(canConfigure, allowed => { if (!allowed) selectedTemplateChannel.value = undefined })
 </script>
 
 <template>
@@ -147,10 +144,7 @@ watch(canConfigure, allowed => { if (!allowed) selectedTemplateChannel.value = u
     </a-tabs>
     <ChannelDetailsDialog v-if="channelDetails" :key="channelDetails.id" :channel="channelDetails"
       :can-configure="canConfigure" :can-send="enabled && !actionKey" :testing="Boolean(actionKey)"
-      @close="channelDetails = undefined" @deleted="saved" @edit="channelDialog = channelDetails"
-      @templates="selectedTemplateChannel = channelDetails" @test="testChannel" />
-    <ChannelTemplatesDialog v-if="selectedTemplateChannel && canConfigure" :channel="selectedTemplateChannel"
-      @close="selectedTemplateChannel = undefined" />
+      @close="channelDetails = undefined" @deleted="saved" @edit="channelDialog = channelDetails" @test="testChannel" />
     <NotificationRecordDetails v-if="selectedRecord" :record="selectedRecord" :resource-label="resourceLabel"
       :status-color="statusColor" :result-labels="explainResult" :can-retry="canConfigure"
       :retry-disabled="!enabled || Boolean(actionKey)" @close="selectedRecord = undefined" @retry="retryDelivery" />

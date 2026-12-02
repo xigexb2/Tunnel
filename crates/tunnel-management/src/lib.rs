@@ -92,6 +92,7 @@ const CONSOLE_PATHS: &[&str] = &[
     "/console/configuration-history",
     "/console/jobs",
     "/console/notifications",
+    "/console/notification-templates",
     "/console/accounts",
 ];
 

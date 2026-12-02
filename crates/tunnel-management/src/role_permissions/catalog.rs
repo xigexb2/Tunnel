@@ -96,10 +96,10 @@ pub(super) const CATALOG: &[Capability] = &[
         "资源",
         Read
     ),
-    page!(notifications, "告警与通知", "通知", Read),
+    page!(notifications, "通知渠道与模板", "通知", Read),
     action!(
         notifications.manage,
-        "管理通知规则、渠道和投递",
+        "管理通知渠道、模板、告警规则和投递",
         "通知",
         Configure
     ),

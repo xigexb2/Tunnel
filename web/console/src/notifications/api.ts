@@ -72,7 +72,8 @@ export function deliveryEventLabel(delivery: Delivery) {
   return source ? `${event} · ${source}` : event
 }
 export const when = (seconds: number) => seconds > 0 ? new Date(seconds * 1000).toLocaleString('zh-CN') : '—'
-export const channels = () => api<{ enabled: boolean; channels: Channel[] }>('/notification-channels')
+export const channels = (signal?: AbortSignal) =>
+  api<{ enabled: boolean; channels: Channel[] }>('/notification-channels', 'GET', undefined, signal)
 export const rules = () => api<{ rules: Rule[] }>('/alert-rules')
 export const alertInstances = () => api<{ alerts: Alert[] }>('/alerts')
 export type DeliveryPage = { deliveries: Delivery[]; backlog: NotificationBacklog; total: number; page: number; page_size: number }

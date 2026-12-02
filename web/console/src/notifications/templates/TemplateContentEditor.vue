@@ -63,20 +63,20 @@ function append(field: keyof TemplateContent, name: string) {
 </template>
 
 <style scoped>
-.template-content-editor { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 12px; }
-.template-content-fields, .template-variable-list ul { display: grid; align-content: start; gap: 12px; }
-.template-content-fields label { display: block; color: var(--console-text); font-weight: 600; margin-block-end: 4px; }
-.template-count { display: block; text-align: end; margin-block-start: 3px; color: var(--console-muted); font-size: 12px; }
+.template-content-editor { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 20px; }
+.template-content-fields, .template-variable-list ul { display: grid; align-content: start; gap: 16px; }
+.template-content-fields label { display: block; color: var(--console-text); font-weight: 600; margin-block-end: 6px; }
+.template-count { display: block; text-align: end; margin-block-start: 4px; color: var(--console-muted); font-size: 12px; }
 .template-count.over-limit { color: var(--console-danger); }
-.template-variable-list { padding: 10px; background: var(--console-surface-muted); border-radius: 8px; min-width: 0; }
-.template-variable-list h3 { font-size: 14px; margin-block: 0 8px; }
+.template-variable-list { padding: 16px; background: var(--console-surface-muted); border-radius: 8px; min-width: 0; }
+.template-variable-list h3 { font-size: 14px; margin-block: 0 12px; }
 .template-variable-list ul { list-style: none; padding: 0; margin: 0; }
-.template-variable-list li { display: grid; gap: 3px; color: var(--console-muted); overflow-wrap: anywhere; }
+.template-variable-list li { display: grid; gap: 4px; color: var(--console-muted); overflow-wrap: anywhere; }
 .template-variable-list code { color: var(--console-link); }
-.template-variable-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.template-variable-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 @media (max-width: 767px) {
   .template-content-editor { grid-template-columns: minmax(0, 1fr); }
-  .template-variable-list ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .template-variable-list ul { grid-template-columns: repeat(auto-fit, minmax(min(152px, 100%), 1fr)); }
   .template-variable-actions :deep(.ant-btn) { min-height: 36px; }
 }
 </style>

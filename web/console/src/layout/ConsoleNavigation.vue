@@ -16,7 +16,9 @@ const groups = [
     ['audit', '审计记录', 'audit'], ['configurationHistory', '配置履历', 'history'],
     ['jobs', '任务调度', 'calendar'], ['accounts', '账号与权限', 'visitors'],
   ] },
-  { title: '通知', icon: 'bell', items: [['notifications', '告警与通知', 'bell']] },
+  { title: '通知', icon: 'bell', items: [
+    ['notifications', '通知渠道', 'bell'], ['notificationTemplates', '通知模板', 'protocols'],
+  ] },
   { title: '资源', icon: 'resources', items: [
     ['mappings', '穿透映射', 'mapping'], ['public', '域名与证书', 'globe'], ['rotation', '证书轮换', 'certificate'],
     ['ports', '端口资源', 'ports'], ['protocols', '协议目录', 'protocols'],
@@ -31,7 +33,7 @@ const visibleGroups = computed(() => groups.map(group => ({
   items: group.items.filter(([panel]) => props.visiblePanels.includes(panel)),
 })).filter(group => group.items.length))
 
-const navigationId = useId()
+const navigationId = 'console-navigation-group-' + useId()
 const activeGroup = computed(() => visibleGroups.value.find(group =>
   group.items.some(([panel]) => panel === props.panel))?.title)
 const openGroup = ref<string>()

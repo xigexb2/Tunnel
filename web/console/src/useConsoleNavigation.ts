@@ -19,6 +19,7 @@ const paths = {
   configurationHistory: '/console/configuration-history',
   jobs: '/console/jobs',
   notifications: '/console/notifications',
+  notificationTemplates: '/console/notification-templates',
   accounts: '/console/accounts',
   securityManagement: '/console/security-management',
 } as const

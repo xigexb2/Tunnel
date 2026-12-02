@@ -8,7 +8,7 @@ import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { channelDetails, channelLabels, deliveryEventLabel, phaseLabels, when, type Channel, type ChannelDetails, type Delivery } from './api'
 
 const props = defineProps<{ channel: Channel; canConfigure: boolean; canSend: boolean; testing: boolean }>()
-const emit = defineEmits<{ close: []; deleted: []; edit: []; templates: []; test: [] }>()
+const emit = defineEmits<{ close: []; deleted: []; edit: []; test: [] }>()
 const details = ref<ChannelDetails>()
 const loading = ref(false)
 const deleting = ref(false)
@@ -82,7 +82,7 @@ watch(() => props.canConfigure, allowed => { if (!allowed) confirming.value = fa
         <span v-if="details">引用规则 {{ details.references.length }} 条</span>
       </div>
     </template>
-    <a-alert v-if="error" :message="error" type="error" show-icon />
+    <a-alert v-if="error" class="load-error" :message="error" type="error" show-icon />
     <a-tabs>
       <template #rightExtra><a-button :loading="loading" :disabled="deleting" @click="load">刷新</a-button></template>
       <a-tab-pane key="references" tab="引用规则">
@@ -128,7 +128,6 @@ watch(() => props.canConfigure, allowed => { if (!allowed) confirming.value = fa
         {{ confirming ? '返回' : '关闭' }}
       </a-button>
       <template v-if="canConfigure && !confirming">
-        <a-button @click="emit('templates')">模板</a-button>
         <a-button :disabled="!canSend || !currentChannel.enabled" :loading="testing" @click="emit('test')">测试</a-button>
         <a-button type="primary" :disabled="!canSend" @click="emit('edit')">编辑</a-button>
       </template>
@@ -141,8 +140,17 @@ watch(() => props.canConfigure, allowed => { if (!allowed) confirming.value = fa
 </template>
 
 <style scoped>
-.summary, .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.filters { margin-block-end: 12px; }
-.filters > * { flex: 1 1 160px; min-width: 0; }
-.feedback { margin-block-start: 12px; }
+.summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 200px);
+  gap: 12px;
+  margin-block-end: 16px;
+}
+.load-error { margin-block-end: 16px; }
+.feedback { margin-block-start: 16px; }
+
+@media (max-width: 560px) {
+  .filters { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

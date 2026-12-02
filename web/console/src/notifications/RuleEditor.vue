@@ -204,8 +204,8 @@ async function save() {
 <template>
   <BusinessDrawer :title="current ? '编辑告警规则' : '新建告警规则'" :description="current?.name"
     :width="640" :busy="busy" @close="emit('close')">
-    <a-alert v-if="error" :message="error" type="error" show-icon />
-    <a-form layout="vertical" :model="draft" @finish="save">
+    <a-alert v-if="error" class="rule-error" :message="error" type="error" show-icon />
+    <a-form class="rule-form" layout="vertical" :model="draft" :disabled="busy" @finish="save">
       <a-tabs v-model:active-key="tab">
         <a-tab-pane key="basic" tab="基本信息">
           <a-form-item label="规则名称" name="name" required><a-input v-model:value="draft.name" :maxlength="120" /></a-form-item>
@@ -227,8 +227,10 @@ async function save() {
           <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务 ID" name="job" extra="留空时适用于所有定时任务。">
             <a-input v-model:value="draft.job" :maxlength="40" />
           </a-form-item>
-          <a-form-item label="严重级别" name="severity"><a-select v-model:value="draft.severity" :options="severityOptions" /></a-form-item>
-          <a-form-item label="启用规则" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
+          <div class="rule-fields">
+            <a-form-item label="严重级别" name="severity"><a-select v-model:value="draft.severity" :options="severityOptions" /></a-form-item>
+            <a-form-item label="启用规则" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
+          </div>
         </a-tab-pane>
         <a-tab-pane key="delivery" tab="投递渠道">
           <a-form-item label="投递渠道" name="channel_ids" :required="requiresChannel"
@@ -252,7 +254,7 @@ async function save() {
           </a-form-item>
         </a-tab-pane>
         <a-tab-pane key="policy" tab="触发与恢复">
-          <div class="times">
+          <div class="rule-fields">
             <a-form-item :label="draft.event_type === 'device_offline' ? '离线后额外等待（秒）' : '触发持续时间（秒）'"
               name="fire_after_secs" :extra="draft.event_type === 'device_offline' ? offlineConfirmation : '条件连续满足此时长后发送告警。'">
               <a-input-number v-model:value="draft.fire_after_secs" :min="0" :max="86400" :precision="0" />
@@ -277,11 +279,18 @@ async function save() {
 </template>
 
 <style scoped>
-.times { display: grid; grid-template-columns: repeat(auto-fit, minmax(146px, 1fr)); gap: 12px; }
-.preview { margin-top: 8px; }
-.preview-item { border-inline-start: 2px solid var(--console-border); padding-inline-start: 12px; }
+.rule-error { margin-block-end: 16px; }
+.rule-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 20px; }
+.rule-form :deep(.ant-form-item) { margin-block-end: 20px; }
+.rule-form :deep(.ant-input-number) { inline-size: min(100%, 144px); }
+.preview { margin-block-start: 16px; }
+.preview-item { border-inline-start: 2px solid var(--console-border); padding-inline-start: 16px; }
 .preview-item + .preview-item { margin-top: 12px; }
 .preview-item p { margin-bottom: 4px; overflow-wrap: anywhere; }
 .preview-item pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .preview-note { color: var(--console-muted); }
+
+@media (max-width: 560px) {
+  .rule-fields { grid-template-columns: minmax(0, 1fr); }
+}
 </style>
