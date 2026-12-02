@@ -19,7 +19,7 @@
 | Chips | RTL, CDC/RDC, timing, analog/mixed signal, PVT, post-layout, sign-off boundaries | hardware/chip-design.md, hardware/analog-ic.md |
 | Data | Models, constraints, SQL, indexes, transactions, migrations, recovery | engineering/database.md, languages/sql.md |
 | Security | Threats, identity, authorization, input, cryptography, supply chain, incidents | engineering/security.md |
-| Collaboration/operations | Git, PRs, builds, CI, releases, operations, evidence | engineering/git.md, engineering/delivery.md, verification.md |
+| Collaboration/operations | Git, PRs, builds, CI, releases, operations, multi-agent delegation, isolation, and integration checks | engineering/git.md, engineering/delivery.md, [multi-agent collaboration](multi-agent-collaboration.md), [verification](verification.md) |
 
 ## Interpreting a comprehensive skill
 

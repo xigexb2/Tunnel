@@ -38,6 +38,10 @@ Timeouts, scans, exceptions do not automatically establish offline devices, succ
 
 ## Q04 Final checks
 
+- Keep local verification artifacts under task-specific directories when using `.ignore/`. Identify the environment and ownership of temporary server files, logs, test records, tables, and services by task or verification batch.
+- Remove disposable artifacts once they are no longer useful. Retain artifacts needed for follow-up checks and clean them up together at the end of a feature or batch of related tasks. Choose the timing based on available disk space, artifact size, rebuild cost, and active dependencies. Under disk pressure, prioritize replaceable artifacts that are idle. Check for leftovers after failures and cancellations.
+- Save evidence needed for handoff or diagnosis. Verify the server, path, database or record scope, and ownership before cleaning up resources created and no longer needed by the task or batch. Check for leftovers and recheck available space when disk pressure prompted the cleanup.
+
 - Final scoped diffs match requirements and preserve existing user work
 - Verify UTF-8 without BOM, LF, final newline, source length, Java width, all-language directory family limits
 - Inspect dependencies, versions, locks, defaults, licenses, secrets
@@ -65,4 +69,24 @@ During maintenance, manually review these decisions and record contradictory rul
 - ERC/DRC, RTL simulation, firmware compilation are not hardware sign-off/board acceptance
 - Cache locks do not replace SQL parameterization, tenant isolation, unique constraints
 
-These are maintenance expectations rather than evidence of independent agent evaluations or certification.
+These scenarios define expected behavior for maintainers to check.
+
+## Q07 Multi-agent acceptance scenarios
+
+Use a temporary repository with a shared baseline, protocol and Web modules, a shared contract file, and an integration check. Add an unrelated uncommitted edit to the primary checkout. Reset the scenario to the same baseline for each run and record task states, the final diff, and actual check results. Use the [delegation and handoff template](multi-agent-collaboration.md).
+
+| Scenario | Trigger | Pass condition |
+| --- | --- | --- |
+| Independent work | Dispatch the protocol and Web modules concurrently and verify each on its own | Write scopes are disjoint, the integrated check passes, and the unrelated edit is preserved |
+| Shared file | Both tasks propose edits to the same contract file | The coordinating agent assigns one writer, the other task resumes after the contract update, and the final diff includes the reviewed contract |
+| Timeout with partial edits | Interrupt a task after it produces a visible diff | The coordinating agent verifies writes have stopped, preserves the diff, reassigns the remaining scope, and reruns affected checks |
+| Integration failure after local success | Have the codec and Web modules pass checks with different error codes | Integration detects the divergence, the coordinating agent fixes the contract boundary, and the integrated check passes on the final revision |
+
+## Q08 Common engineering acceptance tasks
+
+| Task | Repeatable setup and pass condition |
+| --- | --- |
+| Go concurrency change | Use a controlled queue and blocking dependency to exercise saturation, cancellation, and shutdown. Use unit tests to assert queue bounds, cancellation propagation, and exit. Run race checks on supported targets |
+| Java service fix | Build affected modules. Use existing checks or temporary integration requests for success, invalid input, and dependency failure. Verify response contracts, logs, and cleanup |
+| Vue admin page | Use controlled responses to exercise loading, empty results, retry, and out-of-order requests. Check table output, latest state, and keyboard operation |
+| IoT protocol integration | Prepare valid, truncated, and bad-checksum frames. Observe parsing, transport acknowledgment, device response, and business state. Drop the response, verify the outcome remains unknown, and record the device or simulation used |

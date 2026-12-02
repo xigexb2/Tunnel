@@ -19,7 +19,7 @@
 | 芯片 | RTL、CDC/RDC、时序、模拟/混合信号、PVT、后仿与签核边界 | hardware/chip-design.md、hardware/analog-ic.md |
 | 数据 | 模型、约束、SQL、索引、事务、迁移与恢复 | engineering/database.md、languages/sql.md |
 | 安全 | 威胁、身份、授权、输入、密码、供应链与事件 | engineering/security.md |
-| 协作与运行 | Git、PR、构建、CI、发布、运维与证据 | engineering/git.md、engineering/delivery.md、verification.md |
+| 协作与运行 | Git、PR、构建、CI、发布、运维、多 Agent 委派、隔离与集成验收 | engineering/git.md、engineering/delivery.md、[多 Agent 协作](multi-agent-collaboration.md)、[复验规范](verification.md) |
 
 ## 如何理解“超级 Skill”
 

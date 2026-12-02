@@ -132,6 +132,8 @@ Stitch 工作流可用于本地原型。连接 Google Stitch 服务时，按其�
 
 Agent 上下文裁剪、输出精简、用量对比与 PDF/Office 文档提取见 [Agent 上下文、Token 用量与文档提取](references/zh-CN/agent-efficiency.md)。
 
+任务拆分、工作区隔离、子 Agent 交接和集成复验见[多 Agent 协作](references/zh-CN/multi-agent-collaboration.md)。
+
 ## 仓库检查
 
 在 Skill 根目录用 Python 3.11 或更高版本运行与 CI 对应的检查。首条命令只依赖 Python 标准库，完整 YAML 校验和测试使用开发依赖。

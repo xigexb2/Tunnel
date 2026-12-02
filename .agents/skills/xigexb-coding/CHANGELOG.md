@@ -2,6 +2,14 @@
 
 **English** | [简体中文](CHANGELOG.zh-CN.md) | [Standards index](references/translations.md)
 
+## 1.2.7 — 2026-12-02
+
+- Add bilingual multi-agent guidance for task dependencies, write isolation, handoffs, and integration verification.
+- Add recovery procedures, a delegation and handoff template, and repeatable multi-agent and engineering acceptance scenarios.
+
+- Add Rust guidance for checking build volume capacity and cleaning Cargo target artifacts.
+- Align cleanup timing for `.ignore/`, server verification data, and Cargo `target`, with prompt or feature/batch cleanup based on usage and disk pressure.
+
 ## 1.2.6 — 2026-11-30
 
 - Adapt five upstream projects into bilingual guidance for implementation scope, focused context, concise reporting, token measurement, and document intake.

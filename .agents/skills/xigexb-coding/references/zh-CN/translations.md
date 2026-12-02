@@ -56,6 +56,7 @@
 | 个人编码习惯与默认约定 | [English](../profile.md) | [简体中文](profile.md) |
 | 用户需求与验收映射 | [English](../requirements-matrix.md) | [简体中文](requirements-matrix.md) |
 | 官方规范与权威资料 | [English](../sources.md) | [简体中文](sources.md) |
+| 多 Agent 协作 | [English](../multi-agent-collaboration.md) | [简体中文](multi-agent-collaboration.md) |
 | Agent 上下文、Token 用量与文档提取 | [English](../agent-efficiency.md) | [简体中文](agent-efficiency.md) |
 | 检查器用法与 Agent 元数据 | [English](../tooling.md) | [简体中文](tooling.md) |
 | 双语规范索引 | [English](../translations.md) | [简体中文](translations.md) |

@@ -133,6 +133,8 @@ See [verification standards](references/verification.md) for software, UI, distr
 
 For context selection, concise output, usage comparisons, and PDF or Office document extraction, see [Agent context, token use, and document intake](references/agent-efficiency.md).
 
+For task decomposition, workspace isolation, subagent handoffs, and integration checks, see [Multi-agent collaboration](references/multi-agent-collaboration.md).
+
 ## Repository checks
 
 Run these checks from the skill root with Python 3.11 or later. The first command uses the standard library. Install the development dependency for full YAML validation and the test suite.

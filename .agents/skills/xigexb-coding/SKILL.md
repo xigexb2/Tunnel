@@ -3,7 +3,7 @@ name: xigexb-coding
 description: Design, implement, refactor, and review software using xigexb conventions and official language contracts. Apply task-specific references for architecture, concurrency, performance, security, databases, protocols, UI, mobile, systems, embedded, and hardware engineering.
 license: MIT
 metadata:
-  version: "1.2.6"
+  version: "1.2.7"
 ---
 
 # xigexb Coding
@@ -34,7 +34,7 @@ English is the default. When Chinese is requested, use [the Chinese entry](SKILL
 4. Select the minimum sufficient design with contracts, ownership, concurrency, transactions; obtain necessary information for irreversible/unclear business decisions.
    Every package/directory across all languages directly owns at most 20 same-family sources, including tests/first-party generated code; design cohesive subpackages; see [directory limits](references/directory-structure.md).
 5. Implement success/failure paths including timeouts, cancellation, retries, rejection, shutdown, exceptional cleanup.
-6. Run risk-appropriate checks and inspect final diffs/observable outcomes.
+6. Run risk-appropriate checks and inspect the final diff and observed results. Schedule cleanup of local and server-side verification artifacts according to their use. See [final checks](references/verification.md#q04-final-checks).
 7. Report results, evidence, unverified boundaries, risks; commit, push, deploy under their respective authorization.
 
 ## Read by task
@@ -87,6 +87,7 @@ English is the default. When Chinese is requested, use [the Chinese entry](SKILL
 | Selection, licensing, forks, open-source publication | [Open source](references/open-source.md) |
 | Requirement acceptance | [Requirements mapping](references/requirements-matrix.md) |
 | Language navigation and translation maintenance | [Bilingual index](references/translations.md) |
+| Delegation, parallel development, handoffs, and integration checks | [Multi-agent collaboration](references/multi-agent-collaboration.md) |
 | Context selection, token use, and document extraction | [Agent context, token use, and document intake](references/agent-efficiency.md) |
 | Checker commands and diagnostics | [Tools](references/tooling.md) |
 

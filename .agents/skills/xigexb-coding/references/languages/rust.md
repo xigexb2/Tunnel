@@ -92,4 +92,12 @@ cargo test --locked
 
 The [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html) was reviewed at [this fixed source revision](https://github.com/google/styleguide/blob/cceb297e93677c31053e5e75de6b701a9204fc03/rustguide.md). These rules adapt its guidance to the user's conventions; project-specific Google rules are not general Rust language requirements. See [source and license notes](../sources.md).
 
+## R09 Cargo build artifact cleanup
+
+- Check free space on the build output volume before large, repeated, or cross-target builds and recheck usage after validation. Apply the [shared cleanup rules](../verification.md#q04-final-checks) to `target`. If follow-up builds can reuse the artifacts and space permits, clean them up at the end of the feature or batch. Under disk pressure, prioritize idle artifacts that can be rebuilt.
+- Run `cargo metadata --no-deps --format-version 1` from the same working directory and with the same Cargo configuration as the build. Check the absolute `target_directory` path. Account for `CARGO_TARGET_DIR`, `build.target-dir`, and any explicit `--target-dir` used by the build.
+- Keep deliverables and diagnostics needed for handoff before cleaning. Check for active builds and other workspaces using the same output directory. Preview with `cargo clean --dry-run` when supported, using the same target-directory settings. Prefer scoped cleanup by package, profile, or target triple as applicable. Reserve a full `cargo clean` for an output directory dedicated to this workspace once its artifacts are disposable. Recheck free space afterward.
+
+[Cargo clean](https://doc.rust-lang.org/cargo/commands/cargo-clean.html) · [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html)
+
 See [sources](../sources.md): Rust Reference, Rustonomicon, API Guidelines, Cargo.

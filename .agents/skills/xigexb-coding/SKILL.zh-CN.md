@@ -3,7 +3,7 @@ name: xigexb-coding
 description: 按 xigexb 的编码习惯与语言官方约定设计、实现、重构和审查软件；覆盖 Java、Go、Rust、C、C++、Python、JavaScript、TypeScript、Vue，以及架构、算法、系统底层、数据库、协议、Web 与移动端体验、性能和交付验证。用于实际研发任务，按语言和任务加载参考规范
 license: MIT
 metadata:
-  version: "1.2.6"
+  version: "1.2.7"
 ---
 
 # xigexb Coding
@@ -34,7 +34,7 @@ metadata:
 4. 选择最小充分设计：定义契约、所有权、并发与事务边界；对不可逆或不明确的业务决策先取得必要信息
    所有语言的每个包/目录直接同类源码最多 20 个，含测试与生成的第一方源码；设计时按职责划分子包，见 [目录规模](references/zh-CN/directory-structure.md)
 5. 实现正常与失败路径；覆盖超时、取消、重试、拒绝、关闭及异常回收
-6. 执行与风险匹配的检查；审查最终差异和真实可观察结果
+6. 执行与风险匹配的检查，审查最终差异和实际结果。按实际使用情况安排本地和服务器验证产物的清理，见[终检规范](references/zh-CN/verification.md#q04-终检)。
 7. 报告实现结果、验证证据、未验证边界和剩余风险；提交、推送、部署按各自授权执行
 
 ## 按任务读取
@@ -87,6 +87,7 @@ metadata:
 | 技术选型、许可、Fork 与开源发布 | [开源工程](references/zh-CN/open-source.md) |
 | 需求逐项验收 | [需求映射](references/zh-CN/requirements-matrix.md) |
 | 语言导航与翻译维护 | [双语索引](references/zh-CN/translations.md) |
+| 任务委派、并行开发、交接与集成复验 | [多 Agent 协作](references/zh-CN/multi-agent-collaboration.md) |
 | 上下文裁剪、Token 用量与文档提取 | [Agent 上下文、Token 用量与文档提取](references/zh-CN/agent-efficiency.md) |
 | 检查器命令与诊断 | [工具](references/zh-CN/tooling.md) |
 

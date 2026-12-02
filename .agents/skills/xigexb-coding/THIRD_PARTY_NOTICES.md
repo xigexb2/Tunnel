@@ -77,3 +77,11 @@ The bilingual guide adapts methods from the following pinned sources. [Agent con
 - [Kulaxyz/token-diet · no license file found at the reviewed revision](https://github.com/Kulaxyz/token-diet/blob/69919f0abcc4665b2fd99e0c887396876f9fdc6b/SKILL.md)
 - [drona23/claude-token-efficient · MIT](https://github.com/drona23/claude-token-efficient/blob/0d30a6db75af983b8ababf585f28faefdfc87895/LICENSE)
 - [microsoft/markitdown · MIT](https://github.com/microsoft/markitdown/blob/ed178952a6672abdfd35b5f9e76a80b6cefc086e/LICENSE)
+
+## Multi-agent collaboration sources
+
+The bilingual guidance adapts the following approaches to delegation, workspace isolation, and verification. [Multi-agent collaboration](references/multi-agent-collaboration.md)
+
+- [obra/superpowers · MIT](https://github.com/obra/superpowers/blob/22f0b463e7a5e579904dd6211a520321035526f7/LICENSE)
+- [dsifry/metaswarm · MIT](https://github.com/dsifry/metaswarm/blob/1ca18ad49e9c056e44694ff7570a2f6baded26bc/LICENSE)
+- [awslabs/cli-agent-orchestrator · Apache-2.0](https://github.com/awslabs/cli-agent-orchestrator/blob/13a73beb7b3f5372f98ede3bacc5da4730b44aba/LICENSE)

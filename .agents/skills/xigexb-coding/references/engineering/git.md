@@ -56,6 +56,8 @@ git diff --cached --check
 - Respect protection/force-push policies; verify explicit authorization and remote state for required rewrites
 - Creating a PR or draft does not authorize approval/merge
 
+For parallel changes by people or agents, assign write scope and integration order by task. See [multi-agent collaboration](../multi-agent-collaboration.md).
+
 ## VCS06 Versions, tags, releases
 
 - Use suitable SemVer or existing version schemes and explain compatibility, deprecation, migration

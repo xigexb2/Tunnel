@@ -92,4 +92,12 @@ cargo test --locked
 
 已核对 [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html) 的[固定源码版本](https://github.com/google/styleguide/blob/cceb297e93677c31053e5e75de6b701a9204fc03/rustguide.md)。上述内容结合用户约定改编；Google 特定项目规则不等同所有 Rust 项目的语言要求。许可与来源见[来源说明](../sources.md)。
 
+## R09 清理 Cargo 构建产物
+
+- 大型构建、反复构建或交叉编译前，检查构建输出所在卷的可用空间，验证后复查占用。`target` 沿用[通用清理规则](../verification.md#q04-终检)。需要复用增量构建产物且空间充足时，可在功能或批次收尾时集中清理。空间紧张时优先清理当前未用且可重建的产物。
+- 在与构建相同的工作目录和 Cargo 配置下执行 `cargo metadata --no-deps --format-version 1`，查看 `target_directory` 的绝对路径。核对 `CARGO_TARGET_DIR`、`build.target-dir` 和构建命令显式传入的 `--target-dir`。
+- 清理前保存交付物与所需诊断信息，核对是否有正在运行的构建或其他工作区共用输出目录。工具链支持时，沿用构建的目标目录设置执行 `cargo clean --dry-run` 预览。按需优先清理指定的包、构建配置或目标三元组。仅在目录专用于当前工作区且其中产物均可重新生成时执行完整的 `cargo clean`。清理后复查可用空间。
+
+[Cargo clean 文档](https://doc.rust-lang.org/cargo/commands/cargo-clean.html) · [Cargo metadata 文档](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html)
+
 权威依据见 [来源索引](../sources.md)：Rust Reference、Rustonomicon、API Guidelines、Cargo 文档。
