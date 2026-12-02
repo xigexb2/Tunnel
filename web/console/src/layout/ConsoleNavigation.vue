@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { consolePaths, type ConsolePanel } from '../useConsoleNavigation'
 
 const props = defineProps<{ panel?: ConsolePanel; visiblePanels: ConsolePanel[] }>()
@@ -31,6 +31,19 @@ const visibleGroups = computed(() => groups.map(group => ({
   items: group.items.filter(([panel]) => props.visiblePanels.includes(panel)),
 })).filter(group => group.items.length))
 
+const navigationId = useId()
+const activeGroup = computed(() => visibleGroups.value.find(group =>
+  group.items.some(([panel]) => panel === props.panel))?.title)
+const openGroup = ref<string>()
+
+watch([() => props.panel, activeGroup], () => {
+  openGroup.value = activeGroup.value
+}, { immediate: true })
+
+function toggleGroup(title: string) {
+  openGroup.value = openGroup.value === title ? undefined : title
+}
+
 function follow(event: MouseEvent, panel: ConsolePanel) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
@@ -40,9 +53,15 @@ function follow(event: MouseEvent, panel: ConsolePanel) {
 
 <template>
   <nav class="console-nav" aria-label="控制台导航">
-    <section v-for="group in visibleGroups" :key="group.title" :aria-label="group.title">
-      <h2>{{ group.title }}</h2>
-      <ul>
+    <section v-for="(group, index) in visibleGroups" :key="group.title" :aria-label="group.title">
+      <h2>
+        <button type="button" class="group-toggle" :class="{ 'contains-current': activeGroup === group.title }"
+          :aria-expanded="openGroup === group.title" :aria-controls="`${navigationId}-${index}`" @click="toggleGroup(group.title)">
+          {{ group.title }}
+          <span class="group-chevron" aria-hidden="true"></span>
+        </button>
+      </h2>
+      <ul v-show="openGroup === group.title" :id="`${navigationId}-${index}`">
         <li v-for="[key, label] in group.items" :key="key">
           <a :href="consolePaths[key]" :aria-current="panel === key ? 'page' : undefined" @click="follow($event, key)">{{ label }}</a>
         </li>
@@ -52,15 +71,34 @@ function follow(event: MouseEvent, panel: ConsolePanel) {
 </template>
 
 <style scoped>
-.console-nav { display: grid; align-content: start; gap: 14px; padding: 12px 10px; }
-.console-nav h2 {
-  margin: 0 0 4px;
+.console-nav { display: grid; align-content: start; gap: 4px; padding: 12px 10px; }
+.console-nav h2 { margin: 0; font-size: inherit; }
+.group-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-block-size: 38px;
   padding-inline: 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   color: var(--console-muted);
-  font-size: 12px;
+  font: inherit;
   font-weight: 600;
+  cursor: pointer;
 }
-.console-nav ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.group-toggle:hover { background: var(--console-surface-muted); }
+.group-toggle.contains-current { color: var(--console-link); }
+.group-chevron {
+  inline-size: 7px;
+  block-size: 7px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+.group-toggle[aria-expanded='true'] .group-chevron { transform: translateY(-2px) rotate(45deg); }
+.console-nav ul { display: grid; gap: 2px; margin: 2px 0 4px; padding: 0 0 0 10px; list-style: none; }
 .console-nav a {
   display: flex;
   align-items: center;
@@ -76,8 +114,8 @@ function follow(event: MouseEvent, panel: ConsolePanel) {
   box-shadow: inset 3px 0 var(--console-link);
   font-weight: 650;
 }
-.console-nav a:focus-visible { outline: 2px solid var(--console-link); outline-offset: -2px; }
+.console-nav :is(a, button):focus-visible { outline: 2px solid var(--console-link); outline-offset: -2px; }
 @media (max-width: 900px) {
-  .console-nav a { min-block-size: 44px; }
+  .console-nav :is(a, button) { min-block-size: 44px; }
 }
 </style>
