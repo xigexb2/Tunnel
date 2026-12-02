@@ -18,17 +18,18 @@ pub(crate) struct Settings {
     pub(super) mentions: Vec<String>,
     #[serde(default)]
     pub(super) mention_all: bool,
-    #[serde(default)]
-    pub(super) format: Format,
+    // 旧配置仍可反序列化，发送格式由渠道类型决定。
+    #[serde(default, rename = "format")]
+    _format: Format,
     #[serde(default)]
     headers: BTreeMap<String, String>,
     pub(super) response_code_field: Option<String>,
     pub(super) response_code_value: Option<i64>,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Format {
+enum Format {
     #[default]
     Text,
     Markdown,
@@ -68,13 +69,9 @@ impl Settings {
             "机器人提醒对象无效"
         );
         ensure!(
-            (matches!(kind, "dingtalk" | "wecom") && settings.format == Format::Text)
+            matches!(kind, "dingtalk" | "wecom")
                 || (!settings.mention_all && settings.mentions.is_empty()),
-            "当前消息格式不接受机器人提醒对象"
-        );
-        ensure!(
-            settings.format == Format::Text || kind == "wecom",
-            "当前仅企业微信支持 Markdown 通知"
+            "当前渠道不接受机器人提醒对象"
         );
         ensure!(
             kind == "webhook" || settings.headers.is_empty(),

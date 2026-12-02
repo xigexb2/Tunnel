@@ -28,7 +28,7 @@ pub(super) fn render(
         .map_or_else(String::new, |address| format!("Reply-To: <{address}>\r\n"));
     let mut result = format!(
         "From: {}\r\n{}To: {}\r\nMessage-ID: <{}@tunnel.invalid>\r\nMIME-Version: 1.0\r\n\
-         Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\nDate: {}\r\nSubject:",
+         Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\nDate: {}\r\nSubject:",
         sender,
         reply,
         accepted.iter().map(|address| format!("<{address}>")).collect::<Vec<_>>().join(",\r\n "),

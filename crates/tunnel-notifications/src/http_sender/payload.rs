@@ -1,13 +1,15 @@
 //! 平台签名各自使用官方字段和时间戳单位
 
-use super::settings::{Format, Settings};
+use super::settings::Settings;
 use crate::{Notice, SendResult};
-use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http::{HeaderMap, HeaderValue};
 use ring::hmac;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::borrow::Cow;
 use url::Url;
+
+const MAX_PAYLOAD_BYTES: usize = 8192;
 
 pub(super) fn render(
     kind: &str,
@@ -15,13 +17,18 @@ pub(super) fn render(
     notice: &Notice<'_>,
     url: &mut Url,
     now: i64,
-) -> Result<Vec<u8>> {
-    let mut text = format!("{}\n{}", notice.title, notice.body);
-    if let Some(keyword) = &config.keyword
-        && !text.contains(keyword.as_str())
-    {
-        text = format!("[{keyword}] {text}");
+) -> Result<Vec<u8>, SendResult> {
+    if kind == "webhook" {
+        let bytes = notice.body.as_bytes();
+        if bytes.len() > MAX_PAYLOAD_BYTES {
+            return Err(SendResult::Failed("message_too_large"));
+        }
+        if !serde_json::from_slice::<Value>(bytes).is_ok_and(|body| body.is_object()) {
+            return Err(SendResult::Failed("invalid_message"));
+        }
+        return Ok(bytes.to_vec());
     }
+
     let body = match kind {
         "dingtalk" => {
             if let Some(secret) = &config.signing_secret {
@@ -34,23 +41,42 @@ pub(super) fn render(
                     .append_pair("timestamp", &timestamp)
                     .append_pair("sign", &sign);
             }
-            json!({"msgtype": "text", "text": {"content": text},
+            let mut markdown = markdown_body(config, notice);
+            for mobile in &config.mentions {
+                // 钉钉 Markdown 在正文中引用手机号后才会触发对应的提醒。
+                let digits = mobile.strip_prefix('+').unwrap_or(mobile);
+                if !digits.is_empty() && digits.bytes().all(|value| value.is_ascii_digit()) {
+                    let text = markdown.to_mut();
+                    text.push_str("\n\n@");
+                    text.push_str(mobile);
+                }
+            }
+            if markdown.trim().is_empty() {
+                markdown = Cow::Owned(markdown_title(notice.title));
+            }
+            json!({"msgtype": "markdown", "markdown": {"title": notice.title, "text": markdown},
                 "at": {"atMobiles": config.mentions, "isAtAll": config.mention_all}})
         }
-        "wecom" if config.format == Format::Markdown => {
-            json!({"msgtype":"markdown", "markdown": {"content": escape_markdown(&text)}})
-        }
         "wecom" => {
-            let mut mentions = config.mentions.clone();
-            if config.mention_all {
-                mentions.push("@all".into());
+            // 标题是纯文本，模板正文已经按 Markdown 渲染。
+            let markdown = markdown_body(config, notice);
+            let content = format!("# {}\n\n{markdown}", markdown_title(notice.title));
+            if content.len() > 4096 {
+                return Err(SendResult::Failed("message_too_large"));
             }
-            json!({"msgtype":"text", "text": {"content": text, "mentioned_list": mentions}})
+            json!({"msgtype":"markdown", "markdown": {"content": content}})
         }
         "feishu" => {
-            // 飞书文本支持提及标记，使用全角括号保持字面含义。
-            let text = text.replace('<', "＜").replace('>', "＞");
-            let mut message = json!({"msg_type": "text", "content": {"text": text}});
+            let markdown = markdown_body(config, notice);
+            let mut elements =
+                vec![json!({"tag": "div", "text": {"tag": "plain_text", "content": notice.title}})];
+            if !markdown.trim().is_empty() {
+                elements.push(json!({"tag": "markdown", "content": markdown}));
+            }
+            let mut message = json!({
+                "msg_type": "interactive",
+                "card": {"elements": elements}
+            });
             if let Some(secret) = &config.signing_secret {
                 let timestamp = now.to_string();
                 let signed = signature(format!("{timestamp}\n{secret}").as_bytes(), &[]);
@@ -59,26 +85,31 @@ pub(super) fn render(
             }
             message
         }
-        _ => json!({"delivery_id": notice.id, "title": notice.title, "body": notice.body,
-            "resource": notice.resource, "event_type": notice.event_type, "severity": notice.severity}),
+        _ => return Err(SendResult::Failed("invalid_config")),
     };
-    let body = serde_json::to_vec(&body)?;
-    let max = match kind {
-        "dingtalk" => 4096,
-        "wecom" => 2048,
-        _ => 8192,
-    };
-    ensure!(body.len() <= max, "通知正文过长");
+    let body = serde_json::to_vec(&body).map_err(|_| SendResult::Failed("invalid_message"))?;
+    if body.len() > MAX_PAYLOAD_BYTES {
+        return Err(SendResult::Failed("message_too_large"));
+    }
     Ok(body)
 }
 
-fn escape_markdown(value: &str) -> String {
+fn markdown_body<'a>(config: &Settings, notice: &'a Notice<'_>) -> Cow<'a, str> {
+    match &config.keyword {
+        Some(keyword) if !notice.body.contains(keyword) => {
+            Cow::Owned(format!("[{keyword}]\n\n{}", notice.body))
+        }
+        _ => Cow::Borrowed(notice.body),
+    }
+}
+
+fn markdown_title(value: &str) -> String {
     let mut result = String::with_capacity(value.len());
     for ch in value.chars() {
-        if "[\\]<>\u{60}*_#|~".contains(ch) {
+        if "[\\]<>()\u{60}*_#|~!".contains(ch) {
             result.push('\\');
         }
-        result.push(ch);
+        result.push(if ch == '@' { '＠' } else { ch });
     }
     result
 }

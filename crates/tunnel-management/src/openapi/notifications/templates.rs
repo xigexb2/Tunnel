@@ -1,19 +1,20 @@
-//! 渠道模板的纯文本契约及并发版本。
+//! 渠道模板格式、初始内容及并发版本。
 
 use super::{Access, Value, array, json, object, parameter, path_uuid, reference};
 
 pub(super) fn register(document: &mut Value) {
     let string = |limit| json!({"type":"string","maxLength":limit});
     let phases = json!({"type":"string","enum":["fault","recovery","test"]});
-    let text = json!({"title":string(192),"body":string(4096)});
+    let text = json!({"title":string(192),"body":string(8192)});
     let revision = json!({"type":["string","null"],"format":"uuid"});
     let edit = json!({"allOf":[reference("NotificationTemplateText"),object(
         &[],json!({"revision":revision})
     )]});
     let row = json!({"allOf":[reference("NotificationTemplateText"),object(
-        &["event_type","phase","customized","built_in","revision"],
+        &["event_type","phase","customized","built_in","revision","default_content"],
         json!({"event_type":string(40),"phase":phases,"customized":{"type":"boolean"},
-            "built_in":{"type":"boolean"},"revision":revision})
+            "built_in":{"type":"boolean"},"revision":revision,
+            "default_content":{"anyOf":[reference("NotificationTemplateText"),{"type":"null"}]}})
     )]});
     let id = path_uuid("id");
     let keys = [
@@ -30,8 +31,9 @@ pub(super) fn register(document: &mut Value) {
     let paths = &mut document["paths"];
     paths["/notification-channels/{id}/templates"] = json!({
         "get":Access::Read.operation("listChannelTemplates", "列出所属渠道的场景模板、白名单变量和字节限制", &[id], None,
-            object(&["kind","items","variables","limits"],json!({
+            object(&["kind","format","items","variables","limits"],json!({
                 "kind":reference("NotificationChannelKind"),"items":array("NotificationTemplate"),
+                "format":reference("NotificationTemplateFormat"),
                 "variables":array("NotificationTemplateVariable"),"limits":reference("NotificationTemplateLimits")
             })))
     });
@@ -40,10 +42,14 @@ pub(super) fn register(document: &mut Value) {
         "delete":Access::Write.operation("resetChannelTemplate", "按版本恢复渠道场景的初始模板", &reset, None, reference("NotificationTemplate"))
     });
     paths["/notification-channels/{id}/templates/{event_type}/{phase}/preview"] = json!({
-        "post":Access::Write.operation("previewChannelTemplate", "渲染当前草稿的示例文本", &keys, Some(reference("NotificationTemplateText")), reference("NotificationTemplateText"))
+        "post":Access::Write.operation("previewChannelTemplate", "渲染当前渠道的模板草稿", &keys,
+            Some(reference("NotificationTemplateText")), json!({"allOf":[reference("NotificationTemplateText"),
+                object(&["format"], json!({"format":reference("NotificationTemplateFormat")}))]}))
     });
     let schemas = &mut document["components"]["schemas"];
     schemas["NotificationTemplateText"] = object(&["title", "body"], text);
+    schemas["NotificationTemplateFormat"] =
+        json!({"type":"string","enum":["markdown","html","json"]});
     schemas["NotificationTemplate"] = row;
     schemas["NotificationTemplateVariable"] = object(
         &["name", "label"],

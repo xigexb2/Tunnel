@@ -1,4 +1,6 @@
-//! 场景清单与两类已接通渠道的默认消息。
+//! 通知场景清单与各渠道的默认模板。
+
+use serde_json::json;
 
 pub const SCENARIOS: &[(&str, &str, &str)] = &[
     (
@@ -108,35 +110,65 @@ pub fn scenario_title(event_type: &str) -> Option<&'static str> {
 }
 
 pub fn built_in_template(kind: &str, event_type: &str, phase: &str) -> Option<(String, String)> {
-    if !matches!(kind, "dingtalk" | "email" | "smtp") {
-        return None;
-    }
     let (_, title, action) = SCENARIOS
         .iter()
         .find(|(event, _, _)| *event == event_type)?;
-    let (headline, instruction) = match phase {
-        "fault" => (format!("告警 · {title}"), *action),
-        "recovery" => (
+    let (headline, instruction) = match (event_type, phase) {
+        ("channel_test", "test") => (title.to_string(), "收到此消息表示当前渠道已接通。"),
+        ("channel_test", _) => return None,
+        (_, "fault") => (format!("告警 · {title}"), *action),
+        (_, "recovery") => (
             format!("恢复 · {title}"),
-            "已检测到恢复，请按需核对运行状态。",
+            "已检测到恢复，请核对当前运行状态。",
         ),
-        "test" => (title.to_string(), "收到此消息表示当前渠道已接通。"),
         _ => return None,
     };
-    let details = if phase == "test" {
-        "{{body}}\n投递：{{delivery_id}}"
-    } else {
-        "资源：{{resource}}\n级别：{{severity}}\n摘要：{{body}}"
-    };
-    Some(if crate::is_email(kind) {
-        (
-            format!("[Tunnel] {headline}"),
-            format!("{headline}\n\n{details}\n\n{instruction}"),
-        )
-    } else {
-        (
+    Some(match kind {
+        "dingtalk" | "wecom" | "feishu" => (
             format!("Tunnel · {headline}"),
-            format!("{details}\n{instruction}"),
-        )
+            markdown(&headline, instruction, phase == "test"),
+        ),
+        "email" | "smtp" => (
+            format!("[Tunnel] {headline}"),
+            html(&headline, instruction, phase == "test"),
+        ),
+        "webhook" => (
+            format!("Tunnel · {headline}"),
+            json!({
+                "delivery_id": "{{delivery_id}}",
+                "title": "{{title}}",
+                "body": "{{body}}",
+                "resource": "{{resource}}",
+                "event_type": "{{event_type}}",
+                "severity": "{{severity}}",
+                "phase": phase,
+                "instruction": instruction,
+            })
+            .to_string(),
+        ),
+        _ => return None,
     })
+}
+
+fn markdown(headline: &str, instruction: &str, test: bool) -> String {
+    let details = if test {
+        "{{body}}\n\n**投递编号** {{delivery_id}}"
+    } else {
+        "**资源** {{resource}}\n\n**级别** {{severity}}\n\n**摘要** {{body}}\n\n**投递编号** {{delivery_id}}"
+    };
+    format!("## {headline}\n\n{details}\n\n{instruction}")
+}
+
+fn html(headline: &str, instruction: &str, test: bool) -> String {
+    let details = if test {
+        "<p>{{body}}</p>\n<p><strong>投递编号</strong> {{delivery_id}}</p>"
+    } else {
+        concat!(
+            "<p><strong>资源</strong> {{resource}}</p>\n",
+            "<p><strong>级别</strong> {{severity}}</p>\n",
+            "<p><strong>摘要</strong> {{body}}</p>\n",
+            "<p><strong>投递编号</strong> {{delivery_id}}</p>",
+        )
+    };
+    format!("<h2>{headline}</h2>\n{details}\n<p>{instruction}</p>")
 }

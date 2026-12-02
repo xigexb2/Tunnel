@@ -2,7 +2,7 @@
 
 use super::*;
 use std::collections::HashSet;
-use tunnel_notifications::templates::{built_in_template, render_sample};
+use tunnel_notifications::templates::{built_in_template, editable_body, render_sample};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,7 +59,10 @@ pub(super) async fn render(
             .await
             .map_err(store_error)?;
         let body = custom
-            .map(|row| (row.title, row.body))
+            .map(|row| {
+                let body = editable_body(&channel.kind, &row.title, &row.body).into_owned();
+                (row.title, body)
+            })
             .or_else(|| built_in_template(&channel.kind, &request.event_type, "fault"));
         let (title, body) = match body {
             Some((title, body)) => render_sample(&channel.kind, &title, &body, &message)

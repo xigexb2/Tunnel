@@ -28,8 +28,9 @@ pub(super) async fn send(
         return SendResult::Failed("invalid_config");
     };
     let now = tunnel_pki::now();
-    let Ok(body) = payload::render(kind, settings, notice, &mut url, now) else {
-        return SendResult::Failed("message_too_large");
+    let body = match payload::render(kind, settings, notice, &mut url, now) {
+        Ok(body) => body,
+        Err(result) => return result,
     };
     if kind == "webhook"
         && let Err(result) = payload::sign_webhook(&mut headers, settings, notice.id, now, &body)

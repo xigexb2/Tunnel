@@ -1,4 +1,4 @@
-//! 管理渠道独有的纯文本模板并按同一规则渲染预览。
+//! 管理各渠道的场景模板，预览使用与投递相同的渲染规则。
 
 use super::*;
 use tunnel_notifications::templates::{self, SCENARIOS, TITLE_BYTES, VARIABLES};
@@ -54,7 +54,7 @@ pub(super) async fn list(
         .map(|(name, label)| json!({ "name": name, "label": label }))
         .collect();
     Ok(Json(json!({
-        "kind": channel.kind, "items": items, "variables": variables,
+        "kind": channel.kind, "format": templates::body_format(&channel.kind), "items": items, "variables": variables,
         "limits": {"title_bytes": TITLE_BYTES, "body_bytes": templates::body_bytes(&channel.kind)}
     })))
 }
@@ -116,7 +116,9 @@ pub(super) async fn preview(
     let sample = sample(&event, &phase)?;
     let (title, body) = templates::render_sample(&channel.kind, &input.title, &input.body, &sample)
         .map_err(render_error)?;
-    Ok(Json(json!({ "title": title, "body": body })))
+    Ok(Json(
+        json!({ "title": title, "body": body, "format": templates::body_format(&channel.kind) }),
+    ))
 }
 
 async fn owned(
@@ -171,17 +173,22 @@ pub(super) fn sample(event_type: &str, phase: &str) -> Result<NotificationMessag
 
 fn summary(kind: &str, event: &str, phase: &str, custom: Option<&ChannelTemplate>) -> Value {
     let built_in = templates::built_in_template(kind, event, phase);
-    let (title, body) = custom
-        .map(|row| (row.title.as_str(), row.body.as_str()))
-        .or_else(|| {
-            built_in
-                .as_ref()
-                .map(|(title, body)| (title.as_str(), body.as_str()))
-        })
-        .unwrap_or_default();
+    let default_content = built_in
+        .as_ref()
+        .map(|(title, body)| json!({ "title": title, "body": body }));
+    let (title, body) = match custom {
+        Some(row) => (
+            row.title.as_str(),
+            templates::editable_body(kind, &row.title, &row.body),
+        ),
+        None => built_in.as_ref().map_or_else(
+            || ("", "".into()),
+            |(title, body)| (title.as_str(), body.as_str().into()),
+        ),
+    };
     json!({
         "event_type": event, "phase": phase, "title": title, "body": body, "customized": custom.is_some(),
-        "built_in": built_in.is_some(), "revision": custom.map(|row| &row.revision)
+        "built_in": built_in.is_some(), "default_content": default_content, "revision": custom.map(|row| &row.revision)
     })
 }
 
@@ -196,6 +203,13 @@ fn render_error(reason: anyhow::Error) -> ApiError {
         "模板标题不能使用正文变量" => "模板标题不能使用正文变量",
         "模板含未知变量" => "模板含未知变量",
         "模板渲染后的标题为空" => "模板渲染后的标题为空",
+        "邮件模板包含不完整的 HTML 标签" => "邮件模板包含不完整的 HTML 标签",
+        "邮件模板的 HTML 标签未正确闭合" => "邮件模板的 HTML 标签未正确闭合",
+        "邮件模板仅支持无属性的安全 HTML 排版标签" => {
+            "邮件模板仅支持无属性的安全 HTML 排版标签"
+        }
+        "Webhook 模板须为合法 JSON 对象" => "Webhook 模板须为合法 JSON 对象",
+        "Webhook 模板变量只能写在字符串值中" => "Webhook 模板变量只能写在字符串值中",
         _ => "通知模板无法渲染",
     };
     bad_request(message)
