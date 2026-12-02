@@ -34,10 +34,10 @@ Thumbs.db
 /offline-root/
 /deploy/server/*
 !/deploy/server/docker-compose.yml
-!/deploy/server/server.yml
+!/deploy/server/app.yml
 /deploy/client/*
 !/deploy/client/docker-compose.yml
-!/deploy/client/client.yml
+!/deploy/client/app.yml
 *.db
 *.db-shm
 *.db-wal

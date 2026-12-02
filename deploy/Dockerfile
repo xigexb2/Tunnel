@@ -18,16 +18,18 @@ RUN cargo build --profile container --locked --workspace
 RUN install -d -m 0700 -o 10001 -g 10001 /runtime/data
 
 FROM scratch AS runtime
-WORKDIR /opt/xigexb
+WORKDIR /app
 USER 10001:10001
 
 FROM runtime AS server
-COPY --from=rust /build/target/container/server /usr/local/bin/server
-COPY --from=web /build/dist /opt/xigexb/web/console/dist
-COPY --from=rust --chown=10001:10001 /runtime/ /opt/xigexb/
+COPY --from=rust /build/target/container/server /app/xts
+COPY --from=web /build/dist /app/web/console/dist
+COPY --from=rust --chown=10001:10001 /runtime/data/ /app/data/
 EXPOSE 8989/tcp
-ENTRYPOINT ["/usr/local/bin/server"]
+ENTRYPOINT ["/app/xts"]
+CMD ["run", "--config", "/app/app.yml"]
 
 FROM runtime AS client
-COPY --from=rust /build/target/container/client /usr/local/bin/client
-ENTRYPOINT ["/usr/local/bin/client"]
+COPY --from=rust /build/target/container/client /app/xtc
+ENTRYPOINT ["/app/xtc"]
+CMD ["run", "--config", "/app/app.yml"]

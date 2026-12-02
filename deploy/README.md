@@ -8,7 +8,7 @@
 
 ### 服务端
 
-1. 在 `server.yml` 填写设备使用的网关域名。在 `docker-compose.yml` 的 `environment` 中设置 `TUNNEL_DATABASE_URL`，连接宿主机已有的 MySQL。示例使用宿主机端口 `39036`。创建专用数据库，给账号授予建表和写入权限，将 Compose 文件权限设为 `600`。
+1. 在 `app.yml` 填写设备使用的网关域名。在 `docker-compose.yml` 的 `environment` 中设置 `TUNNEL_DATABASE_URL`，连接宿主机已有的 MySQL。示例使用宿主机端口 `39036`。创建专用数据库，给账号授予建表和写入权限，将 Compose 文件权限设为 `600`。
 2. 创建 `pki/`、`secrets/`、`data/` 和 `logs/`，准备在线签发材料、[报名 CA](../docs/zh-cn/setup.md#注册并启动客户端)与初始管理员密码。容器需要读取配置和凭据，并能写入 `data/`、`logs/`。 [首次启动](../docs/zh-cn/setup.md#首次启动服务端)
 3. 执行 `docker compose up -d server`。填写 Nginx 的管理台域名和 HTTPS 证书，让容器内的 `proxy-ip` 指向宿主机 IP。通过 HTTPS 登录，将 `9650` 的直连访问限制在反代或受信网络。 [Nginx 配置](nginx-console.conf)
 
@@ -18,7 +18,7 @@
 
 ### 客户端
 
-在 `client.yml` 填写 API 域名及控制端口 `9651`、中继端口 `9652`。将公开根证书放入 `pki/`，通信口令放入 `secrets/`，并准备可写的 `device/` 和 `logs/`。通过 `9654` 报名一次，然后执行 `docker compose up -d client`。升级时保留 `device/`。 [设备报名](../docs/zh-cn/setup.md#注册并启动客户端)
+在 `app.yml` 填写 API 域名及控制端口 `9651`、中继端口 `9652`。将公开根证书放入 `pki/`，通信口令放入 `secrets/`，并准备可写的 `device/` 和 `logs/`。通过 `9654` 报名一次，然后执行 `docker compose up -d client`。升级时保留 `device/`。 [设备报名](../docs/zh-cn/setup.md#注册并启动客户端)
 
 ## Docker 启动
 
@@ -28,17 +28,17 @@
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -e XIGEXB_PORT_PUBLICATION=host -e TUNNEL_DATABASE_URL \
-  -v "$PWD/server.yml:/srv/tunnel/server.yml:ro" -v "$PWD/pki:/srv/tunnel/pki:ro" \
-  -v "$PWD/secrets:/srv/tunnel/secrets:ro" -v "$PWD/data:/srv/tunnel/data" -v "$PWD/logs:/srv/tunnel/logs" \
-  xigexb/xigexb-tunnels:RELEASE_TAG run --config /srv/tunnel/server.yml
+  -v "$PWD/app.yml:/app/app.yml:ro" -v "$PWD/pki:/app/pki:ro" \
+  -v "$PWD/secrets:/app/secrets:ro" -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \
+  xigexb/xigexb-tunnels:RELEASE_TAG run --config /app/app.yml
 ```
 
 ```sh
 docker run -d --restart always --name tunnel-client --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -v "$PWD/client.yml:/srv/tunnel/client.yml:ro" -v "$PWD/pki:/srv/tunnel/pki:ro" \
-  -v "$PWD/secrets:/srv/tunnel/secrets:ro" -v "$PWD/device:/srv/tunnel/device" -v "$PWD/logs:/srv/tunnel/logs" \
-  xigexb/xigexb-tunnelc:RELEASE_TAG run --config /srv/tunnel/client.yml
+  -v "$PWD/app.yml:/app/app.yml:ro" -v "$PWD/pki:/app/pki:ro" \
+  -v "$PWD/secrets:/app/secrets:ro" -v "$PWD/device:/app/device" -v "$PWD/logs:/app/logs" \
+  xigexb/xigexb-tunnelc:RELEASE_TAG run --config /app/app.yml
 ```
 
 ## 原生启动

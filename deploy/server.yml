@@ -5,10 +5,10 @@ data: data
 managed_pki_seed: pki
 admin_password_file: secrets/admin-password
 
-# 设备入口监听所有网卡，管理入口默认监听回环
+# 管理台和设备入口监听所有 IPv4 网卡
 control: "0.0.0.0:8990"
 relay: "0.0.0.0:8991"
 gateway: "0.0.0.0:8989"
-admin: "127.0.0.1:8443"
+admin: "0.0.0.0:8443"
 web: web/console/dist
 log_level: info

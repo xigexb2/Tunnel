@@ -2,7 +2,7 @@ host: api.tunnel.example.com
 database: mysql
 data: data
 log_dir: logs
-web: /opt/xigexb/web/console/dist
+web: /app/web/console/dist
 managed_pki_seed: pki
 admin_password_file: secrets/admin-password
 admin: "0.0.0.0:9650"

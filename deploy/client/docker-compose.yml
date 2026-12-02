@@ -5,10 +5,10 @@ services:
     restart: always
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    command: [run, --config, /srv/tunnel/client.yml]
+    command: [run, --config, /app/app.yml]
     volumes:
-      - ./client.yml:/srv/tunnel/client.yml:ro
-      - ./pki:/srv/tunnel/pki:ro
-      - ./secrets:/srv/tunnel/secrets:ro
-      - ./device:/srv/tunnel/device
-      - ./logs:/srv/tunnel/logs
+      - ./app.yml:/app/app.yml:ro
+      - ./pki:/app/pki:ro
+      - ./secrets:/app/secrets:ro
+      - ./device:/app/device
+      - ./logs:/app/logs

@@ -2,11 +2,16 @@
 members = ["apps/server", "apps/client", "crates/*"]
 resolver = "3"
 
+[profile.release]
+debug = 0
+strip = "symbols"
+
 [profile.container]
 inherits = "release"
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
-strip = "symbols"
+panic = "abort"
 
 [workspace.package]
 version = "0.0.1"

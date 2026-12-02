@@ -55,11 +55,11 @@ client --config ./client.yml --endpoint wss://tunnel.example.com:8992 enroll \
 For Compose enrollment, put the three enrollment files in `secrets/` in the client deployment directory. Use the device-facing API domain and the deployment's enrollment port. The Compose server template uses `9654`.
 
 ```sh
-docker compose run --rm client --config /srv/tunnel/client.yml \
+docker compose run --rm client --config /app/app.yml \
   --endpoint wss://api.tunnel.example.com:9654 enroll \
-  --token-file /srv/tunnel/secrets/invite.token \
-  --bootstrap-cert /srv/tunnel/secrets/bootstrap.pem \
-  --bootstrap-key /srv/tunnel/secrets/bootstrap.key
+  --token-file /app/secrets/invite.token \
+  --bootstrap-cert /app/secrets/bootstrap.pem \
+  --bootstrap-key /app/secrets/bootstrap.key
 ```
 
 For native deployment, run `client --config ./client.yml run`. For Compose, run `docker compose pull client` and `docker compose up -d client`. If the image is already on the host, run `docker compose up -d --pull never client`. Check that the device is online in the console. [Usage examples](examples.md)

@@ -55,11 +55,11 @@ client --config ./client.yml --endpoint wss://tunnel.example.com:8992 enroll \
 Compose 部署将三个报名文件放入客户端部署目录下的 `secrets/`。报名地址使用设备可达的 API 域名与实际报名端口，服务端 Compose 模板使用 `9654`。
 
 ```sh
-docker compose run --rm client --config /srv/tunnel/client.yml \
+docker compose run --rm client --config /app/app.yml \
   --endpoint wss://api.tunnel.example.com:9654 enroll \
-  --token-file /srv/tunnel/secrets/invite.token \
-  --bootstrap-cert /srv/tunnel/secrets/bootstrap.pem \
-  --bootstrap-key /srv/tunnel/secrets/bootstrap.key
+  --token-file /app/secrets/invite.token \
+  --bootstrap-cert /app/secrets/bootstrap.pem \
+  --bootstrap-key /app/secrets/bootstrap.key
 ```
 
 原生部署执行 `client --config ./client.yml run`。Compose 部署执行 `docker compose pull client` 和 `docker compose up -d client`。镜像已在本机时，执行 `docker compose up -d --pull never client`。在控制台的设备列表确认上线。 [使用示例](examples.md)
