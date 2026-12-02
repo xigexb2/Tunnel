@@ -10,6 +10,8 @@ pnpm --dir web/console build
 cargo build --release --locked -p server -p client
 ```
 
+Windows、Linux、macOS 的 x64 和 ARM64 原生构建与容器构建共用体积优化的 Release 配置。产物禁用调试信息并剥离符号。原生发布只取 `server` 和 `client` 可执行文件，Windows 上文件名为 `server.exe` 和 `client.exe`。交叉编译时追加 `--target <目标三元组>`，产物位于 `target/<目标三元组>/release/`。
+
 ## 部署编译产物
 
 1. 将 `target/release/server` 和 `deploy/server.yml` 复制到服务端部署目录，并把 `web/console/dist/` 复制到该目录的相同相对位置。

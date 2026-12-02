@@ -3,15 +3,15 @@ members = ["apps/server", "apps/client", "crates/*"]
 resolver = "3"
 
 [profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
 debug = 0
 strip = "symbols"
 
 [profile.container]
 inherits = "release"
-opt-level = "z"
-lto = "fat"
-codegen-units = 1
-panic = "abort"
 
 [workspace.package]
 version = "0.0.1"

@@ -10,6 +10,8 @@ pnpm --dir web/console build
 cargo build --release --locked -p server -p client
 ```
 
+Native x64 and ARM64 builds for Windows, Linux, and macOS share the size-optimized Release settings with container builds. Release binaries omit debug information and strip symbols. For native distribution, use only the `server` and `client` executables, named `server.exe` and `client.exe` on Windows. When cross-compiling, add `--target <target-triple>` and use the output in `target/<target-triple>/release/`.
+
 ## Deploy the build outputs
 
 1. Copy `target/release/server` and `deploy/server.yml` into the server deployment directory. Copy `web/console/dist/` into the same relative location under that directory.
