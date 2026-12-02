@@ -99,12 +99,14 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
     <main v-if="state.phase !== 'ready'" class="entry">
       <section class="login" aria-labelledby="console-login-title">
         <div class="login-brand">
-          <BrandLogo />
+          <h1 id="console-login-title" class="login-brand-title">
+            <BrandLogo variant="mark" aria-hidden="true" />
+            <span>Xigexb Tunnel</span>
+          </h1>
           <button type="button" class="login-theme" :aria-label="isDark ? '切换浅色模式' : '切换深色模式'" @click="toggleTheme">
             <ConsoleIcon :name="isDark ? 'sun' : 'moon'" />
           </button>
         </div>
-        <h1 id="console-login-title">穿透控制台</h1>
         <a-alert v-if="error" :message="error" type="error" show-icon />
         <a-form v-if="state.phase === 'login'" name="login" :model="loginForm" layout="vertical" @finish="login">
           <a-form-item label="账号" name="username">

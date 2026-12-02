@@ -23,20 +23,13 @@ button, input, textarea, select {
 }
 
 .login {
-  --console-logo-width: 205px;
+  --console-mark-width: 40px;
   inline-size: min(100%, 420px);
   padding: clamp(20px, 6vw, 34px);
   background: var(--console-surface);
   border: 1px solid var(--console-border);
   border-radius: 20px;
   box-shadow: var(--console-shadow);
-}
-
-.login h1 {
-  margin: 20px 0 22px;
-  font-size: 26px;
-  font-weight: 720;
-  line-height: 1.25;
 }
 
 .login .ant-form-item-label label {
