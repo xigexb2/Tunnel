@@ -80,20 +80,40 @@ async function submit() {
           @change="loadFile($event, 'privateKey')" />
         <p v-if="privateKeyFile" class="file-name">{{ privateKeyFile }}</p>
       </a-form-item>
-      <a-button v-if="domain.certificate" danger type="link" :disabled="busy" @click="remove = true; error = ''">移除当前证书</a-button>
-      <a-space wrap>
+      <div class="certificate-actions">
+        <a-button v-if="domain.certificate" danger type="text" :disabled="busy || reading" @click="remove = true; error = ''">移除当前证书</a-button>
         <a-button type="primary" html-type="submit" :disabled="reading" :loading="busy">上传证书</a-button>
-      </a-space>
+      </div>
     </a-form>
-    <a-space v-if="remove" wrap>
+    <div v-if="remove" class="certificate-actions">
       <a-button :disabled="busy" @click="remove = false">返回</a-button>
       <a-button type="primary" danger :loading="busy" @click="submit">确认移除</a-button>
-    </a-space>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.certificate-form { display: flex; flex-direction: column; gap: 12px; }
-.file-name { color: var(--console-muted); overflow-wrap: anywhere; font-size: 13px; margin: 4px 0 0; }
-input[type='file'] { width: 100%; }
+.certificate-form { display: grid; gap: 16px; }
+.certificate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--console-border);
+}
+.file-name { color: var(--console-muted); overflow-wrap: anywhere; font-size: 13px; margin: 8px 0 0; }
+input[type='file'] { inline-size: 100%; color: var(--console-muted); }
+input::file-selector-button {
+  margin-inline-end: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  background: var(--console-surface-muted);
+  color: var(--console-text);
+  font: inherit;
+  cursor: pointer;
+}
+input:not(:disabled)::file-selector-button:hover { background: var(--console-surface); }
+input:disabled::file-selector-button { cursor: not-allowed; opacity: .6; }
 </style>

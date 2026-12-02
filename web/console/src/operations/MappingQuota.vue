@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { onMounted, onUnmounted, reactive, ref, useId, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { api, ApiError, type Mapping } from '../api'
+import './traffic-settings.css'
 
 type Direction = 'ingress' | 'egress'
 type Quota = Record<Direction, string | null> & {
@@ -23,6 +24,7 @@ const saving = ref(false)
 const editing = ref(false)
 const error = ref('')
 const relayStart = ref('')
+const formId = 'mapping-quota-form-' + useId()
 const controller = new AbortController()
 const endpoint = '/mapping-quotas' + props.mapping.path.split('/').map(encodeURIComponent).join('/')
 
@@ -93,34 +95,46 @@ watch(() => quota.value?.relay_after_ms, (deadline, _, cleanup) => {
 </script>
 
 <template>
-  <span v-if="loading" role="status">正在读取流量配额</span>
-  <a-space v-else direction="vertical" :size="4">
-    <a-space v-if="error && !editing" wrap>
-      <span role="alert">{{ error }}</span>
-      <a-button type="link" size="small" @click="load">重新读取</a-button>
-    </a-space>
-    <template v-if="quota">
-      <div v-for="{ key, label } in directions" :key="key">
-        {{ label }} {{ quota[key] === null ? '不限额' : `${quota[key]} 字节` }}
-        <template v-if="quota[key] !== null">，已预留 {{ quota[`${key}_reserved`] }} 字节</template>
-      </div>
-      <span v-if="relayStart" role="status">
-        中继将在 {{ relayStart }} 起受理访问
-      </span>
-      <a-button v-if="canConfigure" type="link" size="small" @click="edit">配置流量配额</a-button>
+  <section class="traffic-settings-section" aria-label="流量配额">
+    <header class="traffic-settings-heading">
+      <h2>流量配额</h2>
+      <a-button v-if="quota && canConfigure && !loading" @click="edit">配置流量配额</a-button>
+    </header>
+    <span v-if="loading" role="status">正在读取流量配额</span>
+    <template v-else>
+      <template v-if="error && !editing">
+        <a-alert :message="error" type="error" show-icon class="traffic-settings-feedback" />
+        <div class="traffic-settings-actions quota-reload"><a-button @click="load">重新读取</a-button></div>
+      </template>
+      <dl v-if="quota" class="traffic-settings-grid traffic-settings-values">
+        <div v-for="{ key, label } in directions" :key="key">
+          <dt>{{ label }}</dt>
+          <dd>{{ quota[key] === null ? '不限额' : `${quota[key]} 字节` }}</dd>
+          <dd v-if="quota[key] !== null" class="quota-reserved">已预留 {{ quota[`${key}_reserved`] }} 字节</dd>
+        </div>
+      </dl>
+      <p v-if="relayStart" class="quota-relay-status" role="status">中继将在 {{ relayStart }} 起受理访问</p>
     </template>
-  </a-space>
-  <a-modal :open="editing" :title="`${mapping.label} · 流量配额`" ok-text="保存"
+  </section>
+  <a-modal :open="editing" :title="`${mapping.label} · 流量配额`" ok-text="保存配额"
     :confirm-loading="saving" :mask-closable="!saving" :closable="!saving" :keyboard="!saving"
     :cancel-button-props="{ disabled: saving }" @cancel="editing = false" @ok="save">
-    <a-alert v-if="error" :message="error" type="error" show-icon />
-    <p>入向从访问方到内网目标，出向方向相反。预留额度跨重启保留。保存配额变更会关闭已有连接。</p>
-    <p v-if="mapping.kind === 'xtcp'">启用配额后，访问统一经过中继。首次启用时先等待原直连授权到期。</p>
-    <a-form layout="vertical" @finish="save">
-      <a-form-item v-for="{ key, label } in directions" :key="key" :label="`${label}累计上限（字节）`">
-        <a-input v-model:value="draft[key]" :aria-label="`${label}累计上限（字节）`"
+    <a-alert v-if="error" :message="error" type="error" show-icon class="traffic-settings-feedback" />
+    <p class="traffic-settings-help">入向从访问方到内网目标，出向方向相反。预留额度跨重启保留。保存配额变更会关闭已有连接。</p>
+    <p v-if="mapping.kind === 'xtcp'" class="traffic-settings-help">启用配额后，访问统一经过中继。首次启用时先等待原直连授权到期。</p>
+    <a-form class="traffic-settings-grid quota-form" layout="vertical" @finish="save">
+      <a-form-item v-for="{ key, label } in directions" :key="key" :label="`${label}累计上限（字节）`" :html-for="`${formId}-${key}`">
+        <a-input :id="`${formId}-${key}`" v-model:value="draft[key]"
           :disabled="saving" maxlength="19" inputmode="numeric" placeholder="留空表示不限额" />
       </a-form-item>
     </a-form>
   </a-modal>
 </template>
+
+<style scoped>
+.quota-reserved, .quota-relay-status { color: var(--console-muted); }
+.quota-relay-status { margin: 12px 0 0; }
+.quota-reload { margin-block-end: 16px; }
+.quota-form { margin-block-end: 12px; }
+.quota-form :deep(.ant-form-item) { min-inline-size: 0; margin-block-end: 0; }
+</style>

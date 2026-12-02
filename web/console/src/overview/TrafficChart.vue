@@ -9,6 +9,7 @@ const props = defineProps<{
   status: string
   showLatest?: boolean
   seriesLabels?: { in: string; out: string }
+  tone?: 'requests' | 'errors'
 }>()
 
 const directions = [
@@ -53,10 +54,17 @@ const peak = computed(() => {
   return maximum
 })
 
-const axis = computed(() => peak.value > 1n ? [peak.value, peak.value / 2n, 0n] : peak.value ? [peak.value, 0n] : [0n])
 const format = (value: bigint) => number.format(value) + ' ' + props.unit
 const xAt = (index: number) => props.points.length < 2 ? viewWidth / 2 : index * viewWidth / (props.points.length - 1)
 const yAt = (value: bigint) => peak.value ? base - Number(value * 10000n / peak.value) * plotHeight / 10000 : base
+const axis = computed(() => {
+  const maximum = peak.value
+  const values = maximum > 1n ? [maximum, maximum / 2n, 0n] : maximum ? [maximum, 0n] : [0n]
+  return values.map(value => ({ value, y: yAt(value) }))
+})
+const gridLines = computed(() => peak.value > 1n
+  ? axis.value.map(tick => tick.y)
+  : [base - plotHeight, base - plotHeight / 2, base])
 
 const chart = computed(() => directions.map(({ key }) => {
   const segments: { x: number; y: number }[][] = []
@@ -110,7 +118,7 @@ function slide(event: Event) {
 </script>
 
 <template>
-  <div class="traffic-chart">
+  <div class="traffic-chart" :data-tone="tone">
     <div class="traffic-legend" aria-label="图例">
       <span v-for="{ key, label } in directions" :key="key" class="traffic-series" :class="key">
         {{ seriesLabels?.[key] ?? label }} <strong v-if="showLatest">{{ latest ? format(latest[key]) : '待采样' }}</strong>
@@ -118,11 +126,14 @@ function slide(event: Event) {
       <span v-if="!showLatest">单位 {{ unit }}</span>
     </div>
     <div class="traffic-axes">
-      <div class="traffic-scale" :class="{ 'empty-scale': !peak }" aria-hidden="true">
-        <span v-for="(tick, index) in axis" :key="index" :title="format(tick)">{{ compact.format(tick) }}</span>
+      <div class="traffic-scale" aria-hidden="true">
+        <span v-for="tick in axis" :key="tick.y" :title="format(tick.value)"
+          :style="{ insetBlockStart: tick.y / viewHeight * 100 + '%' }">{{ compact.format(tick.value) }}</span>
       </div>
       <div class="traffic-plot" @pointermove="inspect" @pointerleave="hoveredIndex = undefined" @click="select">
         <svg :viewBox="'0 0 ' + viewWidth + ' ' + viewHeight" preserveAspectRatio="none" aria-hidden="true">
+          <line v-for="y in gridLines" :key="y" class="traffic-grid-line" :x2="viewWidth" :y1="y" :y2="y"
+            vector-effect="non-scaling-stroke" />
           <g v-for="{ key, curves } in chart" :key="key" :class="['traffic-series', key]">
             <path v-for="curve in curves" :key="curve.area" class="traffic-area" :d="curve.area" />
             <template v-for="curve in curves" :key="curve.path">
@@ -145,35 +156,45 @@ function slide(event: Event) {
 </template>
 
 <style scoped>
-.traffic-chart { margin-block-start: 12px; min-inline-size: 0; }
+.traffic-chart {
+  --series-in: var(--console-chart-in);
+  --series-out: var(--console-chart-out);
+  margin-block-start: 12px;
+  min-inline-size: 0;
+}
+.traffic-chart[data-tone='requests'] { --series-out: var(--console-danger); }
+.traffic-chart[data-tone='errors'] {
+  --series-in: var(--console-warning);
+  --series-out: var(--console-danger);
+}
 .traffic-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 .traffic-legend, .traffic-axes, .traffic-reading { color: var(--console-muted); font-size: 12px; }
-.traffic-series.in { --series: var(--console-chart-in); }
-.traffic-series.out { --series: var(--console-chart-out); }
+.traffic-series.in { --series: var(--series-in); }
+.traffic-series.out { --series: var(--series-out); }
+.traffic-legend .traffic-series { display: inline-flex; align-items: center; gap: 6px; }
 .traffic-legend .traffic-series::before {
-  display: inline-block;
-  inline-size: 9px;
-  block-size: 9px;
-  margin-inline-end: 5px;
-  border: 1.5px solid var(--series);
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--series) 16%, transparent);
+  flex: 0 0 14px;
+  border-block-start: 2px solid var(--series);
   content: '';
 }
-.traffic-legend strong { margin-inline-start: 3px; color: var(--console-text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.traffic-axes { display: grid; grid-template: auto auto / auto minmax(0, 1fr); gap: 6px 8px; margin-block-start: 12px; }
-.traffic-scale { display: flex; flex-direction: column; justify-content: space-between; text-align: end; }
-.traffic-scale.empty-scale { justify-content: flex-end; }
+.traffic-legend .out::before { border-block-start-style: dashed; }
+.traffic-legend strong { color: var(--console-text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.traffic-axes { display: grid; grid-template: auto auto / auto minmax(0, 1fr); gap: 8px; margin-block-start: 16px; }
+.traffic-scale { display: grid; text-align: end; font-variant-numeric: tabular-nums; }
+.traffic-scale span {
+  position: relative;
+  grid-area: 1 / 1;
+  align-self: start;
+  translate: 0 -50%;
+  line-height: 1;
+}
 .traffic-plot {
   position: relative;
   block-size: 180px;
-  border: solid var(--console-chart-grid);
-  border-width: 1px 0 1px 1px;
-  background:
-    repeating-linear-gradient(to bottom, transparent 0 calc(25% - 1px), var(--console-chart-grid) 0 25%),
-    repeating-linear-gradient(to right, transparent 0 calc(25% - 1px), var(--console-chart-grid) 0 25%);
+  background: color-mix(in srgb, var(--console-surface-muted) 35%, var(--console-surface));
+  border-radius: 8px;
 }
-.traffic-plot:focus-within { outline: 2px solid var(--console-link); outline-offset: 3px; }
+.traffic-plot:focus-within { outline: 2px solid var(--console-focus); outline-offset: 3px; }
 .traffic-plot svg { display: block; inline-size: 100%; block-size: 100%; overflow: visible; }
 .traffic-plot input {
   position: absolute;
@@ -184,7 +205,8 @@ function slide(event: Event) {
   opacity: 0;
   pointer-events: none;
 }
-.traffic-area { fill: var(--series); opacity: .10; }
+.traffic-grid-line { stroke: var(--console-chart-grid); }
+.traffic-area { fill: var(--series); opacity: .08; }
 .traffic-line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linecap: round; }
 .traffic-series.out .traffic-line { stroke-dasharray: 4 3; }
 .traffic-series.in .traffic-dot { stroke-width: 7; }
@@ -201,14 +223,25 @@ function slide(event: Event) {
   translate: -50% -50%;
   inline-size: max-content;
   max-inline-size: 88%;
-  padding: 4px 8px;
-  border-radius: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--console-border);
+  border-radius: 7px;
   background: var(--console-surface);
-  box-shadow: 0 0 0 1px var(--console-border);
   text-align: center;
   overflow-wrap: anywhere;
+  pointer-events: none;
 }
-.traffic-times { display: flex; grid-column: 2; justify-content: space-between; gap: 4px; }
+.traffic-times {
+  display: grid;
+  grid-column: 2;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 4px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.traffic-times span:first-child { text-align: start; }
+.traffic-times span:last-child { text-align: end; }
 .traffic-reading { margin: 8px 0 0; overflow-wrap: anywhere; }
 @media (max-width: 767px) {
   .traffic-plot { block-size: 150px; }

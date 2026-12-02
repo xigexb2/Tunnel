@@ -117,7 +117,7 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
   <section class="activity-overview" aria-label="运行概览">
     <div class="overview-toolbar overview-refresh">
       <div class="overview-updated">
-        <a-tag v-if="stale" color="orange">运行数据未及时更新</a-tag>
+        <a-tag v-if="stale" color="warning">运行数据未及时更新</a-tag>
         <span v-if="observedAt">最近更新 {{ sampleTime.format(observedAt) }}</span>
         <span v-if="requestMs != null">管理状态请求耗时 {{ requestMs }} 毫秒</span>
       </div>
@@ -129,14 +129,15 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
 
     <TunnelMetrics :status="status">
       <template #after-online>
-        <MetricTile label="有效映射" :value="mappingOverview.effective" icon="mapping" tone="violet"
+        <MetricTile label="有效映射" :value="mappingOverview.effective" icon="mapping"
           aria-label="有效映射，使用已启用的配置，原生端口须已监听" />
       </template>
-      <MetricTile label="活跃转发会话" :value="active" icon="activity" tone="blue"
+      <MetricTile label="活跃转发会话" :value="active" icon="activity"
         aria-label="活跃转发会话，统计经过网关的流量" />
-      <MetricTile label="离线设备" :value="offline.length" icon="offline" tone="amber" />
-      <MetricTile label="配置或监听异常" :value="mappingOverview.failed" icon="alert" tone="rose" />
-      <MetricTile label="最近一次成功绑定耗时" icon="clock" tone="rose"
+      <MetricTile label="离线客户端" :value="offline.length" icon="offline" :tone="offline.length ? 'warning' : undefined" />
+      <MetricTile label="配置或监听异常" :value="mappingOverview.failed" icon="alert"
+        :tone="mappingOverview.failed ? 'danger' : undefined" />
+      <MetricTile label="最近一次成功绑定耗时" icon="clock"
         :value="workLatency ? latencyNumber.format(workLatency.milliseconds) : '待采样'"
         :unit="workLatency ? '毫秒' : undefined"
         :note="workLatency ? Math.floor(workLatency.age / 1000) + ' 秒前' : undefined"
@@ -176,8 +177,8 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
           @click="emit('failures')">查看失败履历</a-button>
       </header>
       <dl class="overview-config-summary">
-        <div><dt>待设备准备</dt><dd>{{ mappingOverview.preparing }}</dd></div>
-        <div><dt>待设备确认</dt><dd>{{ mappingOverview.confirming }}</dd></div>
+        <div><dt>待客户端准备</dt><dd>{{ mappingOverview.preparing }}</dd></div>
+        <div><dt>待客户端确认</dt><dd>{{ mappingOverview.confirming }}</dd></div>
         <div><dt>工作连接准备失败</dt><dd>{{ format(failed) }}</dd></div>
       </dl>
       <div class="overview-problem-filters">
@@ -193,7 +194,7 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
         </vxe-column>
         <vxe-column title="监听状态" min-width="110">
           <template #default="{ row }">
-            <a-tag v-if="row.enabled && row.port != null && row.listening !== true" color="orange">未就绪</a-tag>
+            <a-tag v-if="row.enabled && row.port != null && row.listening !== true" color="warning">未就绪</a-tag>
             <span v-else>—</span>
           </template>
         </vxe-column>
@@ -238,10 +239,10 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
   cursor: pointer;
 }
 .overview-action:hover, .overview-action:focus-visible {
-  border-color: var(--console-link);
+  border-color: var(--console-control-border);
   background: var(--console-selected);
 }
-.overview-action:focus-visible { outline: 2px solid var(--console-link); outline-offset: 2px; }
+.overview-action:focus-visible { outline: 2px solid var(--console-focus); outline-offset: 2px; }
 .overview-action-icon {
   display: grid;
   flex: none;

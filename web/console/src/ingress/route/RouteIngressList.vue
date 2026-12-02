@@ -91,8 +91,8 @@ function saved(row: RouteIngress) {
 
 <template>
   <section class="table-panel" aria-label="路由穿透列表">
-    <a-alert v-if="error" type="error" show-icon :message="error" />
-    <div class="tools route-tools">
+    <a-alert v-if="error" class="route-list-error" type="error" show-icon :message="error" />
+    <div class="tools">
       <a-input-search v-model:value="keyword" aria-label="搜索路由入口" placeholder="搜索名称、域名、协议或端口" allow-clear />
       <a-select v-model:value="kind" aria-label="按入口协议筛选" placeholder="全部协议" :options="kinds" allow-clear />
       <a-button :loading="loading" @click="reload += 1">刷新</a-button>
@@ -118,5 +118,5 @@ function saved(row: RouteIngress) {
 </template>
 
 <style scoped>
-.route-tools { margin-block: 8px; }
+.route-list-error { margin-block-end: 16px; }
 </style>

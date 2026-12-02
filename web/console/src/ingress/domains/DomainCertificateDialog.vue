@@ -17,11 +17,11 @@ const expiry = computed(() => props.domain.certificate ? dateTime.format(props.d
 <template>
   <BusinessDrawer title="业务 TLS 证书" :description="domain.host" :width="560" :busy="busy" @close="emit('close')">
     <template #summary>
-      <dl v-if="domain.certificate" class="certificate-details">
+      <dl v-if="domain.certificate" class="compact-card__facts certificate-details">
         <div><dt>有效期至</dt><dd>{{ expiry }}</dd></div>
         <div><dt>SHA-256 指纹</dt><dd><code>{{ domain.certificate.fingerprint }}</code></dd></div>
       </dl>
-      <p v-else class="certificate-empty">当前未配置业务 TLS 证书。</p>
+      <a-tag v-else class="certificate-empty">未配置证书</a-tag>
     </template>
     <a-tabs v-model:active-key="tab">
       <a-tab-pane v-if="canManage" key="manual" tab="手动上传" :disabled="busy && tab !== 'manual'">
@@ -36,8 +36,18 @@ const expiry = computed(() => props.domain.certificate ? dateTime.format(props.d
 </template>
 
 <style scoped>
-.certificate-details { margin: 12px 0 0; }
-.certificate-details dt, .certificate-empty { color: var(--console-muted); }
-.certificate-details dd { margin: 4px 0 12px; overflow-wrap: anywhere; }
-.certificate-empty { margin: 0; }
+.certificate-details {
+  grid-template-columns: minmax(120px, 1fr) minmax(0, 2fr);
+  gap: 14px 20px;
+  padding: 14px 16px;
+  border: 1px solid var(--console-border);
+  border-radius: 10px;
+  background: var(--console-surface-muted);
+}
+.certificate-details dd { margin-block-start: 4px; }
+.certificate-details code { font-size: 12px; }
+.certificate-empty { margin: 4px 0 0; }
+@media (max-width: 480px) {
+  .certificate-details { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

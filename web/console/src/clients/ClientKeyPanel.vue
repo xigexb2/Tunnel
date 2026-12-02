@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onUnmounted, ref } from 'vue'
 import { api, type Client, type ClientKey } from '../api'
 
 const props = defineProps<{ client: Pick<Client, 'id' | 'label'> }>()
@@ -9,7 +9,7 @@ const error = ref('')
 const copyStatus = ref('')
 const loading = ref(false)
 
-async function loadKey() {
+async function revealKey() {
   if (loading.value) return
   loading.value = true
   error.value = ''
@@ -26,42 +26,55 @@ async function loadKey() {
   }
 }
 
-onMounted(loadKey)
+function hideKey() {
+  clientKey.value = ''
+  copyStatus.value = ''
+}
 
 onUnmounted(() => {
   request.abort()
-  clientKey.value = ''
+  hideKey()
 })
 
 async function copyKey() {
+  const key = clientKey.value
+  if (!key) return
   try {
-    await navigator.clipboard.writeText(clientKey.value)
-    copyStatus.value = '已复制客户端 key'
+    await navigator.clipboard.writeText(key)
+    if (clientKey.value === key) copyStatus.value = '已复制客户端 key'
   } catch {
-    copyStatus.value = '无法自动复制，请选中客户端 key 手动复制'
+    if (clientKey.value === key) copyStatus.value = '无法自动复制，请选中文本后手动复制'
   }
 }
 </script>
 
 <template>
   <section aria-label="客户端 key">
-    <a-alert v-if="error" type="error" :message="error" show-icon>
-      <template #action><a-button size="small" @click="loadKey">重试</a-button></template>
-    </a-alert>
-    <p v-else-if="loading" role="status">正在读取客户端 key…</p>
-    <template v-else>
-      <p>启动或迁移客户端时，配置服务器地址、客户根 CA 公共证书和此 key。连接成功后由服务器自动签发业务证书。</p>
-      <a-textarea :value="clientKey" aria-label="完整客户端 key" :rows="2" readonly
-        autocomplete="off" spellcheck="false" />
-      <p class="key-actions">
-        <a-button type="primary" @click="copyKey">复制客户端 key</a-button>
-        <span role="status">{{ copyStatus }}</span>
-      </p>
-    </template>
+    <p class="key-description">启动或迁移客户端时，请配置服务器地址、客户根 CA 公共证书和客户端 key。</p>
+    <a-alert v-if="error" type="error" :message="error" show-icon />
+    <code v-if="clientKey" class="key-value" aria-label="完整客户端 key">{{ clientKey }}</code>
+    <div class="key-actions">
+      <a-button :type="clientKey ? 'default' : 'primary'" :loading="loading" :aria-expanded="Boolean(clientKey)"
+        @click="clientKey ? hideKey() : revealKey()">{{ clientKey ? '隐藏客户端 key' : '显示客户端 key' }}</a-button>
+      <a-button v-if="clientKey" type="primary" @click="copyKey">复制客户端 key</a-button>
+      <span role="status">{{ copyStatus }}</span>
+    </div>
   </section>
 </template>
 
 <style scoped>
+.key-description { color: var(--console-muted); }
+.key-value {
+  display: block;
+  padding: 12px 14px;
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  background: var(--console-surface-muted);
+  color: var(--console-text);
+  overflow-wrap: anywhere;
+  cursor: default;
+  caret-color: transparent;
+}
 .key-actions {
   display: flex;
   flex-wrap: wrap;

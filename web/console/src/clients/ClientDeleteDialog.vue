@@ -1,61 +1,156 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { ApiError, api, type Client } from '../api'
+import { ApiError, api, projectRequest, type Client } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import { useCompactContent } from '../layout/useCompactContent'
+import ListPagination from '../lists/ListPagination.vue'
+import { matchesKeyword, useListPage } from '../lists/useListPage'
+import { useConsole } from '../store'
 
-const props = defineProps<{ device: Client }>()
-const emit = defineEmits<{ changed: []; close: []; deleted: [] }>()
+const props = defineProps<{ clients: Client[]; batch?: boolean }>()
+const emit = defineEmits<{ changed: [handledIds: string[]]; close: []; deleted: [] }>()
+type DeleteOutcome = { status: 'deleted' | 'missing' | 'failed'; error?: string; detail?: string }
+const state = useConsole()
+const compact = useCompactContent()
 const scope = new AbortController()
+const signal = AbortSignal.any([scope.signal, projectRequest().signal])
 const deleting = ref(false)
-const error = ref<{ message: string; detail?: string }>()
+const attempted = ref(false)
+const outcomes = ref(new Map<string, DeleteOutcome>())
+const keyword = ref('')
+const client = computed(() => props.clients[0])
+const error = computed(() => outcomes.value.get(client.value.id))
+const pending = computed(() => props.clients.filter(({ id }) => {
+  const status = outcomes.value.get(id)?.status
+  return status === undefined || status === 'failed'
+}))
+const count = (status: DeleteOutcome['status']) => [...outcomes.value.values()].filter(row => row.status === status).length
+const deleted = computed(() => count('deleted'))
+const missing = computed(() => count('missing'))
+const statusLabels = { deleted: '已删除', missing: '已不在当前工作区', failed: '未完成' }
+const reviewRows = computed(() => props.clients.map(({ id, label }) => ({ id, label, outcome: outcomes.value.get(id) })))
+const rows = useListPage(() => reviewRows.value.filter(({ id, label, outcome }) =>
+  matchesKeyword(keyword.value, id, label, outcome && statusLabels[outcome.status], outcome?.error, outcome?.detail)),
+  () => keyword.value)
 
 onBeforeUnmount(() => scope.abort())
 
+function failure(reason: unknown): DeleteOutcome {
+  if (!(reason instanceof ApiError)) {
+    return { status: 'failed', error: '未收到删除结果。列表将刷新，可核对后重试。' }
+  }
+  switch (reason.status) {
+    case 404:
+      return { status: 'missing' }
+    case 409:
+      return { status: 'failed', error: '请先解除客户端关联的映射、路由或其他配置，再重试。', detail: reason.message }
+    case 401:
+      return { status: 'failed', error: '登录已失效，请重新登录后重试。' }
+    case 403:
+      return { status: 'failed', error: '当前账号没有删除此客户端的权限。' }
+    default:
+      return { status: 'failed', error: reason.message }
+  }
+}
+
 async function submit() {
-  if (deleting.value) return
+  if (deleting.value || signal.aborted || !state.can('clients.delete')) return
   deleting.value = true
-  error.value = undefined
+  attempted.value = true
+  const handledIds: string[] = []
   try {
-    const result = await api<{ deleted: boolean }>(
-      '/clients/' + encodeURIComponent(props.device.id), 'DELETE', undefined, scope.signal,
-    )
-    if (scope.signal.aborted) return
-    if (!result.deleted) throw new Error('客户端删除结果未确认')
-    message.success('客户端已删除')
-    emit('deleted')
-  } catch (reason) {
-    if (scope.signal.aborted) return
-    if (reason instanceof ApiError && reason.status === 409) {
-      error.value = { message: '请先解除客户端关联的映射、路由或其他配置，再删除客户端。', detail: reason.message }
-    } else if (reason instanceof ApiError && reason.status === 404) {
-      error.value = { message: '当前工作区找不到此客户端，客户端列表已请求刷新。' }
-      emit('changed')
-    } else if (reason instanceof ApiError) {
-      error.value = { message: reason.status === 403 ? '当前账号没有删除此客户端的权限。' : reason.message }
-    } else {
-      error.value = { message: '未收到客户端删除结果，请刷新客户端列表后核对。' }
+    // 逐个请求，避免批量删除占满服务器的配置写入队列。
+    for (const { id } of pending.value) {
+      if (signal.aborted || !state.can('clients.delete')) break
+      try {
+        const result = await api<{ deleted: boolean }>('/clients/' + encodeURIComponent(id), 'DELETE', undefined, signal)
+        if (signal.aborted) return
+        if (!result?.deleted) throw new Error('客户端删除结果未确认')
+        outcomes.value.set(id, { status: 'deleted' })
+        handledIds.push(id)
+      } catch (reason) {
+        if (signal.aborted) return
+        const result = failure(reason)
+        outcomes.value.set(id, result)
+        if (result.status === 'missing') handledIds.push(id)
+        if (!(reason instanceof ApiError) || [401, 403, 429].includes(reason.status) || reason.status >= 500) break
+      }
     }
   } finally {
     deleting.value = false
   }
+  if (signal.aborted) return
+  emit('changed', handledIds)
+  if (pending.value.length) return
+
+  if (missing.value) {
+    message.info(props.batch
+      ? `已删除 ${deleted.value} 个客户端，${missing.value} 个已不在当前工作区`
+      : '当前工作区已找不到此客户端')
+  } else {
+    message.success(props.batch ? `已删除 ${deleted.value} 个客户端` : '客户端已删除')
+  }
+  emit('deleted')
 }
 </script>
 
 <template>
-  <BusinessDrawer title="删除客户端" :description="device.label" :width="480" :busy="deleting" @close="emit('close')">
+  <BusinessDrawer :title="batch ? '批量删除客户端' : '删除客户端'" :description="batch ? undefined : client.label"
+    :width="batch ? 680 : 480" :busy="deleting" @close="emit('close')">
     <template #summary>
-      <span>客户端 ID <code class="device-id">{{ device.id }}</code></span>
+      <span v-if="batch" role="status">
+        {{ attempted
+          ? `已删除 ${deleted} 个，${missing ? `${missing} 个已不在当前工作区，` : ''}${pending.length} 个待完成`
+          : `已选 ${clients.length} 个客户端` }}
+      </span>
+      <span v-else>客户端 ID <code class="client-id">{{ client.id }}</code></span>
     </template>
-    <p>删除后该客户端的接入凭据将失效，在线连接会断开。再次使用时需要重新注册。</p>
-    <a-alert v-if="error" :message="error.message" :description="error.detail" type="error" show-icon />
+    <p>删除后客户端的接入凭据将失效，在线连接会断开。再次使用时需要重新注册。</p>
+    <template v-if="batch">
+      <div class="delete-review-search">
+        <a-input-search v-model:value="keyword" aria-label="搜索待删除客户端" placeholder="搜索名称、客户端 ID 或结果" allow-clear />
+      </div>
+      <business-table :data="rows.visibleRows.value" :row-config="{ keyField: 'id' }" custom-selection stripe
+        :first-row="(rows.page.value - 1) * rows.pageSize.value" empty-text="暂无匹配的客户端">
+        <vxe-column field="label" title="客户端名称" :min-width="compact ? 112 : 126" :show-overflow="!compact">
+          <template #default="{ row }">
+            <div class="delete-client-label">
+              <span>{{ row.label }}</span>
+              <code v-if="compact" class="client-id">{{ row.id }}</code>
+            </div>
+          </template>
+        </vxe-column>
+        <vxe-column v-if="!compact" field="id" title="客户端 ID" min-width="150" show-overflow />
+        <vxe-column v-if="attempted" title="删除结果" :min-width="compact ? 112 : 175">
+          <template #default="{ row }">
+            <div v-if="row.outcome?.status === 'failed'" class="delete-row-error">
+              <a-tag color="error">未完成</a-tag>
+              <span>{{ row.outcome.error }}</span>
+              <span v-if="row.outcome.detail">{{ row.outcome.detail }}</span>
+            </div>
+            <a-tag v-else-if="row.outcome?.status === 'deleted'" color="success">已删除</a-tag>
+            <a-tag v-else>{{ row.outcome?.status === 'missing' ? '已不在当前工作区' : '待处理' }}</a-tag>
+          </template>
+        </vxe-column>
+      </business-table>
+      <ListPagination :page="rows.page.value" :page-size="rows.pageSize.value" :total="rows.total.value" @change="rows.setPage" />
+    </template>
+    <a-alert v-else-if="error?.status === 'failed'" :message="error.error" :description="error.detail" type="error" show-icon />
     <template #footer>
-      <a-button :disabled="deleting" @click="emit('close')">取消</a-button>
-      <a-button type="primary" danger :loading="deleting" @click="submit">确认删除</a-button>
+      <a-button :disabled="deleting" @click="emit('close')">{{ attempted ? '关闭' : '取消' }}</a-button>
+      <a-button type="primary" danger :loading="deleting" :disabled="!pending.length"
+        @click="submit">{{ attempted && !deleting ? (batch ? '重试未完成项' : '重试删除') : '确认删除' }}</a-button>
     </template>
   </BusinessDrawer>
 </template>
 
 <style scoped>
-.device-id { overflow-wrap: anywhere; }
+.client-id, .delete-row-error { overflow-wrap: anywhere; }
+.delete-review-search { margin-block-end: 12px; }
+.delete-row-error { display: grid; justify-items: start; gap: 4px; padding-block: 6px; }
+@media (max-width: 767px) {
+  .delete-client-label { display: grid; gap: 4px; padding-block: 6px; overflow-wrap: anywhere; }
+  .delete-client-label .client-id { color: var(--console-muted); font-size: 12px; }
+}
 </style>

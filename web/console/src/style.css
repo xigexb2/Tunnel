@@ -1,9 +1,10 @@
 @import './brand/theme.css';
+@import './brand/status-tags.css';
 
 body {
   margin: 0;
   min-block-size: 100dvh;
-  background: var(--console-workspace-bg);
+  background: var(--console-background);
 }
 
 button, input, textarea, select {
@@ -45,7 +46,7 @@ button, input, textarea, select {
 }
 
 .content {
-  max-inline-size: 1920px;
+  max-inline-size: 1600px;
   margin-inline: auto;
   padding: clamp(18px, 2vw, 30px) clamp(16px, 2vw, 32px) 40px;
   container-type: inline-size;
@@ -106,7 +107,6 @@ button, input, textarea, select {
 .table-panel {
   min-inline-size: 0;
   max-inline-size: 100%;
-  overflow: auto;
 }
 
 .table-panel h2 {
@@ -116,20 +116,12 @@ button, input, textarea, select {
   font-weight: 680;
 }
 
-.table-panel .vxe-table {
-  border-radius: 8px;
-}
-
-.table-panel .ant-table-cell {
-  overflow-wrap: anywhere;
-}
-
 .tools {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 12px;
-  margin-block-end: 12px;
+  gap: 10px 12px;
+  margin-block-end: 16px;
 }
 
 .tools .ant-input-search {
@@ -260,7 +252,7 @@ button, input, textarea, select {
     margin-block-end: 14px;
   }
 
-  :is(.page-title, .tools, .table-panel, .ant-modal-footer, .ant-modal-confirm-btns) .ant-btn {
+  :is(.page-title, .tools, .table-panel, .ant-modal-footer, .ant-modal-confirm-btns) .ant-btn:not(.ant-btn-link, .ant-btn-text) {
     min-block-size: 40px;
   }
 

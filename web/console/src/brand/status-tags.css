@@ -1,0 +1,42 @@
+.ant-tag {
+  --status-text: var(--console-muted);
+  --status-bg: var(--console-surface-muted);
+  --status-border: var(--console-border);
+}
+
+.ant-tag:is(.ant-tag-green, .ant-tag-lime, .ant-tag-success) {
+  --status-text: var(--console-success);
+  --status-bg: var(--console-success-bg);
+  --status-border: var(--console-success-border);
+}
+
+.ant-tag:is(.ant-tag-blue, .ant-tag-geekblue, .ant-tag-cyan, .ant-tag-processing) {
+  --status-text: var(--console-info);
+  --status-bg: var(--console-info-bg);
+  --status-border: var(--console-info-border);
+}
+
+.ant-tag:is(.ant-tag-gold, .ant-tag-orange, .ant-tag-yellow, .ant-tag-warning) {
+  --status-text: var(--console-warning);
+  --status-bg: var(--console-warning-bg);
+  --status-border: var(--console-warning-border);
+}
+
+.ant-tag:is(.ant-tag-red, .ant-tag-volcano, .ant-tag-error) {
+  --status-text: var(--console-danger);
+  --status-bg: var(--console-danger-bg);
+  --status-border: var(--console-danger-border);
+}
+
+:root[data-console-theme] .ant-tag:not(.ant-tag-has-color, .ant-tag-checkable) {
+  padding-inline: 8px;
+  border-radius: 6px;
+  border-color: var(--status-border);
+  background: var(--status-bg);
+  color: var(--status-text);
+  font-weight: 550;
+}
+
+:root[data-console-theme] .ant-tag.ant-tag-borderless {
+  border-color: transparent;
+}

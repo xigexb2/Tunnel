@@ -168,26 +168,13 @@ function remove() {
   <section class="renewal-panel" aria-label="DNS-01 自动续签" :aria-busy="loading || writing">
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <a-spin v-if="loading && !view" />
-    <a-button v-else-if="!view" :loading="loading" @click="load()">重试</a-button>
+    <a-button v-else-if="!view" class="renewal-retry" :loading="loading" @click="load()">重试</a-button>
     <template v-else>
       <a-alert v-if="!view.available" type="info" show-icon message="服务端尚未启用 DNS-01 签发" />
-      <a-space v-if="!editing" wrap>
-        <a-button :loading="loading" :disabled="writing" @click="load()">刷新状态</a-button>
-        <a-button v-if="canManage && view.available && policy?.enabled" type="primary"
-          :disabled="loading || writing || policy.status === 'running' || policy.status === 'scheduled'" @click="run">
-          {{ certificateUploadedAt === undefined ? '立即签发' : '立即续签' }}
-        </a-button>
-        <a-button v-if="canManage" :type="policy ? 'default' : 'primary'" :disabled="writing || loading" @click="edit">
-          {{ policy ? '编辑续签配置' : '配置自动续签' }}
-        </a-button>
-        <a-button v-if="canManage && policy" danger type="text" :disabled="writing || loading" @click="remove">
-          删除续签配置
-        </a-button>
-      </a-space>
       <DomainRenewalEditor v-if="editing && canManage" :policy="editing.policy" :available="view.available" :busy="writing"
         @save="save" @cancel="cancelEdit" />
-      <template v-else-if="policy">
-        <dl class="renewal-details" aria-live="polite">
+      <template v-else>
+        <dl v-if="policy" class="compact-card__facts renewal-details" aria-live="polite">
           <div><dt>DNS 服务商</dt><dd>{{ dnsProviders[policy.provider].label }}</dd></div>
           <div><dt>验证方式</dt><dd>DNS-01</dd></div>
           <div><dt>自动续签</dt><dd>{{ policy.enabled ? '已启用' : '已停用' }}</dd></div>
@@ -197,22 +184,41 @@ function remove() {
           <div><dt>下次尝试</dt><dd>{{ dateTime(policy.next_attempt_at) }}</dd></div>
           <div><dt>联系邮箱</dt><dd>{{ policy.email }}</dd></div>
         </dl>
-        <a-alert v-if="policy.last_error" type="warning" show-icon
+        <p v-else class="compact-empty">尚未配置 DNS-01 自动续签。</p>
+        <a-alert v-if="policy?.last_error" type="warning" show-icon
           :message="failureLabels[policy.last_error] ?? '签发失败，请检查续签配置。'" />
+        <div class="renewal-actions">
+          <a-button :loading="loading" :disabled="writing" @click="load()">刷新状态</a-button>
+          <a-button v-if="canManage" :type="policy ? 'default' : 'primary'" :disabled="writing || loading" @click="edit">
+            {{ policy ? '编辑续签配置' : '配置自动续签' }}
+          </a-button>
+          <a-button v-if="canManage && view.available && policy?.enabled" type="primary"
+            :disabled="loading || writing || policy.status === 'running' || policy.status === 'scheduled'" @click="run">
+            {{ certificateUploadedAt === undefined ? '立即签发' : '立即续签' }}
+          </a-button>
+          <a-button v-if="canManage && policy" danger type="text" :disabled="writing || loading" @click="remove">
+            删除续签配置
+          </a-button>
+        </div>
       </template>
-      <p v-else class="renewal-empty">尚未配置 DNS-01 自动续签。</p>
     </template>
   </section>
 </template>
 
 <style scoped>
-.renewal-panel { display: flex; flex-direction: column; gap: 12px; }
-.renewal-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; margin: 0; }
-.renewal-details > div { min-inline-size: 0; }
-.renewal-details dt, .renewal-empty { color: var(--console-muted); }
-.renewal-details dd { margin: 4px 0 0; overflow-wrap: anywhere; }
-.renewal-empty { margin: 0; }
+.renewal-panel { display: flex; flex-direction: column; gap: 16px; }
+.renewal-retry { align-self: flex-start; }
+.renewal-details {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--console-border);
+  border-radius: 10px;
+}
+.renewal-details dd { margin-block-start: 4px; }
+.renewal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 @media (max-width: 480px) {
-  .renewal-details { grid-template-columns: minmax(0, 1fr); }
+  .renewal-details { gap: 12px; padding: 12px; }
 }
 </style>

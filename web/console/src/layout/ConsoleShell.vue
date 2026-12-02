@@ -273,7 +273,7 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
   background: var(--console-sidebar-bg, var(--console-surface));
   color: var(--console-text);
 }
-.console-drawer::backdrop { background: rgb(3 9 20 / 55%); }
+.console-drawer::backdrop { background: var(--console-mask); }
 .drawer-layout { display: flex; flex-direction: column; height: 100%; }
 .drawer-heading {
   --console-logo-width: 166px;

@@ -20,5 +20,15 @@ withDefaults(defineProps<{
 </template>
 
 <style scoped>
-.business-table { min-inline-size: 0; max-inline-size: 100%; }
+.business-table {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow: clip;
+  border-radius: 8px;
+}
+.business-table :deep(.vxe-header--column) { white-space: nowrap; }
+.business-table :deep(.vxe-body--column.col--seq) {
+  color: var(--console-muted);
+  font-variant-numeric: tabular-nums;
+}
 </style>

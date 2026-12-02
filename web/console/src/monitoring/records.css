@@ -3,7 +3,7 @@
   padding: clamp(14px, 2vw, 26px);
   border: 1px solid var(--console-border);
   border-radius: var(--console-radius);
-  background: var(--console-elevated);
+  background: var(--console-surface);
   box-shadow: var(--console-shadow);
 }
 .monitor-records h2, .monitor-records h3 { margin: 0; color: var(--console-text); }
@@ -69,7 +69,7 @@
 .monitor-records__badge[data-tone="ok"] { color: var(--console-success); }
 .monitor-records__badge[data-tone="warn"] { color: var(--console-warning); }
 .monitor-records__badge[data-tone="danger"] { color: var(--console-danger); }
-.monitor-records__badge[data-tone="info"] { color: var(--console-chart-in); }
+.monitor-records__badge[data-tone="info"] { color: var(--console-link); }
 @media (max-width: 700px) {
   .monitor-records__actions .ant-btn { min-height: 40px; }
 }

@@ -107,7 +107,7 @@ onUnmounted(() => lifetime.abort())
             </template>
           </vxe-column>
           <vxe-column title="状态" width="90">
-            <template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template>
+            <template #default="{ row }"><a-tag :color="row.enabled ? 'success' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template>
           </vxe-column>
           <vxe-column v-if="isAdmin" title="操作" width="126" fixed="right">
             <template #default="{ row }">

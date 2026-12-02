@@ -148,7 +148,10 @@ const errorDirections = { in: '客户端 4xx', out: '服务端 5xx' }
         <div class="monitor-controls">
           <a-select v-model:value="minutes" :options="ranges" aria-label="监控时间范围" />
           <a-select v-model:value="interval" :options="refreshOptions" aria-label="监控刷新频率" />
-          <a-button :loading="pending" @click="refresh"><ConsoleIcon name="sync" /> 刷新</a-button>
+          <a-button :loading="pending" @click="refresh">
+            <template #icon><ConsoleIcon v-if="!pending" name="sync" /></template>
+            刷新
+          </a-button>
           <slot name="actions" />
         </div>
       </header>
@@ -221,7 +224,7 @@ const errorDirections = { in: '客户端 4xx', out: '服务端 5xx' }
       </section>
       <section class="monitor-panel monitor-wide">
         <h2><ConsoleIcon name="traffic" /> 请求与错误趋势</h2>
-        <TrafficChart :points="requestTrend" :labels="chartLabels" :series-labels="requestDirections" unit="次"
+        <TrafficChart :points="requestTrend" :labels="chartLabels" :series-labels="requestDirections" unit="次" tone="requests"
           :status="requests?.total ? '' : '暂无请求样本'" />
       </section>
       <section class="monitor-panel">
@@ -234,7 +237,7 @@ const errorDirections = { in: '客户端 4xx', out: '服务端 5xx' }
       </section>
       <section class="monitor-panel">
         <h2><ConsoleIcon name="traffic" /> 错误趋势</h2>
-        <TrafficChart :points="errorTrend" :labels="chartLabels" :series-labels="errorDirections" unit="次"
+        <TrafficChart :points="errorTrend" :labels="chartLabels" :series-labels="errorDirections" unit="次" tone="errors"
           :status="statuses.length ? '' : '暂无错误样本'" />
       </section>
     </div>

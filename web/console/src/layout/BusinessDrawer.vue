@@ -14,7 +14,7 @@ const emit = defineEmits<{ close: []; afterOpenChange: [open: boolean] }>()
 const compact = useCompactContent()
 const panelWidth = computed(() => compact.value ? '100%' : props.width)
 const panel = ref<HTMLElement>()
-const titleId = useId()
+const titleId = 'business-drawer-title-' + useId()
 let opener: HTMLElement | undefined
 
 function rememberOpener() {
@@ -69,13 +69,30 @@ function changed(open: boolean) {
 </template>
 
 <style>
-.business-drawer .ant-drawer-body { min-width: 0; overscroll-behavior: contain; }
-.business-drawer-summary { min-width: 0; margin-bottom: 16px; overflow-wrap: anywhere; }
-.business-drawer-summary > p { margin: 0 0 8px; color: var(--console-muted); }
-.business-drawer-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.business-drawer .ant-drawer-header { padding: 16px 24px; border-block-end-color: var(--console-border); }
+.business-drawer .ant-drawer-title { font-size: 17px; font-weight: 650; }
+.business-drawer .ant-drawer-body { min-width: 0; padding: 24px; overscroll-behavior: contain; }
+.business-drawer .ant-drawer-footer { padding: 14px 24px; border-block-start-color: var(--console-border); }
+.business-drawer-summary {
+  min-width: 0;
+  margin-block-end: 20px;
+  padding: 12px 14px;
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  background: var(--console-surface-muted);
+  overflow-wrap: anywhere;
+}
+.business-drawer-summary > p { margin: 0; color: var(--console-muted); }
+.business-drawer-summary > p:not(:last-child) { margin-block-end: 6px; }
+.business-drawer .ant-tabs-nav { margin-block-end: 20px; }
+.business-drawer .ant-form-vertical .ant-form-item { margin-block-end: 20px; }
+.business-drawer .ant-alert + :is(.ant-form, .ant-tabs, .table-panel) { margin-block-start: 16px; }
+.business-drawer-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
 @media (max-width: 767px) {
   .business-drawer .ant-drawer-body, .business-drawer .ant-drawer-footer, .business-drawer .ant-drawer-header {
-    padding-inline: 14px;
+    padding-inline: 16px;
   }
+  .business-drawer .ant-drawer-body { padding-block: 18px; }
+  .business-drawer-actions .ant-btn { min-block-size: 40px; }
 }
 </style>

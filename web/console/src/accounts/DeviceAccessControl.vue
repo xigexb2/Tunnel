@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError, api, type Client } from '../api'
 import { useConsole } from '../store'
@@ -12,6 +12,7 @@ const canConfigure = computed(() => consoleState.can('clients.configure'))
 const emit = defineEmits<{ saving: [value: boolean]; changed: [] }>()
 const request = new AbortController()
 const path = '/clients/' + encodeURIComponent(props.device.id) + '/access'
+const passwordId = 'client-access-password-' + useId()
 const access = ref<Access>()
 const password = ref('')
 const loading = ref(false)
@@ -69,25 +70,57 @@ watch(canConfigure, allowed => { if (!allowed) password.value = '' })
 
 <template>
   <section aria-label="客户端接入管理">
-    <a-alert v-if="error" type="error" :message="error" show-icon />
+    <a-alert v-if="error" type="error" :message="error" show-icon class="device-access-error" />
     <a-spin :spinning="loading">
-      <p v-if="access" class="device-access-status">接入状态
-        <a-tag v-if="access.revoked" color="red">凭据已吊销</a-tag>
-        <a-tag v-else :color="access.enabled ? 'green' : 'orange'">{{ access.enabled ? '允许接入' : '接入已暂停' }}</a-tag>
-      </p>
+      <div v-if="access" class="device-access-status">
+        <span>接入状态</span>
+        <a-tag v-if="access.revoked" color="error">凭据已吊销</a-tag>
+        <a-tag v-else :color="access.enabled ? 'success' : 'warning'">{{ access.enabled ? '允许接入' : '接入已暂停' }}</a-tag>
+      </div>
       <a-form v-if="access && !access.revoked && canConfigure" :model="{ password }" layout="vertical" @finish="toggle">
-        <a-form-item label="当前账号密码" name="password" html-for="device-access-confirm" required>
-          <a-input-password id="device-access-confirm" v-model:value="password" autocomplete="current-password" :disabled="busy || loading" />
+        <a-form-item label="当前账号密码" name="password" :html-for="passwordId" class="device-access-password"
+          :rules="[{ required: true, message: '请输入当前账号密码确认操作。' }]">
+          <a-input-password :id="passwordId" v-model:value="password" autocomplete="current-password" :disabled="busy || loading" />
         </a-form-item>
-        <a-button type="primary" html-type="submit" :danger="access.enabled" :loading="busy" :disabled="conflict || loading">
-          {{ access.enabled ? '暂停客户端接入' : '恢复客户端接入' }}
-        </a-button>
+        <div class="device-access-actions">
+          <a-button type="primary" html-type="submit" :danger="access.enabled" :loading="busy" :disabled="conflict || loading">
+            {{ access.enabled ? '暂停客户端接入' : '恢复客户端接入' }}
+          </a-button>
+          <a-button v-if="conflict" :disabled="busy || loading" @click="read">重新读取</a-button>
+        </div>
       </a-form>
-      <a-button v-if="conflict || (!access && !loading)" :disabled="busy" @click="read">重新读取</a-button>
+      <div v-else-if="conflict || (!access && !loading)" class="device-access-actions">
+        <a-button :disabled="busy || loading" @click="read">重新读取</a-button>
+      </div>
     </a-spin>
   </section>
 </template>
 
 <style scoped>
-.device-access-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.device-access-error { margin-block-end: 16px; }
+
+.device-access-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 16px;
+  margin-block-end: 20px;
+  border: 1px solid var(--console-border);
+  border-radius: 10px;
+  background: var(--console-surface-muted);
+  color: var(--console-muted);
+}
+
+.device-access-status :deep(.ant-tag) { margin-inline-end: 0; }
+
+.device-access-password { max-inline-size: 400px; margin-block-end: 20px; }
+
+.device-access-actions { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+
+@media (max-width: 767px) {
+  .device-access-password { max-inline-size: none; }
+  .device-access-password :deep(.ant-input) { font-size: 16px; }
+  .device-access-actions .ant-btn { min-block-size: 44px; }
+}
 </style>

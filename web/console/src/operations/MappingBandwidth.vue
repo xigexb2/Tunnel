@@ -4,6 +4,7 @@ import { message } from 'ant-design-vue'
 import { api, ApiError, type Mapping } from '../api'
 import BandwidthRateField from './BandwidthRateField.vue'
 import { describeRate, rateDraft, readRate, type ByteRate, type BandwidthDirection, type DirectionRates, type RateDraft } from './bandwidth-fields'
+import './traffic-settings.css'
 
 type ConnectionDirection = 'connection_ingress' | 'connection_egress'
 type Direction = BandwidthDirection | ConnectionDirection
@@ -92,40 +93,57 @@ onUnmounted(() => lifetime.abort())
 </script>
 
 <template>
-  <span v-if="mapping.kind === 'xtcp'">直连限速由支持策略的提供端执行，旧版设备使用中继。</span>
-  <span v-if="loading" role="status">正在读取限速</span>
-  <a-space v-else-if="loadError" wrap>
-    <span role="alert">{{ loadError }}</span>
-    <a-button type="link" size="small" @click="load">重试</a-button>
-  </a-space>
-  <a-space v-else-if="limits" direction="vertical" :size="4" align="start">
-    <a-space v-for="scope in scopes" :key="scope.key" wrap>
-      <strong>{{ scope.label }}</strong>
-      <span v-for="key in scope.directions" :key="key">
-        {{ directions[key] }} {{ describeRate(limits[key], scope.key === 'connection' ? '继承设备默认值' : '不限速') }}
-      </span>
-    </a-space>
-    <a-button v-if="canConfigure" type="link" size="small" @click="edit">配置限速</a-button>
-  </a-space>
+  <section class="traffic-settings-section" aria-label="映射限速">
+    <header class="traffic-settings-heading">
+      <h2>映射限速</h2>
+      <a-button v-if="limits && canConfigure && !loading && !loadError" @click="edit">配置限速</a-button>
+    </header>
+    <p v-if="mapping.kind === 'xtcp'" class="traffic-settings-help">直连限速由支持策略的提供端执行，旧版客户端使用中继。</p>
+    <span v-if="loading" role="status">正在读取限速</span>
+    <template v-else-if="loadError">
+      <a-alert :message="loadError" type="error" show-icon class="traffic-settings-feedback" />
+      <div class="traffic-settings-actions"><a-button @click="load">重试</a-button></div>
+    </template>
+    <div v-else-if="limits" class="bandwidth-scopes">
+      <div v-for="scope in scopes" :key="scope.key" class="bandwidth-summary">
+        <h3>{{ scope.label }}</h3>
+        <dl class="traffic-settings-grid traffic-settings-values">
+          <div v-for="key in scope.directions" :key="key">
+            <dt>{{ directions[key] }}</dt>
+            <dd>{{ describeRate(limits[key], scope.key === 'connection' ? '继承客户端默认值' : '不限速') }}</dd>
+          </div>
+        </dl>
+      </div>
+    </div>
+  </section>
 
-  <a-modal :open="open" :title="`${mapping.label} · 限速`" :confirm-loading="saving" ok-text="保存" :width="600"
+  <a-modal :open="open" :title="`${mapping.label} · 限速`" :confirm-loading="saving" ok-text="保存限速" :width="600"
     :closable="!saving" :keyboard="!saving" :mask-closable="false" :cancel-button-props="{ disabled: saving }"
     @ok="save" @cancel="!saving && (open = false)">
-    <a-alert v-if="formError" :message="formError" type="error" show-icon />
-    <p class="muted">入向从访问方到内网目标，出向方向相反。共享和{{ connectionScope }}限速同时生效。未设置的{{ connectionScope }}方向继承实际提供端设备的默认值。</p>
-    <a-form v-if="open" :model="draft" layout="vertical" @finish="save">
+    <a-alert v-if="formError" :message="formError" type="error" show-icon class="traffic-settings-feedback" />
+    <p class="traffic-settings-help">入向从访问方到内网目标，出向方向相反。共享和{{ connectionScope }}限速同时生效。未设置的{{ connectionScope }}方向继承提供端客户端的默认值。</p>
+    <a-form v-if="open" :model="draft" class="bandwidth-scopes bandwidth-form" layout="vertical" @finish="save">
       <fieldset v-for="scope in scopes" :key="scope.key" class="bandwidth-scope">
         <legend>{{ scope.label }}</legend>
-        <BandwidthRateField v-for="key in scope.directions" :key="key" v-model="draft[key]"
-          :label="directions[key]" :choice="scope.key === 'connection' ? `覆盖${directions[key]}默认值` : undefined" :disabled="saving" />
+        <div class="traffic-settings-grid">
+          <BandwidthRateField v-for="key in scope.directions" :key="key" v-model="draft[key]"
+            :label="directions[key]" :choice="scope.key === 'connection' ? `覆盖${directions[key]}默认值` : undefined" :disabled="saving" />
+        </div>
       </fieldset>
     </a-form>
   </a-modal>
 </template>
 
 <style scoped>
-.muted { color: var(--console-muted); }
-.ant-alert { margin-bottom: 12px; }
-.bandwidth-scope { margin: 12px 0 0; padding: 0 0 8px; min-width: 0; border: 0; }
-.bandwidth-scope legend { float: none; width: 100%; margin: 0; padding: 0 0 4px; font-size: inherit; font-weight: 600; border-bottom: 1px solid var(--console-border); }
+.bandwidth-scopes { display: grid; gap: 18px; }
+.bandwidth-form { padding-block-end: 12px; }
+.bandwidth-scope { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.bandwidth-scope legend,
+.bandwidth-summary h3 {
+  margin: 0 0 8px;
+  color: var(--console-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.bandwidth-scope legend { float: none; }
 </style>

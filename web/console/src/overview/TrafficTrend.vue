@@ -146,13 +146,13 @@ const caption = computed(() => error.value || (loading.value ? '正在加载流�
   inline-size: 100%;
   min-block-size: 34px;
   padding: 4px 8px 4px 28px;
-  border: 1px solid var(--console-border);
-  border-radius: 7px;
+  border: 1px solid var(--console-control-border);
+  border-radius: 8px;
   background: var(--console-surface);
   color: var(--console-text);
   font: inherit;
 }
-.trend-range select:focus-visible { outline: 2px solid var(--console-link); outline-offset: 2px; }
+.trend-range select:focus-visible { outline: 2px solid var(--console-focus); outline-offset: 2px; }
 @media (max-width: 767px) {
   .trend-controls .ant-btn, .trend-range select { min-block-size: 44px; }
 }

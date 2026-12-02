@@ -37,7 +37,6 @@ function showHistory(filters: ConfigurationFilters) {
 }
 
 function deleted() {
-  emit('changed')
   emit('close')
 }
 
@@ -56,7 +55,7 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory, () => prop
   <BusinessDrawer :title="client.label" description="客户端详情" :width="840" :busy="saving" @close="emit('close')">
     <template #summary>
       <div class="client-summary">
-        <a-tag :color="client.online ? 'green' : undefined">{{ client.online ? '在线' : '离线' }}</a-tag>
+        <a-tag :color="client.online ? 'success' : undefined">{{ client.online ? '在线' : '离线' }}</a-tag>
         <a-tag>{{ client.role === 'provider' ? '提供端' : '访问端' }}</a-tag>
         <span>客户端 ID <code>{{ client.id }}</code></span>
       </div>
@@ -65,7 +64,7 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory, () => prop
       <a-tab-pane key="runtime" tab="运行状态" :disabled="saving && tab !== 'runtime'">
         <DeviceRuntimeDetails :device="client" />
       </a-tab-pane>
-      <a-tab-pane key="access" tab="接入管理" :disabled="saving && tab !== 'access'">
+      <a-tab-pane key="access" tab="管理" :disabled="saving && tab !== 'access'">
         <DeviceAccessControl v-if="tab === 'access'" :device="client" @saving="saving = $event" @changed="emit('changed')" />
         <a-button v-if="canDelete" class="client-delete" danger :disabled="busy || saving" @click="deleteOpen = true">
           删除客户端
@@ -92,7 +91,7 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory, () => prop
         <ConfigurationHistory v-if="tab === 'history'" :initial-filters="historyFilters" :locked-filters="historyScope" />
       </a-tab-pane>
     </a-tabs>
-    <ClientDeleteDialog v-if="deleteOpen && canDelete" :device="client" @changed="emit('changed')"
+    <ClientDeleteDialog v-if="deleteOpen && canDelete" :clients="[client]" @changed="emit('changed')"
       @deleted="deleted" @close="deleteOpen = false" />
   </BusinessDrawer>
 </template>

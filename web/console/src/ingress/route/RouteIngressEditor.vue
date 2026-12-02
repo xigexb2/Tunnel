@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, useId, watch } from 'vue'
 import { getPublicDomains, type PublicDomain } from '../public-api'
 import { routeIngressPorts, saveRouteIngress, type RouteIngress, type RouteKind } from './route-ingress-api'
 import { validPort } from '../../operations/mapping-editor/mapping-target'
@@ -18,6 +18,7 @@ const busy = ref(false)
 const loading = ref(false)
 const loadingError = ref('')
 const error = ref('')
+const formId = 'route-entry-form-' + useId()
 const reload = ref(0)
 const protocols = [{ value: 'ws', label: 'WS' }, { value: 'wss', label: 'WSS' }]
 const eligibleDomains = computed(() => domains.value.filter(row => row.owner === props.owner && !row.host.startsWith('*.')))
@@ -73,9 +74,11 @@ async function save() {
 
 <template>
   <BusinessDrawer :title="current ? '编辑路由入口' : '新建路由穿透'" :width="520" :busy="busy" @close="!busy && emit('close')">
-    <a-alert v-if="error || loadingError" type="error" show-icon :message="error || loadingError" />
-    <a-button v-if="loadingError" type="link" @click="reload += 1">重新加载入口资源</a-button>
-    <a-form layout="vertical" @submit.prevent="save">
+    <a-form :id="formId" layout="vertical" class="route-entry-form" @submit="save">
+      <div v-if="error || loadingError" class="route-entry-feedback">
+        <a-alert type="error" show-icon :message="error || loadingError" />
+        <a-button v-if="loadingError" :disabled="loading" @click="reload += 1">重新加载入口资源</a-button>
+      </div>
       <a-form-item label="入口名称" html-for="route-ingress-label" required>
         <a-input id="route-ingress-label" v-model:value="draft.label" :maxlength="60" :disabled="busy" />
       </a-form-item>
@@ -100,13 +103,19 @@ async function save() {
     </a-form>
     <template #footer>
       <a-button :disabled="busy" @click="emit('close')">取消</a-button>
-      <a-button type="primary" :loading="busy" :disabled="loading" @click="save">保存入口</a-button>
+      <a-button type="primary" html-type="submit" :form="formId" :loading="busy" :disabled="loading">保存入口</a-button>
     </template>
   </BusinessDrawer>
 </template>
 
 <style scoped>
-.route-entry-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
-.entry-help { color: var(--console-muted); margin-bottom: 0; }
-@media (max-width: 480px) { .route-entry-fields { grid-template-columns: minmax(0, 1fr); } }
+.route-entry-form, .route-entry-feedback { display: grid; gap: 16px; }
+.route-entry-feedback { gap: 10px; justify-items: start; }
+.route-entry-feedback > .ant-alert { justify-self: stretch; }
+.route-entry-form :deep(.ant-form-item) { min-inline-size: 0; margin: 0; }
+.route-entry-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.entry-help { color: var(--console-muted); margin: 0; }
+@media (max-width: 480px) {
+  .route-entry-fields { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

@@ -26,15 +26,15 @@ const download = computed(() => transfer(props.status.download))
 
 <template>
   <section class="metrics tunnel-metrics" aria-label="运行指标">
-    <MetricTile label="在线设备" :value="status.online" icon="devices" tone="blue" />
+    <MetricTile label="在线客户端" :value="status.online" icon="devices" />
     <slot name="after-online" />
-    <MetricTile label="入流量 · 上行" :value="upload.value" :unit="upload.unit" :title="upload.exact" icon="up" tone="violet" />
-    <MetricTile label="出流量 · 下行" :value="download.value" :unit="download.unit" :title="download.exact" icon="down" tone="teal" />
+    <MetricTile label="入流量 · 上行" :value="upload.value" :unit="upload.unit" :title="upload.exact" icon="up" tone="incoming" />
+    <MetricTile label="出流量 · 下行" :value="download.value" :unit="download.unit" :title="download.exact" icon="down" tone="outgoing" />
     <slot />
     <template v-if="status.udp_active !== undefined && status.datagrams_up !== undefined && status.datagrams_down !== undefined">
-      <MetricTile label="活跃 UDP 会话" :value="status.udp_active" icon="activity" tone="violet" />
-      <MetricTile label="入 UDP 数据报" :value="number(status.datagrams_up)" icon="package" tone="blue" />
-      <MetricTile label="出 UDP 数据报" :value="number(status.datagrams_down)" icon="package" tone="teal" />
+      <MetricTile label="活跃 UDP 会话" :value="status.udp_active" icon="activity" />
+      <MetricTile label="入 UDP 数据报" :value="number(status.datagrams_up)" icon="package" tone="incoming" />
+      <MetricTile label="出 UDP 数据报" :value="number(status.datagrams_down)" icon="package" tone="outgoing" />
     </template>
   </section>
 </template>

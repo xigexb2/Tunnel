@@ -82,16 +82,16 @@ function saved() {
 <template>
   <BusinessDrawer :title="route.label" :description="endpoint" :width="860" @close="emit('close')">
     <template #summary>
-      <a-space wrap>
+      <div class="route-entry-summary">
         <a-tag>{{ route.kind.toUpperCase() }}</a-tag>
         <span>外部端口 {{ route.port }}</span>
         <span v-if="!loading && !error">{{ rows.length }} 条路径</span>
-      </a-space>
+      </div>
     </template>
     <a-tabs v-model:active-key="tab">
       <a-tab-pane key="paths" tab="URL 路径">
-        <a-alert v-if="error" type="error" show-icon :message="error" />
-        <div class="tools path-tools">
+        <a-alert v-if="error" class="route-path-error" type="error" show-icon :message="error" />
+        <div class="tools">
           <a-input-search v-model:value="keyword" aria-label="搜索 URL 路径" placeholder="搜索路径、名称、目标或客户端" allow-clear />
           <a-select v-model:value="status" aria-label="按路径状态筛选" placeholder="全部状态" :options="statuses" allow-clear />
           <a-button :loading="loading" @click="reload += 1">刷新</a-button>
@@ -124,7 +124,7 @@ function saved() {
           <div><dt>域名</dt><dd>{{ route.host }}</dd></div>
           <div><dt>协议</dt><dd>{{ route.kind.toUpperCase() }}</dd></div>
           <div><dt>外部端口</dt><dd>{{ route.port }}</dd></div>
-          <div><dt>连接地址</dt><dd><code>{{ endpoint }}</code></dd></div>
+          <div class="route-entry-address"><dt>连接地址</dt><dd><code>{{ endpoint }}</code></dd></div>
         </dl>
       </a-tab-pane>
     </a-tabs>
@@ -135,7 +135,18 @@ function saved() {
 </template>
 
 <style scoped>
-.route-entry-details { margin-block: 12px; }
-.path-tools { margin-block: 12px; }
+.route-entry-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.route-entry-summary > .ant-tag { margin: 0; }
+.route-entry-details {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--console-border);
+  border-radius: 10px;
+  background: var(--console-surface-muted);
+}
+.route-entry-address { grid-column: 1 / -1; }
+.route-path-error { margin-block-end: 16px; }
 .target-list { margin: 4px 0; padding-inline-start: 18px; overflow-wrap: anywhere; white-space: normal; }
 </style>

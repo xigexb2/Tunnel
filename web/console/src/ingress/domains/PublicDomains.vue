@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import type { Account } from '../../api'
 import { useConsole } from '../../store'
@@ -16,6 +16,7 @@ const busy = ref(false)
 const writing = ref(false)
 const error = ref('')
 const formError = ref('')
+const formId = 'public-domain-form-' + useId()
 const revision = ref(0)
 const editor = ref<{ previous?: PublicDomain; host: string; owner: string }>()
 const certificateHost = ref<string>()
@@ -98,16 +99,17 @@ function certificateChanged() {
 </script>
 
 <template>
-  <section>
+  <section class="public-domains">
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <PublicDomainList :domains="domains" :busy="busy || writing" :can-manage-domains="canManageDomains"
       @add="edit()" @edit="edit" @remove="remove" @refresh="revision += 1" @certificate="certificateHost = $event.host" />
     <BusinessDrawer v-if="canManageDomains && editor" :title="editor.previous ? '编辑域名' : '添加域名'"
-      :width="520" @close="!writing && (editor = undefined)">
-      <a-alert v-if="formError" type="error" show-icon :message="formError" />
-      <a-form layout="vertical" @submit.prevent="save">
+      :width="520" :busy="writing" @close="editor = undefined">
+      <a-form :id="formId" layout="vertical" class="public-domain-form" @submit="save">
+        <a-alert v-if="formError" type="error" show-icon :message="formError" />
         <a-form-item label="公网域名" html-for="public-domain-host" required>
-          <a-input id="public-domain-host" v-model:value="editor.host" :maxlength="253" placeholder="app.example.net" :disabled="writing" />
+          <a-input id="public-domain-host" v-model:value="editor.host" :maxlength="253" placeholder="app.example.net"
+            autocapitalize="off" :spellcheck="false" :disabled="writing" />
         </a-form-item>
         <a-form-item label="使用账号" html-for="public-domain-owner" required>
           <a-select id="public-domain-owner" v-model:value="editor.owner" :options="owners" show-search option-filter-prop="label" :disabled="writing" />
@@ -115,10 +117,16 @@ function certificateChanged() {
       </a-form>
       <template #footer>
         <a-button :disabled="writing" @click="editor = undefined">取消</a-button>
-        <a-button type="primary" :loading="writing" @click="save">保存域名</a-button>
+        <a-button type="primary" html-type="submit" :form="formId" :loading="writing">保存域名</a-button>
       </template>
     </BusinessDrawer>
     <DomainCertificateDialog v-if="certificate" :key="certificate.host" :domain="certificate" :can-manage="canManageDomains"
       @close="certificateHost = undefined" @changed="certificateChanged" @renewed="revision += 1" />
   </section>
 </template>
+
+<style scoped>
+.public-domains > .ant-alert { margin-block-end: 16px; }
+.public-domain-form { display: grid; gap: 18px; }
+.public-domain-form > .ant-form-item { min-inline-size: 0; margin: 0; }
+</style>

@@ -148,12 +148,10 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
       </template>
         <div :key="state.project ?? 'personal'" class="content">
           <div v-if="panel === 'mappings' && state.can('mappings.create')
-              || panel === 'clients' && state.can('clients.create')
               || panel === 'accounts' && state.can('accounts.manage')" class="page-title console-page-actions">
-            <a-button type="primary"
-              @click="panel === 'mappings' ? chooseMappingType = true : dialog = panel === 'clients' ? 'device' : 'account'">
+            <a-button type="primary" @click="panel === 'mappings' ? chooseMappingType = true : dialog = 'account'">
               <template #icon><span aria-hidden="true" class="create-symbol">+</span></template>
-              {{ panel === 'mappings' ? '新建映射' : panel === 'clients' ? '添加客户端' : '新建账号' }}
+              {{ panel === 'mappings' ? '新建映射' : '新建账号' }}
             </a-button>
           </div>
           <a-alert v-if="error" :message="error" type="error" show-icon closable @close="error = ''" />
@@ -205,7 +203,11 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
             </a-tab-pane>
           </a-tabs>
           <ClientList v-else-if="panel === 'clients'" :devices="state.devices" :busy="busy"
-            @changed="perform(() => refresh(true))" />
+            @changed="perform(() => refresh(true))">
+            <template v-if="state.can('clients.create')" #actions>
+              <a-button type="primary" @click="dialog = 'device'">添加客户端</a-button>
+            </template>
+          </ClientList>
           <VisitorOperations v-else-if="panel === 'visitors'" :can-configure="state.can('visitors.manage')" :devices="state.devices" :mappings="state.mappings"
             @history="showConfigurationHistory" />
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" :can-configure="state.can('diagnostics.run')" />

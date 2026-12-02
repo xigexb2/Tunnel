@@ -4,6 +4,7 @@ import { message } from 'ant-design-vue'
 import { api, type Client } from '../api'
 import BandwidthRateField from './BandwidthRateField.vue'
 import { bandwidthFields, describeRate, rateDraft, readRate, type DirectionRates } from './bandwidth-fields'
+import './traffic-settings.css'
 
 const props = defineProps<{ device: Client; canConfigure: boolean }>()
 const emit = defineEmits<{ saving: [value: boolean] }>()
@@ -60,24 +61,34 @@ onUnmounted(() => lifetime.abort())
 
 <template>
   <section aria-label="客户端默认限速">
-    <p class="device-bandwidth-help">客户端为每条连接或 UDP 来源会话提供默认限速，映射上的单连接设置可分别覆盖入向和出向。</p>
-    <a-alert v-if="error" :message="error" type="error" show-icon />
+    <p class="traffic-settings-help">默认限速适用于每条连接或 UDP 来源会话。映射可分别覆盖入向与出向的默认值。</p>
+    <a-alert v-if="error" :message="error" type="error" show-icon class="traffic-settings-feedback" />
     <a-spin v-if="loading" aria-label="读取客户端默认限速" />
-    <a-button v-else-if="!rates" @click="load">重试</a-button>
+    <div v-else-if="!rates" class="traffic-settings-actions">
+      <a-button @click="load">重试</a-button>
+    </div>
     <a-form v-else-if="canConfigure" :model="draft" layout="vertical" @finish="save">
-      <BandwidthRateField v-for="(label, direction) in bandwidthFields" :key="direction" v-model="draft[direction]"
-        :label="label" :disabled="saving" />
-      <a-button type="primary" html-type="submit" :loading="saving">保存限速</a-button>
+      <div class="traffic-settings-grid">
+        <BandwidthRateField v-for="(label, direction) in bandwidthFields" :key="direction" v-model="draft[direction]"
+          :label="label" :disabled="saving" />
+      </div>
+      <div class="traffic-settings-actions device-bandwidth-actions">
+        <a-button type="primary" html-type="submit" :loading="saving">保存限速</a-button>
+      </div>
     </a-form>
-    <a-descriptions v-else :column="1" size="small" bordered>
-      <a-descriptions-item v-for="(label, direction) in bandwidthFields" :key="direction" :label="label">
-        {{ describeRate(rates[direction]) }}
-      </a-descriptions-item>
-    </a-descriptions>
+    <dl v-else class="traffic-settings-grid traffic-settings-values">
+      <div v-for="(label, direction) in bandwidthFields" :key="direction">
+        <dt>{{ label }}</dt>
+        <dd>{{ describeRate(rates[direction]) }}</dd>
+      </div>
+    </dl>
   </section>
 </template>
 
 <style scoped>
-.device-bandwidth-help { color: var(--console-muted); }
-.ant-alert { margin-bottom: 12px; }
+.device-bandwidth-actions {
+  margin-block-start: 24px;
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--console-border);
+}
 </style>

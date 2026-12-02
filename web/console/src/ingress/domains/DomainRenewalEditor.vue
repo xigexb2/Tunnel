@@ -42,32 +42,71 @@ function save() {
 </script>
 
 <template>
-  <a-form layout="vertical" @submit="save">
-    <a-alert v-if="error" type="error" show-icon :message="error" class="renewal-editor-error" />
-    <a-form-item label="DNS 服务商" html-for="certificate-renewal-provider" required>
-      <a-select id="certificate-renewal-provider" v-model:value="draft.provider" :options="options" :disabled="busy" />
-    </a-form-item>
-    <a-form-item label="ACME 联系邮箱" html-for="certificate-renewal-email" required>
-      <a-input id="certificate-renewal-email" v-model:value="draft.email" inputmode="email" autocomplete="email"
-        :maxlength="254" :disabled="busy" />
-    </a-form-item>
-    <div v-if="!credentialRequired" class="renewal-credential-note">留空保留已保存的凭据。替换时请填写全部凭据。</div>
-    <a-form-item v-for="field in fields" :key="field.name" :label="field.label" :html-for="'certificate-renewal-' + field.name"
-      :required="credentialRequired">
-      <a-input-password :id="'certificate-renewal-' + field.name" v-model:value="credentials[field.name]" :maxlength="256"
-        autocomplete="new-password" :visibility-toggle="false" :disabled="busy" />
-    </a-form-item>
-    <a-form-item label="启用自动续签" html-for="certificate-renewal-enabled">
+  <a-form layout="vertical" class="renewal-editor" @submit="save">
+    <a-alert v-if="error" type="error" show-icon :message="error" />
+    <div class="renewal-fields">
+      <a-form-item label="DNS 服务商" html-for="certificate-renewal-provider" required>
+        <a-select id="certificate-renewal-provider" v-model:value="draft.provider" :options="options" :disabled="busy" />
+      </a-form-item>
+      <a-form-item label="ACME 联系邮箱" html-for="certificate-renewal-email" required>
+        <a-input id="certificate-renewal-email" v-model:value="draft.email" inputmode="email" autocomplete="email"
+          :maxlength="254" :disabled="busy" />
+      </a-form-item>
+    </div>
+    <fieldset class="renewal-credentials">
+      <legend>DNS 凭据</legend>
+      <p v-if="!credentialRequired">留空保留已保存的凭据。替换时请填写全部凭据。</p>
+      <div class="renewal-fields">
+        <a-form-item v-for="field in fields" :key="field.name" :label="field.label" :html-for="'certificate-renewal-' + field.name"
+          :required="credentialRequired">
+          <a-input-password :id="'certificate-renewal-' + field.name" v-model:value="credentials[field.name]" :maxlength="256"
+            autocomplete="new-password" :visibility-toggle="false" :disabled="busy" />
+        </a-form-item>
+      </div>
+    </fieldset>
+    <div class="renewal-toggle">
+      <label for="certificate-renewal-enabled">启用自动续签</label>
       <ASwitch id="certificate-renewal-enabled" v-model:checked="draft.enabled" aria-label="启用自动续签" :disabled="busy || !available" />
-    </a-form-item>
-    <a-space wrap>
-      <a-button type="primary" html-type="submit" :loading="busy">保存续签配置</a-button>
+    </div>
+    <div class="renewal-editor-actions">
       <a-button :disabled="busy" @click="emit('cancel')">取消</a-button>
-    </a-space>
+      <a-button type="primary" html-type="submit" :loading="busy">保存续签配置</a-button>
+    </div>
   </a-form>
 </template>
 
 <style scoped>
-.renewal-editor-error, .renewal-credential-note { margin-block-end: 12px; }
-.renewal-credential-note { color: var(--console-muted); }
+.renewal-editor { display: grid; gap: 18px; }
+.renewal-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.renewal-fields > .ant-form-item { min-inline-size: 0; margin: 0; }
+.renewal-fields > :only-child { grid-column: 1 / -1; }
+.renewal-credentials {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 4px 14px 14px;
+  border: 1px solid var(--console-border);
+  border-radius: 10px;
+  background: var(--console-surface-muted);
+}
+.renewal-credentials legend {
+  inline-size: auto;
+  padding-inline: 5px;
+  margin-block-end: 8px;
+  color: var(--console-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.renewal-credentials p { margin: 0 0 12px; color: var(--console-muted); }
+.renewal-toggle { display: flex; align-items: center; gap: 14px; min-block-size: 36px; }
+.renewal-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--console-border);
+}
+@media (max-width: 480px) {
+  .renewal-fields { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

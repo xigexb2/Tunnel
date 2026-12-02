@@ -5,7 +5,7 @@ defineProps<{
   label: string
   value: number | string
   icon: InstanceType<typeof ConsoleIcon>['$props']['name']
-  tone: 'teal' | 'blue' | 'violet' | 'amber' | 'rose'
+  tone?: 'incoming' | 'outgoing' | 'warning' | 'danger'
   unit?: string
   note?: string
 }>()
@@ -24,17 +24,17 @@ defineProps<{
 
 <style scoped>
 .metric-tile {
-  --metric-accent: #087c69;
+  --metric-accent: var(--console-accent-text);
   display: flex;
   align-items: center;
   gap: 12px;
   min-block-size: 86px;
   min-inline-size: 0;
 }
-.metric-tile[data-tone='blue'] { --metric-accent: #265edb; }
-.metric-tile[data-tone='violet'] { --metric-accent: #7743cb; }
-.metric-tile[data-tone='amber'] { --metric-accent: #a45b08; }
-.metric-tile[data-tone='rose'] { --metric-accent: #bc3c60; }
+.metric-tile[data-tone='incoming'] { --metric-accent: var(--console-chart-in); }
+.metric-tile[data-tone='outgoing'] { --metric-accent: var(--console-chart-out); }
+.metric-tile[data-tone='warning'] { --metric-accent: var(--console-warning); }
+.metric-tile[data-tone='danger'] { --metric-accent: var(--console-danger); }
 .metric-icon {
   display: grid;
   flex: none;
@@ -42,8 +42,8 @@ defineProps<{
   inline-size: 40px;
   block-size: 40px;
   border-radius: 10px;
-  color: color-mix(in srgb, var(--metric-accent) 72%, var(--console-text));
-  background: color-mix(in srgb, var(--metric-accent) 15%, var(--console-surface));
+  color: var(--metric-accent);
+  background: color-mix(in srgb, var(--metric-accent) 11%, var(--console-surface));
 }
 .metric-icon svg { inline-size: 21px; block-size: 21px; }
 .metric-content {
@@ -57,6 +57,7 @@ defineProps<{
   color: var(--console-text);
   font-size: clamp(19px, 2vw, 25px);
   font-weight: 720;
+  font-variant-numeric: tabular-nums;
   line-height: 1.1;
 }
 .metric-content small, .metric-content .metric-note {
