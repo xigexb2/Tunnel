@@ -69,11 +69,16 @@ pub(super) async fn reset(
          WHERE status IN ('queued','preparing','waiting_external','waiting_restart','verifying','activating','retry_wait')",
         "UPDATE notification_channels SET enabled=0,revision=revision+1 WHERE enabled<>0",
         "DELETE FROM notification_job_events",
-        "UPDATE notification_deliveries SET status='cancelled',attempt_id=NULL,lease_until=NULL,result_code='secure_recovery' \
-         WHERE status IN ('queued','retry_wait','sending')",
     ];
     for statement in statements {
         tx.statement(statement).await?;
     }
+    let cancel_deliveries = sql(
+        backend,
+        "UPDATE notification_deliveries SET status='cancelled',finished_at=?,attempt_id=NULL,lease_until=NULL,result_code='secure_recovery' \
+         WHERE status IN ('queued','retry_wait','sending')",
+    );
+    tx.execute(&cancel_deliveries, &[tunnel_pki::now().into()])
+        .await?;
     Ok(())
 }
