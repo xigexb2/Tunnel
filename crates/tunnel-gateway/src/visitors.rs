@@ -98,14 +98,14 @@ pub(super) async fn visit(
         (&primary, &request),
     )
     .await?;
-    let (selected, mut primary_watch) = match backup {
+    let (selected, mut primary_watch, primary_traffic) = match backup {
         Some(backup) => {
-            let (route, _) = state
+            let (route, traffic) = state
                 .watch_visitor_route(&primary.owner, path, &device.id)
                 .await;
-            (backup, Some((primary, route)))
+            (backup, Some((primary, route)), Some(traffic))
         }
-        None => (primary, None),
+        None => (primary, None, None),
     };
     let VisitAuthorization {
         mapping,
@@ -133,7 +133,11 @@ pub(super) async fn visit(
         .watch_visitor_route(&owner, selected_path, &device.id)
         .await;
     let mut admission = route.admission();
-    let p2p_backoff = p2p_backoff.map(|reason| (reason, traffic.p2p_path_generation()));
+    let p2p_backoff = p2p_backoff.map(|reason| {
+        // 使用备用映射转发时，直连退避仍属于原 XTCP 映射。
+        let observed = primary_traffic.as_ref().unwrap_or(&traffic);
+        (reason, observed.p2p_path_generation(), observed)
+    });
     let bandwidth = state.route_bandwidth(&owner, selected_path).await;
     let quota = state.route_quota(&owner, selected_path).await;
     drop(guard);
@@ -197,8 +201,8 @@ pub(super) async fn visit(
             if let Some((p2p, attempt, fingerprint)) = fallback {
                 p2p.relay_ready(attempt, &owner, path, &device.id, fingerprint);
             }
-            if let Some((reason, generation)) = p2p_backoff {
-                traffic.record_p2p_backoff(generation, reason);
+            if let Some((reason, generation, observed)) = p2p_backoff {
+                observed.record_p2p_backoff(generation, reason);
             }
             tokio::select! {
                 biased;

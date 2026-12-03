@@ -240,9 +240,9 @@ onBeforeUnmount(() => request.abort())
           <a-form-item label="XTCP 备用路径" name="xtcp_fallback" extra="可选同一访问设备已有授权的 STCP 路径。主映射设有强制额度上限时，继续使用主映射的中继。">
             <a-select v-model:value="fallbackInput" :options="fallbackRoutes" allow-clear placeholder="使用同映射中继" />
           </a-form-item>
-          <a-form-item label="XTCP 直连恢复" extra="每小时上限只计算直连失败后的恢复探测。">
+          <a-form-item label="XTCP 直连恢复" :extra="customRetry ? '主路径和备用分别计算恢复探测次数。' : undefined">
             <Checkbox v-model:checked="customRetry">自定义直连超时与恢复探测</Checkbox>
-            <p v-if="!customRetry" class="retry-default">直连超时 3000 毫秒，最短探测间隔 15 秒，每小时最多探测 8 次。</p>
+            <p v-if="!customRetry" class="retry-default">直连超时 3 秒。使用中继时继续探测，探测间隔至少 15 秒。</p>
           </a-form-item>
           <a-form-item v-for="field in customRetry ? retryFields : []" :key="field.key" :label="field.label" :html-for="`xtcp-${field.key}`">
             <a-input-number :id="`xtcp-${field.key}`" v-model:value="retry[field.key]" :min="field.min" :max="field.max" :precision="0" />

@@ -34,25 +34,32 @@ impl Backoff {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(crate) fn start(&self, policy: XtcpRetryPolicy) -> Result<Probe<'_>, BackoffReason> {
+    pub(crate) fn start(
+        &self,
+        policy: Option<XtcpRetryPolicy>,
+    ) -> Result<Probe<'_>, BackoffReason> {
         let mut state = self.state();
         if let Some(failed_at) = state.failed_at {
             let now = Instant::now();
-            let interval = Duration::from_secs(u64::from(policy.min_retry_interval_seconds));
+            let interval = Duration::from_secs(u64::from(
+                policy.unwrap_or_default().min_retry_interval_seconds,
+            ));
             if state.recovering || now.duration_since(failed_at) < interval {
                 return Err(BackoffReason::Cooldown);
             }
-            while state
-                .retries
-                .front()
-                .is_some_and(|last| now.duration_since(*last) >= RETRY_WINDOW)
-            {
-                state.retries.pop_front();
+            if let Some(policy) = policy {
+                while state
+                    .retries
+                    .front()
+                    .is_some_and(|last| now.duration_since(*last) >= RETRY_WINDOW)
+                {
+                    state.retries.pop_front();
+                }
+                if state.retries.len() >= usize::from(policy.max_retries_per_hour) {
+                    return Err(BackoffReason::RetryBudget);
+                }
+                state.retries.push_back(now);
             }
-            if state.retries.len() >= usize::from(policy.max_retries_per_hour) {
-                return Err(BackoffReason::RetryBudget);
-            }
-            state.retries.push_back(now);
             state.recovering = true;
         }
         Ok(Probe {

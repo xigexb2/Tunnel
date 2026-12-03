@@ -11,7 +11,7 @@
 | Route tunnels · HTTP Proxy | Publish HTTP and HTTPS services by domain and path with header rewriting, Basic authentication, HTTPS termination, or HTTP/3. HTTPS passthrough uses SNI routing and the target handles TLS. TCPMUX shares a listener and routes by the HTTP CONNECT target name. |
 | Visitor mapping | Authorized clients provide a local entry point. STCP carries TCP, SUDP carries UDP, and XTCP tries a direct connection and can keep a second path ready. New connections try the standby path if the primary fails, then fall back to the gateway relay. |
 
-Work relay port `9652` supports TCP/TLS, QUIC, WS with inner TLS, and WSS by default. A separate listener can enable KCP. Each mapping can select a relay protocol or inherit the provider default. XTCP probes use `9653/UDP` by default. When direct negotiation succeeds, traffic travels between the clients. Otherwise the visitor connects to `9653` and the gateway forwards traffic through the provider’s work relay on `9652`. [Configuration reference](reference.md)
+Work relay port `9652` supports TCP/TLS, QUIC, WS with inner TLS, and WSS by default. A separate listener can enable KCP. Each mapping can select a relay protocol or inherit the provider default. XTCP probes use `9653/UDP` by default. When direct negotiation succeeds, traffic travels between the clients. Otherwise the visitor connects to `9653` and the gateway forwards traffic through the provider’s work relay on `9652`. While using the relay, the client keeps retrying direct connections at least 15 seconds apart by default. New connections use the direct path once it recovers. [Configuration reference](reference.md)
 
 ## Mappings and access control
 

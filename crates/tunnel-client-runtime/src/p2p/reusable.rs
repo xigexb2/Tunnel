@@ -1,11 +1,15 @@
 //! 同一托管映射在网关授权有效期内可复用已认证的 QUIC 会话。
 
+mod health;
+mod pool;
 mod provider;
 
+use health::Health;
+pub(crate) use pool::Pool;
 pub(super) use provider::provide;
 
 use super::{Direct, STREAM_ACTIVATE, STREAM_READY, lease, report_queue, traffic};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use quinn::Connection;
 use std::{
     sync::{
@@ -17,9 +21,8 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::TcpStream,
-    sync::{Notify, OwnedSemaphorePermit, RwLock, Semaphore},
-    task::JoinHandle,
-    time::{Instant, interval, timeout},
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::{Instant, interval, timeout, timeout_at},
 };
 use tunnel_device_identity::Config;
 use tunnel_protocol::{
@@ -63,8 +66,9 @@ struct Link {
     counters: traffic::Counts,
     slots: Arc<Semaphore>,
     activity: Activity,
+    health: Health,
     closing: AtomicBool,
-    warm: Option<OwnedSemaphorePermit>,
+    keep_warm: bool,
     created: Instant,
 }
 
@@ -73,7 +77,7 @@ impl Link {
         connection: Connection,
         source: &'static str,
         lease: lease::Guard,
-        warm: Option<OwnedSemaphorePermit>,
+        keep_warm: bool,
     ) -> Arc<Self> {
         let link = Arc::new(Self {
             connection,
@@ -82,159 +86,13 @@ impl Link {
             counters: traffic::Counts::default(),
             slots: Arc::new(Semaphore::new(usize::from(MAX_STREAMS))),
             activity: Activity::default(),
+            health: Health::default(),
             closing: AtomicBool::new(false),
-            warm,
+            keep_warm,
             created: Instant::now(),
         });
         link.activity.touch();
         link
-    }
-}
-
-struct Session {
-    identity: String,
-    link: Arc<Link>,
-    task: JoinHandle<()>,
-}
-
-impl Session {
-    fn usable(&self) -> bool {
-        !self.task.is_finished()
-            && !self.link.closing.load(Ordering::Acquire)
-            && self.link.lease.check().is_ok()
-            && self.link.connection.close_reason().is_none()
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        if !self.link.closing.load(Ordering::Acquire) {
-            self.link.connection.close(0_u8.into(), b"revoked");
-            self.task.abort();
-        }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct Pool {
-    // 无直连时预热协商独占，补充备用路径时允许前台继续使用主路径。
-    pub(crate) negotiation: RwLock<()>,
-    pub(crate) recovery: Notify,
-    activation: tokio::sync::Mutex<()>,
-    sessions: Mutex<Vec<Session>>,
-}
-
-impl Pool {
-    pub(crate) async fn open(&self, identity: &str) -> Option<Application> {
-        let links: [Option<Arc<Link>>; MAX_PATHS] = self.with_sessions(|sessions| {
-            let mut matching = sessions
-                .iter()
-                .filter(|session| session.identity == identity);
-            std::array::from_fn(|_| matching.next().map(|session| session.link.clone()))
-        });
-        let budget = if links[1].is_some() {
-            OPEN_BUDGET / 2
-        } else {
-            OPEN_BUDGET
-        };
-        // 在读取本地 TCP 之前切换，任何业务字节只会写入选中的一条路径。
-        for (index, link) in links.into_iter().flatten().enumerate() {
-            if let Ok(application) = Application::open(link, budget).await {
-                if index != 0 {
-                    self.with_sessions(|sessions| {
-                        if let Some(index) = sessions
-                            .iter()
-                            .position(|session| Arc::ptr_eq(&session.link, &application.link))
-                        {
-                            sessions.rotate_left(index);
-                            tracing::debug!(
-                                candidate = application.link.source,
-                                "XTCP 已切换备用直连"
-                            );
-                        }
-                    });
-                }
-                return Some(application);
-            }
-        }
-        None
-    }
-
-    /// 首条会话并发确认时复用现有路径，备用路径由后台补充。
-    pub(crate) async fn insert(
-        &self,
-        direct: Direct,
-        identity: String,
-        config: Config,
-    ) -> Result<Application> {
-        self.insert_link(direct, &identity, config, None).await?;
-        self.open(&identity).await.context("XTCP 复用业务流未建立")
-    }
-
-    pub(crate) fn path_count(&self, identity: &str) -> usize {
-        self.with_sessions(|sessions| {
-            sessions
-                .iter()
-                .filter(|session| session.identity == identity)
-                .count()
-        })
-    }
-
-    pub(crate) fn primary_source(&self, identity: &str) -> Option<&'static str> {
-        self.with_sessions(|sessions| {
-            sessions
-                .iter()
-                .find(|session| session.identity == identity)
-                .map(|session| session.link.source)
-        })
-    }
-
-    fn with_sessions<T>(&self, access: impl FnOnce(&mut Vec<Session>) -> T) -> T {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.retain(Session::usable);
-        access(&mut sessions)
-    }
-
-    pub(crate) async fn warm(
-        &self,
-        direct: Direct,
-        identity: &str,
-        config: Config,
-        permit: OwnedSemaphorePermit,
-    ) -> Result<()> {
-        self.insert_link(direct, identity, config, Some(permit))
-            .await
-    }
-
-    async fn insert_link(
-        &self,
-        mut direct: Direct,
-        identity: &str,
-        config: Config,
-        warm: Option<OwnedSemaphorePermit>,
-    ) -> Result<()> {
-        let (connection, source) = direct.connection.take().context("缺少 XTCP 复用连接")?;
-        let _activation = self.activation.lock().await;
-        let limit = if warm.is_some() { MAX_PATHS } else { 1 };
-        if self.path_count(identity) >= limit {
-            return Ok(());
-        }
-        let replay = client_activate(&mut direct).await?;
-        let link = Link::new(connection, source, direct.lease.guard(), warm);
-        let task = tokio::spawn(run_client(direct, link.clone(), config, replay));
-        self.with_sessions(|sessions| {
-            sessions.retain(|session| session.identity == identity);
-            sessions.push(Session {
-                identity: identity.to_owned(),
-                link,
-                task,
-            });
-            tracing::debug!(paths = sessions.len(), "XTCP 可用直连路径已更新");
-        });
-        Ok(())
     }
 }
 
@@ -247,21 +105,27 @@ pub(crate) struct Application {
 }
 
 impl Application {
-    async fn open(link: Arc<Link>, budget: Duration) -> Result<Self> {
+    async fn open(link: Arc<Link>, deadline: Instant) -> Result<Self> {
         link.lease.check()?;
         let permit = link.slots.clone().try_acquire_owned()?;
         link.activity.touch();
-        let (tx, rx) = timeout(budget, async {
-            let (mut tx, mut rx) = link.connection.open_bi().await?;
+        let (mut tx, mut rx) = timeout_at(deadline, link.connection.open_bi()).await??;
+        let ready = timeout_at(deadline, async {
             link.lease.check()?;
             tx.write_all(&[STREAM_APPLICATION]).await?;
             ensure!(
                 rx.read_u8().await? == STREAM_READY,
                 "复用提供端未确认目标就绪"
             );
-            Ok::<_, anyhow::Error>((tx, rx))
+            Ok::<_, anyhow::Error>(())
         })
-        .await??;
+        .await
+        .unwrap_or_else(|error| Err(error.into()));
+        if let Err(error) = ready {
+            // 放弃选路时停止重发开流请求，避免恢复后又拨号到目标服务。
+            let _ = tx.reset(0_u8.into());
+            return Err(error);
+        }
         Ok(Self {
             link,
             acknowledged: Box::pin(tx.stopped()),
@@ -336,10 +200,12 @@ async fn run_client(direct: Direct, link: Arc<Link>, config: Config, replay: Opt
         () = wait_idle(&link) => true,
         () = super::reporting::checkpoint(local_report.as_ref(), &link.counters) => unreachable!(),
     };
+    link.closing.store(true, Ordering::Release);
     if idle_result {
         // 提供端观察到明确的正常关闭码后提交独立末次样本。
-        link.closing.store(true, Ordering::Release);
         link.connection.close(NORMAL_CLOSE.into(), b"idle");
+    } else {
+        link.connection.close(0_u8.into(), b"closed");
     }
     let counts = link.counters.snapshot();
     let queued = super::reporting::persist(local_report.as_ref(), counts, idle_result).await;
@@ -354,7 +220,7 @@ async fn wait_idle(link: &Link) {
     loop {
         check.tick().await;
         let age_limit = Duration::from_secs((SESSION_SECONDS - 30) as u64);
-        let may_close = if link.warm.is_some() {
+        let may_close = if link.keep_warm {
             link.created.elapsed() >= age_limit
         } else {
             link.activity.idle()

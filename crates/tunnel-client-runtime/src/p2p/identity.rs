@@ -16,6 +16,8 @@ use tunnel_protocol::p2p::TRUST_MAX;
 
 pub(super) const SERVER_NAME: &str = "p2p.invalid";
 const ALPN: &[u8] = b"xigexb-p2p/1";
+const KEEPALIVE: Duration = Duration::from_secs(2);
+const IDLE_TIMEOUT: quinn::VarInt = quinn::VarInt::from_u32(8_000);
 
 pub(super) struct Identity {
     certificate: CertificateDer<'static>,
@@ -88,6 +90,7 @@ fn transport(provider: bool, reuse: bool) -> Arc<TransportConfig> {
             .into(),
         )
         .datagram_receive_buffer_size(None)
-        .keep_alive_interval(Some(Duration::from_secs(5)));
+        .keep_alive_interval(Some(KEEPALIVE))
+        .max_idle_timeout(Some(IDLE_TIMEOUT.into()));
     Arc::new(config)
 }

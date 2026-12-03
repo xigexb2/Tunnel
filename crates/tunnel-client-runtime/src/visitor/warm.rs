@@ -5,11 +5,7 @@ use crate::p2p::{
     self, Backoff,
     reusable::{MAX_PATHS, Pool},
 };
-use std::{
-    env,
-    sync::{Arc, LazyLock},
-    time::Duration,
-};
+use std::{env, sync::Arc, time::Duration};
 use tokio::{
     sync::{RwLockReadGuard, RwLockWriteGuard, Semaphore, watch},
     task::JoinHandle,
@@ -22,7 +18,7 @@ const ENABLE_ENV: &str = "TUNNEL_XTCP_PREWARM";
 // 留出设备接收配置回执后由网关写入访问租约的时间。
 const START_DELAY: Duration = Duration::from_secs(1);
 const CHECK_INTERVAL: Duration = Duration::from_secs(2);
-static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(8)));
+static SLOTS: Semaphore = Semaphore::const_new(8);
 
 enum Negotiation<'a> {
     Primary { _guard: RwLockWriteGuard<'a, ()> },
@@ -118,19 +114,23 @@ async fn run(
             continue;
         }
         let fingerprint = tunnel_pki::fingerprint(identity.identity.chain.as_bytes());
+        if pool.path_count(&fingerprint) >= MAX_PATHS {
+            continue;
+        }
+        // 并发名额只用于协商，直连成功后让其他映射继续探测。
+        let Ok(_permit) = SLOTS.acquire().await else {
+            return;
+        };
         let Some(negotiation) = Negotiation::start(&pool, &fingerprint) else {
             continue;
         };
         let policy = route.xtcp_retry.unwrap_or_default();
-        let Ok(permit) = SLOTS.clone().try_acquire_owned() else {
-            continue;
-        };
         // 备用路径失败后单独退避，主路径继续承载前台流量。
         let retry = match &negotiation {
             Negotiation::Primary { .. } => &backoff,
             Negotiation::Standby { .. } => &standby_backoff,
         };
-        let Ok(mut attempt) = retry.start(policy) else {
+        let Ok(mut attempt) = retry.start(route.xtcp_retry) else {
             continue;
         };
         let result = async {
@@ -143,7 +143,7 @@ async fn run(
                 pool.primary_source(&fingerprint),
             )
             .await?;
-            pool.warm(direct, &fingerprint, config.as_ref().clone(), permit)
+            pool.warm(direct, &fingerprint, config.as_ref().clone())
                 .await
         }
         .await;
