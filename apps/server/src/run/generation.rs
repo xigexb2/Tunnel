@@ -3,14 +3,14 @@
 use super::{
     RunArgs, bootstrap,
     gateway_ha::LeaseGuard,
-    ingress::{self, IngressListeners},
+    ingress::{self, IngressListeners, ManagementListeners},
     relay_args,
     supervisor::Recovery,
 };
 use crate::{acme, metrics, secret_storage};
 use anyhow::{Context, Result};
-use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, sync::oneshot};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use tokio::sync::oneshot;
 use tunnel_gateway as gateway;
 use tunnel_management as admin;
 use tunnel_session as state;
@@ -101,7 +101,8 @@ pub(super) async fn run(
             ("KCP 中继", kcp_relay),
             ("访问者 QUIC", Some(gateway_addr)),
             ("独立 P2P 探测", p2p_probe),
-            ("HTTP/3", https_http3),
+            ("管理 HTTP/3", Some(admin_addr)),
+            ("业务 HTTP/3", https_http3),
         ],
     )?;
     let hooks = hooks.build()?;
@@ -166,9 +167,7 @@ pub(super) async fn run(
         .bind(gateway_lease.as_ref().map(LeaseGuard::readiness))
         .await?;
     let ingress = IngressListeners::bind(gateway_addr, control, relay, device_web).await?;
-    let management = TcpListener::bind(admin_addr)
-        .await
-        .context("绑定管理入口")?;
+    let management = ManagementListeners::bind(admin_addr, rotation.subscribe()).await?;
     let https_identity = https_identity_pem
         .map(gateway::PublicIdentitySource::Bundle)
         .or_else(|| {
@@ -238,9 +237,6 @@ pub(super) async fn run(
     let management_router = admin::router(state.clone(), native.clone(), web)
         .layer(axum::Extension(acme.availability()))
         .layer(axum::Extension(hooks.clone()))
-        .layer(axum::Extension(admin::AdminCookiePolicy::new(
-            admin_secure_cookie,
-        )))
         .layer(axum::Extension(notification_cipher))
         .layer(axum::Extension(device_key_cipher))
         .layer(axum::Extension(rotation_authorization))
@@ -298,7 +294,7 @@ pub(super) async fn run(
             metrics_finished = true;
             result
         },
-        result = axum::serve(management, management_router.into_make_service_with_connect_info::<SocketAddr>()) => result.map_err(Into::into),
+        result = management.run(management_router, admin_secure_cookie) => result,
         _ = admin::run_history(state.clone(), journal.clone()) => Ok(()),
         _ = state.db.run_sqlite_checkpoint() => Ok(()),
         _ = admin::run_mapping_changes(state.clone(), native.clone()) => Ok(()),

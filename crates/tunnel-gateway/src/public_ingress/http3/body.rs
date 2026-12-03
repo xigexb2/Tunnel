@@ -17,7 +17,8 @@ enum Phase {
     Finished,
 }
 
-pub(super) struct RequestBody {
+/// 受 HTTP/3 流控和空闲超时约束的入站请求体。
+pub struct RequestBody {
     input: Option<Input>,
     idle: Pin<Box<Sleep>>,
     phase: Phase,

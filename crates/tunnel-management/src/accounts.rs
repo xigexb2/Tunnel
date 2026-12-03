@@ -67,10 +67,10 @@ pub(super) struct PasswordChange {
 }
 pub(super) fn session(headers: &HeaderMap) -> Option<&str> {
     headers
-        .get(header::COOKIE)?
-        .to_str()
-        .ok()?
-        .split(';')
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
         .find_map(|cookie| cookie.trim().strip_prefix("xigexb_session="))
 }
 

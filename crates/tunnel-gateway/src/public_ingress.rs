@@ -22,6 +22,7 @@ use tunnel_session::State;
 use tunnel_storage::{PublicKind, PublicRoute, SecurityProtocol, normalize_public_host};
 
 pub use health::HealthSnapshot;
+pub use http3::{AdminHttp3, RequestBody as Http3RequestBody};
 pub use https::identity::{
     CertificateReloadError, CertificateSnapshot, PublicCertificates, PublicIdentitySource,
     validate_uploaded_certificate,

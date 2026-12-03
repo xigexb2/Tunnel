@@ -111,7 +111,7 @@ pub(crate) struct RunArgs {
     /// 单个提供端可同时启用的原生端口映射数，0 表示不设设备级上限
     #[arg(long)]
     native_max_ports_per_provider: Option<usize>,
-    /// 管理台和管理 API 的 HTTP 监听地址
+    /// 管理台与管理 API 的 TCP HTTP 和 UDP HTTP/3 共用地址
     #[arg(long, default_value = "0.0.0.0:9650")]
     admin: SocketAddr,
     /// 经受信 HTTPS 入口访问管理台时，为会话设置 Secure 属性

@@ -38,9 +38,9 @@ pub use native::{NativeConfig, NativeIngress, NativeMetrics, PortChange, PortErr
 pub use p2p::P2pIngress;
 pub use proxy_ingress::TrustedProxyPeers;
 pub use public_ingress::{
-    CertificateReloadError, CertificateSnapshot, HealthSnapshot, PublicCertificates,
-    PublicEndpoints, PublicIdentitySource, PublicListenerConfig, PublicListenerReservation,
-    PublicListeners, validate_uploaded_certificate,
+    AdminHttp3, CertificateReloadError, CertificateSnapshot, HealthSnapshot, Http3RequestBody,
+    PublicCertificates, PublicEndpoints, PublicIdentitySource, PublicListenerConfig,
+    PublicListenerReservation, PublicListeners, validate_uploaded_certificate,
 };
 use server_hooks::WorkTransport;
 pub use server_hooks::{CloseMapping, HookChain, HookRoute, ServerHooks};

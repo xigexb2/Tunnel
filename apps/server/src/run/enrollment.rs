@@ -1,5 +1,6 @@
 //! 通过受信 HTTPS 入口为尚无设备证书的客户端签发身份。
 
+use super::ingress::DirectAdminTls;
 use axum::{
     Json, Router,
     extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Request, State},
@@ -41,9 +42,10 @@ async fn enroll(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response {
-    if !endpoint
-        .proxies
-        .is_trusted_https(peer.ip(), request.headers())
+    if request.extensions().get::<DirectAdminTls>().is_none()
+        && !endpoint
+            .proxies
+            .is_trusted_https(peer.ip(), request.headers())
     {
         return respond(StatusCode::FORBIDDEN, ResultBody::Rejected);
     }

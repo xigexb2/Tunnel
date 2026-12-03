@@ -1,0 +1,159 @@
+//! 管理 HTTP/3 终止复用传输限额，并将请求交给管理服务。
+
+use super::{
+    HANDSHAKE_TIMEOUT, IO_TIMEOUT, Incoming, MAX_CONNECTIONS, MAX_REQUESTS, ReleasableSocket,
+    RequestBody, bind_endpoint, request_length, send_response, serve_requests, server_config,
+};
+use crate::Tls;
+use anyhow::{Context, Result};
+use h3::error::Code;
+use hyper::{
+    Request, Response, Version,
+    body::{Body, Bytes},
+};
+use quinn::Endpoint;
+use rustls::ServerConfig;
+use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
+use tokio::{
+    sync::{Semaphore, watch},
+    task::JoinSet,
+    time::timeout,
+};
+
+// 管理 SSE 每 12 秒产生保活帧，为应用调度保留余量。
+const RESPONSE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub struct AdminHttp3 {
+    endpoint: Endpoint,
+    socket: Arc<ReleasableSocket>,
+    certificate: watch::Receiver<Tls>,
+}
+
+impl AdminHttp3 {
+    pub fn bind(address: SocketAddr, mut certificate: watch::Receiver<Tls>) -> Result<Self> {
+        let tls = admin_tls(&certificate.borrow_and_update());
+        let (endpoint, socket) = bind_endpoint(address, &tls).context("绑定管理 HTTP/3 入口")?;
+        tracing::info!(address = %endpoint.local_addr()?, "管理 HTTP/3 入口已绑定");
+        Ok(Self {
+            endpoint,
+            socket,
+            certificate,
+        })
+    }
+
+    pub async fn run<F, Fut, B>(mut self, service: F) -> Result<()>
+    where
+        F: Fn(Request<RequestBody>, SocketAddr) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = Response<B>> + Send + 'static,
+        B: Body<Data = Bytes> + Unpin + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>> + Send,
+    {
+        let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let requests = Arc::new(Semaphore::new(MAX_REQUESTS));
+        let mut tasks = JoinSet::new();
+        let mut expires = self.certificate.borrow().expires_at;
+        loop {
+            tokio::select! {
+                biased;
+                changed = self.certificate.changed() => {
+                    changed.context("管理 HTTP/3 证书发布已停止")?;
+                    let tls = self.certificate.borrow_and_update();
+                    self.endpoint.set_server_config(Some(server_config(&admin_tls(&tls))?));
+                    expires = tls.expires_at;
+                }
+                Some(result) = tasks.join_next() => if let Err(error) = result {
+                    tracing::error!(%error, "管理 HTTP/3 任务异常退出");
+                },
+                incoming = self.endpoint.accept() => {
+                    let incoming = incoming.context("管理 HTTP/3 入口已关闭")?;
+                    // 先验证回程地址，限制初次握手产生的流量和资源占用。
+                    if incoming.may_retry() {
+                        if let Err(error) = incoming.retry() {
+                            tracing::debug!(%error, "无法验证管理 HTTP/3 客户端地址");
+                        }
+                        continue;
+                    }
+                    let Ok(permit) = connections.clone().try_acquire_owned() else {
+                        incoming.refuse();
+                        continue;
+                    };
+                    if expires <= tunnel_pki::now() {
+                        incoming.refuse();
+                        continue;
+                    }
+                    let connecting = match incoming.accept() {
+                        Ok(connecting) => connecting,
+                        Err(error) => {
+                            tracing::debug!(%error, "管理 HTTP/3 握手未接受");
+                            continue;
+                        }
+                    };
+                    let requests = requests.clone();
+                    let service = service.clone();
+                    tasks.spawn(async move {
+                        let _permit = permit;
+                        let result = async {
+                            let connection = timeout(HANDSHAKE_TIMEOUT, connecting).await??;
+                            let peer = connection.remote_address();
+                            serve_requests(connection, peer, expires, requests, move |incoming| {
+                                request(incoming, peer, service.clone())
+                            })
+                            .await
+                        }
+                        .await;
+                        if let Err(error) = result {
+                            tracing::debug!(%error, "管理 HTTP/3 连接已结束");
+                        }
+                    });
+                }
+            }
+        }
+    }
+}
+
+impl Drop for AdminHttp3 {
+    fn drop(&mut self) {
+        self.endpoint.close(0_u8.into(), b"");
+        self.socket.release();
+    }
+}
+
+fn admin_tls(tls: &Tls) -> ServerConfig {
+    // 复用网关叶证书，管理身份验证由 HTTP 路由负责。
+    let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_no_client_auth()
+        .with_cert_resolver(tls.authenticated.cert_resolver.clone());
+    config.send_tls13_tickets = 0;
+    config
+}
+
+async fn request<F, Fut, B>(resolver: Incoming, peer: SocketAddr, service: F) -> Result<()>
+where
+    F: FnOnce(Request<RequestBody>, SocketAddr) -> Fut,
+    Fut: Future<Output = Response<B>>,
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let (mut request, stream) = timeout(IO_TIMEOUT, resolver.resolve_request()).await??;
+    *request.version_mut() = Version::HTTP_3;
+    let (mut reply, input) = stream.split();
+    let length = match request_length(&request) {
+        Ok(length) => length,
+        Err(status) => {
+            timeout(
+                IO_TIMEOUT,
+                reply.send_response(Response::builder().status(status).body(())?),
+            )
+            .await??;
+            timeout(IO_TIMEOUT, reply.finish()).await??;
+            return Ok(());
+        }
+    };
+    let response = service(request.map(|()| RequestBody::new(input, length)), peer).await;
+    if let Err(error) = send_response(&mut reply, response, RESPONSE_IDLE_TIMEOUT).await {
+        reply.stop_stream(Code::H3_INTERNAL_ERROR);
+        return Err(error);
+    }
+    timeout(IO_TIMEOUT, reply.finish()).await??;
+    Ok(())
+}
