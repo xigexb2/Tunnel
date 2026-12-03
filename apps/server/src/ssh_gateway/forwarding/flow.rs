@@ -142,22 +142,28 @@ async fn relay(socket: &mut TcpStream, channel: &mut Channel<server::Msg>) -> io
     let (mut source, mut destination) = socket.split();
     let writer = channel.make_writer();
     let uplink = transmit(&mut source, writer);
-    let downlink = receive(channel, &mut destination);
-    tokio::pin!(uplink, downlink);
+    tokio::pin!(uplink);
 
     // TCP 和 SSH 的 EOF 各自关闭写半部，直到两侧结束或对端关闭通道
-    tokio::select! {
-        result = &mut uplink => {
-            result?;
-            downlink.await
-        }
-        result = &mut downlink => {
-            let peer_closed = result?;
-            if !peer_closed {
-                uplink.await?;
+    {
+        let downlink = receive(channel, &mut destination);
+        tokio::pin!(downlink);
+        tokio::select! {
+            result = &mut uplink => {
+                result?;
+                return downlink.await;
             }
-            Ok(peer_closed)
+            result = &mut downlink => {
+                if result? {
+                    return Ok(true);
+                }
+            }
         }
+    }
+    // SSH 先结束下行后仍可接收上行，但完整关闭必须立即释放转发资源。
+    tokio::select! {
+        result = &mut uplink => result.map(|()| false),
+        () = wait_for_close(channel) => Ok(true),
     }
 }
 

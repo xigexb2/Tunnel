@@ -14,7 +14,7 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::{process::Command, time::timeout};
+use tokio::{process::Command, sync::oneshot, time::timeout};
 use tunnel_management::acme::{IssueError, IssueRequest, IssuedCertificate, Issuer};
 use tunnel_storage::normalize_public_domain;
 
@@ -96,17 +96,33 @@ impl Lego {
         let mut child = command.spawn().map_err(|_| IssueError::Unavailable)?;
         drop(command);
         drop(credentials);
-        let status = match timeout(ISSUE_TIMEOUT, child.wait()).await {
-            Ok(result) => result.map_err(|_| IssueError::Unavailable)?,
-            Err(_) => {
-                let _ = child.start_kill();
-                return Err(IssueError::Timeout);
+
+        // 调用方取消时先停止并回收子进程，再释放目录锁和清理产物。
+        let (active, mut canceled) = oneshot::channel::<()>();
+        let result = tokio::spawn(async move {
+            let status = tokio::select! {
+                biased;
+                _ = &mut canceled => Err(IssueError::Unavailable),
+                result = timeout(ISSUE_TIMEOUT, child.wait()) => match result {
+                    Ok(result) => result.map_err(|_| IssueError::Unavailable),
+                    Err(_) => Err(IssueError::Timeout),
+                },
+            };
+            let status = match status {
+                Ok(status) => status,
+                Err(error) => {
+                    let _ = child.kill().await;
+                    return Err(error);
+                }
+            };
+            if !status.success() {
+                return Err(IssueError::Provider);
             }
-        };
-        if !status.success() {
-            return Err(IssueError::Provider);
-        }
-        workspace.read_certificate().await
+            workspace.read_certificate().await
+        })
+        .await;
+        drop(active);
+        result.map_err(|_| IssueError::Unavailable)?
     }
 }
 
