@@ -1,14 +1,16 @@
 //! 使用直连套接字向管理员配置的 STUN 服务做有界绑定探测
 
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{
     env,
+    io::ErrorKind,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     time::Duration,
 };
 use tokio::{
     net::{UdpSocket, lookup_host},
-    time::{interval, timeout},
+    time::{Instant, interval_at, timeout},
 };
 use tunnel_protocol::p2p::usable_alternate;
 
@@ -20,6 +22,8 @@ const COOKIE: [u8; 4] = [0x21, 0x12, 0xa4, 0x42];
 const HEADER_LEN: usize = 20;
 const BUDGET: Duration = Duration::from_millis(320);
 const RETRY: Duration = Duration::from_millis(120);
+const MAX_SERVERS: usize = 4;
+const MAX_ENDPOINTS_PER_SERVER: usize = 2;
 
 pub(super) async fn discover(socket: &UdpSocket, ipv4: bool) -> Option<SocketAddr> {
     let server = env::var(STUN_SERVER).ok()?;
@@ -32,27 +36,55 @@ pub(super) async fn discover(socket: &UdpSocket, ipv4: bool) -> Option<SocketAdd
         .flatten()
 }
 
-async fn discover_at(socket: &UdpSocket, ipv4: bool, server: &str) -> Option<SocketAddr> {
-    let endpoint = lookup_host(server).await.ok()?.find(|address| {
-        address.is_ipv4() == ipv4
-            && address.port() != 0
-            && !address.ip().is_unspecified()
-            && !address.ip().is_multicast()
-    })?;
-    let mut request = [0_u8; HEADER_LEN];
-    request[..2].copy_from_slice(&BINDING_REQUEST.to_be_bytes());
-    request[4..8].copy_from_slice(&COOKIE);
-    SystemRandom::new().fill(&mut request[8..]).ok()?;
-    let mut clock = interval(RETRY);
+async fn discover_at(socket: &UdpSocket, ipv4: bool, servers: &str) -> Option<SocketAddr> {
+    let mut resolving: FuturesUnordered<_> = servers
+        .split(',')
+        .map(str::trim)
+        .filter(|server| !server.is_empty())
+        .take(MAX_SERVERS)
+        .map(lookup_host)
+        .collect();
+    let random = SystemRandom::new();
+    let mut requests = Vec::with_capacity(MAX_SERVERS * MAX_ENDPOINTS_PER_SERVER);
+    let mut clock = interval_at(Instant::now() + RETRY, RETRY);
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut bytes = [0_u8; 1500];
-    loop {
+    while !resolving.is_empty() || !requests.is_empty() {
         tokio::select! {
-            _ = clock.tick() => { socket.send_to(&request, endpoint).await.ok()?; }
-            result = socket.recv_from(&mut bytes) => {
-                let (length, source) = result.ok()?;
-                if source == endpoint
-                    && let Some(address) = parse_response(&bytes[..length], &request)
+            Some(resolved) = resolving.next(), if !resolving.is_empty() => {
+                let Ok(addresses) = resolved else { continue; };
+                let endpoints = addresses.filter(|address| {
+                    address.is_ipv4() == ipv4
+                        && address.port() != 0
+                        && !address.ip().is_unspecified()
+                        && !address.ip().is_multicast()
+                });
+                for endpoint in endpoints.take(MAX_ENDPOINTS_PER_SERVER) {
+                    if requests.iter().any(|&(address, _)| address == endpoint) {
+                        continue;
+                    }
+                    let mut request = [0_u8; HEADER_LEN];
+                    request[..2].copy_from_slice(&BINDING_REQUEST.to_be_bytes());
+                    request[4..8].copy_from_slice(&COOKIE);
+                    random.fill(&mut request[8..]).ok()?;
+                    // 每个端点独立生成事务号，解析成功后立即发出首包。
+                    let _ = socket.send_to(&request, endpoint).await;
+                    requests.push((endpoint, request));
+                }
+            }
+            _ = clock.tick(), if !requests.is_empty() => {
+                for (endpoint, request) in &requests {
+                    let _ = socket.send_to(request, endpoint).await;
+                }
+            }
+            result = socket.recv_from(&mut bytes), if !requests.is_empty() => {
+                let (length, source) = match result {
+                    Ok(received) => received,
+                    Err(error) if matches!(error.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused) => continue,
+                    Err(_) => return None,
+                };
+                if let Some((_, request)) = requests.iter().find(|(endpoint, _)| *endpoint == source)
+                    && let Some(address) = parse_response(&bytes[..length], request)
                     && address.is_ipv4() == ipv4
                     && usable_alternate(address)
                 {
@@ -61,6 +93,7 @@ async fn discover_at(socket: &UdpSocket, ipv4: bool, server: &str) -> Option<Soc
             }
         }
     }
+    None
 }
 
 fn read_u16(input: &[u8]) -> Option<u16> {

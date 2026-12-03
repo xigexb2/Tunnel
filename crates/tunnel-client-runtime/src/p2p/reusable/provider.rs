@@ -17,7 +17,7 @@ pub(in crate::p2p) async fn provide(
     target: SocketAddr,
     report: Option<reporting::Context<'_>>,
 ) -> Result<()> {
-    let connection = direct.connection.take().context("缺少 XTCP 复用连接")?;
+    let (connection, _) = direct.connection.take().context("缺少 XTCP 复用连接")?;
     direct.lease.guard().check()?;
     ensure!(
         timeout(OPEN_BUDGET, direct.stream.read_u8()).await?? == STREAM_ACTIVATE,

@@ -5,17 +5,31 @@ use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use quinn::{Endpoint, RecvStream, SendStream};
 use rustls::pki_types::CertificateDer;
-use std::{collections::HashSet, sync::Arc};
-use tokio::{io::AsyncReadExt, task::JoinSet};
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use tokio::{io::AsyncReadExt, task::JoinSet, time::sleep};
+
+const SAME_SOURCE_DELAY: Duration = Duration::from_millis(75);
 
 pub(super) async fn connect(
     endpoint: &Endpoint,
     candidates: &PeerCandidates,
     pin: Option<&str>,
+    primary_source: Option<&str>,
 ) -> Result<quinn::Connection> {
+    let prefer_alternate = primary_source.is_some_and(|source| {
+        candidates
+            .addresses()
+            .any(|address| candidates.observed_by(address) != source)
+    });
     let mut attempts: FuturesUnordered<_> = candidates
         .addresses()
-        .filter_map(|address| endpoint.connect(address, SERVER_NAME).ok())
+        .map(|address| async move {
+            // 备用协商优先拨另一类候选地址，原有地址只短暂让出拨号顺序。
+            if prefer_alternate && primary_source == Some(candidates.observed_by(address)) {
+                sleep(SAME_SOURCE_DELAY).await;
+            }
+            Ok::<_, anyhow::Error>(endpoint.connect(address, SERVER_NAME)?.await?)
+        })
         .collect();
     let mut last = None;
     while let Some(result) = attempts.next().await {

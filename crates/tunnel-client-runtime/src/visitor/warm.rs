@@ -1,14 +1,17 @@
 //! 托管 XTCP 监听支持后台重建以及首条业务前预热。
 
 use super::VisitRoute;
-use crate::p2p::{self, Backoff, reusable::Pool};
+use crate::p2p::{
+    self, Backoff,
+    reusable::{MAX_PATHS, Pool},
+};
 use std::{
     env,
     sync::{Arc, LazyLock},
     time::Duration,
 };
 use tokio::{
-    sync::{Semaphore, watch},
+    sync::{RwLockReadGuard, RwLockWriteGuard, Semaphore, watch},
     task::JoinHandle,
     time::{self, MissedTickBehavior},
 };
@@ -20,6 +23,25 @@ const ENABLE_ENV: &str = "TUNNEL_XTCP_PREWARM";
 const START_DELAY: Duration = Duration::from_secs(1);
 const CHECK_INTERVAL: Duration = Duration::from_secs(2);
 static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(8)));
+
+enum Negotiation<'a> {
+    Primary { _guard: RwLockWriteGuard<'a, ()> },
+    Standby { _guard: RwLockReadGuard<'a, ()> },
+}
+
+impl<'a> Negotiation<'a> {
+    fn start(pool: &'a Pool, fingerprint: &str) -> Option<Self> {
+        match pool.path_count(fingerprint) {
+            0 => Some(Self::Primary {
+                _guard: pool.negotiation.try_write().ok()?,
+            }),
+            count if count < MAX_PATHS => Some(Self::Standby {
+                _guard: pool.negotiation.try_read().ok()?,
+            }),
+            _ => None,
+        }
+    }
+}
 
 pub(super) struct Supervisor {
     config: Arc<Config>,
@@ -84,6 +106,7 @@ async fn run(
     }
     let mut clock = time::interval_at(time::Instant::now() + START_DELAY, CHECK_INTERVAL);
     clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let standby_backoff = Backoff::default();
     loop {
         clock.tick().await;
         let route = route.borrow().clone();
@@ -95,17 +118,19 @@ async fn run(
             continue;
         }
         let fingerprint = tunnel_pki::fingerprint(identity.identity.chain.as_bytes());
-        let Ok(_negotiation) = pool.negotiation.try_write() else {
+        let Some(negotiation) = Negotiation::start(&pool, &fingerprint) else {
             continue;
         };
-        if pool.contains(&fingerprint).await {
-            continue;
-        }
         let policy = route.xtcp_retry.unwrap_or_default();
         let Ok(permit) = SLOTS.clone().try_acquire_owned() else {
             continue;
         };
-        let Ok(mut attempt) = backoff.start(policy) else {
+        // 备用路径失败后单独退避，主路径继续承载前台流量。
+        let retry = match &negotiation {
+            Negotiation::Primary { .. } => &backoff,
+            Negotiation::Standby { .. } => &standby_backoff,
+        };
+        let Ok(mut attempt) = retry.start(policy) else {
             continue;
         };
         let result = async {
@@ -115,9 +140,10 @@ async fn run(
                 &route.path,
                 route.grant,
                 Duration::from_millis(u64::from(policy.direct_timeout_ms)),
+                pool.primary_source(&fingerprint),
             )
             .await?;
-            pool.warm(direct, fingerprint, config.as_ref().clone(), permit)
+            pool.warm(direct, &fingerprint, config.as_ref().clone(), permit)
                 .await
         }
         .await;

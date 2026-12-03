@@ -48,7 +48,7 @@ pub(super) struct Direct {
     replay: bool,
     select_path: bool,
     bandwidth: Option<tunnel_protocol::p2p::BandwidthPolicy>,
-    pub(super) connection: Option<quinn::Connection>,
+    pub(super) connection: Option<(quinn::Connection, &'static str)>,
 }
 
 pub(super) async fn visit(
@@ -66,6 +66,7 @@ pub(super) async fn visit(
         grant,
         (attempt, budget),
         false,
+        None,
     )
     .await
 }
@@ -76,6 +77,7 @@ pub(super) async fn prewarm(
     path: &str,
     grant: Uuid,
     budget: Duration,
+    primary_source: Option<&str>,
 ) -> Result<Direct> {
     negotiate_visit(
         gateway_endpoint,
@@ -84,6 +86,7 @@ pub(super) async fn prewarm(
         grant,
         (None, budget),
         true,
+        primary_source,
     )
     .await
 }
@@ -95,6 +98,7 @@ async fn negotiate_visit(
     grant: Uuid,
     (attempt, budget): (Option<&str>, Duration),
     prewarm: bool,
+    primary_source: Option<&str>,
 ) -> Result<Direct> {
     timeout(budget, async {
         let (mut control, report) = if prewarm {
@@ -115,10 +119,16 @@ async fn negotiate_visit(
         );
         let mut endpoint = endpoint(exchange.udp, None)?;
         endpoint.set_default_client_config(exchange.identity.client(exchange.trust)?);
-        let connection =
-            handshake::connect(&endpoint, &exchange.peer, exchange.pin.as_deref()).await?;
+        let connection = handshake::connect(
+            &endpoint,
+            &exchange.peer,
+            exchange.pin.as_deref(),
+            primary_source,
+        )
+        .await?;
+        let source = exchange.peer.observed_by(connection.remote_address());
         tracing::debug!(
-            candidate = %exchange.peer.observed_by(connection.remote_address()),
+            candidate = %source,
             managed = exchange.pin.is_some(),
             "XTCP 已选中候选地址"
         );
@@ -136,7 +146,7 @@ async fn negotiate_visit(
             (exchange.id, false, report, exchange.lease),
         )
         .await?;
-        direct.connection = exchange.reuse.then_some(connection);
+        direct.connection = exchange.reuse.then_some((connection, source));
         Ok(direct)
     })
     .await
@@ -187,7 +197,8 @@ pub(super) async fn provide(
         tx.write_all(&[STREAM_READY]).await?;
         let mut direct = commit(endpoint, control, tx, rx, (id, true, false, exchange.lease)).await?;
         direct.bandwidth = exchange.bandwidth;
-        direct.connection = exchange.reuse.then_some(connection);
+        let source = exchange.peer.observed_by(connection.remote_address());
+        direct.connection = exchange.reuse.then_some((connection, source));
         Ok::<_, anyhow::Error>((direct, tcp))
     })
     .await

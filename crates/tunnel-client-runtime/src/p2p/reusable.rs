@@ -33,6 +33,7 @@ const STREAM_APPLICATION: u8 = 4;
 const IDLE: Duration = Duration::from_secs(18);
 const OPEN_BUDGET: Duration = Duration::from_secs(2);
 const NORMAL_CLOSE: u8 = 7;
+pub(crate) const MAX_PATHS: usize = 2;
 
 #[derive(Default)]
 struct Activity {
@@ -57,6 +58,7 @@ impl Activity {
 
 struct Link {
     connection: Connection,
+    source: &'static str,
     lease: lease::Guard,
     counters: traffic::Counts,
     slots: Arc<Semaphore>,
@@ -69,11 +71,13 @@ struct Link {
 impl Link {
     fn new(
         connection: Connection,
+        source: &'static str,
         lease: lease::Guard,
         warm: Option<OwnedSemaphorePermit>,
     ) -> Arc<Self> {
         let link = Arc::new(Self {
             connection,
+            source,
             lease,
             counters: traffic::Counts::default(),
             slots: Arc::new(Semaphore::new(usize::from(MAX_STREAMS))),
@@ -94,9 +98,10 @@ struct Session {
 }
 
 impl Session {
-    fn usable(&self, identity: &str) -> bool {
-        self.identity == identity
-            && !self.task.is_finished()
+    fn usable(&self) -> bool {
+        !self.task.is_finished()
+            && !self.link.closing.load(Ordering::Acquire)
+            && self.link.lease.check().is_ok()
             && self.link.connection.close_reason().is_none()
     }
 }
@@ -112,82 +117,124 @@ impl Drop for Session {
 
 #[derive(Default)]
 pub(crate) struct Pool {
-    // 预热协商独占，前台按需协商可并行。
+    // 无直连时预热协商独占，补充备用路径时允许前台继续使用主路径。
     pub(crate) negotiation: RwLock<()>,
     pub(crate) recovery: Notify,
-    session: tokio::sync::Mutex<Option<Session>>,
+    activation: tokio::sync::Mutex<()>,
+    sessions: Mutex<Vec<Session>>,
 }
 
 impl Pool {
     pub(crate) async fn open(&self, identity: &str) -> Option<Application> {
-        let mut current = self.session.lock().await;
-        if current
-            .as_ref()
-            .is_some_and(|session| !session.usable(identity))
-        {
-            *current = None;
+        let links: [Option<Arc<Link>>; MAX_PATHS] = self.with_sessions(|sessions| {
+            let mut matching = sessions
+                .iter()
+                .filter(|session| session.identity == identity);
+            std::array::from_fn(|_| matching.next().map(|session| session.link.clone()))
+        });
+        let budget = if links[1].is_some() {
+            OPEN_BUDGET / 2
+        } else {
+            OPEN_BUDGET
+        };
+        // 在读取本地 TCP 之前切换，任何业务字节只会写入选中的一条路径。
+        for (index, link) in links.into_iter().flatten().enumerate() {
+            if let Ok(application) = Application::open(link, budget).await {
+                if index != 0 {
+                    self.with_sessions(|sessions| {
+                        if let Some(index) = sessions
+                            .iter()
+                            .position(|session| Arc::ptr_eq(&session.link, &application.link))
+                        {
+                            sessions.rotate_left(index);
+                            tracing::debug!(
+                                candidate = application.link.source,
+                                "XTCP 已切换备用直连"
+                            );
+                        }
+                    });
+                }
+                return Some(application);
+            }
         }
-        let link = current.as_ref()?.link.clone();
-        drop(current);
-        Application::open(link).await.ok()
+        None
     }
 
-    /// 只对已确认直连的会话发布复用入口。并发协商若已创建另一条会话，保留原连接。
+    /// 首条会话并发确认时复用现有路径，备用路径由后台补充。
     pub(crate) async fn insert(
         &self,
         direct: Direct,
         identity: String,
         config: Config,
     ) -> Result<Application> {
-        Application::open(self.insert_link(direct, identity, config, None).await?).await
+        self.insert_link(direct, &identity, config, None).await?;
+        self.open(&identity).await.context("XTCP 复用业务流未建立")
     }
 
-    pub(crate) async fn contains(&self, identity: &str) -> bool {
-        let mut current = self.session.lock().await;
-        if let Some(session) = current.as_ref()
-            && session.usable(identity)
-        {
-            return true;
-        }
-        *current = None;
-        false
+    pub(crate) fn path_count(&self, identity: &str) -> usize {
+        self.with_sessions(|sessions| {
+            sessions
+                .iter()
+                .filter(|session| session.identity == identity)
+                .count()
+        })
+    }
+
+    pub(crate) fn primary_source(&self, identity: &str) -> Option<&'static str> {
+        self.with_sessions(|sessions| {
+            sessions
+                .iter()
+                .find(|session| session.identity == identity)
+                .map(|session| session.link.source)
+        })
+    }
+
+    fn with_sessions<T>(&self, access: impl FnOnce(&mut Vec<Session>) -> T) -> T {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.retain(Session::usable);
+        access(&mut sessions)
     }
 
     pub(crate) async fn warm(
         &self,
         direct: Direct,
-        identity: String,
+        identity: &str,
         config: Config,
         permit: OwnedSemaphorePermit,
     ) -> Result<()> {
         self.insert_link(direct, identity, config, Some(permit))
-            .await?;
-        Ok(())
+            .await
     }
 
     async fn insert_link(
         &self,
         mut direct: Direct,
-        identity: String,
+        identity: &str,
         config: Config,
         warm: Option<OwnedSemaphorePermit>,
-    ) -> Result<Arc<Link>> {
-        let connection = direct.connection.take().context("缺少 XTCP 复用连接")?;
-        let mut current = self.session.lock().await;
-        if let Some(session) = current.as_ref()
-            && session.usable(&identity)
-        {
-            return Ok(session.link.clone());
+    ) -> Result<()> {
+        let (connection, source) = direct.connection.take().context("缺少 XTCP 复用连接")?;
+        let _activation = self.activation.lock().await;
+        let limit = if warm.is_some() { MAX_PATHS } else { 1 };
+        if self.path_count(identity) >= limit {
+            return Ok(());
         }
         let replay = client_activate(&mut direct).await?;
-        let link = Link::new(connection, direct.lease.guard(), warm);
+        let link = Link::new(connection, source, direct.lease.guard(), warm);
         let task = tokio::spawn(run_client(direct, link.clone(), config, replay));
-        *current = Some(Session {
-            identity,
-            link: link.clone(),
-            task,
+        self.with_sessions(|sessions| {
+            sessions.retain(|session| session.identity == identity);
+            sessions.push(Session {
+                identity: identity.to_owned(),
+                link,
+                task,
+            });
+            tracing::debug!(paths = sessions.len(), "XTCP 可用直连路径已更新");
         });
-        Ok(link)
+        Ok(())
     }
 }
 
@@ -200,11 +247,11 @@ pub(crate) struct Application {
 }
 
 impl Application {
-    async fn open(link: Arc<Link>) -> Result<Self> {
+    async fn open(link: Arc<Link>, budget: Duration) -> Result<Self> {
         link.lease.check()?;
         let permit = link.slots.clone().try_acquire_owned()?;
         link.activity.touch();
-        let (tx, rx) = timeout(OPEN_BUDGET, async {
+        let (tx, rx) = timeout(budget, async {
             let (mut tx, mut rx) = link.connection.open_bi().await?;
             link.lease.check()?;
             tx.write_all(&[STREAM_APPLICATION]).await?;

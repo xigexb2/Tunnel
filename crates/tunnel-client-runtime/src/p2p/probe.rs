@@ -2,6 +2,7 @@
 
 use super::{identity::Identity, stun};
 use anyhow::{Context, Result, bail, ensure};
+use futures_util::future::join_all;
 use std::{
     env,
     net::{IpAddr, SocketAddr},
@@ -262,9 +263,7 @@ pub(super) async fn punch(socket: &UdpSocket, peers: &PeerCandidates) {
     let mut clock = retry_clock();
     loop {
         clock.tick().await;
-        for peer in peers.addresses() {
-            // 一个候选因路由不可达时，其余候选仍可完成握手。
-            let _ = socket.send_to(PUNCH, peer).await;
-        }
+        // 同轮探测所有已授权候选，任何一个发送失败都不影响其他地址。
+        join_all(peers.addresses().map(|peer| socket.send_to(PUNCH, peer))).await;
     }
 }
