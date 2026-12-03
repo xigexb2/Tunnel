@@ -16,4 +16,4 @@ Test the target from the provider host, then check that the mapping is enabled a
 
 ## What should I keep when restarting or upgrading?
 
-For restarts or upgrades of a current installation, keep the server database and its matching `data/` directory. On the client, keep the directory configured in `identity` and continue supplying the same client key and public root CA. If you are running the original `v0.0.1` release, start the current version with a fresh database and data directory, then enroll your clients again. [Deployment guide](../../deploy/README.en.md)
+For restarts or upgrades of a current installation, keep the server database and its matching `data/` directory. On the client, keep the directory configured in `identity` and continue supplying the same client key and public root CA. Upgrade the server and clients together using the same revision. [Deployment guide](../../deploy/README.en.md)

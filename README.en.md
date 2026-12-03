@@ -24,6 +24,17 @@ xigexb-tunnel connects private services such as SSH and web applications to a re
 
 Run `server` on a reachable host and `client` on hosts that provide or access private services. Enroll each client once. A client can provide a service for one mapping and access a service through another. Native tunnels use gateway TCP or UDP ports. Route tunnels use gateway domains and paths. Visitor tunnels open a local listener on each authorized client.
 
+## Default service protocols
+
+| Port | Protocol |
+| --- | --- |
+| `9650` | HTTP for the web console, with JSON for the management API and enrollment |
+| `9651` | Business control for authentication, configuration, and state |
+| `9652` | Work relay for application traffic |
+| `9653` | Visitor access for authorized mappings |
+
+Structured messages on ports `9651`–`9653` use the MessagePack v1 protocols. Upgrade the server and clients together. [Protocol and deployment reference](docs/en/reference.md#binary-tunnel-protocols)
+
 ## Quick start
 
 These steps follow the current source. For a public release, use the documentation and configuration at the same tag as the release archives. [Public releases](https://github.com/xigexb2/Tunnel/releases)

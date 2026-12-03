@@ -2,6 +2,11 @@ FROM --platform=$BUILDPLATFORM busybox:1.37.0 AS runtime-dirs
 RUN install -d -m 0755 /runtime/cert && \
     install -d -m 0700 -o 10001 -g 10001 /runtime/data /runtime/data/secrets /runtime/logs
 
+FROM runtime-dirs AS console-assets
+COPY console/ /console/
+RUN find /console -type d -exec chmod 0755 {} + && \
+    find /console -type f -exec chmod 0644 {} +
+
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd AS acme
 ARG TARGETOS
 ARG TARGETARCH
@@ -27,18 +32,18 @@ WORKDIR /app
 USER 10001:10001
 
 FROM runtime AS server
-COPY server /app/xts
-COPY console/ /app/web/console/dist/
-COPY deploy/server/app.yml /app/app.yml
-COPY --from=acme /lego /app/lego
-COPY --from=acme /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --chmod=0755 server /app/xts
+COPY --from=console-assets /console /app/web/console/dist
+COPY --chmod=0644 deploy/server/app.yml /app/app.yml
+COPY --from=acme --chmod=0755 /lego /app/lego
+COPY --from=acme --chmod=0644 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 ENV TUNNEL_ACME_LEGO=/app/lego
 EXPOSE 9650/tcp 9650/udp 9651/tcp 9652/tcp 9652/udp 9653/tcp 9653/udp
 ENTRYPOINT ["/app/xts"]
 CMD ["run"]
 
 FROM runtime AS client
-COPY client /app/xtc
-COPY deploy/client/app.yml /app/app.yml
+COPY --chmod=0755 client /app/xtc
+COPY --chmod=0644 deploy/client/app.yml /app/app.yml
 ENTRYPOINT ["/app/xtc"]
 CMD ["run"]

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [GitHub Releases](https://github.com/xigexb2/Tunnel/releases)
 
-The deployment files and commands on this page follow the current source. The latest public release is `v0.0.1`. Use its own tagged docs and configuration when installing its archives. Build the server, client, and console from the same current revision for the unified enrollment and mapping access controls described here. [v0.0.1 deployment files](https://github.com/xigexb2/Tunnel/tree/v0.0.1/deploy) · [Build both images](#deploy-from-source)
+Build the server, clients, and console from the same source revision. Use the deployment files from that revision. [Build both images](#deploy-from-source)
 
 ## Start with Docker Compose
 
@@ -30,17 +30,17 @@ Tunnel uses the following default listeners. Nginx provides public HTTPS on `443
 | Tunnel listener | Purpose |
 | --- | --- |
 | `9650/TCP`, `9650/UDP` | Management console, API, and device enrollment. TCP serves HTTP/1.1 and cleartext HTTP/2 and is the Nginx upstream. UDP serves HTTP/3 directly inside the deployment network. |
-| `9651/TCP` | Mutual TLS control connection with device-certificate and transport-token verification. |
-| `9652/TCP`, `9652/UDP` | Work relay. TCP carries TCP/TLS, WS with inner TLS, and WSS. UDP carries QUIC. Work connections use a device certificate, transport token, and work ticket. |
-| `9653/TCP`, `9653/UDP` | Visitor ingress. TCP carries WSS and TCP/TLS. UDP carries QUIC and XTCP probing. Application traffic requires a device certificate, transport token, and mapping grant. |
+| `9651/TCP` | Business control protocol (MessagePack). Mutual TLS control connection with device-certificate and transport-token verification. |
+| `9652/TCP`, `9652/UDP` | Work relay protocol (MessagePack). TCP carries TCP/TLS, WS with inner TLS, and WSS. UDP carries QUIC. Work connections use a device certificate, transport token, and work ticket. |
+| `9653/TCP`, `9653/UDP` | Visitor protocol (MessagePack). TCP carries WSS and TCP/TLS. UDP carries QUIC and XTCP probing. Application traffic requires a device certificate, transport token, and mapping grant. |
+
+Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The web console, management API, and HTTPS enrollment on port `9650` continue to use HTTP. The management API and enrollment exchange JSON. Upgrade the server and every client to the same source revision. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols)
 
 Direct HTTP/3 on `9650/UDP` uses the Tunnel gateway name and its deployment CA. Trust the public root certificate from `cert/root.pem` and use the configured gateway name in the HTTPS URL. Management authentication uses the usual HTTP credentials or session. Public browsers connect to Nginx on `443/TCP` or `443/UDP` and verify the Web site certificate.
 
 Nginx proxies enrollment requests to `9650/TCP` at `/_xigexb/device-key`. Initial enrollment uses the console-issued client key and a CSR generated on the client. If XTCP establishes a direct peer QUIC session, application traffic travels between the clients. When direct negotiation times out, the visitor connects to `9653`, and the gateway bridges traffic to the provider on `9652`. The probe advertises an address resolved from the gateway hostname in the listener’s address family, using the visitor port. Set `p2p_advertise` to a reachable external UDP address when your mapping uses a different address or port.
 
 Register a port from `1–65535` under **Resources → Port Resources** before creating a native TCP or UDP mapping. Tunnel reserves its listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The gateway starts listening as each enabled mapping takes effect. Port pools and groups start empty.
-
-When moving from a version that assigns provider or visitor roles at enrollment, provision an empty database, a fresh data directory, and matching clients. Enroll the clients and configure their mappings again.
 
 To upgrade an existing installation, stop the server and keep its database and matching `data/`. If security material is stored directly in `data/`, create `data/secrets/` owned by the service account with mode `0700`. Move any existing `managed`, `device-key.secret`, `gateway`, `acme`, and `rotation-stages` into it, preserving ownership and permissions. On existing clients, remount the directory that holds the client identity at `/app/data` to preserve the identity.
 

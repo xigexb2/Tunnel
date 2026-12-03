@@ -37,6 +37,39 @@ The management API uses the TCP peer address for direct connections. Device enro
 
 By default, the management listener bans a client IP for 30 days on its eleventh consecutive failed password verification and keeps up to 10,000 active bans. These limits can be changed under **Security → Security Management**. Bans are saved in the local data directory and survive a restart. When the list fills up, the listener evicts the oldest ban. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
 
+## Binary tunnel protocols
+
+The current protocol generation is `v1`.
+
+| Default port | Role and structured messages | Native ALPN | WSS subprotocol |
+| --- | --- | --- | --- |
+| `9651/TCP` | Business control. Device authentication, heartbeats, configuration, and acknowledgments | `xigexb-control/msgpack/1` and its control feature variants | `xigexb-tunnel.control.msgpack.v1` |
+| `9652/TCP` and `9652/UDP` | Work relay. Relay authentication, work tickets, and stream negotiation | `xigexb-relay/msgpack/1` (TLS), `xigexb-relay/quic-msgpack/1` (QUIC) | `xigexb-tunnel.relay.msgpack.v1` |
+| `9653/TCP` and `9653/UDP` | Visitor access. Visitor authentication, authorized mapping selection, and session negotiation | `xigexb-visitor/msgpack/1` (TLS and QUIC) | `xigexb-tunnel.visitor.msgpack.v1` |
+
+WebSocket carriers with inner TLS use the role-specific subprotocols `xigexb-tunnel.control-inner-tls.msgpack.v1`, `xigexb-tunnel.relay-inner-tls.msgpack.v1`, or `xigexb-tunnel.visit-inner-tls.msgpack.v1`. The inner TLS session negotiates the corresponding native ALPN.
+
+Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The web console, management API, and HTTPS enrollment on port `9650` continue to use HTTP. The management API and enrollment exchange JSON. Upgrade the server and every client to the same source revision.
+
+- **Version and capabilities.** Verify the role and protocol generation at connection setup. Enable optional capabilities after negotiation. Send future optional fields or messages only to peers that advertise the corresponding capability. Changes that break the wire contract require a new protocol generation.
+- **Authentication and compression.** Device sessions use TLS 1.3 and verify certificates in both directions. Work relays negotiate DEFLATE separately for business frames. Compression is used on frames where it reduces the payload size, and decoding enforces a decompressed-size limit. Control and authentication frames are sent directly after protocol encoding.
+
+### Structured message frames
+
+| Field | Bytes | Encoding |
+| --- | ---: | --- |
+| Start marker | 2 | `A9 B8` |
+| Version and role | 1 | High 4 bits are version `1`. Low 4 bits are the role. Control `1`, work relay `2`, visitor `3` |
+| Control word | 1 | `0` in v1 |
+| Sequence | 2 | Big-endian `u16`. Each direction of each logical stream starts at `0` and wraps after `65535` |
+| Command | 1 | `u8`. Handshakes use `0x01`–`0x06`. Request codes start at `0x10` and response codes at `0x40` |
+| Payload length | 3 | Big-endian `u24`, the length of the MessagePack payload in bytes |
+| Payload | Variable | Structured MessagePack message |
+| Checksum | 4 | Big-endian IEEE CRC32, covering the version and role byte through the end of the payload |
+| End marker | 2 | `C3 D7` |
+
+Structured frames have 16 bytes of fixed overhead and a maximum total length of 71,680 bytes. Command numbers stay stable within a protocol generation. Application streams and datagrams use business data frames. CRC32 detects frame corruption. TLS provides authentication and tamper protection. [Command definitions](../../crates/tunnel-protocol/src/binary/message.rs)
+
 ## Client configuration
 
 The native client reads `app.yml` or `client.yml` from the current directory, in that order. Set `--config` or `TUNNEL_CLIENT_CONFIG` to select the file. The container starts with the bundled `/app/app.yml`. Use `includes` to load separate files. Each relative path resolves from the file that declares it. Declare each key once across all files. [Native client template](../../deploy/client.yml) · [Container deployment](../../deploy/README.en.md#client)

@@ -11,8 +11,6 @@ Use the binaries, images, and configuration from the same tag when installing a 
 
 ## Start the server for the first time
 
-When moving from a version that sets the provider or visitor role at enrollment, provision a fresh database and `data/` directory for the unified-client version. Enroll the clients and configure their mappings again.
-
 Set the gateway address and database configuration. Store the deployment's valid self-signed root certificate in `cert/root.pem` and its matching PKCS #8 private key in `cert/root.key`. Protect the key with permission mode `0600` on Linux. The root CA must allow at least one level of intermediate CAs. Set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to override these paths. Supply the 12–256 byte initial password through a protected `admin_password_file` or the `TUNNEL_INIT_ADMIN_PASSWORD` environment variable. For Compose, mount the password file into the container. If both options are configured, the server reads the file first. Remove the temporary password setting and mount after initialization.
 
 On first boot, the server initializes the schema and administrator account, issues the intermediate CA, and persists the public root certificate plus the intermediate CA certificate and key under `data/secrets/managed/`. You can remove the root key mount after this. For MySQL or PostgreSQL, provision a dedicated database and an account with schema permissions before first boot.
