@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
-import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
+import { Tabs as ATabs, TabPane as ATabPane, Modal } from 'ant-design-vue'
 import BusinessDrawer from './layout/BusinessDrawer.vue'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import { delegatedRoleOptions } from './accounts/platform-roles'
@@ -93,7 +93,8 @@ function startMapping() {
     openMapping(undefined, 'visitor')
   }
 }
-watch([panel, () => state.project], () => {
+watch([panel, () => state.project, () => state.account?.username], () => {
+  Modal.destroyAll()
   rulesOpen.value = false
   mappingTab.value = 'native'
   chooseMappingType.value = false

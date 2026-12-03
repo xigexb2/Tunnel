@@ -12,6 +12,7 @@ const emit = defineEmits<{ close: []; changed: [handledPaths: string[]] }>()
 const scope = new AbortController()
 const busy = ref(false)
 const error = ref('')
+const requestFailed = ref(false)
 const mode = ref<MappingDisableMode>('force')
 const seconds = ref<number | null>(30)
 const results = ref<MappingBatchResult[]>()
@@ -32,7 +33,7 @@ const outcome = useListPage(() => (results.value ?? []).filter(row => matchesKey
 onBeforeUnmount(() => scope.abort())
 
 async function submit() {
-  if (busy.value || results.value) return
+  if (busy.value || results.value || requestFailed.value) return
   const disableMode = props.enabled ? undefined : canDrain.value ? mode.value : 'force'
   if (disableMode === 'drain' && (seconds.value === null || !Number.isInteger(seconds.value)
       || seconds.value < 1 || seconds.value > 300)) {
@@ -50,6 +51,7 @@ async function submit() {
     emit('changed', response.items.filter(item => item.status !== 'failed').map(item => item.path))
   } catch (reason) {
     if (scope.signal.aborted) return
+    requestFailed.value = true
     error.value = reason instanceof Error ? reason.message : '未收到批量操作结果。'
     emit('changed', [])
   } finally {
@@ -89,7 +91,7 @@ async function submit() {
         :total="outcome.total.value" @change="outcome.setPage" />
     </template>
     <template v-else>
-      <a-alert v-if="error" :message="error" description="列表正在刷新，请核对当前状态后再提交。" type="error" show-icon />
+      <a-alert v-if="error" :message="error" :description="requestFailed ? '请关闭窗口，核对列表状态后再提交。' : undefined" type="error" show-icon />
       <business-table :data="review.visibleRows.value" :row-config="{ keyField: 'path' }" stripe empty-text="暂无匹配的映射" :first-row="((review.page.value) - 1) * (review.pageSize.value)">
         <vxe-column field="label" title="映射" min-width="150" class-name="wrap-table-cell" />
         <vxe-column field="path" title="路径" min-width="160" class-name="wrap-table-cell" />
@@ -112,7 +114,7 @@ async function submit() {
     </template>
     <template #footer>
       <a-button :disabled="busy" @click="emit('close')">{{ results ? '关闭' : '取消' }}</a-button>
-      <a-button v-if="!results" type="primary" :danger="!enabled && mode === 'force'" :loading="busy" :disabled="Boolean(error)"
+      <a-button v-if="!results" type="primary" :danger="!enabled && mode === 'force'" :loading="busy" :disabled="requestFailed"
         @click="submit">{{ enabled ? '启用映射' : '停用映射' }}</a-button>
     </template>
   </BusinessDrawer>

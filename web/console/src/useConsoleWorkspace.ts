@@ -117,6 +117,10 @@ export function useConsoleWorkspace() {
     if (dialog.value === 'account') return state.can('accounts.manage')
     return dialog.value === 'password' || state.phase === 'change'
   })
+  watch([dialog, () => state.phase, canSubmitDialog], ([active, phase, allowed]) => {
+    if (active !== 'account' || !allowed) Object.assign(newAccount, { username: '', password: '', role: 'operator' })
+    if (active !== 'password' && phase !== 'change') Object.assign(change, { current: '', password: '' })
+  })
   const currentNativePort = computed(() => {
     const original = originalNativeMapping.value
     return original?.provider === mapping.provider && original.kind === mapping.kind ? original.port : undefined
@@ -293,11 +297,9 @@ export function useConsoleWorkspace() {
         message.success('已添加客户端')
       } else if (dialog.value === 'account') {
         await credentialApi('/accounts', 'POST', newAccount)
-        Object.assign(newAccount, { username: '', password: '', role: 'operator' })
         message.success('账号已创建')
       } else if (dialog.value === 'password' || state.phase === 'change') {
         await credentialApi('/password', 'POST', change)
-        Object.assign(change, { current: '', password: '' })
         state.clear()
         message.success('密码已更改，请重新登录')
       }

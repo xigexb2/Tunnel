@@ -240,7 +240,7 @@ onUnmounted(() => lifecycle.abort())
       </template>
     </BusinessDrawer>
 
-    <a-modal :open="Boolean(pendingChange)" title="放弃当前修改？" ok-text="放弃修改" cancel-text="继续编辑"
+    <a-modal :open="Boolean(pendingChange)" title="放弃当前修改？" ok-text="放弃修改" cancel-text="继续编辑" :mask-closable="false"
       :ok-button-props="{ danger: true }" @ok="confirmChange" @cancel="pendingChange = undefined">
       当前角色的权限修改尚未保存。
     </a-modal>
