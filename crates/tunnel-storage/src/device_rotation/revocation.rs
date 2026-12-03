@@ -77,7 +77,12 @@ impl Database {
     }
 
     /// 串行化同设备签发和吊销。再次提交时返回首次吊销记录。
-    pub async fn revoke_device(&self, owner: &str, device: &str) -> Mutation<DeviceRevocation> {
+    pub async fn revoke_device(
+        &self,
+        owner: &str,
+        actor: &str,
+        device: &str,
+    ) -> Mutation<DeviceRevocation> {
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.owner_matches(&mut tx, owner, device).await?;
@@ -87,7 +92,7 @@ impl Database {
         }
         let identity = self.identity(&mut tx, device).await?;
         let record = DeviceRevocation {
-            actor: owner.to_owned(),
+            actor: actor.to_owned(),
             revoked_at: pki::now(),
             generation: identity.as_ref().map_or(0, |identity| identity.generation),
             fingerprint: identity.map(|identity| identity.fingerprint),

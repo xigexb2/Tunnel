@@ -239,18 +239,22 @@ impl RotationAuthorization {
         }
         let permit = state
             .login_gate
-            .try_acquire()
+            .clone()
+            .try_acquire_owned()
             .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "身份校验繁忙，请稍后重试"))?;
         let password = Zeroizing::new(password);
         let expected = account.password.clone();
-        let valid = tokio::task::spawn_blocking(move || accounts::verify(&expected, &password))
-            .await
-            .map_err(failure)?;
+        // 即使请求断开，密码校验也继续持有计算许可，直到阻塞任务退出。
+        let valid = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            accounts::verify(&expected, &password)
+        })
+        .await
+        .map_err(failure)?;
         if !valid {
             tokio::time::sleep(Duration::from_millis(350)).await;
             return Err(ApiError(StatusCode::FORBIDDEN, "当前密码或验证码不正确"));
         }
-        drop(permit);
         let current = rotation_account(state, headers).await?;
         if current.username != account.username || current.revision != account.revision {
             return Err(ApiError(

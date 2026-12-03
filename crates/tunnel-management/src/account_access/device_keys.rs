@@ -24,6 +24,7 @@ use crate::{
 };
 
 pub(crate) const CREATE_PATH: &str = "/api/v1/clients";
+const KEY_PATH: &str = "/api/v1/clients/{id}/key";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,6 +102,7 @@ pub(crate) async fn create(
 pub(crate) async fn reveal(
     AppState(state): AppState<Arc<State>>,
     Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(device): Path<Uuid>,
 ) -> Api {
@@ -111,6 +113,8 @@ pub(crate) async fn reveal(
             "查看客户端密钥需要登录管理后台",
         ));
     }
+    let _guard = state.mapping_gate.read().await;
+    role_permissions::authorize(&permissions, &state, &headers, KEY_PATH, &Method::POST).await?;
     let actor = session_account(&state, &headers).await?;
     let owner = auth(&state, &headers, Permission::Configure).await?;
     let key = state
@@ -119,5 +123,6 @@ pub(crate) async fn reveal(
         .await
         .map_err(failure)?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "客户端不存在"))?;
+    session_account(&state, &headers).await?;
     Ok(Json(json!({"client_key": key})))
 }
