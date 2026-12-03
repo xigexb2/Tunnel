@@ -1,4 +1,4 @@
-//! 读取已认证连接的原生 v1 兼容代次
+//! 读取已认证连接的二进制协议代次。
 
 use std::fmt;
 use tokio_tungstenite::tungstenite::http::{HeaderMap, HeaderValue};
@@ -25,12 +25,12 @@ impl fmt::Display for PeerGenerationError {
 
 impl std::error::Error for PeerGenerationError {}
 
-/// 历史制品省略标头。重复标头、非规范数字和窗外代次均拒绝
+/// 必须声明规范的二进制代次，重复和缺失的声明均拒绝。
 pub fn peer_generation(headers: &HeaderMap) -> Result<u8, PeerGenerationError> {
     let all = headers.get_all(PEER_GENERATION_HEADER);
     let mut values = all.iter();
     let generation = match values.next() {
-        None => 0,
+        None => return Err(PeerGenerationError::Invalid),
         Some(value) => {
             let raw = value.to_str().map_err(|_| PeerGenerationError::Invalid)?;
             if values.next().is_some()

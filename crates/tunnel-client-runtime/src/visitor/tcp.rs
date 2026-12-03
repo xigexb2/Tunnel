@@ -9,7 +9,7 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
-use tunnel_protocol::{Kind, PrivateKind, Request, managed_visitors, p2p::BackoffReason};
+use tunnel_protocol::{managed_visitors::Kind, p2p::BackoffReason};
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
@@ -22,41 +22,18 @@ pub(super) async fn forward(
     reusable: &p2p::reusable::Pool,
 ) -> Result<()> {
     wire::tune_tcp(&tcp);
-    let endpoint = route.endpoint(&config.endpoint);
+    let endpoint = route.endpoint.as_str();
     let mut attempt = None;
     let mut skipped = None;
-    let managed = route
-        .managed
-        .as_ref()
-        .filter(|entry| entry.kind == managed_visitors::Kind::Xtcp);
-    let direct_auth = managed
-        .map(|entry| p2p::VisitAuth::Managed(entry.grant))
-        .or_else(|| {
-            route
-                .xtcp()
-                .map(|entry| p2p::VisitAuth::Secret(&entry.secret))
-        });
-    if !endpoint.starts_with("http")
-        && !id.tls.uses_upstream_proxy()
-        && let Some(authorization) = direct_auth
-    {
-        let policy = managed
-            .and_then(|entry| entry.xtcp_retry)
-            .unwrap_or_default();
-        let budget = route
-            .fallback
-            .as_ref()
-            .map_or(u64::from(policy.direct_timeout_ms), |fallback| {
-                fallback.direct_timeout_ms
-            });
+    if route.kind == Kind::Xtcp && !endpoint.starts_with("http") && !id.tls.uses_upstream_proxy() {
+        let policy = route.xtcp_retry.unwrap_or_default();
+        let budget = u64::from(policy.direct_timeout_ms);
         let deadline = Instant::now() + Duration::from_millis(budget);
         let Ok(negotiation) = timeout_at(deadline, reusable.negotiation.read()).await else {
             let socket = relay(endpoint, id, route, None, None).await?;
             return wire::tcp_bridge(socket, tcp).await;
         };
-        if managed.is_some() {
-            reusable.recovery.notify_one();
-        }
+        reusable.recovery.notify_one();
         let identity = tunnel_pki::fingerprint(id.identity.chain.as_bytes());
         if let Some(application) = reusable.open(&identity).await {
             drop(negotiation);
@@ -64,14 +41,13 @@ pub(super) async fn forward(
         }
         match backoff.start(policy) {
             Ok(mut probe) => {
-                // 只有同一映射的自动中继可以与这次直连关联。
-                let related = route.fallback.is_none().then(|| Uuid::new_v4().to_string());
+                let attempt_id = Uuid::new_v4().to_string();
                 match p2p::visit(
                     endpoint,
                     (id, &config.root),
                     &route.path,
-                    authorization,
-                    related.as_deref(),
+                    route.grant,
+                    Some(&attempt_id),
                     deadline.saturating_duration_since(Instant::now()),
                 )
                 .await
@@ -88,7 +64,7 @@ pub(super) async fn forward(
                             }
                             Err(error) => {
                                 probe.failed();
-                                attempt = related;
+                                attempt = Some(attempt_id);
                                 tracing::debug!(%error, "XTCP 复用业务流未建立，尝试授权中继");
                             }
                         }
@@ -102,18 +78,17 @@ pub(super) async fn forward(
                         return result;
                     }
                     Ok(_) => {
-                        attempt = related;
+                        attempt = Some(attempt_id);
                         tracing::debug!("XTCP 协商代次已变化，尝试授权中继");
                     }
                     Err(error) => {
                         probe.failed();
-                        attempt = related;
+                        attempt = Some(attempt_id);
                         tracing::debug!(%error, "XTCP 协商结束，尝试授权中继");
                     }
                 }
             }
-            Err(reason) if managed.is_some() => skipped = Some(reason),
-            Err(_) => {}
+            Err(reason) => skipped = Some(reason),
         }
     }
     let socket = relay(endpoint, id, route, attempt.as_deref(), skipped).await?;
@@ -127,23 +102,7 @@ async fn relay(
     attempt: Option<&str>,
     skipped: Option<BackoffReason>,
 ) -> Result<Socket> {
-    if let Some(fallback) = &route.fallback {
-        let socket = open(
-            endpoint,
-            id,
-            &fallback.path,
-            None,
-            Request::VisitPrivate {
-                kind: PrivateKind::Stcp,
-                secret: fallback.secret.clone(),
-            },
-        )
-        .await
-        .context("打开 XTCP 备用 STCP 路径")?;
-        tracing::info!(path = %fallback.path, "XTCP 已使用授权备用路径");
-        return Ok(socket);
-    }
-    let request = route.request(Kind::Tcp)?;
+    let request = route.request();
     let socket = if let Some(reason) = skipped {
         let socket = wire::connect_p2p_backoff(endpoint, &route.path, &id.tls, reason).await?;
         ready(socket, &request).await

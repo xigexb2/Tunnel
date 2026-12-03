@@ -23,7 +23,9 @@ use tokio_tungstenite::{
     },
 };
 use tunnel_pki as pki;
-use tunnel_protocol::{PEER_GENERATION, RELAY, relay_auth, snapshot::WorkBinding};
+use tunnel_protocol::{
+    PEER_GENERATION, RELAY, binary::envelope::Protocol, relay_auth, snapshot::WorkBinding,
+};
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage::{self as store, Client};
 use tunnel_transport::{self as wire, Io, Socket, TransportTokenGate, WsByteStream};
@@ -168,7 +170,8 @@ async fn authenticate(
     let socket = Socket::native(Box::new(device_stream::DeviceStream::new(
         Box::new(RelayStream::new(tls, permit)),
         device_use.clone(),
-    )));
+    )))
+    .with_protocol(Protocol::Relay);
     authenticate_socket(
         socket,
         device,
@@ -214,7 +217,7 @@ pub(super) async fn serve_shared(
     let session = timeout(
         state.relay_handshake_timeout,
         authenticate_socket(
-            Socket::native(stream),
+            Socket::native(stream).with_protocol(Protocol::Relay),
             device,
             device_use,
             fingerprint,

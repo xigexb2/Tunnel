@@ -16,7 +16,15 @@ use tokio_tungstenite::{
         http::{HeaderValue, Uri},
     },
 };
-use tunnel_protocol::{IO_TIMEOUT_SECS, MAX_FRAME, PEER_GENERATION, RELAY, relay_auth};
+use tunnel_protocol::{
+    IO_TIMEOUT_SECS, MAX_FRAME, PEER_GENERATION, RELAY,
+    binary::{
+        self,
+        envelope::{self, Protocol},
+        message::WireMessage,
+    },
+    relay_auth,
+};
 
 pub(super) async fn connect(
     connector: &ClientConnector,
@@ -56,7 +64,7 @@ pub(super) async fn connect(
         tls.get_ref().1.alpn_protocol() == Some(relay_auth::TLS_ALPN),
         "未协商原生中继 TLS 应用协议"
     );
-    let mut socket = Socket::native(Box::new(tls));
+    let mut socket = Socket::native(Box::new(tls)).with_protocol(Protocol::Relay);
     send(
         &mut socket,
         &relay_auth::Hello {
@@ -75,7 +83,7 @@ pub(super) async fn connect(
         .await
         .context("原生中继认证超时")?
         .context("原生中继认证失败")?;
-        socket = Socket::native(carrier);
+        socket = Socket::native(carrier).with_protocol(Protocol::Relay);
         ready
     } else {
         receive(&mut socket).await.context("原生中继认证失败")?
@@ -88,8 +96,14 @@ pub(super) async fn connect(
 async fn receive_ready(carrier: &mut dyn Io) -> Result<relay_auth::Ready> {
     // 网关可以紧跟认证应答发送复用帧，只读取应答声明的字节。
     let length = carrier.read_u32().await? as usize;
-    ensure!(length <= MAX_FRAME, "原生中继认证应答过大");
-    let mut payload = vec![0; length];
-    carrier.read_exact(&mut payload).await?;
-    Ok(serde_json::from_slice(&payload)?)
+    ensure!(
+        (envelope::OVERHEAD..=MAX_FRAME).contains(&length),
+        "原生中继认证应答长度无效"
+    );
+    let mut frame = vec![0; length];
+    carrier.read_exact(&mut frame).await?;
+    let (command, payload) = envelope::decode(&frame, Protocol::Relay, 0)?;
+    let ready: relay_auth::Ready = binary::decode(payload)?;
+    ensure!(ready.command() == command, "原生中继认证应答命令不匹配");
+    Ok(ready)
 }

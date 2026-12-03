@@ -15,7 +15,9 @@ use tokio_tungstenite::{
     },
 };
 use tunnel_pki as pki;
-use tunnel_protocol::{RELAY, SUBPROTOCOL, snapshot::WorkBinding};
+use tunnel_protocol::{
+    RELAY, RELAY_WS_PROTOCOL, binary::envelope::Protocol, snapshot::WorkBinding,
+};
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage as store;
 use tunnel_transport::{self as wire, Io, TransportTokenGate};
@@ -42,7 +44,7 @@ pub(super) async fn bind_stream(
             || req
                 .headers()
                 .get("sec-websocket-protocol")
-                .is_none_or(|value| value != SUBPROTOCOL)
+                .is_none_or(|value| value != RELAY_WS_PROTOCOL)
             || !token.authorizes(req.headers())
         {
             let mut rejected = tokio_tungstenite::tungstenite::http::Response::new(None);
@@ -57,7 +59,7 @@ pub(super) async fn bind_stream(
         )?;
         res.headers_mut().insert(
             "sec-websocket-protocol",
-            HeaderValue::from_static(SUBPROTOCOL),
+            HeaderValue::from_static(RELAY_WS_PROTOCOL),
         );
         Ok(res)
     };
@@ -67,8 +69,9 @@ pub(super) async fn bind_stream(
         accept_hdr_async_with_config(stream, handshake, Some(wire::limits())),
     )
     .await??;
-    let mut socket =
-        wire::Socket::websocket(stream).with_relay_compression(work.features.compression);
+    let mut socket = wire::Socket::websocket(stream)
+        .with_protocol(Protocol::Relay)
+        .with_relay_compression(work.features.compression);
     if work.features.multiplex {
         let (device, expires) = store::authorize(&state.db, fingerprint).await?;
         return work_mux::serve(

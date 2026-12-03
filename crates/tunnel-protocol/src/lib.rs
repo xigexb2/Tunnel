@@ -1,12 +1,13 @@
 #![forbid(unsafe_code)]
 
-//! 第一阶段原生协议。控制消息使用 JSON，数据帧保留应用负载边界
+//! 业务控制、流量与访问者协议共享二进制编码和应用负载帧。
 
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use uuid::Uuid;
 
 pub mod bandwidth;
+pub mod binary;
 pub mod control_auth;
 pub mod device_extensions;
 pub mod device_key;
@@ -14,7 +15,6 @@ pub mod device_logs;
 pub mod device_profile;
 pub mod frame;
 pub mod managed_visitors;
-pub mod mapping_source;
 pub mod p2p;
 pub mod proxy_protocol;
 pub mod relay_auth;
@@ -28,14 +28,25 @@ pub use target_endpoint::validate_target_endpoint;
 pub use validation::{validate_path, validate_target};
 
 pub const CONTROL: &str = "/_xigexb/control";
-pub const VISIT_OUTER_WS_PROTOCOL: &str = "xigexb-tunnel.visit-inner-tls.v1";
+pub const VISIT_OUTER_WS_PROTOCOL: &str = "xigexb-tunnel.visit-inner-tls.msgpack.v1";
 pub const RELAY: &str = "/_xigexb/relay";
-pub const SUBPROTOCOL: &str = "xigexb-tunnel.v1";
-/// 原生 v1 内的设备兼容代次。无声明的历史制品按代次 0 接入
-pub const PEER_GENERATION_HEADER: &str = "x-xigexb-peer-generation";
-pub const PEER_WINDOW_HEADER: &str = "x-xigexb-compatible-generations";
+pub const CONTROL_WS_PROTOCOL: &str = "xigexb-tunnel.control.msgpack.v1";
+pub const RELAY_WS_PROTOCOL: &str = "xigexb-tunnel.relay.msgpack.v1";
+pub const VISITOR_WS_PROTOCOL: &str = "xigexb-tunnel.visitor.msgpack.v1";
+
+/// WebSocket 升级时按已选路由协商对应的协议。
+pub fn websocket_subprotocol(path: &str) -> &'static str {
+    match path {
+        CONTROL => CONTROL_WS_PROTOCOL,
+        RELAY => RELAY_WS_PROTOCOL,
+        _ => VISITOR_WS_PROTOCOL,
+    }
+}
+/// 二进制设备协议的当前代次。
+pub const PEER_GENERATION_HEADER: &str = "x-xigexb-binary-generation";
+pub const PEER_WINDOW_HEADER: &str = "x-xigexb-binary-generations";
 pub const PEER_GENERATION: u8 = 1;
-pub const PEER_GENERATION_MIN: u8 = 0;
+pub const PEER_GENERATION_MIN: u8 = PEER_GENERATION;
 pub const UDP_SESSION_HEADER: &str = "x-xigexb-udp-session";
 pub const ROTATION_HEADER: &str = "x-xigexb-device-rotation";
 /// 访问令牌仅随设备的认证入口请求发送，区别于通信口令
@@ -106,9 +117,6 @@ pub fn valid_private_secret(secret: &str) -> bool {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     ControlHeartbeat,
-    PublishMapping {
-        publication: mapping_source::Publish,
-    },
     ConfigSnapshot {
         message: snapshot::Ack,
     },
@@ -119,7 +127,6 @@ pub enum Request {
         operation_id: Uuid,
         csr: String,
     },
-    Control,
     ControlManaged,
     DeviceLogs {
         batch_id: Uuid,
@@ -143,6 +150,7 @@ pub enum Request {
     },
     P2pVisitManaged {
         grant: Uuid,
+        #[serde(with = "binary::byte_vec")]
         trust: Vec<u8>,
     },
     Bind {
@@ -152,19 +160,9 @@ pub enum Request {
         ticket: Uuid,
         revision: snapshot::WorkRevision,
     },
-    Visit {
-        kind: Kind,
-    },
-    VisitPrivate {
-        kind: PrivateKind,
-        secret: String,
-    },
-    P2pVisit {
-        secret: String,
-        trust: Vec<u8>,
-    },
     P2pProvider {
         access_id: Uuid,
+        #[serde(with = "binary::byte_vec")]
         trust: Vec<u8>,
     },
     P2pCertificateRequest {
@@ -209,12 +207,6 @@ pub enum Response {
     },
     VisitorConfig {
         config: managed_visitors::Config,
-    },
-    MappingPublished {
-        revision: i64,
-    },
-    MappingPublishRejected {
-        reason: mapping_source::Rejection,
     },
     ConfigSnapshot {
         message: snapshot::Command,

@@ -6,7 +6,10 @@ use tokio_tungstenite::tungstenite::{
     handshake::server::{ErrorResponse, Response},
     http::{HeaderMap, HeaderValue, StatusCode},
 };
-use tunnel_protocol::device_profile::{DeviceProfile, PROFILE_HEADER, PROFILE_MAX_ENCODED};
+use tunnel_protocol::{
+    binary,
+    device_profile::{DeviceProfile, PROFILE_HEADER, PROFILE_MAX_ENCODED},
+};
 
 #[expect(clippy::result_large_err)]
 pub(super) fn negotiate(
@@ -23,7 +26,7 @@ pub(super) fn negotiate(
     let bytes = URL_SAFE_NO_PAD
         .decode(value.as_bytes())
         .map_err(|_| invalid())?;
-    let profile: DeviceProfile = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let profile: DeviceProfile = binary::decode(&bytes).map_err(|_| invalid())?;
     profile.validate().map_err(|_| invalid())?;
     response
         .headers_mut()

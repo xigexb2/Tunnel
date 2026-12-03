@@ -3,15 +3,15 @@
 use crate::device_profile::DeviceProfile;
 use serde::{Deserialize, Serialize};
 
-pub const OUTER_WS_PROTOCOL: &str = "xigexb-tunnel.control-inner-tls.v1";
-pub const TLS_ALPN: &[u8] = b"xigexb-control/native/1";
-pub const POLICY_TLS_ALPN: &[u8] = b"xigexb-control/native/policy/1";
-pub const REVISION_TLS_ALPN: &[u8] = b"xigexb-control/native/revision/1";
-pub const MANAGED_P2P_TLS_ALPN: &[u8] = b"xigexb-control/native/p2p/1";
-pub const DEVICE_LOG_TLS_ALPN: &[u8] = b"xigexb-control/native/logs/1";
-pub const MAPPING_ASSIGNMENT_TLS_ALPN: &[u8] = b"xigexb-control/native/map/1";
-pub const XTCP_RETRY_TLS_ALPN: &[u8] = b"xigexb-control/native/xtcp-retry/1";
-pub const LIVENESS_TLS_ALPN: &[u8] = b"xigexb-control/native/liveness/1";
+pub const OUTER_WS_PROTOCOL: &str = "xigexb-tunnel.control-inner-tls.msgpack.v1";
+pub const TLS_ALPN: &[u8] = b"xigexb-control/msgpack/1";
+pub const POLICY_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/policy/1";
+pub const REVISION_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/revision/1";
+pub const MANAGED_P2P_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/p2p/1";
+pub const DEVICE_LOG_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/logs/1";
+pub const MAPPING_ASSIGNMENT_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/map/1";
+pub const XTCP_RETRY_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/xtcp-retry/1";
+pub const LIVENESS_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/liveness/1";
 pub const HEARTBEAT_HEADER: &str = "x-xigexb-control-heartbeat-secs";
 pub const HEARTBEAT_DEFAULT_SECS: u16 = 10;
 pub const HEARTBEAT_MAX_SECS: u16 = 300;

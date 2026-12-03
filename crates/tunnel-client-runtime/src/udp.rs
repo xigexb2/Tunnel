@@ -9,7 +9,7 @@ use tokio::{
     task::{Id, JoinSet},
     time::timeout,
 };
-use tunnel_device_identity::{ActiveIdentity, Config};
+use tunnel_device_identity::ActiveIdentity;
 use tunnel_protocol::{
     Kind, Response,
     frame::{Frame, MAX_UDP},
@@ -104,14 +104,12 @@ struct Peer {
 
 pub(super) async fn visit(
     listener: UdpSocket,
-    config: Config,
     identity: watch::Receiver<Arc<ActiveIdentity>>,
     mut route: watch::Receiver<Arc<VisitRoute>>,
     shutdown: impl Future<Output = ()> + Send,
 ) -> Result<()> {
     let listener = Arc::new(listener);
     tracing::info!(addr = %listener.local_addr()?, "本地 UDP 访问端口已就绪");
-    let config = Arc::new(config);
     let mut applied = route.borrow().clone();
     let mut peers = HashMap::<SocketAddr, Peer>::new();
     let mut tasks = JoinSet::new();
@@ -176,9 +174,8 @@ pub(super) async fn visit(
                 let (queue, recv) = mpsc::channel(QUEUE_DEPTH);
                 let (route, identity, listener) =
                     (route.borrow().clone(), identity.clone(), listener.clone());
-                let config = config.clone();
                 let task = tasks.spawn(async move {
-                    if let Err(error) = forward(&config, &identity, &route, &listener, peer, first, recv).await {
+                    if let Err(error) = forward(&identity, &route, &listener, peer, first, recv).await {
                         tracing::debug!(%error, "UDP 访问已结束");
                     }
                     peer
@@ -191,7 +188,6 @@ pub(super) async fn visit(
 }
 
 async fn forward(
-    config: &Config,
     identity: &watch::Receiver<Arc<ActiveIdentity>>,
     route: &VisitRoute,
     listener: &UdpSocket,
@@ -201,15 +197,9 @@ async fn forward(
 ) -> Result<()> {
     loop {
         let id = identity.borrow().clone();
-        let request = route.request(Kind::Udp)?;
-        let mut socket = wire::connect_visitor(
-            route.endpoint(&config.endpoint),
-            &route.path,
-            &id.tls,
-            true,
-            &request,
-        )
-        .await?;
+        let request = route.request();
+        let mut socket =
+            wire::connect_visitor(&route.endpoint, &route.path, &id.tls, true, &request).await?;
         wire::send(&mut socket, &request).await?;
         let session = match wire::receive(&mut socket).await? {
             Response::ReadyDatagrams => true,

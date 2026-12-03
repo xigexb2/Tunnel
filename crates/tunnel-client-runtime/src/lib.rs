@@ -34,7 +34,7 @@ pub use device_logs::{DeviceLogArchive, DeviceLogCapture};
 pub use relay_pool::{MAX_RELAY_POOL_SIZE, RelayOptions};
 pub use service::{PreparedControl, prepare_control, serve_monitored, service, validate_relay};
 pub use tunnel_transport::{RelayClientTuning, RelayFeatures, RelayTransportTuning};
-pub use visitor::{PrivateVisit, VisitRoute, VisitorListener, visit};
+use visitor::{VisitRoute, VisitorListener};
 
 pub struct DeviceExtensionsChannel {
     pub config: watch::Sender<Option<tunnel_protocol::device_extensions::Config>>,

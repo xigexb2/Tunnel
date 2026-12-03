@@ -6,50 +6,19 @@ use anyhow::{Context, Result, ensure};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, time::interval};
 use tunnel_pki as pki;
-use tunnel_protocol::{Request, Response, SUBPROTOCOL, relay_protocol::RelayProtocols};
+use tunnel_protocol::{CONTROL_WS_PROTOCOL, Request, Response};
 use tunnel_session::{Control, DeviceUse, SnapshotExchange, State};
 use tunnel_storage::Client;
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
+mod capabilities;
+pub(super) use capabilities::ControlCapabilities;
 mod device_extensions;
 mod device_logs;
 mod liveness;
 mod managed_visitors;
 pub(crate) mod mapping_assignments;
-
-#[derive(Default)]
-pub(super) struct ControlCapabilities {
-    pub(super) managed: bool,
-    pub(super) profile: Option<Arc<tunnel_protocol::device_profile::DeviceProfile>>,
-    pub(super) peer_generation: u8,
-    pub(super) relay_protocols: Option<RelayProtocols>,
-    pub(super) relay_compression: Option<bool>,
-    pub(super) udp_session: bool,
-    pub(super) proxy_protocol: bool,
-    pub(super) proxy_udp: bool,
-    pub(super) p2p: bool,
-    pub(super) p2p_candidates: bool,
-    pub(super) p2p_managed: bool,
-    pub(super) p2p_provider_audit: bool,
-    pub(super) p2p_provider_replay: bool,
-    pub(super) p2p_reuse: bool,
-    pub(super) p2p_signed_lease: bool,
-    pub(super) p2p_prewarm: bool,
-    pub(super) p2p_traffic: bool,
-    pub(super) p2p_traffic_replay: bool,
-    pub(super) p2p_path_selection: bool,
-    pub(super) p2p_attempt: Option<Uuid>,
-    pub(super) p2p_backoff: Option<tunnel_protocol::p2p::BackoffReason>,
-    pub(super) rotation: bool,
-    pub(super) config_snapshot: bool,
-    pub(super) mapping_assignment: bool,
-    pub(super) work_revision: bool,
-    pub(super) device_logs: bool,
-    pub(super) runtime_session: bool,
-    pub(super) xtcp_retry: bool,
-    pub(super) heartbeat_secs: Option<u16>,
-}
 
 pub(super) async fn control(
     state: Arc<State>,
@@ -84,19 +53,16 @@ pub(super) async fn control(
     let (tx, mut rx) = mpsc::channel(256);
     let (snapshot_tx, mut snapshot_rx) = mpsc::channel(8);
     let generation = Uuid::new_v4();
-    let synchronize_mappings =
-        capabilities.managed && capabilities.mapping_assignment && capabilities.config_snapshot;
+    let synchronize_mappings = capabilities.mapping_assignment && capabilities.config_snapshot;
     let mapping_updates = synchronize_mappings.then(|| Arc::new(tokio::sync::Notify::new()));
-    let mut visits = capabilities
-        .managed
-        .then(|| managed_visitors::VisitorControl {
-            owner: &owner,
-            device: &device.id,
-            generation,
-            grant: Uuid::new_v4(),
-            xtcp_retry: capabilities.xtcp_retry,
-            active: false,
-        });
+    let mut visits = Some(managed_visitors::VisitorControl {
+        owner: &owner,
+        device: &device.id,
+        generation,
+        grant: Uuid::new_v4(),
+        xtcp_retry: capabilities.xtcp_retry,
+        active: false,
+    });
     let (identity_generation, retired_certificate) = state
         .db
         .confirm_device_identity(&device.id, &fingerprint)
@@ -114,7 +80,7 @@ pub(super) async fn control(
                 connected_at: pki::now(),
                 heartbeat_secs: capabilities.heartbeat_secs,
                 heartbeat: None,
-                managed: capabilities.managed,
+                managed: true,
                 visits: None,
                 peer_generation: capabilities.peer_generation,
                 profile: capabilities.profile.clone(),
@@ -127,7 +93,7 @@ pub(super) async fn control(
                 proxy_udp: capabilities.proxy_udp,
                 p2p: capabilities.p2p,
                 snapshots: capabilities.config_snapshot.then_some(snapshot_tx),
-                mapping_assignments: capabilities.managed.then(Default::default),
+                mapping_assignments: Some(Default::default()),
                 mapping_updates: mapping_updates.clone(),
                 work_revision: capabilities.work_revision,
                 relay_protocols: capabilities.relay_protocols,
@@ -140,17 +106,15 @@ pub(super) async fn control(
         device.id.clone(),
         source,
         generation,
-        SUBPROTOCOL,
+        CONTROL_WS_PROTOCOL,
     );
-    let mut runtime = capabilities.managed.then(|| {
-        device_extensions::RuntimeControl::new(
-            &owner,
-            &device,
-            generation,
-            capabilities.device_logs,
-            capabilities.runtime_session,
-        )
-    });
+    let mut runtime = Some(device_extensions::RuntimeControl::new(
+        &owner,
+        &device,
+        generation,
+        capabilities.device_logs,
+        capabilities.runtime_session,
+    ));
     let liveness = liveness::Liveness::new(heartbeat_state);
     let result = async {
         wire::send(&mut socket, &Response::Ready).await?;

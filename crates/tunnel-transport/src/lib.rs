@@ -7,7 +7,6 @@ use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
 };
-use serde::{Serialize, de::DeserializeOwned};
 use std::{io, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -40,8 +39,6 @@ pub async fn connect_visitor(
         http_stream::connect_h1(endpoint, path, tls).await
     } else if endpoint.starts_with("https://") || endpoint.starts_with("http+h2://") {
         let kind = match request {
-            tunnel_protocol::Request::Visit { kind } => kind.name(),
-            tunnel_protocol::Request::VisitPrivate { kind, .. } => kind.name(),
             tunnel_protocol::Request::VisitManaged { kind, .. } => match kind {
                 tunnel_protocol::managed_visitors::Kind::Tcp => "tcp",
                 tunnel_protocol::managed_visitors::Kind::Udp => "udp",
@@ -87,7 +84,11 @@ impl ClientConnector {
         self.dialer.uses_upstream_proxy()
     }
 }
-use tunnel_protocol::{IO_TIMEOUT_SECS, MAX_FRAME, frame::Frame};
+use tunnel_protocol::{
+    IO_TIMEOUT_SECS, MAX_FRAME,
+    binary::{self, envelope, message::WireMessage},
+    frame::Frame,
+};
 
 mod relay_transport;
 mod socket;
@@ -135,18 +136,21 @@ pub fn tune_tcp(tcp: &TcpStream) {
     }
 }
 
-pub async fn send<T: Serialize>(socket: &mut Socket, value: &T) -> Result<()> {
-    let payload = serde_json::to_vec(value)?;
-    ensure!(payload.len() <= MAX_FRAME, "控制帧过大");
-    timeout(
-        Duration::from_secs(IO_TIMEOUT_SECS),
-        socket.send(Message::Binary(payload.into())),
-    )
+pub async fn send<T: WireMessage>(socket: &mut Socket, value: &T) -> Result<()> {
+    let payload = binary::encode(value)?;
+    let protocol = socket.protocol.context("套接字未绑定隧道协议")?;
+    let frame = envelope::encode(protocol, socket.sent, value.command(), &payload)?;
+    timeout(Duration::from_secs(IO_TIMEOUT_SECS), async {
+        socket.feed(Message::Binary(frame.into())).await?;
+        // 入队后的帧已占用序号，刷新等待被取消时也保持发送顺序。
+        socket.sent = socket.sent.wrapping_add(1);
+        socket.flush().await
+    })
     .await??;
     Ok(())
 }
 
-pub async fn receive<T: DeserializeOwned>(socket: &mut Socket) -> Result<T> {
+pub async fn receive<T: WireMessage>(socket: &mut Socket) -> Result<T> {
     timeout(Duration::from_secs(IO_TIMEOUT_SECS), control_value(socket))
         .await
         .context("控制消息超时")??
@@ -154,16 +158,31 @@ pub async fn receive<T: DeserializeOwned>(socket: &mut Socket) -> Result<T> {
 }
 
 /// 由调用者设置信令期限，正常关闭返回空值。
-pub async fn control_value<T: DeserializeOwned>(socket: &mut Socket) -> Result<Option<T>> {
+pub async fn control_value<T: WireMessage>(socket: &mut Socket) -> Result<Option<T>> {
+    let protocol = socket.protocol.context("套接字未绑定隧道协议")?;
     while let Some(message) = socket.next().await {
         match message? {
-            Message::Binary(bytes) => return Ok(Some(serde_json::from_slice(&bytes)?)),
+            Message::Binary(bytes) => {
+                let (command, payload) = envelope::decode(&bytes, protocol, socket.received)?;
+                let value: T = binary::decode(payload)?;
+                ensure!(value.command() == command, "隧道帧命令与消息不匹配");
+                socket.received = socket.received.wrapping_add(1);
+                return Ok(Some(value));
+            }
             Message::Ping(_) | Message::Pong(_) => socket.flush().await?,
             Message::Close(_) => return Ok(None),
             _ => bail!("控制帧类型错误"),
         }
     }
     Ok(None)
+}
+
+pub fn protocol_for_path(path: &str) -> envelope::Protocol {
+    match path {
+        tunnel_protocol::CONTROL => envelope::Protocol::Control,
+        tunnel_protocol::RELAY => envelope::Protocol::Relay,
+        _ => envelope::Protocol::Visitor,
+    }
 }
 
 pub fn split(socket: Socket) -> (Out, In) {

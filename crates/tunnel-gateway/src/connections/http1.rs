@@ -17,7 +17,7 @@ use tokio::{
     task::JoinSet,
     time::{Duration, timeout},
 };
-use tunnel_protocol::{OIDC_ACCESS_HEADER, PEER_GENERATION_HEADER};
+use tunnel_protocol::{OIDC_ACCESS_HEADER, PEER_GENERATION_HEADER, binary::envelope::Protocol};
 use tunnel_transport::{
     self as wire, Io, Socket,
     http_stream::{H1_OUTER_UPGRADE, H1_UPGRADE},
@@ -67,7 +67,7 @@ pub(super) async fn negotiate(
         ..ControlCapabilities::default()
     };
     Ok(Negotiated {
-        socket: Socket::native(stream),
+        socket: Socket::native(stream).with_protocol(Protocol::Visitor),
         path: accepted.path,
         capabilities,
         access_token: accepted.access_token,

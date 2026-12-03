@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::{
 };
 use tunnel_protocol::{
     OIDC_ACCESS_HEADER, PEER_GENERATION_HEADER, PEER_WINDOW_HEADER, Request as WireRequest,
-    managed_visitors::Kind,
+    binary::envelope::Protocol, managed_visitors::Kind,
 };
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage::{self as store, Client};
@@ -279,7 +279,7 @@ async fn pair(
     Ok(Some(Paired {
         path,
         kind,
-        socket: Socket::native(Box::new(stream)),
+        socket: Socket::native(Box::new(stream)).with_protocol(Protocol::Visitor),
         expires,
         expected,
     }))

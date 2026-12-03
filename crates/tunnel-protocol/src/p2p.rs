@@ -61,7 +61,9 @@ pub struct ManagedPeer {
     pub access_id: Uuid,
     pub address: SocketAddr,
     pub report: CandidateReport,
+    #[serde(with = "crate::binary::byte_vec")]
     pub root: Vec<u8>,
+    #[serde(with = "crate::binary::byte_vec")]
     pub certificate: Vec<u8>,
     pub peer_fingerprint: String,
     pub policy: Option<BandwidthPolicy>,

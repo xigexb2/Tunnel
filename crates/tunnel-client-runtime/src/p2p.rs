@@ -51,16 +51,11 @@ pub(super) struct Direct {
     pub(super) connection: Option<quinn::Connection>,
 }
 
-pub(super) enum VisitAuth<'a> {
-    Secret(&'a str),
-    Managed(Uuid),
-}
-
 pub(super) async fn visit(
     gateway_endpoint: &str,
     (identity, root): (&ActiveIdentity, &str),
     path: &str,
-    authorization: VisitAuth<'_>,
+    grant: Uuid,
     attempt: Option<&str>,
     budget: Duration,
 ) -> Result<Direct> {
@@ -68,7 +63,7 @@ pub(super) async fn visit(
         gateway_endpoint,
         (identity, root),
         path,
-        authorization,
+        grant,
         (attempt, budget),
         false,
     )
@@ -86,7 +81,7 @@ pub(super) async fn prewarm(
         gateway_endpoint,
         (identity, root),
         path,
-        VisitAuth::Managed(grant),
+        grant,
         (None, budget),
         true,
     )
@@ -97,7 +92,7 @@ async fn negotiate_visit(
     gateway_endpoint: &str,
     (identity, root): (&ActiveIdentity, &str),
     path: &str,
-    authorization: VisitAuth<'_>,
+    grant: Uuid,
     (attempt, budget): (Option<&str>, Duration),
     prewarm: bool,
 ) -> Result<Direct> {
@@ -107,15 +102,9 @@ async fn negotiate_visit(
         } else {
             wire::connect_p2p_visit(gateway_endpoint, path, &identity.tls, attempt).await?
         };
-        let request = match authorization {
-            VisitAuth::Secret(secret) => Request::P2pVisit {
-                secret: secret.into(),
-                trust: Vec::new(),
-            },
-            VisitAuth::Managed(grant) => Request::P2pVisitManaged {
-                grant,
-                trust: Vec::new(),
-            },
+        let request = Request::P2pVisitManaged {
+            grant,
+            trust: Vec::new(),
         };
         wire::send(&mut control, &request).await?;
         let exchange =

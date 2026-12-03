@@ -9,7 +9,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::http::Uri;
-use tunnel_protocol::{IO_TIMEOUT_SECS, PEER_GENERATION, visitor_auth};
+use tunnel_protocol::{IO_TIMEOUT_SECS, PEER_GENERATION, binary::envelope::Protocol, visitor_auth};
 
 pub(super) async fn connect(
     endpoint: &str,
@@ -58,7 +58,7 @@ pub(super) async fn connect(
             );
             Box::new(stream)
         };
-        let mut socket = Socket::native(stream);
+        let mut socket = Socket::native(stream).with_protocol(Protocol::Visitor);
         let oidc_access = crate::oidc_token::load()
             .await?
             .map(|value| value.to_str().map(str::to_owned))

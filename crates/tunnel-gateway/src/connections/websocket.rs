@@ -1,4 +1,4 @@
-//! TLS 上的旧版兼容 WebSocket 入口握手
+//! TLS 上的二进制 WebSocket 入口握手
 
 use super::super::{Role, control::ControlCapabilities, protocol_version, work_mux};
 use super::Negotiated;
@@ -12,8 +12,9 @@ use tokio_tungstenite::{
     },
 };
 use tunnel_protocol::{
-    CONTROL, RELAY, SUBPROTOCOL, UDP_SESSION_HEADER, control_auth, proxy_protocol,
+    CONTROL, RELAY, UDP_SESSION_HEADER, control_auth, proxy_protocol,
     relay_protocol::{COMPRESSION_POLICY_HEADER, RELAY_PROTOCOLS_HEADER, RelayProtocols},
+    websocket_subprotocol,
 };
 use tunnel_transport::{self as wire, Io, Socket};
 use uuid::Uuid;
@@ -35,6 +36,7 @@ pub(super) async fn negotiate(
     #[expect(clippy::result_large_err)]
     let callback = |req: &HttpRequest, mut res: HttpResponse| {
         let request_path = req.uri().path();
+        let subprotocol = websocket_subprotocol(request_path);
         let protocol = req
             .headers()
             .get("sec-websocket-protocol")
@@ -46,7 +48,7 @@ pub(super) async fn negotiate(
         let valid = allowed_host
             && outer_path.is_none_or(|outer| outer == request_path)
             && req.uri().query().is_none()
-            && protocol == Some(SUBPROTOCOL)
+            && protocol == Some(subprotocol)
             && role.allows(request_path)
             && token.authorizes(req.headers());
         if !valid {
@@ -184,7 +186,7 @@ pub(super) async fn negotiate(
             .is_some_and(|value| value == "1");
         res.headers_mut().insert(
             "sec-websocket-protocol",
-            HeaderValue::from_static(SUBPROTOCOL),
+            HeaderValue::from_static(subprotocol),
         );
         Ok(res)
     };
@@ -194,7 +196,9 @@ pub(super) async fn negotiate(
     )
     .await??;
     Ok(Negotiated {
-        socket: Socket::websocket(stream).with_relay_compression(work.features.compression),
+        socket: Socket::websocket(stream)
+            .with_protocol(wire::protocol_for_path(&path))
+            .with_relay_compression(work.features.compression),
         path,
         capabilities,
         access_token,

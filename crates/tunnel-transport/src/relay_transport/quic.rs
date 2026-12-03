@@ -9,7 +9,7 @@ use quinn::{
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::timeout};
 
-const QUIC_ALPN: &[u8] = b"xigexb-relay/1";
+const QUIC_ALPN: &[u8] = b"xigexb-relay/quic-msgpack/1";
 const CONNECTION_RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
 
 pub(super) struct QuicDialer {

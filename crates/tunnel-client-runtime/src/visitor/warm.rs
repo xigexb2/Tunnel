@@ -50,13 +50,8 @@ impl Supervisor {
         if let Some(task) = self.task.take() {
             task.abort();
         }
-        if self
-            .route
-            .borrow()
-            .managed
-            .as_ref()
-            .is_some_and(|entry| entry.kind == Kind::Xtcp && !entry.endpoint.starts_with("http"))
-        {
+        let route = self.route.borrow();
+        if route.kind == Kind::Xtcp && !route.endpoint.starts_with("http") {
             self.task = Some(tokio::spawn(run(
                 self.config.clone(),
                 self.identity.clone(),
@@ -95,9 +90,6 @@ async fn run(
         if !route.same_scope(&original) {
             return;
         }
-        let Some(entry) = route.managed.as_ref() else {
-            return;
-        };
         let identity = identity.borrow().clone();
         if identity.tls.uses_upstream_proxy() {
             continue;
@@ -109,7 +101,7 @@ async fn run(
         if pool.contains(&fingerprint).await {
             continue;
         }
-        let policy = entry.xtcp_retry.unwrap_or_default();
+        let policy = route.xtcp_retry.unwrap_or_default();
         let Ok(permit) = SLOTS.clone().try_acquire_owned() else {
             continue;
         };
@@ -118,10 +110,10 @@ async fn run(
         };
         let result = async {
             let direct = p2p::prewarm(
-                &entry.endpoint,
+                &route.endpoint,
                 (&identity, &config.root),
                 &route.path,
-                entry.grant,
+                route.grant,
                 Duration::from_millis(u64::from(policy.direct_timeout_ms)),
             )
             .await?;

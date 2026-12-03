@@ -17,7 +17,7 @@ use tokio_tungstenite::tungstenite::{
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
 };
 use tunnel_pki as pki;
-use tunnel_protocol::snapshot::WorkBinding;
+use tunnel_protocol::{binary::envelope::Protocol, snapshot::WorkBinding};
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage::Client;
 use tunnel_transport::{self as wire, MultiplexServer, RelayFeatures, Socket, TransportTokenGate};
@@ -111,6 +111,7 @@ pub(super) async fn serve(
                 }
                 let Ok(permit) = WORK_STREAMS.clone().try_acquire_owned() else { continue };
                 let socket = Socket::native(Box::new(RelayStream::new(stream, permit)))
+                    .with_protocol(Protocol::Relay)
                     .with_relay_compression(session.compression);
                 let (state, session, token) = (state.clone(), session.clone(), token.clone());
                 tasks.spawn(async move {

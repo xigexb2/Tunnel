@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const TLS_ALPN: &[u8] = b"xigexb-visitor/native/1";
+pub const TLS_ALPN: &[u8] = b"xigexb-visitor/msgpack/1";
 
 /// 访问端在双向 TLS 完成后声明映射路径和所需能力。
 #[derive(Deserialize, Serialize)]

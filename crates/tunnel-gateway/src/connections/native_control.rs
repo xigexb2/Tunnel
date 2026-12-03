@@ -38,7 +38,8 @@ pub(super) async fn negotiate(
     compression_policy: bool,
     liveness: bool,
 ) -> Result<Negotiated> {
-    let mut socket = Socket::native(stream);
+    let mut socket =
+        Socket::native(stream).with_protocol(tunnel_protocol::binary::envelope::Protocol::Control);
     let hello: control_auth::Hello = wire::receive(&mut socket).await?;
     let mut header = HeaderValue::from_str(&hello.authorization).context("通信口令格式无效")?;
     header.set_sensitive(true);

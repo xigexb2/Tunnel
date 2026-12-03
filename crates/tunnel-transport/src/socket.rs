@@ -18,6 +18,7 @@ use tokio_tungstenite::{
 };
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use tunnel_protocol::MAX_FRAME;
+use tunnel_protocol::binary::envelope::Protocol;
 
 type Native = Framed<Box<dyn Io>, LengthDelimitedCodec>;
 
@@ -36,6 +37,9 @@ impl Drop for WorkCounter {
 
 pub struct Socket {
     carrier: Carrier,
+    pub(super) protocol: Option<Protocol>,
+    pub(super) sent: u16,
+    pub(super) received: u16,
     relay_compression: bool,
     work_counter: Option<WorkCounter>,
     control_heartbeat_secs: Option<u16>,
@@ -59,11 +63,19 @@ impl Socket {
     fn new(carrier: Carrier) -> Self {
         Self {
             carrier,
+            protocol: None,
+            sent: 0,
+            received: 0,
             relay_compression: false,
             work_counter: None,
             control_heartbeat_secs: None,
             p2p_traffic_checkpoint: false,
         }
+    }
+
+    pub fn with_protocol(mut self, protocol: Protocol) -> Self {
+        self.protocol = Some(protocol);
+        self
     }
 
     pub(crate) fn with_control_heartbeat(mut self, interval_secs: Option<u16>) -> Self {

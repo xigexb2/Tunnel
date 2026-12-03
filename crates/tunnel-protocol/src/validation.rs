@@ -35,7 +35,8 @@ pub fn validate_target(target: SocketAddr) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Request;
+    use crate::{Request, binary};
+    use std::collections::BTreeMap;
 
     #[test]
     fn path_is_canonical_and_reserved_namespace_is_closed() {
@@ -56,12 +57,17 @@ mod tests {
 
     #[test]
     fn public_request_cannot_override_target() {
-        assert!(
-            serde_json::from_str::<Request>(
-                r#"{"op":"visit","kind":"tcp","target":"127.0.0.1:1"}"#
-            )
-            .is_err()
-        );
+        let mut fields = BTreeMap::from([
+            ("op", "visit_managed"),
+            ("kind", "tcp"),
+            ("grant", "1ebdf402-a5d2-4777-94fe-beb9300423fd"),
+        ]);
+        assert!(matches!(
+            binary::decode::<Request>(&binary::encode(&fields).unwrap()),
+            Ok(Request::VisitManaged { .. })
+        ));
+        fields.insert("target", "127.0.0.1:1");
+        assert!(binary::decode::<Request>(&binary::encode(&fields).unwrap()).is_err());
         assert!(validate_target("0.0.0.0:53".parse().unwrap()).is_err());
         assert!(validate_target("127.0.0.1:53".parse().unwrap()).is_ok());
     }

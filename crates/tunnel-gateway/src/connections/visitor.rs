@@ -11,7 +11,8 @@ use std::{net::IpAddr, sync::Arc, time::Duration};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 use tunnel_protocol::{
-    PEER_GENERATION, Request, managed_visitors::Kind, p2p::BackoffReason, visitor_auth,
+    PEER_GENERATION, Request, binary::envelope::Protocol, managed_visitors::Kind,
+    p2p::BackoffReason, visitor_auth,
 };
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage::Client;
@@ -23,7 +24,7 @@ pub(super) async fn negotiate(
     budget: Duration,
 ) -> Result<Negotiated> {
     timeout(budget, async {
-        let mut socket = Socket::native(stream);
+        let mut socket = Socket::native(stream).with_protocol(Protocol::Visitor);
         let hello: visitor_auth::Hello = wire::receive(&mut socket).await?;
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, sensitive_header(&hello.authorization)?);

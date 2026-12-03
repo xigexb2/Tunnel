@@ -14,7 +14,9 @@ use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::http::{
     self, HeaderValue, Method, Request, StatusCode, Uri, Version, header::AUTHORIZATION,
 };
-use tunnel_protocol::{IO_TIMEOUT_SECS, OIDC_ACCESS_HEADER, PEER_GENERATION_HEADER};
+use tunnel_protocol::{
+    IO_TIMEOUT_SECS, OIDC_ACCESS_HEADER, PEER_GENERATION_HEADER, binary::envelope::Protocol,
+};
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -130,7 +132,7 @@ pub async fn connect(
         // 配对失败时由 JoinSet 取消驱动。配对成功后允许释放业务流时排空尾帧。
         stream.driver_lifetime = Some(driver_lifetime);
         driver.detach_all();
-        Ok(Socket::native(Box::new(stream)))
+        Ok(Socket::native(Box::new(stream)).with_protocol(Protocol::Visitor))
     })
     .await
     .context("配对 HTTPS 双流超时")?

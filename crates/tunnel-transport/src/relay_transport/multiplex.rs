@@ -16,6 +16,7 @@ use tokio::{
     time::timeout,
 };
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
+use tunnel_protocol::binary::envelope::Protocol;
 use yamux::{Config, Connection, ConnectionError, Mode, Stream};
 
 pub(super) const MAX_STREAMS: u8 = 32;
@@ -66,6 +67,7 @@ impl MultiplexClient {
                             stream: stream.compat(),
                             _carrier: requests,
                         }))
+                        .with_protocol(Protocol::Relay)
                         .with_relay_compression(compress));
                     }
                     Ok(Err(ConnectionError::Closed)) | Err(_) => {}

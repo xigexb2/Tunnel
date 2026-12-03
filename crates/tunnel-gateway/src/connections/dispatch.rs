@@ -24,7 +24,7 @@ pub(super) async fn serve_negotiated(
     let Negotiated {
         mut socket,
         path,
-        mut capabilities,
+        capabilities,
         access_token,
         work,
     } = negotiated;
@@ -66,12 +66,11 @@ pub(super) async fn serve_negotiated(
         });
         wire::receive(&mut socket).await?
     };
-    let (device, expires) =
-        if path == CONTROL && matches!(request, Request::Control | Request::ControlManaged) {
-            store::authorize_control(&state.db, &fingerprint).await?
-        } else {
-            store::authorize(&state.db, &fingerprint).await?
-        };
+    let (device, expires) = if path == CONTROL && matches!(request, Request::ControlManaged) {
+        store::authorize_control(&state.db, &fingerprint).await?
+    } else {
+        store::authorize(&state.db, &fingerprint).await?
+    };
     let oidc_expiry = if path != RELAY {
         match hooks.oidc_expires(
             access_token.as_ref().and_then(|token| token.to_str().ok()),
@@ -101,15 +100,6 @@ pub(super) async fn serve_negotiated(
         {
             p2p::replay::submit((&state, socket, device, expires), request).await
         }
-        Request::PublishMapping { .. } if path == CONTROL => {
-            wire::send(
-                &mut socket,
-                &Response::MappingPublishRejected {
-                    reason: tunnel_protocol::mapping_source::Rejection::Forbidden,
-                },
-            )
-            .await
-        }
         Request::Renew { csr } if path == CONTROL => {
             let result = state
                 .db
@@ -130,8 +120,7 @@ pub(super) async fn serve_negotiated(
                 .await;
             finish_issue(socket, result).await
         }
-        request @ (Request::Control | Request::ControlManaged) if path == CONTROL => {
-            capabilities.managed = matches!(request, Request::ControlManaged);
+        Request::ControlManaged if path == CONTROL => {
             control(
                 state,
                 socket,
@@ -188,15 +177,6 @@ pub(super) async fn serve_negotiated(
                     local_port,
                     p2p,
                     hooks,
-                },
-            )
-            .await
-        }
-        Request::Visit { .. } | Request::VisitPrivate { .. } | Request::P2pVisit { .. } => {
-            wire::send(
-                &mut socket,
-                &Response::Error {
-                    message: "访问者需要服务端分配的托管租约".into(),
                 },
             )
             .await

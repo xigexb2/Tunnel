@@ -47,6 +47,7 @@ pub struct Scope {
 pub struct Offer {
     pub scope: Scope,
     pub audience: Audience,
+    #[serde(with = "crate::binary::byte_vec")]
     pub key: Vec<u8>,
 }
 
@@ -56,6 +57,7 @@ pub struct Lease {
     pub sequence: u64,
     pub issued_at: i64,
     pub expires_at: i64,
+    #[serde(with = "crate::binary::byte_vec")]
     pub signature: Vec<u8>,
 }
 

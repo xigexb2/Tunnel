@@ -88,7 +88,8 @@ pub(super) async fn connect(
         }
         negotiate(
             connector,
-            Socket::native(Box::new(tls)),
+            Socket::native(Box::new(tls))
+                .with_protocol(tunnel_protocol::binary::envelope::Protocol::Control),
             capabilities,
             liveness,
             profile,

@@ -16,11 +16,13 @@ use std::{sync::Arc, time::Duration};
 use tokio::{task::JoinSet, time::timeout};
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::http::Uri;
-use tunnel_protocol::{OIDC_ACCESS_HEADER, PEER_GENERATION_HEADER, validate_path};
+use tunnel_protocol::{
+    OIDC_ACCESS_HEADER, PEER_GENERATION_HEADER, binary::envelope::Protocol, validate_path,
+};
 
-pub const H1_ALPN: &[u8] = b"xigexb-http1/native/1";
-pub const H1_UPGRADE: &str = "xigexb-tunnel.h1.v1";
-pub const H1_OUTER_UPGRADE: &str = "xigexb-tunnel.inner-tls.h1.v1";
+pub const H1_ALPN: &[u8] = b"xigexb-visitor/http1-msgpack/1";
+pub const H1_UPGRADE: &str = "xigexb-tunnel.h1.msgpack.v1";
+pub const H1_OUTER_UPGRADE: &str = "xigexb-tunnel.inner-tls.h1.msgpack.v1";
 
 pub async fn connect(endpoint: &str, path: &str, connector: &ClientConnector) -> Result<Socket> {
     validate_path(path)?;
@@ -82,7 +84,7 @@ pub async fn connect(endpoint: &str, path: &str, connector: &ClientConnector) ->
         );
         peer_generation(response.headers())?;
         let stream = hyper::upgrade::on(&mut response).await?;
-        Ok(Socket::native(Box::new(TokioIo::new(stream))))
+        Ok(Socket::native(Box::new(TokioIo::new(stream))).with_protocol(Protocol::Visitor))
     })
     .await
     .context("建立原生 HTTP/1.1 业务连接超时")?

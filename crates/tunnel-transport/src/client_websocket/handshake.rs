@@ -14,8 +14,8 @@ use tokio_tungstenite::{
     },
 };
 use tunnel_protocol::{
-    CONTROL, PEER_GENERATION, PEER_GENERATION_HEADER, PEER_WINDOW_HEADER, SUBPROTOCOL,
-    UDP_SESSION_HEADER, control_auth,
+    CONTROL, PEER_GENERATION, PEER_GENERATION_HEADER, PEER_WINDOW_HEADER, UDP_SESSION_HEADER,
+    binary, control_auth, websocket_subprotocol,
 };
 
 pub(super) async fn upgrade_with_capabilities(
@@ -25,6 +25,7 @@ pub(super) async fn upgrade_with_capabilities(
     caps: Capabilities<'_>,
     access: Option<HeaderValue>,
 ) -> Result<(Socket, bool)> {
+    let subprotocol = websocket_subprotocol(uri.path());
     let mut request = uri.to_string().into_client_request()?;
     request.headers_mut().insert(AUTHORIZATION, token.header());
     if let Some(access) = access {
@@ -34,7 +35,7 @@ pub(super) async fn upgrade_with_capabilities(
     }
     request.headers_mut().insert(
         "sec-websocket-protocol",
-        HeaderValue::from_static(SUBPROTOCOL),
+        HeaderValue::from_static(subprotocol),
     );
     request
         .headers_mut()
@@ -58,7 +59,7 @@ pub(super) async fn upgrade_with_capabilities(
         if let Some(profile) = &caps.profile {
             use tunnel_protocol::device_profile::{PROFILE_HEADER, PROFILE_MAX_BYTES};
             profile.validate()?;
-            let content = serde_json::to_vec(profile)?;
+            let content = binary::encode(profile)?;
             ensure!(
                 content.len() <= PROFILE_MAX_BYTES,
                 "设备公开信息超出长度限制"
@@ -206,7 +207,7 @@ pub(super) async fn upgrade_with_capabilities(
         response
             .headers()
             .get("sec-websocket-protocol")
-            .is_some_and(|v| v == SUBPROTOCOL),
+            .is_some_and(|v| v == subprotocol),
         "网关未确认原生协议版本"
     );
     let generation = peer_generation(response.headers())?;
@@ -252,6 +253,7 @@ pub(super) async fn upgrade_with_capabilities(
         None
     };
     let socket = Socket::websocket(ws)
+        .with_protocol(crate::protocol_for_path(uri.path()))
         .with_relay_compression(caps.relay_features.compression)
         .with_p2p_traffic_checkpoint(
             p2p_traffic

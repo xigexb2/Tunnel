@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const OUTER_WS_PROTOCOL: &str = "xigexb-tunnel.inner-tls.v1";
-pub const TLS_ALPN: &[u8] = b"xigexb-relay/native/1";
+pub const OUTER_WS_PROTOCOL: &str = "xigexb-tunnel.relay-inner-tls.msgpack.v1";
+pub const TLS_ALPN: &[u8] = b"xigexb-relay/msgpack/1";
 pub const FEATURES_HEADER: &str = "x-xigexb-work-features";
 
 /// 工作中继只协商双方明确确认的功能。
