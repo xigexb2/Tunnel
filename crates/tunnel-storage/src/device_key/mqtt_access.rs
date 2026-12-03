@@ -6,6 +6,7 @@ use sqlx::Row;
 
 use crate::{
     Database,
+    accounts::access::admitted_device,
     repository::{NativeTransaction, native_read, native_transaction},
 };
 
@@ -147,12 +148,16 @@ impl Database {
         })
     }
 
+    /// 只调度当前可接入的客户端，使暂停、恢复和吊销同步影响 Broker 订阅。
     pub async fn client_mqtt_access_batch(
         &self,
         after: &str,
         limit: i64,
     ) -> Result<Vec<ClientMqttAccess>> {
-        let query = format!("{ACCESS_SELECT} WHERE a.client_id>? ORDER BY a.client_id LIMIT ?");
+        let query = format!(
+            "{ACCESS_SELECT} WHERE a.client_id>? AND {} ORDER BY a.client_id LIMIT ?",
+            admitted_device!("a.client_id"),
+        );
         let sql = self.adapt_sql(&query);
         native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*sql))

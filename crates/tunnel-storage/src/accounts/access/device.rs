@@ -11,13 +11,30 @@ use crate::{
     repository::{NativeTransaction, native_read, native_transaction},
 };
 
-// 所有设备业务入口及直连续租使用同一持久授权，项目设备的归属账号仍为项目本身。
-const ADMITTED: &str = "SELECT COUNT(*) FROM clients d WHERE d.id=?
-    AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id)
-    AND NOT EXISTS(SELECT 1 FROM device_access_state s WHERE s.device=d.id AND s.enabled=0)
-    AND NOT EXISTS(SELECT 1 FROM client_owners o JOIN accounts a ON a.username=o.owner
-       LEFT JOIN account_access_state s ON s.owner=a.username
-       WHERE o.client_id=d.id AND (a.role='viewer' OR s.enabled=0))";
+// 设备接入与 MQTT 订阅同步使用同一持久授权条件。
+macro_rules! admitted_device {
+    ($device:literal) => {
+        concat!(
+            "NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=",
+            $device,
+            ") ",
+            "AND NOT EXISTS(SELECT 1 FROM device_access_state s WHERE s.device=",
+            $device,
+            " AND s.enabled=0) ",
+            "AND NOT EXISTS(SELECT 1 FROM client_owners owner_link JOIN accounts owner_account ",
+            "ON owner_account.username=owner_link.owner LEFT JOIN account_access_state s ",
+            "ON s.owner=owner_account.username WHERE owner_link.client_id=",
+            $device,
+            " AND (owner_account.role='viewer' OR s.enabled=0))",
+        )
+    };
+}
+pub(crate) use admitted_device;
+
+const ADMITTED: &str = concat!(
+    "SELECT COUNT(*) FROM clients d WHERE d.id=? AND ",
+    admitted_device!("d.id"),
+);
 
 #[derive(Serialize)]
 pub struct DeviceAccess {

@@ -10,7 +10,7 @@ pub(crate) use cipher::generate_client_key;
 
 use crate::{
     Client, Database,
-    accounts::ACCESS_AUDIT,
+    accounts::{ACCESS_AUDIT, access::admitted_device},
     pki,
     repository::{NativeTransaction, native_read, native_transaction},
 };
@@ -187,10 +187,8 @@ async fn certificate_device(
         "AND (i.fingerprint=c.fingerprint OR (?=1 AND EXISTS(SELECT 1 FROM device_rotation_operations o ",
         "WHERE o.device=d.id AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=COALESCE(i.generation,0) ",
         "AND o.status IN ('verifying','needs_attention') AND (o.source<>'device_key' OR o.deadline>?)))) ",
-        "AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=d.id) ",
-        "AND NOT EXISTS(SELECT 1 FROM device_access_state s WHERE s.device=d.id AND s.enabled=0) ",
-        "AND NOT EXISTS(SELECT 1 FROM client_owners o JOIN accounts a ON a.username=o.owner ",
-        "LEFT JOIN account_access_state s ON s.owner=a.username WHERE o.client_id=d.id AND (a.role='viewer' OR s.enabled=0))",
+        "AND ",
+        admitted_device!("d.id"),
     ));
     let now = pki::now();
     native_read!(db, pool, {

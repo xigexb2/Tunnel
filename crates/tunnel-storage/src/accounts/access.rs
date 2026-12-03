@@ -3,6 +3,7 @@
 mod deletion;
 pub use deletion::DeviceDeletion;
 mod device;
+pub(crate) use device::admitted_device;
 pub use device::{DeviceAccess, DeviceAccessUpdate};
 
 use anyhow::{Result, ensure};
