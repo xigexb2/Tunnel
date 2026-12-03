@@ -125,7 +125,8 @@ impl Config {
             _ => bail!("签发响应无效"),
         };
         if let IdentitySource::DeploymentBundle(_) = &self.source {
-            stored.identity_ca.clone_from(&stored.tunnel_ca);
+            // 网关更换 Tunnel CA 后，重复请求仍可能返回上一代签发的候选证书。
+            stored.identity_ca = Some(pki::renewal_signer(&stored.identity.chain)?);
         }
         self.install(&store, stored)
     }

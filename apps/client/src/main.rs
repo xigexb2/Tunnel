@@ -173,6 +173,7 @@ fn resolve_cli(matches: &ArgMatches) -> Result<Cli> {
             cli.identity = Some(file.with_file_name("identity"));
         }
     }
+    config::select_identity_source(&mut cli, matches);
     Ok(cli)
 }
 

@@ -270,6 +270,21 @@ fn parse<'a>(cert: &'a CertificateDer<'_>) -> Result<X509Certificate<'a>> {
     parse_certificate(cert.as_ref()).context("CA 证书无效")
 }
 
+/// 从已认证的换证响应提取叶证书的 Tunnel CA，供本机验证证书与私钥。
+pub fn renewal_signer(chain: &str) -> Result<String> {
+    let chain = certificates(chain)?;
+    let [_, signer] = chain.as_slice() else {
+        anyhow::bail!("换证响应须包含设备证书和 Tunnel CA 证书");
+    };
+    let certificate = parse(signer)?;
+    ca(&certificate, false)?;
+    ensure!(
+        certificate.validity().is_valid(),
+        "Tunnel CA 未生效或已过期"
+    );
+    Ok(pem_cert(signer))
+}
+
 /// 校验 XTCP 签发证书与本地信任的 Tunnel CA 一致，或由已信任的部署根签署。
 pub fn verify_p2p_anchor(root: &str, der: &[u8]) -> Result<()> {
     let anchor = parse_certificate(der).context("XTCP 签发证书无效")?;

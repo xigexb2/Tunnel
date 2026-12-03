@@ -238,3 +238,19 @@ fn explicit(matches: &ArgMatches, key: &str) -> bool {
         Some(ValueSource::CommandLine | ValueSource::EnvVariable)
     )
 }
+
+pub(super) fn select_identity_source(cli: &mut Cli, matches: &ArgMatches) {
+    if cli.root.is_none() || cli.certificate.is_none() {
+        return;
+    }
+    let priority = |key| match matches.value_source(key) {
+        Some(ValueSource::CommandLine) => 2,
+        Some(ValueSource::EnvVariable) => 1,
+        _ => 0,
+    };
+    if priority("root") > priority("certificate") {
+        cli.certificate = None;
+    } else {
+        cli.root = None;
+    }
+}

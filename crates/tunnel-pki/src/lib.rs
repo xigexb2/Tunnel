@@ -34,7 +34,7 @@ pub use server_certificate::{
 };
 pub use trust_directory::{
     IssuedIntermediate, RootCaFiles, TrustStage, TrustStageResult, describe_trust,
-    issue_intermediate, issue_successor, prepare_trust_stage, verify_p2p_anchor,
+    issue_intermediate, issue_successor, prepare_trust_stage, renewal_signer, verify_p2p_anchor,
 };
 
 #[derive(Deserialize, Serialize)]

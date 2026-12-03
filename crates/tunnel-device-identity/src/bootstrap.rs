@@ -19,7 +19,7 @@ struct DeploymentBundle {
 
 impl DeploymentBundle {
     fn load(path: &Path) -> Result<(Identity, String)> {
-        let bundle: Self = store::read_json(path, true)?
+        let bundle: Self = store::read_json(path)?
             .with_context(|| format!("找不到客户端证书包 {}", path.display()))?;
         check_tunnel_ca(&bundle.tunnel_ca)?;
         let identity = Identity {

@@ -111,9 +111,9 @@ fn check_signing_root(pem: &str, expected: &str) -> Result<()> {
 
 /// 从独立根 CA 目录生成后继 Tunnel CA。
 pub fn issue_successor(root_dir: &Path, output: &Path) -> Result<TrustStageResult> {
-    let root = fs::read_to_string(root_dir.join("root.pem"))?;
-    let key = Zeroizing::new(fs::read_to_string(root_dir.join("root.key"))?);
-    issue_intermediate(&root, &key)?.write(output)
+    RootCaFiles::new(root_dir.join("root.pem"), root_dir.join("root.key"))
+        .issue()?
+        .write(output)
 }
 
 /// 生成的 Tunnel CA 及公开的根证书。
