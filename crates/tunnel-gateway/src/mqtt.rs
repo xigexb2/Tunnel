@@ -1,7 +1,7 @@
 //! 服务端主动接入 MQTT Broker，并按客户端登记管理桥接会话。
 
 use crate::{ServerHooks, Tls, connections};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{
     sync::{oneshot, watch},
@@ -109,28 +109,29 @@ async fn serve_peer(
                 }
                 continue;
             }
-            result = tunnel_mqtt::accept(&peer.broker, &peer.topics, configuration.authenticated) => result,
+            result = tunnel_mqtt::accept_authorized(
+                &peer.broker,
+                &peer.topics,
+                configuration.authenticated,
+                |certificate| connections::mqtt::authorize(
+                    &state,
+                    pki::fingerprint(certificate.as_ref()),
+                    &peer.device_id,
+                    configuration.expires_at,
+                ),
+            ) => result,
         };
         let outcome = match bridge {
-            Ok(bridge) => {
+            Ok((bridge, authorized)) => {
                 let started = Instant::now();
                 let (cancel, request) = oneshot::channel();
-                let session = async {
-                    let cert = bridge
-                        .peer_certificates
-                        .first()
-                        .context("MQTT 连接缺少客户端证书")?;
-                    connections::mqtt::serve(
-                        state.clone(),
-                        Box::new(bridge.stream),
-                        pki::fingerprint(cert.as_ref()),
-                        &peer.device_id,
-                        configuration.expires_at,
-                        hooks.clone(),
-                        request,
-                    )
-                    .await
-                };
+                let session = connections::mqtt::serve(
+                    state.clone(),
+                    Box::new(bridge.stream),
+                    authorized,
+                    hooks.clone(),
+                    request,
+                );
                 tokio::pin!(session);
                 let outcome = tokio::select! {
                     _ = stop.changed() => {

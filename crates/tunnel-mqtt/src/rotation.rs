@@ -26,6 +26,8 @@ pub(crate) enum Control {
 }
 
 impl Control {
+    pub const PAYLOAD_LEN: usize = 16;
+
     pub fn encode(self) -> (u8, Uuid) {
         match self {
             Self::Offer(id) => (1, id),
@@ -98,7 +100,7 @@ impl Rotation {
         }
         let ready_by = deadline.unwrap_or_else(|| Instant::now() + PREPARE);
         timeout_at(ready_by, async {
-            self.transport.routing.subscribe(&next.incoming).await?;
+            self.transport.subscribe_next(&next.incoming).await?;
             self.send(Control::Offer(id)).await?;
             self.expect(Control::Ready(id)).await
         })
@@ -128,7 +130,7 @@ impl Rotation {
                 next.incoming != self.current.incoming,
                 "服务端重复使用 MQTT 主题代次"
             );
-            self.transport.routing.subscribe(&next.incoming).await?;
+            self.transport.subscribe_next(&next.incoming).await?;
             self.send(Control::Ready(id)).await?;
             self.expect(Control::Commit(id)).await?;
             Ok::<_, anyhow::Error>((id, next))
@@ -150,8 +152,7 @@ impl Rotation {
     async fn retire(&mut self, next: Topics) -> Result<()> {
         // 对端切换消息与同方向的数据共用有序字节流，读到该消息后旧主题已排空。
         self.transport
-            .routing
-            .unsubscribe(&self.current.incoming)
+            .retire(&self.current.incoming, &next.incoming)
             .await?;
         self.current = next;
         Ok(())

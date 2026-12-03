@@ -82,7 +82,11 @@ async fn read_frames(
         let kind = tls.read_u8().await?;
         let length = timeout(FRAME_TIMEOUT, async {
             let length = usize::from(tls.read_u16().await?);
-            ensure!((1..=MAX_FRAME).contains(&length), "MQTT 加密会话帧长无效");
+            if kind == DATA {
+                ensure!((1..=MAX_FRAME).contains(&length), "MQTT 加密数据帧长无效");
+            } else {
+                ensure!(length == Control::PAYLOAD_LEN, "MQTT 加密控制帧长无效");
+            }
             tls.read_exact(&mut buffer[..length]).await?;
             Ok::<_, anyhow::Error>(length)
         })
@@ -113,7 +117,7 @@ async fn write_frames(
             message = control.recv() => {
                 let message = message.context("MQTT 轮换控制已关闭")?;
                 let (kind, id) = message.encode();
-                let mut frame = [0; FRAME_HEADER + 16];
+                let mut frame = [0; FRAME_HEADER + Control::PAYLOAD_LEN];
                 frame[FRAME_HEADER..].copy_from_slice(id.as_bytes());
                 write_frame(&mut tls, kind, &mut frame).await?;
             }

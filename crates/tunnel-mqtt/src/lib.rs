@@ -6,7 +6,7 @@ mod rotation;
 mod session;
 mod topics;
 
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use rustls::{
@@ -52,6 +52,20 @@ pub async fn accept(
     peer: &PeerTopics,
     tls: Arc<ServerConfig>,
 ) -> Result<Bridge> {
+    let (bridge, ()) = accept_authorized(config, peer, tls, |_| async { Ok(()) }).await?;
+    Ok(bridge)
+}
+
+/// 在创建会话主题前检查经过双向 TLS 验证的对端证书。
+pub async fn accept_authorized<T, F>(
+    config: &BrokerConfig,
+    peer: &PeerTopics,
+    tls: Arc<ServerConfig>,
+    authorize: impl FnOnce(&CertificateDer<'static>) -> F,
+) -> Result<(Bridge, T)>
+where
+    F: Future<Output = Result<T>>,
+{
     let mut tls = (*tls).clone();
     tls.max_early_data_size = 0;
     tls.send_half_rtt_data = false;
@@ -65,7 +79,19 @@ pub async fn accept(
     )
     .await
     .context("MQTT 隧道客户端认证超时")??;
-    finish(tls.into(), link, peer.clone(), Role::Server).await
+    let tls = tls.into();
+    let certificates = peer_certificates(&tls)?;
+    let authorized = timeout(HANDSHAKE_TIMEOUT, authorize(&certificates[0]))
+        .await
+        .context("确认 MQTT 隧道设备授权超时")??;
+    let stream = session::start(tls, link, peer.clone(), Role::Server).await?;
+    Ok((
+        Bridge {
+            stream,
+            peer_certificates: certificates,
+        },
+        authorized,
+    ))
 }
 
 async fn finish(
@@ -74,19 +100,23 @@ async fn finish(
     peer: PeerTopics,
     role: Role,
 ) -> Result<Bridge> {
-    let (_, state) = tls.get_ref();
-    ensure!(
-        state.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_3),
-        "MQTT 隧道要求端到端 TLS 1.3"
-    );
-    let peer_certificates = state
-        .peer_certificates()
-        .filter(|chain| !chain.is_empty())
-        .context("MQTT 隧道要求对端证书")?
-        .to_vec();
+    let peer_certificates = peer_certificates(&tls)?;
     let stream = session::start(tls, link, peer, role).await?;
     Ok(Bridge {
         stream,
         peer_certificates,
     })
+}
+
+fn peer_certificates(tls: &TlsStream<DuplexStream>) -> Result<Vec<CertificateDer<'static>>> {
+    let (_, state) = tls.get_ref();
+    ensure!(
+        state.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_3),
+        "MQTT 隧道要求端到端 TLS 1.3"
+    );
+    Ok(state
+        .peer_certificates()
+        .filter(|chain| !chain.is_empty())
+        .context("MQTT 隧道要求对端证书")?
+        .to_vec())
 }

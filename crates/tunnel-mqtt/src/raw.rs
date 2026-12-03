@@ -1,16 +1,13 @@
 use std::{collections::BTreeMap, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use bytes::{BufMut, Bytes, BytesMut};
-use rumqttc::v5::{
-    AsyncClient,
-    mqttbytes::{QoS, v5::Publish},
-};
+use rumqttc::{AsyncClient, Publish, PublishOptions, QoS};
 use tokio::{
     io::{self, AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf},
     sync::{mpsc, watch},
     task::JoinHandle,
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, sleep_until, timeout},
 };
 use uuid::Uuid;
 
@@ -29,9 +26,45 @@ pub(crate) struct Link {
 }
 
 pub(crate) struct Transport {
-    pub routing: broker::Routing,
+    routing: broker::Routing,
+    allowed: watch::Sender<InboundTopics>,
     pub outgoing: watch::Sender<String>,
     _worker: AbortOnDrop,
+}
+
+struct InboundTopics {
+    current: String,
+    next: Option<String>,
+}
+
+impl InboundTopics {
+    fn accepts(&self, packet: &Publish) -> bool {
+        let topic = packet.topic.as_ref();
+        packet.qos == QoS::AtLeastOnce
+            && (self.current.as_bytes() == topic
+                || self
+                    .next
+                    .as_ref()
+                    .is_some_and(|next| next.as_bytes() == topic))
+    }
+}
+
+impl Transport {
+    pub async fn subscribe_next(&mut self, topic: &str) -> Result<()> {
+        // 订阅成功后对端即可发送，新主题须在发起订阅前进入接收白名单。
+        self.allowed
+            .send_modify(|topics| topics.next = Some(topic.to_owned()));
+        self.routing.subscribe(topic).await
+    }
+
+    pub async fn retire(&mut self, current: &str, next: &str) -> Result<()> {
+        self.routing.unsubscribe(current).await?;
+        self.allowed.send_replace(InboundTopics {
+            current: next.to_owned(),
+            next: None,
+        });
+        Ok(())
+    }
 }
 
 struct AbortOnDrop(JoinHandle<()>);
@@ -48,6 +81,10 @@ impl Link {
         let topics = peer.pair(role, None);
         let (mut routing, client, incoming, events) = broker::open(config).await?;
         let (outgoing, route) = watch::channel(topics.outgoing);
+        let (allowed, accepted_topics) = watch::channel(InboundTopics {
+            current: topics.incoming.clone(),
+            next: None,
+        });
         let attempt = match role {
             Role::Client => Some(Uuid::new_v4()),
             Role::Server => None,
@@ -59,7 +96,7 @@ impl Link {
         let worker = tokio::spawn(async move {
             let result = tokio::select! {
                 result = events => result,
-                result = copy_incoming(incoming, writer, attempt_tx) => result,
+                result = copy_incoming(incoming, writer, attempt_tx, accepted_topics) => result,
                 result = copy_outgoing(reader, client, route, write_attempt) => result,
             };
             if let Err(error) = result {
@@ -73,6 +110,7 @@ impl Link {
             attempt: attempt_rx,
             transport: Transport {
                 routing,
+                allowed,
                 outgoing,
                 _worker: worker,
             },
@@ -113,7 +151,7 @@ async fn copy_outgoing(
         let topic = route.borrow().clone();
         timeout(
             IO_TIMEOUT,
-            client.publish_bytes(topic, QoS::AtLeastOnce, false, payload.freeze()),
+            client.publish(topic, payload.freeze(), PublishOptions::at_least_once()),
         )
         .await
         .context("MQTT 发送队列持续满载")??;
@@ -125,19 +163,25 @@ async fn copy_incoming(
     mut incoming: mpsc::Receiver<Publish>,
     mut writer: WriteHalf<DuplexStream>,
     attempt: watch::Sender<Option<Uuid>>,
+    accepted_topics: watch::Receiver<InboundTopics>,
 ) -> Result<()> {
     let mut stream = Ordered::default();
     loop {
         let packet = if let Some(deadline) = stream.gap_deadline {
-            timeout_at(deadline, incoming.recv())
-                .await
-                .context("MQTT 字节流缺帧超时")?
+            tokio::select! {
+                biased;
+                _ = sleep_until(deadline) => bail!("MQTT 字节流缺帧超时"),
+                packet = incoming.recv() => packet,
+            }
         } else {
             incoming.recv().await
         };
         let Some(packet) = packet else {
             return Ok(());
         };
+        if !accepted_topics.borrow().accepts(&packet) {
+            continue;
+        }
         if let Some((id, seq, data)) = unpack(packet.payload) {
             let expected = *attempt.borrow();
             match expected {

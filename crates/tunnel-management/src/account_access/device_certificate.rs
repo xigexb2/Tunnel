@@ -12,6 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
+use tokio::sync::Semaphore;
 use tunnel_authorization::Permission;
 use tunnel_pki::fingerprint;
 use tunnel_session::State;
@@ -32,6 +33,7 @@ mod archive;
 
 pub(super) const PATH: &str = "/api/v1/clients/{id}/certificate";
 const VERIFICATION_PERIOD: Duration = Duration::from_secs(5 * 60);
+static MQTT_EXPORT_GATE: Semaphore = Semaphore::const_new(8);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,9 +117,8 @@ pub(super) async fn download(
             device,
         )
         .await
-        .map_err(failure)?
+        .map_err(issue_failure)?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "该客户端没有可下载的证书"))?;
-    session_account(&state, &headers).await?;
     let mut deployment = Vec::new();
     if let Some(access) = state
         .db
@@ -128,12 +129,19 @@ pub(super) async fn download(
         if access.owner != owner.username {
             return Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在"));
         }
-        deployment = profiles
+        let profiles = profiles
             .ok_or(ApiError(StatusCode::CONFLICT, "服务端缺少 MQTT 接入配置"))?
-            .0
-            .export(&access)
-            .map_err(failure)?;
+            .0;
+        let permit = MQTT_EXPORT_GATE.try_acquire().map_err(rate_limited)?;
+        deployment = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            profiles.export(&access)
+        })
+        .await
+        .map_err(failure)?
+        .map_err(failure)?;
     }
+    session_account(&state, &headers).await?;
     let mut response = (
         [(header::CONTENT_TYPE, "application/zip")],
         archive::encode(&bundle, &deployment).map_err(failure)?,
@@ -148,6 +156,13 @@ pub(super) async fn download(
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
+}
+
+pub(super) fn issue_failure(error: anyhow::Error) -> ApiError {
+    match error.downcast::<tokio::sync::TryAcquireError>() {
+        Ok(error) => rate_limited(error),
+        Err(error) => failure(error),
+    }
 }
 
 fn session_expired() -> ApiError {

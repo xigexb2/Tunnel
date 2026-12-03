@@ -123,8 +123,10 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(runtime_monitor::route())
         .route("/api/v1/openapi.json", get(openapi::document))
         .route(
-            "/api/v1/clients",
-            get(client_registry::list).post(account_access::device_keys::create),
+            account_access::device_keys::CREATE_PATH,
+            get(client_registry::list)
+                .post(account_access::device_keys::create)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route("/api/v1/clients/options", get(client_registry::options))
         .route(

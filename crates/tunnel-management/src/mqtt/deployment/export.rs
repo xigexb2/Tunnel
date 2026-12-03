@@ -2,11 +2,15 @@
 
 use super::{MqttDeploymentProfiles, client_id, read_material};
 use anyhow::{Context, Result};
+use data_encoding::BASE64;
+use rustls::RootCertStore;
 use serde_json::json;
+use std::path::Path;
 use tunnel_storage::{ClientMqttAccess, MqttAuthentication};
 use zeroize::Zeroizing;
 
 pub(crate) type DeploymentFiles = Vec<(&'static str, Zeroizing<Vec<u8>>)>;
+const MAX_CA_BYTES: usize = 128 * 1024;
 
 impl MqttDeploymentProfiles {
     pub(crate) fn export(&self, row: &ClientMqttAccess) -> Result<DeploymentFiles> {
@@ -32,7 +36,7 @@ impl MqttDeploymentProfiles {
         let mut files = Vec::with_capacity(4);
         if let Some(ca) = &profile.ca_pem {
             broker["ca_pem"] = json!("mqtt-ca.pem");
-            files.push(("mqtt-ca.pem", read_material(ca)?));
+            files.push(("mqtt-ca.pem", read_ca(ca)?));
         }
         let mut config = serde_json::to_vec_pretty(&json!({
             "certificate": "client.pem",
@@ -59,6 +63,27 @@ impl MqttDeploymentProfiles {
         ]);
         Ok(files)
     }
+}
+
+pub(super) fn read_ca(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
+    let original = read_material(path, MAX_CA_BYTES)?;
+    let certificates = tunnel_pki::certificates(
+        std::str::from_utf8(&original).context("MQTT Broker CA 须为 UTF-8 PEM")?,
+    )?;
+    let mut roots = RootCertStore::empty();
+    let mut pem = Zeroizing::new(Vec::new());
+    for certificate in certificates {
+        // 只归档重新编码的公用证书，避免混合 PEM 中的密钥或注释进入部署包。
+        let encoded = BASE64.encode(certificate.as_ref());
+        roots.add(certificate).context("MQTT Broker CA 无效")?;
+        pem.extend_from_slice(b"-----BEGIN CERTIFICATE-----\n");
+        for line in encoded.as_bytes().chunks(64) {
+            pem.extend_from_slice(line);
+            pem.push(b'\n');
+        }
+        pem.extend_from_slice(b"-----END CERTIFICATE-----\n");
+    }
+    Ok(pem)
 }
 
 fn yaml_literal(value: &str) -> String {

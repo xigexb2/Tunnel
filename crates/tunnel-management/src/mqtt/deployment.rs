@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     io::Read,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -21,7 +22,7 @@ mod export;
 pub(crate) use export::DeploymentFiles;
 
 const READ_BATCH: i64 = 128;
-const MAX_MATERIAL: u64 = 128 * 1024;
+const MAX_PASSWORD_BYTES: usize = 1024;
 
 #[derive(Clone, Default)]
 pub struct MqttDeploymentProfiles {
@@ -74,7 +75,7 @@ impl MqttDeploymentProfiles {
             );
             if let Some(ca) = &mut profile.ca_pem {
                 *ca = directory.join(&*ca);
-                read_material(ca).context("读取 MQTT Broker CA")?;
+                export::read_ca(ca).context("读取 MQTT Broker CA")?;
             }
             profile.server.resolve(directory)?;
             profile
@@ -86,8 +87,7 @@ impl MqttDeploymentProfiles {
                 ensure!(
                     credential.username != profile.server.username
                         && usernames.insert((
-                            profile.host.to_ascii_lowercase(),
-                            profile.port,
+                            broker_endpoint(&profile.host, profile.port),
                             credential.username.clone(),
                         )),
                     "MQTT 独立认证账号在同一个 Broker 上必须唯一"
@@ -102,19 +102,12 @@ impl MqttDeploymentProfiles {
             });
         }
         for profile in profiles.values() {
-            let account = (
-                profile.host.to_ascii_lowercase(),
-                profile.port,
-                profile.server.username.as_str(),
-            );
+            let endpoint = broker_endpoint(&profile.host, profile.port);
             ensure!(
-                !usernames.contains(&(
-                    profile.host.to_ascii_lowercase(),
-                    profile.port,
-                    profile.server.username.clone(),
-                )),
+                !usernames.contains(&(endpoint.clone(), profile.server.username.clone())),
                 "MQTT 独立认证账号与服务端账号重复"
             );
+            let account = (endpoint, profile.server.username.as_str());
             let (owner, shared, multiple_owners) =
                 servers
                     .entry(account)
@@ -205,18 +198,29 @@ impl Credential {
     }
 
     fn password(&self) -> Result<Zeroizing<String>> {
-        let bytes = read_material(&self.password_file).context("读取 MQTT Broker 密码文件")?;
+        let bytes = read_material(&self.password_file, MAX_PASSWORD_BYTES + 2)
+            .context("读取 MQTT Broker 密码文件")?;
         let value = std::str::from_utf8(&bytes).context("MQTT 密码需使用 UTF-8")?;
         let value = value
             .strip_suffix("\r\n")
             .or_else(|| value.strip_suffix('\n'))
             .unwrap_or(value);
         ensure!(
-            (20..=1024).contains(&value.len()) && !value.chars().any(char::is_control),
+            (20..=MAX_PASSWORD_BYTES).contains(&value.len())
+                && !value.chars().any(char::is_control),
             "MQTT Broker 密码须为 20 至 1024 字节并且不含控制字符"
         );
         Ok(Zeroizing::new(value.to_owned()))
     }
+}
+
+fn broker_endpoint(host: &str, port: u16) -> (String, u16) {
+    let host = host.trim_end_matches('.');
+    let host = host.parse::<IpAddr>().map_or_else(
+        |_| host.to_ascii_lowercase(),
+        |ip| ip.to_canonical().to_string(),
+    );
+    (host, port)
 }
 
 fn valid_segment(value: &str) -> bool {
@@ -230,14 +234,16 @@ fn client_id(role: char, namespace: &str, device: &str) -> String {
     format!("{role}-{namespace}-{device}")
 }
 
-fn read_material(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
+fn read_material(path: &Path, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
     ensure!(path.is_file(), "MQTT 材料必须是普通文件");
     let file = File::open(path)?;
-    ensure!(file.metadata()?.is_file(), "MQTT 材料必须是普通文件");
-    let mut bytes = Zeroizing::new(Vec::new());
-    file.take(MAX_MATERIAL + 1).read_to_end(&mut bytes)?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "MQTT 材料必须是普通文件");
+    ensure!(metadata.len() <= limit as u64, "MQTT 材料超过大小上限");
+    let mut bytes = Zeroizing::new(Vec::with_capacity(limit + 1));
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     ensure!(
-        !bytes.is_empty() && bytes.len() as u64 <= MAX_MATERIAL,
+        !bytes.is_empty() && bytes.len() <= limit,
         "MQTT 材料为空或超过大小上限"
     );
     Ok(bytes)

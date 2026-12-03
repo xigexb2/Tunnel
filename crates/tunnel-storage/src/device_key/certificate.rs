@@ -10,6 +10,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use sqlx::Row;
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -20,6 +21,8 @@ CREATE TABLE IF NOT EXISTS client_certificate_bundles (
     FOREIGN KEY(fingerprint) REFERENCES certificates(fingerprint)
 );
 "#;
+
+static CERTIFICATE_ISSUE_GATE: Semaphore = Semaphore::const_new(8);
 
 pub struct ClientCertificateBundle {
     pub chain: String,
@@ -41,7 +44,10 @@ impl PreparedCertificate {
     ) -> Result<Self> {
         let issuer = Arc::clone(issuer);
         let subject = device.to_owned();
+        let permit = CERTIFICATE_ISSUE_GATE.try_acquire()?;
         let (private_key, issued, public_key_digest) = tokio::task::spawn_blocking(move || {
+            // 请求取消后签发任务仍会完成，并继续占用并发许可。
+            let _permit = permit;
             let (private_key, csr) = pki::make_csr(None)?;
             let private_key = Zeroizing::new(private_key);
             let request = pki::DeviceCsr::parse(&csr)?;

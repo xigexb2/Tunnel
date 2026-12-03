@@ -4,7 +4,13 @@ use super::{Negotiated, dispatch};
 use crate::{ServerHooks, WorkOrigin, WorkTransport, bind, control::control, device_stream};
 use anyhow::{Context, Result, bail, ensure};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
-use tokio::{io::AsyncReadExt, task::JoinSet, time::timeout};
+use tokio::{
+    io::AsyncReadExt,
+    sync::Semaphore,
+    task::JoinSet,
+    time::{sleep, timeout},
+};
+use tunnel_pki as pki;
 use tunnel_protocol::{Request, binary::envelope::Protocol, snapshot::WorkBinding};
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage::{self as store, Client};
@@ -16,35 +22,46 @@ const MQTT_SOURCE: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
 
 #[derive(Clone)]
-struct Peer {
+pub(crate) struct Peer {
     device: Client,
     fingerprint: Arc<str>,
     device_use: DeviceUse,
     expires: i64,
+    renewals: Arc<Semaphore>,
+}
+
+pub(crate) async fn authorize(
+    state: &State,
+    fingerprint: String,
+    device_id: &str,
+    server_expires: i64,
+) -> Result<Peer> {
+    let (device, expires) = store::authorize_control(&state.db, &fingerprint)
+        .await
+        .context("核对 MQTT 对端证书登记")?;
+    ensure!(device.id == device_id, "MQTT 主题与设备证书身份不匹配");
+    ensure!(device.mqtt_access.is_some(), "客户端未登记 MQTT 接入");
+    let device_use = device_stream::register_use(state, &device.id, &fingerprint)
+        .await
+        .context("确认 MQTT 客户端接入权限")?;
+    let expires = expires.min(server_expires);
+    ensure!(pki::now() < expires, "MQTT 隧道证书已过期");
+    Ok(Peer {
+        device,
+        fingerprint: Arc::from(fingerprint),
+        device_use,
+        expires,
+        renewals: Arc::new(Semaphore::new(1)),
+    })
 }
 
 pub(crate) async fn serve(
     state: Arc<State>,
     stream: Box<dyn Io>,
-    fingerprint: String,
-    device_id: &str,
-    server_expires: i64,
+    peer: Peer,
     hooks: ServerHooks,
     mut cancel: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<()> {
-    let (device, expires) = store::authorize_control(&state.db, &fingerprint)
-        .await
-        .context("核对 MQTT 对端证书登记")?;
-    ensure!(device.id == device_id, "MQTT 主题与设备证书身份不匹配");
-    let device_use = device_stream::certificate_use(&state, &fingerprint, true)
-        .await
-        .context("确认 MQTT 客户端接入权限")?;
-    let peer = Peer {
-        device,
-        fingerprint: Arc::from(fingerprint),
-        device_use,
-        expires: expires.min(server_expires),
-    };
     let mut server = BridgeServer::new(Box::new(device_stream::DeviceStream::new(
         stream,
         peer.device_use.clone(),
@@ -54,17 +71,35 @@ pub(crate) async fn serve(
     let state_ref = &state;
     let hooks_ref = &hooks;
     let peer_ref = &peer;
+    let lifetime = Duration::from_secs(peer.expires.saturating_sub(pki::now()).max(0) as u64);
+    let expires = sleep(lifetime);
+    tokio::pin!(expires);
     let result = async {
-        let first = timeout(OPEN_TIMEOUT, server.accept()).await.context("等待 MQTT 首条控制流超时")??.context("MQTT 控制流尚未打开")?;
+        let first = tokio::select! {
+            biased;
+            _ = &mut cancel => return Ok(()),
+            _ = &mut expires => return Ok(()),
+            _ = peer_ref.device_use.cancelled() => return Ok(()),
+            result = timeout(OPEN_TIMEOUT, server.accept()) => {
+                result.context("等待 MQTT 首条控制流超时")??.context("MQTT 控制流尚未打开")?
+            }
+        };
         let (state, hooks, peer) = (state_ref.clone(), hooks_ref.clone(), peer_ref.clone());
         primary.spawn(async move { serve_control(state, first, peer, hooks).await });
         loop {
             tokio::select! {
+                biased;
                 _ = &mut cancel => break,
+                _ = &mut expires => break,
                 _ = peer_ref.device_use.cancelled() => break,
                 Some(result) = primary.join_next() => {
                     result??;
                     break;
+                }
+                Some(result) = jobs.join_next() => {
+                    if let Err(error) = result {
+                        tracing::debug!(%error, "MQTT 业务子流任务已结束");
+                    }
                 }
                 result = server.accept() => {
                     let Some(stream) = result? else { break; };
@@ -77,11 +112,6 @@ pub(crate) async fn serve(
                             tracing::debug!(%error, "MQTT 业务子流已结束");
                         }
                     });
-                }
-                Some(result) = jobs.join_next() => {
-                    if let Err(error) = result {
-                        tracing::debug!(%error, "MQTT 业务子流任务已结束");
-                    }
                 }
             }
         }
@@ -202,6 +232,11 @@ async fn serve_substream(
             .await
         }
         BridgeStreamKind::Renew => {
+            // 同一设备会话只允许一条续签申请占用签名及数据库资源。
+            let _renewal = peer
+                .renewals
+                .try_acquire()
+                .context("当前已存在 MQTT 续签请求")?;
             let (negotiated, request) = control_request(stream, false).await?;
             let access_token = negotiated
                 .access_token
@@ -213,6 +248,10 @@ async fn serve_substream(
                 Request::RenewIdentity { operation_id, csr } => (Some(operation_id), csr),
                 _ => bail!("MQTT 换证流只接受证书签发请求"),
             };
+            ensure!(
+                pki::now() < peer.expires && !peer.device_use.is_revoked(),
+                "MQTT 续签会话授权已失效"
+            );
             let result = state
                 .db
                 .issue_device_rotation(

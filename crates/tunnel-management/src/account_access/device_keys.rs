@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::{
     Extension, Json,
     extract::{Path, State as AppState},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -14,11 +14,16 @@ use tunnel_session::State;
 use tunnel_storage::{ClientMqttBinding, DeviceKeyCipher, MqttAuthentication, MqttCredentialInUse};
 use uuid::Uuid;
 
+use super::device_certificate::issue_failure;
 use crate::{
     Api, ApiError, MqttProfiles,
     accounts::{auth, session_account},
-    failure, write_guard,
+    failure,
+    role_permissions::{self, RolePermissions},
+    write_guard,
 };
+
+pub(crate) const CREATE_PATH: &str = "/api/v1/clients";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,11 +46,14 @@ enum ClientAccessInput {
 pub(crate) async fn create(
     AppState(state): AppState<Arc<State>>,
     Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
+    Extension(permissions): Extension<RolePermissions>,
     profiles: Option<Extension<MqttProfiles>>,
     headers: HeaderMap,
     Json(input): Json<ClientInput>,
 ) -> Api {
     write_guard(&headers)?;
+    let _guard = state.mapping_gate.read().await;
+    role_permissions::authorize(&permissions, &state, &headers, CREATE_PATH, &Method::POST).await?;
     let owner = auth(&state, &headers, Permission::Configure).await?;
     let access = match input.access {
         Some(ClientAccessInput::Mqtt {
@@ -84,7 +92,7 @@ pub(crate) async fn create(
             if error.is::<MqttCredentialInUse>() {
                 ApiError(StatusCode::CONFLICT, "此客户端 MQTT 凭据已被使用")
             } else {
-                failure(error)
+                issue_failure(error)
             }
         })?;
     Ok(Json(json!({"id": id})))
