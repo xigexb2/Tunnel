@@ -14,7 +14,7 @@
 | `root_ca_pem_path`, `root_ca_key_path` | The initial root CA paths default to `cert/root.pem` and `cert/root.key`. Set `ROOT_CA_PEM_PATH` or `ROOT_CA_KEY_PATH` in the environment. |
 | `managed_pki_seed` | Directory containing `root.pem`, `issuer.pem`, and `issuer.key` for first-time setup. |
 | `admin_password_file` | Initial administrator password file. The server reads it when it initializes the administrator account. |
-| `admin` | HTTP listener for the console and management API. Defaults to `0.0.0.0:9650`. Enable `admin_secure_cookie` behind an HTTPS reverse proxy. Nginx can serve HTTP/3 on public `443/UDP` or `9650/UDP`. |
+| `admin` | HTTP listener for the console and management API. Defaults to `0.0.0.0:9650`. Enable `admin_secure_cookie` behind an HTTPS reverse proxy. |
 | `admin_trusted_proxies` | Trusted reverse proxy IPs or CIDRs for the management API. Defaults to an empty list. Repeat `--admin-trusted-proxies` or set the comma-separated `TUNNEL_ADMIN_TRUSTED_PROXIES` environment variable. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |

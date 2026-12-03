@@ -29,12 +29,10 @@ security_opt:
 
 | Tunnel 监听 | 用途 |
 | --- | --- |
-| `9650/TCP` | 管理台、管理 API 和客户端 HTTPS 领证的 Nginx HTTP 上游。公网 `9650/UDP` 可用于 Nginx HTTP/3。 |
+| `9650/TCP` | 管理台、管理 API 和客户端 HTTPS 领证的 Nginx HTTP 上游。 |
 | `9651/TCP` | 双向 TLS 控制连接，校验设备证书和通信口令。 |
 | `9652/TCP`、`9652/UDP` | 工作中继。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。工作连接需要设备证书、通信口令和工作票据。 |
 | `9653/TCP`、`9653/UDP` | 访问者入口。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。业务连接按设备证书、通信口令和映射授权校验。 |
-
-公网 `443/UDP` 不可用时，可用 `9650:443/udp` 将公网 `9650/UDP` 映射到 Nginx 容器的 QUIC 监听，并发布 `Alt-Svc: h3=":9650"`。HTTPS 的 TCP 入口仍为 `443/TCP`，领证源地址填写 `https://tunnel.example.com`。支持 HTTP/3 的客户端通过 Alt-Svc 获知对外 UDP 端口，Nginx 继续将请求代理到 Tunnel 的 `9650/TCP`。
 
 Nginx 将 `/_xigexb/device-key` 领证请求转发到 `9650/TCP`。初次领证使用管理台签发的客户端密钥和客户端生成的 CSR。XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到 `9652` 上的工作中继。探测默认公布网关域名解析到的同地址族 IP 和访问者端口。如果外部 UDP 映射使用不同地址或端口，在 `p2p_advertise` 填写客户端可达的外部地址。
 

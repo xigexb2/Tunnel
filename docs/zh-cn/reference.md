@@ -14,7 +14,7 @@
 | `root_ca_pem_path`、`root_ca_key_path` | 首次启动默认读取 `cert/root.pem` 和 `cert/root.key`，支持环境变量 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH`。 |
 | `managed_pki_seed` | 首次安装用的 `root.pem`、`issuer.pem` 和 `issuer.key` 所在目录。 |
 | `admin_password_file` | 初始管理员密码文件。服务端只在初始化管理员时读取。 |
-| `admin` | 管理台与管理 API 的 HTTP 监听。默认 `0.0.0.0:9650`。经 HTTPS 反代时启用 `admin_secure_cookie`。Nginx 可通过公网 `443/UDP` 或 `9650/UDP` 提供 HTTP/3。 |
+| `admin` | 管理台与管理 API 的 HTTP 监听。默认 `0.0.0.0:9650`。经 HTTPS 反代时启用 `admin_secure_cookie`。 |
 | `admin_trusted_proxies` | 管理 API 信任的反向代理 IP 或 CIDR 列表，默认为空。也可重复使用 `--admin-trusted-proxies`，或在 `TUNNEL_ADMIN_TRUSTED_PROXIES` 中用逗号分隔。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
