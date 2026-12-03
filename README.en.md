@@ -22,13 +22,15 @@ xigexb-tunnel connects private services such as SSH and web applications to a re
 
 ## How it works
 
-Run `server` on a reachable host and `client` on a host that can reach the private service. Once the device connects, choose the provider, target, and entry point in the console. Public mappings use a gateway port or domain. Private mappings provide a local entry point on an authorized visitor device.
+Run `server` on a reachable host and `client` on hosts that provide or access private services. Enroll each client once. A client can provide a service for one mapping and access a service through another. Native tunnels use gateway TCP or UDP ports. Route tunnels use gateway domains and paths. Visitor tunnels open a local listener on each authorized client.
 
 ## Quick start
 
-1. Deploy the server with a prebuilt binary or Docker image. Prepare the gateway hostname, CA material, and initial administrator password. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
-2. Sign in to the console, enroll a client, and connect it to the gateway. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
-3. Create a mapping and reach the private service through the configured entry point. [Examples](https://tunnel-projects.xigexb.top/en/docs/examples.html)
+These steps follow the current source. For a public release, use the documentation and configuration at the same tag as the release archives. [Public releases](https://github.com/xigexb2/Tunnel/releases)
+
+1. Build matching server, client, and console assets. Prepare the gateway hostname, CA material, and initial administrator password. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
+2. Sign in to the console, enroll a client under **Clients → List** (客户端 → 列表), and connect it to the gateway. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
+3. Create a mapping under **Resources → Mappings** (资源 → 穿透映射) and reach the private service through the configured entry point. [Examples](https://tunnel-projects.xigexb.top/en/docs/examples.html)
 
 ## Use cases
 

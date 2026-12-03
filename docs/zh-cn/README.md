@@ -2,6 +2,8 @@
 
 **简体中文** · [English](../en/README.md)
 
+本文档跟随当前源码。下载公开版本时，使用同一标签的制品、示例和配置。 [公开发行列表](https://github.com/xigexb2/Tunnel/releases)
+
 1. [概述](overview.md)
 2. [概念](concepts.md)
 3. [安装与上手](setup.md)

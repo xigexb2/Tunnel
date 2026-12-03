@@ -4,11 +4,11 @@
 
 ## Why can't I reach the console remotely?
 
-The console defaults to `127.0.0.1:8443` on the server. Open it locally for native use. The Compose example binds port `9650` and uses `proxy-ip:9650` as the Nginx upstream, with `admin_secure_cookie: true`. [Nginx example](../../deploy/nginx-console.conf)
+The server binary defaults to `127.0.0.1:8443`, which is reachable only from the server itself. The native template sets `admin` to `0.0.0.0:8443`. The Compose template uses `0.0.0.0:9650` and enables `admin_secure_cookie`. For remote access, use an HTTPS reverse proxy and verify that its upstream port matches `admin`. [Nginx example](../../deploy/nginx-console.conf)
 
 ## What should I check when a device won't connect?
 
-Check the `endpoint` address and port, the hostname or IP in the gateway certificate, the CA configured in `root`, the device identity, and the transport token. On a provider, also check `relay_endpoint`. Run `client --config client.yml verify` to check the local configuration and identity. [Configuration reference](reference.md)
+Check that the hostname or IP in `endpoint` matches the gateway certificate and that the port is reachable. Check the public root CA in `root` and the enrollment key in `client_key_file`. If you configured a separate `client_key_endpoint`, check its address and port as well. For a provider, check `relay_endpoint`. After enrollment, run `client --config client.yml verify` to check the local identity and relay configuration offline. For a running client, use `client --config client.yml status` to check the control connection. [Configuration reference](reference.md)
 
 ## Why can't I reach a mapping when the device is online?
 
@@ -16,4 +16,4 @@ Test the target from the provider host, then check that the mapping is enabled a
 
 ## What should I keep when restarting or upgrading?
 
-Keep the existing database and server `data/` directory. For Compose, the server data and logs use bind mounts from the deployment directory. On the client, keep `device/` and the transport token. [Deployment guide](../../deploy/README.en.md)
+For restarts or upgrades of a current installation, keep the server database and its matching `data/` directory. On the client, keep the directory configured in `identity`, the key configured in `client_key_file`, and the public root CA. If you are running the original `v0.0.1` release, start the current version with a fresh database and data directory, then enroll your clients again. [Deployment guide](../../deploy/README.en.md)

@@ -20,9 +20,11 @@
 | `control` | 设备控制入口，默认 `127.0.0.1:8990`。 |
 | `relay` | 提供端 WSS 工作中继入口，默认 `127.0.0.1:8991`。 |
 | `device_key_listen` | 客户端使用设备 key 请求证书的独立 TLS 入口。 |
+| `p2p_probe`、`p2p_advertise` | XTCP 的 UDP 探测监听地址和公布给客户端的地址。使用 `0.0.0.0` 或 `[::]` 监听时，必须配置客户端可达且与监听地址同 IP 族的 `p2p_advertise`。 |
 | `http_proxy`、`https_proxy`、`https_terminate`、`tcpmux_proxy` | 按需启用 HTTP 域名路由、HTTPS 透传、HTTPS 终止、HTTP CONNECT 监听。 |
+| `https_http3` | 使用 QUIC 终止 HTTP/3 的 UDP 监听地址，可以与 TCP 的 `https_terminate` 使用同一端口号。须配置 `https_identity_pem`，也可分别配置 `https_identity_chain_pem` 与 `https_identity_key_pem`。 |
 | `acme_lego` | DNS-01 签发使用的 lego 可执行文件，也可通过 `TUNNEL_ACME_LEGO` 设置。服务端镜像内置 lego。 |
-| `acme_staging` | 切换至 Let's Encrypt 测试环境，默认 `false`。请在使用独立数据库和数据目录的测试实例启用，签发的测试证书不受公共浏览器信任。 |
+| `acme_staging` | 切换至 Let's Encrypt 测试环境，默认 `false`，需同时设置 `acme_lego` 或 `TUNNEL_ACME_LEGO`。请在使用独立数据库和数据目录的测试实例启用，签发的测试证书不受公共浏览器信任。 |
 | `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。 |
 | `web` | 管理台静态资源目录，默认 `web/console/dist`。 |
 
@@ -34,7 +36,7 @@
 
 直连管理接口时，服务端使用 TCP 对端地址。经 Nginx 访问时，在 `admin_trusted_proxies` 填入 Tunnel 实际收到的反代连接源 IP。Nginx 作为公网入口时，用其观测到的客户端 IP 覆盖 `X-Forwarded-For`。多级反代从公网入口开始建立转发链，后续反代依次追加其对端地址。服务端从右向左跳过已配置的代理地址，采用第一个非代理地址。
 
-同一客户端 IP 第 11 次连续密码验证失败时，管理入口将该 IP 封禁 30 天。封禁记录保存在本地数据目录，服务重启后继续生效，最多保留 10,000 个有效封禁，容量满时淘汰最早的记录。命中封禁的请求在管理台页面、静态资源和管理 API 路由前被拦截，已建立的实时事件流在下一次采样时结束。直连返回空的 HTTP 444 并关闭 HTTP/1.x 连接。Nginx 部署示例收到上游 444 时直接断开客户端连接。
+按默认策略，同一客户端 IP 第 11 次连续密码验证失败时会被封禁 30 天，系统最多保留 10,000 条有效封禁。这些值可在「安全 → 安全管理」中调整。封禁记录保存在本地数据目录，服务重启后继续生效，容量满时淘汰最早的记录。命中封禁的请求在管理台页面、静态资源和管理 API 路由前被拦截，已建立的实时事件流在下一次采样时结束。直连返回空的 HTTP 444 并关闭 HTTP/1.x 连接。Nginx 部署示例收到上游 444 时直接断开客户端连接。
 
 ## 客户端配置
 
@@ -44,7 +46,7 @@
 | --- | --- |
 | `endpoint` | 设备控制入口，例如 `wss://tunnel.example.com:8990`。 |
 | `root` | 与服务端匹配的公开根 CA 证书文件。 |
-| `identity` | 本设备身份目录。 |
+| `identity` | 本设备身份目录。默认使用配置文件同级的 `identity/`，Compose 模板显式使用 `device/`。 |
 | `client_key_file` | 保存管理台生成的客户端 key。新签发的 key 为 64 个小写十六进制字符。 |
 | `client_key_endpoint` | 可选的客户端证书签发地址，使用 `wss://`，默认复用 `endpoint`。 |
 | `relay_endpoint` / `relay_endpoints` | 提供端使用的一个或多个工作中继入口。 |
@@ -61,7 +63,7 @@
 | `server run --config server.yml` | 启动网关、管理台和已配置的入口。 |
 | `server init-pki --offline-root offline-root --pki pki` | 使用离线根 CA 签发在线中间 CA。 |
 | `server inspect-database` / `server backup-sqlite` | 查看数据库版本与迁移状态，或在停机窗口生成 SQLite 快照。 |
-| `client --config client.yml verify` | 离线验证正式设备身份和中继配置。 |
+| `client --config client.yml verify` | 离线检查登记密钥、公开根 CA 和中继配置。本机已领证时，也检查正式设备身份并输出其到期时间。 |
 | `client --config client.yml run` | 连接网关并运行已授权的映射。 |
 | `client --config client.yml status` / `reload` / `stop` | 查询、重载或停止对应身份目录的本机实例。 |
 
@@ -71,7 +73,7 @@
 
 管理接口统一使用 `/api/v1` 前缀。`GET /api/v1/openapi.json` 提供 OpenAPI 定义，`server export-openapi` 可离线导出同一契约。浏览器登录会话 Cookie 的默认有效期为 24 小时，自动化可使用项目服务账号的 `Authorization: Bearer <token>`。浏览器的写请求须携带 `X-Xigexb-Request: 1`，可通过 `X-Xigexb-Project` 选择项目。
 
-提交控制台账号密码时，浏览器使用一次性加密挑战生成密文。公网或局域网部署须通过 HTTPS 访问控制台，服务端本机可使用回环地址。服务端使用独立随机盐和 Argon2id 保存密码哈希。连续五次密码验证失败后，登录需要输入验证码。
+提交控制台账号密码时，浏览器使用一次性加密挑战生成密文。公网或局域网部署须通过 HTTPS 访问控制台，服务端本机可使用回环地址。服务端使用独立随机盐和 Argon2id 保存密码哈希。默认连续五次密码验证失败后，登录需要输入验证码。
 
 系统管理员可在「安全 → 安全管理」调整密码强度规则、登录失败与验证码阈值、封禁时长及容量，查看或清除失败记录，并添加、调整或解除 IP 封禁。密码强度规则在设置新密码时应用。
 

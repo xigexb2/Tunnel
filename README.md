@@ -22,13 +22,15 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 
 ## 工作方式
 
-在可达的主机运行 `server`，在能访问内网服务的主机运行 `client`。设备连接后，在管理台指定提供端、目标地址和访问入口。公网映射使用网关的端口或域名，私有映射由授权访问端在本机提供入口。
+在可达的主机运行 `server`，在提供或访问内网服务的主机运行 `client`。客户端统一注册，同一客户端可在不同映射中提供服务或发起访问。原生穿透使用网关的 TCP / UDP 端口，路由穿透使用网关的域名和路径，访问者穿透为逐台授权的设备提供本机入口。
 
 ## 快速开始
 
-1. 使用已有二进制或 Docker 镜像部署服务端，准备网关域名、CA 材料和初始管理员密码。 [部署指南](deploy/README.md) · [从源码编译](docs/zh-cn/build.md)
-2. 登录管理台，注册客户端设备并连接网关。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
-3. 创建映射，通过配置的入口访问内网服务。 [使用示例](https://tunnel-projects.xigexb.top/docs/examples.html)
+以下步骤对应当前源码。使用公开发行包时，请按对应标签的文档和配置部署。 [公开发行列表](https://github.com/xigexb2/Tunnel/releases)
+
+1. 从源码构建同一版本的服务端、客户端和管理台，准备网关域名、CA 材料和初始管理员密码。 [部署指南](deploy/README.md) · [从源码编译](docs/zh-cn/build.md)
+2. 登录管理台，在「客户端 → 列表」添加客户端并连接网关。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
+3. 在「资源 → 穿透映射」创建映射，通过配置的入口访问内网服务。 [使用示例](https://tunnel-projects.xigexb.top/docs/examples.html)
 
 ## 使用场景
 
