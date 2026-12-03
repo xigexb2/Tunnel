@@ -46,7 +46,7 @@ impl<'a> IdentityStore<'a> {
     }
 
     pub(super) fn current(dir: &Path) -> Result<Option<StoredIdentity>> {
-        read_json(&dir.join(CURRENT)).context("读取已提交设备身份")
+        read_json(&dir.join(CURRENT), false).context("读取已提交设备身份")
     }
 
     pub(super) fn pending(
@@ -56,7 +56,7 @@ impl<'a> IdentityStore<'a> {
         device_key_fingerprint: Option<&str>,
     ) -> Result<Pending> {
         let previous = old.map(|identity| pki::fingerprint(identity.chain.as_bytes()));
-        if let Some(saved) = read_json::<Pending>(&self.dir.join(PENDING))?
+        if let Some(saved) = read_json::<Pending>(&self.dir.join(PENDING), false)?
             && !old.is_some_and(|identity| identity.key == saved.key)
             && saved.previous == previous
             && saved.operation_id.is_none_or(|id| Some(id) == operation_id)
@@ -105,14 +105,25 @@ impl<'a> IdentityStore<'a> {
     }
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub(super) fn read_json<T: DeserializeOwned>(path: &Path, private: bool) -> Result<Option<T>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => ensure!(metadata.is_file(), "设备身份必须为普通文件"),
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     }
     let file = File::open(path)?;
-    ensure!(file.metadata()?.is_file(), "设备身份必须为普通文件");
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "设备身份必须为普通文件");
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            metadata.permissions().mode() & 0o077 == 0,
+            "客户端证书包包含私钥，仅允许文件所有者访问"
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = private;
     let mut bytes = Vec::new();
     file.take(MAX_DOCUMENT + 1).read_to_end(&mut bytes)?;
     ensure!(

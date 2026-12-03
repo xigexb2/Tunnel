@@ -6,7 +6,7 @@ use super::{
 };
 use anyhow::{Context, Result};
 use std::{fs, path::PathBuf, sync::Arc};
-use tunnel_pki::{TrustStage, TrustStageResult};
+use tunnel_pki::{RootCaFiles, TrustStage, TrustStageResult};
 use tunnel_storage::{
     Database,
     material_rotation::{MANAGED_CA_RELOAD_REQUIRED, Operation, Progress},
@@ -36,6 +36,7 @@ impl TrustRotation {
         host: String,
         issuer: &str,
         roots: &str,
+        rotation_root: Option<RootCaFiles>,
     ) -> Result<Self> {
         let active = Arc::new(tunnel_pki::describe_trust(&current)?);
         let runtime_roots = tunnel_pki::certificates(roots)?
@@ -47,9 +48,9 @@ impl TrustRotation {
             "签发材料在加载期间发生变化"
         );
         let generation = active.generation();
-        let mut successor = Successor::load();
-        let signer_rejected = if let Some(Successor::AuthorizedSigner(directory)) = &successor
-            && let Err(error) = Successor::check_signer_root(directory, &active.signing_root)
+        let mut successor = Successor::load(rotation_root);
+        let signer_rejected = if let Some(Successor::AuthorizedSigner(root)) = &successor
+            && let Err(error) = root.check_signing_root(&active.signing_root)
         {
             tracing::warn!(%error, "授权签名来源未通过根证书校验");
             successor = None;
@@ -146,6 +147,7 @@ impl TrustRotation {
         let active = self.active.clone();
         let host = self.host.clone();
         let expected = self.generation.clone();
+        let automatic = operation.source == "automatic";
         let staged_path = output.clone();
         let prepared = tokio::task::spawn_blocking(move || -> Result<_> {
             anyhow::ensure!(
@@ -158,7 +160,7 @@ impl TrustRotation {
                 if let Some(source) = &successor
                     && matches!(stage, TrustStage::Activate)
                 {
-                    source.verify_stage(&current, &output, &active)
+                    source.verify_stage(&current, &output, &active, automatic)
                 } else {
                     tunnel_pki::describe_trust(&output)
                 }
@@ -167,7 +169,7 @@ impl TrustRotation {
             } else {
                 successor
                     .context("本阶段须配置后继中间 CA 来源")?
-                    .prepare(&current, &output, &host, stage, &active)
+                    .prepare(&current, &output, &host, stage, &active, automatic)
             }
         })
         .await?;
@@ -184,7 +186,7 @@ impl TrustRotation {
             }
         };
         let generation = summary.generation();
-        if operation.source == "automatic"
+        if automatic
             && !self
                 .schedule
                 .as_ref()

@@ -159,7 +159,9 @@ pub(super) async fn provide(
             },
         )
         .await?;
-        let exchange = probe::exchange(&mut control, &config.root, identity, None, Audience::Provider).await?;
+        let exchange =
+            probe::exchange(&mut control, &identity.trust, identity, None, Audience::Provider)
+                .await?;
         ensure!(exchange.id == id, "直连访问标识不匹配");
         let raw = exchange.udp.into_std()?;
         let endpoint = Endpoint::new(

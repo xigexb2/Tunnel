@@ -111,7 +111,7 @@ async fn run(
         let result = async {
             let direct = p2p::prewarm(
                 &route.endpoint,
-                (&identity, &config.root),
+                (&identity, &identity.trust),
                 &route.path,
                 route.grant,
                 Duration::from_millis(u64::from(policy.direct_timeout_ms)),

@@ -146,6 +146,7 @@ pub(super) async fn run(
         notification_cipher,
         device_key_cipher,
         managed,
+        rotation_root,
     } = bootstrap.load(&db, &data).await?;
     let notification_worker = notification_cipher
         .clone()
@@ -160,6 +161,7 @@ pub(super) async fn run(
         notification_cipher.clone(),
         managed,
         token.status(),
+        rotation_root,
     )?;
     let rotation =
         admin::GatewayRotation::load(gateway_dir, host.clone(), root, issuer.clone()).await?;

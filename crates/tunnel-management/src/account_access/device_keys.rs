@@ -1,4 +1,4 @@
-//! 注册客户端及按管理会话读取完整客户端 key。
+//! 添加客户端并签发证书，按管理会话读取客户端密钥。
 
 use std::sync::Arc;
 
@@ -36,7 +36,7 @@ pub(crate) async fn create(
     let owner = auth(&state, &headers, Permission::Configure).await?;
     let (id, _) = state
         .db
-        .create_client(&cipher, &owner.username, &input.label)
+        .create_client_with_certificate(&cipher, &state.issuer, &owner.username, &input.label)
         .await
         .map_err(failure)?;
     Ok(Json(json!({"id": id})))
@@ -52,7 +52,7 @@ pub(crate) async fn reveal(
     if headers.contains_key(header::AUTHORIZATION) {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
-            "查看客户端 key 需要管理会话",
+            "查看客户端密钥需要登录管理后台",
         ));
     }
     let actor = session_account(&state, &headers).await?;

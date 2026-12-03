@@ -1,31 +1,39 @@
-//! 后继中间 CA 由离线预签目录或部署显式授权的根签名目录提供。
+//! 轮换时从配置的根 CA 签发新的 Tunnel CA，或读取已生成的证书。
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::{
     env, fs,
     path::{Path, PathBuf},
 };
-use tunnel_pki::{self as pki, Issuer, TrustStage, TrustStageResult};
+use tunnel_pki::{self as pki, Issuer, RootCaFiles, TrustStage, TrustStageResult};
 
 #[derive(Clone)]
 pub(in crate::gateway_rotation::material) enum Successor {
     Prepared(PathBuf),
-    AuthorizedSigner(PathBuf),
+    AuthorizedSigner(RootCaFiles),
+    DeploymentRoot(RootCaFiles),
 }
 
 impl Successor {
-    pub(super) fn load() -> Option<Self> {
+    pub(super) fn load(rotation_root: Option<RootCaFiles>) -> Option<Self> {
         if let Some(directory) = env::var_os("TUNNEL_PKI_SUCCESSOR_DIR") {
             return Some(Self::Prepared(directory.into()));
         }
         env::var_os("TUNNEL_PKI_ROTATION_SIGNER_DIR")
-            .map(|directory| Self::AuthorizedSigner(directory.into()))
+            .map(|directory| {
+                let directory = PathBuf::from(directory);
+                Self::AuthorizedSigner(RootCaFiles::new(
+                    directory.join("root.pem"),
+                    directory.join("root.key"),
+                ))
+            })
+            .or_else(|| rotation_root.map(Self::DeploymentRoot))
     }
 
     pub(in crate::gateway_rotation::material) fn source(&self) -> &'static str {
         match self {
             Self::Prepared(_) => "prepared",
-            Self::AuthorizedSigner(_) => "authorized_signer",
+            Self::AuthorizedSigner(_) | Self::DeploymentRoot(_) => "authorized_signer",
         }
     }
 
@@ -37,7 +45,7 @@ impl Successor {
         match self {
             Self::Prepared(directory) => pki::describe_trust(directory)
                 .is_ok_and(|candidate| candidate.signing_root == active.signing_root),
-            Self::AuthorizedSigner(_) => true,
+            Self::AuthorizedSigner(_) | Self::DeploymentRoot(_) => true,
         }
     }
 
@@ -46,9 +54,10 @@ impl Successor {
         current: &Path,
         output: &Path,
         active: &TrustStageResult,
+        automatic: bool,
     ) -> Result<TrustStageResult> {
         let result = pki::describe_trust(output)?;
-        self.verify_activation(current, output, active, &result)?;
+        self.verify_activation(current, output, active, &result, automatic)?;
         Ok(result)
     }
 
@@ -58,10 +67,10 @@ impl Successor {
         output: &Path,
         active: &TrustStageResult,
         result: &TrustStageResult,
+        automatic: bool,
     ) -> Result<()> {
-        if matches!(self, Self::AuthorizedSigner(_)) {
-            let expiry = Issuer::load(current)?.expires_at();
-            Self::check_candidate(output, result, active, expiry)?;
+        if matches!(self, Self::AuthorizedSigner(_) | Self::DeploymentRoot(_)) {
+            self.check_candidate(output, result, active, current, automatic)?;
             ensure!(
                 result.trusted_roots == active.trusted_roots,
                 "后继中间 CA 改变了既有根信任"
@@ -85,35 +94,33 @@ impl Successor {
         host: &str,
         stage: TrustStage,
         active: &TrustStageResult,
+        automatic: bool,
     ) -> Result<TrustStageResult> {
         match self {
             Self::Prepared(directory) => {
                 if matches!(stage, TrustStage::Activate) {
                     let candidate = pki::describe_trust(directory)?;
-                    self.verify_activation(current, directory, active, &candidate)?;
+                    self.verify_activation(current, directory, active, &candidate, automatic)?;
                 }
                 let prepared =
                     pki::prepare_trust_stage(current, Some(directory), output, host, stage)?;
                 if matches!(stage, TrustStage::Activate) {
-                    self.verify_activation(current, output, active, &prepared)?;
+                    self.verify_activation(current, output, active, &prepared, automatic)?;
                 }
                 Ok(prepared)
             }
-            Self::AuthorizedSigner(directory) => {
+            Self::AuthorizedSigner(root) | Self::DeploymentRoot(root) => {
                 ensure!(
                     matches!(stage, TrustStage::Activate),
                     "授权签名目录仅用于启用同根后继中间 CA"
                 );
-                let expiry = Issuer::load(current)?.expires_at();
                 let candidate_dir = output.with_extension("signed");
                 if !candidate_dir.is_dir() {
-                    let signer = active.signing_root.as_str();
-                    Self::check_signer_root(directory, signer)?;
-                    pki::issue_successor(directory, &candidate_dir)?;
+                    root.issue_successor(&candidate_dir, &active.signing_root)?;
                 }
                 let result = (|| {
                     let candidate = pki::describe_trust(&candidate_dir)?;
-                    Self::check_candidate(&candidate_dir, &candidate, active, expiry)?;
+                    self.check_candidate(&candidate_dir, &candidate, active, current, automatic)?;
                     let result = pki::prepare_trust_stage(
                         current,
                         Some(&candidate_dir),
@@ -138,32 +145,27 @@ impl Successor {
         }
     }
 
-    pub(super) fn check_signer_root(directory: &Path, expected: &str) -> Result<()> {
-        let root = fs::read_to_string(directory.join("root.pem")).context("读取授权签名根证书")?;
-        let roots = pki::certificates(&root)?;
-        let [root] = roots.as_slice() else {
-            anyhow::bail!("授权签名目录必须只包含一个根证书");
-        };
-        ensure!(
-            pki::fingerprint(root.as_ref()) == expected,
-            "授权签名根与当前中间 CA 的签发根不一致"
-        );
-        Ok(())
-    }
-
     fn check_candidate(
+        &self,
         directory: &Path,
         candidate: &TrustStageResult,
         active: &TrustStageResult,
-        expiry: i64,
+        current: &Path,
+        automatic: bool,
     ) -> Result<()> {
         let issuer = Issuer::load(directory)?;
         ensure!(
             candidate.signing_root == active.signing_root
                 && candidate.issuer == issuer.fingerprint()
-                && candidate.issuer != active.issuer
-                && issuer.expires_at() > expiry,
-            "后继中间 CA 必须由当前根签署并延长签发有效期"
+                && candidate.issuer != active.issuer,
+            "新 Tunnel CA 必须由当前根 CA 签发且使用新的证书"
+        );
+        let expiry = Issuer::load(current)?.expires_at();
+        // 自动轮换应推进有效期，手动更换部署根签发的密钥时允许有效期持平。
+        let extends_expiry = automatic || matches!(self, Self::AuthorizedSigner(_));
+        ensure!(
+            issuer.expires_at() >= expiry && (!extends_expiry || issuer.expires_at() > expiry),
+            "新 Tunnel CA 的有效期不足以接替当前证书"
         );
         Ok(())
     }

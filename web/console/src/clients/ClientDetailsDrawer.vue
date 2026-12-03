@@ -5,6 +5,7 @@ import type { Client } from '../api'
 import type { ConfigurationFilters } from '../history/configuration/api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import { useConsole } from '../store'
+import ClientCertificateDownload from './ClientCertificateDownload.vue'
 import ClientDeleteDialog from './ClientDeleteDialog.vue'
 import ClientKeyPanel from './ClientKeyPanel.vue'
 
@@ -43,7 +44,7 @@ function deleted() {
 watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
   if (!canDelete.value) deleteOpen.value = false
   if ((!canViewKey.value && tab.value === 'key') || (!canReadLogs.value && tab.value === 'logs')
-    || (!canRotate.value && tab.value === 'certificate') || (!canReadHistory.value && tab.value === 'history')) {
+    || (!(canRotate.value || canViewKey.value) && tab.value === 'certificate') || (!canReadHistory.value && tab.value === 'history')) {
     saving.value = false
     tab.value = 'runtime'
   }
@@ -78,8 +79,9 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
         <DeviceRuntimeExtensions :device="client" :can-configure="canConfigure" :can-read-history="canReadHistory"
           :active="tab === 'extensions'" @saving="saving = $event" @history="showHistory" />
       </a-tab-pane>
-      <a-tab-pane v-if="canRotate" key="certificate" tab="证书" :disabled="saving && tab !== 'certificate'">
-        <DeviceRotation v-if="tab === 'certificate'" :devices="[client]" :initial-device="client.id" fixed-device
+      <a-tab-pane v-if="canRotate || canViewKey" key="certificate" tab="证书" :disabled="saving && tab !== 'certificate'">
+        <ClientCertificateDownload v-if="tab === 'certificate' && canViewKey" class="certificate-action" :client="client" />
+        <DeviceRotation v-if="tab === 'certificate' && canRotate" :devices="[client]" :initial-device="client.id" fixed-device
           :can-configure="state.can('rotation.manage')" @saving="saving = $event" />
       </a-tab-pane>
       <a-tab-pane v-if="canReadLogs" key="logs" tab="客户端日志" :disabled="saving">
@@ -98,6 +100,7 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
 .client-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
 .client-summary :deep(.ant-tag) { margin-inline-end: 0; }
 .client-delete { margin-block-start: 20px; }
+.certificate-action { margin-block-end: 16px; }
 @media (max-width: 767px) {
   .client-tabs :deep(.ant-tabs-nav-list) {
     flex-wrap: wrap;

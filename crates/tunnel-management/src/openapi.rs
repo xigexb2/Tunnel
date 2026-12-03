@@ -140,7 +140,7 @@ pub fn openapi_document() -> Value {
                     &parameter("status", "query", false, json!({"enum":["online","offline"]})),
                     &parameter("page", "query", false, json!({"type":"integer","minimum":1,"default":1})),
                     &parameter("page_size", "query", false, json!({"type":"integer","minimum":1,"maximum":100,"default":10}))], None, reference("ClientPage")),
-                "post":Access::Write.operation("createClient", "为当前空间注册客户端并生成客户端 key", &[], Some(object(
+                "post":Access::Write.operation("createClient", "为当前空间添加客户端并生成客户端密钥和证书", &[], Some(object(
                     &["label"],json!({"label":{"type":"string"}}))),
                     object(&["id"],json!({"id":uuid_schema()})))
             },

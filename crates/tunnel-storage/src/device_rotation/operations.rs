@@ -46,6 +46,18 @@ impl Database {
         let identity = self.identity(&mut tx, device).await?;
         let revocation = self.device_revocation(&mut tx, device).await?;
         let policy = self.policy(&mut tx, device).await?;
+        let next_at = match identity.as_ref() {
+            Some(id) if policy.enabled != 0 && revocation.is_none() && id.expires_at > now => {
+                let issued_at = if policy.interval_seconds.is_some() {
+                    self.certificate_issued_at(&mut tx, device, &id.fingerprint)
+                        .await?
+                } else {
+                    0
+                };
+                Some(policy.next_at(issued_at, id.expires_at))
+            }
+            _ => None,
+        };
         let operations = native_transaction!(&mut tx, connection, {
             sqlx::query_as::<_, DeviceRotation>(sqlx::AssertSqlSafe(self.sql(
             "SELECT * FROM device_rotation_operations WHERE device=? ORDER BY created_at DESC,updated_at DESC,id DESC LIMIT 50",
@@ -56,6 +68,7 @@ impl Database {
             generation: identity.as_ref().map_or(0, |id| id.generation),
             fingerprint: identity.as_ref().map(|id| id.fingerprint.clone()),
             expires_at: identity.as_ref().map(|id| id.expires_at),
+            next_at,
             policy,
             operations: operations
                 .into_iter()
@@ -76,7 +89,7 @@ impl Database {
     ) -> Mutation<DeviceRotationPolicy> {
         if !(3600..=82_800).contains(&renew_before_seconds) {
             return Err(DeviceRotationError::Conflict(
-                "提前续期时长需在 3600 至 82800 秒之间",
+                "提前时间应在 1 至 23 小时之间",
             ));
         }
         let mut tx = self.begin_native_write().await?;
@@ -114,6 +127,7 @@ impl Database {
             enabled,
             renew_before_seconds,
             version,
+            interval_seconds: None,
         })
     }
 

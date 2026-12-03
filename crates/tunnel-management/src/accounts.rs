@@ -175,6 +175,7 @@ pub(super) async fn login(
             username: account.username.clone(),
             revision: account.revision,
             expires: Instant::now() + Duration::from_secs(u64::from(ADMIN_SESSION_TTL_SECONDS)),
+            certificate_download_until: None,
         },
     );
     drop(permit);

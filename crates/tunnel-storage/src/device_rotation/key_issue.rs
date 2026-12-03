@@ -46,7 +46,7 @@ impl Database {
         let initial = {
             let mut tx = self.begin_native_write().await?;
             let (state, existing) = self
-                .prepare_key_issue(&mut tx, &device, &digest, &key_digest)
+                .prepare_key_issue(&mut tx, &device, &digest, &key_digest, refresh_only)
                 .await?;
             tx.commit().await?;
             if let Some(existing) = existing {
@@ -65,7 +65,7 @@ impl Database {
         } = tokio::task::spawn_blocking(move || issuer.device(&subject, request)).await??;
         let mut tx = self.begin_native_write().await?;
         let (state, existing) = self
-            .prepare_key_issue(&mut tx, &device, &digest, &key_digest)
+            .prepare_key_issue(&mut tx, &device, &digest, &key_digest, refresh_only)
             .await?;
         if let Some(existing) = existing {
             tx.commit().await?;
@@ -104,9 +104,22 @@ impl Database {
         device: &str,
         digest: &str,
         key_digest: &str,
+        refresh_only: bool,
     ) -> Result<(KeyIssueState, Option<Issued>)> {
         self.lock_device(tx, device).await?;
         self.ensure_device_usable(tx, device).await?;
+        if !refresh_only {
+            let has_bundle = native_transaction!(tx, connection, {
+                sqlx::query(sqlx::AssertSqlSafe(
+                    self.sql("SELECT 1 FROM client_certificate_bundles WHERE client_id=?"),
+                ))
+                .bind(device)
+                .fetch_optional(connection)
+                .await?
+                .is_some()
+            });
+            ensure!(!has_bundle, "该客户端需要使用已下载的专属证书和私钥");
+        }
         let actual: String = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(
                 self.sql("SELECT digest FROM client_keys WHERE client_id=?"),
@@ -161,6 +174,53 @@ impl Database {
             operation,
         };
         Ok((state, issued))
+    }
+
+    /// 新客户端的首张证书随注册事务落库，上线时沿用现有的持钥确认流程。
+    pub(crate) async fn install_initial_device_certificate(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+        key_digest: &str,
+        issued: &pki::IssuedDevice,
+    ) -> Result<()> {
+        let state = KeyIssueState {
+            identity: None,
+            candidate: None,
+            operation: None,
+        };
+        self.store_key_candidate(
+            tx,
+            device,
+            &state,
+            &issued.fingerprint,
+            key_digest,
+            &Issued {
+                chain: issued.chain.clone(),
+                expires: issued.expires_at,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn refresh_unused_device_certificate(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+        key_digest: &str,
+        issued: &pki::IssuedDevice,
+    ) -> Result<()> {
+        ensure!(
+            self.identity(tx, device).await?.is_none(),
+            "已上线客户端不能通过下载更换证书"
+        );
+        self.refresh_rotation(tx, device, pki::now()).await?;
+        ensure!(
+            self.active_rotation(tx, device).await?.is_none(),
+            "客户端已有可用的证书申请"
+        );
+        self.install_initial_device_certificate(tx, device, key_digest, issued)
+            .await
     }
 
     async fn store_key_candidate(

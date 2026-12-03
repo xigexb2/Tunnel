@@ -14,7 +14,7 @@ services:
       TUNNEL_DATABASE_URL:
       TUNNEL_ADMIN_TRUSTED_PROXIES:
       TUNNEL_P2P_ADVERTISE:
-      # 仅首次初始化需要设置管理员口令和根 CA。
+      # 管理员初始化后可去掉初始密码设置，保留根证书和私钥供 Tunnel CA 轮换
       TUNNEL_INIT_ADMIN_PASSWORD:
       ROOT_CA_PEM_PATH:
       ROOT_CA_KEY_PATH:

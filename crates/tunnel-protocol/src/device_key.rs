@@ -60,6 +60,9 @@ pub struct Request {
     /// 仅为相同公钥的现有证书取回传输口令。
     #[serde(default)]
     pub refresh_only: bool,
+    /// 使用有效证书的私钥核验身份后，返回当前 Tunnel CA 证书。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_tunnel_ca: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -69,6 +72,8 @@ pub enum Response {
         chain: String,
         expires_at: i64,
         transport_token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tunnel_ca: Option<String>,
     },
     Rejected,
 }

@@ -3,7 +3,7 @@ database: mysql
 data: data
 log_dir: logs
 web: /app/web/console/dist
-# 首次启动从 cert 读取部署根 CA，在线签发材料保存到 data。
+# 从 cert 读取根证书和私钥，Tunnel CA 证书和私钥保存到 data/secrets/managed
 admin: "0.0.0.0:9650"
 admin_secure_cookie: true
 # 使用 Nginx 时，取消注释并填入 Tunnel 实际收到的反代连接源 IP。

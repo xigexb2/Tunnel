@@ -7,6 +7,7 @@ use tunnel_pki::{self as pki, Issuer, TrustStageResult};
 use tunnel_storage::{Database, material_rotation::Request};
 
 const BEFORE_EXPIRY: &str = "TUNNEL_PKI_AUTO_ADVANCE_BEFORE_SECS";
+const DEFAULT_BEFORE_EXPIRY: i64 = 7 * 24 * 60 * 60;
 
 pub(in crate::gateway_rotation::material) struct Schedule {
     pub due_at: i64,
@@ -19,14 +20,17 @@ impl Schedule {
         active: &TrustStageResult,
         successor: Option<&Successor>,
     ) -> Result<Option<Self>> {
-        let Some(seconds) = env::var_os(BEFORE_EXPIRY) else {
-            return Ok(None);
+        let seconds = match env::var_os(BEFORE_EXPIRY) {
+            Some(value) => value
+                .to_str()
+                .context("自动 CA 轮换提前量必须是秒数")?
+                .parse()
+                .context("自动 CA 轮换提前量必须是秒数")?,
+            None if matches!(successor, Some(Successor::DeploymentRoot(_))) => {
+                DEFAULT_BEFORE_EXPIRY
+            }
+            None => return Ok(None),
         };
-        let seconds: i64 = seconds
-            .to_str()
-            .context("自动 CA 轮换提前量必须是秒数")?
-            .parse()
-            .context("自动 CA 轮换提前量必须是秒数")?;
         ensure!(
             (3600..=2_592_000).contains(&seconds),
             "自动 CA 轮换提前量须在一小时至三十天之间"

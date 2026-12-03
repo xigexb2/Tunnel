@@ -18,6 +18,7 @@ mod acme;
 const NONCE_SIZE: usize = 12;
 const TAG_SIZE: usize = 16;
 const LEGACY_KEY_SIZE: usize = 43;
+const MAX_CLIENT_PRIVATE_KEY: usize = 8 * 1024;
 pub(crate) const MAX_DOMAIN_PRIVATE_KEY: usize = 16 * 1024;
 
 pub(crate) fn generate_client_key() -> Result<String> {
@@ -32,6 +33,7 @@ pub struct DeviceKeyCipher {
     device: LessSafeKey,
     domain: LessSafeKey,
     domain_acme: LessSafeKey,
+    client_certificate: LessSafeKey,
 }
 
 impl DeviceKeyCipher {
@@ -52,11 +54,45 @@ impl DeviceKeyCipher {
         let domain_acme = pseudorandom_key
             .expand(&purpose, &AES_256_GCM)
             .map_err(|_| anyhow!("无法派生 DNS 服务商凭据加密密钥"))?;
+        let purpose = [b"client certificate private key at rest v1".as_slice()];
+        let client_certificate = pseudorandom_key
+            .expand(&purpose, &AES_256_GCM)
+            .map_err(|_| anyhow!("无法派生客户端证书私钥加密密钥"))?;
         Ok(Self {
             device: LessSafeKey::new(UnboundKey::from(device)),
             domain: LessSafeKey::new(UnboundKey::from(domain)),
             domain_acme: LessSafeKey::new(UnboundKey::from(domain_acme)),
+            client_certificate: LessSafeKey::new(UnboundKey::from(client_certificate)),
         })
+    }
+
+    pub(super) fn seal_client_certificate(
+        &self,
+        device: &str,
+        fingerprint: &str,
+        key: &str,
+    ) -> Result<String> {
+        ensure!(
+            !key.is_empty() && key.len() <= MAX_CLIENT_PRIVATE_KEY,
+            "客户端证书私钥长度无效"
+        );
+        let aad = format!("{device}\0{fingerprint}");
+        seal_scoped(&self.client_certificate, aad.as_bytes(), key.as_bytes())
+    }
+
+    pub(super) fn open_client_certificate(
+        &self,
+        device: &str,
+        fingerprint: &str,
+        sealed: &str,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let aad = format!("{device}\0{fingerprint}");
+        open_scoped(
+            &self.client_certificate,
+            aad.as_bytes(),
+            sealed,
+            MAX_CLIENT_PRIVATE_KEY,
+        )
     }
 
     pub(crate) fn seal(&self, device: &str, device_key: &str) -> Result<String> {
@@ -136,14 +172,14 @@ fn seal_scoped(key: &LessSafeKey, aad: &[u8], value: &[u8]) -> Result<String> {
     let mut nonce = [0; NONCE_SIZE];
     SystemRandom::new()
         .fill(&mut nonce)
-        .map_err(|_| anyhow!("无法生成域名密钥材料的加密随机数"))?;
+        .map_err(|_| anyhow!("无法生成凭据加密随机数"))?;
     let mut ciphertext = Zeroizing::new(value.to_vec());
     key.seal_in_place_append_tag(
         Nonce::assume_unique_for_key(nonce),
         Aad::from(aad),
         &mut *ciphertext,
     )
-    .map_err(|_| anyhow!("域名密钥材料加密失败"))?;
+    .map_err(|_| anyhow!("凭据加密失败"))?;
     let mut envelope = nonce.to_vec();
     envelope.extend_from_slice(&ciphertext);
     Ok(URL_SAFE_NO_PAD.encode(envelope))
@@ -158,22 +194,21 @@ fn open_scoped(
     let max_envelope_size = NONCE_SIZE + max_plaintext_size + TAG_SIZE;
     ensure!(
         sealed.len() <= max_envelope_size.div_ceil(3) * 4,
-        "域名密钥材料密文过长"
+        "凭据密文过长"
     );
     let mut envelope = Zeroizing::new(
         URL_SAFE_NO_PAD
             .decode(sealed)
-            .map_err(|_| anyhow!("域名密钥材料密文编码无效"))?,
+            .map_err(|_| anyhow!("凭据密文编码无效"))?,
     );
     ensure!(
         envelope.len() > NONCE_SIZE + TAG_SIZE && envelope.len() <= max_envelope_size,
-        "域名密钥材料密文长度无效"
+        "凭据密文长度无效"
     );
     let (nonce, ciphertext) = envelope.split_at_mut(NONCE_SIZE);
-    let nonce =
-        Nonce::try_assume_unique_for_key(nonce).map_err(|_| anyhow!("域名密钥材料密文格式无效"))?;
+    let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| anyhow!("凭据密文格式无效"))?;
     let plaintext = key
         .open_in_place(nonce, Aad::from(aad), ciphertext)
-        .map_err(|_| anyhow!("域名密钥材料解密失败"))?;
+        .map_err(|_| anyhow!("凭据解密失败"))?;
     Ok(Zeroizing::new(plaintext.to_vec()))
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { seconds, type TransportTokenStatus } from './api'
+import { rotationTime, type TransportTokenStatus } from './api'
 
 defineProps<{ status: TransportTokenStatus; stale: boolean }>()
 
@@ -30,12 +30,12 @@ const formatCount = new Intl.NumberFormat('zh-CN')
         <a-tag :color="reloadLabels[status.reload_state].color">{{ reloadLabels[status.reload_state].title }}</a-tag>
       </a-descriptions-item>
       <a-descriptions-item v-if="status.mode === 'ring'" label="当前版本"><code>{{ status.revision ?? '—' }}</code></a-descriptions-item>
-      <a-descriptions-item label="成功加载时间（北京时间）">{{ seconds(status.loaded_at) }}</a-descriptions-item>
+      <a-descriptions-item label="成功加载时间（北京时间）">{{ rotationTime(status.loaded_at) }}</a-descriptions-item>
       <template v-if="status.mode === 'ring'">
         <a-descriptions-item label="旧口令状态">
           <a-tag :color="previousLabels[status.previous_state].color">{{ previousLabels[status.previous_state].title }}</a-tag>
         </a-descriptions-item>
-        <a-descriptions-item label="旧口令截止时间（北京时间）">{{ seconds(status.previous_expires_at) }}</a-descriptions-item>
+        <a-descriptions-item label="旧口令截止时间（北京时间）">{{ rotationTime(status.previous_expires_at) }}</a-descriptions-item>
         <a-descriptions-item label="旧口令通过">{{ formatCount.format(status.previous_accepted) }} 次</a-descriptions-item>
         <a-descriptions-item label="旧口令过期拒绝">{{ formatCount.format(status.previous_expired_rejected) }} 次</a-descriptions-item>
       </template>

@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/examples.md)
 
-Start the server and enroll the clients that will provide services or need access to private mappings. [Setup](setup.md)
+Start the server and add the clients that will provide services or need access to private mappings. [Setup](setup.md)
 
 ## Reach an internal SSH server over TCP
 

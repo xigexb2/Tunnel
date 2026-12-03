@@ -1,10 +1,9 @@
 //! 首次安装可从部署方的根 CA 签发中间 CA，也可导入已签发的在线材料。
 
 use super::{ManagedDirectory, exists, read_regular};
-use crate::run::bootstrap::RootCaFiles;
 use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path};
-use tunnel_pki as pki;
+use tunnel_pki::{self as pki, RootCaFiles};
 use zeroize::Zeroizing;
 
 const ROOT: &str = "root.pem";
@@ -30,7 +29,7 @@ impl ManagedDirectory {
         }
         match path {
             Some(path) => Seed::load(path).context("校验首次安装 PKI 材料"),
-            None => Seed::issue(root).context("签发首次安装的中间 CA"),
+            None => Seed::issue(root).context("生成首次安装的 Tunnel CA 证书"),
         }
         .map(Some)
     }
@@ -38,22 +37,7 @@ impl ManagedDirectory {
 
 impl Seed {
     fn issue(paths: &RootCaFiles) -> Result<Self> {
-        let root = read_pem(&paths.pem, ROOT_LIMIT, "CERTIFICATE", 1)
-            .with_context(|| format!("读取部署根证书 {}", paths.pem.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let metadata = fs::symlink_metadata(&paths.key)
-                .with_context(|| format!("读取部署根私钥 {}", paths.key.display()))?;
-            ensure!(
-                metadata.permissions().mode() & 0o077 == 0,
-                "部署根私钥文件仅允许所有者访问"
-            );
-        }
-        let key = read_pem(&paths.key, 8 * 1024, "PRIVATE KEY", 1)
-            .with_context(|| format!("读取部署根私钥 {}", paths.key.display()))?;
-        let issued =
-            pki::issue_intermediate(std::str::from_utf8(&root)?, std::str::from_utf8(&key)?)?;
+        let issued = paths.issue()?;
         let seed = Self {
             root: Zeroizing::new(issued.root.into_bytes()),
             issuer: Zeroizing::new(issued.certificate.into_bytes()),

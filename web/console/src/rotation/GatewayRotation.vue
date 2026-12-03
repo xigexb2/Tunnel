@@ -7,7 +7,8 @@ import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import {
-  inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationBlocker, seconds, stateColor, stateLabel, validVerificationCode,
+  inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationBlocker, rotationHours, rotationInterval,
+  rotationTime, secondsPerHour, stateColor, stateLabel, validVerificationCode,
   type GatewayOperation, type GatewayRotation, type RotationAction, type RotationCapabilities,
 } from './api'
 import TransportTokenPanel from './TransportTokenPanel.vue'
@@ -70,10 +71,7 @@ const leafBlocker = computed(() => rotationBlocker(capabilities.value, 'gateway_
 const selectedBlocker = computed(() => selected.value?.mode === 'policy' ? policyBlocker.value : leafBlocker.value)
 const lastSuccess = computed(() => lastSuccessfulRotation(panel.value?.operations ?? []))
 const editingPolicy = computed(() => selected.value?.mode === 'policy' && !selected.value.confirming)
-const policyInterval = computed(() => {
-  const interval = draft.interval
-  return interval != null && Number.isInteger(interval) && interval >= 3600 && interval <= 43200 ? interval : undefined
-})
+const policyInterval = computed(() => rotationInterval(draft.interval, 12))
 const confirmDisabled = computed(() => Boolean(busy.value || error.value || selectedBlocker.value
   || (editingPolicy.value ? policyInterval.value == null : !password.value || !validVerificationCode(verificationCode.value))))
 const title = computed(() => {
@@ -119,7 +117,7 @@ function open(action: Change | 'policy') {
   if (!props.canManage || !state || busy.value || error.value) return
   if (action === 'policy') {
     if (policyBlocker.value) return
-    Object.assign(draft, { enabled: state.policy.enabled, interval: state.policy.interval_secs, version: state.policy.version })
+    Object.assign(draft, { enabled: state.policy.enabled, interval: state.policy.interval_secs / secondsPerHour, version: state.policy.version })
     selected.value = { mode: 'policy', confirming: false }
   } else {
     if (leafBlocker.value || progress.value) return
@@ -166,7 +164,7 @@ async function submit() {
   formError.value = ''
   try {
     if (dialog.mode === 'policy') {
-      if (interval == null) throw new Error('请填写 3,600 至 43,200 秒的整数')
+      if (interval == null) throw new Error('轮换间隔应在 1 至 12 小时之间')
       await credentialApi('/rotation-policies/gateway_leaf', 'PATCH', {
         enabled: draft.enabled, interval_seconds: interval, expected_version: draft.version, ...verification,
       })
@@ -230,11 +228,11 @@ onUnmounted(() => {
       <a-descriptions v-if="panel" :column="{ xs: 1, sm: 2 }" size="small" bordered>
         <a-descriptions-item label="证书中的主机名">{{ panel.active.host }}</a-descriptions-item>
         <a-descriptions-item label="当前证书版本"><code>{{ panel.active.generation }}</code></a-descriptions-item>
-        <a-descriptions-item label="生效时间">{{ seconds(panel.active.not_before) }}</a-descriptions-item>
-        <a-descriptions-item label="到期时间">{{ seconds(panel.active.expires_at) }}</a-descriptions-item>
-        <a-descriptions-item label="自动轮换">{{ panel.policy.enabled ? '每 ' + panel.policy.interval_secs.toLocaleString('zh-CN') + ' 秒检查一次' : '仅手动轮换' }}</a-descriptions-item>
-        <a-descriptions-item label="下次检查">{{ seconds(panel.policy.next_at) }}</a-descriptions-item>
-        <a-descriptions-item label="上次完成时间">{{ seconds(lastSuccess) }}</a-descriptions-item>
+        <a-descriptions-item label="生效时间">{{ rotationTime(panel.active.not_before) }}</a-descriptions-item>
+        <a-descriptions-item label="到期时间">{{ rotationTime(panel.active.expires_at) }}</a-descriptions-item>
+        <a-descriptions-item label="自动轮换">{{ panel.policy.enabled ? '每 ' + rotationHours(panel.policy.interval_secs) + '轮换一次' : '仅手动轮换' }}</a-descriptions-item>
+        <a-descriptions-item label="下次轮换时间">{{ rotationTime(panel.policy.next_at) }}</a-descriptions-item>
+        <a-descriptions-item label="上次完成时间">{{ rotationTime(lastSuccess) }}</a-descriptions-item>
         <a-descriptions-item v-if="leafBlocker || policyBlocker" label="操作权限">
           <div>
             <div v-if="leafBlocker">手动轮换 · {{ leafBlocker }}</div>
@@ -255,7 +253,7 @@ onUnmounted(() => {
         <vxe-column title="来源" width="85"><template #default="{ row }">{{ row.trigger === 'automatic' ? '自动' : '手动' }}</template></vxe-column>
         <vxe-column title="操作类型" min-width="140"><template #default="{ row }">{{ actionName(row.action) }}</template></vxe-column>
         <vxe-column title="状态" min-width="125"><template #default="{ row }"><a-tag :color="stateColor(row.status)">{{ stateLabel(row.status) }}</a-tag></template></vxe-column>
-        <vxe-column title="更新时间（北京时间）" min-width="185"><template #default="{ row }">{{ seconds(row.updated_at) }}</template></vxe-column>
+        <vxe-column title="更新时间（北京时间）" min-width="185"><template #default="{ row }">{{ rotationTime(row.updated_at) }}</template></vxe-column>
         <vxe-column title="操作" min-width="130">
           <template #default="{ row }">
             <a-button type="link" @click="selectedId = row.id">详情</a-button>
@@ -296,13 +294,14 @@ onUnmounted(() => {
           <a-form-item label="启用自动轮换" html-for="gateway-rotation-enabled">
             <Switch id="gateway-rotation-enabled" v-model:checked="draft.enabled" />
           </a-form-item>
-          <a-form-item label="轮换周期（秒）" extra="范围 3,600–43,200 秒。">
-            <a-input-number v-model:value="draft.interval" aria-label="轮换周期，单位秒" :min="3600" :max="43200" :precision="0" />
+          <a-form-item label="轮换间隔（小时）" extra="可设置 1 至 12 小时，默认 6 小时。">
+            <a-input-number v-model:value="draft.interval" aria-label="轮换间隔，单位小时" :min="1" :max="12" :precision="4" :step="0.5" />
           </a-form-item>
         </template>
         <template v-else-if="selected">
           <template v-if="selected.mode === 'policy'">
-            <p>自动轮换将{{ draft.enabled ? '启用' : '关闭' }}，轮换周期为 {{ draft.interval?.toLocaleString('zh-CN') }} 秒。</p>
+            <p v-if="draft.enabled && policyInterval != null">启用后，每 {{ rotationHours(policyInterval) }}轮换一次。</p>
+            <p v-else>关闭后，可手动轮换网关证书。</p>
             <a-button type="link" :disabled="busy" @click="editPolicy">返回修改</a-button>
           </template>
           <RotationVerificationFields v-model:password="password" v-model:code="verificationCode" :disabled="busy" />
@@ -319,7 +318,7 @@ onUnmounted(() => {
         <a-descriptions-item label="操作前的证书版本"><code>{{ detail.expected_generation }}</code></a-descriptions-item>
         <a-descriptions-item label="新证书版本"><code>{{ detail.generation || '—' }}</code></a-descriptions-item>
         <a-descriptions-item label="当前证书版本"><code>{{ panel?.active.generation || '—' }}</code></a-descriptions-item>
-        <a-descriptions-item label="发起时间">{{ seconds(detail.requested_at) }}</a-descriptions-item>
+        <a-descriptions-item label="发起时间">{{ rotationTime(detail.requested_at) }}</a-descriptions-item>
         <a-descriptions-item v-if="detail.error" label="错误">{{ errorLabel(detail.error) }}</a-descriptions-item>
         <a-descriptions-item v-if="detail.error && errorCode.test(detail.error)" label="错误代码"><code>{{ detail.error }}</code></a-descriptions-item>
       </a-descriptions>

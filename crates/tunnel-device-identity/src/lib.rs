@@ -2,9 +2,9 @@
 
 //! 每次签发先保存候选私钥，收到证书后原子切换身份
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use tunnel_pki::{self as pki, Identity};
 use tunnel_protocol::{CONTROL, Request, Response};
 use tunnel_transport as wire;
@@ -21,6 +21,13 @@ use store::IdentityStore;
 pub struct ActiveIdentity {
     pub identity: Identity,
     pub tls: wire::ClientConnector,
+    pub trust: Arc<str>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum IdentitySource {
+    DeploymentBundle(PathBuf),
+    LegacyRoot(String),
 }
 
 #[derive(Clone)]
@@ -28,7 +35,8 @@ pub struct Config {
     pub endpoint: String,
     pub client_key_endpoint: String,
     pub client_key: String,
-    pub root: String,
+    pub source: IdentitySource,
+    pub web_ca: Option<String>,
     pub directory: PathBuf,
     pub dial: DialConfig,
     pub control_heartbeat_secs: u16,
@@ -52,28 +60,37 @@ struct StoredIdentity {
     identity: Identity,
     device_key_fingerprint: String,
     transport_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tunnel_ca: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity_ca: Option<String>,
 }
 
 impl Config {
     fn activate(&self, stored: StoredIdentity) -> Result<ActiveIdentity> {
-        let StoredIdentity {
-            identity,
-            transport_token,
-            ..
-        } = stored;
-        ensure!(identity.expires_at > pki::now(), "设备证书已过期");
-        let tls = self.connector(&identity, &transport_token)?;
-        Ok(ActiveIdentity { identity, tls })
+        let (tls, trust) = self.connector(&stored)?;
+        Ok(ActiveIdentity {
+            identity: stored.identity,
+            tls,
+            trust,
+        })
     }
 
-    fn connector(
-        &self,
-        identity: &Identity,
-        transport_token: &str,
-    ) -> Result<wire::ClientConnector> {
-        pki::verify_device(&self.root, identity)?;
-        let token = TransportToken::from_encoded(transport_token.as_bytes())?;
-        wire::connector(&self.root, identity, &token, &self.dial)
+    fn connector(&self, stored: &StoredIdentity) -> Result<(wire::ClientConnector, Arc<str>)> {
+        let (trust, identity_ca) = match &self.source {
+            IdentitySource::LegacyRoot(root) => (root.as_str(), root.as_str()),
+            IdentitySource::DeploymentBundle(_) => (
+                stored.tunnel_ca.as_deref().context("缺少 Tunnel CA 证书")?,
+                stored
+                    .identity_ca
+                    .as_deref()
+                    .context("缺少客户端证书签发者")?,
+            ),
+        };
+        pki::verify_device(identity_ca, &stored.identity)?;
+        let token = TransportToken::from_encoded(stored.transport_token.as_bytes())?;
+        let tls = wire::connector(trust, &stored.identity, &token, &self.dial)?;
+        Ok((tls, Arc::from(trust)))
     }
 
     pub async fn rotate(
@@ -107,15 +124,19 @@ impl Config {
             Response::Error { message } => bail!("{message}"),
             _ => bail!("签发响应无效"),
         };
+        if let IdentitySource::DeploymentBundle(_) = &self.source {
+            stored.identity_ca.clone_from(&stored.tunnel_ca);
+        }
         self.install(&store, stored)
     }
 
     fn install(&self, store: &IdentityStore<'_>, stored: StoredIdentity) -> Result<ActiveIdentity> {
-        let tls = self.connector(&stored.identity, &stored.transport_token)?;
+        let (tls, trust) = self.connector(&stored)?;
         store.install(&stored)?;
         Ok(ActiveIdentity {
             identity: stored.identity,
             tls,
+            trust,
         })
     }
 }

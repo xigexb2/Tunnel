@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS device_revocations (
 );
 "#;
 
-const DEFAULT_RENEW_BEFORE: i64 = 43_200;
+const DEFAULT_ROTATION_INTERVAL: i64 = 6 * 3600;
 const OPERATION_WINDOW: i64 = 21_600;
 const DRAIN_SECONDS: i64 = 3600;
 const DEVICE_KEY_SOURCE: &str = "device_key";
@@ -67,14 +67,26 @@ pub struct DeviceRotationPolicy {
     pub enabled: i64,
     pub renew_before_seconds: i64,
     pub version: i64,
+    #[sqlx(skip)]
+    pub interval_seconds: Option<i64>,
 }
 
 impl Default for DeviceRotationPolicy {
     fn default() -> Self {
         Self {
             enabled: 1,
-            renew_before_seconds: DEFAULT_RENEW_BEFORE,
+            renew_before_seconds: DEFAULT_ROTATION_INTERVAL,
             version: 0,
+            interval_seconds: Some(DEFAULT_ROTATION_INTERVAL),
+        }
+    }
+}
+
+impl DeviceRotationPolicy {
+    fn next_at(&self, issued_at: i64, expires_at: i64) -> i64 {
+        match self.interval_seconds {
+            Some(interval) => (issued_at + interval).min(expires_at - 3600),
+            None => expires_at - self.renew_before_seconds,
         }
     }
 }
@@ -127,6 +139,7 @@ pub struct DeviceRotationView {
     pub generation: i64,
     pub fingerprint: Option<String>,
     pub expires_at: Option<i64>,
+    pub next_at: Option<i64>,
     pub policy: DeviceRotationPolicy,
     pub operations: Vec<DeviceRotation>,
     pub revocation: Option<DeviceRevocation>,
@@ -176,6 +189,25 @@ impl Database {
             .fetch_optional(connection)
             .await?
         }))
+    }
+
+    async fn certificate_issued_at(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+        fingerprint: &str,
+    ) -> Result<i64> {
+        let chain: String = native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "SELECT chain FROM certificates WHERE device=? AND fingerprint=?",
+            )))
+            .bind(device)
+            .bind(fingerprint)
+            .fetch_one(connection)
+            .await?
+            .try_get_unchecked(0)?
+        });
+        pki::device_certificate_issued_at(&chain)
     }
 
     async fn policy(

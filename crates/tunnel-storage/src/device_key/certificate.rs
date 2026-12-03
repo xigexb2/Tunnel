@@ -1,0 +1,278 @@
+//! 在添加客户端时签发专属证书，以加密方式保留可下载的私钥。
+
+use super::{DeviceKeyCipher, generate_client_key, validate_client_label};
+use crate::{
+    Database,
+    accounts::ACCESS_AUDIT,
+    pki,
+    repository::{NativeTransaction, native_transaction},
+};
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use sqlx::Row;
+use std::sync::Arc;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+pub(crate) const CERTIFICATE_BUNDLE_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS client_certificate_bundles (
+    client_id VARCHAR(36) PRIMARY KEY, fingerprint VARCHAR(64) NOT NULL, sealed_key TEXT NOT NULL,
+    FOREIGN KEY(client_id) REFERENCES client_keys(client_id) ON DELETE CASCADE,
+    FOREIGN KEY(fingerprint) REFERENCES certificates(fingerprint)
+);
+"#;
+
+#[derive(Serialize)]
+pub struct ClientCertificateBundle {
+    pub chain: String,
+    #[serde(serialize_with = "serialize_private_key")]
+    pub key: Zeroizing<Vec<u8>>,
+    pub expires_at: i64,
+    pub tunnel_ca: String,
+}
+
+fn serialize_private_key<S: serde::Serializer>(
+    key: &Zeroizing<Vec<u8>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let key = std::str::from_utf8(key).map_err(serde::ser::Error::custom)?;
+    serializer.serialize_str(key)
+}
+
+struct PreparedCertificate {
+    issued: pki::IssuedDevice,
+    public_key_digest: String,
+    sealed_key: String,
+}
+
+impl PreparedCertificate {
+    async fn issue(
+        cipher: &DeviceKeyCipher,
+        issuer: &Arc<pki::Issuer>,
+        device: &str,
+    ) -> Result<Self> {
+        let issuer = Arc::clone(issuer);
+        let subject = device.to_owned();
+        let (private_key, issued, public_key_digest) = tokio::task::spawn_blocking(move || {
+            let (private_key, csr) = pki::make_csr(None)?;
+            let private_key = Zeroizing::new(private_key);
+            let request = pki::DeviceCsr::parse(&csr)?;
+            let digest = request.public_key_digest();
+            let issued = issuer.device(&subject, request)?;
+            Ok::<_, anyhow::Error>((private_key, issued, digest))
+        })
+        .await??;
+        let sealed_key =
+            cipher.seal_client_certificate(device, &issued.fingerprint, &private_key)?;
+        Ok(Self {
+            issued,
+            public_key_digest,
+            sealed_key,
+        })
+    }
+}
+
+type DownloadRecord = (String, String, String, i64);
+
+impl Database {
+    pub async fn create_client_with_certificate(
+        &self,
+        cipher: &DeviceKeyCipher,
+        issuer: &Arc<pki::Issuer>,
+        owner: &str,
+        label: &str,
+    ) -> Result<(String, String)> {
+        validate_client_label(label)?;
+        let device = Uuid::new_v4().to_string();
+        let certificate = PreparedCertificate::issue(cipher, issuer, &device).await?;
+        let key = generate_client_key()?;
+        let sealed_client_key = cipher.seal(&device, &key)?;
+        let mut tx = self.begin_native_write().await?;
+        self.lock_device_owner(&mut tx, owner).await?;
+        self.insert_client(&mut tx, owner, label, &device, &key, &sealed_client_key)
+            .await?;
+        self.install_client_certificate(&mut tx, &device, &certificate)
+            .await?;
+        tx.commit().await?;
+        Ok((device, key))
+    }
+
+    async fn install_client_certificate(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+        certificate: &PreparedCertificate,
+    ) -> Result<()> {
+        self.install_initial_device_certificate(
+            tx,
+            device,
+            &certificate.public_key_digest,
+            &certificate.issued,
+        )
+        .await?;
+        native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "INSERT INTO client_certificate_bundles(client_id,fingerprint,sealed_key) VALUES(?,?,?)",
+            )))
+            .bind(device)
+            .bind(&certificate.issued.fingerprint)
+            .bind(&certificate.sealed_key)
+            .execute(connection)
+            .await?;
+        });
+        Ok(())
+    }
+
+    pub async fn download_client_certificate(
+        &self,
+        cipher: &DeviceKeyCipher,
+        issuer: &Arc<pki::Issuer>,
+        owner: &str,
+        actor: &str,
+        device: Uuid,
+    ) -> Result<Option<ClientCertificateBundle>> {
+        let device = device.to_string();
+        let mut tx = self.begin_native_write().await?;
+        self.lock_device(&mut tx, &device).await?;
+        let now = pki::now();
+        let record = match self
+            .read_client_certificate(&mut tx, owner, &device, now)
+            .await?
+        {
+            Some(record) => record,
+            None => {
+                let Some(record) = self
+                    .replace_expired_unused_bundle(&mut tx, cipher, issuer, owner, &device, now)
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                record
+            }
+        };
+        let (fingerprint, sealed_key, chain, expires_at) = record;
+        let key = cipher.open_client_certificate(&device, &fingerprint, &sealed_key)?;
+        // 签发链由客户端叶证书和 Tunnel CA 组成，根 CA 只留在服务端。
+        let (_, issuer) = chain
+            .split_once("-----END CERTIFICATE-----")
+            .context("客户端证书链缺少 Tunnel CA")?;
+        let issuer = issuer.trim_start();
+        ensure!(
+            pki::certificates(issuer)?.len() == 1,
+            "客户端证书链的 Tunnel CA 数量无效"
+        );
+        let tunnel_ca = issuer.to_owned();
+        native_transaction!(&mut tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(ACCESS_AUDIT)))
+                .bind(now * 1000)
+                .bind(Uuid::new_v4().to_string())
+                .bind(actor)
+                .bind(&device)
+                .bind("client_certificate_downloaded")
+                .execute(connection)
+                .await?;
+        });
+        tx.commit().await?;
+        Ok(Some(ClientCertificateBundle {
+            chain,
+            key,
+            expires_at,
+            tunnel_ca,
+        }))
+    }
+
+    async fn read_client_certificate(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        device: &str,
+        now: i64,
+    ) -> Result<Option<DownloadRecord>> {
+        let record = native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(concat!(
+                "SELECT b.fingerprint,b.sealed_key,c.chain,c.expires FROM client_certificate_bundles b ",
+                "JOIN client_owners o ON o.client_id=b.client_id ",
+                "JOIN certificates c ON c.fingerprint=b.fingerprint AND c.device=b.client_id ",
+                "LEFT JOIN device_identities i ON i.device=b.client_id ",
+                "WHERE b.client_id=? AND o.owner=? AND c.expires>? ",
+                "AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=b.client_id) ",
+                "AND (i.fingerprint=c.fingerprint OR EXISTS(SELECT 1 FROM device_rotation_operations op ",
+                "WHERE op.device=b.client_id AND op.candidate_fingerprint=c.fingerprint ",
+                "AND op.expected_generation=COALESCE(i.generation,0) AND op.deadline>? ",
+                "AND op.status IN ('verifying','needs_attention')))",
+            ))))
+            .bind(device)
+            .bind(owner)
+            .bind(now)
+            .bind(now)
+            .fetch_optional(connection)
+            .await?
+            .map(|row| {
+                Ok::<_, sqlx::Error>((
+                    row.try_get_unchecked::<String, _>("fingerprint")?,
+                    row.try_get_unchecked::<String, _>("sealed_key")?,
+                    row.try_get_unchecked::<String, _>("chain")?,
+                    row.try_get::<i64, _>("expires")?,
+                ))
+            })
+            .transpose()?
+        });
+        Ok(record)
+    }
+
+    /// 过期的首次部署证书重新下载时恢复，已上线的客户端继续由自身换证。
+    async fn replace_expired_unused_bundle(
+        &self,
+        tx: &mut NativeTransaction,
+        cipher: &DeviceKeyCipher,
+        issuer: &Arc<pki::Issuer>,
+        owner: &str,
+        device: &str,
+        now: i64,
+    ) -> Result<Option<DownloadRecord>> {
+        let eligible = native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(concat!(
+                "SELECT 1 FROM client_certificate_bundles b ",
+                "JOIN client_owners o ON o.client_id=b.client_id ",
+                "JOIN certificates c ON c.fingerprint=b.fingerprint AND c.device=b.client_id ",
+                "WHERE b.client_id=? AND o.owner=? AND c.expires<=? ",
+                "AND NOT EXISTS(SELECT 1 FROM device_identities i WHERE i.device=b.client_id) ",
+                "AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=b.client_id)",
+            ))))
+            .bind(device)
+            .bind(owner)
+            .bind(now)
+            .fetch_optional(connection)
+            .await?
+            .is_some()
+        });
+        if !eligible {
+            return Ok(None);
+        }
+        self.ensure_device_usable(tx, device).await?;
+        let certificate = PreparedCertificate::issue(cipher, issuer, device).await?;
+        self.refresh_unused_device_certificate(
+            tx,
+            device,
+            &certificate.public_key_digest,
+            &certificate.issued,
+        )
+        .await?;
+        native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "UPDATE client_certificate_bundles SET fingerprint=?,sealed_key=? WHERE client_id=?",
+            )))
+            .bind(&certificate.issued.fingerprint)
+            .bind(&certificate.sealed_key)
+            .bind(device)
+            .execute(connection)
+            .await?;
+        });
+        Ok(Some((
+            certificate.issued.fingerprint,
+            certificate.sealed_key,
+            certificate.issued.chain,
+            certificate.issued.expires_at,
+        )))
+    }
+}

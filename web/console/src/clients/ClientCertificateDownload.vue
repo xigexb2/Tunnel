@@ -1,0 +1,72 @@
+<script setup lang="ts">
+import { onUnmounted, ref } from 'vue'
+import { ApiError, apiAttachment, projectRequest, type Client } from '../api'
+import { credentialAttachment } from '../accounts/credential-api'
+import PasswordConfirmationDialog from '../accounts/PasswordConfirmationDialog.vue'
+
+const props = defineProps<{ client: Pick<Client, 'id' | 'label'> }>()
+const lifetime = new AbortController()
+const busy = ref(false)
+const confirmation = ref(false)
+const error = ref('')
+const confirmError = ref('')
+
+async function download(password?: string) {
+  if (busy.value) return
+  const path = '/clients/' + encodeURIComponent(props.client.id) + '/certificate'
+  const signal = AbortSignal.any([lifetime.signal, projectRequest().signal])
+  busy.value = true
+  error.value = ''
+  confirmError.value = ''
+  try {
+    const file = password === undefined
+      ? await apiAttachment(path, 'POST', {}, signal)
+      : await credentialAttachment(path, { password }, signal)
+    signal.throwIfAborted()
+    confirmation.value = false
+    const label = props.client.label.replace(/[<>:"/\\|?*\p{Cc}]/gu, '-').trim() || 'client'
+    const url = URL.createObjectURL(file)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${label}-certificate.json`
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (reason) {
+    if (signal.aborted) return
+    if (reason instanceof ApiError && reason.status === 428 && password === undefined) {
+      confirmation.value = true
+      return
+    }
+    const message = reason instanceof Error ? reason.message : '下载客户端证书失败，请重试'
+    if (reason instanceof ApiError && reason.status === 404) {
+      confirmation.value = false
+      error.value = message
+    } else if (password !== undefined) confirmError.value = message
+    else error.value = message
+  } finally {
+    busy.value = false
+  }
+}
+
+function closeConfirmation() {
+  confirmation.value = false
+  confirmError.value = ''
+}
+
+onUnmounted(() => lifetime.abort())
+</script>
+
+<template>
+  <div class="client-certificate-download">
+    <a-button :loading="busy && !confirmation" :disabled="confirmation" @click="download()">下载客户端证书</a-button>
+    <a-alert v-if="error" class="certificate-download-error" type="warning" :message="error" show-icon />
+    <PasswordConfirmationDialog v-if="confirmation" title="确认下载客户端证书"
+      confirm-text="验证并下载" :busy="busy" :error="confirmError" @confirm="download" @cancel="closeConfirmation">
+      <p>证书文件包含客户端私钥。请输入当前账号密码确认下载。</p>
+    </PasswordConfirmationDialog>
+  </div>
+</template>
+
+<style scoped>
+.certificate-download-error { margin-block-start: 8px; }
+</style>

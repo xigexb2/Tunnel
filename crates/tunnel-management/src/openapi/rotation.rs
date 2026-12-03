@@ -88,9 +88,15 @@ pub(super) fn register(document: &mut Value) {
         }),
     );
     schemas["DeviceRotationPolicy"] = object(
-        &["enabled", "renew_before_seconds", "version"],
+        &[
+            "enabled",
+            "renew_before_seconds",
+            "version",
+            "interval_seconds",
+        ],
         json!({
-            "enabled":{"type":"boolean"},"renew_before_seconds":int,"version":int
+            "enabled":{"type":"boolean"},"renew_before_seconds":int,"version":int,
+            "interval_seconds":nullable("integer")
         }),
     );
     schemas["DeviceRotation"] = object(
@@ -98,12 +104,13 @@ pub(super) fn register(document: &mut Value) {
             "generation",
             "fingerprint",
             "expires_at",
+            "next_at",
             "policy",
             "operations",
             "revocation",
         ],
         json!({
-            "generation":int,"fingerprint":nullable("string"),"expires_at":nullable("integer"),"policy":reference("DeviceRotationPolicy"),
+            "generation":int,"fingerprint":nullable("string"),"expires_at":nullable("integer"),"next_at":nullable("integer"),"policy":reference("DeviceRotationPolicy"),
             "operations":array("DeviceRotationOperation"),"revocation":{"anyOf":[reference("DeviceRevocation"),{"type":"null"}]}
         }),
     );

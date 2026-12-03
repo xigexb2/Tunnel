@@ -85,6 +85,28 @@ export async function readApiError(response: Response, fallback = '请求失败�
 }
 
 export async function api<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
+  return request(path, method, data, signal, async response => {
+    if (response.status === 204) return undefined as T
+    return await response.json() as T
+  })
+}
+
+export function apiAttachment(path: string, method: 'POST', data: unknown, signal: AbortSignal): Promise<Blob> {
+  return request(path, method, data, signal, response => {
+    if (!/^attachment\b/i.test(response.headers.get('Content-Disposition') ?? '')) {
+      throw new Error('管理服务未返回证书文件，请稍后重试')
+    }
+    return response.blob()
+  })
+}
+
+async function request<T>(
+  path: string,
+  method: string,
+  data: unknown,
+  signal: AbortSignal | undefined,
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
   const timeout = AbortSignal.timeout(12_000)
   const project = projectRequest()
   try {
@@ -95,8 +117,7 @@ export async function api<T>(path: string, method = 'GET', data?: unknown, signa
       body: data === undefined ? undefined : JSON.stringify(data),
     })
     if (!response.ok) throw await readApiError(response)
-    if (response.status === 204) return undefined as T
-    return await response.json() as T
+    return await read(response)
   } catch (error: unknown) {
     if (signal?.aborted || project.signal.aborted) throw error
     if (timeout.aborted) throw new Error('请求超时，请稍后重试', { cause: error })

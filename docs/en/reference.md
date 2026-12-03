@@ -11,8 +11,7 @@
 | `host` | Gateway DNS name or IP that clients connect to. Defaults to `127.0.0.1`. The gateway certificate uses this address. |
 | `database` | Defaults to `sqlite`. Select `postgres` or `mysql` and set the connection string through `TUNNEL_DATABASE_URL`. |
 | `data` | Data and managed identity directory. Defaults to `data`. The Compose example binds `./data` to the server's data directory. |
-| `root_ca_pem_path`, `root_ca_key_path` | The initial root CA paths default to `cert/root.pem` and `cert/root.key`. Set `ROOT_CA_PEM_PATH` or `ROOT_CA_KEY_PATH` in the environment. |
-| `managed_pki_seed` | Directory containing `root.pem`, `issuer.pem`, and `issuer.key` for first-time setup. |
+| `root_ca_pem_path`, `root_ca_key_path` | Root certificate and private key used to issue and rotate the Tunnel CA. Defaults to `cert/root.pem` and `cert/root.key`. Set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to use custom paths. [Generate a root CA](setup.md#generate-a-root-ca) |
 | `admin_password_file` | Initial administrator password file. The server reads it when it initializes the administrator account. |
 | `admin` | Defaults to `0.0.0.0:9650` on TCP and UDP. TCP serves HTTP/1.1 and cleartext HTTP/2 for the console and API. UDP serves HTTP/3 with the Tunnel gateway certificate. Enable `admin_secure_cookie` behind an HTTPS reverse proxy. |
 | `admin_trusted_proxies` | Trusted reverse proxy IPs or CIDRs for the management API. Defaults to an empty list. Repeat `--admin-trusted-proxies` or set the comma-separated `TUNNEL_ADMIN_TRUSTED_PROXIES` environment variable. |
@@ -77,10 +76,12 @@ The native client reads `app.yml` or `client.yml` from the current directory, in
 | Key | Purpose |
 | --- | --- |
 | `endpoint` | Device control endpoint, for example `tls://api.tunnel.example.com:9651`. |
-| `root` | Public root CA certificate file that matches the server. |
+| `certificate` | Client certificate bundle downloaded from the console. The templates use `cert/client-certificate.json`. Set `--certificate` or `TUNNEL_CLIENT_CERTIFICATE` to override it. |
+| `root` | Existing root certificate deployments can retain this setting and their current local identity directory. |
 | `identity` | Identity directory for this device. Defaults to `identity/` beside the configuration file. The bundled container configuration uses `/app/data/`. |
 | `client_key` | Client key from the console. Set `TUNNEL_CLIENT_KEY` in the environment. Newly issued keys use 64 lowercase hexadecimal characters. |
-| `client_key_endpoint` | HTTPS origin for initial certificate enrollment through Nginx, such as `https://tunnel.example.com`. |
+| `client_key_endpoint` | Nginx HTTPS origin used to obtain the transport token and update certificate trust, such as `https://tunnel.example.com`. |
+| `web_ca` | CA certificate file for a Nginx HTTPS site that uses a private CA. You can also set `--web-ca`. |
 | `relay_endpoint` / `relay_endpoints` | One or more work relay endpoints for providers. |
 | `control_heartbeat_secs` | Client control heartbeat interval. Defaults to 10 seconds and accepts 1–300 seconds. |
 | `source_ip`, `dns_server` | Optional outbound source IP or DNS server. |
@@ -92,9 +93,11 @@ The client also accepts these environment variables. Docker Compose uses them to
 | --- | --- |
 | `TUNNEL_CLIENT_ENDPOINT` | Control address, corresponding to `endpoint`. |
 | `TUNNEL_CLIENT_KEY` | Console-issued client key. |
+| `TUNNEL_CLIENT_CERTIFICATE` | Path to the certificate bundle, corresponding to `certificate`. Use a container path when running in Docker. |
+| `TUNNEL_CLIENT_WEB_CA` | HTTPS site CA certificate path, corresponding to `web_ca`. |
 | `TUNNEL_CLIENT_RELAY_ENDPOINT` | Optional work relay address, corresponding to `relay_endpoint`. |
 | `TUNNEL_CLIENT_RELAY_ENDPOINTS` | Comma-separated additional work relay URLs, corresponding to `relay_endpoints`. |
-| `TUNNEL_CLIENT_KEY_ENDPOINT` | HTTPS enrollment origin, corresponding to `client_key_endpoint`. |
+| `TUNNEL_CLIENT_KEY_ENDPOINT` | Nginx HTTPS origin used by the client, corresponding to `client_key_endpoint`. |
 
 The server and client use explicit CLI flags first, then environment variables, the configuration file, and built-in defaults. Corresponding variables use `TUNNEL_<KEY>` for the server and `TUNNEL_CLIENT_<KEY>` for the client, with the key in uppercase. Log settings share `TUNNEL_LOG_DIR` and `TUNNEL_LOG_LEVEL`. Configure mappings and access in the console. The client receives its authorized configuration after connecting.
 
@@ -103,9 +106,8 @@ The server and client use explicit CLI flags first, then environment variables, 
 | Command | Purpose |
 | --- | --- |
 | `server run --config server.yml` | Start the gateway, console, and configured listeners. |
-| `server init-pki --offline-root offline-root --pki pki` | Use an offline root CA to sign an online intermediate CA. |
 | `server inspect-database` / `server backup-sqlite` | Inspect database version and migration status or create a SQLite snapshot during downtime. |
-| `client --config client.yml verify` | Check the enrollment key, public root CA, and relay configuration offline. If the client already has an identity, verify it and report its expiry time. |
+| `client --config client.yml verify` | Check the client key, relay configuration, and certificate offline. If the client already has a local certificate, verify it and report its expiry time. |
 | `client --config client.yml run` | Connect to the gateway and run authorized mappings. |
 | `client --config client.yml status` / `reload` / `stop` | Query, reload, or stop the local instance for this identity directory. |
 

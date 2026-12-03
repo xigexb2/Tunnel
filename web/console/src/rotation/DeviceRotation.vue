@@ -7,7 +7,8 @@ import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import {
-  brief, inProgress, lastSuccessfulRotation, newRequestId, operationPath, seconds, stateColor, stateLabel,
+  brief, inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationHours, rotationInterval,
+  rotationTime, secondsPerHour, stateColor, stateLabel,
   type DeviceOperation, type DeviceRotation, type RotationAction,
 } from './api'
 
@@ -42,10 +43,11 @@ const active = computed(() => info.value?.operations.some(row => inProgress(row.
 const lastSuccess = computed(() => lastSuccessfulRotation(info.value?.operations ?? []))
 const observedAt = ref(0)
 const expired = computed(() => info.value?.expires_at != null && info.value.expires_at <= observedAt.value)
-const automaticWindow = computed(() => {
-  const state = info.value
-  if (!state || state.revocation || !state.policy.enabled || !state.expires_at || expired.value) return null
-  return state.expires_at - state.policy.renew_before_seconds
+const automaticPolicy = computed(() => {
+  const policy = info.value?.policy
+  if (!policy?.enabled) return '仅手动轮换'
+  if (policy.interval_seconds != null) return '每 ' + rotationHours(policy.interval_seconds) + '轮换一次'
+  return '到期前 ' + rotationHours(policy.renew_before_seconds) + '轮换'
 })
 const busy = ref(false)
 const loading = ref(false)
@@ -53,13 +55,14 @@ const issue = ref('')
 const formError = ref('')
 const revokePassword = ref('')
 const draft = reactive({ enabled: true, lead: undefined as number | undefined, version: 0 })
+const renewalLead = computed(() => rotationInterval(draft.lead, 23))
 type Dialog = { mode: 'policy' } | { mode: 'revoke' } | { mode: 'start'; key: string; generation: number } | { mode: RotationAction; id: string }
 const dialog = ref<Dialog>()
 const dirty = computed(() => {
   if (dialog.value?.mode === 'revoke') return Boolean(revokePassword.value)
   if (dialog.value?.mode !== 'policy') return false
   const policy = info.value?.policy
-  return Boolean(policy && (draft.enabled !== policy.enabled || draft.lead !== policy.renew_before_seconds))
+  return Boolean(policy && (draft.enabled !== policy.enabled || renewalLead.value !== policy.renew_before_seconds))
 })
 const title = computed(() => dialog.value?.mode === 'policy' ? '设置客户端证书自动轮换'
   : dialog.value?.mode === 'cancel' ? '取消轮换？'
@@ -127,7 +130,7 @@ function open(mode: 'policy' | 'start' | 'revoke') {
   if (!info.value) return
   if (mode === 'policy') {
     const policy = info.value.policy
-    Object.assign(draft, { enabled: policy.enabled, lead: policy.renew_before_seconds, version: policy.version })
+    Object.assign(draft, { enabled: policy.enabled, lead: policy.renew_before_seconds / secondsPerHour, version: policy.version })
     dialog.value = { mode }
   } else if (mode === 'start') {
     if (expired.value) return
@@ -159,11 +162,10 @@ async function submit() {
   const path = devicePath(id)
   try {
     if (selected.mode === 'policy') {
-      if (draft.lead == null || !Number.isInteger(draft.lead) || draft.lead < 3600 || draft.lead > 82800) {
-        throw new Error('请填写 3,600 至 82,800 秒的整数')
-      }
+      const lead = renewalLead.value
+      if (lead == null) throw new Error('提前时间应在 1 至 23 小时之间')
       await api('/rotation-policies/device', 'PATCH', {
-        device_id: id, enabled: draft.enabled, interval_seconds: draft.lead, expected_version: draft.version,
+        device_id: id, enabled: draft.enabled, interval_seconds: lead, expected_version: draft.version,
       }, writes.signal)
       writes.signal.throwIfAborted()
       message.success('客户端证书自动轮换设置已保存')
@@ -229,21 +231,21 @@ onUnmounted(() => {
         </a-space>
       </div>
       <a-alert v-if="issue" :message="issue" type="error" show-icon />
-      <a-alert v-if="info?.revocation" :message="'客户端证书已吊销 · ' + seconds(info.revocation.revoked_at)"
+      <a-alert v-if="info?.revocation" :message="'客户端证书已吊销 · ' + rotationTime(info.revocation.revoked_at)"
         description="该客户端的全部证书和密钥均已失效。请添加新的客户端接入。" type="warning" show-icon />
       <a-alert v-else-if="expired" message="客户端证书已过期"
-        description="请用客户端密钥重新申请证书。" type="warning" show-icon />
+        description="证书过期后客户端无法连接。可在下方查看最近的轮换记录。" type="warning" show-icon />
       <p v-if="!devices.length">添加客户端后可查看它的证书和轮换记录。</p>
       <a-spin v-if="!info && loading" />
       <a-descriptions v-if="info" :column="{ xs: 1, sm: 2 }" size="small" bordered>
         <a-descriptions-item label="当前证书版本">{{ info.generation || '尚未签发' }}</a-descriptions-item>
-        <a-descriptions-item label="到期时间">{{ seconds(info.expires_at) }}</a-descriptions-item>
+        <a-descriptions-item label="到期时间">{{ rotationTime(info.expires_at) }}</a-descriptions-item>
         <a-descriptions-item label="控制连接">{{ !info.revocation && picked?.online ? '在线' : '离线' }}</a-descriptions-item>
-        <a-descriptions-item label="自动轮换">{{ info.policy.enabled ? '到期前 ' + info.policy.renew_before_seconds.toLocaleString('zh-CN') + ' 秒轮换' : '仅手动轮换' }}</a-descriptions-item>
-        <a-descriptions-item label="可开始自动轮换的时间">
-          {{ automaticWindow ? seconds(automaticWindow) + ' 起，客户端需在线' : '—' }}
+        <a-descriptions-item label="自动轮换">{{ automaticPolicy }}</a-descriptions-item>
+        <a-descriptions-item label="下次轮换时间">
+          {{ info.next_at ? rotationTime(info.next_at) + '，客户端需在线' : '—' }}
         </a-descriptions-item>
-        <a-descriptions-item label="上次完成时间">{{ seconds(lastSuccess) }}</a-descriptions-item>
+        <a-descriptions-item label="上次完成时间">{{ rotationTime(lastSuccess) }}</a-descriptions-item>
         <a-descriptions-item label="证书指纹"><code>{{ info.fingerprint || '—' }}</code></a-descriptions-item>
       </a-descriptions>
     </section>
@@ -260,7 +262,7 @@ onUnmounted(() => {
         </vxe-column>
         <vxe-column title="证书版本" width="105"><template #default="{ row }">{{ row.expected_generation }} → {{ row.target_generation }}</template></vxe-column>
         <vxe-column title="状态" min-width="125"><template #default="{ row }"><a-tag :color="stateColor(row.status)">{{ stateLabel(row.status) }}</a-tag></template></vxe-column>
-        <vxe-column title="更新时间（北京时间）" min-width="185"><template #default="{ row }">{{ seconds(row.updated_at) }}</template></vxe-column>
+        <vxe-column title="更新时间（北京时间）" min-width="185"><template #default="{ row }">{{ rotationTime(row.updated_at) }}</template></vxe-column>
         <vxe-column title="操作" min-width="135">
           <template #default="{ row }">
             <a-button type="link" @click="details = row.id">详情</a-button>
@@ -279,8 +281,9 @@ onUnmounted(() => {
         <a-form-item label="启用自动轮换" html-for="device-rotation-enabled">
           <Switch id="device-rotation-enabled" v-model:checked="draft.enabled" :disabled="busy" />
         </a-form-item>
-        <a-form-item label="到期前多久开始（秒）" extra="范围 3,600–82,800 秒。关闭后仍会拒绝已过期证书。">
-          <a-input-number v-model:value="draft.lead" aria-label="到期前多久开始，单位秒" :min="3600" :max="82800" :precision="0" />
+        <a-form-item label="到期前提前量（小时）" :extra="info?.policy.interval_seconds != null
+          ? '保存后按到期时间轮换，提前量可设置 1 至 23 小时。' : '可设置 1 至 23 小时。'">
+          <a-input-number v-model:value="draft.lead" aria-label="到期前提前量，单位小时" :min="1" :max="23" :precision="4" :step="0.5" />
         </a-form-item>
       </a-form>
       <p v-else-if="dialog?.mode === 'start'">客户端会生成新私钥并申请新证书，轮换时控制连接可能会重连。离线客户端需要在轮换期限内上线。</p>
@@ -312,9 +315,9 @@ onUnmounted(() => {
         <a-descriptions-item label="原证书版本 / 目标版本">{{ operation.expected_generation }} / {{ operation.target_generation }}</a-descriptions-item>
         <a-descriptions-item label="当前证书版本">{{ info?.generation || '—' }}</a-descriptions-item>
         <a-descriptions-item label="旧 / 候选指纹">{{ brief(operation.old_fingerprint) }} / {{ brief(operation.candidate_fingerprint) }}</a-descriptions-item>
-        <a-descriptions-item label="发起">{{ seconds(operation.created_at) }}</a-descriptions-item>
-        <a-descriptions-item label="截止">{{ seconds(operation.deadline) }}</a-descriptions-item>
-        <a-descriptions-item label="旧证排空期限">{{ seconds(operation.drain_until) }}</a-descriptions-item>
+        <a-descriptions-item label="发起时间">{{ rotationTime(operation.created_at) }}</a-descriptions-item>
+        <a-descriptions-item label="截止时间">{{ rotationTime(operation.deadline) }}</a-descriptions-item>
+        <a-descriptions-item label="旧连接截止时间">{{ rotationTime(operation.drain_until) }}</a-descriptions-item>
         <a-descriptions-item v-if="operation.error" label="错误">{{ operation.error }}</a-descriptions-item>
       </a-descriptions>
     </BusinessDrawer>

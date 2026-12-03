@@ -1,5 +1,6 @@
 //! 账号及设备启停，持久提交后撤销已接入的对应会话。
 
+mod device_certificate;
 pub(super) mod device_keys;
 
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, State as AppState},
     http::{HeaderMap, StatusCode},
-    routing::{get, patch},
+    routing::{get, patch, post},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -31,6 +32,7 @@ pub(super) fn router() -> Router<Arc<State>> {
             "/api/v1/clients/{id}/access",
             get(device_access).patch(update_device),
         )
+        .route(device_certificate::PATH, post(device_certificate::download))
         .layer(DefaultBodyLimit::max(4096))
 }
 

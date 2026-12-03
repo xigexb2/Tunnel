@@ -9,28 +9,42 @@
 
 公开发行的二进制、容器镜像和配置按版本标签配套使用。 [公开发行列表](https://github.com/xigexb2/Tunnel/releases)
 
-## 首次启动服务端
+## 生成根 CA
 
-按模板配置网关地址和数据库。将部署方的有效自签名根 CA 存为 `cert/root.pem`，将相符的 PKCS #8 根私钥存为 `cert/root.key`，并在 Linux 上将私钥权限设为 `0600`。这个根 CA 需要允许签发至少一层中间 CA。可通过 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 覆盖根 CA 路径。首次启动的管理员密码为 12–256 字节，通过 `admin_password_file` 指定的受保护文件或启动环境中的 `TUNNEL_INIT_ADMIN_PASSWORD` 提供。Compose 的密码文件须挂载到容器内。若两种方式均配置，服务端优先读取文件。初始化后可移除临时密码配置和文件挂载。
-
-首次启动自动初始化表结构和管理员，并签发在线中间 CA。服务端将公开根证书、中间 CA 证书和中间 CA 私钥保存到 `data/secrets/managed/`。首次启动结束后即可卸载根私钥。使用 MySQL 或 PostgreSQL 时，先创建专用数据库并配置可建表的账号。
-
-如需在离线环境签发中间 CA，运行以下命令，将 `managed_pki_seed` 指向输出目录。 [服务端配置模板](../../deploy/server.yml)
+在新建的服务端部署目录运行以下 OpenSSL 3 命令，生成根证书 `cert/root.pem` 和根私钥 `cert/root.key`。
 
 ```sh
-server init-pki --offline-root ./offline-root --pki ./pki
+mkdir -p cert
+openssl req -x509 -newkey ec -noenc -days 3650 \
+  -pkeyopt ec_paramgen_curve:prime256v1 \
+  -subj "/CN=Tunnel Root CA" \
+  -addext "basicConstraints=critical,CA:TRUE,pathlen:1" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -keyout cert/root.key -out cert/root.pem
+chmod 600 cert/root.key
 ```
+
+已有根 CA 时可直接使用。根证书需允许签发 Tunnel CA，匹配的根私钥使用无密码的 PKCS #8 格式。文件名可以自定义。启动时用 `ROOT_CA_PEM_PATH` 指向根证书，用 `ROOT_CA_KEY_PATH` 指向根私钥。Docker 中填写容器内的路径，例如 `/app/cert/company.pem` 和 `/app/cert/company.key`。
+
+## 首次启动服务端
+
+按模板设置网关地址和数据库。使用 MySQL 或 PostgreSQL 时，先创建专用数据库并配置有建表权限的账号。初始管理员密码为 12–256 字节，可通过 `TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file` 提供。两种方式都设置时，服务端优先读文件。Compose 使用密码文件时需挂载到容器内。管理员初始化后可移除临时密码设置。 [服务端配置模板](../../deploy/server.yml)
+
+首次启动时，服务端用根 CA 自动生成 **Tunnel CA 证书**和私钥，保存到 `data/secrets/managed/`，之后用 Tunnel CA 签发网关和客户端证书。保留根证书和根私钥供 Tunnel CA 轮换使用。服务端默认在 Tunnel CA 证书到期前 7 天用同一根 CA 生成新证书。网关证书默认每 6 小时轮换一次。
+
+需要手动轮换时，使用配置了 `pki_trust` 权限的管理员账号，在「资源 → 证书轮换 → 网关与密钥」点击「轮换 Tunnel CA 证书」，输入当前登录密码和认证器验证码。服务端通过 `TUNNEL_ROTATION_AUTH_FILE` 或 `--rotation-auth-file` 读取轮换授权配置。
 
 原生部署执行 `server --config ./server.yml run`。构建或加载本地镜像后，在服务端部署目录执行 `docker compose up -d --pull never server`。
 
 用 `admin` 和初始密码登录。通过 Nginx 配置的 HTTPS 域名登录，Nginx 将请求转发至 `9650/TCP`。后续启动需保留原数据库及 `data/` 目录。
 
-## 注册并启动客户端
+## 添加并启动客户端
 
-1. 在管理台「客户端 → 列表」点击「添加客户端」并填写名称。具有查看权限时，可在客户端详情的「客户端密钥」中显示和复制凭据。将服务端公开根证书复制到 `cert/root.pem`。
-2. 原生部署在 `client.yml` 中设置 `endpoint`、`client_key_endpoint` 和 `root`，通过 `TUNNEL_CLIENT_KEY` 提供密钥，再执行 `client --config ./client.yml run`。Compose 部署设置 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_KEY_ENDPOINT` 和 `TUNNEL_CLIENT_KEY`，再执行 `docker compose up -d --pull never client`。 [容器部署说明](../../deploy/README.md#客户端) · [配置参考](reference.md#客户端配置)
-3. 首次启动时，客户端在本地生成私钥，通过配置的 Nginx HTTPS 入口领证，然后连接 `9651/TCP` 的双向 TLS 控制入口。在管理台确认客户端上线。
+1. 在管理台「客户端 → 列表」点击「添加客户端」并填写名称。服务端会为这个客户端生成专属证书。在「连接客户端」窗口或客户端详情的「证书」页点击「下载客户端证书」。首次下载时输入当前账号密码，同一登录会话在验证后的 5 分钟内可直接下载。通过「客户端密钥」复制该客户端的密钥。
+2. 将证书包保存为客户端部署目录下的 `cert/client-certificate.json`。证书包内有客户端证书、客户端私钥和 Tunnel CA 证书。证书从签发起最长有效 24 小时，请在到期前启动客户端。Linux 将证书包文件权限设为 `0600`，容器部署将属主设为 UID `10001`。
+3. 原生部署在 `client.yml` 中设置 `endpoint`、`client_key_endpoint` 和 `certificate`，通过 `TUNNEL_CLIENT_KEY` 提供密钥，再执行 `client --config ./client.yml run`。Compose 部署设置环境变量 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_KEY_ENDPOINT` 和 `TUNNEL_CLIENT_KEY`，再执行 `docker compose up -d --pull never client`。证书包使用其他路径时，可设置 `--certificate` 或 `TUNNEL_CLIENT_CERTIFICATE`。 [容器部署说明](../../deploy/README.md#客户端) · [配置参考](reference.md#客户端配置)
+4. 首次启动时，客户端从证书包载入身份，通过 Nginx HTTPS 获取传输口令和当前 Tunnel CA 证书，再连接 `9651/TCP` 的双向 TLS 控制入口。在管理台确认客户端上线。
 
-迁移时，在新机器配置同一设备的 key、服务端 CA 和连接地址，使用新的本机身份目录启动。新客户端使用原设备 ID，已有映射继续关联该设备。 [客户端配置模板](../../deploy/client.yml) · [使用示例](examples.md)
+客户端证书默认每 6 小时轮换，客户端在线后执行。用户保存过的轮换策略按所设的到期提前量执行。升级或迁移时保留 `identity` 目录、客户端密钥和连接配置。使用 `root` 的既有客户端可继续使用现有配置和根证书。 [客户端配置模板](../../deploy/client.yml) · [使用示例](examples.md)
 
 创建原生 TCP 或 UDP 映射前，先在「资源 → 端口资源」登记外部端口。可登记的范围为 `1–65535`，服务端自身的监听端口除外。同一业务端口号可分别用于 TCP 和 UDP。 [原生端口映射示例](examples.md#通过-tcp-端口访问内网-ssh)

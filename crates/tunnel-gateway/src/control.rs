@@ -63,7 +63,7 @@ pub(super) async fn control(
         xtcp_retry: capabilities.xtcp_retry,
         active: false,
     });
-    let (identity_generation, retired_certificate) = state
+    let (identity_generation, retired_certificate, certificate_issued_at) = state
         .db
         .confirm_device_identity(&device.id, &fingerprint)
         .await?;
@@ -183,7 +183,7 @@ pub(super) async fn control(
                         runtime.send(&state, &mut socket, visits.as_ref()).await?;
                         runtime.poll_logs(&mut socket).await?;
                     }
-                    let requested = state.db.requested_device_rotation(&device.id, &fingerprint).await?;
+                    let requested = state.db.requested_device_rotation(&device.id, &fingerprint, certificate_issued_at).await?;
                     let next = match requested {
                         Some(operation_id) if capabilities.rotation => Response::RotateIdentity { operation_id },
                         _ => Response::Heartbeat { rotate: requested.is_some() },

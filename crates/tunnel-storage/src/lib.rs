@@ -36,7 +36,9 @@ mod write_queue;
 pub use accounts::{
     AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
 };
-pub use device_key::{DeviceKeyCipher, Issued, authorize, authorize_control};
+pub use device_key::{
+    ClientCertificateBundle, DeviceKeyCipher, Issued, authorize, authorize_control,
+};
 pub use device_rotation::{DeviceRotationError, RotationAction};
 pub use native_backends::{NativeBackend, normalize_native_health, validate_native_backends};
 pub use public_ingress::acme::{

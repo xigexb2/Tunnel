@@ -74,7 +74,9 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "clients/options" if read => Any(DEVICES),
         "clients" if read => Any(&["page.clients"]),
         "clients" => Any(&["clients.create"]),
-        "clients/{id}/key" if *method == Method::POST => Any(&["clients.key"]),
+        "clients/{id}/key" | "clients/{id}/certificate" if *method == Method::POST => {
+            Any(&["clients.key"])
+        }
         "clients/{id}" if *method == Method::DELETE => Any(&["clients.delete"]),
         "clients/{id}/access" | "clients/{id}/bandwidth" | "clients/{id}/runtime-extensions" => {
             match read {

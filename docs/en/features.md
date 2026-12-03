@@ -16,7 +16,7 @@ Work relay port `9652` supports TCP/TLS, QUIC, WS with inner TLS, and WSS by def
 ## Mappings and access control
 
 - Assign devices, mappings, and public domains in the console. Use personal or team project spaces to manage resources and member permissions.
-- Native connections authenticate with device certificates and a transport token. Managed clients request credentials with a client key. Grant private mapping access per device and use security groups to filter source CIDRs, protocols, and ports.
+- Native connections authenticate with client certificates and a transport token. Download each client's certificate bundle after adding it in the console. Grant private mapping access per device and use security groups to filter source CIDRs, protocols, and ports.
 - The mapping takes effect after the provider acknowledges it. View the active revision, listener status, and revision history in the mapping details.
 - Configure multiple backends for native-port mappings or public routes. Native TCP mappings and public routes support health checks. Use mapping-wide and per-connection limits to control bandwidth.
 
@@ -26,6 +26,6 @@ From **Clients → List** (客户端 → 列表), open a client's details and se
 
 ## Monitoring
 
-Open **Management** (管理) in the client details to view its access state. Pausing or resuming access requires confirmation with the current account password. Select an event in **Client Logs** (客户端日志) to view its full details and original record, or download retained logs as JSONL. Open **Details** (详情) in **Configuration History** (配置履历) to view the selected record and the operation timeline.
+Open **Management** (管理) in the client details to view its access state. Pausing or resuming access requires confirmation with the current account password. Select an event in **Client Logs** (客户端日志) to view its full details and original record, or download retained logs as JSONL. Open **Details** (详情) in **Configuration records** (配置记录) to view the selected record and the operation timeline.
 
 Operations monitoring, proxy diagnostics, and traffic history are under **Status** (运行状态). The server can expose Prometheus metrics and health endpoints. Alert rules can notify DingTalk, WeCom, Lark, webhooks, or SMTP recipients of events such as device disconnects and upcoming certificate expiry. [Configuration reference](reference.md)

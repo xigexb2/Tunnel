@@ -42,6 +42,7 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         ("/accounts", "post"),
         ("/accounts/{username}", "patch"),
         ("/clients/{id}/access", "patch"),
+        ("/clients/{id}/certificate", "post"),
         ("/clients/{id}/revoke", "post"),
         ("/gateway-rotation", "post"),
         ("/gateway-rotation/policy", "patch"),
@@ -95,6 +96,12 @@ pub(super) fn register(document: &mut Value, write: &Value) {
                 "description":"仅设备专用轮换操作允许提交无密码和验证码的明文参数。"}),
             None => reference("CredentialEnvelope"),
         };
+        if path == "/clients/{id}/certificate" {
+            request["schema"] = json!({
+                "oneOf":[reference("CredentialEnvelope"),{"type":"object","maxProperties":0}],
+                "description":"当前会话已在近 5 分钟内验证密码时，提交空对象直接下载。"
+            });
+        }
         operation["x-credential-encryption"] = json!({
             "curve": "P-256",
             "key_format": "SEC1 uncompressed",

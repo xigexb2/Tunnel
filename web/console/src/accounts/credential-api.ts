@@ -1,4 +1,4 @@
-import { api, projectRequest } from '../api'
+import { api, apiAttachment, projectRequest } from '../api'
 import type { CredentialChallenge, CredentialEnvelope } from '../generated/openapi'
 
 const encoder = new TextEncoder()
@@ -17,6 +17,16 @@ function toBase64Url(value: ArrayBuffer | Uint8Array) {
 }
 
 export async function credentialApi<T>(path: string, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', data: object, requestSignal?: AbortSignal) {
+  const { envelope, signal } = await credentialRequest(path, data, requestSignal)
+  return api<T>(path, method, envelope, signal)
+}
+
+export async function credentialAttachment(path: string, data: object, requestSignal: AbortSignal) {
+  const { envelope, signal } = await credentialRequest(path, data, requestSignal)
+  return apiAttachment(path, 'POST', envelope, signal)
+}
+
+async function credentialRequest(path: string, data: object, requestSignal?: AbortSignal) {
   const browserCrypto = globalThis.crypto
   const subtle = browserCrypto?.subtle
   if (!subtle) throw new Error('请通过 HTTPS 打开控制台，以使用浏览器的凭据加密功能。')
@@ -44,5 +54,5 @@ export async function credentialApi<T>(path: string, method: 'POST' | 'PUT' | 'P
     nonce: toBase64Url(nonce),
     ciphertext: toBase64Url(ciphertext),
   }
-  return api<T>(path, method, envelope, signal)
+  return { envelope, signal }
 }

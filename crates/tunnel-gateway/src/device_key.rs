@@ -41,11 +41,13 @@ impl DeviceEnrollment {
     }
 
     pub async fn respond(&self, state: &State, request: Request) -> Response {
+        let include_tunnel_ca = request.include_tunnel_ca && request.refresh_only;
         match issue(state, &self.limits.signatures, request).await {
             Ok(cert) => Response::Issued {
                 chain: cert.chain,
                 expires_at: cert.expires,
                 transport_token: self.token.active_for_device_key(),
+                tunnel_ca: include_tunnel_ca.then(|| state.issuer.certificate_pem().to_owned()),
             },
             Err(_) => Response::Rejected,
         }

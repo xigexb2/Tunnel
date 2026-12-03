@@ -1,9 +1,6 @@
 //! PKI 轮换通过独立目录准备完整签发材料，服务端按指定目录启动
 
-use super::{
-    Issuer, certificates, fingerprint, issuer_params, now, parse_certificate, verify_server,
-    write_new,
-};
+use super::{Issuer, certificates, fingerprint, now, parse_certificate, verify_server, write_new};
 use anyhow::{Context, Result, ensure};
 use rcgen::{CertificateParams, KeyPair};
 use rustls::pki_types::CertificateDer;
@@ -11,6 +8,9 @@ use serde::Serialize;
 use std::{fs, path::Path};
 use x509_parser::prelude::X509Certificate;
 use zeroize::Zeroizing;
+
+mod root_ca;
+pub use root_ca::{IssuedIntermediate, RootCaFiles, issue_intermediate, issue_successor};
 
 #[derive(Clone, Copy)]
 pub enum TrustStage {
@@ -38,76 +38,6 @@ pub(super) fn read(dir: &Path) -> Result<Material> {
         fs::read_to_string(dir.join("issuer.pem"))?,
         fs::read_to_string(dir.join("issuer.key"))?,
     )
-}
-
-/// 使用离线根生成独立后继中间 CA，输出目录只保存在线签发材料
-pub fn issue_successor(offline: &Path, output: &Path) -> Result<TrustStageResult> {
-    let root = fs::read_to_string(offline.join("root.pem"))?;
-    let key = Zeroizing::new(fs::read_to_string(offline.join("root.key"))?);
-    let issued = issue_intermediate(&root, &key)?;
-    write_stage(output, &issued.root, &issued.certificate, &issued.key)?;
-    Ok(issued.trust)
-}
-
-/// 首次启动所需的在线签发材料。输出中只保留公开的根证书。
-pub struct IssuedIntermediate {
-    pub root: String,
-    pub certificate: String,
-    pub key: Zeroizing<String>,
-    trust: TrustStageResult,
-}
-
-/// 用部署方的根 CA 和相符的私钥签发中间 CA，签发有效期不超过根证书。
-pub fn issue_intermediate(root_pem: &str, root_key_pem: &str) -> Result<IssuedIntermediate> {
-    let roots = certificates(root_pem)?;
-    let [root_der] = &roots[..] else {
-        anyhow::bail!("离线根目录必须只包含一个根证书");
-    };
-    let root = parse(root_der)?;
-    ca(&root, true)?;
-    ensure!(
-        root.validity().is_valid()
-            && root.issuer() == root.subject()
-            && root.verify_signature(None).is_ok(),
-        "离线根证书签名或有效期无效"
-    );
-    let root_key = KeyPair::from_pem(root_key_pem)?;
-    ensure!(
-        root_key.public_key_der() == root.public_key().raw,
-        "离线根私钥与证书不匹配"
-    );
-    // rcgen 0.13 需要证书对象作为签名上下文，信任包始终使用原始根证书。
-    let root_issuer = CertificateParams::from_ca_cert_der(root_der)?.self_signed(&root_key)?;
-    let issuer_key = KeyPair::generate()?;
-    let mut params = issuer_params(&issuer_key);
-    params.not_before = params
-        .not_before
-        .max(root.validity().not_before.to_datetime());
-    params.not_after = params
-        .not_after
-        .min(root.validity().not_after.to_datetime());
-    ensure!(
-        params.not_after.unix_timestamp() >= now() + 3600,
-        "离线根剩余有效期不足一小时"
-    );
-    let issuer = params.signed_by(&issuer_key, &root_issuer, &root_key)?;
-    let issued = parse(issuer.der())?;
-    ensure!(
-        issued.issuer().as_raw() == root.subject().as_raw()
-            && issued.verify_signature(Some(root.public_key())).is_ok(),
-        "部署根的主题名称或公钥无法用于签发，请检查 CA 证书格式"
-    );
-    let signing_root = fingerprint(root_der.as_ref());
-    Ok(IssuedIntermediate {
-        root: pem_cert(root_der),
-        certificate: issuer.pem(),
-        key: Zeroizing::new(issuer_key.serialize_pem()),
-        trust: TrustStageResult {
-            issuer: fingerprint(issuer.der().as_ref()),
-            trusted_roots: vec![signing_root.clone()],
-            signing_root,
-        },
-    })
 }
 
 impl Material {
@@ -340,12 +270,15 @@ fn parse<'a>(cert: &'a CertificateDer<'_>) -> Result<X509Certificate<'a>> {
     parse_certificate(cert.as_ref()).context("CA 证书无效")
 }
 
-/// 校验认证信令上的 XTCP 中间签发证书由本地信任包中的有效部署根签署。
+/// 校验 XTCP 签发证书与本地信任的 Tunnel CA 一致，或由已信任的部署根签署。
 pub fn verify_p2p_anchor(root: &str, der: &[u8]) -> Result<()> {
     let anchor = parse_certificate(der).context("XTCP 签发证书无效")?;
     ca(&anchor, false)?;
     ensure!(anchor.validity().is_valid(), "XTCP 签发证书未生效或已过期");
     for root in certificates(root)? {
+        if root.as_ref() == der {
+            return Ok(());
+        }
         let root = parse(&root)?;
         if ca(&root, true).is_ok()
             && root.subject() == root.issuer()
@@ -355,7 +288,7 @@ pub fn verify_p2p_anchor(root: &str, der: &[u8]) -> Result<()> {
             return Ok(());
         }
     }
-    anyhow::bail!("XTCP 签发证书未由本地部署根签署")
+    anyhow::bail!("本地证书配置不信任 XTCP 签发证书")
 }
 
 fn signed_by_root(cert: &X509Certificate<'_>, root: &X509Certificate<'_>) -> bool {

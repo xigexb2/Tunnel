@@ -2,7 +2,8 @@
 host: api.tunnel.example.com
 database: sqlite
 data: data
-# 首次启动从工作目录下的 cert 读取根证书和私钥，后续从 data 加载在线签发材料。
+# 默认使用部署目录的 cert/root.pem 和 cert/root.key 生成和轮换 Tunnel CA
+# 使用自定义文件名时可通过 ROOT_CA_PEM_PATH 和 ROOT_CA_KEY_PATH 指定路径
 
 # 原生部署启用 DNS-01 签发时，填写 lego 可执行文件的路径。
 # acme_lego: ./lego

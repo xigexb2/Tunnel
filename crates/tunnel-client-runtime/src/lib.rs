@@ -67,7 +67,7 @@ async fn control(
     let mut rotation: Option<std::pin::Pin<Box<_>>> = None;
     let mut retry_at = Instant::now();
     let mut snapshots = snapshot::LocalSnapshots::default();
-    let target_trust: Arc<str> = Arc::from(config.root.as_str());
+    let target_trust = id.trust.clone();
     let mut last_runtime = None;
     let mut last_visitor_applied = true;
     loop {

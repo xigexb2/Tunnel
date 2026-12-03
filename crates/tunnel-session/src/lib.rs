@@ -206,6 +206,7 @@ pub struct LoginSession {
     pub username: String,
     pub revision: i64,
     pub expires: Instant,
+    pub certificate_download_until: Option<Instant>,
 }
 
 #[derive(Default)]

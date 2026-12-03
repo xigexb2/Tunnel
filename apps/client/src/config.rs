@@ -41,6 +41,8 @@ settings! {
     endpoint: String,
     control_heartbeat_secs: u16,
     root: PathBuf,
+    certificate: PathBuf,
+    web_ca: PathBuf,
     identity: PathBuf,
     log_level: String,
     log_dir: PathBuf,
@@ -115,6 +117,8 @@ fn read(
     }
     for value in [
         &mut settings.root,
+        &mut settings.certificate,
+        &mut settings.web_ca,
         &mut settings.identity,
         &mut settings.upstream_proxy_file,
         &mut settings.log_dir,
@@ -159,6 +163,8 @@ impl Settings {
             .apply_config(self.log_level.as_deref(), self.log_dir)
             .map_err(anyhow::Error::msg)?;
         option!(cli.root, matches, root);
+        option!(cli.certificate, matches, certificate);
+        option!(cli.web_ca, matches, web_ca);
         option!(cli.identity, matches, identity);
         option!(cli.client_key, matches, client_key);
         option!(cli.client_key_endpoint, matches, client_key_endpoint);

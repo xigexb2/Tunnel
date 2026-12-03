@@ -37,6 +37,12 @@ struct Cli {
     control_heartbeat_secs: u16,
     #[arg(long)]
     root: Option<PathBuf>,
+    /// 在管理台下载的客户端证书包。
+    #[arg(long, env = "TUNNEL_CLIENT_CERTIFICATE")]
+    certificate: Option<PathBuf>,
+    /// HTTPS 领证入口使用私有网站证书时提供的网站 CA。
+    #[arg(long, env = "TUNNEL_CLIENT_WEB_CA")]
+    web_ca: Option<PathBuf>,
     #[arg(long)]
     identity: Option<PathBuf>,
     /// 申请设备证书和更新传输口令使用的客户端密钥。
@@ -189,8 +195,16 @@ impl Cli {
     }
 
     async fn device_config(&self) -> Result<identity::Config> {
-        let (Some(endpoint), Some(root)) = (&self.endpoint, &self.root) else {
-            anyhow::bail!("请设置服务端地址和根 CA 证书");
+        let endpoint = self.endpoint.as_ref().context("请设置服务端地址")?;
+        let source = match &self.certificate {
+            Some(path) => identity::IdentitySource::DeploymentBundle(path.clone()),
+            None => {
+                let root = self.root.as_ref().context("请设置客户端证书包路径")?;
+                let pem = tokio::fs::read_to_string(root)
+                    .await
+                    .context("读取旧客户端配置使用的根 CA")?;
+                identity::IdentitySource::LegacyRoot(pem)
+            }
         };
         let client_key = self.client_key.clone().context("请设置客户端密钥")?;
         endpoints::validate_endpoint(endpoint, false)?;
@@ -199,11 +213,20 @@ impl Cli {
             .as_ref()
             .context("请在 TUNNEL_CLIENT_KEY_ENDPOINT 或配置文件中设置 HTTPS 设备签发地址")?;
         identity::validate_client_key_endpoint(client_key_endpoint)?;
+        let web_ca = match &self.web_ca {
+            Some(path) => Some(
+                tokio::fs::read_to_string(path)
+                    .await
+                    .context("读取 HTTPS 网站 CA")?,
+            ),
+            None => None,
+        };
         Ok(identity::Config {
             endpoint: endpoint.clone(),
             client_key_endpoint: client_key_endpoint.clone(),
             client_key,
-            root: tokio::fs::read_to_string(root).await?,
+            source,
+            web_ca,
             directory: self.identity_directory(),
             dial: dial_args::load(self).await?,
             control_heartbeat_secs: self.control_heartbeat_secs,

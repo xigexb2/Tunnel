@@ -169,7 +169,7 @@ pub(super) async fn policy(
     if !(3600..=43200).contains(&input.interval_secs) || input.version < 1 {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "策略周期必须为 3600 至 43200 秒",
+            "轮换间隔应在 1 至 12 小时之间",
         ));
     }
     authorization

@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tunnel_pki as pki;
+use tunnel_pki::{self as pki, RootCaFiles};
 use tunnel_storage::{Database, DeviceKeyCipher, notifications::NotificationCipher};
 use tunnel_transport::{TransportToken, TransportTokenGate};
 
@@ -18,11 +18,6 @@ use directory::{ManagedDirectory, Publisher};
 
 const EXTERNAL_INSTALLATION: &str = "external";
 const ROOT_CA_DIRECTORY: &str = "cert";
-
-struct RootCaFiles {
-    pem: PathBuf,
-    key: PathBuf,
-}
 
 /// 使用恢复点登记的信息检查托管材料，不执行首次部署或选择新代次。
 pub(crate) async fn verify_recovery_material(
@@ -56,7 +51,7 @@ pub(super) struct BootstrapArgs {
         value_name = "DIR"
     )]
     managed_pki_seed: Option<PathBuf>,
-    /// 首次托管安装使用的根证书文件，默认读取 cert/root.pem
+    /// 生成或轮换 Tunnel CA 时使用的根证书，默认读取 cert/root.pem
     #[arg(
         long,
         env = "ROOT_CA_PEM_PATH",
@@ -64,7 +59,7 @@ pub(super) struct BootstrapArgs {
         value_name = "FILE"
     )]
     root_ca_pem_path: Option<PathBuf>,
-    /// 首次托管安装使用的根私钥文件，默认读取 cert/root.key
+    /// 生成或轮换 Tunnel CA 时使用的根私钥，默认读取 cert/root.key
     #[arg(
         long,
         env = "ROOT_CA_KEY_PATH",
@@ -94,6 +89,7 @@ pub(super) struct DeploymentSecurity {
     pub(super) notification_cipher: Option<Arc<NotificationCipher>>,
     pub(super) device_key_cipher: Arc<DeviceKeyCipher>,
     pub(super) managed: Option<Arc<dyn tunnel_management::ManagedMaterialPublisher>>,
+    pub(super) rotation_root: Option<RootCaFiles>,
 }
 
 impl BootstrapArgs {
@@ -163,15 +159,13 @@ impl BootstrapArgs {
             let data = data.to_owned();
             let seed_path = self.managed_pki_seed;
             let root_directory = Path::new(ROOT_CA_DIRECTORY);
-            let root = RootCaFiles {
-                pem: self
-                    .root_ca_pem_path
+            let root = RootCaFiles::new(
+                self.root_ca_pem_path
                     .unwrap_or_else(|| root_directory.join("root.pem")),
-                key: self
-                    .root_ca_key_path
+                self.root_ca_key_path
                     .unwrap_or_else(|| root_directory.join("root.key")),
-            };
-            let (directory, seed) = tokio::task::spawn_blocking(move || {
+            );
+            let (directory, seed, rotation_root) = tokio::task::spawn_blocking(move || {
                 let path = secret_storage::default_path(&data, "managed", registered.is_none())?;
                 let expected = registered
                     .as_ref()
@@ -184,7 +178,7 @@ impl BootstrapArgs {
                     seed_path.as_deref(),
                     &root,
                 )?;
-                Ok::<_, anyhow::Error>((directory, seed))
+                Ok::<_, anyhow::Error>((directory, seed, seed_path.is_none().then_some(root)))
             })
             .await??;
             let registered = database
@@ -217,6 +211,7 @@ impl BootstrapArgs {
                 database_nonce,
                 materials.digest,
             )));
+            security.rotation_root = rotation_root;
             // 初始化账号结束前保留卷锁，同一个卷始终由一个进程执行引导
             (security, Some(directory))
         };
@@ -243,6 +238,7 @@ impl DeploymentSecurity {
             notification_cipher: notification_cipher.map(Arc::new),
             device_key_cipher,
             managed: None,
+            rotation_root: None,
         })
     }
 }

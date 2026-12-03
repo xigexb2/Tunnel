@@ -12,6 +12,7 @@ use std::{env, path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::{MissedTickBehavior, interval};
 use trust::TrustRotation;
 use tunnel_gateway::TransportTokenStatus;
+use tunnel_pki::RootCaFiles;
 use tunnel_storage::{
     Database,
     material_rotation::{Operation, Progress, Request},
@@ -41,10 +42,18 @@ impl MaterialRotation {
         cipher: Option<Arc<NotificationCipher>>,
         managed: Option<Arc<dyn ManagedMaterialPublisher>>,
         transport_token: TransportTokenStatus,
+        rotation_root: Option<RootCaFiles>,
     ) -> Result<Arc<Self>> {
         let trust = trust_input
             .map(|(path, issuer, roots)| {
-                TrustRotation::load(path.to_owned(), trust_stages, host, issuer, roots)
+                TrustRotation::load(
+                    path.to_owned(),
+                    trust_stages,
+                    host,
+                    issuer,
+                    roots,
+                    rotation_root,
+                )
             })
             .transpose()?;
         Ok(Arc::new(Self {

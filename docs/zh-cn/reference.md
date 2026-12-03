@@ -11,8 +11,7 @@
 | `host` | 客户端连接时使用的网关域名或 IP。默认 `127.0.0.1`，网关证书使用此地址。 |
 | `database` | 默认 `sqlite`。可选 `postgres`、`mysql`，通过 `TUNNEL_DATABASE_URL` 设置连接字符串。 |
 | `data` | 数据与托管身份目录，默认 `data`。Compose 示例直接挂载 `./data`。 |
-| `root_ca_pem_path`、`root_ca_key_path` | 首次启动默认读取 `cert/root.pem` 和 `cert/root.key`，支持环境变量 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH`。 |
-| `managed_pki_seed` | 首次安装用的 `root.pem`、`issuer.pem` 和 `issuer.key` 所在目录。 |
+| `root_ca_pem_path`、`root_ca_key_path` | 用于生成和轮换 Tunnel CA 的根证书、根私钥路径。默认是 `cert/root.pem` 和 `cert/root.key`。使用自定义文件名时可通过 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 指定路径。 [生成根 CA](setup.md#生成根-ca) |
 | `admin_password_file` | 初始管理员密码文件。服务端只在初始化管理员时读取。 |
 | `admin` | 默认监听 `0.0.0.0:9650` 的 TCP 和 UDP。TCP 提供管理台及 API 的 HTTP/1.1 和明文 HTTP/2，UDP 使用 Tunnel 网关证书提供 HTTP/3。经 HTTPS 反代时启用 `admin_secure_cookie`。 |
 | `admin_trusted_proxies` | 管理 API 信任的反向代理 IP 或 CIDR 列表，默认为空。也可重复使用 `--admin-trusted-proxies`，或在 `TUNNEL_ADMIN_TRUSTED_PROXIES` 中用逗号分隔。 |
@@ -77,10 +76,12 @@
 | 配置键 | 作用 |
 | --- | --- |
 | `endpoint` | 设备控制入口，例如 `tls://api.tunnel.example.com:9651`。 |
-| `root` | 与服务端匹配的公开根 CA 证书文件。 |
+| `certificate` | 从管理台下载的客户端证书包。模板路径为 `cert/client-certificate.json`，可用 `--certificate` 或 `TUNNEL_CLIENT_CERTIFICATE` 指定。 |
+| `root` | 已用根证书部署的客户端可保留此项，并继续使用原有本机身份目录。 |
 | `identity` | 本设备身份目录。默认使用配置文件同级的 `identity/`，容器内置配置使用 `/app/data/`。 |
 | `client_key` | 管理台签发的客户端密钥。通过环境变量 `TUNNEL_CLIENT_KEY` 设置，新密钥由 64 个小写十六进制字符组成。 |
-| `client_key_endpoint` | 初次领证所用的 Nginx HTTPS 源地址，例如 `https://tunnel.example.com`。 |
+| `client_key_endpoint` | 用于获取传输口令和更新证书信任的 Nginx HTTPS 源地址，例如 `https://tunnel.example.com`。 |
+| `web_ca` | Nginx HTTPS 站点使用私有 CA 时，填写该站点的 CA 证书文件。也可用 `--web-ca` 指定。 |
 | `relay_endpoint` / `relay_endpoints` | 提供端使用的一个或多个工作中继入口。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
 | `source_ip`、`dns_server` | 按需设置出站源 IP 或 DNS 服务器。 |
@@ -92,9 +93,11 @@
 | --- | --- |
 | `TUNNEL_CLIENT_ENDPOINT` | 控制地址，对应 `endpoint`。 |
 | `TUNNEL_CLIENT_KEY` | 管理台签发的客户端密钥。 |
+| `TUNNEL_CLIENT_CERTIFICATE` | 证书包路径，对应 `certificate`。容器中使用容器内的路径。 |
+| `TUNNEL_CLIENT_WEB_CA` | HTTPS 站点 CA 证书路径，对应 `web_ca`。 |
 | `TUNNEL_CLIENT_RELAY_ENDPOINT` | 可选的工作中继地址，对应 `relay_endpoint`。 |
 | `TUNNEL_CLIENT_RELAY_ENDPOINTS` | 逗号分隔的额外工作中继地址，对应 `relay_endpoints`。 |
-| `TUNNEL_CLIENT_KEY_ENDPOINT` | HTTPS 领证源地址，对应 `client_key_endpoint`。 |
+| `TUNNEL_CLIENT_KEY_ENDPOINT` | 客户端使用的 Nginx HTTPS 源地址，对应 `client_key_endpoint`。 |
 
 服务端和客户端按显式 CLI 参数、环境变量、配置文件、程序默认值的顺序读取启动配置。服务端环境变量使用 `TUNNEL_<大写字段名>`，客户端使用 `TUNNEL_CLIENT_<大写字段名>`。两端日志共用 `TUNNEL_LOG_DIR` 和 `TUNNEL_LOG_LEVEL`。映射和访问权限通过管理台配置。客户端连接后接收授权配置。
 
@@ -103,9 +106,8 @@
 | 命令 | 用途 |
 | --- | --- |
 | `server run --config server.yml` | 启动网关、管理台和已配置的入口。 |
-| `server init-pki --offline-root offline-root --pki pki` | 使用离线根 CA 签发在线中间 CA。 |
 | `server inspect-database` / `server backup-sqlite` | 查看数据库版本与迁移状态，或在停机窗口生成 SQLite 快照。 |
-| `client --config client.yml verify` | 离线检查登记密钥、公开根 CA 和中继配置。本机已领证时，也检查正式设备身份并输出其到期时间。 |
+| `client --config client.yml verify` | 离线检查客户端密钥、中继配置和证书。已保存本机证书时，检查当前证书并输出其到期时间。 |
 | `client --config client.yml run` | 连接网关并运行已授权的映射。 |
 | `client --config client.yml status` / `reload` / `stop` | 查询、重载或停止对应身份目录的本机实例。 |
 

@@ -81,6 +81,23 @@ pub(super) fn register(document: &mut Value) {
     reveal["responses"]["200"]["headers"]["Cache-Control"] =
         json!({"schema":{"type":"string","const":"no-store"}});
     paths["/clients/{id}/key"]["post"] = reveal;
+    let mut download = Access::ProjectSessionWrite.operation(
+        "downloadClientCertificate",
+        "下载客户端证书",
+        std::slice::from_ref(&device),
+        Some(object(&["password"], json!({"password": password}))),
+        reference("ClientCertificateBundle"),
+    );
+    download["description"] = json!(
+        "需要管理会话和 clients.key 权限。当前会话首次下载需要验证密码，验证后 5 分钟内可重用。成功下载时记录审计。"
+    );
+    download["responses"]["200"]["headers"] = json!({
+        "Cache-Control":{"schema":{"type":"string","const":"no-store"}},
+        "Content-Disposition":{"schema":{"type":"string"}}
+    });
+    download["responses"]["404"] = json!({"description":"当前空间内没有该客户端的可下载证书", "content":{"application/json":{"schema":reference("Error")}}});
+    download["responses"]["428"] = json!({"description":"需要验证当前账号密码", "content":{"application/json":{"schema":reference("Error")}}});
+    paths["/clients/{id}/certificate"]["post"] = download;
     paths["/clients/{id}/access"] = json!({
         "get":Access::Read.operation("deviceAccess", "读取设备接入状态及授权版本", std::slice::from_ref(&device), None, reference("DeviceAccess")),
         "patch":Access::ProjectSessionWrite.operation("setDeviceAccess", "暂停或恢复设备接入", &[device], Some(object(
@@ -91,6 +108,15 @@ pub(super) fn register(document: &mut Value) {
     schemas["ClientKey"] = object(
         &["client_key"],
         json!({"client_key":{"type":"string","readOnly":true,"description":"新签发客户端 key 为 64 个小写十六进制字符，已签发的客户端 key 长期有效"}}),
+    );
+    schemas["ClientCertificateBundle"] = object(
+        &["chain", "key", "expires_at", "tunnel_ca"],
+        json!({
+            "chain":{"type":"string","description":"客户端证书链 PEM"},
+            "key":{"type":"string","description":"客户端证书私钥 PEM"},
+            "expires_at":{"type":"integer","format":"int64","description":"客户端证书到期的 Unix 秒数"},
+            "tunnel_ca":{"type":"string","description":"Tunnel CA 证书 PEM"}
+        }),
     );
     schemas["Project"] = object(
         &["id", "owner", "name", "role"],

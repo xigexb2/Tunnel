@@ -160,7 +160,7 @@ fn accepts(path: &str) -> bool {
                 })
                 && uri.query().is_none()
         }
-        ["", "clients", id, "access" | "revoke"] => {
+        ["", "clients", id, "access" | "revoke" | "certificate"] => {
             Uuid::parse_str(id).is_ok() && uri.query().is_none()
         }
         _ => false,
@@ -239,7 +239,7 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for RotationJson<T> {
         if let Ok(envelope) = serde_json::from_slice::<Envelope>(&wire) {
             return decrypt(&parts, envelope).map(|payload| Self(payload, true));
         }
-        // 共享轮换接口先解析无密文的设备请求，处理函数仍须拒绝任何明文密码。
+        // 支持无密码请求的处理函数须检查加密标志，并拒绝明文密码。
         let payload = serde_json::from_slice(&wire).map_err(|_| invalid())?;
         Ok(Self(payload, false))
     }

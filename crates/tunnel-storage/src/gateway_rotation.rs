@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS gateway_leaf_last_outcome (
 );
 "#;
 
+const DEFAULT_ROTATION_INTERVAL: i64 = 6 * 3600;
+
 #[derive(FromRow)]
 pub struct GatewayRotationPolicy {
     pub enabled: i64,
@@ -118,14 +120,24 @@ impl Database {
     pub async fn seed_gateway_rotation(&self) -> Result<()> {
         let query = match self.backend {
             Backend::Mysql => {
-                "INSERT INTO gateway_rotation_policy(id,enabled,interval_secs,version) VALUES(1,1,43200,1) ON DUPLICATE KEY UPDATE id=id"
+                "INSERT INTO gateway_rotation_policy(id,enabled,interval_secs,version) VALUES(1,1,?,1) ON DUPLICATE KEY UPDATE id=id"
             }
             _ => {
-                "INSERT INTO gateway_rotation_policy(id,enabled,interval_secs,version) VALUES(1,1,43200,1) ON CONFLICT(id) DO NOTHING"
+                "INSERT INTO gateway_rotation_policy(id,enabled,interval_secs,version) VALUES(1,1,?,1) ON CONFLICT(id) DO NOTHING"
             }
         };
         native_write!(self, Lane::Management, connection, {
-            sqlx::query(query).execute(connection).await?;
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(query)))
+                .bind(DEFAULT_ROTATION_INTERVAL)
+                .execute(&mut *connection)
+                .await?;
+            // 版本为 1 的旧默认行尚未由用户保存，已有设置通过版本号保留。
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "UPDATE gateway_rotation_policy SET interval_secs=?,version=version+1 WHERE id=1 AND enabled=1 AND interval_secs=43200 AND version=1",
+            )))
+            .bind(DEFAULT_ROTATION_INTERVAL)
+            .execute(connection)
+            .await?;
             Ok(())
         })?;
         Ok(())

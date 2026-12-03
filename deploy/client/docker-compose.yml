@@ -10,7 +10,10 @@ services:
     environment:
       TUNNEL_CLIENT_ENDPOINT: "${TUNNEL_CLIENT_ENDPOINT:?请设置客户端控制地址}"
       TUNNEL_CLIENT_KEY: "${TUNNEL_CLIENT_KEY:?请设置客户端密钥}"
-      TUNNEL_CLIENT_KEY_ENDPOINT: "${TUNNEL_CLIENT_KEY_ENDPOINT:?请设置 HTTPS 签发入口}"
+      TUNNEL_CLIENT_KEY_ENDPOINT: "${TUNNEL_CLIENT_KEY_ENDPOINT:?请设置客户端使用的 HTTPS 地址}"
+      # 自定义证书包文件名时，填写容器内路径，例如 /app/cert/site-a.json
+      TUNNEL_CLIENT_CERTIFICATE:
+      TUNNEL_CLIENT_WEB_CA:
       TUNNEL_CLIENT_RELAY_ENDPOINT:
       TUNNEL_CLIENT_RELAY_ENDPOINTS:
     volumes:

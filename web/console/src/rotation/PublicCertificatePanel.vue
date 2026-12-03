@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
 import { credentialApi } from '../accounts/credential-api'
-import { type RotationCapabilities, rotationBlocker } from './api'
+import { type RotationCapabilities, rotationBlocker, rotationTime } from './api'
 import RotationVerificationFields from './RotationVerificationFields.vue'
 
 const props = defineProps<{ canManage: boolean }>()
@@ -44,10 +44,6 @@ const sourceError = computed(() => {
   if (certificate.value?.last_error === 'candidate_invalid') return '新证书未通过验证，当前证书仍在使用。'
   return ''
 })
-
-function formatted(seconds?: number | null) {
-  return seconds == null ? '—' : new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false })
-}
 
 function entry(configured: boolean, generation?: string | null) {
   if (!configured) return '未配置'
@@ -136,8 +132,8 @@ onUnmounted(() => {
         <a-descriptions-item label="已验证的证书版本"><code>{{ certificate.generation ?? '尚未加载' }}</code></a-descriptions-item>
         <a-descriptions-item label="HTTPS 使用的版本"><code>{{ entry(state.https_configured, certificate.https_generation) }}</code></a-descriptions-item>
         <a-descriptions-item label="HTTP/3 使用的版本"><code>{{ entry(state.http3_configured, certificate.http3_generation) }}</code></a-descriptions-item>
-        <a-descriptions-item label="到期时间">{{ formatted(certificate.expires_at) }}</a-descriptions-item>
-        <a-descriptions-item label="加载时间">{{ formatted(certificate.loaded_at) }}</a-descriptions-item>
+        <a-descriptions-item label="到期时间">{{ rotationTime(certificate.expires_at) }}</a-descriptions-item>
+        <a-descriptions-item label="加载时间">{{ rotationTime(certificate.loaded_at) }}</a-descriptions-item>
       </a-descriptions>
     </template>
 

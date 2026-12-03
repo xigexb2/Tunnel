@@ -17,14 +17,14 @@ use tunnel_protocol::{
 
 pub async fn issue(
     endpoint: &str,
-    root: &str,
+    additional_root: Option<&str>,
     dial: &DialConfig,
     request: &Request,
 ) -> Result<Response> {
     let authority = endpoint_authority(endpoint)?;
     timeout(
         Duration::from_secs(IO_TIMEOUT_SECS),
-        issue_web(&authority, root, dial, request),
+        issue_web(&authority, additional_root, dial, request),
     )
     .await
     .context("HTTPS 设备签发超时")?
@@ -51,7 +51,7 @@ fn endpoint_authority(endpoint: &str) -> Result<Authority> {
 
 async fn issue_web(
     authority: &Authority,
-    root: &str,
+    additional_root: Option<&str>,
     dial: &DialConfig,
     request: &Request,
 ) -> Result<Response> {
@@ -59,8 +59,10 @@ async fn issue_web(
     let name = ServerName::try_from(host.to_owned())?;
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    for certificate in tunnel_pki::certificates(root)? {
-        roots.add(certificate)?;
+    if let Some(root) = additional_root {
+        for certificate in tunnel_pki::certificates(root)? {
+            roots.add(certificate)?;
+        }
     }
     let mut config = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_root_certificates(roots)

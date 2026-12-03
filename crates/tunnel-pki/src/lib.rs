@@ -24,6 +24,8 @@ use std::{
 use time::{Duration, OffsetDateTime};
 use x509_parser::prelude::{X509Certificate, parse_x509_certificate};
 
+const CERTIFICATE_CLOCK_SKEW_SECONDS: i64 = 120;
+
 mod p2p_authority;
 mod server_certificate;
 mod trust_directory;
@@ -31,8 +33,8 @@ pub use server_certificate::{
     ServerCertificate, validate_server_leaf, verify_server, verify_server_at,
 };
 pub use trust_directory::{
-    IssuedIntermediate, TrustStage, TrustStageResult, describe_trust, issue_intermediate,
-    issue_successor, prepare_trust_stage, verify_p2p_anchor,
+    IssuedIntermediate, RootCaFiles, TrustStage, TrustStageResult, describe_trust,
+    issue_intermediate, issue_successor, prepare_trust_stage, verify_p2p_anchor,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -87,7 +89,7 @@ pub fn now() -> i64 {
 
 fn bounds(params: &mut CertificateParams, days: i64) {
     let time = OffsetDateTime::now_utc();
-    params.not_before = time - Duration::minutes(2);
+    params.not_before = time - Duration::seconds(CERTIFICATE_CLOCK_SKEW_SECONDS);
     params.not_after = time + Duration::days(days);
 }
 
@@ -109,7 +111,7 @@ fn named_ca(name: &str, days: i64, key: &KeyPair) -> CertificateParams {
 }
 
 fn issuer_params(key: &KeyPair) -> CertificateParams {
-    let mut issuer = named_ca("xigexb Issuer", 180, key);
+    let mut issuer = named_ca("Tunnel CA", 180, key);
     issuer.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     issuer.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     issuer.use_authority_key_identifier_extension = true;
@@ -160,6 +162,11 @@ impl Issuer {
     /// 网关用签发证书指纹比较磁盘叶证书和当前签发者的代次
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// 当前 Tunnel CA 的公开证书。
+    pub fn certificate_pem(&self) -> &str {
+        &self.chain
     }
 
     fn leaf(
@@ -273,6 +280,15 @@ pub fn verify_registered_device(root: &str, pem: &str) -> Result<()> {
     let verifier = WebPkiClientVerifier::builder(Arc::new(roots(root)?)).build()?;
     verifier.verify_client_cert(leaf, intermediates, UnixTime::now())?;
     Ok(())
+}
+
+/// 读取已登记叶证书的签发时间，补回签发时预留的时钟偏差。
+pub fn device_certificate_issued_at(pem: &str) -> Result<i64> {
+    let leaf = rustls_pemfile::certs(&mut BufReader::new(pem.as_bytes()))
+        .next()
+        .context("缺少客户端叶证书")??;
+    let certificate = parse_certificate(leaf.as_ref()).context("客户端叶证书无效")?;
+    Ok(certificate.validity().not_before.timestamp() + CERTIFICATE_CLOCK_SKEW_SECONDS)
 }
 
 pub fn server_tls(root: &str, identity: &Identity) -> Result<ServerConfig> {

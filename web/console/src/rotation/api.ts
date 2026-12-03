@@ -51,12 +51,13 @@ export type DeviceOperation = RotationOperation & {
   drain_until: number | null
 }
 
-export type DevicePolicy = { enabled: boolean; renew_before_seconds: number; version: number }
+export type DevicePolicy = { enabled: boolean; renew_before_seconds: number; version: number; interval_seconds: number | null }
 export type DeviceRevocation = { actor: string; revoked_at: number; generation: number; fingerprint: string | null }
 export type DeviceRotation = {
   generation: number
   fingerprint: string | null
   expires_at: number | null
+  next_at: number | null
   policy: DevicePolicy
   operations: DeviceOperation[]
   revocation: DeviceRevocation | null
@@ -115,7 +116,15 @@ export const inProgress = (status: string) => [
 const date = new Intl.DateTimeFormat('zh-CN', {
   dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Shanghai',
 })
-export const seconds = (value?: number | null) => value ? date.format(value * 1000) : '—'
+export const rotationTime = (value?: number | null) => value ? date.format(value * 1000) : '—'
+export const secondsPerHour = 3600
+const hours = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 })
+export const rotationHours = (seconds: number) => hours.format(seconds / secondsPerHour) + ' 小时'
+
+export function rotationInterval(value: number | null | undefined, maxHours: number) {
+  if (value == null || !Number.isFinite(value) || value < 1 || value > maxHours) return undefined
+  return Math.round(value * secondsPerHour)
+}
 export const brief = (value?: string | null) => value ? value.slice(0, 12) + '…' : '—'
 
 export function lastSuccessfulRotation(operations: Pick<RotationOperation, 'status' | 'updated_at'>[]) {

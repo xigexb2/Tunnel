@@ -44,7 +44,7 @@ pub(super) async fn forward(
                 let attempt_id = Uuid::new_v4().to_string();
                 match p2p::visit(
                     endpoint,
-                    (id, &config.root),
+                    (id, &id.trust),
                     &route.path,
                     route.grant,
                     Some(&attempt_id),

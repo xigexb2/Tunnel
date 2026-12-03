@@ -1,6 +1,9 @@
 //! 设备 key 的签发、授权查看与证书接入。
 
+mod certificate;
 mod cipher;
+pub(crate) use certificate::CERTIFICATE_BUNDLE_SCHEMA;
+pub use certificate::ClientCertificateBundle;
 pub use cipher::DeviceKeyCipher;
 pub(crate) use cipher::generate_client_key;
 
@@ -8,7 +11,7 @@ use crate::{
     Client, Database,
     accounts::ACCESS_AUDIT,
     pki,
-    repository::{native_read, native_transaction},
+    repository::{NativeTransaction, native_read, native_transaction},
 };
 use anyhow::{Result, ensure};
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
@@ -54,41 +57,52 @@ impl Database {
         owner: &str,
         label: &str,
     ) -> Result<(String, String)> {
-        ensure!(
-            !label.trim().is_empty() && label.len() <= 120,
-            "设备名称无效"
-        );
+        validate_client_label(label)?;
         let device = Uuid::new_v4().to_string();
         let key = generate_client_key()?;
         let sealed = cipher.seal(&device, &key)?;
         let mut tx = self.begin_native_write().await?;
         self.lock_device_owner(&mut tx, owner).await?;
-        native_transaction!(&mut tx, connection, {
+        self.insert_client(&mut tx, owner, label, &device, &key, &sealed)
+            .await?;
+        tx.commit().await?;
+        Ok((device, key))
+    }
+
+    async fn insert_client(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        label: &str,
+        device: &str,
+        key: &str,
+        sealed: &str,
+    ) -> Result<()> {
+        native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(
                 self.sql("INSERT INTO clients (id,label) VALUES(?,?)"),
             ))
-            .bind(&device)
+            .bind(device)
             .bind(label)
             .execute(&mut *connection)
             .await?;
             sqlx::query(sqlx::AssertSqlSafe(
                 self.sql("INSERT INTO client_owners(client_id,owner) VALUES(?,?)"),
             ))
-            .bind(&device)
+            .bind(device)
             .bind(owner)
             .execute(&mut *connection)
             .await?;
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO client_keys(client_id,digest,sealed_key) VALUES(?,?,?)",
             )))
-            .bind(&device)
+            .bind(device)
             .bind(pki::fingerprint(key.as_bytes()))
             .bind(sealed)
             .execute(connection)
             .await?;
         });
-        tx.commit().await?;
-        Ok((device, key))
+        Ok(())
     }
 
     /// 按工作区归属获取设备 key，成功查看前持久化审计。
@@ -136,6 +150,14 @@ impl Database {
     pub async fn authorized_client(&self, fingerprint: &str) -> Result<Option<(Client, i64)>> {
         certificate_device(self, fingerprint, false).await
     }
+}
+
+fn validate_client_label(label: &str) -> Result<()> {
+    ensure!(
+        !label.trim().is_empty() && label.len() <= 120,
+        "客户端名称无效"
+    );
+    Ok(())
 }
 
 pub async fn authorize(db: &Database, fingerprint: &str) -> Result<(Client, i64)> {
