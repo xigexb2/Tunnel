@@ -61,7 +61,7 @@ onUnmounted(() => lifetime.abort())
 
 <template>
   <section aria-label="客户端默认限速">
-    <p class="traffic-settings-help">默认限速适用于每条连接或 UDP 来源会话。映射可分别覆盖入向与出向的默认值。</p>
+    <p class="traffic-settings-help">按 TCP 连接或 UDP 会话限速。映射可单独设置入向和出向限速。</p>
     <a-alert v-if="error" :message="error" type="error" show-icon class="traffic-settings-feedback" />
     <a-spin v-if="loading" aria-label="读取客户端默认限速" />
     <div v-else-if="!rates" class="traffic-settings-actions">

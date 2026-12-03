@@ -28,7 +28,7 @@ watch(() => props.settings, (value, previous) => {
         <label>保留时长（小时） <a-input-number v-model:value="draft.retention_hours" :min="1" :max="720" :precision="0" /></label>
       </div>
       <a-checkbox v-model:checked="draft.include_api_access">记录管理接口访问</a-checkbox>
-      <p class="log-settings__hint">配置立即应用于当前进程的日志缓冲区。达到保留时长或容量上限的记录会被淘汰。</p>
+      <p class="log-settings__hint">保存后立即生效。超时或超出容量的日志会自动清理。</p>
       <div class="monitor-records__actions">
         <a-button type="primary" html-type="submit" :loading="busy" :disabled="!valid || !changed">保存并应用</a-button>
         <a-button :disabled="busy" @click="draft = { ...defaultLogSettings }">恢复默认值</a-button>

@@ -12,27 +12,31 @@
 | `database` | 默认 `sqlite`。可选 `postgres`、`mysql`，通过 `TUNNEL_DATABASE_URL` 设置连接字符串。 |
 | `data` | 数据与托管身份目录，默认 `data`。Compose 示例直接挂载 `./data`。 |
 | `root_ca_pem_path`、`root_ca_key_path` | 用于生成和轮换 Tunnel CA 的根证书、根私钥路径。默认是 `cert/root.pem` 和 `cert/root.key`。使用自定义文件名时可通过 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 指定路径。 [生成根 CA](setup.md#生成根-ca) |
-| `admin_password_file` | 初始管理员密码文件。服务端只在初始化管理员时读取。 |
+| `admin_password` | 初始管理员密码。也可使用 `--admin-password` 或 `TUNNEL_INIT_ADMIN_PASSWORD`。 |
+| `admin_password_file` | 可选的初始管理员密码文件。服务端只在初始化管理员时读取。 |
 | `admin` | 默认监听 `0.0.0.0:9650` 的 TCP 和 UDP。TCP 提供管理台及 API 的 HTTP/1.1 和明文 HTTP/2，UDP 使用 Tunnel 网关证书提供 HTTP/3。经 HTTPS 反代时启用 `admin_secure_cookie`。 |
-| `admin_trusted_proxies` | 管理 API 信任的反向代理 IP 或 CIDR 列表，默认为空。也可重复使用 `--admin-trusted-proxies`，或在 `TUNNEL_ADMIN_TRUSTED_PROXIES` 中用逗号分隔。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
 | `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
+| `kcp_relay` | 可选的独立 KCP 工作中继 UDP 监听。配置后提供端可声明对应的 `kcp://主机:端口`。 |
 | `p2p_probe`、`p2p_advertise` | XTCP 探测默认复用网关 UDP 端口。外部 UDP 映射不同时，在 `p2p_advertise` 填客户端可达的地址。可用 `p2p_probe` 指定独立监听。 |
 | `http_proxy`、`https_proxy`、`https_terminate`、`tcpmux_proxy` | 按需启用 HTTP 域名路由、HTTPS 透传、HTTPS 终止、HTTP CONNECT 监听。 |
 | `https_http3` | 使用 QUIC 终止 HTTP/3 的 UDP 监听地址，可以与 TCP 的 `https_terminate` 使用同一端口号。须配置 `https_identity_pem`，也可分别配置 `https_identity_chain_pem` 与 `https_identity_key_pem`。 |
+| `public_listen_always` | 预先绑定已配置的公网业务监听。默认在对应类型的路由启用时绑定。 |
 | `acme_lego` | DNS-01 签发使用的 lego 可执行文件，也可通过 `TUNNEL_ACME_LEGO` 设置。服务端镜像内置 lego。 |
 | `acme_staging` | 切换至 Let's Encrypt 测试环境，默认 `false`，需同时设置 `acme_lego` 或 `TUNNEL_ACME_LEGO`。请在使用独立数据库和数据目录的测试实例启用，签发的测试证书不受公共浏览器信任。 |
 | `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。 |
 | `web` | 管理台静态资源目录，默认 `web/console/dist`。 |
 
-部署模板通过 `TUNNEL_INIT_ADMIN_PASSWORD` 环境变量设置初始管理员密码。若另行配置了 `admin_password_file`，服务端优先读取文件。管理员初始化完成后，后续启动可省略该变量。
+初始管理员密码按命令行、环境变量、配置文件的顺序读取。对应的直接设置是 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 和 YAML 或 TOML 中的 `admin_password`。也可在任一层使用 `--admin-password-file`、`TUNNEL_ADMIN_PASSWORD_FILE` 或 `admin_password_file`。同一优先级同时设置时，直接值优先。管理员初始化后可移除临时密码设置。
 
 表中端口是程序默认值。宿主机与容器之间的端口映射由部署方配置。经 Nginx 的 HTTPS 入口访问管理台时，将 `admin_secure_cookie` 设置为 `true`。 [Nginx 示例](../../deploy/nginx-console.conf)
 
 新装实例的端口组和端口池为空。在「资源 → 端口资源」创建端口组并登记 `1–65535` 范围内的外部端口后，才能创建使用该端口的原生 TCP 或 UDP 映射。服务端自身的监听端口按端口号保留，TCP 和 UDP 均不可用于穿透。TCP 和 UDP 可分别使用同一业务端口号。服务端在映射启用并生效后按需监听，实际绑定受宿主机端口占用和操作系统权限约束。删除端口组前，须将组内端口移至其他组或从端口池删除。
 
-直连管理接口时，服务端使用 TCP 对端地址。经 Nginx 访问时，在 `admin_trusted_proxies` 填入 Tunnel 实际收到的反代连接源 IP。Nginx 作为公网入口时，用其观测到的客户端 IP 覆盖 `X-Forwarded-For`。多级反代从公网入口开始建立转发链，后续反代依次追加其对端地址。服务端从右向左跳过已配置的代理地址，采用第一个非代理地址。
+Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`。管理台使用连接对端地址判定请求 IP。设备口令接口通过内网的 Nginx 后端接入。 [Nginx 示例](../../deploy/nginx-console.conf)
+
+HTTP 域名路由使用 `http_proxy`，HTTPS 终止使用 `https_terminate` 和业务证书，HTTP/3 使用 `https_http3`。HTTPS 透传使用 `https_proxy`，目标服务处理 TLS。TCPMUX 使用 `tcpmux_proxy`。WS 和 WSS 分别使用 `http_proxy` 和 `https_terminate` 的 TCP 监听。配置 WS/WSS 路由前，在端口资源中登记并启用对应端口，WSS 还须为业务域名配置有效证书。 [路由示例](examples.md)
 
 按默认策略，同一客户端 IP 第 11 次连续密码验证失败时会被封禁 30 天，系统最多保留 10,000 条有效封禁。这些值可在「安全 → 安全管理」中调整。封禁记录保存在本地数据目录，服务重启后继续生效，容量满时淘汰最早的记录。命中封禁的请求在管理台页面、静态资源和管理 API 路由前被拦截，已建立的实时事件流在下一次采样时结束。直连返回空的 HTTP 444 并关闭 HTTP/1.x 连接。Nginx 部署示例收到上游 444 时直接断开客户端连接。
 
@@ -76,11 +80,13 @@
 | 配置键 | 作用 |
 | --- | --- |
 | `endpoint` | 设备控制入口，例如 `tls://api.tunnel.example.com:9651`。 |
-| `certificate` | 从管理台下载的客户端证书包。模板路径为 `cert/client-certificate.json`，可用 `--certificate` 或 `TUNNEL_CLIENT_CERTIFICATE` 指定。 |
+| `certificate` | 从管理台下载的 ZIP 中解压出的客户端证书链，模板路径为 `cert/client.pem`。 |
+| `certificate_key` | 客户端 PEM 私钥，模板路径为 `cert/client.key`。 |
+| `tunnel_ca` | Tunnel CA 证书，模板路径为 `cert/tunnel-ca.pem`。 |
 | `root` | 已用根证书部署的客户端可保留此项，并继续使用原有本机身份目录。 |
 | `identity` | 本设备身份目录。默认使用配置文件同级的 `identity/`，容器内置配置使用 `/app/data/`。 |
-| `client_key` | 管理台签发的客户端密钥。通过环境变量 `TUNNEL_CLIENT_KEY` 设置，新密钥由 64 个小写十六进制字符组成。 |
-| `client_key_endpoint` | 用于获取传输口令和更新证书信任的 Nginx HTTPS 源地址，例如 `https://tunnel.example.com`。 |
+| `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
+| `client_key_endpoint` | 服务器 Web HTTPS 地址，例如 `https://tunnel.example.com`。客户端通过此地址获取传输口令和更新证书信任。 |
 | `web_ca` | Nginx HTTPS 站点使用私有 CA 时，填写该站点的 CA 证书文件。也可用 `--web-ca` 指定。 |
 | `relay_endpoint` / `relay_endpoints` | 提供端使用的一个或多个工作中继入口。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
@@ -93,11 +99,13 @@
 | --- | --- |
 | `TUNNEL_CLIENT_ENDPOINT` | 控制地址，对应 `endpoint`。 |
 | `TUNNEL_CLIENT_KEY` | 管理台签发的客户端密钥。 |
-| `TUNNEL_CLIENT_CERTIFICATE` | 证书包路径，对应 `certificate`。容器中使用容器内的路径。 |
+| `TUNNEL_CLIENT_CERTIFICATE` | 客户端 PEM 证书链路径，对应 `certificate`。容器中使用容器内的路径。 |
+| `TUNNEL_CLIENT_CERTIFICATE_KEY` | 客户端 PEM 私钥的路径，对应 `certificate_key`。 |
+| `TUNNEL_CLIENT_TUNNEL_CA` | Tunnel CA 证书路径，对应 `tunnel_ca`。 |
 | `TUNNEL_CLIENT_WEB_CA` | HTTPS 站点 CA 证书路径，对应 `web_ca`。 |
 | `TUNNEL_CLIENT_RELAY_ENDPOINT` | 可选的工作中继地址，对应 `relay_endpoint`。 |
 | `TUNNEL_CLIENT_RELAY_ENDPOINTS` | 逗号分隔的额外工作中继地址，对应 `relay_endpoints`。 |
-| `TUNNEL_CLIENT_KEY_ENDPOINT` | 客户端使用的 Nginx HTTPS 源地址，对应 `client_key_endpoint`。 |
+| `TUNNEL_CLIENT_KEY_ENDPOINT` | 服务器 Web HTTPS 地址，对应 `client_key_endpoint`。 |
 
 服务端和客户端按显式 CLI 参数、环境变量、配置文件、程序默认值的顺序读取启动配置。服务端环境变量使用 `TUNNEL_<大写字段名>`，客户端使用 `TUNNEL_CLIENT_<大写字段名>`。两端日志共用 `TUNNEL_LOG_DIR` 和 `TUNNEL_LOG_LEVEL`。映射和访问权限通过管理台配置。客户端连接后接收授权配置。
 

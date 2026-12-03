@@ -8,15 +8,19 @@ services:
     security_opt:
       - "no-new-privileges:true"
     environment:
-      TUNNEL_CLIENT_ENDPOINT: "${TUNNEL_CLIENT_ENDPOINT:?请设置客户端控制地址}"
-      TUNNEL_CLIENT_KEY: "${TUNNEL_CLIENT_KEY:?请设置客户端密钥}"
-      TUNNEL_CLIENT_KEY_ENDPOINT: "${TUNNEL_CLIENT_KEY_ENDPOINT:?请设置客户端使用的 HTTPS 地址}"
-      # 自定义证书包文件名时，填写容器内路径，例如 /app/cert/site-a.json
+      TUNNEL_CLIENT_ENDPOINT:
+      TUNNEL_CLIENT_KEY:
+      TUNNEL_CLIENT_KEY_ENDPOINT:
+      # 默认从容器的 /app/cert 读取解压后的三个 PEM 文件。
       TUNNEL_CLIENT_CERTIFICATE:
+      TUNNEL_CLIENT_CERTIFICATE_KEY:
+      TUNNEL_CLIENT_TUNNEL_CA:
       TUNNEL_CLIENT_WEB_CA:
       TUNNEL_CLIENT_RELAY_ENDPOINT:
       TUNNEL_CLIENT_RELAY_ENDPOINTS:
     volumes:
+      # 使用自己的 YAML 配置时，挂载为镜像的默认启动配置。
+      # - ./app.yml:/app/app.yml:ro
       - ./cert:/app/cert:ro
       - ./data:/app/data
       - ./logs:/app/logs

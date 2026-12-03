@@ -175,7 +175,6 @@ onUnmounted(() => { disposed = true })
       <template v-else>原生端口和访问端业务 WSS 映射</template>
     </p>
     <a-alert v-if="error" :message="error" :description="rows ? '下方保留上次载入的记录。' : undefined" type="error" show-icon />
-    <p class="hint">HTTP、HTTPS 和 TCPMUX 路由的配置与监听状态在「公网域名与路由」查看。</p>
     <business-table :data="visibleRows" :loading="busy" stripe :row-config="{ keyField: 'path' }" :empty-text="emptyText" :first-row="((page) - 1) * (pageSize)">
       <vxe-column title="映射 / 业务入口" min-width="175" class-name="wrap-table-cell">
         <template #default="{ row }">
@@ -272,7 +271,7 @@ onUnmounted(() => { disposed = true })
         </a-descriptions-item>
         <a-descriptions-item label="访问遭拒时">
           <div v-if="detail.port == null">检查访问端证书、业务入口地址、访问端设备授权和来源安全组。</div>
-          <div v-else>在「安全组」预览实际来源地址，确认公网端口发布与转发规则。</div>
+          <div v-else>在「安全组」检查来源 IP 和端口规则。</div>
           <div v-if="['stcp', 'sudp', 'xtcp'].includes(detail.protocol)">确认访问端已加载当前映射的私有访问配置。</div>
         </a-descriptions-item>
       </a-descriptions>
@@ -287,7 +286,6 @@ onUnmounted(() => { disposed = true })
 .ingress-filter { min-width: 10rem; }
 .status-filter { min-width: 8rem; }
 .diagnostics-summary { margin: 10px 0 8px; color: var(--console-muted); }
-.hint { color: var(--console-muted); font-size: 0.875rem; }
 .diagnostics-panel .ant-alert { margin: 8px 0; }
 .next-step { margin: 10px 0 12px; }
 :deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; }

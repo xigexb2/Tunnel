@@ -234,7 +234,6 @@ function refreshAfterAction() {
           <a-button v-if="canConfigure" type="primary" :disabled="busy" @click="openGroup()">新建安全组</a-button>
         </a-space>
       </div>
-      <p class="hint">安全组按来源地址、业务协议和网关入口的本地端口判断。绑定到原生映射时，按接入 TCP 或 UDP 数据的来源地址检查。</p>
       <div class="tools">
         <a-input-search v-model:value="keyword" aria-label="搜索安全组" placeholder="搜索名称或说明" allow-clear />
         <a-select v-model:value="groupActionFilter" aria-label="按默认动作筛选安全组" placeholder="全部默认动作" :options="presets" allow-clear />
@@ -329,6 +328,5 @@ function refreshAfterAction() {
 .security-row-actions { display: flex; align-items: center; gap: 4px; }
 .section-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 h2 { margin: 0; font-size: 16px; }
-.hint { color: var(--console-muted); }
 .ant-alert { margin-bottom: 8px; }
 </style>

@@ -12,27 +12,31 @@
 | `database` | Defaults to `sqlite`. Select `postgres` or `mysql` and set the connection string through `TUNNEL_DATABASE_URL`. |
 | `data` | Data and managed identity directory. Defaults to `data`. The Compose example binds `./data` to the server's data directory. |
 | `root_ca_pem_path`, `root_ca_key_path` | Root certificate and private key used to issue and rotate the Tunnel CA. Defaults to `cert/root.pem` and `cert/root.key`. Set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to use custom paths. [Generate a root CA](setup.md#generate-a-root-ca) |
-| `admin_password_file` | Initial administrator password file. The server reads it when it initializes the administrator account. |
+| `admin_password` | Initial administrator password. Also available as `--admin-password` or `TUNNEL_INIT_ADMIN_PASSWORD`. |
+| `admin_password_file` | Optional initial administrator password file, read during administrator initialization. |
 | `admin` | Defaults to `0.0.0.0:9650` on TCP and UDP. TCP serves HTTP/1.1 and cleartext HTTP/2 for the console and API. UDP serves HTTP/3 with the Tunnel gateway certificate. Enable `admin_secure_cookie` behind an HTTPS reverse proxy. |
-| `admin_trusted_proxies` | Trusted reverse proxy IPs or CIDRs for the management API. Defaults to an empty list. Repeat `--admin-trusted-proxies` or set the comma-separated `TUNNEL_ADMIN_TRUSTED_PROXIES` environment variable. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
+| `kcp_relay` | Optional UDP listener dedicated to KCP work connections. Once configured, the provider can advertise its `kcp://host:port` endpoint. |
 | `p2p_probe`, `p2p_advertise` | XTCP probes share the gateway UDP port by default. Set `p2p_advertise` to the client-reachable UDP address if its external mapping differs. `p2p_probe` can select a dedicated listener. |
 | `http_proxy`, `https_proxy`, `https_terminate`, `tcpmux_proxy` | Enable HTTP domain routing, HTTPS passthrough, HTTPS termination, or an HTTP CONNECT listener. |
 | `https_http3` | UDP address for HTTP/3 termination over QUIC. It can use the same port number as TCP `https_terminate`. Configure `https_identity_pem` or the pair `https_identity_chain_pem` and `https_identity_key_pem`. |
+| `public_listen_always` | Binds configured public listeners at startup. By default, they bind when a route of the corresponding type is enabled. |
 | `acme_lego` | Path to the lego executable for DNS-01 issuance. You can also set `TUNNEL_ACME_LEGO`. The server image includes lego. |
 | `acme_staging` | Use the Let's Encrypt staging environment. Defaults to `false` and requires `acme_lego` or `TUNNEL_ACME_LEGO`. Enable it on a test instance with a separate database and data directory. Public browsers do not trust staging certificates. |
 | `ssh_gateway_listen` | When the separate SSH gateway runs on the same host, set the same `TUNNEL_SSH_GATEWAY_LISTEN` for both processes. The main server reserves that port number. |
 | `web` | Console static assets directory. Defaults to `web/console/dist`. |
 
-The deployment template uses the `TUNNEL_INIT_ADMIN_PASSWORD` environment variable for the initial administrator password. If `admin_password_file` is configured, the server reads the file first. After the administrator account is initialized, subsequent starts can omit the variable.
+The initial password is read in this order of precedence. Command-line options override environment variables, which override YAML or TOML. The direct settings are `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, and `admin_password`. The optional file settings are `--admin-password-file`, `TUNNEL_ADMIN_PASSWORD_FILE`, and `admin_password_file`. A direct value takes precedence over a file at the same level. Remove the temporary password setting after administrator initialization.
 
 The table lists binary defaults. Configure any host-to-container port mappings in Docker. Set `admin_secure_cookie` to `true` when you access the console through an HTTPS endpoint on Nginx. [Nginx example](../../deploy/nginx-console.conf)
 
 New installations start with an empty port pool and no port groups. Under **Resources → Port Resources**, create a port group and register an external port from `1–65535` before creating a native TCP or UDP mapping on that port. Tunnel reserves its own listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The server starts listening when an enabled mapping takes effect. Binding a port depends on host availability and operating system permissions. Before deleting a group, move its ports to another group or remove them from the pool.
 
-The management API uses the TCP peer address for direct connections. Device enrollment uses `POST /_xigexb/device-key` on this listener through a trusted HTTPS reverse proxy. When deploying behind Nginx, set `admin_trusted_proxies` to the proxy source IP that Tunnel sees. The public Nginx endpoint overwrites `X-Forwarded-For` with the client IP it observes. In a proxy chain, start the forwarding list at the public endpoint and append each downstream proxy's peer address. Tunnel reads the list from right to left, skips trusted proxy addresses, and uses the first address outside that list.
+Nginx terminates public HTTPS and forwards requests over HTTP to `9650/TCP`. The management console uses the peer address to identify the request IP. Nginx accesses the device token endpoint over its private upstream connection. [Nginx example](../../deploy/nginx-console.conf)
+
+HTTP domain routing uses `http_proxy`. HTTPS termination uses `https_terminate` with a business certificate, and HTTP/3 uses `https_http3`. HTTPS passthrough uses `https_proxy` and leaves TLS to the target service. TCPMUX uses `tcpmux_proxy`. WS and WSS use the TCP listeners configured by `http_proxy` and `https_terminate`, respectively. Register and enable the corresponding port in Port Resources before configuring a WS or WSS route. WSS also requires a valid certificate for the route's domain. [Routing examples](examples.md)
 
 By default, the management listener bans a client IP for 30 days on its eleventh consecutive failed password verification and keeps up to 10,000 active bans. These limits can be changed under **Security → Security Management**. Bans are saved in the local data directory and survive a restart. When the list fills up, the listener evicts the oldest ban. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
 
@@ -76,10 +80,12 @@ The native client reads `app.yml` or `client.yml` from the current directory, in
 | Key | Purpose |
 | --- | --- |
 | `endpoint` | Device control endpoint, for example `tls://api.tunnel.example.com:9651`. |
-| `certificate` | Client certificate bundle downloaded from the console. The templates use `cert/client-certificate.json`. Set `--certificate` or `TUNNEL_CLIENT_CERTIFICATE` to override it. |
+| `certificate` | Client certificate chain extracted from the ZIP downloaded in the console. The template uses `cert/client.pem`. |
+| `certificate_key` | Client PEM private key. The template uses `cert/client.key`. |
+| `tunnel_ca` | Tunnel CA certificate. The template uses `cert/tunnel-ca.pem`. |
 | `root` | Existing root certificate deployments can retain this setting and their current local identity directory. |
 | `identity` | Identity directory for this device. Defaults to `identity/` beside the configuration file. The bundled container configuration uses `/app/data/`. |
-| `client_key` | Client key from the console. Set `TUNNEL_CLIENT_KEY` in the environment. Newly issued keys use 64 lowercase hexadecimal characters. |
+| `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
 | `client_key_endpoint` | Nginx HTTPS origin used to obtain the transport token and update certificate trust, such as `https://tunnel.example.com`. |
 | `web_ca` | CA certificate file for a Nginx HTTPS site that uses a private CA. You can also set `--web-ca`. |
 | `relay_endpoint` / `relay_endpoints` | One or more work relay endpoints for providers. |
@@ -93,7 +99,9 @@ The client also accepts these environment variables. Docker Compose uses them to
 | --- | --- |
 | `TUNNEL_CLIENT_ENDPOINT` | Control address, corresponding to `endpoint`. |
 | `TUNNEL_CLIENT_KEY` | Console-issued client key. |
-| `TUNNEL_CLIENT_CERTIFICATE` | Path to the certificate bundle, corresponding to `certificate`. Use a container path when running in Docker. |
+| `TUNNEL_CLIENT_CERTIFICATE` | Path to the client PEM certificate chain, corresponding to `certificate`. Use a container path when running in Docker. |
+| `TUNNEL_CLIENT_CERTIFICATE_KEY` | Path to the client PEM private key, corresponding to `certificate_key`. |
+| `TUNNEL_CLIENT_TUNNEL_CA` | Path to the Tunnel CA certificate, corresponding to `tunnel_ca`. |
 | `TUNNEL_CLIENT_WEB_CA` | HTTPS site CA certificate path, corresponding to `web_ca`. |
 | `TUNNEL_CLIENT_RELAY_ENDPOINT` | Optional work relay address, corresponding to `relay_endpoint`. |
 | `TUNNEL_CLIENT_RELAY_ENDPOINTS` | Comma-separated additional work relay URLs, corresponding to `relay_endpoints`. |

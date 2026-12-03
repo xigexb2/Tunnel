@@ -287,7 +287,7 @@ onUnmounted(() => {
       <a-alert v-if="selected && selectedBlocker" :message="selectedBlocker" type="warning" show-icon />
       <template v-if="selected?.mode === 'start'">
         <p>操作前的证书版本 <code>{{ selected.generation }}</code></p>
-        <p>轮换后，新连接会使用新证书。现有连接可继续使用原证书，直到证书到期。</p>
+        <p>新连接使用新证书。旧连接可继续使用原证书至到期。</p>
       </template>
       <a-form :model="draft" name="gateway-rotation-confirm" layout="vertical" @finish="submit">
         <template v-if="editingPolicy">

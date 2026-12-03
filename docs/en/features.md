@@ -9,14 +9,14 @@
 | Native tunnels | Publish a TCP or UDP port on the gateway. The client forwards traffic to the selected internal target. |
 | Route tunnels · WebSocket | Match WS or WSS ingress by domain and exact path. Each path can forward to up to eight TCP or UDP targets. |
 | Route tunnels · HTTP Proxy | Publish HTTP and HTTPS services by domain and path with header rewriting, Basic authentication, HTTPS termination, or HTTP/3. HTTPS passthrough uses SNI routing and the target handles TLS. TCPMUX shares a listener and routes by the HTTP CONNECT target name. |
-| Visitor mapping | Authorized clients provide a local entry point. STCP carries TCP, SUDP carries UDP, and XTCP attempts a direct connection with gateway relay fallback. |
+| Visitor mapping | Authorized clients provide a local entry point. STCP carries TCP, SUDP carries UDP, and XTCP tries a direct connection and can keep a second path ready. New connections try the standby path if the primary fails, then fall back to the gateway relay. |
 
 Work relay port `9652` supports TCP/TLS, QUIC, WS with inner TLS, and WSS by default. A separate listener can enable KCP. Each mapping can select a relay protocol or inherit the provider default. XTCP probes use `9653/UDP` by default. When direct negotiation succeeds, traffic travels between the clients. Otherwise the visitor connects to `9653` and the gateway forwards traffic through the provider’s work relay on `9652`. [Configuration reference](reference.md)
 
 ## Mappings and access control
 
 - Assign devices, mappings, and public domains in the console. Use personal or team project spaces to manage resources and member permissions.
-- Native connections authenticate with client certificates and a transport token. Download each client's certificate bundle after adding it in the console. Grant private mapping access per device and use security groups to filter source CIDRs, protocols, and ports.
+- Native connections authenticate with client certificates and a transport token. Download each client's certificate ZIP after adding it in the console. Grant private mapping access per device and use security groups to filter source CIDRs, protocols, and ports.
 - The mapping takes effect after the provider acknowledges it. View the active revision, listener status, and revision history in the mapping details.
 - Configure multiple backends for native-port mappings or public routes. Native TCP mappings and public routes support health checks. Use mapping-wide and per-connection limits to control bandwidth.
 

@@ -8,7 +8,7 @@ The server console uses `0.0.0.0:9650` on TCP for HTTP/1.1 and cleartext HTTP/2 
 
 ## What should I check when a client won't connect?
 
-Check that the control port is reachable and its hostname or IP matches the gateway certificate. Check that the certificate bundle is valid and `TUNNEL_CLIENT_KEY` belongs to the client for which you downloaded it. Verify that `TUNNEL_CLIENT_KEY_ENDPOINT` reaches Nginx over HTTPS. For a provider, check the work relay address. Use `client --config client.yml verify` to check the certificate and relay configuration offline, and `client --config client.yml status` to check a running client's control connection. [Configuration reference](reference.md)
+Check that the control port is reachable and its hostname or IP matches the gateway certificate. Check the three extracted PEM files and certificate validity. Verify that `client_key` or `TUNNEL_CLIENT_KEY` belongs to this client and that the server Web HTTPS address at `client_key_endpoint` is reachable. For a provider, check the work relay address. Use `client --config client.yml verify` to check the certificate and relay configuration offline, and `client --config client.yml status` to check a running client's control connection. [Configuration reference](reference.md)
 
 ## Why can't I reach a mapping when the client is online?
 
@@ -16,4 +16,4 @@ Test the target from the provider host, then check that the mapping is enabled a
 
 ## What should I keep when restarting or upgrading?
 
-For restarts or upgrades of a current installation, keep the server database and its matching `data/` directory. On the client, keep the `identity` directory, client key, and connection settings. If the client was deployed with `root`, keep its root certificate as well. Upgrade the server and clients together using the same revision. [Deployment guide](../../deploy/README.en.md)
+Stop the server and copy `data/` and the matching database. Keep the server's root certificate and private key in `cert/` as well. Restore file ownership and permissions before restarting. On the client, keep the `identity` directory, client key, and connection settings. If the client was deployed with `root`, keep its root certificate as well. Upgrade the server and clients together using the same revision. [Deployment guide](../../deploy/README.en.md)

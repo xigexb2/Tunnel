@@ -40,7 +40,7 @@ Structured messages on ports `9651`–`9653` use the MessagePack v1 protocols. U
 These steps follow the current source. For a public release, use the documentation and configuration at the same tag as the release archives. [Public releases](https://github.com/xigexb2/Tunnel/releases)
 
 1. Build matching server, client, and console assets. Prepare the gateway hostname, CA material, and initial administrator password. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
-2. Sign in to the console, enroll a client under **Clients → List** (客户端 → 列表), and connect it to the gateway. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
+2. Sign in to the console, add a client under **Clients → List** (客户端 → 列表), extract its certificate ZIP to the configured location, and start it with its client key. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
 3. Create a mapping under **Resources → Mappings** (资源 → 穿透映射) and reach the private service through the configured entry point. [Examples](https://tunnel-projects.xigexb.top/en/docs/examples.html)
 
 ## Use cases

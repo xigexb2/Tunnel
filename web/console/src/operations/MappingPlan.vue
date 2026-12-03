@@ -132,7 +132,7 @@ function fields(entry: PlanEntry) {
         <a-button v-if="mappings.length && mappings.length <= 64" size="small" :disabled="!!busy" @click="seed">载入筛选结果</a-button>
       </div>
       <a-textarea id="mapping-plan-json" v-model:value="text" :rows="7" :disabled="!!busy" spellcheck="false" @change="resetPreview" />
-      <p class="plan-hint">每次应用 1–64 条映射，清单之外的映射保留。预览通过后可一次提交整批变更。</p>
+      <p class="plan-hint">每次可应用 1–64 条映射。预览后提交。</p>
       <a-alert v-if="plan?.capacity_error" :message="plan.capacity_error" type="error" show-icon />
       <template v-if="plan">
         <div class="tools"><a-input-search v-model:value="keyword" placeholder="搜索映射、变更或错误" aria-label="搜索清单预览" allow-clear /></div>

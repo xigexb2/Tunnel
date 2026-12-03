@@ -90,7 +90,7 @@ function addBatch() {
         <a-button :disabled="disabled || rules.length >= maxRules" :aria-expanded="bulk && bulkAction === 'deny'" @click="openBulk('deny')">批量添加拒绝</a-button>
       </a-space>
     </div>
-    <p class="hint">优先级数字越小越先匹配。同优先级按列表顺序执行，首条命中规则决定结果。协议和端口留空时适用于所有协议和端口。</p>
+    <p class="hint">数字越小越先匹配。同优先级按列表顺序取首条。协议和端口留空表示不限。</p>
     <div v-if="bulk" class="bulk-panel">
       <a-alert v-if="bulkError" :message="bulkError" type="error" show-icon />
       <a-form-item :label="bulkAction === 'allow' ? '批量允许的来源' : '批量拒绝的来源'" extra="支持多行和逗号分隔，重复输入只添加一条。">

@@ -1,10 +1,14 @@
-# 控制地址须与网关证书域名匹配，HTTPS 地址用于获取传输口令和更新证书信任
+# 控制地址须与网关证书域名匹配。
 endpoint: "tls://api.tunnel.example.com:9651"
+# 填写服务器对外提供的 Web HTTPS 地址。
 client_key_endpoint: "https://tunnel.example.com"
-certificate: cert/client-certificate.json
+certificate: cert/client.pem
+certificate_key: cert/client.key
+tunnel_ca: cert/tunnel-ca.pem
+# 将管理台显示的客户端密钥填入此处，或在启动环境中设置 TUNNEL_CLIENT_KEY。
+# client_key: ""
 # HTTPS 站点使用私有 CA 时，填写该站点的 CA 证书路径
 # web_ca: cert/web-ca.pem
-# 通过 TUNNEL_CLIENT_KEY 提供管理台签发的客户端密钥。
 
 # 提供端使用默认工作中继，按需声明额外协议。
 # relay_endpoint: "wss://api.tunnel.example.com:9652"
