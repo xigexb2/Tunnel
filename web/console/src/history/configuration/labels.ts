@@ -44,6 +44,7 @@ const results: Record<string, string> = {
   gateway_port_denied: '网关端口未授权', gateway_reservation_failed: '网关监听预留失败',
   gateway_listening: '网关监听已就绪', gateway_disabled: '网关已停用路由', gateway_removed: '网关已移除路由',
   public_listener_unavailable: '公网监听未就绪', gateway_snapshot_unavailable: '网关路由快照不可用',
+  snapshot_install: '已下发配置快照', snapshot_installed: '设备已应用配置快照', snapshot_rejected: '设备拒绝应用配置快照',
 }
 
 function label(catalog: Record<string, string>, value: string | null) {

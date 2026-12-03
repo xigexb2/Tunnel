@@ -7,6 +7,8 @@ import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
 import { dateTime, jobName, jobRunStatuses, jobRunTriggers, type Job, type JobRun } from './api'
+import HistoryRecords from './HistoryRecords.vue'
+import HistoryTimestamp from './HistoryTimestamp.vue'
 import JobRunRecords from './JobRunRecords.vue'
 
 const jobs = ref<Job[]>([])
@@ -136,20 +138,38 @@ onMounted(() => perform(refresh))
         <a-select v-model:value="scheduleStatus" :options="['已启用', '已停用'].map(value => ({ value }))"
           allow-clear aria-label="计划状态" placeholder="全部计划状态" />
       </div>
-      <business-table :data="visibleJobs" :loading="busy && !editing && !executing"
-        :row-config="{ keyField: 'id' }" empty-text="暂无匹配的任务" :first-row="(plansPage - 1) * plansSize">
-        <vxe-column title="任务" min-width="155"><template #default="{ row }">{{ jobName(row.id) }}</template></vxe-column>
-        <vxe-column field="cron" title="Quartz 表达式" min-width="145" show-overflow />
-        <vxe-column field="timezone" title="时区" min-width="135" />
-        <vxe-column title="下次执行" min-width="170"><template #default="{ row }">{{ dateTime(row.next_at, row.timezone) }}</template></vxe-column>
-        <vxe-column title="计划状态" width="105"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
-        <vxe-column title="操作" :width="canManage ? 160 : 82">
-          <template #default="{ row }">
-            <a-button type="link" :disabled="busy" @click="edit(row)">详情</a-button>
-            <a-button v-if="canManage" type="link" :disabled="busy" @click="confirmRun(row)">运行一次</a-button>
-          </template>
-        </vxe-column>
-      </business-table>
+      <HistoryRecords :items="visibleJobs" :row-key="row => row.id" :loading="busy && !editing && !executing"
+        empty="暂无匹配的任务" :table-min-width="canManage ? 950 : 870">
+        <template #table>
+          <business-table :data="visibleJobs" :loading="busy && !editing && !executing" custom-selection
+            :row-config="{ keyField: 'id' }" empty-text="暂无匹配的任务" :first-row="(plansPage - 1) * plansSize">
+            <vxe-column title="任务" min-width="155"><template #default="{ row }">{{ jobName(row.id) }}</template></vxe-column>
+            <vxe-column field="cron" title="Quartz 表达式" min-width="145" />
+            <vxe-column field="timezone" title="时区" min-width="135" />
+            <vxe-column title="下次执行" min-width="170"><template #default="{ row }"><HistoryTimestamp :value="row.next_at" :time-zone="row.timezone" /></template></vxe-column>
+            <vxe-column title="计划状态" width="105"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
+            <vxe-column title="操作" :width="canManage ? 160 : 82">
+              <template #default="{ row }">
+                <a-button type="link" :disabled="busy" @click="edit(row)">详情</a-button>
+                <a-button v-if="canManage" type="link" :disabled="busy" @click="confirmRun(row)">运行一次</a-button>
+              </template>
+            </vxe-column>
+          </business-table>
+        </template>
+        <template #record="{ row }">
+          <div class="history-record-header">
+            <strong>{{ jobName(row.id) }}</strong>
+            <a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
+            <a-button type="link" size="small" :disabled="busy" @click="edit(row)">详情</a-button>
+          </div>
+          <dl class="history-record-fields">
+            <div><dt>下次执行</dt><dd><HistoryTimestamp :value="row.next_at" :time-zone="row.timezone" /></dd></div>
+            <div><dt>时区</dt><dd>{{ row.timezone }}</dd></div>
+            <div class="history-record-full"><dt>Quartz 表达式</dt><dd>{{ row.cron }}</dd></div>
+          </dl>
+          <a-button v-if="canManage" class="job-run-action" type="link" size="small" :disabled="busy" @click="confirmRun(row)">运行一次</a-button>
+        </template>
+      </HistoryRecords>
       <ListPagination :page="plansPage" :page-size="plansSize" :total="plansTotal" :disabled="busy" @change="setPlansPage" />
     </section>
     <section class="table-panel">
@@ -207,7 +227,7 @@ onMounted(() => perform(refresh))
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <p>{{ executing?.id === 'retention' ? '将按保留规则清理过期历史。' : '将立即归集待入库的流量记录。' }}</p>
     </a-modal>
-    <BusinessDrawer v-if="detail" :title="jobName(detail.job_id)" description="任务执行详情" @close="detail = undefined">
+    <BusinessDrawer v-if="detail" modal :title="jobName(detail.job_id)" description="任务执行详情" @close="detail = undefined">
       <template #summary>
         <a-descriptions :column="1" size="small">
           <a-descriptions-item label="执行 ID">{{ detail.id }}</a-descriptions-item>
@@ -218,9 +238,9 @@ onMounted(() => perform(refresh))
         <TabPane key="detail" tab="执行信息">
           <a-descriptions :column="1" size="small" bordered>
             <a-descriptions-item label="触发方式">{{ jobRunTriggers[detail.trigger_type] ?? detail.trigger_type }}</a-descriptions-item>
-            <a-descriptions-item label="计划触发">{{ dateTime(detail.scheduled_at) }}</a-descriptions-item>
-            <a-descriptions-item label="开始">{{ dateTime(detail.started_at) }}</a-descriptions-item>
-            <a-descriptions-item label="结束">{{ dateTime(detail.finished_at) }}</a-descriptions-item>
+            <a-descriptions-item label="计划触发"><HistoryTimestamp :value="detail.scheduled_at" /></a-descriptions-item>
+            <a-descriptions-item label="开始"><HistoryTimestamp :value="detail.started_at" /></a-descriptions-item>
+            <a-descriptions-item label="结束"><HistoryTimestamp :value="detail.finished_at" /></a-descriptions-item>
             <a-descriptions-item label="说明">{{ detail.result_text || '—' }}</a-descriptions-item>
           </a-descriptions>
         </TabPane>
@@ -235,5 +255,6 @@ onMounted(() => perform(refresh))
 h2 { margin: 0; font-size: 16px; }
 .ant-alert { margin-bottom: 12px; }
 .preview { margin-top: 12px; }
-:deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; }
+.job-run-action { margin-block-start: 4px; padding-inline: 0; }
+:deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; white-space: pre-wrap; }
 </style>

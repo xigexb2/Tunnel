@@ -3,11 +3,14 @@ import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import { eventLabels, phaseLabels, severityOptions, when } from '../notifications/api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import { useCompactContent } from '../layout/useCompactContent'
 import ListPagination from '../lists/ListPagination.vue'
+import RecordTime from '../lists/RecordTime.vue'
 import { alertEvents, type AlertEvent, type AlertEventSeverity, type AlertEventStatus } from './alert-api'
 import './records.css'
 
 const props = defineProps<{ revision?: number }>()
+const compact = useCompactContent()
 const ranges = [
   { value: 3600, label: '近 1 小时' }, { value: 86_400, label: '近 24 小时' },
   { value: 604_800, label: '近 7 天' }, { value: 2_592_000, label: '近 30 天' },
@@ -114,28 +117,37 @@ onUnmounted(() => request?.abort())
     </form>
     <a-alert v-if="error" class="monitor-records__notice" type="error" show-icon :message="error" />
     <div class="monitor-records__surface" :aria-busy="busy">
-      <business-table :data="result?.events ?? []" :loading="busy" :row-config="{ keyField: 'id' }"
+      <business-table custom-selection :data="result?.events ?? []" :loading="busy" :row-config="{ keyField: 'id' }"
         :empty-text="error ? '告警事件读取失败' : '没有符合筛选条件的告警事件'" :first-row="((page) - 1) * (pageSize)">
-        <vxe-column title="告警" field="title" min-width="165" show-overflow />
-        <vxe-column title="时间" min-width="150">
-          <template #default="{ row }">{{ when(row.occurred_at) }}</template>
+        <vxe-column title="告警" field="title" :min-width="compact ? 116 : 165">
+          <template #default="{ row }">
+            <span class="monitor-records__text">{{ row.title }}</span>
+            <div v-if="compact" class="monitor-records__row-meta">
+              <RecordTime :seconds="row.occurred_at" />
+              <span class="monitor-records__badge" :data-tone="severityTones[(row as AlertEvent).severity]">{{ severityLabel(row.severity) }}</span>
+              <span class="monitor-records__badge" :data-tone="row.status === 'resolved' ? 'ok' : 'warn'">{{ statusLabel(row.status) }}</span>
+            </div>
+          </template>
         </vxe-column>
-        <vxe-column title="级别" width="96">
+        <vxe-column v-if="!compact" title="时间" width="144">
+          <template #default="{ row }"><RecordTime :seconds="row.occurred_at" /></template>
+        </vxe-column>
+        <vxe-column v-if="!compact" title="级别" width="96">
           <template #default="{ row }"><span class="monitor-records__badge" :data-tone="severityTones[(row as AlertEvent).severity]">{{ severityLabel(row.severity) }}</span></template>
         </vxe-column>
-        <vxe-column title="状态" width="96">
+        <vxe-column v-if="!compact" title="状态" width="96">
           <template #default="{ row }"><span class="monitor-records__badge" :data-tone="row.status === 'resolved' ? 'ok' : 'warn'">{{ statusLabel(row.status) }}</span></template>
         </vxe-column>
-        <vxe-column title="持续时长" min-width="108">
+        <vxe-column v-if="!compact" title="持续时长" min-width="108">
           <template #default="{ row }">{{ duration(row.duration_secs) }}</template>
         </vxe-column>
-        <vxe-column title="操作" width="84" fixed="right">
+        <vxe-column title="操作" width="72" fixed="right">
           <template #default="{ row }"><a-button type="link" @click="details = row">详情</a-button></template>
         </vxe-column>
       </business-table>
       <ListPagination :page="page" :page-size="pageSize" :total="result?.total ?? 0" :disabled="busy" @change="changePage" />
     </div>
-    <BusinessDrawer v-if="details" :title="details.title" description="告警事件" @close="details = undefined">
+    <BusinessDrawer v-if="details" modal title="告警详情" :description="details.title" @close="details = undefined">
       <template #summary>
         <div class="monitor-records__summary">
           <span>{{ when(details.occurred_at) }}</span>

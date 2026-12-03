@@ -4,7 +4,9 @@ import { TabPane, Tabs } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListCursorPagination from '../lists/ListCursorPagination.vue'
 import { listPageSizes, matchesKeyword } from '../lists/useListPage'
-import { auditPage, dateTime, type AuditCategory, type AuditCursor, type AuditPage, type AuditRow } from './api'
+import HistoryRecords from './HistoryRecords.vue'
+import HistoryTimestamp from './HistoryTimestamp.vue'
+import { auditPage, type AuditCategory, type AuditCursor, type AuditPage, type AuditRow } from './api'
 
 const categories = [
   { label: '登录记录', value: 'login' },
@@ -117,22 +119,40 @@ onUnmounted(() => lifecycle.abort())
       <a-select v-model:value="selected" aria-label="审计类别" :options="categories" :disabled="busy" @change="search" />
       <a-button :loading="busy" @click="refresh">刷新</a-button>
     </div>
-    <business-table :data="page?.rows ?? []" :loading="busy" :row-config="{ keyField: 'id' }"
-      empty-text="暂无审计记录" :first-row="index * pageSize">
-      <vxe-column title="时间" min-width="180"><template #default="{ row }">{{ dateTime(row.happened_at) }}</template></vxe-column>
-      <vxe-column field="owner" title="账号" min-width="102" show-overflow />
-      <vxe-column title="动作" min-width="112"><template #default="{ row }">{{ actionNames[row.action] ?? row.action }}</template></vxe-column>
-      <vxe-column field="subject" title="对象" min-width="145" show-overflow />
-      <vxe-column field="source_addr" title="来源" min-width="140" show-overflow />
-      <vxe-column title="结果" min-width="130" show-overflow><template #default="{ row }">{{ reasons[row.reason] ?? row.reason }}</template></vxe-column>
-      <vxe-column title="明细" width="76"><template #default="{ row }"><a-button type="link" @click="details = row">查看</a-button></template></vxe-column>
-    </business-table>
+    <HistoryRecords :items="page?.rows ?? []" :row-key="row => row.id" :loading="busy" empty="暂无审计记录" :table-min-width="900">
+      <template #table>
+        <business-table :data="page?.rows ?? []" :loading="busy" :row-config="{ keyField: 'id' }"
+          empty-text="暂无审计记录" :first-row="index * pageSize" custom-selection>
+          <vxe-column title="时间" min-width="156"><template #default="{ row }"><HistoryTimestamp :value="row.happened_at" /></template></vxe-column>
+          <vxe-column field="owner" title="账号" min-width="90" />
+          <vxe-column title="动作" min-width="112"><template #default="{ row }">{{ actionNames[row.action] ?? row.action }}</template></vxe-column>
+          <vxe-column field="subject" title="对象" min-width="140" />
+          <vxe-column field="source_addr" title="来源" min-width="130" />
+          <vxe-column title="结果" min-width="125"><template #default="{ row }">{{ reasons[row.reason] ?? row.reason }}</template></vxe-column>
+          <vxe-column title="操作" width="78"><template #default="{ row }"><a-button type="link" size="small" @click="details = row">详情</a-button></template></vxe-column>
+        </business-table>
+      </template>
+      <template #record="{ row }">
+        <div class="history-record-header">
+          <strong>{{ actionNames[row.action] ?? row.action }}</strong>
+          <a-button type="link" size="small" @click="details = row">详情</a-button>
+        </div>
+        <dl class="history-record-fields">
+          <div><dt>时间</dt><dd><HistoryTimestamp :value="row.happened_at" /></dd></div>
+          <div><dt>账号</dt><dd>{{ row.owner || '—' }}</dd></div>
+          <div class="history-record-full"><dt>对象</dt><dd>{{ row.subject || '—' }}</dd></div>
+          <div><dt>来源</dt><dd>{{ row.source_addr || '—' }}</dd></div>
+          <div><dt>结果</dt><dd>{{ reasons[row.reason] ?? row.reason }}</dd></div>
+        </dl>
+      </template>
+    </HistoryRecords>
     <ListCursorPagination :page="index + 1" :page-size="pageSize" :count="page?.rows.length ?? 0"
       :has-next="Boolean(page?.has_more)" :disabled="busy" @move="move" @resize="resize" />
-    <BusinessDrawer v-if="details" :title="actionNames[details.action] ?? details.action" description="审计详情" @close="details = undefined">
+    <BusinessDrawer v-if="details" modal title="审计详情" @close="details = undefined">
       <template #summary>
         <a-descriptions :column="1" size="small">
-          <a-descriptions-item label="时间">{{ dateTime(details.happened_at) }}</a-descriptions-item>
+          <a-descriptions-item label="动作">{{ actionNames[details.action] ?? details.action }}</a-descriptions-item>
+          <a-descriptions-item label="时间"><HistoryTimestamp :value="details.happened_at" /></a-descriptions-item>
           <a-descriptions-item label="结果">{{ reasons[details.reason] ?? details.reason }}</a-descriptions-item>
         </a-descriptions>
       </template>
@@ -161,5 +181,5 @@ onUnmounted(() => lifecycle.abort())
 .toolbar .ant-select { flex: 1 1 160px; max-inline-size: 240px; min-inline-size: 0; }
 .toolbar .ant-input-search { flex: 1 1 228px; max-inline-size: 320px; min-inline-size: 0; }
 .ant-alert { margin-bottom: 12px; }
-:deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; }
+:deep(.ant-descriptions-item-content), strong { overflow-wrap: anywhere; white-space: pre-wrap; }
 </style>

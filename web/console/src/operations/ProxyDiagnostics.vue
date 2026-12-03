@@ -184,14 +184,14 @@ onUnmounted(() => { disposed = true })
     <a-alert v-if="error" :message="error" :description="rows ? '下方保留上次载入的记录。' : undefined" type="error" show-icon />
     <p class="hint">HTTP、HTTPS 和 TCPMUX 路由的配置与监听状态在「公网域名与路由」查看。</p>
     <business-table :data="visibleRows" :loading="busy" stripe :row-config="{ keyField: 'path' }" :empty-text="emptyText" :first-row="((page) - 1) * (pageSize)">
-      <vxe-column title="映射 / 业务入口" min-width="175" show-overflow>
+      <vxe-column title="映射 / 业务入口" min-width="175" class-name="wrap-table-cell">
         <template #default="{ row }">
           <div>{{ row.label }}</div>
           <div class="hint"><code>{{ entry(row) }}</code><span v-if="row.port == null"> · {{ row.protocol.toUpperCase() }} / WSS</span></div>
           <a-tag v-if="publicationWarning(row)" :color="publicationWarning(row)?.[1]">{{ publicationWarning(row)?.[0] }}</a-tag>
         </template>
       </vxe-column>
-      <vxe-column title="提供端 / 内网目标" min-width="172" show-overflow>
+      <vxe-column title="提供端 / 内网目标" min-width="172" class-name="wrap-table-cell">
         <template #default="{ row }">
           <div>{{ devices.get(row.provider)?.label ?? row.provider }}</div>
           <code class="hint">{{ row.target }}</code>
@@ -209,7 +209,7 @@ onUnmounted(() => { disposed = true })
           <div v-if="row.p2p" class="hint">直连 {{ row.p2p.active }}</div>
         </template>
       </vxe-column>
-      <vxe-column title="操作" width="82">
+      <vxe-column title="操作" width="82" fixed="right">
         <template #default="{ row }"><a-button type="link" :aria-label="`查看 ${row.label} 的诊断详情`" @click="detailPath = row.path">详情</a-button></template>
       </vxe-column>
     </business-table>

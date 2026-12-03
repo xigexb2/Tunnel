@@ -91,7 +91,7 @@ function dateLabel(seconds: number) {
         {{ row.revision }} <a-tag v-if="row.revision === versions?.applied_revision" color="green">生效中</a-tag>
       </template></vxe-column>
       <vxe-column title="来源" width="88"><template #default="{ row }">{{ labels[row.action] ?? row.action }}</template></vxe-column>
-      <vxe-column title="内网目标" min-width="155" show-overflow><template #default="{ row }">{{ row.mapping.target }}</template></vxe-column>
+      <vxe-column title="内网目标" min-width="155" class-name="wrap-table-cell"><template #default="{ row }">{{ row.mapping.target }}</template></vxe-column>
       <vxe-column title="保存时间" min-width="155"><template #default="{ row }">{{ dateLabel(row.saved_at) }}</template></vxe-column>
       <vxe-column title="操作" width="96"><template #default="{ row }">
         <a-button type="link" :disabled="submitting" @click="selected = row">查看</a-button>

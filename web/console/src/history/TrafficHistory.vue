@@ -3,6 +3,8 @@ import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } fr
 import type { Account, Client } from '../api'
 import ListCursorPagination from '../lists/ListCursorPagination.vue'
 import { listPageSizes } from '../lists/useListPage'
+import HistoryRecords from './HistoryRecords.vue'
+import HistoryTimestamp from './HistoryTimestamp.vue'
 import { dateTime, exportReport, loadReport, type Period, type Report, type ReportQuery, type ReportRow } from './api'
 import { useConsole } from '../store'
 
@@ -66,6 +68,11 @@ const rows = computed(() => report.value?.rows ?? [])
 const nextCursor = computed(() => report.value?.has_more ? report.value.next_cursor : null)
 const directReport = computed(() => lastQuery.value?.source === 'direct')
 const attributeReport = computed(() => resourceField(lastQuery.value?.dimension))
+const tableMinWidth = computed(() => {
+  const base = directReport.value ? 860 : 800
+  if (attributeReport.value) return base + 200
+  return lastQuery.value?.dimension === 'device' ? base + 180 : base
+})
 const collection = computed(() => report.value?.collection)
 const filtersChanged = computed(() => {
   if (!lastQuery.value) return false
@@ -260,26 +267,48 @@ onUnmounted(() => {
       show-icon
     />
     <a-alert v-if="attributeReport" message="新增维度仅显示升级后采集的中继流量。" type="info" show-icon />
-    <business-table :data="rows" :loading="loading" stripe empty-text="当前范围暂无流量记录" :first-row="((pageIndex + 1) - 1) * (pageSize)">
-      <vxe-column title="时间桶起点" min-width="180">
-        <template #default="{ row }">{{ dateTime(row.bucket, report?.timezone) }}</template>
-      </vxe-column>
-      <vxe-column field="owner" title="账号" min-width="110" show-overflow />
-      <vxe-column v-if="lastQuery?.dimension === 'device'" title="客户端" min-width="180" show-overflow>
-        <template #default="{ row }">{{ deviceLabels.get(row.device) ?? row.device }}</template>
-      </vxe-column>
-      <vxe-column v-if="attributeReport" field="resource" :title="attributeReport.label" min-width="200" show-overflow />
-      <vxe-column title="上行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_up) }}</template></vxe-column>
-      <vxe-column title="下行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_down) }}</template></vxe-column>
-      <vxe-column v-if="directReport" title="未结算连接" min-width="110" align="right">
-        <template #default="{ row }">{{ formatCount(row.unsettled ?? null) }}</template>
-      </vxe-column>
-      <vxe-column v-if="directReport" title="上报状态" min-width="164">
-        <template #default="{ row }">{{ reportingLabel(row) }}</template>
-      </vxe-column>
-      <vxe-column v-if="!directReport" title="上行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_up) }}</template></vxe-column>
-      <vxe-column v-if="!directReport" title="下行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_down) }}</template></vxe-column>
-    </business-table>
+    <HistoryRecords :items="rows" :loading="loading" empty="当前范围暂无流量记录" :table-min-width="tableMinWidth">
+      <template #table>
+        <business-table :data="rows" :loading="loading" stripe empty-text="当前范围暂无流量记录" :first-row="pageIndex * pageSize" custom-selection>
+          <vxe-column title="时间桶起点" min-width="166">
+            <template #default="{ row }"><HistoryTimestamp :value="row.bucket" :time-zone="report?.timezone" /></template>
+          </vxe-column>
+          <vxe-column field="owner" title="账号" min-width="110" />
+          <vxe-column v-if="lastQuery?.dimension === 'device'" title="客户端" min-width="180">
+            <template #default="{ row }">{{ deviceLabels.get(row.device) ?? row.device }}</template>
+          </vxe-column>
+          <vxe-column v-if="attributeReport" field="resource" :title="attributeReport.label" min-width="200" />
+          <vxe-column title="上行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_up) }}</template></vxe-column>
+          <vxe-column title="下行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_down) }}</template></vxe-column>
+          <vxe-column v-if="directReport" title="未结算连接" min-width="110" align="right">
+            <template #default="{ row }">{{ formatCount(row.unsettled ?? null) }}</template>
+          </vxe-column>
+          <vxe-column v-if="directReport" title="上报状态" min-width="164">
+            <template #default="{ row }">{{ reportingLabel(row) }}</template>
+          </vxe-column>
+          <vxe-column v-if="!directReport" title="上行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_up) }}</template></vxe-column>
+          <vxe-column v-if="!directReport" title="下行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_down) }}</template></vxe-column>
+        </business-table>
+      </template>
+      <template #record="{ row }">
+        <div class="history-record-header"><HistoryTimestamp :value="row.bucket" :time-zone="report?.timezone" /></div>
+        <dl class="history-record-fields">
+          <div><dt>账号</dt><dd>{{ row.owner }}</dd></div>
+          <div v-if="lastQuery?.dimension === 'device'" class="history-record-full"><dt>客户端</dt><dd>{{ deviceLabels.get(row.device) ?? row.device }}</dd></div>
+          <div v-if="attributeReport" class="history-record-full"><dt>{{ attributeReport.label }}</dt><dd>{{ row.resource || '—' }}</dd></div>
+          <div><dt>上行字节</dt><dd>{{ formatCount(row.bytes_up) }}</dd></div>
+          <div><dt>下行字节</dt><dd>{{ formatCount(row.bytes_down) }}</dd></div>
+          <template v-if="directReport">
+            <div><dt>未结算连接</dt><dd>{{ formatCount(row.unsettled ?? null) }}</dd></div>
+            <div><dt>上报状态</dt><dd>{{ reportingLabel(row) }}</dd></div>
+          </template>
+          <template v-else>
+            <div><dt>上行报文</dt><dd>{{ formatCount(row.datagrams_up) }}</dd></div>
+            <div><dt>下行报文</dt><dd>{{ formatCount(row.datagrams_down) }}</dd></div>
+          </template>
+        </dl>
+      </template>
+    </HistoryRecords>
     <ListCursorPagination v-if="report" :page="pageIndex + 1" :page-size="pageSize" :count="rows.length"
       :has-next="Boolean(nextCursor)" :disabled="filtersChanged || loading || downloading"
       @move="changePage" @resize="resize" />

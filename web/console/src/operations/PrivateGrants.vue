@@ -109,7 +109,7 @@ function revoke(grant: Grant) {
     </div>
     <a-alert v-if="error && !dialog" type="error" :message="error" show-icon />
     <business-table :data="visibleRows" :loading="busy" stripe custom-selection empty-text="该映射暂无临时授权" :first-row="(page - 1) * pageSize">
-      <vxe-column title="访问设备" :min-width="compact ? 126 : 160" :show-overflow="!compact">
+      <vxe-column title="访问设备" :min-width="compact ? 126 : 160" class-name="wrap-table-cell">
         <template #default="{ row }">
           <div class="grant-device-name">{{ nameById.get(row.device) ?? row.device }}</div>
           <div v-if="compact" class="grant-device-status">

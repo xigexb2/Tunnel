@@ -112,7 +112,7 @@ async function submit() {
         </div>
         <business-table :data="rows.visibleRows.value" :row-config="{ keyField: 'id' }" custom-selection stripe
           :first-row="(rows.page.value - 1) * rows.pageSize.value" empty-text="暂无匹配的客户端">
-          <vxe-column field="label" title="客户端名称" :min-width="compact ? 82 : 126" :show-overflow="!compact">
+          <vxe-column field="label" title="客户端名称" :min-width="compact ? 82 : 126" class-name="wrap-table-cell">
             <template #default="{ row }">
               <div class="delete-client-label">
                 <span>{{ row.label }}</span>
@@ -120,7 +120,7 @@ async function submit() {
               </div>
             </template>
           </vxe-column>
-          <vxe-column v-if="!compact" field="id" title="客户端 ID" min-width="150" show-overflow />
+          <vxe-column v-if="!compact" field="id" title="客户端 ID" min-width="150" class-name="wrap-table-cell" />
           <vxe-column v-if="attempted" title="删除结果" :min-width="compact ? 94 : 175">
             <template #default="{ row }">
               <div v-if="row.outcome?.status === 'failed'" class="delete-row-error">

@@ -241,8 +241,8 @@ function refreshAfterAction() {
         <a-select v-model:value="groupStatus" aria-label="按状态筛选安全组" placeholder="全部状态" :options="groupStatuses" allow-clear />
       </div>
       <business-table :data="visibleRows" :loading="busy && !dialog" stripe :row-config="{ keyField: 'id' }" empty-text="暂无安全组" :first-row="((page) - 1) * (pageSize)">
-        <vxe-column field="name" title="名称" min-width="140" show-overflow />
-        <vxe-column field="description" title="说明" min-width="160" show-overflow />
+        <vxe-column field="name" title="名称" min-width="140" class-name="wrap-table-cell" />
+        <vxe-column field="description" title="说明" min-width="160" class-name="wrap-table-cell" />
         <vxe-column title="默认动作" width="110">
           <template #default="{ row }">{{ actionLabel(row.default_action) }}</template>
         </vxe-column>

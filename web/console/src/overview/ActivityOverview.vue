@@ -187,8 +187,8 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
       </div>
       <business-table :data="problems.visibleRows.value" :loading="refreshing" :row-config="{ keyField: 'path' }"
         stripe empty-text="没有符合条件的待处理配置" :first-row="((problems.page.value) - 1) * (problems.pageSize.value)">
-        <vxe-column field="label" title="映射名称" min-width="140" show-overflow />
-        <vxe-column field="path" title="路径" min-width="160" show-overflow />
+        <vxe-column field="label" title="映射名称" min-width="140" class-name="wrap-table-cell" />
+        <vxe-column field="path" title="路径" min-width="160" class-name="wrap-table-cell" />
         <vxe-column title="配置状态" min-width="150">
           <template #default="{ row }"><MappingApplyStatus :config="row" /></template>
         </vxe-column>
@@ -198,7 +198,7 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
             <span v-else>—</span>
           </template>
         </vxe-column>
-        <vxe-column v-if="consoleState.can('page.mappings')" title="操作" width="84">
+        <vxe-column v-if="consoleState.can('page.mappings')" title="操作" width="84" fixed="right">
           <template #default="{ row }"><a-button type="link" @click="emit('mapping', row)">详情</a-button></template>
         </vxe-column>
       </business-table>

@@ -4,6 +4,7 @@ import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import type { Client, Mapping } from '../api'
 import ConsoleIcon from '../layout/ConsoleIcon.vue'
 import ListPagination from '../lists/ListPagination.vue'
+import RecordTime from '../lists/RecordTime.vue'
 import ChannelDetailsDialog from './ChannelDetailsDialog.vue'
 import ChannelEditor from './ChannelEditor.vue'
 import NotificationRecordDetails from './NotificationRecordDetails.vue'
@@ -56,7 +57,7 @@ function retryDelivery(delivery: Delivery) {
         </div>
         <div v-if="canConfigure" class="actions"><a-button type="primary" :disabled="!enabled" @click="channelDialog = null">新建渠道</a-button></div>
         <business-table :data="channelPage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无通知渠道" :first-row="((channelPage.page) - 1) * (channelPage.pageSize)">
-          <vxe-column field="name" title="名称" min-width="135" show-overflow />
+          <vxe-column field="name" title="名称" min-width="135" class-name="wrap-table-cell" />
           <vxe-column title="类型" min-width="120"><template #default="{ row }">{{ channelLabels[(row as Channel).kind] }}</template></vxe-column>
           <vxe-column title="状态" width="100"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
           <vxe-column title="操作" width="84" fixed="right">
@@ -73,9 +74,9 @@ function retryDelivery(delivery: Delivery) {
         </div>
         <div v-if="canConfigure" class="actions"><a-button type="primary" :disabled="!channelRows.length" @click="ruleDialog = null">新建规则</a-button></div>
         <business-table :data="rulePage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无告警规则" :first-row="((rulePage.page) - 1) * (rulePage.pageSize)">
-          <vxe-column field="name" title="名称" min-width="135" show-overflow />
+          <vxe-column field="name" title="名称" min-width="135" class-name="wrap-table-cell" />
           <vxe-column title="事件" min-width="136"><template #default="{ row }">{{ labels.get(row.event_type) ?? row.event_type }}</template></vxe-column>
-          <vxe-column title="资源" min-width="140" show-overflow><template #default="{ row }">{{ resourceLabel(row.resource) }}</template></vxe-column>
+          <vxe-column title="资源" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">{{ resourceLabel(row.resource) }}</template></vxe-column>
           <vxe-column title="渠道数" width="78"><template #default="{ row }">{{ row.channel_ids.length }}</template></vxe-column>
           <vxe-column title="状态" min-width="95"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
           <vxe-column title="静默至" min-width="130"><template #default="{ row }">{{ row.mute_until * 1000 > Date.now() ? when(row.mute_until) : '—' }}</template></vxe-column>
@@ -94,13 +95,22 @@ function retryDelivery(delivery: Delivery) {
           <a-select v-model:value="alertEvent" :options="eventOptions" placeholder="告警类型" aria-label="告警类型" allow-clear />
           <a-select v-model:value="alertState" :options="alertStates" placeholder="告警状态" aria-label="告警状态" allow-clear />
         </div>
-        <business-table :data="alertPage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无告警实例" :first-row="((alertPage.page) - 1) * (alertPage.pageSize)">
-          <vxe-column title="事件" min-width="135"><template #default="{ row }">{{ labels.get(row.event_type) ?? row.event_type }}</template></vxe-column>
-          <vxe-column title="资源" min-width="140" show-overflow><template #default="{ row }">{{ resourceLabel(row.resource) }}</template></vxe-column>
-          <vxe-column title="状态" width="110"><template #default="{ row }"><a-tag :color="statusColor(row.status)">{{ phaseLabels[row.status] ?? row.status }}</a-tag></template></vxe-column>
-          <vxe-column title="最近变化" min-width="145"><template #default="{ row }">{{ when(row.changed_at) }}</template></vxe-column>
-          <vxe-column field="suppressed" title="抑制次数" width="105" />
-          <vxe-column title="操作" width="84" fixed="right">
+        <business-table custom-selection :data="alertPage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无告警实例" :first-row="((alertPage.page) - 1) * (alertPage.pageSize)">
+          <vxe-column title="事件" :min-width="compact ? 110 : 135" class-name="wrap-table-cell">
+            <template #default="{ row }">
+              <span>{{ labels.get(row.event_type) ?? row.event_type }}</span>
+              <div v-if="compact" class="record-meta">
+                <span>{{ resourceLabel(row.resource) }}</span>
+                <RecordTime :seconds="row.changed_at" />
+                <a-tag :color="statusColor(row.status)">{{ phaseLabels[row.status] ?? row.status }}</a-tag>
+              </div>
+            </template>
+          </vxe-column>
+          <vxe-column v-if="!compact" title="资源" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">{{ resourceLabel(row.resource) }}</template></vxe-column>
+          <vxe-column v-if="!compact" title="状态" width="110"><template #default="{ row }"><a-tag :color="statusColor(row.status)">{{ phaseLabels[row.status] ?? row.status }}</a-tag></template></vxe-column>
+          <vxe-column v-if="!compact" title="最近变化" min-width="145"><template #default="{ row }"><RecordTime :seconds="row.changed_at" /></template></vxe-column>
+          <vxe-column v-if="!compact" field="suppressed" title="抑制次数" width="105" />
+          <vxe-column title="操作" width="72" fixed="right">
             <template #default="{ row }"><a-button type="link" @click="selectedRecord = row">详情</a-button></template>
           </vxe-column>
         </business-table>
@@ -120,22 +130,36 @@ function retryDelivery(delivery: Delivery) {
           <a-select v-model:value="selectedEvent" :options="deliveryEventOptions" placeholder="所有事件" aria-label="按投递事件筛选" allow-clear />
           <a-select v-model:value="selectedStatus" :options="statusOptions" placeholder="所有状态" aria-label="按投递状态筛选" allow-clear />
         </div>
-        <business-table :data="deliveryPage.visibleRows" :loading="deliveryLoading" :row-config="{ keyField: 'id' }" empty-text="暂无匹配的投递记录" :first-row="((deliveryPage.page) - 1) * (deliveryPage.pageSize)">
-          <vxe-column field="channel_name" title="渠道" min-width="116" show-overflow />
-          <vxe-column title="事件" min-width="150" show-overflow>
-            <template #default="{ row }">{{ deliveryEventLabel(row) }}</template>
+        <business-table custom-selection :data="deliveryPage.visibleRows" :loading="deliveryLoading" :row-config="{ keyField: 'id' }" empty-text="暂无匹配的投递记录" :first-row="((deliveryPage.page) - 1) * (deliveryPage.pageSize)">
+          <vxe-column v-if="!compact" field="channel_name" title="渠道" min-width="116" class-name="wrap-table-cell" />
+          <vxe-column title="事件" :min-width="compact ? 110 : 150" class-name="wrap-table-cell">
+            <template #default="{ row }">
+              <span>{{ deliveryEventLabel(row) }}</span>
+              <div v-if="compact" class="record-meta">
+                <span>{{ row.channel_name }}</span>
+                <RecordTime :seconds="row.created_at" />
+                <a-tag :color="statusColor(row.status)">{{ phaseLabels[row.status] ?? row.status }}</a-tag>
+                <span v-if="row.result_code">{{ explainResult[row.result_code] ?? row.result_code }}</span>
+                <span v-if="row.id === highlight" class="current">本次操作</span>
+              </div>
+            </template>
           </vxe-column>
-          <vxe-column title="状态" min-width="138">
+          <vxe-column v-if="!compact" title="状态" min-width="138">
             <template #default="{ row }">
               <a-tag :color="statusColor(row.status)">{{ phaseLabels[row.status] ?? row.status }}</a-tag>
               <span v-if="row.id === highlight" class="current">本次操作</span>
             </template>
           </vxe-column>
-          <vxe-column title="尝试" width="80"><template #default="{ row }">{{ row.attempts }} / {{ row.max_attempts }}</template></vxe-column>
-          <vxe-column title="入队时间" min-width="135"><template #default="{ row }">{{ when(row.created_at) }}</template></vxe-column>
-          <vxe-column title="耗时 / 下次尝试" min-width="145"><template #default="{ row }">{{ row.status === 'retry_wait' ? when(row.next_at) : row.elapsed_ms != null ? row.elapsed_ms + ' 毫秒' : '—' }}</template></vxe-column>
-          <vxe-column title="结果摘要" min-width="132" show-overflow><template #default="{ row }">{{ row.result_code ? explainResult[row.result_code] ?? row.result_code : '—' }}</template></vxe-column>
-          <vxe-column title="操作" width="84" fixed="right">
+          <vxe-column v-if="!compact" title="尝试" width="80"><template #default="{ row }">{{ row.attempts }} / {{ row.max_attempts }}</template></vxe-column>
+          <vxe-column v-if="!compact" title="入队时间" min-width="135"><template #default="{ row }"><RecordTime :seconds="row.created_at" /></template></vxe-column>
+          <vxe-column v-if="!compact" title="耗时 / 下次尝试" min-width="145">
+            <template #default="{ row }">
+              <RecordTime v-if="row.status === 'retry_wait'" :seconds="row.next_at" />
+              <span v-else>{{ row.elapsed_ms != null ? row.elapsed_ms + ' 毫秒' : '—' }}</span>
+            </template>
+          </vxe-column>
+          <vxe-column v-if="!compact" title="结果摘要" min-width="132" class-name="wrap-table-cell"><template #default="{ row }">{{ row.result_code ? explainResult[row.result_code] ?? row.result_code : '—' }}</template></vxe-column>
+          <vxe-column title="操作" width="72" fixed="right">
             <template #default="{ row }"><a-button type="link" @click="selectedRecord = row">详情</a-button></template>
           </vxe-column>
         </business-table>
@@ -157,6 +181,7 @@ function retryDelivery(delivery: Delivery) {
 
 <style scoped>
 .notification-toolbar { display: flex; justify-content: flex-end; }
+.record-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-block-start: 4px; color: var(--console-muted); font-size: 12px; }
 .notification-panel :deep(.ant-tabs-tab + .ant-tabs-tab) { margin-inline-start: clamp(12px, 4vw, 26px); }
 .notification-panel > .ant-alert { margin-top: 12px; }
 .actions, .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-block-end: 12px; }

@@ -284,10 +284,10 @@ onMounted(() => void run(refresh))
         <a-select v-model:value="memberHealth" aria-label="按健康状态筛选后端" placeholder="全部健康状态" :options="healthOptions" allow-clear />
       </div>
       <business-table :data="memberPage.visibleRows.value" stripe empty-text="暂无后端状态" :first-row="((memberPage.page.value) - 1) * (memberPage.pageSize.value)">
-        <vxe-column title="提供端" min-width="130" show-overflow><template #default="{ row }">
+        <vxe-column title="提供端" min-width="130" class-name="wrap-table-cell"><template #default="{ row }">
           {{ devicesById.get(row.provider)?.label ?? row.provider }}
         </template></vxe-column>
-        <vxe-column title="目标地址" min-width="140" show-overflow><template #default="{ row }">
+        <vxe-column title="目标地址" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">
           <code class="mono">{{ row.target }}</code>
         </template></vxe-column>
         <vxe-column title="设备状态" width="90"><template #default="{ row }">

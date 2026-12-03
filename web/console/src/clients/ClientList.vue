@@ -132,7 +132,7 @@ watch(canDelete, allowed => { if (!allowed) deletion.value = undefined })
     </a-alert>
     <business-table :data="rows" :loading="loading" stripe :row-config="{ keyField: 'id' }"
       :empty-text="empty" :first-row="(page - 1) * pageSize" @checkbox-change="checked" @checkbox-all="checked">
-      <vxe-column field="label" title="客户端名称" :min-width="compact ? 100 : 150" :show-overflow="!compact">
+      <vxe-column field="label" title="客户端名称" :min-width="compact ? 100 : 150" class-name="wrap-table-cell">
         <template #default="{ row }">
           <div class="client-cell">
             <a-button class="client-name" type="link" :aria-label="`查看客户端 ${row.label}`"
@@ -148,7 +148,7 @@ watch(canDelete, allowed => { if (!allowed) deletion.value = undefined })
           <a-tag :color="row.online ? 'success' : undefined">{{ row.online ? '在线' : '离线' }}</a-tag>
         </template>
       </vxe-column>
-      <vxe-column v-if="!compact" field="id" title="客户端 ID" min-width="220" show-overflow />
+      <vxe-column v-if="!compact" field="id" title="客户端 ID" min-width="220" class-name="wrap-table-cell" />
       <vxe-column title="操作" :width="canDelete ? 116 : 70" fixed="right" align="center">
         <template #default="{ row }">
           <div class="client-row-actions">
@@ -182,7 +182,14 @@ watch(canDelete, allowed => { if (!allowed) deletion.value = undefined })
   background: var(--console-surface-muted);
   border-radius: 8px;
 }
-.client-name { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; padding-inline: 0; }
+.client-name {
+  max-inline-size: 100%;
+  block-size: auto;
+  padding-inline: 0;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .client-cell { min-inline-size: 0; }
 .client-cell-status { display: block; color: var(--console-muted); font-size: 12px; line-height: 1.35; }
 .client-cell-status :deep(.ant-tag) { margin-inline-end: 4px; padding-inline: 5px; line-height: 17px; }
@@ -191,7 +198,7 @@ watch(canDelete, allowed => { if (!allowed) deletion.value = undefined })
 @media (max-width: 767px) {
   .client-list-filters :deep(.ant-input-search) { flex-basis: 100%; max-inline-size: none; }
   .client-cell { padding-block: 6px; }
-  .client-name { display: block; block-size: auto; margin-block-end: 2px; text-align: start; }
+  .client-name { display: block; margin-block-end: 2px; }
   .client-row-actions :deep(.ant-btn) { min-inline-size: 44px; min-block-size: 36px; }
 }
 </style>

@@ -203,7 +203,7 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
         <a-button :loading="busy" @click="perform(refresh)">刷新</a-button>
       </div>
       <business-table :data="memberPage.visibleRows.value" :row-config="{ keyField: 'username' }" stripe empty-text="暂无匹配的项目成员" :first-row="((memberPage.page.value) - 1) * (memberPage.pageSize.value)">
-        <vxe-column field="username" title="账号" min-width="145" show-overflow />
+        <vxe-column field="username" title="账号" min-width="145" class-name="wrap-table-cell" />
         <vxe-column title="角色" min-width="100">
           <template #default="{ row }">{{ roleName[row.role as Member['role']] }}</template>
         </vxe-column>
@@ -234,7 +234,7 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
         <a-button :loading="busy" @click="perform(refresh)">刷新</a-button>
       </div>
       <business-table :data="servicePage.visibleRows.value" :row-config="{ keyField: 'id' }" stripe empty-text="暂无匹配的服务账号" :first-row="((servicePage.page.value) - 1) * (servicePage.pageSize.value)">
-        <vxe-column field="name" title="名称" min-width="145" show-overflow />
+        <vxe-column field="name" title="名称" min-width="145" class-name="wrap-table-cell" />
         <vxe-column title="角色" min-width="86">
           <template #default="{ row }">{{ roleName[row.role as Service['role']] }}</template>
         </vxe-column>

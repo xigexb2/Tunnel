@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import type { Client, Mapping, RouteMetrics } from '../../api'
 import type { ConfigurationFilters } from '../../history/configuration/api'
@@ -34,6 +34,7 @@ const emit = defineEmits<{
 }>()
 const state = useConsole()
 const tab = ref(props.detailsTab)
+const providerLabel = computed(() => props.devices.find(device => device.id === props.mapping.provider)?.label ?? props.mapping.provider)
 </script>
 
 <template>
@@ -41,8 +42,10 @@ const tab = ref(props.detailsTab)
     <template #summary>{{ mapping.kind.toUpperCase() }} · {{ mapping.target }}</template>
     <a-tabs v-model:active-key="tab">
       <a-tab-pane key="overview" tab="概况">
-        <a-descriptions :column="1" size="small" bordered>
+        <a-descriptions class="mapping-facts" :column="1" size="small" bordered>
           <a-descriptions-item :label="mapping.port == null ? '映射路径' : '外部入口'">{{ mapping.port == null ? mapping.path : publicPort(mapping.port) }}</a-descriptions-item>
+          <a-descriptions-item v-if="mapping.port != null" label="映射标识">{{ mapping.path }}</a-descriptions-item>
+          <a-descriptions-item label="目标客户端">{{ providerLabel }}</a-descriptions-item>
           <a-descriptions-item label="内网目标">{{ mapping.target }}</a-descriptions-item>
           <a-descriptions-item label="工作中继">{{ mappingRelayText(mapping) }}</a-descriptions-item>
           <a-descriptions-item label="中继压缩">{{ mappingCompressionText(mapping) }}</a-descriptions-item>
@@ -93,3 +96,7 @@ const tab = ref(props.detailsTab)
     </a-tabs>
   </BusinessDrawer>
 </template>
+
+<style scoped>
+.mapping-facts :deep(.ant-descriptions-view) { overflow-wrap: anywhere; }
+</style>

@@ -123,7 +123,7 @@ onUnmounted(() => request?.abort())
     </div>
     <business-table :data="visibleRows" :loading="loading" :first-row="(page - 1) * pageSize"
       :empty-text="error && !catalog ? '模板读取失败' : !selectedChannel ? '请先在通知渠道添加渠道' : '没有符合条件的模板'">
-      <vxe-column title="通知场景" min-width="160" show-overflow>
+      <vxe-column title="通知场景" min-width="160" class-name="wrap-table-cell">
         <template #default="{ row }">{{ templateEventLabel(row.event_type) }}</template>
       </vxe-column>
       <vxe-column title="阶段" width="90">
@@ -132,7 +132,7 @@ onUnmounted(() => request?.abort())
       <vxe-column title="状态" width="100">
         <template #default="{ row }">{{ templateStateLabel(row as ChannelTemplate) }}</template>
       </vxe-column>
-      <vxe-column title="标题" field="title" min-width="180" show-overflow />
+      <vxe-column title="标题" field="title" min-width="180" class-name="wrap-table-cell" />
       <vxe-column title="操作" width="84" fixed="right">
         <template #default="{ row }">
           <a-button type="link" :disabled="loading"

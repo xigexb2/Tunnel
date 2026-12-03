@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
-import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
+import { Tabs as ATabs, TabPane as ATabPane, message } from 'ant-design-vue'
 import { when } from '../notifications/api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import { useCompactContent } from '../layout/useCompactContent'
 import LogSettingsForm from './LogSettingsForm.vue'
 import ListPagination from '../lists/ListPagination.vue'
+import RecordTime from '../lists/RecordTime.vue'
 import {
   clearSystemLogs, getSystemLogs, logLevels, saveLogSettings, type LogLevel, type LogSettings, type SystemLogFilter, type SystemLogRow,
 } from './log-api'
 import './records.css'
 
 const props = defineProps<{ canManage: boolean }>()
+const compact = useCompactContent()
 const ranges = [
   { value: 3600, label: '近 1 小时' }, { value: 21_600, label: '近 6 小时' },
   { value: 86_400, label: '近 24 小时' }, { value: 604_800, label: '近 7 天' },
@@ -41,6 +44,17 @@ const canClear = computed(() => props.canManage && hasFilter.value && (result.va
 
 function levelLabel(level: LogLevel) {
   return logLevels.find(option => option.value === level)?.label ?? level
+}
+
+async function copyLog() {
+  const content = details.value?.message
+  if (content == null) return
+  try {
+    await navigator.clipboard.writeText(content)
+    message.success('已复制日志内容')
+  } catch {
+    message.error('复制失败，可以选中日志内容并手动复制。')
+  }
 }
 
 async function load(filter: SystemLogFilter, nextPage = 1, size = pageSize.value) {
@@ -198,34 +212,44 @@ onUnmounted(() => {
     <a-alert v-if="error" class="monitor-records__notice" :message="error" type="error" show-icon />
     <a-alert v-if="notice" class="monitor-records__notice" :message="notice" type="success" show-icon />
     <div class="monitor-records__surface" :aria-busy="busy">
-      <business-table :data="result?.items ?? []" :loading="busy" :row-config="{ keyField: 'id' }"
+      <business-table custom-selection :data="result?.items ?? []" :loading="busy" :row-config="{ keyField: 'id' }"
         :empty-text="error ? '日志读取失败' : '没有符合筛选条件的日志'" :first-row="((page) - 1) * (pageSize)">
-        <vxe-column field="message" title="日志" min-width="170" show-overflow />
-        <vxe-column title="时间" min-width="156">
-          <template #default="{ row }">{{ when(row.occurred_at) }}</template>
+        <vxe-column field="message" title="日志" :min-width="compact ? 116 : 230">
+          <template #default="{ row }">
+            <span class="monitor-records__preview">{{ row.message }}</span>
+            <div v-if="compact" class="monitor-records__row-meta">
+              <RecordTime :seconds="row.occurred_at" />
+              <span class="monitor-records__badge" :data-tone="tones[(row as SystemLogRow).level]">{{ levelLabel(row.level) }}</span>
+            </div>
+          </template>
         </vxe-column>
-        <vxe-column title="级别" width="90">
+        <vxe-column v-if="!compact" title="时间" width="144">
+          <template #default="{ row }"><RecordTime :seconds="row.occurred_at" /></template>
+        </vxe-column>
+        <vxe-column v-if="!compact" title="级别" width="80">
           <template #default="{ row }"><span class="monitor-records__badge" :data-tone="tones[(row as SystemLogRow).level]">{{ levelLabel(row.level) }}</span></template>
         </vxe-column>
-        <vxe-column field="component" title="组件" min-width="158" show-overflow />
-        <vxe-column title="操作" width="84" fixed="right">
+        <vxe-column v-if="!compact" field="component" title="组件" min-width="138">
+          <template #default="{ row }"><span class="monitor-records__text">{{ row.component }}</span></template>
+        </vxe-column>
+        <vxe-column title="操作" width="72" fixed="right">
           <template #default="{ row }"><a-button type="link" @click="details = row">详情</a-button></template>
         </vxe-column>
       </business-table>
       <ListPagination :page="page" :page-size="pageSize" :total="result?.total ?? 0" :disabled="busy || clearing || saving" @change="changePage" />
     </div>
-    <BusinessDrawer v-if="details" title="日志详情" :description="details.component" @close="details = undefined">
+    <BusinessDrawer v-if="details" modal title="日志详情" :description="details.component" @close="details = undefined">
       <template #summary>
         <div class="monitor-records__summary">
           <span>{{ when(details.occurred_at) }}</span>
           <span class="monitor-records__badge" :data-tone="tones[details.level]">{{ levelLabel(details.level) }}</span>
         </div>
       </template>
-      <a-tabs>
-        <a-tab-pane key="content" tab="日志内容">
-          <pre class="monitor-records__message">{{ details.message }}</pre>
-        </a-tab-pane>
-      </a-tabs>
+      <pre class="monitor-records__message">{{ details.message }}</pre>
+      <template #footer>
+        <a-button @click="copyLog">复制日志</a-button>
+        <a-button type="primary" @click="details = undefined">关闭</a-button>
+      </template>
     </BusinessDrawer>
     <BusinessDrawer v-if="canManage && runtimeSettings" title="运行时日志配置" :width="620" :busy="saving" @close="runtimeSettings = undefined">
       <template #summary>

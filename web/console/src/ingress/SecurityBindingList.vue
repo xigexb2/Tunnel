@@ -33,9 +33,9 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => props.
       <a-select v-model:value="status" aria-label="按策略状态筛选绑定" placeholder="全部状态" :options="statuses" allow-clear />
     </div>
     <business-table :data="visibleRows" :loading="loading" stripe :row-config="{ keyField: 'path' }" empty-text="暂无安全组绑定" :first-row="((page) - 1) * (pageSize)">
-      <vxe-column field="mapping" title="入口名称" min-width="130" show-overflow />
-      <vxe-column field="path" title="入口标识" min-width="130" show-overflow />
-      <vxe-column field="group" title="安全组" min-width="130" show-overflow />
+      <vxe-column field="mapping" title="入口名称" min-width="130" class-name="wrap-table-cell" />
+      <vxe-column field="path" title="入口标识" min-width="130" class-name="wrap-table-cell" />
+      <vxe-column field="group" title="安全组" min-width="130" class-name="wrap-table-cell" />
       <vxe-column title="策略状态" width="110">
         <template #default="{ row }"><a-tag v-if="row.blocked" color="red">拒绝接入</a-tag><span v-else>规则生效</span></template>
       </vxe-column>

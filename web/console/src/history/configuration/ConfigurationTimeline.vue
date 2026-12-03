@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import { TabPane, Tabs } from 'ant-design-vue'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import ListPagination from '../../lists/ListPagination.vue'
 import { listPageSizes } from '../../lists/useListPage'
-import { dateTime } from '../api'
+import HistoryRecords from '../HistoryRecords.vue'
+import HistoryTimestamp from '../HistoryTimestamp.vue'
 import { loadConfigurationHistory, type ConfigurationEvent, type ConfigurationFilters, type ConfigurationPage } from './api'
 import { configurationAction, configurationKeywordCodes, configurationKind, configurationPhase, configurationPhases, configurationResult } from './labels'
 
@@ -44,40 +44,73 @@ onUnmounted(() => pending?.abort())
 </script>
 
 <template>
-  <BusinessDrawer :title="`${configurationAction(event.action)} · ${configurationKind(event.kind)}`"
-    description="配置履历" :width="860" @close="emit('close')">
-    <template #summary>
-      <a-descriptions :column="1" size="small">
-        <a-descriptions-item label="操作 ID"><code>{{ event.operation_id }}</code></a-descriptions-item>
-        <a-descriptions-item label="配置对象">{{ event.resource }}</a-descriptions-item>
-      </a-descriptions>
-    </template>
-    <Tabs>
-      <TabPane key="stages" tab="操作阶段">
-        <div class="tools">
-          <a-input-search v-model:value="keyword" allow-clear aria-label="搜索操作阶段"
-            placeholder="搜索阶段、结果或客户端" :maxlength="96" @search="search" />
-          <a-select v-model:value="phase" :options="configurationPhases" allow-clear aria-label="阶段" placeholder="全部阶段" @change="search" />
-          <a-button :loading="loading" @click="load()">刷新</a-button>
-        </div>
-        <a-alert v-if="error" class="timeline-alert" type="error" :message="error" show-icon />
-        <business-table :data="response?.items ?? []" :loading="loading" empty-text="暂无匹配的阶段记录" :first-row="((response?.page ?? 1) - 1) * (response?.page_size ?? 10)">
-          <vxe-column title="发生时间" min-width="170"><template #default="{ row }">{{ dateTime(row.at) }}</template></vxe-column>
-          <vxe-column title="阶段" min-width="128"><template #default="{ row }">
+  <BusinessDrawer modal title="配置履历详情" :width="820" @close="emit('close')">
+    <dl class="configuration-event">
+      <div><dt>动作</dt><dd>{{ configurationAction(event.action) }} · {{ configurationKind(event.kind) }}</dd></div>
+      <div><dt>发生时间</dt><dd><HistoryTimestamp :value="event.at" /></dd></div>
+      <div><dt>阶段</dt><dd><a-tag :color="configurationPhase(event.phase).color">{{ configurationPhase(event.phase).text }}</a-tag></dd></div>
+      <div><dt>版本</dt><dd>{{ event.revision }}</dd></div>
+      <div><dt>归属</dt><dd>{{ event.owner }}</dd></div>
+      <div><dt>资源</dt><dd>{{ event.resource }}</dd></div>
+      <div class="configuration-event-wide"><dt>设备</dt><dd>{{ event.device || '—' }}</dd></div>
+      <div class="configuration-event-wide"><dt>操作 ID</dt><dd><code>{{ event.operation_id }}</code></dd></div>
+      <div v-if="event.session" class="configuration-event-wide"><dt>客户端会话</dt><dd><code>{{ event.session }}</code></dd></div>
+      <div class="configuration-event-wide">
+        <dt>结果</dt>
+        <dd>
+          {{ configurationResult(event.result) }}
+          <code v-if="event.result && configurationResult(event.result) !== event.result" class="result-code">{{ event.result }}</code>
+        </dd>
+      </div>
+    </dl>
+    <h3 class="timeline-heading">操作时间线</h3>
+    <div class="tools">
+      <a-input-search v-model:value="keyword" allow-clear aria-label="搜索操作阶段"
+        placeholder="搜索阶段、结果或客户端" :maxlength="96" @search="search" />
+      <a-select v-model:value="phase" :options="configurationPhases" allow-clear aria-label="阶段" placeholder="全部阶段" @change="search" />
+      <a-button :loading="loading" @click="load()">刷新</a-button>
+    </div>
+    <a-alert v-if="error" class="timeline-alert" type="error" :message="error" show-icon />
+    <HistoryRecords :items="response?.items ?? []" :loading="loading" empty="暂无匹配的阶段记录">
+      <template #record="{ row }">
+        <div class="history-record-header">
             <a-tag :color="configurationPhase(row.phase).color">{{ configurationPhase(row.phase).text }}</a-tag>
-          </template></vxe-column>
-          <vxe-column field="revision" title="版本" min-width="84" show-overflow />
-          <vxe-column field="device" title="客户端" min-width="140" show-overflow />
-          <vxe-column field="session" title="客户端会话" min-width="130" show-overflow />
-          <vxe-column title="结果" min-width="135" show-overflow><template #default="{ row }">{{ configurationResult(row.result) }}</template></vxe-column>
-        </business-table>
-        <ListPagination v-if="response" :page="response.page" :page-size="response.page_size" :total="response.total" :disabled="loading" @change="load" />
-      </TabPane>
-    </Tabs>
+            <HistoryTimestamp :value="row.at" />
+        </div>
+        <dl class="history-record-fields">
+          <div><dt>版本</dt><dd>{{ row.revision }}</dd></div>
+          <div v-if="row.device" class="history-record-full"><dt>客户端</dt><dd>{{ row.device }}</dd></div>
+          <div v-if="row.session" class="history-record-full"><dt>客户端会话</dt><dd>{{ row.session }}</dd></div>
+          <div v-if="row.result" class="history-record-full">
+            <dt>结果</dt>
+            <dd>
+              {{ configurationResult(row.result) }}
+              <code v-if="configurationResult(row.result) !== row.result" class="result-code">{{ row.result }}</code>
+            </dd>
+          </div>
+        </dl>
+      </template>
+    </HistoryRecords>
+    <ListPagination v-if="response" :page="response.page" :page-size="response.page_size" :total="response.total" :disabled="loading" @change="load" />
   </BusinessDrawer>
 </template>
 
 <style scoped>
-code { overflow-wrap: anywhere; }
+.configuration-event {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 8px 16px;
+  margin: 0 0 18px;
+  padding: 12px;
+  background: var(--console-surface-muted);
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+}
+.configuration-event > div { min-inline-size: 0; }
+.configuration-event-wide { grid-column: 1 / -1; }
+.configuration-event dt { color: var(--console-muted); }
+.configuration-event dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.result-code { display: block; color: var(--console-muted); overflow-wrap: anywhere; }
+.timeline-heading { margin: 0 0 8px; font-size: 16px; }
 .timeline-alert { margin-block-end: 12px; }
 </style>

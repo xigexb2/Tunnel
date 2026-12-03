@@ -24,7 +24,7 @@ const severity = computed(() => severityOptions.find(option => option.value === 
 </script>
 
 <template>
-  <BusinessDrawer :title="title" :description="delivery ? '通知投递' : '告警实例'" :width="640" @close="emit('close')">
+  <BusinessDrawer modal :title="delivery ? '投递详情' : '告警详情'" :description="title" :width="640" @close="emit('close')">
     <template #summary>
       <div class="summary">
         <a-tag :color="statusColor(record.status)">{{ phaseLabels[record.status] ?? record.status }}</a-tag>
@@ -39,6 +39,7 @@ const severity = computed(() => severityOptions.find(option => option.value === 
           <div><dt>尝试次数</dt><dd>{{ delivery.attempts }} / {{ delivery.max_attempts }}</dd></div>
           <div><dt>执行耗时</dt><dd>{{ delivery.elapsed_ms != null ? delivery.elapsed_ms + ' 毫秒' : '—' }}</dd></div>
           <div><dt>结果摘要</dt><dd>{{ delivery.result_code ? resultLabels[delivery.result_code] ?? delivery.result_code : '—' }}</dd></div>
+          <div v-if="delivery.result_code && resultLabels[delivery.result_code]"><dt>结果代码</dt><dd><code>{{ delivery.result_code }}</code></dd></div>
         </dl>
       </a-tab-pane>
       <a-tab-pane v-if="delivery" key="time" tab="时间记录">

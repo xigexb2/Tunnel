@@ -150,7 +150,7 @@ onUnmounted(() => lifetime.abort())
     <business-table :data="visibleRows" :loading="loading" stripe :row-config="{ keyField: 'owner' }"
       empty-text="暂无 SSH 授权" :first-row="((page) - 1) * (pageSize)">
       <vxe-column field="owner" title="平台账号" min-width="130" />
-      <vxe-column title="反向 TCP 端口" min-width="180" show-overflow>
+      <vxe-column title="反向 TCP 端口" min-width="180" class-name="wrap-table-cell">
         <template #default="{ row }">{{ row.ports.join(', ') }}</template>
       </vxe-column>
       <vxe-column v-if="canConfigure" title="操作" width="140">

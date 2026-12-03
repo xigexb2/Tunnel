@@ -149,7 +149,7 @@ onUnmounted(() => {
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <business-table :data="result?.items ?? []" :loading="loading" :row-config="{ keyField: 'ip' }"
       :empty-text="bans ? '暂无封禁 IP' : '暂无登录失败记录'" :first-row="((result?.page ?? 1) - 1) * (result?.page_size ?? 10)">
-      <vxe-column field="ip" title="IP 地址" min-width="170" show-overflow />
+      <vxe-column field="ip" title="IP 地址" min-width="170" class-name="wrap-table-cell" />
       <vxe-column v-if="!bans" field="failures" title="失败次数" width="100" />
       <vxe-column :title="bans ? '封禁时间' : '最近失败'" min-width="174"><template #default="{ row }">
         {{ dateText(bans ? row.locked_at : row.last_failed_at) }}

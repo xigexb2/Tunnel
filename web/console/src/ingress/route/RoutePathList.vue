@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { Modal, message, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
+import { useCompactContent } from '../../layout/useCompactContent'
 import type { Client } from '../../api'
 import ListPagination from '../../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../../lists/useListPage'
@@ -12,6 +13,7 @@ import { removeRoutePath, routeEndpoint, routePaths, type RouteIngress, type Rou
 const props = defineProps<{ route: RouteIngress; clients: Client[] }>()
 const emit = defineEmits<{ close: [] }>()
 const workspace = useConsole()
+const compact = useCompactContent()
 const tab = ref('paths')
 const keyword = ref('')
 const status = ref<'on' | 'off'>()
@@ -99,22 +101,36 @@ function saved() {
           <a-button v-if="workspace.can('mappings.create')" type="primary" @click="editor = {}">添加 URL 路径</a-button>
         </div>
         <business-table :data="visibleRows" :loading="loading" stripe empty-text="暂无 URL 路径" :first-row="(page - 1) * pageSize">
-          <vxe-column title="名称" field="label" min-width="100" show-overflow />
-          <vxe-column title="路径" field="path" min-width="140" show-overflow />
-          <vxe-column title="目标" min-width="220">
+          <vxe-column :title="compact ? '路由路径' : '名称'" field="label" :min-width="compact ? 90 : 100" class-name="wrap-table-cell">
+            <template #default="{ row }">
+              <div>{{ row.label }}</div>
+              <div v-if="compact" class="route-path-summary">
+                <code>{{ row.path }}</code>
+                <a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
+                <ul class="target-list">
+                  <li v-for="target in row.targets" :key="targetText(target)">{{ targetText(target) }}</li>
+                </ul>
+              </div>
+            </template>
+          </vxe-column>
+          <vxe-column v-if="!compact" title="路径" field="path" min-width="140" class-name="wrap-table-cell" />
+          <vxe-column v-if="!compact" title="目标" min-width="220" class-name="wrap-table-cell">
             <template #default="{ row }">
               <ul class="target-list">
                 <li v-for="target in row.targets" :key="targetText(target)">{{ targetText(target) }}</li>
               </ul>
             </template>
           </vxe-column>
-          <vxe-column title="状态" width="92"><template #default="{ row }">
+          <vxe-column v-if="!compact" title="状态" width="92"><template #default="{ row }">
             <a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
           </template></vxe-column>
-          <vxe-column v-if="workspace.can('mappings.edit') || workspace.can('mappings.delete')" title="操作" width="130">
+          <vxe-column v-if="workspace.can('mappings.edit') || workspace.can('mappings.delete')"
+            title="操作" :width="compact ? 66 : 130" fixed="right">
             <template #default="{ row }">
-              <a-button v-if="workspace.can('mappings.edit')" size="small" type="link" @click="editor = { row }">编辑</a-button>
-              <a-button v-if="workspace.can('mappings.delete')" size="small" type="link" danger @click="confirmRemoval(row)">删除</a-button>
+              <div class="route-path-actions">
+                <a-button v-if="workspace.can('mappings.edit')" size="small" type="link" @click="editor = { row }">编辑</a-button>
+                <a-button v-if="workspace.can('mappings.delete')" size="small" type="link" danger @click="confirmRemoval(row)">删除</a-button>
+              </div>
             </template>
           </vxe-column>
         </business-table>
@@ -150,4 +166,9 @@ function saved() {
 .route-entry-address { grid-column: 1 / -1; }
 .route-path-error { margin-block-end: 16px; }
 .target-list { margin: 4px 0; padding-inline-start: 18px; overflow-wrap: anywhere; white-space: normal; }
+.route-path-summary { display: grid; gap: 4px; justify-items: start; margin-block-start: 4px; color: var(--console-muted); }
+@media (max-width: 767px) {
+  .route-path-actions { display: flex; flex-direction: column; }
+  .route-path-actions :deep(.ant-btn) { min-block-size: 30px; padding-inline: 2px; }
+}
 </style>

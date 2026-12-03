@@ -14,6 +14,7 @@ import MappingRowStatus from './mapping-list/MappingRowStatus.vue'
 import { mappingRelayText } from './mapping-fields'
 import { mappingProtocol } from './mapping-editor/mapping-target'
 import { mappingBatchLimit } from './mapping-lifecycle-api'
+import { useCompactContent } from '../layout/useCompactContent'
 
 const props = defineProps<{
   mappings: Mapping[]
@@ -30,6 +31,7 @@ const emit = defineEmits<{
   updated: []
 }>()
 const consoleState = useConsole()
+const compact = useCompactContent()
 const canBatch = computed(() => consoleState.can('mappings.batch'))
 const canDelete = computed(() => consoleState.can('mappings.delete'))
 const keyword = ref('')
@@ -101,7 +103,7 @@ function activating(row: Mapping) {
     <business-table :data="visibleRows" :loading="busy" stripe :row-config="{ keyField: 'path' }"
       empty-text="暂无匹配的映射" :custom-selection="canBatch" :first-row="(page - 1) * pageSize">
       <template v-if="canBatch" #selection>
-      <vxe-column width="48" align="center">
+      <vxe-column :width="compact ? 38 : 48" align="center">
         <template #header>
           <Checkbox v-if="canSelectAll" aria-label="选择当前页全部映射" :checked="allSelected"
             :indeterminate="pageSelection > 0 && !allSelected" :disabled="busy"
@@ -114,30 +116,40 @@ function activating(row: Mapping) {
         </template>
       </vxe-column>
       </template>
-      <vxe-column field="label" title="名称" min-width="130" />
-      <vxe-column title="入口" min-width="170">
+      <vxe-column field="label" :title="compact ? '映射' : '名称'" :min-width="compact ? 90 : 130" class-name="wrap-table-cell">
+        <template #default="{ row }">
+          <div>{{ row.label }}</div>
+          <div v-if="compact" class="mapping-compact">
+            <code>{{ row.port == null ? row.path : publicPort(row.port) }}</code>
+            <span>{{ mappingProtocol(row) }}</span>
+            <MappingRowStatus :mapping="row" :observed-at="observedAt" />
+            <MappingApplyStatus :config="row" />
+          </div>
+        </template>
+      </vxe-column>
+      <vxe-column v-if="!compact" title="入口" min-width="170" class-name="wrap-table-cell">
         <template #default="{ row }">
           <a-tag>{{ row.port == null ? '访问者穿透' : '原生穿透' }}</a-tag>
           <code>{{ row.port == null ? row.path : publicPort(row.port) }}</code>
         </template>
       </vxe-column>
-      <vxe-column field="kind" title="协议" min-width="116">
+      <vxe-column v-if="!compact" field="kind" title="协议" min-width="116">
         <template #default="{ row }">{{ mappingProtocol(row) }}</template>
       </vxe-column>
-      <vxe-column field="target" title="内网目标" min-width="150" />
-      <vxe-column title="目标客户端" min-width="150">
+      <vxe-column v-if="!compact" field="target" title="内网目标" min-width="150" class-name="wrap-table-cell" />
+      <vxe-column v-if="!compact" title="目标客户端" min-width="150" class-name="wrap-table-cell">
         <template #default="{ row }">{{ deviceLabel(row.provider) }}</template>
       </vxe-column>
-      <vxe-column title="工作中继" min-width="165">
+      <vxe-column v-if="!compact" title="工作中继" min-width="165">
         <template #default="{ row }">{{ mappingRelayText(row) }}</template>
       </vxe-column>
-      <vxe-column title="状态" width="105">
+      <vxe-column v-if="!compact" title="状态" width="105">
         <template #default="{ row }"><MappingRowStatus :mapping="row" :observed-at="observedAt" /></template>
       </vxe-column>
-      <vxe-column title="配置生效" width="145">
+      <vxe-column v-if="!compact" title="配置生效" width="145">
         <template #default="{ row }"><MappingApplyStatus :config="row" /></template>
       </vxe-column>
-      <vxe-column title="操作" min-width="230">
+      <vxe-column title="操作" :width="compact ? 70 : 230" fixed="right">
         <template #default="{ row }">
           <div class="mapping-row-actions">
             <MappingRowActions :mapping="row" :busy="busy" :activating="activating(row)"
@@ -157,4 +169,9 @@ function activating(row: Mapping) {
 <style scoped>
 .mapping-row-actions { display: flex; align-items: center; gap: 4px; }
 .mapping-selection { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block: 8px; }
+.mapping-compact { display: flex; flex-wrap: wrap; align-items: start; gap: 3px 6px; color: var(--console-muted); margin-block-start: 4px; }
+@media (max-width: 767px) {
+  .mapping-row-actions { flex-direction: column; align-items: stretch; gap: 2px; }
+  .mapping-row-actions :deep(.ant-btn) { min-block-size: 30px; padding-inline: 2px; }
+}
 </style>

@@ -100,7 +100,7 @@ watch(() => props.canConfigure, allowed => { if (!allowed) confirming.value = fa
           <a-select v-model:value="ruleStatus" aria-label="规则状态" placeholder="全部状态" :options="enabledOptions" allow-clear />
         </div>
         <business-table :data="references.visibleRows.value" :loading="loading" :row-config="{ keyField: 'id' }" empty-text="暂无规则引用" :first-row="((references.page.value) - 1) * (references.pageSize.value)">
-          <vxe-column field="name" title="规则名称" min-width="150" show-overflow />
+          <vxe-column field="name" title="规则名称" min-width="150" class-name="wrap-table-cell" />
           <vxe-column title="状态" width="100">
             <template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template>
           </vxe-column>
@@ -116,7 +116,7 @@ watch(() => props.canConfigure, allowed => { if (!allowed) confirming.value = fa
           <a-select v-model:value="deliveryStatus" aria-label="投递状态" placeholder="全部状态" :options="deliveryStatuses" allow-clear />
         </div>
         <business-table :data="deliveries.visibleRows.value" :loading="loading" :row-config="{ keyField: 'id' }" empty-text="暂无投递记录" :first-row="((deliveries.page.value) - 1) * (deliveries.pageSize.value)">
-          <vxe-column title="事件" min-width="138" show-overflow>
+          <vxe-column title="事件" min-width="138" class-name="wrap-table-cell">
             <template #default="{ row }">{{ deliveryEventLabel(row as Delivery) }}</template>
           </vxe-column>
           <vxe-column title="状态" width="122">

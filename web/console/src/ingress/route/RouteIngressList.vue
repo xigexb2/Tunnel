@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import type { Client } from '../../api'
+import { useCompactContent } from '../../layout/useCompactContent'
 import ListPagination from '../../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../../lists/useListPage'
 import { useConsole } from '../../store'
@@ -11,6 +12,7 @@ import { removeRouteIngress, routeEndpoint, routeIngresses, routePaths, type Rou
 
 const props = defineProps<{ owner: string; clients: Client[]; createRevision: number }>()
 const workspace = useConsole()
+const compact = useCompactContent()
 const keyword = ref('')
 const kind = ref<RouteKind>()
 const rows = ref<RouteIngress[]>([])
@@ -99,16 +101,23 @@ function saved(row: RouteIngress) {
       <a-button :loading="loading" @click="reload += 1">刷新</a-button>
     </div>
     <business-table :data="visibleRows" :loading="loading" stripe empty-text="暂无路由穿透入口" :first-row="(page - 1) * pageSize">
-      <vxe-column title="名称" field="label" min-width="140" show-overflow />
-      <vxe-column title="入口" min-width="200" show-overflow><template #default="{ row }">
+      <vxe-column :title="compact ? '路由入口' : '名称'" field="label" :min-width="compact ? 90 : 140" class-name="wrap-table-cell">
+        <template #default="{ row }">
+          <div>{{ row.label }}</div>
+          <code v-if="compact" class="route-summary-address">{{ routeEndpoint(row) }}</code>
+        </template>
+      </vxe-column>
+      <vxe-column v-if="!compact" title="入口" min-width="200" class-name="wrap-table-cell"><template #default="{ row }">
         <code>{{ routeEndpoint(row) }}</code>
       </template></vxe-column>
-      <vxe-column title="协议" width="100"><template #default="{ row }">{{ row.kind.toUpperCase() }}</template></vxe-column>
-      <vxe-column title="外部端口" field="port" width="100" />
-      <vxe-column title="操作" width="190"><template #default="{ row }">
-        <a-button type="link" size="small" @click="detail = row">详情</a-button>
-        <a-button v-if="workspace.can('mappings.edit')" type="link" size="small" :disabled="opening" @click="edit(row)">编辑入口</a-button>
-        <a-button v-if="workspace.can('mappings.delete')" type="link" size="small" danger @click="remove(row)">删除</a-button>
+      <vxe-column v-if="!compact" title="协议" width="100"><template #default="{ row }">{{ row.kind.toUpperCase() }}</template></vxe-column>
+      <vxe-column v-if="!compact" title="外部端口" field="port" width="100" />
+      <vxe-column title="操作" :width="compact ? 78 : 190" fixed="right"><template #default="{ row }">
+        <div class="route-actions">
+          <a-button type="link" size="small" @click="detail = row">详情</a-button>
+          <a-button v-if="workspace.can('mappings.edit')" type="link" size="small" :disabled="opening" @click="edit(row)">编辑入口</a-button>
+          <a-button v-if="workspace.can('mappings.delete')" type="link" size="small" danger @click="remove(row)">删除</a-button>
+        </div>
       </template></vxe-column>
     </business-table>
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
@@ -120,4 +129,9 @@ function saved(row: RouteIngress) {
 
 <style scoped>
 .route-list-error { margin-block-end: 16px; }
+.route-summary-address { display: block; margin-block-start: 4px; color: var(--console-muted); }
+@media (max-width: 767px) {
+  .route-actions { display: flex; flex-direction: column; }
+  .route-actions :deep(.ant-btn) { min-block-size: 30px; padding-inline: 2px; }
+}
 </style>

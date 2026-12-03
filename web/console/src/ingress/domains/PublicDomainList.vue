@@ -39,8 +39,8 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(
       <a-button v-if="canManageDomains" type="primary" :disabled="busy" @click="emit('add')">添加域名</a-button>
     </div>
     <business-table :data="visibleRows" :loading="busy" stripe empty-text="暂无域名" :first-row="(page - 1) * pageSize">
-      <vxe-column title="域名" field="host" min-width="180" show-overflow />
-      <vxe-column title="使用账号" field="owner" min-width="128" show-overflow />
+      <vxe-column title="域名" field="host" min-width="180" class-name="wrap-table-cell" />
+      <vxe-column title="使用账号" field="owner" min-width="128" class-name="wrap-table-cell" />
       <vxe-column title="证书" width="118"><template #default="{ row }">
         <a-tag :color="states[certificateState(row.certificate)].color">{{ states[certificateState(row.certificate)].label }}</a-tag>
       </template></vxe-column>

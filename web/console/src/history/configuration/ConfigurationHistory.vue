@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onUnmounted, ref, watch } from 'vue'
+import { onUnmounted, ref, useId, watch } from 'vue'
 import ListPagination from '../../lists/ListPagination.vue'
 import { listPageSizes } from '../../lists/useListPage'
-import { dateTime } from '../api'
+import HistoryRecords from '../HistoryRecords.vue'
+import HistoryTimestamp from '../HistoryTimestamp.vue'
 import ConfigurationTimeline from './ConfigurationTimeline.vue'
 import { loadConfigurationHistory, type ConfigurationEvent, type ConfigurationFilters, type ConfigurationPage } from './api'
 import { configurationAction, configurationKeywordCodes, configurationKind, configurationKinds, configurationPhase, configurationPhases, configurationResult } from './labels'
@@ -18,6 +19,7 @@ const pageSize = ref<number>(listPageSizes[0])
 const error = ref('')
 const loading = ref(false)
 const selected = ref<ConfigurationEvent>()
+const formId = useId()
 let pending: AbortController | undefined
 
 async function load(page = response.value?.page ?? 1, size = pageSize.value) {
@@ -59,14 +61,14 @@ onUnmounted(() => pending?.abort())
 <template>
   <section class="table-panel" aria-label="配置履历" :aria-busy="loading">
     <a-form layout="vertical" :model="filters" class="history-filters" @finish="query">
-      <a-form-item label="关键字" html-for="configuration-keyword">
-        <a-input id="configuration-keyword" v-model:value="filters.keyword" placeholder="资源、设备、账号或操作 ID" :maxlength="96" allow-clear />
+      <a-form-item label="关键字" :html-for="formId + '-keyword'">
+        <a-input :id="formId + '-keyword'" v-model:value="filters.keyword" placeholder="资源、设备、账号或操作 ID" :maxlength="96" allow-clear />
       </a-form-item>
-      <a-form-item v-if="!lockedFilters?.kind" label="资源类型" html-for="configuration-kind">
-        <a-select id="configuration-kind" v-model:value="filters.kind" :options="configurationKinds" placeholder="全部资源类型" allow-clear />
+      <a-form-item v-if="!lockedFilters?.kind" label="资源类型" :html-for="formId + '-kind'">
+        <a-select :id="formId + '-kind'" v-model:value="filters.kind" :options="configurationKinds" placeholder="全部资源类型" allow-clear />
       </a-form-item>
-      <a-form-item label="阶段" html-for="configuration-phase">
-        <a-select id="configuration-phase" v-model:value="filters.phase" :options="configurationPhases" placeholder="全部阶段" allow-clear />
+      <a-form-item label="阶段" :html-for="formId + '-phase'">
+        <a-select :id="formId + '-phase'" v-model:value="filters.phase" :options="configurationPhases" placeholder="全部阶段" allow-clear />
       </a-form-item>
       <div class="filter-actions">
         <a-button type="primary" html-type="submit" :disabled="loading">查询</a-button>
@@ -80,22 +82,42 @@ onUnmounted(() => pending?.abort())
       <a-tag v-if="filters.operation_id">操作 {{ filters.operation_id }}</a-tag>
     </div>
     <a-alert v-if="error" class="history-error" type="error" :message="error" show-icon />
-    <business-table :data="response?.items ?? []" :loading="loading" empty-text="暂无配置履历" :first-row="((response?.page ?? 1) - 1) * (response?.page_size ?? 10)">
-      <vxe-column title="发生时间" min-width="176"><template #default="{ row }">{{ dateTime(row.at) }}</template></vxe-column>
-      <vxe-column field="owner" title="归属" min-width="96" show-overflow />
-      <vxe-column title="资源类型" min-width="125"><template #default="{ row }">{{ configurationKind(row.kind) }}</template></vxe-column>
-      <vxe-column title="资源标识" field="resource" min-width="160" show-overflow />
-      <vxe-column title="设备" min-width="130" show-overflow><template #default="{ row }">{{ row.device || '—' }}</template></vxe-column>
-      <vxe-column title="动作" min-width="88"><template #default="{ row }">{{ configurationAction(row.action) }}</template></vxe-column>
-      <vxe-column title="版本" field="revision" min-width="80" show-overflow />
-      <vxe-column title="阶段" min-width="134"><template #default="{ row }">
-        <a-tag :color="configurationPhase(row.phase).color">{{ configurationPhase(row.phase).text }}</a-tag>
-      </template></vxe-column>
-      <vxe-column title="结果" min-width="125" show-overflow><template #default="{ row }">{{ configurationResult(row.result) }}</template></vxe-column>
-      <vxe-column title="详情" width="104"><template #default="{ row }">
-        <a-button type="link" size="small" @click="selected = row">查看时间线</a-button>
-      </template></vxe-column>
-    </business-table>
+    <HistoryRecords :items="response?.items ?? []" :loading="loading" empty="暂无配置履历" :table-min-width="1180">
+      <template #table>
+        <business-table :data="response?.items ?? []" :loading="loading" empty-text="暂无配置履历"
+          :first-row="((response?.page ?? 1) - 1) * (response?.page_size ?? 10)" custom-selection>
+          <vxe-column title="发生时间" min-width="156"><template #default="{ row }"><HistoryTimestamp :value="row.at" /></template></vxe-column>
+          <vxe-column field="owner" title="归属" min-width="82" />
+          <vxe-column title="资源类型" min-width="98"><template #default="{ row }">{{ configurationKind(row.kind) }}</template></vxe-column>
+          <vxe-column title="资源标识" field="resource" min-width="136" />
+          <vxe-column title="设备" min-width="116"><template #default="{ row }">{{ row.device || '—' }}</template></vxe-column>
+          <vxe-column title="动作" min-width="74"><template #default="{ row }">{{ configurationAction(row.action) }}</template></vxe-column>
+          <vxe-column title="版本" field="revision" min-width="70" />
+          <vxe-column title="阶段" min-width="128"><template #default="{ row }">
+            <a-tag :color="configurationPhase(row.phase).color">{{ configurationPhase(row.phase).text }}</a-tag>
+          </template></vxe-column>
+          <vxe-column title="结果" min-width="130"><template #default="{ row }">{{ configurationResult(row.result) }}</template></vxe-column>
+          <vxe-column title="操作" width="78"><template #default="{ row }">
+            <a-button type="link" size="small" @click="selected = row">详情</a-button>
+          </template></vxe-column>
+        </business-table>
+      </template>
+      <template #record="{ row }">
+        <div class="history-record-header">
+          <strong>{{ configurationAction(row.action) }} · {{ configurationKind(row.kind) }}</strong>
+          <a-tag :color="configurationPhase(row.phase).color">{{ configurationPhase(row.phase).text }}</a-tag>
+          <a-button type="link" size="small" @click="selected = row">详情</a-button>
+        </div>
+        <dl class="history-record-fields">
+          <div class="history-record-full"><dt>资源</dt><dd>{{ row.resource }}</dd></div>
+          <div v-if="row.device && row.device !== lockedFilters?.device" class="history-record-full"><dt>设备</dt><dd>{{ row.device }}</dd></div>
+          <div><dt>发生时间</dt><dd><HistoryTimestamp :value="row.at" /></dd></div>
+          <div><dt>归属</dt><dd>{{ row.owner }}</dd></div>
+          <div><dt>版本</dt><dd>{{ row.revision }}</dd></div>
+          <div v-if="row.result" class="history-record-full"><dt>结果</dt><dd>{{ configurationResult(row.result) }}</dd></div>
+        </dl>
+      </template>
+    </HistoryRecords>
     <ListPagination v-if="response" :page="response.page" :page-size="response.page_size" :total="response.total" :disabled="loading" @change="load" />
     <ConfigurationTimeline v-if="selected" :key="selected.operation_id" :event="selected" @close="selected = undefined" />
   </section>

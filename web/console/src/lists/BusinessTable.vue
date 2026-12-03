@@ -27,6 +27,10 @@ withDefaults(defineProps<{
   border-radius: 8px;
 }
 .business-table :deep(.vxe-header--column) { white-space: nowrap; }
+.business-table :deep(.wrap-table-cell > .vxe-cell) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .business-table :deep(.vxe-body--column.col--seq) {
   color: var(--console-muted);
   font-variant-numeric: tabular-nums;

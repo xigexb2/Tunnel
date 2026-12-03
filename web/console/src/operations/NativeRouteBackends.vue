@@ -182,17 +182,17 @@ onUnmounted(() => lifetime.abort())
       </a-button>
     </div>
     <business-table :data="visibleRows" :row-config="{ keyField: 'key' }" stripe empty-text="暂无匹配的负载组后端" :first-row="((page) - 1) * (pageSize)">
-      <vxe-column title="客户端" min-width="138" show-overflow>
+      <vxe-column title="客户端" min-width="138" class-name="wrap-table-cell">
         <template #default="{ row }">{{ deviceLabels.get(row.provider) ?? row.provider }}</template>
       </vxe-column>
-      <vxe-column field="target" title="目标地址" min-width="166" show-overflow />
+      <vxe-column field="target" title="目标地址" min-width="166" class-name="wrap-table-cell" />
       <vxe-column title="类型" width="90">
         <template #default="{ row }">{{ row.primary ? '主目标' : '后端' }}</template>
       </vxe-column>
       <vxe-column title="在线状态" width="100">
         <template #default="{ row }"><a-tag :color="row.online ? 'green' : 'default'">{{ row.online ? '在线' : '离线' }}</a-tag></template>
       </vxe-column>
-      <vxe-column title="探测状态" min-width="250" show-overflow>
+      <vxe-column title="探测状态" min-width="250" class-name="wrap-table-cell">
         <template #default="{ row }">
           <a-tag v-if="row.health" :color="statusColors[row.health.status as PublicHealth['status']]">{{ statusLabels[row.health.status as PublicHealth['status']] }}</a-tag>
           <span v-else>—</span>

@@ -137,7 +137,7 @@ function fields(entry: PlanEntry) {
       <template v-if="plan">
         <div class="tools"><a-input-search v-model:value="keyword" placeholder="搜索映射、变更或错误" aria-label="搜索清单预览" allow-clear /></div>
         <business-table :data="previewPage.visibleRows.value" :row-config="{ keyField: 'index' }" stripe empty-text="暂无匹配的清单项目" :first-row="((previewPage.page.value) - 1) * (previewPage.pageSize.value)">
-          <vxe-column title="映射" min-width="185" show-overflow>
+          <vxe-column title="映射" min-width="185" class-name="wrap-table-cell">
             <template #default="{ row }">{{ row.desired.label }} · <code>{{ row.desired.path }}</code></template>
           </vxe-column>
           <vxe-column title="变更" min-width="150">
@@ -163,7 +163,7 @@ function fields(entry: PlanEntry) {
     <template v-else>
       <div class="tools"><a-input-search v-model:value="keyword" placeholder="搜索路径或状态" aria-label="搜索应用结果" allow-clear /></div>
       <business-table :data="resultPage.visibleRows.value" :row-config="{ keyField: 'path' }" stripe empty-text="暂无匹配的应用结果" :first-row="((resultPage.page.value) - 1) * (resultPage.pageSize.value)">
-        <vxe-column field="path" title="路径" min-width="160" show-overflow />
+        <vxe-column field="path" title="路径" min-width="160" class-name="wrap-table-cell" />
         <vxe-column title="提交结果" min-width="160">
           <template #default="{ row }">{{ resultLabel[row.status as Applied['status']] }}</template>
         </vxe-column>

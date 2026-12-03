@@ -3,14 +3,18 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Switch } from 'ant-design-vue'
 import { ApiError, type Client } from '../../api'
 import { readEvents } from '../../console-events'
+import { useCompactContent } from '../../layout/useCompactContent'
 import ListPagination from '../../lists/ListPagination.vue'
 import { listPageSizes, matchesKeyword, useListPage } from '../../lists/useListPage'
 import { dateTime } from '../api'
+import DeviceLogDetail from './DeviceLogDetail.vue'
 import { deviceLiveLogs, deviceLogHistory, downloadDeviceLogs, type DeviceLog, type DeviceLogHistory, type DeviceLogPage, type LogCursor } from './api'
 
 const props = defineProps<{ device: Client }>()
+const compact = useCompactContent()
 const liveRows = ref<DeviceLog[]>([])
 const history = ref<DeviceLogHistory>()
+const detail = ref<DeviceLog>()
 const keyword = ref('')
 const submittedKeyword = ref('')
 const level = ref('')
@@ -68,7 +72,10 @@ async function loadHistory(index = history.value?.page ?? 1, size = history.valu
     if (!active.signal.aborted) history.value = result
   } catch (reason) {
     if (active.signal.aborted) return
-    if (reason instanceof ApiError && [401, 403, 404].includes(reason.status)) history.value = undefined
+    if (reason instanceof ApiError && [401, 403, 404].includes(reason.status)) {
+      history.value = undefined
+      detail.value = undefined
+    }
     error.value = reason instanceof Error ? reason.message : '读取客户端日志失败'
   } finally {
     if (request === active) busy.value = false
@@ -166,6 +173,7 @@ function rejectLiveAccess(reason: unknown) {
   following.value = false
   history.value = undefined
   liveRows.value = []
+  detail.value = undefined
   error.value = reason.message
   return true
 }
@@ -210,17 +218,39 @@ onUnmounted(() => {
       <span v-if="prunedDuringFollow">实时跟随期间，{{ prunedDuringFollow.toLocaleString('zh-CN') }} 条未读记录已超出网关保留范围。</span>
     </a-space>
     <div aria-label="客户端日志列表" :aria-busy="busy && !following">
-      <business-table :data="visibleRows" :loading="busy && !following" :row-config="{ keyField: 'cursor' }" stripe empty-text="暂无匹配的客户端日志" :first-row="((page) - 1) * (pageSize)">
-        <vxe-column title="上报时间" min-width="169"><template #default="{ row }">{{ dateTime(row.happened_at) }}</template></vxe-column>
-        <vxe-column title="客户端事件时间" min-width="169"><template #default="{ row }">{{ dateTime(row.occurred_at * 1000) }}</template></vxe-column>
-        <vxe-column title="级别" width="82"><template #default="{ row }">
-          <a-tag :color="levels[row.level as keyof typeof levels]?.color">{{ levels[row.level as keyof typeof levels]?.text ?? row.level }}</a-tag>
-        </template></vxe-column>
-        <vxe-column title="事件" min-width="160" show-overflow><template #default="{ row }">{{ eventLabel(row.event) }}</template></vxe-column>
-        <vxe-column title="客户端丢弃数" width="100"><template #default="{ row }">{{ row.dropped || '—' }}</template></vxe-column>
+      <business-table :data="visibleRows" :loading="busy && !following" :row-config="{ keyField: 'cursor' }"
+        stripe custom-selection empty-text="暂无匹配的客户端日志" :first-row="(page - 1) * pageSize">
+        <vxe-column title="事件" min-width="150">
+          <template #default="{ row }">
+            <a-button type="link" class="device-log-event" aria-haspopup="dialog" @click="detail = row">
+              {{ eventLabel(row.event) }}
+            </a-button>
+            <div v-if="compact" class="device-log-meta">
+              <a-tag :color="levels[(row as DeviceLog).level]?.color">{{ levels[(row as DeviceLog).level]?.text ?? row.level }}</a-tag>
+              <time class="device-log-time">{{ dateTime(row.occurred_at * 1000) }}</time>
+            </div>
+          </template>
+        </vxe-column>
+        <vxe-column v-if="!compact" title="级别" width="74">
+          <template #default="{ row }">
+            <a-tag :color="levels[(row as DeviceLog).level]?.color">{{ levels[(row as DeviceLog).level]?.text ?? row.level }}</a-tag>
+          </template>
+        </vxe-column>
+        <vxe-column v-if="!compact" title="上报时间" width="128">
+          <template #default="{ row }"><time class="device-log-time">{{ dateTime(row.happened_at).replace(/ (?=\d{1,2}:)/, '\n') }}</time></template>
+        </vxe-column>
+        <vxe-column v-if="!compact" title="客户端事件时间" width="128">
+          <template #default="{ row }"><time class="device-log-time">{{ dateTime(row.occurred_at * 1000).replace(/ (?=\d{1,2}:)/, '\n') }}</time></template>
+        </vxe-column>
+        <vxe-column v-if="!compact" title="客户端丢弃数" width="105">
+          <template #default="{ row }">{{ row.dropped || '—' }}</template>
+        </vxe-column>
       </business-table>
     </div>
     <ListPagination :page="page" :page-size="pageSize" :total="total" :disabled="busy" @change="setPage" />
+    <DeviceLogDetail v-if="detail" :log="detail" :event-label="eventLabel(detail.event)"
+      :level-label="levels[detail.level]?.text ?? detail.level" :level-color="levels[detail.level]?.color"
+      @close="detail = undefined" />
   </section>
 </template>
 
@@ -229,4 +259,29 @@ onUnmounted(() => {
 .device-log-filters { display: flex; flex-wrap: wrap; gap: 8px; }
 .device-log-filters :deep(.ant-input-search) { flex: 1 1 210px; max-inline-size: 320px; }
 .device-log-filters :deep(.ant-select) { min-inline-size: 110px; }
+.device-log-event {
+  max-inline-size: 100%;
+  block-size: auto;
+  padding: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.device-log-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  row-gap: 4px;
+  margin-block-start: 4px;
+  color: var(--console-muted);
+  font-size: 12px;
+}
+.device-log-meta :deep(.ant-tag) { margin-inline-end: 0; }
+.device-log-time {
+  white-space: pre-line;
+  overflow-wrap: normal;
+  font-variant-numeric: tabular-nums;
+}
+.device-log-meta .device-log-time { white-space: nowrap; }
 </style>

@@ -97,8 +97,8 @@ onUnmounted(() => lifetime.abort())
           <label>状态 <a-select v-model:value="status" :options="statuses" allow-clear placeholder="全部状态" /></label>
         </div>
         <business-table :data="visibleRows" :loading="busy" :row-config="{ keyField: 'id' }" empty-text="没有符合筛选条件的规则" :first-row="((page) - 1) * (pageSize)">
-          <vxe-column field="name" title="名称" min-width="138" show-overflow />
-          <vxe-column title="事件" min-width="145" show-overflow>
+          <vxe-column field="name" title="名称" min-width="138" class-name="wrap-table-cell" />
+          <vxe-column title="事件" min-width="145" class-name="wrap-table-cell">
             <template #default="{ row }">{{ eventLabel(row.event_type) }}</template>
           </vxe-column>
           <vxe-column title="阈值" min-width="144">

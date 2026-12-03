@@ -180,7 +180,7 @@ onBeforeUnmount(() => request.abort())
     </div>
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <business-table :data="visibleRows" :loading="busy" stripe custom-selection empty-text="暂无访问授权" :first-row="(page - 1) * pageSize">
-      <vxe-column title="访问设备" :min-width="compact ? 126 : 150" :show-overflow="!compact">
+      <vxe-column title="访问设备" :min-width="compact ? 126 : 150" class-name="wrap-table-cell">
         <template #default="{ row }">
           <div class="visitor-device-name">{{ names.get(row.device) ?? row.device }}</div>
           <div v-if="compact" class="visitor-device-status">
@@ -194,7 +194,7 @@ onBeforeUnmount(() => request.abort())
       <vxe-column v-if="!compact" title="本地监听" min-width="155">
         <template #default="{ row }">{{ row.listen ?? '未配置' }}</template>
       </vxe-column>
-      <vxe-column v-if="!compact" title="网关业务入口" min-width="175" show-overflow>
+      <vxe-column v-if="!compact" title="网关业务入口" min-width="175" class-name="wrap-table-cell">
         <template #default="{ row }">{{ row.gateway_endpoint ?? '未配置' }}</template>
       </vxe-column>
       <vxe-column v-if="!compact" title="状态" min-width="130">

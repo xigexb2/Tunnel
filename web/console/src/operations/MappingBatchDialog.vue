@@ -68,10 +68,10 @@ async function submit() {
     <div class="tools"><a-input-search v-model:value="keyword" placeholder="搜索映射或路径" aria-label="搜索批量映射" allow-clear /></div>
     <template v-if="results">
       <business-table :data="outcome.visibleRows.value" :row-config="{ keyField: 'path' }" stripe empty-text="暂无匹配的结果" :first-row="((outcome.page.value) - 1) * (outcome.pageSize.value)">
-        <vxe-column title="映射" min-width="150" show-overflow>
+        <vxe-column title="映射" min-width="150" class-name="wrap-table-cell">
           <template #default="{ row }">{{ rowsByPath.get(row.path) }}</template>
         </vxe-column>
-        <vxe-column field="path" title="路径" min-width="160" show-overflow />
+        <vxe-column field="path" title="路径" min-width="160" class-name="wrap-table-cell" />
         <vxe-column title="状态" min-width="150">
           <template #default="{ row }">
             <a-tag :color="states[row.status as MappingBatchResult['status']].color">{{ states[row.status as MappingBatchResult['status']].label }}</a-tag>
@@ -91,9 +91,9 @@ async function submit() {
     <template v-else>
       <a-alert v-if="error" :message="error" description="列表正在刷新，请核对当前状态后再提交。" type="error" show-icon />
       <business-table :data="review.visibleRows.value" :row-config="{ keyField: 'path' }" stripe empty-text="暂无匹配的映射" :first-row="((review.page.value) - 1) * (review.pageSize.value)">
-        <vxe-column field="label" title="映射" min-width="150" show-overflow />
-        <vxe-column field="path" title="路径" min-width="160" show-overflow />
-        <vxe-column field="target" title="目标" min-width="160" show-overflow />
+        <vxe-column field="label" title="映射" min-width="150" class-name="wrap-table-cell" />
+        <vxe-column field="path" title="路径" min-width="160" class-name="wrap-table-cell" />
+        <vxe-column field="target" title="目标" min-width="160" class-name="wrap-table-cell" />
       </business-table>
       <ListPagination :page="review.page.value" :page-size="review.pageSize.value"
         :total="review.total.value" @change="review.setPage" />

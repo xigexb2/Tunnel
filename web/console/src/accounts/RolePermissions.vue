@@ -210,8 +210,8 @@ onUnmounted(() => lifecycle.abort())
             <a-button :loading="loading" :disabled="saving" @click="controlledChange(() => void load())">刷新</a-button>
           </div>
           <business-table :data="visibleRows" :loading="loading" empty-text="暂无匹配的权限" :first-row="((page) - 1) * (pageSize)">
-            <vxe-column field="page.group" title="分类" min-width="118" show-overflow />
-            <vxe-column field="page.label" title="页面" min-width="130" show-overflow />
+            <vxe-column field="page.group" title="分类" min-width="118" class-name="wrap-table-cell" />
+            <vxe-column field="page.label" title="页面" min-width="130" class-name="wrap-table-cell" />
             <vxe-column title="页面访问" width="105"><template #default="{ row }">
               <Checkbox :aria-label="`访问${row.page.label}`"
                 :checked="draft.has(row.page.key)" :disabled="busy || conflict || !allowed(row.page)"
