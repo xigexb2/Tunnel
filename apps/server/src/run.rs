@@ -10,6 +10,7 @@ use tunnel_session as state;
 
 mod bootstrap;
 pub(crate) use bootstrap::verify_recovery_material;
+mod enrollment;
 mod gateway_ha;
 mod generation;
 mod hooks;
@@ -35,23 +36,20 @@ pub(crate) struct RunArgs {
     bootstrap: bootstrap::BootstrapArgs,
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
-    /// WSS 访问端业务入口
-    #[arg(long, default_value = "0.0.0.0:8989")]
+    /// 访问端 TCP 与 UDP 共用的业务端口
+    #[arg(long, default_value = "0.0.0.0:9653")]
     gateway: SocketAddr,
     /// 设备控制入口
-    #[arg(long, default_value = "0.0.0.0:8990")]
+    #[arg(long, default_value = "0.0.0.0:9651")]
     control: SocketAddr,
     #[command(flatten)]
     hooks: hooks::HookArgs,
     #[command(flatten)]
     device_web: DeviceWebArgs,
-    /// WSS 提供端工作连接入口
-    #[arg(long, default_value = "0.0.0.0:8991")]
+    /// 提供端 TCP 工作中继入口，默认在同号 UDP 端口提供 QUIC
+    #[arg(long, default_value = "0.0.0.0:9652")]
     relay: SocketAddr,
-    /// 可选的独立设备 key 引导入口
-    #[arg(long)]
-    device_key_listen: Option<SocketAddr>,
-    /// 独立 QUIC 工作连接监听地址
+    /// 覆盖 QUIC 工作中继的 UDP 监听地址
     #[arg(long)]
     quic_relay: Option<SocketAddr>,
     /// 独立 KCP 工作连接监听地址
@@ -65,11 +63,11 @@ pub(crate) struct RunArgs {
     ws_tls_relay: Option<SocketAddr>,
     #[command(flatten)]
     relay_tuning: relay_args::ServerTuningArgs,
-    /// 可选的 XTCP UDP 探测入口
+    /// 覆盖 XTCP 探测监听地址，默认与访问者 QUIC 共用 UDP
     #[arg(long)]
     p2p_probe: Option<SocketAddr>,
-    /// 客户端可访问的探测地址，通配监听必须显式指定
-    #[arg(long, requires = "p2p_probe")]
+    /// 覆盖公布给客户端的探测地址，默认使用网关主机名和端口
+    #[arg(long)]
     p2p_advertise: Option<SocketAddr>,
     /// HTTP 域名代理监听地址
     #[arg(long)]
@@ -114,7 +112,7 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     native_max_ports_per_provider: Option<usize>,
     /// 管理台和管理 API 的 HTTP 监听地址
-    #[arg(long, default_value = "0.0.0.0:8443")]
+    #[arg(long, default_value = "0.0.0.0:9650")]
     admin: SocketAddr,
     /// 经受信 HTTPS 入口访问管理台时，为会话设置 Secure 属性
     #[arg(long, env = "TUNNEL_ADMIN_SECURE_COOKIE")]
@@ -129,7 +127,7 @@ pub(crate) struct RunArgs {
     #[arg(long, env = "TUNNEL_ACME_LEGO")]
     acme_lego: Option<PathBuf>,
     /// 使用隔离的 ACME 测试账户和 Let's Encrypt 测试环境。
-    #[arg(long, env = "TUNNEL_ACME_STAGING", requires = "acme_lego")]
+    #[arg(long, env = "TUNNEL_ACME_STAGING", requires_if("true", "acme_lego"))]
     acme_staging: bool,
     #[command(flatten)]
     metrics: metrics::Args,

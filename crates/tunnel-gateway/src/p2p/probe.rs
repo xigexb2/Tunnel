@@ -1,4 +1,4 @@
-//! UDP 探测只接受经 WSS 签发的票据，并用同长度挑战验证回程
+//! UDP 探测要求已认证会话签发的票据，并用同长度挑战验证回程。
 
 use std::{
     collections::HashMap,
@@ -17,6 +17,12 @@ const MAX_REPLIES: u8 = 48;
 
 #[derive(Default)]
 pub(super) struct Probes(Mutex<HashMap<Uuid, PendingProbe>>);
+
+pub(super) enum Received {
+    Unrecognized,
+    Accepted,
+    Challenge([u8; PROBE_LEN]),
+}
 
 struct PendingProbe {
     source: IpAddr,
@@ -111,12 +117,16 @@ impl Probes {
         }
     }
 
-    fn received(&self, packet: &[u8], addr: SocketAddr) -> Option<[u8; PROBE_LEN]> {
-        let (id, nonce) = parse_probe(packet)?;
+    pub(super) fn received(&self, packet: &[u8], addr: SocketAddr) -> Received {
+        let Some((id, nonce)) = parse_probe(packet) else {
+            return Received::Unrecognized;
+        };
         let mut entries = self.entries();
-        let entry = entries.get_mut(&id)?;
+        let Some(entry) = entries.get_mut(&id) else {
+            return Received::Unrecognized;
+        };
         if addr.ip().to_canonical() != entry.source || addr.port() == 0 {
-            return None;
+            return Received::Accepted;
         }
         if nonce.is_nil() {
             // 票据仅挑战第一个来源端口。少量重传可应对 UDP 丢包。
@@ -125,7 +135,7 @@ impl Probes {
                     entry.progress.record(P2pProbeStage::ChallengeUnconfirmed);
                 }
                 entry.replies += 1;
-                return Some(probe_packet(id, entry.challenge));
+                return Received::Challenge(probe_packet(id, entry.challenge));
             }
         } else if entry.challenged == Some(addr)
             && entry.challenge == nonce
@@ -134,7 +144,7 @@ impl Probes {
             entry.progress.record(P2pProbeStage::Confirmed);
             let _ = entry.ready.send(addr);
         }
-        None
+        Received::Accepted
     }
 
     pub(super) async fn serve(&self, socket: UdpSocket) -> std::io::Result<()> {
@@ -147,7 +157,7 @@ impl Probes {
                 Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => continue,
                 Err(error) => return Err(error),
             };
-            if let Some(reply) = self.received(&bytes[..length], peer)
+            if let Received::Challenge(reply) = self.received(&bytes[..length], peer)
                 && let Err(error) = socket.send_to(&reply, peer).await
             {
                 tracing::debug!(%error, "发送探测挑战失败");

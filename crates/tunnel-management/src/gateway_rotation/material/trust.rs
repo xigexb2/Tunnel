@@ -32,7 +32,7 @@ pub(super) struct TrustRotation {
 impl TrustRotation {
     pub(super) fn load(
         current: PathBuf,
-        data: PathBuf,
+        stages: PathBuf,
         host: String,
         issuer: &str,
         roots: &str,
@@ -73,7 +73,7 @@ impl TrustRotation {
             successor,
             signer_rejected,
             same_root_successor,
-            stages: data.join("rotation-stages/pki"),
+            stages,
             host,
             active,
             generation,

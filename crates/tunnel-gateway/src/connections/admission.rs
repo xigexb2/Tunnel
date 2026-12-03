@@ -1,6 +1,6 @@
 //! 设备共端口在认证后按角色独立计数，释放协商槽位。
 
-use super::super::{Role, device_key};
+use super::super::Role;
 use anyhow::{Context, Result};
 use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -11,7 +11,6 @@ const CONNECTION_LIMIT: usize = 1024;
 pub(crate) struct ConnectionLimits {
     handshakes: Arc<Semaphore>,
     shared: Option<Arc<SharedRoles>>,
-    enrollment: Arc<device_key::Limits>,
 }
 
 struct SharedRoles {
@@ -23,14 +22,12 @@ struct SharedRoles {
 pub(crate) struct ConnectionPermit {
     handshake: OwnedSemaphorePermit,
     shared: Option<Arc<SharedRoles>>,
-    enrollment: Arc<device_key::Limits>,
 }
 
 impl ConnectionLimits {
     pub(crate) fn new(role: &Role) -> Self {
         Self {
             handshakes: Arc::new(Semaphore::new(CONNECTION_LIMIT)),
-            enrollment: Arc::new(device_key::Limits::default()),
             shared: matches!(role, Role::SharedWeb(_)).then(|| {
                 Arc::new(SharedRoles {
                     control: Arc::new(Semaphore::new(CONNECTION_LIMIT)),
@@ -46,16 +43,11 @@ impl ConnectionLimits {
         Some(ConnectionPermit {
             handshake,
             shared: self.shared.clone(),
-            enrollment: self.enrollment.clone(),
         })
     }
 }
 
 impl ConnectionPermit {
-    pub(super) fn enrollment(&self) -> &device_key::Limits {
-        &self.enrollment
-    }
-
     pub(super) fn admit(self, path: &str) -> Result<OwnedSemaphorePermit> {
         let Some(roles) = self.shared else {
             return Ok(self.handshake);

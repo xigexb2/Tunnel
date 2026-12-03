@@ -3,6 +3,7 @@
 //! 服务端和客户端共用的有界启动配置读取。
 
 use anyhow::{Context, Result, bail, ensure};
+use clap::{Arg, ArgAction};
 use serde::de::DeserializeOwned;
 use std::{
     fs::File,
@@ -14,6 +15,30 @@ mod yaml_env;
 
 const MAX_BYTES: u64 = 64 * 1024;
 
+/// 为启动参数声明环境变量，保留显式名称并隐藏环境中的参数值。
+pub fn startup_arg(mut arg: Arg, prefix: &str) -> Arg {
+    if arg.get_long().is_none() || matches!(arg.get_action(), ArgAction::Help | ArgAction::Version)
+    {
+        return arg;
+    }
+    if arg.get_env().is_none() {
+        let name = format!("{prefix}{}", arg.get_id().as_str().to_ascii_uppercase());
+        arg = arg.env(name);
+    }
+    if matches!(arg.get_action(), ArgAction::Append) && arg.get_value_delimiter().is_none() {
+        arg = arg.value_delimiter(',');
+    }
+    if matches!(arg.get_action(), ArgAction::SetTrue) {
+        arg = arg
+            .action(ArgAction::Set)
+            .num_args(0..=1)
+            .require_equals(true)
+            .default_missing_value("true")
+            .default_value("false");
+    }
+    arg.hide_env_values(true)
+}
+
 /// 缺省配置只在当前目录存在时读取，显式路径缺失由读取方报错。
 pub fn select(explicit: Option<PathBuf>, default: &str) -> Result<Option<PathBuf>> {
     if explicit.is_some() {
@@ -21,6 +46,14 @@ pub fn select(explicit: Option<PathBuf>, default: &str) -> Result<Option<PathBuf
     }
     let path = PathBuf::from(default);
     Ok(path.try_exists()?.then_some(path))
+}
+
+/// 两种部署共享 app.yml 约定，程序单独安装时也可使用角色文件名。
+pub fn select_startup(explicit: Option<PathBuf>, role_default: &str) -> Result<Option<PathBuf>> {
+    match select(explicit, "app.yml")? {
+        Some(path) => Ok(Some(path)),
+        None => select(None, role_default),
+    }
 }
 
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {

@@ -7,6 +7,7 @@ mod database_maintenance;
 mod device_key_secret;
 mod metrics;
 mod run;
+mod secret_storage;
 mod ssh_gateway;
 mod transfer;
 
@@ -25,7 +26,7 @@ use tunnel_storage::Database;
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 服务端")]
 struct Cli {
-    /// 服务端启动配置文件，默认读取当前目录的 server.yml。
+    /// 服务端启动配置文件，优先读取当前目录的 app.yml，其次读取 server.yml。
     #[arg(long)]
     config: Option<PathBuf>,
     #[command(flatten)]
@@ -247,25 +248,23 @@ struct DatabaseArgs {
     database: Driver,
     #[arg(long, default_value = "data")]
     data: PathBuf,
+    /// MySQL 或 PostgreSQL 的连接字符串。
+    #[arg(long, env = "TUNNEL_DATABASE_URL", hide_env_values = true)]
+    database_url: Option<String>,
 }
 
 impl DatabaseArgs {
-    fn connection_url() -> Result<String> {
-        std::env::var("TUNNEL_DATABASE_URL")
-            .context("请通过 TUNNEL_DATABASE_URL 配置数据库连接字符串")
+    fn connection_url(&self) -> Result<&str> {
+        self.database_url
+            .as_deref()
+            .context("请设置数据库连接字符串")
     }
 
     async fn open(&self) -> Result<Database> {
         match self.database {
             Driver::Sqlite => tunnel_storage_sqlite::open(&self.data).await,
-            Driver::Postgres => {
-                let url = Self::connection_url()?;
-                tunnel_storage_postgres::open(&url).await
-            }
-            Driver::Mysql => {
-                let url = Self::connection_url()?;
-                tunnel_storage_mysql::open(&url).await
-            }
+            Driver::Postgres => tunnel_storage_postgres::open(self.connection_url()?).await,
+            Driver::Mysql => tunnel_storage_mysql::open(self.connection_url()?).await,
         }
     }
 }

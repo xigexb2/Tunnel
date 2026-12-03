@@ -3455,6 +3455,7 @@ dependencies = [
  "tunnel-management",
  "tunnel-notifications",
  "tunnel-pki",
+ "tunnel-protocol",
  "tunnel-session",
  "tunnel-storage",
  "tunnel-storage-mysql",
@@ -4413,6 +4414,7 @@ name = "tunnel-config"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "clap",
  "serde",
  "serde_yaml_ng",
  "toml",

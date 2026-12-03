@@ -21,7 +21,7 @@ const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 #[derive(ClapArgs)]
 pub(super) struct Args {
     /// 本机管理监听地址
-    #[arg(long, default_value = "127.0.0.1:8443")]
+    #[arg(long, default_value = "127.0.0.1:9650")]
     address: SocketAddr,
     /// 项目服务账号凭据文件
     #[arg(long)]

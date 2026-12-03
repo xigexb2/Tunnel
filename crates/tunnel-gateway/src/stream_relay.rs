@@ -6,8 +6,8 @@ use super::{
     device_stream,
     work_mux::{self, AuthorizedWork, WorkSession},
 };
-use anyhow::{Context, Result, ensure};
-use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
+use anyhow::{Context, Result, bail, ensure};
+use std::{future::pending, net::SocketAddr, sync::Arc};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore, watch},
@@ -147,12 +147,11 @@ async fn authenticate(
     permit: OwnedSemaphorePermit,
 ) -> Result<Session> {
     ensure!(*server_expires > pki::now(), "服务端证书已过期");
-    let mut carrier: Box<dyn Io> = Box::new(tcp);
-    if matches!(transport, WorkTransport::WsTls) {
-        let outer =
-            accept_hdr_async_with_config(carrier, outer_handshake, Some(wire::limits())).await?;
-        carrier = Box::new(WsByteStream::new(outer));
-    }
+    let carrier = if matches!(transport, WorkTransport::WsTls) {
+        accept_ws(tcp).await?
+    } else {
+        Box::new(tcp) as Box<dyn Io>
+    };
     let tls = acceptor.accept(carrier).await?;
     let connection = tls.get_ref().1;
     ensure!(
@@ -181,6 +180,27 @@ async fn authenticate(
     .await
 }
 
+/// 先区分 TLS 与外层 WebSocket，TLS 内的 ALPN 再选择中继协议。
+pub(super) async fn accept_carrier(tcp: TcpStream) -> Result<(Box<dyn Io>, bool)> {
+    let mut prefix = [0];
+    ensure!(tcp.peek(&mut prefix).await? != 0, "工作中继连接已关闭");
+    match prefix[0] {
+        0x16 => Ok((Box::new(tcp), false)),
+        b'G' => Ok((accept_ws(tcp).await?, true)),
+        _ => bail!("工作中继入口需要 TLS 或 WebSocket Upgrade"),
+    }
+}
+
+async fn accept_ws(tcp: TcpStream) -> Result<Box<dyn Io>> {
+    let outer = accept_hdr_async_with_config(
+        Box::new(tcp) as Box<dyn Io>,
+        outer_handshake,
+        Some(wire::limits()),
+    )
+    .await?;
+    Ok(Box::new(WsByteStream::new(outer)))
+}
+
 pub(super) async fn serve_shared(
     state: Arc<State>,
     stream: Box<dyn Io>,
@@ -188,11 +208,11 @@ pub(super) async fn serve_shared(
     device_use: DeviceUse,
     server_expires: i64,
     token: &TransportTokenGate,
-    (hooks, source): (&ServerHooks, SocketAddr),
+    (hooks, source, transport): (&ServerHooks, SocketAddr, WorkTransport),
 ) -> Result<()> {
     let (device, expires) = store::authorize(&state.db, &fingerprint).await?;
     let session = timeout(
-        Duration::from_secs(5),
+        state.relay_handshake_timeout,
         authenticate_socket(
             Socket::native(stream),
             device,
@@ -203,13 +223,7 @@ pub(super) async fn serve_shared(
         ),
     )
     .await??;
-    serve_authenticated(
-        state,
-        session,
-        token,
-        (hooks.clone(), source, WorkTransport::WsTls),
-    )
-    .await
+    serve_authenticated(state, session, token, (hooks.clone(), source, transport)).await
 }
 
 async fn authenticate_socket(

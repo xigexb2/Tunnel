@@ -31,6 +31,7 @@ tunnel-management = { path = "../../crates/tunnel-management" }
 tunnel-notifications = { path = "../../crates/tunnel-notifications" }
 tunnel-session = { path = "../../crates/tunnel-session" }
 tunnel-pki = { path = "../../crates/tunnel-pki" }
+tunnel-protocol = { path = "../../crates/tunnel-protocol" }
 tunnel-storage-sqlite = { path = "../../crates/tunnel-storage-sqlite" }
 tunnel-storage = { path = "../../crates/tunnel-storage" }
 tunnel-storage-postgres = { path = "../../crates/tunnel-storage-postgres" }

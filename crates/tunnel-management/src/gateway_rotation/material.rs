@@ -36,7 +36,7 @@ impl MaterialRotation {
     /// 部署凭据从现有受控来源读取，管理台只处理变更意图和代次
     pub fn load(
         trust_input: Option<(&std::path::Path, &str, &str)>,
-        data: PathBuf,
+        trust_stages: PathBuf,
         host: String,
         cipher: Option<Arc<NotificationCipher>>,
         managed: Option<Arc<dyn ManagedMaterialPublisher>>,
@@ -44,7 +44,7 @@ impl MaterialRotation {
     ) -> Result<Arc<Self>> {
         let trust = trust_input
             .map(|(path, issuer, roots)| {
-                TrustRotation::load(path.to_owned(), data, host, issuer, roots)
+                TrustRotation::load(path.to_owned(), trust_stages, host, issuer, roots)
             })
             .transpose()?;
         Ok(Arc::new(Self {

@@ -10,6 +10,7 @@ use tunnel_protocol::{CONTROL, Request, Response};
 use tunnel_transport as wire;
 use uuid::Uuid;
 
+pub use wire::device_key::validate_endpoint as validate_client_key_endpoint;
 pub use wire::{DialConfig, TransportToken, UpstreamProxy};
 
 mod bootstrap;
@@ -22,18 +23,11 @@ pub struct ActiveIdentity {
     pub tls: wire::ClientConnector,
 }
 
-/// 从进程环境或启动配置指定的文件读取登记密钥。
-#[derive(Clone, PartialEq, Eq)]
-pub enum ClientKeySource {
-    Environment(String),
-    File(PathBuf),
-}
-
 #[derive(Clone)]
 pub struct Config {
     pub endpoint: String,
     pub client_key_endpoint: String,
-    pub client_key: ClientKeySource,
+    pub client_key: String,
     pub root: String,
     pub directory: PathBuf,
     pub dial: DialConfig,

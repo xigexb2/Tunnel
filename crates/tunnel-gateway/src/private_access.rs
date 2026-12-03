@@ -1,4 +1,4 @@
-//! 集中校验 WSS 访问与 XTCP 协调使用的映射授权。
+//! 集中校验访问者业务转发与 XTCP 协调使用的映射授权。
 
 use anyhow::Result;
 use std::net::IpAddr;

@@ -23,14 +23,23 @@ enum Value {
 
 pub(super) fn parse() -> Result<Cli> {
     let mut arguments: Vec<_> = env::args_os().collect();
-    let command = Cli::command();
+    let command = Cli::command().mut_args(|arg| {
+        if arg.get_id() == "config" {
+            arg
+        } else {
+            tunnel_config::startup_arg(arg, "TUNNEL_")
+        }
+    });
     let config_arg = command
         .get_arguments()
         .find(|arg| arg.get_id() == "config")
         .context("找不到服务端配置参数")?
         .clone();
     // 给 run 单独加同名参数，避免覆盖 SSH 网关独立的授权配置。
-    let command = command.mut_subcommand("run", |run| run.arg(config_arg));
+    let command = command.mut_subcommand("run", |run| {
+        run.mut_args(|arg| tunnel_config::startup_arg(arg, "TUNNEL_"))
+            .arg(config_arg.env("TUNNEL_SERVER_CONFIG").hide_env_values(true))
+    });
     let probe = match command.clone().try_get_matches_from(&arguments) {
         Ok(matches) => matches,
         Err(error)
@@ -52,10 +61,12 @@ pub(super) fn parse() -> Result<Cli> {
         return Ok(Cli::from_arg_matches(&command.get_matches_from(arguments))?);
     };
     if let Some(run_path) = run.get_one::<PathBuf>("config") {
-        ensure!(path.is_none(), "只能指定一份服务端启动配置");
-        path = Some(run_path.clone());
+        if run.value_source("config") == Some(ValueSource::CommandLine) {
+            ensure!(path.is_none(), "只能指定一份服务端启动配置");
+        }
+        path.get_or_insert_with(|| run_path.clone());
     }
-    if let Some(path) = tunnel_config::select(path, "server.yml")? {
+    if let Some(path) = tunnel_config::select_startup(path, "server.yml")? {
         let path = path
             .canonicalize()
             .with_context(|| format!("找不到服务端配置文件 {}", path.display()))?;

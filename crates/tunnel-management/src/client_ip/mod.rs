@@ -55,6 +55,14 @@ impl TrustedAdminProxies {
         router.layer(middleware::from_fn_with_state(self, identify))
     }
 
+    /// 校验由受信反向代理提供的单个 HTTPS 协议声明。
+    pub fn is_trusted_https(&self, peer: IpAddr, headers: &HeaderMap) -> bool {
+        let mut protocols = headers.get_all("x-forwarded-proto").iter();
+        self.contains(peer.to_canonical())
+            && protocols.next().is_some_and(|value| value == "https")
+            && protocols.next().is_none()
+    }
+
     fn contains(&self, address: IpAddr) -> bool {
         self.0.iter().any(|net| net.contains(&address))
     }

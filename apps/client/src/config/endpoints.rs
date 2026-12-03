@@ -49,15 +49,6 @@ pub fn validate_endpoint(endpoint: &str, relay: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_client_key_endpoint(endpoint: &str) -> Result<()> {
-    let uri = endpoint_uri(endpoint)?;
-    ensure!(
-        uri.scheme_str() == Some("wss") && uri.port_u16() != Some(0),
-        "客户端 key 签发入口需要 wss://主机[:端口]，控制地址使用原生传输时须明确配置签发地址"
-    );
-    Ok(())
-}
-
 fn endpoint_uri(endpoint: &str) -> Result<Uri> {
     let uri: Uri = endpoint.parse().context("入口地址格式无效")?;
     let Some((_, address)) = endpoint.split_once("://") else {

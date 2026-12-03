@@ -3,6 +3,7 @@
 mod candidates;
 mod fallback;
 mod lease;
+mod listener;
 mod managed;
 mod negotiation;
 mod peer;
@@ -10,6 +11,7 @@ mod probe;
 pub(super) mod replay;
 mod signal;
 mod traffic;
+mod udp;
 
 use crate::private_access::{VisitAuthorization, VisitRequest, authorize_visit, grant_deadline};
 use anyhow::{Context, Result, ensure};
@@ -18,13 +20,11 @@ use probe::{ProbePairProgress, Probes};
 use signal::reject;
 use std::{
     collections::HashMap,
-    future::pending,
     net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 use tokio::{
-    net::UdpSocket,
     sync::{Semaphore, oneshot},
     time::Instant,
 };
@@ -37,6 +37,7 @@ const RENEW_AFTER: Duration = Duration::from_secs(8);
 
 pub struct P2pIngress {
     endpoint: Option<SocketAddr>,
+    shared_listen: Option<SocketAddr>,
     probes: Arc<Probes>,
     candidates: candidates::CandidatePolicy,
     authority: Option<Arc<tunnel_pki::Issuer>>,
@@ -115,86 +116,6 @@ impl Drop for Access<'_> {
 impl P2pIngress {
     pub fn enabled(&self) -> bool {
         self.endpoint.is_some()
-    }
-
-    pub async fn bind(
-        listen: Option<SocketAddr>,
-        advertise: Option<SocketAddr>,
-    ) -> Result<(Arc<Self>, Option<UdpSocket>)> {
-        Self::bind_with_authority(listen, advertise, None).await
-    }
-
-    /// 直连叶证书使用当前部署的签发 CA。
-    pub async fn bind_managed(
-        listen: Option<SocketAddr>,
-        advertise: Option<SocketAddr>,
-        issuer: Arc<tunnel_pki::Issuer>,
-    ) -> Result<(Arc<Self>, Option<UdpSocket>)> {
-        Self::bind_with_authority(listen, advertise, listen.is_some().then_some(issuer)).await
-    }
-
-    async fn bind_with_authority(
-        listen: Option<SocketAddr>,
-        advertise: Option<SocketAddr>,
-        authority: Option<Arc<tunnel_pki::Issuer>>,
-    ) -> Result<(Arc<Self>, Option<UdpSocket>)> {
-        ensure!(
-            listen.is_some() || advertise.is_none(),
-            "公布探测地址需要先启用探测监听"
-        );
-        let socket = match listen {
-            Some(listen) => Some(
-                UdpSocket::bind(listen)
-                    .await
-                    .context("绑定 XTCP 探测入口")?,
-            ),
-            None => None,
-        };
-        let endpoint = socket
-            .as_ref()
-            .map(|socket| socket.local_addr())
-            .transpose()?;
-        if let (Some(local), Some(public)) = (endpoint, advertise) {
-            ensure!(
-                local.is_ipv4() == public.is_ipv4(),
-                "探测地址的 IP 族必须与监听一致"
-            );
-        }
-        let endpoint = advertise.or(endpoint);
-        if let Some(endpoint) = endpoint {
-            ensure!(
-                !endpoint.ip().is_unspecified()
-                    && !endpoint.ip().is_multicast()
-                    && endpoint.port() != 0,
-                "XTCP 需公布可访问的 UDP 地址和非零端口"
-            );
-            tracing::info!(address = %endpoint, "XTCP 探测入口已启动");
-        }
-        let candidates = if endpoint.is_some() {
-            candidates::CandidatePolicy::load().await?
-        } else {
-            candidates::CandidatePolicy::default()
-        };
-        Ok((
-            Arc::new(Self {
-                endpoint,
-                probes: Arc::default(),
-                candidates,
-                authority,
-                lease_signer: endpoint.map(|_| lease::Authority::new()).transpose()?,
-                slots: Semaphore::new(MAX_ACCESSES),
-                pending: Mutex::default(),
-                attempts: fallback::Attempts::default(),
-            }),
-            socket,
-        ))
-    }
-
-    pub async fn run(&self, socket: Option<UdpSocket>) -> Result<()> {
-        if let Some(socket) = socket {
-            self.probes.serve(socket).await?;
-        }
-        pending().await
     }
 
     fn pending(&self) -> MutexGuard<'_, HashMap<Uuid, PendingProvider>> {

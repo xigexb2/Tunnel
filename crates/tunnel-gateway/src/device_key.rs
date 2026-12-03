@@ -1,41 +1,60 @@
-//! 客户端 key 签发使用独立 TLS 监听或控制入口的专用 ALPN。
+//! 设备证书申请的准入和签发限额。
 
-use super::Tls;
 use anyhow::{Context, Result, ensure};
 use std::{sync::Arc, time::Duration};
 use tokio::{
-    net::{TcpListener, TcpStream},
-    sync::{OwnedSemaphorePermit, Semaphore, watch},
-    task::JoinSet,
+    sync::{OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
-use tokio_rustls::TlsAcceptor;
-use tokio_tungstenite::{
-    accept_hdr_async_with_config,
-    tungstenite::{
-        handshake::server::{
-            ErrorResponse, Request as UpgradeRequest, Response as UpgradeResponse,
-        },
-        http::{HeaderValue, StatusCode},
-    },
-};
-use tunnel_protocol::{
-    SUBPROTOCOL,
-    device_key::{MAX_CSR_BYTES, PATH, Request, Response, valid_client_key},
-};
+use tunnel_protocol::device_key::{MAX_CSR_BYTES, Request, Response, valid_client_key};
 use tunnel_session::State;
-use tunnel_transport::{self as wire, Io, Socket, TransportTokenGate};
+use tunnel_transport::TransportTokenGate;
 
 const CONNECTIONS: usize = 64;
 const SIGNATURES: usize = 8;
-const MAX_REQUEST_BYTES: usize = 16 * 1024;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const SIGN_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(super) struct Limits {
+/// Web 领证入口复用设备凭据校验和签发限额。
+#[derive(Clone)]
+pub struct DeviceEnrollment {
+    limits: Arc<Limits>,
+    token: TransportTokenGate,
+}
+
+impl DeviceEnrollment {
+    pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
+    pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    pub fn new(token: TransportTokenGate) -> Self {
+        Self {
+            limits: Arc::new(Limits::default()),
+            token,
+        }
+    }
+
+    pub fn acquire(&self) -> Result<OwnedSemaphorePermit> {
+        self.limits
+            .connections
+            .clone()
+            .try_acquire_owned()
+            .context("客户端签发连接已达上限")
+    }
+
+    pub async fn respond(&self, state: &State, request: Request) -> Response {
+        match issue(state, &self.limits.signatures, request).await {
+            Ok(cert) => Response::Issued {
+                chain: cert.chain,
+                expires_at: cert.expires,
+                transport_token: self.token.active_for_device_key(),
+            },
+            Err(_) => Response::Rejected,
+        }
+    }
+}
+
+struct Limits {
     connections: Arc<Semaphore>,
-    pub(super) signatures: Semaphore,
+    signatures: Semaphore,
 }
 
 impl Default for Limits {
@@ -45,89 +64,6 @@ impl Default for Limits {
             signatures: Semaphore::new(SIGNATURES),
         }
     }
-}
-
-impl Limits {
-    pub(super) fn acquire(&self) -> Result<OwnedSemaphorePermit> {
-        self.connections
-            .clone()
-            .try_acquire_owned()
-            .context("客户端签发连接已达上限")
-    }
-}
-
-pub async fn run(
-    listener: TcpListener,
-    state: Arc<State>,
-    tls: watch::Receiver<Tls>,
-    token: TransportTokenGate,
-) -> Result<()> {
-    let limits = Arc::new(Limits::default());
-    let mut tasks = JoinSet::new();
-    loop {
-        tokio::select! {
-            result = listener.accept() => {
-                let (tcp, source) = result?;
-                let Ok(connection) = limits.acquire() else { continue; };
-                let state = state.clone();
-                let token = token.clone();
-                let limits = limits.clone();
-                let config = tls.borrow().clone();
-                tasks.spawn(async move {
-                    let _connection = connection;
-                    if accept(tcp, config, &state, &token, &limits.signatures).await.is_err() {
-                        tracing::debug!(%source, "设备 key 引导连接已结束");
-                    }
-                });
-            }
-            Some(result) = tasks.join_next() => if let Err(error) = result {
-                tracing::error!(%error, "设备 key 引导任务异常退出");
-            },
-        }
-    }
-}
-
-async fn accept(
-    tcp: TcpStream,
-    config: Tls,
-    state: &State,
-    token: &TransportTokenGate,
-    signatures: &Semaphore,
-) -> Result<()> {
-    ensure!(config.expires_at > tunnel_pki::now(), "服务端证书已过期");
-    let stream = timeout(HANDSHAKE_TIMEOUT, async {
-        let tls = TlsAcceptor::from(config.device_key).accept(tcp).await?;
-        Ok::<Box<dyn Io>, anyhow::Error>(Box::new(tls))
-    })
-    .await??;
-    serve(stream, state, token, signatures).await
-}
-
-pub(super) async fn serve(
-    stream: Box<dyn Io>,
-    state: &State,
-    token: &TransportTokenGate,
-    signatures: &Semaphore,
-) -> Result<()> {
-    let limits = wire::limits()
-        .max_frame_size(Some(MAX_REQUEST_BYTES))
-        .max_message_size(Some(MAX_REQUEST_BYTES));
-    let websocket = timeout(
-        HANDSHAKE_TIMEOUT,
-        accept_hdr_async_with_config(stream, upgrade, Some(limits)),
-    )
-    .await??;
-    let mut socket = Socket::websocket(websocket);
-    let request = timeout(REQUEST_TIMEOUT, wire::receive(&mut socket)).await??;
-    let response = match issue(state, signatures, request).await {
-        Ok(cert) => Response::Issued {
-            chain: cert.chain,
-            expires_at: cert.expires,
-            transport_token: token.active_for_device_key(),
-        },
-        Err(_) => Response::Rejected,
-    };
-    wire::send(&mut socket, &response).await
 }
 
 async fn issue(
@@ -151,26 +87,4 @@ async fn issue(
         ),
     )
     .await?
-}
-
-#[expect(clippy::result_large_err)]
-fn upgrade(
-    request: &UpgradeRequest,
-    mut response: UpgradeResponse,
-) -> std::result::Result<UpgradeResponse, ErrorResponse> {
-    let mut protocols = request.headers().get_all("sec-websocket-protocol").iter();
-    if request.uri().path() != PATH
-        || request.uri().query().is_some()
-        || protocols.next().is_none_or(|value| value != SUBPROTOCOL)
-        || protocols.next().is_some()
-    {
-        let mut error = ErrorResponse::new(None);
-        *error.status_mut() = StatusCode::FORBIDDEN;
-        return Err(error);
-    }
-    response.headers_mut().insert(
-        "sec-websocket-protocol",
-        HeaderValue::from_static(SUBPROTOCOL),
-    );
-    Ok(response)
 }

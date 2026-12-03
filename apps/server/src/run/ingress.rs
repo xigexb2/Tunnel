@@ -1,4 +1,4 @@
-//! 启动独立的访问、设备控制、中继和设备 key 引导入口
+//! 启动访问、设备控制和工作中继入口。
 
 use anyhow::{Context, Result, ensure};
 
@@ -9,7 +9,10 @@ use std::{
     ops::RangeInclusive,
     sync::Arc,
 };
-use tokio::{net::TcpListener, sync::watch};
+use tokio::{
+    net::{TcpListener, UdpSocket},
+    sync::watch,
+};
 use tunnel_gateway as gateway;
 use tunnel_session as state;
 use tunnel_transport::TransportTokenGate;
@@ -18,7 +21,6 @@ pub(super) struct IngressListeners {
     visitor: TcpListener,
     control: TcpListener,
     relay: TcpListener,
-    device_key: Option<TcpListener>,
     device_web: Option<(TcpListener, gateway::WebHost)>,
 }
 
@@ -27,34 +29,21 @@ impl IngressListeners {
         visitor: SocketAddr,
         control: SocketAddr,
         relay: SocketAddr,
-        device_key: Option<SocketAddr>,
         shared: DeviceWebArgs,
     ) -> Result<Self> {
         let visitor = TcpListener::bind(visitor).await.context("绑定业务入口")?;
         let control = TcpListener::bind(control).await.context("绑定控制入口")?;
         let relay = TcpListener::bind(relay).await.context("绑定中继入口")?;
-        let device_key = match device_key {
-            Some(address) => Some(
-                TcpListener::bind(address)
-                    .await
-                    .context("绑定设备 key 入口")?,
-            ),
-            None => None,
-        };
         let device_web = shared.bind().await?;
         Ok(Self {
             visitor,
             control,
             relay,
-            device_key,
             device_web,
         })
     }
 
     pub(super) fn report(&self, admin: SocketAddr) -> Result<()> {
-        if let Some(device_key) = &self.device_key {
-            tracing::info!(device_key = %device_key.local_addr()?, "设备 key 入口已启动");
-        }
         tracing::info!(
             gateway = %self.visitor.local_addr()?,
             control = %self.control.local_addr()?,
@@ -74,15 +63,6 @@ impl IngressListeners {
         hooks: gateway::ServerHooks,
     ) -> Result<()> {
         use gateway::Role;
-        let device_key = async {
-            match self.device_key {
-                Some(listener) => {
-                    gateway::run_device_key(listener, state.clone(), tls.clone(), token.clone())
-                        .await
-                }
-                None => std::future::pending().await,
-            }
-        };
         let shared = async {
             match self.device_web {
                 Some((listener, host)) => {
@@ -101,7 +81,6 @@ impl IngressListeners {
             }
         };
         tokio::try_join!(
-            device_key,
             shared,
             gateway::run_with_hooks(
                 self.control,
@@ -135,7 +114,7 @@ impl IngressListeners {
     }
 }
 
-pub(super) fn dedicated_ports(endpoints: &[(&str, Option<SocketAddr>)]) -> Result<Vec<u16>> {
+fn dedicated_ports(endpoints: &[(&str, Option<SocketAddr>)]) -> Result<Vec<u16>> {
     let mut reserved = std::collections::BTreeMap::new();
     for (name, address) in endpoints
         .iter()
@@ -149,26 +128,52 @@ pub(super) fn dedicated_ports(endpoints: &[(&str, Option<SocketAddr>)]) -> Resul
     Ok(reserved.into_keys().collect())
 }
 
-pub(super) fn reserve_http3_port(
-    ports: &mut Vec<u16>,
-    http3: Option<SocketAddr>,
-    udp: [Option<SocketAddr>; 3],
-) -> Result<()> {
-    let Some(http3) = http3 else {
-        return Ok(());
-    };
-    let port = http3.port();
-    ensure!(port != 0, "HTTP/3 入口必须配置固定的非零端口");
-    ensure!(
-        udp.into_iter()
-            .flatten()
-            .all(|address| address.port() != port),
-        "HTTP/3 入口端口与其他专用 UDP 入口冲突"
-    );
-    if let Err(index) = ports.binary_search(&port) {
-        ports.insert(index, port);
+pub(super) fn reserved_ports(
+    tcp: &[(&str, Option<SocketAddr>)],
+    udp: &[(&str, Option<SocketAddr>)],
+) -> Result<Vec<u16>> {
+    let mut ports = dedicated_ports(tcp)?;
+    ports.extend(dedicated_ports(udp)?);
+    ports.sort_unstable();
+    ports.dedup();
+    Ok(ports)
+}
+
+pub(super) async fn bind_probe(
+    listener: SocketAddr,
+    dedicated: Option<SocketAddr>,
+    advertise: Option<SocketAddr>,
+    host: &str,
+    issuer: Arc<tunnel_pki::Issuer>,
+) -> Result<(Arc<gateway::P2pIngress>, Option<UdpSocket>)> {
+    if dedicated.is_some() {
+        return gateway::P2pIngress::bind_managed(dedicated, advertise, issuer).await;
     }
-    Ok(())
+    let advertise = match advertise {
+        Some(address) => Some(address),
+        None => tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::net::lookup_host((host.trim_matches(['[', ']']), listener.port())),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|mut addresses| {
+            addresses.find(|address| {
+                address.is_ipv4() == listener.is_ipv4()
+                    && !address.ip().is_unspecified()
+                    && !address.ip().is_multicast()
+            })
+        }),
+    };
+    if let Some(address) = advertise {
+        return Ok((
+            gateway::P2pIngress::shared_managed(listener, Some(address), issuer).await?,
+            None,
+        ));
+    }
+    tracing::warn!("无法确定 XTCP 公布地址，请设置 p2p_advertise");
+    gateway::P2pIngress::bind_managed(None, None, issuer).await
 }
 
 pub(super) fn native_ingress(

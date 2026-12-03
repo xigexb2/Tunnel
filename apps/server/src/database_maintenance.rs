@@ -33,7 +33,7 @@ struct Location {
 
 impl Location {
     async fn resolve(args: DatabaseArgs, writable: bool) -> Result<Self> {
-        let location = match args.database {
+        let location = match &args.database {
             Driver::Sqlite => {
                 let (url, dir) = if writable {
                     tunnel_storage_sqlite::recovery_location(&args.data).await?
@@ -52,10 +52,10 @@ impl Location {
                     Driver::Mysql => (Backend::Mysql, "mysql://"),
                     Driver::Sqlite => unreachable!("SQLite 目录已单独处理"),
                 };
-                let url = DatabaseArgs::connection_url()?;
+                let url = args.connection_url()?;
                 ensure!(url.starts_with(scheme), "数据库连接字符串协议不匹配");
                 Self {
-                    url,
+                    url: url.to_owned(),
                     backend,
                     sqlite_dir: None,
                 }

@@ -2,7 +2,7 @@
 
 use super::{Cli, Command};
 use anyhow::{Context, Result, ensure};
-use clap::{ArgMatches, parser::ValueSource};
+use clap::{ArgMatches, CommandFactory, parser::ValueSource};
 use serde::{Deserialize, Deserializer};
 use std::{
     collections::HashSet,
@@ -44,9 +44,7 @@ settings! {
     identity: PathBuf,
     log_level: String,
     log_dir: PathBuf,
-    #[serde(alias = "device_key_file")]
-    client_key_file: PathBuf,
-    #[serde(alias = "device_key_endpoint")]
+    client_key: String,
     client_key_endpoint: String,
     source_ip: IpAddr,
     dns_server: SocketAddr,
@@ -67,6 +65,14 @@ settings! {
     relay_quic_keepalive_secs: u16,
     relay_kcp_mtu: u16,
     relay_kcp_idle_timeout_secs: u16,
+}
+
+pub(super) fn command() -> clap::Command {
+    let startup_arg = |arg| tunnel_config::startup_arg(arg, "TUNNEL_CLIENT_");
+    Cli::command()
+        .mut_args(|arg| startup_arg(arg).global(true))
+        .mut_subcommand("run", |run| run.mut_args(startup_arg))
+        .mut_subcommand("verify", |verify| verify.mut_args(startup_arg))
 }
 
 // 出现的键必须声明具体值，避免 null 被当作省略值绕过跨文件重复检查
@@ -110,7 +116,6 @@ fn read(
     for value in [
         &mut settings.root,
         &mut settings.identity,
-        &mut settings.client_key_file,
         &mut settings.upstream_proxy_file,
         &mut settings.log_dir,
     ]
@@ -155,7 +160,7 @@ impl Settings {
             .map_err(anyhow::Error::msg)?;
         option!(cli.root, matches, root);
         option!(cli.identity, matches, identity);
-        option!(cli.client_key_file, matches, client_key_file);
+        option!(cli.client_key, matches, client_key);
         option!(cli.client_key_endpoint, matches, client_key_endpoint);
         option!(cli.source_ip, matches, source_ip);
         option!(cli.dns_server, matches, dns_server);

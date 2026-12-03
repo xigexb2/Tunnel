@@ -14,6 +14,7 @@ mod handshake;
 mod native;
 mod profile;
 use handshake::upgrade_with_capabilities;
+mod native_visitor;
 mod visitor_carrier;
 
 /// 入口地址不接受用户信息和查询参数
@@ -209,6 +210,14 @@ async fn connect_with_capabilities(
         )
         .await?;
         return Ok((socket, false));
+    }
+    if !matches!(path, CONTROL | tunnel_protocol::RELAY)
+        && matches!(
+            endpoint.split_once("://"),
+            Some(("tls" | "tcp" | "quic", _))
+        )
+    {
+        return native_visitor::connect(endpoint, path, tls, caps).await;
     }
     if let Some(address) = endpoint.strip_prefix("ws://") {
         let uri: Uri = format!("wss://{address}{path}").parse()?;

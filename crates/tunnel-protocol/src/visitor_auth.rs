@@ -1,0 +1,30 @@
+//! TCP/TLS 和 QUIC 访问者入口的传输认证与能力协商。
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const TLS_ALPN: &[u8] = b"xigexb-visitor/native/1";
+
+/// 访问端在双向 TLS 完成后声明映射路径和所需能力。
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hello {
+    pub generation: u8,
+    pub path: String,
+    pub authorization: String,
+    pub oidc_access: Option<String>,
+    pub udp_session: bool,
+    pub p2p_traffic: bool,
+    pub p2p_prewarm: bool,
+    pub p2p_attempt: Option<Uuid>,
+    pub p2p_backoff: Option<String>,
+}
+
+/// 网关确认传输认证和 XTCP 能力。
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ready {
+    pub generation: u8,
+    pub p2p_traffic: bool,
+    pub p2p_prewarm: bool,
+}

@@ -108,11 +108,13 @@ function open(row?: VisitorAccess) {
 }
 
 function validateGatewayEndpoint(endpoint: string) {
-  const match = /^(wss|ws|https(?:\+h1)?|http(?:\+h[12])?):\/\/([^/\s?#@\\]+)$/.exec(endpoint)
+  const match = /^(tls|tcp|quic|wss|ws|https(?:\+h1)?|http(?:\+h[12])?):\/\/([^/\s?#@\\]+)$/.exec(endpoint)
   if (!match) throw new Error('网关业务入口须填写受支持的协议、主机和端口，映射路径由平台下发')
   const [, protocol, authority] = match
-  const port = /:(\d+)$/.exec(authority)?.[1]
-  if (protocol === 'ws' && !port) throw new Error('WS 内层 TLS 入口须填写端口')
+  const address = /^(?:\[[^\]]+\]|[^:[\]]+)(?::(\d+))?$/.exec(authority)
+  if (!address) throw new Error('请填写合法的网关主机和端口')
+  const port = address[1]
+  if (['tls', 'tcp', 'quic', 'ws'].includes(protocol) && !port) throw new Error('该协议须填写端口，例如 9653')
   if (port && (Number(port) < 1 || Number(port) > 65535)) throw new Error('网关端口须在 1 至 65535 之间')
 }
 
@@ -228,9 +230,9 @@ onBeforeUnmount(() => request.abort())
           <a-input id="visitor-listen" v-model:value="listenInput" placeholder="127.0.0.1:18080" />
         </a-form-item>
         <a-form-item label="网关业务入口" name="gateway_endpoint" html-for="visitor-gateway">
-          <a-input id="visitor-gateway" v-model:value="gatewayInput" placeholder="wss://gateway.example.com:8989" :maxlength="240" />
+          <a-input id="visitor-gateway" v-model:value="gatewayInput" placeholder="wss://gateway.example.com:9653" :maxlength="240" />
           <template #extra>
-            <span>WSS 使用 wss://，WS 内层 TLS 使用 ws://。HTTP/2 使用 https:// 或 http+h2://，HTTP/1.1 使用 https+h1:// 或 http+h1://。</span>
+            <span>业务入口默认端口为 9653。WSS 使用 wss://，TCP/TLS 使用 tls://，QUIC 使用 quic://。通过反向代理接入时可使用 ws:// 或 HTTP 双流。</span>
           </template>
         </a-form-item>
         <a-form-item label="允许访问" name="enabled" html-for="visitor-enabled"><Switch id="visitor-enabled" v-model:checked="enabledInput" /></a-form-item>

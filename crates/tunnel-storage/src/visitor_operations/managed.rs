@@ -90,7 +90,7 @@ pub(crate) fn valid_endpoint(raw: &str) -> bool {
         && raw.parse::<Uri>().is_ok_and(|uri| {
             let valid_transport = match uri.scheme_str() {
                 Some("wss" | "https" | "https+h1" | "http" | "http+h1" | "http+h2") => true,
-                Some("ws") => uri.port_u16().is_some(),
+                Some("ws" | "tls" | "tcp" | "quic") => uri.port_u16().is_some(),
                 _ => false,
             };
             valid_transport

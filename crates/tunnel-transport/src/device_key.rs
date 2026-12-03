@@ -1,20 +1,18 @@
-//! 使用独立的服务端认证 TLS 会话签发设备证书。
+//! 通过验证服务端证书的 HTTPS 连接申请设备身份。
 
-use crate::{DialConfig, Socket, dialer::Dialer, limits, receive, send, tune_tcp};
+use crate::{DialConfig, dialer::Dialer, tune_tcp};
 use anyhow::{Context, Result, ensure};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::http::uri::Authority;
+use hyper::{Request as HttpRequest, body::Bytes, header};
+use hyper_util::rt::TokioIo;
+use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
 use std::{sync::Arc, time::Duration};
-use tokio::time::timeout;
+use tokio::{task::JoinSet, time::timeout};
 use tokio_rustls::TlsConnector;
-use tokio_tungstenite::{
-    client_async_with_config,
-    tungstenite::{
-        client::IntoClientRequest,
-        http::{HeaderValue, Uri},
-    },
-};
 use tunnel_protocol::{
-    IO_TIMEOUT_SECS, SUBPROTOCOL,
-    device_key::{PATH, Request, Response, TLS_ALPN},
+    IO_TIMEOUT_SECS, MAX_FRAME,
+    device_key::{PATH, Request, Response},
 };
 
 pub async fn issue(
@@ -23,63 +21,84 @@ pub async fn issue(
     dial: &DialConfig,
     request: &Request,
 ) -> Result<Response> {
-    let uri: Uri = format!("{endpoint}{PATH}").parse()?;
-    ensure!(
-        uri.scheme_str() == Some("wss")
-            && uri.path() == PATH
-            && uri.query().is_none()
-            && uri
-                .authority()
-                .is_some_and(|value| !value.as_str().contains('@')),
-        "设备 key 签发入口需要 wss://主机[:端口]"
-    );
-    let host = uri
-        .host()
-        .context("设备 key 签发入口缺少主机")?
-        .trim_matches(['[', ']']);
-    let name = rustls::pki_types::ServerName::try_from(host.to_owned())?;
-    let port = uri.port_u16().unwrap_or(443);
-    let dialer = Dialer::new(dial)?;
-    let mut config = tunnel_pki::client_tls(root, None)?;
-    config.alpn_protocols.push(TLS_ALPN.to_vec());
-    let tls = TlsConnector::from(Arc::new(config));
-    let mut handshake = uri.to_string().into_client_request()?;
-    handshake.headers_mut().insert(
-        "sec-websocket-protocol",
-        HeaderValue::from_static(SUBPROTOCOL),
-    );
-    timeout(Duration::from_secs(IO_TIMEOUT_SECS), async {
-        let tcp = dialer
-            .connect_tcp(host, port)
-            .await
-            .context("连接设备 key 签发入口")?;
-        tune_tcp(&tcp);
-        let secured = tls
-            .connect(name, tcp)
-            .await
-            .context("验证设备 key 签发入口 TLS")?;
-        let (websocket, upgrade) = client_async_with_config(
-            handshake,
-            Box::new(secured) as Box<dyn crate::Io>,
-            Some(limits()),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("设备 key 签发入口 WebSocket 握手失败"))?;
-        ensure!(
-            upgrade
-                .headers()
-                .get("sec-websocket-protocol")
-                .is_some_and(|value| value == SUBPROTOCOL),
-            "设备 key 签发入口未确认协议"
-        );
-        let mut socket = Socket::websocket(websocket);
-        send(&mut socket, request)
-            .await
-            .map_err(|_| anyhow::anyhow!("无法提交设备签发申请"))?;
-        receive(&mut socket)
-            .await
-            .map_err(|_| anyhow::anyhow!("无法读取设备签发结果"))
-    })
+    let authority = endpoint_authority(endpoint)?;
+    timeout(
+        Duration::from_secs(IO_TIMEOUT_SECS),
+        issue_web(&authority, root, dial, request),
+    )
     .await
-    .context("设备 key 签发超时")?
+    .context("HTTPS 设备签发超时")?
+}
+
+/// 校验客户端配置后，签发连接沿用相同的 HTTPS 地址规则。
+pub fn validate_endpoint(endpoint: &str) -> Result<()> {
+    endpoint_authority(endpoint).map(drop)
+}
+
+fn endpoint_authority(endpoint: &str) -> Result<Authority> {
+    let invalid = "设备签发地址需要 https://主机[:端口]";
+    let address = endpoint.strip_prefix("https://").context(invalid)?;
+    let authority: Authority = address.parse().context(invalid)?;
+    ensure!(
+        !address.contains(['/', '?', '#', '@'])
+            && !authority.host().is_empty()
+            && (authority.as_str() == authority.host()
+                || authority.port_u16().is_some_and(|port| port != 0)),
+        "{invalid}"
+    );
+    Ok(authority)
+}
+
+async fn issue_web(
+    authority: &Authority,
+    root: &str,
+    dial: &DialConfig,
+    request: &Request,
+) -> Result<Response> {
+    let host = authority.host().trim_matches(['[', ']']);
+    let name = ServerName::try_from(host.to_owned())?;
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    for certificate in tunnel_pki::certificates(root)? {
+        roots.add(certificate)?;
+    }
+    let mut config = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols.push(b"http/1.1".to_vec());
+    config.resumption = rustls::client::Resumption::disabled();
+    let dialer = Dialer::new(dial)?;
+    let socket = dialer
+        .connect_tcp(host, authority.port_u16().unwrap_or(443))
+        .await
+        .context("连接 HTTPS 设备签发入口")?;
+    tune_tcp(&socket);
+    let tls = TlsConnector::from(Arc::new(config))
+        .connect(name, socket)
+        .await
+        .context("验证 HTTPS 设备签发入口证书")?;
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
+    let mut driver = JoinSet::new();
+    driver.spawn(connection);
+    let request = HttpRequest::post(PATH)
+        .header(header::HOST, authority.as_str())
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .header(header::CONNECTION, "close")
+        .body(Full::new(Bytes::from(serde_json::to_vec(request)?)))?;
+    let response = sender
+        .send_request(request)
+        .await
+        .context("提交 HTTPS 设备签发申请")?;
+    ensure!(
+        response.status() == hyper::StatusCode::OK,
+        "HTTPS 设备签发入口返回 HTTP {}",
+        response.status()
+    );
+    let body = Limited::new(response.into_body(), MAX_FRAME)
+        .collect()
+        .await
+        .map_err(|_| anyhow::anyhow!("HTTPS 设备签发响应超限或不完整"))?
+        .to_bytes();
+    serde_json::from_slice(&body).map_err(|_| anyhow::anyhow!("HTTPS 设备签发响应格式无效"))
 }

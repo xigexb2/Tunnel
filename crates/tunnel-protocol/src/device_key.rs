@@ -1,8 +1,7 @@
-//! 设备凭设备 key 在专用加密入口取得运行身份。
+//! 设备通过 Web HTTPS 入口使用客户端密钥取得运行身份。
 
 use serde::{Deserialize, Serialize};
 
-pub const TLS_ALPN: &[u8] = b"xigexb-client-enrollment/1";
 pub const PATH: &str = "/_xigexb/device-key";
 pub const CLIENT_KEY_BYTES: usize = 32;
 pub const CLIENT_KEY_LENGTH: usize = CLIENT_KEY_BYTES * 2;

@@ -26,15 +26,14 @@ pub(super) fn initial_hash(path: Option<PathBuf>) -> Result<Zeroizing<String>> {
             tunnel_management::hash(password)?
         }
         None => {
-            let password =
-                Zeroizing::new(
-                    env::var("TUNNEL_ADMIN_PASSWORD").map_err(|error| match error {
-                        env::VarError::NotPresent => {
-                            anyhow!("首次启动需要 --admin-password-file 或 TUNNEL_ADMIN_PASSWORD")
-                        }
-                        env::VarError::NotUnicode(_) => anyhow!("初始管理员密码必须使用 UTF-8"),
-                    })?,
-                );
+            let password = Zeroizing::new(env::var("TUNNEL_INIT_ADMIN_PASSWORD").map_err(
+                |error| match error {
+                    env::VarError::NotPresent => {
+                        anyhow!("首次启动需要 --admin-password-file 或 TUNNEL_INIT_ADMIN_PASSWORD")
+                    }
+                    env::VarError::NotUnicode(_) => anyhow!("初始管理员密码必须使用 UTF-8"),
+                },
+            )?);
             tunnel_management::hash(&password)?
         }
     };

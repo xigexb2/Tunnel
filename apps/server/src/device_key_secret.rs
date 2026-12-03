@@ -1,5 +1,6 @@
 //! 设备 key 由与传输口令独立的部署密钥加密。
 
+use crate::secret_storage::{default_path, exists, sync_directory};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File, OpenOptions},
@@ -18,9 +19,13 @@ pub(crate) async fn load(
     create: bool,
 ) -> Result<DeviceKeyCipher> {
     let generated = configured.is_none() && create;
-    let path = configured.unwrap_or_else(|| data.join(FILENAME));
+    let data = data.to_owned();
     tokio::task::spawn_blocking(move || {
-        if generated && !path.try_exists()? {
+        let path = match configured {
+            Some(path) => path,
+            None => default_path(&data, FILENAME, create)?,
+        };
+        if generated && !exists(&path)? {
             initialize(&path)?;
         }
         read(&path).with_context(|| format!("读取设备 key 加密文件 {}", path.display()))
@@ -30,7 +35,6 @@ pub(crate) async fn load(
 
 fn initialize(path: &Path) -> Result<()> {
     let directory = path.parent().context("设备 key 加密文件缺少父目录")?;
-    fs::create_dir_all(directory).context("创建设备 key 数据目录")?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -40,7 +44,7 @@ fn initialize(path: &Path) -> Result<()> {
     }
     let lock = options.open(directory.join(".device-key.secret.lock"))?;
     lock.try_lock().context("设备 key 加密文件正在初始化")?;
-    if path.try_exists()? {
+    if exists(path)? {
         return Ok(());
     }
     let pending = directory.join(".device-key.secret.pending");
@@ -52,9 +56,7 @@ fn initialize(path: &Path) -> Result<()> {
     let secret = Zeroizing::new(tunnel_pki::random_secret());
     tunnel_pki::write_new(&pending, secret.as_bytes())?;
     fs::rename(pending, path).context("发布设备 key 加密文件")?;
-    #[cfg(unix)]
-    File::open(directory)?.sync_all()?;
-    Ok(())
+    sync_directory(directory)
 }
 
 fn read(path: &Path) -> Result<DeviceKeyCipher> {

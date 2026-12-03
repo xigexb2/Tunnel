@@ -16,10 +16,6 @@ pub(in crate::run) struct DeviceWebArgs {
 }
 
 impl DeviceWebArgs {
-    pub(in crate::run) fn address(&self) -> Option<SocketAddr> {
-        self.device_web
-    }
-
     pub(in crate::run) fn reserved_endpoints(&self) -> [(&'static str, Option<SocketAddr>); 1] {
         [("设备 Web 共端口", self.device_web)]
     }

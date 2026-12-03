@@ -4,9 +4,8 @@ use tunnel_client_runtime as forward;
 use tunnel_device_identity as identity;
 
 use anyhow::{Context, Result, ensure};
-use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{ArgMatches, FromArgMatches, Parser, Subcommand};
 use std::{
-    env::{self, VarError},
     io::{self, Write},
     net::{IpAddr, SocketAddr},
     path::PathBuf,
@@ -25,7 +24,7 @@ mod relay_args;
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 客户端")]
 struct Cli {
-    /// 客户端启动配置文件，默认读取当前目录的 client.yml。
+    /// 客户端启动配置文件，优先读取当前目录的 app.yml，其次读取 client.yml。
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     #[command(flatten)]
@@ -40,15 +39,11 @@ struct Cli {
     root: Option<PathBuf>,
     #[arg(long)]
     identity: Option<PathBuf>,
-    /// 客户端密钥文件，使用 TUNNEL_CLIENT_KEY 时优先读取环境变量
-    #[arg(long, alias = "device-key-file")]
-    client_key_file: Option<PathBuf>,
-    /// 独立的客户端 key 签发地址，默认使用 WSS 控制地址
-    #[arg(
-        long,
-        alias = "device-key-endpoint",
-        env = "TUNNEL_CLIENT_KEY_ENDPOINT"
-    )]
+    /// 申请设备证书和更新传输口令使用的客户端密钥。
+    #[arg(long, env = "TUNNEL_CLIENT_KEY")]
+    client_key: Option<String>,
+    /// Nginx 对外提供的 HTTPS 设备证书签发地址。
+    #[arg(long, env = "TUNNEL_CLIENT_KEY_ENDPOINT")]
     client_key_endpoint: Option<String>,
     /// 为出站服务器连接绑定指定的本地源 IP
     #[arg(long)]
@@ -89,7 +84,11 @@ struct RelayConfig {
     #[arg(long, env = "TUNNEL_CLIENT_RELAY_ENDPOINT")]
     relay_endpoint: Option<String>,
     /// 额外工作中继地址，可按协议重复提供
-    #[arg(long = "relay-alternate-endpoint")]
+    #[arg(
+        long = "relay-alternate-endpoint",
+        env = "TUNNEL_CLIENT_RELAY_ENDPOINTS",
+        value_delimiter = ','
+    )]
     relay_endpoints: Vec<String>,
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=i64::from(forward::MAX_RELAY_POOL_SIZE)))]
     relay_pool_size: u8,
@@ -137,7 +136,7 @@ impl RelayConfig {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let matches = Cli::command().get_matches();
+    let matches = config::command().get_matches();
     let cli = resolve_cli(&matches)?;
     if let Some(operation) = cli.command.local_operation() {
         let client = ClientOperations::new(cli.identity_directory());
@@ -161,7 +160,7 @@ fn resolve_cli(matches: &ArgMatches) -> Result<Cli> {
     if cli.command.local_operation().is_some() && cli.identity.is_some() && cli.config.is_none() {
         return Ok(cli);
     }
-    if let Some(file) = tunnel_config::select(cli.config.take(), "client.yml")? {
+    if let Some(file) = tunnel_config::select_startup(cli.config.take(), "client.yml")? {
         config::load(&file)?.apply(&mut cli, matches)?;
         if cli.identity.is_none() {
             let file = file.canonicalize().context("定位客户端启动配置文件")?;
@@ -193,18 +192,13 @@ impl Cli {
         let (Some(endpoint), Some(root)) = (&self.endpoint, &self.root) else {
             anyhow::bail!("请设置服务端地址和根 CA 证书");
         };
-        let client_key = match env::var("TUNNEL_CLIENT_KEY") {
-            Ok(value) => identity::ClientKeySource::Environment(value),
-            Err(VarError::NotPresent) => identity::ClientKeySource::File(
-                self.client_key_file
-                    .clone()
-                    .context("请设置 TUNNEL_CLIENT_KEY 或客户端密钥文件")?,
-            ),
-            Err(VarError::NotUnicode(_)) => anyhow::bail!("TUNNEL_CLIENT_KEY 须使用 UTF-8"),
-        };
+        let client_key = self.client_key.clone().context("请设置客户端密钥")?;
         endpoints::validate_endpoint(endpoint, false)?;
-        let client_key_endpoint = self.client_key_endpoint.as_ref().unwrap_or(endpoint);
-        endpoints::validate_client_key_endpoint(client_key_endpoint)?;
+        let client_key_endpoint = self
+            .client_key_endpoint
+            .as_ref()
+            .context("请在 TUNNEL_CLIENT_KEY_ENDPOINT 或配置文件中设置 HTTPS 设备签发地址")?;
+        identity::validate_client_key_endpoint(client_key_endpoint)?;
         Ok(identity::Config {
             endpoint: endpoint.clone(),
             client_key_endpoint: client_key_endpoint.clone(),

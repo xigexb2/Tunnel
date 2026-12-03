@@ -1,5 +1,6 @@
 //! 核对数据库与安全材料，完成管理员初始化后再启用监听
 
+use crate::secret_storage;
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use std::{
@@ -16,6 +17,12 @@ mod password;
 use directory::{ManagedDirectory, Publisher};
 
 const EXTERNAL_INSTALLATION: &str = "external";
+const ROOT_CA_DIRECTORY: &str = "cert";
+
+struct RootCaFiles {
+    pem: PathBuf,
+    key: PathBuf,
+}
 
 /// 使用恢复点登记的信息检查托管材料，不执行首次部署或选择新代次。
 pub(crate) async fn verify_recovery_material(
@@ -24,8 +31,9 @@ pub(crate) async fn verify_recovery_material(
     database_nonce: String,
     digest: String,
 ) -> Result<()> {
-    let path = data.join("managed");
+    let data = data.to_owned();
     let materials = tokio::task::spawn_blocking(move || {
+        let path = secret_storage::default_path(&data, "managed", false)?;
         directory::verify_recovery(&path, &installation_id, &database_nonce, &digest)
     })
     .await??;
@@ -44,18 +52,26 @@ pub(super) struct BootstrapArgs {
     #[arg(
         long,
         env = "TUNNEL_MANAGED_PKI_SEED",
-        conflicts_with_all = ["pki", "managed_root_ca"],
-        value_name = "DIR"
-    )]
-    managed_pki_seed: Option<PathBuf>,
-    /// 首次托管安装使用的部署根目录，包含 root.pem 和受保护的 root.key
-    #[arg(
-        long,
-        env = "TUNNEL_MANAGED_ROOT_CA",
         conflicts_with = "pki",
         value_name = "DIR"
     )]
-    managed_root_ca: Option<PathBuf>,
+    managed_pki_seed: Option<PathBuf>,
+    /// 首次托管安装使用的根证书文件，默认读取 cert/root.pem
+    #[arg(
+        long,
+        env = "ROOT_CA_PEM_PATH",
+        conflicts_with_all = ["pki", "managed_pki_seed"],
+        value_name = "FILE"
+    )]
+    root_ca_pem_path: Option<PathBuf>,
+    /// 首次托管安装使用的根私钥文件，默认读取 cert/root.key
+    #[arg(
+        long,
+        env = "ROOT_CA_KEY_PATH",
+        conflicts_with_all = ["pki", "managed_pki_seed"],
+        value_name = "FILE"
+    )]
+    root_ca_key_path: Option<PathBuf>,
     /// 外部隧道入口口令文件
     #[arg(long, requires = "pki", conflicts_with = "transport_token_ring_file")]
     transport_token_file: Option<PathBuf>,
@@ -65,7 +81,7 @@ pub(super) struct BootstrapArgs {
     /// 首次启动的管理员密码文件，已有管理员时忽略
     #[arg(long, env = "TUNNEL_ADMIN_PASSWORD_FILE", value_name = "FILE")]
     admin_password_file: Option<PathBuf>,
-    /// 设备 key 加密文件。默认在数据目录中创建并持久保存
+    /// 设备 key 加密文件，默认在数据目录的 secrets 子目录中持久保存
     #[arg(long, env = "TUNNEL_DEVICE_KEY_SECRET_FILE", value_name = "FILE")]
     device_key_secret_file: Option<PathBuf>,
 }
@@ -103,7 +119,7 @@ impl BootstrapArgs {
             crate::device_key_secret::load(
                 data,
                 self.device_key_secret_file,
-                !database.has_client_keys().await?,
+                registered.is_none() && !database.has_client_keys().await?,
             )
             .await?,
         );
@@ -144,10 +160,19 @@ impl BootstrapArgs {
                 registered.is_some() || !database.has_external_security_state().await?,
                 "已有设备或通知渠道需要保留原安全材料，请提供原 PKI 和通信口令"
             );
-            let path = data.join("managed");
+            let data = data.to_owned();
             let seed_path = self.managed_pki_seed;
-            let root_path = self.managed_root_ca;
+            let root_directory = Path::new(ROOT_CA_DIRECTORY);
+            let root = RootCaFiles {
+                pem: self
+                    .root_ca_pem_path
+                    .unwrap_or_else(|| root_directory.join("root.pem")),
+                key: self
+                    .root_ca_key_path
+                    .unwrap_or_else(|| root_directory.join("root.key")),
+            };
             let (directory, seed) = tokio::task::spawn_blocking(move || {
+                let path = secret_storage::default_path(&data, "managed", registered.is_none())?;
                 let expected = registered
                     .as_ref()
                     .map(|binding| binding.installation_id.as_str());
@@ -157,7 +182,7 @@ impl BootstrapArgs {
                         .as_ref()
                         .and_then(|binding| binding.material_digest.as_deref()),
                     seed_path.as_deref(),
-                    root_path.as_deref(),
+                    &root,
                 )?;
                 Ok::<_, anyhow::Error>((directory, seed))
             })

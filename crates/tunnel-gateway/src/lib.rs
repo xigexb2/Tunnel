@@ -31,9 +31,9 @@ mod visitors;
 mod work;
 mod work_mux;
 
-pub use connections::WebHost;
+pub use connections::{QuicVisitor, WebHost};
 pub use datagram_relay::RelayListeners;
-pub use device_key::run as run_device_key;
+pub use device_key::DeviceEnrollment;
 pub use native::{NativeConfig, NativeIngress, NativeMetrics, PortChange, PortError};
 pub use p2p::P2pIngress;
 pub use proxy_ingress::TrustedProxyPeers;
@@ -69,19 +69,16 @@ impl Role {
 
 #[derive(Clone)]
 pub struct Tls {
-    device_key: Arc<ServerConfig>,
     authenticated: Arc<ServerConfig>,
     control: Arc<ServerConfig>,
+    relay: Arc<ServerConfig>,
+    visitor: Arc<ServerConfig>,
     shared_web: Arc<ServerConfig>,
     pub expires_at: i64,
 }
 
 impl Tls {
     pub fn new(root: &str, identity: &pki::Identity) -> Result<Self> {
-        let mut device_key = pki::device_key_tls(identity)?;
-        device_key
-            .alpn_protocols
-            .push(tunnel_protocol::device_key::TLS_ALPN.to_vec());
         let authenticated = pki::server_tls(root, identity)?;
         let mut control = authenticated.clone();
         control.alpn_protocols = vec![
@@ -93,6 +90,18 @@ impl Tls {
             control_auth::REVISION_TLS_ALPN.to_vec(),
             control_auth::POLICY_TLS_ALPN.to_vec(),
             control_auth::TLS_ALPN.to_vec(),
+            b"http/1.1".to_vec(),
+        ];
+        let mut relay = authenticated.clone();
+        relay.alpn_protocols = vec![
+            tunnel_protocol::relay_auth::TLS_ALPN.to_vec(),
+            b"http/1.1".to_vec(),
+        ];
+        let mut visitor = authenticated.clone();
+        visitor.alpn_protocols = vec![
+            tunnel_protocol::visitor_auth::TLS_ALPN.to_vec(),
+            wire::http_stream::ALPN.to_vec(),
+            wire::http_stream::H1_ALPN.to_vec(),
             b"http/1.1".to_vec(),
         ];
         let mut shared_web = authenticated.clone();
@@ -111,9 +120,10 @@ impl Tls {
             b"http/1.1".to_vec(),
         ];
         Ok(Self {
-            device_key: Arc::new(device_key),
             authenticated: Arc::new(authenticated),
             control: Arc::new(control),
+            relay: Arc::new(relay),
+            visitor: Arc::new(visitor),
             shared_web: Arc::new(shared_web),
             expires_at: identity.expires_at,
         })

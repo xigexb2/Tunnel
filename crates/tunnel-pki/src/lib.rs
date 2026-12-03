@@ -284,14 +284,6 @@ pub fn server_tls(root: &str, identity: &Identity) -> Result<ServerConfig> {
     Ok(config)
 }
 
-pub fn device_key_tls(identity: &Identity) -> Result<ServerConfig> {
-    let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-        .with_no_client_auth()
-        .with_single_cert(certificates(&identity.chain)?, key(&identity.key)?)?;
-    config.send_tls13_tickets = 0;
-    Ok(config)
-}
-
 pub fn client_tls(root: &str, identity: Option<&Identity>) -> Result<ClientConfig> {
     let builder = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_root_certificates(roots(root)?);

@@ -3,22 +3,22 @@
 mod lego;
 
 use anyhow::Result;
-use std::{
-    future::pending,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{future::pending, path::PathBuf, sync::Arc};
 use tunnel_management::acme::{Availability, Issuer};
 use tunnel_session::State;
 
 pub(crate) struct Renewal(Option<Arc<dyn Issuer>>);
 
 impl Renewal {
-    pub(crate) fn load(executable: Option<PathBuf>, data: &Path, staging: bool) -> Result<Self> {
+    pub(crate) fn load(
+        executable: Option<PathBuf>,
+        directory: PathBuf,
+        staging: bool,
+    ) -> Result<Self> {
         let Some(executable) = executable else {
             return Ok(Self(None));
         };
-        let issuer = lego::Lego::new(executable, data.join("acme"), staging)?;
+        let issuer = lego::Lego::new(executable, directory, staging)?;
         Ok(Self(Some(Arc::new(issuer))))
     }
 

@@ -113,6 +113,10 @@ impl Dialer {
         self.proxy.is_configured()
     }
 
+    pub fn uses_proxy_for(&self, host: &str, port: u16) -> bool {
+        self.proxy.select(host, port).is_some()
+    }
+
     /// IP 字面量不发起 DNS 查询。域名遵循显式 DNS 或系统 DNS 的一种来源
     pub async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
         let mut addresses = Vec::new();

@@ -129,7 +129,7 @@ fn schemas(schemas: &mut Value) {
         &["enabled"],
         json!({
             "enabled":{"type":"boolean"},"listen":{"type":["string","null"],"description":"非零回环端口的套接字地址"},
-            "gateway_endpoint":{"type":["string","null"],"description":"与 listen 同时填写或同时留空"},
+            "gateway_endpoint":{"type":["string","null"],"description":"网关业务入口支持 WSS、TCP/TLS 和 QUIC，与 listen 同时填写或同时留空"},
             "xtcp_retry":{"anyOf":[reference("XtcpRetryPolicy"),{"type":"null"}]},
             "xtcp_fallback":{"type":["string","null"],"description":"该设备已有托管访问授权的 STCP 备用路径"}
         }),

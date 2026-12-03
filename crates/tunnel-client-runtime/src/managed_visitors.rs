@@ -102,7 +102,16 @@ impl ManagedVisitors {
             ensure!(
                 matches!(
                     scheme,
-                    "ws" | "wss" | "https" | "https+h1" | "http" | "http+h1" | "http+h2"
+                    "tcp"
+                        | "tls"
+                        | "quic"
+                        | "ws"
+                        | "wss"
+                        | "https"
+                        | "https+h1"
+                        | "http"
+                        | "http+h1"
+                        | "http+h2"
                 ) && !address.is_empty()
                     && !address.contains(['/', '?', '#', '@']),
                 "业务入口协议或地址无效"

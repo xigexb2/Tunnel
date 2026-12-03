@@ -1,8 +1,11 @@
 //! 托管目录用文件锁串行发布材料，在数据库登记后校验完整代次
 
+use crate::secret_storage::{
+    create_private_directory, ensure_private_directory, exists, sync_directory,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
@@ -282,46 +285,4 @@ fn read_regular(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>> {
     file.take(limit + 1).read_to_end(&mut content)?;
     ensure!(content.len() as u64 <= limit, "托管材料超出允许的文件大小");
     Ok(content)
-}
-
-fn exists(path: &Path) -> Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn create_private_directory(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        DirBuilder::new().mode(0o700).create(path)
-    }
-    #[cfg(not(unix))]
-    {
-        DirBuilder::new().create(path)
-    }
-}
-
-fn ensure_private_directory(path: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    ensure!(metadata.is_dir(), "托管安全材料目录必须为普通目录");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        ensure!(
-            metadata.permissions().mode() & 0o077 == 0,
-            "托管安全目录只能由服务账号访问"
-        );
-    }
-    Ok(())
-}
-
-fn sync_directory(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }

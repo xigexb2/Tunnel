@@ -1,6 +1,6 @@
 //! 组合 QUIC 双向流的发送与接收方向。
 
-use quinn::{RecvStream, SendStream};
+use quinn::{Endpoint, RecvStream, SendStream};
 use std::{
     io,
     pin::Pin,
@@ -11,11 +11,22 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 pub struct QuicStream {
     send: SendStream,
     recv: RecvStream,
+    _endpoint: Option<Endpoint>,
 }
 
 impl QuicStream {
     pub fn new(send: SendStream, recv: RecvStream) -> Self {
-        Self { send, recv }
+        Self {
+            send,
+            recv,
+            _endpoint: None,
+        }
+    }
+
+    /// 独立 QUIC 客户端的端点随业务流释放。
+    pub(crate) fn with_endpoint(mut self, endpoint: Endpoint) -> Self {
+        self._endpoint = Some(endpoint);
+        self
     }
 }
 

@@ -1,6 +1,7 @@
 //! 首次安装可从部署方的根 CA 签发中间 CA，也可导入已签发的在线材料。
 
 use super::{ManagedDirectory, exists, read_regular};
+use crate::run::bootstrap::RootCaFiles;
 use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path};
 use tunnel_pki as pki;
@@ -22,37 +23,35 @@ impl ManagedDirectory {
         &self,
         expected_digest: Option<&str>,
         path: Option<&Path>,
-        root_path: Option<&Path>,
+        root: &RootCaFiles,
     ) -> Result<Option<Seed>> {
         if expected_digest.is_some() || exists(&self.material_path())? {
             return Ok(None);
         }
-        if let Some(root_path) = root_path {
-            return Seed::issue(root_path)
-                .context("签发首次安装的中间 CA")
-                .map(Some);
+        match path {
+            Some(path) => Seed::load(path).context("校验首次安装 PKI 材料"),
+            None => Seed::issue(root).context("签发首次安装的中间 CA"),
         }
-        let path = path.context("首次托管安装须提供 --managed-root-ca 或 --managed-pki-seed")?;
-        Seed::load(path).context("校验首次安装 PKI 材料").map(Some)
+        .map(Some)
     }
 }
 
 impl Seed {
-    fn issue(directory: &Path) -> Result<Self> {
-        let root = read_pem(&directory.join(ROOT), ROOT_LIMIT, "CERTIFICATE", 1)
-            .context("读取部署根证书 root.pem")?;
-        let key_path = directory.join("root.key");
+    fn issue(paths: &RootCaFiles) -> Result<Self> {
+        let root = read_pem(&paths.pem, ROOT_LIMIT, "CERTIFICATE", 1)
+            .with_context(|| format!("读取部署根证书 {}", paths.pem.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let metadata = fs::symlink_metadata(&key_path).context("读取部署根私钥文件信息")?;
+            let metadata = fs::symlink_metadata(&paths.key)
+                .with_context(|| format!("读取部署根私钥 {}", paths.key.display()))?;
             ensure!(
                 metadata.permissions().mode() & 0o077 == 0,
                 "部署根私钥文件仅允许所有者访问"
             );
         }
-        let key =
-            read_pem(&key_path, 8 * 1024, "PRIVATE KEY", 1).context("读取部署根私钥 root.key")?;
+        let key = read_pem(&paths.key, 8 * 1024, "PRIVATE KEY", 1)
+            .with_context(|| format!("读取部署根私钥 {}", paths.key.display()))?;
         let issued =
             pki::issue_intermediate(std::str::from_utf8(&root)?, std::str::from_utf8(&key)?)?;
         let seed = Self {
