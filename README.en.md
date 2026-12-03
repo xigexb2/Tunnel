@@ -45,7 +45,7 @@ These steps follow the current source. For a public release, use the documentati
 ## Features
 
 - Authenticate devices with certificates and transport tokens. Manage devices, mappings, and project permissions in the web console.
-- Use WSS path mappings. Providers can use WSS, QUIC, or KCP for work relays.
+- Use WSS path mappings. The default relay on port `9652` supports TCP/TLS, QUIC, WS with inner TLS, and WSS.
 - View device status, traffic, and logs in the console. Configure alerts and Prometheus metrics. The server supports SQLite, PostgreSQL, and MySQL. [Features](docs/en/features.md)
 
 [Repository documentation](docs/en/README.md) · [Configuration reference](docs/en/reference.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 license](LICENSE)

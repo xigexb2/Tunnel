@@ -4,23 +4,22 @@
 
 ## 服务端配置
 
-`server run` 默认读取当前目录的 `server.yml`，也可通过 `--config` 指定文件。启动参数可写成下划线形式的 YAML 键，例如 `--admin-secure-cookie` 对应 `admin_secure_cookie`。命令行和对应环境变量优先于文件。文件内的相对路径以配置文件所在目录为基准。 [服务端模板](../../deploy/server.yml)
+`server run` 优先读取当前目录的 `app.yml`，其次读取 `server.yml`。用 `--config` 或 `TUNNEL_SERVER_CONFIG` 可以指定文件。启动参数可写成下划线形式的 YAML 键，例如 `--admin-secure-cookie` 对应 `admin_secure_cookie`。命令行和对应环境变量优先于文件。文件内的相对路径以配置文件所在目录为基准。 [服务端模板](../../deploy/server.yml)
 
 | 配置键 | 作用与默认值 |
 | --- | --- |
 | `host` | 客户端连接时使用的网关域名或 IP。默认 `127.0.0.1`，网关证书使用此地址。 |
 | `database` | 默认 `sqlite`。可选 `postgres`、`mysql`，通过 `TUNNEL_DATABASE_URL` 设置连接字符串。 |
 | `data` | 数据与托管身份目录，默认 `data`。Compose 示例直接挂载 `./data`。 |
-| `managed_root_ca` | 首次运行时签发中间 CA 使用的部署根目录，包含 `root.pem` 和相符的 PKCS #8 `root.key`。复用原数据卷时无需挂载。 |
+| `root_ca_pem_path`、`root_ca_key_path` | 首次启动默认读取 `cert/root.pem` 和 `cert/root.key`，支持环境变量 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH`。 |
 | `managed_pki_seed` | 首次安装用的 `root.pem`、`issuer.pem` 和 `issuer.key` 所在目录。 |
 | `admin_password_file` | 初始管理员密码文件。服务端只在初始化管理员时读取。 |
-| `admin` | 管理台与管理 API 的 HTTP 监听。默认 `0.0.0.0:8443`。经 HTTPS 反代时启用 `admin_secure_cookie`。 |
+| `admin` | 管理台与管理 API 的 HTTP 监听。默认 `0.0.0.0:9650`。经 HTTPS 反代时启用 `admin_secure_cookie`。Nginx 可通过公网 `443/UDP` 或 `9650/UDP` 提供 HTTP/3。 |
 | `admin_trusted_proxies` | 管理 API 信任的反向代理 IP 或 CIDR 列表，默认为空。也可重复使用 `--admin-trusted-proxies`，或在 `TUNNEL_ADMIN_TRUSTED_PROXIES` 中用逗号分隔。 |
-| `gateway` | 访问端业务入口，默认 `0.0.0.0:8989`。 |
-| `control` | 设备控制入口，默认 `0.0.0.0:8990`。 |
-| `relay` | 提供端 WSS 工作中继入口，默认 `0.0.0.0:8991`。 |
-| `device_key_listen` | 客户端使用设备 key 请求证书的独立 TLS 入口。 |
-| `p2p_probe`、`p2p_advertise` | XTCP 的 UDP 探测监听地址和公布给客户端的地址。使用 `0.0.0.0` 或 `[::]` 监听时，必须配置客户端可达且与监听地址同 IP 族的 `p2p_advertise`。 |
+| `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
+| `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
+| `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
+| `p2p_probe`、`p2p_advertise` | XTCP 探测默认复用网关 UDP 端口。外部 UDP 映射不同时，在 `p2p_advertise` 填客户端可达的地址。可用 `p2p_probe` 指定独立监听。 |
 | `http_proxy`、`https_proxy`、`https_terminate`、`tcpmux_proxy` | 按需启用 HTTP 域名路由、HTTPS 透传、HTTPS 终止、HTTP CONNECT 监听。 |
 | `https_http3` | 使用 QUIC 终止 HTTP/3 的 UDP 监听地址，可以与 TCP 的 `https_terminate` 使用同一端口号。须配置 `https_identity_pem`，也可分别配置 `https_identity_chain_pem` 与 `https_identity_key_pem`。 |
 | `acme_lego` | DNS-01 签发使用的 lego 可执行文件，也可通过 `TUNNEL_ACME_LEGO` 设置。服务端镜像内置 lego。 |
@@ -28,7 +27,7 @@
 | `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。 |
 | `web` | 管理台静态资源目录，默认 `web/console/dist`。 |
 
-部署模板通过 `TUNNEL_ADMIN_PASSWORD` 环境变量设置初始管理员密码。若另行配置了 `admin_password_file`，服务端优先读取文件。管理员初始化完成后，后续启动可省略该变量。
+部署模板通过 `TUNNEL_INIT_ADMIN_PASSWORD` 环境变量设置初始管理员密码。若另行配置了 `admin_password_file`，服务端优先读取文件。管理员初始化完成后，后续启动可省略该变量。
 
 表中端口是程序默认值。宿主机与容器之间的端口映射由部署方配置。经 Nginx 的 HTTPS 入口访问管理台时，将 `admin_secure_cookie` 设置为 `true`。 [Nginx 示例](../../deploy/nginx-console.conf)
 
@@ -40,15 +39,15 @@
 
 ## 客户端配置
 
-原生客户端默认读取当前目录的 `client.yml`，也可通过 `--config` 指定文件。容器客户端的默认启动命令使用镜像内置的 `/app/app.yml`。`includes` 可加载独立文件，相对路径从各自所在的文件解析，同一个配置键只声明一次。 [原生客户端模板](../../deploy/client.yml) · [容器部署说明](../../deploy/README.md#客户端)
+原生客户端优先读取当前目录的 `app.yml`，其次读取 `client.yml`。用 `--config` 或 `TUNNEL_CLIENT_CONFIG` 可以指定文件。容器客户端的默认启动命令使用镜像内置的 `/app/app.yml`。`includes` 可加载独立文件，相对路径从各自所在的文件解析，同一个配置键只声明一次。 [原生客户端模板](../../deploy/client.yml) · [容器部署说明](../../deploy/README.md#客户端)
 
 | 配置键 | 作用 |
 | --- | --- |
-| `endpoint` | 设备控制入口，例如 `wss://tunnel.example.com:8990`。 |
+| `endpoint` | 设备控制入口，例如 `tls://api.tunnel.example.com:9651`。 |
 | `root` | 与服务端匹配的公开根 CA 证书文件。 |
-| `identity` | 本设备身份目录。默认使用配置文件同级的 `identity/`，容器内置配置使用 `/app/device/`。 |
-| `client_key_file` | 保存管理台生成的客户端密钥。新签发的密钥为 64 个小写十六进制字符。 |
-| `client_key_endpoint` | 可选的客户端证书签发地址，使用 `wss://`，默认复用 `endpoint`。 |
+| `identity` | 本设备身份目录。默认使用配置文件同级的 `identity/`，容器内置配置使用 `/app/data/`。 |
+| `client_key` | 管理台签发的客户端密钥。通过环境变量 `TUNNEL_CLIENT_KEY` 设置，新密钥由 64 个小写十六进制字符组成。 |
+| `client_key_endpoint` | 初次领证所用的 Nginx HTTPS 源地址，例如 `https://tunnel.example.com`。 |
 | `relay_endpoint` / `relay_endpoints` | 提供端使用的一个或多个工作中继入口。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
 | `source_ip`、`dns_server` | 按需设置出站源 IP 或 DNS 服务器。 |
@@ -59,11 +58,12 @@
 | 环境变量 | 用途 |
 | --- | --- |
 | `TUNNEL_CLIENT_ENDPOINT` | 控制地址，对应 `endpoint`。 |
-| `TUNNEL_CLIENT_KEY` | 管理台签发的客户端密钥，优先于 `client_key_file`。 |
+| `TUNNEL_CLIENT_KEY` | 管理台签发的客户端密钥。 |
 | `TUNNEL_CLIENT_RELAY_ENDPOINT` | 可选的工作中继地址，对应 `relay_endpoint`。 |
-| `TUNNEL_CLIENT_KEY_ENDPOINT` | 可选的证书签发地址，对应 `client_key_endpoint`。 |
+| `TUNNEL_CLIENT_RELAY_ENDPOINTS` | 逗号分隔的额外工作中继地址，对应 `relay_endpoints`。 |
+| `TUNNEL_CLIENT_KEY_ENDPOINT` | HTTPS 领证源地址，对应 `client_key_endpoint`。 |
 
-连接地址的读取顺序是显式 CLI 参数、环境变量、配置文件。可选地址按需设置。映射和访问权限通过管理台配置。客户端连接后接收授权配置。
+服务端和客户端按显式 CLI 参数、环境变量、配置文件、程序默认值的顺序读取启动配置。服务端环境变量使用 `TUNNEL_<大写字段名>`，客户端使用 `TUNNEL_CLIENT_<大写字段名>`。两端日志共用 `TUNNEL_LOG_DIR` 和 `TUNNEL_LOG_LEVEL`。映射和访问权限通过管理台配置。客户端连接后接收授权配置。
 
 ## 常用命令
 

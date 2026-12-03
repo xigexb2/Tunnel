@@ -13,11 +13,11 @@ Use the binaries, images, and configuration from the same tag when installing a 
 
 When moving from a version that sets the provider or visitor role at enrollment, provision a fresh database and `data/` directory for the unified-client version. Enroll the clients and configure their mappings again.
 
-Set the gateway address and database configuration. Store the deployment's valid self-signed root certificate in `bootstrap-ca/root.pem` and its matching PKCS #8 private key in `bootstrap-ca/root.key`. Protect the key with permission mode `0600` on Linux. The root CA must allow at least one level of intermediate CAs. Point `managed_root_ca` to this directory. Supply the 12–256 byte initial password through a protected `admin_password_file` or the `TUNNEL_ADMIN_PASSWORD` environment variable. For Compose, mount the password file into the container. If both options are configured, the server reads the file first. Remove the temporary password setting and mount after initialization.
+Set the gateway address and database configuration. Store the deployment's valid self-signed root certificate in `cert/root.pem` and its matching PKCS #8 private key in `cert/root.key`. Protect the key with permission mode `0600` on Linux. The root CA must allow at least one level of intermediate CAs. Set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to override these paths. Supply the 12–256 byte initial password through a protected `admin_password_file` or the `TUNNEL_INIT_ADMIN_PASSWORD` environment variable. For Compose, mount the password file into the container. If both options are configured, the server reads the file first. Remove the temporary password setting and mount after initialization.
 
-On first boot, the server initializes the schema and administrator account, issues the intermediate CA, and persists the public root certificate plus the intermediate CA certificate and key under `data/`. You can remove the root key mount after this. For MySQL or PostgreSQL, provision a dedicated database and an account with schema permissions before first boot.
+On first boot, the server initializes the schema and administrator account, issues the intermediate CA, and persists the public root certificate plus the intermediate CA certificate and key under `data/secrets/managed/`. You can remove the root key mount after this. For MySQL or PostgreSQL, provision a dedicated database and an account with schema permissions before first boot.
 
-If the root must stay offline, run the following command, set `managed_pki_seed` to the output directory, and remove `managed_root_ca`. [Server configuration template](../../deploy/server.yml)
+If the root must stay offline, run the following command, set `managed_pki_seed` to the output directory. [Server configuration template](../../deploy/server.yml)
 
 ```sh
 server init-pki --offline-root ./offline-root --pki ./pki
@@ -25,13 +25,13 @@ server init-pki --offline-root ./offline-root --pki ./pki
 
 For native deployment, run `server --config ./server.yml run`. With Compose, build or load the local image, then run `docker compose up -d --pull never server` from the server deployment directory.
 
-Sign in as `admin` with the initial password. For native setup, open `http://127.0.0.1:8443` on the server. For Compose, use the HTTPS domain configured in Nginx. Keep the existing database and `data/` directory for subsequent starts.
+Sign in as `admin` with the initial password. Use the HTTPS domain configured in Nginx. Nginx forwards requests to `9650/TCP`. Keep the existing database and `data/` directory for subsequent starts.
 
 ## Enroll and start a client
 
-1. Open **Clients → List** (客户端 → 列表), select **Add Client** (添加客户端), and enter a name. With the required permission, reveal and copy the key from **Client Key** (客户端密钥) in the client details. Copy the server CA certificate to `pki/root.pem`.
-2. For native deployment, set `endpoint` and `root` in `client.yml`, supply the key via `TUNNEL_CLIENT_KEY` or `client_key_file`, and run `client --config ./client.yml run`. For Compose, set `TUNNEL_CLIENT_ENDPOINT` and `TUNNEL_CLIENT_KEY`, then run `docker compose up -d --pull never client`. [Container deployment](../../deploy/README.en.md#client) · [Configuration reference](reference.md#client-configuration)
-3. On first launch, the client generates its private key locally, requests a certificate using the WSS control address by default, and connects to the control listener. Check that the client is online in the console.
+1. Open **Clients → List** (客户端 → 列表), select **Add Client** (添加客户端), and enter a name. With the required permission, reveal and copy the key from **Client Key** (客户端密钥) in the client details. Copy the server CA certificate to `cert/root.pem`.
+2. For native deployment, set `endpoint`, `client_key_endpoint`, and `root` in `client.yml`, supply the key via `TUNNEL_CLIENT_KEY`, and run `client --config ./client.yml run`. For Compose, set `TUNNEL_CLIENT_ENDPOINT`, `TUNNEL_CLIENT_KEY_ENDPOINT`, and `TUNNEL_CLIENT_KEY`, then run `docker compose up -d --pull never client`. [Container deployment](../../deploy/README.en.md#client) · [Configuration reference](reference.md#client-configuration)
+3. On first launch, the client generates its private key locally and enrolls at the configured HTTPS origin through Nginx. It then connects to the mutual TLS control listener on `9651/TCP`. Check that the client is online in the console.
 
 To move a client to a new machine, configure the same device key, server CA, and connection addresses, then start it with a fresh local identity directory. The device ID and its mapping associations carry over. [Client configuration template](../../deploy/client.yml) · [Examples](examples.md)
 

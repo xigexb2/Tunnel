@@ -6,7 +6,7 @@
 
 ## Docker Compose 启动
 
-在 Linux 服务端和各客户端分别建部署目录，复制各自的 Compose 文件。服务端同时复制 `app.yml`。将 `image` 改为已构建或已加载的同版本镜像标签。绑定挂载使用相对路径，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
+在 Linux 服务端和各客户端分别建部署目录，复制各自的 Compose 文件。两端镜像均内置 `/app/app.yml`。将 `image` 改为已构建或已加载的同版本镜像标签。绑定挂载使用相对路径，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
 
 两个角色在 Compose 的服务定义中使用逐行列表设置容器权限。
 
@@ -19,49 +19,66 @@ security_opt:
 
 ### 服务端
 
-本示例使用 `network_mode: host`。部署方可根据环境选择网络模式。使用桥接网络时，通过 Docker 的 `ports` 配置需要对外开放的端口。
+此示例使用 `network_mode: host`。使用桥接网络时，由部署方通过 Docker 的 `ports` 映射所需的 TCP 和 UDP 端口。保留原数据库、数据卷和客户端身份目录后，按新端口配置升级服务器和客户端。
 
-1. 在 `app.yml` 填写设备使用的网关域名。在 `docker-compose.yml` 的 `environment` 中设置 `TUNNEL_DATABASE_URL`，连接宿主机已有的 MySQL。示例使用宿主机端口 `39036`。创建专用数据库，给账号授予建表和写入权限，将 Compose 文件权限设为 `600`。
-2. 创建 `bootstrap-ca/`、`data/` 和 `logs/`，确保 UID/GID `10001:10001` 可读首次启动材料并可写数据及日志。把部署根证书和相符的 PKCS #8 根私钥分别放在 `bootstrap-ca/root.pem` 和 `bootstrap-ca/root.key`，根私钥权限设为 `0600`。初始化成功后可移除根材料的绑定挂载，之后启动需使用同一数据库及其配套的 `data/`。 [首次启动](../docs/zh-cn/setup.md#首次启动服务端)
-3. 在 `app.yml` 的 `admin_trusted_proxies` 填入 Tunnel 实际收到的 Nginx 连接源 IP。在运行 Compose 的 shell 中导出含 12–256 字节初始密码的 `TUNNEL_ADMIN_PASSWORD`，再执行 `docker compose up -d --pull never server`。使用密码文件时，挂载只读文件并设置 `admin_password_file`，确保容器用户可读。初始化完成后可移除临时密码配置。为 Nginx 设置管理台域名和 HTTPS 证书，让容器内的 `proxy-ip` 指向宿主机 IP。通过 HTTPS 登录，将 `9650` 的直连访问限制在反代或受信网络。 [Nginx 配置](nginx-console.conf)
+1. 在启动环境中设置 `TUNNEL_HOST` 为客户端使用的网关域名。默认使用 MySQL，连接串通过 `TUNNEL_DATABASE_URL` 提供。选择 PostgreSQL 或 SQLite 时将 `TUNNEL_DATABASE` 设为 `postgres` 或 `sqlite`。使用 MySQL 或 PostgreSQL 时，创建专用数据库并授予其账号建表和数据写入权限。
+2. 创建 `cert/`、`data/` 和 `logs/`。首次启动将部署根证书及相符的 PKCS #8 根私钥放在 `cert/root.pem` 和 `cert/root.key`，或通过 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 指定容器内的路径。确保 UID/GID `10001:10001` 可读根材料并可写数据及日志，根私钥权限设为 `0600`。初始化成功后可移除根私钥，保留原数据库和包含在线签发材料的 `data/`。 [首次启动](../docs/zh-cn/setup.md#首次启动服务端)
+3. 将 `TUNNEL_ADMIN_TRUSTED_PROXIES` 设为 Tunnel 实际看到的 Nginx 连接源 IP 或 CIDR。首次启动导出 12–256 字节的 `TUNNEL_INIT_ADMIN_PASSWORD`，再执行 `docker compose up -d --pull never server`。初始化完成后可移除临时密码变量。为 Nginx 设置管理台域名和 HTTPS 证书，让容器内的 `proxy-ip` 指向 Tunnel 主机。通过 HTTPS 登录，并将 `9650/TCP` 的访问范围限制在反代或受信网络。 [Nginx 配置](nginx-console.conf)
 
-示例端口为管理台 `9650`、控制 `9651`、WSS 中继 `9652`、业务访问 `9653`、设备 key 签发 `9654`。在「资源 → 端口资源」登记 `1–65535` 范围内的业务端口后，才能创建原生 TCP 或 UDP 映射。TCP 和 UDP 可分别使用同一端口号，网关在各映射启用并生效后按需监听。服务端自身的监听端口按端口号保留，TCP 和 UDP 均不可用于穿透。端口池和端口组初始为空。
+默认服务端监听如下。Nginx 的公开 HTTPS 入口使用 `443/TCP` 和 `443/UDP`，支持 HTTP/1.1、HTTP/2 和 HTTP/3。选择带 HTTP/3 模块的 Nginx，并允许公网 UDP 443 到达 Nginx。
+
+| Tunnel 监听 | 用途 |
+| --- | --- |
+| `9650/TCP` | 管理台、管理 API 和客户端 HTTPS 领证的 Nginx HTTP 上游。公网 `9650/UDP` 可用于 Nginx HTTP/3。 |
+| `9651/TCP` | 双向 TLS 控制连接，校验设备证书和通信口令。 |
+| `9652/TCP`、`9652/UDP` | 工作中继。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。工作连接需要设备证书、通信口令和工作票据。 |
+| `9653/TCP`、`9653/UDP` | 访问者入口。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。业务连接按设备证书、通信口令和映射授权校验。 |
+
+公网 `443/UDP` 不可用时，可用 `9650:443/udp` 将公网 `9650/UDP` 映射到 Nginx 容器的 QUIC 监听，并发布 `Alt-Svc: h3=":9650"`。HTTPS 的 TCP 入口仍为 `443/TCP`，领证源地址填写 `https://tunnel.example.com`。支持 HTTP/3 的客户端通过 Alt-Svc 获知对外 UDP 端口，Nginx 继续将请求代理到 Tunnel 的 `9650/TCP`。
+
+Nginx 将 `/_xigexb/device-key` 领证请求转发到 `9650/TCP`。初次领证使用管理台签发的客户端密钥和客户端生成的 CSR。XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到 `9652` 上的工作中继。探测默认公布网关域名解析到的同地址族 IP 和访问者端口。如果外部 UDP 映射使用不同地址或端口，在 `p2p_advertise` 填写客户端可达的外部地址。
+
+在「资源 → 端口资源」登记 `1–65535` 范围内的业务端口后，才能创建原生 TCP 或 UDP 映射。TCP 和 UDP 可分别使用同一业务端口号，网关在各映射启用并生效后按需监听。服务端自身的监听端口号保留给服务端。端口池和端口组初始为空。
 
 从按提供端、访问端分别注册设备的版本切换到统一客户端版本时，用新数据库、全新数据目录和同版本客户端安装，再重新注册客户端和配置映射。
 
+升级已有实例时先停止服务端，保留数据库和对应的 `data/`。若原安全材料位于 `data/` 的顶层，以服务账号创建权限为 `0700` 的 `data/secrets/`，再把现有的 `managed`、`device-key.secret`、`gateway`、`acme` 和 `rotation-stages` 原样移入，保留属主和权限。若旧客户端使用 `device/` 作为容器数据挂载，将同一目录改挂载到 `/app/data`，以保留身份。
+
 ### 客户端
 
-在启动环境中设置 `TUNNEL_CLIENT_ENDPOINT` 和管理台签发的 `TUNNEL_CLIENT_KEY`。使用专用工作中继或独立的证书签发入口时，分别设置 `TUNNEL_CLIENT_RELAY_ENDPOINT` 或 `TUNNEL_CLIENT_KEY_ENDPOINT`。将服务端公开根 CA 保存为 `pki/root.pem`，并确保容器用户可读取根证书、可写入 `device/` 和 `logs/`。
+在启动环境中设置 `TUNNEL_CLIENT_ENDPOINT=tls://api.tunnel.example.com:9651`、`TUNNEL_CLIENT_KEY_ENDPOINT=https://tunnel.example.com` 和管理台签发的 `TUNNEL_CLIENT_KEY`。把两个域名改为真实控制域名和 Nginx HTTPS 域名。提供服务的客户端可设置 `TUNNEL_CLIENT_RELAY_ENDPOINT=wss://api.tunnel.example.com:9652`，并通过逗号分隔的 `TUNNEL_CLIENT_RELAY_ENDPOINTS` 声明额外协议，例如 `tls://api.tunnel.example.com:9652,ws://api.tunnel.example.com:9652,quic://api.tunnel.example.com:9652`。将服务端公开根 CA 保存为 `cert/root.pem`，确保容器用户可读取根证书并可写入 `data/` 和 `logs/`。
 
 执行 `docker compose up -d --pull never client`。容器以镜像内置的启动命令读取 `/app/app.yml`。使用 `docker compose exec -T client /app/xtc status --config /app/app.yml` 查看连接状态。 [注册并启动客户端](../docs/zh-cn/setup.md#注册并启动客户端)
 
 ## Docker 启动
 
-使用相同的服务端和客户端目录并准备挂载文件。下列命令使用本页构建的两个本地镜像。启动服务端前在当前 shell 中导出 `TUNNEL_DATABASE_URL`，首次启动还需导出 `TUNNEL_ADMIN_PASSWORD`。
+使用相同的服务端和客户端目录并准备挂载文件。下列命令使用本页构建的两个本地镜像。启动服务端前在当前 shell 中导出上一节所述的 `TUNNEL_HOST`、`TUNNEL_DATABASE_URL` 和 `TUNNEL_ADMIN_TRUSTED_PROXIES`，首次启动还需导出 `TUNNEL_INIT_ADMIN_PASSWORD`。
 
 ```sh
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -e TUNNEL_DATABASE_URL -e TUNNEL_ADMIN_PASSWORD \
-  -v "$PWD/app.yml:/app/app.yml:ro" -v "$PWD/bootstrap-ca:/app/bootstrap-ca:ro" \
+  -e TUNNEL_HOST -e TUNNEL_DATABASE -e TUNNEL_DATABASE_URL \
+  -e TUNNEL_ADMIN_TRUSTED_PROXIES -e TUNNEL_P2P_ADVERTISE -e TUNNEL_INIT_ADMIN_PASSWORD \
+  -e ROOT_CA_PEM_PATH -e ROOT_CA_KEY_PATH \
+  -v "$PWD/cert:/app/cert:ro" \
   -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \
-  tunnel-local/server:dev run --config /app/app.yml
+  tunnel-local/server:dev
 ```
 
-在运行下方客户端命令的 shell 中导出 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_KEY` 以及部署需要的可选客户端环境变量。
+在运行下方客户端命令的 shell 中导出 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_KEY_ENDPOINT`、`TUNNEL_CLIENT_KEY` 以及部署需要的可选中继环境变量。
 
 ```sh
 docker run -d --restart always --name tunnel-client --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_KEY \
-  -e TUNNEL_CLIENT_RELAY_ENDPOINT -e TUNNEL_CLIENT_KEY_ENDPOINT \
-  -v "$PWD/pki:/app/pki:ro" -v "$PWD/device:/app/device" -v "$PWD/logs:/app/logs" \
+  -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_KEY_ENDPOINT -e TUNNEL_CLIENT_KEY \
+  -e TUNNEL_CLIENT_RELAY_ENDPOINT -e TUNNEL_CLIENT_RELAY_ENDPOINTS \
+  -v "$PWD/cert:/app/cert:ro" -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \
   tunnel-local/client:dev
 ```
 
 ## 原生启动
 
-使用同一源码构建出的两端二进制及管理台资源，以本目录的 [server.yml](server.yml) 和 [client.yml](client.yml) 为模板。服务端首次启动前设置 `TUNNEL_ADMIN_PASSWORD` 或 `admin_password_file`。从本机访问 `http://127.0.0.1:8443`。Windows 使用 `.\server.exe` 或 `.\client.exe`。
+使用同一源码构建出的两端二进制及管理台资源。服务端首次启动前设置 `TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file`，再通过 Nginx HTTPS 域名打开管理台或给客户端领证。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
 
 ```sh
 ./server --config ./server.yml run
@@ -77,6 +94,6 @@ docker build -f deploy/Dockerfile --target server -t tunnel-local/server:dev .
 docker build -f deploy/Dockerfile --target client -t tunnel-local/client:dev .
 ```
 
-使用已编译的 `client` 二进制和 `deploy/Dockerfile.runtime` 打包时，将 `deploy/client/app.yml` 一同放入构建上下文，保留其相对路径。两种构建方式都会将此文件打包到 `/app/app.yml`。
+使用已编译的 `client` 二进制和 `deploy/Dockerfile.runtime` 打包时，将 `deploy/client/app.yml` 一同放入构建上下文，保留其相对路径。打包服务端时同样保留 `deploy/server/app.yml`。镜像使用对应角色的模板作为 `/app/app.yml`。
 
 如果在其他主机构建，可用 `docker image save` 和 `docker image load` 传输镜像，并确保目标架构匹配。需要原生程序时，编译后按原生命令启动。 [构建说明](../docs/zh-cn/build.md)

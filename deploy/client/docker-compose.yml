@@ -10,9 +10,10 @@ services:
     environment:
       TUNNEL_CLIENT_ENDPOINT: "${TUNNEL_CLIENT_ENDPOINT:?请设置客户端控制地址}"
       TUNNEL_CLIENT_KEY: "${TUNNEL_CLIENT_KEY:?请设置客户端密钥}"
+      TUNNEL_CLIENT_KEY_ENDPOINT: "${TUNNEL_CLIENT_KEY_ENDPOINT:?请设置 HTTPS 签发入口}"
       TUNNEL_CLIENT_RELAY_ENDPOINT:
-      TUNNEL_CLIENT_KEY_ENDPOINT:
+      TUNNEL_CLIENT_RELAY_ENDPOINTS:
     volumes:
-      - ./pki:/app/pki:ro
-      - ./device:/app/device
+      - ./cert:/app/cert:ro
+      - ./data:/app/data
       - ./logs:/app/logs

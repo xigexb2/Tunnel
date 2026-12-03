@@ -11,7 +11,7 @@
 | 路由穿透 · HTTP 代理 | HTTP / HTTPS 按域名与路径发布 Web 服务，支持请求头改写、Basic 认证、HTTPS 终止和 HTTP/3。HTTPS 透传按 SNI 分流，由目标应用处理 TLS。TCPMUX 入口按 HTTP CONNECT 的目标名称分流。 |
 | 访问者穿透 | 已授权的客户端在本机提供访问入口。STCP 转发 TCP，SUDP 转发 UDP，XTCP 优先直连并可经网关中继。 |
 
-工作中继支持 TCP/TLS、KCP、QUIC、WS 内层 TLS 和 WSS。映射可指定中继协议或继承提供端的默认配置。XTCP 直连需要双方可访问网关公布的 UDP 探测地址，协商失败时使用授权中继。 [配置参考](reference.md)
+工作中继默认在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS，也可单独配置 KCP 监听。映射可指定中继协议或继承提供端的默认配置。XTCP 默认在 `9653/UDP` 探测，直连成功时两端直接传输。协商失败时访问端连接 `9653`，网关经提供端的 `9652` 工作中继转发。 [配置参考](reference.md)
 
 ## 映射和访问控制
 

@@ -45,7 +45,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 ## 功能
 
 - 使用设备证书与通信口令认证，在管理台集中配置设备、映射和项目权限。
-- 支持 WSS 路径映射，提供端可使用 WSS、QUIC 或 KCP 工作中继。
+- 支持 WSS 路径映射。默认工作中继在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS。
 - 通过管理台查看设备状态、流量和日志，配置告警与 Prometheus 指标。服务端支持 SQLite、PostgreSQL 和 MySQL。 [功能说明](docs/zh-cn/features.md)
 
 [仓库内文档](docs/zh-cn/README.md) · [配置参考](docs/zh-cn/reference.md) · [贡献指南](CONTRIBUTING.md) · [Apache-2.0 许可证](LICENSE)

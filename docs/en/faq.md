@@ -4,11 +4,11 @@
 
 ## Why can't I reach the console remotely?
 
-The server console and the native template default to `0.0.0.0:8443`. The Compose template uses `0.0.0.0:9650` and enables `admin_secure_cookie`. For remote access, use an HTTPS reverse proxy and verify that its upstream port matches `admin`. [Nginx example](../../deploy/nginx-console.conf)
+The server console uses `0.0.0.0:9650`. The public Nginx endpoint accepts HTTPS on `443/TCP` and `443/UDP` and proxies to `9650/TCP`. The same HTTPS origin handles initial device enrollment. If `443/UDP` is unavailable, map `9650/UDP` to Nginx QUIC and advertise that port in Alt-Svc. [Nginx example](../../deploy/nginx-console.conf)
 
 ## What should I check when a device won't connect?
 
-Check that the control hostname or IP matches the gateway certificate and that the port is reachable. Check the public root CA and the client key supplied via `TUNNEL_CLIENT_KEY` or the native `client_key_file` setting. If you configured a separate certificate issuance endpoint, check its address and port as well. For a provider, check the work relay address. After enrollment, run `client --config client.yml verify` to check the local identity and relay configuration offline. For a running client, use `client --config client.yml status` to check the control connection. [Configuration reference](reference.md)
+Check that the control hostname or IP matches the gateway certificate and that the port is reachable. Check the public root CA and the client key supplied via `TUNNEL_CLIENT_KEY`. Check that the HTTPS origin in `TUNNEL_CLIENT_KEY_ENDPOINT` reaches Nginx and its device enrollment route. For a provider, check the work relay address. After enrollment, run `client --config client.yml verify` to check the local identity and relay configuration offline. For a running client, use `client --config client.yml status` to check the control connection. [Configuration reference](reference.md)
 
 ## Why can't I reach a mapping when the device is online?
 

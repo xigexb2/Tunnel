@@ -1,6 +1,7 @@
 services:
   server:
     image: xigexb/xigexb-tunnels:RELEASE_TAG
+    container_name: xigexb-tunnel-server
     network_mode: host
     restart: always
     cap_drop:
@@ -8,12 +9,16 @@ services:
     security_opt:
       - "no-new-privileges:true"
     environment:
-      # 仅在首次初始化管理员时需要设置。
-      TUNNEL_ADMIN_PASSWORD:
-      TUNNEL_DATABASE_URL: "mysql://tunnel:DB_PASSWORD@127.0.0.1:39036/tunnel"
-    command: [run, --config, /app/app.yml]
+      TUNNEL_HOST: "${TUNNEL_HOST:?请设置客户端使用的网关域名或地址}"
+      TUNNEL_DATABASE: "${TUNNEL_DATABASE:-mysql}"
+      TUNNEL_DATABASE_URL:
+      TUNNEL_ADMIN_TRUSTED_PROXIES:
+      TUNNEL_P2P_ADVERTISE:
+      # 仅首次初始化需要设置管理员口令和根 CA。
+      TUNNEL_INIT_ADMIN_PASSWORD:
+      ROOT_CA_PEM_PATH:
+      ROOT_CA_KEY_PATH:
     volumes:
-      - ./app.yml:/app/app.yml:ro
-      - ./bootstrap-ca:/app/bootstrap-ca:ro
+      - ./cert:/app/cert:ro
       - ./data:/app/data
       - ./logs:/app/logs

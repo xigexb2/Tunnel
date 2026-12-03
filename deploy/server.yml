@@ -1,18 +1,20 @@
-# 证书和数据路径相对于本文件。首次启动读取部署根 CA 和初始口令。
-host: tunnel.example.com
+# 配置中填写的相对路径以本文件所在目录为基准。
+host: api.tunnel.example.com
 database: sqlite
 data: data
-# 首次启动读取 root.pem 和受保护的 root.key，随后从 data 加载在线签发材料。
-managed_root_ca: bootstrap-ca
+# 首次启动从工作目录下的 cert 读取根证书和私钥，后续从 data 加载在线签发材料。
 
 # 原生部署启用 DNS-01 签发时，填写 lego 可执行文件的路径。
 # acme_lego: ./lego
 
 # 管理台和设备入口监听所有 IPv4 网卡
-control: "0.0.0.0:8990"
-relay: "0.0.0.0:8991"
-device_key_listen: "0.0.0.0:8992"
-gateway: "0.0.0.0:8989"
-admin: "0.0.0.0:8443"
+admin: "0.0.0.0:9650"
+admin_secure_cookie: true
+# admin_trusted_proxies:
+#   - "127.0.0.1/32"
+control: "0.0.0.0:9651"
+relay: "0.0.0.0:9652"
+gateway: "0.0.0.0:9653"
+# p2p_advertise: "203.0.113.10:9653"
 web: web/console/dist
 log_level: info

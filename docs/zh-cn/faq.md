@@ -4,11 +4,11 @@
 
 ## 为什么远程打不开管理台？
 
-服务端管理台默认监听 `0.0.0.0:8443`。原生模板使用相同的监听地址。Compose 模板使用 `0.0.0.0:9650`，并启用 `admin_secure_cookie`。远程访问时使用 HTTPS 反代，核对上游地址与配置中的 `admin` 端口。 [Nginx 示例](../../deploy/nginx-console.conf)
+服务端管理台默认监听 `0.0.0.0:9650`。公网 Nginx 在 `443/TCP` 和 `443/UDP` 接收 HTTPS，再转发至 `9650/TCP`。客户端首次领证使用同一 HTTPS 入口。公网 `443/UDP` 不可用时，可把 `9650/UDP` 映射到 Nginx 的 QUIC 监听并通过 Alt-Svc 公布。 [Nginx 示例](../../deploy/nginx-console.conf)
 
 ## 设备连接失败查什么？
 
-核对控制地址的域名或 IP 与网关证书是否匹配，确认端口可达，并检查公开根 CA 和客户端密钥。密钥可以通过 `TUNNEL_CLIENT_KEY` 或原生配置的 `client_key_file` 提供。若配置了独立签发入口，也要检查其地址和端口。提供端还需检查工作中继地址。完成首次领证后，可运行 `client --config client.yml verify` 离线检查本机身份和中继配置。客户端运行时用 `client --config client.yml status` 查看控制连接状态。 [配置参考](reference.md)
+核对控制地址的域名或 IP 与网关证书是否匹配，确认端口可达，并检查公开根 CA 和客户端密钥。密钥可以通过 `TUNNEL_CLIENT_KEY` 提供。核对 `TUNNEL_CLIENT_KEY_ENDPOINT` 的 HTTPS 源地址能访问 Nginx 的领证路由。提供端还需检查工作中继地址。完成首次领证后，可运行 `client --config client.yml verify` 离线检查本机身份和中继配置。客户端运行时用 `client --config client.yml status` 查看控制连接状态。 [配置参考](reference.md)
 
 ## 设备在线，映射为什么连不上？
 

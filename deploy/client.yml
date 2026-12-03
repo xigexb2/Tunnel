@@ -1,8 +1,12 @@
-# 地址须与网关证书域名匹配，首次启动会通过该地址签发本机身份。
-endpoint: "wss://tunnel.example.com:8990"
-root: pki/root.pem
-client_key_file: secrets/client.key
+# 控制地址须与网关证书域名匹配，领证地址使用 Nginx 的 HTTPS 域名。
+endpoint: "tls://api.tunnel.example.com:9651"
+client_key_endpoint: "https://tunnel.example.com"
+root: cert/root.pem
+# 通过 TUNNEL_CLIENT_KEY 提供管理台签发的客户端密钥。
 
-# 提供端可配置独立的工作中继；专用签发监听也可单独配置。
-# relay_endpoint: "wss://tunnel.example.com:8991"
-# client_key_endpoint: "wss://tunnel.example.com:8992"
+# 提供端使用默认工作中继，按需声明额外协议。
+# relay_endpoint: "wss://api.tunnel.example.com:9652"
+# relay_endpoints:
+#   - "tls://api.tunnel.example.com:9652"
+#   - "ws://api.tunnel.example.com:9652"
+#   - "quic://api.tunnel.example.com:9652"

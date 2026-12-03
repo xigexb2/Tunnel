@@ -1,10 +1,9 @@
-host: api.tunnel.example.com
+# 通过 TUNNEL_HOST 配置客户端使用的网关域名，例如 api.tunnel.example.com。
 database: mysql
 data: data
 log_dir: logs
 web: /app/web/console/dist
-# 首次启动读取部署根 CA，在线签发材料持久保存在 data。
-managed_root_ca: bootstrap-ca
+# 首次启动从 cert 读取部署根 CA，在线签发材料保存到 data。
 admin: "0.0.0.0:9650"
 admin_secure_cookie: true
 # 使用 Nginx 时，取消注释并填入 Tunnel 实际收到的反代连接源 IP。
@@ -13,4 +12,5 @@ admin_secure_cookie: true
 control: "0.0.0.0:9651"
 relay: "0.0.0.0:9652"
 gateway: "0.0.0.0:9653"
-device_key_listen: "0.0.0.0:9654"
+# 需要公布不同的公网 UDP 地址或端口时，可设置 TUNNEL_P2P_ADVERTISE。
+# p2p_advertise: "203.0.113.10:9653"

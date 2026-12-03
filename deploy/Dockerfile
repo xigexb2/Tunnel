@@ -15,11 +15,10 @@ COPY Cargo.toml Cargo.lock ./
 COPY apps/ apps/
 COPY crates/ crates/
 RUN cargo build --profile container --locked --workspace
-RUN install -d -m 0700 -o 10001 -g 10001 /runtime/data
 
-FROM scratch AS runtime
-WORKDIR /app
-USER 10001:10001
+FROM --platform=$BUILDPLATFORM busybox:1.37.0 AS runtime-dirs
+RUN install -d -m 0755 /runtime/cert && \
+    install -d -m 0700 -o 10001 -g 10001 /runtime/data /runtime/data/secrets /runtime/logs
 
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd AS acme
 ARG TARGETOS
@@ -40,19 +39,24 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
         -ldflags="-s -w -X main.version=${lego_version#v}" -o /lego . && \
     test -s /etc/ssl/certs/ca-certificates.crt
 
+FROM scratch AS runtime
+COPY --from=runtime-dirs /runtime/ /app/
+WORKDIR /app
+USER 10001:10001
+
 FROM runtime AS server
 COPY --from=rust /build/target/container/server /app/xts
 COPY --from=web /build/dist /app/web/console/dist
-COPY --from=rust --chown=10001:10001 /runtime/data/ /app/data/
+COPY deploy/server/app.yml /app/app.yml
 COPY --from=acme /lego /app/lego
 COPY --from=acme /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 ENV TUNNEL_ACME_LEGO=/app/lego
-EXPOSE 8989/tcp
+EXPOSE 9650/tcp 9651/tcp 9652/tcp 9652/udp 9653/tcp 9653/udp
 ENTRYPOINT ["/app/xts"]
-CMD ["run", "--config", "/app/app.yml"]
+CMD ["run"]
 
 FROM runtime AS client
 COPY --from=rust /build/target/container/client /app/xtc
 COPY deploy/client/app.yml /app/app.yml
 ENTRYPOINT ["/app/xtc"]
-CMD ["run", "--config", "/app/app.yml"]
+CMD ["run"]
