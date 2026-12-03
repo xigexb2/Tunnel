@@ -20,7 +20,6 @@ let projectId: string | undefined
 let scope = new AbortController()
 
 export function setConsoleProject(id: string | undefined) {
-  if (projectId === id) return
   scope.abort()
   scope = new AbortController()
   projectId = id
@@ -109,17 +108,21 @@ async function request<T>(
 ): Promise<T> {
   const timeout = AbortSignal.timeout(12_000)
   const project = projectRequest()
+  const active = AbortSignal.any(signal ? [signal, timeout, project.signal] : [timeout, project.signal])
   try {
     const response = await fetch('/api/v1' + path, {
       method,
-      signal: AbortSignal.any(signal ? [signal, timeout, project.signal] : [timeout, project.signal]),
+      signal: active,
       headers: { 'Content-Type': 'application/json', 'X-Xigexb-Request': '1', ...project.headers },
       body: data === undefined ? undefined : JSON.stringify(data),
     })
     if (!response.ok) throw await readApiError(response)
-    return await read(response)
+    const result = await read(response)
+    active.throwIfAborted()
+    return result
   } catch (error: unknown) {
-    if (signal?.aborted || project.signal.aborted) throw error
+    signal?.throwIfAborted()
+    project.signal.throwIfAborted()
     if (timeout.aborted) throw new Error('请求超时，请稍后重试', { cause: error })
     if (error instanceof TypeError) throw new Error('无法连接管理服务，请检查网络后重试', { cause: error })
     if (error instanceof SyntaxError) throw new Error('管理服务返回的数据格式有误，请稍后重试', { cause: error })

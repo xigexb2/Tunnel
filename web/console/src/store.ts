@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ApiError, api, setConsoleProject, type Account, type Client, type Mapping, type Project, type Status } from './api'
+import { ApiError, api, projectRequest, setConsoleProject, type Account, type Client, type Mapping, type Project, type Status } from './api'
 
 function emptyStatus(): Status {
   return {
@@ -75,18 +75,23 @@ export const useConsole = defineStore('console', {
       this.statusRequestMs = undefined
     },
     async refresh() {
+      let scope = projectRequest().signal
       try {
         const account = await api<Account>('/me')
+        scope.throwIfAborted()
         if (account.must_change) {
           this.clear()
           Object.assign(this, { account, phase: 'change' })
           return
         }
         const projects = await api<Project[]>('/projects')
-        if (this.project && !projects.some(item => item.id === this.project)) this.selectProject(undefined)
-        const scope = this.project
+        scope.throwIfAborted()
+        if (this.project && !projects.some(item => item.id === this.project)) {
+          this.selectProject(undefined)
+          scope = projectRequest().signal
+        }
         const permission = await api<EffectivePermissions>('/permissions')
-        if (scope !== this.project) return
+        scope.throwIfAborted()
         const grants = new Set(permission.grants)
         const startedAt = performance.now()
         const statusRequest = permitsPage(grants, statusPages)
@@ -100,11 +105,12 @@ export const useConsole = defineStore('console', {
           permitsPage(grants, mappingPages) ? api<Mapping[]>('/mappings') : Promise.resolve([]),
           grants.has('page.accounts') ? api<Account[]>('/accounts') : Promise.resolve([]),
         ])
-        if (scope === this.project) Object.assign(this, {
+        scope.throwIfAborted()
+        Object.assign(this, {
           account, accounts, ...observed, devices, mappings, projects, grants, permissionsReady: true, phase: 'ready',
         })
       } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') return
+        if (scope.aborted) return
         if (error instanceof ApiError && error.status === 401) this.clear()
         else {
           if (!this.permissionsReady || error instanceof ApiError && error.status === 403) {

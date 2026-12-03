@@ -8,6 +8,7 @@ type Updates = {
 }
 
 const eventLimit = 1024 * 1024
+const lineLimit = eventLimit + 'data: \r'.length
 
 // 使用 Fetch 保留项目选择请求头，并在重连时携带同一项目的事件编号。
 export function followConsoleEvents(signal: AbortSignal, updates: Updates) {
@@ -17,32 +18,39 @@ export function followConsoleEvents(signal: AbortSignal, updates: Updates) {
 
   async function follow() {
     if (signal.aborted) return
+    let pending: { id: string | undefined; snapshot: ConsoleSnapshot } | undefined
+    let accessChanged = false
     try {
       await readEvents('/events', cursor, signal, (kind, id, data) => {
         if (kind === 'access_changed') throw new ApiError(Number(data), '实时访问权限已变更')
         if (kind === 'snapshot_limit') throw new ApiError(413, '管理快照超出实时传输上限')
-        if (kind === 'current') {
-          if (updates.refreshReady()) updates.current()
+        if (kind === 'snapshot' || kind === 'reset') {
+          const snapshot = JSON.parse(data) as ConsoleSnapshot
+          if (!snapshot.status || !Array.isArray(snapshot.clients) || !Array.isArray(snapshot.mappings)) {
+            throw new Error('管理快照格式无效')
+          }
+          // 页面刷新或保存期间只保留最新快照，收到下一条实时状态时再应用。
+          pending = { id, snapshot }
+          retry = 1_000
+        } else if (kind !== 'current') {
           return
         }
-        if (kind !== 'snapshot' && kind !== 'reset') return
-        const snapshot = JSON.parse(data) as ConsoleSnapshot
-        if (!snapshot.status || !Array.isArray(snapshot.clients) || !Array.isArray(snapshot.mappings)) {
-          throw new Error('管理快照格式无效')
+        if (!updates.refreshReady()) return
+        if (pending) {
+          updates.snapshot(pending.snapshot)
+          cursor = pending.id
+          pending = undefined
+        } else {
+          updates.current()
         }
-        cursor = id
-        retry = 1_000
-        if (updates.refreshReady()) updates.snapshot(snapshot)
       })
     } catch (error) {
       if (signal.aborted) return
-      if (error instanceof ApiError && [401, 403].includes(error.status)) {
-        await updates.refresh().catch(() => undefined)
-      }
+      accessChanged = error instanceof ApiError && [401, 403].includes(error.status)
       if (error instanceof ApiError && [404, 413].includes(error.status)) retry = 12_000
     }
     if (signal.aborted) return
-    if (updates.refreshReady()) await updates.refresh().catch(() => undefined)
+    if (accessChanged || updates.refreshReady()) await updates.refresh().catch(() => undefined)
     if (signal.aborted) return
     reconnect = setTimeout(() => void follow(), retry)
     retry = Math.min(retry * 2, 12_000)
@@ -94,10 +102,17 @@ export async function readEvents(
         if (next.done) break
         active.throwIfAborted()
         renew()
-        pending += decoder.decode(next.value, { stream: true })
-        const lines = pending.split('\n')
+        const lines = decoder.decode(next.value, { stream: true }).split('\n')
+        if (lines.length === 1) {
+          // 只扫描新片段中的换行符，避免每次重复遍历未结束的长行。
+          pending += lines[0]
+          if (pending.length > lineLimit) throw new Error('实时管理事件超出大小上限')
+          continue
+        }
+        lines[0] = pending + lines[0]
         pending = lines.pop() ?? ''
         for (const raw of lines) {
+          if (raw.length > lineLimit) throw new Error('实时管理事件超出大小上限')
           const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
           if (!line) {
             if (data) event(kind, id, data.slice(0, -1))
@@ -107,9 +122,9 @@ export async function readEvents(
           } else if (line.startsWith('event:')) kind = line.slice(6).trim()
           else if (line.startsWith('id:')) id = line.slice(3).trim()
           else if (line.startsWith('data:')) data += line.slice(line[5] === ' ' ? 6 : 5) + '\n'
-          if (data.length > eventLimit) throw new Error('实时管理事件超出大小上限')
+          if (data.length > eventLimit + 1) throw new Error('实时管理事件超出大小上限')
         }
-        if (pending.length > eventLimit) throw new Error('实时管理事件超出大小上限')
+        if (pending.length > lineLimit) throw new Error('实时管理事件超出大小上限')
       }
     } finally {
       void reader.cancel().catch(() => undefined)
