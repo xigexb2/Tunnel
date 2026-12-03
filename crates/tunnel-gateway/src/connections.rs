@@ -169,7 +169,8 @@ pub(super) async fn accept(
         // 本代原生控制 ALPN 同时支持设备扩展会话回执。
         capabilities.runtime_session = device_logs;
     }
-    serve_negotiated(
+    // 握手任务仅保留分发句柄，避免把各协议的异步状态嵌进同一任务。
+    Box::pin(serve_negotiated(
         state,
         Negotiated {
             socket,
@@ -187,7 +188,7 @@ pub(super) async fn accept(
         },
         p2p,
         (token, hooks),
-    )
+    ))
     .await
 }
 
@@ -203,7 +204,7 @@ pub(super) async fn accept_quic_visitor(
     let device_use = device_stream::certificate_use(&state, &fingerprint, false).await?;
     let secured = Box::new(device_stream::DeviceStream::new(stream, device_use.clone()));
     let negotiated = visitor::negotiate(secured, token, VISITOR_HANDSHAKE_TIMEOUT).await?;
-    serve_negotiated(
+    Box::pin(serve_negotiated(
         state,
         negotiated,
         AcceptedDevice {
@@ -215,6 +216,6 @@ pub(super) async fn accept_quic_visitor(
         },
         p2p,
         (token, hooks),
-    )
+    ))
     .await
 }

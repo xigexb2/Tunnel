@@ -129,7 +129,8 @@ pub(super) async fn dispatch(
                 (expires, source, local_port),
                 &capabilities,
             );
-            p2p.visitor(
+            // 将直连协商的状态独立分配，普通中继不占用相同的调试栈空间。
+            Box::pin(p2p.visitor(
                 (&state, hooks),
                 peer,
                 &path,
@@ -141,7 +142,7 @@ pub(super) async fn dispatch(
                     prewarm: capabilities.p2p_prewarm,
                     attempt: capabilities.p2p_attempt,
                 },
-            )
+            ))
             .await
         }
         Request::VisitManaged { grant, kind } => {
@@ -161,7 +162,7 @@ pub(super) async fn dispatch(
                 p2p_backoff: capabilities.p2p_backoff.filter(|_| kind == Kind::Xtcp),
                 expected: None,
             };
-            visit(state, socket, device, &path, options).await
+            Box::pin(visit(state, socket, device, &path, options)).await
         }
         _ => bail!("请求与访问者入口不匹配"),
     }

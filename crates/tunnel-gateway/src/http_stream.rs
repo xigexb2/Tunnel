@@ -116,7 +116,7 @@ async fn serve_authorized(
             WireRequest::VisitManaged { .. } => bail!("HTTP 双流业务类型与会话申请不一致"),
             _ => bail!("HTTP 双流需要服务端分配的托管租约"),
         };
-        visit(
+        Box::pin(visit(
             state,
             socket,
             device,
@@ -134,7 +134,7 @@ async fn serve_authorized(
                 p2p_backoff: None,
                 expected: Some(expected),
             },
-        )
+        ))
         .await
     };
     let result = {

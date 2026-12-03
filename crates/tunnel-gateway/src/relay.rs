@@ -16,6 +16,7 @@ use tunnel_transport::{
 };
 
 const UDP_IDLE: Duration = Duration::from_secs(60);
+const TCP_IDLE: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -143,7 +144,7 @@ pub(super) async fn relay(
     let (mut provider_out, mut provider_in) = wire::split(provider);
     let _active = metrics.route.track_session();
     let _udp_session = (mode != Mode::Tcp).then(|| metrics.account.track_udp());
-    let activity = (mode == Mode::UdpSession).then(Activity::new);
+    let activity = (mode != Mode::UdpSingle).then(Activity::new);
     let flow = RelayFlow { metrics, quota };
     let upload = pump(
         &mut visitor_in,
@@ -164,15 +165,18 @@ pub(super) async fn relay(
         bandwidth.egress,
     );
     timeout(lifetime(expires), async {
-        if let Some(activity) = activity.as_ref() {
-            // 任一端关闭即释放会话。单向持续收包同样保持会话活跃。
-            tokio::select! {
+        match (mode, activity.as_ref()) {
+            // TCP 两端共享空闲计时，单向传输期间继续保留连接。
+            (Mode::Tcp, Some(activity)) => tokio::select! {
+                result = async { tokio::try_join!(upload, download).map(|_| ()) } => result,
+                _ = activity.idle_at_least(TCP_IDLE) => Ok(()),
+            },
+            (Mode::UdpSession, Some(activity)) => tokio::select! {
                 result = upload => result,
                 result = download => result,
                 _ = activity.idle() => Ok(()),
-            }
-        } else {
-            tokio::try_join!(upload, download).map(|_| ())
+            },
+            _ => tokio::try_join!(upload, download).map(|_| ()),
         }
     })
     .await??;
@@ -189,10 +193,10 @@ async fn pump(
     mut bandwidth: ConnectionBucket<'_>,
 ) -> Result<()> {
     loop {
-        let raw = if mode == Mode::UdpSession {
-            wire::read_data(input).await?
+        let raw = if mode == Mode::UdpSingle {
+            timeout(TCP_IDLE, wire::read_data(input)).await??
         } else {
-            timeout(Duration::from_secs(300), wire::read_data(input)).await??
+            wire::read_data(input).await?
         };
         let Some(raw) = raw else {
             if mode != Mode::Tcp {
@@ -206,6 +210,9 @@ async fn pump(
             | (Mode::UdpSingle | Mode::UdpSession, Frame::Datagram(bytes)) => bytes.len(),
             (Mode::Tcp, Frame::HalfClose) => {
                 wire::write_data(output, raw).await?;
+                if let Some(activity) = activity {
+                    activity.mark();
+                }
                 return Ok(());
             }
             _ => bail!("数据帧与映射类型不匹配"),
