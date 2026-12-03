@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
-import { publicationStatuses } from './diagnostic-publication'
 import { relayLabels } from './mapping-fields'
 
 const props = defineProps<{ path: string; canProbe: boolean }>()
@@ -21,7 +20,6 @@ type Report = {
 
 const names: Record<string, string> = {
   entry: '业务入口',
-  port_publication: '宿主机端口发布',
   native_capacity: '原生接入名额',
   certificate: '网关证书',
   source_authorization: '来源安全组',
@@ -33,16 +31,15 @@ const names: Record<string, string> = {
 }
 const sources: Record<string, string> = {
   configuration: '当前配置',
-  deployment_declaration: '部署声明，外部可达性需从访问网络确认',
   gateway_runtime: '网关运行状态',
   gateway_tls: '网关当前加载的证书',
   active_tcp_probe: '主动 TCP 探测',
 }
 const statuses: Record<string, [string, string]> = {
-  ...publicationStatuses,
   disabled: ['已停用', 'default'],
   not_listening: ['监听未就绪', 'red'],
   listening: ['网关已监听', 'green'],
+  loopback_only: ['入口仅监听回环地址', 'orange'],
   configured: ['映射已启用，公网路径待确认', 'blue'],
   expired: ['已过期', 'red'],
   valid_until: ['证书仍在有效期', 'green'],

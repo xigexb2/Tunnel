@@ -38,7 +38,7 @@ pub(crate) struct SshGatewayArgs {
     #[arg(
         long,
         env = "TUNNEL_SSH_GATEWAY_LISTEN",
-        default_value = "127.0.0.1:7022"
+        default_value = "0.0.0.0:7022"
     )]
     listen: SocketAddr,
     /// 本地主机私钥和用户授权配置，默认读取当前目录的 ssh-gateway.yml。

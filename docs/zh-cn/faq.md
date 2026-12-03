@@ -4,7 +4,7 @@
 
 ## 为什么远程打不开管理台？
 
-服务端程序默认监听 `127.0.0.1:8443`，此时只能在服务端本机访问。原生模板将 `admin` 设为 `0.0.0.0:8443`。Compose 模板使用 `0.0.0.0:9650`，并启用 `admin_secure_cookie`。远程访问时使用 HTTPS 反代，核对上游地址与配置中的 `admin` 端口。 [Nginx 示例](../../deploy/nginx-console.conf)
+服务端管理台默认监听 `0.0.0.0:8443`。原生模板使用相同的监听地址。Compose 模板使用 `0.0.0.0:9650`，并启用 `admin_secure_cookie`。远程访问时使用 HTTPS 反代，核对上游地址与配置中的 `admin` 端口。 [Nginx 示例](../../deploy/nginx-console.conf)
 
 ## 设备连接失败查什么？
 

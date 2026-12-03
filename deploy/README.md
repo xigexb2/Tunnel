@@ -19,6 +19,8 @@ security_opt:
 
 ### 服务端
 
+本示例使用 `network_mode: host`。部署方可根据环境选择网络模式。使用桥接网络时，通过 Docker 的 `ports` 配置需要对外开放的端口。
+
 1. 在 `app.yml` 填写设备使用的网关域名。在 `docker-compose.yml` 的 `environment` 中设置 `TUNNEL_DATABASE_URL`，连接宿主机已有的 MySQL。示例使用宿主机端口 `39036`。创建专用数据库，给账号授予建表和写入权限，将 Compose 文件权限设为 `600`。
 2. 创建 `bootstrap-ca/`、`data/` 和 `logs/`，确保 UID/GID `10001:10001` 可读首次启动材料并可写数据及日志。把部署根证书和相符的 PKCS #8 根私钥分别放在 `bootstrap-ca/root.pem` 和 `bootstrap-ca/root.key`，根私钥权限设为 `0600`。初始化成功后可移除根材料的绑定挂载，之后启动需使用同一数据库及其配套的 `data/`。 [首次启动](../docs/zh-cn/setup.md#首次启动服务端)
 3. 在 `app.yml` 的 `admin_trusted_proxies` 填入 Tunnel 实际收到的 Nginx 连接源 IP。在运行 Compose 的 shell 中导出含 12–256 字节初始密码的 `TUNNEL_ADMIN_PASSWORD`，再执行 `docker compose up -d --pull never server`。使用密码文件时，挂载只读文件并设置 `admin_password_file`，确保容器用户可读。初始化完成后可移除临时密码配置。为 Nginx 设置管理台域名和 HTTPS 证书，让容器内的 `proxy-ip` 指向宿主机 IP。通过 HTTPS 登录，将 `9650` 的直连访问限制在反代或受信网络。 [Nginx 配置](nginx-console.conf)
@@ -40,7 +42,7 @@ security_opt:
 ```sh
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -e TUNNEL_PORT_PUBLICATION=host -e TUNNEL_DATABASE_URL -e TUNNEL_ADMIN_PASSWORD \
+  -e TUNNEL_DATABASE_URL -e TUNNEL_ADMIN_PASSWORD \
   -v "$PWD/app.yml:/app/app.yml:ro" -v "$PWD/bootstrap-ca:/app/bootstrap-ca:ro" \
   -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \
   tunnel-local/server:dev run --config /app/app.yml
@@ -59,7 +61,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 原生启动
 
-使用同一源码构建出的两端二进制及管理台资源，以本目录的 [server.yml](server.yml) 和 [client.yml](client.yml) 为模板。服务端首次启动前设置 `TUNNEL_ADMIN_PASSWORD` 或 `admin_password_file`。从本机访问 `http://127.0.0.1:8443`。仅在本机访问时，将模板中的 `admin` 改为 `127.0.0.1:8443`。Windows 使用 `.\server.exe` 或 `.\client.exe`。
+使用同一源码构建出的两端二进制及管理台资源，以本目录的 [server.yml](server.yml) 和 [client.yml](client.yml) 为模板。服务端首次启动前设置 `TUNNEL_ADMIN_PASSWORD` 或 `admin_password_file`。从本机访问 `http://127.0.0.1:8443`。Windows 使用 `.\server.exe` 或 `.\client.exe`。
 
 ```sh
 ./server --config ./server.yml run

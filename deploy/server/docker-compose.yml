@@ -10,7 +10,6 @@ services:
     environment:
       # 仅在首次初始化管理员时需要设置。
       TUNNEL_ADMIN_PASSWORD:
-      TUNNEL_PORT_PUBLICATION: host
       TUNNEL_DATABASE_URL: "mysql://tunnel:DB_PASSWORD@127.0.0.1:39036/tunnel"
     command: [run, --config, /app/app.yml]
     volumes:

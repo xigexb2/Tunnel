@@ -9,9 +9,7 @@ use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 
 mod link_diagnostics;
-mod publication;
 mod visitors;
-pub use publication::PortPublication;
 
 pub(super) fn router() -> Router<Arc<State>> {
     visitors::router()
@@ -25,13 +23,9 @@ pub(super) fn router() -> Router<Arc<State>> {
 async fn diagnostics(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
-    publication: Option<Extension<PortPublication>>,
     headers: HeaderMap,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
-    let publication = publication
-        .map(|Extension(value)| value)
-        .unwrap_or_default();
     let _guard = state.mapping_gate.read().await;
     let owner = &account.username;
     let (mut mappings, native_mappings, allowed) = tokio::try_join!(
@@ -55,6 +49,9 @@ async fn diagnostics(
     };
 
     let mut result = Vec::<Value>::with_capacity(mappings.len());
+    let native_loopback = native
+        .config()
+        .is_some_and(|config| config.ip.is_loopback());
     for mapping in mappings {
         let listening = match mapping.port {
             Some(_) => native.listening(owner, &mapping.path).await,
@@ -113,12 +110,14 @@ async fn diagnostics(
                 }),
             })
         });
+        let loopback_detail =
+            (mapping.enabled && mapping.port.is_some() && listening && native_loopback)
+                .then(|| format!("{detail}。入口仅监听回环地址"));
         result.push(json!({
             "path": mapping.path, "label": mapping.label, "protocol": mapping.kind,
             "port": mapping.port, "provider": mapping.provider, "target": mapping.target,
-            "port_publication": publication.status(&mapping, &native).code(),
             "visitor_count": if mapping.port.is_some() { None } else { Some(visitors) },
-            "state": status, "detail": detail,
+            "state": status, "detail": loopback_detail.as_deref().unwrap_or(detail),
             "active": statistics.map_or(0, |m| m.active),
             "established": statistics.map_or(0, |m| m.established).to_string(),
             "failed": statistics.map_or(0, |m| m.failed).to_string(),

@@ -36,17 +36,17 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
     /// WSS 访问端业务入口
-    #[arg(long, default_value = "127.0.0.1:8989")]
+    #[arg(long, default_value = "0.0.0.0:8989")]
     gateway: SocketAddr,
     /// 设备控制入口
-    #[arg(long, default_value = "127.0.0.1:8990")]
+    #[arg(long, default_value = "0.0.0.0:8990")]
     control: SocketAddr,
     #[command(flatten)]
     hooks: hooks::HookArgs,
     #[command(flatten)]
     device_web: DeviceWebArgs,
     /// WSS 提供端工作连接入口
-    #[arg(long, default_value = "127.0.0.1:8991")]
+    #[arg(long, default_value = "0.0.0.0:8991")]
     relay: SocketAddr,
     /// 可选的独立设备 key 引导入口
     #[arg(long)]
@@ -114,7 +114,7 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     native_max_ports_per_provider: Option<usize>,
     /// 管理台和管理 API 的 HTTP 监听地址
-    #[arg(long, default_value = "127.0.0.1:8443")]
+    #[arg(long, default_value = "0.0.0.0:8443")]
     admin: SocketAddr,
     /// 经受信 HTTPS 入口访问管理台时，为会话设置 Secure 属性
     #[arg(long, env = "TUNNEL_ADMIN_SECURE_COOKIE")]

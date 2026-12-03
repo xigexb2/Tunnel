@@ -4,7 +4,7 @@
 
 ## Why can't I reach the console remotely?
 
-The server binary defaults to `127.0.0.1:8443`, which is reachable only from the server itself. The native template sets `admin` to `0.0.0.0:8443`. The Compose template uses `0.0.0.0:9650` and enables `admin_secure_cookie`. For remote access, use an HTTPS reverse proxy and verify that its upstream port matches `admin`. [Nginx example](../../deploy/nginx-console.conf)
+The server console and the native template default to `0.0.0.0:8443`. The Compose template uses `0.0.0.0:9650` and enables `admin_secure_cookie`. For remote access, use an HTTPS reverse proxy and verify that its upstream port matches `admin`. [Nginx example](../../deploy/nginx-console.conf)
 
 ## What should I check when a device won't connect?
 

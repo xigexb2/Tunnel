@@ -14,11 +14,11 @@
 | `managed_root_ca` | Deployment root directory used to issue the intermediate CA on first boot. Supply `root.pem` and its matching PKCS #8 `root.key`. Subsequent starts use the original data volume. |
 | `managed_pki_seed` | Directory containing `root.pem`, `issuer.pem`, and `issuer.key` for first-time setup. |
 | `admin_password_file` | Initial administrator password file. The server reads it when it initializes the administrator account. |
-| `admin` | HTTP listener for the console and management API. Defaults to `127.0.0.1:8443`. Set a local interface IP or `0.0.0.0` as needed. Enable `admin_secure_cookie` behind an HTTPS reverse proxy. |
+| `admin` | HTTP listener for the console and management API. Defaults to `0.0.0.0:8443`. Enable `admin_secure_cookie` behind an HTTPS reverse proxy. |
 | `admin_trusted_proxies` | Trusted reverse proxy IPs or CIDRs for the management API. Defaults to an empty list. Repeat `--admin-trusted-proxies` or set the comma-separated `TUNNEL_ADMIN_TRUSTED_PROXIES` environment variable. |
-| `gateway` | Visitor data listener. Defaults to `127.0.0.1:8989`. |
-| `control` | Device control listener. Defaults to `127.0.0.1:8990`. |
-| `relay` | Provider WSS work relay listener. Defaults to `127.0.0.1:8991`. |
+| `gateway` | Visitor data listener. Defaults to `0.0.0.0:8989`. |
+| `control` | Device control listener. Defaults to `0.0.0.0:8990`. |
+| `relay` | Provider WSS work relay listener. Defaults to `0.0.0.0:8991`. |
 | `device_key_listen` | Dedicated TLS listener that issues client certificates after verifying a device key. |
 | `p2p_probe`, `p2p_advertise` | XTCP UDP probe listener and the address advertised to clients. To listen on `0.0.0.0` or `[::]`, set `p2p_advertise` to an address that clients can reach in the same IP address family. |
 | `http_proxy`, `https_proxy`, `https_terminate`, `tcpmux_proxy` | Enable HTTP domain routing, HTTPS passthrough, HTTPS termination, or an HTTP CONNECT listener. |
@@ -30,7 +30,7 @@
 
 The deployment template uses the `TUNNEL_ADMIN_PASSWORD` environment variable for the initial administrator password. If `admin_password_file` is configured, the server reads the file first. After the administrator account is initialized, subsequent starts can omit the variable.
 
-The table lists binary defaults. The deployment template binds `gateway`, `control`, and `relay` to `0.0.0.0`. Set `admin_secure_cookie` to `true` when you access the console through an HTTPS endpoint on Nginx. [Nginx example](../../deploy/nginx-console.conf)
+The table lists binary defaults. Configure any host-to-container port mappings in Docker. Set `admin_secure_cookie` to `true` when you access the console through an HTTPS endpoint on Nginx. [Nginx example](../../deploy/nginx-console.conf)
 
 New installations start with an empty port pool and no port groups. Under **Resources → Port Resources**, create a port group and register an external port from `1–65535` before creating a native TCP or UDP mapping on that port. Tunnel reserves its own listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The server starts listening when an enabled mapping takes effect. Binding a port depends on host availability and operating system permissions. Before deleting a group, move its ports to another group or remove them from the pool.
 

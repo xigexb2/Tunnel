@@ -18,15 +18,12 @@ export type VisitorAccess = {
 export type VisitorDraft = Pick<VisitorAccess, 'enabled' | 'listen' | 'gateway_endpoint' | 'xtcp_retry' | 'xtcp_fallback'>
 
 export type P2pProbeStage = 'request_missing' | 'challenge_unconfirmed' | 'confirmed'
-export type PortPublication = 'not_applicable' | 'publication_unknown' | 'host_network'
-  | 'loopback_only' | 'bridge_published' | 'bridge_unpublished'
 
 export type ProxyDiagnostic = {
   path: string
   label: string
   protocol: string
   port: number | null
-  port_publication?: PortPublication
   provider: string
   target: string
   visitor_count: number | null

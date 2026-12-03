@@ -210,7 +210,6 @@ fn diagnostics_schemas(schemas: &mut Value) {
             "label",
             "protocol",
             "port",
-            "port_publication",
             "provider",
             "target",
             "visitor_count",
@@ -225,7 +224,6 @@ fn diagnostics_schemas(schemas: &mut Value) {
         json!({
             "path":{"type":"string"},"label":{"type":"string"},"protocol":{"type":"string"},
             "port":nullable("integer"),"provider":uuid_schema(),"target":{"type":"string"},
-            "port_publication":{"type":"string","enum":["not_applicable","publication_unknown","host_network","loopback_only","bridge_published","bridge_unpublished"]},
             "visitor_count":nullable("integer"),"state":{"type":"string"},"detail":{"type":"string"},
             "active":{"type":"integer","minimum":0},"established":reference("Decimal"),"failed":reference("Decimal"),
             "p2p":{"anyOf":[reference("P2pDiagnostics"),{"type":"null"}]},

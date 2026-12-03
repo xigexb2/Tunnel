@@ -70,7 +70,6 @@ pub(super) async fn run(
         flow_batch_devices,
         web,
     } = args;
-    let port_publication = admin::PortPublication::from_env()?;
     let admin_trusted_proxies =
         admin::TrustedAdminProxies::new(admin_trusted_proxies).context("管理面可信代理配置无效")?;
     let relay_transport = relay_tuning.transport();
@@ -218,7 +217,6 @@ pub(super) async fn run(
     admin::recover_public_configuration(&state, &public_endpoints).await?;
     let management_router = admin::router(state.clone(), native.clone(), web)
         .layer(axum::Extension(acme.availability()))
-        .layer(axum::Extension(port_publication))
         .layer(axum::Extension(hooks.clone()))
         .layer(axum::Extension(admin::AdminCookiePolicy::new(
             admin_secure_cookie,

@@ -19,6 +19,8 @@ security_opt:
 
 ### Server
 
+This example uses `network_mode: host`. Choose the network mode for your deployment. With bridge networking, publish the required ports through Docker’s `ports` setting.
+
 1. Set the device-facing hostname in `app.yml`. Set the existing host MySQL connection in `TUNNEL_DATABASE_URL` under `environment` in `docker-compose.yml`. The example connects to host port `39036`. Create a dedicated database and grant its account schema and write permissions. Protect the Compose file with mode `600`.
 2. Create `bootstrap-ca/`, `data/`, and `logs/`. Ensure UID/GID `10001:10001` can read the first-boot material and write to the data and log directories. Put the deployment root certificate and its matching PKCS #8 private key at `bootstrap-ca/root.pem` and `bootstrap-ca/root.key`, and set the private key mode to `0600`. Remove the root CA bind mount after successful initialization. Keep the database and its matching `data/` directory for subsequent starts. [Initial server setup](../docs/en/setup.md#start-the-server-for-the-first-time)
 3. Set `admin_trusted_proxies` in `app.yml` to the Nginx connection source IP that Tunnel sees. Export a 12–256 byte initial password as `TUNNEL_ADMIN_PASSWORD` and run `docker compose up -d --pull never server`. To use a password file, mount it read-only, set `admin_password_file`, and make sure the container user can read it. Remove the temporary password setting after initialization. Set the console domain and certificate in Nginx, point `proxy-ip` to the host IP from inside Nginx, and use HTTPS. Restrict direct access to port `9650` to the reverse proxy or trusted networks. [Nginx configuration](nginx-console.conf)
@@ -40,7 +42,7 @@ Prepare the same server and client directories and bind-mounted files. The comma
 ```sh
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -e TUNNEL_PORT_PUBLICATION=host -e TUNNEL_DATABASE_URL -e TUNNEL_ADMIN_PASSWORD \
+  -e TUNNEL_DATABASE_URL -e TUNNEL_ADMIN_PASSWORD \
   -v "$PWD/app.yml:/app/app.yml:ro" -v "$PWD/bootstrap-ca:/app/bootstrap-ca:ro" \
   -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \
   tunnel-local/server:dev run --config /app/app.yml
@@ -59,7 +61,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## Start native binaries
 
-Use native binaries and console assets built from the same revision, with this directory's templates. Set `TUNNEL_ADMIN_PASSWORD` or `admin_password_file` before the first server start. For local-only administration, set `admin` to `127.0.0.1:8443` and open `http://127.0.0.1:8443`. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
+Use native binaries and console assets built from the same revision, with this directory's templates. Set `TUNNEL_ADMIN_PASSWORD` or `admin_password_file` before the first server start. To sign in from the server, open `http://127.0.0.1:8443`. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
 
 ```sh
 ./server --config ./server.yml run

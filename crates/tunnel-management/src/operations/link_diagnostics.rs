@@ -1,6 +1,5 @@
 //! 按映射提供分段证据，响应仅返回受控状态、协议和时间。
 
-use super::PortPublication;
 use crate::{Api, ApiError, GatewayRotation, auth, failure, write_guard};
 use axum::{
     Extension, Json,
@@ -73,7 +72,6 @@ pub(super) async fn inspect(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     rotation: Option<Extension<Arc<GatewayRotation>>>,
-    publication: Option<Extension<PortPublication>>,
     Query(selection): Query<Selection>,
     headers: HeaderMap,
 ) -> Api {
@@ -82,9 +80,6 @@ pub(super) async fn inspect(
         &state,
         &native,
         rotation,
-        publication
-            .map(|Extension(value)| value)
-            .unwrap_or_default(),
         &account.username,
         &selection.path,
         false,
@@ -96,7 +91,6 @@ pub(super) async fn probe(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     rotation: Option<Extension<Arc<GatewayRotation>>>,
-    publication: Option<Extension<PortPublication>>,
     Query(selection): Query<Selection>,
     headers: HeaderMap,
 ) -> Api {
@@ -112,9 +106,6 @@ pub(super) async fn probe(
         &state,
         &native,
         rotation,
-        publication
-            .map(|Extension(value)| value)
-            .unwrap_or_default(),
         &account.username,
         &selection.path,
         true,
@@ -126,7 +117,6 @@ async fn report(
     state: &State,
     native: &NativeIngress,
     rotation: Option<Extension<Arc<GatewayRotation>>>,
-    publication: PortPublication,
     owner: &str,
     path: &str,
     active: bool,
@@ -241,7 +231,6 @@ async fn report(
             probe_elapsed_ms = Some(started.elapsed().as_millis() as u64);
         }
     }
-    let publication = publication.status(&mapping, native);
     let capacity = if ingress == "listening" {
         let kind = if mapping.kind == "udp" {
             Kind::Udp
@@ -256,9 +245,17 @@ async fn report(
     } else {
         "not_applicable"
     };
+    let entry_status = if ingress == "listening"
+        && native
+            .config()
+            .is_some_and(|config| config.ip.is_loopback())
+    {
+        "loopback_only"
+    } else {
+        ingress
+    };
     let mut stages = vec![
-        Stage::new("entry", ingress, "gateway_runtime"),
-        Stage::new("port_publication", publication.code(), publication.source()),
+        Stage::new("entry", entry_status, "gateway_runtime"),
         Stage::new("native_capacity", capacity, "gateway_runtime"),
         Stage::new("certificate", certificate_status, "gateway_tls"),
         Stage::new("source_authorization", source_policy, "configuration"),
