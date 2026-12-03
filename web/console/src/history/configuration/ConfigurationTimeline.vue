@@ -44,7 +44,7 @@ onUnmounted(() => pending?.abort())
 </script>
 
 <template>
-  <BusinessDrawer modal title="配置履历详情" :width="820" @close="emit('close')">
+  <BusinessDrawer modal title="配置记录详情" :width="820" @close="emit('close')">
     <dl class="configuration-event">
       <div><dt>动作</dt><dd>{{ configurationAction(event.action) }} · {{ configurationKind(event.kind) }}</dd></div>
       <div><dt>发生时间</dt><dd><HistoryTimestamp :value="event.at" /></dd></div>
@@ -52,7 +52,7 @@ onUnmounted(() => pending?.abort())
       <div><dt>版本</dt><dd>{{ event.revision }}</dd></div>
       <div><dt>归属</dt><dd>{{ event.owner }}</dd></div>
       <div><dt>资源</dt><dd>{{ event.resource }}</dd></div>
-      <div class="configuration-event-wide"><dt>设备</dt><dd>{{ event.device || '—' }}</dd></div>
+      <div class="configuration-event-wide"><dt>客户端</dt><dd>{{ event.device || '—' }}</dd></div>
       <div class="configuration-event-wide"><dt>操作 ID</dt><dd><code>{{ event.operation_id }}</code></dd></div>
       <div v-if="event.session" class="configuration-event-wide"><dt>客户端会话</dt><dd><code>{{ event.session }}</code></dd></div>
       <div class="configuration-event-wide"><dt>结果</dt><dd>{{ configurationResult(event) }}</dd></div>

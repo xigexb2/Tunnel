@@ -31,9 +31,9 @@ const periods = [
   { label: '日', value: 'day' }, { label: '月', value: 'month' },
 ]
 const orders = [{ label: '最新在前', value: 'newest' }, { label: '最早在前', value: 'oldest' }]
-const baseDimensions = [{ label: '账号', value: 'account' }, { label: '设备', value: 'device' }]
+const baseDimensions = [{ label: '账号', value: 'account' }, { label: '客户端', value: 'device' }]
 const attributes = {
-  credential: { label: '凭据代次', placeholder: '设备 ID/代次' },
+  credential: { label: '凭据版本', placeholder: '客户端 ID/版本' },
   mapping: { label: '映射路径', placeholder: '/业务路径' },
   node: { label: '网关节点', placeholder: '节点名称' },
 }
@@ -229,8 +229,8 @@ onUnmounted(() => {
         <a-select v-model:value="filters.owner" aria-label="筛选账号" :options="ownerOptions" placeholder="所有账号"
           allow-clear show-search option-filter-prop="label" @change="filters.device = undefined" />
       </a-form-item>
-      <a-form-item v-if="showDevices" label="设备">
-        <a-select v-model:value="filters.device" aria-label="筛选设备" :options="deviceOptions" placeholder="所有设备" allow-clear show-search option-filter-prop="label" />
+      <a-form-item v-if="showDevices" label="客户端">
+        <a-select v-model:value="filters.device" aria-label="筛选客户端" :options="deviceOptions" placeholder="所有客户端" allow-clear show-search option-filter-prop="label" />
       </a-form-item>
       <a-form-item v-if="resourceFilter" :label="resourceFilter.label">
         <a-input v-model:value="filters.resource" :aria-label="resourceFilter.label"
@@ -262,7 +262,7 @@ onUnmounted(() => {
     <p v-if="downloading" class="summary" role="status">正在准备所选范围的 CSV 文件。</p>
     <a-alert
       v-if="directReport"
-      message="直连流量由访问端自报，按提供端设备归属。未结算仅统计该时间桶内建立、尚未收到收尾上报的连接。计费核验和硬配额使用中继路径。"
+      message="访问端会上报直连流量，流量计入提供服务的客户端。此时间段内尚未提交最终用量的连接显示为未结算。核对计费和执行流量配额时，使用服务端中继。"
       type="info"
       show-icon
     />

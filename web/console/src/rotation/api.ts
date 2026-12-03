@@ -22,9 +22,9 @@ export type RotationCapabilities = {
 
 export function rotationBlocker(capabilities: RotationCapabilities | undefined, resource: RotationResource) {
   const entry = capabilities?.resources.find(item => item.resource === resource)
-  if (!entry) return '轮换权限和独立验证状态暂不可用'
+  if (!entry) return '暂时无法确认轮换权限，请刷新后重试'
   if (entry.configured && entry.authorized) return ''
-  return entry.reason ?? (entry.authorized ? '请先配置独立验证' : '当前账号没有此资源的轮换权限')
+  return entry.reason ?? (entry.authorized ? '请先配置轮换操作的动态验证码' : '当前账号无权执行此操作')
 }
 
 export function validVerificationCode(code: string) {
@@ -94,19 +94,19 @@ export type GatewayRotation = {
 const states: Record<string, [string, string]> = {
   queued: ['已排队', 'blue'],
   preparing: ['正在准备', 'blue'],
-  waiting_external: ['等待外部操作', 'orange'],
+  waiting_external: ['等待部署证书文件', 'orange'],
   waiting_restart: ['等待重启', 'orange'],
-  waiting_client: ['等待设备', 'orange'],
+  waiting_client: ['等待客户端上线', 'orange'],
   retry_wait: ['等待重试', 'orange'],
   verifying: ['等待确认', 'blue'],
   activating: ['正在切换', 'blue'],
-  draining: ['旧连接排空中', 'blue'],
+  draining: ['等待旧连接结束', 'blue'],
   succeeded: ['已完成', 'green'],
   failed: ['失败', 'red'],
   cancelled: ['已取消', 'default'],
-  needs_attention: ['待人工处理', 'orange'],
+  needs_attention: ['需要手动处理', 'orange'],
 }
-export const stateLabel = (status: string) => Object.hasOwn(states, status) ? states[status]?.[0] : '未识别的阶段'
+export const stateLabel = (status: string) => Object.hasOwn(states, status) ? states[status]?.[0] : '未知状态'
 export const stateColor = (status: string) => Object.hasOwn(states, status) ? states[status]?.[1] : 'default'
 export const inProgress = (status: string) => [
   'queued', 'preparing', 'waiting_external', 'waiting_client', 'verifying', 'activating', 'draining',

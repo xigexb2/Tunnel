@@ -33,7 +33,7 @@ async function load(page = response.value?.page ?? 1, size = pageSize.value) {
     const data = await loadConfigurationHistory(submitted.value, page, size, request.signal)
     if (!request.signal.aborted) response.value = data
   } catch (reason) {
-    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '查询配置履历失败'
+    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '加载配置记录失败'
   } finally {
     if (pending === request) loading.value = false
   }
@@ -59,10 +59,10 @@ onUnmounted(() => pending?.abort())
 </script>
 
 <template>
-  <section class="table-panel" aria-label="配置履历" :aria-busy="loading">
+  <section class="table-panel" aria-label="配置记录" :aria-busy="loading">
     <a-form layout="vertical" :model="filters" class="history-filters" @finish="query">
       <a-form-item label="关键字" :html-for="formId + '-keyword'">
-        <a-input :id="formId + '-keyword'" v-model:value="filters.keyword" placeholder="资源、设备、账号或操作 ID" :maxlength="96" allow-clear />
+        <a-input :id="formId + '-keyword'" v-model:value="filters.keyword" placeholder="资源、客户端、账号或操作 ID" :maxlength="96" allow-clear />
       </a-form-item>
       <a-form-item v-if="!lockedFilters?.kind" label="资源类型" :html-for="formId + '-kind'">
         <a-select :id="formId + '-kind'" v-model:value="filters.kind" :options="configurationKinds" placeholder="全部资源类型" allow-clear />
@@ -78,19 +78,19 @@ onUnmounted(() => pending?.abort())
     </a-form>
     <div v-if="filters.resource || filters.device || filters.operation_id" class="history-scope">
       <a-tag v-if="filters.resource">资源 {{ filters.resource }}</a-tag>
-      <a-tag v-if="filters.device">设备 {{ filters.device }}</a-tag>
+      <a-tag v-if="filters.device">客户端 {{ filters.device }}</a-tag>
       <a-tag v-if="filters.operation_id">操作 {{ filters.operation_id }}</a-tag>
     </div>
     <a-alert v-if="error" class="history-error" type="error" :message="error" show-icon />
-    <HistoryRecords :items="response?.items ?? []" :loading="loading" empty="暂无配置履历" :table-min-width="1180">
+    <HistoryRecords :items="response?.items ?? []" :loading="loading" empty="暂无配置记录" :table-min-width="1180">
       <template #table>
-        <business-table :data="response?.items ?? []" :loading="loading" empty-text="暂无配置履历"
+        <business-table :data="response?.items ?? []" :loading="loading" empty-text="暂无配置记录"
           :first-row="((response?.page ?? 1) - 1) * (response?.page_size ?? 10)" custom-selection>
           <vxe-column title="发生时间" min-width="156"><template #default="{ row }"><HistoryTimestamp :value="row.at" /></template></vxe-column>
           <vxe-column field="owner" title="归属" min-width="82" />
           <vxe-column title="资源类型" min-width="98"><template #default="{ row }">{{ configurationKind(row.kind) }}</template></vxe-column>
           <vxe-column title="资源标识" field="resource" min-width="136" />
-          <vxe-column title="设备" min-width="116"><template #default="{ row }">{{ row.device || '—' }}</template></vxe-column>
+          <vxe-column title="客户端" min-width="116"><template #default="{ row }">{{ row.device || '—' }}</template></vxe-column>
           <vxe-column title="动作" min-width="74"><template #default="{ row }">{{ configurationAction(row.action) }}</template></vxe-column>
           <vxe-column title="版本" field="revision" min-width="70" />
           <vxe-column title="阶段" min-width="128"><template #default="{ row }">
@@ -110,7 +110,7 @@ onUnmounted(() => pending?.abort())
         </div>
         <dl class="history-record-fields">
           <div class="history-record-full"><dt>资源</dt><dd>{{ row.resource }}</dd></div>
-          <div v-if="row.device && row.device !== lockedFilters?.device" class="history-record-full"><dt>设备</dt><dd>{{ row.device }}</dd></div>
+          <div v-if="row.device && row.device !== lockedFilters?.device" class="history-record-full"><dt>客户端</dt><dd>{{ row.device }}</dd></div>
           <div><dt>发生时间</dt><dd><HistoryTimestamp :value="row.at" /></dd></div>
           <div><dt>归属</dt><dd>{{ row.owner }}</dd></div>
           <div><dt>版本</dt><dd>{{ row.revision }}</dd></div>

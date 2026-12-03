@@ -268,7 +268,7 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
         </a-form-item>
         <p v-if="mappingType === 'native'">选择已登记的 TCP 或 UDP 端口，以及目标客户端和内网地址。</p>
         <p v-else-if="mappingType === 'route'">选择域名和 WebSocket 入口端口，再添加 URL 路径和各路径对应的目标。</p>
-        <p v-else>设置目标客户端和内网地址，再在映射详情中授权访问设备及其本地监听地址。</p>
+        <p v-else>设置目标客户端和内网地址，再在映射详情中选择允许访问的客户端，并填写其本地监听地址。</p>
       </a-form>
     </a-modal>
     <ClientKeyDialog v-if="createdClient && state.can('clients.key')" :client="createdClient" @close="createdClient = undefined" />
@@ -328,7 +328,7 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
       </a-form>
       <template #footer="{ requestClose }">
         <a-button :disabled="busy" @click="requestClose">取消</a-button>
-        <a-button type="primary" :loading="busy" @click="submit">保存</a-button>
+        <a-button type="primary" :loading="busy" @click="submit">{{ dialog === 'device' ? '添加' : '保存' }}</a-button>
       </template>
     </BusinessDrawer>
   </a-config-provider>

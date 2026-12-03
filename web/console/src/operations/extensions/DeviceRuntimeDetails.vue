@@ -17,7 +17,7 @@ function featureName(key: string) {
 <template>
   <section aria-label="客户端运行状态">
     <a-descriptions :column="1" size="small" bordered>
-      <a-descriptions-item label="协商协议代次">{{ device.peer_generation ?? '—' }}</a-descriptions-item>
+      <a-descriptions-item label="控制协议版本">{{ device.peer_generation ?? '—' }}</a-descriptions-item>
       <a-descriptions-item label="客户端心跳间隔">
         {{ device.control_heartbeat_secs == null ? '—' : device.control_heartbeat_secs + ' 秒' }}
       </a-descriptions-item>
@@ -28,25 +28,25 @@ function featureName(key: string) {
             {{ featureName(key) }} {{ enabled ? '可用' : '不可用' }}
           </a-tag>
         </a-space>
-        <span v-else>暂无控制连接上报</span>
+        <span v-else>客户端暂未上报</span>
       </a-descriptions-item>
       <a-descriptions-item label="工作中继">
         {{ device.relay_protocols?.map(protocol => relayLabels[protocol]).join('、') || '—' }}
         <div v-if="device.default_relay_protocol">默认 {{ relayLabels[device.default_relay_protocol] }}</div>
       </a-descriptions-item>
-      <a-descriptions-item v-if="Object.keys(device.profile?.feature_gates ?? {}).length" label="客户端声明的功能开关">
+      <a-descriptions-item v-if="Object.keys(device.profile?.feature_gates ?? {}).length" label="客户端功能开关">
         <a-space wrap>
           <a-tag v-for="(enabled, key) in device.profile?.feature_gates" :key="key">{{ featureName(key) }} {{ enabled ? '开启' : '关闭' }}</a-tag>
         </a-space>
       </a-descriptions-item>
-      <a-descriptions-item v-if="Object.keys(device.profile?.metadata ?? {}).length" label="客户端公开元数据">
+      <a-descriptions-item v-if="Object.keys(device.profile?.metadata ?? {}).length" label="客户端附加信息">
         <dl class="runtime-meta">
           <template v-for="(value, key) in device.profile?.metadata" :key="key">
             <dt>{{ Object.hasOwn(metadataLabels, key) ? metadataLabels[key] : key }}</dt><dd>{{ value }}</dd>
           </template>
         </dl>
       </a-descriptions-item>
-      <a-descriptions-item v-if="Object.keys(device.profile?.annotations ?? {}).length" label="客户端公开注解">
+      <a-descriptions-item v-if="Object.keys(device.profile?.annotations ?? {}).length" label="客户端备注">
         <dl class="runtime-meta">
           <template v-for="(value, key) in device.profile?.annotations" :key="key"><dt>{{ key }}</dt><dd>{{ value }}</dd></template>
         </dl>

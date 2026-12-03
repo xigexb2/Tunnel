@@ -49,7 +49,7 @@ export async function downloadDeviceLogs(device: string, signal: AbortSignal) {
     headers: project.headers,
     signal: request,
   })
-  if (!response.ok) throw await readApiError(response, '设备日志下载失败')
+  if (!response.ok) throw await readApiError(response, '客户端日志下载失败')
   const data = await response.blob()
   request.throwIfAborted()
   const url = URL.createObjectURL(data)

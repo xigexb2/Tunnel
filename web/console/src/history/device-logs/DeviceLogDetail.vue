@@ -35,8 +35,8 @@ async function copy() {
     <dl class="device-log-fields">
       <div v-if="log.event !== eventLabel"><dt>事件代码</dt><dd><code>{{ log.event }}</code></dd></div>
       <div><dt>上报时间</dt><dd>{{ dateTime(log.happened_at) }}</dd></div>
-      <div><dt>客户端事件时间</dt><dd>{{ dateTime(log.occurred_at * 1000) }}</dd></div>
-      <div><dt>客户端丢弃数</dt><dd>{{ log.dropped.toLocaleString('zh-CN') }}</dd></div>
+      <div><dt>事件发生时间</dt><dd>{{ dateTime(log.occurred_at * 1000) }}</dd></div>
+      <div><dt>丢弃的日志数</dt><dd>{{ log.dropped.toLocaleString('zh-CN') }}</dd></div>
       <div><dt>记录游标</dt><dd><code>{{ log.cursor }}</code></dd></div>
     </dl>
     <details ref="rawDetails" class="device-log-raw">

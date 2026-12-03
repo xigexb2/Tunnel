@@ -22,4 +22,4 @@ export const templateFormatHints: Record<TemplateFormat, string> = {
 }
 
 export { notificationEventLabel as templateEventLabel } from '../api'
-export const templateStateLabel = (row: ChannelTemplate) => row.customized ? '自定义' : row.built_in ? '渠道预置' : '空模板'
+export const templateStateLabel = (row: ChannelTemplate) => row.customized ? '自定义' : row.built_in ? '渠道默认' : '空模板'

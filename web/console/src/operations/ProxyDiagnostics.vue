@@ -75,7 +75,7 @@ const p2pFailures: Record<string, string> = {
   capacity: '直连并发达到上限',
   visitor_control: '访问端控制连接或直连凭据不可用',
   provider_control: '提供端未接受直连，请检查在线状态与直连能力',
-  probe_signal: '服务端未能下发 UDP 探测信令',
+  probe_signal: '服务端未发送 UDP 探测指令',
   udp_probe: 'UDP 探测未完成，请检查探测端口与两端出口',
   candidate_address: '服务端无法为两端选出独立的同族地址',
   peer_handshake: '探测已完成，两端未确认直连就绪，请检查 NAT 与提供端日志',
@@ -91,7 +91,7 @@ const p2pProbeStages: Record<P2pProbeStage, string> = {
   challenge_unconfirmed: '已收到探测请求，未确认回程挑战',
   confirmed: '已确认与探测入口双向可达',
 }
-const p2pPaths = { direct: 'QUIC 直连', relay: '回落到中继' }
+const p2pPaths = { direct: 'QUIC 直连', relay: '中继转发' }
 
 function p2pFailureText(p2p: NonNullable<ProxyDiagnostic['p2p']>) {
   const detail = p2p.last_failure_detail && p2pFailureDetails[p2p.last_failure_detail]
@@ -192,7 +192,7 @@ onUnmounted(() => { disposed = true })
       <vxe-column title="服务端状态" min-width="140">
         <template #default="{ row }">
           <a-tag :color="diagnosticState(row.state)?.color">{{ diagnosticState(row.state)?.label ?? '未知状态' }}</a-tag>
-          <div v-if="row.p2p?.last_path === 'relay'" class="hint">最近回落到中继</div>
+          <div v-if="row.p2p?.last_path === 'relay'" class="hint">最近一次改走中继</div>
         </template>
       </vxe-column>
       <vxe-column title="活跃会话" min-width="100" align="right">
@@ -219,7 +219,7 @@ onUnmounted(() => { disposed = true })
         <a-descriptions-item label="入口">
           <template v-if="detail.port == null">
             访问端业务 WSS · <code>{{ detail.path }}</code>
-            <div class="hint">使用访问端的业务入口地址与此路径。注册、控制和工作中继各有专用入口。</div>
+            <div class="hint">访问服务时，请使用访问者入口地址和此映射路径。</div>
           </template>
           <template v-else><code>{{ entry(detail) }}</code></template>
         </a-descriptions-item>
@@ -252,7 +252,7 @@ onUnmounted(() => { disposed = true })
         <a-descriptions-item v-if="detail.p2p" label="XTCP 直连">
           <div v-if="!detail.p2p.enabled">服务端未启用 UDP 探测，直连请求使用中继。</div>
           <div v-else-if="!detail.p2p.provider_ready">提供端直连能力未就绪，符合条件的请求可使用中继。</div>
-          <div v-else>双方支持直连时先尝试探测，协商失败后回落至中继。</div>
+          <div v-else>两端都支持直连时会先尝试直连，失败后自动使用中继。</div>
           <div class="hint">活跃 {{ detail.p2p.active }} · 已建立 {{ detail.p2p.established }} · 协商失败 {{ detail.p2p.failed }}</div>
           <div>最近成功路径：{{ detail.p2p.last_path ? p2pPaths[detail.p2p.last_path] : '暂无观测' }}</div>
           <template v-if="detail.p2p.last_failure">
@@ -265,7 +265,7 @@ onUnmounted(() => { disposed = true })
               <div>提供端探测：{{ p2pProbeStages[detail.p2p.last_failure_probe.provider] ?? '未知进度' }}</div>
             </div>
           </template>
-          <div class="hint">成功回落 {{ detail.p2p.fallback }} · 直连转中继 {{ detail.p2p.direct_to_relay }} · 中继转直连 {{ detail.p2p.relay_to_direct }}</div>
+          <div class="hint">中继回退 {{ detail.p2p.fallback }} · 直连转中继 {{ detail.p2p.direct_to_relay }} · 中继转直连 {{ detail.p2p.relay_to_direct }}</div>
           <div v-if="detail.p2p.client_cooldown_relay != null || detail.p2p.client_retry_budget_relay != null" class="hint">
             等待恢复探测期间走中继 {{ detail.p2p.client_cooldown_relay ?? '—' }} · 达到恢复探测上限后走中继 {{ detail.p2p.client_retry_budget_relay ?? '—' }}
           </div>

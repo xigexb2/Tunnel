@@ -50,7 +50,7 @@ async function copyKey() {
 
 <template>
   <section aria-label="客户端密钥">
-    <p class="key-description">启动或迁移客户端时，请配置服务器地址、客户根 CA 公共证书和客户端密钥。</p>
+    <p class="key-description">启动或迁移客户端时，请配置服务器地址、根 CA 证书和客户端密钥。</p>
     <a-alert v-if="error" type="error" :message="error" show-icon />
     <code v-if="clientKey" class="key-value" aria-label="完整客户端密钥">{{ clientKey }}</code>
     <div class="key-actions">

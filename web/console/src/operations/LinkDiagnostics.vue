@@ -65,10 +65,10 @@ const statuses: Record<string, [string, string]> = {
   dial_failed: ['提供端报告 TCP 拨号失败', 'red'],
   cancelled: ['映射或设备授权发生变更', 'orange'],
   direct: ['最近走 QUIC 直连', 'green'],
-  relay: ['最近回落到中继', 'orange'],
-  relay_provider_unsupported: ['提供端未声明所需的工作中继协议', 'orange'],
+  relay: ['最近一次改走中继', 'orange'],
+  relay_provider_unsupported: ['提供端未启用该中继协议', 'orange'],
   relay_gateway_unavailable: ['网关未启用所需的工作中继协议', 'orange'],
-  relay_compression_unsupported: ['提供端未声明逐映射压缩能力', 'orange'],
+  relay_compression_unsupported: ['提供端未启用映射压缩', 'orange'],
   capacity_available: ['当前有可用名额', 'blue'],
   capacity_exhausted: ['当前名额已用完', 'orange'],
 }

@@ -174,7 +174,7 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
       <header class="overview-toolbar">
         <h2>配置状态</h2>
         <a-button v-if="consoleState.can('page.configurationHistory') && mappingOverview.problems.length"
-          @click="emit('failures')">查看失败履历</a-button>
+          @click="emit('failures')">查看失败记录</a-button>
       </header>
       <dl class="overview-config-summary">
         <div><dt>待客户端准备</dt><dd>{{ mappingOverview.preparing }}</dd></div>

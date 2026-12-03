@@ -61,10 +61,10 @@ const dirty = computed(() => {
   const policy = info.value?.policy
   return Boolean(policy && (draft.enabled !== policy.enabled || draft.lead !== policy.renew_before_seconds))
 })
-const title = computed(() => dialog.value?.mode === 'policy' ? '修改客户端自动轮换'
+const title = computed(() => dialog.value?.mode === 'policy' ? '设置客户端证书自动轮换'
   : dialog.value?.mode === 'cancel' ? '取消轮换？'
     : dialog.value?.mode === 'retry' ? '重试轮换？'
-      : dialog.value?.mode === 'revoke' ? '紧急吊销客户端' : '轮换客户端证书和私钥？')
+      : dialog.value?.mode === 'revoke' ? '紧急吊销客户端证书和密钥' : '轮换客户端证书和私钥？')
 const submitDisabled = computed(() => Boolean(issue.value)
   || (dialog.value?.mode === 'revoke' && !revokePassword.value)
   || (dialog.value?.mode === 'start' && expired.value))
@@ -166,7 +166,7 @@ async function submit() {
         device_id: id, enabled: draft.enabled, interval_seconds: draft.lead, expected_version: draft.version,
       }, writes.signal)
       writes.signal.throwIfAborted()
-      message.success('客户端轮换策略已保存')
+      message.success('客户端证书自动轮换设置已保存')
     } else if (selected.mode === 'revoke') {
       if (!password) throw new Error('请输入当前登录密码')
       await credentialApi(path + '/revoke', 'POST', { password }, writes.signal)
@@ -182,7 +182,7 @@ async function submit() {
           action: selected.mode,
         }, writes.signal)
       writes.signal.throwIfAborted()
-      message.success(selected.mode === 'cancel' ? '轮换操作已取消' : '轮换请求已受理，可在记录中查看进度')
+      message.success(selected.mode === 'cancel' ? '轮换操作已取消' : '已提交轮换请求，可在轮换记录中查看进度')
       details.value = result.operation_id
     }
     closeDialog()
@@ -218,48 +218,48 @@ onUnmounted(() => {
   <div class="rotation-stack">
     <section class="table-panel" :aria-busy="loading">
       <div class="section-bar">
-        <a-select v-if="!fixedDevice" v-model:value="current" aria-label="轮换客户端" placeholder="选择客户端" :options="options" :disabled="busy"
+        <a-select v-if="!fixedDevice" v-model:value="current" aria-label="选择客户端" placeholder="选择客户端" :options="options" :disabled="busy"
           class="device-select" show-search option-filter-prop="label" />
         <a-space wrap>
           <a-button :loading="loading" :disabled="!current || busy" @click="load()">刷新</a-button>
-          <a-button v-if="canConfigure && info && !info.revocation" :disabled="busy || Boolean(issue)" @click="open('policy')">自动策略</a-button>
+          <a-button v-if="canConfigure && info && !info.revocation" :disabled="busy || Boolean(issue)" @click="open('policy')">设置自动轮换</a-button>
           <a-button v-if="canConfigure && info && !info.revocation" type="primary"
-            :disabled="busy || active || expired || !info.fingerprint || Boolean(issue)" @click="open('start')">立即轮换</a-button>
+            :disabled="busy || active || expired || !info.fingerprint || Boolean(issue)" @click="open('start')">轮换证书和私钥</a-button>
           <a-button v-if="canConfigure && info && !info.revocation" danger :disabled="busy || Boolean(issue)" @click="open('revoke')">紧急吊销</a-button>
         </a-space>
       </div>
       <a-alert v-if="issue" :message="issue" type="error" show-icon />
-      <a-alert v-if="info?.revocation" :message="'客户端已吊销 · ' + seconds(info.revocation.revoked_at)"
+      <a-alert v-if="info?.revocation" :message="'客户端证书已吊销 · ' + seconds(info.revocation.revoked_at)"
         description="该客户端的全部证书和密钥均已失效。请添加新的客户端接入。" type="warning" show-icon />
       <a-alert v-else-if="expired" message="客户端证书已过期"
-        description="请通过客户端注册流程恢复身份，过期证书无法续期。" type="warning" show-icon />
+        description="请用客户端密钥重新申请证书。" type="warning" show-icon />
       <p v-if="!devices.length">添加客户端后可查看它的证书和轮换记录。</p>
       <a-spin v-if="!info && loading" />
       <a-descriptions v-if="info" :column="{ xs: 1, sm: 2 }" size="small" bordered>
-        <a-descriptions-item label="当前代次">{{ info.generation || '尚未签发' }}</a-descriptions-item>
-        <a-descriptions-item label="证书到期">{{ seconds(info.expires_at) }}</a-descriptions-item>
+        <a-descriptions-item label="当前证书版本">{{ info.generation || '尚未签发' }}</a-descriptions-item>
+        <a-descriptions-item label="到期时间">{{ seconds(info.expires_at) }}</a-descriptions-item>
         <a-descriptions-item label="控制连接">{{ !info.revocation && picked?.online ? '在线' : '离线' }}</a-descriptions-item>
-        <a-descriptions-item label="自动策略">{{ info.policy.enabled ? '到期前 ' + info.policy.renew_before_seconds.toLocaleString('zh-CN') + ' 秒轮换' : '仅手动轮换' }}</a-descriptions-item>
-        <a-descriptions-item label="自动轮换窗口">
+        <a-descriptions-item label="自动轮换">{{ info.policy.enabled ? '到期前 ' + info.policy.renew_before_seconds.toLocaleString('zh-CN') + ' 秒轮换' : '仅手动轮换' }}</a-descriptions-item>
+        <a-descriptions-item label="可开始自动轮换的时间">
           {{ automaticWindow ? seconds(automaticWindow) + ' 起，客户端需在线' : '—' }}
         </a-descriptions-item>
-        <a-descriptions-item label="最近完成">{{ seconds(lastSuccess) }}</a-descriptions-item>
-        <a-descriptions-item label="指纹"><code>{{ info.fingerprint || '—' }}</code></a-descriptions-item>
+        <a-descriptions-item label="上次完成时间">{{ seconds(lastSuccess) }}</a-descriptions-item>
+        <a-descriptions-item label="证书指纹"><code>{{ info.fingerprint || '—' }}</code></a-descriptions-item>
       </a-descriptions>
     </section>
     <section v-if="info" class="table-panel">
       <h2>证书轮换记录</h2>
       <div class="rotation-filters">
-        <a-input-search v-model:value="keyword" placeholder="搜索操作、阶段或指纹" aria-label="搜索轮换记录" allow-clear />
+        <a-input-search v-model:value="keyword" placeholder="搜索操作、状态或证书指纹" aria-label="搜索轮换记录" allow-clear />
         <a-select v-model:value="source" :options="sourceOptions" aria-label="轮换触发方式" />
-        <a-select v-model:value="phase" :options="phaseOptions" aria-label="轮换阶段" />
+        <a-select v-model:value="phase" :options="phaseOptions" aria-label="轮换状态" />
       </div>
       <business-table :data="visibleRows" stripe :row-config="{ keyField: 'id' }" empty-text="暂无匹配的轮换记录" :first-row="((page) - 1) * (pageSize)">
-        <vxe-column title="触发" width="88">
+        <vxe-column title="来源" width="88">
           <template #default="{ row }">{{ sourceLabels[row.source as DeviceOperation['source']] }}</template>
         </vxe-column>
-        <vxe-column title="代次" width="105"><template #default="{ row }">{{ row.expected_generation }} → {{ row.target_generation }}</template></vxe-column>
-        <vxe-column title="阶段" min-width="125"><template #default="{ row }"><a-tag :color="stateColor(row.status)">{{ stateLabel(row.status) }}</a-tag></template></vxe-column>
+        <vxe-column title="证书版本" width="105"><template #default="{ row }">{{ row.expected_generation }} → {{ row.target_generation }}</template></vxe-column>
+        <vxe-column title="状态" min-width="125"><template #default="{ row }"><a-tag :color="stateColor(row.status)">{{ stateLabel(row.status) }}</a-tag></template></vxe-column>
         <vxe-column title="更新时间（北京时间）" min-width="185"><template #default="{ row }">{{ seconds(row.updated_at) }}</template></vxe-column>
         <vxe-column title="操作" min-width="135">
           <template #default="{ row }">
@@ -283,7 +283,7 @@ onUnmounted(() => {
           <a-input-number v-model:value="draft.lead" aria-label="到期前多久开始，单位秒" :min="3600" :max="82800" :precision="0" />
         </a-form-item>
       </a-form>
-      <p v-else-if="dialog?.mode === 'start'">客户端将在本机生成新私钥。轮换可能重建控制连接，离线客户端须在操作期限内上线。</p>
+      <p v-else-if="dialog?.mode === 'start'">客户端会生成新私钥并申请新证书，轮换时控制连接可能会重连。离线客户端需要在轮换期限内上线。</p>
       <p v-else-if="dialog?.mode === 'cancel'">将停止该轮换操作，当前证书保持有效。</p>
       <a-form v-else-if="dialog?.mode === 'revoke'" layout="vertical" @submit="submit">
         <p>将立即断开该客户端的连接，并永久吊销全部证书和密钥。</p>
@@ -293,11 +293,11 @@ onUnmounted(() => {
         </a-form-item>
         <button type="submit" hidden />
       </a-form>
-      <p v-else>服务端将确认当前代次和操作期限后开始重试。</p>
+      <p v-else>服务端会核对当前证书版本和轮换期限，再重试。</p>
       <template #footer="{ requestClose }">
         <a-button :disabled="busy" @click="requestClose">取消</a-button>
         <a-button type="primary" :danger="dialog.mode === 'revoke'" :disabled="submitDisabled" :loading="busy" @click="submit">
-          {{ dialog.mode === 'policy' ? '保存策略' : dialog.mode === 'revoke' ? '吊销客户端' : '确认操作' }}
+          {{ dialog.mode === 'policy' ? '保存设置' : dialog.mode === 'revoke' ? '吊销证书和密钥' : '确认操作' }}
         </a-button>
       </template>
     </BusinessDrawer>
@@ -309,8 +309,8 @@ onUnmounted(() => {
       <a-descriptions :column="1" size="small" bordered>
         <a-descriptions-item label="触发">{{ sourceLabels[operation.source] }}</a-descriptions-item>
         <a-descriptions-item label="阶段">{{ stateLabel(operation.status) }}</a-descriptions-item>
-        <a-descriptions-item label="预期 / 目标代次">{{ operation.expected_generation }} / {{ operation.target_generation }}</a-descriptions-item>
-        <a-descriptions-item label="当前活动代次">{{ info?.generation || '—' }}</a-descriptions-item>
+        <a-descriptions-item label="原证书版本 / 目标版本">{{ operation.expected_generation }} / {{ operation.target_generation }}</a-descriptions-item>
+        <a-descriptions-item label="当前证书版本">{{ info?.generation || '—' }}</a-descriptions-item>
         <a-descriptions-item label="旧 / 候选指纹">{{ brief(operation.old_fingerprint) }} / {{ brief(operation.candidate_fingerprint) }}</a-descriptions-item>
         <a-descriptions-item label="发起">{{ seconds(operation.created_at) }}</a-descriptions-item>
         <a-descriptions-item label="截止">{{ seconds(operation.deadline) }}</a-descriptions-item>

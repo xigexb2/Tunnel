@@ -45,8 +45,8 @@ export function useConsoleWorkspace() {
     diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
     protocols: '协议目录',
     public: '域名与证书',
-    traffic: '历史流量', audit: '审计记录', configurationHistory: '配置履历', jobs: '任务调度',
-    rotation: '证书与凭据轮换',
+    traffic: '历史流量', audit: '审计记录', configurationHistory: '配置记录', jobs: '任务调度',
+    rotation: '证书轮换',
     notifications: '通知渠道', notificationTemplates: '通知模板',
     securityManagement: '安全管理',
   }
@@ -288,7 +288,7 @@ export function useConsoleWorkspace() {
         const { id } = await api<{ id: string }>('/clients', 'POST', { label })
         if (state.can('clients.key')) createdClient.value = { id, label }
         newDevice.label = ''
-        message.success('客户端已注册')
+        message.success('已添加客户端')
       } else if (dialog.value === 'account') {
         await credentialApi('/accounts', 'POST', newAccount)
         Object.assign(newAccount, { username: '', password: '', role: 'operator' })

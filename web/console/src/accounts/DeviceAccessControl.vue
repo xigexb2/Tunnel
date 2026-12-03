@@ -28,7 +28,7 @@ async function read() {
   try {
     access.value = await api<Access>(path, 'GET', undefined, request.signal)
   } catch (reason) {
-    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '读取客户端接入状态失败'
+    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '加载客户端接入设置失败'
   } finally { loading.value = false }
 }
 
@@ -64,9 +64,9 @@ async function toggle(password: string) {
     if (request.signal.aborted) return
     if (reason instanceof ApiError && reason.status === 409) {
       closeConfirmation()
-      error.value = '客户端接入状态已变化，请重新读取。'
+      error.value = '客户端接入设置已更新，请刷新后重试。'
     } else {
-      confirmError.value = reason instanceof Error ? reason.message : '更新客户端接入状态失败'
+      confirmError.value = reason instanceof Error ? reason.message : '保存客户端接入设置失败'
     }
   } finally {
     busy.value = false
@@ -93,7 +93,7 @@ watch(canConfigure, allowed => { if (!allowed) closeConfirmation() })
           :disabled="loading || !!error" :loading="busy" @change="value => requestChange(value === true)" />
       </div>
       <div v-if="error" class="device-access-actions">
-        <a-button :disabled="busy || loading" @click="read">重新读取</a-button>
+        <a-button :disabled="busy || loading" @click="read">刷新</a-button>
       </div>
     </a-spin>
     <PasswordConfirmationDialog v-if="pending" :title="pending.enabled ? '恢复客户端接入？' : '暂停客户端接入？'"

@@ -44,20 +44,20 @@ const password = ref('')
 const verificationCode = ref('')
 const draft = reactive({ enabled: true, interval: undefined as number | undefined, version: 0 })
 const resources: Record<string, string> = {
-  gateway_leaf: '网关叶证书', intermediate_ca: '中间 CA', trust_root: '根信任',
-  wrapping_key: '包装密钥', external_credentials: '外部服务凭据', console_password: '控制台登录密码',
+  gateway_leaf: '网关证书', intermediate_ca: 'Tunnel CA 证书', trust_root: '根 CA',
+  wrapping_key: '通知加密密钥', external_credentials: '外部服务凭据', console_password: '控制台登录密码',
 }
 const modes: Record<string, string> = {
-  automatic_and_manual: '自动及手动', manual_external: '需要外部操作', unavailable: '当前不可用', self_service: '账号自助',
-  managed_workflow: '轮换中心',
+  automatic_and_manual: '自动或手动', manual_external: '在外部服务中操作', unavailable: '当前不可用', self_service: '在账号设置中操作',
+  managed_workflow: '在此页面操作',
 }
 const errors: Record<string, string> = {
-  generation_changed: '网关证书代次已变化，请刷新后核对当前代次',
+  generation_changed: '网关证书已更新，请刷新后重试',
   request_expired: '网关证书轮换请求已过期',
   activation_interrupted: '网关证书切换中断',
   signing_failed: '网关证书签发失败',
-  validity_not_extended: '中间 CA 的剩余有效期无法延长网关证书的有效期',
-  verification_failed: '候选网关证书验证失败',
+  validity_not_extended: 'Tunnel CA 证书即将到期，无法续签有效期更长的网关证书',
+  verification_failed: '新网关证书未通过验证',
   identity_write_failed: '无法保存网关证书及私钥',
 }
 const errorCode = /^[a-z][a-z0-9_]*$/
@@ -77,9 +77,9 @@ const policyInterval = computed(() => {
 const confirmDisabled = computed(() => Boolean(busy.value || error.value || selectedBlocker.value
   || (editingPolicy.value ? policyInterval.value == null : !password.value || !validVerificationCode(verificationCode.value))))
 const title = computed(() => {
-  if (selected.value?.mode === 'policy') return editingPolicy.value ? '修改网关自动轮换策略' : '确认保存网关自动轮换策略'
+  if (selected.value?.mode === 'policy') return editingPolicy.value ? '设置网关证书自动轮换' : '确认保存自动轮换设置'
   if (selected.value?.mode === 'start') return actionName(selected.value.action) + '？'
-  return selected.value?.action === 'retry' ? '重试网关轮换？' : '取消网关轮换？'
+  return selected.value?.action === 'retry' ? '重试网关证书轮换？' : '取消网关证书轮换？'
 })
 const submitLabel = computed(() => selected.value?.mode === 'policy' ? (editingPolicy.value ? '继续' : '验证并保存')
   : selected.value?.mode === 'operation' && selected.value.action === 'cancel' ? '取消轮换' : '提交轮换')
@@ -180,7 +180,7 @@ async function submit() {
         : await credentialApi<{ operation_id: string }>(operationPath(dialog.id, 'gateway_leaf', undefined, true), 'POST', {
           action: dialog.action, idempotency_key: dialog.action === 'retry' ? dialog.key : undefined, ...verification,
         })
-      message.success(dialog.action === 'cancel' ? '轮换操作已取消' : '轮换请求已受理，可在记录中查看进度')
+      message.success(dialog.action === 'cancel' ? '轮换操作已取消' : '已提交轮换请求，可在轮换记录中查看进度')
       selectedId.value = result.operation_id
     }
     close()
@@ -218,7 +218,7 @@ onUnmounted(() => {
         <a-space wrap>
           <a-button :loading="loading" :disabled="busy" @click="load()">刷新</a-button>
           <template v-if="canManage && panel">
-            <a-button :disabled="busy || Boolean(error || policyBlocker)" @click="open('policy')">自动策略</a-button>
+            <a-button :disabled="busy || Boolean(error || policyBlocker)" @click="open('policy')">设置自动轮换</a-button>
             <a-button :disabled="busy || progress || Boolean(error || leafBlocker)" @click="open('renew')">立即续签</a-button>
             <a-button type="primary" :disabled="busy || progress || Boolean(error || leafBlocker)" @click="open('rekey')">轮换证书与私钥</a-button>
           </template>
@@ -228,17 +228,17 @@ onUnmounted(() => {
       <a-alert v-if="capabilityError" message="轮换权限暂不可用" :description="capabilityError" type="warning" show-icon />
       <a-spin v-if="!panel && loading" />
       <a-descriptions v-if="panel" :column="{ xs: 1, sm: 2 }" size="small" bordered>
-        <a-descriptions-item label="证书主机">{{ panel.active.host }}</a-descriptions-item>
-        <a-descriptions-item label="当前代次"><code>{{ panel.active.generation }}</code></a-descriptions-item>
+        <a-descriptions-item label="证书中的主机名">{{ panel.active.host }}</a-descriptions-item>
+        <a-descriptions-item label="当前证书版本"><code>{{ panel.active.generation }}</code></a-descriptions-item>
         <a-descriptions-item label="生效时间">{{ seconds(panel.active.not_before) }}</a-descriptions-item>
         <a-descriptions-item label="到期时间">{{ seconds(panel.active.expires_at) }}</a-descriptions-item>
-        <a-descriptions-item label="自动策略">{{ panel.policy.enabled ? '每 ' + panel.policy.interval_secs.toLocaleString('zh-CN') + ' 秒钟检查轮换' : '仅手动轮换' }}</a-descriptions-item>
-        <a-descriptions-item label="下次计划">{{ seconds(panel.policy.next_at) }}</a-descriptions-item>
-        <a-descriptions-item label="最近完成">{{ seconds(lastSuccess) }}</a-descriptions-item>
+        <a-descriptions-item label="自动轮换">{{ panel.policy.enabled ? '每 ' + panel.policy.interval_secs.toLocaleString('zh-CN') + ' 秒检查一次' : '仅手动轮换' }}</a-descriptions-item>
+        <a-descriptions-item label="下次检查">{{ seconds(panel.policy.next_at) }}</a-descriptions-item>
+        <a-descriptions-item label="上次完成时间">{{ seconds(lastSuccess) }}</a-descriptions-item>
         <a-descriptions-item v-if="leafBlocker || policyBlocker" label="操作权限">
           <div>
             <div v-if="leafBlocker">手动轮换 · {{ leafBlocker }}</div>
-            <div v-if="policyBlocker">自动策略 · {{ policyBlocker }}</div>
+            <div v-if="policyBlocker">自动轮换 · {{ policyBlocker }}</div>
           </div>
         </a-descriptions-item>
       </a-descriptions>
@@ -246,15 +246,15 @@ onUnmounted(() => {
     <TransportTokenPanel v-if="panel?.transport_token" :status="panel.transport_token" :stale="Boolean(error)" />
     <MaterialRotationPanel v-if="panel" :capabilities="capabilities" :can-manage="canManage" />
     <section v-if="panel" class="table-panel">
-      <h2>网关轮换记录</h2>
+      <h2>网关证书轮换记录</h2>
       <div class="tools">
-        <a-input-search v-model:value="operationSearch" placeholder="搜索动作、阶段或操作人" aria-label="搜索网关轮换记录" allow-clear />
+        <a-input-search v-model:value="operationSearch" placeholder="搜索操作、状态或操作人" aria-label="搜索网关证书轮换记录" allow-clear />
         <a-button :loading="loading" :disabled="busy" @click="load()">刷新</a-button>
       </div>
-      <business-table :data="operationPage.visibleRows.value" stripe :row-config="{ keyField: 'id' }" empty-text="暂无匹配的网关轮换记录" :first-row="((operationPage.page.value) - 1) * (operationPage.pageSize.value)">
-        <vxe-column title="触发" width="85"><template #default="{ row }">{{ row.trigger === 'automatic' ? '自动' : '手动' }}</template></vxe-column>
-        <vxe-column title="动作" min-width="140"><template #default="{ row }">{{ actionName(row.action) }}</template></vxe-column>
-        <vxe-column title="阶段" min-width="125"><template #default="{ row }"><a-tag :color="stateColor(row.status)">{{ stateLabel(row.status) }}</a-tag></template></vxe-column>
+      <business-table :data="operationPage.visibleRows.value" stripe :row-config="{ keyField: 'id' }" empty-text="暂无匹配的网关证书轮换记录" :first-row="((operationPage.page.value) - 1) * (operationPage.pageSize.value)">
+        <vxe-column title="来源" width="85"><template #default="{ row }">{{ row.trigger === 'automatic' ? '自动' : '手动' }}</template></vxe-column>
+        <vxe-column title="操作类型" min-width="140"><template #default="{ row }">{{ actionName(row.action) }}</template></vxe-column>
+        <vxe-column title="状态" min-width="125"><template #default="{ row }"><a-tag :color="stateColor(row.status)">{{ stateLabel(row.status) }}</a-tag></template></vxe-column>
         <vxe-column title="更新时间（北京时间）" min-width="185"><template #default="{ row }">{{ seconds(row.updated_at) }}</template></vxe-column>
         <vxe-column title="操作" min-width="130">
           <template #default="{ row }">
@@ -268,15 +268,15 @@ onUnmounted(() => {
         :total="operationPage.total.value" @change="operationPage.setPage" />
     </section>
     <section v-if="panel" class="table-panel">
-      <h2>证书与凭据能力</h2>
+      <h2>支持的操作</h2>
       <div class="tools">
-        <a-input-search v-model:value="capabilitySearch" placeholder="搜索资源、方式或限制" aria-label="搜索证书与凭据能力" allow-clear />
+        <a-input-search v-model:value="capabilitySearch" placeholder="搜索对象、操作方式或说明" aria-label="搜索支持的操作" allow-clear />
         <a-button :loading="loading" :disabled="busy" @click="load()">刷新</a-button>
       </div>
-      <business-table :data="capabilityPage.visibleRows.value" :row-config="{ keyField: 'resource' }" stripe empty-text="暂无匹配的证书与凭据能力" :first-row="((capabilityPage.page.value) - 1) * (capabilityPage.pageSize.value)">
-        <vxe-column title="资源" min-width="130"><template #default="{ row }">{{ Object.hasOwn(resources, row.resource) ? resources[row.resource] : '未识别的资源' }}</template></vxe-column>
+      <business-table :data="capabilityPage.visibleRows.value" :row-config="{ keyField: 'resource' }" stripe empty-text="暂无匹配的操作" :first-row="((capabilityPage.page.value) - 1) * (capabilityPage.pageSize.value)">
+        <vxe-column title="对象" min-width="130"><template #default="{ row }">{{ Object.hasOwn(resources, row.resource) ? resources[row.resource] : '未知对象' }}</template></vxe-column>
         <vxe-column title="方式" min-width="130"><template #default="{ row }">{{ Object.hasOwn(modes, row.mode) ? modes[row.mode] : '未识别的方式' }}</template></vxe-column>
-        <vxe-column field="reason" title="操作与限制" min-width="290" />
+        <vxe-column field="reason" title="说明" min-width="290" />
       </business-table>
       <ListPagination :page="capabilityPage.page.value" :page-size="capabilityPage.pageSize.value"
         :total="capabilityPage.total.value" @change="capabilityPage.setPage" />
@@ -288,8 +288,8 @@ onUnmounted(() => {
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-alert v-if="selected && selectedBlocker" :message="selectedBlocker" type="warning" show-icon />
       <template v-if="selected?.mode === 'start'">
-        <p>预期轮换代次 <code>{{ selected.generation }}</code></p>
-        <p>切换后，新握手会使用新证书。现有连接遵循原证书有效期。</p>
+        <p>操作前的证书版本 <code>{{ selected.generation }}</code></p>
+        <p>轮换后，新连接会使用新证书。现有连接可继续使用原证书，直到证书到期。</p>
       </template>
       <a-form :model="draft" name="gateway-rotation-confirm" layout="vertical" @finish="submit">
         <template v-if="editingPolicy">
@@ -310,15 +310,15 @@ onUnmounted(() => {
         <button type="submit" hidden />
       </a-form>
     </a-modal>
-    <BusinessDrawer :open="Boolean(detail)" title="网关轮换详情" @close="selectedId = undefined">
+    <BusinessDrawer :open="Boolean(detail)" title="网关证书轮换详情" @close="selectedId = undefined">
       <template #summary><a-tag v-if="detail" :color="stateColor(detail.status)">{{ stateLabel(detail.status) }}</a-tag></template>
       <a-descriptions v-if="detail" :column="1" size="small" bordered>
-        <a-descriptions-item label="阶段">{{ stateLabel(detail.status) }}</a-descriptions-item>
+        <a-descriptions-item label="状态">{{ stateLabel(detail.status) }}</a-descriptions-item>
         <a-descriptions-item label="操作 ID">{{ detail.id }}</a-descriptions-item>
         <a-descriptions-item label="操作人">{{ detail.actor }}</a-descriptions-item>
-        <a-descriptions-item label="预期轮换代次"><code>{{ detail.expected_generation }}</code></a-descriptions-item>
-        <a-descriptions-item label="操作产出代次"><code>{{ detail.generation || '—' }}</code></a-descriptions-item>
-        <a-descriptions-item label="网关当前代次"><code>{{ panel?.active.generation || '—' }}</code></a-descriptions-item>
+        <a-descriptions-item label="操作前的证书版本"><code>{{ detail.expected_generation }}</code></a-descriptions-item>
+        <a-descriptions-item label="新证书版本"><code>{{ detail.generation || '—' }}</code></a-descriptions-item>
+        <a-descriptions-item label="当前证书版本"><code>{{ panel?.active.generation || '—' }}</code></a-descriptions-item>
         <a-descriptions-item label="发起时间">{{ seconds(detail.requested_at) }}</a-descriptions-item>
         <a-descriptions-item v-if="detail.error" label="错误">{{ errorLabel(detail.error) }}</a-descriptions-item>
         <a-descriptions-item v-if="detail.error && errorCode.test(detail.error)" label="错误代码"><code>{{ detail.error }}</code></a-descriptions-item>

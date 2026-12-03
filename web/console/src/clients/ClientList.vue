@@ -35,7 +35,7 @@ const current = computed(() => {
 const statusOptions = [
   { label: '全部状态', value: '' }, { label: '在线', value: 'online' }, { label: '离线', value: 'offline' },
 ]
-const empty = computed(() => keyword.value || status.value ? '暂无匹配的客户端' : '注册第一个客户端后即可创建映射')
+const empty = computed(() => keyword.value || status.value ? '暂无匹配的客户端' : '添加客户端后即可创建映射')
 
 function setPage(current: number, size: number) {
   page.value = pageSize.value === size ? current : 1
@@ -76,7 +76,7 @@ watch([keyword, status, page, pageSize, revision, clientRevision, () => state.pr
         error.value = ''
       }
     } catch (reason) {
-      if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '客户端列表读取失败'
+      if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '加载客户端列表失败'
     } finally {
       if (!request.signal.aborted) loading.value = false
     }
@@ -143,7 +143,7 @@ watch(canDelete, allowed => { if (!allowed) deletion.value = undefined })
           </div>
         </template>
       </vxe-column>
-      <vxe-column v-if="!compact" title="连接" width="80">
+      <vxe-column v-if="!compact" title="状态" width="80">
         <template #default="{ row }">
           <a-tag :color="row.online ? 'success' : undefined">{{ row.online ? '在线' : '离线' }}</a-tag>
         </template>

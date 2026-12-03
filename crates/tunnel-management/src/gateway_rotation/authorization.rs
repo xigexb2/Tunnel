@@ -201,9 +201,9 @@ impl RotationAuthorization {
                     configured,
                     authorized,
                     reason: if !configured {
-                        Some("部署尚未配置轮换独立认证")
+                        Some("服务端尚未配置轮换操作的动态验证码")
                     } else if !authorized {
-                        Some("当前账号未获此轮换资源的操作授权")
+                        Some("当前账号无权执行此操作")
                     } else {
                         None
                     },
@@ -229,16 +229,13 @@ impl RotationAuthorization {
             .ok_or(ApiError(
                 StatusCode::FORBIDDEN,
                 if self.0.is_empty() {
-                    "部署尚未配置轮换独立认证"
+                    "服务端尚未配置轮换操作的动态验证码"
                 } else {
-                    "当前账号未获此轮换资源的操作授权"
+                    "当前账号无权执行此操作"
                 },
             ))?;
         if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "认证器验证码必须为 6 位数字",
-            ));
+            return Err(ApiError(StatusCode::BAD_REQUEST, "请输入 6 位动态验证码"));
         }
         let permit = state
             .login_gate
@@ -258,7 +255,7 @@ impl RotationAuthorization {
         if current.username != account.username || current.revision != account.revision {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
-                "轮换会话已更新，请重新认证",
+                "登录状态已变化，请重新登录",
             ));
         }
         operator.admit_attempt().await?;

@@ -27,7 +27,7 @@ const pending = computed(() => props.clients.filter(({ id }) => {
 const count = (status: DeleteOutcome['status']) => [...outcomes.value.values()].filter(row => row.status === status).length
 const deleted = computed(() => count('deleted'))
 const missing = computed(() => count('missing'))
-const statusLabels = { deleted: '已删除', missing: '已不在当前工作区', failed: '未完成' }
+const statusLabels = { deleted: '已删除', missing: '已不在项目中', failed: '未完成' }
 const reviewRows = computed(() => props.clients.map(({ id, label }) => ({ id, label, outcome: outcomes.value.get(id) })))
 const rows = useListPage(() => reviewRows.value.filter(({ id, label, outcome }) =>
   matchesKeyword(keyword.value, id, label, outcome && statusLabels[outcome.status], outcome?.error, outcome?.detail)),
@@ -85,8 +85,8 @@ async function submit() {
 
   if (missing.value) {
     message.info(props.batch
-      ? `已删除 ${deleted.value} 个客户端，${missing.value} 个已不在当前工作区`
-      : '当前工作区已找不到此客户端')
+      ? `已删除 ${deleted.value} 个客户端，${missing.value} 个已不在项目中`
+      : '当前项目中已找不到此客户端')
   } else {
     message.success(props.batch ? `已删除 ${deleted.value} 个客户端` : '客户端已删除')
   }
@@ -101,11 +101,11 @@ async function submit() {
     <div class="delete-dialog-content">
       <p v-if="batch" role="status">
         {{ attempted
-          ? `已删除 ${deleted} 个，${missing ? `${missing} 个已不在当前工作区，` : ''}${pending.length} 个待完成`
+          ? `已删除 ${deleted} 个，${missing ? `${missing} 个已不在项目中，` : ''}${pending.length} 个待完成`
           : `已选 ${clients.length} 个客户端` }}
       </p>
       <p v-else><strong>{{ client.label }}</strong><br />客户端 ID <code class="client-id">{{ client.id }}</code></p>
-      <p>删除后客户端的接入凭据将失效，在线连接会断开。再次使用时需要重新注册。</p>
+      <p>删除后，原客户端密钥和证书会失效，在线连接会断开。如需再次使用，请重新添加客户端。</p>
       <template v-if="batch">
         <div class="delete-review-search">
           <a-input-search v-model:value="keyword" aria-label="搜索待删除客户端" placeholder="搜索名称、客户端 ID 或结果" allow-clear />
@@ -129,7 +129,7 @@ async function submit() {
                 <span v-if="row.outcome.detail">{{ row.outcome.detail }}</span>
               </div>
               <a-tag v-else-if="row.outcome?.status === 'deleted'" color="success">已删除</a-tag>
-              <a-tag v-else>{{ row.outcome?.status === 'missing' ? '已不在当前工作区' : '待处理' }}</a-tag>
+              <a-tag v-else>{{ row.outcome?.status === 'missing' ? '已不在项目中' : '待处理' }}</a-tag>
             </template>
           </vxe-column>
         </business-table>

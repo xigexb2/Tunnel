@@ -235,7 +235,7 @@ onMounted(() => void run(refresh))
           <a-button v-if="canConfigure" type="primary" :disabled="busy || !canCreateRoute" @click="show('route')">新建路由</a-button>
         </a-space>
       </div>
-      <a-alert v-if="canConfigure && !canCreateRoute" message="创建公网路由前，请为当前账号分配域名并注册提供端。"
+      <a-alert v-if="canConfigure && !canCreateRoute" message="创建公网路由前，请为当前账号分配域名，并添加提供服务的客户端。"
         type="info" show-icon />
       <business-table :data="visibleRows" :loading="busy" stripe empty-text="没有符合条件的公网路由" :first-row="((page) - 1) * (pageSize)">
         <vxe-column title="名称" min-width="140"><template #default="{ row }">{{ row.route.config.label }}</template></vxe-column>
@@ -270,7 +270,7 @@ onMounted(() => void run(refresh))
           <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="show('route', row)">编辑</a-button>
           <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="show('group', row)">安全组</a-button>
           <a-button v-if="canConfigure" danger type="link" size="small" :disabled="busy" @click="deleteRoute(row)">删除</a-button>
-          <a-button v-if="workspace.can('page.configurationHistory')" type="link" size="small" @click="emit('history', { kind: 'public_route', resource: row.route.id })">配置履历</a-button>
+          <a-button v-if="workspace.can('page.configurationHistory')" type="link" size="small" @click="emit('history', { kind: 'public_route', resource: row.route.id })">配置记录</a-button>
         </template></vxe-column>
       </business-table>
       <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />

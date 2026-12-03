@@ -18,9 +18,9 @@ const conflict = ref(false)
 const draftChanged = computed(() => saved.value && contents.value !== JSON.stringify(saved.value.profile, null, 2))
 const progress = computed(() => {
   const current = saved.value
-  if (!current || current.revision === '0') return { text: '尚未发布', color: undefined }
-  if (current.applied_revision !== current.revision) return { text: '等待客户端回执', color: 'orange' }
-  return current.applied ? { text: '已生效', color: 'green' } : { text: '客户端未能应用', color: 'red' }
+  if (!current || current.revision === '0') return { text: '尚未下发', color: undefined }
+  if (current.applied_revision !== current.revision) return { text: '等待客户端确认', color: 'orange' }
+  return current.applied ? { text: '已生效', color: 'green' } : { text: '客户端应用失败', color: 'red' }
 })
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 let refreshing = false
@@ -71,10 +71,10 @@ async function refreshProgress() {
     if (!draftChanged.value) applySnapshot(latest)
     else {
       conflict.value = true
-      error.value = '有新的客户端扩展版本。当前草稿已保留，复制后可重新读取最新版本。'
+      error.value = '已有更新的配置。当前草稿已保留，可复制草稿后加载最新配置。'
     }
   } catch (reason) {
-    if (!request.signal.aborted && !error.value) error.value = reason instanceof Error ? reason.message : '读取客户端回执失败'
+    if (!request.signal.aborted && !error.value) error.value = reason instanceof Error ? reason.message : '加载客户端确认结果失败'
   } finally { refreshing = false }
 }
 
@@ -93,7 +93,7 @@ async function save() {
   } catch (reason) {
     if (request.signal.aborted) return
     conflict.value = reason instanceof ApiError && reason.status === 409
-    error.value = conflict.value ? '配置版本已变化。当前草稿已保留，复制后可重新读取最新版本。'
+    error.value = conflict.value ? '已有更新的配置。当前草稿已保留，可复制草稿后加载最新配置。'
       : reason instanceof Error ? reason.message : '保存扩展配置失败'
   } finally {
     busy.value = false
@@ -117,26 +117,26 @@ onUnmounted(() => {
     <a-spin :spinning="busy">
       <template v-if="saved">
         <a-space wrap>
-          <span>期望版本 {{ saved.revision }}</span>
-          <span v-if="saved.applied_revision !== '0'">客户端回执版本 {{ saved.applied_revision }}</span>
+          <span>已保存版本 {{ saved.revision }}</span>
+          <span v-if="saved.applied_revision !== '0'">客户端确认版本 {{ saved.applied_revision }}</span>
           <a-tag :color="progress.color">{{ progress.text }}</a-tag>
           <a-button v-if="canReadHistory" type="link" size="small" :disabled="busy"
-            @click="emit('history', { kind: 'device_runtime', device: device.id })">配置履历</a-button>
+            @click="emit('history', { kind: 'device_runtime', device: device.id })">配置记录</a-button>
         </a-space>
         <a-form layout="vertical" @finish="save">
           <a-form-item label="扩展配置 JSON" html-for="device-runtime-extensions"
-            extra="plugins 配置业务插件，virtual_networks 配置虚拟网络。文件字段填写客户端素材目录内的相对路径。">
+            extra="plugins 配置业务插件，virtual_networks 配置虚拟网络。文件路径相对于客户端的素材目录。">
             <a-textarea id="device-runtime-extensions" v-model:value="contents" :rows="13" spellcheck="false"
               :readonly="!canConfigure" :disabled="busy" />
           </a-form-item>
           <a-space v-if="canConfigure || conflict" wrap>
             <a-button v-if="canConfigure" type="primary" html-type="submit" :loading="busy"
               :disabled="conflict || !draftChanged">保存配置</a-button>
-            <a-button v-if="conflict" :disabled="busy" @click="load">重新读取并替换草稿</a-button>
+            <a-button v-if="conflict" :disabled="busy" @click="load">加载最新配置并替换草稿</a-button>
           </a-space>
         </a-form>
       </template>
-      <a-button v-else-if="!busy" @click="load">重新读取</a-button>
+      <a-button v-else-if="!busy" @click="load">重新加载</a-button>
     </a-spin>
   </section>
 </template>

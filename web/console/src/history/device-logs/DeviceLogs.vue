@@ -36,11 +36,11 @@ const levels: Record<string, { text: string; color?: string }> = {
 }
 const levelOptions = [{ value: '', label: '全部级别' }, ...Object.entries(levels).map(([value, item]) => ({ value, label: item.text }))]
 const events: Record<string, string> = {
-  control_connected: '客户端控制连接已建立', control_disconnected: '客户端控制连接已断开',
-  runtime_applied: '客户端扩展配置已应用', runtime_apply_failed: '客户端扩展配置应用失败',
-  visitor_config_rejected: '客户端拒绝访问配置', identity_rotated: '客户端身份已轮换',
-  identity_rotation_failed: '客户端身份轮换失败', work_relay_failed: '工作中继失败',
-  work_target_unavailable: '业务目标不可达', log_records_dropped: '客户端日志缓冲区已满',
+  control_connected: '已连接服务端', control_disconnected: '与服务端的连接已断开',
+  runtime_applied: '客户端扩展配置已生效', runtime_apply_failed: '客户端扩展配置应用失败',
+  visitor_config_rejected: '客户端拒绝应用访问配置', identity_rotated: '客户端证书已轮换',
+  identity_rotation_failed: '客户端证书轮换失败', work_relay_failed: '工作中继失败',
+  work_target_unavailable: '无法连接目标服务', log_records_dropped: '客户端日志缓冲区已满',
 }
 
 function eventLabel(event: string) {
@@ -218,7 +218,7 @@ onUnmounted(() => {
     </div>
     <a-alert v-if="error || downloadError" class="device-log-error" type="error" :message="error || downloadError" show-icon />
     <a-space v-if="retainedDropped || prunedDuringFollow" direction="vertical" class="device-log-error" role="status">
-      <span v-if="retainedDropped">当前保留日志记录了客户端丢弃 {{ retainedDropped.toLocaleString('zh-CN') }} 条待上报事件。</span>
+      <span v-if="retainedDropped">客户端有 {{ retainedDropped.toLocaleString('zh-CN') }} 条日志未能上报。</span>
       <span v-if="prunedDuringFollow">实时跟随期间，{{ prunedDuringFollow.toLocaleString('zh-CN') }} 条未读记录已超出网关保留范围。</span>
     </a-space>
     <div aria-label="客户端日志列表" :aria-busy="busy && !following">
@@ -243,10 +243,10 @@ onUnmounted(() => {
         <vxe-column v-if="!compact" title="上报时间" width="128">
           <template #default="{ row }"><time class="device-log-time">{{ dateTime(row.happened_at).replace(/ (?=\d{1,2}:)/, '\n') }}</time></template>
         </vxe-column>
-        <vxe-column v-if="!compact" title="客户端事件时间" width="128">
+        <vxe-column v-if="!compact" title="事件发生时间" width="128">
           <template #default="{ row }"><time class="device-log-time">{{ dateTime(row.occurred_at * 1000).replace(/ (?=\d{1,2}:)/, '\n') }}</time></template>
         </vxe-column>
-        <vxe-column v-if="!compact" title="客户端丢弃数" width="105">
+        <vxe-column v-if="!compact" title="丢弃的日志数" width="105">
           <template #default="{ row }">{{ row.dropped || '—' }}</template>
         </vxe-column>
       </business-table>

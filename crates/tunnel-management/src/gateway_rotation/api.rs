@@ -94,12 +94,12 @@ async fn status(
         "operations": operations.iter().map(|op| operation_view(op, &cert)).collect::<Vec<_>>(),
         "transport_token": transport_token.snapshot(),
         "capabilities": [
-            {"resource": "gateway_leaf", "mode": "automatic_and_manual", "reason": "本地 CA 签发，新建立的网关连接使用新证书"},
-            {"resource": "intermediate_ca", "mode": "managed_workflow", "reason": "外部签发部署可预检后继 CA，重启后核对实际签发代次"},
-            {"resource": "trust_root", "mode": "managed_workflow", "reason": "准备重叠信任包、协调分发与设备换证后再撤旧"},
-            {"resource": "wrapping_key", "mode": "managed_workflow", "reason": "加载新密钥环后分批迁移并验证在库密文的写入代次"},
-            {"resource": "external_credentials", "mode": "manual_external", "reason": "依赖外部服务的凭据更换和验证能力"},
-            {"resource": "console_password", "mode": "self_service", "reason": "可在账号页手动改密，自动改密需要独立登录或恢复渠道"}
+            {"resource": "gateway_leaf", "mode": "automatic_and_manual", "reason": "由 Tunnel CA 证书签发。轮换后，新连接会使用新网关证书"},
+            {"resource": "intermediate_ca", "mode": "managed_workflow", "reason": "可用根 CA 自动或手动轮换 Tunnel CA 证书，也可部署已签发的新证书"},
+            {"resource": "trust_root", "mode": "managed_workflow", "reason": "更换根 CA 时，先让客户端信任新根 CA，换证后再移除旧根 CA"},
+            {"resource": "wrapping_key", "mode": "managed_workflow", "reason": "加载新密钥后，可分批重新加密并检查已保存的通知凭据"},
+            {"resource": "external_credentials", "mode": "manual_external", "reason": "在对应的外部服务中更换并验证凭据"},
+            {"resource": "console_password", "mode": "self_service", "reason": "可以在账号设置中修改管理台登录密码"}
         ]
     })))
 }

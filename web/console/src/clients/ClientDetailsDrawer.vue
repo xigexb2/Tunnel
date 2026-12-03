@@ -85,7 +85,7 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
       <a-tab-pane v-if="canReadLogs" key="logs" tab="客户端日志" :disabled="saving">
         <DeviceLogs v-if="tab === 'logs'" :device="client" />
       </a-tab-pane>
-      <a-tab-pane v-if="canReadHistory" key="history" tab="配置履历" :disabled="saving">
+      <a-tab-pane v-if="canReadHistory" key="history" tab="配置记录" :disabled="saving">
         <ConfigurationHistory v-if="tab === 'history'" :initial-filters="historyFilters" :locked-filters="historyScope" />
       </a-tab-pane>
     </a-tabs>

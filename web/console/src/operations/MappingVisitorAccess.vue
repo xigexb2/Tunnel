@@ -211,7 +211,7 @@ onBeforeUnmount(() => request.abort())
           <div class="visitor-row-actions" :class="{ 'visitor-row-actions-compact': compact }">
             <a-button v-if="canConfigure" type="link" :disabled="busy" @click="open(row)">编辑</a-button>
             <a-button v-if="canConfigure" type="link" danger :disabled="busy" @click="revoke(row)">撤销</a-button>
-            <a-button v-if="canReadHistory" type="link" @click="emit('history', { kind: 'visitor', resource: mapping.path, device: row.device })">配置履历</a-button>
+            <a-button v-if="canReadHistory" type="link" @click="emit('history', { kind: 'visitor', resource: mapping.path, device: row.device })">配置记录</a-button>
           </div>
         </template>
       </vxe-column>
@@ -237,7 +237,7 @@ onBeforeUnmount(() => request.abort())
         </a-form-item>
         <a-form-item label="允许访问" name="enabled" html-for="visitor-enabled"><Switch id="visitor-enabled" v-model:checked="enabledInput" /></a-form-item>
         <template v-if="isXtcp">
-          <a-form-item label="XTCP 备用路径" name="xtcp_fallback" extra="可选同一访问设备已有授权的 STCP 路径。主映射设有硬配额时使用主映射中继。">
+          <a-form-item label="XTCP 备用路径" name="xtcp_fallback" extra="可选同一访问设备已有授权的 STCP 路径。主映射设有强制额度上限时，继续使用主映射的中继。">
             <a-select v-model:value="fallbackInput" :options="fallbackRoutes" allow-clear placeholder="使用同映射中继" />
           </a-form-item>
           <a-form-item label="XTCP 直连恢复" extra="每小时上限只计算直连失败后的恢复探测。">

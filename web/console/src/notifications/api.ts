@@ -50,7 +50,7 @@ export const eventLabels: Record<EventKind | 'channel_test', string> = {
   device_offline: '设备离线', certificate_expiry: '设备证书到期', job_failed: '定时任务失败',
   gateway_certificate_expiry: '网关证书到期', gateway_rotation_failed: '网关轮换失败', channel_test: '渠道测试',
   database_unavailable: '数据库不可用', mapping_apply_failed: '原生映射监听失败',
-  p2p_fallback: 'XTCP 直连回落', route_quota_threshold: '映射硬配额阈值',
+  p2p_fallback: 'XTCP 改走中继', route_quota_threshold: '映射额度预警',
   native_target_unhealthy: '原生映射目标健康异常', flow_collection_delayed: '流量统计积压',
   gateway_access_failure_rate: '业务工作连接失败率', gateway_active_sessions: '网关活跃会话',
   gateway_traffic_rate: '网关中继速率', relay_unavailable: '工作中继不可用',

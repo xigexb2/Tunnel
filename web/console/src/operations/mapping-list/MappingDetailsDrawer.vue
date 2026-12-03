@@ -51,7 +51,7 @@ const providerLabel = computed(() => props.devices.find(device => device.id === 
           <a-descriptions-item label="中继压缩">{{ mappingCompressionText(mapping) }}</a-descriptions-item>
           <a-descriptions-item label="配置生效">
             <MappingApplyStatus :config="mapping" detail />
-            <a-button v-if="state.can('page.configurationHistory')" type="link" @click="emit('history', { kind: 'mapping', resource: mapping.path })">配置履历</a-button>
+            <a-button v-if="state.can('page.configurationHistory')" type="link" @click="emit('history', { kind: 'mapping', resource: mapping.path })">配置记录</a-button>
             <a-button type="link" @click="emit('versions')">历史版本</a-button>
             <a-button v-if="state.can('mappings.edit') && mapping.config_state === 'failed' && mapping.desired_mapping" type="link"
               :disabled="busy" @click="emit('edit')">编辑并重试</a-button>
@@ -90,7 +90,7 @@ const providerLabel = computed(() => props.devices.find(device => device.id === 
         <MappingBandwidth :key="mapping.path" :mapping="mapping" :can-configure="state.can('mappings.configure')" />
         <MappingQuota :key="mapping.path" :mapping="mapping" :can-configure="state.can('mappings.configure')" />
       </a-tab-pane>
-      <a-tab-pane v-if="state.can('page.configurationHistory')" key="changes" tab="配置履历">
+      <a-tab-pane v-if="state.can('page.configurationHistory')" key="changes" tab="配置记录">
         <ConfigurationHistory :locked-filters="{ kind: 'mapping', resource: mapping.path }" />
       </a-tab-pane>
     </a-tabs>

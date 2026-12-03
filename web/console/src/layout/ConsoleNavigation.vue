@@ -13,7 +13,7 @@ const groups = [
     ['clients', '列表', 'devices'],
   ] },
   { title: '系统', icon: 'system', items: [
-    ['audit', '审计记录', 'audit'], ['configurationHistory', '配置履历', 'history'],
+    ['audit', '审计记录', 'audit'], ['configurationHistory', '配置记录', 'history'],
     ['jobs', '任务调度', 'calendar'], ['accounts', '账号与权限', 'visitors'],
   ] },
   { title: '通知', icon: 'bell', items: [
