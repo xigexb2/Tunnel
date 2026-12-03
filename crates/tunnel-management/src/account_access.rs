@@ -8,30 +8,31 @@ use std::sync::Arc;
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, State as AppState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     routing::{get, patch, post},
 };
 use serde::Deserialize;
 use serde_json::json;
 use tunnel_authorization::Permission;
 use tunnel_session::{State, history::now_ms};
-use tunnel_storage::{AccessChange, AccountAccessUpdate, DeviceAccessUpdate};
+use tunnel_storage::{AccessChange, Account, AccountAccessUpdate, DeviceAccessUpdate};
 use uuid::Uuid;
 
 use super::{
     Api, ApiError, SecurityPolicy,
     accounts::{auth, hash, session_account, verify},
     credential_input::{CredentialJson, Password},
-    failure, write_guard,
+    failure,
+    role_permissions::{self, RolePermissions},
+    write_guard,
 };
+
+const DEVICE_ACCESS_PATH: &str = "/api/v1/clients/{id}/access";
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/accounts/{username}", patch(update_account))
-        .route(
-            "/api/v1/clients/{id}/access",
-            get(device_access).patch(update_device),
-        )
+        .route(DEVICE_ACCESS_PATH, get(device_access).patch(update_device))
         .route(device_certificate::PATH, post(device_certificate::download))
         .layer(DefaultBodyLimit::max(4096))
 }
@@ -81,6 +82,8 @@ async fn update_account(
         }
         let hash = confirm_password(actor.password, input.password, input.reset_password).await?;
         let _guard = state.mapping_gate.write().await;
+        let current = auth(&state, &headers, Permission::Accounts).await?;
+        verify_actor_revision(&actor.username, actor.revision, &current)?;
         let changed = state
             .db
             .set_account_access(
@@ -134,6 +137,7 @@ struct DeviceInput {
 
 async fn update_device(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(device): Path<Uuid>,
     CredentialJson(input): CredentialJson<DeviceInput>,
@@ -146,14 +150,17 @@ async fn update_device(
         confirm_password(actor.password, input.password, None).await?;
         let _guard = state.mapping_gate.write().await;
         // 密码校验时不占写锁，在锁内重验会话和项目权限再落库。
+        role_permissions::authorize(
+            &permissions,
+            &state,
+            &headers,
+            DEVICE_ACCESS_PATH,
+            &Method::PATCH,
+        )
+        .await?;
         let owner = auth(&state, &headers, Permission::Configure).await?;
         let current = session_account(&state, &headers).await?;
-        if current.username != actor.username || current.revision != actor.revision {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "当前账号已更新，请重新确认密码",
-            ));
-        }
+        verify_actor_revision(&actor.username, actor.revision, &current)?;
         let device = device.to_string();
         let changed = state
             .db
@@ -181,6 +188,7 @@ async fn update_device(
 
 pub(super) async fn delete_device(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(device): Path<Uuid>,
 ) -> Api {
@@ -194,6 +202,14 @@ pub(super) async fn delete_device(
     // 请求退出后也要终止已删除设备所持有的连接。
     tokio::spawn(async move {
         let _guard = state.mapping_gate.write().await;
+        role_permissions::authorize(
+            &permissions,
+            &state,
+            &headers,
+            "/api/v1/clients/{id}",
+            &Method::DELETE,
+        )
+        .await?;
         let actor = session_account(&state, &headers).await?;
         let owner = auth(&state, &headers, Permission::Configure).await?;
         match state
@@ -238,6 +254,16 @@ fn parse_revision(raw: &str) -> Result<i64, ApiError> {
         .ok()
         .filter(|number| *number >= 0 && number.to_string() == raw)
         .ok_or(ApiError(StatusCode::BAD_REQUEST, "授权版本无效"))
+}
+
+fn verify_actor_revision(username: &str, revision: i64, current: &Account) -> Result<(), ApiError> {
+    if current.username == username && current.revision == revision {
+        return Ok(());
+    }
+    Err(ApiError(
+        StatusCode::CONFLICT,
+        "当前账号已更新，请重新确认密码",
+    ))
 }
 
 fn applied<T>(

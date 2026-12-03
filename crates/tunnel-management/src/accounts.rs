@@ -232,18 +232,20 @@ pub(super) async fn change_password(
     let check = account.password.clone();
     let (permit, new) = tokio::task::spawn_blocking(move || {
         let result = if verify(&check, &input.current) {
-            hash(&input.password)
+            hash(&input.password).map_err(failure)
         } else {
-            Err(anyhow::anyhow!("当前密码不正确"))
+            Err(ApiError(StatusCode::FORBIDDEN, "当前密码不正确"))
         };
         (permit, result)
     })
     .await
     .map_err(failure)?;
-    let new = new.map_err(failure)?;
+    let new = new?;
     // 密码写入与会话清理一旦开始，就在连接断开后继续完成。
     tokio::spawn(async move {
         let _permit = permit;
+        let _guard = state.mapping_gate.write().await;
+        auth(&state, &headers, Permission::Profile).await?;
         let affected = state
             .db
             .change_password(&account, &new)
@@ -294,6 +296,9 @@ pub(super) async fn create_account(
         .await
         .map_err(failure)?;
     let password = password.map_err(failure)?;
+    // 耗时散列结束后重验会话，避免用失效授权创建账号。
+    let _guard = state.mapping_gate.write().await;
+    auth(&state, &headers, Permission::Accounts).await?;
     state
         .db
         .create_account(&input.username, &input.role, &password, true)

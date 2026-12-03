@@ -322,7 +322,7 @@ async fn update(
     Json(input): Json<StoredGrant>,
 ) -> Api {
     write_guard(&headers)?;
-    let actor = personal_admin(&state, &headers).await?;
+    personal_admin(&state, &headers).await?;
     if !ROLES.contains(&role.as_str()) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "仅支持修改内置委派角色"));
     }
@@ -333,6 +333,8 @@ async fn update(
         )
     })?;
     let row = tokio::spawn(async move {
+        let _guard = state.mapping_gate.write().await;
+        let actor = personal_admin(&state, &headers).await?;
         let row = permissions.commit(role.clone(), input).await?;
         state
             .history
