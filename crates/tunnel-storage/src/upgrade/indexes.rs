@@ -11,6 +11,10 @@ CREATE INDEX configuration_events_owner_time ON configuration_events(owner,happe
 CREATE INDEX configuration_events_resource ON configuration_events(owner,kind,resource,device,revision,phase);
 CREATE INDEX device_log_batches_cursor ON device_log_batches(device,end_cursor);
 ";
+pub(super) const DEVICE_ROTATION: &str = "
+CREATE INDEX device_rotation_active ON device_rotation_operations(device,status);
+CREATE INDEX device_rotation_history ON device_rotation_operations(device,created_at,updated_at,id);
+";
 
 const SQLITE: &str = "SELECT CASE WHEN c.\"desc\"=0 THEN COALESCE(c.name,'') ELSE '' END AS column_name \
     FROM pragma_index_list(?,'main') i JOIN pragma_index_xinfo(i.name,'main') c ON c.\"key\"=1 \

@@ -134,23 +134,40 @@ impl Database {
         let device = device.to_string();
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, &device).await?;
-        let now = pki::now();
-        let record = match self
+        let mut now = pki::now();
+        let mut record = self
             .read_client_certificate(&mut tx, owner, &device, now)
-            .await?
-        {
-            Some(record) => record,
-            None => {
-                let Some(record) = self
-                    .replace_expired_unused_bundle(&mut tx, cipher, issuer, owner, &device, now)
-                    .await?
-                else {
-                    return Ok(None);
-                };
-                record
+            .await?;
+        if record.is_none() {
+            if !self
+                .expired_unused_bundle(&mut tx, owner, &device, now)
+                .await?
+            {
+                return Ok(None);
             }
+            // 签发期间释放数据库写入许可，重新加锁后复核是否仍需更换证书。
+            drop(tx);
+            let certificate = PreparedCertificate::issue(cipher, issuer, &device).await?;
+            tx = self.begin_native_write().await?;
+            self.lock_device(&mut tx, &device).await?;
+            now = pki::now();
+            record = self
+                .read_client_certificate(&mut tx, owner, &device, now)
+                .await?;
+            if record.is_none()
+                && self
+                    .expired_unused_bundle(&mut tx, owner, &device, now)
+                    .await?
+            {
+                record = Some(
+                    self.replace_expired_unused_bundle(&mut tx, &device, certificate)
+                        .await?,
+                );
+            }
+        }
+        let Some((fingerprint, sealed_key, chain, expires_at)) = record else {
+            return Ok(None);
         };
-        let (fingerprint, sealed_key, chain, expires_at) = record;
         let key = cipher.open_client_certificate(&device, &fingerprint, &sealed_key)?;
         // 签发链由客户端叶证书和 Tunnel CA 组成，根 CA 只留在服务端。
         let (_, issuer) = chain
@@ -220,16 +237,13 @@ impl Database {
         Ok(record)
     }
 
-    /// 过期的首次部署证书重新下载时恢复，已上线的客户端继续由自身换证。
-    async fn replace_expired_unused_bundle(
+    async fn expired_unused_bundle(
         &self,
         tx: &mut NativeTransaction,
-        cipher: &DeviceKeyCipher,
-        issuer: &Arc<pki::Issuer>,
         owner: &str,
         device: &str,
         now: i64,
-    ) -> Result<Option<DownloadRecord>> {
+    ) -> Result<bool> {
         let eligible = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(concat!(
                 "SELECT 1 FROM client_certificate_bundles b ",
@@ -246,11 +260,19 @@ impl Database {
             .await?
             .is_some()
         });
-        if !eligible {
-            return Ok(None);
+        if eligible {
+            self.ensure_device_usable(tx, device).await?;
         }
-        self.ensure_device_usable(tx, device).await?;
-        let certificate = PreparedCertificate::issue(cipher, issuer, device).await?;
+        Ok(eligible)
+    }
+
+    /// 过期的首次部署证书重新下载时恢复，已上线的客户端继续由自身换证。
+    async fn replace_expired_unused_bundle(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+        certificate: PreparedCertificate,
+    ) -> Result<DownloadRecord> {
         self.refresh_unused_device_certificate(
             tx,
             device,
@@ -268,11 +290,11 @@ impl Database {
             .execute(connection)
             .await?;
         });
-        Ok(Some((
+        Ok((
             certificate.issued.fingerprint,
             certificate.sealed_key,
             certificate.issued.chain,
             certificate.issued.expires_at,
-        )))
+        ))
     }
 }

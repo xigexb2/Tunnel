@@ -85,7 +85,7 @@ impl Database {
         Ok((op.target_generation, retired, issued_at))
     }
 
-    /// 只在临近到期或存在未结束操作时开启写事务，健康心跳通常是只读查询。
+    /// 健康心跳只读，轮换到期、可领取或排空结束时再开启写事务。
     pub async fn requested_device_rotation(
         &self,
         device: &str,
@@ -96,10 +96,12 @@ impl Database {
         let (fingerprint, expires, policy, legacy, requested) = native_read!(self, pool, {
             let row = sqlx::query(sqlx::AssertSqlSafe(self.sql(
             "SELECT i.fingerprint,i.expires_at,p.enabled,p.renew_before_seconds,p.version,d.rotate,\
-             COALESCE((SELECT o.updated_at FROM device_rotation_operations o WHERE o.device=i.device AND o.status IN ('waiting_client','verifying','draining','needs_attention') LIMIT 1),0) \
+             COALESCE((SELECT o.updated_at FROM device_rotation_operations o WHERE o.device=i.device \
+             AND o.status IN ('waiting_client','verifying','draining','needs_attention') \
+             AND (o.status<>'draining' OR o.drain_until<=?) LIMIT 1),0) \
              FROM device_identities i JOIN clients d ON d.id=i.device LEFT JOIN device_rotation_policies p ON p.device=i.device \
              WHERE i.device=? AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=i.device)",
-            ))).bind(device).fetch_one(pool).await?;
+            ))).bind(now).bind(device).fetch_one(pool).await?;
             let policy = match row.try_get::<Option<i64>, _>(4)? {
                 Some(version) => DeviceRotationPolicy {
                     enabled: row.try_get(2)?,
