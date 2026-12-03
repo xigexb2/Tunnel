@@ -6,7 +6,7 @@ use std::{
 };
 
 use axum::{
-    Extension, Json,
+    Extension,
     extract::{Path, State as AppState},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
@@ -27,6 +27,8 @@ use crate::{
     role_permissions::{self, RolePermissions},
     write_guard,
 };
+
+mod archive;
 
 pub(super) const PATH: &str = "/api/v1/clients/{id}/certificate";
 const VERIFICATION_PERIOD: Duration = Duration::from_secs(5 * 60);
@@ -115,10 +117,14 @@ pub(super) async fn download(
         .map_err(failure)?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "该客户端没有可下载的证书"))?;
     session_account(&state, &headers).await?;
-    let mut response = Json(bundle).into_response();
+    let mut response = (
+        [(header::CONTENT_TYPE, "application/zip")],
+        archive::encode(&bundle).map_err(failure)?,
+    )
+        .into_response();
     response.headers_mut().insert(
         header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&format!("attachment; filename=\"client-{device}.json\""))
+        HeaderValue::from_str(&format!("attachment; filename=\"client-{device}.zip\""))
             .map_err(failure)?,
     );
     response

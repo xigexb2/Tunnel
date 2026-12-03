@@ -8,7 +8,6 @@ use crate::{
     repository::{NativeTransaction, native_transaction},
 };
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -22,21 +21,10 @@ CREATE TABLE IF NOT EXISTS client_certificate_bundles (
 );
 "#;
 
-#[derive(Serialize)]
 pub struct ClientCertificateBundle {
     pub chain: String,
-    #[serde(serialize_with = "serialize_private_key")]
     pub key: Zeroizing<Vec<u8>>,
-    pub expires_at: i64,
     pub tunnel_ca: String,
-}
-
-fn serialize_private_key<S: serde::Serializer>(
-    key: &Zeroizing<Vec<u8>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    let key = std::str::from_utf8(key).map_err(serde::ser::Error::custom)?;
-    serializer.serialize_str(key)
 }
 
 struct PreparedCertificate {
@@ -72,7 +60,7 @@ impl PreparedCertificate {
     }
 }
 
-type DownloadRecord = (String, String, String, i64);
+type DownloadRecord = (String, String, String);
 
 impl Database {
     pub async fn create_client_with_certificate(
@@ -165,7 +153,7 @@ impl Database {
                 );
             }
         }
-        let Some((fingerprint, sealed_key, chain, expires_at)) = record else {
+        let Some((fingerprint, sealed_key, chain)) = record else {
             return Ok(None);
         };
         let key = cipher.open_client_certificate(&device, &fingerprint, &sealed_key)?;
@@ -193,7 +181,6 @@ impl Database {
         Ok(Some(ClientCertificateBundle {
             chain,
             key,
-            expires_at,
             tunnel_ca,
         }))
     }
@@ -207,7 +194,7 @@ impl Database {
     ) -> Result<Option<DownloadRecord>> {
         let record = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(concat!(
-                "SELECT b.fingerprint,b.sealed_key,c.chain,c.expires FROM client_certificate_bundles b ",
+                "SELECT b.fingerprint,b.sealed_key,c.chain FROM client_certificate_bundles b ",
                 "JOIN client_owners o ON o.client_id=b.client_id ",
                 "JOIN certificates c ON c.fingerprint=b.fingerprint AND c.device=b.client_id ",
                 "LEFT JOIN device_identities i ON i.device=b.client_id ",
@@ -229,7 +216,6 @@ impl Database {
                     row.try_get_unchecked::<String, _>("fingerprint")?,
                     row.try_get_unchecked::<String, _>("sealed_key")?,
                     row.try_get_unchecked::<String, _>("chain")?,
-                    row.try_get::<i64, _>("expires")?,
                 ))
             })
             .transpose()?
@@ -294,7 +280,6 @@ impl Database {
             certificate.issued.fingerprint,
             certificate.sealed_key,
             certificate.issued.chain,
-            certificate.issued.expires_at,
         ))
     }
 }

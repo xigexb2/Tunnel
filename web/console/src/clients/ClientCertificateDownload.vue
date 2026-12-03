@@ -23,12 +23,13 @@ async function download(password?: string) {
       ? await apiAttachment(path, 'POST', {}, signal)
       : await credentialAttachment(path, { password }, signal)
     signal.throwIfAborted()
+    if (file.type !== 'application/zip') throw new Error('服务未返回客户端证书 ZIP，请稍后重试')
     confirmation.value = false
     const label = props.client.label.replace(/[<>:"/\\|?*\p{Cc}]/gu, '-').trim() || 'client'
     const url = URL.createObjectURL(file)
     const link = document.createElement('a')
     link.href = url
-    link.download = `${label}-certificate.json`
+    link.download = `${label}-certificate.zip`
     link.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   } catch (reason) {
@@ -62,7 +63,7 @@ onUnmounted(() => lifetime.abort())
     <a-alert v-if="error" class="certificate-download-error" type="warning" :message="error" show-icon />
     <PasswordConfirmationDialog v-if="confirmation" title="确认下载客户端证书"
       confirm-text="验证并下载" :busy="busy" :error="confirmError" @confirm="download" @cancel="closeConfirmation">
-      <p>证书文件包含客户端私钥。请输入当前账号密码确认下载。</p>
+      <p>压缩包里有客户端私钥，请妥善保管。</p>
     </PasswordConfirmationDialog>
   </div>
 </template>

@@ -86,11 +86,13 @@ pub(super) fn register(document: &mut Value) {
         "下载客户端证书",
         std::slice::from_ref(&device),
         Some(object(&["password"], json!({"password": password}))),
-        reference("ClientCertificateBundle"),
+        json!({"type":"string","format":"binary"}),
     );
     download["description"] = json!(
-        "需要管理会话和 clients.key 权限。当前会话首次下载需要验证密码，验证后 5 分钟内可重用。成功下载时记录审计。"
+        "需要管理会话和 clients.key 权限。当前会话首次下载需要验证密码，验证后 5 分钟内可直接下载。ZIP 内含 client.pem、client.key 和 tunnel-ca.pem。成功下载时记录审计。"
     );
+    download["responses"]["200"]["content"] =
+        json!({"application/zip":{"schema":{"type":"string","format":"binary"}}});
     download["responses"]["200"]["headers"] = json!({
         "Cache-Control":{"schema":{"type":"string","const":"no-store"}},
         "Content-Disposition":{"schema":{"type":"string"}}
@@ -108,15 +110,6 @@ pub(super) fn register(document: &mut Value) {
     schemas["ClientKey"] = object(
         &["client_key"],
         json!({"client_key":{"type":"string","readOnly":true,"description":"新签发客户端 key 为 64 个小写十六进制字符，已签发的客户端 key 长期有效"}}),
-    );
-    schemas["ClientCertificateBundle"] = object(
-        &["chain", "key", "expires_at", "tunnel_ca"],
-        json!({
-            "chain":{"type":"string","description":"客户端证书链 PEM"},
-            "key":{"type":"string","description":"客户端证书私钥 PEM"},
-            "expires_at":{"type":"integer","format":"int64","description":"客户端证书到期的 Unix 秒数"},
-            "tunnel_ca":{"type":"string","description":"Tunnel CA 证书 PEM"}
-        }),
     );
     schemas["Project"] = object(
         &["id", "owner", "name", "role"],
