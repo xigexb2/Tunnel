@@ -14,7 +14,7 @@ pub struct DeploymentFiles {
 
 impl DeploymentFiles {
     pub(super) fn load(&self) -> Result<(Identity, String)> {
-        let chain = read_pem(
+        let chain = required_pem(
             self.certificate
                 .as_deref()
                 .context("请设置客户端证书链 certificate")?,
@@ -22,7 +22,7 @@ impl DeploymentFiles {
             2,
             false,
         )?;
-        let key = read_pem(
+        let key = required_pem(
             self.certificate_key
                 .as_deref()
                 .context("请设置客户端私钥 certificate_key")?,
@@ -30,14 +30,11 @@ impl DeploymentFiles {
             1,
             true,
         )?;
-        let tunnel_ca = read_pem(
-            self.tunnel_ca
-                .as_deref()
-                .context("请设置 Tunnel CA 证书 tunnel_ca")?,
-            "CERTIFICATE",
-            1,
-            false,
-        )?;
+        let ca_path = self
+            .tunnel_ca
+            .as_deref()
+            .context("请设置 Tunnel CA 证书 tunnel_ca")?;
+        let tunnel_ca = required_pem(ca_path, "CERTIFICATE", 1, false)?;
         check_tunnel_ca(&tunnel_ca)?;
         let chain_certificates = pki::certificates(&chain)?;
         let ca_certificates = pki::certificates(&tunnel_ca)?;
@@ -54,9 +51,25 @@ impl DeploymentFiles {
         pki::verify_device(&tunnel_ca, &identity)?;
         Ok((identity, tunnel_ca))
     }
+
+    pub(super) fn configured_tunnel_ca(&self) -> Result<Option<String>> {
+        let Some(path) = &self.tunnel_ca else {
+            return Ok(None);
+        };
+        let pem = read_pem(path, "CERTIFICATE", 1, false)?;
+        if let Some(pem) = &pem {
+            check_tunnel_ca(pem)?;
+        }
+        Ok(pem)
+    }
 }
 
-fn read_pem(path: &Path, label: &str, count: usize, private: bool) -> Result<String> {
+fn required_pem(path: &Path, label: &str, count: usize, private: bool) -> Result<String> {
+    read_pem(path, label, count, private)?
+        .with_context(|| format!("找不到客户端部署文件 {}", path.display()))
+}
+
+fn read_pem(path: &Path, label: &str, count: usize, private: bool) -> Result<Option<String>> {
     const MAX_CERTIFICATE_BYTES: u64 = 64 * 1024;
     const MAX_KEY_BYTES: u64 = 8 * 1024;
     let limit = if private {
@@ -64,9 +77,11 @@ fn read_pem(path: &Path, label: &str, count: usize, private: bool) -> Result<Str
     } else {
         MAX_CERTIFICATE_BYTES
     };
-    let bytes = read_identity_file(path, limit, private)
+    let Some(bytes) = read_identity_file(path, limit, private)
         .with_context(|| format!("读取客户端部署文件 {}", path.display()))?
-        .with_context(|| format!("找不到客户端部署文件 {}", path.display()))?;
+    else {
+        return Ok(None);
+    };
     let pem = String::from_utf8(bytes)
         .map_err(|_| anyhow::anyhow!("客户端部署文件必须采用 UTF-8 {}", path.display()))?;
     let begin = format!("-----BEGIN {label}-----");
@@ -98,7 +113,7 @@ fn read_pem(path: &Path, label: &str, count: usize, private: bool) -> Result<Str
         "客户端部署文件含多余内容 {}",
         path.display()
     );
-    Ok(pem)
+    Ok(Some(pem))
 }
 
 pub(super) fn check_tunnel_ca(pem: &str) -> Result<()> {

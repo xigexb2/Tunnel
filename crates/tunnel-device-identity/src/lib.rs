@@ -114,6 +114,10 @@ impl Config {
     ) -> Result<ActiveIdentity> {
         let store = IdentityStore::lock(&self.directory)?;
         let mut stored = IdentityStore::current(&self.directory)?.context("设备身份文件已丢失")?;
+        if socket.is_some() {
+            // MQTT 换证沿用已协商的网关信任，包括本机刚切换的 Tunnel CA。
+            stored.tunnel_ca = Some(old.trust.to_string());
+        }
         if stored.identity.chain != old.identity.chain {
             // 同卷的其他进程可能已提交本次轮换，采用已落盘并通过验证的新证书。
             return self.activate(stored);

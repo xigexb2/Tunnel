@@ -26,6 +26,8 @@ The tunnel server and client both connect to the same MQTT 5 broker over TLS. Th
 3. Download the client certificate ZIP and use its `mqtt-topics.txt` to configure the broker ACL. Extract the ZIP on the internal device, restrict access to the private key and password, and run `xtc --config app.yml run` from the extracted directory.
 4. Create a native mapping and set the ingress protocol, target protocol, and internal address. You can use a single MQTT client for multiple TCP, UDP, and cross-protocol mappings.
 
+After rotating the Tunnel CA, securely copy `issuer.pem` from the server's active PKI directory to the deployed MQTT client as `tunnel-ca.pem`. Reload or restart the client and keep its device certificate, private key, and identity directory.
+
 For Docker Compose, mount the server catalogue and its supporting files read-only and point `TUNNEL_MQTT_PROFILES` at the catalogue inside the server container. Mount the extracted ZIP read-only in the client container and pass its `app.yml` to `xtc` with `--config`. Preserve writable mounts for client identity and logs. The image runs as UID 10001. [Compose example](../zh-cn/examples.md#通过-mqtt-broker-接入内网客户端)
 
 ## Forward a WebSocket path to TCP and UDP targets

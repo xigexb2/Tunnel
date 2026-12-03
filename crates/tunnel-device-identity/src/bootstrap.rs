@@ -50,7 +50,7 @@ impl Config {
     /// MQTT 接入使用已经下载的客户端证书，本地校验无需连接签发入口。
     pub fn verify_mqtt_identity(&self) -> Result<Option<ActiveIdentity>> {
         match IdentityStore::current(&self.directory)? {
-            Some(stored) => self.activate(stored).map(Some),
+            Some(stored) => self.activate_mqtt(stored).map(Some),
             None => {
                 self.deployment_files()?.load()?;
                 Ok(None)
@@ -62,7 +62,7 @@ impl Config {
     pub fn ensure_mqtt_identity(&self) -> Result<ActiveIdentity> {
         let store = IdentityStore::lock(&self.directory)?;
         if let Some(stored) = IdentityStore::current(&self.directory)? {
-            return self.activate(stored);
+            return self.activate_mqtt(stored);
         }
         let (identity, tunnel_ca) = self.deployment_files()?.load()?;
         self.install(
@@ -76,6 +76,14 @@ impl Config {
                 identity_ca: Some(tunnel_ca),
             },
         )
+    }
+
+    fn activate_mqtt(&self, mut stored: StoredIdentity) -> Result<ActiveIdentity> {
+        if let Some(tunnel_ca) = self.deployment_files()?.configured_tunnel_ca()? {
+            // 本机配置可提前更新网关信任，设备证书仍由原签发者验证。
+            stored.tunnel_ca = Some(tunnel_ca);
+        }
+        self.activate(stored)
     }
 
     fn deployment_files(&self) -> Result<&DeploymentFiles> {
