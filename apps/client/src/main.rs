@@ -37,9 +37,15 @@ struct Cli {
     control_heartbeat_secs: u16,
     #[arg(long)]
     root: Option<PathBuf>,
-    /// 在管理台下载的客户端证书包。
+    /// 从管理台下载的客户端 PEM 证书链。
     #[arg(long, env = "TUNNEL_CLIENT_CERTIFICATE")]
     certificate: Option<PathBuf>,
+    /// 客户端 PEM 私钥。
+    #[arg(long)]
+    certificate_key: Option<PathBuf>,
+    /// Tunnel CA 的 PEM 证书。
+    #[arg(long)]
+    tunnel_ca: Option<PathBuf>,
     /// HTTPS 领证入口使用私有网站证书时提供的网站 CA。
     #[arg(long, env = "TUNNEL_CLIENT_WEB_CA")]
     web_ca: Option<PathBuf>,
@@ -197,15 +203,18 @@ impl Cli {
 
     async fn device_config(&self) -> Result<identity::Config> {
         let endpoint = self.endpoint.as_ref().context("请设置服务端地址")?;
-        let source = match &self.certificate {
-            Some(path) => identity::IdentitySource::DeploymentBundle(path.clone()),
-            None => {
-                let root = self.root.as_ref().context("请设置客户端证书包路径")?;
+        let source = match &self.root {
+            Some(root) => {
                 let pem = tokio::fs::read_to_string(root)
                     .await
                     .context("读取旧客户端配置使用的根 CA")?;
                 identity::IdentitySource::LegacyRoot(pem)
             }
+            None => identity::IdentitySource::Deployment(identity::DeploymentFiles {
+                certificate: self.certificate.clone(),
+                certificate_key: self.certificate_key.clone(),
+                tunnel_ca: self.tunnel_ca.clone(),
+            }),
         };
         let client_key = self.client_key.clone().context("请设置客户端密钥")?;
         endpoints::validate_endpoint(endpoint, false)?;

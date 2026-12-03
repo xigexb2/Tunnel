@@ -42,6 +42,8 @@ settings! {
     control_heartbeat_secs: u16,
     root: PathBuf,
     certificate: PathBuf,
+    certificate_key: PathBuf,
+    tunnel_ca: PathBuf,
     web_ca: PathBuf,
     identity: PathBuf,
     log_level: String,
@@ -118,6 +120,8 @@ fn read(
     for value in [
         &mut settings.root,
         &mut settings.certificate,
+        &mut settings.certificate_key,
+        &mut settings.tunnel_ca,
         &mut settings.web_ca,
         &mut settings.identity,
         &mut settings.upstream_proxy_file,
@@ -164,6 +168,8 @@ impl Settings {
             .map_err(anyhow::Error::msg)?;
         option!(cli.root, matches, root);
         option!(cli.certificate, matches, certificate);
+        option!(cli.certificate_key, matches, certificate_key);
+        option!(cli.tunnel_ca, matches, tunnel_ca);
         option!(cli.web_ca, matches, web_ca);
         option!(cli.identity, matches, identity);
         option!(cli.client_key, matches, client_key);
@@ -240,7 +246,7 @@ fn explicit(matches: &ArgMatches, key: &str) -> bool {
 }
 
 pub(super) fn select_identity_source(cli: &mut Cli, matches: &ArgMatches) {
-    if cli.root.is_none() || cli.certificate.is_none() {
+    if cli.root.is_none() {
         return;
     }
     let priority = |key| match matches.value_source(key) {
@@ -248,9 +254,15 @@ pub(super) fn select_identity_source(cli: &mut Cli, matches: &ArgMatches) {
         Some(ValueSource::EnvVariable) => 1,
         _ => 0,
     };
-    if priority("root") > priority("certificate") {
-        cli.certificate = None;
-    } else {
+    let deployment = [
+        ("certificate", &cli.certificate),
+        ("certificate_key", &cli.certificate_key),
+        ("tunnel_ca", &cli.tunnel_ca),
+    ];
+    if deployment
+        .into_iter()
+        .any(|(name, path)| path.is_some() && priority(name) >= priority("root"))
+    {
         cli.root = None;
     }
 }

@@ -291,6 +291,15 @@ pub fn device_certificate_issued_at(pem: &str) -> Result<i64> {
     Ok(certificate.validity().not_before.timestamp() + CERTIFICATE_CLOCK_SKEW_SECONDS)
 }
 
+/// 读取设备叶证书内的到期时间，供本地 PEM 部署使用。
+pub fn device_certificate_expires_at(pem: &str) -> Result<i64> {
+    let leaf = rustls_pemfile::certs(&mut BufReader::new(pem.as_bytes()))
+        .next()
+        .context("缺少客户端叶证书")??;
+    let certificate = parse_certificate(leaf.as_ref()).context("客户端叶证书无效")?;
+    Ok(certificate.validity().not_after.timestamp())
+}
+
 pub fn server_tls(root: &str, identity: &Identity) -> Result<ServerConfig> {
     let verifier = WebPkiClientVerifier::builder(Arc::new(roots(root)?)).build()?;
     let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])

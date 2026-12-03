@@ -14,7 +14,9 @@ pub use wire::device_key::validate_endpoint as validate_client_key_endpoint;
 pub use wire::{DialConfig, TransportToken, UpstreamProxy};
 
 mod bootstrap;
+mod deployment;
 mod store;
+pub use deployment::DeploymentFiles;
 use store::IdentityStore;
 
 /// 绑定证书、私钥和本代的共享 TLS 配置。
@@ -26,7 +28,7 @@ pub struct ActiveIdentity {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum IdentitySource {
-    DeploymentBundle(PathBuf),
+    Deployment(DeploymentFiles),
     LegacyRoot(String),
 }
 
@@ -50,8 +52,6 @@ struct Pending {
     operation_id: Option<Uuid>,
     #[serde(default)]
     previous: Option<String>,
-    #[serde(default)]
-    device_key_fingerprint: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -77,15 +77,10 @@ impl Config {
     }
 
     fn connector(&self, stored: &StoredIdentity) -> Result<(wire::ClientConnector, Arc<str>)> {
-        let (trust, identity_ca) = match &self.source {
-            IdentitySource::LegacyRoot(root) => (root.as_str(), root.as_str()),
-            IdentitySource::DeploymentBundle(_) => (
-                stored.tunnel_ca.as_deref().context("缺少 Tunnel CA 证书")?,
-                stored
-                    .identity_ca
-                    .as_deref()
-                    .context("缺少客户端证书签发者")?,
-            ),
+        let (trust, identity_ca) = match (&stored.tunnel_ca, &stored.identity_ca, &self.source) {
+            (Some(trust), Some(signer), _) => (trust.as_str(), signer.as_str()),
+            (None, None, IdentitySource::LegacyRoot(root)) => (root.as_str(), root.as_str()),
+            _ => bail!("已保存客户端身份缺少 CA 证书"),
         };
         pki::verify_device(identity_ca, &stored.identity)?;
         let token = TransportToken::from_encoded(stored.transport_token.as_bytes())?;
@@ -104,7 +99,7 @@ impl Config {
             // 同卷的其他进程可能已提交本次轮换，采用已落盘并通过验证的新证书。
             return self.activate(stored);
         }
-        let pending = store.pending(Some(&old.identity), operation_id, None)?;
+        let pending = store.pending(&old.identity, operation_id)?;
         let request = match operation_id {
             Some(operation_id) => Request::RenewIdentity {
                 operation_id,
@@ -112,7 +107,8 @@ impl Config {
             },
             None => Request::Renew { csr: pending.csr },
         };
-        let mut socket = wire::connect(&self.endpoint, CONTROL, &old.tls).await?;
+        // 连接协商有较大的异步状态，单独存放以限制轮换 future 的体积。
+        let mut socket = Box::pin(wire::connect(&self.endpoint, CONTROL, &old.tls)).await?;
         wire::send(&mut socket, &request).await?;
         let response = wire::receive(&mut socket).await?;
         stored.identity = match response {
@@ -124,7 +120,7 @@ impl Config {
             Response::Error { message } => bail!("{message}"),
             _ => bail!("签发响应无效"),
         };
-        if let IdentitySource::DeploymentBundle(_) = &self.source {
+        if stored.identity_ca.is_some() {
             // 网关更换 Tunnel CA 后，重复请求仍可能返回上一代签发的候选证书。
             stored.identity_ca = Some(pki::renewal_signer(&stored.identity.chain)?);
         }

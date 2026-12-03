@@ -1,36 +1,13 @@
-//! 从客户端 key 签发本地证书，再原子保存证书、私钥及传输口令。
+//! 首次用部署证书证明持有私钥，再原子保存本地身份与传输口令。
 
-use super::{ActiveIdentity, Config, IdentitySource, IdentityStore, StoredIdentity, store};
+use super::deployment::check_tunnel_ca;
+use super::{
+    ActiveIdentity, Config, DeploymentFiles, IdentitySource, IdentityStore, StoredIdentity,
+};
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
-use std::path::Path;
-use tunnel_pki::{self as pki, Identity};
+use tunnel_pki as pki;
 use tunnel_protocol::device_key::{Request, Response, valid_client_key};
 use tunnel_transport as wire;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DeploymentBundle {
-    chain: String,
-    key: String,
-    expires_at: i64,
-    tunnel_ca: String,
-}
-
-impl DeploymentBundle {
-    fn load(path: &Path) -> Result<(Identity, String)> {
-        let bundle: Self = store::read_json(path)?
-            .with_context(|| format!("找不到客户端证书包 {}", path.display()))?;
-        check_tunnel_ca(&bundle.tunnel_ca)?;
-        let identity = Identity {
-            chain: bundle.chain,
-            key: bundle.key,
-            expires_at: bundle.expires_at,
-        };
-        pki::verify_device(&bundle.tunnel_ca, &identity)?;
-        Ok((identity, bundle.tunnel_ca))
-    }
-}
 
 impl Config {
     /// 离线验证签发材料。首次启动前，本机可以暂无身份文件。
@@ -42,20 +19,13 @@ impl Config {
                 self.activate(stored).map(Some)
             }
             None => {
-                match &self.source {
-                    IdentitySource::DeploymentBundle(path) => {
-                        DeploymentBundle::load(path)?;
-                    }
-                    IdentitySource::LegacyRoot(root) => {
-                        pki::client_tls(root, None)?;
-                    }
-                }
+                self.deployment_files()?.load()?;
                 Ok(None)
             }
         }
     }
 
-    /// 恢复当前身份或使用新的本地私钥签发设备证书。
+    /// 恢复已提交身份，或使用部署证书和私钥取得首个传输口令。
     pub async fn ensure_identity(&self) -> Result<ActiveIdentity> {
         check_client_key(&self.client_key)?;
         let fingerprint = pki::fingerprint(self.client_key.as_bytes());
@@ -65,56 +35,25 @@ impl Config {
             verify_key(&stored, &fingerprint)?;
             return self.activate(stored);
         }
-        if let IdentitySource::DeploymentBundle(path) = &self.source {
-            let (identity, tunnel_ca) = DeploymentBundle::load(path)?;
-            let mut stored = StoredIdentity {
-                identity,
-                device_key_fingerprint: fingerprint,
-                transport_token: String::new(),
-                tunnel_ca: None,
-                identity_ca: Some(tunnel_ca),
-            };
-            self.refresh_stored(&mut stored).await?;
-            return self.install(&store, stored);
+        let (identity, tunnel_ca) = self.deployment_files()?.load()?;
+        let mut stored = StoredIdentity {
+            identity,
+            device_key_fingerprint: fingerprint,
+            transport_token: String::new(),
+            tunnel_ca: None,
+            identity_ca: Some(tunnel_ca),
+        };
+        self.refresh_stored(&mut stored).await?;
+        self.install(&store, stored)
+    }
+
+    fn deployment_files(&self) -> Result<&DeploymentFiles> {
+        match &self.source {
+            IdentitySource::Deployment(files) => Ok(files),
+            IdentitySource::LegacyRoot(_) => {
+                bail!("首次启动需要客户端 PEM 证书链、私钥和 Tunnel CA")
+            }
         }
-        // 候选私钥和 CSR 在拨号前落盘，重试时可获取同一次签发结果。
-        let pending = store.pending(None, None, Some(&fingerprint))?;
-        let request = Request {
-            device_key: self.client_key.clone(),
-            csr: pending.csr,
-            refresh_only: false,
-            include_tunnel_ca: false,
-        };
-        let response = wire::device_key::issue(
-            &self.client_key_endpoint,
-            self.web_root(),
-            &self.dial,
-            &request,
-        )
-        .await?;
-        let Response::Issued {
-            chain,
-            expires_at,
-            transport_token,
-            ..
-        } = response
-        else {
-            bail!("服务器拒绝客户端 key 签发申请")
-        };
-        self.install(
-            &store,
-            StoredIdentity {
-                identity: Identity {
-                    chain,
-                    key: pending.key,
-                    expires_at,
-                },
-                device_key_fingerprint: fingerprint,
-                transport_token,
-                tunnel_ca: None,
-                identity_ca: None,
-            },
-        )
     }
 
     /// 凭当前证书的本机私钥取回传输口令，保留证书代次及待确认的换证申请。
@@ -148,13 +87,13 @@ impl Config {
     fn web_root(&self) -> Option<&str> {
         self.web_ca.as_deref().or(match &self.source {
             IdentitySource::LegacyRoot(root) => Some(root),
-            IdentitySource::DeploymentBundle(_) => None,
+            IdentitySource::Deployment(_) => None,
         })
     }
 
     async fn refresh_stored(&self, stored: &mut StoredIdentity) -> Result<bool> {
         let (_, csr) = pki::make_csr(Some(&stored.identity.key))?;
-        let include_tunnel_ca = matches!(&self.source, IdentitySource::DeploymentBundle(_));
+        let include_tunnel_ca = stored.identity_ca.is_some();
         let request = Request {
             device_key: self.client_key.clone(),
             csr,
@@ -178,9 +117,15 @@ impl Config {
             bail!("服务器拒绝更新设备传输口令")
         };
         ensure!(
-            chain == stored.identity.chain && expires_at == stored.identity.expires_at,
+            expires_at == stored.identity.expires_at,
             "传输口令响应与本机证书不匹配"
         );
+        if chain != stored.identity.chain {
+            ensure!(
+                pki::certificates(&chain)? == pki::certificates(&stored.identity.chain)?,
+                "传输口令响应与本机证书不匹配"
+            );
+        }
         wire::TransportToken::from_encoded(transport_token.as_bytes())?;
         if include_tunnel_ca {
             check_tunnel_ca(
@@ -194,14 +139,6 @@ impl Config {
         stored.tunnel_ca = tunnel_ca;
         Ok(updated)
     }
-}
-
-fn check_tunnel_ca(pem: &str) -> Result<()> {
-    let certificates = pki::certificates(pem)?;
-    let [certificate] = certificates.as_slice() else {
-        bail!("证书包须包含一张 Tunnel CA 证书");
-    };
-    pki::verify_p2p_anchor(pem, certificate.as_ref()).context("验证 Tunnel CA 证书")
 }
 
 fn verify_key(stored: &StoredIdentity, fingerprint: &str) -> Result<()> {

@@ -49,18 +49,12 @@ impl<'a> IdentityStore<'a> {
         read_json(&dir.join(CURRENT)).context("读取已提交设备身份")
     }
 
-    pub(super) fn pending(
-        &self,
-        old: Option<&Identity>,
-        operation_id: Option<Uuid>,
-        device_key_fingerprint: Option<&str>,
-    ) -> Result<Pending> {
-        let previous = old.map(|identity| pki::fingerprint(identity.chain.as_bytes()));
+    pub(super) fn pending(&self, old: &Identity, operation_id: Option<Uuid>) -> Result<Pending> {
+        let previous = Some(pki::fingerprint(old.chain.as_bytes()));
         if let Some(saved) = read_json::<Pending>(&self.dir.join(PENDING))?
-            && !old.is_some_and(|identity| identity.key == saved.key)
+            && old.key != saved.key
             && saved.previous == previous
             && saved.operation_id.is_none_or(|id| Some(id) == operation_id)
-            && saved.device_key_fingerprint.as_deref() == device_key_fingerprint
         {
             return Ok(saved);
         }
@@ -70,7 +64,6 @@ impl<'a> IdentityStore<'a> {
             csr,
             operation_id,
             previous,
-            device_key_fingerprint: device_key_fingerprint.map(str::to_owned),
         };
         self.write(PENDING, &pending)?;
         Ok(pending)
@@ -105,7 +98,17 @@ impl<'a> IdentityStore<'a> {
     }
 }
 
-pub(super) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    read_identity_file(path, MAX_DOCUMENT, true)?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
+        .transpose()
+}
+
+pub(super) fn read_identity_file(
+    path: &Path,
+    limit: u64,
+    private: bool,
+) -> Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => ensure!(metadata.is_file(), "设备身份必须为普通文件"),
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -115,18 +118,21 @@ pub(super) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let metadata = file.metadata()?;
     ensure!(metadata.is_file(), "设备身份必须为普通文件");
     #[cfg(unix)]
-    {
+    if private {
         use std::os::unix::fs::PermissionsExt;
         ensure!(
             metadata.permissions().mode() & 0o077 == 0,
             "设备身份文件包含私钥，仅允许文件所有者访问"
         );
     }
+    #[cfg(not(unix))]
+    let _ = private;
     let mut bytes = Vec::new();
-    file.take(MAX_DOCUMENT + 1).read_to_end(&mut bytes)?;
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() as u64 <= MAX_DOCUMENT,
-        "设备身份文件超过 128 KiB"
+        bytes.len() as u64 <= limit,
+        "设备身份文件超过 {} 字节",
+        limit
     );
-    Ok(Some(serde_json::from_slice(&bytes)?))
+    Ok(Some(bytes))
 }
