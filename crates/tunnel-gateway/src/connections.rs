@@ -157,6 +157,11 @@ pub(super) async fn accept(
     if native {
         capabilities.work_revision = work_revision;
         capabilities.p2p_managed = p2p_managed;
+        // 原生直连协议同时支持独立流量上报、会话复用和签名租约。
+        capabilities.p2p_provider_audit = p2p_managed;
+        capabilities.p2p_provider_replay = p2p_managed;
+        capabilities.p2p_reuse = p2p_managed;
+        capabilities.p2p_signed_lease = p2p_managed;
         capabilities.device_logs = device_logs;
         capabilities.mapping_assignment = mapping_assignment && capabilities.config_snapshot;
         capabilities.xtcp_retry = xtcp_retry;

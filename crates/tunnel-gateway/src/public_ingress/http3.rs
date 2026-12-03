@@ -95,6 +95,9 @@ impl Listener {
                     expires = next.expires_at;
                     lease.applied(&next);
                 }
+                Some(result) = tasks.join_next() => if let Err(error) = result {
+                    tracing::error!(%error, "HTTP/3 业务任务异常退出");
+                },
                 incoming = self.endpoint.accept() => {
                     let incoming = incoming.context("HTTP/3 业务入口已关闭")?;
                     // 先验证回程地址，再分配 QUIC 握手和应用任务。
@@ -134,9 +137,6 @@ impl Listener {
                         }
                     });
                 }
-                Some(result) = tasks.join_next() => if let Err(error) = result {
-                    tracing::error!(%error, "HTTP/3 业务任务异常退出");
-                },
             }
         }
     }
