@@ -7,13 +7,14 @@ export const relayLabels: Record<RelayProtocol, string> = {
   quic: 'QUIC',
   websocket: 'WS 内层 TLS',
   wss: 'WSS',
+  mqtt: 'MQTT 桥接',
 }
 
 const mappingFields: Array<[keyof MappingDraftInput, string]> = [
   ['label', '名称'], ['kind', '协议'], ['provider', '提供端'],
   ['port', '端口'], ['target', '目标'], ['enabled', '启用状态'],
   ['udp_policy', 'UDP 策略'], ['proxy_protocol', 'PROXY 协议'], ['relay_protocol', '工作中继'],
-  ['relay_compression', '中继压缩'], ['target_protocol', '目的协议'],
+  ['relay_compression', '中继压缩'], ['target_protocol', '目标协议'],
   ['target_idle_ms', '连接空闲超时'], ['target_adapter', '请求格式'],
 ]
 

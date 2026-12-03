@@ -166,7 +166,7 @@ async fn authenticate(
         .context("中继缺少设备证书")?;
     let fingerprint = pki::fingerprint(cert.as_ref());
     let (device, expires) = store::authorize(&state.db, &fingerprint).await?;
-    let device_use = device_stream::certificate_use(state, &fingerprint).await?;
+    let device_use = device_stream::certificate_use(state, &fingerprint, false).await?;
     let socket = Socket::native(Box::new(device_stream::DeviceStream::new(
         Box::new(RelayStream::new(tls, permit)),
         device_use.clone(),

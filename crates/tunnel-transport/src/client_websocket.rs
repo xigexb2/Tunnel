@@ -76,6 +76,41 @@ pub async fn connect_control(
     .0)
 }
 
+/// 在已完成双向认证的承载流内协商控制协议。
+pub async fn negotiate_bridge_control(
+    stream: Box<dyn Io>,
+    heartbeat_secs: Option<u16>,
+    relay_protocols: Option<RelayProtocols>,
+) -> Result<Socket> {
+    ensure!(
+        heartbeat_secs.is_none_or(tunnel_protocol::control_auth::valid_heartbeat_secs),
+        "客户端控制心跳间隔无效"
+    );
+    let managed = heartbeat_secs.is_some();
+    native::negotiate(
+        None,
+        Socket::native(stream).with_protocol(tunnel_protocol::binary::envelope::Protocol::Control),
+        tunnel_protocol::control_auth::Capabilities {
+            udp_session: managed,
+            proxy_protocol: managed,
+            proxy_udp: managed,
+            rotation: managed,
+            config_snapshot: managed,
+            heartbeat_secs,
+            relay_protocols: relay_protocols.map(|protocols| protocols.to_string()),
+            relay_compression: relay_protocols.map(|_| false),
+            ..Default::default()
+        },
+        managed,
+        if managed {
+            Some(profile::local().await)
+        } else {
+            None
+        },
+    )
+    .await
+}
+
 /// 旧网关未确认流量自报能力时，访问者只收发原有直连信令。
 pub async fn connect_p2p_visit(
     endpoint: &str,

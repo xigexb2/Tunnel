@@ -4,6 +4,7 @@ import { ApiError, api, type Client, type Mapping, type MappingConfigVersion } f
 import { canMaintainPlatform, type DelegatedPlatformRole } from './accounts/platform-roles'
 import { credentialApi } from './accounts/credential-api'
 import { useLoginCaptcha } from './accounts/useLoginCaptcha'
+import { createClient, defaultAccess } from './clients/mqtt/access'
 import { followConsoleEvents } from './console-events'
 import type { ConfigurationFilters } from './history/configuration/api'
 import { defaultAdapter, splitTarget, targetAuthority, targetSettings, type MappingDraftInput, type TargetAddress, type TargetProtocol } from './operations/mapping-editor/mapping-target'
@@ -28,7 +29,7 @@ export function useConsoleWorkspace() {
     username: '', password: '', role: 'operator',
   })
   const createdClient = ref<Pick<Client, 'id' | 'label'>>()
-  const newDevice = reactive({ label: '' })
+  const newDevice = reactive({ label: '', access: defaultAccess() })
   const change = reactive({ current: '', password: '' })
   const isAdmin = computed(() => !state.project && state.account?.role === 'admin')
   const canMaintain = computed(() => !state.project && canMaintainPlatform(state.account?.role))
@@ -55,8 +56,12 @@ export function useConsoleWorkspace() {
   const mappingTargetProtocol = ref<TargetProtocol>('tcp')
   const mappingTargetIdleMs = ref<number | undefined>(30000)
   const mappingTargetAdapter = ref(defaultAdapter())
-  const mappingProvider = computed(() => state.devices.find(device => device.id === mapping.provider))
   const ingress = ref<'visitor' | 'native'>('native')
+  const mappingProvider = computed(() => state.devices.find(device => device.id === mapping.provider))
+  const mqttMappingAccess = computed(() => {
+    const access = mappingProvider.value?.access
+    return ingress.value === 'native' && access?.type === 'mqtt' ? access : undefined
+  })
   const udpMode = ref<'session' | 'request'>('session')
   const udpPolicy = reactive({ responses: 1, timeout_ms: 3000 })
   const mappingDetailPath = ref<string>()
@@ -102,7 +107,7 @@ export function useConsoleWorkspace() {
   ])
   const dialogDirty = computed(() => {
     if (dialog.value === 'mapping') return mappingDraft() !== initialMappingDraft.value
-    if (dialog.value === 'device') return Boolean(newDevice.label)
+    if (dialog.value === 'device') return Boolean(newDevice.label || newDevice.access.type !== 'direct')
     if (dialog.value === 'account') return Boolean(newAccount.username || newAccount.password || newAccount.role !== 'operator')
     return dialog.value === 'password' && Boolean(change.current || change.password)
   })
@@ -234,7 +239,7 @@ export function useConsoleWorkspace() {
         const payload: MappingDraftInput = {
           label: mapping.label.trim(), path: mapping.path.trim(), kind: mapping.kind,
           provider: mapping.provider, target: targetAuthority(mappingTargetAddress), enabled: mapping.enabled,
-          relay_protocol: mapping.relay_protocol ?? undefined,
+          relay_protocol: mqttMappingAccess.value ? undefined : mapping.relay_protocol ?? undefined,
           relay_compression: mapping.relay_compression ?? undefined,
         }
         if (ingress.value === 'native') {
@@ -283,11 +288,8 @@ export function useConsoleWorkspace() {
           }
         }
       } else if (dialog.value === 'device') {
-        const label = newDevice.label.trim()
-        if (!label) throw new Error('请输入客户端名称')
-        const { id } = await api<{ id: string }>('/clients', 'POST', { label })
-        if (state.can('clients.key')) createdClient.value = { id, label }
-        newDevice.label = ''
+        const client = await createClient(newDevice)
+        if (state.can('clients.key')) createdClient.value = client
         message.success('已添加客户端')
       } else if (dialog.value === 'account') {
         await credentialApi('/accounts', 'POST', newAccount)
@@ -302,6 +304,12 @@ export function useConsoleWorkspace() {
       dialog.value = null
       await refresh(true)
     })
+  }
+
+  function openDevice() {
+    error.value = ''
+    Object.assign(newDevice, { label: '', access: defaultAccess() })
+    dialog.value = 'device'
   }
 
   function openMapping(row?: Mapping, mode: 'visitor' | 'native' = 'native', fromDetails = false) {
@@ -358,16 +366,15 @@ export function useConsoleWorkspace() {
     })
   }
 
-
   return {
     state, panel, visiblePanels, rotationDevice, dialog, dialogDirty, canSubmitDialog, error, busy, loginForm, newAccount, ...loginCaptchaState,
-    newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
+    newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider, mqttMappingAccess,
     mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
     ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
     portHint, publicPort, editingMapping, nestedMappingEditor, originalNativeMapping,
     currentNativePort, isPrivate, kindOptions,
     clientOptions, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
-    openMapping, retryMapping, toggle,
+    openDevice, openMapping, retryMapping, toggle,
     mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
   }
 }

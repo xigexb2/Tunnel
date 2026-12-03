@@ -16,6 +16,7 @@ mod gateway_ha;
 mod generation;
 mod hooks;
 mod ingress;
+mod mqtt;
 mod relay_args;
 pub(crate) mod signal;
 pub(crate) use gateway_ha::Readiness as GatewayReadiness;
@@ -50,6 +51,9 @@ pub(crate) struct RunArgs {
     /// 提供端 TCP 工作中继入口，默认在同号 UDP 端口提供 QUIC
     #[arg(long, default_value = "0.0.0.0:9652")]
     relay: SocketAddr,
+    /// MQTT Broker 配置及服务端与客户端凭据引用文件
+    #[arg(long, env = "TUNNEL_MQTT_PROFILES")]
+    mqtt_profiles: Option<PathBuf>,
     /// 覆盖 QUIC 工作中继的 UDP 监听地址
     #[arg(long)]
     quic_relay: Option<SocketAddr>,

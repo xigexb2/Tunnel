@@ -10,6 +10,10 @@ mod endpoint;
 const MAX_JWT_BYTES: u64 = 4096;
 
 pub(super) async fn load() -> Result<Option<HeaderValue>> {
+    load_with_endpoint(true).await
+}
+
+pub(super) async fn load_with_endpoint(allow_endpoint: bool) -> Result<Option<HeaderValue>> {
     let file = std::env::var_os("TUNNEL_OIDC_TOKEN_FILE");
     let client = std::env::var_os("TUNNEL_OIDC_CLIENT_FILE");
     ensure!(
@@ -17,6 +21,7 @@ pub(super) async fn load() -> Result<Option<HeaderValue>> {
         "OIDC 只接受一种客户端凭据来源"
     );
     if let Some(client) = client {
+        ensure!(allow_endpoint, "MQTT 接入只支持从本地文件读取 OIDC 令牌");
         return endpoint::access(client.into()).await.map(Some);
     }
     let Some(path) = file else {

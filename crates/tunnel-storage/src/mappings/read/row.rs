@@ -1,7 +1,7 @@
 //! 统一解析 SQLite、PostgreSQL 和 MySQL 返回的映射字段。
 
 use crate::{
-    Client, Mapping, UdpPolicy,
+    Client, ClientMqttSummary, Mapping, MqttAuthentication, UdpPolicy,
     mappings::{relay_compression, relay_protocol, target},
 };
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
@@ -72,10 +72,23 @@ macro_rules! native_mapping_rows {
 
         impl FromRow<'_, $driver_row> for Client {
             fn from_row(row: &$driver_row) -> sqlx::Result<Self> {
+                let profile_id = $text(row, "mqtt_profile")?;
+                let mqtt_access = if profile_id.is_empty() {
+                    None
+                } else {
+                    Some(ClientMqttSummary {
+                        profile_id,
+                        authentication: MqttAuthentication::decode(&$text(
+                            row,
+                            "mqtt_authentication",
+                        )?)?,
+                    })
+                };
                 Ok(Self {
                     id: $text(row, "id")?,
                     label: $text(row, "label")?,
                     rotate: row.try_get("rotate")?,
+                    mqtt_access,
                 })
             }
         }

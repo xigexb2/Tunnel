@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 #[derive(Default)]
 pub(crate) struct ControlCapabilities {
+    pub(crate) mqtt: bool,
     pub(crate) profile: Option<Arc<tunnel_protocol::device_profile::DeviceProfile>>,
     pub(crate) peer_generation: u8,
     pub(crate) relay_protocols: Option<RelayProtocols>,

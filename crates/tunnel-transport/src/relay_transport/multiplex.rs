@@ -22,10 +22,10 @@ use yamux::{Config, Connection, ConnectionError, Mode, Stream};
 pub(super) const MAX_STREAMS: u8 = 32;
 const MAX_CARRIERS: usize = 8;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
-type Carrier = Connection<Compat<Box<dyn Io>>>;
-type Open = oneshot::Sender<yamux::Result<Stream>>;
+pub(super) type Carrier = Connection<Compat<Box<dyn Io>>>;
+pub(super) type Open = oneshot::Sender<yamux::Result<Stream>>;
 
-fn carrier(io: Box<dyn Io>, mode: Mode, max_streams: usize) -> Carrier {
+pub(super) fn carrier(io: Box<dyn Io>, mode: Mode, max_streams: usize) -> Carrier {
     let mut config = Config::default();
     config
         .set_max_num_streams(max_streams)
@@ -165,7 +165,10 @@ enum DriverExit {
     Disconnected,
 }
 
-async fn run_client(mut connection: Carrier, mut requests: mpsc::Receiver<Open>) -> Result<()> {
+pub(super) async fn run_client(
+    mut connection: Carrier,
+    mut requests: mpsc::Receiver<Open>,
+) -> Result<()> {
     let mut opening: Option<Open> = None;
     let exit = poll_fn(|cx| {
         if opening.is_none() {

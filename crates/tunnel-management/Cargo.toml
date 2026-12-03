@@ -19,6 +19,7 @@ futures-util.workspace = true
 png = "0.18"
 rand_core.workspace = true
 ring = "0.17"
+rustls.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 sha2.workspace = true
@@ -30,6 +31,7 @@ tracing.workspace = true
 uuid.workspace = true
 zeroize = { version = "1", features = ["serde"] }
 tunnel-authorization = { path = "../tunnel-authorization" }
+tunnel-config = { path = "../tunnel-config" }
 tunnel-gateway = { path = "../tunnel-gateway" }
 tunnel-logging = { path = "../tunnel-logging" }
 tunnel-notifications = { path = "../tunnel-notifications" }

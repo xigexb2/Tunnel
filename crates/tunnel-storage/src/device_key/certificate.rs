@@ -2,7 +2,7 @@
 
 use super::{DeviceKeyCipher, generate_client_key, validate_client_label};
 use crate::{
-    Database,
+    ClientMqttBinding, Database,
     accounts::ACCESS_AUDIT,
     pki,
     repository::{NativeTransaction, native_transaction},
@@ -70,6 +70,18 @@ impl Database {
         owner: &str,
         label: &str,
     ) -> Result<(String, String)> {
+        self.create_client_with_access(cipher, issuer, owner, label, None)
+            .await
+    }
+
+    pub async fn create_client_with_access(
+        &self,
+        cipher: &DeviceKeyCipher,
+        issuer: &Arc<pki::Issuer>,
+        owner: &str,
+        label: &str,
+        mqtt_access: Option<&ClientMqttBinding>,
+    ) -> Result<(String, String)> {
         validate_client_label(label)?;
         let device = Uuid::new_v4().to_string();
         let certificate = PreparedCertificate::issue(cipher, issuer, &device).await?;
@@ -79,6 +91,10 @@ impl Database {
         self.lock_device_owner(&mut tx, owner).await?;
         self.insert_client(&mut tx, owner, label, &device, &key, &sealed_client_key)
             .await?;
+        if let Some(binding) = mqtt_access {
+            self.insert_client_mqtt_access(&mut tx, &device, binding)
+                .await?;
+        }
         self.install_client_certificate(&mut tx, &device, &certificate)
             .await?;
         tx.commit().await?;

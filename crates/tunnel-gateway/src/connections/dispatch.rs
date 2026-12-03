@@ -185,7 +185,7 @@ pub(super) async fn serve_negotiated(
     }
 }
 
-async fn finish_issue(mut socket: Socket, result: Result<store::Issued>) -> Result<()> {
+pub(super) async fn finish_issue(mut socket: Socket, result: Result<store::Issued>) -> Result<()> {
     let response = match result {
         Ok(cert) => Response::Certificate {
             chain: cert.chain,

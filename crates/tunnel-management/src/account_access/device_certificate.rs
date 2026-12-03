@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use super::{confirm_password, rate_limited};
 use crate::{
-    ApiError,
+    ApiError, MqttDeploymentProfiles,
     accounts::{auth, session, session_account},
     credential_input::{Password, RotationJson, invalid},
     failure,
@@ -43,6 +43,7 @@ pub(super) async fn download(
     AppState(state): AppState<Arc<State>>,
     Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
     Extension(permissions): Extension<RolePermissions>,
+    profiles: Option<Extension<MqttDeploymentProfiles>>,
     headers: HeaderMap,
     Path(device): Path<Uuid>,
     RotationJson(input, encrypted): RotationJson<Download>,
@@ -117,9 +118,25 @@ pub(super) async fn download(
         .map_err(failure)?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "该客户端没有可下载的证书"))?;
     session_account(&state, &headers).await?;
+    let mut deployment = Vec::new();
+    if let Some(access) = state
+        .db
+        .client_mqtt_access(&device.to_string())
+        .await
+        .map_err(failure)?
+    {
+        if access.owner != owner.username {
+            return Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在"));
+        }
+        deployment = profiles
+            .ok_or(ApiError(StatusCode::CONFLICT, "服务端缺少 MQTT 接入配置"))?
+            .0
+            .export(&access)
+            .map_err(failure)?;
+    }
     let mut response = (
         [(header::CONTENT_TYPE, "application/zip")],
-        archive::encode(&bundle).map_err(failure)?,
+        archive::encode(&bundle, &deployment).map_err(failure)?,
     )
         .into_response();
     response.headers_mut().insert(

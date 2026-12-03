@@ -5,6 +5,8 @@ use axum::body::Bytes;
 use tunnel_storage::ClientCertificateBundle;
 use zeroize::Zeroizing;
 
+use crate::mqtt_deployment::DeploymentFiles;
+
 const LOCAL_HEADER_SIZE: usize = 30;
 const DIRECTORY_HEADER_SIZE: usize = 46;
 const END_RECORD_SIZE: usize = 22;
@@ -20,16 +22,19 @@ impl AsRef<[u8]> for Archive {
     }
 }
 
-pub(super) fn encode(bundle: &ClientCertificateBundle) -> Result<Bytes> {
+pub(super) fn encode(bundle: &ClientCertificateBundle, extra: &DeploymentFiles) -> Result<Bytes> {
     let entries = [
         ("client.pem", bundle.chain.as_bytes()),
         ("client.key", bundle.key.as_slice()),
         ("tunnel-ca.pem", bundle.tunnel_ca.as_bytes()),
     ];
-    let file_count = u16::try_from(entries.len())?;
+    let file_count = u16::try_from(entries.len() + extra.len())?;
+    let entries = entries
+        .into_iter()
+        .chain(extra.iter().map(|(name, data)| (*name, data.as_slice())));
     let mut directory_size = 0u32;
     let mut capacity = END_RECORD_SIZE as u64;
-    for (name, data) in entries {
+    for (name, data) in entries.clone() {
         let name_len = u16::try_from(name.len())?;
         let data_len = u32::try_from(data.len())?;
         let directory_entry_size = u32::from(name_len) + DIRECTORY_HEADER_SIZE as u32;

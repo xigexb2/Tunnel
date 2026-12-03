@@ -29,6 +29,7 @@ pub mod acme;
 mod bandwidth;
 mod client_ip;
 mod client_registry;
+pub use client_registry::mqtt_profiles::{MqttProfile, MqttProfiles};
 mod credential_input;
 pub use client_ip::ClientIp;
 mod device_extensions;
@@ -38,7 +39,10 @@ mod gateway_rotation;
 mod login_captcha;
 mod login_ip_bans;
 mod login_security;
+#[path = "mqtt/deployment.rs"]
+mod mqtt_deployment;
 pub use login_ip_bans::LoginIpBans;
+pub use mqtt_deployment::MqttDeploymentProfiles;
 mod notifications;
 mod openapi;
 pub use gateway_rotation::{
@@ -123,6 +127,10 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
             get(client_registry::list).post(account_access::device_keys::create),
         )
         .route("/api/v1/clients/options", get(client_registry::options))
+        .route(
+            "/api/v1/mqtt-profiles",
+            get(client_registry::mqtt_profiles::list),
+        )
         .route(
             "/api/v1/clients/{id}/key",
             post(account_access::device_keys::reveal),

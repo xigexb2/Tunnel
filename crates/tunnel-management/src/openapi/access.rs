@@ -17,6 +17,15 @@ pub(super) fn register(document: &mut Value) {
     let name = object(&["name"], json!({"name":{"type":"string"}}));
     let roles = json!({"type":"string","enum":["editor","viewer"]});
     let paths = &mut document["paths"];
+    let mut mqtt_profiles = Access::Read.operation(
+        "listMqttProfiles",
+        "列出可用于添加客户端的 MQTT 接入配置",
+        &[],
+        None,
+        array("MqttProfileSummary"),
+    );
+    mqtt_profiles["description"] = json!("需要当前空间的配置权限和 clients.create 权限。");
+    paths["/mqtt-profiles"]["get"] = mqtt_profiles;
     paths["/accounts"] = json!({
         "get":Access::AdminRead.operation("listAccounts", "列出平台用户账号", &[], None, array("Account")),
         "post":Access::AdminWrite.operation("createAccount", "创建平台账号并要求首次登录改密", &[], Some(object(
@@ -107,6 +116,7 @@ pub(super) fn register(document: &mut Value) {
         )), reference("DeviceAccess"))
     });
     let schemas = &mut document["components"]["schemas"];
+    mqtt_schemas(schemas);
     schemas["ClientKey"] = object(
         &["client_key"],
         json!({"client_key":{"type":"string","readOnly":true,"description":"新签发客户端 key 为 64 个小写十六进制字符，已签发的客户端 key 长期有效"}}),
@@ -136,5 +146,37 @@ pub(super) fn register(document: &mut Value) {
         json!({
             "enabled":{"type":"boolean"},"revision":reference("Decimal"),"revoked":{"type":"boolean"}
         }),
+    );
+}
+
+fn mqtt_schemas(schemas: &mut Value) {
+    let identifier = json!({"type":"string","pattern":"^[a-z0-9_-]{1,80}$"});
+    let direct = object(
+        &["type"],
+        json!({"type":{"type":"string","enum":["direct"]}}),
+    );
+    let mqtt = |mode| {
+        json!({
+            "type":{"type":"string","enum":["mqtt"]},
+            "profile_id":identifier,
+            "authentication":mode
+        })
+    };
+    let required = &["type", "profile_id", "authentication"];
+    let shared = mqtt(json!({"type":"string","enum":["shared"]}));
+    let mut independent = mqtt(json!({"type":"string","enum":["independent"]}));
+    independent["credential_ref"] = identifier.clone();
+    schemas["ClientAccessInput"] = json!({"oneOf":[
+        direct,
+        object(required, shared),
+        object(&["type","profile_id","authentication","credential_ref"], independent)
+    ]});
+    schemas["ClientAccess"] = json!({"oneOf":[
+        direct,
+        object(required, mqtt(json!({"type":"string","enum":["independent","shared"]})))
+    ]});
+    schemas["MqttProfileSummary"] = object(
+        &["id", "label", "allow_shared"],
+        json!({"id":identifier,"label":{"type":"string"},"allow_shared":{"type":"boolean"}}),
     );
 }

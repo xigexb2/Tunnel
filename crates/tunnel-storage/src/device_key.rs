@@ -2,6 +2,7 @@
 
 mod certificate;
 mod cipher;
+pub(crate) mod mqtt_access;
 pub(crate) use certificate::CERTIFICATE_BUNDLE_SCHEMA;
 pub use certificate::ClientCertificateBundle;
 pub use cipher::DeviceKeyCipher;
@@ -179,8 +180,10 @@ async fn certificate_device(
     allow_candidate: bool,
 ) -> Result<Option<(Client, i64)>> {
     let statement = db.sql(concat!(
-        "SELECT d.id,d.label,d.rotate,c.expires FROM clients d JOIN certificates c ON c.device=d.id ",
-        "LEFT JOIN device_identities i ON i.device=d.id WHERE c.fingerprint=? AND c.expires>? ",
+        "SELECT d.id,d.label,d.rotate,c.expires,COALESCE(m.profile_id,'') AS mqtt_profile, ",
+        "COALESCE(m.authentication,'') AS mqtt_authentication FROM clients d ",
+        "JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id ",
+        "LEFT JOIN client_mqtt_access m ON m.client_id=d.id WHERE c.fingerprint=? AND c.expires>? ",
         "AND (i.fingerprint=c.fingerprint OR (?=1 AND EXISTS(SELECT 1 FROM device_rotation_operations o ",
         "WHERE o.device=d.id AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=COALESCE(i.generation,0) ",
         "AND o.status IN ('verifying','needs_attention') AND (o.source<>'device_key' OR o.deadline>?)))) ",

@@ -87,7 +87,7 @@ pub(super) async fn connect(
             capabilities.relay_compression = None;
         }
         negotiate(
-            connector,
+            Some(connector),
             Socket::native(Box::new(tls))
                 .with_protocol(tunnel_protocol::binary::envelope::Protocol::Control),
             capabilities,
@@ -120,16 +120,20 @@ async fn outer_upgrade(endpoint: &Uri, carrier: Box<dyn Io>) -> Result<Box<dyn I
     Ok(Box::new(WsByteStream::new(stream)))
 }
 
-async fn negotiate(
-    connector: &ClientConnector,
+pub(super) async fn negotiate(
+    connector: Option<&ClientConnector>,
     mut socket: Socket,
     capabilities: control_auth::Capabilities,
     liveness: bool,
     profile: Option<DeviceProfile>,
 ) -> Result<Socket> {
-    let oidc_access = match crate::oidc_token::load().await? {
+    let oidc_access = match crate::oidc_token::load_with_endpoint(connector.is_some()).await? {
         Some(value) => Some(value.to_str()?.to_owned()),
         None => None,
+    };
+    let authorization = match connector {
+        Some(connector) => connector.token.header().to_str()?.to_owned(),
+        None => String::new(),
     };
     let report_generation = capabilities.udp_session;
     let requested_heartbeat = capabilities.heartbeat_secs;
@@ -137,7 +141,7 @@ async fn negotiate(
         &mut socket,
         &control_auth::Hello {
             generation: PEER_GENERATION,
-            authorization: connector.token.header().to_str()?.to_owned(),
+            authorization,
             oidc_access,
             capabilities,
             profile,

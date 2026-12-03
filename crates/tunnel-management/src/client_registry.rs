@@ -1,5 +1,7 @@
 //! 客户端注册表的分页查询和管理快照。
 
+pub(crate) mod mqtt_profiles;
+
 use axum::{
     Json,
     extract::{Query, State as AppState},
@@ -115,11 +117,16 @@ pub(crate) async fn options(AppState(state): AppState<Arc<State>>, headers: Head
 
 fn describe(client: &Client, online: bool, active: Option<&Control>, state: &State) -> Value {
     let relays = active.and_then(|control| control.relay_protocols);
+    let access = client.mqtt_access.as_ref().map_or_else(
+        || json!({"type": "direct"}),
+        |binding| json!({"type": "mqtt", "profile_id": binding.profile_id, "authentication": binding.authentication}),
+    );
     json!({
         "id": client.id,
         "label": client.label,
         "rotate": client.rotate != 0,
         "online": online,
+        "access": access,
         "certificate": active.map(|control| &control.certificate),
         "peer_generation": active.map(|control| control.peer_generation),
         "control_heartbeat_secs": active.and_then(|control| control.heartbeat_secs),

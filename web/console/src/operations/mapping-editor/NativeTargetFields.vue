@@ -21,7 +21,7 @@ watch(() => adapter.value.method, method => {
 </script>
 
 <template>
-  <a-form-item label="目的协议" html-for="target-protocol" required>
+  <a-form-item label="目标协议" html-for="target-protocol" required>
     <a-select id="target-protocol" v-model:value="target" :options="protocols" />
   </a-form-item>
   <p v-if="props.ingress === 'tcp' && target !== 'tcp'" class="target-hint">

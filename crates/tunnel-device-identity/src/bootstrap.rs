@@ -47,6 +47,37 @@ impl Config {
         self.install(&store, stored)
     }
 
+    /// MQTT 接入使用已经下载的客户端证书，本地校验无需连接签发入口。
+    pub fn verify_mqtt_identity(&self) -> Result<Option<ActiveIdentity>> {
+        match IdentityStore::current(&self.directory)? {
+            Some(stored) => self.activate(stored).map(Some),
+            None => {
+                self.deployment_files()?.load()?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// 使用证书和私钥完成离线初始化，认证由 MQTT 通道内的双向 TLS 完成。
+    pub fn ensure_mqtt_identity(&self) -> Result<ActiveIdentity> {
+        let store = IdentityStore::lock(&self.directory)?;
+        if let Some(stored) = IdentityStore::current(&self.directory)? {
+            return self.activate(stored);
+        }
+        let (identity, tunnel_ca) = self.deployment_files()?.load()?;
+        self.install(
+            &store,
+            StoredIdentity {
+                identity,
+                device_key_fingerprint: pki::fingerprint(b"mqtt"),
+                // 本地连接器字段沿用现有格式。该随机占位值不会发往 MQTT 网关。
+                transport_token: pki::random_secret(),
+                tunnel_ca: Some(tunnel_ca.clone()),
+                identity_ca: Some(tunnel_ca),
+            },
+        )
+    }
+
     fn deployment_files(&self) -> Result<&DeploymentFiles> {
         match &self.source {
             IdentitySource::Deployment(files) => Ok(files),

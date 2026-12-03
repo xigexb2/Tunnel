@@ -105,6 +105,7 @@ impl Database {
                     id: text(&row, "id")?,
                     label: text(&row, "label")?,
                     rotate: row.try_get("rotate")?,
+                    mqtt_access: None,
                 })
             })
             .fetch_all(pool)

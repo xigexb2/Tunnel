@@ -5,6 +5,7 @@ use crate::{
     ApiError, failure,
     mappings::{relay, revokes_sessions, validate_port_choice, validate_transition},
 };
+use axum::http::StatusCode;
 use serde_json::json;
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
@@ -89,6 +90,21 @@ pub(super) async fn entry(
     };
     if group.is_some() && security.is_none() {
         errors.push("映射绑定的安全组不可用");
+    }
+    if let Some(protocol) = desired.relay_protocol {
+        let providers = std::iter::once(desired.provider.as_str())
+            .chain(backends.iter().map(|backend| backend.provider.as_str()));
+        for id in providers {
+            match relay::validate_provider_mode(state, owner, id, protocol).await {
+                Ok(()) => {}
+                Err(error) if matches!(error.0, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) => {
+                    if !errors.contains(&error.1) {
+                        errors.push(error.1);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
     let capabilities = capabilities(state, &desired, &backends).await;
     if capabilities == "unsupported" && action != "unchanged" {

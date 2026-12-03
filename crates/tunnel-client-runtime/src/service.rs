@@ -1,6 +1,8 @@
 //! 控制连接的建立、切换与重连状态。
 
-use crate::{DeviceExtensionsChannel, RelayOptions, control, operations::ConnectionPhase};
+use crate::{
+    DeviceExtensionsChannel, MqttOptions, RelayOptions, control, operations::ConnectionPhase,
+};
 use anyhow::{Context, Result, bail, ensure};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{sync::Arc, time::Duration};
@@ -25,6 +27,7 @@ const TOKEN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 pub struct PreparedControl {
     pub(super) socket: Socket,
     pub(super) relay: Option<RelayConnectors>,
+    pub(super) bridge: Option<wire::BridgeClient>,
 }
 
 /// 复用运行时连接工厂执行配置校验，不访问网络。
@@ -41,6 +44,31 @@ pub async fn prepare_control(
     id: &ActiveIdentity,
     relay: Option<&RelayOptions>,
 ) -> Result<PreparedControl> {
+    prepare_control_with_mqtt(config, id, relay, None).await
+}
+
+pub async fn prepare_control_with_mqtt(
+    config: &Config,
+    id: &ActiveIdentity,
+    relay: Option<&RelayOptions>,
+    mqtt: Option<&MqttOptions>,
+) -> Result<PreparedControl> {
+    if let Some(mqtt) = mqtt {
+        ensure!(relay.is_none(), "MQTT 接入不能同时配置直连工作中继");
+        let (socket, bridge) = timeout(CONTROL_CONNECT_TIMEOUT, async {
+            let (mut socket, bridge) = mqtt.connect(id, config.control_heartbeat_secs).await?;
+            wire::send(&mut socket, &Request::ControlManaged).await?;
+            expect_ready(&mut socket).await?;
+            Ok::<_, anyhow::Error>((socket, bridge))
+        })
+        .await
+        .context("MQTT 控制连接未在期限内完成认证")??;
+        return Ok(PreparedControl {
+            socket,
+            relay: None,
+            bridge: Some(bridge),
+        });
+    }
     let relay = relay.map(|options| options.connect(&id.tls)).transpose()?;
     let socket = timeout(CONTROL_CONNECT_TIMEOUT, async {
         let mut socket = wire::connect_control(
@@ -61,7 +89,11 @@ pub async fn prepare_control(
     })
     .await
     .context("控制连接未在期限内完成认证")??;
-    Ok(PreparedControl { socket, relay })
+    Ok(PreparedControl {
+        socket,
+        relay,
+        bridge: None,
+    })
 }
 
 pub(super) async fn expect_ready(socket: &mut Socket) -> Result<()> {
@@ -88,12 +120,27 @@ pub async fn serve_monitored(
     config: Config,
     identity: watch::Sender<Arc<ActiveIdentity>>,
     relay: Option<RelayOptions>,
+    extensions: DeviceExtensionsChannel,
+    phase: watch::Sender<ConnectionPhase>,
+    prepared: Option<PreparedControl>,
+) -> Result<()> {
+    serve_monitored_with_mqtt(config, identity, relay, None, extensions, phase, prepared).await
+}
+
+/// 启动受监控的 MQTT 或直连接入。
+pub async fn serve_monitored_with_mqtt(
+    config: Config,
+    identity: watch::Sender<Arc<ActiveIdentity>>,
+    relay: Option<RelayOptions>,
+    mqtt: Option<MqttOptions>,
     mut extensions: DeviceExtensionsChannel,
     phase: watch::Sender<ConnectionPhase>,
     mut prepared: Option<PreparedControl>,
 ) -> Result<()> {
     let mut jobs = JoinSet::new();
-    let _reports = crate::p2p::report_queue::start(config.clone(), identity.subscribe());
+    let _reports = mqtt
+        .is_none()
+        .then(|| crate::p2p::report_queue::start(config.clone(), identity.subscribe()));
     let slots = Arc::new(Semaphore::new(256));
     let random = SystemRandom::new();
     let mut retry = CONTROL_RETRY_INITIAL;
@@ -102,7 +149,7 @@ pub async fn serve_monitored(
         let old = identity.borrow().clone();
         let connection = match prepared.take() {
             Some(connection) => Ok(connection),
-            None => prepare_control(&config, &old, relay.as_ref()).await,
+            None => prepare_control_with_mqtt(&config, &old, relay.as_ref(), mqtt.as_ref()).await,
         };
         let connection_failed = connection.is_err();
         let outcome = match connection {
@@ -151,7 +198,7 @@ pub async fn serve_monitored(
                     identity.borrow().identity.expires_at > tunnel_pki::now(),
                     "设备身份已过期"
                 );
-                if connection_failed && Instant::now() >= refresh_after {
+                if mqtt.is_none() && connection_failed && Instant::now() >= refresh_after {
                     refresh_after = Instant::now() + TOKEN_REFRESH_INTERVAL;
                     match config.refresh_transport_token(&old).await {
                         Ok(Some(updated)) => {

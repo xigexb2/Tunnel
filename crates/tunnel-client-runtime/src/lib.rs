@@ -3,21 +3,19 @@
 //! 设备只处理经过网关认证的工作命令和管理端下发的业务配置。
 
 use anyhow::{Context, Result, bail};
-use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
+use std::{future::pending, sync::Arc, time::Duration};
 use tokio::{
     sync::{Semaphore, mpsc, watch},
     task::JoinSet,
     time::{Instant, MissedTickBehavior, interval, timeout_at},
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
-use tunnel_protocol::{
-    IO_TIMEOUT_SECS, Kind, Request, Response, device_logs::Event, proxy_protocol,
-    relay_protocol::RelayWorkMode,
-};
+use tunnel_protocol::{IO_TIMEOUT_SECS, Kind, Request, Response, device_logs::Event};
 use tunnel_transport as wire;
 
 mod device_logs;
 mod managed_visitors;
+mod mqtt;
 pub mod operations;
 mod p2p;
 pub mod plugins;
@@ -28,11 +26,15 @@ mod udp;
 mod visitor;
 mod work;
 use service::expect_ready;
-use work::{Endpoint, WorkTarget, work};
+use work::{Endpoint, ProxyTcp, RelayWork, WorkTarget, work};
 
 pub use device_logs::{DeviceLogArchive, DeviceLogCapture};
+pub use mqtt::{MqttBrokerConfig, MqttOptions, MqttPeerTopics};
 pub use relay_pool::{MAX_RELAY_POOL_SIZE, RelayOptions};
-pub use service::{PreparedControl, prepare_control, serve_monitored, service, validate_relay};
+pub use service::{
+    PreparedControl, prepare_control, prepare_control_with_mqtt, serve_monitored,
+    serve_monitored_with_mqtt, service, validate_relay,
+};
 pub use tunnel_transport::{RelayClientTuning, RelayFeatures, RelayTransportTuning};
 use visitor::{VisitRoute, VisitorListener};
 
@@ -51,8 +53,13 @@ async fn control(
     extensions: &mut DeviceExtensionsChannel,
     observed_identity: watch::Receiver<Arc<ActiveIdentity>>,
 ) -> Result<ActiveIdentity> {
-    let p2p_enabled = !id.tls.uses_upstream_proxy();
-    let PreparedControl { mut socket, relay } = prepared;
+    let PreparedControl {
+        mut socket,
+        relay,
+        bridge,
+    } = prepared;
+    let bridge_handle = bridge.as_ref().map(wire::BridgeClient::handle);
+    let p2p_enabled = bridge.is_none() && !id.tls.uses_upstream_proxy();
     let mut heartbeat = socket.control_heartbeat_secs().map(|secs| {
         let mut heartbeat = interval(Duration::from_secs(u64::from(secs)));
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -63,7 +70,9 @@ async fn control(
     extensions.logs.record(Event::ControlConnected);
     tracing::info!("控制连接已就绪");
     let relay_pool = relay.as_ref().map(relay_pool::RelayConnectors::start);
-    let mut visitors = managed_visitors::ManagedVisitors::new(config, observed_identity);
+    let mut visitors = bridge
+        .is_none()
+        .then(|| managed_visitors::ManagedVisitors::new(config, observed_identity));
     let mut rotation: Option<std::pin::Pin<Box<_>>> = None;
     let mut retry_at = Instant::now();
     let mut snapshots = snapshot::LocalSnapshots::default();
@@ -132,7 +141,14 @@ async fn control(
                 continue;
             }
             Response::VisitorConfig { config } => {
-                let applied = visitors.apply(config).await;
+                let applied = match &mut visitors {
+                    Some(visitors) => visitors.apply(config).await,
+                    None => Request::VisitorConfigApplied {
+                        grant: config.grant,
+                        revision: config.revision,
+                        applied: config.routes.is_empty(),
+                    },
+                };
                 let success =
                     matches!(applied, Request::VisitorConfigApplied { applied: true, .. });
                 if !success && last_visitor_applied {
@@ -143,7 +159,19 @@ async fn control(
                 continue;
             }
             Response::DeviceRuntimeConfig { config } => {
-                extensions.config.send_replace(Some(config));
+                if bridge.is_none() {
+                    extensions.config.send_replace(Some(config));
+                } else {
+                    wire::send(
+                        &mut socket,
+                        &Request::DeviceRuntimeApplied {
+                            session: config.session,
+                            revision: config.revision,
+                            applied: false,
+                        },
+                    )
+                    .await?;
+                }
                 continue;
             }
             Response::ConfigSnapshot { message } => {
@@ -153,13 +181,18 @@ async fn control(
             }
             Response::RotateIdentity { operation_id } => {
                 if rotation.is_none() && Instant::now() >= retry_at {
-                    rotation = Some(Box::pin(config.rotate(id, Some(operation_id))));
+                    rotation = Some(Box::pin(rotate(
+                        config,
+                        id,
+                        bridge_handle.as_ref(),
+                        Some(operation_id),
+                    )));
                 }
                 continue;
             }
             Response::Heartbeat { rotate: true } => {
                 if rotation.is_none() && Instant::now() >= retry_at {
-                    rotation = Some(Box::pin(config.rotate(id, None)));
+                    rotation = Some(Box::pin(rotate(config, id, bridge_handle.as_ref(), None)));
                 }
                 continue;
             }
@@ -271,14 +304,15 @@ async fn control(
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             continue;
         };
-        let Some(relay) = relay_pool
+        let relay = relay_pool
             .as_ref()
-            .and_then(|pool| pool.access(protocol, compression))
-        else {
+            .and_then(|pool| pool.access(protocol, compression));
+        let bridge = bridge_handle.clone();
+        if relay.is_none() && bridge.is_none() {
             extensions.logs.record(Event::WorkRelayFailed);
             tracing::warn!(?protocol, ?compression, "客户端未配置所需工作中继入口");
             continue;
-        };
+        }
         let logs = extensions.logs.clone();
         let trust = target_trust.clone();
         jobs.spawn(async move {
@@ -289,55 +323,28 @@ async fn control(
                 settings: target_settings,
                 trust,
             };
-            if let Err(error) = work(&relay, binding, target, action, &logs).await {
+            let connect = async {
+                if let Some(bridge) = bridge {
+                    mqtt::work(&bridge, protocol, compression).await
+                } else {
+                    relay.context("没有可用的直连工作中继")?.take().await
+                }
+            };
+            if let Err(error) = work(connect, binding, target, action, &logs).await {
                 tracing::debug!(%error, "工作连接已结束");
             }
         });
     }
 }
 
-enum RelayWork {
-    Tcp(Option<ProxyTcp>),
-    Udp {
-        session: bool,
-        proxy: Option<(SocketAddr, SocketAddr)>,
-    },
-}
-
-impl From<RelayWorkMode> for RelayWork {
-    fn from(mode: RelayWorkMode) -> Self {
-        match mode {
-            RelayWorkMode::Tcp => Self::Tcp(None),
-            RelayWorkMode::Udp => Self::Udp {
-                session: false,
-                proxy: None,
-            },
-            RelayWorkMode::Datagrams => Self::Udp {
-                session: true,
-                proxy: None,
-            },
-            RelayWorkMode::ProxyTcp {
-                version,
-                source,
-                destination,
-            } => Self::Tcp(Some(ProxyTcp {
-                version,
-                source,
-                destination,
-            })),
-            RelayWorkMode::ProxyUdp {
-                source,
-                destination,
-            } => Self::Udp {
-                session: true,
-                proxy: Some((source, destination)),
-            },
-        }
+async fn rotate(
+    config: &Config,
+    id: &ActiveIdentity,
+    bridge: Option<&wire::BridgeHandle>,
+    operation_id: Option<uuid::Uuid>,
+) -> Result<ActiveIdentity> {
+    match bridge {
+        Some(bridge) => mqtt::rotate(bridge, config, id, operation_id).await,
+        None => config.rotate(id, operation_id).await,
     }
-}
-
-struct ProxyTcp {
-    version: proxy_protocol::Version,
-    source: SocketAddr,
-    destination: SocketAddr,
 }

@@ -56,7 +56,7 @@ pub async fn connect_visitor(
 mod oidc_token;
 pub use client_websocket::{
     connect, connect_control, connect_p2p_backoff, connect_p2p_fallback, connect_p2p_prewarm,
-    connect_p2p_visit, connect_with_udp,
+    connect_p2p_visit, connect_with_udp, negotiate_bridge_control,
 };
 pub use compatibility::{
     PeerGenerationError, check_generation, generation_header, peer_generation, version_window,
@@ -74,6 +74,11 @@ pub struct ClientConnector {
 }
 
 impl ClientConnector {
+    /// 共享当前设备证书和网关信任配置。
+    pub fn tls_config(&self) -> Arc<rustls::ClientConfig> {
+        self.tls.config().clone()
+    }
+
     /// 检查当前连接工厂是否已使用指定口令。
     pub fn uses_transport_token(&self, token: &TransportToken) -> bool {
         self.token == *token
@@ -94,9 +99,10 @@ mod relay_transport;
 mod socket;
 mod ws_byte_stream;
 pub use relay_transport::{
-    KcpIo, MultiplexServer, QuicStream, RelayClientTuning, RelayConnector, RelayFeatures,
-    RelayTransportTuning, kcp_config, kcp_listener, kcp_listener_with_tuning, quic_server_config,
-    quic_server_config_with_tuning, read_relay_features, tune_relay_tcp, write_relay_features,
+    BridgeClient, BridgeHandle, BridgeServer, BridgeStreamKind, KcpIo, MultiplexServer, QuicStream,
+    RelayClientTuning, RelayConnector, RelayFeatures, RelayTransportTuning, kcp_config,
+    kcp_listener, kcp_listener_with_tuning, quic_server_config, quic_server_config_with_tuning,
+    read_relay_features, tune_relay_tcp, write_relay_features,
 };
 pub use socket::Socket;
 pub use ws_byte_stream::WsByteStream;

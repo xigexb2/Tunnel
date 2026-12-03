@@ -18,6 +18,7 @@ const RELOAD_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) struct Settings {
     config: identity::Config,
     relay: Option<forward::RelayOptions>,
+    mqtt: Option<forward::MqttOptions>,
     active: Arc<identity::ActiveIdentity>,
 }
 
@@ -25,13 +26,17 @@ impl Settings {
     pub(super) async fn load(
         mut config: identity::Config,
         relay: RelayConfig,
+        mqtt: Option<forward::MqttOptions>,
         allow_issue: bool,
     ) -> Result<Self> {
-        let relay = relay.resolve(&config)?;
-        let active = if allow_issue {
-            config.ensure_identity().await?
-        } else {
-            config.verify().await?.context("设备身份尚未签发")?
+        let relay = relay.resolve(&config, mqtt.is_some())?;
+        let active = match (mqtt.is_some(), allow_issue) {
+            (true, true) => config.ensure_mqtt_identity()?,
+            (true, false) => config
+                .verify_mqtt_identity()?
+                .context("设备身份尚未初始化")?,
+            (false, true) => config.ensure_identity().await?,
+            (false, false) => config.verify().await?.context("设备身份尚未签发")?,
         };
         config.directory = tokio::fs::canonicalize(&config.directory)
             .await
@@ -41,6 +46,7 @@ impl Settings {
         Ok(Self {
             config,
             relay,
+            mqtt,
             active,
         })
     }
@@ -54,12 +60,13 @@ impl Settings {
             && self.config.dial == other.config.dial
             && self.config.control_heartbeat_secs == other.config.control_heartbeat_secs
             && self.relay == other.relay
+            && self.mqtt == other.mqtt
     }
 }
 
 enum Switch {
     Stop(Request),
-    Reload(Request, Box<(Settings, forward::PreparedControl)>),
+    Reload(Request, Box<(Settings, Option<forward::PreparedControl>)>),
 }
 
 pub(super) async fn run(mut settings: Settings, matches: &ArgMatches, log: &LogArgs) -> Result<()> {
@@ -98,10 +105,11 @@ pub(super) async fn run(mut settings: Settings, matches: &ArgMatches, log: &LogA
                 observed_identity,
             ));
             let (outcome, extension_finished) = {
-                let service = forward::serve_monitored(
+                let service = forward::serve_monitored_with_mqtt(
                     settings.config.clone(),
                     identity,
                     settings.relay.clone(),
+                    settings.mqtt.clone(),
                     forward::DeviceExtensionsChannel {
                         config: runtime,
                         applied: acknowledgements,
@@ -125,17 +133,24 @@ pub(super) async fn run(mut settings: Settings, matches: &ArgMatches, log: &LogA
                     let (candidate, connection) = *next;
                     settings = candidate;
                     generation += 1;
-                    prepared = Some(connection);
+                    prepared = connection;
+                    let phase = if prepared.is_some() {
+                        ConnectionPhase::Online
+                    } else {
+                        ConnectionPhase::Connecting
+                    };
                     let status = snapshot(
                         &settings.active,
-                        settings.relay.is_some(),
+                        settings.relay.is_some() || settings.mqtt.is_some(),
                         generation,
-                        ConnectionPhase::Online,
+                        phase,
                     );
                     if host.respond(request, Ok(status)).is_err() {
                         tracing::warn!(generation, "启动配置已切换，本机运维应答未写入");
-                    } else {
+                    } else if prepared.is_some() {
                         tracing::info!(generation, "连接配置已重新载入，网关已确认控制连接");
+                    } else {
+                        tracing::info!(generation, "MQTT 配置已重新载入，正在重连 Broker");
                     }
                 }
                 Some(Switch::Stop(request)) => {
@@ -184,7 +199,7 @@ impl LocalOperations<'_> {
             let state = result.map(|()| {
                 snapshot(
                     &self.active.borrow(),
-                    self.current.relay.is_some(),
+                    self.current.relay.is_some() || self.current.mqtt.is_some(),
                     self.generation,
                     *self.phase.borrow(),
                 )
@@ -197,7 +212,8 @@ impl LocalOperations<'_> {
 
     async fn reload(
         &self,
-    ) -> std::result::Result<Option<(Settings, forward::PreparedControl)>, OperationError> {
+    ) -> std::result::Result<Option<(Settings, Option<forward::PreparedControl>)>, OperationError>
+    {
         let (candidate, log) = timeout(RELOAD_TIMEOUT, self.load_candidate())
             .await
             .map_err(|_| OperationError::ConfigurationRejected)?
@@ -209,6 +225,10 @@ impl LocalOperations<'_> {
         if candidate.active.identity.chain != previous.identity.chain {
             return Err(OperationError::IdentityChanged);
         }
+        if candidate.mqtt.is_some() {
+            // Broker 同一客户端标识只接受一个活跃连接。先释放旧连接，再使用候选配置重连。
+            return Ok(Some((candidate, None)));
+        }
         if self.current.same_configuration(&candidate)
             && *self.phase.borrow() == ConnectionPhase::Online
         {
@@ -216,16 +236,17 @@ impl LocalOperations<'_> {
         }
         let connection = timeout(
             RELOAD_TIMEOUT,
-            forward::prepare_control(
+            forward::prepare_control_with_mqtt(
                 &candidate.config,
                 &candidate.active,
                 candidate.relay.as_ref(),
+                candidate.mqtt.as_ref(),
             ),
         )
         .await
         .map_err(|_| OperationError::GatewayUnavailable)?
         .map_err(|_| OperationError::GatewayUnavailable)?;
-        Ok(Some((candidate, connection)))
+        Ok(Some((candidate, Some(connection))))
     }
 
     async fn load_candidate(&self) -> Result<(Settings, LogArgs)> {
@@ -235,7 +256,7 @@ impl LocalOperations<'_> {
         let Command::Run(relay) = cli.command else {
             anyhow::bail!("只能重载设备启动配置");
         };
-        let candidate = Settings::load(config, relay, false).await?;
+        let candidate = Settings::load(config, relay, cli.mqtt, false).await?;
         ensure!(
             candidate.config.directory == self.current.config.directory
                 && self.generation < u64::MAX,

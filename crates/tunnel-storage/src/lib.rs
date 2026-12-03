@@ -26,6 +26,10 @@ mod repository;
 pub use repository::PortPoolFilter;
 mod resources;
 mod rotation_authorization;
+pub use device_key::mqtt_access::{
+    ClientMqttAccess, ClientMqttBinding, ClientMqttSummary, MqttAuthentication,
+    MqttCredentialInUse, valid_mqtt_identifier,
+};
 pub use mappings::lifecycle::{ChangePhase, MappingAssignment, MappingChange};
 pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
 mod schema;
@@ -160,6 +164,8 @@ pub struct Client {
     pub id: String,
     pub label: String,
     pub rotate: i64,
+    #[serde(skip)]
+    pub mqtt_access: Option<ClientMqttSummary>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

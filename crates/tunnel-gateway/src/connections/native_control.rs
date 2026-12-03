@@ -34,18 +34,25 @@ pub(super) async fn accept_carrier(tcp: TcpStream) -> Result<(Box<dyn Io>, bool)
 
 pub(super) async fn negotiate(
     stream: Box<dyn Io>,
-    token: &wire::TransportTokenGate,
+    token: Option<&wire::TransportTokenGate>,
     compression_policy: bool,
     liveness: bool,
 ) -> Result<Negotiated> {
     let mut socket =
         Socket::native(stream).with_protocol(tunnel_protocol::binary::envelope::Protocol::Control);
     let hello: control_auth::Hello = wire::receive(&mut socket).await?;
-    let mut header = HeaderValue::from_str(&hello.authorization).context("通信口令格式无效")?;
-    header.set_sensitive(true);
-    let mut headers = HeaderMap::new();
-    headers.insert(AUTHORIZATION, header);
-    ensure!(token.authorizes(&headers), "控制入口认证失败");
+    if let Some(token) = token {
+        let mut header = HeaderValue::from_str(&hello.authorization).context("通信口令格式无效")?;
+        header.set_sensitive(true);
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, header);
+        ensure!(token.authorizes(&headers), "控制入口认证失败");
+    } else {
+        ensure!(
+            hello.authorization.is_empty(),
+            "MQTT 控制流不接受直连通信口令"
+        );
+    }
 
     let peer_generation = wire::check_generation(hello.generation)?;
     let access_token = hello

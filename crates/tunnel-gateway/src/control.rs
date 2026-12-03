@@ -55,7 +55,7 @@ pub(super) async fn control(
     let generation = Uuid::new_v4();
     let synchronize_mappings = capabilities.mapping_assignment && capabilities.config_snapshot;
     let mapping_updates = synchronize_mappings.then(|| Arc::new(tokio::sync::Notify::new()));
-    let mut visits = Some(managed_visitors::VisitorControl {
+    let mut visits = (!capabilities.mqtt).then(|| managed_visitors::VisitorControl {
         owner: &owner,
         device: &device.id,
         generation,
@@ -106,7 +106,11 @@ pub(super) async fn control(
         device.id.clone(),
         source,
         generation,
-        CONTROL_WS_PROTOCOL,
+        if capabilities.mqtt {
+            "mqtt"
+        } else {
+            CONTROL_WS_PROTOCOL
+        },
     );
     let mut runtime = Some(device_extensions::RuntimeControl::new(
         &owner,
@@ -180,7 +184,9 @@ pub(super) async fn control(
                         visits.renew(&state, &mut socket, &liveness, runtime.as_mut()).await?;
                     }
                     if let Some(runtime) = &mut runtime {
-                        runtime.send(&state, &mut socket, visits.as_ref()).await?;
+                        if !capabilities.mqtt {
+                            runtime.send(&state, &mut socket, visits.as_ref()).await?;
+                        }
                         runtime.poll_logs(&mut socket).await?;
                     }
                     let requested = state.db.requested_device_rotation(&device.id, &fingerprint, certificate_issued_at).await?;

@@ -75,6 +75,7 @@ mod tests {
             id: "b".into(),
             label: "设备".into(),
             rotate: 0,
+            mqtt_access: None,
         };
         assert!(!matches_provider(&pending, &device, Some(generation)));
         device.id = "a".into();

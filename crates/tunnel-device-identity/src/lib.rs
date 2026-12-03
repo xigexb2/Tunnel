@@ -93,6 +93,25 @@ impl Config {
         old: &ActiveIdentity,
         operation_id: Option<Uuid>,
     ) -> Result<ActiveIdentity> {
+        self.rotate_using(old, operation_id, None).await
+    }
+
+    /// 由已经认证的 MQTT 连接提供独立换证子流。
+    pub async fn rotate_over(
+        &self,
+        old: &ActiveIdentity,
+        operation_id: Option<Uuid>,
+        socket: wire::Socket,
+    ) -> Result<ActiveIdentity> {
+        self.rotate_using(old, operation_id, Some(socket)).await
+    }
+
+    async fn rotate_using(
+        &self,
+        old: &ActiveIdentity,
+        operation_id: Option<Uuid>,
+        socket: Option<wire::Socket>,
+    ) -> Result<ActiveIdentity> {
         let store = IdentityStore::lock(&self.directory)?;
         let mut stored = IdentityStore::current(&self.directory)?.context("设备身份文件已丢失")?;
         if stored.identity.chain != old.identity.chain {
@@ -107,8 +126,11 @@ impl Config {
             },
             None => Request::Renew { csr: pending.csr },
         };
-        // 连接协商有较大的异步状态，单独存放以限制轮换 future 的体积。
-        let mut socket = Box::pin(wire::connect(&self.endpoint, CONTROL, &old.tls)).await?;
+        let mut socket = match socket {
+            Some(socket) => socket,
+            // 连接协商有较大的异步状态，单独存放以限制轮换 future 的体积。
+            None => Box::pin(wire::connect(&self.endpoint, CONTROL, &old.tls)).await?,
+        };
         wire::send(&mut socket, &request).await?;
         let response = wire::receive(&mut socket).await?;
         stored.identity = match response {

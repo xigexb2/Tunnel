@@ -1,7 +1,6 @@
 //! 校验工作绑定回执，再连接已授权的业务目标。
 
-use super::{DeviceLogCapture, ProxyTcp, RelayWork, expect_ready, udp};
-use crate::relay_pool::RelayAccess;
+use super::{DeviceLogCapture, expect_ready, udp};
 use anyhow::{Context, Result, ensure};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
@@ -9,6 +8,7 @@ use tunnel_protocol::{
     Kind, Response,
     device_logs::Event,
     proxy_protocol,
+    relay_protocol::RelayWorkMode,
     target::{TargetProtocol, TargetSettings},
     validate_target_endpoint,
 };
@@ -69,13 +69,13 @@ pub(super) struct WorkTarget {
 }
 
 pub(super) async fn work(
-    relay: &RelayAccess,
+    connect: impl std::future::Future<Output = Result<wire::Socket>>,
     binding: tunnel_protocol::snapshot::WorkBinding,
     target: WorkTarget,
     action: RelayWork,
     logs: &DeviceLogCapture,
 ) -> Result<()> {
-    let mut socket = match bind(relay, binding).await {
+    let mut socket = match bind(connect, binding).await {
         Ok(socket) => socket,
         Err(error) => {
             logs.record(Event::WorkRelayFailed);
@@ -139,10 +139,10 @@ pub(super) async fn work(
 }
 
 async fn bind(
-    relay: &RelayAccess,
+    connect: impl std::future::Future<Output = Result<wire::Socket>>,
     binding: tunnel_protocol::snapshot::WorkBinding,
 ) -> Result<wire::Socket> {
-    let mut socket = relay.take().await?;
+    let mut socket = connect.await?;
     wire::send(&mut socket, &binding.request()).await?;
     if let Some(expected) = binding.revision {
         let reply: Response = wire::receive(&mut socket).await?;
@@ -175,4 +175,50 @@ async fn open_tcp_target(target: &Endpoint, proxy: Option<ProxyTcp>) -> Result<T
         tcp.write_all(header.as_ref()).await?;
     }
     Ok(tcp)
+}
+
+pub(super) enum RelayWork {
+    Tcp(Option<ProxyTcp>),
+    Udp {
+        session: bool,
+        proxy: Option<(SocketAddr, SocketAddr)>,
+    },
+}
+
+impl From<RelayWorkMode> for RelayWork {
+    fn from(mode: RelayWorkMode) -> Self {
+        match mode {
+            RelayWorkMode::Tcp => Self::Tcp(None),
+            RelayWorkMode::Udp => Self::Udp {
+                session: false,
+                proxy: None,
+            },
+            RelayWorkMode::Datagrams => Self::Udp {
+                session: true,
+                proxy: None,
+            },
+            RelayWorkMode::ProxyTcp {
+                version,
+                source,
+                destination,
+            } => Self::Tcp(Some(ProxyTcp {
+                version,
+                source,
+                destination,
+            })),
+            RelayWorkMode::ProxyUdp {
+                source,
+                destination,
+            } => Self::Udp {
+                session: true,
+                proxy: Some((source, destination)),
+            },
+        }
+    }
+}
+
+pub(super) struct ProxyTcp {
+    pub(super) version: proxy_protocol::Version,
+    pub(super) source: SocketAddr,
+    pub(super) destination: SocketAddr,
 }

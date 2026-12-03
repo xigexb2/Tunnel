@@ -25,6 +25,59 @@
 - UDP 转 TCP 时，同一外部来源可连续发送多个数据报。目标 TCP 连接在设定时间内没有收到外部数据时关闭，下次数据报重新建立连接。TCP 响应按字节流分段，经 UDP 返回。
 - HTTP(S) 目标可设置方法、请求路径和格式。原始正文直接发送字节，查询参数和表单使用指定字段名并对字节作百分号编码，JSON 使用指定字段名及无填充 Base64URL，multipart 将字节放入指定字段。响应正文作为消息返回。
 
+## 通过 MQTT Broker 接入内网客户端
+
+服务端和内网客户端分别连接同一个支持 MQTT 5 的 TLS Broker。内网客户端用 Broker 完成注册、心跳、接收映射和转发业务。服务端与客户端的隧道证书用于建立端到端双向 TLS 1.3。
+
+1. 在隧道服务端的 `server.yml` 设置 `mqtt_profiles: mqtt-profiles.yml`。在同一目录保存以下示例配置，并将账号和地址替换为实际值。
+
+   ```yaml
+   production:
+     label: "生产 MQTT"
+     owner: admin
+     namespace: prod-a
+     host: broker.example.com
+     port: 8883
+     server_name: tunnel.example.com
+     ca_pem: broker-ca.pem
+     server:
+       username: tunnel-server
+       password_file: secrets/mqtt-server
+     allow_shared: false
+     clients:
+       device-a:
+         username: tunnel-device-a
+         password_file: secrets/mqtt-device-a
+   ```
+
+   `owner` 是管理空间账号，`server_name` 是隧道服务端证书的主机名，`host` 是 Broker 证书的主机名。Broker 使用系统信任的 CA 时可省略 `ca_pem`。在 Broker 创建账号，将至少 20 字节的随机密码分别写入对应密码文件。Broker CA 和密码路径以 `mqtt-profiles.yml` 所在目录为基准。服务端启动时读取接入配置，修改后需重启服务端。
+
+2. 在管理台添加客户端，接入方式选择「MQTT 桥接」，选择「生产 MQTT」及认证方式。独立认证时填入已配置的凭据引用，例如 `device-a`。两端需要共用账号时，将 `allow_shared` 设为 `true`，创建客户端时选择「共用认证」。共用账号时，两端共享 Broker 为该账号授予的主题权限。
+3. 下载客户端证书 ZIP。在 Broker 上按其中的 `mqtt-topics.txt` 给两端账号配置主题 ACL。固定主题用于建立会话。认证后使用会话主题，控制和业务主题每小时轮换。解压到内网设备，限制私钥和口令文件的读取权限，进入解压目录执行 `xtc --config app.yml run`。
+4. 新建原生穿透映射。分别填写入口协议和目标协议，选择该客户端及内网目标地址。比如 `8989/TCP` 转发到 `192.168.1.10:22/TCP`。同一客户端可同时启用多条 TCP、UDP 和跨协议映射。
+
+用 Docker Compose 部署时，将服务端接入配置、Broker CA 和密码文件放在 `./mqtt`，在现有服务端模板增加只读挂载 `./mqtt:/app/mqtt:ro`，并增加环境变量 `TUNNEL_MQTT_PROFILES: /app/mqtt/mqtt-profiles.yml`。
+
+在客户端侧使用以下独立的 Compose 服务。将证书 ZIP 解压到 `./mqtt-client`，将 `RELEASE_TAG` 换成实际版本。让容器的 UID 10001 读取该目录中的文件，并写入 `./data` 和 `./logs`。
+
+```yaml
+services:
+  client:
+    image: xigexb/xigexb-tunnelc:RELEASE_TAG
+    command: ["--config", "/app/mqtt-client/app.yml", "run"]
+    network_mode: host
+    restart: always
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TUNNEL_CLIENT_IDENTITY: /app/data
+      TUNNEL_LOG_DIR: /app/logs
+    volumes:
+      - ./mqtt-client:/app/mqtt-client:ro
+      - ./data:/app/data
+      - ./logs:/app/logs
+```
+
 ## 配置 WebSocket 路由穿透
 
 先在「资源 → 域名与证书」登记域名，为 WSS 上传有效业务证书或配置 DNS-01 签发。在端口资源中登记可用的 WS 或 WSS 监听端口。在「穿透映射」选择「路由穿透」，创建域名、协议和端口对应的入口。点击入口「详情」，在「URL 路径」中添加以 `/` 开头的精确路径及其目标客户端、协议和内网地址。每条路径最多配置八个 TCP 或 UDP 目标。

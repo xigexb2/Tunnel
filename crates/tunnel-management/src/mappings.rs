@@ -77,7 +77,8 @@ pub(super) async fn update_mapping(
     validate_transition(&previous, &row)?;
     if !row.enabled
         && (row.relay_protocol != previous.relay_protocol
-            || row.relay_compression != previous.relay_compression)
+            || row.relay_compression != previous.relay_compression
+            || row.provider != previous.provider)
     {
         relay::validate_mapping(&state, owner, &row).await?;
     }

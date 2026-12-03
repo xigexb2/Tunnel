@@ -49,7 +49,9 @@ pub(crate) async fn validate<'a>(
     }
     let mut ids = Vec::new();
     for id in providers {
-        if !state.db.owns_client(owner, id).await.map_err(failure)? {
+        if let Some(protocol) = selected {
+            validate_provider_mode(state, owner, id, protocol).await?;
+        } else if !state.db.owns_client(owner, id).await.map_err(failure)? {
             return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号的提供端"));
         }
         ids.push(id);
@@ -78,6 +80,31 @@ pub(crate) async fn validate<'a>(
         ));
     }
     Ok(())
+}
+
+pub(crate) async fn validate_provider_mode(
+    state: &State,
+    owner: &str,
+    provider: &str,
+    selected: RelayProtocol,
+) -> Result<(), ApiError> {
+    match state
+        .db
+        .client_mqtt_mode(owner, provider)
+        .await
+        .map_err(failure)?
+    {
+        Some(true) if selected != RelayProtocol::Mqtt => Err(ApiError(
+            StatusCode::CONFLICT,
+            "MQTT 桥接客户端须使用 MQTT 工作中继",
+        )),
+        Some(false) if selected == RelayProtocol::Mqtt => Err(ApiError(
+            StatusCode::CONFLICT,
+            "只有 MQTT 桥接客户端可以使用 MQTT 工作中继",
+        )),
+        Some(_) => Ok(()),
+        None => Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号的提供端")),
+    }
 }
 
 pub(crate) fn supports(protocols: Option<RelayProtocols>, selected: RelayProtocol) -> bool {

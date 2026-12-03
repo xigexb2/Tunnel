@@ -16,6 +16,7 @@ import ProxyDiagnostics from './operations/ProxyDiagnostics.vue'
 import MappingTable from './operations/MappingTable.vue'
 import MappingDetailsDrawer from './operations/mapping-list/MappingDetailsDrawer.vue'
 import MappingRelayField from './operations/MappingRelayField.vue'
+import ClientAccessFields from './clients/mqtt/AccessFields.vue'
 import MappingCompressionField from './operations/MappingCompressionField.vue'
 import NativePortField from './ingress/NativePortField.vue'
 import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
@@ -54,13 +55,13 @@ const ActivityOverview = defineAsyncComponent(() => import('./overview/ActivityO
 const {
   state, panel, visiblePanels, rotationDevice, dialog, dialogDirty, canSubmitDialog, error, busy, loginForm, newAccount,
   loginCaptcha, captchaAnswer, captchaRequired, captchaLoading, captchaError, refreshLoginCaptcha,
-  newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
+  newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider, mqttMappingAccess,
   mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
   ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
   portHint, publicPort, editingMapping, nestedMappingEditor, originalNativeMapping,
   currentNativePort, isPrivate, kindOptions,
   clientOptions, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
-  openMapping, retryMapping, toggle,
+  openDevice, openMapping, retryMapping, toggle,
   mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
 } = useConsoleWorkspace()
 type MappingType = 'native' | 'route' | 'visitor'
@@ -217,7 +218,7 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
           <ClientList v-else-if="panel === 'clients'" :devices="state.devices" :busy="busy"
             @changed="perform(() => refresh(true))">
             <template v-if="state.can('clients.create')" #actions>
-              <a-button type="primary" @click="dialog = 'device'">添加客户端</a-button>
+              <a-button type="primary" @click="openDevice">添加客户端</a-button>
             </template>
           </ClientList>
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" :can-configure="state.can('diagnostics.run')" />
@@ -282,13 +283,16 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
         <a-form-item :label="ingress === 'visitor' ? '映射路径' : '映射标识'" name="path" html-for="mapping-path">
           <a-input id="mapping-path" v-model:value="mapping.path" placeholder="/ssh" :readonly="editingMapping" />
         </a-form-item>
-        <a-form-item label="业务类型" html-for="mapping-kind" :extra="isPrivate(mapping.kind) ? '私有访问仅对已授权的访问客户端开放。' : undefined">
-          <a-select id="mapping-kind" aria-label="业务类型" v-model:value="mapping.kind" :options="kindOptions" />
+        <a-form-item :label="ingress === 'native' ? '入口协议' : '业务类型'" html-for="mapping-kind" :extra="isPrivate(mapping.kind) ? '私有访问仅对已授权的访问客户端开放。' : undefined">
+          <a-select id="mapping-kind" :aria-label="ingress === 'native' ? '入口协议' : '业务类型'" v-model:value="mapping.kind" :options="kindOptions" />
         </a-form-item>
         <a-form-item label="目标客户端" html-for="mapping-provider" required>
           <a-select id="mapping-provider" aria-label="目标客户端" v-model:value="mapping.provider" :options="clientOptions" show-search option-filter-prop="label" />
         </a-form-item>
-        <MappingRelayField v-model="mapping.relay_protocol" :providers="[mappingProvider]" :disabled="busy" />
+        <a-form-item v-if="mqttMappingAccess" label="接入方式">
+          <span>MQTT 桥接 · {{ mqttMappingAccess.profile_id }}</span>
+        </a-form-item>
+        <MappingRelayField v-else v-model="mapping.relay_protocol" :providers="[mappingProvider]" :disabled="busy" />
         <MappingCompressionField v-model="mapping.relay_compression" :providers="[mappingProvider]" :disabled="busy" />
         <NativePortField v-if="ingress === 'native'" v-model="mapping.port" :provider="mapping.provider" :kind="mapping.kind"
           :current-port="currentNativePort" :hint="portHint" />
@@ -316,6 +320,7 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
         <a-form-item label="客户端名称" html-for="new-client-label">
           <a-input id="new-client-label" v-model:value="newDevice.label" maxlength="60" />
         </a-form-item>
+        <ClientAccessFields v-model="newDevice.access" :disabled="busy" />
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">
         <a-form-item label="账号"><a-input v-model:value="newAccount.username" placeholder="3 至 40 位小写字母、数字、短横线或下划线" /></a-form-item>

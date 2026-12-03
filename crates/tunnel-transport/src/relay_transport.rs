@@ -1,5 +1,6 @@
 //! QUIC 和 KCP 承载已有中继协商。每代设备证书管理独立连接。
 
+mod bridge_streams;
 pub(super) mod compression;
 mod features;
 mod kcp_socket;
@@ -31,6 +32,7 @@ use tokio_tungstenite::tungstenite::http::Uri;
 use tunnel_protocol::RELAY;
 pub use tunnel_protocol::relay_auth::RelayFeatures;
 
+pub use bridge_streams::{BridgeClient, BridgeHandle, BridgeServer, BridgeStreamKind};
 pub use features::{read_relay_features, write_relay_features};
 use multiplex::MultiplexClient;
 pub use multiplex::MultiplexServer;

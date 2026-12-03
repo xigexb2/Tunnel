@@ -15,10 +15,18 @@ pub enum RelayProtocol {
     Quic,
     Websocket,
     Wss,
+    Mqtt,
 }
 
 impl RelayProtocol {
-    pub const ALL: [Self; 5] = [Self::Tcp, Self::Kcp, Self::Quic, Self::Websocket, Self::Wss];
+    pub const ALL: [Self; 6] = [
+        Self::Tcp,
+        Self::Kcp,
+        Self::Quic,
+        Self::Websocket,
+        Self::Wss,
+        Self::Mqtt,
+    ];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -27,6 +35,7 @@ impl RelayProtocol {
             Self::Quic => "quic",
             Self::Websocket => "websocket",
             Self::Wss => "wss",
+            Self::Mqtt => "mqtt",
         }
     }
 

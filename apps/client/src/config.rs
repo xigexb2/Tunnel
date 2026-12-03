@@ -39,6 +39,7 @@ macro_rules! settings {
 
 settings! {
     endpoint: String,
+    mqtt: super::forward::MqttOptions,
     control_heartbeat_secs: u16,
     root: PathBuf,
     certificate: PathBuf,
@@ -132,6 +133,9 @@ fn read(
     {
         *value = parent.join(&*value);
     }
+    if let Some(mqtt) = &mut settings.mqtt {
+        mqtt.resolve_paths(parent);
+    }
     result
         .merge(settings)
         .with_context(|| format!("合并启动配置 {}", path.display()))
@@ -158,6 +162,7 @@ impl Settings {
             };
         }
         option!(cli.endpoint, matches, endpoint);
+        cli.mqtt = self.mqtt;
         value!(cli.control_heartbeat_secs, matches, control_heartbeat_secs);
         ensure!(
             tunnel_protocol::control_auth::valid_heartbeat_secs(cli.control_heartbeat_secs),

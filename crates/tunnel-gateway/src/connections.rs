@@ -14,6 +14,7 @@ use tunnel_transport::{self as wire, Io, Socket};
 mod admission;
 mod dispatch;
 mod http1;
+pub(crate) mod mqtt;
 mod native_control;
 mod quic_visitor;
 mod secured;
@@ -86,7 +87,7 @@ pub(super) async fn accept(
         control_liveness,
         outer_path,
     } = secured;
-    let device_use = device_stream::certificate_use(&state, &fingerprint).await?;
+    let device_use = device_stream::certificate_use(&state, &fingerprint, false).await?;
     let stream: Box<dyn Io> =
         Box::new(device_stream::DeviceStream::new(stream, device_use.clone()));
     if relay {
@@ -140,7 +141,7 @@ pub(super) async fn accept(
     } = if visitor {
         visitor::negotiate(stream, token, handshake_timeout).await?
     } else if native {
-        native_control::negotiate(stream, token, compression_policy, control_liveness).await?
+        native_control::negotiate(stream, Some(token), compression_policy, control_liveness).await?
     } else if http1 {
         http1::negotiate(stream, &role, token, outer_path.as_deref()).await?
     } else {
@@ -199,7 +200,7 @@ pub(super) async fn accept_quic_visitor(
     p2p: &P2pIngress,
     (token, hooks): (&wire::TransportTokenGate, &ServerHooks),
 ) -> Result<()> {
-    let device_use = device_stream::certificate_use(&state, &fingerprint).await?;
+    let device_use = device_stream::certificate_use(&state, &fingerprint, false).await?;
     let secured = Box::new(device_stream::DeviceStream::new(stream, device_use.clone()));
     let negotiated = visitor::negotiate(secured, token, VISITOR_HANDSHAKE_TIMEOUT).await?;
     serve_negotiated(

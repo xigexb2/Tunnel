@@ -229,6 +229,7 @@ pub(super) async fn validate_edit(
         ));
     }
     validate_port_choice(native, desired)?;
+    super::relay::validate_mapping(state, owner, desired).await?;
     if !state
         .db
         .owns_client(owner, &desired.provider)

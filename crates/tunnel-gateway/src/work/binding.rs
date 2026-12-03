@@ -125,6 +125,7 @@ impl WorkTransport {
     pub(crate) fn protocol(self) -> RelayProtocol {
         match self {
             Self::TcpTls => RelayProtocol::Tcp,
+            Self::Mqtt => RelayProtocol::Mqtt,
             Self::Kcp => RelayProtocol::Kcp,
             Self::Quic => RelayProtocol::Quic,
             Self::WsTls => RelayProtocol::Websocket,

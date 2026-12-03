@@ -198,7 +198,7 @@ async fn quic_connection(
         .downcast::<Vec<CertificateDer<'static>>>()
         .map_err(|_| anyhow::anyhow!("QUIC 提供端证书类型无效"))?;
     let fingerprint = pki::fingerprint(certificates.first().context("QUIC 证书链为空")?.as_ref());
-    let device_use = super::device_stream::certificate_use(&state, &fingerprint).await?;
+    let device_use = super::device_stream::certificate_use(&state, &fingerprint, false).await?;
     let (_, device_expires) = store::authorize(&state.db, &fingerprint).await?;
     let expires = expires.min(device_expires);
     let remaining = u64::try_from(expires.saturating_sub(pki::now())).unwrap_or(0);
@@ -269,7 +269,7 @@ async fn run_kcp(
                         let peer = tls.get_ref().1.peer_certificates().and_then(|chain| chain.first())
                             .context("KCP 缺少提供端证书")?;
                         let fingerprint = pki::fingerprint(peer.as_ref());
-                        let device_use = super::device_stream::certificate_use(&state, &fingerprint).await?;
+                        let device_use = super::device_stream::certificate_use(&state, &fingerprint, false).await?;
                         let origin = WorkOrigin { hooks: &hooks, source, transport: WorkTransport::Kcp };
                         bind_stream(Box::new(RelayStream::new(tls, permit)), state, &fingerprint, config.expires_at, device_use, &token, origin).await
                     }.await;

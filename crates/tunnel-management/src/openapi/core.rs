@@ -18,7 +18,7 @@ pub(super) fn schemas() -> Value {
             "username":{"type":"string"},"role":reference("AccountRole"),"must_change":{"type":"boolean"},
             "enabled":{"type":"boolean"},"revision":reference("Decimal")
         })),
-        "RelayProtocol":{"type":"string","enum":["tcp","kcp","quic","websocket","wss"]},
+        "RelayProtocol":{"type":"string","enum":["tcp","kcp","quic","websocket","wss","mqtt"]},
         "ConsoleSnapshot":object(&["status","clients","mappings"], json!({
             "status":reference("Status"),"clients":array("Client"),"mappings":array("Mapping")
         })),
@@ -58,6 +58,7 @@ fn client_schemas(schemas: &mut Value) {
         &[
             "id",
             "label",
+            "access",
             "rotate",
             "online",
             "certificate",
@@ -71,6 +72,7 @@ fn client_schemas(schemas: &mut Value) {
         ],
         json!({
             "id":uuid_schema(),"label":{"type":"string"},
+            "access":reference("ClientAccess"),
                 "rotate":{"type":"boolean"},"online":{"type":"boolean"},"certificate":nullable("string"),
                 "control_heartbeat_secs":nullable("integer"),
             "peer_generation":nullable("integer"),"profile":nullable_ref("ClientProfile"),

@@ -31,6 +31,8 @@ struct Cli {
     log: LogArgs,
     #[arg(long, env = "TUNNEL_CLIENT_ENDPOINT")]
     endpoint: Option<String>,
+    #[arg(skip)]
+    mqtt: Option<forward::MqttOptions>,
     /// 客户端主动控制心跳间隔，默认 10 秒。
     #[arg(long, default_value_t = tunnel_protocol::control_auth::HEARTBEAT_DEFAULT_SECS,
         value_parser = clap::value_parser!(u16).range(1..=i64::from(tunnel_protocol::control_auth::HEARTBEAT_MAX_SECS)))]
@@ -113,7 +115,22 @@ struct RelayConfig {
 }
 
 impl RelayConfig {
-    fn resolve(self, config: &identity::Config) -> Result<Option<forward::RelayOptions>> {
+    fn resolve(
+        self,
+        config: &identity::Config,
+        mqtt: bool,
+    ) -> Result<Option<forward::RelayOptions>> {
+        if mqtt {
+            ensure!(
+                self.relay_endpoint.is_none()
+                    && self.relay_endpoints.is_empty()
+                    && self.relay_pool_size == 0
+                    && !self.relay_multiplex
+                    && !self.relay_compression,
+                "MQTT 接入不能同时配置直连中继"
+            );
+            return Ok(None);
+        }
         ensure!(
             self.relay_pool_size <= forward::MAX_RELAY_POOL_SIZE,
             "工作连接池不能超过 {} 条",
@@ -202,7 +219,6 @@ impl Cli {
     }
 
     async fn device_config(&self) -> Result<identity::Config> {
-        let endpoint = self.endpoint.as_ref().context("请设置服务端地址")?;
         let source = match &self.root {
             Some(root) => {
                 let pem = tokio::fs::read_to_string(root)
@@ -216,6 +232,24 @@ impl Cli {
                 tunnel_ca: self.tunnel_ca.clone(),
             }),
         };
+        if let Some(mqtt) = &self.mqtt {
+            mqtt.validate()?;
+            ensure!(
+                matches!(source, identity::IdentitySource::Deployment(_)),
+                "MQTT 接入要求客户端 PEM 部署文件"
+            );
+            return Ok(identity::Config {
+                endpoint: String::new(),
+                client_key_endpoint: String::new(),
+                client_key: String::new(),
+                source,
+                web_ca: None,
+                directory: self.identity_directory(),
+                dial: Default::default(),
+                control_heartbeat_secs: self.control_heartbeat_secs,
+            });
+        }
+        let endpoint = self.endpoint.as_ref().context("请设置服务端地址")?;
         let client_key = self.client_key.clone().context("请设置客户端密钥")?;
         endpoints::validate_endpoint(endpoint, false)?;
         let client_key_endpoint = self
@@ -255,20 +289,25 @@ async fn execute(cli: Cli, matches: &ArgMatches) -> Result<()> {
     let config = cli.device_config().await?;
     match cli.command {
         Command::Verify(relay) => {
-            let relay = relay.resolve(&config)?;
-            let identity = config.verify().await?;
+            let mqtt = cli.mqtt.is_some();
+            let relay = relay.resolve(&config, mqtt)?;
+            let identity = if mqtt {
+                config.verify_mqtt_identity()?
+            } else {
+                config.verify().await?
+            };
             if let Some(active) = &identity {
                 forward::validate_relay(active, relay.as_ref())?;
             }
             write_json(&serde_json::json!({
                 "valid": true,
                 "identity_expires_at": identity.map(|active| active.identity.expires_at),
-                "relay_configured": relay.is_some(),
+                "relay_configured": mqtt || relay.is_some(),
                 "control_heartbeat_secs": config.control_heartbeat_secs,
             }))
         }
         Command::Run(relay) => {
-            let settings = operation_runtime::Settings::load(config, relay, true).await?;
+            let settings = operation_runtime::Settings::load(config, relay, cli.mqtt, true).await?;
             operation_runtime::run(settings, matches, &cli.log).await
         }
         Command::Status | Command::Reload | Command::Stop => anyhow::bail!("缺少本机运维入口"),

@@ -72,6 +72,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
             false => Any(&["accounts.manage"]),
         },
         "clients/options" if read => Any(DEVICES),
+        "mqtt-profiles" if read => Any(&["clients.create"]),
         "clients" if read => Any(&["page.clients"]),
         "clients" => Any(&["clients.create"]),
         "clients/{id}/key" | "clients/{id}/certificate" if *method == Method::POST => {

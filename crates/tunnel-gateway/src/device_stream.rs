@@ -13,8 +13,16 @@ use tunnel_transport::Io;
 
 type Cancelled = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-pub(super) async fn certificate_use(state: &State, fingerprint: &str) -> Result<DeviceUse> {
+pub(super) async fn certificate_use(
+    state: &State,
+    fingerprint: &str,
+    mqtt: bool,
+) -> Result<DeviceUse> {
     let device = state.db.certificate_device(fingerprint).await?;
+    ensure!(
+        state.db.client_mqtt_access(&device).await?.is_some() == mqtt,
+        "当前入口与客户端登记的接入方式不一致"
+    );
     let device_use = state.register_certificate_use(&device, fingerprint);
     ensure!(
         !state.db.device_admission_blocked(&device).await? && !device_use.is_revoked(),

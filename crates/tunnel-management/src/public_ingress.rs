@@ -141,6 +141,11 @@ async fn update_route(
     if input.config.enabled
         || input.config.relay_protocol != old.config.relay_protocol
         || input.config.relay_compression != old.config.relay_compression
+        || input
+            .config
+            .members()
+            .map(|(provider, _)| provider)
+            .ne(old.config.members().map(|(provider, _)| provider))
     {
         relay::validate(
             &state,

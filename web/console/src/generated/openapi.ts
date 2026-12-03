@@ -11,6 +11,7 @@ export type Account = {
 export type AccountRole = ("admin" | "maintainer" | "operator" | "viewer")
 
 export type Client = {
+  access: ClientAccess
   capabilities: ((ClientCapabilities) | (null))
   certificate: (string | null)
   control_heartbeat_secs: (number | null)
@@ -24,6 +25,27 @@ export type Client = {
   relay_protocols: Array<RelayProtocol>
   rotate: boolean
 }
+
+export type ClientAccess = (({
+  type: ("direct")
+}) | ({
+  authentication: ("independent" | "shared")
+  profile_id: string
+  type: ("mqtt")
+}))
+
+export type ClientAccessInput = (({
+  type: ("direct")
+}) | ({
+  authentication: ("shared")
+  profile_id: string
+  type: ("mqtt")
+}) | ({
+  authentication: ("independent")
+  credential_ref: string
+  profile_id: string
+  type: ("mqtt")
+}))
 
 export type ClientCapabilities = {
   config_snapshot: boolean
@@ -124,6 +146,12 @@ export type MappingRelay = {
   target_protocol?: TargetProtocol
 }
 
+export type MqttProfileSummary = {
+  allow_shared: boolean
+  id: string
+  label: string
+}
+
 export type NativeIngressStatus = {
   address: string
   max_ports_per_provider: number
@@ -137,7 +165,7 @@ export type Project = {
   role: ("owner" | "editor" | "viewer")
 }
 
-export type RelayProtocol = ("tcp" | "kcp" | "quic" | "websocket" | "wss")
+export type RelayProtocol = ("tcp" | "kcp" | "quic" | "websocket" | "wss" | "mqtt")
 
 export type RouteMetrics = {
   active: number

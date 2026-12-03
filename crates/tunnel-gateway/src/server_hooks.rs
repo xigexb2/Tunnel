@@ -78,6 +78,7 @@ pub(crate) struct WorkHook<'a> {
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum WorkTransport {
+    Mqtt,
     Wss,
     Quic,
     Kcp,

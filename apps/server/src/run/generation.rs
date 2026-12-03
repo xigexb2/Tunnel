@@ -4,7 +4,7 @@ use super::{
     RunArgs, bootstrap,
     gateway_ha::LeaseGuard,
     ingress::{self, IngressListeners, ManagementListeners},
-    relay_args,
+    mqtt, relay_args,
     supervisor::Recovery,
 };
 use crate::{acme, metrics, secret_storage};
@@ -38,6 +38,7 @@ pub(super) async fn run(
         device_web,
         relay,
         quic_relay,
+        mqtt_profiles,
         kcp_relay,
         tcp_relay,
         ws_tls_relay,
@@ -216,6 +217,21 @@ pub(super) async fn run(
         &mut state,
         [Some(relay), kcp_relay, Some(quic_relay), Some(relay)],
     )?;
+    let mqtt_enabled = mqtt_profiles.is_some();
+    let mqtt = mqtt_profiles
+        .as_deref()
+        .map(admin::MqttDeploymentProfiles::load)
+        .transpose()?
+        .unwrap_or_default();
+    let mqtt_peers = if mqtt_enabled {
+        mqtt.peers(&state.db).await?
+    } else {
+        Vec::new()
+    };
+    if mqtt_enabled {
+        state.relay_protocols.insert(state::RelayProtocol::Mqtt)?;
+    }
+    let (mqtt_updates, mqtt_registrations) = tokio::sync::watch::channel(mqtt_peers);
     let state = Arc::new(state);
     let journal = admin::initialize_history(&state, flow_journal, flow_batch_devices).await?;
     state.restore_route_bandwidth().await?;
@@ -234,6 +250,8 @@ pub(super) async fn run(
     let public_endpoints = public.endpoints.clone();
     admin::recover_public_configuration(&state, &public_endpoints).await?;
     let management_router = admin::router(state.clone(), native.clone(), web)
+        .layer(axum::Extension(mqtt.catalog().clone()))
+        .layer(axum::Extension(mqtt.clone()))
         .layer(axum::Extension(acme.availability()))
         .layer(axum::Extension(hooks.clone()))
         .layer(axum::Extension(notification_cipher))
@@ -274,6 +292,13 @@ pub(super) async fn run(
         metrics_shutdown,
     ));
     let mut metrics_finished = false;
+    let mut mqtt_bridge = std::pin::pin!(gateway::run_mqtt(
+        mqtt_registrations,
+        state.clone(),
+        rx.clone(),
+        hooks.clone()
+    ));
+    let mut mqtt_finished = false;
     let mut reopen = None;
     let result = tokio::select! {
         result = ingress.run(state.clone(), rx.clone(), p2p.clone(), token.clone(), hooks.clone()) => result,
@@ -281,7 +306,12 @@ pub(super) async fn run(
         result = visitor_quic.run(state.clone(), rx.clone(), p2p.clone(), token.clone(), hooks.clone()) => result,
         result = relay_listeners.run_with_hooks(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
         result = native.run_health() => result,
-        result = stream_relays.run(state.clone(), rx, token.clone(), hooks.clone()) => result,
+        result = stream_relays.run(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
+        result = &mut mqtt_bridge => {
+            mqtt_finished = true;
+            result
+        },
+        _ = mqtt::watch(mqtt_enabled, &mqtt, &state.db, mqtt_updates) => Ok(()),
         _ = token.run_reload() => Ok(()),
         result = public.run_with_hooks(state.clone(), hooks) => result,
         result = &mut metrics => {
@@ -310,13 +340,17 @@ pub(super) async fn run(
             tracing::warn!(%error, "关闭指标入口失败");
         }
     };
-    let _ = tokio::join!(
-        drain_metrics,
-        tokio::time::timeout(
+    let drain_mqtt_and_history = async {
+        if !mqtt_finished {
+            let _ = tokio::time::timeout(Duration::from_secs(9), &mut mqtt_bridge).await;
+        }
+        let _ = tokio::time::timeout(
             Duration::from_secs(5),
-            admin::flush_history(&state, journal.as_ref())
+            admin::flush_history(&state, journal.as_ref()),
         )
-    );
+        .await;
+    };
+    tokio::join!(drain_metrics, drain_mqtt_and_history);
     result?;
     Ok(reopen.map_or(Exit::Shutdown, Exit::ReopenForMaterials))
 }
