@@ -29,10 +29,12 @@ security_opt:
 
 | Tunnel 监听 | 用途 |
 | --- | --- |
-| `9650/TCP` | 管理台、管理 API 和客户端 HTTPS 领证的 Nginx HTTP 上游。 |
+| `9650/TCP`、`9650/UDP` | 管理台、管理 API 和设备领证。TCP 提供 HTTP/1.1 和明文 HTTP/2，并作为 Nginx 上游。UDP 在部署网络内直接提供 HTTP/3。 |
 | `9651/TCP` | 双向 TLS 控制连接，校验设备证书和通信口令。 |
 | `9652/TCP`、`9652/UDP` | 工作中继。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。工作连接需要设备证书、通信口令和工作票据。 |
 | `9653/TCP`、`9653/UDP` | 访问者入口。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。业务连接按设备证书、通信口令和映射授权校验。 |
+
+直连 `9650/UDP` 时，通过网关域名访问并信任 `cert/root.pem` 中的部署根证书。管理认证沿用 HTTP 凭据或会话。公网浏览器通过 `443/TCP` 或 `443/UDP` 接入 Nginx，并校验站点证书。
 
 Nginx 将 `/_xigexb/device-key` 领证请求转发到 `9650/TCP`。初次领证使用管理台签发的客户端密钥和客户端生成的 CSR。XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到 `9652` 上的工作中继。探测默认公布网关域名解析到的同地址族 IP 和访问者端口。如果外部 UDP 映射使用不同地址或端口，在 `p2p_advertise` 填写客户端可达的外部地址。
 

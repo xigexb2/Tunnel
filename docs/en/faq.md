@@ -4,7 +4,7 @@
 
 ## Why can't I reach the console remotely?
 
-The server console uses `0.0.0.0:9650`. The public Nginx endpoint accepts HTTPS on `443/TCP` and `443/UDP` and proxies to `9650/TCP`. The same HTTPS origin handles initial device enrollment. [Nginx example](../../deploy/nginx-console.conf)
+The server console uses `0.0.0.0:9650` on TCP for HTTP/1.1 and cleartext HTTP/2 and on UDP for private-network HTTP/3 with the gateway certificate. The public Nginx endpoint accepts HTTPS on `443/TCP` and `443/UDP` and proxies to `9650/TCP`. The same HTTPS origin handles initial device enrollment. [Nginx example](../../deploy/nginx-console.conf)
 
 ## What should I check when a device won't connect?
 

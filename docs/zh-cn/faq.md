@@ -4,7 +4,7 @@
 
 ## 为什么远程打不开管理台？
 
-服务端管理台默认监听 `0.0.0.0:9650`。公网 Nginx 在 `443/TCP` 和 `443/UDP` 接收 HTTPS，再转发至 `9650/TCP`。客户端首次领证使用同一 HTTPS 入口。 [Nginx 示例](../../deploy/nginx-console.conf)
+服务端管理台默认监听 `0.0.0.0:9650`。TCP 提供 HTTP/1.1 和明文 HTTP/2，UDP 使用网关证书提供部署网络内的 HTTP/3。公网 Nginx 在 `443/TCP` 和 `443/UDP` 接收 HTTPS，再转发至 `9650/TCP`。客户端首次领证使用同一 HTTPS 入口。 [Nginx 示例](../../deploy/nginx-console.conf)
 
 ## 设备连接失败查什么？
 

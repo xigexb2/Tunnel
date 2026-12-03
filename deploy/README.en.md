@@ -29,10 +29,12 @@ Tunnel uses the following default listeners. Nginx provides public HTTPS on `443
 
 | Tunnel listener | Purpose |
 | --- | --- |
-| `9650/TCP` | HTTP upstream for the console, management API, and HTTPS client enrollment through Nginx. |
+| `9650/TCP`, `9650/UDP` | Management console, API, and device enrollment. TCP serves HTTP/1.1 and cleartext HTTP/2 and is the Nginx upstream. UDP serves HTTP/3 directly inside the deployment network. |
 | `9651/TCP` | Mutual TLS control connection with device-certificate and transport-token verification. |
 | `9652/TCP`, `9652/UDP` | Work relay. TCP carries TCP/TLS, WS with inner TLS, and WSS. UDP carries QUIC. Work connections use a device certificate, transport token, and work ticket. |
 | `9653/TCP`, `9653/UDP` | Visitor ingress. TCP carries WSS and TCP/TLS. UDP carries QUIC and XTCP probing. Application traffic requires a device certificate, transport token, and mapping grant. |
+
+Direct HTTP/3 on `9650/UDP` uses the Tunnel gateway name and its deployment CA. Trust the public root certificate from `cert/root.pem` and use the configured gateway name in the HTTPS URL. Management authentication uses the usual HTTP credentials or session. Public browsers connect to Nginx on `443/TCP` or `443/UDP` and verify the Web site certificate.
 
 Nginx proxies enrollment requests to `9650/TCP` at `/_xigexb/device-key`. Initial enrollment uses the console-issued client key and a CSR generated on the client. If XTCP establishes a direct peer QUIC session, application traffic travels between the clients. When direct negotiation times out, the visitor connects to `9653`, and the gateway bridges traffic to the provider on `9652`. The probe advertises an address resolved from the gateway hostname in the listener’s address family, using the visitor port. Set `p2p_advertise` to a reachable external UDP address when your mapping uses a different address or port.
 
