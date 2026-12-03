@@ -7,10 +7,12 @@ services:
       - ALL
     security_opt:
       - "no-new-privileges:true"
-    command: [run, --config, /app/app.yml]
+    environment:
+      TUNNEL_CLIENT_ENDPOINT: "${TUNNEL_CLIENT_ENDPOINT:?请设置客户端控制地址}"
+      TUNNEL_CLIENT_KEY: "${TUNNEL_CLIENT_KEY:?请设置客户端密钥}"
+      TUNNEL_CLIENT_RELAY_ENDPOINT:
+      TUNNEL_CLIENT_KEY_ENDPOINT:
     volumes:
-      - ./app.yml:/app/app.yml:ro
       - ./pki:/app/pki:ro
-      - ./secrets:/app/secrets:ro
       - ./device:/app/device
       - ./logs:/app/logs

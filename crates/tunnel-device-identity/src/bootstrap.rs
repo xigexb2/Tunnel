@@ -1,6 +1,6 @@
 //! 从客户端 key 签发本地证书，再原子保存证书、私钥及传输口令。
 
-use super::{ActiveIdentity, Config, IdentityStore, StoredIdentity};
+use super::{ActiveIdentity, ClientKeySource, Config, IdentityStore, StoredIdentity};
 use anyhow::{Context, Result, bail, ensure};
 use std::path::Path;
 use tokio::io::AsyncReadExt;
@@ -13,7 +13,7 @@ const MAX_DEVICE_KEY_BYTES: u64 = CLIENT_KEY_LENGTH as u64 + 2;
 impl Config {
     /// 离线验证签发材料。首次启动前，本机可以暂无身份文件。
     pub async fn verify(&self) -> Result<Option<ActiveIdentity>> {
-        let device_key = read_device_key(&self.client_key_file).await?;
+        let device_key = self.client_key.read().await?;
         match IdentityStore::current(&self.directory)? {
             Some(stored) => {
                 verify_key(&stored, &pki::fingerprint(device_key.as_bytes()))?;
@@ -28,7 +28,7 @@ impl Config {
 
     /// 恢复当前身份或使用新的本地私钥签发设备证书。
     pub async fn ensure_identity(&self) -> Result<ActiveIdentity> {
-        let device_key = read_device_key(&self.client_key_file).await?;
+        let device_key = self.client_key.read().await?;
         let fingerprint = pki::fingerprint(device_key.as_bytes());
         let store = IdentityStore::lock(&self.directory)?;
         let current = IdentityStore::current(&self.directory)?;
@@ -73,7 +73,7 @@ impl Config {
         &self,
         active: &ActiveIdentity,
     ) -> Result<Option<ActiveIdentity>> {
-        let device_key = read_device_key(&self.client_key_file).await?;
+        let device_key = self.client_key.read().await?;
         let store = IdentityStore::lock(&self.directory)?;
         let mut stored = IdentityStore::current(&self.directory)?.context("设备身份文件已丢失")?;
         verify_key(&stored, &pki::fingerprint(device_key.as_bytes()))?;
@@ -114,6 +114,18 @@ impl Config {
     }
 }
 
+impl ClientKeySource {
+    async fn read(&self) -> Result<String> {
+        match self {
+            Self::Environment(value) => {
+                check_client_key(value).context("TUNNEL_CLIENT_KEY 格式无效")?;
+                Ok(value.clone())
+            }
+            Self::File(path) => read_device_key(path).await,
+        }
+    }
+}
+
 fn verify_key(stored: &StoredIdentity, fingerprint: &str) -> Result<()> {
     ensure!(
         stored.device_key_fingerprint == fingerprint,
@@ -143,9 +155,14 @@ async fn read_device_key(path: &Path) -> Result<String> {
         .strip_suffix("\r\n")
         .or_else(|| raw.strip_suffix('\n'))
         .unwrap_or(raw);
+    check_client_key(value)?;
+    Ok(value.to_owned())
+}
+
+fn check_client_key(value: &str) -> Result<()> {
     ensure!(
         valid_client_key(value),
-        "客户端 key 格式无效，新的客户端 key 由 64 个小写十六进制字符组成"
+        "客户端密钥格式无效，新签发的密钥为 64 个小写十六进制字符"
     );
-    Ok(value.to_owned())
+    Ok(())
 }

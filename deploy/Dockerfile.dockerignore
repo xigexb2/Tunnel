@@ -5,7 +5,10 @@
 .codex
 scripts
 docs
-deploy
+deploy/*
+!deploy/client
+deploy/client/*
+!deploy/client/app.yml
 target
 data
 pki

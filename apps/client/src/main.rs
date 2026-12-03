@@ -6,6 +6,7 @@ use tunnel_device_identity as identity;
 use anyhow::{Context, Result, ensure};
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::{
+    env::{self, VarError},
     io::{self, Write},
     net::{IpAddr, SocketAddr},
     path::PathBuf,
@@ -29,7 +30,7 @@ struct Cli {
     config: Option<PathBuf>,
     #[command(flatten)]
     log: LogArgs,
-    #[arg(long)]
+    #[arg(long, env = "TUNNEL_CLIENT_ENDPOINT")]
     endpoint: Option<String>,
     /// 客户端主动控制心跳间隔，默认 10 秒。
     #[arg(long, default_value_t = tunnel_protocol::control_auth::HEARTBEAT_DEFAULT_SECS,
@@ -39,11 +40,15 @@ struct Cli {
     root: Option<PathBuf>,
     #[arg(long)]
     identity: Option<PathBuf>,
-    /// 客户端 key 文件
+    /// 客户端密钥文件，使用 TUNNEL_CLIENT_KEY 时优先读取环境变量
     #[arg(long, alias = "device-key-file")]
     client_key_file: Option<PathBuf>,
     /// 独立的客户端 key 签发地址，默认使用 WSS 控制地址
-    #[arg(long, alias = "device-key-endpoint")]
+    #[arg(
+        long,
+        alias = "device-key-endpoint",
+        env = "TUNNEL_CLIENT_KEY_ENDPOINT"
+    )]
     client_key_endpoint: Option<String>,
     /// 为出站服务器连接绑定指定的本地源 IP
     #[arg(long)]
@@ -81,7 +86,7 @@ enum Command {
 #[derive(clap::Args)]
 struct RelayConfig {
     /// 网关工作中继地址，可按网关实际支持的协议设置
-    #[arg(long)]
+    #[arg(long, env = "TUNNEL_CLIENT_RELAY_ENDPOINT")]
     relay_endpoint: Option<String>,
     /// 额外工作中继地址，可按协议重复提供
     #[arg(long = "relay-alternate-endpoint")]
@@ -185,10 +190,17 @@ impl Cli {
     }
 
     async fn device_config(&self) -> Result<identity::Config> {
-        let (Some(endpoint), Some(root), Some(client_key_file)) =
-            (&self.endpoint, &self.root, &self.client_key_file)
-        else {
-            anyhow::bail!("请设置服务端地址、根 CA 证书和客户端 key 文件");
+        let (Some(endpoint), Some(root)) = (&self.endpoint, &self.root) else {
+            anyhow::bail!("请设置服务端地址和根 CA 证书");
+        };
+        let client_key = match env::var("TUNNEL_CLIENT_KEY") {
+            Ok(value) => identity::ClientKeySource::Environment(value),
+            Err(VarError::NotPresent) => identity::ClientKeySource::File(
+                self.client_key_file
+                    .clone()
+                    .context("请设置 TUNNEL_CLIENT_KEY 或客户端密钥文件")?,
+            ),
+            Err(VarError::NotUnicode(_)) => anyhow::bail!("TUNNEL_CLIENT_KEY 须使用 UTF-8"),
         };
         endpoints::validate_endpoint(endpoint, false)?;
         let client_key_endpoint = self.client_key_endpoint.as_ref().unwrap_or(endpoint);
@@ -196,7 +208,7 @@ impl Cli {
         Ok(identity::Config {
             endpoint: endpoint.clone(),
             client_key_endpoint: client_key_endpoint.clone(),
-            client_key_file: client_key_file.clone(),
+            client_key,
             root: tokio::fs::read_to_string(root).await?,
             directory: self.identity_directory(),
             dial: dial_args::load(self).await?,

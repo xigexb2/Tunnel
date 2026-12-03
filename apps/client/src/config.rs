@@ -222,5 +222,8 @@ impl Settings {
 }
 
 fn explicit(matches: &ArgMatches, key: &str) -> bool {
-    matches.value_source(key) == Some(ValueSource::CommandLine)
+    matches!(
+        matches.value_source(key),
+        Some(ValueSource::CommandLine | ValueSource::EnvVariable)
+    )
 }

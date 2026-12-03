@@ -1,7 +1,3 @@
-endpoint: "wss://api.tunnel.example.com:9651"
-relay_endpoint: "wss://api.tunnel.example.com:9652"
 root: pki/root.pem
-client_key_endpoint: "wss://api.tunnel.example.com:9654"
-client_key_file: secrets/device.key
 identity: device
 log_dir: logs

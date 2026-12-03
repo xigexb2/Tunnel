@@ -22,11 +22,18 @@ pub struct ActiveIdentity {
     pub tls: wire::ClientConnector,
 }
 
+/// 从进程环境或启动配置指定的文件读取登记密钥。
+#[derive(Clone, PartialEq, Eq)]
+pub enum ClientKeySource {
+    Environment(String),
+    File(PathBuf),
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub endpoint: String,
     pub client_key_endpoint: String,
-    pub client_key_file: PathBuf,
+    pub client_key: ClientKeySource,
     pub root: String,
     pub directory: PathBuf,
     pub dial: DialConfig,

@@ -48,7 +48,7 @@ impl Settings {
     fn same_configuration(&self, other: &Self) -> bool {
         self.config.endpoint == other.config.endpoint
             && self.config.root == other.config.root
-            && self.config.client_key_file == other.config.client_key_file
+            && self.config.client_key == other.config.client_key
             && self.config.client_key_endpoint == other.config.client_key_endpoint
             && self.config.dial == other.config.dial
             && self.config.control_heartbeat_secs == other.config.control_heartbeat_secs

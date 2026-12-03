@@ -29,9 +29,9 @@ Sign in as `admin` with the initial password. For native setup, open `http://127
 
 ## Enroll and start a client
 
-1. Open **Clients → List** (客户端 → 列表), select **Add Client** (添加客户端), and enter a name. With the required permission, reveal and copy the key from **Client Key** (客户端密钥) in the client details. Save it at the path specified by `client_key_file`. The native template uses `secrets/client.key`, and the Compose template uses `secrets/device.key`. Copy the server CA certificate to `pki/root.pem`.
-2. Set `endpoint`, `root`, and `client_key_file` in the client configuration. On first launch, the client uses the WSS control address to request a certificate by default. Set `client_key_endpoint` when operating a separate enrollment listener. For dedicated work relays, set `relay_endpoint` or `relay_endpoints`.
-3. Run `client --config ./client.yml run` or `docker compose up -d --pull never client`. Check that the client is online. It generates its private key locally, requests a certificate, and connects to the control listener.
+1. Open **Clients → List** (客户端 → 列表), select **Add Client** (添加客户端), and enter a name. With the required permission, reveal and copy the key from **Client Key** (客户端密钥) in the client details. Copy the server CA certificate to `pki/root.pem`.
+2. For native deployment, set `endpoint` and `root` in `client.yml`, supply the key via `TUNNEL_CLIENT_KEY` or `client_key_file`, and run `client --config ./client.yml run`. For Compose, set `TUNNEL_CLIENT_ENDPOINT` and `TUNNEL_CLIENT_KEY`, then run `docker compose up -d --pull never client`. [Container deployment](../../deploy/README.en.md#client) · [Configuration reference](reference.md#client-configuration)
+3. On first launch, the client generates its private key locally, requests a certificate using the WSS control address by default, and connects to the control listener. Check that the client is online in the console.
 
 To move a client to a new machine, configure the same device key, server CA, and connection addresses, then start it with a fresh local identity directory. The device ID and its mapping associations carry over. [Client configuration template](../../deploy/client.yml) · [Examples](examples.md)
 

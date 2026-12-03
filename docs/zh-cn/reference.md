@@ -40,21 +40,30 @@
 
 ## 客户端配置
 
-客户端默认读取当前目录的 `client.yml`，也可通过 `--config` 指定文件。`includes` 可加载独立文件，相对路径从各自所在的文件解析，同一个配置键只声明一次。 [客户端模板](../../deploy/client.yml)
+原生客户端默认读取当前目录的 `client.yml`，也可通过 `--config` 指定文件。容器客户端的默认启动命令使用镜像内置的 `/app/app.yml`。`includes` 可加载独立文件，相对路径从各自所在的文件解析，同一个配置键只声明一次。 [原生客户端模板](../../deploy/client.yml) · [容器部署说明](../../deploy/README.md#客户端)
 
 | 配置键 | 作用 |
 | --- | --- |
 | `endpoint` | 设备控制入口，例如 `wss://tunnel.example.com:8990`。 |
 | `root` | 与服务端匹配的公开根 CA 证书文件。 |
-| `identity` | 本设备身份目录。默认使用配置文件同级的 `identity/`，Compose 模板显式使用 `device/`。 |
-| `client_key_file` | 保存管理台生成的客户端密钥。新签发的密钥 为 64 个小写十六进制字符。 |
+| `identity` | 本设备身份目录。默认使用配置文件同级的 `identity/`，容器内置配置使用 `/app/device/`。 |
+| `client_key_file` | 保存管理台生成的客户端密钥。新签发的密钥为 64 个小写十六进制字符。 |
 | `client_key_endpoint` | 可选的客户端证书签发地址，使用 `wss://`，默认复用 `endpoint`。 |
 | `relay_endpoint` / `relay_endpoints` | 提供端使用的一个或多个工作中继入口。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
 | `source_ip`、`dns_server` | 按需设置出站源 IP 或 DNS 服务器。 |
 | `log_level`、`log_dir` | 设置日志级别和可选文件日志目录。 |
 
-映射和访问权限通过管理台配置。客户端连接后接收授权配置。
+客户端也支持以下环境变量，Docker Compose 通过它们传入连接地址和凭据。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `TUNNEL_CLIENT_ENDPOINT` | 控制地址，对应 `endpoint`。 |
+| `TUNNEL_CLIENT_KEY` | 管理台签发的客户端密钥，优先于 `client_key_file`。 |
+| `TUNNEL_CLIENT_RELAY_ENDPOINT` | 可选的工作中继地址，对应 `relay_endpoint`。 |
+| `TUNNEL_CLIENT_KEY_ENDPOINT` | 可选的证书签发地址，对应 `client_key_endpoint`。 |
+
+连接地址的读取顺序是显式 CLI 参数、环境变量、配置文件。可选地址按需设置。映射和访问权限通过管理台配置。客户端连接后接收授权配置。
 
 ## 常用命令
 

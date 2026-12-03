@@ -6,7 +6,7 @@ The deployment files and commands on this page follow the current source. The la
 
 ## Start with Docker Compose
 
-Use independent deployment directories on the Linux server and each client. Copy the corresponding Compose and configuration files, then set `image` to the tag of the matching local build or loaded image. The files use relative bind mounts, and containers run as UID/GID `10001:10001` with `restart: always`. [Server files](server/) · [Client files](client/)
+Use independent deployment directories on the Linux server and each client. Copy the corresponding Compose files and copy `app.yml` to the server directory. Set `image` to the tag of the matching local build or loaded image. The files use relative bind mounts, and containers run as UID/GID `10001:10001` with `restart: always`. [Server files](server/) · [Client files](client/)
 
 Both roles set container privileges using block lists in their Compose service definitions.
 
@@ -29,7 +29,9 @@ When moving from a version that assigns provider or visitor roles at enrollment,
 
 ### Client
 
-Set the control, relay, and enrollment URLs in `app.yml`. Save the device key as `secrets/device.key` and the public server root CA as `pki/root.pem`. Give the container user read access to the configuration and credentials, and write access to `device/` and `logs/`. Run `docker compose up -d --pull never client` and check the connection with `docker compose exec -T client /app/xtc status --config /app/app.yml`. [Client setup](../docs/en/setup.md#enroll-and-start-a-client)
+Set `TUNNEL_CLIENT_ENDPOINT` and the console-issued `TUNNEL_CLIENT_KEY` in the startup environment. For a dedicated work relay or a separate certificate issuance endpoint, set `TUNNEL_CLIENT_RELAY_ENDPOINT` or `TUNNEL_CLIENT_KEY_ENDPOINT`, respectively. Save the public server root CA as `pki/root.pem`. Give the container user read access to the root certificate and write access to `device/` and `logs/`.
+
+Run `docker compose up -d --pull never client`. The container starts with the command and `/app/app.yml` bundled in the image. Check the connection with `docker compose exec -T client /app/xtc status --config /app/app.yml`. [Client setup](../docs/en/setup.md#enroll-and-start-a-client)
 
 ## Start with Docker
 
@@ -44,12 +46,15 @@ docker run -d --restart always --name tunnel-server --network host \
   tunnel-local/server:dev run --config /app/app.yml
 ```
 
+Export `TUNNEL_CLIENT_ENDPOINT`, `TUNNEL_CLIENT_KEY`, and any optional client variables needed for your deployment in the shell running the command below.
+
 ```sh
 docker run -d --restart always --name tunnel-client --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -v "$PWD/app.yml:/app/app.yml:ro" -v "$PWD/pki:/app/pki:ro" \
-  -v "$PWD/secrets:/app/secrets:ro" -v "$PWD/device:/app/device" -v "$PWD/logs:/app/logs" \
-  tunnel-local/client:dev run --config /app/app.yml
+  -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_KEY \
+  -e TUNNEL_CLIENT_RELAY_ENDPOINT -e TUNNEL_CLIENT_KEY_ENDPOINT \
+  -v "$PWD/pki:/app/pki:ro" -v "$PWD/device:/app/device" -v "$PWD/logs:/app/logs" \
+  tunnel-local/client:dev
 ```
 
 ## Start native binaries
@@ -69,5 +74,7 @@ Build both images at the root of the same source checkout and use the correspond
 docker build -f deploy/Dockerfile --target server -t tunnel-local/server:dev .
 docker build -f deploy/Dockerfile --target client -t tunnel-local/client:dev .
 ```
+
+When packaging a prebuilt `client` binary with `deploy/Dockerfile.runtime`, include `deploy/client/app.yml` at that relative path in the build context. Both Dockerfiles package it as `/app/app.yml`.
 
 If you build on another host, transfer matching architecture images with `docker image save` and `docker image load`. For native binaries, build from source and use the native startup commands. [Build instructions](../docs/en/build.md)

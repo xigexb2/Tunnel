@@ -6,7 +6,7 @@
 
 ## Docker Compose 启动
 
-在 Linux 服务端和各客户端分别建部署目录，复制各自的 Compose 和配置文件，将 `image` 改为已构建或已加载的同版本镜像标签。文件通过相对路径挂载，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
+在 Linux 服务端和各客户端分别建部署目录，复制各自的 Compose 文件。服务端同时复制 `app.yml`。将 `image` 改为已构建或已加载的同版本镜像标签。绑定挂载使用相对路径，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
 
 两个角色在 Compose 的服务定义中使用逐行列表设置容器权限。
 
@@ -29,7 +29,9 @@ security_opt:
 
 ### 客户端
 
-在 `app.yml` 填写控制、中继和设备 key 签发地址，将设备 key 保存为 `secrets/device.key`，将服务端公开根 CA 保存为 `pki/root.pem`。确保容器用户可读取配置及凭据，可写入 `device/` 和 `logs/`，再执行 `docker compose up -d --pull never client`。使用 `docker compose exec -T client /app/xtc status --config /app/app.yml` 查看连接状态。 [注册并启动客户端](../docs/zh-cn/setup.md#注册并启动客户端)
+在启动环境中设置 `TUNNEL_CLIENT_ENDPOINT` 和管理台签发的 `TUNNEL_CLIENT_KEY`。使用专用工作中继或独立的证书签发入口时，分别设置 `TUNNEL_CLIENT_RELAY_ENDPOINT` 或 `TUNNEL_CLIENT_KEY_ENDPOINT`。将服务端公开根 CA 保存为 `pki/root.pem`，并确保容器用户可读取根证书、可写入 `device/` 和 `logs/`。
+
+执行 `docker compose up -d --pull never client`。容器以镜像内置的启动命令读取 `/app/app.yml`。使用 `docker compose exec -T client /app/xtc status --config /app/app.yml` 查看连接状态。 [注册并启动客户端](../docs/zh-cn/setup.md#注册并启动客户端)
 
 ## Docker 启动
 
@@ -44,12 +46,15 @@ docker run -d --restart always --name tunnel-server --network host \
   tunnel-local/server:dev run --config /app/app.yml
 ```
 
+在运行下方客户端命令的 shell 中导出 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_KEY` 以及部署需要的可选客户端环境变量。
+
 ```sh
 docker run -d --restart always --name tunnel-client --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -v "$PWD/app.yml:/app/app.yml:ro" -v "$PWD/pki:/app/pki:ro" \
-  -v "$PWD/secrets:/app/secrets:ro" -v "$PWD/device:/app/device" -v "$PWD/logs:/app/logs" \
-  tunnel-local/client:dev run --config /app/app.yml
+  -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_KEY \
+  -e TUNNEL_CLIENT_RELAY_ENDPOINT -e TUNNEL_CLIENT_KEY_ENDPOINT \
+  -v "$PWD/pki:/app/pki:ro" -v "$PWD/device:/app/device" -v "$PWD/logs:/app/logs" \
+  tunnel-local/client:dev
 ```
 
 ## 原生启动
@@ -69,5 +74,7 @@ docker run -d --restart always --name tunnel-client --network host \
 docker build -f deploy/Dockerfile --target server -t tunnel-local/server:dev .
 docker build -f deploy/Dockerfile --target client -t tunnel-local/client:dev .
 ```
+
+使用已编译的 `client` 二进制和 `deploy/Dockerfile.runtime` 打包时，将 `deploy/client/app.yml` 一同放入构建上下文，保留其相对路径。两种构建方式都会将此文件打包到 `/app/app.yml`。
 
 如果在其他主机构建，可用 `docker image save` 和 `docker image load` 传输镜像，并确保目标架构匹配。需要原生程序时，编译后按原生命令启动。 [构建说明](../docs/zh-cn/build.md)

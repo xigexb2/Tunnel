@@ -40,13 +40,13 @@ By default, the management listener bans a client IP for 30 days on its eleventh
 
 ## Client configuration
 
-The client reads `client.yml` in the current directory by default. Use `--config` to select a file. Use `includes` to load separate files. Each relative path resolves from the file that declares it. Declare each key once across all files. [Client template](../../deploy/client.yml)
+The native client reads `client.yml` in the current directory by default. Use `--config` to select a file. The container starts with the bundled `/app/app.yml`. Use `includes` to load separate files. Each relative path resolves from the file that declares it. Declare each key once across all files. [Native client template](../../deploy/client.yml) · [Container deployment](../../deploy/README.en.md#client)
 
 | Key | Purpose |
 | --- | --- |
 | `endpoint` | Device control endpoint, for example `wss://tunnel.example.com:8990`. |
 | `root` | Public root CA certificate file that matches the server. |
-| `identity` | Identity directory for this device. Defaults to `identity/` beside the configuration file. The Compose template explicitly uses `device/`. |
+| `identity` | Identity directory for this device. Defaults to `identity/` beside the configuration file. The bundled container configuration uses `/app/device/`. |
 | `client_key_file` | File containing the client key from the console. Newly issued keys use 64 lowercase hexadecimal characters. |
 | `client_key_endpoint` | Optional certificate issuance endpoint using `wss://`. Defaults to `endpoint`. |
 | `relay_endpoint` / `relay_endpoints` | One or more work relay endpoints for providers. |
@@ -54,7 +54,16 @@ The client reads `client.yml` in the current directory by default. Use `--config
 | `source_ip`, `dns_server` | Optional outbound source IP or DNS server. |
 | `log_level`, `log_dir` | Log level and optional directory for log files. |
 
-Configure mappings and access in the console. The client receives its authorized configuration after connecting.
+The client also accepts these environment variables. Docker Compose uses them to pass connection addresses and credentials.
+
+| Environment variable | Purpose |
+| --- | --- |
+| `TUNNEL_CLIENT_ENDPOINT` | Control address, corresponding to `endpoint`. |
+| `TUNNEL_CLIENT_KEY` | Console-issued client key. Takes precedence over `client_key_file`. |
+| `TUNNEL_CLIENT_RELAY_ENDPOINT` | Optional work relay address, corresponding to `relay_endpoint`. |
+| `TUNNEL_CLIENT_KEY_ENDPOINT` | Optional certificate issuance address, corresponding to `client_key_endpoint`. |
+
+For connection addresses, the client reads explicit CLI flags first, then nonempty environment variables, then the configuration file. Configure mappings and access in the console. The client receives its authorized configuration after connecting.
 
 ## Common commands
 

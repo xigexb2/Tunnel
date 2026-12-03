@@ -29,9 +29,9 @@ server init-pki --offline-root ./offline-root --pki ./pki
 
 ## 注册并启动客户端
 
-1. 在管理台「客户端 → 列表」点击「添加客户端」并填写名称。具有查看权限时，可在客户端详情的「客户端密钥」中显示和复制凭据。按 `client_key_file` 保存密钥。原生模板使用 `secrets/client.key`，Compose 模板使用 `secrets/device.key`。将服务端公开根证书复制到 `pki/root.pem`。
-2. 在客户端设置 `endpoint`、`root` 和 `client_key_file`。首次启动默认通过 WSS 控制地址申请客户端证书。服务端启用独立签发监听时，设置 `client_key_endpoint`。使用专用工作中继时，设置 `relay_endpoint` 或 `relay_endpoints`。
-3. 执行 `client --config ./client.yml run` 或 `docker compose up -d --pull never client`，并在客户端列表确认上线。客户端会在本机生成正式私钥，申请证书，然后连接控制入口。
+1. 在管理台「客户端 → 列表」点击「添加客户端」并填写名称。具有查看权限时，可在客户端详情的「客户端密钥」中显示和复制凭据。将服务端公开根证书复制到 `pki/root.pem`。
+2. 原生部署在 `client.yml` 中设置 `endpoint` 和 `root`，通过 `TUNNEL_CLIENT_KEY` 或 `client_key_file` 提供密钥，再执行 `client --config ./client.yml run`。Compose 部署设置 `TUNNEL_CLIENT_ENDPOINT` 和 `TUNNEL_CLIENT_KEY`，再执行 `docker compose up -d --pull never client`。 [容器部署说明](../../deploy/README.md#客户端) · [配置参考](reference.md#客户端配置)
+3. 首次启动默认通过 WSS 控制地址申请客户端证书。客户端会在本机生成正式私钥，申请证书并连接控制入口。在管理台客户端列表确认上线。
 
 迁移时，在新机器配置同一设备的 key、服务端 CA 和连接地址，使用新的本机身份目录启动。新客户端使用原设备 ID，已有映射继续关联该设备。 [客户端配置模板](../../deploy/client.yml) · [使用示例](examples.md)
 

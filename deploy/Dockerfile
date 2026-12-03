@@ -53,5 +53,6 @@ CMD ["run", "--config", "/app/app.yml"]
 
 FROM runtime AS client
 COPY --from=rust /build/target/container/client /app/xtc
+COPY deploy/client/app.yml /app/app.yml
 ENTRYPOINT ["/app/xtc"]
 CMD ["run", "--config", "/app/app.yml"]

@@ -8,7 +8,7 @@
 
 ## 设备连接失败查什么？
 
-核对 `endpoint` 的域名或 IP 与网关证书是否匹配，确认端口可达，并检查 `root` 指定的公开根 CA 和 `client_key_file` 中的登记密钥。若配置了独立的 `client_key_endpoint`，也要检查其地址和端口。提供端还需检查 `relay_endpoint`。完成首次领证后，可运行 `client --config client.yml verify` 离线检查本机身份和中继配置。客户端运行时用 `client --config client.yml status` 查看控制连接状态。 [配置参考](reference.md)
+核对控制地址的域名或 IP 与网关证书是否匹配，确认端口可达，并检查公开根 CA 和客户端密钥。密钥可以通过 `TUNNEL_CLIENT_KEY` 或原生配置的 `client_key_file` 提供。若配置了独立签发入口，也要检查其地址和端口。提供端还需检查工作中继地址。完成首次领证后，可运行 `client --config client.yml verify` 离线检查本机身份和中继配置。客户端运行时用 `client --config client.yml status` 查看控制连接状态。 [配置参考](reference.md)
 
 ## 设备在线，映射为什么连不上？
 
@@ -16,4 +16,4 @@
 
 ## 重启或升级要保留哪些文件？
 
-当前部署重启或升级时，服务端保留原数据库和与之配套的 `data/`。客户端保留 `identity` 指向的目录、`client_key_file` 指向的密钥和公开根 CA。对于首次公开版 `v0.0.1` 的旧部署，在新数据库和新数据目录中启动当前版本，然后重新登记客户端。 [部署指南](../../deploy/README.md)
+当前部署重启或升级时，服务端保留原数据库和与之配套的 `data/`。客户端保留 `identity` 指向的目录，继续提供原客户端密钥和公开根 CA。对于首次公开版 `v0.0.1` 的旧部署，在新数据库和新数据目录中启动当前版本，然后重新登记客户端。 [部署指南](../../deploy/README.md)
