@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { Checkbox, message } from 'ant-design-vue'
+import { Switch, message } from 'ant-design-vue'
 import { api, ApiError, type Client } from '../api'
 import { credentialApi } from '../accounts/credential-api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
@@ -276,18 +276,22 @@ onUnmounted(() => {
       @close="closeDialog()">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form v-if="dialog?.mode === 'policy'" :model="draft" layout="vertical" @finish="submit">
-        <a-form-item><Checkbox v-model:checked="draft.enabled">启用自动轮换</Checkbox></a-form-item>
+        <a-form-item label="启用自动轮换" html-for="device-rotation-enabled">
+          <Switch id="device-rotation-enabled" v-model:checked="draft.enabled" :disabled="busy" />
+        </a-form-item>
         <a-form-item label="到期前多久开始（秒）" extra="范围 3,600–82,800 秒。关闭后仍会拒绝已过期证书。">
           <a-input-number v-model:value="draft.lead" aria-label="到期前多久开始，单位秒" :min="3600" :max="82800" :precision="0" />
         </a-form-item>
       </a-form>
       <p v-else-if="dialog?.mode === 'start'">客户端将在本机生成新私钥。轮换可能重建控制连接，离线客户端须在操作期限内上线。</p>
       <p v-else-if="dialog?.mode === 'cancel'">将停止该轮换操作，当前证书保持有效。</p>
-      <a-form v-else-if="dialog?.mode === 'revoke'" layout="vertical" @finish="submit">
+      <a-form v-else-if="dialog?.mode === 'revoke'" layout="vertical" @submit="submit">
         <p>将立即断开该客户端的连接，并永久吊销全部证书和客户端 key。</p>
         <a-form-item label="当前登录密码">
-          <a-input-password v-model:value="revokePassword" aria-label="当前登录密码" autocomplete="current-password" :maxlength="256" />
+          <a-input-password v-model:value="revokePassword" aria-label="当前登录密码" autocomplete="current-password"
+            :maxlength="256" :disabled="busy" />
         </a-form-item>
+        <button type="submit" hidden />
       </a-form>
       <p v-else>服务端将确认当前代次和操作期限后开始重试。</p>
       <template #footer="{ requestClose }">

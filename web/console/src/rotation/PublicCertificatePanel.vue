@@ -142,13 +142,14 @@ onUnmounted(() => {
     </template>
 
     <a-modal v-if="canManage" v-model:open="open" title="重载公网业务证书" ok-text="验证并重载" cancel-text="取消"
-      :confirm-loading="submitting" :closable="!submitting" :mask-closable="false"
+      centered :confirm-loading="submitting" :closable="!submitting" :keyboard="!submitting" :mask-closable="false"
       :ok-button-props="{ disabled: !canConfirm }" :cancel-button-props="{ disabled: submitting }"
       @ok="reload" @cancel="clearVerification">
       <p>网关将重新读取部署中指定的证书材料，验证通过后由新连接使用。</p>
       <a-alert v-if="submitError" :message="submitError" type="error" show-icon />
-      <a-form layout="vertical">
-        <RotationVerificationFields v-model:password="password" v-model:code="code" />
+      <a-form v-if="open" layout="vertical" @submit="reload">
+        <RotationVerificationFields v-model:password="password" v-model:code="code" :disabled="submitting" />
+        <button type="submit" hidden />
       </a-form>
     </a-modal>
   </section>

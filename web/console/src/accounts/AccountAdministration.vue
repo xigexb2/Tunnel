@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
-import { message, Radio, TabPane, Tabs } from 'ant-design-vue'
+import { message, Switch, TabPane, Tabs } from 'ant-design-vue'
 import { ApiError, type Account } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
 import { credentialApi } from './credential-api'
+import PasswordConfirmationDialog from './PasswordConfirmationDialog.vue'
 import { delegatedRoleOptions, platformRoleLabels, type DelegatedPlatformRole } from './platform-roles'
 
 const props = defineProps<{ accounts: Account[]; refreshing?: boolean }>()
@@ -27,18 +28,23 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(
   () => [keyword.value, roleFilter.value, loginFilter.value],
 )
 const editing = ref<Account>()
-const form = reactive({ login: 'allowed' as 'allowed' | 'disabled', role: 'operator' as DelegatedPlatformRole, password: '', replacement: '' })
+const form = reactive({ role: 'operator' as DelegatedPlatformRole, replacement: '' })
+type Confirmation = { settings: true } | { settings: false; enabled: boolean }
+const confirmation = ref<Confirmation>()
 const busy = ref(false)
 const error = ref('')
+const confirmationError = ref('')
 const conflict = ref(false)
-const enabled = computed(() => form.login === 'allowed')
-const changed = computed(() => editing.value && (editing.value.role !== form.role
-  || (editing.value.enabled !== false) !== enabled.value || form.replacement.length > 0))
+const changed = computed(() => !!editing.value && (editing.value.role !== form.role || form.replacement.length > 0))
+const canChange = computed(() => state.can('accounts.manage') && !!editing.value && !busy.value && !conflict.value)
+const confirmText = computed(() => confirmation.value?.settings === false
+  ? (confirmation.value.enabled ? '启用账号' : '停用账号')
+  : '保存账号设置')
 
 function open(account: Account) {
   if (!state.can('accounts.manage') || account.role === 'admin' || account.revision === undefined) return
   editing.value = { ...account }
-  Object.assign(form, { role: account.role, login: account.enabled === false ? 'disabled' : 'allowed', password: '', replacement: '' })
+  Object.assign(form, { role: account.role, replacement: '' })
   error.value = ''
   conflict.value = false
 }
@@ -46,40 +52,62 @@ function open(account: Account) {
 function close() {
   if (busy.value) return
   editing.value = undefined
-  form.password = ''
+  confirmation.value = undefined
+  confirmationError.value = ''
   form.replacement = ''
   error.value = ''
 }
 
-async function save() {
+function requestConfirmation(action: Confirmation) {
+  if (!canChange.value || confirmation.value) return
+  if (action.settings ? !changed.value : action.enabled === (editing.value?.enabled !== false)) return
+  confirmationError.value = ''
+  confirmation.value = action
+}
+
+function dismissConfirmation() {
+  if (busy.value) return
+  confirmation.value = undefined
+  confirmationError.value = ''
+}
+
+async function save(password: string) {
   const account = editing.value
-  if (!state.can('accounts.manage') || !account || !changed.value || busy.value || conflict.value) return
-  if (!form.password) {
-    error.value = '请填写当前管理员密码确认操作。'
-    return
+  const action = confirmation.value
+  if (!account || !action || !password || !canChange.value) return
+  const change = action.settings ? {
+    role: account.role === form.role ? undefined : form.role,
+    reset_password: form.replacement || undefined,
+  } : {
+    enabled: action.enabled,
   }
   const patch = {
     expected_revision: account.revision,
-    password: form.password,
-    role: account.role === form.role ? undefined : form.role,
-    enabled: (account.enabled !== false) === enabled.value ? undefined : enabled.value,
-    reset_password: form.replacement || undefined,
+    password,
+    ...change,
   }
-  error.value = ''
+  confirmationError.value = ''
   busy.value = true
   try {
-    await credentialApi('/accounts/' + encodeURIComponent(account.username), 'PATCH', patch)
-    message.success('账号设置已更新')
+    const updated = await credentialApi<Account>('/accounts/' + encodeURIComponent(account.username), 'PATCH', patch)
     busy.value = false
-    close()
+    dismissConfirmation()
+    if (action.settings) {
+      message.success('账号设置已更新')
+      close()
+    } else {
+      editing.value = updated
+      message.success(updated.enabled ? '账号已启用' : '账号已停用')
+    }
     emit('changed')
   } catch (reason) {
-    form.password = ''
     if (reason instanceof ApiError && reason.status === 409) {
+      busy.value = false
+      dismissConfirmation()
       conflict.value = true
       error.value = '账号版本已变化。关闭后重新打开可读取最新设置。'
       emit('changed')
-    } else error.value = reason instanceof Error ? reason.message : '账号设置更新失败'
+    } else confirmationError.value = reason instanceof Error ? reason.message : '账号设置更新失败'
   } finally {
     busy.value = false
   }
@@ -106,7 +134,7 @@ async function save() {
   </business-table>
   <ListPagination :page="page" :page-size="pageSize" :total="total" :disabled="refreshing" @change="setPage" />
   <BusinessDrawer v-if="editing" :title="editing.username" description="账号管理" :busy="busy"
-    :dirty="Boolean(changed || form.password)" @close="close">
+    :dirty="changed" @close="close">
     <template #summary>
       <a-descriptions :column="1" size="small">
         <a-descriptions-item label="当前角色">{{ roleLabel(editing.role) }}</a-descriptions-item>
@@ -114,34 +142,39 @@ async function save() {
       </a-descriptions>
     </template>
     <a-alert v-if="error" :message="error" type="error" show-icon />
-    <a-form layout="vertical" @finish="save">
+    <a-form :model="form" layout="vertical" @finish="requestConfirmation({ settings: true })">
       <Tabs>
         <TabPane key="access" tab="角色与接入">
           <a-form-item label="角色" html-for="account-editor-role">
-            <a-select id="account-editor-role" v-model:value="form.role" :options="delegatedRoleOptions" :disabled="busy" />
+            <a-select id="account-editor-role" v-model:value="form.role" :options="delegatedRoleOptions" :disabled="!canChange" />
           </a-form-item>
-          <a-form-item label="登录状态" html-for="account-login-allowed">
-            <Radio.Group v-model:value="form.login" name="account-editor-login" :disabled="busy">
-              <Radio id="account-login-allowed" value="allowed">允许登录</Radio>
-              <Radio id="account-login-disabled" value="disabled">停用账号</Radio>
-            </Radio.Group>
+          <a-form-item label="允许登录" html-for="account-login-switch">
+            <Switch id="account-login-switch" aria-label="允许登录" :checked="editing.enabled !== false"
+              :disabled="!canChange" :loading="busy && confirmation?.settings === false"
+              @change="value => requestConfirmation({ settings: false, enabled: value === true })" />
           </a-form-item>
         </TabPane>
         <TabPane key="password" tab="重置密码">
           <a-form-item label="新临时密码" html-for="account-editor-replacement" extra="账号下次登录须修改临时密码。">
-            <a-input-password id="account-editor-replacement" v-model:value="form.replacement" autocomplete="new-password" :disabled="busy" />
+            <a-input-password id="account-editor-replacement" v-model:value="form.replacement" autocomplete="new-password" :disabled="!canChange" />
           </a-form-item>
         </TabPane>
       </Tabs>
-      <a-form-item label="当前管理员密码" html-for="account-editor-password" required extra="保存后，此账号现有登录会话将失效。">
-        <a-input-password id="account-editor-password" v-model:value="form.password" autocomplete="current-password" :disabled="busy" />
-      </a-form-item>
+      <button type="submit" hidden />
     </a-form>
     <template #footer="{ requestClose }">
       <a-space wrap>
         <a-button :disabled="busy" @click="requestClose">取消</a-button>
-        <a-button type="primary" :loading="busy" :disabled="!changed || conflict" @click="save">保存账号设置</a-button>
+        <a-button type="primary" :loading="busy && confirmation?.settings === true" :disabled="!canChange || !changed"
+          @click="requestConfirmation({ settings: true })">保存账号设置</a-button>
       </a-space>
     </template>
   </BusinessDrawer>
+  <PasswordConfirmationDialog v-if="editing && confirmation" :title="`确认${confirmText}`" :confirm-text="confirmText"
+    password-label="当前管理员密码" :busy="busy" :error="confirmationError"
+    :danger="confirmation.settings === false && !confirmation.enabled" @confirm="save" @cancel="dismissConfirmation">
+    <p v-if="confirmation.settings">保存「{{ editing.username }}」的设置后，该账号的现有登录会话将失效。</p>
+    <p v-else-if="confirmation.enabled">启用后，「{{ editing.username }}」可以重新登录。</p>
+    <p v-else>停用后，「{{ editing.username }}」将无法登录，现有登录会话将失效。</p>
+  </PasswordConfirmationDialog>
 </template>

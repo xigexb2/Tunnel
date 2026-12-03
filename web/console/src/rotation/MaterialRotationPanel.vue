@@ -305,18 +305,18 @@ onUnmounted(() => {
       </a-descriptions>
     </BusinessDrawer>
     <a-modal :open="canManage && Boolean(selected)" :title="selected ? (selected.existing?.action === 'cancel' ? '取消' : selected.existing?.action === 'retry' ? '重试' : '') + label(selected.resource, selected.action) : ''" ok-text="确认"
-      :confirm-loading="busy" :mask-closable="false" :closable="!busy" :keyboard="!busy"
+      centered :confirm-loading="busy" :mask-closable="false" :closable="!busy" :keyboard="!busy"
       :ok-button-props="{ disabled: !password || !validVerificationCode(verificationCode)
         || Boolean(error || selectedBlocker) || (Boolean(confirmation) && !confirmed) }"
       :cancel-button-props="{ disabled: busy }" @ok="submit" @cancel="close">
       <a-alert v-if="actionError" type="error" :message="actionError" show-icon />
       <a-alert v-if="selected && selectedBlocker" :message="selectedBlocker" type="warning" show-icon />
-      <a-form name="material-rotation" layout="vertical" @finish="submit">
+      <a-form v-if="selected" name="material-rotation" layout="vertical" @submit="submit">
         <p v-if="selected && selected.existing?.action !== 'cancel'">预期轮换代次 <code>{{ selected.generation }}</code></p>
         <a-form-item v-if="confirmation">
-          <Checkbox v-model:checked="confirmed">{{ confirmation }}</Checkbox>
+          <Checkbox v-model:checked="confirmed" :disabled="busy">{{ confirmation }}</Checkbox>
         </a-form-item>
-        <RotationVerificationFields v-model:password="password" v-model:code="verificationCode" />
+        <RotationVerificationFields v-model:password="password" v-model:code="verificationCode" :disabled="busy" />
         <button type="submit" hidden />
       </a-form>
     </a-modal>

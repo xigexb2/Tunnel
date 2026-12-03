@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { Checkbox, message } from 'ant-design-vue'
+import { Switch, message } from 'ant-design-vue'
 import { api, ApiError } from '../api'
 import { credentialApi } from '../accounts/credential-api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
@@ -17,7 +17,7 @@ import RotationVerificationFields from './RotationVerificationFields.vue'
 const props = defineProps<{ canManage: boolean }>()
 
 type Change = 'renew' | 'rekey'
-type Dialog = { mode: 'policy' } | { mode: 'start'; action: Change; generation: string; key: string }
+type Dialog = { mode: 'policy'; confirming: boolean } | { mode: 'start'; action: Change; generation: string; key: string }
   | { mode: 'operation'; action: RotationAction; id: string; key: string }
 const panel = ref<GatewayRotation>()
 const operationSearch = ref('')
@@ -56,12 +56,19 @@ const policyBlocker = computed(() => rotationBlocker(capabilities.value, 'gatewa
 const leafBlocker = computed(() => rotationBlocker(capabilities.value, 'gateway_leaf'))
 const selectedBlocker = computed(() => selected.value?.mode === 'policy' ? policyBlocker.value : leafBlocker.value)
 const lastSuccess = computed(() => lastSuccessfulRotation(panel.value?.operations ?? []))
+const editingPolicy = computed(() => selected.value?.mode === 'policy' && !selected.value.confirming)
+const policyInterval = computed(() => {
+  const interval = draft.interval
+  return interval != null && Number.isInteger(interval) && interval >= 3600 && interval <= 43200 ? interval : undefined
+})
+const confirmDisabled = computed(() => Boolean(busy.value || error.value || selectedBlocker.value
+  || (editingPolicy.value ? policyInterval.value == null : !password.value || !validVerificationCode(verificationCode.value))))
 const title = computed(() => {
-  if (selected.value?.mode === 'policy') return '修改网关自动轮换策略'
+  if (selected.value?.mode === 'policy') return editingPolicy.value ? '修改网关自动轮换策略' : '确认保存网关自动轮换策略'
   if (selected.value?.mode === 'start') return actionName(selected.value.action) + '？'
   return selected.value?.action === 'retry' ? '重试网关轮换？' : '取消网关轮换？'
 })
-const submitLabel = computed(() => selected.value?.mode === 'policy' ? '保存策略'
+const submitLabel = computed(() => selected.value?.mode === 'policy' ? (editingPolicy.value ? '继续' : '验证并保存')
   : selected.value?.mode === 'operation' && selected.value.action === 'cancel' ? '取消轮换' : '提交轮换')
 let timer: ReturnType<typeof setInterval> | undefined
 let activeRequest: AbortController | undefined
@@ -100,7 +107,7 @@ function open(action: Change | 'policy') {
   if (action === 'policy') {
     if (policyBlocker.value) return
     Object.assign(draft, { enabled: state.policy.enabled, interval: state.policy.interval_secs, version: state.policy.version })
-    selected.value = { mode: 'policy' }
+    selected.value = { mode: 'policy', confirming: false }
   } else {
     if (leafBlocker.value || progress.value) return
     selected.value = { mode: 'start', action, generation: state.active.generation, key: newRequestId() }
@@ -120,10 +127,22 @@ function close() {
   selected.value = undefined
 }
 
+function editPolicy() {
+  if (busy.value || selected.value?.mode !== 'policy') return
+  password.value = ''
+  verificationCode.value = ''
+  formError.value = ''
+  selected.value.confirming = false
+}
+
 async function submit() {
   const dialog = selected.value
-  if (!props.canManage || !dialog || busy.value || error.value || selectedBlocker.value
-    || !password.value || !validVerificationCode(verificationCode.value)) return
+  if (!props.canManage || !dialog || confirmDisabled.value) return
+  const interval = policyInterval.value
+  if (dialog.mode === 'policy' && !dialog.confirming) {
+    dialog.confirming = true
+    return
+  }
   const verification = { password: password.value, verification_code: verificationCode.value }
   password.value = ''
   verificationCode.value = ''
@@ -134,10 +153,7 @@ async function submit() {
   formError.value = ''
   try {
     if (dialog.mode === 'policy') {
-      const interval = draft.interval
-      if (interval == null || !Number.isInteger(interval) || interval < 3600 || interval > 43200) {
-        throw new Error('请填写 3,600 至 43,200 秒的整数')
-      }
+      if (interval == null) throw new Error('请填写 3,600 至 43,200 秒的整数')
       await credentialApi('/rotation-policies/gateway_leaf', 'PATCH', {
         enabled: draft.enabled, interval_seconds: interval, expected_version: draft.version, ...verification,
       })
@@ -252,8 +268,8 @@ onUnmounted(() => {
       <ListPagination :page="capabilityPage.page.value" :page-size="capabilityPage.pageSize.value"
         :total="capabilityPage.total.value" @change="capabilityPage.setPage" />
     </section>
-    <a-modal :open="canManage && Boolean(selected)" :title="title" :ok-text="submitLabel" :confirm-loading="busy"
-      :ok-button-props="{ disabled: !password || !validVerificationCode(verificationCode) || Boolean(error || selectedBlocker),
+    <a-modal :open="canManage && Boolean(selected)" :title="title" :ok-text="submitLabel" centered :confirm-loading="busy"
+      :ok-button-props="{ disabled: confirmDisabled,
         danger: selected?.mode === 'operation' && selected.action === 'cancel' }"
       :cancel-button-props="{ disabled: busy }" :closable="!busy" :keyboard="!busy" :mask-closable="false" @ok="submit" @cancel="close">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
@@ -263,13 +279,21 @@ onUnmounted(() => {
         <p>切换后，新握手会使用新证书。现有连接遵循原证书有效期。</p>
       </template>
       <a-form :model="draft" name="gateway-rotation-confirm" layout="vertical" @finish="submit">
-        <template v-if="selected?.mode === 'policy'">
-          <a-form-item><Checkbox v-model:checked="draft.enabled">启用自动轮换</Checkbox></a-form-item>
+        <template v-if="editingPolicy">
+          <a-form-item label="启用自动轮换" html-for="gateway-rotation-enabled">
+            <Switch id="gateway-rotation-enabled" v-model:checked="draft.enabled" />
+          </a-form-item>
           <a-form-item label="轮换周期（秒）" extra="范围 3,600–43,200 秒。">
             <a-input-number v-model:value="draft.interval" aria-label="轮换周期，单位秒" :min="3600" :max="43200" :precision="0" />
           </a-form-item>
         </template>
-        <RotationVerificationFields v-model:password="password" v-model:code="verificationCode" />
+        <template v-else-if="selected">
+          <template v-if="selected.mode === 'policy'">
+            <p>自动轮换将{{ draft.enabled ? '启用' : '关闭' }}，轮换周期为 {{ draft.interval?.toLocaleString('zh-CN') }} 秒。</p>
+            <a-button type="link" :disabled="busy" @click="editPolicy">返回修改</a-button>
+          </template>
+          <RotationVerificationFields v-model:password="password" v-model:code="verificationCode" :disabled="busy" />
+        </template>
         <button type="submit" hidden />
       </a-form>
     </a-modal>
