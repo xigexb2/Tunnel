@@ -7,6 +7,7 @@ use std::{
     path::PathBuf,
 };
 use tunnel_session as state;
+use zeroize::Zeroizing;
 
 mod bootstrap;
 pub(crate) use bootstrap::verify_recovery_material;
@@ -117,9 +118,6 @@ pub(crate) struct RunArgs {
     /// 经受信 HTTPS 入口访问管理台时，为会话设置 Secure 属性
     #[arg(long, env = "TUNNEL_ADMIN_SECURE_COOKIE")]
     admin_secure_cookie: bool,
-    /// 管理接口信任的 HTTP 反向代理 IP 或 CIDR，可重复指定
-    #[arg(long, env = "TUNNEL_ADMIN_TRUSTED_PROXIES", value_delimiter = ',')]
-    admin_trusted_proxies: Vec<String>,
     /// 用于保护网关与凭据轮换的管理员验证配置
     #[arg(long, env = "TUNNEL_ROTATION_AUTH_FILE")]
     rotation_auth_file: Option<PathBuf>,
@@ -143,4 +141,15 @@ pub(crate) struct RunArgs {
     flow_batch_devices: u16,
     #[arg(long, default_value = "web/console/dist")]
     web: PathBuf,
+}
+
+impl RunArgs {
+    pub(crate) fn select_admin_password(
+        &mut self,
+        configured: Option<Zeroizing<String>>,
+        prefer_file: bool,
+    ) {
+        self.bootstrap
+            .select_admin_password(configured, prefer_file);
+    }
 }

@@ -2,7 +2,7 @@
 
 use crate::secret_storage;
 use anyhow::{Context, Result, ensure};
-use clap::Args;
+use clap::{Args, builder::TypedValueParser};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -11,10 +11,12 @@ use std::{
 use tunnel_pki::{self as pki, RootCaFiles};
 use tunnel_storage::{Database, DeviceKeyCipher, notifications::NotificationCipher};
 use tunnel_transport::{TransportToken, TransportTokenGate};
+use zeroize::Zeroizing;
 
 mod directory;
 mod password;
 use directory::{ManagedDirectory, Publisher};
+use password::InitialPassword;
 
 const EXTERNAL_INSTALLATION: &str = "external";
 const ROOT_CA_DIRECTORY: &str = "cert";
@@ -73,6 +75,15 @@ pub(super) struct BootstrapArgs {
     /// 可热更新的外部隧道入口口令环文件
     #[arg(long, requires = "pki", value_name = "FILE")]
     transport_token_ring_file: Option<PathBuf>,
+    /// 首次部署的管理员密码，已有管理员时忽略
+    #[arg(
+        long,
+        env = "TUNNEL_INIT_ADMIN_PASSWORD",
+        hide_env_values = true,
+        value_name = "PASSWORD",
+        value_parser = clap::builder::OsStringValueParser::new().map(InitialPassword::from_cli)
+    )]
+    admin_password: Option<InitialPassword>,
     /// 首次启动的管理员密码文件，已有管理员时忽略
     #[arg(long, env = "TUNNEL_ADMIN_PASSWORD_FILE", value_name = "FILE")]
     admin_password_file: Option<PathBuf>,
@@ -93,6 +104,18 @@ pub(super) struct DeploymentSecurity {
 }
 
 impl BootstrapArgs {
+    pub(super) fn select_admin_password(
+        &mut self,
+        configured: Option<Zeroizing<String>>,
+        prefer_file: bool,
+    ) {
+        if prefer_file {
+            self.admin_password = None;
+        } else if let Some(value) = configured {
+            self.admin_password = Some(InitialPassword::from_config(value));
+        }
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         if self.pki.is_some() {
             ensure!(
@@ -119,10 +142,12 @@ impl BootstrapArgs {
             )
             .await?,
         );
+        let admin_password = self.admin_password;
         let initial_hash = if database.needs_admin_password().await? {
+            let direct = admin_password.clone();
             Some(
                 tokio::task::spawn_blocking(move || {
-                    password::initial_hash(self.admin_password_file)
+                    password::initial_hash(direct, self.admin_password_file)
                 })
                 .await??,
             )
@@ -218,6 +243,9 @@ impl BootstrapArgs {
         database
             .bootstrap_admin(initial_hash.as_ref().map(|hash| hash.as_str()))
             .await?;
+        if let Some(password) = admin_password {
+            password.clear();
+        }
         Ok(security)
     }
 }

@@ -4513,7 +4513,6 @@ dependencies = [
  "croner",
  "data-encoding",
  "futures-util",
- "ipnet",
  "png",
  "rand_core 0.6.4",
  "ring",

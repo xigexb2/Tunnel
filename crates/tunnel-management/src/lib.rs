@@ -30,7 +30,7 @@ mod bandwidth;
 mod client_ip;
 mod client_registry;
 mod credential_input;
-pub use client_ip::{ClientIp, TrustedAdminProxies};
+pub use client_ip::ClientIp;
 mod device_extensions;
 mod device_rotation;
 mod events;

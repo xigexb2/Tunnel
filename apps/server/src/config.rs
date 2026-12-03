@@ -1,6 +1,6 @@
 //! 以启动命令的参数定义校验服务端配置，保持配置、环境和命令行一致。
 
-use super::Cli;
+use super::{Cli, Command};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Arg, ArgAction, CommandFactory, FromArgMatches, error::ErrorKind, parser::ValueSource};
 use serde::Deserialize;
@@ -11,6 +11,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
+use zeroize::Zeroizing;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -60,6 +61,10 @@ pub(super) fn parse() -> Result<Cli> {
         ensure!(path.is_none(), "--config 用于 server run");
         return Ok(Cli::from_arg_matches(&command.get_matches_from(arguments))?);
     };
+    let direct_password = run.value_source("admin_password");
+    let password_file = run.value_source("admin_password_file");
+    let explicit_password = direct_password.is_some() || password_file.is_some();
+    let mut configured_password = None;
     if let Some(run_path) = run.get_one::<PathBuf>("config") {
         if run.value_source("config") == Some(ValueSource::CommandLine) {
             ensure!(path.is_none(), "只能指定一份服务端启动配置");
@@ -74,6 +79,24 @@ pub(super) fn parse() -> Result<Cli> {
         let parent = path.parent().context("配置缺少父目录")?;
         let spec = command.find_subcommand("run").context("缺少服务启动定义")?;
         for (key, value) in settings {
+            // 配置中的密码直接交给初始化流程，避免复制到合成命令行。
+            if key == "admin_password" {
+                match value {
+                    Value::Text(value) => {
+                        let value = Zeroizing::new(value);
+                        if !explicit_password {
+                            configured_password = Some(value);
+                        }
+                    }
+                    _ if !explicit_password => bail!("服务端启动配置键 admin_password 需要字符串"),
+                    _ => {}
+                }
+                continue;
+            }
+            if key == "admin_password_file" && (explicit_password || configured_password.is_some())
+            {
+                continue;
+            }
             let option = spec
                 .get_arguments()
                 .chain(
@@ -98,7 +121,11 @@ pub(super) fn parse() -> Result<Cli> {
             }
         }
     }
-    Ok(Cli::from_arg_matches(&command.get_matches_from(arguments))?)
+    let mut cli = Cli::from_arg_matches(&command.get_matches_from(arguments))?;
+    if let Command::Run(run) = &mut cli.command {
+        run.select_admin_password(configured_password, password_file > direct_password);
+    }
+    Ok(cli)
 }
 
 fn append(arguments: &mut Vec<OsString>, option: &Arg, value: Value, parent: &Path) -> Result<()> {

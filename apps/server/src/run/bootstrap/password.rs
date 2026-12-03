@@ -1,14 +1,59 @@
 //! 初始管理员密码有界读取，且仅用于生成入库哈希
 
-use anyhow::{Context, Result, anyhow, ensure};
-use std::{env, fs::File, io::Read, path::PathBuf};
-use zeroize::Zeroizing;
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    ffi::OsString,
+    fs::File,
+    io::Read,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+};
+use zeroize::{Zeroize, Zeroizing};
 
 const PASSWORD_BYTES: u64 = 256;
 
-pub(super) fn initial_hash(path: Option<PathBuf>) -> Result<Zeroizing<String>> {
-    let hash = match path {
-        Some(path) => {
+#[derive(Clone)]
+pub(super) enum InitialPassword {
+    Utf8(Arc<Mutex<Zeroizing<String>>>),
+    InvalidEncoding,
+}
+
+impl InitialPassword {
+    pub(super) fn from_cli(value: OsString) -> Self {
+        match value.into_string() {
+            Ok(value) => Self::from_config(Zeroizing::new(value)),
+            Err(_) => Self::InvalidEncoding,
+        }
+    }
+
+    pub(super) fn from_config(value: Zeroizing<String>) -> Self {
+        Self::Utf8(Arc::new(Mutex::new(value)))
+    }
+
+    /// 初始化成功后清理监督进程各代共用的初始口令。
+    pub(super) fn clear(&self) {
+        if let Self::Utf8(value) = self {
+            value
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .zeroize();
+        }
+    }
+}
+
+pub(super) fn initial_hash(
+    direct: Option<InitialPassword>,
+    path: Option<PathBuf>,
+) -> Result<Zeroizing<String>> {
+    let hash = match (direct, path) {
+        (Some(InitialPassword::Utf8(password)), _) => {
+            let value = password
+                .lock()
+                .map_err(|_| anyhow::anyhow!("初始管理员密码状态不可用"))?;
+            tunnel_management::hash(&value)?
+        }
+        (Some(InitialPassword::InvalidEncoding), _) => bail!("初始管理员密码必须使用 UTF-8"),
+        (None, Some(path)) => {
             ensure!(
                 path.metadata().context("检查初始管理员密码文件")?.is_file(),
                 "初始管理员密码必须使用普通文件"
@@ -25,17 +70,7 @@ pub(super) fn initial_hash(path: Option<PathBuf>) -> Result<Zeroizing<String>> {
                 .unwrap_or(&value);
             tunnel_management::hash(password)?
         }
-        None => {
-            let password = Zeroizing::new(env::var("TUNNEL_INIT_ADMIN_PASSWORD").map_err(
-                |error| match error {
-                    env::VarError::NotPresent => {
-                        anyhow!("首次启动需要 --admin-password-file 或 TUNNEL_INIT_ADMIN_PASSWORD")
-                    }
-                    env::VarError::NotUnicode(_) => anyhow!("初始管理员密码必须使用 UTF-8"),
-                },
-            )?);
-            tunnel_management::hash(&password)?
-        }
+        (None, None) => bail!("首次启动需要设置初始管理员密码或密码文件"),
     };
     Ok(Zeroizing::new(hash))
 }

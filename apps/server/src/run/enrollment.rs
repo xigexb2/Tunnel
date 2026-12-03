@@ -4,14 +4,16 @@ use super::ingress::DirectAdminTls;
 use axum::{
     Json, Router,
     extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Request, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
 };
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+};
 use tokio::time::timeout;
 use tunnel_gateway::DeviceEnrollment;
-use tunnel_management::TrustedAdminProxies;
 use tunnel_protocol::device_key::{self, Response as ResultBody};
 use tunnel_transport::TransportTokenGate;
 
@@ -19,21 +21,15 @@ use tunnel_transport::TransportTokenGate;
 struct Endpoint {
     state: Arc<tunnel_session::State>,
     enrollment: DeviceEnrollment,
-    proxies: TrustedAdminProxies,
 }
 
-pub(super) fn router(
-    state: Arc<tunnel_session::State>,
-    token: TransportTokenGate,
-    proxies: TrustedAdminProxies,
-) -> Router {
+pub(super) fn router(state: Arc<tunnel_session::State>, token: TransportTokenGate) -> Router {
     Router::new()
         .route(device_key::PATH, post(enroll))
         .layer(DefaultBodyLimit::max(DeviceEnrollment::MAX_REQUEST_BYTES))
         .with_state(Endpoint {
             state,
             enrollment: DeviceEnrollment::new(token),
-            proxies,
         })
 }
 
@@ -43,9 +39,7 @@ async fn enroll(
     request: Request,
 ) -> Response {
     if request.extensions().get::<DirectAdminTls>().is_none()
-        && !endpoint
-            .proxies
-            .is_trusted_https(peer.ip(), request.headers())
+        && !private_https_hop(peer.ip(), request.headers())
     {
         return respond(StatusCode::FORBIDDEN, ResultBody::Rejected);
     }
@@ -67,6 +61,15 @@ async fn enroll(
     };
     let response = endpoint.enrollment.respond(&endpoint.state, body).await;
     respond(StatusCode::OK, response)
+}
+
+fn private_https_hop(peer: IpAddr, headers: &HeaderMap) -> bool {
+    let private = match peer.to_canonical() {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+    };
+    let mut protocols = headers.get_all("x-forwarded-proto").iter();
+    private && protocols.next().is_some_and(|value| value == "https") && protocols.next().is_none()
 }
 
 fn respond(status: StatusCode, body: ResultBody) -> Response {

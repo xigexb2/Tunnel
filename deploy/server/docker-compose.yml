@@ -12,7 +12,6 @@ services:
       TUNNEL_HOST: "${TUNNEL_HOST:?请设置客户端使用的网关域名或地址}"
       TUNNEL_DATABASE: "${TUNNEL_DATABASE:-mysql}"
       TUNNEL_DATABASE_URL:
-      TUNNEL_ADMIN_TRUSTED_PROXIES:
       TUNNEL_P2P_ADVERTISE:
       # 管理员初始化后可去掉初始密码设置，保留根证书和私钥供 Tunnel CA 轮换
       TUNNEL_INIT_ADMIN_PASSWORD:

@@ -60,7 +60,6 @@ pub(super) async fn run(
         native_max_ports_per_provider,
         admin: admin_addr,
         admin_secure_cookie,
-        admin_trusted_proxies,
         rotation_auth_file,
         acme_lego,
         acme_staging,
@@ -69,8 +68,6 @@ pub(super) async fn run(
         flow_batch_devices,
         web,
     } = args;
-    let admin_trusted_proxies =
-        admin::TrustedAdminProxies::new(admin_trusted_proxies).context("管理面可信代理配置无效")?;
     let relay_transport = relay_tuning.transport();
     relay_transport.validate()?;
     let public_trusted_proxies = gateway::TrustedProxyPeers::new(public_trusted_proxy_ip)?;
@@ -246,11 +243,7 @@ pub(super) async fn run(
         .layer(axum::Extension(public_endpoints.clone()))
         .layer(axum::Extension(token.status()))
         .layer(axum::Extension(material_rotation.clone()))
-        .merge(super::enrollment::router(
-            state.clone(),
-            token.clone(),
-            admin_trusted_proxies.clone(),
-        ));
+        .merge(super::enrollment::router(state.clone(), token.clone()));
     let management_router = match &journal {
         Some(journal) => management_router.layer(axum::Extension(journal.clone())),
         None => management_router,
@@ -267,8 +260,7 @@ pub(super) async fn run(
     let role_permissions = admin::RolePermissions::open(&data)
         .await
         .context("加载管理台角色授权")?;
-    let management_router = admin_trusted_proxies
-        .attach(management_router)
+    let management_router = admin::ClientIp::attach(management_router)
         .layer(axum::Extension(login_ip_bans))
         .layer(axum::Extension(security_policy))
         .layer(axum::Extension(role_permissions));

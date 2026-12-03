@@ -15,7 +15,6 @@ chrono-tz = "0.10"
 croner = "5.0.1"
 data-encoding = "2.11.1"
 futures-util.workspace = true
-ipnet = "2"
 png = "0.18"
 rand_core.workspace = true
 ring = "0.17"
