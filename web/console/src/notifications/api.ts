@@ -43,6 +43,8 @@ export type RuleMessagePreview = { kind: 'notification' | 'email'; title: string
 export const channelLabels: Record<ChannelKind, string> = {
   dingtalk: '钉钉', wecom: '企业微信', feishu: '飞书', webhook: 'Webhook', email: 'SMTP 邮件',
 }
+export const notificationChannelLabel = (kind: string) => Object.hasOwn(channelLabels, kind)
+  ? channelLabels[kind as ChannelKind] : '未识别的渠道类型'
 export const eventLabels: Record<EventKind | 'channel_test', string> = {
   public_domain_certificate_expiry: '业务域名证书即将到期',
   device_offline: '设备离线', certificate_expiry: '设备证书到期', job_failed: '定时任务失败',
@@ -66,9 +68,14 @@ export const phaseLabels: Record<string, string> = {
 export const deliverySources: Partial<Record<Delivery['source'], string>> = {
   fault: '故障', recovery: '恢复', manual: '手动重发',
 }
+export const notificationEventLabel = (event: string) => Object.hasOwn(eventLabels, event)
+  ? eventLabels[event as keyof typeof eventLabels] : '未识别的通知事件'
+export const notificationPhaseLabel = (phase: string) => Object.hasOwn(phaseLabels, phase)
+  ? phaseLabels[phase] : '未识别的状态'
 export function deliveryEventLabel(delivery: Delivery) {
-  const event = eventLabels[delivery.event_type] ?? delivery.event_type
-  const source = deliverySources[delivery.source]
+  const event = notificationEventLabel(delivery.event_type)
+  if (delivery.source === 'test') return event
+  const source = Object.hasOwn(deliverySources, delivery.source) ? deliverySources[delivery.source] : '未识别的来源'
   return source ? `${event} · ${source}` : event
 }
 export const when = (seconds: number) => seconds > 0 ? new Date(seconds * 1000).toLocaleString('zh-CN') : '—'

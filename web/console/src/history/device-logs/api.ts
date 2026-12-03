@@ -1,4 +1,4 @@
-import { ApiError, api, projectRequest } from '../../api'
+import { api, projectRequest, readApiError } from '../../api'
 
 export type LogCursor = string | number
 export type DeviceLog = {
@@ -6,7 +6,7 @@ export type DeviceLog = {
   happened_at: number
   occurred_at: number
   event: string
-  level: 'info' | 'warn' | 'error'
+  level: string
   dropped: number
 }
 
@@ -49,10 +49,7 @@ export async function downloadDeviceLogs(device: string, signal: AbortSignal) {
     headers: project.headers,
     signal: request,
   })
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null) as { error?: string } | null
-    throw new ApiError(response.status, payload?.error ?? '设备日志下载失败')
-  }
+  if (!response.ok) throw await readApiError(response, '设备日志下载失败')
   const data = await response.blob()
   request.throwIfAborted()
   const url = URL.createObjectURL(data)

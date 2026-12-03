@@ -8,7 +8,7 @@ const emit = defineEmits<{ close: [] }>()
 </script>
 
 <template>
-  <BusinessDrawer title="客户端 key" :description="client.label" :width="560" @close="emit('close')">
+  <BusinessDrawer title="客户端密钥" :description="client.label" :width="560" @close="emit('close')">
     <template #summary>
       <span class="client-id">客户端 ID <code>{{ client.id }}</code></span>
     </template>

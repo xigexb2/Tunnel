@@ -47,7 +47,7 @@
 | `endpoint` | 设备控制入口，例如 `wss://tunnel.example.com:8990`。 |
 | `root` | 与服务端匹配的公开根 CA 证书文件。 |
 | `identity` | 本设备身份目录。默认使用配置文件同级的 `identity/`，Compose 模板显式使用 `device/`。 |
-| `client_key_file` | 保存管理台生成的客户端 key。新签发的 key 为 64 个小写十六进制字符。 |
+| `client_key_file` | 保存管理台生成的客户端密钥。新签发的密钥 为 64 个小写十六进制字符。 |
 | `client_key_endpoint` | 可选的客户端证书签发地址，使用 `wss://`，默认复用 `endpoint`。 |
 | `relay_endpoint` / `relay_endpoints` | 提供端使用的一个或多个工作中继入口。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |

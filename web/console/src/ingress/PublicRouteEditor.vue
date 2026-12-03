@@ -248,7 +248,7 @@ function save() {
       <a-form-item v-if="draft.kind === 'tcpmux'">
         <Checkbox v-model:checked="draft.passthrough">向目标转发 CONNECT 握手</Checkbox>
       </a-form-item>
-      <a-form-item label="PROXY protocol" html-for="public-proxy-protocol"
+      <a-form-item label="PROXY 协议" html-for="public-proxy-protocol"
         extra="启用后，提供端会在业务数据前写入接入地址。请确认提供端和目标服务支持所选版本。">
         <a-select id="public-proxy-protocol" v-model:value="draft.proxyProtocol" :options="proxyOptions" />
       </a-form-item>

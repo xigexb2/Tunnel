@@ -16,13 +16,17 @@ const selected = ref<MappingRevision>()
 const loading = ref(false)
 const submitting = ref(false)
 const error = ref('')
-const labels: Record<string, string> = { create: '创建', update: '编辑', rollback: '回滚', enable: '启用', disable: '停用', delete: '删除' }
+const labels: Record<string, string> = {
+  create: '创建', update: '编辑', rollback: '回滚', enable: '启用', disable: '停用', delete: '删除',
+  batch_create: '清单批量创建', batch_update: '清单批量更新',
+}
+const versionAction = (action: string) => Object.hasOwn(labels, action) ? labels[action] : '未知来源'
 const keyword = ref('')
 const action = ref<string>()
 const actions = Object.entries(labels).map(([value, label]) => ({ value, label }))
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => (versions.value?.items ?? []).filter(row =>
   (!action.value || row.action === action.value) && matchesKeyword(keyword.value, String(row.revision),
-    labels[row.action], row.operation_id, row.mapping.label, row.mapping.path, row.mapping.target, row.mapping.kind)),
+    versionAction(row.action), row.operation_id, row.mapping.label, row.mapping.path, row.mapping.target, row.mapping.kind)),
   () => [keyword.value, action.value])
 const canRollback = computed(() => props.canConfigure && props.mapping.enabled && !loading.value && !submitting.value
   && props.mapping.config_state !== 'pending' && props.mapping.config_state !== 'committed')
@@ -90,7 +94,7 @@ function dateLabel(seconds: number) {
       <vxe-column title="版本" width="120"><template #default="{ row }">
         {{ row.revision }} <a-tag v-if="row.revision === versions?.applied_revision" color="green">生效中</a-tag>
       </template></vxe-column>
-      <vxe-column title="来源" width="88"><template #default="{ row }">{{ labels[row.action] ?? row.action }}</template></vxe-column>
+      <vxe-column title="来源" width="120"><template #default="{ row }">{{ versionAction(row.action) }}</template></vxe-column>
       <vxe-column title="内网目标" min-width="155" class-name="wrap-table-cell"><template #default="{ row }">{{ row.mapping.target }}</template></vxe-column>
       <vxe-column title="保存时间" min-width="155"><template #default="{ row }">{{ dateLabel(row.saved_at) }}</template></vxe-column>
       <vxe-column title="操作" width="96"><template #default="{ row }">

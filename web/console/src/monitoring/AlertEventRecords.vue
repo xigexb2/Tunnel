@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
-import { eventLabels, phaseLabels, severityOptions, when } from '../notifications/api'
+import { eventLabels, phaseLabels, severityOptions, when, type EventKind } from '../notifications/api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import { useCompactContent } from '../layout/useCompactContent'
 import ListPagination from '../lists/ListPagination.vue'
@@ -39,15 +39,20 @@ function duration(seconds: number | null) {
 }
 
 function severityLabel(value: AlertEventSeverity) {
-  return severityOptions.find(option => option.value === value)?.label ?? value
+  return severityOptions.find(option => option.value === value)?.label ?? '未知级别'
 }
 
 function statusLabel(value: AlertEventStatus) {
-  return statuses.find(option => option.value === value)?.label ?? phaseLabels[value] ?? value
+  return statuses.find(option => option.value === value)?.label
+    ?? (Object.hasOwn(phaseLabels, value) ? phaseLabels[value] : '未知状态')
+}
+
+function eventTypeLabel(value: EventKind) {
+  return Object.hasOwn(eventLabels, value) ? eventLabels[value] : '未知告警事件'
 }
 
 function eventLabel(row: AlertEvent) {
-  return row.rule_name || eventLabels[row.event_type] || row.event_type
+  return row.rule_name || eventTypeLabel(row.event_type)
 }
 
 async function load(nextPage: number, size: number) {
@@ -159,7 +164,7 @@ onUnmounted(() => request?.abort())
         <a-tab-pane key="content" tab="告警详情">
           <dl class="monitor-records__facts">
             <div><dt>规则</dt><dd>{{ eventLabel(details) }}</dd></div>
-            <div><dt>事件</dt><dd>{{ eventLabels[details.event_type] ?? details.event_type }}</dd></div>
+            <div><dt>事件</dt><dd>{{ eventTypeLabel(details.event_type) }}</dd></div>
             <div><dt>资源</dt><dd>{{ details.resource || '—' }}</dd></div>
           </dl>
           <pre class="monitor-records__message">{{ details.body || '暂无补充详情' }}</pre>

@@ -24,7 +24,8 @@ const operationSearch = ref('')
 const capabilitySearch = ref('')
 const operationPage = useListPage(() => (panel.value?.operations ?? []).filter(row =>
   matchesKeyword(operationSearch.value, row.id, row.actor, row.action, actionName(row.action), row.status, stateLabel(row.status),
-    row.trigger, row.trigger === 'automatic' ? '自动' : '手动', row.expected_generation, row.generation, row.error)),
+    row.trigger, row.trigger === 'automatic' ? '自动' : '手动', row.expected_generation, row.generation,
+    row.error, row.error ? errorLabel(row.error) : null)),
   () => operationSearch.value)
 const capabilityPage = useListPage(() => (panel.value?.capabilities ?? []).filter(row =>
   matchesKeyword(capabilitySearch.value, row.resource, resources[row.resource], row.mode, modes[row.mode], row.reason)),
@@ -50,6 +51,18 @@ const modes: Record<string, string> = {
   automatic_and_manual: '自动及手动', manual_external: '需要外部操作', unavailable: '当前不可用', self_service: '账号自助',
   managed_workflow: '轮换中心',
 }
+const errors: Record<string, string> = {
+  generation_changed: '网关证书代次已变化，请刷新后核对当前代次',
+  request_expired: '网关证书轮换请求已过期',
+  activation_interrupted: '网关证书切换中断',
+  signing_failed: '网关证书签发失败',
+  validity_not_extended: '中间 CA 的剩余有效期无法延长网关证书的有效期',
+  verification_failed: '候选网关证书验证失败',
+  identity_write_failed: '无法保存网关证书及私钥',
+}
+const errorCode = /^[a-z][a-z0-9_]*$/
+const errorLabel = (error: string) => Object.hasOwn(errors, error) ? errors[error]
+  : errorCode.test(error) ? '未识别的轮换错误' : error
 const actionName = (action: Change) => action === 'renew' ? '续签证书' : '轮换证书与私钥'
 const base = '/gateway-rotation'
 const policyBlocker = computed(() => rotationBlocker(capabilities.value, 'gateway_policy'))
@@ -261,8 +274,8 @@ onUnmounted(() => {
         <a-button :loading="loading" :disabled="busy" @click="load()">刷新</a-button>
       </div>
       <business-table :data="capabilityPage.visibleRows.value" :row-config="{ keyField: 'resource' }" stripe empty-text="暂无匹配的证书与凭据能力" :first-row="((capabilityPage.page.value) - 1) * (capabilityPage.pageSize.value)">
-        <vxe-column title="资源" min-width="130"><template #default="{ row }">{{ resources[row.resource] ?? row.resource }}</template></vxe-column>
-        <vxe-column title="方式" min-width="130"><template #default="{ row }">{{ modes[row.mode] ?? row.mode }}</template></vxe-column>
+        <vxe-column title="资源" min-width="130"><template #default="{ row }">{{ Object.hasOwn(resources, row.resource) ? resources[row.resource] : '未识别的资源' }}</template></vxe-column>
+        <vxe-column title="方式" min-width="130"><template #default="{ row }">{{ Object.hasOwn(modes, row.mode) ? modes[row.mode] : '未识别的方式' }}</template></vxe-column>
         <vxe-column field="reason" title="操作与限制" min-width="290" />
       </business-table>
       <ListPagination :page="capabilityPage.page.value" :page-size="capabilityPage.pageSize.value"
@@ -307,7 +320,8 @@ onUnmounted(() => {
         <a-descriptions-item label="操作产出代次"><code>{{ detail.generation || '—' }}</code></a-descriptions-item>
         <a-descriptions-item label="网关当前代次"><code>{{ panel?.active.generation || '—' }}</code></a-descriptions-item>
         <a-descriptions-item label="发起时间">{{ seconds(detail.requested_at) }}</a-descriptions-item>
-        <a-descriptions-item v-if="detail.error" label="错误">{{ detail.error }}</a-descriptions-item>
+        <a-descriptions-item v-if="detail.error" label="错误">{{ errorLabel(detail.error) }}</a-descriptions-item>
+        <a-descriptions-item v-if="detail.error && errorCode.test(detail.error)" label="错误代码"><code>{{ detail.error }}</code></a-descriptions-item>
       </a-descriptions>
     </BusinessDrawer>
   </div>

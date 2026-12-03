@@ -5,7 +5,8 @@ import { api, ApiError } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
-import { channelDetails, channelLabels, deliveryEventLabel, phaseLabels, when, type Channel, type ChannelDetails, type Delivery } from './api'
+import { channelDetails, deliveryEventLabel, notificationChannelLabel, notificationPhaseLabel, when, type Channel, type ChannelDetails, type Delivery } from './api'
+import { deliveryResultLabel } from './delivery-labels'
 
 const props = defineProps<{ channel: Channel; canConfigure: boolean; canSend: boolean; testing: boolean }>()
 const emit = defineEmits<{ close: []; deleted: []; edit: []; test: [] }>()
@@ -24,7 +25,7 @@ const deliveryKeyword = ref('')
 const deliveryStatus = ref<string>()
 const enabledOptions = [{ value: 'true', label: '已启用' }, { value: 'false', label: '已停用' }]
 const deliveryStatuses = computed(() => Array.from(new Set(details.value?.recent_deliveries.map(row => row.status)))
-  .map(value => ({ value, label: phaseLabels[value] ?? value })))
+  .map(value => ({ value, label: notificationPhaseLabel(value) })))
 const references = useListPage(() => (details.value?.references ?? []).filter(row =>
   (!ruleStatus.value || ruleStatus.value === String(row.enabled))
   && matchesKeyword(ruleKeyword.value, row.id, row.name, row.enabled ? '已启用' : '已停用'),
@@ -32,7 +33,7 @@ const references = useListPage(() => (details.value?.references ?? []).filter(ro
 const deliveries = useListPage(() => (details.value?.recent_deliveries ?? []).filter(row =>
   (!deliveryStatus.value || deliveryStatus.value === row.status)
   && matchesKeyword(deliveryKeyword.value, row.id, row.event_type, row.channel_name, row.source,
-    deliveryEventLabel(row), row.status, phaseLabels[row.status], row.result_code),
+    deliveryEventLabel(row), row.status, notificationPhaseLabel(row.status), row.result_code, deliveryResultLabel(row.result_code)),
 ), () => [deliveryKeyword.value, deliveryStatus.value])
 
 async function load() {
@@ -86,7 +87,7 @@ watch(() => props.canConfigure, allowed => { if (!allowed) confirming.value = fa
   <BusinessDrawer :title="currentChannel.name" description="通知渠道" :width="760" :busy="confirming || deleting" @close="emit('close')">
     <template #summary>
       <div class="summary">
-        <span>{{ channelLabels[currentChannel.kind] }}</span>
+        <span>{{ notificationChannelLabel(currentChannel.kind) }}</span>
         <a-tag :color="currentChannel.enabled ? 'green' : 'default'">{{ currentChannel.enabled ? '已启用' : '已停用' }}</a-tag>
         <span v-if="details">引用规则 {{ details.references.length }} 条</span>
       </div>
@@ -120,7 +121,7 @@ watch(() => props.canConfigure, allowed => { if (!allowed) confirming.value = fa
             <template #default="{ row }">{{ deliveryEventLabel(row as Delivery) }}</template>
           </vxe-column>
           <vxe-column title="状态" width="122">
-            <template #default="{ row }">{{ phaseLabels[row.status] ?? row.status }}</template>
+            <template #default="{ row }">{{ notificationPhaseLabel(row.status) }}</template>
           </vxe-column>
           <vxe-column title="时间" min-width="142">
             <template #default="{ row }">{{ when(row.finished_at ?? row.created_at) }}</template>

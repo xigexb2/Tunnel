@@ -46,7 +46,14 @@ const outcomes: Record<string, string> = {
   transport_token_generation_changed: '运行中的通信口令代次已变化',
   transport_token_state_changed: '当前双代兼容状态已变化',
   transport_token_stage_failed: '托管通信口令生成或校验失败',
+  managed_material_unavailable: '托管材料不可用',
+  pki_deployment_required: '请部署准备好的信任材料',
+  managed_ca_reload_required: '候选已发布，网关正在重新打开监听并确认签发代次',
+  managed_restart_required: '候选已发布，等待重启以加载材料',
+  secure_recovery: '系统安全恢复时已取消轮换',
 }
+const outcomeLabel = (code: string | null) => !code ? '—'
+  : Object.hasOwn(outcomes, code) ? outcomes[code] : '未识别的轮换结果'
 const state = ref<Status>()
 const detailId = ref<string>()
 const detail = computed(() => state.value?.operations.find(operation => operation.id === detailId.value))
@@ -63,7 +70,7 @@ const keyword = ref('')
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => (state.value?.operations ?? []).filter(row =>
   matchesKeyword(keyword.value, row.id, row.actor, row.resource, row.action, label(row.resource, row.action),
     row.status, stateLabel(row.status), row.source, row.source === 'automatic' ? '自动' : '手动',
-    row.expected_generation, row.target_generation, row.result_code, row.result_code ? outcomes[row.result_code] : null)),
+    row.expected_generation, row.target_generation, row.result_code, row.result_code ? outcomeLabel(row.result_code) : null)),
   () => keyword.value)
 const confirmation = computed(() => {
   const operation = selected.value
@@ -269,15 +276,15 @@ onUnmounted(() => {
       <vxe-column title="更新时间" min-width="170"><template #default="{ row }">{{ seconds(row.updated_at) }}</template></vxe-column>
       <vxe-column title="详情" min-width="250">
         <template #default="{ row }">
-          <span v-if="row.result_code === 'managed_ca_reload_required'">候选已发布，网关正在重新打开监听并确认签发代次。</span>
+          <span v-if="row.result_code === 'managed_ca_reload_required'">{{ outcomeLabel(row.result_code) }}</span>
           <span v-else-if="row.result_code === 'managed_restart_required'">
             托管材料已发布，重启后在此核对实际代次。
             <template v-if="row.resource === 'pki_trust'">信任包 <code>{{ 'managed/generations/' + row.target_generation + '/pki/root.pem' }}</code></template>
             <template v-if="row.resource === 'transport_token' && row.action === 'rotate'">通过受控渠道分发文件 <code>{{ 'managed/generations/' + row.target_generation + '/transport.token' }}</code>。</template>
           </span>
           <span v-else-if="row.status === 'waiting_external'">在数据目录的 <code>{{ 'rotation-stages/pki/' + row.id }}</code> 中取得材料，部署并重启后在此核对。</span>
-          <span v-else-if="row.resource === 'wrapping_key'">扫描 {{ row.scanned }} 次，更新 {{ row.changed }} 条。{{ outcomes[row.result_code] }}</span>
-          <span v-else>{{ outcomes[row.result_code] }}</span>
+          <span v-else-if="row.resource === 'wrapping_key'">扫描 {{ row.scanned }} 次，更新 {{ row.changed }} 条。<template v-if="row.result_code">{{ outcomeLabel(row.result_code) }}</template></span>
+          <span v-else>{{ outcomeLabel(row.result_code) }}</span>
         </template>
       </vxe-column>
       <vxe-column title="处理" min-width="110">
@@ -297,6 +304,8 @@ onUnmounted(() => {
         <a-descriptions-item label="操作">{{ label(detail.resource, detail.action) }}</a-descriptions-item>
         <a-descriptions-item label="操作 ID"><code>{{ detail.id }}</code></a-descriptions-item>
         <a-descriptions-item label="阶段">{{ stateLabel(detail.status) }}</a-descriptions-item>
+        <a-descriptions-item v-if="detail.result_code" label="结果">{{ outcomeLabel(detail.result_code) }}</a-descriptions-item>
+        <a-descriptions-item v-if="detail.result_code" label="结果代码"><code>{{ detail.result_code }}</code></a-descriptions-item>
         <a-descriptions-item label="操作人">{{ detail.source === 'automatic' ? '自动任务' : detail.actor }}</a-descriptions-item>
         <a-descriptions-item label="预期轮换代次"><code>{{ detail.expected_generation }}</code></a-descriptions-item>
         <a-descriptions-item label="目标材料标识"><code>{{ detail.target_generation ?? '—' }}</code></a-descriptions-item>

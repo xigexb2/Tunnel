@@ -9,14 +9,15 @@ import ChannelDetailsDialog from './ChannelDetailsDialog.vue'
 import ChannelEditor from './ChannelEditor.vue'
 import NotificationRecordDetails from './NotificationRecordDetails.vue'
 import RuleEditor from './RuleEditor.vue'
-import { channelLabels, deliveryEventLabel, phaseLabels, when, type Alert, type Channel, type Delivery } from './api'
+import { deliveryEventLabel, notificationChannelLabel, notificationEventLabel, notificationPhaseLabel, when, type Alert, type Delivery } from './api'
+import { deliveryResultLabel } from './delivery-labels'
 import { useNotificationCenter } from './useNotificationCenter'
 
 const props = defineProps<{ isAdmin: boolean; devices: Client[]; mappings: Mapping[] }>()
 const {
   compact, canConfigure, tab, ready, loading, error, accepted, highlight, actionKey, enabled,
   channelRows, activeDeliveries, backlog, channelDialog, channelDetails, ruleDialog,
-  selectedChannel, selectedStatus, selectedEvent, channelOptions, statusOptions, deliveryEventOptions, labels, explainResult,
+  selectedChannel, selectedStatus, selectedEvent, channelOptions, statusOptions, deliveryEventOptions,
   channelKeyword, channelKind, channelEnabled, ruleKeyword, ruleEvent, ruleEnabled, alertKeyword,
   alertEvent, alertState, deliveryKeyword, channelKinds, eventOptions, enabledOptions, alertStates,
   channelPage, rulePage, alertPage, deliveryPage, deliveryLoading, setDeliveryPage,
@@ -58,7 +59,7 @@ function retryDelivery(delivery: Delivery) {
         <div v-if="canConfigure" class="actions"><a-button type="primary" :disabled="!enabled" @click="channelDialog = null">新建渠道</a-button></div>
         <business-table :data="channelPage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无通知渠道" :first-row="((channelPage.page) - 1) * (channelPage.pageSize)">
           <vxe-column field="name" title="名称" min-width="135" class-name="wrap-table-cell" />
-          <vxe-column title="类型" min-width="120"><template #default="{ row }">{{ channelLabels[(row as Channel).kind] }}</template></vxe-column>
+          <vxe-column title="类型" min-width="120"><template #default="{ row }">{{ notificationChannelLabel(row.kind) }}</template></vxe-column>
           <vxe-column title="状态" width="100"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
           <vxe-column title="操作" width="84" fixed="right">
             <template #default="{ row }"><a-button type="link" @click="channelDetails = row">详情</a-button></template>
@@ -75,7 +76,7 @@ function retryDelivery(delivery: Delivery) {
         <div v-if="canConfigure" class="actions"><a-button type="primary" :disabled="!channelRows.length" @click="ruleDialog = null">新建规则</a-button></div>
         <business-table :data="rulePage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无告警规则" :first-row="((rulePage.page) - 1) * (rulePage.pageSize)">
           <vxe-column field="name" title="名称" min-width="135" class-name="wrap-table-cell" />
-          <vxe-column title="事件" min-width="136"><template #default="{ row }">{{ labels.get(row.event_type) ?? row.event_type }}</template></vxe-column>
+          <vxe-column title="事件" min-width="136"><template #default="{ row }">{{ notificationEventLabel(row.event_type) }}</template></vxe-column>
           <vxe-column title="资源" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">{{ resourceLabel(row.resource) }}</template></vxe-column>
           <vxe-column title="渠道数" width="78"><template #default="{ row }">{{ row.channel_ids.length }}</template></vxe-column>
           <vxe-column title="状态" min-width="95"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
@@ -98,16 +99,16 @@ function retryDelivery(delivery: Delivery) {
         <business-table custom-selection :data="alertPage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无告警实例" :first-row="((alertPage.page) - 1) * (alertPage.pageSize)">
           <vxe-column title="事件" :min-width="compact ? 110 : 135" class-name="wrap-table-cell">
             <template #default="{ row }">
-              <span>{{ labels.get(row.event_type) ?? row.event_type }}</span>
+              <span>{{ notificationEventLabel(row.event_type) }}</span>
               <div v-if="compact" class="record-meta">
                 <span>{{ resourceLabel(row.resource) }}</span>
                 <RecordTime :seconds="row.changed_at" />
-                <a-tag :color="statusColor(row.status)">{{ phaseLabels[row.status] ?? row.status }}</a-tag>
+                <a-tag :color="statusColor(row.status)">{{ notificationPhaseLabel(row.status) }}</a-tag>
               </div>
             </template>
           </vxe-column>
           <vxe-column v-if="!compact" title="资源" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">{{ resourceLabel(row.resource) }}</template></vxe-column>
-          <vxe-column v-if="!compact" title="状态" width="110"><template #default="{ row }"><a-tag :color="statusColor(row.status)">{{ phaseLabels[row.status] ?? row.status }}</a-tag></template></vxe-column>
+          <vxe-column v-if="!compact" title="状态" width="110"><template #default="{ row }"><a-tag :color="statusColor(row.status)">{{ notificationPhaseLabel(row.status) }}</a-tag></template></vxe-column>
           <vxe-column v-if="!compact" title="最近变化" min-width="145"><template #default="{ row }"><RecordTime :seconds="row.changed_at" /></template></vxe-column>
           <vxe-column v-if="!compact" field="suppressed" title="抑制次数" width="105" />
           <vxe-column title="操作" width="72" fixed="right">
@@ -138,15 +139,15 @@ function retryDelivery(delivery: Delivery) {
               <div v-if="compact" class="record-meta">
                 <span>{{ row.channel_name }}</span>
                 <RecordTime :seconds="row.created_at" />
-                <a-tag :color="statusColor(row.status)">{{ phaseLabels[row.status] ?? row.status }}</a-tag>
-                <span v-if="row.result_code">{{ explainResult[row.result_code] ?? row.result_code }}</span>
+                <a-tag :color="statusColor(row.status)">{{ notificationPhaseLabel(row.status) }}</a-tag>
+                <span v-if="row.result_code">{{ deliveryResultLabel(row.result_code) }}</span>
                 <span v-if="row.id === highlight" class="current">本次操作</span>
               </div>
             </template>
           </vxe-column>
           <vxe-column v-if="!compact" title="状态" min-width="138">
             <template #default="{ row }">
-              <a-tag :color="statusColor(row.status)">{{ phaseLabels[row.status] ?? row.status }}</a-tag>
+              <a-tag :color="statusColor(row.status)">{{ notificationPhaseLabel(row.status) }}</a-tag>
               <span v-if="row.id === highlight" class="current">本次操作</span>
             </template>
           </vxe-column>
@@ -158,7 +159,7 @@ function retryDelivery(delivery: Delivery) {
               <span v-else>{{ row.elapsed_ms != null ? row.elapsed_ms + ' 毫秒' : '—' }}</span>
             </template>
           </vxe-column>
-          <vxe-column v-if="!compact" title="结果摘要" min-width="132" class-name="wrap-table-cell"><template #default="{ row }">{{ row.result_code ? explainResult[row.result_code] ?? row.result_code : '—' }}</template></vxe-column>
+          <vxe-column v-if="!compact" title="结果摘要" min-width="132" class-name="wrap-table-cell"><template #default="{ row }">{{ deliveryResultLabel(row.result_code) }}</template></vxe-column>
           <vxe-column title="操作" width="72" fixed="right">
             <template #default="{ row }"><a-button type="link" @click="selectedRecord = row">详情</a-button></template>
           </vxe-column>
@@ -170,7 +171,7 @@ function retryDelivery(delivery: Delivery) {
       :can-configure="canConfigure" :can-send="enabled && !actionKey" :testing="Boolean(actionKey)"
       @close="channelDetails = undefined" @deleted="saved" @edit="channelDialog = channelDetails" @test="testChannel" />
     <NotificationRecordDetails v-if="selectedRecord" :record="selectedRecord" :resource-label="resourceLabel"
-      :status-color="statusColor" :result-labels="explainResult" :can-retry="canConfigure"
+      :status-color="statusColor" :can-retry="canConfigure"
       :retry-disabled="!enabled || Boolean(actionKey)" @close="selectedRecord = undefined" @retry="retryDelivery" />
     <ChannelEditor v-if="channelDialog !== undefined" :existing="channelDialog" :modal="Boolean(channelDetails)"
       @close="channelDialog = undefined" @saved="saved" />

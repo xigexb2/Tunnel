@@ -1,4 +1,4 @@
-import { api, ApiError, projectRequest } from '../api'
+import { api, projectRequest, readApiError } from '../api'
 
 export type Period = 'minute' | 'hour' | 'day' | 'month'
 export type ReportQuery = {
@@ -122,10 +122,7 @@ export async function exportReport(query: ReportQuery, signal: AbortSignal) {
       headers: project.headers,
       signal: request,
     })
-    if (!response.ok) {
-      const error = await response.json().catch(() => null) as { error?: string } | null
-      throw new ApiError(response.status, error?.error ?? '下载失败，请重试')
-    }
+    if (!response.ok) throw await readApiError(response, '下载失败，请重试')
     const contents = await response.blob()
     request.throwIfAborted()
     const url = URL.createObjectURL(contents)
@@ -181,4 +178,10 @@ export const jobRunStatuses: Record<string, string> = {
   running: '运行中', success: '已完成', failed: '失败', interrupted: '已中断', abandoned: '已中断',
 }
 export const jobRunTriggers: Record<string, string> = { manual: '手动', scheduled: '定时' }
-export const jobName = (id: string) => jobNames[id] ?? id
+export const jobName = (id: string) => jobLabel(jobNames, id, '未知任务')
+export const jobRunStatus = (status: string) => jobLabel(jobRunStatuses, status, '未知状态')
+export const jobRunTrigger = (trigger: string) => jobLabel(jobRunTriggers, trigger, '未知触发方式')
+
+function jobLabel(labels: Record<string, string>, value: string, fallback: string) {
+  return Object.hasOwn(labels, value) ? labels[value] : fallback
+}

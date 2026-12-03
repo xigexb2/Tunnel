@@ -96,7 +96,7 @@ onUnmounted(() => pending?.abort())
           <vxe-column title="阶段" min-width="128"><template #default="{ row }">
             <a-tag :color="configurationPhase(row.phase).color">{{ configurationPhase(row.phase).text }}</a-tag>
           </template></vxe-column>
-          <vxe-column title="结果" min-width="130"><template #default="{ row }">{{ configurationResult(row.result) }}</template></vxe-column>
+          <vxe-column title="结果" min-width="130"><template #default="{ row }">{{ configurationResult(row) }}</template></vxe-column>
           <vxe-column title="操作" width="78"><template #default="{ row }">
             <a-button type="link" size="small" @click="selected = row">详情</a-button>
           </template></vxe-column>
@@ -114,7 +114,7 @@ onUnmounted(() => pending?.abort())
           <div><dt>发生时间</dt><dd><HistoryTimestamp :value="row.at" /></dd></div>
           <div><dt>归属</dt><dd>{{ row.owner }}</dd></div>
           <div><dt>版本</dt><dd>{{ row.revision }}</dd></div>
-          <div v-if="row.result" class="history-record-full"><dt>结果</dt><dd>{{ configurationResult(row.result) }}</dd></div>
+          <div v-if="row.result" class="history-record-full"><dt>结果</dt><dd>{{ configurationResult(row) }}</dd></div>
         </dl>
       </template>
     </HistoryRecords>

@@ -8,6 +8,7 @@ import {
   alertInstances, channels, channelLabels, deliverySources, enqueue, eventLabels, listDeliveries, phaseLabels, rules,
   type Alert, type Channel, type Delivery, type NotificationBacklog, type Rule,
 } from './api'
+import { deliveryResultLabels } from './delivery-labels'
 
 export function useNotificationCenter(props: { devices: Client[] }) {
   const compact = useCompactContent()
@@ -71,14 +72,6 @@ export function useNotificationCenter(props: { devices: Client[] }) {
     .filter(([value]) => !['pending', 'firing', 'resolved', 'active'].includes(value))
     .map(([value, label]) => ({ value, label }))
   const pendingStates = new Set(['queued', 'sending', 'retry_wait'])
-  const labels = new Map<string, string>(Object.entries(eventLabels))
-  const explainResult: Record<string, string> = {
-    channel_disabled: '渠道已停用', rule_muted: '规则在静默期', lease_expired: '发送结果需核对',
-    rule_cooldown: '规则正在抑制重复故障', short_incident: '故障在首次发送前已恢复',
-    stale_configuration: '渠道或告警版本已变更', channel_deleted: '渠道已删除',
-    delivery_expired: '已超过投递截止时间', destination_denied: '目标被出站策略拒绝',
-    queue_capacity: '已达到投递队列容量', alert_superseded: '告警已进入新阶段', dispatch_pending: '已领取，正在准备发送',
-  }
   let disposed = false
   let timer: number | undefined
   let deliveryTimer: number | undefined
@@ -98,7 +91,7 @@ export function useNotificationCenter(props: { devices: Client[] }) {
     const keyword = deliveryKeyword.value.trim()
     if (keyword) {
       query.set('keyword', keyword)
-      const codes = new Set([eventLabels, deliverySources, phaseLabels, explainResult]
+      const codes = new Set([eventLabels, deliverySources, phaseLabels, deliveryResultLabels]
         .flatMap(catalog => Object.entries(catalog))
         .filter(([, label]) => matchesKeyword(keyword, label)).map(([code]) => code))
       if (codes.size) query.set('keyword_codes', [...codes].join(','))
@@ -278,7 +271,7 @@ export function useNotificationCenter(props: { devices: Client[] }) {
   return {
     compact, canConfigure, tab, ready, loading, error, accepted, highlight, actionKey, enabled,
     channelRows, activeDeliveries, backlog, channelDialog, channelDetails, ruleDialog,
-    selectedChannel, selectedStatus, selectedEvent, channelOptions, statusOptions, deliveryEventOptions, labels, explainResult,
+    selectedChannel, selectedStatus, selectedEvent, channelOptions, statusOptions, deliveryEventOptions,
     channelKeyword, channelKind, channelEnabled, ruleKeyword, ruleEvent, ruleEnabled, alertKeyword,
     alertEvent, alertState, deliveryKeyword, channelKinds, eventOptions, enabledOptions, alertStates,
     channelPage: reactive(channelPage), rulePage: reactive(rulePage), alertPage: reactive(alertPage),

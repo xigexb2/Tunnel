@@ -3,9 +3,9 @@ import { computed, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
-import { channelLabels, channels, type Channel } from './api'
+import { channels, notificationChannelLabel, type Channel } from './api'
 import TemplateEditor from './templates/TemplateEditor.vue'
-import { channelTemplates, templatePhaseLabels, type ChannelTemplate, type ChannelTemplateCatalog, type TemplatePhase } from './templates/api'
+import { channelTemplates, templatePhaseLabel, templatePhaseLabels, type ChannelTemplate, type ChannelTemplateCatalog, type TemplatePhase } from './templates/api'
 import { templateEventLabel, templateFormatLabels, templateFormats, templateStateLabel } from './templates/presentation'
 
 const state = useConsole()
@@ -16,7 +16,7 @@ const channelId = ref<string>()
 const selectedChannel = computed(() => channelList.value.find(channel => channel.id === channelId.value))
 const channelOptions = computed(() => channelList.value.map(channel => ({
   value: channel.id,
-  label: `${channel.name} · ${channelLabels[channel.kind]} · ${templateFormatLabels[templateFormats[channel.kind]]}`,
+  label: [channel.name, notificationChannelLabel(channel.kind), templateFormatLabels[templateFormats[channel.kind]]].filter(Boolean).join(' · '),
 })))
 const catalog = shallowRef<ChannelTemplateCatalog>()
 const editing = shallowRef<ChannelTemplate>()
@@ -32,7 +32,7 @@ const { page, pageSize, visibleRows, total, setPage } = useListPage(
   () => (catalog.value?.items ?? []).filter(row =>
     (!eventType.value || row.event_type === eventType.value) && (!phase.value || row.phase === phase.value)
     && matchesKeyword(keyword.value, row.event_type, templateEventLabel(row.event_type), row.phase,
-      templatePhaseLabels[row.phase], templateStateLabel(row), row.title, row.body)),
+      templatePhaseLabel(row.phase), templateStateLabel(row), row.title, row.body)),
   () => [keyword.value, eventType.value, phase.value, channelId.value],
 )
 let request: AbortController | undefined
@@ -127,7 +127,7 @@ onUnmounted(() => request?.abort())
         <template #default="{ row }">{{ templateEventLabel(row.event_type) }}</template>
       </vxe-column>
       <vxe-column title="阶段" width="90">
-        <template #default="{ row }">{{ templatePhaseLabels[(row as ChannelTemplate).phase] }}</template>
+        <template #default="{ row }">{{ templatePhaseLabel(row.phase) }}</template>
       </vxe-column>
       <vxe-column title="状态" width="100">
         <template #default="{ row }">{{ templateStateLabel(row as ChannelTemplate) }}</template>
@@ -136,7 +136,7 @@ onUnmounted(() => request?.abort())
       <vxe-column title="操作" width="84" fixed="right">
         <template #default="{ row }">
           <a-button type="link" :disabled="loading"
-            :aria-label="'编辑' + templateEventLabel(row.event_type) + ' · ' + templatePhaseLabels[(row as ChannelTemplate).phase]"
+            :aria-label="'编辑' + templateEventLabel(row.event_type) + ' · ' + templatePhaseLabel(row.phase)"
             @click="editing = row">编辑</a-button>
         </template>
       </vxe-column>

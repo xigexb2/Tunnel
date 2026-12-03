@@ -25,7 +25,7 @@ const reconnect = computed(() => props.original?.enabled
 </script>
 
 <template>
-  <a-form-item label="PROXY protocol" html-for="mapping-proxy-protocol"
+  <a-form-item label="PROXY 协议" html-for="mapping-proxy-protocol"
     :extra="kind === 'udp' ? '提供端为每个数据报写入 v2 头。原生端口需要监听具体 IP。' : '提供端在业务数据前写入含来源地址的协议头。'">
     <a-select id="mapping-proxy-protocol" v-model:value="selected" :options="options" :disabled="disabled" />
     <a-alert v-if="reconnect" class="protocol-change" type="warning" show-icon message="保存后会断开此映射的现有连接。" />

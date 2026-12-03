@@ -55,14 +55,17 @@ onUnmounted(() => pending?.abort())
       <div class="configuration-event-wide"><dt>设备</dt><dd>{{ event.device || '—' }}</dd></div>
       <div class="configuration-event-wide"><dt>操作 ID</dt><dd><code>{{ event.operation_id }}</code></dd></div>
       <div v-if="event.session" class="configuration-event-wide"><dt>客户端会话</dt><dd><code>{{ event.session }}</code></dd></div>
-      <div class="configuration-event-wide">
-        <dt>结果</dt>
-        <dd>
-          {{ configurationResult(event.result) }}
-          <code v-if="event.result && configurationResult(event.result) !== event.result" class="result-code">{{ event.result }}</code>
-        </dd>
-      </div>
+      <div class="configuration-event-wide"><dt>结果</dt><dd>{{ configurationResult(event) }}</dd></div>
     </dl>
+    <details class="configuration-codes">
+      <summary>原始状态码</summary>
+      <dl class="configuration-event">
+        <div><dt>资源类型代码</dt><dd><code>{{ event.kind }}</code></dd></div>
+        <div><dt>动作代码</dt><dd><code>{{ event.action }}</code></dd></div>
+        <div><dt>阶段代码</dt><dd><code>{{ event.phase }}</code></dd></div>
+        <div v-if="event.result"><dt>结果代码</dt><dd><code>{{ event.result }}</code></dd></div>
+      </dl>
+    </details>
     <h3 class="timeline-heading">操作时间线</h3>
     <div class="tools">
       <a-input-search v-model:value="keyword" allow-clear aria-label="搜索操作阶段"
@@ -81,13 +84,7 @@ onUnmounted(() => pending?.abort())
           <div><dt>版本</dt><dd>{{ row.revision }}</dd></div>
           <div v-if="row.device" class="history-record-full"><dt>客户端</dt><dd>{{ row.device }}</dd></div>
           <div v-if="row.session" class="history-record-full"><dt>客户端会话</dt><dd>{{ row.session }}</dd></div>
-          <div v-if="row.result" class="history-record-full">
-            <dt>结果</dt>
-            <dd>
-              {{ configurationResult(row.result) }}
-              <code v-if="configurationResult(row.result) !== row.result" class="result-code">{{ row.result }}</code>
-            </dd>
-          </div>
+          <div v-if="row.result" class="history-record-full"><dt>结果</dt><dd>{{ configurationResult(row) }}</dd></div>
         </dl>
       </template>
     </HistoryRecords>
@@ -110,7 +107,9 @@ onUnmounted(() => pending?.abort())
 .configuration-event-wide { grid-column: 1 / -1; }
 .configuration-event dt { color: var(--console-muted); }
 .configuration-event dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.result-code { display: block; color: var(--console-muted); overflow-wrap: anywhere; }
+.configuration-codes { margin-block-end: 18px; }
+.configuration-codes summary { cursor: pointer; }
+.configuration-codes .configuration-event { margin-block: 8px 0; }
 .timeline-heading { margin: 0 0 8px; font-size: 16px; }
 .timeline-alert { margin-block-end: 12px; }
 </style>

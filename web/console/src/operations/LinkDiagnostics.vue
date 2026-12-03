@@ -76,6 +76,18 @@ const statuses: Record<string, [string, string]> = {
   capacity_exhausted: ['当前名额已用完', 'orange'],
 }
 
+function stageName(stage: string) {
+  return Object.hasOwn(names, stage) ? names[stage] : '未知检查项'
+}
+
+function stageStatus(status: string) {
+  return Object.hasOwn(statuses, status) ? statuses[status] : undefined
+}
+
+function stageSource(source: string) {
+  return Object.hasOwn(sources, source) ? sources[source] : '未知数据来源'
+}
+
 const report = ref<Report>()
 const busy = ref(false)
 const active = ref(false)
@@ -133,10 +145,10 @@ onUnmounted(() => lifecycle.abort())
         <span v-if="report.probe_elapsed_ms != null"> · 主动探测 {{ report.probe_elapsed_ms }} ms</span>
       </p>
       <a-descriptions :column="1" size="small" bordered>
-        <a-descriptions-item v-for="stage in report.stages" :key="stage.stage" :label="names[stage.stage] ?? stage.stage">
-          <a-tag :color="statuses[stage.status]?.[1]">{{ statuses[stage.status]?.[0] ?? stage.status }}</a-tag>
+        <a-descriptions-item v-for="stage in report.stages" :key="stage.stage" :label="stageName(stage.stage)">
+          <a-tag :color="stageStatus(stage.status)?.[1]">{{ stageStatus(stage.status)?.[0] ?? '未知状态' }}</a-tag>
           <div class="hint">
-            {{ sources[stage.source] ?? stage.source }}
+            {{ stageSource(stage.source) }}
             <span v-if="stage.stage === 'certificate' && report.gateway_expires_at != null"> · 到期 {{ time(report.gateway_expires_at) }}</span>
             <span v-if="stage.stage === 'provider' && report.provider_expires_at != null"> · 设备证书到期 {{ time(report.provider_expires_at) }}</span>
             <span v-if="stage.stage === 'relay' && report.relay_protocol"> · {{ relayLabels[report.relay_protocol] }}</span>

@@ -29,7 +29,7 @@ server init-pki --offline-root ./offline-root --pki ./pki
 
 ## 注册并启动客户端
 
-1. 在管理台「客户端 → 列表」点击「添加客户端」并填写名称。具有查看权限时，可在客户端详情的「客户端 key」中显示和复制凭据。按 `client_key_file` 保存 key。原生模板使用 `secrets/client.key`，Compose 模板使用 `secrets/device.key`。将服务端公开根证书复制到 `pki/root.pem`。
+1. 在管理台「客户端 → 列表」点击「添加客户端」并填写名称。具有查看权限时，可在客户端详情的「客户端密钥」中显示和复制凭据。按 `client_key_file` 保存密钥。原生模板使用 `secrets/client.key`，Compose 模板使用 `secrets/device.key`。将服务端公开根证书复制到 `pki/root.pem`。
 2. 在客户端设置 `endpoint`、`root` 和 `client_key_file`。首次启动默认通过 WSS 控制地址申请客户端证书。服务端启用独立签发监听时，设置 `client_key_endpoint`。使用专用工作中继时，设置 `relay_endpoint` 或 `relay_endpoints`。
 3. 执行 `client --config ./client.yml run` 或 `docker compose up -d --pull never client`，并在客户端列表确认上线。客户端会在本机生成正式私钥，申请证书，然后连接控制入口。
 

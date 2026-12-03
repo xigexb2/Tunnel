@@ -71,6 +71,7 @@ const states: Record<string, { label: string; color: string; next: string }> = {
     next: '从实际访问网络连接该业务入口，确认外部端口发布、访问授权和内网服务。',
   },
 }
+const diagnosticState = (state: string) => Object.hasOwn(states, state) ? states[state] : undefined
 const p2pFailures: Record<string, string> = {
   capacity: '直连并发达到上限',
   visitor_control: '访问端控制连接或直连凭据不可用',
@@ -121,7 +122,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(
     if (status.value === 'attention' && !attention(row)) return false
     if (status.value === 'active' && !row.active && !row.p2p?.active) return false
     if (status.value === 'disabled' && row.state !== 'disabled') return false
-    return matchesKeyword(filter.value, row.path, row.label, row.target, row.protocol, row.state, row.provider,
+    return matchesKeyword(filter.value, row.path, row.label, row.target, row.protocol, row.state, diagnosticState(row.state)?.label, row.provider,
       row.port?.toString(), devices.value.get(row.provider)?.label)
   }), () => [filter.value, ingress.value, status.value])
 const filtered = computed(() => filter.value.trim() || ingress.value !== 'all' || status.value !== 'all')
@@ -199,7 +200,7 @@ onUnmounted(() => { disposed = true })
       </vxe-column>
       <vxe-column title="服务端状态" min-width="140">
         <template #default="{ row }">
-          <a-tag :color="states[row.state]?.color">{{ states[row.state]?.label ?? row.state }}</a-tag>
+          <a-tag :color="diagnosticState(row.state)?.color">{{ diagnosticState(row.state)?.label ?? '未知状态' }}</a-tag>
           <div v-if="row.p2p?.last_path === 'relay'" class="hint">最近回落到中继</div>
         </template>
       </vxe-column>
@@ -221,7 +222,7 @@ onUnmounted(() => { disposed = true })
     <template v-if="detail">
       <p v-if="error" class="hint">上次更新于 {{ checkedTime }}</p>
       <a-alert :message="detail.detail" :type="attention(detail) ? 'warning' : 'info'" show-icon />
-      <p class="next-step">{{ states[detail.state]?.next }}</p>
+      <p v-if="diagnosticState(detail.state)" class="next-step">{{ diagnosticState(detail.state)?.next }}</p>
       <a-descriptions :column="1" size="small" bordered>
         <a-descriptions-item label="业务类型">{{ detail.protocol.toUpperCase() }}</a-descriptions-item>
         <a-descriptions-item label="入口">

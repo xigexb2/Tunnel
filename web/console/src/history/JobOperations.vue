@@ -6,7 +6,7 @@ import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
-import { dateTime, jobName, jobRunStatuses, jobRunTriggers, type Job, type JobRun } from './api'
+import { dateTime, jobName, jobRunStatus, jobRunTrigger, type Job, type JobRun } from './api'
 import HistoryRecords from './HistoryRecords.vue'
 import HistoryTimestamp from './HistoryTimestamp.vue'
 import JobRunRecords from './JobRunRecords.vue'
@@ -231,13 +231,13 @@ onMounted(() => perform(refresh))
       <template #summary>
         <a-descriptions :column="1" size="small">
           <a-descriptions-item label="执行 ID">{{ detail.id }}</a-descriptions-item>
-          <a-descriptions-item label="结果">{{ jobRunStatuses[detail.status] ?? detail.status }}</a-descriptions-item>
+          <a-descriptions-item label="结果">{{ jobRunStatus(detail.status) }}</a-descriptions-item>
         </a-descriptions>
       </template>
       <Tabs>
         <TabPane key="detail" tab="执行信息">
           <a-descriptions :column="1" size="small" bordered>
-            <a-descriptions-item label="触发方式">{{ jobRunTriggers[detail.trigger_type] ?? detail.trigger_type }}</a-descriptions-item>
+            <a-descriptions-item label="触发方式">{{ jobRunTrigger(detail.trigger_type) }}</a-descriptions-item>
             <a-descriptions-item label="计划触发"><HistoryTimestamp :value="detail.scheduled_at" /></a-descriptions-item>
             <a-descriptions-item label="开始"><HistoryTimestamp :value="detail.started_at" /></a-descriptions-item>
             <a-descriptions-item label="结束"><HistoryTimestamp :value="detail.finished_at" /></a-descriptions-item>

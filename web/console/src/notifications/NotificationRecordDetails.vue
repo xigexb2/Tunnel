@@ -2,13 +2,13 @@
 import { computed } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
-import { deliveryEventLabel, eventLabels, phaseLabels, severityOptions, when, type Alert, type Delivery } from './api'
+import { deliveryEventLabel, notificationEventLabel, notificationPhaseLabel, severityOptions, when, type Alert, type Delivery } from './api'
+import { deliveryResultLabel } from './delivery-labels'
 
 const props = defineProps<{
   record: Alert | Delivery
   resourceLabel: (resource: string) => string
   statusColor: (status: string) => string
-  resultLabels: Record<string, string>
   canRetry: boolean
   retryDisabled: boolean
 }>()
@@ -17,17 +17,17 @@ const delivery = computed(() => 'channel_id' in props.record ? props.record : un
 const alert = computed(() => 'severity' in props.record ? props.record : undefined)
 const title = computed(() => delivery.value
   ? deliveryEventLabel(delivery.value)
-  : eventLabels[props.record.event_type] ?? props.record.event_type,
+  : notificationEventLabel(props.record.event_type),
 )
 const severity = computed(() => severityOptions.find(option => option.value === alert.value?.severity)?.label
-  ?? alert.value?.severity)
+  ?? '未识别的级别')
 </script>
 
 <template>
   <BusinessDrawer modal :title="delivery ? '投递详情' : '告警详情'" :description="title" :width="640" @close="emit('close')">
     <template #summary>
       <div class="summary">
-        <a-tag :color="statusColor(record.status)">{{ phaseLabels[record.status] ?? record.status }}</a-tag>
+        <a-tag :color="statusColor(record.status)">{{ notificationPhaseLabel(record.status) }}</a-tag>
         <span v-if="delivery">{{ delivery.channel_name }}</span>
         <span v-else-if="alert">{{ severity }} · {{ resourceLabel(alert.resource) }}</span>
       </div>
@@ -38,8 +38,8 @@ const severity = computed(() => severityOptions.find(option => option.value === 
           <div><dt>投递 ID</dt><dd>{{ delivery.id }}</dd></div>
           <div><dt>尝试次数</dt><dd>{{ delivery.attempts }} / {{ delivery.max_attempts }}</dd></div>
           <div><dt>执行耗时</dt><dd>{{ delivery.elapsed_ms != null ? delivery.elapsed_ms + ' 毫秒' : '—' }}</dd></div>
-          <div><dt>结果摘要</dt><dd>{{ delivery.result_code ? resultLabels[delivery.result_code] ?? delivery.result_code : '—' }}</dd></div>
-          <div v-if="delivery.result_code && resultLabels[delivery.result_code]"><dt>结果代码</dt><dd><code>{{ delivery.result_code }}</code></dd></div>
+          <div><dt>结果摘要</dt><dd>{{ deliveryResultLabel(delivery.result_code) }}</dd></div>
+          <div v-if="delivery.result_code"><dt>结果代码</dt><dd><code>{{ delivery.result_code }}</code></dd></div>
         </dl>
       </a-tab-pane>
       <a-tab-pane v-if="delivery" key="time" tab="时间记录">

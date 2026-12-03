@@ -19,7 +19,7 @@ async function revealKey() {
     if (!request.signal.aborted) clientKey.value = result.client_key
   } catch (reason) {
     if (!request.signal.aborted) {
-      error.value = reason instanceof Error ? reason.message : '读取客户端 key 失败'
+      error.value = reason instanceof Error ? reason.message : '读取客户端密钥失败'
     }
   } finally {
     loading.value = false
@@ -41,7 +41,7 @@ async function copyKey() {
   if (!key) return
   try {
     await navigator.clipboard.writeText(key)
-    if (clientKey.value === key) copyStatus.value = '已复制客户端 key'
+    if (clientKey.value === key) copyStatus.value = '已复制客户端密钥'
   } catch {
     if (clientKey.value === key) copyStatus.value = '无法自动复制，请选中文本后手动复制'
   }
@@ -49,14 +49,14 @@ async function copyKey() {
 </script>
 
 <template>
-  <section aria-label="客户端 key">
-    <p class="key-description">启动或迁移客户端时，请配置服务器地址、客户根 CA 公共证书和客户端 key。</p>
+  <section aria-label="客户端密钥">
+    <p class="key-description">启动或迁移客户端时，请配置服务器地址、客户根 CA 公共证书和客户端密钥。</p>
     <a-alert v-if="error" type="error" :message="error" show-icon />
-    <code v-if="clientKey" class="key-value" aria-label="完整客户端 key">{{ clientKey }}</code>
+    <code v-if="clientKey" class="key-value" aria-label="完整客户端密钥">{{ clientKey }}</code>
     <div class="key-actions">
       <a-button :type="clientKey ? 'default' : 'primary'" :loading="loading" :aria-expanded="Boolean(clientKey)"
-        @click="clientKey ? hideKey() : revealKey()">{{ clientKey ? '隐藏客户端 key' : '显示客户端 key' }}</a-button>
-      <a-button v-if="clientKey" type="primary" @click="copyKey">复制客户端 key</a-button>
+        @click="clientKey ? hideKey() : revealKey()">{{ clientKey ? '隐藏客户端密钥' : '显示客户端密钥' }}</a-button>
+      <a-button v-if="clientKey" type="primary" @click="copyKey">复制客户端密钥</a-button>
       <span role="status">{{ copyStatus }}</span>
     </div>
   </section>

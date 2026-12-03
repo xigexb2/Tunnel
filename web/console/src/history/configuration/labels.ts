@@ -1,4 +1,4 @@
-import type { ConfigurationKind, ConfigurationPhase } from './api'
+import type { ConfigurationEvent, ConfigurationKind, ConfigurationPhase } from './api'
 import { matchesKeyword } from '../../lists/useListPage'
 
 const kinds: Record<ConfigurationKind, string> = {
@@ -6,7 +6,7 @@ const kinds: Record<ConfigurationKind, string> = {
 }
 
 export const configurationKinds = Object.entries(kinds).map(([value, label]) => ({ value, label }))
-export const configurationKind = (kind: string) => label(kinds, kind)
+export const configurationKind = (kind: string) => label(kinds, kind, '未知资源类型')
 
 const phases: Record<ConfigurationPhase, { text: string; color?: string }> = {
   persisted: { text: '已保存' },
@@ -20,14 +20,15 @@ const phases: Record<ConfigurationPhase, { text: string; color?: string }> = {
 }
 
 export function configurationPhase(phase: string) {
-  return Object.hasOwn(phases, phase) ? phases[phase as ConfigurationPhase] : { text: phase || '—', color: undefined }
+  return Object.hasOwn(phases, phase) ? phases[phase as ConfigurationPhase] : { text: phase ? '未知阶段' : '—', color: undefined }
 }
 
 export const configurationPhases = Object.entries(phases).map(([value, phase]) => ({ value, label: phase.text }))
 
 const actions: Record<string, string> = {
   create: '新建', update: '更新', delete: '删除', publish: '发布', replace: '替换',
-  enable: '启用', disable: '停用', save: '保存', grant: '授权', revoke: '撤销', apply: '应用',
+  enable: '启用', disable: '停用', save: '保存', grant: '授权', revoke: '撤销', apply: '应用', configure: '配置',
+  clear: '清除',
 }
 
 const results: Record<string, string> = {
@@ -35,25 +36,40 @@ const results: Record<string, string> = {
   device_offline: '设备离线', disconnected: '设备会话已断开', unsupported: '设备不支持此配置',
   stale_session: '会话已经更新', version_conflict: '配置版本已变化', superseded: '已被新版本取代',
   prepare_rejected: '设备准备失败', apply_failed: '设备应用失败', dispatch_failed: '下发失败',
-  saved: '已保存', sent: '已发送', prepare: '请求设备准备', recovered: '恢复配置准备',
+  saved: '已保存', sent: '已发送', prepare: '请求设备准备', recovered: '恢复配置准备', resumed: '恢复处理已保存的配置',
   newer_revision: '存在更新版本', newer_operation: '存在更新操作', migrated_existing: '导入已有配置',
   listener_applied: '监听已应用', listener_rejected: '设备拒绝监听配置', listener_activation_failed: '监听启用失败',
+  lease_active: '访问授权已生效',
   send_failed: '发送失败', ack_failed: '回执读取失败', ack_timeout: '等待回执超时',
   device_applied: '设备确认已应用', device_apply_failed: '设备应用失败', prepare_not_accepted: '设备未确认准备',
   group_saved: '负载组已保存', group_replaced: '负载组已替换', group_write_failed: '负载组保存失败',
+  group_mapping_removed: '负载组关联的映射已移除', public_route_removed: '公网路由已移除',
   gateway_port_denied: '网关端口未授权', gateway_reservation_failed: '网关监听预留失败',
   gateway_listening: '网关监听已就绪', gateway_disabled: '网关已停用路由', gateway_removed: '网关已移除路由',
   public_listener_unavailable: '公网监听未就绪', gateway_snapshot_unavailable: '网关路由快照不可用',
   snapshot_install: '已下发配置快照', snapshot_installed: '设备已应用配置快照', snapshot_rejected: '设备拒绝应用配置快照',
 }
 
-function label(catalog: Record<string, string>, value: string | null) {
+function label(catalog: Record<string, string>, value: string | null, fallback: string) {
   if (!value) return '—'
-  return Object.hasOwn(catalog, value) ? catalog[value] : value
+  return Object.hasOwn(catalog, value) ? catalog[value] : fallback
 }
 
-export const configurationAction = (action: string) => label(actions, action)
-export const configurationResult = (result: string | null) => label(results, result)
+export const configurationAction = (action: string) => label(actions, action, '未知操作')
+
+const updatedVisitorResults: Record<string, string> = {
+  disable: '访问授权已停用',
+  clear: '访问监听配置已清除',
+  delete: '访问授权已删除',
+}
+
+export function configurationResult({ kind, action, result }: Pick<ConfigurationEvent, 'kind' | 'action' | 'result'>) {
+  // 停用或删除后，客户端会确认移除路径的配置，服务端仍记录同一个租约结果码
+  if (kind === 'visitor' && result === 'lease_active' && Object.hasOwn(updatedVisitorResults, action)) {
+    return updatedVisitorResults[action]
+  }
+  return label(results, result, '未知结果')
+}
 
 export function configurationKeywordCodes(keyword?: string) {
   if (!keyword?.trim()) return ''
@@ -62,5 +78,6 @@ export function configurationKeywordCodes(keyword?: string) {
     ...configurationPhases.map(({ value, label }) => [value, label]),
     ...Object.entries(actions),
     ...Object.entries(results),
+    ...Object.values(updatedVisitorResults).map(text => ['lease_active', text]),
   ].filter(([, label]) => matchesKeyword(keyword, label)).map(([code]) => code))].join(',')
 }

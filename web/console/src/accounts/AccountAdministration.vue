@@ -19,7 +19,8 @@ const loginFilter = ref<string>()
 const accountRoles = Object.entries(platformRoleLabels).map(([value, label]) => ({ value, label }))
 const loginStatuses = ['已启用', '待首次改密', '已停用']
 const loginStatus = (account: Account) => account.enabled === false ? '已停用' : account.must_change ? '待首次改密' : '已启用'
-const roleLabel = (role: string) => platformRoleLabels[role as keyof typeof platformRoleLabels] ?? role
+const roleLabel = (role: string) => Object.hasOwn(platformRoleLabels, role)
+  ? platformRoleLabels[role as keyof typeof platformRoleLabels] : '未识别的角色'
 const { page, pageSize, total, visibleRows, setPage } = useListPage(
   () => props.accounts.filter(account =>
     (!roleFilter.value || account.role === roleFilter.value)

@@ -20,6 +20,10 @@ const ranges = [
   { value: 2_592_000, label: '近 30 天' }, { value: 0, label: '自定义时间' },
 ]
 const tones = { debug: 'info', info: 'ok', warn: 'warn', error: 'danger' }
+const components = new Map([
+  ['server', '服务端'], ['gateway', '网关'], ['management', '管理接口'], ['storage', '数据存储'],
+  ['notifications', '通知'], ['session', '会话'], ['logging', '日志'],
+])
 const initialFilters = () => ({ range: 3600, from: '', to: '', level: undefined as LogLevel | undefined, component: '', keyword: '' })
 const draft = reactive(initialFilters())
 const applied = shallowRef(initialFilters())
@@ -43,7 +47,11 @@ const hasFilter = computed(() => Object.values(active.value).some(value => value
 const canClear = computed(() => props.canManage && hasFilter.value && (result.value?.total ?? 0) > 0 && !busy.value && !error.value)
 
 function levelLabel(level: LogLevel) {
-  return logLevels.find(option => option.value === level)?.label ?? level
+  return logLevels.find(option => option.value === level)?.label ?? '未知级别'
+}
+
+function componentLabel(component: string) {
+  return components.get(component) ?? '未知组件'
 }
 
 async function copyLog() {
@@ -95,7 +103,9 @@ function resolveFilter(selected: ReturnType<typeof initialFilters>): SystemLogFi
     error.value = '请选择有效的时间范围。'
     return
   }
-  return { from, to, level: selected.level, component: selected.component.trim() || undefined, keyword: selected.keyword.trim() || undefined }
+  const component = selected.component.trim()
+  const componentCode = [...components].find(([, label]) => label === component)?.[0] ?? component
+  return { from, to, level: selected.level, component: componentCode || undefined, keyword: selected.keyword.trim() || undefined }
 }
 
 function search() {
@@ -198,7 +208,7 @@ onUnmounted(() => {
           <label>结束时间 <a-input v-model:value="draft.to" type="datetime-local" /></label>
         </template>
         <label>级别 <a-select v-model:value="draft.level" aria-label="日志级别" :options="logLevels" allow-clear placeholder="全部级别" /></label>
-        <label>组件 <a-input v-model:value="draft.component" :maxlength="64" allow-clear placeholder="输入组件名称" /></label>
+        <label>组件 <a-input v-model:value="draft.component" :maxlength="64" allow-clear placeholder="输入组件名称或标识" /></label>
         <label>关键词 <a-input v-model:value="draft.keyword" :maxlength="160" allow-clear placeholder="搜索组件、级别或日志内容" /></label>
       </div>
       <div class="monitor-records__actions">
@@ -230,7 +240,7 @@ onUnmounted(() => {
           <template #default="{ row }"><span class="monitor-records__badge" :data-tone="tones[(row as SystemLogRow).level]">{{ levelLabel(row.level) }}</span></template>
         </vxe-column>
         <vxe-column v-if="!compact" field="component" title="组件" min-width="138">
-          <template #default="{ row }"><span class="monitor-records__text">{{ row.component }}</span></template>
+          <template #default="{ row }"><span class="monitor-records__text">{{ componentLabel(row.component) }}</span></template>
         </vxe-column>
         <vxe-column title="操作" width="72" fixed="right">
           <template #default="{ row }"><a-button type="link" @click="details = row">详情</a-button></template>
@@ -238,11 +248,12 @@ onUnmounted(() => {
       </business-table>
       <ListPagination :page="page" :page-size="pageSize" :total="result?.total ?? 0" :disabled="busy || clearing || saving" @change="changePage" />
     </div>
-    <BusinessDrawer v-if="details" modal title="日志详情" :description="details.component" @close="details = undefined">
+    <BusinessDrawer v-if="details" modal title="日志详情" :description="componentLabel(details.component)" @close="details = undefined">
       <template #summary>
         <div class="monitor-records__summary">
           <span>{{ when(details.occurred_at) }}</span>
           <span class="monitor-records__badge" :data-tone="tones[details.level]">{{ levelLabel(details.level) }}</span>
+          <span v-if="details.component">组件标识 <code>{{ details.component }}</code></span>
         </div>
       </template>
       <pre class="monitor-records__message">{{ details.message }}</pre>

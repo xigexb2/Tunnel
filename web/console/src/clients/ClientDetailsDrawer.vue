@@ -68,7 +68,7 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
           删除客户端
         </a-button>
       </a-tab-pane>
-      <a-tab-pane v-if="canViewKey" key="key" tab="客户端 key" :disabled="saving">
+      <a-tab-pane v-if="canViewKey" key="key" tab="客户端密钥" :disabled="saving">
         <ClientKeyPanel v-if="tab === 'key'" :client="client" />
       </a-tab-pane>
       <a-tab-pane key="bandwidth" tab="默认限速" :disabled="saving && tab !== 'bandwidth'">

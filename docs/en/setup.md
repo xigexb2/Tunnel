@@ -29,7 +29,7 @@ Sign in as `admin` with the initial password. For native setup, open `http://127
 
 ## Enroll and start a client
 
-1. Open **Clients → List** (客户端 → 列表), select **Add Client** (添加客户端), and enter a name. With the required permission, reveal and copy the key from **Client Key** (客户端 key) in the client details. Save it at the path specified by `client_key_file`. The native template uses `secrets/client.key`, and the Compose template uses `secrets/device.key`. Copy the server CA certificate to `pki/root.pem`.
+1. Open **Clients → List** (客户端 → 列表), select **Add Client** (添加客户端), and enter a name. With the required permission, reveal and copy the key from **Client Key** (客户端密钥) in the client details. Save it at the path specified by `client_key_file`. The native template uses `secrets/client.key`, and the Compose template uses `secrets/device.key`. Copy the server CA certificate to `pki/root.pem`.
 2. Set `endpoint`, `root`, and `client_key_file` in the client configuration. On first launch, the client uses the WSS control address to request a certificate by default. Set `client_key_endpoint` when operating a separate enrollment listener. For dedicated work relays, set `relay_endpoint` or `relay_endpoints`.
 3. Run `client --config ./client.yml run` or `docker compose up -d --pull never client`. Check that the client is online. It generates its private key locally, requests a certificate, and connects to the control listener.
 

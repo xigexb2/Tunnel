@@ -4,13 +4,13 @@ import { relayLabels } from '../mapping-fields'
 
 defineProps<{ device: Client }>()
 const features: Record<string, string> = {
-  udp_session: 'UDP 会话', proxy_protocol: 'PROXY protocol', p2p: 'XTCP 直连', config_snapshot: '配置下发',
+  udp_session: 'UDP 会话', proxy_protocol: 'PROXY 协议', p2p: 'XTCP 直连', config_snapshot: '配置下发',
 }
 const metadataLabels: Record<string, string> = {
   client_version: '客户端版本', os: '操作系统', arch: 'CPU 架构', hostname: '主机名',
 }
 function featureName(key: string) {
-  return Object.hasOwn(features, key) ? features[key] : key
+  return Object.hasOwn(features, key) ? features[key] : '未知客户端功能'
 }
 </script>
 

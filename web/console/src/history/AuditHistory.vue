@@ -26,10 +26,27 @@ const actionNames: Record<string, string> = {
   account_enabled: '恢复账号', account_disabled: '停用账号',
   account_role_updated: '修改账号角色', account_password_reset: '重置账号密码',
   device_enabled: '恢复设备接入', device_disabled: '暂停设备接入',
-  device_key_revealed: '查看设备 key', device_key_issue: '通过设备 key 签发证书',
+  device_key_revealed: '查看客户端密钥', device_key_issue: '通过客户端密钥签发证书',
   mapping_creation_delegate: '委托新建映射', mapping_creation_revoke: '撤销映射委托',
   mapping_delegate: '委托映射配置', mapping_reclaim: '收回映射配置', mapping_local_publish: '提供端发布映射',
   recovered: '数据库恢复',
+  create: '新建', update: '更新', delete: '删除', renew: '续签', upload: '上传', schedule: '安排续签',
+  clear: '清除', lock: '封禁', release: '解除封禁', reload: '重新加载网关证书',
+  create_project: '创建项目', set_project_member: '设置项目成员', remove_project_member: '移除项目成员',
+  create_project_service: '创建项目服务账号', revoke_project_service: '撤销项目服务账号',
+  device_deleted: '删除设备', device_extensions_saved: '保存设备扩展配置',
+  device_rotate: '轮换设备证书', device_rotate_policy: '设置设备证书轮换策略', device_revoked: '吊销设备证书',
+  visitor_access_saved: '保存访问授权', revoke_visitor_grant: '撤销访问授权',
+  create_private: '创建私有映射', rotate_private: '轮换私有访问凭据',
+  mapping_apply: '应用映射配置', mapping_plan_apply: '应用映射配置方案',
+  ssh_identity_saved: '保存 SSH 网关授权', ssh_identity_revoked: '撤销 SSH 网关授权',
+  update_system_log_settings: '更新系统日志设置', clear_system_logs: '清理系统日志',
+  update_role_permissions: '更新角色权限',
+  device_login_hook: '设备登录插件', heartbeat_hook: '设备心跳插件', work_connection_hook: '工作连接插件',
+  new_proxy_hook: '映射注册插件', new_user_connection_hook: '访问连接插件', close_proxy_hook: '映射关闭插件',
+  security_group_add: '新增安全组', security_group_edit: '编辑安全组', security_group_stop: '停用安全组',
+  security_group_del: '删除安全组', security_group_replace: '替换安全组',
+  security_group_bind: '绑定安全组', security_group_free: '解绑安全组',
 }
 const reasons: Record<string, string> = {
   authenticated: '认证通过', invalid_credentials: '认证失败', rate_limited: '已限频',
@@ -38,6 +55,36 @@ const reasons: Record<string, string> = {
   saved: '已保存', succeeded: '已完成', success: '成功', failed: '失败',
   enabled: '已启用', disabled: '已停用',
   non_persistent_notification_attempted: '已尝试发送非持久化通知',
+  captcha_required: '需要验证码', login_ip_locked: '登录来源 IP 已封禁',
+  certificate_revoked: '证书已吊销', heartbeat_timeout: '心跳超时', heartbeat_hook: '设备心跳插件结束了连接',
+  certificate_issued: '证书已签发', certificate_active: '证书已生效', emergency: '紧急吊销',
+  cancelled: '已取消', manual: '手动轮换', automatic: '自动轮换', device_key: '使用客户端密钥轮换',
+  public_domain: '公网域名', public_domain_certificate: '公网域名证书', public_domain_renewal: '公网域名续签策略',
+  login_security_policy: '登录安全策略', login_security_attempts: '登录失败记录', login_security_ban: '登录 IP 封禁',
+  requested: '已发起', loaded: '证书已加载', generation_changed: '证书代次已变更',
+  reload_busy: '证书正在重新加载', source_unavailable: '证书来源不可用', candidate_invalid: '待加载证书无效',
+  hook_busy: '插件繁忙', hook_timeout: '插件响应超时', hook_unavailable: '插件不可用',
+  hook_invalid_response: '插件返回无效结果', hook_denied: '插件拒绝', operation_missing: '缺少关联操作',
+  delivered: '已送达',
+}
+
+function auditAction(action: string) {
+  if (!action) return '—'
+  return Object.hasOwn(actionNames, action) ? actionNames[action] : '未知操作'
+}
+
+function auditResult({ action, reason }: AuditRow) {
+  if (!reason) return '—'
+  if (Object.hasOwn(reasons, reason)) return reasons[reason]
+  if (action === 'security_group_stop' && /^bindings=\d+$/.test(reason)) {
+    return `已停用，关联 ${reason.slice('bindings='.length)} 条映射`
+  }
+  if (action === 'security_group_replace') {
+    const replacement = /^to=[\w-]+,n=(\d+)$/.exec(reason)
+    if (replacement) return `已替换，涉及 ${replacement[1]} 条映射`
+  }
+  if (action === 'security_group_bind' || action === 'security_group_free') return `安全组 ${reason}`
+  return /\p{Script=Han}/u.test(reason) ? reason : '未知结果'
 }
 const selected = ref<AuditCategory>('login')
 const displayed = ref<AuditCategory>('login')
@@ -125,16 +172,16 @@ onUnmounted(() => lifecycle.abort())
           empty-text="暂无审计记录" :first-row="index * pageSize" custom-selection>
           <vxe-column title="时间" min-width="156"><template #default="{ row }"><HistoryTimestamp :value="row.happened_at" /></template></vxe-column>
           <vxe-column field="owner" title="账号" min-width="90" />
-          <vxe-column title="动作" min-width="112"><template #default="{ row }">{{ actionNames[row.action] ?? row.action }}</template></vxe-column>
+          <vxe-column title="动作" min-width="112"><template #default="{ row }">{{ auditAction(row.action) }}</template></vxe-column>
           <vxe-column field="subject" title="对象" min-width="140" />
           <vxe-column field="source_addr" title="来源" min-width="130" />
-          <vxe-column title="结果" min-width="125"><template #default="{ row }">{{ reasons[row.reason] ?? row.reason }}</template></vxe-column>
+          <vxe-column title="结果" min-width="125"><template #default="{ row }">{{ auditResult(row) }}</template></vxe-column>
           <vxe-column title="操作" width="78"><template #default="{ row }"><a-button type="link" size="small" @click="details = row">详情</a-button></template></vxe-column>
         </business-table>
       </template>
       <template #record="{ row }">
         <div class="history-record-header">
-          <strong>{{ actionNames[row.action] ?? row.action }}</strong>
+          <strong>{{ auditAction(row.action) }}</strong>
           <a-button type="link" size="small" @click="details = row">详情</a-button>
         </div>
         <dl class="history-record-fields">
@@ -142,7 +189,7 @@ onUnmounted(() => lifecycle.abort())
           <div><dt>账号</dt><dd>{{ row.owner || '—' }}</dd></div>
           <div class="history-record-full"><dt>对象</dt><dd>{{ row.subject || '—' }}</dd></div>
           <div><dt>来源</dt><dd>{{ row.source_addr || '—' }}</dd></div>
-          <div><dt>结果</dt><dd>{{ reasons[row.reason] ?? row.reason }}</dd></div>
+          <div><dt>结果</dt><dd>{{ auditResult(row) }}</dd></div>
         </dl>
       </template>
     </HistoryRecords>
@@ -151,9 +198,9 @@ onUnmounted(() => lifecycle.abort())
     <BusinessDrawer v-if="details" modal title="审计详情" @close="details = undefined">
       <template #summary>
         <a-descriptions :column="1" size="small">
-          <a-descriptions-item label="动作">{{ actionNames[details.action] ?? details.action }}</a-descriptions-item>
+          <a-descriptions-item label="动作">{{ auditAction(details.action) }}</a-descriptions-item>
           <a-descriptions-item label="时间"><HistoryTimestamp :value="details.happened_at" /></a-descriptions-item>
-          <a-descriptions-item label="结果">{{ reasons[details.reason] ?? details.reason }}</a-descriptions-item>
+          <a-descriptions-item label="结果">{{ auditResult(details) }}</a-descriptions-item>
         </a-descriptions>
       </template>
       <Tabs>
@@ -169,6 +216,12 @@ onUnmounted(() => lifecycle.abort())
           <a-descriptions :column="1" size="small" bordered>
             <a-descriptions-item label="连接代次">{{ details.generation || '—' }}</a-descriptions-item>
             <a-descriptions-item label="协议版本">{{ details.protocol_version || '—' }}</a-descriptions-item>
+          </a-descriptions>
+        </TabPane>
+        <TabPane key="raw" tab="原始记录">
+          <a-descriptions :column="1" size="small" bordered>
+            <a-descriptions-item label="动作代码"><code>{{ details.action || '—' }}</code></a-descriptions-item>
+            <a-descriptions-item label="原始结果"><code>{{ details.reason || '—' }}</code></a-descriptions-item>
           </a-descriptions>
         </TabPane>
       </Tabs>

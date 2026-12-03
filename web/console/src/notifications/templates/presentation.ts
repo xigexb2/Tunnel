@@ -1,4 +1,4 @@
-import { eventLabels, type ChannelKind, type EventKind } from '../api'
+import type { ChannelKind } from '../api'
 import type { ChannelTemplate, TemplateFormat } from './api'
 
 export const templateFormats: Record<ChannelKind, TemplateFormat> = {
@@ -21,5 +21,5 @@ export const templateFormatHints: Record<TemplateFormat, string> = {
   json: '填写 JSON 对象。将变量插入带双引号的字符串值中。',
 }
 
-export const templateEventLabel = (event: string) => eventLabels[event as EventKind | 'channel_test'] ?? event
+export { notificationEventLabel as templateEventLabel } from '../api'
 export const templateStateLabel = (row: ChannelTemplate) => row.customized ? '自定义' : row.built_in ? '渠道预置' : '空模板'

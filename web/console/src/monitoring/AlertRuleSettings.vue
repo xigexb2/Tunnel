@@ -26,7 +26,7 @@ const event = ref<EventKind>()
 const status = ref<'enabled' | 'disabled'>()
 const statuses = [{ value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }]
 const eventOptions = runtimeEvents.map(value => ({ value, label: eventLabels[value] }))
-const eventLabel = (value: EventKind) => eventLabels[value] ?? value
+const eventLabel = (value: EventKind) => Object.hasOwn(eventLabels, value) ? eventLabels[value] : '未知告警事件'
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => configured.value.filter(rule =>
   runtimeEvents.includes(rule.event_type) &&
   (!event.value || rule.event_type === event.value) &&

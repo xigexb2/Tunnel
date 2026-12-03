@@ -107,13 +107,16 @@ const memberPage = useListPage(() => healthMembers.value.filter(row => (!memberH
     row.online == null ? '未知' : row.online ? '在线' : '离线', healthLabel(row.health.status).title, healthDetails(row.health))),
   () => [memberKeyword.value, memberHealth.value, healthRouteId.value])
 function healthLabel(state: PublicHealth['status']) {
-  return healthLabels[state]
+  return Object.hasOwn(healthLabels, state) ? healthLabels[state] : { title: '未知健康状态' }
 }
 
 function healthDetails(health: PublicHealth) {
   if (health.checked_at_ms == null) return undefined
   const details = [`最近检查 ${dateTime.format(health.checked_at_ms)}`]
-  if (health.reason) details.push(healthReasons[health.reason], `连续失败 ${health.consecutive_failures} 次`)
+  if (health.reason) {
+    const reason = Object.hasOwn(healthReasons, health.reason) ? healthReasons[health.reason] : '未知探测失败原因'
+    details.push(reason, `连续失败 ${health.consecutive_failures} 次`)
+  }
   if (health.http_status != null) details.push(`HTTP ${health.http_status}`)
   return details.join(' · ')
 }

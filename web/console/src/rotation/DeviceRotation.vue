@@ -18,7 +18,7 @@ const info = ref<DeviceRotation>()
 const picked = computed(() => props.devices.find(device => device.id === current.value))
 const options = computed(() => props.devices.map(device => ({ label: device.label, value: device.id })))
 const sourceLabels: Record<DeviceOperation['source'], string> = {
-  manual: '手动', automatic: '自动', device_key: '客户端 key',
+  manual: '手动', automatic: '自动', device_key: '客户端密钥',
 }
 const keyword = ref('')
 const source = ref('')
@@ -171,7 +171,7 @@ async function submit() {
       if (!password) throw new Error('请输入当前登录密码')
       await credentialApi(path + '/revoke', 'POST', { password }, writes.signal)
       writes.signal.throwIfAborted()
-      message.success('客户端证书和客户端 key 已吊销')
+      message.success('客户端证书和密钥已吊销')
     } else {
       const result = selected.mode === 'start'
         ? await api<{ operation_id: string }>('/rotation-operations', 'POST', {
@@ -230,7 +230,7 @@ onUnmounted(() => {
       </div>
       <a-alert v-if="issue" :message="issue" type="error" show-icon />
       <a-alert v-if="info?.revocation" :message="'客户端已吊销 · ' + seconds(info.revocation.revoked_at)"
-        description="该客户端的全部证书和 key 均已失效。请添加新的客户端接入。" type="warning" show-icon />
+        description="该客户端的全部证书和密钥均已失效。请添加新的客户端接入。" type="warning" show-icon />
       <a-alert v-else-if="expired" message="客户端证书已过期"
         description="请通过客户端注册流程恢复身份，过期证书无法续期。" type="warning" show-icon />
       <p v-if="!devices.length">添加客户端后可查看它的证书和轮换记录。</p>
@@ -286,7 +286,7 @@ onUnmounted(() => {
       <p v-else-if="dialog?.mode === 'start'">客户端将在本机生成新私钥。轮换可能重建控制连接，离线客户端须在操作期限内上线。</p>
       <p v-else-if="dialog?.mode === 'cancel'">将停止该轮换操作，当前证书保持有效。</p>
       <a-form v-else-if="dialog?.mode === 'revoke'" layout="vertical" @submit="submit">
-        <p>将立即断开该客户端的连接，并永久吊销全部证书和客户端 key。</p>
+        <p>将立即断开该客户端的连接，并永久吊销全部证书和密钥。</p>
         <a-form-item label="当前登录密码">
           <a-input-password v-model:value="revokePassword" aria-label="当前登录密码" autocomplete="current-password"
             :maxlength="256" :disabled="busy" />

@@ -31,7 +31,7 @@ let latestSeen: LogCursor | undefined
 let request: AbortController | undefined
 let stream: AbortController | undefined
 
-const levels = {
+const levels: Record<string, { text: string; color?: string }> = {
   info: { text: '信息', color: 'blue' }, warn: { text: '警告', color: 'orange' }, error: { text: '错误', color: 'red' },
 }
 const levelOptions = [{ value: '', label: '全部级别' }, ...Object.entries(levels).map(([value, item]) => ({ value, label: item.text }))]
@@ -44,12 +44,16 @@ const events: Record<string, string> = {
 }
 
 function eventLabel(event: string) {
-  return Object.hasOwn(events, event) ? events[event] : event
+  return Object.hasOwn(events, event) ? events[event] : '未知日志事件'
+}
+
+function logLevel(level: string) {
+  return Object.hasOwn(levels, level) ? levels[level] : { text: '未知级别' }
 }
 
 const live = useListPage(
   () => liveRows.value.filter(row => (!level.value || row.level === level.value)
-    && matchesKeyword(submittedKeyword.value, row.event, eventLabel(row.event), row.level, levels[row.level]?.text)),
+    && matchesKeyword(submittedKeyword.value, row.event, eventLabel(row.event), row.level, logLevel(row.level).text)),
   () => [submittedKeyword.value, level.value, batch.value],
 )
 const page = computed(() => following.value ? live.page.value : history.value?.page ?? 1)
@@ -226,14 +230,14 @@ onUnmounted(() => {
               {{ eventLabel(row.event) }}
             </a-button>
             <div v-if="compact" class="device-log-meta">
-              <a-tag :color="levels[(row as DeviceLog).level]?.color">{{ levels[(row as DeviceLog).level]?.text ?? row.level }}</a-tag>
+              <a-tag :color="logLevel(row.level).color">{{ logLevel(row.level).text }}</a-tag>
               <time class="device-log-time">{{ dateTime(row.occurred_at * 1000) }}</time>
             </div>
           </template>
         </vxe-column>
         <vxe-column v-if="!compact" title="级别" width="74">
           <template #default="{ row }">
-            <a-tag :color="levels[(row as DeviceLog).level]?.color">{{ levels[(row as DeviceLog).level]?.text ?? row.level }}</a-tag>
+            <a-tag :color="logLevel(row.level).color">{{ logLevel(row.level).text }}</a-tag>
           </template>
         </vxe-column>
         <vxe-column v-if="!compact" title="上报时间" width="128">
@@ -249,7 +253,7 @@ onUnmounted(() => {
     </div>
     <ListPagination :page="page" :page-size="pageSize" :total="total" :disabled="busy" @change="setPage" />
     <DeviceLogDetail v-if="detail" :log="detail" :event-label="eventLabel(detail.event)"
-      :level-label="levels[detail.level]?.text ?? detail.level" :level-color="levels[detail.level]?.color"
+      :level-label="logLevel(detail.level).text" :level-color="logLevel(detail.level).color"
       @close="detail = undefined" />
   </section>
 </template>

@@ -95,7 +95,9 @@ const states: Record<string, [string, string]> = {
   queued: ['已排队', 'blue'],
   preparing: ['正在准备', 'blue'],
   waiting_external: ['等待外部操作', 'orange'],
+  waiting_restart: ['等待重启', 'orange'],
   waiting_client: ['等待设备', 'orange'],
+  retry_wait: ['等待重试', 'orange'],
   verifying: ['等待确认', 'blue'],
   activating: ['正在切换', 'blue'],
   draining: ['旧连接排空中', 'blue'],
@@ -104,8 +106,8 @@ const states: Record<string, [string, string]> = {
   cancelled: ['已取消', 'default'],
   needs_attention: ['待人工处理', 'orange'],
 }
-export const stateLabel = (status: string) => states[status]?.[0] ?? status
-export const stateColor = (status: string) => states[status]?.[1] ?? 'default'
+export const stateLabel = (status: string) => Object.hasOwn(states, status) ? states[status]?.[0] : '未识别的阶段'
+export const stateColor = (status: string) => Object.hasOwn(states, status) ? states[status]?.[1] : 'default'
 export const inProgress = (status: string) => [
   'queued', 'preparing', 'waiting_external', 'waiting_client', 'verifying', 'activating', 'draining',
 ].includes(status)

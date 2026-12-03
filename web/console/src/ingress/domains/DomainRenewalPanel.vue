@@ -17,6 +17,10 @@ const loading = ref(false)
 const writing = ref(false)
 const error = ref('')
 const policy = computed(() => view.value?.policy)
+const policyStatus = computed(() => {
+  const status = policy.value?.status
+  return status && Object.hasOwn(statuses, status) ? statuses[status] : { label: '未知签发状态' }
+})
 let readRequest: AbortController | undefined
 let reportedSuccess: number | undefined
 
@@ -176,10 +180,10 @@ function remove() {
         @save="save" @cancel="cancelEdit" />
       <template v-else>
         <dl v-if="policy" class="compact-card__facts renewal-details" aria-live="polite">
-          <div><dt>DNS 服务商</dt><dd>{{ dnsProviders[policy.provider].label }}</dd></div>
+          <div><dt>DNS 服务商</dt><dd>{{ Object.hasOwn(dnsProviders, policy.provider) ? dnsProviders[policy.provider].label : '未知服务商' }}</dd></div>
           <div><dt>验证方式</dt><dd>DNS-01</dd></div>
           <div><dt>自动续签</dt><dd>{{ policy.enabled ? '已启用' : '已停用' }}</dd></div>
-          <div><dt>执行状态</dt><dd><a-tag :color="statuses[policy.status].color">{{ statuses[policy.status].label }}</a-tag></dd></div>
+          <div><dt>执行状态</dt><dd><a-tag :color="policyStatus.color">{{ policyStatus.label }}</a-tag></dd></div>
           <div><dt>最近尝试</dt><dd>{{ dateTime(policy.last_attempt_at) }}</dd></div>
           <div><dt>最近签发</dt><dd>{{ dateTime(policy.last_success_at) }}</dd></div>
           <div><dt>下次尝试</dt><dd>{{ dateTime(policy.next_attempt_at) }}</dd></div>

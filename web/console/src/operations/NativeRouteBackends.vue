@@ -194,7 +194,9 @@ onUnmounted(() => lifetime.abort())
       </vxe-column>
       <vxe-column title="探测状态" min-width="250" class-name="wrap-table-cell">
         <template #default="{ row }">
-          <a-tag v-if="row.health" :color="statusColors[row.health.status as PublicHealth['status']]">{{ statusLabels[row.health.status as PublicHealth['status']] }}</a-tag>
+          <a-tag v-if="row.health" :color="Object.hasOwn(statusColors, row.health.status) ? statusColors[row.health.status as PublicHealth['status']] : undefined">
+            {{ Object.hasOwn(statusLabels, row.health.status) ? statusLabels[row.health.status as PublicHealth['status']] : '未知健康状态' }}
+          </a-tag>
           <span v-else>—</span>
           <span v-if="row.health?.http_status"> HTTP {{ row.health.http_status }}</span>
           <span v-if="row.health?.consecutive_failures"> 连续失败 {{ row.health.consecutive_failures }} 次</span>

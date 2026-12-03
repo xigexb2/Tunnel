@@ -5,7 +5,7 @@ import { listPageSizes, matchesKeyword } from '../lists/useListPage'
 import HistoryRecords from './HistoryRecords.vue'
 import HistoryTimestamp from './HistoryTimestamp.vue'
 import {
-  jobName, jobNames, jobRunStatuses, jobRunTriggers, loadJobRuns,
+  jobName, jobNames, jobRunStatus, jobRunStatuses, jobRunTrigger, jobRunTriggers, loadJobRuns,
   type JobRun, type JobRunFilters, type JobRunPage,
 } from './api'
 
@@ -83,11 +83,11 @@ defineExpose({ refresh: () => load() })
       <business-table :data="response?.items ?? []" :loading="loading" :row-config="{ keyField: 'id' }"
         empty-text="暂无匹配的执行记录" :first-row="((response?.page ?? 1) - 1) * (response?.page_size ?? 10)" custom-selection>
         <vxe-column v-if="!jobId" title="任务" min-width="155"><template #default="{ row }">{{ jobName(row.job_id) }}</template></vxe-column>
-        <vxe-column title="触发方式" width="105"><template #default="{ row }">{{ jobRunTriggers[row.trigger_type] ?? row.trigger_type }}</template></vxe-column>
+        <vxe-column title="触发方式" width="105"><template #default="{ row }">{{ jobRunTrigger(row.trigger_type) }}</template></vxe-column>
         <vxe-column title="开始时间（北京时间）" min-width="188"><template #default="{ row }"><HistoryTimestamp :value="row.started_at" /></template></vxe-column>
         <vxe-column title="耗时" width="100"><template #default="{ row }">{{ duration(row) }}</template></vxe-column>
         <vxe-column title="状态" width="100"><template #default="{ row }">
-          <a-tag :color="row.status === 'success' ? 'green' : row.status === 'failed' ? 'red' : 'default'">{{ jobRunStatuses[row.status] ?? row.status }}</a-tag>
+          <a-tag :color="row.status === 'success' ? 'green' : row.status === 'failed' ? 'red' : 'default'">{{ jobRunStatus(row.status) }}</a-tag>
         </template></vxe-column>
         <vxe-column title="操作" width="78"><template #default="{ row }"><a-button type="link" size="small" @click="emit('detail', row)">详情</a-button></template></vxe-column>
       </business-table>
@@ -95,12 +95,12 @@ defineExpose({ refresh: () => load() })
     <template #record="{ row }">
       <div class="history-record-header">
         <strong v-if="!jobId">{{ jobName(row.job_id) }}</strong>
-        <a-tag :color="row.status === 'success' ? 'green' : row.status === 'failed' ? 'red' : 'default'">{{ jobRunStatuses[row.status] ?? row.status }}</a-tag>
+        <a-tag :color="row.status === 'success' ? 'green' : row.status === 'failed' ? 'red' : 'default'">{{ jobRunStatus(row.status) }}</a-tag>
         <a-button type="link" size="small" @click="emit('detail', row)">详情</a-button>
       </div>
       <dl class="history-record-fields">
         <div><dt>开始时间</dt><dd><HistoryTimestamp :value="row.started_at" /></dd></div>
-        <div><dt>触发方式</dt><dd>{{ jobRunTriggers[row.trigger_type] ?? row.trigger_type }}</dd></div>
+        <div><dt>触发方式</dt><dd>{{ jobRunTrigger(row.trigger_type) }}</dd></div>
         <div><dt>耗时</dt><dd>{{ duration(row) }}</dd></div>
       </dl>
     </template>
