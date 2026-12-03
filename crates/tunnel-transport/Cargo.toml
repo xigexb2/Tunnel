@@ -34,7 +34,7 @@ tunnel-pki = { path = "../tunnel-pki" }
 tunnel-protocol = { path = "../tunnel-protocol" }
 url = "2.5"
 webpki-roots = "1"
-yamux = "=0.13.8"
+yamux = "=0.13.10"
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
