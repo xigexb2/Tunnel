@@ -4,7 +4,7 @@
 
 ## Why can't I reach the console remotely?
 
-Port `9650` serves the Tunnel console, management API, and device enrollment. TCP serves HTTP/1.1 and cleartext HTTP/2. UDP serves private-network management HTTP/3 with the gateway certificate. The public Nginx endpoint accepts HTTPS on `443/TCP` and `443/UDP` and proxies to `9650/TCP`. Business applications use a separate Web Reverse Proxy listener. [Nginx example](../../deploy/nginx-console.conf) · [Business routing example](examples.md#publish-an-internal-application-with-web-reverse-proxy)
+Port `9650/TCP` provides direct console and management API access over HTTP/1.1 and cleartext HTTP/2. Port `9650/UDP` serves management HTTP/3 with the gateway certificate and supports device enrollment. Nginx on the same host accepts HTTPS on `443/TCP` and can serve HTTP/3 on `443/UDP`. It forwards management requests and device enrollment over `/run/xigexb-tunnel/admin.sock`. Business applications use a separate Web Reverse Proxy listener. [Nginx example](../../deploy/nginx-console.conf) · [Business routing example](examples.md#publish-an-internal-application-with-web-reverse-proxy)
 
 ## What should I check when a client won't connect?
 

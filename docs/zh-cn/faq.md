@@ -4,7 +4,7 @@
 
 ## 为什么远程打不开管理台？
 
-`9650` 用于 Tunnel 管理台、管理 API 和设备领证。TCP 提供 HTTP/1.1 和明文 HTTP/2，UDP 使用网关证书提供部署网络内的管理端 HTTP/3。公网 Nginx 在 `443/TCP` 和 `443/UDP` 接收 HTTPS，再转发至 `9650/TCP`。业务应用使用独立的 Web 反向代理监听。 [Nginx 示例](../../deploy/nginx-console.conf) · [业务配置示例](examples.md#用-web-反向代理发布内网应用)
+`9650/TCP` 提供直连管理台和管理 API，支持 HTTP/1.1 和明文 HTTP/2。`9650/UDP` 使用网关证书提供管理端 HTTP/3，也支持设备领证。同机 Nginx 在 `443/TCP` 接收 HTTPS，可在 `443/UDP` 开启 HTTP/3，并通过 `/run/xigexb-tunnel/admin.sock` 转发管理请求和设备领证。业务应用使用独立的 Web 反向代理监听。 [Nginx 示例](../../deploy/nginx-console.conf) · [业务配置示例](examples.md#用-web-反向代理发布内网应用)
 
 ## 客户端连不上怎么排查？
 
