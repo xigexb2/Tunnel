@@ -13,6 +13,7 @@ import { matchesKeyword, useListPage } from '../lists/useListPage'
 import SecurityGroupAction from './SecurityGroupAction.vue'
 import SecurityGroupRowActions from './SecurityGroupRowActions.vue'
 import SecurityRuleEditor from './SecurityRuleEditor.vue'
+import { normalizeSource, sourceHint } from '../security/source-rules'
 
 const props = defineProps<{ canConfigure: boolean; mappings: Mapping[] }>()
 const resources = ref<SecurityResources>()
@@ -139,7 +140,8 @@ async function saveGroup() {
   if (encoder.encode(name).byteLength > 120) throw new Error('请将安全组名称缩短至 120 字节以内')
   if (encoder.encode(draft.description).byteLength > 360) throw new Error('请将安全组说明缩短至 360 字节以内')
   const rules = draft.rules.map((rule, index) => {
-    if (!rule.cidr.trim()) throw new Error(`请输入第 ${index + 1} 条规则的来源 IP 或 CIDR`)
+    const source = normalizeSource(rule.cidr)
+    if (!source) throw new Error('请检查第 ' + (index + 1) + ' 条规则的来源。' + sourceHint)
     if (!Number.isInteger(rule.priority) || rule.priority < 0 || rule.priority > 65535) {
       throw new Error(`请输入第 ${index + 1} 条规则的优先级，范围是 0 至 65535 的整数`)
     }
@@ -154,7 +156,7 @@ async function saveGroup() {
       throw new Error('第 ' + (index + 1) + ' 条规则的备注最多 120 字节，且不能包含控制字符')
     }
     return {
-      ...rule, cidr: rule.cidr.trim(), protocol: rule.protocol ?? undefined,
+      ...rule, cidr: source, protocol: rule.protocol ?? undefined,
       port_start: start, port_end: end, remark: remark || undefined,
     }
   })

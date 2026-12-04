@@ -1,0 +1,59 @@
+import { api } from '../../../api'
+import { credentialApi } from '../../../accounts/credential-api'
+
+export type MqttRelayCredential = { username: string; has_password: boolean; has_tls_identity: boolean }
+
+export type MqttRelay = {
+  id: string
+  label: string
+  host: string
+  port: number
+  namespace: string
+  server_name: string
+  enabled: boolean
+  allow_shared: boolean
+  has_ca: boolean
+  server: MqttRelayCredential
+  clients: (MqttRelayCredential & { ref: string })[]
+  source: 'managed' | 'deployment'
+}
+
+export type BrokerTlsIdentity = { cert_pem: string; key_pem: string }
+
+type CredentialInput = { username: string; password?: string; tls_identity?: BrokerTlsIdentity | null }
+
+export type MqttRelayInput = {
+  label: string
+  host: string
+  port: number
+  namespace: string
+  server_name: string
+  enabled: boolean
+  allow_shared: boolean
+  ca_pem?: string | null
+  server: CredentialInput
+  clients: (CredentialInput & { ref: string })[]
+}
+
+type MqttRelayPage = { items: MqttRelay[]; total: number; page: number; page_size: number }
+
+const path = '/mqtt-relays'
+
+export function mqttRelays(page: number, pageSize: number, search: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
+  if (search) query.set('search', search)
+  return api<MqttRelayPage>(`${path}?${query}`, 'GET', undefined, signal)
+}
+
+export function saveMqttRelay(input: MqttRelayInput, id: string | undefined, signal: AbortSignal) {
+  const requestPath = id ? `${path}/${encodeURIComponent(id)}` : path
+  return credentialApi<MqttRelay>(requestPath, id ? 'PUT' : 'POST', input, signal)
+}
+
+export function deleteMqttRelay(id: string, signal: AbortSignal) {
+  return api<void>(`${path}/${encodeURIComponent(id)}`, 'DELETE', undefined, signal)
+}
+
+export function brokerAddress(host: string, port: number) {
+  return `${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`
+}

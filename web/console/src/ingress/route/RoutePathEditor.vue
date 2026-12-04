@@ -3,13 +3,17 @@ import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import { computed, reactive, ref, useId } from 'vue'
 import { Switch as ASwitch } from 'ant-design-vue'
 import type { Client } from '../../api'
+import MqttClientEnrollment from '../../clients/mqtt/relay/MqttClientEnrollment.vue'
 import MappingTargetAddress from '../../operations/mapping-editor/MappingTargetAddress.vue'
 import { splitTarget, targetAuthority, type TargetAddress } from '../../operations/mapping-editor/mapping-target'
+import { useConsole } from '../../store'
 import { saveRoutePath, type RouteIngress, type RoutePath, type RouteTarget } from './route-ingress-api'
 import { validRoutePath } from './route-form'
 
 const props = defineProps<{ route: RouteIngress; path?: RoutePath; clients: Client[] }>()
 const emit = defineEmits<{ changed: []; close: [] }>()
+const state = useConsole()
+const enrollingTarget = ref<TargetDraft>()
 let nextTarget = 0
 type TargetDraft = TargetAddress & Pick<RouteTarget, 'provider' | 'protocol'> & { key: number }
 function newTarget(row?: RouteTarget): TargetDraft {
@@ -69,6 +73,11 @@ async function save() {
     busy.value = false
   }
 }
+
+function enrolled(client: Client) {
+  if (enrollingTarget.value) enrollingTarget.value.provider = client.id
+  enrollingTarget.value = undefined
+}
 </script>
 
 <template>
@@ -99,6 +108,8 @@ async function save() {
               :extra="mqttProfiles.has(row.provider) ? `工作中继继承 MQTT 桥接 · ${mqttProfiles.get(row.provider)}` : undefined" required>
               <a-select :id="'route-provider-' + row.key" v-model:value="row.provider" :options="providers"
                 show-search option-filter-prop="label" :disabled="busy" />
+              <a-button v-if="state.can('clients.create')" type="link" class="add-mqtt-target" html-type="button"
+                :disabled="busy" @click="enrollingTarget = row">添加 MQTT 目标</a-button>
             </a-form-item>
             <a-form-item label="目的协议" :html-for="'route-transport-' + row.key" required>
               <a-select :id="'route-transport-' + row.key" v-model:value="row.protocol" :options="protocols" :disabled="busy" />
@@ -119,12 +130,15 @@ async function save() {
       <a-button :disabled="busy" @click="requestClose">取消</a-button>
       <a-button type="primary" html-type="submit" :form="formId" :loading="busy">保存路径</a-button>
     </template>
+    <MqttClientEnrollment v-if="enrollingTarget && state.can('clients.create')"
+      @close="enrollingTarget = undefined" @saved="enrolled" />
   </BusinessDrawer>
 </template>
 
 <style scoped>
 .route-path-form { display: grid; gap: 20px; }
 .route-path-form :deep(.ant-form-item) { min-inline-size: 0; margin: 0; }
+.add-mqtt-target { padding-inline: 0; }
 .field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .route-targets { min-inline-size: 0; display: grid; gap: 14px; }
 .targets-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; }

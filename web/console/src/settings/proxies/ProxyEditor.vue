@@ -1,0 +1,199 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import { Checkbox, InputPassword, Switch, Tabs, TabPane } from 'ant-design-vue'
+import BusinessDrawer from '../../layout/BusinessDrawer.vue'
+import { maxProxyQuickImport, proxyProtocols, type DownloadProxy, type ProxyImport, type ProxyInput, type ProxyProtocol } from './api'
+
+const props = defineProps<{
+  row?: DownloadProxy
+  choices: DownloadProxy[]
+  busy: boolean
+  error?: string
+}>()
+const emit = defineEmits<{ close: []; save: [config: ProxyInput]; import: [payload: ProxyImport] }>()
+const mode = ref<'standard' | 'quick'>('standard')
+const expiresInput = ref('')
+const expiryDays = ref<number>()
+const expiryChanged = ref(false)
+const importText = ref('')
+const feedback = ref('')
+const existing = props.row
+const draft = reactive({
+  name: existing?.name ?? '',
+  protocol: existing?.protocol ?? 'http' as ProxyProtocol,
+  host: existing?.host ?? '',
+  port: existing?.port ?? 8080 as number | undefined,
+  username: existing?.username ?? '',
+  password: '',
+  clearPassword: false,
+  enabled: existing?.enabled ?? true,
+  fallback: existing?.fallback_id ?? undefined,
+})
+const initial = JSON.stringify(draft)
+const dirty = computed(() => JSON.stringify(draft) !== initial || expiryChanged.value || Boolean(importText.value.trim()))
+
+function asDateText(unix?: number | null) {
+  if (!unix) return ''
+  const date = new Date(unix * 1000)
+  const format = (value: number) => String(value).padStart(2, '0')
+  return [date.getFullYear(), format(date.getMonth() + 1), format(date.getDate())].join('-')
+}
+
+expiresInput.value = asDateText(existing?.expires_at)
+const backupItems = computed(() => props.choices.filter(item => item.id !== existing?.id).map(item => ({
+  value: item.id, label: item.name,
+})))
+const importLines = computed(() => importText.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))
+
+function dateChanged(value: string) {
+  expiresInput.value = value
+  expiryChanged.value = true
+  expiryDays.value = undefined
+}
+
+function setDays(value?: number) {
+  expiryChanged.value = true
+  expiryDays.value = typeof value === 'number' ? value : undefined
+  expiresInput.value = expiryDays.value ? asDateText(Date.now() / 1000 + expiryDays.value * 86400) : ''
+}
+
+function clearExpiry() {
+  setDays()
+}
+
+function save() {
+  feedback.value = ''
+  if (props.busy) return
+  if (mode.value === 'quick') {
+    if (!importLines.value.length) return
+    if (importLines.value.length > maxProxyQuickImport) {
+      feedback.value = '每次最多可导入 ' + maxProxyQuickImport + ' 个代理。'
+      return
+    }
+    const invalid = importLines.value.findIndex(line => !validProxyUrl(line))
+    if (invalid >= 0) {
+      feedback.value = '第 ' + (invalid + 1) + ' 行的代理地址格式有误。'
+      return
+    }
+    emit('import', { urls: importLines.value })
+    return
+  }
+  if (!draft.name.trim()) feedback.value = '请输入代理名称。'
+  else if (!draft.host.trim()) feedback.value = '请输入代理主机地址。'
+  else if (!draft.port || !Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65535) {
+    feedback.value = '请输入 1 至 65535 的整数端口。'
+  } else if ((draft.password || existing?.has_password) && !draft.clearPassword && !draft.username.trim()) {
+    feedback.value = '请填写代理认证用户名。'
+  }
+  if (feedback.value || !draft.port) return
+  let expiresAt = existing?.expires_at ?? null
+  if (expiryChanged.value) {
+    if (expiryDays.value) expiresAt = Math.floor(Date.now() / 1000) + expiryDays.value * 86400
+    else expiresAt = expiresInput.value ? Math.floor(new Date(expiresInput.value + 'T23:59:59').getTime() / 1000) : null
+  }
+  if (expiresAt !== null && expiryChanged.value && (!Number.isFinite(expiresAt) || expiresAt <= Date.now() / 1000)) {
+    feedback.value = '请选择将来的到期日期。'
+    return
+  }
+  const config: ProxyInput = {
+    name: draft.name.trim(), protocol: draft.protocol, host: draft.host.trim(), port: draft.port,
+    username: draft.username.trim() || null, enabled: draft.enabled, fallback_id: draft.fallback ?? null,
+    expires_at: expiresAt,
+  }
+  if (draft.clearPassword) config.password = null
+  else if (draft.password) config.password = draft.password
+  emit('save', config)
+}
+
+function validProxyUrl(value: string) {
+  try {
+    const url = new URL(value)
+    const protocol = url.protocol.slice(0, -1)
+    return proxyProtocols.some(item => item.value === protocol) && Boolean(url.hostname)
+      && !/[\s\\]/u.test(value) && (url.pathname === '' || url.pathname === '/')
+      && !url.search && !url.hash
+  } catch {
+    return false
+  }
+}
+</script>
+
+<template>
+  <BusinessDrawer :title="row ? '编辑代理' : '添加代理'" :busy="busy" :dirty="dirty" @close="emit('close')">
+    <Tabs v-if="!row" v-model:active-key="mode">
+      <TabPane key="standard" tab="标准添加" />
+      <TabPane key="quick" tab="快捷添加" />
+    </Tabs>
+    <a-alert v-if="feedback || error" type="error" show-icon :message="feedback || error" />
+    <a-form :model="draft" layout="vertical" @finish="save">
+      <template v-if="mode === 'standard'">
+        <a-form-item label="名称" html-for="download-proxy-name" required>
+          <a-input id="download-proxy-name" v-model:value="draft.name" :maxlength="120" :disabled="busy" />
+        </a-form-item>
+        <a-form-item label="协议" html-for="download-proxy-protocol" required>
+          <a-select id="download-proxy-protocol" v-model:value="draft.protocol" :options="[...proxyProtocols]" :disabled="busy" />
+        </a-form-item>
+        <div class="two-column endpoint-fields">
+          <a-form-item label="主机" html-for="download-proxy-host" required>
+            <a-input id="download-proxy-host" v-model:value="draft.host" placeholder="域名或 IP 地址" :maxlength="253"
+              :disabled="busy" autocomplete="off" />
+          </a-form-item>
+          <a-form-item label="端口" html-for="download-proxy-port" required>
+            <a-input-number id="download-proxy-port" v-model:value="draft.port" :min="1" :max="65535" :precision="0" :disabled="busy" />
+          </a-form-item>
+        </div>
+        <div class="two-column">
+          <a-form-item label="用户名（可选）" html-for="download-proxy-username">
+            <a-input id="download-proxy-username" v-model:value="draft.username" :disabled="busy" autocomplete="off" />
+          </a-form-item>
+          <a-form-item label="密码（可选）" html-for="download-proxy-password"
+            :extra="row?.has_password ? '留空保留已保存的密码。' : undefined">
+            <InputPassword id="download-proxy-password" v-model:value="draft.password" :disabled="busy || draft.clearPassword"
+              autocomplete="new-password" />
+            <Checkbox v-if="row?.has_password" v-model:checked="draft.clearPassword" :disabled="busy">清除已保存的密码</Checkbox>
+          </a-form-item>
+        </div>
+
+        <a-form-item label="有效期" html-for="download-proxy-expiry" extra="日期按本地时区计算，留空表示长期有效。">
+          <div class="expiry-presets">
+            <a-button v-for="days in [7, 30, 90, 180]" :key="days" size="small" :disabled="busy"
+              :type="expiryDays === days ? 'primary' : 'default'" @click="setDays(days)">{{ days }} 天</a-button>
+            <a-button size="small" type="link" :disabled="busy || !expiresInput" @click="clearExpiry">长期有效</a-button>
+          </div>
+          <div class="two-column">
+            <a-input-number aria-label="自定义有效期天数" :value="expiryDays" :min="1" :max="3650" :precision="0"
+              placeholder="自定义有效期天数" :disabled="busy" @change="setDays" />
+            <a-input id="download-proxy-expiry" :value="expiresInput" type="date" :disabled="busy" @update:value="dateChanged" />
+          </div>
+        </a-form-item>
+
+        <a-form-item label="备用代理" html-for="download-proxy-backup" extra="代理连接或下载失败时，系统会沿备用代理继续尝试。">
+          <a-select id="download-proxy-backup" v-model:value="draft.fallback" :options="backupItems" allow-clear show-search
+            option-filter-prop="label" placeholder="选择备用代理（可选）" :disabled="busy" />
+        </a-form-item>
+        <a-form-item label="启用代理" html-for="download-proxy-enabled">
+          <Switch id="download-proxy-enabled" v-model:checked="draft.enabled" :disabled="busy" />
+        </a-form-item>
+      </template>
+      <a-form-item v-else label="代理列表" html-for="download-proxy-import" required
+        extra="每行一个代理地址，支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H。">
+        <a-textarea id="download-proxy-import" v-model:value="importText" :rows="8" :disabled="busy" autocomplete="off"
+          placeholder="socks5://user:pass@proxy.example.com:1080" />
+      </a-form-item>
+    </a-form>
+    <template #footer="{ requestClose }">
+      <a-button :disabled="busy" @click="requestClose">取消</a-button>
+      <a-button type="primary" :loading="busy" :disabled="mode === 'quick' && !importLines.length" @click="save">
+        {{ mode === 'quick' ? '导入 ' + importLines.length + ' 个代理' : (row ? '保存' : '创建') }}
+      </a-button>
+    </template>
+  </BusinessDrawer>
+</template>
+
+<style scoped>
+.two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.endpoint-fields { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.two-column :deep(.ant-input-number) { inline-size: 100%; }
+.expiry-presets { display: flex; flex-wrap: wrap; gap: 8px; margin-block-end: 8px; }
+@media (max-width: 540px) { .two-column { grid-template-columns: 1fr; } }
+</style>

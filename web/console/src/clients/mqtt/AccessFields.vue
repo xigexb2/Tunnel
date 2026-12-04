@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ApiError } from '../../api'
+import { useConsole } from '../../store'
 import { defaultAccess, mqttProfiles, type AccessDraft } from './access'
+import MqttRelayEditor from './relay/MqttRelayEditor.vue'
+import type { MqttRelay } from './relay/api'
 
 const draft = defineModel<AccessDraft>({ required: true })
-defineProps<{ disabled: boolean }>()
+defineProps<{ disabled: boolean; mqttOnly?: boolean }>()
 
 const accessOptions = [
   { label: '直连服务器', value: 'direct' },
@@ -14,6 +17,9 @@ const profiles = ref<Awaited<ReturnType<typeof mqttProfiles>>>([])
 const loading = ref(false)
 const error = ref('')
 const attempt = ref(0)
+const creating = ref(false)
+const state = useConsole()
+const canCreate = computed(() => state.can('mqttRelays.manage'))
 const selected = computed(() => profiles.value.find(profile => profile.id === draft.value.profileId))
 const authenticationOptions = computed(() => [
   { label: '独立认证', value: 'independent' },
@@ -21,6 +27,7 @@ const authenticationOptions = computed(() => [
 ])
 
 function changeMode(type: AccessDraft['type']) {
+  creating.value = false
   draft.value = { ...defaultAccess(), type }
 }
 
@@ -34,7 +41,17 @@ function update(values: Partial<AccessDraft>) {
   draft.value = { ...draft.value, ...values }
 }
 
-watch([() => draft.value.type, attempt], async ([type], _, onCleanup) => {
+function relayCreated(relay: MqttRelay) {
+  creating.value = false
+  if (relay.enabled) {
+    profiles.value = [...profiles.value.filter(profile => profile.id !== relay.id), relay]
+    changeProfile(relay.id)
+  }
+  attempt.value++
+}
+
+watch(() => state.project, () => { creating.value = false })
+watch([() => draft.value.type, attempt, () => state.project], async ([type], _, onCleanup) => {
   profiles.value = []
   loading.value = type === 'mqtt'
   error.value = ''
@@ -57,16 +74,19 @@ watch([() => draft.value.type, attempt], async ([type], _, onCleanup) => {
 </script>
 
 <template>
-  <a-form-item label="接入方式" html-for="client-access-type" required>
+  <a-form-item v-if="!mqttOnly" label="接入方式" html-for="client-access-type" required>
     <a-select id="client-access-type" :value="draft.type" :options="accessOptions" :disabled="disabled"
       @update:value="changeMode" />
   </a-form-item>
   <template v-if="draft.type === 'mqtt'">
     <a-form-item label="MQTT 接入配置" html-for="client-mqtt-profile" required
       :extra="!loading && !error && profiles.length === 0 ? '服务端还未配置可用的 MQTT Broker。' : undefined">
-      <a-select id="client-mqtt-profile" :value="draft.profileId" :loading="loading" :disabled="disabled || loading"
-        :options="profiles.map(profile => ({ value: profile.id, label: profile.label }))"
-        placeholder="选择 MQTT 接入配置" show-search option-filter-prop="label" @update:value="changeProfile" />
+      <div class="mqtt-profile-input">
+        <a-select id="client-mqtt-profile" :value="draft.profileId" :loading="loading" :disabled="disabled || loading"
+          :options="profiles.map(profile => ({ value: profile.id, label: profile.label }))"
+          placeholder="选择 MQTT 中继" show-search option-filter-prop="label" @update:value="changeProfile" />
+        <a-button v-if="canCreate" html-type="button" :disabled="disabled" @click="creating = true">添加 MQTT 中继</a-button>
+      </div>
       <div v-if="error" role="alert">
         {{ error }}
         <a-button type="link" size="small" :disabled="disabled" @click="attempt++">重试</a-button>
@@ -82,4 +102,10 @@ watch([() => draft.value.type, attempt], async ([type], _, onCleanup) => {
         :maxlength="80" autocomplete="off" @update:value="(credentialRef: string) => update({ credentialRef })" />
     </a-form-item>
   </template>
+  <MqttRelayEditor v-if="creating && canCreate" @close="creating = false" @saved="relayCreated" />
 </template>
+
+<style scoped>
+.mqtt-profile-input { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mqtt-profile-input :deep(.ant-select) { flex: 1 1 200px; min-inline-size: 0; }
+</style>

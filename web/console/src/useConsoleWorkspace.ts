@@ -55,6 +55,7 @@ export function useConsoleWorkspace() {
     rotation: '证书轮换',
     notifications: '通知渠道', notificationTemplates: '通知模板',
     securityManagement: '安全管理', systemSettings: '系统设置',
+    geox: 'GeoX 数据', mqttRelays: '中继 MQTT', downloadProxies: '代理配置',
   }
   const mapping = reactive<MappingDraftInput>({ path: '', label: '', kind: 'tcp', provider: '', target: '', enabled: true })
   const { source, resetSource, ingressProtocol, accessMode } = useVisitorMapping(mapping)

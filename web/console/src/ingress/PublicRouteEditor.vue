@@ -262,7 +262,8 @@ function save() {
           }" :id-prefix="'public-backend-target-' + backend.id" v-model="backend.target" ip-only :disabled="busy" />
         </div>
       </section>
-      <MappingRelayField id="public-relay-protocol" v-model="draft.relayProtocol" :providers="relayProviders" :disabled="busy" />
+      <MappingRelayField id="public-relay-protocol" v-model="draft.relayProtocol" :providers="relayProviders" :disabled="busy"
+        @provider="draft.provider = $event" />
       <MappingCompressionField id="public-relay-compression" v-model="draft.relayCompression" :providers="relayProviders" :disabled="busy" />
       <template v-if="draft.kind === 'http'">
         <HttpHeaderRules v-model="draft.requestHeaders" title="转发请求头" original-request :disabled="busy" />

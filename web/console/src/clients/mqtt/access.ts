@@ -29,10 +29,10 @@ function clientAccessInput(draft: AccessDraft): ClientAccessInput | undefined {
   return { ...access, authentication: 'independent', credential_ref: credentialRef }
 }
 
-export async function createClient(draft: { label: string; access: AccessDraft }) {
+export async function createClient(draft: { label: string; access: AccessDraft }, signal?: AbortSignal) {
   const label = draft.label.trim()
   if (!label) throw new Error('请输入客户端名称')
   if (new TextEncoder().encode(label).length > 120) throw new Error('客户端名称不能超过 120 字节，请缩短后重试')
-  const { id } = await api<{ id: string }>('/clients', 'POST', { label, access: clientAccessInput(draft.access) })
+  const { id } = await api<{ id: string }>('/clients', 'POST', { label, access: clientAccessInput(draft.access) }, signal)
   return { id, label }
 }

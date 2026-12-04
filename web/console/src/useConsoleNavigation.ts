@@ -12,6 +12,8 @@ const paths = {
   ports: '/console/ports',
   targetPresets: '/console/target-presets',
   security: '/console/security',
+  geox: '/console/geox',
+  mqttRelays: '/console/mqtt-relays',
   protocols: '/console/protocols',
   diagnostics: '/console/diagnostics',
   traffic: '/console/traffic',
@@ -23,6 +25,7 @@ const paths = {
   accounts: '/console/accounts',
   securityManagement: '/console/security-management',
   systemSettings: '/console/settings',
+  downloadProxies: '/console/download-proxies',
 } as const
 
 export type ConsolePanel = keyof typeof paths

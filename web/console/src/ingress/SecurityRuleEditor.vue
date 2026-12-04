@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, toRaw } from 'vue'
 import { Checkbox } from 'ant-design-vue'
+import { parseSourceList, sourceHint } from '../security/source-rules'
 import { securityProtocols, type AccessAction, type Rule } from './api'
 
 const rules = defineModel<Rule[]>({ required: true })
@@ -62,13 +63,15 @@ function addBatch() {
     bulkError.value = '请输入 0 到 65,535 之间的优先级。'
     return
   }
-  const sources = [...new Set(bulkSources.value.trim().split(/[\s,，;；]+/u).filter(Boolean))]
-  if (!sources.length) {
-    bulkError.value = '请至少输入一个 IP 地址或 CIDR。'
+  let sources: string[]
+  try {
+    sources = parseSourceList(bulkSources.value)
+  } catch (error) {
+    bulkError.value = error instanceof Error ? error.message : sourceHint
     return
   }
-  if (sources.some(source => !/^[0-9a-f:.]+(?:\/\d{1,3})?$/i.test(source) || !/[.:]/.test(source))) {
-    bulkError.value = '请输入 IPv4、IPv6 或 CIDR，每行可填写一个来源。'
+  if (!sources.length) {
+    bulkError.value = '请至少输入一个来源。'
     return
   }
   if (sources.length > maxRules - rules.value.length) {
@@ -95,7 +98,7 @@ function addBatch() {
       <a-alert v-if="bulkError" :message="bulkError" type="error" show-icon />
       <a-form-item :label="bulkAction === 'allow' ? '批量允许的来源' : '批量拒绝的来源'" required extra="支持多行和逗号分隔，重复输入只添加一条。">
         <a-textarea v-model:value="bulkSources" aria-label="批量来源地址" :rows="4" :maxlength="12000"
-          placeholder="例如 192.0.2.10&#10;2001:db8::/32" :disabled="disabled" />
+          placeholder="例如 192.0.2.10&#10;GEOIP,CN&#10;IP-ASN,13335" :disabled="disabled" />
       </a-form-item>
       <a-form-item label="优先级" required>
         <a-input-number v-model:value="bulkPriority" aria-label="批量优先级" :min="0" :max="65535" :precision="0" :disabled="disabled" />
@@ -114,9 +117,9 @@ function addBatch() {
         </a-space>
       </div>
       <div class="fields">
-        <a-form-item class="source" label="来源 IP 或 CIDR" required>
+        <a-form-item class="source" label="来源地址或 GeoX 规则" :extra="sourceHint" required>
           <a-input :value="rule.cidr" :disabled="disabled" :aria-label="'规则 ' + (index + 1) + ' 的地址'"
-            placeholder="例如 192.0.2.0/24 或 2001:db8::/32" @update:value="(value: string) => update(rule, { cidr: value })" />
+            placeholder="例如 192.0.2.0/24 或 GEOIP,CN" @update:value="(value: string) => update(rule, { cidr: value })" />
         </a-form-item>
         <a-form-item label="优先级" required>
           <a-input-number :value="rule.priority" :disabled="disabled" :aria-label="'规则 ' + (index + 1) + ' 的优先级'"

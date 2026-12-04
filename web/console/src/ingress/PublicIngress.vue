@@ -50,7 +50,7 @@ const mine = computed(() => {
   const owner = activeProject.value?.owner ?? props.account.username
   return domains.value.filter(item => item.owner === owner)
 })
-const canCreateRoute = computed(() => mine.value.length > 0 && props.devices.length > 0)
+const canCreateRoute = computed(() => mine.value.length > 0 && (props.devices.length > 0 || workspace.can('clients.create')))
 let handledCreateRevision = 0
 watch([() => props.createRevision, () => loaded.value && !busy.value], ([revision, ready]) => {
   if (!ready || revision === handledCreateRevision) return

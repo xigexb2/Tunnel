@@ -2,6 +2,7 @@
 import { TabPane, Tabs } from 'ant-design-vue'
 import LoginPolicy from './LoginPolicy.vue'
 import LoginSecurityRecords from './LoginSecurityRecords.vue'
+import LoginBanRules from './LoginBanRules.vue'
 </script>
 
 <template>
@@ -13,7 +14,14 @@ import LoginSecurityRecords from './LoginSecurityRecords.vue'
       <LoginSecurityRecords key="attempts" type="attempts" />
     </TabPane>
     <TabPane key="bans" tab="IP 封禁">
-      <LoginSecurityRecords key="bans" type="bans" />
+      <Tabs size="small" aria-label="IP 封禁" destroy-inactive-tab-pane>
+        <TabPane key="records" tab="IP 封禁记录">
+          <LoginSecurityRecords key="bans" type="bans" />
+        </TabPane>
+        <TabPane key="rules" tab="封禁规则">
+          <LoginBanRules />
+        </TabPane>
+      </Tabs>
     </TabPane>
   </Tabs>
 </template>

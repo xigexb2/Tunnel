@@ -14,18 +14,18 @@ const groups = [
   ] },
   { title: '资源', icon: 'resources', items: [
     ['mappings', '穿透映射', 'mapping'], ['public', '域名与证书', 'globe'], ['rotation', '证书轮换', 'certificate'],
-    ['ports', '端口资源', 'ports'], ['targetPresets', '常用目标', 'mapping'], ['protocols', '协议目录', 'protocols'],
+    ['ports', '端口资源', 'ports'], ['mqttRelays', '中继 MQTT', 'protocols'], ['targetPresets', '常用目标', 'mapping'], ['protocols', '协议目录', 'protocols'],
   ] },
   { title: '通知', icon: 'bell', items: [
     ['notifications', '通知渠道', 'bell'], ['notificationTemplates', '通知模板', 'protocols'],
   ] },
   { title: '安全', icon: 'security', items: [
-    ['security', '安全组', 'security'], ['securityManagement', '安全管理', 'lock'],
+    ['security', '安全组', 'security'], ['geox', 'GeoX 数据', 'globe'], ['securityManagement', '安全管理', 'lock'],
   ] },
   { title: '系统', icon: 'system', items: [
     ['audit', '审计记录', 'audit'], ['configurationHistory', '配置记录', 'history'],
     ['jobs', '任务调度', 'calendar'], ['accounts', '账号与权限', 'visitors'],
-    ['systemSettings', '系统设置', 'appearance'],
+    ['downloadProxies', '代理配置', 'mapping'], ['systemSettings', '系统设置', 'appearance'],
   ] },
 ] as const
 

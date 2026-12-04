@@ -54,6 +54,9 @@ const AlertEventRecords = defineAsyncComponent(() => import('./monitoring/AlertE
 const SystemLogRecords = defineAsyncComponent(() => import('./monitoring/SystemLogRecords.vue'))
 const AlertRuleSettings = defineAsyncComponent(() => import('./monitoring/AlertRuleSettings.vue'))
 const SystemSettings = defineAsyncComponent(() => import('./settings/SystemSettings.vue'))
+const GeoXSettings = defineAsyncComponent(() => import('./security/geox/GeoXSettings.vue'))
+const DownloadProxies = defineAsyncComponent(() => import('./settings/proxies/DownloadProxies.vue'))
+const MqttRelayResources = defineAsyncComponent(() => import('./clients/mqtt/relay/MqttRelayResources.vue'))
 const rulesOpen = ref(false)
 const eventsVersion = ref(0)
 const ActivityOverview = defineAsyncComponent(() => import('./overview/ActivityOverview.vue'))
@@ -258,6 +261,9 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
             <RolePermissions />
           </div>
           <LoginSecurity v-else-if="panel === 'securityManagement'" />
+          <GeoXSettings v-else-if="panel === 'geox'" />
+          <DownloadProxies v-else-if="panel === 'downloadProxies'" />
+          <MqttRelayResources v-else-if="panel === 'mqttRelays'" />
           <SystemSettings v-else-if="panel === 'systemSettings'" :appearance="appearance" :loading="appearanceLoading"
             :server-version="state.account?.server_version" @updated="setAppearance" @reload="loadAppearance" />
         </div>
@@ -308,7 +314,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
         <a-form-item label="目标客户端" html-for="mapping-provider" required>
           <a-select id="mapping-provider" aria-label="目标客户端" v-model:value="mapping.provider" :options="clientOptions" show-search option-filter-prop="label" />
         </a-form-item>
-        <MappingRelayField v-model="mapping.relay_protocol" :providers="[mappingProvider]" :disabled="busy" />
+        <MappingRelayField v-model="mapping.relay_protocol" :providers="[mappingProvider]" :disabled="busy" @provider="mapping.provider = $event" />
         <MappingCompressionField v-model="mapping.relay_compression" :providers="[mappingProvider]" :disabled="busy" />
         <NativePortField v-if="ingress === 'native'" v-model="mapping.port" :provider="mapping.provider" :kind="mapping.kind"
           :current-port="currentNativePort" :hint="portHint" />
