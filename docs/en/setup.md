@@ -38,6 +38,8 @@ On the first start, the server uses the root CA to issue the **Tunnel CA certifi
 
 Sign in to the console as a system administrator. Open **Resources → Certificate Rotation → Gateway and Keys**, select **Rotate Tunnel CA Certificate**, and confirm the rotation.
 
+Direct clients can use the deployment root CA's public certificate as `web_ca` to receive a new Tunnel CA issued by the same root over HTTP/3 automatically. With the default Tunnel CA trust, distribute the new Tunnel CA public certificate through a trusted channel and replace `tunnel-ca.pem` on deployed clients. Keep the existing data directory, device certificate, and private key. When changing the deployment root CA, provision the new trust certificate on clients through a trusted channel after the administrator verifies it.
+
 For native deployment, run `server --config ./server.yml run`. With Compose, build or load the local image, then run `docker compose up -d --pull never server` from the server deployment directory.
 
 Open `http://SERVER_ADDRESS:9650/` in a browser and sign in as `admin` with the initial password. Keep the existing database and data directory for subsequent starts. [HTTPS access](../../deploy/README.en.md#https-management-access)

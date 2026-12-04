@@ -38,6 +38,8 @@ chmod 600 cert/root.key
 
 需要手动轮换时，使用管理员账号登录管理台，在「资源 → 证书轮换 → 网关与密钥」点击「轮换 Tunnel CA 证书」并确认。
 
+直连客户端可将部署根 CA 的公开证书设为 `web_ca`，由客户端通过 HTTP/3 自动接收同一根 CA 下新签发的 Tunnel CA。若沿用默认的 Tunnel CA 信任，轮换时通过可信渠道分发新 Tunnel CA 的公开证书，替换已部署客户端的 `tunnel-ca.pem`，并保留本机数据目录、客户端证书和私钥。更换部署根 CA 时，先通过可信渠道在客户端安装由管理员核验的新信任证书。
+
 原生部署执行 `server --config ./server.yml run`。构建或加载本地镜像后，在服务端部署目录执行 `docker compose up -d --pull never server`。
 
 在浏览器打开 `http://服务器地址:9650/`，用 `admin` 和初始密码登录。后续启动需保留原数据库及数据目录。 [HTTPS 入口配置](../../deploy/README.md#https-管理入口)

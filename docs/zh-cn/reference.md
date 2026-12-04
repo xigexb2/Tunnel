@@ -110,7 +110,7 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 | `data_path`、`log_path` | 本机状态和身份保存在数据目录。见 [数据和日志目录](#数据和日志目录)。 |
 | `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
 | `web_endpoint` | 网关直连 HTTP/3 的 HTTPS 地址，例如 `https://api.tunnel.example.com:9650`。也可通过 `--web-endpoint` 或 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置。只填写协议、主机和可选端口。省略端口时使用 `9650/UDP`。客户端通过此地址获取传输口令和更新证书信任。 |
-| `web_ca` | 可选。用于验证网关证书的 CA PEM 文件，也可用 `--web-ca` 指定。默认使用当前 Tunnel CA，首次使用 ZIP 中的 `tunnel-ca.pem`。 |
+| `web_ca` | 可选。用于验证网关证书的 CA PEM 文件，也可用 `--web-ca` 指定。显式设置时以该文件为准。未设置时，客户端信任已保存的 Tunnel CA 和本机 `tunnel_ca` 指向的证书。首次启动使用 ZIP 中的 `tunnel-ca.pem`。 |
 | `relay_endpoint` / `relay_endpoints` | 提供端的主中继和额外中继地址。全部省略时，优先使用控制地址主机的 KCP `9654/UDP`。KCP 不可用时，可切换到在 `9652/TCP` 通过认证的备用中继。设置其他主中继时，在其主机上补充默认 KCP 地址。显式指定的地址优先。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
 | `source_ip`、`dns_server` | 按需设置出站源 IP 或 DNS 服务器。 |

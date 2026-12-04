@@ -10,8 +10,8 @@ tunnel_ca: cert/tunnel-ca.pem
 # log_path: /srv/tunnel/logs
 # 将管理台显示的客户端密钥填入此处，或在启动环境中设置 TUNNEL_CLIENT_KEY。
 # client_key: ""
-# 默认用当前 Tunnel CA 验证网关证书。需要改用其他 CA 时指定该 CA 的 PEM 文件。
-# web_ca: cert/gateway-ca.pem
+# 可选。设为部署根 CA 的公开证书路径，以支持同一根 CA 下的 Tunnel CA 自动续接。
+# web_ca: cert/root.pem
 
 # 工作中继默认使用控制地址主机的 9654/UDP。
 # 设置主中继时，从该地址补充 KCP 地址。显式 KCP 地址优先。

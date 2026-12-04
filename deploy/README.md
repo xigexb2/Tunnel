@@ -75,7 +75,7 @@ XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到�
 
 客户端默认通过控制地址的主机连接 `9654/UDP` KCP 中继。可用 `relay_endpoint`、`relay_endpoints` 或对应的 `TUNNEL_CLIENT_RELAY_ENDPOINT`、`TUNNEL_CLIENT_RELAY_ENDPOINTS` 配置其他中继。指定主中继后，客户端用该主机补充默认 KCP 地址。显式 KCP 地址优先于自动地址。
 
-将管理台下载的 ZIP 解压到 `cert/`，得到 `client.pem`、`client.key` 和 `tunnel-ca.pem`。Compose 将 `./cert` 只读挂载到 `/app/cert`，镜像从该目录读取三份 PEM 文件。将 `client.key` 的属主设为 UID `10001`、权限设为 `0600`，并确保容器用户能读取其他证书和写入 `data/`、`logs/`。客户端默认使用当前 Tunnel CA 验证网关证书，首次使用 ZIP 中的 `tunnel-ca.pem`。只有需要改用其他网关 CA 时才设置 `TUNNEL_CLIENT_WEB_CA`，填写容器内的 PEM 证书路径。
+将管理台下载的 ZIP 解压到 `cert/`，得到 `client.pem`、`client.key` 和 `tunnel-ca.pem`。Compose 将 `./cert` 只读挂载到 `/app/cert`，镜像从该目录读取三份 PEM 文件。将 `client.key` 的属主设为 UID `10001`、权限设为 `0600`，并确保容器用户能读取其他证书和写入 `data/`、`logs/`。首次使用 ZIP 中的 `tunnel-ca.pem` 验证网关证书。将部署根 CA 的公开证书放入客户端的 `cert/`，并将 `TUNNEL_CLIENT_WEB_CA` 设为容器内的 PEM 路径，可让客户端自动接收同一根 CA 下新签发的 Tunnel CA。沿用默认信任时，轮换后更新客户端的 `tunnel-ca.pem`。 [Tunnel CA 轮换](../docs/zh-cn/setup.md#首次启动服务端)
 
 文件位置不同时，可在 `app.yml` 设置 `certificate`、`certificate_key` 和 `tunnel_ca`，或使用 `TUNNEL_CLIENT_CERTIFICATE`、`TUNNEL_CLIENT_CERTIFICATE_KEY` 和 `TUNNEL_CLIENT_TUNNEL_CA`。使用容器内的路径。
 
