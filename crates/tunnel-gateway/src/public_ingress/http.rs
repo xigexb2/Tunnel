@@ -1,7 +1,7 @@
 //! HTTP 入口按请求解析映射，并通过独立工作连接流式转发
 
 use super::{IngressPeer, PublicIngress, basic};
-use crate::server_hooks::AccessRejection;
+use crate::{accept_tcp, server_hooks::AccessRejection};
 use anyhow::{Context, Result};
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
@@ -42,7 +42,7 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
-            received = listener.accept() => {
+            received = accept_tcp(&listener) => {
                 let (mut stream, peer) = received.context("接受 HTTP 业务连接")?;
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                 let routing = routing.clone();

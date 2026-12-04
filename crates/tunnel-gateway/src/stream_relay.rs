@@ -1,7 +1,7 @@
 //! TCP/TLS 与 WS 内层 TLS 工作中继的分离监听及限额
 
 use super::{
-    ServerHooks, Tls, WorkOrigin, WorkTransport, bind,
+    ServerHooks, Tls, WorkOrigin, WorkTransport, accept_tcp, bind,
     datagram_relay::RelayStream,
     device_stream,
     work_mux::{self, AuthorizedWork, WorkSession},
@@ -114,7 +114,7 @@ async fn accept(
 ) -> Result<(TcpStream, SocketAddr, WorkTransport)> {
     async fn stream(listener: &Option<TcpListener>) -> Result<(TcpStream, SocketAddr)> {
         match listener {
-            Some(listener) => Ok(listener.accept().await?),
+            Some(listener) => Ok(accept_tcp(listener).await?),
             None => pending().await,
         }
     }

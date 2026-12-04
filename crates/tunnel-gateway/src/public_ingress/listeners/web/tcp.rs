@@ -1,6 +1,7 @@
 //! 根据已提交的端口配置处理 Web 或 TCPMUX 连接。
 
 use super::super::super::{IngressPeer, PublicIngress, WebTransport, http, https, tcpmux};
+use crate::accept_tcp;
 use anyhow::{Context, Result};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
@@ -24,7 +25,7 @@ pub(super) async fn run(
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
-            incoming = listener.accept() => {
+            incoming = accept_tcp(&listener) => {
                 let (socket, peer) = incoming.context("接受共享业务 TCP 连接")?;
                 let Ok(permit) = limit.clone().try_acquire_owned() else { continue };
                 let routing = routing.clone();

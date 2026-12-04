@@ -1,6 +1,7 @@
 //! HTTPS 透传保留 TLS 记录，独立的终止入口按 SNI 提供业务证书
 
 use super::{IngressPeer, PublicIngress, http};
+use crate::accept_tcp;
 use anyhow::{Context, Result, ensure};
 use rustls::server::Acceptor;
 use std::{future::Future, sync::Arc, time::Duration};
@@ -101,7 +102,7 @@ where
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
-            result = listener.accept() => {
+            result = accept_tcp(&listener) => {
                 let (mut socket, peer) = result.context("接受 HTTPS 业务连接")?;
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                 wire::tune_tcp(&socket);
