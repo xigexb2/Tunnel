@@ -122,7 +122,7 @@ export type MappingInput = {
   path: string
   port?: number
   provider: string
-  proxy_protocol?: ("v1" | "v2" | null)
+  proxy_protocol?: ("v2" | null)
   relay_compression?: (boolean | null)
   relay_protocol?: ((RelayProtocol) | (null))
   target: string

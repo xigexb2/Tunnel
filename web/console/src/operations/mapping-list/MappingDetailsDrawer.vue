@@ -61,8 +61,8 @@ const providerLabel = computed(() => props.devices.find(device => device.id === 
             <a-button v-if="state.can('mappings.edit') && !mapping.enabled" type="link" danger
               @click="emit('disable')">立即结束排空</a-button>
           </a-descriptions-item>
-          <a-descriptions-item v-if="mapping.port != null && (mapping.kind === 'tcp' || mapping.kind === 'udp')" label="PROXY 协议">
-            {{ mapping.proxy_protocol ?? '关闭' }}
+          <a-descriptions-item v-if="mapping.port != null && (mapping.kind === 'tcp' || mapping.kind === 'udp')" label="转发来源地址">
+            {{ mapping.proxy_protocol ? '开启' : '关闭' }}
           </a-descriptions-item>
           <a-descriptions-item v-if="mapping.udp_policy" label="UDP 回包预算">
             <template v-if="!mapping.udp_policy.responses || !mapping.udp_policy.timeout_ms">只转发请求</template>

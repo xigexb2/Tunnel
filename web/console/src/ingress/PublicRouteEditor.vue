@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { Checkbox, Modal } from 'ant-design-vue'
+import { Checkbox, Modal, Switch } from 'ant-design-vue'
 import type { Client, RelayProtocol } from '../api'
 import MappingRelayField from '../operations/MappingRelayField.vue'
 import MappingCompressionField from '../operations/MappingCompressionField.vue'
@@ -24,7 +24,6 @@ const emit = defineEmits<{
   save: [config: PublicRouteConfig, password?: string]
 }>()
 const original = props.route?.config
-type ProxyProtocol = NonNullable<PublicRouteConfig['proxy_protocol']>
 const maxExtraBackends = 7
 let nextBackendId = 0
 const draft = reactive({
@@ -38,7 +37,7 @@ const draft = reactive({
   path: original?.path ?? '/', username: original?.username ?? '', routeUser: original?.route_user ?? '',
   rewriteHost: original?.rewrite_host ?? '', password: '',
   forceHttps: original?.force_https ?? false, passthrough: original?.connect_passthrough ?? false,
-  proxyProtocol: original?.proxy_protocol ?? 'off' as 'off' | ProxyProtocol,
+  forwardSourceAddress: original ? original.proxy_protocol === 'v2' : true,
   relayProtocol: original?.relay_protocol ?? undefined as RelayProtocol | undefined,
   relayCompression: original?.relay_compression ?? undefined as boolean | undefined,
   requestHeaders: lines(original?.request_headers), responseHeaders: lines(original?.response_headers),
@@ -76,14 +75,8 @@ const relayProviders = computed(() => {
   const providers = new Set([draft.provider, ...draft.backends.map(backend => backend.provider)])
   return [...providers].map(id => props.devices.find(item => item.id === id))
 })
-const proxyOptions: { label: string; value: 'off' | ProxyProtocol }[] = [
-  { label: '关闭', value: 'off' }, { label: 'v1（文本）', value: 'v1' }, { label: 'v2（二进制）', value: 'v2' },
-]
-const proxyProtocol = computed(() => draft.proxyProtocol !== 'off'
-  ? draft.proxyProtocol
-  : null)
 const proxyChangeDisconnects = computed(() => original?.enabled
-  && (original.proxy_protocol ?? null) !== proxyProtocol.value)
+  && (original.proxy_protocol === 'v2') !== draft.forwardSourceAddress)
 const missingFixedListener = computed(() => draft.kind === 'https'
   ? !props.endpoints.https
   : draft.kind === 'http' && legacyWebEntry && draft.listenPort == null
@@ -203,7 +196,7 @@ function save() {
       connect_passthrough: draft.kind === 'tcpmux' && draft.passthrough,
       request_headers: http ? parseHeaders(draft.requestHeaders) : {},
       response_headers: http ? parseHeaders(draft.responseHeaders) : {},
-      proxy_protocol: proxyProtocol.value ?? undefined,
+      proxy_protocol: draft.forwardSourceAddress ? 'v2' : null,
       relay_protocol: draft.relayProtocol,
       relay_compression: draft.relayCompression,
       health_check: healthSettings(),
@@ -295,9 +288,9 @@ function save() {
       <a-form-item v-if="draft.kind === 'tcpmux'">
         <Checkbox v-model:checked="draft.passthrough">向目标转发 CONNECT 握手</Checkbox>
       </a-form-item>
-      <a-form-item label="PROXY 协议" html-for="public-proxy-protocol"
-        extra="启用后，提供端会在业务数据前写入接入地址。请确认提供端和目标服务支持所选版本。">
-        <a-select id="public-proxy-protocol" v-model:value="draft.proxyProtocol" :options="proxyOptions" />
+      <a-form-item label="转发来源地址" html-for="public-forward-source-address"
+        extra="目标服务须能解析 PROXY 协议头。">
+        <Switch id="public-forward-source-address" v-model:checked="draft.forwardSourceAddress" :disabled="busy" />
       </a-form-item>
       <a-alert v-if="proxyChangeDisconnects" type="warning" show-icon message="保存后会断开此路由的现有连接。" />
       <template v-if="draft.kind !== 'https'">

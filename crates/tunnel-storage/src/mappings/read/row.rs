@@ -108,8 +108,8 @@ macro_rules! native_mapping_rows {
                 };
                 let proxy_protocol = match row.try_get("proxy_version")? {
                     0_i64 => None,
-                    1 => Some(Version::V1),
-                    2 => Some(Version::V2),
+                    // 现有启用来源地址转发的映射统一使用二进制头。
+                    1 | 2 => Some(Version::V2),
                     _ => {
                         return Err(sqlx::Error::Protocol(
                             "原生映射的 PROXY 协议版本无效".into(),

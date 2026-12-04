@@ -81,7 +81,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => routes
     && matchesKeyword(filter.value, config.label, config.host, config.path, config.kind, kindLabels.get(config.kind),
       entryText(config), config.target,
       ...(config.backends ?? []).map(backend => backend.target), requires_password ? 'Basic' : undefined,
-      config.proxy_protocol ? 'PROXY ' + config.proxy_protocol : undefined,
+      config.proxy_protocol ? '转发来源地址' : undefined,
       row.security_group_id ? groupLabels.value.get(row.security_group_id) : '未绑定',
       mappingRelayText({ ...row, relay_protocol: config.relay_protocol }, Boolean(config.backends?.length)),
       mappingCompressionText({ ...row, relay_compression: config.relay_compression }), healthLabel(row.health.status).title, routeStatus(row))
@@ -261,7 +261,7 @@ onMounted(() => void run(refresh))
         <vxe-column title="域名与路径" min-width="210"><template #default="{ row }">
           <span class="mono">{{ row.route.config.host }}{{ row.route.config.kind === 'http' ? row.route.config.path : '' }}</span>
           <a-tag v-if="row.route.requires_password">Basic</a-tag>
-          <a-tag v-if="row.route.config.proxy_protocol">PROXY {{ row.route.config.proxy_protocol }}</a-tag>
+          <a-tag v-if="row.route.config.proxy_protocol">转发来源地址</a-tag>
         </template></vxe-column>
         <vxe-column title="类型与监听端口" min-width="190"><template #default="{ row }">
           {{ kindLabels.get(row.route.config.kind) }}

@@ -46,7 +46,7 @@ export type PublicRouteConfig = {
   response_headers?: Record<string, string>
   force_https?: boolean
   connect_passthrough?: boolean
-  proxy_protocol?: 'v1' | 'v2' | null
+  proxy_protocol?: 'v2' | null
   relay_protocol?: RelayProtocol | null
   relay_compression?: boolean | null
   health_check?: PublicHealthCheck | null

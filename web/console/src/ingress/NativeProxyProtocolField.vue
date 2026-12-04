@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { Switch } from 'ant-design-vue'
 import type { Mapping } from '../api'
-
-type Version = NonNullable<Mapping['proxy_protocol']>
 
 const version = defineModel<Mapping['proxy_protocol']>({ required: true })
 const props = defineProps<{
@@ -11,23 +10,18 @@ const props = defineProps<{
   disabled: boolean
 }>()
 
-const options = computed<{ label: string; value: 'off' | Version }[]>(() => [
-  { label: '关闭', value: 'off' },
-  ...(props.kind === 'tcp' ? [{ label: 'v1（文本）', value: 'v1' as const }] : []),
-  { label: 'v2（二进制）', value: 'v2' },
-])
-const selected = computed({
-  get: () => props.kind === 'udp' && version.value === 'v1' ? 'off' : version.value ?? 'off',
-  set: (value: 'off' | Version) => { version.value = value === 'off' ? null : value },
+const forwardSourceAddress = computed({
+  get: () => version.value === 'v2',
+  set: enabled => { version.value = enabled ? 'v2' : null },
 })
 const reconnect = computed(() => props.original?.enabled
-  && (props.original.proxy_protocol ?? 'off') !== selected.value)
+  && (props.original.proxy_protocol === 'v2') !== forwardSourceAddress.value)
 </script>
 
 <template>
-  <a-form-item label="PROXY 协议" html-for="mapping-proxy-protocol"
-    :extra="kind === 'udp' ? '提供端为每个数据报写入 v2 头。原生端口需要监听具体 IP。' : '提供端在业务数据前写入含来源地址的协议头。'">
-    <a-select id="mapping-proxy-protocol" v-model:value="selected" :options="options" :disabled="disabled" />
+  <a-form-item label="转发来源地址" html-for="mapping-forward-source-address"
+    :extra="kind === 'udp' ? '目标服务须能解析数据报中的 PROXY 协议头。原生端口需要监听具体 IP。' : '目标服务须能解析 PROXY 协议头。'">
+    <Switch id="mapping-forward-source-address" v-model:checked="forwardSourceAddress" :disabled="disabled" />
     <a-alert v-if="reconnect" class="protocol-change" type="warning" show-icon message="保存后会断开此映射的现有连接。" />
   </a-form-item>
 </template>

@@ -57,7 +57,7 @@ macro_rules! mapping_version_row {
                         .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
                     action: $text(value, "action")?,
                     saved_at: value.try_get("saved_at")?,
-                    mapping: serde_json::from_str(&$text(value, "mapping")?)
+                    mapping: crate::decode_persisted_route(&$text(value, "mapping")?)
                         .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
                 })
             }

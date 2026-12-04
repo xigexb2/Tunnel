@@ -161,19 +161,15 @@ impl Database {
         tx: &mut NativeTransaction,
         owner: &str,
         path: &str,
-        version: Version,
+        Version::V2: Version,
     ) -> Result<()> {
-        let code = match version {
-            Version::V1 => 1_i64,
-            Version::V2 => 2,
-        };
         native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO native_route_proxy_protocol(owner,path,version) VALUES(?,?,?)",
             )))
             .bind(owner)
             .bind(path)
-            .bind(code)
+            .bind(2_i64)
             .execute(connection)
             .await?;
         });

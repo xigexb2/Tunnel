@@ -104,7 +104,7 @@ fn mapping_schemas(schemas: &mut Value) {
                 "responses":{"type":"integer","minimum":0,"maximum":1024},
                 "timeout_ms":{"type":"integer","minimum":0,"maximum":60000}
             })),
-            "proxy_protocol":{"enum":["v1","v2",null]},"relay_protocol":nullable_ref("RelayProtocol"),
+            "proxy_protocol":{"enum":["v2",null]},"relay_protocol":nullable_ref("RelayProtocol"),
             "target_protocol":reference("TargetProtocol"),
             "target_idle_ms":{"type":"integer","minimum":1000,"maximum":300000,"default":30000},
             "target_adapter":reference("TargetAdapter"),

@@ -1,4 +1,4 @@
-//! 仅接受显式信任的 TCP 上游发送的 PROXY v1/v2 头。
+//! 读取显式信任的 TCP 上游发送的二进制 PROXY v2 头。
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -9,7 +9,6 @@ use std::{
 use tokio::{io::AsyncReadExt, net::TcpStream, time::timeout};
 
 const V2_SIGNATURE: &[u8; 12] = b"\r\n\r\n\0\r\nQUIT\n";
-const V1_LIMIT: usize = 107;
 const V2_LIMIT: usize = 512;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -48,53 +47,9 @@ impl TrustedProxyPeers {
 }
 
 async fn read_header(stream: &mut TcpStream) -> Result<Option<(SocketAddr, SocketAddr)>> {
-    match stream.read_u8().await? {
-        b'P' => read_v1(stream).await,
-        b'\r' => read_v2(stream).await,
-        _ => bail!("可信代理没有提供有效 PROXY 头"),
-    }
-}
-
-async fn read_v1(stream: &mut TcpStream) -> Result<Option<(SocketAddr, SocketAddr)>> {
-    let mut bytes = [0; V1_LIMIT];
-    bytes[0] = b'P';
-    for offset in 1..V1_LIMIT {
-        bytes[offset] = stream.read_u8().await?;
-        if bytes[offset] == b'\n' {
-            let line = std::str::from_utf8(&bytes[..=offset])?;
-            let line = line.strip_suffix("\r\n").context("PROXY v1 结尾无效")?;
-            let mut fields = line.split(' ');
-            ensure!(fields.next() == Some("PROXY"), "PROXY v1 标识无效");
-            let family = fields.next().context("PROXY v1 缺少地址族")?;
-            if family == "UNKNOWN" {
-                return Ok(None);
-            }
-            let source: IpAddr = fields.next().context("PROXY v1 缺少来源地址")?.parse()?;
-            let destination: IpAddr = fields.next().context("PROXY v1 缺少目标地址")?.parse()?;
-            let source_port = fields.next().context("PROXY v1 缺少来源端口")?.parse()?;
-            let destination_port = fields.next().context("PROXY v1 缺少目标端口")?.parse()?;
-            ensure!(fields.next().is_none(), "PROXY v1 参数数量无效");
-            ensure!(
-                match family {
-                    "TCP4" => source.is_ipv4() && destination.is_ipv4(),
-                    "TCP6" => source.is_ipv6() && destination.is_ipv6(),
-                    _ => false,
-                },
-                "PROXY v1 不是有效 TCP 地址族"
-            );
-            return validate(
-                SocketAddr::new(source, source_port),
-                SocketAddr::new(destination, destination_port),
-            )
-            .map(Some);
-        }
-    }
-    bail!("PROXY v1 超过头部长度上限")
-}
-
-async fn read_v2(stream: &mut TcpStream) -> Result<Option<(SocketAddr, SocketAddr)>> {
     let mut header = [0; 16];
-    header[0] = b'\r';
+    header[0] = stream.read_u8().await?;
+    ensure!(header[0] == V2_SIGNATURE[0], "PROXY v2 标识无效");
     stream.read_exact(&mut header[1..]).await?;
     ensure!(&header[..12] == V2_SIGNATURE, "PROXY v2 标识无效");
     let mode = header[12];

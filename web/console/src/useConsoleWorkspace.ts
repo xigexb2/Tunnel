@@ -259,8 +259,8 @@ export function useConsoleWorkspace() {
           }
           payload.port = port
           Object.assign(payload, targetSettings(payload.kind, mappingTargetProtocol.value, mappingTargetIdleMs.value, mappingTargetAdapter.value))
-          if (payload.kind === mappingTargetProtocol.value && (payload.kind === 'tcp' || mapping.proxy_protocol === 'v2')) {
-            payload.proxy_protocol = mapping.proxy_protocol ?? undefined
+          if (payload.kind === mappingTargetProtocol.value && mapping.proxy_protocol === 'v2') {
+            payload.proxy_protocol = 'v2'
           }
           if (payload.kind === 'udp' && mappingTargetProtocol.value === 'udp' && udpMode.value === 'request') {
             if (!Number.isInteger(udpPolicy.responses) || !Number.isInteger(udpPolicy.timeout_ms)) {
@@ -332,7 +332,7 @@ export function useConsoleWorkspace() {
     Object.assign(mapping, {
       path: draft?.path ?? '', label: draft?.label ?? '', kind: draft?.kind ?? (mode === 'visitor' ? 'stcp' : 'tcp'),
       provider: draft?.provider ?? '', port: draft?.port,
-      proxy_protocol: draft?.proxy_protocol ?? null,
+      proxy_protocol: draft ? draft.proxy_protocol ?? null : mode === 'native' ? 'v2' : null,
       relay_protocol: draft?.relay_protocol ?? undefined,
       relay_compression: draft?.relay_compression ?? undefined,
       target: draft?.target ?? '', enabled: draft?.enabled ?? true,

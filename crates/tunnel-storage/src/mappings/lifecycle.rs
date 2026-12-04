@@ -83,7 +83,7 @@ macro_rules! mapping_change_row {
                     },
                     applied_revision: value.try_get("applied_revision")?,
                     phase,
-                    desired: serde_json::from_str(&$text(value, "desired")?)
+                    desired: crate::decode_persisted_route(&$text(value, "desired")?)
                         .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
                     detail: $text(value, "detail")?,
                 })

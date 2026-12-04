@@ -70,7 +70,7 @@ pub use visitor_operations::{
 
 use anyhow::{Result, ensure};
 use repository::{NativeTransaction, native_transaction};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{borrow::Cow, sync::Arc};
 use tunnel_pki as pki;
 use tunnel_protocol as protocol;
@@ -346,11 +346,23 @@ pub fn validate_mapping(row: &Mapping) -> Result<()> {
     }
     ensure!(
         row.proxy_protocol.is_none()
-            || (row.port.is_some()
-                && (row.kind == "tcp"
-                    || (row.kind == "udp"
-                        && row.proxy_protocol == Some(protocol::proxy_protocol::Version::V2)))),
-        "原生 TCP 支持 PROXY v1/v2，原生 UDP 仅支持 PROXY v2"
+            || (row.port.is_some() && matches!(row.kind.as_str(), "tcp" | "udp")),
+        "PROXY v2 仅支持原生 TCP 或 UDP 映射"
     );
     Ok(())
+}
+
+/// 读取历史数据库快照时规范化旧版本字段，管理 API 继续严格校验新输入。
+fn decode_persisted_route<T: DeserializeOwned>(settings: &str) -> serde_json::Result<T> {
+    serde_json::from_str(settings).or_else(|original| {
+        let mut row: serde_json::Value = serde_json::from_str(settings)?;
+        let Some(version) = row
+            .get_mut("proxy_protocol")
+            .filter(|value| value.as_str() == Some("v1"))
+        else {
+            return Err(original);
+        };
+        *version = serde_json::Value::String("v2".to_owned());
+        serde_json::from_value(row)
+    })
 }

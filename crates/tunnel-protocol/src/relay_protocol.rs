@@ -163,6 +163,7 @@ pub enum RelayWorkMode {
     Udp,
     Datagrams,
     ProxyTcp {
+        #[serde(deserialize_with = "crate::proxy_protocol::deserialize_wire_version")]
         version: crate::proxy_protocol::Version,
         source: SocketAddr,
         destination: SocketAddr,

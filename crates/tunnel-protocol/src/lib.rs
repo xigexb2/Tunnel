@@ -231,6 +231,7 @@ pub enum Response {
     OpenProxyTcp {
         ticket: Uuid,
         target: SocketAddr,
+        #[serde(deserialize_with = "proxy_protocol::deserialize_wire_version")]
         version: proxy_protocol::Version,
         source: SocketAddr,
         destination: SocketAddr,
