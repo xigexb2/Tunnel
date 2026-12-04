@@ -32,8 +32,9 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 | `9651` | 业务控制，负责认证、配置下发和状态回报 |
 | `9652` | 工作中继，转发业务流量 |
 | `9653` | 访问者协议，接入获授权的穿透映射 |
+| `9654/UDP` | KCP 工作中继，默认监听 `0.0.0.0:9654` |
 
-`9651`–`9653` 的结构化消息使用 MessagePack v1 协议。服务端和客户端须同步升级。 [协议与部署配置](docs/zh-cn/reference.md#二进制隧道协议)
+`9651`–`9654` 的结构化消息使用 MessagePack v1 协议。服务端和客户端须同步升级。 [协议与部署配置](docs/zh-cn/reference.md#二进制隧道协议)
 
 ## 快速开始
 
@@ -56,7 +57,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 ## 功能
 
 - 使用设备证书与通信口令认证，在管理台集中配置设备、映射和项目权限。
-- 支持 WSS 路径映射。默认工作中继在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS。
+- 支持 WSS 路径映射。默认工作中继在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS，在 `9654/UDP` 提供 KCP。
 - 通过管理台查看设备状态、流量和日志，配置告警与 Prometheus 指标。服务端支持 SQLite、PostgreSQL 和 MySQL。 [功能说明](docs/zh-cn/features.md)
 
 [仓库内文档](docs/zh-cn/README.md) · [配置参考](docs/zh-cn/reference.md) · [贡献指南](CONTRIBUTING.md) · [Apache-2.0 许可证](LICENSE)

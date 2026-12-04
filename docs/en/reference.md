@@ -18,7 +18,7 @@
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
-| `kcp_relay` | Optional UDP listener dedicated to KCP work connections. Once configured, the provider can advertise its `kcp://host:port` endpoint. |
+| `kcp_relay` | KCP work relay on `0.0.0.0:9654` (UDP) by default. Set this key to override the listen address or port. |
 | `p2p_probe`, `p2p_advertise` | XTCP probes share the gateway UDP port by default. Set `p2p_advertise` to the client-reachable UDP address if its external mapping differs. `p2p_probe` can select a dedicated listener. |
 | `http_proxy`, `https_proxy`, `https_terminate`, `tcpmux_proxy` | Enable HTTP domain routing, HTTPS passthrough, HTTPS termination, or an HTTP CONNECT listener. |
 | `https_http3` | UDP address for HTTP/3 termination over QUIC. It can use the same port number as TCP `https_terminate`. Configure `https_identity_pem` or the pair `https_identity_chain_pem` and `https_identity_key_pem`. |
@@ -47,7 +47,7 @@ The current protocol generation is `v1`.
 | Default port | Role and structured messages | Native ALPN | WSS subprotocol |
 | --- | --- | --- | --- |
 | `9651/TCP` | Business control. Device authentication, heartbeats, configuration, and acknowledgments | `xigexb-control/msgpack/1` and its control feature variants | `xigexb-tunnel.control.msgpack.v1` |
-| `9652/TCP` and `9652/UDP` | Work relay. Relay authentication, work tickets, and stream negotiation | `xigexb-relay/msgpack/1` (TLS), `xigexb-relay/quic-msgpack/1` (QUIC) | `xigexb-tunnel.relay.msgpack.v1` |
+| `9652/TCP`, `9652/UDP`, and `9654/UDP` | Work relay. Relay authentication, work tickets, and stream negotiation | `xigexb-relay/msgpack/1` (TLS), `xigexb-relay/quic-msgpack/1` (QUIC) | `xigexb-tunnel.relay.msgpack.v1` |
 | `9653/TCP` and `9653/UDP` | Visitor access. Visitor authentication, authorized mapping selection, and session negotiation | `xigexb-visitor/msgpack/1` (TLS and QUIC) | `xigexb-tunnel.visitor.msgpack.v1` |
 
 WebSocket carriers with inner TLS use the role-specific subprotocols `xigexb-tunnel.control-inner-tls.msgpack.v1`, `xigexb-tunnel.relay-inner-tls.msgpack.v1`, or `xigexb-tunnel.visit-inner-tls.msgpack.v1`. The inner TLS session negotiates the corresponding native ALPN.
@@ -88,7 +88,7 @@ The native client reads `app.yml` or `client.yml` from the current directory, in
 | `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
 | `client_key_endpoint` | Nginx HTTPS origin used to obtain the transport token and update certificate trust, such as `https://tunnel.example.com`. |
 | `web_ca` | CA certificate file for a Nginx HTTPS site that uses a private CA. You can also set `--web-ca`. |
-| `relay_endpoint` / `relay_endpoints` | One or more work relay endpoints for providers. |
+| `relay_endpoint` / `relay_endpoints` | Primary and additional provider work relay addresses. With neither set, the client defaults to KCP on the control host at `9654/UDP`. A different primary relay adds KCP on its own host at `9654/UDP`. An explicit KCP address overrides the automatic KCP address. |
 | `control_heartbeat_secs` | Client control heartbeat interval. Defaults to 10 seconds and accepts 1–300 seconds. |
 | `source_ip`, `dns_server` | Optional outbound source IP or DNS server. |
 | `log_level`, `log_dir` | Log level and optional directory for log files. |

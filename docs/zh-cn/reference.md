@@ -18,7 +18,7 @@
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
 | `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
-| `kcp_relay` | 可选的独立 KCP 工作中继 UDP 监听。配置后提供端可声明对应的 `kcp://主机:端口`。 |
+| `kcp_relay` | KCP 工作中继默认监听 `0.0.0.0:9654`（UDP）。仅在修改监听地址或端口时设置。 |
 | `p2p_probe`、`p2p_advertise` | XTCP 探测默认复用网关 UDP 端口。外部 UDP 映射不同时，在 `p2p_advertise` 填客户端可达的地址。可用 `p2p_probe` 指定独立监听。 |
 | `http_proxy`、`https_proxy`、`https_terminate`、`tcpmux_proxy` | 按需启用 HTTP 域名路由、HTTPS 透传、HTTPS 终止、HTTP CONNECT 监听。 |
 | `https_http3` | 使用 QUIC 终止 HTTP/3 的 UDP 监听地址，可以与 TCP 的 `https_terminate` 使用同一端口号。须配置 `https_identity_pem`，也可分别配置 `https_identity_chain_pem` 与 `https_identity_key_pem`。 |
@@ -47,7 +47,7 @@ HTTP 域名路由使用 `http_proxy`，HTTPS 终止使用 `https_terminate` 和�
 | 默认端口 | 用途与结构化消息 | 原生 ALPN | WSS 子协议 |
 | --- | --- | --- | --- |
 | `9651/TCP` | 业务控制。设备认证、心跳、配置下发和回执 | `xigexb-control/msgpack/1` 及控制功能的协商变体 | `xigexb-tunnel.control.msgpack.v1` |
-| `9652/TCP` 和 `9652/UDP` | 工作中继。中继认证、工作票据和数据流协商 | `xigexb-relay/msgpack/1`（TLS）、`xigexb-relay/quic-msgpack/1`（QUIC） | `xigexb-tunnel.relay.msgpack.v1` |
+| `9652/TCP`、`9652/UDP` 和 `9654/UDP` | 工作中继。中继认证、工作票据和数据流协商 | `xigexb-relay/msgpack/1`（TLS）、`xigexb-relay/quic-msgpack/1`（QUIC） | `xigexb-tunnel.relay.msgpack.v1` |
 | `9653/TCP` 和 `9653/UDP` | 访问者。访问认证、授权映射选择和会话协商 | `xigexb-visitor/msgpack/1`（TLS 和 QUIC） | `xigexb-tunnel.visitor.msgpack.v1` |
 
 使用 WebSocket 承载内层 TLS 时，按角色选择 `xigexb-tunnel.control-inner-tls.msgpack.v1`、`xigexb-tunnel.relay-inner-tls.msgpack.v1` 或 `xigexb-tunnel.visit-inner-tls.msgpack.v1`。内层 TLS 会话协商相应的原生 ALPN。
@@ -88,7 +88,7 @@ HTTP 域名路由使用 `http_proxy`，HTTPS 终止使用 `https_terminate` 和�
 | `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
 | `client_key_endpoint` | 服务器 Web HTTPS 地址，例如 `https://tunnel.example.com`。客户端通过此地址获取传输口令和更新证书信任。 |
 | `web_ca` | Nginx HTTPS 站点使用私有 CA 时，填写该站点的 CA 证书文件。也可用 `--web-ca` 指定。 |
-| `relay_endpoint` / `relay_endpoints` | 提供端使用的一个或多个工作中继入口。 |
+| `relay_endpoint` / `relay_endpoints` | 提供端的主中继和额外中继地址。全部省略时，默认使用控制地址的主机和 `9654/UDP`。设置其他主中继时，在其主机上补充 `9654/UDP` KCP 地址。显式 KCP 地址优先于自动地址。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
 | `source_ip`、`dns_server` | 按需设置出站源 IP 或 DNS 服务器。 |
 | `log_level`、`log_dir` | 设置日志级别和可选文件日志目录。 |

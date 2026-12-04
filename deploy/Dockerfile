@@ -56,7 +56,7 @@ COPY --chmod=0644 deploy/server/app.yml /app/app.yml
 COPY --from=acme --chmod=0755 /lego /app/lego
 COPY --from=acme --chmod=0644 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 ENV TUNNEL_ACME_LEGO=/app/lego
-EXPOSE 9650/tcp 9650/udp 9651/tcp 9652/tcp 9652/udp 9653/tcp 9653/udp
+EXPOSE 9650/tcp 9650/udp 9651/tcp 9652/tcp 9652/udp 9653/tcp 9653/udp 9654/udp
 ENTRYPOINT ["/app/xts"]
 CMD ["run"]
 

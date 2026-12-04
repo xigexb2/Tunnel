@@ -47,4 +47,6 @@ Sign in as `admin` with the initial password. Use the HTTPS domain configured in
 
 By default, client certificates rotate every six hours when the client is online. A saved client policy rotates before expiry at the configured lead time. Keep the `identity` directory, client key, and connection settings when upgrading or moving a client. Existing clients configured with `root` can continue using their configuration and root certificate. [Client configuration template](../../deploy/client.yml) · [Examples](examples.md)
 
+The default KCP relay uses the control host at `9654/UDP`. Allow access to that UDP port from client hosts. [Work relay settings](reference.md#client-configuration)
+
 Register the external port under **Resources → Port Resources** before creating a native TCP or UDP mapping. You can register ports `1–65535` except for Tunnel service listeners. TCP and UDP can use the same business port number independently. [Native port mapping example](examples.md#reach-an-internal-ssh-server-over-tcp)

@@ -33,12 +33,13 @@ Tunnel uses the following default listeners. Nginx provides public HTTPS on `443
 | `9651/TCP` | Business control protocol (MessagePack). Mutual TLS control connection with device-certificate and transport-token verification. |
 | `9652/TCP`, `9652/UDP` | Work relay protocol (MessagePack). TCP carries TCP/TLS, WS with inner TLS, and WSS. UDP carries QUIC. Work connections use a device certificate, transport token, and work ticket. |
 | `9653/TCP`, `9653/UDP` | Visitor protocol (MessagePack). TCP carries WSS and TCP/TLS. UDP carries QUIC and XTCP probing. Application traffic requires a device certificate, transport token, and mapping grant. |
+| `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. Allow UDP from other hosts. |
 
 Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The web console, management API, and HTTPS enrollment on port `9650` continue to use HTTP. The management API and enrollment exchange JSON. Upgrade the server and every client to the same source revision. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols)
 
 Direct HTTP/3 on `9650/UDP` uses the Tunnel gateway name and its deployment CA. Trust the public root certificate from `cert/root.pem` and use the configured gateway name in the HTTPS URL. Management authentication uses the usual HTTP credentials or session. Public browsers connect to Nginx on `443/TCP` or `443/UDP` and verify the Web site certificate.
 
-Nginx proxies requests for `/_xigexb/device-key` to `9650/TCP`. The client uses its client key and extracted PEM files to obtain the transport token and current Tunnel CA certificate. If XTCP establishes a direct peer QUIC session, application traffic travels between the clients. When direct negotiation times out, the visitor connects to `9653`, and the gateway bridges traffic to the provider on `9652`. The probe advertises an address resolved from the gateway hostname in the listener’s address family, using the visitor port. Set `p2p_advertise` to a reachable external UDP address when your mapping uses a different address or port.
+Nginx proxies requests for `/_xigexb/device-key` to `9650/TCP`. The client uses its client key and extracted PEM files to obtain the transport token and current Tunnel CA certificate. If XTCP establishes a direct peer QUIC session, application traffic travels between the clients. When direct negotiation times out, the visitor connects to `9653`, and the gateway bridges traffic through the provider’s work relay. The probe advertises an address resolved from the gateway hostname in the listener’s address family, using the visitor port. Set `p2p_advertise` to a reachable external UDP address when your mapping uses a different address or port.
 
 Register a port from `1–65535` under **Resources → Port Resources** before creating a native TCP or UDP mapping. Tunnel reserves its listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The gateway starts listening as each enabled mapping takes effect. Port pools and groups start empty.
 
@@ -46,7 +47,9 @@ To back up or move an installation, stop the server and copy `data/` and its mat
 
 ### Client
 
-Set the control endpoint with `TUNNEL_CLIENT_ENDPOINT`, the server Web HTTPS address with `TUNNEL_CLIENT_KEY_ENDPOINT`, and the console-issued key with `TUNNEL_CLIENT_KEY`. To configure these in YAML, set `endpoint`, `client_key_endpoint`, and `client_key` in `app.yml` and enable the `./app.yml:/app/app.yml:ro` mount in Compose. Providers can set `relay_endpoint` and `relay_endpoints` or use `TUNNEL_CLIENT_RELAY_ENDPOINT` and `TUNNEL_CLIENT_RELAY_ENDPOINTS`.
+Set the control address with `TUNNEL_CLIENT_ENDPOINT`, the server HTTPS address with `TUNNEL_CLIENT_KEY_ENDPOINT`, and the console-issued key with `TUNNEL_CLIENT_KEY`. To configure these in YAML, set `endpoint`, `client_key_endpoint`, and `client_key` in `app.yml` and enable the `./app.yml:/app/app.yml:ro` mount in Compose.
+
+The client defaults to KCP on the control host at `9654/UDP`. Use `relay_endpoint` and `relay_endpoints`, or the corresponding `TUNNEL_CLIENT_RELAY_ENDPOINT` and `TUNNEL_CLIENT_RELAY_ENDPOINTS`, to configure other relays. A configured primary relay supplies the host for the automatic KCP address. An explicit KCP address overrides the automatic KCP address.
 
 Extract the ZIP from the console into `cert/` to obtain `client.pem`, `client.key`, and `tunnel-ca.pem`. Compose mounts `./cert` read-only at `/app/cert`, where the image loads all three files. Assign `client.key` to UID `10001` with mode `0600`. Give the container user read access to the other certificates and write access to `data/` and `logs/`. For a private Web CA, set `TUNNEL_CLIENT_WEB_CA` to its certificate path inside the container.
 

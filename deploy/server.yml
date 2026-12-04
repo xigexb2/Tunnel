@@ -10,12 +10,7 @@ data: data
 # 原生部署启用 DNS-01 签发时，填写 lego 可执行文件的路径。
 # acme_lego: ./lego
 
-# 管理台和设备入口监听所有 IPv4 网卡
-admin: "0.0.0.0:9650"
 admin_secure_cookie: true
-control: "0.0.0.0:9651"
-relay: "0.0.0.0:9652"
-gateway: "0.0.0.0:9653"
 # p2p_advertise: "203.0.113.10:9653"
 web: web/console/dist
 log_level: info

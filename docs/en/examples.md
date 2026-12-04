@@ -17,6 +17,10 @@ Start the server and add the clients that will provide services or need access t
 
 To publish a UDP service, register its external port, create a UDP mapping, and allow the corresponding UDP port through the firewall. A port number used by a TCP mapping can also be used by a UDP mapping.
 
+## Use a KCP work relay
+
+The server listens on `0.0.0.0:9654` by default. Allow `9654/UDP` from the client. A client with the control address `tls://api.tunnel.example.com:9651` defaults to `kcp://api.tunnel.example.com:9654`. Keep the mapping's default relay. If you configure another primary relay, choose KCP when editing the mapping. [Work relay settings](reference.md#client-configuration)
+
 ## Connect an internal client through an MQTT broker
 
 The tunnel server and client both connect to the same MQTT 5 broker over TLS. They use their tunnel certificates to establish end-to-end mutual TLS 1.3. Bootstrap uses fixed topics. The session topics carry control and business traffic and rotate every hour.

@@ -2,6 +2,7 @@ services:
   server:
     image: xigexb/xigexb-tunnels:RELEASE_TAG
     container_name: xigexb-tunnel-server
+    # 宿主机网络直接使用服务端默认监听，KCP 使用 9654/UDP
     network_mode: host
     restart: always
     cap_drop:
