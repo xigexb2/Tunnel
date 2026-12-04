@@ -80,7 +80,7 @@ async fn serve(
         web: Some(web),
     };
     match web {
-        WebTransport::Tls => https::serve_terminated(socket, peer, routing, domains, None).await,
+        WebTransport::Tls => https::serve_terminated(socket, peer, routing, domains).await,
         _ => http::serve(socket, peer, routing, None).await,
     }
 }

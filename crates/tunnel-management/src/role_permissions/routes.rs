@@ -211,15 +211,12 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "rotation-capabilities"
         | "gateway-rotation/{id}"
         | "rotation-operations/{id}" => Any(&["page.rotation"]),
-        "gateway-rotation" | "material-rotation" | "public-certificate" if read => {
-            Any(&["page.rotation"])
-        }
+        "gateway-rotation" | "material-rotation" if read => Any(&["page.rotation"]),
         "gateway-rotation"
         | "gateway-rotation/policy"
         | "gateway-rotation/{id}/actions"
         | "material-rotation"
         | "material-rotation/{id}/actions"
-        | "public-certificate"
         | "clients/{id}/rotate"
         | "clients/{id}/rotation-policy"
         | "clients/{id}/revoke"

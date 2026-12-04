@@ -264,7 +264,7 @@ impl Web {
         loop {
             active.wait_for(|active| *active).await?;
             tokio::select! {
-                result = self.h3.refresh(&routing.state, None) => result?,
+                result = self.h3.refresh(&routing.state) => result?,
                 inactive = active.wait_for(|active| !*active) => { inactive?; }
             }
         }

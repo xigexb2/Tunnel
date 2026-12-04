@@ -16,7 +16,6 @@ mod config;
 mod managed;
 mod web;
 pub use config::PublicListenerConfig;
-use https::identity::PublicCertificates;
 use managed::Managed;
 pub use managed::PublicListenerReservation;
 
@@ -31,14 +30,9 @@ pub struct PublicEndpoints {
     managed: Option<Weak<Managed>>,
     web: Weak<web::Web>,
     routing: Weak<PublicIngress>,
-    certificates: Option<Arc<PublicCertificates>>,
 }
 
 impl PublicEndpoints {
-    pub fn certificates(&self) -> Option<&Arc<PublicCertificates>> {
-        self.certificates.as_ref()
-    }
-
     pub(super) fn any_configured(&self) -> bool {
         self.http.is_some()
             || self.https.is_some()
@@ -176,13 +170,11 @@ pub struct PublicListeners {
 }
 
 impl PublicListeners {
-    pub async fn configure(config: PublicListenerConfig, always_on: bool) -> Result<Self> {
-        let certificates = config.identity.clone().map(PublicCertificates::new);
+    pub fn configure(config: PublicListenerConfig, always_on: bool) -> Result<Self> {
         if always_on {
-            return Self::bind_config(config, certificates).await;
+            return Self::bind_config(config);
         }
         let mut endpoints = config.endpoints();
-        endpoints.certificates = certificates;
         let managed = Managed::new(config);
         endpoints.managed = Some(Arc::downgrade(&managed));
         Ok(Self {
@@ -192,18 +184,9 @@ impl PublicListeners {
         })
     }
 
-    async fn bind_config(
-        config: PublicListenerConfig,
-        certificates: Option<Arc<PublicCertificates>>,
-    ) -> Result<Self> {
+    fn bind_config(config: PublicListenerConfig) -> Result<Self> {
         let (http, http_addr) = bind(config.http, "绑定 HTTP 域名入口")?;
         let (https, https_addr) = bind(config.https, "绑定 HTTPS 透传入口")?;
-        if let Some(runtime) = certificates
-            .as_ref()
-            .filter(|_| config.termination.is_some() || config.http3.is_some())
-        {
-            runtime.initial().await?;
-        }
         let (termination, termination_addr) = bind(config.termination, "绑定 HTTPS 终止入口")?;
         let http3 = config.http3.map(http3::Listener::bind).transpose()?;
         let endpoints = PublicEndpoints {
@@ -211,7 +194,6 @@ impl PublicListeners {
             https: https_addr,
             https_terminate: termination_addr,
             https_http3: http3.as_ref().map(http3::Listener::address),
-            certificates,
             ..PublicEndpoints::default()
         };
         Ok(Self {
@@ -265,24 +247,16 @@ impl PublicListeners {
         self.initialize(state, hooks).await?;
         let routing = self.routing.as_ref().context("公网入口未初始化")?.clone();
         let health = self.endpoints.health.clone();
-        let certificates = self.endpoints.certificates.clone();
         let web = self.web.take().context("共享业务入口未初始化")?;
         let dynamic = web.maintain(routing.clone());
-        let reload = async move {
-            match certificates {
-                Some(runtime) => runtime.run().await,
-                None => pending().await,
-            }
-        };
         if let Some(managed) = self.managed {
             tokio::try_join!(
                 health.run(routing.clone()),
                 managed.maintain(routing),
-                reload,
                 dynamic,
             )?;
         } else {
-            tokio::try_join!(health.run(routing), self.run_bound(), reload, dynamic)?;
+            tokio::try_join!(health.run(routing), self.run_bound(), dynamic)?;
         }
         Ok(())
     }
@@ -310,14 +284,7 @@ impl PublicListeners {
             },
             async {
                 match self.termination {
-                    Some(listener) => {
-                        https::run_termination(
-                            listener,
-                            routing.clone(),
-                            self.endpoints.certificates,
-                        )
-                        .await
-                    }
+                    Some(listener) => https::run_termination(listener, routing.clone()).await,
                     None => pending().await,
                 }
             },

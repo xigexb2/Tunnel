@@ -4,7 +4,6 @@ mod api;
 mod authorization;
 mod material;
 mod operations;
-mod public_certificate;
 pub use material::{ManagedMaterialPublisher, ManagedReplacement, MaterialRotation};
 mod identity_file;
 pub(super) use api::router;

@@ -34,32 +34,19 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
     .await
 }
 
-/// 证书校验通过后替换供新握手使用的配置，存量连接保留自己的配置引用
+/// 按 SNI 查找已登记的域名证书并终止业务 TLS
 pub(super) async fn run_termination(
     listener: TcpListener,
     routing: Arc<PublicIngress>,
-    runtime: Option<Arc<identity::PublicCertificates>>,
 ) -> Result<()> {
-    let current = runtime.as_ref().map(|runtime| runtime.subscribe());
-    let lease = runtime
-        .as_ref()
-        .map(|runtime| runtime.lease(identity::Lane::Https));
-    if let (Some(current), Some(lease)) = (&current, &lease)
-        && let Some(initial) = current.borrow().as_ref()
-    {
-        lease.applied(initial);
-    }
     let domains = Arc::new(domain_tls::DomainTls::default());
     serve(
         listener,
         routing.trusted_proxies.clone(),
         move |socket, peer| {
-            let fallback = current
-                .as_ref()
-                .and_then(|current| current.borrow().clone());
             let domains = domains.clone();
             let routing = routing.clone();
-            async move { serve_terminated(socket, peer, routing, &domains, fallback).await }
+            async move { serve_terminated(socket, peer, routing, &domains).await }
         },
     )
     .await
@@ -70,7 +57,6 @@ pub(super) async fn serve_terminated(
     peer: IngressPeer,
     routing: Arc<PublicIngress>,
     domains: &domain_tls::DomainTls,
-    fallback: Option<identity::Generation>,
 ) -> Result<()> {
     let (tls, name, expires_at) = timeout(HANDSHAKE_TIMEOUT, async {
         let start = LazyConfigAcceptor::new(Acceptor::default(), socket).await?;
@@ -82,7 +68,6 @@ pub(super) async fn serve_terminated(
         let generation = domains
             .resolve(&routing.state, &name)
             .await?
-            .or(fallback)
             .context("未配置匹配该域名的公网证书")?;
         ensure!(generation.expires_at > pki::now(), "业务证书已过期");
         let tls = start.into_stream(generation.config).await?;

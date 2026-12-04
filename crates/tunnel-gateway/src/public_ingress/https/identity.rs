@@ -1,4 +1,4 @@
-//! 单文件导入业务叶证书、证书链和私钥，确认完整后热切换
+//! 校验已登记业务域名的证书链和私钥，生成 TLS 握手配置
 
 use anyhow::{Context, Result, ensure};
 use rustls::{
@@ -13,12 +13,7 @@ use std::sync::Arc;
 use tunnel_pki as pki;
 use x509_parser::{extensions::ParsedExtension, prelude::parse_x509_certificate};
 
-mod runtime;
-mod source;
-pub(in crate::public_ingress) use runtime::Lane;
-pub use runtime::{CertificateReloadError, CertificateSnapshot, PublicCertificates};
-use source::Candidate;
-pub use source::PublicIdentitySource;
+mod pem;
 
 #[derive(Clone)]
 pub(in crate::public_ingress) struct Generation {
@@ -46,15 +41,6 @@ impl ResolvesServerCert for DomainCertificate {
     }
 }
 
-async fn parse(candidate: Candidate) -> Result<Generation> {
-    tokio::task::spawn_blocking(move || build(candidate)).await?
-}
-
-fn build(candidate: Candidate) -> Result<Generation> {
-    let (chain, key) = candidate.parse()?;
-    generation(chain, key, None)
-}
-
 pub(in crate::public_ingress) fn uploaded(
     host: &str,
     certificate_pem: &[u8],
@@ -64,8 +50,8 @@ pub(in crate::public_ingress) fn uploaded(
         certificate_pem.len() <= 48 * 1024 && private_key_pem.len() <= 16 * 1024,
         "证书链最大 48 KiB，私钥最大 16 KiB"
     );
-    let (chain, key) = source::parse_uploaded(certificate_pem, private_key_pem)?;
-    generation(chain, key, Some(host))
+    let (chain, key) = pem::parse_uploaded(certificate_pem, private_key_pem)?;
+    generation(chain, key, host)
 }
 
 /// 验证上传材料，返回可公开的指纹和证书链的最早到期时间。
@@ -81,12 +67,10 @@ pub fn validate_uploaded_certificate(
 fn generation(
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
-    host: Option<&str>,
+    host: &str,
 ) -> Result<Generation> {
     let expires_at = validate_chain(&chain)?;
-    if let Some(host) = host {
-        validate_domain(&chain[0], host)?;
-    }
+    validate_domain(&chain[0], host)?;
     // 代次取自公开证书链 DER，包含各证书长度，私钥摘要不进入可见状态。
     let mut public_chain = Vec::new();
     for certificate in &chain {
@@ -96,9 +80,7 @@ fn generation(
     }
     let fingerprint = pki::fingerprint(&public_chain);
     let certificate = CertifiedKey::from_der(chain, key, &ring::default_provider())?;
-    if host.is_some() {
-        certificate.keys_match().context("HTTPS 证书与私钥不匹配")?;
-    }
+    certificate.keys_match().context("HTTPS 证书与私钥不匹配")?;
     let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(DomainCertificate {

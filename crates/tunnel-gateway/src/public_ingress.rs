@@ -23,10 +23,7 @@ use tunnel_storage::{PublicKind, PublicRoute, SecurityProtocol, normalize_public
 
 pub use health::HealthSnapshot;
 pub use http3::{AdminHttp3, RequestBody as Http3RequestBody};
-pub use https::identity::{
-    CertificateReloadError, CertificateSnapshot, PublicCertificates, PublicIdentitySource,
-    validate_uploaded_certificate,
-};
+pub use https::identity::validate_uploaded_certificate;
 pub use listeners::{
     PublicEndpoints, PublicListenerConfig, PublicListenerReservation, PublicListeners,
 };

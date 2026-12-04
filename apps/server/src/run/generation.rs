@@ -49,9 +49,6 @@ pub(super) async fn run(
         https_proxy,
         https_terminate,
         https_http3,
-        https_identity_pem,
-        https_identity_chain_pem,
-        https_identity_key_pem,
         public_listen_always,
         public_trusted_proxy_ip,
         native_trusted_proxy_ip,
@@ -167,22 +164,13 @@ pub(super) async fn run(
         .await?;
     let ingress = IngressListeners::bind(gateway_addr, control, relay, device_web).await?;
     let management = ManagementListeners::bind(admin_addr, rotation.subscribe()).await?;
-    let https_identity = https_identity_pem
-        .map(gateway::PublicIdentitySource::Bundle)
-        .or_else(|| {
-            https_identity_chain_pem
-                .zip(https_identity_key_pem)
-                .map(|(chain, key)| gateway::PublicIdentitySource::External { chain, key })
-        });
     let public_config = gateway::PublicListenerConfig {
         http: http_proxy,
         https: https_proxy,
         termination: https_terminate,
         http3: https_http3,
-        identity: https_identity,
     };
-    let mut public = gateway::PublicListeners::configure(public_config, public_listen_always)
-        .await?
+    let mut public = gateway::PublicListeners::configure(public_config, public_listen_always)?
         .with_trusted_proxies(public_trusted_proxies);
     let rx = rotation.subscribe();
     let relay_tls = rx.borrow().clone();

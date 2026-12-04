@@ -4,11 +4,9 @@ use super::{Access, array, nullable, object, path_uuid, reference, success, uuid
 use serde_json::{Value, json};
 
 mod operations;
-mod public_certificate;
 
 pub(super) fn register(document: &mut Value) {
     operations::register(document);
-    public_certificate::register(document);
     let id = path_uuid("id");
     let int = json!({"type":"integer","format":"int64"});
     let password = json!({"type":"string","format":"password","writeOnly":true});

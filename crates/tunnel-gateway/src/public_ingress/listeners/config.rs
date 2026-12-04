@@ -1,6 +1,6 @@
 //! 公网监听地址与协议对应关系。
 
-use super::{PublicEndpoints, https};
+use super::PublicEndpoints;
 use std::net::SocketAddr;
 use tunnel_storage::PublicKind;
 
@@ -10,7 +10,6 @@ pub struct PublicListenerConfig {
     pub https: Option<SocketAddr>,
     pub termination: Option<SocketAddr>,
     pub http3: Option<SocketAddr>,
-    pub identity: Option<https::identity::PublicIdentitySource>,
 }
 
 impl PublicListenerConfig {

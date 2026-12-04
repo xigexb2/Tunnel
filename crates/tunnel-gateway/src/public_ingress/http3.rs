@@ -73,7 +73,7 @@ impl Listener {
     pub(super) async fn run(self, routing: Arc<PublicIngress>) -> Result<()> {
         let registry = CertificateRegistry::new()?;
         tokio::try_join!(
-            registry.refresh(&routing.state, routing.endpoints.certificates().cloned()),
+            registry.refresh(&routing.state),
             self.accept(routing.clone(), &registry, Arc::default(), None),
         )?;
         Ok(())

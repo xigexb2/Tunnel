@@ -1,9 +1,6 @@
 //! QUIC 握手从内存快照按域名选择已校验的业务证书
 
-use super::super::https::{
-    domain_tls,
-    identity::{Generation, Lane, PublicCertificates},
-};
+use super::super::https::{domain_tls, identity::Generation};
 use super::server_config;
 use anyhow::Result;
 use futures_util::{StreamExt, stream};
@@ -46,12 +43,8 @@ impl Registry {
         self.updates.borrow().clone()
     }
 
-    pub(in crate::public_ingress) async fn refresh(
-        &self,
-        state: &State,
-        fallback: Option<Arc<PublicCertificates>>,
-    ) -> Result<()> {
-        refresh(state, fallback, &self.updates).await
+    pub(in crate::public_ingress) async fn refresh(&self, state: &State) -> Result<()> {
+        refresh(state, &self.updates).await
     }
 }
 
@@ -80,7 +73,6 @@ pub(super) fn tls(resolver: Arc<Snapshot>) -> ServerConfig {
 pub(super) struct Snapshot {
     loaded_at: Mutex<Option<Instant>>,
     domains: HashMap<String, Domain>,
-    fallback: Option<Generation>,
 }
 
 struct Domain {
@@ -116,8 +108,7 @@ impl Snapshot {
         fn fingerprint(generation: Option<&Generation>) -> Option<&str> {
             generation.map(|item| item.fingerprint.as_str())
         }
-        if fingerprint(self.fallback.as_ref()) != fingerprint(next.fallback.as_ref())
-            || self.domains.len() != next.domains.len()
+        if self.domains.len() != next.domains.len()
             || !self.domains.iter().all(|(name, entry)| {
                 next.domains.get(name).is_some_and(|new| {
                     entry.owner == new.owner
@@ -158,14 +149,13 @@ impl Snapshot {
                 entry.configured && exact.is_none_or(|exact| exact.owner == entry.owner)
             })
         });
-        let certificate = match configured {
-            Some(entry) => entry.certificate.as_ref(),
-            None => self.fallback.as_ref(),
-        };
-        certificate.filter(|certificate| certificate.expires_at > tunnel_pki::now())
+        configured?
+            .certificate
+            .as_ref()
+            .filter(|certificate| certificate.expires_at > tunnel_pki::now())
     }
 
-    async fn load(&self, state: &State, fallback: Option<Generation>) -> Result<Self> {
+    async fn load(&self, state: &State) -> Result<Self> {
         let started = Instant::now();
         let web_hosts = WebHosts::load(state).await?;
         let mut domains = HashMap::with_capacity(self.domains.len());
@@ -194,7 +184,6 @@ impl Snapshot {
         Ok(Self {
             loaded_at: Mutex::new(Some(started)),
             domains,
-            fallback,
         })
     }
 
@@ -293,36 +282,18 @@ impl WebHosts {
     }
 }
 
-async fn refresh(
-    state: &State,
-    fallback: Option<Arc<PublicCertificates>>,
-    updates: &watch::Sender<Arc<Binding>>,
-) -> Result<()> {
+async fn refresh(state: &State, updates: &watch::Sender<Arc<Binding>>) -> Result<()> {
     let mut changes = state.domain_certificates_changed.subscribe();
-    let mut files = fallback.as_ref().map(|runtime| runtime.subscribe());
-    let lease = fallback.as_ref().map(|runtime| runtime.lease(Lane::Http3));
     let mut timer = interval(REFRESH_PERIOD);
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             _ = timer.tick() => {}
             _ = changes.changed() => {}
-            _ = async {
-                match &mut files {
-                    Some(files) => { let _ = files.changed().await; }
-                    None => std::future::pending().await,
-                }
-            } => {}
         }
         let previous = updates.borrow().clone();
-        let file = files
-            .as_mut()
-            .and_then(|files| files.borrow_and_update().clone());
-        match timeout(REFRESH_TIMEOUT, previous.snapshot.load(state, file)).await {
+        match timeout(REFRESH_TIMEOUT, previous.snapshot.load(state)).await {
             Ok(Ok(snapshot)) => {
-                if let (Some(lease), Some(fallback)) = (&lease, &snapshot.fallback) {
-                    lease.applied(fallback);
-                }
                 if !previous.snapshot.keep_binding(&snapshot) {
                     updates.send_replace(Arc::new(Binding::new(snapshot)?));
                 }

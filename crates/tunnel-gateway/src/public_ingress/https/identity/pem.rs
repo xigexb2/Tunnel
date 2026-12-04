@@ -1,26 +1,9 @@
-//! 公网证书支持业务 PEM 合包和外部签发器发布的证书链、私钥文件。
+//! 解析并校验域名上传的证书链与私钥 PEM 内容
 
 use anyhow::{Context, Result, bail, ensure};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls_pemfile::Item;
-use std::{
-    io::BufReader,
-    path::{Path, PathBuf},
-};
-use tokio::{fs::File, io::AsyncReadExt};
-
-const MAX_IDENTITY: u64 = 512 * 1024;
-
-#[derive(Clone, Eq, PartialEq)]
-pub enum PublicIdentitySource {
-    Bundle(PathBuf),
-    External { chain: PathBuf, key: PathBuf },
-}
-
-pub(super) enum Candidate {
-    Bundle(Vec<u8>),
-    External { chain: Vec<u8>, key: Vec<u8> },
-}
+use std::io::BufReader;
 
 pub(super) fn parse_uploaded(
     certificates: &[u8],
@@ -70,55 +53,6 @@ fn strict_pem(bytes: &[u8], types: &[&str]) -> Result<()> {
     Ok(())
 }
 
-impl PublicIdentitySource {
-    pub(super) async fn read(&self) -> Result<Candidate> {
-        match self {
-            Self::Bundle(path) => Ok(Candidate::Bundle(read(path).await?)),
-            Self::External { chain, key } => {
-                let (chain, key) = tokio::try_join!(read(chain), read(key))?;
-                ensure!(
-                    chain.len() + key.len() <= MAX_IDENTITY as usize,
-                    "HTTPS 证书与私钥合计过大"
-                );
-                Ok(Candidate::External { chain, key })
-            }
-        }
-    }
-}
-
-impl Candidate {
-    pub(super) fn digest(&self) -> String {
-        match self {
-            Self::Bundle(bytes) => tunnel_pki::fingerprint(bytes),
-            Self::External { chain, key } => {
-                format!(
-                    "{}:{}",
-                    tunnel_pki::fingerprint(chain),
-                    tunnel_pki::fingerprint(key)
-                )
-            }
-        }
-    }
-
-    pub(super) fn parse(&self) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
-        let mut chain = Vec::new();
-        let mut key = None;
-        match self {
-            Self::Bundle(bytes) => {
-                read_pem(bytes, Some(&mut chain), Some(&mut key))?;
-            }
-            Self::External {
-                chain: certificates,
-                key: private_key,
-            } => {
-                read_pem(certificates, Some(&mut chain), None)?;
-                read_pem(private_key, None, Some(&mut key))?;
-            }
-        }
-        Ok((chain, key.context("HTTPS 证书材料缺少私钥")?))
-    }
-}
-
 fn read_pem(
     bytes: &[u8],
     mut chain: Option<&mut Vec<CertificateDer<'static>>>,
@@ -145,15 +79,4 @@ fn read_pem(
         );
     }
     Ok(())
-}
-
-async fn read(path: &Path) -> Result<Vec<u8>> {
-    let file = File::open(path).await?;
-    let metadata = file.metadata().await?;
-    ensure!(metadata.is_file(), "HTTPS 证书材料路径必须指向普通文件");
-    ensure!(metadata.len() <= MAX_IDENTITY, "HTTPS 证书材料文件过大");
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take(MAX_IDENTITY + 1).read_to_end(&mut bytes).await?;
-    ensure!(bytes.len() as u64 <= MAX_IDENTITY, "HTTPS 证书材料文件过大");
-    Ok(bytes)
 }
