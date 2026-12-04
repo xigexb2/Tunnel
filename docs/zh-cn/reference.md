@@ -14,15 +14,12 @@
 | `root_ca_pem_path`、`root_ca_key_path` | 用于生成和轮换 Tunnel CA 的根证书、根私钥路径。默认是 `cert/root.pem` 和 `cert/root.key`。使用自定义文件名时可通过 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 指定路径。 [生成根 CA](setup.md#生成根-ca) |
 | `admin_password` | 初始管理员密码。也可使用 `--admin-password` 或 `TUNNEL_INIT_ADMIN_PASSWORD`。 |
 | `admin_password_file` | 可选的初始管理员密码文件。服务端只在初始化管理员时读取。 |
-| `admin` | 默认监听 `0.0.0.0:9650` 的 TCP 和 UDP。TCP 提供管理台及 API 的 HTTP/1.1 和明文 HTTP/2，UDP 使用 Tunnel 网关证书提供 HTTP/3。经 HTTPS 反代时启用 `admin_secure_cookie`。 |
+| `admin` | Tunnel 管理入口，默认监听 `0.0.0.0:9650`。TCP 提供管理台、管理 API 和设备领证，UDP 使用网关证书提供管理端 HTTP/3。经 HTTPS 反代时启用 `admin_secure_cookie`。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
 | `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
 | `kcp_relay` | KCP 工作中继默认监听 `0.0.0.0:9654`（UDP）。仅在修改监听地址或端口时设置。 |
 | `p2p_probe`、`p2p_advertise` | XTCP 探测默认复用网关 UDP 端口。外部 UDP 映射不同时，在 `p2p_advertise` 填客户端可达的地址。可用 `p2p_probe` 指定独立监听。 |
-| `http_proxy`、`https_proxy`、`https_terminate`、`tcpmux_proxy` | 按需启用 HTTP 域名路由、HTTPS 透传、HTTPS 终止、HTTP CONNECT 监听。 |
-| `https_http3` | 使用 QUIC 终止 HTTP/3 的 UDP 监听地址，可以与 TCP 的 `https_terminate` 使用同一端口号。须配置 `https_identity_pem`，也可分别配置 `https_identity_chain_pem` 与 `https_identity_key_pem`。 |
-| `public_listen_always` | 预先绑定已配置的公网业务监听。默认在对应类型的路由启用时绑定。 |
 | `acme_lego` | DNS-01 签发使用的 lego 可执行文件，也可通过 `TUNNEL_ACME_LEGO` 设置。服务端镜像内置 lego。 |
 | `acme_staging` | 切换至 Let's Encrypt 测试环境，默认 `false`，需同时设置 `acme_lego` 或 `TUNNEL_ACME_LEGO`。请在使用独立数据库和数据目录的测试实例启用，签发的测试证书不受公共浏览器信任。 |
 | `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。 |
@@ -36,7 +33,13 @@
 
 Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`。管理台使用连接对端地址判定请求 IP。设备口令接口通过内网的 Nginx 后端接入。 [Nginx 示例](../../deploy/nginx-console.conf)
 
-HTTP 域名路由使用 `http_proxy`，HTTPS 终止使用 `https_terminate` 和业务证书，HTTP/3 使用 `https_http3`。HTTPS 透传使用 `https_proxy`，目标服务处理 TLS。TCPMUX 使用 `tcpmux_proxy`。WS 和 WSS 分别使用 `http_proxy` 和 `https_terminate` 的 TCP 监听。配置 WS/WSS 路由前，在端口资源中登记并启用对应端口，WSS 还须为业务域名配置有效证书。 [路由示例](examples.md)
+### Web 反向代理
+
+在路由上设置 `listen_port`，值为端口池中已启用并授权的端口号。多个域名和路径可共用这个 TCP 入口。设置 `web_tls` 开启 HTTPS/WSS，并在「域名与证书」配置证书。设置 `web_http3` 后再监听同号 UDP，要求开启 TLS 且 UDP 未被原生映射占用。由 Nginx 终止 TLS 时，将业务站点转发到业务 TCP 入口，保留 `Host` 和 WebSocket 升级头。 [路由示例](examples.md)
+
+### 固定业务监听
+
+既有未指定业务端口的 Web 路由使用启动配置中的 `http_proxy`（HTTP/WS）、`https_terminate`（HTTPS/WSS）和 `https_http3`（HTTP/3）。HTTPS 透传和 TCPMUX 分别使用 `https_proxy` 和 `tcpmux_proxy`。专用 WebSocket TCP/UDP 路由还需登记对应监听端口。固定监听默认按启用的路由绑定，设置 `public_listen_always` 可以预先绑定。可通过 `https_identity_pem`，或 `https_identity_chain_pem` 与 `https_identity_key_pem`，配置默认证书。
 
 按默认策略，同一客户端 IP 第 11 次连续密码验证失败时会被封禁 30 天，系统最多保留 10,000 条有效封禁。这些值可在「安全 → 安全管理」中调整。封禁记录保存在本地数据目录，服务重启后继续生效，容量满时淘汰最早的记录。命中封禁的请求在管理台页面、静态资源和管理 API 路由前被拦截，已建立的实时事件流在下一次采样时结束。直连返回空的 HTTP 444 并关闭 HTTP/1.x 连接。Nginx 部署示例收到上游 444 时直接断开客户端连接。
 

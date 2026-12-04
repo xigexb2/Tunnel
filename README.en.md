@@ -28,7 +28,7 @@ Run `server` on a reachable host and `client` on hosts that provide or access pr
 
 | Port | Protocol |
 | --- | --- |
-| `9650` | HTTP for the web console, with JSON for the management API and enrollment |
+| `9650` | Tunnel management listener for the web console, management API, and device enrollment |
 | `9651` | Business control for authentication, configuration, and state |
 | `9652` | Work relay for application traffic |
 | `9653` | Visitor access for authorized mappings |
@@ -49,7 +49,7 @@ These steps follow the current source. For a public release, use the documentati
 | Scenario | Feature |
 | --- | --- |
 | Reach a private SSH server or forward a UDP service | TCP / UDP port mapping |
-| Reach an internal web application through your own domain | HTTP / HTTPS routing, TLS passthrough, or TLS termination |
+| Reach an internal web application through your own domain | Web Reverse Proxy for HTTP, HTTPS, WebSocket, and HTTP/3 |
 | Give only authorized devices access to a private service | STCP / SUDP, or XTCP for direct connection attempts |
 | Reach several services through one TCP entry point | TCPMUX |
 | Forward IP traffic between authorized devices | Virtual networking |

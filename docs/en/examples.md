@@ -4,6 +4,12 @@
 
 Start the server and add the clients that will provide services or need access to private mappings. [Setup](setup.md)
 
+## Save common targets
+
+Open **Resources → Common Targets** (资源 → 常用目标). Use **Destination Addresses** or **Service Ports** to save internal addresses and ports. The lists are saved per account. When filling out a tunnel target, select a saved value or enter your own.
+
+The default service ports are HTTP `80`, HTTPS `443`, MySQL `3306`, PostgreSQL `5432`, Redis `6379`, Kibana `5601`, Elasticsearch `9200`, and MinIO API `9000`.
+
 ## Reach an internal SSH server over TCP
 
 1. Under **Resources → Port Resources** (资源 → 端口资源), create a port group and add `16022` to it.
@@ -36,7 +42,7 @@ For Docker Compose, mount the server catalogue and its supporting files read-onl
 
 ## Forward a WebSocket path to TCP and UDP targets
 
-Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS, upload a valid certificate or configure DNS-01 issuance. Register the WS or WSS listener port under **Port Resources** (端口资源). Create an entry under **Mappings → Route Tunnels** (穿透映射 → 路由穿透), then open its details to add exact URL paths starting with `/` and choose their client, protocol, and target address.
+Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS, upload a valid certificate or configure DNS-01 issuance. Register the WS or WSS listener port under **Port Resources** (端口资源). Create an entry under **Mappings → Route Tunnels → WebSocket TCP/UDP**, then open its details to add exact URL paths starting with `/` and choose their client, protocol, and target address.
 
 Each path can have up to eight TCP or UDP targets. Every WebSocket message goes to all targets. UDP preserves message boundaries, and TCP receives the payload as a byte stream. Raw replies reach the caller as binary WebSocket messages and may interleave.
 
@@ -46,11 +52,13 @@ In the domain's certificate drawer, open **DNS-01 Auto Renewal**, select Cloudfl
 
 Issuance and renewal use the `_acme-challenge` TXT record. After successful validation, new TLS connections use the issued certificate. The server container image includes lego. Native installations enable issuance by configuring the local lego executable. [Server configuration](reference.md#server-configuration)
 
-## Publish an internal HTTP service on a domain
+## Publish an internal application with Web Reverse Proxy
 
-1. Set `http_proxy: "0.0.0.0:8080"` in `server.yml` and restart the server. Point `app.example.com` at the gateway.
-2. Register and assign the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). Under **Mappings → Route Tunnels → HTTP Proxy** (穿透映射 → 路由穿透 → HTTP 代理), add the route. Set the path as needed, select the client running the web service, and set the target to `127.0.0.1:3000`.
-3. Enable the route and open `http://app.example.com:8080/`. For TLS, configure a certificate and listener for the chosen ingress. [Ingress and transports](features.md)
+1. In **Resources → Port Resources**, register and enable port `62500` and assign it to your workspace. Allow public access to `62500/TCP`.
+2. Under **Resources → Domains and Certificates**, register and assign `app.example.com` and point DNS at the application ingress. Configure its certificate for HTTPS.
+3. Create a route under **Mappings → Route Tunnels → Web Reverse Proxy**. Select `62500` from the port pool, choose the domain, and set path `/`. Select the target client, set the internal destination address to `127.0.0.1` and the port to `3000`. Turn on HTTPS, enable the route, and open `https://app.example.com:62500/`.
+
+Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, and standard WebSockets share the TCP listener. To enable HTTP/3, turn on HTTPS first and ensure that `62500/UDP` is available and reachable. Tunnel management uses port `9650`. [Listener reference](reference.md#server-configuration)
 
 ## Allow access from a specific device
 

@@ -7,8 +7,9 @@
 | Ingress | Use |
 | --- | --- |
 | Native tunnels | Publish a TCP or UDP port on the gateway. The client forwards traffic to the selected internal target. |
-| Route tunnels · WebSocket | Match WS or WSS ingress by domain and exact path. Each path can forward to up to eight TCP or UDP targets. |
-| Route tunnels · HTTP Proxy | Publish HTTP and HTTPS services by domain and path with header rewriting, Basic authentication, HTTPS termination, or HTTP/3. HTTPS passthrough uses SNI routing and the target handles TLS. TCPMUX shares a listener and routes by the HTTP CONNECT target name. |
+| Route tunnels · Web Reverse Proxy | Select a business port from the pool and publish pages, APIs, and WebSocket services by domain and path. HTTPS and HTTP/3 can share the port number over TCP and UDP. |
+| Route tunnels · WebSocket byte forwarding | Match WS or WSS messages by domain and exact path. Each path can forward to up to eight TCP or UDP targets. |
+| Route tunnels · HTTPS passthrough and TCPMUX | HTTPS passthrough routes by SNI and the target handles TLS. TCPMUX routes by the HTTP CONNECT target name. |
 | Visitor mapping | Authorized clients provide a local entry point. STCP carries TCP, SUDP carries UDP, and XTCP tries a direct connection and can keep a second path ready. New connections try the standby path if the primary fails, then fall back to the gateway relay. |
 
 Work relays default to TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, and KCP on `9654/UDP`. Each mapping can select a relay protocol or inherit the provider default. XTCP probes use `9653/UDP` by default. When direct negotiation succeeds, traffic travels between the clients. Otherwise the visitor connects to `9653` and the gateway forwards traffic through the provider’s work relay. While using the relay, the client keeps retrying direct connections at least 15 seconds apart by default. New connections use the direct path once it recovers. [Configuration reference](reference.md)

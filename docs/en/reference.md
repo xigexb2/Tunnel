@@ -14,15 +14,12 @@
 | `root_ca_pem_path`, `root_ca_key_path` | Root certificate and private key used to issue and rotate the Tunnel CA. Defaults to `cert/root.pem` and `cert/root.key`. Set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to use custom paths. [Generate a root CA](setup.md#generate-a-root-ca) |
 | `admin_password` | Initial administrator password. Also available as `--admin-password` or `TUNNEL_INIT_ADMIN_PASSWORD`. |
 | `admin_password_file` | Optional initial administrator password file, read during administrator initialization. |
-| `admin` | Defaults to `0.0.0.0:9650` on TCP and UDP. TCP serves HTTP/1.1 and cleartext HTTP/2 for the console and API. UDP serves HTTP/3 with the Tunnel gateway certificate. Enable `admin_secure_cookie` behind an HTTPS reverse proxy. |
+| `admin` | Tunnel management listener. Defaults to `0.0.0.0:9650`. TCP serves the console, management API, and device enrollment. UDP serves management HTTP/3 with the gateway certificate. Enable `admin_secure_cookie` behind an HTTPS reverse proxy. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
 | `kcp_relay` | KCP work relay on `0.0.0.0:9654` (UDP) by default. Set this key to override the listen address or port. |
 | `p2p_probe`, `p2p_advertise` | XTCP probes share the gateway UDP port by default. Set `p2p_advertise` to the client-reachable UDP address if its external mapping differs. `p2p_probe` can select a dedicated listener. |
-| `http_proxy`, `https_proxy`, `https_terminate`, `tcpmux_proxy` | Enable HTTP domain routing, HTTPS passthrough, HTTPS termination, or an HTTP CONNECT listener. |
-| `https_http3` | UDP address for HTTP/3 termination over QUIC. It can use the same port number as TCP `https_terminate`. Configure `https_identity_pem` or the pair `https_identity_chain_pem` and `https_identity_key_pem`. |
-| `public_listen_always` | Binds configured public listeners at startup. By default, they bind when a route of the corresponding type is enabled. |
 | `acme_lego` | Path to the lego executable for DNS-01 issuance. You can also set `TUNNEL_ACME_LEGO`. The server image includes lego. |
 | `acme_staging` | Use the Let's Encrypt staging environment. Defaults to `false` and requires `acme_lego` or `TUNNEL_ACME_LEGO`. Enable it on a test instance with a separate database and data directory. Public browsers do not trust staging certificates. |
 | `ssh_gateway_listen` | When the separate SSH gateway runs on the same host, set the same `TUNNEL_SSH_GATEWAY_LISTEN` for both processes. The main server reserves that port number. |
@@ -36,7 +33,13 @@ New installations start with an empty port pool and no port groups. Under **Reso
 
 Nginx terminates public HTTPS and forwards requests over HTTP to `9650/TCP`. The management console uses the peer address to identify the request IP. Nginx accesses the device token endpoint over its private upstream connection. [Nginx example](../../deploy/nginx-console.conf)
 
-HTTP domain routing uses `http_proxy`. HTTPS termination uses `https_terminate` with a business certificate, and HTTP/3 uses `https_http3`. HTTPS passthrough uses `https_proxy` and leaves TLS to the target service. TCPMUX uses `tcpmux_proxy`. WS and WSS use the TCP listeners configured by `http_proxy` and `https_terminate`, respectively. Register and enable the corresponding port in Port Resources before configuring a WS or WSS route. WSS also requires a valid certificate for the route's domain. [Routing examples](examples.md)
+### Web Reverse Proxy
+
+Set the route's `listen_port` to an enabled and assigned port from the pool. Multiple domains and paths can share the TCP listener. Enable `web_tls` for HTTPS/WSS and configure the business certificate under **Domains and Certificates**. Set `web_http3` to listen on UDP on the same port. HTTP/3 requires TLS and the UDP port must be available for routing. When Nginx terminates TLS, forward requests to the business TCP listener and retain the `Host` and WebSocket upgrade headers. [Routing examples](examples.md)
+
+### Fixed business listeners
+
+Existing web routes without a selected port use `http_proxy` (HTTP/WS), `https_terminate` (HTTPS/WSS), and `https_http3` (HTTP/3) from the startup configuration. HTTPS passthrough uses `https_proxy`, and TCPMUX uses `tcpmux_proxy`. Dedicated WebSocket TCP/UDP routes also require the listener port to be registered. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup. To configure a default certificate, use `https_identity_pem` or both `https_identity_chain_pem` and `https_identity_key_pem`.
 
 By default, the management listener bans a client IP for 30 days on its eleventh consecutive failed password verification and keeps up to 10,000 active bans. These limits can be changed under **Security → Security Management**. Bans are saved in the local data directory and survive a restart. When the list fills up, the listener evicts the oldest ban. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
 

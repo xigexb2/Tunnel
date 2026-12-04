@@ -7,8 +7,9 @@
 | 入口 | 用途 |
 | --- | --- |
 | 原生穿透 | 在网关发布 TCP / UDP 端口。客户端将流量转发给所选内网目标。 |
-| 路由穿透 · WebSocket 路由 | WS / WSS 入口按域名和精确路径匹配，每条路径可转发到最多八个 TCP 或 UDP 目标。 |
-| 路由穿透 · HTTP 代理 | HTTP / HTTPS 按域名与路径发布 Web 服务，支持请求头改写、Basic 认证、HTTPS 终止和 HTTP/3。HTTPS 透传按 SNI 分流，由目标应用处理 TLS。TCPMUX 入口按 HTTP CONNECT 的目标名称分流。 |
+| 路由穿透 · Web 反向代理 | 从端口池选择业务端口，按域名和路径发布网页、API 和 WebSocket。HTTPS 和 HTTP/3 可使用同号 TCP 与 UDP。 |
+| 路由穿透 · WebSocket 字节转发 | 按域名和精确路径接收 WS / WSS 消息，每条路径可转发到最多八个 TCP 或 UDP 目标。 |
+| 路由穿透 · HTTPS 透传与 TCPMUX | HTTPS 透传按 SNI 分流，内网目标处理 TLS。TCPMUX 按 HTTP CONNECT 的目标名称分流。 |
 | 访问者穿透 | 已授权的客户端在本机提供访问入口。STCP 转发 TCP，SUDP 转发 UDP，XTCP 优先直连并可经网关中继。 |
 
 工作中继默认在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS，在 `9654/UDP` 提供 KCP。映射可指定中继协议或继承提供端的默认配置。XTCP 默认在 `9653/UDP` 探测，直连成功后可再预建一条备用直连。主连接不可用时，新连接先尝试备用，直连都不可用时走中继。协商失败时访问端连接 `9653`，网关经提供端所用的工作中继转发。使用中继时，客户端默认每隔至少 15 秒重试直连，恢复后新连接优先走直连。 [配置参考](reference.md)

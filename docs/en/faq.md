@@ -4,7 +4,7 @@
 
 ## Why can't I reach the console remotely?
 
-The server console uses `0.0.0.0:9650` on TCP for HTTP/1.1 and cleartext HTTP/2 and on UDP for private-network HTTP/3 with the gateway certificate. The public Nginx endpoint accepts HTTPS on `443/TCP` and `443/UDP` and proxies to `9650/TCP`. Clients use the same HTTPS origin to obtain their transport token and current Tunnel CA certificate. [Nginx example](../../deploy/nginx-console.conf)
+Port `9650` serves the Tunnel console, management API, and device enrollment. TCP serves HTTP/1.1 and cleartext HTTP/2. UDP serves private-network management HTTP/3 with the gateway certificate. The public Nginx endpoint accepts HTTPS on `443/TCP` and `443/UDP` and proxies to `9650/TCP`. Business applications use a separate Web Reverse Proxy listener. [Nginx example](../../deploy/nginx-console.conf) · [Business routing example](examples.md#publish-an-internal-application-with-web-reverse-proxy)
 
 ## What should I check when a client won't connect?
 

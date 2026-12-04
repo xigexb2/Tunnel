@@ -4,7 +4,7 @@
 
 ## 为什么远程打不开管理台？
 
-服务端管理台默认监听 `0.0.0.0:9650`。TCP 提供 HTTP/1.1 和明文 HTTP/2，UDP 使用网关证书提供部署网络内的 HTTP/3。公网 Nginx 在 `443/TCP` 和 `443/UDP` 接收 HTTPS，再转发至 `9650/TCP`。客户端使用同一 HTTPS 入口获取传输口令和当前 Tunnel CA 证书。 [Nginx 示例](../../deploy/nginx-console.conf)
+`9650` 用于 Tunnel 管理台、管理 API 和设备领证。TCP 提供 HTTP/1.1 和明文 HTTP/2，UDP 使用网关证书提供部署网络内的管理端 HTTP/3。公网 Nginx 在 `443/TCP` 和 `443/UDP` 接收 HTTPS，再转发至 `9650/TCP`。业务应用使用独立的 Web 反向代理监听。 [Nginx 示例](../../deploy/nginx-console.conf) · [业务配置示例](examples.md#用-web-反向代理发布内网应用)
 
 ## 客户端连不上怎么排查？
 
