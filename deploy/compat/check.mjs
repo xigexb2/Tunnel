@@ -41,6 +41,12 @@ console.log('验收记录 ' + work)
 
 let active
 let targets
+function stopTargets() {
+  const current = targets
+  targets = undefined
+  current?.close()
+}
+
 function stop() {
   const run = active
   active = undefined
@@ -48,7 +54,7 @@ function stop() {
 }
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
   process.once(signal, () => {
-    targets?.close()
+    stopTargets()
     Promise.resolve(stop()).finally(() => process.exit(code))
   })
 }
@@ -151,7 +157,7 @@ try {
   console.error(error.message)
   process.exitCode = 1
 } finally {
-  targets?.close()
+  stopTargets()
   try {
     await stop()
   } finally {
