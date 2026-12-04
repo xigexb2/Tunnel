@@ -138,21 +138,21 @@ impl RelayConfig {
         );
         let tuning: forward::RelayClientTuning = self.relay_tuning.into();
         tuning.validate()?;
-        endpoints::validate_relay_endpoints(
+        let (relay_endpoint, additional_endpoints) = endpoints::resolve_relay_endpoints(
             &config.dial,
             &config.endpoint,
             None,
-            self.relay_endpoint.as_deref(),
-            &self.relay_endpoints,
+            self.relay_endpoint,
+            self.relay_endpoints,
         )?;
         ensure!(
-            self.relay_endpoint.is_some()
+            relay_endpoint.is_some()
                 || (self.relay_pool_size == 0 && !self.relay_multiplex && !self.relay_compression),
             "中继连接池、复用和压缩需要配置中继地址"
         );
-        Ok(self.relay_endpoint.map(|endpoint| forward::RelayOptions {
+        Ok(relay_endpoint.map(|endpoint| forward::RelayOptions {
             endpoint,
-            additional_endpoints: self.relay_endpoints,
+            additional_endpoints,
             pool_size: self.relay_pool_size,
             tuning,
             features: forward::RelayFeatures {

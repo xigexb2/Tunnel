@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, net::SocketAddr, str::FromStr};
 use uuid::Uuid;
 
+/// KCP 工作中继的默认 UDP 端口。
+pub const DEFAULT_KCP_RELAY_PORT: u16 = 9654;
+
 pub const RELAY_PROTOCOLS_HEADER: &str = "x-xigexb-relay-protocols";
 pub const COMPRESSION_POLICY_HEADER: &str = "x-xigexb-relay-compression-policy";
 

@@ -6,6 +6,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
 };
+use tunnel_protocol::relay_protocol::DEFAULT_KCP_RELAY_PORT;
 use tunnel_session as state;
 use zeroize::Zeroizing;
 
@@ -57,9 +58,9 @@ pub(crate) struct RunArgs {
     /// 覆盖 QUIC 工作中继的 UDP 监听地址
     #[arg(long)]
     quic_relay: Option<SocketAddr>,
-    /// 独立 KCP 工作连接监听地址
-    #[arg(long)]
-    kcp_relay: Option<SocketAddr>,
+    /// KCP 工作中继的 UDP 监听地址
+    #[arg(long, default_value_t = SocketAddr::from(([0, 0, 0, 0], DEFAULT_KCP_RELAY_PORT)))]
+    kcp_relay: SocketAddr,
     /// 独立 TCP/TLS 工作连接监听地址
     #[arg(long)]
     tcp_relay: Option<SocketAddr>,

@@ -96,7 +96,7 @@ pub(super) async fn run(
         &endpoints,
         &[
             ("QUIC 中继", Some(quic_relay)),
-            ("KCP 中继", kcp_relay),
+            ("KCP 中继", Some(kcp_relay)),
             ("访问者 QUIC", Some(gateway_addr)),
             ("独立 P2P 探测", p2p_probe),
             ("管理 HTTP/3", Some(admin_addr)),
@@ -189,7 +189,7 @@ pub(super) async fn run(
     let relay_tls = rx.borrow().clone();
     let relay_listeners = gateway::RelayListeners::bind_with_tuning(
         Some(quic_relay),
-        kcp_relay,
+        Some(kcp_relay),
         &relay_tls,
         relay_transport,
         relay_tuning.relay_quic_max_streams,
@@ -215,7 +215,7 @@ pub(super) async fn run(
     relay_tuning.apply(&mut state);
     relay_args::enable_protocols(
         &mut state,
-        [Some(relay), kcp_relay, Some(quic_relay), Some(relay)],
+        [Some(relay), Some(kcp_relay), Some(quic_relay), Some(relay)],
     )?;
     let mqtt_enabled = mqtt_profiles.is_some();
     let mqtt = mqtt_profiles
