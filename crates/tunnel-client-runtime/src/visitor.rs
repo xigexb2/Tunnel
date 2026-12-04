@@ -129,7 +129,7 @@ async fn visit_tcp(
                 applied = latest;
             }
             Some(_) = tasks.join_next() => {}
-            next = listener.accept() => {
+            next = wire::accept_tcp(&listener) => {
                 let (tcp, _) = next?;
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };
                 let (route, id) = (route.borrow().clone(), id.borrow().clone());

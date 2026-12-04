@@ -4,12 +4,8 @@
 
 use anyhow::Result;
 use rustls::ServerConfig;
-use std::{io, net::SocketAddr, sync::Arc};
-use tokio::{
-    net::{TcpListener, TcpStream},
-    sync::watch,
-    task::JoinSet,
-};
+use std::sync::Arc;
+use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 use tunnel_pki as pki;
 use tunnel_protocol::{CONTROL, RELAY, control_auth};
 use tunnel_session::State;
@@ -186,7 +182,7 @@ pub async fn run_with_hooks(
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
-            item = accept_tcp(&listener) => {
+            item = wire::accept_tcp(&listener) => {
                 let (tcp, _) = item?;
                 let Some(permit) = slots.acquire() else { continue; };
                 let state = state.clone();
@@ -204,27 +200,6 @@ pub async fn run_with_hooks(
             Some(result) = tasks.join_next() => if let Err(error) = result {
                 tracing::error!(runtime_event = "gateway.runtime_failed", %error, "网关连接任务异常退出");
             },
-        }
-    }
-}
-
-async fn accept_tcp(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr)> {
-    loop {
-        let accepted = listener.accept().await;
-        match &accepted {
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::ConnectionAborted
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::Interrupted
-                ) =>
-            {
-                // 单个连接在接收之前中止，不应终止监听；连续错误时主动让出调度预算。
-                tokio::task::consume_budget().await;
-            }
-            _ => return accepted,
         }
     }
 }

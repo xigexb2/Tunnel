@@ -31,7 +31,7 @@ pub(super) async fn run(
             Some(result) = tasks.join_next() => if let Err(error) = result {
                 tracing::error!(%error, "原生 TCP 会话任务异常退出");
             },
-            accepted = listener.accept() => match accepted {
+            accepted = wire::accept_tcp(&listener) => match accepted {
                 Ok((tcp, peer)) => {
                     let current = route.borrow().clone();
                     let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };

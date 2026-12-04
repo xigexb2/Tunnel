@@ -117,7 +117,7 @@ impl ReverseHttp {
         loop {
             tokio::select! {
                 _ = connections.join_next(), if !connections.is_empty() => {}
-                accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+                accepted = wire::accept_tcp(&listener), if connections.len() < MAX_CONNECTIONS => {
                     let (socket, _) = accepted?;
                     let state = state.clone();
                     let acceptor = match &tls {

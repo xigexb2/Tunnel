@@ -85,7 +85,7 @@ impl StaticFile {
         loop {
             tokio::select! {
                 _ = connections.join_next(), if !connections.is_empty() => {}
-                accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+                accepted = tunnel_transport::accept_tcp(&listener), if connections.len() < MAX_CONNECTIONS => {
                     let (socket, _) = accepted?;
                     let state = state.clone();
                     connections.spawn(async move {

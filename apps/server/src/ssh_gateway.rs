@@ -112,7 +112,7 @@ pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
                     tracing::warn!(%error, "SSH 会话监督任务异常结束");
                 }
             }
-            accepted = listener.accept() => {
+            accepted = tunnel_transport::accept_tcp(&listener) => {
                 let (stream, peer) = match accepted {
                     Ok(accepted) => accepted,
                     Err(error) => break Err(error).context("接受 SSH 网关连接"),

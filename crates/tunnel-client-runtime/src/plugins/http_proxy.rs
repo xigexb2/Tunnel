@@ -24,7 +24,7 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
-use tunnel_transport::tune_tcp;
+use tunnel_transport::{accept_tcp, tune_tcp};
 
 const MAX_CONNECTIONS: usize = 128;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -68,7 +68,7 @@ impl HttpProxy {
                         tracing::error!(%error, "HTTP 代理会话任务异常退出");
                     }
                 }
-                accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+                accepted = accept_tcp(&listener), if connections.len() < MAX_CONNECTIONS => {
                     let (socket, _) = accepted?;
                     let state = state.clone();
                     connections.spawn(async move {

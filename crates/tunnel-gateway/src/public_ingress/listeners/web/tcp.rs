@@ -1,7 +1,6 @@
 //! 根据已提交的端口配置处理 Web 或 TCPMUX 连接。
 
 use super::super::super::{IngressPeer, PublicIngress, WebTransport, http, https, tcpmux};
-use crate::accept_tcp;
 use anyhow::{Context, Result};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
@@ -11,6 +10,7 @@ use tokio::{
     time::timeout,
 };
 use tunnel_storage::{PublicKind, SecurityProtocol};
+use tunnel_transport::accept_tcp;
 
 const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(5);
 const TLS_HANDSHAKE_RECORD: u8 = 22;

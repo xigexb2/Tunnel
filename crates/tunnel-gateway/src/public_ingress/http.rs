@@ -1,7 +1,7 @@
 //! HTTP 入口按请求解析映射，并通过独立工作连接流式转发
 
 use super::{IngressPeer, PublicIngress, basic};
-use crate::{accept_tcp, server_hooks::AccessRejection};
+use crate::server_hooks::AccessRejection;
 use anyhow::{Context, Result};
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
@@ -17,6 +17,7 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 use tunnel_storage::{PublicKind, SecurityProtocol, normalize_public_host};
+use tunnel_transport::accept_tcp;
 
 mod body;
 mod forward;

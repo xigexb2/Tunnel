@@ -159,7 +159,7 @@ impl Listener {
                         tracing::error!(%error, "指标连接任务异常退出");
                     }
                 }
-                accepted = socket.accept(), if tasks.len() < MAX_CONNECTIONS => {
+                accepted = tunnel_transport::accept_tcp(&socket), if tasks.len() < MAX_CONNECTIONS => {
                     let (stream, _) = accepted.context("接受指标连接")?;
                     tasks.spawn(handle(stream, tls.clone(), requests.clone()));
                 }

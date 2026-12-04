@@ -124,7 +124,7 @@ pub struct Provider {
 impl Provider {
     pub async fn serve(self) -> Result<()> {
         loop {
-            let (mut socket, _) = self.listener.accept().await?;
+            let (mut socket, _) = wire::accept_tcp(&self.listener).await?;
             wire::tune_tcp(&socket);
             // 独立的双向认证防止普通回环连接直接注入虚拟网络数据包
             let authenticated = timeout(

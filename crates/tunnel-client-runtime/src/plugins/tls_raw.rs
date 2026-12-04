@@ -63,7 +63,7 @@ impl TlsRaw {
                         tracing::error!(%error, "TLS 转发连接任务异常退出");
                     }
                 }
-                accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+                accepted = wire::accept_tcp(&listener), if connections.len() < MAX_CONNECTIONS => {
                     let (socket, _) = accepted?;
                     let Some(acceptor) = tls.acceptor() else { continue };
                     let upstream = self.upstream;

@@ -300,7 +300,7 @@ async fn accept_forwarded(
         let incoming = tokio::select! {
             biased;
             _ = &mut revoked => return,
-            incoming = listener.accept() => incoming,
+            incoming = tunnel_transport::accept_tcp(&listener) => incoming,
         };
         let (stream, peer) = match incoming {
             Ok(accepted) => accepted,

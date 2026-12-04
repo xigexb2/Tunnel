@@ -5,7 +5,7 @@ use std::{
     io,
     net::{self, SocketAddr},
 };
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -46,6 +46,27 @@ pub fn bind_tcp_listener(address: SocketAddr) -> io::Result<TcpListener> {
     socket.listen(1024)?;
     socket.set_nonblocking(true)?;
     TcpListener::from_std(socket.into())
+}
+
+/// 忽略单个连接的瞬时接入错误，监听本身出现故障时返回给调用者。
+pub async fn accept_tcp(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr)> {
+    loop {
+        match listener.accept().await {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::Interrupted
+                ) =>
+            {
+                // 连续错误时主动让出调度预算，允许停用或关闭监听。
+                tokio::task::consume_budget().await;
+            }
+            result => return result,
+        }
+    }
 }
 
 /// 绑定 UDP 地址，适用于同步检查或交给其他运行时。

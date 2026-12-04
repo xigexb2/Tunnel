@@ -15,7 +15,7 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
-use tunnel_transport::tune_tcp;
+use tunnel_transport::{accept_tcp, tune_tcp};
 
 const MAX_CONNECTIONS: usize = 128;
 const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -73,7 +73,7 @@ impl Socks5 {
                         tracing::error!(%error, "SOCKS5 会话任务异常退出");
                     }
                 }
-                accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+                accepted = accept_tcp(&listener), if connections.len() < MAX_CONNECTIONS => {
                     let (socket, _) = accepted?;
                     let state = Arc::clone(&state);
                     connections.spawn(async move {
@@ -170,7 +170,7 @@ async fn bind(socket: &mut TcpStream, expected: SocketAddr) -> Result<Option<Tcp
 
     let accepted = timeout(BIND_TIMEOUT, async {
         loop {
-            let (incoming, source) = listener.accept().await?;
+            let (incoming, source) = accept_tcp(&listener).await?;
             if source == expected {
                 return Ok::<_, io::Error>(incoming);
             }

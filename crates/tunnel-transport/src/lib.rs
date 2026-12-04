@@ -24,7 +24,9 @@ pub mod device_key;
 mod dialer;
 pub mod http_stream;
 mod listener;
-pub use listener::{ListenerProbe, bind_tcp, bind_tcp_listener, bind_udp, bind_udp_listener};
+pub use listener::{
+    ListenerProbe, accept_tcp, bind_tcp, bind_tcp_listener, bind_udp, bind_udp_listener,
+};
 
 /// 只有业务访问入口允许按配置选择 HTTPS 双流
 pub async fn connect_visitor(
