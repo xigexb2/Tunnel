@@ -5,8 +5,11 @@ use super::{
     State, auth, failure, lifecycle, pool_denied, prepare_registration_hook, relay, reserve, store,
     validate_port_choice, view, write_guard,
 };
-use crate::{Api, ApiError};
-use axum::http::StatusCode;
+use crate::{
+    Api, ApiError,
+    role_permissions::{RolePermissions, recheck_config_write},
+};
+use axum::http::{Method, StatusCode};
 use serde_json::json;
 use std::net::SocketAddr;
 use tunnel_protocol::managed_visitors::Kind;
@@ -16,6 +19,12 @@ use uuid::Uuid;
 /// 服务端部署公布的默认访问者入口。
 #[derive(Clone)]
 pub struct VisitorGateway(pub String);
+
+struct Actor<'a> {
+    permissions: &'a RolePermissions,
+    headers: &'a HeaderMap,
+    owner: &'a str,
+}
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +39,7 @@ pub(crate) async fn create_visitor_mapping(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(hooks): Extension<ServerHooks>,
+    Extension(permissions): Extension<RolePermissions>,
     gateway: Option<Extension<VisitorGateway>>,
     headers: HeaderMap,
     Json(input): Json<VisitorMappingInput>,
@@ -86,7 +96,11 @@ pub(crate) async fn create_visitor_mapping(
         &state,
         &native,
         &hooks,
-        owner,
+        Actor {
+            permissions: &permissions,
+            headers: &headers,
+            owner,
+        },
         row,
         Some((&device, &visitor)),
     )
@@ -97,20 +111,30 @@ pub(crate) async fn create_mapping(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(hooks): Extension<ServerHooks>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Json(row): Json<Mapping>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let owner = &account.username;
-    create(&state, &native, &hooks, owner, row, None).await
+    let actor = Actor {
+        permissions: &permissions,
+        headers: &headers,
+        owner,
+    };
+    create(&state, &native, &hooks, actor, row, None).await
 }
 
 async fn create(
     state: &State,
     native: &NativeIngress,
     hooks: &ServerHooks,
-    owner: &str,
+    Actor {
+        permissions,
+        headers,
+        owner,
+    }: Actor<'_>,
     mut row: Mapping,
     visitor: Option<(&str, &VisitorInput)>,
 ) -> Api {
@@ -127,6 +151,12 @@ async fn create(
     }
     prepare_registration_hook(hooks, state, owner, &mut row).await?;
     let _guard = state.mapping_gate.write().await;
+    let template = if visitor.is_some() {
+        "/api/v1/visitor-mappings"
+    } else {
+        "/api/v1/mappings"
+    };
+    recheck_config_write(permissions, state, headers, owner, template, &Method::POST).await?;
     if let Some(current) = state.db.mapping(owner, &row.path).await.map_err(failure)? {
         let change = state
             .db

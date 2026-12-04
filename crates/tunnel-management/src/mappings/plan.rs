@@ -1,11 +1,11 @@
 //! 预览映射清单的差异，以同一基线一次提交全部变更。
 
 use super::{port_error, prepare_registration_hook, reserve};
-use crate::{Api, ApiError, auth, failure, write_guard};
+use crate::{Api, ApiError, auth, failure, role_permissions::recheck_config_write, write_guard};
 use axum::{
     Extension, Json, Router,
     extract::State as AppState,
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     routing::post,
 };
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,7 @@ impl Plan {
     }
 
     fn authorize(&self, access: (bool, bool)) -> Result<(), ApiError> {
-        if self.changes().any(|entry| {
+        if self.entries.iter().any(|entry| {
             if entry.previous.is_none() {
                 !access.0
             } else {
@@ -103,16 +103,16 @@ async fn preview(
     Json(input): Json<PreviewInput>,
 ) -> Api {
     write_guard(&headers)?;
+    let _guard = state.mapping_gate.read().await;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let access =
         crate::role_permissions::mapping_plan_access(&permissions, &state, &headers).await?;
-    let _guard = state.mapping_gate.read().await;
     let plan = compile(&state, &native, &account.username, input.mappings).await?;
     plan.authorize(access)?;
-    Ok(Json(
-        json!({"baseline": plan.baseline, "valid": plan.valid(), "entries": plan.entries,
-        "capacity_error": plan.capacity_error}),
-    ))
+    Ok(Json(json!({
+        "baseline": plan.baseline, "valid": plan.valid(), "entries": plan.entries,
+        "capacity_error": plan.capacity_error,
+    })))
 }
 
 async fn apply(
@@ -161,7 +161,16 @@ async fn apply(
                 labels.insert(row.path, row.label);
             }
         }
-        publish(&state, &native, owner, input, labels, &hooks, access).await
+        publish(
+            &state,
+            &native,
+            owner,
+            input,
+            labels,
+            &hooks,
+            (&permissions, &headers),
+        )
+        .await
     })
     .await
     .map_err(failure)?
@@ -203,9 +212,19 @@ async fn publish(
     input: ApplyInput,
     mut labels: HashMap<String, String>,
     hooks: &ServerHooks,
-    access: (bool, bool),
+    (permissions, headers): (&crate::RolePermissions, &HeaderMap),
 ) -> Api {
     let guard = state.mapping_gate.write().await;
+    recheck_config_write(
+        permissions,
+        state,
+        headers,
+        owner,
+        "/api/v1/mapping-plan/apply",
+        &Method::POST,
+    )
+    .await?;
+    let access = crate::role_permissions::mapping_plan_access(permissions, state, headers).await?;
     let mut plan = compile(state, native, owner, input.mappings).await?;
     plan.authorize(access)?;
     for entry in plan

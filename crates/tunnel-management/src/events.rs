@@ -2,7 +2,13 @@
 
 mod device_logs;
 
-use crate::{ApiError, ClientIp, LoginIpBans, accounts::auth, client_registry, mappings, status};
+use crate::{
+    ApiError, ClientIp, LoginIpBans,
+    accounts::auth,
+    client_registry,
+    mappings::{can_read_header_values, list_for_account},
+    status,
+};
 use axum::{
     Extension, Router,
     extract::State as AppState,
@@ -43,7 +49,7 @@ const LAST_EVENT_ID: &str = "last-event-id";
 
 #[derive(Default)]
 struct CachedSnapshot {
-    value: Option<(Instant, Arc<str>)>,
+    values: [Option<(Instant, Arc<str>)>; 2],
 }
 
 struct Scope {
@@ -132,6 +138,7 @@ struct ConsoleStream {
 
 impl ConsoleStream {
     async fn sample(&self) -> Result<Arc<str>, ApiError> {
+        let _guard = self.state.mapping_gate.read().await;
         crate::role_permissions::authorize(
             &self.permissions,
             &self.state,
@@ -145,8 +152,12 @@ impl ConsoleStream {
         if account.username != self.subscription.scope.owner {
             return Err(ApiError(StatusCode::FORBIDDEN, "管理空间授权已变更"));
         }
+        let may_read =
+            can_read_header_values(&self.permissions, &self.state, &self.headers, &account).await?;
         let mut cache = self.subscription.scope.snapshot.lock().await;
-        if let Some((sampled, data)) = &cache.value
+        // 同一项目的查看者与编辑者使用不同快照。
+        let entry = &mut cache.values[usize::from(may_read)];
+        if let Some((sampled, data)) = entry
             && sampled.elapsed() < CACHE_LIFETIME
         {
             return Ok(data.clone());
@@ -158,11 +169,7 @@ impl ConsoleStream {
                 self.headers.clone()
             ),
             client_registry::options(AppState(self.state.clone()), self.headers.clone()),
-            mappings(
-                AppState(self.state.clone()),
-                Extension(self.native.clone()),
-                self.headers.clone()
-            ),
+            list_for_account(&self.state, &self.native, &account.username, may_read),
         )?;
         let snapshot = Snapshot {
             status: status.0,
@@ -177,7 +184,7 @@ impl ConsoleStream {
             ));
         }
         let encoded: Arc<str> = encoded.into();
-        cache.value = Some((Instant::now(), encoded.clone()));
+        *entry = Some((Instant::now(), encoded.clone()));
         Ok(encoded)
     }
 

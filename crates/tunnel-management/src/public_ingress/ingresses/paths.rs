@@ -2,11 +2,12 @@
 
 use super::super::{configuration, conflict, not_found, owned_route, register_route};
 use super::{Revision, ensure_owned_domain, ingress};
+use crate::role_permissions::{RolePermissions, recheck_config_write};
 use crate::{Api, ApiError, auth, failure, write_guard};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State as AppState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -96,6 +97,7 @@ pub(super) async fn create_path(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
     Extension(hooks): Extension<ServerHooks>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(input): Json<PathInput>,
@@ -103,25 +105,39 @@ pub(super) async fn create_path(
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let owner = &account.username;
-    let _guard = state.mapping_gate.write().await;
+    let guard = state.mapping_gate.clone().write_owned().await;
+    recheck_config_write(
+        &permissions,
+        &state,
+        &headers,
+        owner,
+        "/api/v1/route-ingresses/{id}/paths",
+        &Method::POST,
+    )
+    .await?;
     let config = prepare_path(&state, &endpoints, &hooks, owner, id, input).await?;
     let reservation = endpoints
         .reserve_new_route(&config)
         .await
         .map_err(configuration::listen_error)?;
     let enabled = config.enabled;
-    let change = state
-        .db
-        .create_public_route(owner, config, None)
-        .await
-        .map_err(failure)?;
-    if enabled {
-        reservation.activate();
-    } else {
-        drop(reservation);
-    }
-    configuration::finish(&state, &endpoints, &change).await;
-    Ok(Json(path_view(change.route)))
+    configuration::complete(async move {
+        let _guard = guard;
+        let owner = &account.username;
+        let change = state
+            .db
+            .create_public_route(owner, config, None)
+            .await
+            .map_err(failure)?;
+        if enabled {
+            reservation.activate();
+        } else {
+            drop(reservation);
+        }
+        configuration::finish(&state, &endpoints, &change).await;
+        Ok(Json(path_view(change.route)))
+    })
+    .await
 }
 
 async fn child(
@@ -141,6 +157,7 @@ pub(super) async fn update_path(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
     Extension(hooks): Extension<ServerHooks>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path((id, path_id)): Path<(Uuid, Uuid)>,
     Json(input): Json<PathInput>,
@@ -148,7 +165,16 @@ pub(super) async fn update_path(
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let owner = &account.username;
-    let _guard = state.mapping_gate.write().await;
+    let guard = state.mapping_gate.clone().write_owned().await;
+    recheck_config_write(
+        &permissions,
+        &state,
+        &headers,
+        owner,
+        "/api/v1/route-ingresses/{id}/paths/{path_id}",
+        &Method::PUT,
+    )
+    .await?;
     let before = child(&state, owner, id, path_id).await?;
     if input.revision != Some(before.revision) {
         return Err(conflict());
@@ -158,27 +184,33 @@ pub(super) async fn update_path(
         .reserve(config.kind, config.enabled)
         .await
         .map_err(configuration::listen_error)?;
-    let change = state
-        .db
-        .update_public_route(&before, config, None)
-        .await
-        .map_err(failure)?
-        .ok_or_else(conflict)?;
-    reservation.activate();
-    state.stop_route(owner, &before.runtime_path()).await;
-    if before.config.enabled && !change.route.config.enabled {
-        endpoints
-            .close_unused(&state.db)
+    configuration::complete(async move {
+        let _guard = guard;
+        let owner = &account.username;
+        let change = state
+            .db
+            .update_public_route(&before, config, None)
             .await
-            .map_err(configuration::release_error)?;
-    }
-    configuration::finish(&state, &endpoints, &change).await;
-    Ok(Json(path_view(change.route)))
+            .map_err(failure)?
+            .ok_or_else(conflict)?;
+        reservation.activate();
+        state.stop_route(owner, &before.runtime_path()).await;
+        if before.config.enabled && !change.route.config.enabled {
+            endpoints
+                .close_unused(&state.db)
+                .await
+                .map_err(configuration::release_error)?;
+        }
+        configuration::finish(&state, &endpoints, &change).await;
+        Ok(Json(path_view(change.route)))
+    })
+    .await
 }
 
 pub(super) async fn remove_path(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path((id, path_id)): Path<(Uuid, Uuid)>,
     Query(input): Query<Revision>,
@@ -186,26 +218,40 @@ pub(super) async fn remove_path(
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let owner = &account.username;
-    let _guard = state.mapping_gate.write().await;
+    let guard = state.mapping_gate.clone().write_owned().await;
+    recheck_config_write(
+        &permissions,
+        &state,
+        &headers,
+        owner,
+        "/api/v1/route-ingresses/{id}/paths/{path_id}",
+        &Method::DELETE,
+    )
+    .await?;
     let before = child(&state, owner, id, path_id).await?;
     if input.revision != before.revision {
         return Err(conflict());
     }
-    let change = state
-        .db
-        .delete_public_route(before)
-        .await
-        .map_err(failure)?
-        .ok_or_else(conflict)?;
-    state
-        .forget_route(owner, &change.route.runtime_path())
-        .await;
-    if change.route.config.enabled {
-        endpoints
-            .close_unused(&state.db)
+    configuration::complete(async move {
+        let _guard = guard;
+        let owner = &account.username;
+        let change = state
+            .db
+            .delete_public_route(before)
             .await
-            .map_err(configuration::release_error)?;
-    }
-    configuration::finish(&state, &endpoints, &change).await;
-    Ok(Json(json!({"deleted":true})))
+            .map_err(failure)?
+            .ok_or_else(conflict)?;
+        state
+            .forget_route(owner, &change.route.runtime_path())
+            .await;
+        if change.route.config.enabled {
+            endpoints
+                .close_unused(&state.db)
+                .await
+                .map_err(configuration::release_error)?;
+        }
+        configuration::finish(&state, &endpoints, &change).await;
+        Ok(Json(json!({"deleted":true})))
+    })
+    .await
 }

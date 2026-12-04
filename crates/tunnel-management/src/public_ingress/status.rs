@@ -4,6 +4,8 @@ use super::{
     Api, AppState, Arc, Extension, HeaderMap, Json, Permission, PublicEndpoints, State, auth,
     failure, json, relay,
 };
+use crate::role_permissions::{RolePermissions, can_edit_config};
+use axum::http::Method;
 use serde_json::Value;
 use std::collections::HashMap;
 use tunnel_gateway::HealthSnapshot;
@@ -12,9 +14,19 @@ use tunnel_storage::PublicKind;
 pub(super) async fn routes(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    let view_headers = can_edit_config(
+        &permissions,
+        &state,
+        &headers,
+        &account,
+        "/api/v1/public-routes/{id}",
+        &Method::PUT,
+    )
+    .await?;
     let owner = &account.username;
     let routes = state.db.public_routes(owner).await.map_err(failure)?;
     let metrics: std::collections::HashMap<_, _> =
@@ -45,7 +57,7 @@ pub(super) async fn routes(
     };
     let rows: Vec<_> = routes
         .into_iter()
-        .map(|route| {
+        .map(|mut route| {
             let path = route.runtime_path();
             let stats = metrics.get(&path);
             let listening = route.config.enabled && endpoints.listens_route(&route.config);
@@ -60,8 +72,19 @@ pub(super) async fn routes(
                     })
                 })
                 .collect();
+            if !view_headers {
+                hide_fixed_headers(&mut route.config);
+            }
+            let mut route_config = json!(route);
+            if !view_headers && let Some(config) = route_config.get_mut("config") {
+                for key in ["request_header_rules", "response_header_rules"] {
+                    if let Some(rules) = config.get_mut(key) {
+                        crate::mappings::redact_fixed_header_values(rules);
+                    }
+                }
+            }
             json!({
-                "route": route, "listening": listening, "security_group_id": bindings.get(&path),
+                "route": route_config, "listening": listening, "security_group_id": bindings.get(&path),
                 "health": health_json(endpoints.health(&route)), "members": members,
                 "effective_relay_protocol": relay::effective(
                     &state, route.config.relay_protocol,
@@ -94,6 +117,14 @@ pub(super) async fn routes(
             "https_http3": endpoints.https_http3.filter(|_| endpoints.listens(PublicKind::Http)),
         }
     })))
+}
+
+fn hide_fixed_headers(config: &mut tunnel_storage::PublicRouteConfig) {
+    config.request_headers.values_mut().for_each(String::clear);
+    config.response_headers.values_mut().for_each(String::clear);
+    if let Some(check) = &mut config.health_check {
+        check.headers.values_mut().for_each(String::clear);
+    }
 }
 
 fn health_json(health: HealthSnapshot) -> Value {

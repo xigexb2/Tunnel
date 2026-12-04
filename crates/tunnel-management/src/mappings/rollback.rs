@@ -1,11 +1,15 @@
 //! 从当前映射生命周期内的实际版本提交回滚。
 
-use super::{find, lifecycle, prepare_registration_hook, reserve};
-use crate::{Api, ApiError, auth, failure, write_guard};
+use super::{
+    can_read_header_values, find,
+    header_values::{redact_desired_mapping_header_values, redact_mapping_header_values},
+    lifecycle, prepare_registration_hook, reserve,
+};
+use crate::{Api, ApiError, auth, failure, role_permissions::recheck_config_write, write_guard};
 use axum::{
     Extension, Json, Router,
     extract::{Path, State as AppState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -25,6 +29,7 @@ pub(super) fn router() -> Router<Arc<State>> {
 
 async fn versions(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<crate::RolePermissions>,
     headers: HeaderMap,
     Path(path): Path<String>,
 ) -> Api {
@@ -37,6 +42,17 @@ async fn versions(
         state.db.mapping_versions(&account.username, &path),
     )
     .map_err(failure)?;
+    let may_read = can_read_header_values(&permissions, &state, &headers, &account).await?;
+    let items = items
+        .iter()
+        .map(|item| {
+            let mut value = json!(item);
+            if !may_read {
+                redact_mapping_header_values(&mut value["mapping"]);
+            }
+            value
+        })
+        .collect::<Vec<_>>();
     Ok(Json(json!({
         "desired_revision": current.as_ref().map_or(0, |entry| entry.version.revision).to_string(),
         "applied_revision": current.as_ref().map_or(0, |entry| entry.applied_revision).to_string(),
@@ -55,6 +71,7 @@ async fn rollback(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(hooks): Extension<ServerHooks>,
+    Extension(permissions): Extension<crate::RolePermissions>,
     headers: HeaderMap,
     Path(path): Path<String>,
     Json(input): Json<RollbackInput>,
@@ -68,33 +85,40 @@ async fn rollback(
     }
     let (owner, mut desired) = {
         let _guard = state.mapping_gate.read().await;
-        let owner = auth(&state, &headers, Permission::Configure)
-            .await?
-            .username;
-        find(&state, &owner, &path).await?;
-        if let Some(replay) = check_head(&state, &owner, &path, expected, target).await? {
-            return Ok(response(&replay));
+        let account = auth(&state, &headers, Permission::Configure).await?;
+        let owner = &account.username;
+        find(&state, owner, &path).await?;
+        if let Some(replay) = check_head(&state, owner, &path, expected, target).await? {
+            let may_read = can_read_header_values(&permissions, &state, &headers, &account).await?;
+            return Ok(response(&replay, may_read));
         }
         let desired = state
             .db
-            .mapping_version(&owner, &path, target)
+            .mapping_version(owner, &path, target)
             .await
             .map_err(failure)?
             .ok_or(ApiError(StatusCode::NOT_FOUND, "映射历史版本不存在"))?
             .mapping;
-        (owner, desired)
+        (account.username, desired)
     };
     tunnel_storage::validate_mapping(&desired).map_err(failure)?;
     prepare_registration_hook(&hooks, &state, &owner, &mut desired).await?;
 
     let guard = state.mapping_gate.write().await;
+    recheck_config_write(
+        &permissions,
+        &state,
+        &headers,
+        &owner,
+        "/api/v1/mapping-rollbacks/{*path}",
+        &Method::POST,
+    )
+    .await?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    if account.username != owner {
-        return Err(lifecycle::CONFLICT);
-    }
+    let may_read = can_read_header_values(&permissions, &state, &headers, &account).await?;
     let current = find(&state, &owner, &path).await?;
     if let Some(replay) = check_head(&state, &owner, &path, expected, target).await? {
-        return Ok(response(&replay));
+        return Ok(response(&replay, may_read));
     }
     if !current.enabled {
         return Err(ApiError(StatusCode::CONFLICT, "请先启用当前映射再执行回滚"));
@@ -110,7 +134,7 @@ async fn rollback(
     drop(reserved);
     drop(guard);
     state.wake_mapping_provider(&desired.provider).await;
-    Ok(response(&change))
+    Ok(response(&change, may_read))
 }
 
 async fn check_head(
@@ -141,11 +165,15 @@ async fn check_head(
     Ok(None)
 }
 
-fn response(change: &MappingChange) -> Response {
+fn response(change: &MappingChange, may_read: bool) -> Response {
     let status = if change.phase.active() {
         StatusCode::ACCEPTED
     } else {
         StatusCode::OK
     };
-    (status, Json(lifecycle::view(Some(change)))).into_response()
+    let mut result = lifecycle::view(Some(change));
+    if !may_read {
+        redact_desired_mapping_header_values(&mut result);
+    }
+    (status, Json(result)).into_response()
 }

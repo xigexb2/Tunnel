@@ -1,8 +1,11 @@
 //! 管理会话的页面与操作授权，可即时保存委派角色的授权范围。
 
 mod catalog;
+mod config_access;
 mod persistence;
 mod routes;
+pub(super) use config_access::mapping_plan_access;
+pub(crate) use config_access::{can_edit_config, recheck_config_write};
 
 use crate::{Api, ApiError, accounts, failure, projects, write_guard};
 use anyhow::{Context, Result, ensure};
@@ -226,22 +229,6 @@ async fn personal_grants(permissions: &RolePermissions, role: &str) -> Arc<Grant
         || Arc::clone(default_grants(role)),
         |custom| Arc::clone(&custom.grants),
     )
-}
-
-pub(super) async fn mapping_plan_access(
-    permissions: &RolePermissions,
-    state: &State,
-    headers: &HeaderMap,
-) -> Result<(bool, bool), ApiError> {
-    if headers.contains_key(header::AUTHORIZATION) {
-        return Ok((true, true));
-    }
-    let account = session(state, headers).await?;
-    let grants = effective(permissions, state, headers, &account, false).await?;
-    Ok((
-        grants.contains("mappings.create"),
-        grants.contains("mappings.edit"),
-    ))
 }
 
 pub(super) async fn authorize(

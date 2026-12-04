@@ -1,10 +1,11 @@
 //! 映射变更校验账号及监听资格，在持久化后发布运行快照。
 
 use super::{Api, ApiError, auth, failure, write_guard};
+use crate::role_permissions::{RolePermissions, recheck_config_write};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State as AppState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,6 +19,7 @@ mod activation;
 pub(crate) mod batch;
 mod creation;
 mod deletion;
+mod header_values;
 pub(crate) mod lifecycle;
 mod list;
 pub(super) mod plan;
@@ -30,7 +32,9 @@ pub(super) use activation::toggle;
 pub use creation::VisitorGateway;
 pub(super) use creation::{create_mapping, create_visitor_mapping};
 pub(super) use deletion::delete_mapping;
+pub(crate) use header_values::redact_fixed_header_values;
 pub(super) use list::mappings;
+pub(super) use list::{can_read_header_values, list_for_account};
 use reservations::{recheck_reservation, reserve};
 
 #[derive(Deserialize)]
@@ -42,7 +46,7 @@ pub(super) async fn update_mapping(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(hooks): Extension<ServerHooks>,
-    headers: HeaderMap,
+    (Extension(permissions), headers): (Extension<RolePermissions>, HeaderMap),
     Path(path): Path<String>,
     Query(input): Query<UpdatePrecondition>,
     Json(mut row): Json<Mapping>,
@@ -69,6 +73,15 @@ pub(super) async fn update_mapping(
         prepare_registration_hook(&hooks, &state, owner, &mut row).await?;
     }
     let guard = state.mapping_gate.write().await;
+    recheck_config_write(
+        &permissions,
+        &state,
+        &headers,
+        owner,
+        "/api/v1/mappings/{*path}",
+        &Method::PUT,
+    )
+    .await?;
     let previous = find(&state, owner, &row.path).await?;
     lifecycle::check_idle(&state, owner, &row.path).await?;
     lifecycle::check_expected_revision(&state, owner, &row.path, expected).await?;

@@ -1,10 +1,14 @@
 //! 按所属穿透映射管理每台设备的访问授权和监听配置。
 
-use crate::{Api, ApiError, auth, failure, write_guard};
+use crate::{
+    Api, ApiError, auth, failure,
+    role_permissions::{RolePermissions, recheck_config_write},
+    write_guard,
+};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, State as AppState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     routing::{get, put},
 };
 use serde_json::json;
@@ -52,6 +56,7 @@ async fn list(
 
 async fn save(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path((path, device)): Path<(String, Uuid)>,
     Json(input): Json<VisitorInput>,
@@ -86,6 +91,15 @@ async fn save(
         None
     };
     let _guard = state.mapping_gate.write().await;
+    recheck_config_write(
+        &permissions,
+        &state,
+        &headers,
+        owner,
+        "/api/v1/mapping-visitors/{path}/{device}",
+        &Method::PUT,
+    )
+    .await?;
     if let Some(reserved) = reserved {
         let current = listener_mapping(&state, owner, &path).await?;
         if current.kind != reserved.kind || current.provider != reserved.provider {
@@ -150,14 +164,23 @@ pub(crate) fn visitor_port_error(error: VisitorPortError) -> ApiError {
 
 async fn remove(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path((path, device)): Path<(String, Uuid)>,
 ) -> Api {
     write_guard(&headers)?;
+    let _guard = state.mapping_gate.write().await;
+    crate::role_permissions::authorize(
+        &permissions,
+        &state,
+        &headers,
+        "/api/v1/mapping-visitors/{path}/{device}",
+        &Method::DELETE,
+    )
+    .await?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let owner = &account.username;
     let device = device.to_string();
-    let _guard = state.mapping_gate.write().await;
     let Some(operation) = state
         .db
         .remove_visitor_access(owner, &path, &device)

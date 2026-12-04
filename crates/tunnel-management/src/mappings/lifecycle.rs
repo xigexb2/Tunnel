@@ -1,11 +1,14 @@
 //! 异步映射生效流程。数据库保存提交决定，主控制会话确认后才发布运行路由。
 
-use super::{find, validate_port_choice, validate_transition};
-use crate::{Api, ApiError, auth, failure, write_guard};
+use super::{
+    can_read_header_values, find, header_values::redact_desired_mapping_header_values,
+    validate_port_choice, validate_transition,
+};
+use crate::{Api, ApiError, auth, failure, role_permissions::recheck_config_write, write_guard};
 use axum::{
     Extension, Json, Router,
     extract::{Path, State as AppState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -47,6 +50,7 @@ async fn submit(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(hooks): Extension<ServerHooks>,
+    Extension(permissions): Extension<crate::RolePermissions>,
     headers: HeaderMap,
     Json(input): Json<Submit>,
 ) -> Result<Response, ApiError> {
@@ -58,6 +62,15 @@ async fn submit(
     tunnel_storage::validate_mapping(&row).map_err(failure)?;
     super::prepare_registration_hook(&hooks, &state, owner, &mut row).await?;
     let _guard = state.mapping_gate.write().await;
+    recheck_config_write(
+        &permissions,
+        &state,
+        &headers,
+        owner,
+        "/api/v1/mapping-changes",
+        &Method::POST,
+    )
+    .await?;
     let previous = find(&state, owner, &row.path).await?;
     validate_edit(&state, &native, owner, &previous, &row).await?;
     let active = state
@@ -99,6 +112,7 @@ async fn submit(
 
 async fn status(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<crate::RolePermissions>,
     headers: HeaderMap,
     Path(operation_id): Path<Uuid>,
 ) -> Api {
@@ -110,7 +124,11 @@ async fn status(
         .await
         .map_err(failure)?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "映射配置操作不存在"))?;
-    Ok(Json(view(Some(&change))))
+    let mut result = view(Some(&change));
+    if !can_read_header_values(&permissions, &state, &headers, &account).await? {
+        redact_desired_mapping_header_values(&mut result);
+    }
+    Ok(Json(result))
 }
 
 pub(super) fn view(change: Option<&MappingChange>) -> Value {

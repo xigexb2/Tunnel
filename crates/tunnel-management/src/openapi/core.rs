@@ -92,7 +92,7 @@ fn mapping_schemas(schemas: &mut Value) {
         json!({
             "name":{"type":"string","maxLength":64},
             "source":{"enum":["fixed","request_header","source_ip","source_port"]},
-            "value":{"type":"string","maxLength":1024}
+            "value":{"type":"string","maxLength":1024,"description":"读取配置时，固定值仅对具备对应配置编辑权限的账号可见"}
         }),
     );
     schemas["TargetProtocol"] =

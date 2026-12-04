@@ -1,15 +1,30 @@
 //! 公网监听共享套接字，接入时实时读取已启用的路由版本。
 
-use super::ApiError;
+use super::{Api, ApiError, failure};
 use axum::{Json, http::StatusCode};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tunnel_gateway::PublicEndpoints;
+use tunnel_gateway::{PublicEndpoints, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{
-    PublicRoute, PublicRouteChange,
+    PublicKind, PublicRoute, PublicRouteChange, PublicRouteConfig,
     configuration_history::{Operation, Phase},
 };
+
+/// 写事务、监听切换和会话撤销必须在同一任务推进，避免管理连接断开后只落库。
+pub(super) async fn complete(operation: impl Future<Output = Api> + Send + 'static) -> Api {
+    tokio::spawn(operation).await.map_err(failure)?
+}
+
+pub(super) fn require_tcpmux_port(config: &PublicRouteConfig) -> Result<(), ApiError> {
+    if config.kind == PublicKind::Tcpmux && config.listen_port.is_none() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请从端口池选择 TCPMUX 业务端口",
+        ));
+    }
+    Ok(())
+}
 
 pub(super) fn listen_error(error: anyhow::Error) -> ApiError {
     tracing::warn!(%error, "公网专用入口绑定失败");
@@ -93,4 +108,30 @@ async fn confirm(
         .db
         .record_configuration_event(operation, phase, "", reason)
         .await
+}
+
+pub(super) async fn register_route(
+    state: &State,
+    hooks: &ServerHooks,
+    owner: &str,
+    config: &mut PublicRouteConfig,
+) -> Result<(), ApiError> {
+    if !hooks.register_mapping_enabled() {
+        return Ok(());
+    }
+    config.normalize().map_err(failure)?;
+    for (provider, _) in config.members() {
+        if !state
+            .db
+            .owns_client(owner, provider)
+            .await
+            .map_err(failure)?
+        {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号的提供端"));
+        }
+    }
+    hooks
+        .register_public_mapping(state, owner, config)
+        .await
+        .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "映射未通过注册策略"))
 }
