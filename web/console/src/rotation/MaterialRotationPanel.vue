@@ -8,11 +8,18 @@ import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import {
   inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationBlocker, rotationTime, stateColor, stateLabel,
-  validVerificationCode, type RotationCapabilities,
+  validVerificationCode, type RotationCapabilities, type TransportTokenStatus,
 } from './api'
 import RotationVerificationFields from './RotationVerificationFields.vue'
+import TransportTokenPanel from './TransportTokenPanel.vue'
 
-const props = defineProps<{ capabilities?: RotationCapabilities; canManage: boolean }>()
+const props = defineProps<{
+  capabilities?: RotationCapabilities
+  canManage: boolean
+  showAuthorizationReason: boolean
+  transportStatus?: TransportTokenStatus
+  transportStale: boolean
+}>()
 
 type Resource = 'wrapping_key' | 'pki_trust' | 'transport_token'
 type Action = 'rewrap' | 'verify' | 'publish' | 'generate' | 'trust' | 'activate' | 'rotate' | 'retire'
@@ -204,79 +211,97 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="table-panel">
-    <h2>证书与密钥</h2>
+  <section class="table-panel" aria-labelledby="gateway-material-heading">
+    <h2 id="gateway-material-heading">证书与密钥</h2>
     <a-alert v-if="error" type="error" :message="error" show-icon />
-    <a-descriptions v-if="state" :column="1" size="small" bordered>
-      <a-descriptions-item label="Tunnel CA 证书">
+    <div class="rotation-materials">
+      <div v-if="state" class="rotation-material">
+        <h3>Tunnel CA 证书</h3>
         <template v-if="state.trust">
-          <p>当前版本 <code>{{ state.trust.generation }}</code> · 已信任 {{ state.trust.active.trusted_roots.length }} 个根 CA</p>
-          <p>证书指纹 <code>{{ state.trust.active.issuer }}</code></p>
-          <p v-if="lastSuccess('pki_trust')">上次完成时间 {{ rotationTime(lastSuccess('pki_trust')) }}。</p>
-          <a-space v-if="canManage" wrap>
+          <dl class="rotation-facts compact-rotation-facts">
+            <div class="rotation-fact-code"><dt>当前版本</dt><dd><code>{{ state.trust.generation }}</code></dd></div>
+            <div class="rotation-fact-code"><dt>证书指纹</dt><dd><code>{{ state.trust.active.issuer }}</code></dd></div>
+            <div><dt>已信任根 CA</dt><dd>{{ state.trust.active.trusted_roots.length }} 个</dd></div>
+            <div v-if="state.trust.automatic_activation_at !== null"><dt>下次轮换</dt><dd>{{ rotationTime(state.trust.automatic_activation_at) }}</dd></div>
+            <div v-if="lastSuccess('pki_trust')"><dt>上次轮换</dt><dd>{{ rotationTime(lastSuccess('pki_trust')) }}</dd></div>
+          </dl>
+          <div v-if="canManage" class="rotation-actions">
             <a-button v-if="state.trust.successor_source !== 'authorized_signer'"
               :disabled="!state.trust.successor_configured || running('pki_trust') || unavailable('pki_trust')"
               @click="open('pki_trust', 'trust', state.trust.generation)">准备添加新根 CA</a-button>
             <a-button :disabled="!state.trust.successor_configured || running('pki_trust') || unavailable('pki_trust')"
               @click="open('pki_trust', 'activate', state.trust.generation)">{{ label('pki_trust', 'activate') }}</a-button>
-            <a-button :disabled="state.trust.active.trusted_roots.length !== 2 || running('pki_trust') || unavailable('pki_trust')"
+            <a-button v-if="state.trust.active.trusted_roots.length === 2" danger
+              :disabled="running('pki_trust') || unavailable('pki_trust')"
               @click="open('pki_trust', 'retire', state.trust.generation)">准备移除旧根 CA</a-button>
-          </a-space>
-          <p v-if="state.trust.signer_rejected">根 CA 证书未通过验证，请检查服务端配置的证书文件。</p>
-          <p v-else-if="!state.trust.successor_configured">请先配置根 CA 的证书和私钥，或提供已签发的新 Tunnel CA 证书。</p>
-          <p v-else-if="state.trust.successor_source === 'authorized_signer'">轮换时会用当前根 CA 生成新的 Tunnel CA 证书。</p>
-          <p v-if="state.trust.automatic_schedule_error" role="status">无法安排自动轮换，请检查服务端的证书和轮换设置。</p>
-          <p v-if="state.trust.automatic_activation_at !== null">计划于 {{ rotationTime(state.trust.automatic_activation_at) }} 自动轮换。</p>
-          <p v-if="blocker('pki_trust')">{{ blocker('pki_trust') }}</p>
+          </div>
+          <p v-if="state.trust.signer_rejected" class="rotation-notice">根 CA 证书未通过验证，请检查服务端证书。</p>
+          <p v-else-if="!state.trust.successor_configured" class="rotation-notice">请先配置根 CA 的证书和私钥，或提供已签发的新 Tunnel CA 证书。</p>
+          <p v-if="state.trust.automatic_schedule_error" class="rotation-notice" role="status">无法安排自动轮换，请检查服务端证书和轮换设置。</p>
+          <p v-if="running('pki_trust')" class="rotation-notice">正在更新证书，可在操作记录中查看进度。</p>
+          <p v-if="canManage && showAuthorizationReason && blocker('pki_trust')" class="rotation-notice">{{ blocker('pki_trust') }}</p>
         </template>
-        <span v-else>当前无法读取 Tunnel CA 证书。</span>
-      </a-descriptions-item>
-      <a-descriptions-item label="通知加密密钥">
+        <p v-else class="rotation-notice">当前无法读取 Tunnel CA 证书。</p>
+      </div>
+      <div v-if="state" class="rotation-material">
+        <h3>通知加密密钥</h3>
         <template v-if="state.wrapping">
-          <p>当前版本 <code>{{ state.wrapping.generation }}</code> · 已加载 {{ state.wrapping.key_count }} 把密钥 · {{ state.wrapping.auto_rewrap ? '启动时自动重新加密' : '手动重新加密' }}</p>
-          <p v-if="lastSuccess('wrapping_key')">上次完成时间 {{ rotationTime(lastSuccess('wrapping_key')) }}。</p>
-          <a-space v-if="canManage" wrap>
+          <dl class="rotation-facts compact-rotation-facts">
+            <div><dt>当前版本</dt><dd><code>{{ state.wrapping.generation }}</code></dd></div>
+            <div><dt>已加载密钥</dt><dd>{{ state.wrapping.key_count }} 把</dd></div>
+            <div><dt>凭据重新加密</dt><dd>{{ state.wrapping.auto_rewrap ? '启动时自动执行' : '手动执行' }}</dd></div>
+            <div v-if="lastSuccess('wrapping_key')"><dt>上次轮换</dt><dd>{{ rotationTime(lastSuccess('wrapping_key')) }}</dd></div>
+          </dl>
+          <div v-if="canManage" class="rotation-actions">
             <a-button v-if="state.managed" :disabled="state.wrapping.key_count >= 8 || running('wrapping_key') || unavailable('wrapping_key')"
-              @click="open('wrapping_key', 'generate', state.wrapping.generation)">生成新通知加密密钥</a-button>
+              @click="open('wrapping_key', 'generate', state.wrapping.generation)">生成新密钥</a-button>
             <a-button v-if="state.wrapping.successor_configured" :disabled="running('wrapping_key') || unavailable('wrapping_key')"
               @click="open('wrapping_key', 'publish', state.wrapping.generation)">启用新密钥列表</a-button>
             <a-button :disabled="running('wrapping_key') || unavailable('wrapping_key')"
-              @click="open('wrapping_key', 'rewrap', state.wrapping.generation)">用新密钥加密通知凭据</a-button>
+              @click="open('wrapping_key', 'rewrap', state.wrapping.generation)">重新加密凭据</a-button>
             <a-button :disabled="running('wrapping_key') || unavailable('wrapping_key')"
-              @click="open('wrapping_key', 'verify', state.wrapping.generation)">检查通知凭据</a-button>
-          </a-space>
-          <p v-if="state.managed && state.wrapping.key_count >= 8">已达到密钥数量上限。请先重新加密通知凭据，再移除不再使用的密钥。</p>
-          <p v-if="blocker('wrapping_key')">{{ blocker('wrapping_key') }}</p>
+              @click="open('wrapping_key', 'verify', state.wrapping.generation)">检查凭据</a-button>
+          </div>
+          <p v-if="state.managed && state.wrapping.key_count >= 8" class="rotation-notice">已有 8 把密钥。请先重新加密凭据，再移除旧密钥。</p>
+          <p v-if="running('wrapping_key')" class="rotation-notice">正在更新通知密钥或凭据，可在操作记录中查看进度。</p>
+          <p v-if="canManage && showAuthorizationReason && blocker('wrapping_key')" class="rotation-notice">{{ blocker('wrapping_key') }}</p>
         </template>
-        <span v-else>请先在服务端配置通知加密密钥列表。</span>
-      </a-descriptions-item>
-      <a-descriptions-item v-if="state.transport_token" label="通信口令轮换">
-        <template v-if="state.transport_token.managed">
-          <p>当前版本 <code>{{ state.transport_token.generation }}</code></p>
-          <p v-if="lastSuccess('transport_token')">上次完成时间 {{ rotationTime(lastSuccess('transport_token')) }}。</p>
-          <p v-if="state.transport_token.accepts_previous">旧口令可用至 {{ rotationTime(state.transport_token.previous_expires_at) }}。</p>
-          <a-space v-if="canManage" wrap>
+        <p v-else class="rotation-notice">请先在服务端配置通知加密密钥。</p>
+      </div>
+      <div v-if="transportStatus || state?.transport_token" class="rotation-material">
+        <h3>通信口令</h3>
+        <TransportTokenPanel v-if="transportStatus" :status="transportStatus" :stale="transportStale" />
+        <template v-if="state?.transport_token?.managed">
+          <dl v-if="lastSuccess('transport_token')" class="rotation-facts compact-rotation-facts">
+            <div><dt>上次轮换</dt><dd>{{ rotationTime(lastSuccess('transport_token')) }}</dd></div>
+          </dl>
+          <div v-if="canManage" class="rotation-actions">
             <a-button :disabled="state.transport_token.accepts_previous || running('transport_token') || unavailable('transport_token')"
               @click="open('transport_token', 'rotate', state.transport_token.generation)">生成新通信口令</a-button>
-            <a-button v-if="state.transport_token.previous_expires_at !== null"
+            <a-button v-if="state.transport_token.previous_expires_at !== null" danger
               :disabled="running('transport_token') || unavailable('transport_token')"
               @click="open('transport_token', 'retire', state.transport_token.generation)">停用旧通信口令</a-button>
-          </a-space>
-          <p v-if="blocker('transport_token')">{{ blocker('transport_token') }}</p>
+          </div>
+          <p v-if="state.transport_token.accepts_previous" class="rotation-notice">旧口令仍在过渡期，停用或到期后可生成新口令。</p>
+          <p v-if="running('transport_token')" class="rotation-notice">正在更新通信口令，可在操作记录中查看进度。</p>
+          <p v-if="canManage && showAuthorizationReason && blocker('transport_token')" class="rotation-notice">{{ blocker('transport_token') }}</p>
         </template>
-        <span v-else>在服务端和客户端的配置中更换通信口令。</span>
-      </a-descriptions-item>
-    </a-descriptions>
+        <p v-else-if="state?.transport_token" class="rotation-notice">请在服务端和客户端的配置中更换通信口令。</p>
+      </div>
+    </div>
+  </section>
+  <section v-if="state" class="table-panel" aria-labelledby="gateway-material-history-heading">
+    <h2 id="gateway-material-history-heading">证书与密钥操作记录</h2>
     <div class="tools">
       <a-input-search v-model:value="keyword" placeholder="搜索操作、状态或操作人" aria-label="搜索证书和密钥操作记录" allow-clear />
       <a-button :loading="loading" :disabled="busy" @click="load()">刷新</a-button>
     </div>
-    <business-table :data="visibleRows" :row-config="{ keyField: 'id' }" stripe empty-text="暂无匹配的操作记录" :first-row="((page) - 1) * (pageSize)">
+    <business-table :data="visibleRows" :row-config="{ keyField: 'id' }" stripe custom-selection empty-text="暂无匹配的操作记录" :first-row="(page - 1) * pageSize">
       <vxe-column title="操作" min-width="140"><template #default="{ row }">{{ label(row.resource, row.action) }}</template></vxe-column>
       <vxe-column title="来源" width="80"><template #default="{ row }">{{ row.source === 'automatic' ? '自动' : '手动' }}</template></vxe-column>
       <vxe-column title="状态" min-width="120"><template #default="{ row }"><a-tag :color="stateColor(row.status)">{{ stateLabel(row.status) }}</a-tag></template></vxe-column>
       <vxe-column title="更新时间（北京时间）" min-width="185"><template #default="{ row }">{{ rotationTime(row.updated_at) }}</template></vxe-column>
-      <vxe-column title="详情" min-width="250">
+      <vxe-column title="结果" min-width="250" class-name="wrap-table-cell">
         <template #default="{ row }">
           <span v-if="row.result_code === 'managed_ca_reload_required'">{{ outcomeLabel(row.result_code) }}</span>
           <span v-else-if="row.result_code === 'managed_restart_required'">
@@ -289,7 +314,7 @@ onUnmounted(() => {
           <span v-else>{{ outcomeLabel(row.result_code) }}</span>
         </template>
       </vxe-column>
-      <vxe-column title="处理" min-width="110">
+      <vxe-column title="处理" min-width="140">
         <template #default="{ row }">
           <a-button type="link" size="small" @click="detailId = row.id">详情</a-button>
           <a-button v-if="canManage && row.status === 'queued'" type="link" size="small" :disabled="unavailable(row.resource)"
@@ -333,10 +358,3 @@ onUnmounted(() => {
     </a-modal>
   </section>
 </template>
-
-<style scoped>
-h2 { margin: 0 0 12px; font-size: 16px; }
-p { margin: 0 0 8px; }
-code { overflow-wrap: anywhere; }
-:deep(.vxe-table) { margin-top: 12px; }
-</style>
