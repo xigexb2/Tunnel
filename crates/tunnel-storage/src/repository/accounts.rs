@@ -19,7 +19,6 @@ const ACCOUNTS: &str = "SELECT a.username,a.role,a.password,a.must_change, \
     COALESCE(s.enabled,1) AS access_enabled,COALESCE(s.revision,0) AS access_revision \
     FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
     WHERE a.role<>'project' ORDER BY a.username LIMIT 500";
-const CREATE: &str = "INSERT INTO accounts(username,role,password,must_change) VALUES(?,?,?,?)";
 const LOCK: &str = "UPDATE accounts SET role=role WHERE username=? AND role<>'project'";
 const UPDATE: &str = "UPDATE accounts SET role=?,password=?,must_change=? WHERE username=?";
 const CHANGE_PASSWORD: &str = "UPDATE accounts SET password=?,must_change=0 WHERE username=?";
@@ -58,12 +57,6 @@ account_row!(PgRow, try_get);
 account_row!(MySqlRow, try_get_unchecked);
 
 enum Write<'a> {
-    Create {
-        owner: &'a str,
-        role: &'a str,
-        password: &'a str,
-        must_change: bool,
-    },
     Access {
         owner: &'a str,
         update: AccountAccessUpdate<'a>,
@@ -141,27 +134,6 @@ impl Repository {
                 .map(|row| row.try_get_unchecked(0))
                 .transpose()?,
         })
-    }
-
-    pub(crate) async fn create_account(
-        &self,
-        database: &Database,
-        owner: &str,
-        role: &str,
-        password: &str,
-        must_change: bool,
-    ) -> Result<()> {
-        self.write_account(
-            database,
-            Write::Create {
-                owner,
-                role,
-                password,
-                must_change,
-            },
-        )
-        .await?;
-        Ok(())
     }
 
     pub(crate) async fn import_admin_assets(&self, database: &Database) -> Result<()> {
@@ -248,21 +220,6 @@ macro_rules! write_account {
         let _permit = admitted.1;
         let mut tx = admitted.0;
         let outcome = match $operation {
-            Write::Create {
-                owner,
-                role,
-                password,
-                must_change,
-            } => {
-                sqlx::query(sqlx::AssertSqlSafe($db.sql(CREATE)))
-                    .bind(owner)
-                    .bind(role)
-                    .bind(password)
-                    .bind(i64::from(must_change))
-                    .execute(&mut *tx)
-                    .await?;
-                Outcome::Done
-            }
             Write::Import => {
                 sqlx::query(IMPORT_DEVICES).execute(&mut *tx).await?;
                 sqlx::query(IMPORT_ROUTES).execute(&mut *tx).await?;

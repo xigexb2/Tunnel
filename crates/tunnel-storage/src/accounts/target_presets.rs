@@ -3,13 +3,15 @@
 use crate::{
     Database,
     accounts::ACCESS_AUDIT,
-    repository::{native_read, native_transaction},
+    repository::{NativeTransaction, native_read, native_transaction},
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, net::IpAddr};
 use tunnel_protocol::validate_target_endpoint;
 use uuid::Uuid;
+
+mod service_ports;
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS account_target_presets (
@@ -130,6 +132,25 @@ fn normalize_host(host: &str) -> Result<String, &'static str> {
 }
 
 impl Database {
+    /// 仅为新建个人空间写入初始预设，随账号事务一并提交。
+    pub(super) async fn seed_target_presets(
+        &self,
+        transaction: &mut NativeTransaction,
+        owner: &str,
+    ) -> Result<()> {
+        let ports = serde_json::to_string(&service_ports::new_workspace_ports())?;
+        native_transaction!(transaction, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "INSERT INTO account_target_presets(owner,revision,addresses,ports) VALUES(?,1,'[]',?)",
+            )))
+            .bind(owner)
+            .bind(&ports)
+            .execute(connection)
+            .await?;
+        });
+        Ok(())
+    }
+
     pub async fn target_presets(&self, owner: &str) -> Result<TargetPresets> {
         let row: Option<(i64, String, String)> = native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
