@@ -230,7 +230,7 @@ impl Web {
         loop {
             active.wait_for(|active| *active).await?;
             tokio::select! {
-                result = self.h3.refresh(&routing.state, routing.endpoints.certificates().cloned()) => result?,
+                result = self.h3.refresh(&routing.state, None) => result?,
                 inactive = active.wait_for(|active| !*active) => { inactive?; }
             }
         }

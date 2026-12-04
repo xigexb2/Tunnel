@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, watch},
+    sync::Semaphore,
     task::JoinSet,
     time::timeout,
 };
@@ -13,7 +13,6 @@ use tunnel_storage::SecurityProtocol;
 
 const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(5);
 const TLS_HANDSHAKE_RECORD: u8 = 22;
-type Fallback = watch::Receiver<Option<https::identity::Generation>>;
 
 pub(super) async fn run(
     listener: TcpListener,
@@ -21,10 +20,6 @@ pub(super) async fn run(
     limit: Arc<Semaphore>,
 ) -> Result<()> {
     let domains = Arc::new(https::domain_tls::DomainTls::default());
-    let fallback = routing
-        .endpoints
-        .certificates()
-        .map(|runtime| runtime.subscribe());
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
@@ -33,10 +28,9 @@ pub(super) async fn run(
                 let Ok(permit) = limit.clone().try_acquire_owned() else { continue };
                 let routing = routing.clone();
                 let domains = domains.clone();
-                let fallback = fallback.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = serve(socket, peer, routing, &domains, fallback.as_ref()).await {
+                    if let Err(error) = serve(socket, peer, routing, &domains).await {
                         tracing::debug!(%error, "业务 Web 连接已结束");
                     }
                 });
@@ -53,7 +47,6 @@ async fn serve(
     remote: SocketAddr,
     routing: Arc<PublicIngress>,
     domains: &https::domain_tls::DomainTls,
-    fallback: Option<&Fallback>,
 ) -> Result<()> {
     tunnel_transport::tune_tcp(&socket);
     let actual_local_port = socket.local_addr()?.port();
@@ -81,10 +74,7 @@ async fn serve(
         web: Some(web),
     };
     match web {
-        WebTransport::Tls => {
-            let fallback = fallback.and_then(|current| current.borrow().clone());
-            https::serve_terminated(socket, peer, routing, domains, fallback).await
-        }
+        WebTransport::Tls => https::serve_terminated(socket, peer, routing, domains, None).await,
         _ => http::serve(socket, peer, routing, None).await,
     }
 }
