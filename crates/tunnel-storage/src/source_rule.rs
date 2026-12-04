@@ -108,10 +108,11 @@ impl fmt::Display for SourceRule {
     }
 }
 
-/// 一次连接判定至多获取一次 GeoX 快照，普通地址匹配不访问 GeoX 状态。
+/// 一次连接判定共享 GeoX 快照和 ASN 查询结果，普通地址匹配只比较地址。
 pub struct SourceLookup {
     ip: IpAddr,
     geo: OnceCell<GeoSnapshot>,
+    asn: OnceCell<Option<u32>>,
 }
 
 impl SourceLookup {
@@ -119,6 +120,7 @@ impl SourceLookup {
         Self {
             ip: ip.to_canonical(),
             geo: OnceCell::new(),
+            asn: OnceCell::new(),
         }
     }
 
@@ -127,6 +129,13 @@ impl SourceLookup {
             (Source::Address(source), ip) => *source == ip,
             (Source::V4 { network, mask, .. }, IpAddr::V4(ip)) => u32::from(ip) & mask == *network,
             (Source::V6 { network, mask, .. }, IpAddr::V6(ip)) => u128::from(ip) & mask == *network,
+            (Source::Geo(GeoSelector::Asn(expected)), ip) => {
+                *self.asn.get_or_init(|| {
+                    self.geo
+                        .get_or_init(active_snapshot)
+                        .autonomous_system_number(ip)
+                }) == Some(*expected)
+            }
             (Source::Geo(selector), ip) => {
                 self.geo.get_or_init(active_snapshot).matches(selector, ip) == Some(true)
             }

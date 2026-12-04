@@ -87,6 +87,21 @@ impl GeoSnapshot {
         self.data.as_ref()?.country(address.to_canonical())
     }
 
+    pub fn autonomous_system_number(&self, address: IpAddr) -> Option<u32> {
+        if !self.enabled {
+            return None;
+        }
+        let result = self
+            .data
+            .as_ref()?
+            .asn
+            .lookup(address.to_canonical())
+            .ok()?
+            .decode::<geoip2::Asn>()
+            .ok()??;
+        result.autonomous_system_number
+    }
+
     pub fn matches(&self, selector: &GeoSelector, address: IpAddr) -> Option<bool> {
         if !self.enabled {
             return None;
@@ -117,11 +132,7 @@ impl GeoSnapshot {
                     _ => None,
                 }
             }
-            GeoSelector::Asn(asn) => {
-                let data = self.data.as_ref()?;
-                let result = data.asn.lookup(ip).ok()?.decode::<geoip2::Asn>().ok()??;
-                result.autonomous_system_number.map(|value| value == *asn)
-            }
+            GeoSelector::Asn(asn) => self.autonomous_system_number(ip).map(|value| value == *asn),
         }
     }
 }
