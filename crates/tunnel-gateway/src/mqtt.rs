@@ -61,6 +61,12 @@ pub async fn run_mqtt(
             .map(|(_, task)| task)
             .collect();
         stop_tasks(retired).await;
+        // 回收旧会话期间可能已有新配置，避免按过期快照重新连接。
+        match registrations.has_changed() {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(_) => break,
+        }
         for (id, peer) in incoming {
             tasks.entry(id).or_insert_with(|| {
                 let (stop, stopped) = watch::channel(false);
@@ -75,10 +81,11 @@ pub async fn run_mqtt(
             });
         }
         if registrations.changed().await.is_err() {
-            stop_tasks(tasks.into_values().collect()).await;
-            return Ok(());
+            break;
         }
     }
+    stop_tasks(tasks.into_values().collect()).await;
+    Ok(())
 }
 
 async fn stop_tasks(mut tasks: Vec<Task>) {

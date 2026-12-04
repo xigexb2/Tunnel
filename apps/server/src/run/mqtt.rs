@@ -26,13 +26,12 @@ pub(super) async fn watch(
             _ = poll.tick() => {}
             _ = profiles.changed() => withdraw(),
         }
-        let synced = tokio::select! {
-            biased;
-            _ = profiles.changed() => {
-                withdraw();
-                continue;
+        let synced = loop {
+            tokio::select! {
+                biased;
+                _ = profiles.changed() => withdraw(),
+                result = profiles.peers(database) => break result,
             }
-            result = profiles.peers(database) => result,
         };
         match synced {
             Ok(mut peers) => {
