@@ -259,15 +259,16 @@ async fn receive_response(
         );
         body.put(chunk);
     }
-    stream
-        .recv_trailers()
-        .await
-        .context("读取设备签发响应尾部")?;
     ensure!(
         length.is_none_or(|length| body.len() == length),
         "设备签发响应不完整"
     );
-    serde_json::from_slice(&body).map_err(|_| anyhow!("设备签发响应格式无效"))
+    let response = serde_json::from_slice(&body).map_err(|_| anyhow!("设备签发响应格式无效"))?;
+    stream
+        .recv_trailers()
+        .await
+        .context("读取设备签发响应尾部")?;
+    Ok(response)
 }
 
 fn response_length(headers: &HeaderMap) -> Result<Option<usize>> {

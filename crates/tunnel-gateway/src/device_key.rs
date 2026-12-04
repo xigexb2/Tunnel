@@ -55,21 +55,21 @@ impl DeviceEnrollment {
 
 struct Limits {
     connections: Arc<Semaphore>,
-    signatures: Semaphore,
+    signatures: Arc<Semaphore>,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
             connections: Arc::new(Semaphore::new(CONNECTIONS)),
-            signatures: Semaphore::new(SIGNATURES),
+            signatures: Arc::new(Semaphore::new(SIGNATURES)),
         }
     }
 }
 
 async fn issue(
     state: &State,
-    signatures: &Semaphore,
+    signatures: &Arc<Semaphore>,
     request: Request,
 ) -> Result<tunnel_storage::Issued> {
     ensure!(valid_client_key(&request.device_key), "客户端 key 无效");
@@ -77,7 +77,10 @@ async fn issue(
         !request.csr.is_empty() && request.csr.len() <= MAX_CSR_BYTES,
         "设备证书请求长度无效"
     );
-    let _signature = signatures.try_acquire().context("设备证书签发忙")?;
+    let signature = signatures
+        .clone()
+        .try_acquire_owned()
+        .context("设备证书签发忙")?;
     timeout(
         SIGN_TIMEOUT,
         state.db.issue_device_key(
@@ -85,6 +88,7 @@ async fn issue(
             &request.device_key,
             request.csr,
             request.refresh_only,
+            signature,
         ),
     )
     .await?

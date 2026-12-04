@@ -4,6 +4,7 @@ use super::*;
 use crate::Issued;
 use anyhow::ensure;
 use std::sync::Arc;
+use tokio::{sync::OwnedSemaphorePermit, task::JoinSet};
 use tunnel_protocol::device_key::{MAX_CSR_BYTES, valid_client_key};
 
 struct KeyIssueState {
@@ -25,6 +26,7 @@ impl Database {
         device_key: &str,
         csr: String,
         refresh_only: bool,
+        signing_permit: OwnedSemaphorePermit,
     ) -> Result<Issued> {
         ensure!(valid_client_key(device_key), "客户端 key 格式无效");
         ensure!(csr.len() <= MAX_CSR_BYTES, "证书申请过大");
@@ -37,11 +39,12 @@ impl Database {
             !self.device_admission_blocked(&device).await?,
             "设备当前禁止接入"
         );
-        let (key_digest, request) = tokio::task::spawn_blocking(move || {
-            let request = pki::DeviceCsr::parse(&csr)?;
-            Ok::<_, anyhow::Error>((request.public_key_digest(), request))
-        })
-        .await??;
+        let ((key_digest, request), signing_permit) =
+            run_key_issue_blocking(signing_permit, move || {
+                let request = pki::DeviceCsr::parse(&csr)?;
+                Ok((request.public_key_digest(), request))
+            })
+            .await?;
 
         let initial = {
             let mut tx = self.begin_native_write().await?;
@@ -58,11 +61,14 @@ impl Database {
 
         let issuer = issuer.clone();
         let subject = device.clone();
+        let (issued, _signing_permit) =
+            run_key_issue_blocking(signing_permit, move || issuer.device(&subject, request))
+                .await?;
         let pki::IssuedDevice {
             chain,
             expires_at: expires,
             fingerprint,
-        } = tokio::task::spawn_blocking(move || issuer.device(&subject, request)).await??;
+        } = issued;
         let mut tx = self.begin_native_write().await?;
         let (state, existing) = self
             .prepare_key_issue(&mut tx, &device, &digest, &key_digest, refresh_only)
@@ -289,4 +295,18 @@ impl Database {
         self.audit_rotation(tx, device, target, "device_key_issue", "certificate_issued")
             .await
     }
+}
+
+async fn run_key_issue_blocking<T: Send + 'static>(
+    permit: OwnedSemaphorePermit,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<(T, OwnedSemaphorePermit)> {
+    // 请求取消时中止未启动的任务，已启动的工作在结束前继续持有签发许可。
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || Ok((work()?, permit)));
+    tasks
+        .join_next()
+        .await
+        .context("设备证书签发任务不存在")?
+        .context("设备证书签发任务异常退出")?
 }
