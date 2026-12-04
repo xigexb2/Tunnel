@@ -77,7 +77,7 @@ export const useConsole = defineStore('console', {
       this.statusObservedAt = undefined
       this.statusRequestMs = undefined
     },
-    async refresh(metadataOnly = false) {
+    async refresh(metadataOnly = false): Promise<void> {
       let scope = projectRequest().signal
       const initialScope = scope
       try {
@@ -125,6 +125,19 @@ export const useConsole = defineStore('console', {
         })
       } catch (error) {
         if (scope.aborted) return
+        if (this.project && error instanceof ApiError && error.status === 403) {
+          // 项目成员资格可能在读取列表后被撤销，确认最新列表再切回个人空间。
+          const project = this.project
+          this.permissionsReady = false
+          const projects = await api<Project[]>('/projects').catch(() => undefined)
+          if (scope.aborted) return
+          if (projects && !projects.some(item => item.id === project)) {
+            this.projects = projects
+            this.selectProject(undefined)
+            await this.refresh()
+            return
+          }
+        }
         if (error instanceof ApiError && error.status === 401) this.clear()
         else {
           if (!this.permissionsReady || error instanceof ApiError && error.status === 403) {
