@@ -28,15 +28,26 @@ pub(super) async fn select(
     else {
         return Ok(None);
     };
+    let peer = primary
+        .managed_life
+        .business_addresses(request.peer)
+        .map(|(peer, _)| peer);
     let backup = VisitRequest {
         grant: request.grant,
         kind: Kind::Stcp,
-        peer: None,
+        peer,
     };
-    match authorize_visit(state, identity, &path, &backup, source, port).await? {
-        Ok(backup) if backup.owner == primary.owner => Ok(Some(backup)),
-        _ => Ok(None),
-    }
+    let Ok(backup) = authorize_visit(state, identity, &path, &backup, source, port).await? else {
+        return Ok(None);
+    };
+    let needs_source = backup
+        .mapping
+        .target_adapter
+        .as_ref()
+        .is_some_and(|adapter| adapter.uses_source());
+    // 备用目标需要来源时，两条当前租约均须同意转发该地址。
+    let source_allowed = !needs_source || backup.managed_life.business_addresses(peer).is_some();
+    Ok((backup.owner == primary.owner && source_allowed).then_some(backup))
 }
 
 pub(super) async fn cancelled(primary: Option<(VisitAuthorization, VisitorRoute)>) {

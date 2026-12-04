@@ -16,6 +16,7 @@ mod capabilities;
 pub(super) use capabilities::ControlCapabilities;
 mod device_extensions;
 mod device_logs;
+mod lease;
 mod liveness;
 mod managed_visitors;
 pub(crate) mod mapping_assignments;
@@ -108,6 +109,7 @@ pub(super) async fn control(
             },
         )
         .await?;
+    let lease = lease::RegisteredControl::new(&state, &device.id, generation);
     let mut audit = state.history.connection(
         owner.clone(),
         device.id.clone(),
@@ -228,7 +230,7 @@ pub(super) async fn control(
     } else {
         end_reason
     });
-    state.close_control(&device.id, generation).await;
+    lease.close().await;
     result
 }
 

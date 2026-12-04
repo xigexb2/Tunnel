@@ -32,11 +32,15 @@ impl Database {
         let sql = self.sql(
             "SELECT a.path,a.listen_addr,r.kind,e.endpoint,r.enabled AS route_enabled, \
                  x.direct_timeout_ms,x.min_retry_interval_seconds,x.max_retries_per_hour, \
-                 COALESCE(t.settings,'{}') AS target_settings FROM visitor_access a \
+                 COALESCE(t.settings,'{}') AS target_settings, \
+                 COALESCE(ft.settings,'{}') AS fallback_settings FROM visitor_access a \
              JOIN managed_visitor_endpoints e ON e.owner=a.owner AND e.path=a.path AND e.visitor=a.visitor \
              LEFT JOIN managed_visitor_xtcp_retry x ON x.owner=a.owner AND x.path=a.path AND x.visitor=a.visitor \
              JOIN account_routes r ON r.owner=a.owner AND r.path=a.path \
              LEFT JOIN account_route_targets t ON t.owner=r.owner AND t.path=r.path \
+             LEFT JOIN managed_visitor_xtcp_fallback f ON r.kind='xtcp' \
+                AND f.owner=a.owner AND f.path=a.path AND f.visitor=a.visitor \
+             LEFT JOIN account_route_targets ft ON ft.owner=f.owner AND ft.path=f.fallback_path \
              LEFT JOIN private_access_grants g ON g.owner=a.owner AND g.path=a.path \
                 AND g.visitor=a.visitor AND r.kind IN ('stcp','sudp','xtcp') \
              WHERE a.owner=? AND a.visitor=? AND a.enabled=1 AND (r.enabled=1 OR ?=1) AND a.listen_addr<>'' \
@@ -75,12 +79,20 @@ impl Database {
                 if forward_source && !visitor_source {
                     continue;
                 }
+                let fallback_source = if kind == Kind::Xtcp && visitor_source {
+                    let settings: String = value.try_get_unchecked("fallback_settings")?;
+                    crate::mappings::target::decode(&settings)?
+                        .target_adapter
+                        .is_some_and(|adapter| adapter.uses_source())
+                } else {
+                    false
+                };
                 routes.push(Route {
                     path,
                     listen: listen.parse()?,
                     kind,
                     gateway_endpoint: value.try_get_unchecked("endpoint")?,
-                    forward_source: forward_source.then_some(true),
+                    forward_source: (forward_source || fallback_source).then_some(true),
                     xtcp_retry: if xtcp_retry && kind == Kind::Xtcp {
                         read_policy(&value)?
                     } else {

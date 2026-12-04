@@ -5,6 +5,9 @@ use http::{HeaderMap, HeaderName, HeaderValue, header::HOST, uri::Authority};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fmt, net::SocketAddr};
 
+const MAX_RESOLVED_HEADERS: usize = 96;
+const MAX_RESOLVED_HEADER_BYTES: usize = 32 * 1024;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
@@ -136,18 +139,29 @@ pub fn resolve(
     source: Option<SocketAddr>,
 ) -> Result<HeaderMap> {
     let mut resolved = HeaderMap::new();
+    let mut bytes_left = MAX_RESOLVED_HEADER_BYTES;
     for rule in rules {
         let name = header_name(&rule.name)?;
         match rule.source {
-            Source::Fixed => append(&mut resolved, name, HeaderValue::from_str(&rule.value)?)?,
+            Source::Fixed => append(
+                &mut resolved,
+                &mut bytes_left,
+                name,
+                HeaderValue::from_str(&rule.value)?,
+            )?,
             Source::RequestHeader => {
                 let input = header_name(&rule.value)?;
+                let sensitive = credentials(&input);
                 let values = original.get_all(input);
                 if name == HOST {
                     ensure!(values.iter().count() <= 1, "Host 只能引用单个请求头值");
                 }
                 for value in values {
-                    append(&mut resolved, name.clone(), value.clone())?;
+                    let mut value = value.clone();
+                    if sensitive {
+                        value.set_sensitive(true);
+                    }
+                    append(&mut resolved, &mut bytes_left, name.clone(), value)?;
                 }
             }
             Source::SourceIp | Source::SourcePort => {
@@ -157,22 +171,44 @@ pub fn resolve(
                 } else {
                     endpoint.port().to_string()
                 };
-                append(&mut resolved, name, HeaderValue::from_str(&value)?)?;
+                append(
+                    &mut resolved,
+                    &mut bytes_left,
+                    name,
+                    HeaderValue::from_str(&value)?,
+                )?;
             }
         }
     }
     Ok(resolved)
 }
 
-fn append(headers: &mut HeaderMap, name: HeaderName, mut value: HeaderValue) -> Result<()> {
+fn append(
+    headers: &mut HeaderMap,
+    bytes_left: &mut usize,
+    name: HeaderName,
+    mut value: HeaderValue,
+) -> Result<()> {
+    // 原始同名头可有多个值，每份输出都计入本方向的大小及字段数。
+    ensure!(
+        headers.len() < MAX_RESOLVED_HEADERS,
+        "转发 HTTP 头字段数超限"
+    );
+    *bytes_left = bytes_left
+        .checked_sub(name.as_str().len() + value.len() + 4)
+        .context("转发 HTTP 头总大小超限")?;
     if name == HOST {
         validate_host(&value)?;
     }
-    if matches!(name.as_str(), "authorization" | "cookie" | "set-cookie") {
+    if credentials(&name) {
         value.set_sensitive(true);
     }
     headers.append(name, value);
     Ok(())
+}
+
+fn credentials(name: &HeaderName) -> bool {
+    matches!(name.as_str(), "authorization" | "cookie" | "set-cookie")
 }
 
 /// 规则提供一个或多个值时替换对应字段。原请求缺少引用字段时保留现有值。
