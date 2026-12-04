@@ -44,58 +44,11 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         ("/clients/{id}/access", "patch"),
         ("/clients/{id}/certificate", "post"),
         ("/clients/{id}/revoke", "post"),
-        ("/gateway-rotation", "post"),
-        ("/gateway-rotation/policy", "patch"),
-        ("/gateway-rotation/{id}/actions", "post"),
-        ("/material-rotation", "post"),
-        ("/material-rotation/{id}/actions", "post"),
-        ("/public-certificate", "post"),
-        ("/rotation-operations", "post"),
-        ("/rotation-operations/{id}/actions", "post"),
-        ("/rotation-policies/{resource}", "patch"),
     ] {
         let operation = &mut paths[path][method];
         let request = &mut operation["requestBody"]["content"]["application/json"];
         request["x-encrypted-payload-schema"] = request["schema"].take();
-        let clear = match path {
-            "/rotation-operations" => Some(object(
-                &[
-                    "resource",
-                    "device_id",
-                    "action",
-                    "expected_generation",
-                    "idempotency_key",
-                ],
-                json!({
-                    "resource":{"type":"string","const":"device"}, "device_id":uuid_schema(),
-                    "action":{"type":"string","const":"rekey"},"expected_generation":{"type":"string"},
-                    "idempotency_key":uuid_schema(), "confirmed":{"type":"boolean"}
-                }),
-            )),
-            "/rotation-operations/{id}/actions" => Some(object(
-                &["action"],
-                json!({"action":{"type":"string","enum":["retry","cancel"]},
-                       "idempotency_key":{"type":"string"},"confirmed":{"type":"boolean"}}),
-            )),
-            "/rotation-policies/{resource}" => Some(object(
-                &[
-                    "device_id",
-                    "enabled",
-                    "interval_seconds",
-                    "expected_version",
-                ],
-                json!({
-                    "device_id":uuid_schema(),"enabled":{"type":"boolean"},
-                    "interval_seconds":{"type":"integer"},"expected_version":{"type":"integer"}
-                }),
-            )),
-            _ => None,
-        };
-        request["schema"] = match clear {
-            Some(clear) => json!({"oneOf":[reference("CredentialEnvelope"),clear],
-                "description":"仅设备专用轮换操作允许提交无密码和验证码的明文参数。"}),
-            None => reference("CredentialEnvelope"),
-        };
+        request["schema"] = reference("CredentialEnvelope");
         if path == "/clients/{id}/certificate" {
             request["schema"] = json!({
                 "oneOf":[reference("CredentialEnvelope"),{"type":"object","maxProperties":0}],

@@ -8,29 +8,6 @@ export function operationPath(id: string, resource: Exclude<RotationResource, 'g
   return '/rotation-operations/' + encodeURIComponent(id) + (action ? '/actions?' : '?') + query.toString()
 }
 
-export type RotationCapability = {
-  resource: RotationResource
-  configured: boolean
-  authorized: boolean
-  reason: string | null
-}
-
-export type RotationCapabilities = {
-  second_factor: 'totp'
-  resources: RotationCapability[]
-}
-
-export function rotationBlocker(capabilities: RotationCapabilities | undefined, resource: RotationResource) {
-  const entry = capabilities?.resources.find(item => item.resource === resource)
-  if (!entry) return '暂时无法确认轮换权限，请刷新后重试'
-  if (entry.configured && entry.authorized) return ''
-  return entry.reason ?? (entry.authorized ? '请先配置轮换操作的动态验证码' : '当前账号无权执行此操作')
-}
-
-export function validVerificationCode(code: string) {
-  return /^[0-9]{6}$/.test(code)
-}
-
 export type RotationOperation = {
   id: string
   status: string

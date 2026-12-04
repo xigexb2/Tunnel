@@ -147,13 +147,6 @@
   gap: 12px;
 }
 
-.rotation-help-steps {
-  display: grid;
-  gap: 8px;
-  padding-inline-start: 1.5em;
-  overflow-wrap: anywhere;
-}
-
 @media (max-width: 1050px) {
   .gateway-rotation .gateway-certificate-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));

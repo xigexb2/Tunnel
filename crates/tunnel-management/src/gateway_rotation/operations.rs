@@ -1,10 +1,6 @@
 //! 统一轮换入口沿用各资源的授权和持久化事务，归一化实际操作状态。
 
-use super::{
-    GatewayRotation, MaterialRotation, RotationAuthorization, api, authorization::rotation_account,
-    material,
-};
-use crate::credential_input::{CredentialJson, Password, RotationJson, invalid};
+use super::{GatewayRotation, MaterialRotation, api, authorization::rotation_admin, material};
 use crate::{Api, ApiError, device_rotation};
 use axum::{
     Extension, Json, Router,
@@ -87,8 +83,6 @@ struct Queue {
     idempotency_key: String,
     #[serde(default)]
     confirmed: bool,
-    password: Option<Password>,
-    verification_code: Option<String>,
 }
 
 type Accepted = Result<(StatusCode, Json<Value>), ApiError>;
@@ -97,18 +91,14 @@ async fn queue(
     state: AppState<Arc<State>>,
     gateway: Option<Extension<Arc<GatewayRotation>>>,
     materials: Option<Extension<Arc<MaterialRotation>>>,
-    authorization: Extension<RotationAuthorization>,
     headers: HeaderMap,
-    RotationJson(input, encrypted): RotationJson<Queue>,
+    Json(input): Json<Queue>,
 ) -> Accepted {
     let scope = Scope {
         resource: input.resource,
         device_id: input.device_id,
     };
     if matches!(scope.resource, Resource::Device) {
-        if input.password.is_some() || input.verification_code.is_some() {
-            return Err(invalid());
-        }
         if input.action != "rekey" {
             return Err(ApiError(StatusCode::BAD_REQUEST, "设备仅支持换钥轮换"));
         }
@@ -134,24 +124,13 @@ async fn queue(
     }
 
     scope.global()?;
-    let (password, verification_code) =
-        verification(encrypted, input.password, input.verification_code)?;
     if matches!(scope.resource, Resource::GatewayLeaf) {
         let input = api::Queue {
             expected_generation: input.expected_generation,
             idempotency_key: input.idempotency_key,
             action: input.action,
-            password,
-            verification_code,
         };
-        return api::queue(
-            state,
-            available(gateway)?,
-            authorization,
-            headers,
-            CredentialJson(input),
-        )
-        .await;
+        return api::queue(state, available(gateway)?, headers, Json(input)).await;
     }
     let input = material::api::Queue {
         resource: scope.resource.name().to_owned(),
@@ -159,17 +138,8 @@ async fn queue(
         expected_generation: input.expected_generation,
         idempotency_key: input.idempotency_key,
         confirmed: input.confirmed,
-        password,
-        verification_code,
     };
-    material::api::queue(
-        state,
-        available(materials)?,
-        authorization,
-        headers,
-        CredentialJson(input),
-    )
-    .await
+    material::api::queue(state, available(materials)?, headers, Json(input)).await
 }
 
 #[derive(Deserialize)]
@@ -179,22 +149,16 @@ struct Action {
     idempotency_key: Option<String>,
     #[serde(default)]
     confirmed: bool,
-    password: Option<Password>,
-    verification_code: Option<String>,
 }
 
 async fn action(
     state: AppState<Arc<State>>,
     gateway: Option<Extension<Arc<GatewayRotation>>>,
     materials: Option<Extension<Arc<MaterialRotation>>>,
-    authorization: Extension<RotationAuthorization>,
     (headers, Path(id), Query(scope)): (HeaderMap, Path<Uuid>, Query<Scope>),
-    RotationJson(input, encrypted): RotationJson<Action>,
+    Json(input): Json<Action>,
 ) -> Accepted {
     if matches!(scope.resource, Resource::Device) {
-        if input.password.is_some() || input.verification_code.is_some() {
-            return Err(invalid());
-        }
         let action = match input.action.as_str() {
             "cancel" => device_rotation::Action::Cancel,
             "retry" => device_rotation::Action::Retry,
@@ -214,44 +178,29 @@ async fn action(
     }
 
     scope.global()?;
-    let (password, verification_code) =
-        verification(encrypted, input.password, input.verification_code)?;
     if matches!(scope.resource, Resource::GatewayLeaf) {
         let input = api::OperationAction {
             action: input.action,
-            password,
-            verification_code,
             idempotency_key: input.idempotency_key,
         };
         let response = api::action(
             state,
             available(gateway)?,
-            authorization,
             headers,
             Path(id.to_string()),
-            CredentialJson(input),
+            Json(input),
         )
         .await?;
         return Ok((StatusCode::OK, response));
     }
-    rotation_account(&state, &headers).await?;
+    rotation_admin(&state, &headers).await?;
     find_material(&state, scope.resource, id).await?;
     let input = material::api::Action {
         action: input.action,
         idempotency_key: input.idempotency_key,
         confirmed: input.confirmed,
-        password,
-        verification_code,
     };
-    material::api::action(
-        state,
-        available(materials)?,
-        authorization,
-        headers,
-        Path(id),
-        CredentialJson(input),
-    )
-    .await
+    material::api::action(state, available(materials)?, headers, Path(id), Json(input)).await
 }
 
 #[derive(Deserialize)]
@@ -261,17 +210,14 @@ struct Policy {
     enabled: bool,
     interval_seconds: i64,
     expected_version: i64,
-    password: Option<Password>,
-    verification_code: Option<String>,
 }
 
 async fn policy(
     state: AppState<Arc<State>>,
     gateway: Option<Extension<Arc<GatewayRotation>>>,
-    authorization: Extension<RotationAuthorization>,
     headers: HeaderMap,
     Path(resource): Path<Resource>,
-    RotationJson(input, encrypted): RotationJson<Policy>,
+    Json(input): Json<Policy>,
 ) -> Api {
     let scope = Scope {
         resource,
@@ -279,9 +225,6 @@ async fn policy(
     };
     match scope.resource {
         Resource::Device => {
-            if input.password.is_some() || input.verification_code.is_some() {
-                return Err(invalid());
-            }
             let policy = device_rotation::Policy {
                 enabled: input.enabled,
                 renew_before_seconds: input.interval_seconds,
@@ -291,46 +234,21 @@ async fn policy(
         }
         Resource::GatewayLeaf => {
             scope.global()?;
-            let (password, verification_code) =
-                verification(encrypted, input.password, input.verification_code)?;
             let policy = api::SetPolicy {
                 enabled: input.enabled,
                 interval_secs: input.interval_seconds,
                 version: input.expected_version,
-                password,
-                verification_code,
             };
-            api::policy(
-                state,
-                available(gateway)?,
-                authorization,
-                headers,
-                CredentialJson(policy),
-            )
-            .await
+            api::policy(state, available(gateway)?, headers, Json(policy)).await
         }
         _ => {
-            rotation_account(&state, &headers).await?;
+            rotation_admin(&state, &headers).await?;
             Err(ApiError(
                 StatusCode::CONFLICT,
                 "该资源的自动策略由部署配置管理",
             ))
         }
     }
-}
-
-fn verification(
-    encrypted: bool,
-    password: Option<Password>,
-    code: Option<String>,
-) -> Result<(Password, String), ApiError> {
-    if !encrypted {
-        return Err(invalid());
-    }
-    password.zip(code).ok_or(ApiError(
-        StatusCode::BAD_REQUEST,
-        "须提供当前密码和独立验证码",
-    ))
 }
 
 fn available<T>(extension: Option<Extension<T>>) -> Result<Extension<T>, ApiError> {

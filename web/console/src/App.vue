@@ -249,7 +249,8 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
             :devices="state.devices" :mappings="state.mappings" />
           <NotificationTemplates v-else-if="panel === 'notificationTemplates'" />
           <RotationCenter v-else-if="panel === 'rotation'" :key="rotationDevice ?? 'rotation'" :devices="state.devices"
-            :initial-device="rotationDevice" :can-configure="state.can('rotation.manage')" :can-view-gateway="canMaintain" />
+            :initial-device="rotationDevice" :can-configure="state.can('rotation.manage')" :can-view-gateway="canMaintain"
+            :can-manage-gateway="isAdmin && state.can('rotation.manage')" />
           <div v-else-if="panel === 'accounts'" class="account-settings">
             <section class="table-panel" aria-label="账号与 SSH 网关访问">
               <AccountAdministration :accounts="state.accounts" :refreshing="busy"

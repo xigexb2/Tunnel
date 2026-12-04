@@ -12,7 +12,6 @@ pub(super) fn register(document: &mut Value) {
     let id = path_uuid("id");
     let int = json!({"type":"integer","format":"int64"});
     let password = json!({"type":"string","format":"password","writeOnly":true});
-    let verification_code = json!({"type":"string","pattern":"^[0-9]{6}$","writeOnly":true});
     let idempotency = json!({"type":"string","pattern":"^[A-Za-z0-9_-]{8,80}$"});
     let generation = json!({"type":"string","minLength":43,"maxLength":43});
     let actions = json!({"type":"string","enum":["cancel","retry"]});
@@ -41,23 +40,23 @@ pub(super) fn register(document: &mut Value) {
     paths["/clients/{id}/rotation/{operation}/actions"] = json!({"post":Access::Write.operation("deviceRotationAction", "取消或重试设备轮换", &[id.clone(),path_uuid("operation")], Some(object(
         &["action"],json!({"action":actions})
     )), reference("DeviceRotationResult"))});
-    paths["/rotation-capabilities"] = json!({"get":Access::MaintenanceRead.operation("rotationCapabilities", "读取部署的独立认证和当前账号的各资源授权", &[], None, reference("RotationCapabilities"))});
+    paths["/rotation-capabilities"] = json!({"get":Access::MaintenanceRead.operation("rotationCapabilities", "读取当前登录账号的轮换权限", &[], None, reference("RotationCapabilities"))});
     paths["/gateway-rotation"] = json!({
         "get":Access::MaintenanceRead.operation("gatewayRotation", "读取网关活动证书、轮换能力和运维状态", &[], None, reference("GatewayRotation")),
         "post":success(protected("startGatewayRotation", "按活动证书代次提交续期或换钥", &[], object(
-            &["expected_generation","idempotency_key","action","password","verification_code"],json!({
-                "expected_generation":generation,"idempotency_key":idempotency,"action":{"type":"string","enum":["renew","rekey"]},"password":password,"verification_code":verification_code
+            &["expected_generation","idempotency_key","action"],json!({
+                "expected_generation":generation,"idempotency_key":idempotency,"action":{"type":"string","enum":["renew","rekey"]}
             })
         ), reference("OperationId")), "202", "轮换操作已入队")
     });
     paths["/gateway-rotation/policy"] = json!({"patch":protected("updateGatewayRotationPolicy", "按版本更新网关证书轮换策略", &[], object(
-        &["enabled","interval_secs","version","password","verification_code"],json!({
-            "enabled":{"type":"boolean"},"interval_secs":{"type":"integer","minimum":3600,"maximum":43200},"version":int,"password":password,"verification_code":verification_code
+        &["enabled","interval_secs","version"],json!({
+            "enabled":{"type":"boolean"},"interval_secs":{"type":"integer","minimum":3600,"maximum":43200},"version":int
         })
     ), reference("GatewayRotationPolicy"))});
     paths["/gateway-rotation/{id}"] = json!({"get":Access::MaintenanceRead.operation("gatewayRotationOperation", "查询网关证书轮换操作", std::slice::from_ref(&id), None, reference("GatewayRotationOperation"))});
     paths["/gateway-rotation/{id}/actions"] = json!({"post":protected("gatewayRotationAction", "取消或重试网关证书轮换，重试须提供幂等键", std::slice::from_ref(&id), object(
-        &["action","password","verification_code"],json!({"action":actions,"password":password,"verification_code":verification_code,"idempotency_key":idempotency})
+        &["action"],json!({"action":actions,"idempotency_key":idempotency})
     ), reference("OperationId"))});
     paths["/material-rotation"] = json!({
         "get":Access::MaintenanceRead.operation("materialRotation", "读取密钥环、CA 信任和轮换进度", &[], None, reference("MaterialRotation")),
@@ -68,8 +67,8 @@ pub(super) fn register(document: &mut Value) {
         "取消或重试材料轮换，重试须提供幂等键",
         &[id],
         object(
-            &["action", "password", "verification_code"],
-            json!({"action":actions,"password":password,"verification_code":verification_code,"idempotency_key":idempotency,"confirmed":{"type":"boolean","default":false}}),
+            &["action"],
+            json!({"action":actions,"idempotency_key":idempotency,"confirmed":{"type":"boolean","default":false}}),
         ),
         reference("OperationId"),
     );
@@ -78,7 +77,7 @@ pub(super) fn register(document: &mut Value) {
     let schemas = &mut document["components"]["schemas"];
     schemas["RotationCapabilities"] = object(
         &["second_factor", "resources"],
-        json!({"second_factor":{"type":"string","enum":["totp"]},"resources":array("RotationCapability")}),
+        json!({"second_factor":{"type":"null"},"resources":array("RotationCapability")}),
     );
     schemas["RotationCapability"] = object(
         &["resource", "configured", "authorized", "reason"],
@@ -179,14 +178,12 @@ pub(super) fn register(document: &mut Value) {
             "expected_generation",
             "idempotency_key",
             "confirmed",
-            "password",
-            "verification_code",
         ],
         json!({
             "resource":{"type":"string","enum":["wrapping_key","pki_trust","transport_token"]},
             "action":{"type":"string","enum":["rewrap","verify","publish","generate","trust","activate","retire","rotate"]},
             "expected_generation":{"type":"string","minLength":1,"maxLength":64},"idempotency_key":idempotency,
-            "confirmed":{"type":"boolean","description":"启用或撤下 CA 信任和变更通信口令时必须明确确认"},"password":password,"verification_code":verification_code
+            "confirmed":{"type":"boolean","description":"启用或撤下 CA 信任和变更通信口令时必须明确确认"}
         }),
     );
     schemas["MaterialRotation"] = object(
@@ -211,9 +208,5 @@ pub(super) fn register(document: &mut Value) {
 }
 
 fn protected(id: &str, title: &str, params: &[Value], body: Value, response: Value) -> Value {
-    let mut operation = Access::MaintenanceWrite.operation(id, title, params, Some(body), response);
-    operation["description"] = json!(
-        "需要系统管理员或运维登录会话、对应资源的独立授权、当前密码及认证器验证码。每个验证码只能使用一次。"
-    );
-    operation
+    Access::AdminWrite.operation(id, title, params, Some(body), response)
 }

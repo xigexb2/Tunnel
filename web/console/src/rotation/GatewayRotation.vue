@@ -2,17 +2,15 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Switch, message } from 'ant-design-vue'
 import { api, ApiError } from '../api'
-import { credentialApi } from '../accounts/credential-api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import {
-  inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationBlocker, rotationHours, rotationInterval,
-  rotationTime, secondsPerHour, stateColor, stateLabel, validVerificationCode,
-  type GatewayOperation, type GatewayRotation, type RotationAction, type RotationCapabilities,
+  inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationHours, rotationInterval,
+  rotationTime, secondsPerHour, stateColor, stateLabel,
+  type GatewayOperation, type GatewayRotation, type RotationAction,
 } from './api'
 import MaterialRotationPanel from './MaterialRotationPanel.vue'
-import RotationVerificationFields from './RotationVerificationFields.vue'
 import './gateway-rotation.css'
 
 const props = defineProps<{ canManage: boolean }>()
@@ -27,8 +25,6 @@ const operationPage = useListPage(() => (panel.value?.operations ?? []).filter(r
     row.trigger, row.trigger === 'automatic' ? '自动' : '手动', row.expected_generation, row.generation,
     row.error, row.error ? errorLabel(row.error) : null)),
   () => operationSearch.value)
-const capabilities = ref<RotationCapabilities>()
-const authorizationHelp = ref(false)
 const selected = ref<Dialog>()
 const selectedId = ref<string>()
 const detail = computed(() => panel.value?.operations.find(row => selectedId.value === row.id))
@@ -36,10 +32,7 @@ const progress = computed(() => panel.value?.operations.some(row => inProgress(r
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
-const capabilityError = ref('')
 const formError = ref('')
-const password = ref('')
-const verificationCode = ref('')
 const draft = reactive({ enabled: true, interval: undefined as number | undefined, version: 0 })
 const errors: Record<string, string> = {
   generation_changed: '网关证书已更新，请刷新后重试',
@@ -55,21 +48,17 @@ const errorLabel = (error: string) => Object.hasOwn(errors, error) ? errors[erro
   : errorCode.test(error) ? '未识别的轮换错误' : error
 const actionName = (action: Change) => action === 'renew' ? '续签证书' : '轮换证书与私钥'
 const base = '/gateway-rotation'
-const policyBlocker = computed(() => rotationBlocker(capabilities.value, 'gateway_policy'))
-const leafBlocker = computed(() => rotationBlocker(capabilities.value, 'gateway_leaf'))
-const authorizationMissing = computed(() => capabilities.value?.resources.some(entry => !entry.configured) ?? false)
-const selectedBlocker = computed(() => selected.value?.mode === 'policy' ? policyBlocker.value : leafBlocker.value)
 const lastSuccess = computed(() => lastSuccessfulRotation(panel.value?.operations ?? []))
 const editingPolicy = computed(() => selected.value?.mode === 'policy' && !selected.value.confirming)
 const policyInterval = computed(() => rotationInterval(draft.interval, 12))
-const confirmDisabled = computed(() => Boolean(busy.value || error.value || selectedBlocker.value
-  || (editingPolicy.value ? policyInterval.value == null : !password.value || !validVerificationCode(verificationCode.value))))
+const confirmDisabled = computed(() => Boolean(busy.value || error.value
+  || (selected.value?.mode === 'policy' && policyInterval.value == null)))
 const title = computed(() => {
   if (selected.value?.mode === 'policy') return editingPolicy.value ? '设置网关证书自动轮换' : '确认保存自动轮换设置'
   if (selected.value?.mode === 'start') return actionName(selected.value.action) + '？'
   return selected.value?.action === 'retry' ? '重试网关证书轮换？' : '取消网关证书轮换？'
 })
-const submitLabel = computed(() => selected.value?.mode === 'policy' ? (editingPolicy.value ? '继续' : '验证并保存')
+const submitLabel = computed(() => selected.value?.mode === 'policy' ? (editingPolicy.value ? '继续' : '保存设置')
   : selected.value?.mode === 'operation' && selected.value.action === 'cancel' ? '取消轮换' : '提交轮换')
 let timer: ReturnType<typeof setInterval> | undefined
 let activeRequest: AbortController | undefined
@@ -80,25 +69,18 @@ async function load(spinner = true) {
   const request = new AbortController()
   activeRequest = request
   if (spinner) loading.value = true
-  const [gateway, access] = await Promise.allSettled([
-    api<GatewayRotation>(base, 'GET', undefined, request.signal),
-    api<RotationCapabilities>('/rotation-capabilities', 'GET', undefined, request.signal),
-  ])
-  if (activeRequest !== request) return
-  activeRequest = undefined
-  loading.value = false
-  if (gateway.status === 'fulfilled') {
-    panel.value = gateway.value
+  try {
+    const next = await api<GatewayRotation>(base, 'GET', undefined, request.signal)
+    if (activeRequest !== request) return
+    panel.value = next
     error.value = ''
-  } else {
-    error.value = gateway.reason instanceof Error ? gateway.reason.message : '无法读取网关轮换状态'
-  }
-  if (access.status === 'fulfilled') {
-    capabilities.value = access.value
-    capabilityError.value = ''
-  } else {
-    capabilities.value = undefined
-    capabilityError.value = access.reason instanceof Error ? access.reason.message : '无法读取轮换权限'
+  } catch (reason) {
+    if (activeRequest === request) error.value = reason instanceof Error ? reason.message : '无法读取网关轮换状态'
+  } finally {
+    if (activeRequest === request) {
+      activeRequest = undefined
+      loading.value = false
+    }
   }
 }
 
@@ -106,32 +88,27 @@ function open(action: Change | 'policy') {
   const state = panel.value
   if (!props.canManage || !state || busy.value || error.value) return
   if (action === 'policy') {
-    if (policyBlocker.value) return
     Object.assign(draft, { enabled: state.policy.enabled, interval: state.policy.interval_secs / secondsPerHour, version: state.policy.version })
     selected.value = { mode: 'policy', confirming: false }
   } else {
-    if (leafBlocker.value || progress.value) return
+    if (progress.value) return
     selected.value = { mode: 'start', action, generation: state.active.generation, key: newRequestId() }
   }
   formError.value = ''
 }
 
 function openAction(action: RotationAction, operation: GatewayOperation) {
-  if (!props.canManage || busy.value || error.value || leafBlocker.value) return
+  if (!props.canManage || busy.value || error.value) return
   selected.value = { mode: 'operation', action, id: operation.id, key: newRequestId() }
   formError.value = ''
 }
 
 function close() {
-  password.value = ''
-  verificationCode.value = ''
   selected.value = undefined
 }
 
 function editPolicy() {
   if (busy.value || selected.value?.mode !== 'policy') return
-  password.value = ''
-  verificationCode.value = ''
   formError.value = ''
   selected.value.confirming = false
 }
@@ -144,9 +121,6 @@ async function submit() {
     dialog.confirming = true
     return
   }
-  const verification = { password: password.value, verification_code: verificationCode.value }
-  password.value = ''
-  verificationCode.value = ''
   busy.value = true
   activeRequest?.abort()
   activeRequest = undefined
@@ -155,18 +129,18 @@ async function submit() {
   try {
     if (dialog.mode === 'policy') {
       if (interval == null) throw new Error('轮换间隔应在 1 至 12 小时之间')
-      await credentialApi('/rotation-policies/gateway_leaf', 'PATCH', {
-        enabled: draft.enabled, interval_seconds: interval, expected_version: draft.version, ...verification,
+      await api('/rotation-policies/gateway_leaf', 'PATCH', {
+        enabled: draft.enabled, interval_seconds: interval, expected_version: draft.version,
       })
       message.success('网关自动轮换策略已保存')
     } else {
       const result = dialog.mode === 'start'
-        ? await credentialApi<{ operation_id: string }>('/rotation-operations', 'POST', {
+        ? await api<{ operation_id: string }>('/rotation-operations', 'POST', {
           resource: 'gateway_leaf', expected_generation: dialog.generation, idempotency_key: dialog.key,
-          action: dialog.action, ...verification,
+          action: dialog.action,
         })
-        : await credentialApi<{ operation_id: string }>(operationPath(dialog.id, 'gateway_leaf', undefined, true), 'POST', {
-          action: dialog.action, idempotency_key: dialog.action === 'retry' ? dialog.key : undefined, ...verification,
+        : await api<{ operation_id: string }>(operationPath(dialog.id, 'gateway_leaf', undefined, true), 'POST', {
+          action: dialog.action, idempotency_key: dialog.action === 'retry' ? dialog.key : undefined,
         })
       message.success(dialog.action === 'cancel' ? '轮换操作已取消' : '已提交轮换请求，可在轮换记录中查看进度')
       selectedId.value = result.operation_id
@@ -200,14 +174,6 @@ onUnmounted(() => {
 
 <template>
   <div class="gateway-rotation">
-    <a-alert v-if="canManage && authorizationMissing" type="warning" show-icon
-      message="服务端未配置轮换授权，手动操作暂不可用">
-      <template #action>
-        <a-button size="small" @click="authorizationHelp = true">查看配置方法</a-button>
-      </template>
-    </a-alert>
-    <a-alert v-else-if="capabilityError" message="无法读取轮换权限" type="warning" show-icon
-      :description="capabilityError" />
     <section class="table-panel" :aria-busy="loading" aria-labelledby="gateway-certificate-heading">
       <div class="rotation-panel-heading">
         <h2 id="gateway-certificate-heading">网关证书</h2>
@@ -227,21 +193,16 @@ onUnmounted(() => {
         </dl>
         <div v-if="canManage" class="rotation-action-group">
           <div class="rotation-actions">
-            <a-button :disabled="busy || Boolean(error || policyBlocker)" @click="open('policy')">设置自动轮换</a-button>
-            <a-button :disabled="busy || progress || Boolean(error || leafBlocker)" @click="open('renew')">立即续签</a-button>
-            <a-button :disabled="busy || progress || Boolean(error || leafBlocker)" @click="open('rekey')">轮换证书与私钥</a-button>
+            <a-button :disabled="busy || Boolean(error)" @click="open('policy')">设置自动轮换</a-button>
+            <a-button :disabled="busy || progress || Boolean(error)" @click="open('renew')">立即续签</a-button>
+            <a-button :disabled="busy || progress || Boolean(error)" @click="open('rekey')">轮换证书与私钥</a-button>
           </div>
-          <template v-if="!authorizationMissing && !capabilityError">
-            <p v-if="leafBlocker && leafBlocker === policyBlocker" class="rotation-notice">{{ leafBlocker }}</p>
-            <p v-else-if="leafBlocker" class="rotation-notice">手动轮换不可用。{{ leafBlocker }}。</p>
-            <p v-if="policyBlocker && policyBlocker !== leafBlocker" class="rotation-notice">自动轮换设置不可修改。{{ policyBlocker }}。</p>
-          </template>
           <p v-if="progress" class="rotation-notice">正在轮换网关证书，可在下方查看进度。</p>
         </div>
       </template>
     </section>
-    <MaterialRotationPanel v-if="panel" :capabilities="capabilities" :can-manage="canManage"
-      :show-authorization-reason="!authorizationMissing && !capabilityError" :transport-status="panel.transport_token"
+    <MaterialRotationPanel v-if="panel" :can-manage="canManage"
+      :transport-status="panel.transport_token"
       :transport-stale="Boolean(error)" />
     <section v-if="panel" class="table-panel">
       <h2>网关证书轮换记录</h2>
@@ -257,34 +218,25 @@ onUnmounted(() => {
         <vxe-column title="操作" min-width="130">
           <template #default="{ row }">
             <a-button type="link" @click="selectedId = row.id">详情</a-button>
-            <a-button v-if="canManage && row.can_cancel" type="link" danger :disabled="busy || Boolean(error || leafBlocker)" @click="openAction('cancel', row)">取消轮换</a-button>
-            <a-button v-if="canManage && row.can_retry" type="link" :disabled="busy || Boolean(error || leafBlocker)" @click="openAction('retry', row)">重试</a-button>
+            <a-button v-if="canManage && row.can_cancel" type="link" danger :disabled="busy || Boolean(error)" @click="openAction('cancel', row)">取消轮换</a-button>
+            <a-button v-if="canManage && row.can_retry" type="link" :disabled="busy || Boolean(error)" @click="openAction('retry', row)">重试</a-button>
           </template>
         </vxe-column>
       </business-table>
       <ListPagination :page="operationPage.page.value" :page-size="operationPage.pageSize.value"
         :total="operationPage.total.value" @change="operationPage.setPage" />
     </section>
-    <a-modal v-model:open="authorizationHelp" title="配置轮换授权" centered :mask-closable="false">
-      <p>手动操作和修改自动轮换计划时，需要验证当前登录密码和认证器中的 6 位验证码。</p>
-      <ol class="rotation-help-steps">
-        <li>在服务端准备轮换授权 JSON 文件，填写 <code>operators</code>。每位运维人员分别配置 <code>username</code>、<code>totp_secret</code> 和 <code>resources</code>。</li>
-        <li>为每个账号选择所需权限。网关证书用 <code>gateway_leaf</code>，自动轮换设置用 <code>gateway_policy</code>，Tunnel CA 用 <code>pki_trust</code>，通知密钥和通信口令分别用 <code>wrapping_key</code> 和 <code>transport_token</code>。</li>
-        <li>在认证器中添加个人 TOTP 密钥。授权文件只允许运行 Tunnel 的服务账号读取。</li>
-        <li>将 <code>TUNNEL_ROTATION_AUTH_FILE</code> 设为该文件的路径，重启服务端，再刷新本页。</li>
-      </ol>
-      <template #footer><a-button type="primary" @click="authorizationHelp = false">关闭</a-button></template>
-    </a-modal>
     <a-modal :open="canManage && Boolean(selected)" :title="title" :ok-text="submitLabel" centered :confirm-loading="busy"
       :ok-button-props="{ disabled: confirmDisabled,
         danger: selected?.mode === 'operation' && selected.action === 'cancel' }"
       :cancel-button-props="{ disabled: busy }" :closable="!busy" :keyboard="!busy" :mask-closable="false" @ok="submit" @cancel="close">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
-      <a-alert v-if="selected && selectedBlocker" :message="selectedBlocker" type="warning" show-icon />
       <template v-if="selected?.mode === 'start'">
         <p>操作前的证书版本 <code>{{ selected.generation }}</code></p>
         <p>新连接使用新证书。旧连接可继续使用原证书至到期。</p>
       </template>
+      <p v-else-if="selected?.mode === 'operation'">{{ selected.action === 'cancel'
+        ? '取消后，待执行的轮换将停止。' : '重试后，新的轮换请求将进入队列。' }}</p>
       <a-form :model="draft" name="gateway-rotation-confirm" layout="vertical" @finish="submit">
         <template v-if="editingPolicy">
           <a-form-item label="启用自动轮换" html-for="gateway-rotation-enabled">
@@ -294,13 +246,10 @@ onUnmounted(() => {
             <a-input-number v-model:value="draft.interval" aria-label="轮换间隔，单位小时" :min="1" :max="12" :precision="4" :step="0.5" />
           </a-form-item>
         </template>
-        <template v-else-if="selected">
-          <template v-if="selected.mode === 'policy'">
-            <p v-if="draft.enabled && policyInterval != null">启用后，每 {{ rotationHours(policyInterval) }}轮换一次。</p>
-            <p v-else>关闭后，可手动轮换网关证书。</p>
-            <a-button type="link" :disabled="busy" @click="editPolicy">返回修改</a-button>
-          </template>
-          <RotationVerificationFields v-model:password="password" v-model:code="verificationCode" :disabled="busy" />
+        <template v-else-if="selected?.mode === 'policy'">
+          <p v-if="draft.enabled && policyInterval != null">启用后，每 {{ rotationHours(policyInterval) }}轮换一次。</p>
+          <p v-else>关闭后，可手动轮换网关证书。</p>
+          <a-button type="link" :disabled="busy" @click="editPolicy">返回修改</a-button>
         </template>
         <button type="submit" hidden />
       </a-form>

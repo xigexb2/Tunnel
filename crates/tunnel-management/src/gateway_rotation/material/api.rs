@@ -1,12 +1,11 @@
 //! 材料接口只接受已部署的签发来源和密钥代次，不接收私钥或文件路径
 
 use super::{MaterialRotation, TRANSPORT_TOKEN, TRUST, WRAPPING};
-use crate::credential_input::{CredentialJson, Password};
 use crate::{
     Api, ApiError, failure,
     gateway_rotation::{
         api::validate_key,
-        authorization::{Resource, RotationAuthorization, rotation_account},
+        authorization::{rotation_account, rotation_admin},
     },
 };
 use axum::{
@@ -35,8 +34,6 @@ pub(in crate::gateway_rotation) struct Queue {
     pub(in crate::gateway_rotation) expected_generation: String,
     pub(in crate::gateway_rotation) idempotency_key: String,
     pub(in crate::gateway_rotation) confirmed: bool,
-    pub(in crate::gateway_rotation) password: Password,
-    pub(in crate::gateway_rotation) verification_code: String,
 }
 
 #[derive(Deserialize)]
@@ -46,8 +43,6 @@ pub(in crate::gateway_rotation) struct Action {
     pub(in crate::gateway_rotation) idempotency_key: Option<String>,
     #[serde(default)]
     pub(in crate::gateway_rotation) confirmed: bool,
-    pub(in crate::gateway_rotation) password: Password,
-    pub(in crate::gateway_rotation) verification_code: String,
 }
 
 async fn status(
@@ -85,26 +80,15 @@ async fn status(
 pub(in crate::gateway_rotation) async fn queue(
     AppState(state): AppState<Arc<State>>,
     Extension(material): Extension<Arc<MaterialRotation>>,
-    Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
-    CredentialJson(input): CredentialJson<Queue>,
+    Json(input): Json<Queue>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let account = rotation_account(&state, &headers).await?;
+    let account = rotation_admin(&state, &headers).await?;
     validate_key(&input.idempotency_key)?;
     if !(1..=64).contains(&input.expected_generation.len()) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "预期材料代次无效"));
     }
     let (resource, action) = select(&material, &input.resource, &input.action, input.confirmed)?;
-    authorization
-        .verify(
-            &state,
-            &headers,
-            &account,
-            permission_for(resource)?,
-            input.password,
-            &input.verification_code,
-        )
-        .await?;
     enqueue(
         &state,
         &material,
@@ -118,15 +102,6 @@ pub(in crate::gateway_rotation) async fn queue(
         },
     )
     .await
-}
-
-fn permission_for(resource: &str) -> Result<Resource, ApiError> {
-    match resource {
-        TRUST => Ok(Resource::PkiTrust),
-        WRAPPING => Ok(Resource::WrappingKey),
-        TRANSPORT_TOKEN => Ok(Resource::TransportToken),
-        _ => Err(ApiError(StatusCode::BAD_REQUEST, "材料轮换资源无效")),
-    }
 }
 
 fn select(
@@ -160,28 +135,17 @@ fn select(
 pub(in crate::gateway_rotation) async fn action(
     AppState(state): AppState<Arc<State>>,
     Extension(material): Extension<Arc<MaterialRotation>>,
-    Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
     Path(id): Path<uuid::Uuid>,
-    CredentialJson(input): CredentialJson<Action>,
+    Json(input): Json<Action>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let account = rotation_account(&state, &headers).await?;
+    let account = rotation_admin(&state, &headers).await?;
     let operation = state
         .db
         .material_rotation(&id.to_string())
         .await
         .map_err(failure)?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "材料轮换记录不存在"))?;
-    authorization
-        .verify(
-            &state,
-            &headers,
-            &account,
-            permission_for(&operation.resource)?,
-            input.password,
-            &input.verification_code,
-        )
-        .await?;
     match input.action.as_str() {
         "cancel" => {
             if operation.status != "cancelled"

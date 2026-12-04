@@ -60,7 +60,7 @@ pub(super) async fn run(
         native_max_ports_per_provider,
         admin: admin_addr,
         admin_secure_cookie,
-        rotation_auth_file,
+        _rotation_auth_file: _,
         acme_lego,
         acme_staging,
         metrics,
@@ -151,7 +151,6 @@ pub(super) async fn run(
         .map(tunnel_notifications::NotificationWorker::load)
         .transpose()?;
 
-    let rotation_authorization = admin::RotationAuthorization::load(rotation_auth_file).await?;
     let material_rotation = admin::MaterialRotation::load(
         Some((&pki_path, issuer.fingerprint(), root.as_str())),
         trust_stages,
@@ -259,7 +258,6 @@ pub(super) async fn run(
             .layer(axum::Extension(hooks.clone()))
             .layer(axum::Extension(notification_cipher))
             .layer(axum::Extension(device_key_cipher))
-            .layer(axum::Extension(rotation_authorization))
             .layer(axum::Extension(rotation.clone()))
             .layer(axum::Extension(public_endpoints.clone()))
             .layer(axum::Extension(token.status()))

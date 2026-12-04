@@ -1,7 +1,6 @@
 //! 读取和手动重载部署指定的公网证书材料。
 
-use super::authorization::{Resource, RotationAuthorization, rotation_account};
-use crate::credential_input::{CredentialJson, Password};
+use super::authorization::{rotation_account, rotation_admin};
 use crate::{Api, ApiError, failure};
 use axum::{
     Extension, Json, Router,
@@ -25,8 +24,6 @@ pub(super) fn router() -> Router<Arc<State>> {
 #[serde(deny_unknown_fields)]
 struct Request {
     expected_generation: Option<String>,
-    password: Password,
-    verification_code: String,
 }
 
 async fn inspect(
@@ -41,11 +38,10 @@ async fn inspect(
 async fn reload(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
-    Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
-    CredentialJson(input): CredentialJson<Request>,
+    Json(input): Json<Request>,
 ) -> Api {
-    let account = rotation_account(&state, &headers).await?;
+    let account = rotation_admin(&state, &headers).await?;
     let expected = input.expected_generation.as_deref();
     if expected.is_some_and(|value| {
         value.len() != 43
@@ -55,16 +51,6 @@ async fn reload(
     }) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "预期公网证书代次无效"));
     }
-    authorization
-        .verify(
-            &state,
-            &headers,
-            &account,
-            Resource::GatewayLeaf,
-            input.password,
-            &input.verification_code,
-        )
-        .await?;
     let runtime = endpoints
         .certificates()
         .ok_or(ApiError(StatusCode::CONFLICT, "尚未配置公网业务证书"))?;

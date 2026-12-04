@@ -1,8 +1,10 @@
-//! 网关轮换管理查询使用平台运维权限，写入复核资源授权和独立身份。
+//! 网关轮换使用平台会话授权，写入限系统管理员
 
-use super::authorization::{Resource, RotationAuthorization, rotation_account};
-use super::{GatewayRotation, next_at};
-use crate::credential_input::{CredentialJson, Password};
+use super::{
+    GatewayRotation,
+    authorization::{rotation_account, rotation_admin},
+    next_at,
+};
 use crate::{Api, ApiError, failure};
 use axum::{
     Extension, Json, Router,
@@ -40,8 +42,6 @@ pub(super) struct Queue {
     pub(super) expected_generation: String,
     pub(super) idempotency_key: String,
     pub(super) action: String,
-    pub(super) password: Password,
-    pub(super) verification_code: String,
 }
 
 #[derive(Deserialize)]
@@ -50,28 +50,31 @@ pub(super) struct SetPolicy {
     pub(super) enabled: bool,
     pub(super) interval_secs: i64,
     pub(super) version: i64,
-    pub(super) password: Password,
-    pub(super) verification_code: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct OperationAction {
     pub(super) action: String,
-    pub(super) password: Password,
-    pub(super) verification_code: String,
     pub(super) idempotency_key: Option<String>,
 }
 
-async fn capabilities(
-    AppState(state): AppState<Arc<State>>,
-    Extension(authorization): Extension<RotationAuthorization>,
-    headers: HeaderMap,
-) -> Api {
+async fn capabilities(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     let account = rotation_account(&state, &headers).await?;
+    let authorized = account.role == "admin";
+    let reason = (!authorized).then_some("轮换操作需要系统管理员权限");
+    let resources = [
+        "gateway_leaf",
+        "gateway_policy",
+        "pki_trust",
+        "wrapping_key",
+        "transport_token",
+    ];
     Ok(Json(json!({
-        "second_factor": "totp",
-        "resources": authorization.capabilities(&account.username),
+        "second_factor": null,
+        "resources": resources.into_iter().map(|resource| json!({
+            "resource": resource, "configured": true, "authorized": authorized, "reason": reason
+        })).collect::<Vec<_>>(),
     })))
 }
 
@@ -119,11 +122,10 @@ pub(super) async fn operation(
 pub(super) async fn queue(
     AppState(state): AppState<Arc<State>>,
     Extension(runtime): Extension<Arc<GatewayRotation>>,
-    Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
-    CredentialJson(input): CredentialJson<Queue>,
+    Json(input): Json<Queue>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let account = rotation_account(&state, &headers).await?;
+    let account = rotation_admin(&state, &headers).await?;
     if !matches!(input.action.as_str(), "renew" | "rekey") {
         return Err(ApiError(StatusCode::BAD_REQUEST, "轮换方式无效"));
     }
@@ -131,16 +133,6 @@ pub(super) async fn queue(
     if input.expected_generation.len() != 43 {
         return Err(ApiError(StatusCode::BAD_REQUEST, "预期证书代次无效"));
     }
-    authorization
-        .verify(
-            &state,
-            &headers,
-            &account,
-            Resource::GatewayLeaf,
-            input.password,
-            &input.verification_code,
-        )
-        .await?;
     let active = runtime.active.read().await;
     let id = state
         .db
@@ -161,27 +153,16 @@ pub(super) async fn queue(
 pub(super) async fn policy(
     AppState(state): AppState<Arc<State>>,
     Extension(runtime): Extension<Arc<GatewayRotation>>,
-    Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
-    CredentialJson(input): CredentialJson<SetPolicy>,
+    Json(input): Json<SetPolicy>,
 ) -> Api {
-    let account = rotation_account(&state, &headers).await?;
+    rotation_admin(&state, &headers).await?;
     if !(3600..=43200).contains(&input.interval_secs) || input.version < 1 {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "轮换间隔应在 1 至 12 小时之间",
         ));
     }
-    authorization
-        .verify(
-            &state,
-            &headers,
-            &account,
-            Resource::GatewayPolicy,
-            input.password,
-            &input.verification_code,
-        )
-        .await?;
     if !state
         .db
         .set_gateway_rotation_policy(input.enabled, input.interval_secs, input.version)
@@ -199,22 +180,11 @@ pub(super) async fn policy(
 pub(super) async fn action(
     AppState(state): AppState<Arc<State>>,
     Extension(runtime): Extension<Arc<GatewayRotation>>,
-    Extension(authorization): Extension<RotationAuthorization>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    CredentialJson(input): CredentialJson<OperationAction>,
+    Json(input): Json<OperationAction>,
 ) -> Api {
-    let account = rotation_account(&state, &headers).await?;
-    authorization
-        .verify(
-            &state,
-            &headers,
-            &account,
-            Resource::GatewayLeaf,
-            input.password,
-            &input.verification_code,
-        )
-        .await?;
+    let account = rotation_admin(&state, &headers).await?;
     let op = load_operation(&state, &id).await?;
     let operation_id = match input.action.as_str() {
         "cancel" => {

@@ -14,14 +14,14 @@ pub(super) fn register(document: &mut Value) {
     ];
     let paths = &mut document["paths"];
     paths["/rotation-operations"] = json!({"post": success(Access::Write.operation(
-        "startRotationOperation", "提交按资源授权的轮换操作", &[], Some(reference("StartRotationOperation")), reference("OperationId"),
+        "startRotationOperation", "发起轮换。设备轮换按资源授权，平台证书与密钥轮换需要系统管理员登录会话", &[], Some(reference("StartRotationOperation")), reference("OperationId"),
     ), "202", "轮换操作已受理")});
     paths["/rotation-operations/{id}"] = json!({"get": Access::Read.operation(
         "rotationOperation", "读取已授权资源的轮换操作与实际代次", &rows, None, reference("ScopedRotationOperation"),
     )});
     let mut action = Access::Write.operation(
         "rotationOperationAction",
-        "取消或重试已授权资源的轮换操作",
+        "取消或重试轮换。平台轮换需要系统管理员登录会话",
         &rows,
         Some(reference("ChangeRotationOperation")),
         reference("OperationId"),
@@ -29,14 +29,12 @@ pub(super) fn register(document: &mut Value) {
     action["responses"]["202"] = json!({"description":"重试已受理","content":{"application/json":{"schema":reference("OperationId")}}});
     paths["/rotation-operations/{id}/actions"] = json!({"post": action});
     paths["/rotation-policies/{resource}"] = json!({"patch": Access::Write.operation(
-        "updateRotationPolicy", "按版本修改设备或网关的轮换策略",
+        "updateRotationPolicy", "按版本修改轮换策略。网关策略需要系统管理员登录会话",
         &[parameter("resource", "path", true, json!({"type":"string","enum":["device","gateway_leaf"]}))],
         Some(reference("UpdateScopedRotationPolicy")),
         json!({"oneOf":[reference("DeviceRotationPolicy"),reference("GatewayRotationPolicy")]}),
     )});
 
-    let password = json!({"type":"string","format":"password","writeOnly":true});
-    let code = json!({"type":"string","pattern":"^[0-9]{6}$","writeOnly":true});
     let key = json!({"type":"string","pattern":"^[A-Za-z0-9_-]{8,80}$"});
     let confirmed = json!({"type":"boolean","default":false});
     let schemas = &mut document["components"]["schemas"];
@@ -50,21 +48,21 @@ pub(super) fn register(document: &mut Value) {
         json!({
             "resource":resource, "device_id":uuid_schema(), "action":{"type":"string"},
             "expected_generation":{"type":"string"}, "idempotency_key":key,
-            "confirmed":confirmed, "password":password, "verification_code":code
+            "confirmed":confirmed
         }),
     );
     schemas["ChangeRotationOperation"] = object(
         &["action"],
         json!({
             "action":{"type":"string","enum":["retry","cancel"]}, "idempotency_key":key,
-            "confirmed":confirmed, "password":password, "verification_code":code
+            "confirmed":confirmed
         }),
     );
     schemas["UpdateScopedRotationPolicy"] = object(
         &["enabled", "interval_seconds", "expected_version"],
         json!({
             "device_id":uuid_schema(), "enabled":{"type":"boolean"}, "interval_seconds":{"type":"integer"},
-            "expected_version":{"type":"integer"}, "password":password, "verification_code":code
+            "expected_version":{"type":"integer"}
         }),
     );
     schemas["ScopedRotationOperation"] = object(

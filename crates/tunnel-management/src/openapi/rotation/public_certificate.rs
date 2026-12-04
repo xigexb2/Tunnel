@@ -5,14 +5,12 @@ use serde_json::{Value, json};
 
 pub(super) fn register(document: &mut Value) {
     let input = object(
-        &["expected_generation", "password", "verification_code"],
+        &[],
         json!({
-            "expected_generation": {"type":["string","null"],"pattern":"^[A-Za-z0-9_-]{43}$"},
-            "password":{"type":"string","format":"password","writeOnly":true},
-            "verification_code":{"type":"string","pattern":"^[0-9]{6}$","writeOnly":true}
+            "expected_generation": {"type":["string","null"],"pattern":"^[A-Za-z0-9_-]{43}$"}
         }),
     );
-    let mut reload = Access::MaintenanceWrite.operation(
+    let mut reload = Access::AdminWrite.operation(
         "reloadPublicCertificate",
         "重载部署已配置的公网证书",
         &[],

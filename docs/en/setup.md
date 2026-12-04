@@ -36,7 +36,7 @@ For MySQL or PostgreSQL, first create a dedicated database and an account with s
 
 On the first start, the server uses the root CA to issue the **Tunnel CA certificate** and saves it with its private key in `secrets/managed/` under the data directory. The Tunnel CA signs gateway and client certificates. Keep the root certificate and its private key available for Tunnel CA rotation. By default, the server uses the same root CA to issue a new Tunnel CA certificate seven days before expiry. The gateway certificate rotates every six hours by default.
 
-To rotate the Tunnel CA from the console, use an administrator account with the `pki_trust` permission. Open **Resources → Certificate Rotation → Gateway and Keys**, select **Rotate Tunnel CA Certificate**, and enter your current password and authenticator code. Set `TUNNEL_ROTATION_AUTH_FILE` or `--rotation-auth-file` to load the rotation authorization file.
+Sign in to the console as a system administrator. Open **Resources → Certificate Rotation → Gateway and Keys**, select **Rotate Tunnel CA Certificate**, and confirm the rotation.
 
 For native deployment, run `server --config ./server.yml run`. With Compose, build or load the local image, then run `docker compose up -d --pull never server` from the server deployment directory.
 

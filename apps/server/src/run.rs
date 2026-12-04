@@ -123,9 +123,9 @@ pub(crate) struct RunArgs {
     /// 经受信 HTTPS 入口访问管理台时，为会话设置 Secure 属性
     #[arg(long, env = "TUNNEL_ADMIN_SECURE_COOKIE")]
     admin_secure_cookie: bool,
-    /// 用于保护网关与凭据轮换的管理员验证配置
-    #[arg(long, env = "TUNNEL_ROTATION_AUTH_FILE")]
-    rotation_auth_file: Option<PathBuf>,
+    /// 兼容旧的启动参数，使用管理员会话授权轮换
+    #[arg(long = "rotation-auth-file", hide = true)]
+    _rotation_auth_file: Option<PathBuf>,
     /// 用于 DNS-01 证书签发及续签的 lego 可执行文件。
     #[arg(long, env = "TUNNEL_ACME_LEGO")]
     acme_lego: Option<PathBuf>,

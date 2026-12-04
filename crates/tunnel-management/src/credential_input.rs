@@ -129,28 +129,7 @@ fn accepts(path: &str) -> bool {
         return false;
     }
     match uri.path().split('/').collect::<Vec<_>>().as_slice() {
-        [
-            "",
-            "rotation-operations" | "gateway-rotation" | "material-rotation",
-            id,
-            "actions",
-        ] => Uuid::parse_str(id).is_ok(),
-        [
-            "",
-            "login"
-            | "password"
-            | "accounts"
-            | "rotation-operations"
-            | "gateway-rotation"
-            | "material-rotation"
-            | "public-certificate",
-        ]
-        | ["", "gateway-rotation", "policy"]
-        | [
-            "",
-            "rotation-policies",
-            "device" | "gateway_leaf" | "pki_trust" | "wrapping_key" | "transport_token",
-        ] => uri.query().is_none(),
+        ["", "login" | "password" | "accounts"] => uri.query().is_none(),
         ["", "accounts", username] => {
             (3..=40).contains(&username.len())
                 && username.bytes().all(|byte| {

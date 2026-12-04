@@ -36,7 +36,7 @@ chmod 600 cert/root.key
 
 首次启动时，服务端用根 CA 自动生成 **Tunnel CA 证书**和私钥，保存到数据目录的 `secrets/managed/`，之后用 Tunnel CA 签发网关和客户端证书。保留根证书和根私钥供 Tunnel CA 轮换使用。服务端默认在 Tunnel CA 证书到期前 7 天用同一根 CA 生成新证书。网关证书默认每 6 小时轮换一次。
 
-需要手动轮换时，使用配置了 `pki_trust` 权限的管理员账号，在「资源 → 证书轮换 → 网关与密钥」点击「轮换 Tunnel CA 证书」，输入当前登录密码和认证器验证码。服务端通过 `TUNNEL_ROTATION_AUTH_FILE` 或 `--rotation-auth-file` 读取轮换授权配置。
+需要手动轮换时，使用管理员账号登录管理台，在「资源 → 证书轮换 → 网关与密钥」点击「轮换 Tunnel CA 证书」并确认。
 
 原生部署执行 `server --config ./server.yml run`。构建或加载本地镜像后，在服务端部署目录执行 `docker compose up -d --pull never server`。
 

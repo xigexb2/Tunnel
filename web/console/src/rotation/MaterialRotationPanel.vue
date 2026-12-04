@@ -2,21 +2,17 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { api } from '../api'
-import { credentialApi } from '../accounts/credential-api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import {
-  inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationBlocker, rotationTime, stateColor, stateLabel,
-  validVerificationCode, type RotationCapabilities, type TransportTokenStatus,
+  inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationTime, stateColor, stateLabel,
+  type TransportTokenStatus,
 } from './api'
-import RotationVerificationFields from './RotationVerificationFields.vue'
 import TransportTokenPanel from './TransportTokenPanel.vue'
 
 const props = defineProps<{
-  capabilities?: RotationCapabilities
   canManage: boolean
-  showAuthorizationReason: boolean
   transportStatus?: TransportTokenStatus
   transportStale: boolean
 }>()
@@ -65,8 +61,6 @@ const detailId = ref<string>()
 const detail = computed(() => state.value?.operations.find(operation => operation.id === detailId.value))
 const selected = ref<{ resource: Resource; action: Action; generation: string; key: string;
   existing?: { id: string; action: 'cancel' | 'retry' } }>()
-const password = ref('')
-const verificationCode = ref('')
 const confirmed = ref(false)
 const error = ref('')
 const actionError = ref('')
@@ -96,7 +90,6 @@ const confirmation = computed(() => {
 let timer: ReturnType<typeof setInterval> | undefined
 let activeRequest: AbortController | undefined
 let disposed = false
-const selectedBlocker = computed(() => selected.value ? blocker(selected.value.resource) : '')
 
 function label(resource: Resource, action: Action) {
   if (resource === 'pki_trust' && action === 'activate' && !state.value?.trust?.automatic_reopen) {
@@ -109,13 +102,7 @@ function running(resource: Resource) {
   return state.value?.operations.some(operation => operation.resource === resource && inProgress(operation.status))
 }
 
-function blocker(resource: Resource) {
-  return rotationBlocker(props.capabilities, resource)
-}
-
-function unavailable(resource: Resource) {
-  return Boolean(busy.value || error.value || blocker(resource))
-}
+const unavailable = computed(() => Boolean(busy.value || error.value))
 
 function lastSuccess(resource: Resource) {
   return lastSuccessfulRotation(state.value?.operations.filter(item => item.resource === resource) ?? [])
@@ -148,7 +135,7 @@ async function load(showLoading = true) {
 }
 
 function open(resource: Resource, action: Action, generation: string) {
-  if (!props.canManage || unavailable(resource)) return
+  if (!props.canManage || unavailable.value) return
   actionError.value = ''
   confirmed.value = false
   selected.value = { resource, action, generation, key: newRequestId() }
@@ -159,30 +146,25 @@ function openExisting(operation: Operation, action: 'cancel' | 'retry') {
   if (selected.value) selected.value.existing = { id: operation.id, action }
 }
 function close() {
-  password.value = ''
-  verificationCode.value = ''
   selected.value = undefined
 }
 async function submit() {
   const operation = selected.value
-  if (!props.canManage || !operation || unavailable(operation.resource) || !password.value || !validVerificationCode(verificationCode.value)
+  if (!props.canManage || !operation || unavailable.value
     || (confirmation.value && !confirmed.value)) return
-  const verification = { password: password.value, verification_code: verificationCode.value }
-  password.value = ''
-  verificationCode.value = ''
   actionError.value = ''
   busy.value = true
   activeRequest?.abort()
   activeRequest = undefined
   try {
     if (operation.existing) {
-      await credentialApi(operationPath(operation.existing.id, operation.resource, undefined, true), 'POST', {
-        action: operation.existing.action, idempotency_key: operation.key, confirmed: confirmed.value, ...verification,
+      await api(operationPath(operation.existing.id, operation.resource, undefined, true), 'POST', {
+        action: operation.existing.action, idempotency_key: operation.key, confirmed: confirmed.value,
       })
     } else {
-      await credentialApi('/rotation-operations', 'POST', {
+      await api('/rotation-operations', 'POST', {
         resource: operation.resource, action: operation.action, expected_generation: operation.generation,
-        idempotency_key: operation.key, confirmed: confirmed.value, ...verification,
+        idempotency_key: operation.key, confirmed: confirmed.value,
       })
     }
     message.success(operation.existing?.action === 'cancel' ? '轮换操作已取消' : '轮换请求已受理，可在记录中查看进度')
@@ -227,19 +209,18 @@ onUnmounted(() => {
           </dl>
           <div v-if="canManage" class="rotation-actions">
             <a-button v-if="state.trust.successor_source !== 'authorized_signer'"
-              :disabled="!state.trust.successor_configured || running('pki_trust') || unavailable('pki_trust')"
+              :disabled="!state.trust.successor_configured || running('pki_trust') || unavailable"
               @click="open('pki_trust', 'trust', state.trust.generation)">准备添加新根 CA</a-button>
-            <a-button :disabled="!state.trust.successor_configured || running('pki_trust') || unavailable('pki_trust')"
+            <a-button :disabled="!state.trust.successor_configured || running('pki_trust') || unavailable"
               @click="open('pki_trust', 'activate', state.trust.generation)">{{ label('pki_trust', 'activate') }}</a-button>
             <a-button v-if="state.trust.active.trusted_roots.length === 2" danger
-              :disabled="running('pki_trust') || unavailable('pki_trust')"
+              :disabled="running('pki_trust') || unavailable"
               @click="open('pki_trust', 'retire', state.trust.generation)">准备移除旧根 CA</a-button>
           </div>
           <p v-if="state.trust.signer_rejected" class="rotation-notice">根 CA 证书未通过验证，请检查服务端证书。</p>
           <p v-else-if="!state.trust.successor_configured" class="rotation-notice">请先配置根 CA 的证书和私钥，或提供已签发的新 Tunnel CA 证书。</p>
           <p v-if="state.trust.automatic_schedule_error" class="rotation-notice" role="status">无法安排自动轮换，请检查服务端证书和轮换设置。</p>
           <p v-if="running('pki_trust')" class="rotation-notice">正在更新证书，可在操作记录中查看进度。</p>
-          <p v-if="canManage && showAuthorizationReason && blocker('pki_trust')" class="rotation-notice">{{ blocker('pki_trust') }}</p>
         </template>
         <p v-else class="rotation-notice">当前无法读取 Tunnel CA 证书。</p>
       </div>
@@ -253,18 +234,17 @@ onUnmounted(() => {
             <div v-if="lastSuccess('wrapping_key')"><dt>上次轮换</dt><dd>{{ rotationTime(lastSuccess('wrapping_key')) }}</dd></div>
           </dl>
           <div v-if="canManage" class="rotation-actions">
-            <a-button v-if="state.managed" :disabled="state.wrapping.key_count >= 8 || running('wrapping_key') || unavailable('wrapping_key')"
+            <a-button v-if="state.managed" :disabled="state.wrapping.key_count >= 8 || running('wrapping_key') || unavailable"
               @click="open('wrapping_key', 'generate', state.wrapping.generation)">生成新密钥</a-button>
-            <a-button v-if="state.wrapping.successor_configured" :disabled="running('wrapping_key') || unavailable('wrapping_key')"
+            <a-button v-if="state.wrapping.successor_configured" :disabled="running('wrapping_key') || unavailable"
               @click="open('wrapping_key', 'publish', state.wrapping.generation)">启用新密钥列表</a-button>
-            <a-button :disabled="running('wrapping_key') || unavailable('wrapping_key')"
+            <a-button :disabled="running('wrapping_key') || unavailable"
               @click="open('wrapping_key', 'rewrap', state.wrapping.generation)">重新加密凭据</a-button>
-            <a-button :disabled="running('wrapping_key') || unavailable('wrapping_key')"
+            <a-button :disabled="running('wrapping_key') || unavailable"
               @click="open('wrapping_key', 'verify', state.wrapping.generation)">检查凭据</a-button>
           </div>
           <p v-if="state.managed && state.wrapping.key_count >= 8" class="rotation-notice">已有 8 把密钥。请先重新加密凭据，再移除旧密钥。</p>
           <p v-if="running('wrapping_key')" class="rotation-notice">正在更新通知密钥或凭据，可在操作记录中查看进度。</p>
-          <p v-if="canManage && showAuthorizationReason && blocker('wrapping_key')" class="rotation-notice">{{ blocker('wrapping_key') }}</p>
         </template>
         <p v-else class="rotation-notice">请先在服务端配置通知加密密钥。</p>
       </div>
@@ -276,15 +256,14 @@ onUnmounted(() => {
             <div><dt>上次轮换</dt><dd>{{ rotationTime(lastSuccess('transport_token')) }}</dd></div>
           </dl>
           <div v-if="canManage" class="rotation-actions">
-            <a-button :disabled="state.transport_token.accepts_previous || running('transport_token') || unavailable('transport_token')"
+            <a-button :disabled="state.transport_token.accepts_previous || running('transport_token') || unavailable"
               @click="open('transport_token', 'rotate', state.transport_token.generation)">生成新通信口令</a-button>
             <a-button v-if="state.transport_token.previous_expires_at !== null" danger
-              :disabled="running('transport_token') || unavailable('transport_token')"
+              :disabled="running('transport_token') || unavailable"
               @click="open('transport_token', 'retire', state.transport_token.generation)">停用旧通信口令</a-button>
           </div>
           <p v-if="state.transport_token.accepts_previous" class="rotation-notice">旧口令仍在过渡期，停用或到期后可生成新口令。</p>
           <p v-if="running('transport_token')" class="rotation-notice">正在更新通信口令，可在操作记录中查看进度。</p>
-          <p v-if="canManage && showAuthorizationReason && blocker('transport_token')" class="rotation-notice">{{ blocker('transport_token') }}</p>
         </template>
         <p v-else-if="state?.transport_token" class="rotation-notice">请在服务端和客户端的配置中更换通信口令。</p>
       </div>
@@ -317,10 +296,10 @@ onUnmounted(() => {
       <vxe-column title="处理" min-width="140">
         <template #default="{ row }">
           <a-button type="link" size="small" @click="detailId = row.id">详情</a-button>
-          <a-button v-if="canManage && row.status === 'queued'" type="link" size="small" :disabled="unavailable(row.resource)"
+          <a-button v-if="canManage && row.status === 'queued'" type="link" size="small" :disabled="unavailable"
             @click="openExisting(row, 'cancel')">取消</a-button>
           <a-button v-else-if="canManage && (row.status === 'failed' || row.status === 'cancelled')" type="link" size="small"
-            :disabled="unavailable(row.resource)" @click="openExisting(row, 'retry')">重试</a-button>
+            :disabled="unavailable" @click="openExisting(row, 'retry')">重试</a-button>
         </template>
       </vxe-column>
     </business-table>
@@ -342,17 +321,15 @@ onUnmounted(() => {
     </BusinessDrawer>
     <a-modal :open="canManage && Boolean(selected)" :title="selected ? (selected.existing?.action === 'cancel' ? '取消' : selected.existing?.action === 'retry' ? '重试' : '') + label(selected.resource, selected.action) : ''" ok-text="确认"
       centered :confirm-loading="busy" :mask-closable="false" :closable="!busy" :keyboard="!busy"
-      :ok-button-props="{ disabled: !password || !validVerificationCode(verificationCode)
-        || Boolean(error || selectedBlocker) || (Boolean(confirmation) && !confirmed) }"
+      :ok-button-props="{ disabled: unavailable || (Boolean(confirmation) && !confirmed) }"
       :cancel-button-props="{ disabled: busy }" @ok="submit" @cancel="close">
       <a-alert v-if="actionError" type="error" :message="actionError" show-icon />
-      <a-alert v-if="selected && selectedBlocker" :message="selectedBlocker" type="warning" show-icon />
       <a-form v-if="selected" name="material-rotation" layout="vertical" @submit="submit">
-        <p v-if="selected && selected.existing?.action !== 'cancel'">操作前的版本 <code>{{ selected.generation }}</code></p>
+        <p v-if="selected.existing?.action === 'cancel'">取消后，待执行的轮换将停止。</p>
+        <p v-else>操作前的版本 <code>{{ selected.generation }}</code></p>
         <a-form-item v-if="confirmation">
           <Checkbox v-model:checked="confirmed" :disabled="busy">{{ confirmation }}</Checkbox>
         </a-form-item>
-        <RotationVerificationFields v-model:password="password" v-model:code="verificationCode" :disabled="busy" />
         <button type="submit" hidden />
       </a-form>
     </a-modal>
