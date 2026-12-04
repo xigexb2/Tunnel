@@ -248,7 +248,7 @@ onUnmounted(() => lifecycle.abort())
 </template>
 
 <style scoped>
-.role-permissions { display: grid; gap: 16px; }
+.role-permissions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .permissions-header {
   display: flex;
   align-items: center;
