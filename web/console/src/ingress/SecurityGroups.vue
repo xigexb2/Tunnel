@@ -135,17 +135,19 @@ function openPreview(row: SecurityGroup) {
 async function saveGroup() {
   const encoder = new TextEncoder()
   const name = draft.name.trim()
-  if (!name || encoder.encode(name).byteLength > 120) throw new Error('组名必填且不能超过 120 字节')
-  if (encoder.encode(draft.description).byteLength > 360) throw new Error('说明不能超过 360 字节')
+  if (!name) throw new Error('请输入安全组名称')
+  if (encoder.encode(name).byteLength > 120) throw new Error('请将安全组名称缩短至 120 字节以内')
+  if (encoder.encode(draft.description).byteLength > 360) throw new Error('请将安全组说明缩短至 360 字节以内')
   const rules = draft.rules.map((rule, index) => {
-    if (!rule.cidr.trim() || !Number.isInteger(rule.priority) || rule.priority < 0 || rule.priority > 65535) {
-      throw new Error('请检查第 ' + (index + 1) + ' 条规则的地址和优先级')
+    if (!rule.cidr.trim()) throw new Error(`请输入第 ${index + 1} 条规则的来源 IP 或 CIDR`)
+    if (!Number.isInteger(rule.priority) || rule.priority < 0 || rule.priority > 65535) {
+      throw new Error(`请输入第 ${index + 1} 条规则的优先级，范围是 0 至 65535 的整数`)
     }
     const start = rule.port_start ?? undefined
     const end = rule.port_end ?? undefined
     if ((start != null && (!Number.isInteger(start) || start < 1 || start > 65535))
       || (end != null && (start == null || !Number.isInteger(end) || end < start || end > 65535))) {
-      throw new Error('请检查第 ' + (index + 1) + ' 条规则的端口范围')
+      throw new Error(`请将第 ${index + 1} 条规则的端口设为 1 至 65535 的整数，结束端口须不小于起始端口`)
     }
     const remark = rule.remark?.trim()
     if (remark && (encoder.encode(remark).byteLength > 120 || /\p{Cc}/u.test(remark))) {
@@ -167,6 +169,7 @@ async function saveGroup() {
 }
 
 async function saveBinding() {
+  if (!binding.path) throw new Error('请选择要配置安全组的映射')
   const groups = resources.value?.groups ?? []
   const target = groups.find(group => group.id === binding.group)
   const previous = groups.find(group => group.id === binding.previousGroup)
@@ -282,9 +285,11 @@ function refreshAfterAction() {
     >
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form v-if="dialog === 'edit'" :model="draft" layout="vertical" @finish="submit">
-        <a-form-item label="名称"><a-input v-model:value="draft.name" aria-label="安全组名称" :maxlength="120" :disabled="busy" /></a-form-item>
+        <a-form-item label="名称" html-for="security-group-name" required>
+          <a-input id="security-group-name" v-model:value="draft.name" :maxlength="120" :disabled="busy" />
+        </a-form-item>
         <a-form-item label="说明"><a-textarea v-model:value="draft.description" aria-label="安全组说明" :maxlength="360" :disabled="busy" /></a-form-item>
-        <a-form-item label="未命中时的动作" html-for="security-default-action" extra="白名单允许指定来源，黑名单拒绝指定来源。两种方式都可混合添加例外规则。">
+        <a-form-item label="未命中时的动作" html-for="security-default-action" required extra="白名单允许指定来源，黑名单拒绝指定来源。两种方式都可混合添加例外规则。">
           <a-select id="security-default-action" v-model:value="draft.default_action" :options="presets" :disabled="busy" />
         </a-form-item>
         <Checkbox v-if="previousEnabled !== true" v-model:checked="draft.enabled" :disabled="busy">启用安全组</Checkbox>
@@ -294,10 +299,10 @@ function refreshAfterAction() {
         <SecurityRuleEditor v-model="draft.rules" :disabled="busy" :default-action="draft.default_action" />
       </a-form>
       <a-form v-else-if="dialog === 'preview'" :model="probe" layout="vertical" @finish="submit">
-        <a-form-item label="来源 IP">
-          <a-input v-model:value="probe.ip" aria-label="要预览的来源 IP" placeholder="192.0.2.10" :disabled="busy" @update:value="decision = undefined" />
+        <a-form-item label="来源 IP" html-for="security-preview-source" required>
+          <a-input id="security-preview-source" v-model:value="probe.ip" placeholder="例如 192.0.2.10" :disabled="busy" @update:value="decision = undefined" />
         </a-form-item>
-        <a-form-item label="业务协议" html-for="security-preview-protocol">
+        <a-form-item label="业务协议" html-for="security-preview-protocol" required>
           <a-select id="security-preview-protocol" v-model:value="probe.protocol" :options="protocolOptions" :disabled="busy" @update:value="decision = undefined" />
         </a-form-item>
         <a-form-item label="网关入口的本地端口" extra="填写网关实际收到连接的端口。留空时，仅按协议和来源判断，不匹配端口限定规则。">
@@ -310,7 +315,7 @@ function refreshAfterAction() {
         </p>
       </a-form>
       <a-form v-else-if="dialog === 'binding'" :model="binding" layout="vertical" @finish="submit">
-        <a-form-item label="映射" html-for="security-binding-mapping">
+        <a-form-item label="映射" html-for="security-binding-mapping" required>
           <a-select id="security-binding-mapping" :value="binding.path || undefined" :options="mappingOptions"
             :disabled="busy" show-search option-filter-prop="label" @update:value="updatePath" />
         </a-form-item>

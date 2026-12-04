@@ -16,7 +16,10 @@ use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_session::State;
-use tunnel_storage::{Account, projects::ProjectScope};
+use tunnel_storage::{
+    Account,
+    projects::{ProjectError, ProjectScope},
+};
 use uuid::Uuid;
 
 pub(super) fn router() -> Router<Arc<State>> {
@@ -164,6 +167,48 @@ struct Service {
     role: String,
 }
 
+fn project_error(error: anyhow::Error) -> ApiError {
+    match error.downcast_ref::<ProjectError>() {
+        Some(kind) => ApiError(
+            if matches!(kind, ProjectError::MemberMissing) {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::CONFLICT
+            },
+            kind.message(),
+        ),
+        None => {
+            tracing::warn!(%error, "项目数据写入失败");
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "服务暂时无法保存项目配置，请稍后重试",
+            )
+        }
+    }
+}
+
+fn name<'a>(
+    input: &'a str,
+    missing: &'static str,
+    invalid: &'static str,
+) -> Result<&'a str, ApiError> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, missing));
+    }
+    if input.len() > 240 || input.chars().any(char::is_control) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, invalid));
+    }
+    Ok(input)
+}
+
+fn validate_role(role: &str) -> Result<(), ApiError> {
+    if !matches!(role, "viewer" | "editor") {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "请选择只读或编辑权限"));
+    }
+    Ok(())
+}
+
 async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     let account = human(&state, &headers, Permission::Read).await?;
     let rows = state
@@ -182,11 +227,16 @@ async fn create(
     write_guard(&headers)?;
     let _guard = state.mapping_gate.write().await;
     let actor = human(&state, &headers, Permission::Configure).await?;
+    let project_name = name(
+        &input.name,
+        "请填写项目名称",
+        "项目名称最多 240 字节，且不能包含控制字符",
+    )?;
     let project = state
         .db
-        .create_project(&actor.username, input.name.trim())
+        .create_project(&actor.username, project_name)
         .await
-        .map_err(failure)?;
+        .map_err(project_error)?;
     state
         .history
         .operation(&project.owner, &actor.username, "create_project", "success");
@@ -216,16 +266,29 @@ async fn set_member(
     write_guard(&headers)?;
     let _guard = state.mapping_gate.write().await;
     let (actor, scope) = owner(&state, &headers, project).await?;
+    let username = input.username.trim();
+    if username.is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "请填写已有账号"));
+    }
+    if username.len() > 40 || username.chars().any(char::is_control) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "成员账号最多 40 字节，且不能包含控制字符",
+        ));
+    }
+    if let Some(role) = &input.role {
+        validate_role(role)?;
+    }
     if !state
         .db
         .set_project_member(
             &scope.project,
             &actor.username,
-            &input.username,
+            username,
             input.role.as_deref(),
         )
         .await
-        .map_err(failure)?
+        .map_err(project_error)?
     {
         return Err(forbidden());
     }
@@ -236,7 +299,7 @@ async fn set_member(
     };
     state
         .history
-        .operation(&scope.owner, &input.username, action, "success");
+        .operation(&scope.owner, username, action, "success");
     Ok(Json(json!({"ok": true})))
 }
 
@@ -263,16 +326,17 @@ async fn create_service(
     write_guard(&headers)?;
     let _guard = state.mapping_gate.write().await;
     let (actor, scope) = owner(&state, &headers, project).await?;
+    let service_name = name(
+        &input.name,
+        "请填写凭据名称",
+        "凭据名称最多 240 字节，且不能包含控制字符",
+    )?;
+    validate_role(&input.role)?;
     let (service, token) = state
         .db
-        .create_project_service(
-            &scope.project,
-            &actor.username,
-            input.name.trim(),
-            &input.role,
-        )
+        .create_project_service(&scope.project, &actor.username, service_name, &input.role)
         .await
-        .map_err(failure)?
+        .map_err(project_error)?
         .ok_or_else(forbidden)?;
     state.history.operation(
         &scope.owner,

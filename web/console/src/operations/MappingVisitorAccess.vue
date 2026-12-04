@@ -118,19 +118,39 @@ function validateGatewayEndpoint(endpoint: string) {
   if (port && (Number(port) < 1 || Number(port) > 65535)) throw new Error('网关端口须在 1 至 65535 之间')
 }
 
+function validateListener(listen: string) {
+  const address = /^(?:\[([\da-f:.]+)(?:%(\d+))?\]|((?:\d{1,3}\.){3}\d{1,3})):(\d+)$/i.exec(listen)
+  if (!address) throw new Error('请填写访问端的 IP 地址和端口，例如 127.0.0.1:18080 或 [::1]:18080')
+  const [, ipv6, zone, ipv4, port] = address
+  if (Number(port) < 1 || Number(port) > 65535) throw new Error('访问端监听端口须为 1 至 65535 的整数')
+  if (ipv4) {
+    const octets = ipv4.split('.')
+    const first = Number(octets[0])
+    if (octets.every(octet => /^(0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255)
+      && !(first >= 224 && first <= 239) && ipv4 !== '255.255.255.255') return
+  } else if (Number(zone ?? 0) <= 0xffff_ffff && URL.canParse(`http://[${ipv6}]`)) {
+    const normalized = new URL(`http://[${ipv6}]`).hostname
+    if (!/^\[ff[0-9a-f]{2}:/i.test(normalized)) return
+  }
+  throw new Error('访问端监听 IP 无效，请填写本机单播 IP 或通配 IP')
+}
+
 function save() {
   if (!props.canConfigure) return
   return run(async () => {
     if (!draft.device) throw new Error('请选择访问设备')
     const listen = draft.listen?.trim() || null
     const gateway_endpoint = draft.gateway_endpoint?.trim() || null
-    if (Boolean(listen) !== Boolean(gateway_endpoint)) throw new Error('请同时填写访问端监听地址和网关业务入口')
+    if (!listen && (gateway_endpoint || customRetry.value || draft.xtcp_fallback)) throw new Error('请填写访问端监听地址')
+    if (listen && !gateway_endpoint) throw new Error('请填写网关业务入口')
+    if (listen) validateListener(listen)
     if (gateway_endpoint) validateGatewayEndpoint(gateway_endpoint)
     let xtcp_retry: XtcpRetry | null = null
     if (isXtcp.value && customRetry.value) {
       for (const field of retryFields) {
         const value = retry.value[field.key]
-        if (value === null || !Number.isInteger(value) || value < field.min || value > field.max) {
+        if (value === null) throw new Error(`请填写${field.label}`)
+        if (!Number.isInteger(value) || value < field.min || value > field.max) {
           throw new Error(`${field.label}须为 ${field.min} 至 ${field.max} 的整数`)
         }
       }
@@ -226,10 +246,12 @@ onBeforeUnmount(() => request.abort())
           <a-input v-if="editing" id="visitor-device" :value="names.get(draft.device) ?? draft.device" readonly />
           <a-select v-else id="visitor-device" v-model:value="draft.device" :options="visitors" show-search option-filter-prop="label" placeholder="选择访问设备" />
         </a-form-item>
-        <a-form-item label="访问端监听地址" name="listen" html-for="visitor-listen" extra="填写来源客户端的 IP 地址和端口，127.0.0.1 仅供本机访问。">
+        <a-form-item label="访问端监听地址" name="listen" html-for="visitor-listen"
+          :required="Boolean(gatewayInput.trim() || customRetry || fallbackInput)"
+          extra="和网关业务入口一起填写。两项留空时仅授予访问权限。127.0.0.1 仅供本机访问。">
           <a-input id="visitor-listen" v-model:value="listenInput" placeholder="127.0.0.1:18080" />
         </a-form-item>
-        <a-form-item label="网关业务入口" name="gateway_endpoint" html-for="visitor-gateway">
+        <a-form-item label="网关业务入口" name="gateway_endpoint" html-for="visitor-gateway" :required="Boolean(listenInput.trim() || customRetry || fallbackInput)">
           <a-input id="visitor-gateway" v-model:value="gatewayInput" placeholder="wss://gateway.example.com:9653" :maxlength="240" />
           <template #extra>
             <span>业务入口默认端口为 9653。WSS 使用 wss://，TCP/TLS 使用 tls://，QUIC 使用 quic://。通过反向代理接入时可使用 ws:// 或 HTTP 双流。</span>
@@ -244,7 +266,7 @@ onBeforeUnmount(() => request.abort())
             <Checkbox v-model:checked="customRetry">自定义直连超时与恢复探测</Checkbox>
             <p v-if="!customRetry" class="retry-default">直连超时 3 秒。使用中继时继续探测，探测间隔至少 15 秒。</p>
           </a-form-item>
-          <a-form-item v-for="field in customRetry ? retryFields : []" :key="field.key" :label="field.label" :html-for="`xtcp-${field.key}`">
+          <a-form-item v-for="field in customRetry ? retryFields : []" :key="field.key" :label="field.label" :html-for="`xtcp-${field.key}`" required>
             <a-input-number :id="`xtcp-${field.key}`" v-model:value="retry[field.key]" :min="field.min" :max="field.max" :precision="0" />
           </a-form-item>
         </template>

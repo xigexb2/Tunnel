@@ -32,13 +32,13 @@ watch(() => adapter.value.method, method => {
   <p v-if="props.ingress === 'tcp' && target !== 'tcp'" class="target-hint">
     TCP 每条消息使用 2 字节大端长度前缀，回复采用相同格式。可在同一连接内连续发送消息。
   </p>
-  <a-form-item v-if="props.ingress === 'udp' && target === 'tcp'" label="TCP 连接空闲超时（毫秒）" html-for="target-idle"
+  <a-form-item v-if="props.ingress === 'udp' && target === 'tcp'" label="TCP 连接空闲超时（毫秒）" html-for="target-idle" required
     extra="同一 UDP 来源复用内网 TCP 连接。超过此时长无数据时关闭连接。">
     <a-input-number id="target-idle" v-model:value="idleMs" :min="1000" :max="300000" :precision="0" />
   </a-form-item>
   <template v-if="http || websocket">
-    <a-form-item :label="websocket ? 'WebSocket 路径' : 'HTTP 请求路径'" html-for="target-request-path" required>
-      <a-input id="target-request-path" v-model:value="adapter.path" placeholder="/ingest" :maxlength="1024" />
+    <a-form-item :label="websocket ? 'WebSocket 路径' : 'HTTP 请求路径'" html-for="target-request-path" extra="留空使用 /。">
+      <a-input id="target-request-path" v-model:value="adapter.path" placeholder="例如 /ingest" :maxlength="1024" />
     </a-form-item>
     <p v-if="websocket" class="target-hint">每条消息作为一个 WebSocket 二进制消息转发，回复以消息为单位返回。</p>
     <div v-if="http" class="adapter-fields">

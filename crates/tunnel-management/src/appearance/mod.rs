@@ -56,7 +56,6 @@ impl Document {
         };
         json!({
             "site_name": self.site_name,
-            "version": env!("CARGO_PKG_VERSION"),
             "revision": self.revision.to_string(),
             "logo": asset_url("logo", &self.logo),
             "logo_dark": asset_url("logo-dark", &self.logo_dark),

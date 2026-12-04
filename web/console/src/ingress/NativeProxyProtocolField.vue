@@ -19,8 +19,12 @@ const reconnect = computed(() => props.original?.enabled
 </script>
 
 <template>
-  <a-form-item label="转发来源地址" html-for="mapping-forward-source-address"
-    :extra="kind === 'udp' ? '目标服务须能解析每个数据报中的 PROXY v2 头。' : '目标服务须能解析 PROXY v2 头。'">
+  <a-form-item label="转发来源地址" html-for="mapping-forward-source-address">
+    <template #extra>
+      开启后通过 HAProxy PROXY v2 协议传递原始来源 IP 和端口。
+      {{ kind === 'udp' ? '目标服务须能解析每个 UDP 数据报前的协议头。' : '目标服务须能解析 TCP 连接开头的协议头。' }}
+      目标服务不支持时请关闭。
+    </template>
     <Switch id="mapping-forward-source-address" v-model:checked="forwardSourceAddress" :disabled="disabled" />
     <a-alert v-if="reconnect" class="protocol-change" type="warning" show-icon message="保存后会断开此映射的现有连接。" />
   </a-form-item>

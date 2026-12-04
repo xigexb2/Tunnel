@@ -53,7 +53,7 @@ async function save() {
   const previous = editor.value.previous
   formError.value = ''
   if (!newHost || !owner) {
-    formError.value = '请填写域名并选择使用账号'
+    formError.value = !newHost ? '请输入公网域名，例如 app.example.net' : '请选择使用此域名的账号'
     return
   }
   writing.value = true
@@ -111,7 +111,7 @@ function certificateChanged() {
       <a-form :id="formId" layout="vertical" class="public-domain-form" @submit="save">
         <a-alert v-if="formError" type="error" show-icon :message="formError" />
         <a-form-item label="公网域名" html-for="public-domain-host" required>
-          <a-input id="public-domain-host" v-model:value="editor.host" :maxlength="253" placeholder="app.example.net"
+          <a-input id="public-domain-host" v-model:value="editor.host" :maxlength="253" placeholder="例如 app.example.net"
             autocapitalize="off" :spellcheck="false" :disabled="writing" />
         </a-form-item>
         <a-form-item label="使用账号" html-for="public-domain-owner" required>

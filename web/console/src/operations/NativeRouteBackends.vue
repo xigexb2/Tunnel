@@ -74,14 +74,16 @@ function healthForm(check?: PublicHealthCheck | null) {
 function validatedHealth(): PublicHealthCheck | null {
   const { kind, interval, timeout, threshold, path, headers } = health.value
   if (props.mapping.kind !== 'tcp' || kind === 'off') return null
-  if (interval == null || timeout == null || threshold == null
-    || ![interval, timeout, threshold].every(Number.isInteger)
-    || interval < 1 || interval > 3600 || timeout < 1 || timeout > 30 || timeout > interval
-    || threshold < 1 || threshold > 20) {
-    throw new Error('检查间隔为 1–3600 秒，超时为 1–30 秒且不超过间隔，失败阈值为 1–20 次。')
-  }
+  const every = healthNumber(interval, '检查间隔', 3600)
+  const budget = healthNumber(timeout, '检查超时', 30)
+  const failures = healthNumber(threshold, '连续失败阈值', 20)
+  if (budget > every) throw new Error('检查超时不能超过检查间隔。')
+  const requestPath = path.trim() || '/'
   const values: Record<string, string> = Object.create(null)
   if (kind === 'http') {
+    if (!requestPath.startsWith('/') || requestPath.startsWith('//') || requestPath.length > 512 || /[^\x21-\x7e]|[#\\]/.test(requestPath)) {
+      throw new Error('健康检查路径须以 / 开头，最多 512 字节，不能包含空白、反斜线或片段。')
+    }
     for (const line of headers.split('\n')) {
       if (!line.trim()) continue
       const separator = line.indexOf(':')
@@ -93,9 +95,15 @@ function validatedHealth(): PublicHealthCheck | null {
     }
   }
   return {
-    kind, interval_seconds: interval, timeout_seconds: timeout, failure_threshold: threshold,
-    ...(kind === 'http' ? { path: path.trim() || '/', headers: values } : {}),
+    kind, interval_seconds: every, timeout_seconds: budget, failure_threshold: failures,
+    ...(kind === 'http' ? { path: requestPath, headers: values } : {}),
   }
+}
+
+function healthNumber(input: number | null, field: string, max: number) {
+  if (input === null) throw new Error(`请填写${field}。`)
+  if (!Number.isInteger(input) || input < 1 || input > max) throw new Error(`${field}须为 1 至 ${max} 的整数。`)
+  return input
 }
 
 async function load() {
@@ -131,7 +139,8 @@ function validatedBackends(): Backend[] {
   const seen = new Set([identity(primary.provider, primary.target)])
   return draft.value.map(({ provider, target }, index) => {
     const address = target.trim()
-    if (!provider || !address) throw new Error(`请填写后端 ${index + 2} 的提供端和目标地址。`)
+    if (!provider) throw new Error(`请选择后端 ${index + 2} 的提供端。`)
+    if (!address) throw new Error(`请填写后端 ${index + 2} 的有效目标地址和端口。`)
     const key = identity(provider, address)
     if (seen.has(key)) throw new Error(`后端 ${index + 2} 的提供端和目标地址与现有后端重复。`)
     seen.add(key)
@@ -235,18 +244,18 @@ onUnmounted(() => lifetime.abort())
         </a-form-item>
         <template v-if="health.kind !== 'off'">
           <div class="backend-inputs">
-            <a-form-item label="间隔（秒）" :html-for="`${formId}-interval`">
+            <a-form-item label="间隔（秒）" :html-for="`${formId}-interval`" required>
               <a-input-number :id="`${formId}-interval`" v-model:value="health.interval" :min="1" :max="3600" :disabled="saving" />
             </a-form-item>
-            <a-form-item label="超时（秒）" :html-for="`${formId}-timeout`">
+            <a-form-item label="超时（秒）" :html-for="`${formId}-timeout`" required>
               <a-input-number :id="`${formId}-timeout`" v-model:value="health.timeout" :min="1" :max="30" :disabled="saving" />
             </a-form-item>
-            <a-form-item label="连续失败阈值" :html-for="`${formId}-threshold`">
+            <a-form-item label="连续失败阈值" :html-for="`${formId}-threshold`" required>
               <a-input-number :id="`${formId}-threshold`" v-model:value="health.threshold" :min="1" :max="20" :disabled="saving" />
             </a-form-item>
           </div>
           <template v-if="health.kind === 'http'">
-            <a-form-item label="请求路径" :html-for="`${formId}-path`">
+            <a-form-item label="请求路径" :html-for="`${formId}-path`" extra="留空使用 /。">
               <a-input :id="`${formId}-path`" v-model:value="health.path" :maxlength="512" :disabled="saving" />
             </a-form-item>
             <a-form-item label="请求头" :html-for="`${formId}-headers`">

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { ApiError } from '../../api'
 import { defaultAccess, mqttProfiles, type AccessDraft } from './access'
 
 const draft = defineModel<AccessDraft>({ required: true })
@@ -48,7 +49,7 @@ watch([() => draft.value.type, attempt], async ([type], _, onCleanup) => {
       update({ authentication: 'independent' })
     }
   } catch (reason) {
-    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '无法读取 MQTT 接入配置'
+    if (!request.signal.aborted) error.value = reason instanceof ApiError ? reason.message : '无法读取 MQTT 接入配置'
   } finally {
     if (!request.signal.aborted) loading.value = false
   }

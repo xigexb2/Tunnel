@@ -116,7 +116,7 @@ onUnmounted(() => request.abort())
     <template v-else>
       <template v-if="replacing">
         <a-form v-if="impactCount && targetOptions.length" layout="vertical">
-          <a-form-item label="目标安全组" html-for="security-replace-target">
+          <a-form-item label="目标安全组" html-for="security-replace-target" required>
             <a-select id="security-replace-target" v-model:value="targetId" :options="targetOptions" :disabled="saving" placeholder="选择一个已启用的安全组" />
           </a-form-item>
           <a-alert v-if="target" type="warning" show-icon

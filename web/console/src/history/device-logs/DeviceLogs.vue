@@ -80,7 +80,7 @@ async function loadHistory(index = history.value?.page ?? 1, size = history.valu
       history.value = undefined
       detail.value = undefined
     }
-    error.value = reason instanceof Error ? reason.message : '读取客户端日志失败'
+    error.value = reason instanceof ApiError ? reason.message : '读取客户端日志失败'
   } finally {
     if (request === active) busy.value = false
   }
@@ -189,7 +189,7 @@ async function download() {
   try {
     await downloadDeviceLogs(props.device.id, downloadScope.signal)
   } catch (reason) {
-    if (!downloadScope.signal.aborted) downloadError.value = reason instanceof Error ? reason.message : '客户端日志下载失败'
+    if (!downloadScope.signal.aborted) downloadError.value = reason instanceof ApiError ? reason.message : '客户端日志下载失败'
   } finally { downloading.value = false }
 }
 

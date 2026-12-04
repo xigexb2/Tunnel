@@ -1,7 +1,6 @@
 <script setup lang="ts">
 defineProps<{
   siteName: string
-  version: string
   logos: readonly [string, string]
   favicons: readonly [string, string]
 }>()
@@ -24,7 +23,6 @@ const themes = ['浅色', '深色'] as const
             <img :src="logos[index]" alt="" width="36" height="36">
             <div class="preview-names">
               <strong :title="siteName">{{ siteName }}</strong>
-              <span>{{ version }}</span>
             </div>
           </div>
         </div>
@@ -60,7 +58,6 @@ const themes = ['浅色', '深色'] as const
   --preview-outer: #f4f6f8;
   --preview-edge: #e1e7ed;
   --preview-text: #192735;
-  --preview-muted: #506273;
   overflow: hidden;
   border: 1px solid var(--preview-edge);
   border-radius: 10px;
@@ -72,7 +69,6 @@ const themes = ['浅色', '深色'] as const
   --preview-outer: #111922;
   --preview-edge: #30404f;
   --preview-text: #e8eff5;
-  --preview-muted: #b1c0cd;
 }
 .preview-tab,
 .preview-brand {
@@ -103,7 +99,6 @@ const themes = ['浅色', '深色'] as const
   display: grid;
   min-inline-size: 0;
   max-inline-size: 203px;
-  gap: 2px;
 }
 .preview-names strong,
 .preview-tab span {
@@ -115,11 +110,6 @@ const themes = ['浅色', '深色'] as const
   font-size: 16px;
   font-weight: 700;
   line-height: 1.24;
-}
-.preview-names span {
-  color: var(--preview-muted);
-  font-size: 12px;
-  line-height: 1.2;
 }
 @media (min-width: 670px) and (max-width: 1039px) {
   .preview-themes { grid-template-columns: repeat(2, minmax(0, 1fr)); }

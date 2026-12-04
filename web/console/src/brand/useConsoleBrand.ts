@@ -1,9 +1,8 @@
 import { onMounted, onScopeDispose, ref, shallowRef, watchEffect, type Ref } from 'vue'
 import { defaultSiteName, type ConsoleAppearance } from '../appearance/types'
-import { version } from '../../package.json'
 
 export const defaultBrand: ConsoleAppearance = {
-  site_name: defaultSiteName, version, revision: '0', logo: null, logo_dark: null, favicon: null,
+  site_name: defaultSiteName, revision: '0', logo: null, logo_dark: null, favicon: null,
 }
 
 export function useConsoleBrand(isDark: Readonly<Ref<boolean>>) {

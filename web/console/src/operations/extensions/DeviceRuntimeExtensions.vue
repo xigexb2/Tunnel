@@ -43,6 +43,7 @@ async function load() {
 }
 
 function parse(): Partial<Profile> {
+  if (!contents.value.trim()) throw new Error('请填写扩展配置，清空插件与虚拟网络可填写 {}。')
   let profile: Partial<Profile> | null
   try {
     profile = JSON.parse(contents.value) as Partial<Profile> | null
@@ -124,7 +125,7 @@ onUnmounted(() => {
             @click="emit('history', { kind: 'device_runtime', device: device.id })">配置记录</a-button>
         </a-space>
         <a-form layout="vertical" @finish="save">
-          <a-form-item label="扩展配置 JSON" html-for="device-runtime-extensions"
+          <a-form-item label="扩展配置 JSON" html-for="device-runtime-extensions" :required="canConfigure"
             extra="plugins 配置业务插件，virtual_networks 配置虚拟网络。文件路径相对于客户端的素材目录。">
             <a-textarea id="device-runtime-extensions" v-model:value="contents" :rows="13" spellcheck="false"
               :readonly="!canConfigure" :disabled="busy" />

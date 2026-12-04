@@ -85,8 +85,13 @@ async function preview() {
   resetPreview()
   busy.value = 'preview'
   try {
+    if (!text.value.trim()) throw new Error('请填写映射清单或载入筛选结果')
     let input: unknown
     try { input = JSON.parse(text.value) } catch { throw new Error('请输入有效的 JSON 清单') }
+    if (!input || typeof input !== 'object' || !('mappings' in input) || !Array.isArray(input.mappings)) {
+      throw new Error('映射清单须包含 mappings 数组')
+    }
+    if (!input.mappings.length || input.mappings.length > 64) throw new Error('映射清单须包含 1 至 64 条映射')
     plan.value = await api<Plan>('/mapping-plan/preview', 'POST', input)
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '预览失败'
@@ -131,7 +136,7 @@ function fields(entry: PlanEntry) {
         <label for="mapping-plan-json">映射清单（JSON）</label>
         <a-button v-if="mappings.length && mappings.length <= 64" size="small" :disabled="!!busy" @click="seed">载入筛选结果</a-button>
       </div>
-      <a-textarea id="mapping-plan-json" v-model:value="text" :rows="7" :disabled="!!busy" spellcheck="false" @change="resetPreview" />
+      <a-textarea id="mapping-plan-json" v-model:value="text" :rows="7" :disabled="!!busy" aria-required="true" spellcheck="false" @change="resetPreview" />
       <p class="plan-hint">每次可应用 1–64 条映射。预览后提交。</p>
       <a-alert v-if="plan?.capacity_error" :message="plan.capacity_error" type="error" show-icon />
       <template v-if="plan">

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
@@ -87,6 +87,7 @@ const confirmation = computed(() => {
     : '我已确认相关客户端都在使用新的 Tunnel CA 证书所签发的客户端证书。'
   return ''
 })
+const writes = new AbortController()
 let timer: ReturnType<typeof setInterval> | undefined
 let activeRequest: AbortController | undefined
 let disposed = false
@@ -160,17 +161,23 @@ async function submit() {
     if (operation.existing) {
       await api(operationPath(operation.existing.id, operation.resource, undefined, true), 'POST', {
         action: operation.existing.action, idempotency_key: operation.key, confirmed: confirmed.value,
-      })
+      }, writes.signal)
     } else {
       await api('/rotation-operations', 'POST', {
         resource: operation.resource, action: operation.action, expected_generation: operation.generation,
         idempotency_key: operation.key, confirmed: confirmed.value,
-      })
+      }, writes.signal)
     }
-    message.success(operation.existing?.action === 'cancel' ? '轮换操作已取消' : '轮换请求已受理，可在记录中查看进度')
+    writes.signal.throwIfAborted()
+    message.success(operation.existing?.action === 'cancel' ? '轮换操作已取消'
+      : operation.action === 'verify' ? '已开始检查，请在操作记录查看结果'
+        : '轮换请求已受理，可在记录中查看进度')
     close()
   } catch (reason) {
-    actionError.value = reason instanceof Error ? reason.message : '无法受理轮换操作'
+    if (writes.signal.aborted) return
+    actionError.value = reason instanceof ApiError && reason.status === 409
+      ? '证书或密钥状态已变更。请关闭窗口，查看最新状态后再试。'
+      : reason instanceof Error ? reason.message : '无法受理轮换操作'
   } finally {
     busy.value = false
     await load()
@@ -185,6 +192,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   disposed = true
+  writes.abort()
   activeRequest?.abort()
   activeRequest = undefined
   clearInterval(timer)
@@ -311,7 +319,6 @@ onUnmounted(() => {
         <a-descriptions-item label="操作 ID"><code>{{ detail.id }}</code></a-descriptions-item>
         <a-descriptions-item label="状态">{{ stateLabel(detail.status) }}</a-descriptions-item>
         <a-descriptions-item v-if="detail.result_code" label="结果">{{ outcomeLabel(detail.result_code) }}</a-descriptions-item>
-        <a-descriptions-item v-if="detail.result_code" label="结果代码"><code>{{ detail.result_code }}</code></a-descriptions-item>
         <a-descriptions-item label="操作人">{{ detail.source === 'automatic' ? '自动任务' : detail.actor }}</a-descriptions-item>
         <a-descriptions-item label="操作前的版本"><code>{{ detail.expected_generation }}</code></a-descriptions-item>
         <a-descriptions-item label="目标版本"><code>{{ detail.target_generation ?? '—' }}</code></a-descriptions-item>
@@ -326,9 +333,10 @@ onUnmounted(() => {
       <a-alert v-if="actionError" type="error" :message="actionError" show-icon />
       <a-form v-if="selected" name="material-rotation" layout="vertical" @submit="submit">
         <p v-if="selected.existing?.action === 'cancel'">取消后，待执行的轮换将停止。</p>
+        <p v-else-if="selected.action === 'verify'">检查已保存的通知凭据能否读取，不会修改凭据或发送通知。</p>
         <p v-else>操作前的版本 <code>{{ selected.generation }}</code></p>
-        <a-form-item v-if="confirmation">
-          <Checkbox v-model:checked="confirmed" :disabled="busy">{{ confirmation }}</Checkbox>
+        <a-form-item v-if="confirmation" label="操作确认" html-for="material-rotation-confirm" required>
+          <Checkbox id="material-rotation-confirm" v-model:checked="confirmed" :disabled="busy">{{ confirmation }}</Checkbox>
         </a-form-item>
         <button type="submit" hidden />
       </a-form>

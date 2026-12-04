@@ -93,11 +93,11 @@ function addBatch() {
     <p class="hint">数字越小越先匹配。同优先级按列表顺序取首条。协议和端口留空表示不限。</p>
     <div v-if="bulk" class="bulk-panel">
       <a-alert v-if="bulkError" :message="bulkError" type="error" show-icon />
-      <a-form-item :label="bulkAction === 'allow' ? '批量允许的来源' : '批量拒绝的来源'" extra="支持多行和逗号分隔，重复输入只添加一条。">
+      <a-form-item :label="bulkAction === 'allow' ? '批量允许的来源' : '批量拒绝的来源'" required extra="支持多行和逗号分隔，重复输入只添加一条。">
         <a-textarea v-model:value="bulkSources" aria-label="批量来源地址" :rows="4" :maxlength="12000"
-          placeholder="192.0.2.10&#10;2001:db8::/32" :disabled="disabled" />
+          placeholder="例如 192.0.2.10&#10;2001:db8::/32" :disabled="disabled" />
       </a-form-item>
-      <a-form-item label="优先级">
+      <a-form-item label="优先级" required>
         <a-input-number v-model:value="bulkPriority" aria-label="批量优先级" :min="0" :max="65535" :precision="0" :disabled="disabled" />
       </a-form-item>
       <a-space wrap>
@@ -114,15 +114,15 @@ function addBatch() {
         </a-space>
       </div>
       <div class="fields">
-        <a-form-item class="source" label="来源 IP 或 CIDR">
+        <a-form-item class="source" label="来源 IP 或 CIDR" required>
           <a-input :value="rule.cidr" :disabled="disabled" :aria-label="'规则 ' + (index + 1) + ' 的地址'"
-            placeholder="192.0.2.0/24 或 2001:db8::/32" @update:value="(value: string) => update(rule, { cidr: value })" />
+            placeholder="例如 192.0.2.0/24 或 2001:db8::/32" @update:value="(value: string) => update(rule, { cidr: value })" />
         </a-form-item>
-        <a-form-item label="优先级">
+        <a-form-item label="优先级" required>
           <a-input-number :value="rule.priority" :disabled="disabled" :aria-label="'规则 ' + (index + 1) + ' 的优先级'"
             :min="0" :max="65535" :precision="0" @update:value="(value: number | null) => update(rule, { priority: value ?? NaN })" />
         </a-form-item>
-        <a-form-item label="命中动作" :html-for="`security-rule-action-${idFor(rule)}`">
+        <a-form-item label="命中动作" :html-for="`security-rule-action-${idFor(rule)}`" required>
           <a-select :id="`security-rule-action-${idFor(rule)}`" :value="rule.action" :disabled="disabled"
             :options="actions" @update:value="(value: AccessAction) => update(rule, { action: value })" />
         </a-form-item>

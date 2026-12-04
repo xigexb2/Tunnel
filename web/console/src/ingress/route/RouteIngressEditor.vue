@@ -60,7 +60,7 @@ async function save() {
   const label = draft.label.trim()
   const { host, kind, port } = draft
   if (!label || !host || !validPort(port)) {
-    error.value = '请填写入口名称，并选择域名、协议和外部端口'
+    error.value = !label ? '请输入入口名称' : !host ? '请选择入口域名' : '请选择外部监听端口'
     return
   }
   busy.value = true

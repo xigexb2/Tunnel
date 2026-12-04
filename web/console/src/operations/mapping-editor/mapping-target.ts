@@ -44,13 +44,13 @@ function validIpv4(name: string): boolean {
   return values.every(value => value <= 255) && values.some(value => value !== 0) && (first < 224 || first > 239)
 }
 
-export function targetHost(host: string, allowScope = false): string {
+export function targetHost(host: string, allowScope = false, ipOnly = false): string {
   const value = host.trim()
   const name = value.replace(/^\[(.+)\]$/, '$1')
   const valid = name.includes(':') ? validIpv6(name, allowScope)
-    : value === name && (validIpv4(name) || validDnsName(name))
+    : value === name && (validIpv4(name) || (!ipOnly && validDnsName(name)))
   if (!valid) {
-    throw new Error('请输入可连接的内网域名、IPv4 或 IPv6 地址')
+    throw new Error(ipOnly ? '请输入可连接的 IPv4 或 IPv6 地址' : '请输入可连接的内网域名、IPv4 或 IPv6 地址')
   }
   return name
 }

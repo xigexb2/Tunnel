@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, useId, watch } from 'vue'
 import { Switch, message } from 'ant-design-vue'
 import { api, ApiError, type Client } from '../api'
 import { credentialApi } from '../accounts/credential-api'
@@ -54,8 +54,11 @@ const loading = ref(false)
 const issue = ref('')
 const formError = ref('')
 const revokePassword = ref('')
+const leadField = 'device-rotation-lead-' + useId()
+const passwordField = 'device-rotation-password-' + useId()
 const draft = reactive({ enabled: true, lead: undefined as number | undefined, version: 0 })
 const renewalLead = computed(() => rotationInterval(draft.lead, 23))
+const renewalError = computed(() => renewalLead.value == null ? '请输入 1 至 23 小时的提前量。' : '')
 type Dialog = { mode: 'policy' } | { mode: 'revoke' } | { mode: 'start'; key: string; generation: number } | { mode: RotationAction; id: string }
 const dialog = ref<Dialog>()
 const dirty = computed(() => {
@@ -69,6 +72,7 @@ const title = computed(() => dialog.value?.mode === 'policy' ? '设置客户端�
     : dialog.value?.mode === 'retry' ? '重试轮换？'
       : dialog.value?.mode === 'revoke' ? '紧急吊销客户端证书和密钥' : '轮换客户端证书和私钥？')
 const submitDisabled = computed(() => Boolean(issue.value)
+  || (dialog.value?.mode === 'policy' && renewalLead.value == null)
   || (dialog.value?.mode === 'revoke' && !revokePassword.value)
   || (dialog.value?.mode === 'start' && expired.value))
 const writes = new AbortController()
@@ -77,6 +81,13 @@ let activeRequest: AbortController | undefined
 let disposed = false
 
 const devicePath = (id: string) => '/clients/' + encodeURIComponent(id)
+
+function deviceErrorLabel(error: string) {
+  if (error === '设备未在截止前领取证书') return '客户端未在截止前领取证书，请确认客户端在线后重试。'
+  if (error === '候选证书到期，设备未确认') return '新证书已过期，请确认客户端在线后重新发起轮换。'
+  if (error === '设备尚未用候选证书重新连接') return '等待客户端使用新证书重新连接。'
+  return '客户端证书轮换未完成，请查看客户端的连接和证书状态。'
+}
 
 async function load(showBusy = true) {
   const id = current.value
@@ -190,10 +201,9 @@ async function submit() {
     closeDialog()
   } catch (error) {
     if (writes.signal.aborted) return
-    formError.value = error instanceof Error ? error.message : '操作未完成，请重试'
-    if (error instanceof ApiError && error.status === 409) {
-      formError.value += '。请关闭此窗口，查看刷新后的状态再操作。'
-    }
+    formError.value = error instanceof ApiError && error.status === 409
+      ? '客户端证书或轮换设置已变更。请关闭窗口，查看最新状态后再试。'
+      : error instanceof Error ? error.message : '证书操作未完成，请重试。'
   } finally {
     busy.value = false
     emit('saving', false)
@@ -281,17 +291,18 @@ onUnmounted(() => {
         <a-form-item label="启用自动轮换" html-for="device-rotation-enabled">
           <Switch id="device-rotation-enabled" v-model:checked="draft.enabled" :disabled="busy" />
         </a-form-item>
-        <a-form-item label="到期前提前量（小时）" :extra="info?.policy.interval_seconds != null
+        <a-form-item label="到期前提前量（小时）" :html-for="leadField" required :help="renewalError || undefined"
+          :validate-status="renewalError ? 'error' : undefined" :extra="info?.policy.interval_seconds != null
           ? '保存后按到期时间轮换，提前量可设置 1 至 23 小时。' : '可设置 1 至 23 小时。'">
-          <a-input-number v-model:value="draft.lead" aria-label="到期前提前量，单位小时" :min="1" :max="23" :precision="4" :step="0.5" />
+          <a-input-number :id="leadField" v-model:value="draft.lead" :min="1" :max="23" :precision="4" :step="0.5" :disabled="busy" />
         </a-form-item>
       </a-form>
       <p v-else-if="dialog?.mode === 'start'">客户端会生成新私钥并申请新证书，轮换时控制连接可能会重连。离线客户端需要在轮换期限内上线。</p>
       <p v-else-if="dialog?.mode === 'cancel'">将停止该轮换操作，当前证书保持有效。</p>
-      <a-form v-else-if="dialog?.mode === 'revoke'" layout="vertical" @submit="submit">
+      <a-form v-else-if="dialog?.mode === 'revoke'" :model="{ revokePassword }" layout="vertical" @finish="submit">
         <p>将立即断开该客户端的连接，并永久吊销全部证书和密钥。</p>
-        <a-form-item label="当前登录密码">
-          <a-input-password v-model:value="revokePassword" aria-label="当前登录密码" autocomplete="current-password"
+        <a-form-item label="当前登录密码" name="revokePassword" :html-for="passwordField" required>
+          <a-input-password :id="passwordField" v-model:value="revokePassword" autocomplete="current-password"
             :maxlength="256" :disabled="busy" />
         </a-form-item>
         <button type="submit" hidden />
@@ -318,7 +329,7 @@ onUnmounted(() => {
         <a-descriptions-item label="发起时间">{{ rotationTime(operation.created_at) }}</a-descriptions-item>
         <a-descriptions-item label="截止时间">{{ rotationTime(operation.deadline) }}</a-descriptions-item>
         <a-descriptions-item label="旧连接截止时间">{{ rotationTime(operation.drain_until) }}</a-descriptions-item>
-        <a-descriptions-item v-if="operation.error" label="错误">{{ operation.error }}</a-descriptions-item>
+        <a-descriptions-item v-if="operation.error" label="处理提示">{{ deviceErrorLabel(operation.error) }}</a-descriptions-item>
       </a-descriptions>
     </BusinessDrawer>
   </div>

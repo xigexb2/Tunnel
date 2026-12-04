@@ -69,9 +69,15 @@ function save() {
     const start = draft.start ? Math.floor(new Date(draft.start).getTime() / 1000) : now
     const expiry = Math.floor(new Date(draft.expiry).getTime() / 1000)
     if (!draft.device) throw new Error('请选择访问设备')
-    if (!Number.isFinite(start) || !Number.isFinite(expiry) || expiry <= Math.max(start, now)) {
+    if (!draft.expiry) throw new Error('请选择到期时间')
+    if (!Number.isFinite(start)) throw new Error('请重新选择有效的生效时间')
+    if (start < now - 60 || start > now + 30 * 86400) {
+      throw new Error('生效时间须在当前时间前 1 分钟至未来 30 天内。')
+    }
+    if (!Number.isFinite(expiry) || expiry <= Math.max(start, now)) {
       throw new Error('请选择晚于生效时间的未来到期时间')
     }
+    if (expiry - start > 7 * 86400) throw new Error('授权有效期最长 7 天，请提早到期时间。')
     await api('/private-access/grants', 'PUT', {
       target: { path: props.mapping.path, device: draft.device }, starts_at: start, expires_at: expiry,
     }, request.signal)
@@ -142,11 +148,11 @@ function revoke(grant: Grant) {
         <a-form-item label="访问设备" name="device" html-for="temporary-visitor-device" required>
           <a-select id="temporary-visitor-device" v-model:value="draft.device" :options="deviceOptions" show-search option-filter-prop="label" placeholder="选择访问设备" />
         </a-form-item>
-        <a-form-item label="生效时间" name="start" extra="使用浏览器时区。留空则立即生效。">
-          <a-input v-model:value="draft.start" type="datetime-local" />
+        <a-form-item label="生效时间" name="start" html-for="temporary-visitor-start" extra="使用浏览器时区。留空则立即生效。">
+          <a-input id="temporary-visitor-start" v-model:value="draft.start" type="datetime-local" />
         </a-form-item>
-        <a-form-item label="到期时间" name="expiry" required>
-          <a-input v-model:value="draft.expiry" type="datetime-local" />
+        <a-form-item label="到期时间" name="expiry" html-for="temporary-visitor-expiry" required>
+          <a-input id="temporary-visitor-expiry" v-model:value="draft.expiry" type="datetime-local" />
         </a-form-item>
         <p>保存将按新时间窗口授权当前映射和设备，并结束该设备的存量连接。到期或撤销后需要重新签发。</p>
       </a-form>

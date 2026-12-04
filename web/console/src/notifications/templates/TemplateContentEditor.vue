@@ -34,8 +34,8 @@ async function insertVariable(field: keyof TemplateContent, name: string) {
   <div class="template-content-editor">
     <div class="template-content-fields">
       <div>
-        <label :for="baseId + '-title'">标题</label>
-        <a-input :id="baseId + '-title'" :value="content.title" :disabled="busy"
+        <label :for="baseId + '-title'"><span class="required-mark" aria-hidden="true">*</span> 标题</label>
+        <a-input :id="baseId + '-title'" :value="content.title" :disabled="busy" aria-required="true"
           :aria-describedby="baseId + '-title-count'" :aria-invalid="titleTooLong"
           :status="titleTooLong ? 'error' : undefined" @update:value="(value: string) => setField('title', value)" />
         <span :id="baseId + '-title-count'" class="template-count" :class="{ 'over-limit': titleTooLong }">
@@ -43,9 +43,9 @@ async function insertVariable(field: keyof TemplateContent, name: string) {
         </span>
       </div>
       <div>
-        <label :for="baseId + '-body'">{{ templateFormatLabels[format] }} 正文</label>
+        <label :for="baseId + '-body'"><span v-if="format === 'json'" class="required-mark" aria-hidden="true">* </span>{{ templateFormatLabels[format] }} 正文</label>
         <p :id="baseId + '-body-hint'" class="template-hint">{{ templateFormatHints[format] }}</p>
-        <a-textarea :id="baseId + '-body'" :value="content.body" :rows="8" :disabled="busy"
+        <a-textarea :id="baseId + '-body'" :value="content.body" :rows="8" :disabled="busy" :aria-required="format === 'json'"
           class="template-source" :spellcheck="format === 'markdown'"
           :aria-describedby="`${baseId}-body-hint ${baseId}-body-count`" :aria-invalid="bodyTooLong"
           :status="bodyTooLong ? 'error' : undefined" @update:value="(value: string) => setField('body', value)" />
@@ -76,6 +76,7 @@ async function insertVariable(field: keyof TemplateContent, name: string) {
 .template-content-editor { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 20px; }
 .template-content-fields, .template-variable-list ul { display: grid; align-content: start; gap: 16px; }
 .template-content-fields label { display: block; color: var(--console-text); font-weight: 600; margin-block-end: 6px; }
+.required-mark { color: var(--console-danger); }
 .template-hint { margin-block: 0 8px; color: var(--console-muted); font-size: 12px; }
 .template-source { font-family: ui-monospace, Consolas, monospace; }
 .template-count { display: block; text-align: end; margin-block-start: 4px; color: var(--console-muted); font-size: 12px; }

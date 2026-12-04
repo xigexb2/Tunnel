@@ -1,0 +1,72 @@
+import { targetAuthority, targetHost, targetSettings, validPort, type MappingDraftInput, type TargetAdapter,
+  type TargetAddress, type TargetProtocol } from './mapping-target'
+
+export class FormInputError extends Error {
+  constructor(message: string, readonly inputId: string) {
+    super(message)
+  }
+}
+
+function normalizePath(value: string, label: string) {
+  const input = value.trim()
+  if (!input) throw new FormInputError('请填写' + label, 'mapping-path')
+  const path = input.startsWith('/') ? input : '/' + input
+  if (path.length > 128) throw new FormInputError(label + '太长，请缩短后再保存', 'mapping-path')
+  if (!/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path)) {
+    throw new FormInputError(label + '的每一段只能用英文字母、数字、短横线或下划线', 'mapping-path')
+  }
+  if (path === '/_xigexb' || path.startsWith('/_xigexb/')) {
+    throw new FormInputError(label + '已被系统保留，请换一个', 'mapping-path')
+  }
+  return path
+}
+
+type UdpPolicy = NonNullable<MappingDraftInput['udp_policy']>
+
+export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddress, options: {
+  native: boolean
+  allowedPorts?: readonly (readonly number[])[]
+  ingress: 'tcp' | 'udp'
+  protocol: TargetProtocol
+  idleMs?: number
+  adapter: TargetAdapter
+  udpPolicy?: UdpPolicy
+}): MappingDraftInput {
+  const label = mapping.label.trim()
+  if (!label) throw new FormInputError('请填写名称', 'mapping-label')
+  if (new TextEncoder().encode(label).length > 120) throw new FormInputError('名称太长，请缩短后再保存', 'mapping-label')
+  const path = normalizePath(mapping.path, options.native ? '映射标识' : '映射路径')
+  if (!mapping.provider) throw new FormInputError('请选择目标客户端', 'mapping-provider')
+  const port = mapping.port ?? undefined
+  if (options.native && !validPort(port)) throw new FormInputError('请选择监听端口', 'mapping-port')
+  if (options.native && port !== undefined && options.allowedPorts
+    && !options.allowedPorts.some(([first = 1, last = 0]) => first <= port && port <= last)) {
+    throw new FormInputError('这个端口不在可用范围内，请重新选择监听端口', 'mapping-port')
+  }
+  if (!target.host.trim()) throw new FormInputError('请填写目的地址', 'mapping-target-host')
+  try {
+    targetHost(target.host, true)
+  } catch {
+    throw new FormInputError('目的地址格式不正确，请填写域名或 IP 地址', 'mapping-target-host')
+  }
+  if (!validPort(target.port)) throw new FormInputError('目的端口须为 1 至 65535 的整数', 'mapping-target-port')
+  const payload: MappingDraftInput = {
+    label, path, kind: mapping.kind, provider: mapping.provider, target: targetAuthority(target), enabled: mapping.enabled,
+    relay_protocol: mapping.relay_protocol ?? undefined, relay_compression: mapping.relay_compression ?? undefined,
+  }
+  if (options.native) {
+    payload.port = port
+    if (mapping.kind === options.protocol && mapping.proxy_protocol === 'v2') payload.proxy_protocol = 'v2'
+  }
+  if (options.udpPolicy) {
+    const { responses, timeout_ms } = options.udpPolicy
+    if (!Number.isInteger(responses) || responses < 0 || responses > 1024) {
+      throw new FormInputError('最多响应次数须为 0 至 1024 的整数', 'mapping-udp-responses')
+    }
+    if (!Number.isInteger(timeout_ms) || timeout_ms < 0 || timeout_ms > 60000) {
+      throw new FormInputError('响应超时须为 0 至 60000 毫秒', 'mapping-udp-timeout')
+    }
+    payload.udp_policy = { responses, timeout_ms }
+  }
+  return Object.assign(payload, targetSettings(options.ingress, options.protocol, options.idleMs, options.adapter))
+}

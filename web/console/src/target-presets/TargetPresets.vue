@@ -90,8 +90,11 @@ async function save() {
   busy.value = true
   try {
     const label = draft.label.trim()
-    if (!label || Array.from(label).length > 60) throw new Error('名称须为 1 至 60 个字符')
+    if (!label) throw new Error('请填写名称')
+    if (Array.from(label).length > 60 || /\p{Cc}/u.test(label)) throw new Error('名称最多 60 个字符，且不能包含控制字符')
     const portText = draft.port.trim()
+    if (draft.kind === 'addresses' && !draft.host.trim()) throw new Error('请填写目的地址')
+    if (draft.kind === 'ports' && !portText) throw new Error('请填写服务端口')
     const port = /^\d+$/.test(portText) ? Number(portText) : undefined
     const value = draft.kind === 'addresses' ? targetHost(draft.host).toLowerCase() : port
     if (typeof value !== 'string' && !validPort(value)) throw new Error('端口须为 1 至 65535 的整数')

@@ -15,6 +15,8 @@ function emptyStatus(): Status {
   }
 }
 
+type AccountProfile = Account & { server_version?: string }
+
 type EffectivePermissions = { grants: string[] }
 
 const statusPages = ['overview', 'mappings', 'diagnostics', 'ports']
@@ -28,7 +30,7 @@ function permitsPage(grants: ReadonlySet<string>, pages: string[]) {
 export const useConsole = defineStore('console', {
   state: () => ({
     phase: 'loading' as 'loading' | 'login' | 'change' | 'ready' | 'error',
-    account: null as Account | null,
+    account: null as AccountProfile | null,
     projects: [] as Project[],
     project: undefined as string | undefined,
     accounts: [] as Account[],
@@ -77,7 +79,7 @@ export const useConsole = defineStore('console', {
     async refresh() {
       let scope = projectRequest().signal
       try {
-        const account = await api<Account>('/me')
+        const account = await api<AccountProfile>('/me')
         scope.throwIfAborted()
         if (account.must_change) {
           this.clear()

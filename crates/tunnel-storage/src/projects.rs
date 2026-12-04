@@ -12,6 +12,36 @@ use uuid::Uuid;
 mod grants;
 pub use grants::{ProjectMember, ServiceAccount};
 
+/// 保存项目及其授权时，调用方可以直接解释这些业务约束。
+#[derive(Clone, Copy, Debug)]
+pub enum ProjectError {
+    ProjectLimit,
+    MemberLimit,
+    ServiceLimit,
+    MemberMissing,
+    OwnerImmutable,
+}
+
+impl ProjectError {
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::ProjectLimit => "已达到个人可创建的项目数量上限",
+            Self::MemberLimit => "项目成员已达上限，请先移除不再使用的成员",
+            Self::ServiceLimit => "可用服务账号已达上限，请先撤销不再使用的凭据",
+            Self::MemberMissing => "找不到成员账号，请确认账号已创建且名称正确",
+            Self::OwnerImmutable => "项目所有者的角色不能修改或移除",
+        }
+    }
+}
+
+impl std::fmt::Display for ProjectError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl std::error::Error for ProjectError {}
+
 pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
     id VARCHAR(36) PRIMARY KEY, owner VARCHAR(40) NOT NULL UNIQUE,
@@ -114,7 +144,7 @@ impl Database {
             .bind(username)
             .fetch_one(&mut *connection)
             .await?;
-            ensure!(count < MAX_PROJECTS, "个人创建的项目数已达上限");
+            ensure!(count < MAX_PROJECTS, ProjectError::ProjectLimit);
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO accounts(username,role,password,must_change) VALUES(?,'project','-',0)",
             )))

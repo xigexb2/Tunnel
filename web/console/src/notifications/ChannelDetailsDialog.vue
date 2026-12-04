@@ -43,7 +43,7 @@ async function load() {
   try {
     details.value = await channelDetails(props.channel.id, controller.signal)
   } catch (reason) {
-    if (!controller.signal.aborted) error.value = reason instanceof Error ? reason.message : '无法查询渠道详情'
+    if (!controller.signal.aborted) error.value = reason instanceof ApiError ? reason.message : '无法查询渠道详情'
   } finally {
     loading.value = false
   }
@@ -65,7 +65,7 @@ async function remove() {
       await load()
       if (!controller.signal.aborted && details.value) message.warning(reason.message)
     } else {
-      deleteError.value = reason instanceof Error ? reason.message : '无法删除渠道'
+      deleteError.value = reason instanceof ApiError ? reason.message : '无法删除渠道'
     }
   } finally {
     deleting.value = false

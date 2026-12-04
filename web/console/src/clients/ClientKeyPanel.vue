@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onUnmounted, ref } from 'vue'
-import { api, type Client, type ClientKey } from '../api'
+import { api, ApiError, type Client, type ClientKey } from '../api'
 
 const props = defineProps<{ client: Pick<Client, 'id' | 'label'> }>()
 const request = new AbortController()
@@ -19,7 +19,7 @@ async function revealKey() {
     if (!request.signal.aborted) clientKey.value = result.client_key
   } catch (reason) {
     if (!request.signal.aborted) {
-      error.value = reason instanceof Error ? reason.message : '读取客户端密钥失败'
+      error.value = reason instanceof ApiError ? reason.message : '读取客户端密钥失败'
     }
   } finally {
     loading.value = false

@@ -23,10 +23,9 @@ function restoreMark(event: Event) {
 <template>
   <span class="brand-lockup">
     <img class="brand-logo" :src="imageSource" :alt="markOnly ? brand.site_name : ''"
-      :title="markOnly ? `${brand.site_name} v${brand.version}` : undefined" width="120" height="120" @error="restoreMark">
+      :title="markOnly ? brand.site_name : undefined" width="120" height="120" @error="restoreMark">
     <span v-if="!markOnly" class="brand-label">
       <span class="brand-name" :title="brand.site_name">{{ brand.site_name }}</span>
-      <span class="brand-version">v{{ brand.version }}</span>
     </span>
   </span>
 </template>
@@ -58,12 +57,5 @@ function restoreMark(event: Event) {
   line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.brand-version {
-  color: var(--console-muted);
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
 }
 </style>

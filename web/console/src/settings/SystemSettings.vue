@@ -6,7 +6,7 @@ import type { ConsoleAppearance } from '../appearance/types'
 import { useConsoleAppearance } from '../brand/useConsoleAppearance'
 import { defaultBrand } from '../brand/useConsoleBrand'
 
-const props = defineProps<{ appearance?: ConsoleAppearance; loading: boolean }>()
+const props = defineProps<{ appearance?: ConsoleAppearance; loading: boolean; serverVersion?: string }>()
 const emit = defineEmits<{ updated: [value: ConsoleAppearance]; reload: [] }>()
 const { mode } = useConsoleAppearance()
 const tab = ref('general')
@@ -38,7 +38,7 @@ const info = computed(() => props.appearance ?? defaultBrand)
       <section class="settings-card" aria-label="系统信息">
         <dl class="system-info">
           <div><dt>站点名称</dt><dd>{{ info.site_name }}</dd></div>
-          <div><dt>运行版本</dt><dd class="system-version">v{{ info.version }}</dd></div>
+          <div v-if="serverVersion"><dt>运行版本</dt><dd class="system-version">v{{ serverVersion }}</dd></div>
         </dl>
       </section>
     </TabPane>

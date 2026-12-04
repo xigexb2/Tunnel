@@ -62,6 +62,14 @@ function close() {
 function requestConfirmation(action: Confirmation) {
   if (!canChange.value || confirmation.value) return
   if (action.settings ? !changed.value : action.enabled === (editing.value?.enabled !== false)) return
+  if (action.settings && form.replacement) {
+    const bytes = new TextEncoder().encode(form.replacement).length
+    if (bytes < 12 || bytes > 256) {
+      error.value = '新临时密码须为 12 至 256 个 UTF-8 字节，并符合登录安全策略。'
+      return
+    }
+  }
+  error.value = ''
   confirmationError.value = ''
   confirmation.value = action
 }
@@ -146,7 +154,7 @@ async function save(password: string) {
     <a-form :model="form" layout="vertical" @finish="requestConfirmation({ settings: true })">
       <Tabs>
         <TabPane key="access" tab="角色与接入">
-          <a-form-item label="角色" html-for="account-editor-role">
+          <a-form-item label="角色" html-for="account-editor-role" required>
             <a-select id="account-editor-role" v-model:value="form.role" :options="delegatedRoleOptions" :disabled="!canChange" />
           </a-form-item>
           <a-form-item label="允许登录" html-for="account-login-switch">
@@ -156,7 +164,7 @@ async function save(password: string) {
           </a-form-item>
         </TabPane>
         <TabPane key="password" tab="重置密码">
-          <a-form-item label="新临时密码" html-for="account-editor-replacement" extra="账号下次登录须修改临时密码。">
+          <a-form-item label="新临时密码" html-for="account-editor-replacement" extra="留空保留当前密码。设置后，账号下次登录须修改临时密码。">
             <a-input-password id="account-editor-replacement" v-model:value="form.replacement" autocomplete="new-password" :disabled="!canChange" />
           </a-form-item>
         </TabPane>

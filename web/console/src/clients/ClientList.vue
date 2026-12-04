@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { api, type Client } from '../api'
+import { api, ApiError, type Client } from '../api'
 import { useCompactContent } from '../layout/useCompactContent'
 import ListPagination from '../lists/ListPagination.vue'
 import { useConsole } from '../store'
@@ -76,7 +76,7 @@ watch([keyword, status, page, pageSize, revision, clientRevision, () => state.pr
         error.value = ''
       }
     } catch (reason) {
-      if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '加载客户端列表失败'
+      if (!request.signal.aborted) error.value = reason instanceof ApiError ? reason.message : '加载客户端列表失败'
     } finally {
       if (!request.signal.aborted) loading.value = false
     }

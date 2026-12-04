@@ -1,4 +1,4 @@
-import { api, projectRequest, readApiError } from '../api'
+import { api, ApiError, projectRequest, readApiError } from '../api'
 
 export type Period = 'minute' | 'hour' | 'day' | 'month'
 export type ReportQuery = {
@@ -117,7 +117,10 @@ export async function exportReport(query: ReportQuery, signal: AbortSignal) {
       await waitForExport(request)
       receipt = await api<ExportReceipt>(task, 'GET', undefined, request)
     }
-    if (receipt.status === 'failed') throw new Error(receipt.error ?? '导出失败，请重试')
+    if (receipt.status === 'failed') {
+      if (receipt.error === 'CSV 超过 16 MiB，请缩小筛选范围') throw new ApiError(413, receipt.error)
+      throw new ApiError(503, '暂时无法导出流量报表，请重试')
+    }
     const response = await fetch('/api/v1' + task + '/download', {
       headers: project.headers,
       signal: request,

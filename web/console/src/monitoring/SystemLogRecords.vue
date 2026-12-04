@@ -98,14 +98,27 @@ function resolveFilter(selected: ReturnType<typeof initialFilters>): SystemLogFi
   const custom = selected.range === 0
   const from = custom ? (selected.from ? Math.floor(Date.parse(selected.from) / 1000) : undefined) : now - selected.range
   const to = custom && selected.to ? Math.floor(Date.parse(selected.to) / 1000) : now
-  if (custom && (from === undefined && !selected.to || !Number.isFinite(to)
-    || from !== undefined && (!Number.isFinite(from) || from > to))) {
-    error.value = '请选择有效的时间范围。'
-    return
+  if (custom) {
+    if (from === undefined && !selected.to) error.value = '请至少选择开始时间或结束时间。'
+    else if (!Number.isFinite(to) || to < 0) error.value = '请重新选择有效的结束时间。'
+    else if (from !== undefined && (!Number.isFinite(from) || from < 0)) error.value = '请重新选择有效的开始时间。'
+    else if (from !== undefined && from > to) error.value = '开始时间须早于或等于结束时间。'
+    else error.value = ''
+    if (error.value) return
   }
   const component = selected.component.trim()
   const componentCode = [...components].find(([, label]) => label === component)?.[0] ?? component
-  return { from, to, level: selected.level, component: componentCode || undefined, keyword: selected.keyword.trim() || undefined }
+  const keyword = selected.keyword.trim()
+  const bytes = new TextEncoder()
+  if (bytes.encode(componentCode).length > 64) {
+    error.value = '组件筛选最多 64 字节，请缩短组件名称。'
+    return
+  }
+  if (bytes.encode(keyword).length > 160) {
+    error.value = '搜索关键词最多 160 字节，请缩短关键词。'
+    return
+  }
+  return { from, to, level: selected.level, component: componentCode || undefined, keyword: keyword || undefined }
 }
 
 function search() {
@@ -211,6 +224,7 @@ onUnmounted(() => {
         <label>组件 <a-input v-model:value="draft.component" :maxlength="64" allow-clear placeholder="输入组件名称或标识" /></label>
         <label>关键词 <a-input v-model:value="draft.keyword" :maxlength="160" allow-clear placeholder="搜索组件、级别或日志内容" /></label>
       </div>
+      <p v-if="draft.range === 0" class="monitor-records__text">至少选择一个时间，结束时间留空时使用当前时间。</p>
       <div class="monitor-records__actions">
         <a-button type="primary" html-type="submit" :disabled="saving || clearing" :loading="busy">搜索</a-button>
         <a-button :disabled="saving || clearing" :loading="busy" @click="refresh">刷新</a-button>

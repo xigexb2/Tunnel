@@ -48,10 +48,10 @@ function edit() {
   editing.value = true
 }
 
-function limit(value: string) {
+function limit(value: string, direction: string) {
   if (!value) return null
   if (!/^\d{1,19}$/.test(value) || BigInt(value) > 9223372036854775807n) {
-    throw new Error('请输入 0 至 9,223,372,036,854,775,807 之间的整数字节数。')
+    throw new Error(`${direction}累计上限须为 0 至 9,223,372,036,854,775,807 之间的整数。`)
   }
   return BigInt(value).toString()
 }
@@ -62,8 +62,8 @@ async function save() {
   saving.value = true
   try {
     quota.value = await api<Quota>(endpoint, 'PUT', {
-      ingress: limit(draft.ingress.trim()),
-      egress: limit(draft.egress.trim()),
+      ingress: limit(draft.ingress.trim(), '入向'),
+      egress: limit(draft.egress.trim(), '出向'),
       revision: quota.value.revision,
     }, controller.signal)
     editing.value = false

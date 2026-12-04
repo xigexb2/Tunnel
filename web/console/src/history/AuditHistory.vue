@@ -6,6 +6,7 @@ import ListCursorPagination from '../lists/ListCursorPagination.vue'
 import { listPageSizes, matchesKeyword } from '../lists/useListPage'
 import HistoryRecords from './HistoryRecords.vue'
 import HistoryTimestamp from './HistoryTimestamp.vue'
+import { ApiError } from '../api'
 import { auditPage, type AuditCategory, type AuditCursor, type AuditPage, type AuditRow } from './api'
 
 const categories = [
@@ -123,7 +124,7 @@ async function load(category: AuditCategory, target: number, cursor: AuditCursor
   } catch (reason) {
     if (!lifecycle.signal.aborted) {
       selected.value = displayed.value
-      error.value = reason instanceof Error ? reason.message : '审计记录查询失败'
+      error.value = reason instanceof ApiError ? reason.message : '审计记录查询失败'
     }
   } finally {
     busy.value = false

@@ -1,4 +1,4 @@
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError, api, type Client, type Mapping, type MappingConfigVersion } from './api'
 import { canMaintainPlatform, type DelegatedPlatformRole } from './accounts/platform-roles'
@@ -7,7 +7,8 @@ import { useLoginCaptcha } from './accounts/useLoginCaptcha'
 import { createClient, defaultAccess } from './clients/mqtt/access'
 import { followConsoleEvents } from './console-events'
 import type { ConfigurationFilters } from './history/configuration/api'
-import { defaultAdapter, splitTarget, targetAuthority, targetSettings, type MappingDraftInput, type TargetAddress, type TargetProtocol } from './operations/mapping-editor/mapping-target'
+import { defaultAdapter, splitTarget, type MappingDraftInput, type TargetAddress, type TargetProtocol } from './operations/mapping-editor/mapping-target'
+import { FormInputError, mappingSubmission } from './operations/mapping-editor/mapping-submission'
 import { mappingIngress, useVisitorMapping, visitorEntry } from './operations/mapping-editor/visitor-source'
 import { useConsole } from './store'
 import { useConsoleNavigation } from './useConsoleNavigation'
@@ -147,7 +148,10 @@ export function useConsoleWorkspace() {
   }
 
   function report(reason: unknown) {
-    error.value = reason instanceof Error ? reason.message : '操作失败，请重试'
+    error.value = reason instanceof Error ? reason.message : '操作暂未完成，请稍后重试'
+    if (reason instanceof FormInputError) {
+      void nextTick(() => document.getElementById(reason.inputId)?.focus())
+    }
   }
 
   function showConfigurationHistory(filters: ConfigurationFilters) {
@@ -229,35 +233,13 @@ export function useConsoleWorkspace() {
     if (!canSubmitDialog.value) return
     return perform(async () => {
       if (dialog.value === 'mapping') {
-        if (!mapping.label.trim() || !mapping.path.trim() || !mapping.provider) {
-          throw new Error('请填写名称、映射标识并选择目标客户端')
-        }
-        const payload: MappingDraftInput = {
-          label: mapping.label.trim(), path: mapping.path.trim(), kind: mapping.kind,
-          provider: mapping.provider, target: targetAuthority(mappingTargetAddress), enabled: mapping.enabled,
-          relay_protocol: mapping.relay_protocol ?? undefined,
-          relay_compression: mapping.relay_compression ?? undefined,
-        }
-        if (ingress.value === 'native') {
-          if (mapping.port == null || !Number.isInteger(mapping.port)) {
-            throw new Error('请输入有效的监听端口')
-          }
-          const port = mapping.port
-          if (native.value && !native.value.ports.some(([first, last]) => first <= port && port <= last)) {
-            throw new Error('端口不在服务端允许范围内')
-          }
-          payload.port = port
-          if (payload.kind === mappingTargetProtocol.value && mapping.proxy_protocol === 'v2') {
-            payload.proxy_protocol = 'v2'
-          }
-          if (payload.kind === 'udp' && mappingTargetProtocol.value === 'udp' && udpMode.value === 'request') {
-            if (!Number.isInteger(udpPolicy.responses) || !Number.isInteger(udpPolicy.timeout_ms)) {
-              throw new Error('请填写响应次数和超时')
-            }
-            payload.udp_policy = { ...udpPolicy }
-          }
-        }
-        Object.assign(payload, targetSettings(ingressProtocol.value, mappingTargetProtocol.value, mappingTargetIdleMs.value, mappingTargetAdapter.value))
+        const nativeEntry = ingress.value === 'native'
+        const payload = mappingSubmission(mapping, mappingTargetAddress, {
+          native: nativeEntry, allowedPorts: native.value?.ports, ingress: ingressProtocol.value,
+          protocol: mappingTargetProtocol.value, idleMs: mappingTargetIdleMs.value, adapter: mappingTargetAdapter.value,
+          udpPolicy: nativeEntry && mapping.kind === 'udp' && mappingTargetProtocol.value === 'udp' && udpMode.value === 'request'
+            ? udpPolicy : undefined,
+        })
         if (editingMapping.value && payload.enabled && editingRevision.value !== undefined) {
           const saved = await api<MappingConfigVersion>('/mapping-changes', 'POST', {
             expected_revision: editingRevision.value, mapping: payload,
@@ -290,9 +272,16 @@ export function useConsoleWorkspace() {
         if (state.can('clients.key')) createdClient.value = client
         message.success('已添加客户端')
       } else if (dialog.value === 'account') {
-        await credentialApi('/accounts', 'POST', newAccount)
+        const username = newAccount.username.trim()
+        if (!/^[a-z0-9_-]{3,40}$/.test(username)) {
+          throw new FormInputError('账号须为 3 至 40 位小写英文字母、数字、短横线或下划线', 'new-account-name')
+        }
+        if (!newAccount.password) throw new FormInputError('请填写临时密码', 'new-account-password')
+        await credentialApi('/accounts', 'POST', { ...newAccount, username })
         message.success('账号已创建')
       } else if (dialog.value === 'password' || state.phase === 'change') {
+        if (!change.current) throw new FormInputError('请填写当前密码', 'change-current-password')
+        if (!change.password) throw new FormInputError('请填写新密码', 'change-new-password')
         await credentialApi('/password', 'POST', change)
         state.clear()
         message.success('密码已更改，请重新登录')
@@ -323,7 +312,7 @@ export function useConsoleWorkspace() {
     Object.assign(mapping, {
       path: draft?.path ?? '', label: draft?.label ?? '', kind: draft?.kind ?? (mode === 'visitor' ? 'stcp' : 'tcp'),
       provider: draft?.provider ?? '', port: draft?.port,
-      proxy_protocol: draft ? draft.proxy_protocol ?? null : mode === 'native' ? 'v2' : null,
+      proxy_protocol: draft?.proxy_protocol ?? null,
       relay_protocol: draft?.relay_protocol ?? undefined,
       relay_compression: draft?.relay_compression ?? undefined,
       target: draft?.target ?? '', enabled: draft?.enabled ?? true,

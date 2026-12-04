@@ -6,6 +6,7 @@ import type { Client } from '../../api'
 import MappingTargetAddress from '../../operations/mapping-editor/MappingTargetAddress.vue'
 import { splitTarget, targetAuthority, type TargetAddress } from '../../operations/mapping-editor/mapping-target'
 import { saveRoutePath, type RouteIngress, type RoutePath, type RouteTarget } from './route-ingress-api'
+import { validRoutePath } from './route-form'
 
 const props = defineProps<{ route: RouteIngress; path?: RoutePath; clients: Client[] }>()
 const emit = defineEmits<{ changed: []; close: [] }>()
@@ -42,11 +43,14 @@ async function save() {
   try {
     const label = draft.label.trim()
     const path = draft.path.trim()
-    if (!label || !path.startsWith('/') || path.startsWith('//') || /[?#\\\s]/.test(path)) {
-      throw new Error('请填写路径名称，并输入以 / 开头的精确 URL 路径')
-    }
+    if (!label) throw new Error('请输入路径名称')
+    if (new TextEncoder().encode(label).length > 120) throw new Error('请将路径名称缩短至 120 字节以内')
+    if (!path) throw new Error('请输入 URL 路径，例如 / 或 /sensor/data')
+    if (!validRoutePath(path)) throw new Error('请输入以 / 开头、不超过 128 字节的 URL 路径，例如 /sensor/data')
     const targets = draft.targets.map((row, index) => {
       if (!row.provider) throw new Error('请选择第 ' + (index + 1) + ' 个目标客户端')
+      if (!row.host.trim()) throw new Error('请输入第 ' + (index + 1) + ' 个目标的目的地址')
+      if (row.port == null) throw new Error('请为第 ' + (index + 1) + ' 个目标输入有效的目的端口')
       try {
         return { target: targetAuthority(row), provider: row.provider, protocol: row.protocol }
       } catch (reason) {
@@ -77,7 +81,7 @@ async function save() {
           <a-input id="route-path-label" v-model:value="draft.label" :maxlength="60" :disabled="busy" />
         </a-form-item>
         <a-form-item label="URL 路径" html-for="route-path-url" required>
-          <a-input id="route-path-url" v-model:value="draft.path" :maxlength="512" placeholder="/sensor/data" :disabled="busy" />
+          <a-input id="route-path-url" v-model:value="draft.path" :maxlength="128" placeholder="例如 /sensor/data" :disabled="busy" />
         </a-form-item>
       </div>
       <section class="route-targets">

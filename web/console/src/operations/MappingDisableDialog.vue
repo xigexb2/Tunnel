@@ -10,7 +10,7 @@ const scope = new AbortController()
 const busy = ref(false)
 const error = ref('')
 const mode = ref<MappingDisableMode>('force')
-const seconds = ref(30)
+const seconds = ref<number | null>(30)
 const canDrain = computed(() => props.mapping.enabled && (props.mapping.kind === 'tcp' || props.mapping.kind === 'stcp'))
 
 onBeforeUnmount(() => scope.abort())
@@ -18,9 +18,9 @@ onBeforeUnmount(() => scope.abort())
 async function submit() {
   if (busy.value) return
   const selected = canDrain.value ? mode.value : 'force'
-  const limit = selected === 'drain' ? seconds.value : undefined
-  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 300)) {
-    error.value = '排空时间须为 1 至 300 秒的整数。'
+  const limit = selected === 'drain' ? seconds.value ?? undefined : undefined
+  if (selected === 'drain' && (limit === undefined || !Number.isInteger(limit) || limit < 1 || limit > 300)) {
+    error.value = limit === undefined ? '请填写最长排空时间。' : '排空时间须为 1 至 300 秒的整数。'
     return
   }
   busy.value = true
@@ -54,7 +54,7 @@ async function submit() {
           <Radio value="drain">等待连接排空</Radio>
         </Radio.Group>
       </a-form-item>
-      <a-form-item v-if="mode === 'drain'" label="最长排空时间（秒）" html-for="mapping-drain-seconds"
+      <a-form-item v-if="mode === 'drain'" label="最长排空时间（秒）" html-for="mapping-drain-seconds" required
         extra="存量连接可先自行关闭，达到截止时间后系统断开剩余连接。">
         <a-input-number id="mapping-drain-seconds" v-model:value="seconds" :precision="0" :min="1" :max="300" :disabled="busy" />
       </a-form-item>

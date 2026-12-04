@@ -58,8 +58,12 @@ async function save() {
     error.value = `${invalid.label}须为 ${invalid.min.toLocaleString('zh-CN')} 至 ${invalid.max.toLocaleString('zh-CN')} 的整数。`
     return
   }
-  if (policy.captcha_after_failures >= policy.lock_after_failures || policy.password_min_bytes > policy.password_max_bytes) {
-    error.value = '图形验证码阈值须小于封禁阈值，密码最小长度须小于或等于最大长度。'
+  if (policy.captcha_after_failures >= policy.lock_after_failures) {
+    error.value = '要求验证码的失败次数须小于自动封禁的失败次数。'
+    return
+  }
+  if (policy.password_min_bytes > policy.password_max_bytes) {
+    error.value = '密码最小长度不能超过最大长度。'
     return
   }
   busy.value = true
@@ -125,14 +129,14 @@ onUnmounted(() => request.abort())
       <Tabs>
         <TabPane key="failures" tab="连续失败处理">
           <div class="policy-fields">
-            <a-form-item v-for="field in failureFields" :key="field.key" :label="field.label" :html-for="field.key">
+            <a-form-item v-for="field in failureFields" :key="field.key" :label="field.label" :html-for="field.key" required>
               <a-input-number :id="field.key" v-model:value="draft[field.key]" :min="field.min" :max="field.max" :precision="0" :disabled="busy" />
             </a-form-item>
           </div>
         </TabPane>
         <TabPane key="password" tab="密码强度">
           <div class="policy-fields">
-            <a-form-item v-for="field in passwordFields" :key="field.key" :label="field.label" :html-for="field.key">
+            <a-form-item v-for="field in passwordFields" :key="field.key" :label="field.label" :html-for="field.key" required>
               <a-input-number :id="field.key" v-model:value="draft[field.key]" :min="field.min" :max="field.max" :precision="0" :disabled="busy" />
             </a-form-item>
           </div>

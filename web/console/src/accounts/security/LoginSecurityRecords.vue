@@ -94,6 +94,7 @@ async function mutate(operation: () => Promise<unknown>, feedback: string) {
   dialogError.value = ''
   try {
     await operation()
+    request.signal.throwIfAborted()
     deletion.value = undefined
     editor.value = undefined
     selected.value = undefined
@@ -106,6 +107,19 @@ async function mutate(operation: () => Promise<unknown>, feedback: string) {
   }
 }
 
+function isIpAddress(value: string) {
+  if (value.includes(':')) {
+    if (!/^[0-9a-f:.]+$/i.test(value)) return false
+    try {
+      return Boolean(new URL(`http://[${value}]`).hostname)
+    } catch {
+      return false
+    }
+  }
+  const octets = value.split('.')
+  return octets.length === 4 && octets.every(octet => /^(?:0|[1-9][0-9]{0,2})$/.test(octet) && Number(octet) <= 255)
+}
+
 function applyBan() {
   if (!editor.value) return
   const ip = form.ip.trim()
@@ -113,9 +127,17 @@ function applyBan() {
     dialogError.value = '请输入 IPv4 或 IPv6 地址。'
     return
   }
+  if (!isIpAddress(ip)) {
+    dialogError.value = '请输入完整的 IPv4 或 IPv6 地址，不能带端口、网段或域名。'
+    return
+  }
+  if (form.mode === 'date' && !form.until) {
+    dialogError.value = '请选择封禁到期时间。'
+    return
+  }
   const duration = form.mode === 'date' ? Math.ceil((new Date(form.until).getTime() - Date.now()) / 1000) : Number(form.duration) * form.unit
   if (!Number.isSafeInteger(duration) || duration < 60 || duration > 31_536_000) {
-    dialogError.value = '封禁时长须为 1 分钟至 365 天。'
+    dialogError.value = form.mode === 'date' ? '到期时间须在当前时间之后 1 分钟至 365 天内。' : '封禁时长须为 1 分钟至 365 天。'
     return
   }
   void mutate(() => saveLoginBan(ip, duration, request.signal), editor.value === 'edit' ? '封禁时间已更新' : 'IP 已封禁')
@@ -204,14 +226,14 @@ onUnmounted(() => {
       <a-form-item label="IP 地址" html-for="login-ban-ip" required>
         <a-input id="login-ban-ip" v-model:value="form.ip" :maxlength="45" :disabled="mutating || editor === 'edit'" />
       </a-form-item>
-      <a-form-item label="时间设置" html-for="login-ban-mode">
+      <a-form-item label="时间设置" html-for="login-ban-mode" required>
         <a-select id="login-ban-mode" v-model:value="form.mode" :disabled="mutating"
           :options="[{ value: 'duration', label: '从现在起指定时长' }, { value: 'date', label: '指定到期时间' }]" />
       </a-form-item>
       <a-form-item v-if="form.mode === 'duration'" label="封禁时长" html-for="login-ban-duration" required>
         <div class="duration-controls">
           <a-input-number id="login-ban-duration" v-model:value="form.duration" :disabled="mutating" :min="1" :precision="0" />
-          <a-select v-model:value="form.unit" aria-label="时长单位" :options="units" :disabled="mutating" />
+          <a-select v-model:value="form.unit" aria-label="时长单位" aria-required="true" :options="units" :disabled="mutating" />
         </div>
       </a-form-item>
       <a-form-item v-else label="到期时间（本地时区）" html-for="login-ban-until" required>

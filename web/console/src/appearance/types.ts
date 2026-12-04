@@ -1,6 +1,5 @@
 export type ConsoleAppearance = {
   site_name: string
-  version: string
   revision: string
   logo: string | null
   logo_dark: string | null

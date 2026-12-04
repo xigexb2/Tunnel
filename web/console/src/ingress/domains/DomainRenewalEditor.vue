@@ -15,7 +15,8 @@ const draft = reactive<RenewalPolicyInput>({
 const credentials = ref<DnsCredentials>({})
 const error = ref('')
 const fields = computed(() => dnsProviders[draft.provider].fields)
-const credentialRequired = computed(() => draft.provider !== props.policy?.provider)
+const replacingCredentials = computed(() => Object.values(credentials.value).some(Boolean))
+const credentialRequired = computed(() => draft.provider !== props.policy?.provider || replacingCredentials.value)
 
 watch(() => draft.provider, () => {
   credentials.value = {}
@@ -25,18 +26,26 @@ watch(() => draft.provider, () => {
 function save() {
   if (props.busy) return
   const email = draft.email.trim()
-  const completed = fields.value.map(({ name }) => credentials.value[name] ?? '')
-  const replacing = credentialRequired.value || completed.some(Boolean)
+  const replacing = credentialRequired.value
   error.value = ''
+  if (!email) {
+    error.value = '请输入 ACME 联系邮箱'
+    return
+  }
   if (!/^[!-~]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email) || email.split('@').length !== 2) {
     error.value = '请输入有效的 ACME 联系邮箱'
     return
   }
-  if (replacing && !completed.every(value => /^[!-~]{1,256}$/.test(value))) {
-    error.value = '请填写此服务商要求的全部凭据，凭据不能包含空格'
-    return
+  if (replacing) {
+    for (const field of fields.value) {
+      const value = credentials.value[field.name]
+      if (!value || !/^[!-~]{1,256}$/.test(value)) {
+        error.value = !value ? `请输入 ${field.label}` : `请检查 ${field.label}，使用 1 至 256 个不含空格的可见字符`
+        return
+      }
+    }
   }
-  const replacement = replacing ? Object.fromEntries(fields.value.map(({ name }, index) => [name, completed[index]])) : undefined
+  const replacement = replacing ? Object.fromEntries(fields.value.map(({ name }) => [name, credentials.value[name]])) : undefined
   emit('save', { ...draft, email, enabled: props.available && draft.enabled, credentials: replacement })
 }
 </script>
@@ -50,12 +59,12 @@ function save() {
       </a-form-item>
       <a-form-item label="ACME 联系邮箱" html-for="certificate-renewal-email" required>
         <a-input id="certificate-renewal-email" v-model:value="draft.email" inputmode="email" autocomplete="email"
-          :maxlength="254" :disabled="busy" />
+          :maxlength="254" placeholder="例如 ops@example.net" :disabled="busy" />
       </a-form-item>
     </div>
     <fieldset class="renewal-credentials">
       <legend>DNS 凭据</legend>
-      <p v-if="!credentialRequired">留空保留已保存的凭据。替换时请填写全部凭据。</p>
+      <p v-if="draft.provider === policy?.provider">全部留空时保留已保存的凭据。替换时请填写全部凭据。</p>
       <div class="renewal-fields">
         <a-form-item v-for="field in fields" :key="field.name" :label="field.label" :html-for="'certificate-renewal-' + field.name"
           :required="credentialRequired">

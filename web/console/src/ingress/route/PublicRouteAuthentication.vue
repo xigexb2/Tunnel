@@ -14,10 +14,10 @@ const password = defineModel<string>('password', { required: true })
     </template>
   </a-form-item>
   <div class="public-authentication">
-    <a-form-item label="Basic 认证用户名" html-for="public-user">
+    <a-form-item label="Basic 认证用户名" html-for="public-user" :required="Boolean(password)">
       <a-input id="public-user" v-model:value="username" placeholder="留空关闭 Basic 认证" />
     </a-form-item>
-    <a-form-item label="Basic 认证密码" html-for="public-password">
+    <a-form-item label="Basic 认证密码" html-for="public-password" :required="Boolean(username.trim()) && !requiresPassword">
       <a-input-password id="public-password" v-model:value="password" autocomplete="new-password"
         :placeholder="requiresPassword ? '留空保留原密码' : '12–256 字节'" />
     </a-form-item>

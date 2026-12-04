@@ -27,6 +27,7 @@ pub(crate) mod quota;
 pub(crate) mod relay;
 mod reservations;
 mod rollback;
+mod validation;
 
 pub(super) use activation::toggle;
 pub use creation::VisitorGateway;
@@ -57,7 +58,7 @@ pub(super) async fn update_mapping(
     if row.path != format!("/{path}") {
         return Err(ApiError(StatusCode::BAD_REQUEST, "映射标识不可修改"));
     }
-    store::validate_mapping(&row).map_err(failure)?;
+    validation::validate(&row)?;
     let expected = input
         .expected_revision
         .as_deref()

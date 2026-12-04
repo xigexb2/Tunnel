@@ -161,7 +161,7 @@ onUnmounted(() => lifetime.abort())
         </template>
       </a-alert>
       <div class="site-name-field">
-        <label for="appearance-site-name">网站名称</label>
+        <label for="appearance-site-name">网站名称（必填）</label>
         <a-input id="appearance-site-name" v-model:value="siteName" :maxlength="120" autocomplete="off" required
           :disabled="Boolean(busy)" :status="nameInvalid ? 'error' : undefined"
           :aria-invalid="nameInvalid" aria-describedby="appearance-name-hint" @change="feedback = ''" />
@@ -186,7 +186,7 @@ onUnmounted(() => lifetime.abort())
       </div>
       <p v-if="feedback" class="appearance-feedback" role="status">{{ feedback }}</p>
     </form>
-    <AppearancePreview :site-name="trimmedName || defaultSiteName" :version="'v' + baseline.version"
+    <AppearancePreview :site-name="trimmedName || defaultSiteName"
       :logos="logos" :favicons="favicons" />
     <a-modal :open="restoreOpen" title="恢复默认外观？" :mask-closable="false" ok-text="恢复默认" cancel-text="取消"
       centered @ok="restoreDefaults" @cancel="restoreOpen = false">

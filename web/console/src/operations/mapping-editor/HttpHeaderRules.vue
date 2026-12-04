@@ -42,17 +42,20 @@ function add() {
       选择原始请求头时填写要引用的名称。对应请求头缺失时，保留该字段原有的值。
     </p>
     <div v-for="(rule, index) in rules" :key="index" class="header-rule">
-      <label :for="id + '-name-' + index">名称</label>
-      <a-input :id="id + '-name-' + index" :value="rule.name" :maxlength="64" :disabled="disabled"
+      <label class="required-header" :for="id + '-name-' + index">名称</label>
+      <a-input :id="id + '-name-' + index" :value="rule.name" :maxlength="64" :disabled="disabled" aria-required="true"
         placeholder="例如 X-Request-ID" @update:value="replace(index, { name: $event })" />
-      <label :for="id + '-source-' + index">值来源</label>
-      <a-select :id="id + '-source-' + index" :value="rule.source" :options="options" :disabled="disabled"
+      <label class="required-header" :for="id + '-source-' + index">值来源</label>
+      <a-select :id="id + '-source-' + index" :value="rule.source" :options="options" :disabled="disabled" aria-required="true"
         @update:value="changeSource(index, $event as HttpHeaderRule['source'])" />
       <template v-if="rule.source === 'fixed' || rule.source === 'request_header'">
-        <label :for="id + '-value-' + index">{{ rule.source === 'fixed' ? '值' : '原始请求头名称' }}</label>
+        <label :class="{ 'required-header': rule.source === 'request_header' }" :for="id + '-value-' + index">
+          {{ rule.source === 'fixed' ? '固定值' : '原始请求头名称' }}
+        </label>
         <a-input :id="id + '-value-' + index" :value="rule.value" :disabled="disabled"
+          :aria-required="rule.source === 'request_header'"
           :maxlength="rule.source === 'fixed' ? 1024 : 64"
-          :placeholder="rule.source === 'fixed' ? '输入固定值' : '例如 X-Correlation-ID'"
+          :placeholder="rule.source === 'fixed' ? '留空发送空值' : '例如 X-Correlation-ID'"
           @update:value="replace(index, { value: $event })" />
       </template>
       <a-button size="small" type="link" danger class="header-rule-remove" :disabled="disabled"
@@ -71,6 +74,7 @@ function add() {
 .header-rule { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 12px; align-items: center;
   border-top: 1px solid var(--console-border); margin-top: 10px; padding-top: 10px; }
 .header-rule-remove { grid-column: 2; justify-self: end; }
+.required-header::before { content: '*'; margin-inline-end: 4px; color: var(--ant-color-error, #ff4d4f); }
 @media (max-width: 440px) {
   .header-rule { grid-template-columns: minmax(0, 1fr); }
   .header-rule-remove { grid-column: 1; }

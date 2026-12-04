@@ -56,7 +56,7 @@ async function applyLabel(clear = false) {
   if (!props.canMaintain || !entry || saving.value) return
   const label = draft.label.trim()
   if (!clear && (!label || Array.from(label).length > 60 || /\p{Cc}/u.test(label))) {
-    formError.value = '显示名称须为 1 至 60 个字符，且不能包含控制字符。'
+    formError.value = label ? '显示名称最多 60 个字符，且不能包含控制字符。' : '请填写显示名称。'
     return
   }
   saving.value = true

@@ -38,17 +38,9 @@ fn register_schemas(schemas: &mut Value) {
     let revision = json!({"type":"string","description":"外观配置版本，保存时使用最近读取的版本"});
     let asset_url = nullable("string");
     schemas["ConsoleAppearance"] = object(
-        &[
-            "site_name",
-            "version",
-            "revision",
-            "logo",
-            "logo_dark",
-            "favicon",
-        ],
+        &["site_name", "revision", "logo", "logo_dark", "favicon"],
         json!({
             "site_name":name,"revision":revision,
-            "version":{"type":"string","description":"不带 v 前缀的构建版本"},
             "logo":asset_url,"logo_dark":asset_url,"favicon":asset_url
         }),
     );

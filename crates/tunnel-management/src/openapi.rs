@@ -73,7 +73,11 @@ pub fn openapi_document() -> Value {
         "读取当前管理账号",
         &[],
         None,
-        reference("Account"),
+        json!({
+            "allOf": [reference("Account"), object(&[], json!({
+                "server_version": {"type":"string","description":"完成首次密码更新后返回的服务端运行版本"}
+            }))]
+        }),
     );
     profile["security"] = json!([{"sessionCookie":[]}]);
     let mut logout = operation(
@@ -128,7 +132,7 @@ pub fn openapi_document() -> Value {
     }});
     let mut document = json!({
         "openapi":"3.1.0",
-        "info":{"title":"xigexb-tunnel 管理 API","version":env!("CARGO_PKG_VERSION"),"description":"管理会话、项目授权、业务入口、映射、安全组、流量和任务、告警通知、证书材料轮换及实时推送。数据库预检、备份与迁移由 server CLI 提供。"},
+        "info":{"title":"xigexb-tunnel 管理 API","version":"v1","description":"管理会话、项目授权、业务入口、映射、安全组、流量和任务、告警通知、证书材料轮换及实时推送。数据库预检、备份与迁移由 server CLI 提供。"},
         "servers":[{"url":"/api/v1"}],
         "security":[{"sessionCookie":[]},{"serviceToken":[]}],
         "paths":{

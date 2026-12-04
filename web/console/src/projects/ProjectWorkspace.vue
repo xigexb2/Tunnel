@@ -98,17 +98,28 @@ function close() {
 function create() {
   if (!canCreate.value) return
   return perform(async () => {
-    await api('/projects', 'POST', { name: teamName.value.trim() })
+    await api('/projects', 'POST', { name: validatedName(teamName.value, '项目名称') })
     teamName.value = ''
     emit('changed')
     close()
   })
 }
 
+function validatedName(input: string, field: string) {
+  const name = input.trim()
+  if (!name) throw new Error(`请填写${field}`)
+  if (new TextEncoder().encode(name).length > 240 || /\p{Cc}/u.test(name)) {
+    throw new Error(`${field}最多 240 字节，且不能包含控制字符`)
+  }
+  return name
+}
+
 function saveMember(account: string, role: Access) {
   if (!canManage.value) return
   return perform(async () => {
-    await api(endpoint('members'), 'PUT', { username: account.trim(), role })
+    const member = account.trim()
+    if (!member) throw new Error('请填写要添加的已有账号')
+    await api(endpoint('members'), 'PUT', { username: member, role })
     username.value = ''
     memberRole.value = 'viewer'
     await refresh()
@@ -119,7 +130,8 @@ function createService() {
   if (!canManage.value) return
   const current = project.value?.id
   return perform(async () => {
-    const result = await api<{ token: string }>(endpoint('services'), 'POST', { name: serviceName.value.trim(), role: serviceRole.value })
+    const name = validatedName(serviceName.value, '凭据名称')
+    const result = await api<{ token: string }>(endpoint('services'), 'POST', { name, role: serviceRole.value })
     if (current !== project.value?.id || !canManage.value || !show.value) return
     issued.value = result.token
     serviceName.value = ''
@@ -181,21 +193,21 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
     <template #summary>
       <p v-if="canManage">{{ project?.name }} · {{ roleName.owner }}</p>
       <a-form v-if="canCreate" layout="inline" class="project-form" @finish="create">
-        <a-form-item label="项目名称" html-for="workspace-project-name">
-          <a-input id="workspace-project-name" v-model:value="teamName" :maxlength="80" />
+        <a-form-item label="项目名称" html-for="workspace-project-name" required>
+          <a-input id="workspace-project-name" v-model:value="teamName" :maxlength="240" />
         </a-form-item>
-        <a-button html-type="submit" :disabled="!teamName.trim() || busy">创建项目</a-button>
+        <a-button html-type="submit" :disabled="busy">创建项目</a-button>
       </a-form>
     </template>
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <a-tabs v-if="canManage">
       <a-tab-pane key="members" tab="项目成员">
       <a-form layout="inline" class="project-form" @finish="saveMember(username, memberRole)">
-        <a-form-item label="已有账号" html-for="workspace-member-name">
+        <a-form-item label="已有账号" html-for="workspace-member-name" required>
           <a-input id="workspace-member-name" v-model:value="username" :maxlength="40" />
         </a-form-item>
         <a-form-item><a-select v-model:value="memberRole" aria-label="成员权限" :options="roles" class="role" /></a-form-item>
-        <a-button html-type="submit" :disabled="!username.trim() || busy">保存成员</a-button>
+        <a-button html-type="submit" :disabled="busy">保存成员</a-button>
       </a-form>
       <div class="tools">
         <a-input-search v-model:value="memberSearch" placeholder="搜索账号或角色" aria-label="搜索项目成员" allow-clear />
@@ -219,11 +231,11 @@ watch([canCreate, canManage], ([createAllowed, manageAllowed]) => {
       </a-tab-pane>
       <a-tab-pane key="services" tab="服务账号">
       <a-form layout="inline" class="project-form" @finish="createService">
-        <a-form-item label="凭据名称" html-for="workspace-service-name">
-          <a-input id="workspace-service-name" v-model:value="serviceName" :maxlength="80" />
+        <a-form-item label="凭据名称" html-for="workspace-service-name" required>
+          <a-input id="workspace-service-name" v-model:value="serviceName" :maxlength="240" />
         </a-form-item>
         <a-form-item><a-select v-model:value="serviceRole" aria-label="服务账号权限" :options="roles" class="role" /></a-form-item>
-        <a-button html-type="submit" :disabled="!serviceName.trim() || busy">签发凭据</a-button>
+        <a-button html-type="submit" :disabled="busy">签发凭据</a-button>
       </a-form>
       <a-form-item v-if="issued" label="服务凭据只显示一次" html-for="workspace-token">
         <a-input id="workspace-token" :value="issued" readonly />

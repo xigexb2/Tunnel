@@ -5,6 +5,7 @@ import { listPageSizes } from '../../lists/useListPage'
 import HistoryRecords from '../HistoryRecords.vue'
 import HistoryTimestamp from '../HistoryTimestamp.vue'
 import ConfigurationTimeline from './ConfigurationTimeline.vue'
+import { ApiError } from '../../api'
 import { loadConfigurationHistory, type ConfigurationEvent, type ConfigurationFilters, type ConfigurationPage } from './api'
 import { configurationAction, configurationKeywordCodes, configurationKind, configurationKinds, configurationPhase, configurationPhases, configurationResult } from './labels'
 
@@ -33,7 +34,7 @@ async function load(page = response.value?.page ?? 1, size = pageSize.value) {
     const data = await loadConfigurationHistory(submitted.value, page, size, request.signal)
     if (!request.signal.aborted) response.value = data
   } catch (reason) {
-    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '加载配置记录失败'
+    if (!request.signal.aborted) error.value = reason instanceof ApiError ? reason.message : '加载配置记录失败'
   } finally {
     if (pending === request) loading.value = false
   }

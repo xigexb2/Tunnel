@@ -59,7 +59,7 @@ async fn submit(
     let owner = &account.username;
     let expected = parse_revision(&input.expected_revision)?;
     let mut row = input.mapping;
-    tunnel_storage::validate_mapping(&row).map_err(failure)?;
+    super::validation::validate(&row)?;
     super::prepare_registration_hook(&hooks, &state, owner, &mut row).await?;
     let _guard = state.mapping_gate.write().await;
     recheck_config_write(

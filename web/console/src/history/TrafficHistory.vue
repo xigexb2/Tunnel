@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
-import type { Account, Client } from '../api'
+import { ApiError, type Account, type Client } from '../api'
 import ListCursorPagination from '../lists/ListCursorPagination.vue'
 import { listPageSizes } from '../lists/useListPage'
 import HistoryRecords from './HistoryRecords.vue'
@@ -74,14 +74,8 @@ const tableMinWidth = computed(() => {
   return lastQuery.value?.dimension === 'device' ? base + 180 : base
 })
 const collection = computed(() => report.value?.collection)
-const filtersChanged = computed(() => {
-  if (!lastQuery.value) return false
-  try {
-    return JSON.stringify(query()) !== JSON.stringify(lastQuery.value)
-  } catch {
-    return true
-  }
-})
+const filtersChanged = computed(() => Boolean(lastQuery.value)
+  && JSON.stringify(query()) !== JSON.stringify(lastQuery.value))
 const number = new Intl.NumberFormat('zh-CN')
 const formatCount = (value: string | null) => value === null ? '未收到' : number.format(BigInt(value))
 const formatDuration = (ms: number) => ms < 1000 ? '不足 1 秒' : number.format(Math.floor(ms / 1000)) + ' 秒'
@@ -98,11 +92,11 @@ function reportingLabel(row: ReportRow) {
   return '已收到上报'
 }
 
-function query(): ReportQuery {
+function query(): ReportQuery | null {
   let from = Date.parse(filters.from + 'T00:00:00+08:00')
   const endOfDay = Date.parse(filters.until + 'T00:00:00+08:00')
   if (!Number.isFinite(from) || !Number.isFinite(endOfDay) || from > endOfDay) {
-    throw new Error('请选择有效的开始与结束日期')
+    return null
   }
   let until = endOfDay + day
   if (filters.period === 'month') {
@@ -127,11 +121,12 @@ function query(): ReportQuery {
 
 async function load() {
   if (loading.value || downloading.value) return
-  try {
-    await showPage(query(), 0, undefined, true)
-  } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '报表查询失败'
+  const submitted = query()
+  if (!submitted) {
+    error.value = '请选择开始日期和结束日期，开始日期不能晚于结束日期'
+    return
   }
+  await showPage(submitted, 0, undefined, true)
 }
 
 async function showPage(submitted: ReportQuery, index: number, cursor?: string, reset = false, size = pageSize.value) {
@@ -147,7 +142,7 @@ async function showPage(submitted: ReportQuery, index: number, cursor?: string, 
     pageIndex.value = index
     pageSize.value = size
   } catch (reason) {
-    if (!lifetime.signal.aborted) error.value = reason instanceof Error ? reason.message : '报表查询失败'
+    if (!lifetime.signal.aborted) error.value = reason instanceof ApiError ? reason.message : '无法查询流量报表，请稍后重试'
   } finally {
     loading.value = false
   }
@@ -185,7 +180,7 @@ async function download() {
     if (!request.signal.aborted) {
       error.value = reason instanceof Error && reason.name === 'TimeoutError'
         ? '导出超时，请缩小日期范围后重试。'
-        : reason instanceof Error ? reason.message : '报表下载失败'
+        : reason instanceof ApiError ? reason.message : '无法下载流量报表，请稍后重试'
     }
   } finally {
     downloadRequest = undefined
@@ -219,7 +214,7 @@ onUnmounted(() => {
       <a-form-item label="流量来源">
         <a-select v-model:value="filters.source" aria-label="流量来源" :options="sources" />
       </a-form-item>
-      <a-form-item label="统计周期">
+      <a-form-item label="统计周期" required>
         <a-select v-model:value="filters.period" aria-label="统计周期" :options="periods" />
       </a-form-item>
       <a-form-item label="时间顺序">
@@ -236,10 +231,10 @@ onUnmounted(() => {
         <a-input v-model:value="filters.resource" :aria-label="resourceFilter.label"
           :placeholder="resourceFilter.placeholder" :maxlength="128" allow-clear />
       </a-form-item>
-      <a-form-item label="开始日期">
+      <a-form-item label="开始日期" required>
         <a-input v-model:value="filters.from" type="date" aria-label="开始日期" />
       </a-form-item>
-      <a-form-item label="结束日期">
+      <a-form-item label="结束日期" required>
         <a-input v-model:value="filters.until" type="date" aria-label="结束日期" />
       </a-form-item>
       <div class="buttons">

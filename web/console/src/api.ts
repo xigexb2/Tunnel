@@ -39,7 +39,7 @@ export class ApiError extends Error {
 }
 
 const apiErrorMessages: Readonly<Partial<Record<string, string>>> = {
-  invalid_request: '请求参数有误，请检查后重试',
+  invalid_request: '这次填写的内容未能保存，请检查表单中的提示',
   captcha_required: '请输入图形验证码',
   authentication_required: '身份验证失败，请重新登录',
   forbidden: '没有权限执行此操作',
@@ -49,7 +49,7 @@ const apiErrorMessages: Readonly<Partial<Record<string, string>>> = {
   request_timeout: '请求超时，请稍后重试',
   request_too_large: '提交的内容过大',
   unsupported_format: '提交的数据格式不受支持',
-  unprocessable: '请求内容有误，请检查后重试',
+  unprocessable: '提交的内容格式有误，请检查表单后重试',
   rate_limited: '操作过于频繁，请稍后重试',
   unavailable: '服务暂时不可用，请稍后重试',
   internal_error: '服务处理请求失败，请稍后重试',
@@ -77,7 +77,10 @@ export async function readApiError(response: Response, fallback = '请求失败�
   const payload = await response.json().catch((): null => null) as Partial<ApiErrorResponse> | null
   const code = typeof payload?.code === 'string' ? payload.code : undefined
   const message = typeof payload?.error === 'string' ? payload.error : ''
-  if (/\p{Script=Han}/u.test(message)) return new ApiError(response.status, message, code)
+  // 只有管理 API 统一错误格式中的公开提示可直接显示。
+  if (typeof payload?.trace_id === 'string' && code && message) {
+    return new ApiError(response.status, message, code)
+  }
 
   const errorCode = code && Object.hasOwn(apiErrorMessages, code) ? code : statusErrorCodes[response.status]
   return new ApiError(response.status, (errorCode ? apiErrorMessages[errorCode] : undefined) ?? fallback, code)

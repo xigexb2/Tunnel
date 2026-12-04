@@ -2,6 +2,7 @@ import type { MappingInput } from '../../api'
 import type { VisitorMappingInput } from '../../generated/openapi'
 import { computed, ref } from 'vue'
 import { validPort } from './mapping-target'
+import { FormInputError } from './mapping-submission'
 
 export type VisitorSource = { device?: string; host: string; port?: number; gateway: string }
 type MappingKind = MappingInput['kind']
@@ -45,10 +46,13 @@ export function useVisitorMapping(mapping: Pick<MappingInput, 'kind'>) {
 }
 
 export function visitorEntry(mapping: MappingInput, source: VisitorSource): VisitorMappingInput {
-  if (!source.device || source.device === mapping.provider) throw new Error('请选择不同的来源客户端和目标客户端')
-  if (!validPort(source.port)) throw new Error('请输入 1 至 65535 的来源端监听端口')
+  if (!source.device) throw new FormInputError('请选择来源客户端', 'visitor-source-client')
+  if (source.device === mapping.provider) {
+    throw new FormInputError('来源客户端和目标客户端不能相同，请重新选择来源', 'visitor-source-client')
+  }
+  if (!validPort(source.port)) throw new FormInputError('来源端监听端口须为 1 至 65535 的整数', 'visitor-source-port')
   const ip = source.host.trim().replace(/^\[(.+)\]$/, '$1')
-  if (!ip) throw new Error('请填写来源端监听 IP')
+  if (!ip) throw new FormInputError('请填写来源端监听 IP', 'visitor-source-host')
   const host = ip.includes(':') ? `[${ip}]` : ip
   return { mapping, device: source.device, listen: `${host}:${source.port}`, gateway_endpoint: source.gateway.trim() || undefined }
 }

@@ -23,10 +23,12 @@ export function describeRate(rate?: ByteRate | null, whenUnset = '不限速') {
 
 export function readRate({ enabled, rate, burst }: RateDraft, label: string): ByteRate | null {
   if (!enabled) return null
-  if (rate == null || !Number.isInteger(rate) || rate < 1 || rate > maxRate) {
+  if (rate == null) throw new Error(`请填写${label}速率。`)
+  if (!Number.isInteger(rate) || rate < 1 || rate > maxRate) {
     throw new Error(`${label}速率须为 1 字节/秒至 1 TiB/s 范围内的整数。`)
   }
-  if (burst == null || !Number.isInteger(burst) || burst < minBurst || burst > maxBurst) {
+  if (burst == null) throw new Error(`请填写${label}突发容量。`)
+  if (!Number.isInteger(burst) || burst < minBurst || burst > maxBurst) {
     throw new Error(`${label}突发容量须为 65,507 字节至 16 MiB 范围内的整数。`)
   }
   return { bytes_per_second: rate, burst_bytes: burst }

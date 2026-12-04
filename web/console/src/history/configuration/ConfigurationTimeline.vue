@@ -5,6 +5,7 @@ import ListPagination from '../../lists/ListPagination.vue'
 import { listPageSizes } from '../../lists/useListPage'
 import HistoryRecords from '../HistoryRecords.vue'
 import HistoryTimestamp from '../HistoryTimestamp.vue'
+import { ApiError } from '../../api'
 import { loadConfigurationHistory, type ConfigurationEvent, type ConfigurationFilters, type ConfigurationPage } from './api'
 import { configurationAction, configurationKeywordCodes, configurationKind, configurationPhase, configurationPhases, configurationResult } from './labels'
 
@@ -28,7 +29,7 @@ async function load(page = response.value?.page ?? 1, size = response.value?.pag
     const data = await loadConfigurationHistory({ ...filters.value, operation_id: props.event.operation_id }, page, size, request.signal)
     if (!request.signal.aborted) response.value = data
   } catch (reason) {
-    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '读取操作时间线失败'
+    if (!request.signal.aborted) error.value = reason instanceof ApiError ? reason.message : '读取操作时间线失败'
   } finally {
     if (pending === request) loading.value = false
   }

@@ -1,6 +1,6 @@
 //! 成员权限和机器凭据都依赖当前项目记录，不依赖浏览器会话缓存。
 
-use super::{Database, ProjectScope, validate_name};
+use super::{Database, ProjectError, ProjectScope, validate_name};
 use crate::repository::{native_read, native_transaction};
 use anyhow::{Result, ensure};
 use serde::Serialize;
@@ -70,7 +70,7 @@ impl Database {
             .transpose()?;
             ensure!(
                 previous.as_deref() != Some("owner"),
-                "不能变更项目所有者成员记录"
+                ProjectError::OwnerImmutable
             );
             match role {
                 None => {
@@ -91,12 +91,12 @@ impl Database {
                         .bind(project)
                         .fetch_one(&mut *connection)
                         .await?;
-                        ensure!(count < MAX_MEMBERS, "项目成员数已达上限");
+                        ensure!(count < MAX_MEMBERS, ProjectError::MemberLimit);
                         let inserted = sqlx::query(sqlx::AssertSqlSafe(self.sql(
                             "INSERT INTO project_members(project,username,role) SELECT ?,username,? FROM accounts \
                              WHERE username=? AND role IN ('admin','maintainer','operator','viewer')",
                         ))).bind(project).bind(role).bind(member).execute(&mut *connection).await?;
-                        ensure!(inserted.rows_affected() == 1, "成员账号不存在");
+                        ensure!(inserted.rows_affected() == 1, ProjectError::MemberMissing);
                     } else {
                         sqlx::query(sqlx::AssertSqlSafe(self.sql(
                             "UPDATE project_members SET role=? WHERE project=? AND username=?",
@@ -159,7 +159,7 @@ impl Database {
                 .bind(project)
                 .fetch_one(&mut *connection)
                 .await?;
-            ensure!(count < MAX_SERVICES, "项目可用服务账号数已达上限");
+            ensure!(count < MAX_SERVICES, ProjectError::ServiceLimit);
             let token = tunnel_pki::random_secret();
             let service = ServiceAccount {
                 id: Uuid::new_v4().to_string(),

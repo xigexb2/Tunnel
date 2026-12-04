@@ -1,6 +1,6 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Modal } from 'ant-design-vue'
-import { api, type Client } from '../api'
+import { api, ApiError, type Client } from '../api'
 import { useCompactContent } from '../layout/useCompactContent'
 import { listPageSizes, matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
@@ -110,7 +110,7 @@ export function useNotificationCenter(props: { devices: Client[] }) {
       deliveryPage.visibleRows = result.deliveries
       backlog.value = result.backlog
     } catch (reason) {
-      if (!request.signal.aborted && !silent) error.value = reason instanceof Error ? reason.message : '无法加载投递记录'
+      if (!request.signal.aborted && !silent) error.value = reason instanceof ApiError ? reason.message : '无法加载投递记录'
     } finally {
       if (deliveryRequest === request) {
         deliveryRequest = undefined
@@ -146,7 +146,7 @@ export function useNotificationCenter(props: { devices: Client[] }) {
       error.value = ''
       if (tab.value === 'deliveries') await loadDeliveries(deliveryPage.page, deliveryPage.pageSize, silent)
     } catch (reason) {
-      if (!disposed && !silent) error.value = reason instanceof Error ? reason.message : '无法加载通知中心'
+      if (!disposed && !silent) error.value = reason instanceof ApiError ? reason.message : '无法加载通知中心'
     } finally {
       loading.value = false
     }
@@ -169,7 +169,7 @@ export function useNotificationCenter(props: { devices: Client[] }) {
           await api('/alert-rules/' + encodeURIComponent(row.id) + '?revision=' + row.revision, 'DELETE')
           await load()
         } catch (reason) {
-          error.value = reason instanceof Error ? reason.message : '删除失败'
+          error.value = reason instanceof ApiError ? reason.message : '删除失败'
         }
       },
     })
@@ -195,7 +195,7 @@ export function useNotificationCenter(props: { devices: Client[] }) {
       await nextTick()
       await loadDeliveries()
     } catch (reason) {
-      error.value = reason instanceof Error ? reason.message : '无法提交投递'
+      error.value = reason instanceof ApiError ? reason.message : '无法提交投递'
     } finally {
       actionKey.value = ''
     }

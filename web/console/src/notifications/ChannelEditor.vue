@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Checkbox as ACheckbox, Radio as ARadio, RadioGroup as ARadioGroup, Switch as ASwitch, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import { credentialApi } from '../accounts/credential-api'
 import { channelLabels, type Channel, type ChannelKind } from './api'
 import { templateFormatLabels, templateFormats } from './templates/presentation'
@@ -32,6 +32,17 @@ const urlHints: Partial<Record<ChannelKind, string>> = {
   feishu: '粘贴自定义机器人的 Webhook 地址。',
   webhook: '填写接收通知的 HTTPS 地址。',
 }
+const encoder = new TextEncoder()
+const mailboxLocal = /^[A-Za-z0-9!#$%&'*+\-/=?^_{|}~]+$/u
+const mailboxDomainLabel = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/u
+
+function validEmail(value: string) {
+  const [local, domain, remainder] = value.split('@')
+  return value.length <= 254 && Boolean(local && local.length <= 64 && local.split('.').every(part => mailboxLocal.test(part))
+    && domain?.includes('.') && domain.split('.').every(part => mailboxDomainLabel.test(part)) && remainder === undefined)
+}
+
+class ChannelFormError extends Error {}
 
 watch(editingConfig, replacing => {
   if (current && !replacing) draft.kind = current.kind
@@ -40,17 +51,40 @@ watch(editingConfig, replacing => {
 function configuration() {
   if (draft.kind === 'email') {
     const recipients = draft.recipients.split(/[\s,，]+/).filter(Boolean)
-    if (!draft.host.trim() || !draft.sender.trim() || !recipients.length) throw new Error('请填写 SMTP 主机、发件人和收件人')
-    if (Boolean(draft.username) !== Boolean(draft.password)) throw new Error('请同时填写 SMTP 用户名与密码')
+    if (!draft.host.trim()) throw new ChannelFormError('请输入 SMTP 主机，例如 smtp.example.com')
+    if (!validEmail(draft.sender.trim())) throw new ChannelFormError('请输入有效的发件邮箱')
+    if (draft.replyTo.trim() && !validEmail(draft.replyTo.trim())) throw new ChannelFormError('请输入有效的回复邮箱，或留空')
+    if (recipients.length < 1 || recipients.length > 20) throw new ChannelFormError('请填写 1 至 20 个收件邮箱')
+    if (!recipients.every(validEmail) || new Set(recipients.map(address => address.toLowerCase())).size !== recipients.length) {
+      throw new ChannelFormError('请检查收件邮箱格式，并移除重复地址')
+    }
+    if (Boolean(draft.username) !== Boolean(draft.password)) throw new ChannelFormError('请同时填写 SMTP 用户名与密码，或全部留空')
     return {
       host: draft.host.trim(), mode: draft.mode, sender: draft.sender.trim(), recipients,
       sender_name: draft.senderName.trim() || undefined, reply_to: draft.replyTo.trim() || undefined,
       username: draft.username || undefined, password: draft.password || undefined,
     }
   }
-  if (!draft.url.trim()) throw new Error('请输入渠道 URL')
-  if (draft.kind === 'webhook' && Boolean(draft.headerName.trim()) !== Boolean(draft.headerValue)) {
-    throw new Error('请同时填写自定义请求头名称和内容')
+  let url: URL
+  try {
+    url = new URL(draft.url.trim())
+  } catch {
+    throw new ChannelFormError('请输入有效的渠道 URL')
+  }
+  if (url.protocol !== 'https:' && !(draft.kind === 'webhook' && url.protocol === 'http:')) {
+    throw new ChannelFormError('请填写 HTTPS 渠道 URL')
+  }
+  if (url.username || url.password || url.hash || (url.protocol === 'https:' && url.port)) {
+    throw new ChannelFormError('请使用 HTTPS 443 地址，不要添加用户名、密码或 URL 片段')
+  }
+  if (draft.kind === 'webhook' && draft.headerValue && !draft.headerName.trim()) {
+    throw new ChannelFormError('请输入自定义请求头名称')
+  }
+  if (draft.kind === 'webhook' && draft.responseField.trim()) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/u.test(draft.responseField.trim())) {
+      throw new ChannelFormError('响应业务码字段须填写 1 至 64 个英文字母、数字、下划线或短横线')
+    }
+    if (!Number.isSafeInteger(draft.responseCode)) throw new ChannelFormError('请输入整数作为成功业务码')
   }
   return {
     url: draft.url.trim(),
@@ -71,7 +105,11 @@ async function save() {
   try {
     if (!draft.name.trim()) {
       tab.value = 'basic'
-      throw new Error('请输入渠道名称')
+      throw new ChannelFormError('请输入渠道名称')
+    }
+    if (encoder.encode(draft.name.trim()).length > 120 || /\p{Cc}/u.test(draft.name.trim())) {
+      tab.value = 'basic'
+      throw new ChannelFormError('请输入不超过 120 字节的单行渠道名称')
     }
     let config: ReturnType<typeof configuration> | undefined
     if (editingConfig.value) {
@@ -92,7 +130,8 @@ async function save() {
     else await api(path, method, change)
     emit('saved')
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '保存失败'
+    error.value = reason instanceof ChannelFormError || reason instanceof ApiError
+      ? reason.message : '无法保存通知渠道，请稍后重试'
   } finally {
     busy.value = false
   }
@@ -108,7 +147,7 @@ async function save() {
         <a-tab-pane key="basic" tab="基本信息">
           <a-form-item label="渠道名称" name="name" required><a-input v-model:value="draft.name" :maxlength="120" /></a-form-item>
           <div class="channel-fields">
-            <a-form-item label="渠道类型" name="kind"><a-select v-model:value="draft.kind" :options="types" :disabled="Boolean(current) && !editingConfig" /></a-form-item>
+            <a-form-item label="渠道类型" name="kind" required><a-select v-model:value="draft.kind" :options="types" :disabled="Boolean(current) && !editingConfig" /></a-form-item>
             <a-form-item label="模板格式"><span class="channel-format">{{ templateFormatLabels[templateFormats[draft.kind]] }}</span></a-form-item>
           </div>
           <a-form-item label="启用渠道" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
@@ -136,8 +175,8 @@ async function save() {
             <a-form-item label="回复地址" name="replyTo"><a-input v-model:value="draft.replyTo" type="email" /></a-form-item>
             <a-form-item label="收件人" name="recipients" required extra="可用逗号或换行分隔，最多 20 位。"><a-textarea v-model:value="draft.recipients" :rows="2" /></a-form-item>
             <div class="channel-fields">
-              <a-form-item label="SMTP 用户名" name="username"><a-input v-model:value="draft.username" autocomplete="off" /></a-form-item>
-              <a-form-item label="SMTP 密码" name="password"><a-input-password v-model:value="draft.password" autocomplete="new-password" /></a-form-item>
+              <a-form-item label="SMTP 用户名" name="username" :required="Boolean(draft.password)"><a-input v-model:value="draft.username" autocomplete="off" /></a-form-item>
+              <a-form-item label="SMTP 密码" name="password" :required="Boolean(draft.username)"><a-input-password v-model:value="draft.password" autocomplete="new-password" /></a-form-item>
             </div>
           </template>
           <template v-else-if="editingConfig">
@@ -159,10 +198,10 @@ async function save() {
               <a-form-item label="提醒全员" name="mentionAll"><a-switch v-model:checked="draft.mentionAll" /></a-form-item>
             </template>
             <template v-if="draft.kind === 'webhook'">
-              <a-form-item label="自定义请求头名称" name="headerName"><a-input v-model:value="draft.headerName" placeholder="Authorization 或 X-…" /></a-form-item>
-              <a-form-item v-if="draft.headerName" label="自定义请求头内容" name="headerValue"><a-input-password v-model:value="draft.headerValue" autocomplete="off" /></a-form-item>
+              <a-form-item label="自定义请求头名称" name="headerName" :required="Boolean(draft.headerValue)"><a-input v-model:value="draft.headerName" placeholder="Authorization 或 X-…" /></a-form-item>
+              <a-form-item v-if="draft.headerName.trim() || draft.headerValue" label="自定义请求头内容" name="headerValue"><a-input-password v-model:value="draft.headerValue" autocomplete="off" /></a-form-item>
               <a-form-item label="响应业务码字段" name="responseField"><a-input v-model:value="draft.responseField" placeholder="留空时使用 HTTP 状态" /></a-form-item>
-              <a-form-item v-if="draft.responseField" label="成功业务码" name="responseCode"><a-input-number v-model:value="draft.responseCode" :precision="0" /></a-form-item>
+              <a-form-item v-if="draft.responseField.trim()" label="成功业务码" name="responseCode" required><a-input-number v-model:value="draft.responseCode" :precision="0" /></a-form-item>
             </template>
           </template>
         </a-tab-pane>

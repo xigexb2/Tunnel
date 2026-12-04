@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, onUnmounted, reactive, ref, watch } from 'vue'
 import { Switch as ASwitch, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
-import { api, type Client, type Mapping } from '../api'
+import { api, ApiError, type Client, type Mapping } from '../api'
 import { eventLabels, previewRule, severityOptions, type Channel, type EventKind, type Rule, type RuleMessagePreview } from './api'
 import RulePolicyFields from './RulePolicyFields.vue'
 import { templateFormats } from './templates/presentation'
@@ -156,7 +156,7 @@ async function preview() {
     const result = await previewRule(previewInput.value, controller.signal)
     if (!controller.signal.aborted) previews.value = result.previews
   } catch (reason) {
-    if (!controller.signal.aborted) previewError.value = reason instanceof Error ? reason.message : '无法生成消息预览'
+    if (!controller.signal.aborted) previewError.value = reason instanceof ApiError ? reason.message : '无法生成消息预览，请稍后重试'
   } finally {
     if (previewRequest === controller) {
       previewRequest = undefined
@@ -171,6 +171,16 @@ async function save() {
   if (!draft.name.trim()) {
     tab.value = 'basic'
     error.value = '请输入规则名称'
+    return
+  }
+  if (new TextEncoder().encode(draft.name.trim()).length > 120 || /\p{Cc}/u.test(draft.name.trim())) {
+    tab.value = 'basic'
+    error.value = '请输入不超过 120 字节的单行规则名称'
+    return
+  }
+  if (!permittedEvents.some(option => option.value === draft.event_type)) {
+    tab.value = 'basic'
+    error.value = '请选择当前空间支持的告警事件'
     return
   }
   if (!validChannelSelection.value) {
@@ -204,7 +214,7 @@ async function save() {
     })
     emit('saved')
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '无法保存告警规则'
+    error.value = reason instanceof ApiError ? reason.message : '无法保存告警规则，请稍后重试'
   } finally {
     busy.value = false
   }
@@ -238,7 +248,7 @@ async function save() {
             <a-input v-model:value="draft.job" :maxlength="40" />
           </a-form-item>
           <div class="rule-fields">
-            <a-form-item label="严重级别" name="severity"><a-select v-model:value="draft.severity" :options="severityOptions" /></a-form-item>
+            <a-form-item label="严重级别" name="severity" required><a-select v-model:value="draft.severity" :options="severityOptions" /></a-form-item>
             <a-form-item label="启用规则" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
           </div>
         </a-tab-pane>
@@ -264,14 +274,14 @@ async function save() {
         <a-tab-pane key="policy" tab="触发与恢复">
           <div class="rule-fields">
             <a-form-item :label="draft.event_type === 'device_offline' ? '离线后额外等待（秒）' : '触发持续时间（秒）'"
-              name="fire_after_secs" :extra="draft.event_type === 'device_offline' ? offlineConfirmation : '条件连续满足此时长后发送告警。'">
+              name="fire_after_secs" required :extra="draft.event_type === 'device_offline' ? offlineConfirmation : '条件连续满足此时长后发送告警。'">
               <a-input-number v-model:value="draft.fire_after_secs" :min="0" :max="86400" :precision="0" />
             </a-form-item>
-            <a-form-item label="恢复持续时间（秒）" name="recover_after_secs" extra="恢复条件连续满足此时长后发送恢复通知。">
+            <a-form-item label="恢复持续时间（秒）" name="recover_after_secs" required extra="恢复条件连续满足此时长后发送恢复通知。">
               <a-input-number v-model:value="draft.recover_after_secs" :min="0" :max="86400" :precision="0" />
             </a-form-item>
           </div>
-          <a-form-item label="静默时长（分钟）" name="mute_minutes" extra="静默期间仍记录告警，设置为 0 可立即解除静默。">
+          <a-form-item label="静默时长（分钟）" name="mute_minutes" required extra="静默期间仍记录告警，设置为 0 可立即解除静默。">
             <a-input-number v-model:value="draft.mute_minutes" :min="0" :max="10080" :precision="0" />
           </a-form-item>
           <RulePolicyFields v-model="policy" :event="draft.event_type" :fire-after="draft.fire_after_secs"

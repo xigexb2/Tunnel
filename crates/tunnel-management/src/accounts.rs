@@ -265,7 +265,11 @@ pub(super) async fn change_password(
 
 pub(super) async fn profile(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     let account = auth(&state, &headers, Permission::Profile).await?;
-    Ok(Json(json!(account)))
+    let mut profile = json!(account);
+    if !account.must_change {
+        profile["server_version"] = json!(env!("CARGO_PKG_VERSION"));
+    }
+    Ok(Json(profile))
 }
 
 pub(super) async fn accounts(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {

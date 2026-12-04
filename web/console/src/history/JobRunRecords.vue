@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue'
+import { ApiError } from '../api'
 import ListPagination from '../lists/ListPagination.vue'
 import { listPageSizes, matchesKeyword } from '../lists/useListPage'
 import HistoryRecords from './HistoryRecords.vue'
@@ -41,7 +42,7 @@ async function load(page = response.value?.page ?? 1, size = response.value?.pag
     if (page > last) result = await loadJobRuns(filters, last, size, request.signal)
     if (pending === request) response.value = result
   } catch (reason) {
-    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '读取执行记录失败'
+    if (!request.signal.aborted) error.value = reason instanceof ApiError ? reason.message : '读取执行记录失败'
   } finally {
     if (pending === request) {
       pending = undefined

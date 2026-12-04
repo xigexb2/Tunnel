@@ -63,7 +63,7 @@ onUnmounted(() => lifetime.abort())
           :loading="loading" :disabled="busy" :placeholder="legacy ? '沿用服务端固定入口' : '选择端口资源'"
           not-found-content="没有可用的业务端口" show-search option-filter-prop="label" />
       </a-form-item>
-      <a-form-item v-if="kind === 'http'" label="接入方式" html-for="public-web-mode">
+      <a-form-item v-if="kind === 'http'" label="接入方式" html-for="public-web-mode" :required="port != null">
         <a-select id="public-web-mode" v-model:value="mode" :options="modes" :disabled="busy || port == null" />
       </a-form-item>
     </div>

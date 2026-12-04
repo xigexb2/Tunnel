@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onUnmounted, ref, shallowRef, useId, wa
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
+import { ApiError } from '../api'
 import { channels, notificationChannelLabel, type Channel } from './api'
 import { channelTemplates, templatePhaseLabel, templatePhaseLabels, type ChannelTemplate, type ChannelTemplateCatalog, type TemplatePhase } from './templates/api'
 import { templateEventLabel, templateFormatLabels, templateFormats, templateStateLabel } from './templates/presentation'
@@ -69,7 +70,7 @@ async function load(refreshChannels = false) {
       if (!signal.aborted) catalog.value = result
     }
   } catch (reason) {
-    if (!signal.aborted) error.value = reason instanceof Error ? reason.message : '无法读取通知模板'
+    if (!signal.aborted) error.value = reason instanceof ApiError ? reason.message : '无法读取通知模板'
   } finally {
     if (request === controller) {
       request = undefined

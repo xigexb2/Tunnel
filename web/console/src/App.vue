@@ -127,13 +127,13 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
         </div>
         <a-alert v-if="error" :message="error" type="error" show-icon />
         <a-form v-if="state.phase === 'login'" name="login" :model="loginForm" layout="vertical" @finish="login">
-          <a-form-item label="账号" name="username">
+          <a-form-item label="账号" name="username" required>
             <a-input v-model:value="loginForm.username" autocomplete="username" :disabled="busy" />
           </a-form-item>
-          <a-form-item label="密码" name="password">
+          <a-form-item label="密码" name="password" required>
             <a-input-password v-model:value="loginForm.password" autocomplete="current-password" autofocus />
           </a-form-item>
-          <a-form-item v-if="captchaRequired || loginCaptcha" label="图形验证码" html-for="login-captcha-code">
+          <a-form-item v-if="captchaRequired || loginCaptcha" label="图形验证码" html-for="login-captcha-code" :required="captchaRequired">
             <div class="captcha-controls" :aria-busy="captchaLoading">
               <a-input id="login-captcha-code" v-model:value="captchaAnswer" inputmode="numeric" autocomplete="off" :maxlength="6"
                 :disabled="busy || captchaLoading || !loginCaptcha" />
@@ -149,8 +149,8 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
         </a-form>
         <a-form v-else-if="state.phase === 'change'" name="first-password" :model="change" layout="vertical" @finish="submit">
           <a-alert message="首次登录需要修改密码" type="info" show-icon />
-          <a-form-item label="当前密码" name="current"><a-input-password v-model:value="change.current" autocomplete="current-password" /></a-form-item>
-          <a-form-item label="新密码" name="password"><a-input-password v-model:value="change.password" autocomplete="new-password" /></a-form-item>
+          <a-form-item label="当前密码" name="current" required><a-input-password id="change-current-password" v-model:value="change.current" autocomplete="current-password" /></a-form-item>
+          <a-form-item label="新密码" name="password" required><a-input-password id="change-new-password" v-model:value="change.password" autocomplete="new-password" /></a-form-item>
           <a-button type="primary" html-type="submit" block :loading="busy" :disabled="!change.current || !change.password">更新密码</a-button>
           <a-button type="link" block @click="logout">返回登录</a-button>
         </a-form>
@@ -259,7 +259,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           </div>
           <LoginSecurity v-else-if="panel === 'securityManagement'" />
           <SystemSettings v-else-if="panel === 'systemSettings'" :appearance="appearance" :loading="appearanceLoading"
-            @updated="setAppearance" @reload="loadAppearance" />
+            :server-version="state.account?.server_version" @updated="setAppearance" @reload="loadAppearance" />
         </div>
     </ConsoleShell>
     <MappingDetailsDrawer v-if="mappingDetail" :key="mappingDetail.path"
@@ -281,12 +281,13 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       :busy="busy" @close="dialog = null">
       <a-alert v-if="error" :message="error" type="error" show-icon />
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
-        <a-form-item label="名称" name="label" html-for="mapping-label"><a-input id="mapping-label" v-model:value="mapping.label" maxlength="60" /></a-form-item>
+        <a-form-item label="名称" name="label" html-for="mapping-label" required><a-input id="mapping-label" v-model:value="mapping.label" maxlength="120" /></a-form-item>
 
-        <a-form-item :label="ingress === 'visitor' ? '映射路径' : '映射标识'" name="path" html-for="mapping-path">
-          <a-input id="mapping-path" v-model:value="mapping.path" placeholder="/ssh" :readonly="editingMapping" />
+        <a-form-item :label="ingress === 'visitor' ? '映射路径' : '映射标识'" name="path" html-for="mapping-path" required
+          extra="每一段可用英文字母、数字、短横线和下划线。">
+          <a-input id="mapping-path" v-model:value="mapping.path" placeholder="例如 dell740-pg" :readonly="editingMapping" />
         </a-form-item>
-        <a-form-item v-if="ingress === 'native'" label="入口协议" html-for="mapping-kind">
+        <a-form-item v-if="ingress === 'native'" label="入口协议" html-for="mapping-kind" required>
           <a-select id="mapping-kind" aria-label="入口协议" v-model:value="mapping.kind"
             :options="[{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }]" />
         </a-form-item>
@@ -325,29 +326,29 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
             <a-select aria-label="UDP 转发策略" v-model:value="udpMode" :options="[{ label: '按来源复用会话', value: 'session' }, { label: '按请求限制响应', value: 'request' }]" />
           </a-form-item>
           <div v-if="udpMode === 'request'" class="udp-budget">
-            <a-form-item label="最多响应次数" extra="填 0 只转发请求">
-              <a-input-number aria-label="最多响应次数" v-model:value="udpPolicy.responses" :min="0" :max="1024" :precision="0" />
+            <a-form-item label="最多响应次数" html-for="mapping-udp-responses" extra="填 0 只转发请求" required>
+              <a-input-number id="mapping-udp-responses" aria-label="最多响应次数" v-model:value="udpPolicy.responses" :min="0" :max="1024" :precision="0" />
             </a-form-item>
-            <a-form-item label="响应超时（毫秒）" extra="填 0 只转发请求">
-              <a-input-number aria-label="响应超时（毫秒）" v-model:value="udpPolicy.timeout_ms" :min="0" :max="60000" :precision="0" />
+            <a-form-item label="响应超时（毫秒）" html-for="mapping-udp-timeout" extra="填 0 只转发请求" required>
+              <a-input-number id="mapping-udp-timeout" aria-label="响应超时（毫秒）" v-model:value="udpPolicy.timeout_ms" :min="0" :max="60000" :precision="0" />
             </a-form-item>
           </div>
         </template>
       </a-form>
       <a-form v-else-if="dialog === 'device'" :model="newDevice" layout="vertical" @finish="submit">
-        <a-form-item label="客户端名称" html-for="new-client-label">
+        <a-form-item label="客户端名称" html-for="new-client-label" required>
           <a-input id="new-client-label" v-model:value="newDevice.label" maxlength="60" />
         </a-form-item>
         <ClientAccessFields v-model="newDevice.access" :disabled="busy" />
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">
-        <a-form-item label="账号"><a-input v-model:value="newAccount.username" placeholder="3 至 40 位小写字母、数字、短横线或下划线" /></a-form-item>
-        <a-form-item label="角色"><a-select v-model:value="newAccount.role" :options="delegatedRoleOptions" /></a-form-item>
-        <a-form-item label="临时密码"><a-input-password v-model:value="newAccount.password" autocomplete="new-password" /></a-form-item>
+        <a-form-item label="账号" html-for="new-account-name" required><a-input id="new-account-name" v-model:value="newAccount.username" placeholder="3 至 40 位小写字母、数字、短横线或下划线" /></a-form-item>
+        <a-form-item label="角色" html-for="new-account-role" required><a-select id="new-account-role" v-model:value="newAccount.role" :options="delegatedRoleOptions" /></a-form-item>
+        <a-form-item label="临时密码" html-for="new-account-password" required><a-input-password id="new-account-password" v-model:value="newAccount.password" autocomplete="new-password" /></a-form-item>
       </a-form>
       <a-form v-else :model="change" layout="vertical" @finish="submit">
-        <a-form-item label="当前密码"><a-input-password v-model:value="change.current" autocomplete="current-password" /></a-form-item>
-        <a-form-item label="新密码"><a-input-password v-model:value="change.password" autocomplete="new-password" /></a-form-item>
+        <a-form-item label="当前密码" html-for="change-current-password" required><a-input-password id="change-current-password" v-model:value="change.current" autocomplete="current-password" /></a-form-item>
+        <a-form-item label="新密码" html-for="change-new-password" required><a-input-password id="change-new-password" v-model:value="change.password" autocomplete="new-password" /></a-form-item>
       </a-form>
       <template #footer="{ requestClose }">
         <a-button :disabled="busy" @click="requestClose">取消</a-button>

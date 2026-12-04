@@ -67,9 +67,21 @@ impl Default for Settings {
 
 impl Settings {
     pub fn is_valid(self) -> bool {
-        self.sample_initial <= 10_000
-            && (1..=10_000).contains(&self.sample_every)
-            && (1..=720).contains(&self.retention_hours)
+        self.validation_error().is_none()
+    }
+
+    /// 返回第一个需要用户修正的日志设置。
+    pub fn validation_error(self) -> Option<&'static str> {
+        if self.sample_initial > 10_000 {
+            return Some("采样初始条数须为 0 至 10000 的整数");
+        }
+        if !(1..=10_000).contains(&self.sample_every) {
+            return Some("后续采样间隔须为 1 至 10000 的整数");
+        }
+        if !(1..=720).contains(&self.retention_hours) {
+            return Some("保留时长须为 1 至 720 小时");
+        }
+        None
     }
 }
 

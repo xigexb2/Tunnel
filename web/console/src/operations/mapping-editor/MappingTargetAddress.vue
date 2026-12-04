@@ -5,7 +5,7 @@ import { projectRequest } from '../../api'
 import { targetPresetOptions, type TargetPresets } from '../../target-presets/api'
 import { splitTarget, targetHost, validPort } from './mapping-target'
 
-const props = withDefaults(defineProps<{ idPrefix?: string; disabled?: boolean }>(), { idPrefix: 'mapping-target' })
+const props = withDefaults(defineProps<{ idPrefix?: string; disabled?: boolean; ipOnly?: boolean }>(), { idPrefix: 'mapping-target' })
 const host = defineModel<string>('host', { required: true })
 const port = defineModel<number | undefined>('port')
 const presets = ref<TargetPresets>()
@@ -14,24 +14,25 @@ const hostFilter = ref('')
 const hostTouched = ref(false)
 const portFilter = ref('')
 const portText = ref(port.value?.toString() ?? '')
-const addressOptions = computed(() => (presets.value?.addresses ?? []).map(({ host, label }) => ({
-  value: host, label: label === host ? host : label + ' · ' + host,
-})))
+const addressOptions = computed(() => (presets.value?.addresses ?? [])
+  .filter(({ host }) => !props.ipOnly || !addressError(host))
+  .map(({ host, label }) => ({ value: host, label: label === host ? host : label + ' · ' + host })))
 const portOptions = computed(() => (presets.value?.ports ?? []).map(({ port, label }) => ({
   value: String(port), label: label + ' · ' + port,
 })))
 const matchingAddresses = computed(() => matchingOptions(addressOptions.value, hostFilter.value))
 const matchingPorts = computed(() => matchingOptions(portOptions.value, portFilter.value))
 const invalidPort = computed(() => portText.value !== '' && parsePort(portText.value) === undefined)
-const hostError = computed(() => {
-  if (!hostTouched.value || !host.value.trim()) return undefined
+const hostError = computed(() => hostTouched.value && host.value.trim() ? addressError(host.value) : undefined)
+
+function addressError(value: string) {
   try {
-    targetHost(host.value, true)
+    targetHost(value, true, props.ipOnly)
     return undefined
   } catch (error) {
     return error instanceof Error ? error.message : '目的地址无效'
   }
-})
+}
 
 function matchingOptions(options: { label: string; value: string }[], filter: string) {
   const search = filter.trim().toLowerCase()
@@ -93,7 +94,7 @@ onUnmounted(() => lifetime.abort())
         :show-arrow="addressOptions.length > 0" :default-active-first-option="false"
         :show-action="['focus', 'click']" @update:value="setHost" @search="hostFilter = $event"
         @blur="finishHost">
-        <a-input autocomplete="off" placeholder="选择或输入内网地址" />
+        <a-input autocomplete="off" :placeholder="ipOnly ? '选择或输入 IPv4 或 IPv6 地址' : '选择或输入内网地址'" />
       </AAutoComplete>
     </a-form-item>
     <a-form-item label="目的端口" :html-for="idPrefix + '-port'" required

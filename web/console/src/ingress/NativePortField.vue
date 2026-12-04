@@ -38,9 +38,9 @@ watch(() => [props.provider, props.kind, reload.value] as const, ([provider, kin
 </script>
 
 <template>
-  <a-form-item label="监听端口" :extra="hint" :validate-status="error ? 'error' : undefined">
-    <a-select v-model:value="port" aria-label="监听端口" :options="options" :loading="loading"
-      :disabled="!provider || loading" :placeholder="provider ? '搜索或选择可用端口' : '请先选择提供端'"
+  <a-form-item label="监听端口" html-for="mapping-port" required :extra="hint" :validate-status="error ? 'error' : undefined">
+    <a-select id="mapping-port" v-model:value="port" aria-label="监听端口" aria-required="true" :options="options" :loading="loading"
+      :disabled="!provider || loading" :placeholder="provider ? '搜索或选择可用端口' : '请先选择目标客户端'"
       :not-found-content="error ? '端口列表加载失败' : '无可用端口，请先在端口资源中登记'" option-filter-prop="label" show-search />
     <a-button v-if="error" type="link" @click="reload += 1">重试加载</a-button>
     <template v-if="error" #help>{{ error }}</template>

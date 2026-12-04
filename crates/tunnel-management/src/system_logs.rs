@@ -69,7 +69,9 @@ async fn configure(
     if !global().configure(input) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "系统日志设置超出允许范围",
+            input
+                .validation_error()
+                .unwrap_or("系统日志设置超出允许范围"),
         ));
     }
     state.history.operation(

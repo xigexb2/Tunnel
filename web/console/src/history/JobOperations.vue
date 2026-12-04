@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Checkbox, message, TabPane, Tabs } from 'ant-design-vue'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
@@ -46,7 +46,7 @@ async function perform(action: () => Promise<void>, target = error) {
   try {
     await action()
   } catch (reason) {
-    target.value = reason instanceof Error ? reason.message : '操作未完成，请重试'
+    target.value = reason instanceof ApiError ? reason.message : '任务操作未完成，请稍后重试'
   } finally {
     busy.value = false
   }
@@ -68,7 +68,10 @@ function closeSchedule() {
 function schedule() {
   const cron = draft.cron.trim()
   const timezone = draft.timezone.trim()
-  if (!cron || !timezone) throw new Error('请填写 Quartz 表达式和 IANA 时区')
+  if (!cron || !timezone) {
+    formError.value = !cron ? '请输入 Quartz 表达式' : '请输入 IANA 时区，例如 Asia/Shanghai'
+    return
+  }
   return { cron, timezone }
 }
 
@@ -79,10 +82,11 @@ async function previewSchedule() {
   preview.value = undefined
   try {
     const submitted = schedule()
+    if (!submitted) return
     const result = await api<{ times: number[] }>('/jobs/preview', 'POST', submitted)
     if (submitted.cron === draft.cron.trim() && submitted.timezone === draft.timezone.trim()) preview.value = result.times
   } catch (reason) {
-    formError.value = reason instanceof Error ? reason.message : '无法预览计划'
+    formError.value = reason instanceof ApiError ? reason.message : '无法预览任务计划，请稍后重试'
   } finally {
     testing.value = false
   }
@@ -91,9 +95,11 @@ async function previewSchedule() {
 function save() {
   const job = editing.value
   if (!canManage.value || !job) return
+  const submitted = schedule()
+  if (!submitted) return
   return perform(async () => {
     await api('/jobs/' + encodeURIComponent(job.id), 'PUT', {
-      ...schedule(), enabled: draft.enabled, revision: job.revision,
+      ...submitted, enabled: draft.enabled, revision: job.revision,
     })
     editing.value = undefined
     message.success('任务计划已保存')
@@ -189,10 +195,10 @@ onMounted(() => perform(refresh))
         <TabPane key="schedule" tab="计划配置">
           <a-alert v-if="formError" :message="formError" type="error" show-icon />
           <a-form v-if="canManage" :model="draft" layout="vertical" @finish="save">
-            <a-form-item label="Quartz 表达式" html-for="job-schedule-cron" extra="使用秒字段，日期与星期恰好一处填写问号。">
+            <a-form-item label="Quartz 表达式" html-for="job-schedule-cron" required extra="使用秒字段，日期与星期恰好一处填写问号。">
               <a-input id="job-schedule-cron" v-model:value="draft.cron" maxlength="140" :disabled="busy" @update:value="preview = undefined" />
             </a-form-item>
-            <a-form-item label="IANA 时区" html-for="job-schedule-timezone">
+            <a-form-item label="IANA 时区" html-for="job-schedule-timezone" required>
               <a-input id="job-schedule-timezone" v-model:value="draft.timezone" placeholder="Asia/Shanghai" maxlength="64"
                 :disabled="busy" @update:value="preview = undefined" />
             </a-form-item>

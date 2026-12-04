@@ -67,7 +67,7 @@ function setQuiet(enabled: boolean) {
     </div>
   </template>
   <div class="fields">
-    <a-form-item label="重复故障抑制（秒）" extra="每次持续故障只告警一次。设为 0 时，每次复发都可通知。">
+    <a-form-item label="重复故障抑制（秒）" required extra="每次持续故障只告警一次。设为 0 时，每次复发都可通知。">
       <a-input-number v-model:value="policy.cooldown_secs" :min="0" :max="86400" :precision="0" />
     </a-form-item>
     <a-form-item v-if="policy.cooldown_secs > 0" label="抑制范围">

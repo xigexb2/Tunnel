@@ -31,7 +31,7 @@ struct Actor<'a> {
 pub(crate) struct VisitorMappingInput {
     mapping: Mapping,
     device: Uuid,
-    listen: SocketAddr,
+    listen: String,
     gateway_endpoint: Option<String>,
 }
 
@@ -48,7 +48,7 @@ pub(crate) async fn create_visitor_mapping(
     let account = auth(&state, &headers, Permission::Configure).await?;
     let owner = &account.username;
     let row = input.mapping;
-    store::validate_mapping(&row).map_err(failure)?;
+    super::validation::validate(&row)?;
     let device = input.device.to_string();
     if row.port.is_some() || row.provider == device {
         return Err(ApiError(
@@ -72,9 +72,21 @@ pub(crate) async fn create_visitor_mapping(
             "请选择当前工作区的客户端",
         ));
     }
+    let listen: SocketAddr = input.listen.parse().map_err(|_| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            "来源端监听 IP 或端口格式不正确，请检查后再保存",
+        )
+    })?;
+    if !tunnel_protocol::managed_visitors::valid_listener(listen) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请填写可用的来源端监听 IP 和端口",
+        ));
+    }
     let visitor = VisitorInput {
         enabled: true,
-        listen: Some(input.listen),
+        listen: Some(listen),
         gateway_endpoint: Some(
             input
                 .gateway_endpoint
@@ -84,12 +96,17 @@ pub(crate) async fn create_visitor_mapping(
         xtcp_retry: None,
         xtcp_fallback: None,
     };
-    visitor.validate(&row.path).map_err(failure)?;
+    visitor.validate(&row.path).map_err(|_| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            "网关业务入口地址格式不正确，请检查后再保存",
+        )
+    })?;
     let kind = Kind::from_name(&row.kind)
         .ok_or(ApiError(StatusCode::BAD_REQUEST, "访问者映射类型无效"))?
         .transport();
     state
-        .reserve_visitor_listener(&device, &row.path, input.listen, kind)
+        .reserve_visitor_listener(&device, &row.path, listen, kind)
         .await
         .map_err(crate::operations::visitor_port_error)?;
     create(
@@ -138,7 +155,7 @@ async fn create(
     mut row: Mapping,
     visitor: Option<(&str, &VisitorInput)>,
 ) -> Api {
-    store::validate_mapping(&row).map_err(failure)?;
+    super::validation::validate(&row)?;
     if !row.enabled {
         relay::validate(
             state,

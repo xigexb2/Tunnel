@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { api, type Account } from '../api'
+import { api, ApiError, type Account } from '../api'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
@@ -29,12 +29,12 @@ const loading = ref(false)
 const busy = ref(false)
 const editing = ref(false)
 const revoking = ref<Identity>()
-const draft = reactive({ owner: '', publicKey: '', ports: '', revision: undefined as string | undefined })
+const draft = reactive({ owner: undefined as string | undefined, publicKey: '', ports: '', revision: undefined as string | undefined })
 
 const eligible = computed(() => {
   const assigned = new Set(identities.value.map(row => row.owner))
   return props.accounts
-    .filter(account => account.role !== 'viewer' && !account.must_change && !assigned.has(account.username))
+    .filter(account => account.enabled && account.role !== 'viewer' && !account.must_change && !assigned.has(account.username))
     .map(account => ({ label: account.username, value: account.username }))
 })
 
@@ -59,7 +59,7 @@ async function load() {
 
 function open(row?: Identity) {
   if (!canConfigure.value) return
-  draft.owner = row?.owner ?? ''
+  draft.owner = row?.owner
   draft.publicKey = row?.public_key ?? ''
   draft.ports = row?.ports.join(', ') ?? ''
   draft.revision = row?.revision
@@ -77,6 +77,13 @@ function portList(text: string) {
   return ports
 }
 
+function validPublicKey(text: string) {
+  const [type, encoded] = text.split(/\s+/, 2)
+  if (type !== 'ssh-ed25519' || !encoded || !/^[A-Za-z0-9+/]{68}$/.test(encoded)) return false
+  // OpenSSH 公钥包含算法名和长度字段，后接 32 字节的 Ed25519 公钥。
+  return atob(encoded).startsWith('\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20')
+}
+
 async function save() {
   if (!canConfigure.value || busy.value) return
   const { signal } = lifetime
@@ -85,7 +92,8 @@ async function save() {
   try {
     if (!draft.owner) throw new Error('请选择平台账号。')
     const publicKey = draft.publicKey.trim()
-    if (!/^ssh-ed25519\s+\S+/.test(publicKey)) throw new Error('请输入 OpenSSH Ed25519 公钥。')
+    if (new TextEncoder().encode(publicKey).length > 1024) throw new Error('SSH 公钥不能超过 1024 字节。')
+    if (!validPublicKey(publicKey)) throw new Error('请粘贴完整的 OpenSSH Ed25519 公钥。')
     const update = { public_key: publicKey, ports: portList(draft.ports), expected_revision: draft.revision }
     const result = await api<Identity>(`${endpoint}/${encodeURIComponent(draft.owner)}`, 'PUT', update, signal)
     if (signal.aborted) return
@@ -94,7 +102,10 @@ async function save() {
     editing.value = false
     message.success('SSH 授权已保存')
   } catch (error) {
-    if (!signal.aborted) formError.value = errorText(error)
+    if (!signal.aborted) {
+      formError.value = error instanceof ApiError && error.status === 409
+        ? 'SSH 授权已变更。请关闭窗口，刷新授权后再编辑。' : errorText(error)
+    }
   } finally {
     if (!signal.aborted) busy.value = false
   }
@@ -120,7 +131,10 @@ async function revoke() {
     revoking.value = undefined
     message.success('SSH 反向监听授权已撤销')
   } catch (error) {
-    if (!signal.aborted) revokeError.value = errorText(error)
+    if (!signal.aborted) {
+      revokeError.value = error instanceof ApiError && error.status === 409
+        ? 'SSH 授权已变更。请关闭窗口，刷新授权后重新选择。' : errorText(error)
+    }
   } finally {
     if (!signal.aborted) busy.value = false
   }
@@ -172,16 +186,18 @@ onUnmounted(() => lifetime.abort())
     </a-modal>
     <a-modal :open="canConfigure && editing" :title="draft.revision ? '编辑 SSH 授权' : '新增 SSH 授权'" :footer="null"
       :mask-closable="false" :keyboard="!busy" @cancel="close">
-      <a-form layout="vertical" :disabled="busy" @finish="save">
-        <a-form-item label="平台账号" name="owner" required>
-          <a-input v-if="draft.revision" :value="draft.owner" disabled />
-          <a-select v-else v-model:value="draft.owner" :options="eligible" show-search placeholder="选择平台账号" />
+      <a-form :model="draft" layout="vertical" :disabled="busy" @finish="save">
+        <a-form-item label="平台账号" name="owner" html-for="ssh-authorization-owner" required>
+          <a-input v-if="draft.revision" id="ssh-authorization-owner" :value="draft.owner" disabled />
+          <a-select v-else id="ssh-authorization-owner" v-model:value="draft.owner" :options="eligible" show-search placeholder="选择平台账号" />
         </a-form-item>
-        <a-form-item label="OpenSSH Ed25519 公钥" name="public-key" required>
-          <a-textarea v-model:value="draft.publicKey" :maxlength="1024" :rows="3" />
+        <a-form-item label="OpenSSH Ed25519 公钥" name="publicKey" html-for="ssh-authorization-key" required
+          extra="粘贴以 ssh-ed25519 开头的完整公钥。">
+          <a-textarea id="ssh-authorization-key" v-model:value="draft.publicKey" :maxlength="1024" :rows="3" />
         </a-form-item>
-        <a-form-item label="反向 TCP 端口" name="ports" required extra="使用逗号或空格分隔，网关还会检查部署端口范围和平台端口组。">
-          <a-input v-model:value="draft.ports" :maxlength="120" autocomplete="off" />
+        <a-form-item label="反向 TCP 端口" name="ports" html-for="ssh-authorization-ports" required
+          extra="使用逗号或空格分隔，网关还会检查部署端口范围和平台端口组。">
+          <a-input id="ssh-authorization-ports" v-model:value="draft.ports" :maxlength="120" autocomplete="off" />
         </a-form-item>
         <a-alert v-if="formError" type="error" show-icon :message="formError" />
         <div class="ssh-actions">

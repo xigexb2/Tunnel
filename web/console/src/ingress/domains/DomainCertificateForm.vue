@@ -20,18 +20,16 @@ async function loadFile(event: Event, kind: 'certificate' | 'privateKey') {
   const input = event.currentTarget as HTMLInputElement
   const file = input.files?.[0]
   if (!file || reading.value || busy.value) return
+  const content = kind === 'certificate' ? certificate : privateKey
+  const fileName = kind === 'certificate' ? certificateFile : privateKeyFile
+  content.value = ''
+  fileName.value = ''
   error.value = ''
   reading.value = true
   try {
-    if (file.size > maxBytes) throw new Error('单个 PEM 文件须小于 64 KiB')
-    const content = await file.text()
-    if (kind === 'certificate') {
-      certificate.value = content
-      certificateFile.value = file.name
-    } else {
-      privateKey.value = content
-      privateKeyFile.value = file.name
-    }
+    if (file.size > maxBytes) throw new Error('单个 PEM 文件不能超过 64 KiB')
+    content.value = await file.text()
+    fileName.value = file.name
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '读取 PEM 文件失败'
   } finally {
@@ -48,13 +46,16 @@ async function submit(remove = false) {
     if (remove) {
       await removeDomainCertificate(props.domain.host)
     } else {
-      if (!certificate.value.includes('-----BEGIN CERTIFICATE-----') || !/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(privateKey.value)) {
-        throw new Error('请选择 PEM 证书链和对应的私钥文件')
-      }
+      if (!certificate.value) throw new Error('请选择 PEM 证书链文件')
+      if (!privateKey.value) throw new Error('请选择与证书对应的 PEM 私钥文件')
+      if (!certificate.value.includes('-----BEGIN CERTIFICATE-----')) throw new Error('证书链格式不正确，请选择 PEM 证书链文件')
+      if (!/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(privateKey.value)) throw new Error('私钥格式不正确，请选择与证书对应的 PEM 私钥文件')
       await saveDomainCertificate(props.domain.host, certificate.value, privateKey.value)
     }
     certificate.value = ''
     privateKey.value = ''
+    certificateFile.value = ''
+    privateKeyFile.value = ''
     confirmingRemoval.value = false
     emit('changed')
   } catch (reason) {

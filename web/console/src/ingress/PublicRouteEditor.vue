@@ -11,6 +11,7 @@ import HttpHeaderRules from '../operations/mapping-editor/HttpHeaderRules.vue'
 import { restoreHeaderRules, validateHeaderRules } from '../operations/mapping-editor/http-header-rules'
 import PublicRouteListenerFields from './route/PublicRouteListenerFields.vue'
 import PublicRouteAuthentication from './route/PublicRouteAuthentication.vue'
+import { headerLines, healthSettings, validBasicUsername, validRoutePath } from './route/route-form'
 import { publicRouteKinds, type PublicBackend, type PublicDomain, type PublicEndpoints, type PublicHealthCheck,
   type PublicRoute, type PublicRouteConfig } from './public-api'
 
@@ -28,6 +29,8 @@ const emit = defineEmits<{
   save: [config: PublicRouteConfig, password?: string]
 }>()
 const original = props.route?.config
+const primaryTarget = ref<InstanceType<typeof TargetSocketField>>()
+const backendTargets = new Map<number, InstanceType<typeof TargetSocketField>>()
 const maxExtraBackends = 7
 let nextBackendId = 0
 const draft = reactive({
@@ -41,7 +44,7 @@ const draft = reactive({
   path: original?.path ?? '/', username: original?.username ?? '', routeUser: original?.route_user ?? '',
   password: '',
   forceHttps: original?.force_https ?? false, passthrough: original?.connect_passthrough ?? false,
-  forwardSourceAddress: original ? original.proxy_protocol === 'v2' : true,
+  forwardSourceAddress: original?.proxy_protocol === 'v2',
   relayProtocol: original?.relay_protocol ?? undefined as RelayProtocol | undefined,
   relayCompression: original?.relay_compression ?? undefined as boolean | undefined,
   requestHeaders: restoreHeaderRules(original?.request_header_rules, original?.request_headers, original?.rewrite_host),
@@ -51,7 +54,7 @@ const draft = reactive({
   healthTimeout: original?.health_check?.timeout_seconds ?? 3 as number | null,
   healthThreshold: original?.health_check?.failure_threshold ?? 3 as number | null,
   healthPath: original?.health_check?.path ?? '/',
-  healthHeaders: lines(original?.health_check?.headers),
+  healthHeaders: headerLines(original?.health_check?.headers),
 })
 const validation = ref('')
 const errorSummary = ref<HTMLElement>()
@@ -130,8 +133,13 @@ function backendSettings(primary: PublicBackend): PublicBackend[] | undefined {
   const seen = new Set([JSON.stringify([primary.provider, primary.target])])
   return draft.backends.map((backend, index) => {
     const provider = backend.provider
-    const target = backend.target.trim()
-    if (!provider || !target) throw new Error(`请选择第 ${index + 2} 个后端的提供端并填写目标地址`)
+    if (!provider) throw new Error(`请选择第 ${index + 2} 个后端的目标客户端`)
+    let target: string
+    try {
+      target = backendTargets.get(backend.id)?.validate() ?? backend.target
+    } catch (reason) {
+      throw new Error(`第 ${index + 2} 个后端：${reason instanceof Error ? reason.message : '请检查目的地址和端口'}`)
+    }
     const key = JSON.stringify([provider, target])
     if (seen.has(key)) throw new Error(`第 ${index + 2} 个后端的提供端和目标与前面的后端重复`)
     seen.add(key)
@@ -139,78 +147,45 @@ function backendSettings(primary: PublicBackend): PublicBackend[] | undefined {
   })
 }
 
-function lines(headers?: Record<string, string>) {
-  return Object.entries(headers ?? {}).map(([name, value]) => `${name}: ${value}`).join('\n')
-}
-
-function parseHeaders(raw: string, label: string) {
-  const result: Record<string, string> = Object.create(null)
-  for (const line of raw.split('\n')) {
-    if (!line.trim()) continue
-    const split = line.indexOf(':')
-    if (split <= 0) throw new Error(`${label}每行填写一个名称和值，使用冒号分隔`)
-    const name = line.slice(0, split).trim().toLowerCase()
-    if (!name || Object.hasOwn(result, name)) throw new Error(`${label}名称不能为空或重复`)
-    result[name] = line.slice(split + 1).trim()
-  }
-  return result
-}
-
-function healthSettings(): PublicHealthCheck | null {
-  if (draft.healthKind === 'off') return null
-  const { healthKind, healthInterval, healthTimeout, healthThreshold } = draft
-  if (healthInterval == null || healthTimeout == null || healthThreshold == null
-    || ![healthInterval, healthTimeout, healthThreshold].every(Number.isInteger)
-    || healthInterval < 1 || healthInterval > 3600
-    || healthTimeout < 1 || healthTimeout > 30 || healthTimeout > healthInterval
-    || healthThreshold < 1 || healthThreshold > 20) {
-    throw new Error('健康检查间隔、超时和失败阈值须在允许范围内，且超时不能超过间隔')
-  }
-  return {
-    kind: healthKind,
-    interval_seconds: healthInterval,
-    timeout_seconds: healthTimeout,
-    failure_threshold: healthThreshold,
-    ...(healthKind === 'http' ? {
-      path: draft.healthPath.trim() || '/',
-      headers: parseHeaders(draft.healthHeaders, '健康检查请求头'),
-    } : {}),
-  }
-}
-
 function save() {
   if (props.busy) return
   validation.value = ''
   const label = draft.label.trim()
-  const target = draft.target.trim()
-  if (!label || !draft.host || !draft.provider || !target) {
-    validation.value = '请填写路由名称、域名、提供端和目标地址'
-    return
-  }
   const supportsUser = draft.kind !== 'https'
   const username = supportsUser ? draft.username.trim() || undefined : undefined
   const routeUser = supportsUser ? draft.routeUser.trim() || undefined : undefined
   const password = supportsUser && draft.password ? draft.password : undefined
-  if ((username && !password && username !== original?.username) || (!username && password)) {
-    validation.value = 'Basic 认证需要同时填写用户名和密码'
-    return
-  }
-  if (routeUser && username && routeUser !== username) {
-    validation.value = '匹配的 Basic 用户名须与认证用户名一致'
-    return
-  }
   try {
     const http = draft.kind === 'http'
+    const path = http ? draft.path.trim() || '/' : '/'
+    if (!label) throw new Error('请输入路由名称')
+    if (new TextEncoder().encode(label).length > 120 || /\p{Cc}/u.test(label)) {
+      throw new Error('路由名称最多 120 字节，请删除控制字符')
+    }
+    if (!draft.host) throw new Error(isTcpmux.value ? '请选择 CONNECT 目标名称' : '请选择业务域名')
     if ((isTcpmux.value || (http && !(legacyWebEntry && draft.listenPort == null))) && !validPort(listenerPort.value)) {
       throw new Error('请选择业务监听端口')
     }
+    if (!draft.provider) throw new Error('请选择目标客户端')
+    const target = primaryTarget.value?.validate() ?? draft.target
+    if (!validRoutePath(path)) throw new Error('请输入以 / 开头的路径前缀，例如 /service，或留空使用 /')
+    if (username && !validBasicUsername(username)) throw new Error('Basic 认证用户名最多 128 字节，请删除冒号和控制字符')
+    if (routeUser && !validBasicUsername(routeUser)) throw new Error('匹配的 Basic 用户名最多 128 字节，请删除冒号和控制字符')
+    if (password && !username) throw new Error('请输入 Basic 认证用户名')
+    if (username && !password && (username !== original?.username || !props.route?.requires_password))
+      throw new Error('请输入 Basic 认证密码')
+    if (password) {
+      const length = new TextEncoder().encode(password).length
+      if (length < 12 || length > 256) throw new Error('请输入 12 至 256 字节的 Basic 认证密码')
+    }
+    if (routeUser && username && routeUser !== username) throw new Error('请让匹配的 Basic 用户名与认证用户名一致')
     const listener = {
       ...(http || isTcpmux.value ? { listen_port: listenerPort.value } : {}),
       ...(http && draft.listenPort != null ? { web_tls: draft.webTls, web_http3: draft.webTls && draft.webHttp3 } : {}),
     }
     emit('save', {
       label, target, host: draft.host, provider: draft.provider,
-      enabled: draft.enabled, kind: draft.kind, path: http ? draft.path.trim() || '/' : '/',
+      enabled: draft.enabled, kind: draft.kind, path,
       username, route_user: routeUser,
       ...listener,
       force_https: http && draft.listenPort == null && draft.forceHttps,
@@ -220,7 +195,7 @@ function save() {
       proxy_protocol: draft.forwardSourceAddress ? 'v2' : null,
       relay_protocol: draft.relayProtocol,
       relay_compression: draft.relayCompression,
-      health_check: healthSettings(),
+      health_check: healthSettings(draft),
       backends: backendSettings({ provider: draft.provider, target }),
     }, password)
   } catch (reason) {
@@ -242,7 +217,7 @@ function save() {
         <a-form-item label="路由名称" html-for="public-label" required>
           <a-input id="public-label" v-model:value="draft.label" :maxlength="120" />
         </a-form-item>
-        <a-form-item label="业务类型" html-for="public-kind" :extra="kindHelp">
+        <a-form-item label="业务类型" html-for="public-kind" :extra="kindHelp" required>
           <a-select id="public-kind" v-model:value="draft.kind" :options="publicRouteKinds" />
         </a-form-item>
       </div>
@@ -259,12 +234,12 @@ function save() {
         </template>
       </a-form-item>
       <a-form-item v-if="draft.kind === 'http'" label="路径前缀" html-for="public-path">
-        <a-input id="public-path" v-model:value="draft.path" placeholder="/" />
+        <a-input id="public-path" v-model:value="draft.path" placeholder="留空使用 /" :maxlength="128" />
       </a-form-item>
       <a-form-item label="目标客户端" html-for="public-provider" required>
         <a-select id="public-provider" v-model:value="draft.provider" :options="providerOptions" show-search option-filter-prop="label" />
       </a-form-item>
-      <TargetSocketField id-prefix="public-target" v-model="draft.target" :disabled="busy" />
+      <TargetSocketField ref="primaryTarget" id-prefix="public-target" v-model="draft.target" ip-only :disabled="busy" />
       <section class="public-backends" aria-labelledby="public-backends-title">
         <div class="public-backends-bar">
           <h2 id="public-backends-title">其他后端</h2>
@@ -281,7 +256,10 @@ function save() {
             <a-select :id="`public-backend-provider-${backend.id}`" v-model:value="backend.provider"
               :options="providerOptions" :disabled="busy" show-search option-filter-prop="label" />
           </a-form-item>
-          <TargetSocketField :id-prefix="'public-backend-target-' + backend.id" v-model="backend.target" :disabled="busy" />
+          <TargetSocketField :ref="field => {
+            if (field) backendTargets.set(backend.id, field as InstanceType<typeof TargetSocketField>)
+            else backendTargets.delete(backend.id)
+          }" :id-prefix="'public-backend-target-' + backend.id" v-model="backend.target" ip-only :disabled="busy" />
         </div>
       </section>
       <MappingRelayField id="public-relay-protocol" v-model="draft.relayProtocol" :providers="relayProviders" :disabled="busy" />
@@ -299,34 +277,34 @@ function save() {
         <Checkbox v-model:checked="draft.passthrough">向目标转发 CONNECT 握手</Checkbox>
       </a-form-item>
       <a-form-item label="转发来源地址" html-for="public-forward-source-address"
-        extra="目标服务须能解析 PROXY 协议头。">
+        extra="开启后通过 HAProxy PROXY v2 协议传递原始来源 IP 和端口。目标服务不支持时请关闭。">
         <Switch id="public-forward-source-address" v-model:checked="draft.forwardSourceAddress" :disabled="busy" />
       </a-form-item>
       <a-alert v-if="proxyChangeDisconnects" type="warning" show-icon message="保存后会断开此路由的现有连接。" />
       <PublicRouteAuthentication v-if="draft.kind !== 'https'" v-model:route-user="draft.routeUser"
         v-model:username="draft.username" v-model:password="draft.password" :tcpmux="isTcpmux"
-        :requires-password="route?.requires_password" />
+        :requires-password="route?.requires_password && draft.username.trim() === original?.username" />
       <a-form-item label="健康检查" html-for="public-health-kind">
         <a-select id="public-health-kind" v-model:value="draft.healthKind" :options="healthOptions" />
       </a-form-item>
       <template v-if="draft.healthKind !== 'off'">
         <div class="form-trio">
-          <a-form-item label="检查间隔（秒）" html-for="public-health-interval">
+          <a-form-item label="检查间隔（秒）" html-for="public-health-interval" required>
             <a-input-number id="public-health-interval" v-model:value="draft.healthInterval"
               :min="1" :max="3600" :precision="0" />
           </a-form-item>
-          <a-form-item label="检查超时（秒）" html-for="public-health-timeout">
+          <a-form-item label="检查超时（秒）" html-for="public-health-timeout" required>
             <a-input-number id="public-health-timeout" v-model:value="draft.healthTimeout"
               :min="1" :max="30" :precision="0" />
           </a-form-item>
-          <a-form-item label="连续失败阈值" html-for="public-health-threshold">
+          <a-form-item label="连续失败阈值" html-for="public-health-threshold" required>
             <a-input-number id="public-health-threshold" v-model:value="draft.healthThreshold"
               :min="1" :max="20" :precision="0" />
           </a-form-item>
         </div>
         <div v-if="draft.healthKind === 'http'" class="form-pair">
           <a-form-item label="检查路径" html-for="public-health-path">
-            <a-input id="public-health-path" v-model:value="draft.healthPath" :maxlength="512" placeholder="/health" />
+            <a-input id="public-health-path" v-model:value="draft.healthPath" :maxlength="512" placeholder="留空使用 /" />
           </a-form-item>
           <a-form-item label="检查请求头" html-for="public-health-headers">
             <a-textarea id="public-health-headers" v-model:value="draft.healthHeaders" :rows="2"

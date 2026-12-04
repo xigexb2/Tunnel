@@ -28,13 +28,25 @@ const lifetime = new AbortController()
 const format = computed(() => catalog.value.format ?? templateFormats[props.channel.kind])
 
 const encoder = new TextEncoder()
-const canSubmit = computed(() => {
+const validation = computed(() => {
   const limits = catalog.value.limits
   const { title, body } = draft.value
-  return Boolean(title.trim() && !/[\r\n]/.test(title)
-    && encoder.encode(title).length <= limits.title_bytes
-    && encoder.encode(body).length <= limits.body_bytes)
+  if (!title.trim()) return '请输入通知标题'
+  if (/[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(title)) return '请输入单行纯文本标题'
+  if (encoder.encode(title).length > limits.title_bytes) return `标题不能超过 ${limits.title_bytes} 字节`
+  if (encoder.encode(body).length > limits.body_bytes) return `正文不能超过 ${limits.body_bytes} 字节`
+  if (format.value === 'json') {
+    try {
+      const document: unknown = JSON.parse(body)
+      if (document && typeof document === 'object' && !Array.isArray(document)) return ''
+    } catch {
+      // 解析器消息可能包含正文内容，统一提示所需格式。
+    }
+    return '请输入有效的 JSON 对象作为 Webhook 正文'
+  }
+  return ''
 })
+const canSubmit = computed(() => !validation.value)
 const dirty = computed(() => draft.value.title !== editing.value.title || draft.value.body !== editing.value.body)
 
 watch(draft, () => { preview.value = undefined })
@@ -53,14 +65,17 @@ async function reviewLatest() {
     const latest = await channelTemplates(props.channel.id, lifetime.signal)
     if (lifetime.signal.aborted) return
     const row = latest.items.find(item => item.event_type === current.event_type && item.phase === current.phase)
-    if (!row) throw new Error('当前渠道已不提供这一场景的模板。')
+    if (!row) {
+      error.value = '当前渠道已不提供这一场景的模板，请返回列表刷新'
+      return
+    }
     catalog.value = latest
     editing.value = row
     emit('updated', row)
     conflict.value = false
     error.value = ''
   } catch (reason) {
-    if (!lifetime.signal.aborted) error.value = reason instanceof Error ? reason.message : '无法读取最新模板'
+    if (!lifetime.signal.aborted) error.value = reason instanceof ApiError ? reason.message : '无法读取最新模板，请稍后重试'
   } finally {
     action.value = undefined
   }
@@ -100,7 +115,7 @@ async function apply(next: 'preview' | 'default' | 'save' | 'reset') {
       confirmation.value = undefined
       error.value = '模板已被其他操作更新，当前草稿已保留。'
     } else {
-      error.value = reason instanceof Error ? reason.message : '模板操作失败'
+      error.value = reason instanceof ApiError ? reason.message : '模板操作失败，请稍后重试'
     }
   } finally {
     action.value = undefined
@@ -163,6 +178,7 @@ onUnmounted(() => lifetime.abort())
           </details>
           <TemplateContentEditor v-model="draft" :format="format" :variables="catalog.variables"
             :limits="catalog.limits" :busy="Boolean(action)" />
+          <a-alert v-if="validation" :message="validation" type="error" show-icon />
         </a-tab-pane>
         <a-tab-pane v-if="editing.default_content" key="default" tab="渠道默认" :disabled="Boolean(action && tab !== 'default')">
           <a-spin :spinning="action === 'default'">

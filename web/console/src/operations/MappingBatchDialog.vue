@@ -37,7 +37,7 @@ async function submit() {
   const disableMode = props.enabled ? undefined : canDrain.value ? mode.value : 'force'
   if (disableMode === 'drain' && (seconds.value === null || !Number.isInteger(seconds.value)
       || seconds.value < 1 || seconds.value > 300)) {
-    error.value = '排空时间须为 1 至 300 秒的整数。'
+    error.value = seconds.value === null ? '请填写最长排空时间。' : '排空时间须为 1 至 300 秒的整数。'
     return
   }
   busy.value = true
@@ -106,7 +106,7 @@ async function submit() {
             <Radio value="drain">等待连接排空</Radio>
           </Radio.Group>
         </a-form-item>
-        <a-form-item v-if="mode === 'drain'" label="最长排空时间（秒）" html-for="batch-mapping-seconds">
+        <a-form-item v-if="mode === 'drain'" label="最长排空时间（秒）" html-for="batch-mapping-seconds" required>
           <a-input-number id="batch-mapping-seconds" v-model:value="seconds" :precision="0"
             :min="1" :max="300" :disabled="busy" />
         </a-form-item>

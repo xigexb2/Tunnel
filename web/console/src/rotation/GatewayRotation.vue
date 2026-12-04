@@ -43,9 +43,8 @@ const errors: Record<string, string> = {
   verification_failed: '新网关证书未通过验证',
   identity_write_failed: '无法保存网关证书及私钥',
 }
-const errorCode = /^[a-z][a-z0-9_]*$/
 const errorLabel = (error: string) => Object.hasOwn(errors, error) ? errors[error]
-  : errorCode.test(error) ? '未识别的轮换错误' : error
+  : '网关证书轮换未完成，请刷新证书状态后重试。'
 const actionName = (action: Change) => action === 'renew' ? '续签证书' : '轮换证书与私钥'
 const base = '/gateway-rotation'
 const lastSuccess = computed(() => lastSuccessfulRotation(panel.value?.operations ?? []))
@@ -60,6 +59,7 @@ const title = computed(() => {
 })
 const submitLabel = computed(() => selected.value?.mode === 'policy' ? (editingPolicy.value ? '继续' : '保存设置')
   : selected.value?.mode === 'operation' && selected.value.action === 'cancel' ? '取消轮换' : '提交轮换')
+const writes = new AbortController()
 let timer: ReturnType<typeof setInterval> | undefined
 let activeRequest: AbortController | undefined
 let disposed = false
@@ -131,26 +131,28 @@ async function submit() {
       if (interval == null) throw new Error('轮换间隔应在 1 至 12 小时之间')
       await api('/rotation-policies/gateway_leaf', 'PATCH', {
         enabled: draft.enabled, interval_seconds: interval, expected_version: draft.version,
-      })
+      }, writes.signal)
+      writes.signal.throwIfAborted()
       message.success('网关自动轮换策略已保存')
     } else {
       const result = dialog.mode === 'start'
         ? await api<{ operation_id: string }>('/rotation-operations', 'POST', {
           resource: 'gateway_leaf', expected_generation: dialog.generation, idempotency_key: dialog.key,
           action: dialog.action,
-        })
+        }, writes.signal)
         : await api<{ operation_id: string }>(operationPath(dialog.id, 'gateway_leaf', undefined, true), 'POST', {
           action: dialog.action, idempotency_key: dialog.action === 'retry' ? dialog.key : undefined,
-        })
+        }, writes.signal)
+      writes.signal.throwIfAborted()
       message.success(dialog.action === 'cancel' ? '轮换操作已取消' : '已提交轮换请求，可在轮换记录中查看进度')
       selectedId.value = result.operation_id
     }
     close()
   } catch (reason) {
-    formError.value = reason instanceof Error ? reason.message : '操作未完成，请重试'
-    if (reason instanceof ApiError && reason.status === 409) {
-      formError.value += '。请关闭此窗口，查看刷新后的状态再操作。'
-    }
+    if (writes.signal.aborted) return
+    formError.value = reason instanceof ApiError && reason.status === 409
+      ? '网关证书或轮换设置已变更。请关闭窗口，查看最新状态后再试。'
+      : reason instanceof Error ? reason.message : '网关证书操作未完成，请重试。'
   } finally {
     busy.value = false
   }
@@ -165,6 +167,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   disposed = true
+  writes.abort()
   activeRequest?.abort()
   activeRequest = undefined
   clearInterval(timer)
@@ -242,8 +245,8 @@ onUnmounted(() => {
           <a-form-item label="启用自动轮换" html-for="gateway-rotation-enabled">
             <Switch id="gateway-rotation-enabled" v-model:checked="draft.enabled" />
           </a-form-item>
-          <a-form-item label="轮换间隔（小时）" extra="可设置 1 至 12 小时，默认 6 小时。">
-            <a-input-number v-model:value="draft.interval" aria-label="轮换间隔，单位小时" :min="1" :max="12" :precision="4" :step="0.5" />
+          <a-form-item label="轮换间隔（小时）" html-for="gateway-rotation-interval" required extra="可设置 1 至 12 小时，默认 6 小时。">
+            <a-input-number id="gateway-rotation-interval" v-model:value="draft.interval" :min="1" :max="12" :precision="4" :step="0.5" :disabled="busy" />
           </a-form-item>
         </template>
         <template v-else-if="selected?.mode === 'policy'">
@@ -264,8 +267,7 @@ onUnmounted(() => {
         <a-descriptions-item label="新证书版本"><code>{{ detail.generation || '—' }}</code></a-descriptions-item>
         <a-descriptions-item label="当前证书版本"><code>{{ panel?.active.generation || '—' }}</code></a-descriptions-item>
         <a-descriptions-item label="发起时间">{{ rotationTime(detail.requested_at) }}</a-descriptions-item>
-        <a-descriptions-item v-if="detail.error" label="错误">{{ errorLabel(detail.error) }}</a-descriptions-item>
-        <a-descriptions-item v-if="detail.error && errorCode.test(detail.error)" label="错误代码"><code>{{ detail.error }}</code></a-descriptions-item>
+        <a-descriptions-item v-if="detail.error" label="处理提示">{{ errorLabel(detail.error) }}</a-descriptions-item>
       </a-descriptions>
     </BusinessDrawer>
   </div>
