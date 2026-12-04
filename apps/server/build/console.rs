@@ -23,16 +23,21 @@ pub(super) fn embed() -> io::Result<()> {
     assets.sort_unstable_by(|left, right| left.0.cmp(&right.0));
 
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo 未提供 OUT_DIR"));
+    let snapshot = output.join("console-assets");
+    fs::create_dir_all(&snapshot)?;
     let mut output = BufWriter::new(File::create(output.join("console_assets.rs"))?);
     writeln!(
         output,
         "pub(crate) static ASSETS: &[tunnel_management::ConsoleAsset] = &["
     )?;
-    for (url, path) in assets {
+    for (index, (url, path)) in assets.into_iter().enumerate() {
         let mime = mime_type(&path);
+        // 编译器读取本次构建的副本，前端重新生成 dist 时不会移除这些文件。
+        let path_in_snapshot = snapshot.join(index.to_string());
+        fs::copy(path, &path_in_snapshot)?;
         writeln!(
             output,
-            "    tunnel_management::ConsoleAsset::new({url:?}, {mime:?}, include_bytes!({path:?})),"
+            "    tunnel_management::ConsoleAsset::new({url:?}, {mime:?}, include_bytes!({path_in_snapshot:?})),"
         )?;
     }
     writeln!(output, "];")?;
