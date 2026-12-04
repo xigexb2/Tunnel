@@ -39,6 +39,7 @@ const filterStatuses = [{ value: '', label: '全部状态' },
   ...Object.entries(statusView).map(([value, item]) => ({ value, label: item.label }))]
 const filterProtocols = [{ value: '', label: '全部协议' }, ...proxyProtocols]
 const busy = computed(() => mutation.value || Boolean(batch.value) || rowChecks.size > 0)
+const filteredByCheck = computed(() => Boolean(query.status) || query.sort === 'status' || query.sort === 'latency_ms')
 const time = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
 let request: AbortController | undefined
 
@@ -136,6 +137,7 @@ async function check(row: DownloadProxy, action: 'test' | 'quality', quiet = fal
         message.success('代理连接正常' + (result.latency_ms == null ? '' : '，延迟 ' + result.latency_ms + ' ms'))
       } else message.warning('代理连接失败，请检查地址和认证设置。')
     }
+    if (!quiet && filteredByCheck.value) await load()
     return result.status === 'available'
   } catch (reason) {
     if (!quiet && !lifetime.signal.aborted) message.error(explain(reason, '代理检测失败，请重试。'))
@@ -155,7 +157,10 @@ async function batchCheck(action: 'test' | 'quality') {
       if (lifetime.signal.aborted) return
       if (await check(row, action, true)) passed += 1
     }
-    if (!lifetime.signal.aborted) message.info('已检测 ' + targets.length + ' 个代理，通过 ' + passed + ' 个。')
+    if (!lifetime.signal.aborted) {
+      if (filteredByCheck.value) await load()
+      message.info('已检测 ' + targets.length + ' 个代理，通过 ' + passed + ' 个。')
+    }
   } finally {
     batch.value = undefined
   }

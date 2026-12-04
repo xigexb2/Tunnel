@@ -16,6 +16,7 @@ const error = ref('')
 const proxyError = ref('')
 const lifetime = new AbortController()
 let polling: ReturnType<typeof setTimeout> | undefined
+let pollRequest: AbortController | undefined
 const busy = computed(() => loading.value || saving.value || starting.value)
 const dirty = computed(() => JSON.stringify(response.value?.settings) !== JSON.stringify(draft.value))
 const proxyChoices = computed(() => {
@@ -39,20 +40,33 @@ function copy(settings: GeoSettings): GeoSettings {
 }
 
 function accept(next: GeoResponse, reset = false) {
+  const keepDraft = !reset && dirty.value
   response.value = next
-  if (reset || !draft.value) draft.value = copy(next.settings)
+  if (!keepDraft || !draft.value) draft.value = copy(next.settings)
+  resumePolling(2000)
+}
+
+function stopPolling() {
   clearTimeout(polling)
-  if (next.status.updating && !lifetime.signal.aborted) {
-    polling = setTimeout(pollStatus, 2000)
+  pollRequest?.abort()
+  pollRequest = undefined
+}
+
+function resumePolling(delay: number) {
+  stopPolling()
+  if (response.value?.status.updating && !lifetime.signal.aborted) {
+    polling = setTimeout(pollStatus, delay)
   }
 }
 
 async function pollStatus() {
+  const request = new AbortController()
+  pollRequest = request
   try {
-    const next = await getGeoSettings(lifetime.signal)
-    if (!lifetime.signal.aborted) accept(next)
+    const next = await getGeoSettings(request.signal)
+    if (pollRequest === request) accept(next)
   } catch {
-    if (!lifetime.signal.aborted) polling = setTimeout(pollStatus, 4000)
+    if (pollRequest === request) resumePolling(4000)
   }
 }
 
@@ -105,18 +119,21 @@ async function save() {
   }
   saving.value = true
   error.value = ''
+  // 写入前废弃正在处理的旧快照，避免它覆盖保存后的设置。
+  stopPolling()
   try {
     accept(await saveGeoSettings(settings, lifetime.signal), true)
     message.success('GeoX 设置已保存')
   } catch (reason) {
     if (!lifetime.signal.aborted) error.value = reason instanceof ApiError ? reason.message : '无法保存 GeoX 设置，请重试。'
+    resumePolling(4000)
   } finally {
     saving.value = false
   }
 }
 
 async function startUpdate() {
-  if (!props.canManage || busy.value || dirty.value || !response.value?.settings.enabled) return
+  if (!props.canManage || busy.value || dirty.value || !response.value?.settings.enabled || response.value.status.updating) return
   starting.value = true
   error.value = ''
   try {
@@ -138,8 +155,8 @@ onMounted(() => {
   void loadProxyChoices()
 })
 onScopeDispose(() => {
-  clearTimeout(polling)
   lifetime.abort()
+  stopPolling()
 })
 </script>
 

@@ -68,6 +68,7 @@ async function encryptWithWebCrypto(
   const clientKey = await subtle.generateKey(curve, false, ['deriveBits'])
   const secret = await subtle.deriveBits({ name: 'ECDH', public: serverKey }, clientKey.privateKey, 256)
   const keyMaterial = await subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey'])
+    .finally(() => new Uint8Array(secret).fill(0))
   const key = await subtle.deriveKey(
     { name: 'HKDF', hash: 'SHA-256', salt, info: protocol },
     keyMaterial,

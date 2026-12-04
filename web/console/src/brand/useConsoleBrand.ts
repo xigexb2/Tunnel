@@ -19,7 +19,7 @@ export function useConsoleBrand(isDark: Readonly<Ref<boolean>>) {
     loading.value = true
     try {
       const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)])
-      const response = await fetch('/api/v1/appearance', { signal })
+      const response = await fetch('/api/v1/appearance', { mode: 'same-origin', signal })
       if (response.ok) setAppearance(await response.json() as ConsoleAppearance)
     } catch {
       // 保留默认品牌。外观设置页允许重新读取服务端配置。

@@ -122,6 +122,7 @@ export async function exportReport(query: ReportQuery, signal: AbortSignal) {
       throw new ApiError(503, '暂时无法导出流量报表，请重试')
     }
     const response = await fetch('/api/v1' + task + '/download', {
+      mode: 'same-origin',
       headers: project.headers,
       signal: request,
     })

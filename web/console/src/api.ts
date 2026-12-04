@@ -122,6 +122,7 @@ async function request<T>(
   try {
     const response = await fetch('/api/v1' + path, {
       method,
+      mode: 'same-origin',
       signal: active,
       headers: { 'Content-Type': 'application/json', 'X-Xigexb-Request': '1', ...(includeProject ? project.headers : undefined) },
       body: data === undefined ? undefined : JSON.stringify(data),

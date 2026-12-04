@@ -85,7 +85,7 @@ export async function readEvents(
     const headers = new Headers(project.headers)
     headers.set('Accept', 'text/event-stream')
     if (cursor) headers.set('Last-Event-ID', cursor)
-    const response = await fetch('/api/v1' + path, { headers, signal: active, cache: 'no-store' })
+    const response = await fetch('/api/v1' + path, { mode: 'same-origin', headers, signal: active, cache: 'no-store' })
     if (!response.ok) throw new ApiError(response.status, '连接实时管理接口失败')
     if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
       throw new ApiError(404, '实时管理接口不可用')

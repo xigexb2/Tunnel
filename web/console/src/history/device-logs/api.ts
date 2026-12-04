@@ -46,6 +46,7 @@ export async function downloadDeviceLogs(device: string, signal: AbortSignal) {
   const project = projectRequest()
   const request = AbortSignal.any([signal, project.signal, AbortSignal.timeout(30_000)])
   const response = await fetch('/api/v1/clients/' + encodeURIComponent(device) + '/logs.jsonl', {
+    mode: 'same-origin',
     headers: project.headers,
     signal: request,
   })
