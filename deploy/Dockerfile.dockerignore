@@ -21,6 +21,7 @@ secrets
 offline-root
 web/console/node_modules
 web/console/dist
+web/console/dist-embed
 **/*.pem
 **/*.key
 **/*.token

@@ -19,7 +19,7 @@ COPY crates/ crates/
 COPY third_party/h3/ third_party/h3/
 
 FROM rust AS server-build
-COPY --from=web /build/dist/ ./web/console/dist/
+COPY --from=web /build/dist-embed/console.json ./web/console/dist-embed/console.json
 RUN cargo build --profile container --locked --package server
 
 FROM rust AS client-build

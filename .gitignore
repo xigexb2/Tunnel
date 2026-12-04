@@ -17,6 +17,7 @@
 /target/
 /web/console/node_modules/
 /web/console/dist/
+/web/console/dist-embed/
 __pycache__/
 *.py[cod]
 *.pdb

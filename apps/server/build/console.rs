@@ -1,6 +1,8 @@
-//! 将构建好的管理台静态文件转成服务端的只读资源表。
+//! 将前端发布的完整资源包转成服务端的只读资源表。
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
+    collections::BTreeMap,
     env,
     fs::{self, File},
     io::{self, BufWriter, Write},
@@ -8,20 +10,28 @@ use std::{
 };
 
 pub(super) fn embed() -> io::Result<()> {
-    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/console/dist");
+    let bundle =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/console/dist-embed/console.json");
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=build/console.rs");
-    println!("cargo::rerun-if-changed={}", dist.display());
-    if !dist.join("index.html").is_file() {
+    println!("cargo::rerun-if-changed={}", bundle.display());
+    let file = File::open(bundle).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            io::Error::new(
+                error.kind(),
+                "缺少管理台资源包，请在仓库根目录执行 pnpm --dir web/console build",
+            )
+        } else {
+            error
+        }
+    })?;
+    let assets: BTreeMap<String, String> = serde_json::from_reader(io::BufReader::new(file))?;
+    if !assets.contains_key("/index.html") {
         return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "缺少管理台构建产物，请在仓库根目录执行 pnpm --dir web/console build",
+            io::ErrorKind::InvalidData,
+            "管理台资源包缺少入口页面",
         ));
     }
-    let mut assets = Vec::new();
-    collect(&dist, &dist, &mut assets)?;
-    assets.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo 未提供 OUT_DIR"));
     let snapshot = output.join("console-assets");
     fs::create_dir_all(&snapshot)?;
@@ -30,11 +40,11 @@ pub(super) fn embed() -> io::Result<()> {
         output,
         "pub(crate) static ASSETS: &[tunnel_management::ConsoleAsset] = &["
     )?;
-    for (index, (url, path)) in assets.into_iter().enumerate() {
-        let mime = mime_type(&path);
-        // 编译器读取本次构建的副本，前端重新生成 dist 时不会移除这些文件。
+    for (index, (url, encoded)) in assets.into_iter().enumerate() {
+        let mime = mime_type(Path::new(&url));
         let path_in_snapshot = snapshot.join(index.to_string());
-        fs::copy(path, &path_in_snapshot)?;
+        let bytes = STANDARD.decode(encoded).map_err(io::Error::other)?;
+        fs::write(&path_in_snapshot, bytes)?;
         writeln!(
             output,
             "    tunnel_management::ConsoleAsset::new({url:?}, {mime:?}, include_bytes!({path_in_snapshot:?})),"
@@ -42,33 +52,6 @@ pub(super) fn embed() -> io::Result<()> {
     }
     writeln!(output, "];")?;
     output.flush()
-}
-
-fn collect(root: &Path, directory: &Path, assets: &mut Vec<(String, PathBuf)>) -> io::Result<()> {
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        let path = entry.path();
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            collect(root, &path, assets)?;
-        } else if kind.is_file() {
-            let mut url = String::new();
-            for part in path.strip_prefix(root).expect("资源应位于构建目录").iter() {
-                let part = part
-                    .to_str()
-                    .ok_or_else(|| io::Error::other("管理台静态资源文件名必须使用 UTF-8"))?;
-                url.push('/');
-                url.push_str(part);
-            }
-            assets.push((url, path));
-        } else {
-            return Err(io::Error::other(format!(
-                "管理台静态资源必须是普通文件或目录：{}",
-                path.display()
-            )));
-        }
-    }
-    Ok(())
 }
 
 fn mime_type(path: &Path) -> &'static str {

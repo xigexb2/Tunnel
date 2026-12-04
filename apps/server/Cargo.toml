@@ -40,3 +40,7 @@ tunnel-storage-postgres = { path = "../../crates/tunnel-storage-postgres" }
 tunnel-storage-mysql = { path = "../../crates/tunnel-storage-mysql" }
 tunnel-transport = { path = "../../crates/tunnel-transport" }
 zeroize = "1"
+
+[build-dependencies]
+base64.workspace = true
+serde_json.workspace = true
