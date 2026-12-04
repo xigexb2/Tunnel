@@ -68,8 +68,8 @@ impl PortPoolProbe {
         native: &NativeIngress,
         endpoints: &PublicEndpoints,
     ) -> anyhow::Result<()> {
-        let _probe = PROBE_GATE.lock().await;
         let _mapping = state.mapping_gate.read().await;
+        let _probe = PROBE_GATE.lock().await;
         let entries = state.db.port_pool_entries().await?;
         let checked = Probe::snapshot(native, endpoints)
             .await
@@ -90,19 +90,13 @@ impl PortPoolProbe {
         entries: Vec<PortPoolEntry>,
     ) -> io::Result<Vec<CheckedEntry>> {
         let mut checked = Vec::with_capacity(entries.len());
-        let mut misses = Vec::new();
-        {
-            let samples = self.0.read().await;
-            for entry in entries {
-                match samples
-                    .get(&entry.port)
-                    .filter(|sample| sample.matches(&entry))
-                {
-                    Some(sample) => checked.push(sample.checked(entry)),
-                    None => misses.push(entry),
-                }
-            }
+        let misses = self.read_samples(entries, &mut checked).await;
+        if misses.is_empty() {
+            return Ok(checked);
         }
+        let _probe = PROBE_GATE.lock().await;
+        // 等待探测锁期间，定时任务或其他请求可能已刷新缺失项。
+        let misses = self.read_samples(misses, &mut checked).await;
         if !misses.is_empty() {
             let measured = Probe::snapshot(native, endpoints)
                 .await
@@ -110,9 +104,28 @@ impl PortPoolProbe {
                 .await?;
             self.remember(&measured).await;
             checked.extend(measured);
-            checked.sort_unstable_by_key(|entry| entry.entry.port);
         }
+        checked.sort_unstable_by_key(|entry| entry.entry.port);
         Ok(checked)
+    }
+
+    async fn read_samples(
+        &self,
+        entries: Vec<PortPoolEntry>,
+        checked: &mut Vec<CheckedEntry>,
+    ) -> Vec<PortPoolEntry> {
+        let mut misses = Vec::new();
+        let samples = self.0.read().await;
+        for entry in entries {
+            match samples
+                .get(&entry.port)
+                .filter(|sample| sample.matches(&entry))
+            {
+                Some(sample) => checked.push(sample.checked(entry)),
+                None => misses.push(entry),
+            }
+        }
+        misses
     }
 
     pub(in crate::resources) async fn remember(&self, checked: &[CheckedEntry]) {

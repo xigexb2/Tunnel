@@ -34,7 +34,6 @@ pub(super) async fn available(
     headers: HeaderMap,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
-    let _probe = PROBE_GATE.lock().await;
     let _guard = state.mapping_gate.read().await;
     let http = state
         .db
@@ -73,6 +72,7 @@ pub(super) async fn available(
     };
     let mut available = Vec::new();
     let sockets = ListenerProbe::default();
+    let _probe = PROBE_GATE.lock().await;
     for (index, mut item) in ports.into_values().enumerate() {
         if index != 0 && index % 128 == 0 {
             tokio::task::yield_now().await;

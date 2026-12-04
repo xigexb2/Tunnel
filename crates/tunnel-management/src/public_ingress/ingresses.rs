@@ -129,8 +129,8 @@ async fn ports(
     headers: HeaderMap,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
-    let _probe = PROBE_GATE.lock().await;
     let _guard = state.mapping_gate.read().await;
+    let _probe = PROBE_GATE.lock().await;
     let mut available = [Vec::new(), Vec::new()];
     let sockets = ListenerProbe::default();
     for (kind, ports) in [PublicKind::Ws, PublicKind::Wss]

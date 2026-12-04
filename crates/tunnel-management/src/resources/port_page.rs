@@ -59,7 +59,6 @@ pub(super) async fn list(
         return Err(ApiError(StatusCode::BAD_REQUEST, "端口筛选参数无效"));
     }
 
-    let _probe = PROBE_GATE.lock().await;
     // 映射及端口池写入共用此锁，避免总数、页面与占用状态来自不同变更。
     let _guard = state.mapping_gate.read().await;
     let db = &state.db;
@@ -124,7 +123,6 @@ pub(super) async fn test_port(
     Path(port): Path<u16>,
 ) -> Api {
     auth(&state, &headers, Permission::Accounts).await?;
-    let _probe = PROBE_GATE.lock().await;
     let _guard = state.mapping_gate.read().await;
     let entry = state
         .db
@@ -132,6 +130,7 @@ pub(super) async fn test_port(
         .await
         .map_err(failure)?
         .ok_or_else(|| not_found("端口未登记"))?;
+    let _probe = PROBE_GATE.lock().await;
     let probe = Probe::snapshot(&native, &endpoints).await;
     let checked = probe.check(entry).map_err(failure)?;
     monitor.remember(std::slice::from_ref(&checked)).await;

@@ -95,7 +95,6 @@ async fn list_ports(
     headers: HeaderMap,
 ) -> Api {
     auth(&state, &headers, Permission::Accounts).await?;
-    let _probe = port_probe::PROBE_GATE.lock().await;
     let _guard = state.mapping_gate.read().await;
     let (groups, entries, providers) = tokio::try_join!(
         state.db.port_groups(),
@@ -274,7 +273,6 @@ async fn available_ports(
     Query(query): Query<PortQuery>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
-    let _probe = port_probe::PROBE_GATE.lock().await;
     let _guard = state.mapping_gate.read().await;
     if !state
         .db
@@ -297,6 +295,7 @@ async fn available_ports(
             .available_ports(&account.username, &query.provider, &query.kind)
             .await
             .map_err(failure)?;
+        let _probe = port_probe::PROBE_GATE.lock().await;
         for (index, row) in candidates.into_iter().enumerate() {
             if index != 0 && index % 128 == 0 {
                 tokio::task::yield_now().await;

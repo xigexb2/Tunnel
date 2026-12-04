@@ -15,7 +15,7 @@ mod monitor;
 pub(super) use monitor::INTERVAL_SECONDS;
 pub use monitor::PortPoolProbe;
 
-// 同一时间只执行一轮列表检测，避免短暂绑定相互误判。
+// 实际绑定互斥，调用方先取得映射读锁，避免并发探测相互误判。
 pub(crate) static PROBE_GATE: Mutex<()> = Mutex::const_new(());
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
