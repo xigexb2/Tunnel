@@ -48,6 +48,7 @@ impl ManagementListeners {
         let http3 = self.http3.run(
             move |mut request: axum::http::Request<Http3RequestBody>, peer| {
                 // HTTP/3 在本进程终止，客户端不能声明反代提供的来源或协议。
+                request.headers_mut().remove("x-real-ip");
                 request.headers_mut().remove("x-forwarded-for");
                 request.headers_mut().remove("x-forwarded-proto");
                 request.extensions_mut().insert(ConnectInfo(peer));

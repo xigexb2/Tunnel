@@ -244,6 +244,7 @@ pub(super) async fn run(
     let visitor_gateway =
         admin::VisitorGateway(format!("wss://{visitor_host}:{}", gateway_addr.port()));
     let port_probe = admin::PortPoolProbe::default();
+    let admin_trusted_proxies = gateway::TrustedProxyPeers::new(admin_trusted_proxy_ip)?;
     let management_router =
         admin::router(state.clone(), native.clone(), crate::console_assets::ASSETS)
             .layer(axum::Extension(visitor_gateway))
@@ -260,7 +261,11 @@ pub(super) async fn run(
             .layer(axum::Extension(public_endpoints.clone()))
             .layer(axum::Extension(token.status()))
             .layer(axum::Extension(material_rotation.clone()))
-            .merge(super::enrollment::router(state.clone(), token.clone()));
+            .merge(super::enrollment::router(
+                state.clone(),
+                token.clone(),
+                admin_trusted_proxies.clone(),
+            ));
     let management_router = match &journal {
         Some(journal) => management_router.layer(axum::Extension(journal.clone())),
         None => management_router,
@@ -280,7 +285,6 @@ pub(super) async fn run(
     let appearance = admin::Appearance::open(&data)
         .await
         .context("加载管理台外观设置")?;
-    let admin_trusted_proxies = gateway::TrustedProxyPeers::new(admin_trusted_proxy_ip)?;
     let management_router = admin::ClientIp::attach(management_router, admin_trusted_proxies)
         .layer(axum::Extension(login_ip_bans))
         .layer(axum::Extension(security_policy))

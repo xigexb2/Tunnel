@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
 };
 use tokio::time::timeout;
-use tunnel_gateway::DeviceEnrollment;
+use tunnel_gateway::{DeviceEnrollment, TrustedProxyPeers};
 use tunnel_protocol::device_key::{self, Response as ResultBody};
 use tunnel_transport::TransportTokenGate;
 
@@ -21,15 +21,21 @@ use tunnel_transport::TransportTokenGate;
 struct Endpoint {
     state: Arc<tunnel_session::State>,
     enrollment: DeviceEnrollment,
+    trusted_proxies: TrustedProxyPeers,
 }
 
-pub(super) fn router(state: Arc<tunnel_session::State>, token: TransportTokenGate) -> Router {
+pub(super) fn router(
+    state: Arc<tunnel_session::State>,
+    token: TransportTokenGate,
+    trusted_proxies: TrustedProxyPeers,
+) -> Router {
     Router::new()
         .route(device_key::PATH, post(enroll))
         .layer(DefaultBodyLimit::max(DeviceEnrollment::MAX_REQUEST_BYTES))
         .with_state(Endpoint {
             state,
             enrollment: DeviceEnrollment::new(token),
+            trusted_proxies,
         })
 }
 
@@ -39,7 +45,7 @@ async fn enroll(
     request: Request,
 ) -> Response {
     if request.extensions().get::<DirectAdminTls>().is_none()
-        && !private_https_hop(peer.ip(), request.headers())
+        && !trusted_https_hop(&endpoint.trusted_proxies, peer.ip(), request.headers())
     {
         return respond(StatusCode::FORBIDDEN, ResultBody::Rejected);
     }
@@ -63,7 +69,10 @@ async fn enroll(
     respond(StatusCode::OK, response)
 }
 
-fn private_https_hop(peer: IpAddr, headers: &HeaderMap) -> bool {
+fn trusted_https_hop(trusted: &TrustedProxyPeers, peer: IpAddr, headers: &HeaderMap) -> bool {
+    if !trusted.contains(peer) {
+        return false;
+    }
     let private = match peer.to_canonical() {
         IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
         IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
