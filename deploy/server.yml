@@ -15,5 +15,7 @@ database: sqlite
 
 # 管理台通过 HTTPS 访问时可开启安全 Cookie。
 # admin_secure_cookie: true
+# 跨主机或容器反代时，填写 Tunnel 看到的反代对端 IP，默认信任本机回环地址。
+# admin_trusted_proxy_ip: [127.0.0.1, "::1"]
 # p2p_advertise: "203.0.113.10:9653"
 log_level: info

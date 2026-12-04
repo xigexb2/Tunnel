@@ -49,7 +49,7 @@ security_opt:
 
 用 Nginx 提供 HTTPS 时，配置管理台域名和站点证书，监听 `443/TCP`。需要 HTTP/3 时再启用 `443/UDP`。在 `proxy_pass http://TUNNEL_WEB_ADDRESS:9650` 中，将 `TUNNEL_WEB_ADDRESS` 换成服务端 Web 地址的域名或 IP。上游请求的 `Host` 使用站点域名，`X-Forwarded-Proto` 设为 `https`，`X-Real-IP` 由 Nginx 用 `$remote_addr` 覆盖。通过 HTTPS 登录时可开启 `admin_secure_cookie`。 [Nginx 配置](nginx-console.conf)
 
-管理入口采用单个有效 `X-Real-IP` 中的客户端地址。请求头缺失、重复或无效时，使用连接对端地址。 [配置参考](../docs/zh-cn/reference.md#服务端配置)
+管理入口只从可信反代读取单个有效的 `X-Real-IP`。默认信任 `127.0.0.1` 和 `::1`。跨主机或容器部署 Nginx 时，将 Tunnel 实际看到的反代对端 IP 加入 `admin_trusted_proxy_ip`。其他情况使用连接对端地址。 [配置参考](../docs/zh-cn/reference.md#服务端配置)
 
 直接访问 Tunnel 的 `9650/UDP` 时，使用网关域名并信任 `cert/root.pem` 中的部署根证书。
 

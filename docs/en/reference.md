@@ -17,6 +17,7 @@
 | `admin_password_file` | Optional initial administrator password file, read during administrator initialization. |
 | `admin` | Tunnel management listener. Defaults to `0.0.0.0:9650`. TCP serves the console, management API, and device enrollment. UDP serves management HTTP/3 with the gateway certificate. |
 | `admin_secure_cookie` | Defaults to `false` for console sign-in over HTTP. Set it to `true` with an HTTPS management endpoint to send session cookies only over HTTPS. |
+| `admin_trusted_proxy_ip` | Reverse proxy IPs trusted by the management listener. Defaults to `[127.0.0.1, "::1"]`. For a proxy on another host or container, use the connection peer IP observed by Tunnel. On the command line, repeat `--admin-trusted-proxy-ip` for each address. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
@@ -42,7 +43,7 @@ TCP/UDP mappings to an HTTP, HTTPS, WS, or WSS target can set custom request hea
 
 To create a visitor tunnel, select source client A and its listen address and port, then select destination client B and the target address and port. The source client must bind the socket before the mapping is saved. Select the ingress and target protocols separately. XTCP direct connections use TCP at both ends.
 
-Nginx terminates public HTTPS, forwards requests over HTTP to `9650/TCP`, and overwrites `X-Real-IP` with the client address it receives. The management listener uses the address from a single valid `X-Real-IP` header. If the header is missing, duplicated, or invalid, it uses the connection peer address. Nginx accesses the device token endpoint over its private upstream connection. [Nginx example](../../deploy/nginx-console.conf)
+Nginx terminates public HTTPS, forwards requests over HTTP to `9650/TCP`, and overwrites `X-Real-IP` with the client address it receives. The management listener uses a single valid `X-Real-IP` value when the connection comes from a reverse proxy in `admin_trusted_proxy_ip`. In all other cases it uses the connection peer address. Nginx accesses the device token endpoint over its private upstream connection. [Nginx example](../../deploy/nginx-console.conf)
 
 ### Web Reverse Proxy
 
@@ -153,6 +154,16 @@ The program creates missing directories on startup. With only `data_path` set to
 | `client --config client.yml status` / `reload` / `stop` | Query, reload, or stop the local instance for this data directory. |
 
 Run `server run --help`, `server --help`, or `client --help` for the full options supported by your binary.
+
+## GeoX data, download proxies, and MQTT relays
+
+Under **Security → GeoX Data**, configure geolocation lookups and automatic updates. The default interval is 24 hours and the minimum is 30 minutes. The GeoIP, GeoSite, Country MMDB, and ASN URLs default to the upstream HTTPS assets from MetaCubeX. Each source can be customized or reset.
+
+Security groups and login ban rules accept an IP address, CIDR range, `GEOIP,CN` (mainland China), `GEOIP,!CN` (known locations outside mainland China), `GEOIP,LAN` (local network), or `IP-ASN,13335` (autonomous system number). For the United States or Japan, use `GEOIP,US` or `GEOIP,JP`. The GeoSite file can be updated, and source rules match the source IP address. A ban rule can be permanent or expire at a configured time.
+
+Under **System → Proxy Configuration**, register an HTTP, HTTPS, SOCKS5, or SOCKS5H proxy. Downloads try the configured backup chain in order after a failure. The system rejects circular backup chains.
+
+Under **Resources → MQTT Relays**, register each broker with its address, authentication, topic namespace, and TLS configuration. Bind an MQTT relay when enrolling an MQTT client, then apply the new client configuration. Supply a client certificate and private key when the broker requires mutual TLS. Mappings can select MQTT as the work relay for that target. The mapping editor also provides access to the relay configuration.
 
 ## Management API
 

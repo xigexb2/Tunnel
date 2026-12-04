@@ -17,6 +17,7 @@
 | `admin_password_file` | 可选的初始管理员密码文件。服务端只在初始化管理员时读取。 |
 | `admin` | Tunnel 管理入口，默认监听 `0.0.0.0:9650`。TCP 提供管理台、管理 API 和设备领证，UDP 使用网关证书提供管理端 HTTP/3。 |
 | `admin_secure_cookie` | 默认 `false`，可通过 HTTP 登录管理台。使用 HTTPS 管理入口时可设为 `true`，让登录 Cookie 仅通过 HTTPS 发送。 |
+| `admin_trusted_proxy_ip` | 管理入口信任的反代 IP 列表，默认 `[127.0.0.1, "::1"]`。跨主机或容器反代时填写 Tunnel 实际看到的连接对端 IP。命令行可重复使用 `--admin-trusted-proxy-ip`。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
 | `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
@@ -42,7 +43,7 @@
 
 新建访问者穿透时选择来源客户端 A 及其监听地址、端口，再选择目标客户端 B 及目的地址、端口。来源端实际绑定成功后才保存。入口协议和目标协议可分别选择，XTCP 直连使用 TCP 入口和 TCP 目标。
 
-Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`，并用接收到的客户端地址覆盖 `X-Real-IP`。管理入口采用单个有效 `X-Real-IP` 中的地址。请求头缺失、重复或无效时，使用连接对端地址。设备口令接口通过内网的 Nginx 后端接入。 [Nginx 示例](../../deploy/nginx-console.conf)
+Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`，并用接收到的客户端地址覆盖 `X-Real-IP`。仅当连接来自 `admin_trusted_proxy_ip` 配置的可信反代，且只有一个有效的 `X-Real-IP` 值时，管理入口才采用该地址。其他情况使用连接对端地址。设备口令接口通过内网的 Nginx 后端接入。 [Nginx 示例](../../deploy/nginx-console.conf)
 
 ### Web 反向代理
 
@@ -153,6 +154,16 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 | `client --config client.yml status` / `reload` / `stop` | 查询、重载或停止对应数据目录的本机实例。 |
 
 运行 `server run --help`、`server --help` 或 `client --help` 查看当前制品支持的完整参数。
+
+## GeoX 数据、下载代理与 MQTT 中继
+
+「安全 → GeoX 数据」可开启地理规则和自动更新。更新间隔默认 24 小时，最短 30 分钟。四个默认 HTTPS 地址取自 MetaCubeX 的 GeoIP、GeoSite、Country MMDB 和 ASN 数据，可逐项改用自定义来源或恢复默认。
+
+安全组来源条件和「安全管理 → IP 封禁 → 封禁规则」支持 IP、CIDR、`GEOIP,CN`（中国大陆）、`GEOIP,!CN`（中国大陆以外的已知地理地址）、`GEOIP,LAN`（局域网）和 `IP-ASN,13335`（自治系统编号）。可用 `GEOIP,US` 和 `GEOIP,JP` 匹配美国、日本。GeoSite 文件可更新，来源规则按来源 IP 匹配。封禁可永久生效，也可设置期限。
+
+「系统 → 代理配置」支持 HTTP、HTTPS、SOCKS5 与 SOCKS5H。为代理指定备用项后，下载会沿备用链依次尝试。系统拒绝形成循环的配置。
+
+在「资源 → 中继 MQTT」登记 Broker 的地址、认证、MQTT 主题命名空间及 TLS 配置。登记 MQTT 接入客户端时绑定一个中继，再应用新客户端配置。Broker 要求双向 TLS 时可填写客户端证书和私钥。此后可以在穿透中为该目标选择 MQTT 工作中继。添加穿透时也可打开 MQTT 资源配置。
 
 ## 管理 API
 
