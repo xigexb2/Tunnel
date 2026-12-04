@@ -5,6 +5,7 @@ use super::{
     ActiveIdentity, Config, DeploymentFiles, IdentitySource, IdentityStore, StoredIdentity,
 };
 use anyhow::{Context, Result, bail, ensure};
+use std::borrow::Cow;
 use tunnel_pki as pki;
 use tunnel_protocol::device_key::{Request, Response, valid_client_key};
 use tunnel_transport as wire;
@@ -123,18 +124,27 @@ impl Config {
         self.activate(stored).map(Some)
     }
 
-    fn web_root<'a>(&'a self, stored: &'a StoredIdentity) -> Result<&'a str> {
-        let tunnel_ca = match &self.source {
-            IdentitySource::LegacyRoot(root) => Some(root.as_str()),
-            IdentitySource::Deployment(_) => stored
-                .tunnel_ca
-                .as_deref()
-                .or(stored.identity_ca.as_deref()),
-        };
-        self.web_ca
-            .as_deref()
-            .or(tunnel_ca)
-            .context("HTTP/3 设备领证缺少用于验证网关证书的 CA")
+    fn web_root<'a>(&'a self, stored: &'a StoredIdentity) -> Result<Cow<'a, str>> {
+        if let Some(root) = &self.web_ca {
+            return Ok(Cow::Borrowed(root));
+        }
+        match &self.source {
+            IdentitySource::LegacyRoot(root) => Ok(Cow::Borrowed(root)),
+            IdentitySource::Deployment(files) => {
+                let tunnel_ca = stored
+                    .tunnel_ca
+                    .as_deref()
+                    .or(stored.identity_ca.as_deref())
+                    .context("HTTP/3 设备领证缺少用于验证网关证书的 CA")?;
+                // 保留已验证的信任，同时接受管理员补发的 Tunnel CA 以完成换代。
+                match files.configured_tunnel_ca()? {
+                    Some(configured) if configured != tunnel_ca => {
+                        Ok(Cow::Owned(format!("{tunnel_ca}\n{configured}")))
+                    }
+                    _ => Ok(Cow::Borrowed(tunnel_ca)),
+                }
+            }
+        }
     }
 
     async fn refresh_stored(&self, stored: &mut StoredIdentity) -> Result<bool> {
@@ -147,9 +157,13 @@ impl Config {
             include_tunnel_ca,
         };
         let web_root = self.web_root(stored)?;
-        let response =
-            wire::device_key::issue(&self.web_endpoint, Some(web_root), &self.dial, &request)
-                .await?;
+        let response = wire::device_key::issue(
+            &self.web_endpoint,
+            Some(web_root.as_ref()),
+            &self.dial,
+            &request,
+        )
+        .await?;
         let Response::Issued {
             chain,
             expires_at,

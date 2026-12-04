@@ -3,13 +3,18 @@
 use crate::{DialConfig, dialer::Dialer};
 use anyhow::{Context, Result, anyhow, ensure};
 use bytes::{Buf, BufMut, Bytes};
-use http::{Request as HttpRequest, StatusCode, Uri, header, uri::Authority};
+use futures_util::stream::{FuturesUnordered, StreamExt};
+use http::{HeaderMap, Request as HttpRequest, StatusCode, Uri, header, uri::Authority};
 use quinn::{
     Connection, Endpoint, TransportConfig,
     crypto::rustls::{HandshakeData, QuicClientConfig},
 };
 use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
-use std::{net::Ipv6Addr, sync::Arc, time::Duration};
+use std::{
+    net::{Ipv6Addr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::time::timeout;
 use tunnel_protocol::{
     IO_TIMEOUT_SECS, MAX_FRAME,
@@ -20,6 +25,8 @@ const DEFAULT_PORT: u16 = 9650;
 const ALPN: &[u8] = b"h3";
 const MAX_FIELD_SECTION_SIZE: u64 = 32 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+const ADDRESS_FALLBACK_DELAY: Duration = Duration::from_millis(250);
+const MAX_PARALLEL_HANDSHAKES: usize = 2;
 
 pub async fn issue(
     endpoint: &str,
@@ -140,37 +147,73 @@ async fn connect(
     port: u16,
     config: quinn::ClientConfig,
 ) -> Result<(Endpoint, Connection)> {
+    let mut addresses = dialer.resolve(host, port).await?;
+    let preferred_family_is_ipv4 = addresses[0].is_ipv4();
+    if let Some(other_family) = addresses
+        .iter()
+        .position(|address| address.is_ipv4() != preferred_family_is_ipv4)
+    {
+        addresses[1..=other_family].rotate_right(1);
+    }
+    let mut addresses = addresses.into_iter();
+    let mut handshakes = FuturesUnordered::new();
+    if let Some(address) = addresses.next() {
+        handshakes.push(connect_address(dialer, host, &config, address));
+    }
     let mut failure = anyhow!("设备签发入口无可用地址");
-    for address in dialer.resolve(host, port).await? {
-        let result = async {
-            let local = dialer.bind_address(address);
-            let endpoint = Endpoint::client(local)
-                .with_context(|| format!("绑定设备签发 UDP 源地址 {local}"))?;
-            // 仅在发送签发申请前换地址，等待完整握手并验证服务端证书。
-            let connection = timeout(
-                HANDSHAKE_TIMEOUT,
-                endpoint.connect_with(config.clone(), address, host)?,
-            )
-            .await
-            .context("HTTP/3 握手超时")?
-            .context("HTTP/3 握手或服务端证书校验失败")?;
-            let handshake = connection
-                .handshake_data()
-                .and_then(|data| data.downcast::<HandshakeData>().ok())
-                .context("HTTP/3 连接缺少握手信息")?;
-            ensure!(
-                handshake.protocol.as_deref() == Some(ALPN),
-                "入口未协商 HTTP/3"
-            );
-            Ok((endpoint, connection))
-        }
-        .await;
+    while !handshakes.is_empty() {
+        // 给首选地址一个握手窗口，避免某个地址不可达时耗尽请求预算。
+        let result = if handshakes.len() < MAX_PARALLEL_HANDSHAKES && addresses.len() > 0 {
+            match timeout(ADDRESS_FALLBACK_DELAY, handshakes.next()).await {
+                Ok(result) => result,
+                Err(_) => {
+                    if let Some(address) = addresses.next() {
+                        handshakes.push(connect_address(dialer, host, &config, address));
+                    }
+                    continue;
+                }
+            }
+        } else {
+            handshakes.next().await
+        };
         match result {
-            Ok(peer) => return Ok(peer),
-            Err(error) => failure = error,
+            Some(Ok(peer)) => return Ok(peer),
+            Some(Err(error)) => failure = error,
+            None => break,
+        }
+        if let Some(address) = addresses.next() {
+            handshakes.push(connect_address(dialer, host, &config, address));
         }
     }
     Err(failure).context("连接 HTTP/3 设备签发入口")
+}
+
+async fn connect_address(
+    dialer: &Dialer,
+    host: &str,
+    config: &quinn::ClientConfig,
+    address: SocketAddr,
+) -> Result<(Endpoint, Connection)> {
+    let local = dialer.bind_address(address);
+    let endpoint =
+        Endpoint::client(local).with_context(|| format!("绑定设备签发 UDP 源地址 {local}"))?;
+    // 候选地址只建立握手，胜出的连接才发送签发申请。
+    let connection = timeout(
+        HANDSHAKE_TIMEOUT,
+        endpoint.connect_with(config.clone(), address, host)?,
+    )
+    .await
+    .with_context(|| format!("HTTP/3 地址 {address} 握手超时"))?
+    .with_context(|| format!("HTTP/3 地址 {address} 握手或服务端证书校验失败"))?;
+    let handshake = connection
+        .handshake_data()
+        .and_then(|data| data.downcast::<HandshakeData>().ok())
+        .context("HTTP/3 连接缺少握手信息")?;
+    ensure!(
+        handshake.protocol.as_deref() == Some(ALPN),
+        "入口未协商 HTTP/3"
+    );
+    Ok((endpoint, connection))
 }
 
 async fn receive_response(
@@ -194,22 +237,14 @@ async fn receive_response(
         "HTTP/3 设备签发入口返回 HTTP {}",
         response.status()
     );
-    let length = response
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .map(|value| Ok::<_, anyhow::Error>(value.to_str()?.parse::<usize>()?))
-        .transpose()
-        .context("设备签发响应长度无效")?;
-    ensure!(
-        length.is_none_or(|length| length <= MAX_FRAME),
-        "设备签发响应过大"
-    );
+    let length = response_length(response.headers())?;
 
-    let mut body = Vec::new();
+    let limit = length.unwrap_or(MAX_FRAME);
+    let mut body = Vec::with_capacity(length.unwrap_or_default());
     while let Some(chunk) = stream.recv_data().await.context("读取设备签发响应正文")? {
         ensure!(
-            chunk.remaining() <= MAX_FRAME - body.len(),
-            "设备签发响应过大"
+            chunk.remaining() <= limit - body.len(),
+            "设备签发响应过大或超出声明长度"
         );
         body.put(chunk);
     }
@@ -222,4 +257,23 @@ async fn receive_response(
         "设备签发响应不完整"
     );
     serde_json::from_slice(&body).map_err(|_| anyhow!("设备签发响应格式无效"))
+}
+
+fn response_length(headers: &HeaderMap) -> Result<Option<usize>> {
+    let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
+    let Some(length) = lengths.next() else {
+        return Ok(None);
+    };
+    ensure!(
+        lengths.next().is_none()
+            && !length.as_bytes().is_empty()
+            && length.as_bytes().iter().all(u8::is_ascii_digit),
+        "设备签发响应长度无效"
+    );
+    let length = length
+        .to_str()?
+        .parse::<usize>()
+        .context("设备签发响应长度无效")?;
+    ensure!(length <= MAX_FRAME, "设备签发响应过大");
+    Ok(Some(length))
 }
