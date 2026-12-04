@@ -68,6 +68,14 @@ function writeConfig(file, rows) {
     { mode: 0o600 })
 }
 
+function readIdentity(client) {
+  return JSON.parse(readFileSync(join(client.identity, 'current.json'), 'utf8'))
+}
+
+function certificateFingerprint(chain) {
+  return createHash('sha256').update(new X509Certificate(chain).raw).digest('base64url')
+}
+
 export async function fixture(work, {
   candidateServer, candidateClient, previousClient, discardProbes = false, automaticRelay = false,
 }) {
@@ -180,11 +188,10 @@ export async function fixture(work, {
     const initializer = enrollmentClient
     assert(initializer, '当前测试服务端必须有对应的首次领证客户端')
     const reuse = initializer !== binary
-    const client = { id, process: launchClient(initializer, reuse ? label + '-enroll' : label) }
+    const client = { id, identity, process: launchClient(initializer, reuse ? label + '-enroll' : label) }
     clients.push(client)
     await waitClients()
-    const currentIdentity = () => JSON.parse(readFileSync(join(identity, 'current.json'), 'utf8'))
-    const state = currentIdentity()
+    const state = readIdentity(client)
     assert(new X509Certificate(state.chain).fingerprint256 === fingerprint, '控制连接使用下发的测试客户端证书')
     assert(state.transport_token.length >= 32, '客户端取得通信口令')
     if (reuse) {
@@ -194,7 +201,9 @@ export async function fixture(work, {
         .some(row => row.id === id && row.online), '等待领证客户端退出')
       client.process = launchClient(binary, label)
       await waitClients()
-      assert.equal(new X509Certificate(currentIdentity().chain).fingerprint256, fingerprint, '切换后沿用已提交身份')
+      const retained = readIdentity(client)
+      assert.equal(new X509Certificate(retained.chain).fingerprint256, fingerprint, '切换后沿用已提交身份')
+      assert(retained.transport_token === state.transport_token, '切换后沿用已提交的通信口令')
     }
     enrollments.push({ label, transport: initializer === candidateClient ? 'http3' : 'legacy-https', reused: reuse })
     return id
@@ -211,11 +220,16 @@ export async function fixture(work, {
 
   async function renewClient(id) {
     const path = '/clients/' + id + '/rotation'
+    const client = clients.find(client => client.id === id)
+    assert(client, '轮换设备须由当前夹具启动')
     const before = ok(await session.request(path), '查询测试证书状态')
+    assert.equal(certificateFingerprint(readIdentity(client).chain), before.fingerprint, '轮换前设备证书已生效')
     ok(await session.request('/clients/' + id + '/rotate', 'POST', {}), '请求测试客户端证书续期')
     await waitFor(async () => {
       const after = ok(await session.request(path), '查询测试证书续期结果')
       return typeof after.generation === 'number' && after.generation > before.generation
+        && after.fingerprint !== before.fingerprint
+        && certificateFingerprint(readIdentity(client).chain) === after.fingerprint
     }, '测试客户端证书未完成续期')
     await waitClients()
   }

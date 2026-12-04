@@ -68,7 +68,7 @@ async function runCase(name, body, options) {
   result.status = 'passed'
 }
 
-async function verifyAfterRestart(run, relayPort) {
+async function verifyTraffic(run, relayPort, failure) {
   await run.waitClients()
   await waitFor(async () => {
     try {
@@ -78,7 +78,7 @@ async function verifyAfterRestart(run, relayPort) {
     } catch {
       return false
     }
-  }, '服务端切换后现有映射未恢复')
+  }, failure)
 }
 
 async function switchServer(run, nextServer) {
@@ -100,14 +100,15 @@ try {
       const visitor = await run.startClient(client, 'visitor', kcp)
       await verifyVisitors(run.session, provider, visitor, run.gateway, targets,
         testingLegacyClient ? () => switchServer(run, server) : undefined)
-      await verifyRelay(run.session, provider, targets, kcp)
+      const relayPort = await verifyRelay(run.session, provider, targets, kcp)
       if (testingLegacyClient) {
         await verifyLegacyVisitorRejection(run.session, provider, visitor, run.gateway, targets)
       } else if (name === 'candidate') {
         await verifyVisitorPortOccupation(run.session, provider, visitor, run.gateway, targets)
       }
       await run.renewClient(provider)
-      console.log('  PASS 客户端证书续期并恢复控制连接')
+      await verifyTraffic(run, relayPort, '证书续期后现有映射未恢复')
+      console.log('  PASS 客户端证书续期、本地身份提交及 TCP/UDP 回包')
     })
   }
 
@@ -137,11 +138,11 @@ try {
     await run.stopServer()
     const snapshot = run.backupServer()
     await run.startServer(candidateServer)
-    await verifyAfterRestart(run, relayPort)
+    await verifyTraffic(run, relayPort, '升级后现有映射未恢复')
     await run.stopServer()
     run.restoreServer(snapshot)
     await run.startServer(previousServer)
-    await verifyAfterRestart(run, relayPort)
+    await verifyTraffic(run, relayPort, '回滚后现有映射未恢复')
     console.log('  PASS 回滚旧服务端后原客户端、身份和映射恢复 TCP/UDP 业务')
   })
   report.passed = true
