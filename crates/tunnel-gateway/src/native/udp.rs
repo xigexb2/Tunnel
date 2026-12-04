@@ -15,7 +15,7 @@ use std::{
 use tokio::{
     sync::{Semaphore, mpsc, watch},
     task::{Id, JoinSet},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 use tunnel_protocol::{
     Kind,
@@ -275,19 +275,22 @@ async fn forward_queries(
         preferred = Some(member);
         let attribution = route.relay_traffic(member, bound.identity_generation).await;
         let bandwidth = &mut bandwidths[member];
-        let ttl = lifetime(bound.expires);
-        if ttl.is_zero() {
+        let now = Instant::now();
+        let deadline = now + lifetime(bound.expires);
+        if deadline == now {
             return Ok(());
         }
         let (mut out, mut input) = wire::split(bound.socket);
         let metrics = route.metrics(&attribution);
         let _active = metrics.route.track_session();
         let _udp = metrics.account.track_udp();
-        quota.take(len, true).await?;
         tokio::select! {
             biased;
             _ = bound.device_use.cancelled() => return Ok(()),
-            result = timeout(ttl, wire::write_data(&mut out, raw)) => result??,
+            result = timeout_at(deadline, async {
+                quota.take(len, true).await?;
+                wire::write_data(&mut out, raw).await
+            }) => result??,
         }
         metrics.record(len, true, true);
         if policy.responses == 0 || policy.timeout_ms == 0 {
@@ -295,7 +298,9 @@ async fn forward_queries(
         }
 
         let mut credit = ((len + HEADER_BUDGET) * RESPONSE_MULTIPLIER).min(MAX_CREDIT);
-        let window = Duration::from_millis(u64::from(policy.timeout_ms)).min(ttl);
+        // 写入和响应窗口共享工作连接截止时间，两个阶段不能重复使用证书剩余寿命。
+        let response_deadline =
+            (Instant::now() + Duration::from_millis(u64::from(policy.timeout_ms))).min(deadline);
         let download = async {
             for _ in 0..policy.responses {
                 let Some(raw) = wire::read_data(&mut input).await? else {
@@ -319,7 +324,7 @@ async fn forward_queries(
         let response = tokio::select! {
             biased;
             _ = bound.device_use.cancelled() => return Ok(()),
-            result = timeout(window, download) => result,
+            result = timeout_at(response_deadline, download) => result,
         };
         if let Ok(result) = response {
             result?;

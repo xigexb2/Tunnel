@@ -2,11 +2,11 @@
 
 use super::{
     MAX_BUFFER, MAX_HEADERS, ProxyError, ProxyResponse, RouteAccess,
-    body::{AbortDriver, ProxyStream},
-    empty, headers,
+    body::{AbortDriver, BODY_IDLE_LIMIT, ProxyStream},
+    empty, error_response, headers,
     websocket::Switched,
 };
-use crate::public_ingress::work::PublicStream;
+use crate::{public_ingress::work::PublicStream, relay::Activity};
 use anyhow::{Context, Result, ensure};
 use http_body_util::BodyExt;
 use hyper::{
@@ -15,7 +15,7 @@ use hyper::{
     upgrade::{self, OnUpgrade},
 };
 use hyper_util::rt::TokioIo;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub(super) async fn forward<B>(
     mut work: PublicStream,
@@ -42,10 +42,16 @@ where
             tracing::debug!(%error, "HTTP 目标连接已结束");
         }
     }));
+    // 活跃上传可持续转发，只有等待响应首部期间长时间无业务数据才释放中继。
+    let activity = Arc::new(Activity::new());
+    let request = request.map(|body| ProxyStream::new(body).with_upload(activity.clone()));
     let mut response = tokio::select! {
         biased;
         _ = revoked.changed() => anyhow::bail!("HTTP 路由授权已撤销"),
-        response = sender.send_request(request.map(ProxyStream::new)) => response?,
+        response = sender.send_request(request) => response?,
+        _ = activity.idle_at_least(BODY_IDLE_LIMIT) => {
+            return Ok(error_response(StatusCode::GATEWAY_TIMEOUT));
+        }
     };
     let is_upgrade = response.status() == StatusCode::SWITCHING_PROTOCOLS;
     if is_upgrade {

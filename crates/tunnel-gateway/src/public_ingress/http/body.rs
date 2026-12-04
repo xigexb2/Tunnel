@@ -1,12 +1,14 @@
 //! 流式传递数据帧，并在响应取消时关闭配套的工作连接驱动
 
 use super::{ProxyBody, ProxyError};
+use crate::relay::Activity;
 use http_body_util::BodyExt;
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 use std::{
     future::Future,
     io,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
@@ -16,7 +18,7 @@ use tokio::{
     time::{Instant, Sleep, sleep_until},
 };
 
-const BODY_IDLE_LIMIT: Duration = Duration::from_secs(60);
+pub(super) const BODY_IDLE_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub(in crate::public_ingress) struct RouteAccess(pub(super) watch::Receiver<()>);
@@ -40,6 +42,7 @@ pub(super) struct ProxyStream {
     driver: Option<AbortDriver>,
     revoked: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     idle: Option<Pin<Box<Sleep>>>,
+    upload: Option<Arc<Activity>>,
     finished: bool,
 }
 
@@ -54,6 +57,7 @@ impl ProxyStream {
             driver: None,
             revoked: None,
             idle: None,
+            upload: None,
             finished: false,
         }
     }
@@ -64,11 +68,17 @@ impl ProxyStream {
         self
     }
 
+    pub(super) fn with_upload(mut self, activity: Arc<Activity>) -> Self {
+        self.upload = Some(activity);
+        self
+    }
+
     fn finish(&mut self) {
         self.finished = true;
         self.driver.take();
         self.revoked.take();
         self.idle.take();
+        self.upload.take();
     }
 }
 
@@ -96,6 +106,11 @@ impl Body for ProxyStream {
         loop {
             match Pin::new(&mut self.body).poll_frame(cx) {
                 Poll::Ready(Some(Ok(frame))) => {
+                    if let Some(activity) = &self.upload
+                        && frame.data_ref().is_some_and(|bytes| !bytes.is_empty())
+                    {
+                        activity.mark();
+                    }
                     if let Some(idle) = &mut self.idle {
                         idle.as_mut().reset(Instant::now() + BODY_IDLE_LIMIT);
                     }
