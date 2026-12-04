@@ -160,7 +160,7 @@ async fn connect(
     if let Some(address) = addresses.next() {
         handshakes.push(connect_address(dialer, host, &config, address));
     }
-    let mut failure = anyhow!("设备签发入口无可用地址");
+    let mut failure = None;
     while !handshakes.is_empty() {
         // 给首选地址一个握手窗口，避免某个地址不可达时耗尽请求预算。
         let result = if handshakes.len() < MAX_PARALLEL_HANDSHAKES && addresses.len() > 0 {
@@ -178,14 +178,25 @@ async fn connect(
         };
         match result {
             Some(Ok(peer)) => return Ok(peer),
-            Some(Err(error)) => failure = error,
+            Some(Err(error)) => {
+                // 备用地址的超时不覆盖已经收到的证书或协议错误。
+                let timed_out = error.is::<tokio::time::error::Elapsed>()
+                    || matches!(
+                        error.downcast_ref::<quinn::ConnectionError>(),
+                        Some(quinn::ConnectionError::TimedOut)
+                    );
+                if failure.is_none() || !timed_out {
+                    failure = Some(error);
+                }
+            }
             None => break,
         }
         if let Some(address) = addresses.next() {
             handshakes.push(connect_address(dialer, host, &config, address));
         }
     }
-    Err(failure).context("连接 HTTP/3 设备签发入口")
+    Err(failure.unwrap_or_else(|| anyhow!("设备签发入口无可用地址")))
+        .context("连接 HTTP/3 设备签发入口")
 }
 
 async fn connect_address(
