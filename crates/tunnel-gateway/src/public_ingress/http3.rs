@@ -1,6 +1,6 @@
 //! 公网 HTTP/3 终止使用同一套 HTTP 路由授权和业务转发。
 
-use super::{IngressPeer, PublicIngress, http, https::identity};
+use super::{IngressPeer, PublicIngress, WebTransport, http};
 use anyhow::{Context, Result, ensure};
 use h3::{error::Code, server::RequestResolver};
 use hyper::{Response, Version, body::Bytes};
@@ -9,19 +9,17 @@ use quinn::{
     crypto::rustls::{HandshakeData, QuicServerConfig},
 };
 use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
-use tokio::{
-    sync::{Semaphore, watch},
-    task::JoinSet,
-    time::timeout,
-};
+use tokio::{sync::Semaphore, task::JoinSet, time::timeout};
 use tunnel_storage::{SecurityProtocol, normalize_public_host};
 
 mod admin;
 mod body;
+mod certificates;
 mod message;
 mod socket;
 pub use admin::AdminHttp3;
 pub use body::RequestBody;
+pub(super) use certificates::Registry as CertificateRegistry;
 use message::{request_length, send_response};
 use socket::ReleasableSocket;
 
@@ -40,23 +38,31 @@ pub(super) struct Listener {
     endpoint: Endpoint,
     socket: Arc<ReleasableSocket>,
     local: SocketAddr,
-    certificates: Arc<identity::PublicCertificates>,
+}
+
+pub(super) struct Limits {
+    connections: Arc<Semaphore>,
+    requests: Arc<Semaphore>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            requests: Arc::new(Semaphore::new(MAX_REQUESTS)),
+        }
+    }
 }
 
 impl Listener {
-    pub(super) async fn bind(
-        address: SocketAddr,
-        certificates: Arc<identity::PublicCertificates>,
-    ) -> Result<Self> {
-        let initial = certificates.initial().await?;
-        let (endpoint, socket) = bind_endpoint(address, &initial.config)?;
+    pub(super) fn bind(address: SocketAddr) -> Result<Self> {
+        let (endpoint, socket) = bind_endpoint(address, &certificates::tls(Arc::default()))?;
         let local = endpoint.local_addr()?;
         tracing::info!(address = %local, "HTTP/3 业务入口已绑定");
         Ok(Self {
             endpoint,
             socket,
             local,
-            certificates,
         })
     }
 
@@ -65,36 +71,35 @@ impl Listener {
     }
 
     pub(super) async fn run(self, routing: Arc<PublicIngress>) -> Result<()> {
-        self.accept(routing, self.certificates.subscribe()).await
+        let registry = CertificateRegistry::new()?;
+        tokio::try_join!(
+            registry.refresh(&routing.state, routing.endpoints.certificates().cloned()),
+            self.accept(routing.clone(), &registry, Arc::default(), None),
+        )?;
+        Ok(())
+    }
+
+    pub(super) async fn run_web(
+        self,
+        routing: Arc<PublicIngress>,
+        registry: Arc<CertificateRegistry>,
+        limits: Arc<Limits>,
+    ) -> Result<()> {
+        self.accept(routing, &registry, limits, Some(WebTransport::Http3))
+            .await
     }
 
     async fn accept(
         &self,
         routing: Arc<PublicIngress>,
-        mut current: watch::Receiver<Option<identity::Generation>>,
+        registry: &CertificateRegistry,
+        limits: Arc<Limits>,
+        web: Option<WebTransport>,
     ) -> Result<()> {
-        let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-        let requests = Arc::new(Semaphore::new(MAX_REQUESTS));
         let mut tasks = JoinSet::new();
-        let lease = self.certificates.lease(identity::Lane::Http3);
-        let initial = current
-            .borrow_and_update()
-            .clone()
-            .context("HTTP/3 公网证书尚未加载")?;
-        self.endpoint
-            .set_server_config(Some(server_config(&initial.config)?));
-        lease.applied(&initial);
-        let mut expires = initial.expires_at;
         loop {
             tokio::select! {
                 biased;
-                changed = current.changed() => {
-                    changed.context("HTTP/3 证书发布已停止")?;
-                    let next = current.borrow_and_update().clone().context("HTTP/3 公网证书尚未加载")?;
-                    self.endpoint.set_server_config(Some(server_config(&next.config)?));
-                    expires = next.expires_at;
-                    lease.applied(&next);
-                }
                 Some(result) = tasks.join_next() => if let Err(error) = result {
                     tracing::error!(%error, "HTTP/3 业务任务异常退出");
                 },
@@ -107,16 +112,17 @@ impl Listener {
                         }
                         continue;
                     }
-                    let Ok(permit) = connections.clone().try_acquire_owned() else {
+                    let Ok(permit) = limits.connections.clone().try_acquire_owned() else {
                         incoming.refuse();
                         continue;
                     };
-                    // 在监听循环中固定握手所用配置及其截止时间。
-                    if expires <= tunnel_pki::now() {
+                    // 每次握手固定使用同一份证书快照。
+                    let current = registry.current();
+                    if !current.snapshot.fresh() {
                         incoming.refuse();
                         continue;
                     }
-                    let connecting = match incoming.accept() {
+                    let connecting = match incoming.accept_with(current.config.clone()) {
                         Ok(connecting) => connecting,
                         Err(error) => {
                             tracing::debug!(%error, "HTTP/3 业务握手未接受");
@@ -124,13 +130,15 @@ impl Listener {
                         }
                     };
                     let routing = routing.clone();
-                    let requests = requests.clone();
+                    let requests = limits.requests.clone();
                     let local = self.local;
                     tasks.spawn(async move {
                         let _permit = permit;
                         let result = async {
                             let connection = timeout(HANDSHAKE_TIMEOUT, connecting).await??;
-                            serve(connection, local, expires, routing, requests).await
+                            let snapshot = current.snapshot.clone();
+                            drop(current);
+                            serve(connection, local, snapshot, routing, requests, web).await
                         }.await;
                         if let Err(error) = result {
                             tracing::debug!(%error, "HTTP/3 业务连接已结束");
@@ -191,9 +199,10 @@ fn server_config(tls: &rustls::ServerConfig) -> Result<quinn::ServerConfig> {
 async fn serve(
     connection: Connection,
     local: SocketAddr,
-    expires: i64,
+    snapshot: Arc<certificates::Snapshot>,
     routing: Arc<PublicIngress>,
     limits: Arc<Semaphore>,
+    web: Option<WebTransport>,
 ) -> Result<()> {
     let handshake = connection
         .handshake_data()
@@ -205,11 +214,16 @@ async fn serve(
         .as_deref()
         .context("HTTP/3 要求 TLS SNI")?;
     let name: Arc<str> = normalize_public_host(name)?.into();
+    let expires = snapshot
+        .expires_at(&name)
+        .context("HTTP/3 域名证书不可用")?;
+    drop(snapshot);
     let peer = IngressPeer {
         source: connection.remote_address(),
         destination: SocketAddr::new(connection.local_ip().unwrap_or(local.ip()), local.port()),
         actual_local_port: local.port(),
         protocol: SecurityProtocol::Https,
+        web,
     };
     serve_requests(connection, peer.source, expires, limits, move |incoming| {
         let routing = routing.clone();

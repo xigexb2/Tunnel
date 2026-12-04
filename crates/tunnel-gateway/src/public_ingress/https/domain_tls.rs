@@ -14,7 +14,7 @@ const MAX_CACHED_CERTIFICATES: usize = 256;
 static LOAD_SLOTS: Semaphore = Semaphore::const_new(8);
 
 #[derive(Default)]
-pub(super) struct DomainTls(Mutex<HashMap<String, (String, Generation)>>);
+pub(in crate::public_ingress) struct DomainTls(Mutex<HashMap<String, (String, Generation)>>);
 
 impl DomainTls {
     pub(super) async fn resolve(&self, state: &State, name: &str) -> Result<Option<Generation>> {
@@ -48,25 +48,7 @@ impl DomainTls {
         {
             return Ok(Some(generation));
         }
-        let cipher = state
-            .domain_key_cipher
-            .as_ref()
-            .context("未配置公网证书私钥解密密钥")?
-            .clone();
-        let slot = LOAD_SLOTS.try_acquire().context("公网证书加载繁忙")?;
-        let material = state
-            .db
-            .domain_certificate_material(&host, &owner, &fingerprint)
-            .await?
-            .context("公网证书代次已变化")?;
-        let generation = tokio::task::spawn_blocking(move || {
-            let _slot = slot;
-            let key = cipher.open_domain_key(&owner, &host, &fingerprint, &material.sealed_key)?;
-            let generation = uploaded(&host, material.certificate_pem.as_bytes(), &key)?;
-            ensure!(generation.fingerprint == fingerprint, "公网证书指纹不匹配");
-            Ok::<_, anyhow::Error>(generation)
-        })
-        .await??;
+        let generation = load(state, domain).await?;
         let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         cache.retain(|_, (_, generation)| generation.expires_at > now);
         if cache.len() >= MAX_CACHED_CERTIFICATES
@@ -84,6 +66,39 @@ impl DomainTls {
         );
         Ok(Some(generation))
     }
+}
+
+pub(in crate::public_ingress) async fn load(
+    state: &State,
+    domain: &PublicDomain,
+) -> Result<Generation> {
+    let certificate = domain.certificate.as_ref().context("域名未配置公网证书")?;
+    ensure!(
+        certificate.expires_at > tunnel_pki::now(),
+        "公网业务证书已过期"
+    );
+    let cipher = state
+        .domain_key_cipher
+        .as_ref()
+        .context("未配置公网证书私钥解密密钥")?
+        .clone();
+    let slot = LOAD_SLOTS.try_acquire().context("公网证书加载繁忙")?;
+    let host = domain.host.clone();
+    let owner = domain.owner.clone();
+    let fingerprint = certificate.fingerprint.clone();
+    let material = state
+        .db
+        .domain_certificate_material(&host, &owner, &fingerprint)
+        .await?
+        .context("公网证书代次已变化")?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let key = cipher.open_domain_key(&owner, &host, &fingerprint, &material.sealed_key)?;
+        let generation = uploaded(&host, material.certificate_pem.as_bytes(), &key)?;
+        ensure!(generation.fingerprint == fingerprint, "公网证书指纹不匹配");
+        Ok(generation)
+    })
+    .await?
 }
 
 fn select_domain<'a>(names: &[String], matched: &'a [PublicDomain]) -> Option<&'a PublicDomain> {

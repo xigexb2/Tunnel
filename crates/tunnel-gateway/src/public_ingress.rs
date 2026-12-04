@@ -11,7 +11,7 @@ mod tcpmux;
 mod work;
 
 use crate::{ServerHooks, TrustedProxyPeers};
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use std::{
     net::{IpAddr, SocketAddr},
     ops::Deref,
@@ -55,6 +55,30 @@ struct IngressPeer {
     destination: SocketAddr,
     actual_local_port: u16,
     protocol: SecurityProtocol,
+    web: Option<WebTransport>,
+}
+
+#[derive(Clone, Copy)]
+enum WebTransport {
+    Plain,
+    Tls,
+    Http3,
+}
+
+impl IngressPeer {
+    fn matches_web_route(self, config: &tunnel_storage::PublicRouteConfig) -> bool {
+        match self.web {
+            None => config.listen_port.is_none(),
+            Some(transport) => {
+                config.listen_port == Some(self.actual_local_port)
+                    && match transport {
+                        WebTransport::Plain => !config.web_tls || config.force_https,
+                        WebTransport::Tls => config.web_tls,
+                        WebTransport::Http3 => config.web_http3,
+                    }
+            }
+        }
+    }
 }
 
 impl Deref for ResolvedRoute {
@@ -183,12 +207,22 @@ impl PublicIngress {
                 .public_routes_for_host(&host, kind)
                 .await?
                 .into_iter()
+                .filter(|route| kind != PublicKind::Http || peer.matches_web_route(&route.config))
                 .filter(|route| path.starts_with(&route.config.path))
                 .filter(|route| {
                     route.config.route_user.is_none() || route.config.route_user.as_deref() == user
                 })
                 .max_by_key(|route| (route.config.route_user.is_some(), route.config.path.len()));
             if let Some(route) = route {
+                if route.config.listen_port.is_some() {
+                    ensure!(
+                        self.state
+                            .db
+                            .public_socket_ports_permitted(&route.owner, &route.config)
+                            .await?,
+                        crate::server_hooks::AccessRejection::rejected()
+                    );
+                }
                 return Ok(self.permits(&route, peer).await?.then_some(route));
             }
         }

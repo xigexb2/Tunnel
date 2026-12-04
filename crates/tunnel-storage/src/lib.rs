@@ -37,6 +37,7 @@ pub mod ssh_grants;
 mod upgrade;
 mod visitor_operations;
 mod write_queue;
+pub use accounts::target_presets;
 pub use accounts::{
     AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
 };

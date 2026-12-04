@@ -41,6 +41,9 @@ pub(super) fn response(change: PublicRouteChange) -> Json<Value> {
 }
 
 pub(super) async fn finish(state: &State, endpoints: &PublicEndpoints, change: &PublicRouteChange) {
+    if change.route.config.kind == tunnel_storage::PublicKind::Http {
+        state.domain_certificates_changed.send_replace(());
+    }
     if let Err(error) = confirm(state, endpoints, &change.operation()).await {
         tracing::warn!(operation = change.operation_id, %error, "公网路由确认记录等待恢复");
     }
@@ -78,7 +81,7 @@ async fn confirm(
         Some(route) if route.revision == operation.revision && operation.action != "delete" => {
             if !route.config.enabled {
                 (Phase::PlatformApplied, "gateway_disabled")
-            } else if endpoints.listens(route.config.kind) {
+            } else if endpoints.listens_route(&route.config) {
                 (Phase::PlatformApplied, "gateway_listening")
             } else {
                 (Phase::Failed, "public_listener_unavailable")

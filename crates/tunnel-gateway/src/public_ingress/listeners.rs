@@ -5,7 +5,7 @@ use crate::{ServerHooks, TrustedProxyPeers};
 use anyhow::{Context, Result, ensure};
 use std::{
     future::pending,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     sync::{Arc, Weak},
 };
 use tokio::net::TcpListener;
@@ -14,6 +14,7 @@ use tunnel_storage::{Database, PublicKind, PublicRoute};
 
 mod config;
 mod managed;
+mod web;
 pub use config::PublicListenerConfig;
 use https::identity::PublicCertificates;
 use managed::Managed;
@@ -29,6 +30,7 @@ pub struct PublicEndpoints {
     health: Arc<HealthChecks>,
     socket_ports: Arc<tokio::sync::watch::Sender<()>>,
     managed: Option<Weak<Managed>>,
+    web: Weak<web::Web>,
     routing: Weak<PublicIngress>,
     certificates: Option<Arc<PublicCertificates>>,
 }
@@ -126,16 +128,20 @@ impl PublicEndpoints {
         if let Some(managed) = self.managed.as_ref().and_then(Weak::upgrade) {
             managed.close_unused(db).await?;
         }
+        if let Some(web) = self.web.upgrade() {
+            web.close_unused(&db.enabled_web_ports().await?).await?;
+        }
         Ok(())
     }
 
     pub fn health(&self, route: &PublicRoute) -> HealthSnapshot {
-        self.health.snapshot(route, self.listens(route.config.kind))
+        self.health
+            .snapshot(route, self.listens_route(&route.config))
     }
 
     pub fn member_health(&self, route: &PublicRoute) -> Vec<HealthSnapshot> {
         self.health
-            .member_statuses(route, self.listens(route.config.kind))
+            .member_statuses(route, self.listens_route(&route.config))
     }
 
     pub(super) fn candidates(
@@ -160,13 +166,14 @@ pub struct PublicListeners {
     http3: Option<http3::Listener>,
     trusted_proxies: TrustedProxyPeers,
     managed: Option<Arc<Managed>>,
+    web: Option<Arc<web::Web>>,
     routing: Option<Arc<PublicIngress>>,
     pub endpoints: PublicEndpoints,
 }
 
 impl PublicListeners {
     pub async fn configure(config: PublicListenerConfig, always_on: bool) -> Result<Self> {
-        let certificates = config.certificate_source()?.map(PublicCertificates::new);
+        let certificates = config.identity.clone().map(PublicCertificates::new);
         if always_on {
             return Self::bind_config(config, certificates).await;
         }
@@ -188,19 +195,15 @@ impl PublicListeners {
         let (http, http_addr) = bind(config.http, "绑定 HTTP 域名入口").await?;
         let (https, https_addr) = bind(config.https, "绑定 HTTPS 透传入口").await?;
         let (tcpmux, tcpmux_addr) = bind(config.tcpmux, "绑定 TCPMUX 域名入口").await?;
-        let https_terminate = config.termination.map(|(address, _)| address);
-        let https_http3 = config.http3.map(|(address, _)| address);
-        if let Some(runtime) = certificates.as_ref().filter(|_| https_terminate.is_some()) {
+        if let Some(runtime) = certificates
+            .as_ref()
+            .filter(|_| config.termination.is_some() || config.http3.is_some())
+        {
             runtime.initial().await?;
         }
-        let (termination, termination_addr) = bind(https_terminate, "绑定 HTTPS 终止入口").await?;
-        let http3 = match https_http3 {
-            Some(address) => {
-                let runtime = certificates.clone().context("未配置 HTTP/3 业务证书")?;
-                Some(http3::Listener::bind(address, runtime).await?)
-            }
-            None => None,
-        };
+        let (termination, termination_addr) =
+            bind(config.termination, "绑定 HTTPS 终止入口").await?;
+        let http3 = config.http3.map(http3::Listener::bind).transpose()?;
         let endpoints = PublicEndpoints {
             http: http_addr,
             https: https_addr,
@@ -225,6 +228,8 @@ impl PublicListeners {
         if self.routing.is_some() {
             return Ok(());
         }
+        let web = web::Web::new(Ipv4Addr::UNSPECIFIED.into())?;
+        self.endpoints.web = Arc::downgrade(&web);
         let routing = PublicIngress::new(
             state,
             self.endpoints.clone(),
@@ -238,6 +243,10 @@ impl PublicListeners {
                 tracing::warn!(%error, "公网专用入口启动恢复未完成");
             }
         }
+        if let Err(error) = web.recover(routing.clone()).await {
+            tracing::warn!(%error, "业务 Web 入口启动恢复未完成");
+        }
+        self.web = Some(web);
         self.routing = Some(routing);
         Ok(())
     }
@@ -257,6 +266,8 @@ impl PublicListeners {
         let routing = self.routing.as_ref().context("公网入口未初始化")?.clone();
         let health = self.endpoints.health.clone();
         let certificates = self.endpoints.certificates.clone();
+        let web = self.web.take().context("业务 Web 入口未初始化")?;
+        let dynamic = web.maintain(routing.clone());
         let reload = async move {
             match certificates {
                 Some(runtime) => runtime.run().await,
@@ -267,10 +278,11 @@ impl PublicListeners {
             tokio::try_join!(
                 health.run(routing.clone()),
                 managed.maintain(routing),
-                reload
+                reload,
+                dynamic,
             )?;
         } else {
-            tokio::try_join!(health.run(routing), self.run_bound(), reload)?;
+            tokio::try_join!(health.run(routing), self.run_bound(), reload, dynamic)?;
         }
         Ok(())
     }

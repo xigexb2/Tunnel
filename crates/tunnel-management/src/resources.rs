@@ -136,6 +136,9 @@ async fn update_port_group(
     }
     native.reconcile_ports(&state).await.map_err(failure)?;
     endpoints.invalidate_socket_ports();
+    super::public_ingress::web_ports::revoke_unpermitted(&state, &endpoints, Some(&id), &[])
+        .await
+        .map_err(failure)?;
     Ok(Json(json!({ "updated": true })))
 }
 
@@ -220,6 +223,9 @@ async fn update_ports(
         .map_err(failure)?;
     endpoints.invalidate_socket_ports();
     native.reconcile_ports(&state).await.map_err(failure)?;
+    super::public_ingress::web_ports::revoke_unpermitted(&state, &endpoints, None, &input.ports)
+        .await
+        .map_err(failure)?;
     Ok(Json(json!({ "count": input.ports.len() })))
 }
 

@@ -179,8 +179,9 @@ pub(super) async fn run(
         http: http_proxy,
         https: https_proxy,
         tcpmux: tcpmux_proxy,
-        termination: https_terminate.map(|address| (address, https_identity.clone())),
-        http3: https_http3.zip(https_identity),
+        termination: https_terminate,
+        http3: https_http3,
+        identity: https_identity,
     };
     let mut public = gateway::PublicListeners::configure(public_config, public_listen_always)
         .await?

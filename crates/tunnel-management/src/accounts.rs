@@ -27,6 +27,7 @@ use tunnel_storage::Account;
 
 mod authentication;
 mod password;
+pub(super) mod target_presets;
 use authentication::{Login, authenticate};
 pub use password::hash;
 pub(super) use password::verify;

@@ -95,6 +95,8 @@ pub(super) const CATALOG: &[Capability] = &[
     action!(public.manage, "管理公网域名与路由", "资源", Configure),
     page!(ports, "端口资源", "资源", Admin),
     action!(ports.manage, "管理端口资源", "资源", Admin),
+    page!(targetPresets, "常用目标", "资源", Read),
+    action!(targetPresets.manage, "维护常用目标", "资源", Configure),
     page!(security, "安全组", "安全", Read),
     action!(security.manage, "管理安全组及绑定", "安全", Configure),
     page!(protocols, "协议目录", "资源", Read),

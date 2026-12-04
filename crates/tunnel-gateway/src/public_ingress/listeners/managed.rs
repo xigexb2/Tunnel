@@ -1,6 +1,6 @@
 //! 公网专用监听依据已启用业务类型绑定，释放在同一代写入内完成。
 
-use super::{PublicIngress, PublicListenerConfig, PublicListeners};
+use super::{PublicIngress, PublicListenerConfig, PublicListeners, web};
 use anyhow::{Context, Result, ensure};
 use std::{array, sync::Arc, time::Duration};
 use tokio::{
@@ -27,7 +27,11 @@ impl Drop for Running {
     }
 }
 
-pub struct PublicListenerReservation(Option<Reserved>);
+#[derive(Default)]
+pub struct PublicListenerReservation {
+    fixed: Option<Reserved>,
+    web: Option<web::Reservation>,
+}
 
 struct Reserved {
     slot: OwnedMutexGuard<Option<Running>>,
@@ -36,15 +40,25 @@ struct Reserved {
 
 impl PublicListenerReservation {
     pub(super) fn empty() -> Self {
-        Self(None)
+        Self::default()
+    }
+
+    pub(super) fn from_web(reservation: Option<web::Reservation>) -> Self {
+        Self {
+            web: reservation,
+            ..Self::default()
+        }
     }
 
     /// 保存成功后立即开始投递。保存失败时临时监听随预留对象释放。
     pub fn activate(self) {
+        if let Some(web) = self.web {
+            web.activate();
+        }
         let Some(Reserved {
             mut slot,
             listeners,
-        }) = self.0
+        }) = self.fixed
         else {
             return;
         };
@@ -94,10 +108,10 @@ impl Managed {
         let mut listeners =
             PublicListeners::bind_config(config, routing.endpoints.certificates().cloned()).await?;
         listeners.routing = Some(routing);
-        Ok(PublicListenerReservation(Some(Reserved {
-            slot,
-            listeners,
-        })))
+        Ok(PublicListenerReservation {
+            fixed: Some(Reserved { slot, listeners }),
+            ..PublicListenerReservation::default()
+        })
     }
 
     pub(super) async fn close_unused(&self, db: &Database) -> Result<()> {

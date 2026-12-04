@@ -1,7 +1,6 @@
 //! 公网监听地址与协议对应关系。
 
 use super::{PublicEndpoints, https};
-use anyhow::{Result, ensure};
 use std::net::SocketAddr;
 use tunnel_storage::PublicKind;
 
@@ -10,33 +9,19 @@ pub struct PublicListenerConfig {
     pub http: Option<SocketAddr>,
     pub https: Option<SocketAddr>,
     pub tcpmux: Option<SocketAddr>,
-    pub termination: Option<(SocketAddr, Option<https::identity::PublicIdentitySource>)>,
-    pub http3: Option<(SocketAddr, https::identity::PublicIdentitySource)>,
+    pub termination: Option<SocketAddr>,
+    pub http3: Option<SocketAddr>,
+    pub identity: Option<https::identity::PublicIdentitySource>,
 }
 
 impl PublicListenerConfig {
-    pub(super) fn certificate_source(
-        &self,
-    ) -> Result<Option<https::identity::PublicIdentitySource>> {
-        let https = self
-            .termination
-            .as_ref()
-            .and_then(|(_, source)| source.as_ref());
-        let http3 = self.http3.as_ref().map(|(_, source)| source);
-        ensure!(
-            https.zip(http3).is_none_or(|(left, right)| left == right),
-            "HTTPS 与 HTTP/3 必须使用同一公网证书源"
-        );
-        Ok(https.or(http3).cloned())
-    }
-
     pub(super) fn endpoints(&self) -> PublicEndpoints {
         PublicEndpoints {
             http: self.http,
             https: self.https,
             tcpmux: self.tcpmux,
-            https_terminate: self.termination.as_ref().map(|(address, _)| *address),
-            https_http3: self.http3.as_ref().map(|(address, _)| *address),
+            https_terminate: self.termination,
+            https_http3: self.http3,
             ..PublicEndpoints::default()
         }
     }
@@ -57,8 +42,8 @@ impl PublicListenerConfig {
         match kind {
             PublicKind::Http | PublicKind::Ws | PublicKind::Wss => Self {
                 http: self.http,
-                termination: self.termination.clone(),
-                http3: self.http3.clone(),
+                termination: self.termination,
+                http3: self.http3,
                 ..Self::default()
             },
             PublicKind::Https => Self {

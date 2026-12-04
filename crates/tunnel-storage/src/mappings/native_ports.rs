@@ -1,8 +1,8 @@
 //! 原生映射仅在启用期间占用业务端口。
 
 use crate::repository::{NativeTransaction, native_transaction};
-use crate::{Database, Mapping};
-use anyhow::{Context, Result};
+use crate::{Backend, Database, Mapping};
+use anyhow::{Context, Result, ensure};
 
 pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS native_port_claims (
@@ -31,6 +31,26 @@ impl Database {
         });
         if row.enabled {
             let port = row.port.context("原生映射缺少端口")?;
+            self.lock_pool_port(tx, port).await?;
+            let occupied = self.sql(match self.backend {
+                Backend::Sqlite => {
+                    "SELECT p.port FROM public_web_ports p JOIN public_routes r ON r.id=p.route_id
+                     WHERE p.protocol=? AND p.port=? AND r.enabled=1 LIMIT 1"
+                }
+                Backend::Mysql | Backend::Postgres => {
+                    "SELECT p.port FROM public_web_ports p JOIN public_routes r ON r.id=p.route_id
+                     WHERE p.protocol=? AND p.port=? AND r.enabled=1 LIMIT 1 FOR UPDATE"
+                }
+            });
+            let used_by_web = native_transaction!(tx, connection, {
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*occupied))
+                    .bind(&row.kind)
+                    .bind(i64::from(port))
+                    .fetch_optional(connection)
+                    .await?
+                    .is_some()
+            });
+            ensure!(!used_by_web, "该端口的传输协议已被 Web 业务占用");
             native_transaction!(tx, connection, {
                 sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "INSERT INTO native_port_claims(kind,port,owner,path) VALUES(?,?,?,?)",

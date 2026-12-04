@@ -16,7 +16,7 @@ use tunnel_pki as pki;
 use tunnel_storage::{PublicKind, SecurityProtocol};
 use tunnel_transport as wire;
 
-mod domain_tls;
+pub(super) mod domain_tls;
 pub(super) mod identity;
 
 const MAX_HELLO_PREFIX: usize = 64 * 1024;
@@ -59,39 +59,47 @@ pub(super) async fn run_termination(
                 .and_then(|current| current.borrow().clone());
             let domains = domains.clone();
             let routing = routing.clone();
-            async move {
-                let (tls, name, expires_at) = timeout(HANDSHAKE_TIMEOUT, async {
-                    let start = LazyConfigAcceptor::new(Acceptor::default(), socket).await?;
-                    let name = start
-                        .client_hello()
-                        .server_name()
-                        .context("HTTPS 终止要求客户端提供 SNI")?
-                        .to_owned();
-                    let generation = domains
-                        .resolve(&routing.state, &name)
-                        .await?
-                        .or(fallback)
-                        .context("未配置匹配该域名的公网证书")?;
-                    ensure!(generation.expires_at > pki::now(), "业务证书已过期");
-                    let tls = start.into_stream(generation.config).await?;
-                    Ok::<_, anyhow::Error>((tls, name, generation.expires_at))
-                })
-                .await??;
-                let alpn = match tls.get_ref().1.alpn_protocol() {
-                    Some(b"h2") => http::Alpn::Http2,
-                    _ => http::Alpn::Http1,
-                };
-                let lifetime = expires_at.saturating_sub(pki::now()).max(0) as u64;
-                timeout(
-                    Duration::from_secs(lifetime),
-                    http::serve(tls, peer, routing, Some((&name, alpn))),
-                )
-                .await
-                .context("当前业务证书代次已到期")?
-            }
+            async move { serve_terminated(socket, peer, routing, &domains, fallback).await }
         },
     )
     .await
+}
+
+pub(super) async fn serve_terminated(
+    socket: TcpStream,
+    peer: IngressPeer,
+    routing: Arc<PublicIngress>,
+    domains: &domain_tls::DomainTls,
+    fallback: Option<identity::Generation>,
+) -> Result<()> {
+    let (tls, name, expires_at) = timeout(HANDSHAKE_TIMEOUT, async {
+        let start = LazyConfigAcceptor::new(Acceptor::default(), socket).await?;
+        let name = start
+            .client_hello()
+            .server_name()
+            .context("HTTPS 终止要求客户端提供 SNI")?
+            .to_owned();
+        let generation = domains
+            .resolve(&routing.state, &name)
+            .await?
+            .or(fallback)
+            .context("未配置匹配该域名的公网证书")?;
+        ensure!(generation.expires_at > pki::now(), "业务证书已过期");
+        let tls = start.into_stream(generation.config).await?;
+        Ok::<_, anyhow::Error>((tls, name, generation.expires_at))
+    })
+    .await??;
+    let alpn = match tls.get_ref().1.alpn_protocol() {
+        Some(b"h2") => http::Alpn::Http2,
+        _ => http::Alpn::Http1,
+    };
+    let lifetime = expires_at.saturating_sub(pki::now()).max(0) as u64;
+    timeout(
+        Duration::from_secs(lifetime),
+        http::serve(tls, peer, routing, Some((&name, alpn))),
+    )
+    .await
+    .context("当前业务证书代次已到期")?
 }
 
 async fn serve<F, S>(
@@ -119,7 +127,7 @@ where
                     if let Err(error) = async {
                         let actual_local_port = socket.local_addr()?.port();
                         let (source, destination) = trusted.connection_addresses(&mut socket, peer).await?;
-                        let peer = IngressPeer { source, destination, actual_local_port, protocol: SecurityProtocol::Https };
+                        let peer = IngressPeer { source, destination, actual_local_port, protocol: SecurityProtocol::Https, web: None };
                         handle(socket, peer).await
                     }.await {
                         tracing::debug!(%error, "HTTPS 业务连接已结束");

@@ -63,6 +63,7 @@ async fn create(
         .create_public_domain(&input.host, owner)
         .await
         .map_err(failure)?;
+    state.domain_certificates_changed.send_replace(());
     state
         .history
         .operation(&account.username, &domain.host, "create", "public_domain");
@@ -107,6 +108,7 @@ async fn update(
             "域名记录已变化、账号不存在或续签正在执行",
         ));
     }
+    state.domain_certificates_changed.send_replace(());
     state
         .history
         .operation(&account.username, &new_host, "update", "public_domain");
@@ -148,6 +150,7 @@ async fn remove(
             "域名记录已变化或续签正在执行",
         ));
     }
+    state.domain_certificates_changed.send_replace(());
     state
         .history
         .operation(&account.username, &domain.host, "delete", "public_domain");
@@ -190,6 +193,7 @@ async fn upload_certificate(
     {
         return Err(ApiError(StatusCode::CONFLICT, "域名记录已变化"));
     }
+    state.domain_certificates_changed.send_replace(());
     state.history.operation(
         &account.username,
         &domain.host,
@@ -276,6 +280,7 @@ async fn delete_certificate(
         .await
         .map_err(failure)?;
     if deleted {
+        state.domain_certificates_changed.send_replace(());
         state
             .stop_routes(&domain.owner, paths.iter().map(String::as_str))
             .await;

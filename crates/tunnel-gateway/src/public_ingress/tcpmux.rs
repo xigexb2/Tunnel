@@ -51,7 +51,7 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
                         if let Err(error) = async {
                             let actual_local_port = tcp.local_addr()?.port();
                             let (source, destination) = routing.trusted_proxies.connection_addresses(&mut tcp, peer).await?;
-                            let peer = IngressPeer { source, destination, actual_local_port, protocol: SecurityProtocol::Tcpmux };
+                            let peer = IngressPeer { source, destination, actual_local_port, protocol: SecurityProtocol::Tcpmux, web: None };
                             connect(tcp, peer, &routing).await
                         }.await {
                             tracing::debug!(%error, "TCPMUX 连接已结束");

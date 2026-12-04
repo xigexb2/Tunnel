@@ -197,6 +197,13 @@ async fn effective(
             grants.remove(key);
         }
         let personal = personal_grants(permissions, &account.role).await;
+        for key in ["page.targetPresets", "targetPresets.manage"] {
+            if personal.contains(key) {
+                grants.insert(key.into());
+            } else {
+                grants.remove(key);
+            }
+        }
         for key in ["clients.delete", "clients.key"] {
             if !personal.contains(key) {
                 grants.remove(key);

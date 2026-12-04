@@ -12,6 +12,7 @@ const LOCK_GROUP: &str = "SELECT enabled FROM ingress_port_groups WHERE id=? FOR
 const PORT: &str = "SELECT port FROM ingress_port_pool WHERE port=?";
 const LOCK_PORT: &str = "SELECT port FROM ingress_port_pool WHERE port=? FOR UPDATE";
 const USED: &str = "SELECT port FROM native_port_claims WHERE port=? LIMIT 1";
+const WEB_USED: &str = "SELECT port FROM public_web_ports WHERE port=? LIMIT 1";
 const ADD: &str = "INSERT INTO ingress_port_pool(port,group_id,enabled) VALUES(?,?,1)";
 const UPDATE: &str = "UPDATE ingress_port_pool SET group_id=COALESCE(?,group_id),enabled=COALESCE(?,enabled) WHERE port=?";
 const DELETE: &str = "DELETE FROM ingress_port_pool WHERE port=?";
@@ -97,6 +98,7 @@ impl Database {
                 let update = self.sql(UPDATE);
                 let delete = self.sql(DELETE);
                 let used = self.sql(USED);
+                let web_used = self.sql(WEB_USED);
                 for port in ports {
                     let port = i64::from(port);
                     match change {
@@ -123,6 +125,10 @@ impl Database {
                                 .await?;
                         }
                         PoolChange::Delete => {
+                            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*port_lock))
+                                .bind(port)
+                                .fetch_optional(&mut *transaction)
+                                .await?;
                             let occupied =
                                 sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*used))
                                     .bind(port)
@@ -130,6 +136,13 @@ impl Database {
                                     .await?
                                     .is_some();
                             ensure!(!occupied, "请先删除或移走占用端口的映射");
+                            let referenced =
+                                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*web_used))
+                                    .bind(port)
+                                    .fetch_optional(&mut *transaction)
+                                    .await?
+                                    .is_some();
+                            ensure!(!referenced, "请先删除或移走引用该端口的 Web 路由");
                             let removed = sqlx::query(sqlx::AssertSqlSafe(&*delete))
                                 .bind(port)
                                 .execute(&mut *transaction)

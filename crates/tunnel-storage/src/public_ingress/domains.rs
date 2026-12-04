@@ -103,6 +103,18 @@ impl Database {
         }))
     }
 
+    /// 为 TLS 证书选择分页读取所有账号的域名归属与证书元数据
+    pub async fn public_domains_after(&self, after: &str) -> Result<Vec<PublicDomain>> {
+        let statement = format!("{DOMAIN_SELECT} WHERE d.host>? ORDER BY d.host LIMIT 256");
+        let statement = self.adapt_sql(&statement);
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                .bind(after)
+                .fetch_all(pool)
+                .await?
+        }))
+    }
+
     pub async fn create_public_domain(&self, host: &str, owner: &str) -> Result<PublicDomain> {
         let host = normalize_public_domain(host)?;
         let mut tx = self.begin_native_security_write(owner).await?;

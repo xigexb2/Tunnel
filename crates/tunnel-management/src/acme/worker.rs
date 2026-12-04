@@ -81,6 +81,7 @@ async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: DomainAcmeJob)
     {
         Ok(true) => match result {
             Ok(_) => {
+                state.domain_certificates_changed.send_replace(());
                 state.history.operation(
                     &job.owner,
                     &job.host,

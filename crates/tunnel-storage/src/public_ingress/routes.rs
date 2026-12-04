@@ -38,6 +38,10 @@ impl Database {
         ensure!(count < MAX_ROUTES_PER_OWNER, "账号路由数量已达上限");
         self.check_public_domain_limit(&mut tx, owner, &config.host, "")
             .await?;
+        self.validate_web_port(&mut tx, owner, &config, None)
+            .await?;
+        self.check_web_route_key(&mut tx, owner, &config, &key, "")
+            .await?;
         let id = Uuid::new_v4().to_string();
         let statement = self.sql(
             "INSERT INTO public_routes(id,owner,host,kind,provider,target,enabled,revision,route_key,password_hash,settings) \
@@ -65,6 +69,7 @@ impl Database {
         ensure!(added == 1, "提供端不存在或不属于当前账号");
         self.add_route_ingress_path(&mut tx, owner, &id, &config)
             .await?;
+        self.save_web_port(&mut tx, &id, &config).await?;
         let change =
             PublicRouteChange::new(make_route(id, owner, 1, config, password_hash), "create", 1);
         self.persist_public_route(&mut tx, &change).await?;
@@ -105,6 +110,10 @@ impl Database {
             .await?;
         self.check_public_domain_limit(&mut tx, owner, &config.host, id)
             .await?;
+        self.validate_web_port(&mut tx, owner, &config, Some(&previous.config))
+            .await?;
+        self.check_web_route_key(&mut tx, owner, &config, &key, id)
+            .await?;
         let statement = self.sql(
             "UPDATE public_routes SET host=?,kind=?,provider=?,target=?,enabled=?,revision=?,route_key=?,password_hash=?,settings=? \
              WHERE owner=? AND id=? AND revision=? AND EXISTS \
@@ -134,6 +143,9 @@ impl Database {
         });
         if !changed {
             return Ok(None);
+        }
+        if previous.config.listen_port.is_some() || config.listen_port.is_some() {
+            self.save_web_port(&mut tx, id, &config).await?;
         }
         let route = make_route(id.to_owned(), owner, next, config, password_hash);
         let change = PublicRouteChange::new(route, action, next);
@@ -247,6 +259,13 @@ fn prepare(config: &mut PublicRouteConfig, password_hash: Option<&str>) -> Resul
     );
     if config.kind.is_socket() {
         return socket_route_key(config.port.context("路由入口缺少端口")?, &config.path);
+    }
+    if let Some(port) = config.listen_port {
+        return Ok(pki::fingerprint(&serde_json::to_vec(&(
+            port,
+            &config.path,
+            &config.route_user,
+        ))?));
     }
     Ok(pki::fingerprint(&serde_json::to_vec(&(
         &config.path,

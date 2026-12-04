@@ -129,6 +129,12 @@ pub struct PublicRouteConfig {
     pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_tls: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_http3: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<PublicSocketTarget>,
     pub enabled: bool,
@@ -205,6 +211,13 @@ impl PublicRouteConfig {
     /// 校验固定目标、业务组合及入站转发边界；调用后字段可安全参与路由键计算
     pub fn normalize(&mut self) -> Result<()> {
         self.host = super::normalize_public_domain(&self.host)?;
+        ensure!(
+            self.listen_port
+                .is_none_or(|port| port != 0 && self.kind == PublicKind::Http)
+                && (!self.web_tls || self.listen_port.is_some())
+                && (!self.web_http3 || self.web_tls),
+            "仅 Web 反向代理可选择监听端口，HTTP/3 需要启用 HTTPS"
+        );
         self.label = self.label.trim().to_owned();
         ensure!(
             !self.label.is_empty()

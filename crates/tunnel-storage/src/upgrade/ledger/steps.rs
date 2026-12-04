@@ -77,7 +77,9 @@ const V35: &[&str] = &[public_ingress::acme::SCHEMA];
 const V36: &[&str] = &[crate::device_key::CERTIFICATE_BUNDLE_SCHEMA];
 const V37: &[&str] = &[indexes::DEVICE_ROTATION];
 const V38: &[&str] = &[crate::device_key::mqtt_access::SCHEMA];
+const V39: &[&str] = &[crate::target_presets::SCHEMA];
+const V40: &[&str] = &[public_ingress::web_ports::SCHEMA];
 pub(super) const STEPS: &[&[&str]] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38,
+    V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40,
 ];

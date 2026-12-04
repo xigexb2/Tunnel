@@ -2,6 +2,7 @@
 
 mod history;
 mod profile;
+mod target_presets;
 
 use super::{Access, array, error, nullable, object, parameter, reference, uuid_schema};
 use serde_json::{Value, json};
@@ -67,6 +68,7 @@ pub(super) fn register(document: &mut Value) {
     catalog_and_ssh(paths);
     profile::register(document);
     history::register(document);
+    target_presets::register(document);
     schemas(&mut document["components"]["schemas"]);
 }
 

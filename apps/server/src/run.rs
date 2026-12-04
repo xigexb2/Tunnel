@@ -88,7 +88,7 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     https_terminate: Option<SocketAddr>,
     /// 使用 QUIC 终止 HTTP/3 的 UDP 监听，可与 TCP HTTPS 同端口号
-    #[arg(long, requires = "https_identity")]
+    #[arg(long)]
     https_http3: Option<SocketAddr>,
     /// 包含业务证书链和私钥的 PEM 文件，使用完整文件原子替换
     #[arg(long)]

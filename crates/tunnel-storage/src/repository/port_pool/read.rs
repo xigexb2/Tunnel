@@ -12,8 +12,12 @@ const SELECT: &str = "SELECT p.port,p.group_id,p.enabled,g.name AS group_name,\
     JOIN ingress_port_groups g ON p.group_id=g.id";
 const PAGE_SELECT: &str = "SELECT p.port,p.group_id,p.enabled,g.name AS group_name,\
     g.enabled AS group_enabled,g.scope,g.assignee,\
-    EXISTS(SELECT 1 FROM native_port_claims n WHERE n.kind='tcp' AND n.port=p.port) AS tcp_allocated,\
-    EXISTS(SELECT 1 FROM native_port_claims n WHERE n.kind='udp' AND n.port=p.port) AS udp_allocated \
+    (EXISTS(SELECT 1 FROM native_port_claims n WHERE n.kind='tcp' AND n.port=p.port) OR \
+     EXISTS(SELECT 1 FROM public_web_ports w JOIN public_routes r ON r.id=w.route_id \
+            WHERE w.protocol='tcp' AND w.port=p.port AND r.enabled=1)) AS tcp_allocated,\
+    (EXISTS(SELECT 1 FROM native_port_claims n WHERE n.kind='udp' AND n.port=p.port) OR \
+     EXISTS(SELECT 1 FROM public_web_ports w JOIN public_routes r ON r.id=w.route_id \
+            WHERE w.protocol='udp' AND w.port=p.port AND r.enabled=1)) AS udp_allocated \
     FROM ingress_port_pool p JOIN ingress_port_groups g ON p.group_id=g.id";
 const FILTER: &str = " WHERE (? = '' OR group_id = ?) \
     AND CONCAT('', port) LIKE ? \
@@ -47,7 +51,9 @@ impl PortPoolFilter<'_> {
 }
 const ACCESS: &str = "SELECT p.enabled AS port_enabled,g.enabled AS group_enabled,g.scope,g.assignee \
     FROM ingress_port_pool p JOIN ingress_port_groups g ON p.group_id=g.id WHERE p.port=?";
-const OCCUPATION: &str = "SELECT port,kind FROM native_port_claims LIMIT 131071";
+const OCCUPATION: &str = "SELECT port,kind FROM native_port_claims \
+    UNION SELECT w.port,w.protocol AS kind FROM public_web_ports w \
+    JOIN public_routes r ON r.id=w.route_id WHERE r.enabled=1 LIMIT 131071";
 const PROVIDERS: &str = "SELECT d.id,o.owner,d.label FROM clients d JOIN client_owners o ON d.id=o.client_id \
     ORDER BY o.owner,d.id LIMIT 1000";
 const PROVIDER_EXISTS: &str = "SELECT o.client_id FROM clients d JOIN client_owners o ON o.client_id=d.id \

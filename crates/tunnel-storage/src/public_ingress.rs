@@ -7,6 +7,7 @@ mod domains;
 mod history;
 pub(crate) mod ingresses;
 mod routes;
+pub(crate) mod web_ports;
 
 pub(super) use certificates::CERTIFICATE_SCHEMA;
 pub use certificates::{DomainCertificate, DomainCertificateMaterial};

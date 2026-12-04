@@ -48,7 +48,7 @@ pub(super) async fn routes(
         .map(|route| {
             let path = route.runtime_path();
             let stats = metrics.get(&path);
-            let listening = route.config.enabled && endpoints.listens(route.config.kind);
+            let listening = route.config.enabled && endpoints.listens_route(&route.config);
             let members: Vec<_> = route
                 .config
                 .members()

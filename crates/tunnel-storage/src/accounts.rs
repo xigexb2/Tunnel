@@ -1,6 +1,7 @@
 //! 登录账号、管理员初始化和账号列表。
 
 pub(crate) mod access;
+pub mod target_presets;
 pub use access::{
     AccessChange, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
 };

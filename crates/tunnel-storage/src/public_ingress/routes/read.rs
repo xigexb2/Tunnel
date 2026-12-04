@@ -64,7 +64,9 @@ impl Database {
 
     /// 查询当前需要公网专用监听的业务类型。
     pub async fn enabled_public_kinds(&self) -> Result<Vec<PublicKind>> {
-        let statement = "SELECT DISTINCT kind FROM public_routes WHERE enabled=1 ORDER BY kind";
+        let statement = "SELECT DISTINCT r.kind FROM public_routes r WHERE r.enabled=1
+             AND NOT EXISTS(SELECT 1 FROM public_web_ports p WHERE p.route_id=r.id)
+             ORDER BY r.kind";
         let kinds: Vec<String> = native_read!(self, pool, {
             sqlx::query(statement)
                 .fetch_all(pool)
@@ -84,6 +86,46 @@ impl Database {
                 _ => anyhow::bail!("未知的公网业务类型 {kind}"),
             })
             .collect()
+    }
+
+    /// 分页查询共用 HTTP/HTTPS 与 HTTP/3 接入的已启用业务域名
+    pub async fn enabled_web_hosts_after(&self, after: &str) -> Result<Vec<String>> {
+        let statement = self.sql(
+            "SELECT DISTINCT host FROM public_routes
+             WHERE kind='http' AND enabled=1 AND host>? ORDER BY host LIMIT 256",
+        );
+        Ok(native_read!(self, pool, {
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(after)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|row| row.try_get_unchecked("host"))
+                .collect::<sqlx::Result<_>>()?
+        }))
+    }
+
+    pub async fn enabled_web_ports(&self) -> Result<Vec<(u16, bool)>> {
+        let statement = "SELECT p.port, COUNT(q.route_id) AS http3
+             FROM public_web_ports p JOIN public_routes r ON r.id=p.route_id
+             JOIN ingress_port_pool pool ON pool.port=p.port
+             JOIN ingress_port_groups g ON g.id=pool.group_id
+             LEFT JOIN public_web_ports q ON q.route_id=p.route_id AND q.protocol='udp'
+             WHERE p.protocol='tcp' AND r.enabled=1 AND pool.enabled=1 AND g.enabled=1
+             AND (g.scope='global' OR g.assignee=r.owner)
+             GROUP BY p.port ORDER BY p.port";
+        native_read!(self, pool, {
+            sqlx::query(statement)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|row| {
+                    let port = row.try_get::<i64, _>("port")?;
+                    let http3 = row.try_get_unchecked::<i64, _>("http3")? != 0;
+                    Ok((u16::try_from(port)?, http3))
+                })
+                .collect()
+        })
     }
 
     /// 按主键分页扫描启用的路由，避免调度器一次读取全部账号的配置。

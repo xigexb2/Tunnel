@@ -52,7 +52,7 @@ pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> R
                     if let Err(error) = async {
                         let actual_local_port = stream.local_addr()?.port();
                         let (source, destination) = routing.trusted_proxies.connection_addresses(&mut stream, peer).await?;
-                        let peer = IngressPeer { source, destination, actual_local_port, protocol: SecurityProtocol::Http };
+                        let peer = IngressPeer { source, destination, actual_local_port, protocol: SecurityProtocol::Http, web: None };
                         serve(stream, peer, routing, None).await
                     }.await {
                         tracing::debug!(%error, "HTTP 业务连接已结束");
@@ -103,10 +103,20 @@ where
     }
     // 只发布由当前网关监听的 HTTP/3 入口。
     response.headers_mut().remove(ALT_SVC);
+    let advertised_port = match peer.web {
+        Some(_) => response
+            .extensions_mut()
+            .remove::<WebHttp3>()
+            .map(|port| port.0),
+        None => routing
+            .endpoints
+            .https_http3
+            .map(|endpoint| endpoint.port()),
+    };
     if tls_host.is_some()
         && version != Version::HTTP_3
-        && let Some(endpoint) = routing.endpoints.https_http3
-        && let Ok(value) = HeaderValue::from_str(&format!("h3=\":{}\"; ma=300", endpoint.port()))
+        && let Some(port) = advertised_port
+        && let Ok(value) = HeaderValue::from_str(&format!("h3=\":{port}\"; ma=300"))
     {
         response.headers_mut().insert(ALT_SVC, value);
     }
@@ -152,7 +162,7 @@ where
     } else {
         PublicKind::Ws
     };
-    let socket_route = if client_ws.is_some() && switched.is_some() {
+    let socket_route = if peer.web.is_none() && client_ws.is_some() && switched.is_some() {
         routing
             .resolve_socket(socket_kind, &host, &path, user, peer)
             .await
@@ -178,7 +188,11 @@ where
         }
     };
     if route.config.force_https && tls_host.is_none() {
-        let Some(port) = routing.https_redirect_port() else {
+        let Some(port) = route
+            .config
+            .listen_port
+            .or_else(|| routing.https_redirect_port())
+        else {
             return unavailable();
         };
         return redirect_https(&host, port, request.uri(), &path);
@@ -267,11 +281,20 @@ where
         }
     };
     let proxied = forward(work, request, &route.config, frontend_upgrade, switched).await;
-    proxied.unwrap_or_else(|error| {
+    let mut response = proxied.unwrap_or_else(|error| {
         tracing::debug!(%error, "HTTP 业务转发未完成");
         error_response(StatusCode::BAD_GATEWAY)
-    })
+    });
+    if route.config.web_http3 {
+        response
+            .extensions_mut()
+            .insert(WebHttp3(peer.actual_local_port));
+    }
+    response
 }
+
+#[derive(Clone, Copy)]
+struct WebHttp3(u16);
 
 fn redirect_https(host: &str, port: u16, uri: &hyper::Uri, path: &str) -> ProxyResponse {
     let authority = if port == 443 {

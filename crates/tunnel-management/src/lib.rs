@@ -85,6 +85,7 @@ const CONSOLE_PATHS: &[&str] = &[
     "/console/clients",
     "/console/rotation",
     "/console/ports",
+    "/console/target-presets",
     "/console/security",
     "/console/security-management",
     "/console/protocols",
@@ -116,6 +117,7 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(login_captcha::router())
         .merge(login_security::router())
         .route("/api/v1/me", get(profile))
+        .merge(accounts::target_presets::router())
         .route("/api/v1/accounts", get(accounts).post(create_account))
         .merge(account_access::router())
         .route("/api/v1/status", get(status))

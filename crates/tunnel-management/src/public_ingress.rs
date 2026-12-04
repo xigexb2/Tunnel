@@ -20,6 +20,7 @@ mod domains;
 pub(crate) use domains::prepare_certificate;
 mod ingresses;
 mod status;
+pub(super) mod web_ports;
 use status::routes;
 
 pub(super) fn router() -> Router<Arc<State>> {
@@ -27,6 +28,7 @@ pub(super) fn router() -> Router<Arc<State>> {
         .merge(ingresses::router())
         .merge(domains::router())
         .route("/api/v1/public-routes", get(routes).post(create_route))
+        .route("/api/v1/public-routes/ports", get(web_ports::available))
         .route(
             "/api/v1/public-routes/{id}",
             axum::routing::put(update_route).delete(delete_route),
@@ -78,6 +80,7 @@ async fn password_hash(password: Option<String>) -> Result<Option<String>, ApiEr
 async fn create_route(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
+    Extension(native): Extension<Arc<tunnel_gateway::NativeIngress>>,
     Extension(hooks): Extension<ServerHooks>,
     headers: HeaderMap,
     Json(mut input): Json<RouteInput>,
@@ -88,6 +91,7 @@ async fn create_route(
     let password = password_hash(input.password).await?;
     register_route(&state, &hooks, &account.username, &mut input.config).await?;
     let _guard = state.mapping_gate.write().await;
+    web_ports::validate(&state, &native, &account.username, &mut input.config).await?;
     relay::validate(
         &state,
         &account.username,
@@ -97,7 +101,7 @@ async fn create_route(
     )
     .await?;
     let reservation = endpoints
-        .reserve(input.config.kind, input.config.enabled)
+        .reserve_route(&input.config)
         .await
         .map_err(configuration::listen_error)?;
     let change = state
@@ -113,6 +117,7 @@ async fn create_route(
 async fn update_route(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
+    Extension(native): Extension<Arc<tunnel_gateway::NativeIngress>>,
     Extension(hooks): Extension<ServerHooks>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -138,6 +143,7 @@ async fn update_route(
         register_route(&state, &hooks, owner, &mut input.config).await?;
     }
     let guard = state.mapping_gate.write().await;
+    web_ports::validate(&state, &native, owner, &mut input.config).await?;
     if input.config.enabled
         || input.config.relay_protocol != old.config.relay_protocol
         || input.config.relay_compression != old.config.relay_compression
@@ -157,7 +163,7 @@ async fn update_route(
         .await?;
     }
     let reservation = endpoints
-        .reserve(input.config.kind, input.config.enabled)
+        .reserve_route(&input.config)
         .await
         .map_err(configuration::listen_error)?;
     let change = state
@@ -173,7 +179,10 @@ async fn update_route(
         state.stop_route(owner, &updated.runtime_path()).await;
     }
     let release = if old.config.enabled
-        && (!updated.config.enabled || old.config.kind != updated.config.kind)
+        && (!updated.config.enabled
+            || old.config.kind != updated.config.kind
+            || old.config.listen_port != updated.config.listen_port
+            || old.config.web_http3 != updated.config.web_http3)
     {
         endpoints.close_unused(&state.db).await
     } else {
@@ -201,6 +210,9 @@ fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
         || before.host != after.host
         || before.kind != after.kind
         || before.path != after.path
+        || before.listen_port != after.listen_port
+        || before.web_tls != after.web_tls
+        || before.web_http3 != after.web_http3
         || before.username != after.username
         || before.route_user != after.route_user
         || before.backends != after.backends

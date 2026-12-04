@@ -56,6 +56,8 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "role-permissions"
         | "role-permissions/{role}" => Baseline,
         "status" => Any(STATUS),
+        "target-presets" if read => Personal(&["page.targetPresets"]),
+        "target-presets" => Personal(&["targetPresets.manage"]),
         "monitoring/runtime" if read => Personal(&["page.monitoring"]),
         "system-logs" if read => Personal(&["monitoring.logs"]),
         "system-logs" | "system-logs/settings" => {
@@ -140,6 +142,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "public-domains/{host}"
         | "public-domains/{host}/renewal"
         | "public-routes"
+        | "public-routes/ports"
         | "public-routes/{id}"
             if read =>
         {
