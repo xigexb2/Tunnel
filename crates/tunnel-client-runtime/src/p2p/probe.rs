@@ -92,6 +92,12 @@ impl PeerCandidates {
         })
     }
 
+    pub(super) fn can_accept_rebound_ipv4(&self, source: SocketAddr) -> bool {
+        // 只允许网关已验证的访问端 IPv4，目的相关的 NAT 可能改变源端口。
+        matches!((self.primary, source), (SocketAddr::V4(primary), SocketAddr::V4(actual))
+            if primary.ip() == actual.ip() && actual.port() != 0)
+    }
+
     pub(super) fn observed_by(&self, address: SocketAddr) -> &'static str {
         if address == self.primary {
             "gateway"
@@ -99,8 +105,10 @@ impl PeerCandidates {
             "stun"
         } else if Some(address) == self.report.assisted {
             "assisted"
-        } else {
+        } else if self.predict_ports().any(|predicted| predicted == address) {
             "predicted_port"
+        } else {
+            "rebound_ipv4"
         }
     }
 }

@@ -3,12 +3,21 @@
 use super::{STREAM_REQUEST, identity::SERVER_NAME, probe::PeerCandidates};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use quinn::{Endpoint, RecvStream, SendStream};
+use quinn::{Endpoint, Incoming, RecvStream, SendStream};
 use rustls::pki_types::CertificateDer;
 use std::{collections::HashSet, sync::Arc, time::Duration};
-use tokio::{io::AsyncReadExt, task::JoinSet, time::sleep};
+use tokio::{
+    io::AsyncReadExt,
+    task::JoinSet,
+    time::{sleep, timeout},
+};
 
 const SAME_SOURCE_DELAY: Duration = Duration::from_millis(75);
+const REBOUND_TIMEOUT: Duration = Duration::from_millis(750);
+const MAX_ACTIVE_REBOUND: usize = 2;
+const MAX_REBOUND_ATTEMPTS: usize = 8;
+
+type AcceptedStream = (quinn::Connection, SendStream, RecvStream);
 
 pub(super) async fn connect(
     endpoint: &Endpoint,
@@ -53,13 +62,18 @@ pub(super) async fn accept(
     endpoint: &Endpoint,
     candidates: &PeerCandidates,
     pin: Option<&str>,
-) -> Result<(quinn::Connection, SendStream, RecvStream)> {
+) -> Result<AcceptedStream> {
+    let rebound_enabled = pin.is_some() && candidates.addresses().any(|address| address.is_ipv4());
     let pin = pin.map(Arc::<str>::from);
-    let limit = candidates.addresses().count();
-    let mut tried = HashSet::with_capacity(limit);
+    let known: HashSet<_> = candidates.addresses().collect();
+    let mut tried = HashSet::with_capacity(known.len());
     let mut attempts = JoinSet::new();
+    let mut rebound = JoinSet::new();
+    let mut rebound_attempts = 0;
     loop {
-        if tried.len() == limit && attempts.is_empty() {
+        let known_open = tried.len() < known.len();
+        let rebound_open = rebound_enabled && rebound_attempts < MAX_REBOUND_ATTEMPTS;
+        if !known_open && !rebound_open && attempts.is_empty() && rebound.is_empty() {
             bail!("XTCP 候选地址均未确认直连");
         }
         tokio::select! {
@@ -69,25 +83,47 @@ pub(super) async fn accept(
                     return Ok(stream);
                 }
             }
-            incoming = endpoint.accept(), if tried.len() < limit => {
+            result = rebound.join_next(), if !rebound.is_empty() => {
+                if let Some(Ok(Ok(stream))) = result {
+                    tracing::debug!("XTCP 已验证访问端的新 IPv4 源端口");
+                    return Ok(stream);
+                }
+            }
+            incoming = endpoint.accept(), if known_open || rebound_open => {
                 let incoming = incoming.context("直连套接字已关闭")?;
                 let source = incoming.remote_address();
-                if !candidates.addresses().any(|address| address == source) || !tried.insert(source) {
+                if known.contains(&source) {
+                    if tried.insert(source) {
+                        attempts.spawn(accept_stream(incoming, pin.clone()));
+                    } else {
+                        incoming.ignore();
+                    }
+                } else if !rebound_open || !candidates.can_accept_rebound_ipv4(source) {
                     incoming.ignore();
-                    continue;
+                } else if !incoming.remote_address_validated() {
+                    // 无状态重试验证回程可达，防止伪造来源占用握手名额。
+                    let _ = incoming.retry();
+                } else if rebound.len() >= MAX_ACTIVE_REBOUND {
+                    incoming.ignore();
+                } else {
+                    rebound_attempts += 1;
+                    let pin = pin.clone();
+                    rebound.spawn(async move {
+                        timeout(REBOUND_TIMEOUT, accept_stream(incoming, pin)).await?
+                    });
                 }
-                let pin = pin.clone();
-                attempts.spawn(async move {
-                    let connection = incoming.await?;
-                    verify(&connection, pin.as_deref())?;
-                    let (tx, mut rx) = connection.accept_bi().await?;
-                    // 仅访问端选中的握手会继续提交业务流。
-                    ensure!(rx.read_u8().await? == STREAM_REQUEST, "直连数据流格式无效");
-                    Ok::<_, anyhow::Error>((connection, tx, rx))
-                });
             }
         }
     }
+}
+
+async fn accept_stream(incoming: Incoming, pin: Option<Arc<str>>) -> Result<AcceptedStream> {
+    let connection = incoming.await?;
+    verify(&connection, pin.as_deref())?;
+    let (tx, mut rx) = connection.accept_bi().await?;
+    // 仅访问端选中的握手会继续提交业务流。
+    ensure!(rx.read_u8().await? == STREAM_REQUEST, "直连数据流格式无效");
+    Ok((connection, tx, rx))
 }
 
 fn verify(connection: &quinn::Connection, pin: Option<&str>) -> Result<()> {
