@@ -112,7 +112,8 @@ impl Database {
              JOIN ingress_port_groups g ON g.id=pool.group_id
              LEFT JOIN public_web_ports q ON q.route_id=p.route_id AND q.protocol='udp'
              WHERE p.protocol='tcp' AND r.enabled=1 AND pool.enabled=1 AND g.enabled=1
-             AND (g.scope='global' OR g.assignee=r.owner)
+             AND (g.scope='global' OR (g.scope='account' AND g.assignee=r.owner)
+                  OR (g.scope='provider' AND g.assignee=r.provider))
              GROUP BY p.port ORDER BY p.port";
         native_read!(self, pool, {
             sqlx::query(statement)
