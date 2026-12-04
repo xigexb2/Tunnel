@@ -46,16 +46,30 @@ export async function allocatePorts(count) {
   }
 }
 
-export function reverseProxy(keys, adminPort) {
+export function reverseProxy(keys, adminTarget) {
   return httpsServer(keys, (incoming, outgoing) => {
+    const target = adminTarget()
+    if (!target) {
+      outgoing.writeHead(503).end()
+      return
+    }
     const backend = httpRequest({
-      host, port: adminPort, path: incoming.url, method: incoming.method,
-      headers: { ...incoming.headers, 'x-forwarded-proto': 'https' }, agent: false,
+      ...target, path: incoming.url, method: incoming.method, agent: false,
+      headers: {
+        ...incoming.headers,
+        'x-real-ip': incoming.socket.remoteAddress,
+        'x-forwarded-proto': 'https',
+      },
     }, response => {
       outgoing.writeHead(response.statusCode, response.headers)
       response.pipe(outgoing)
+      response.on('error', () => outgoing.destroy())
     })
-    backend.on('error', () => outgoing.destroy())
+    backend.on('error', () => {
+      if (outgoing.headersSent) outgoing.destroy()
+      else outgoing.writeHead(502).end()
+    })
+    outgoing.once('close', () => backend.destroy())
     incoming.pipe(backend)
   })
 }

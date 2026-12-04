@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes, webcrypto } from 'node:crypto'
+import { request as httpsRequest } from 'node:https'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const encode = new TextEncoder()
@@ -23,14 +24,34 @@ export function mappingGrant(path, device) {
   return '/mapping-visitors/' + encodeURIComponent(path) + '/' + encodeURIComponent(device)
 }
 
-export function admin(origin) {
+function requestTls(url, { body, ...options }, ca) {
+  return new Promise((resolve, reject) => {
+    const request = httpsRequest(url, { ...options, ca }, async response => {
+      try {
+        const chunks = []
+        for await (const chunk of response) chunks.push(chunk)
+        resolve(new Response(chunks.length ? Buffer.concat(chunks) : null, {
+          status: response.statusCode, headers: response.headers,
+        }))
+      } catch (error) {
+        reject(error)
+      }
+    })
+    request.on('error', reject)
+    request.end(body)
+  })
+}
+
+export function admin(origin, ca) {
   let cookie
   async function request(path, method = 'GET', body) {
     const headers = { 'x-xigexb-request': '1', 'content-type': 'application/json' }
     if (cookie) headers.cookie = cookie
-    const response = await fetch(origin + '/api/v1' + path, {
-      method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
-    })
+    const payload = JSON.stringify(body)
+    if (payload !== undefined) headers['content-length'] = String(Buffer.byteLength(payload))
+    const url = origin + '/api/v1' + path
+    const options = { method, headers, body: payload, signal: AbortSignal.timeout(30_000) }
+    const response = ca ? await requestTls(url, options, ca) : await fetch(url, options)
     const archive = (response.headers.get('content-type') ?? '').startsWith('application/zip')
     const data = archive
       ? Buffer.from(await response.arrayBuffer())

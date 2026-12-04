@@ -77,6 +77,7 @@ jobs:
       - name: Check live cross-version traffic and rollback
         if: steps.scope.outputs.same_major == 'true'
         run: |
+          sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /run/xigexb-tunnel
           node deploy/compat/check.mjs \
             .ignore/protocol-baseline/target/debug/server .ignore/protocol-baseline/target/debug/client \
             target/debug/server target/debug/client

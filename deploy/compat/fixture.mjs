@@ -11,6 +11,7 @@ import { allocatePorts, host, listen, loopback, reverseProxy, udpListen } from '
 
 const environment = Object.fromEntries(Object.entries(process.env)
   .filter(([name]) => !/^(TUNNEL_|XIGEXB_|ROOT_CA_|DATABASE_URL$)/i.test(name)))
+const adminSocket = '/run/xigexb-tunnel/admin.sock'
 
 export async function artifact(file) {
   const text = args => execFileSync(file, args, {
@@ -36,9 +37,11 @@ function launch(binary, path, log, env, cwd) {
     })
     let startupError
     child.on('error', error => { startupError = error })
+    const isRunning = () => !startupError && child.pid && child.exitCode === null && child.signalCode === null
     return {
+      isRunning,
       healthy() {
-        if (startupError || child.exitCode !== null || child.signalCode !== null) {
+        if (!isRunning()) {
           throw new Error('测试进程提前退出 ' + log, { cause: startupError })
         }
       },
@@ -65,14 +68,16 @@ function writeConfig(file, rows) {
     { mode: 0o600 })
 }
 
-export async function fixture(work, { discardProbes = false, automaticRelay = false } = {}) {
+export async function fixture(work, { socketServer, discardProbes = false, automaticRelay = false }) {
   const password = 'Smoke$9a-' + randomBytes(18).toString('base64url')
   const authorities = createAuthorities(work)
   const [web, control, dynamicRelay, gateway, kcp] = await allocatePorts(5)
   const relay = automaticRelay ? 9652 : dynamicRelay
-  const session = admin('http://' + loopback(web))
-  const https = reverseProxy(authorities.front, web)
+  let server
+  let adminTarget
+  const https = reverseProxy(authorities.front, () => server?.isRunning() ? adminTarget : undefined)
   const front = await listen(https)
+  const session = admin('https://' + loopback(front), readFileSync(authorities.webRoot))
   const discard = discardProbes || automaticRelay ? createSocket('udp4') : undefined
   const probe = discard ? await udpListen(discard, automaticRelay ? 9654 : 0).catch(error => {
     https.close()
@@ -81,12 +86,12 @@ export async function fixture(work, { discardProbes = false, automaticRelay = fa
     throw error
   }) : undefined
   const clients = []
-  let server
   let startup = 0
   let data = join(work, 'data')
 
   async function startServer(binary) {
     assert(!server, '上一个服务端已退出')
+    const useSocket = binary === socketServer
     const path = join(work, 'server.yml')
     const settings = {
       host, database: 'sqlite', admin: loopback(web), control: loopback(control),
@@ -94,12 +99,14 @@ export async function fixture(work, { discardProbes = false, automaticRelay = fa
       root_ca_pem_path: authorities.root, root_ca_key_path: authorities.rootKey,
       log_level: 'info',
       ...(binary.help.includes('--kcp-relay') && { kcp_relay: loopback(kcp) }),
-      ...(discardProbes && { p2p_advertise: loopback(probe) }),
+      // 新服务端公布网关主机与探测端口。该主机上的 UDP 报文由夹具接收并丢弃。
+      ...(discardProbes && useSocket && { p2p_probe: '127.0.0.2:' + probe }),
       ...(binary.help.includes('--data-path')
         ? { data_path: data, log_path: join(work, 'server-logs') }
         : { data }),
     }
     writeConfig(path, settings)
+    adminTarget = useSocket ? { socketPath: adminSocket } : { host, port: web }
     server = launch(binary, path, join(work, 'server-' + ++startup + '.log'),
       { TUNNEL_INIT_ADMIN_PASSWORD: password }, work)
     await waitFor(async () => {
@@ -110,6 +117,7 @@ export async function fixture(work, { discardProbes = false, automaticRelay = fa
   }
 
   async function stopServer() {
+    adminTarget = undefined
     await server?.stop()
     server = undefined
   }

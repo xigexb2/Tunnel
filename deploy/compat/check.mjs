@@ -58,7 +58,7 @@ async function runCase(name, body, options) {
   mkdirSync(directory, { mode: 0o700 })
   const result = { name, status: 'failed' }
   report.cases.push(result)
-  active = await fixture(directory, options)
+  active = await fixture(directory, { ...options, socketServer: candidateServer })
   try {
     await body(active)
   } finally {
