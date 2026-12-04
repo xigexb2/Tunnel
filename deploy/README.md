@@ -37,31 +37,31 @@ security_opt:
 
 | Tunnel 监听 | 用途 |
 | --- | --- |
-| `9650/TCP`、`9650/UDP` | 管理台、管理 API 和设备领证。TCP 提供 HTTP/1.1 和明文 HTTP/2，并作为 Nginx 上游。UDP 在部署网络内直接提供 HTTP/3。 |
+| `9650/TCP`、`9650/UDP` | 直连管理入口。TCP 提供 HTTP/1.1 和明文 HTTP/2。UDP 在部署网络内直接提供 HTTP/3。 |
 | `9651/TCP` | 业务控制协议（MessagePack）。双向 TLS 控制连接，校验设备证书和通信口令。 |
 | `9652/TCP`、`9652/UDP` | 工作中继协议（MessagePack）。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。工作连接需要设备证书、通信口令和工作票据。 |
 | `9653/TCP`、`9653/UDP` | 访问者协议（MessagePack）。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。业务连接按设备证书、通信口令和映射授权校验。 |
 | `9654/UDP` | KCP 工作中继，默认监听 `0.0.0.0:9654`。跨主机使用时放行 UDP。 |
 
-业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。`9650` 的管理台、管理 API 和 HTTPS 领证继续使用 HTTP，管理 API 与领证接口使用 JSON。升级时先更新服务端，再分批更新同一应用大版本的客户端。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议) · [发布兼容约定](../docs/zh-cn/reference.md#发布兼容约定)
+业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。管理台、管理 API 和 HTTPS 领证使用 HTTP，管理 API 与领证接口使用 JSON。升级时先更新服务端，再分批更新同一应用大版本的客户端。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议) · [发布兼容约定](../docs/zh-cn/reference.md#发布兼容约定)
 
 ### HTTPS 管理入口
 
-用 Nginx 提供 HTTPS 时，配置管理台域名和站点证书，监听 `443/TCP`。需要 HTTP/3 时再启用 `443/UDP`。在 `proxy_pass http://TUNNEL_WEB_ADDRESS:9650` 中，将 `TUNNEL_WEB_ADDRESS` 换成服务端 Web 地址的域名或 IP。上游请求的 `Host` 使用站点域名，`X-Forwarded-Proto` 设为 `https`，`X-Real-IP` 由 Nginx 用 `$remote_addr` 覆盖。通过 HTTPS 登录时可开启 `admin_secure_cookie`。 [Nginx 配置](nginx-console.conf)
+在同一台 Linux 主机上运行 Tunnel 和 Nginx。配置管理台域名和站点证书，监听 `443/TCP`，需要 HTTP/3 时再启用 `443/UDP`。运行目录准备就绪后，Tunnel 启动时自动创建 `/run/xigexb-tunnel/admin.sock`，Nginx 使用示例中的 `tunnel_admin` 上游接入。上游 `Host` 使用站点域名，`X-Forwarded-Proto` 设为 `https`，`X-Real-IP` 由 Nginx 用 `$remote_addr` 覆盖。通过此 HTTPS 入口登录时，Tunnel 自动设置安全 Cookie。 [Nginx 配置](nginx-console.conf)
 
-管理入口只从可信反代读取单个有效的 `X-Real-IP`。默认信任 `127.0.0.1` 和 `::1`。跨主机或容器部署 Nginx 时，将 Tunnel 实际看到的反代对端 IP 加入 `admin_trusted_proxy_ip`。其他情况使用连接对端地址。使用 Compose 时，在部署目录的 `app.yml` 中配置此项，并启用 `./app.yml:/app/app.yml:ro` 挂载。 [服务端配置模板](server/app.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
+为原生部署创建 `/run/xigexb-tunnel`，属主为 Tunnel 服务用户，属组为 Nginx 工作进程可访问的专用共享组。目录权限使用 `2750`，使 Tunnel 创建的 `0660` 套接字继承目录组。使用 Compose 时，在部署目录创建同样权限的 `run/`，属主为容器使用的 UID `10001`。在 Tunnel 容器挂载 `./run:/run/xigexb-tunnel:rw`，在同机 Nginx 容器将同一宿主目录只读挂载到 `/run/xigexb-tunnel`。核对 Nginx 工作进程的有效组或附加组包含套接字所属组。 [服务端模板](server/docker-compose.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
 
-直接访问 Tunnel 的 `9650/UDP` 时，使用网关域名并信任 `cert/root.pem` 中的部署根证书。
+直连 `9650/TCP` 或 HTTP/3 时，Tunnel 使用实际连接对端地址。直连 `9650/UDP` 时使用网关域名，并信任 `cert/root.pem` 中的部署根证书。
 
-客户端的领证地址使用 HTTPS。对公网提供领证入口时，将 `web_endpoint` 指向 HTTPS 域名，由 Nginx 通过私有网络把 `/_xigexb/device-key` 转发到 `9650/TCP`。Tunnel 只接受 `admin_trusted_proxy_ip` 中的反代声明 `X-Forwarded-Proto: https`。客户端使用密钥和 PEM 文件取得传输口令及当前 Tunnel CA 证书。
+客户端的领证地址使用 HTTPS。将 `web_endpoint` 指向 HTTPS 域名，由 Nginx 将 `/_xigexb/device-key` 转发到管理套接字。该入口要求一个有效的 `X-Real-IP`，领证还要求单个值为 `https` 的 `X-Forwarded-Proto`。客户端使用密钥和 PEM 文件取得传输口令及当前 Tunnel CA 证书。
 
-业务域名使用从端口池选择的 Web 反向代理端口。同一端口可按域名与路径分流多个网页、API 和 WebSocket 服务。使用 Nginx 时，将业务站点转发到所选业务端口，将管理站点转发到 `9650/TCP`。 [业务配置示例](../docs/zh-cn/examples.md#用-web-反向代理发布内网应用)
+业务域名使用从端口池选择的 Web 反向代理端口。同一端口可按域名与路径分流多个网页、API 和 WebSocket 服务。使用 Nginx 时，将业务站点转发到所选业务端口，将管理站点转发到管理套接字。 [业务配置示例](../docs/zh-cn/examples.md#用-web-反向代理发布内网应用)
 
 TCPMUX 在管理台的「穿透映射 → 路由穿透 → 业务路由」中创建，从端口池选择监听端口。既有未选端口的 TCPMUX 路由需补选端口后再启用，升级前从服务端启动配置移除 `tcpmux_proxy`。 [TCPMUX 示例](../docs/zh-cn/examples.md#用-tcpmux-共享-tcp-入口)
 
 流量统计的待确认批次默认关闭磁盘持久化。需要时，在服务端 Compose 的 `environment` 中设置 `TUNNEL_FLOW_JOURNAL: "true"`。待确认批次保存在数据目录的 `flow-journal/`，使用默认挂载时在宿主机 `./data/flow-journal/` 下。 [服务端配置](../docs/zh-cn/reference.md#服务端配置)
 
-XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到提供端所用的工作中继。探测默认公布网关域名解析到的同地址族 IP 和访问者端口。如果外部 UDP 映射使用不同地址或端口，在 `p2p_advertise` 填写客户端可达的外部地址。
+XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到提供端所用的工作中继。探测地址按网关主机名解析。容器使用桥接网络时，向客户端开放与探测监听相同的 UDP 端口。
 
 在「资源 → 端口资源」登记 `1–65535` 范围内的业务端口后，才能创建原生 TCP 或 UDP 映射。TCP 和 UDP 可分别使用同一业务端口号，网关在各映射启用并生效后按需监听。服务端自身的监听端口号保留给服务端。端口池和端口组初始为空。
 
@@ -93,7 +93,7 @@ docker run -d --restart always --name tunnel-server --network host \
   -e TUNNEL_HOST -e TUNNEL_DATABASE -e TUNNEL_DATABASE_URL \
   -e TUNNEL_DATA_PATH -e TUNNEL_LOG_PATH \
   -e TUNNEL_FLOW_JOURNAL \
-  -e TUNNEL_P2P_ADVERTISE -e TUNNEL_INIT_ADMIN_PASSWORD \
+  -e TUNNEL_INIT_ADMIN_PASSWORD \
   -e ROOT_CA_PEM_PATH -e ROOT_CA_KEY_PATH \
   -v "$PWD/cert:/app/cert:ro" \
   -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \

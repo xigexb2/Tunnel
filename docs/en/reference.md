@@ -4,7 +4,7 @@
 
 ## Server configuration
 
-`server run` reads `app.yml` or `server.yml` from the current directory, in that order. Set `--config` or `TUNNEL_SERVER_CONFIG` to select the file. YAML keys use underscores, so `--admin-secure-cookie` becomes `admin_secure_cookie`. CLI arguments and the corresponding environment variables override file settings. Relative paths resolve from the directory containing the file. [Server template](../../deploy/server.yml)
+`server run` reads `app.yml` or `server.yml` from the current directory, in that order. Set `--config` or `TUNNEL_SERVER_CONFIG` to select the file. YAML keys use underscores, so `--native-bind` becomes `native_bind`. CLI arguments and the corresponding environment variables override file settings. Relative paths resolve from the directory containing the file. [Server template](../../deploy/server.yml)
 
 | Key | Purpose and default |
 | --- | --- |
@@ -15,21 +15,19 @@
 | `root_ca_pem_path`, `root_ca_key_path` | Root certificate and private key used to issue and rotate the Tunnel CA. Defaults to `cert/root.pem` and `cert/root.key`. Set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to use custom paths. [Generate a root CA](setup.md#generate-a-root-ca) |
 | `admin_password` | Initial administrator password. Also available as `--admin-password` or `TUNNEL_INIT_ADMIN_PASSWORD`. |
 | `admin_password_file` | Optional initial administrator password file, read during administrator initialization. |
-| `admin` | Tunnel management listener. Defaults to `0.0.0.0:9650`. TCP serves the console, management API, and device enrollment. UDP serves management HTTP/3 with the gateway certificate. |
-| `admin_secure_cookie` | Defaults to `false` for console sign-in over HTTP. Set it to `true` with an HTTPS management endpoint to send session cookies only over HTTPS. |
-| `admin_trusted_proxy_ip` | Reverse proxy IPs trusted by the management listener. Defaults to `[127.0.0.1, "::1"]`. For a proxy on another host or container, use the connection peer IP observed by Tunnel. On the command line, repeat `--admin-trusted-proxy-ip` for each address. |
+| `admin` | Direct Tunnel management listener. Defaults to `0.0.0.0:9650`. TCP serves cleartext HTTP. UDP serves management HTTP/3 with the gateway certificate. Both use the actual connection peer IP. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
 | `kcp_relay` | KCP work relay on `0.0.0.0:9654` (UDP) by default. Set this key to override the listen address or port. |
-| `p2p_probe`, `p2p_advertise` | XTCP probes share the gateway UDP port by default. Set `p2p_advertise` to the client-reachable UDP address if its external mapping differs. `p2p_probe` can select a dedicated listener. |
+| `p2p_probe` | Optional dedicated XTCP probe listener. XTCP shares the gateway UDP listener by default. Clients use the address resolved from the gateway hostname and the probe listener's port. |
 | `acme_lego` | Path to the lego executable for DNS-01 issuance. You can also set `TUNNEL_ACME_LEGO`. The server image includes lego. |
 | `acme_staging` | Use the Let's Encrypt staging environment. Defaults to `false` and requires `acme_lego` or `TUNNEL_ACME_LEGO`. Enable it on a test instance with a separate database and data directory. Public browsers do not trust staging certificates. |
 | `ssh_gateway_listen` | When the separate SSH gateway runs on the same host, set the same `TUNNEL_SSH_GATEWAY_LISTEN` for both processes. The main server reserves that port number. |
 
 The initial password is read in this order of precedence. Command-line options override environment variables, which override YAML or TOML. The direct settings are `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, and `admin_password`. The optional file settings are `--admin-password-file`, `TUNNEL_ADMIN_PASSWORD_FILE`, and `admin_password_file`. A direct value takes precedence over a file at the same level. Remove the temporary password setting after administrator initialization.
 
-The table lists binary defaults. Configure any host-to-container port mappings in Docker. Set `admin_secure_cookie` to `true` when you access the console through an HTTPS endpoint on Nginx. [Nginx example](../../deploy/nginx-console.conf)
+The table lists binary defaults. With Docker bridge networking, publish listeners as needed for your deployment. [Nginx example](../../deploy/nginx-console.conf)
 
 New installations start with an empty port pool and no port groups. Under **Resources → Port Resources**, create a port group and register an external port from `1–65535` before creating a native TCP or UDP mapping on that port. Tunnel reserves its own listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The server starts listening when an enabled mapping takes effect. Binding a port depends on host availability and operating system permissions. Before deleting a group, move its ports to another group or remove them from the pool.
 
@@ -43,7 +41,7 @@ TCP/UDP mappings to an HTTP, HTTPS, WS, or WSS target can set custom request hea
 
 To create a visitor tunnel, select source client A and its listen address and port, then select destination client B and the target address and port. The source client must bind the socket before the mapping is saved. Select the ingress and target protocols separately. XTCP direct connections use TCP at both ends.
 
-Nginx terminates public HTTPS, forwards requests over HTTP to `9650/TCP`, and overwrites `X-Real-IP` with the client address it receives. The management listener uses a single valid `X-Real-IP` value when the connection comes from a reverse proxy in `admin_trusted_proxy_ip`. In all other cases it uses the connection peer address. The device token endpoint accepts `X-Forwarded-Proto: https` from trusted proxies over a private upstream connection. [Nginx example](../../deploy/nginx-console.conf)
+On Linux, once `/run/xigexb-tunnel` is provisioned, Tunnel creates `admin.sock` there at startup. Nginx on the same host terminates public HTTPS, forwards management requests through that socket, and overwrites `X-Real-IP` with `$remote_addr`. The socket returns 400 if `X-Real-IP` is missing, duplicated, or invalid. Device enrollment also requires a single `X-Forwarded-Proto` header with the value `https`. Direct management TCP and HTTP/3 use the actual connection peer IP. Tunnel sets secure session cookies automatically for direct HTTP/3 and HTTPS forwarded over the socket. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
 
 ### Web Reverse Proxy
 

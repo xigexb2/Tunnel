@@ -4,7 +4,7 @@
 
 ## 服务端配置
 
-`server run` 优先读取当前目录的 `app.yml`，其次读取 `server.yml`。用 `--config` 或 `TUNNEL_SERVER_CONFIG` 可以指定文件。启动参数可写成下划线形式的 YAML 键，例如 `--admin-secure-cookie` 对应 `admin_secure_cookie`。命令行和对应环境变量优先于文件。文件内的相对路径以配置文件所在目录为基准。 [服务端模板](../../deploy/server.yml)
+`server run` 优先读取当前目录的 `app.yml`，其次读取 `server.yml`。用 `--config` 或 `TUNNEL_SERVER_CONFIG` 可以指定文件。启动参数可写成下划线形式的 YAML 键，例如 `--native-bind` 对应 `native_bind`。命令行和对应环境变量优先于文件。文件内的相对路径以配置文件所在目录为基准。 [服务端模板](../../deploy/server.yml)
 
 | 配置键 | 作用与默认值 |
 | --- | --- |
@@ -15,21 +15,19 @@
 | `root_ca_pem_path`、`root_ca_key_path` | 用于生成和轮换 Tunnel CA 的根证书、根私钥路径。默认是 `cert/root.pem` 和 `cert/root.key`。使用自定义文件名时可通过 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 指定路径。 [生成根 CA](setup.md#生成根-ca) |
 | `admin_password` | 初始管理员密码。也可使用 `--admin-password` 或 `TUNNEL_INIT_ADMIN_PASSWORD`。 |
 | `admin_password_file` | 可选的初始管理员密码文件。服务端只在初始化管理员时读取。 |
-| `admin` | Tunnel 管理入口，默认监听 `0.0.0.0:9650`。TCP 提供管理台、管理 API 和设备领证，UDP 使用网关证书提供管理端 HTTP/3。 |
-| `admin_secure_cookie` | 默认 `false`，可通过 HTTP 登录管理台。使用 HTTPS 管理入口时可设为 `true`，让登录 Cookie 仅通过 HTTPS 发送。 |
-| `admin_trusted_proxy_ip` | 管理入口信任的反代 IP 列表，默认 `[127.0.0.1, "::1"]`。跨主机或容器反代时填写 Tunnel 实际看到的连接对端 IP。命令行可重复使用 `--admin-trusted-proxy-ip`。 |
+| `admin` | Tunnel 直连管理入口，默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP，UDP 使用网关证书提供管理端 HTTP/3。两种入口均使用实际对端 IP。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
 | `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
 | `kcp_relay` | KCP 工作中继默认监听 `0.0.0.0:9654`（UDP）。仅在修改监听地址或端口时设置。 |
-| `p2p_probe`、`p2p_advertise` | XTCP 探测默认复用网关 UDP 端口。外部 UDP 映射不同时，在 `p2p_advertise` 填客户端可达的地址。可用 `p2p_probe` 指定独立监听。 |
+| `p2p_probe` | 可指定独立的 XTCP 探测监听，默认复用网关 UDP。客户端使用网关主机名解析所得的地址和探测监听端口。 |
 | `acme_lego` | DNS-01 签发使用的 lego 可执行文件，也可通过 `TUNNEL_ACME_LEGO` 设置。服务端镜像内置 lego。 |
 | `acme_staging` | 切换至 Let's Encrypt 测试环境，默认 `false`，需同时设置 `acme_lego` 或 `TUNNEL_ACME_LEGO`。请在使用独立数据库和数据目录的测试实例启用，签发的测试证书不受公共浏览器信任。 |
 | `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。 |
 
 初始管理员密码按命令行、环境变量、配置文件的顺序读取。对应的直接设置是 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 和 YAML 或 TOML 中的 `admin_password`。也可在任一层使用 `--admin-password-file`、`TUNNEL_ADMIN_PASSWORD_FILE` 或 `admin_password_file`。同一优先级同时设置时，直接值优先。管理员初始化后可移除临时密码设置。
 
-表中端口是程序默认值。宿主机与容器之间的端口映射由部署方配置。经 Nginx 的 HTTPS 入口访问管理台时，将 `admin_secure_cookie` 设置为 `true`。 [Nginx 示例](../../deploy/nginx-console.conf)
+表中端口是程序默认值。容器使用桥接网络时按部署需求发布端口。 [Nginx 示例](../../deploy/nginx-console.conf)
 
 新装实例的端口组和端口池为空。在「资源 → 端口资源」创建端口组并登记 `1–65535` 范围内的外部端口后，才能创建使用该端口的原生 TCP 或 UDP 映射。服务端自身的监听端口按端口号保留，TCP 和 UDP 均不可用于穿透。TCP 和 UDP 可分别使用同一业务端口号。服务端在映射启用并生效后按需监听，实际绑定受宿主机端口占用和操作系统权限约束。删除端口组前，须将组内端口移至其他组或从端口池删除。
 
@@ -43,7 +41,7 @@
 
 新建访问者穿透时选择来源客户端 A 及其监听地址、端口，再选择目标客户端 B 及目的地址、端口。来源端实际绑定成功后才保存。入口协议和目标协议可分别选择，XTCP 直连使用 TCP 入口和 TCP 目标。
 
-Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`，并用接收到的客户端地址覆盖 `X-Real-IP`。仅当连接来自 `admin_trusted_proxy_ip` 配置的可信反代，且只有一个有效的 `X-Real-IP` 值时，管理入口才采用该地址。其他情况使用连接对端地址。设备口令接口通过内网接入，只接受可信反代声明 `X-Forwarded-Proto: https`。 [Nginx 示例](../../deploy/nginx-console.conf)
+在 Linux 上准备 `/run/xigexb-tunnel` 后，Tunnel 在启动时自动创建 `admin.sock`。同机 Nginx 终止公网 HTTPS，通过该套接字转发管理请求，并用 `$remote_addr` 覆盖 `X-Real-IP`。此入口要求一个有效的 `X-Real-IP`，缺失、重复或无效时返回 400。设备领证还要求发送一个值为 `https` 的 `X-Forwarded-Proto`。直连管理 TCP 和 HTTP/3 均使用实际对端 IP。Tunnel 在直连 HTTP/3 和经套接字转发的 HTTPS 会话中自动设置安全 Cookie。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
 
 ### Web 反向代理
 

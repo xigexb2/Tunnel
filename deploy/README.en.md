@@ -37,31 +37,31 @@ Tunnel uses the following default listeners.
 
 | Tunnel listener | Purpose |
 | --- | --- |
-| `9650/TCP`, `9650/UDP` | Management console, API, and device enrollment. TCP serves HTTP/1.1 and cleartext HTTP/2 and is the Nginx upstream. UDP serves HTTP/3 directly inside the deployment network. |
+| `9650/TCP`, `9650/UDP` | Direct management listeners. TCP serves HTTP/1.1 and cleartext HTTP/2. UDP serves HTTP/3 directly inside the deployment network. |
 | `9651/TCP` | Business control protocol (MessagePack). Mutual TLS control connection with device-certificate and transport-token verification. |
 | `9652/TCP`, `9652/UDP` | Work relay protocol (MessagePack). TCP carries TCP/TLS, WS with inner TLS, and WSS. UDP carries QUIC. Work connections use a device certificate, transport token, and work ticket. |
 | `9653/TCP`, `9653/UDP` | Visitor protocol (MessagePack). TCP carries WSS and TCP/TLS. UDP carries QUIC and XTCP probing. Application traffic requires a device certificate, transport token, and mapping grant. |
 | `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. Allow UDP from other hosts. |
 
-Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The web console, management API, and HTTPS enrollment on port `9650` continue to use HTTP. The management API and enrollment exchange JSON. Upgrade the server first, then upgrade clients in the same application major version in batches. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols) · [Release compatibility](../docs/en/reference.md#release-compatibility)
+Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The web console, management API, and HTTPS enrollment use HTTP. The management API and enrollment exchange JSON. Upgrade the server first, then upgrade clients in the same application major version in batches. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols) · [Release compatibility](../docs/en/reference.md#release-compatibility)
 
 ### HTTPS management access
 
-To serve the console over HTTPS, configure its hostname and site certificate in Nginx and listen on `443/TCP`. Enable `443/UDP` if you use HTTP/3. In `proxy_pass http://TUNNEL_WEB_ADDRESS:9650`, replace `TUNNEL_WEB_ADDRESS` with the hostname or IP address of the Tunnel server's web listener. Set the upstream `Host` to the site hostname and `X-Forwarded-Proto` to `https`. Have Nginx overwrite `X-Real-IP` with `$remote_addr`. You can enable `admin_secure_cookie` for HTTPS sign-ins. [Nginx configuration](nginx-console.conf)
+Run Nginx and Tunnel on the same Linux host. Configure the site hostname and certificate, and listen on `443/TCP`. Enable `443/UDP` if you use HTTP/3. With the runtime directory in place, Tunnel creates `/run/xigexb-tunnel/admin.sock` at startup. Use the `tunnel_admin` upstream from the Nginx example. Use the site hostname as `Host`, set `X-Forwarded-Proto` to `https`, and overwrite `X-Real-IP` with `$remote_addr`. Tunnel sets secure session cookies automatically for HTTPS sign-ins on this endpoint. [Nginx configuration](nginx-console.conf)
 
-The management listener reads a single valid `X-Real-IP` value from a trusted reverse proxy. It trusts `127.0.0.1` and `::1` by default. When Nginx runs on another host or in another container, add the reverse proxy peer IP observed by Tunnel to `admin_trusted_proxy_ip`. In all other cases it uses the connection peer address. With Compose, set this option in your deployment directory's `app.yml` and enable the `./app.yml:/app/app.yml:ro` mount. [Server template](server/app.yml) · [Configuration reference](../docs/en/reference.md#server-configuration)
+For native deployments, create `/run/xigexb-tunnel` owned by the Tunnel service user, with a dedicated shared group the Nginx worker belongs to. Set the directory mode to `2750` so the `0660` socket inherits the directory's group. With Compose, create a `run/` directory with the same permissions in the deployment directory, owned by the container's UID `10001`. Mount `./run:/run/xigexb-tunnel:rw` in Tunnel. Mount the same host directory read-only at `/run/xigexb-tunnel` in an Nginx container on the same host. Make sure the socket group matches the Nginx worker's effective or supplementary group. [Server template](server/docker-compose.yml) · [Configuration reference](../docs/en/reference.md#server-configuration)
 
-For direct access to Tunnel on `9650/UDP`, use the configured gateway hostname and trust the deployment root certificate from `cert/root.pem`.
+Direct access to `9650/TCP` or HTTP/3 uses the actual connection peer address. For direct access on `9650/UDP`, use the configured gateway hostname and trust the deployment root certificate from `cert/root.pem`.
 
-The client enrollment endpoint uses HTTPS. For public enrollment, set `web_endpoint` to the HTTPS hostname and have Nginx forward `/_xigexb/device-key` to `9650/TCP` over its private upstream connection. Tunnel accepts `X-Forwarded-Proto: https` for enrollment from reverse proxies listed in `admin_trusted_proxy_ip`. Clients use their keys and PEM files to obtain the transport token and current Tunnel CA certificate.
+The client enrollment endpoint uses HTTPS. Point `web_endpoint` at the HTTPS hostname and have Nginx forward `/_xigexb/device-key` through the management socket. The socket requires one valid `X-Real-IP` value. Enrollment also requires a single `X-Forwarded-Proto` header with the value `https`. Clients use their keys and PEM files to obtain the transport token and current Tunnel CA certificate.
 
-Business domains use a Web Reverse Proxy port selected from the pool. A port can serve several pages, APIs, and WebSocket services by domain and path. With Nginx, forward the business site to the selected business port and the management site to `9650/TCP`. [Business routing example](../docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy)
+Business domains use a Web Reverse Proxy port selected from the pool. A port can serve several pages, APIs, and WebSocket services by domain and path. With Nginx, forward the business site to the selected business port and the management site to the management socket. [Business routing example](../docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy)
 
 Create TCPMUX routes under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由) and select a listener port from the pool. Select a port for any existing TCPMUX route before enabling it. Remove `tcpmux_proxy` from the server startup configuration before upgrading. [TCPMUX example](../docs/en/examples.md#share-a-tcp-entry-point-with-tcpmux)
 
 Disk persistence for pending traffic statistics batches is disabled by default. To enable it, set `TUNNEL_FLOW_JOURNAL: "true"` in the server service's Compose `environment` section. The service stores pending batches in `flow-journal/` under its data directory. With the default mount, the host path is `./data/flow-journal/`. [Server configuration](../docs/en/reference.md#server-configuration)
 
-If XTCP establishes a direct peer QUIC session, application traffic travels between the clients. When direct negotiation times out, the visitor connects to `9653`, and the gateway bridges traffic through the provider’s work relay. The probe advertises an address resolved from the gateway hostname in the listener’s address family, using the visitor port. Set `p2p_advertise` to a reachable external UDP address when your mapping uses a different address or port.
+If XTCP establishes a direct peer QUIC session, application traffic travels between the clients. When direct negotiation times out, the visitor connects to `9653`, and the gateway bridges traffic through the provider’s work relay. The probe address is derived from the gateway hostname. With bridge networking, expose the same UDP port as the probe listener to clients.
 
 Register a port from `1–65535` under **Resources → Port Resources** before creating a native TCP or UDP mapping. Tunnel reserves its listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The gateway starts listening as each enabled mapping takes effect. Port pools and groups start empty.
 
@@ -93,7 +93,7 @@ docker run -d --restart always --name tunnel-server --network host \
   -e TUNNEL_HOST -e TUNNEL_DATABASE -e TUNNEL_DATABASE_URL \
   -e TUNNEL_DATA_PATH -e TUNNEL_LOG_PATH \
   -e TUNNEL_FLOW_JOURNAL \
-  -e TUNNEL_P2P_ADVERTISE -e TUNNEL_INIT_ADMIN_PASSWORD \
+  -e TUNNEL_INIT_ADMIN_PASSWORD \
   -e ROOT_CA_PEM_PATH -e ROOT_CA_KEY_PATH \
   -v "$PWD/cert:/app/cert:ro" \
   -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \

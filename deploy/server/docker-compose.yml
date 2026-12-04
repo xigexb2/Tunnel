@@ -15,7 +15,6 @@ services:
       TUNNEL_DATABASE_URL:
       TUNNEL_DATA_PATH:
       TUNNEL_LOG_PATH:
-      TUNNEL_P2P_ADVERTISE:
       # 管理员初始化后可去掉初始密码设置，保留根证书和私钥供 Tunnel CA 轮换
       TUNNEL_INIT_ADMIN_PASSWORD:
       ROOT_CA_PEM_PATH:
@@ -23,6 +22,8 @@ services:
     volumes:
       # 先准备自定义配置文件，再启用只读挂载。
       # - ./app.yml:/app/app.yml:ro
+      # 使用管理反代套接字时，先准备共享目录，再启用此挂载。
+      # - ./run:/run/xigexb-tunnel:rw
       - ./cert:/app/cert:ro
       - ./data:/app/data
       - ./logs:/app/logs
