@@ -175,6 +175,7 @@ impl MqttDeploymentProfiles {
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Arc::new(active);
         self.catalog.replace(catalog);
+        self.changed.notify_one();
     }
 }
 

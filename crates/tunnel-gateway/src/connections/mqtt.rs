@@ -34,13 +34,25 @@ pub(crate) async fn authorize(
     state: &State,
     fingerprint: String,
     device_id: &str,
+    profile_id: &str,
     server_expires: i64,
 ) -> Result<Peer> {
     let (device, expires) = store::authorize_control(&state.db, &fingerprint)
         .await
         .context("核对 MQTT 对端证书登记")?;
     ensure!(device.id == device_id, "MQTT 主题与设备证书身份不匹配");
-    ensure!(device.mqtt_access.is_some(), "客户端未登记 MQTT 接入");
+    ensure!(
+        device
+            .mqtt_access
+            .as_ref()
+            .is_some_and(|access| access.profile_id == profile_id)
+            && state
+                .mqtt_profiles
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(profile_id),
+        "客户端未绑定当前启用的 MQTT 中继"
+    );
     let device_use = device_stream::register_use(state, &device.id, &fingerprint)
         .await
         .context("确认 MQTT 客户端接入权限")?;

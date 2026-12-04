@@ -17,10 +17,26 @@ pub(super) async fn watch(
     let mut poll = interval(Duration::from_secs(3));
     poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
     poll.tick().await;
+    let withdraw = || {
+        // Broker 配置失效时先撤下旧会话，数据库查询可中断或尚未恢复。
+        updates.send_if_modified(|current| profiles.retain_current_peers(current));
+    };
     loop {
-        poll.tick().await;
-        match profiles.peers(database).await {
-            Ok(peers) => {
+        tokio::select! {
+            _ = poll.tick() => {}
+            _ = profiles.changed() => withdraw(),
+        }
+        let synced = tokio::select! {
+            biased;
+            _ = profiles.changed() => {
+                withdraw();
+                continue;
+            }
+            result = profiles.peers(database) => result,
+        };
+        match synced {
+            Ok(mut peers) => {
+                profiles.retain_current_peers(&mut peers);
                 updates.send_if_modified(|current| {
                     if *current == peers {
                         return false;

@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLock},
 };
+use tokio::sync::Notify;
 use tunnel_gateway::{MqttBrokerConfig, MqttClientTlsIdentity, MqttPeer, MqttPeerTopics};
 use tunnel_storage::{ClientMqttAccess, Database};
 use zeroize::Zeroizing;
@@ -35,6 +36,7 @@ pub struct MqttDeploymentProfiles {
     catalog: MqttProfiles,
     managed: Option<Arc<managed::Store>>,
     enabled: Arc<RwLock<HashSet<String>>>,
+    changed: Arc<Notify>,
 }
 
 #[derive(Deserialize)]
@@ -205,6 +207,7 @@ impl MqttDeploymentProfiles {
                     continue;
                 };
                 peers.push(MqttPeer {
+                    profile_id: row.binding.profile_id,
                     broker: profile.broker(&row.client_id),
                     topics: profile.topics(&row.client_id),
                     device_id: row.client_id,
@@ -212,6 +215,23 @@ impl MqttDeploymentProfiles {
             }
         }
         Ok(peers)
+    }
+
+    pub async fn changed(&self) {
+        self.changed.notified().await;
+    }
+
+    pub fn retain_current_peers(&self, peers: &mut Vec<MqttPeer>) -> bool {
+        let profiles = self.snapshot();
+        let before = peers.len();
+        peers.retain(|peer| {
+            profiles.get(&peer.profile_id).is_some_and(|profile| {
+                profile.enabled
+                    && profile.namespace == peer.topics.namespace
+                    && profile.broker(&peer.device_id) == peer.broker
+            })
+        });
+        peers.len() != before
     }
 
     fn snapshot(&self) -> Arc<Profiles> {

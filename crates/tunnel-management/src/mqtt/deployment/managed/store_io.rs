@@ -61,7 +61,7 @@ pub(super) fn write(path: &Path, document: &Document) -> Result<()> {
     let result = (|| -> Result<()> {
         let contents = serde_json::to_vec(document)?;
         ensure!(
-            contents.len() as u64 <= MAX_STORE,
+            (contents.len() as u64) < MAX_STORE,
             "MQTT 中继配置文件超过大小上限"
         );
         let mut options = OpenOptions::new();

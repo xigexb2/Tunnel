@@ -19,6 +19,7 @@ use tunnel_session::State;
 #[derive(Clone, PartialEq, Eq)]
 pub struct MqttPeer {
     pub device_id: String,
+    pub profile_id: String,
     pub broker: MqttBrokerConfig,
     pub topics: MqttPeerTopics,
 }
@@ -121,6 +122,7 @@ async fn serve_peer(
                     &state,
                     pki::fingerprint(certificate.as_ref()),
                     &peer.device_id,
+                    &peer.profile_id,
                     configuration.expires_at,
                 ),
             ) => result,
