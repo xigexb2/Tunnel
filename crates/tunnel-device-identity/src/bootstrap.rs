@@ -123,11 +123,18 @@ impl Config {
         self.activate(stored).map(Some)
     }
 
-    fn web_root(&self) -> Option<&str> {
-        self.web_ca.as_deref().or(match &self.source {
-            IdentitySource::LegacyRoot(root) => Some(root),
-            IdentitySource::Deployment(_) => None,
-        })
+    fn web_root<'a>(&'a self, stored: &'a StoredIdentity) -> Result<&'a str> {
+        let tunnel_ca = match &self.source {
+            IdentitySource::LegacyRoot(root) => Some(root.as_str()),
+            IdentitySource::Deployment(_) => stored
+                .tunnel_ca
+                .as_deref()
+                .or(stored.identity_ca.as_deref()),
+        };
+        self.web_ca
+            .as_deref()
+            .or(tunnel_ca)
+            .context("HTTP/3 设备领证缺少用于验证网关证书的 CA")
     }
 
     async fn refresh_stored(&self, stored: &mut StoredIdentity) -> Result<bool> {
@@ -139,8 +146,9 @@ impl Config {
             refresh_only: true,
             include_tunnel_ca,
         };
+        let web_root = self.web_root(stored)?;
         let response =
-            wire::device_key::issue(&self.web_endpoint, self.web_root(), &self.dial, &request)
+            wire::device_key::issue(&self.web_endpoint, Some(web_root), &self.dial, &request)
                 .await?;
         let Response::Issued {
             chain,

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 
 mod admin_web;
 mod shared;
-pub(super) use admin_web::{DirectAdminTls, ManagementListeners};
+pub(super) use admin_web::{DirectAdminHttp3, ManagementListeners};
 pub(super) use shared::DeviceWebArgs;
 use std::{
     net::{IpAddr, SocketAddr},

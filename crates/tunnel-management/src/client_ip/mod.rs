@@ -15,7 +15,7 @@ use std::net::{IpAddr, SocketAddr};
 pub struct AdminProxySocket;
 
 impl AdminProxySocket {
-    /// 同一 HTTPS 识别规则用于管理会话和设备领证。
+    /// 判断反代是否通过 HTTPS 提供管理会话。
     pub fn uses_https(request: &Request) -> bool {
         if request.extensions().get::<Self>().is_none() {
             return false;

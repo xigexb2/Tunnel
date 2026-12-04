@@ -22,7 +22,6 @@ pub struct DeviceEnrollment {
 }
 
 impl DeviceEnrollment {
-    pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
     pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
     pub fn new(token: TransportTokenGate) -> Self {

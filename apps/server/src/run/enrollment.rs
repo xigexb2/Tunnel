@@ -1,6 +1,6 @@
-//! 通过受信 HTTPS 入口为尚无设备证书的客户端签发身份。
+//! 通过直连管理 HTTP/3 为尚无设备证书的客户端签发身份。
 
-use super::ingress::DirectAdminTls;
+use super::ingress::DirectAdminHttp3;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequest, Request, State},
@@ -11,7 +11,6 @@ use axum::{
 use std::sync::Arc;
 use tokio::time::timeout;
 use tunnel_gateway::DeviceEnrollment;
-use tunnel_management::AdminProxySocket;
 use tunnel_protocol::device_key::{self, Response as ResultBody};
 use tunnel_transport::TransportTokenGate;
 
@@ -24,7 +23,7 @@ struct Endpoint {
 pub(super) fn router(state: Arc<tunnel_session::State>, token: TransportTokenGate) -> Router {
     Router::new()
         .route(device_key::PATH, post(enroll))
-        .layer(DefaultBodyLimit::max(DeviceEnrollment::MAX_REQUEST_BYTES))
+        .layer(DefaultBodyLimit::max(device_key::MAX_REQUEST_BYTES))
         .with_state(Endpoint {
             state,
             enrollment: DeviceEnrollment::new(token),
@@ -32,9 +31,7 @@ pub(super) fn router(state: Arc<tunnel_session::State>, token: TransportTokenGat
 }
 
 async fn enroll(State(endpoint): State<Endpoint>, request: Request) -> Response {
-    if request.extensions().get::<DirectAdminTls>().is_none()
-        && !AdminProxySocket::uses_https(&request)
-    {
+    if request.extensions().get::<DirectAdminHttp3>().is_none() {
         return respond(StatusCode::FORBIDDEN, ResultBody::Rejected);
     }
     if request.uri().query().is_some() {

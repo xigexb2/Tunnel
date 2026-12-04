@@ -1,33 +1,39 @@
-//! 通过验证服务端证书的 HTTPS 连接申请设备身份。
+//! 通过验证服务端证书的 HTTP/3 连接申请设备身份。
 
-use crate::{DialConfig, dialer::Dialer, tune_tcp};
-use anyhow::{Context, Result, ensure};
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::http::uri::Authority;
-use hyper::{Request as HttpRequest, body::Bytes, header};
-use hyper_util::rt::TokioIo;
+use crate::{DialConfig, dialer::Dialer};
+use anyhow::{Context, Result, anyhow, ensure};
+use bytes::{Buf, BufMut, Bytes};
+use http::{Request as HttpRequest, StatusCode, Uri, header, uri::Authority};
+use quinn::{
+    Connection, Endpoint, TransportConfig,
+    crypto::rustls::{HandshakeData, QuicClientConfig},
+};
 use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
-use std::{sync::Arc, time::Duration};
-use tokio::{task::JoinSet, time::timeout};
-use tokio_rustls::TlsConnector;
+use std::{net::Ipv6Addr, sync::Arc, time::Duration};
+use tokio::time::timeout;
 use tunnel_protocol::{
     IO_TIMEOUT_SECS, MAX_FRAME,
-    device_key::{PATH, Request, Response},
+    device_key::{MAX_REQUEST_BYTES, PATH, Request, Response},
 };
+
+const DEFAULT_PORT: u16 = 9650;
+const ALPN: &[u8] = b"h3";
+const MAX_FIELD_SECTION_SIZE: u64 = 32 * 1024;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub async fn issue(
     endpoint: &str,
-    additional_root: Option<&str>,
+    gateway_root: Option<&str>,
     dial: &DialConfig,
     request: &Request,
 ) -> Result<Response> {
     let authority = endpoint_authority(endpoint)?;
     timeout(
         Duration::from_secs(IO_TIMEOUT_SECS),
-        issue_web(&authority, additional_root, dial, request),
+        issue_web(&authority, gateway_root, dial, request),
     )
     .await
-    .context("HTTPS 设备签发超时")?
+    .context("HTTP/3 设备签发超时")?
 }
 
 /// 校验客户端配置后，签发连接沿用相同的 HTTPS 地址规则。
@@ -46,61 +52,174 @@ fn endpoint_authority(endpoint: &str) -> Result<Authority> {
                 || authority.port_u16().is_some_and(|port| port != 0)),
         "{invalid}"
     );
+    let host = authority_host(&authority);
+    if authority.host().starts_with('[') {
+        host.parse::<Ipv6Addr>().context(invalid)?;
+    }
+    ServerName::try_from(host).context(invalid)?;
+    if authority.port().is_none() {
+        return format!("{authority}:{DEFAULT_PORT}")
+            .parse()
+            .context(invalid);
+    }
     Ok(authority)
+}
+
+fn authority_host(authority: &Authority) -> &str {
+    authority.host().trim_matches(['[', ']'])
 }
 
 async fn issue_web(
     authority: &Authority,
-    additional_root: Option<&str>,
+    gateway_root: Option<&str>,
     dial: &DialConfig,
     request: &Request,
 ) -> Result<Response> {
-    let host = authority.host().trim_matches(['[', ']']);
-    let name = ServerName::try_from(host.to_owned())?;
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Some(root) = additional_root {
-        for certificate in tunnel_pki::certificates(root)? {
-            roots.add(certificate)?;
-        }
-    }
-    let mut config = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    config.alpn_protocols.push(b"http/1.1".to_vec());
-    config.resumption = rustls::client::Resumption::disabled();
+    ensure!(
+        request.device_key.len().saturating_add(request.csr.len()) < MAX_REQUEST_BYTES,
+        "设备签发申请过大"
+    );
+    let body = Bytes::from(serde_json::to_vec(request)?);
+    ensure!(body.len() <= MAX_REQUEST_BYTES, "设备签发申请过大");
+    let host = authority_host(authority);
+    let port = authority.port_u16().context("设备签发入口缺少端口")?;
     let dialer = Dialer::new(dial)?;
-    let socket = dialer
-        .connect_tcp(host, authority.port_u16().unwrap_or(443))
+    ensure!(
+        !dialer.uses_proxy_for(host, port),
+        "所选上行代理无法转发 HTTP/3 设备签发所需的 UDP 流量"
+    );
+
+    let (_endpoint, quic) = connect(&dialer, host, port, tls_config(gateway_root)?).await?;
+    let (mut connection, mut sender) = h3::client::builder()
+        .max_field_section_size(MAX_FIELD_SECTION_SIZE)
+        .build(h3_quinn::Connection::new(quic))
         .await
-        .context("连接 HTTPS 设备签发入口")?;
-    tune_tcp(&socket);
-    let tls = TlsConnector::from(Arc::new(config))
-        .connect(name, socket)
-        .await
-        .context("验证 HTTPS 设备签发入口证书")?;
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
-    let mut driver = JoinSet::new();
-    driver.spawn(connection);
-    let request = HttpRequest::post(PATH)
-        .header(header::HOST, authority.as_str())
+        .context("初始化 HTTP/3 设备签发连接")?;
+    let uri = Uri::builder()
+        .scheme("https")
+        .authority(authority.clone())
+        .path_and_query(PATH)
+        .build()?;
+    let request = HttpRequest::post(uri)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json")
-        .header(header::CONNECTION, "close")
-        .body(Full::new(Bytes::from(serde_json::to_vec(request)?)))?;
-    let response = sender
+        .header(header::CONTENT_LENGTH, body.len().to_string())
+        .body(())?;
+    // 协议控制流和业务流随当前请求一起结束，避免超时后保留后台任务。
+    tokio::select! {
+        biased;
+        response = receive_response(&mut sender, request, body) => response,
+        error = connection.wait_idle() => Err(error).context("HTTP/3 设备签发连接提前结束"),
+    }
+}
+
+fn tls_config(gateway_root: Option<&str>) -> Result<quinn::ClientConfig> {
+    let mut roots = RootCertStore::empty();
+    let root = gateway_root.context("设备签发需要网关 CA 证书")?;
+    for certificate in tunnel_pki::certificates(root)? {
+        roots.add(certificate)?;
+    }
+    let mut tls = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols.push(ALPN.to_vec());
+    tls.resumption = rustls::client::Resumption::disabled();
+    let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+    let mut transport = TransportConfig::default();
+    transport
+        .max_concurrent_bidi_streams(0_u8.into())
+        .max_concurrent_uni_streams(8_u8.into())
+        .datagram_receive_buffer_size(None);
+    config.transport_config(Arc::new(transport));
+    Ok(config)
+}
+
+async fn connect(
+    dialer: &Dialer,
+    host: &str,
+    port: u16,
+    config: quinn::ClientConfig,
+) -> Result<(Endpoint, Connection)> {
+    let mut failure = anyhow!("设备签发入口无可用地址");
+    for address in dialer.resolve(host, port).await? {
+        let result = async {
+            let local = dialer.bind_address(address);
+            let endpoint = Endpoint::client(local)
+                .with_context(|| format!("绑定设备签发 UDP 源地址 {local}"))?;
+            // 仅在发送签发申请前换地址，等待完整握手并验证服务端证书。
+            let connection = timeout(
+                HANDSHAKE_TIMEOUT,
+                endpoint.connect_with(config.clone(), address, host)?,
+            )
+            .await
+            .context("HTTP/3 握手超时")?
+            .context("HTTP/3 握手或服务端证书校验失败")?;
+            let handshake = connection
+                .handshake_data()
+                .and_then(|data| data.downcast::<HandshakeData>().ok())
+                .context("HTTP/3 连接缺少握手信息")?;
+            ensure!(
+                handshake.protocol.as_deref() == Some(ALPN),
+                "入口未协商 HTTP/3"
+            );
+            Ok((endpoint, connection))
+        }
+        .await;
+        match result {
+            Ok(peer) => return Ok(peer),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure).context("连接 HTTP/3 设备签发入口")
+}
+
+async fn receive_response(
+    sender: &mut h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
+    request: HttpRequest<()>,
+    body: Bytes,
+) -> Result<Response> {
+    let mut stream = sender
         .send_request(request)
         .await
-        .context("提交 HTTPS 设备签发申请")?;
+        .context("提交 HTTP/3 设备签发请求头")?;
+    stream.send_data(body).await.context("发送设备签发申请")?;
+    stream.finish().await.context("结束设备签发申请")?;
+
+    let mut response = stream.recv_response().await.context("读取设备签发响应")?;
+    while response.status().is_informational() {
+        response = stream.recv_response().await.context("读取设备签发响应")?;
+    }
     ensure!(
-        response.status() == hyper::StatusCode::OK,
-        "HTTPS 设备签发入口返回 HTTP {}",
+        response.status() == StatusCode::OK,
+        "HTTP/3 设备签发入口返回 HTTP {}",
         response.status()
     );
-    let body = Limited::new(response.into_body(), MAX_FRAME)
-        .collect()
+    let length = response
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .map(|value| Ok::<_, anyhow::Error>(value.to_str()?.parse::<usize>()?))
+        .transpose()
+        .context("设备签发响应长度无效")?;
+    ensure!(
+        length.is_none_or(|length| length <= MAX_FRAME),
+        "设备签发响应过大"
+    );
+
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.recv_data().await.context("读取设备签发响应正文")? {
+        ensure!(
+            chunk.remaining() <= MAX_FRAME - body.len(),
+            "设备签发响应过大"
+        );
+        body.put(chunk);
+    }
+    stream
+        .recv_trailers()
         .await
-        .map_err(|_| anyhow::anyhow!("HTTPS 设备签发响应超限或不完整"))?
-        .to_bytes();
-    serde_json::from_slice(&body).map_err(|_| anyhow::anyhow!("HTTPS 设备签发响应格式无效"))
+        .context("读取设备签发响应尾部")?;
+    ensure!(
+        length.is_none_or(|length| body.len() == length),
+        "设备签发响应不完整"
+    );
+    serde_json::from_slice(&body).map_err(|_| anyhow!("设备签发响应格式无效"))
 }

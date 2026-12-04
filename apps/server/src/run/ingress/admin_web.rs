@@ -12,7 +12,7 @@ use tunnel_management::AdminCookiePolicy;
 mod proxy_socket;
 
 #[derive(Clone, Copy)]
-pub(in crate::run) struct DirectAdminTls;
+pub(in crate::run) struct DirectAdminHttp3;
 
 pub(in crate::run) struct ManagementListeners {
     tcp: TcpListener,
@@ -75,7 +75,7 @@ impl ManagementListeners {
                 request.headers_mut().remove("x-forwarded-for");
                 request.headers_mut().remove("x-forwarded-proto");
                 request.extensions_mut().insert(ConnectInfo(peer));
-                request.extensions_mut().insert(DirectAdminTls);
+                request.extensions_mut().insert(DirectAdminHttp3);
                 let direct = direct.clone();
                 async move {
                     match direct.oneshot(request.map(Body::new)).await {

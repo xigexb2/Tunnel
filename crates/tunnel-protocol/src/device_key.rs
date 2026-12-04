@@ -1,4 +1,4 @@
-//! 设备通过 Web HTTPS 入口使用客户端密钥取得运行身份。
+//! 设备通过 Web HTTP/3 入口使用客户端密钥取得运行身份。
 
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +50,7 @@ pub fn valid_legacy_client_key(value: &str) -> bool {
             .is_some_and(|byte| LEGACY_FINAL.contains(byte))
 }
 
+pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_CSR_BYTES: usize = 4 * 1024;
 
 #[derive(Deserialize, Serialize)]

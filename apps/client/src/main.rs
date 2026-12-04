@@ -48,7 +48,7 @@ struct Cli {
     /// Tunnel CA 的 PEM 证书。
     #[arg(long)]
     tunnel_ca: Option<PathBuf>,
-    /// 服务端 Web 入口使用私有网站证书时提供的网站 CA。
+    /// 验证 HTTP/3 网关证书的可选 CA，默认使用 Tunnel CA。
     #[arg(long, env = "TUNNEL_CLIENT_WEB_CA")]
     web_ca: Option<PathBuf>,
     /// 本机数据目录，默认使用程序同级的 data。
@@ -57,7 +57,7 @@ struct Cli {
     /// 申请设备证书和更新传输口令使用的客户端密钥。
     #[arg(long, env = "TUNNEL_CLIENT_KEY")]
     client_key: Option<String>,
-    /// 服务端对外提供的 Web HTTPS 地址。
+    /// 网关直连 HTTP/3 的 HTTPS 领证地址，省略端口时使用 9650/UDP。
     #[arg(long, env = "TUNNEL_CLIENT_WEB_ENDPOINT")]
     web_endpoint: Option<String>,
     /// 为出站服务器连接绑定指定的本地源 IP
@@ -260,13 +260,13 @@ impl Cli {
         let web_endpoint = self
             .web_endpoint
             .as_ref()
-            .context("请通过 --web-endpoint、TUNNEL_CLIENT_WEB_ENDPOINT 或配置文件的 web_endpoint 设置服务端 Web HTTPS 地址")?;
+            .context("请通过 --web-endpoint、TUNNEL_CLIENT_WEB_ENDPOINT 或配置文件的 web_endpoint 设置网关 HTTP/3 领证地址，默认使用 9650/UDP")?;
         identity::validate_web_endpoint(web_endpoint)?;
         let web_ca = match &self.web_ca {
             Some(path) => Some(
                 tokio::fs::read_to_string(path)
                     .await
-                    .context("读取 HTTPS 网站 CA")?,
+                    .context("读取 HTTP/3 网关证书的 CA")?,
             ),
             None => None,
         };
