@@ -7,25 +7,56 @@ export type MappingDraftInput = MappingInput
 export type TargetAddress = { host: string; port?: number }
 
 export function splitTarget(target: string): TargetAddress {
-  const separator = target.lastIndexOf(':')
-  if (separator < 0) return { host: target }
-  return { host: target.slice(0, separator).replace(/^\[|\]$/g, ''), port: Number(target.slice(separator + 1)) || undefined }
+  const parsed = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(target.trim())
+  const host = parsed?.[1] ?? parsed?.[2]
+  if (!host) return { host: target }
+  const port = Number(parsed?.[3])
+  return { host, port: validPort(port) ? port : undefined }
 }
 
 export function validPort(port: number | undefined): port is number {
   return typeof port === 'number' && Number.isInteger(port) && port > 0 && port <= 65535
 }
 
-export function targetAuthority({ host, port }: TargetAddress): string {
-  const name = host.trim().replace(/^\[|\]$/g, '')
-  if (!name || /[\s\[\]/\\?#@]/.test(name) || !validPort(port)) {
-    throw new Error('请输入有效的目的地址和端口')
-  }
+function validIpv6(name: string, allowScope: boolean): boolean {
+  const parts = /^([0-9a-f:.]+)(?:%(\d+))?$/i.exec(name)
+  if (!parts || (parts[2] !== undefined && (!allowScope || Number(parts[2]) > 0xffff_ffff))) return false
   try {
-    new URL('http://' + (name.includes(':') ? '[' + name + ']' : name) + ':' + port)
+    const normalized = new URL('http://[' + parts[1] + ']').hostname
+    return normalized !== '[::]' && !/^\[ff[0-9a-f]{2}:/.test(normalized)
   } catch {
-    throw new Error('目的地址须为有效的域名、IPv4 或 IPv6 地址')
+    return false
   }
+}
+
+function validDnsName(name: string): boolean {
+  const domain = name.endsWith('.') ? name.slice(0, -1) : name
+  return domain.length <= 253 && /[a-z]/i.test(domain)
+    && domain.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
+}
+
+function validIpv4(name: string): boolean {
+  const octets = name.split('.')
+  if (octets.length !== 4 || !octets.every(value => /^(?:0|[1-9][0-9]{0,2})$/.test(value))) return false
+  const values = octets.map(Number)
+  const first = values[0] ?? 0
+  return values.every(value => value <= 255) && values.some(value => value !== 0) && (first < 224 || first > 239)
+}
+
+export function targetHost(host: string, allowScope = false): string {
+  const value = host.trim()
+  const name = value.replace(/^\[(.+)\]$/, '$1')
+  const valid = name.includes(':') ? validIpv6(name, allowScope)
+    : value === name && (validIpv4(name) || validDnsName(name))
+  if (!valid) {
+    throw new Error('请输入可连接的内网域名、IPv4 或 IPv6 地址')
+  }
+  return name
+}
+
+export function targetAuthority({ host, port }: TargetAddress): string {
+  if (!validPort(port)) throw new Error('请输入 1 至 65535 的整数端口')
+  const name = targetHost(host, true)
   return (name.includes(':') ? '[' + name + ']' : name) + ':' + port
 }
 

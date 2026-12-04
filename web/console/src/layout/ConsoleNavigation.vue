@@ -21,7 +21,7 @@ const groups = [
   ] },
   { title: '资源', icon: 'resources', items: [
     ['mappings', '穿透映射', 'mapping'], ['public', '域名与证书', 'globe'], ['rotation', '证书轮换', 'certificate'],
-    ['ports', '端口资源', 'ports'], ['protocols', '协议目录', 'protocols'],
+    ['ports', '端口资源', 'ports'], ['targetPresets', '常用目标', 'mapping'], ['protocols', '协议目录', 'protocols'],
   ] },
   { title: '安全', icon: 'security', items: [
     ['security', '安全组', 'security'], ['securityManagement', '安全管理', 'lock'],

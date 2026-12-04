@@ -96,7 +96,7 @@ async function save() {
               <a-select :id="'route-transport-' + row.key" v-model:value="row.protocol" :options="protocols" :disabled="busy" />
             </a-form-item>
           </div>
-          <MappingTargetAddress :id-prefix="'route-target-' + row.key" v-model:host="row.host" v-model:port="row.port" />
+          <MappingTargetAddress :id-prefix="'route-target-' + row.key" v-model:host="row.host" v-model:port="row.port" :disabled="busy" />
           <div v-if="draft.targets.length > 1" class="target-actions">
             <a-button type="text" danger :disabled="busy" @click="draft.targets.splice(index, 1)">移除目标</a-button>
           </div>

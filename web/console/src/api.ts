@@ -83,11 +83,17 @@ export async function readApiError(response: Response, fallback = '请求失败�
   return new ApiError(response.status, (errorCode ? apiErrorMessages[errorCode] : undefined) ?? fallback, code)
 }
 
-export async function api<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
-  return request(path, method, data, signal, async response => {
-    if (response.status === 204) return undefined as T
-    return await response.json() as T
-  })
+async function readJson<T>(response: Response): Promise<T> {
+  if (response.status === 204) return undefined as T
+  return await response.json() as T
+}
+
+export function api<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
+  return request(path, method, data, signal, readJson<T>)
+}
+
+export function accountApi<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
+  return request(path, method, data, signal, readJson<T>, false)
 }
 
 export function apiAttachment(path: string, method: 'POST', data: unknown, signal: AbortSignal): Promise<Blob> {
@@ -105,6 +111,7 @@ async function request<T>(
   data: unknown,
   signal: AbortSignal | undefined,
   read: (response: Response) => Promise<T>,
+  includeProject = true,
 ): Promise<T> {
   const timeout = AbortSignal.timeout(12_000)
   const project = projectRequest()
@@ -113,7 +120,7 @@ async function request<T>(
     const response = await fetch('/api/v1' + path, {
       method,
       signal: active,
-      headers: { 'Content-Type': 'application/json', 'X-Xigexb-Request': '1', ...project.headers },
+      headers: { 'Content-Type': 'application/json', 'X-Xigexb-Request': '1', ...(includeProject ? project.headers : undefined) },
       body: data === undefined ? undefined : JSON.stringify(data),
     })
     if (!response.ok) throw await readApiError(response)

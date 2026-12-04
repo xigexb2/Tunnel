@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Modal, Tooltip, message } from 'ant-design-vue'
 import { ApiError, type Account, type Client } from '../api'
 import { useConsole } from '../store'
@@ -10,13 +10,13 @@ import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { mappingCompressionText, mappingRelayText } from '../operations/mapping-fields'
 import {
-  bindPublicGroup, getPublicDomains, getPublicRoutes, removePublicRoute,
+  bindPublicGroup, getPublicDomains, getPublicRoutes, publicRouteKinds, removePublicRoute,
   savePublicRoute, type PublicDomain, type PublicEndpoints, type PublicHealth, type PublicRouteConfig,
   type PublicRouteInfo, type PublicSnapshot,
 } from './public-api'
 
-const props = defineProps<{ account: Account; devices: Client[]; canConfigure: boolean }>()
-const emit = defineEmits<{ history: [filters: ConfigurationFilters] }>()
+const props = defineProps<{ account: Account; devices: Client[]; canConfigure: boolean; createRevision: number }>()
+const emit = defineEmits<{ history: [filters: ConfigurationFilters]; domains: [] }>()
 const workspace = useConsole()
 const domains = ref<PublicDomain[]>([])
 const routes = ref<PublicRouteInfo[]>([])
@@ -24,6 +24,7 @@ const groups = ref<SecurityGroup[]>([])
 const endpoints = ref<PublicEndpoints>({ http: null, https: null, tcpmux: null, https_terminate: null, https_http3: null })
 const boundEndpoints = ref<PublicEndpoints>()
 const listenerMode = ref<PublicSnapshot['listener_mode']>()
+const loaded = ref(false)
 const busy = ref(false)
 const pageError = ref('')
 const formError = ref('')
@@ -47,16 +48,27 @@ const healthMembers = computed(() => {
 })
 const mine = computed(() => {
   const owner = activeProject.value?.owner ?? props.account.username
-  return domains.value.filter(item => item.owner === owner).map(item => item.host)
+  return domains.value.filter(item => item.owner === owner)
 })
 const canCreateRoute = computed(() => mine.value.length > 0 && props.devices.length > 0)
+let handledCreateRevision = 0
+watch([() => props.createRevision, () => loaded.value && !busy.value], ([revision, ready]) => {
+  if (!ready || revision === handledCreateRevision) return
+  handledCreateRevision = revision
+  if (revision > 0 && canCreateRoute.value) show('route')
+}, { immediate: true, flush: 'post' })
 const groupLabels = computed(() => new Map(groups.value.map(group => [
   group.id, group.enabled ? group.name : `${group.name}（已停用）`,
 ])))
 const stoppedGroups = computed(() => new Set(groups.value.filter(group => !group.enabled).map(group => group.id)))
 const kind = ref<PublicRouteConfig['kind']>()
 const status = ref<string>()
-const kinds = ['http', 'https', 'tcpmux'].map(value => ({ value, label: value.toUpperCase() }))
+const kindLabels = new Map(publicRouteKinds.map(item => [item.value, item.label]))
+function webEntryText(config: PublicRouteConfig) {
+  if (config.listen_port == null) return ''
+  const mode = config.web_tls ? 'HTTPS / WSS' : 'HTTP / WS'
+  return `${mode} · ${config.listen_port}${config.web_http3 ? ' · HTTP/3' : ''}`
+}
 const statuses = ['监听就绪', '未监听', '已停用', '拒绝接入'].map(value => ({ value, label: value }))
 function routeStatus(row: PublicRouteInfo) {
   if (row.route.config.enabled && row.security_group_id && stoppedGroups.value.has(row.security_group_id)) return '拒绝接入'
@@ -65,7 +77,8 @@ function routeStatus(row: PublicRouteInfo) {
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => routes.value.filter(row => {
   const { config, requires_password } = row.route
   return (!kind.value || config.kind === kind.value) && (!status.value || routeStatus(row) === status.value)
-    && matchesKeyword(filter.value, config.label, config.host, config.path, config.kind, config.target,
+    && matchesKeyword(filter.value, config.label, config.host, config.path, config.kind, kindLabels.get(config.kind),
+      webEntryText(config), config.target,
       ...(config.backends ?? []).map(backend => backend.target), requires_password ? 'Basic' : undefined,
       config.proxy_protocol ? 'PROXY ' + config.proxy_protocol : undefined,
       row.security_group_id ? groupLabels.value.get(row.security_group_id) : '未绑定',
@@ -73,7 +86,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => routes
       mappingCompressionText({ ...row, relay_compression: config.relay_compression }), healthLabel(row.health.status).title, routeStatus(row))
 }), () => [filter.value, kind.value, status.value, workspace.project])
 const listenerNames: Record<keyof PublicEndpoints, string> = {
-  http: 'HTTP', https: 'HTTPS 透传', https_terminate: 'HTTPS 终止', https_http3: 'HTTPS / HTTP/3', tcpmux: 'TCPMUX',
+  http: 'HTTP / WS', https_terminate: 'HTTPS / WSS', https_http3: 'HTTP/3', https: 'HTTPS 透传', tcpmux: 'TCPMUX',
 }
 const listeners = computed(() => (Object.keys(listenerNames) as Array<keyof PublicEndpoints>).map(key => ({
   name: listenerNames[key], configured: endpoints.value[key], bound: boundEndpoints.value?.[key],
@@ -129,6 +142,7 @@ async function refresh() {
   boundEndpoints.value = snapshot.bound_endpoints
   listenerMode.value = snapshot.listener_mode
   groups.value = security.groups
+  loaded.value = true
 }
 
 async function run(operation: () => Promise<void>, form = false) {
@@ -212,8 +226,8 @@ onMounted(() => void run(refresh))
 <template>
   <section class="public-ingress">
     <a-alert v-if="pageError" type="error" show-icon :message="pageError" />
-    <section aria-label="公网业务监听">
-      <p v-if="listenerMode" class="listener-mode">{{ listenerMode === 'on_demand' ? '按启用的路由启动监听' : '预先启动监听' }}</p>
+    <details v-if="loaded" class="listener-panel">
+      <summary>业务监听 <span v-if="listenerMode">{{ listenerMode === 'on_demand' ? '按路由启动' : '预先启动' }}</span></summary>
       <div class="listeners">
         <div v-for="listener in listeners" :key="listener.name" class="listener">
           <strong>{{ listener.name }}</strong>
@@ -223,20 +237,24 @@ onMounted(() => void run(refresh))
           <a-tag v-else>未配置</a-tag>
         </div>
       </div>
-    </section>
+    </details>
     <section class="table-panel">
       <div class="toolbar">
-        <h2>公网路由</h2>
+        <h2>业务路由</h2>
         <a-space wrap>
           <a-input v-model:value="filter" aria-label="筛选公网路由" placeholder="搜索名称、域名、路径或目标" allow-clear />
-          <a-select v-model:value="kind" aria-label="按协议筛选公网路由" placeholder="全部协议" :options="kinds" allow-clear />
+          <a-select v-model:value="kind" aria-label="按类型筛选业务路由" placeholder="全部类型" :options="publicRouteKinds" allow-clear />
           <a-select v-model:value="status" aria-label="按状态筛选公网路由" placeholder="全部状态" :options="statuses" allow-clear />
           <a-button :loading="busy" @click="run(refresh)">刷新</a-button>
           <a-button v-if="canConfigure" type="primary" :disabled="busy || !canCreateRoute" @click="show('route')">新建路由</a-button>
         </a-space>
       </div>
-      <a-alert v-if="canConfigure && !canCreateRoute" message="创建公网路由前，请为当前账号分配域名，并添加提供服务的客户端。"
-        type="info" show-icon />
+      <a-alert v-if="loaded && canConfigure && !canCreateRoute" type="info" show-icon>
+        <template #message>
+          {{ !mine.length ? '请先登记业务域名。' : '请先添加运行内网服务的客户端。' }}
+        </template>
+        <template v-if="!mine.length" #action><a-button size="small" @click="emit('domains')">域名与证书</a-button></template>
+      </a-alert>
       <business-table :data="visibleRows" :loading="busy" stripe empty-text="没有符合条件的公网路由" :first-row="((page) - 1) * (pageSize)">
         <vxe-column title="名称" min-width="140"><template #default="{ row }">{{ row.route.config.label }}</template></vxe-column>
         <vxe-column title="域名与路径" min-width="210"><template #default="{ row }">
@@ -244,7 +262,10 @@ onMounted(() => void run(refresh))
           <a-tag v-if="row.route.requires_password">Basic</a-tag>
           <a-tag v-if="row.route.config.proxy_protocol">PROXY {{ row.route.config.proxy_protocol }}</a-tag>
         </template></vxe-column>
-        <vxe-column title="协议" width="102"><template #default="{ row }">{{ row.route.config.kind.toUpperCase() }}</template></vxe-column>
+        <vxe-column title="类型与监听端口" min-width="190"><template #default="{ row }">
+          {{ kindLabels.get(row.route.config.kind) }}
+          <div v-if="row.route.config.listen_port != null" class="health-detail">{{ webEntryText(row.route.config) }}</div>
+        </template></vxe-column>
         <vxe-column title="工作中继" min-width="165"><template #default="{ row }">
           <div>{{ mappingRelayText({ ...row, relay_protocol: row.route.config.relay_protocol }, Boolean(row.route.config.backends?.length)) }}</div>
           <div>压缩 {{ mappingCompressionText({ ...row, relay_compression: row.route.config.relay_compression }) }}</div>
@@ -305,7 +326,7 @@ onMounted(() => void run(refresh))
     </a-modal>
     <PublicRouteEditor v-if="canConfigure && editor === 'route'" :key="current?.route.id ?? 'new'" :route="current?.route"
       :domains="mine" :devices="devices" :endpoints="endpoints" :busy="busy" :error="formError"
-      @close="editor = undefined" @save="saveRoute" />
+      @close="editor = undefined" @save="saveRoute" @domains="emit('domains')" />
     <a-modal :open="canConfigure && editor === 'group'" title="绑定安全组" :confirm-loading="busy" :closable="!busy"
       :mask-closable="false" :keyboard="!busy" :ok-text="unbindingGroup ? '解除绑定' : '保存'"
       :ok-button-props="{ disabled: !groupChanged, danger: unbindingGroup }" :cancel-button-props="{ disabled: busy }"
@@ -324,8 +345,11 @@ onMounted(() => void run(refresh))
 
 <style scoped>
 .public-ingress { display: grid; gap: 16px; }
+.listener-panel { border: 1px solid var(--console-border); border-radius: 8px; background: var(--console-surface); padding: 12px; }
+.listener-panel summary { cursor: pointer; font-weight: 600; }
+.listener-panel summary span { margin-inline-start: 8px; color: var(--console-muted); font-weight: 400; }
 .listeners { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
-.listener-mode { margin: 0 0 8px; color: var(--console-muted); }
+.listener-panel[open] .listeners { margin-block-start: 12px; }
 .listener { display: grid; justify-items: start; gap: 6px; padding: 12px; background: var(--console-surface); border: 1px solid var(--console-border); border-radius: 8px; overflow-wrap: anywhere; }
 .toolbar { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin: 0 0 12px; }
 .toolbar h2 { font-size: 16px; margin: 0; }

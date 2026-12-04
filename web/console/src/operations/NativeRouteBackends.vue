@@ -6,6 +6,7 @@ import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import type { PublicHealth, PublicHealthCheck } from '../ingress/public-api'
+import TargetSocketField from '../target-presets/TargetSocketField.vue'
 
 type Backend = { provider: string; target: string }
 type Member = Backend & { online: boolean; health: PublicHealth | null }
@@ -219,16 +220,11 @@ onUnmounted(() => lifetime.abort())
           <a-button type="link" danger :disabled="saving" :aria-label="`移除后端 ${index + 2}`"
             @click="draft.splice(index, 1)">移除</a-button>
         </div>
-        <div class="backend-inputs">
-          <a-form-item label="提供端" :html-for="`${formId}-provider-${backend.key}`" required>
-            <a-select :id="`${formId}-provider-${backend.key}`" v-model:value="backend.provider" :options="providerOptions"
-              :disabled="saving" show-search option-filter-prop="label" />
-          </a-form-item>
-          <a-form-item label="目标地址" :html-for="`${formId}-target-${backend.key}`" required>
-            <a-input :id="`${formId}-target-${backend.key}`" v-model:value="backend.target" :disabled="saving"
-              placeholder="127.0.0.1:8080 或 [::1]:8080" />
-          </a-form-item>
-        </div>
+        <a-form-item label="提供端" :html-for="`${formId}-provider-${backend.key}`" required>
+          <a-select :id="`${formId}-provider-${backend.key}`" v-model:value="backend.provider" :options="providerOptions"
+            :disabled="saving" show-search option-filter-prop="label" />
+        </a-form-item>
+        <TargetSocketField :id-prefix="formId + '-target-' + backend.key" v-model="backend.target" :disabled="saving" />
       </section>
       <a-button :disabled="saving || draft.length >= maxExtras" @click="add">添加后端</a-button>
       <section v-if="mapping.kind === 'tcp'" class="health-editor">

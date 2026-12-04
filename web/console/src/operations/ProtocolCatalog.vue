@@ -18,6 +18,7 @@ const saving = ref(false)
 const formError = ref('')
 const lifetime = new AbortController()
 const { signal } = lifetime
+const businessWebProtocols = new Set(['http', 'https', 'ws', 'wss', 'http3'])
 
 const ingresses = computed(() => [...new Set(entries.value?.flatMap(row => row.ingresses.map(item => item.name)))]
   .map(value => ({ value, label: value })))
@@ -34,7 +35,7 @@ async function refresh() {
   busy.value = true
   error.value = ''
   try {
-    entries.value = await protocolCatalog(signal)
+    entries.value = (await protocolCatalog(signal)).filter(row => !businessWebProtocols.has(row.id))
   } catch (reason) {
     if (!signal.aborted) error.value = reason instanceof Error ? reason.message : '读取协议目录失败'
   } finally {
@@ -96,7 +97,7 @@ onUnmounted(() => lifetime.abort())
 <template>
   <section class="table-panel" :aria-busy="busy">
     <div class="catalog-toolbar">
-      <p>查看本服务端支持的业务和已配置入口。单条映射的监听与连接状态可在代理诊断中查看。</p>
+      <p>查看穿透协议及入口状态。Web 反向代理在「穿透映射 → 路由穿透」配置。</p>
       <a-button :loading="busy" @click="refresh">刷新</a-button>
     </div>
     <div class="tools">

@@ -26,6 +26,7 @@ import NativeTargetFields from './operations/mapping-editor/NativeTargetFields.v
 const MappingDisableDialog = defineAsyncComponent(() => import('./operations/MappingDisableDialog.vue'))
 const MappingVersionDialog = defineAsyncComponent(() => import('./operations/MappingVersionDialog.vue'))
 const PortResources = defineAsyncComponent(() => import('./ingress/PortResources.vue'))
+const TargetPresets = defineAsyncComponent(() => import('./target-presets/TargetPresets.vue'))
 const SecurityGroups = defineAsyncComponent(() => import('./ingress/SecurityGroups.vue'))
 const ProtocolCatalog = defineAsyncComponent(() => import('./operations/ProtocolCatalog.vue'))
 const PublicIngress = defineAsyncComponent(() => import('./ingress/PublicIngress.vue'))
@@ -67,9 +68,10 @@ const {
 type MappingType = 'native' | 'route' | 'visitor'
 const mappingTab = ref<MappingType>('native')
 const mappingType = ref<MappingType>('native')
-const routeTab = ref('websocket')
+const routeTab = ref('http')
 const chooseMappingType = ref(false)
 const routeCreateRevision = ref(0)
+const webRouteCreateRevision = ref(0)
 const nativeMappings = computed(() => state.mappings.filter(row => row.port != null))
 const visitorMappings = computed(() => state.mappings.filter(row => row.port == null))
 const currentOwner = computed(() => state.projects.find(project => project.id === state.project)?.owner ?? state.account?.username ?? '')
@@ -86,8 +88,13 @@ function startMapping() {
     openMapping()
   } else if (mappingType.value === 'route') {
     mappingTab.value = 'route'
-    routeTab.value = 'websocket'
-    routeCreateRevision.value += 1
+    if (state.can('page.public') && state.can('public.manage') && routeTab.value !== 'websocket') {
+      routeTab.value = 'http'
+      webRouteCreateRevision.value += 1
+    } else {
+      routeTab.value = 'websocket'
+      routeCreateRevision.value += 1
+    }
   } else {
     mappingTab.value = 'visitor'
     openMapping(undefined, 'visitor')
@@ -99,7 +106,8 @@ watch([panel, () => state.project, () => state.account?.username], () => {
   mappingTab.value = 'native'
   chooseMappingType.value = false
   routeCreateRevision.value = 0
-  routeTab.value = 'websocket'
+  webRouteCreateRevision.value = 0
+  routeTab.value = 'http'
 })
 const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
 </script>
@@ -196,12 +204,13 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
             </a-tab-pane>
             <a-tab-pane key="route" tab="路由穿透">
               <a-tabs v-if="state.can('page.public') && state.account" v-model:active-key="routeTab">
-                <a-tab-pane key="websocket" tab="WebSocket 路由">
-                  <RouteIngressList :owner="currentOwner" :clients="state.devices" :create-revision="routeCreateRevision" />
-                </a-tab-pane>
-                <a-tab-pane key="http" tab="HTTP 代理">
+                <a-tab-pane key="http" tab="Web 反向代理">
                   <PublicIngress :account="state.account" :devices="state.devices" :can-configure="state.can('public.manage')"
-                    @history="showConfigurationHistory" />
+                    :create-revision="webRouteCreateRevision" @history="showConfigurationHistory"
+                    @domains="selectPanel({ key: 'public' })" />
+                </a-tab-pane>
+                <a-tab-pane key="websocket" tab="WebSocket TCP/UDP">
+                  <RouteIngressList :owner="currentOwner" :clients="state.devices" :create-revision="routeCreateRevision" />
                 </a-tab-pane>
               </a-tabs>
               <RouteIngressList v-else :owner="currentOwner" :clients="state.devices" :create-revision="routeCreateRevision" />
@@ -224,6 +233,8 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
           </ClientList>
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" :can-configure="state.can('diagnostics.run')" />
           <PortResources v-else-if="panel === 'ports'" :accounts="state.accounts" :native-enabled="Boolean(native)" />
+          <TargetPresets v-else-if="panel === 'targetPresets'" :key="state.project ?? state.account?.username"
+            :can-manage="state.can('targetPresets.manage')" />
           <SecurityGroups v-else-if="panel === 'security'" :can-configure="state.can('security.manage')" :mappings="state.mappings" />
           <ProtocolCatalog v-else-if="panel === 'protocols'" :can-maintain="state.can('protocols.manage')" />
           <PublicDomains v-else-if="panel === 'public' && state.account" :account="state.account"
@@ -269,7 +280,7 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
           ]" />
         </a-form-item>
         <p v-if="mappingType === 'native'">选择已登记的 TCP 或 UDP 端口，以及目标客户端和内网地址。</p>
-        <p v-else-if="mappingType === 'route'">选择域名和 WebSocket 入口端口，再添加 URL 路径和各路径对应的目标。</p>
+        <p v-else-if="mappingType === 'route'">根据域名和 URL 路径，将请求转发到指定的内网服务。</p>
         <p v-else>设置目标客户端和内网地址，再在映射详情中选择允许访问的客户端，并填写其本地监听地址。</p>
       </a-form>
     </a-modal>

@@ -10,6 +10,7 @@ const paths = {
   clients: '/console/clients',
   rotation: '/console/rotation',
   ports: '/console/ports',
+  targetPresets: '/console/target-presets',
   security: '/console/security',
   protocols: '/console/protocols',
   diagnostics: '/console/diagnostics',

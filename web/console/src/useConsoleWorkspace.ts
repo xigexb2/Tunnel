@@ -44,6 +44,7 @@ export function useConsoleWorkspace() {
     overview: '运行概览', monitoring: '运维监控',
     mappings: '穿透映射', clients: '客户端列表', accounts: '账号与权限',
     diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
+    targetPresets: '常用目标',
     protocols: '协议目录',
     public: '域名与证书',
     traffic: '历史流量', audit: '审计记录', configurationHistory: '配置记录', jobs: '任务调度',

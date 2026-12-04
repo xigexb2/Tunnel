@@ -3,6 +3,11 @@ import { securityBindingInput, type SecurityGroup } from './api'
 
 export const publicRoutePathPrefix = '/_xigexb/public/'
 export type PublicKind = 'http' | 'https' | 'tcpmux'
+export const publicRouteKinds = [
+  { value: 'http', label: 'Web 反向代理' },
+  { value: 'https', label: 'HTTPS 透传' },
+  { value: 'tcpmux', label: 'TCPMUX' },
+] satisfies { value: PublicKind; label: string }[]
 export type PublicHealthCheck = {
   kind: 'tcp' | 'http'
   interval_seconds: number
@@ -31,6 +36,9 @@ export type PublicRouteConfig = {
   backends?: PublicBackend[]
   enabled: boolean
   path?: string
+  listen_port?: number | null
+  web_tls?: boolean
+  web_http3?: boolean
   username?: string | null
   route_user?: string | null
   rewrite_host?: string | null
@@ -59,6 +67,7 @@ export type PublicRouteInfo = Omit<MappingRelay, 'relay_protocol' | 'relay_compr
   metrics: { active: number; established: string; failed: string; upload: string; download: string }
 }
 export type PublicEndpoints = Record<PublicKind | 'https_terminate' | 'https_http3', string | null>
+export type PublicWebPort = { port: number; http: boolean; https: boolean; http3: boolean }
 export type PublicSnapshot = {
   routes: PublicRouteInfo[]
   endpoints: PublicEndpoints
@@ -68,6 +77,7 @@ export type PublicSnapshot = {
 
 export const getPublicDomains = (signal?: AbortSignal) => api<PublicDomain[]>('/public-domains', 'GET', undefined, signal)
 export const getPublicRoutes = (signal?: AbortSignal) => api<PublicSnapshot>('/public-routes', 'GET', undefined, signal)
+export const getPublicWebPorts = (signal?: AbortSignal) => api<PublicWebPort[]>('/public-routes/ports', 'GET', undefined, signal)
 export const savePublicDomain = (host: string, owner: string) => api<PublicDomain>('/public-domains', 'POST', { host, owner })
 const domainPath = (host: string) => '/public-domains/' + encodeURIComponent(host)
 export const removePublicDomain = (host: string) => api(domainPath(host), 'DELETE')
