@@ -58,7 +58,8 @@ async function runCase(name, body, options) {
   mkdirSync(directory, { mode: 0o700 })
   const result = { name, status: 'failed' }
   report.cases.push(result)
-  active = await fixture(directory, { ...options, socketServer: candidateServer })
+  active = await fixture(directory, { ...options, candidateServer, candidateClient, previousClient })
+  result.enrollments = active.enrollments
   try {
     await body(active)
   } finally {
@@ -93,6 +94,7 @@ try {
     await runCase(name, async run => {
       const testingLegacyClient = name === 'old-client'
       await run.startServer(testingLegacyClient ? previousServer : server)
+      if (name === 'candidate') await run.verifyEnrollmentTransport()
       const kcp = server.help.includes('--kcp-relay') && client.help.includes('--relay-kcp-mtu')
       const provider = await run.startClient(client, 'provider', kcp)
       const visitor = await run.startClient(client, 'visitor', kcp)

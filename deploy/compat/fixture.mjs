@@ -68,7 +68,9 @@ function writeConfig(file, rows) {
     { mode: 0o600 })
 }
 
-export async function fixture(work, { socketServer, discardProbes = false, automaticRelay = false }) {
+export async function fixture(work, {
+  candidateServer, candidateClient, previousClient, discardProbes = false, automaticRelay = false,
+}) {
   const password = 'Smoke$9a-' + randomBytes(18).toString('base64url')
   const authorities = createAuthorities(work)
   const [web, control, dynamicRelay, gateway, kcp] = await allocatePorts(5)
@@ -77,7 +79,9 @@ export async function fixture(work, { socketServer, discardProbes = false, autom
   let adminTarget
   const https = reverseProxy(authorities.front, () => server?.isRunning() ? adminTarget : undefined)
   const front = await listen(https)
-  const session = admin('https://' + loopback(front), readFileSync(authorities.webRoot))
+  const legacyWeb = 'https://' + loopback(front)
+  const directWeb = 'https://' + loopback(web)
+  const session = admin(legacyWeb, readFileSync(authorities.webRoot))
   const discard = discardProbes || automaticRelay ? createSocket('udp4') : undefined
   const probe = discard ? await udpListen(discard, automaticRelay ? 9654 : 0).catch(error => {
     https.close()
@@ -86,12 +90,14 @@ export async function fixture(work, { socketServer, discardProbes = false, autom
     throw error
   }) : undefined
   const clients = []
+  const enrollments = []
+  let enrollmentClient
   let startup = 0
   let data = join(work, 'data')
 
   async function startServer(binary) {
     assert(!server, '上一个服务端已退出')
-    const useSocket = binary === socketServer
+    const useSocket = binary === candidateServer
     const path = join(work, 'server.yml')
     const settings = {
       host, database: 'sqlite', admin: loopback(web), control: loopback(control),
@@ -109,6 +115,7 @@ export async function fixture(work, { socketServer, discardProbes = false, autom
     adminTarget = useSocket ? { socketPath: adminSocket } : { host, port: web }
     server = launch(binary, path, join(work, 'server-' + ++startup + '.log'),
       { TUNNEL_INIT_ADMIN_PASSWORD: password }, work)
+    enrollmentClient = useSocket ? candidateClient : previousClient
     await waitFor(async () => {
       server.healthy()
       return (await session.request('/openapi.json').catch(() => null))?.status === 200
@@ -118,6 +125,7 @@ export async function fixture(work, { socketServer, discardProbes = false, autom
 
   async function stopServer() {
     adminTarget = undefined
+    enrollmentClient = undefined
     await server?.stop()
     server = undefined
   }
@@ -151,26 +159,54 @@ export async function fixture(work, { socketServer, discardProbes = false, autom
     const path = join(directory, 'client.yml')
     mkdirSync(directory, { mode: 0o700 })
     const fingerprint = await deployIdentity(session, id, password, authorities.root, cert)
-    const hasDataPath = binary.help.includes('--data-path')
-    const identity = hasDataPath ? directory : join(directory, 'identity')
+    const identity = join(directory, 'identity')
     const relayEndpoints = ['wss', 'ws', 'quic'].map(protocol => protocol + '://' + loopback(relay))
     if (testKcp) relayEndpoints.push('kcp://' + loopback(kcp))
-    writeConfig(path, {
-      endpoint: 'tls://' + loopback(control),
-      [binary.help.includes('--web-endpoint') ? 'web_endpoint' : 'client_key_endpoint']: 'https://' + loopback(front),
-      certificate: join(cert, 'client.pem'), certificate_key: join(cert, 'client.key'),
-      tunnel_ca: join(cert, 'tunnel-ca.pem'), web_ca: authorities.webRoot, client_key,
-      ...(!automaticRelay && { relay_endpoint: 'tls://' + loopback(relay), relay_endpoints: relayEndpoints }),
-      log_level: 'info',
-      ...(hasDataPath ? { data_path: identity, log_path: join(directory, 'logs') } : { identity }),
-    })
-    const process = launch(binary, path, join(work, label + '.log'), {}, directory)
-    clients.push({ id, process })
+    function launchClient(program, log) {
+      const hasDataPath = program.help.includes('--data-path')
+      const useHttp3 = program === candidateClient
+      writeConfig(path, {
+        endpoint: 'tls://' + loopback(control),
+        [program.help.includes('--web-endpoint') ? 'web_endpoint' : 'client_key_endpoint']: useHttp3 ? directWeb : legacyWeb,
+        certificate: join(cert, 'client.pem'), certificate_key: join(cert, 'client.key'),
+        tunnel_ca: join(cert, 'tunnel-ca.pem'), client_key,
+        ...(!useHttp3 && { web_ca: authorities.webRoot }),
+        ...(!automaticRelay && { relay_endpoint: 'tls://' + loopback(relay), relay_endpoints: relayEndpoints }),
+        log_level: 'info',
+        ...(hasDataPath ? { data_path: identity, log_path: join(directory, 'logs') } : { identity }),
+      })
+      return launch(program, path, join(work, log + '.log'), {}, directory)
+    }
+    const initializer = enrollmentClient
+    assert(initializer, '当前测试服务端必须有对应的首次领证客户端')
+    const reuse = initializer !== binary
+    const client = { id, process: launchClient(initializer, reuse ? label + '-enroll' : label) }
+    clients.push(client)
     await waitClients()
-    const state = JSON.parse(readFileSync(join(identity, 'current.json'), 'utf8'))
+    const currentIdentity = () => JSON.parse(readFileSync(join(identity, 'current.json'), 'utf8'))
+    const state = currentIdentity()
     assert(new X509Certificate(state.chain).fingerprint256 === fingerprint, '控制连接使用下发的测试客户端证书')
     assert(state.transport_token.length >= 32, '客户端取得通信口令')
+    if (reuse) {
+      // 先用同版本领证，再复用已提交身份复验混用时的业务协议。
+      await client.process.stop()
+      await waitFor(async () => !ok(await session.request('/clients/options'), '读取客户端离线状态')
+        .some(row => row.id === id && row.online), '等待领证客户端退出')
+      client.process = launchClient(binary, label)
+      await waitClients()
+      assert.equal(new X509Certificate(currentIdentity().chain).fingerprint256, fingerprint, '切换后沿用已提交身份')
+    }
+    enrollments.push({ label, transport: initializer === candidateClient ? 'http3' : 'legacy-https', reused: reuse })
     return id
+  }
+
+  async function verifyEnrollmentTransport() {
+    const path = '/_xigexb/device-key'
+    const tcp = admin('http://' + loopback(web))
+    const results = await Promise.all([session.raw(path, 'POST', {}), tcp.raw(path, 'POST', {})])
+    assert.equal(results[0].status, 403, '候选服务端拒绝 HTTPS 反代设备领证')
+    assert.equal(results[1].status, 403, '候选服务端拒绝直连 TCP 设备领证')
+    console.log('  PASS 候选服务端拒绝 HTTPS 反代及明文 TCP 设备领证')
   }
 
   async function renewClient(id) {
@@ -200,5 +236,5 @@ export async function fixture(work, { socketServer, discardProbes = false, autom
   }
 
   return { session, gateway, startServer, stopServer, backupServer, restoreServer, startClient,
-    waitClients, renewClient, revokeClient, close }
+    waitClients, renewClient, revokeClient, verifyEnrollmentTransport, enrollments, close }
 }

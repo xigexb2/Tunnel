@@ -44,12 +44,12 @@ function requestTls(url, { body, ...options }, ca) {
 
 export function admin(origin, ca) {
   let cookie
-  async function request(path, method = 'GET', body) {
+  async function raw(path, method = 'GET', body) {
     const headers = { 'x-xigexb-request': '1', 'content-type': 'application/json' }
     if (cookie) headers.cookie = cookie
     const payload = JSON.stringify(body)
     if (payload !== undefined) headers['content-length'] = String(Buffer.byteLength(payload))
-    const url = origin + '/api/v1' + path
+    const url = origin + path
     const options = { method, headers, body: payload, signal: AbortSignal.timeout(30_000) }
     const response = ca ? await requestTls(url, options, ca) : await fetch(url, options)
     const archive = (response.headers.get('content-type') ?? '').startsWith('application/zip')
@@ -58,6 +58,8 @@ export function admin(origin, ca) {
       : await response.json().catch(() => null)
     return { status: response.status, data, cookie: response.headers.get('set-cookie') }
   }
+
+  const request = (path, method, body) => raw('/api/v1' + path, method, body)
 
   async function credential(path, value) {
     const { id, public_key } = ok(await request('/credential-challenges', 'POST', { path }), '申请凭据挑战')
@@ -93,5 +95,5 @@ export function admin(origin, ca) {
     return rows.find(row => row.path === path)?.p2p
   }
 
-  return { request, credential, login, p2p }
+  return { request, raw, credential, login, p2p }
 }
