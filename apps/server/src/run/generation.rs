@@ -245,9 +245,11 @@ pub(super) async fn run(
     };
     let visitor_gateway =
         admin::VisitorGateway(format!("wss://{visitor_host}:{}", gateway_addr.port()));
+    let port_probe = admin::PortPoolProbe::default();
     let management_router =
         admin::router(state.clone(), native.clone(), crate::console_assets::ASSETS)
             .layer(axum::Extension(visitor_gateway))
+            .layer(axum::Extension(port_probe.clone()))
             .layer(axum::Extension(mqtt.catalog().clone()))
             .layer(axum::Extension(mqtt.clone()))
             .layer(axum::Extension(acme.availability()))
@@ -289,7 +291,7 @@ pub(super) async fn run(
         metrics,
         state.clone(),
         native.clone(),
-        public_endpoints,
+        public_endpoints.clone(),
         metrics_shutdown,
     ));
     let mut metrics_finished = false;
@@ -321,6 +323,7 @@ pub(super) async fn run(
         },
         result = management.run(management_router, admin_secure_cookie) => result,
         _ = admin::run_history(state.clone(), journal.clone()) => Ok(()),
+        _ = port_probe.run(&state, &native, &public_endpoints) => Ok(()),
         _ = state.db.run_sqlite_checkpoint() => Ok(()),
         _ = admin::run_mapping_changes(state.clone(), native.clone()) => Ok(()),
         _ = acme.run(state.clone()) => Ok(()),

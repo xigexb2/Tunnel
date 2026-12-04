@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import { api, type Account } from '../api'
 import { getPorts, type PortEntry, type PortGroup, type PortGroupDraft, type PortResources } from './api'
@@ -15,6 +15,8 @@ const consoleState = useConsole()
 const canManage = computed(() => consoleState.can('ports.manage'))
 const resources = ref<PortResources>()
 const busy = ref(false)
+const testing = ref(false)
+let refreshTimer: ReturnType<typeof setInterval> | undefined
 const readyError = ref('')
 const formError = ref('')
 const groupDialog = ref(false)
@@ -101,7 +103,14 @@ async function run(action: () => Promise<void>, dialog = false) {
   }
 }
 
-onMounted(() => void run(() => refresh()))
+onMounted(() => {
+  void run(() => refresh())
+  // 读取后台检测结果，页面隐藏或正在手动复测时跳过。
+  refreshTimer = setInterval(() => {
+    if (resources.value?.probe_interval_seconds && !testing.value && !document.hidden) void run(() => refresh())
+  }, 15_000)
+})
+onUnmounted(() => clearInterval(refreshTimer))
 
 function searchPorts(input: string) {
   return run(() => refresh(1, pageSize.value, input.trim()))
@@ -140,8 +149,9 @@ function saveGroup() {
   return run(async () => {
     const name = draft.name.trim()
     const assignee = draft.scope === 'global' ? '' : draft.assignee
-    if (!name || (draft.scope !== 'global' && !assignee)) {
-      throw new Error('请填写组名，并选择授权目标')
+    if (!name) throw new Error('请输入端口组名称')
+    if (draft.scope !== 'global' && !assignee) {
+      throw new Error(draft.scope === 'account' ? '请选择获得端口使用权限的账号' : '请选择获得端口使用权限的客户端')
     }
     await api('/port-resources/groups' + (groupId.value ? '/' + groupId.value : ''), groupId.value ? 'PUT' : 'POST', {
       ...draft, name, assignee,
@@ -205,7 +215,7 @@ function saveBatch() {
     if (!batchGroup.value) throw new Error('请选择目标端口组')
     const adding = entriesDialog.value === 'add'
     const ports = adding ? parsePorts(batchText.value) : selected.value
-    if (!ports.length) throw new Error('请选择端口')
+    if (!ports.length) throw new Error('请先在端口池选择要移动的端口')
     const ranges = resources.value?.allowed_ranges
     const invalid = adding && ranges ? ports.find(port =>
       !routePorts.value.has(port) && !ranges.some(([first, last]) => first <= port && port <= last)) : undefined
@@ -264,7 +274,12 @@ function scopeLabel(row: PortGroup) {
     <a-alert v-if="resources && !supported" message="服务端尚未配置可用端口入口" type="info" show-icon />
     <section class="table-panel">
       <div class="resource-toolbar">
-        <h2>端口池</h2>
+        <div>
+          <h2>端口池</h2>
+          <p v-if="resources?.probe_interval_seconds" class="port-probe-hint">
+            每 {{ resources.probe_interval_seconds }} 秒检测一次，也可以手动测试单个端口。
+          </p>
+        </div>
         <a-space wrap>
           <a-tag v-if="resources" color="blue">映射需使用已登记端口</a-tag>
           <a-button :loading="busy" @click="run(() => refresh())">刷新</a-button>
@@ -295,7 +310,7 @@ function scopeLabel(row: PortGroup) {
       </div>
       <PortPoolTable :rows="pageRows" :busy="busy" :can-manage="canManage" :route-ports="routePorts"
         :first-row="(page - 1) * pageSize" :selected="selectedSet"
-        @select-port="selectPort" @select-page="selectPage" @tested="applyPortTest" />
+        @select-port="selectPort" @select-page="selectPage" @tested="applyPortTest" @testing="testing = $event" />
       <ListPagination :page="page" :page-size="pageSize" :total="resources?.total ?? 0" :disabled="busy" @change="changePage" />
     </section>
     <PortGroupList :rows="resources?.groups ?? []" :busy="busy" :ready="!!resources" :can-manage="canManage"
@@ -304,14 +319,14 @@ function scopeLabel(row: PortGroup) {
       :busy="busy" :dirty="JSON.stringify(draft) !== initialGroup" @close="groupDialog = false">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" :model="draft" :disabled="busy" @finish="saveGroup">
-        <a-form-item label="组名" name="name"><a-input v-model:value="draft.name" maxlength="40" /></a-form-item>
-        <a-form-item label="授权范围" name="scope">
+        <a-form-item label="组名" name="name" required><a-input v-model:value="draft.name" maxlength="40" /></a-form-item>
+        <a-form-item label="授权范围" name="scope" required>
           <a-select v-model:value="draft.scope" :options="scopeOptions" @change="draft.assignee = ''" />
         </a-form-item>
-        <a-form-item v-if="draft.scope !== 'global'" label="授权目标" name="assignee">
+        <a-form-item v-if="draft.scope !== 'global'" label="授权目标" name="assignee" required>
           <a-select v-model:value="draft.assignee" :options="assignees" show-search option-filter-prop="label" />
         </a-form-item>
-        <a-form-item label="状态" name="enabled">
+        <a-form-item label="状态" name="enabled" required>
           <a-select v-model:value="draft.enabled" :options="[{ value: true, label: '启用' }, { value: false, label: '停用' }]" />
         </a-form-item>
       </a-form>
@@ -325,10 +340,10 @@ function scopeLabel(row: PortGroup) {
       :busy="busy" :dirty="Boolean(batchText || batchGroup)" @close="entriesDialog = null">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" :model="{ batchText, batchGroup }" :disabled="busy" @finish="saveBatch">
-        <a-form-item v-if="entriesDialog === 'add'" label="端口或端口范围" name="batchText" :extra="portHelp || undefined">
-          <a-textarea v-model:value="batchText" placeholder="输入单个端口或范围，多项用逗号分隔" :rows="3" maxlength="16000" />
+        <a-form-item v-if="entriesDialog === 'add'" label="端口或端口范围" name="batchText" required :extra="portHelp || undefined">
+          <a-textarea v-model:value="batchText" placeholder="例如 8080, 9000-9010" :rows="3" maxlength="16000" />
         </a-form-item>
-        <a-form-item label="目标端口组" name="batchGroup">
+        <a-form-item label="目标端口组" name="batchGroup" required>
           <a-select v-model:value="batchGroup" :options="groupOptions" show-search option-filter-prop="label" />
         </a-form-item>
       </a-form>
@@ -341,6 +356,7 @@ function scopeLabel(row: PortGroup) {
 </template>
 
 <style scoped>
+.port-probe-hint { margin: 4px 0 0; color: var(--console-muted); }
 .resource-stack { display: grid; gap: 16px; }
 .port-hint { color: var(--console-muted); }
 .resource-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }

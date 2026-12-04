@@ -73,6 +73,7 @@ use mappings::{
     create_mapping, create_visitor_mapping, delete_mapping, mappings, toggle, update_mapping,
 };
 pub use public_ingress::configuration::recover_public_configuration;
+pub use resources::port_probe::PortPoolProbe;
 pub use security_policy::{SecurityPolicy, SecurityPolicyDocument, SecuritySettings};
 
 // 与控制台的 History 页面地址对应，未注册的路径继续由静态服务处理

@@ -117,11 +117,13 @@ pub(super) fn register(document: &mut Value) {
             "required",
             "providers",
             "allowed_ranges",
+            "probe_interval_seconds",
             "route_ports",
         ],
         json!({
             "groups":array("PortGroup"),"entries":array("PortEntry"),"required":{"type":"boolean"},"providers":array("PortProvider"),
             "route_ports":{"type":"array","description":"可登记为路由专用的监听端口","items":port},
+            "probe_interval_seconds":{"type":"integer","description":"服务端定时探测间隔（秒）"},
             "allowed_ranges":{
                 "type":"array","description":"原生端口入口允许的闭区间，入口未启用时为空",
                 "items":{"type":"array","items":port,"minItems":2,"maxItems":2}

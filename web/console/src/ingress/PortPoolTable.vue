@@ -15,6 +15,7 @@ const emit = defineEmits<{
   selectPort: [port: number, selected: boolean]
   selectPage: [selected: boolean]
   tested: [entry: PortEntry]
+  testing: [active: boolean]
 }>()
 
 const testing = ref<number>()
@@ -31,6 +32,7 @@ function protocolStatus(entry: PortEntry) {
 async function check(port: number) {
   if (testing.value !== undefined) return
   testing.value = port
+  emit('testing', true)
   try {
     const entry = await testPort(port)
     emit('tested', entry)
@@ -42,6 +44,7 @@ async function check(port: number) {
     message.error(reason instanceof Error ? reason.message : '端口测试失败，请重试')
   } finally {
     testing.value = undefined
+    emit('testing', false)
   }
 }
 </script>

@@ -2,6 +2,7 @@ export const maxBatchPorts = 2048
 
 /** 将用户输入的端口与连续区间展开为有界、无重复的批次 */
 export function parsePorts(input: string): number[] {
+  if (!input.trim()) throw new Error('请输入要添加的端口或端口范围')
   const ports = new Set<number>()
   const tokens = input.trim().replace(/\s*-\s*/g, '-').split(/[\s,，]+/)
   for (const token of tokens) {

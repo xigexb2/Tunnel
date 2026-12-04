@@ -2,7 +2,7 @@
 
 use super::{
     allowed_ranges, not_found,
-    port_probe::{CheckedEntry, PROBE_GATE, Probe},
+    port_probe::{CheckedEntry, INTERVAL_SECONDS, PROBE_GATE, PortPoolProbe, Probe},
     socket_resource_ports,
 };
 use crate::{Api, ApiError, auth, failure};
@@ -36,6 +36,7 @@ pub(super) async fn list(
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(endpoints): Extension<PublicEndpoints>,
     headers: HeaderMap,
+    Extension(monitor): Extension<PortPoolProbe>,
     Query(query): Query<PageQuery>,
 ) -> Api {
     auth(&state, &headers, Permission::Accounts).await?;
@@ -64,10 +65,11 @@ pub(super) async fn list(
     let db = &state.db;
     let (groups, providers) =
         tokio::try_join!(db.port_groups(), db.port_providers()).map_err(failure)?;
-    let probe = Probe::snapshot(&native, &endpoints).await;
-    let (page, total, entries) = checked_page(db, page, page_size, filter, probe).await?;
+    let (page, total, entries) =
+        checked_page(db, page, page_size, filter, (&monitor, &native, &endpoints)).await?;
     Ok(Json(json!({
         "groups": groups, "entries": entries, "required": true, "providers": providers,
+        "probe_interval_seconds": INTERVAL_SECONDS,
         "allowed_ranges": allowed_ranges(&native),
         "route_ports": socket_resource_ports(&endpoints).into_iter().flatten().collect::<Vec<_>>(),
         "page": page, "page_size": page_size, "total": total,
@@ -79,14 +81,17 @@ async fn checked_page(
     page: u32,
     page_size: u32,
     filter: PortPoolFilter<'_>,
-    probe: Probe,
+    (monitor, native, endpoints): (&PortPoolProbe, &NativeIngress, &PublicEndpoints),
 ) -> Result<(u32, usize, Vec<CheckedEntry>), ApiError> {
     if filter.occupation.is_empty() {
         let (page, total, entries) = db
             .port_pool_page(page, page_size, filter)
             .await
             .map_err(failure)?;
-        let entries = probe.check_entries(entries).await.map_err(failure)?;
+        let entries = monitor
+            .checks(native, endpoints, entries)
+            .await
+            .map_err(failure)?;
         return Ok((page as u32, total as usize, entries));
     }
     let entries = db.port_pool_entries().await.map_err(failure)?;
@@ -94,7 +99,10 @@ async fn checked_page(
         .into_iter()
         .filter(|entry| filter.matches_entry(entry))
         .collect();
-    let mut checked = probe.check_entries(filtered).await.map_err(failure)?;
+    let mut checked = monitor
+        .checks(native, endpoints, filtered)
+        .await
+        .map_err(failure)?;
     checked.retain(|entry| entry.matches(filter.occupation));
     let total = checked.len();
     let size = page_size as usize;
@@ -112,6 +120,7 @@ pub(super) async fn test_port(
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(endpoints): Extension<PublicEndpoints>,
     headers: HeaderMap,
+    Extension(monitor): Extension<PortPoolProbe>,
     Path(port): Path<u16>,
 ) -> Api {
     auth(&state, &headers, Permission::Accounts).await?;
@@ -124,5 +133,7 @@ pub(super) async fn test_port(
         .map_err(failure)?
         .ok_or_else(|| not_found("端口未登记"))?;
     let probe = Probe::snapshot(&native, &endpoints).await;
-    Ok(Json(json!(probe.check(entry).map_err(failure)?)))
+    let checked = probe.check(entry).map_err(failure)?;
+    monitor.remember(std::slice::from_ref(&checked)).await;
+    Ok(Json(json!(checked)))
 }

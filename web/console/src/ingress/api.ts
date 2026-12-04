@@ -17,6 +17,7 @@ export type PortEntry = {
   udp_usage: PortUsage | null
 }
 export type PortResources = {
+  probe_interval_seconds?: number
   required: boolean
   allowed_ranges?: [number, number][]
   route_ports?: number[]

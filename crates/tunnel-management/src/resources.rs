@@ -91,6 +91,7 @@ async fn list_ports(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(endpoints): Extension<PublicEndpoints>,
+    Extension(monitor): Extension<port_probe::PortPoolProbe>,
     headers: HeaderMap,
 ) -> Api {
     auth(&state, &headers, Permission::Accounts).await?;
@@ -102,10 +103,13 @@ async fn list_ports(
         state.db.port_providers(),
     )
     .map_err(failure)?;
-    let probe = port_probe::Probe::snapshot(&native, &endpoints).await;
-    let entries = probe.check_entries(entries).await.map_err(failure)?;
+    let entries = monitor
+        .checks(&native, &endpoints, entries)
+        .await
+        .map_err(failure)?;
     Ok(Json(json!({
         "groups": groups, "entries": entries, "required": true, "providers": providers,
+        "probe_interval_seconds": port_probe::INTERVAL_SECONDS,
         "allowed_ranges": allowed_ranges(&native),
         "route_ports": socket_resource_ports(&endpoints).into_iter().flatten().collect::<Vec<_>>(),
     })))
