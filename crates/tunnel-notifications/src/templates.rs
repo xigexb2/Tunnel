@@ -1,12 +1,14 @@
 //! 按渠道格式渲染通知，只允许替换经批准的业务摘要字段。
 
 mod catalog;
+mod email_layout;
 mod markup;
 mod webhook;
 
 use crate::Notice;
 use anyhow::{Result, bail, ensure};
 pub use catalog::{SCENARIOS, built_in_template, scenario_title};
+pub use email_layout::MAX_RENDERED_BYTES as MAX_EMAIL_MESSAGE_BYTES;
 use std::borrow::Cow;
 use tunnel_storage::notifications::{ChannelTemplate, NotificationMessage};
 
@@ -17,6 +19,7 @@ pub const VARIABLES: &[(&str, &str)] = &[
     ("resource", "资源标识"),
     ("event_type", "场景类型"),
     ("severity", "告警级别"),
+    ("severity_label", "告警级别中文名称"),
     ("delivery_id", "投递标识"),
 ];
 
@@ -75,6 +78,7 @@ pub fn render_sample(
     };
     render_selected(
         kind,
+        message.phase.as_deref().unwrap_or("fault"),
         title,
         &body,
         &Notice {
@@ -111,19 +115,23 @@ pub(super) fn render_notice(
             )?;
             let text =
                 markup::escape_html(&text, body_bytes(kind).saturating_sub("<pre></pre>".len()));
-            return Ok((title, format!("<pre>{text}</pre>")));
+            return Ok((
+                title,
+                email_layout::render(&format!("<pre>{text}</pre>"), phase, notice.severity),
+            ));
         }
-        return render_selected(kind, &template.title, &body, notice);
+        return render_selected(kind, phase, &template.title, &body, notice);
     }
     if let Some((title, body)) = built_in_template(kind, notice.event_type, phase) {
-        return render_selected(kind, &title, &body, notice);
+        return render_selected(kind, phase, &title, &body, notice);
     }
     let body = editable_body(kind, "{{title}}", "{{body}}");
-    render_selected(kind, "{{title}}", &body, notice)
+    render_selected(kind, phase, "{{title}}", &body, notice)
 }
 
 fn render_selected(
     kind: &str,
+    phase: &str,
     title: &str,
     body: &str,
     notice: &Notice<'_>,
@@ -134,7 +142,8 @@ fn render_selected(
         "json" => webhook::render(body, notice, limit)?,
         "html" => {
             markup::validate_html(body)?;
-            bounded(body, notice, limit, false, Encoding::Html)?
+            let fragment = bounded(body, notice, limit, false, Encoding::Html)?;
+            email_layout::render(&fragment, phase, notice.severity)
         }
         _ => bounded(body, notice, limit, false, Encoding::Markdown)?,
     };
@@ -227,6 +236,12 @@ fn interpolate(
             "resource" => notice.resource,
             "event_type" => notice.event_type,
             "severity" => notice.severity,
+            "severity_label" => match notice.severity {
+                "critical" => "严重",
+                "warning" => "警告",
+                "info" => "信息",
+                value => value,
+            },
             "delivery_id" => notice.id,
             "body" => bail!("模板标题不能使用正文变量"),
             _ => bail!("模板含未知变量"),

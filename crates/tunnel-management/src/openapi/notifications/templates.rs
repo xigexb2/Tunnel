@@ -1,6 +1,7 @@
 //! 渠道模板格式、初始内容及并发版本。
 
 use super::{Access, Value, array, json, object, parameter, path_uuid, reference};
+use tunnel_notifications::templates::MAX_EMAIL_MESSAGE_BYTES;
 
 pub(super) fn register(document: &mut Value) {
     let string = |limit| json!({"type":"string","maxLength":limit});
@@ -43,8 +44,8 @@ pub(super) fn register(document: &mut Value) {
     });
     paths["/notification-channels/{id}/templates/{event_type}/{phase}/preview"] = json!({
         "post":Access::Write.operation("previewChannelTemplate", "渲染当前渠道的模板草稿", &keys,
-            Some(reference("NotificationTemplateText")), json!({"allOf":[reference("NotificationTemplateText"),
-                object(&["format"], json!({"format":reference("NotificationTemplateFormat")}))]}))
+            Some(reference("NotificationTemplateText")), object(&["title","body","format"],
+                json!({"title":string(192),"body":string(MAX_EMAIL_MESSAGE_BYTES),"format":reference("NotificationTemplateFormat")})))
     });
     let schemas = &mut document["components"]["schemas"];
     schemas["NotificationTemplateText"] = object(&["title", "body"], text);

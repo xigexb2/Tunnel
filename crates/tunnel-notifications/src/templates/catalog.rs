@@ -114,23 +114,20 @@ pub fn built_in_template(kind: &str, event_type: &str, phase: &str) -> Option<(S
         .iter()
         .find(|(event, _, _)| *event == event_type)?;
     let (headline, instruction) = match (event_type, phase) {
-        ("channel_test", "test") => (title.to_string(), "收到此消息表示当前渠道已接通。"),
+        ("channel_test", "test") => (title.to_string(), "可在通知渠道中核对本次投递记录。"),
         ("channel_test", _) => return None,
         (_, "fault") => (format!("告警 · {title}"), *action),
-        (_, "recovery") => (
-            format!("恢复 · {title}"),
-            "已检测到恢复，请核对当前运行状态。",
-        ),
+        (_, "recovery") => (format!("恢复 · {title}"), "请核对资源的当前运行状态。"),
         _ => return None,
     };
     Some(match kind {
         "dingtalk" | "wecom" | "feishu" => (
             format!("Tunnel · {headline}"),
-            markdown(&headline, instruction, phase == "test"),
+            markdown(kind, &headline, instruction, phase),
         ),
         "email" | "smtp" => (
             format!("[Tunnel] {headline}"),
-            html(&headline, instruction, phase == "test"),
+            html(title, instruction, phase),
         ),
         "webhook" => (
             format!("Tunnel · {headline}"),
@@ -150,25 +147,42 @@ pub fn built_in_template(kind: &str, event_type: &str, phase: &str) -> Option<(S
     })
 }
 
-fn markdown(headline: &str, instruction: &str, test: bool) -> String {
-    let details = if test {
-        "{{body}}\n\n**投递编号** {{delivery_id}}"
+fn markdown(kind: &str, headline: &str, instruction: &str, phase: &str) -> String {
+    let heading = if kind == "dingtalk" {
+        format!("## {headline}\n\n")
     } else {
-        "**资源** {{resource}}\n\n**级别** {{severity}}\n\n**摘要** {{body}}\n\n**投递编号** {{delivery_id}}"
+        String::new()
     };
-    format!("## {headline}\n\n{details}\n\n{instruction}")
+    let details = if phase == "test" {
+        ""
+    } else {
+        "- **影响资源** {{resource}}\n- **告警级别** {{severity_label}}\n\n"
+    };
+    let instruction_label = instruction_label(phase);
+    format!(
+        "{heading}{{{{body}}}}\n\n{details}> **{instruction_label}** {instruction}\n\n投递编号 · {{{{delivery_id}}}}"
+    )
 }
 
-fn html(headline: &str, instruction: &str, test: bool) -> String {
-    let details = if test {
-        "<p>{{body}}</p>\n<p><strong>投递编号</strong> {{delivery_id}}</p>"
+fn html(title: &str, instruction: &str, phase: &str) -> String {
+    let details = if phase == "test" {
+        ""
     } else {
         concat!(
-            "<p><strong>资源</strong> {{resource}}</p>\n",
-            "<p><strong>级别</strong> {{severity}}</p>\n",
-            "<p><strong>摘要</strong> {{body}}</p>\n",
-            "<p><strong>投递编号</strong> {{delivery_id}}</p>",
+            "<tr><th>影响资源</th><td>{{resource}}</td></tr>\n",
+            "<tr><th>告警级别</th><td>{{severity_label}}</td></tr>\n",
         )
     };
-    format!("<h2>{headline}</h2>\n{details}\n<p>{instruction}</p>")
+    let instruction_label = instruction_label(phase);
+    format!(
+        "<h2>{title}</h2>\n<p>{{{{body}}}}</p>\n<table><tbody>\n{details}<tr><th>投递编号</th><td>{{{{delivery_id}}}}</td></tr>\n</tbody></table>\n<h3>{instruction_label}</h3>\n<blockquote>{instruction}</blockquote>"
+    )
+}
+
+fn instruction_label(phase: &str) -> &'static str {
+    match phase {
+        "test" => "核对投递",
+        "recovery" => "恢复说明",
+        _ => "处理建议",
+    }
 }

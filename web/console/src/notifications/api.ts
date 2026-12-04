@@ -39,7 +39,9 @@ export type ChannelDetails = Channel & {
   recent_deliveries: Delivery[]
 }
 export type RulePreviewInput = Pick<Rule, 'event_type' | 'severity' | 'resource' | 'channel_ids'>
-export type RuleMessagePreview = { kind: 'notification' | 'email'; title: string; body: string }
+export type RuleMessagePreview = {
+  kind: 'notification' | 'email'; channel_id: string; channel_name: string; title: string; body: string
+}
 export const channelLabels: Record<ChannelKind, string> = {
   dingtalk: '钉钉', wecom: '企业微信', feishu: '飞书', webhook: 'Webhook', email: 'SMTP 邮件',
 }

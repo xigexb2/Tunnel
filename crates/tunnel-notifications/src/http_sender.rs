@@ -23,12 +23,13 @@ pub(super) async fn send(
     kind: &str,
     settings: &Settings,
     notice: &Notice<'_>,
+    phase: &str,
 ) -> SendResult {
     let (Ok(mut url), Ok(mut headers)) = (settings.url(kind), settings.header_map()) else {
         return SendResult::Failed("invalid_config");
     };
     let now = tunnel_pki::now();
-    let body = match payload::render(kind, settings, notice, &mut url, now) {
+    let body = match payload::render(kind, settings, notice, phase, &mut url, now) {
         Ok(body) => body,
         Err(result) => return result,
     };

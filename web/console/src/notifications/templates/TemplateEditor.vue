@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { message, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import { ApiError } from '../../api'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import { channelLabels, type Channel } from '../api'
+import RenderedMessage from './RenderedMessage.vue'
 import TemplateContentEditor from './TemplateContentEditor.vue'
 import {
   channelTemplates, previewTemplate, resetTemplate, saveTemplate, templatePhaseLabels,
@@ -14,11 +15,12 @@ import { templateEventLabel, templateFormatLabels, templateFormats, templateStat
 const props = defineProps<{ channel: Channel; template: ChannelTemplate; catalog: ChannelTemplateCatalog }>()
 const emit = defineEmits<{ close: []; updated: [template: ChannelTemplate] }>()
 const catalog = shallowRef(props.catalog)
-const tab = ref('content')
+const tab = ref('preview')
 const editing = shallowRef(props.template)
 const draft = ref<TemplateContent>({ title: editing.value.title, body: editing.value.body })
 const preview = shallowRef<TemplateContent & { format: TemplateFormat }>()
-const action = ref<'review' | 'preview' | 'save' | 'reset'>()
+const defaultPreview = shallowRef<TemplateContent & { format: TemplateFormat }>()
+const action = ref<'review' | 'preview' | 'default' | 'save' | 'reset'>()
 const confirmation = ref<'reset' | 'discard'>()
 const conflict = ref(false)
 const error = ref('')
@@ -64,19 +66,20 @@ async function reviewLatest() {
   }
 }
 
-async function apply(next: 'preview' | 'save' | 'reset') {
+async function apply(next: 'preview' | 'default' | 'save' | 'reset') {
   const row = editing.value
-  if (action.value || (conflict.value && next !== 'preview') || (next !== 'reset' && !canSubmit.value)) return
+  const renders = next === 'preview' || next === 'default'
+  const content = next === 'default' ? row.default_content : { ...draft.value }
+  if (action.value || !content || (conflict.value && !renders)
+    || ((next === 'preview' || next === 'save') && !canSubmit.value)) return
   action.value = next
   error.value = ''
-  preview.value = undefined
-  const content = { ...draft.value }
   try {
-    if (next === 'preview') {
+    if (renders) {
       const result = await previewTemplate(props.channel.id, row, content, lifetime.signal)
       if (!lifetime.signal.aborted) {
-        preview.value = result
-        tab.value = 'preview'
+        if (next === 'default') defaultPreview.value = result
+        else preview.value = result
       }
     } else {
       const updated = next === 'save'
@@ -104,6 +107,16 @@ async function apply(next: 'preview' | 'save' | 'reset') {
   }
 }
 
+function refreshPreview() {
+  tab.value = 'preview'
+  void apply('preview')
+}
+
+function selectTab(value: string | number) {
+  if (value === 'preview' && !preview.value) void apply('preview')
+  if (value === 'default' && !defaultPreview.value) void apply('default')
+}
+
 function confirmReset() {
   error.value = ''
   confirmation.value = 'reset'
@@ -115,6 +128,7 @@ function cancelConfirmation() {
   confirmation.value = undefined
 }
 
+onMounted(refreshPreview)
 onUnmounted(() => lifetime.abort())
 </script>
 
@@ -133,8 +147,15 @@ onUnmounted(() => lifetime.abort())
     <section aria-label="编辑通知模板">
       <a-button v-if="conflict" class="template-feedback" :loading="action === 'review'"
         @click="reviewLatest">加载当前版本并保留草稿</a-button>
-      <a-tabs v-model:active-key="tab">
-        <a-tab-pane key="content" tab="模板内容">
+      <a-tabs v-model:active-key="tab" @change="selectTab">
+        <a-tab-pane key="preview" tab="消息预览" :disabled="Boolean(action && tab !== 'preview')">
+          <a-spin :spinning="action === 'preview'">
+            <RenderedMessage v-if="preview" :content="preview" :format="preview.format ?? format"
+              :channel-kind="channel.kind" :phase="editing.phase" />
+            <p v-else class="template-empty">{{ action === 'preview' ? '正在生成示例消息' : '修改模板内容后即可预览示例消息。' }}</p>
+          </a-spin>
+        </a-tab-pane>
+        <a-tab-pane key="content" tab="编辑模板" :disabled="Boolean(action && tab !== 'content')">
           <details v-if="!conflict && dirty" class="template-current">
             <summary>查看当前已保存版本</summary>
             <p>{{ editing.title || '空标题' }}</p>
@@ -143,26 +164,19 @@ onUnmounted(() => lifetime.abort())
           <TemplateContentEditor v-model="draft" :format="format" :variables="catalog.variables"
             :limits="catalog.limits" :busy="Boolean(action)" />
         </a-tab-pane>
-        <a-tab-pane v-if="editing.default_content" key="default" tab="渠道默认">
-          <div class="template-preview">
-            <p class="template-preview-title">{{ editing.default_content.title }}</p>
-            <pre><code>{{ editing.default_content.body }}</code></pre>
-          </div>
-        </a-tab-pane>
-        <a-tab-pane key="preview" tab="消息预览">
-          <div v-if="preview" class="template-preview" aria-live="polite">
-            <p class="template-preview-title">{{ preview.title }}</p>
-            <p class="template-preview-format">{{ templateFormatLabels[preview.format ?? format] }} 正文</p>
-            <pre><code>{{ preview.body }}</code></pre>
-          </div>
-          <p v-else class="template-empty">填写模板后，点击「预览」生成示例消息。</p>
+        <a-tab-pane v-if="editing.default_content" key="default" tab="渠道默认" :disabled="Boolean(action && tab !== 'default')">
+          <a-spin :spinning="action === 'default'">
+            <RenderedMessage v-if="defaultPreview" :content="defaultPreview" :format="defaultPreview.format ?? format"
+              :channel-kind="channel.kind" :phase="editing.phase" />
+            <p v-else class="template-empty">{{ action === 'default' ? '正在生成默认消息' : '无法显示默认消息。' }}</p>
+          </a-spin>
         </a-tab-pane>
       </a-tabs>
     </section>
     <template #footer>
       <a-button :disabled="Boolean(action)" @click="close">关闭</a-button>
       <a-button v-if="editing.customized" :disabled="conflict || Boolean(action || confirmation)" @click="confirmReset">恢复默认</a-button>
-      <a-button :loading="action === 'preview'" :disabled="!canSubmit || Boolean(action || confirmation)" @click="apply('preview')">预览</a-button>
+      <a-button v-if="tab === 'content'" :disabled="!canSubmit || Boolean(action || confirmation)" @click="refreshPreview">预览修改</a-button>
       <a-button type="primary" :loading="action === 'save'" :disabled="!canSubmit || !dirty || conflict || Boolean(action || confirmation)" @click="apply('save')">保存</a-button>
     </template>
   </BusinessDrawer>
@@ -180,10 +194,7 @@ onUnmounted(() => lifetime.abort())
 .template-feedback { margin-block-end: 16px; }
 .template-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .template-empty { padding-block: 18px 8px; text-align: center; color: var(--console-muted); }
-.template-preview { background: var(--console-surface-muted); border-radius: 8px; padding: 16px; }
-.template-preview-title { font-weight: 600; overflow-wrap: anywhere; }
-.template-preview-format { color: var(--console-muted); font-size: 12px; margin-block-end: 8px; }
 .template-current { margin-block-end: 16px; color: var(--console-muted); }
 .template-current p { overflow-wrap: anywhere; }
-.template-preview pre, .template-current pre { margin: 0; font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.template-current pre { margin: 0; font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

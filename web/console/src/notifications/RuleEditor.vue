@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onUnmounted, reactive, ref, watch } from 'vue'
 import { Switch as ASwitch, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import { api, type Client, type Mapping } from '../api'
 import { eventLabels, previewRule, severityOptions, type Channel, type EventKind, type Rule, type RuleMessagePreview } from './api'
 import RulePolicyFields from './RulePolicyFields.vue'
+import { templateFormats } from './templates/presentation'
 import { getPublicDomains, type PublicDomain } from '../ingress/public-api'
 import { useConsole } from '../store'
 import { metricSetting, policyError, rulePolicy } from './rule-policy'
@@ -20,11 +21,17 @@ const props = defineProps<{
   modal?: boolean
 }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
+const RenderedMessage = defineAsyncComponent(() => import('./templates/RenderedMessage.vue'))
 const current = props.existing
 const tab = ref('basic')
 const busy = ref(false)
 const error = ref('')
 const previews = ref<RuleMessagePreview[]>()
+const renderedPreviews = computed(() => previews.value?.map(item => {
+  const kind = props.channels.find(channel => channel.id === item.channel_id)?.kind
+  const format = kind ? templateFormats[kind] : item.kind === 'email' ? 'html' : 'markdown'
+  return { item, kind, format } as const
+}))
 const previewBusy = ref(false)
 const previewError = ref('')
 let previewRequest: AbortController | undefined
@@ -246,12 +253,10 @@ async function save() {
               预览消息
             </a-button>
             <a-alert v-if="previewError" class="preview" :message="previewError" type="error" show-icon />
-            <div v-if="previews" class="preview" aria-live="polite">
-              <p class="preview-note">基于示例事件和当前部署模板生成，预览时不会发送通知。</p>
-              <section v-for="item in previews" :key="item.kind" class="preview-item">
-                <h4>{{ item.kind === 'email' ? 'SMTP 邮件' : '通用通知' }}</h4>
-                <p><strong>{{ item.title }}</strong></p>
-                <pre>{{ item.body }}</pre>
+            <div v-if="renderedPreviews" class="preview" aria-live="polite">
+              <section v-for="{ item, kind, format } in renderedPreviews" :key="item.channel_id" class="preview-item">
+                <h4>{{ item.channel_name }}</h4>
+                <RenderedMessage :content="item" :format="format" :channel-kind="kind" phase="fault" :severity="draft.severity" />
               </section>
             </div>
           </a-form-item>
@@ -287,11 +292,8 @@ async function save() {
 .rule-form :deep(.ant-form-item) { margin-block-end: 20px; }
 .rule-form :deep(.ant-input-number) { inline-size: min(100%, 144px); }
 .preview { margin-block-start: 16px; }
-.preview-item { border-inline-start: 2px solid var(--console-border); padding-inline-start: 16px; }
-.preview-item + .preview-item { margin-top: 12px; }
-.preview-item p { margin-bottom: 4px; overflow-wrap: anywhere; }
-.preview-item pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-.preview-note { color: var(--console-muted); }
+.preview-item + .preview-item { margin-block-start: 16px; }
+.preview-item h4 { margin-block: 0 8px; overflow-wrap: anywhere; }
 
 @media (max-width: 560px) {
   .rule-fields { grid-template-columns: minmax(0, 1fr); }

@@ -15,12 +15,14 @@
     "@noble/hashes": "2.4.0",
     "@vxe-ui/core": "4.5.11",
     "ant-design-vue": "^4.2.6",
+    "markdown-it": "14.3.3",
     "pinia": "^3.0.3",
     "vue": "^3.5.17",
     "vxe-table": "4.24.5",
     "xe-utils": "4.3.0"
   },
   "devDependencies": {
+    "@types/markdown-it": "14.2.0",
     "@vitejs/plugin-vue": "^6.0.0",
     "typescript": "~5.8.3",
     "vite": "^7.0.0",

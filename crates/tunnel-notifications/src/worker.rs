@@ -236,7 +236,7 @@ impl NotificationWorker {
             match http_sender::Settings::parse(kind, &config) {
                 Ok(settings) => timeout(
                     budget,
-                    http_sender::send(&self.destination, kind, &settings, notice),
+                    http_sender::send(&self.destination, kind, &settings, notice, phase),
                 )
                 .await
                 .unwrap_or(SendResult::Retry("request_timeout", None)),

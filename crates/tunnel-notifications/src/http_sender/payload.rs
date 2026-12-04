@@ -15,6 +15,7 @@ pub(super) fn render(
     kind: &str,
     config: &Settings,
     notice: &Notice<'_>,
+    phase: &str,
     url: &mut Url,
     now: i64,
 ) -> Result<Vec<u8>, SendResult> {
@@ -60,7 +61,7 @@ pub(super) fn render(
         "wecom" => {
             // 标题是纯文本，模板正文已经按 Markdown 渲染。
             let markdown = markdown_body(config, notice);
-            let content = format!("# {}\n\n{markdown}", markdown_title(notice.title));
+            let content = format!("## {}\n\n{markdown}", markdown_title(notice.title));
             if content.len() > 4096 {
                 return Err(SendResult::Failed("message_too_large"));
             }
@@ -68,14 +69,25 @@ pub(super) fn render(
         }
         "feishu" => {
             let markdown = markdown_body(config, notice);
-            let mut elements =
-                vec![json!({"tag": "div", "text": {"tag": "plain_text", "content": notice.title}})];
+            let mut elements = Vec::with_capacity(1);
             if !markdown.trim().is_empty() {
                 elements.push(json!({"tag": "markdown", "content": markdown}));
             }
+            let color = match (phase, notice.severity) {
+                ("recovery", _) => "green",
+                ("test", _) | (_, "info") => "blue",
+                (_, "critical") => "red",
+                _ => "orange",
+            };
             let mut message = json!({
                 "msg_type": "interactive",
-                "card": {"elements": elements}
+                "card": {
+                    "header": {
+                        "template": color,
+                        "title": {"tag": "plain_text", "content": notice.title}
+                    },
+                    "elements": elements
+                }
             });
             if let Some(secret) = &config.signing_secret {
                 let timestamp = now.to_string();

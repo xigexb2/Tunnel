@@ -1,6 +1,7 @@
 //! RFC 5322 邮件头、UTF-8 内容及 SMTP DATA 编码。
 
 use super::{Notice, SendResult, Settings};
+use crate::templates::MAX_EMAIL_MESSAGE_BYTES;
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 pub(super) fn render(
@@ -10,7 +11,7 @@ pub(super) fn render(
 ) -> Result<Vec<u8>, SendResult> {
     if notice.title.len() > 192
         || notice.title.chars().any(char::is_control)
-        || notice.body.len() > 8192
+        || notice.body.len() > MAX_EMAIL_MESSAGE_BYTES
         || !notice
             .id
             .bytes()
