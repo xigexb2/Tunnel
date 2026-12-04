@@ -8,12 +8,17 @@ use tower::ServiceExt;
 use tunnel_gateway::{AdminHttp3, Http3RequestBody, Tls};
 use tunnel_management::AdminCookiePolicy;
 
+#[cfg(unix)]
+mod proxy_socket;
+
 #[derive(Clone, Copy)]
 pub(in crate::run) struct DirectAdminTls;
 
 pub(in crate::run) struct ManagementListeners {
     tcp: TcpListener,
     http3: AdminHttp3,
+    #[cfg(unix)]
+    proxy: Option<proxy_socket::Listener>,
 }
 
 impl ManagementListeners {
@@ -25,22 +30,40 @@ impl ManagementListeners {
             .await
             .context("绑定管理 TCP 入口")?;
         let http3 = AdminHttp3::bind(tcp.local_addr()?, certificate)?;
-        Ok(Self { tcp, http3 })
+        #[cfg(unix)]
+        let proxy = proxy_socket::Listener::bind_if_provisioned().await?;
+        Ok(Self {
+            tcp,
+            http3,
+            #[cfg(unix)]
+            proxy,
+        })
     }
 
     pub(in crate::run) fn local_addr(&self) -> Result<SocketAddr> {
         Ok(self.tcp.local_addr()?)
     }
 
-    pub(in crate::run) async fn run(self, router: Router, secure_cookie: bool) -> Result<()> {
+    pub(in crate::run) async fn run(self, router: Router) -> Result<()> {
         let direct = router
             .clone()
             .layer(Extension(AdminCookiePolicy::new(true)));
-        let router = router.layer(Extension(AdminCookiePolicy::new(secure_cookie)));
+        #[cfg(unix)]
+        let proxy = {
+            let router = router.clone();
+            async move {
+                match self.proxy {
+                    Some(listener) => listener.run(router).await,
+                    None => std::future::pending().await,
+                }
+            }
+        };
         let tcp = async {
             axum::serve(
                 self.tcp,
-                router.into_make_service_with_connect_info::<SocketAddr>(),
+                router
+                    .layer(Extension(AdminCookiePolicy::new(false)))
+                    .into_make_service_with_connect_info::<SocketAddr>(),
             )
             .await
             .context("运行管理 TCP 入口")
@@ -62,6 +85,9 @@ impl ManagementListeners {
                 }
             },
         );
+        #[cfg(unix)]
+        tokio::try_join!(tcp, http3, proxy)?;
+        #[cfg(not(unix))]
         tokio::try_join!(tcp, http3)?;
         Ok(())
     }

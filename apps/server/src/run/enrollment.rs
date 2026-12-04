@@ -3,17 +3,15 @@
 use super::ingress::DirectAdminTls;
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Request, State},
-    http::{HeaderMap, StatusCode, header},
+    extract::{DefaultBodyLimit, FromRequest, Request, State},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
 };
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-};
+use std::sync::Arc;
 use tokio::time::timeout;
-use tunnel_gateway::{DeviceEnrollment, TrustedProxyPeers};
+use tunnel_gateway::DeviceEnrollment;
+use tunnel_management::AdminProxySocket;
 use tunnel_protocol::device_key::{self, Response as ResultBody};
 use tunnel_transport::TransportTokenGate;
 
@@ -21,31 +19,21 @@ use tunnel_transport::TransportTokenGate;
 struct Endpoint {
     state: Arc<tunnel_session::State>,
     enrollment: DeviceEnrollment,
-    trusted_proxies: TrustedProxyPeers,
 }
 
-pub(super) fn router(
-    state: Arc<tunnel_session::State>,
-    token: TransportTokenGate,
-    trusted_proxies: TrustedProxyPeers,
-) -> Router {
+pub(super) fn router(state: Arc<tunnel_session::State>, token: TransportTokenGate) -> Router {
     Router::new()
         .route(device_key::PATH, post(enroll))
         .layer(DefaultBodyLimit::max(DeviceEnrollment::MAX_REQUEST_BYTES))
         .with_state(Endpoint {
             state,
             enrollment: DeviceEnrollment::new(token),
-            trusted_proxies,
         })
 }
 
-async fn enroll(
-    State(endpoint): State<Endpoint>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    request: Request,
-) -> Response {
+async fn enroll(State(endpoint): State<Endpoint>, request: Request) -> Response {
     if request.extensions().get::<DirectAdminTls>().is_none()
-        && !trusted_https_hop(&endpoint.trusted_proxies, peer.ip(), request.headers())
+        && !AdminProxySocket::uses_https(&request)
     {
         return respond(StatusCode::FORBIDDEN, ResultBody::Rejected);
     }
@@ -67,18 +55,6 @@ async fn enroll(
     };
     let response = endpoint.enrollment.respond(&endpoint.state, body).await;
     respond(StatusCode::OK, response)
-}
-
-fn trusted_https_hop(trusted: &TrustedProxyPeers, peer: IpAddr, headers: &HeaderMap) -> bool {
-    if !trusted.contains(peer) {
-        return false;
-    }
-    let private = match peer.to_canonical() {
-        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
-        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
-    };
-    let mut protocols = headers.get_all("x-forwarded-proto").iter();
-    private && protocols.next().is_some_and(|value| value == "https") && protocols.next().is_none()
 }
 
 fn respond(status: StatusCode, body: ResultBody) -> Response {

@@ -35,7 +35,7 @@ pub(crate) struct RunArgs {
     gateway_ha: gateway_ha::Args,
     #[command(flatten)]
     bootstrap: bootstrap::BootstrapArgs,
-    /// 必填。填写客户端连接的网关域名或 IP，用于网关证书和默认 XTCP 探测地址。
+    /// 必填。填写客户端连接的网关域名或 IP，用于网关证书和 XTCP 探测地址。
     #[arg(long, value_parser = gateway_host)]
     host: String,
     /// 访问端 TCP 与 UDP 共用的业务端口
@@ -71,9 +71,6 @@ pub(crate) struct RunArgs {
     /// 覆盖 XTCP 探测监听地址，默认与访问者 QUIC 共用 UDP
     #[arg(long)]
     p2p_probe: Option<SocketAddr>,
-    /// 覆盖公布给客户端的探测地址，默认使用网关主机名和端口
-    #[arg(long)]
-    p2p_advertise: Option<SocketAddr>,
     /// HTTP 域名代理监听地址
     #[arg(long)]
     http_proxy: Option<SocketAddr>,
@@ -107,12 +104,6 @@ pub(crate) struct RunArgs {
     /// 管理台与管理 API 的 TCP HTTP 和 UDP HTTP/3 共用地址
     #[arg(long, default_value = "0.0.0.0:9650")]
     admin: SocketAddr,
-    /// 经受信 HTTPS 入口访问管理台时，为会话设置 Secure 属性
-    #[arg(long, env = "TUNNEL_ADMIN_SECURE_COOKIE")]
-    admin_secure_cookie: bool,
-    /// 管理入口只信任这些直接连接的反向代理提供的 X-Real-IP。
-    #[arg(long, default_values = ["127.0.0.1", "::1"])]
-    admin_trusted_proxy_ip: Vec<IpAddr>,
     /// 兼容旧的启动参数，使用管理员会话授权轮换
     #[arg(long = "rotation-auth-file", hide = true)]
     _rotation_auth_file: Option<PathBuf>,

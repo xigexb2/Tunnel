@@ -44,7 +44,6 @@ pub(super) async fn run(
         ws_tls_relay,
         relay_tuning,
         p2p_probe,
-        p2p_advertise,
         http_proxy,
         https_proxy,
         https_terminate,
@@ -56,8 +55,6 @@ pub(super) async fn run(
         ssh_gateway_listen,
         native_max_ports_per_provider,
         admin: admin_addr,
-        admin_secure_cookie,
-        admin_trusted_proxy_ip,
         _rotation_auth_file: _,
         acme_lego,
         acme_staging,
@@ -164,6 +161,7 @@ pub(super) async fn run(
         .bind(gateway_lease.as_ref().map(LeaseGuard::readiness))
         .await?;
     let ingress = IngressListeners::bind(gateway_addr, control, relay, device_web).await?;
+    let gateway_addr = ingress.visitor_addr()?;
     let management = ManagementListeners::bind(admin_addr, rotation.subscribe()).await?;
     let public_config = gateway::PublicListenerConfig {
         http: http_proxy,
@@ -184,14 +182,8 @@ pub(super) async fn run(
     )
     .await?;
     let stream_relays = gateway::StreamRelayListeners::bind(tcp_relay, ws_tls_relay).await?;
-    let (p2p, probe_socket) = ingress::bind_probe(
-        gateway_addr,
-        p2p_probe,
-        p2p_advertise,
-        &host,
-        issuer.clone(),
-    )
-    .await?;
+    let (p2p, probe_socket) =
+        ingress::bind_probe(gateway_addr, p2p_probe, &host, issuer.clone()).await?;
     let visitor_quic = gateway::QuicVisitor::bind(
         gateway_addr,
         &relay_tls,
@@ -244,7 +236,6 @@ pub(super) async fn run(
     let visitor_gateway =
         admin::VisitorGateway(format!("wss://{visitor_host}:{}", gateway_addr.port()));
     let port_probe = admin::PortPoolProbe::default();
-    let admin_trusted_proxies = gateway::TrustedProxyPeers::new(admin_trusted_proxy_ip)?;
     let management_router =
         admin::router(state.clone(), native.clone(), crate::console_assets::ASSETS)
             .layer(axum::Extension(visitor_gateway))
@@ -261,11 +252,7 @@ pub(super) async fn run(
             .layer(axum::Extension(public_endpoints.clone()))
             .layer(axum::Extension(token.status()))
             .layer(axum::Extension(material_rotation.clone()))
-            .merge(super::enrollment::router(
-                state.clone(),
-                token.clone(),
-                admin_trusted_proxies.clone(),
-            ));
+            .merge(super::enrollment::router(state.clone(), token.clone()));
     let management_router = match &journal {
         Some(journal) => management_router.layer(axum::Extension(journal.clone())),
         None => management_router,
@@ -285,7 +272,7 @@ pub(super) async fn run(
     let appearance = admin::Appearance::open(&data)
         .await
         .context("加载管理台外观设置")?;
-    let management_router = admin::ClientIp::attach(management_router, admin_trusted_proxies)
+    let management_router = admin::ClientIp::attach(management_router)
         .layer(axum::Extension(login_ip_bans))
         .layer(axum::Extension(security_policy))
         .layer(axum::Extension(appearance))
@@ -326,7 +313,7 @@ pub(super) async fn run(
             metrics_finished = true;
             result
         },
-        result = management.run(management_router, admin_secure_cookie) => result,
+        result = management.run(management_router) => result,
         _ = admin::run_history(state.clone(), journal.clone()) => Ok(()),
         _ = port_probe.run(&state, &native, &public_endpoints) => Ok(()),
         _ = state.db.run_sqlite_checkpoint() => Ok(()),

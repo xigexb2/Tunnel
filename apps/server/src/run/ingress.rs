@@ -45,9 +45,13 @@ impl IngressListeners {
         })
     }
 
+    pub(super) fn visitor_addr(&self) -> Result<SocketAddr> {
+        Ok(self.visitor.local_addr()?)
+    }
+
     pub(super) fn report(&self, admin: SocketAddr) -> Result<()> {
         tracing::info!(
-            gateway = %self.visitor.local_addr()?,
+            gateway = %self.visitor_addr()?,
             control = %self.control.local_addr()?,
             relay = %self.relay.local_addr()?,
             %admin,
@@ -142,40 +146,37 @@ pub(super) fn reserved_ports(
 }
 
 pub(super) async fn bind_probe(
-    listener: SocketAddr,
+    gateway_listener: SocketAddr,
     dedicated: Option<SocketAddr>,
-    advertise: Option<SocketAddr>,
     host: &str,
     issuer: Arc<tunnel_pki::Issuer>,
 ) -> Result<(Arc<gateway::P2pIngress>, Option<UdpSocket>)> {
-    if dedicated.is_some() {
-        return gateway::P2pIngress::bind_managed(dedicated, advertise, issuer).await;
-    }
-    let advertise = match advertise {
-        Some(address) => Some(address),
-        None => tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            tokio::net::lookup_host((host.trim_matches(['[', ']']), listener.port())),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .and_then(|mut addresses| {
-            addresses.find(|address| {
-                address.is_ipv4() == listener.is_ipv4()
-                    && !address.ip().is_unspecified()
-                    && !address.ip().is_multicast()
-            })
-        }),
+    let listener = dedicated.unwrap_or(gateway_listener);
+    let address = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tokio::net::lookup_host((host.trim_matches(['[', ']']), listener.port())),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|mut addresses| {
+        addresses.find(|address| {
+            address.is_ipv4() == listener.is_ipv4()
+                && !address.ip().is_unspecified()
+                && !address.ip().is_multicast()
+        })
+    });
+    let Some(address) = address else {
+        tracing::warn!(%host, %listener, "网关主机没有可用于 XTCP 探测的地址，将使用工作中继");
+        return gateway::P2pIngress::bind_managed(None, None, issuer).await;
     };
-    if let Some(address) = advertise {
-        return Ok((
-            gateway::P2pIngress::shared_managed(listener, Some(address), issuer).await?,
-            None,
-        ));
+    if dedicated.is_some() {
+        return gateway::P2pIngress::bind_managed(dedicated, Some(address), issuer).await;
     }
-    tracing::warn!("无法确定 XTCP 公布地址，请设置 p2p_advertise");
-    gateway::P2pIngress::bind_managed(None, None, issuer).await
+    Ok((
+        gateway::P2pIngress::shared_managed(listener, Some(address), issuer).await?,
+        None,
+    ))
 }
 
 pub(super) fn native_ingress(

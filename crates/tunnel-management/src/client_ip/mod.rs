@@ -1,22 +1,36 @@
-//! 从可信反代或直接连接识别管理请求来源，在路由处理前检查封禁。
+//! 从直连对端或管理反代套接字识别来源，在路由处理前检查封禁。
 
 use crate::LoginIpBans;
 use axum::{
     Extension, Router,
-    extract::{ConnectInfo, Request, State},
+    extract::{ConnectInfo, Request},
     http::{HeaderMap, HeaderValue, StatusCode, Version, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
 use std::net::{IpAddr, SocketAddr};
-use tunnel_gateway::TrustedProxyPeers;
+
+/// 由服务端专用 Unix 监听入口为请求设置，直连入口不携带此标记。
+#[derive(Clone, Copy)]
+pub struct AdminProxySocket;
+
+impl AdminProxySocket {
+    /// 同一 HTTPS 识别规则用于管理会话和设备领证。
+    pub fn uses_https(request: &Request) -> bool {
+        if request.extensions().get::<Self>().is_none() {
+            return false;
+        }
+        let mut protocols = request.headers().get_all("x-forwarded-proto").iter();
+        protocols.next().is_some_and(|value| value == "https") && protocols.next().is_none()
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct ClientIp(pub IpAddr);
 
 impl ClientIp {
-    pub fn attach(router: Router, trusted: TrustedProxyPeers) -> Router {
-        router.layer(middleware::from_fn_with_state(trusted, identify))
+    pub fn attach(router: Router) -> Router {
+        router.layer(middleware::from_fn(identify))
     }
 }
 
@@ -34,17 +48,24 @@ pub(crate) fn denied_response() -> Response {
 }
 
 async fn identify(
-    State(trusted): State<TrustedProxyPeers>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Extension(bans): Extension<LoginIpBans>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let peer = peer.ip().to_canonical();
-    let client = if trusted.contains(peer) {
-        forwarded_ip(request.headers()).unwrap_or(peer)
+    let client = if request.extensions().get::<AdminProxySocket>().is_some() {
+        let Some(ip) = forwarded_ip(request.headers()) else {
+            return (
+                StatusCode::BAD_REQUEST,
+                "反向代理须提供一个有效的 X-Real-IP",
+            )
+                .into_response();
+        };
+        ip
     } else {
-        peer
+        let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        peer.ip().to_canonical()
     };
     let version = request.version();
     let mut response = if bans.locked_until(client).is_some() {

@@ -29,7 +29,7 @@ pub use client_registry::mqtt_profiles::{MqttProfile, MqttProfiles};
 mod console_static;
 pub use console_static::ConsoleAsset;
 mod credential_input;
-pub use client_ip::ClientIp;
+pub use client_ip::{AdminProxySocket, ClientIp};
 mod device_extensions;
 mod device_rotation;
 mod download_proxy;
