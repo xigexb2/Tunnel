@@ -192,8 +192,9 @@ impl Settings {
                 value.len() <= 512 && !value.chars().any(char::is_control),
                 "Webhook 请求头值无效"
             );
-            let value = HeaderValue::from_str(value)
+            let mut value = HeaderValue::from_str(value)
                 .map_err(|_| anyhow::anyhow!("Webhook 请求头值无效"))?;
+            value.set_sensitive(true);
             ensure!(result.insert(name, value).is_none(), "Webhook 请求头重复");
         }
         Ok(result)

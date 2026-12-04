@@ -44,6 +44,8 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         ("/clients/{id}/access", "patch"),
         ("/clients/{id}/certificate", "post"),
         ("/clients/{id}/revoke", "post"),
+        ("/notification-channels", "post"),
+        ("/notification-channels/{id}", "put"),
     ] {
         let operation = &mut paths[path][method];
         let request = &mut operation["requestBody"]["content"]["application/json"];
@@ -53,6 +55,12 @@ pub(super) fn register(document: &mut Value, write: &Value) {
             request["schema"] = json!({
                 "oneOf":[reference("CredentialEnvelope"),{"type":"object","maxProperties":0}],
                 "description":"当前会话已在近 5 分钟内验证密码时，提交空对象直接下载。"
+            });
+        }
+        if path.starts_with("/notification-channels") {
+            request["schema"] = json!({
+                "oneOf":[reference("CredentialEnvelope"),request["x-encrypted-payload-schema"].clone()],
+                "description":"管理台通过一次性挑战提交渠道凭据。自动化可以沿用渠道 JSON 配置。"
             });
         }
         operation["x-credential-encryption"] = json!({

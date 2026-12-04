@@ -31,23 +31,29 @@ async function credentialRequest(path: string, data: object, requestSignal?: Abo
   if (typeof browserCrypto?.getRandomValues !== 'function') throw new Error('当前浏览器无法生成安全随机数。')
   const project = projectRequest()
   const signal = requestSignal ? AbortSignal.any([requestSignal, project.signal]) : project.signal
-  const payload = encoder.encode(JSON.stringify(data))
   const { id, public_key } = await api<CredentialChallenge>('/credential-challenges', 'POST', { path }, signal)
+  signal.throwIfAborted()
   const serverPublicKey = fromBase64Url(public_key)
   const salt = encoder.encode(id)
   // 将请求路径纳入认证数据，确保密文只能提交给申请挑战的接口。
   const requestPath = encoder.encode(path)
   const nonce = browserCrypto.getRandomValues(new Uint8Array(12))
-  const { publicKey, ciphertext } = browserCrypto.subtle
-    ? await encryptWithWebCrypto(browserCrypto.subtle, serverPublicKey, salt, nonce, requestPath, payload)
-    : await (await import('./credential-compat')).encryptCredential(serverPublicKey, salt, protocol, nonce, requestPath, payload)
-  const envelope: CredentialEnvelope = {
-    challenge_id: id,
-    public_key: toBase64Url(publicKey),
-    nonce: toBase64Url(nonce),
-    ciphertext: toBase64Url(ciphertext),
+  const payload = encoder.encode(JSON.stringify(data))
+  try {
+    const { publicKey, ciphertext } = browserCrypto.subtle
+      ? await encryptWithWebCrypto(browserCrypto.subtle, serverPublicKey, salt, nonce, requestPath, payload)
+      : await (await import('./credential-compat')).encryptCredential(serverPublicKey, salt, protocol, nonce, requestPath, payload)
+    signal.throwIfAborted()
+    const envelope: CredentialEnvelope = {
+      challenge_id: id,
+      public_key: toBase64Url(publicKey),
+      nonce: toBase64Url(nonce),
+      ciphertext: toBase64Url(ciphertext),
+    }
+    return { envelope, signal }
+  } finally {
+    payload.fill(0)
   }
-  return { envelope, signal }
 }
 
 async function encryptWithWebCrypto(

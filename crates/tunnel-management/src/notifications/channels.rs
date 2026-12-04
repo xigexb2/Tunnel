@@ -1,8 +1,16 @@
 //! 渠道配置加密边界及限频测试入口
 
 use super::*;
+use crate::credential_input::{Envelope, decrypt_bounded};
+use axum::{
+    extract::{FromRequest, Request},
+    response::{IntoResponse, Response},
+};
 use tunnel_storage::notifications::{NotificationChannel, NotificationMessage};
 use uuid::Uuid;
+
+// 渠道配置最多 8 KiB，额外空间用于名称、类型与版本字段。
+const MAX_CHANNEL_FORM_BYTES: usize = 9 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,6 +20,36 @@ pub(super) struct Change {
     enabled: bool,
     config: Option<Value>,
     revision: Option<i64>,
+}
+
+pub(super) struct ChannelInput(Change);
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ChannelForm {
+    Encrypted(Envelope),
+    Plain(Change),
+}
+
+impl<S: Send + Sync> FromRequest<S> for ChannelInput {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let (parts, body) = request.into_parts();
+        write_guard(&parts.headers).map_err(IntoResponse::into_response)?;
+        let Json(form) =
+            Json::<ChannelForm>::from_request(Request::from_parts(parts.clone(), body), state)
+                .await
+                .map_err(IntoResponse::into_response)?;
+        match form {
+            ChannelForm::Plain(change) => Ok(Self(change)),
+            ChannelForm::Encrypted(envelope) => {
+                decrypt_bounded(&parts, envelope, MAX_CHANNEL_FORM_BYTES)
+                    .map(Self)
+                    .map_err(IntoResponse::into_response)
+            }
+        }
+    }
 }
 
 pub(super) async fn list(
@@ -69,7 +107,7 @@ pub(super) async fn create(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
     cipher_extension: CipherExtension,
-    Json(mut change): Json<Change>,
+    ChannelInput(mut change): ChannelInput,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
@@ -93,7 +131,7 @@ pub(super) async fn update(
     headers: HeaderMap,
     cipher_extension: CipherExtension,
     Path(id): Path<String>,
-    Json(mut change): Json<Change>,
+    ChannelInput(mut change): ChannelInput,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;

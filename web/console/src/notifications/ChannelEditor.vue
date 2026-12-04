@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { Checkbox as ACheckbox, Radio as ARadio, RadioGroup as ARadioGroup, Switch as ASwitch, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import { api } from '../api'
+import { credentialApi } from '../accounts/credential-api'
 import { channelLabels, type Channel, type ChannelKind } from './api'
 import { templateFormatLabels, templateFormats } from './templates/presentation'
 
@@ -81,10 +82,14 @@ async function save() {
         throw reason
       }
     }
-    await api('/notification-channels' + (current ? `/${current.id}` : ''), current ? 'PUT' : 'POST', {
+    const path = '/notification-channels' + (current ? `/${encodeURIComponent(current.id)}` : '')
+    const method = current ? 'PUT' : 'POST'
+    const change = {
       name: draft.name.trim(), kind: draft.kind, enabled: draft.enabled,
       config, revision: current?.revision,
-    })
+    }
+    if (config) await credentialApi(path, method, change)
+    else await api(path, method, change)
     emit('saved')
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '保存失败'

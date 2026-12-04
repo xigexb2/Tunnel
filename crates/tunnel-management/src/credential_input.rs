@@ -68,7 +68,7 @@ struct ChallengeResponse {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Envelope {
+pub(super) struct Envelope {
     challenge_id: Uuid,
     public_key: String,
     nonce: String,
@@ -129,7 +129,10 @@ fn accepts(path: &str) -> bool {
         return false;
     }
     match uri.path().split('/').collect::<Vec<_>>().as_slice() {
-        ["", "login" | "password" | "accounts"] => uri.query().is_none(),
+        [
+            "",
+            "login" | "password" | "accounts" | "notification-channels",
+        ] => uri.query().is_none(),
         ["", "accounts", username] => {
             (3..=40).contains(&username.len())
                 && username.bytes().all(|byte| {
@@ -142,6 +145,7 @@ fn accepts(path: &str) -> bool {
         ["", "clients", id, "access" | "revoke" | "certificate"] => {
             Uuid::parse_str(id).is_ok() && uri.query().is_none()
         }
+        ["", "notification-channels", id] => Uuid::parse_str(id).is_ok() && uri.query().is_none(),
         _ => false,
     }
 }
@@ -245,6 +249,14 @@ async fn read_request(request: Request) -> Result<(Parts, Bytes), ApiError> {
 }
 
 fn decrypt<T: DeserializeOwned>(parts: &Parts, envelope: Envelope) -> Result<T, ApiError> {
+    decrypt_bounded(parts, envelope, MAX_CLEAR_BYTES)
+}
+
+pub(super) fn decrypt_bounded<T: DeserializeOwned>(
+    parts: &Parts,
+    envelope: Envelope,
+    max_clear_bytes: usize,
+) -> Result<T, ApiError> {
     let path = parts
         .uri
         .path_and_query()
@@ -284,7 +296,7 @@ fn decrypt<T: DeserializeOwned>(parts: &Parts, envelope: Envelope) -> Result<T, 
         release_source(&mut pending.per_source, source);
         entry
     };
-    let clear = open(challenge, envelope)?;
+    let clear = open(challenge, envelope, max_clear_bytes)?;
     serde_json::from_slice(&clear).map_err(|_| invalid())
 }
 
@@ -298,7 +310,11 @@ fn scope(headers: &HeaderMap) -> digest::Digest {
     digest.finish()
 }
 
-fn open(challenge: Challenge, envelope: Envelope) -> Result<Zeroizing<Vec<u8>>, ApiError> {
+fn open(
+    challenge: Challenge,
+    envelope: Envelope,
+    max_clear_bytes: usize,
+) -> Result<Zeroizing<Vec<u8>>, ApiError> {
     let peer = BASE64URL_NOPAD
         .decode(envelope.public_key.as_bytes())
         .map_err(|_| invalid())?;
@@ -313,7 +329,7 @@ fn open(challenge: Challenge, envelope: Envelope) -> Result<Zeroizing<Vec<u8>>, 
             .decode(envelope.ciphertext.as_bytes())
             .map_err(|_| invalid())?,
     );
-    if bytes.len() > MAX_CLEAR_BYTES + aead::AES_256_GCM.tag_len() {
+    if bytes.len() > max_clear_bytes + aead::AES_256_GCM.tag_len() {
         return Err(invalid());
     }
     let id = envelope.challenge_id.to_string();
