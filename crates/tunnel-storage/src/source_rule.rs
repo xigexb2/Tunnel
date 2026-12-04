@@ -57,9 +57,10 @@ impl SourceRule {
             return Ok(Self(Source::Address(ip.to_canonical())));
         };
         let prefix = prefix.parse::<u8>().context("网段前缀无效")?;
-        match ip.parse::<IpAddr>().context("来源网段无效")? {
-            IpAddr::V4(ip) => Self::v4(ip, prefix),
-            IpAddr::V6(ip) => Self::v6(ip, prefix),
+        match ip.parse::<IpAddr>() {
+            Ok(IpAddr::V4(ip)) => Self::v4(ip, prefix),
+            Ok(IpAddr::V6(ip)) => Self::v6(ip, prefix),
+            Err(_) => Self::v4(abbreviated_ipv4(ip).context("来源网段无效")?, prefix),
         }
     }
 
@@ -91,6 +92,22 @@ impl SourceRule {
             prefix,
         }))
     }
+}
+
+fn abbreviated_ipv4(value: &str) -> Option<Ipv4Addr> {
+    // CIDR 简写只提供前三段中的一至三段，省略的末尾地址段按零补齐。
+    let value = value.strip_suffix('.').unwrap_or(value);
+    let mut octets = [0; 4];
+    for (index, part) in value.split('.').enumerate() {
+        if index == 3
+            || (part.len() > 1 && part.starts_with('0'))
+            || !part.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        octets[index] = part.parse().ok()?;
+    }
+    Some(Ipv4Addr::from(octets))
 }
 
 impl fmt::Display for SourceRule {

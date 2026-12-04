@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import { TabPane, Tabs } from 'ant-design-vue'
 import LoginPolicy from './LoginPolicy.vue'
 import LoginSecurityRecords from './LoginSecurityRecords.vue'
 import LoginBanRules from './LoginBanRules.vue'
+
+const banTab = ref('records')
 </script>
 
 <template>
@@ -14,9 +17,9 @@ import LoginBanRules from './LoginBanRules.vue'
       <LoginSecurityRecords key="attempts" type="attempts" />
     </TabPane>
     <TabPane key="bans" tab="IP 封禁">
-      <Tabs size="small" aria-label="IP 封禁" destroy-inactive-tab-pane>
+      <Tabs v-model:active-key="banTab" size="small" aria-label="IP 封禁" destroy-inactive-tab-pane>
         <TabPane key="records" tab="IP 封禁记录">
-          <LoginSecurityRecords key="bans" type="bans" />
+          <LoginSecurityRecords key="bans" type="bans" @rule-saved="banTab = 'rules'" />
         </TabPane>
         <TabPane key="rules" tab="封禁规则">
           <LoginBanRules />

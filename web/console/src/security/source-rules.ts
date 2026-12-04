@@ -10,7 +10,7 @@ const aliases: Readonly<Record<string, string>> = {
   局域网: 'GEOIP,LAN',
 }
 
-export const sourceHint = '支持 IP、CIDR、国内、国外或 GeoX 规则，例如 GEOIP,US、IP-ASN,13335。'
+export const sourceHint = '支持 IP、网段（如 10.90.0.0/16）、国内、国外及 GeoX 规则（如 GEOIP,US、IP-ASN,13335）。'
 const encoder = new TextEncoder()
 
 export function validAddress(value: string) {
@@ -23,7 +23,18 @@ export function validAddress(value: string) {
     }
   }
   const octets = value.split('.')
-  return octets.length === 4 && octets.every(octet => /^(?:0|[1-9][0-9]{0,2})$/.test(octet) && Number(octet) <= 255)
+  return octets.length === 4 && octets.every(validOctet)
+}
+
+function validOctet(value: string) {
+  return /^(?:0|[1-9][0-9]{0,2})$/.test(value) && Number(value) <= 255
+}
+
+function cidrAddress(value: string) {
+  if (validAddress(value)) return value
+  const octets = (value.endsWith('.') ? value.slice(0, -1) : value).split('.')
+  if (octets.length >= 4 || !octets.every(validOctet)) return undefined
+  return [...octets, ...Array<string>(4 - octets.length).fill('0')].join('.')
 }
 
 export function normalizeSource(input: string) {
@@ -50,10 +61,11 @@ export function normalizeSource(input: string) {
     return undefined
   }
   const [ip = '', prefix, ...rest] = value.split('/')
-  if (rest.length || !validAddress(ip)) return undefined
-  if (prefix === undefined) return ip
-  return /^\d{1,3}$/.test(prefix) && Number(prefix) <= (ip.includes(':') ? 128 : 32)
-    ? ip + '/' + Number(prefix) : undefined
+  if (rest.length) return undefined
+  if (prefix === undefined) return validAddress(ip) ? ip : undefined
+  const address = cidrAddress(ip)
+  return address && /^\d{1,3}$/.test(prefix) && Number(prefix) <= (address.includes(':') ? 128 : 32)
+    ? address + '/' + Number(prefix) : undefined
 }
 
 export function parseSourceList(input: string) {

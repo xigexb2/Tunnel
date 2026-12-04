@@ -4,9 +4,12 @@ import { message } from 'ant-design-vue'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import ListPagination from '../../lists/ListPagination.vue'
 import { listPageSizes } from '../../lists/useListPage'
+import { normalizeSource, validAddress } from '../../security/source-rules'
 import { clearLoginRecords, listLoginRecords, saveLoginBan, type LoginAttempt, type LoginBan, type RecordType, type SecurityPage } from './api'
+import { saveBanRule } from './ban-rules-api'
 
 const props = defineProps<{ type: RecordType }>()
+const emit = defineEmits<{ ruleSaved: [] }>()
 const bans = computed(() => props.type === 'bans')
 const title = computed(() => bans.value ? '封禁 IP' : '登录失败记录')
 const bulkAction = computed(() => bans.value ? '解除全部封禁' : '清空失败记录')
@@ -21,7 +24,7 @@ const deletion = ref<{ ip?: string }>()
 const editor = ref<'new' | 'edit'>()
 const selected = ref<LoginAttempt | LoginBan>()
 const dialogError = ref('')
-const form = reactive({ ip: '', duration: 30 as number | null, unit: 86400, until: '', mode: 'duration' as 'duration' | 'date' })
+const form = reactive({ source: '', duration: 30 as number | null, unit: 86400, until: '', mode: 'duration' as 'duration' | 'date' })
 const initialForm = ref('')
 const units = [{ value: 60, label: '分钟' }, { value: 3600, label: '小时' }, { value: 86400, label: '天' }]
 const request = new AbortController()
@@ -62,7 +65,7 @@ function search() {
 function openEditor(row?: Pick<LoginBan, 'ip' | 'expires_at'>) {
   const date = new Date((row?.expires_at ?? Date.now() / 1000 + 30 * 86400) * 1000)
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 19)
-  Object.assign(form, { ip: row?.ip ?? '', duration: 30, unit: 86400, until: local, mode: row ? 'date' : 'duration' })
+  Object.assign(form, { source: row?.ip ?? '', duration: 30, unit: 86400, until: local, mode: row ? 'date' : 'duration' })
   initialForm.value = JSON.stringify(form)
   dialogError.value = ''
   editor.value = row ? 'edit' : 'new'
@@ -88,7 +91,7 @@ function editSelected() {
   if (selected.value && 'locked_at' in selected.value) openEditor(selected.value)
 }
 
-async function mutate(operation: () => Promise<unknown>, feedback: string) {
+async function mutate(operation: () => Promise<unknown>, feedback: string, nextTab: 'records' | 'rules' = 'records') {
   if (mutating.value) return
   mutating.value = true
   dialogError.value = ''
@@ -99,7 +102,8 @@ async function mutate(operation: () => Promise<unknown>, feedback: string) {
     editor.value = undefined
     selected.value = undefined
     message.success(feedback)
-    await load()
+    if (nextTab === 'rules') emit('ruleSaved')
+    else await load()
   } catch (reason) {
     if (!request.signal.aborted) dialogError.value = reason instanceof Error ? reason.message : '操作失败，请重试'
   } finally {
@@ -107,28 +111,14 @@ async function mutate(operation: () => Promise<unknown>, feedback: string) {
   }
 }
 
-function isIpAddress(value: string) {
-  if (value.includes(':')) {
-    if (!/^[0-9a-f:.]+$/i.test(value)) return false
-    try {
-      return Boolean(new URL(`http://[${value}]`).hostname)
-    } catch {
-      return false
-    }
-  }
-  const octets = value.split('.')
-  return octets.length === 4 && octets.every(octet => /^(?:0|[1-9][0-9]{0,2})$/.test(octet) && Number(octet) <= 255)
-}
-
 function applyBan() {
   if (!editor.value) return
-  const ip = form.ip.trim()
-  if (!ip) {
-    dialogError.value = '请输入 IPv4 或 IPv6 地址。'
-    return
-  }
-  if (!isIpAddress(ip)) {
-    dialogError.value = '请输入完整的 IPv4 或 IPv6 地址，不能带端口、网段或域名。'
+  const source = form.source.trim()
+  const singleAddress = validAddress(source)
+  const rule = editor.value === 'new' && !singleAddress ? normalizeSource(source) : undefined
+  if (!singleAddress && !rule) {
+    dialogError.value = editor.value === 'edit' ? '请输入完整的 IPv4 或 IPv6 地址。'
+      : '请输入有效的 IP 地址、CIDR 网段或 GeoX 规则。'
     return
   }
   if (form.mode === 'date' && !form.until) {
@@ -140,7 +130,11 @@ function applyBan() {
     dialogError.value = form.mode === 'date' ? '到期时间须在当前时间之后 1 分钟至 365 天内。' : '封禁时长须为 1 分钟至 365 天。'
     return
   }
-  void mutate(() => saveLoginBan(ip, duration, request.signal), editor.value === 'edit' ? '封禁时间已更新' : 'IP 已封禁')
+  if (rule) {
+    void mutate(() => saveBanRule(undefined, { source: rule, duration_seconds: duration }, request.signal), '封禁规则已添加', 'rules')
+  } else {
+    void mutate(() => saveLoginBan(source, duration, request.signal), editor.value === 'edit' ? '封禁时间已更新' : 'IP 已封禁')
+  }
 }
 
 onMounted(() => {
@@ -223,8 +217,10 @@ onUnmounted(() => {
     :busy="mutating" :dirty="JSON.stringify(form) !== initialForm" @close="closeEditor">
     <a-alert v-if="dialogError" :message="dialogError" type="error" show-icon />
     <a-form :model="form" layout="vertical" @finish="applyBan">
-      <a-form-item label="IP 地址" html-for="login-ban-ip" required>
-        <a-input id="login-ban-ip" v-model:value="form.ip" :maxlength="45" :disabled="mutating || editor === 'edit'" />
+      <a-form-item :label="editor === 'edit' ? 'IP 地址' : '封禁来源'" html-for="login-ban-ip" required
+        :extra="editor === 'new' ? '支持 IPv4、IPv6、CIDR 网段（例如 192.0.2.0/24）和 GeoX 规则（例如 GEOIP,CN）。' : undefined">
+        <a-input id="login-ban-ip" v-model:value="form.source" :maxlength="editor === 'edit' ? 45 : 64"
+          :disabled="mutating || editor === 'edit'" />
       </a-form-item>
       <a-form-item label="时间设置" html-for="login-ban-mode" required>
         <a-select id="login-ban-mode" v-model:value="form.mode" :disabled="mutating"
