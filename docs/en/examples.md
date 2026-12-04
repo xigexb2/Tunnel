@@ -25,13 +25,44 @@ To publish a UDP service, register its external port, create a UDP mapping, and 
 
 ## Use a KCP work relay
 
-The server listens on `0.0.0.0:9654` by default. Allow `9654/UDP` from the client. A client with the control address `tls://api.tunnel.example.com:9651` defaults to `kcp://api.tunnel.example.com:9654`. Keep the mapping's default relay. If you configure another primary relay, choose KCP when editing the mapping. [Work relay settings](reference.md#client-configuration)
+The server listens on `0.0.0.0:9654` by default. Allow `9654/UDP` from the client. A client with the control address `tls://api.tunnel.example.com:9651` defaults to `kcp://api.tunnel.example.com:9654`. Keep the mapping's default relay. If you configure another primary relay, choose KCP when editing the mapping. Native work carriers use mutual TLS 1.3 with ML-DSA-65 and `X25519MLKEM768`. To use QUIC, add `quic://api.tunnel.example.com:9652` to the provider's `relay_endpoints`, allow `9652/UDP`, restart the provider, and select QUIC in the mapping editor. [Work relay settings](reference.md#client-configuration)
+
+## Forward between different protocols
+
+Create a **Native Tunnel**, select TCP or UDP ingress, and choose an available port from **Port Resources**. Select a target device, internal address, and target protocol. The device resolves internal hostnames.
+
+- TCP to TCP forwards a byte stream. When a TCP ingress sends messages to UDP, HTTP(S), or WS(S), each message has a two-byte unsigned big-endian length followed by up to 65,507 payload bytes. Replies use the same format.
+- UDP to TCP keeps a TCP connection for each UDP source until its idle timeout. A later datagram can open a new connection. Returned bytes are split into UDP datagrams.
+- HTTP(S) targets accept a path, method, and request format. Options include raw bytes, a URL query field, a URL-encoded form, a JSON field with unpadded Base64URL, and a multipart field. The response body is returned as a message. WS(S) sends each message as a binary WebSocket frame on the configured path.
+- HTTPS and WSS targets are verified against their hostname and public trust roots. When a custom target header uses the original source IP or port, those values come from the ingress that receives the external connection or datagram.
 
 ## Connect an internal client through an MQTT broker
 
-The tunnel server and client both connect to the same MQTT 5 broker over TLS. They use their tunnel certificates to establish end-to-end mutual TLS 1.3. Bootstrap uses fixed topics. The session topics carry control and business traffic and rotate every hour.
+The server and internal client connect to the same broker using MQTT 5 over TLS 1.3. The broker must present an ML-DSA-65 certificate, support `X25519MLKEM768`, and have its CA explicitly trusted on both sides. Tunnel authenticates devices and protects control and business traffic with a separate end-to-end mutual TLS 1.3 session carried over the broker. Bootstrap uses fixed topics. The session topics rotate every hour.
 
-1. Set `mqtt_profiles` in the server configuration to the path of the MQTT profile catalogue. Set the broker address, TLS trust, tunnel server certificate name, workspace owner, and broker credentials in the catalogue. Restart the server after editing the catalogue. [Profile example](../zh-cn/examples.md#通过-mqtt-broker-接入内网客户端)
+1. Set `mqtt_profiles: mqtt-profiles.yml` in `server.yml` and create the following file beside it. Replace the example addresses and accounts. Write a randomly generated password of at least 20 bytes to each broker credential file.
+
+   ```yaml
+   production:
+     label: Production MQTT
+     owner: admin
+     namespace: prod-a
+     host: broker.example.com
+     port: 8883
+     server_name: tunnel.example.com
+     ca_pem: broker-ca.pem
+     server:
+       username: tunnel-server
+       password_file: secrets/mqtt-server
+     allow_shared: false
+     clients:
+       device-a:
+         username: tunnel-device-a
+         password_file: secrets/mqtt-device-a
+   ```
+
+   Set `owner` to the workspace account. Match `host` to the broker certificate SAN and `server_name` to the Tunnel certificate SAN. Resolve `ca_pem` and password paths relative to `mqtt-profiles.yml`. Restart the server after editing the file. If the broker requires mutual TLS, create the relay under **Resources → MQTT Relays** and enter the ML-DSA-65 client certificate chain and matching unencrypted PKCS #8 private key for the relevant credentials.
+
 2. Add the client in the console, select **MQTT Bridge**, and choose the broker profile and authentication mode. With independent authentication, enter the client's credential reference from the catalogue. Shared authentication gives both endpoints the broker topic permissions granted to the shared account.
 3. Download the client certificate ZIP and use its `mqtt-topics.txt` to configure the broker ACL. Extract the ZIP on the internal device, restrict access to the private key and password, and run `xtc --config app.yml run` from the extracted directory.
 4. Create a native mapping and set the ingress protocol, target protocol, and internal address. You can use a single MQTT client for multiple TCP, UDP, and cross-protocol mappings.
@@ -50,7 +81,7 @@ Each path can have up to eight TCP or UDP targets. Every WebSocket message goes 
 
 When Tunnel terminates TLS, upload the ML-DSA-65 certificate chain and private key under **Resources → Domains and Certificates**. The key must match the certificate, and the certificate's SAN must contain the domain. Peers need the trusted CA and `X25519MLKEM768` key exchange support. Upload a replacement chain and key when renewing the certificate. New connections use the replacement.
 
-Nginx can terminate public browser HTTPS and forward HTTP to the business listener. Issue and renew the public site certificate in the Nginx deployment. [Web Reverse Proxy](reference.md#web-reverse-proxy)
+Tunnel's built-in Let's Encrypt DNS-01 issuance is disabled. For public browser HTTPS, issue and renew the site certificate at Nginx and forward HTTP to the business listener. Use `https_proxy` for TLS passthrough. Tunnel routes by SNI and the target service holds the certificate and completes TLS. [Web Reverse Proxy](reference.md#web-reverse-proxy)
 
 ## Publish an internal application with Web Reverse Proxy
 
@@ -58,13 +89,13 @@ Nginx can terminate public browser HTTPS and forward HTTP to the business listen
 2. Under **Resources → Domains and Certificates**, register and assign `app.example.com` and point DNS at the application ingress. Configure an ML-DSA-65 certificate when Tunnel terminates HTTPS.
 3. Create a route under **Mappings → Route Tunnels → Web Reverse Proxy**. Select `62500` from the port pool, choose the domain, and set path `/`. Select the target client, set the internal destination address to `127.0.0.1` and the port to `3000`. Turn on HTTPS, enable the route, and open `https://app.example.com:62500/`.
 
-Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, and standard WebSockets share the TCP listener. To enable HTTP/3, turn on HTTPS first and ensure that `62500/UDP` is available and reachable. Tunnel management uses port `9650`. [Listener reference](reference.md#server-configuration)
+Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, and standard WebSockets share the TCP listener. To enable HTTP/3, turn on HTTPS first and ensure that `62500/UDP` is available and reachable. When Tunnel terminates HTTPS or HTTP/3, the caller needs the issued trust root and support for ML-DSA-65 and `X25519MLKEM768`. Tunnel serves its management Web UI over HTTP on `9650/TCP` and device enrollment over PQC HTTP/3 on `9650/UDP`. [Listener reference](reference.md#server-configuration)
 
 ## Share a TCP entry point with TCPMUX
 
 1. Under **Resources → Port Resources**, enable port `62510`, assign it to your workspace, and allow access to `62510/TCP` on the gateway.
-2. Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), create a TCPMUX route and choose port `62510`. Set the CONNECT target name to `ssh.example.com`. Select the client that can reach the internal service, set its destination to `192.168.1.10:22`, and enable the route.
-3. Configure an HTTP CONNECT client to request `ssh.example.com:22` through `api.tunnel.example.com:62510`. To reach more services on the same port, add TCPMUX routes with other target names or route usernames.
+2. Register and assign `ssh.example.com` under **Domains and Certificates**. Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), create a TCPMUX route on `62510`. Select the registered name as the CONNECT target, choose the provider, and set its destination to `192.168.1.10:22`. For a raw SSH target, leave CONNECT forwarding off so the gateway handles the handshake.
+3. Enable the route. Configure an HTTP CONNECT client to request `ssh.example.com:22` through `api.tunnel.example.com:62510`. Additional routes can match a different target name or Basic username from `Proxy-Authorization`. The username selects the route. Enable route Basic authentication when you need to verify a password.
 
 ## Allow access from a specific device
 
@@ -74,11 +105,36 @@ Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, 
 
 For private UDP, choose a UDP ingress and private relay (SUDP). TCP and UDP relays can also convert connected traffic to HTTP, HTTPS, WS, or WSS. Use the optional target request headers to forward the source IP and port observed by A. XTCP direct connections use TCP ingress and a TCP target.
 
+## Prefer a direct XTCP path for private TCP
+
+Create the TCP visitor mapping described above and select XTCP. For the IPv4 example, resolve server `host` to the gateway's IPv4 address and allow `9653/UDP` for probes. If you configure `p2p_probe`, allow that UDP port. The clients probe for a direct path and establish a mutually authenticated PQC QUIC session. They use the gateway relay if direct negotiation fails, if the gateway endpoint is HTTP(S), or if the visitor uses an upstream proxy.
+
+For additional candidates, set `TUNNEL_P2P_STUN_SERVER` on both clients to a comma-separated list of up to four reachable STUN `host:port` addresses. Set `TUNNEL_XTCP_PREWARM=1` on the visitor to start negotiating once the grant takes effect. When NAT changes the source port, XTCP can retry against the gateway-validated IPv4 address and still requires QUIC Retry and exact peer-certificate fingerprint verification. New connections prefer the direct path when it returns. Applications reconnect any TCP connection that already dropped. [Client configuration](reference.md#client-configuration)
+
+## Publish a local directory with the static-file plugin
+
+Put `index.html` in `plugin-assets/files/site` under the provider's data directory. Open **Details → Plugins and Virtual Networking** and add this entry to `plugins`. The `local_path` is relative to `plugin-assets/files`. Once the device applies the configuration, point a native TCP mapping or Web Reverse Proxy route at the provider's `127.0.0.1:18090`.
+
+```json
+{
+  "plugins": [
+    {
+      "type": "static_file",
+      "listen": "127.0.0.1:18090",
+      "local_path": "site",
+      "directory_listing": false
+    }
+  ]
+}
+```
+
+Plugins listen on nonzero loopback ports. Password, TLS CA, certificate, and private-key paths are relative to `plugin-assets/secrets`. TLS termination plugins use ML-DSA-65 certificates. HTTPS upstream plugins also require the TLS server name and trust root. [Built-in plugin types](features.md#managed-extensions-and-virtual-networking)
+
 ## Connect two devices over a virtual network
 
-On Linux or macOS, run the client with permission to create TUN interfaces and routes. Follow the private access steps to create an STCP mapping with path `/site-link` and provider target `127.0.0.1:17080`, then authorize the visitor.
+On Linux or macOS, run the client with permission to create TUN interfaces and routes. Follow the private access steps to create an STCP mapping with path `/site-link` and provider target `127.0.0.1:17080`, then authorize the visitor. The mapping form can use `127.0.0.1:17081` as its visitor listener. The virtual networking plugin opens the carrier using the mapping path. Choose distinct, unused private addresses of the same family. The system installs a `/32` or `/128` host route to the peer.
 
-Store the same 64-character hexadecimal key at `plugin-assets/secrets/site.key` under each device's data directory. From **Clients → List** (客户端 → 列表), open each client's **Details → Plugins and Virtual Networking** (详情 → 插件与虚拟网络) and save the corresponding configuration below. For existing extensions, add the example to the `virtual_networks` list. The `role` field applies to the virtual network endpoint. Wait for both clients to acknowledge the configuration, then run `ping 10.27.0.1` on the visitor.
+Generate one key with `openssl rand -hex 32`. Store it at `plugin-assets/secrets/site.key` under each device's data directory and restrict read access to the client account. From **Clients → List** (客户端 → 列表), open each client's **Details → Plugins and Virtual Networking** (详情 → 插件与虚拟网络) and save the corresponding configuration below. For existing extensions, add the example to the `virtual_networks` list. The `role` field applies to the virtual network endpoint. Wait for both clients to acknowledge the configuration, then run `ping 10.27.0.1` on the visitor.
 
 Provider configuration
 

@@ -2,6 +2,10 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/reference.md) · [Installation and startup](setup.md)
 
+This reference describes strict PQC configuration at `b880c5f`. For historical `v0.0.1` deployments, use the documentation for that tag. When migrating from classical certificates, switch the binaries and CA material on both peers in the same maintenance window. [Current server parameters](https://github.com/xigexb2/Tunnel/blob/b880c5f/apps/server/src/run.rs) · [Historical v0.0.1](https://github.com/xigexb2/Tunnel/tree/v0.0.1)
+
+Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-end Nginx holds the public certificate for the management web interface. With business HTTPS passthrough, the target service completes the handshake. MQTT brokers, business HTTPS upstreams, and metrics scrapers have their own trust and algorithm requirements. [TLS implementation](https://github.com/xigexb2/Tunnel/blob/b880c5f/crates/tunnel-pki/src/tls.rs)
+
 ## Server configuration
 
 `server run` reads `app.yml` or `server.yml` from the current directory, in that order. Set `--config` or `TUNNEL_SERVER_CONFIG` to select the file. YAML keys use underscores, so `--native-bind` becomes `native_bind`. CLI arguments and the corresponding environment variables override file settings. Relative paths resolve from the directory containing the file. [Server template](../../deploy/server.yml)
@@ -23,6 +27,39 @@
 | `p2p_probe` | Optional dedicated XTCP probe listener. XTCP shares the gateway UDP listener by default. Clients use the address resolved from the gateway hostname and the probe listener's port. |
 | `acme_lego`, `acme_staging` | Accepted for existing configurations. Tunnel's built-in Let's Encrypt DNS-01 issuance is disabled. Import externally issued ML-DSA-65 certificates for Tunnel TLS listeners, or manage public browser certificates in Nginx. |
 | `ssh_gateway_listen` | When the separate SSH gateway runs on the same host, set the same `TUNNEL_SSH_GATEWAY_LISTEN` for both processes. The main server reserves that port number. SSH clients must support `mlkem768x25519-sha256`. Check with `ssh -Q kex`. The gateway uses OpenSSH Ed25519 keys for host and user authentication. |
+
+### Other server configuration keys
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `database_url` | — | PostgreSQL or MySQL connection string. You can also provide it through `TUNNEL_DATABASE_URL`. |
+| `gateway_node_id` | — | Wait for a lease as an HA candidate with PostgreSQL or MySQL. Use 1–64 ASCII letters, digits, dots, underscores or hyphens. Environment variable `TUNNEL_GATEWAY_NODE_ID`. |
+| `pki` | — | External PKI directory. Supply either a fixed transport token or a token ring. |
+| `root_ca_pem_path` / `root_ca_key_path` | `cert/root.pem` / `cert/root.key` | Managed startup or rotation with a directly configured signing root. Set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH`. For offline signing import `managed_pki_seed` and use `TUNNEL_PKI_SUCCESSOR_DIR` for successors. |
+| `device_key_secret_file` | — | Server-side secret file used to protect client key records. The default is `data/secrets/device-key.secret`. Environment variable `TUNNEL_DEVICE_KEY_SECRET_FILE`. |
+| `transport_token_file` | — | Fixed transport token file for external PKI. |
+| `transport_token_ring_file` | — | Rotatable transport token ring for external PKI. Mutually exclusive with the fixed token. |
+| `flow_batch_devices` | `256` | Number of device, credential and mapping combinations scanned per batch, 1–1024. |
+| `mqtt_profiles` | — | Optional deployment file for MQTT broker profiles. Set with `--mqtt-profiles` or `TUNNEL_MQTT_PROFILES`. Restart the server after editing the file. You can also manage relays under **Resources → MQTT Relays**. [Server MQTT settings](#geox-data-download-proxies-and-mqtt-relays) |
+| `device_web` / `device_web_host` | — | Shared mutual-TLS web listener for control, relay and access, paired with its one allowed DNS name or IP. Set both fields together. |
+| `quic_relay` | Same as `relay` | Override the QUIC relay UDP address. |
+| `tcp_relay` / `ws_tls_relay` | — | Dedicated TCP/TLS work relay, or WebSocket work relay with mutual TLS inside. |
+| `public_trusted_proxy_ip` / `native_trusted_proxy_ip` | `[]` | Lists of trusted upstream proxy IPs for public and native TCP ingress respectively. |
+| `native_max_ports_per_provider` | `0` | Maximum active native mappings per provider. Use `0` for no per-provider limit. |
+| `relay_handshake_timeout_ms` / `relay_ticket_timeout_ms` | `5000` / `8000` | Dedicated relay handshake and work-ticket binding deadlines, each 100–30,000 ms. |
+| `relay_tcp_keepalive_secs` | `0` | TCP idle seconds before keepalive. `0` disables it or set 5–600. |
+| `relay_quic_idle_timeout_secs` | `300` | QUIC idle timeout, 10–900 seconds. |
+| `relay_quic_keepalive_secs` | `0` | Disabled by default on the server. A nonzero value must be below the local QUIC idle timeout. |
+| `relay_quic_max_streams` | `256` | Maximum incoming bidirectional streams per QUIC work connection, 1–256. |
+| `relay_kcp_mtu` | `1200` | KCP MTU, 576–1,400 bytes. |
+| `relay_kcp_idle_timeout_secs` | `300` | KCP idle timeout, 10–900 seconds. |
+| `metrics` | — | Dedicated Prometheus listener. Requires a token file and TLS for non-loopback addresses. |
+| `metrics_token_file` | — | Bearer token for metrics. Use 32 random bytes encoded as unpadded Base64URL. |
+| `metrics_tls_cert` / `metrics_tls_key` | — | ML-DSA-65 PEM chain and matching private key. Configure both and enable `metrics`. A TLS scraper needs a trusted chain and `X25519MLKEM768`. |
+| `oidc_server_file` | — | OIDC policy for control and access listeners. Environment variable `TUNNEL_OIDC_SERVER_FILE`. |
+| `device_login_hook` / `control_heartbeat_hook` / `work_connection_hook` | `[]` | Lists of hook addresses for device login, control heartbeats and work connections. |
+| `new_proxy_hook` / `close_proxy_hook` / `new_user_connection_hook` | `[]` | Lists of hook addresses for creating or changing mappings, closing mappings and admitting new application connections. |
+| `<hook>_timeout_ms` / `<hook>_max_inflight` | `1000` / `32` | Append these suffixes to any full hook key above. The corresponding hook is required. Each chain allows 25–5,000 ms and 1–256 in-flight calls. |
 
 The initial password is read in this order of precedence. Command-line options override environment variables, which override YAML or TOML. The direct settings are `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, and `admin_password`. The optional file settings are `--admin-password-file`, `TUNNEL_ADMIN_PASSWORD_FILE`, and `admin_password_file`. A direct value takes precedence over a file at the same level. Remove the temporary password setting after administrator initialization.
 
@@ -107,7 +144,7 @@ The native client reads `app.yml` or `client.yml` from the current directory, in
 | `certificate` | Client certificate chain extracted from the ZIP downloaded in the console. The template uses `cert/client.pem`. |
 | `certificate_key` | Client PEM private key. The template uses `cert/client.key`. |
 | `tunnel_ca` | Tunnel CA certificate. The template uses `cert/tunnel-ca.pem`. |
-| `root` | Path to the public ML-DSA-65 root certificate for a native client. You can also set `--root`. Use the registration key to enroll over direct HTTP/3. Omit the three client PEM options. |
+| `root` | Public ML-DSA-65 root CA PEM file for initial enrollment. Use `--root` or `TUNNEL_CLIENT_ROOT`. This mode uses `client_key` and the root CA with a locally generated private key. |
 | `data_path`, `log_path` | The data directory holds the client's local state and identity. See [Data and log directories](#data-and-log-directories). |
 | `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
 | `web_endpoint` | Gateway HTTPS origin for direct HTTP/3, such as `https://api.tunnel.example.com:9650`. Use the scheme, hostname, and optional port. The implicit port is `9650/UDP`. The client uses this origin to obtain the transport token and update certificate trust. You can also set it with `--web-endpoint` or `TUNNEL_CLIENT_WEB_ENDPOINT`. |
@@ -117,11 +154,26 @@ The native client reads `app.yml` or `client.yml` from the current directory, in
 | `source_ip`, `dns_server` | Optional outbound source IP or DNS server. |
 | `log_level` | Log level. Both binaries also accept `TUNNEL_LOG_LEVEL`. |
 
+### Other client configuration keys
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `upstream_proxy` | — | HTTP CONNECT or SOCKS5 proxy URL without credentials. Mutually exclusive with `upstream_proxy_file`. |
+| `upstream_proxy_file` | — | Regular UTF-8 file containing the proxy URL, up to 2,050 bytes. Use this field for credentials. |
+| `use_environment_proxy` | `false` | Allow the dialer to consult proxy environment variables when no explicit proxy is configured. |
+| `relay_pool_size` | `0` | Prebuilt work connections, 0–8. A nonzero value requires a default relay. |
+| `relay_multiplex` / `relay_compression` | `false` / `false` | Enable multiplexing or compression. Both require a default relay. |
+| `relay_dial_timeout_ms` | `10000` | Overall dial budget for an authenticated work relay, 100–30,000 ms. |
+| `relay_pool_idle_ms` | `3000` | Retention for idle pooled connections, 1,000–30,000 ms. |
+| `relay_pool_refill_ms` | `500` | Refill interval and retry delay, 100–10,000 ms and below the pool idle time. |
+| `relay_yamux_max_streams` | `32` | Total streams opened per Yamux carrier, 1–32. |
+
 The client also accepts these environment variables. Docker Compose uses them to pass connection addresses and credentials.
 
 | Environment variable | Purpose |
 | --- | --- |
 | `TUNNEL_CLIENT_ENDPOINT` | Control address, corresponding to `endpoint`. Its hostname or IP address must match the configured gateway address. |
+| `TUNNEL_CLIENT_ROOT` | Published root CA PEM path for native enrollment, corresponding to `root`. |
 | `TUNNEL_CLIENT_KEY` | Console-issued client key. |
 | `TUNNEL_CLIENT_CERTIFICATE` | Path to the client PEM certificate chain, corresponding to `certificate`. Use a container path when running in Docker. |
 | `TUNNEL_CLIENT_CERTIFICATE_KEY` | Path to the client PEM private key, corresponding to `certificate_key`. |
@@ -132,6 +184,8 @@ The client also accepts these environment variables. Docker Compose uses them to
 | `TUNNEL_CLIENT_WEB_ENDPOINT` | Gateway HTTPS origin for direct HTTP/3, corresponding to `web_endpoint`. |
 
 The server and client use explicit CLI flags first, then environment variables, the configuration file, and built-in defaults. Environment variables generally use `TUNNEL_<KEY>` for the server and `TUNNEL_CLIENT_<KEY>` for the client, with the key in uppercase. Both binaries use the directory variables below. Configure mappings and access in the console. The client receives its authorized configuration after connecting.
+
+Use `server run --help`, `client --help`, and `client run --help` from the same build to inspect its options. The client file parser handles `includes` and `mqtt`. The file key `relay_endpoints` maps to the repeatable `--relay-alternate-endpoint` option.
 
 ## Data and log directories
 
@@ -147,6 +201,11 @@ The program creates missing directories on startup. With only `data_path` set to
 | Command | Purpose |
 | --- | --- |
 | `server run --config server.yml` | Start the gateway, console, and configured listeners. |
+| `server init-pki-root --output DIR` | Generate the ML-DSA-65 root certificate and private key in the offline directory. |
+| `server init-pki --pki DIR --offline-root OFFLINE_DIR` | Sign the initial online Tunnel CA from an offline root. |
+| `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | Issue a successor CA offline and prepare staged root rotation material. |
+| `server migrate-managed-pki --candidate DIR --host HOST` | Import a prepared PQC CA into the existing managed deployment while the service is stopped. |
+| `server init-admin` / `server export-openapi` / `server admin --help` | Initialize the local administrator, export the API schema, or inspect supported management commands. |
 | `server inspect-database` / `server backup-sqlite` | Inspect database version and migration status or create a SQLite snapshot during downtime. |
 | `client --config client.yml verify` | Check the client key, relay configuration, and certificate offline. If the client already has a local certificate, verify it and report its expiry time. |
 | `client --config client.yml run` | Connect to the gateway and run authorized mappings. |
@@ -164,7 +223,22 @@ Under **System → Proxy Configuration**, register an HTTP, HTTPS, SOCKS5, or SO
 
 Under **Resources → MQTT Relays**, register each broker with its address, authentication, topic namespace, and TLS configuration. Bind an MQTT relay when enrolling an MQTT client, then apply the new client configuration. Supply a client certificate and private key when the broker requires mutual TLS. Mappings can select MQTT as the work relay for that target. The mapping editor also provides access to the relay configuration.
 
+Supply a dedicated ML-DSA-65 CA for the broker. The broker must support TLS 1.3 and `X25519MLKEM768`. When the broker requires client authentication, provide the ML-DSA-65 certificate and private key together. The inner MQTT tunnel uses the device certificate and Tunnel CA from the ZIP.
+
+### MQTT file fields
+
+| Key | Purpose |
+| --- | --- |
+| `mqtt.server_name` | DNS name or IP matching the tunnel gateway certificate SAN. |
+| `mqtt.topics.namespace` / `mqtt.topics.device` | Topic namespace and device identifier, each 1–80 ASCII letters, digits, hyphens, or underscores. |
+| `mqtt.broker.host` / `mqtt.broker.port` / `mqtt.broker.client_id` | Broker hostname or IP, nonzero TLS port, and MQTT Client ID. The deployment archive sets these required file fields. |
+| `mqtt.broker.ca_pem` | Required ML-DSA-65 CA file for the broker. Relative paths resolve from the file containing the `mqtt` block. |
+| `mqtt.broker.username` / `mqtt.broker.password_file` / `mqtt.broker.password` | For password authentication, set the username and choose either a password file or an inline password. |
+| `mqtt.broker.client_cert_pem` / `mqtt.broker.client_key_pem` | Matching ML-DSA-65 certificate chain and private key when the broker requires mutual TLS. |
+
 ## Management API
+
+See the [management API guide](management-api.md) for exporting the contract, authenticating requests, and working with project scope.
 
 Management endpoints use the `/api/v1` prefix. `GET /api/v1/openapi.json` serves the OpenAPI definition. `server export-openapi` exports the same contract offline. Browser session cookies expire after 24 hours by default. Automation can use a project service account with `Authorization: Bearer <token>`. Browser write requests require `X-Xigexb-Request: 1`. Use `X-Xigexb-Project` to choose a project in the browser.
 

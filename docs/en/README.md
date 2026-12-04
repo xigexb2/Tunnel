@@ -10,5 +10,6 @@ This documentation follows the current source. For a public release, use its tag
 4. [Examples](examples.md)
 5. [Features](features.md)
 6. [Configuration and command reference](reference.md)
-7. [FAQ](faq.md)
-8. [Build from source](build.md)
+7. [Management API](management-api.md)
+8. [FAQ](faq.md)
+9. [Build from source](build.md)

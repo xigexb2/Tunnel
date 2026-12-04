@@ -11,6 +11,16 @@
 | Mapping | Defines the entry point, provider, and private target. Native mappings use gateway TCP or UDP ports. Routed mappings use domains and paths. Visitor mappings open local listeners on authorized clients. |
 | Project | Groups devices, mappings, and access permissions in the console. |
 
-A client can provide a service through one mapping and access another device's service through a different mapping. For visitor mappings, grant access per device under **Details → Access Authorization**. The server issues a certificate for each new client. Extract the downloaded certificate ZIP and use its PEM files with the client key shown in the console. Keep the local identity directory, key, and connection settings when moving a client.
+A client can provide a service through one mapping and access another device's service through a different mapping. For visitor mappings, grant access per device under **Details → Access Authorization**.
+
+## Management ingress and device identity
+
+Public browsers use the HTTPS site on Nginx. Nginx uses a publicly trusted certificate and forwards management requests through the local management socket or cleartext `9650/TCP`. Direct clients use PQC HTTP/3 on `9650/UDP` to obtain a device certificate or transport token, then establish a mutual TLS control connection on `9651/TCP`. [HTTPS management access](../../deploy/README.en.md#https-management-access) · [Binary tunnel protocols](reference.md#binary-tunnel-protocols)
+
+An offline root CA signs the Tunnel CA, which issues gateway and client certificates. These certificates use ML-DSA-65. Tunnel device connections use `X25519MLKEM768` hybrid key exchange over TLS 1.3 and QUIC. A native client can use the public root certificate and enrollment key to generate its private key locally and submit a CSR. It can also use a pre-issued certificate ZIP from the console. Keep the identity directory, enrollment key, trust material, and connection settings across restarts. [Add and start a client](setup.md#add-and-start-a-client)
+
+## Hooks, plugins, and virtual networking
+
+Server hooks call loopback HTTP services for admission decisions or notifications alongside the built-in identity and permission checks. Client plugins run built-in loopback services on the provider, and mappings can target their listeners. On Linux and macOS, managed virtual networking connects the two TUN interfaces over authorized STCP. [Server hooks](../../crates/tunnel-gateway/src/server_hooks.rs) · [Virtual network example](examples.md#connect-two-devices-over-a-virtual-network)
 
 [Setup](setup.md) · [Examples](examples.md)

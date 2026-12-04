@@ -7,7 +7,7 @@
 - **Native binaries.** Select `server` and `client` binaries for the target operating system and architecture. The server binary includes the web console. Copy the configuration templates into the deployment directories. The commands below assume `server` and `client` are on your `PATH`. To run them from the current directory, use `./server` and `./client`, or `.\server.exe` and `.\client.exe` in Windows PowerShell. [Build from source](build.md)
 - **Docker images.** Use the Linux host-network Compose files. Enter the local image tags and set `TUNNEL_DATABASE_URL` under `environment` in the server file for the existing MySQL instance. [Compose deployment layout](../../deploy/README.en.md#start-with-docker-compose) · [Build both images](../../deploy/README.en.md#deploy-from-source)
 
-Use the configuration from each component's own tag when installing a public release. When migrating from classical certificates to PQC, prepare the server and client releases and their PQC certificates before switching them in the same maintenance window. [Public releases](https://github.com/xigexb2/Tunnel/releases) · [Release compatibility](reference.md#release-compatibility)
+The steps below use binaries built from the current `dev` branch. The published `v0.0.1` release uses its own console assets, Compose template, and device enrollment procedure. [v0.0.1 setup](https://github.com/xigexb2/Tunnel/blob/v0.0.1/docs/en/setup.md) · [Public releases](https://github.com/xigexb2/Tunnel/releases)
 
 Both binaries create `data/` and `logs/` beside the executable by default. In containers, the defaults are `/app/data` and `/app/logs`. Set `data_path` or `log_path` to use custom locations. [Data and log directories](reference.md#data-and-log-directories)
 
@@ -42,7 +42,7 @@ For MySQL or PostgreSQL, first create a dedicated database and an account with s
 
 On the first start, the server imports the offline-issued Tunnel CA into `secrets/managed/` under the data directory and uses it to sign gateway and client certificates. The gateway certificate rotates every six hours by default.
 
-`managed_pki_seed` applies to first-time installations. For an existing managed deployment, stop the service and back up the original data directory and database. With the new binary, run `server migrate-managed-pki --data-path <existing-data> --candidate <offline-issued-online-material> --host <gateway-hostname>`. For MySQL and PostgreSQL, also supply the existing database type and connection settings. The command verifies the database and volume binding, retains the transport and notification keys, and publishes a new PQC material generation. Deployments using explicit `--pki` configure the new online PKI directory during the maintenance window.
+`managed_pki_seed` imports material on first installation. Existing deployments use the migration procedure to update their persisted PKI. [Migrate an existing deployment](#migrate-an-existing-deployment)
 
 To rotate the Tunnel CA, run `server issue-pki-successor --offline-root ./offline-root --output ./pki-successor` in the offline environment. Deploy the prepared directory, point `TUNNEL_PKI_SUCCESSOR_DIR` to it, and activate the successor under **Resources → Certificate Rotation → Gateway and Keys**. [Compose template](../../deploy/server/docker-compose.yml)
 
@@ -65,10 +65,22 @@ You can also download the pre-issued certificate ZIP from the client's **Certifi
 
 By default, client certificates rotate every six hours when the client is online. A saved client policy rotates before expiry at the configured lead time. Keep the client's data directory, key, and connection settings for upgrades or moves within the same PQC trust domain.
 
-For an active client with a classical certificate, its owner authorizes migration through `POST /api/v1/clients/{id}/rotate`. The request includes `pqc_migration: true` and the current `expected_generation`. For a native client, provision the new PQC root through a trusted channel, then enroll it over HTTP/3 with its existing registration key and a separate data directory. For an MQTT client, reauthenticate in the console to download the new certificate ZIP, and configure the PQC CA for its Broker. After the new certificate authenticates on the connection, the server switches the active certificate and keeps the client ID and mappings. [Client configuration template](../../deploy/client.yml) · [Examples](examples.md)
-
 The default KCP relay uses the control host at `9654/UDP`. Allow access to that UDP port from client hosts. [Work relay settings](reference.md#client-configuration)
 
 Register the external port under **Resources → Port Resources** before creating a native TCP or UDP mapping. You can register ports `1–65535` except for Tunnel service listeners. TCP and UDP can use the same business port number independently. [Native port mapping example](examples.md#reach-an-internal-ssh-server-over-tcp)
 
 Configure TCPMUX under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由). Select an assigned TCP port from the pool before enabling the route. [TCPMUX example](examples.md#share-a-tcp-entry-point-with-tcpmux)
+
+## Migrate an existing deployment
+
+Switch the server and client certificates and binaries in the same maintenance window. Stop the service and back up the database, data directory, client identities, and offline root CA. Back up SQLite with the data directory. Use the respective database backup tools for MySQL or PostgreSQL. [Release compatibility](reference.md#release-compatibility)
+
+For an existing managed deployment, use the new server binary to import the offline-issued online PKI into the original data volume.
+
+```sh
+server migrate-managed-pki --data-path ./data --candidate ./pki --host api.tunnel.example.com
+```
+
+For MySQL or PostgreSQL, add `--database mysql` or `--database postgres` and provide the original connection string through `TUNNEL_DATABASE_URL`. The command verifies the database and volume binding, retains the transport token and notification keys, and publishes a new PKI generation. For deployments using explicit `--pki`, stop the service, point it to the newly issued online directory, and keep the existing transport token file or ring.
+
+The owner of an active client with a classical certificate authorizes its migration through `POST /api/v1/clients/{id}/rotate`, with `pqc_migration: true` and the current `expected_generation`. A native client installs the new public root through a trusted channel and enrolls over HTTP/3 on `9650/UDP` using the original registration key and a separate data directory. An MQTT client downloads a new certificate ZIP after console reauthentication and configures the broker’s PQC CA. The server switches the active certificate when the client authenticates with the new one and keeps the client ID and mappings. [Client configuration template](../../deploy/client.yml) · [Examples](examples.md)

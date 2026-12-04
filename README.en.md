@@ -28,20 +28,21 @@ Run `server` on a reachable host and `client` on hosts that provide or access pr
 
 | Port | Protocol |
 | --- | --- |
-| `9650/TCP`, `9650/UDP` | Web console and management API. Device enrollment uses direct HTTP/3 (UDP) on the gateway. |
-| `9651` | Business control for authentication, configuration, and state |
-| `9652` | Work relay for application traffic |
-| `9653` | Visitor access for authorized mappings |
-| `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default |
+| `9650/TCP` | Plain HTTP for the web console and management API. Frontend Nginx terminates public browser HTTPS. |
+| `9650/UDP` | Strict PQC HTTP/3 for native client enrollment, transport tokens, and trust updates. |
+| `9651/TCP` | Control channel for authentication, configuration, and status. |
+| `9652/TCP+UDP` | Work relay for application traffic. |
+| `9653/TCP+UDP` | Visitor channel for authorized mappings. |
+| `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. |
 
-Structured messages on ports `9651`–`9654` use the MessagePack v1 protocols. Upgrade the server first, then upgrade clients in the same application major version in batches. [Release compatibility](docs/en/reference.md#release-compatibility)
+The current source uses ML-DSA-65 to sign internal certificates. Controlled TLS 1.3 and QUIC connections require `X25519MLKEM768`. When upgrading from a classical PKI, check server and client certificates and trust configuration against the migration guide. [Configuration and compatibility](docs/en/reference.md) · [Certificate operations](https://tunnel-projects.xigexb.top/en/docs/operations.html#certificate-rotation)
 
 ## Quick start
 
-These steps follow the current source. For a public release, use the documentation and configuration at the same tag as the release archives. [Public releases](https://github.com/xigexb2/Tunnel/releases)
+These steps follow the current `dev` source. For the public `v0.0.1` release, use the deployment guide and examples at the release tag. [v0.0.1 deployment guide](https://github.com/xigexb2/Tunnel/blob/v0.0.1/deploy/README.en.md) · [Public releases](https://github.com/xigexb2/Tunnel/releases)
 
 1. Get the server and client binaries or images. The server binary includes the web console. Before starting the server, set the gateway hostname or IP address that clients will use, and prepare the CA material and initial administrator password. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
-2. Open `http://SERVER_ADDRESS:9650/` and sign in. Add a client under **Clients → List** (客户端 → 列表) and extract its certificate ZIP. Set the control address, enrollment address, and client key, then start the client. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
+2. From a trusted network, open `http://SERVER_ADDRESS:9650/`, or use the frontend Nginx HTTPS address. Add a client under **Clients → List**. Native access can enroll with the root CA, client key, and HTTP/3 enrollment address, or use a deployment ZIP. MQTT access uses its own deployment ZIP. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
 3. Create a mapping under **Resources → Mappings** (资源 → 穿透映射) and reach the private service through the configured entry point. [Examples](https://tunnel-projects.xigexb.top/en/docs/examples.html)
 
 Both binaries create `data/` and `logs/` beside the executable by default. Containers use `/app/data` and `/app/logs`. [Directory settings](deploy/README.en.md#data-and-log-directories)
@@ -60,6 +61,7 @@ Both binaries create `data/` and `logs/` beside the executable by default. Conta
 
 - Authenticate devices with certificates and transport tokens. Manage devices, mappings, and project permissions in the web console.
 - Use WSS path mappings. The default work relay provides TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, plus KCP on `9654/UDP`.
+- Carry client control and work streams over a managed MQTT broker. [MQTT access](https://tunnel-projects.xigexb.top/en/docs/examples.html#native-mqtt)
 - View device status, traffic, and logs in the console. Configure alerts and Prometheus metrics. The server supports SQLite, PostgreSQL, and MySQL. [Features](docs/en/features.md)
 
-[Repository documentation](docs/en/README.md) · [Configuration reference](docs/en/reference.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 license](LICENSE)
+[Repository documentation](docs/en/README.md) · [Configuration reference](docs/en/reference.md) · [Management API](docs/en/management-api.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 license](LICENSE)

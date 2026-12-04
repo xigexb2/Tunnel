@@ -7,7 +7,7 @@
 - **原生程序**选择与目标系统和架构匹配的 `server` 和 `client`。服务端二进制内置 Web 管理台。将配置模板复制到各自的部署目录。下文以 `server`、`client` 表示已在 `PATH` 中的命令，直接从当前目录运行时用 `./server`、`./client`，Windows PowerShell 用 `.\server.exe`、`.\client.exe`。 [从源码编译](build.md)
 - **Docker 镜像**在 Linux 上使用对应的宿主机网络 Compose 文件。在文件内填写本地镜像标签，服务端还需在 `environment` 设置 `TUNNEL_DATABASE_URL`，连接已有的 MySQL。 [Compose 部署布局](../../deploy/README.md#docker-compose-启动) · [构建两端镜像](../../deploy/README.md#从源码部署)
 
-公开发行的各端程序使用各自版本标签对应的配置。从传统证书升级到 PQC 时，在切换前为服务端和客户端准备新版本及对应的 PQC 证书材料，按同一维护窗口完成切换。 [公开发行列表](https://github.com/xigexb2/Tunnel/releases) · [发布兼容约定](reference.md#发布兼容约定)
+下文适用于当前 `dev` 的两端程序。正式版 `v0.0.1` 使用该标签的原生资源包、Compose 模板与设备报名流程。 [v0.0.1 安装说明](https://github.com/xigexb2/Tunnel/blob/v0.0.1/docs/zh-cn/setup.md) · [公开发行列表](https://github.com/xigexb2/Tunnel/releases)
 
 两端默认在可执行文件旁创建 `data/` 和 `logs/`，容器默认使用 `/app/data` 和 `/app/logs`。自定义目录使用 `data_path`、`log_path`。 [数据和日志目录](reference.md#数据和日志目录)
 
@@ -42,7 +42,7 @@ openssl req -x509 -newkey ML-DSA-65 -noenc -days 3650 \
 
 首次启动时，服务端将离线签发的 Tunnel CA 导入数据目录的 `secrets/managed/`，并用它签发网关和客户端证书。网关证书默认每 6 小时轮换一次。
 
-`managed_pki_seed` 只在首次安装时导入。托管模式的已有部署在切换传统证书前，先停服备份原数据目录和数据库，再用新版本执行 `server migrate-managed-pki --data-path <原数据目录> --candidate <离线签发的在线材料目录> --host <网关主机名>`。MySQL 和 PostgreSQL 部署同时传入原数据库类型及连接配置。命令对数据库与数据卷绑定关系做核验，保留原通信口令和通知密钥，发布新的 PQC 材料代次。用显式 `--pki` 的部署在停机时配置新的在线 PKI 目录。
+`managed_pki_seed` 在首次安装时导入。已有实例按迁移步骤更新持久化的签发材料。 [迁移已有部署](#迁移已有部署)
 
 轮换 Tunnel CA 时，在离线环境运行 `server issue-pki-successor --offline-root ./offline-root --output ./pki-successor`。将生成的目录部署到服务器，通过 `TUNNEL_PKI_SUCCESSOR_DIR` 指定该目录，再在「资源 → 证书轮换 → 网关与密钥」启用后继证书。 [Compose 模板](../../deploy/server/docker-compose.yml)
 
@@ -65,10 +65,22 @@ openssl req -x509 -newkey ML-DSA-65 -noenc -days 3650 \
 
 客户端证书默认每 6 小时轮换，客户端在线后执行。用户保存过的轮换策略按所设的到期提前量执行。同一 PQC 信任域内升级或迁移时，保留客户端的数据目录、密钥和连接配置。
 
-已经上线的传统客户端可由所属账号通过 `POST /api/v1/clients/{id}/rotate` 授权迁移。请求包含 `pqc_migration: true` 和当前 `expected_generation`。原生客户端通过受信渠道安装新 PQC 根，使用原登记 key 和独立数据目录发起 HTTP/3 领证。MQTT 客户端在授权后通过管理台二次认证下载新的证书 ZIP，并为其 Broker 配置 PQC CA。新证书完成连接认证后，服务端切换活动证书，原客户端标识和映射继续有效。 [客户端配置模板](../../deploy/client.yml) · [使用示例](examples.md)
-
 KCP 中继默认使用控制地址的主机和 `9654/UDP`。跨主机部署时，放行到服务端的 `9654/UDP`。 [工作中继设置](reference.md#客户端配置)
 
 创建原生 TCP 或 UDP 映射前，先在「资源 → 端口资源」登记外部端口。可登记的范围为 `1–65535`，服务端自身的监听端口除外。同一业务端口号可分别用于 TCP 和 UDP。 [原生端口映射示例](examples.md#通过-tcp-端口访问内网-ssh)
 
 TCPMUX 在「穿透映射 → 路由穿透 → 业务路由」中配置。启用路由前，从端口池选择已授权的 TCP 端口。 [TCPMUX 示例](examples.md#用-tcpmux-共享-tcp-入口)
+
+## 迁移已有部署
+
+在同一维护窗口切换服务端和客户端的证书与程序。停服备份数据库、数据目录、客户端身份目录和离线根 CA。SQLite 数据库随数据目录备份，MySQL 或 PostgreSQL 同时使用各自的数据库备份工具。 [发布兼容约定](reference.md#发布兼容约定)
+
+已有托管部署使用新服务端程序执行以下命令，将离线签发的在线材料导入原数据卷。
+
+```sh
+server migrate-managed-pki --data-path ./data --candidate ./pki --host api.tunnel.example.com
+```
+
+使用 MySQL 或 PostgreSQL 时增加 `--database mysql` 或 `--database postgres`，通过 `TUNNEL_DATABASE_URL` 提供原连接串。命令核验数据库和数据卷绑定，保留通信口令与通知密钥，发布新的材料代次。使用显式 `--pki` 的部署在停机后改用新签发的在线目录，并沿用通信口令文件或口令环。
+
+已经上线的传统客户端可由所属账号通过 `POST /api/v1/clients/{id}/rotate` 授权迁移。请求包含 `pqc_migration: true` 和当前 `expected_generation`。原生客户端通过受信渠道安装新 PQC 根，使用原登记密钥和独立数据目录，经 `9650/UDP` 发起 HTTP/3 领证。MQTT 客户端在授权后通过管理台二次认证下载新的证书 ZIP，并为 Broker 配置 PQC CA。新证书完成连接认证后，服务端切换活动证书并保留客户端标识与映射。 [客户端配置模板](../../deploy/client.yml) · [使用示例](examples.md)

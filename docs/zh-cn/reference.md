@@ -2,6 +2,10 @@
 
 [文档首页](README.md) · [English](../en/reference.md) · [安装与上手](setup.md)
 
+本页以 `b880c5f` 的严格 PQC 配置为依据。历史 `v0.0.1` 部署使用对应版本文档。由传统证书迁移时，在维护窗口切换两端的程序与 CA 材料。 [当前服务端参数](https://github.com/xigexb2/Tunnel/blob/b880c5f/apps/server/src/run.rs) · [历史 v0.0.1](https://github.com/xigexb2/Tunnel/tree/v0.0.1)
+
+Tunnel 托管 TLS 入口使用 ML-DSA-65 证书链和 `X25519MLKEM768`。公网管理 Web 由前置 Nginx 持有公信证书。业务 HTTPS 透传由目标服务握手。MQTT Broker、业务 HTTPS 上游和指标抓取方按各自的 TLS 边界配置信任与算法。 [源代码](https://github.com/xigexb2/Tunnel/blob/b880c5f/crates/tunnel-pki/src/tls.rs)
+
 ## 服务端配置
 
 `server run` 优先读取当前目录的 `app.yml`，其次读取 `server.yml`。用 `--config` 或 `TUNNEL_SERVER_CONFIG` 可以指定文件。启动参数可写成下划线形式的 YAML 键，例如 `--native-bind` 对应 `native_bind`。命令行和对应环境变量优先于文件。文件内的相对路径以配置文件所在目录为基准。 [服务端模板](../../deploy/server.yml)
@@ -23,6 +27,39 @@
 | `p2p_probe` | 可指定独立的 XTCP 探测监听，默认复用网关 UDP。客户端使用网关主机名解析所得的地址和探测监听端口。 |
 | `acme_lego`、`acme_staging` | 兼容既有启动配置。Tunnel 内置的 Let's Encrypt DNS-01 签发已停用。使用外部签发的 ML-DSA-65 证书，或在 Nginx 上管理面向浏览器的公网证书。 |
 | `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。SSH 客户端须支持 `mlkem768x25519-sha256`，可用 `ssh -Q kex` 检查。网关主机和用户身份使用 OpenSSH Ed25519 密钥。 |
+
+### 其他服务端配置键
+
+| 配置键 | 默认值 | 用途 |
+| --- | --- | --- |
+| `database_url` | — | PostgreSQL 或 MySQL 的连接串。也可通过 `TUNNEL_DATABASE_URL` 提供。 |
+| `gateway_node_id` | — | 设置后以候选网关身份等待租约，仅支持 PostgreSQL 或 MySQL。1–64 位 ASCII 字母、数字、点、下划线或连字符。环境变量 `TUNNEL_GATEWAY_NODE_ID`。 |
+| `pki` | — | 外部 PKI 材料目录。必须同时选择固定通信口令或口令环。 |
+| `root_ca_pem_path` / `root_ca_key_path` | `cert/root.pem` / `cert/root.key` | 兼容直接使用根签发的托管启动或轮换配置。对应 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH`。离线签发使用 `managed_pki_seed` 导入，并使用 `TUNNEL_PKI_SUCCESSOR_DIR` 提供后继材料。 |
+| `device_key_secret_file` | — | 保存保护客户端密钥记录所用的服务端密钥，默认是 `data/secrets/device-key.secret`。环境变量 `TUNNEL_DEVICE_KEY_SECRET_FILE`。 |
+| `transport_token_file` | — | 外部 PKI 的固定通信口令文件。 |
+| `transport_token_ring_file` | — | 外部 PKI 可轮换通信口令环文件，与固定口令互斥。 |
+| `flow_batch_devices` | `256` | 每批次扫描的设备、凭据和映射组合数量，1–1024。 |
+| `mqtt_profiles` | — | 可选的部署文件式 MQTT Broker 配置。对应 `--mqtt-profiles` 和 `TUNNEL_MQTT_PROFILES`，文件修改后重启服务端。也可在「资源 → 中继 MQTT」管理中继。 [服务端 MQTT 设置](#geox-数据下载代理与-mqtt-中继) |
+| `device_web` / `device_web_host` | — | 设备控制、中继和访问共用的双向 TLS Web 地址及唯一允许的域名或 IP。两个字段必须同时设置。 |
+| `quic_relay` | 跟随 `relay` | 覆盖 QUIC 中继 UDP 地址。 |
+| `tcp_relay` / `ws_tls_relay` | — | 独立 TCP/TLS 或外层 WebSocket、内层双向 TLS 的工作中继。 |
+| `public_trusted_proxy_ip` / `native_trusted_proxy_ip` | `[]` | 公网及原生 TCP 接入分别使用的可信上游代理 IP 列表。 |
+| `native_max_ports_per_provider` | `0` | 单个提供端同时启用的原生映射数上限，`0` 表示不限。 |
+| `relay_handshake_timeout_ms` / `relay_ticket_timeout_ms` | `5000` / `8000` | 专用中继握手和工作票据绑定时限，各 100–30000 毫秒。 |
+| `relay_tcp_keepalive_secs` | `0` | TCP 保活启动前的空闲秒数。`0` 关闭，启用时 5–600。 |
+| `relay_quic_idle_timeout_secs` | `300` | QUIC 空闲超时，10–900 秒。 |
+| `relay_quic_keepalive_secs` | `0` | 服务端默认关闭。非零时须小于本端 QUIC 空闲超时。 |
+| `relay_quic_max_streams` | `256` | 每条 QUIC 工作连接接收的并发双向流上限，1–256。 |
+| `relay_kcp_mtu` | `1200` | KCP MTU，576–1400 字节。 |
+| `relay_kcp_idle_timeout_secs` | `300` | KCP 空闲超时，10–900 秒。 |
+| `metrics` | — | 独立 Prometheus 地址，须同时提供口令文件。非回环地址须使用 TLS。 |
+| `metrics_token_file` | — | 32 字节随机值的无填充 Base64URL 编码，供指标 Bearer 鉴权。 |
+| `metrics_tls_cert` / `metrics_tls_key` | — | ML-DSA-65 PEM 证书链和匹配私钥，须成对配置并启用 `metrics`。采集端须信任其证书链并支持 `X25519MLKEM768`。 |
+| `oidc_server_file` | — | 控制和访问入口的 OIDC 策略文件。环境变量 `TUNNEL_OIDC_SERVER_FILE`。 |
+| `device_login_hook` / `control_heartbeat_hook` / `work_connection_hook` | `[]` | 设备登录、控制心跳和工作连接钩子地址列表。 |
+| `new_proxy_hook` / `close_proxy_hook` / `new_user_connection_hook` | `[]` | 映射创建或修改、映射下线和新业务连接钩子地址列表。 |
+| `<hook>_timeout_ms` / `<hook>_max_inflight` | `1000` / `32` | 在上面任一完整钩子键后追加后缀。对应钩子须已配置。整链 25–5000 毫秒，并发额度 1–256。 |
 
 初始管理员密码按命令行、环境变量、配置文件的顺序读取。对应的直接设置是 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 和 YAML 或 TOML 中的 `admin_password`。也可在任一层使用 `--admin-password-file`、`TUNNEL_ADMIN_PASSWORD_FILE` 或 `admin_password_file`。同一优先级同时设置时，直接值优先。管理员初始化后可移除临时密码设置。
 
@@ -107,7 +144,7 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 | `certificate` | 从管理台下载的 ZIP 中解压出的客户端证书链，模板路径为 `cert/client.pem`。 |
 | `certificate_key` | 客户端 PEM 私钥，模板路径为 `cert/client.key`。 |
 | `tunnel_ca` | Tunnel CA 证书，模板路径为 `cert/tunnel-ca.pem`。 |
-| `root` | 原生客户端的公开 ML-DSA-65 根证书路径，也可用 `--root` 指定。使用登记密钥直连 HTTP/3 首次领证，省略三个客户端 PEM 配置项。 |
+| `root` | 首次领证使用的公开 ML-DSA-65 根证书 PEM 文件。对应 `--root` 和 `TUNNEL_CLIENT_ROOT`。使用登记密钥和根证书领证，私钥在客户端本机生成。 |
 | `data_path`、`log_path` | 本机状态和身份保存在数据目录。见 [数据和日志目录](#数据和日志目录)。 |
 | `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
 | `web_endpoint` | 网关直连 HTTP/3 的 HTTPS 地址，例如 `https://api.tunnel.example.com:9650`。也可通过 `--web-endpoint` 或 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置。只填写协议、主机和可选端口。省略端口时使用 `9650/UDP`。客户端通过此地址获取传输口令和更新证书信任。 |
@@ -117,11 +154,26 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 | `source_ip`、`dns_server` | 按需设置出站源 IP 或 DNS 服务器。 |
 | `log_level` | 日志级别，也可用 `TUNNEL_LOG_LEVEL` 设置，两端共用。 |
 
+### 其他客户端配置键
+
+| 配置键 | 默认值 | 用途 |
+| --- | --- | --- |
+| `upstream_proxy` | — | 无认证信息的 HTTP CONNECT 或 SOCKS5 代理 URL。与 `upstream_proxy_file` 互斥。 |
+| `upstream_proxy_file` | — | 包含代理 URL 的普通 UTF-8 文件，最大 2050 字节。需要凭据时使用此字段。 |
+| `use_environment_proxy` | `false` | 未配置显式代理时，允许按拨号路径读取进程的代理环境变量。 |
+| `relay_pool_size` | `0` | 预建工作连接数，0–8。非零值要求设置默认中继。 |
+| `relay_multiplex` / `relay_compression` | `false` / `false` | 分别启用复用与压缩，要求设置默认中继。 |
+| `relay_dial_timeout_ms` | `10000` | 认证工作中继的总拨号预算，100–30000 毫秒。 |
+| `relay_pool_idle_ms` | `3000` | 池内空闲连接保留时间，1000–30000 毫秒。 |
+| `relay_pool_refill_ms` | `500` | 补充检查和退避间隔，100–10000 毫秒且小于池空闲时间。 |
+| `relay_yamux_max_streams` | `32` | 每条 Yamux 承载累计打开的流数，1–32。 |
+
 客户端也支持以下环境变量，Docker Compose 通过它们传入连接地址和凭据。
 
 | 环境变量 | 用途 |
 | --- | --- |
 | `TUNNEL_CLIENT_ENDPOINT` | 控制地址，对应 `endpoint`。主机部分须与服务端配置的网关域名或 IP 一致。 |
+| `TUNNEL_CLIENT_ROOT` | 对应 `root`，原生客户端首次领证使用的公开根证书 PEM 路径。 |
 | `TUNNEL_CLIENT_KEY` | 管理台签发的客户端密钥。 |
 | `TUNNEL_CLIENT_CERTIFICATE` | 客户端 PEM 证书链路径，对应 `certificate`。容器中使用容器内的路径。 |
 | `TUNNEL_CLIENT_CERTIFICATE_KEY` | 客户端 PEM 私钥的路径，对应 `certificate_key`。 |
@@ -132,6 +184,8 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 | `TUNNEL_CLIENT_WEB_ENDPOINT` | 网关直连 HTTP/3 的 HTTPS 地址，对应 `web_endpoint`。 |
 
 服务端和客户端按显式 CLI 参数、环境变量、配置文件、程序默认值的顺序读取启动配置。服务端环境变量通常使用 `TUNNEL_<大写字段名>`，客户端通常使用 `TUNNEL_CLIENT_<大写字段名>`。两端共用下表中的目录变量。映射和访问权限通过管理台配置。客户端连接后接收授权配置。
+
+实际参数以同一制品的 `server run --help`、`client --help` 和 `client run --help` 为准。`includes` 和 `mqtt` 由客户端配置文件解析。`relay_endpoints` 是文件键，对应可重复的 `--relay-alternate-endpoint`。
 
 ## 数据和日志目录
 
@@ -147,6 +201,11 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 | 命令 | 用途 |
 | --- | --- |
 | `server run --config server.yml` | 启动网关、管理台和已配置的入口。 |
+| `server init-pki-root --output DIR` | 离线生成 ML-DSA-65 根证书和私钥。 |
+| `server init-pki --pki DIR --offline-root OFFLINE_DIR` | 使用离线根签发首次在线 Tunnel CA。 |
+| `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | 离线签发后继 CA 并准备根轮换阶段。 |
+| `server migrate-managed-pki --candidate DIR --host HOST` | 停机将准备好的 PQC CA 导入现有托管部署。 |
+| `server init-admin` / `server export-openapi` / `server admin --help` | 初始化本机管理员、导出 API 定义或查看管理命令。 |
 | `server inspect-database` / `server backup-sqlite` | 查看数据库版本与迁移状态，或在停机窗口生成 SQLite 快照。 |
 | `client --config client.yml verify` | 离线检查客户端密钥、中继配置和证书。已保存本机证书时，检查当前证书并输出其到期时间。 |
 | `client --config client.yml run` | 连接网关并运行已授权的映射。 |
@@ -164,7 +223,22 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 
 在「资源 → 中继 MQTT」登记 Broker 的地址、认证、MQTT 主题命名空间及 TLS 配置。登记 MQTT 接入客户端时绑定一个中继，再应用新客户端配置。Broker 要求双向 TLS 时可填写客户端证书和私钥。此后可以在穿透中为该目标选择 MQTT 工作中继。添加穿透时也可打开 MQTT 资源配置。
 
+Broker 配置必须提供独立的 ML-DSA-65 CA，Broker 需支持 TLS 1.3 和 `X25519MLKEM768`。Broker 客户端认证证书和私钥须成对提供，采用 ML-DSA-65。MQTT 隧道内层设备身份使用 ZIP 中的客户端证书和 Tunnel CA。
+
+### MQTT 文件字段
+
+| 键 | 用途 |
+| --- | --- |
+| `mqtt.server_name` | 与隧道网关证书 SAN 匹配的域名或 IP。 |
+| `mqtt.topics.namespace` / `mqtt.topics.device` | Topic 命名空间和设备标识，各由 1–80 个 ASCII 字母、数字、连字符或下划线组成。 |
+| `mqtt.broker.host` / `mqtt.broker.port` / `mqtt.broker.client_id` | Broker 的主机名或 IP、非零 TLS 端口和 MQTT Client ID。通过部署包提供；文件字段要求显式配置。 |
+| `mqtt.broker.ca_pem` | 必需的 Broker ML-DSA-65 CA 文件。相对路径以包含 `mqtt` 的配置文件为准。 |
+| `mqtt.broker.username` / `mqtt.broker.password_file` / `mqtt.broker.password` | 使用口令认证时设置用户名，并选择密码文件或内联密码。 |
+| `mqtt.broker.client_cert_pem` / `mqtt.broker.client_key_pem` | Broker 要求双向 TLS 时成对配置的 ML-DSA-65 证书链与匹配私钥。 |
+
 ## 管理 API
+
+[管理 API 指南](management-api.md)包含契约导出、请求鉴权与项目范围的完整示例。
 
 管理接口统一使用 `/api/v1` 前缀。`GET /api/v1/openapi.json` 提供 OpenAPI 定义，`server export-openapi` 可离线导出同一契约。浏览器登录会话 Cookie 的默认有效期为 24 小时，自动化可使用项目服务账号的 `Authorization: Bearer <token>`。浏览器的写请求须携带 `X-Xigexb-Request: 1`，可通过 `X-Xigexb-Project` 选择项目。
 

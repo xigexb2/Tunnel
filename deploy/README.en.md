@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [GitHub Releases](https://github.com/xigexb2/Tunnel/releases)
 
-The server binary includes the web console. Use the deployment files for each component's own version. [Build both images](#deploy-from-source)
+This guide covers the current `dev` branch. The server binary includes the console. Build both binaries or images from the same commit. The published `v0.0.1` release uses the deployment templates, device enrollment workflow, and ports from that tag. [Build both images](#deploy-from-source) · [v0.0.1 deployment guide](https://github.com/xigexb2/Tunnel/blob/v0.0.1/deploy/README.en.md)
 
 ## Data and log directories
 
@@ -10,7 +10,7 @@ The server and client create `data/` and `logs/` beside the executable by defaul
 
 For custom directories, `--data-path` and `--log-path` override `TUNNEL_DATA_PATH` and `TUNNEL_LOG_PATH`, which override `data_path` and `log_path` in the configuration file. With only the data path set, logs go to `logs/` beside that directory. For example, a data path of `/srv/tunnel/state` gives `/srv/tunnel/logs`. The program creates missing directories. For custom paths in a container, update the writable mounts to match. The binaries read certificate and configuration files from their respective configured paths. [Configuration reference](../docs/en/reference.md#data-and-log-directories)
 
-When upgrading, point `data_path` to the existing server data directory or client identity directory. In older YAML, rename server `data` and client `identity` to `data_path`, and rename `log_dir` to `log_path` on both roles. If you used startup flags or environment variables to set these paths, switch to the corresponding new names and keep the existing directories, database, certificates, and keys.
+When upgrading within the same trust policy, keep the existing data directory, database, certificates, and keys. In older YAML, rename server `data` and client `identity` to `data_path`, and rename `log_dir` to `log_path` on both roles. For a classical-to-PQC cutover, follow the offline migration steps to prepare new trust material and client identities. [PQC migration](../docs/en/setup.md#migrate-an-existing-deployment)
 
 ## Start with Docker Compose
 
@@ -113,7 +113,7 @@ docker run -d --restart always --name tunnel-client --network host \
   -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_WEB_ENDPOINT -e TUNNEL_CLIENT_KEY \
   -e TUNNEL_DATA_PATH -e TUNNEL_LOG_PATH \
   -e TUNNEL_CLIENT_CERTIFICATE -e TUNNEL_CLIENT_CERTIFICATE_KEY -e TUNNEL_CLIENT_TUNNEL_CA \
-  -e TUNNEL_CLIENT_WEB_CA \
+  -e TUNNEL_CLIENT_ROOT -e TUNNEL_CLIENT_WEB_CA \
   -e TUNNEL_CLIENT_RELAY_ENDPOINT -e TUNNEL_CLIENT_RELAY_ENDPOINTS \
   -v "$PWD/cert:/app/cert:ro" -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \
   tunnel-local/client:dev
@@ -121,7 +121,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## Start native binaries
 
-Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. Before the first start, also set `admin_password`, `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password_file`. Open `http://SERVER_ADDRESS:9650/` and sign in to add clients and download their certificate ZIPs. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
+Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. Before the first start, also set `admin_password`, `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password_file`. Open `http://SERVER_ADDRESS:9650/` and sign in to add clients and obtain registration keys. Clients can enroll directly with the trusted public root certificate or use a pre-issued certificate ZIP. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
 
 ```sh
 ./server --config ./server.yml run --managed-pki-seed ./pki

@@ -25,7 +25,7 @@
 
 ## 使用 KCP 工作中继
 
-服务端默认监听 `0.0.0.0:9654`。放行 `9654/UDP` 后，控制地址为 `tls://api.tunnel.example.com:9651` 的客户端默认使用 `kcp://api.tunnel.example.com:9654`。映射沿用默认中继即可。使用其他主中继时，可在映射编辑页选择 KCP。 [工作中继设置](reference.md#客户端配置)
+服务端默认监听 `0.0.0.0:9654`。放行 `9654/UDP` 后，控制地址为 `tls://api.tunnel.example.com:9651` 的客户端默认使用 `kcp://api.tunnel.example.com:9654`。映射沿用默认中继即可。使用其他主中继时，可在映射编辑页选择 KCP。原生工作中继使用 ML-DSA-65 双向 TLS 1.3 和 `X25519MLKEM768`，证书信任沿用设备部署配置。选择 QUIC 中继时，将 `quic://api.tunnel.example.com:9652` 加入提供端 `relay_endpoints`，放行 `9652/UDP`，重启提供端后在映射编辑页选择 QUIC。 [工作中继设置](reference.md#客户端配置)
 
 ## 原生跨协议穿透
 
@@ -34,10 +34,11 @@
 - TCP 转 TCP 按字节流转发。TCP 转 UDP、HTTP(S) 或 WS(S) 时，每条消息在外部 TCP 连接上用 2 字节无符号大端长度开头，随后是原始消息，最大 65507 字节。返回消息使用同样的封装。
 - UDP 转 TCP 时，同一外部来源可连续发送多个数据报。目标 TCP 连接在设定时间内没有收到外部数据时关闭，下次数据报重新建立连接。TCP 响应按字节流分段，经 UDP 返回。
 - HTTP(S) 目标可设置方法、请求路径和格式。原始正文直接发送字节，查询参数和表单使用指定字段名并对字节作百分号编码，JSON 使用指定字段名及无填充 Base64URL，multipart 将字节放入指定字段。响应正文作为消息返回。
+- WS(S) 以配置的路径建立 WebSocket 连接，每条入口消息作为一条二进制消息发送。HTTPS 与 WSS 目标使用目标主机名和公共根证书库做服务端 TLS 校验。设置 `X-Real-IP` 或 `X-Real-Port` 为原始来源时，所用地址由接收外部流量的入口采集。
 
 ## 通过 MQTT Broker 接入内网客户端
 
-服务端和内网客户端分别连接同一个支持 MQTT 5 的 TLS Broker。内网客户端用 Broker 完成注册、心跳、接收映射和转发业务。服务端与客户端的隧道证书用于建立端到端双向 TLS 1.3。
+服务端和内网客户端分别连接同一个 Broker。Broker 须支持 MQTT 5、TLS 1.3、ML-DSA-65 证书和 `X25519MLKEM768`，两端显式信任 Broker CA。Tunnel 的控制、心跳、映射和业务数据在 Broker 内再经过独立的端到端双向 TLS 1.3，会话使用 Tunnel 设备证书认证。
 
 1. 在隧道服务端的 `server.yml` 设置 `mqtt_profiles: mqtt-profiles.yml`。在同一目录保存以下示例配置，并将账号和地址替换为实际值。
 
@@ -60,7 +61,7 @@
          password_file: secrets/mqtt-device-a
    ```
 
-   `owner` 是管理空间账号，`server_name` 是隧道服务端证书的主机名，`host` 是 Broker 证书的主机名。Broker 使用系统信任的 CA 时可省略 `ca_pem`。在 Broker 创建账号，将至少 20 字节的随机密码分别写入对应密码文件。Broker CA 和密码路径以 `mqtt-profiles.yml` 所在目录为基准。服务端启动时读取接入配置，修改后需重启服务端。
+   `owner` 是管理空间账号，`server_name` 匹配 Tunnel 服务端证书的 SAN，`host` 匹配 Broker 证书的 SAN。`ca_pem` 指向 ML-DSA-65 Broker CA 的 PEM 文件。在 Broker 创建账号，将至少 20 字节的随机密码分别写入对应密码文件。Broker CA 和密码路径以 `mqtt-profiles.yml` 所在目录为基准。修改文件后重启服务端。如果 Broker 要求双向 TLS，通过「资源 → 中继 MQTT」添加中继，为对应凭据填写 ML-DSA-65 客户端证书链和匹配的未加密 PKCS #8 私钥。
 
 2. 在管理台添加客户端，接入方式选择「MQTT 桥接」，选择「生产 MQTT」及认证方式。独立认证时填入已配置的凭据引用，例如 `device-a`。两端需要共用账号时，将 `allow_shared` 设为 `true`，创建客户端时选择「共用认证」。共用账号时，两端共享 Broker 为该账号授予的主题权限。
 3. 下载客户端证书 ZIP。在 Broker 上按其中的 `mqtt-topics.txt` 给两端账号配置主题 ACL。固定主题用于建立会话。认证后使用会话主题，控制和业务主题每小时轮换。解压到内网设备，限制私钥和口令文件的读取权限，进入解压目录执行 `xtc --config app.yml run`。
@@ -90,8 +91,8 @@ services:
 ## 用 TCPMUX 共享 TCP 入口
 
 1. 在「资源 → 端口资源」启用 `62510`，将其分配给当前空间，并放行网关的 `62510/TCP`。
-2. 在「穿透映射 → 路由穿透 → 业务路由」新建路由，选择 TCPMUX 和端口 `62510`。填写 CONNECT 目标名称 `ssh.example.com`，选择能访问内网服务的客户端，填写目标地址 `192.168.1.10:22`，再启用路由。
-3. 让支持 HTTP CONNECT 的访问端经 `api.tunnel.example.com:62510` 请求 `ssh.example.com:22`。要在同一端口接入更多服务，可添加使用其他目标名称或不同路由用户名的 TCPMUX 路由。
+2. 在「域名与证书」登记并分配 `ssh.example.com`。在「穿透映射 → 路由穿透 → 业务路由」新建路由，选择 TCPMUX 和端口 `62510`。选中该 CONNECT 目标名称，选择能访问内网服务的客户端，填写目标地址 `192.168.1.10:22`，再启用路由。目标是 SSH 服务时，保持「向目标转发 CONNECT 握手」关闭，由网关完成 CONNECT 握手。
+3. 让支持 HTTP CONNECT 的访问端经 `api.tunnel.example.com:62510` 请求 `ssh.example.com:22`。要在同一端口接入更多服务，可按目标名称或 `Proxy-Authorization` 的 Basic 用户名分流。用户名匹配用于选路，需要鉴权时另外启用路由 Basic 认证。
 
 ## 将 WebSocket 消息转发到 TCP 或 UDP
 
@@ -103,7 +104,7 @@ services:
 
 由 Tunnel 终止 TLS 时，在「资源 → 域名与证书」手动上传 ML-DSA-65 证书链及私钥。证书和私钥须匹配，证书 SAN 须包含该域名。对端预置信任 CA，并支持 `X25519MLKEM768` 密钥交换。证书更新后重新上传，后续连接使用新证书。
 
-面向普通浏览器的公网 HTTPS 可由 Nginx 终止，站点证书在 Nginx 部署侧签发和续签，Nginx 使用 HTTP 转发到业务入口。 [业务监听说明](reference.md#web-反向代理)
+Tunnel 内置的 Let’s Encrypt DNS-01 签发已停用。面向普通浏览器的公网 HTTPS 可由 Nginx 终止，站点证书在 Nginx 部署侧签发和续签，Nginx 使用 HTTP 转发到业务入口。HTTPS 透传用 `https_proxy`，网关根据 SNI 选路，由内网服务持有证书并完成 TLS 握手。 [业务监听说明](reference.md#web-反向代理)
 
 ## 用 Web 反向代理发布内网应用
 
@@ -111,7 +112,7 @@ services:
 2. 在「资源 → 域名与证书」登记并分配 `app.example.com`，将 DNS 指向业务入口。由 Tunnel 终止 HTTPS 时，为该域名配置 ML-DSA-65 证书。
 3. 在「穿透映射 → 路由穿透 → Web 反向代理」新建路由。从端口池选择 `62500`，选择域名，路径填 `/`，再选择目标客户端，填写内网目的地址 `127.0.0.1`、端口 `3000`。开启 HTTPS 并启用路由后，访问 `https://app.example.com:62500/`。
 
-多条 Web 路由可共用同一个业务端口，按域名和路径分流。HTTP、HTTPS 和普通 WebSocket 共用 TCP 入口。启用 HTTP/3 需要先开启 HTTPS，还要让同号的 `62500/UDP` 可达并空闲。Tunnel 管理台使用 `9650`。 [入口配置参考](reference.md#服务端配置)
+多条 Web 路由可共用同一个业务端口，按域名和路径分流。HTTP、HTTPS 和普通 WebSocket 共用 TCP 入口。启用 HTTP/3 需要先开启 HTTPS，还要让同号的 `62500/UDP` 可达并空闲。由 Tunnel 终止 HTTPS 或 HTTP/3 时，使用支持 ML-DSA-65 和 `X25519MLKEM768` 的客户端，并预置信任根。Tunnel 管理 Web 使用 `9650/TCP` HTTP，设备领证使用 `9650/UDP` PQC HTTP/3。 [入口配置参考](reference.md#服务端配置)
 
 ## 仅向指定设备开放服务
 
@@ -121,11 +122,36 @@ services:
 
 私有 UDP 服务选 UDP 入口和「私有中继（SUDP）」。TCP 和 UDP 中继也可使用原生跨协议穿透的目标协议和请求格式。目标请求头规则可以传递 A 实际收到的来源 IP 和端口。XTCP 直连使用 TCP 入口和 TCP 目标。 [跨协议配置](#原生跨协议穿透)
 
+## 让私有 TCP 优先走 XTCP 直连
+
+按上一节创建 TCP 到 TCP 的访问者映射，访问方式选择「优先直连（XTCP）」。以 IPv4 部署为例，服务端 `host` 解析到网关 IPv4，放行 `9653/UDP` 探测。若另设 `p2p_probe`，放行所设的 UDP 端口。两端打洞后用 PQC 证书建立 QUIC 双向认证，直连失败时业务走网关中继。路由使用 HTTP(S) 网关地址或访问端使用上游代理时走中继。
+
+如需辅助候选，在两端客户端设置 `TUNNEL_P2P_STUN_SERVER`，填写最多四个用逗号分隔的可达 STUN `主机:端口`。访问端设置 `TUNNEL_XTCP_PREWARM=1` 可在授权生效后提前协商。NAT 改变源端口时，仅对网关已验证的 IPv4 地址尝试重新匹配，QUIC Retry 和对端证书指纹检查仍适用。由中继恢复到直连后，新连接优先使用直连，已断开的连接由应用重建。 [客户端配置](reference.md#客户端配置)
+
+## 通过静态文件插件发布本地目录
+
+在提供端数据目录的 `plugin-assets/files/site` 放入 `index.html`。打开客户端的「详情 → 插件与虚拟网络」，将以下条目加入 `plugins`。`local_path` 相对于 `plugin-assets/files`。等待配置生效后，将原生 TCP 映射或 Web 反向代理的提供端目标设为 `127.0.0.1:18090`。
+
+```json
+{
+  "plugins": [
+    {
+      "type": "static_file",
+      "listen": "127.0.0.1:18090",
+      "local_path": "site",
+      "directory_listing": false
+    }
+  ]
+}
+```
+
+插件监听非零回环端口。口令、TLS CA、证书和私钥通过相对于 `plugin-assets/secrets` 的文件名读取。TLS 终止插件使用 ML-DSA-65 证书，HTTPS 上游插件还要求指定 TLS 服务名和信任根。 [内置插件类型](features.md#托管扩展和虚拟网络)
+
 ## 连接两端虚拟网络
 
-在 Linux 或 macOS 上运行具备 TUN 与路由权限的客户端。按上述私有访问步骤创建 STCP 映射，使用路径 `/site-link` 和提供端目标 `127.0.0.1:17080`，并授权访问设备。
+在 Linux 或 macOS 上运行具备 TUN 与路由权限的客户端。按上述私有访问步骤创建 STCP 映射，使用路径 `/site-link` 和提供端目标 `127.0.0.1:17080`，并授权访问设备。映射表单可用 `127.0.0.1:17081` 作为访问端监听，虚拟网络插件凭映射路径建立承载。两端填写不同且未占用的同族私有地址，系统只为对端安装 `/32` 或 `/128` 主机路由。
 
-将相同的 64 字符十六进制密钥保存到两台设备各自数据目录下的 `plugin-assets/secrets/site.key`。在「客户端 → 列表」打开对应客户端的「详情 → 插件与虚拟网络」并分别保存以下配置。若设备已有托管扩展，将示例条目加入原有的 `virtual_networks`。这里的 `role` 指虚拟网络端点。等待设备确认后，从访问端执行 `ping 10.27.0.1`。
+使用 `openssl rand -hex 32` 生成同一份密钥，分别保存到两台设备数据目录下的 `plugin-assets/secrets/site.key`，限制为运行客户端的账号读取。在「客户端 → 列表」打开对应客户端的「详情 → 插件与虚拟网络」并分别保存以下配置。若设备已有托管扩展，将示例条目加入原有的 `virtual_networks`。这里的 `role` 指虚拟网络端点。等待设备确认后，从访问端执行 `ping 10.27.0.1`。
 
 提供端配置
 

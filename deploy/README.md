@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [GitHub Releases](https://github.com/xigexb2/Tunnel/releases)
 
-服务端内置 Web 管理台。服务端和客户端分别使用各自版本对应的部署文件。 [从源码部署](#从源码部署)
+本页适用于当前 `dev`。服务端内置 Web 管理台，使用同一提交构建的两端程序或镜像。正式版 `v0.0.1` 使用该标签的部署模板、设备报名方式和端口。 [从源码部署](#从源码部署) · [v0.0.1 部署说明](https://github.com/xigexb2/Tunnel/blob/v0.0.1/deploy/README.md)
 
 ## 数据和日志目录
 
@@ -10,7 +10,7 @@
 
 自定义目录时，命令行的 `--data-path`、`--log-path` 优先于环境变量 `TUNNEL_DATA_PATH`、`TUNNEL_LOG_PATH`，再到配置文件的 `data_path`、`log_path`。只设置数据目录时，日志写到该目录同级的 `logs/`。例如 `/srv/tunnel/state` 对应 `/srv/tunnel/logs`。程序会创建缺失的目录。容器使用自定义路径时，一并调整相应的可写挂载。证书和配置文件继续按各自的配置路径读取。 [配置参考](../docs/zh-cn/reference.md#数据和日志目录)
 
-升级时让 `data_path` 指向原服务端数据目录或原客户端身份目录。旧 YAML 中的服务端 `data` 和客户端 `identity` 改为 `data_path`，两端的 `log_dir` 改为 `log_path`。若此前通过命令行或环境变量指定这些路径，改用对应的新参数或变量，保留原目录、数据库、证书和密钥。
+同一信任策略内升级时，保留数据目录、数据库、证书和密钥。旧 YAML 中的服务端 `data` 和客户端 `identity` 改为 `data_path`，两端的 `log_dir` 改为 `log_path`。从传统证书切换到 PQC 时，按停机迁移步骤准备新信任材料和客户端身份。 [PQC 迁移](../docs/zh-cn/setup.md#迁移已有部署)
 
 ## Docker Compose 启动
 
@@ -105,7 +105,7 @@ docker run -d --restart always --name tunnel-server --network host \
   tunnel-local/server:dev
 ```
 
-在运行下方客户端命令的 shell 中导出 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_WEB_ENDPOINT`、`TUNNEL_CLIENT_KEY` 以及部署需要的可选中继环境变量。
+导出 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_WEB_ENDPOINT` 和 `TUNNEL_CLIENT_KEY`。使用根证书领证时，将公开根证书放在 `cert/root.pem`，设置 `TUNNEL_CLIENT_ROOT=/app/cert/root.pem`。使用预签发证书 ZIP 时，按包内三份 PEM 部署。
 
 ```sh
 docker run -d --restart always --name tunnel-client --network host \
@@ -113,7 +113,7 @@ docker run -d --restart always --name tunnel-client --network host \
   -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_WEB_ENDPOINT -e TUNNEL_CLIENT_KEY \
   -e TUNNEL_DATA_PATH -e TUNNEL_LOG_PATH \
   -e TUNNEL_CLIENT_CERTIFICATE -e TUNNEL_CLIENT_CERTIFICATE_KEY -e TUNNEL_CLIENT_TUNNEL_CA \
-  -e TUNNEL_CLIENT_WEB_CA \
+  -e TUNNEL_CLIENT_ROOT -e TUNNEL_CLIENT_WEB_CA \
   -e TUNNEL_CLIENT_RELAY_ENDPOINT -e TUNNEL_CLIENT_RELAY_ENDPOINTS \
   -v "$PWD/cert:/app/cert:ro" -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \
   tunnel-local/client:dev
@@ -121,7 +121,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 原生启动
 
-启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。首次启动还需设置 `admin_password`，也可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file`。打开 `http://服务器地址:9650/`，登录后添加客户端并下载证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
+启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。首次启动还需设置 `admin_password`，也可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file`。打开 `http://服务器地址:9650/`，登录后添加客户端并获取登记密钥。客户端可用可信的公开根证书直连领证，也可下载预签发证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
 
 ```sh
 ./server --config ./server.yml run --managed-pki-seed ./pki

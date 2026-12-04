@@ -28,20 +28,21 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 
 | 端口 | 协议 |
 | --- | --- |
-| `9650/TCP`、`9650/UDP` | Web 管理台和管理 API。设备领证使用网关直连的 HTTP/3（UDP）。 |
-| `9651` | 业务控制，负责认证、配置下发和状态回报 |
-| `9652` | 工作中继，转发业务流量 |
-| `9653` | 访问者协议，接入获授权的穿透映射 |
-| `9654/UDP` | KCP 工作中继，默认监听 `0.0.0.0:9654` |
+| `9650/TCP` | 明文 HTTP 管理台与管理 API。公网浏览器 HTTPS 由前置 Nginx 提供。 |
+| `9650/UDP` | 严格 PQC HTTP/3，提供原生客户端领证、通信口令与信任更新。 |
+| `9651/TCP` | 控制通道，负责认证、配置下发和状态回报。 |
+| `9652/TCP+UDP` | 工作中继，转发业务流量。 |
+| `9653/TCP+UDP` | 访问者通道，接入获授权的穿透映射。 |
+| `9654/UDP` | KCP 工作中继，默认监听 `0.0.0.0:9654`。 |
 
-`9651`–`9654` 的结构化消息使用 MessagePack v1 协议。升级时先更新服务端，再分批更新同一应用大版本的客户端。 [发布兼容约定](docs/zh-cn/reference.md#发布兼容约定)
+当前源码使用 ML-DSA-65 作为内部证书体系的签名算法。受控的 TLS 1.3 和 QUIC 连接要求 `X25519MLKEM768`。由传统 PKI 升级时，先按迁移指南核对服务端和客户端的证书与信任配置。 [配置与兼容约定](docs/zh-cn/reference.md) · [证书运维](https://tunnel-projects.xigexb.top/docs/operations.html#certificate-rotation)
 
 ## 快速开始
 
-以下步骤对应当前源码。使用公开发行包时，请按对应标签的文档和配置部署。 [公开发行列表](https://github.com/xigexb2/Tunnel/releases)
+以下步骤对应当前 `dev` 源码。公开发行 `v0.0.1` 使用标签内的部署指南和示例。 [v0.0.1 部署指南](https://github.com/xigexb2/Tunnel/blob/v0.0.1/deploy/README.md) · [公开发行列表](https://github.com/xigexb2/Tunnel/releases)
 
 1. 获取服务端和客户端。服务端内置 Web 管理台。启动前必须配置客户端实际连接的网关域名或 IP，并准备 CA 材料和初始管理员密码。 [部署指南](deploy/README.md) · [从源码编译](docs/zh-cn/build.md)
-2. 打开 `http://服务器地址:9650/` 登录管理台，在「客户端 → 列表」添加客户端。解压证书 ZIP，填写控制地址、领证地址和客户端密钥后启动客户端。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
+2. 从可信网络打开 `http://服务器地址:9650/`，或通过前置 Nginx 的 HTTPS 入口访问管理台。在「客户端 → 列表」添加客户端。原生接入可用根 CA、客户端密钥和 HTTP/3 领证地址，也可使用部署 ZIP。MQTT 接入使用对应的部署 ZIP。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
 3. 在「资源 → 穿透映射」创建映射，通过配置的入口访问内网服务。 [使用示例](https://tunnel-projects.xigexb.top/docs/examples.html)
 
 两端默认在可执行文件旁创建 `data/` 和 `logs/`。容器内的默认位置为 `/app/data` 和 `/app/logs`。 [目录设置](deploy/README.md#数据和日志目录)
@@ -60,6 +61,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 
 - 使用设备证书与通信口令认证，在管理台集中配置设备、映射和项目权限。
 - 支持 WSS 路径映射。默认工作中继在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS，在 `9654/UDP` 提供 KCP。
+- 通过受控 MQTT Broker 承载客户端控制和工作流。 [MQTT 接入](https://tunnel-projects.xigexb.top/docs/examples.html#native-mqtt)
 - 通过管理台查看设备状态、流量和日志，配置告警与 Prometheus 指标。服务端支持 SQLite、PostgreSQL 和 MySQL。 [功能说明](docs/zh-cn/features.md)
 
-[仓库内文档](docs/zh-cn/README.md) · [配置参考](docs/zh-cn/reference.md) · [贡献指南](CONTRIBUTING.md) · [Apache-2.0 许可证](LICENSE)
+[仓库内文档](docs/zh-cn/README.md) · [配置参考](docs/zh-cn/reference.md) · [管理 API](docs/zh-cn/management-api.md) · [贡献指南](CONTRIBUTING.md) · [Apache-2.0 许可证](LICENSE)
