@@ -1,11 +1,15 @@
 //! 校验已确认的源组范围，持久化并发布整组换绑。
 
-use super::{conflict, group_missing};
-use crate::{ApiError, auth, failure, write_guard};
+use super::{REPLACE, conflict, group_missing};
+use crate::{
+    ApiError, auth, failure,
+    role_permissions::{self, RolePermissions},
+    write_guard,
+};
 use axum::{
     Extension, Json,
     extract::{Path, State as AppState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -28,6 +32,7 @@ pub(super) struct ReplaceInput {
 pub(super) async fn replace(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(source_id): Path<Uuid>,
     Json(input): Json<ReplaceInput>,
@@ -43,6 +48,7 @@ pub(super) async fn replace(
     // 请求中断后仍要完成已经开始的持久化和运行态切换。
     tokio::spawn(async move {
         let _guard = guard;
+        role_permissions::authorize(&permissions, &state, &headers, REPLACE, &Method::POST).await?;
         let account = auth(&state, &headers, Permission::Configure).await?;
         let owner = &account.username;
         match state

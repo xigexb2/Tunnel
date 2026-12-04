@@ -1,11 +1,15 @@
 //! 绑定变更持有映射写锁，提交后撤销并更新运行中的访问策略。
 
-use super::group_missing;
-use crate::{Api, ApiError, auth, failure, write_guard};
+use super::{BINDING, group_missing};
+use crate::{
+    Api, ApiError, auth, failure,
+    role_permissions::{self, RolePermissions},
+    write_guard,
+};
 use axum::{
     Extension, Json,
     extract::{Path, State as AppState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::json;
@@ -34,6 +38,7 @@ fn present_group<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<St
 pub(super) async fn bind_mapping(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(path): Path<String>,
     Json(input): Json<BindInput>,
@@ -43,6 +48,7 @@ pub(super) async fn bind_mapping(
     let guard = state.mapping_gate.clone().write_owned().await;
     tokio::spawn(async move {
         let _guard = guard;
+        role_permissions::authorize(&permissions, &state, &headers, BINDING, &Method::PUT).await?;
         let account = auth(&state, &headers, Permission::Configure).await?;
         let owner = &account.username;
         if state
@@ -63,6 +69,7 @@ pub(super) async fn bind_mapping(
 pub(crate) async fn bind_public(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(input): Json<BindInput>,
@@ -71,6 +78,14 @@ pub(crate) async fn bind_public(
     let guard = state.mapping_gate.clone().write_owned().await;
     tokio::spawn(async move {
         let _guard = guard;
+        role_permissions::authorize(
+            &permissions,
+            &state,
+            &headers,
+            "/api/v1/public-routes/{id}/security-group",
+            &Method::PUT,
+        )
+        .await?;
         let account = auth(&state, &headers, Permission::Configure).await?;
         let owner = &account.username;
         let route = state

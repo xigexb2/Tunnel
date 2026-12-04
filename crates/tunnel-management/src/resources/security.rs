@@ -4,11 +4,15 @@ mod bindings;
 mod replacement;
 pub(crate) use bindings::bind_public;
 
-use crate::{Api, ApiError, auth, failure, write_guard};
+use crate::{
+    Api, ApiError, auth, failure,
+    role_permissions::{self, RolePermissions},
+    write_guard,
+};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State as AppState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
@@ -23,21 +27,21 @@ use tunnel_storage::{
     SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
 
+const GROUPS: &str = "/api/v1/security-groups";
+const GROUP: &str = "/api/v1/security-groups/{id}";
+const DISABLE: &str = "/api/v1/security-groups/{id}/disable";
+const REPLACE: &str = "/api/v1/security-groups/{id}/replace";
+const BINDING: &str = "/api/v1/security-bindings/{*path}";
+
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
-        .route("/api/v1/security-groups", get(list).post(create))
-        .route("/api/v1/security-groups/{id}", put(update).delete(delete))
+        .route(GROUPS, get(list).post(create))
+        .route(GROUP, put(update).delete(delete))
         .route("/api/v1/security-groups/{id}/preview", get(preview))
         .route("/api/v1/security-groups/{id}/impact", get(impact))
-        .route("/api/v1/security-groups/{id}/disable", post(disable))
-        .route(
-            "/api/v1/security-groups/{id}/replace",
-            post(replacement::replace),
-        )
-        .route(
-            "/api/v1/security-bindings/{*path}",
-            put(bindings::bind_mapping),
-        )
+        .route(DISABLE, post(disable))
+        .route(REPLACE, post(replacement::replace))
+        .route(BINDING, put(bindings::bind_mapping))
 }
 
 #[derive(Serialize)]
@@ -70,11 +74,13 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
 
 async fn create(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Json(input): Json<SecurityGroupInput>,
 ) -> Api {
     write_guard(&headers)?;
     let _guard = state.mapping_gate.write().await;
+    role_permissions::authorize(&permissions, &state, &headers, GROUPS, &Method::POST).await?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let row = state
         .db
@@ -117,6 +123,7 @@ struct GroupUpdate {
 async fn update(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(update): Json<GroupUpdate>,
@@ -136,6 +143,7 @@ async fn update(
     // 管理请求断开后继续完成已开始的持久化和运行态发布。
     tokio::spawn(async move {
         let _guard = guard;
+        role_permissions::authorize(&permissions, &state, &headers, GROUP, &Method::PUT).await?;
         let account = auth(&state, &headers, Permission::Configure).await?;
         let owner = &account.username;
         let result = state
@@ -173,11 +181,13 @@ async fn update(
 
 async fn delete(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     write_guard(&headers)?;
     let _guard = state.mapping_gate.write().await;
+    role_permissions::authorize(&permissions, &state, &headers, GROUP, &Method::DELETE).await?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     match state
         .db
@@ -203,6 +213,7 @@ struct DisableInput {
 async fn disable(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(input): Json<DisableInput>,
@@ -211,6 +222,7 @@ async fn disable(
     let guard = state.mapping_gate.clone().write_owned().await;
     tokio::spawn(async move {
         let _guard = guard;
+        role_permissions::authorize(&permissions, &state, &headers, DISABLE, &Method::POST).await?;
         let account = auth(&state, &headers, Permission::Configure).await?;
         let owner = &account.username;
         match state
