@@ -48,12 +48,15 @@ pub(super) fn normalize_headers(headers: &mut BTreeMap<String, String>) -> Resul
                     | "transfer-encoding"
                     | "upgrade"
                     | "content-length"
+                    | "expect"
                     | "host"
                     | "forwarded"
+                    | "x-real-ip"
                     | "authorization"
             ) && !name.starts_with("x-forwarded-")
+                && !name.starts_with("x-tunnel-hook-")
                 && !name.starts_with("sec-websocket-"),
-            "不允许改写连接控制、认证、握手或来源头"
+            "不允许改写连接控制、认证、握手、来源或钩子保留头"
         );
         ensure!(value.len() <= 1024 && name.len() <= 64, "改写头过长");
         http::HeaderValue::from_str(&value).context("改写头内容无效")?;

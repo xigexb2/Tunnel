@@ -204,7 +204,9 @@ pub(super) fn prepare_request(
     for name in untrusted {
         headers.remove(name);
     }
-    let request_rules = http_headers::resolve(&config.request_header_rules, headers, Some(source))?;
+    let mut request_rules =
+        http_headers::resolve(&config.request_header_rules, headers, Some(source))?;
+    strip_hook_headers(&mut request_rules);
     let response_rules =
         http_headers::resolve(&config.response_header_rules, headers, Some(source))?;
     headers.insert("x-forwarded-host", original_host.clone());
@@ -239,18 +241,12 @@ pub(super) fn prepare_response(
     headers: &mut HeaderMap,
     config: &PublicRouteConfig,
     websocket: bool,
-    rules: HeaderMap,
+    mut rules: HeaderMap,
 ) -> Result<()> {
     supported_transfer(headers)?;
     strip_connection_headers(headers)?;
-    let untrusted = headers
-        .keys()
-        .filter(|name| hook_header(name))
-        .cloned()
-        .collect::<Vec<_>>();
-    for name in untrusted {
-        headers.remove(name);
-    }
+    strip_hook_headers(headers);
+    strip_hook_headers(&mut rules);
     apply_overrides(headers, &config.response_headers)?;
     http_headers::apply(headers, rules);
     if websocket {
@@ -313,6 +309,17 @@ fn hook_header(name: &HeaderName) -> bool {
         .starts_with(crate::server_hooks::HEADER_PREFIX)
 }
 
+fn strip_hook_headers(headers: &mut HeaderMap) {
+    let names = headers
+        .keys()
+        .filter(|name| hook_header(name))
+        .cloned()
+        .collect::<Vec<_>>();
+    for name in names {
+        headers.remove(name);
+    }
+}
+
 fn websocket_header(name: &HeaderName) -> bool {
     name.as_str().starts_with("sec-websocket-")
 }
@@ -326,6 +333,10 @@ fn set_upgrade(headers: &mut HeaderMap) {
 fn apply_overrides(headers: &mut HeaderMap, overrides: &BTreeMap<String, String>) -> Result<()> {
     for (name, value) in overrides {
         let name = HeaderName::from_bytes(name.as_bytes())?;
+        if hook_header(&name) {
+            // 历史规则可以继续转发，保留字段由可信钩子独占。
+            continue;
+        }
         ensure!(
             !matches!(
                 name,
