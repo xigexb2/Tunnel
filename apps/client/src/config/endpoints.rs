@@ -94,10 +94,11 @@ fn endpoint_uri(endpoint: &str) -> Result<Uri> {
     Ok(uri)
 }
 
-/// 角色通常使用独立监听，外部 Web 代理可按固定路径分发两个内层 TLS 入口
+/// 同一底层传输的角色使用独立监听，外部 Web 代理可按固定路径分流。
 pub fn ensure_separate_endpoints(first: &str, second: &str) -> Result<()> {
     let first: Uri = first.parse()?;
     let second: Uri = second.parse()?;
+    let is_udp = |uri: &Uri| matches!(uri.scheme_str(), Some("quic" | "kcp"));
     let same_host = first
         .host()
         .zip(second.host())
@@ -113,6 +114,7 @@ pub fn ensure_separate_endpoints(first: &str, second: &str) -> Result<()> {
     ensure!(
         !same_host
             || first.port_u16().unwrap_or(443) != second.port_u16().unwrap_or(443)
+            || is_udp(&first) != is_udp(&second)
             || shared_web,
         "角色需要独立端口或按路径分流的双向 TLS Web 入口"
     );
