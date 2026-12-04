@@ -10,7 +10,7 @@ import { loadTargetPresets, saveTargetPresets, type TargetPresets } from './api'
 const props = defineProps<{ canManage: boolean }>()
 type PresetKind = 'addresses' | 'ports'
 type PresetRow = { label: string; value: string | number }
-type Draft = { kind: PresetKind; original?: PresetRow; label: string; host: string; port?: number }
+type Draft = { kind: PresetKind; original?: PresetRow; label: string; host: string; port: string }
 const sections = { addresses: '目的地址', ports: '服务端口' }
 const tab = ref<PresetKind>('addresses')
 const presets = shallowRef<TargetPresets>()
@@ -38,7 +38,7 @@ function edit(original?: PresetRow) {
   editor.value = {
     kind: tab.value, original, label: original?.label ?? '',
     host: typeof original?.value === 'string' ? original.value : '',
-    port: typeof original?.value === 'number' ? original.value : undefined,
+    port: typeof original?.value === 'number' ? String(original.value) : '',
   }
   formError.value = ''
   conflict.value = false
@@ -91,7 +91,9 @@ async function save() {
   try {
     const label = draft.label.trim()
     if (!label || Array.from(label).length > 60) throw new Error('名称须为 1 至 60 个字符')
-    const value = draft.kind === 'addresses' ? targetHost(draft.host).toLowerCase() : draft.port
+    const portText = draft.port.trim()
+    const port = /^\d+$/.test(portText) ? Number(portText) : undefined
+    const value = draft.kind === 'addresses' ? targetHost(draft.host).toLowerCase() : port
     if (typeof value !== 'string' && !validPort(value)) throw new Error('端口须为 1 至 65535 的整数')
     const replacement = changedRows(snapshot, draft.kind, draft.original, { label, value })
     const saved = await saveTargetPresets(replacement, signal)
@@ -177,7 +179,7 @@ onUnmounted(() => lifetime.abort())
           <a-input id="preset-address" v-model:value="editor.host" :maxlength="253" :disabled="busy" placeholder="127.0.0.1 或 app.internal" />
         </a-form-item>
         <a-form-item v-else label="服务端口" html-for="preset-port" required>
-          <a-input-number id="preset-port" v-model:value="editor.port" :min="1" :max="65535" :precision="0" :disabled="busy" />
+          <a-input id="preset-port" v-model:value="editor.port" inputmode="numeric" :disabled="busy" />
         </a-form-item>
       </a-form>
     </a-modal>
