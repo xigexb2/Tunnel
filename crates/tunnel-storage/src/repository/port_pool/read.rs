@@ -69,7 +69,8 @@ impl PortPoolFilter<'_> {
                 || entry.group_name.to_lowercase().contains(&keyword)
                 || label.contains(&keyword)
                 || (entry.tcp_allocated && "tcp".contains(&keyword))
-                || (entry.udp_allocated && "udp".contains(&keyword)))
+                || (entry.udp_allocated && "udp".contains(&keyword))
+                || (!entry.tcp_allocated && !entry.udp_allocated && "空闲".contains(&keyword)))
     }
 }
 const ACCESS: &str = "SELECT p.enabled AS port_enabled,g.enabled AS group_enabled,g.scope,g.assignee \

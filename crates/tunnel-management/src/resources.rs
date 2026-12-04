@@ -197,6 +197,7 @@ struct PortBatchDelete {
 async fn add_ports(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(monitor): Extension<port_probe::PortPoolProbe>,
     headers: HeaderMap,
     Extension(endpoints): Extension<PublicEndpoints>,
     Json(input): Json<PortBatchAdd>,
@@ -205,6 +206,8 @@ async fn add_ports(
     auth(&state, &headers, Permission::Accounts).await?;
     validate_port_resources(&native, &endpoints, &input.ports)?;
     let _guard = state.mapping_gate.write().await;
+    // 登记前清除旧记录的探测结果，防止同一端口号沿用上次登记的占用状态。
+    monitor.invalidate(&input.ports).await;
     state
         .db
         .add_port_pool(&input.group_id, &input.ports)

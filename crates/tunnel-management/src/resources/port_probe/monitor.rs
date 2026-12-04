@@ -136,4 +136,11 @@ impl PortPoolProbe {
                 .map(|entry| (entry.entry.port, Sample::record(entry, measured))),
         );
     }
+
+    pub(in crate::resources) async fn invalidate(&self, ports: &[u16]) {
+        let mut samples = self.0.write().await;
+        for port in ports {
+            samples.remove(port);
+        }
+    }
 }
