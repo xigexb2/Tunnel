@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { artifact, fixture } from './fixture.mjs'
-import { verifyAutomaticRelay, verifyRelay, verifyVisitors, verifyXtcp } from './business.mjs'
+import {
+  verifyAutomaticRelay, verifyLegacyVisitorRejection, verifyRelay, verifyVisitorPortOccupation,
+  verifyVisitors, verifyXtcp,
+} from './business.mjs'
 import { echo, echoDatagram, echoTargets } from './network.mjs'
 import { waitFor } from './admin.mjs'
 
@@ -77,17 +80,30 @@ async function verifyAfterRestart(run, relayPort) {
   }, '服务端切换后现有映射未恢复')
 }
 
+async function switchServer(run, nextServer) {
+  await run.stopServer()
+  await run.startServer(nextServer)
+  await run.waitClients()
+}
+
 try {
   targets = await echoTargets()
   for (const [name, title, server, client] of matrix) {
     console.log(title)
     await runCase(name, async run => {
-      await run.startServer(server)
+      const testingLegacyClient = name === 'old-client'
+      await run.startServer(testingLegacyClient ? previousServer : server)
       const kcp = server.help.includes('--kcp-relay') && client.help.includes('--relay-kcp-mtu')
       const provider = await run.startClient(client, 'provider', kcp)
       const visitor = await run.startClient(client, 'visitor', kcp)
+      await verifyVisitors(run.session, provider, visitor, run.gateway, targets,
+        testingLegacyClient ? () => switchServer(run, server) : undefined)
       await verifyRelay(run.session, provider, targets, kcp)
-      await verifyVisitors(run.session, provider, visitor, run.gateway, targets)
+      if (testingLegacyClient) {
+        await verifyLegacyVisitorRejection(run.session, provider, visitor, run.gateway, targets)
+      } else if (name === 'candidate') {
+        await verifyVisitorPortOccupation(run.session, provider, visitor, run.gateway, targets)
+      }
       await run.renewClient(provider)
       console.log('  PASS 客户端证书续期并恢复控制连接')
     })
@@ -98,10 +114,11 @@ try {
     ['xtcp-fallback', candidateServer, 'relay'],
   ]) {
     await runCase(name, async run => {
-      await run.startServer(server)
+      await run.startServer(previousServer)
       const provider = await run.startClient(previousClient, 'previous-client', false)
       const visitor = await run.startClient(candidateClient, 'candidate-client', false)
-      await verifyXtcp(run.session, provider, visitor, run.gateway, targets.tcp, path)
+      await verifyXtcp(run.session, provider, visitor, run.gateway, targets.tcp, path,
+        server !== previousServer ? () => switchServer(run, server) : undefined)
     }, { discardProbes: path === 'relay' })
   }
 

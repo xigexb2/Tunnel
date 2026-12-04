@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { createSocket } from 'node:dgram'
+import { once } from 'node:events'
+import { createServer } from 'node:net'
 import { mappingGrant, ok, waitFor } from './admin.mjs'
-import { allocatePorts, echo, echoDatagram, loopback } from './network.mjs'
+import { allocatePorts, echo, echoDatagram, listen, loopback, udpListen } from './network.mjs'
 
 function saveMapping(session, mapping) {
   return session.request('/mappings', 'POST', { enabled: true, label: mapping.path.slice(1), ...mapping })
@@ -68,17 +71,21 @@ export async function verifyAutomaticRelay(run, provider, targets) {
   console.log('  PASS 旧服务端 KCP 缺席时经认证的 9652/TCP 回包、显式 KCP 与撤权边界')
 }
 
+function grantVisitor(session, path, visitor, listen, scheme, gateway) {
+  return session.request(mappingGrant(path, visitor), 'PUT', {
+    enabled: true, listen, gateway_endpoint: scheme + '://' + loopback(gateway),
+  })
+}
+
 async function visitorMapping(session, provider, visitor, gateway, options) {
   const { kind, port, scheme, suffix, target } = options
   const path = '/' + kind + '-' + scheme + suffix
   ok(await saveMapping(session, { path, kind, provider, target }), '创建访问者映射 ' + path)
-  ok(await session.request(mappingGrant(path, visitor), 'PUT', {
-    enabled: true, listen: loopback(port), gateway_endpoint: scheme + '://' + loopback(gateway),
-  }), '下发访问者授权 ' + path)
+  ok(await grantVisitor(session, path, visitor, loopback(port), scheme, gateway), '下发访问者授权 ' + path)
   return path
 }
 
-export async function verifyVisitors(session, provider, visitor, gateway, targets) {
+export async function verifyVisitors(session, provider, visitor, gateway, targets, afterProvision) {
   const schemes = ['tls', 'wss', 'quic']
   const ports = await allocatePorts(schemes.length * 2)
   for (const [index, scheme] of schemes.entries()) {
@@ -90,27 +97,85 @@ export async function verifyVisitors(session, provider, visitor, gateway, target
     await visitorMapping(session, provider, visitor, gateway, {
       kind: 'sudp', port: udp, scheme, suffix: '', target: targets.udp,
     })
+  }
+  await afterProvision?.()
+  for (const [index, scheme] of schemes.entries()) {
+    const tcp = ports[index * 2]
+    const udp = ports[index * 2 + 1]
     await retryTraffic(() => echo(tcp), scheme + ' STCP 回包失败')
     await retryTraffic(() => echoDatagram(udp), scheme + ' SUDP 回包失败')
     console.log('  PASS 访问者 ' + scheme + ' STCP/SUDP 业务回包')
   }
 }
 
-export async function verifyXtcp(session, first, second, gateway, target, expected) {
+export async function verifyLegacyVisitorRejection(session, provider, visitor, gateway, targets) {
+  const [port] = await allocatePorts(1)
+  const path = '/legacy-visitor-port'
+  ok(await saveMapping(session, { path, kind: 'stcp', provider, target: targets.tcp }), '创建访问者映射')
+  const denied = await grantVisitor(session, path, visitor, loopback(port), 'tls', gateway)
+  assert.equal(denied.status, 409, '旧客户端应拒绝新增需确认的监听')
+  assert.match(denied.data?.error, /更新客户端/u)
+  console.log('  PASS 新服务端拒绝无法确认端口的旧客户端创建监听')
+}
+
+export async function verifyVisitorPortOccupation(session, provider, visitor, gateway, targets) {
+  const tcp = createServer()
+  const udp = createSocket('udp4')
+  const wildcardTcp = createServer()
+  const wildcardUdp = createSocket('udp4')
+  try {
+    wildcardTcp.listen(0, '0.0.0.0')
+    wildcardUdp.bind(0, '0.0.0.0')
+    await Promise.all([wildcardTcp, wildcardUdp].map(socket => once(socket, 'listening')))
+    const ports = await Promise.all([listen(tcp), udpListen(udp)])
+    for (const [index, kind] of ['stcp', 'sudp'].entries()) {
+      const path = '/occupied-visitor-' + kind
+      ok(await saveMapping(session, { path, kind, provider, target: index === 0 ? targets.tcp : targets.udp }),
+        '创建访问者映射 ' + kind)
+      const wildcardPort = [wildcardTcp, wildcardUdp][index].address().port
+      for (const occupiedAddress of ['0.0.0.0:' + ports[index], loopback(wildcardPort)]) {
+        const denied = await grantVisitor(session, path, visitor, occupiedAddress, 'tls', gateway)
+        assert.equal(denied.status, 409, '外部程序已绑定端口时应拒绝创建重叠监听')
+        assert.match(denied.data?.error, /已被占用/u)
+      }
+      const [available] = await allocatePorts(1)
+      ok(await grantVisitor(session, path, visitor, loopback(available), 'tls', gateway), '预留可用的访问者端口')
+      const received = index === 0 ? () => echo(available) : () => echoDatagram(available)
+      await retryTraffic(received, kind + ' 空闲监听接管后回包失败')
+    }
+  } finally {
+    tcp.close()
+    udp.close()
+    wildcardTcp.close()
+    wildcardUdp.close()
+  }
+  console.log('  PASS 访问者 TCP/UDP 拒绝外部占用端口并接管可用端口')
+}
+
+export async function verifyXtcp(session, first, second, gateway, target, expected, afterProvision) {
   const ports = await allocatePorts(2)
+  const deferred = []
   for (const [index, [provider, visitor]] of [[first, second], [second, first]].entries()) {
     const port = ports[index]
     const path = await visitorMapping(session, provider, visitor, gateway, {
       kind: 'xtcp', port, scheme: 'wss', suffix: '-' + index, target,
     })
-    await waitFor(async () => {
-      try {
-        await echo(port)
-      } catch {
-        return false
-      }
-      return (await session.p2p(path))?.last_path === expected
-    }, 'XTCP 未在预期路径回包 ' + expected + ' ' + path)
-    console.log('  PASS XTCP ' + (index + 1) + ' 方向 ' + expected + ' 业务回包')
+    const verify = () => verifyXtcpPath(session, path, port, expected, index + 1)
+    if (afterProvision) deferred.push(verify)
+    else await verify()
   }
+  await afterProvision?.()
+  for (const verify of deferred) await verify()
+}
+
+async function verifyXtcpPath(session, path, port, expected, direction) {
+  await waitFor(async () => {
+    try {
+      await echo(port)
+    } catch {
+      return false
+    }
+    return (await session.p2p(path))?.last_path === expected
+  }, 'XTCP 未在预期路径回包 ' + expected + ' ' + path)
+  console.log('  PASS XTCP ' + direction + ' 方向 ' + expected + ' 业务回包')
 }
