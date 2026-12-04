@@ -36,6 +36,7 @@ export const useConsole = defineStore('console', {
     accounts: [] as Account[],
     grants: new Set<string>(),
     permissionsReady: false,
+    snapshotRevision: 0,
     status: emptyStatus(),
     statusObservedAt: undefined as number | undefined,
     statusRequestMs: undefined as number | undefined,
@@ -76,8 +77,9 @@ export const useConsole = defineStore('console', {
       this.statusObservedAt = undefined
       this.statusRequestMs = undefined
     },
-    async refresh() {
+    async refresh(metadataOnly = false) {
       let scope = projectRequest().signal
+      const initialScope = scope
       try {
         const account = await api<AccountProfile>('/me')
         scope.throwIfAborted()
@@ -95,6 +97,15 @@ export const useConsole = defineStore('console', {
         const permission = await api<EffectivePermissions>('/permissions')
         scope.throwIfAborted()
         const grants = new Set(permission.grants)
+        const accountsRequest = grants.has('page.accounts') ? api<Account[]>('/accounts') : Promise.resolve([])
+        if (metadataOnly && this.phase === 'ready' && this.permissionsReady && initialScope === scope
+          && account.username === this.account?.username && account.role === this.account.role
+          && grants.size === this.grants.size && [...grants].every(grant => this.grants.has(grant))) {
+          const accounts = await accountsRequest
+          scope.throwIfAborted()
+          Object.assign(this, { account, accounts, projects })
+          return
+        }
         const startedAt = performance.now()
         const statusRequest = permitsPage(grants, statusPages)
           ? api<Status>('/status').then(status => ({
@@ -105,11 +116,12 @@ export const useConsole = defineStore('console', {
           statusRequest,
           permitsPage(grants, devicePages) ? api<Client[]>('/clients/options') : Promise.resolve([]),
           permitsPage(grants, mappingPages) ? api<Mapping[]>('/mappings') : Promise.resolve([]),
-          grants.has('page.accounts') ? api<Account[]>('/accounts') : Promise.resolve([]),
+          accountsRequest,
         ])
         scope.throwIfAborted()
         Object.assign(this, {
           account, accounts, ...observed, devices, mappings, projects, grants, permissionsReady: true, phase: 'ready',
+          snapshotRevision: this.snapshotRevision + 1,
         })
       } catch (error) {
         if (scope.aborted) return

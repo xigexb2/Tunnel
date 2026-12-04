@@ -137,15 +137,15 @@ export function useConsoleWorkspace() {
   }, { flush: 'sync' })
   const clientOptions = computed(() => state.devices.map(device => ({ value: device.id, label: device.label })))
   const label = (id: string) => state.devices.find(device => device.id === id)?.label ?? id
-  let pendingRefresh: Promise<void> | undefined
+  let pendingRefresh: { work: Promise<void>; metadataOnly: boolean } | undefined
 
-  async function refresh(afterMutation = false) {
+  async function refresh(afterMutation = false, metadataOnly = false) {
     if (pendingRefresh) {
-      if (!afterMutation) return pendingRefresh
-      await pendingRefresh.catch(() => undefined)
+      if (!afterMutation && (metadataOnly || !pendingRefresh.metadataOnly)) return pendingRefresh.work
+      await pendingRefresh.work.catch(() => undefined)
     }
-    pendingRefresh ??= state.refresh().finally(() => { pendingRefresh = undefined })
-    return pendingRefresh
+    pendingRefresh ??= { metadataOnly, work: state.refresh(metadataOnly).finally(() => { pendingRefresh = undefined }) }
+    return pendingRefresh.work
   }
 
   function report(reason: unknown) {
@@ -184,6 +184,8 @@ export function useConsoleWorkspace() {
       cleanup(() => stream.abort())
       followConsoleEvents(stream.signal, {
         refresh: () => refresh(),
+        refreshMetadata: () => refresh(false, true),
+        snapshotRevision: () => state.snapshotRevision,
         refreshReady: () => !busy.value && !pendingRefresh,
         current: () => {
           if (state.phase !== 'ready' || state.project !== project || !state.canReadSnapshot) return

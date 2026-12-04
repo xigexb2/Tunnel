@@ -4,7 +4,9 @@ type Updates = {
   snapshot: (value: ConsoleSnapshot) => void
   current: () => void
   refresh: () => Promise<void>
+  refreshMetadata: () => Promise<void>
   refreshReady: () => boolean
+  snapshotRevision: () => number
 }
 
 const eventLimit = 1024 * 1024
@@ -15,11 +17,13 @@ export function followConsoleEvents(signal: AbortSignal, updates: Updates) {
   let cursor: string | undefined
   let retry = 1_000
   let reconnect: ReturnType<typeof setTimeout> | undefined
+  let live = false
 
   async function follow() {
     if (signal.aborted) return
-    let pending: { id: string | undefined; snapshot: ConsoleSnapshot } | undefined
+    let pending: { id: string | undefined; snapshot: ConsoleSnapshot; revision: number } | undefined
     let accessChanged = false
+    let superseded = false
     try {
       await readEvents('/events', cursor, signal, (kind, id, data) => {
         if (kind === 'access_changed') throw new ApiError(Number(data), '实时访问权限已变更')
@@ -30,13 +34,19 @@ export function followConsoleEvents(signal: AbortSignal, updates: Updates) {
             throw new Error('管理快照格式无效')
           }
           // 页面刷新或保存期间只保留最新快照，收到下一条实时状态时再应用。
-          pending = { id, snapshot }
+          pending = { id, snapshot, revision: updates.snapshotRevision() }
           retry = 1_000
         } else if (kind !== 'current') {
           return
         }
+        live = true
         if (!updates.refreshReady()) return
         if (pending) {
+          // 普通查询已提交新数据时，重新连接以获取完整快照，避免暂存的数据覆盖它。
+          if (pending.revision !== updates.snapshotRevision()) {
+            superseded = true
+            throw new Error('普通查询已更新管理快照')
+          }
           updates.snapshot(pending.snapshot)
           cursor = pending.id
           pending = undefined
@@ -46,9 +56,15 @@ export function followConsoleEvents(signal: AbortSignal, updates: Updates) {
       })
     } catch (error) {
       if (signal.aborted) return
+      if (superseded) {
+        live = false
+        reconnect = setTimeout(() => void follow(), 0)
+        return
+      }
       accessChanged = error instanceof ApiError && [401, 403].includes(error.status)
       if (error instanceof ApiError && [404, 413].includes(error.status)) retry = 12_000
     }
+    live = false
     if (signal.aborted) return
     if (accessChanged || updates.refreshReady()) await updates.refresh().catch(() => undefined)
     if (signal.aborted) return
@@ -57,7 +73,10 @@ export function followConsoleEvents(signal: AbortSignal, updates: Updates) {
   }
 
   const metadata = setInterval(() => {
-    if (updates.refreshReady()) void updates.refresh().catch(() => undefined)
+    if (updates.refreshReady()) {
+      const refresh = live ? updates.refreshMetadata() : updates.refresh()
+      void refresh.catch(() => undefined)
+    }
   }, 30_000)
   signal.addEventListener('abort', () => {
     clearTimeout(reconnect)
