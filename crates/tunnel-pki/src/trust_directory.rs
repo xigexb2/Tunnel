@@ -1,8 +1,11 @@
 //! PKI 轮换通过独立目录准备完整签发材料，服务端按指定目录启动
 
-use super::{Issuer, certificates, fingerprint, now, parse_certificate, verify_server, write_new};
+use super::{
+    Issuer, certificates, fingerprint, now, parse_certificate, pqc, pqc_certificates,
+    verify_server, write_new,
+};
 use anyhow::{Context, Result, ensure};
-use rcgen::{CertificateParams, KeyPair};
+use rcgen::PublicKeyData;
 use rustls::pki_types::CertificateDer;
 use serde::Serialize;
 use std::{fs, path::Path};
@@ -10,7 +13,9 @@ use x509_parser::prelude::X509Certificate;
 use zeroize::Zeroizing;
 
 mod root_ca;
-pub use root_ca::{IssuedIntermediate, RootCaFiles, issue_intermediate, issue_successor};
+pub use root_ca::{
+    IssuedIntermediate, RootCaFiles, generate_root, issue_intermediate, issue_successor,
+};
 
 #[derive(Clone, Copy)]
 pub enum TrustStage {
@@ -43,7 +48,7 @@ pub(super) fn read(dir: &Path) -> Result<Material> {
 impl Material {
     pub(super) fn from_pem(root: &str, issuer_cert: String, issuer_key: String) -> Result<Self> {
         let issuer_key = Zeroizing::new(issuer_key);
-        let roots = certificates(root)?;
+        let roots = pqc_certificates(root)?;
         ensure!(
             (1..=2).contains(&roots.len()),
             "信任包必须有一个或两个根证书"
@@ -71,10 +76,7 @@ impl Material {
         for root_der in &self.roots {
             let root = parse(root_der)?;
             ca(&root, true)?;
-            ensure!(
-                root.issuer() == root.subject() && root.verify_signature(None).is_ok(),
-                "根证书自签名无效"
-            );
+            pqc::verify_signed(&root, &root).context("根证书自签名无效")?;
             if signed_by_root(&cert, &root) {
                 ensure!(signing.is_none(), "中间 CA 签发根无法唯一确定");
                 signing = Some(root_der);
@@ -97,17 +99,15 @@ impl Material {
             .not_after
             .timestamp()
             .min(root.validity().not_after.timestamp());
-        let key = KeyPair::from_pem(&self.issuer_key)?;
+        let key = pqc::CertificateKey::new(Some(&self.issuer_key))?;
         ensure!(
-            key.public_key_der() == cert.public_key().raw,
+            key.subject_public_key_info() == cert.public_key().raw,
             "中间 CA 私钥与证书不匹配"
         );
-        let certificate =
-            CertificateParams::from_ca_cert_pem(&self.issuer_cert)?.self_signed(&key)?;
+        let signing = rcgen::Issuer::from_ca_cert_der(&certs[0], key)?;
         let chain = pem_cert(&certs[0]);
         Ok(Issuer {
-            certificate,
-            key,
+            signing,
             chain,
             certificate_der: certs[0].clone(),
             not_before,
@@ -219,6 +219,19 @@ pub fn prepare_trust_stage(
 }
 
 fn write_stage(output: &Path, roots: &str, issuer_cert: &str, issuer_key: &str) -> Result<()> {
+    let certs = pqc_certificates(issuer_cert)?;
+    ensure!(certs.len() == 1, "签发材料必须仅含一个中间 CA 证书");
+    write_material(
+        output,
+        &[
+            ("root.pem", roots.as_bytes()),
+            ("issuer.pem", pem_cert(&certs[0]).as_bytes()),
+            ("issuer.key", issuer_key.as_bytes()),
+        ],
+    )
+}
+
+fn write_material(output: &Path, materials: &[(&str, &[u8])]) -> Result<()> {
     ensure!(!output.exists(), "输出签发目录必须尚不存在");
     let output_name = output
         .file_name()
@@ -227,10 +240,9 @@ fn write_stage(output: &Path, roots: &str, issuer_cert: &str, issuer_key: &str) 
     let staging = output.with_file_name(format!(".{output_name}.{}", super::random_secret()));
     fs::create_dir(&staging).context("创建暂存签发目录")?;
     let result = (|| {
-        write_new(&staging.join("root.pem"), roots.as_bytes())?;
-        let certs = certificates(issuer_cert)?;
-        write_new(&staging.join("issuer.pem"), pem_cert(&certs[0]).as_bytes())?;
-        write_new(&staging.join("issuer.key"), issuer_key.as_bytes())?;
+        for (name, contents) in materials {
+            write_new(&staging.join(name), contents)?;
+        }
         #[cfg(unix)]
         fs::File::open(&staging)?
             .sync_all()
@@ -246,7 +258,7 @@ fn write_stage(output: &Path, roots: &str, issuer_cert: &str, issuer_key: &str) 
         Ok(())
     })();
     if result.is_err() {
-        for name in ["root.pem", "issuer.pem", "issuer.key"] {
+        for (name, _) in materials {
             let _ = fs::remove_file(staging.join(name));
         }
         let _ = fs::remove_dir(&staging);
@@ -255,15 +267,7 @@ fn write_stage(output: &Path, roots: &str, issuer_cert: &str, issuer_key: &str) 
 }
 
 fn pem_cert(cert: &CertificateDer<'_>) -> String {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
-    let encoded = STANDARD.encode(cert.as_ref());
-    for chunk in encoded.as_bytes().chunks(64) {
-        pem.push_str(std::str::from_utf8(chunk).expect("Base64 文本始终为 ASCII"));
-        pem.push('\n');
-    }
-    pem.push_str("-----END CERTIFICATE-----\n");
-    pem
+    pqc::pem_block("CERTIFICATE", cert.as_ref())
 }
 
 fn parse<'a>(cert: &'a CertificateDer<'_>) -> Result<X509Certificate<'a>> {
@@ -272,7 +276,7 @@ fn parse<'a>(cert: &'a CertificateDer<'_>) -> Result<X509Certificate<'a>> {
 
 /// 从已认证的换证响应提取叶证书的 Tunnel CA，供本机验证证书与私钥。
 pub fn renewal_signer(chain: &str) -> Result<String> {
-    let chain = certificates(chain)?;
+    let chain = pqc_certificates(chain)?;
     let [_, signer] = chain.as_slice() else {
         anyhow::bail!("换证响应须包含设备证书和 Tunnel CA 证书");
     };
@@ -290,14 +294,13 @@ pub fn verify_p2p_anchor(root: &str, der: &[u8]) -> Result<()> {
     let anchor = parse_certificate(der).context("XTCP 签发证书无效")?;
     ca(&anchor, false)?;
     ensure!(anchor.validity().is_valid(), "XTCP 签发证书未生效或已过期");
-    for root in certificates(root)? {
+    for root in pqc_certificates(root)? {
         if root.as_ref() == der {
             return Ok(());
         }
         let root = parse(&root)?;
         if ca(&root, true).is_ok()
-            && root.subject() == root.issuer()
-            && root.verify_signature(None).is_ok()
+            && pqc::verify_signed(&root, &root).is_ok()
             && signed_by_root(&anchor, &root)
         {
             return Ok(());
@@ -307,12 +310,11 @@ pub fn verify_p2p_anchor(root: &str, der: &[u8]) -> Result<()> {
 }
 
 fn signed_by_root(cert: &X509Certificate<'_>, root: &X509Certificate<'_>) -> bool {
-    root.validity().is_valid()
-        && cert.issuer() == root.subject()
-        && cert.verify_signature(Some(root.public_key())).is_ok()
+    root.validity().is_valid() && pqc::verify_signed(cert, root).is_ok()
 }
 
 fn ca(cert: &X509Certificate<'_>, root: bool) -> Result<()> {
+    pqc::check_certificate(cert)?;
     let constraints = cert.basic_constraints()?.context("签发证书缺少基本约束")?;
     let usage = cert.key_usage()?.context("签发证书缺少密钥用途")?;
     let valid_depth = if root {

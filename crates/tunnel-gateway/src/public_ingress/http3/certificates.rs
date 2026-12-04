@@ -57,16 +57,19 @@ impl Binding {
     pub(super) fn new(snapshot: Snapshot) -> Result<Self> {
         let snapshot = Arc::new(snapshot);
         Ok(Self {
-            config: Arc::new(server_config(&tls(snapshot.clone()))?),
+            config: Arc::new(server_config(&tls(snapshot.clone())?)?),
             snapshot,
         })
     }
 }
 
-pub(super) fn tls(resolver: Arc<Snapshot>) -> ServerConfig {
-    ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+pub(super) fn tls(resolver: Arc<Snapshot>) -> Result<ServerConfig> {
+    let mut config = ServerConfig::builder_with_provider(tunnel_pki::pqc_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
-        .with_cert_resolver(resolver)
+        .with_cert_resolver(resolver);
+    config.send_tls13_tickets = 0;
+    Ok(config)
 }
 
 #[derive(Default)]

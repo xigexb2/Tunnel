@@ -18,6 +18,12 @@ impl Renewal {
         let Some(executable) = executable else {
             return Ok(Self(None));
         };
+        if !lego::Lego::SUPPORTS_PQC {
+            tracing::warn!(
+                "业务证书要求 ML-DSA-65，内置 Let's Encrypt 签发已停用，请导入 PQC 证书链"
+            );
+            return Ok(Self(None));
+        }
         let issuer = lego::Lego::new(executable, directory, staging)?;
         Ok(Self(Some(Arc::new(issuer))))
     }

@@ -232,7 +232,7 @@ async fn commit(
     mut control: Socket,
     tx: quinn::SendStream,
     rx: quinn::RecvStream,
-    (access_id, provider, report, verifier): (Uuid, bool, bool, Option<lease::Verifier>),
+    (access_id, provider, report, verifier): (Uuid, bool, bool, lease::Verifier),
 ) -> Result<Direct> {
     wire::send(&mut control, &Request::P2pReady).await?;
     let (expires, select_path, replay, report) = match wire::receive(&mut control).await? {

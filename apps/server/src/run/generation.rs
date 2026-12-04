@@ -251,8 +251,8 @@ pub(super) async fn run(
             .layer(axum::Extension(rotation.clone()))
             .layer(axum::Extension(public_endpoints.clone()))
             .layer(axum::Extension(token.status()))
-            .layer(axum::Extension(material_rotation.clone()))
-            .merge(super::enrollment::router(state.clone(), token.clone()));
+            .layer(axum::Extension(material_rotation.clone()));
+    let enrollment_router = super::enrollment::router(state.clone(), token.clone());
     let management_router = match &journal {
         Some(journal) => management_router.layer(axum::Extension(journal.clone())),
         None => management_router,
@@ -313,7 +313,7 @@ pub(super) async fn run(
             metrics_finished = true;
             result
         },
-        result = management.run(management_router) => result,
+        result = management.run(management_router, enrollment_router) => result,
         _ = admin::run_history(state.clone(), journal.clone()) => Ok(()),
         _ = port_probe.run(&state, &native, &public_endpoints) => Ok(()),
         _ = state.db.run_sqlite_checkpoint() => Ok(()),

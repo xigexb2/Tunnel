@@ -147,21 +147,18 @@ impl Database {
         self.refresh_rotation(&mut tx, device, now).await?;
         let identity = self.identity(&mut tx, device).await?;
         let key = key.map(|key| key.to_string());
-        if let Some(key) = &key {
-            let existing = native_transaction!(&mut tx, connection, {
-                sqlx::query_as::<_, DeviceRotation>(sqlx::AssertSqlSafe(self.sql(
-                "SELECT o.* FROM device_rotation_requests r JOIN device_rotation_operations o ON o.id=r.operation_id WHERE r.device=? AND r.request_key=?",
-            ))).bind(device).bind(key).fetch_optional(connection).await?
-            });
-            if let Some(existing) = existing {
-                if expected.is_some_and(|expected| existing.expected_generation != expected) {
-                    return Err(DeviceRotationError::Conflict(
-                        "相同幂等键绑定了其他证书代次",
-                    ));
-                }
-                tx.commit().await?;
-                return Ok(existing.with_actions(identity.as_ref(), now));
+        if let Some(key) = &key
+            && let Some(existing) = self.rotation_for_request(&mut tx, device, key).await?
+        {
+            if expected.is_some_and(|expected| existing.expected_generation != expected)
+                || existing.is_pqc_migration()
+            {
+                return Err(DeviceRotationError::Conflict(
+                    "相同幂等键绑定了其他证书代次或轮换方式",
+                ));
             }
+            tx.commit().await?;
+            return Ok(existing.with_actions(identity.as_ref(), now));
         }
         let identity =
             identity
@@ -186,10 +183,8 @@ impl Database {
             }
         };
         if let Some(key) = key {
-            native_transaction!(&mut tx, connection, {
-                sqlx::query(sqlx::AssertSqlSafe(self.sql("INSERT INTO device_rotation_requests (device,request_key,operation_id,expected_generation) VALUES (?,?,?,?)")))
-                .bind(device).bind(key).bind(&op.id).bind(identity.generation).execute(connection).await?;
-            });
+            self.remember_rotation_request(&mut tx, device, &key, &op)
+                .await?;
         }
         tx.commit().await?;
         Ok(op.with_actions(Some(&identity), now))
@@ -273,6 +268,37 @@ impl Database {
             .fetch_optional(connection)
             .await?
         }))
+    }
+
+    pub(super) async fn rotation_for_request(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+        key: &str,
+    ) -> Result<Option<DeviceRotation>> {
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(concat!(
+                "SELECT o.* FROM device_rotation_requests r JOIN device_rotation_operations o ON o.id=r.operation_id ",
+                "WHERE r.device=? AND r.request_key=?",
+            ))))
+            .bind(device).bind(key).fetch_optional(connection).await?
+        }))
+    }
+
+    pub(super) async fn remember_rotation_request(
+        &self,
+        tx: &mut NativeTransaction,
+        device: &str,
+        key: &str,
+        operation: &DeviceRotation,
+    ) -> Result<()> {
+        native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "INSERT INTO device_rotation_requests (device,request_key,operation_id,expected_generation) VALUES (?,?,?,?)",
+            )))
+            .bind(device).bind(key).bind(&operation.id).bind(operation.expected_generation).execute(connection).await?;
+        });
+        Ok(())
     }
 
     pub(super) async fn new_rotation(

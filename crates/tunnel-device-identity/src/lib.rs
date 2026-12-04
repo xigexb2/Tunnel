@@ -29,7 +29,7 @@ pub struct ActiveIdentity {
 #[derive(Clone, PartialEq, Eq)]
 pub enum IdentitySource {
     Deployment(DeploymentFiles),
-    LegacyRoot(String),
+    EnrollmentRoot(String),
 }
 
 #[derive(Clone)]
@@ -48,6 +48,8 @@ pub struct Config {
 struct Pending {
     key: String,
     csr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enrollment_key_fingerprint: Option<String>,
     #[serde(default)]
     operation_id: Option<Uuid>,
     #[serde(default)]
@@ -79,7 +81,7 @@ impl Config {
     fn connector(&self, stored: &StoredIdentity) -> Result<(wire::ClientConnector, Arc<str>)> {
         let (trust, identity_ca) = match (&stored.tunnel_ca, &stored.identity_ca, &self.source) {
             (Some(trust), Some(signer), _) => (trust.as_str(), signer.as_str()),
-            (None, None, IdentitySource::LegacyRoot(root)) => (root.as_str(), root.as_str()),
+            (None, None, IdentitySource::EnrollmentRoot(root)) => (root.as_str(), root.as_str()),
             _ => bail!("已保存客户端身份缺少 CA 证书"),
         };
         pki::verify_device(identity_ca, &stored.identity)?;
@@ -132,8 +134,18 @@ impl Config {
         };
         let mut socket = match socket {
             Some(socket) => socket,
-            // 连接协商有较大的异步状态，单独存放以限制轮换 future 的体积。
-            None => Box::pin(wire::connect(&self.endpoint, CONTROL, &old.tls)).await?,
+            None => {
+                let endpoint = self.endpoint.clone();
+                let tls = old.tls.clone();
+                // 将握手签名移出控制循环的调用栈，轮换取消时一并取消连接任务。
+                let mut connections = tokio::task::JoinSet::new();
+                connections.spawn(async move { wire::connect(&endpoint, CONTROL, &tls).await });
+                connections
+                    .join_next()
+                    .await
+                    .context("缺少设备轮换连接任务")?
+                    .context("设备轮换连接任务异常结束")??
+            }
         };
         wire::send(&mut socket, &request).await?;
         let response = wire::receive(&mut socket).await?;

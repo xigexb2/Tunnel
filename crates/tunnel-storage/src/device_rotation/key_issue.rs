@@ -7,10 +7,15 @@ use std::sync::Arc;
 use tokio::{sync::OwnedSemaphorePermit, task::JoinSet};
 use tunnel_protocol::device_key::{MAX_CSR_BYTES, valid_client_key};
 
+mod candidate;
+mod expiry;
+pub use expiry::InitialCandidateExpired;
+
 struct KeyIssueState {
     identity: Option<Identity>,
     candidate: Option<String>,
     operation: Option<DeviceRotation>,
+    actor: String,
 }
 
 impl KeyIssueState {
@@ -78,12 +83,32 @@ impl Database {
             return Ok(existing);
         }
         ensure!(
-            initial.generation() == state.generation() && initial.candidate == state.candidate,
+            initial.generation() == state.generation()
+                && initial.candidate == state.candidate
+                && initial.operation.as_ref().map(|op| &op.id)
+                    == state.operation.as_ref().map(|op| &op.id),
             "设备已有更新的证书申请"
         );
         let issued = Issued { chain, expires };
-        self.store_key_candidate(&mut tx, &device, &state, &fingerprint, &key_digest, &issued)
+        if let Some(identity) = &state.identity {
+            let operation = state
+                .operation
+                .as_ref()
+                .filter(|op| op.permits_pqc_migration(identity, pki::now()))
+                .context("当前代次的 PQC 迁移授权已失效")?;
+            self.store_pqc_migration_candidate(
+                &mut tx,
+                operation,
+                &device,
+                &fingerprint,
+                &key_digest,
+                &issued,
+            )
             .await?;
+        } else {
+            self.store_key_candidate(&mut tx, &device, &state, &fingerprint, &key_digest, &issued)
+                .await?;
+        }
         tx.commit().await?;
         Ok(issued)
     }
@@ -114,18 +139,6 @@ impl Database {
     ) -> Result<(KeyIssueState, Option<Issued>)> {
         self.lock_device(tx, device).await?;
         self.ensure_device_usable(tx, device).await?;
-        if !refresh_only {
-            let has_bundle = native_transaction!(tx, connection, {
-                sqlx::query(sqlx::AssertSqlSafe(
-                    self.sql("SELECT 1 FROM client_certificate_bundles WHERE client_id=?"),
-                ))
-                .bind(device)
-                .fetch_optional(connection)
-                .await?
-                .is_some()
-            });
-            ensure!(!has_bundle, "该客户端需要使用已下载的专属证书和私钥");
-        }
         let actual: String = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(
                 self.sql("SELECT digest FROM client_keys WHERE client_id=?"),
@@ -159,6 +172,16 @@ impl Database {
             .transpose()?
         });
         let issued = if let Some((fingerprint, issued)) = stored {
+            if !refresh_only && identity.is_none() && issued.expires <= now {
+                self.allow_first_native_issue(tx, device, operation.as_ref())
+                    .await?;
+                if self
+                    .expired_initial_candidate(tx, device, &fingerprint, now)
+                    .await?
+                {
+                    return Err(InitialCandidateExpired.into());
+                }
+            }
             let current = identity
                 .as_ref()
                 .is_some_and(|id| id.fingerprint == fingerprint);
@@ -172,128 +195,60 @@ impl Database {
         } else {
             None
         };
+        if !refresh_only && issued.is_none() {
+            if let Some(identity) = &identity {
+                ensure!(
+                    operation
+                        .as_ref()
+                        .is_some_and(|op| op.permits_pqc_migration(identity, now)),
+                    "已上线客户端须使用活动证书续签或取得当前代次的 PQC 迁移授权"
+                );
+                self.ensure_pqc_migration_uses_native(tx, device).await?;
+            } else {
+                self.allow_first_native_issue(tx, device, operation.as_ref())
+                    .await?;
+            }
+        }
         let state = KeyIssueState {
             identity,
             candidate: active
                 .filter(|op| op.source == DEVICE_KEY_SOURCE)
                 .and_then(|op| op.candidate_fingerprint.clone()),
             operation,
+            actor: device.to_owned(),
         };
         Ok((state, issued))
     }
 
-    /// 新客户端的首张证书随注册事务落库，上线时沿用现有的持钥确认流程。
-    pub(crate) async fn install_initial_device_certificate(
+    async fn allow_first_native_issue(
         &self,
         tx: &mut NativeTransaction,
         device: &str,
-        key_digest: &str,
-        issued: &pki::IssuedDevice,
+        operation: Option<&DeviceRotation>,
     ) -> Result<()> {
-        let state = KeyIssueState {
-            identity: None,
-            candidate: None,
-            operation: None,
-        };
-        self.store_key_candidate(
-            tx,
-            device,
-            &state,
-            &issued.fingerprint,
-            key_digest,
-            &Issued {
-                chain: issued.chain.clone(),
-                expires: issued.expires_at,
-            },
-        )
-        .await
-    }
-
-    pub(crate) async fn refresh_unused_device_certificate(
-        &self,
-        tx: &mut NativeTransaction,
-        device: &str,
-        key_digest: &str,
-        issued: &pki::IssuedDevice,
-    ) -> Result<()> {
-        ensure!(
-            self.identity(tx, device).await?.is_none(),
-            "已上线客户端不能通过下载更换证书"
-        );
-        self.refresh_rotation(tx, device, pki::now()).await?;
-        ensure!(
-            self.active_rotation(tx, device).await?.is_none(),
-            "客户端已有可用的证书申请"
-        );
-        self.install_initial_device_certificate(tx, device, key_digest, issued)
-            .await
-    }
-
-    async fn store_key_candidate(
-        &self,
-        tx: &mut NativeTransaction,
-        device: &str,
-        state: &KeyIssueState,
-        fingerprint: &str,
-        key_digest: &str,
-        issued: &Issued,
-    ) -> Result<()> {
-        let now = pki::now();
-        ensure!(issued.expires > now, "设备证书已经过期");
-        let generation = state.generation();
-        let target = generation.checked_add(1).context("证书代次已达上限")?;
-        native_transaction!(tx, connection, {
-            if let Some(operation) = &state.operation {
-                let (status, drain_until, error) = if operation.status == "draining" {
-                    ("succeeded", Some(now), operation.error.as_deref())
-                } else {
-                    (
-                        "cancelled",
-                        operation.drain_until,
-                        Some("设备 key 已发起迁移"),
-                    )
-                };
-                sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                    "UPDATE device_rotation_operations SET status=?,updated_at=?,drain_until=?,error=? WHERE id=?",
-                )))
-                .bind(status)
-                .bind(now)
-                .bind(drain_until)
-                .bind(error)
-                .bind(&operation.id)
-                .execute(&mut *connection)
+        let (bundle, mqtt): (Option<String>, Option<String>) =
+            native_transaction!(tx, connection, {
+                let row = sqlx::query(sqlx::AssertSqlSafe(self.sql(concat!(
+                    "SELECT b.fingerprint,m.client_id FROM client_keys k ",
+                    "LEFT JOIN client_certificate_bundles b ON b.client_id=k.client_id ",
+                    "LEFT JOIN client_mqtt_access m ON m.client_id=k.client_id WHERE k.client_id=?",
+                ))))
+                .bind(device)
+                .fetch_one(connection)
                 .await?;
-            }
-            sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "INSERT INTO certificates (fingerprint,device,public_key_digest,chain,expires) VALUES (?,?,?,?,?)",
-            )))
-            .bind(fingerprint)
-            .bind(device)
-            .bind(key_digest)
-            .bind(&issued.chain)
-            .bind(issued.expires)
-            .execute(&mut *connection)
-            .await?;
-            sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "INSERT INTO device_rotation_operations
-                 (id,device,status,source,actor,expected_generation,target_generation,old_fingerprint,candidate_fingerprint,
-                 candidate_expires,created_at,updated_at,deadline) VALUES (?,?,'verifying','device_key','',?,?,?,?,?,?,?,?)",
-            )))
-            .bind(Uuid::new_v4().to_string())
-            .bind(device)
-            .bind(generation)
-            .bind(target)
-            .bind(state.identity.as_ref().map_or("", |id| id.fingerprint.as_str()))
-            .bind(fingerprint)
-            .bind(issued.expires)
-            .bind(now)
-            .bind(now)
-            .bind(issued.expires)
-            .execute(connection)
-            .await?;
-        });
-        self.audit_rotation(tx, device, target, "device_key_issue", "certificate_issued")
-            .await
+                (row.try_get(0)?, row.try_get(1)?)
+            });
+        ensure!(mqtt.is_none(), "MQTT 客户端须使用已下载的专属证书和私钥");
+        // 首次本地申请可替换预置的部署证书，同一设备已有本地候选时仅允许同公钥重试。
+        ensure!(
+            operation.is_none_or(|op| {
+                op.source == DEVICE_KEY_SOURCE
+                    && bundle.is_some()
+                    && op.candidate_fingerprint == bundle
+            }),
+            "设备已有等待确认的证书申请"
+        );
+        Ok(())
     }
 }
 

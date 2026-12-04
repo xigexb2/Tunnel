@@ -310,7 +310,7 @@ fn keeps_v1_raw_frames_and_xtcp_probe_compatible() -> Result<()> {
 }
 
 #[test]
-fn keeps_v1_signed_xtcp_lease_compatible() -> Result<()> {
+fn preserves_signed_xtcp_lease_frame_with_pqc_signing_domain() -> Result<()> {
     let offer = lease::Offer {
         scope: lease::Scope {
             issuer: "issuer".into(),
@@ -342,7 +342,10 @@ fn keeps_v1_signed_xtcp_lease_compatible() -> Result<()> {
         expires_at: 1_800_000_030,
         signature: vec![0, 255],
     };
-    assert_eq!(offer.signing_bytes(&lease), fixture("xtcp_signing_bytes")?);
+    assert_eq!(
+        offer.scope.signing_bytes(offer.audience, &lease),
+        fixture("xtcp_signing_bytes")?
+    );
     check_message(
         "p2p_signed_lease",
         Protocol::Visitor,

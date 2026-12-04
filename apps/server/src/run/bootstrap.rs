@@ -14,8 +14,10 @@ use tunnel_transport::{TransportToken, TransportTokenGate};
 use zeroize::Zeroizing;
 
 mod directory;
+mod migration;
 mod password;
 use directory::{ManagedDirectory, Publisher};
+pub(crate) use migration::publish_migrated_pki;
 use password::InitialPassword;
 
 const EXTERNAL_INSTALLATION: &str = "external";

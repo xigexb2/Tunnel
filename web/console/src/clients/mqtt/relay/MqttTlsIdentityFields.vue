@@ -21,7 +21,7 @@ function changeMode(mode: TlsIdentityDraft['mode']) {
     <summary>{{ label }}的 Broker 客户端证书</summary>
     <div class="identity-fields">
       <a-form-item label="双向 TLS" :html-for="fieldId"
-        extra="仅在 Broker 要求客户端提供证书时配置。">
+        extra="Broker 要求双向认证时，填写 ML-DSA-65 客户端证书链和匹配的未加密 PKCS #8 私钥。">
         <a-select :id="fieldId" :value="draft.mode" :options="options" @update:value="changeMode" />
       </a-form-item>
       <template v-if="draft.mode === 'replace'">

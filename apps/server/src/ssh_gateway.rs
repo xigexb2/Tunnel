@@ -7,6 +7,7 @@ mod policy;
 mod reload;
 
 use std::{
+    borrow::Cow,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::Arc,
@@ -15,7 +16,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use russh::{MethodKind, MethodSet, keys::HashAlg, server};
+use russh::{MethodKind, MethodSet, Preferred, kex, keys::HashAlg, server};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
@@ -76,6 +77,14 @@ pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
     let config = Arc::new(server::Config {
         methods: MethodSet::from(&[MethodKind::PublicKey][..]),
         keys: vec![key],
+        preferred: Preferred {
+            kex: Cow::Borrowed(&[
+                kex::MLKEM768X25519_SHA256,
+                kex::EXTENSION_SUPPORT_AS_SERVER,
+                kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+            ]),
+            ..Preferred::default()
+        },
         max_auth_attempts: 6,
         keepalive_interval: Some(Duration::from_secs(15)),
         keepalive_max: 3,

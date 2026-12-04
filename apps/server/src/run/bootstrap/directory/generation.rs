@@ -1,11 +1,12 @@
 //! 发布的材料目录不可变，选择权由数据库代次指针提供
 
 use super::{
-    FINGERPRINT_FILES, ManagedDirectory, TRANSPORT_RING, TRANSPORT_RING_LIMIT,
-    create_private_directory, ensure_private_directory, exists, load_installation, publish_id,
-    read_materials, read_regular, sync_directory, valid_digest,
+    FINGERPRINT_FILES, ManagedDirectory, ManagedMaterials, Seed, TRANSPORT_RING,
+    TRANSPORT_RING_LIMIT, create_private_directory, ensure_private_directory, exists,
+    load_installation, publish_id, read_materials, read_regular, sync_directory, valid_digest,
 };
 use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -17,6 +18,11 @@ mod keyring;
 mod transport_token;
 
 const GENERATIONS: &str = "generations";
+
+enum Replacement<'a> {
+    Runtime(ManagedReplacement<'a>),
+    PkiMigration(&'a Seed),
+}
 
 pub(super) fn published_generation(volume: &Path, digest: &str) -> Result<Option<PathBuf>> {
     ensure!(valid_digest(digest.as_bytes()), "数据库登记的材料代次无效");
@@ -74,7 +80,12 @@ impl ManagedMaterialPublisher for Publisher {
         let directory = ManagedDirectory::open(self.volume.clone(), Some(&self.installation))?;
         directory.bind_database(&self.database_nonce, true)?;
         let current = directory.materials(Some(&self.digest), None)?;
-        directory.publish_generation(&current.path, operation, &self.digest, replacement)
+        directory.publish_generation(
+            &current.path,
+            operation,
+            &self.digest,
+            Replacement::Runtime(replacement),
+        )
     }
 }
 
@@ -83,12 +94,60 @@ impl ManagedDirectory {
         published_generation(&self.path, digest)
     }
 
+    pub(in crate::run::bootstrap) fn migrate_pki(
+        &self,
+        current: ManagedMaterials,
+        source: &Path,
+        host: &str,
+    ) -> Result<ManagedMaterials> {
+        let seed = Seed::load(source).context("读取离线签发的后量子 PKI 材料")?;
+        seed.verify_gateway(host)?;
+        let active = current.path.join("pki");
+        if seed.matches(&active)? {
+            return Ok(current);
+        }
+        let active_issuer = read_regular(&active.join("issuer.pem"), 32 * 1024)?;
+        let active_issuer = pki::certificates(std::str::from_utf8(&active_issuer)?)?;
+        let [active_issuer] = active_issuer.as_slice() else {
+            anyhow::bail!("当前托管中间 CA 材料无效");
+        };
+        ensure!(
+            pki::validate_pqc_certificate(active_issuer).is_err(),
+            "当前托管 PKI 已进入后量子体系，请通过 CA 轮换替换签发材料"
+        );
+
+        // 按基线与候选材料确定操作标识，重试会恢复同一张已落盘回执。
+        let (root, issuer) = seed.trust_fingerprint();
+        let hash = Sha256::digest(format!("managed-pki:{root}:{issuer}:{}", current.digest));
+        let hex = format!("{hash:x}");
+        let operation = format!(
+            "{}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..32],
+        );
+        let digest = self.publish_generation(
+            &current.path,
+            &operation,
+            &current.digest,
+            Replacement::PkiMigration(&seed),
+        )?;
+        let candidate = self.materials(Some(&digest), None)?;
+        ensure!(
+            seed.matches(&candidate.path.join("pki"))?,
+            "已发布的后量子 PKI 与本次候选不一致"
+        );
+        Ok(candidate)
+    }
+
     fn publish_generation(
         &self,
         current: &Path,
         operation: &str,
         base_digest: &str,
-        replacement: ManagedReplacement<'_>,
+        replacement: Replacement<'_>,
     ) -> Result<String> {
         if let Some(digest) = self.resume_generation(operation, base_digest)? {
             return Ok(digest);
@@ -108,30 +167,43 @@ impl ManagedDirectory {
         }
         create_private_directory(&pending)?;
         create_private_directory(&pending.join("pki"))?;
+        if let Replacement::PkiMigration(seed) = replacement {
+            seed.write(&pending.join("pki"))?;
+        }
         for (file, limit) in FINGERPRINT_FILES {
             let original = current.join(file);
-            if matches!(replacement, ManagedReplacement::TransportToken { .. })
-                && file == "transport.token"
+            if matches!(replacement, Replacement::PkiMigration(_)) && file.starts_with("pki/") {
+                continue;
+            }
+            if matches!(
+                replacement,
+                Replacement::Runtime(ManagedReplacement::TransportToken { .. })
+            ) && file == "transport.token"
             {
                 continue;
             }
-            if let ManagedReplacement::GeneratedKeyring { generation } = replacement
+            if let Replacement::Runtime(ManagedReplacement::GeneratedKeyring { generation }) =
+                replacement
                 && file == "notification-keys.json"
             {
                 keyring::generate(&original, &pending.join(file), generation)?;
                 continue;
             }
             let source = match replacement {
-                ManagedReplacement::Trust { path, .. } if file.starts_with("pki/") => {
+                Replacement::Runtime(ManagedReplacement::Trust { path, .. })
+                    if file.starts_with("pki/") =>
+                {
                     path.join(file.trim_start_matches("pki/"))
                 }
-                ManagedReplacement::Keyring { path, .. } if file == "notification-keys.json" => {
+                Replacement::Runtime(ManagedReplacement::Keyring { path, .. })
+                    if file == "notification-keys.json" =>
+                {
                     path.to_owned()
                 }
                 _ => original,
             };
             let data = read_regular(&source, limit)?;
-            if let ManagedReplacement::Keyring { digest, .. } = replacement
+            if let Replacement::Runtime(ManagedReplacement::Keyring { digest, .. }) = replacement
                 && file == "notification-keys.json"
             {
                 ensure!(
@@ -141,13 +213,13 @@ impl ManagedDirectory {
             }
             pki::write_new(&pending.join(file), &data)?;
         }
-        if let ManagedReplacement::TransportToken { retire } = replacement {
+        if let Replacement::Runtime(ManagedReplacement::TransportToken { retire }) = replacement {
             transport_token::stage(current, &pending, retire)?;
         } else if exists(&current.join(TRANSPORT_RING))? {
             let ring = read_regular(&current.join(TRANSPORT_RING), TRANSPORT_RING_LIMIT)?;
             pki::write_new(&pending.join(TRANSPORT_RING), &ring)?;
         }
-        if let ManagedReplacement::Trust { generation, .. } = replacement {
+        if let Replacement::Runtime(ManagedReplacement::Trust { generation, .. }) = replacement {
             let described = pki::describe_trust(&pending.join("pki"))?;
             ensure!(
                 described.generation() == generation,

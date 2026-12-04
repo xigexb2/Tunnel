@@ -1,4 +1,4 @@
-//! 管理端口通过 TCP 和 QUIC 运行同一套 Axum 路由。
+//! TCP 提供 Web 管理，QUIC 提供设备领证。
 
 use anyhow::{Context, Result};
 use axum::{Extension, Router, body::Body, extract::ConnectInfo};
@@ -44,10 +44,7 @@ impl ManagementListeners {
         Ok(self.tcp.local_addr()?)
     }
 
-    pub(in crate::run) async fn run(self, router: Router) -> Result<()> {
-        let direct = router
-            .clone()
-            .layer(Extension(AdminCookiePolicy::new(true)));
+    pub(in crate::run) async fn run(self, router: Router, enrollment: Router) -> Result<()> {
         #[cfg(unix)]
         let proxy = {
             let router = router.clone();
@@ -76,9 +73,9 @@ impl ManagementListeners {
                 request.headers_mut().remove("x-forwarded-proto");
                 request.extensions_mut().insert(ConnectInfo(peer));
                 request.extensions_mut().insert(DirectAdminHttp3);
-                let direct = direct.clone();
+                let enrollment = enrollment.clone();
                 async move {
-                    match direct.oneshot(request.map(Body::new)).await {
+                    match enrollment.oneshot(request.map(Body::new)).await {
                         Ok(response) => response,
                         Err(never) => match never {},
                     }

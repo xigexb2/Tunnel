@@ -306,17 +306,26 @@ fn response(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
 
 async fn tls_config(certificate: &Path, key: &Path) -> Result<TlsAcceptor> {
     let chain = read_pem(certificate).await.context("读取指标证书文件")?;
-    let chain = tunnel_pki::certificates(&chain).context("解析指标证书链")?;
+    let chain = tunnel_pki::pqc_certificates(&chain).context("指标 TLS 需要 ML-DSA-65 证书链")?;
     ensure!(chain.len() <= 8, "指标 TLS 证书链过长");
-    let key = read_pem(key).await.context("读取指标私钥文件")?;
-    let key = rustls_pemfile::private_key(&mut key.as_bytes())
-        .context("解析指标私钥")?
-        .context("指标私钥文件缺少私钥")?;
-    let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let key = zeroize::Zeroizing::new(read_pem(key).await.context("读取指标私钥文件")?);
+    let mut pem = key.as_bytes();
+    let Some(rustls_pemfile::Item::Pkcs8Key(key)) =
+        rustls_pemfile::read_one(&mut pem).context("解析指标私钥")?
+    else {
+        anyhow::bail!("指标 TLS 私钥须为 ML-DSA-65 PKCS#8 PEM");
+    };
+    ensure!(
+        rustls_pemfile::read_one(&mut pem)?.is_none(),
+        "指标 TLS 私钥文件只能包含一个私钥"
+    );
+    let mut config = ServerConfig::builder_with_provider(tunnel_pki::pqc_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
-        .with_single_cert(chain, key)
+        .with_single_cert(chain, key.into())
         .context("指标 TLS 证书与私钥不可用")?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.send_tls13_tickets = 0;
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 

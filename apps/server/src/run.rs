@@ -13,7 +13,7 @@ use tunnel_session as state;
 use zeroize::Zeroizing;
 
 mod bootstrap;
-pub(crate) use bootstrap::verify_recovery_material;
+pub(crate) use bootstrap::{publish_migrated_pki, verify_recovery_material};
 mod enrollment;
 mod gateway_ha;
 mod generation;
@@ -142,7 +142,7 @@ impl RunArgs {
     }
 }
 
-fn gateway_host(value: &str) -> Result<String, &'static str> {
+pub(crate) fn gateway_host(value: &str) -> Result<String, &'static str> {
     if ServerName::try_from(value).is_err()
         || value.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified())
     {

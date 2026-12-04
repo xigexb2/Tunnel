@@ -14,6 +14,8 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+mod migration;
+
 pub(crate) const CERTIFICATE_BUNDLE_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS client_certificate_bundles (
     client_id VARCHAR(36) PRIMARY KEY, fingerprint VARCHAR(64) NOT NULL, sealed_key TEXT NOT NULL,
@@ -144,17 +146,41 @@ impl Database {
         let device = device.to_string();
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, &device).await?;
-        let mut now = pki::now();
-        let mut record = self
-            .read_client_certificate(&mut tx, owner, &device, now)
+        let migration = self
+            .pending_mqtt_pqc_migration(&mut tx, owner, &device)
             .await?;
-        if record.is_none() {
-            if !self
-                .expired_unused_bundle(&mut tx, owner, &device, now)
+        let mut now = pki::now();
+        let mut record = if let Some(migration) = migration {
+            // 签发期间释放设备锁，重新加锁后只消费同一个迁移授权。
+            drop(tx);
+            let certificate = PreparedCertificate::issue(cipher, issuer, &device).await?;
+            tx = self.begin_native_write().await?;
+            self.lock_device(&mut tx, &device).await?;
+            now = pki::now();
+            match self
+                .pending_mqtt_pqc_migration(&mut tx, owner, &device)
                 .await?
             {
-                return Ok(None);
+                Some(current) if current.id == migration.id => Some(
+                    self.install_mqtt_pqc_migration_bundle(&mut tx, &device, &current, certificate)
+                        .await?,
+                ),
+                _ => {
+                    self.read_client_certificate(&mut tx, owner, &device, now)
+                        .await?
+                }
             }
+        } else {
+            self.read_client_certificate(&mut tx, owner, &device, now)
+                .await?
+        };
+        if record.is_none() {
+            let Some(previous) = self
+                .replaceable_unused_bundle(&mut tx, owner, &device, now)
+                .await?
+            else {
+                return Ok(None);
+            };
             // 签发期间释放数据库写入许可，重新加锁后复核是否仍需更换证书。
             drop(tx);
             let certificate = PreparedCertificate::issue(cipher, issuer, &device).await?;
@@ -166,11 +192,13 @@ impl Database {
                 .await?;
             if record.is_none()
                 && self
-                    .expired_unused_bundle(&mut tx, owner, &device, now)
+                    .replaceable_unused_bundle(&mut tx, owner, &device, now)
                     .await?
+                    .as_ref()
+                    == Some(&previous)
             {
                 record = Some(
-                    self.replace_expired_unused_bundle(&mut tx, &device, certificate)
+                    self.replace_unused_bundle(&mut tx, &device, &previous, certificate)
                         .await?,
                 );
             }
@@ -242,61 +270,84 @@ impl Database {
             })
             .transpose()?
         });
+        if let Some((_, _, chain)) = &record {
+            if pki::legacy_device_certificate(chain)? {
+                return Ok(None);
+            }
+            pki::pqc_certificates(chain)?;
+        }
         Ok(record)
     }
 
-    async fn expired_unused_bundle(
+    async fn replaceable_unused_bundle(
         &self,
         tx: &mut NativeTransaction,
         owner: &str,
         device: &str,
         now: i64,
-    ) -> Result<bool> {
-        let eligible = native_transaction!(tx, connection, {
+    ) -> Result<Option<String>> {
+        let bundle = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(concat!(
-                "SELECT 1 FROM client_certificate_bundles b ",
+                "SELECT b.fingerprint,c.chain,c.expires FROM client_certificate_bundles b ",
                 "JOIN client_owners o ON o.client_id=b.client_id ",
                 "JOIN certificates c ON c.fingerprint=b.fingerprint AND c.device=b.client_id ",
-                "WHERE b.client_id=? AND o.owner=? AND c.expires<=? ",
+                "WHERE b.client_id=? AND o.owner=? ",
                 "AND NOT EXISTS(SELECT 1 FROM device_identities i WHERE i.device=b.client_id) ",
                 "AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=b.client_id)",
             ))))
             .bind(device)
             .bind(owner)
-            .bind(now)
             .fetch_optional(connection)
             .await?
-            .is_some()
+            .map(|row| {
+                Ok::<_, sqlx::Error>((
+                    row.try_get_unchecked::<String, _>(0)?,
+                    row.try_get_unchecked::<String, _>(1)?,
+                    row.try_get::<i64, _>(2)?,
+                ))
+            })
+            .transpose()?
         });
-        if eligible {
-            self.ensure_device_usable(tx, device).await?;
+        let Some((fingerprint, chain, expires)) = bundle else {
+            return Ok(None);
+        };
+        if expires > now && !pki::legacy_device_certificate(&chain)? {
+            return Ok(None);
         }
-        Ok(eligible)
+        self.ensure_device_usable(tx, device).await?;
+        let replaceable = self
+            .unused_first_certificate_can_refresh(tx, device, &fingerprint, now)
+            .await?;
+        Ok(replaceable.then_some(fingerprint))
     }
 
-    /// 过期的首次部署证书重新下载时恢复，已上线的客户端继续由自身换证。
-    async fn replace_expired_unused_bundle(
+    /// 首次部署的过期或传统证书可以通过重新下载更换。
+    async fn replace_unused_bundle(
         &self,
         tx: &mut NativeTransaction,
         device: &str,
+        previous: &str,
         certificate: PreparedCertificate,
     ) -> Result<DownloadRecord> {
         self.refresh_unused_device_certificate(
             tx,
             device,
+            previous,
             &certificate.public_key_digest,
             &certificate.issued,
         )
         .await?;
         native_transaction!(tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "UPDATE client_certificate_bundles SET fingerprint=?,sealed_key=? WHERE client_id=?",
+            let changed = sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "UPDATE client_certificate_bundles SET fingerprint=?,sealed_key=? WHERE client_id=? AND fingerprint=?",
             )))
             .bind(&certificate.issued.fingerprint)
             .bind(&certificate.sealed_key)
             .bind(device)
+            .bind(previous)
             .execute(connection)
-            .await?;
+            .await?.rows_affected();
+            ensure!(changed == 1, "首次部署证书已变化");
         });
         Ok((
             certificate.issued.fingerprint,

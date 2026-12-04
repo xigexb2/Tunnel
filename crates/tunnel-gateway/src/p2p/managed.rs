@@ -49,6 +49,7 @@ async fn issue(
         bail!("XTCP 签发请求格式无效");
     };
     let bytes = authority.issue_p2p(&csr, &peer.device.id, &id.to_string(), provider, limit)?;
+    ensure!(bytes.len() <= TRUST_MAX, "XTCP 签发证书超出信令上限");
     Ok(Certificate {
         fingerprint: pki::fingerprint(&bytes),
         bytes,
@@ -62,8 +63,8 @@ pub(super) async fn pair<'a>(
     addresses: [(std::net::SocketAddr, CandidateReport); 2],
     (limit, reuse): (i64, bool),
     bandwidth: Option<BandwidthPolicy>,
-    lease_scope: Option<lease::PendingScope<'a, '_>>,
-) -> Result<Option<lease::Session<'a>>> {
+    lease_scope: lease::PendingScope<'a, '_>,
+) -> Result<lease::Session<'a>> {
     let trust = authority.p2p_trust_anchor();
     ensure!(trust.len() <= TRUST_MAX, "XTCP 签发证书超出信令上限");
     let (visitor_cert, provider_cert) = tokio::try_join!(
@@ -74,15 +75,13 @@ pub(super) async fn pair<'a>(
         (visitor_address, visitor_report),
         (provider_address, provider_report),
     ] = addresses;
-    let lease = lease_scope.map(|scope| {
-        scope.bind(
-            access_id,
-            [
-                visitor_cert.fingerprint.clone(),
-                provider_cert.fingerprint.clone(),
-            ],
-        )
-    });
+    let lease = lease_scope.bind(
+        access_id,
+        [
+            visitor_cert.fingerprint.clone(),
+            provider_cert.fingerprint.clone(),
+        ],
+    );
     let visitor_profile = ManagedPeer {
         access_id,
         address: provider_address,
@@ -92,9 +91,7 @@ pub(super) async fn pair<'a>(
         peer_fingerprint: provider_cert.fingerprint,
         policy: None,
         reuse,
-        signed_lease: lease
-            .as_ref()
-            .map(|session| Box::new(session.offer(Audience::Visitor))),
+        signed_lease: Some(Box::new(lease.offer(Audience::Visitor))),
     };
     let provider_profile = ManagedPeer {
         access_id,
@@ -105,9 +102,7 @@ pub(super) async fn pair<'a>(
         peer_fingerprint: visitor_cert.fingerprint,
         policy: bandwidth,
         reuse,
-        signed_lease: lease
-            .as_ref()
-            .map(|session| Box::new(session.offer(Audience::Provider))),
+        signed_lease: Some(Box::new(lease.offer(Audience::Provider))),
     };
     tokio::try_join!(
         ready(visitor, visitor_profile),

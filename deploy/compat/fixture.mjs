@@ -26,7 +26,8 @@ export async function artifact(file) {
   }
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(file)) hash.update(chunk)
-  return { file, version, help: text(['run', '--help']), sha256: hash.digest('hex') }
+  const pqc = text(['--help']).includes('init-pki-root')
+  return { file, version, pqc, help: text(['run', '--help']), sha256: hash.digest('hex') }
 }
 
 function launch(binary, path, log, env, cwd) {
@@ -77,10 +78,10 @@ function certificateFingerprint(chain) {
 }
 
 export async function fixture(work, {
-  candidateServer, candidateClient, previousClient, discardProbes = false, automaticRelay = false,
+  candidateServer, candidateClient, previousClient, discardProbes = false, automaticRelay = false, pqc = false,
 }) {
   const password = 'Smoke$9a-' + randomBytes(18).toString('base64url')
-  const authorities = createAuthorities(work)
+  const authorities = createAuthorities(work, pqc ? candidateServer.file : undefined)
   const [web, control, dynamicRelay, gateway, kcp] = await allocatePorts(5)
   const relay = automaticRelay ? 9652 : dynamicRelay
   let server
@@ -105,16 +106,17 @@ export async function fixture(work, {
 
   async function startServer(binary) {
     assert(!server, '上一个服务端已退出')
-    const useSocket = binary === candidateServer
+    const useSocket = binary === candidateServer && process.platform !== 'win32'
     const path = join(work, 'server.yml')
     const settings = {
       host, database: 'sqlite', admin: loopback(web), control: loopback(control),
       relay: loopback(relay), gateway: loopback(gateway), native_bind: host,
-      root_ca_pem_path: authorities.root, root_ca_key_path: authorities.rootKey,
-      log_level: 'info',
+      ...(authorities.pkiSeed ? { managed_pki_seed: authorities.pkiSeed }
+        : { root_ca_pem_path: authorities.root, root_ca_key_path: authorities.rootKey }),
+      log_level: process.env.TUNNEL_COMPAT_LOG_LEVEL ?? 'info',
       ...(binary.help.includes('--kcp-relay') && { kcp_relay: loopback(kcp) }),
       // 新服务端公布网关主机与探测端口。该主机上的 UDP 报文由夹具接收并丢弃。
-      ...(discardProbes && useSocket && { p2p_probe: '127.0.0.2:' + probe }),
+      ...(discardProbes && binary === candidateServer && { p2p_probe: '127.0.0.2:' + probe }),
       ...(binary.help.includes('--data-path')
         ? { data_path: data, log_path: join(work, 'server-logs') }
         : { data }),
@@ -123,7 +125,7 @@ export async function fixture(work, {
     adminTarget = useSocket ? { socketPath: adminSocket } : { host, port: web }
     server = launch(binary, path, join(work, 'server-' + ++startup + '.log'),
       { TUNNEL_INIT_ADMIN_PASSWORD: password }, work)
-    enrollmentClient = useSocket ? candidateClient : previousClient
+    enrollmentClient = binary === candidateServer ? candidateClient : previousClient
     await waitFor(async () => {
       server.healthy()
       return (await session.request('/openapi.json').catch(() => null))?.status === 200
@@ -159,14 +161,14 @@ export async function fixture(work, {
     }, '客户端未完成控制认证和配置同步')
   }
 
-  async function startClient(binary, label, testKcp) {
+  async function startClient(binary, label, testKcp, localKey = false) {
     const { id } = ok(await session.request('/clients', 'POST', { label }), '注册测试客户端')
     const { client_key } = ok(await session.request('/clients/' + id + '/key', 'POST', {}), '读取测试客户端密钥')
     const directory = join(work, label)
     const cert = join(directory, 'cert')
     const path = join(directory, 'client.yml')
     mkdirSync(directory, { mode: 0o700 })
-    const fingerprint = await deployIdentity(session, id, password, authorities.root, cert)
+    const fingerprint = localKey ? undefined : await deployIdentity(session, id, password, authorities.root, cert)
     const identity = join(directory, 'identity')
     const relayEndpoints = ['wss', 'ws', 'quic'].map(protocol => protocol + '://' + loopback(relay))
     if (testKcp) relayEndpoints.push('kcp://' + loopback(kcp))
@@ -176,8 +178,10 @@ export async function fixture(work, {
       writeConfig(path, {
         endpoint: 'tls://' + loopback(control),
         [program.help.includes('--web-endpoint') ? 'web_endpoint' : 'client_key_endpoint']: useHttp3 ? directWeb : legacyWeb,
-        certificate: join(cert, 'client.pem'), certificate_key: join(cert, 'client.key'),
-        tunnel_ca: join(cert, 'tunnel-ca.pem'), client_key,
+        ...(localKey ? { root: authorities.root } : {
+          certificate: join(cert, 'client.pem'), certificate_key: join(cert, 'client.key'), tunnel_ca: join(cert, 'tunnel-ca.pem'),
+        }),
+        client_key,
         ...(!useHttp3 && { web_ca: authorities.webRoot }),
         ...(!automaticRelay && { relay_endpoint: 'tls://' + loopback(relay), relay_endpoints: relayEndpoints }),
         log_level: 'info',
@@ -192,7 +196,14 @@ export async function fixture(work, {
     clients.push(client)
     await waitClients()
     const state = readIdentity(client)
-    assert(new X509Certificate(state.chain).fingerprint256 === fingerprint, '控制连接使用下发的测试客户端证书')
+    const leaf = new X509Certificate(state.chain)
+    if (localKey) {
+      assert.equal(leaf.publicKey.asymmetricKeyType, 'ml-dsa-65', '客户端通过 HTTP/3 领到 ML-DSA-65 证书')
+      assert.equal(new X509Certificate(readFileSync(authorities.root)).publicKey.asymmetricKeyType,
+        'ml-dsa-65', '客户端预置信任根采用 ML-DSA-65')
+    } else {
+      assert.equal(leaf.fingerprint256, fingerprint, '控制连接使用下发的测试客户端证书')
+    }
     assert(state.transport_token.length >= 32, '客户端取得通信口令')
     if (reuse) {
       // 先用同版本领证，再复用已提交身份复验混用时的业务协议。
@@ -205,7 +216,7 @@ export async function fixture(work, {
       assert.equal(new X509Certificate(retained.chain).fingerprint256, fingerprint, '切换后沿用已提交身份')
       assert(retained.transport_token === state.transport_token, '切换后沿用已提交的通信口令')
     }
-    enrollments.push({ label, transport: initializer === candidateClient ? 'http3' : 'legacy-https', reused: reuse })
+    enrollments.push({ label, transport: initializer === candidateClient ? 'http3' : 'legacy-https', reused: reuse, localKey })
     return id
   }
 
@@ -213,8 +224,9 @@ export async function fixture(work, {
     const path = '/_xigexb/device-key'
     const tcp = admin('http://' + loopback(web))
     const results = await Promise.all([session.raw(path, 'POST', {}), tcp.raw(path, 'POST', {})])
-    assert.equal(results[0].status, 403, '候选服务端拒绝 HTTPS 反代设备领证')
-    assert.equal(results[1].status, 403, '候选服务端拒绝直连 TCP 设备领证')
+    const denied = pqc ? [404, 405] : [403]
+    assert(denied.includes(results[0].status), '候选服务端拒绝 HTTPS 反代设备领证')
+    assert(denied.includes(results[1].status), '候选服务端拒绝直连 TCP 设备领证')
     console.log('  PASS 候选服务端拒绝 HTTPS 反代及明文 TCP 设备领证')
   }
 

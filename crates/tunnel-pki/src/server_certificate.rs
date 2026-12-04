@@ -1,6 +1,8 @@
 //! TLS 服务端身份的证书信息和信任验证
 
-use super::{Identity, certificates, fingerprint, now, parse_certificate, roots};
+use super::{
+    Identity, fingerprint, now, parse_certificate, pqc_certificates, pqc_provider, pqc_roots,
+};
 use anyhow::{Context, Result, ensure};
 use rustls::{
     client::{WebPkiServerVerifier, danger::ServerCertVerifier},
@@ -52,10 +54,10 @@ pub fn verify_server_at(
     identity: &Identity,
     at: i64,
 ) -> Result<ServerCertificate> {
-    let chain = certificates(&identity.chain)?;
+    let chain = pqc_certificates(&identity.chain)?;
     let (leaf, intermediates) = chain.split_first().context("缺少网关叶证书")?;
     let name = ServerName::try_from(host.to_owned()).context("网关主机名无效")?;
-    WebPkiServerVerifier::builder(Arc::new(roots(root)?))
+    WebPkiServerVerifier::builder_with_provider(Arc::new(pqc_roots(root)?), pqc_provider())
         .build()?
         .verify_server_cert(
             leaf,

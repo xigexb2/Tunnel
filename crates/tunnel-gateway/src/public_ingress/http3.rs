@@ -56,7 +56,7 @@ impl Default for Limits {
 
 impl Listener {
     pub(super) fn bind(address: SocketAddr) -> Result<Self> {
-        let (endpoint, socket) = bind_endpoint(address, &certificates::tls(Arc::default()))?;
+        let (endpoint, socket) = bind_endpoint(address, &certificates::tls(Arc::default())?)?;
         let local = endpoint.local_addr()?;
         tracing::info!(address = %local, "HTTP/3 业务入口已绑定");
         Ok(Self {

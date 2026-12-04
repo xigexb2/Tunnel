@@ -112,7 +112,7 @@ pub(super) async fn finish(control: &mut Socket, counts: (u64, u64)) -> Result<(
         submit(control, counts, true).await?;
         loop {
             match wire::control_value(control).await? {
-                Some(Response::P2pLease { .. } | Response::P2pSignedLease { .. }) => (),
+                Some(Response::P2pSignedLease { .. }) => (),
                 Some(Response::P2pTrafficRecorded) => return Ok(()),
                 _ => bail!("服务端未确认 XTCP 流量入库"),
             }

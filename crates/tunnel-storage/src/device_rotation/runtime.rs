@@ -201,7 +201,10 @@ impl Database {
         operation_id: Option<Uuid>,
         csr: String,
     ) -> Result<Issued> {
-        ensure!(csr.len() <= 4096, "证书申请过大");
+        ensure!(
+            csr.len() <= tunnel_protocol::device_key::MAX_CSR_BYTES,
+            "证书申请过大"
+        );
         let (hash, request) = tokio::task::spawn_blocking(move || {
             let request = pki::DeviceCsr::parse(&csr)?;
             Ok::<_, anyhow::Error>((request.public_key_digest(), request))

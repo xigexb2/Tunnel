@@ -2,20 +2,17 @@
 
 use super::signal::ControlIdentity;
 use anyhow::{Context, Result, anyhow, ensure};
-use ring::{
-    rand::SystemRandom,
-    signature::{Ed25519KeyPair, KeyPair},
-};
+use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use tunnel_protocol::{
     Response,
     p2p::{
         LEASE_SECONDS,
-        lease::{Audience, Endpoint, Lease, Offer, Scope},
+        lease::{Audience, Endpoint, Lease, Offer, SIGNATURE_BYTES, Scope},
     },
 };
 use uuid::Uuid;
 
-pub(super) struct Authority(Ed25519KeyPair);
+pub(super) struct Authority(PqdsaKeyPair);
 
 pub(super) struct PendingScope<'a, 'scope> {
     pub(super) signer: &'a Authority,
@@ -38,11 +35,9 @@ impl<'a> PendingScope<'a, '_> {
 
 impl Authority {
     pub(super) fn new() -> Result<Self> {
-        let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
-            .map_err(|_| anyhow!("无法生成 XTCP 租约签名密钥"))?;
         Ok(Self(
-            Ed25519KeyPair::from_pkcs8(key.as_ref())
-                .map_err(|_| anyhow!("无法加载 XTCP 租约签名密钥"))?,
+            PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
+                .map_err(|_| anyhow!("无法生成 XTCP 租约签名密钥"))?,
         ))
     }
 
@@ -104,22 +99,23 @@ impl Session<'_> {
             (1..=LEASE_SECONDS).contains(&expires_at.saturating_sub(issued_at)),
             "XTCP 续租截止超出允许范围"
         );
-        self.sequence = self.sequence.checked_add(1).context("XTCP 租约序号耗尽")?;
-        Ok([Audience::Visitor, Audience::Provider].map(|role| {
+        let sequence = self.sequence.checked_add(1).context("XTCP 租约序号耗尽")?;
+        let sign = |role| -> Result<Response> {
             let mut lease = Lease {
-                sequence: self.sequence,
+                sequence,
                 issued_at,
                 expires_at,
-                signature: Vec::new(),
+                signature: vec![0; SIGNATURE_BYTES],
             };
-            let binding = self.offer(role);
-            lease.signature = self
-                .authority
+            let content = self.scope.signing_bytes(role, &lease);
+            self.authority
                 .0
-                .sign(&binding.signing_bytes(&lease))
-                .as_ref()
-                .to_vec();
-            Response::P2pSignedLease { lease }
-        }))
+                .sign(&content, &mut lease.signature)
+                .map_err(|_| anyhow!("XTCP 租约签名失败"))?;
+            Ok(Response::P2pSignedLease { lease })
+        };
+        let signed = [sign(Audience::Visitor)?, sign(Audience::Provider)?];
+        self.sequence = sequence;
+        Ok(signed)
     }
 }

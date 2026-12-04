@@ -1,8 +1,11 @@
 //! 数据库结构预检、SQLite 停机快照与后台 WAL 维护。
 
 pub(crate) mod checkpoint;
+mod managed_pki;
 pub mod recovery;
+pub use crate::managed_bootstrap::BootstrapBinding;
 pub use checkpoint::CheckpointSnapshot;
+pub use managed_pki::{ManagedPkiMigration, replace_managed_pki};
 
 use super::{connection::MigrationConnection, fence, ledger, transfer};
 use crate::{Backend, transfer::Endpoint};

@@ -1,0 +1,74 @@
+//! Tunnel 的 TLS 1.3 和 QUIC 入口共用严格密码后端。
+
+use crate::{Identity, key, pqc_certificates, pqc_roots};
+use anyhow::Result;
+use rustls::{
+    ClientConfig, Error, ServerConfig, SignatureScheme,
+    crypto::{CryptoProvider, KeyProvider, WebPkiSupportedAlgorithms, aws_lc_rs},
+    pki_types::PrivateKeyDer,
+    server::WebPkiClientVerifier,
+    sign::SigningKey,
+};
+use std::sync::{Arc, LazyLock};
+
+static PQC_PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
+    let mapping = provider.signature_verification_algorithms.mapping;
+    let index = mapping
+        .iter()
+        .position(|(scheme, _)| *scheme == SignatureScheme::ML_DSA_65)
+        .expect("AWS-LC 后端必须提供 ML-DSA-65");
+    provider.signature_verification_algorithms = WebPkiSupportedAlgorithms {
+        all: mapping[index].1,
+        mapping: &mapping[index..=index],
+    };
+    provider.key_provider = &PqcKeyProvider;
+    Arc::new(provider)
+});
+
+#[derive(Debug)]
+struct PqcKeyProvider;
+
+impl KeyProvider for PqcKeyProvider {
+    fn load_private_key(
+        &self,
+        key_der: PrivateKeyDer<'static>,
+    ) -> std::result::Result<Arc<dyn SigningKey>, Error> {
+        let key = aws_lc_rs::sign::any_supported_type(&key_der)?;
+        if key.choose_scheme(&[SignatureScheme::ML_DSA_65]).is_none() {
+            return Err(Error::General("TLS 身份私钥须为 ML-DSA-65".into()));
+        }
+        Ok(key)
+    }
+}
+
+/// 仅支持 X25519MLKEM768 密钥交换和 ML-DSA-65 身份认证。
+pub fn pqc_provider() -> Arc<CryptoProvider> {
+    PQC_PROVIDER.clone()
+}
+
+pub fn server_tls(root: &str, identity: &Identity) -> Result<ServerConfig> {
+    let provider = pqc_provider();
+    let verifier =
+        WebPkiClientVerifier::builder_with_provider(Arc::new(pqc_roots(root)?), provider.clone())
+            .build()?;
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(pqc_certificates(&identity.chain)?, key(&identity.key)?)?;
+    config.send_tls13_tickets = 0;
+    Ok(config)
+}
+
+pub fn client_tls(root: &str, identity: Option<&Identity>) -> Result<ClientConfig> {
+    let builder = ClientConfig::builder_with_provider(pqc_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_root_certificates(pqc_roots(root)?);
+    let mut config = match identity {
+        Some(id) => builder.with_client_auth_cert(pqc_certificates(&id.chain)?, key(&id.key)?)?,
+        None => builder.with_no_client_auth(),
+    };
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok(config)
+}

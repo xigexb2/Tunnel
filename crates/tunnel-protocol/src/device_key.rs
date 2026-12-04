@@ -51,7 +51,8 @@ pub fn valid_legacy_client_key(value: &str) -> bool {
 }
 
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
-pub const MAX_CSR_BYTES: usize = 4 * 1024;
+// ML-DSA-65 的公钥和签名编码为 PEM 后需要超过 4 KiB。
+pub const MAX_CSR_BYTES: usize = 12 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -76,5 +77,7 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tunnel_ca: Option<String>,
     },
+    /// 原生客户端已证明持有过期首证的私钥，可重新生成候选。
+    InitialCandidateExpired,
     Rejected,
 }

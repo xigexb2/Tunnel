@@ -41,6 +41,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// 在离线目录生成 ML-DSA-65 根证书和私钥
+    InitPkiRoot {
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// 使用部署方已有的离线根 CA 签发在线中间 CA
     InitPki {
         #[arg(long)]
@@ -68,6 +73,8 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
     },
+    /// 停机导入离线签发的 PQC 材料并更新托管 PKI 代次
+    MigrateManagedPki(database_maintenance::ManagedPkiArgs),
     /// 分批重加密通知渠道并预检旧包装密钥是否可撤下
     RewrapNotificationKeys {
         #[command(flatten)]
@@ -157,6 +164,11 @@ fn export_openapi() -> Result<()> {
 async fn execute(command: Command) -> Result<()> {
     match command {
         Command::ExportOpenapi => export_openapi(),
+        Command::InitPkiRoot { output } => {
+            let fingerprint = pki::generate_root(&output)?;
+            println!("离线根 CA 指纹 [{fingerprint}]");
+            Ok(())
+        }
         Command::InitPki { pki, offline_root } => {
             pki::issue_successor(&offline_root, &pki)?;
             Ok(())
@@ -194,6 +206,7 @@ async fn execute(command: Command) -> Result<()> {
             );
             Ok(())
         }
+        Command::MigrateManagedPki(args) => database_maintenance::migrate_managed_pki(args).await,
         Command::RewrapNotificationKeys {
             database,
             keyring,

@@ -10,11 +10,9 @@ use rumqttc::{
     AsyncClient, Broker, Event, EventLoop, MqttOptions, Packet, PubAckReason, Publish, QoS,
     SubscribeReasonCode, Transport, UnsubAckReason,
 };
-use rustls::{
-    ClientConfig, RootCertStore,
-    pki_types::{CertificateDer, ServerName, pem::PemObject},
-};
+use rustls::{ClientConfig, pki_types::ServerName};
 use tokio::{fs, io::AsyncReadExt, sync::mpsc, time::timeout};
+use tunnel_pki::{pqc_provider, pqc_roots};
 use zeroize::Zeroizing;
 
 #[path = "broker/client_tls.rs"]
@@ -131,13 +129,13 @@ impl BrokerConfig {
         let ca_bytes = self
             .ca_inline
             .as_deref()
-            .or_else(|| ca_file.as_ref().map(|bytes| bytes.as_slice()));
-        let roots = load_roots(ca_bytes).await?;
-        let builder =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()?
-                .with_root_certificates(roots);
-        let tls = match (
+            .or_else(|| ca_file.as_ref().map(|bytes| bytes.as_slice()))
+            .context("MQTT Broker 须配置一份 ML-DSA-65 CA 材料")?;
+        let ca = std::str::from_utf8(ca_bytes).context("MQTT Broker CA 须为 UTF-8 PEM")?;
+        let builder = ClientConfig::builder_with_provider(pqc_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_root_certificates(pqc_roots(ca).context("校验 MQTT Broker CA")?);
+        let mut tls = match (
             &self.client_cert_pem,
             &self.client_key_pem,
             &self.client_tls_inline,
@@ -159,6 +157,7 @@ impl BrokerConfig {
             }
             _ => builder.with_no_client_auth(),
         };
+        tls.resumption = rustls::client::Resumption::disabled();
         let mut options = MqttOptions::new(&self.client_id, Broker::tcp(&self.host, self.port));
         let mut network = options.network_options();
         network.set_tcp_nodelay(true);
@@ -229,20 +228,6 @@ async fn read_material(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>> {
         "MQTT 材料为空或超过大小上限"
     );
     Ok(bytes)
-}
-
-async fn load_roots(ca: Option<&[u8]>) -> Result<RootCertStore> {
-    let mut roots = RootCertStore::empty();
-    if let Some(ca) = ca {
-        for cert in CertificateDer::pem_slice_iter(ca) {
-            roots.add(cert?)?;
-        }
-    } else {
-        let native = tokio::task::spawn_blocking(rustls_native_certs::load_native_certs).await?;
-        roots.add_parsable_certificates(native.certs);
-    }
-    ensure!(!roots.is_empty(), "没有可用于验证 MQTT Broker 的 CA");
-    Ok(roots)
 }
 
 pub(crate) struct Routing {

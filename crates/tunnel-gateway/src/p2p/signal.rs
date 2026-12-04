@@ -42,23 +42,13 @@ pub(super) async fn send(socket: &mut Socket, response: &Response) -> Result<()>
     timeout(SIGNAL_TIMEOUT, wire::send(socket, response)).await?
 }
 
-pub(super) async fn announce(
-    visitor: &mut Socket,
-    provider: &mut Socket,
-    message: Response,
-) -> Result<()> {
-    // 先通知提供端。访问端收到确认后才从本地程序读取数据。
-    send(provider, &message).await?;
-    send(visitor, &message).await
-}
-
 pub(super) async fn commit(
     visitor: &mut Socket,
     provider: &mut Socket,
     expires_at: i64,
     select_path: bool,
     (replay_traffic, provider_audit, provider_replay): (bool, bool, bool),
-    initial_lease: Option<[Response; 2]>,
+    [visitor_lease, provider_lease]: [Response; 2],
 ) -> Result<()> {
     let provider_commit = if provider_replay {
         Response::P2pProviderAuditWithReport { expires_at }
@@ -68,14 +58,10 @@ pub(super) async fn commit(
         Response::P2pCommitted { expires_at }
     };
     send(provider, &provider_commit).await?;
-    if let Some([_, response]) = &initial_lease {
-        send(provider, response).await?;
-    }
+    send(provider, &provider_lease).await?;
     if !select_path {
         send(visitor, &Response::P2pCommitted { expires_at }).await?;
-        if let Some([response, _]) = &initial_lease {
-            send(visitor, response).await?;
-        }
+        send(visitor, &visitor_lease).await?;
         return Ok(());
     }
     let selected = if replay_traffic {
@@ -84,9 +70,7 @@ pub(super) async fn commit(
         Response::P2pSelectDirect { expires_at }
     };
     send(visitor, &selected).await?;
-    if let Some([response, _]) = &initial_lease {
-        send(visitor, response).await?;
-    }
+    send(visitor, &visitor_lease).await?;
     let selection = timeout(PATH_SELECTION_TIMEOUT, wire::receive(visitor))
         .await
         .context("等待访问端确认直连超时")??;

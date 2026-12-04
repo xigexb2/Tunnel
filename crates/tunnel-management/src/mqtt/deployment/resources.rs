@@ -199,16 +199,16 @@ fn describe(id: &str, profile: &Profile) -> Value {
         .iter()
         .map(|(reference, credential)| {
             json!({ "ref": reference, "username": credential.username, "has_password": true,
-                "has_tls_identity": credential.tls_identity.is_some() })
+                "has_tls_identity": credential.has_tls_identity })
         })
         .collect();
     json!({
         "id": id, "label": profile.label, "host": profile.host, "port": profile.port,
         "namespace": profile.namespace, "server_name": profile.server_name,
         "enabled": profile.enabled, "allow_shared": profile.allow_shared,
-        "has_ca": profile.ca_pem.is_some() || profile.ca_inline.is_some(),
+        "has_ca": (profile.enabled && profile.ca_pem.is_some()) || profile.ca_inline.is_some(),
         "server": { "username": profile.server.username, "has_password": true,
-            "has_tls_identity": profile.server.tls_identity.is_some() }, "clients": clients,
+            "has_tls_identity": profile.server.has_tls_identity }, "clients": clients,
         "source": if profile.managed { "managed" } else { "deployment" },
     })
 }

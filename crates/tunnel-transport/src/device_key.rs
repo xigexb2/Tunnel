@@ -9,7 +9,7 @@ use quinn::{
     Connection, Endpoint, TransportConfig,
     crypto::rustls::{HandshakeData, QuicClientConfig},
 };
-use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
+use rustls::pki_types::ServerName;
 use std::{
     net::{Ipv6Addr, SocketAddr},
     sync::Arc,
@@ -121,16 +121,9 @@ async fn issue_web(
 }
 
 fn tls_config(gateway_root: Option<&str>) -> Result<quinn::ClientConfig> {
-    let mut roots = RootCertStore::empty();
     let root = gateway_root.context("设备签发需要网关 CA 证书")?;
-    for certificate in tunnel_pki::certificates(root)? {
-        roots.add(certificate)?;
-    }
-    let mut tls = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let mut tls = tunnel_pki::client_tls(root, None)?;
     tls.alpn_protocols.push(ALPN.to_vec());
-    tls.resumption = rustls::client::Resumption::disabled();
     let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
     let mut transport = TransportConfig::default();
     transport

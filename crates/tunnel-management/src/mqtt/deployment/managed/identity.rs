@@ -36,14 +36,14 @@ impl StoredIdentity {
     ) -> Result<Self> {
         let invalid = || {
             InvalidProfile(
-                "请提供匹配的 Broker 客户端证书和未加密私钥，证书最大 32 KiB，私钥最大 16 KiB",
+                "请提供匹配的 ML-DSA-65 Broker 客户端证书链和未加密 PKCS #8 私钥，分别最多 32 KiB 和 16 KiB",
             )
         };
         ensure!(
             form.cert_pem.len() <= MAX_CERT_PEM && form.key_pem.len() <= MAX_KEY_PEM,
             invalid()
         );
-        let certificate = export::normalize_ca(&form.cert_pem).map_err(|_| invalid())?;
+        let certificate = export::normalize_pqc_pem(&form.cert_pem).map_err(|_| invalid())?;
         let key = PrivateKeyDer::from_pem_slice(form.key_pem.as_bytes()).map_err(|_| invalid())?;
         let canonical = key_pem(&key).map_err(|_| invalid())?;
         ensure!(
@@ -67,26 +67,24 @@ impl StoredIdentity {
         cipher: &DeviceKeyCipher,
         profile: &str,
         credential: &str,
-    ) -> Result<MqttClientTlsIdentity> {
+    ) -> Result<Option<MqttClientTlsIdentity>> {
         let key = cipher.open_mqtt_private_key(profile, credential, &self.sealed_key_pem)?;
-        MqttClientTlsIdentity::new(self.cert_pem.as_bytes().to_vec(), key)
+        Ok(MqttClientTlsIdentity::new(self.cert_pem.as_bytes().to_vec(), key).ok())
     }
 }
 
 fn key_pem(key: &PrivateKeyDer<'_>) -> Result<Zeroizing<Vec<u8>>> {
-    let label = match key {
-        PrivateKeyDer::Pkcs1(_) => "RSA PRIVATE KEY",
-        PrivateKeyDer::Pkcs8(_) => "PRIVATE KEY",
-        PrivateKeyDer::Sec1(_) => "EC PRIVATE KEY",
-        _ => anyhow::bail!("不支持的 MQTT 私钥格式"),
-    };
+    ensure!(
+        matches!(key, PrivateKeyDer::Pkcs8(_)),
+        "MQTT 私钥须为 PKCS #8"
+    );
     let encoded = Zeroizing::new(BASE64.encode(key.secret_der()));
     let mut pem = Zeroizing::new(Vec::with_capacity(encoded.len() + 128));
-    pem.extend_from_slice(format!("-----BEGIN {label}-----\n").as_bytes());
+    pem.extend_from_slice(b"-----BEGIN PRIVATE KEY-----\n");
     for chunk in encoded.as_bytes().chunks(64) {
         pem.extend_from_slice(chunk);
         pem.push(b'\n');
     }
-    pem.extend_from_slice(format!("-----END {label}-----\n").as_bytes());
+    pem.extend_from_slice(b"-----END PRIVATE KEY-----\n");
     Ok(pem)
 }

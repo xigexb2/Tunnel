@@ -9,7 +9,7 @@ const names = ['client.pem', 'client.key', 'tunnel-ca.pem']
 const chain = value => value.toString().match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g)
   .map(item => new X509Certificate(item))
 
-export function createAuthorities(work) {
+export function createAuthorities(work, pqcServer) {
   const root = join(work, 'root.pem')
   const rootKey = join(work, 'root.key')
   const webRoot = join(work, 'web-root.pem')
@@ -23,9 +23,16 @@ export function createAuthorities(work) {
   writeFileSync(options, '[req]\ndistinguished_name=dn\n[dn]\n')
   writeFileSync(extensions, 'basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n')
   const req = ['req', '-config', options, '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes']
-  for (const [subject, pathLen, certificate, privateKey] of [
-    ['Tunnel compatibility root', 2, root, rootKey], ['Web compatibility root', 0, webRoot, webKey],
-  ]) {
+  if (pqcServer) {
+    const offline = join(work, 'offline-root')
+    const seed = join(work, 'pki-seed')
+    const run = args => execFileSync(pqcServer, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    run(['init-pki-root', '--output', offline])
+    run(['init-pki', '--pki', seed, '--offline-root', offline])
+  }
+  const cas = [['Web compatibility root', 0, webRoot, webKey]]
+  if (!pqcServer) cas.push(['Tunnel compatibility root', 2, root, rootKey])
+  for (const [subject, pathLen, certificate, privateKey] of cas) {
     ssl([...req, '-x509', '-days', '3650', '-subj', '/CN=' + subject, '-addext',
       'basicConstraints=critical,CA:TRUE,pathlen:' + pathLen, '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
       '-out', certificate, '-keyout', privateKey])
@@ -33,7 +40,9 @@ export function createAuthorities(work) {
   ssl([...req, '-subj', '/CN=127.0.0.1', '-out', csr, '-keyout', webLeafKey])
   ssl(['x509', '-req', '-days', '1', '-sha256', '-in', csr, '-CA', webRoot, '-CAkey', webKey,
     '-set_serial', '91', '-extfile', extensions, '-out', webCert])
-  return { root, rootKey, webRoot, front: { cert: readFileSync(webCert), key: readFileSync(webLeafKey) } }
+  const pkiSeed = pqcServer ? join(work, 'pki-seed') : undefined
+  return { root: pkiSeed ? join(pkiSeed, 'root.pem') : root, rootKey, pkiSeed, webRoot,
+    front: { cert: readFileSync(webCert), key: readFileSync(webLeafKey) } }
 }
 
 export async function deployIdentity(session, id, password, rootFile, directory) {

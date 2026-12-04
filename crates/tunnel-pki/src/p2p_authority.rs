@@ -1,11 +1,8 @@
 //! 为已授权 XTCP 会话签发用途隔离的短期证书
 
-use super::{Issuer, now};
+use super::{Issuer, now, pqc};
 use anyhow::{Context, Result, ensure};
-use rcgen::{
-    CertificateParams, CertificateSigningRequestParams, ExtendedKeyUsagePurpose, KeyUsagePurpose,
-    SanType,
-};
+use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyUsagePurpose, SanType};
 use time::{Duration, OffsetDateTime};
 
 impl Issuer {
@@ -22,9 +19,7 @@ impl Issuer {
         provider: bool,
         limit: i64,
     ) -> Result<Vec<u8>> {
-        ensure!(request.len() <= 2048, "XTCP 签发请求过大");
-        let mut request =
-            CertificateSigningRequestParams::from_pem(request).context("验证 XTCP CSR")?;
+        let public_key = pqc::csr_public_key(request).context("验证 XTCP CSR")?;
         let timestamp = now();
         ensure!(limit > timestamp, "XTCP 签发授权已过期");
         ensure!(limit <= self.expires_at, "XTCP 签发 CA 剩余有效期不足");
@@ -47,8 +42,7 @@ impl Issuer {
             ExtendedKeyUsagePurpose::ClientAuth
         }];
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        request.params = params;
-        let issued = request.signed_by(&self.certificate, &self.key)?;
+        let issued = params.signed_by(&public_key, &self.signing)?;
         Ok(issued.der().as_ref().to_vec())
     }
 }

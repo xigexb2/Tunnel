@@ -2,9 +2,11 @@
 
 mod key_issue;
 mod operations;
+mod pqc_migration;
 mod revocation;
 mod rows;
 mod runtime;
+pub use key_issue::InitialCandidateExpired;
 pub use operations::RotationAction;
 pub use revocation::DeviceRevocation;
 

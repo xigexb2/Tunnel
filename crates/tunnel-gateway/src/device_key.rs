@@ -8,6 +8,7 @@ use tokio::{
 };
 use tunnel_protocol::device_key::{MAX_CSR_BYTES, Request, Response, valid_client_key};
 use tunnel_session::State;
+use tunnel_storage::device_rotation::InitialCandidateExpired;
 use tunnel_transport::TransportTokenGate;
 
 const CONNECTIONS: usize = 64;
@@ -48,6 +49,9 @@ impl DeviceEnrollment {
                 transport_token: self.token.active_for_device_key(),
                 tunnel_ca: include_tunnel_ca.then(|| state.issuer.certificate_pem().to_owned()),
             },
+            Err(error) if error.is::<InitialCandidateExpired>() => {
+                Response::InitialCandidateExpired
+            }
             Err(_) => Response::Rejected,
         }
     }

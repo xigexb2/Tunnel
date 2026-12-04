@@ -139,17 +139,18 @@ impl P2pIngress {
             authorize_lease(state, &peers, limit).await?;
             let reuse = negotiation.reuse && provider.reuse && provider.audit;
             ensure!(!negotiation.prewarm || reuse, "提供端未协商 XTCP 预热");
-            let lease_scope = self
+            let signer = self
                 .lease_signer
                 .as_ref()
                 .filter(|_| visitor.signed_lease && provider.signed_lease)
-                .map(|signer| lease::PendingScope {
-                    signer,
-                    owner: negotiation.owner,
-                    path: &mapping.path,
-                    revision: mapping.applied_revision.unwrap_or(0),
-                    peers: &peers,
-                });
+                .context("XTCP 直连要求双方支持签名租约")?;
+            let lease_scope = lease::PendingScope {
+                signer,
+                owner: negotiation.owner,
+                path: &mapping.path,
+                revision: mapping.applied_revision.unwrap_or(0),
+                peers: &peers,
+            };
             let lease = managed::pair(
                 authority,
                 [&mut visitor, &mut provider],
@@ -176,10 +177,7 @@ impl P2pIngress {
             expires_at,
             negotiation.select_path,
             (negotiation.replay_traffic, provider.audit, provider.replay),
-            lease
-                .as_mut()
-                .map(|lease| lease.renew(expires_at))
-                .transpose()?,
+            lease.renew(expires_at)?,
         )
         .await?;
         negotiation.committed = true;

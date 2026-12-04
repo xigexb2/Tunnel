@@ -11,10 +11,7 @@ pub(super) fn parse_uploaded(
 ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
     let mut chain = Vec::new();
     strict_pem(certificates, &["CERTIFICATE"])?;
-    strict_pem(
-        private_key,
-        &["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"],
-    )?;
+    strict_pem(private_key, &["PRIVATE KEY"]).context("HTTPS 私钥须为 PKCS#8 PEM")?;
     read_pem(certificates, Some(&mut chain), None)?;
     let mut parsed_key = None;
     read_pem(private_key, None, Some(&mut parsed_key))?;
@@ -67,9 +64,7 @@ fn read_pem(
                 ensure!(chain.len() <= 8, "HTTPS 证书链过长");
                 continue;
             }
-            Item::Pkcs1Key(key) => PrivateKeyDer::Pkcs1(key),
             Item::Pkcs8Key(key) => PrivateKeyDer::Pkcs8(key),
-            Item::Sec1Key(key) => PrivateKeyDer::Sec1(key),
             _ => bail!("HTTPS 证书材料携带无关对象"),
         };
         let key = key.as_mut().context("HTTPS 证书链文件不能包含私钥")?;

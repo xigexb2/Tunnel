@@ -62,8 +62,33 @@ impl<'a> IdentityStore<'a> {
         let pending = Pending {
             key,
             csr,
+            enrollment_key_fingerprint: None,
             operation_id,
             previous,
+        };
+        self.write(PENDING, &pending)?;
+        Ok(pending)
+    }
+
+    pub(super) fn pending_enrollment(&self, fingerprint: &str) -> Result<Pending> {
+        if let Some(saved) = read_json::<Pending>(&self.dir.join(PENDING))? {
+            ensure!(
+                saved.enrollment_key_fingerprint.as_deref() == Some(fingerprint),
+                "本机已有其他身份申请，请使用原客户端 key 或独立身份目录"
+            );
+            return Ok(saved);
+        }
+        self.new_pending_enrollment(fingerprint)
+    }
+
+    pub(super) fn new_pending_enrollment(&self, fingerprint: &str) -> Result<Pending> {
+        let (key, csr) = pki::make_csr(None)?;
+        let pending = Pending {
+            key,
+            csr,
+            enrollment_key_fingerprint: Some(fingerprint.to_owned()),
+            operation_id: None,
+            previous: None,
         };
         self.write(PENDING, &pending)?;
         Ok(pending)

@@ -4,7 +4,6 @@ use anyhow::{Context, Result, ensure};
 use rustls::{
     ServerConfig,
     client::verify_server_name,
-    crypto::ring,
     pki_types::{CertificateDer, PrivateKeyDer, ServerName},
     server::{ClientHello, ParsedCertificate, ResolvesServerCert},
     sign::CertifiedKey,
@@ -79,15 +78,19 @@ fn generation(
         public_chain.extend_from_slice(bytes);
     }
     let fingerprint = pki::fingerprint(&public_chain);
-    let certificate = CertifiedKey::from_der(chain, key, &ring::default_provider())?;
+    let provider = pki::pqc_provider();
+    let certificate = CertifiedKey::from_der(chain, key, &provider)
+        .context("加载业务 HTTPS 的 ML-DSA-65 证书与私钥")?;
     certificate.keys_match().context("HTTPS 证书与私钥不匹配")?;
-    let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(DomainCertificate {
             key: Arc::new(certificate),
             expires_at,
         }));
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config.send_tls13_tickets = 0;
     Ok(Generation {
         config: Arc::new(config),
         expires_at,
@@ -118,7 +121,7 @@ fn validate_domain(leaf: &CertificateDer<'_>, host: &str) -> Result<()> {
 }
 
 fn validate_chain(chain: &[CertificateDer<'_>]) -> Result<i64> {
-    ensure!(!chain.is_empty(), "HTTPS 证书文件缺少叶证书");
+    pki::validate_pqc_chain(chain).context("业务 HTTPS 需要完整的 ML-DSA-65 证书材料")?;
     let parsed = chain
         .iter()
         .map(|certificate| {
@@ -166,7 +169,8 @@ fn validate_chain(chain: &[CertificateDer<'_>]) -> Result<i64> {
                 cert.is_ca() && child.issuer() == cert.subject(),
                 "HTTPS 证书链顺序或签发者无效"
             );
-            child.verify_signature(Some(cert.public_key()))?;
+            pki::verify_pqc_certificate_signature(&chain[index - 1], &chain[index])
+                .context("验证业务 HTTPS 证书签名")?;
             if let Some(usage) = cert.key_usage()? {
                 ensure!(usage.value.key_cert_sign(), "中间证书不允许签发证书");
             }

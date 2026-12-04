@@ -37,6 +37,7 @@ struct Cli {
     #[arg(long, default_value_t = tunnel_protocol::control_auth::HEARTBEAT_DEFAULT_SECS,
         value_parser = clap::value_parser!(u16).range(1..=i64::from(tunnel_protocol::control_auth::HEARTBEAT_MAX_SECS)))]
     control_heartbeat_secs: u16,
+    /// 原生客户端首次签发使用的 PQC 根 CA PEM 证书。
     #[arg(long)]
     root: Option<PathBuf>,
     /// 从管理台下载的客户端 PEM 证书链。
@@ -228,8 +229,8 @@ impl Cli {
             Some(root) => {
                 let pem = tokio::fs::read_to_string(root)
                     .await
-                    .context("读取旧客户端配置使用的根 CA")?;
-                identity::IdentitySource::LegacyRoot(pem)
+                    .context("读取原生客户端首次签发使用的 PQC 根 CA")?;
+                identity::IdentitySource::EnrollmentRoot(pem)
             }
             None => identity::IdentitySource::Deployment(identity::DeploymentFiles {
                 certificate: self.certificate.clone(),

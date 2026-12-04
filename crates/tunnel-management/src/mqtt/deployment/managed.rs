@@ -1,6 +1,6 @@
 //! 持久化并热更新控制台管理的 MQTT 中继资源。
 
-use super::{Credential, MqttDeploymentProfiles, Profile, Profiles, export};
+use super::{MqttDeploymentProfiles, Profile, Profiles, export};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
@@ -10,15 +10,17 @@ use std::{
 };
 use tokio::sync::{Mutex, OwnedRwLockWriteGuard};
 use tunnel_storage::DeviceKeyCipher;
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
 #[path = "managed/identity.rs"]
 mod identity;
+#[path = "managed/materialize.rs"]
+mod materialize;
 #[path = "managed/store_io.rs"]
 mod store_io;
 
 use identity::{IdentityForm, StoredIdentity};
+use materialize::materialize;
 use store_io::{Document, StoredCredential, StoredProfile};
 
 const MAX_PROFILES: usize = 128;
@@ -111,7 +113,7 @@ impl MqttDeploymentProfiles {
                 .unwrap_or_default();
             let document = store_io::read(&path)?;
             let legacy = profiles.snapshot();
-            let active = materialize(&legacy, &document, &cipher)?;
+            let active = materialize(&legacy, &document, &cipher, None)?;
             let catalog = Self::catalog_for(&active)?;
             profiles.publish(active, catalog);
             profiles.managed = Some(Arc::new(Store {
@@ -149,8 +151,9 @@ impl MqttDeploymentProfiles {
             let path = store.path.clone();
             let legacy = store.legacy.clone();
             let cipher = store.cipher.clone();
+            let edited = id.clone();
             let (next, active, catalog) = tokio::task::spawn_blocking(move || {
-                let active = materialize(&legacy, &next, &cipher)?;
+                let active = materialize(&legacy, &next, &cipher, Some(&edited))?;
                 let catalog = Self::catalog_for(&active)?;
                 store_io::write(&path, &next)?;
                 Ok::<_, anyhow::Error>((next, active, catalog))
@@ -237,8 +240,8 @@ fn profile_from_form(
         None => old.and_then(|profile| profile.ca_pem.clone()),
         Some(None) => None,
         Some(Some(pem)) => Some(String::from_utf8(
-            export::normalize_ca(&pem)
-                .map_err(|_| InvalidProfile("请填写有效的 Broker CA 证书，最大 128 KiB"))?
+            export::normalize_pqc_pem(&pem)
+                .map_err(|_| InvalidProfile("请填写有效的 ML-DSA-65 Broker CA 证书，最大 128 KiB"))?
                 .to_vec(),
         )?),
     };
@@ -299,72 +302,4 @@ fn store_credential(
         sealed_password,
         tls_identity,
     })
-}
-
-fn materialize(legacy: &Profiles, saved: &Document, cipher: &DeviceKeyCipher) -> Result<Profiles> {
-    ensure!(
-        saved.len() <= MAX_PROFILES,
-        InvalidProfile("MQTT 中继最多保存 128 个")
-    );
-    let mut profiles = legacy.clone();
-    for (id, profile) in saved {
-        ensure!(Uuid::parse_str(id).is_ok(), "MQTT 中继标识无效");
-        ensure!(
-            profile.clients.len() <= MAX_CLIENTS,
-            "每个中继最多配置 32 个独立客户端账号"
-        );
-        let server = profile.server.open(cipher, id, "server")?;
-        let mut clients = BTreeMap::new();
-        for (reference, credential) in &profile.clients {
-            ensure!(
-                tunnel_storage::valid_mqtt_identifier(reference),
-                "独立认证引用无效"
-            );
-            clients.insert(
-                reference.clone(),
-                credential.open(cipher, id, &format!("client:{reference}"))?,
-            );
-        }
-        let ca_inline = profile
-            .ca_pem
-            .as_ref()
-            .map(|pem| export::normalize_ca(pem).map(|pem| Arc::from(pem.as_slice())))
-            .transpose()?;
-        let profile = Profile {
-            owner: profile.owner.clone(),
-            label: profile.label.clone(),
-            host: profile.host.clone(),
-            port: profile.port,
-            namespace: profile.namespace.clone(),
-            server_name: profile.server_name.clone(),
-            enabled: profile.enabled,
-            allow_shared: profile.allow_shared,
-            ca_pem: None,
-            ca_inline,
-            server,
-            clients,
-            managed: true,
-        };
-        ensure!(
-            profiles.insert(id.clone(), Arc::new(profile)).is_none(),
-            "MQTT 中继标识已被部署配置占用"
-        );
-    }
-    Ok(profiles)
-}
-
-impl StoredCredential {
-    fn open(&self, cipher: &DeviceKeyCipher, profile: &str, reference: &str) -> Result<Credential> {
-        let password = cipher.open_mqtt_password(profile, reference, &self.sealed_password)?;
-        Ok(Credential {
-            username: self.username.clone(),
-            password_file: None,
-            password_inline: Some(Arc::new(password)),
-            tls_identity: self
-                .tls_identity
-                .as_ref()
-                .map(|identity| identity.open(cipher, profile, reference).map(Arc::new))
-                .transpose()?,
-        })
-    }
 }

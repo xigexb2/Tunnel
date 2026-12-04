@@ -31,7 +31,7 @@ pub struct AdminHttp3 {
 
 impl AdminHttp3 {
     pub fn bind(address: SocketAddr, mut certificate: watch::Receiver<Tls>) -> Result<Self> {
-        let tls = admin_tls(&certificate.borrow_and_update());
+        let tls = admin_tls(&certificate.borrow_and_update())?;
         let (endpoint, socket) = bind_endpoint(address, &tls).context("绑定管理 HTTP/3 入口")?;
         tracing::info!(address = %endpoint.local_addr()?, "管理 HTTP/3 入口已绑定");
         Ok(Self {
@@ -58,7 +58,7 @@ impl AdminHttp3 {
                 changed = self.certificate.changed() => {
                     changed.context("管理 HTTP/3 证书发布已停止")?;
                     let tls = self.certificate.borrow_and_update();
-                    self.endpoint.set_server_config(Some(server_config(&admin_tls(&tls))?));
+                    self.endpoint.set_server_config(Some(server_config(&admin_tls(&tls)?)?));
                     expires = tls.expires_at;
                 }
                 Some(result) = tasks.join_next() => if let Err(error) = result {
@@ -118,13 +118,14 @@ impl Drop for AdminHttp3 {
     }
 }
 
-fn admin_tls(tls: &Tls) -> ServerConfig {
-    // 复用网关叶证书，管理身份验证由 HTTP 路由负责。
-    let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+fn admin_tls(tls: &Tls) -> Result<ServerConfig> {
+    // 首次领证前只验证网关证书，设备凭据由请求处理器验证。
+    let mut config = ServerConfig::builder_with_provider(tunnel_pki::pqc_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_cert_resolver(tls.authenticated.cert_resolver.clone());
     config.send_tls13_tickets = 0;
-    config
+    Ok(config)
 }
 
 async fn request<F, Fut, B>(resolver: Incoming, peer: SocketAddr, service: F) -> Result<()>

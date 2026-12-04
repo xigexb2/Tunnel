@@ -29,6 +29,9 @@ pub(super) struct Lego {
 }
 
 impl Lego {
+    // 内置签发仅面向 Let's Encrypt，这两个目录只支持传统证书算法。
+    pub(super) const SUPPORTS_PQC: bool = false;
+
     pub(super) fn new(executable: PathBuf, state_dir: PathBuf, staging: bool) -> Result<Self> {
         let executable = absolute(executable).context("无法解析 ACME lego 程序路径")?;
         ensure!(executable.is_file(), "ACME lego 程序文件不存在");

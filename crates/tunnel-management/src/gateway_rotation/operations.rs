@@ -111,6 +111,7 @@ async fn queue(
         let key = Uuid::parse_str(&input.idempotency_key)
             .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "幂等键须为 UUID"))?;
         let start = device_rotation::Start {
+            pqc_migration: false,
             expected_generation: Some(generation),
             idempotency_key: Some(key),
         };

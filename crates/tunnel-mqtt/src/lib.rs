@@ -116,12 +116,17 @@ async fn finish(
 fn peer_certificates(tls: &TlsStream<DuplexStream>) -> Result<Vec<CertificateDer<'static>>> {
     let (_, state) = tls.get_ref();
     ensure!(
-        state.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_3),
-        "MQTT 隧道要求端到端 TLS 1.3"
+        state.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_3)
+            && state
+                .negotiated_key_exchange_group()
+                .map(|group| group.name())
+                == Some(rustls::NamedGroup::X25519MLKEM768),
+        "MQTT 隧道要求端到端 TLS 1.3 和 X25519MLKEM768 密钥交换"
     );
-    Ok(state
+    let chain = state
         .peer_certificates()
         .filter(|chain| !chain.is_empty())
-        .context("MQTT 隧道要求对端证书")?
-        .to_vec())
+        .context("MQTT 隧道要求对端证书")?;
+    tunnel_pki::validate_pqc_chain(chain).context("校验 MQTT 隧道对端证书链")?;
+    Ok(chain.to_vec())
 }

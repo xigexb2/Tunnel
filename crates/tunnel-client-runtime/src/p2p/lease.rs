@@ -1,7 +1,7 @@
 //! 核验 XTCP 签名租约，并在应用数据读写前检查允许期限。
 
 use anyhow::{Context, Result, bail, ensure};
-use ring::signature::{ED25519, UnparsedPublicKey};
+use aws_lc_rs::signature::{ML_DSA_65, UnparsedPublicKey};
 use std::{
     io,
     pin::Pin,
@@ -18,7 +18,7 @@ use tunnel_protocol::{
     Response,
     p2p::{
         LEASE_SECONDS,
-        lease::{Audience, Lease, Offer},
+        lease::{Audience, Lease, Offer, PUBLIC_KEY_BYTES, SIGNATURE_BYTES},
     },
 };
 use tunnel_transport::{self as wire, Socket};
@@ -46,7 +46,7 @@ impl Verifier {
         let own = &offer.scope.peers[audience.index()];
         let other = &offer.scope.peers[1 - audience.index()];
         ensure!(
-            offer.key.len() == 32
+            offer.key.len() == PUBLIC_KEY_BYTES
                 && tunnel_pki::fingerprint(&offer.key) == offer.scope.issuer
                 && offer.scope.access_id == access_id
                 && offer.audience == audience
@@ -82,11 +82,12 @@ impl Verifier {
                 && (1..=LEASE_SECONDS).contains(&lease.expires_at.saturating_sub(lease.issued_at))
                 && lease.expires_at >= prior_expiry
                 && lease.expires_at > now
-                && lease.signature.len() == 64,
-            "XTCP 签名租约序号或期限无效"
+                && lease.signature.len() == SIGNATURE_BYTES,
+            "XTCP 签名租约序号、期限或签名长度无效"
         );
-        UnparsedPublicKey::new(&ED25519, &self.offer.key)
-            .verify(&self.offer.signing_bytes(&lease), &lease.signature)
+        let content = self.offer.scope.signing_bytes(self.offer.audience, &lease);
+        UnparsedPublicKey::new(&ML_DSA_65, &self.offer.key)
+            .verify(&content, &lease.signature)
             .map_err(|_| anyhow::anyhow!("XTCP 租约签名无效"))?;
         self.sequence = lease.sequence;
         self.issued_at = lease.issued_at;
@@ -95,7 +96,7 @@ impl Verifier {
 }
 
 pub(super) struct LeaseState {
-    verifier: Option<Verifier>,
+    verifier: Verifier,
     expiry: Guard,
 }
 
@@ -103,17 +104,15 @@ impl LeaseState {
     pub(super) async fn initial(
         control: &mut Socket,
         expires: i64,
-        mut verifier: Option<Verifier>,
+        mut verifier: Verifier,
     ) -> Result<Self> {
-        if let Some(verifier) = &mut verifier {
-            let Response::P2pSignedLease { lease } = wire::receive(control).await? else {
-                bail!("服务端未发送已协商的签名租约");
-            };
-            ensure!(
-                verifier.verify(lease, expires)? == expires,
-                "XTCP 初始授权截止不一致"
-            );
-        }
+        let Response::P2pSignedLease { lease } = wire::receive(control).await? else {
+            bail!("服务端未发送已协商的签名租约");
+        };
+        ensure!(
+            verifier.verify(lease, expires)? == expires,
+            "XTCP 初始授权截止不一致"
+        );
         let expiry = Guard::at(expires)?;
         Ok(Self { verifier, expiry })
     }
@@ -125,11 +124,8 @@ impl LeaseState {
     pub(super) fn update(&mut self, frame: Option<Response>) -> Result<()> {
         self.expiry.check()?;
         let last = self.expiry.expires();
-        let expires = match (self.verifier.as_mut(), frame) {
-            (Some(verifier), Some(Response::P2pSignedLease { lease })) => {
-                verifier.verify(lease, last)?
-            }
-            (None, Some(Response::P2pLease { expires_at })) if expires_at >= last => expires_at,
+        let expires = match frame {
+            Some(Response::P2pSignedLease { lease }) => self.verifier.verify(lease, last)?,
             _ => bail!("XTCP 续租信令结束或与已协商租约不符"),
         };
         if expires > last {

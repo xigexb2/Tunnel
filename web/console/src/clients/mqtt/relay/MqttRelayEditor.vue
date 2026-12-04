@@ -24,7 +24,7 @@ const draft = ref({
   server_name: relay?.server_name ?? '',
   enabled: relay?.enabled ?? true,
   allow_shared: relay?.allow_shared ?? false,
-  caMode: relay?.has_ca ? 'keep' : 'system',
+  caMode: relay?.has_ca ? 'keep' : 'custom',
   ca: '',
   username: relay?.server.username ?? '',
   password: '',
@@ -38,9 +38,8 @@ const dirty = computed(() => !props.readonly && JSON.stringify(draft.value) !== 
 const disabled = computed(() => Boolean(props.readonly || busy.value))
 const title = computed(() => props.readonly ? '查看 MQTT 中继' : relay ? '编辑 MQTT 中继' : '添加 MQTT 中继')
 const caOptions = [
-  ...(relay?.has_ca ? [{ label: '保留已配置的 CA', value: 'keep' }] : []),
-  { label: '使用系统信任库', value: 'system' },
-  { label: '填写 CA 证书', value: 'custom' },
+  { label: '保留已配置的 CA', value: 'keep' },
+  { label: '替换 CA 证书', value: 'custom' },
 ]
 const keepServerPassword = computed(() => keepsPassword(draft.value.username, relay?.server))
 
@@ -75,16 +74,15 @@ function payload(): MqttRelayInput {
     return { ref, username, password: row.password || undefined, tls_identity: brokerTlsIdentity(row.tls, name) }
   })
 
-  let ca: string | null | undefined
-  if (value.caMode === 'system' && relay?.has_ca) ca = null
-  if (value.caMode === 'custom') {
-    ca = value.ca.trim()
-    if (!ca.startsWith('-----BEGIN CERTIFICATE-----')) throw new Error('请输入 PEM 格式的 Broker CA 证书')
-    if (new TextEncoder().encode(ca).byteLength > 128 * 1024) throw new Error('Broker CA 证书不能超过 128 KiB')
+  const ca = value.caMode === 'custom' ? value.ca.trim() : ''
+  if (value.enabled && !ca && !(value.caMode === 'keep' && relay?.has_ca)) {
+    throw new Error('启用 MQTT 中继须填写 ML-DSA-65 Broker CA 证书')
   }
+  if (ca && !ca.startsWith('-----BEGIN CERTIFICATE-----')) throw new Error('请输入 PEM 格式的 Broker CA 证书')
+  if (new TextEncoder().encode(ca).byteLength > 128 * 1024) throw new Error('Broker CA 证书不能超过 128 KiB')
   return {
     label, host, port: value.port, namespace, server_name: serverName,
-    enabled: value.enabled, allow_shared: value.allow_shared, ca_pem: ca,
+    enabled: value.enabled, allow_shared: value.allow_shared, ca_pem: ca || undefined,
     server: { username, password: value.password || undefined, tls_identity: brokerTlsIdentity(value.tls, '服务端认证') },
     clients,
   }
@@ -153,13 +151,15 @@ async function save() {
       <a-form-item label="Tunnel TLS 服务名" required extra="填 Tunnel 服务端证书中的域名或 IP 地址。">
         <a-input v-model:value="draft.server_name" aria-label="Tunnel TLS 服务名" :maxlength="253" />
       </a-form-item>
-      <a-form-item label="Broker CA 信任来源">
+      <a-form-item v-if="relay?.has_ca && !readonly" label="Broker CA 信任来源">
         <a-select v-model:value="draft.caMode" aria-label="Broker CA 信任来源" :options="caOptions" />
       </a-form-item>
-      <a-form-item v-if="draft.caMode === 'custom'" label="Broker CA 证书" required>
+      <a-form-item v-if="!readonly && draft.caMode === 'custom'" label="ML-DSA-65 Broker CA 证书" :required="draft.enabled"
+        extra="Broker 须支持 TLS 1.3 和 X25519MLKEM768。">
         <a-textarea v-model:value="draft.ca" aria-label="Broker CA 证书" :rows="5" :maxlength="131072"
-          placeholder="粘贴 PEM 格式的 CA 证书" />
+          :spellcheck="false" placeholder="粘贴 PEM 格式的 CA 证书" />
       </a-form-item>
+      <p v-if="readonly" class="editor-muted">{{ relay?.has_ca ? '已配置 ML-DSA-65 Broker CA' : '缺少可用的 ML-DSA-65 Broker CA' }}</p>
 
       <h3>服务端认证</h3>
       <div class="editor-columns credential-columns">

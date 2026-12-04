@@ -1,6 +1,8 @@
 //! 数据库恢复预检与 SQLite 快照命令。
 
+mod managed_pki;
 mod recovery;
+pub(crate) use managed_pki::{ManagedPkiArgs, migrate_managed_pki};
 pub(crate) use recovery::{RecoveryArgs, recover};
 
 use crate::{DataPath, DatabaseArgs, Driver};

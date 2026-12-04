@@ -1,12 +1,12 @@
-//! 首次用部署证书证明持有私钥，再原子保存本地身份与传输口令。
+//! 首次签发或验证部署证书，再原子保存本地身份与传输口令。
 
 use super::deployment::check_tunnel_ca;
 use super::{
     ActiveIdentity, Config, DeploymentFiles, IdentitySource, IdentityStore, StoredIdentity,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::borrow::Cow;
-use tunnel_pki as pki;
+use std::{borrow::Cow, time::Duration};
+use tunnel_pki::{self as pki, Identity};
 use tunnel_protocol::device_key::{Request, Response, valid_client_key};
 use tunnel_transport as wire;
 
@@ -20,13 +20,20 @@ impl Config {
                 self.activate(stored).map(Some)
             }
             None => {
-                self.deployment_files()?.load()?;
+                match &self.source {
+                    IdentitySource::Deployment(files) => {
+                        files.load()?;
+                    }
+                    IdentitySource::EnrollmentRoot(root) => {
+                        pki::pqc_roots(root).context("验证首次领证的 PQC 根 CA")?;
+                    }
+                }
                 Ok(None)
             }
         }
     }
 
-    /// 恢复已提交身份，或使用部署证书和私钥取得首个传输口令。
+    /// 恢复已提交身份，或通过 HTTP/3 领取首次设备身份和传输口令。
     pub async fn ensure_identity(&self) -> Result<ActiveIdentity> {
         check_client_key(&self.client_key)?;
         let fingerprint = pki::fingerprint(self.client_key.as_bytes());
@@ -35,6 +42,9 @@ impl Config {
         if let Some(stored) = current {
             verify_key(&stored, &fingerprint)?;
             return self.activate(stored);
+        }
+        if let IdentitySource::EnrollmentRoot(root) = &self.source {
+            return self.enroll_with_root(&store, root, fingerprint).await;
         }
         let (identity, tunnel_ca) = self.deployment_files()?.load()?;
         let mut stored = StoredIdentity {
@@ -46,6 +56,56 @@ impl Config {
         };
         self.refresh_stored(&mut stored).await?;
         self.install(&store, stored)
+    }
+
+    async fn enroll_with_root(
+        &self,
+        store: &IdentityStore<'_>,
+        root: &str,
+        fingerprint: String,
+    ) -> Result<ActiveIdentity> {
+        let mut pending = store.pending_enrollment(&fingerprint)?;
+        let mut replaced = false;
+        let (response, key) = loop {
+            let request = Request {
+                device_key: self.client_key.clone(),
+                csr: pending.csr,
+                refresh_only: false,
+                include_tunnel_ca: false,
+            };
+            let response =
+                wire::device_key::issue(&self.web_endpoint, Some(root), &self.dial, &request)
+                    .await?;
+            if replaced || !matches!(response, Response::InitialCandidateExpired) {
+                break (response, pending.key);
+            }
+            // 仅按已认证服务端确认的过期状态换钥，连接故障继续复用当前候选。
+            pending = store.new_pending_enrollment(&fingerprint)?;
+            replaced = true;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        };
+        let Response::Issued {
+            chain,
+            expires_at,
+            transport_token,
+            ..
+        } = response
+        else {
+            bail!("服务端拒绝首次签发设备证书")
+        };
+        // 根锚模式验证收到的完整证书链，后续续签继续以本地根 CA 为信任锚。
+        let stored = StoredIdentity {
+            identity: Identity {
+                chain,
+                key,
+                expires_at,
+            },
+            device_key_fingerprint: fingerprint,
+            transport_token,
+            tunnel_ca: None,
+            identity_ca: None,
+        };
+        self.install(store, stored)
     }
 
     /// MQTT 接入使用已经下载的客户端证书，本地校验无需连接签发入口。
@@ -90,8 +150,8 @@ impl Config {
     fn deployment_files(&self) -> Result<&DeploymentFiles> {
         match &self.source {
             IdentitySource::Deployment(files) => Ok(files),
-            IdentitySource::LegacyRoot(_) => {
-                bail!("首次启动需要客户端 PEM 证书链、私钥和 Tunnel CA")
+            IdentitySource::EnrollmentRoot(_) => {
+                bail!("当前接入方式需要客户端 PEM 证书链、私钥和 Tunnel CA")
             }
         }
     }
@@ -129,7 +189,7 @@ impl Config {
             return Ok(Cow::Borrowed(root));
         }
         match &self.source {
-            IdentitySource::LegacyRoot(root) => Ok(Cow::Borrowed(root)),
+            IdentitySource::EnrollmentRoot(root) => Ok(Cow::Borrowed(root)),
             IdentitySource::Deployment(files) => {
                 let tunnel_ca = stored
                     .tunnel_ca

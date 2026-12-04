@@ -1,9 +1,9 @@
 //! 根 CA 文件用于首次签发和同根轮换，私钥只在生成 Tunnel CA 时读取。
 
-use super::{TrustStageResult, ca, parse, pem_cert, write_stage};
-use crate::{certificates, fingerprint, issuer_params, now};
+use super::{TrustStageResult, ca, parse, pem_cert, write_material, write_stage};
+use crate::{fingerprint, issuer_params, named_ca, now, pqc, pqc_certificates};
 use anyhow::{Context, Result, ensure};
-use rcgen::{CertificateParams, KeyPair};
+use rcgen::{BasicConstraints, IsCa, KeyUsagePurpose, PublicKeyData};
 use rustls::pki_types::CertificateDer;
 use std::{
     fs::{self, File},
@@ -95,9 +95,29 @@ fn read_pem(path: &Path, limit: u64, label: &str) -> Result<Zeroizing<String>> {
 }
 
 fn root_certificate(pem: &str) -> Result<CertificateDer<'static>> {
-    let mut roots = certificates(pem)?;
+    let mut roots = pqc_certificates(pem)?;
     ensure!(roots.len() == 1, "根证书文件必须只包含一个根证书");
     Ok(roots.remove(0))
+}
+
+/// 离线生成根证书和 PKCS #8 私钥，并返回根证书指纹。
+pub fn generate_root(output: &Path) -> Result<String> {
+    let key_pair = pqc::CertificateKey::new(None)?;
+    let mut params = named_ca("Tunnel Root CA", 3650, &key_pair);
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    params.serial_number = Some(rcgen::SerialNumber::from_slice(&rand::random::<[u8; 16]>()));
+    let certificate = params.self_signed(&key_pair)?;
+    let pem = certificate.pem();
+    let private_key = Zeroizing::new(key_pair.serialize_pem()?);
+    write_material(
+        output,
+        &[
+            ("root.pem", pem.as_bytes()),
+            ("root.key", private_key.as_bytes()),
+        ],
+    )?;
+    Ok(fingerprint(certificate.der().as_ref()))
 }
 
 fn check_signing_root(pem: &str, expected: &str) -> Result<()> {
@@ -136,20 +156,15 @@ pub fn issue_intermediate(root_pem: &str, root_key_pem: &str) -> Result<IssuedIn
     let root_der = root_certificate(root_pem)?;
     let root = parse(&root_der)?;
     ca(&root, true)?;
+    ensure!(root.validity().is_valid(), "根证书未生效或已过期");
+    pqc::verify_signed(&root, &root).context("根证书自签名无效")?;
+    let root_key = pqc::CertificateKey::new(Some(root_key_pem))?;
     ensure!(
-        root.validity().is_valid()
-            && root.issuer() == root.subject()
-            && root.verify_signature(None).is_ok(),
-        "根证书签名或有效期无效"
-    );
-    let root_key = KeyPair::from_pem(root_key_pem)?;
-    ensure!(
-        root_key.public_key_der() == root.public_key().raw,
+        root_key.subject_public_key_info() == root.public_key().raw,
         "根私钥与证书不匹配"
     );
-    // 签名上下文使用证书对象，信任包始终使用原始根证书。
-    let root_issuer = CertificateParams::from_ca_cert_der(&root_der)?.self_signed(&root_key)?;
-    let issuer_key = KeyPair::generate()?;
+    let root_issuer = rcgen::Issuer::from_ca_cert_der(&root_der, root_key)?;
+    let issuer_key = pqc::CertificateKey::new(None)?;
     let mut params = issuer_params(&issuer_key);
     params.not_before = params
         .not_before
@@ -161,18 +176,15 @@ pub fn issue_intermediate(root_pem: &str, root_key_pem: &str) -> Result<IssuedIn
         params.not_after.unix_timestamp() >= now() + 3600,
         "根证书剩余有效期不足一小时"
     );
-    let issuer = params.signed_by(&issuer_key, &root_issuer, &root_key)?;
+    let issuer = params.signed_by(&issuer_key, &root_issuer)?;
     let issued = parse(issuer.der())?;
-    ensure!(
-        issued.issuer().as_raw() == root.subject().as_raw()
-            && issued.verify_signature(Some(root.public_key())).is_ok(),
-        "根证书的主题名称或公钥无法用于签发，请检查 CA 证书格式"
-    );
+    pqc::verify_signed(&issued, &root)
+        .context("根证书的主题名称或公钥无法用于签发，请检查 CA 证书格式")?;
     let signing_root = fingerprint(root_der.as_ref());
     Ok(IssuedIntermediate {
         root: pem_cert(&root_der),
         certificate: issuer.pem(),
-        key: Zeroizing::new(issuer_key.serialize_pem()),
+        key: Zeroizing::new(issuer_key.serialize_pem()?),
         trust: TrustStageResult {
             issuer: fingerprint(issuer.der().as_ref()),
             trusted_roots: vec![signing_root.clone()],

@@ -141,13 +141,12 @@ fn parse(mut cert: &[u8], mut key: &[u8], alpn_protocols: &[&[u8]]) -> Result<Id
         );
         chain.push(certificate);
     }
+    tunnel_pki::validate_pqc_chain(&chain).context("TLS 插件需要 ML-DSA-65 证书链")?;
     let leaf = chain.first().context("TLS 插件证书文件缺少证书")?;
     let expires_at = tunnel_pki::validate_server_leaf(leaf)?;
     let private_key = match rustls_pemfile::read_one(&mut key).context("解析 TLS 插件私钥")? {
-        Some(Item::Pkcs1Key(key)) => key.into(),
         Some(Item::Pkcs8Key(key)) => key.into(),
-        Some(Item::Sec1Key(key)) => key.into(),
-        _ => anyhow::bail!("TLS 插件私钥文件必须包含一个 PEM 私钥"),
+        _ => anyhow::bail!("TLS 插件私钥须为 ML-DSA-65 PKCS#8 PEM"),
     };
     ensure!(
         rustls_pemfile::read_one(&mut key)
@@ -155,7 +154,8 @@ fn parse(mut cert: &[u8], mut key: &[u8], alpn_protocols: &[&[u8]]) -> Result<Id
             .is_none(),
         "TLS 插件私钥文件只能包含一个私钥"
     );
-    let mut tls = ServerConfig::builder_with_protocol_versions(&[&TLS13])
+    let mut tls = ServerConfig::builder_with_provider(tunnel_pki::pqc_provider())
+        .with_protocol_versions(&[&TLS13])?
         .with_no_client_auth()
         .with_single_cert(chain, private_key)
         .context("TLS 插件证书和私钥不匹配或无效")?;

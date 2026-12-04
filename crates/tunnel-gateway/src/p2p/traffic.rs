@@ -2,7 +2,7 @@
 
 use super::{
     RENEW_AFTER, lease, managed,
-    signal::{ControlIdentity, SIGNAL_TIMEOUT, announce, authorize_lease, send},
+    signal::{ControlIdentity, SIGNAL_TIMEOUT, authorize_lease, send},
 };
 use anyhow::{Result, bail, ensure};
 use std::time::Duration;
@@ -155,7 +155,7 @@ pub(super) async fn run(
     visitor: &mut Socket,
     provider: &mut Socket,
     peers: &[ControlIdentity; 2],
-    (limit, mut expires_at, mut lease): (i64, i64, Option<lease::Session<'_>>),
+    (limit, mut expires_at, mut lease): (i64, i64, lease::Session<'_>),
     mut report: Report<'_>,
     (replay_traffic, provider_audit, provider_replay): (bool, bool, bool),
 ) -> Result<()> {
@@ -204,15 +204,11 @@ pub(super) async fn run(
                 let limits = managed::limits(state, report.transfer.owner, report.path, report.transfer.provider).await;
                 ensure!(limits == report.bandwidth, "XTCP 限速策略已更新，需要重新建立直连");
                 expires_at = timeout(SIGNAL_TIMEOUT, authorize_lease(state, peers, limit)).await??;
-                if let Some(lease) = &mut lease {
-                    let revision = timeout(SIGNAL_TIMEOUT, state.db.mapping_applied_revision(report.transfer.owner, report.path)).await??;
-                    ensure!(revision == lease.revision(), "XTCP 映射生效版本已变化");
-                    let [visitor_lease, provider_lease] = lease.renew(expires_at)?;
-                    send(provider, &provider_lease).await?;
-                    send(visitor, &visitor_lease).await?;
-                } else {
-                    announce(visitor, provider, Response::P2pLease { expires_at }).await?;
-                }
+                let revision = timeout(SIGNAL_TIMEOUT, state.db.mapping_applied_revision(report.transfer.owner, report.path)).await??;
+                ensure!(revision == lease.revision(), "XTCP 映射生效版本已变化");
+                let [visitor_lease, provider_lease] = lease.renew(expires_at)?;
+                send(provider, &provider_lease).await?;
+                send(visitor, &visitor_lease).await?;
                 renew_at = Instant::now() + RENEW_AFTER;
             }
             request = wire::control_value(visitor), if !visitor_closed => {

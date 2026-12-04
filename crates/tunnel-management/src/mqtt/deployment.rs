@@ -72,6 +72,8 @@ struct Credential {
     password_inline: Option<Arc<Zeroizing<String>>>,
     #[serde(skip)]
     tls_identity: Option<Arc<MqttClientTlsIdentity>>,
+    #[serde(skip)]
+    has_tls_identity: bool,
 }
 
 fn default_port() -> u16 {
@@ -88,10 +90,11 @@ impl MqttDeploymentProfiles {
         let directory = path.parent().context("MQTT 配置缺少父目录")?;
         let mut profiles: BTreeMap<String, Profile> = tunnel_config::read(&path)?;
         for profile in profiles.values_mut() {
-            if let Some(ca) = &mut profile.ca_pem {
-                *ca = directory.join(&*ca);
-                export::read_ca(ca).context("读取 MQTT Broker CA")?;
-            }
+            profile.ca_pem = profile.ca_pem.as_ref().map(|ca| directory.join(ca));
+            profile.enabled = profile
+                .ca_pem
+                .as_deref()
+                .is_some_and(|ca| export::read_ca(ca).is_ok());
             profile.server.resolve(directory)?;
             for credential in profile.clients.values_mut() {
                 credential.resolve(directory)?;

@@ -9,17 +9,22 @@ import {
 import { echo, echoDatagram, echoTargets } from './network.mjs'
 import { waitFor } from './admin.mjs'
 
-const usage = 'node deploy/compat/check.mjs <旧服务端> <旧客户端> <新服务端> <新客户端>'
+const usage = 'node deploy/compat/check.mjs <旧服务端> <旧客户端> <新服务端> <新客户端>\n' +
+  'node deploy/compat/check.mjs --pqc-only <新服务端> <新客户端>'
 const args = process.argv.slice(2)
 if (args.length === 1 && ['-h', '--help'].includes(args[0])) {
   console.log(usage)
   process.exit(0)
 }
-assert.equal(args.length, 4, usage)
-const artifactNames = ['旧服务端', '旧客户端', '新服务端', '新客户端']
-const artifacts = await Promise.all(args.map(file => artifact(realpathSync(resolve(file)))))
-const [previousServer, previousClient, candidateServer, candidateClient] = artifacts
-assert(previousServer.sha256 !== candidateServer.sha256 || previousClient.sha256 !== candidateClient.sha256,
+const pqcOnly = args[0] === '--pqc-only'
+assert.equal(args.length, pqcOnly ? 3 : 4, usage)
+const artifactNames = pqcOnly ? ['新服务端', '新客户端'] : ['旧服务端', '旧客户端', '新服务端', '新客户端']
+const artifacts = await Promise.all((pqcOnly ? args.slice(1) : args).map(file => artifact(realpathSync(resolve(file)))))
+const [candidateServer, candidateClient] = artifacts.slice(-2)
+const [previousServer, previousClient] = pqcOnly ? [] : artifacts
+const pqc = candidateServer.pqc
+if (pqcOnly) assert(pqc, '候选服务端须支持 PQC 根 CA 初始化')
+if (!pqcOnly) assert(previousServer.sha256 !== candidateServer.sha256 || previousClient.sha256 !== candidateClient.sha256,
   '候选构建与基线至少有一个发布产物不同')
 const project = resolve(import.meta.dirname, '../..')
 const scratch = join(project, '.ignore')
@@ -27,7 +32,7 @@ mkdirSync(scratch, { recursive: true })
 assert(!lstatSync(scratch).isSymbolicLink() && dirname(realpathSync(scratch)) === realpathSync(project),
   '验证输出目录须在项目正下方')
 const work = mkdtempSync(join(scratch, 'tunnel-compat-'))
-const matrix = [
+const matrix = pqc ? [['candidate', 'PQC 服务端 × PQC 客户端', candidateServer, candidateClient]] : [
   ['baseline', '旧服务端 × 旧客户端', previousServer, previousClient],
   ['old-client', '新服务端 × 旧客户端', candidateServer, previousClient],
   ['old-server', '旧服务端 × 新客户端', previousServer, candidateClient],
@@ -64,7 +69,7 @@ async function runCase(name, body, options) {
   mkdirSync(directory, { mode: 0o700 })
   const result = { name, status: 'failed' }
   report.cases.push(result)
-  active = await fixture(directory, { ...options, candidateServer, candidateClient, previousClient })
+  active = await fixture(directory, { ...options, candidateServer, candidateClient, previousClient, pqc })
   result.enrollments = active.enrollments
   try {
     await body(active)
@@ -102,7 +107,7 @@ try {
       await run.startServer(testingLegacyClient ? previousServer : server)
       if (name === 'candidate') await run.verifyEnrollmentTransport()
       const kcp = server.help.includes('--kcp-relay') && client.help.includes('--relay-kcp-mtu')
-      const provider = await run.startClient(client, 'provider', kcp)
+      const provider = await run.startClient(client, 'provider', kcp, pqc)
       const visitor = await run.startClient(client, 'visitor', kcp)
       await verifyVisitors(run.session, provider, visitor, run.gateway, targets,
         testingLegacyClient ? () => switchServer(run, server) : undefined)
@@ -118,26 +123,25 @@ try {
     })
   }
 
-  for (const [name, server, path] of [
-    ['xtcp-candidate', candidateServer, 'direct'], ['xtcp-baseline', previousServer, 'direct'],
-    ['xtcp-fallback', candidateServer, 'relay'],
-  ]) {
+  const xtcp = [['xtcp-candidate', candidateServer, 'direct'], ['xtcp-fallback', candidateServer, 'relay']]
+  if (!pqc) xtcp.push(['xtcp-baseline', previousServer, 'direct'])
+  for (const [name, server, path] of xtcp) {
     await runCase(name, async run => {
-      await run.startServer(previousServer)
-      const provider = await run.startClient(previousClient, 'previous-client', false)
+      await run.startServer(pqc ? server : previousServer)
+      const provider = await run.startClient(pqc ? candidateClient : previousClient, 'provider-client', false)
       const visitor = await run.startClient(candidateClient, 'candidate-client', false)
       await verifyXtcp(run.session, provider, visitor, run.gateway, targets.tcp, path,
-        server !== previousServer ? () => switchServer(run, server) : undefined)
+        !pqc && server !== previousServer ? () => switchServer(run, server) : undefined)
     }, { discardProbes: path === 'relay' })
   }
 
   await runCase('automatic-relay', async run => {
-    await run.startServer(previousServer)
+    await run.startServer(pqc ? candidateServer : previousServer)
     const provider = await run.startClient(candidateClient, 'automatic-client', false)
     await verifyAutomaticRelay(run, provider, targets)
   }, { automaticRelay: true })
 
-  await runCase('rollback', async run => {
+  if (!pqc) await runCase('rollback', async run => {
     await run.startServer(previousServer)
     const provider = await run.startClient(candidateClient, 'retained-client', false)
     const relayPort = await verifyRelay(run.session, provider, targets, false)
@@ -152,7 +156,7 @@ try {
     console.log('  PASS 回滚旧服务端后原客户端、身份和映射恢复 TCP/UDP 业务')
   })
   report.passed = true
-  console.log('PASS 同大版本发布兼容检查')
+  console.log(pqc ? 'PASS PQC 领证与传输检查' : 'PASS 同大版本发布兼容检查')
 } catch (error) {
   console.error(error.message)
   process.exitCode = 1

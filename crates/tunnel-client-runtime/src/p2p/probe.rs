@@ -15,7 +15,8 @@ use tokio::{
 use tunnel_protocol::{
     Request, Response,
     p2p::{
-        BandwidthPolicy, CandidateReport, PROBE_LEN, parse_probe, probe_packet, usable_alternate,
+        BandwidthPolicy, CandidateReport, PROBE_LEN, TRUST_MAX, parse_probe, probe_packet,
+        usable_alternate,
     },
 };
 use tunnel_transport::{self as wire, Socket};
@@ -122,7 +123,7 @@ pub(super) struct Exchange {
     pub(super) pin: Option<String>,
     pub(super) bandwidth: Option<BandwidthPolicy>,
     pub(super) reuse: bool,
-    pub(super) lease: Option<super::lease::Verifier>,
+    pub(super) lease: super::lease::Verifier,
 }
 
 pub(super) async fn exchange(
@@ -171,20 +172,17 @@ pub(super) async fn exchange(
             Response::P2pManagedPeer { peer } => {
                 let key = key.context("缺少 XTCP 签发私钥")?;
                 ensure!(peer.peer_fingerprint.len() == 43, "XTCP 对端指纹格式无效");
+                ensure!(peer.root.len() <= TRUST_MAX, "XTCP 信任锚超出信令上限");
                 tunnel_pki::verify_p2p_anchor(root, &peer.root)?;
-                let lease = peer
-                    .signed_lease
-                    .map(|offer| {
-                        super::lease::Verifier::bind(
-                            *offer,
-                            local,
-                            peer.access_id,
-                            expected_path,
-                            (&peer.certificate, &peer.peer_fingerprint),
-                            role,
-                        )
-                    })
-                    .transpose()?;
+                let offer = peer.signed_lease.context("缺少 XTCP 签名租约")?;
+                let lease = super::lease::Verifier::bind(
+                    *offer,
+                    local,
+                    peer.access_id,
+                    expected_path,
+                    (&peer.certificate, &peer.peer_fingerprint),
+                    role,
+                )?;
                 let identity = Identity::managed(&key, peer.certificate)?;
                 break (
                     peer.access_id,
