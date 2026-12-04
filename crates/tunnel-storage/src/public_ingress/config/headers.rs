@@ -54,7 +54,7 @@ pub(super) fn normalize_headers(headers: &mut BTreeMap<String, String>) -> Resul
                     | "x-real-ip"
                     | "authorization"
             ) && !name.starts_with("x-forwarded-")
-                && !name.starts_with("x-tunnel-hook-")
+                && !name.starts_with(http_headers::hooks::HEADER_PREFIX)
                 && !name.starts_with("sec-websocket-"),
             "不允许改写连接控制、认证、握手、来源或钩子保留头"
         );

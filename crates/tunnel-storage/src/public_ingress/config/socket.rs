@@ -50,6 +50,7 @@ impl PublicRouteConfig {
             rewrite_host: None,
             request_headers: Default::default(),
             response_headers: Default::default(),
+            registered_hook_headers: Default::default(),
             request_header_rules: Vec::new(),
             response_header_rules: Vec::new(),
             force_https: false,

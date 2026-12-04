@@ -10,10 +10,10 @@ macro_rules! route_row {
         impl FromRow<'_, $driver_row> for PublicRoute {
             fn from_row(row: &$driver_row) -> sqlx::Result<Self> {
                 let settings: String = row.$text("settings")?;
-                let config = crate::decode_persisted_route(&settings).map_err(|source| {
+                let config = super::settings::decode(&settings).map_err(|source| {
                     sqlx::Error::ColumnDecode {
                         index: "settings".into(),
-                        source: Box::new(source),
+                        source: source.into(),
                     }
                 })?;
                 let password: String = row.$text("password_hash")?;

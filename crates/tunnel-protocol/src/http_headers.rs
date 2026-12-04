@@ -5,6 +5,8 @@ use http::{HeaderMap, HeaderName, HeaderValue, header::HOST, uri::Authority};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fmt, net::SocketAddr};
 
+pub mod hooks;
+
 const MAX_RESOLVED_HEADERS: usize = 96;
 const MAX_RESOLVED_HEADER_BYTES: usize = 32 * 1024;
 
@@ -55,7 +57,7 @@ impl Destination {
         !connection_field(name)
             && name != "forwarded"
             && !name.starts_with("x-forwarded-")
-            && !name.starts_with("x-tunnel-hook-")
+            && !name.starts_with(hooks::HEADER_PREFIX)
     }
 }
 

@@ -5,7 +5,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{
-    Database, Mapping, PublicRouteConfig,
+    Database, Mapping,
     accounts::ACCESS_AUDIT,
     repository::{NativeTransaction, native_transaction},
 };
@@ -161,7 +161,7 @@ impl Database {
                 .collect::<sqlx::Result<_>>()?
         });
         for settings in public {
-            let config: PublicRouteConfig = serde_json::from_str(&settings)?;
+            let config = crate::public_ingress::decode_route_settings(&settings)?;
             if config.members().any(|(provider, _)| provider == device) {
                 return Ok(Some(PUBLIC));
             }

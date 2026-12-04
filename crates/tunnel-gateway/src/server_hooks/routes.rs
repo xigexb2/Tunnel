@@ -149,8 +149,7 @@ impl ServerHooks {
         if let Some(label) = changes.label {
             candidate.label = label;
         }
-        candidate.request_headers.extend(changes.headers.request);
-        candidate.response_headers.extend(changes.headers.response);
+        candidate.registered_hook_headers = changes.headers;
         if candidate.normalize().is_err() {
             state.history.operation(
                 owner,
@@ -268,7 +267,10 @@ async fn run_chain(
             if changes.label.is_some() {
                 message.label = changes.label;
             }
-            message.headers.extend(changes.headers)?;
+            message
+                .headers
+                .extend(changes.headers)
+                .map_err(|_| HookFailure::InvalidResponse)?;
         }
         Ok(HookChanges {
             label: message.label,

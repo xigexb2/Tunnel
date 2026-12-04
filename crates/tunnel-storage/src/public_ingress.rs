@@ -7,6 +7,7 @@ mod domains;
 mod history;
 pub(crate) mod ingresses;
 mod routes;
+mod settings;
 pub(crate) mod web_ports;
 
 pub(super) use certificates::CERTIFICATE_SCHEMA;
@@ -19,6 +20,7 @@ pub use config::{
 pub use domains::{PublicDomain, normalize_public_domain};
 pub use history::PublicRouteChange;
 pub use ingresses::RouteIngress;
+pub(crate) use settings::decode as decode_route_settings;
 pub use web_ports::PublicListenerPort;
 
 pub(super) const PUBLIC_SCHEMA: &str = r#"

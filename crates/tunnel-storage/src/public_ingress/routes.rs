@@ -3,7 +3,7 @@
 mod read;
 
 use super::history::PublicRouteChange;
-use super::{PublicRoute, PublicRouteConfig};
+use super::{PublicRoute, PublicRouteConfig, settings};
 use crate::{
     Database,
     repository::{NativeTransaction, native_transaction},
@@ -24,7 +24,7 @@ impl Database {
         password_hash: Option<String>,
     ) -> Result<PublicRouteChange> {
         let key = prepare(&mut config, password_hash.as_deref())?;
-        let settings = serde_json::to_string(&config)?;
+        let settings = settings::encode(&config)?;
         let mut tx = self.begin_native_security_write(owner).await?;
         self.check_public_backend_owners(&mut tx, owner, &config)
             .await?;
@@ -97,7 +97,7 @@ impl Database {
             previous.revision,
         );
         let key = prepare(&mut config, password_hash.as_deref())?;
-        let settings = serde_json::to_string(&config)?;
+        let settings = settings::encode(&config)?;
         let next = revision.checked_add(1).context("路由配置代次超出范围")?;
         ensure!(revision > 0, "路由配置代次无效");
         let action = match (previous.config.enabled, config.enabled) {

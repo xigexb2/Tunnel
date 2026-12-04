@@ -30,6 +30,9 @@ where
     B::Error: Into<ProxyError>,
 {
     let hook_headers = work.take_hook_headers();
+    config
+        .registered_hook_headers
+        .apply_request(request.headers_mut())?;
     hook_headers.apply_request(request.headers_mut())?;
     let mut revoked = work.revocation();
     let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
@@ -66,6 +69,9 @@ where
             "目标未确认 WebSocket 握手"
         );
         headers::prepare_response(response.headers_mut(), config, true, response_headers)?;
+        config
+            .registered_hook_headers
+            .apply_response(response.headers_mut())?;
         hook_headers.apply_response(response.headers_mut())?;
         let backend = upgrade::on(&mut response);
         *switched
@@ -80,6 +86,9 @@ where
         return Ok(response.map(|_| empty()));
     }
     headers::prepare_response(response.headers_mut(), config, false, response_headers)?;
+    config
+        .registered_hook_headers
+        .apply_response(response.headers_mut())?;
     hook_headers.apply_response(response.headers_mut())?;
     // 只要响应仍在转发就保留驱动，客户端提前断开时取消对应目标连接
     let access = RouteAccess(revoked);

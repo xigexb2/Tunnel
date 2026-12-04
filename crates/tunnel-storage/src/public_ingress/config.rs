@@ -154,6 +154,9 @@ pub struct PublicRouteConfig {
     pub request_header_rules: Vec<http_headers::Rule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub response_header_rules: Vec<http_headers::Rule>,
+    /// 只有可信注册钩子可以给路由写入此字段。
+    #[serde(skip)]
+    pub registered_hook_headers: http_headers::hooks::HookHeaders,
     #[serde(default)]
     pub force_https: bool,
     #[serde(default)]
@@ -291,6 +294,11 @@ impl PublicRouteConfig {
             !self.connect_passthrough || self.kind == PublicKind::Tcpmux,
             "只有 TCPMUX 支持 CONNECT 透传"
         );
+        ensure!(
+            self.registered_hook_headers.is_empty() || self.kind == PublicKind::Http,
+            "仅 HTTP 支持注册钩子注解"
+        );
+        self.registered_hook_headers.validate()?;
         self.normalize_route_headers()?;
         if let Some(check) = &mut self.health_check {
             check.normalize(self.kind)?;
