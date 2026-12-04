@@ -65,8 +65,8 @@ fn asn_reader<S: AsRef<[u8]>>(bytes: S) -> Result<Reader<S>> {
 pub(crate) const VALIDATORS: [crate::ValidateDownload; 4] = [
     |bytes| dat::geoip(bytes).map(drop),
     dat::geosite,
-    |bytes| country_reader(bytes).map(drop),
-    |bytes| asn_reader(bytes).map(drop),
+    |bytes| Ok(country_reader(bytes)?.verify()?),
+    |bytes| Ok(asn_reader(bytes)?.verify()?),
 ];
 
 #[derive(Clone, Default)]

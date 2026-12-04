@@ -52,6 +52,7 @@ struct Inner {
 
 struct Runtime {
     settings: Settings,
+    settings_revision: u64,
     data: Option<Arc<Data>>,
     queued: bool,
     status: Status,
@@ -90,6 +91,7 @@ impl GeoX {
             ready: Notify::new(),
             state: RwLock::new(Runtime {
                 settings,
+                settings_revision: 0,
                 data: data.map(Arc::new),
                 queued: false,
                 status,
@@ -128,9 +130,18 @@ impl GeoX {
                 .await??;
             {
                 let mut state = inner.state.write().unwrap_or_else(PoisonError::into_inner);
-                if state.settings != settings {
+                let source_changed = state.settings.urls != settings.urls
+                    || state.settings.proxy_id != settings.proxy_id;
+                if source_changed || state.settings.enabled != settings.enabled {
+                    state.settings_revision += 1;
                     state.status.last_attempt_at = None;
                     state.status.error = None;
+                    if !settings.enabled {
+                        state.queued = false;
+                    } else if source_changed && settings.auto_update {
+                        state.queued = true;
+                    }
+                    state.status.updating |= state.queued;
                 }
                 state.settings = settings;
             }
@@ -154,12 +165,17 @@ impl GeoX {
 
     pub async fn run(&self, fetcher: Arc<dyn Fetcher>) {
         loop {
-            if let Some(settings) = self.next_update() {
-                if let Err(error) = self.update(&settings, fetcher.as_ref()).await {
+            if let Some((settings, revision)) = self.next_update() {
+                let result = self.update(&settings, revision, fetcher.as_ref()).await;
+                let mut state = self.write();
+                if let Err(error) = result
+                    && state.settings_revision == revision
+                {
                     tracing::warn!(%error, "GeoX 更新未完成");
-                    self.write().status.error = Some("更新失败，请检查下载地址和代理配置后重试");
+                    state.status.error = Some("更新失败，请检查下载地址和代理配置后重试");
                 }
-                self.write().status.updating = false;
+                state.status.updating = state.queued;
+                continue;
             }
             tokio::select! {
                 _ = self.0.ready.notified() => {},
@@ -168,7 +184,7 @@ impl GeoX {
         }
     }
 
-    fn next_update(&self) -> Option<Settings> {
+    fn next_update(&self) -> Option<(Settings, u64)> {
         let mut state = self.write();
         if !state.settings.enabled {
             state.queued = false;
@@ -190,16 +206,28 @@ impl GeoX {
         state.queued = false;
         state.status.updating = true;
         state.status.last_attempt_at = Some(now);
-        Some(state.settings.clone())
+        Some((state.settings.clone(), state.settings_revision))
     }
 
-    async fn update(&self, settings: &Settings, fetcher: &dyn Fetcher) -> Result<()> {
+    async fn update(
+        &self,
+        settings: &Settings,
+        revision: u64,
+        fetcher: &dyn Fetcher,
+    ) -> Result<()> {
         let stage = persistence::Stage::new(&self.0.dir)?;
         for ((name, url, limit), validate) in settings.urls.files().zip(data::VALIDATORS) {
-            let bytes = fetcher
-                .fetch(url, settings.proxy_id.as_deref(), limit, validate)
-                .await
-                .with_context(|| format!("下载 {name}"))?;
+            let mut download = fetcher.fetch(url, settings.proxy_id.as_deref(), limit, validate);
+            // 配置切换时停止等待旧数据源，文件写入和数据发布仍保持顺序。
+            let bytes = loop {
+                if self.read().settings_revision != revision {
+                    return Ok(());
+                }
+                tokio::select! {
+                    result = &mut download => break result.with_context(|| format!("下载 {name}"))?,
+                    _ = self.0.ready.notified() => {},
+                }
+            };
             ensure!(
                 !bytes.is_empty() && bytes.len() <= limit,
                 "GeoX 文件大小无效"
@@ -214,7 +242,7 @@ impl GeoX {
         })
         .await??;
         let _commit = self.0.change.lock().await;
-        if &self.read().settings != settings {
+        if self.read().settings_revision != revision {
             return Ok(());
         }
         let dir = self.0.dir.clone();
