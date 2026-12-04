@@ -4,7 +4,7 @@
 
 ## Why can't I reach the console remotely?
 
-Port `9650/TCP` provides direct console and management API access over HTTP/1.1 and cleartext HTTP/2. Port `9650/UDP` serves management HTTP/3 with the gateway certificate and handles device enrollment. Nginx on the same host accepts HTTPS on `443/TCP` and can serve HTTP/3 on `443/UDP`. It forwards management requests over `/run/xigexb-tunnel/admin.sock`. Business applications use a separate Web Reverse Proxy listener. [Nginx example](../../deploy/nginx-console.conf) · [Business routing example](examples.md#publish-an-internal-application-with-web-reverse-proxy)
+Port `9650/TCP` provides direct console and management API access over HTTP/1.1 and cleartext HTTP/2. Public browsers use the Nginx HTTPS site. Tunnel clients use `9650/UDP` for device enrollment over PQC HTTP/3. Business applications use a separate Web Reverse Proxy listener. [HTTPS management access](../../deploy/README.en.md#https-management-access) · [Business routing example](examples.md#publish-an-internal-application-with-web-reverse-proxy)
 
 ## What should I check when a client won't connect?
 
@@ -16,4 +16,4 @@ Test the target from the provider host, then check that the mapping is enabled a
 
 ## What should I keep when restarting or upgrading?
 
-Stop the server and copy its data directory and the matching database. Keep the server's root certificate and private key in `cert/` as well. Restore file ownership and permissions before restarting. On the client, keep its data directory, client key, and connection settings. If the client was deployed with `root`, keep its root certificate as well. Upgrade the server first, then upgrade clients in the same application major version in batches. [Deployment guide](../../deploy/README.en.md) · [Release compatibility](reference.md#release-compatibility)
+Stop the server and copy its data directory and the matching database. Keep an offline backup of the root certificate and private key. Restore file ownership and permissions before restarting. For upgrades within the same PQC trust domain, keep the client's data directory, client key, trust material, and connection settings. For a classical-to-PQC cutover, prepare and deploy new certificates on both peers. [Deployment guide](../../deploy/README.en.md) · [Release compatibility](reference.md#release-compatibility)

@@ -4,6 +4,8 @@
 
 Install the Rust toolchain pinned by the repository, Node.js 24, and the pnpm version specified in `package.json`. From the repository root, build the console before compiling the Rust binaries. Compilation embeds the console assets in the server binary. [Rust toolchain](../../rust-toolchain.toml) · [Console dependencies](../../web/console/package.json)
 
+AWS-LC needs a C toolchain for the target platform. Install GCC or Clang and system development headers on Linux, Xcode Command Line Tools on macOS, or the Visual Studio C++ Build Tools for Windows MSVC. On Windows x64, you can also install NASM to assemble locally. For cross-compilation, install the target C toolchain as well.
+
 ```sh
 pnpm --dir web/console install --frozen-lockfile
 pnpm --dir web/console build

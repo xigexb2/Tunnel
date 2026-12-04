@@ -12,18 +12,17 @@
 | `database` | Defaults to `sqlite`. Select `postgres` or `mysql` and set the connection string through `TUNNEL_DATABASE_URL`. |
 | `data_path`, `log_path` | [Data and log directories](#data-and-log-directories), shared by both binaries. |
 | `flow_journal` | Persist pending traffic statistics batches. Defaults to `false`. When enabled, pending batches are saved in `flow-journal/` under the data directory. Enable it with `--flow-journal` or `TUNNEL_FLOW_JOURNAL=true`. |
-| `root_ca_pem_path`, `root_ca_key_path` | Root certificate and private key used to issue and rotate the Tunnel CA. Defaults to `cert/root.pem` and `cert/root.key`. Set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to use custom paths. [Generate a root CA](setup.md#generate-a-root-ca) |
+| `managed_pki_seed` | PQC material to import on first installation. The directory contains `root.pem`, `issuer.pem`, and `issuer.key`. Set it with `--managed-pki-seed` or `TUNNEL_MANAGED_PKI_SEED`. [Offline issuance](setup.md#generate-a-root-ca) |
 | `admin_password` | Initial administrator password. Also available as `--admin-password` or `TUNNEL_INIT_ADMIN_PASSWORD`. |
 | `admin_password_file` | Optional initial administrator password file, read during administrator initialization. |
-| `admin` | Direct Tunnel management listener. Defaults to `0.0.0.0:9650`. TCP serves cleartext HTTP. UDP serves management HTTP/3 and device enrollment with the gateway certificate. Both use the actual connection peer IP. |
+| `admin` | Defaults to `0.0.0.0:9650`. TCP serves the console and management API over cleartext HTTP. UDP serves device enrollment over PQC HTTP/3 with the gateway certificate. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
 | `kcp_relay` | KCP work relay on `0.0.0.0:9654` (UDP) by default. Set this key to override the listen address or port. |
 | `p2p_probe` | Optional dedicated XTCP probe listener. XTCP shares the gateway UDP listener by default. Clients use the address resolved from the gateway hostname and the probe listener's port. |
-| `acme_lego` | Path to the lego executable for DNS-01 issuance. You can also set `TUNNEL_ACME_LEGO`. The server image includes lego. |
-| `acme_staging` | Use the Let's Encrypt staging environment. Defaults to `false` and requires `acme_lego` or `TUNNEL_ACME_LEGO`. Enable it on a test instance with a separate database and data directory. Public browsers do not trust staging certificates. |
-| `ssh_gateway_listen` | When the separate SSH gateway runs on the same host, set the same `TUNNEL_SSH_GATEWAY_LISTEN` for both processes. The main server reserves that port number. |
+| `acme_lego`, `acme_staging` | Accepted for existing configurations. Tunnel's built-in Let's Encrypt DNS-01 issuance is disabled. Import externally issued ML-DSA-65 certificates for Tunnel TLS listeners, or manage public browser certificates in Nginx. |
+| `ssh_gateway_listen` | When the separate SSH gateway runs on the same host, set the same `TUNNEL_SSH_GATEWAY_LISTEN` for both processes. The main server reserves that port number. SSH clients must support `mlkem768x25519-sha256`. Check with `ssh -Q kex`. The gateway uses OpenSSH Ed25519 keys for host and user authentication. |
 
 The initial password is read in this order of precedence. Command-line options override environment variables, which override YAML or TOML. The direct settings are `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, and `admin_password`. The optional file settings are `--admin-password-file`, `TUNNEL_ADMIN_PASSWORD_FILE`, and `admin_password_file`. A direct value takes precedence over a file at the same level. Remove the temporary password setting after administrator initialization.
 
@@ -41,7 +40,7 @@ TCP/UDP mappings to an HTTP, HTTPS, WS, or WSS target can set custom request hea
 
 To create a visitor tunnel, select source client A and its listen address and port, then select destination client B and the target address and port. The source client must bind the socket before the mapping is saved. Select the ingress and target protocols separately. XTCP direct connections use TCP at both ends.
 
-On Linux, once `/run/xigexb-tunnel` is provisioned, Tunnel creates `admin.sock` there at startup. Nginx on the same host terminates public HTTPS, forwards management requests through that socket, and overwrites `X-Real-IP` with `$remote_addr`. The socket returns 400 if `X-Real-IP` is missing, duplicated, or invalid. `X-Forwarded-Proto: https` enables secure session cookies. Device enrollment uses only the gateway's direct HTTP/3 listener. Direct management TCP and HTTP/3 use the actual connection peer IP. Tunnel sets secure session cookies automatically for direct HTTP/3 and HTTPS forwarded over the socket. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
+Nginx terminates public HTTPS. It can forward management requests over HTTP to `9650/TCP` or through `/run/xigexb-tunnel/admin.sock` on the same host. The TCP listener uses the actual peer IP. In socket mode, Nginx overwrites `X-Real-IP` with `$remote_addr`. Tunnel validates the header and uses `X-Forwarded-Proto: https` to set secure session cookies. Device enrollment uses the separate PQC HTTP/3 listener on `9650/UDP`. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
 
 ### Web Reverse Proxy
 
@@ -51,7 +50,7 @@ Set the route's `listen_port` to an enabled and assigned port from the pool. Mul
 
 Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), select TCPMUX and choose an enabled, assigned TCP port from the pool. Multiple TCPMUX routes on the same port match by CONNECT target name and optional username. After upgrading, edit existing TCPMUX routes without a port and choose one before enabling them. Remove the former `tcpmux_proxy` startup setting before upgrading. [TCPMUX example](examples.md#share-a-tcp-entry-point-with-tcpmux)
 
-Existing web routes without a selected port use `http_proxy` (HTTP/WS), `https_terminate` (HTTPS/WSS), and `https_http3` (HTTP/3) from the startup configuration. When the gateway terminates TLS, upload the certificate and private key for each business domain under **Domains and Certificates**, or configure ACME DNS-01 issuance. HTTPS passthrough uses `https_proxy`. The gateway selects a route by SNI and the target service completes the TLS handshake. Dedicated WebSocket TCP/UDP routes also require the listener port to be registered. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup.
+Existing web routes without a selected port use `http_proxy` (HTTP/WS), `https_terminate` (HTTPS/WSS), and `https_http3` (HTTP/3) from the startup configuration. When Tunnel terminates TLS, upload each business domain's ML-DSA-65 certificate chain and private key under **Domains and Certificates**. Peers need support for `X25519MLKEM768`. HTTPS passthrough uses `https_proxy`. The gateway selects a route by SNI and the target service completes the TLS handshake. Dedicated WebSocket TCP/UDP routes also require the listener port to be registered. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup.
 
 By default, the management listener bans a client IP for 30 days on its eleventh consecutive failed password verification and keeps up to 10,000 active bans. These limits can be changed under **Security → Security Management**. Bans are saved in the local data directory and survive a restart. When the list fills up, the listener evicts the oldest ban. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
 
@@ -67,16 +66,18 @@ Tunnel servers and clients automatically use binary protocol `v1`.
 
 WebSocket carriers with inner TLS use the role-specific subprotocols `xigexb-tunnel.control-inner-tls.msgpack.v1`, `xigexb-tunnel.relay-inner-tls.msgpack.v1`, or `xigexb-tunnel.visit-inner-tls.msgpack.v1`. The inner TLS session negotiates the corresponding native ALPN.
 
-Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The management API and device enrollment exchange HTTP JSON. Device enrollment uses the direct management HTTP/3 listener.
+Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The management API exchanges JSON over cleartext HTTP. Device enrollment exchanges JSON over direct PQC HTTP/3.
 
 - **Version and capabilities.** Verify the role and protocol generation at connection setup. Enable optional capabilities after negotiation. Send future optional fields or messages only to peers that advertise the corresponding capability. Changes that break the wire contract require a new protocol generation.
-- **Authentication and compression.** Device sessions use TLS 1.3 and verify certificates in both directions. Work relays negotiate DEFLATE separately for business frames. Compression is used on frames where it reduces the payload size, and decoding enforces a decompressed-size limit. Control and authentication frames are sent directly after protocol encoding.
+- **Authentication and compression.** Device sessions use TLS 1.3 with mutual ML-DSA-65 certificate authentication and `X25519MLKEM768` key exchange. Work relays negotiate DEFLATE separately for business frames. Compression is used on frames where it reduces the payload size, and decoding enforces a decompressed-size limit. Control and authentication frames are sent directly after protocol encoding.
 
 ### Release compatibility
 
-Starting with binary protocol v1, the application major version `x` in `x.y.z` defines the release compatibility policy. Before releasing a version within the same major, verify that older clients connect to the new server and new clients connect to older servers. Features supported by both peers continue to work. New features depend on the negotiated capabilities.
+Starting with binary protocol v1, verify connections between older and newer servers and clients in the same application major when they share the same certificate and handshake policy. Features supported by both peers continue to work. New features depend on the negotiated capabilities.
 
-Application and wire protocol versions are independent. The protocol handshake determines whether the peers can use a common wire version, including across application majors. The release compatibility commitment covers peers in the same application major. Upgrade the server first and confirm that existing clients reconnect and their mappings work before upgrading clients in batches.
+Application and wire protocol versions are independent. Peers negotiate the application protocol after the TLS handshake. For upgrades within the same trust policy, upgrade the server first and confirm that existing clients reconnect and their mappings work before upgrading clients in batches.
+
+The cutover from classical certificates to strict PQC changes both the trust material and available handshake algorithms. Strict PQC endpoints reject classical certificates and peers that only support classical key exchange during TLS negotiation. Provision the new identities before switching both peers in the same maintenance window. To roll back, restore matching previous versions of both peers and their pre-cutover backups. [Generate PQC deployment material](setup.md#generate-a-root-ca) · [Release checks](../../deploy/compat/README.md#严格-pqc)
 
 Client details show the last successful protocol generation and handshake time. When a server supports multiple generations, check clients and connections on each node before retiring the older generation. Confirm the status of offline clients without a recorded handshake. [Release checks](../../deploy/compat/README.md)
 
@@ -106,7 +107,7 @@ The native client reads `app.yml` or `client.yml` from the current directory, in
 | `certificate` | Client certificate chain extracted from the ZIP downloaded in the console. The template uses `cert/client.pem`. |
 | `certificate_key` | Client PEM private key. The template uses `cert/client.key`. |
 | `tunnel_ca` | Tunnel CA certificate. The template uses `cert/tunnel-ca.pem`. |
-| `root` | Existing root certificate deployments can retain this setting and their current local identity directory. |
+| `root` | Path to the public ML-DSA-65 root certificate for a native client. You can also set `--root`. Use the registration key to enroll over direct HTTP/3. Omit the three client PEM options. |
 | `data_path`, `log_path` | The data directory holds the client's local state and identity. See [Data and log directories](#data-and-log-directories). |
 | `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
 | `web_endpoint` | Gateway HTTPS origin for direct HTTP/3, such as `https://api.tunnel.example.com:9650`. Use the scheme, hostname, and optional port. The implicit port is `9650/UDP`. The client uses this origin to obtain the transport token and update certificate trust. You can also set it with `--web-endpoint` or `TUNNEL_CLIENT_WEB_ENDPOINT`. |

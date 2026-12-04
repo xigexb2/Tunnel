@@ -7,10 +7,7 @@ database: sqlite
 # log_path: /srv/tunnel/logs
 # 首次启动可填写初始管理员密码，也可使用 TUNNEL_INIT_ADMIN_PASSWORD 或 admin_password_file。
 # admin_password: ""
-# 默认使用部署目录的 cert/root.pem 和 cert/root.key 生成和轮换 Tunnel CA
-# 使用自定义文件名时可通过 ROOT_CA_PEM_PATH 和 ROOT_CA_KEY_PATH 指定路径
-
-# 原生部署启用 DNS-01 签发时，填写 lego 可执行文件的路径。
-# acme_lego: ./lego
+# 首次启动使用离线签发的 ML-DSA-65 材料目录，包含 root.pem、issuer.pem 和 issuer.key。
+# managed_pki_seed: ./pki
 
 log_level: info

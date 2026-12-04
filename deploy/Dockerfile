@@ -8,6 +8,8 @@ RUN pnpm build
 
 FROM rust:1.95.0-alpine3.23 AS rust
 WORKDIR /build
+# AWS-LC 需要目标平台的 C 编译器和汇编器。
+RUN apk add --no-cache build-base
 # 从项目工具链文件安装编译器及其组件
 COPY rust-toolchain.toml ./
 RUN rustup show active-toolchain || rustup toolchain install --no-self-update

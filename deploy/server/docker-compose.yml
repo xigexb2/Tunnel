@@ -15,15 +15,18 @@ services:
       TUNNEL_DATABASE_URL:
       TUNNEL_DATA_PATH:
       TUNNEL_LOG_PATH:
-      # 管理员初始化后可去掉初始密码设置，保留根证书和私钥供 Tunnel CA 轮换
+      # 管理员初始化后可去掉初始密码设置。
       TUNNEL_INIT_ADMIN_PASSWORD:
-      ROOT_CA_PEM_PATH:
-      ROOT_CA_KEY_PATH:
+      # 首次安装导入公开根证书、Tunnel CA 证书和 Tunnel CA 私钥。
+      TUNNEL_MANAGED_PKI_SEED: /app/cert
+      # 使用离线签发的后继 Tunnel CA 时启用，并挂载对应目录。
+      # TUNNEL_PKI_SUCCESSOR_DIR: /app/pki-successor
     volumes:
       # 先准备自定义配置文件，再启用只读挂载。
       # - ./app.yml:/app/app.yml:ro
       # 使用管理反代套接字时，先准备共享目录，再启用此挂载。
       # - ./run:/run/xigexb-tunnel:rw
       - ./cert:/app/cert:ro
+      # - ./pki-successor:/app/pki-successor:ro
       - ./data:/app/data
       - ./logs:/app/logs

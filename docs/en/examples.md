@@ -42,20 +42,20 @@ For Docker Compose, mount the server catalogue and its supporting files read-onl
 
 ## Forward a WebSocket path to TCP and UDP targets
 
-Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS, upload a valid certificate or configure DNS-01 issuance. Register the WS or WSS listener port under **Port Resources** (端口资源). Create an entry under **Mappings → Route Tunnels → WebSocket TCP/UDP**, then open its details to add exact URL paths starting with `/` and choose their client, protocol, and target address.
+Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS terminated by Tunnel, upload an ML-DSA-65 certificate chain and private key for the domain. Register the WS or WSS listener port under **Port Resources** (端口资源). Create an entry under **Mappings → Route Tunnels → WebSocket TCP/UDP**, then open its details to add exact URL paths starting with `/` and choose their client, protocol, and target address.
 
 Each path can have up to eight TCP or UDP targets. Every WebSocket message goes to all targets. UDP preserves message boundaries, and TCP receives the payload as a byte stream. Raw replies reach the caller as binary WebSocket messages and may interleave.
 
-## Issue and renew a certificate with DNS-01
+## Deploy business certificates
 
-In the domain's certificate drawer, open **DNS-01 Auto Renewal**, select Cloudflare, Alibaba Cloud DNS, Tencent Cloud DNSPod, or AWS Route 53, and enter an ACME contact email and credentials with access to the domain's challenge TXT records. Enable the policy and save it. The same tab shows the last result and next scheduled attempt and allows manual scheduling.
+When Tunnel terminates TLS, upload the ML-DSA-65 certificate chain and private key under **Resources → Domains and Certificates**. The key must match the certificate, and the certificate's SAN must contain the domain. Peers need the trusted CA and `X25519MLKEM768` key exchange support. Upload a replacement chain and key when renewing the certificate. New connections use the replacement.
 
-Issuance and renewal use the `_acme-challenge` TXT record. After successful validation, new TLS connections use the issued certificate. The server container image includes lego. Native installations enable issuance by configuring the local lego executable. [Server configuration](reference.md#server-configuration)
+Nginx can terminate public browser HTTPS and forward HTTP to the business listener. Issue and renew the public site certificate in the Nginx deployment. [Web Reverse Proxy](reference.md#web-reverse-proxy)
 
 ## Publish an internal application with Web Reverse Proxy
 
 1. In **Resources → Port Resources**, register and enable port `62500` and assign it to your workspace. Allow public access to `62500/TCP`.
-2. Under **Resources → Domains and Certificates**, register and assign `app.example.com` and point DNS at the application ingress. Configure its certificate for HTTPS.
+2. Under **Resources → Domains and Certificates**, register and assign `app.example.com` and point DNS at the application ingress. Configure an ML-DSA-65 certificate when Tunnel terminates HTTPS.
 3. Create a route under **Mappings → Route Tunnels → Web Reverse Proxy**. Select `62500` from the port pool, choose the domain, and set path `/`. Select the target client, set the internal destination address to `127.0.0.1` and the port to `3000`. Turn on HTTPS, enable the route, and open `https://app.example.com:62500/`.
 
 Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, and standard WebSockets share the TCP listener. To enable HTTP/3, turn on HTTPS first and ensure that `62500/UDP` is available and reachable. Tunnel management uses port `9650`. [Listener reference](reference.md#server-configuration)

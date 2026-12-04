@@ -12,18 +12,17 @@
 | `database` | 默认 `sqlite`。可选 `postgres`、`mysql`，通过 `TUNNEL_DATABASE_URL` 设置连接字符串。 |
 | `data_path`、`log_path` | [数据和日志目录](#数据和日志目录)，两端共用。 |
 | `flow_journal` | 流量统计批次持久化，默认 `false`。启用后，待确认批次保存在数据目录的 `flow-journal/`。可使用 `--flow-journal` 或 `TUNNEL_FLOW_JOURNAL=true` 开启。 |
-| `root_ca_pem_path`、`root_ca_key_path` | 用于生成和轮换 Tunnel CA 的根证书、根私钥路径。默认是 `cert/root.pem` 和 `cert/root.key`。使用自定义文件名时可通过 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 指定路径。 [生成根 CA](setup.md#生成根-ca) |
+| `managed_pki_seed` | 首次安装导入的 PQC 材料目录。包含 `root.pem`、`issuer.pem` 和 `issuer.key`。可用 `--managed-pki-seed` 或 `TUNNEL_MANAGED_PKI_SEED` 设置。 [离线签发](setup.md#生成根-ca) |
 | `admin_password` | 初始管理员密码。也可使用 `--admin-password` 或 `TUNNEL_INIT_ADMIN_PASSWORD`。 |
 | `admin_password_file` | 可选的初始管理员密码文件。服务端只在初始化管理员时读取。 |
-| `admin` | Tunnel 直连管理入口，默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP，UDP 使用网关证书提供管理端 HTTP/3 和设备领证。两种入口均使用实际对端 IP。 |
+| `admin` | 默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP 管理台和管理 API。UDP 提供使用网关证书的 PQC HTTP/3 领证入口。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
 | `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
 | `kcp_relay` | KCP 工作中继默认监听 `0.0.0.0:9654`（UDP）。仅在修改监听地址或端口时设置。 |
 | `p2p_probe` | 可指定独立的 XTCP 探测监听，默认复用网关 UDP。客户端使用网关主机名解析所得的地址和探测监听端口。 |
-| `acme_lego` | DNS-01 签发使用的 lego 可执行文件，也可通过 `TUNNEL_ACME_LEGO` 设置。服务端镜像内置 lego。 |
-| `acme_staging` | 切换至 Let's Encrypt 测试环境，默认 `false`，需同时设置 `acme_lego` 或 `TUNNEL_ACME_LEGO`。请在使用独立数据库和数据目录的测试实例启用，签发的测试证书不受公共浏览器信任。 |
-| `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。 |
+| `acme_lego`、`acme_staging` | 兼容既有启动配置。Tunnel 内置的 Let's Encrypt DNS-01 签发已停用。使用外部签发的 ML-DSA-65 证书，或在 Nginx 上管理面向浏览器的公网证书。 |
+| `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。SSH 客户端须支持 `mlkem768x25519-sha256`，可用 `ssh -Q kex` 检查。网关主机和用户身份使用 OpenSSH Ed25519 密钥。 |
 
 初始管理员密码按命令行、环境变量、配置文件的顺序读取。对应的直接设置是 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 和 YAML 或 TOML 中的 `admin_password`。也可在任一层使用 `--admin-password-file`、`TUNNEL_ADMIN_PASSWORD_FILE` 或 `admin_password_file`。同一优先级同时设置时，直接值优先。管理员初始化后可移除临时密码设置。
 
@@ -41,7 +40,7 @@
 
 新建访问者穿透时选择来源客户端 A 及其监听地址、端口，再选择目标客户端 B 及目的地址、端口。来源端实际绑定成功后才保存。入口协议和目标协议可分别选择，XTCP 直连使用 TCP 入口和 TCP 目标。
 
-在 Linux 上准备 `/run/xigexb-tunnel` 后，Tunnel 在启动时自动创建 `admin.sock`。同机 Nginx 终止公网 HTTPS，通过该套接字转发管理请求，并用 `$remote_addr` 覆盖 `X-Real-IP`。此入口要求一个有效的 `X-Real-IP`，缺失、重复或无效时返回 400。`X-Forwarded-Proto: https` 用于设置安全会话 Cookie。设备领证仅走网关的直连 HTTP/3。直连管理 TCP 和 HTTP/3 均使用实际对端 IP。Tunnel 在直连 HTTP/3 和经套接字转发的 HTTPS 会话中自动设置安全 Cookie。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
+前置 Nginx 负责终止公网 HTTPS。管理请求可通过 HTTP 回源到 `9650/TCP`，也可通过同机的 `/run/xigexb-tunnel/admin.sock` 转发。TCP 管理入口使用实际对端 IP。套接字模式下，Nginx 用 `$remote_addr` 覆盖 `X-Real-IP`，Tunnel 校验该头并用 `X-Forwarded-Proto: https` 设置安全会话 Cookie。设备领证使用独立的 `9650/UDP` PQC HTTP/3 入口。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
 
 ### Web 反向代理
 
@@ -51,7 +50,7 @@
 
 在「穿透映射 → 路由穿透 → 业务路由」选择 TCPMUX，并从端口池选择已启用且已授权的 TCP 端口。同一端口上的多条 TCPMUX 路由按 CONNECT 目标名称和可选用户名分流。升级后，编辑未设置端口的既有 TCPMUX 路由，选好端口再启用。升级前移除旧启动配置项 `tcpmux_proxy`。 [TCPMUX 示例](examples.md#用-tcpmux-共享-tcp-入口)
 
-既有未指定业务端口的 Web 路由使用启动配置中的 `http_proxy`（HTTP/WS）、`https_terminate`（HTTPS/WSS）和 `https_http3`（HTTP/3）。由网关终止 TLS 时，为每个业务域名在「域名与证书」上传证书与私钥，或配置 ACME DNS-01 签发。HTTPS 透传使用 `https_proxy`，网关按 SNI 选择路由，目标服务完成 TLS 握手。专用 WebSocket TCP/UDP 路由还需登记对应监听端口。固定监听默认按启用的路由绑定，设置 `public_listen_always` 可以预先绑定。
+既有未指定业务端口的 Web 路由使用启动配置中的 `http_proxy`（HTTP/WS）、`https_terminate`（HTTPS/WSS）和 `https_http3`（HTTP/3）。由 Tunnel 终止 TLS 时，为每个业务域名在「域名与证书」上传 ML-DSA-65 证书链和私钥，对端需支持 `X25519MLKEM768`。HTTPS 透传使用 `https_proxy`，网关按 SNI 选择路由，目标服务完成 TLS 握手。专用 WebSocket TCP/UDP 路由还需登记对应监听端口。固定监听默认按启用的路由绑定，设置 `public_listen_always` 可以预先绑定。
 
 按默认策略，同一客户端 IP 第 11 次连续密码验证失败时会被封禁 30 天，系统最多保留 10,000 条有效封禁。这些值可在「安全 → 安全管理」中调整。封禁记录保存在本地数据目录，服务重启后继续生效，容量满时淘汰最早的记录。命中封禁的请求在管理台页面、静态资源和管理 API 路由前被拦截，已建立的实时事件流在下一次采样时结束。直连返回空的 HTTP 444 并关闭 HTTP/1.x 连接。Nginx 部署示例收到上游 444 时直接断开客户端连接。
 
@@ -67,16 +66,18 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 
 使用 WebSocket 承载内层 TLS 时，按角色选择 `xigexb-tunnel.control-inner-tls.msgpack.v1`、`xigexb-tunnel.relay-inner-tls.msgpack.v1` 或 `xigexb-tunnel.visit-inner-tls.msgpack.v1`。内层 TLS 会话协商相应的原生 ALPN。
 
-业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。管理 API 和设备领证接口使用 HTTP JSON。设备领证使用管理入口的直连 HTTP/3。
+业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。管理 API 在明文 HTTP 上交换 JSON，设备领证在直连 PQC HTTP/3 上交换 JSON。
 
 - **代次与能力。** 建立连接时验证协议角色和代次。可选能力经协商后启用。未来新增的可选字段或消息仅在对端声明对应能力后发送。破坏线协议契约的变更需要升级代次。
-- **认证与压缩。** 设备连接使用 TLS 1.3 并双向校验证书。工作中继单独协商业务帧的 DEFLATE 压缩，仅在压缩能减小负载时使用，并限制解包后的大小。控制帧和认证帧按对应协议编码后直接发送。
+- **认证与压缩。** 设备连接使用 TLS 1.3、ML-DSA-65 双向证书认证和 `X25519MLKEM768` 密钥交换。工作中继单独协商业务帧的 DEFLATE 压缩，仅在压缩能减小负载时使用，并限制解包后的大小。控制帧和认证帧按对应协议编码后直接发送。
 
 ### 发布兼容约定
 
-从首版二进制协议开始，应用版本 `x.y.z` 的 `x` 是发布兼容范围。同一 `x` 内发布前必须验证旧客户端连接新服务端和新客户端连接旧服务端。两端共同支持的功能可继续使用，新增功能按实际协商能力启用。
+从首版二进制协议开始，同一应用大版本内且使用相同证书和握手策略的版本，发布前须核对新旧服务端与客户端互通。两端共同支持的功能可继续使用，新增功能按实际协商能力启用。
 
-应用版本与线上协议版本独立。连接时根据实际协议握手判定版本是否兼容，跨应用大版本也按此处理。发布兼容承诺覆盖同一应用大版本。升级时先更新服务端，确认已有客户端重新上线和业务正常，再分批更新客户端。
+应用版本与线上协议版本独立。两端完成 TLS 握手后再协商应用协议。延用相同信任策略升级时，先更新服务端，确认已有客户端重新上线和业务正常，再分批更新客户端。
+
+传统证书到严格 PQC 的切换同时更换信任材料和握手算法。严格 PQC 端点在 TLS 握手阶段拒绝传统证书和只支持传统密钥交换的对端。部署前签发并分发新身份，在同一维护窗口切换两端。回滚使用一致的旧版本两端和切换前的备份。 [生成 PQC 部署材料](setup.md#生成根-ca) · [发布验收](../../deploy/compat/README.md#严格-pqc)
 
 客户端详情显示最近成功握手的协议代次和时间。以后服务端同时支持多个代次时，停用旧代次前先核对各节点上的客户端和旧代次连接。离线且缺少记录的客户端需要单独确认。 [发布验收](../../deploy/compat/README.md)
 
@@ -106,7 +107,7 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 | `certificate` | 从管理台下载的 ZIP 中解压出的客户端证书链，模板路径为 `cert/client.pem`。 |
 | `certificate_key` | 客户端 PEM 私钥，模板路径为 `cert/client.key`。 |
 | `tunnel_ca` | Tunnel CA 证书，模板路径为 `cert/tunnel-ca.pem`。 |
-| `root` | 已用根证书部署的客户端可保留此项，并继续使用原有本机身份目录。 |
+| `root` | 原生客户端的公开 ML-DSA-65 根证书路径，也可用 `--root` 指定。使用登记密钥直连 HTTP/3 首次领证，省略三个客户端 PEM 配置项。 |
 | `data_path`、`log_path` | 本机状态和身份保存在数据目录。见 [数据和日志目录](#数据和日志目录)。 |
 | `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
 | `web_endpoint` | 网关直连 HTTP/3 的 HTTPS 地址，例如 `https://api.tunnel.example.com:9650`。也可通过 `--web-endpoint` 或 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置。只填写协议、主机和可选端口。省略端口时使用 `9650/UDP`。客户端通过此地址获取传输口令和更新证书信任。 |
