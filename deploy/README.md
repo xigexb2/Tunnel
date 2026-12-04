@@ -49,11 +49,11 @@ security_opt:
 
 用 Nginx 提供 HTTPS 时，配置管理台域名和站点证书，监听 `443/TCP`。需要 HTTP/3 时再启用 `443/UDP`。在 `proxy_pass http://TUNNEL_WEB_ADDRESS:9650` 中，将 `TUNNEL_WEB_ADDRESS` 换成服务端 Web 地址的域名或 IP。上游请求的 `Host` 使用站点域名，`X-Forwarded-Proto` 设为 `https`，`X-Real-IP` 由 Nginx 用 `$remote_addr` 覆盖。通过 HTTPS 登录时可开启 `admin_secure_cookie`。 [Nginx 配置](nginx-console.conf)
 
-管理入口只从可信反代读取单个有效的 `X-Real-IP`。默认信任 `127.0.0.1` 和 `::1`。跨主机或容器部署 Nginx 时，将 Tunnel 实际看到的反代对端 IP 加入 `admin_trusted_proxy_ip`。其他情况使用连接对端地址。 [配置参考](../docs/zh-cn/reference.md#服务端配置)
+管理入口只从可信反代读取单个有效的 `X-Real-IP`。默认信任 `127.0.0.1` 和 `::1`。跨主机或容器部署 Nginx 时，将 Tunnel 实际看到的反代对端 IP 加入 `admin_trusted_proxy_ip`。其他情况使用连接对端地址。使用 Compose 时，在部署目录的 `app.yml` 中配置此项，并启用 `./app.yml:/app/app.yml:ro` 挂载。 [服务端配置模板](server/app.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
 
 直接访问 Tunnel 的 `9650/UDP` 时，使用网关域名并信任 `cert/root.pem` 中的部署根证书。
 
-客户端的领证地址使用 HTTPS。对公网提供领证入口时，将 `web_endpoint` 指向 HTTPS 域名，由 Nginx 把 `/_xigexb/device-key` 转发到 `9650/TCP`。客户端使用密钥和 PEM 文件取得传输口令及当前 Tunnel CA 证书。
+客户端的领证地址使用 HTTPS。对公网提供领证入口时，将 `web_endpoint` 指向 HTTPS 域名，由 Nginx 通过私有网络把 `/_xigexb/device-key` 转发到 `9650/TCP`。Tunnel 只接受 `admin_trusted_proxy_ip` 中的反代声明 `X-Forwarded-Proto: https`。客户端使用密钥和 PEM 文件取得传输口令及当前 Tunnel CA 证书。
 
 业务域名使用从端口池选择的 Web 反向代理端口。同一端口可按域名与路径分流多个网页、API 和 WebSocket 服务。使用 Nginx 时，将业务站点转发到所选业务端口，将管理站点转发到 `9650/TCP`。 [业务配置示例](../docs/zh-cn/examples.md#用-web-反向代理发布内网应用)
 

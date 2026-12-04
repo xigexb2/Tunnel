@@ -21,6 +21,8 @@ services:
       ROOT_CA_PEM_PATH:
       ROOT_CA_KEY_PATH:
     volumes:
+      # 先准备自定义配置文件，再启用只读挂载。
+      # - ./app.yml:/app/app.yml:ro
       - ./cert:/app/cert:ro
       - ./data:/app/data
       - ./logs:/app/logs

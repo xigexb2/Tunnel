@@ -43,7 +43,7 @@ TCP/UDP mappings to an HTTP, HTTPS, WS, or WSS target can set custom request hea
 
 To create a visitor tunnel, select source client A and its listen address and port, then select destination client B and the target address and port. The source client must bind the socket before the mapping is saved. Select the ingress and target protocols separately. XTCP direct connections use TCP at both ends.
 
-Nginx terminates public HTTPS, forwards requests over HTTP to `9650/TCP`, and overwrites `X-Real-IP` with the client address it receives. The management listener uses a single valid `X-Real-IP` value when the connection comes from a reverse proxy in `admin_trusted_proxy_ip`. In all other cases it uses the connection peer address. Nginx accesses the device token endpoint over its private upstream connection. [Nginx example](../../deploy/nginx-console.conf)
+Nginx terminates public HTTPS, forwards requests over HTTP to `9650/TCP`, and overwrites `X-Real-IP` with the client address it receives. The management listener uses a single valid `X-Real-IP` value when the connection comes from a reverse proxy in `admin_trusted_proxy_ip`. In all other cases it uses the connection peer address. The device token endpoint accepts `X-Forwarded-Proto: https` from trusted proxies over a private upstream connection. [Nginx example](../../deploy/nginx-console.conf)
 
 ### Web Reverse Proxy
 

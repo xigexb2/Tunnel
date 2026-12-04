@@ -49,11 +49,11 @@ Control, work relay, and visitor sessions use separate v1 protocols and MessageP
 
 To serve the console over HTTPS, configure its hostname and site certificate in Nginx and listen on `443/TCP`. Enable `443/UDP` if you use HTTP/3. In `proxy_pass http://TUNNEL_WEB_ADDRESS:9650`, replace `TUNNEL_WEB_ADDRESS` with the hostname or IP address of the Tunnel server's web listener. Set the upstream `Host` to the site hostname and `X-Forwarded-Proto` to `https`. Have Nginx overwrite `X-Real-IP` with `$remote_addr`. You can enable `admin_secure_cookie` for HTTPS sign-ins. [Nginx configuration](nginx-console.conf)
 
-The management listener reads a single valid `X-Real-IP` value from a trusted reverse proxy. It trusts `127.0.0.1` and `::1` by default. When Nginx runs on another host or in another container, add the reverse proxy peer IP observed by Tunnel to `admin_trusted_proxy_ip`. In all other cases it uses the connection peer address. [Configuration reference](../docs/en/reference.md#server-configuration)
+The management listener reads a single valid `X-Real-IP` value from a trusted reverse proxy. It trusts `127.0.0.1` and `::1` by default. When Nginx runs on another host or in another container, add the reverse proxy peer IP observed by Tunnel to `admin_trusted_proxy_ip`. In all other cases it uses the connection peer address. With Compose, set this option in your deployment directory's `app.yml` and enable the `./app.yml:/app/app.yml:ro` mount. [Server template](server/app.yml) · [Configuration reference](../docs/en/reference.md#server-configuration)
 
 For direct access to Tunnel on `9650/UDP`, use the configured gateway hostname and trust the deployment root certificate from `cert/root.pem`.
 
-The client enrollment endpoint uses HTTPS. For public enrollment, set `web_endpoint` to the HTTPS hostname and have Nginx forward `/_xigexb/device-key` to `9650/TCP`. Clients use their keys and PEM files to obtain the transport token and current Tunnel CA certificate.
+The client enrollment endpoint uses HTTPS. For public enrollment, set `web_endpoint` to the HTTPS hostname and have Nginx forward `/_xigexb/device-key` to `9650/TCP` over its private upstream connection. Tunnel accepts `X-Forwarded-Proto: https` for enrollment from reverse proxies listed in `admin_trusted_proxy_ip`. Clients use their keys and PEM files to obtain the transport token and current Tunnel CA certificate.
 
 Business domains use a Web Reverse Proxy port selected from the pool. A port can serve several pages, APIs, and WebSocket services by domain and path. With Nginx, forward the business site to the selected business port and the management site to `9650/TCP`. [Business routing example](../docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy)
 

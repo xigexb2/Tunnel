@@ -43,7 +43,7 @@
 
 新建访问者穿透时选择来源客户端 A 及其监听地址、端口，再选择目标客户端 B 及目的地址、端口。来源端实际绑定成功后才保存。入口协议和目标协议可分别选择，XTCP 直连使用 TCP 入口和 TCP 目标。
 
-Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`，并用接收到的客户端地址覆盖 `X-Real-IP`。仅当连接来自 `admin_trusted_proxy_ip` 配置的可信反代，且只有一个有效的 `X-Real-IP` 值时，管理入口才采用该地址。其他情况使用连接对端地址。设备口令接口通过内网的 Nginx 后端接入。 [Nginx 示例](../../deploy/nginx-console.conf)
+Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`，并用接收到的客户端地址覆盖 `X-Real-IP`。仅当连接来自 `admin_trusted_proxy_ip` 配置的可信反代，且只有一个有效的 `X-Real-IP` 值时，管理入口才采用该地址。其他情况使用连接对端地址。设备口令接口通过内网接入，只接受可信反代声明 `X-Forwarded-Proto: https`。 [Nginx 示例](../../deploy/nginx-console.conf)
 
 ### Web 反向代理
 
