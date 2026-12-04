@@ -215,9 +215,9 @@ fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
         || before.web_http3 != after.web_http3
         || before.username != after.username
         || before.route_user != after.route_user
+        || before.provider != after.provider
         || before.backends != after.backends
-        || (!after.backends.is_empty()
-            && (before.provider != after.provider || before.target != after.target))
+        || (!after.backends.is_empty() && before.target != after.target)
         || before.force_https != after.force_https
         || before.connect_passthrough != after.connect_passthrough
         || before.proxy_protocol != after.proxy_protocol

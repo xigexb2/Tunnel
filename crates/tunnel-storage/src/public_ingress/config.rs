@@ -218,6 +218,10 @@ impl PublicRouteConfig {
                 && (!self.web_http3 || self.web_tls),
             "仅 Web 反向代理可选择监听端口，HTTP/3 需要启用 HTTPS"
         );
+        ensure!(
+            self.listen_port.is_none() || !self.force_https || self.web_tls,
+            "业务端口必须启用 HTTPS 才能设置 HTTPS 跳转"
+        );
         self.label = self.label.trim().to_owned();
         ensure!(
             !self.label.is_empty()
