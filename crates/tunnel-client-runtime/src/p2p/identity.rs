@@ -16,8 +16,9 @@ use tunnel_protocol::p2p::TRUST_MAX;
 
 pub(super) const SERVER_NAME: &str = "p2p.invalid";
 const ALPN: &[u8] = b"xigexb-p2p/1";
-const KEEPALIVE: Duration = Duration::from_secs(2);
-const IDLE_TIMEOUT: quinn::VarInt = quinn::VarInt::from_u32(8_000);
+const KEEPALIVE: Duration = Duration::from_secs(1);
+// 为短时丢包和重传留出余量，同时缩短持续断链后的直连探测等待。
+const IDLE_TIMEOUT: quinn::VarInt = quinn::VarInt::from_u32(4_000);
 
 pub(super) struct Identity {
     certificate: CertificateDer<'static>,
