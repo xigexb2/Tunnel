@@ -210,6 +210,7 @@ pub(super) async fn run(
         (p2p_probe.is_none() && p2p.enabled()).then_some(p2p.as_ref()),
     )?;
     let mut state = state::State::new(db, issuer.clone());
+    state.client_protocols = state::ClientProtocols::open(data.join("client-protocols"));
     state.domain_key_cipher = Some(device_key_cipher.clone());
     state.history.set_gateway_node(history_node);
     relay_tuning.apply(&mut state);
@@ -350,10 +351,13 @@ pub(super) async fn run(
         if !mqtt_finished {
             let _ = tokio::time::timeout(Duration::from_secs(9), &mut mqtt_bridge).await;
         }
-        let _ = tokio::time::timeout(
-            Duration::from_secs(5),
-            admin::flush_history(&state, journal.as_ref()),
-        )
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                admin::flush_history(&state, journal.as_ref()),
+                state.client_protocols.flush()
+            )
+            .0
+        })
         .await;
     };
     tokio::join!(drain_metrics, drain_mqtt_and_history);

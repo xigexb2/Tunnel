@@ -1,0 +1,88 @@
+name: Protocol compatibility
+
+on:
+  pull_request:
+    branches: [dev]
+  push:
+    branches: [dev]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wire-compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # 保留当前大版本已发布的二进制基线，首个基线使用现场部署提交。
+        baseline:
+          - ccda16c408f64a2bdcd6dd0db4859d2ec9fe82a3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Match the application major
+        id: scope
+        env:
+          BASELINE: ${{ matrix.baseline }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+          import tomllib
+
+          def major(source):
+              return tomllib.loads(source)["workspace"]["package"]["version"].split(".", 1)[0]
+
+          previous = subprocess.check_output(["git", "show", os.environ["BASELINE"] + ":Cargo.toml"], text=True)
+          with open("Cargo.toml", encoding="utf-8") as current, open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("same_major=" + str(major(previous) == major(current.read())).lower(), file=output)
+          PY
+      - uses: pnpm/action-setup@v4
+        if: steps.scope.outputs.same_major == 'true'
+        with:
+          package_json_file: web/console/package.json
+      - uses: actions/setup-node@v4
+        if: steps.scope.outputs.same_major == 'true'
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/console/pnpm-lock.yaml
+      - name: Build the console
+        if: steps.scope.outputs.same_major == 'true'
+        working-directory: web/console
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Build the baseline and candidate
+        if: steps.scope.outputs.same_major == 'true'
+        env:
+          BASELINE: ${{ matrix.baseline }}
+        run: |
+          set -euo pipefail
+          baseline_dir="$GITHUB_WORKSPACE/.ignore/protocol-baseline"
+          mkdir -p "$baseline_dir"
+          git archive "$BASELINE" | tar -x -C "$baseline_dir"
+          CARGO_TARGET_DIR="$baseline_dir/target" cargo build --locked \
+            --manifest-path "$baseline_dir/Cargo.toml" -p server -p client
+          cargo build --locked -p server -p client
+      - name: Check the frozen V1 frames
+        if: steps.scope.outputs.same_major == 'true'
+        run: cargo test --locked -p tunnel-protocol --test v1_wire
+      - name: Check live cross-version traffic and rollback
+        if: steps.scope.outputs.same_major == 'true'
+        run: |
+          node deploy/compat/check.mjs \
+            .ignore/protocol-baseline/target/debug/server .ignore/protocol-baseline/target/debug/client \
+            target/debug/server target/debug/client
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: protocol-compat-${{ matrix.baseline }}
+          path: .ignore/tunnel-compat-*/report.json
+          include-hidden-files: true
+          if-no-files-found: ignore

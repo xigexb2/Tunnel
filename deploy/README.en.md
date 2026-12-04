@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [GitHub Releases](https://github.com/xigexb2/Tunnel/releases)
 
-Use the server, clients, and deployment files from the same source revision. The server binary includes the web console. [Build both images](#deploy-from-source)
+The server binary includes the web console. Use the deployment files for each component's own version. [Build both images](#deploy-from-source)
 
 ## Data and log directories
 
@@ -43,7 +43,7 @@ Tunnel uses the following default listeners.
 | `9653/TCP`, `9653/UDP` | Visitor protocol (MessagePack). TCP carries WSS and TCP/TLS. UDP carries QUIC and XTCP probing. Application traffic requires a device certificate, transport token, and mapping grant. |
 | `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. Allow UDP from other hosts. |
 
-Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The web console, management API, and HTTPS enrollment on port `9650` continue to use HTTP. The management API and enrollment exchange JSON. Upgrade the server and every client to the same source revision. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols)
+Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The web console, management API, and HTTPS enrollment on port `9650` continue to use HTTP. The management API and enrollment exchange JSON. Upgrade the server first, then upgrade clients in the same application major version in batches. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols) · [Release compatibility](../docs/en/reference.md#release-compatibility)
 
 ### HTTPS management access
 
@@ -116,7 +116,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## Start native binaries
 
-Use server and client binaries built from the same revision. Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. Before the first start, also set `admin_password`, `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password_file`. Open `http://SERVER_ADDRESS:9650/` and sign in to add clients and download their certificate ZIPs. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
+Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. Before the first start, also set `admin_password`, `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password_file`. Open `http://SERVER_ADDRESS:9650/` and sign in to add clients and download their certificate ZIPs. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
 
 ```sh
 ./server --config ./server.yml run

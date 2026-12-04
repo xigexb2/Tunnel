@@ -2,12 +2,12 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/setup.md)
 
-## Prepare matching binaries or images
+## Prepare binaries or images
 
-- **Native binaries.** Use matching `server` and `client` versions for the target operating system and architecture. The server binary includes the web console. Copy the configuration templates into the deployment directories. The commands below assume `server` and `client` are on your `PATH`. To run them from the current directory, use `./server` and `./client`, or `.\server.exe` and `.\client.exe` in Windows PowerShell. [Build from source](build.md)
-- **Docker images.** Build both images from the same source revision and use their Linux host-network Compose files. Enter the local image tags and set `TUNNEL_DATABASE_URL` under `environment` in the server file for the existing MySQL instance. [Compose deployment layout](../../deploy/README.en.md#start-with-docker-compose) · [Build both images](../../deploy/README.en.md#deploy-from-source)
+- **Native binaries.** Select `server` and `client` binaries for the target operating system and architecture. The server binary includes the web console. Copy the configuration templates into the deployment directories. The commands below assume `server` and `client` are on your `PATH`. To run them from the current directory, use `./server` and `./client`, or `.\server.exe` and `.\client.exe` in Windows PowerShell. [Build from source](build.md)
+- **Docker images.** Use the Linux host-network Compose files. Enter the local image tags and set `TUNNEL_DATABASE_URL` under `environment` in the server file for the existing MySQL instance. [Compose deployment layout](../../deploy/README.en.md#start-with-docker-compose) · [Build both images](../../deploy/README.en.md#deploy-from-source)
 
-Use the binaries, images, and configuration from the same tag when installing a public release. [Public releases](https://github.com/xigexb2/Tunnel/releases)
+Use the configuration from each component's own tag when installing a public release. Upgrade the server first, then upgrade clients in the same application major version in batches. [Public releases](https://github.com/xigexb2/Tunnel/releases) · [Release compatibility](reference.md#release-compatibility)
 
 Both binaries create `data/` and `logs/` beside the executable by default. In containers, the defaults are `/app/data` and `/app/logs`. Set `data_path` or `log_path` to use custom locations. [Data and log directories](reference.md#data-and-log-directories)
 

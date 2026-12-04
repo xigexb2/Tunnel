@@ -19,6 +19,8 @@ export type Client = {
   default_relay_protocol: ((RelayProtocol) | (null))
   id: string
   label: string
+  last_connected_at: (number | null)
+  last_peer_generation: (number | null)
   online: boolean
   peer_generation: (number | null)
   profile: ((ClientProfile) | (null))

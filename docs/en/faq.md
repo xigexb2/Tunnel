@@ -16,4 +16,4 @@ Test the target from the provider host, then check that the mapping is enabled a
 
 ## What should I keep when restarting or upgrading?
 
-Stop the server and copy its data directory and the matching database. Keep the server's root certificate and private key in `cert/` as well. Restore file ownership and permissions before restarting. On the client, keep its data directory, client key, and connection settings. If the client was deployed with `root`, keep its root certificate as well. Upgrade the server and clients together using the same revision. [Deployment guide](../../deploy/README.en.md)
+Stop the server and copy its data directory and the matching database. Keep the server's root certificate and private key in `cert/` as well. Restore file ownership and permissions before restarting. On the client, keep its data directory, client key, and connection settings. If the client was deployed with `root`, keep its root certificate as well. Upgrade the server first, then upgrade clients in the same application major version in batches. [Deployment guide](../../deploy/README.en.md) · [Release compatibility](reference.md#release-compatibility)

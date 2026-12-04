@@ -9,6 +9,7 @@ impl State {
     pub async fn finalize_device_deletion(&self, device: &str) {
         self.stop_device(device).await;
         self.provider_bandwidth.write().await.remove(device);
+        self.client_protocols.remove(device).await;
     }
 
     /// 已认证的连接共享提供设备默认值，改速只修改同一个对象

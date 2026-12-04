@@ -10,23 +10,56 @@ use std::{
 use tokio::{
     sync::Notify,
     task::JoinSet,
-    time::{Instant, MissedTickBehavior, interval},
+    time::{Instant, MissedTickBehavior, interval, timeout},
 };
 use tunnel_protocol::relay_protocol::{RelayProtocol, RelayProtocols};
 use tunnel_transport::{ClientConnector, RelayClientTuning, RelayConnector, RelayFeatures, Socket};
 
 pub const MAX_RELAY_POOL_SIZE: u8 = 8;
+const AUTO_RELAY_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayOptions {
     pub endpoint: String,
     pub additional_endpoints: Vec<String>,
+    pub automatic_fallback: Option<String>,
     pub pool_size: u8,
     pub features: RelayFeatures,
     pub tuning: RelayClientTuning,
 }
 
 impl RelayOptions {
+    pub(super) async fn connect_for_control(
+        &self,
+        tls: &ClientConnector,
+    ) -> Result<(RelayConnectors, bool)> {
+        let Some(fallback_endpoint) = &self.automatic_fallback else {
+            return Ok((self.connect(tls)?, false));
+        };
+        let primary = RelayConnector::with_tuning(&self.endpoint, tls, self.features, self.tuning)?;
+        let fallback =
+            RelayConnector::with_tuning(fallback_endpoint, tls, self.features, self.tuning)?;
+        let primary_ready = probe_relay(&primary);
+        let fallback_ready = probe_relay(&fallback);
+        tokio::pin!(primary_ready, fallback_ready);
+        let (primary_ready, fallback_ready) = tokio::select! {
+            ready = &mut primary_ready => (ready, !ready && fallback_ready.await),
+            ready = &mut fallback_ready => (primary_ready.await, ready),
+        };
+        if primary_ready || !fallback_ready {
+            return Ok((self.connect(tls)?, !primary_ready && !fallback_ready));
+        }
+
+        // 中继能力在控制握手前确定，工作票据始终使用网关选定的载体。
+        tracing::info!("默认 KCP 中继暂不可用，已选用通过认证的备用中继");
+        let mut selected = self.clone();
+        selected.endpoint.clone_from(fallback_endpoint);
+        selected
+            .additional_endpoints
+            .retain(|endpoint| endpoint != fallback_endpoint);
+        Ok((selected.connect(tls)?, false))
+    }
+
     pub(super) fn connect(&self, tls: &ClientConnector) -> Result<RelayConnectors> {
         ensure!(
             self.pool_size <= MAX_RELAY_POOL_SIZE,
@@ -69,6 +102,22 @@ impl RelayOptions {
                 refill: Duration::from_millis(u64::from(self.tuning.pool_refill_ms)),
             },
         })
+    }
+}
+
+async fn probe_relay(connector: &RelayConnector) -> bool {
+    // 探测同时持有两路握手，将传输状态放入堆中以限制启动任务的栈占用。
+    let connection = Box::pin(connector.connect());
+    match timeout(AUTO_RELAY_PROBE_TIMEOUT, connection).await {
+        Ok(Ok(_)) => true,
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "自动中继连接探测失败");
+            false
+        }
+        Err(_) => {
+            tracing::debug!("自动中继连接探测超时");
+            false
+        }
     }
 }
 

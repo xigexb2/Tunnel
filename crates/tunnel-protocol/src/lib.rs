@@ -42,9 +42,10 @@ pub fn websocket_subprotocol(path: &str) -> &'static str {
         _ => VISITOR_WS_PROTOCOL,
     }
 }
-/// 二进制设备协议的当前代次。
+/// 二进制设备协议的握手标头。
 pub const PEER_GENERATION_HEADER: &str = "x-xigexb-binary-generation";
 pub const PEER_WINDOW_HEADER: &str = "x-xigexb-binary-generations";
+/// 线上协议代次独立于应用版本，由连接握手确认。
 pub const PEER_GENERATION: u8 = 1;
 pub const PEER_GENERATION_MIN: u8 = PEER_GENERATION;
 pub const UDP_SESSION_HEADER: &str = "x-xigexb-udp-session";

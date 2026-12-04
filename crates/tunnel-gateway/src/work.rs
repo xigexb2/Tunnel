@@ -144,6 +144,9 @@ pub(super) async fn open_work(
         if (require_udp_session || adapted_udp) && mode != Mode::UdpSession {
             return Err(UdpSessionRequired.into());
         }
+        let preferred_protocol = provider
+            .relay_protocols
+            .map(|supported| supported.default_protocol());
         let protocol = if let Some(protocol) = mapping.relay_protocol {
             ensure!(
                 provider
@@ -155,7 +158,13 @@ pub(super) async fn open_work(
         } else {
             provider
                 .relay_protocols
-                .map(|supported| supported.default_protocol())
+                .map(|supported| {
+                    supported
+                        .iter()
+                        .find(|&protocol| state.relay_protocols.contains(protocol))
+                        .context("网关与提供端没有共同启用的工作中继协议")
+                })
+                .transpose()?
         };
         ensure!(
             protocol.is_none_or(|protocol| state.relay_protocols.contains(protocol)),
@@ -209,6 +218,7 @@ pub(super) async fn open_work(
         let command = if target_extensions
             || revision.is_some()
             || mapping.relay_protocol.is_some()
+            || protocol != preferred_protocol
             || mapping.relay_compression.is_some()
         {
             let work = RelayWork {

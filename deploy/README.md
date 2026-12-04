@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [GitHub Releases](https://github.com/xigexb2/Tunnel/releases)
 
-使用同一源码版本的服务端、客户端和部署文件。服务端内置 Web 管理台。 [从源码部署](#从源码部署)
+服务端内置 Web 管理台。服务端和客户端分别使用各自版本对应的部署文件。 [从源码部署](#从源码部署)
 
 ## 数据和日志目录
 
@@ -43,7 +43,7 @@ security_opt:
 | `9653/TCP`、`9653/UDP` | 访问者协议（MessagePack）。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。业务连接按设备证书、通信口令和映射授权校验。 |
 | `9654/UDP` | KCP 工作中继，默认监听 `0.0.0.0:9654`。跨主机使用时放行 UDP。 |
 
-业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。`9650` 的管理台、管理 API 和 HTTPS 领证继续使用 HTTP，管理 API 与领证接口使用 JSON。服务端与所有客户端须使用同一源码版本同步升级。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议)
+业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。`9650` 的管理台、管理 API 和 HTTPS 领证继续使用 HTTP，管理 API 与领证接口使用 JSON。升级时先更新服务端，再分批更新同一应用大版本的客户端。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议) · [发布兼容约定](../docs/zh-cn/reference.md#发布兼容约定)
 
 ### HTTPS 管理入口
 
@@ -116,7 +116,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 原生启动
 
-使用同一源码版本的服务端和客户端二进制。启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。首次启动还需设置 `admin_password`，也可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file`。打开 `http://服务器地址:9650/`，登录后添加客户端并下载证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
+启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。首次启动还需设置 `admin_password`，也可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file`。打开 `http://服务器地址:9650/`，登录后添加客户端并下载证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
 
 ```sh
 ./server --config ./server.yml run

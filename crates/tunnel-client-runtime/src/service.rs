@@ -69,17 +69,47 @@ pub async fn prepare_control_with_mqtt(
             bridge: Some(bridge),
         });
     }
-    let relay = relay.map(|options| options.connect(&id.tls)).transpose()?;
-    let socket = timeout(CONTROL_CONNECT_TIMEOUT, async {
+    let (mut connectors, retry_after_authentication) = match relay {
+        Some(options) => {
+            let (connectors, retry) = options.connect_for_control(&id.tls).await?;
+            (Some(connectors), retry)
+        }
+        None => (None, false),
+    };
+    let mut socket = connect_managed(config, id, connectors.as_ref()).await?;
+    if let Some(options) = relay.filter(|_| retry_after_authentication) {
+        // 新签发或轮换的证书可能需要先由控制连接确认，才能用于中继认证。
+        let (selected, _) = options.connect_for_control(&id.tls).await?;
+        if connectors
+            .as_ref()
+            .is_some_and(|current| current.protocols != selected.protocols)
+        {
+            // 先关闭旧会话，避免按旧声明收到与新中继不匹配的票据。
+            drop(socket);
+            socket = connect_managed(config, id, Some(&selected)).await?;
+            connectors = Some(selected);
+        }
+    }
+    Ok(PreparedControl {
+        socket,
+        relay: connectors,
+        bridge: None,
+    })
+}
+
+async fn connect_managed(
+    config: &Config,
+    id: &ActiveIdentity,
+    relay: Option<&RelayConnectors>,
+) -> Result<Socket> {
+    timeout(CONTROL_CONNECT_TIMEOUT, async {
         let mut socket = wire::connect_control(
             &config.endpoint,
             &id.tls,
             !id.tls.uses_upstream_proxy(),
             true,
-            relay.as_ref().map(|connectors| connectors.protocols),
-            relay
-                .as_ref()
-                .map(|connectors| connectors.default_compression),
+            relay.map(|connectors| connectors.protocols),
+            relay.map(|connectors| connectors.default_compression),
             config.control_heartbeat_secs,
         )
         .await?;
@@ -88,12 +118,7 @@ pub async fn prepare_control_with_mqtt(
         Ok::<_, anyhow::Error>(socket)
     })
     .await
-    .context("控制连接未在期限内完成认证")??;
-    Ok(PreparedControl {
-        socket,
-        relay,
-        bridge: None,
-    })
+    .context("控制连接未在期限内完成认证")?
 }
 
 pub(super) async fn expect_ready(socket: &mut Socket) -> Result<()> {

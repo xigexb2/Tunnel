@@ -16,6 +16,7 @@ use tunnel_storage::Database;
 use uuid::Uuid;
 
 mod bandwidth;
+mod client_protocols;
 mod control_health;
 mod device_uses;
 pub mod history;
@@ -28,6 +29,7 @@ mod route_lifecycle;
 mod route_quota;
 mod snapshot;
 mod work;
+pub use client_protocols::{ClientProtocol, ClientProtocols};
 pub use control_health::{ControlHeartbeat, DevicePresence};
 pub use device_uses::DeviceUse;
 pub use p2p::{P2pFailedAttempt, P2pFailure, P2pMetrics, P2pPath, P2pProbePair, P2pProbeStage};
@@ -78,6 +80,7 @@ pub struct State {
     pub relay_ticket_timeout: std::time::Duration,
     pub work_metrics: metrics::WorkMetrics,
     pub controls: Mutex<HashMap<String, Control>>,
+    pub client_protocols: ClientProtocols,
     control_health: std::sync::Mutex<control_health::RecentDisconnects>,
     pending: std::sync::Mutex<HashMap<Uuid, Pending>>,
     pub sessions: Mutex<HashMap<String, LoginSession>>,
@@ -107,6 +110,7 @@ impl State {
             relay_ticket_timeout: std::time::Duration::from_secs(8),
             work_metrics: metrics::WorkMetrics::default(),
             controls: Mutex::default(),
+            client_protocols: ClientProtocols::default(),
             control_health: std::sync::Mutex::default(),
             pending: std::sync::Mutex::default(),
             sessions: Mutex::default(),

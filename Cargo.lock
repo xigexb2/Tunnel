@@ -4785,6 +4785,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "tokio",
+ "tracing",
  "tunnel-pki",
  "tunnel-protocol",
  "tunnel-storage",

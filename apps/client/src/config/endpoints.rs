@@ -5,32 +5,55 @@ use axum::http::Uri;
 use tunnel_device_identity::DialConfig;
 use tunnel_protocol::relay_protocol::{DEFAULT_KCP_RELAY_PORT, RelayProtocol, RelayProtocols};
 
+const DEFAULT_STREAM_RELAY_PORT: u16 = 9652;
+
+pub struct RelayEndpoints {
+    pub primary: String,
+    pub additional: Vec<String>,
+    pub automatic_fallback: Option<String>,
+}
+
 pub fn resolve_relay_endpoints(
     dial: &DialConfig,
     control: &str,
     gateway: Option<&str>,
     default: Option<String>,
     mut additional: Vec<String>,
-) -> Result<(Option<String>, Vec<String>)> {
-    let default = match default {
+) -> Result<Option<RelayEndpoints>> {
+    let mut automatic_fallback = None;
+    let primary = match default {
         Some(endpoint) => Some(endpoint),
-        None => match additional
-            .iter()
-            .position(|endpoint| endpoint.starts_with("kcp://"))
-        {
-            Some(index) => Some(additional.remove(index)),
-            None => default_kcp_endpoint(dial, control, gateway, control)?,
-        },
+        None => {
+            if let Some(index) = additional
+                .iter()
+                .position(|endpoint| endpoint.starts_with("kcp://"))
+            {
+                Some(additional.remove(index))
+            } else {
+                let fallback = match additional.first() {
+                    Some(endpoint) => Some(endpoint.clone()),
+                    None => default_stream_endpoint(dial, control, gateway)?,
+                };
+                match default_kcp_endpoint(dial, control, gateway, control)? {
+                    Some(kcp) => {
+                        automatic_fallback = fallback;
+                        Some(kcp)
+                    }
+                    None if !additional.is_empty() => Some(additional.remove(0)),
+                    None => fallback,
+                }
+            }
+        }
     };
-    let Some(primary) = default.as_deref() else {
+    let Some(primary) = primary else {
         ensure!(additional.is_empty(), "额外中继需要配置默认 relay_endpoint");
-        return Ok((None, additional));
+        return Ok(None);
     };
-    let mut supported = RelayProtocols::new(RelayProtocol::from_endpoint(primary)?);
+    let mut supported = RelayProtocols::new(RelayProtocol::from_endpoint(&primary)?);
     for endpoint in &additional {
         supported.insert(RelayProtocol::from_endpoint(endpoint)?)?;
     }
-    for endpoint in std::iter::once(primary).chain(additional.iter().map(String::as_str)) {
+    for endpoint in std::iter::once(primary.as_str()).chain(additional.iter().map(String::as_str)) {
         validate_endpoint(endpoint, true)?;
         dial.validate_relay(endpoint)?;
         ensure_separate_endpoints(control, endpoint)?;
@@ -39,11 +62,15 @@ pub fn resolve_relay_endpoints(
         }
     }
     if !supported.contains(RelayProtocol::Kcp)
-        && let Some(endpoint) = default_kcp_endpoint(dial, control, gateway, primary)?
+        && let Some(endpoint) = default_kcp_endpoint(dial, control, gateway, &primary)?
     {
         additional.push(endpoint);
     }
-    Ok((default, additional))
+    Ok(Some(RelayEndpoints {
+        primary,
+        additional,
+        automatic_fallback,
+    }))
 }
 
 fn default_kcp_endpoint(
@@ -54,12 +81,45 @@ fn default_kcp_endpoint(
 ) -> Result<Option<String>> {
     let uri = endpoint_uri(source)?;
     let host = uri.host().context("入口缺少主机")?;
-    let endpoint = format!("kcp://{host}:{DEFAULT_KCP_RELAY_PORT}");
-    // 隐式 UDP 入口只适用于允许直连且地址不与其他角色重合的配置。
+    Ok(automatic_endpoint(
+        dial,
+        control,
+        gateway,
+        format!("kcp://{host}:{DEFAULT_KCP_RELAY_PORT}"),
+    ))
+}
+
+fn default_stream_endpoint(
+    dial: &DialConfig,
+    control: &str,
+    gateway: Option<&str>,
+) -> Result<Option<String>> {
+    let uri = endpoint_uri(control)?;
+    let host = uri.host().context("入口缺少主机")?;
+    let scheme = match uri.scheme_str() {
+        Some("ws") => "ws",
+        Some("wss") => "wss",
+        _ => "tls",
+    };
+    Ok(automatic_endpoint(
+        dial,
+        control,
+        gateway,
+        format!("{scheme}://{host}:{DEFAULT_STREAM_RELAY_PORT}"),
+    ))
+}
+
+fn automatic_endpoint(
+    dial: &DialConfig,
+    control: &str,
+    gateway: Option<&str>,
+    endpoint: String,
+) -> Option<String> {
+    // 默认中继仍遵守拨号策略，并与其它角色入口分离。
     let allowed = dial.validate_relay(&endpoint).is_ok()
         && ensure_separate_endpoints(control, &endpoint).is_ok()
         && gateway.is_none_or(|addr| ensure_separate_endpoints(addr, &endpoint).is_ok());
-    Ok(allowed.then_some(endpoint))
+    allowed.then_some(endpoint)
 }
 
 /// 控制与工作中继各自支持显式声明的安全传输

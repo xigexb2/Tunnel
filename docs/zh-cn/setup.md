@@ -2,12 +2,12 @@
 
 [文档首页](README.md) · [English](../en/setup.md)
 
-## 准备同一版本的制品
+## 准备安装包或镜像
 
-- **原生程序**使用与目标系统和架构匹配的同版本 `server` 和 `client`。服务端二进制内置 Web 管理台。将配置模板复制到各自的部署目录。下文以 `server`、`client` 表示已在 `PATH` 中的命令，直接从当前目录运行时用 `./server`、`./client`，Windows PowerShell 用 `.\server.exe`、`.\client.exe`。 [从源码编译](build.md)
-- **Docker 镜像**从同一源码版本构建两端镜像，并在 Linux 上使用对应的宿主机网络 Compose 文件。在文件内填写本地镜像标签，服务端还需在 `environment` 设置 `TUNNEL_DATABASE_URL`，连接已有的 MySQL。 [Compose 部署布局](../../deploy/README.md#docker-compose-启动) · [构建两端镜像](../../deploy/README.md#从源码部署)
+- **原生程序**选择与目标系统和架构匹配的 `server` 和 `client`。服务端二进制内置 Web 管理台。将配置模板复制到各自的部署目录。下文以 `server`、`client` 表示已在 `PATH` 中的命令，直接从当前目录运行时用 `./server`、`./client`，Windows PowerShell 用 `.\server.exe`、`.\client.exe`。 [从源码编译](build.md)
+- **Docker 镜像**在 Linux 上使用对应的宿主机网络 Compose 文件。在文件内填写本地镜像标签，服务端还需在 `environment` 设置 `TUNNEL_DATABASE_URL`，连接已有的 MySQL。 [Compose 部署布局](../../deploy/README.md#docker-compose-启动) · [构建两端镜像](../../deploy/README.md#从源码部署)
 
-公开发行的二进制、容器镜像和配置按版本标签配套使用。 [公开发行列表](https://github.com/xigexb2/Tunnel/releases)
+公开发行的各端程序使用各自版本标签对应的配置。升级时先更新服务端，再分批更新同一应用大版本的客户端。 [公开发行列表](https://github.com/xigexb2/Tunnel/releases) · [发布兼容约定](reference.md#发布兼容约定)
 
 两端默认在可执行文件旁创建 `data/` 和 `logs/`，容器默认使用 `/app/data` 和 `/app/logs`。自定义目录使用 `data_path`、`log_path`。 [数据和日志目录](reference.md#数据和日志目录)
 

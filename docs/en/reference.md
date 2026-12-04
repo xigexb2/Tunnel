@@ -32,6 +32,8 @@ The table lists binary defaults. Configure any host-to-container port mappings i
 
 New installations start with an empty port pool and no port groups. Under **Resources → Port Resources**, create a port group and register an external port from `1–65535` before creating a native TCP or UDP mapping on that port. Tunnel reserves its own listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The server starts listening when an enabled mapping takes effect. Binding a port depends on host availability and operating system permissions. Before deleting a group, move its ports to another group or remove them from the pool.
 
+The console enables source address forwarding by default for new native mappings and business routes. The target service must parse the binary PROXY v2 header. Turn forwarding off when the target does not support it.
+
 Nginx terminates public HTTPS, forwards requests over HTTP to `9650/TCP`, and overwrites `X-Real-IP` with the client address it receives. The management listener uses the address from a single valid `X-Real-IP` header. If the header is missing, duplicated, or invalid, it uses the connection peer address. Nginx accesses the device token endpoint over its private upstream connection. [Nginx example](../../deploy/nginx-console.conf)
 
 ### Web Reverse Proxy
@@ -48,7 +50,7 @@ By default, the management listener bans a client IP for 30 days on its eleventh
 
 ## Binary tunnel protocols
 
-The current protocol generation is `v1`.
+Tunnel servers and clients automatically use binary protocol `v1`.
 
 | Default port | Role and structured messages | Native ALPN | WSS subprotocol |
 | --- | --- | --- | --- |
@@ -58,10 +60,18 @@ The current protocol generation is `v1`.
 
 WebSocket carriers with inner TLS use the role-specific subprotocols `xigexb-tunnel.control-inner-tls.msgpack.v1`, `xigexb-tunnel.relay-inner-tls.msgpack.v1`, or `xigexb-tunnel.visit-inner-tls.msgpack.v1`. The inner TLS session negotiates the corresponding native ALPN.
 
-Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The web console, management API, and HTTPS enrollment on port `9650` continue to use HTTP. The management API and enrollment exchange JSON. Upgrade the server and every client to the same source revision.
+Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The web console, management API, and HTTPS enrollment on port `9650` continue to use HTTP. The management API and enrollment exchange JSON.
 
 - **Version and capabilities.** Verify the role and protocol generation at connection setup. Enable optional capabilities after negotiation. Send future optional fields or messages only to peers that advertise the corresponding capability. Changes that break the wire contract require a new protocol generation.
 - **Authentication and compression.** Device sessions use TLS 1.3 and verify certificates in both directions. Work relays negotiate DEFLATE separately for business frames. Compression is used on frames where it reduces the payload size, and decoding enforces a decompressed-size limit. Control and authentication frames are sent directly after protocol encoding.
+
+### Release compatibility
+
+Starting with binary protocol v1, the application major version `x` in `x.y.z` defines the release compatibility policy. Before releasing a version within the same major, verify that older clients connect to the new server and new clients connect to older servers. Features supported by both peers continue to work. New features depend on the negotiated capabilities.
+
+Application and wire protocol versions are independent. The protocol handshake determines whether the peers can use a common wire version, including across application majors. The release compatibility commitment covers peers in the same application major. Upgrade the server first and confirm that existing clients reconnect and their mappings work before upgrading clients in batches.
+
+Client details show the last successful protocol generation and handshake time. When a server supports multiple generations, check clients and connections on each node before retiring the older generation. Confirm the status of offline clients without a recorded handshake. [Release checks](../../deploy/compat/README.md)
 
 ### Structured message frames
 
@@ -94,7 +104,7 @@ The native client reads `app.yml` or `client.yml` from the current directory, in
 | `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
 | `web_endpoint` | Server Web HTTPS origin used to obtain the transport token and update certificate trust, such as `https://tunnel.example.com`. You can also set it with `--web-endpoint` or `TUNNEL_CLIENT_WEB_ENDPOINT`. |
 | `web_ca` | CA certificate file for a Nginx HTTPS site that uses a private CA. You can also set `--web-ca`. |
-| `relay_endpoint` / `relay_endpoints` | Primary and additional provider work relay addresses. With neither set, the client defaults to KCP on the control host at `9654/UDP`. A different primary relay adds KCP on its own host at `9654/UDP`. An explicit KCP address overrides the automatic KCP address. |
+| `relay_endpoint` / `relay_endpoints` | Primary and additional provider work relay addresses. With neither set, the client prefers KCP on the control host at `9654/UDP`. If KCP is unavailable, it can switch to an authenticated relay on `9652/TCP`. A different primary relay adds the default KCP address on its own host. Explicit addresses take precedence. |
 | `control_heartbeat_secs` | Client control heartbeat interval. Defaults to 10 seconds and accepts 1–300 seconds. |
 | `source_ip`, `dns_server` | Optional outbound source IP or DNS server. |
 | `log_level` | Log level. Both binaries also accept `TUNNEL_LOG_LEVEL`. |

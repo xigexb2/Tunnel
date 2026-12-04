@@ -63,6 +63,8 @@ fn client_schemas(schemas: &mut Value) {
             "online",
             "certificate",
             "peer_generation",
+            "last_peer_generation",
+            "last_connected_at",
             "control_heartbeat_secs",
             "profile",
             "capabilities",
@@ -76,6 +78,8 @@ fn client_schemas(schemas: &mut Value) {
                 "rotate":{"type":"boolean"},"online":{"type":"boolean"},"certificate":nullable("string"),
                 "control_heartbeat_secs":nullable("integer"),
             "peer_generation":nullable("integer"),"profile":nullable_ref("ClientProfile"),
+            "last_peer_generation":nullable("integer"),
+            "last_connected_at":{"type":["integer","null"],"format":"int64","description":"最近成功控制握手的 Unix 毫秒时间戳"},
             "capabilities":nullable_ref("ClientCapabilities"),"relay_protocols":array("RelayProtocol"),
             "default_relay_protocol":nullable_ref("RelayProtocol"),"default_relay_compression":nullable("boolean")
         }),

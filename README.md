@@ -34,13 +34,13 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 | `9653` | 访问者协议，接入获授权的穿透映射 |
 | `9654/UDP` | KCP 工作中继，默认监听 `0.0.0.0:9654` |
 
-`9651`–`9654` 的结构化消息使用 MessagePack v1 协议。服务端和客户端须同步升级。 [协议与部署配置](docs/zh-cn/reference.md#二进制隧道协议)
+`9651`–`9654` 的结构化消息使用 MessagePack v1 协议。升级时先更新服务端，再分批更新同一应用大版本的客户端。 [发布兼容约定](docs/zh-cn/reference.md#发布兼容约定)
 
 ## 快速开始
 
 以下步骤对应当前源码。使用公开发行包时，请按对应标签的文档和配置部署。 [公开发行列表](https://github.com/xigexb2/Tunnel/releases)
 
-1. 获取同一版本的服务端和客户端。服务端内置 Web 管理台。启动前必须配置客户端实际连接的网关域名或 IP，并准备 CA 材料和初始管理员密码。 [部署指南](deploy/README.md) · [从源码编译](docs/zh-cn/build.md)
+1. 获取服务端和客户端。服务端内置 Web 管理台。启动前必须配置客户端实际连接的网关域名或 IP，并准备 CA 材料和初始管理员密码。 [部署指南](deploy/README.md) · [从源码编译](docs/zh-cn/build.md)
 2. 打开 `http://服务器地址:9650/` 登录管理台，在「客户端 → 列表」添加客户端。解压证书 ZIP，填写控制地址和客户端密钥后启动客户端。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
 3. 在「资源 → 穿透映射」创建映射，通过配置的入口访问内网服务。 [使用示例](https://tunnel-projects.xigexb.top/docs/examples.html)
 

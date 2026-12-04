@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Client } from '../../api'
+import RecordTime from '../../lists/RecordTime.vue'
 import { relayLabels } from '../mapping-fields'
 
 defineProps<{ device: Client }>()
@@ -17,7 +18,11 @@ function featureName(key: string) {
 <template>
   <section aria-label="客户端运行状态">
     <a-descriptions :column="1" size="small" bordered>
-      <a-descriptions-item label="控制协议版本">{{ device.peer_generation ?? '—' }}</a-descriptions-item>
+      <a-descriptions-item label="当前控制协议">{{ device.peer_generation ?? '—' }}</a-descriptions-item>
+      <a-descriptions-item label="最近成功握手的协议">{{ device.last_peer_generation ?? '—' }}</a-descriptions-item>
+      <a-descriptions-item label="最近成功握手时间">
+        <RecordTime :seconds="device.last_connected_at == null ? null : device.last_connected_at / 1000" />
+      </a-descriptions-item>
       <a-descriptions-item label="客户端心跳间隔">
         {{ device.control_heartbeat_secs == null ? '—' : device.control_heartbeat_secs + ' 秒' }}
       </a-descriptions-item>

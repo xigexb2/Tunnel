@@ -14,8 +14,9 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 use tunnel_authorization::Permission;
-use tunnel_session::{Control, State};
+use tunnel_session::{ClientProtocol, Control, State};
 use tunnel_storage::Client;
+use uuid::Uuid;
 
 use crate::{Api, ApiError, accounts::auth, failure};
 
@@ -79,10 +80,19 @@ pub(crate) async fn list(
             break;
         }
     }
+    let recent = state
+        .client_protocols
+        .read(selected.iter().map(|(client, _)| client.id.as_str()))
+        .await;
     let controls = state.controls.lock().await;
     let items: Vec<_> = selected
         .into_iter()
-        .map(|(client, online)| describe(&client, online, controls.get(&client.id), &state))
+        .map(|(client, online)| {
+            let last = Uuid::parse_str(&client.id)
+                .ok()
+                .and_then(|id| recent.get(&id));
+            describe(&client, online, controls.get(&client.id), last, &state)
+        })
         .collect();
     Ok(Json(
         json!({"items": items, "total": total, "page": page, "page_size": page_size}),
@@ -104,18 +114,31 @@ fn matches(client: &Client, online: bool, keyword: &str, status: Option<&str>) -
 pub(crate) async fn options(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let rows = state.db.clients(&account.username).await.map_err(failure)?;
+    let recent = state
+        .client_protocols
+        .read(rows.iter().map(|client| client.id.as_str()))
+        .await;
     let controls = state.controls.lock().await;
     let response: Vec<_> = rows
         .into_iter()
         .map(|client| {
             let active = controls.get(&client.id);
-            describe(&client, active.is_some(), active, &state)
+            let last = Uuid::parse_str(&client.id)
+                .ok()
+                .and_then(|id| recent.get(&id));
+            describe(&client, active.is_some(), active, last, &state)
         })
         .collect();
     Ok(Json(json!(response)))
 }
 
-fn describe(client: &Client, online: bool, active: Option<&Control>, state: &State) -> Value {
+fn describe(
+    client: &Client,
+    online: bool,
+    active: Option<&Control>,
+    last: Option<&ClientProtocol>,
+    state: &State,
+) -> Value {
     let relays = active.and_then(|control| control.relay_protocols);
     let access = client.mqtt_access.as_ref().map_or_else(
         || json!({"type": "direct"}),
@@ -129,6 +152,8 @@ fn describe(client: &Client, online: bool, active: Option<&Control>, state: &Sta
         "access": access,
         "certificate": active.map(|control| &control.certificate),
         "peer_generation": active.map(|control| control.peer_generation),
+        "last_peer_generation": last.map(|observation| observation.generation),
+        "last_connected_at": last.map(|observation| observation.connected_at_ms),
         "control_heartbeat_secs": active.and_then(|control| control.heartbeat_secs),
         "profile": active.and_then(|control| control.profile.as_deref()),
         "capabilities": active.map(|control| json!({

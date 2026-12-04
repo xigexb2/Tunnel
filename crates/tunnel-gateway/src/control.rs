@@ -122,6 +122,7 @@ pub(super) async fn control(
     let liveness = liveness::Liveness::new(heartbeat_state);
     let result = async {
         wire::send(&mut socket, &Response::Ready).await?;
+        state.record_client_protocol(&device.id, generation, capabilities.peer_generation).await;
         let _mapping_sync = mapping_updates.map(|updates| {
             mapping_assignments::Task::start(state.clone(), owner.clone(), device.id.clone(), generation, updates)
         });
