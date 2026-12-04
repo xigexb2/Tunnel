@@ -24,8 +24,11 @@ pub(super) fn register(document: &mut Value) {
         None,
         array("MqttProfileSummary"),
     );
-    mqtt_profiles["description"] = json!("需要当前空间的配置权限和 clients.create 权限。");
+    mqtt_profiles["description"] = json!(
+        "需要当前空间的配置权限，以及新增设备、创建或编辑映射、管理公网路由中的任一操作权限。仅返回已启用的中继。"
+    );
     paths["/mqtt-profiles"]["get"] = mqtt_profiles;
+    mqtt_paths(paths, &device);
     paths["/accounts"] = json!({
         "get":Access::AdminRead.operation("listAccounts", "列出平台用户账号", &[], None, array("Account")),
         "post":Access::AdminWrite.operation("createAccount", "创建平台账号并要求首次登录改密", &[], Some(object(
@@ -179,4 +182,101 @@ fn mqtt_schemas(schemas: &mut Value) {
         &["id", "label", "allow_shared"],
         json!({"id":identifier,"label":{"type":"string"},"allow_shared":{"type":"boolean"}}),
     );
+    let credential = object(
+        &["username", "has_password", "has_tls_identity"],
+        json!({
+            "username":{"type":"string"},"has_password":{"type":"boolean"},"has_tls_identity":{"type":"boolean"}
+        }),
+    );
+    let mut client_credential = credential.clone();
+    client_credential["required"] = json!(["ref", "username", "has_password", "has_tls_identity"]);
+    client_credential["properties"]["ref"] = identifier.clone();
+    let fields = json!({
+        "label":{"type":"string"}, "host":{"type":"string"},
+        "port":{"type":"integer","minimum":1,"maximum":65535},
+        "namespace":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,80}$"},
+        "server_name":{"type":"string","description":"Tunnel TLS 服务端证书的名称"},
+        "enabled":{"type":"boolean"},"allow_shared":{"type":"boolean"},
+        "server":credential,"clients":{"type":"array","items":client_credential}
+    });
+    let required = [
+        "label",
+        "host",
+        "port",
+        "namespace",
+        "server_name",
+        "enabled",
+        "allow_shared",
+        "server",
+    ];
+    let mut relay = fields.clone();
+    relay["id"] = identifier;
+    relay["source"] = json!({"type":"string","enum":["managed","deployment"]});
+    relay["has_ca"] = json!({"type":"boolean"});
+    let mut output_required = required.to_vec();
+    output_required.extend(["id", "source", "has_ca", "clients"]);
+    schemas["MqttRelay"] = object(&output_required, relay);
+    schemas["MqttRelayPage"] = object(
+        &["items", "total", "page", "page_size"],
+        json!({
+            "items":array("MqttRelay"),"total":{"type":"integer","minimum":0},
+            "page":{"type":"integer","minimum":1},"page_size":{"type":"integer","minimum":1,"maximum":100}
+        }),
+    );
+    let mut input = fields;
+    input["ca_pem"] =
+        json!({"type":["string","null"],"description":"省略以保留原配置，传 null 时使用系统 CA"});
+    let password = json!({"type":"string","format":"password","writeOnly":true});
+    let identity = json!({
+        "oneOf":[object(&["cert_pem", "key_pem"], json!({
+            "cert_pem":{"type":"string","writeOnly":true,"description":"Broker 客户端证书链，最大 32 KiB 的 PEM"},
+            "key_pem":{"type":"string","writeOnly":true,"description":"匹配的未加密私钥，最大 16 KiB 的 PEM"}
+        })),{"type":"null"}],
+        "description":"省略时保留已有的 Broker 客户端证书，传 null 清除"
+    });
+    input["server"] = object(
+        &["username"],
+        json!({"username":{"type":"string"},"password":password,"tls_identity":identity}),
+    );
+    input["clients"]["items"] = object(
+        &["ref", "username"],
+        json!({
+            "ref":{"type":"string","pattern":"^[a-z0-9_-]{1,80}$"},"username":{"type":"string"},"password":password,
+            "tls_identity":identity
+        }),
+    );
+    schemas["MqttRelayInput"] = object(&required, input);
+}
+
+fn mqtt_paths(paths: &mut Value, id: &Value) {
+    let params = [
+        parameter("search", "query", false, json!({"type":"string"})),
+        parameter(
+            "page",
+            "query",
+            false,
+            json!({"type":"integer","minimum":1,"default":1}),
+        ),
+        parameter(
+            "page_size",
+            "query",
+            false,
+            json!({"type":"integer","minimum":1,"maximum":100,"default":20}),
+        ),
+    ];
+    paths["/mqtt-relays"] = json!({
+        "get":Access::Read.operation("listMqttRelays", "分页查询当前空间的 MQTT 中继", &params, None, reference("MqttRelayPage")),
+        "post":Access::ProjectSessionWrite.operation("createMqttRelay", "添加 MQTT 中继", &[], Some(reference("MqttRelayInput")), reference("MqttRelay"))
+    });
+    paths["/mqtt-relays/{id}"] = json!({
+        "put":Access::ProjectSessionWrite.operation("updateMqttRelay", "更新 MQTT 中继", std::slice::from_ref(id), Some(reference("MqttRelayInput")), reference("MqttRelay")),
+        "delete":Access::ProjectSessionWrite.operation("deleteMqttRelay", "删除 MQTT 中继", std::slice::from_ref(id), None, reference("Ok"))
+    });
+    for (path, method) in [
+        ("/mqtt-relays", "post"),
+        ("/mqtt-relays/{id}", "put"),
+        ("/mqtt-relays/{id}", "delete"),
+    ] {
+        paths[path][method]["description"] = json!("需要管理员登录会话和当前空间的配置权限。");
+    }
 }

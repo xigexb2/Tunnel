@@ -116,6 +116,18 @@ macro_rules! access_row {
 }
 
 impl Database {
+    pub async fn mqtt_profile_in_use(&self, profile: &str) -> Result<bool> {
+        native_read!(self, pool, {
+            Ok(sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(
+                self.sql("SELECT client_id FROM client_mqtt_access WHERE profile_id=? LIMIT 1"),
+            ))
+            .bind(profile)
+            .fetch_optional(pool)
+            .await?
+            .is_some())
+        })
+    }
+
     pub async fn client_mqtt_mode(&self, owner: &str, client_id: &str) -> Result<Option<bool>> {
         native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(

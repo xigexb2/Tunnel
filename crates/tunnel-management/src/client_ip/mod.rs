@@ -1,21 +1,22 @@
-//! 从 X-Real-IP 或直接连接识别管理请求来源，在路由处理前检查封禁。
+//! 从可信反代或直接连接识别管理请求来源，在路由处理前检查封禁。
 
 use crate::LoginIpBans;
 use axum::{
     Extension, Router,
-    extract::{ConnectInfo, Request},
+    extract::{ConnectInfo, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, Version, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
 use std::net::{IpAddr, SocketAddr};
+use tunnel_gateway::TrustedProxyPeers;
 
 #[derive(Clone, Copy)]
 pub struct ClientIp(pub IpAddr);
 
 impl ClientIp {
-    pub fn attach(router: Router) -> Router {
-        router.layer(middleware::from_fn(identify))
+    pub fn attach(router: Router, trusted: TrustedProxyPeers) -> Router {
+        router.layer(middleware::from_fn_with_state(trusted, identify))
     }
 }
 
@@ -33,12 +34,18 @@ pub(crate) fn denied_response() -> Response {
 }
 
 async fn identify(
+    State(trusted): State<TrustedProxyPeers>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Extension(bans): Extension<LoginIpBans>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let client = forwarded_ip(request.headers()).unwrap_or_else(|| peer.ip().to_canonical());
+    let peer = peer.ip().to_canonical();
+    let client = if trusted.contains(peer) {
+        forwarded_ip(request.headers()).unwrap_or(peer)
+    } else {
+        peer
+    };
     let version = request.version();
     let mut response = if bans.locked_until(client).is_some() {
         denied_response()

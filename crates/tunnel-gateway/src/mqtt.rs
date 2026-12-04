@@ -8,7 +8,10 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, sleep},
 };
-pub use tunnel_mqtt::{BrokerConfig as MqttBrokerConfig, PeerTopics as MqttPeerTopics};
+pub use tunnel_mqtt::{
+    BrokerConfig as MqttBrokerConfig, ClientTlsIdentity as MqttClientTlsIdentity,
+    PeerTopics as MqttPeerTopics,
+};
 use tunnel_pki as pki;
 use tunnel_protocol::control_auth::EXTENSIONS_TLS_ALPN;
 use tunnel_session::State;

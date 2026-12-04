@@ -47,6 +47,22 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         "put":admin("updateLoginSecurityBan", "添加或调整管理入口 IP 封禁", &[write,&ip], Some(object(&["duration_seconds"],json!({"duration_seconds":duration.clone()}))), ok.clone()),
         "delete":admin("removeLoginSecurityBan", "解除指定的管理入口 IP 封禁", &[write,&ip], None, ok)
     });
+    let rule_id = parameter("id", "path", true, super::uuid_schema());
+    let rule_keyword = parameter(
+        "keyword",
+        "query",
+        false,
+        json!({"type":"string","maxLength":256,"description":"按 IP、网段、地理来源或 ASN 检索"}),
+    );
+    active["/login-security/ban-rules"] = json!({
+        "get":admin("getLoginBanRules", "查询有效的管理入口封禁规则", &[&rule_keyword,&page,&page_size], None, paginated("LoginBanRule")),
+        "post":admin("createLoginBanRule", "新增管理入口封禁规则", &[write], Some(reference("LoginBanRuleInput")), reference("LoginBanRule"))
+    });
+    active["/login-security/ban-rules/{id}"] = json!({
+        "put":admin("updateLoginBanRule", "修改管理入口封禁规则", &[write,&rule_id], Some(reference("LoginBanRuleInput")), reference("LoginBanRule")),
+        "delete":admin("removeLoginBanRule", "解除指定的管理入口封禁规则", &[write,&rule_id], None,
+            object(&["ok"], json!({"ok":{"type":"boolean"}})))
+    });
     let schemas = &mut document["components"]["schemas"];
     schemas["LoginFailureSnapshot"] = object(
         &["ip", "failures", "last_failed_at", "expires_at"],
@@ -55,6 +71,18 @@ pub(super) fn register(document: &mut Value, write: &Value) {
     schemas["LoginIpBan"] = object(
         &["ip", "locked_at", "expires_at"],
         json!({"ip":address,"locked_at":unix_seconds(),"expires_at":unix_seconds()}),
+    );
+    let source = json!({"type":"string","maxLength":64,"description":"IP、CIDR、GEOIP 或 IP-ASN",
+        "examples":["203.0.113.0/24","GEOIP,US","IP-ASN,13335"]});
+    schemas["LoginBanRule"] = object(
+        &["id", "source", "locked_at", "expires_at"],
+        json!({"id":super::uuid_schema(),"source":source,"locked_at":unix_seconds(),
+            "expires_at":{"anyOf":[unix_seconds(),{"type":"null"}],"description":"null 表示永久"}}),
+    );
+    schemas["LoginBanRuleInput"] = object(
+        &["source"],
+        json!({"source":source,"permanent":{"type":"boolean","default":false},
+            "duration_seconds":{"type":"integer","minimum":1,"description":"选择永久封禁时省略此字段"}}),
     );
     let mut settings = json!({
         "captcha_after_failures":{"type":"integer","minimum":1,"maximum":99},

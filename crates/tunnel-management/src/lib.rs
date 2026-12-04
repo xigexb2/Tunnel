@@ -32,8 +32,11 @@ mod credential_input;
 pub use client_ip::ClientIp;
 mod device_extensions;
 mod device_rotation;
+mod download_proxy;
 mod events;
 mod gateway_rotation;
+mod geox;
+pub use download_proxy::DownloadProxies;
 mod login_captcha;
 mod login_ip_bans;
 mod login_security;
@@ -98,6 +101,9 @@ const CONSOLE_PATHS: &[&str] = &[
     "/console/notification-templates",
     "/console/accounts",
     "/console/settings",
+    "/console/geox",
+    "/console/download-proxies",
+    "/console/mqtt-relays",
 ];
 
 pub fn router(
@@ -124,6 +130,9 @@ pub fn router(
         .merge(login_captcha::router())
         .merge(login_security::router())
         .merge(appearance::router())
+        .merge(geox::router())
+        .merge(download_proxy::router())
+        .merge(mqtt_deployment::resources::router())
         .route("/api/v1/me", get(profile))
         .merge(accounts::target_presets::router())
         .route("/api/v1/accounts", get(accounts).post(create_account))

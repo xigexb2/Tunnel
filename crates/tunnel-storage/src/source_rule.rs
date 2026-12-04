@@ -1,0 +1,136 @@
+//! 安全组和登录封禁共用的来源匹配器。
+
+use anyhow::{Context, Result, ensure};
+use std::{
+    cell::OnceCell,
+    fmt,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
+use tunnel_geox::{GeoSelector, GeoSnapshot, active_snapshot};
+
+#[derive(Clone)]
+pub struct SourceRule(Source);
+
+#[derive(Clone)]
+enum Source {
+    Address(IpAddr),
+    V4 {
+        network: u32,
+        mask: u32,
+        prefix: u8,
+    },
+    V6 {
+        network: u128,
+        mask: u128,
+        prefix: u8,
+    },
+    Geo(GeoSelector),
+}
+
+impl SourceRule {
+    pub fn parse(value: &str) -> Result<Self> {
+        let value = match value.trim() {
+            "国内" | "中国" | "中国大陆" => "GEOIP,CN",
+            "国外" | "中国大陆以外" => "GEOIP,!CN",
+            "美国" => "GEOIP,US",
+            "日本" => "GEOIP,JP",
+            "韩国" => "GEOIP,KR",
+            "局域网" => "GEOIP,LAN",
+            value => value,
+        };
+        ensure!(
+            !value.is_empty() && value.len() <= 64,
+            "来源不能为空或超过 64 字节"
+        );
+        if value.contains([',', '，']) {
+            let value = if value.contains('，') {
+                std::borrow::Cow::Owned(value.replace('，', ","))
+            } else {
+                std::borrow::Cow::Borrowed(value)
+            };
+            return Ok(Self(Source::Geo(
+                value.parse().context("地理来源规则无效")?,
+            )));
+        }
+        let Some((ip, prefix)) = value.split_once('/') else {
+            let ip = value.parse::<IpAddr>().context("来源 IP 无效")?;
+            return Ok(Self(Source::Address(ip.to_canonical())));
+        };
+        let prefix = prefix.parse::<u8>().context("网段前缀无效")?;
+        match ip.parse::<IpAddr>().context("来源网段无效")? {
+            IpAddr::V4(ip) => Self::v4(ip, prefix),
+            IpAddr::V6(ip) => Self::v6(ip, prefix),
+        }
+    }
+
+    fn v4(ip: Ipv4Addr, prefix: u8) -> Result<Self> {
+        ensure!(prefix <= 32, "IPv4 前缀须为 0–32");
+        if prefix == 32 {
+            return Ok(Self(Source::Address(ip.into())));
+        }
+        let mask = u32::MAX.checked_shl(u32::from(32 - prefix)).unwrap_or(0);
+        Ok(Self(Source::V4 {
+            network: u32::from(ip) & mask,
+            mask,
+            prefix,
+        }))
+    }
+
+    fn v6(ip: Ipv6Addr, prefix: u8) -> Result<Self> {
+        ensure!(prefix <= 128, "IPv6 前缀须为 0–128");
+        if let Some(mapped) = ip.to_ipv4_mapped().filter(|_| prefix >= 96) {
+            return Self::v4(mapped, prefix - 96);
+        }
+        if prefix == 128 {
+            return Ok(Self(Source::Address(ip.into())));
+        }
+        let mask = u128::MAX.checked_shl(u32::from(128 - prefix)).unwrap_or(0);
+        Ok(Self(Source::V6 {
+            network: u128::from(ip) & mask,
+            mask,
+            prefix,
+        }))
+    }
+}
+
+impl fmt::Display for SourceRule {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Source::Address(ip) => write!(output, "{ip}"),
+            Source::V4 {
+                network, prefix, ..
+            } => write!(output, "{}/{prefix}", Ipv4Addr::from(*network)),
+            Source::V6 {
+                network, prefix, ..
+            } => write!(output, "{}/{prefix}", Ipv6Addr::from(*network)),
+            Source::Geo(selector) => selector.fmt(output),
+        }
+    }
+}
+
+/// 一次连接判定至多获取一次 GeoX 快照，普通地址匹配不访问 GeoX 状态。
+pub struct SourceLookup {
+    ip: IpAddr,
+    geo: OnceCell<GeoSnapshot>,
+}
+
+impl SourceLookup {
+    pub fn new(ip: IpAddr) -> Self {
+        Self {
+            ip: ip.to_canonical(),
+            geo: OnceCell::new(),
+        }
+    }
+
+    pub fn matches(&self, rule: &SourceRule) -> bool {
+        match (&rule.0, self.ip) {
+            (Source::Address(source), ip) => *source == ip,
+            (Source::V4 { network, mask, .. }, IpAddr::V4(ip)) => u32::from(ip) & mask == *network,
+            (Source::V6 { network, mask, .. }, IpAddr::V6(ip)) => u128::from(ip) & mask == *network,
+            (Source::Geo(selector), ip) => {
+                self.geo.get_or_init(active_snapshot).matches(selector, ip) == Some(true)
+            }
+            _ => false,
+        }
+    }
+}

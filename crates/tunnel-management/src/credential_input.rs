@@ -131,7 +131,12 @@ fn accepts(path: &str) -> bool {
     match uri.path().split('/').collect::<Vec<_>>().as_slice() {
         [
             "",
-            "login" | "password" | "accounts" | "notification-channels",
+            "login"
+            | "password"
+            | "accounts"
+            | "notification-channels"
+            | "download-proxies"
+            | "mqtt-relays",
         ] => uri.query().is_none(),
         ["", "accounts", username] => {
             (3..=40).contains(&username.len())
@@ -145,7 +150,12 @@ fn accepts(path: &str) -> bool {
         ["", "clients", id, "access" | "revoke" | "certificate"] => {
             Uuid::parse_str(id).is_ok() && uri.query().is_none()
         }
-        ["", "notification-channels", id] => Uuid::parse_str(id).is_ok() && uri.query().is_none(),
+        ["", "download-proxies", "import"] => uri.query().is_none(),
+        [
+            "",
+            "download-proxies" | "notification-channels" | "mqtt-relays",
+            id,
+        ] => Uuid::parse_str(id).is_ok() && uri.query().is_none(),
         _ => false,
     }
 }

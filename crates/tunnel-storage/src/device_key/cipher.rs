@@ -14,6 +14,7 @@ use tunnel_protocol::device_key::{
 use zeroize::Zeroizing;
 
 mod acme;
+mod mqtt;
 
 const NONCE_SIZE: usize = 12;
 const TAG_SIZE: usize = 16;
@@ -34,6 +35,7 @@ pub struct DeviceKeyCipher {
     domain: LessSafeKey,
     domain_acme: LessSafeKey,
     client_certificate: LessSafeKey,
+    mqtt_relay: LessSafeKey,
 }
 
 impl DeviceKeyCipher {
@@ -58,11 +60,16 @@ impl DeviceKeyCipher {
         let client_certificate = pseudorandom_key
             .expand(&purpose, &AES_256_GCM)
             .map_err(|_| anyhow!("无法派生客户端证书私钥加密密钥"))?;
+        let purpose = [b"mqtt relay broker credentials at rest v1".as_slice()];
+        let mqtt_relay = pseudorandom_key
+            .expand(&purpose, &AES_256_GCM)
+            .map_err(|_| anyhow!("无法派生 MQTT 中继凭据加密密钥"))?;
         Ok(Self {
             device: LessSafeKey::new(UnboundKey::from(device)),
             domain: LessSafeKey::new(UnboundKey::from(domain)),
             domain_acme: LessSafeKey::new(UnboundKey::from(domain_acme)),
             client_certificate: LessSafeKey::new(UnboundKey::from(client_certificate)),
+            mqtt_relay: LessSafeKey::new(UnboundKey::from(mqtt_relay)),
         })
     }
 

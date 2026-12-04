@@ -12,10 +12,14 @@ use rumqttc::{
 };
 use rustls::{
     ClientConfig, RootCertStore,
-    pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject},
+    pki_types::{CertificateDer, ServerName, pem::PemObject},
 };
 use tokio::{fs, io::AsyncReadExt, sync::mpsc, time::timeout};
 use zeroize::Zeroizing;
+
+#[path = "broker/client_tls.rs"]
+mod client_tls;
+pub use client_tls::ClientTlsIdentity;
 
 const MQTT_QUEUE: usize = 32;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
@@ -35,6 +39,12 @@ pub struct BrokerConfig {
     pub ca_pem: Option<PathBuf>,
     pub client_cert_pem: Option<PathBuf>,
     pub client_key_pem: Option<PathBuf>,
+    #[serde(skip)]
+    pub password_inline: Option<Arc<Zeroizing<String>>>,
+    #[serde(skip)]
+    pub ca_inline: Option<Arc<[u8]>>,
+    #[serde(skip)]
+    pub client_tls_inline: Option<Arc<ClientTlsIdentity>>,
 }
 
 impl BrokerConfig {
@@ -49,12 +59,17 @@ impl BrokerConfig {
                 && !self.client_id.contains('\0'),
             "MQTT Client ID 无效"
         );
+        let password_sources = [
+            self.password.is_some(),
+            self.password_file.is_some(),
+            self.password_inline.is_some(),
+        ]
+        .into_iter()
+        .filter(|configured| *configured)
+        .count();
+        ensure!(password_sources <= 1, "MQTT 密码只能配置一项");
         ensure!(
-            self.password.is_none() || self.password_file.is_none(),
-            "MQTT 密码和密码文件只能配置一项"
-        );
-        ensure!(
-            self.username.is_some() == (self.password.is_some() || self.password_file.is_some()),
+            self.username.is_some() == (password_sources == 1),
             "MQTT 用户名和密码必须同时配置"
         );
         ensure!(
@@ -68,8 +83,20 @@ impl BrokerConfig {
         if let Some(password) = &self.password {
             validate_password(password)?;
         }
+        if let Some(password) = &self.password_inline {
+            validate_password(password)?;
+        }
         ensure!(
-            self.client_cert_pem.is_some() == self.client_key_pem.is_some(),
+            self.ca_inline
+                .as_ref()
+                .is_none_or(|ca| self.ca_pem.is_none()
+                    && !ca.is_empty()
+                    && ca.len() as u64 <= MAX_PEM),
+            "MQTT CA 材料无效"
+        );
+        ensure!(
+            self.client_cert_pem.is_some() == self.client_key_pem.is_some()
+                && !(self.client_cert_pem.is_some() && self.client_tls_inline.is_some()),
             "MQTT 客户端证书和私钥必须同时配置"
         );
         Ok(())
@@ -93,7 +120,7 @@ impl BrokerConfig {
 
     async fn options(&self) -> Result<MqttOptions> {
         self.validate()?;
-        let ca_bytes = match &self.ca_pem {
+        let ca_file = match &self.ca_pem {
             Some(path) => Some(
                 read_material(path, MAX_PEM)
                     .await
@@ -101,22 +128,33 @@ impl BrokerConfig {
             ),
             None => None,
         };
+        let ca_bytes = self
+            .ca_inline
+            .as_deref()
+            .or_else(|| ca_file.as_ref().map(|bytes| bytes.as_slice()));
         let roots = load_roots(ca_bytes).await?;
         let builder =
             ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
                 .with_safe_default_protocol_versions()?
                 .with_root_certificates(roots);
-        let tls = match (&self.client_cert_pem, &self.client_key_pem) {
-            (Some(cert), Some(key)) => {
+        let tls = match (
+            &self.client_cert_pem,
+            &self.client_key_pem,
+            &self.client_tls_inline,
+        ) {
+            (Some(cert), Some(key), None) => {
                 let cert = read_material(cert, MAX_PEM)
                     .await
                     .context("读取 MQTT 客户端证书")?;
                 let key = read_material(key, MAX_PEM)
                     .await
                     .context("读取 MQTT 客户端私钥")?;
-                let chain = CertificateDer::pem_slice_iter(&cert).collect::<Result<Vec<_>, _>>()?;
-                let key = PrivateKeyDer::from_pem_slice(&key)
-                    .context("MQTT 客户端私钥文件中没有受支持的私钥")?;
+                let (chain, key) = client_tls::parse(&cert, &key)?;
+                builder.with_client_auth_cert(chain, key)?
+            }
+            (None, None, Some(identity)) => {
+                let (chain, key) =
+                    client_tls::parse(identity.certificate(), identity.private_key())?;
                 builder.with_client_auth_cert(chain, key)?
             }
             _ => builder.with_no_client_auth(),
@@ -148,7 +186,11 @@ impl BrokerConfig {
                 validate_password(password)?;
                 let length = password.len();
                 options.set_credentials(username, Bytes::from_owner(bytes).slice(..length));
-            } else if let Some(password) = &self.password {
+            } else if let Some(password) = self.password.as_deref().or_else(|| {
+                self.password_inline
+                    .as_ref()
+                    .map(|password| password.as_str())
+            }) {
                 options.set_credentials(
                     username,
                     Bytes::from_owner(Zeroizing::new(password.as_bytes().to_vec())),
@@ -189,10 +231,10 @@ async fn read_material(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>> {
     Ok(bytes)
 }
 
-async fn load_roots(ca: Option<Zeroizing<Vec<u8>>>) -> Result<RootCertStore> {
+async fn load_roots(ca: Option<&[u8]>) -> Result<RootCertStore> {
     let mut roots = RootCertStore::empty();
     if let Some(ca) = ca {
-        for cert in CertificateDer::pem_slice_iter(&ca) {
+        for cert in CertificateDer::pem_slice_iter(ca) {
             roots.add(cert?)?;
         }
     } else {

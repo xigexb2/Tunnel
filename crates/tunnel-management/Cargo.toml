@@ -16,6 +16,10 @@ crc32fast = "1.5"
 croner = "5.0.1"
 data-encoding = "2.11.1"
 futures-util.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+percent-encoding = "2"
 png = "0.18"
 rand_core.workspace = true
 ring = "0.17"
@@ -27,13 +31,17 @@ sha2.workspace = true
 subtle = "2"
 sysinfo = { version = "0.37.2", default-features = false, features = ["system"] }
 tokio.workspace = true
+tokio-rustls.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
+url = "2"
 uuid.workspace = true
+webpki-roots = "1"
 zeroize = { version = "1", features = ["serde"] }
 tunnel-authorization = { path = "../tunnel-authorization" }
 tunnel-config = { path = "../tunnel-config" }
 tunnel-gateway = { path = "../tunnel-gateway" }
+tunnel-geox = { path = "../tunnel-geox" }
 tunnel-logging = { path = "../tunnel-logging" }
 tunnel-notifications = { path = "../tunnel-notifications" }
 tunnel-pki = { path = "../tunnel-pki" }

@@ -110,6 +110,9 @@ pub(crate) struct RunArgs {
     /// 经受信 HTTPS 入口访问管理台时，为会话设置 Secure 属性
     #[arg(long, env = "TUNNEL_ADMIN_SECURE_COOKIE")]
     admin_secure_cookie: bool,
+    /// 管理入口只信任这些直接连接的反向代理提供的 X-Real-IP。
+    #[arg(long, default_values = ["127.0.0.1", "::1"])]
+    admin_trusted_proxy_ip: Vec<IpAddr>,
     /// 兼容旧的启动参数，使用管理员会话授权轮换
     #[arg(long = "rotation-auth-file", hide = true)]
     _rotation_auth_file: Option<PathBuf>,

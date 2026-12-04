@@ -30,13 +30,17 @@ impl TrustedProxyPeers {
         Ok(Self(peers.into()))
     }
 
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        self.0.binary_search(&ip.to_canonical()).is_ok()
+    }
+
     pub(crate) async fn connection_addresses(
         &self,
         stream: &mut TcpStream,
         peer: SocketAddr,
     ) -> Result<(SocketAddr, SocketAddr)> {
         let socket = (peer, stream.local_addr()?);
-        if self.0.binary_search(&peer.ip().to_canonical()).is_err() {
+        if !self.contains(peer.ip()) {
             return Ok(socket);
         }
         let addresses = timeout(HEADER_TIMEOUT, read_header(stream))

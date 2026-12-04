@@ -57,6 +57,7 @@ pub(super) async fn run(
         native_max_ports_per_provider,
         admin: admin_addr,
         admin_secure_cookie,
+        admin_trusted_proxy_ip,
         _rotation_auth_file: _,
         acme_lego,
         acme_staging,
@@ -205,20 +206,17 @@ pub(super) async fn run(
         &mut state,
         [Some(relay), Some(kcp_relay), Some(quic_relay), Some(relay)],
     )?;
-    let mqtt_enabled = mqtt_profiles.is_some();
-    let mqtt = mqtt_profiles
-        .as_deref()
-        .map(admin::MqttDeploymentProfiles::load)
-        .transpose()?
-        .unwrap_or_default();
-    let mqtt_peers = if mqtt_enabled {
-        mqtt.peers(&state.db).await?
-    } else {
-        Vec::new()
-    };
-    if mqtt_enabled {
-        state.relay_protocols.insert(state::RelayProtocol::Mqtt)?;
-    }
+    let mqtt = admin::MqttDeploymentProfiles::open(
+        &data,
+        mqtt_profiles.as_deref(),
+        device_key_cipher.clone(),
+    )
+    .await?;
+    mqtt.bind_state(&mut state);
+    let mqtt_peers = mqtt.peers(&state.db).await?;
+    state.relay_protocols.insert(state::RelayProtocol::Mqtt)?;
+    let geo = tunnel_geox::GeoX::open(&data).await?;
+    let proxies = admin::DownloadProxies::open(&data).await?;
     let (mqtt_updates, mqtt_registrations) = tokio::sync::watch::channel(mqtt_peers);
     let state = Arc::new(state);
     let flow_journal = flow_journal.then(|| data.join("flow-journal"));
@@ -249,6 +247,8 @@ pub(super) async fn run(
     let management_router =
         admin::router(state.clone(), native.clone(), crate::console_assets::ASSETS)
             .layer(axum::Extension(visitor_gateway))
+            .layer(axum::Extension(geo.clone()))
+            .layer(axum::Extension(proxies.clone()))
             .layer(axum::Extension(port_probe.clone()))
             .layer(axum::Extension(mqtt.catalog().clone()))
             .layer(axum::Extension(mqtt.clone()))
@@ -280,7 +280,8 @@ pub(super) async fn run(
     let appearance = admin::Appearance::open(&data)
         .await
         .context("加载管理台外观设置")?;
-    let management_router = admin::ClientIp::attach(management_router)
+    let admin_trusted_proxies = gateway::TrustedProxyPeers::new(admin_trusted_proxy_ip)?;
+    let management_router = admin::ClientIp::attach(management_router, admin_trusted_proxies)
         .layer(axum::Extension(login_ip_bans))
         .layer(axum::Extension(security_policy))
         .layer(axum::Extension(appearance))
@@ -314,7 +315,7 @@ pub(super) async fn run(
             mqtt_finished = true;
             result
         },
-        _ = mqtt::watch(mqtt_enabled, &mqtt, &state.db, mqtt_updates) => Ok(()),
+        _ = mqtt::watch(&mqtt, &state.db, mqtt_updates) => Ok(()),
         _ = token.run_reload() => Ok(()),
         result = public.run_with_hooks(state.clone(), hooks) => result,
         result = &mut metrics => {
@@ -326,6 +327,7 @@ pub(super) async fn run(
         _ = port_probe.run(&state, &native, &public_endpoints) => Ok(()),
         _ = state.db.run_sqlite_checkpoint() => Ok(()),
         _ = admin::run_mapping_changes(state.clone(), native.clone()) => Ok(()),
+        _ = geo.run(Arc::new(proxies)) => Ok(()),
         _ = acme.run(state.clone()) => Ok(()),
         _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &data) => Ok(()),
         result = shutdown.as_mut() => result,

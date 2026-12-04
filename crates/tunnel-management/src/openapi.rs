@@ -5,6 +5,8 @@ mod acme;
 mod appearance;
 mod core;
 mod credentials;
+mod download_proxy;
+mod geox;
 mod history;
 mod ingress;
 mod login_captcha;
@@ -175,6 +177,8 @@ pub fn openapi_document() -> Value {
     });
     access::register(&mut document);
     appearance::register(&mut document);
+    download_proxy::register(&mut document);
+    geox::register(&mut document);
     ports::register(&mut document);
     ingress::register(&mut document);
     acme::register(&mut document);

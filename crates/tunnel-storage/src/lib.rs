@@ -26,12 +26,14 @@ mod repository;
 pub use repository::PortPoolFilter;
 mod resources;
 mod rotation_authorization;
+mod source_rule;
 pub use device_key::mqtt_access::{
     ClientMqttAccess, ClientMqttBinding, ClientMqttSummary, MqttAuthentication,
     MqttCredentialInUse, valid_mqtt_identifier,
 };
 pub use mappings::lifecycle::{ChangePhase, MappingAssignment, MappingChange};
 pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
+pub use source_rule::{SourceLookup, SourceRule};
 mod schema;
 pub mod ssh_grants;
 mod upgrade;

@@ -63,7 +63,7 @@ pub(super) fn register(document: &mut Value) {
     schemas["SecurityRule"] = object(
         &["cidr", "priority", "action", "enabled"],
         json!({
-            "cidr":{"type":"string"},"priority":{"type":"integer","minimum":0,"maximum":65535},"action":reference("SecurityAction"),
+            "cidr":{"type":"string","maxLength":64,"description":"源 IP、CIDR、GEOIP 地区或 IP-ASN 规则。保留原字段名。","examples":["192.0.2.0/24","GEOIP,CN","GEOIP,!CN","IP-ASN,13335"]},"priority":{"type":"integer","minimum":0,"maximum":65535},"action":reference("SecurityAction"),
             "enabled":{"type":"boolean"},"protocol":reference("SecurityProtocol"),"port_start":port,"port_end":port,"remark":{"type":"string"}
         }),
     );

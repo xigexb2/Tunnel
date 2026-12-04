@@ -1,6 +1,9 @@
 //! 按管理空间提供服务端 MQTT 接入配置。
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, PoisonError, RwLock},
+};
 
 use anyhow::{Result, ensure};
 use axum::{Extension, Json, extract::State as AppState, http::HeaderMap};
@@ -21,7 +24,7 @@ pub struct MqttProfile {
 }
 
 #[derive(Clone, Default)]
-pub struct MqttProfiles(Arc<BTreeMap<String, MqttProfile>>);
+pub struct MqttProfiles(Arc<RwLock<Arc<BTreeMap<String, MqttProfile>>>>);
 
 impl MqttProfiles {
     pub fn new(profiles: impl IntoIterator<Item = MqttProfile>) -> Result<Self> {
@@ -52,23 +55,36 @@ impl MqttProfiles {
                 "MQTT 配置标识重复"
             );
         }
-        Ok(Self(Arc::new(entries)))
+        Ok(Self(Arc::new(RwLock::new(Arc::new(entries)))))
+    }
+
+    fn snapshot(&self) -> Arc<BTreeMap<String, MqttProfile>> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn replace(&self, entries: Self) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = entries.snapshot();
     }
 
     pub fn allows(&self, owner: &str, binding: &ClientMqttBinding) -> bool {
-        self.0.get(&binding.profile_id).is_some_and(|profile| {
-            profile.owner == owner
-                && match binding.authentication {
-                    MqttAuthentication::Shared => {
-                        profile.allow_shared && binding.credential_ref.is_none()
+        self.snapshot()
+            .get(&binding.profile_id)
+            .is_some_and(|profile| {
+                profile.owner == owner
+                    && match binding.authentication {
+                        MqttAuthentication::Shared => {
+                            profile.allow_shared && binding.credential_ref.is_none()
+                        }
+                        MqttAuthentication::Independent => {
+                            binding.credential_ref.as_ref().is_some_and(|reference| {
+                                profile.credential_refs.binary_search(reference).is_ok()
+                            })
+                        }
                     }
-                    MqttAuthentication::Independent => {
-                        binding.credential_ref.as_ref().is_some_and(|reference| {
-                            profile.credential_refs.binary_search(reference).is_ok()
-                        })
-                    }
-                }
-        })
+            })
     }
 }
 
@@ -86,8 +102,8 @@ pub(crate) async fn list(
 ) -> Api {
     let owner = auth(&state, &headers, Permission::Configure).await?;
     let profiles = profiles.map(|Extension(value)| value).unwrap_or_default();
-    let visible: Vec<_> = profiles
-        .0
+    let snapshot = profiles.snapshot();
+    let visible: Vec<_> = snapshot
         .values()
         .filter(|profile| profile.owner == owner.username)
         .map(|profile| Summary {

@@ -18,6 +18,8 @@ use tunnel_authorization::Permission;
 use tunnel_session::State;
 use tunnel_storage::Account;
 
+mod ban_rules;
+
 const PREFIX: &str = "/api/v1/login-security";
 
 pub(super) fn router() -> Router<Arc<State>> {
@@ -26,7 +28,8 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route("/attempts", get(attempts).delete(clear_attempts))
         .route("/attempts/{ip}", delete(clear_attempt))
         .route("/bans", get(bans).delete(clear_bans))
-        .route("/bans/{ip}", put(set_ban).delete(remove_ban));
+        .route("/bans/{ip}", put(set_ban).delete(remove_ban))
+        .merge(ban_rules::router());
     Router::new().nest(PREFIX, local)
 }
 

@@ -3,7 +3,7 @@
 //! 运行态交换状态只持有有界命令和待绑定通道
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -77,6 +77,7 @@ pub struct State {
     pub domain_key_cipher: Option<Arc<tunnel_storage::DeviceKeyCipher>>,
     pub domain_certificates_changed: watch::Sender<()>,
     pub relay_protocols: RelayProtocols,
+    pub mqtt_profiles: Arc<std::sync::RwLock<HashSet<String>>>,
     pub relay_tcp_keepalive_secs: u16,
     pub relay_handshake_timeout: std::time::Duration,
     pub relay_ticket_timeout: std::time::Duration,
@@ -107,6 +108,7 @@ impl State {
             domain_key_cipher: None,
             domain_certificates_changed: watch::Sender::new(()),
             relay_protocols: RelayProtocols::new(RelayProtocol::Wss),
+            mqtt_profiles: Arc::default(),
             relay_tcp_keepalive_secs: 0,
             relay_handshake_timeout: std::time::Duration::from_secs(5),
             relay_ticket_timeout: std::time::Duration::from_secs(8),

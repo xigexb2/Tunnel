@@ -76,7 +76,23 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
             false => Any(&["accounts.manage"]),
         },
         "clients/options" if read => Any(DEVICES),
-        "mqtt-profiles" if read => Any(&["clients.create"]),
+        "geox" | "geox/update" => Personal(&["page.geox"]),
+        path if path == "download-proxies" || path.starts_with("download-proxies/") => {
+            Personal(&["page.downloadProxies"])
+        }
+        "mqtt-profiles" if read => Any(&[
+            "clients.create",
+            "mappings.create",
+            "mappings.edit",
+            "public.manage",
+        ]),
+        "mqtt-relays" if read => Any(&[
+            "page.mqttRelays",
+            "mappings.create",
+            "mappings.edit",
+            "public.manage",
+        ]),
+        "mqtt-relays" | "mqtt-relays/{id}" => Any(&["mqttRelays.manage"]),
         "clients" if read => Any(&["page.clients"]),
         "clients" => Any(&["clients.create"]),
         "clients/{id}/key" | "clients/{id}/certificate" if *method == Method::POST => {

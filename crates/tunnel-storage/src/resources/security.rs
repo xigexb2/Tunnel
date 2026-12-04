@@ -7,11 +7,11 @@ mod replacement;
 pub use bindings::BindingChange;
 pub use catalog::{SecurityChange, SecurityGroupImpact};
 
-use crate::PublicKind;
+use crate::{PublicKind, SourceLookup, SourceRule};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use tunnel_protocol::{Kind, PrivateKind};
 
 const MAX_SECURITY_GROUPS: i64 = 256;
@@ -170,51 +170,6 @@ security_group_row!(PgRow, try_get);
 security_group_row!(MySqlRow, try_get_unchecked);
 
 #[derive(Clone, Copy)]
-enum Network {
-    V4(u32, u32),
-    V6(u128, u128),
-}
-
-impl Network {
-    fn parse(cidr: &str) -> Result<Self> {
-        let cidr = cidr.trim();
-        ensure!(cidr.len() <= 64, "CIDR 地址过长");
-        let (ip, prefix) = match cidr.split_once('/') {
-            Some((ip, prefix)) => (ip, Some(prefix.parse::<u8>().context("CIDR 前缀无效")?)),
-            None => (cidr, None),
-        };
-        let ip = ip.parse::<IpAddr>().context("CIDR 地址无效")?;
-        match ip {
-            IpAddr::V4(ip) => Self::v4(ip, prefix.unwrap_or(32)),
-            IpAddr::V6(ip) => Self::v6(ip, prefix.unwrap_or(128)),
-        }
-    }
-
-    fn v4(ip: Ipv4Addr, prefix: u8) -> Result<Self> {
-        ensure!(prefix <= 32, "IPv4 前缀须为 0–32");
-        let mask = u32::MAX.checked_shl(u32::from(32 - prefix)).unwrap_or(0);
-        Ok(Self::V4(u32::from(ip) & mask, mask))
-    }
-
-    fn v6(ip: Ipv6Addr, prefix: u8) -> Result<Self> {
-        ensure!(prefix <= 128, "IPv6 前缀须为 0–128");
-        if let Some(mapped) = ip.to_ipv4_mapped().filter(|_| prefix >= 96) {
-            return Self::v4(mapped, prefix - 96);
-        }
-        let mask = u128::MAX.checked_shl(u32::from(128 - prefix)).unwrap_or(0);
-        Ok(Self::V6(u128::from(ip) & mask, mask))
-    }
-
-    fn contains(self, ip: IpAddr) -> bool {
-        match (self, ip) {
-            (Self::V4(network, mask), IpAddr::V4(ip)) => u32::from(ip) & mask == network,
-            (Self::V6(network, mask), IpAddr::V6(ip)) => u128::from(ip) & mask == network,
-            _ => false,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
 struct DestinationPorts {
     start: u16,
     end: u16,
@@ -243,7 +198,7 @@ impl DestinationPorts {
 struct CompiledRule {
     index: usize,
     priority: u16,
-    network: Network,
+    source: SourceRule,
     protocol: Option<SecurityProtocol>,
     ports: Option<DestinationPorts>,
     action: AccessAction,
@@ -260,7 +215,7 @@ impl CompiledRule {
         Ok(Self {
             index,
             priority: rule.priority,
-            network: Network::parse(&rule.cidr)?,
+            source: SourceRule::parse(&rule.cidr)?,
             protocol: rule.protocol,
             ports: DestinationPorts::parse(rule.port_start, rule.port_end)?,
             action: rule.action,
@@ -269,17 +224,16 @@ impl CompiledRule {
 
     fn matches(
         &self,
-        ip: IpAddr,
+        source: &SourceLookup,
         protocol: Option<SecurityProtocol>,
         local_port: Option<u16>,
     ) -> bool {
-        self.network.contains(ip)
-            && self
-                .protocol
-                .is_none_or(|expected| protocol == Some(expected))
+        self.protocol
+            .is_none_or(|expected| protocol == Some(expected))
             && self
                 .ports
                 .is_none_or(|ports| local_port.is_some_and(|port| ports.contains(port)))
+            && source.matches(&self.source)
     }
 }
 
@@ -340,10 +294,10 @@ impl AccessPolicy {
         protocol: Option<SecurityProtocol>,
         local_port: Option<u16>,
     ) -> (AccessAction, Option<usize>) {
-        let ip = ip.to_canonical();
+        let source = SourceLookup::new(ip);
         self.rules
             .iter()
-            .find(|rule| rule.matches(ip, protocol, local_port))
+            .find(|rule| rule.matches(&source, protocol, local_port))
             .map_or((self.default, None), |rule| (rule.action, Some(rule.index)))
     }
 

@@ -27,6 +27,7 @@ tower = { version = "0.5", features = ["util"] }
 tracing.workspace = true
 tunnel-config = { path = "../../crates/tunnel-config" }
 tunnel-gateway = { path = "../../crates/tunnel-gateway" }
+tunnel-geox = { path = "../../crates/tunnel-geox" }
 tunnel-logging = { path = "../../crates/tunnel-logging" }
 tunnel-management = { path = "../../crates/tunnel-management" }
 tunnel-notifications = { path = "../../crates/tunnel-notifications" }

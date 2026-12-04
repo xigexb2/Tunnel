@@ -16,7 +16,7 @@ use rustls::{
 use tokio::{io::DuplexStream, time::timeout};
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
-pub use broker::BrokerConfig;
+pub use broker::{BrokerConfig, ClientTlsIdentity};
 pub use topics::PeerTopics;
 use topics::Role;
 

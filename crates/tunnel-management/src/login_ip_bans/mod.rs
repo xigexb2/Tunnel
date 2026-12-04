@@ -1,6 +1,9 @@
 //! 管理入口的有界 IP 封禁，可在同一节点重启后恢复。
 
 mod journal;
+mod rules;
+
+pub(super) use rules::{BanRule, BanRuleChange, RuleConflict};
 
 use anyhow::{Context, Result, ensure};
 use journal::Journal;
@@ -103,6 +106,7 @@ pub struct LoginIpBans(Arc<Store>);
 struct Store {
     entries: RwLock<Entries>,
     journal: Arc<tokio::sync::Mutex<Journal>>,
+    rules: rules::Rules,
 }
 
 impl LoginIpBans {
@@ -115,9 +119,11 @@ impl LoginIpBans {
             if journal.needs_compaction(capacity) {
                 journal.replace(entries.by_order.values().copied())?;
             }
+            let rules = rules::Rules::open(&data)?;
             Ok(Self(Arc::new(Store {
                 entries: RwLock::new(entries),
                 journal: Arc::new(tokio::sync::Mutex::new(journal)),
+                rules,
             })))
         })
         .await
@@ -130,6 +136,20 @@ impl LoginIpBans {
             .get(&ip.to_canonical())
             .map(|entry| entry.ban.expires_at)
             .filter(|until| *until > now())
+            .or_else(|| self.0.rules.locked_until(ip))
+    }
+
+    pub(super) fn rules(
+        &self,
+        keyword: &str,
+        offset: usize,
+        limit: usize,
+    ) -> (Vec<BanRule>, usize) {
+        self.0.rules.page(keyword, offset, limit)
+    }
+
+    pub(super) async fn change_rule(&self, change: BanRuleChange) -> Result<Option<BanRule>> {
+        self.0.rules.change(change).await
     }
 
     pub fn list(&self) -> Vec<LoginIpBan> {

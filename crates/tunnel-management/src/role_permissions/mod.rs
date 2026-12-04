@@ -219,6 +219,9 @@ async fn effective(
         if scope.role == "owner" && personal.contains("projects.manage") {
             grants.insert("projects.manage".into());
         }
+        if scope.role != "viewer" && personal.contains("mqttRelays.manage") {
+            grants.insert("mqttRelays.manage".into());
+        }
         return Ok(Arc::new(grants));
     }
     Ok(personal_grants(permissions, &account.role).await)

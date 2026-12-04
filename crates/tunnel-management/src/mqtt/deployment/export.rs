@@ -33,10 +33,28 @@ impl MqttDeploymentProfiles {
             "username": yaml_literal(&credential.username),
             "password_file": "mqtt-password",
         });
-        let mut files = Vec::with_capacity(4);
+        let mut files = Vec::with_capacity(6);
         if let Some(ca) = &profile.ca_pem {
             broker["ca_pem"] = json!("mqtt-ca.pem");
             files.push(("mqtt-ca.pem", read_ca(ca)?));
+        }
+        if let Some(ca) = &profile.ca_inline {
+            broker["ca_pem"] = json!("mqtt-ca.pem");
+            files.push(("mqtt-ca.pem", Zeroizing::new(ca.to_vec())));
+        }
+        if let Some(identity) = &credential.tls_identity {
+            broker["client_cert_pem"] = json!("mqtt-client.pem");
+            broker["client_key_pem"] = json!("mqtt-client.key");
+            files.extend([
+                (
+                    "mqtt-client.pem",
+                    Zeroizing::new(identity.certificate().to_vec()),
+                ),
+                (
+                    "mqtt-client.key",
+                    Zeroizing::new(identity.private_key().to_vec()),
+                ),
+            ]);
         }
         let mut config = serde_json::to_vec_pretty(&json!({
             "certificate": "client.pem",
@@ -67,9 +85,16 @@ impl MqttDeploymentProfiles {
 
 pub(super) fn read_ca(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
     let original = read_material(path, MAX_CA_BYTES)?;
-    let certificates = tunnel_pki::certificates(
-        std::str::from_utf8(&original).context("MQTT Broker CA 须为 UTF-8 PEM")?,
-    )?;
+    let source = std::str::from_utf8(&original).context("MQTT Broker CA 须为 UTF-8 PEM")?;
+    normalize_ca(source)
+}
+
+pub(super) fn normalize_ca(source: &str) -> Result<Zeroizing<Vec<u8>>> {
+    anyhow::ensure!(
+        !source.is_empty() && source.len() <= MAX_CA_BYTES,
+        "MQTT Broker CA 为空或超过大小上限"
+    );
+    let certificates = tunnel_pki::certificates(source)?;
     let mut roots = RootCertStore::empty();
     let mut pem = Zeroizing::new(Vec::new());
     for certificate in certificates {
@@ -83,6 +108,10 @@ pub(super) fn read_ca(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
         }
         pem.extend_from_slice(b"-----END CERTIFICATE-----\n");
     }
+    anyhow::ensure!(
+        !roots.is_empty() && pem.len() <= MAX_CA_BYTES,
+        "MQTT Broker CA 无效或超过大小上限"
+    );
     Ok(pem)
 }
 

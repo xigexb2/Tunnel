@@ -9,9 +9,9 @@ use std::{
     io::Read,
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, PoisonError, RwLock},
 };
-use tunnel_gateway::{MqttBrokerConfig, MqttPeer, MqttPeerTopics};
+use tunnel_gateway::{MqttBrokerConfig, MqttClientTlsIdentity, MqttPeer, MqttPeerTopics};
 use tunnel_storage::{ClientMqttAccess, Database};
 use zeroize::Zeroizing;
 
@@ -20,14 +20,21 @@ use crate::{MqttProfile, MqttProfiles};
 #[path = "deployment/export.rs"]
 mod export;
 pub(crate) use export::DeploymentFiles;
+#[path = "deployment/managed.rs"]
+mod managed;
+#[path = "deployment/resources.rs"]
+pub(crate) mod resources;
 
 const READ_BATCH: i64 = 128;
 const MAX_PASSWORD_BYTES: usize = 1024;
+type Profiles = BTreeMap<String, Arc<Profile>>;
 
 #[derive(Clone, Default)]
 pub struct MqttDeploymentProfiles {
-    profiles: Arc<BTreeMap<String, Profile>>,
+    profiles: Arc<RwLock<Arc<Profiles>>>,
     catalog: MqttProfiles,
+    managed: Option<Arc<managed::Store>>,
+    enabled: Arc<RwLock<HashSet<String>>>,
 }
 
 #[derive(Deserialize)]
@@ -41,22 +48,36 @@ struct Profile {
     port: u16,
     server_name: String,
     ca_pem: Option<PathBuf>,
+    #[serde(skip)]
+    ca_inline: Option<Arc<[u8]>>,
     server: Credential,
     #[serde(default)]
     allow_shared: bool,
     #[serde(default)]
     clients: BTreeMap<String, Credential>,
+    #[serde(skip, default = "default_enabled")]
+    enabled: bool,
+    #[serde(skip)]
+    managed: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Credential {
     username: String,
-    password_file: PathBuf,
+    password_file: Option<PathBuf>,
+    #[serde(skip)]
+    password_inline: Option<Arc<Zeroizing<String>>>,
+    #[serde(skip)]
+    tls_identity: Option<Arc<MqttClientTlsIdentity>>,
 }
 
 fn default_port() -> u16 {
     8883
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 impl MqttDeploymentProfiles {
@@ -64,42 +85,77 @@ impl MqttDeploymentProfiles {
         let path = path.canonicalize().context("查找 MQTT 接入配置")?;
         let directory = path.parent().context("MQTT 配置缺少父目录")?;
         let mut profiles: BTreeMap<String, Profile> = tunnel_config::read(&path)?;
-        let mut catalog = Vec::with_capacity(profiles.len());
-        let mut usernames = HashSet::new();
-        let mut servers = HashMap::new();
-        for (id, profile) in &mut profiles {
-            ensure!(
-                valid_segment(&profile.namespace)
-                    && ServerName::try_from(profile.server_name.as_str()).is_ok(),
-                "MQTT 接入配置 {id} 的命名空间或隧道服务端名称无效"
-            );
+        for profile in profiles.values_mut() {
             if let Some(ca) = &mut profile.ca_pem {
                 *ca = directory.join(&*ca);
                 export::read_ca(ca).context("读取 MQTT Broker CA")?;
             }
             profile.server.resolve(directory)?;
+            for credential in profile.clients.values_mut() {
+                credential.resolve(directory)?;
+            }
+        }
+        let profiles: BTreeMap<_, _> = profiles
+            .into_iter()
+            .map(|(id, profile)| (id, Arc::new(profile)))
+            .collect();
+        let catalog = Self::catalog_for(&profiles)?;
+        let result = Self::default();
+        result.publish(profiles, catalog);
+        Ok(result)
+    }
+
+    fn catalog_for(profiles: &Profiles) -> Result<MqttProfiles> {
+        let mut catalog = Vec::with_capacity(profiles.len());
+        let mut usernames = HashSet::new();
+        let mut servers = HashMap::new();
+        let mut topics = HashMap::new();
+        for (id, profile) in profiles {
+            ensure!(
+                tunnel_storage::valid_mqtt_identifier(id)
+                    && (3..=40).contains(&profile.owner.len())
+                    && tunnel_storage::valid_mqtt_identifier(&profile.owner)
+                    && (1..=60).contains(&profile.label.trim().chars().count())
+                    && !profile.label.chars().any(char::is_control),
+                "MQTT 中继标识、所属空间或名称无效"
+            );
+            ensure!(
+                valid_segment(&profile.namespace)
+                    && ServerName::try_from(profile.server_name.as_str()).is_ok(),
+                "MQTT 接入配置 {id} 的命名空间或隧道服务端名称无效"
+            );
+            let key = (
+                broker_endpoint(&profile.host, profile.port),
+                &profile.namespace,
+            );
+            let prior = topics.insert(key, profile.managed);
+            ensure!(
+                prior.is_none_or(|managed| !managed && !profile.managed),
+                managed::InvalidProfile("同一个 Broker 的 MQTT 中继主题命名空间不可重复")
+            );
             profile
                 .broker("00000000-0000-0000-0000-000000000000")
                 .validate()
                 .with_context(|| format!("MQTT 接入配置 {id} 无效"))?;
-            for credential in profile.clients.values_mut() {
-                credential.resolve(directory)?;
+            for credential in profile.clients.values() {
                 ensure!(
                     credential.username != profile.server.username
                         && usernames.insert((
                             broker_endpoint(&profile.host, profile.port),
                             credential.username.clone(),
                         )),
-                    "MQTT 独立认证账号在同一个 Broker 上必须唯一"
+                    managed::InvalidProfile("MQTT 独立认证账号在同一个 Broker 上必须唯一")
                 );
             }
-            catalog.push(MqttProfile {
-                id: id.to_owned(),
-                label: profile.label.clone(),
-                owner: profile.owner.clone(),
-                allow_shared: profile.allow_shared,
-                credential_refs: profile.clients.keys().cloned().collect(),
-            });
+            if profile.enabled {
+                catalog.push(MqttProfile {
+                    id: id.to_owned(),
+                    label: profile.label.clone(),
+                    owner: profile.owner.clone(),
+                    allow_shared: profile.allow_shared,
+                    credential_refs: profile.clients.keys().cloned().collect(),
+                });
+            }
         }
         for profile in profiles.values() {
             let endpoint = broker_endpoint(&profile.host, profile.port);
@@ -116,21 +172,23 @@ impl MqttDeploymentProfiles {
             *shared |= profile.allow_shared;
             ensure!(
                 !(*multiple_owners && *shared),
-                "MQTT 共用认证账号不能跨管理空间使用"
+                managed::InvalidProfile("MQTT 共用认证账号不能跨管理空间使用")
             );
         }
-        Ok(Self {
-            profiles: Arc::new(profiles),
-            catalog: MqttProfiles::new(catalog)?,
-        })
+        MqttProfiles::new(catalog)
     }
 
     pub fn catalog(&self) -> &MqttProfiles {
         &self.catalog
     }
 
+    pub fn bind_state(&self, state: &mut tunnel_session::State) {
+        state.mqtt_profiles = self.enabled.clone();
+    }
+
     pub async fn peers(&self, db: &Database) -> Result<Vec<MqttPeer>> {
-        if self.profiles.is_empty() {
+        let profiles = self.snapshot();
+        if profiles.is_empty() {
             return Ok(Vec::new());
         }
         let mut after = String::new();
@@ -140,7 +198,10 @@ impl MqttDeploymentProfiles {
             let Some(last) = rows.last() else { break };
             after.clone_from(&last.client_id);
             for row in rows {
-                let Some(profile) = self.resolve(&row) else {
+                let Some(profile) = profiles
+                    .get(&row.binding.profile_id)
+                    .filter(|profile| profile.allows(&row))
+                else {
                     continue;
                 };
                 peers.push(MqttPeer {
@@ -153,15 +214,35 @@ impl MqttDeploymentProfiles {
         Ok(peers)
     }
 
-    fn resolve(&self, row: &ClientMqttAccess) -> Option<&Profile> {
-        self.catalog
-            .allows(&row.owner, &row.binding)
-            .then(|| self.profiles.get(&row.binding.profile_id))
-            .flatten()
+    fn snapshot(&self) -> Arc<Profiles> {
+        self.profiles
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn resolve(&self, row: &ClientMqttAccess) -> Option<Arc<Profile>> {
+        self.snapshot()
+            .get(&row.binding.profile_id)
+            .filter(|profile| profile.allows(row))
+            .cloned()
     }
 }
 
 impl Profile {
+    fn allows(&self, row: &ClientMqttAccess) -> bool {
+        self.enabled
+            && row.owner == self.owner
+            && match row.binding.authentication {
+                tunnel_storage::MqttAuthentication::Shared => self.allow_shared,
+                tunnel_storage::MqttAuthentication::Independent => row
+                    .binding
+                    .credential_ref
+                    .as_ref()
+                    .is_some_and(|value| self.clients.contains_key(value)),
+            }
+    }
+
     fn topics(&self, device: &str) -> MqttPeerTopics {
         MqttPeerTopics {
             namespace: self.namespace.clone(),
@@ -176,10 +257,13 @@ impl Profile {
             client_id: client_id('s', &self.namespace, device),
             username: Some(self.server.username.clone()),
             password: None,
-            password_file: Some(self.server.password_file.clone()),
+            password_file: self.server.password_file.clone(),
             ca_pem: self.ca_pem.clone(),
             client_cert_pem: None,
             client_key_pem: None,
+            password_inline: self.server.password_inline.clone(),
+            ca_inline: self.ca_inline.clone(),
+            client_tls_inline: self.server.tls_identity.clone(),
         }
     }
 }
@@ -192,14 +276,25 @@ impl Credential {
                 && !self.username.chars().any(char::is_control),
             "MQTT Broker 用户名无效"
         );
-        self.password_file = directory.join(&self.password_file);
+        let file = self
+            .password_file
+            .as_mut()
+            .context("MQTT Broker 认证缺少密码文件")?;
+        *file = directory.join(&*file);
         self.password()?;
         Ok(())
     }
 
     fn password(&self) -> Result<Zeroizing<String>> {
-        let bytes = read_material(&self.password_file, MAX_PASSWORD_BYTES + 2)
-            .context("读取 MQTT Broker 密码文件")?;
+        if let Some(password) = &self.password_inline {
+            return Ok((**password).clone());
+        }
+        let path = self
+            .password_file
+            .as_ref()
+            .context("MQTT Broker 认证缺少密码文件")?;
+        let bytes =
+            read_material(path, MAX_PASSWORD_BYTES + 2).context("读取 MQTT Broker 密码文件")?;
         let value = std::str::from_utf8(&bytes).context("MQTT 密码需使用 UTF-8")?;
         let value = value
             .strip_suffix("\r\n")

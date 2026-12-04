@@ -106,19 +106,37 @@ pub(crate) async fn validate_provider_mode(
     provider: &str,
     selected: RelayProtocol,
 ) -> Result<(), ApiError> {
+    if selected == RelayProtocol::Mqtt {
+        let access = state
+            .db
+            .client_mqtt_access(provider)
+            .await
+            .map_err(failure)?;
+        let enabled = state
+            .mqtt_profiles
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return match access.filter(|access| access.owner == owner) {
+            Some(access) if enabled.contains(&access.binding.profile_id) => Ok(()),
+            Some(_) => Err(ApiError(
+                StatusCode::CONFLICT,
+                "提供端配置的 MQTT 中继未启用或已移除",
+            )),
+            None => Err(ApiError(
+                StatusCode::CONFLICT,
+                "请为提供端配置 MQTT 接入后再选择 MQTT 中继",
+            )),
+        };
+    }
     match state
         .db
         .client_mqtt_mode(owner, provider)
         .await
         .map_err(failure)?
     {
-        Some(true) if selected != RelayProtocol::Mqtt => Err(ApiError(
+        Some(true) => Err(ApiError(
             StatusCode::CONFLICT,
             "MQTT 桥接客户端须使用 MQTT 工作中继",
-        )),
-        Some(false) if selected == RelayProtocol::Mqtt => Err(ApiError(
-            StatusCode::CONFLICT,
-            "只有 MQTT 桥接客户端可以使用 MQTT 工作中继",
         )),
         Some(_) => Ok(()),
         None => Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号的提供端")),
