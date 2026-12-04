@@ -28,7 +28,7 @@ Run `server` on a reachable host and `client` on hosts that provide or access pr
 
 | Port | Protocol |
 | --- | --- |
-| `9650` | Tunnel management listener for the web console, management API, and device enrollment |
+| `9650/TCP`, `9650/UDP` | Web console and management API. Device enrollment uses direct HTTP/3 (UDP) on the gateway. |
 | `9651` | Business control for authentication, configuration, and state |
 | `9652` | Work relay for application traffic |
 | `9653` | Visitor access for authorized mappings |
@@ -41,7 +41,7 @@ Structured messages on ports `9651`–`9654` use the MessagePack v1 protocols. U
 These steps follow the current source. For a public release, use the documentation and configuration at the same tag as the release archives. [Public releases](https://github.com/xigexb2/Tunnel/releases)
 
 1. Get the server and client binaries or images. The server binary includes the web console. Before starting the server, set the gateway hostname or IP address that clients will use, and prepare the CA material and initial administrator password. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
-2. Open `http://SERVER_ADDRESS:9650/` and sign in. Add a client under **Clients → List** (客户端 → 列表) and extract its certificate ZIP. Set the control address and client key, then start the client. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
+2. Open `http://SERVER_ADDRESS:9650/` and sign in. Add a client under **Clients → List** (客户端 → 列表) and extract its certificate ZIP. Set the control address, enrollment address, and client key, then start the client. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
 3. Create a mapping under **Resources → Mappings** (资源 → 穿透映射) and reach the private service through the configured entry point. [Examples](https://tunnel-projects.xigexb.top/en/docs/examples.html)
 
 Both binaries create `data/` and `logs/` beside the executable by default. Containers use `/app/data` and `/app/logs`. [Directory settings](deploy/README.en.md#data-and-log-directories)

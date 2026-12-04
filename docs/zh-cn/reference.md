@@ -15,7 +15,7 @@
 | `root_ca_pem_path`、`root_ca_key_path` | 用于生成和轮换 Tunnel CA 的根证书、根私钥路径。默认是 `cert/root.pem` 和 `cert/root.key`。使用自定义文件名时可通过 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 指定路径。 [生成根 CA](setup.md#生成根-ca) |
 | `admin_password` | 初始管理员密码。也可使用 `--admin-password` 或 `TUNNEL_INIT_ADMIN_PASSWORD`。 |
 | `admin_password_file` | 可选的初始管理员密码文件。服务端只在初始化管理员时读取。 |
-| `admin` | Tunnel 直连管理入口，默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP，UDP 使用网关证书提供管理端 HTTP/3。两种入口均使用实际对端 IP。 |
+| `admin` | Tunnel 直连管理入口，默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP，UDP 使用网关证书提供管理端 HTTP/3 和设备领证。两种入口均使用实际对端 IP。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
 | `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
@@ -41,7 +41,7 @@
 
 新建访问者穿透时选择来源客户端 A 及其监听地址、端口，再选择目标客户端 B 及目的地址、端口。来源端实际绑定成功后才保存。入口协议和目标协议可分别选择，XTCP 直连使用 TCP 入口和 TCP 目标。
 
-在 Linux 上准备 `/run/xigexb-tunnel` 后，Tunnel 在启动时自动创建 `admin.sock`。同机 Nginx 终止公网 HTTPS，通过该套接字转发管理请求，并用 `$remote_addr` 覆盖 `X-Real-IP`。此入口要求一个有效的 `X-Real-IP`，缺失、重复或无效时返回 400。设备领证还要求发送一个值为 `https` 的 `X-Forwarded-Proto`。直连管理 TCP 和 HTTP/3 均使用实际对端 IP。Tunnel 在直连 HTTP/3 和经套接字转发的 HTTPS 会话中自动设置安全 Cookie。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
+在 Linux 上准备 `/run/xigexb-tunnel` 后，Tunnel 在启动时自动创建 `admin.sock`。同机 Nginx 终止公网 HTTPS，通过该套接字转发管理请求，并用 `$remote_addr` 覆盖 `X-Real-IP`。此入口要求一个有效的 `X-Real-IP`，缺失、重复或无效时返回 400。`X-Forwarded-Proto: https` 用于设置安全会话 Cookie。设备领证仅走网关的直连 HTTP/3。直连管理 TCP 和 HTTP/3 均使用实际对端 IP。Tunnel 在直连 HTTP/3 和经套接字转发的 HTTPS 会话中自动设置安全 Cookie。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
 
 ### Web 反向代理
 
@@ -67,7 +67,7 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 
 使用 WebSocket 承载内层 TLS 时，按角色选择 `xigexb-tunnel.control-inner-tls.msgpack.v1`、`xigexb-tunnel.relay-inner-tls.msgpack.v1` 或 `xigexb-tunnel.visit-inner-tls.msgpack.v1`。内层 TLS 会话协商相应的原生 ALPN。
 
-业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。`9650` 的管理台、管理 API 和 HTTPS 领证继续使用 HTTP，管理 API 与领证接口使用 JSON。
+业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。管理 API 和设备领证接口使用 HTTP JSON。设备领证使用管理入口的直连 HTTP/3。
 
 - **代次与能力。** 建立连接时验证协议角色和代次。可选能力经协商后启用。未来新增的可选字段或消息仅在对端声明对应能力后发送。破坏线协议契约的变更需要升级代次。
 - **认证与压缩。** 设备连接使用 TLS 1.3 并双向校验证书。工作中继单独协商业务帧的 DEFLATE 压缩，仅在压缩能减小负载时使用，并限制解包后的大小。控制帧和认证帧按对应协议编码后直接发送。
@@ -109,8 +109,8 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 | `root` | 已用根证书部署的客户端可保留此项，并继续使用原有本机身份目录。 |
 | `data_path`、`log_path` | 本机状态和身份保存在数据目录。见 [数据和日志目录](#数据和日志目录)。 |
 | `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
-| `web_endpoint` | 服务器 Web HTTPS 地址，例如 `https://tunnel.example.com`。也可通过 `--web-endpoint` 或 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置。客户端通过此地址获取传输口令和更新证书信任。 |
-| `web_ca` | Nginx HTTPS 站点使用私有 CA 时，填写该站点的 CA 证书文件。也可用 `--web-ca` 指定。 |
+| `web_endpoint` | 网关直连 HTTP/3 的 HTTPS 地址，例如 `https://api.tunnel.example.com:9650`。也可通过 `--web-endpoint` 或 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置。只填写协议、主机和可选端口。省略端口时使用 `9650/UDP`。客户端通过此地址获取传输口令和更新证书信任。 |
+| `web_ca` | 可选。用于验证网关证书的 CA PEM 文件，也可用 `--web-ca` 指定。默认使用当前 Tunnel CA，首次使用 ZIP 中的 `tunnel-ca.pem`。 |
 | `relay_endpoint` / `relay_endpoints` | 提供端的主中继和额外中继地址。全部省略时，优先使用控制地址主机的 KCP `9654/UDP`。KCP 不可用时，可切换到在 `9652/TCP` 通过认证的备用中继。设置其他主中继时，在其主机上补充默认 KCP 地址。显式指定的地址优先。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
 | `source_ip`、`dns_server` | 按需设置出站源 IP 或 DNS 服务器。 |
@@ -125,10 +125,10 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 | `TUNNEL_CLIENT_CERTIFICATE` | 客户端 PEM 证书链路径，对应 `certificate`。容器中使用容器内的路径。 |
 | `TUNNEL_CLIENT_CERTIFICATE_KEY` | 客户端 PEM 私钥的路径，对应 `certificate_key`。 |
 | `TUNNEL_CLIENT_TUNNEL_CA` | Tunnel CA 证书路径，对应 `tunnel_ca`。 |
-| `TUNNEL_CLIENT_WEB_CA` | HTTPS 站点 CA 证书路径，对应 `web_ca`。 |
+| `TUNNEL_CLIENT_WEB_CA` | 用于验证网关证书的 CA PEM 路径，对应 `web_ca`。 |
 | `TUNNEL_CLIENT_RELAY_ENDPOINT` | 可选的工作中继地址，对应 `relay_endpoint`。 |
 | `TUNNEL_CLIENT_RELAY_ENDPOINTS` | 逗号分隔的额外工作中继地址，对应 `relay_endpoints`。 |
-| `TUNNEL_CLIENT_WEB_ENDPOINT` | 服务器 Web HTTPS 地址，对应 `web_endpoint`。 |
+| `TUNNEL_CLIENT_WEB_ENDPOINT` | 网关直连 HTTP/3 的 HTTPS 地址，对应 `web_endpoint`。 |
 
 服务端和客户端按显式 CLI 参数、环境变量、配置文件、程序默认值的顺序读取启动配置。服务端环境变量通常使用 `TUNNEL_<大写字段名>`，客户端通常使用 `TUNNEL_CLIENT_<大写字段名>`。两端共用下表中的目录变量。映射和访问权限通过管理台配置。客户端连接后接收授权配置。
 

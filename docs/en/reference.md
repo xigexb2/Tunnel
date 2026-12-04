@@ -15,7 +15,7 @@
 | `root_ca_pem_path`, `root_ca_key_path` | Root certificate and private key used to issue and rotate the Tunnel CA. Defaults to `cert/root.pem` and `cert/root.key`. Set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to use custom paths. [Generate a root CA](setup.md#generate-a-root-ca) |
 | `admin_password` | Initial administrator password. Also available as `--admin-password` or `TUNNEL_INIT_ADMIN_PASSWORD`. |
 | `admin_password_file` | Optional initial administrator password file, read during administrator initialization. |
-| `admin` | Direct Tunnel management listener. Defaults to `0.0.0.0:9650`. TCP serves cleartext HTTP. UDP serves management HTTP/3 with the gateway certificate. Both use the actual connection peer IP. |
+| `admin` | Direct Tunnel management listener. Defaults to `0.0.0.0:9650`. TCP serves cleartext HTTP. UDP serves management HTTP/3 and device enrollment with the gateway certificate. Both use the actual connection peer IP. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
@@ -41,7 +41,7 @@ TCP/UDP mappings to an HTTP, HTTPS, WS, or WSS target can set custom request hea
 
 To create a visitor tunnel, select source client A and its listen address and port, then select destination client B and the target address and port. The source client must bind the socket before the mapping is saved. Select the ingress and target protocols separately. XTCP direct connections use TCP at both ends.
 
-On Linux, once `/run/xigexb-tunnel` is provisioned, Tunnel creates `admin.sock` there at startup. Nginx on the same host terminates public HTTPS, forwards management requests through that socket, and overwrites `X-Real-IP` with `$remote_addr`. The socket returns 400 if `X-Real-IP` is missing, duplicated, or invalid. Device enrollment also requires a single `X-Forwarded-Proto` header with the value `https`. Direct management TCP and HTTP/3 use the actual connection peer IP. Tunnel sets secure session cookies automatically for direct HTTP/3 and HTTPS forwarded over the socket. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
+On Linux, once `/run/xigexb-tunnel` is provisioned, Tunnel creates `admin.sock` there at startup. Nginx on the same host terminates public HTTPS, forwards management requests through that socket, and overwrites `X-Real-IP` with `$remote_addr`. The socket returns 400 if `X-Real-IP` is missing, duplicated, or invalid. `X-Forwarded-Proto: https` enables secure session cookies. Device enrollment uses only the gateway's direct HTTP/3 listener. Direct management TCP and HTTP/3 use the actual connection peer IP. Tunnel sets secure session cookies automatically for direct HTTP/3 and HTTPS forwarded over the socket. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
 
 ### Web Reverse Proxy
 
@@ -67,7 +67,7 @@ Tunnel servers and clients automatically use binary protocol `v1`.
 
 WebSocket carriers with inner TLS use the role-specific subprotocols `xigexb-tunnel.control-inner-tls.msgpack.v1`, `xigexb-tunnel.relay-inner-tls.msgpack.v1`, or `xigexb-tunnel.visit-inner-tls.msgpack.v1`. The inner TLS session negotiates the corresponding native ALPN.
 
-Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The web console, management API, and HTTPS enrollment on port `9650` continue to use HTTP. The management API and enrollment exchange JSON.
+Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The management API and device enrollment exchange HTTP JSON. Device enrollment uses the direct management HTTP/3 listener.
 
 - **Version and capabilities.** Verify the role and protocol generation at connection setup. Enable optional capabilities after negotiation. Send future optional fields or messages only to peers that advertise the corresponding capability. Changes that break the wire contract require a new protocol generation.
 - **Authentication and compression.** Device sessions use TLS 1.3 and verify certificates in both directions. Work relays negotiate DEFLATE separately for business frames. Compression is used on frames where it reduces the payload size, and decoding enforces a decompressed-size limit. Control and authentication frames are sent directly after protocol encoding.
@@ -109,8 +109,8 @@ The native client reads `app.yml` or `client.yml` from the current directory, in
 | `root` | Existing root certificate deployments can retain this setting and their current local identity directory. |
 | `data_path`, `log_path` | The data directory holds the client's local state and identity. See [Data and log directories](#data-and-log-directories). |
 | `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
-| `web_endpoint` | Server Web HTTPS origin used to obtain the transport token and update certificate trust, such as `https://tunnel.example.com`. You can also set it with `--web-endpoint` or `TUNNEL_CLIENT_WEB_ENDPOINT`. |
-| `web_ca` | CA certificate file for a Nginx HTTPS site that uses a private CA. You can also set `--web-ca`. |
+| `web_endpoint` | Gateway HTTPS origin for direct HTTP/3, such as `https://api.tunnel.example.com:9650`. Use the scheme, hostname, and optional port. The implicit port is `9650/UDP`. The client uses this origin to obtain the transport token and update certificate trust. You can also set it with `--web-endpoint` or `TUNNEL_CLIENT_WEB_ENDPOINT`. |
+| `web_ca` | Optional PEM file for the CA used to verify the gateway certificate. The client defaults to the current Tunnel CA and uses `tunnel-ca.pem` from the ZIP on first launch. You can also set `--web-ca`. |
 | `relay_endpoint` / `relay_endpoints` | Primary and additional provider work relay addresses. With neither set, the client prefers KCP on the control host at `9654/UDP`. If KCP is unavailable, it can switch to an authenticated relay on `9652/TCP`. A different primary relay adds the default KCP address on its own host. Explicit addresses take precedence. |
 | `control_heartbeat_secs` | Client control heartbeat interval. Defaults to 10 seconds and accepts 1–300 seconds. |
 | `source_ip`, `dns_server` | Optional outbound source IP or DNS server. |
@@ -125,10 +125,10 @@ The client also accepts these environment variables. Docker Compose uses them to
 | `TUNNEL_CLIENT_CERTIFICATE` | Path to the client PEM certificate chain, corresponding to `certificate`. Use a container path when running in Docker. |
 | `TUNNEL_CLIENT_CERTIFICATE_KEY` | Path to the client PEM private key, corresponding to `certificate_key`. |
 | `TUNNEL_CLIENT_TUNNEL_CA` | Path to the Tunnel CA certificate, corresponding to `tunnel_ca`. |
-| `TUNNEL_CLIENT_WEB_CA` | HTTPS site CA certificate path, corresponding to `web_ca`. |
+| `TUNNEL_CLIENT_WEB_CA` | Gateway CA PEM path used for certificate verification, corresponding to `web_ca`. |
 | `TUNNEL_CLIENT_RELAY_ENDPOINT` | Optional work relay address, corresponding to `relay_endpoint`. |
 | `TUNNEL_CLIENT_RELAY_ENDPOINTS` | Comma-separated additional work relay URLs, corresponding to `relay_endpoints`. |
-| `TUNNEL_CLIENT_WEB_ENDPOINT` | Server Web HTTPS origin used by the client, corresponding to `web_endpoint`. |
+| `TUNNEL_CLIENT_WEB_ENDPOINT` | Gateway HTTPS origin for direct HTTP/3, corresponding to `web_endpoint`. |
 
 The server and client use explicit CLI flags first, then environment variables, the configuration file, and built-in defaults. Environment variables generally use `TUNNEL_<KEY>` for the server and `TUNNEL_CLIENT_<KEY>` for the client, with the key in uppercase. Both binaries use the directory variables below. Configure mappings and access in the console. The client receives its authorized configuration after connecting.
 

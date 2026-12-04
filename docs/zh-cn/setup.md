@@ -44,12 +44,12 @@ chmod 600 cert/root.key
 
 ## 添加并启动客户端
 
-客户端领证和获取传输口令使用 HTTPS。需要向公网提供领证入口时，配置 HTTPS 域名并将 `web_endpoint` 指向该域名。 [HTTPS 入口配置](../../deploy/README.md#https-管理入口)
+客户端通过网关的直连 HTTP/3 领证和获取传输口令。请放行管理 UDP 端口，默认为 `9650/UDP`，并用网关域名配置 `web_endpoint`，例如 `https://api.tunnel.example.com:9650`。 [HTTPS 入口配置](../../deploy/README.md#https-管理入口)
 
 1. 在管理台「客户端 → 列表」点击「添加客户端」并填写名称。服务端会为这个客户端生成专属证书。在「连接客户端」窗口或客户端详情的「证书」页点击「下载客户端证书」。首次下载时输入当前账号密码，同一登录会话在验证后的 5 分钟内可直接下载。通过「客户端密钥」复制该客户端的密钥。
 2. 将下载的 ZIP 解压到客户端部署目录的 `cert/`，得到 `client.pem`、`client.key` 和 `tunnel-ca.pem`。证书从签发起最长有效 24 小时，请在到期前启动客户端。Linux 将 `client.key` 的权限设为 `0600`，容器部署将属主设为 UID `10001` 并确保该用户可读取其余证书。
-3. 原生部署在 `client.yml` 中设置 `endpoint`，主机部分须与服务端的网关域名或 IP 一致。用 `web_endpoint` 配置服务器 Web HTTPS 地址，将管理台的客户端密钥填入 `client_key`，并让 `certificate`、`certificate_key`、`tunnel_ca` 分别指向解压出的三个文件。执行 `client --config ./client.yml run`。Compose 部署设置 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_WEB_ENDPOINT` 和 `TUNNEL_CLIENT_KEY`，再执行 `docker compose up -d --pull never client`。 [容器部署说明](../../deploy/README.md#客户端) · [配置参考](reference.md#客户端配置)
-4. 首次启动时，客户端加载 PEM 文件，通过服务器 Web HTTPS 地址证明持有客户端私钥并取得传输口令，再连接 `9651/TCP` 的双向 TLS 控制入口。在管理台确认客户端上线。
+3. 原生部署在 `client.yml` 中设置 `endpoint`，主机部分须与服务端的网关域名或 IP 一致。用 `web_endpoint` 配置网关直连 HTTP/3 的 HTTPS 地址，将管理台的客户端密钥填入 `client_key`，并让 `certificate`、`certificate_key`、`tunnel_ca` 分别指向解压出的三个文件。执行 `client --config ./client.yml run`。Compose 部署设置 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_WEB_ENDPOINT` 和 `TUNNEL_CLIENT_KEY`，再执行 `docker compose up -d --pull never client`。 [容器部署说明](../../deploy/README.md#客户端) · [配置参考](reference.md#客户端配置)
+4. 首次启动时，客户端加载 PEM 文件，通过网关的直连 HTTP/3 证明持有客户端私钥并取得传输口令，再连接 `9651/TCP` 的双向 TLS 控制入口。在管理台确认客户端上线。
 
 客户端证书默认每 6 小时轮换，客户端在线后执行。用户保存过的轮换策略按所设的到期提前量执行。升级或迁移时保留客户端的数据目录、密钥和连接配置。使用 `root` 的既有客户端可继续使用原根证书。 [客户端配置模板](../../deploy/client.yml) · [使用示例](examples.md)
 

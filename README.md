@@ -28,7 +28,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 
 | 端口 | 协议 |
 | --- | --- |
-| `9650` | Tunnel 管理入口，供 Web 管理台、管理 API 和设备领证使用 |
+| `9650/TCP`、`9650/UDP` | Web 管理台和管理 API。设备领证使用网关直连的 HTTP/3（UDP）。 |
 | `9651` | 业务控制，负责认证、配置下发和状态回报 |
 | `9652` | 工作中继，转发业务流量 |
 | `9653` | 访问者协议，接入获授权的穿透映射 |
@@ -41,7 +41,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 以下步骤对应当前源码。使用公开发行包时，请按对应标签的文档和配置部署。 [公开发行列表](https://github.com/xigexb2/Tunnel/releases)
 
 1. 获取服务端和客户端。服务端内置 Web 管理台。启动前必须配置客户端实际连接的网关域名或 IP，并准备 CA 材料和初始管理员密码。 [部署指南](deploy/README.md) · [从源码编译](docs/zh-cn/build.md)
-2. 打开 `http://服务器地址:9650/` 登录管理台，在「客户端 → 列表」添加客户端。解压证书 ZIP，填写控制地址和客户端密钥后启动客户端。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
+2. 打开 `http://服务器地址:9650/` 登录管理台，在「客户端 → 列表」添加客户端。解压证书 ZIP，填写控制地址、领证地址和客户端密钥后启动客户端。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
 3. 在「资源 → 穿透映射」创建映射，通过配置的入口访问内网服务。 [使用示例](https://tunnel-projects.xigexb.top/docs/examples.html)
 
 两端默认在可执行文件旁创建 `data/` 和 `logs/`。容器内的默认位置为 `/app/data` 和 `/app/logs`。 [目录设置](deploy/README.md#数据和日志目录)

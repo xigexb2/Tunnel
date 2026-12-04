@@ -1,3 +1,5 @@
+
+      # 设备领证使用网关直连 HTTP/3，例如 https://api.tunnel.example.com:9650。
 services:
   client:
     image: xigexb/xigexb-tunnelc:RELEASE_TAG

@@ -1,7 +1,7 @@
 # 控制地址的主机部分须与服务端配置的网关域名或 IP 一致。
 endpoint: "tls://api.tunnel.example.com:9651"
-# 填写服务器对外提供的 Web HTTPS 地址。
-web_endpoint: "https://tunnel.example.com"
+# 填写网关直连 HTTP/3 的 HTTPS 地址。省略端口时使用 9650/UDP。
+web_endpoint: "https://api.tunnel.example.com:9650"
 certificate: cert/client.pem
 certificate_key: cert/client.key
 tunnel_ca: cert/tunnel-ca.pem
@@ -10,8 +10,8 @@ tunnel_ca: cert/tunnel-ca.pem
 # log_path: /srv/tunnel/logs
 # 将管理台显示的客户端密钥填入此处，或在启动环境中设置 TUNNEL_CLIENT_KEY。
 # client_key: ""
-# HTTPS 站点使用私有 CA 时，填写该站点的 CA 证书路径
-# web_ca: cert/web-ca.pem
+# 默认用当前 Tunnel CA 验证网关证书。需要改用其他 CA 时指定该 CA 的 PEM 文件。
+# web_ca: cert/gateway-ca.pem
 
 # 工作中继默认使用控制地址主机的 9654/UDP。
 # 设置主中继时，从该地址补充 KCP 地址。显式 KCP 地址优先。

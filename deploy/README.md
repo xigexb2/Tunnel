@@ -37,13 +37,13 @@ security_opt:
 
 | Tunnel 监听 | 用途 |
 | --- | --- |
-| `9650/TCP`、`9650/UDP` | 直连管理入口。TCP 提供 HTTP/1.1 和明文 HTTP/2。UDP 在部署网络内直接提供 HTTP/3。 |
+| `9650/TCP`、`9650/UDP` | 直连管理入口。TCP 提供 HTTP/1.1 和明文 HTTP/2。UDP 使用网关证书提供直连 HTTP/3，设备领证使用此入口。 |
 | `9651/TCP` | 业务控制协议（MessagePack）。双向 TLS 控制连接，校验设备证书和通信口令。 |
 | `9652/TCP`、`9652/UDP` | 工作中继协议（MessagePack）。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。工作连接需要设备证书、通信口令和工作票据。 |
 | `9653/TCP`、`9653/UDP` | 访问者协议（MessagePack）。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。业务连接按设备证书、通信口令和映射授权校验。 |
 | `9654/UDP` | KCP 工作中继，默认监听 `0.0.0.0:9654`。跨主机使用时放行 UDP。 |
 
-业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。管理台、管理 API 和 HTTPS 领证使用 HTTP，管理 API 与领证接口使用 JSON。升级时先更新服务端，再分批更新同一应用大版本的客户端。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议) · [发布兼容约定](../docs/zh-cn/reference.md#发布兼容约定)
+业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。管理 API 与设备领证接口使用 HTTP JSON。设备领证使用直连 HTTP/3。升级时先更新服务端，再分批更新同一应用大版本的客户端。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议) · [发布兼容约定](../docs/zh-cn/reference.md#发布兼容约定)
 
 ### HTTPS 管理入口
 
@@ -53,7 +53,7 @@ security_opt:
 
 直连 `9650/TCP` 或 HTTP/3 时，Tunnel 使用实际连接对端地址。直连 `9650/UDP` 时使用网关域名，并信任 `cert/root.pem` 中的部署根证书。
 
-客户端的领证地址使用 HTTPS。将 `web_endpoint` 指向 HTTPS 域名，由 Nginx 将 `/_xigexb/device-key` 转发到管理套接字。该入口要求一个有效的 `X-Real-IP`，领证还要求单个值为 `https` 的 `X-Forwarded-Proto`。客户端使用密钥和 PEM 文件取得传输口令及当前 Tunnel CA 证书。
+设备领证仅使用网关的直连 HTTP/3。将 `web_endpoint` 设为 `https://网关域名:9650`，并让客户端能访问对应 UDP 端口。省略端口时使用 `9650/UDP`，自定义管理监听时填入实际端口。客户端使用密钥和 PEM 文件取得传输口令及当前 Tunnel CA 证书。
 
 业务域名使用从端口池选择的 Web 反向代理端口。同一端口可按域名与路径分流多个网页、API 和 WebSocket 服务。使用 Nginx 时，将业务站点转发到所选业务端口，将管理站点转发到管理套接字。 [业务配置示例](../docs/zh-cn/examples.md#用-web-反向代理发布内网应用)
 
@@ -69,13 +69,13 @@ XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到�
 
 ### 客户端
 
-设置控制地址 `TUNNEL_CLIENT_ENDPOINT`，主机部分须与服务端配置的网关域名或 IP 一致。用 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置服务器 Web HTTPS 地址，用 `TUNNEL_CLIENT_KEY` 设置管理台显示的客户端密钥。也可在 `app.yml` 填写 `endpoint`、`web_endpoint`、`client_key`，再启用 Compose 中的 `./app.yml:/app/app.yml:ro` 挂载。
+设置控制地址 `TUNNEL_CLIENT_ENDPOINT`，主机部分须与服务端配置的网关域名或 IP 一致。用 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置网关直连 HTTP/3 的 HTTPS 地址，用 `TUNNEL_CLIENT_KEY` 设置管理台显示的客户端密钥。也可在 `app.yml` 填写 `endpoint`、`web_endpoint`、`client_key`，再启用 Compose 中的 `./app.yml:/app/app.yml:ro` 挂载。
 
-升级客户端时，将 `client_key_endpoint` 改为 `web_endpoint`，`--client-key-endpoint` 改为 `--web-endpoint`，`TUNNEL_CLIENT_KEY_ENDPOINT` 改为 `TUNNEL_CLIENT_WEB_ENDPOINT`，沿用原 HTTPS 地址。
+升级客户端时，将 `client_key_endpoint` 改为 `web_endpoint`，`--client-key-endpoint` 改为 `--web-endpoint`，`TUNNEL_CLIENT_KEY_ENDPOINT` 改为 `TUNNEL_CLIENT_WEB_ENDPOINT`，如果此前使用 Nginx 地址，将值改为网关直连地址，例如 `https://api.tunnel.example.com:9650`。以前若为 Nginx 设置了 `web_ca`，请清除该覆盖以使用 Tunnel CA，或换成签发网关证书的 CA。
 
 客户端默认通过控制地址的主机连接 `9654/UDP` KCP 中继。可用 `relay_endpoint`、`relay_endpoints` 或对应的 `TUNNEL_CLIENT_RELAY_ENDPOINT`、`TUNNEL_CLIENT_RELAY_ENDPOINTS` 配置其他中继。指定主中继后，客户端用该主机补充默认 KCP 地址。显式 KCP 地址优先于自动地址。
 
-将管理台下载的 ZIP 解压到 `cert/`，得到 `client.pem`、`client.key` 和 `tunnel-ca.pem`。Compose 将 `./cert` 只读挂载到 `/app/cert`，镜像从该目录读取三份 PEM 文件。将 `client.key` 的属主设为 UID `10001`、权限设为 `0600`，并确保容器用户能读取其他证书和写入 `data/`、`logs/`。私有 Web CA 通过 `TUNNEL_CLIENT_WEB_CA` 指定容器内证书路径。
+将管理台下载的 ZIP 解压到 `cert/`，得到 `client.pem`、`client.key` 和 `tunnel-ca.pem`。Compose 将 `./cert` 只读挂载到 `/app/cert`，镜像从该目录读取三份 PEM 文件。将 `client.key` 的属主设为 UID `10001`、权限设为 `0600`，并确保容器用户能读取其他证书和写入 `data/`、`logs/`。客户端默认使用当前 Tunnel CA 验证网关证书，首次使用 ZIP 中的 `tunnel-ca.pem`。只有需要改用其他网关 CA 时才设置 `TUNNEL_CLIENT_WEB_CA`，填写容器内的 PEM 证书路径。
 
 文件位置不同时，可在 `app.yml` 设置 `certificate`、`certificate_key` 和 `tunnel_ca`，或使用 `TUNNEL_CLIENT_CERTIFICATE`、`TUNNEL_CLIENT_CERTIFICATE_KEY` 和 `TUNNEL_CLIENT_TUNNEL_CA`。使用容器内的路径。
 

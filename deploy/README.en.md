@@ -37,13 +37,13 @@ Tunnel uses the following default listeners.
 
 | Tunnel listener | Purpose |
 | --- | --- |
-| `9650/TCP`, `9650/UDP` | Direct management listeners. TCP serves HTTP/1.1 and cleartext HTTP/2. UDP serves HTTP/3 directly inside the deployment network. |
+| `9650/TCP`, `9650/UDP` | Direct management listeners. TCP serves HTTP/1.1 and cleartext HTTP/2. UDP serves direct HTTP/3 using the gateway certificate and handles device enrollment. |
 | `9651/TCP` | Business control protocol (MessagePack). Mutual TLS control connection with device-certificate and transport-token verification. |
 | `9652/TCP`, `9652/UDP` | Work relay protocol (MessagePack). TCP carries TCP/TLS, WS with inner TLS, and WSS. UDP carries QUIC. Work connections use a device certificate, transport token, and work ticket. |
 | `9653/TCP`, `9653/UDP` | Visitor protocol (MessagePack). TCP carries WSS and TCP/TLS. UDP carries QUIC and XTCP probing. Application traffic requires a device certificate, transport token, and mapping grant. |
 | `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. Allow UDP from other hosts. |
 
-Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The web console, management API, and HTTPS enrollment use HTTP. The management API and enrollment exchange JSON. Upgrade the server first, then upgrade clients in the same application major version in batches. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols) · [Release compatibility](../docs/en/reference.md#release-compatibility)
+Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The management API and device enrollment exchange HTTP JSON. Device enrollment uses direct HTTP/3. Upgrade the server first, then upgrade clients in the same application major version in batches. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols) · [Release compatibility](../docs/en/reference.md#release-compatibility)
 
 ### HTTPS management access
 
@@ -53,7 +53,7 @@ For native deployments, create `/run/xigexb-tunnel` owned by the Tunnel service 
 
 Direct access to `9650/TCP` or HTTP/3 uses the actual connection peer address. For direct access on `9650/UDP`, use the configured gateway hostname and trust the deployment root certificate from `cert/root.pem`.
 
-The client enrollment endpoint uses HTTPS. Point `web_endpoint` at the HTTPS hostname and have Nginx forward `/_xigexb/device-key` through the management socket. The socket requires one valid `X-Real-IP` value. Enrollment also requires a single `X-Forwarded-Proto` header with the value `https`. Clients use their keys and PEM files to obtain the transport token and current Tunnel CA certificate.
+Device enrollment uses only the gateway's direct HTTP/3 listener. Set `web_endpoint` to `https://GATEWAY_HOST:9650` and make the corresponding UDP port reachable from clients. The implicit port is `9650/UDP`. Specify the actual port when you customize the management listener. Clients use their keys and PEM files to obtain the transport token and current Tunnel CA certificate.
 
 Business domains use a Web Reverse Proxy port selected from the pool. A port can serve several pages, APIs, and WebSocket services by domain and path. With Nginx, forward the business site to the selected business port and the management site to the management socket. [Business routing example](../docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy)
 
@@ -69,13 +69,13 @@ To back up or move an installation, stop the server and copy its data directory 
 
 ### Client
 
-Set `TUNNEL_CLIENT_ENDPOINT` to the control address using the configured gateway hostname or IP address. Set the server HTTPS address with `TUNNEL_CLIENT_WEB_ENDPOINT` and the console-issued key with `TUNNEL_CLIENT_KEY`. To configure these in YAML, set `endpoint`, `web_endpoint`, and `client_key` in `app.yml` and enable the `./app.yml:/app/app.yml:ro` mount in Compose.
+Set `TUNNEL_CLIENT_ENDPOINT` to the control address using the configured gateway hostname or IP address. Set the gateway's direct HTTP/3 HTTPS address with `TUNNEL_CLIENT_WEB_ENDPOINT` and the console-issued key with `TUNNEL_CLIENT_KEY`. To configure these in YAML, set `endpoint`, `web_endpoint`, and `client_key` in `app.yml` and enable the `./app.yml:/app/app.yml:ro` mount in Compose.
 
-When upgrading a client, rename `client_key_endpoint` to `web_endpoint`, `--client-key-endpoint` to `--web-endpoint`, and `TUNNEL_CLIENT_KEY_ENDPOINT` to `TUNNEL_CLIENT_WEB_ENDPOINT`. Keep the configured HTTPS address.
+When upgrading a client, rename `client_key_endpoint` to `web_endpoint`, `--client-key-endpoint` to `--web-endpoint`, and `TUNNEL_CLIENT_KEY_ENDPOINT` to `TUNNEL_CLIENT_WEB_ENDPOINT`. If the previous value used an Nginx address, change it to the direct gateway address, such as `https://api.tunnel.example.com:9650`. If `web_ca` was set for Nginx, clear it to use the Tunnel CA or replace it with the gateway certificate's CA.
 
 The client defaults to KCP on the control host at `9654/UDP`. Use `relay_endpoint` and `relay_endpoints`, or the corresponding `TUNNEL_CLIENT_RELAY_ENDPOINT` and `TUNNEL_CLIENT_RELAY_ENDPOINTS`, to configure other relays. A configured primary relay supplies the host for the automatic KCP address. An explicit KCP address overrides the automatic KCP address.
 
-Extract the ZIP from the console into `cert/` to obtain `client.pem`, `client.key`, and `tunnel-ca.pem`. Compose mounts `./cert` read-only at `/app/cert`, where the image loads all three files. Assign `client.key` to UID `10001` with mode `0600`. Give the container user read access to the other certificates and write access to `data/` and `logs/`. For a private Web CA, set `TUNNEL_CLIENT_WEB_CA` to its certificate path inside the container.
+Extract the ZIP from the console into `cert/` to obtain `client.pem`, `client.key`, and `tunnel-ca.pem`. Compose mounts `./cert` read-only at `/app/cert`, where the image loads all three files. Assign `client.key` to UID `10001` with mode `0600`. Give the container user read access to the other certificates and write access to `data/` and `logs/`. The client verifies the gateway certificate with its current Tunnel CA. On first launch, it uses `tunnel-ca.pem` from the ZIP. Set `TUNNEL_CLIENT_WEB_CA` only to use a different gateway CA. Use the PEM certificate path inside the container.
 
 To use different paths, set `certificate`, `certificate_key`, and `tunnel_ca` in `app.yml` or use `TUNNEL_CLIENT_CERTIFICATE`, `TUNNEL_CLIENT_CERTIFICATE_KEY`, and `TUNNEL_CLIENT_TUNNEL_CA`. Use paths inside the container.
 
