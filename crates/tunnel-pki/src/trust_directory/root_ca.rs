@@ -40,58 +40,73 @@ impl RootCaFiles {
     }
 
     fn read_certificate(&self) -> Result<Zeroizing<String>> {
-        read_pem(&self.pem, 64 * 1024, "CERTIFICATE")
-            .with_context(|| format!("读取根证书 {}", self.pem.display()))
+        read_pem(&self.pem, 64 * 1024, "CERTIFICATE", 1)
     }
 
     fn sign(&self, root: &str) -> Result<IssuedIntermediate> {
-        let key = read_pem(&self.key, 8 * 1024, "PRIVATE KEY")
-            .with_context(|| format!("读取根私钥 {}", self.key.display()))?;
+        let key = read_pem(&self.key, 8 * 1024, "PRIVATE KEY", 1)?;
         issue_intermediate(root, &key)
     }
 }
 
-fn read_pem(path: &Path, limit: u64, label: &str) -> Result<Zeroizing<String>> {
+pub(super) fn read_pem(
+    path: &Path,
+    limit: u64,
+    label: &str,
+    max_blocks: usize,
+) -> Result<Zeroizing<String>> {
+    read_pem_file(path, limit, label, max_blocks)
+        .with_context(|| format!("读取 PKI 材料 {}", path.display()))
+}
+
+fn read_pem_file(
+    path: &Path,
+    limit: u64,
+    label: &str,
+    max_blocks: usize,
+) -> Result<Zeroizing<String>> {
     ensure!(
         fs::symlink_metadata(path)?.is_file(),
-        "根 CA 文件必须为普通文件"
+        "PKI 材料必须为普通文件"
     );
     let file = File::open(path)?;
     let metadata = file.metadata()?;
-    ensure!(metadata.is_file(), "根 CA 文件必须为普通文件");
+    ensure!(metadata.is_file(), "PKI 材料必须为普通文件");
     #[cfg(unix)]
     if label == "PRIVATE KEY" {
         use std::os::unix::fs::PermissionsExt;
         ensure!(
             metadata.permissions().mode() & 0o077 == 0,
-            "根私钥仅允许所有者访问"
+            "PKI 私钥仅允许所有者访问"
         );
     }
     let mut content = Zeroizing::new(String::new());
     file.take(limit + 1).read_to_string(&mut content)?;
-    ensure!(content.len() as u64 <= limit, "根 CA 文件过大");
+    ensure!(content.len() as u64 <= limit, "PKI 材料过大");
     let begin = format!("-----BEGIN {label}-----");
     let end = format!("-----END {label}-----");
     let mut lines = content
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty());
-    ensure!(
-        lines.next() == Some(begin.as_str()),
-        "根 CA 文件 PEM 首行无效"
-    );
-    for line in lines.by_ref() {
-        if line == end {
-            ensure!(lines.next().is_none(), "根 CA 文件含多余的 PEM 内容");
-            return Ok(content);
+    let mut blocks = 0;
+    while let Some(start) = lines.next() {
+        ensure!(start == begin && blocks < max_blocks, "PEM 类型或数量无效");
+        loop {
+            let line = lines.next().context("缺少 PEM 结束标记")?;
+            if line == end {
+                break;
+            }
+            ensure!(
+                line.bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')),
+                "PEM 编码格式无效"
+            );
         }
-        ensure!(
-            line.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')),
-            "根 CA 文件含意外的 PEM 内容"
-        );
+        blocks += 1;
     }
-    anyhow::bail!("根 CA 文件缺少 PEM 结束标记")
+    ensure!(blocks != 0, "没有可读取的 PEM 材料");
+    Ok(content)
 }
 
 fn root_certificate(pem: &str) -> Result<CertificateDer<'static>> {

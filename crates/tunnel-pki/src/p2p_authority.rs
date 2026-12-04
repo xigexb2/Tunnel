@@ -7,8 +7,13 @@ use time::{Duration, OffsetDateTime};
 
 impl Issuer {
     /// 信令将部署根签署的当前中间 CA 绑定到本次直连。
-    pub fn p2p_trust_anchor(&self) -> &[u8] {
-        self.certificate_der.as_ref()
+    pub fn p2p_trust_anchor(&self) -> Result<&[u8]> {
+        // 网关同样检查签发根，覆盖只部署了 Tunnel CA 的客户端。
+        ensure!(
+            !self.signing_root_has_name_constraints,
+            "XTCP 直连无法保留部署根的名称约束"
+        );
+        Ok(self.certificate_der.as_ref())
     }
 
     pub fn issue_p2p(

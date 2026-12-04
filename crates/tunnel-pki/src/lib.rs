@@ -75,6 +75,7 @@ pub struct Issuer {
     signing: rcgen::Issuer<'static, pqc::CertificateKey>,
     chain: String,
     certificate_der: CertificateDer<'static>,
+    signing_root_has_name_constraints: bool,
     not_before: OffsetDateTime,
     expires_at: i64,
     fingerprint: String,
@@ -153,7 +154,8 @@ impl Issuer {
 
     /// 校验已读取的部署材料，供首次发布前检查同一份输入快照。
     pub fn from_pem(root: &str, issuer: String, key: String) -> Result<Self> {
-        trust_directory::Material::from_pem(root, issuer, key)?.into_issuer()
+        trust_directory::Material::from_pem(root, issuer, zeroize::Zeroizing::new(key))?
+            .into_issuer()
     }
 
     /// 网关用签发证书指纹比较磁盘叶证书和当前签发者的代次

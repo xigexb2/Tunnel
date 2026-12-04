@@ -38,16 +38,18 @@ pub(super) struct Material {
 }
 
 pub(super) fn read(dir: &Path) -> Result<Material> {
-    Material::from_pem(
-        &fs::read_to_string(dir.join("root.pem"))?,
-        fs::read_to_string(dir.join("issuer.pem"))?,
-        fs::read_to_string(dir.join("issuer.key"))?,
-    )
+    let root = root_ca::read_pem(&dir.join("root.pem"), 64 * 1024, "CERTIFICATE", 2)?;
+    let issuer = root_ca::read_pem(&dir.join("issuer.pem"), 32 * 1024, "CERTIFICATE", 1)?;
+    let issuer_key = root_ca::read_pem(&dir.join("issuer.key"), 8 * 1024, "PRIVATE KEY", 1)?;
+    Material::from_pem(&root, issuer.to_string(), issuer_key)
 }
 
 impl Material {
-    pub(super) fn from_pem(root: &str, issuer_cert: String, issuer_key: String) -> Result<Self> {
-        let issuer_key = Zeroizing::new(issuer_key);
+    pub(super) fn from_pem(
+        root: &str,
+        issuer_cert: String,
+        issuer_key: Zeroizing<String>,
+    ) -> Result<Self> {
         let roots = pqc_certificates(root)?;
         ensure!(
             (1..=2).contains(&roots.len()),
@@ -86,7 +88,14 @@ impl Material {
     }
 
     pub(super) fn into_issuer(self) -> Result<Issuer> {
-        let root = parse(self.signing_root()?)?;
+        let (issuer, _) = self.into_issuer_with_root()?;
+        Ok(issuer)
+    }
+
+    fn into_issuer_with_root(self) -> Result<(Issuer, String)> {
+        let root_der = self.signing_root()?;
+        let signing_root = fingerprint(root_der.as_ref());
+        let root = parse(root_der)?;
         let certs = certificates(&self.issuer_cert)?;
         let cert = parse(&certs[0])?;
         let not_before = cert
@@ -106,28 +115,32 @@ impl Material {
         );
         let signing = rcgen::Issuer::from_ca_cert_der(&certs[0], key)?;
         let chain = pem_cert(&certs[0]);
-        Ok(Issuer {
-            signing,
-            chain,
-            certificate_der: certs[0].clone(),
-            not_before,
-            expires_at,
-            fingerprint: fingerprint(certs[0].as_ref()),
-        })
+        Ok((
+            Issuer {
+                signing,
+                chain,
+                certificate_der: certs[0].clone(),
+                signing_root_has_name_constraints: root.name_constraints()?.is_some(),
+                not_before,
+                expires_at,
+                fingerprint: fingerprint(certs[0].as_ref()),
+            },
+            signing_root,
+        ))
     }
 }
 
 /// 返回通过签发链校验的公共代次信息，用于确认加载的 CA 与根信任
 pub fn describe_trust(directory: &Path) -> Result<TrustStageResult> {
     let material = read(directory)?;
-    let signing_root = fingerprint(material.signing_root()?.as_ref());
     let trusted_roots = material
         .roots
         .iter()
         .map(|root| fingerprint(root.as_ref()))
         .collect();
+    let (issuer, signing_root) = material.into_issuer_with_root()?;
     Ok(TrustStageResult {
-        issuer: material.into_issuer()?.fingerprint().to_owned(),
+        issuer: issuer.fingerprint().to_owned(),
         signing_root,
         trusted_roots,
     })
@@ -195,7 +208,6 @@ pub fn prepare_trust_stage(
             material.roots = vec![current_root];
         }
     }
-    let signing_root = fingerprint(material.signing_root()?.as_ref());
     let trusted_roots = material
         .roots
         .iter()
@@ -204,7 +216,7 @@ pub fn prepare_trust_stage(
     let root_pem = material.roots.iter().map(pem_cert).collect::<String>();
     let issuer_cert = material.issuer_cert.clone();
     let issuer_key = material.issuer_key.clone();
-    let issuer = material.into_issuer()?;
+    let (issuer, signing_root) = material.into_issuer_with_root()?;
     ensure!(
         issuer.expires_at >= now() + 3600,
         "签发材料剩余有效期不足一小时"
@@ -303,6 +315,11 @@ pub fn verify_p2p_anchor(root: &str, der: &[u8]) -> Result<()> {
             && pqc::verify_signed(&root, &root).is_ok()
             && signed_by_root(&anchor, &root)
         {
+            // XTCP 将中间 CA 用作信任锚，只会验证该锚自带的名称约束。
+            ensure!(
+                root.name_constraints()?.is_none(),
+                "XTCP 直连无法保留部署根的名称约束"
+            );
             return Ok(());
         }
     }

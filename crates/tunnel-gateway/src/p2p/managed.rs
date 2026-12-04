@@ -65,7 +65,7 @@ pub(super) async fn pair<'a>(
     bandwidth: Option<BandwidthPolicy>,
     lease_scope: lease::PendingScope<'a, '_>,
 ) -> Result<lease::Session<'a>> {
-    let trust = authority.p2p_trust_anchor();
+    let trust = authority.p2p_trust_anchor()?;
     ensure!(trust.len() <= TRUST_MAX, "XTCP 签发证书超出信令上限");
     let (visitor_cert, provider_cert) = tokio::try_join!(
         issue(authority, visitor, access_id, false, limit),

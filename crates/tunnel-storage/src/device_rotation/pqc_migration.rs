@@ -208,11 +208,12 @@ impl Database {
             )))
             .bind(fingerprint).bind(device).bind(public_key_digest).bind(&issued.chain).bind(issued.expires)
             .execute(&mut *connection).await?;
+            // 授权用于领取。签发后允许设备在候选证书有效期内完成持钥确认。
             let changed = sqlx::query(sqlx::AssertSqlSafe(self.sql(concat!(
-                "UPDATE device_rotation_operations SET status='verifying',candidate_fingerprint=?,candidate_expires=?,updated_at=? ",
+                "UPDATE device_rotation_operations SET status='verifying',candidate_fingerprint=?,candidate_expires=?,updated_at=?,deadline=? ",
                 "WHERE device=? AND id=? AND status='waiting_client' AND deadline>?",
             ))))
-            .bind(fingerprint).bind(issued.expires).bind(now).bind(device).bind(&operation.id).bind(now)
+            .bind(fingerprint).bind(issued.expires).bind(now).bind(issued.expires).bind(device).bind(&operation.id).bind(now)
             .execute(connection).await?.rows_affected();
             anyhow::ensure!(changed == 1, "迁移授权已经变化");
         });
