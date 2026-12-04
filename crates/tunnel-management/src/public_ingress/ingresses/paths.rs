@@ -106,15 +106,20 @@ pub(super) async fn create_path(
     let _guard = state.mapping_gate.write().await;
     let config = prepare_path(&state, &endpoints, &hooks, owner, id, input).await?;
     let reservation = endpoints
-        .reserve(config.kind, config.enabled)
+        .reserve_new_route(&config)
         .await
         .map_err(configuration::listen_error)?;
+    let enabled = config.enabled;
     let change = state
         .db
         .create_public_route(owner, config, None)
         .await
         .map_err(failure)?;
-    reservation.activate();
+    if enabled {
+        reservation.activate();
+    } else {
+        drop(reservation);
+    }
     configuration::finish(&state, &endpoints, &change).await;
     Ok(Json(path_view(change.route)))
 }

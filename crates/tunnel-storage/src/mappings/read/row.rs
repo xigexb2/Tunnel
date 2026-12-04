@@ -51,11 +51,11 @@ macro_rules! account_mapping_row {
     ($driver_row:ty, $text:expr) => {
         impl FromRow<'_, $driver_row> for Mapping {
             fn from_row(row: &$driver_row) -> sqlx::Result<Self> {
-                let settings = tunnel_protocol::target::TargetSettings::default();
+                let settings = target::decode(&$text(row, "target_settings")?)?;
                 Ok(mapping_fields!(
                     row,
                     $text,
-                    $text(row, "target")?,
+                    $text(row, "target_authority")?,
                     settings,
                     None,
                     None,

@@ -25,6 +25,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct Bridge {
     pub stream: DuplexStream,
     pub peer_certificates: Vec<CertificateDer<'static>>,
+    pub alpn_protocol: Option<Vec<u8>>,
 }
 
 pub async fn connect(
@@ -84,11 +85,13 @@ where
     let authorized = timeout(HANDSHAKE_TIMEOUT, authorize(&certificates[0]))
         .await
         .context("确认 MQTT 隧道设备授权超时")??;
+    let alpn_protocol = tls.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
     let stream = session::start(tls, link, peer.clone(), Role::Server).await?;
     Ok((
         Bridge {
             stream,
             peer_certificates: certificates,
+            alpn_protocol,
         },
         authorized,
     ))
@@ -101,10 +104,12 @@ async fn finish(
     role: Role,
 ) -> Result<Bridge> {
     let peer_certificates = peer_certificates(&tls)?;
+    let alpn_protocol = tls.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
     let stream = session::start(tls, link, peer, role).await?;
     Ok(Bridge {
         stream,
         peer_certificates,
+        alpn_protocol,
     })
 }
 

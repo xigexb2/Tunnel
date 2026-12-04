@@ -145,10 +145,10 @@ function saved() {
         </dl>
       </a-tab-pane>
     </a-tabs>
-    <RoutePathEditor v-if="editor && workspace.can(editor.row ? 'mappings.edit' : 'mappings.create')"
-      :key="editor.row?.id ?? 'new'" :route="route" :path="editor.row" :clients="clients"
-      @changed="saved" @close="editor = undefined" />
   </BusinessDrawer>
+  <RoutePathEditor v-if="editor && workspace.can(editor.row ? 'mappings.edit' : 'mappings.create')"
+    :key="editor.row?.id ?? 'new'" :route="route" :path="editor.row" :clients="clients"
+    @changed="saved" @close="editor = undefined" />
 </template>
 
 <style scoped>

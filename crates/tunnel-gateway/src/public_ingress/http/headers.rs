@@ -12,8 +12,9 @@ use hyper::{
     },
     http::uri::Authority,
 };
-use std::{collections::BTreeMap, net::IpAddr};
+use std::{collections::BTreeMap, net::SocketAddr};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tunnel_protocol::http_headers;
 use tunnel_storage::{PublicRouteConfig, normalize_public_host};
 
 pub(super) fn authority<B>(request: &mut Request<B>, secure: bool) -> Result<String> {
@@ -190,9 +191,9 @@ pub(super) fn prepare_request(
     headers: &mut HeaderMap,
     config: &PublicRouteConfig,
     websocket: bool,
-    source: IpAddr,
+    source: SocketAddr,
     secure: bool,
-) -> Result<()> {
+) -> Result<HeaderMap> {
     let original_host = headers.get(HOST).cloned().context("缺少 HTTP Host")?;
     strip_connection_headers(headers)?;
     let untrusted = headers
@@ -203,10 +204,13 @@ pub(super) fn prepare_request(
     for name in untrusted {
         headers.remove(name);
     }
+    let request_rules = http_headers::resolve(&config.request_header_rules, headers, Some(source))?;
+    let response_rules =
+        http_headers::resolve(&config.response_header_rules, headers, Some(source))?;
     headers.insert("x-forwarded-host", original_host.clone());
     headers.insert(
         "x-forwarded-for",
-        HeaderValue::from_str(&source.to_string())?,
+        HeaderValue::from_str(&source.ip().to_string())?,
     );
     headers.insert(
         "x-forwarded-proto",
@@ -222,18 +226,20 @@ pub(super) fn prepare_request(
             .unwrap_or(original_host),
     );
     apply_overrides(headers, &config.request_headers)?;
+    http_headers::apply(headers, request_rules);
     if websocket {
         set_upgrade(headers);
     } else {
         headers.insert(CONNECTION, HeaderValue::from_static("close"));
     }
-    Ok(())
+    Ok(response_rules)
 }
 
 pub(super) fn prepare_response(
     headers: &mut HeaderMap,
     config: &PublicRouteConfig,
     websocket: bool,
+    rules: HeaderMap,
 ) -> Result<()> {
     supported_transfer(headers)?;
     strip_connection_headers(headers)?;
@@ -246,6 +252,7 @@ pub(super) fn prepare_response(
         headers.remove(name);
     }
     apply_overrides(headers, &config.response_headers)?;
+    http_headers::apply(headers, rules);
     if websocket {
         headers.remove(CONTENT_LENGTH);
         set_upgrade(headers);

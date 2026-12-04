@@ -25,15 +25,18 @@ impl Database {
         owner: &str,
         device: &str,
         xtcp_retry: bool,
+        visitor_source: bool,
         draining: &HashSet<String>,
     ) -> Result<Vec<Route>> {
         let now = tunnel_pki::now();
         let sql = self.sql(
             "SELECT a.path,a.listen_addr,r.kind,e.endpoint,r.enabled AS route_enabled, \
-                 x.direct_timeout_ms,x.min_retry_interval_seconds,x.max_retries_per_hour FROM visitor_access a \
+                 x.direct_timeout_ms,x.min_retry_interval_seconds,x.max_retries_per_hour, \
+                 COALESCE(t.settings,'{}') AS target_settings FROM visitor_access a \
              JOIN managed_visitor_endpoints e ON e.owner=a.owner AND e.path=a.path AND e.visitor=a.visitor \
              LEFT JOIN managed_visitor_xtcp_retry x ON x.owner=a.owner AND x.path=a.path AND x.visitor=a.visitor \
              JOIN account_routes r ON r.owner=a.owner AND r.path=a.path \
+             LEFT JOIN account_route_targets t ON t.owner=r.owner AND t.path=r.path \
              LEFT JOIN private_access_grants g ON g.owner=a.owner AND g.path=a.path \
                 AND g.visitor=a.visitor AND r.kind IN ('stcp','sudp','xtcp') \
              WHERE a.owner=? AND a.visitor=? AND a.enabled=1 AND (r.enabled=1 OR ?=1) AND a.listen_addr<>'' \
@@ -63,11 +66,21 @@ impl Database {
                 let kind = Kind::from_name(value.try_get_unchecked("kind")?)
                     .context("访问者映射业务类型无效")?;
                 let listen: String = value.try_get_unchecked("listen_addr")?;
+                let settings: String = value.try_get_unchecked("target_settings")?;
+                let settings = crate::mappings::target::decode(&settings)?;
+                let forward_source = settings
+                    .target_adapter
+                    .as_ref()
+                    .is_some_and(|adapter| adapter.uses_source());
+                if forward_source && !visitor_source {
+                    continue;
+                }
                 routes.push(Route {
                     path,
                     listen: listen.parse()?,
                     kind,
                     gateway_endpoint: value.try_get_unchecked("endpoint")?,
+                    forward_source: forward_source.then_some(true),
                     xtcp_retry: if xtcp_retry && kind == Kind::Xtcp {
                         read_policy(&value)?
                     } else {

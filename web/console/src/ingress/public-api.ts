@@ -1,11 +1,12 @@
 import { api, type MappingRelay, type RelayProtocol } from '../api'
+import type { HttpHeaderRule } from '../generated/openapi'
 import { securityBindingInput, type SecurityGroup } from './api'
 
 export const publicRoutePathPrefix = '/_xigexb/public/'
 export type PublicKind = 'http' | 'https' | 'tcpmux'
 export const publicRouteKinds = [
   { value: 'http', label: 'Web 反向代理' },
-  { value: 'https', label: 'HTTPS 透传' },
+  { value: 'https', label: 'HTTPS 透传（目标处理 TLS）' },
   { value: 'tcpmux', label: 'TCPMUX' },
 ] satisfies { value: PublicKind; label: string }[]
 export type PublicHealthCheck = {
@@ -44,6 +45,8 @@ export type PublicRouteConfig = {
   rewrite_host?: string | null
   request_headers?: Record<string, string>
   response_headers?: Record<string, string>
+  request_header_rules?: HttpHeaderRule[]
+  response_header_rules?: HttpHeaderRule[]
   force_https?: boolean
   connect_passthrough?: boolean
   proxy_protocol?: 'v2' | null

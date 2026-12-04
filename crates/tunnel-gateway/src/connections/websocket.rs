@@ -167,6 +167,12 @@ pub(super) async fn negotiate(
                 req.headers(),
                 tunnel_protocol::managed_visitors::XTCP_RETRY_HEADER,
             );
+            capabilities.visitor_listener = has_flag(
+                req.headers(),
+                tunnel_protocol::managed_visitors::LISTENER_RESERVE_HEADER,
+            );
+            capabilities.target_headers =
+                has_flag(req.headers(), control_auth::TARGET_HEADERS_HEADER);
             capabilities.device_logs = has_flag(
                 req.headers(),
                 tunnel_protocol::device_logs::CAPABILITY_HEADER,

@@ -13,12 +13,13 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use percent_encoding::{NON_ALPHANUMERIC, percent_encode};
 use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
-use std::{sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{task::JoinHandle, time::timeout};
 use tokio_rustls::TlsConnector;
 use tunnel_protocol::{
     Response,
     frame::MAX_UDP,
+    http_headers,
     target::{TargetAdapter, TargetEncoding, TargetProtocol, TargetSettings},
 };
 use tunnel_transport::{self as wire, Io, Socket};
@@ -28,6 +29,7 @@ pub(super) struct Target<'a> {
     pub(super) adapter: &'a TargetAdapter,
     tls: Option<TlsConnector>,
     scheme: &'static str,
+    pub(super) headers: header::HeaderMap,
 }
 
 impl<'a> Target<'a> {
@@ -36,6 +38,7 @@ impl<'a> Target<'a> {
         protocol: TargetProtocol,
         settings: &'a TargetSettings,
         trust: &'a str,
+        source: Option<SocketAddr>,
     ) -> Result<Self> {
         let (scheme, secure) = match protocol {
             TargetProtocol::Http => ("http", false),
@@ -66,6 +69,11 @@ impl<'a> Target<'a> {
             adapter,
             tls,
             scheme,
+            headers: http_headers::resolve(
+                &adapter.request_headers,
+                &header::HeaderMap::new(),
+                source,
+            )?,
         })
     }
 
@@ -171,7 +179,9 @@ impl<'a> Target<'a> {
                 Body::from(body)
             }
         };
-        Ok(request.uri(path.parse::<Uri>()?).body(body)?)
+        let mut request = request.uri(path.parse::<Uri>()?).body(body)?;
+        http_headers::apply(request.headers_mut(), self.headers.clone());
+        Ok(request)
     }
 }
 

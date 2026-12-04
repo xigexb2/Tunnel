@@ -25,7 +25,7 @@ mod snapshot;
 mod udp;
 mod visitor;
 mod work;
-use service::expect_ready;
+use service::{expect_ready, rotate_identity};
 use work::{Endpoint, ProxyTcp, RelayWork, WorkTarget, work};
 
 pub use device_logs::{DeviceLogArchive, DeviceLogCapture};
@@ -81,6 +81,9 @@ async fn control(
     let mut last_visitor_applied = true;
     loop {
         while jobs.try_join_next().is_some() {}
+        let reservation_deadline = visitors
+            .as_ref()
+            .and_then(|visitor| visitor.next_reservation_expiration());
         // 换证在独立连接进行，签发慢或失败时保持原控制连接正常收发。
         let response = tokio::select! {
             response = timeout_at(receive_deadline, wire::control_value(&mut socket)) => {
@@ -88,6 +91,17 @@ async fn control(
                     .context("网关控制连接已结束")?;
                 receive_deadline = Instant::now() + receive_timeout;
                 response
+            }
+            _ = async {
+                match reservation_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => pending().await,
+                }
+            } => {
+                if let Some(visitors) = &mut visitors {
+                    visitors.expire_reservations();
+                }
+                continue;
             }
             _ = async {
                 match &mut heartbeat {
@@ -129,6 +143,7 @@ async fn control(
         let mut revision = None;
         let mut target_authority = None;
         let mut target_settings = None;
+        let mut source = None;
         let (ticket, target, action, (protocol, compression)) = match response {
             Response::DeviceLogPoll => {
                 if let Some(batch) = extensions.logs.batch() {
@@ -158,6 +173,19 @@ async fn control(
                 wire::send(&mut socket, &applied).await?;
                 continue;
             }
+            Response::ReserveVisitorListener { reservation } => {
+                let id = reservation.id;
+                let status = match &mut visitors {
+                    Some(visitors) => visitors.reserve(reservation),
+                    None => tunnel_protocol::managed_visitors::ListenerStatus::Unavailable,
+                };
+                wire::send(
+                    &mut socket,
+                    &Request::VisitorListenerReserved { id, status },
+                )
+                .await?;
+                continue;
+            }
             Response::DeviceRuntimeConfig { config } => {
                 if bridge.is_none() {
                     extensions.config.send_replace(Some(config));
@@ -181,7 +209,7 @@ async fn control(
             }
             Response::RotateIdentity { operation_id } => {
                 if rotation.is_none() && Instant::now() >= retry_at {
-                    rotation = Some(Box::pin(rotate(
+                    rotation = Some(Box::pin(rotate_identity(
                         config,
                         id,
                         bridge_handle.as_ref(),
@@ -192,7 +220,12 @@ async fn control(
             }
             Response::Heartbeat { rotate: true } => {
                 if rotation.is_none() && Instant::now() >= retry_at {
-                    rotation = Some(Box::pin(rotate(config, id, bridge_handle.as_ref(), None)));
+                    rotation = Some(Box::pin(rotate_identity(
+                        config,
+                        id,
+                        bridge_handle.as_ref(),
+                        None,
+                    )));
                 }
                 continue;
             }
@@ -255,6 +288,7 @@ async fn control(
             Response::OpenRelay { protocol, work } => {
                 target_authority = work.target_authority;
                 target_settings = work.target_settings;
+                source = work.source;
                 (
                     work.ticket,
                     work.target,
@@ -273,6 +307,7 @@ async fn control(
                 revision = Some(issued);
                 target_authority = work.target_authority;
                 target_settings = work.target_settings;
+                source = work.source;
                 (
                     work.ticket,
                     work.target,
@@ -322,6 +357,7 @@ async fn control(
                 endpoint,
                 settings: target_settings,
                 trust,
+                source,
             };
             let connect = async {
                 if let Some(bridge) = bridge {
@@ -334,17 +370,5 @@ async fn control(
                 tracing::debug!(%error, "工作连接已结束");
             }
         });
-    }
-}
-
-async fn rotate(
-    config: &Config,
-    id: &ActiveIdentity,
-    bridge: Option<&wire::BridgeHandle>,
-    operation_id: Option<uuid::Uuid>,
-) -> Result<ActiveIdentity> {
-    match bridge {
-        Some(bridge) => mqtt::rotate(bridge, config, id, operation_id).await,
-        None => config.rotate(id, operation_id).await,
     }
 }

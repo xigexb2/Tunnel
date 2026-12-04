@@ -8,6 +8,7 @@ import { createClient, defaultAccess } from './clients/mqtt/access'
 import { followConsoleEvents } from './console-events'
 import type { ConfigurationFilters } from './history/configuration/api'
 import { defaultAdapter, splitTarget, targetAuthority, targetSettings, type MappingDraftInput, type TargetAddress, type TargetProtocol } from './operations/mapping-editor/mapping-target'
+import { mappingIngress, useVisitorMapping, visitorEntry } from './operations/mapping-editor/visitor-source'
 import { useConsole } from './store'
 import { useConsoleNavigation } from './useConsoleNavigation'
 
@@ -55,16 +56,13 @@ export function useConsoleWorkspace() {
     securityManagement: '安全管理', systemSettings: '系统设置',
   }
   const mapping = reactive<MappingDraftInput>({ path: '', label: '', kind: 'tcp', provider: '', target: '', enabled: true })
+  const { source, resetSource, ingressProtocol, accessMode } = useVisitorMapping(mapping)
   const mappingTargetAddress = reactive<TargetAddress>({ host: '' })
   const mappingTargetProtocol = ref<TargetProtocol>('tcp')
   const mappingTargetIdleMs = ref<number | undefined>(30000)
   const mappingTargetAdapter = ref(defaultAdapter())
   const ingress = ref<'visitor' | 'native'>('native')
   const mappingProvider = computed(() => state.devices.find(device => device.id === mapping.provider))
-  const mqttMappingAccess = computed(() => {
-    const access = mappingProvider.value?.access
-    return ingress.value === 'native' && access?.type === 'mqtt' ? access : undefined
-  })
   const udpMode = ref<'session' | 'request'>('session')
   const udpPolicy = reactive({ responses: 1, timeout_ms: 3000 })
   const mappingDetailPath = ref<string>()
@@ -100,12 +98,11 @@ export function useConsoleWorkspace() {
     return address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`
   }
   const editingMapping = ref(false)
-  const nestedMappingEditor = ref(false)
   const editingRevision = ref<string>()
   const originalNativeMapping = ref<Mapping>()
   const initialMappingDraft = ref('')
   const mappingDraft = () => JSON.stringify([
-    mapping, mappingTargetAddress, mappingTargetProtocol.value, mappingTargetIdleMs.value,
+    mapping, source.value, mappingTargetAddress, mappingTargetProtocol.value, mappingTargetIdleMs.value,
     mappingTargetAdapter.value, udpMode.value, udpPolicy,
   ])
   const dialogDirty = computed(() => {
@@ -129,21 +126,13 @@ export function useConsoleWorkspace() {
     return original?.provider === mapping.provider && original.kind === mapping.kind ? original.port : undefined
   })
   watch(() => mapping.kind, (kind, previous) => {
-    if (ingress.value === 'native' && mappingTargetProtocol.value === previous && (kind === 'tcp' || kind === 'udp')) {
-      mappingTargetProtocol.value = kind
+    if (kind === 'xtcp' || mappingTargetProtocol.value === mappingIngress(previous)) {
+      mappingTargetProtocol.value = mappingIngress(kind)
     }
   }, { flush: 'sync' })
   watch(() => [mapping.provider, mapping.kind], () => {
     if (dialog.value === 'mapping' && ingress.value === 'native') mapping.port = currentNativePort.value
   }, { flush: 'sync' })
-  const isPrivate = (kind: Mapping['kind']) => kind === 'stcp' || kind === 'sudp' || kind === 'xtcp'
-  const kindOptions = computed(() => {
-    const available: Mapping['kind'][] = ingress.value === 'native'
-      ? ['tcp', 'udp']
-      : ['tcp', 'udp', 'stcp', 'sudp', 'xtcp']
-    return available.map(value => ({ label: value.toUpperCase(), value,
-      disabled: editingMapping.value && value !== mapping.kind && (isPrivate(value) || isPrivate(mapping.kind)) }))
-  })
   const clientOptions = computed(() => state.devices.map(device => ({ value: device.id, label: device.label })))
   const label = (id: string) => state.devices.find(device => device.id === id)?.label ?? id
   let pendingRefresh: Promise<void> | undefined
@@ -246,7 +235,7 @@ export function useConsoleWorkspace() {
         const payload: MappingDraftInput = {
           label: mapping.label.trim(), path: mapping.path.trim(), kind: mapping.kind,
           provider: mapping.provider, target: targetAuthority(mappingTargetAddress), enabled: mapping.enabled,
-          relay_protocol: mqttMappingAccess.value ? undefined : mapping.relay_protocol ?? undefined,
+          relay_protocol: mapping.relay_protocol ?? undefined,
           relay_compression: mapping.relay_compression ?? undefined,
         }
         if (ingress.value === 'native') {
@@ -258,7 +247,6 @@ export function useConsoleWorkspace() {
             throw new Error('端口不在服务端允许范围内')
           }
           payload.port = port
-          Object.assign(payload, targetSettings(payload.kind, mappingTargetProtocol.value, mappingTargetIdleMs.value, mappingTargetAdapter.value))
           if (payload.kind === mappingTargetProtocol.value && mapping.proxy_protocol === 'v2') {
             payload.proxy_protocol = 'v2'
           }
@@ -269,6 +257,7 @@ export function useConsoleWorkspace() {
             payload.udp_policy = { ...udpPolicy }
           }
         }
+        Object.assign(payload, targetSettings(ingressProtocol.value, mappingTargetProtocol.value, mappingTargetIdleMs.value, mappingTargetAdapter.value))
         if (editingMapping.value && payload.enabled && editingRevision.value !== undefined) {
           const saved = await api<MappingConfigVersion>('/mapping-changes', 'POST', {
             expected_revision: editingRevision.value, mapping: payload,
@@ -282,7 +271,9 @@ export function useConsoleWorkspace() {
           await api('/mappings' + payload.path + '?' + query, 'PUT', payload).catch(preserveMappingDraft)
           message.success('映射已更新')
         } else {
-          const saved = await api<MappingConfigVersion>('/mappings', 'POST', payload)
+          const saved = ingress.value === 'visitor'
+            ? await api<MappingConfigVersion>('/visitor-mappings', 'POST', visitorEntry(payload, source.value))
+            : await api<MappingConfigVersion>('/mappings', 'POST', payload)
           if (ingress.value === 'visitor') {
             mappingDetailTab.value = 'access'
             mappingDetailPath.value = payload.path
@@ -321,10 +312,10 @@ export function useConsoleWorkspace() {
     if (!state.can(row ? 'mappings.edit' : 'mappings.create')) return
     error.value = ''
     editingMapping.value = row !== undefined
-    nestedMappingEditor.value = fromDetails
     editingRevision.value = row?.desired_revision
     if (!fromDetails && row?.path === mappingDetailPath.value) mappingDetailPath.value = undefined
     const draft: MappingDraftInput | undefined = row?.desired_mapping ?? row
+    resetSource()
     originalNativeMapping.value = row?.port == null ? undefined : row
     ingress.value = draft ? (draft.port == null ? 'visitor' : 'native') : mode
     udpMode.value = draft?.udp_policy ? 'request' : 'session'
@@ -340,7 +331,7 @@ export function useConsoleWorkspace() {
     const target = splitTarget(draft?.target ?? '')
     mappingTargetAddress.host = target.host
     mappingTargetAddress.port = target.port
-    mappingTargetProtocol.value = draft?.target_protocol ?? (draft?.kind === 'udp' ? 'udp' : 'tcp')
+    mappingTargetProtocol.value = draft?.target_protocol ?? ingressProtocol.value
     mappingTargetIdleMs.value = draft?.target_idle_ms ?? 30000
     mappingTargetAdapter.value = { ...defaultAdapter(), ...draft?.target_adapter }
     initialMappingDraft.value = mappingDraft()
@@ -373,11 +364,12 @@ export function useConsoleWorkspace() {
 
   return {
     state, panel, visiblePanels, rotationDevice, dialog, dialogDirty, canSubmitDialog, error, busy, loginForm, newAccount, ...loginCaptchaState,
-    newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider, mqttMappingAccess,
+    newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
     mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
+    source, ingressProtocol, accessMode,
     ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
-    portHint, publicPort, editingMapping, nestedMappingEditor, originalNativeMapping,
-    currentNativePort, isPrivate, kindOptions,
+    portHint, publicPort, editingMapping, originalNativeMapping,
+    currentNativePort,
     clientOptions, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
     openDevice, openMapping, retryMapping, toggle,
     mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,

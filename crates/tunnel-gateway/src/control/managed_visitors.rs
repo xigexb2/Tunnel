@@ -17,6 +17,8 @@ pub(super) struct VisitorControl<'a> {
     pub generation: Uuid,
     pub grant: Uuid,
     pub xtcp_retry: bool,
+    pub listener_reserve: bool,
+    pub visitor_source: bool,
     pub active: bool,
 }
 
@@ -24,10 +26,20 @@ impl VisitorControl<'_> {
     pub(super) async fn routes(&self, state: &State) -> Result<Vec<Route>> {
         // 已停用的路径在排空期仍续租本地监听，新业务由持久映射状态拒绝。
         let draining = state.draining_paths(self.owner).await;
-        state
+        let mut routes = state
             .db
-            .managed_visitor_routes(self.owner, self.device, self.xtcp_retry, &draining)
-            .await
+            .managed_visitor_routes(
+                self.owner,
+                self.device,
+                self.xtcp_retry,
+                self.visitor_source,
+                &draining,
+            )
+            .await?;
+        if !self.listener_reserve {
+            routes.retain(|route| route.listen.ip().is_loopback());
+        }
+        Ok(routes)
     }
 
     pub(super) async fn renew(
@@ -112,7 +124,8 @@ impl VisitorControl<'_> {
                         revision,
                         applied,
                     } if grant == self.grant && revision == config.revision => return Ok(applied),
-                    Request::VisitorConfigApplied { .. } => {}
+                    Request::VisitorConfigApplied { .. }
+                    | Request::VisitorListenerReserved { .. } => {}
                     Request::ConfigSnapshot { .. } => {}
                     _ => bail!("访问端配置确认格式无效"),
                 }

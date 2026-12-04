@@ -1,4 +1,4 @@
-//! 控制会话为访问端下发短租约，批量预留回环套接字后再应用
+//! 控制会话为访问端下发短租约，批量预留监听套接字后再应用。
 
 use super::{VisitRoute, VisitorListener};
 use anyhow::{Context, Result, ensure};
@@ -16,6 +16,9 @@ use tokio::{
 use tunnel_device_identity::{ActiveIdentity, Config};
 use tunnel_protocol::{Kind, Request, managed_visitors};
 
+mod reservation;
+use reservation::Reservations;
+
 type Binding = (SocketAddr, bool);
 
 pub(crate) struct ManagedVisitors {
@@ -23,6 +26,7 @@ pub(crate) struct ManagedVisitors {
     identity: watch::Receiver<Arc<ActiveIdentity>>,
     listeners: BTreeMap<Binding, Listener>,
     stopping: Vec<Listener>,
+    reservations: Reservations,
 }
 
 struct Listener {
@@ -44,6 +48,7 @@ impl ManagedVisitors {
             identity,
             listeners: BTreeMap::new(),
             stopping: Vec::new(),
+            reservations: Reservations::default(),
         }
     }
 
@@ -80,6 +85,7 @@ impl ManagedVisitors {
             "托管访问监听数量超限"
         );
         self.wait_stopped().await?;
+        self.expire_reservations();
         let expires = Instant::now() + Duration::from_secs(u64::from(lease_seconds));
         let mut desired = BTreeSet::new();
         let mut staged = Vec::with_capacity(routes.len());
@@ -92,8 +98,8 @@ impl ManagedVisitors {
                 "托管访问者的 XTCP 重试策略无效"
             );
             ensure!(
-                route.listen.ip().is_loopback() && route.listen.port() != 0,
-                "托管访问只允许非零回环端口"
+                managed_visitors::valid_listener(route.listen),
+                "托管访问监听地址无效"
             );
             let (scheme, address) = route
                 .gateway_endpoint
@@ -116,17 +122,19 @@ impl ManagedVisitors {
                     && !address.contains(['/', '?', '#', '@']),
                 "业务入口协议或地址无效"
             );
-            let kind = transport(route.kind);
+            let kind = route.kind.transport();
             let key = (route.listen, kind == Kind::Udp);
             ensure!(desired.insert(key), "托管访问监听重复");
             let listener = match self.listeners.get(&key) {
                 Some(active) if !active.task.is_finished() => None,
-                _ => Some(VisitorListener::bind(route.listen, kind).await?),
+                _ if self.reservations.matches(key, &route.path) => None,
+                _ => Some(VisitorListener::bind(route.listen, kind)?),
             };
             staged.push((key, Arc::new(VisitRoute::managed(route, grant)), listener));
         }
 
         for (key, route, listener) in staged {
+            let listener = listener.or_else(|| self.reservations.take(key, &route.path));
             if let Some(listener) = listener {
                 self.listeners
                     .insert(key, self.start(listener, route, expires));
@@ -196,13 +204,5 @@ async fn wait_expired(mut lease: watch::Receiver<Instant>) {
             }
             _ = sleep_until(deadline) => return,
         }
-    }
-}
-
-fn transport(kind: managed_visitors::Kind) -> Kind {
-    use managed_visitors::Kind::{Stcp, Sudp, Tcp, Udp, Xtcp};
-    match kind {
-        Tcp | Stcp | Xtcp => Kind::Tcp,
-        Udp | Sudp => Kind::Udp,
     }
 }

@@ -34,6 +34,10 @@ New installations start with an empty port pool and no port groups. Under **Reso
 
 The console enables source address forwarding by default for new native mappings and business routes. The target service must parse the binary PROXY v2 header. Turn forwarding off when the target does not support it.
 
+TCP/UDP mappings to an HTTP, HTTPS, WS, or WSS target can set custom request headers to fixed values or the actual source IP address or port. Web reverse-proxy routes can also copy headers from the original incoming request into the forwarded request or response. If the referenced header is absent, the destination header keeps its existing value.
+
+To create a visitor tunnel, select source client A and its listen address and port, then select destination client B and the target address and port. The source client must bind the socket before the mapping is saved. Select the ingress and target protocols separately. XTCP direct connections use TCP at both ends.
+
 Nginx terminates public HTTPS, forwards requests over HTTP to `9650/TCP`, and overwrites `X-Real-IP` with the client address it receives. The management listener uses the address from a single valid `X-Real-IP` header. If the header is missing, duplicated, or invalid, it uses the connection peer address. Nginx accesses the device token endpoint over its private upstream connection. [Nginx example](../../deploy/nginx-console.conf)
 
 ### Web Reverse Proxy
@@ -44,7 +48,7 @@ Set the route's `listen_port` to an enabled and assigned port from the pool. Mul
 
 Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), select TCPMUX and choose an enabled, assigned TCP port from the pool. Multiple TCPMUX routes on the same port match by CONNECT target name and optional username. After upgrading, edit existing TCPMUX routes without a port and choose one before enabling them. Remove the former `tcpmux_proxy` startup setting before upgrading. [TCPMUX example](examples.md#share-a-tcp-entry-point-with-tcpmux)
 
-Existing web routes without a selected port use `http_proxy` (HTTP/WS), `https_terminate` (HTTPS/WSS), and `https_http3` (HTTP/3) from the startup configuration. HTTPS passthrough uses `https_proxy`. Dedicated WebSocket TCP/UDP routes also require the listener port to be registered. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup. To configure a default certificate, use `https_identity_pem` or both `https_identity_chain_pem` and `https_identity_key_pem`.
+Existing web routes without a selected port use `http_proxy` (HTTP/WS), `https_terminate` (HTTPS/WSS), and `https_http3` (HTTP/3) from the startup configuration. HTTPS passthrough uses `https_proxy`. The gateway selects a route by SNI and the target service completes the TLS handshake. Dedicated WebSocket TCP/UDP routes also require the listener port to be registered. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup. To configure a default certificate, use `https_identity_pem` or both `https_identity_chain_pem` and `https_identity_key_pem`.
 
 By default, the management listener bans a client IP for 30 days on its eleventh consecutive failed password verification and keeps up to 10,000 active bans. These limits can be changed under **Security → Security Management**. Bans are saved in the local data directory and survive a restart. When the list fills up, the listener evicts the oldest ban. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
 

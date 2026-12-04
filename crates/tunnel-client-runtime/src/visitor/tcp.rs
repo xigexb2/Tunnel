@@ -3,7 +3,7 @@
 use super::{VisitRoute, open, ready};
 use crate::p2p::{self, Backoff};
 use anyhow::{Context, Result};
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 use tokio::{
     net::TcpStream,
     time::{Instant, timeout_at},
@@ -116,7 +116,15 @@ pub(super) async fn forward(
             }
         }
     }
-    let socket = relay(endpoint, id, route, attempt.as_deref(), skipped).await?;
+    let socket = relay(
+        endpoint,
+        id,
+        route,
+        tcp.peer_addr()?,
+        attempt.as_deref(),
+        skipped,
+    )
+    .await?;
     wire::tcp_bridge(socket, tcp).await
 }
 
@@ -124,10 +132,11 @@ async fn relay(
     endpoint: &str,
     id: &ActiveIdentity,
     route: &VisitRoute,
+    peer: SocketAddr,
     attempt: Option<&str>,
     skipped: Option<BackoffReason>,
 ) -> Result<Socket> {
-    let request = route.request();
+    let request = route.request(peer);
     let socket = if let Some(reason) = skipped {
         let socket = wire::connect_p2p_backoff(endpoint, &route.path, &id.tls, reason).await?;
         ready(socket, &request).await

@@ -245,6 +245,20 @@ async fn publish(
     for entry in plan.changes() {
         super::lifecycle::check_idle(state, owner, &entry.desired.path).await?;
         let change = reserve(state, native, owner, &entry.desired).await?;
+        let needs_inactive_reservation = !entry.desired.enabled
+            && entry.desired.port.is_some()
+            && entry
+                .previous
+                .as_ref()
+                .is_none_or(|previous| previous.port != entry.desired.port);
+        let change = if needs_inactive_reservation {
+            native
+                .reserve_inactive_port(owner, &entry.desired)
+                .await
+                .map_err(super::port_error)?
+        } else {
+            change
+        };
         prepared.push((entry, change));
     }
     let changes: Vec<_> = prepared

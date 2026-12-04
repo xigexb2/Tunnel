@@ -4774,6 +4774,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "crc32fast",
+ "http",
  "rmp-serde",
  "serde",
  "uuid",
@@ -4856,6 +4857,7 @@ dependencies = [
  "httparse",
  "hyper",
  "hyper-util",
+ "libc",
  "percent-encoding",
  "quinn",
  "rustls",

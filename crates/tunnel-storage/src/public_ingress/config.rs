@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     net::{Ipv4Addr, SocketAddr},
 };
-use tunnel_protocol::{proxy_protocol, relay_protocol::RelayProtocol};
+use tunnel_protocol::{http_headers, proxy_protocol, relay_protocol::RelayProtocol};
 
 pub const MAX_PUBLIC_BACKENDS: usize = 8;
 
@@ -150,6 +150,10 @@ pub struct PublicRouteConfig {
     pub request_headers: BTreeMap<String, String>,
     #[serde(default)]
     pub response_headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_header_rules: Vec<http_headers::Rule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_header_rules: Vec<http_headers::Rule>,
     #[serde(default)]
     pub force_https: bool,
     #[serde(default)]
@@ -270,6 +274,8 @@ impl PublicRouteConfig {
         let has_http_options = self.rewrite_host.is_some()
             || !self.request_headers.is_empty()
             || !self.response_headers.is_empty()
+            || !self.request_header_rules.is_empty()
+            || !self.response_header_rules.is_empty()
             || self.force_https
             || (self.path != "/" && !self.kind.is_socket());
         ensure!(
@@ -285,22 +291,7 @@ impl PublicRouteConfig {
             !self.connect_passthrough || self.kind == PublicKind::Tcpmux,
             "只有 TCPMUX 支持 CONNECT 透传"
         );
-        if let Some(host) = &mut self.rewrite_host {
-            let authority: http::uri::Authority = host.parse().context("改写的 Host 无效")?;
-            let dns = normalize_public_host(authority.host())?;
-            *host = if let Some(port) = authority.port_u16() {
-                ensure!(port > 0, "改写的 Host 需要有效端口");
-                format!("{dns}:{port}")
-            } else {
-                ensure!(
-                    authority.as_str() == authority.host(),
-                    "改写的 Host 端口无效"
-                );
-                dns
-            };
-        }
-        normalize_headers(&mut self.request_headers)?;
-        normalize_headers(&mut self.response_headers)?;
+        self.normalize_route_headers()?;
         if let Some(check) = &mut self.health_check {
             check.normalize(self.kind)?;
         }

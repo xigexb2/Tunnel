@@ -34,6 +34,10 @@
 
 管理台新建原生映射和业务路由时，「转发来源地址」默认开启。目标服务需能解析二进制 PROXY V2 头。目标服务不支持时可关闭。
 
+原生 TCP/UDP 转发到 HTTP、HTTPS、WS 或 WSS 时，可在目标请求头中填写固定值，或从连接填入实际来源 IP 和端口。Web 反向代理的请求头和响应头还可引用进入网关时的原始请求头。引用的头缺失时保留对应头的原值。
+
+新建访问者穿透时选择来源客户端 A 及其监听地址、端口，再选择目标客户端 B 及目的地址、端口。来源端实际绑定成功后才保存。入口协议和目标协议可分别选择，XTCP 直连使用 TCP 入口和 TCP 目标。
+
 Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`，并用接收到的客户端地址覆盖 `X-Real-IP`。管理入口采用单个有效 `X-Real-IP` 中的地址。请求头缺失、重复或无效时，使用连接对端地址。设备口令接口通过内网的 Nginx 后端接入。 [Nginx 示例](../../deploy/nginx-console.conf)
 
 ### Web 反向代理
@@ -44,7 +48,7 @@ Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`，并用
 
 在「穿透映射 → 路由穿透 → 业务路由」选择 TCPMUX，并从端口池选择已启用且已授权的 TCP 端口。同一端口上的多条 TCPMUX 路由按 CONNECT 目标名称和可选用户名分流。升级后，编辑未设置端口的既有 TCPMUX 路由，选好端口再启用。升级前移除旧启动配置项 `tcpmux_proxy`。 [TCPMUX 示例](examples.md#用-tcpmux-共享-tcp-入口)
 
-既有未指定业务端口的 Web 路由使用启动配置中的 `http_proxy`（HTTP/WS）、`https_terminate`（HTTPS/WSS）和 `https_http3`（HTTP/3）。HTTPS 透传使用 `https_proxy`。专用 WebSocket TCP/UDP 路由还需登记对应监听端口。固定监听默认按启用的路由绑定，设置 `public_listen_always` 可以预先绑定。可通过 `https_identity_pem`，或 `https_identity_chain_pem` 与 `https_identity_key_pem`，配置默认证书。
+既有未指定业务端口的 Web 路由使用启动配置中的 `http_proxy`（HTTP/WS）、`https_terminate`（HTTPS/WSS）和 `https_http3`（HTTP/3）。HTTPS 透传使用 `https_proxy`，网关按 SNI 选择路由，目标服务完成 TLS 握手。专用 WebSocket TCP/UDP 路由还需登记对应监听端口。固定监听默认按启用的路由绑定，设置 `public_listen_always` 可以预先绑定。可通过 `https_identity_pem`，或 `https_identity_chain_pem` 与 `https_identity_key_pem`，配置默认证书。
 
 按默认策略，同一客户端 IP 第 11 次连续密码验证失败时会被封禁 30 天，系统最多保留 10,000 条有效封禁。这些值可在「安全 → 安全管理」中调整。封禁记录保存在本地数据目录，服务重启后继续生效，容量满时淘汰最早的记录。命中封禁的请求在管理台页面、静态资源和管理 API 路由前被拦截，已建立的实时事件流在下一次采样时结束。直连返回空的 HTTP 444 并关闭 HTTP/1.x 连接。Nginx 部署示例收到上游 444 时直接断开客户端连接。
 

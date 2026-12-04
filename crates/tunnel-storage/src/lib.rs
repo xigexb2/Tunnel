@@ -275,7 +275,7 @@ impl Database {
                 .bind(&row.label)
                 .bind(&row.kind)
                 .bind(&row.provider)
-                .bind(&row.target)
+                .bind(mappings::target::legacy_authority(&row.target))
                 .bind(i64::from(row.enabled))
                 .bind(&row.provider)
                 .bind(owner)
@@ -284,6 +284,7 @@ impl Database {
                 .rows_affected()
         });
         ensure!(result == 1, "提供端客户端不存在或不属于当前工作区");
+        self.save_mapping_target(tx, owner, row).await?;
         self.store_relay_protocol(tx, owner, row).await?;
         let secret = if protocol::PrivateKind::from_name(&row.kind).is_some() {
             Some(self.insert_private_access(tx, owner, &row.path).await?)
@@ -297,15 +298,13 @@ impl Database {
 pub fn validate_mapping(row: &Mapping) -> Result<()> {
     protocol::validate_path(&row.path)?;
     let settings = row.target_settings();
+    protocol::validate_target_endpoint(&row.target)?;
+    let visitor_kind = protocol::managed_visitors::Kind::from_name(&row.kind)
+        .ok_or_else(|| anyhow::anyhow!("映射类型无效"))?;
+    let ingress = visitor_kind.transport();
+    settings.validate(ingress)?;
+    let target = settings.protocol(ingress);
     if row.port.is_some() {
-        protocol::validate_target_endpoint(&row.target)?;
-        let ingress = if row.kind == "udp" {
-            protocol::Kind::Udp
-        } else {
-            protocol::Kind::Tcp
-        };
-        settings.validate(ingress)?;
-        let target = settings.protocol(ingress);
         ensure!(
             !settings.requires_datagrams() || row.udp_policy.is_none(),
             "跨协议 UDP 映射需要会话模式"
@@ -320,8 +319,10 @@ pub fn validate_mapping(row: &Mapping) -> Result<()> {
             "跨协议映射不支持 PROXY 协议"
         );
     } else {
-        ensure!(settings.is_empty(), "目标协议选项仅用于原生端口映射");
-        protocol::validate_target(row.target.parse()?)?;
+        if visitor_kind == protocol::managed_visitors::Kind::Xtcp {
+            ensure!(settings.is_empty(), "XTCP 直连仅支持 TCP 目标");
+            protocol::validate_target(row.target.parse()?)?;
+        }
     }
     ensure!(
         (matches!(row.kind.as_str(), "tcp" | "udp")

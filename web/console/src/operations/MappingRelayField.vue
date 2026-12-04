@@ -15,6 +15,8 @@ const selected = computed({
   get: () => protocol.value ?? 'inherit',
   set: (value: 'inherit' | RelayProtocol) => { protocol.value = value === 'inherit' ? undefined : value },
 })
+const allMqtt = computed(() => props.providers.length > 0
+  && props.providers.every(provider => provider?.access?.type === 'mqtt'))
 const inherited = computed(() => {
   const defaults = props.providers.map(provider => {
     if (provider?.access?.type === 'mqtt') return 'mqtt'
@@ -25,20 +27,34 @@ const inherited = computed(() => {
   return props.providers.length > 1 ? '继承各提供端' : '继承提供端'
 })
 const knownProtocols = computed(() => props.providers.flatMap<RelayProtocol[]>(provider => {
+  if (provider?.online && Array.isArray(provider.relay_protocols)) return [provider.relay_protocols]
   if (provider?.access?.type === 'mqtt') return [['mqtt']]
-  return provider?.online && provider.relay_protocols !== undefined ? [provider.relay_protocols] : []
+  return []
 }))
-const supported = (value: RelayProtocol) => value !== 'mqtt'
+const hasMqtt = computed(() => props.providers.some(provider => provider?.access?.type === 'mqtt'))
+const supported = (value: RelayProtocol) => (value === 'mqtt' ? allMqtt.value : !hasMqtt.value)
   && knownProtocols.value.every(protocols => protocols.includes(value))
 const options = computed(() => [
   { label: inherited.value, value: 'inherit' },
-  ...(Object.keys(relayLabels) as RelayProtocol[]).filter(value => value !== 'mqtt').map(value => ({
-    label: relayLabels[value], value, disabled: !supported(value),
+  ...(Object.keys(relayLabels) as RelayProtocol[]).map(value => ({
+    label: value === 'mqtt' && !allMqtt.value ? 'MQTT 桥接（需 MQTT 接入）' : relayLabels[value],
+    value, disabled: !supported(value),
   })),
 ])
 const help = computed(() => {
-  if (!props.providers[0]) return '选择提供端后可查看它报告的中继能力。'
-  if (protocol.value && !supported(protocol.value)) return '部分提供端未启用当前选择的中继，请选择可用协议或继承。'
+  if (!props.providers[0]) return '选择目标客户端后可查看它支持的中继。'
+  if (protocol.value && !supported(protocol.value)) return '当前中继与目标客户端的接入方式或能力不匹配，请选择可用协议或继承。'
+  const access = props.providers[0].access
+  if (allMqtt.value) {
+    if (!supported('mqtt')) return '在线目标客户端未报告 MQTT 工作中继。'
+    return props.providers.length === 1 && access?.type === 'mqtt'
+      ? `使用目标客户端的 MQTT 接入配置 ${access.profile_id}。`
+      : '使用各目标客户端的 MQTT 接入配置。'
+  }
+  if (hasMqtt.value) return '所选目标客户端的接入方式不同，请继承各提供端的中继。'
+  if (props.providers.every(provider => provider?.access?.type === 'direct')) {
+    return '使用 MQTT 中继时，请选择以 MQTT 桥接方式添加的目标客户端。'
+  }
   if (knownProtocols.value.length !== props.providers.length) return '部分提供端尚未报告当前工作中继能力。'
   return undefined
 })

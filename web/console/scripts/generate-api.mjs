@@ -5,7 +5,7 @@ const sourceSchemas = [
   'Account', 'AccountRole', 'ConsoleSnapshot', 'CredentialChallenge', 'CredentialEnvelope',
   'Client', 'ClientAccessInput', 'ClientKey', 'ClientPage', 'Error', 'Mapping', 'MqttProfileSummary',
   'MappingConfigVersion', 'MappingInput', 'MappingRelay', 'Project', 'RelayProtocol',
-  'RouteMetrics', 'Status',
+  'RouteMetrics', 'Status', 'VisitorMappingInput',
 ]
 const generatedDirectory = new URL('../src/generated/', import.meta.url)
 const outputPath = fileURLToPath(new URL('openapi.ts', generatedDirectory))

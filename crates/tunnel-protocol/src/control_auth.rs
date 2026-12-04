@@ -12,7 +12,10 @@ pub const DEVICE_LOG_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/logs/1";
 pub const MAPPING_ASSIGNMENT_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/map/1";
 pub const XTCP_RETRY_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/xtcp-retry/1";
 pub const LIVENESS_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/liveness/1";
+/// 在兼容代次内协商访问者监听和业务请求头扩展。
+pub const EXTENSIONS_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/extensions/1";
 pub const HEARTBEAT_HEADER: &str = "x-xigexb-control-heartbeat-secs";
+pub const TARGET_HEADERS_HEADER: &str = "x-xigexb-target-headers";
 pub const HEARTBEAT_DEFAULT_SECS: u16 = 10;
 pub const HEARTBEAT_MAX_SECS: u16 = 300;
 pub const HEARTBEAT_MISSES_PER_CYCLE: u64 = 6;

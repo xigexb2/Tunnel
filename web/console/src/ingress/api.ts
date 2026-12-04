@@ -3,6 +3,7 @@ import { api } from '../api'
 export type PortScope = 'global' | 'account' | 'provider'
 export type PortGroupDraft = { name: string; enabled: boolean; scope: PortScope; assignee: string }
 export type PortGroup = PortGroupDraft & { id: string }
+export type PortUsage = 'available' | 'used' | 'occupied'
 export type PortEntry = {
   port: number
   group_id: string
@@ -11,6 +12,9 @@ export type PortEntry = {
   group_enabled: boolean
   tcp_allocated: boolean
   udp_allocated: boolean
+  usage: PortUsage
+  tcp_usage: PortUsage
+  udp_usage: PortUsage | null
 }
 export type PortResources = {
   required: boolean
@@ -56,6 +60,7 @@ export function getPorts(page: number, pageSize: number, filters: { keyword: str
   if (filters.occupation) params.set('occupation', filters.occupation)
   return api<PortResources>(`/port-resources/entries?${params}`)
 }
+export const testPort = (port: number) => api<PortEntry>(`/port-resources/entries/${port}/test`)
 export const getSecurity = (signal?: AbortSignal) => api<SecurityResources>('/security-groups', 'GET', undefined, signal)
 export const getPortOptions = (provider: string, kind: string) => {
   const query = new URLSearchParams({ provider, kind, include_policy: 'true' })

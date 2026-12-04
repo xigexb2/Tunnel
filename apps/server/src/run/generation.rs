@@ -250,8 +250,16 @@ pub(super) async fn run(
     public.initialize(state.clone(), hooks.clone()).await?;
     let public_endpoints = public.endpoints.clone();
     admin::recover_public_configuration(&state, &public_endpoints).await?;
+    let visitor_host = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]")
+    } else {
+        host.clone()
+    };
+    let visitor_gateway =
+        admin::VisitorGateway(format!("wss://{visitor_host}:{}", gateway_addr.port()));
     let management_router =
         admin::router(state.clone(), native.clone(), crate::console_assets::ASSETS)
+            .layer(axum::Extension(visitor_gateway))
             .layer(axum::Extension(mqtt.catalog().clone()))
             .layer(axum::Extension(mqtt.clone()))
             .layer(axum::Extension(acme.availability()))

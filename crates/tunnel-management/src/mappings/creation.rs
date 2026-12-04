@@ -8,21 +8,116 @@ use super::{
 use crate::{Api, ApiError};
 use axum::http::StatusCode;
 use serde_json::json;
+use std::net::SocketAddr;
+use tunnel_protocol::managed_visitors::Kind;
+use tunnel_storage::VisitorInput;
+use uuid::Uuid;
+
+/// 服务端部署公布的默认访问者入口。
+#[derive(Clone)]
+pub struct VisitorGateway(pub String);
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VisitorMappingInput {
+    mapping: Mapping,
+    device: Uuid,
+    listen: SocketAddr,
+    gateway_endpoint: Option<String>,
+}
+
+pub(crate) async fn create_visitor_mapping(
+    AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(hooks): Extension<ServerHooks>,
+    gateway: Option<Extension<VisitorGateway>>,
+    headers: HeaderMap,
+    Json(input): Json<VisitorMappingInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
+    let owner = &account.username;
+    let row = input.mapping;
+    store::validate_mapping(&row).map_err(failure)?;
+    let device = input.device.to_string();
+    if row.port.is_some() || row.provider == device {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请选择不同的来源客户端和目标客户端",
+        ));
+    }
+    if !state
+        .db
+        .owns_client(owner, &device)
+        .await
+        .map_err(failure)?
+        || !state
+            .db
+            .owns_client(owner, &row.provider)
+            .await
+            .map_err(failure)?
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请选择当前工作区的客户端",
+        ));
+    }
+    let visitor = VisitorInput {
+        enabled: true,
+        listen: Some(input.listen),
+        gateway_endpoint: Some(
+            input
+                .gateway_endpoint
+                .or_else(|| gateway.map(|Extension(value)| value.0))
+                .ok_or(ApiError(StatusCode::CONFLICT, "请填写网关业务入口地址"))?,
+        ),
+        xtcp_retry: None,
+        xtcp_fallback: None,
+    };
+    visitor.validate(&row.path).map_err(failure)?;
+    let kind = Kind::from_name(&row.kind)
+        .ok_or(ApiError(StatusCode::BAD_REQUEST, "访问者映射类型无效"))?
+        .transport();
+    state
+        .reserve_visitor_listener(&device, &row.path, input.listen, kind)
+        .await
+        .map_err(crate::operations::visitor_port_error)?;
+    create(
+        &state,
+        &native,
+        &hooks,
+        owner,
+        row,
+        Some((&device, &visitor)),
+    )
+    .await
+}
 
 pub(crate) async fn create_mapping(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(hooks): Extension<ServerHooks>,
     headers: HeaderMap,
-    Json(mut row): Json<Mapping>,
+    Json(row): Json<Mapping>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let owner = &account.username;
+    create(&state, &native, &hooks, owner, row, None).await
+}
+
+async fn create(
+    state: &State,
+    native: &NativeIngress,
+    hooks: &ServerHooks,
+    owner: &str,
+    mut row: Mapping,
+    visitor: Option<(&str, &VisitorInput)>,
+) -> Api {
     store::validate_mapping(&row).map_err(failure)?;
     if !row.enabled {
         relay::validate(
-            &state,
+            state,
             owner,
             row.relay_protocol,
             row.relay_compression,
@@ -30,7 +125,7 @@ pub(crate) async fn create_mapping(
         )
         .await?;
     }
-    prepare_registration_hook(&hooks, &state, owner, &mut row).await?;
+    prepare_registration_hook(hooks, state, owner, &mut row).await?;
     let _guard = state.mapping_gate.write().await;
     if let Some(current) = state.db.mapping(owner, &row.path).await.map_err(failure)? {
         let change = state
@@ -38,12 +133,26 @@ pub(crate) async fn create_mapping(
             .mapping_change(owner, &row.path)
             .await
             .map_err(failure)?;
-        if let Some(change) = change
-            .as_ref()
-            .filter(|change| change.desired == row && (change.phase.active() || current == row))
-        {
+        let same_visitor = match visitor {
+            Some((device, input)) => state
+                .db
+                .visitor_access_list(owner, &row.path)
+                .await
+                .map_err(failure)?
+                .iter()
+                .any(|entry| {
+                    entry.device == device
+                        && entry.enabled
+                        && entry.listen == input.listen
+                        && entry.gateway_endpoint == input.gateway_endpoint
+                }),
+            None => true,
+        };
+        if let Some(change) = change.as_ref().filter(|change| {
+            same_visitor && change.desired == row && (change.phase.active() || current == row)
+        }) {
             let mut result = view(
-                &state,
+                state,
                 &current,
                 native.listening(owner, &row.path).await,
                 std::iter::empty(),
@@ -54,8 +163,8 @@ pub(crate) async fn create_mapping(
         }
         return Err(ApiError(StatusCode::CONFLICT, "映射标识已经存在"));
     }
-    lifecycle::check_idle(&state, owner, &row.path).await?;
-    validate_port_choice(&native, &row)?;
+    lifecycle::check_idle(state, owner, &row.path).await?;
+    validate_port_choice(native, &row)?;
     if !row.enabled
         && row.port.is_some()
         && !state
@@ -66,11 +175,21 @@ pub(crate) async fn create_mapping(
     {
         return Err(pool_denied());
     }
-    let _reservation = reserve(&state, &native, owner, &row).await?;
-    let secret = if row.enabled {
+    let _reservation = reserve(state, native, owner, &row).await?;
+    let _inactive = if !row.enabled && row.port.is_some() {
+        Some(
+            native
+                .reserve_inactive_port(owner, &row)
+                .await
+                .map_err(super::port_error)?,
+        )
+    } else {
+        None
+    };
+    let secret = if row.enabled || visitor.is_some() {
         state
             .db
-            .create_managed_mapping(owner, &row)
+            .create_managed_mapping_with_visitor(owner, &row, visitor)
             .await
             .map_err(failure)?
     } else if row.port.is_some() {
@@ -88,13 +207,13 @@ pub(crate) async fn create_mapping(
     // 首次开放同样等待提供端回执，响应中的启用状态表示当前实际入口。
     let mut current = row;
     current.enabled = false;
-    let mut result = view(&state, &current, false, std::iter::empty()).await;
+    let mut result = view(state, &current, false, std::iter::empty()).await;
     if let Some(secret) = secret {
         result["access_key"] = json!(secret);
         state
             .history
             .operation(owner, &current.path, "create_private", "success");
     }
-    lifecycle::attach(&state, owner, &current.path, &mut result).await?;
+    lifecycle::attach(state, owner, &current.path, &mut result).await?;
     Ok(Json(result))
 }

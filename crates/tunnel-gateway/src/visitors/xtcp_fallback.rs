@@ -31,6 +31,7 @@ pub(super) async fn select(
     let backup = VisitRequest {
         grant: request.grant,
         kind: Kind::Stcp,
+        peer: None,
     };
     match authorize_visit(state, identity, &path, &backup, source, port).await? {
         Ok(backup) if backup.owner == primary.owner => Ok(Some(backup)),

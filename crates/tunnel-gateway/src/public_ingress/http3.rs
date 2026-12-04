@@ -161,7 +161,7 @@ fn bind_endpoint(
     address: SocketAddr,
     tls: &rustls::ServerConfig,
 ) -> Result<(Endpoint, Arc<ReleasableSocket>)> {
-    let socket = std::net::UdpSocket::bind(address)
+    let socket = tunnel_transport::bind_udp(address)
         .with_context(|| format!("绑定 HTTP/3 入口 {address}"))?;
     let runtime = Arc::new(TokioRuntime);
     let socket = ReleasableSocket::new(runtime.wrap_udp_socket(socket)?);

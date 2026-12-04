@@ -84,6 +84,7 @@ pub(super) async fn accept(
         device_logs,
         mapping_assignment,
         xtcp_retry,
+        control_extensions,
         control_liveness,
         outer_path,
     } = secured;
@@ -166,6 +167,8 @@ pub(super) async fn accept(
         capabilities.device_logs = device_logs;
         capabilities.mapping_assignment = mapping_assignment && capabilities.config_snapshot;
         capabilities.xtcp_retry = xtcp_retry;
+        capabilities.visitor_listener = control_extensions;
+        capabilities.target_headers = control_extensions;
         // 本代原生控制 ALPN 同时支持设备扩展会话回执。
         capabilities.runtime_session = device_logs;
     }

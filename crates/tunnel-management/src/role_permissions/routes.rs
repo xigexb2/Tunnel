@@ -110,6 +110,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         }
         "route-ingresses/{id}" | "route-ingresses/{id}/paths/{path_id}" => Any(&["mappings.edit"]),
         "mappings" => Any(&["mappings.create"]),
+        "visitor-mappings" => All(&["mappings.create", "mappings.configureVisitors"]),
         "mappings/{*path}" if *method == Method::DELETE => Any(&["mappings.delete"]),
         "mappings/{*path}" | "mapping-changes" => Any(&["mappings.edit"]),
         "mapping-actions/delete-preview/{*path}" => Any(&["mappings.delete"]),
@@ -159,6 +160,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "public-routes/{id}" => Any(&["public.manage"]),
         "public-routes/{id}/security-group" => Any(&["public.manage"]),
         "port-resources/available" => Any(&["page.ports", "mappings.create", "mappings.edit"]),
+        "port-resources/entries/{port}/test" => Any(&["page.ports"]),
         "port-resources"
         | "port-resources/groups"
         | "port-resources/groups/{id}"

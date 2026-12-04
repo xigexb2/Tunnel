@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Checkbox, Modal, message } from 'ant-design-vue'
+import { Modal, message } from 'ant-design-vue'
 import { api, type Account } from '../api'
-import { getPorts, type PortGroup, type PortGroupDraft, type PortResources } from './api'
+import { getPorts, type PortEntry, type PortGroup, type PortGroupDraft, type PortResources } from './api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import PortGroupList from './PortGroupList.vue'
+import PortPoolTable from './PortPoolTable.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { maxBatchPorts, parsePorts } from './ports-input'
 import { useConsole } from '../store'
@@ -30,7 +31,9 @@ const occupation = ref('')
 const statuses = [
   { value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }, { value: 'group_disabled', label: '组已停用' },
 ]
-const occupations = [{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }, { value: 'free', label: '空闲' }]
+const occupations = [
+  { value: 'available', label: '可用' }, { value: 'used', label: '已使用' }, { value: 'occupied', label: '被占用' },
+]
 const page = ref(1)
 const selected = ref<number[]>([])
 const pageSize = ref(10)
@@ -54,8 +57,15 @@ const assignees = computed(() => draft.scope === 'account'
   : resources.value?.providers.map(row => ({ value: row.id, label: `${row.label}（${row.owner}）` })) ?? [])
 const pageRows = computed(() => resources.value?.entries ?? [])
 const selectedSet = computed(() => new Set(selected.value))
-const pageSelection = computed(() => pageRows.value.filter(row => selectedSet.value.has(row.port)).length)
-const allPageSelected = computed(() => pageRows.value.length > 0 && pageSelection.value === pageRows.value.length)
+
+function applyPortTest(entry: PortEntry) {
+  if (busy.value) return
+  if (occupation.value && occupation.value !== entry.usage) {
+    return run(() => refresh())
+  }
+  const current = resources.value
+  if (current) current.entries = current.entries.map(row => row.port === entry.port ? entry : row)
+}
 
 function explain(reason: unknown) {
   return reason instanceof Error ? reason.message : '操作失败，请重试'
@@ -271,7 +281,7 @@ function scopeLabel(row: PortGroup) {
             :options="groupOptions" :disabled="busy" allow-clear @change="selectGroup($event ? String($event) : undefined)" />
           <a-select :value="filterStatus || undefined" aria-label="按状态筛选端口" placeholder="全部状态" :options="statuses"
             :disabled="busy" allow-clear @change="selectStatus" />
-          <a-select :value="occupation || undefined" aria-label="按占用筛选端口" placeholder="全部占用" :options="occupations"
+          <a-select :value="occupation || undefined" aria-label="按实际状态筛选端口" placeholder="全部实际状态" :options="occupations"
             :disabled="busy" allow-clear @change="selectOccupation" />
         </div>
         <a-space v-if="canManage && selected.length" wrap>
@@ -283,41 +293,9 @@ function scopeLabel(row: PortGroup) {
           <a-button size="small" type="link" :disabled="busy" @click="selected = []">清除选择</a-button>
         </a-space>
       </div>
-      <business-table :data="pageRows" :loading="busy" :row-config="{ keyField: 'port' }" empty-text="暂无匹配的端口"
-        custom-selection :first-row="(page - 1) * pageSize">
-        <template #selection>
-          <vxe-column v-if="canManage" title="选择" width="66">
-            <template #header>
-              <Checkbox aria-label="选择当前页全部端口" :checked="allPageSelected" :disabled="busy || !pageRows.length"
-                :indeterminate="pageSelection > 0 && !allPageSelected" @update:checked="selectPage(Boolean($event))" />
-            </template>
-            <template #default="{ row }">
-              <Checkbox :aria-label="`选择端口 ${row.port}`" :checked="selectedSet.has(row.port)" :disabled="busy"
-                @update:checked="selectPort(row.port, Boolean($event))" />
-            </template>
-          </vxe-column>
-        </template>
-        <vxe-column title="端口" width="144"><template #default="{ row }">
-          <span>{{ row.port }}</span> <a-tag v-if="routePorts.has(row.port)" color="blue">路由专用</a-tag>
-        </template></vxe-column>
-        <vxe-column field="group_name" title="端口组" min-width="130" />
-        <vxe-column title="状态" width="105">
-          <template #default="{ row }">
-            <a-tag :color="row.enabled && row.group_enabled ? 'green' : 'default'">
-              {{ !row.group_enabled ? '组已停用' : row.enabled ? '已启用' : '已停用' }}
-            </a-tag>
-          </template>
-        </vxe-column>
-        <vxe-column title="占用" width="140">
-          <template #default="{ row }">
-            <a-space v-if="row.tcp_allocated || row.udp_allocated" :size="1">
-              <a-tag v-if="row.tcp_allocated" color="blue">TCP</a-tag>
-              <a-tag v-if="row.udp_allocated" color="purple">UDP</a-tag>
-            </a-space>
-            <span v-else>空闲</span>
-          </template>
-        </vxe-column>
-      </business-table>
+      <PortPoolTable :rows="pageRows" :busy="busy" :can-manage="canManage" :route-ports="routePorts"
+        :first-row="(page - 1) * pageSize" :selected="selectedSet"
+        @select-port="selectPort" @select-page="selectPage" @tested="applyPortTest" />
       <ListPagination :page="page" :page-size="pageSize" :total="resources?.total ?? 0" :disabled="busy" @change="changePage" />
     </section>
     <PortGroupList :rows="resources?.groups ?? []" :busy="busy" :ready="!!resources" :can-manage="canManage"

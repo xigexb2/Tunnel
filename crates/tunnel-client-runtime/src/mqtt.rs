@@ -3,11 +3,14 @@
 use anyhow::{Context, Result, ensure};
 use rustls::pki_types::ServerName;
 use serde::Deserialize;
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 use tokio::time::timeout;
 use tunnel_device_identity::{ActiveIdentity, Config};
 pub use tunnel_mqtt::{BrokerConfig as MqttBrokerConfig, PeerTopics as MqttPeerTopics};
-use tunnel_protocol::relay_protocol::{RelayProtocol, RelayProtocols};
+use tunnel_protocol::{
+    control_auth::EXTENSIONS_TLS_ALPN,
+    relay_protocol::{RelayProtocol, RelayProtocols},
+};
 use tunnel_transport::{self as wire, BridgeClient, BridgeHandle, BridgeStreamKind, Socket};
 use uuid::Uuid;
 
@@ -42,13 +45,10 @@ impl MqttOptions {
         id: &ActiveIdentity,
         heartbeat_secs: u16,
     ) -> Result<(Socket, BridgeClient)> {
-        let bridge = tunnel_mqtt::connect(
-            &self.broker,
-            &self.topics,
-            id.tls.tls_config(),
-            self.server_name()?,
-        )
-        .await?;
+        let mut tls = id.tls.tls_config();
+        Arc::make_mut(&mut tls).alpn_protocols = vec![EXTENSIONS_TLS_ALPN.to_vec()];
+        let bridge =
+            tunnel_mqtt::connect(&self.broker, &self.topics, tls, self.server_name()?).await?;
         let bridge = BridgeClient::new(Box::new(bridge.stream));
         let stream = bridge.handle().open(BridgeStreamKind::Control).await?;
         let socket = wire::negotiate_bridge_control(

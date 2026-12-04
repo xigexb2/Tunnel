@@ -19,6 +19,7 @@ mod device_logs;
 mod liveness;
 mod managed_visitors;
 pub(crate) mod mapping_assignments;
+mod visitor_ports;
 
 pub(super) async fn control(
     state: Arc<State>,
@@ -52,6 +53,7 @@ pub(super) async fn control(
     // 控制队列可容纳同一批并发工作请求。
     let (tx, mut rx) = mpsc::channel(256);
     let (snapshot_tx, mut snapshot_rx) = mpsc::channel(8);
+    let (visitor_port_tx, mut visitor_port_rx) = mpsc::channel(8);
     let generation = Uuid::new_v4();
     let synchronize_mappings = capabilities.mapping_assignment && capabilities.config_snapshot;
     let mapping_updates = synchronize_mappings.then(|| Arc::new(tokio::sync::Notify::new()));
@@ -61,6 +63,8 @@ pub(super) async fn control(
         generation,
         grant: Uuid::new_v4(),
         xtcp_retry: capabilities.xtcp_retry,
+        listener_reserve: capabilities.visitor_listener,
+        visitor_source: capabilities.visitor_listener && capabilities.target_headers,
         active: false,
     });
     let (identity_generation, retired_certificate, certificate_issued_at) = state
@@ -82,6 +86,8 @@ pub(super) async fn control(
                 heartbeat: None,
                 managed: true,
                 visits: None,
+                visitor_ports: (capabilities.visitor_listener && !capabilities.mqtt)
+                    .then_some(visitor_port_tx),
                 peer_generation: capabilities.peer_generation,
                 profile: capabilities.profile.clone(),
                 commands: tx,
@@ -91,6 +97,7 @@ pub(super) async fn control(
                 udp_session: capabilities.udp_session,
                 proxy_protocol: capabilities.proxy_protocol,
                 proxy_udp: capabilities.proxy_udp,
+                target_headers: capabilities.target_headers,
                 p2p: capabilities.p2p,
                 snapshots: capabilities.config_snapshot.then_some(snapshot_tx),
                 mapping_assignments: Some(Default::default()),
@@ -147,6 +154,14 @@ pub(super) async fn control(
                     ensure!(pki::now() < expires && !device_use.is_revoked(), "控制证书已失效");
                     handle_snapshot((&mut socket, &liveness), exchange, expires, &device_use,
                         &state, (&owner, &device.id, generation), runtime.as_mut()).await?;
+                }
+                exchange = visitor_port_rx.recv(), if capabilities.visitor_listener && visits.is_some() => {
+                    let Some(exchange) = exchange else {
+                        end_reason = "replaced";
+                        break;
+                    };
+                    ensure!(pki::now() < expires && !device_use.is_revoked(), "控制证书已失效");
+                    visitor_ports::exchange(&state, &mut socket, &liveness, exchange, runtime.as_mut()).await?;
                 }
                 command = rx.recv() => {
                     let Some(command) = command else {
@@ -243,7 +258,10 @@ async fn handle_snapshot(
         mapping_assignments::record_dispatch(state, provider, &command).await?;
         loop {
             let request = liveness.read(socket).await?.context("主控制连接已关闭")?;
-            if matches!(request, Request::VisitorConfigApplied { .. }) {
+            if matches!(
+                request,
+                Request::VisitorConfigApplied { .. } | Request::VisitorListenerReserved { .. }
+            ) {
                 continue;
             }
             if let Some(runtime) = runtime.as_deref_mut()
@@ -282,7 +300,8 @@ async fn handle_peer(
 ) -> Result<()> {
     match request {
         Request::ConfigSnapshot { .. } if snapshots => {}
-        Request::VisitorConfigApplied { .. } if visitor => {}
+        Request::VisitorConfigApplied { .. } | Request::VisitorListenerReserved { .. }
+            if visitor => {}
         request @ (Request::DeviceRuntimeApplied { .. } | Request::DeviceLogs { .. }) => {
             let runtime = runtime.context("主控制连接收到未协商的设备日志")?;
             ensure!(

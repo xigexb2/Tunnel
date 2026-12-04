@@ -47,6 +47,8 @@ impl WireMessage for Request {
             Self::P2pTraffic { .. } => 0x21,
             Self::P2pTrafficReplay { .. } => 0x22,
             Self::P2pProviderReplay { .. } => 0x23,
+            Self::VisitorListenerReserved { .. } => 0x24,
+            Self::VisitManagedSource { .. } => 0x25,
         }
     }
 }
@@ -87,6 +89,7 @@ impl WireMessage for Response {
             Self::P2pTrafficRecorded => 0x5e,
             Self::P2pTrafficReplayExpired => 0x5f,
             Self::Error { .. } => 0x60,
+            Self::ReserveVisitorListener { .. } => 0x61,
         }
     }
 }

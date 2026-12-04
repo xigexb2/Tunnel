@@ -1,0 +1,181 @@
+//! 管理 Web 转发的自定义头，统一校验字段、求值来源和写入范围。
+
+use anyhow::{Context, Result, ensure};
+use http::{HeaderMap, HeaderName, HeaderValue, header::HOST, uri::Authority};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, fmt, net::SocketAddr};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Fixed,
+    RequestHeader,
+    SourceIp,
+    SourcePort,
+}
+
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub name: String,
+    pub source: Source,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
+}
+
+impl fmt::Debug for Rule {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output
+            .debug_struct("Rule")
+            .field("name", &self.name)
+            .field("source", &self.source)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Destination {
+    TargetRequest,
+    ProxyRequest,
+    ProxyResponse,
+}
+
+impl Destination {
+    fn accepts(self, name: &HeaderName, source: Source) -> bool {
+        let name = name.as_str();
+        if name == "host" {
+            return !matches!(self, Self::ProxyResponse);
+        }
+        if name == "x-real-ip" {
+            return !matches!(self, Self::ProxyResponse) && source == Source::SourceIp;
+        }
+        !connection_field(name)
+            && name != "forwarded"
+            && !name.starts_with("x-forwarded-")
+            && !name.starts_with("x-tunnel-hook-")
+    }
+}
+
+fn connection_field(name: &str) -> bool {
+    matches!(
+        name,
+        "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "content-length"
+            | "expect"
+    ) || name.starts_with("sec-websocket-")
+}
+
+fn header_name(raw: &str) -> Result<HeaderName> {
+    ensure!(raw.len() <= 64, "HTTP 头名称最长为 64 字节");
+    HeaderName::from_bytes(raw.as_bytes()).context("HTTP 头名称无效")
+}
+
+fn validate_host(value: &HeaderValue) -> Result<()> {
+    let authority: Authority = value
+        .to_str()?
+        .parse()
+        .context("Host 须填写主机名和可选端口")?;
+    ensure!(
+        !authority.as_str().contains('@')
+            && (authority.as_str() == authority.host()
+                || authority.port_u16().is_some_and(|port| port > 0)),
+        "Host 须填写主机名和可选端口"
+    );
+    Ok(())
+}
+
+pub fn validate(rules: &[Rule], destination: Destination) -> Result<()> {
+    ensure!(rules.len() <= 24, "每个方向最多配置 24 个 HTTP 头");
+    let mut names = HashSet::with_capacity(rules.len());
+    for rule in rules {
+        let name = header_name(&rule.name)?;
+        ensure!(
+            destination.accepts(&name, rule.source),
+            "此 HTTP 头由协议或网关管理"
+        );
+        match rule.source {
+            Source::Fixed => {
+                ensure!(rule.value.len() <= 1024, "HTTP 头值最长为 1024 字节");
+                let value = HeaderValue::from_str(&rule.value).context("HTTP 头值无效")?;
+                if name == HOST {
+                    validate_host(&value)?;
+                }
+            }
+            Source::RequestHeader => {
+                ensure!(
+                    !matches!(destination, Destination::TargetRequest),
+                    "字节流与数据报入口没有原始 HTTP 请求头"
+                );
+                let input = header_name(&rule.value)?;
+                ensure!(!connection_field(input.as_str()), "不可引用连接控制头");
+            }
+            Source::SourceIp | Source::SourcePort => {
+                ensure!(
+                    rule.value.is_empty() && name != HOST,
+                    "来源 IP 或端口规则无需填写值"
+                );
+            }
+        }
+        ensure!(names.insert(name), "HTTP 头名称重复");
+    }
+    Ok(())
+}
+
+/// 按原始请求一次求值，防止规则互相引用改写后的值。
+pub fn resolve(
+    rules: &[Rule],
+    original: &HeaderMap,
+    source: Option<SocketAddr>,
+) -> Result<HeaderMap> {
+    let mut resolved = HeaderMap::new();
+    for rule in rules {
+        let name = header_name(&rule.name)?;
+        match rule.source {
+            Source::Fixed => append(&mut resolved, name, HeaderValue::from_str(&rule.value)?)?,
+            Source::RequestHeader => {
+                let input = header_name(&rule.value)?;
+                let values = original.get_all(input);
+                if name == HOST {
+                    ensure!(values.iter().count() <= 1, "Host 只能引用单个请求头值");
+                }
+                for value in values {
+                    append(&mut resolved, name.clone(), value.clone())?;
+                }
+            }
+            Source::SourceIp | Source::SourcePort => {
+                let endpoint = source.context("缺少实际业务接入地址")?;
+                let value = if rule.source == Source::SourceIp {
+                    endpoint.ip().to_string()
+                } else {
+                    endpoint.port().to_string()
+                };
+                append(&mut resolved, name, HeaderValue::from_str(&value)?)?;
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+fn append(headers: &mut HeaderMap, name: HeaderName, mut value: HeaderValue) -> Result<()> {
+    if name == HOST {
+        validate_host(&value)?;
+    }
+    if matches!(name.as_str(), "authorization" | "cookie" | "set-cookie") {
+        value.set_sensitive(true);
+    }
+    headers.append(name, value);
+    Ok(())
+}
+
+/// 规则提供一个或多个值时替换对应字段。原请求缺少引用字段时保留现有值。
+pub fn apply(headers: &mut HeaderMap, resolved: HeaderMap) {
+    headers.extend(resolved);
+}

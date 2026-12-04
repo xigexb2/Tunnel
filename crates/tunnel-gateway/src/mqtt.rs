@@ -10,6 +10,7 @@ use tokio::{
 };
 pub use tunnel_mqtt::{BrokerConfig as MqttBrokerConfig, PeerTopics as MqttPeerTopics};
 use tunnel_pki as pki;
+use tunnel_protocol::control_auth::EXTENSIONS_TLS_ALPN;
 use tunnel_session::State;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -112,7 +113,7 @@ async fn serve_peer(
             result = tunnel_mqtt::accept_authorized(
                 &peer.broker,
                 &peer.topics,
-                configuration.authenticated,
+                configuration.mqtt,
                 |certificate| connections::mqtt::authorize(
                     &state,
                     pki::fingerprint(certificate.as_ref()),
@@ -125,12 +126,14 @@ async fn serve_peer(
             Ok((bridge, authorized)) => {
                 let started = Instant::now();
                 let (cancel, request) = oneshot::channel();
+                let target_headers = bridge.alpn_protocol.as_deref() == Some(EXTENSIONS_TLS_ALPN);
                 let session = connections::mqtt::serve(
                     state.clone(),
                     Box::new(bridge.stream),
                     authorized,
                     hooks.clone(),
                     request,
+                    target_headers,
                 );
                 tokio::pin!(session);
                 let outcome = tokio::select! {

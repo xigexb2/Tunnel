@@ -7,6 +7,31 @@ use uuid::Uuid;
 pub const LEASE_SECONDS: u8 = 12;
 pub const MAX_ROUTES: usize = 128;
 pub const XTCP_RETRY_HEADER: &str = "x-xigexb-xtcp-retry";
+pub const LISTENER_RESERVE_HEADER: &str = "x-xigexb-visitor-listener-reserve";
+
+/// 管理端可指定本机单播地址或通配地址，由客户端内核确认可绑定。
+pub fn valid_listener(listen: SocketAddr) -> bool {
+    listen.port() != 0
+        && !listen.ip().is_multicast()
+        && !matches!(listen.ip(), std::net::IpAddr::V4(ip) if ip.is_broadcast())
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenerReservation {
+    pub id: Uuid,
+    pub path: String,
+    pub listen: SocketAddr,
+    pub kind: crate::Kind,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListenerStatus {
+    Reserved,
+    Occupied,
+    Unavailable,
+}
 
 /// 按访问监听限制协商时间和故障恢复探测频率。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -56,6 +81,14 @@ impl Kind {
             _ => None,
         }
     }
+
+    /// 访问者模式与实际需要绑定的本地套接字协议分别建模。
+    pub const fn transport(self) -> crate::Kind {
+        match self {
+            Self::Tcp | Self::Stcp | Self::Xtcp => crate::Kind::Tcp,
+            Self::Udp | Self::Sudp => crate::Kind::Udp,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -65,6 +98,8 @@ pub struct Route {
     pub listen: SocketAddr,
     pub kind: Kind,
     pub gateway_endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward_source: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xtcp_retry: Option<XtcpRetryPolicy>,
 }
@@ -76,6 +111,7 @@ impl Route {
             && self.listen == other.listen
             && self.kind == other.kind
             && self.gateway_endpoint == other.gateway_endpoint
+            && self.forward_source == other.forward_source
     }
 }
 

@@ -34,5 +34,7 @@ pub(crate) struct ControlCapabilities {
     pub(crate) device_logs: bool,
     pub(crate) runtime_session: bool,
     pub(crate) xtcp_retry: bool,
+    pub(crate) visitor_listener: bool,
+    pub(crate) target_headers: bool,
     pub(crate) heartbeat_secs: Option<u16>,
 }

@@ -1,5 +1,6 @@
 import type { MappingInput } from '../../api'
 import type { TargetAdapter, TargetProtocol } from '../../generated/openapi'
+import { validateHeaderRules } from './http-header-rules'
 
 export type { TargetAdapter, TargetProtocol }
 export const targetProtocols: readonly TargetProtocol[] = ['tcp', 'udp', 'http', 'https', 'ws', 'wss']
@@ -77,18 +78,21 @@ export function targetSettings(ingress: MappingInput['kind'], target: TargetProt
     output.target_idle_ms = idleMs
   }
   if (webProtocol(target) || websocketProtocol(target)) {
+    const rules = validateHeaderRules(adapter.request_headers)
+    const requestHeaders = rules.length ? { request_headers: rules } : {}
     const path = adapter.path.trim() || '/'
     if (!path.startsWith('/') || path.startsWith('//') || /[^\x21-\x7e]|[\\#]/.test(path) || path.length > 1024) {
       throw new Error('请求路径须以 / 开头，且不能包含空白、反斜线或片段')
     }
     if (websocketProtocol(target)) {
-      output.target_adapter = { path, method: 'GET', encoding: 'raw' }
+      output.target_adapter = { path, method: 'GET', encoding: 'raw', ...requestHeaders }
     } else {
       const key = adapter.key?.trim()
       if (adapter.encoding !== 'raw' && (!key || !/^[A-Za-z0-9_.-]{1,64}$/.test(key))) {
         throw new Error('参数名须为 1 至 64 个英文字母、数字、下划线、短横线或点')
       }
-      output.target_adapter = { path, method: adapter.method, encoding: adapter.encoding, ...(adapter.encoding === 'raw' ? {} : { key }) }
+      output.target_adapter = { path, method: adapter.method, encoding: adapter.encoding, ...requestHeaders,
+        ...(adapter.encoding === 'raw' ? {} : { key }) }
     }
   }
   return output

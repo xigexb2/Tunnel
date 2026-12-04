@@ -68,7 +68,7 @@ impl Database {
             self.insert_proxy_version(tx, owner, &row.path, version)
                 .await?;
         }
-        self.save_native_target(tx, owner, row).await?;
+        self.save_mapping_target(tx, owner, row).await?;
         self.store_relay_protocol(tx, owner, row).await?;
         Ok(())
     }
@@ -151,7 +151,7 @@ impl Database {
                 .await?;
             });
         }
-        self.save_native_target(tx, owner, row).await?;
+        self.save_mapping_target(tx, owner, row).await?;
         self.store_relay_protocol(tx, owner, row).await?;
         Ok(())
     }
@@ -220,7 +220,7 @@ impl Database {
             .bind(&row.label)
             .bind(&row.kind)
             .bind(&row.provider)
-            .bind(&row.target)
+            .bind(target::legacy_authority(&row.target))
             .bind(i64::from(row.enabled))
             .bind(owner)
             .bind(&row.path)
@@ -231,6 +231,7 @@ impl Database {
             .rows_affected()
         });
         ensure!(result == 1, "映射已变化或提供端客户端不属于当前工作区");
+        self.save_mapping_target(tx, owner, row).await?;
         self.store_relay_protocol(tx, owner, row).await?;
         Ok(())
     }

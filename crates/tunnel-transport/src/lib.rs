@@ -23,6 +23,8 @@ mod compatibility;
 pub mod device_key;
 mod dialer;
 pub mod http_stream;
+mod listener;
+pub use listener::{ListenerProbe, bind_tcp, bind_tcp_listener, bind_udp, bind_udp_listener};
 
 /// 只有业务访问入口允许按配置选择 HTTPS 双流
 pub async fn connect_visitor(
@@ -39,7 +41,8 @@ pub async fn connect_visitor(
         http_stream::connect_h1(endpoint, path, tls).await
     } else if endpoint.starts_with("https://") || endpoint.starts_with("http+h2://") {
         let kind = match request {
-            tunnel_protocol::Request::VisitManaged { kind, .. } => match kind {
+            tunnel_protocol::Request::VisitManaged { kind, .. }
+            | tunnel_protocol::Request::VisitManagedSource { kind, .. } => match kind {
                 tunnel_protocol::managed_visitors::Kind::Tcp => "tcp",
                 tunnel_protocol::managed_visitors::Kind::Udp => "udp",
                 tunnel_protocol::managed_visitors::Kind::Stcp => "stcp",
@@ -97,6 +100,7 @@ use tunnel_protocol::{
 
 mod relay_transport;
 mod socket;
+pub mod udp_packet;
 mod ws_byte_stream;
 pub use relay_transport::{
     BridgeClient, BridgeHandle, BridgeServer, BridgeStreamKind, KcpIo, MultiplexServer, QuicStream,

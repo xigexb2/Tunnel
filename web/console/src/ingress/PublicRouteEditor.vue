@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, useId, watch } from 'vue'
 import { Checkbox, Modal, Switch } from 'ant-design-vue'
 import type { Client, RelayProtocol } from '../api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import MappingRelayField from '../operations/MappingRelayField.vue'
 import MappingCompressionField from '../operations/MappingCompressionField.vue'
 import TargetSocketField from '../target-presets/TargetSocketField.vue'
 import { validPort } from '../operations/mapping-editor/mapping-target'
+import HttpHeaderRules from '../operations/mapping-editor/HttpHeaderRules.vue'
+import { restoreHeaderRules, validateHeaderRules } from '../operations/mapping-editor/http-header-rules'
 import PublicRouteListenerFields from './route/PublicRouteListenerFields.vue'
+import PublicRouteAuthentication from './route/PublicRouteAuthentication.vue'
 import { publicRouteKinds, type PublicBackend, type PublicDomain, type PublicEndpoints, type PublicHealthCheck,
   type PublicRoute, type PublicRouteConfig } from './public-api'
 
@@ -35,12 +39,13 @@ const draft = reactive({
   tcpmuxPort: original?.kind === 'tcpmux' ? original.listen_port ?? undefined : undefined,
   webTls: original?.web_tls ?? false, webHttp3: original?.web_http3 ?? false,
   path: original?.path ?? '/', username: original?.username ?? '', routeUser: original?.route_user ?? '',
-  rewriteHost: original?.rewrite_host ?? '', password: '',
+  password: '',
   forceHttps: original?.force_https ?? false, passthrough: original?.connect_passthrough ?? false,
   forwardSourceAddress: original ? original.proxy_protocol === 'v2' : true,
   relayProtocol: original?.relay_protocol ?? undefined as RelayProtocol | undefined,
   relayCompression: original?.relay_compression ?? undefined as boolean | undefined,
-  requestHeaders: lines(original?.request_headers), responseHeaders: lines(original?.response_headers),
+  requestHeaders: restoreHeaderRules(original?.request_header_rules, original?.request_headers, original?.rewrite_host),
+  responseHeaders: restoreHeaderRules(original?.response_header_rules, original?.response_headers),
   healthKind: original?.health_check?.kind ?? 'off' as 'off' | PublicHealthCheck['kind'],
   healthInterval: original?.health_check?.interval_seconds ?? 10 as number | null,
   healthTimeout: original?.health_check?.timeout_seconds ?? 3 as number | null,
@@ -49,9 +54,21 @@ const draft = reactive({
   healthHeaders: lines(original?.health_check?.headers),
 })
 const validation = ref('')
+const errorSummary = ref<HTMLElement>()
+const formId = 'public-route-form-' + useId()
 const initialDraft = JSON.stringify(draft)
+const dirty = computed(() => JSON.stringify(draft) !== initialDraft)
+const formError = computed(() => validation.value || props.error)
+watch(formError, message => {
+  if (message) errorSummary.value?.focus()
+}, { flush: 'post' })
 const legacyWebEntry = original?.kind === 'http' && original.listen_port == null
 const isTcpmux = computed(() => draft.kind === 'tcpmux')
+const kindHelp = computed(() => ({
+  http: '网关处理 HTTP、WebSocket 和 HTTPS/WSS 握手，可按路径匹配并设置请求头。',
+  https: '网关按 TLS 握手中的域名选择目标。目标服务提供证书并处理 TLS。',
+  tcpmux: '同一 TCP 端口可承载多条路由，网关按 HTTP CONNECT 的目标名称分流。',
+})[draft.kind])
 const listenerPort = computed({
   get: () => isTcpmux.value ? draft.tcpmuxPort : draft.listenPort,
   set: port => {
@@ -92,7 +109,7 @@ watch(() => draft.kind, kind => {
 
 function configureDomain() {
   if (props.busy) return
-  if (JSON.stringify(draft) === initialDraft) {
+  if (!dirty.value) {
     emit('domains')
     return
   }
@@ -126,7 +143,7 @@ function lines(headers?: Record<string, string>) {
   return Object.entries(headers ?? {}).map(([name, value]) => `${name}: ${value}`).join('\n')
 }
 
-function parseHeaders(raw: string, label = '改写头') {
+function parseHeaders(raw: string, label: string) {
   const result: Record<string, string> = Object.create(null)
   for (const line of raw.split('\n')) {
     if (!line.trim()) continue
@@ -178,6 +195,10 @@ function save() {
     validation.value = 'Basic 认证需要同时填写用户名和密码'
     return
   }
+  if (routeUser && username && routeUser !== username) {
+    validation.value = '匹配的 Basic 用户名须与认证用户名一致'
+    return
+  }
   try {
     const http = draft.kind === 'http'
     if ((isTcpmux.value || (http && !(legacyWebEntry && draft.listenPort == null))) && !validPort(listenerPort.value)) {
@@ -190,12 +211,12 @@ function save() {
     emit('save', {
       label, target, host: draft.host, provider: draft.provider,
       enabled: draft.enabled, kind: draft.kind, path: http ? draft.path.trim() || '/' : '/',
-      username, route_user: routeUser, rewrite_host: http ? draft.rewriteHost.trim() || undefined : undefined,
+      username, route_user: routeUser,
       ...listener,
       force_https: http && draft.listenPort == null && draft.forceHttps,
       connect_passthrough: draft.kind === 'tcpmux' && draft.passthrough,
-      request_headers: http ? parseHeaders(draft.requestHeaders) : {},
-      response_headers: http ? parseHeaders(draft.responseHeaders) : {},
+      request_header_rules: http ? validateHeaderRules(draft.requestHeaders) : [],
+      response_header_rules: http ? validateHeaderRules(draft.responseHeaders) : [],
       proxy_protocol: draft.forwardSourceAddress ? 'v2' : null,
       relay_protocol: draft.relayProtocol,
       relay_compression: draft.relayCompression,
@@ -209,19 +230,19 @@ function save() {
 </script>
 
 <template>
-  <a-modal :open="true" :title="route ? '编辑业务路由' : '新建业务路由'" :width="700"
-    :confirm-loading="busy" :mask-closable="false" :closable="!busy" :keyboard="!busy"
-    ok-text="保存" cancel-text="取消" @ok="save" @cancel="!busy && emit('close')">
-    <a-alert v-if="validation || error" :message="validation || error" type="error" show-icon />
+  <BusinessDrawer :title="route ? '编辑业务路由' : '新建业务路由'" :busy="busy" :dirty="dirty" @close="emit('close')">
+    <div v-if="formError" ref="errorSummary" class="route-error" tabindex="-1">
+      <a-alert :message="formError" type="error" show-icon />
+    </div>
     <a-alert v-if="missingFixedListener"
-      message="服务端尚未配置此类业务监听。可以先保存路由。"
-      type="info" show-icon />
-    <a-form layout="vertical" class="public-route-form" @submit.prevent="save">
+      message="请在服务端配置此类业务监听端口后保存路由。"
+      type="warning" show-icon />
+    <a-form :id="formId" :model="draft" layout="vertical" class="public-route-form" :disabled="busy" @finish="save">
       <div class="form-pair">
         <a-form-item label="路由名称" html-for="public-label" required>
           <a-input id="public-label" v-model:value="draft.label" :maxlength="120" />
         </a-form-item>
-        <a-form-item label="业务类型" html-for="public-kind">
+        <a-form-item label="业务类型" html-for="public-kind" :extra="kindHelp">
           <a-select id="public-kind" v-model:value="draft.kind" :options="publicRouteKinds" />
         </a-form-item>
       </div>
@@ -266,19 +287,8 @@ function save() {
       <MappingRelayField id="public-relay-protocol" v-model="draft.relayProtocol" :providers="relayProviders" :disabled="busy" />
       <MappingCompressionField id="public-relay-compression" v-model="draft.relayCompression" :providers="relayProviders" :disabled="busy" />
       <template v-if="draft.kind === 'http'">
-        <a-form-item label="转发 Host" html-for="public-rewrite-host">
-          <a-input id="public-rewrite-host" v-model:value="draft.rewriteHost" placeholder="留空保留原 Host" />
-        </a-form-item>
-        <div class="form-pair">
-          <a-form-item label="改写请求头" html-for="public-request-headers">
-            <a-textarea id="public-request-headers" v-model:value="draft.requestHeaders" :rows="2"
-              placeholder="每行一个，填写名称: 值" />
-          </a-form-item>
-          <a-form-item label="改写响应头" html-for="public-response-headers">
-            <a-textarea id="public-response-headers" v-model:value="draft.responseHeaders" :rows="2"
-              placeholder="每行一个，填写名称: 值" />
-          </a-form-item>
-        </div>
+        <HttpHeaderRules v-model="draft.requestHeaders" title="转发请求头" original-request :disabled="busy" />
+        <HttpHeaderRules v-model="draft.responseHeaders" title="转发响应头" original-request :disabled="busy" />
         <a-form-item v-if="legacyWebEntry && draft.listenPort == null">
           <Checkbox v-model:checked="draft.forceHttps" :disabled="!endpoints.https_terminate && !draft.forceHttps">
             将 HTTP 重定向到 HTTPS 终止入口
@@ -293,20 +303,9 @@ function save() {
         <Switch id="public-forward-source-address" v-model:checked="draft.forwardSourceAddress" :disabled="busy" />
       </a-form-item>
       <a-alert v-if="proxyChangeDisconnects" type="warning" show-icon message="保存后会断开此路由的现有连接。" />
-      <template v-if="draft.kind !== 'https'">
-        <a-form-item label="按用户名分流" html-for="public-route-user">
-          <a-input id="public-route-user" v-model:value="draft.routeUser" placeholder="留空匹配所有用户" />
-        </a-form-item>
-        <div class="form-pair">
-          <a-form-item label="Basic 认证用户名" html-for="public-user">
-            <a-input id="public-user" v-model:value="draft.username" placeholder="留空关闭 Basic 认证" />
-          </a-form-item>
-          <a-form-item label="Basic 认证密码" html-for="public-password">
-            <a-input-password id="public-password" v-model:value="draft.password" autocomplete="new-password"
-              :placeholder="route?.requires_password ? '留空保留原密码' : '12–256 字节'" />
-          </a-form-item>
-        </div>
-      </template>
+      <PublicRouteAuthentication v-if="draft.kind !== 'https'" v-model:route-user="draft.routeUser"
+        v-model:username="draft.username" v-model:password="draft.password" :tcpmux="isTcpmux"
+        :requires-password="route?.requires_password" />
       <a-form-item label="健康检查" html-for="public-health-kind">
         <a-select id="public-health-kind" v-model:value="draft.healthKind" :options="healthOptions" />
       </a-form-item>
@@ -337,11 +336,15 @@ function save() {
       </template>
       <Checkbox v-model:checked="draft.enabled">启用路由</Checkbox>
     </a-form>
-  </a-modal>
+    <template #footer="{ requestClose }">
+      <a-button :disabled="busy" @click="requestClose">取消</a-button>
+      <a-button type="primary" html-type="submit" :form="formId" :loading="busy">保存</a-button>
+    </template>
+  </BusinessDrawer>
 </template>
 
 <style scoped>
-.public-route-form { margin-top: 12px; }
+.route-error + :is(.ant-alert, .ant-form) { margin-block-start: 16px; }
 .domain-certificate { display: flex; align-items: center; flex-wrap: wrap; column-gap: 12px; }
 .domain-certificate :deep(.ant-btn) { padding-inline: 0; }
 .form-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }

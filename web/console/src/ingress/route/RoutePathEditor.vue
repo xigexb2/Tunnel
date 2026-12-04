@@ -25,6 +25,9 @@ const dirty = computed(() => JSON.stringify(draft) !== initialDraft)
 const providers = computed(() => props.clients.map(device => ({
   label: device.label + (device.online ? '' : '（离线）'), value: device.id,
 })))
+const mqttProfiles = computed(() => new Map(props.clients.flatMap(client =>
+  client.access?.type === 'mqtt' ? [[client.id, client.access.profile_id]] : [],
+)))
 const protocols = [{ label: 'TCP', value: 'tcp' }, { label: 'UDP', value: 'udp' }]
 const busy = ref(false)
 const error = ref('')
@@ -65,7 +68,7 @@ async function save() {
 </script>
 
 <template>
-  <BusinessDrawer modal :title="path ? '编辑 URL 路径' : '添加 URL 路径'" :width="640" :busy="busy" :dirty="dirty"
+  <BusinessDrawer :title="path ? '编辑 URL 路径' : '添加 URL 路径'" :width="640" :busy="busy" :dirty="dirty"
     @close="!busy && emit('close')">
     <a-form :id="formId" layout="vertical" class="route-path-form" @submit="save">
       <a-alert v-if="error" type="error" show-icon :message="error" />
@@ -88,7 +91,8 @@ async function save() {
         <fieldset v-for="(row, index) in draft.targets" :key="row.key" class="route-target" :disabled="busy">
           <legend>目标 {{ index + 1 }}</legend>
           <div class="field-pair">
-            <a-form-item label="目标客户端" :html-for="'route-provider-' + row.key" required>
+            <a-form-item label="目标客户端" :html-for="'route-provider-' + row.key"
+              :extra="mqttProfiles.has(row.provider) ? `工作中继继承 MQTT 桥接 · ${mqttProfiles.get(row.provider)}` : undefined" required>
               <a-select :id="'route-provider-' + row.key" v-model:value="row.provider" :options="providers"
                 show-search option-filter-prop="label" :disabled="busy" />
             </a-form-item>

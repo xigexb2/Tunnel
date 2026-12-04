@@ -151,6 +151,8 @@ pub struct RelayWork {
     pub target_authority: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_settings: Option<super::target::TargetSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SocketAddr>,
     pub mode: RelayWorkMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compression: Option<bool>,

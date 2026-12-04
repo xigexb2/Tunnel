@@ -1,7 +1,7 @@
 //! 保留本地监听，并在开始读写 TCP 业务字节前选择访问路径。
 
 use super::{expect_ready, p2p, udp};
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use std::{net::SocketAddr, sync::Arc};
 use tokio::{
     net::{TcpListener, UdpSocket},
@@ -23,6 +23,7 @@ pub(super) struct VisitRoute {
     pub(super) endpoint: String,
     pub(super) grant: Uuid,
     pub(super) kind: managed_visitors::Kind,
+    pub(super) forward_source: bool,
     pub(super) xtcp_retry: Option<managed_visitors::XtcpRetryPolicy>,
 }
 
@@ -33,19 +34,31 @@ impl VisitRoute {
             endpoint: route.gateway_endpoint,
             grant,
             kind: route.kind,
+            forward_source: route.forward_source.unwrap_or_default(),
             xtcp_retry: route.xtcp_retry,
         }
     }
 
     /// 租约续订只替换访问凭据，已建立的相同路由保持连接。
     pub(super) fn same_scope(&self, other: &Self) -> bool {
-        self.path == other.path && self.endpoint == other.endpoint && self.kind == other.kind
+        self.path == other.path
+            && self.endpoint == other.endpoint
+            && self.kind == other.kind
+            && self.forward_source == other.forward_source
     }
 
-    pub(super) fn request(&self) -> Request {
-        Request::VisitManaged {
-            grant: self.grant,
-            kind: self.kind,
+    pub(super) fn request(&self, peer: SocketAddr) -> Request {
+        if self.forward_source {
+            Request::VisitManagedSource {
+                grant: self.grant,
+                kind: self.kind,
+                peer,
+            }
+        } else {
+            Request::VisitManaged {
+                grant: self.grant,
+                kind: self.kind,
+            }
         }
     }
 }
@@ -57,11 +70,10 @@ pub(super) enum VisitorListener {
 }
 
 impl VisitorListener {
-    pub(super) async fn bind(listen: SocketAddr, kind: Kind) -> Result<Self> {
-        ensure!(listen.ip().is_loopback(), "访问端需要回环监听地址");
+    pub(super) fn bind(listen: SocketAddr, kind: Kind) -> std::io::Result<Self> {
         match kind {
-            Kind::Tcp => Ok(Self::Tcp(TcpListener::bind(listen).await?)),
-            Kind::Udp => Ok(Self::Udp(UdpSocket::bind(listen).await?)),
+            Kind::Tcp => wire::bind_tcp_listener(listen).map(Self::Tcp),
+            Kind::Udp => wire::bind_udp_listener(listen).map(Self::Udp),
         }
     }
 

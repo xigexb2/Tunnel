@@ -6,7 +6,6 @@ use anyhow::{Result, bail};
 use std::{
     collections::HashMap,
     io,
-    net::SocketAddr,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -14,7 +13,6 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    net::UdpSocket,
     sync::{Semaphore, mpsc, watch},
     task::{Id, JoinSet},
     time::timeout,
@@ -26,6 +24,9 @@ use tunnel_protocol::{
 };
 use tunnel_storage::UdpPolicy;
 use tunnel_transport as wire;
+
+use wire::udp_packet::Flow;
+pub(super) use wire::udp_packet::PacketSocket;
 
 const PER_PORT_PEERS: usize = 128;
 const PEER_QUEUE: usize = 4;
@@ -40,12 +41,12 @@ struct Peer {
 }
 
 pub(super) async fn run(
-    listener: UdpSocket,
+    listener: PacketSocket,
     mut route: watch::Receiver<Arc<Route>>,
     slots: Arc<Semaphore>,
 ) {
     let listener = Arc::new(listener);
-    let mut peers = HashMap::<SocketAddr, Peer>::new();
+    let mut peers = HashMap::<Flow, Peer>::new();
     let mut tasks = JoinSet::new();
     let mut buffer = vec![0; u16::MAX as usize];
     loop {
@@ -63,15 +64,16 @@ pub(super) async fn run(
                     tracing::error!(%error, "原生 UDP 会话任务异常退出");
                 }
             },
-            packet = listener.recv_from(&mut buffer) => {
-                let (len, peer) = match packet {
+            packet = listener.recv(&mut buffer) => {
+                let (len, flow) = match packet {
                     Ok(packet) => packet,
-                    Err(error) if matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionRefused) => continue,
+                    Err(error) if matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionRefused | io::ErrorKind::InvalidData) => continue,
                     Err(error) => {
                         tracing::error!(%error, "原生 UDP 监听退出");
                         break;
                     }
                 };
+                let peer = flow.peer;
                 if len > MAX_UDP || peer.port() == 0 || peer.ip().is_multicast() {
                     continue;
                 }
@@ -80,12 +82,13 @@ pub(super) async fn run(
                 if !current.allows_peer(peer.ip(), tunnel_storage::SecurityProtocol::Udp) {
                     continue;
                 }
-                if current.mapping.proxy_protocol.is_some() &&
-                    len > MAX_UDP - proxy_protocol::MAX_UDP_HEADER_LEN {
+                if current.mapping.proxy_protocol.is_some()
+                    && (flow.local.ip().is_unspecified() || len > MAX_UDP - proxy_protocol::MAX_UDP_HEADER_LEN)
+                {
                     continue;
                 }
                 // 已撤销的会话不能接收新规则允许的首包。
-                if let Some(entry) = peers.get(&peer).filter(|entry| {
+                if let Some(entry) = peers.get(&flow).filter(|entry| {
                     matches!(entry.revoked.has_changed(), Ok(false))
                 }) {
                     match entry.queue.try_reserve() {
@@ -97,7 +100,7 @@ pub(super) async fn run(
                         Err(mpsc::error::TrySendError::Closed(())) => {}
                     }
                 }
-                peers.remove(&peer);
+                peers.remove(&flow);
                 if tasks.len() >= PER_PORT_PEERS {
                     continue;
                 }
@@ -110,12 +113,12 @@ pub(super) async fn run(
                 let revoked = current.revoked.clone();
                 let task = tasks.spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = forward(&socket, peer, current, receiver).await {
+                    if let Err(error) = forward(&socket, flow, current, receiver).await {
                         tracing::debug!(%error, "原生 UDP 会话已结束");
                     }
-                    peer
+                    flow
                 });
-                peers.insert(peer, Peer { task: task.id(), queue, revoked });
+                peers.insert(flow, Peer { task: task.id(), queue, revoked });
             }
         }
     }
@@ -124,8 +127,8 @@ pub(super) async fn run(
 }
 
 async fn forward(
-    listener: &UdpSocket,
-    peer: SocketAddr,
+    listener: &PacketSocket,
+    flow: Flow,
     route: Arc<Route>,
     mut queue: mpsc::Receiver<Vec<u8>>,
 ) -> Result<()> {
@@ -134,28 +137,28 @@ async fn forward(
         biased;
         _ = revoked.changed() => Ok(()),
         result = async {
-            route.admit_user(peer.ip()).await?;
+            route.admit_user(flow.peer.ip()).await?;
             let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
             if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
                 bail!(reason);
             }
             let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
             match route.mapping.udp_policy {
-                Some(policy) => forward_queries(listener, peer, &route, policy, &mut queue, quota).await,
-                None => forward_session(listener, peer, &route, &mut queue, quota).await,
+                Some(policy) => forward_queries(listener, flow, &route, policy, &mut queue, quota).await,
+                None => forward_session(listener, flow, &route, &mut queue, quota).await,
             }
         } => result,
     }
 }
 
 async fn forward_session(
-    listener: &UdpSocket,
-    peer: SocketAddr,
+    listener: &PacketSocket,
+    flow: Flow,
     route: &Route,
     queue: &mut mpsc::Receiver<Vec<u8>>,
     quota: FlowQuota<'_>,
 ) -> Result<()> {
-    let (bound, member) = open_work(route, listener, peer, None).await?;
+    let (bound, member) = open_work(route, flow, None).await?;
     let provider = route.backends.provider(route, member);
     let defaults = route.state.provider_bandwidth(provider).await;
     let attribution = route.relay_traffic(member, bound.identity_generation).await;
@@ -203,7 +206,7 @@ async fn forward_session(
                 continue;
             }
             quota.take(bytes.len(), false).await?;
-            listener.send_to(bytes, peer).await?;
+            listener.send(bytes, flow).await?;
             metrics.record(bytes.len(), true, false);
             activity.mark();
         }
@@ -223,20 +226,16 @@ async fn forward_session(
 
 async fn open_work(
     route: &Route,
-    listener: &UdpSocket,
-    peer: SocketAddr,
+    flow: Flow,
     preferred: Option<usize>,
 ) -> Result<(tunnel_session::Bound, usize)> {
-    let addresses = if route.mapping.proxy_protocol.is_some() {
-        let local = listener.local_addr()?;
-        anyhow::ensure!(
-            !local.ip().is_unspecified(),
-            "UDP PROXY v2 需要确定的监听地址"
-        );
-        Some((peer, local))
-    } else {
-        None
-    };
+    let addresses = (route.mapping.proxy_protocol.is_some()
+        || route
+            .mapping
+            .target_adapter
+            .as_ref()
+            .is_some_and(|adapter| adapter.uses_source()))
+    .then_some((flow.peer, flow.local));
     route
         .backends
         .dial(route, Kind::Udp, addresses, preferred)
@@ -245,8 +244,8 @@ async fn open_work(
 }
 
 async fn forward_queries(
-    listener: &UdpSocket,
-    peer: SocketAddr,
+    listener: &PacketSocket,
+    flow: Flow,
     route: &Route,
     policy: UdpPolicy,
     queue: &mut mpsc::Receiver<Vec<u8>>,
@@ -269,7 +268,7 @@ async fn forward_queries(
         if !grouped && !bandwidths[0].ingress.try_acquire(len as u64) {
             continue;
         }
-        let (bound, member) = open_work(route, listener, peer, preferred).await?;
+        let (bound, member) = open_work(route, flow, preferred).await?;
         if grouped && !bandwidths[member].ingress.try_acquire(len as u64) {
             continue;
         }
@@ -310,7 +309,7 @@ async fn forward_queries(
                         continue;
                     }
                     quota.take(bytes.len(), false).await?;
-                    listener.send_to(bytes, peer).await?;
+                    listener.send(bytes, flow).await?;
                     credit = remaining;
                     metrics.record(bytes.len(), true, false);
                 }

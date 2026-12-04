@@ -1,6 +1,6 @@
 //! 控制会话代次及单次工作票据。
 
-use crate::{DeviceUse, SnapshotExchange};
+use crate::{DeviceUse, SnapshotExchange, VisitorPortExchange};
 use tokio::sync::{mpsc, oneshot};
 use tunnel_protocol::Response;
 use tunnel_storage::Client;
@@ -17,6 +17,7 @@ pub struct Control {
     pub heartbeat: Option<std::sync::Arc<crate::ControlHeartbeat>>,
     pub managed: bool,
     pub visits: Option<crate::VisitorLease>,
+    pub visitor_ports: Option<mpsc::Sender<VisitorPortExchange>>,
     pub commands: mpsc::Sender<Response>,
     pub work_latency: std::sync::Arc<crate::metrics::ProviderLatency>,
     pub certificate: String,
@@ -24,6 +25,7 @@ pub struct Control {
     pub udp_session: bool,
     pub proxy_protocol: bool,
     pub proxy_udp: bool,
+    pub target_headers: bool,
     pub p2p: bool,
     pub snapshots: Option<mpsc::Sender<SnapshotExchange>>,
     pub mapping_assignments: Option<std::collections::HashMap<String, i64>>,

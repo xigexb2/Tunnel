@@ -66,6 +66,7 @@ pub(super) struct WorkTarget {
     pub endpoint: Endpoint,
     pub settings: Option<TargetSettings>,
     pub trust: Arc<str>,
+    pub source: Option<SocketAddr>,
 }
 
 pub(super) async fn work(
@@ -100,8 +101,15 @@ pub(super) async fn work(
                 } => messages::InputKind::Udp,
                 _ => anyhow::bail!("跨协议映射要求无 PROXY 头的 TCP 或会话式 UDP"),
             };
-            let result =
-                adapter::forward(socket, &target.endpoint, settings, input, &target.trust).await;
+            let result = adapter::forward(
+                socket,
+                &target.endpoint,
+                settings,
+                input,
+                &target.trust,
+                target.source,
+            )
+            .await;
             if result.is_err() {
                 logs.record(Event::WorkTargetUnavailable);
             }

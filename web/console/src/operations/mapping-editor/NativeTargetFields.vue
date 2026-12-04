@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
+import HttpHeaderRules from './HttpHeaderRules.vue'
 import { targetProtocols, webProtocol, websocketProtocol, type TargetAdapter, type TargetProtocol } from './mapping-target'
 
-const props = defineProps<{ ingress: 'tcp' | 'udp' }>()
+const props = defineProps<{ ingress: 'tcp' | 'udp', sourceAddress?: boolean, disabled?: boolean }>()
 const target = defineModel<TargetProtocol>('target', { required: true })
 const idleMs = defineModel<number | undefined>('idleMs')
 const adapter = defineModel<TargetAdapter>('adapter', { required: true })
@@ -14,6 +15,10 @@ const encodings = [
 ]
 const http = computed(() => webProtocol(target.value))
 const websocket = computed(() => websocketProtocol(target.value))
+const headerRules = computed({
+  get: () => adapter.value.request_headers ?? [],
+  set: request_headers => { adapter.value = { ...adapter.value, request_headers } },
+})
 
 watch(() => adapter.value.method, method => {
   if (method === 'GET' || method === 'HEAD') adapter.value.encoding = 'query'
@@ -49,6 +54,8 @@ watch(() => adapter.value.method, method => {
         <a-input id="target-http-key" v-model:value="adapter.key" :maxlength="64" placeholder="例如 payload" />
       </a-form-item>
     </div>
+    <HttpHeaderRules v-model="headerRules" :title="websocket ? '握手请求头' : '目标请求头'"
+      :source-address="sourceAddress" :disabled="disabled" />
   </template>
 </template>
 

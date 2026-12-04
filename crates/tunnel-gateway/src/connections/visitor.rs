@@ -145,9 +145,11 @@ pub(super) async fn dispatch(
             ))
             .await
         }
-        Request::VisitManaged { grant, kind } => {
+        request @ (Request::VisitManaged { .. } | Request::VisitManagedSource { .. }) => {
+            let request = VisitRequest::from_wire(request).context("访问者请求格式无效")?;
+            let kind = request.kind;
             let options = VisitOptions {
-                request: VisitRequest { kind, grant },
+                request,
                 hooks,
                 expires,
                 certificate: &fingerprint,

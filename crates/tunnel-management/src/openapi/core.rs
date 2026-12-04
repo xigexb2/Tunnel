@@ -87,6 +87,14 @@ fn client_schemas(schemas: &mut Value) {
 }
 
 fn mapping_schemas(schemas: &mut Value) {
+    schemas["HttpHeaderRule"] = object(
+        &["name", "source"],
+        json!({
+            "name":{"type":"string","maxLength":64},
+            "source":{"enum":["fixed","request_header","source_ip","source_port"]},
+            "value":{"type":"string","maxLength":1024}
+        }),
+    );
     schemas["TargetProtocol"] =
         json!({"type":"string","enum":["tcp","udp","http","https","ws","wss"]});
     schemas["TargetEncoding"] =
@@ -96,7 +104,8 @@ fn mapping_schemas(schemas: &mut Value) {
         json!({
             "path":{"type":"string","maxLength":1024},
             "method":{"type":"string","enum":["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"]},
-            "encoding":reference("TargetEncoding"),"key":{"type":"string","maxLength":64}
+            "encoding":reference("TargetEncoding"),"key":{"type":"string","maxLength":64},
+            "request_headers":{"type":"array","items":reference("HttpHeaderRule"),"maxItems":24}
         }),
     );
     schemas["MappingInput"] = object(

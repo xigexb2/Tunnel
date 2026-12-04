@@ -256,16 +256,19 @@ where
         request_headers.remove(AUTHORIZATION);
     }
     request_headers.remove(EXPECT);
-    if let Err(error) = headers::prepare_request(
+    let response_headers = match headers::prepare_request(
         request_headers,
         &route.config,
         frontend_upgrade.is_some(),
-        peer.source.ip(),
+        peer.source,
         tls_host.is_some(),
     ) {
-        tracing::debug!(%error, "HTTP 请求头无法转发");
-        return unavailable();
-    }
+        Ok(headers) => headers,
+        Err(error) => {
+            tracing::debug!(%error, "HTTP 请求头无法转发");
+            return bad_request();
+        }
+    };
     let work = match routing.open_tcp(&route).await {
         Ok(work) => work,
         Err(error) => {
@@ -280,7 +283,15 @@ where
             return error_response(StatusCode::BAD_GATEWAY);
         }
     };
-    let proxied = forward(work, request, &route.config, frontend_upgrade, switched).await;
+    let proxied = forward(
+        work,
+        request,
+        &route.config,
+        response_headers,
+        frontend_upgrade,
+        switched,
+    )
+    .await;
     let mut response = proxied.unwrap_or_else(|error| {
         tracing::debug!(%error, "HTTP 业务转发未完成");
         error_response(StatusCode::BAD_GATEWAY)

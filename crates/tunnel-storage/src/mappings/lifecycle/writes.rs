@@ -1,8 +1,8 @@
 //! 同步映射写入与删除共用业务事务、单调版本和设备下发。
 
 use super::{ChangePhase, Database, Mapping, MappingChange};
-use crate::configuration_history::Phase;
 use crate::repository::NativeTransaction;
+use crate::{VisitorInput, configuration_history::Phase};
 use anyhow::Result;
 use tunnel_protocol::snapshot::Version;
 use uuid::Uuid;
@@ -62,14 +62,41 @@ impl Database {
         owner: &str,
         desired: &Mapping,
     ) -> Result<Option<String>> {
+        self.create_managed_mapping_with_visitor(owner, desired, None)
+            .await
+    }
+
+    pub async fn create_managed_mapping_with_visitor(
+        &self,
+        owner: &str,
+        desired: &Mapping,
+        visitor: Option<(&str, &VisitorInput)>,
+    ) -> Result<Option<String>> {
         crate::validate_mapping(desired)?;
+        if let Some((_, input)) = visitor {
+            anyhow::ensure!(desired.port.is_none(), "原生映射不能配置访问者入口");
+            input.validate(&desired.path)?;
+        }
         let mut tx = self.begin_native_write().await?;
-        let secret = self
-            .insert_unpublished_mapping(&mut tx, owner, desired)
-            .await?;
-        self.queue_mapping_change_in(&mut tx, owner, None, desired, "create")
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("映射配置正在应用"))?;
+        let secret = if desired.enabled {
+            let secret = self
+                .insert_unpublished_mapping(&mut tx, owner, desired)
+                .await?;
+            self.queue_mapping_change_in(&mut tx, owner, None, desired, "create")
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("映射配置正在应用"))?;
+            secret
+        } else {
+            let secret = self.insert_mapping(&mut tx, owner, desired).await?;
+            self.record_mapping_write(&mut tx, owner, desired, "create")
+                .await?;
+            secret
+        };
+        if let Some((device, input)) = visitor {
+            self.save_visitor_access_in(&mut tx, owner, &desired.path, device, input)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("访问者映射不存在"))?;
+        }
         tx.commit().await?;
         Ok(secret)
     }

@@ -98,7 +98,7 @@ async fn forward(
                         bail!(reason);
                     }
                     wire::tune_tcp(&tcp);
-                    let addresses = route.mapping.proxy_protocol.map(|_| (source, destination));
+                    let addresses = Some((source, destination));
                     let (bound, member) = route.backends.dial(&route, Kind::Tcp, addresses, None).await
                         .inspect_err(|_| route.traffic.record_failed_attempt())?;
                     Ok(Some((bound, member, quota)))

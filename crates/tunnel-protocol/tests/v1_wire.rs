@@ -252,6 +252,7 @@ fn decodes_and_encodes_v1_business_negotiation() -> Result<()> {
                 target: "127.0.0.1:8080".parse()?,
                 target_authority: None,
                 target_settings: None,
+                source: None,
                 mode: RelayWorkMode::Tcp,
                 compression: None,
             },

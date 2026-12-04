@@ -189,6 +189,11 @@ async fn capabilities(
     let udp = desired.enabled
         && ((desired.kind == "udp" && desired.port.is_some()) || desired.kind == "sudp");
     let proxy = desired.enabled && desired.proxy_protocol.is_some();
+    let custom_headers = desired.enabled
+        && desired
+            .target_adapter
+            .as_ref()
+            .is_some_and(|adapter| !adapter.request_headers.is_empty());
     let controls = state.controls.lock().await;
     let providers =
         std::iter::once(&desired.provider).chain(backends.iter().map(|row| &row.provider));
@@ -197,6 +202,7 @@ async fn capabilities(
         match controls.get(id) {
             Some(control)
                 if (udp && !control.udp_session)
+                    || (custom_headers && !control.target_headers)
                     || (proxy
                         && !(if udp {
                             control.proxy_udp

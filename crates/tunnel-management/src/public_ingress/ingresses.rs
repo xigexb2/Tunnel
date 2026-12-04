@@ -1,7 +1,11 @@
 //! 路由入口与 URL 路径按工作区写入，并复用公网监听和路由撤销机制。
 
 use super::{conflict, not_found};
-use crate::{Api, ApiError, auth, failure, write_guard};
+use crate::{
+    Api, ApiError, auth, failure,
+    resources::port_probe::{PROBE_GATE, bind_available},
+    write_guard,
+};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State as AppState},
@@ -12,7 +16,8 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
-use tunnel_gateway::PublicEndpoints;
+use tunnel_gateway::{ListenerProbe, PublicEndpoints};
+use tunnel_protocol::Kind;
 use tunnel_session::State;
 use tunnel_storage::{PublicKind, RouteIngress};
 use uuid::Uuid;
@@ -124,13 +129,17 @@ async fn ports(
     headers: HeaderMap,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    let _probe = PROBE_GATE.lock().await;
     let _guard = state.mapping_gate.read().await;
     let mut available = [Vec::new(), Vec::new()];
+    let sockets = ListenerProbe::default();
     for (kind, ports) in [PublicKind::Ws, PublicKind::Wss]
         .into_iter()
         .zip(&mut available)
     {
         if let Some(address) = endpoints.socket_endpoint(kind)
+            && (endpoints.listens(kind)
+                || bind_available(&sockets, Kind::Tcp, address).map_err(failure)?)
             && state
                 .db
                 .public_socket_port_available_to(&account.username, address.port())
@@ -164,6 +173,10 @@ async fn create(
     let account = auth(&state, &headers, Permission::Configure).await?;
     let _guard = state.mapping_gate.write().await;
     let row = normalize_ingress(&state, &account.username, &endpoints, input).await?;
+    let _reservation = endpoints
+        .reserve(row.kind, true)
+        .await
+        .map_err(super::configuration::listen_error)?;
     state
         .db
         .create_route_ingress(&account.username, &row)

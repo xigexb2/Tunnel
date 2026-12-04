@@ -226,7 +226,7 @@ onBeforeUnmount(() => request.abort())
           <a-input v-if="editing" id="visitor-device" :value="names.get(draft.device) ?? draft.device" readonly />
           <a-select v-else id="visitor-device" v-model:value="draft.device" :options="visitors" show-search option-filter-prop="label" placeholder="选择访问设备" />
         </a-form-item>
-        <a-form-item label="访问端监听地址" name="listen" html-for="visitor-listen" extra="填写访问设备上的回环地址和端口。">
+        <a-form-item label="访问端监听地址" name="listen" html-for="visitor-listen" extra="填写来源客户端的 IP 地址和端口，127.0.0.1 仅供本机访问。">
           <a-input id="visitor-listen" v-model:value="listenInput" placeholder="127.0.0.1:18080" />
         </a-form-item>
         <a-form-item label="网关业务入口" name="gateway_endpoint" html-for="visitor-gateway">

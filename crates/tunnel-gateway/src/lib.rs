@@ -47,8 +47,8 @@ pub use public_ingress::{
 use server_hooks::WorkTransport;
 pub use server_hooks::{CloseMapping, HookChain, HookRoute, ServerHooks};
 pub use stream_relay::StreamRelayListeners;
-pub use tunnel_transport::TransportTokenStatus;
-use work::{WorkOrigin, bind, request_work, request_work_with_proxy};
+pub use tunnel_transport::{ListenerProbe, TransportTokenStatus};
+use work::{WorkOrigin, bind, request_work_with_proxy};
 
 #[derive(Clone, Debug)]
 pub enum Role {
@@ -76,6 +76,7 @@ pub struct Tls {
     relay: Arc<ServerConfig>,
     visitor: Arc<ServerConfig>,
     shared_web: Arc<ServerConfig>,
+    mqtt: Arc<ServerConfig>,
     pub expires_at: i64,
 }
 
@@ -84,6 +85,7 @@ impl Tls {
         let authenticated = pki::server_tls(root, identity)?;
         let mut control = authenticated.clone();
         control.alpn_protocols = vec![
+            control_auth::EXTENSIONS_TLS_ALPN.to_vec(),
             control_auth::LIVENESS_TLS_ALPN.to_vec(),
             control_auth::XTCP_RETRY_TLS_ALPN.to_vec(),
             control_auth::MAPPING_ASSIGNMENT_TLS_ALPN.to_vec(),
@@ -109,6 +111,7 @@ impl Tls {
         let mut shared_web = authenticated.clone();
         shared_web.alpn_protocols = vec![
             wire::http_stream::ALPN.to_vec(),
+            control_auth::EXTENSIONS_TLS_ALPN.to_vec(),
             control_auth::LIVENESS_TLS_ALPN.to_vec(),
             control_auth::XTCP_RETRY_TLS_ALPN.to_vec(),
             control_auth::MAPPING_ASSIGNMENT_TLS_ALPN.to_vec(),
@@ -121,12 +124,15 @@ impl Tls {
             tunnel_protocol::relay_auth::TLS_ALPN.to_vec(),
             b"http/1.1".to_vec(),
         ];
+        let mut mqtt = authenticated.clone();
+        mqtt.alpn_protocols = vec![control_auth::EXTENSIONS_TLS_ALPN.to_vec()];
         Ok(Self {
             authenticated: Arc::new(authenticated),
             control: Arc::new(control),
             relay: Arc::new(relay),
             visitor: Arc::new(visitor),
             shared_web: Arc::new(shared_web),
+            mqtt: Arc::new(mqtt),
             expires_at: identity.expires_at,
         })
     }

@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 use tokio::{
-    net::{TcpListener, UdpSocket},
+    net::TcpListener,
     sync::{Mutex, Semaphore, oneshot, watch},
     task::JoinHandle,
 };
@@ -108,7 +108,7 @@ struct Reserved {
 
 enum Listener {
     Tcp(TcpListener),
-    Udp(UdpSocket),
+    Udp(udp::PacketSocket),
 }
 
 #[derive(Debug)]

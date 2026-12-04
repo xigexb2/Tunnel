@@ -156,6 +156,8 @@ fn public_schemas(schemas: &mut Value) {
             )},
             "path":{"type":"string","default":"/"},"username":nullable("string"),"route_user":nullable("string"),
             "rewrite_host":nullable("string"),"request_headers":headers,"response_headers":headers,
+            "request_header_rules":{"type":"array","items":reference("HttpHeaderRule"),"maxItems":24},
+            "response_header_rules":{"type":"array","items":reference("HttpHeaderRule"),"maxItems":24},
             "force_https":{"type":"boolean","default":false},"connect_passthrough":{"type":"boolean","default":false},
             "proxy_protocol":{"enum":["v2",null]},"relay_protocol":{"enum":["tcp","kcp","quic","websocket","wss","mqtt",null]},
             "relay_compression":nullable("boolean"),"health_check":{"anyOf":[reference("RouteHealthCheck"),{"type":"null"}]},

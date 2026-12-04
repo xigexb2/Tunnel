@@ -68,9 +68,11 @@ Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, 
 
 ## Allow access from a specific device
 
-1. Under **Mappings** (穿透映射), create a **Visitor Mapping** (访问者穿透) and select STCP. Set the path to `/internal-web`, choose the client that can reach the service, and set the target to `127.0.0.1:3000`.
-2. Open **Details → Access Grants** (详情 → 访问授权) and choose **Add Access Grant** (添加访问授权). Select a client other than the one providing the service, enter `wss://api.tunnel.example.com:9653` as the gateway ingress, set the local listener to `127.0.0.1:13000`, and enable access. Add a grant for each client that needs access.
-3. Open `http://127.0.0.1:13000/` on the visitor. For a private UDP service, use SUDP and connect the visitor application to its local UDP listener.
+1. Under **Mappings** (穿透映射), create a **Visitor Mapping** (访问者穿透). Set the path to `/internal-web`, choose a TCP ingress, and select private relay (STCP).
+2. Set the listener on source client A to `127.0.0.1:13000`. Choose target client B and set the destination to `127.0.0.1:3000` over TCP. Saving reserves the listener on A.
+3. Open `http://127.0.0.1:13000/` on A. To allow access from its LAN, use A's LAN address as the listener IP. To add more source clients, open **Details → Access Grants** (详情 → 访问授权).
+
+For private UDP, choose a UDP ingress and private relay (SUDP). TCP and UDP relays can also convert connected traffic to HTTP, HTTPS, WS, or WSS. Use the optional target request headers to forward the source IP and port observed by A. XTCP direct connections use TCP ingress and a TCP target.
 
 ## Connect two devices over a virtual network
 

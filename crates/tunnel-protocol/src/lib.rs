@@ -14,6 +14,7 @@ pub mod device_key;
 pub mod device_logs;
 pub mod device_profile;
 pub mod frame;
+pub mod http_headers;
 pub mod managed_visitors;
 pub mod p2p;
 pub mod proxy_protocol;
@@ -145,9 +146,18 @@ pub enum Request {
         revision: String,
         applied: bool,
     },
+    VisitorListenerReserved {
+        id: Uuid,
+        status: managed_visitors::ListenerStatus,
+    },
     VisitManaged {
         grant: Uuid,
         kind: managed_visitors::Kind,
+    },
+    VisitManagedSource {
+        grant: Uuid,
+        kind: managed_visitors::Kind,
+        peer: SocketAddr,
     },
     P2pVisitManaged {
         grant: Uuid,
@@ -208,6 +218,9 @@ pub enum Response {
     },
     VisitorConfig {
         config: managed_visitors::Config,
+    },
+    ReserveVisitorListener {
+        reservation: managed_visitors::ListenerReservation,
     },
     ConfigSnapshot {
         message: snapshot::Command,

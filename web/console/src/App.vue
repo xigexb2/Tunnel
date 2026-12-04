@@ -22,7 +22,10 @@ import MappingCompressionField from './operations/MappingCompressionField.vue'
 import NativePortField from './ingress/NativePortField.vue'
 import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
 import MappingTargetAddress from './operations/mapping-editor/MappingTargetAddress.vue'
+import MappingTypePicker from './operations/mapping-editor/MappingTypePicker.vue'
 import NativeTargetFields from './operations/mapping-editor/NativeTargetFields.vue'
+import VisitorSourceFields from './operations/mapping-editor/VisitorSourceFields.vue'
+import type { MappingType } from './operations/mapping-fields'
 
 const MappingDisableDialog = defineAsyncComponent(() => import('./operations/MappingDisableDialog.vue'))
 const MappingVersionDialog = defineAsyncComponent(() => import('./operations/MappingVersionDialog.vue'))
@@ -58,18 +61,17 @@ const ActivityOverview = defineAsyncComponent(() => import('./overview/ActivityO
 const {
   state, panel, visiblePanels, rotationDevice, dialog, dialogDirty, canSubmitDialog, error, busy, loginForm, newAccount,
   loginCaptcha, captchaAnswer, captchaRequired, captchaLoading, captchaError, refreshLoginCaptcha,
-  newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider, mqttMappingAccess,
+  newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
   mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
+  source, ingressProtocol, accessMode,
   ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
-  portHint, publicPort, editingMapping, nestedMappingEditor, originalNativeMapping,
-  currentNativePort, isPrivate, kindOptions,
+  portHint, publicPort, editingMapping, originalNativeMapping,
+  currentNativePort,
   clientOptions, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
   openDevice, openMapping, retryMapping, toggle,
   mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
 } = useConsoleWorkspace()
-type MappingType = 'native' | 'route' | 'visitor'
 const mappingTab = ref<MappingType>('native')
-const mappingType = ref<MappingType>('native')
 const routeTab = ref('http')
 const chooseMappingType = ref(false)
 const routeCreateRevision = ref(0)
@@ -77,18 +79,14 @@ const webRouteCreateRevision = ref(0)
 const nativeMappings = computed(() => state.mappings.filter(row => row.port != null))
 const visitorMappings = computed(() => state.mappings.filter(row => row.port == null))
 const currentOwner = computed(() => state.projects.find(project => project.id === state.project)?.owner ?? state.account?.username ?? '')
-function openMappingType() {
-  mappingType.value = mappingTab.value === 'native' && !native.value ? 'visitor' : mappingTab.value
-  chooseMappingType.value = true
-}
-
-function startMapping() {
-  if (!state.can('mappings.create') || (mappingType.value === 'native' && !native.value)) return
+function startMapping(type: MappingType) {
+  if (!state.can('mappings.create') || (type === 'native' && !native.value)) return
+  if (type === 'visitor' && !state.can('mappings.configureVisitors')) return
   chooseMappingType.value = false
-  if (mappingType.value === 'native') {
+  if (type === 'native') {
     mappingTab.value = 'native'
     openMapping()
-  } else if (mappingType.value === 'route') {
+  } else if (type === 'route') {
     mappingTab.value = 'route'
     if (state.can('page.public') && state.can('public.manage') && routeTab.value !== 'websocket') {
       routeTab.value = 'http'
@@ -169,7 +167,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
         <div :key="state.project ?? 'personal'" class="content">
           <div v-if="panel === 'mappings' && state.can('mappings.create')
               || panel === 'accounts' && state.can('accounts.manage')" class="page-title console-page-actions">
-            <a-button type="primary" @click="panel === 'mappings' ? openMappingType() : dialog = 'account'">
+            <a-button type="primary" @click="panel === 'mappings' ? (chooseMappingType = true) : (dialog = 'account')">
               <template #icon><span aria-hidden="true" class="create-symbol">+</span></template>
               {{ panel === 'mappings' ? '新建映射' : '新建账号' }}
             </a-button>
@@ -274,23 +272,11 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       @close="disablingMappingPath = undefined" @changed="perform(() => refresh(true))" />
     <MappingVersionDialog v-if="versionMapping" :key="versionMapping.path" :mapping="versionMapping" :can-configure="state.can('mappings.rollback')"
       @close="mappingVersionsPath = undefined" @changed="perform(() => refresh(true))" />
-    <a-modal v-if="chooseMappingType && state.can('mappings.create')" :open="true" title="选择穿透类型"
-      :mask-closable="false" ok-text="继续" cancel-text="取消" :ok-button-props="{ disabled: mappingType === 'native' && !native }"
-      @ok="startMapping" @cancel="chooseMappingType = false">
-      <a-form layout="vertical" @submit.prevent="startMapping">
-        <a-form-item label="穿透类型" html-for="mapping-type">
-          <a-select id="mapping-type" v-model:value="mappingType" :options="[
-            { label: '原生穿透', value: 'native', disabled: !native }, { label: '路由穿透', value: 'route' },
-            { label: '访问者穿透', value: 'visitor' },
-          ]" />
-        </a-form-item>
-        <p v-if="mappingType === 'native'">选择已登记的 TCP 或 UDP 端口，以及目标客户端和内网地址。</p>
-        <p v-else-if="mappingType === 'route'">根据域名和 URL 路径，将请求转发到指定的内网服务。</p>
-        <p v-else>设置目标客户端和内网地址，再在映射详情中选择允许访问的客户端，并填写其本地监听地址。</p>
-      </a-form>
-    </a-modal>
+    <MappingTypePicker v-if="chooseMappingType && state.can('mappings.create')" :initial="mappingTab" :native-available="Boolean(native)"
+      :visitor-available="state.can('mappings.configureVisitors')"
+      @select="startMapping" @close="chooseMappingType = false" />
     <ClientKeyDialog v-if="createdClient && state.can('clients.key')" :client="createdClient" @close="createdClient = undefined" />
-    <BusinessDrawer v-if="dialog !== null && canSubmitDialog" :modal="dialog === 'mapping' && nestedMappingEditor" :dirty="dialogDirty"
+    <BusinessDrawer v-if="dialog !== null && canSubmitDialog" :dirty="dialogDirty"
       :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '添加客户端' : dialog === 'account' ? '新建账号' : '修改密码'"
       :busy="busy" @close="dialog = null">
       <a-alert v-if="error" :message="error" type="error" show-icon />
@@ -300,22 +286,37 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
         <a-form-item :label="ingress === 'visitor' ? '映射路径' : '映射标识'" name="path" html-for="mapping-path">
           <a-input id="mapping-path" v-model:value="mapping.path" placeholder="/ssh" :readonly="editingMapping" />
         </a-form-item>
-        <a-form-item :label="ingress === 'native' ? '入口协议' : '业务类型'" html-for="mapping-kind" :extra="isPrivate(mapping.kind) ? '私有访问仅对已授权的访问客户端开放。' : undefined">
-          <a-select id="mapping-kind" :aria-label="ingress === 'native' ? '入口协议' : '业务类型'" v-model:value="mapping.kind" :options="kindOptions" />
+        <a-form-item v-if="ingress === 'native'" label="入口协议" html-for="mapping-kind">
+          <a-select id="mapping-kind" aria-label="入口协议" v-model:value="mapping.kind"
+            :options="[{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }]" />
         </a-form-item>
+        <template v-else>
+          <a-form-item label="入口协议" html-for="visitor-ingress-protocol" required>
+            <a-select id="visitor-ingress-protocol" v-model:value="ingressProtocol" :disabled="editingMapping"
+              :options="[{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }]" />
+          </a-form-item>
+          <a-form-item label="访问方式" html-for="visitor-access-mode" required>
+            <a-select id="visitor-access-mode" v-model:value="accessMode" :disabled="editingMapping" :options="[
+              { value: 'relay', label: '网关中继' },
+              { value: 'private', label: ingressProtocol === 'tcp' ? '私有中继（STCP）' : '私有中继（SUDP）' },
+              { value: 'direct', label: '优先直连（XTCP）', disabled: ingressProtocol !== 'tcp' },
+            ]" />
+          </a-form-item>
+          <VisitorSourceFields v-if="!editingMapping" v-model="source" :devices="state.devices" :provider="mapping.provider" />
+        </template>
         <a-form-item label="目标客户端" html-for="mapping-provider" required>
           <a-select id="mapping-provider" aria-label="目标客户端" v-model:value="mapping.provider" :options="clientOptions" show-search option-filter-prop="label" />
         </a-form-item>
-        <a-form-item v-if="mqttMappingAccess" label="接入方式">
-          <span>MQTT 桥接 · {{ mqttMappingAccess.profile_id }}</span>
-        </a-form-item>
-        <MappingRelayField v-else v-model="mapping.relay_protocol" :providers="[mappingProvider]" :disabled="busy" />
+        <MappingRelayField v-model="mapping.relay_protocol" :providers="[mappingProvider]" :disabled="busy" />
         <MappingCompressionField v-model="mapping.relay_compression" :providers="[mappingProvider]" :disabled="busy" />
         <NativePortField v-if="ingress === 'native'" v-model="mapping.port" :provider="mapping.provider" :kind="mapping.kind"
           :current-port="currentNativePort" :hint="portHint" />
         <MappingTargetAddress v-model:host="mappingTargetAddress.host" v-model:port="mappingTargetAddress.port" />
-        <NativeTargetFields v-if="ingress === 'native' && (mapping.kind === 'tcp' || mapping.kind === 'udp')"
-          :ingress="mapping.kind" v-model:target="mappingTargetProtocol" v-model:idle-ms="mappingTargetIdleMs" v-model:adapter="mappingTargetAdapter" />
+        <a-form-item v-if="mapping.kind === 'xtcp'" label="目标协议" extra="XTCP 直连使用 TCP 目标。">
+          <a-input value="TCP" readonly />
+        </a-form-item>
+        <NativeTargetFields v-else :ingress="ingressProtocol" :source-address="true"
+          v-model:target="mappingTargetProtocol" v-model:idle-ms="mappingTargetIdleMs" v-model:adapter="mappingTargetAdapter" />
         <NativeProxyProtocolField v-if="ingress === 'native' && mapping.kind === mappingTargetProtocol"
           v-model="mapping.proxy_protocol" :kind="mapping.kind"
           :original="originalNativeMapping" :disabled="busy" />

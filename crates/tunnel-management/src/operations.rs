@@ -10,6 +10,7 @@ use tunnel_session::State;
 
 mod link_diagnostics;
 mod visitors;
+pub(crate) use visitors::visitor_port_error;
 
 pub(super) fn router() -> Router<Arc<State>> {
     visitors::router()

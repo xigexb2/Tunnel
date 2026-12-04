@@ -30,6 +30,18 @@ pub struct PreparedControl {
     pub(super) bridge: Option<wire::BridgeClient>,
 }
 
+pub(super) async fn rotate_identity(
+    config: &Config,
+    identity: &ActiveIdentity,
+    bridge: Option<&wire::BridgeHandle>,
+    operation_id: Option<uuid::Uuid>,
+) -> Result<ActiveIdentity> {
+    match bridge {
+        Some(bridge) => crate::mqtt::rotate(bridge, config, identity, operation_id).await,
+        None => config.rotate(identity, operation_id).await,
+    }
+}
+
 /// 复用运行时连接工厂执行配置校验，不访问网络。
 pub fn validate_relay(identity: &ActiveIdentity, relay: Option<&RelayOptions>) -> Result<()> {
     relay

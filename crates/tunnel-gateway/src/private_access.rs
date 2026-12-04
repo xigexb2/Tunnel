@@ -1,8 +1,8 @@
 //! 集中校验访问者业务转发与 XTCP 协调使用的映射授权。
 
 use anyhow::Result;
-use std::net::IpAddr;
-use tunnel_protocol::{Kind, PrivateKind, managed_visitors};
+use std::net::{IpAddr, SocketAddr};
+use tunnel_protocol::{Kind, PrivateKind, Request, managed_visitors};
 use tunnel_session::{State, VisitorLife};
 use tunnel_storage::{Client, Mapping, SecurityProtocol};
 use uuid::Uuid;
@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub(super) struct VisitRequest {
     pub(super) kind: managed_visitors::Kind,
     pub(super) grant: Uuid,
+    pub(super) peer: Option<SocketAddr>,
 }
 
 pub(super) struct VisitAuthorization {
@@ -20,6 +21,15 @@ pub(super) struct VisitAuthorization {
 }
 
 impl VisitRequest {
+    pub(super) fn from_wire(request: Request) -> Option<Self> {
+        let (kind, grant, peer) = match request {
+            Request::VisitManaged { kind, grant } => (kind, grant, None),
+            Request::VisitManagedSource { kind, grant, peer } => (kind, grant, Some(peer)),
+            _ => return None,
+        };
+        Some(Self { kind, grant, peer })
+    }
+
     pub(super) const fn transport(&self) -> Kind {
         use managed_visitors::Kind::{Stcp, Sudp, Tcp, Udp, Xtcp};
         match self.kind {

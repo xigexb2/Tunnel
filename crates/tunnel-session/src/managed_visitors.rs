@@ -1,7 +1,7 @@
-//! 访问授权来自已下发回环监听且仍存活的当前控制会话
+//! 访问授权来自已下发监听且仍存活的当前控制会话
 
 use crate::State;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     sync::watch,
     time::{Instant, sleep_until},
@@ -61,6 +61,16 @@ impl VisitorLease {
 }
 
 impl VisitorLife {
+    /// 接入方报告的业务地址仅供写入目标头，网关访问控制使用自身观测的连接地址。
+    pub fn business_addresses(&self, peer: Option<SocketAddr>) -> Option<(SocketAddr, SocketAddr)> {
+        peer.filter(|peer| {
+            self.route.forward_source == Some(true)
+                && tunnel_protocol::managed_visitors::valid_listener(*peer)
+                && !peer.ip().is_unspecified()
+        })
+        .map(|peer| (peer, self.route.listen))
+    }
+
     pub async fn cancelled(mut self) {
         loop {
             let deadline = {

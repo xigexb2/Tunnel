@@ -9,13 +9,15 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 use tunnel_authorization::Permission;
-use tunnel_gateway::{NativeIngress, PublicEndpoints};
+use tunnel_gateway::{ListenerProbe, NativeIngress, PublicEndpoints};
+use tunnel_protocol::Kind;
 use tunnel_session::State;
 use tunnel_storage::{PortGroupDeletion, PortGroupInput};
 
 mod port_page;
+pub(crate) mod port_probe;
 pub(super) mod security;
 
 pub(super) fn router() -> Router<Arc<State>> {
@@ -25,6 +27,10 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route(
             "/api/v1/port-resources/groups/{id}",
             put(update_port_group).delete(delete_port_group),
+        )
+        .route(
+            "/api/v1/port-resources/entries/{port}/test",
+            get(port_page::test_port),
         )
         .route(
             "/api/v1/port-resources/entries",
@@ -66,14 +72,13 @@ fn validate_port_resources(
     endpoints: &PublicEndpoints,
     ports: &[u16],
 ) -> Result<(), ApiError> {
-    let config = native
-        .config()
-        .ok_or(ApiError(StatusCode::CONFLICT, "服务端未开启原生端口入口"))?;
     let route_ports = socket_resource_ports(endpoints);
-    if !ports
-        .iter()
-        .all(|port| config.allows_port(*port) || route_ports.contains(&Some(*port)))
-    {
+    if !ports.iter().all(|port| {
+        native
+            .config()
+            .is_some_and(|config| config.allows_port(*port))
+            || route_ports.contains(&Some(*port))
+    }) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "端口须为 1–65535 且避开服务端专用入口端口",
@@ -89,6 +94,7 @@ async fn list_ports(
     headers: HeaderMap,
 ) -> Api {
     auth(&state, &headers, Permission::Accounts).await?;
+    let _probe = port_probe::PROBE_GATE.lock().await;
     let _guard = state.mapping_gate.read().await;
     let (groups, entries, providers) = tokio::try_join!(
         state.db.port_groups(),
@@ -96,6 +102,8 @@ async fn list_ports(
         state.db.port_providers(),
     )
     .map_err(failure)?;
+    let probe = port_probe::Probe::snapshot(&native, &endpoints).await;
+    let entries = probe.check_entries(entries).await.map_err(failure)?;
     Ok(Json(json!({
         "groups": groups, "entries": entries, "required": true, "providers": providers,
         "allowed_ranges": allowed_ranges(&native),
@@ -262,6 +270,7 @@ async fn available_ports(
     Query(query): Query<PortQuery>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    let _probe = port_probe::PROBE_GATE.lock().await;
     let _guard = state.mapping_gate.read().await;
     if !state
         .db
@@ -271,17 +280,31 @@ async fn available_ports(
     {
         return Err(not_found("提供端不存在"));
     }
-    let ports = match native.config() {
-        Some(config) => state
+    let mut ports = Vec::new();
+    let sockets = ListenerProbe::default();
+    if let Some(config) = native.config() {
+        let kind = match query.kind.as_str() {
+            "tcp" => Kind::Tcp,
+            "udp" => Kind::Udp,
+            _ => return Err(ApiError(StatusCode::BAD_REQUEST, "端口协议无效")),
+        };
+        let candidates = state
             .db
             .available_ports(&account.username, &query.provider, &query.kind)
             .await
-            .map_err(failure)?
-            .into_iter()
-            .filter(|row| config.allows_port(row.port))
-            .collect(),
-        None => Vec::new(),
-    };
+            .map_err(failure)?;
+        for (index, row) in candidates.into_iter().enumerate() {
+            if index != 0 && index % 128 == 0 {
+                tokio::task::yield_now().await;
+            }
+            if config.allows_port(row.port)
+                && port_probe::bind_available(&sockets, kind, SocketAddr::new(config.ip, row.port))
+                    .map_err(failure)?
+            {
+                ports.push(row);
+            }
+        }
+    }
     if query.include_policy {
         return Ok(Json(json!({ "ports": ports, "required": true })));
     }

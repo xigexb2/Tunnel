@@ -196,16 +196,15 @@ impl PublicListeners {
         config: PublicListenerConfig,
         certificates: Option<Arc<PublicCertificates>>,
     ) -> Result<Self> {
-        let (http, http_addr) = bind(config.http, "绑定 HTTP 域名入口").await?;
-        let (https, https_addr) = bind(config.https, "绑定 HTTPS 透传入口").await?;
+        let (http, http_addr) = bind(config.http, "绑定 HTTP 域名入口")?;
+        let (https, https_addr) = bind(config.https, "绑定 HTTPS 透传入口")?;
         if let Some(runtime) = certificates
             .as_ref()
             .filter(|_| config.termination.is_some() || config.http3.is_some())
         {
             runtime.initial().await?;
         }
-        let (termination, termination_addr) =
-            bind(config.termination, "绑定 HTTPS 终止入口").await?;
+        let (termination, termination_addr) = bind(config.termination, "绑定 HTTPS 终止入口")?;
         let http3 = config.http3.map(http3::Listener::bind).transpose()?;
         let endpoints = PublicEndpoints {
             http: http_addr,
@@ -327,15 +326,14 @@ impl PublicListeners {
     }
 }
 
-async fn bind(
+fn bind(
     address: Option<SocketAddr>,
     context: &'static str,
 ) -> Result<(Option<TcpListener>, Option<SocketAddr>)> {
     let Some(address) = address else {
         return Ok((None, None));
     };
-    let listener = TcpListener::bind(address)
-        .await
+    let listener = tunnel_transport::bind_tcp_listener(address)
         .with_context(|| format!("{context} {address}"))?;
     let actual = listener.local_addr()?;
     tracing::info!(address = %actual, "{context}成功");

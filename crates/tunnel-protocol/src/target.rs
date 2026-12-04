@@ -1,5 +1,6 @@
 //! 原生入口到业务目标的协议与数据格式。
 
+use crate::http_headers;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +37,8 @@ pub struct TargetAdapter {
     pub encoding: TargetEncoding,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_headers: Vec<http_headers::Rule>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -93,7 +96,20 @@ impl TargetSettings {
 }
 
 impl TargetAdapter {
+    pub fn uses_source(&self) -> bool {
+        self.request_headers.iter().any(|header| {
+            matches!(
+                header.source,
+                http_headers::Source::SourceIp | http_headers::Source::SourcePort
+            )
+        })
+    }
+
     fn validate(&self, protocol: TargetProtocol) -> Result<()> {
+        http_headers::validate(
+            &self.request_headers,
+            http_headers::Destination::TargetRequest,
+        )?;
         ensure!(
             self.path.starts_with('/')
                 && !self.path.starts_with("//")

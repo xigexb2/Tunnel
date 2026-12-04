@@ -16,6 +16,9 @@ pub(super) fn register(document: &mut Value) {
     );
     let updated = object(&["updated"], json!({"updated":{"type":"boolean"}}));
     let paths = &mut document["paths"];
+    paths["/visitor-mappings"] = json!({
+        "post":Access::Write.operation("createVisitorMapping","为来源客户端配置监听，并创建到目标客户端的映射",&[],Some(reference("VisitorMappingInput")),reference("Mapping"))
+    });
     let grant_path = parameter(
         "path",
         "path",
@@ -109,6 +112,14 @@ fn catalog_and_ssh(paths: &mut Value) {
 }
 
 fn schemas(schemas: &mut Value) {
+    schemas["VisitorMappingInput"] = object(
+        &["mapping", "device", "listen"],
+        json!({
+            "mapping":reference("MappingInput"),"device":uuid_schema(),
+            "listen":{"type":"string","description":"来源客户端的 IP 地址和监听端口"},
+            "gateway_endpoint":{"type":"string","description":"留空使用服务端公布的业务入口"}
+        }),
+    );
     schemas["VisitorTarget"] = object(
         &["path", "device"],
         json!({
@@ -130,7 +141,7 @@ fn schemas(schemas: &mut Value) {
     schemas["VisitorInput"] = object(
         &["enabled"],
         json!({
-            "enabled":{"type":"boolean"},"listen":{"type":["string","null"],"description":"非零回环端口的套接字地址"},
+            "enabled":{"type":"boolean"},"listen":{"type":["string","null"],"description":"来源客户端的 IP 地址和非零端口"},
             "gateway_endpoint":{"type":["string","null"],"description":"网关业务入口支持 WSS、TCP/TLS 和 QUIC，与 listen 同时填写或同时留空"},
             "xtcp_retry":{"anyOf":[reference("XtcpRetryPolicy"),{"type":"null"}]},
             "xtcp_fallback":{"type":["string","null"],"description":"该设备已有托管访问授权的 STCP 备用路径"}

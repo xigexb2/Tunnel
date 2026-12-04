@@ -158,6 +158,7 @@ impl P2pIngress {
         let request = VisitRequest {
             kind: tunnel_protocol::managed_visitors::Kind::Xtcp,
             grant,
+            peer: None,
         };
         let guard = state.mapping_gate.read().await;
         let VisitAuthorization {

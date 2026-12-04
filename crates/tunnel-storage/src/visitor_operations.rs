@@ -61,8 +61,8 @@ impl VisitorInput {
         validate_path(path)?;
         ensure!(
             self.listen
-                .is_none_or(|addr| addr.ip().is_loopback() && addr.port() != 0),
-            "访问者监听地址必须是非零回环端口"
+                .is_none_or(tunnel_protocol::managed_visitors::valid_listener),
+            "访问者监听须使用有效的 IP 地址和非零端口"
         );
         ensure!(
             self.listen.is_some() == self.gateway_endpoint.is_some()
@@ -139,10 +139,25 @@ impl Database {
     ) -> Result<Option<VisitorConfigWrite>> {
         input.validate(path)?;
         let mut tx = self.begin_native_write().await?;
-        self.lock_visitor_mapping(&mut tx, owner, path).await?;
+        let operation = self
+            .save_visitor_access_in(&mut tx, owner, path, device, input)
+            .await?;
+        tx.commit().await?;
+        Ok(operation)
+    }
+
+    pub(crate) async fn save_visitor_access_in(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        path: &str,
+        device: &str,
+        input: &VisitorInput,
+    ) -> Result<Option<VisitorConfigWrite>> {
+        self.lock_visitor_mapping(tx, owner, path).await?;
         // 同一客户端的各条映射共享本地端口空间，串行处理其监听分配。
-        self.lock_device(&mut tx, device).await?;
-        let route: Option<(String, String)> = native_transaction!(&mut tx, connection, {
+        self.lock_device(tx, device).await?;
+        let route: Option<(String, String)> = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "SELECT provider,kind FROM account_routes WHERE owner=? AND path=?",
             )))
@@ -158,7 +173,7 @@ impl Database {
         let Some((provider, kind)) = route else {
             return Ok(None);
         };
-        let owned = native_transaction!(&mut tx, connection, {
+        let owned = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(
                 self.sql("SELECT 1 FROM client_owners WHERE owner=? AND client_id=?"),
             ))
@@ -170,7 +185,7 @@ impl Database {
         });
         ensure!(owned, "请选择当前工作区的客户端");
         let pending = self
-            .mapping_change_in(&mut tx, owner, path)
+            .mapping_change_in(tx, owner, path)
             .await?
             .filter(|change| change.phase.active());
         ensure!(
@@ -189,7 +204,7 @@ impl Database {
             .map_or_else(String::new, |addr| addr.to_string());
         if input.enabled && !listen.is_empty() {
             self.ensure_visitor_listener(
-                &mut tx,
+                tx,
                 (owner, path, device),
                 &listen,
                 (
@@ -199,7 +214,7 @@ impl Database {
             )
             .await?;
         }
-        let exists = native_transaction!(&mut tx, connection, {
+        let exists = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "SELECT 1 FROM visitor_access WHERE owner=? AND path=? AND visitor=?",
             )))
@@ -211,7 +226,7 @@ impl Database {
             .is_some()
         });
         let enabled = i64::from(input.enabled);
-        native_transaction!(&mut tx, connection, {
+        native_transaction!(tx, connection, {
             if exists {
                 sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "UPDATE visitor_access SET enabled=?,listen_addr=? WHERE owner=? AND path=? AND visitor=?",
@@ -266,14 +281,10 @@ impl Database {
                 .await?;
             }
         });
-        self.save_xtcp_retry(&mut tx, (owner, path, device), input.xtcp_retry)
+        self.save_xtcp_retry(tx, (owner, path, device), input.xtcp_retry)
             .await?;
-        self.save_xtcp_fallback(
-            &mut tx,
-            (owner, path, device),
-            input.xtcp_fallback.as_deref(),
-        )
-        .await?;
+        self.save_xtcp_fallback(tx, (owner, path, device), input.xtcp_fallback.as_deref())
+            .await?;
         let action = if !input.enabled {
             "disable"
         } else if input.listen.is_none() {
@@ -282,9 +293,8 @@ impl Database {
             "enable"
         };
         let operation = self
-            .save_visitor_operation(&mut tx, (owner, path, device), action)
+            .save_visitor_operation(tx, (owner, path, device), action)
             .await?;
-        tx.commit().await?;
         Ok(Some(operation))
     }
 

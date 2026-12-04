@@ -68,8 +68,10 @@ mod ssh_grants;
 mod system_logs;
 pub use accounts::{AdminCookiePolicy, hash};
 use accounts::{accounts, auth, change_password, create_account, login, logout, profile};
-pub use mappings::lifecycle::run as run_mapping_changes;
-use mappings::{create_mapping, delete_mapping, mappings, toggle, update_mapping};
+pub use mappings::{VisitorGateway, lifecycle::run as run_mapping_changes};
+use mappings::{
+    create_mapping, create_visitor_mapping, delete_mapping, mappings, toggle, update_mapping,
+};
 pub use public_ingress::configuration::recover_public_configuration;
 pub use security_policy::{SecurityPolicy, SecurityPolicyDocument, SecuritySettings};
 
@@ -151,6 +153,7 @@ pub fn router(
         .merge(device_rotation::router())
         .merge(device_extensions::router())
         .route("/api/v1/mappings", get(mappings).post(create_mapping))
+        .route("/api/v1/visitor-mappings", post(create_visitor_mapping))
         .route(
             "/api/v1/mappings/{*path}",
             patch(toggle).put(update_mapping).delete(delete_mapping),

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, useId, useSlots, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, useSlots, watch, watchEffect } from 'vue'
 import { Drawer as ADrawer, Modal as AModal } from 'ant-design-vue'
 import { useCompactContent } from './useCompactContent'
 
@@ -21,7 +21,7 @@ const asModal = computed(() => props.modal || parentOverlay)
 const panel = ref<HTMLElement>()
 const changedForm = ref(false)
 const confirming = ref(false)
-const titleId = 'business-drawer-title-' + useId()
+const dropdownEscapes = new WeakSet<KeyboardEvent>()
 let opener: HTMLElement | undefined
 
 function rememberOpener() {
@@ -62,6 +62,15 @@ watch(() => props.open, open => {
   }
 }, { immediate: true })
 
+watchEffect(() => {
+  if (asModal.value) return
+  // 抽屉的可访问名称和角色覆盖标题、表单及底部操作。
+  const content = panel.value?.closest('.ant-drawer-content')
+  content?.setAttribute('role', 'dialog')
+  content?.setAttribute('aria-modal', 'true')
+  content?.setAttribute('aria-label', props.title)
+}, { flush: 'post' })
+
 function topDrawer() {
   if (!props.open || asModal.value || !panel.value?.isConnected) return
   const modal = Array.from(document.querySelectorAll<HTMLElement>('.ant-modal-wrap'))
@@ -72,8 +81,14 @@ function topDrawer() {
   if (top?.contains(panel.value)) return top
 }
 
+function captureDropdownEscape(event: KeyboardEvent) {
+  // 下拉框可能在事件冒泡到抽屉前就更新 aria-expanded。
+  if (event.key === 'Escape' && event.target instanceof Element
+    && event.target.closest('[role="combobox"][aria-expanded="true"]')) dropdownEscapes.add(event)
+}
+
 function closeOnEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !topDrawer()) return
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || dropdownEscapes.has(event) || !topDrawer()) return
   event.preventDefault()
   requestClose()
 }
@@ -84,10 +99,12 @@ function closeOnMaskDoubleClick(event: MouseEvent) {
 }
 
 onMounted(() => {
+  document.addEventListener('keydown', captureDropdownEscape, true)
   document.addEventListener('keydown', closeOnEscape)
   document.addEventListener('dblclick', closeOnMaskDoubleClick)
 })
 onBeforeUnmount(() => {
+  document.removeEventListener('keydown', captureDropdownEscape, true)
   document.removeEventListener('keydown', closeOnEscape)
   document.removeEventListener('dblclick', closeOnMaskDoubleClick)
   restoreOpener()
@@ -121,9 +138,7 @@ const layerProps = computed(() => asModal.value ? {
 <template>
   <component :is="asModal ? AModal : ADrawer" v-bind="layerProps" :open="open" :title="title"
     :closable="!busy" :mask-closable="false" :destroy-on-close="true">
-    <template #title><span :id="titleId">{{ title }}</span></template>
-    <div ref="panel" :role="asModal ? undefined : 'dialog'" :aria-modal="asModal ? undefined : 'true'"
-      :aria-labelledby="asModal ? undefined : titleId" @input.capture="markEdited" @change.capture="markEdited">
+    <div ref="panel" @input.capture="markEdited" @change.capture="markEdited">
       <div v-if="description || $slots.summary" class="business-drawer-summary">
         <p v-if="description">{{ description }}</p>
         <slot name="summary" />

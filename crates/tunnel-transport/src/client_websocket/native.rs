@@ -59,18 +59,28 @@ pub(super) async fn connect(
         ];
         // 换证和统计补报等单次控制请求不建立心跳会话。
         if capabilities.heartbeat_secs.is_some() {
-            protocols.insert(0, control_auth::LIVENESS_TLS_ALPN.to_vec());
+            protocols.splice(
+                ..0,
+                [
+                    control_auth::EXTENSIONS_TLS_ALPN.to_vec(),
+                    control_auth::LIVENESS_TLS_ALPN.to_vec(),
+                ],
+            );
         }
         config.alpn_protocols = protocols;
         let tls = TlsConnector::from(Arc::new(config))
             .connect(name, carrier)
             .await?;
         let alpn = tls.get_ref().1.alpn_protocol();
-        let liveness = alpn == Some(control_auth::LIVENESS_TLS_ALPN);
+        let liveness = matches!(
+            alpn,
+            Some(control_auth::EXTENSIONS_TLS_ALPN | control_auth::LIVENESS_TLS_ALPN)
+        );
         if !liveness {
             capabilities.heartbeat_secs = None;
         }
         let policy_capable = [
+            control_auth::EXTENSIONS_TLS_ALPN,
             control_auth::LIVENESS_TLS_ALPN,
             control_auth::XTCP_RETRY_TLS_ALPN,
             control_auth::MAPPING_ASSIGNMENT_TLS_ALPN,

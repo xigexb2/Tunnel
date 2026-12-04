@@ -6,7 +6,6 @@ use std::{
     net::SocketAddr,
     sync::Arc,
 };
-use tokio::net::{TcpListener, UdpSocket};
 use tunnel_protocol::Kind;
 use tunnel_session::State;
 use tunnel_storage::{Mapping, NativeBackend, validate_native_backends};
@@ -14,6 +13,34 @@ use tunnel_storage::{Mapping, NativeBackend, validate_native_backends};
 const LISTENER_LIMIT: usize = 512;
 
 impl NativeIngress {
+    /// 返回当前由原生映射持有的端口及其协议。
+    pub async fn listening_ports(&self) -> HashMap<u16, (bool, bool)> {
+        let listeners = self.listeners.lock().await;
+        let mut ports = HashMap::<u16, (bool, bool)>::new();
+        for entry in listeners.values().filter(|entry| !entry.task.is_finished()) {
+            let flags = ports.entry(entry.key.addr.port()).or_default();
+            match entry.key.kind {
+                Kind::Tcp => flags.0 = true,
+                Kind::Udp => flags.1 = true,
+            }
+        }
+        ports
+    }
+
+    /// 保存停用映射时也使用实际监听方式校验端口，预留随调用结束释放。
+    pub async fn reserve_inactive_port(
+        &self,
+        owner: &str,
+        row: &Mapping,
+    ) -> Result<PortChange, PortError> {
+        Ok(PortChange {
+            reserved: self.prepare(owner, row, &[], None).await?,
+            access: None,
+            backends: Vec::new(),
+            health_check: None,
+        })
+    }
+
     /// 计算整批发布后的监听数量，避免逐条预留穿过容量限制。
     pub async fn validate_mapping_batch(
         &self,
@@ -166,7 +193,11 @@ impl NativeIngress {
         if !config.allows_port(port) {
             return Err(PortError::OutsideRange);
         }
-        if row.kind == "udp" && row.proxy_protocol.is_some() && config.ip.is_unspecified() {
+        if row.kind == "udp"
+            && row.proxy_protocol.is_some()
+            && config.ip.is_unspecified()
+            && !super::udp::PacketSocket::WILDCARD_DESTINATION
+        {
             return Err(PortError::ProxyDestination);
         }
         let key = Endpoint {
@@ -225,8 +256,8 @@ impl NativeIngress {
             return Ok(Some(reservation));
         }
         let listener = match key.kind {
-            Kind::Tcp => TcpListener::bind(key.addr).await.map(Listener::Tcp),
-            Kind::Udp => UdpSocket::bind(key.addr).await.map(Listener::Udp),
+            Kind::Tcp => tunnel_transport::bind_tcp_listener(key.addr).map(Listener::Tcp),
+            Kind::Udp => super::udp::PacketSocket::bind(key.addr).map(Listener::Udp),
         }
         .map_err(PortError::Bind)?;
         Ok(Some(Reserved { key, listener }))

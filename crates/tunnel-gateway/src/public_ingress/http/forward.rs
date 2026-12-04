@@ -10,7 +10,7 @@ use crate::public_ingress::work::PublicStream;
 use anyhow::{Context, Result, ensure};
 use http_body_util::BodyExt;
 use hyper::{
-    Request, StatusCode,
+    HeaderMap, Request, StatusCode,
     body::{Body, Bytes},
     upgrade::{self, OnUpgrade},
 };
@@ -21,6 +21,7 @@ pub(super) async fn forward<B>(
     mut work: PublicStream,
     mut request: Request<B>,
     config: &tunnel_storage::PublicRouteConfig,
+    response_headers: HeaderMap,
     frontend_upgrade: Option<(OnUpgrade, String)>,
     switched: Option<&Mutex<Option<Switched>>>,
 ) -> Result<ProxyResponse>
@@ -58,7 +59,7 @@ where
             accept.next().is_some_and(|value| value == &expected) && accept.next().is_none(),
             "目标未确认 WebSocket 握手"
         );
-        headers::prepare_response(response.headers_mut(), config, true)?;
+        headers::prepare_response(response.headers_mut(), config, true, response_headers)?;
         hook_headers.apply_response(response.headers_mut())?;
         let backend = upgrade::on(&mut response);
         *switched
@@ -72,7 +73,7 @@ where
         });
         return Ok(response.map(|_| empty()));
     }
-    headers::prepare_response(response.headers_mut(), config, false)?;
+    headers::prepare_response(response.headers_mut(), config, false, response_headers)?;
     hook_headers.apply_response(response.headers_mut())?;
     // 只要响应仍在转发就保留驱动，客户端提前断开时取消对应目标连接
     let access = RouteAccess(revoked);

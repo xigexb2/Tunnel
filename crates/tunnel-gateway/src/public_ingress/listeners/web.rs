@@ -31,6 +31,7 @@ pub(super) struct Web {
 }
 
 type Slots = HashMap<u16, Slot>;
+type WebPortUses = HashMap<u16, (Option<PublicKind>, bool)>;
 
 #[derive(Default)]
 struct Slot {
@@ -167,8 +168,7 @@ impl Web {
         }
         let tcp = if new_tcp {
             Some(
-                TcpListener::bind(address)
-                    .await
+                tunnel_transport::bind_tcp_listener(address)
                     .with_context(|| format!("绑定共享业务 TCP 入口 {address}"))?,
             )
         } else {
@@ -272,6 +272,20 @@ impl Web {
 }
 
 impl PublicEndpoints {
+    /// 返回共享入口监听地址及由业务路由占用的端口。
+    pub async fn web_port_snapshot(&self) -> Option<(IpAddr, WebPortUses)> {
+        let web = self.web.upgrade()?;
+        let slots = web.slots.lock().await;
+        let ports = slots
+            .iter()
+            .map(|(port, slot)| {
+                let tcp = slot.tcp.as_ref().filter(|tcp| !tcp.task.0.is_finished());
+                (*port, (tcp.map(|tcp| tcp.kind), Running::live(&slot.udp)))
+            })
+            .collect();
+        Some((web.bind, ports))
+    }
+
     pub fn listens_route(&self, config: &PublicRouteConfig) -> bool {
         match config.listen_port {
             Some(port) => self
@@ -287,10 +301,30 @@ impl PublicEndpoints {
         &self,
         config: &PublicRouteConfig,
     ) -> Result<PublicListenerReservation> {
+        self.reserve_route_listener(config, config.enabled).await
+    }
+
+    /// 新建路由必须先确认监听可绑定，停用配置无需激活预留。
+    pub async fn reserve_new_route(
+        &self,
+        config: &PublicRouteConfig,
+    ) -> Result<PublicListenerReservation> {
+        ensure!(
+            config.listen_port.is_some() || self.configures(config.kind),
+            "该公网业务类型未配置监听地址"
+        );
+        self.reserve_route_listener(config, true).await
+    }
+
+    async fn reserve_route_listener(
+        &self,
+        config: &PublicRouteConfig,
+        reserve: bool,
+    ) -> Result<PublicListenerReservation> {
         let Some(port) = config.listen_port else {
-            return self.reserve(config.kind, config.enabled).await;
+            return self.reserve(config.kind, reserve).await;
         };
-        if !config.enabled {
+        if !reserve {
             return Ok(PublicListenerReservation::empty());
         }
         let web = self.web.upgrade().context("共享业务入口尚未初始化")?;

@@ -35,9 +35,9 @@ pub(super) fn register(document: &mut Value) {
             parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":10})),
             parameter("group_id","query",false,json!({"type":"string","maxLength":36})),
             parameter("port","query",false,json!({"type":"string","pattern":"^[0-9]{0,5}$","description":"端口号码筛选"})),
-            parameter("keyword","query",false,json!({"type":"string","maxLength":100,"description":"搜索端口号、端口组、状态或占用"})),
+            parameter("keyword","query",false,json!({"type":"string","maxLength":100,"description":"搜索端口号、端口组或登记状态"})),
             parameter("status","query",false,json!({"type":"string","enum":["enabled","disabled","group_disabled"]})),
-            parameter("occupation","query",false,json!({"type":"string","enum":["tcp","udp","free"]}))
+            parameter("occupation","query",false,json!({"type":"string","enum":["available","used","occupied","tcp","udp","free"]}))
         ],None,reference("PortResourcesPage")),
         "post":Access::AdminWrite.operation("addPortEntries","向指定端口组批量添加端口",&[],Some(object(
             &["group_id","ports"],json!({"group_id":uuid_schema(),"ports":batch})
@@ -48,6 +48,11 @@ pub(super) fn register(document: &mut Value) {
         "delete":Access::AdminWrite.operation("deletePortEntries","批量删除端口条目",&[],Some(object(
             &["ports"],json!({"ports":batch})
         )),count)
+    });
+    paths["/port-resources/entries/{port}/test"] = json!({
+        "get":Access::AdminRead.operation("testPortEntry","重新检测已登记端口的实际可用性",&[
+            parameter("port","path",true,port.clone())
+        ],None,reference("PortEntry"))
     });
     paths["/port-resources/available"] = json!({
         "get":Access::Read.operation("availablePorts","查询当前提供端可分配的业务端口",&[
@@ -80,13 +85,19 @@ pub(super) fn register(document: &mut Value) {
             "group_enabled",
             "tcp_allocated",
             "udp_allocated",
+            "usage",
+            "tcp_usage",
+            "udp_usage",
         ],
         json!({
             "port":port,"group_id":uuid_schema(),"group_name":{"type":"string"},
             "enabled":{"type":"boolean"},"group_enabled":{"type":"boolean"},
-            "tcp_allocated":{"type":"boolean"},"udp_allocated":{"type":"boolean"}
+            "tcp_allocated":{"type":"boolean"},"udp_allocated":{"type":"boolean"},
+            "usage":reference("PortUsage"),"tcp_usage":reference("PortUsage"),
+            "udp_usage":{"anyOf":[reference("PortUsage"),{"type":"null"}]}
         }),
     );
+    schemas["PortUsage"] = json!({"type":"string","enum":["available","used","occupied"]});
     schemas["PortAvailability"] = object(
         &["port", "group_name"],
         json!({

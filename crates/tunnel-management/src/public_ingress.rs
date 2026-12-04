@@ -92,7 +92,7 @@ async fn create_route(
     let password = password_hash(input.password).await?;
     register_route(&state, &hooks, &account.username, &mut input.config).await?;
     let _guard = state.mapping_gate.write().await;
-    web_ports::validate(&state, &native, &account.username, &mut input.config).await?;
+    web_ports::validate(&state, &native, &account.username, &mut input.config, true).await?;
     relay::validate(
         &state,
         &account.username,
@@ -102,15 +102,20 @@ async fn create_route(
     )
     .await?;
     let reservation = endpoints
-        .reserve_route(&input.config)
+        .reserve_new_route(&input.config)
         .await
         .map_err(configuration::listen_error)?;
+    let enabled = input.config.enabled;
     let change = state
         .db
         .create_public_route(&account.username, input.config, password)
         .await
         .map_err(failure)?;
-    reservation.activate();
+    if enabled {
+        reservation.activate();
+    } else {
+        drop(reservation);
+    }
     configuration::finish(&state, &endpoints, &change).await;
     Ok(configuration::response(change))
 }
@@ -150,7 +155,7 @@ async fn update_route(
         register_route(&state, &hooks, owner, &mut input.config).await?;
     }
     let guard = state.mapping_gate.write().await;
-    web_ports::validate(&state, &native, owner, &mut input.config).await?;
+    web_ports::validate(&state, &native, owner, &mut input.config, false).await?;
     if input.config.enabled
         || input.config.relay_protocol != old.config.relay_protocol
         || input.config.relay_compression != old.config.relay_compression

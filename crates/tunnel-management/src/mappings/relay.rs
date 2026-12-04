@@ -11,7 +11,11 @@ pub(crate) async fn validate_mapping(
     owner: &str,
     row: &Mapping,
 ) -> Result<(), ApiError> {
-    if row.relay_protocol.is_none() && row.relay_compression.is_none() {
+    let custom_headers = row
+        .target_adapter
+        .as_ref()
+        .is_some_and(|adapter| !adapter.request_headers.is_empty());
+    if row.relay_protocol.is_none() && row.relay_compression.is_none() && !custom_headers {
         return Ok(());
     }
     let backends = if row.port.is_some() {
@@ -23,13 +27,27 @@ pub(crate) async fn validate_mapping(
     } else {
         Vec::new()
     };
+    let providers = std::iter::once(row.provider.as_str())
+        .chain(backends.iter().map(|backend| backend.provider.as_str()));
+    if custom_headers {
+        let controls = state.controls.lock().await;
+        if providers.clone().any(|id| {
+            controls
+                .get(id)
+                .is_some_and(|control| !control.target_headers)
+        }) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "在线目标客户端尚不支持自定义目标请求头",
+            ));
+        }
+    }
     validate(
         state,
         owner,
         row.relay_protocol,
         row.relay_compression,
-        std::iter::once(row.provider.as_str())
-            .chain(backends.iter().map(|backend| backend.provider.as_str())),
+        providers,
     )
     .await
 }

@@ -1,10 +1,14 @@
 //! 管理员端口池分页和筛选入口
 
-use super::{allowed_ranges, socket_resource_ports};
+use super::{
+    allowed_ranges, not_found,
+    port_probe::{CheckedEntry, PROBE_GATE, Probe},
+    socket_resource_ports,
+};
 use crate::{Api, ApiError, auth, failure};
 use axum::{
     Extension, Json,
-    extract::{Query, State as AppState},
+    extract::{Path, Query, State as AppState},
     http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
@@ -13,7 +17,7 @@ use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_gateway::{NativeIngress, PublicEndpoints};
 use tunnel_session::State;
-use tunnel_storage::PortPoolFilter;
+use tunnel_storage::{Database, PortPoolFilter};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,19 +58,71 @@ pub(super) async fn list(
         return Err(ApiError(StatusCode::BAD_REQUEST, "端口筛选参数无效"));
     }
 
-    // 映射及端口池写入共用此锁，避免总数、页面与占用状态来自不同变更
+    let _probe = PROBE_GATE.lock().await;
+    // 映射及端口池写入共用此锁，避免总数、页面与占用状态来自不同变更。
     let _guard = state.mapping_gate.read().await;
     let db = &state.db;
-    let (groups, (page, total, entries), providers) = tokio::try_join!(
-        db.port_groups(),
-        db.port_pool_page(page, page_size, filter),
-        db.port_providers(),
-    )
-    .map_err(failure)?;
+    let (groups, providers) =
+        tokio::try_join!(db.port_groups(), db.port_providers()).map_err(failure)?;
+    let probe = Probe::snapshot(&native, &endpoints).await;
+    let (page, total, entries) = checked_page(db, page, page_size, filter, probe).await?;
     Ok(Json(json!({
         "groups": groups, "entries": entries, "required": true, "providers": providers,
         "allowed_ranges": allowed_ranges(&native),
         "route_ports": socket_resource_ports(&endpoints).into_iter().flatten().collect::<Vec<_>>(),
         "page": page, "page_size": page_size, "total": total,
     })))
+}
+
+async fn checked_page(
+    db: &Database,
+    page: u32,
+    page_size: u32,
+    filter: PortPoolFilter<'_>,
+    probe: Probe,
+) -> Result<(u32, usize, Vec<CheckedEntry>), ApiError> {
+    if filter.occupation.is_empty() {
+        let (page, total, entries) = db
+            .port_pool_page(page, page_size, filter)
+            .await
+            .map_err(failure)?;
+        let entries = probe.check_entries(entries).await.map_err(failure)?;
+        return Ok((page as u32, total as usize, entries));
+    }
+    let entries = db.port_pool_entries().await.map_err(failure)?;
+    let filtered = entries
+        .into_iter()
+        .filter(|entry| filter.matches_entry(entry))
+        .collect();
+    let mut checked = probe.check_entries(filtered).await.map_err(failure)?;
+    checked.retain(|entry| entry.matches(filter.occupation));
+    let total = checked.len();
+    let size = page_size as usize;
+    let page = page.min(total.div_ceil(size).max(1) as u32);
+    let entries = checked
+        .into_iter()
+        .skip((page as usize - 1) * size)
+        .take(size)
+        .collect();
+    Ok((page, total, entries))
+}
+
+pub(super) async fn test_port(
+    AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(endpoints): Extension<PublicEndpoints>,
+    headers: HeaderMap,
+    Path(port): Path<u16>,
+) -> Api {
+    auth(&state, &headers, Permission::Accounts).await?;
+    let _probe = PROBE_GATE.lock().await;
+    let _guard = state.mapping_gate.read().await;
+    let entry = state
+        .db
+        .port_pool_entry(port)
+        .await
+        .map_err(failure)?
+        .ok_or_else(|| not_found("端口未登记"))?;
+    let probe = Probe::snapshot(&native, &endpoints).await;
+    Ok(Json(json!(probe.check(entry).map_err(failure)?)))
 }

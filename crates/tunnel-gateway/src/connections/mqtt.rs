@@ -61,6 +61,7 @@ pub(crate) async fn serve(
     peer: Peer,
     hooks: ServerHooks,
     mut cancel: tokio::sync::oneshot::Receiver<()>,
+    target_headers: bool,
 ) -> Result<()> {
     let mut server = BridgeServer::new(Box::new(device_stream::DeviceStream::new(
         stream,
@@ -85,7 +86,7 @@ pub(crate) async fn serve(
             }
         };
         let (state, hooks, peer) = (state_ref.clone(), hooks_ref.clone(), peer_ref.clone());
-        primary.spawn(async move { serve_control(state, first, peer, hooks).await });
+        primary.spawn(async move { serve_control(state, first, peer, hooks, target_headers).await });
         loop {
             tokio::select! {
                 biased;
@@ -144,6 +145,7 @@ async fn serve_control(
     mut stream: Box<dyn Io>,
     peer: Peer,
     hooks: ServerHooks,
+    target_headers: bool,
 ) -> Result<()> {
     ensure!(
         matches!(
@@ -178,6 +180,7 @@ async fn serve_control(
     capabilities.work_revision = true;
     capabilities.mapping_assignment = capabilities.config_snapshot;
     capabilities.device_logs = true;
+    capabilities.target_headers = target_headers;
     control(
         state,
         socket,

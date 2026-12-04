@@ -3,7 +3,7 @@
 use super::private_access::{VisitAuthorization, VisitRequest, authorize_visit, grant_deadline};
 use super::relay::{FlowMetrics, FlowQuota, Mode, relay};
 use super::work::UdpSessionRequired;
-use super::{P2pIngress, ServerHooks, request_work};
+use super::{P2pIngress, ServerHooks, work::request_work_with_proxy};
 use anyhow::Result;
 use std::{net::IpAddr, sync::Arc};
 use tunnel_protocol::{Response, managed_visitors, p2p::BackoffReason};
@@ -114,6 +114,7 @@ pub(super) async fn visit(
         managed_life,
     } = selected;
     let selected_path = &mapping.path;
+    let business_addresses = managed_life.business_addresses(request.peer);
     let primary_mapping = primary_watch
         .as_ref()
         .map(|(access, _)| access.mapping.clone());
@@ -179,7 +180,9 @@ pub(super) async fn visit(
                         wire::send(&mut socket, &Response::Error { message: error.to_string() }).await?;
                         return Ok(None);
                     }
-                    let (provider, mode) = match request_work(&state, &mapping, kind, udp_session, require_udp_session).await {
+                    let (provider, mode) = match request_work_with_proxy(
+                        &state, &mapping, kind, udp_session, require_udp_session, business_addresses,
+                    ).await {
                         Ok(value) => value,
                         Err(error) => {
                             traffic.record_failed_attempt();

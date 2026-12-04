@@ -46,7 +46,30 @@ impl PortPoolFilter<'_> {
             && self.port.bytes().all(|byte| byte.is_ascii_digit())
             && self.keyword.chars().count() <= 100
             && matches!(self.status, "" | "enabled" | "disabled" | "group_disabled")
-            && matches!(self.occupation, "" | "tcp" | "udp" | "free")
+            && matches!(
+                self.occupation,
+                "" | "tcp" | "udp" | "free" | "available" | "used" | "occupied"
+            )
+    }
+
+    pub fn matches_entry(&self, entry: &PortPoolEntry) -> bool {
+        let (status, label) = if !entry.group_enabled {
+            ("group_disabled", "组已停用")
+        } else if !entry.enabled {
+            ("disabled", "已停用")
+        } else {
+            ("enabled", "已启用")
+        };
+        let port = entry.port.to_string();
+        let keyword = self.keyword.to_lowercase();
+        (self.group_id.is_empty() || self.group_id == entry.group_id)
+            && (self.status.is_empty() || self.status == status)
+            && port.contains(self.port)
+            && (port.contains(&keyword)
+                || entry.group_name.to_lowercase().contains(&keyword)
+                || label.contains(&keyword)
+                || (entry.tcp_allocated && "tcp".contains(&keyword))
+                || (entry.udp_allocated && "udp".contains(&keyword)))
     }
 }
 const ACCESS: &str = "SELECT p.enabled AS port_enabled,g.enabled AS group_enabled,g.scope,g.assignee \
@@ -193,6 +216,26 @@ impl Database {
             .transpose()
         })
     }
+
+    pub async fn port_pool_entry(&self, port: u16) -> Result<Option<PortPoolEntry>> {
+        let database = self;
+        let statement = format!("{PAGE_SELECT} WHERE p.port=?");
+        let statement = self.adapt_sql(&statement);
+        read_driver!(database, pool, text, {
+            let row = sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(i64::from(port))
+                .fetch_optional(pool)
+                .await?;
+            row.map(|row| {
+                let mut entry = pool_entry!(row, text).view;
+                entry.tcp_allocated = row.try_get("tcp_allocated")?;
+                entry.udp_allocated = row.try_get("udp_allocated")?;
+                Ok(entry)
+            })
+            .transpose()
+        })
+    }
+
     /// 返回筛选后的总数与本页记录，调用方持有映射读锁。
     pub async fn port_pool_page(
         &self,

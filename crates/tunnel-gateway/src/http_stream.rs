@@ -108,14 +108,11 @@ async fn serve_authorized(
 
     let active = async {
         let mut socket = socket;
-        let request = match timeout(FRAME_TIMEOUT, wire::receive(&mut socket)).await?? {
-            WireRequest::VisitManaged {
-                kind: declared,
-                grant,
-            } if declared == kind => VisitRequest { kind, grant },
-            WireRequest::VisitManaged { .. } => bail!("HTTP 双流业务类型与会话申请不一致"),
-            _ => bail!("HTTP 双流需要服务端分配的托管租约"),
-        };
+        let wire_request: WireRequest =
+            timeout(FRAME_TIMEOUT, wire::receive(&mut socket)).await??;
+        let request =
+            VisitRequest::from_wire(wire_request).context("HTTP 双流需要服务端分配的托管租约")?;
+        ensure!(request.kind == kind, "HTTP 双流业务类型与会话申请不一致");
         Box::pin(visit(
             state,
             socket,

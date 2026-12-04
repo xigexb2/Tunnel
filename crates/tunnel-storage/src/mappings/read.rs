@@ -21,9 +21,11 @@ const DEVICES: &str = "SELECT d.id,d.label,
     LEFT JOIN client_mqtt_access a ON a.client_id=d.id WHERE o.owner=?";
 const VISITOR_MAPPING: &str =
     "SELECT r.*,g.expires_at AS grant_expiry,COALESCE(t.protocol,'') AS relay_protocol,
-    COALESCE(c.enabled,-1) AS relay_compression,COALESCE(m.applied_revision,0) AS runtime_revision
+    COALESCE(c.enabled,-1) AS relay_compression,COALESCE(m.applied_revision,0) AS runtime_revision,
+    COALESCE(x.authority,r.target) AS target_authority,COALESCE(x.settings,'{}') AS target_settings
     FROM client_owners o
     INNER JOIN account_routes r ON r.owner=o.owner
+    LEFT JOIN account_route_targets x ON x.owner=r.owner AND x.path=r.path
     LEFT JOIN account_route_relay_protocols t ON t.owner=r.owner AND t.path=r.path
     LEFT JOIN account_route_relay_compression c ON c.owner=r.owner AND c.path=r.path
     LEFT JOIN mapping_config_changes m ON m.owner=r.owner AND m.path=r.path

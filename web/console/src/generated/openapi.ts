@@ -100,6 +100,12 @@ export type Error = {
   trace_id?: string
 }
 
+export type HttpHeaderRule = {
+  name: string
+  source: ("fixed" | "request_header" | "source_ip" | "source_port")
+  value?: string
+}
+
 export type Mapping = ((MappingInput) & (MappingConfigVersion) & (MappingRelay) & ({
   drain_until?: (number | null)
   effective_relay_compression: (boolean | null)
@@ -196,11 +202,19 @@ export type TargetAdapter = {
   key?: string
   method: ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS")
   path: string
+  request_headers?: Array<HttpHeaderRule>
 }
 
 export type TargetEncoding = ("raw" | "query" | "json" | "form" | "multipart")
 
 export type TargetProtocol = ("tcp" | "udp" | "http" | "https" | "ws" | "wss")
+
+export type VisitorMappingInput = {
+  device: string
+  gateway_endpoint?: string
+  listen: string
+  mapping: MappingInput
+}
 
 export type WorkLatency = {
   age_ms: number

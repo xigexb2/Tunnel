@@ -27,7 +27,8 @@ mod reservations;
 mod rollback;
 
 pub(super) use activation::toggle;
-pub(super) use creation::create_mapping;
+pub use creation::VisitorGateway;
+pub(super) use creation::{create_mapping, create_visitor_mapping};
 pub(super) use deletion::delete_mapping;
 pub(super) use list::mappings;
 use reservations::{recheck_reservation, reserve};

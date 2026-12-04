@@ -32,24 +32,6 @@ impl std::fmt::Display for UdpSessionRequired {
 
 impl std::error::Error for UdpSessionRequired {}
 
-pub(super) async fn request_work(
-    state: &State,
-    mapping: &Mapping,
-    kind: Kind,
-    requested_udp_session: bool,
-    require_udp_session: bool,
-) -> Result<(Bound, Mode)> {
-    request_work_with_proxy(
-        state,
-        mapping,
-        kind,
-        requested_udp_session,
-        require_udp_session,
-        None,
-    )
-    .await
-}
-
 pub(super) async fn request_work_with_proxy(
     state: &State,
     mapping: &Mapping,
@@ -120,6 +102,16 @@ pub(super) async fn open_work(
     let _cleanup = WorkTicket { state, ticket };
     let (ready, wait) = oneshot::channel();
     let target_settings = mapping.target_settings();
+    let adapter = target_settings.target_adapter.as_ref();
+    let custom_headers = adapter.is_some_and(|adapter| !adapter.request_headers.is_empty());
+    let source = adapter
+        .filter(|adapter| adapter.uses_source())
+        .map(|_| {
+            addresses
+                .map(|(source, _)| source)
+                .context("缺少实际业务接入地址")
+        })
+        .transpose()?;
     let target = mapping.target.parse::<SocketAddr>();
     let target_authority = target.is_err().then(|| mapping.target.clone());
     // 新格式携带完整域名，由提供端解析。旧字段使用不可连接的保留端口作占位。
@@ -133,6 +125,10 @@ pub(super) async fn open_work(
             .get(&mapping.provider)
             .filter(|control| crate::control::mapping_assignments::current(control, confirmed))
             .context("设备未上线或未启用后台托管")?;
+        ensure!(
+            !custom_headers || provider.target_headers,
+            "提供端客户端尚不支持自定义目标请求头"
+        );
         let adapted_udp = kind == Kind::Udp && target_settings.requires_datagrams();
         mode = match kind {
             Kind::Tcp => Mode::Tcp,
@@ -226,6 +222,7 @@ pub(super) async fn open_work(
                 target,
                 target_authority,
                 target_settings: (!target_settings.is_empty()).then_some(target_settings),
+                source,
                 compression: mapping.relay_compression,
                 mode: match command {
                     Response::OpenProxyTcp {

@@ -10,8 +10,9 @@ use axum::{
 use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
-use tunnel_session::State;
-use tunnel_storage::VisitorInput;
+use tunnel_protocol::managed_visitors;
+use tunnel_session::{State, VisitorPortError};
+use tunnel_storage::{Mapping, VisitorInput};
 use uuid::Uuid;
 
 pub(super) fn router() -> Router<Arc<State>> {
@@ -59,7 +60,41 @@ async fn save(
     let account = auth(&state, &headers, Permission::Configure).await?;
     let owner = &account.username;
     let device = device.to_string();
+    input.validate(&path).map_err(failure)?;
+    let reserved = if let Some(listen) = input.listen.filter(|_| input.enabled) {
+        let mapping = listener_mapping(&state, owner, &path).await?;
+        if mapping.provider == device
+            || !state
+                .db
+                .owns_client(owner, &device)
+                .await
+                .map_err(failure)?
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "请选择当前工作区内与目标客户端不同的来源客户端",
+            ));
+        }
+        let kind = managed_visitors::Kind::from_name(&mapping.kind)
+            .ok_or(ApiError(StatusCode::BAD_REQUEST, "映射入口协议无效"))?;
+        state
+            .reserve_visitor_listener(&device, &path, listen, kind.transport())
+            .await
+            .map_err(visitor_port_error)?;
+        Some(mapping)
+    } else {
+        None
+    };
     let _guard = state.mapping_gate.write().await;
+    if let Some(reserved) = reserved {
+        let current = listener_mapping(&state, owner, &path).await?;
+        if current.kind != reserved.kind || current.provider != reserved.provider {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "映射入口已变更，请刷新后重试",
+            ));
+        }
+    }
     let Some(operation) = state
         .db
         .save_visitor_access(owner, &path, &device, &input)
@@ -79,6 +114,38 @@ async fn save(
         "operation_id": operation.operation_id,
         "revision": operation.revision.to_string(),
     })))
+}
+
+async fn listener_mapping(state: &State, owner: &str, path: &str) -> Result<Mapping, ApiError> {
+    state
+        .db
+        .mapping(owner, path)
+        .await
+        .map_err(failure)?
+        .filter(|mapping| mapping.port.is_none())
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "访问者映射不存在"))
+}
+
+pub(crate) fn visitor_port_error(error: VisitorPortError) -> ApiError {
+    match error {
+        VisitorPortError::Offline => {
+            ApiError(StatusCode::CONFLICT, "来源客户端离线，无法检查监听端口")
+        }
+        VisitorPortError::Unsupported => ApiError(
+            StatusCode::CONFLICT,
+            "来源客户端未支持监听端口检查，请更新客户端",
+        ),
+        VisitorPortError::Unconfirmed => ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "来源客户端未确认监听端口，请稍后重试",
+        ),
+        VisitorPortError::Occupied => {
+            ApiError(StatusCode::CONFLICT, "来源客户端的监听端口已被占用")
+        }
+        VisitorPortError::Unavailable => {
+            ApiError(StatusCode::CONFLICT, "来源客户端无法绑定该地址和端口")
+        }
+    }
 }
 
 async fn remove(

@@ -1,6 +1,8 @@
 import type { MappingRelay, RelayProtocol } from '../api'
 import type { MappingDraftInput } from './mapping-editor/mapping-target'
 
+export type MappingType = 'native' | 'route' | 'visitor'
+
 export const relayLabels: Record<RelayProtocol, string> = {
   tcp: 'TCP/TLS',
   kcp: 'KCP',

@@ -197,7 +197,7 @@ async fn forward(
 ) -> Result<()> {
     loop {
         let id = identity.borrow().clone();
-        let request = route.request();
+        let request = route.request(peer);
         let mut socket =
             wire::connect_visitor(&route.endpoint, &route.path, &id.tls, true, &request).await?;
         wire::send(&mut socket, &request).await?;

@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::{
     client_async_with_config,
-    tungstenite::{Message, protocol::WebSocketConfig},
+    tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 use tunnel_protocol::{Response, frame::MAX_UDP};
 use tunnel_transport::{self as wire, Socket};
@@ -29,9 +29,11 @@ pub(super) async fn forward(
         .max_message_size(Some(MAX_UDP))
         .max_frame_size(Some(MAX_UDP));
     let stream = target.stream().await?;
+    let mut request = target.url().into_client_request()?;
+    tunnel_protocol::http_headers::apply(request.headers_mut(), target.headers);
     let (mut peer, _) = timeout(
         OPEN_TIMEOUT,
-        client_async_with_config(target.url(), stream, Some(limits)),
+        client_async_with_config(request, stream, Some(limits)),
     )
     .await??;
     wire::send(&mut socket, &Response::Ready).await?;

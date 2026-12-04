@@ -2,7 +2,7 @@
 
 use super::messages::{self, InputKind, Messages};
 use anyhow::{Context, Result, ensure};
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UdpSocket,
@@ -28,6 +28,7 @@ pub(super) async fn forward(
     settings: &TargetSettings,
     kind: InputKind,
     trust: &str,
+    source: Option<SocketAddr>,
 ) -> Result<()> {
     let protocol = settings.target_protocol.context("缺少跨协议目标类型")?;
     let idle = Duration::from_millis(u64::from(settings.idle_ms()));
@@ -35,11 +36,11 @@ pub(super) async fn forward(
         TargetProtocol::Udp => udp(socket, endpoint, kind, idle).await,
         TargetProtocol::Tcp => tcp(socket, endpoint, kind, idle).await,
         TargetProtocol::Http | TargetProtocol::Https => {
-            let target = web::Target::new(endpoint, protocol, settings, trust)?;
+            let target = web::Target::new(endpoint, protocol, settings, trust, source)?;
             target.http(socket, kind, idle).await
         }
         TargetProtocol::Ws | TargetProtocol::Wss => {
-            let target = web::Target::new(endpoint, protocol, settings, trust)?;
+            let target = web::Target::new(endpoint, protocol, settings, trust, source)?;
             websocket::forward(socket, target, kind, idle).await
         }
     }

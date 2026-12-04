@@ -1,6 +1,9 @@
 //! 管理端按工作区、保留端口和证书资格校验 Web 监听。
 
-use crate::{Api, ApiError, auth, failure};
+use crate::{
+    Api, ApiError, auth, failure,
+    resources::port_probe::{PROBE_GATE, bind_available},
+};
 use axum::{
     Extension, Json,
     extract::State as AppState,
@@ -8,9 +11,10 @@ use axum::{
 };
 use serde::Serialize;
 use serde_json::json;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, net::SocketAddr, sync::Arc};
 use tunnel_authorization::Permission;
-use tunnel_gateway::{NativeIngress, PublicEndpoints};
+use tunnel_gateway::{ListenerProbe, NativeIngress, PublicEndpoints};
+use tunnel_protocol::Kind;
 use tunnel_session::State;
 use tunnel_storage::{PublicKind, PublicRouteConfig};
 
@@ -26,9 +30,11 @@ struct AvailablePort {
 pub(super) async fn available(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(endpoints): Extension<PublicEndpoints>,
     headers: HeaderMap,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    let _probe = PROBE_GATE.lock().await;
     let _guard = state.mapping_gate.read().await;
     let http = state
         .db
@@ -62,16 +68,38 @@ pub(super) async fn available(
             })
             .tcpmux = true;
     }
-    Ok(Json(json!(
-        ports
-            .into_values()
-            .filter(|item| {
-                native
-                    .config()
-                    .is_some_and(|config| config.allows_port(item.port))
-            })
-            .collect::<Vec<_>>()
-    )))
+    let Some((ip, running)) = endpoints.web_port_snapshot().await else {
+        return Ok(Json(json!([])));
+    };
+    let mut available = Vec::new();
+    let sockets = ListenerProbe::default();
+    for (index, mut item) in ports.into_values().enumerate() {
+        if index != 0 && index % 128 == 0 {
+            tokio::task::yield_now().await;
+        }
+        if native
+            .config()
+            .is_none_or(|config| !config.allows_port(item.port))
+        {
+            continue;
+        }
+        let address = SocketAddr::new(ip, item.port);
+        let (tcp, udp) = running.get(&item.port).copied().unwrap_or_default();
+        if let Some(kind) = tcp {
+            item.http &= kind == PublicKind::Http;
+            item.https &= kind == PublicKind::Http;
+            item.tcpmux &= kind == PublicKind::Tcpmux;
+        } else if !bind_available(&sockets, Kind::Tcp, address).map_err(failure)? {
+            continue;
+        }
+        item.http3 = item.https
+            && item.http3
+            && (udp || bind_available(&sockets, Kind::Udp, address).map_err(failure)?);
+        if item.http || item.tcpmux {
+            available.push(item);
+        }
+    }
+    Ok(Json(json!(available)))
 }
 
 pub(super) async fn validate(
@@ -79,6 +107,7 @@ pub(super) async fn validate(
     native: &NativeIngress,
     owner: &str,
     config: &mut PublicRouteConfig,
+    creating: bool,
 ) -> Result<(), ApiError> {
     config.normalize().map_err(failure)?;
     let Some(port) = config.listen_port else {
@@ -90,7 +119,7 @@ pub(super) async fn validate(
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择非服务端专用端口"));
     }
-    if !config.enabled {
+    if !config.enabled && !creating {
         return Ok(());
     }
     if !state
@@ -104,7 +133,10 @@ pub(super) async fn validate(
             "该端口未向路由的所有目标客户端开放",
         ));
     }
-    if config.web_tls && !has_active_certificate(state, owner, &config.host).await? {
+    if config.enabled
+        && config.web_tls
+        && !has_active_certificate(state, owner, &config.host).await?
+    {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "请先为该域名配置有效的业务证书",

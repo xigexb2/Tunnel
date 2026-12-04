@@ -23,6 +23,7 @@ pub mod history;
 mod managed_visitors;
 pub mod metrics;
 pub mod notification_metrics;
+mod visitor_ports;
 pub use managed_visitors::{VisitorLease, VisitorLife};
 mod p2p;
 mod route_lifecycle;
@@ -37,6 +38,7 @@ pub use route_lifecycle::{RouteUse, VisitorRoute};
 pub use route_quota::RouteQuota;
 pub use snapshot::{SnapshotError, SnapshotExchange};
 pub use tunnel_protocol::relay_protocol::{RelayProtocol, RelayProtocols};
+pub use visitor_ports::{VisitorPortError, VisitorPortExchange};
 pub use work::{Bound, Control, Pending, matches_provider};
 
 type Routes = HashMap<String, HashMap<String, Route>>;
