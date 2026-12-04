@@ -14,16 +14,17 @@ RUN rustup show active-toolchain || rustup toolchain install --no-self-update
 COPY Cargo.toml Cargo.lock ./
 COPY apps/ apps/
 COPY crates/ crates/
-RUN cargo build --profile container --locked --workspace
+
+FROM rust AS server-build
+COPY --from=web /build/dist/ ./web/console/dist/
+RUN cargo build --profile container --locked --package server
+
+FROM rust AS client-build
+RUN cargo build --profile container --locked --package client
 
 FROM --platform=$BUILDPLATFORM busybox:1.37.0 AS runtime-dirs
 RUN install -d -m 0755 /runtime/cert && \
     install -d -m 0700 -o 10001 -g 10001 /runtime/data /runtime/data/secrets /runtime/logs
-
-FROM runtime-dirs AS console-assets
-COPY --from=web --chown=0:0 /build/dist /console
-RUN find /console -type d -exec chmod 0755 {} + && \
-    find /console -type f -exec chmod 0644 {} +
 
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd AS acme
 ARG TARGETOS
@@ -50,8 +51,7 @@ WORKDIR /app
 USER 10001:10001
 
 FROM runtime AS server
-COPY --from=rust --chmod=0755 /build/target/container/server /app/xts
-COPY --from=console-assets /console /app/web/console/dist
+COPY --from=server-build --chmod=0755 /build/target/container/server /app/xts
 COPY --chmod=0644 deploy/server/app.yml /app/app.yml
 COPY --from=acme --chmod=0755 /lego /app/lego
 COPY --from=acme --chmod=0644 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
@@ -61,7 +61,7 @@ ENTRYPOINT ["/app/xts"]
 CMD ["run"]
 
 FROM runtime AS client
-COPY --from=rust --chmod=0755 /build/target/container/client /app/xtc
+COPY --from=client-build --chmod=0755 /build/target/container/client /app/xtc
 COPY --chmod=0644 deploy/client/app.yml /app/app.yml
 ENTRYPOINT ["/app/xtc"]
 CMD ["run"]

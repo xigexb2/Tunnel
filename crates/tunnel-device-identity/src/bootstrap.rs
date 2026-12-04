@@ -139,13 +139,9 @@ impl Config {
             refresh_only: true,
             include_tunnel_ca,
         };
-        let response = wire::device_key::issue(
-            &self.client_key_endpoint,
-            self.web_root(),
-            &self.dial,
-            &request,
-        )
-        .await?;
+        let response =
+            wire::device_key::issue(&self.web_endpoint, self.web_root(), &self.dial, &request)
+                .await?;
         let Response::Issued {
             chain,
             expires_at,

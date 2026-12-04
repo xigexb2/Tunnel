@@ -1,10 +1,10 @@
-//! 使用管理接口的实际连接地址，在路由处理前拒绝已封禁的来源。
+//! 从 X-Real-IP 或直接连接识别管理请求来源，在路由处理前检查封禁。
 
 use crate::LoginIpBans;
 use axum::{
     Extension, Router,
     extract::{ConnectInfo, Request},
-    http::{HeaderValue, StatusCode, Version, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Version, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
@@ -38,7 +38,7 @@ async fn identify(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let client = peer.ip().to_canonical();
+    let client = forwarded_ip(request.headers()).unwrap_or_else(|| peer.ip().to_canonical());
     let version = request.version();
     let mut response = if bans.locked_until(client).is_some() {
         denied_response()
@@ -53,4 +53,21 @@ async fn identify(
             .insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
     response
+}
+
+fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    let mut values = headers.get_all("x-real-ip").iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let ip: IpAddr = value.to_str().ok()?.parse().ok()?;
+    let ip = ip.to_canonical();
+    is_unicast(ip).then_some(ip)
+}
+
+fn is_unicast(ip: IpAddr) -> bool {
+    !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !matches!(ip, IpAddr::V4(address) if address.is_broadcast())
 }

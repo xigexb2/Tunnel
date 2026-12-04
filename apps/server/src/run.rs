@@ -1,6 +1,7 @@
 //! 服务端启动参数与生命周期模块。
 
 use crate::{DatabaseArgs, metrics};
+use anyhow::Result;
 use clap::Args;
 use rustls::pki_types::ServerName;
 use std::{
@@ -83,9 +84,6 @@ pub(crate) struct RunArgs {
     /// 按 SNI 路由的 HTTPS 透传监听地址
     #[arg(long)]
     https_proxy: Option<SocketAddr>,
-    /// HTTP CONNECT 代理监听地址
-    #[arg(long)]
-    tcpmux_proxy: Option<SocketAddr>,
     /// HTTPS 终止监听地址，解密后使用 HTTP 域名路由
     #[arg(long)]
     https_terminate: Option<SocketAddr>,
@@ -136,9 +134,9 @@ pub(crate) struct RunArgs {
     acme_staging: bool,
     #[command(flatten)]
     metrics: metrics::Args,
-    /// 持久化待确认的流量统计批次，目录由单个服务进程独占
-    #[arg(long, env = "TUNNEL_FLOW_JOURNAL", value_name = "DIR")]
-    flow_journal: Option<PathBuf>,
+    /// 在数据目录下持久化待确认的流量统计批次
+    #[arg(long, env = "TUNNEL_FLOW_JOURNAL")]
+    flow_journal: bool,
     /// 单个统计批次扫描的设备、凭据和映射组合数量
     #[arg(
         long,
@@ -146,11 +144,13 @@ pub(crate) struct RunArgs {
         value_parser = clap::value_parser!(u16).range(1..=i64::from(state::history::FLOW_BATCH_DEVICES_MAX))
     )]
     flow_batch_devices: u16,
-    #[arg(long, default_value = "web/console/dist")]
-    web: PathBuf,
 }
 
 impl RunArgs {
+    pub(crate) fn data_path(&self) -> Result<PathBuf> {
+        self.database.data.resolve()
+    }
+
     pub(crate) fn select_admin_password(
         &mut self,
         configured: Option<Zeroizing<String>>,

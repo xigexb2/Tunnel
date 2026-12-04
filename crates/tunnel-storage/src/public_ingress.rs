@@ -19,6 +19,7 @@ pub use config::{
 pub use domains::{PublicDomain, normalize_public_domain};
 pub use history::PublicRouteChange;
 pub use ingresses::RouteIngress;
+pub use web_ports::PublicListenerPort;
 
 pub(super) const PUBLIC_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS public_domains (

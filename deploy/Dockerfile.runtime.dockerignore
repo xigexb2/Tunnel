@@ -1,8 +1,6 @@
 *
 !server
 !client
-!console
-!console/**
 !deploy
 deploy/*
 !deploy/client

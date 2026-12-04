@@ -102,7 +102,7 @@ pub(super) fn parse() -> Result<Cli> {
                 .chain(
                     command
                         .get_arguments()
-                        .filter(|arg| matches!(arg.get_id().as_str(), "log_dir" | "log_level")),
+                        .filter(|arg| matches!(arg.get_id().as_str(), "log_path" | "log_level")),
                 )
                 .find(|arg| {
                     key != "config" && arg.get_id().as_str() == key && arg.get_long().is_some()

@@ -48,17 +48,18 @@ struct Cli {
     /// Tunnel CA 的 PEM 证书。
     #[arg(long)]
     tunnel_ca: Option<PathBuf>,
-    /// HTTPS 领证入口使用私有网站证书时提供的网站 CA。
+    /// 服务端 Web 入口使用私有网站证书时提供的网站 CA。
     #[arg(long, env = "TUNNEL_CLIENT_WEB_CA")]
     web_ca: Option<PathBuf>,
-    #[arg(long)]
-    identity: Option<PathBuf>,
+    /// 本机数据目录，默认使用程序同级的 data。
+    #[arg(long, env = "TUNNEL_DATA_PATH", value_name = "DIR")]
+    data_path: Option<PathBuf>,
     /// 申请设备证书和更新传输口令使用的客户端密钥。
     #[arg(long, env = "TUNNEL_CLIENT_KEY")]
     client_key: Option<String>,
-    /// Nginx 对外提供的 HTTPS 设备证书签发地址。
-    #[arg(long, env = "TUNNEL_CLIENT_KEY_ENDPOINT")]
-    client_key_endpoint: Option<String>,
+    /// 服务端对外提供的 Web HTTPS 地址。
+    #[arg(long, env = "TUNNEL_CLIENT_WEB_ENDPOINT")]
+    web_endpoint: Option<String>,
     /// 为出站服务器连接绑定指定的本地源 IP
     #[arg(long)]
     source_ip: Option<IpAddr>,
@@ -167,8 +168,9 @@ impl RelayConfig {
 async fn main() -> Result<()> {
     let matches = config::command().get_matches();
     let cli = resolve_cli(&matches)?;
+    let data_path = cli.data_directory()?;
     if let Some(operation) = cli.command.local_operation() {
-        let client = ClientOperations::new(cli.identity_directory());
+        let client = ClientOperations::new(data_path);
         let status = tokio::task::spawn_blocking(move || match operation {
             Operation::Status => client.status(),
             Operation::Reload => client.reload(),
@@ -177,24 +179,25 @@ async fn main() -> Result<()> {
         .await??;
         return write_json(&status);
     }
-    let log = cli
-        .log
-        .init("client.log", matches!(&cli.command, Command::Run(_)))?;
-    log.finish(execute(cli, &matches).await)
+    let long_running = matches!(&cli.command, Command::Run(_));
+    let default_log_path = tunnel_config::default_log_path(&data_path);
+    let log_path = cli.log.path(&default_log_path).to_owned();
+    let log = cli.log.init(
+        "client.log",
+        long_running,
+        long_running.then_some(&default_log_path),
+    )?;
+    log.finish(execute(cli, &matches, data_path, log_path).await)
 }
 
 fn resolve_cli(matches: &ArgMatches) -> Result<Cli> {
     let mut cli = Cli::from_arg_matches(matches)?;
-    // 显式身份目录允许在默认启动文件内容无效时操作已有进程。
-    if cli.command.local_operation().is_some() && cli.identity.is_some() && cli.config.is_none() {
+    // 显式数据目录允许在默认启动文件内容无效时操作已有进程。
+    if cli.command.local_operation().is_some() && cli.data_path.is_some() && cli.config.is_none() {
         return Ok(cli);
     }
     if let Some(file) = tunnel_config::select_startup(cli.config.take(), "client.yml")? {
         config::load(&file)?.apply(&mut cli, matches)?;
-        if cli.identity.is_none() {
-            let file = file.canonicalize().context("定位客户端启动配置文件")?;
-            cli.identity = Some(file.with_file_name("identity"));
-        }
     }
     config::select_identity_source(&mut cli, matches);
     Ok(cli)
@@ -212,13 +215,14 @@ impl Command {
 }
 
 impl Cli {
-    fn identity_directory(&self) -> PathBuf {
-        self.identity
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("identity"))
+    fn data_directory(&self) -> Result<PathBuf> {
+        match &self.data_path {
+            Some(path) => Ok(path.clone()),
+            None => tunnel_config::default_data_path().context("定位客户端默认数据目录"),
+        }
     }
 
-    async fn device_config(&self) -> Result<identity::Config> {
+    async fn device_config(&self, directory: PathBuf) -> Result<identity::Config> {
         let source = match &self.root {
             Some(root) => {
                 let pem = tokio::fs::read_to_string(root)
@@ -240,11 +244,11 @@ impl Cli {
             );
             return Ok(identity::Config {
                 endpoint: String::new(),
-                client_key_endpoint: String::new(),
+                web_endpoint: String::new(),
                 client_key: String::new(),
                 source,
                 web_ca: None,
-                directory: self.identity_directory(),
+                directory,
                 dial: Default::default(),
                 control_heartbeat_secs: self.control_heartbeat_secs,
             });
@@ -252,11 +256,11 @@ impl Cli {
         let endpoint = self.endpoint.as_ref().context("请设置服务端地址")?;
         let client_key = self.client_key.clone().context("请设置客户端密钥")?;
         endpoints::validate_endpoint(endpoint, false)?;
-        let client_key_endpoint = self
-            .client_key_endpoint
+        let web_endpoint = self
+            .web_endpoint
             .as_ref()
-            .context("请在 TUNNEL_CLIENT_KEY_ENDPOINT 或配置文件中设置 HTTPS 设备签发地址")?;
-        identity::validate_client_key_endpoint(client_key_endpoint)?;
+            .context("请通过 --web-endpoint、TUNNEL_CLIENT_WEB_ENDPOINT 或配置文件的 web_endpoint 设置服务端 Web HTTPS 地址")?;
+        identity::validate_web_endpoint(web_endpoint)?;
         let web_ca = match &self.web_ca {
             Some(path) => Some(
                 tokio::fs::read_to_string(path)
@@ -267,11 +271,11 @@ impl Cli {
         };
         Ok(identity::Config {
             endpoint: endpoint.clone(),
-            client_key_endpoint: client_key_endpoint.clone(),
+            web_endpoint: web_endpoint.clone(),
             client_key,
             source,
             web_ca,
-            directory: self.identity_directory(),
+            directory,
             dial: dial_args::load(self).await?,
             control_heartbeat_secs: self.control_heartbeat_secs,
         })
@@ -285,8 +289,13 @@ fn write_json(value: &impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 
-async fn execute(cli: Cli, matches: &ArgMatches) -> Result<()> {
-    let config = cli.device_config().await?;
+async fn execute(
+    cli: Cli,
+    matches: &ArgMatches,
+    data_path: PathBuf,
+    log_path: PathBuf,
+) -> Result<()> {
+    let config = cli.device_config(data_path).await?;
     match cli.command {
         Command::Verify(relay) => {
             let mqtt = cli.mqtt.is_some();
@@ -307,7 +316,8 @@ async fn execute(cli: Cli, matches: &ArgMatches) -> Result<()> {
             }))
         }
         Command::Run(relay) => {
-            let settings = operation_runtime::Settings::load(config, relay, cli.mqtt, true).await?;
+            let settings =
+                operation_runtime::Settings::load(config, relay, cli.mqtt, log_path, true).await?;
             operation_runtime::run(settings, matches, &cli.log).await
         }
         Command::Status | Command::Reload | Command::Stop => anyhow::bail!("缺少本机运维入口"),

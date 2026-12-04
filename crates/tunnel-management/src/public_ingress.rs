@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_gateway::{CloseMapping, HookRoute, PublicEndpoints, ServerHooks};
 use tunnel_session::State;
-use tunnel_storage::{PublicRoute, PublicRouteConfig};
+use tunnel_storage::{PublicKind, PublicRoute, PublicRouteConfig};
 
 pub(crate) mod configuration;
 mod domains;
@@ -88,6 +88,7 @@ async fn create_route(
     write_guard(&headers)?;
     reject_grouped_config(&input.config)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
+    require_tcpmux_port(&input.config)?;
     let password = password_hash(input.password).await?;
     register_route(&state, &hooks, &account.username, &mut input.config).await?;
     let _guard = state.mapping_gate.write().await;
@@ -131,6 +132,12 @@ async fn update_route(
     reject_grouped_config(&old.config)?;
     if old.revision != input.revision {
         return Err(conflict());
+    }
+    if input.config.enabled
+        || old.config.kind != PublicKind::Tcpmux
+        || old.config.listen_port.is_some()
+    {
+        require_tcpmux_port(&input.config)?;
     }
     let password = password_hash(input.password).await?;
     let password = match (&input.config.username, password) {
@@ -222,6 +229,16 @@ fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
         || before.connect_passthrough != after.connect_passthrough
         || before.proxy_protocol != after.proxy_protocol
         || previous.password_hash != current.password_hash
+}
+
+fn require_tcpmux_port(config: &PublicRouteConfig) -> Result<(), ApiError> {
+    if config.kind == PublicKind::Tcpmux && config.listen_port.is_none() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请从端口池选择 TCPMUX 业务端口",
+        ));
+    }
+    Ok(())
 }
 
 async fn delete_route(

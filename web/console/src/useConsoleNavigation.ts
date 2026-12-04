@@ -22,6 +22,7 @@ const paths = {
   notificationTemplates: '/console/notification-templates',
   accounts: '/console/accounts',
   securityManagement: '/console/security-management',
+  systemSettings: '/console/settings',
 } as const
 
 export type ConsolePanel = keyof typeof paths

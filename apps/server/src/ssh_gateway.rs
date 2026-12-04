@@ -63,6 +63,12 @@ pub(crate) struct SshGatewayArgs {
     max_flows: u16,
 }
 
+impl SshGatewayArgs {
+    pub(crate) fn data_path(&self) -> Result<PathBuf> {
+        self.database.data.resolve()
+    }
+}
+
 pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
     ensure!(args.listen.port() != 0, "SSH 认证入口须使用固定端口");
     let (key, users, source) = managed::open_policy(&args).await?;

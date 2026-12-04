@@ -2,7 +2,15 @@
 
 [简体中文](README.md) · [GitHub Releases](https://github.com/xigexb2/Tunnel/releases)
 
-Build the server, clients, and console from the same source revision. Use the deployment files from that revision. [Build both images](#deploy-from-source)
+Use the server, clients, and deployment files from the same source revision. The server binary includes the web console. [Build both images](#deploy-from-source)
+
+## Data and log directories
+
+The server and client create `data/` and `logs/` beside the executable by default. Containers use `/app/data` and `/app/logs`. The Compose examples mount the host directories `./data` and `./logs` there.
+
+For custom directories, `--data-path` and `--log-path` override `TUNNEL_DATA_PATH` and `TUNNEL_LOG_PATH`, which override `data_path` and `log_path` in the configuration file. With only the data path set, logs go to `logs/` beside that directory. For example, a data path of `/srv/tunnel/state` gives `/srv/tunnel/logs`. The program creates missing directories. For custom paths in a container, update the writable mounts to match. The binaries read certificate and configuration files from their respective configured paths. [Configuration reference](../docs/en/reference.md#data-and-log-directories)
+
+When upgrading, point `data_path` to the existing server data directory or client identity directory. In older YAML, rename server `data` and client `identity` to `data_path`, and rename `log_dir` to `log_path` on both roles. If you used startup flags or environment variables to set these paths, switch to the corresponding new names and keep the existing directories, database, certificates, and keys.
 
 ## Start with Docker Compose
 
@@ -22,10 +30,10 @@ security_opt:
 This example uses `network_mode: host`. With bridge networking, the deployer maps the required TCP and UDP ports through Docker’s `ports` setting. Keep the existing database, data volumes, and client identity directories when upgrading both roles to this port layout.
 
 1. The Compose template requires `TUNNEL_HOST`. Set it to the gateway hostname or IP address clients connect to. The gateway certificate includes this value in its SAN. The server also accepts `--host` or `host` in the configuration file and refuses to start without a value. MySQL is the default and reads its connection string from `TUNNEL_DATABASE_URL`. To use PostgreSQL or SQLite, set `TUNNEL_DATABASE` to `postgres` or `sqlite`. For MySQL or PostgreSQL, create a dedicated database and grant its account schema and write permissions.
-2. Create `cert/`, `data/`, and `logs/` in the deployment directory. Use OpenSSL 3 to generate `cert/root.pem` and `cert/root.key`. If you use custom filenames, set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to paths inside the container, such as `/app/cert/company.pem` and `/app/cert/company.key`. Set the root key owner to the container's UID `10001` and its mode to `0600`. Give UID/GID `10001:10001` read access to the root certificate and write access to the data and log directories. On its first start, the server issues the Tunnel CA certificate and saves it with its private key under `data/secrets/managed/`. Keep the root certificate and private key available for rotation. [Generate a root CA](../docs/en/setup.md#generate-a-root-ca)
-3. Export the 12–256 byte `TUNNEL_INIT_ADMIN_PASSWORD` for the first launch and run `docker compose up -d --pull never server`. Remove the temporary password after initialization. Configure the console domain and HTTPS certificate in Nginx and point `proxy-ip` to the Tunnel host. Nginx terminates TLS and forwards to `9650/TCP`. The console records the peer address. [Nginx configuration](nginx-console.conf)
+2. Prepare the host bind mounts `cert/`, `data/`, and `logs/` in the deployment directory. Use OpenSSL 3 to generate `cert/root.pem` and `cert/root.key`. If you use custom filenames, set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to paths inside the container, such as `/app/cert/company.pem` and `/app/cert/company.key`. Set the root key owner to the container's UID `10001` and its mode to `0600`. Give UID/GID `10001:10001` read access to the root certificate and write access to the data and log directories. On its first start, the server issues the Tunnel CA certificate and saves it with its private key in `secrets/managed/` under the data directory. Keep the root certificate and private key available for rotation. [Generate a root CA](../docs/en/setup.md#generate-a-root-ca)
+3. Export the 12–256 byte `TUNNEL_INIT_ADMIN_PASSWORD` for the first launch and run `docker compose up -d --pull never server`. Open `http://SERVER_ADDRESS:9650/` and sign in as `admin` with the initial password. Remove the temporary password after initialization.
 
-Tunnel uses the following default listeners. Nginx provides public HTTPS on `443/TCP` and `443/UDP` for HTTP/1.1, HTTP/2, and HTTP/3. Use an Nginx build with the HTTP/3 module and allow public UDP 443 to reach Nginx.
+Tunnel uses the following default listeners.
 
 | Tunnel listener | Purpose |
 | --- | --- |
@@ -37,19 +45,33 @@ Tunnel uses the following default listeners. Nginx provides public HTTPS on `443
 
 Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The web console, management API, and HTTPS enrollment on port `9650` continue to use HTTP. The management API and enrollment exchange JSON. Upgrade the server and every client to the same source revision. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols)
 
-Direct HTTP/3 on `9650/UDP` uses the Tunnel gateway name and its deployment CA. Trust the public root certificate from `cert/root.pem` and use the configured gateway name in the HTTPS URL. Management authentication uses the usual HTTP credentials or session. Public browsers connect to Nginx on `443/TCP` or `443/UDP` and verify the Web site certificate.
+### HTTPS management access
+
+To serve the console over HTTPS, configure its hostname and site certificate in Nginx and listen on `443/TCP`. Enable `443/UDP` if you use HTTP/3. In `proxy_pass http://TUNNEL_WEB_ADDRESS:9650`, replace `TUNNEL_WEB_ADDRESS` with the hostname or IP address of the Tunnel server's web listener. Set the upstream `Host` to the site hostname and `X-Forwarded-Proto` to `https`. Have Nginx overwrite `X-Real-IP` with `$remote_addr`. You can enable `admin_secure_cookie` for HTTPS sign-ins. [Nginx configuration](nginx-console.conf)
+
+The management listener uses the client address from a single valid `X-Real-IP` header. If the header is missing, duplicated, or invalid, it uses the connection peer address. [Configuration reference](../docs/en/reference.md#server-configuration)
+
+For direct access to Tunnel on `9650/UDP`, use the configured gateway hostname and trust the deployment root certificate from `cert/root.pem`.
+
+The client enrollment endpoint uses HTTPS. For public enrollment, set `web_endpoint` to the HTTPS hostname and have Nginx forward `/_xigexb/device-key` to `9650/TCP`. Clients use their keys and PEM files to obtain the transport token and current Tunnel CA certificate.
 
 Business domains use a Web Reverse Proxy port selected from the pool. A port can serve several pages, APIs, and WebSocket services by domain and path. With Nginx, forward the business site to the selected business port and the management site to `9650/TCP`. [Business routing example](../docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy)
 
-Nginx proxies requests for `/_xigexb/device-key` to `9650/TCP`. The client uses its client key and extracted PEM files to obtain the transport token and current Tunnel CA certificate. If XTCP establishes a direct peer QUIC session, application traffic travels between the clients. When direct negotiation times out, the visitor connects to `9653`, and the gateway bridges traffic through the provider’s work relay. The probe advertises an address resolved from the gateway hostname in the listener’s address family, using the visitor port. Set `p2p_advertise` to a reachable external UDP address when your mapping uses a different address or port.
+Create TCPMUX routes under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由) and select a listener port from the pool. Select a port for any existing TCPMUX route before enabling it. Remove `tcpmux_proxy` from the server startup configuration before upgrading. [TCPMUX example](../docs/en/examples.md#share-a-tcp-entry-point-with-tcpmux)
+
+Disk persistence for pending traffic statistics batches is disabled by default. To enable it, set `TUNNEL_FLOW_JOURNAL: "true"` in the server service's Compose `environment` section. The service stores pending batches in `flow-journal/` under its data directory. With the default mount, the host path is `./data/flow-journal/`. [Server configuration](../docs/en/reference.md#server-configuration)
+
+If XTCP establishes a direct peer QUIC session, application traffic travels between the clients. When direct negotiation times out, the visitor connects to `9653`, and the gateway bridges traffic through the provider’s work relay. The probe advertises an address resolved from the gateway hostname in the listener’s address family, using the visitor port. Set `p2p_advertise` to a reachable external UDP address when your mapping uses a different address or port.
 
 Register a port from `1–65535` under **Resources → Port Resources** before creating a native TCP or UDP mapping. Tunnel reserves its listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The gateway starts listening as each enabled mapping takes effect. Port pools and groups start empty.
 
-To back up or move an installation, stop the server and copy `data/` and its matching database. SQLite is copied with `data/`. Back up MySQL or PostgreSQL using its database tools. Keep the original root certificate and private key separately when they reside in `cert/` or a custom location. Restore ownership and permissions for the service account before starting it. When moving a client, keep its identity directory, key, and connection settings.
+To back up or move an installation, stop the server and copy its data directory and matching database. The default SQLite database is copied with the data directory. Back up MySQL or PostgreSQL using its database tools. Keep the original root certificate and private key separately when they reside in `cert/` or a custom location. Restore ownership and permissions for the service account before starting it. When moving a client, keep its data directory, key, and connection settings.
 
 ### Client
 
-Set `TUNNEL_CLIENT_ENDPOINT` to the control address using the configured gateway hostname or IP address. Set the server HTTPS address with `TUNNEL_CLIENT_KEY_ENDPOINT` and the console-issued key with `TUNNEL_CLIENT_KEY`. To configure these in YAML, set `endpoint`, `client_key_endpoint`, and `client_key` in `app.yml` and enable the `./app.yml:/app/app.yml:ro` mount in Compose.
+Set `TUNNEL_CLIENT_ENDPOINT` to the control address using the configured gateway hostname or IP address. Set the server HTTPS address with `TUNNEL_CLIENT_WEB_ENDPOINT` and the console-issued key with `TUNNEL_CLIENT_KEY`. To configure these in YAML, set `endpoint`, `web_endpoint`, and `client_key` in `app.yml` and enable the `./app.yml:/app/app.yml:ro` mount in Compose.
+
+When upgrading a client, rename `client_key_endpoint` to `web_endpoint`, `--client-key-endpoint` to `--web-endpoint`, and `TUNNEL_CLIENT_KEY_ENDPOINT` to `TUNNEL_CLIENT_WEB_ENDPOINT`. Keep the configured HTTPS address.
 
 The client defaults to KCP on the control host at `9654/UDP`. Use `relay_endpoint` and `relay_endpoints`, or the corresponding `TUNNEL_CLIENT_RELAY_ENDPOINT` and `TUNNEL_CLIENT_RELAY_ENDPOINTS`, to configure other relays. A configured primary relay supplies the host for the automatic KCP address. An explicit KCP address overrides the automatic KCP address.
 
@@ -57,7 +79,7 @@ Extract the ZIP from the console into `cert/` to obtain `client.pem`, `client.ke
 
 To use different paths, set `certificate`, `certificate_key`, and `tunnel_ca` in `app.yml` or use `TUNNEL_CLIENT_CERTIFICATE`, `TUNNEL_CLIENT_CERTIFICATE_KEY`, and `TUNNEL_CLIENT_TUNNEL_CA`. Use paths inside the container.
 
-When upgrading an existing client that uses `root`, keep its identity directory and root certificate, and bind-mount its existing startup configuration read-only at `/app/app.yml`. Keep its existing paths inside the container.
+When upgrading an existing client that uses `root`, keep its data directory and root certificate. Update the configuration keys and bind-mount the startup configuration read-only at `/app/app.yml`. Keep the existing data and root certificate paths inside the container.
 
 Run `docker compose up -d --pull never client`. The container starts with its default command and reads `/app/app.yml`. Check the connection with `docker compose exec -T client /app/xtc status --config /app/app.yml`. [Client setup](../docs/en/setup.md#add-and-start-a-client)
 
@@ -69,6 +91,8 @@ Prepare the same server and client directories and bind-mounted files. The comma
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -e TUNNEL_HOST -e TUNNEL_DATABASE -e TUNNEL_DATABASE_URL \
+  -e TUNNEL_DATA_PATH -e TUNNEL_LOG_PATH \
+  -e TUNNEL_FLOW_JOURNAL \
   -e TUNNEL_P2P_ADVERTISE -e TUNNEL_INIT_ADMIN_PASSWORD \
   -e ROOT_CA_PEM_PATH -e ROOT_CA_KEY_PATH \
   -v "$PWD/cert:/app/cert:ro" \
@@ -76,12 +100,13 @@ docker run -d --restart always --name tunnel-server --network host \
   tunnel-local/server:dev
 ```
 
-Export `TUNNEL_CLIENT_ENDPOINT`, `TUNNEL_CLIENT_KEY_ENDPOINT`, `TUNNEL_CLIENT_KEY`, and any optional relay variables needed for your deployment in the shell running the command below.
+Export `TUNNEL_CLIENT_ENDPOINT`, `TUNNEL_CLIENT_WEB_ENDPOINT`, `TUNNEL_CLIENT_KEY`, and any optional relay variables needed for your deployment in the shell running the command below.
 
 ```sh
 docker run -d --restart always --name tunnel-client --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_KEY_ENDPOINT -e TUNNEL_CLIENT_KEY \
+  -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_WEB_ENDPOINT -e TUNNEL_CLIENT_KEY \
+  -e TUNNEL_DATA_PATH -e TUNNEL_LOG_PATH \
   -e TUNNEL_CLIENT_CERTIFICATE -e TUNNEL_CLIENT_CERTIFICATE_KEY -e TUNNEL_CLIENT_TUNNEL_CA \
   -e TUNNEL_CLIENT_WEB_CA \
   -e TUNNEL_CLIENT_RELAY_ENDPOINT -e TUNNEL_CLIENT_RELAY_ENDPOINTS \
@@ -91,12 +116,14 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## Start native binaries
 
-Use native binaries and console assets built from the same revision. Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. Before the first start, also set `admin_password`, `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password_file`. Open the console using the Nginx HTTPS hostname to add clients and download their certificate ZIPs. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
+Use server and client binaries built from the same revision. Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. Before the first start, also set `admin_password`, `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password_file`. Open `http://SERVER_ADDRESS:9650/` and sign in to add clients and download their certificate ZIPs. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
 
 ```sh
 ./server --config ./server.yml run
 ./client --config ./client.yml run
 ```
+
+To persist pending traffic statistics batches, set `flow_journal: true` in the server configuration or run `./server --config ./server.yml run --flow-journal`.
 
 ## Deploy from source
 

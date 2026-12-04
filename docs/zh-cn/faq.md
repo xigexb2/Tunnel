@@ -8,7 +8,7 @@
 
 ## 客户端连不上怎么排查？
 
-确认控制端口可达，控制地址的域名或 IP 与网关证书匹配。检查从 ZIP 解压的三份 PEM 文件和证书有效期，确认 `client_key` 或 `TUNNEL_CLIENT_KEY` 属于该客户端。检查 `client_key_endpoint` 指向的服务器 Web HTTPS 地址是否可达。提供端还需检查工作中继地址。运行 `client --config client.yml verify` 离线检查证书和中继配置，运行中用 `client --config client.yml status` 查看连接状态。 [配置参考](reference.md)
+确认控制端口可达，控制地址的域名或 IP 与网关证书匹配。检查从 ZIP 解压的三份 PEM 文件和证书有效期，确认 `client_key` 或 `TUNNEL_CLIENT_KEY` 属于该客户端。检查 `web_endpoint` 指向的服务器 Web HTTPS 地址是否可达。提供端还需检查工作中继地址。运行 `client --config client.yml verify` 离线检查证书和中继配置，运行中用 `client --config client.yml status` 查看连接状态。 [配置参考](reference.md)
 
 ## 客户端在线，映射为什么连不上？
 
@@ -16,4 +16,4 @@
 
 ## 重启或升级要保留哪些文件？
 
-服务端停机后，复制 `data/` 和数据库，另行保留 `cert/` 中的根证书及私钥。恢复属主和权限后启动。客户端保留 `identity` 指向的目录、客户端密钥和连接配置。先前用 `root` 部署的客户端一并保留原根证书。服务端与客户端使用同一源码版本同步升级。 [部署指南](../../deploy/README.md)
+服务端停机后，复制数据目录和数据库，另行保留 `cert/` 中的根证书及私钥。恢复属主和权限后启动。客户端保留数据目录、客户端密钥和连接配置。先前用 `root` 部署的客户端一并保留原根证书。服务端与客户端使用同一源码版本同步升级。 [部署指南](../../deploy/README.md)

@@ -72,7 +72,10 @@ async fn list(
         Ingress::new("HTTPS 终止", public.https_terminate.is_some()),
     ];
     let https = [Ingress::new("HTTPS 透传", public.https.is_some())];
-    let tcpmux = [Ingress::new("HTTP CONNECT", public.tcpmux.is_some())];
+    let tcpmux = [Ingress::new(
+        "HTTP CONNECT 业务端口",
+        native.config().is_some(),
+    )];
     let private = [Ingress::new("授权中继", true)];
     let xtcp = [
         Ingress::new("P2P 直连探测", state.p2p_enabled.load(Ordering::Acquire)),

@@ -4,10 +4,12 @@
 
 ## 准备同一版本的制品
 
-- **原生程序**从当前源码构建与目标系统和架构匹配的 `server`、`client` 和 Web 管理台资源。将配置模板复制到各自的部署目录。下文以 `server`、`client` 表示已在 `PATH` 中的命令，直接从当前目录运行时用 `./server`、`./client`，Windows PowerShell 用 `.\server.exe`、`.\client.exe`。 [从源码编译](build.md)
+- **原生程序**使用与目标系统和架构匹配的同版本 `server` 和 `client`。服务端二进制内置 Web 管理台。将配置模板复制到各自的部署目录。下文以 `server`、`client` 表示已在 `PATH` 中的命令，直接从当前目录运行时用 `./server`、`./client`，Windows PowerShell 用 `.\server.exe`、`.\client.exe`。 [从源码编译](build.md)
 - **Docker 镜像**从同一源码版本构建两端镜像，并在 Linux 上使用对应的宿主机网络 Compose 文件。在文件内填写本地镜像标签，服务端还需在 `environment` 设置 `TUNNEL_DATABASE_URL`，连接已有的 MySQL。 [Compose 部署布局](../../deploy/README.md#docker-compose-启动) · [构建两端镜像](../../deploy/README.md#从源码部署)
 
 公开发行的二进制、容器镜像和配置按版本标签配套使用。 [公开发行列表](https://github.com/xigexb2/Tunnel/releases)
+
+两端默认在可执行文件旁创建 `data/` 和 `logs/`，容器默认使用 `/app/data` 和 `/app/logs`。自定义目录使用 `data_path`、`log_path`。 [数据和日志目录](reference.md#数据和日志目录)
 
 ## 生成根 CA
 
@@ -32,23 +34,27 @@ chmod 600 cert/root.key
 
 使用 MySQL 或 PostgreSQL 时，先创建专用数据库并配置有建表权限的账号。初始管理员密码为 12–256 字节，命令行、环境变量、配置文件依次优先。可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password`，也可指定密码文件。管理员初始化后可移除临时设置。 [密码设置](reference.md#服务端配置)
 
-首次启动时，服务端用根 CA 自动生成 **Tunnel CA 证书**和私钥，保存到 `data/secrets/managed/`，之后用 Tunnel CA 签发网关和客户端证书。保留根证书和根私钥供 Tunnel CA 轮换使用。服务端默认在 Tunnel CA 证书到期前 7 天用同一根 CA 生成新证书。网关证书默认每 6 小时轮换一次。
+首次启动时，服务端用根 CA 自动生成 **Tunnel CA 证书**和私钥，保存到数据目录的 `secrets/managed/`，之后用 Tunnel CA 签发网关和客户端证书。保留根证书和根私钥供 Tunnel CA 轮换使用。服务端默认在 Tunnel CA 证书到期前 7 天用同一根 CA 生成新证书。网关证书默认每 6 小时轮换一次。
 
 需要手动轮换时，使用配置了 `pki_trust` 权限的管理员账号，在「资源 → 证书轮换 → 网关与密钥」点击「轮换 Tunnel CA 证书」，输入当前登录密码和认证器验证码。服务端通过 `TUNNEL_ROTATION_AUTH_FILE` 或 `--rotation-auth-file` 读取轮换授权配置。
 
 原生部署执行 `server --config ./server.yml run`。构建或加载本地镜像后，在服务端部署目录执行 `docker compose up -d --pull never server`。
 
-用 `admin` 和初始密码登录。通过 Nginx 配置的 HTTPS 域名登录，Nginx 将请求转发至 `9650/TCP`。后续启动需保留原数据库及 `data/` 目录。
+在浏览器打开 `http://服务器地址:9650/`，用 `admin` 和初始密码登录。后续启动需保留原数据库及数据目录。 [HTTPS 入口配置](../../deploy/README.md#https-管理入口)
 
 ## 添加并启动客户端
 
+客户端领证和获取传输口令使用 HTTPS。需要向公网提供领证入口时，配置 HTTPS 域名并将 `web_endpoint` 指向该域名。 [HTTPS 入口配置](../../deploy/README.md#https-管理入口)
+
 1. 在管理台「客户端 → 列表」点击「添加客户端」并填写名称。服务端会为这个客户端生成专属证书。在「连接客户端」窗口或客户端详情的「证书」页点击「下载客户端证书」。首次下载时输入当前账号密码，同一登录会话在验证后的 5 分钟内可直接下载。通过「客户端密钥」复制该客户端的密钥。
 2. 将下载的 ZIP 解压到客户端部署目录的 `cert/`，得到 `client.pem`、`client.key` 和 `tunnel-ca.pem`。证书从签发起最长有效 24 小时，请在到期前启动客户端。Linux 将 `client.key` 的权限设为 `0600`，容器部署将属主设为 UID `10001` 并确保该用户可读取其余证书。
-3. 原生部署在 `client.yml` 中设置 `endpoint`，主机部分须与服务端的网关域名或 IP 一致。用 `client_key_endpoint` 配置服务器 Web HTTPS 地址，将管理台的客户端密钥填入 `client_key`，并让 `certificate`、`certificate_key`、`tunnel_ca` 分别指向解压出的三个文件。执行 `client --config ./client.yml run`。Compose 部署设置 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_KEY_ENDPOINT` 和 `TUNNEL_CLIENT_KEY`，再执行 `docker compose up -d --pull never client`。 [容器部署说明](../../deploy/README.md#客户端) · [配置参考](reference.md#客户端配置)
+3. 原生部署在 `client.yml` 中设置 `endpoint`，主机部分须与服务端的网关域名或 IP 一致。用 `web_endpoint` 配置服务器 Web HTTPS 地址，将管理台的客户端密钥填入 `client_key`，并让 `certificate`、`certificate_key`、`tunnel_ca` 分别指向解压出的三个文件。执行 `client --config ./client.yml run`。Compose 部署设置 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_WEB_ENDPOINT` 和 `TUNNEL_CLIENT_KEY`，再执行 `docker compose up -d --pull never client`。 [容器部署说明](../../deploy/README.md#客户端) · [配置参考](reference.md#客户端配置)
 4. 首次启动时，客户端加载 PEM 文件，通过服务器 Web HTTPS 地址证明持有客户端私钥并取得传输口令，再连接 `9651/TCP` 的双向 TLS 控制入口。在管理台确认客户端上线。
 
-客户端证书默认每 6 小时轮换，客户端在线后执行。用户保存过的轮换策略按所设的到期提前量执行。升级或迁移时保留 `identity` 目录、客户端密钥和连接配置。使用 `root` 的既有客户端可继续使用现有配置和根证书。 [客户端配置模板](../../deploy/client.yml) · [使用示例](examples.md)
+客户端证书默认每 6 小时轮换，客户端在线后执行。用户保存过的轮换策略按所设的到期提前量执行。升级或迁移时保留客户端的数据目录、密钥和连接配置。使用 `root` 的既有客户端可继续使用原根证书。 [客户端配置模板](../../deploy/client.yml) · [使用示例](examples.md)
 
 KCP 中继默认使用控制地址的主机和 `9654/UDP`。跨主机部署时，放行到服务端的 `9654/UDP`。 [工作中继设置](reference.md#客户端配置)
 
 创建原生 TCP 或 UDP 映射前，先在「资源 → 端口资源」登记外部端口。可登记的范围为 `1–65535`，服务端自身的监听端口除外。同一业务端口号可分别用于 TCP 和 UDP。 [原生端口映射示例](examples.md#通过-tcp-端口访问内网-ssh)
+
+TCPMUX 在「穿透映射 → 路由穿透 → 业务路由」中配置。启用路由前，从端口池选择已授权的 TCP 端口。 [TCPMUX 示例](examples.md#用-tcpmux-共享-tcp-入口)

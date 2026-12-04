@@ -66,8 +66,8 @@ export type PublicRouteInfo = Omit<MappingRelay, 'relay_protocol' | 'relay_compr
   members?: PublicMember[]
   metrics: { active: number; established: string; failed: string; upload: string; download: string }
 }
-export type PublicEndpoints = Record<PublicKind | 'https_terminate' | 'https_http3', string | null>
-export type PublicWebPort = { port: number; http: boolean; https: boolean; http3: boolean }
+export type PublicEndpoints = Record<'http' | 'https' | 'https_terminate' | 'https_http3', string | null>
+export type PublicRoutePort = { port: number; http: boolean; https: boolean; http3: boolean; tcpmux: boolean }
 export type PublicSnapshot = {
   routes: PublicRouteInfo[]
   endpoints: PublicEndpoints
@@ -77,7 +77,7 @@ export type PublicSnapshot = {
 
 export const getPublicDomains = (signal?: AbortSignal) => api<PublicDomain[]>('/public-domains', 'GET', undefined, signal)
 export const getPublicRoutes = (signal?: AbortSignal) => api<PublicSnapshot>('/public-routes', 'GET', undefined, signal)
-export const getPublicWebPorts = (signal?: AbortSignal) => api<PublicWebPort[]>('/public-routes/ports', 'GET', undefined, signal)
+export const getPublicRoutePorts = (signal?: AbortSignal) => api<PublicRoutePort[]>('/public-routes/ports', 'GET', undefined, signal)
 export const savePublicDomain = (host: string, owner: string) => api<PublicDomain>('/public-domains', 'POST', { host, owner })
 const domainPath = (host: string) => '/public-domains/' + encodeURIComponent(host)
 export const removePublicDomain = (host: string) => api(domainPath(host), 'DELETE')

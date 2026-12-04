@@ -1,14 +1,12 @@
 //! TCPMUX 入口使用 CONNECT 目标和代理用户名选择已注册的转发路由
 
-use std::{io, sync::Arc, time::Duration};
+use std::{io, net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
-    net::{TcpListener, TcpStream},
-    sync::Semaphore,
-    task::JoinSet,
-    time::{sleep, timeout},
+    net::TcpStream,
+    time::timeout,
 };
 use tokio_tungstenite::tungstenite::http::uri::Authority;
 use tunnel_storage::{PublicKind, SecurityProtocol};
@@ -19,7 +17,6 @@ use crate::server_hooks::AccessRejection;
 
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
-const MAX_CONNECTIONS: usize = 512;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const OK: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
@@ -37,37 +34,24 @@ const FORBIDDEN: &[u8] =
 const UNAVAILABLE: &[u8] =
     b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 
-pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> Result<()> {
-    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    let mut tasks = JoinSet::new();
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => match accepted {
-                Ok((mut tcp, peer)) => {
-                    let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
-                    let routing = routing.clone();
-                    tasks.spawn(async move {
-                        let _permit = permit;
-                        if let Err(error) = async {
-                            let actual_local_port = tcp.local_addr()?.port();
-                            let (source, destination) = routing.trusted_proxies.connection_addresses(&mut tcp, peer).await?;
-                            let peer = IngressPeer { source, destination, actual_local_port, protocol: SecurityProtocol::Tcpmux, web: None };
-                            connect(tcp, peer, &routing).await
-                        }.await {
-                            tracing::debug!(%error, "TCPMUX 连接已结束");
-                        }
-                    });
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "TCPMUX 入口接收连接失败");
-                    sleep(Duration::from_millis(100)).await;
-                }
-            },
-            Some(result) = tasks.join_next() => if let Err(error) = result {
-                tracing::error!(%error, "TCPMUX 连接任务异常退出");
-            },
-        }
-    }
+pub(super) async fn serve(
+    mut tcp: TcpStream,
+    remote: SocketAddr,
+    routing: &PublicIngress,
+) -> Result<()> {
+    let actual_local_port = tcp.local_addr()?.port();
+    let (source, destination) = routing
+        .trusted_proxies
+        .connection_addresses(&mut tcp, remote)
+        .await?;
+    let peer = IngressPeer {
+        source,
+        destination,
+        actual_local_port,
+        protocol: SecurityProtocol::Tcpmux,
+        web: None,
+    };
+    connect(tcp, peer, routing).await
 }
 
 async fn connect(mut tcp: TcpStream, peer: IngressPeer, routing: &PublicIngress) -> Result<()> {

@@ -1,9 +1,7 @@
 # 必填。通过 TUNNEL_HOST 提供客户端实际连接的网关域名或 IP，例如 api.tunnel.example.com。
 database: mysql
-data: data
-log_dir: logs
-web: /app/web/console/dist
-# 从 cert 读取根证书和私钥，Tunnel CA 证书和私钥保存到 data/secrets/managed
-admin_secure_cookie: true
+# 从 cert 读取根证书和私钥，Tunnel CA 证书和私钥保存到数据目录的 secrets/managed。
+# 管理台通过 HTTPS 访问时可开启安全 Cookie。
+# admin_secure_cookie: true
 # 需要公布不同的公网 UDP 地址或端口时，可设置 TUNNEL_P2P_ADVERTISE。
 # p2p_advertise: "203.0.113.10:9653"

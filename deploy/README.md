@@ -2,7 +2,15 @@
 
 [English](README.en.md) · [GitHub Releases](https://github.com/xigexb2/Tunnel/releases)
 
-从同一源码版本构建服务端、客户端和管理台，并使用同版本部署文件。 [从源码部署](#从源码部署)
+使用同一源码版本的服务端、客户端和部署文件。服务端内置 Web 管理台。 [从源码部署](#从源码部署)
+
+## 数据和日志目录
+
+服务端和客户端启动时默认在可执行文件旁创建 `data/` 和 `logs/`。容器默认使用 `/app/data` 和 `/app/logs`，Compose 示例把宿主目录 `./data` 和 `./logs` 分别挂载到这两个位置。
+
+自定义目录时，命令行的 `--data-path`、`--log-path` 优先于环境变量 `TUNNEL_DATA_PATH`、`TUNNEL_LOG_PATH`，再到配置文件的 `data_path`、`log_path`。只设置数据目录时，日志写到该目录同级的 `logs/`。例如 `/srv/tunnel/state` 对应 `/srv/tunnel/logs`。程序会创建缺失的目录。容器使用自定义路径时，一并调整相应的可写挂载。证书和配置文件继续按各自的配置路径读取。 [配置参考](../docs/zh-cn/reference.md#数据和日志目录)
+
+升级时让 `data_path` 指向原服务端数据目录或原客户端身份目录。旧 YAML 中的服务端 `data` 和客户端 `identity` 改为 `data_path`，两端的 `log_dir` 改为 `log_path`。若此前通过命令行或环境变量指定这些路径，改用对应的新参数或变量，保留原目录、数据库、证书和密钥。
 
 ## Docker Compose 启动
 
@@ -22,10 +30,10 @@ security_opt:
 此示例使用 `network_mode: host`。使用桥接网络时，由部署方通过 Docker 的 `ports` 映射所需的 TCP 和 UDP 端口。保留原数据库、数据卷和客户端身份目录后，按新端口配置升级服务器和客户端。
 
 1. Compose 模板要求设置 `TUNNEL_HOST`。填写客户端实际连接的网关域名或 IP，网关证书的 SAN 使用这个值。程序也可通过 `--host` 或配置文件中的 `host` 读取该值，缺少时拒绝启动。默认使用 MySQL，连接串由 `TUNNEL_DATABASE_URL` 提供。选择 PostgreSQL 或 SQLite 时将 `TUNNEL_DATABASE` 设为 `postgres` 或 `sqlite`。使用 MySQL 或 PostgreSQL 时，创建专用数据库并授予其账号建表和数据写入权限。
-2. 在部署目录创建 `cert/`、`data/` 和 `logs/`。使用 OpenSSL 3 生成 `cert/root.pem` 和 `cert/root.key`。使用自定义文件名时，在 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 中填写容器内路径，例如 `/app/cert/company.pem` 和 `/app/cert/company.key`。将根私钥的属主设为容器用户 UID `10001`，权限设为 `0600`。确保 UID/GID `10001:10001` 可读取根证书，并可写入数据和日志目录。首次启动时服务端自动生成 Tunnel CA 证书和私钥，保存在 `data/secrets/managed/`。保留根证书和根私钥供轮换使用。 [生成根 CA](../docs/zh-cn/setup.md#生成根-ca)
-3. 首次启动导出 12–256 字节的 `TUNNEL_INIT_ADMIN_PASSWORD`，再执行 `docker compose up -d --pull never server`。初始化后可移除临时密码。为 Nginx 设置管理台域名和 HTTPS 证书，把 `proxy-ip` 改为 Tunnel 主机。Nginx 终止 TLS 并转发至 `9650/TCP`。管理台记录连接对端地址。 [Nginx 配置](nginx-console.conf)
+2. 在部署目录准备宿主挂载的 `cert/`、`data/` 和 `logs/`。使用 OpenSSL 3 生成 `cert/root.pem` 和 `cert/root.key`。使用自定义文件名时，在 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 中填写容器内路径，例如 `/app/cert/company.pem` 和 `/app/cert/company.key`。将根私钥的属主设为容器用户 UID `10001`，权限设为 `0600`。确保 UID/GID `10001:10001` 可读取根证书，并可写入数据和日志目录。首次启动时服务端自动生成 Tunnel CA 证书和私钥，保存在数据目录的 `secrets/managed/` 中。保留根证书和根私钥供轮换使用。 [生成根 CA](../docs/zh-cn/setup.md#生成根-ca)
+3. 首次启动导出 12–256 字节的 `TUNNEL_INIT_ADMIN_PASSWORD`，再执行 `docker compose up -d --pull never server`。打开 `http://服务器地址:9650/`，用 `admin` 和初始密码登录。初始化后可移除临时密码。
 
-默认服务端监听如下。Nginx 的公开 HTTPS 入口使用 `443/TCP` 和 `443/UDP`，支持 HTTP/1.1、HTTP/2 和 HTTP/3。选择带 HTTP/3 模块的 Nginx，并允许公网 UDP 443 到达 Nginx。
+服务端默认监听下列端口。
 
 | Tunnel 监听 | 用途 |
 | --- | --- |
@@ -37,19 +45,33 @@ security_opt:
 
 业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。`9650` 的管理台、管理 API 和 HTTPS 领证继续使用 HTTP，管理 API 与领证接口使用 JSON。服务端与所有客户端须使用同一源码版本同步升级。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议)
 
-直连 `9650/UDP` 时，通过网关域名访问并信任 `cert/root.pem` 中的部署根证书。管理认证沿用 HTTP 凭据或会话。公网浏览器通过 `443/TCP` 或 `443/UDP` 接入 Nginx，并校验站点证书。
+### HTTPS 管理入口
+
+用 Nginx 提供 HTTPS 时，配置管理台域名和站点证书，监听 `443/TCP`。需要 HTTP/3 时再启用 `443/UDP`。在 `proxy_pass http://TUNNEL_WEB_ADDRESS:9650` 中，将 `TUNNEL_WEB_ADDRESS` 换成服务端 Web 地址的域名或 IP。上游请求的 `Host` 使用站点域名，`X-Forwarded-Proto` 设为 `https`，`X-Real-IP` 由 Nginx 用 `$remote_addr` 覆盖。通过 HTTPS 登录时可开启 `admin_secure_cookie`。 [Nginx 配置](nginx-console.conf)
+
+管理入口采用单个有效 `X-Real-IP` 中的客户端地址。请求头缺失、重复或无效时，使用连接对端地址。 [配置参考](../docs/zh-cn/reference.md#服务端配置)
+
+直接访问 Tunnel 的 `9650/UDP` 时，使用网关域名并信任 `cert/root.pem` 中的部署根证书。
+
+客户端的领证地址使用 HTTPS。对公网提供领证入口时，将 `web_endpoint` 指向 HTTPS 域名，由 Nginx 把 `/_xigexb/device-key` 转发到 `9650/TCP`。客户端使用密钥和 PEM 文件取得传输口令及当前 Tunnel CA 证书。
 
 业务域名使用从端口池选择的 Web 反向代理端口。同一端口可按域名与路径分流多个网页、API 和 WebSocket 服务。使用 Nginx 时，将业务站点转发到所选业务端口，将管理站点转发到 `9650/TCP`。 [业务配置示例](../docs/zh-cn/examples.md#用-web-反向代理发布内网应用)
 
-Nginx 将 `/_xigexb/device-key` 请求转发到 `9650/TCP`。客户端使用密钥和解压后的 PEM 文件获取传输口令及当前 Tunnel CA 证书。XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到提供端所用的工作中继。探测默认公布网关域名解析到的同地址族 IP 和访问者端口。如果外部 UDP 映射使用不同地址或端口，在 `p2p_advertise` 填写客户端可达的外部地址。
+TCPMUX 在管理台的「穿透映射 → 路由穿透 → 业务路由」中创建，从端口池选择监听端口。既有未选端口的 TCPMUX 路由需补选端口后再启用，升级前从服务端启动配置移除 `tcpmux_proxy`。 [TCPMUX 示例](../docs/zh-cn/examples.md#用-tcpmux-共享-tcp-入口)
+
+流量统计的待确认批次默认关闭磁盘持久化。需要时，在服务端 Compose 的 `environment` 中设置 `TUNNEL_FLOW_JOURNAL: "true"`。待确认批次保存在数据目录的 `flow-journal/`，使用默认挂载时在宿主机 `./data/flow-journal/` 下。 [服务端配置](../docs/zh-cn/reference.md#服务端配置)
+
+XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到提供端所用的工作中继。探测默认公布网关域名解析到的同地址族 IP 和访问者端口。如果外部 UDP 映射使用不同地址或端口，在 `p2p_advertise` 填写客户端可达的外部地址。
 
 在「资源 → 端口资源」登记 `1–65535` 范围内的业务端口后，才能创建原生 TCP 或 UDP 映射。TCP 和 UDP 可分别使用同一业务端口号，网关在各映射启用并生效后按需监听。服务端自身的监听端口号保留给服务端。端口池和端口组初始为空。
 
-备份或迁移时，停止服务端，复制 `data/` 和对应数据库。SQLite 数据库随 `data/` 复制，MySQL 或 PostgreSQL 使用数据库备份。根 CA 放在 `cert/` 或自定义位置时，另外保留原根证书和私钥。恢复后设置服务账号所需的属主与权限，再启动服务。迁移客户端时保留身份目录、密钥和连接配置。
+备份或迁移时，停止服务端，复制数据目录和对应数据库。默认的 SQLite 数据库随数据目录复制，MySQL 或 PostgreSQL 使用数据库备份。根 CA 放在 `cert/` 或自定义位置时，另外保留原根证书和私钥。恢复后设置服务账号所需的属主与权限，再启动服务。迁移客户端时保留数据目录、密钥和连接配置。
 
 ### 客户端
 
-设置控制地址 `TUNNEL_CLIENT_ENDPOINT`，主机部分须与服务端配置的网关域名或 IP 一致。用 `TUNNEL_CLIENT_KEY_ENDPOINT` 设置服务器 Web HTTPS 地址，用 `TUNNEL_CLIENT_KEY` 设置管理台显示的客户端密钥。也可在 `app.yml` 填写 `endpoint`、`client_key_endpoint`、`client_key`，再启用 Compose 中的 `./app.yml:/app/app.yml:ro` 挂载。
+设置控制地址 `TUNNEL_CLIENT_ENDPOINT`，主机部分须与服务端配置的网关域名或 IP 一致。用 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置服务器 Web HTTPS 地址，用 `TUNNEL_CLIENT_KEY` 设置管理台显示的客户端密钥。也可在 `app.yml` 填写 `endpoint`、`web_endpoint`、`client_key`，再启用 Compose 中的 `./app.yml:/app/app.yml:ro` 挂载。
+
+升级客户端时，将 `client_key_endpoint` 改为 `web_endpoint`，`--client-key-endpoint` 改为 `--web-endpoint`，`TUNNEL_CLIENT_KEY_ENDPOINT` 改为 `TUNNEL_CLIENT_WEB_ENDPOINT`，沿用原 HTTPS 地址。
 
 客户端默认通过控制地址的主机连接 `9654/UDP` KCP 中继。可用 `relay_endpoint`、`relay_endpoints` 或对应的 `TUNNEL_CLIENT_RELAY_ENDPOINT`、`TUNNEL_CLIENT_RELAY_ENDPOINTS` 配置其他中继。指定主中继后，客户端用该主机补充默认 KCP 地址。显式 KCP 地址优先于自动地址。
 
@@ -57,7 +79,7 @@ Nginx 将 `/_xigexb/device-key` 请求转发到 `9650/TCP`。客户端使用密�
 
 文件位置不同时，可在 `app.yml` 设置 `certificate`、`certificate_key` 和 `tunnel_ca`，或使用 `TUNNEL_CLIENT_CERTIFICATE`、`TUNNEL_CLIENT_CERTIFICATE_KEY` 和 `TUNNEL_CLIENT_TUNNEL_CA`。使用容器内的路径。
 
-使用 `root` 配置的既有客户端升级时，保留原身份目录和根证书，并把原启动配置只读挂载到 `/app/app.yml`。保留其容器内原路径。
+使用 `root` 配置的既有客户端升级时，保留原数据目录和根证书。更新配置键后，把启动配置只读挂载到 `/app/app.yml`，并保持数据和根证书的容器内路径。
 
 执行 `docker compose up -d --pull never client`。容器以镜像内置的启动命令读取 `/app/app.yml`。使用 `docker compose exec -T client /app/xtc status --config /app/app.yml` 查看连接状态。 [添加并启动客户端](../docs/zh-cn/setup.md#添加并启动客户端)
 
@@ -69,6 +91,8 @@ Nginx 将 `/_xigexb/device-key` 请求转发到 `9650/TCP`。客户端使用密�
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -e TUNNEL_HOST -e TUNNEL_DATABASE -e TUNNEL_DATABASE_URL \
+  -e TUNNEL_DATA_PATH -e TUNNEL_LOG_PATH \
+  -e TUNNEL_FLOW_JOURNAL \
   -e TUNNEL_P2P_ADVERTISE -e TUNNEL_INIT_ADMIN_PASSWORD \
   -e ROOT_CA_PEM_PATH -e ROOT_CA_KEY_PATH \
   -v "$PWD/cert:/app/cert:ro" \
@@ -76,12 +100,13 @@ docker run -d --restart always --name tunnel-server --network host \
   tunnel-local/server:dev
 ```
 
-在运行下方客户端命令的 shell 中导出 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_KEY_ENDPOINT`、`TUNNEL_CLIENT_KEY` 以及部署需要的可选中继环境变量。
+在运行下方客户端命令的 shell 中导出 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_WEB_ENDPOINT`、`TUNNEL_CLIENT_KEY` 以及部署需要的可选中继环境变量。
 
 ```sh
 docker run -d --restart always --name tunnel-client --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_KEY_ENDPOINT -e TUNNEL_CLIENT_KEY \
+  -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_WEB_ENDPOINT -e TUNNEL_CLIENT_KEY \
+  -e TUNNEL_DATA_PATH -e TUNNEL_LOG_PATH \
   -e TUNNEL_CLIENT_CERTIFICATE -e TUNNEL_CLIENT_CERTIFICATE_KEY -e TUNNEL_CLIENT_TUNNEL_CA \
   -e TUNNEL_CLIENT_WEB_CA \
   -e TUNNEL_CLIENT_RELAY_ENDPOINT -e TUNNEL_CLIENT_RELAY_ENDPOINTS \
@@ -91,12 +116,14 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 原生启动
 
-使用同一源码构建出的两端二进制及管理台资源。启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。首次启动还需设置 `admin_password`，也可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file`。通过 Nginx HTTPS 域名打开管理台，添加客户端并下载证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
+使用同一源码版本的服务端和客户端二进制。启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。首次启动还需设置 `admin_password`，也可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file`。打开 `http://服务器地址:9650/`，登录后添加客户端并下载证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
 
 ```sh
 ./server --config ./server.yml run
 ./client --config ./client.yml run
 ```
+
+需要持久化待确认的流量统计时，在服务端配置中设置 `flow_journal: true`，或执行 `./server --config ./server.yml run --flow-journal`。
 
 ## 从源码部署
 

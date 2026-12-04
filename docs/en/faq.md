@@ -8,7 +8,7 @@ Port `9650` serves the Tunnel console, management API, and device enrollment. TC
 
 ## What should I check when a client won't connect?
 
-Check that the control port is reachable and its hostname or IP matches the gateway certificate. Check the three extracted PEM files and certificate validity. Verify that `client_key` or `TUNNEL_CLIENT_KEY` belongs to this client and that the server Web HTTPS address at `client_key_endpoint` is reachable. For a provider, check the work relay address. Use `client --config client.yml verify` to check the certificate and relay configuration offline, and `client --config client.yml status` to check a running client's control connection. [Configuration reference](reference.md)
+Check that the control port is reachable and its hostname or IP matches the gateway certificate. Check the three extracted PEM files and certificate validity. Verify that `client_key` or `TUNNEL_CLIENT_KEY` belongs to this client and that the server Web HTTPS address at `web_endpoint` is reachable. For a provider, check the work relay address. Use `client --config client.yml verify` to check the certificate and relay configuration offline, and `client --config client.yml status` to check a running client's control connection. [Configuration reference](reference.md)
 
 ## Why can't I reach a mapping when the client is online?
 
@@ -16,4 +16,4 @@ Test the target from the provider host, then check that the mapping is enabled a
 
 ## What should I keep when restarting or upgrading?
 
-Stop the server and copy `data/` and the matching database. Keep the server's root certificate and private key in `cert/` as well. Restore file ownership and permissions before restarting. On the client, keep the `identity` directory, client key, and connection settings. If the client was deployed with `root`, keep its root certificate as well. Upgrade the server and clients together using the same revision. [Deployment guide](../../deploy/README.en.md)
+Stop the server and copy its data directory and the matching database. Keep the server's root certificate and private key in `cert/` as well. Restore file ownership and permissions before restarting. On the client, keep its data directory, client key, and connection settings. If the client was deployed with `root`, keep its root certificate as well. Upgrade the server and clients together using the same revision. [Deployment guide](../../deploy/README.en.md)

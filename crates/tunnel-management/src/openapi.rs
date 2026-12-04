@@ -2,6 +2,7 @@
 
 mod access;
 mod acme;
+mod appearance;
 mod core;
 mod credentials;
 mod history;
@@ -169,6 +170,7 @@ pub fn openapi_document() -> Value {
         }
     });
     access::register(&mut document);
+    appearance::register(&mut document);
     ports::register(&mut document);
     ingress::register(&mut document);
     acme::register(&mut document);

@@ -21,9 +21,6 @@ impl HealthChecks {
         self: Arc<Self>,
         routing: Arc<PublicIngress>,
     ) -> Result<()> {
-        if !routing.endpoints.any_configured() {
-            return std::future::pending().await;
-        }
         let mut tasks = JoinSet::new();
         loop {
             let next_cycle = Instant::now() + SCAN_INTERVAL;
@@ -54,7 +51,7 @@ impl HealthChecks {
             after.clone_from(&last.id);
             for scanned in routes {
                 if scanned.config.health_check.is_none()
-                    || !routing.endpoints.listens(scanned.config.kind)
+                    || !routing.endpoints.listens_route(&scanned.config)
                     || !self.due(&scanned)
                 {
                     continue;
@@ -78,7 +75,7 @@ impl HealthChecks {
                 };
                 // 配置可能在扫描分页后更新，探测必须使用当前已提交的代次。
                 if !route.config.enabled
-                    || !routing.endpoints.listens(route.config.kind)
+                    || !routing.endpoints.listens_route(&route.config)
                     || !self.due(&route)
                 {
                     continue;

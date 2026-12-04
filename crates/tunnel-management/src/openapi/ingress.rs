@@ -81,7 +81,7 @@ pub(super) fn register(document: &mut Value) {
         "post":create_route
     });
     paths["/public-routes/ports"] = json!({
-        "get":Access::Read.operation("listPublicWebPorts","读取当前账号可选的 Web 监听端口",&[],None,array("PublicWebPort"))
+        "get":Access::Read.operation("listPublicWebPorts","读取当前账号可选的 Web 和 TCPMUX 业务端口",&[],None,array("PublicWebPort"))
     });
     paths["/public-routes/{id}"] = json!({"put":update_route,"delete":delete_route});
 
@@ -147,7 +147,7 @@ fn public_schemas(schemas: &mut Value) {
             "label":{"type":"string"},"host":{"type":"string"},"kind":{"enum":["http","https","tcpmux","ws","wss"]},
             "provider":uuid_schema(),"target":{"type":"string"},"enabled":{"type":"boolean"},
             "port":{"type":"integer","minimum":1,"maximum":65535},
-            "listen_port":{"type":["integer","null"],"minimum":1,"maximum":65535,"description":"Web 反向代理从端口池选择的监听端口"},
+            "listen_port":{"type":["integer","null"],"minimum":1,"maximum":65535,"description":"Web 反向代理和 TCPMUX 从端口池选择的业务监听端口。新增或启用 TCPMUX 路由时必填。"},
             "web_tls":{"type":"boolean","default":false,"description":"启用 HTTPS/WSS，需要有效业务证书"},
             "web_http3":{"type":"boolean","default":false,"description":"HTTPS 路由同时使用同号 UDP 监听 HTTP/3"},
             "targets":{"type":"array","minItems":1,"maxItems":8,"items":object(
@@ -163,9 +163,9 @@ fn public_schemas(schemas: &mut Value) {
         }),
     );
     schemas["PublicWebPort"] = object(
-        &["port", "http", "https", "http3"],
+        &["port", "http", "https", "http3", "tcpmux"],
         json!({"port":{"type":"integer","minimum":1,"maximum":65535},"http":{"type":"boolean"},
-            "https":{"type":"boolean"},"http3":{"type":"boolean"}}),
+            "https":{"type":"boolean"},"http3":{"type":"boolean"},"tcpmux":{"type":"boolean"}}),
     );
     schemas["PublicRoute"] = object(
         &["id", "owner", "revision", "config", "requires_password"],
@@ -199,9 +199,9 @@ fn public_schemas(schemas: &mut Value) {
         }),
     );
     schemas["PublicListeners"] = object(
-        &["http", "https", "tcpmux", "https_terminate", "https_http3"],
+        &["http", "https", "https_terminate", "https_http3"],
         json!({
-            "http":nullable("string"),"https":nullable("string"),"tcpmux":nullable("string"),
+            "http":nullable("string"),"https":nullable("string"),
             "https_terminate":nullable("string"),"https_http3":nullable("string")
         }),
     );

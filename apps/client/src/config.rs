@@ -46,11 +46,11 @@ settings! {
     certificate_key: PathBuf,
     tunnel_ca: PathBuf,
     web_ca: PathBuf,
-    identity: PathBuf,
+    data_path: PathBuf,
     log_level: String,
-    log_dir: PathBuf,
+    log_path: PathBuf,
     client_key: String,
-    client_key_endpoint: String,
+    web_endpoint: String,
     source_ip: IpAddr,
     dns_server: SocketAddr,
     upstream_proxy: String,
@@ -124,9 +124,9 @@ fn read(
         &mut settings.certificate_key,
         &mut settings.tunnel_ca,
         &mut settings.web_ca,
-        &mut settings.identity,
+        &mut settings.data_path,
         &mut settings.upstream_proxy_file,
-        &mut settings.log_dir,
+        &mut settings.log_path,
     ]
     .into_iter()
     .flatten()
@@ -169,16 +169,16 @@ impl Settings {
             "控制心跳间隔须为 1 至 300 秒"
         );
         cli.log
-            .apply_config(self.log_level.as_deref(), self.log_dir)
+            .apply_config(self.log_level.as_deref(), self.log_path)
             .map_err(anyhow::Error::msg)?;
         option!(cli.root, matches, root);
         option!(cli.certificate, matches, certificate);
         option!(cli.certificate_key, matches, certificate_key);
         option!(cli.tunnel_ca, matches, tunnel_ca);
         option!(cli.web_ca, matches, web_ca);
-        option!(cli.identity, matches, identity);
+        option!(cli.data_path, matches, data_path);
         option!(cli.client_key, matches, client_key);
-        option!(cli.client_key_endpoint, matches, client_key_endpoint);
+        option!(cli.web_endpoint, matches, web_endpoint);
         option!(cli.source_ip, matches, source_ip);
         option!(cli.dns_server, matches, dns_server);
         if !explicit(matches, "upstream_proxy") && !explicit(matches, "upstream_proxy_file") {

@@ -5,6 +5,7 @@ import type { ThemeConfig } from 'ant-design-vue/es/config-provider/context'
 import { VxeUI } from '@vxe-ui/core'
 
 type Appearance = 'light' | 'dark'
+type AppearanceMode = Appearance | 'system'
 const preferenceKey = 'tunnel-console-appearance'
 const context: InjectionKey<ReturnType<typeof createConsoleAppearance>> = Symbol('console-appearance')
 
@@ -28,14 +29,20 @@ function createConsoleAppearance() {
     if (event.key === preferenceKey || event.key === null) preference.value = readPreference()
   }
 
-  function toggleTheme() {
-    const next: Appearance = isDark.value ? 'light' : 'dark'
-    preference.value = next
+  function setMode(mode: AppearanceMode) {
+    preference.value = mode === 'system' ? undefined : mode
     try {
-      window.localStorage.setItem(preferenceKey, next)
+      if (mode === 'system') window.localStorage.removeItem(preferenceKey)
+      else window.localStorage.setItem(preferenceKey, mode)
     } catch {
       // 存储不可用时保留当前页面内的主题选择。
     }
+  }
+
+  const mode = computed({ get: (): AppearanceMode => preference.value ?? 'system', set: setMode })
+
+  function toggleTheme() {
+    setMode(isDark.value ? 'light' : 'dark')
   }
 
   watch(isDark, (dark) => {
@@ -97,8 +104,6 @@ function createConsoleAppearance() {
     const staticTheme = { ...config, primaryColor: color('primary') }
     ConfigProvider.config({ theme: staticTheme })
     VxeUI.setTheme(appearance)
-    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
-    if (icon) icon.href = `${import.meta.env.BASE_URL}${dark ? 'favicon-dark.ico' : 'favicon.ico'}?v=2`
   }, { immediate: true, flush: 'sync' })
 
   media.addEventListener('change', onSystemThemeChange)
@@ -108,7 +113,7 @@ function createConsoleAppearance() {
     window.removeEventListener('storage', onStoredThemeChange)
   })
 
-  return { antTheme, isDark, toggleTheme }
+  return { antTheme, isDark, mode, toggleTheme }
 }
 
 export function useConsoleAppearance() {

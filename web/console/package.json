@@ -10,6 +10,9 @@
     "generate:api": "node scripts/generate-api.mjs"
   },
   "dependencies": {
+    "@noble/ciphers": "2.4.0",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
     "@vxe-ui/core": "4.5.11",
     "ant-design-vue": "^4.2.6",
     "pinia": "^3.0.3",

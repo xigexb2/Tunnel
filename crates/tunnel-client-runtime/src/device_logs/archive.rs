@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,
     fs::{Dir, OpenOptions},
@@ -18,9 +18,9 @@ const ACTIVE: &str = "device-events.log";
 const ARCHIVES: u8 = 3;
 const FILE_LIMIT: u64 = 256 * 1024;
 
-pub(super) fn write(identity: &Path, mut records: mpsc::Receiver<Record>) -> io::Result<()> {
+pub(super) fn write(directory: &Path, mut records: mpsc::Receiver<Record>) -> io::Result<()> {
     let result = (|| {
-        let mut archive = Archive::open(identity)?;
+        let mut archive = Archive::open(directory)?;
         while let Some(record) = records.blocking_recv() {
             archive.append(record)?;
         }
@@ -41,22 +41,8 @@ struct Archive {
 }
 
 impl Archive {
-    fn open(identity: &Path) -> io::Result<Self> {
-        let identity = Dir::open_ambient_dir(identity, ambient_authority())?;
-        let builder = cap_std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        let builder = {
-            use cap_std::fs::DirBuilderExt;
-            let mut builder = builder;
-            builder.mode(0o700);
-            builder
-        };
-        match identity.create_dir_with("logs", &builder) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        let directory = identity.open_dir_nofollow("logs")?;
+    fn open(directory: &Path) -> io::Result<Self> {
+        let directory = Dir::open_ambient_dir(directory, ambient_authority())?;
         let lock = open_file(&directory, "device-events.lock", false)?;
         lock.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => {

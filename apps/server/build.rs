@@ -1,8 +1,12 @@
 use std::env;
 
-fn main() {
+#[path = "build/console.rs"]
+mod console;
+
+fn main() -> std::io::Result<()> {
+    console::embed()?;
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        return;
+        return Ok(());
     }
 
     match (
@@ -21,4 +25,5 @@ fn main() {
         }
         _ => {}
     }
+    Ok(())
 }

@@ -6,19 +6,13 @@ use anyhow::Result;
 use axum::{
     Extension, Json, Router,
     extract::State as AppState,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
-    routing::{get, get_service, patch, post},
+    routing::{get, patch, post},
 };
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    sync::{Arc, atomic::Ordering},
-};
-use tower_http::{
-    services::{ServeDir, ServeFile},
-    set_header::SetResponseHeaderLayer,
-};
+use std::sync::{Arc, atomic::Ordering};
+use tower_http::set_header::SetResponseHeaderLayer;
 use tunnel_authorization::Permission;
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
@@ -26,10 +20,14 @@ use tunnel_session::State;
 mod account_access;
 mod accounts;
 pub mod acme;
+mod appearance;
+pub use appearance::Appearance;
 mod bandwidth;
 mod client_ip;
 mod client_registry;
 pub use client_registry::mqtt_profiles::{MqttProfile, MqttProfiles};
+mod console_static;
+pub use console_static::ConsoleAsset;
 mod credential_input;
 pub use client_ip::ClientIp;
 mod device_extensions;
@@ -97,11 +95,18 @@ const CONSOLE_PATHS: &[&str] = &[
     "/console/notifications",
     "/console/notification-templates",
     "/console/accounts",
+    "/console/settings",
 ];
 
-pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Router {
+pub fn router(
+    state: Arc<State>,
+    native: Arc<NativeIngress>,
+    assets: &'static [ConsoleAsset],
+) -> Router {
     let credentials = Arc::new(credential_input::Challenges::new(Arc::clone(&state)));
-    let index = get_service(ServeFile::new(web.join("index.html")));
+    let index = get(move |method: Method| async move {
+        console_static::response(assets, method, "/index.html")
+    });
     let mut router = Router::new()
         .route("/console", index.clone())
         .route("/console/", index.clone());
@@ -116,6 +121,7 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .route("/api/v1/logout", post(logout))
         .merge(login_captcha::router())
         .merge(login_security::router())
+        .merge(appearance::router())
         .route("/api/v1/me", get(profile))
         .merge(accounts::target_presets::router())
         .route("/api/v1/accounts", get(accounts).post(create_account))
@@ -170,10 +176,12 @@ pub fn router(state: Arc<State>, native: Arc<NativeIngress>, web: PathBuf) -> Ro
         .merge(system_logs::router());
     let router = role_permissions::attach(router, state.clone());
     runtime_monitor::attach(router, &state)
-        .fallback_service(ServeDir::new(web))
+        .fallback(move |method: Method, uri: Uri| async move {
+            console_static::response(assets, method, uri.path())
+        })
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
-        .layer(SetResponseHeaderLayer::overriding(header::CONTENT_SECURITY_POLICY,
+        .layer(SetResponseHeaderLayer::if_not_present(header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")))
         .layer(Extension(login_captcha::LoginCaptcha::default()))
         .layer(Extension(native))

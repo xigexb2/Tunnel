@@ -19,6 +19,7 @@ futures-util.workspace = true
 png = "0.18"
 rand_core.workspace = true
 ring = "0.17"
+roxmltree = { version = "0.21.2", default-features = false, features = ["std"] }
 rustls.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true

@@ -6,7 +6,7 @@ use clap::ArgMatches;
 use forward::operations::{
     ClientStatus, ConnectionPhase, Operation, OperationError, OperationsHost, Request,
 };
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, watch},
     time::{MissedTickBehavior, interval, timeout},
@@ -20,6 +20,7 @@ pub(super) struct Settings {
     relay: Option<forward::RelayOptions>,
     mqtt: Option<forward::MqttOptions>,
     active: Arc<identity::ActiveIdentity>,
+    log_path: PathBuf,
 }
 
 impl Settings {
@@ -27,6 +28,7 @@ impl Settings {
         mut config: identity::Config,
         relay: RelayConfig,
         mqtt: Option<forward::MqttOptions>,
+        log_path: PathBuf,
         allow_issue: bool,
     ) -> Result<Self> {
         let relay = relay.resolve(&config, mqtt.is_some())?;
@@ -48,6 +50,7 @@ impl Settings {
             relay,
             mqtt,
             active,
+            log_path,
         })
     }
 
@@ -56,7 +59,7 @@ impl Settings {
             && self.config.source == other.config.source
             && self.config.web_ca == other.config.web_ca
             && self.config.client_key == other.config.client_key
-            && self.config.client_key_endpoint == other.config.client_key_endpoint
+            && self.config.web_endpoint == other.config.web_endpoint
             && self.config.dial == other.config.dial
             && self.config.control_heartbeat_secs == other.config.control_heartbeat_secs
             && self.relay == other.relay
@@ -71,7 +74,7 @@ enum Switch {
 
 pub(super) async fn run(mut settings: Settings, matches: &ArgMatches, log: &LogArgs) -> Result<()> {
     let host = OperationsHost::acquire(&settings.config.directory)?;
-    let (logs, archive) = forward::DeviceLogCapture::open(settings.config.directory.clone());
+    let (logs, archive) = forward::DeviceLogCapture::open(settings.log_path.clone());
     let shutdown = shutdown();
     tokio::pin!(shutdown);
     let mut generation = 1;
@@ -218,7 +221,7 @@ impl LocalOperations<'_> {
             .await
             .map_err(|_| OperationError::ConfigurationRejected)?
             .map_err(|_| OperationError::ConfigurationRejected)?;
-        if &log != self.log {
+        if &log != self.log || candidate.log_path != self.current.log_path {
             return Err(OperationError::LoggingRestartRequired);
         }
         let previous = self.active.borrow().clone();
@@ -252,15 +255,18 @@ impl LocalOperations<'_> {
     async fn load_candidate(&self) -> Result<(Settings, LogArgs)> {
         let matches = self.matches.clone();
         let cli = tokio::task::spawn_blocking(move || resolve_cli(&matches)).await??;
-        let config = cli.device_config().await?;
+        let data_path = cli.data_directory()?;
+        let default_log_path = tunnel_config::default_log_path(&data_path);
+        let log_path = cli.log.path(&default_log_path).to_owned();
+        let config = cli.device_config(data_path).await?;
         let Command::Run(relay) = cli.command else {
             anyhow::bail!("只能重载设备启动配置");
         };
-        let candidate = Settings::load(config, relay, cli.mqtt, false).await?;
+        let candidate = Settings::load(config, relay, cli.mqtt, log_path, false).await?;
         ensure!(
             candidate.config.directory == self.current.config.directory
                 && self.generation < u64::MAX,
-            "重载不能修改设备身份目录"
+            "重载不能修改客户端数据目录"
         );
         Ok((candidate, cli.log))
     }

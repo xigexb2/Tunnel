@@ -1,5 +1,3 @@
 certificate: /app/cert/client.pem
 certificate_key: /app/cert/client.key
 tunnel_ca: /app/cert/tunnel-ca.pem
-identity: data
-log_dir: logs

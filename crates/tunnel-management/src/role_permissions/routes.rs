@@ -52,6 +52,8 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "me"
         | "password"
         | "openapi.json"
+        | "appearance"
+        | "appearance/assets/{asset}"
         | "permissions"
         | "role-permissions"
         | "role-permissions/{role}" => Baseline,

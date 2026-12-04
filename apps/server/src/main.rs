@@ -11,6 +11,10 @@ mod secret_storage;
 mod ssh_gateway;
 mod transfer;
 
+mod console_assets {
+    include!(concat!(env!("OUT_DIR"), "/console_assets.rs"));
+}
+
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use run::RunArgs;
@@ -114,12 +118,22 @@ fn main() -> Result<()> {
     if matches!(&command, Command::ExportOpenapi) {
         return export_openapi();
     }
-    let (log_name, long_running) = match &command {
-        Command::Run(_) => ("server.log", true),
-        Command::ServeSshGateway(_) => ("ssh-gateway.log", true),
-        _ => ("server.log", false),
+    let (log_name, default_log_path) = match &command {
+        Command::Run(args) => (
+            "server.log",
+            Some(tunnel_config::default_log_path(&args.data_path()?)),
+        ),
+        Command::ServeSshGateway(args) => (
+            "ssh-gateway.log",
+            Some(tunnel_config::default_log_path(&args.data_path()?)),
+        ),
+        _ => ("server.log", None),
     };
-    let log = log.init(log_name, long_running)?;
+    let log = log.init(
+        log_name,
+        default_log_path.is_some(),
+        default_log_path.as_deref(),
+    )?;
     let command = match command {
         Command::Run(args) => return log.finish(run::supervise(*args)),
         other => other,
@@ -243,11 +257,27 @@ enum Driver {
 }
 
 #[derive(Args, Clone)]
+struct DataPath {
+    /// 数据目录，默认使用可执行文件同级的 data
+    #[arg(long, env = "TUNNEL_DATA_PATH", value_name = "DIR")]
+    data_path: Option<PathBuf>,
+}
+
+impl DataPath {
+    fn resolve(&self) -> Result<PathBuf> {
+        match &self.data_path {
+            Some(path) => Ok(path.clone()),
+            None => tunnel_config::default_data_path().context("定位默认数据目录"),
+        }
+    }
+}
+
+#[derive(Args, Clone)]
 struct DatabaseArgs {
     #[arg(long, value_enum, default_value = "sqlite")]
     database: Driver,
-    #[arg(long, default_value = "data")]
-    data: PathBuf,
+    #[command(flatten)]
+    data: DataPath,
     /// MySQL 或 PostgreSQL 的连接字符串。
     #[arg(long, env = "TUNNEL_DATABASE_URL", hide_env_values = true)]
     database_url: Option<String>,
@@ -262,7 +292,7 @@ impl DatabaseArgs {
 
     async fn open(&self) -> Result<Database> {
         match self.database {
-            Driver::Sqlite => tunnel_storage_sqlite::open(&self.data).await,
+            Driver::Sqlite => tunnel_storage_sqlite::open(&self.data.resolve()?).await,
             Driver::Postgres => tunnel_storage_postgres::open(self.connection_url()?).await,
             Driver::Mysql => tunnel_storage_mysql::open(self.connection_url()?).await,
         }

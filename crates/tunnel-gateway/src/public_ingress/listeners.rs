@@ -1,6 +1,6 @@
 //! 显式绑定每种公共监听，停机时一并取消所有入口任务
 
-use super::{HealthSnapshot, PublicIngress, health::HealthChecks, http, http3, https, tcpmux};
+use super::{HealthSnapshot, PublicIngress, health::HealthChecks, http, http3, https};
 use crate::{ServerHooks, TrustedProxyPeers};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -24,7 +24,6 @@ pub use managed::PublicListenerReservation;
 pub struct PublicEndpoints {
     pub http: Option<SocketAddr>,
     pub https: Option<SocketAddr>,
-    pub tcpmux: Option<SocketAddr>,
     pub https_terminate: Option<SocketAddr>,
     pub https_http3: Option<SocketAddr>,
     health: Arc<HealthChecks>,
@@ -43,7 +42,6 @@ impl PublicEndpoints {
     pub(super) fn any_configured(&self) -> bool {
         self.http.is_some()
             || self.https.is_some()
-            || self.tcpmux.is_some()
             || self.https_terminate.is_some()
             || self.https_http3.is_some()
     }
@@ -77,6 +75,9 @@ impl PublicEndpoints {
     }
 
     pub fn listens(&self, kind: PublicKind) -> bool {
+        if kind == PublicKind::Tcpmux {
+            return self.web.upgrade().is_some_and(|web| web.listens_kind(kind));
+        }
         if kind.is_socket() && self.socket_endpoint(kind).is_none() {
             return false;
         }
@@ -95,7 +96,7 @@ impl PublicEndpoints {
                 self.http.is_some() || self.https_terminate.is_some() || self.https_http3.is_some()
             }
             PublicKind::Https => self.https.is_some(),
-            PublicKind::Tcpmux => self.tcpmux.is_some(),
+            PublicKind::Tcpmux => false,
             PublicKind::Ws => self.http.is_some(),
             PublicKind::Wss => self.https_terminate.is_some(),
         }
@@ -111,6 +112,10 @@ impl PublicEndpoints {
         kind: PublicKind,
         enabled: bool,
     ) -> Result<PublicListenerReservation> {
+        ensure!(
+            !enabled || kind != PublicKind::Tcpmux,
+            "请选择 TCPMUX 业务监听端口"
+        );
         if !enabled || self.managed.is_none() {
             return Ok(PublicListenerReservation::empty());
         }
@@ -161,7 +166,6 @@ impl PublicEndpoints {
 pub struct PublicListeners {
     http: Option<TcpListener>,
     https: Option<TcpListener>,
-    tcpmux: Option<TcpListener>,
     termination: Option<TcpListener>,
     http3: Option<http3::Listener>,
     trusted_proxies: TrustedProxyPeers,
@@ -194,7 +198,6 @@ impl PublicListeners {
     ) -> Result<Self> {
         let (http, http_addr) = bind(config.http, "绑定 HTTP 域名入口").await?;
         let (https, https_addr) = bind(config.https, "绑定 HTTPS 透传入口").await?;
-        let (tcpmux, tcpmux_addr) = bind(config.tcpmux, "绑定 TCPMUX 域名入口").await?;
         if let Some(runtime) = certificates
             .as_ref()
             .filter(|_| config.termination.is_some() || config.http3.is_some())
@@ -207,7 +210,6 @@ impl PublicListeners {
         let endpoints = PublicEndpoints {
             http: http_addr,
             https: https_addr,
-            tcpmux: tcpmux_addr,
             https_terminate: termination_addr,
             https_http3: http3.as_ref().map(http3::Listener::address),
             certificates,
@@ -216,7 +218,6 @@ impl PublicListeners {
         Ok(Self {
             http,
             https,
-            tcpmux,
             termination,
             http3,
             endpoints,
@@ -244,7 +245,7 @@ impl PublicListeners {
             }
         }
         if let Err(error) = web.recover(routing.clone()).await {
-            tracing::warn!(%error, "业务 Web 入口启动恢复未完成");
+            tracing::warn!(%error, "共享业务入口启动恢复未完成");
         }
         self.web = Some(web);
         self.routing = Some(routing);
@@ -266,7 +267,7 @@ impl PublicListeners {
         let routing = self.routing.as_ref().context("公网入口未初始化")?.clone();
         let health = self.endpoints.health.clone();
         let certificates = self.endpoints.certificates.clone();
-        let web = self.web.take().context("业务 Web 入口未初始化")?;
+        let web = self.web.take().context("共享业务入口未初始化")?;
         let dynamic = web.maintain(routing.clone());
         let reload = async move {
             match certificates {
@@ -305,12 +306,6 @@ impl PublicListeners {
             async {
                 match self.https {
                     Some(listener) => https::run(listener, routing.clone()).await,
-                    None => pending().await,
-                }
-            },
-            async {
-                match self.tcpmux {
-                    Some(listener) => tcpmux::run(listener, routing.clone()).await,
                     None => pending().await,
                 }
             },

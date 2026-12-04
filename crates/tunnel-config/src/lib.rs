@@ -6,14 +6,28 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Arg, ArgAction};
 use serde::de::DeserializeOwned;
 use std::{
+    env,
     fs::File,
-    io::Read,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
 mod yaml_env;
 
 const MAX_BYTES: u64 = 64 * 1024;
+
+/// 两端程序的数据默认保存在可执行文件同级的 data 目录中。
+pub fn default_data_path() -> io::Result<PathBuf> {
+    Ok(env::current_exe()?.with_file_name("data"))
+}
+
+/// 日志目录默认与数据目录同级。
+pub fn default_log_path(data_path: &Path) -> PathBuf {
+    if data_path.file_name().is_some() {
+        return data_path.with_file_name("logs");
+    }
+    data_path.join("..").join("logs")
+}
 
 /// 为启动参数声明环境变量，保留显式名称并隐藏环境中的参数值。
 pub fn startup_arg(mut arg: Arg, prefix: &str) -> Arg {

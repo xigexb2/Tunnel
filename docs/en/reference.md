@@ -10,11 +10,13 @@
 | --- | --- |
 | `host` | Required gateway hostname or IP address that clients connect to. The gateway certificate includes it as a subject alternative name (SAN). The server reads `--host` first, then `TUNNEL_HOST`, then `host` from the configuration file. Startup fails if none supplies a value. |
 | `database` | Defaults to `sqlite`. Select `postgres` or `mysql` and set the connection string through `TUNNEL_DATABASE_URL`. |
-| `data` | Data and managed identity directory. Defaults to `data`. The Compose example binds `./data` to the server's data directory. |
+| `data_path`, `log_path` | [Data and log directories](#data-and-log-directories), shared by both binaries. |
+| `flow_journal` | Persist pending traffic statistics batches. Defaults to `false`. When enabled, pending batches are saved in `flow-journal/` under the data directory. Enable it with `--flow-journal` or `TUNNEL_FLOW_JOURNAL=true`. |
 | `root_ca_pem_path`, `root_ca_key_path` | Root certificate and private key used to issue and rotate the Tunnel CA. Defaults to `cert/root.pem` and `cert/root.key`. Set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to use custom paths. [Generate a root CA](setup.md#generate-a-root-ca) |
 | `admin_password` | Initial administrator password. Also available as `--admin-password` or `TUNNEL_INIT_ADMIN_PASSWORD`. |
 | `admin_password_file` | Optional initial administrator password file, read during administrator initialization. |
-| `admin` | Tunnel management listener. Defaults to `0.0.0.0:9650`. TCP serves the console, management API, and device enrollment. UDP serves management HTTP/3 with the gateway certificate. Enable `admin_secure_cookie` behind an HTTPS reverse proxy. |
+| `admin` | Tunnel management listener. Defaults to `0.0.0.0:9650`. TCP serves the console, management API, and device enrollment. UDP serves management HTTP/3 with the gateway certificate. |
+| `admin_secure_cookie` | Defaults to `false` for console sign-in over HTTP. Set it to `true` with an HTTPS management endpoint to send session cookies only over HTTPS. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
@@ -23,7 +25,6 @@
 | `acme_lego` | Path to the lego executable for DNS-01 issuance. You can also set `TUNNEL_ACME_LEGO`. The server image includes lego. |
 | `acme_staging` | Use the Let's Encrypt staging environment. Defaults to `false` and requires `acme_lego` or `TUNNEL_ACME_LEGO`. Enable it on a test instance with a separate database and data directory. Public browsers do not trust staging certificates. |
 | `ssh_gateway_listen` | When the separate SSH gateway runs on the same host, set the same `TUNNEL_SSH_GATEWAY_LISTEN` for both processes. The main server reserves that port number. |
-| `web` | Console static assets directory. Defaults to `web/console/dist`. |
 
 The initial password is read in this order of precedence. Command-line options override environment variables, which override YAML or TOML. The direct settings are `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, and `admin_password`. The optional file settings are `--admin-password-file`, `TUNNEL_ADMIN_PASSWORD_FILE`, and `admin_password_file`. A direct value takes precedence over a file at the same level. Remove the temporary password setting after administrator initialization.
 
@@ -31,7 +32,7 @@ The table lists binary defaults. Configure any host-to-container port mappings i
 
 New installations start with an empty port pool and no port groups. Under **Resources → Port Resources**, create a port group and register an external port from `1–65535` before creating a native TCP or UDP mapping on that port. Tunnel reserves its own listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The server starts listening when an enabled mapping takes effect. Binding a port depends on host availability and operating system permissions. Before deleting a group, move its ports to another group or remove them from the pool.
 
-Nginx terminates public HTTPS and forwards requests over HTTP to `9650/TCP`. The management console uses the peer address to identify the request IP. Nginx accesses the device token endpoint over its private upstream connection. [Nginx example](../../deploy/nginx-console.conf)
+Nginx terminates public HTTPS, forwards requests over HTTP to `9650/TCP`, and overwrites `X-Real-IP` with the client address it receives. The management listener uses the address from a single valid `X-Real-IP` header. If the header is missing, duplicated, or invalid, it uses the connection peer address. Nginx accesses the device token endpoint over its private upstream connection. [Nginx example](../../deploy/nginx-console.conf)
 
 ### Web Reverse Proxy
 
@@ -39,7 +40,9 @@ Set the route's `listen_port` to an enabled and assigned port from the pool. Mul
 
 ### Fixed business listeners
 
-Existing web routes without a selected port use `http_proxy` (HTTP/WS), `https_terminate` (HTTPS/WSS), and `https_http3` (HTTP/3) from the startup configuration. HTTPS passthrough uses `https_proxy`, and TCPMUX uses `tcpmux_proxy`. Dedicated WebSocket TCP/UDP routes also require the listener port to be registered. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup. To configure a default certificate, use `https_identity_pem` or both `https_identity_chain_pem` and `https_identity_key_pem`.
+Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), select TCPMUX and choose an enabled, assigned TCP port from the pool. Multiple TCPMUX routes on the same port match by CONNECT target name and optional username. After upgrading, edit existing TCPMUX routes without a port and choose one before enabling them. Remove the former `tcpmux_proxy` startup setting before upgrading. [TCPMUX example](examples.md#share-a-tcp-entry-point-with-tcpmux)
+
+Existing web routes without a selected port use `http_proxy` (HTTP/WS), `https_terminate` (HTTPS/WSS), and `https_http3` (HTTP/3) from the startup configuration. HTTPS passthrough uses `https_proxy`. Dedicated WebSocket TCP/UDP routes also require the listener port to be registered. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup. To configure a default certificate, use `https_identity_pem` or both `https_identity_chain_pem` and `https_identity_key_pem`.
 
 By default, the management listener bans a client IP for 30 days on its eleventh consecutive failed password verification and keeps up to 10,000 active bans. These limits can be changed under **Security → Security Management**. Bans are saved in the local data directory and survive a restart. When the list fills up, the listener evicts the oldest ban. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
 
@@ -87,14 +90,14 @@ The native client reads `app.yml` or `client.yml` from the current directory, in
 | `certificate_key` | Client PEM private key. The template uses `cert/client.key`. |
 | `tunnel_ca` | Tunnel CA certificate. The template uses `cert/tunnel-ca.pem`. |
 | `root` | Existing root certificate deployments can retain this setting and their current local identity directory. |
-| `identity` | Identity directory for this device. Defaults to `identity/` beside the configuration file. The bundled container configuration uses `/app/data/`. |
+| `data_path`, `log_path` | The data directory holds the client's local state and identity. See [Data and log directories](#data-and-log-directories). |
 | `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
-| `client_key_endpoint` | Nginx HTTPS origin used to obtain the transport token and update certificate trust, such as `https://tunnel.example.com`. |
+| `web_endpoint` | Server Web HTTPS origin used to obtain the transport token and update certificate trust, such as `https://tunnel.example.com`. You can also set it with `--web-endpoint` or `TUNNEL_CLIENT_WEB_ENDPOINT`. |
 | `web_ca` | CA certificate file for a Nginx HTTPS site that uses a private CA. You can also set `--web-ca`. |
 | `relay_endpoint` / `relay_endpoints` | Primary and additional provider work relay addresses. With neither set, the client defaults to KCP on the control host at `9654/UDP`. A different primary relay adds KCP on its own host at `9654/UDP`. An explicit KCP address overrides the automatic KCP address. |
 | `control_heartbeat_secs` | Client control heartbeat interval. Defaults to 10 seconds and accepts 1–300 seconds. |
 | `source_ip`, `dns_server` | Optional outbound source IP or DNS server. |
-| `log_level`, `log_dir` | Log level and optional directory for log files. |
+| `log_level` | Log level. Both binaries also accept `TUNNEL_LOG_LEVEL`. |
 
 The client also accepts these environment variables. Docker Compose uses them to pass connection addresses and credentials.
 
@@ -108,9 +111,18 @@ The client also accepts these environment variables. Docker Compose uses them to
 | `TUNNEL_CLIENT_WEB_CA` | HTTPS site CA certificate path, corresponding to `web_ca`. |
 | `TUNNEL_CLIENT_RELAY_ENDPOINT` | Optional work relay address, corresponding to `relay_endpoint`. |
 | `TUNNEL_CLIENT_RELAY_ENDPOINTS` | Comma-separated additional work relay URLs, corresponding to `relay_endpoints`. |
-| `TUNNEL_CLIENT_KEY_ENDPOINT` | Nginx HTTPS origin used by the client, corresponding to `client_key_endpoint`. |
+| `TUNNEL_CLIENT_WEB_ENDPOINT` | Server Web HTTPS origin used by the client, corresponding to `web_endpoint`. |
 
-The server and client use explicit CLI flags first, then environment variables, the configuration file, and built-in defaults. Corresponding variables use `TUNNEL_<KEY>` for the server and `TUNNEL_CLIENT_<KEY>` for the client, with the key in uppercase. Log settings share `TUNNEL_LOG_DIR` and `TUNNEL_LOG_LEVEL`. Configure mappings and access in the console. The client receives its authorized configuration after connecting.
+The server and client use explicit CLI flags first, then environment variables, the configuration file, and built-in defaults. Environment variables generally use `TUNNEL_<KEY>` for the server and `TUNNEL_CLIENT_<KEY>` for the client, with the key in uppercase. Both binaries use the directory variables below. Configure mappings and access in the console. The client receives its authorized configuration after connecting.
+
+## Data and log directories
+
+| Configuration key | CLI flag | Environment variable | Default location |
+| --- | --- | --- | --- |
+| `data_path` | `--data-path` | `TUNNEL_DATA_PATH` | `data/` beside the executable, or `/app/data` in Docker. |
+| `log_path` | `--log-path` | `TUNNEL_LOG_PATH` | `logs/` beside the data directory, or `/app/logs` in Docker with the default data path. |
+
+The program creates missing directories on startup. With only `data_path` set to `/srv/tunnel/state`, logs go to `/srv/tunnel/logs`. If you use custom paths inside a container, mount writable directories at those paths. The program reads startup configuration and external certificates from their respective configured paths.
 
 ## Common commands
 
@@ -120,7 +132,7 @@ The server and client use explicit CLI flags first, then environment variables, 
 | `server inspect-database` / `server backup-sqlite` | Inspect database version and migration status or create a SQLite snapshot during downtime. |
 | `client --config client.yml verify` | Check the client key, relay configuration, and certificate offline. If the client already has a local certificate, verify it and report its expiry time. |
 | `client --config client.yml run` | Connect to the gateway and run authorized mappings. |
-| `client --config client.yml status` / `reload` / `stop` | Query, reload, or stop the local instance for this identity directory. |
+| `client --config client.yml status` / `reload` / `stop` | Query, reload, or stop the local instance for this data directory. |
 
 Run `server run --help`, `server --help`, or `client --help` for the full options supported by your binary.
 

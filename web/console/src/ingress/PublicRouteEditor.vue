@@ -6,7 +6,7 @@ import MappingRelayField from '../operations/MappingRelayField.vue'
 import MappingCompressionField from '../operations/MappingCompressionField.vue'
 import TargetSocketField from '../target-presets/TargetSocketField.vue'
 import { validPort } from '../operations/mapping-editor/mapping-target'
-import WebRouteListenerFields from './route/WebRouteListenerFields.vue'
+import PublicRouteListenerFields from './route/PublicRouteListenerFields.vue'
 import { publicRouteKinds, type PublicBackend, type PublicDomain, type PublicEndpoints, type PublicHealthCheck,
   type PublicRoute, type PublicRouteConfig } from './public-api'
 
@@ -32,7 +32,8 @@ const draft = reactive({
   provider: original?.provider ?? '', target: original?.target ?? '',
   backends: (original?.backends ?? []).map(backend => ({ ...backend, id: ++nextBackendId })),
   kind: original?.kind ?? 'http', enabled: original?.enabled ?? true,
-  listenPort: original?.listen_port ?? undefined,
+  listenPort: original?.kind === 'http' ? original.listen_port ?? undefined : undefined,
+  tcpmuxPort: original?.kind === 'tcpmux' ? original.listen_port ?? undefined : undefined,
   webTls: original?.web_tls ?? false, webHttp3: original?.web_http3 ?? false,
   path: original?.path ?? '/', username: original?.username ?? '', routeUser: original?.route_user ?? '',
   rewriteHost: original?.rewrite_host ?? '', password: '',
@@ -51,6 +52,14 @@ const draft = reactive({
 const validation = ref('')
 const initialDraft = JSON.stringify(draft)
 const legacyWebEntry = original?.kind === 'http' && original.listen_port == null
+const isTcpmux = computed(() => draft.kind === 'tcpmux')
+const listenerPort = computed({
+  get: () => isTcpmux.value ? draft.tcpmuxPort : draft.listenPort,
+  set: port => {
+    if (isTcpmux.value) draft.tcpmuxPort = port
+    else draft.listenPort = port
+  },
+})
 const domainOptions = computed(() => props.domains.map(({ host }) => ({ label: host, value: host })))
 const certificate = computed(() => props.domains.find(domain => domain.host === draft.host)?.certificate)
 const expires = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' })
@@ -75,8 +84,10 @@ const proxyProtocol = computed(() => draft.proxyProtocol !== 'off'
   : null)
 const proxyChangeDisconnects = computed(() => original?.enabled
   && (original.proxy_protocol ?? null) !== proxyProtocol.value)
-const hasListener = computed(() => Boolean(props.endpoints[draft.kind]
-  || (draft.kind === 'http' && (props.endpoints.https_terminate || props.endpoints.https_http3))))
+const missingFixedListener = computed(() => draft.kind === 'https'
+  ? !props.endpoints.https
+  : draft.kind === 'http' && legacyWebEntry && draft.listenPort == null
+    && !props.endpoints.http && !props.endpoints.https_terminate && !props.endpoints.https_http3)
 const healthOptions = computed(() => [
   { label: '不启用', value: 'off' },
   { label: 'TCP 连接', value: 'tcp' },
@@ -176,12 +187,13 @@ function save() {
   }
   try {
     const http = draft.kind === 'http'
-    if (http && !(legacyWebEntry && draft.listenPort == null) && !validPort(draft.listenPort)) {
+    if ((isTcpmux.value || (http && !(legacyWebEntry && draft.listenPort == null))) && !validPort(listenerPort.value)) {
       throw new Error('请选择业务监听端口')
     }
-    const listener = http && draft.listenPort !== undefined ? {
-      listen_port: draft.listenPort, web_tls: draft.webTls, web_http3: draft.webTls && draft.webHttp3,
-    } : {}
+    const listener = {
+      ...(http || isTcpmux.value ? { listen_port: listenerPort.value } : {}),
+      ...(http && draft.listenPort != null ? { web_tls: draft.webTls, web_http3: draft.webTls && draft.webHttp3 } : {}),
+    }
     emit('save', {
       label, target, host: draft.host, provider: draft.provider,
       enabled: draft.enabled, kind: draft.kind, path: http ? draft.path.trim() || '/' : '/',
@@ -208,7 +220,7 @@ function save() {
     :confirm-loading="busy" :mask-closable="false" :closable="!busy" :keyboard="!busy"
     ok-text="保存" cancel-text="取消" @ok="save" @cancel="!busy && emit('close')">
     <a-alert v-if="validation || error" :message="validation || error" type="error" show-icon />
-    <a-alert v-if="!hasListener && (draft.kind !== 'http' || (legacyWebEntry && draft.listenPort == null))"
+    <a-alert v-if="missingFixedListener"
       message="服务端尚未配置此类业务监听。可以先保存路由。"
       type="info" show-icon />
     <a-form layout="vertical" class="public-route-form" @submit.prevent="save">
@@ -220,9 +232,10 @@ function save() {
           <a-select id="public-kind" v-model:value="draft.kind" :options="publicRouteKinds" />
         </a-form-item>
       </div>
-      <WebRouteListenerFields v-if="draft.kind === 'http'" v-model:port="draft.listenPort"
-        v-model:tls="draft.webTls" v-model:http3="draft.webHttp3" :busy="busy" :legacy="legacyWebEntry" />
-      <a-form-item label="业务域名" html-for="public-host" required>
+      <PublicRouteListenerFields v-if="draft.kind === 'http' || draft.kind === 'tcpmux'" v-model:port="listenerPort"
+        v-model:tls="draft.webTls" v-model:http3="draft.webHttp3" :busy="busy" :kind="draft.kind"
+        :legacy="draft.kind === 'http' && legacyWebEntry" />
+      <a-form-item :label="isTcpmux ? 'CONNECT 目标名称' : '业务域名'" html-for="public-host" required>
         <a-select id="public-host" v-model:value="draft.host" :options="domainOptions" show-search option-filter-prop="label" />
         <template v-if="draft.kind === 'http'" #extra>
           <div class="domain-certificate">

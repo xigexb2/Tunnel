@@ -10,11 +10,13 @@
 | --- | --- |
 | `host` | 必填。填写客户端实际连接的网关域名或 IP，网关证书将其写入 SAN。优先读取 `--host`，其次是 `TUNNEL_HOST` 和配置文件中的 `host`。缺少此值时服务端拒绝启动。 |
 | `database` | 默认 `sqlite`。可选 `postgres`、`mysql`，通过 `TUNNEL_DATABASE_URL` 设置连接字符串。 |
-| `data` | 数据与托管身份目录，默认 `data`。Compose 示例直接挂载 `./data`。 |
+| `data_path`、`log_path` | [数据和日志目录](#数据和日志目录)，两端共用。 |
+| `flow_journal` | 流量统计批次持久化，默认 `false`。启用后，待确认批次保存在数据目录的 `flow-journal/`。可使用 `--flow-journal` 或 `TUNNEL_FLOW_JOURNAL=true` 开启。 |
 | `root_ca_pem_path`、`root_ca_key_path` | 用于生成和轮换 Tunnel CA 的根证书、根私钥路径。默认是 `cert/root.pem` 和 `cert/root.key`。使用自定义文件名时可通过 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 指定路径。 [生成根 CA](setup.md#生成根-ca) |
 | `admin_password` | 初始管理员密码。也可使用 `--admin-password` 或 `TUNNEL_INIT_ADMIN_PASSWORD`。 |
 | `admin_password_file` | 可选的初始管理员密码文件。服务端只在初始化管理员时读取。 |
-| `admin` | Tunnel 管理入口，默认监听 `0.0.0.0:9650`。TCP 提供管理台、管理 API 和设备领证，UDP 使用网关证书提供管理端 HTTP/3。经 HTTPS 反代时启用 `admin_secure_cookie`。 |
+| `admin` | Tunnel 管理入口，默认监听 `0.0.0.0:9650`。TCP 提供管理台、管理 API 和设备领证，UDP 使用网关证书提供管理端 HTTP/3。 |
+| `admin_secure_cookie` | 默认 `false`，可通过 HTTP 登录管理台。使用 HTTPS 管理入口时可设为 `true`，让登录 Cookie 仅通过 HTTPS 发送。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
 | `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
@@ -23,7 +25,6 @@
 | `acme_lego` | DNS-01 签发使用的 lego 可执行文件，也可通过 `TUNNEL_ACME_LEGO` 设置。服务端镜像内置 lego。 |
 | `acme_staging` | 切换至 Let's Encrypt 测试环境，默认 `false`，需同时设置 `acme_lego` 或 `TUNNEL_ACME_LEGO`。请在使用独立数据库和数据目录的测试实例启用，签发的测试证书不受公共浏览器信任。 |
 | `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。 |
-| `web` | 管理台静态资源目录，默认 `web/console/dist`。 |
 
 初始管理员密码按命令行、环境变量、配置文件的顺序读取。对应的直接设置是 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 和 YAML 或 TOML 中的 `admin_password`。也可在任一层使用 `--admin-password-file`、`TUNNEL_ADMIN_PASSWORD_FILE` 或 `admin_password_file`。同一优先级同时设置时，直接值优先。管理员初始化后可移除临时密码设置。
 
@@ -31,7 +32,7 @@
 
 新装实例的端口组和端口池为空。在「资源 → 端口资源」创建端口组并登记 `1–65535` 范围内的外部端口后，才能创建使用该端口的原生 TCP 或 UDP 映射。服务端自身的监听端口按端口号保留，TCP 和 UDP 均不可用于穿透。TCP 和 UDP 可分别使用同一业务端口号。服务端在映射启用并生效后按需监听，实际绑定受宿主机端口占用和操作系统权限约束。删除端口组前，须将组内端口移至其他组或从端口池删除。
 
-Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`。管理台使用连接对端地址判定请求 IP。设备口令接口通过内网的 Nginx 后端接入。 [Nginx 示例](../../deploy/nginx-console.conf)
+Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`，并用接收到的客户端地址覆盖 `X-Real-IP`。管理入口采用单个有效 `X-Real-IP` 中的地址。请求头缺失、重复或无效时，使用连接对端地址。设备口令接口通过内网的 Nginx 后端接入。 [Nginx 示例](../../deploy/nginx-console.conf)
 
 ### Web 反向代理
 
@@ -39,7 +40,9 @@ Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`。管理
 
 ### 固定业务监听
 
-既有未指定业务端口的 Web 路由使用启动配置中的 `http_proxy`（HTTP/WS）、`https_terminate`（HTTPS/WSS）和 `https_http3`（HTTP/3）。HTTPS 透传和 TCPMUX 分别使用 `https_proxy` 和 `tcpmux_proxy`。专用 WebSocket TCP/UDP 路由还需登记对应监听端口。固定监听默认按启用的路由绑定，设置 `public_listen_always` 可以预先绑定。可通过 `https_identity_pem`，或 `https_identity_chain_pem` 与 `https_identity_key_pem`，配置默认证书。
+在「穿透映射 → 路由穿透 → 业务路由」选择 TCPMUX，并从端口池选择已启用且已授权的 TCP 端口。同一端口上的多条 TCPMUX 路由按 CONNECT 目标名称和可选用户名分流。升级后，编辑未设置端口的既有 TCPMUX 路由，选好端口再启用。升级前移除旧启动配置项 `tcpmux_proxy`。 [TCPMUX 示例](examples.md#用-tcpmux-共享-tcp-入口)
+
+既有未指定业务端口的 Web 路由使用启动配置中的 `http_proxy`（HTTP/WS）、`https_terminate`（HTTPS/WSS）和 `https_http3`（HTTP/3）。HTTPS 透传使用 `https_proxy`。专用 WebSocket TCP/UDP 路由还需登记对应监听端口。固定监听默认按启用的路由绑定，设置 `public_listen_always` 可以预先绑定。可通过 `https_identity_pem`，或 `https_identity_chain_pem` 与 `https_identity_key_pem`，配置默认证书。
 
 按默认策略，同一客户端 IP 第 11 次连续密码验证失败时会被封禁 30 天，系统最多保留 10,000 条有效封禁。这些值可在「安全 → 安全管理」中调整。封禁记录保存在本地数据目录，服务重启后继续生效，容量满时淘汰最早的记录。命中封禁的请求在管理台页面、静态资源和管理 API 路由前被拦截，已建立的实时事件流在下一次采样时结束。直连返回空的 HTTP 444 并关闭 HTTP/1.x 连接。Nginx 部署示例收到上游 444 时直接断开客户端连接。
 
@@ -87,14 +90,14 @@ Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`。管理
 | `certificate_key` | 客户端 PEM 私钥，模板路径为 `cert/client.key`。 |
 | `tunnel_ca` | Tunnel CA 证书，模板路径为 `cert/tunnel-ca.pem`。 |
 | `root` | 已用根证书部署的客户端可保留此项，并继续使用原有本机身份目录。 |
-| `identity` | 本设备身份目录。默认使用配置文件同级的 `identity/`，容器内置配置使用 `/app/data/`。 |
+| `data_path`、`log_path` | 本机状态和身份保存在数据目录。见 [数据和日志目录](#数据和日志目录)。 |
 | `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
-| `client_key_endpoint` | 服务器 Web HTTPS 地址，例如 `https://tunnel.example.com`。客户端通过此地址获取传输口令和更新证书信任。 |
+| `web_endpoint` | 服务器 Web HTTPS 地址，例如 `https://tunnel.example.com`。也可通过 `--web-endpoint` 或 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置。客户端通过此地址获取传输口令和更新证书信任。 |
 | `web_ca` | Nginx HTTPS 站点使用私有 CA 时，填写该站点的 CA 证书文件。也可用 `--web-ca` 指定。 |
 | `relay_endpoint` / `relay_endpoints` | 提供端的主中继和额外中继地址。全部省略时，默认使用控制地址的主机和 `9654/UDP`。设置其他主中继时，在其主机上补充 `9654/UDP` KCP 地址。显式 KCP 地址优先于自动地址。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
 | `source_ip`、`dns_server` | 按需设置出站源 IP 或 DNS 服务器。 |
-| `log_level`、`log_dir` | 设置日志级别和可选文件日志目录。 |
+| `log_level` | 日志级别，也可用 `TUNNEL_LOG_LEVEL` 设置，两端共用。 |
 
 客户端也支持以下环境变量，Docker Compose 通过它们传入连接地址和凭据。
 
@@ -108,9 +111,18 @@ Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`。管理
 | `TUNNEL_CLIENT_WEB_CA` | HTTPS 站点 CA 证书路径，对应 `web_ca`。 |
 | `TUNNEL_CLIENT_RELAY_ENDPOINT` | 可选的工作中继地址，对应 `relay_endpoint`。 |
 | `TUNNEL_CLIENT_RELAY_ENDPOINTS` | 逗号分隔的额外工作中继地址，对应 `relay_endpoints`。 |
-| `TUNNEL_CLIENT_KEY_ENDPOINT` | 服务器 Web HTTPS 地址，对应 `client_key_endpoint`。 |
+| `TUNNEL_CLIENT_WEB_ENDPOINT` | 服务器 Web HTTPS 地址，对应 `web_endpoint`。 |
 
-服务端和客户端按显式 CLI 参数、环境变量、配置文件、程序默认值的顺序读取启动配置。服务端环境变量使用 `TUNNEL_<大写字段名>`，客户端使用 `TUNNEL_CLIENT_<大写字段名>`。两端日志共用 `TUNNEL_LOG_DIR` 和 `TUNNEL_LOG_LEVEL`。映射和访问权限通过管理台配置。客户端连接后接收授权配置。
+服务端和客户端按显式 CLI 参数、环境变量、配置文件、程序默认值的顺序读取启动配置。服务端环境变量通常使用 `TUNNEL_<大写字段名>`，客户端通常使用 `TUNNEL_CLIENT_<大写字段名>`。两端共用下表中的目录变量。映射和访问权限通过管理台配置。客户端连接后接收授权配置。
+
+## 数据和日志目录
+
+| 配置键 | 命令行 | 环境变量 | 默认位置 |
+| --- | --- | --- | --- |
+| `data_path` | `--data-path` | `TUNNEL_DATA_PATH` | 可执行文件同级的 `data/`。Docker 中为 `/app/data`。 |
+| `log_path` | `--log-path` | `TUNNEL_LOG_PATH` | 数据目录同级的 `logs/`。Docker 使用默认数据目录时，日志目录为 `/app/logs`。 |
+
+程序启动时创建缺失的目录。只把 `data_path` 设为 `/srv/tunnel/state` 时，日志默认写入 `/srv/tunnel/logs`。使用自定义容器内路径时，将可写目录挂载到对应位置。启动配置和外部证书仍按各自的配置路径读取。
 
 ## 常用命令
 
@@ -120,7 +132,7 @@ Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`。管理
 | `server inspect-database` / `server backup-sqlite` | 查看数据库版本与迁移状态，或在停机窗口生成 SQLite 快照。 |
 | `client --config client.yml verify` | 离线检查客户端密钥、中继配置和证书。已保存本机证书时，检查当前证书并输出其到期时间。 |
 | `client --config client.yml run` | 连接网关并运行已授权的映射。 |
-| `client --config client.yml status` / `reload` / `stop` | 查询、重载或停止对应身份目录的本机实例。 |
+| `client --config client.yml status` / `reload` / `stop` | 查询、重载或停止对应数据目录的本机实例。 |
 
 运行 `server run --help`、`server --help` 或 `client --help` 查看当前制品支持的完整参数。
 

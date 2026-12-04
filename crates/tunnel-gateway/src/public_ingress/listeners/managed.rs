@@ -10,13 +10,13 @@ use tokio::{
 };
 use tunnel_storage::{Database, PublicKind};
 
-pub(super) const KINDS: [PublicKind; 3] = [PublicKind::Http, PublicKind::Https, PublicKind::Tcpmux];
+const KINDS: [PublicKind; 2] = [PublicKind::Http, PublicKind::Https];
 const RECOVERY_INTERVAL: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct Managed {
     config: PublicListenerConfig,
-    slots: [Arc<Mutex<Option<Running>>>; 3],
+    slots: [Arc<Mutex<Option<Running>>>; KINDS.len()],
 }
 
 struct Running(JoinHandle<Result<()>>);
@@ -174,7 +174,7 @@ async fn listener_kinds(db: &Database) -> Result<Vec<PublicKind>> {
     let mut enabled = Vec::new();
     for kind in configured {
         let kind = kind.listener_kind();
-        if !enabled.contains(&kind) {
+        if KINDS.contains(&kind) && !enabled.contains(&kind) {
             enabled.push(kind);
         }
     }
@@ -185,7 +185,7 @@ fn index(kind: PublicKind) -> usize {
     match kind {
         PublicKind::Http => 0,
         PublicKind::Https => 1,
-        PublicKind::Tcpmux => 2,
         PublicKind::Ws | PublicKind::Wss => 0,
+        PublicKind::Tcpmux => unreachable!("TCPMUX 使用共享业务端口池"),
     }
 }

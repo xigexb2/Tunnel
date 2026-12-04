@@ -8,7 +8,6 @@ use tunnel_storage::PublicKind;
 pub struct PublicListenerConfig {
     pub http: Option<SocketAddr>,
     pub https: Option<SocketAddr>,
-    pub tcpmux: Option<SocketAddr>,
     pub termination: Option<SocketAddr>,
     pub http3: Option<SocketAddr>,
     pub identity: Option<https::identity::PublicIdentitySource>,
@@ -19,7 +18,6 @@ impl PublicListenerConfig {
         PublicEndpoints {
             http: self.http,
             https: self.https,
-            tcpmux: self.tcpmux,
             https_terminate: self.termination,
             https_http3: self.http3,
             ..PublicEndpoints::default()
@@ -32,7 +30,7 @@ impl PublicListenerConfig {
                 self.http.is_some() || self.termination.is_some() || self.http3.is_some()
             }
             PublicKind::Https => self.https.is_some(),
-            PublicKind::Tcpmux => self.tcpmux.is_some(),
+            PublicKind::Tcpmux => false,
             PublicKind::Ws => self.http.is_some(),
             PublicKind::Wss => self.termination.is_some(),
         }
@@ -50,10 +48,7 @@ impl PublicListenerConfig {
                 https: self.https,
                 ..Self::default()
             },
-            PublicKind::Tcpmux => Self {
-                tcpmux: self.tcpmux,
-                ..Self::default()
-            },
+            PublicKind::Tcpmux => Self::default(),
         }
     }
 }

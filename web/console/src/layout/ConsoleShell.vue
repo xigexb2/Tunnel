@@ -3,11 +3,14 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Dropdown, Menu, MenuItem } from 'ant-design-vue'
 import BrandLogo from '../brand/BrandLogo.vue'
 import { useConsoleAppearance } from '../brand/useConsoleAppearance'
+import type { ConsoleAppearance } from '../appearance/types'
 import type { ConsolePanel } from '../useConsoleNavigation'
 import ConsoleIcon from './ConsoleIcon.vue'
 import ConsoleNavigation from './ConsoleNavigation.vue'
 
-const props = defineProps<{ panel?: ConsolePanel; title?: string; username?: string; visiblePanels: ConsolePanel[] }>()
+const props = defineProps<{
+  panel?: ConsolePanel; title?: string; username?: string; visiblePanels: ConsolePanel[]; appearance?: ConsoleAppearance
+}>()
 const emit = defineEmits<{ select: [panel: ConsolePanel]; password: []; logout: [] }>()
 const drawer = ref<HTMLDialogElement>()
 const navigationTrigger = ref<HTMLButtonElement>()
@@ -58,7 +61,7 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
   <div class="shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <aside class="console-sidebar" aria-label="侧栏">
       <div class="sidebar-brand">
-        <BrandLogo :variant="sidebarCollapsed ? 'mark' : undefined" />
+        <BrandLogo :appearance="appearance" :mark-only="sidebarCollapsed" />
       </div>
       <ConsoleNavigation id="console-sidebar-nav" :panel="panel" :visible-panels="visiblePanels"
         :collapsed="sidebarCollapsed" @select="select" @expand="sidebarCollapsed = false" />
@@ -123,7 +126,7 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
       @cancel.prevent="closeNavigation" @dblclick.self="closeNavigation">
       <div class="drawer-layout">
         <div class="drawer-heading">
-          <BrandLogo />
+          <BrandLogo :appearance="appearance" />
           <button type="button" class="shell-icon-button" aria-label="关闭控制台导航" autofocus @click="closeNavigation">
             <ConsoleIcon name="close" />
           </button>
@@ -159,7 +162,6 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
   overscroll-behavior: contain;
 }
 .sidebar-brand {
-  --console-logo-width: 176px;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -168,7 +170,7 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
   border-bottom: 1px solid var(--console-border);
 }
 .sidebar-collapsed .sidebar-brand {
-  --console-logo-width: 34px;
+  --console-mark-width: 34px;
   justify-content: center;
   padding-inline: 0;
 }
@@ -276,7 +278,6 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
 .console-drawer::backdrop { background: var(--console-mask); }
 .drawer-layout { display: flex; flex-direction: column; height: 100%; }
 .drawer-heading {
-  --console-logo-width: 166px;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -286,6 +287,7 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
   border-bottom: 1px solid var(--console-border);
 }
 .drawer-layout > nav { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.drawer-heading > button { flex-shrink: 0; }
 :global(html:has(.console-drawer[open])) { overflow: hidden; }
 
 @media (max-width: 900px) {

@@ -35,10 +35,12 @@ export function useConsoleWorkspace() {
   const canMaintain = computed(() => !state.project && canMaintainPlatform(state.account?.role))
   const { panel, visiblePanels, configurationFilters, rotationDevice, selectPanel, navigate, resetLocation } = useConsoleNavigation({
     ready: () => state.phase === 'ready' && state.permissionsReady,
-    canOpen: panel => panel === 'notificationTemplates'
-      ? state.can('page.notifications') && state.can('notifications.manage')
-      : state.can('page.' + panel) && (panel !== 'securityManagement' || isAdmin.value)
-        && (panel !== 'monitoring' || !state.project),
+    canOpen: panel => {
+      if (panel === 'systemSettings') return isAdmin.value
+      if (panel === 'notificationTemplates') return state.can('page.notifications') && state.can('notifications.manage')
+      return state.can('page.' + panel) && (panel !== 'securityManagement' || isAdmin.value)
+        && (panel !== 'monitoring' || !state.project)
+    },
   })
   const titles = {
     overview: '运行概览', monitoring: '运维监控',
@@ -50,7 +52,7 @@ export function useConsoleWorkspace() {
     traffic: '历史流量', audit: '审计记录', configurationHistory: '配置记录', jobs: '任务调度',
     rotation: '证书轮换',
     notifications: '通知渠道', notificationTemplates: '通知模板',
-    securityManagement: '安全管理',
+    securityManagement: '安全管理', systemSettings: '系统设置',
   }
   const mapping = reactive<MappingDraftInput>({ path: '', label: '', kind: 'tcp', provider: '', target: '', enabled: true })
   const mappingTargetAddress = reactive<TargetAddress>({ host: '' })

@@ -7,17 +7,12 @@
   margin-block-end: 22px;
 }
 .login-brand-title {
+  --console-brand-name-size: clamp(19px, 5vw, 23px);
   display: flex;
   align-items: center;
-  gap: 10px;
   min-inline-size: 0;
   margin: 0;
-  color: var(--console-text);
-  font-size: clamp(19px, 5vw, 23px);
-  font-weight: 720;
-  line-height: 1.25;
 }
-.login-brand-title .brand-logo { flex-shrink: 0; }
 .login-theme {
   display: grid;
   place-items: center;

@@ -21,7 +21,7 @@ const workspace = useConsole()
 const domains = ref<PublicDomain[]>([])
 const routes = ref<PublicRouteInfo[]>([])
 const groups = ref<SecurityGroup[]>([])
-const endpoints = ref<PublicEndpoints>({ http: null, https: null, tcpmux: null, https_terminate: null, https_http3: null })
+const endpoints = ref<PublicEndpoints>({ http: null, https: null, https_terminate: null, https_http3: null })
 const boundEndpoints = ref<PublicEndpoints>()
 const listenerMode = ref<PublicSnapshot['listener_mode']>()
 const loaded = ref(false)
@@ -64,7 +64,8 @@ const stoppedGroups = computed(() => new Set(groups.value.filter(group => !group
 const kind = ref<PublicRouteConfig['kind']>()
 const status = ref<string>()
 const kindLabels = new Map(publicRouteKinds.map(item => [item.value, item.label]))
-function webEntryText(config: PublicRouteConfig) {
+function entryText(config: PublicRouteConfig) {
+  if (config.kind === 'tcpmux') return config.listen_port == null ? '待选择业务端口' : `${config.listen_port}/TCP`
   if (config.listen_port == null) return ''
   const mode = config.web_tls ? 'HTTPS / WSS' : 'HTTP / WS'
   return `${mode} · ${config.listen_port}${config.web_http3 ? ' · HTTP/3' : ''}`
@@ -78,7 +79,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => routes
   const { config, requires_password } = row.route
   return (!kind.value || config.kind === kind.value) && (!status.value || routeStatus(row) === status.value)
     && matchesKeyword(filter.value, config.label, config.host, config.path, config.kind, kindLabels.get(config.kind),
-      webEntryText(config), config.target,
+      entryText(config), config.target,
       ...(config.backends ?? []).map(backend => backend.target), requires_password ? 'Basic' : undefined,
       config.proxy_protocol ? 'PROXY ' + config.proxy_protocol : undefined,
       row.security_group_id ? groupLabels.value.get(row.security_group_id) : '未绑定',
@@ -86,7 +87,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => routes
       mappingCompressionText({ ...row, relay_compression: config.relay_compression }), healthLabel(row.health.status).title, routeStatus(row))
 }), () => [filter.value, kind.value, status.value, workspace.project])
 const listenerNames: Record<keyof PublicEndpoints, string> = {
-  http: 'HTTP / WS', https_terminate: 'HTTPS / WSS', https_http3: 'HTTP/3', https: 'HTTPS 透传', tcpmux: 'TCPMUX',
+  http: 'HTTP / WS', https_terminate: 'HTTPS / WSS', https_http3: 'HTTP/3', https: 'HTTPS 透传',
 }
 const listeners = computed(() => (Object.keys(listenerNames) as Array<keyof PublicEndpoints>).map(key => ({
   name: listenerNames[key], configured: endpoints.value[key], bound: boundEndpoints.value?.[key],
@@ -264,7 +265,7 @@ onMounted(() => void run(refresh))
         </template></vxe-column>
         <vxe-column title="类型与监听端口" min-width="190"><template #default="{ row }">
           {{ kindLabels.get(row.route.config.kind) }}
-          <div v-if="row.route.config.listen_port != null" class="health-detail">{{ webEntryText(row.route.config) }}</div>
+          <div v-if="row.route.config.listen_port != null || row.route.config.kind === 'tcpmux'" class="health-detail">{{ entryText(row.route.config) }}</div>
         </template></vxe-column>
         <vxe-column title="工作中继" min-width="165"><template #default="{ row }">
           <div>{{ mappingRelayText({ ...row, relay_protocol: row.route.config.relay_protocol }, Boolean(row.route.config.backends?.length)) }}</div>

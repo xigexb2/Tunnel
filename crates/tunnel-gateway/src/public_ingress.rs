@@ -201,11 +201,15 @@ impl PublicIngress {
                 // 已登记的精确名称不能降级至另一个账号的通配目标
                 break;
             }
-            let route = self
-                .state
-                .db
-                .public_routes_for_host(&host, kind)
-                .await?
+            let database = &self.state.db;
+            let routes = if kind == PublicKind::Tcpmux || peer.web.is_some() {
+                database
+                    .public_routes_for_listener(&host, kind, peer.actual_local_port)
+                    .await?
+            } else {
+                database.public_routes_for_host(&host, kind).await?
+            };
+            let route = routes
                 .into_iter()
                 .filter(|route| kind != PublicKind::Http || peer.matches_web_route(&route.config))
                 .filter(|route| path.starts_with(&route.config.path))

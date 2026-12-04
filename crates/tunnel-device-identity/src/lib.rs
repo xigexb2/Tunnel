@@ -10,7 +10,7 @@ use tunnel_protocol::{CONTROL, Request, Response};
 use tunnel_transport as wire;
 use uuid::Uuid;
 
-pub use wire::device_key::validate_endpoint as validate_client_key_endpoint;
+pub use wire::device_key::validate_endpoint as validate_web_endpoint;
 pub use wire::{DialConfig, TransportToken, UpstreamProxy};
 
 mod bootstrap;
@@ -35,7 +35,7 @@ pub enum IdentitySource {
 #[derive(Clone)]
 pub struct Config {
     pub endpoint: String,
-    pub client_key_endpoint: String,
+    pub web_endpoint: String,
     pub client_key: String,
     pub source: IdentitySource,
     pub web_ca: Option<String>,

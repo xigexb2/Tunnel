@@ -47,7 +47,6 @@ pub(super) async fn run(
         p2p_advertise,
         http_proxy,
         https_proxy,
-        tcpmux_proxy,
         https_terminate,
         https_http3,
         https_identity_pem,
@@ -67,7 +66,6 @@ pub(super) async fn run(
         metrics,
         flow_journal,
         flow_batch_devices,
-        web,
     } = args;
     let relay_transport = relay_tuning.transport();
     relay_transport.validate()?;
@@ -85,7 +83,6 @@ pub(super) async fn run(
         ("WS 内层 TLS 中继", ws_tls_relay),
         ("HTTP 代理", http_proxy),
         ("HTTPS 透传", https_proxy),
-        ("HTTP CONNECT", tcpmux_proxy),
         ("HTTPS 终止", https_terminate),
         ("SSH 网关", ssh_gateway_listen),
     ]);
@@ -105,7 +102,10 @@ pub(super) async fn run(
     )?;
     let hooks = hooks.build()?;
     bootstrap.validate()?;
-    let data = database.data.clone();
+    let data = database.data.resolve()?;
+    tokio::fs::create_dir_all(&data)
+        .await
+        .with_context(|| format!("创建服务端数据目录 {}", data.display()))?;
     let (acme_dir, gateway_dir, trust_stages) = tokio::task::spawn_blocking({
         let data = data.clone();
         move || {
@@ -178,7 +178,6 @@ pub(super) async fn run(
     let public_config = gateway::PublicListenerConfig {
         http: http_proxy,
         https: https_proxy,
-        tcpmux: tcpmux_proxy,
         termination: https_terminate,
         http3: https_http3,
         identity: https_identity,
@@ -234,6 +233,7 @@ pub(super) async fn run(
     }
     let (mqtt_updates, mqtt_registrations) = tokio::sync::watch::channel(mqtt_peers);
     let state = Arc::new(state);
+    let flow_journal = flow_journal.then(|| data.join("flow-journal"));
     let journal = admin::initialize_history(&state, flow_journal, flow_batch_devices).await?;
     state.restore_route_bandwidth().await?;
     state
@@ -250,19 +250,20 @@ pub(super) async fn run(
     public.initialize(state.clone(), hooks.clone()).await?;
     let public_endpoints = public.endpoints.clone();
     admin::recover_public_configuration(&state, &public_endpoints).await?;
-    let management_router = admin::router(state.clone(), native.clone(), web)
-        .layer(axum::Extension(mqtt.catalog().clone()))
-        .layer(axum::Extension(mqtt.clone()))
-        .layer(axum::Extension(acme.availability()))
-        .layer(axum::Extension(hooks.clone()))
-        .layer(axum::Extension(notification_cipher))
-        .layer(axum::Extension(device_key_cipher))
-        .layer(axum::Extension(rotation_authorization))
-        .layer(axum::Extension(rotation.clone()))
-        .layer(axum::Extension(public_endpoints.clone()))
-        .layer(axum::Extension(token.status()))
-        .layer(axum::Extension(material_rotation.clone()))
-        .merge(super::enrollment::router(state.clone(), token.clone()));
+    let management_router =
+        admin::router(state.clone(), native.clone(), crate::console_assets::ASSETS)
+            .layer(axum::Extension(mqtt.catalog().clone()))
+            .layer(axum::Extension(mqtt.clone()))
+            .layer(axum::Extension(acme.availability()))
+            .layer(axum::Extension(hooks.clone()))
+            .layer(axum::Extension(notification_cipher))
+            .layer(axum::Extension(device_key_cipher))
+            .layer(axum::Extension(rotation_authorization))
+            .layer(axum::Extension(rotation.clone()))
+            .layer(axum::Extension(public_endpoints.clone()))
+            .layer(axum::Extension(token.status()))
+            .layer(axum::Extension(material_rotation.clone()))
+            .merge(super::enrollment::router(state.clone(), token.clone()));
     let management_router = match &journal {
         Some(journal) => management_router.layer(axum::Extension(journal.clone())),
         None => management_router,
@@ -279,9 +280,13 @@ pub(super) async fn run(
     let role_permissions = admin::RolePermissions::open(&data)
         .await
         .context("加载管理台角色授权")?;
+    let appearance = admin::Appearance::open(&data)
+        .await
+        .context("加载管理台外观设置")?;
     let management_router = admin::ClientIp::attach(management_router)
         .layer(axum::Extension(login_ip_bans))
         .layer(axum::Extension(security_policy))
+        .layer(axum::Extension(appearance))
         .layer(axum::Extension(role_permissions));
     ingress.report(management.local_addr()?)?;
     let (stop_metrics, metrics_shutdown) = oneshot::channel();

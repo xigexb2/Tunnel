@@ -28,31 +28,47 @@ export async function credentialAttachment(path: string, data: object, requestSi
 
 async function credentialRequest(path: string, data: object, requestSignal?: AbortSignal) {
   const browserCrypto = globalThis.crypto
-  const subtle = browserCrypto?.subtle
-  if (!subtle) throw new Error('请通过 HTTPS 打开控制台，以使用浏览器的凭据加密功能。')
+  if (typeof browserCrypto?.getRandomValues !== 'function') throw new Error('当前浏览器无法生成安全随机数。')
   const project = projectRequest()
   const signal = requestSignal ? AbortSignal.any([requestSignal, project.signal]) : project.signal
   const payload = encoder.encode(JSON.stringify(data))
   const { id, public_key } = await api<CredentialChallenge>('/credential-challenges', 'POST', { path }, signal)
-  const serverKey = await subtle.importKey('raw', fromBase64Url(public_key), curve, false, [])
+  const serverPublicKey = fromBase64Url(public_key)
+  const salt = encoder.encode(id)
+  // 将请求路径纳入认证数据，确保密文只能提交给申请挑战的接口。
+  const requestPath = encoder.encode(path)
+  const nonce = browserCrypto.getRandomValues(new Uint8Array(12))
+  const { publicKey, ciphertext } = browserCrypto.subtle
+    ? await encryptWithWebCrypto(browserCrypto.subtle, serverPublicKey, salt, nonce, requestPath, payload)
+    : await (await import('./credential-compat')).encryptCredential(serverPublicKey, salt, protocol, nonce, requestPath, payload)
+  const envelope: CredentialEnvelope = {
+    challenge_id: id,
+    public_key: toBase64Url(publicKey),
+    nonce: toBase64Url(nonce),
+    ciphertext: toBase64Url(ciphertext),
+  }
+  return { envelope, signal }
+}
+
+async function encryptWithWebCrypto(
+  subtle: SubtleCrypto,
+  serverPublicKey: Uint8Array<ArrayBuffer>,
+  salt: Uint8Array<ArrayBuffer>,
+  nonce: Uint8Array<ArrayBuffer>,
+  requestPath: Uint8Array<ArrayBuffer>,
+  payload: Uint8Array<ArrayBuffer>,
+) {
+  const serverKey = await subtle.importKey('raw', serverPublicKey, curve, false, [])
   const clientKey = await subtle.generateKey(curve, false, ['deriveBits'])
   const secret = await subtle.deriveBits({ name: 'ECDH', public: serverKey }, clientKey.privateKey, 256)
   const keyMaterial = await subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey'])
   const key = await subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: encoder.encode(id), info: protocol },
+    { name: 'HKDF', hash: 'SHA-256', salt, info: protocol },
     keyMaterial,
     { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt'],
   )
-  // 将请求路径纳入认证数据，确保密文只能提交给申请挑战的接口
-  const nonce = browserCrypto.getRandomValues(new Uint8Array(12))
-  const ciphertext = await subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: encoder.encode(path), tagLength: 128 }, key, payload)
-  const envelope: CredentialEnvelope = {
-    challenge_id: id,
-    public_key: toBase64Url(await subtle.exportKey('raw', clientKey.publicKey)),
-    nonce: toBase64Url(nonce),
-    ciphertext: toBase64Url(ciphertext),
-  }
-  return { envelope, signal }
+  const ciphertext = await subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: requestPath, tagLength: 128 }, key, payload)
+  return { publicKey: await subtle.exportKey('raw', clientKey.publicKey), ciphertext }
 }

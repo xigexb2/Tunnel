@@ -66,7 +66,7 @@
 3. 下载客户端证书 ZIP。在 Broker 上按其中的 `mqtt-topics.txt` 给两端账号配置主题 ACL。固定主题用于建立会话。认证后使用会话主题，控制和业务主题每小时轮换。解压到内网设备，限制私钥和口令文件的读取权限，进入解压目录执行 `xtc --config app.yml run`。
 4. 新建原生穿透映射。分别填写入口协议和目标协议，选择该客户端及内网目标地址。比如 `8989/TCP` 转发到 `192.168.1.10:22/TCP`。同一客户端可同时启用多条 TCP、UDP 和跨协议映射。
 
-轮换 Tunnel CA 后，将服务端当前签发目录中的公开证书 `issuer.pem` 安全复制到已部署的 MQTT 客户端，替换其 `tunnel-ca.pem`，然后重新加载客户端配置或重启客户端。保留客户端的证书、私钥和身份目录。
+轮换 Tunnel CA 后，将服务端当前签发目录中的公开证书 `issuer.pem` 安全复制到已部署的 MQTT 客户端，替换其 `tunnel-ca.pem`，然后重新加载客户端配置或重启客户端。保留客户端的证书、私钥和数据目录。
 
 用 Docker Compose 部署时，将服务端接入配置、Broker CA 和密码文件放在 `./mqtt`，在现有服务端模板增加只读挂载 `./mqtt:/app/mqtt:ro`，并增加环境变量 `TUNNEL_MQTT_PROFILES: /app/mqtt/mqtt-profiles.yml`。
 
@@ -81,14 +81,17 @@ services:
     restart: always
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    environment:
-      TUNNEL_CLIENT_IDENTITY: /app/data
-      TUNNEL_LOG_DIR: /app/logs
     volumes:
       - ./mqtt-client:/app/mqtt-client:ro
       - ./data:/app/data
       - ./logs:/app/logs
 ```
+
+## 用 TCPMUX 共享 TCP 入口
+
+1. 在「资源 → 端口资源」启用 `62510`，将其分配给当前空间，并放行网关的 `62510/TCP`。
+2. 在「穿透映射 → 路由穿透 → 业务路由」新建路由，选择 TCPMUX 和端口 `62510`。填写 CONNECT 目标名称 `ssh.example.com`，选择能访问内网服务的客户端，填写目标地址 `192.168.1.10:22`，再启用路由。
+3. 让支持 HTTP CONNECT 的访问端经 `api.tunnel.example.com:62510` 请求 `ssh.example.com:22`。要在同一端口接入更多服务，可添加使用其他目标名称或不同路由用户名的 TCPMUX 路由。
 
 ## 将 WebSocket 消息转发到 TCP 或 UDP
 
@@ -129,7 +132,7 @@ services:
 
 在 Linux 或 macOS 上运行具备 TUN 与路由权限的客户端。按上述私有访问步骤创建 STCP 映射，使用路径 `/site-link` 和提供端目标 `127.0.0.1:17080`，并授权访问设备。
 
-将相同的 64 字符十六进制密钥保存到两台设备各自身份目录下的 `plugin-assets/secrets/site.key`。在「客户端 → 列表」打开对应客户端的「详情 → 插件与虚拟网络」并分别保存以下配置。若设备已有托管扩展，将示例条目加入原有的 `virtual_networks`。这里的 `role` 指虚拟网络端点。等待设备确认后，从访问端执行 `ping 10.27.0.1`。
+将相同的 64 字符十六进制密钥保存到两台设备各自数据目录下的 `plugin-assets/secrets/site.key`。在「客户端 → 列表」打开对应客户端的「详情 → 插件与虚拟网络」并分别保存以下配置。若设备已有托管扩展，将示例条目加入原有的 `virtual_networks`。这里的 `role` 指虚拟网络端点。等待设备确认后，从访问端执行 `ping 10.27.0.1`。
 
 提供端配置
 

@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/build.md)
 
-Install the Rust toolchain pinned by the repository, Node.js 24, and the pnpm version specified in `package.json`. Run these commands from the repository root. [Rust toolchain](../../rust-toolchain.toml) · [Console dependencies](../../web/console/package.json)
+Install the Rust toolchain pinned by the repository, Node.js 24, and the pnpm version specified in `package.json`. From the repository root, build the console before compiling the Rust binaries. Compilation embeds the console assets in the server binary. [Rust toolchain](../../rust-toolchain.toml) · [Console dependencies](../../web/console/package.json)
 
 ```sh
 pnpm --dir web/console install --frozen-lockfile
@@ -14,7 +14,7 @@ Native x64 and ARM64 builds for Windows, Linux, and macOS share the size-optimiz
 
 ## Deploy the build outputs
 
-1. Copy `target/release/server` and `deploy/server.yml` into the server deployment directory. Copy `web/console/dist/` into the same relative location under that directory.
+1. Copy `target/release/server` and `deploy/server.yml` into the server deployment directory.
 2. Copy `target/release/client` and `deploy/client.yml` into the client deployment directory.
 3. On Windows, use the corresponding `.exe` files. Configure the required server gateway hostname or IP address and use it in the client's control endpoint. Fill in the rest of the configuration and start each binary from its deployment directory. [Native startup and directory layout](../../deploy/README.en.md#start-native-binaries)
 

@@ -7,6 +7,7 @@ import { delegatedRoleOptions } from './accounts/platform-roles'
 import { useConsoleWorkspace } from './useConsoleWorkspace'
 import BrandLogo from './brand/BrandLogo.vue'
 import { useConsoleAppearance } from './brand/useConsoleAppearance'
+import { useConsoleBrand } from './brand/useConsoleBrand'
 import ConsoleIcon from './layout/ConsoleIcon.vue'
 import ConsoleShell from './layout/ConsoleShell.vue'
 import ClientList from './clients/ClientList.vue'
@@ -49,6 +50,7 @@ const OperationsMonitor = defineAsyncComponent(() => import('./monitoring/Operat
 const AlertEventRecords = defineAsyncComponent(() => import('./monitoring/AlertEventRecords.vue'))
 const SystemLogRecords = defineAsyncComponent(() => import('./monitoring/SystemLogRecords.vue'))
 const AlertRuleSettings = defineAsyncComponent(() => import('./monitoring/AlertRuleSettings.vue'))
+const SystemSettings = defineAsyncComponent(() => import('./settings/SystemSettings.vue'))
 const rulesOpen = ref(false)
 const eventsVersion = ref(0)
 const ActivityOverview = defineAsyncComponent(() => import('./overview/ActivityOverview.vue'))
@@ -110,6 +112,7 @@ watch([panel, () => state.project, () => state.account?.username], () => {
   routeTab.value = 'http'
 })
 const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
+const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } = useConsoleBrand(isDark)
 </script>
 
 <template>
@@ -118,8 +121,7 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
       <section class="login" aria-labelledby="console-login-title">
         <div class="login-brand">
           <h1 id="console-login-title" class="login-brand-title">
-            <BrandLogo variant="mark" aria-hidden="true" />
-            <span>Xigexb Tunnel</span>
+            <BrandLogo :appearance="appearance" />
           </h1>
           <button type="button" class="login-theme" :aria-label="isDark ? '切换浅色模式' : '切换深色模式'" @click="toggleTheme">
             <ConsoleIcon :name="isDark ? 'sun' : 'moon'" />
@@ -158,7 +160,7 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
         <a-button v-else @click="perform(refresh)">重新连接</a-button>
       </section>
     </main>
-    <ConsoleShell v-else :panel="panel" :title="panel ? titles[panel] : undefined" :username="state.account?.username" :visible-panels="visiblePanels"
+    <ConsoleShell v-else :panel="panel" :title="panel ? titles[panel] : undefined" :username="state.account?.username" :visible-panels="visiblePanels" :appearance="appearance"
       @select="key => selectPanel({ key })" @password="dialog = 'password'" @logout="logout">
       <template #project>
         <ProjectWorkspace :current="state.project" :projects="state.projects"
@@ -204,7 +206,7 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
             </a-tab-pane>
             <a-tab-pane key="route" tab="路由穿透">
               <a-tabs v-if="state.can('page.public') && state.account" v-model:active-key="routeTab">
-                <a-tab-pane key="http" tab="Web 反向代理">
+                <a-tab-pane key="http" tab="业务路由">
                   <PublicIngress :account="state.account" :devices="state.devices" :can-configure="state.can('public.manage')"
                     :create-revision="webRouteCreateRevision" @history="showConfigurationHistory"
                     @domains="selectPanel({ key: 'public' })" />
@@ -257,6 +259,8 @@ const { antTheme: consoleTheme, isDark, toggleTheme } = useConsoleAppearance()
             <RolePermissions />
           </div>
           <LoginSecurity v-else-if="panel === 'securityManagement'" />
+          <SystemSettings v-else-if="panel === 'systemSettings'" :appearance="appearance" :loading="appearanceLoading"
+            @updated="setAppearance" @reload="loadAppearance" />
         </div>
     </ConsoleShell>
     <MappingDetailsDrawer v-if="mappingDetail" :key="mappingDetail.path"

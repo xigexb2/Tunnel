@@ -36,9 +36,9 @@ The tunnel server and client both connect to the same MQTT 5 broker over TLS. Th
 3. Download the client certificate ZIP and use its `mqtt-topics.txt` to configure the broker ACL. Extract the ZIP on the internal device, restrict access to the private key and password, and run `xtc --config app.yml run` from the extracted directory.
 4. Create a native mapping and set the ingress protocol, target protocol, and internal address. You can use a single MQTT client for multiple TCP, UDP, and cross-protocol mappings.
 
-After rotating the Tunnel CA, securely copy `issuer.pem` from the server's active PKI directory to the deployed MQTT client as `tunnel-ca.pem`. Reload or restart the client and keep its device certificate, private key, and identity directory.
+After rotating the Tunnel CA, securely copy `issuer.pem` from the server's active PKI directory to the deployed MQTT client as `tunnel-ca.pem`. Reload or restart the client and keep its device certificate, private key, and data directory.
 
-For Docker Compose, mount the server catalogue and its supporting files read-only and point `TUNNEL_MQTT_PROFILES` at the catalogue inside the server container. Mount the extracted ZIP read-only in the client container and pass its `app.yml` to `xtc` with `--config`. Preserve writable mounts for client identity and logs. The image runs as UID 10001. [Compose example](../zh-cn/examples.md#通过-mqtt-broker-接入内网客户端)
+For Docker Compose, mount the server catalogue and its supporting files read-only and point `TUNNEL_MQTT_PROFILES` at the catalogue inside the server container. Mount the extracted ZIP read-only in the client container and pass its `app.yml` to `xtc` with `--config`. Mount writable directories at `/app/data` and `/app/logs` in the client container. The image runs as UID 10001. [Compose example](../zh-cn/examples.md#通过-mqtt-broker-接入内网客户端)
 
 ## Forward a WebSocket path to TCP and UDP targets
 
@@ -60,6 +60,12 @@ Issuance and renewal use the `_acme-challenge` TXT record. After successful vali
 
 Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, and standard WebSockets share the TCP listener. To enable HTTP/3, turn on HTTPS first and ensure that `62500/UDP` is available and reachable. Tunnel management uses port `9650`. [Listener reference](reference.md#server-configuration)
 
+## Share a TCP entry point with TCPMUX
+
+1. Under **Resources → Port Resources**, enable port `62510`, assign it to your workspace, and allow access to `62510/TCP` on the gateway.
+2. Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), create a TCPMUX route and choose port `62510`. Set the CONNECT target name to `ssh.example.com`. Select the client that can reach the internal service, set its destination to `192.168.1.10:22`, and enable the route.
+3. Configure an HTTP CONNECT client to request `ssh.example.com:22` through `api.tunnel.example.com:62510`. To reach more services on the same port, add TCPMUX routes with other target names or route usernames.
+
 ## Allow access from a specific device
 
 1. Under **Mappings** (穿透映射), create a **Visitor Mapping** (访问者穿透) and select STCP. Set the path to `/internal-web`, choose the client that can reach the service, and set the target to `127.0.0.1:3000`.
@@ -70,7 +76,7 @@ Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, 
 
 On Linux or macOS, run the client with permission to create TUN interfaces and routes. Follow the private access steps to create an STCP mapping with path `/site-link` and provider target `127.0.0.1:17080`, then authorize the visitor.
 
-Store the same 64-character hexadecimal key at `plugin-assets/secrets/site.key` under each device's identity directory. From **Clients → List** (客户端 → 列表), open each client's **Details → Plugins and Virtual Networking** (详情 → 插件与虚拟网络) and save the corresponding configuration below. For existing extensions, add the example to the `virtual_networks` list. The `role` field applies to the virtual network endpoint. Wait for both clients to acknowledge the configuration, then run `ping 10.27.0.1` on the visitor.
+Store the same 64-character hexadecimal key at `plugin-assets/secrets/site.key` under each device's data directory. From **Clients → List** (客户端 → 列表), open each client's **Details → Plugins and Virtual Networking** (详情 → 插件与虚拟网络) and save the corresponding configuration below. For existing extensions, add the example to the `virtual_networks` list. The `role` field applies to the virtual network endpoint. Wait for both clients to acknowledge the configuration, then run `ping 10.27.0.1` on the visitor.
 
 Provider configuration
 

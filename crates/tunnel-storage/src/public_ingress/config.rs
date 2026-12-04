@@ -212,11 +212,11 @@ impl PublicRouteConfig {
     pub fn normalize(&mut self) -> Result<()> {
         self.host = super::normalize_public_domain(&self.host)?;
         ensure!(
-            self.listen_port
-                .is_none_or(|port| port != 0 && self.kind == PublicKind::Http)
-                && (!self.web_tls || self.listen_port.is_some())
+            self.listen_port.is_none_or(
+                |port| port != 0 && matches!(self.kind, PublicKind::Http | PublicKind::Tcpmux)
+            ) && (!self.web_tls || (self.kind == PublicKind::Http && self.listen_port.is_some()))
                 && (!self.web_http3 || self.web_tls),
-            "仅 Web 反向代理可选择监听端口，HTTP/3 需要启用 HTTPS"
+            "仅 Web 反向代理和 TCPMUX 可选择业务监听端口，HTTP/3 需要启用 HTTPS"
         );
         ensure!(
             self.listen_port.is_none() || !self.force_https || self.web_tls,

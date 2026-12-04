@@ -36,7 +36,7 @@ pub fn validate_endpoint(endpoint: &str) -> Result<()> {
 }
 
 fn endpoint_authority(endpoint: &str) -> Result<Authority> {
-    let invalid = "设备签发地址需要 https://主机[:端口]";
+    let invalid = "服务端 Web 地址须为 https://主机[:端口]";
     let address = endpoint.strip_prefix("https://").context(invalid)?;
     let authority: Authority = address.parse().context(invalid)?;
     ensure!(

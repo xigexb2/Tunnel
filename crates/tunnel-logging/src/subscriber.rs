@@ -2,15 +2,18 @@
 
 use crate::RollingFile;
 use clap::{Args, ValueEnum};
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 use tracing::Level;
 use tracing_subscriber::{Layer, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt};
 
 #[derive(Args, Eq, PartialEq)]
 pub struct LogArgs {
-    /// 文件日志目录，省略时只写标准输出
-    #[arg(long, global = true, env = "TUNNEL_LOG_DIR", value_name = "DIR")]
-    log_dir: Option<PathBuf>,
+    /// 日志目录，默认使用数据目录同级的 logs
+    #[arg(long, global = true, env = "TUNNEL_LOG_PATH", value_name = "DIR")]
+    log_path: Option<PathBuf>,
     /// 最低日志级别，默认 info
     #[arg(long, global = true, env = "TUNNEL_LOG_LEVEL", value_enum)]
     log_level: Option<LogLevel>,
@@ -50,16 +53,26 @@ impl LogArgs {
                 .transpose()
                 .map_err(|_| "日志级别须为 debug、info、warn 或 error".to_owned())?;
         }
-        if self.log_dir.is_none() {
-            self.log_dir = directory;
+        if self.log_path.is_none() {
+            self.log_path = directory;
         }
         Ok(())
     }
 
-    pub fn init(&self, active_name: &str, long_running: bool) -> io::Result<ProcessLog> {
+    pub fn path<'a>(&'a self, default: &'a Path) -> &'a Path {
+        self.log_path.as_deref().unwrap_or(default)
+    }
+
+    pub fn init(
+        &self,
+        active_name: &str,
+        long_running: bool,
+        default_log_path: Option<&Path>,
+    ) -> io::Result<ProcessLog> {
         let file = self
-            .log_dir
-            .as_ref()
+            .log_path
+            .as_deref()
+            .or(default_log_path)
             .map(|directory| {
                 let path = directory.join(active_name);
                 RollingFile::open(&path).map_err(|error| {

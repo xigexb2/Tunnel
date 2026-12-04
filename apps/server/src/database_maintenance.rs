@@ -3,16 +3,15 @@
 mod recovery;
 pub(crate) use recovery::{RecoveryArgs, recover};
 
-use crate::{DatabaseArgs, Driver};
+use crate::{DataPath, DatabaseArgs, Driver};
 use anyhow::{Result, ensure};
 use std::path::PathBuf;
 use tunnel_storage::{Backend, maintenance, transfer::Endpoint};
 
 #[derive(clap::Args)]
 pub(crate) struct BackupArgs {
-    /// 已停止服务的 SQLite 数据目录
-    #[arg(long, default_value = "data")]
-    data: PathBuf,
+    #[command(flatten)]
+    data: DataPath,
     /// 尚不存在的快照文件路径
     #[arg(long)]
     output: PathBuf,
@@ -35,10 +34,11 @@ impl Location {
     async fn resolve(args: DatabaseArgs, writable: bool) -> Result<Self> {
         let location = match &args.database {
             Driver::Sqlite => {
+                let data = args.data.resolve()?;
                 let (url, dir) = if writable {
-                    tunnel_storage_sqlite::recovery_location(&args.data).await?
+                    tunnel_storage_sqlite::recovery_location(&data).await?
                 } else {
-                    tunnel_storage_sqlite::existing_location(&args.data).await?
+                    tunnel_storage_sqlite::existing_location(&data).await?
                 };
                 Self {
                     url,
@@ -74,7 +74,7 @@ impl Location {
 }
 
 pub(crate) async fn backup(args: BackupArgs) -> Result<()> {
-    let (url, dir) = tunnel_storage_sqlite::existing_location(&args.data).await?;
+    let (url, dir) = tunnel_storage_sqlite::existing_location(&args.data.resolve()?).await?;
     let report = maintenance::backup_sqlite(sqlite_endpoint(&url, &dir), &args.output).await?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())

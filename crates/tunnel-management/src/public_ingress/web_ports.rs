@@ -8,18 +8,19 @@ use axum::{
 };
 use serde::Serialize;
 use serde_json::json;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tunnel_authorization::Permission;
 use tunnel_gateway::{NativeIngress, PublicEndpoints};
 use tunnel_session::State;
-use tunnel_storage::PublicRouteConfig;
+use tunnel_storage::{PublicKind, PublicRouteConfig};
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct AvailablePort {
     port: u16,
     http: bool,
     https: bool,
     http3: bool,
+    tcpmux: bool,
 }
 
 pub(super) async fn available(
@@ -29,25 +30,48 @@ pub(super) async fn available(
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let _guard = state.mapping_gate.read().await;
-    let ports: Vec<_> = state
+    let http = state
         .db
         .available_web_ports(&account.username)
         .await
-        .map_err(failure)?
-        .into_iter()
-        .filter(|(port, _)| {
-            native
-                .config()
-                .is_some_and(|config| config.allows_port(*port))
-        })
-        .map(|(port, http3)| AvailablePort {
+        .map_err(failure)?;
+    let tcpmux = state
+        .db
+        .available_web_ports_for(&account.username, PublicKind::Tcpmux)
+        .await
+        .map_err(failure)?;
+    let mut ports = BTreeMap::new();
+    for (port, http3) in http {
+        ports.insert(
             port,
-            http: true,
-            https: true,
-            http3,
-        })
-        .collect();
-    Ok(Json(json!(ports)))
+            AvailablePort {
+                port,
+                http: true,
+                https: true,
+                http3,
+                tcpmux: false,
+            },
+        );
+    }
+    for (port, _) in tcpmux {
+        ports
+            .entry(port)
+            .or_insert_with(|| AvailablePort {
+                port,
+                ..Default::default()
+            })
+            .tcpmux = true;
+    }
+    Ok(Json(json!(
+        ports
+            .into_values()
+            .filter(|item| {
+                native
+                    .config()
+                    .is_some_and(|config| config.allows_port(item.port))
+            })
+            .collect::<Vec<_>>()
+    )))
 }
 
 pub(super) async fn validate(

@@ -1,7 +1,7 @@
-//! 按端口资源共享 Web 监听，数据库提交后启用新入口
+//! 按端口资源共享 Web 和 TCPMUX 监听，数据库提交后启用新入口。
 
 use super::{PublicEndpoints, PublicIngress, PublicListenerReservation, http3};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
@@ -15,7 +15,7 @@ use tokio::{
     time::{MissedTickBehavior, interval, timeout},
 };
 
-use tunnel_storage::PublicRouteConfig;
+use tunnel_storage::{PublicKind, PublicListenerPort, PublicRouteConfig};
 
 mod tcp;
 const RECOVERY_INTERVAL: Duration = Duration::from_secs(5);
@@ -34,8 +34,19 @@ type Slots = HashMap<u16, Slot>;
 
 #[derive(Default)]
 struct Slot {
-    tcp: Option<Running>,
+    tcp: Option<RunningTcp>,
     udp: Option<Running>,
+}
+
+struct RunningTcp {
+    kind: PublicKind,
+    task: Running,
+}
+
+impl RunningTcp {
+    fn serves(&self, kind: PublicKind) -> bool {
+        !self.task.0.is_finished() && self.kind == kind
+    }
 }
 
 struct Running(JoinHandle<Result<()>>);
@@ -51,7 +62,7 @@ impl Running {
         Self(tokio::spawn(async move {
             let result = task.await;
             if let Err(error) = &result {
-                tracing::warn!(port, %error, "业务 Web 入口停止，等待重新绑定");
+                tracing::warn!(port, %error, "共享业务入口停止，等待重新绑定");
             }
             result
         }))
@@ -66,7 +77,7 @@ impl Drop for Running {
 
 pub(super) struct Reservation {
     slots: OwnedMutexGuard<Slots>,
-    port: u16,
+    entry: PublicListenerPort,
     tcp: Option<TcpListener>,
     udp: Option<http3::Listener>,
     routing: Arc<PublicIngress>,
@@ -75,16 +86,23 @@ pub(super) struct Reservation {
 
 impl Reservation {
     pub(super) fn activate(mut self) {
-        let slot = self.slots.entry(self.port).or_default();
+        let slot = self.slots.entry(self.entry.port).or_default();
         if let Some(listener) = self.tcp.take() {
-            slot.tcp = Some(Running::spawn(
-                self.port,
-                tcp::run(listener, self.routing.clone(), self.web.tcp_limits.clone()),
-            ));
+            let kind = self.entry.kind;
+            let task = Running::spawn(
+                self.entry.port,
+                tcp::run(
+                    listener,
+                    self.routing.clone(),
+                    self.web.tcp_limits.clone(),
+                    kind,
+                ),
+            );
+            slot.tcp = Some(RunningTcp { kind, task });
         }
         if let Some(listener) = self.udp.take() {
             slot.udp = Some(Running::spawn(
-                self.port,
+                self.entry.port,
                 listener.run_web(
                     self.routing,
                     self.web.h3.clone(),
@@ -112,33 +130,46 @@ impl Web {
         }))
     }
 
-    pub(super) fn listening(&self, port: u16, http3: bool) -> bool {
+    pub(super) fn listens_kind(&self, kind: PublicKind) -> bool {
         self.slots.try_lock().is_ok_and(|slots| {
-            slots.get(&port).is_some_and(|slot| {
-                Running::live(&slot.tcp) && (!http3 || Running::live(&slot.udp))
+            slots
+                .values()
+                .any(|slot| slot.tcp.as_ref().is_some_and(|tcp| tcp.serves(kind)))
+        })
+    }
+
+    pub(super) fn listening(&self, entry: &PublicListenerPort) -> bool {
+        self.slots.try_lock().is_ok_and(|slots| {
+            slots.get(&entry.port).is_some_and(|slot| {
+                slot.tcp.as_ref().is_some_and(|tcp| tcp.serves(entry.kind))
+                    && (!entry.http3 || Running::live(&slot.udp))
             })
         })
     }
 
     pub(super) async fn reserve(
         self: &Arc<Self>,
-        port: u16,
-        http3: bool,
+        entry: PublicListenerPort,
         routing: Arc<PublicIngress>,
     ) -> Result<Option<Reservation>> {
         let slots = self.slots.clone().lock_owned().await;
-        let address = SocketAddr::new(self.bind, port);
-        let existing = slots.get(&port);
-        let new_tcp = existing.is_none_or(|slot| !Running::live(&slot.tcp));
-        let new_udp = http3 && existing.is_none_or(|slot| !Running::live(&slot.udp));
-        if !new_tcp && !new_udp {
+        let address = SocketAddr::new(self.bind, entry.port);
+        let existing = slots.get(&entry.port);
+        let current_tcp = existing.and_then(|slot| slot.tcp.as_ref());
+        let new_tcp = current_tcp.is_none_or(|tcp| tcp.task.0.is_finished());
+        ensure!(
+            new_tcp || current_tcp.is_some_and(|tcp| tcp.kind == entry.kind),
+            "业务端口已由另一种 TCP 协议使用"
+        );
+        let new_udp = entry.http3 && existing.is_none_or(|slot| !Running::live(&slot.udp));
+        if !new_udp && !new_tcp {
             return Ok(None);
         }
         let tcp = if new_tcp {
             Some(
                 TcpListener::bind(address)
                     .await
-                    .with_context(|| format!("绑定业务 Web TCP 入口 {address}"))?,
+                    .with_context(|| format!("绑定共享业务 TCP 入口 {address}"))?,
             )
         } else {
             None
@@ -148,7 +179,7 @@ impl Web {
             .transpose()?;
         Ok(Some(Reservation {
             slots,
-            port,
+            entry,
             tcp,
             udp,
             routing,
@@ -156,19 +187,21 @@ impl Web {
         }))
     }
 
-    pub(super) async fn close_unused(&self, needed: &[(u16, bool)]) -> Result<()> {
-        let active: HashMap<_, _> = needed.iter().copied().collect();
+    pub(super) async fn close_unused(&self, needed: &[PublicListenerPort]) -> Result<()> {
+        let active: HashMap<_, _> = needed.iter().map(|entry| (entry.port, entry)).collect();
         let mut shutdown = Vec::new();
         {
             let mut slots = self.slots.lock().await;
             slots.retain(|port, slot| {
-                if let Some(&http3) = active.get(port) {
-                    if !http3 {
+                if let Some(entry) = active.get(port)
+                    && slot.tcp.as_ref().is_some_and(|tcp| tcp.kind == entry.kind)
+                {
+                    if !entry.http3 {
                         shutdown.extend(slot.udp.take());
                     }
                     true
                 } else {
-                    shutdown.extend(slot.tcp.take());
+                    shutdown.extend(slot.tcp.take().map(|tcp| tcp.task));
                     shutdown.extend(slot.udp.take());
                     false
                 }
@@ -189,17 +222,18 @@ impl Web {
             }
         })
         .await
-        .context("等待业务 Web 入口释放超时")
+        .context("等待共享业务入口释放超时")
     }
 
     pub(super) async fn recover(self: &Arc<Self>, routing: Arc<PublicIngress>) -> Result<()> {
         let needed = routing.state.db.enabled_web_ports().await?;
         self.close_unused(&needed).await?;
-        for (port, http3) in needed {
-            match self.reserve(port, http3, routing.clone()).await {
+        for entry in needed {
+            let port = entry.port;
+            match self.reserve(entry, routing.clone()).await {
                 Ok(Some(reservation)) => reservation.activate(),
                 Ok(None) => {}
-                Err(error) => tracing::warn!(port, %error, "业务 Web 入口等待重新绑定"),
+                Err(error) => tracing::warn!(port, %error, "共享业务入口等待重新绑定"),
             }
         }
         Ok(())
@@ -220,7 +254,7 @@ impl Web {
             timer.tick().await;
             let _guard = routing.state.mapping_gate.write().await;
             if let Err(error) = self.recover(routing.clone()).await {
-                tracing::warn!(%error, "业务 Web 入口恢复未完成");
+                tracing::warn!(%error, "共享业务入口恢复未完成");
             }
         }
     }
@@ -243,12 +277,12 @@ impl PublicEndpoints {
             Some(port) => self
                 .web
                 .upgrade()
-                .is_some_and(|web| web.listening(port, config.web_http3)),
-            None => self.listens(config.kind),
+                .is_some_and(|web| web.listening(&listener_entry(config, port))),
+            None => config.kind != PublicKind::Tcpmux && self.listens(config.kind),
         }
     }
 
-    /// 在持久化之前预留使用端口资源的 Web 监听
+    /// 在持久化之前预留使用端口资源的业务监听。
     pub async fn reserve_route(
         &self,
         config: &PublicRouteConfig,
@@ -259,10 +293,18 @@ impl PublicEndpoints {
         if !config.enabled {
             return Ok(PublicListenerReservation::empty());
         }
-        let web = self.web.upgrade().context("业务 Web 入口尚未初始化")?;
-        let routing = self.routing.upgrade().context("业务 Web 入口已停止")?;
+        let web = self.web.upgrade().context("共享业务入口尚未初始化")?;
+        let routing = self.routing.upgrade().context("共享业务入口已停止")?;
         Ok(PublicListenerReservation::from_web(
-            web.reserve(port, config.web_http3, routing).await?,
+            web.reserve(listener_entry(config, port), routing).await?,
         ))
+    }
+}
+
+fn listener_entry(config: &PublicRouteConfig, port: u16) -> PublicListenerPort {
+    PublicListenerPort {
+        port,
+        kind: config.kind,
+        http3: config.web_http3,
     }
 }

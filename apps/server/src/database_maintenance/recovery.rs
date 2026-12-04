@@ -74,7 +74,7 @@ pub(crate) async fn recover(args: RecoveryArgs) -> Result<()> {
         args.command,
         Command::Status | Command::Verify { .. } | Command::Devices { .. }
     );
-    let data = args.database.data.clone();
+    let data = args.database.data.resolve()?;
     let location = Location::resolve(args.database, writable).await?;
     let database = location.endpoint();
     let value = match args.command {

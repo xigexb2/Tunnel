@@ -10,7 +10,9 @@ services:
     environment:
       TUNNEL_CLIENT_ENDPOINT:
       TUNNEL_CLIENT_KEY:
-      TUNNEL_CLIENT_KEY_ENDPOINT:
+      TUNNEL_CLIENT_WEB_ENDPOINT:
+      TUNNEL_DATA_PATH:
+      TUNNEL_LOG_PATH:
       # 默认从容器的 /app/cert 读取解压后的三个 PEM 文件。
       TUNNEL_CLIENT_CERTIFICATE:
       TUNNEL_CLIENT_CERTIFICATE_KEY:

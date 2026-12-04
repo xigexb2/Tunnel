@@ -1,10 +1,13 @@
 # 控制地址的主机部分须与服务端配置的网关域名或 IP 一致。
 endpoint: "tls://api.tunnel.example.com:9651"
 # 填写服务器对外提供的 Web HTTPS 地址。
-client_key_endpoint: "https://tunnel.example.com"
+web_endpoint: "https://tunnel.example.com"
 certificate: cert/client.pem
 certificate_key: cert/client.key
 tunnel_ca: cert/tunnel-ca.pem
+# 数据目录默认是客户端程序同级的 data，日志默认写到数据目录同级的 logs。
+# data_path: /srv/tunnel/data
+# log_path: /srv/tunnel/logs
 # 将管理台显示的客户端密钥填入此处，或在启动环境中设置 TUNNEL_CLIENT_KEY。
 # client_key: ""
 # HTTPS 站点使用私有 CA 时，填写该站点的 CA 证书路径

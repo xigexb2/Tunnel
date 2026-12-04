@@ -40,9 +40,11 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 
 以下步骤对应当前源码。使用公开发行包时，请按对应标签的文档和配置部署。 [公开发行列表](https://github.com/xigexb2/Tunnel/releases)
 
-1. 从源码构建同一版本的服务端、客户端和管理台。服务端启动前必须配置客户端实际连接的网关域名或 IP，并准备 CA 材料和初始管理员密码。 [部署指南](deploy/README.md) · [从源码编译](docs/zh-cn/build.md)
-2. 登录管理台，在「客户端 → 列表」添加客户端，将证书 ZIP 解压到客户端配置指定的位置，填写使用同一网关域名或 IP 的控制地址和客户端密钥，再启动客户端。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
+1. 获取同一版本的服务端和客户端。服务端内置 Web 管理台。启动前必须配置客户端实际连接的网关域名或 IP，并准备 CA 材料和初始管理员密码。 [部署指南](deploy/README.md) · [从源码编译](docs/zh-cn/build.md)
+2. 打开 `http://服务器地址:9650/` 登录管理台，在「客户端 → 列表」添加客户端。解压证书 ZIP，填写控制地址和客户端密钥后启动客户端。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
 3. 在「资源 → 穿透映射」创建映射，通过配置的入口访问内网服务。 [使用示例](https://tunnel-projects.xigexb.top/docs/examples.html)
+
+两端默认在可执行文件旁创建 `data/` 和 `logs/`。容器内的默认位置为 `/app/data` 和 `/app/logs`。 [目录设置](deploy/README.md#数据和日志目录)
 
 ## 使用场景
 
@@ -51,7 +53,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 | 访问内网 SSH 或转发 UDP 服务 | TCP / UDP 端口映射 |
 | 通过域名访问内网 Web 应用 | Web 反向代理，支持 HTTP、HTTPS、WebSocket 和 HTTP/3 |
 | 仅向授权设备开放内网服务 | STCP / SUDP，或使用 XTCP 尝试直连 |
-| 通过同一 TCP 入口访问多个服务 | TCPMUX |
+| 通过同一 TCP 入口访问多个服务 | TCPMUX，在管理台从端口池选用端口，按 CONNECT 目标名称与可选用户名分流 |
 | 在授权设备之间转发 IP 流量 | 虚拟网络 |
 
 ## 功能

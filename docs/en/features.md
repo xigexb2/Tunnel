@@ -9,7 +9,7 @@
 | Native tunnels | Publish a TCP or UDP port on the gateway. The client forwards traffic to the selected internal target. |
 | Route tunnels · Web Reverse Proxy | Select a business port from the pool and publish pages, APIs, and WebSocket services by domain and path. HTTPS and HTTP/3 can share the port number over TCP and UDP. |
 | Route tunnels · WebSocket byte forwarding | Match WS or WSS messages by domain and exact path. Each path can forward to up to eight TCP or UDP targets. |
-| Route tunnels · HTTPS passthrough and TCPMUX | HTTPS passthrough routes by SNI and the target handles TLS. TCPMUX routes by the HTTP CONNECT target name. |
+| Route tunnels · HTTPS passthrough and TCPMUX | HTTPS passthrough routes by SNI and the target handles TLS. TCPMUX uses a TCP port from the port pool and can share that port across routes by HTTP CONNECT target name and optional username. |
 | Visitor mapping | Authorized clients provide a local entry point. STCP carries TCP, SUDP carries UDP, and XTCP tries a direct connection and can keep a second path ready. New connections try the standby path if the primary fails, then fall back to the gateway relay. |
 
 Work relays default to TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, and KCP on `9654/UDP`. Each mapping can select a relay protocol or inherit the provider default. XTCP probes use `9653/UDP` by default. When direct negotiation succeeds, traffic travels between the clients. Otherwise the visitor connects to `9653` and the gateway forwards traffic through the provider’s work relay. While using the relay, the client keeps retrying direct connections at least 15 seconds apart by default. New connections use the direct path once it recovers. [Configuration reference](reference.md)
@@ -30,3 +30,11 @@ From **Clients → List** (客户端 → 列表), open a client's details and se
 Open **Management** (管理) in the client details to view its access state. Pausing or resuming access requires confirmation with the current account password. Select an event in **Client Logs** (客户端日志) to view its full details and original record, or download retained logs as JSONL. Open **Details** (详情) in **Configuration records** (配置记录) to view the selected record and the operation timeline.
 
 Operations monitoring, proxy diagnostics, and traffic history are under **Status** (运行状态). The server can expose Prometheus metrics and health endpoints. Alert rules can notify DingTalk, WeCom, Lark, webhooks, or SMTP recipients of events such as device disconnects and upcoming certificate expiry. [Configuration reference](reference.md)
+
+## System settings
+
+Open **System → System Settings** (系统 → 系统设置) and choose a tab.
+
+- **General** (常用) sets the theme to system, light, or dark. The browser saves this preference.
+- **Appearance** (外观) previews and edits the site name, light and dark logos, and favicon. You can also restore the defaults. Saved changes apply to the console and sign-in page.
+- **System Information** (系统信息) shows the site name and running version.
