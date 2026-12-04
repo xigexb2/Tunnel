@@ -14,6 +14,7 @@ RUN rustup show active-toolchain || rustup toolchain install --no-self-update
 COPY Cargo.toml Cargo.lock ./
 COPY apps/ apps/
 COPY crates/ crates/
+COPY third_party/h3/ third_party/h3/
 
 FROM rust AS server-build
 COPY --from=web /build/dist/ ./web/console/dist/

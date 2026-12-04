@@ -1,6 +1,10 @@
 [workspace]
 members = ["apps/server", "apps/client", "crates/*"]
+exclude = ["third_party/h3"]
 resolver = "3"
+
+[patch.crates-io]
+h3 = { path = "third_party/h3" }
 
 [profile.release]
 opt-level = "z"
