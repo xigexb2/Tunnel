@@ -190,7 +190,7 @@ impl MqttDeploymentProfiles {
 
     pub async fn peers(&self, db: &Database) -> Result<Vec<MqttPeer>> {
         let profiles = self.snapshot();
-        if profiles.is_empty() {
+        if !profiles.values().any(|profile| profile.enabled) {
             return Ok(Vec::new());
         }
         let mut after = String::new();
@@ -199,6 +199,7 @@ impl MqttDeploymentProfiles {
             let rows = db.client_mqtt_access_batch(&after, READ_BATCH).await?;
             let Some(last) = rows.last() else { break };
             after.clone_from(&last.client_id);
+            let last_page = rows.len() < READ_BATCH as usize;
             for row in rows {
                 let Some(profile) = profiles
                     .get(&row.binding.profile_id)
@@ -212,6 +213,9 @@ impl MqttDeploymentProfiles {
                     topics: profile.topics(&row.client_id),
                     device_id: row.client_id,
                 });
+            }
+            if last_page {
+                break;
             }
         }
         Ok(peers)
