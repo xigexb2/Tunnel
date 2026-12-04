@@ -8,7 +8,7 @@
 
 | 配置键 | 作用与默认值 |
 | --- | --- |
-| `host` | 客户端连接时使用的网关域名或 IP。默认 `127.0.0.1`，网关证书使用此地址。 |
+| `host` | 必填。填写客户端实际连接的网关域名或 IP，网关证书将其写入 SAN。优先读取 `--host`，其次是 `TUNNEL_HOST` 和配置文件中的 `host`。缺少此值时服务端拒绝启动。 |
 | `database` | 默认 `sqlite`。可选 `postgres`、`mysql`，通过 `TUNNEL_DATABASE_URL` 设置连接字符串。 |
 | `data` | 数据与托管身份目录，默认 `data`。Compose 示例直接挂载 `./data`。 |
 | `root_ca_pem_path`、`root_ca_key_path` | 用于生成和轮换 Tunnel CA 的根证书、根私钥路径。默认是 `cert/root.pem` 和 `cert/root.key`。使用自定义文件名时可通过 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 指定路径。 [生成根 CA](setup.md#生成根-ca) |
@@ -82,7 +82,7 @@ Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`。管理
 
 | 配置键 | 作用 |
 | --- | --- |
-| `endpoint` | 设备控制入口，例如 `tls://api.tunnel.example.com:9651`。 |
+| `endpoint` | 设备控制入口，例如 `tls://api.tunnel.example.com:9651`。主机部分须与服务端配置的 `host` 一致，以通过 TLS 证书验证。 |
 | `certificate` | 从管理台下载的 ZIP 中解压出的客户端证书链，模板路径为 `cert/client.pem`。 |
 | `certificate_key` | 客户端 PEM 私钥，模板路径为 `cert/client.key`。 |
 | `tunnel_ca` | Tunnel CA 证书，模板路径为 `cert/tunnel-ca.pem`。 |
@@ -100,7 +100,7 @@ Nginx 终止公网 HTTPS，再通过 HTTP 将请求转发到 `9650/TCP`。管理
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `TUNNEL_CLIENT_ENDPOINT` | 控制地址，对应 `endpoint`。 |
+| `TUNNEL_CLIENT_ENDPOINT` | 控制地址，对应 `endpoint`。主机部分须与服务端配置的网关域名或 IP 一致。 |
 | `TUNNEL_CLIENT_KEY` | 管理台签发的客户端密钥。 |
 | `TUNNEL_CLIENT_CERTIFICATE` | 客户端 PEM 证书链路径，对应 `certificate`。容器中使用容器内的路径。 |
 | `TUNNEL_CLIENT_CERTIFICATE_KEY` | 客户端 PEM 私钥的路径，对应 `certificate_key`。 |

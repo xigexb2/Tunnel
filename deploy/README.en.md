@@ -21,7 +21,7 @@ security_opt:
 
 This example uses `network_mode: host`. With bridge networking, the deployer maps the required TCP and UDP ports through Docker’s `ports` setting. Keep the existing database, data volumes, and client identity directories when upgrading both roles to this port layout.
 
-1. Set `TUNNEL_HOST` to the gateway hostname used by the clients. MySQL is the default and takes its connection string from `TUNNEL_DATABASE_URL`. To use PostgreSQL or SQLite, set `TUNNEL_DATABASE` to `postgres` or `sqlite`. For MySQL or PostgreSQL, create a dedicated database and grant its account schema and write permissions.
+1. The Compose template requires `TUNNEL_HOST`. Set it to the gateway hostname or IP address clients connect to. The gateway certificate includes this value in its SAN. The server also accepts `--host` or `host` in the configuration file and refuses to start without a value. MySQL is the default and reads its connection string from `TUNNEL_DATABASE_URL`. To use PostgreSQL or SQLite, set `TUNNEL_DATABASE` to `postgres` or `sqlite`. For MySQL or PostgreSQL, create a dedicated database and grant its account schema and write permissions.
 2. Create `cert/`, `data/`, and `logs/` in the deployment directory. Use OpenSSL 3 to generate `cert/root.pem` and `cert/root.key`. If you use custom filenames, set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to paths inside the container, such as `/app/cert/company.pem` and `/app/cert/company.key`. Set the root key owner to the container's UID `10001` and its mode to `0600`. Give UID/GID `10001:10001` read access to the root certificate and write access to the data and log directories. On its first start, the server issues the Tunnel CA certificate and saves it with its private key under `data/secrets/managed/`. Keep the root certificate and private key available for rotation. [Generate a root CA](../docs/en/setup.md#generate-a-root-ca)
 3. Export the 12–256 byte `TUNNEL_INIT_ADMIN_PASSWORD` for the first launch and run `docker compose up -d --pull never server`. Remove the temporary password after initialization. Configure the console domain and HTTPS certificate in Nginx and point `proxy-ip` to the Tunnel host. Nginx terminates TLS and forwards to `9650/TCP`. The console records the peer address. [Nginx configuration](nginx-console.conf)
 
@@ -49,7 +49,7 @@ To back up or move an installation, stop the server and copy `data/` and its mat
 
 ### Client
 
-Set the control address with `TUNNEL_CLIENT_ENDPOINT`, the server HTTPS address with `TUNNEL_CLIENT_KEY_ENDPOINT`, and the console-issued key with `TUNNEL_CLIENT_KEY`. To configure these in YAML, set `endpoint`, `client_key_endpoint`, and `client_key` in `app.yml` and enable the `./app.yml:/app/app.yml:ro` mount in Compose.
+Set `TUNNEL_CLIENT_ENDPOINT` to the control address using the configured gateway hostname or IP address. Set the server HTTPS address with `TUNNEL_CLIENT_KEY_ENDPOINT` and the console-issued key with `TUNNEL_CLIENT_KEY`. To configure these in YAML, set `endpoint`, `client_key_endpoint`, and `client_key` in `app.yml` and enable the `./app.yml:/app/app.yml:ro` mount in Compose.
 
 The client defaults to KCP on the control host at `9654/UDP`. Use `relay_endpoint` and `relay_endpoints`, or the corresponding `TUNNEL_CLIENT_RELAY_ENDPOINT` and `TUNNEL_CLIENT_RELAY_ENDPOINTS`, to configure other relays. A configured primary relay supplies the host for the automatic KCP address. An explicit KCP address overrides the automatic KCP address.
 
@@ -91,7 +91,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## Start native binaries
 
-Use native binaries and console assets built from the same revision. Set `admin_password`, or use `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password_file` before the first server start. Open the console using the Nginx HTTPS hostname to add clients and download their certificate ZIPs. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
+Use native binaries and console assets built from the same revision. Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. Before the first start, also set `admin_password`, `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password_file`. Open the console using the Nginx HTTPS hostname to add clients and download their certificate ZIPs. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
 
 ```sh
 ./server --config ./server.yml run

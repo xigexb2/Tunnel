@@ -1,4 +1,4 @@
-# 控制地址须与网关证书域名匹配。
+# 控制地址的主机部分须与服务端配置的网关域名或 IP 一致。
 endpoint: "tls://api.tunnel.example.com:9651"
 # 填写服务器对外提供的 Web HTTPS 地址。
 client_key_endpoint: "https://tunnel.example.com"

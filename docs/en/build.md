@@ -16,6 +16,6 @@ Native x64 and ARM64 builds for Windows, Linux, and macOS share the size-optimiz
 
 1. Copy `target/release/server` and `deploy/server.yml` into the server deployment directory. Copy `web/console/dist/` into the same relative location under that directory.
 2. Copy `target/release/client` and `deploy/client.yml` into the client deployment directory.
-3. On Windows, use the corresponding `.exe` files. Fill in each configuration file and start each binary from its deployment directory. [Native startup and directory layout](../../deploy/README.en.md#start-native-binaries)
+3. On Windows, use the corresponding `.exe` files. Configure the required server gateway hostname or IP address and use it in the client's control endpoint. Fill in the rest of the configuration and start each binary from its deployment directory. [Native startup and directory layout](../../deploy/README.en.md#start-native-binaries)
 
 If you already have binaries or container images, see [Setup](setup.md).

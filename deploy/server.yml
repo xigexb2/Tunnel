@@ -1,5 +1,6 @@
 # 配置中填写的相对路径以本文件所在目录为基准。
-host: api.tunnel.example.com
+# 必填。取消下一行注释并填写客户端实际连接的网关域名或 IP，也可设置 TUNNEL_HOST 或使用 --host。
+# host: api.tunnel.example.com
 database: sqlite
 data: data
 # 首次启动可填写初始管理员密码，也可使用 TUNNEL_INIT_ADMIN_PASSWORD 或 admin_password_file。

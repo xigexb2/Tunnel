@@ -8,7 +8,7 @@
 
 | Key | Purpose and default |
 | --- | --- |
-| `host` | Gateway DNS name or IP that clients connect to. Defaults to `127.0.0.1`. The gateway certificate uses this address. |
+| `host` | Required gateway hostname or IP address that clients connect to. The gateway certificate includes it as a subject alternative name (SAN). The server reads `--host` first, then `TUNNEL_HOST`, then `host` from the configuration file. Startup fails if none supplies a value. |
 | `database` | Defaults to `sqlite`. Select `postgres` or `mysql` and set the connection string through `TUNNEL_DATABASE_URL`. |
 | `data` | Data and managed identity directory. Defaults to `data`. The Compose example binds `./data` to the server's data directory. |
 | `root_ca_pem_path`, `root_ca_key_path` | Root certificate and private key used to issue and rotate the Tunnel CA. Defaults to `cert/root.pem` and `cert/root.key`. Set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` to use custom paths. [Generate a root CA](setup.md#generate-a-root-ca) |
@@ -82,7 +82,7 @@ The native client reads `app.yml` or `client.yml` from the current directory, in
 
 | Key | Purpose |
 | --- | --- |
-| `endpoint` | Device control endpoint, for example `tls://api.tunnel.example.com:9651`. |
+| `endpoint` | Device control endpoint, for example `tls://api.tunnel.example.com:9651`. The hostname or IP address must match the server's `host` setting for TLS certificate verification. |
 | `certificate` | Client certificate chain extracted from the ZIP downloaded in the console. The template uses `cert/client.pem`. |
 | `certificate_key` | Client PEM private key. The template uses `cert/client.key`. |
 | `tunnel_ca` | Tunnel CA certificate. The template uses `cert/tunnel-ca.pem`. |
@@ -100,7 +100,7 @@ The client also accepts these environment variables. Docker Compose uses them to
 
 | Environment variable | Purpose |
 | --- | --- |
-| `TUNNEL_CLIENT_ENDPOINT` | Control address, corresponding to `endpoint`. |
+| `TUNNEL_CLIENT_ENDPOINT` | Control address, corresponding to `endpoint`. Its hostname or IP address must match the configured gateway address. |
 | `TUNNEL_CLIENT_KEY` | Console-issued client key. |
 | `TUNNEL_CLIENT_CERTIFICATE` | Path to the client PEM certificate chain, corresponding to `certificate`. Use a container path when running in Docker. |
 | `TUNNEL_CLIENT_CERTIFICATE_KEY` | Path to the client PEM private key, corresponding to `certificate_key`. |

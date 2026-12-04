@@ -21,7 +21,7 @@ security_opt:
 
 此示例使用 `network_mode: host`。使用桥接网络时，由部署方通过 Docker 的 `ports` 映射所需的 TCP 和 UDP 端口。保留原数据库、数据卷和客户端身份目录后，按新端口配置升级服务器和客户端。
 
-1. 在启动环境中设置 `TUNNEL_HOST` 为客户端使用的网关域名。默认使用 MySQL，连接串通过 `TUNNEL_DATABASE_URL` 提供。选择 PostgreSQL 或 SQLite 时将 `TUNNEL_DATABASE` 设为 `postgres` 或 `sqlite`。使用 MySQL 或 PostgreSQL 时，创建专用数据库并授予其账号建表和数据写入权限。
+1. Compose 模板要求设置 `TUNNEL_HOST`。填写客户端实际连接的网关域名或 IP，网关证书的 SAN 使用这个值。程序也可通过 `--host` 或配置文件中的 `host` 读取该值，缺少时拒绝启动。默认使用 MySQL，连接串由 `TUNNEL_DATABASE_URL` 提供。选择 PostgreSQL 或 SQLite 时将 `TUNNEL_DATABASE` 设为 `postgres` 或 `sqlite`。使用 MySQL 或 PostgreSQL 时，创建专用数据库并授予其账号建表和数据写入权限。
 2. 在部署目录创建 `cert/`、`data/` 和 `logs/`。使用 OpenSSL 3 生成 `cert/root.pem` 和 `cert/root.key`。使用自定义文件名时，在 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 中填写容器内路径，例如 `/app/cert/company.pem` 和 `/app/cert/company.key`。将根私钥的属主设为容器用户 UID `10001`，权限设为 `0600`。确保 UID/GID `10001:10001` 可读取根证书，并可写入数据和日志目录。首次启动时服务端自动生成 Tunnel CA 证书和私钥，保存在 `data/secrets/managed/`。保留根证书和根私钥供轮换使用。 [生成根 CA](../docs/zh-cn/setup.md#生成根-ca)
 3. 首次启动导出 12–256 字节的 `TUNNEL_INIT_ADMIN_PASSWORD`，再执行 `docker compose up -d --pull never server`。初始化后可移除临时密码。为 Nginx 设置管理台域名和 HTTPS 证书，把 `proxy-ip` 改为 Tunnel 主机。Nginx 终止 TLS 并转发至 `9650/TCP`。管理台记录连接对端地址。 [Nginx 配置](nginx-console.conf)
 
@@ -49,7 +49,7 @@ Nginx 将 `/_xigexb/device-key` 请求转发到 `9650/TCP`。客户端使用密�
 
 ### 客户端
 
-可设置控制地址 `TUNNEL_CLIENT_ENDPOINT`、服务器 Web HTTPS 地址 `TUNNEL_CLIENT_KEY_ENDPOINT` 和管理台显示的 `TUNNEL_CLIENT_KEY`。也可在 `app.yml` 填写 `endpoint`、`client_key_endpoint`、`client_key`，再启用 Compose 中的 `./app.yml:/app/app.yml:ro` 挂载。
+设置控制地址 `TUNNEL_CLIENT_ENDPOINT`，主机部分须与服务端配置的网关域名或 IP 一致。用 `TUNNEL_CLIENT_KEY_ENDPOINT` 设置服务器 Web HTTPS 地址，用 `TUNNEL_CLIENT_KEY` 设置管理台显示的客户端密钥。也可在 `app.yml` 填写 `endpoint`、`client_key_endpoint`、`client_key`，再启用 Compose 中的 `./app.yml:/app/app.yml:ro` 挂载。
 
 客户端默认通过控制地址的主机连接 `9654/UDP` KCP 中继。可用 `relay_endpoint`、`relay_endpoints` 或对应的 `TUNNEL_CLIENT_RELAY_ENDPOINT`、`TUNNEL_CLIENT_RELAY_ENDPOINTS` 配置其他中继。指定主中继后，客户端用该主机补充默认 KCP 地址。显式 KCP 地址优先于自动地址。
 
@@ -63,7 +63,7 @@ Nginx 将 `/_xigexb/device-key` 请求转发到 `9650/TCP`。客户端使用密�
 
 ## Docker 启动
 
-使用相同的服务端和客户端目录并准备挂载文件。下列命令使用本页构建的两个本地镜像。启动服务端前在当前 shell 中导出上一节所述的 `TUNNEL_HOST`和 `TUNNEL_DATABASE_URL`，首次启动还需导出 `TUNNEL_INIT_ADMIN_PASSWORD`。
+使用相同的服务端和客户端目录并准备挂载文件。下列命令使用本页构建的两个本地镜像。启动服务端前在当前 shell 中导出上一节所述的 `TUNNEL_HOST` 和 `TUNNEL_DATABASE_URL`，首次启动还需导出 `TUNNEL_INIT_ADMIN_PASSWORD`。
 
 ```sh
 docker run -d --restart always --name tunnel-server --network host \
@@ -91,7 +91,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 原生启动
 
-使用同一源码构建出的两端二进制及管理台资源。服务端首次启动前设置 `admin_password`，也可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file`，再通过 Nginx HTTPS 域名打开管理台，添加客户端并下载证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
+使用同一源码构建出的两端二进制及管理台资源。启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。首次启动还需设置 `admin_password`，也可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file`。通过 Nginx HTTPS 域名打开管理台，添加客户端并下载证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
 
 ```sh
 ./server --config ./server.yml run

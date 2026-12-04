@@ -16,6 +16,6 @@ Windows、Linux、macOS 的 x64 和 ARM64 原生构建与容器构建共用体�
 
 1. 将 `target/release/server` 和 `deploy/server.yml` 复制到服务端部署目录，并把 `web/console/dist/` 复制到该目录的相同相对位置。
 2. 将 `target/release/client` 和 `deploy/client.yml` 复制到客户端部署目录。
-3. Windows 使用对应的 `.exe`。填好两端配置后，从各自的部署目录启动。 [原生启动与目录布局](../../deploy/README.md#原生启动)
+3. Windows 使用对应的 `.exe`。启动前必须配置服务端网关域名或 IP，客户端控制地址使用相同的主机。填好两端配置后，从各自的部署目录启动。 [原生启动与目录布局](../../deploy/README.md#原生启动)
 
 使用已有程序或容器镜像时，参见 [安装与上手](setup.md)。

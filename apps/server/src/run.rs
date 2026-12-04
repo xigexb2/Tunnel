@@ -2,6 +2,7 @@
 
 use crate::{DatabaseArgs, metrics};
 use clap::Args;
+use rustls::pki_types::ServerName;
 use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
@@ -37,7 +38,8 @@ pub(crate) struct RunArgs {
     gateway_ha: gateway_ha::Args,
     #[command(flatten)]
     bootstrap: bootstrap::BootstrapArgs,
-    #[arg(long, default_value = "127.0.0.1")]
+    /// 必填。填写客户端连接的网关域名或 IP，用于网关证书和默认 XTCP 探测地址。
+    #[arg(long, value_parser = gateway_host)]
     host: String,
     /// 访问端 TCP 与 UDP 共用的业务端口
     #[arg(long, default_value = "0.0.0.0:9653")]
@@ -157,4 +159,13 @@ impl RunArgs {
         self.bootstrap
             .select_admin_password(configured, prefer_file);
     }
+}
+
+fn gateway_host(value: &str) -> Result<String, &'static str> {
+    if ServerName::try_from(value).is_err()
+        || value.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified())
+    {
+        return Err("请填写客户端连接的网关域名或 IP，且不带协议或端口");
+    }
+    Ok(value.to_owned())
 }
