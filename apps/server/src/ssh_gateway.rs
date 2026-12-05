@@ -65,9 +65,13 @@ pub(crate) struct SshGatewayArgs {
 }
 
 impl SshGatewayArgs {
-    /// 确定 SSH 网关用于托管授权及日志的本地数据目录
-    pub(crate) fn data_path(&self) -> Result<PathBuf> {
-        self.database.data.resolve()
+    /// 返回默认日志目录及托管授权模式使用的 SQLite 数据目录
+    pub(crate) fn log_paths(&self) -> Result<(PathBuf, Option<PathBuf>)> {
+        let data = self.database.data.resolve()?;
+        let default_log_path = tunnel_config::default_log_path(&data);
+        let managed_sqlite = self.managed_host_key.is_some()
+            && matches!(self.database.database, crate::Driver::Sqlite);
+        Ok((default_log_path, managed_sqlite.then_some(data)))
     }
 }
 

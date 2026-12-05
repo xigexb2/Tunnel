@@ -7,6 +7,7 @@ mod backup;
 mod config;
 mod database_maintenance;
 mod device_key_secret;
+mod log_path;
 mod metrics;
 mod run;
 mod secret_storage;
@@ -121,18 +122,25 @@ fn main() -> Result<()> {
     if matches!(&command, Command::ExportOpenapi) {
         return export_openapi();
     }
-    let (log_name, default_log_path) = match &command {
-        Command::Run(args) => ("server.log", Some(args.default_log_path()?)),
-        Command::ServeSshGateway(args) => (
-            "ssh-gateway.log",
-            Some(tunnel_config::default_log_path(&args.data_path()?)),
-        ),
-        _ => ("server.log", None),
+    let (log_name, default_log_path, sqlite_data) = match &command {
+        Command::Run(args) => {
+            let (default_log_path, sqlite_data) = args.log_paths()?;
+            ("server.log", Some(default_log_path), sqlite_data)
+        }
+        Command::ServeSshGateway(args) => {
+            let (default_log_path, sqlite_data) = args.log_paths()?;
+            ("ssh-gateway.log", Some(default_log_path), sqlite_data)
+        }
+        _ => ("server.log", None, None),
     };
     let log = log.init_best_effort(
         log_name,
         default_log_path.is_some(),
         default_log_path.as_deref(),
+        |directory| match sqlite_data.as_deref() {
+            Some(data) => log_path::outside_sqlite(data, directory),
+            None => Ok(directory.to_owned()),
+        },
     )?;
     let command = match command {
         Command::Run(args) => {

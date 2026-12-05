@@ -8,7 +8,7 @@
 
 服务端运行状态保存在数据库，包括账号、角色、托管证书、密钥和运行时快照。SQLite 将 `state.db` 及其附属文件放入 `data/`，容器内为 `/app/data`。MySQL 和 PostgreSQL 部署连接专用数据库。客户端仍在本机 `data/` 保存身份。
 
-通过 `--data-path`、`--log-path`、`TUNNEL_DATA_PATH`、`TUNNEL_LOG_PATH` 或配置文件自定义目录。`logs/` 保存可清理的运行日志。服务端使用独立的 `backups/` 目录，容器内为 `/app/backups`，可用 `TUNNEL_BACKUP_DIR` 覆盖。证书和配置文件继续使用各自的配置路径。 [配置参考](../docs/zh-cn/reference.md#数据和日志目录)
+通过 `--data-path`、`--log-path`、`TUNNEL_DATA_PATH`、`TUNNEL_LOG_PATH` 或配置文件自定义目录。`logs/` 保存可清理的运行日志。SQLite 服务端的文件日志应位于其数据目录之外，否则服务端仅输出控制台日志。服务端使用独立的 `backups/` 目录，容器内为 `/app/backups`，可用 `TUNNEL_BACKUP_DIR` 覆盖。证书和配置文件继续使用各自的配置路径。 [配置参考](../docs/zh-cn/reference.md#数据和日志目录)
 
 ## Docker Compose 启动
 

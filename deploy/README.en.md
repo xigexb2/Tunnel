@@ -8,7 +8,7 @@ The server binary includes the web console. Use binaries or images built from th
 
 The server database holds runtime state, including accounts, roles, managed certificates and keys, and state snapshots. SQLite keeps `state.db` and auxiliary files in `data/`, or `/app/data` in a container. MySQL and PostgreSQL servers use a dedicated database. Clients keep their identities locally in `data/`.
 
-Set `--data-path` and `--log-path` to change the directories, or use `TUNNEL_DATA_PATH` and `TUNNEL_LOG_PATH` or the corresponding configuration keys. Files in `logs/` are disposable operational logs. The server uses a separate `backups/` directory, or `/app/backups` in a container. Set `TUNNEL_BACKUP_DIR` to override it. The binaries read certificate and configuration files from their respective paths. [Configuration reference](../docs/en/reference.md#data-and-log-directories)
+Set `--data-path` and `--log-path` to change the directories, or use `TUNNEL_DATA_PATH` and `TUNNEL_LOG_PATH` or the corresponding configuration keys. Files in `logs/` are disposable operational logs. Place SQLite server file logs outside the data directory. If the log path resolves to that directory or a subdirectory, the server logs to the console only. The server uses a separate `backups/` directory, or `/app/backups` in a container. Set `TUNNEL_BACKUP_DIR` to override it. The binaries read certificate and configuration files from their respective paths. [Configuration reference](../docs/en/reference.md#data-and-log-directories)
 
 ## Start with Docker Compose
 

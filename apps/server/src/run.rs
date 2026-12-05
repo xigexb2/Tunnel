@@ -115,13 +115,18 @@ pub(crate) struct RunArgs {
 }
 
 impl RunArgs {
-    /// SQLite 日志默认与数据目录同级，外部库部署默认取程序同级目录。
-    pub(crate) fn default_log_path(&self) -> Result<PathBuf> {
-        let data = match self.database.database {
-            crate::Driver::Sqlite => self.database.data.resolve()?,
-            _ => tunnel_config::default_data_path()?,
-        };
-        Ok(tunnel_config::default_log_path(&data))
+    /// 返回默认日志目录及需要与之隔离的 SQLite 数据目录
+    pub(crate) fn log_paths(&self) -> Result<(PathBuf, Option<PathBuf>)> {
+        match self.database.database {
+            crate::Driver::Sqlite => {
+                let data = self.database.data.resolve()?;
+                Ok((tunnel_config::default_log_path(&data), Some(data)))
+            }
+            _ => Ok((
+                tunnel_config::default_log_path(&tunnel_config::default_data_path()?),
+                None,
+            )),
+        }
     }
 
     /// 在异步运行开始前，按配置优先级选择初始管理员密码来源
