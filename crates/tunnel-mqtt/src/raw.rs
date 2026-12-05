@@ -1,11 +1,16 @@
-use std::{collections::BTreeMap, time::Duration};
+//! 用有序分片承载 TLS 字节流，并管理引导主题和轮换主题的接收范围
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use bytes::{BufMut, Bytes, BytesMut};
-use rumqttc::{AsyncClient, Publish, PublishOptions, QoS};
+use rumqttc::{AsyncClient, Publish, PublishNotice, PublishOptions, QoS};
 use tokio::{
     io::{self, AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf},
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
     time::{Instant, sleep_until, timeout},
 };
@@ -19,16 +24,20 @@ const HEADER: usize = 24;
 const REORDER_LIMIT: u64 = 128;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// 已订阅引导主题的连接，服务端从首个有效握手分片确定尝试代次
 pub(crate) struct Link {
     stream: DuplexStream,
     attempt: watch::Receiver<Option<Uuid>>,
     transport: Transport,
 }
 
+/// 独占持有订阅路由与后台任务，释放时取消关联 MQTT 处理
 pub(crate) struct Transport {
     routing: broker::Routing,
     allowed: watch::Sender<InboundTopics>,
+    /// 发布侧读取的发送主题，切换时沿用同一字节流序号
     pub outgoing: watch::Sender<String>,
+    drained: oneshot::Receiver<()>,
     _worker: AbortOnDrop,
 }
 
@@ -50,6 +59,11 @@ impl InboundTopics {
 }
 
 impl Transport {
+    /// 等待本地方向读取完所有字节并获得对应的 Broker PUBACK
+    pub async fn drain(&mut self) -> Result<()> {
+        (&mut self.drained).await.context("MQTT 发送队列未能排空")
+    }
+
     pub async fn subscribe_next(&mut self, topic: &str) -> Result<()> {
         // 订阅成功后对端即可发送，新主题须在发起订阅前进入接收白名单。
         self.allowed
@@ -93,12 +107,18 @@ impl Link {
         let (stream, local) = io::duplex(BUFFER);
         let (reader, writer) = io::split(local);
         let write_attempt = attempt_rx.clone();
+        let (drain_complete, drained) = oneshot::channel();
         let worker = tokio::spawn(async move {
-            let result = tokio::select! {
-                result = events => result,
-                result = copy_incoming(incoming, writer, attempt_tx, accepted_topics) => result,
-                result = copy_outgoing(reader, client, route, write_attempt) => result,
-            };
+            let result = tokio::try_join!(
+                events,
+                copy_incoming(incoming, writer, attempt_tx, accepted_topics),
+                async {
+                    copy_outgoing(reader, client, route, write_attempt).await?;
+                    // 写方向收尾后仍驱动 Broker 和对端输入，直至会话持有者释放连接
+                    let _ = drain_complete.send(());
+                    Ok(())
+                },
+            );
             if let Err(error) = result {
                 tracing::debug!(reason = %error, "MQTT 字节传输关闭");
             }
@@ -112,11 +132,13 @@ impl Link {
                 routing,
                 allowed,
                 outgoing,
+                drained,
                 _worker: worker,
             },
         })
     }
 
+    /// 等待引导主题上的零序号分片，外层决定监听与取消时机
     pub async fn wait_for_peer(&mut self) -> Result<()> {
         self.attempt
             .wait_for(Option::is_some)
@@ -139,24 +161,48 @@ async fn copy_outgoing(
     let attempt = (*attempt.wait_for(Option::is_some).await?).context("缺少 MQTT 握手代次")?;
     let mut seq = 0u64;
     let mut data = vec![0; CHUNK];
+    let mut pending = VecDeque::with_capacity(broker::MQTT_QUEUE);
     loop {
         let size = reader.read(&mut data).await?;
         if size == 0 {
-            return Ok(());
+            break;
+        }
+        if pending.len() == broker::MQTT_QUEUE
+            && let Some(notice) = pending.pop_front()
+        {
+            timeout(IO_TIMEOUT, confirm_publish(notice))
+                .await
+                .context("MQTT 发布确认超时")??;
         }
         let mut payload = BytesMut::with_capacity(HEADER + size);
         payload.put_slice(attempt.as_bytes());
         payload.put_u64(seq);
         payload.put_slice(&data[..size]);
         let topic = route.borrow().clone();
-        timeout(
+        let notice = timeout(
             IO_TIMEOUT,
-            client.publish(topic, payload.freeze(), PublishOptions::at_least_once()),
+            client.publish_tracked(topic, payload.freeze(), PublishOptions::at_least_once()),
         )
         .await
         .context("MQTT 发送队列持续满载")??;
+        pending.push_back(notice);
         seq = seq.checked_add(1).context("MQTT 发送序号已耗尽")?;
     }
+    timeout(IO_TIMEOUT, async {
+        for notice in pending {
+            confirm_publish(notice).await?;
+        }
+        Ok(())
+    })
+    .await
+    .context("MQTT 发送队列排空超时")?
+}
+
+async fn confirm_publish(notice: PublishNotice) -> Result<()> {
+    notice
+        .wait_completion_async()
+        .await
+        .map_err(|_| anyhow::anyhow!("MQTT Broker 未确认发布"))
 }
 
 async fn copy_incoming(
@@ -196,6 +242,7 @@ async fn copy_incoming(
     }
 }
 
+// 分片头由 16 字节握手代次和网络字节序的 8 字节序号构成
 fn unpack(payload: Bytes) -> Option<(Uuid, u64, Bytes)> {
     if !(HEADER + 1..=HEADER + CHUNK).contains(&payload.len()) {
         return None;
@@ -206,6 +253,7 @@ fn unpack(payload: Bytes) -> Option<(Uuid, u64, Bytes)> {
 }
 
 #[derive(Default)]
+/// 消除 QoS 1 重复分片，并在有限窗口内恢复跨主题分片顺序
 struct Ordered {
     next: u64,
     pending: BTreeMap<u64, Bytes>,
@@ -223,6 +271,7 @@ impl Ordered {
             return Ok(());
         }
         ensure!(seq - self.next <= REORDER_LIMIT, "MQTT 字节流超出重排窗口");
+        // 重复的乱序分片不能延长缺帧期限，填补缺口后才重新计时
         if seq > self.next {
             self.pending.entry(seq).or_insert(data);
             self.gap_deadline

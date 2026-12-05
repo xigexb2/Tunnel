@@ -1,3 +1,5 @@
+//! 连接外部 Broker，限制消息队列大小并串行确认主题订阅
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -19,33 +21,47 @@ use zeroize::Zeroizing;
 mod client_tls;
 pub use client_tls::ClientTlsIdentity;
 
-const MQTT_QUEUE: usize = 32;
+pub(crate) const MQTT_QUEUE: usize = 32;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_PACKET: u32 = 20 * 1024;
 const MAX_PEM: u64 = 128 * 1024;
 const MAX_PASSWORD: usize = 1024;
 
+/// 外部 Broker 的连接端点、账户和 TLS 材料来源
 #[derive(Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrokerConfig {
+    /// 用于 TCP 连接和 TLS 服务端名称验证的主机名或 IP
     pub host: String,
+    /// Broker 的 TLS 监听端口，零值无效
     pub port: u16,
+    /// Broker 使用的 MQTT Client ID，同一 Broker 上的并发连接需要不同标识
     pub client_id: String,
+    /// 可选的用户名，配置后必须同时提供一种密码来源
     pub username: Option<String>,
+    /// 由配置直接提供的密码，与密码文件和运行时注入互斥
     pub password: Option<String>,
+    /// UTF-8 密码文件，读取时移除一个末尾换行
     pub password_file: Option<PathBuf>,
+    /// 用于核验 Broker 证书的 ML-DSA-65 信任根文件
     pub ca_pem: Option<PathBuf>,
+    /// 可选的双向 TLS 客户端证书链文件，须与私钥文件成对设置
     pub client_cert_pem: Option<PathBuf>,
+    /// 与客户端叶证书配对的 PEM 私钥文件
     pub client_key_pem: Option<PathBuf>,
+    /// 运行时注入的密码，最后一个持有者释放后清零
     #[serde(skip)]
     pub password_inline: Option<Arc<Zeroizing<String>>>,
+    /// 运行时注入的信任根 PEM，与 CA 文件互斥
     #[serde(skip)]
     pub ca_inline: Option<Arc<[u8]>>,
+    /// 运行时注入的客户端身份，与证书私钥文件互斥
     #[serde(skip)]
     pub client_tls_inline: Option<Arc<ClientTlsIdentity>>,
 }
 
 impl BrokerConfig {
+    /// 检查参数及材料来源是否一致，连接时再读取和校验文件
     pub fn validate(&self) -> Result<()> {
         ensure!(
             ServerName::try_from(self.host.as_str()).is_ok() && self.port != 0,
@@ -100,6 +116,7 @@ impl BrokerConfig {
         Ok(())
     }
 
+    /// 将相对材料路径定位到配置目录，绝对路径保持原值
     pub fn resolve_paths(&mut self, directory: &Path) {
         for path in [
             &mut self.password_file,
@@ -230,6 +247,7 @@ async fn read_material(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>> {
     Ok(bytes)
 }
 
+/// 通过独占可变借用保证同一连接同时只有一个订阅操作等待确认
 pub(crate) struct Routing {
     client: AsyncClient,
     confirmed: mpsc::Receiver<Ack>,
@@ -241,6 +259,7 @@ enum Ack {
     Unsubscribe,
 }
 
+/// 返回订阅句柄、发布句柄、入站队列与需持续驱动的 MQTT 事件循环
 pub(crate) async fn open(
     config: &BrokerConfig,
 ) -> Result<(
@@ -295,6 +314,7 @@ impl Routing {
     }
 }
 
+// QoS 1 发布确认来自 Broker，接收端的业务字节顺序在传输层恢复
 async fn poll_events(
     mut events: EventLoop,
     payload: mpsc::Sender<Publish>,

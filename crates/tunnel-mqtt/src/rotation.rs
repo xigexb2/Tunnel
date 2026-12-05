@@ -1,3 +1,5 @@
+//! 在端到端 TLS 内协调主题轮换，使旧主题在对端确认后退出
+
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -17,6 +19,7 @@ const PERIOD: Duration = Duration::from_secs(3600);
 const PREPARE: Duration = Duration::from_secs(30);
 const GRACE: Duration = Duration::from_secs(15);
 
+/// 单次轮换的提议、订阅确认、切换提交和排空确认
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Control {
     Offer(Uuid),
@@ -50,8 +53,9 @@ impl Control {
     }
 }
 
+/// 首次轮换完成后发布就绪信号，后续轮换失败会结束整个会话
 pub(crate) async fn run(
-    transport: Transport,
+    transport: &mut Transport,
     peer: PeerTopics,
     role: Role,
     rx: mpsc::Receiver<Control>,
@@ -82,8 +86,8 @@ pub(crate) async fn run(
     }
 }
 
-struct Rotation {
-    transport: Transport,
+struct Rotation<'a> {
+    transport: &'a mut Transport,
     peer: PeerTopics,
     role: Role,
     rx: mpsc::Receiver<Control>,
@@ -91,7 +95,8 @@ struct Rotation {
     current: Topics,
 }
 
-impl Rotation {
+impl Rotation<'_> {
+    // 服务端在周期到期前准备新主题，到期后才提交发送方向的切换
     async fn rotate_server(&mut self, deadline: Option<Instant>) -> Result<Instant> {
         let id = Uuid::new_v4();
         let next = self.peer.pair(self.role, Some(id));
@@ -120,6 +125,7 @@ impl Rotation {
         Ok(expires)
     }
 
+    // 提交前新旧接收主题并存，客户端仍向旧主题发送
     async fn rotate_client(&mut self, deadline: Instant) -> Result<Instant> {
         let next = timeout_at(deadline, async {
             let Some(Control::Offer(id)) = self.rx.recv().await else {
