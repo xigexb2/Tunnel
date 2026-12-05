@@ -185,23 +185,24 @@ export function useNotificationCenter(props: { devices: Client[] }) {
   }
 
   async function submit(id: string, retry: boolean) {
-    if (!canConfigure.value || actionKey.value || lifetime.signal.aborted) return
+    if (!canConfigure.value || !enabled.value || actionKey.value || lifetime.signal.aborted) return
     actionKey.value = id
     error.value = ''
     accepted.value = ''
+    highlight.value = ''
     try {
       const path = retry ? '/notification-deliveries/' + encodeURIComponent(id) + '/retry'
         : '/notification-channels/' + encodeURIComponent(id) + '/test'
       const result = await enqueue(path, lifetime.signal)
       if (lifetime.signal.aborted) return
       highlight.value = result.operation_id
-      selectedChannel.value = undefined
+      selectedChannel.value = retry ? undefined : id
       selectedStatus.value = undefined
-      selectedEvent.value = undefined
+      selectedEvent.value = retry ? undefined : 'channel_test'
       deliveryKeyword.value = ''
       deliveryPage.page = 1
       tab.value = 'deliveries'
-      accepted.value = retry ? '已创建新的投递记录。' : '已提交测试投递。'
+      accepted.value = retry ? '已创建新的投递记录。' : '测试通知已入队，正在等待投递结果。'
       await nextTick()
       await loadDeliveries()
     } catch (reason) {

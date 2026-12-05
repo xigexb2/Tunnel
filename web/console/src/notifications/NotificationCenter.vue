@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { formatLatency } from '../display/quantities'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import type { Client, Mapping } from '../api'
 import ConsoleIcon from '../layout/ConsoleIcon.vue'
@@ -25,6 +25,18 @@ const {
   refresh, confirmRuleRemoval, submit, confirmRetry, saved, statusColor, resourceLabel,
 } = useNotificationCenter(props)
 const selectedRecord = ref<Alert | Delivery>()
+const operationResult = computed(() => deliveryPage.visibleRows.find(row => row.id === highlight.value))
+const operationFeedback = computed(() => {
+  const result = operationResult.value
+  if (!result) return { type: 'info' as const, message: accepted.value }
+  const types = { succeeded: 'success', failed: 'error', uncertain: 'warning', cancelled: 'warning' } as const
+  const status = result.status as keyof typeof types
+  return {
+    type: Object.hasOwn(types, status) ? types[status] : 'info',
+    message: `${deliveryEventLabel(result)} · ${notificationPhaseLabel(result.status)}`,
+    description: result.result_code ? deliveryResultLabel(result.result_code) : undefined,
+  }
+})
 
 function testChannel() {
   if (!channelDetails.value) return
@@ -43,7 +55,7 @@ function retryDelivery(delivery: Delivery) {
     <a-alert v-if="error" :message="error" type="error" show-icon closable @close="error = ''" />
     <a-alert v-if="ready && !enabled" message="通知发送未启用" type="warning" show-icon
       description="请联系管理员配置通知密钥。已保存的规则和投递记录仍可查看。" />
-    <a-alert v-if="accepted && tab === 'deliveries'" :message="accepted" type="info" show-icon closable @close="accepted = ''" />
+    <a-alert v-if="accepted && tab === 'deliveries'" v-bind="operationFeedback" show-icon closable @close="accepted = ''" />
     <div v-if="compact" class="notification-toolbar">
       <a-button :loading="loading || deliveryLoading" @click="refresh"><template #icon><ConsoleIcon name="sync" /></template>刷新</a-button>
     </div>
@@ -62,8 +74,12 @@ function retryDelivery(delivery: Delivery) {
           <vxe-column field="name" title="名称" min-width="135" class-name="wrap-table-cell" />
           <vxe-column title="类型" min-width="120"><template #default="{ row }">{{ notificationChannelLabel(row.kind) }}</template></vxe-column>
           <vxe-column title="状态" width="100"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
-          <vxe-column title="操作" width="84" fixed="right">
-            <template #default="{ row }"><a-button type="link" @click="channelDetails = row">详情</a-button></template>
+          <vxe-column title="操作" :width="canConfigure ? 144 : 84" fixed="right">
+            <template #default="{ row }">
+              <a-button type="link" @click="channelDetails = row">详情</a-button>
+              <a-button v-if="canConfigure" type="link" :aria-label="`测试渠道 ${row.name}`"
+                :loading="actionKey === row.id" :disabled="!enabled || !row.enabled || Boolean(actionKey)" @click="submit(row.id, false)">测试</a-button>
+            </template>
           </vxe-column>
         </business-table>
         <ListPagination :page="channelPage.page" :page-size="channelPage.pageSize" :total="channelPage.total" @change="channelPage.setPage" />
