@@ -10,26 +10,20 @@ export type {
   MappingConfigVersion,
   MappingInput,
   MappingRelay,
-  Project,
   RelayProtocol,
   RouteMetrics,
   Status,
 } from './generated/openapi'
 
-let projectId: string | undefined
-let scope = new AbortController()
+let session = new AbortController()
 
-export function setConsoleProject(id: string | undefined) {
-  scope.abort()
-  scope = new AbortController()
-  projectId = id
+export function resetConsoleSession() {
+  session.abort()
+  session = new AbortController()
 }
 
-export function projectRequest() {
-  return {
-    headers: projectId ? { 'X-Xigexb-Project': projectId } : undefined,
-    signal: scope.signal,
-  }
+export function consoleSessionSignal() {
+  return session.signal
 }
 
 export class ApiError extends Error {
@@ -92,11 +86,7 @@ async function readJson<T>(response: Response): Promise<T> {
 }
 
 export function api<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
-  return request(path, method, data, signal, readJson<T>, true, timeoutMs)
-}
-
-export function accountApi<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
-  return request(path, method, data, signal, readJson<T>, false)
+  return request(path, method, data, signal, readJson<T>, timeoutMs)
 }
 
 export function apiAttachment(path: string, method: 'POST', data: unknown, signal: AbortSignal): Promise<Blob> {
@@ -114,18 +104,17 @@ async function request<T>(
   data: unknown,
   signal: AbortSignal | undefined,
   read: (response: Response) => Promise<T>,
-  includeProject = true,
   timeoutMs = 12_000,
 ): Promise<T> {
   const timeout = AbortSignal.timeout(timeoutMs)
-  const project = projectRequest()
-  const active = AbortSignal.any(signal ? [signal, timeout, project.signal] : [timeout, project.signal])
+  const session = consoleSessionSignal()
+  const active = AbortSignal.any(signal ? [signal, timeout, session] : [timeout, session])
   try {
     const response = await fetch('/api/v1' + path, {
       method,
       mode: 'same-origin',
       signal: active,
-      headers: { 'Content-Type': 'application/json', 'X-Xigexb-Request': '1', ...(includeProject ? project.headers : undefined) },
+      headers: { 'Content-Type': 'application/json', 'X-Xigexb-Request': '1' },
       body: data === undefined ? undefined : JSON.stringify(data),
     })
     if (!response.ok) throw await readApiError(response)
@@ -134,7 +123,7 @@ async function request<T>(
     return result
   } catch (error: unknown) {
     signal?.throwIfAborted()
-    project.signal.throwIfAborted()
+    session.throwIfAborted()
     if (timeout.aborted) throw new Error('请求超时，请稍后重试', { cause: error })
     if (error instanceof TypeError) throw new Error('无法连接管理服务，请检查网络后重试', { cause: error })
     if (error instanceof SyntaxError) throw new Error('管理服务返回的数据格式有误，请稍后重试', { cause: error })

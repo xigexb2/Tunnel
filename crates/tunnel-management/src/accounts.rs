@@ -26,7 +26,9 @@ use tunnel_session::{LoginSession, State};
 use tunnel_storage::Account;
 
 mod authentication;
+pub(crate) mod credential_input;
 mod password;
+pub(crate) mod ssh_grants;
 pub(super) mod target_presets;
 use authentication::{Login, authenticate};
 pub use password::hash;
@@ -66,6 +68,7 @@ pub(super) struct PasswordChange {
     current: Password,
     password: Password,
 }
+/// 借用请求头中的会话值，有效性由会话查询和账号版本复核决定
 pub(super) fn session(headers: &HeaderMap) -> Option<&str> {
     headers
         .get_all(header::COOKIE)
@@ -80,24 +83,18 @@ pub(super) async fn auth(
     headers: &HeaderMap,
     permission: Permission,
 ) -> Result<Account, ApiError> {
-    let project = crate::projects::requested(headers)?;
-    if let Some(value) = headers.get(header::AUTHORIZATION) {
-        return crate::projects::service_auth(state, value, project.as_deref(), permission).await;
-    }
-    let account = session_account(state, headers).await?;
-    if let Some(project) = project.as_deref()
-        && matches!(permission, Permission::Read | Permission::Configure)
-    {
-        return crate::projects::member_auth(state, project, account, permission).await;
-    }
-    check_permission(account, permission)
+    check_permission(session_account(state, headers).await?, permission)
 }
 
+/// 先读取有时限的会话，再查当前账号状态，账号启停及改密会使旧会话失效
 pub(super) async fn session_account(
     state: &State,
     headers: &HeaderMap,
 ) -> Result<Account, ApiError> {
     let rejected = || ApiError(StatusCode::UNAUTHORIZED, "请登录管理后台");
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(rejected());
+    }
     let key = session(headers).ok_or_else(rejected)?;
     let (username, revision) = {
         let sessions = state.sessions.lock().await;

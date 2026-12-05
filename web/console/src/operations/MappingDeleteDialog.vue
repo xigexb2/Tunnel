@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError } from '../api'
+import { formatCount } from '../display/quantities'
 import { deleteMapping, previewMappingDelete, type MappingDeletePreview } from './mapping-lifecycle-api'
 
 const props = defineProps<{ path: string }>()
@@ -66,7 +67,7 @@ async function submit() {
             <code>{{ preview.port == null ? preview.path : `${preview.kind.toUpperCase()} / ${preview.port}` }}</code>
             <span v-if="preview.port != null"> · {{ preview.listening ? '监听中' : '未监听' }}</span>
           </a-descriptions-item>
-          <a-descriptions-item label="当前连接与会话">{{ preview.active_sessions }}</a-descriptions-item>
+          <a-descriptions-item label="当前连接与会话">{{ formatCount(preview.active_sessions) }}</a-descriptions-item>
           <a-descriptions-item v-if="preview.visitor_entries" label="关联访问端配置">
             {{ preview.visitor_entries }}
           </a-descriptions-item>

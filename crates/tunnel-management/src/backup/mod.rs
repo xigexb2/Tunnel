@@ -3,7 +3,7 @@
 use crate::{
     Api, ApiError, accounts,
     credential_input::{CredentialJson, Password},
-    role_permissions::personal_admin,
+    role_permissions::admin_session,
     write_guard,
 };
 use axum::{
@@ -29,6 +29,7 @@ pub use settings::{BackupDestination, BackupSchedule, BackupSettingsUpdate};
 
 pub type BackupFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BackupError>> + Send + 'a>>;
 
+/// 调度层可对外表达的失败类别，内部错误由 HTTP 层统一返回通用提示
 pub enum BackupError {
     Invalid(&'static str),
     NotFound,
@@ -68,20 +69,28 @@ pub struct S3Settings {
     pub secret_access_key: Option<Zeroizing<String>>,
 }
 
+/// 归档下载流，`size` 是压缩归档的字节数，用于 HTTP 内容长度
 pub struct BackupDownload {
     pub filename: String,
     pub size: u64,
     pub body: Body,
 }
 
-/// 调度层负责作业队列、备份文件及存储凭据，HTTP 层负责鉴权和响应。
+/// 调度层负责作业队列、备份文件及存储凭据，HTTP 层负责鉴权和响应
 pub trait BackupService: Send + Sync {
+    /// 提供不含存储密钥的设置和任务快照
     fn snapshot(&self) -> BackupFuture<'_, Value>;
+    /// 通过存储层提交更新，分区请求仅覆盖提交的设置项
     fn save(&self, update: BackupSettingsUpdate) -> BackupFuture<'_, Value>;
+    /// 探测候选 S3 配置，结果不改变当前存储设置
     fn test(&self, s3: S3Settings) -> BackupFuture<'_, Value>;
+    /// 受理新的手动备份，返回值用于查询实际任务结果
     fn create(&self) -> BackupFuture<'_, Value>;
+    /// 删除指定备份记录及其对应存储对象
     fn remove(&self, id: Uuid) -> BackupFuture<'_, Value>;
+    /// 受理全量覆盖恢复，调用方先完成当前管理员密码复核
     fn restore(&self, id: Uuid) -> BackupFuture<'_, Value>;
+    /// 返回记录对应的压缩归档流，流的读取由 HTTP 响应接管
     fn download(&self, id: Uuid) -> BackupFuture<'_, BackupDownload>;
 }
 
@@ -104,7 +113,7 @@ impl FromRequestParts<Arc<State>> for BackupRequest {
         if !matches!(parts.method, Method::GET | Method::HEAD) {
             write_guard(&parts.headers)?;
         }
-        let account = personal_admin(state, &parts.headers).await?;
+        let account = admin_session(state, &parts.headers).await?;
         let service = parts
             .extensions
             .get::<BackupExtension>()
@@ -120,7 +129,7 @@ impl FromRequestParts<Arc<State>> for BackupRequest {
 
 impl BackupRequest {
     async fn revalidate(&self, headers: &HeaderMap) -> Result<(), ApiError> {
-        let current = personal_admin(&self.state, headers).await?;
+        let current = admin_session(&self.state, headers).await?;
         if current.username != self.account.username || current.revision != self.account.revision {
             return Err(ApiError(StatusCode::CONFLICT, "登录会话已变化，请重新确认"));
         }

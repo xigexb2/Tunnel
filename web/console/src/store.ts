@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ApiError, api, projectRequest, setConsoleProject, type Account, type Client, type Mapping, type Project, type Status } from './api'
+import { ApiError, api, consoleSessionSignal, resetConsoleSession, type Account, type Client, type Mapping, type Status } from './api'
 
 function emptyStatus(): Status {
   return {
@@ -31,8 +31,6 @@ export const useConsole = defineStore('console', {
   state: () => ({
     phase: 'loading' as 'loading' | 'login' | 'change' | 'ready' | 'error',
     account: null as AccountProfile | null,
-    projects: [] as Project[],
-    project: undefined as string | undefined,
     accounts: [] as Account[],
     grants: new Set<string>(),
     permissionsReady: false,
@@ -50,10 +48,8 @@ export const useConsole = defineStore('console', {
   },
   actions: {
     clear() {
-      setConsoleProject(undefined)
+      resetConsoleSession()
       this.account = null
-      this.projects = []
-      this.project = undefined
       this.accounts = []
       this.grants = new Set()
       this.permissionsReady = false
@@ -64,22 +60,8 @@ export const useConsole = defineStore('console', {
       this.statusRequestMs = undefined
       this.phase = 'login'
     },
-    selectProject(id: string | undefined) {
-      if (id === this.project) return
-      setConsoleProject(id)
-      this.project = id
-      this.grants = new Set()
-      this.permissionsReady = false
-      this.accounts = []
-      this.devices = []
-      this.mappings = []
-      this.status = emptyStatus()
-      this.statusObservedAt = undefined
-      this.statusRequestMs = undefined
-    },
     async refresh(metadataOnly = false): Promise<void> {
-      let scope = projectRequest().signal
-      const initialScope = scope
+      let scope = consoleSessionSignal()
       try {
         const account = await api<AccountProfile>('/me')
         scope.throwIfAborted()
@@ -88,22 +70,21 @@ export const useConsole = defineStore('console', {
           Object.assign(this, { account, phase: 'change' })
           return
         }
-        const projects = await api<Project[]>('/projects')
-        scope.throwIfAborted()
-        if (this.project && !projects.some(item => item.id === this.project)) {
-          this.selectProject(undefined)
-          scope = projectRequest().signal
+        if (this.account && this.account.username !== account.username) {
+          this.clear()
+          this.phase = 'loading'
+          scope = consoleSessionSignal()
         }
         const permission = await api<EffectivePermissions>('/permissions')
         scope.throwIfAborted()
         const grants = new Set(permission.grants)
         const accountsRequest = grants.has('page.accounts') ? api<Account[]>('/accounts') : Promise.resolve([])
-        if (metadataOnly && this.phase === 'ready' && this.permissionsReady && initialScope === scope
+        if (metadataOnly && this.phase === 'ready' && this.permissionsReady
           && account.username === this.account?.username && account.role === this.account.role
           && grants.size === this.grants.size && [...grants].every(grant => this.grants.has(grant))) {
           const accounts = await accountsRequest
           scope.throwIfAborted()
-          Object.assign(this, { account, accounts, projects })
+          Object.assign(this, { account, accounts })
           return
         }
         const startedAt = performance.now()
@@ -120,24 +101,11 @@ export const useConsole = defineStore('console', {
         ])
         scope.throwIfAborted()
         Object.assign(this, {
-          account, accounts, ...observed, devices, mappings, projects, grants, permissionsReady: true, phase: 'ready',
+          account, accounts, ...observed, devices, mappings, grants, permissionsReady: true, phase: 'ready',
           snapshotRevision: this.snapshotRevision + 1,
         })
       } catch (error) {
         if (scope.aborted) return
-        if (this.project && error instanceof ApiError && error.status === 403) {
-          // 项目成员资格可能在读取列表后被撤销，确认最新列表再切回个人空间。
-          const project = this.project
-          this.permissionsReady = false
-          const projects = await api<Project[]>('/projects').catch(() => undefined)
-          if (scope.aborted) return
-          if (projects && !projects.some(item => item.id === project)) {
-            this.projects = projects
-            this.selectProject(undefined)
-            await this.refresh()
-            return
-          }
-        }
         if (error instanceof ApiError && error.status === 401) this.clear()
         else {
           if (!this.permissionsReady || error instanceof ApiError && error.status === 403) {

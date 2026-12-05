@@ -22,6 +22,8 @@ const emit = defineEmits<{ close: []; changed: [] }>()
 const state = useConsole()
 const tab = ref('runtime')
 const saving = ref(false)
+const bandwidthDirty = ref(false)
+const extensionsDirty = ref(false)
 const deleteOpen = ref(false)
 const canConfigure = computed(() => state.can('clients.configure'))
 const canDelete = computed(() => state.can('clients.delete'))
@@ -52,7 +54,8 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
 </script>
 
 <template>
-  <BusinessDrawer :title="client.label" description="客户端详情" :width="840" :busy="saving" @close="emit('close')">
+  <BusinessDrawer :title="client.label" description="客户端详情" :width="840" :busy="saving"
+    :dirty="bandwidthDirty || extensionsDirty" @close="emit('close')">
     <template #summary>
       <div class="client-summary">
         <a-tag :color="client.online ? 'success' : undefined">{{ client.online ? '在线' : '离线' }}</a-tag>
@@ -73,11 +76,12 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
         <ClientKeyPanel v-if="tab === 'key'" :client="client" />
       </a-tab-pane>
       <a-tab-pane key="bandwidth" tab="默认限速" :disabled="saving && tab !== 'bandwidth'">
-        <DeviceBandwidth :device="client" :can-configure="canConfigure" @saving="saving = $event" />
+        <DeviceBandwidth :device="client" :can-configure="canConfigure" @saving="saving = $event"
+          @dirty="bandwidthDirty = $event" />
       </a-tab-pane>
       <a-tab-pane key="extensions" tab="插件与虚拟网络" :disabled="saving && tab !== 'extensions'">
         <DeviceRuntimeExtensions :device="client" :can-configure="canConfigure" :can-read-history="canReadHistory"
-          :active="tab === 'extensions'" @saving="saving = $event" @history="showHistory" />
+          :active="tab === 'extensions'" @saving="saving = $event" @dirty="extensionsDirty = $event" @history="showHistory" />
       </a-tab-pane>
       <a-tab-pane v-if="canRotate || canViewKey" key="certificate" tab="证书" :disabled="saving && tab !== 'certificate'">
         <ClientCertificateDownload v-if="tab === 'certificate' && canViewKey" class="certificate-action" :client="client" />

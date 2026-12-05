@@ -1,4 +1,4 @@
-import { targetAuthority, targetHost, targetSettings, validPort, type MappingDraftInput, type TargetAdapter,
+import { targetAuthority, targetHost, targetSettings, validPort, webProtocol, websocketProtocol, type MappingDraftInput, type TargetAdapter,
   type TargetAddress, type TargetProtocol } from './mapping-target'
 
 export class FormInputError extends Error {
@@ -23,7 +23,7 @@ function normalizePath(value: string, label: string) {
 
 type UdpPolicy = NonNullable<MappingDraftInput['udp_policy']>
 
-export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddress, options: {
+type MappingOptions = {
   native: boolean
   allowedPorts?: readonly (readonly number[])[]
   ingress: 'tcp' | 'udp'
@@ -31,7 +31,9 @@ export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddr
   idleMs?: number
   adapter: TargetAdapter
   udpPolicy?: UdpPolicy
-}): MappingDraftInput {
+}
+
+export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddress, options: MappingOptions): MappingDraftInput {
   const label = mapping.label.trim()
   if (!label) throw new FormInputError('请填写名称', 'mapping-label')
   if (new TextEncoder().encode(label).length > 120) throw new FormInputError('名称太长，请缩短后再保存', 'mapping-label')
@@ -69,4 +71,37 @@ export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddr
     payload.udp_policy = { responses, timeout_ms }
   }
   return Object.assign(payload, targetSettings(options.ingress, options.protocol, options.idleMs, options.adapter))
+}
+
+export function mappingDraftValue(mapping: MappingDraftInput, target: TargetAddress, options: MappingOptions) {
+  try {
+    return mappingSubmission(mapping, target, options)
+  } catch {
+    // 新建或无效草稿也保留有效输入，跳过当前不可提交的隐藏字段。
+    const path = mapping.path.trim()
+    const { adapter, ingress, protocol, native } = options
+    const web = webProtocol(protocol)
+    const socket = websocketProtocol(protocol)
+    return {
+      label: mapping.label.trim(), path: path && !path.startsWith('/') ? '/' + path : path,
+      kind: mapping.kind, provider: mapping.provider, enabled: mapping.enabled,
+      targetHost: target.host.trim().replace(/^\[(.+)\]$/, '$1'), targetPort: target.port,
+      port: native ? mapping.port ?? undefined : undefined,
+      proxy_protocol: native && mapping.kind === protocol ? mapping.proxy_protocol ?? undefined : undefined,
+      relay_protocol: mapping.relay_protocol ?? undefined, relay_compression: mapping.relay_compression ?? undefined,
+      target_protocol: protocol, udp_policy: options.udpPolicy,
+      target_idle_ms: ingress === 'udp' && protocol === 'tcp' ? options.idleMs : undefined,
+      target_adapter: web || socket ? {
+        path: adapter.path.trim() || '/',
+        method: web ? adapter.method : 'GET',
+        encoding: web ? adapter.encoding : 'raw',
+        key: web && adapter.encoding !== 'raw' ? adapter.key?.trim() : undefined,
+        request_headers: adapter.request_headers?.map(rule => ({
+          name: rule.name.trim().toLowerCase(), source: rule.source,
+          value: rule.source === 'request_header' ? rule.value?.trim().toLowerCase()
+            : rule.source === 'fixed' ? rule.value ?? '' : undefined,
+        })) ?? [],
+      } : undefined,
+    }
+  }
 }

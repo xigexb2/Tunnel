@@ -51,12 +51,6 @@ pub(super) async fn download(
     RotationJson(input, encrypted): RotationJson<Download>,
 ) -> Result<Response, ApiError> {
     write_guard(&headers)?;
-    if headers.contains_key(header::AUTHORIZATION) {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "下载客户端证书需要登录管理后台",
-        ));
-    }
     let session_id = fingerprint(session(&headers).ok_or_else(session_expired)?.as_bytes());
     let actor = session_account(&state, &headers).await?;
     let verified = if let Some(password) = input.password {

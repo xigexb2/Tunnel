@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue'
 import { ApiError } from '../api'
+import { formatDuration } from '../display/quantities'
 import ListPagination from '../lists/ListPagination.vue'
 import { listPageSizes, matchesKeyword } from '../lists/useListPage'
 import HistoryRecords from './HistoryRecords.vue'
 import HistoryTimestamp from './HistoryTimestamp.vue'
 import {
-  jobName, jobNames, jobRunStatus, jobRunStatuses, jobRunTrigger, jobRunTriggers, loadJobRuns,
+  jobName, jobNames, jobRunElapsed, jobRunStatus, jobRunStatuses, jobRunTrigger, jobRunTriggers, loadJobRuns,
   type JobRun, type JobRunFilters, type JobRunPage,
 } from './api'
 
@@ -24,10 +25,6 @@ const options = (labels: Record<string, string>) => Object.entries(labels).map((
 const statusOptions = options(jobRunStatuses).filter(option => option.value !== 'abandoned')
 const triggerOptions = options(jobRunTriggers)
 let pending: AbortController | undefined
-
-function duration(row: JobRun) {
-  return row.finished_at ? (row.finished_at - row.started_at) + ' 毫秒' : '—'
-}
 
 async function load(page = response.value?.page ?? 1, size = response.value?.page_size ?? listPageSizes[0]) {
   pending?.abort()
@@ -86,7 +83,7 @@ defineExpose({ refresh: () => load() })
         <vxe-column v-if="!jobId" title="任务" min-width="155"><template #default="{ row }">{{ jobName(row.job_id) }}</template></vxe-column>
         <vxe-column title="触发方式" width="105"><template #default="{ row }">{{ jobRunTrigger(row.trigger_type) }}</template></vxe-column>
         <vxe-column title="开始时间（北京时间）" min-width="188"><template #default="{ row }"><HistoryTimestamp :value="row.started_at" /></template></vxe-column>
-        <vxe-column title="耗时" width="100"><template #default="{ row }">{{ duration(row) }}</template></vxe-column>
+        <vxe-column title="耗时" min-width="145" align="right"><template #default="{ row }">{{ formatDuration(jobRunElapsed(row)) }}</template></vxe-column>
         <vxe-column title="状态" width="100"><template #default="{ row }">
           <a-tag :color="row.status === 'success' ? 'green' : row.status === 'failed' ? 'red' : 'default'">{{ jobRunStatus(row.status) }}</a-tag>
         </template></vxe-column>
@@ -102,7 +99,7 @@ defineExpose({ refresh: () => load() })
       <dl class="history-record-fields">
         <div><dt>开始时间</dt><dd><HistoryTimestamp :value="row.started_at" /></dd></div>
         <div><dt>触发方式</dt><dd>{{ jobRunTrigger(row.trigger_type) }}</dd></div>
-        <div><dt>耗时</dt><dd>{{ duration(row) }}</dd></div>
+        <div><dt>耗时</dt><dd>{{ formatDuration(jobRunElapsed(row)) }}</dd></div>
       </dl>
     </template>
   </HistoryRecords>

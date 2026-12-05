@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { api, ApiError, type Client } from '../api'
+import { formatCount } from '../display/quantities'
 import { useCompactContent } from '../layout/useCompactContent'
 import ListPagination from '../lists/ListPagination.vue'
 import { useConsole } from '../store'
@@ -55,7 +56,7 @@ function clearChecked() {
 watch([keyword, status, page, pageSize], clearChecked)
 watch([keyword, status], () => { page.value = 1 })
 const clientRevision = computed(() => JSON.stringify(props.devices.map(({ id, label, online }) => [id, label, online])))
-watch([keyword, status, page, pageSize, revision, clientRevision, () => state.project, () => state.account?.username], (_, previous, cleanup) => {
+watch([keyword, status, page, pageSize, revision, clientRevision, () => state.account?.username], (_, previous, cleanup) => {
   const request = new AbortController()
   const filtersChanged = previous?.[0] !== keyword.value
   loading.value = true
@@ -102,7 +103,7 @@ function deletionChanged(handledIds: string[]) {
   reloadClients()
 }
 
-watch([() => state.project, () => state.account?.username], () => {
+watch(() => state.account?.username, () => {
   clearChecked()
   selected.value = undefined
   deletion.value = undefined
@@ -123,7 +124,7 @@ watch(canDelete, allowed => { if (!allowed) deletion.value = undefined })
       <div v-if="$slots.actions" class="client-list-actions"><slot name="actions" /></div>
     </div>
     <div v-if="canDelete && checkedClients.length" class="client-list-selection">
-      <span aria-live="polite">已选 {{ checkedClients.length }} 个客户端</span>
+      <span aria-live="polite">已选 {{ formatCount(checkedClients.length) }} 个客户端</span>
       <a-button danger :disabled="busy || loading" @click="openDeletion(checkedClients, true)">批量删除</a-button>
       <a-button type="text" @click="clearChecked">取消选择</a-button>
     </div>

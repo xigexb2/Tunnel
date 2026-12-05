@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { api, type Client } from '../api'
 import BandwidthRateField from './BandwidthRateField.vue'
-import { bandwidthFields, describeRate, rateDraft, readRate, type DirectionRates } from './bandwidth-fields'
+import { bandwidthFields, describeRate, rateChanged, rateDraft, readRate, type DirectionRates } from './bandwidth-fields'
 import './traffic-settings.css'
 
 const props = defineProps<{ device: Client; canConfigure: boolean }>()
-const emit = defineEmits<{ saving: [value: boolean] }>()
+const emit = defineEmits<{ saving: [value: boolean]; dirty: [value: boolean] }>()
 const endpoint = `/clients/${encodeURIComponent(props.device.id)}/bandwidth`
 const draft = reactive({ ingress: rateDraft(), egress: rateDraft() })
 const rates = ref<DirectionRates>()
@@ -16,6 +16,9 @@ const saving = ref(false)
 const error = ref('')
 const lifetime = new AbortController()
 const { signal } = lifetime
+const dirty = computed(() => props.canConfigure && !!rates.value
+  && (rateChanged(draft.ingress, rates.value.ingress) || rateChanged(draft.egress, rates.value.egress)))
+watch(dirty, value => emit('dirty', value), { immediate: true })
 
 async function load() {
   if (loading.value) return

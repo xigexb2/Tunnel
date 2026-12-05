@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { Modal, TabPane as ATabPane, Tabs as ATabs, message } from 'ant-design-vue'
 import { ApiError } from '../api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { targetHost, validPort } from '../operations/mapping-editor/mapping-target'
@@ -22,6 +23,26 @@ const formError = ref('')
 const keyword = ref('')
 const lifetime = new AbortController()
 const { signal } = lifetime
+
+const editorDirty = computed(() => {
+  const draft = editor.value
+  if (!draft) return false
+  const original = draft.original ?? { label: '', value: '' }
+  const input = draft.kind === 'addresses' ? draft.host.trim() : draft.port.trim()
+  const value = draft.kind === 'ports' && /^\d+$/.test(input) ? Number(input) : input
+  return draft.label.trim() !== original.label || presetValueKey(value) !== presetValueKey(original.value)
+})
+
+function presetValueKey(value: string | number) {
+  if (typeof value !== 'string') return value
+  if (!value.includes(':')) return value.toLowerCase()
+  const address = value.replace(/^\[(.+)\]$/, '$1')
+  try {
+    return new URL('http://[' + address + ']').hostname
+  } catch {
+    return value
+  }
+}
 
 function rowsFor(kind: PresetKind, snapshot: TargetPresets | undefined = presets.value): PresetRow[] {
   if (!snapshot) return []
@@ -85,7 +106,7 @@ function changedRows(snapshot: TargetPresets, kind: PresetKind, original?: Prese
 async function save() {
   const draft = editor.value
   const snapshot = presets.value
-  if (!draft || !snapshot || !props.canManage || busy.value || conflict.value) return
+  if (!draft || !snapshot || !props.canManage || busy.value || conflict.value || !editorDirty.value) return
   formError.value = ''
   busy.value = true
   try {
@@ -168,9 +189,8 @@ onUnmounted(() => lifetime.abort())
         </div>
       </a-tab-pane>
     </a-tabs>
-    <a-modal v-if="editor && canManage" :open="true" :title="`${editor.original ? '编辑' : '添加'}${sections[editor.kind]}`"
-      :mask-closable="false" :closable="!busy" :keyboard="!busy" :confirm-loading="busy" ok-text="保存" cancel-text="取消"
-      :ok-button-props="{ disabled: conflict }" :cancel-button-props="{ disabled: busy }" @ok="save" @cancel="!busy && (editor = undefined)">
+    <BusinessDrawer v-if="editor && canManage" modal :width="520" :title="`${editor.original ? '编辑' : '添加'}${sections[editor.kind]}`"
+      :busy="busy" :dirty="editorDirty" @close="editor = undefined">
       <a-alert v-if="formError" class="preset-alert" type="error" show-icon :message="formError">
         <template v-if="conflict" #action><a-button size="small" :disabled="busy" @click="refresh(true)">加载最新列表</a-button></template>
       </a-alert>
@@ -184,8 +204,13 @@ onUnmounted(() => lifetime.abort())
         <a-form-item v-else label="服务端口" html-for="preset-port" required>
           <a-input id="preset-port" v-model:value="editor.port" inputmode="numeric" :disabled="busy" />
         </a-form-item>
+        <button type="submit" hidden />
       </a-form>
-    </a-modal>
+      <template #footer="{ requestClose }">
+        <a-button :disabled="busy" @click="requestClose">取消</a-button>
+        <a-button type="primary" :disabled="busy || conflict || !editorDirty" :loading="busy" @click="save">保存</a-button>
+      </template>
+    </BusinessDrawer>
   </section>
 </template>
 

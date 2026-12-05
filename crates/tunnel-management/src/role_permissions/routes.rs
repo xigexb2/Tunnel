@@ -32,16 +32,14 @@ pub(super) const MAPPINGS: &[&str] = &[
 
 pub(super) enum Required {
     Baseline,
-    Personal(&'static [&'static str]),
     Any(&'static [&'static str]),
     All(&'static [&'static str]),
     Snapshot,
-    ProjectOwner,
     Unknown,
 }
 
 pub(super) fn required(template: &str, method: &Method) -> Required {
-    use Required::{All, Any, Baseline, Personal, ProjectOwner, Snapshot, Unknown};
+    use Required::{All, Any, Baseline, Snapshot, Unknown};
     let read = matches!(*method, Method::GET | Method::HEAD);
     let prefix = template.strip_prefix("/api/v1/").unwrap_or(template);
     match prefix {
@@ -57,7 +55,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "permissions"
         | "role-permissions"
         | "role-permissions/{role}" => Baseline,
-        // 备份接口的请求提取器统一校验个人空间管理员。
+        // 备份接口的请求提取器统一校验系统管理员。
         "system/backup"
         | "system/backup/settings"
         | "system/backup/test"
@@ -66,27 +64,22 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "system/backup/records/{id}/download"
         | "system/backup/records/{id}/restore" => Baseline,
         "status" => Any(STATUS),
-        "target-presets" if read => Personal(&["page.targetPresets"]),
-        "target-presets" => Personal(&["targetPresets.manage"]),
-        "monitoring/runtime" if read => Personal(&["page.monitoring"]),
-        "system-logs" if read => Personal(&["monitoring.logs"]),
+        "target-presets" if read => Any(&["page.targetPresets"]),
+        "target-presets" => Any(&["targetPresets.manage"]),
+        "monitoring/runtime" if read => Any(&["page.monitoring"]),
+        "system-logs" if read => Any(&["monitoring.logs"]),
         "system-logs" | "system-logs/settings" => {
-            Personal(&["monitoring.logs", "monitoring.manageLogs"])
+            All(&["monitoring.logs", "monitoring.manageLogs"])
         }
         "events" => Snapshot,
-        "projects" if read => Baseline,
-        "projects" => Any(&["projects.create"]),
-        "projects/{project}/members"
-        | "projects/{project}/services"
-        | "projects/{project}/services/{service}" => ProjectOwner,
         "accounts" | "accounts/{username}" => match read {
             true => Any(&["page.accounts"]),
             false => Any(&["accounts.manage"]),
         },
         "clients/options" if read => Any(DEVICES),
-        "geox" | "geox/update" => Personal(&["page.geox"]),
+        "geox" | "geox/update" => Any(&["page.geox"]),
         path if path == "download-proxies" || path.starts_with("download-proxies/") => {
-            Personal(&["page.downloadProxies"])
+            Any(&["page.downloadProxies"])
         }
         "mqtt-profiles" if read => Any(&[
             "clients.create",
@@ -221,7 +214,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "alert-rules/{id}"
         | "alert-rules/preview"
         | "notification-deliveries/{id}/retry" => Any(&["notifications.manage"]),
-        "operations/alert-events" if read => Required::Personal(&["page.monitoring"]),
+        "operations/alert-events" if read => Any(&["page.monitoring"]),
         "history/traffic" => Any(&["page.traffic"]),
         "history/traffic.csv"
         | "history/traffic/exports"

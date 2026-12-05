@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
+import { formatLatency } from '../display/quantities'
 import { relayLabels } from './mapping-fields'
 
 const props = defineProps<{ path: string; canProbe: boolean }>()
@@ -139,7 +140,7 @@ onUnmounted(() => lifecycle.abort())
     <template v-if="report">
       <p class="hint">
         诊断时间 {{ time(report.completed_at) }}
-        <span v-if="report.probe_elapsed_ms != null"> · 主动探测 {{ report.probe_elapsed_ms }} ms</span>
+        <span v-if="report.probe_elapsed_ms != null"> · 主动探测 {{ formatLatency(report.probe_elapsed_ms) }}</span>
       </p>
       <a-descriptions :column="1" size="small" bordered>
         <a-descriptions-item v-for="stage in report.stages" :key="stage.stage" :label="stageName(stage.stage)">

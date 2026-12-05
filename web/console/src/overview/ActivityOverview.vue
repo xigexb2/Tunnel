@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatCount, formatDuration, formatLatency } from '../display/quantities'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
@@ -11,7 +12,8 @@ import { useConsole } from '../store'
 import RelayRateChart from './RelayRateChart.vue'
 import TrafficTrend from './TrafficTrend.vue'
 
-type Sample = { observed: number; up: bigint; down: bigint }
+type Counters = { observed: number; up: bigint; down: bigint }
+type Sample = { observed: number; up: number; down: number }
 const props = defineProps<{
   status: Status; mappings: Mapping[]; devices: Client[]; observedAt?: number; requestMs?: number; refreshing: boolean
 }>()
@@ -24,7 +26,7 @@ const emit = defineEmits<{
 const samples = ref<Sample[]>([])
 const consoleState = useConsole()
 const now = ref(Date.now())
-let previous: Sample | undefined
+let previous: Counters | undefined
 let timer: ReturnType<typeof setInterval> | undefined
 
 // 累计字节先按整数求差；服务重启或采样暂停后从新基线开始。
@@ -43,11 +45,10 @@ watch(() => props.status, status => {
     samples.value = []
     return
   }
-  const milliseconds = BigInt(elapsed)
   samples.value = [...samples.value.slice(-23), {
     observed: current.observed,
-    up: (current.up - baseline.up) * 1000n / milliseconds,
-    down: (current.down - baseline.down) * 1000n / milliseconds,
+    up: Number(current.up - baseline.up) * 1000 / elapsed,
+    down: Number(current.down - baseline.down) * 1000 / elapsed,
   }]
 }, { immediate: true })
 
@@ -100,8 +101,6 @@ const workLatency = computed(() => {
   const age = sample.age_ms + Math.max(0, now.value - props.observedAt)
   return { milliseconds: sample.milliseconds, age }
 })
-const latencyNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
-const format = (value: bigint) => value.toLocaleString('zh-CN')
 
 onMounted(() => { timer = setInterval(() => { now.value = Date.now() }, 1_000) })
 onUnmounted(() => clearInterval(timer))
@@ -119,7 +118,7 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
       <div class="overview-updated">
         <a-tag v-if="stale" color="warning">运行数据未及时更新</a-tag>
         <span v-if="observedAt">最近更新 {{ sampleTime.format(observedAt) }}</span>
-        <span v-if="requestMs != null">管理状态请求耗时 {{ requestMs }} 毫秒</span>
+        <span v-if="requestMs != null">管理状态请求耗时 {{ formatLatency(requestMs) }}</span>
       </div>
       <a-button :loading="refreshing" @click="emit('refresh')">
         <template #icon><ConsoleIcon v-if="!refreshing" name="sync" /></template>
@@ -138,9 +137,8 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
       <MetricTile label="配置或监听异常" :value="mappingOverview.failed" icon="alert"
         :tone="mappingOverview.failed ? 'danger' : undefined" />
       <MetricTile label="最近一次成功绑定耗时" icon="clock"
-        :value="workLatency ? latencyNumber.format(workLatency.milliseconds) : '待采样'"
-        :unit="workLatency ? '毫秒' : undefined"
-        :note="workLatency ? Math.floor(workLatency.age / 1000) + ' 秒前' : undefined"
+        :value="workLatency ? formatLatency(workLatency.milliseconds) : '待采样'"
+        :note="workLatency ? formatDuration(Math.floor(workLatency.age / 1000) * 1000) + '前' : undefined"
         title="网关下发工作请求至提供端绑定" />
     </TunnelMetrics>
 
@@ -179,7 +177,7 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
       <dl class="overview-config-summary">
         <div><dt>待客户端准备</dt><dd>{{ mappingOverview.preparing }}</dd></div>
         <div><dt>待客户端确认</dt><dd>{{ mappingOverview.confirming }}</dd></div>
-        <div><dt>工作连接准备失败</dt><dd>{{ format(failed) }}</dd></div>
+        <div><dt>工作连接准备失败</dt><dd>{{ formatCount(failed) }}</dd></div>
       </dl>
       <div class="overview-problem-filters">
         <a-input v-model:value="problemKeyword" placeholder="搜索映射名称、路径或目标" aria-label="搜索待处理配置" allow-clear />

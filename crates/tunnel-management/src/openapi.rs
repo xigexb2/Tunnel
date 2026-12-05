@@ -33,12 +33,6 @@ pub(super) async fn document() -> Json<Value> {
 
 /// 构建与 HTTP 端点一致的 OpenAPI 文档，供离线导出与类型生成使用。
 pub fn openapi_document() -> Value {
-    let project = parameter(
-        "X-Xigexb-Project",
-        "header",
-        false,
-        json!({"type":"string","format":"uuid"}),
-    );
     let write = parameter(
         "X-Xigexb-Request",
         "header",
@@ -94,13 +88,7 @@ pub fn openapi_document() -> Value {
     );
     logout["security"] = json!([{"sessionCookie":[]},{}]);
     logout["responses"]["200"]["headers"]["Set-Cookie"] = json!({"schema":{"type":"string"}});
-    let mut event_stream = operation(
-        "followEvents",
-        "订阅管理快照",
-        &[&project, &cursor],
-        None,
-        json!({}),
-    );
+    let mut event_stream = operation("followEvents", "订阅管理快照", &[&cursor], None, json!({}));
     event_stream["responses"]["200"]["content"] = json!({"text/event-stream":{
         "schema":{"type":"string"}, "example":"event: snapshot\nid: epoch:1\ndata: {\"status\":{\"online\":0,\"work_latency\":null,\"native\":null,\"route_metrics\":{},\"upload\":\"0\",\"download\":\"0\",\"udp_active\":0,\"datagrams_up\":\"0\",\"datagrams_down\":\"0\"},\"clients\":[],\"mappings\":[]}\n\n"
     }});
@@ -110,7 +98,7 @@ pub fn openapi_document() -> Value {
     let mut log_stream = operation(
         "followDeviceLogs",
         "按游标跟随设备日志",
-        &[&client, &project, &cursor],
+        &[&client, &cursor],
         None,
         json!({}),
     );
@@ -123,7 +111,7 @@ pub fn openapi_document() -> Value {
     let mut submit = operation(
         "submitMappingChange",
         "按版本提交映射变更",
-        &[&project, &write],
+        &[&write],
         Some(json!({
             "type":"object","required":["mapping","expected_revision"],
             "properties":{"mapping":reference("MappingInput"),"expected_revision":reference("Decimal")}
@@ -135,43 +123,42 @@ pub fn openapi_document() -> Value {
     }});
     let mut document = json!({
         "openapi":"3.1.0",
-        "info":{"title":"xigexb-tunnel 管理 API","version":"v1","description":"管理会话、项目授权、业务入口、映射、安全组、流量和任务、告警通知、证书材料轮换、系统备份及实时推送。数据库检查与 SQLite 快照由 server CLI 提供。"},
+        "info":{"title":"xigexb-tunnel 管理 API","version":"v1","description":"管理会话、账号授权、业务入口、映射、安全组、流量和任务、告警通知、证书材料轮换、系统备份及实时推送。数据库检查与 SQLite 快照由 server CLI 提供。"},
         "servers":[{"url":"/api/v1"}],
-        "security":[{"sessionCookie":[]},{"serviceToken":[]}],
+        "security":[{"sessionCookie":[]}],
         "paths":{
             "/login":{"post":login},
             "/logout":{"post":logout},
             "/me":{"get":profile},
-            "/status":{"get":operation("gatewayStatus", "读取网关状态", &[&project], None, reference("Status"))},
+            "/status":{"get":operation("gatewayStatus", "读取网关状态", &[], None, reference("Status"))},
             "/clients":{
-                "get":operation("listClients", "分页查询当前空间客户端", &[&project, &parameter("keyword", "query", false, json!({"type":"string","maxLength":128})),
+                "get":operation("listClients", "分页查询当前账号可见的客户端", &[&parameter("keyword", "query", false, json!({"type":"string","maxLength":128})),
                     &parameter("status", "query", false, json!({"enum":["online","offline"]})),
                     &parameter("page", "query", false, json!({"type":"integer","minimum":1,"default":1})),
                     &parameter("page_size", "query", false, json!({"type":"integer","minimum":1,"maximum":100,"default":10}))], None, reference("ClientPage")),
-                "post":Access::Write.operation("createClient", "为当前空间添加客户端并生成客户端密钥和证书", &[], Some(object(
+                "post":Access::Write.operation("createClient", "添加客户端并生成客户端密钥和证书", &[], Some(object(
                     &["label"],json!({"label":{"type":"string"},"access":reference("ClientAccessInput")}))),
                     object(&["id"],json!({"id":uuid_schema()})))
             },
-            "/clients/options":{"get":operation("getClientOptions", "列出当前空间客户端选项", &[&project], None, array("Client"))},
+            "/clients/options":{"get":operation("getClientOptions", "列出可见的客户端选项", &[], None, array("Client"))},
             "/mappings":{
-                "get":operation("listMappings", "列出当前空间映射", &[&project], None, array("Mapping")),
-                "post":operation("createMapping", "创建映射", &[&project,&write], Some(reference("MappingInput")), reference("Mapping"))
+                "get":operation("listMappings", "列出当前账号可见的映射", &[], None, array("Mapping")),
+                "post":operation("createMapping", "创建映射", &[&write], Some(reference("MappingInput")), reference("Mapping"))
             },
             "/mappings/{path}":{
-                "patch":operation("setMappingEnabled", "启用映射，或立即停用及按期排空连接", &[&project,&write,&mapping_path], Some(reference("MappingToggleInput")), reference("MappingToggleResult")),
-                "delete":operation("deleteMapping", "删除映射", &[&project,&write,&mapping_path], None, json!({
+                "patch":operation("setMappingEnabled", "启用映射，或立即停用及按期排空连接", &[&write,&mapping_path], Some(reference("MappingToggleInput")), reference("MappingToggleResult")),
+                "delete":operation("deleteMapping", "删除映射", &[&write,&mapping_path], None, json!({
                     "type":"object","properties":{"deleted":{"type":"boolean"},"operation_id":nullable("string")}
                 }))
             },
             "/mapping-changes":{"post":submit},
-            "/mapping-changes/{id}":{"get":operation("mappingChange", "查询映射变更进度", &[&project,&operation_id], None, reference("MappingChange"))},
+            "/mapping-changes/{id}":{"get":operation("mappingChange", "查询映射变更进度", &[&operation_id], None, reference("MappingChange"))},
             "/events":{"get":event_stream},
             "/clients/{client}/logs/events":{"get":log_stream}
         },
         "components": {
             "securitySchemes":{
-                "sessionCookie":{"type":"apiKey","in":"cookie","name":"xigexb_session"},
-                "serviceToken":{"type":"http","scheme":"bearer","description":"授权项目的服务账号凭据"}
+                "sessionCookie":{"type":"apiKey","in":"cookie","name":"xigexb_session"}
             },
             "schemas": core::schemas()
         }
@@ -195,7 +182,7 @@ pub fn openapi_document() -> Value {
     credentials::register(&mut document, &write);
     login_captcha::register(&mut document, &write);
     login_security::register(&mut document, &write);
-    role_permissions::register(&mut document, &write, &project);
+    role_permissions::register(&mut document, &write);
     system_logs::register(&mut document, &write);
     document
 }
@@ -247,11 +234,9 @@ fn operation(
 enum Access {
     Read,
     Write,
-    ProjectSessionWrite,
+    SessionWrite,
     AccountRead,
     AccountWrite,
-    OwnerRead,
-    OwnerWrite,
     MaintenanceRead,
     MaintenanceWrite,
     AdminRead,
@@ -269,33 +254,25 @@ impl Access {
     ) -> Value {
         use Access::*;
         let mut parameters: Vec<_> = params.iter().collect();
-        let project = parameter("X-Xigexb-Project", "header", false, uuid_schema());
         let write = parameter(
             "X-Xigexb-Request",
             "header",
             true,
             json!({"type":"string","enum":["1"]}),
         );
-        if matches!(self, Read | Write | ProjectSessionWrite) {
-            parameters.push(&project);
-        }
         if matches!(
             self,
-            Write | ProjectSessionWrite | AccountWrite | OwnerWrite | MaintenanceWrite | AdminWrite
+            Write | SessionWrite | AccountWrite | MaintenanceWrite | AdminWrite
         ) {
             parameters.push(&write);
         }
         let mut result = operation(id, title, &parameters, body, response);
-        if !matches!(self, Read | Write) {
-            result["security"] = json!([{"sessionCookie":[]}]);
-        }
         result["description"] = json!(match self {
-            Read => "需要资源读取权限，凭据与资源范围受所属账号及项目限制。",
-            Write => "需要资源配置权限，凭据与资源范围受所属账号及项目限制。",
-            ProjectSessionWrite => "需要管理会话、资源配置权限及当前账号密码。",
+            Read => "需要资源读取权限，凭据与资源范围受所属账号限制。",
+            Write => "需要资源配置权限，凭据与资源范围受所属账号限制。",
+            SessionWrite => "需要管理会话、资源配置权限及当前账号密码。",
             AccountRead => "需要可访问管理资源的登录会话。",
             AccountWrite => "需要具有配置权限的登录会话。",
-            OwnerRead | OwnerWrite => "仅项目所有者的登录会话可以访问。",
             MaintenanceRead | MaintenanceWrite => "需要系统管理员或运维角色的登录会话。",
             AdminRead | AdminWrite => "仅系统管理员的登录会话可以访问。",
         });

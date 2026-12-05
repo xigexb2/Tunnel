@@ -1,6 +1,6 @@
-//! 个人空间管理员管理 GeoX 下载和更新。
+//! 系统管理员管理 GeoX 下载和更新。
 
-use crate::{Api, ApiError, DownloadProxies, accounts, failure, projects, write_guard};
+use crate::{Api, ApiError, DownloadProxies, accounts, failure, write_guard};
 use axum::{
     Extension, Json, Router,
     extract::State as AppState,
@@ -23,12 +23,6 @@ pub(super) fn router() -> Router<Arc<State>> {
 async fn admin(state: &State, headers: &HeaderMap, write: bool) -> Result<Account, ApiError> {
     if write {
         write_guard(headers)?;
-    }
-    if projects::requested(headers)?.is_some() {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "请在个人空间管理 GeoX 数据",
-        ));
     }
     let account = accounts::session_account(state, headers).await?;
     accounts::check_permission(account, Permission::Accounts)

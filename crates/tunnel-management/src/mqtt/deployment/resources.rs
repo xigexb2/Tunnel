@@ -12,7 +12,7 @@ use crate::{
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State as AppState},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     routing::{get, put},
 };
 use serde::Deserialize;
@@ -164,15 +164,7 @@ async fn remove(
 
 async fn write_owner(state: &State, headers: &HeaderMap) -> Result<String, ApiError> {
     write_guard(headers)?;
-    if headers.contains_key(header::AUTHORIZATION) {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "请使用管理员登录会话管理 MQTT 中继",
-        ));
-    }
-    let admin = accounts::session_account(state, headers).await?;
-    accounts::check_permission(admin, Permission::Accounts)?;
-    Ok(accounts::auth(state, headers, Permission::Configure)
+    Ok(accounts::auth(state, headers, Permission::Accounts)
         .await?
         .username)
 }

@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS visitor_access (
 );
 "#;
 
+/// 一台访问设备在指定映射下的授权、监听和可选重试配置
 #[derive(Serialize)]
 pub struct VisitorAccess {
     pub path: String,
@@ -44,6 +45,7 @@ pub struct VisitorAccess {
     pub xtcp_fallback: Option<String>,
 }
 
+/// 访问端授权更新输入，监听地址和网关入口必须成对提供
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisitorInput {
@@ -57,6 +59,7 @@ pub struct VisitorInput {
 }
 
 impl VisitorInput {
+    /// 校验监听、入口、重试策略和回退路径的组合，失败时拒绝写入
     pub fn validate(&self, path: &str) -> Result<()> {
         validate_path(path)?;
         ensure!(
@@ -108,6 +111,7 @@ impl Database {
         Ok(())
     }
 
+    /// 在调用方持有的事务内校验访问设备和映射提供端相互独立
     pub(crate) async fn ensure_visitor_provider(
         &self,
         tx: &mut NativeTransaction,
@@ -146,6 +150,7 @@ impl Database {
         Ok(operation)
     }
 
+    /// 在调用方事务内更新授权与监听并登记对应访问配置操作
     pub(crate) async fn save_visitor_access_in(
         &self,
         tx: &mut NativeTransaction,
@@ -183,7 +188,7 @@ impl Database {
             .await?
             .is_some()
         });
-        ensure!(owned, "请选择当前工作区的客户端");
+        ensure!(owned, "请选择当前账号的客户端");
         let pending = self
             .mapping_change_in(tx, owner, path)
             .await?

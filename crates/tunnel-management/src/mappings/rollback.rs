@@ -42,7 +42,7 @@ async fn versions(
         state.db.mapping_versions(&account.username, &path),
     )
     .map_err(failure)?;
-    let may_read = can_read_header_values(&permissions, &state, &headers, &account).await?;
+    let may_read = can_read_header_values(&permissions, &account).await;
     let items = items
         .iter()
         .map(|item| {
@@ -89,7 +89,7 @@ async fn rollback(
         let owner = &account.username;
         find(&state, owner, &path).await?;
         if let Some(replay) = check_head(&state, owner, &path, expected, target).await? {
-            let may_read = can_read_header_values(&permissions, &state, &headers, &account).await?;
+            let may_read = can_read_header_values(&permissions, &account).await;
             return Ok(response(&replay, may_read));
         }
         let desired = state
@@ -115,7 +115,7 @@ async fn rollback(
     )
     .await?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    let may_read = can_read_header_values(&permissions, &state, &headers, &account).await?;
+    let may_read = can_read_header_values(&permissions, &account).await;
     let current = find(&state, &owner, &path).await?;
     if let Some(replay) = check_head(&state, &owner, &path, expected, target).await? {
         return Ok(response(&replay, may_read));

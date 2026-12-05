@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::{
     Extension, Json,
     extract::{Path, State as AppState},
-    http::{HeaderMap, Method, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -107,12 +107,6 @@ pub(crate) async fn reveal(
     Path(device): Path<Uuid>,
 ) -> Api {
     write_guard(&headers)?;
-    if headers.contains_key(header::AUTHORIZATION) {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "查看客户端密钥需要登录管理后台",
-        ));
-    }
     let _guard = state.mapping_gate.read().await;
     role_permissions::authorize(&permissions, &state, &headers, KEY_PATH, &Method::POST).await?;
     let actor = session_account(&state, &headers).await?;

@@ -1,11 +1,11 @@
-//! 全站外观公开读取，写入仅允许个人空间的管理员。
+//! 全站外观公开读取，由系统管理员维护。
 
 mod images;
 mod persistence;
 mod svg;
 
 use self::images::{Image, MAX_BASE64_BYTES};
-use crate::{Api, ApiError, accounts, projects, write_guard};
+use crate::{Api, ApiError, accounts, write_guard};
 use anyhow::{Context, Result};
 use axum::{
     Extension, Json, Router,
@@ -224,9 +224,6 @@ async fn update(
 ) -> Api {
     let headers = request.headers();
     write_guard(headers)?;
-    if headers.contains_key(header::AUTHORIZATION) || projects::requested(headers)?.is_some() {
-        return Err(ApiError(StatusCode::FORBIDDEN, "请在个人空间管理外观"));
-    }
     let account = accounts::session_account(&state, headers).await?;
     let account = accounts::check_permission(account, Permission::Accounts)?;
     let Json(change) = Json::<Change>::from_request(request, &state)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { ApiError, api, projectRequest, type Client } from '../api'
+import { ApiError, api, consoleSessionSignal, type Client } from '../api'
 import { useCompactContent } from '../layout/useCompactContent'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
@@ -13,7 +13,7 @@ type DeleteOutcome = { status: 'deleted' | 'missing' | 'failed'; error?: string;
 const state = useConsole()
 const compact = useCompactContent()
 const scope = new AbortController()
-const signal = AbortSignal.any([scope.signal, projectRequest().signal])
+const signal = AbortSignal.any([scope.signal, consoleSessionSignal()])
 const deleting = ref(false)
 const attempted = ref(false)
 const outcomes = ref(new Map<string, DeleteOutcome>())
@@ -27,7 +27,7 @@ const pending = computed(() => props.clients.filter(({ id }) => {
 const count = (status: DeleteOutcome['status']) => [...outcomes.value.values()].filter(row => row.status === status).length
 const deleted = computed(() => count('deleted'))
 const missing = computed(() => count('missing'))
-const statusLabels = { deleted: '已删除', missing: '已不在项目中', failed: '未完成' }
+const statusLabels = { deleted: '已删除', missing: '已找不到', failed: '未完成' }
 const reviewRows = computed(() => props.clients.map(({ id, label }) => ({ id, label, outcome: outcomes.value.get(id) })))
 const rows = useListPage(() => reviewRows.value.filter(({ id, label, outcome }) =>
   matchesKeyword(keyword.value, id, label, outcome && statusLabels[outcome.status], outcome?.error, outcome?.detail)),
@@ -85,8 +85,8 @@ async function submit() {
 
   if (missing.value) {
     message.info(props.batch
-      ? `已删除 ${deleted.value} 个客户端，${missing.value} 个已不在项目中`
-      : '当前项目中已找不到此客户端')
+      ? `已删除 ${deleted.value} 个客户端，${missing.value} 个已找不到`
+      : '已找不到此客户端')
   } else {
     message.success(props.batch ? `已删除 ${deleted.value} 个客户端` : '客户端已删除')
   }
@@ -101,7 +101,7 @@ async function submit() {
     <div class="delete-dialog-content">
       <p v-if="batch" role="status">
         {{ attempted
-          ? `已删除 ${deleted} 个，${missing ? `${missing} 个已不在项目中，` : ''}${pending.length} 个待完成`
+          ? `已删除 ${deleted} 个，${missing ? `${missing} 个已找不到，` : ''}${pending.length} 个待完成`
           : `已选 ${clients.length} 个客户端` }}
       </p>
       <p v-else><strong>{{ client.label }}</strong><br />客户端 ID <code class="client-id">{{ client.id }}</code></p>
@@ -129,7 +129,7 @@ async function submit() {
                 <span v-if="row.outcome.detail">{{ row.outcome.detail }}</span>
               </div>
               <a-tag v-else-if="row.outcome?.status === 'deleted'" color="success">已删除</a-tag>
-              <a-tag v-else>{{ row.outcome?.status === 'missing' ? '已不在项目中' : '待处理' }}</a-tag>
+              <a-tag v-else>{{ row.outcome?.status === 'missing' ? '已找不到' : '待处理' }}</a-tag>
             </template>
           </vxe-column>
         </business-table>

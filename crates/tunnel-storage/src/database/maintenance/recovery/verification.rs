@@ -1,7 +1,7 @@
 //! 核对恢复点登记的托管安全材料，不推进恢复阶段。
 
 use super::active;
-use crate::{maintenance::Endpoint, managed_bootstrap::BootstrapBinding};
+use crate::{database::managed_bootstrap::BootstrapBinding, maintenance::Endpoint};
 use anyhow::{Context, Result, ensure};
 use std::future::Future;
 use uuid::Uuid;

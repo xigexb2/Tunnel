@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import { api, type Account } from '../api'
+import { formatCount, formatDuration } from '../display/quantities'
 import { getPorts, type PortEntry, type PortGroup, type PortGroupDraft, type PortResources } from './api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import PortGroupList from './PortGroupList.vue'
@@ -139,23 +140,25 @@ function openGroup(row?: PortGroup) {
     name: row?.name ?? '', enabled: row?.enabled ?? true,
     scope: row?.scope ?? 'global', assignee: row?.assignee ?? '',
   })
-  initialGroup.value = JSON.stringify(draft)
+  initialGroup.value = JSON.stringify(groupInput())
   formError.value = ''
   groupDialog.value = true
+}
+
+function groupInput() {
+  return { ...draft, name: draft.name.trim(), assignee: draft.scope === 'global' ? '' : draft.assignee }
 }
 
 function saveGroup() {
   if (!canManage.value) return
   return run(async () => {
-    const name = draft.name.trim()
-    const assignee = draft.scope === 'global' ? '' : draft.assignee
+    const input = groupInput()
+    const { name, assignee } = input
     if (!name) throw new Error('请输入端口组名称')
     if (draft.scope !== 'global' && !assignee) {
       throw new Error(draft.scope === 'account' ? '请选择获得端口使用权限的账号' : '请选择获得端口使用权限的客户端')
     }
-    await api('/port-resources/groups' + (groupId.value ? '/' + groupId.value : ''), groupId.value ? 'PUT' : 'POST', {
-      ...draft, name, assignee,
-    })
+    await api('/port-resources/groups' + (groupId.value ? '/' + groupId.value : ''), groupId.value ? 'PUT' : 'POST', input)
     groupDialog.value = false
     await refresh()
     message.success('端口组已保存')
@@ -277,7 +280,7 @@ function scopeLabel(row: PortGroup) {
         <div>
           <h2>端口池</h2>
           <p v-if="resources?.probe_interval_seconds" class="port-probe-hint">
-            每 {{ resources.probe_interval_seconds }} 秒检测一次，也可以手动测试单个端口。
+            每{{ formatDuration(resources.probe_interval_seconds * 1000) }}检测一次，也可以手动测试单个端口。
           </p>
         </div>
         <a-space wrap>
@@ -300,7 +303,7 @@ function scopeLabel(row: PortGroup) {
             :disabled="busy" allow-clear @change="selectOccupation" />
         </div>
         <a-space v-if="canManage && selected.length" wrap>
-          <span>已选 {{ selected.length }} 个</span>
+          <span>已选 {{ formatCount(selected.length) }} 个</span>
           <a-button size="small" :disabled="busy" @click="openBatch('move')">移动到组</a-button>
           <a-button size="small" :disabled="busy" @click="updateSelected(true)">启用</a-button>
           <a-button size="small" :disabled="busy" @click="updateSelected(false)">停用</a-button>
@@ -316,7 +319,7 @@ function scopeLabel(row: PortGroup) {
     <PortGroupList :rows="resources?.groups ?? []" :busy="busy" :ready="!!resources" :can-manage="canManage"
       :scope-label="scopeLabel" @edit="openGroup" @remove="removeGroup" @refresh="run(() => refresh())" />
     <BusinessDrawer :open="canManage && groupDialog" :title="groupId ? '编辑端口组' : '新建端口组'"
-      :busy="busy" :dirty="JSON.stringify(draft) !== initialGroup" @close="groupDialog = false">
+      :busy="busy" :dirty="JSON.stringify(groupInput()) !== initialGroup" @close="groupDialog = false">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" :model="draft" :disabled="busy" @finish="saveGroup">
         <a-form-item label="组名" name="name" required><a-input v-model:value="draft.name" maxlength="40" /></a-form-item>
@@ -337,7 +340,7 @@ function scopeLabel(row: PortGroup) {
     </BusinessDrawer>
     <BusinessDrawer :open="canManage && entriesDialog !== null"
       :title="entriesDialog === 'add' ? '添加端口' : `移动 ${selected.length} 个端口`"
-      :busy="busy" :dirty="Boolean(batchText || batchGroup)" @close="entriesDialog = null">
+      :busy="busy" :dirty="Boolean(batchText.trim() || batchGroup)" @close="entriesDialog = null">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" :model="{ batchText, batchGroup }" :disabled="busy" @finish="saveBatch">
         <a-form-item v-if="entriesDialog === 'add'" label="端口或端口范围" name="batchText" required :extra="portHelp || undefined">

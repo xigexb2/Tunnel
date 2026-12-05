@@ -16,6 +16,7 @@ pub(crate) mod route_quota;
 pub(crate) mod target;
 
 impl Database {
+    /// 创建原生监听映射，在同一事务保存端口占用与配置版本
     pub async fn create_native_mapping(&self, owner: &str, row: &Mapping) -> Result<()> {
         validate_mapping(row)?;
         let mut tx = self.begin_native_write().await?;
@@ -73,6 +74,7 @@ impl Database {
         Ok(())
     }
 
+    /// 修改原生映射并在提交前同步其端口占用
     pub async fn update_native_mapping(
         &self,
         owner: &str,
@@ -125,7 +127,7 @@ impl Database {
                 .await?
                 .rows_affected()
         });
-        ensure!(result == 1, "映射已变化或提供端客户端不属于当前工作区");
+        ensure!(result == 1, "映射已变化或提供端客户端不属于当前账号");
         self.sync_native_port_claim(tx, owner, row).await?;
         native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
@@ -176,10 +178,12 @@ impl Database {
         Ok(())
     }
 
+    /// 删除账号范围内的原生映射并释放其持久端口占用
     pub async fn delete_native_mapping(&self, owner: &str, path: &str) -> Result<bool> {
         self.delete_mapping_in_store(owner, path, true).await
     }
 
+    /// 更新当前账号映射与目标配置，并持久化相应版本记录
     pub async fn update_mapping(
         &self,
         owner: &str,
@@ -230,12 +234,13 @@ impl Database {
             .await?
             .rows_affected()
         });
-        ensure!(result == 1, "映射已变化或提供端客户端不属于当前工作区");
+        ensure!(result == 1, "映射已变化或提供端客户端不属于当前账号");
         self.save_mapping_target(tx, owner, row).await?;
         self.store_relay_protocol(tx, owner, row).await?;
         Ok(())
     }
 
+    /// 按账号和路径删除映射及与其生命周期绑定的配置
     pub async fn delete_mapping(&self, owner: &str, path: &str) -> Result<bool> {
         self.delete_mapping_in_store(owner, path, false).await
     }

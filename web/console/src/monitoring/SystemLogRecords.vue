@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDuration } from '../display/quantities'
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane, message } from 'ant-design-vue'
 import { when } from '../notifications/api'
@@ -33,6 +34,7 @@ const busy = ref(false)
 const saving = ref(false)
 const clearing = ref(false)
 const runtimeSettings = ref<LogSettings>()
+const settingsDirty = ref(false)
 const active = ref<SystemLogFilter>({})
 const page = ref(1)
 const pageSize = ref(10)
@@ -167,6 +169,7 @@ async function save(settings: LogSettings) {
 
 function openSettings() {
   if (!result.value) return
+  settingsDirty.value = false
   settingsError.value = ''
   notice.value = ''
   runtimeSettings.value = result.value.settings
@@ -276,18 +279,19 @@ onUnmounted(() => {
         <a-button type="primary" @click="details = undefined">关闭</a-button>
       </template>
     </BusinessDrawer>
-    <BusinessDrawer v-if="canManage && runtimeSettings" title="运行时日志配置" :width="620" :busy="saving" @close="runtimeSettings = undefined">
+    <BusinessDrawer v-if="canManage && runtimeSettings" title="运行时日志配置" :width="620" :busy="saving"
+      :dirty="settingsDirty" @close="runtimeSettings = undefined">
       <template #summary>
         <div class="log-stats">
           <span v-if="result">已保留 {{ result.stats.stored }} / {{ result.stats.capacity }}</span>
-          <span>当前保留 {{ runtimeSettings.retention_hours }} 小时</span>
+          <span>当前保留 {{ formatDuration(runtimeSettings.retention_hours * 3_600_000) }}</span>
         </div>
       </template>
       <a-alert v-if="settingsError" class="monitor-records__notice" :message="settingsError" type="error" show-icon />
       <a-alert v-if="notice" class="monitor-records__notice" :message="notice" type="success" show-icon />
       <a-tabs>
         <a-tab-pane key="settings" tab="采样与保留">
-          <LogSettingsForm :settings="runtimeSettings" :busy="saving" @apply="save" />
+          <LogSettingsForm v-model:dirty="settingsDirty" :settings="runtimeSettings" :busy="saving" @apply="save" />
         </a-tab-pane>
       </a-tabs>
     </BusinessDrawer>

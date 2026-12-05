@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
-import { accountApi, ApiError } from '../api'
+import { api, ApiError } from '../api'
 import markLight from '../brand/logo-mark.svg?no-inline'
 import markDark from '../brand/logo-mark-dark.svg?no-inline'
 import { useConsoleAppearance } from '../brand/useConsoleAppearance'
@@ -98,7 +98,7 @@ async function save() {
   busy.value = 'save'
   const { signal } = lifetime
   try {
-    const value = await accountApi<ConsoleAppearance>(appearancePath, 'PUT', {
+    const value = await api<ConsoleAppearance>(appearancePath, 'PUT', {
       revision: baseline.value.revision,
       site_name: trimmedName.value,
       ...changes.value,
@@ -124,7 +124,7 @@ async function reloadLatest() {
   busy.value = 'reload'
   const { signal } = lifetime
   try {
-    const value = await accountApi<ConsoleAppearance>(appearancePath, 'GET', undefined, signal)
+    const value = await api<ConsoleAppearance>(appearancePath, 'GET', undefined, signal)
     signal.throwIfAborted()
     if (!nameEdited.value) siteName.value = value.site_name
     baseline.value = value

@@ -65,7 +65,7 @@ New installations start with an empty port pool and no port groups. Under **Reso
 
 The server probes port binding in the pool every 45 seconds. Select **Test** on a row in **Port Resources** to check that port immediately.
 
-On a new installation, **Resources → Common Targets → Service Ports** starts with presets for common open-source services in the administrator's personal workspace, such as PostgreSQL `5432`, Redis / Valkey `6379`, and MQTT `1883`. New accounts also receive presets in their personal workspaces.
+On a new installation, **Resources → Common Targets → Service Ports** starts with presets for common open-source services for the administrator account, such as PostgreSQL `5432`, Redis / Valkey `6379`, and MQTT `1883`. New accounts also receive these presets.
 
 Source address forwarding defaults to off for new native mappings and business routes. When enabled, Tunnel uses the HAProxy PROXY protocol v2 to send the original source IP address and port. Enable it only if the target service can parse the binary header.
 
@@ -184,7 +184,7 @@ The program creates missing directories on startup. With only `data_path` set to
 
 ## Backup and restore
 
-A system administrator can open **System → System Settings → Backup** in the personal workspace. Full backup and restore require a single gateway with exclusive use of its database and separate data and log directories. The gateway temporarily closes its listeners during either operation, interrupting console and client connections.
+A system administrator can open **System → System Settings → Backup**. Full backup and restore require a single gateway with exclusive use of its database and separate data and log directories. The gateway temporarily closes its listeners during either operation, interrupting console and client connections.
 
 - **Storage and schedule.** Choose local or S3-compatible storage. Local archives are stored in `.tunnel-backups/` under the data directory. S3 requires an endpoint, region, bucket, and access credentials, with optional prefix and path-style addressing. Use an HTTPS endpoint. A loopback IP can use HTTP with path-style addressing. Test upload, read, and cleanup access before saving. Changing the destination applies to new archives. Existing S3 records keep the bucket, prefix, and credentials used when they were created. Scheduled backups are enabled by default and run daily at midnight in `Asia/Shanghai`. Expiration is checked after each successful backup, with a default retention period of seven days.
 - **Scheduled delays.** If a backup or restore is active at the scheduled time, the backup runs when the gateway becomes idle that same day. A service start or schedule change applies from the next scheduled time. If daylight saving time skips the scheduled time, the backup is due at the first valid time that day. When clocks turn back, the first occurrence of the scheduled time applies.
@@ -224,7 +224,7 @@ All three endpoints support GET and HEAD. Health and readiness queries are avail
 | `server init-pki-root --output DIR` | Generate the ML-DSA-65 root certificate and private key in the offline directory. |
 | `server init-pki --pki DIR --offline-root OFFLINE_DIR` | Sign the initial online Tunnel CA from an offline root. |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | Issue a successor CA offline and prepare staged root rotation material. |
-| `server init-admin` / `server export-openapi` / `server admin --help` | Initialize the local administrator, export the API schema, or inspect supported management commands. |
+| `server init-admin` / `server export-openapi` | Initialize the local administrator or export the API schema. |
 | `server inspect-database` / `server backup-sqlite` | Inspect the database format and schema or create a SQLite snapshot during downtime. In the inspection output, `schema_ready` is `null` for an empty database, `false` during initialization, and `true` when the current schema is ready. |
 | `server secure-recovery --help` / `server rewrap-notification-keys --help` | See the commands for controlled recovery and re-encrypting notification channel credentials. |
 | `client --config client.yml verify` | Check the client key, relay configuration, and certificate offline. If the client already has a local certificate, verify it and report its expiry time. |
@@ -258,14 +258,12 @@ Supply a dedicated ML-DSA-65 CA for the broker. The broker must support TLS 1.3 
 
 ## Management API
 
-See the [management API guide](management-api.md) for exporting the contract, authenticating requests, and working with project scope.
+See the [management API guide](management-api.md) for exporting the contract, using login sessions, and checking endpoint permissions.
 
-Management endpoints use the `/api/v1` prefix. `GET /api/v1/openapi.json` serves the OpenAPI definition. `server export-openapi` exports the same contract offline. Browser session cookies expire after 24 hours by default. Automation can use a project service account with `Authorization: Bearer <token>`. Browser write requests require `X-Xigexb-Request: 1`. Use `X-Xigexb-Project` to choose a project in the browser.
+Management endpoints use the `/api/v1` prefix. `GET /api/v1/openapi.json` serves the OpenAPI definition. `server export-openapi` exports the same contract offline. Session cookies expire after 24 hours by default. Write requests with a request guard require `X-Xigexb-Request: 1`.
 
 The browser uses a single-use encryption challenge to encrypt console account passwords before submission. Use HTTPS to access the console over the network. On the server itself, you can use a loopback address. The server stores password hashes using Argon2id with independently generated random salts. By default, sign-in requires a CAPTCHA after five consecutive password verification failures.
 
 Administrators can use Security → Security Management to set password rules, failure and CAPTCHA thresholds, and ban duration and capacity. They can review or clear login failures and add, edit, or remove IP bans. Password rules apply when a new password is set.
 
-Administrators can use System → Accounts and Permissions to assign page and action permissions to platform roles. The console uses the effective grants to display menus and controls, and the management API checks authorization on each operation. In a project, the project role and resource ownership also apply.
-
-Run `server admin --token-file project.token status` locally to query project status. Use `clients` and `mappings` to list those resources. The management CLI connects over loopback. Specify a nondefault local management port with `--address`.
+Administrators can use System → Accounts and Permissions to assign page and action permissions to platform roles. The console uses the effective grants to display menus and controls, and the management API checks authorization on each operation. Access to devices, mappings, and other account resources also follows resource ownership.

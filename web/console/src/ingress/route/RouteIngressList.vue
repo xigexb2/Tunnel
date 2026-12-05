@@ -11,7 +11,7 @@ import RoutePathList from './RoutePathList.vue'
 import { removeRouteIngress, routeEndpoint, routeIngresses, routePaths, type RouteIngress, type RouteKind } from './route-ingress-api'
 
 const props = defineProps<{ owner: string; clients: Client[]; createRevision: number }>()
-const workspace = useConsole()
+const consoleState = useConsole()
 const compact = useCompactContent()
 const keyword = ref('')
 const kind = ref<RouteKind>()
@@ -45,13 +45,13 @@ watch([() => props.owner, reload], async ([owner], _, cleanup) => {
 }, { immediate: true })
 
 function create() {
-  if (!workspace.can('mappings.create')) return
+  if (!consoleState.can('mappings.create')) return
   editor.value = { hasPaths: false }
 }
 watch(() => props.createRevision, create, { immediate: props.createRevision > 0 })
 
 async function edit(row: RouteIngress) {
-  if (opening.value || !workspace.can('mappings.edit')) return
+  if (opening.value || !consoleState.can('mappings.edit')) return
   opening.value = true
   error.value = ''
   try {
@@ -65,7 +65,7 @@ async function edit(row: RouteIngress) {
 }
 
 function remove(row: RouteIngress) {
-  if (!workspace.can('mappings.delete')) return
+  if (!consoleState.can('mappings.delete')) return
   Modal.confirm({
     centered: true, autoFocusButton: 'cancel', maskClosable: false,
     title: '删除入口 ' + row.label,
@@ -115,14 +115,14 @@ function saved(row: RouteIngress) {
       <vxe-column title="操作" :width="compact ? 78 : 190" fixed="right"><template #default="{ row }">
         <div class="route-actions">
           <a-button type="link" size="small" @click="detail = row">详情</a-button>
-          <a-button v-if="workspace.can('mappings.edit')" type="link" size="small" :disabled="opening" @click="edit(row)">编辑入口</a-button>
-          <a-button v-if="workspace.can('mappings.delete')" type="link" size="small" danger @click="remove(row)">删除</a-button>
+          <a-button v-if="consoleState.can('mappings.edit')" type="link" size="small" :disabled="opening" @click="edit(row)">编辑入口</a-button>
+          <a-button v-if="consoleState.can('mappings.delete')" type="link" size="small" danger @click="remove(row)">删除</a-button>
         </div>
       </template></vxe-column>
     </business-table>
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <RoutePathList v-if="detail" :key="detail.id" :route="detail" :clients="clients" @close="detail = undefined" />
-    <RouteIngressEditor v-if="editor && workspace.can(editor.row ? 'mappings.edit' : 'mappings.create')" :key="editor.row?.id ?? 'new'"
+    <RouteIngressEditor v-if="editor && consoleState.can(editor.row ? 'mappings.edit' : 'mappings.create')" :key="editor.row?.id ?? 'new'"
       :current="editor.row" :owner="owner" :has-paths="editor.hasPaths" @saved="saved" @close="editor = undefined" />
   </section>
 </template>

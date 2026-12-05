@@ -12,12 +12,14 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ close: []; save: [config: ProxyInput]; import: [payload: ProxyImport] }>()
 const mode = ref<'standard' | 'quick'>('standard')
-const expiresInput = ref('')
+const existing = props.row
+const initialExpiry = existing?.expires_at ?? null
+const initialDate = asDateText(initialExpiry)
+const expiresInput = ref(initialDate)
 const expiryDays = ref<number>()
-const expiryChanged = ref(false)
+const dayExpiry = ref<number>()
 const importText = ref('')
 const feedback = ref('')
-const existing = props.row
 const draft = reactive({
   name: existing?.name ?? '',
   protocol: existing?.protocol ?? 'http' as ProxyProtocol,
@@ -29,8 +31,25 @@ const draft = reactive({
   enabled: existing?.enabled ?? true,
   fallback: existing?.fallback_id ?? undefined,
 })
-const initial = JSON.stringify(draft)
-const dirty = computed(() => JSON.stringify(draft) !== initial || expiryChanged.value || Boolean(importText.value.trim()))
+const expiresAt = computed(() => {
+  if (dayExpiry.value !== undefined) return dayExpiry.value
+  if (expiresInput.value === initialDate) return initialExpiry
+  return expiresInput.value ? new Date(expiresInput.value + 'T23:59:59').getTime() / 1000 : null
+})
+const values = computed(() => ({
+  name: draft.name.trim(), protocol: draft.protocol, host: draft.host.trim(), port: draft.port ?? undefined,
+  username: draft.username.trim() || null, enabled: draft.enabled, fallback_id: draft.fallback ?? null,
+  expires_at: expiresAt.value,
+}))
+const initial = { ...values.value }
+const passwordChange = computed(() => draft.clearPassword ? null : draft.password || undefined)
+const formDirty = computed(() => {
+  const value = values.value
+  return value.name !== initial.name || value.protocol !== initial.protocol || hostKey(value.host) !== hostKey(initial.host)
+    || value.port !== initial.port || value.username !== initial.username || value.enabled !== initial.enabled
+    || value.fallback_id !== initial.fallback_id || value.expires_at !== initial.expires_at || passwordChange.value !== undefined
+})
+const dirty = computed(() => formDirty.value || importLines.value.length > 0)
 
 function asDateText(unix?: number | null) {
   if (!unix) return ''
@@ -39,22 +58,31 @@ function asDateText(unix?: number | null) {
   return [date.getFullYear(), format(date.getMonth() + 1), format(date.getDate())].join('-')
 }
 
-expiresInput.value = asDateText(existing?.expires_at)
 const backupItems = computed(() => props.choices.filter(item => item.id !== existing?.id).map(item => ({
   value: item.id, label: item.name,
 })))
 const importLines = computed(() => importText.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))
 
+function hostKey(host: string) {
+  if (!host.includes(':')) return host.toLowerCase()
+  const address = host.replace(/^\[(.+)\]$/, '$1')
+  try {
+    return new URL('http://[' + address + ']').hostname
+  } catch {
+    return host
+  }
+}
+
 function dateChanged(value: string) {
   expiresInput.value = value
-  expiryChanged.value = true
   expiryDays.value = undefined
+  dayExpiry.value = undefined
 }
 
 function setDays(value?: number) {
-  expiryChanged.value = true
   expiryDays.value = typeof value === 'number' ? value : undefined
-  expiresInput.value = expiryDays.value ? asDateText(Date.now() / 1000 + expiryDays.value * 86400) : ''
+  dayExpiry.value = expiryDays.value ? Math.floor(Date.now() / 1000) + expiryDays.value * 86400 : undefined
+  expiresInput.value = asDateText(dayExpiry.value)
 }
 
 function clearExpiry() {
@@ -78,30 +106,25 @@ function save() {
     emit('import', { urls: importLines.value })
     return
   }
-  if (!draft.name.trim()) feedback.value = '请输入代理名称。'
-  else if (!draft.host.trim()) feedback.value = '请输入代理主机地址。'
-  else if (!draft.port || !Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65535) {
+  if (!formDirty.value) return
+  const value = values.value
+  if (!value.name) feedback.value = '请输入代理名称。'
+  else if (!value.host) feedback.value = '请输入代理主机地址。'
+  else if (!value.port || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535) {
     feedback.value = '请输入 1 至 65535 的整数端口。'
-  } else if ((draft.password || existing?.has_password) && !draft.clearPassword && !draft.username.trim()) {
+  } else if ((draft.password || existing?.has_password) && !draft.clearPassword && !value.username) {
     feedback.value = '请填写代理认证用户名。'
   }
-  if (feedback.value || !draft.port) return
-  let expiresAt = existing?.expires_at ?? null
-  if (expiryChanged.value) {
-    if (expiryDays.value) expiresAt = Math.floor(Date.now() / 1000) + expiryDays.value * 86400
-    else expiresAt = expiresInput.value ? Math.floor(new Date(expiresInput.value + 'T23:59:59').getTime() / 1000) : null
-  }
-  if (expiresAt !== null && expiryChanged.value && (!Number.isFinite(expiresAt) || expiresAt <= Date.now() / 1000)) {
+  if (feedback.value || !value.port) return
+  if (value.expires_at !== null && value.expires_at !== initialExpiry
+    && (!Number.isFinite(value.expires_at) || value.expires_at <= Date.now() / 1000)) {
     feedback.value = '请选择将来的到期日期。'
     return
   }
   const config: ProxyInput = {
-    name: draft.name.trim(), protocol: draft.protocol, host: draft.host.trim(), port: draft.port,
-    username: draft.username.trim() || null, enabled: draft.enabled, fallback_id: draft.fallback ?? null,
-    expires_at: expiresAt,
+    ...value, port: value.port,
   }
-  if (draft.clearPassword) config.password = null
-  else if (draft.password) config.password = draft.password
+  if (passwordChange.value !== undefined) config.password = passwordChange.value
   emit('save', config)
 }
 
@@ -183,7 +206,7 @@ function validProxyUrl(value: string) {
     </a-form>
     <template #footer="{ requestClose }">
       <a-button :disabled="busy" @click="requestClose">取消</a-button>
-      <a-button type="primary" :loading="busy" :disabled="mode === 'quick' && !importLines.length" @click="save">
+      <a-button type="primary" :loading="busy" :disabled="busy || (mode === 'quick' ? !importLines.length : !formDirty)" @click="save">
         {{ mode === 'quick' ? '导入 ' + importLines.length + ' 个代理' : (row ? '保存' : '创建') }}
       </a-button>
     </template>

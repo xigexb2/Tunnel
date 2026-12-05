@@ -1,4 +1,4 @@
-//! 新建个人空间时保存的目标端口目录，同号服务共用一条可搜索的预设。
+//! 新建账号时保存的目标端口目录，同号服务共用一条可搜索的预设。
 
 use super::{MAX_PRESET_ENTRIES, TargetPortPreset};
 
@@ -91,7 +91,7 @@ const PORTS: &[(&str, u16)] = &[
 
 const _: () = assert!(PORTS.len() <= MAX_PRESET_ENTRIES);
 
-pub(super) fn new_workspace_ports() -> Vec<TargetPortPreset> {
+pub(super) fn default_ports() -> Vec<TargetPortPreset> {
     PORTS
         .iter()
         .map(|&(label, port)| TargetPortPreset {

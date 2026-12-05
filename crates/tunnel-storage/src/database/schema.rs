@@ -1,4 +1,4 @@
-//! 建表 SQL 使用三个数据库共有的类型和约束。
+//! 定义账号、客户端身份与映射的基础表，使用三个数据库共有的类型和约束
 
 pub(super) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS accounts (username VARCHAR(40) PRIMARY KEY, role VARCHAR(16) NOT NULL, password TEXT NOT NULL, must_change BIGINT NOT NULL);

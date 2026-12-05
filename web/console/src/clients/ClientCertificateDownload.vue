@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onUnmounted, ref } from 'vue'
-import { ApiError, apiAttachment, projectRequest, type Client } from '../api'
+import { ApiError, apiAttachment, consoleSessionSignal, type Client } from '../api'
 import { credentialAttachment } from '../accounts/credential-api'
 import PasswordConfirmationDialog from '../accounts/PasswordConfirmationDialog.vue'
 
@@ -14,7 +14,7 @@ const confirmError = ref('')
 async function download(password?: string) {
   if (busy.value) return
   const path = '/clients/' + encodeURIComponent(props.client.id) + '/certificate'
-  const signal = AbortSignal.any([lifetime.signal, projectRequest().signal])
+  const signal = AbortSignal.any([lifetime.signal, consoleSessionSignal()])
   busy.value = true
   error.value = ''
   confirmError.value = ''

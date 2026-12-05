@@ -3,7 +3,7 @@ import { ref, watch } from 'vue'
 import { removeDomainCertificate, saveDomainCertificate, type PublicDomain } from '../public-api'
 
 const props = defineProps<{ domain: PublicDomain }>()
-const emit = defineEmits<{ busy: [busy: boolean]; changed: [] }>()
+const emit = defineEmits<{ busy: [busy: boolean]; dirty: [value: boolean]; changed: [] }>()
 const certificate = ref('')
 const privateKey = ref('')
 const certificateFile = ref('')
@@ -14,7 +14,8 @@ const confirmingRemoval = ref(false)
 const error = ref('')
 const maxBytes = 65536
 
-watch(busy, value => emit('busy', value), { flush: 'sync' })
+watch(() => busy.value || reading.value, value => emit('busy', value), { flush: 'sync' })
+watch(() => Boolean(certificate.value || privateKey.value), value => emit('dirty', value), { immediate: true })
 
 async function loadFile(event: Event, kind: 'certificate' | 'privateKey') {
   const input = event.currentTarget as HTMLInputElement

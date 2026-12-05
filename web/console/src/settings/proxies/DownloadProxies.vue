@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatLatency } from '../../display/quantities'
 import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { ApiError } from '../../api'
@@ -300,7 +301,7 @@ onScopeDispose(() => {
         <div v-if="row.country_code && row.exit_ip" class="note">{{ row.exit_ip }}</div>
       </template></vxe-column>
       <vxe-column field="latency_ms" title="延迟" width="105" sortable><template #default="{ row }">
-        <span>{{ row.latency_ms == null ? '—' : row.latency_ms + ' ms' }}</span>
+        <span>{{ formatLatency(row.latency_ms) }}</span>
         <div v-if="row.quality" class="note">质量 {{ proxyQuality(row.quality) }}</div>
       </template></vxe-column>
       <vxe-column field="expires_at" title="有效期" min-width="115" sortable><template #default="{ row }">

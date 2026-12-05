@@ -4,7 +4,7 @@ import { Tabs as ATabs, TabPane as ATabPane, Modal } from 'ant-design-vue'
 import BusinessDrawer from './layout/BusinessDrawer.vue'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import { delegatedRoleOptions } from './accounts/platform-roles'
-import { useConsoleWorkspace } from './useConsoleWorkspace'
+import { useConsoleState } from './useConsoleState'
 import BrandLogo from './brand/BrandLogo.vue'
 import { useConsoleAppearance } from './brand/useConsoleAppearance'
 import { useConsoleBrand } from './brand/useConsoleBrand'
@@ -44,7 +44,6 @@ const RotationCenter = defineAsyncComponent(() => import('./rotation/RotationCen
 const NotificationCenter = defineAsyncComponent(() => import('./notifications/NotificationCenter.vue'))
 const NotificationTemplates = defineAsyncComponent(() => import('./notifications/NotificationTemplates.vue'))
 const MappingPlan = defineAsyncComponent(() => import('./operations/MappingPlan.vue'))
-const ProjectWorkspace = defineAsyncComponent(() => import('./projects/ProjectWorkspace.vue'))
 const SshGatewayAccess = defineAsyncComponent(() => import('./operations/SshGatewayAccess.vue'))
 const AccountAdministration = defineAsyncComponent(() => import('./accounts/AccountAdministration.vue'))
 const RolePermissions = defineAsyncComponent(() => import('./accounts/RolePermissions.vue'))
@@ -70,10 +69,10 @@ const {
   ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
   portHint, publicPort, editingMapping, originalNativeMapping,
   currentNativePort,
-  clientOptions, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
+  clientOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
   openDevice, openMapping, retryMapping, toggle,
   mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
-} = useConsoleWorkspace()
+} = useConsoleState()
 const mappingTab = ref<MappingType>('native')
 const routeTab = ref('http')
 const chooseMappingType = ref(false)
@@ -81,7 +80,7 @@ const routeCreateRevision = ref(0)
 const webRouteCreateRevision = ref(0)
 const nativeMappings = computed(() => state.mappings.filter(row => row.port != null))
 const visitorMappings = computed(() => state.mappings.filter(row => row.port == null))
-const currentOwner = computed(() => state.projects.find(project => project.id === state.project)?.owner ?? state.account?.username ?? '')
+const currentOwner = computed(() => state.account?.username ?? '')
 function startMapping(type: MappingType) {
   if (!state.can('mappings.create') || (type === 'native' && !native.value)) return
   if (type === 'visitor' && !state.can('mappings.configureVisitors')) return
@@ -103,7 +102,7 @@ function startMapping(type: MappingType) {
     openMapping(undefined, 'visitor')
   }
 }
-watch([panel, () => state.project, () => state.account?.username], () => {
+watch([panel, () => state.account?.username], () => {
   Modal.destroyAll()
   rulesOpen.value = false
   mappingTab.value = 'native'
@@ -163,11 +162,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
     </main>
     <ConsoleShell v-else :panel="panel" :title="panel ? titles[panel] : undefined" :username="state.account?.username" :visible-panels="visiblePanels" :appearance="appearance"
       @select="key => selectPanel({ key })" @password="dialog = 'password'" @logout="logout">
-      <template #project>
-        <ProjectWorkspace :current="state.project" :projects="state.projects"
-          @select="selectProject" @changed="perform(() => refresh(true))" />
-      </template>
-        <div :key="state.project ?? 'personal'" class="content">
+        <div :key="state.account?.username" class="content">
           <div v-if="panel === 'mappings' && state.can('mappings.create')
               || panel === 'accounts' && state.can('accounts.manage')" class="page-title console-page-actions">
             <a-button type="primary" @click="panel === 'mappings' ? (chooseMappingType = true) : (dialog = 'account')">
@@ -177,7 +172,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           </div>
           <a-alert v-if="error" :message="error" type="error" show-icon closable @close="error = ''" />
           <a-spin v-if="!state.permissionsReady" />
-          <a-alert v-else-if="!panel" type="info" show-icon message="当前空间暂无可访问的功能" />
+          <a-alert v-else-if="!panel" type="info" show-icon message="当前账号暂无可访问的功能" />
           <TunnelMetrics v-if="panel === 'mappings' || panel === 'diagnostics'" :status="state.status" />
           <ActivityOverview v-if="panel === 'overview'" :status="state.status" :mappings="state.mappings" :devices="state.devices"
             :observed-at="state.statusObservedAt" :request-ms="state.statusRequestMs" :refreshing="busy"
@@ -236,7 +231,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           </ClientList>
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" :can-configure="state.can('diagnostics.run')" />
           <PortResources v-else-if="panel === 'ports'" :accounts="state.accounts" :native-enabled="Boolean(native)" />
-          <TargetPresets v-else-if="panel === 'targetPresets'" :key="state.project ?? state.account?.username"
+          <TargetPresets v-else-if="panel === 'targetPresets'"
             :can-manage="state.can('targetPresets.manage')" />
           <SecurityGroups v-else-if="panel === 'security'" :can-configure="state.can('security.manage')" :mappings="state.mappings" />
           <ProtocolCatalog v-else-if="panel === 'protocols'" :can-maintain="state.can('protocols.manage')" />
@@ -358,7 +353,8 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       </a-form>
       <template #footer="{ requestClose }">
         <a-button :disabled="busy" @click="requestClose">取消</a-button>
-        <a-button type="primary" :loading="busy" @click="submit">{{ dialog === 'device' ? '添加' : '保存' }}</a-button>
+        <a-button type="primary" :loading="busy" :disabled="dialog === 'mapping' && editingMapping && !dialogDirty"
+          @click="submit">{{ dialog === 'device' ? '添加' : '保存' }}</a-button>
       </template>
     </BusinessDrawer>
   </a-config-provider>

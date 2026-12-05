@@ -46,7 +46,7 @@ const matching = computed(() => props.mappings.filter(row =>
     mappingStatuses[mappingStatus(row, props.observedAt)].label,
     props.deviceLabel(row.provider), mappingRelayText(row))))
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => matching.value,
-  () => [keyword.value, kind.value, status.value, consoleState.project])
+  () => [keyword.value, kind.value, status.value, consoleState.account?.username])
 const selected = ref(new Set<string>())
 const batch = ref<{ rows: Mapping[]; enabled: boolean }>()
 const deletingPath = ref<string>()
@@ -56,7 +56,7 @@ const allSelected = computed(() => visibleRows.value.length > 0 && pageSelection
 const canSelectAll = computed(() => visibleRows.value.length > 0
   && selected.value.size + visibleRows.value.length - pageSelection.value <= mappingBatchLimit)
 
-watch([keyword, kind, status, () => consoleState.project], () => selected.value.clear())
+watch([keyword, kind, status, () => consoleState.account?.username], () => selected.value.clear())
 
 watch(() => props.mappings, rows => {
   const visible = new Set(rows.map(row => row.path))

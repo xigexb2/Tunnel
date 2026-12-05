@@ -1,4 +1,4 @@
-import { api, projectRequest, readApiError } from '../../api'
+import { api, consoleSessionSignal, readApiError } from '../../api'
 
 export type LogCursor = string | number
 export type DeviceLog = {
@@ -43,11 +43,9 @@ export function deviceLiveLogs(device: string, after: LogCursor | undefined, sig
 }
 
 export async function downloadDeviceLogs(device: string, signal: AbortSignal) {
-  const project = projectRequest()
-  const request = AbortSignal.any([signal, project.signal, AbortSignal.timeout(30_000)])
+  const request = AbortSignal.any([signal, consoleSessionSignal(), AbortSignal.timeout(30_000)])
   const response = await fetch('/api/v1/clients/' + encodeURIComponent(device) + '/logs.jsonl', {
     mode: 'same-origin',
-    headers: project.headers,
     signal: request,
   })
   if (!response.ok) throw await readApiError(response, '客户端日志下载失败')

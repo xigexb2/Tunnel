@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, ref } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import type { Client, Mapping, RouteMetrics } from '../../api'
+import { byteDisplayUnit, byteParts, formatCount, formatDuration } from '../../display/quantities'
 import type { ConfigurationFilters } from '../../history/configuration/api'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import { useConsole } from '../../store'
@@ -35,6 +36,18 @@ const emit = defineEmits<{
 const state = useConsole()
 const tab = ref(props.detailsTab)
 const providerLabel = computed(() => props.devices.find(device => device.id === props.mapping.provider)?.label ?? props.mapping.provider)
+const traffic = computed(() => {
+  const { upload, download } = props.detailMetrics ?? {}
+  const unit = byteDisplayUnit((Number(upload) || 0) >= (Number(download) || 0) ? upload : download)
+  const readings = [upload, download].map(value => {
+    const parts = byteParts(value, unit)
+    return parts.unit ? `${parts.value} ${parts.unit}` : parts.value
+  })
+  return {
+    text: readings.join(' / '),
+    title: props.detailMetrics ? `上行 ${formatCount(upload)} B / 下行 ${formatCount(download)} B` : undefined,
+  }
+})
 </script>
 
 <template>
@@ -66,16 +79,16 @@ const providerLabel = computed(() => props.devices.find(device => device.id === 
           </a-descriptions-item>
           <a-descriptions-item v-if="mapping.udp_policy" label="UDP 回包预算">
             <template v-if="!mapping.udp_policy.responses || !mapping.udp_policy.timeout_ms">只转发请求</template>
-            <template v-else>{{ mapping.udp_policy.responses }} 个响应 / {{ mapping.udp_policy.timeout_ms }} 毫秒</template>
+            <template v-else>{{ formatCount(mapping.udp_policy.responses) }} 个响应 / {{ formatDuration(mapping.udp_policy.timeout_ms) }}</template>
           </a-descriptions-item>
           <a-descriptions-item v-if="mapping.enabled && mapping.listening === false" label="状态">
             {{ native ? '端口尚未绑定' : '服务端未开启原生入口' }}
             <a-button v-if="native && state.can('mappings.edit')" type="link" :disabled="busy" @click="emit('retry')">重试监听</a-button>
           </a-descriptions-item>
-          <a-descriptions-item label="活跃会话">{{ detailMetrics?.active ?? 0 }}</a-descriptions-item>
-          <a-descriptions-item label="累计建连 / 失败">{{ detailMetrics?.established ?? '0' }} / {{ detailMetrics?.failed ?? '0' }}</a-descriptions-item>
-          <a-descriptions-item label="上行 / 下行字节">{{ detailMetrics?.upload ?? '0' }} / {{ detailMetrics?.download ?? '0' }}</a-descriptions-item>
-          <a-descriptions-item v-if="mapping.kind === 'udp' || mapping.kind === 'sudp'" label="上行 / 下行数据报">{{ detailMetrics?.datagrams_up ?? '0' }} / {{ detailMetrics?.datagrams_down ?? '0' }}</a-descriptions-item>
+          <a-descriptions-item label="活跃会话">{{ formatCount(detailMetrics?.active) }}</a-descriptions-item>
+          <a-descriptions-item label="累计建连 / 失败">{{ formatCount(detailMetrics?.established) }} / {{ formatCount(detailMetrics?.failed) }}</a-descriptions-item>
+          <a-descriptions-item label="上行 / 下行流量"><span :title="traffic.title">{{ traffic.text }}</span></a-descriptions-item>
+          <a-descriptions-item v-if="mapping.kind === 'udp' || mapping.kind === 'sudp'" label="上行 / 下行数据报">{{ formatCount(detailMetrics?.datagrams_up) }} / {{ formatCount(detailMetrics?.datagrams_down) }}</a-descriptions-item>
         </a-descriptions>
       </a-tab-pane>
       <a-tab-pane v-if="mapping.port == null && state.can('page.mappings')" key="access" tab="访问授权">

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onUnmounted, reactive, ref, useId, watch } from 'vue'
 import { Switch as ASwitch, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import { api, ApiError, type Client, type Mapping } from '../api'
@@ -36,23 +36,30 @@ const previewBusy = ref(false)
 const previewError = ref('')
 let previewRequest: AbortController | undefined
 const initialEvent = current?.event_type ?? props.initialEvent ?? props.eventTypes?.[0] ?? 'device_offline'
+const resources = reactive<Partial<Record<EventKind, string>>>({ [initialEvent]: current?.resource ?? undefined })
 const draft = reactive({
   name: current?.name ?? '', event_type: initialEvent,
-  severity: current?.severity ?? 'warning', device: current?.resource ?? undefined, job: current?.resource ?? '',
-  mapping: current?.resource ?? undefined,
-  certificate: current?.resource ?? undefined,
+  severity: current?.severity ?? 'warning',
   channel_ids: [...(current?.channel_ids ?? [])], enabled: current?.enabled ?? true,
   fire_after_secs: current?.fire_after_secs ?? (props.eventTypes && initialEvent !== 'device_offline' ? 60 : 0), recover_after_secs: current?.recover_after_secs ?? 15,
   mute_minutes: current?.mute_until ? Math.max(0, Math.ceil((current.mute_until * 1000 - Date.now()) / 60_000)) : 0,
 })
 const initialMute = draft.mute_minutes
 const policy = ref(rulePolicy(draft.event_type, current?.policy))
-const initialDraft = JSON.stringify({ draft, policy: policy.value })
-const dirty = computed(() => JSON.stringify({ draft, policy: policy.value }) !== initialDraft)
+const initialGroup = policy.value.group_by
+const resourceFieldId = useId()
+const metricByEvent = new Map<EventKind, typeof policy.value.metric>()
+const eventResource = computed({
+  get: () => resources[draft.event_type],
+  set: value => { resources[draft.event_type] = value },
+})
+const jobResource = computed({
+  get: () => eventResource.value ?? '',
+  set: value => { eventResource.value = value },
+})
 watch(() => draft.event_type, (event, previous) => {
-  draft.mapping = undefined
-  draft.certificate = undefined
-  policy.value = rulePolicy(event, { ...policy.value, metric: null })
+  metricByEvent.set(previous, policy.value.metric)
+  policy.value = rulePolicy(event, { ...policy.value, metric: metricByEvent.get(event) ?? null })
   if (!current && draft.fire_after_secs === (previous === 'device_offline' ? 0 : 60)) {
     draft.fire_after_secs = event === 'device_offline' ? 0 : 60
   }
@@ -62,18 +69,18 @@ const permittedEvents = Object.entries(eventLabels)
     ['device_offline', 'certificate_expiry', 'mapping_apply_failed', 'p2p_fallback', 'route_quota_threshold', 'native_target_unhealthy', 'public_domain_certificate_expiry'].includes(value)))
   .filter(([value]) => !props.eventTypes || props.eventTypes.includes(value as EventKind))
   .map(([value, label]) => ({ value, label }))
-const workspace = useConsole()
+const consoleState = useConsole()
 const domainEvent = computed(() => draft.event_type === 'public_domain_certificate_expiry')
 const domainError = ref('')
 const domains = ref<PublicDomain[]>([])
 const domainOptions = computed(() => {
-  const owner = workspace.projects.find(project => project.id === workspace.project)?.owner ?? workspace.account?.username
+  const owner = consoleState.account?.username
   return domains.value.flatMap(row => row.owner === owner && row.certificate
     ? [{ value: row.certificate.resource_id, label: row.host }]
     : [])
 })
 watch(domainEvent, async (active, _, cleanup) => {
-  if (!active || !workspace.can('page.public') && !workspace.can('page.mappings')) return
+  if (!active || !consoleState.can('page.public') && !consoleState.can('page.mappings')) return
   const controller = new AbortController()
   cleanup(() => controller.abort())
   domainError.value = ''
@@ -87,7 +94,7 @@ watch(domainEvent, async (active, _, cleanup) => {
 const needsDevice = computed(() => ['device_offline', 'certificate_expiry'].includes(draft.event_type))
 const deviceOptions = computed(() => props.devices.map(device => ({ value: device.id, label: device.label })))
 const offlineConfirmation = computed(() => {
-  const interval = props.devices.find(device => device.id === draft.device)?.control_heartbeat_secs
+  const interval = props.devices.find(device => device.id === eventResource.value)?.control_heartbeat_secs
   const period = interval == null ? '默认心跳间隔下约 120 秒' : `当前设备约 ${interval * 12} 秒`
   return `连续 2 个周期（每周期 6 次）未收到心跳后确认离线（${period}），再开始计算额外等待。`
 })
@@ -125,11 +132,18 @@ const channelOptions = computed(() => props.channels.map(channel => ({
   value: channel.id, label: channel.enabled ? channel.name : channel.name + '（已停用）',
 })))
 const resource = computed(() => {
-  if (needsDevice.value) return draft.device || null
-  if (domainEvent.value) return draft.certificate || null
-  if (mappingScope.value) return draft.mapping || null
-  return draft.event_type === 'job_failed' ? draft.job.trim() || null : null
+  if (needsDevice.value || domainEvent.value || mappingScope.value) return eventResource.value || null
+  return draft.event_type === 'job_failed' ? jobResource.value.trim() || null : null
 })
+const submission = computed(() => ({
+  name: draft.name.trim(), event_type: draft.event_type, severity: draft.severity, resource: resource.value,
+  channel_ids: [...draft.channel_ids].sort(), enabled: draft.enabled, fire_after_secs: draft.fire_after_secs,
+  recover_after_secs: draft.recover_after_secs,
+  policy: { ...policy.value, group_by: policy.value.cooldown_secs > 0 ? policy.value.group_by : initialGroup },
+}))
+const draftSignature = () => JSON.stringify({ ...submission.value, mute_minutes: draft.mute_minutes })
+const initialDraft = draftSignature()
+const dirty = computed(() => draftSignature() !== initialDraft)
 const requiresChannel = computed(() => !metricSetting(draft.event_type))
 const validChannelSelection = computed(() =>
   draft.channel_ids.length <= 8 && (!requiresChannel.value || draft.channel_ids.length >= 1),
@@ -180,7 +194,7 @@ async function save() {
   }
   if (!permittedEvents.some(option => option.value === draft.event_type)) {
     tab.value = 'basic'
-    error.value = '请选择当前空间支持的告警事件'
+    error.value = '请选择可配置的告警事件'
     return
   }
   if (!validChannelSelection.value) {
@@ -201,16 +215,12 @@ async function save() {
     error.value = validation
     return
   }
-  const muteUntil = draft.mute_minutes === 0 ? 0
-    : current && draft.mute_minutes === initialMute ? current.mute_until
-    : Math.floor(Date.now() / 1000) + draft.mute_minutes * 60
+  const muteUntil = current && draft.mute_minutes === initialMute ? current.mute_until
+    : draft.mute_minutes === 0 ? 0 : Math.floor(Date.now() / 1000) + draft.mute_minutes * 60
   busy.value = true
   try {
     await api('/alert-rules' + (current ? '/' + encodeURIComponent(current.id) : ''), current ? 'PUT' : 'POST', {
-      name: draft.name.trim(), event_type: draft.event_type, severity: draft.severity, resource: resource.value,
-      channel_ids: draft.channel_ids, enabled: draft.enabled, fire_after_secs: draft.fire_after_secs,
-      recover_after_secs: draft.recover_after_secs, mute_until: muteUntil, revision: current?.revision,
-      policy: policy.value,
+      ...submission.value, mute_until: muteUntil, revision: current?.revision,
     })
     emit('saved')
   } catch (reason) {
@@ -232,20 +242,20 @@ async function save() {
           <a-form-item label="告警事件" name="event_type" required>
             <a-select v-model:value="draft.event_type" :options="permittedEvents" option-filter-prop="label" show-search />
           </a-form-item>
-          <a-form-item v-if="needsDevice" label="设备范围" name="device" extra="留空时适用于当前账号的所有设备。">
-            <a-select v-model:value="draft.device" :options="deviceOptions" placeholder="所有设备" allow-clear />
+          <a-form-item v-if="needsDevice" label="设备范围" :html-for="resourceFieldId" extra="留空时适用于当前账号的所有设备。">
+            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="deviceOptions" placeholder="所有设备" allow-clear />
           </a-form-item>
-          <a-form-item v-else-if="domainEvent" label="业务证书范围" :extra="domainError || '留空时监控当前空间的所有业务证书。'">
-            <a-select v-model:value="draft.certificate" :options="domainOptions" placeholder="所有业务证书"
+          <a-form-item v-else-if="domainEvent" label="业务证书范围" :html-for="resourceFieldId" :extra="domainError || '留空时监控当前账号下的所有业务证书。'">
+            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="domainOptions" placeholder="所有业务证书"
               show-search option-filter-prop="label" allow-clear />
           </a-form-item>
-          <a-form-item v-else-if="mappingScope" :label="mappingScope.name + '范围'" name="mapping"
-            :extra="`留空时覆盖当前空间的所有${mappingScope.name}。${mappingScope.hint}`">
-            <a-select v-model:value="draft.mapping" :options="mappingOptions" :placeholder="'所有' + mappingScope.name"
+          <a-form-item v-else-if="mappingScope" :label="mappingScope.name + '范围'" :html-for="resourceFieldId"
+            :extra="`留空时覆盖当前账号下的所有${mappingScope.name}。${mappingScope.hint}`">
+            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="mappingOptions" :placeholder="'所有' + mappingScope.name"
               option-filter-prop="label" show-search allow-clear />
           </a-form-item>
-          <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务 ID" name="job" extra="留空时适用于所有定时任务。">
-            <a-input v-model:value="draft.job" :maxlength="40" />
+          <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务 ID" :html-for="resourceFieldId" extra="留空时适用于所有定时任务。">
+            <a-input :id="resourceFieldId" v-model:value="jobResource" :maxlength="40" />
           </a-form-item>
           <div class="rule-fields">
             <a-form-item label="严重级别" name="severity" required><a-select v-model:value="draft.severity" :options="severityOptions" /></a-form-item>

@@ -3,7 +3,7 @@
 use super::{array, object, operation, parameter, reference};
 use serde_json::{Value, json};
 
-pub(super) fn register(document: &mut Value, write: &Value, project: &Value) {
+pub(super) fn register(document: &mut Value, write: &Value) {
     let role = parameter(
         "role",
         "path",
@@ -32,8 +32,8 @@ pub(super) fn register(document: &mut Value, write: &Value, project: &Value) {
     let paths = &mut document["paths"];
     paths["/permissions"]["get"] = operation(
         "consolePermissions",
-        "读取当前管理空间的生效权限",
-        &[project],
+        "读取当前账号的生效权限",
+        &[],
         None,
         reference("ConsolePermissions"),
     );

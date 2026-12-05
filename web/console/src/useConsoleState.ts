@@ -8,7 +8,7 @@ import { createClient, defaultAccess } from './clients/mqtt/access'
 import { followConsoleEvents } from './console-events'
 import type { ConfigurationFilters } from './history/configuration/api'
 import { defaultAdapter, splitTarget, type MappingDraftInput, type TargetAddress, type TargetProtocol } from './operations/mapping-editor/mapping-target'
-import { FormInputError, mappingSubmission } from './operations/mapping-editor/mapping-submission'
+import { FormInputError, mappingDraftValue, mappingSubmission } from './operations/mapping-editor/mapping-submission'
 import { mappingIngress, useVisitorMapping, visitorEntry } from './operations/mapping-editor/visitor-source'
 import { useConsole } from './store'
 import { useConsoleNavigation } from './useConsoleNavigation'
@@ -20,7 +20,7 @@ function preserveMappingDraft(reason: unknown): never {
   throw reason
 }
 
-export function useConsoleWorkspace() {
+export function useConsoleState() {
   const state = useConsole()
   const dialog = ref<'mapping' | 'device' | 'password' | 'account' | null>(null)
   const error = ref('')
@@ -33,15 +33,14 @@ export function useConsoleWorkspace() {
   const createdClient = ref<Pick<Client, 'id' | 'label'>>()
   const newDevice = reactive({ label: '', access: defaultAccess() })
   const change = reactive({ current: '', password: '' })
-  const isAdmin = computed(() => !state.project && state.account?.role === 'admin')
-  const canMaintain = computed(() => !state.project && canMaintainPlatform(state.account?.role))
+  const isAdmin = computed(() => state.account?.role === 'admin')
+  const canMaintain = computed(() => canMaintainPlatform(state.account?.role))
   const { panel, visiblePanels, configurationFilters, rotationDevice, selectPanel, navigate, resetLocation } = useConsoleNavigation({
     ready: () => state.phase === 'ready' && state.permissionsReady,
     canOpen: panel => {
       if (panel === 'systemSettings') return isAdmin.value
       if (panel === 'notificationTemplates') return state.can('page.notifications') && state.can('notifications.manage')
       return state.can('page.' + panel) && (panel !== 'securityManagement' || isAdmin.value)
-        && (panel !== 'monitoring' || !state.project)
     },
   })
   const titles = {
@@ -80,7 +79,7 @@ export function useConsoleWorkspace() {
       mappingDetailPath.value = row?.path
     },
   })
-  watch([panel, () => state.account?.username, () => state.project], () => {
+  watch([panel, () => state.account?.username], () => {
     dialog.value = null
     mappingDetail.value = undefined
     mappingVersionsPath.value = undefined
@@ -103,14 +102,24 @@ export function useConsoleWorkspace() {
   const editingRevision = ref<string>()
   const originalNativeMapping = ref<Mapping>()
   const initialMappingDraft = ref('')
-  const mappingDraft = () => JSON.stringify([
-    mapping, source.value, mappingTargetAddress, mappingTargetProtocol.value, mappingTargetIdleMs.value,
-    mappingTargetAdapter.value, udpMode.value, udpPolicy,
-  ])
+  const mappingOptions = computed(() => ({
+    native: ingress.value === 'native', ingress: ingressProtocol.value,
+    protocol: mappingTargetProtocol.value, idleMs: mappingTargetIdleMs.value, adapter: mappingTargetAdapter.value,
+    udpPolicy: ingress.value === 'native' && mapping.kind === 'udp' && mappingTargetProtocol.value === 'udp' && udpMode.value === 'request'
+      ? udpPolicy : undefined,
+  }))
+  function mappingDraft() {
+    const { device, host, port, gateway } = source.value
+    return JSON.stringify([
+      mappingDraftValue(mapping, mappingTargetAddress, mappingOptions.value),
+      ingress.value === 'visitor' && !editingMapping.value
+        ? [device, host.trim().replace(/^\[(.+)\]$/, '$1'), port, gateway.trim()] : undefined,
+    ])
+  }
   const dialogDirty = computed(() => {
     if (dialog.value === 'mapping') return mappingDraft() !== initialMappingDraft.value
-    if (dialog.value === 'device') return Boolean(newDevice.label || newDevice.access.type !== 'direct')
-    if (dialog.value === 'account') return Boolean(newAccount.username || newAccount.password || newAccount.role !== 'operator')
+    if (dialog.value === 'device') return Boolean(newDevice.label.trim() || newDevice.access.type !== 'direct')
+    if (dialog.value === 'account') return Boolean(newAccount.username.trim() || newAccount.password || newAccount.role !== 'operator')
     return dialog.value === 'password' && Boolean(change.current || change.password)
   })
   const canSubmitDialog = computed(() => {
@@ -160,18 +169,10 @@ export function useConsoleWorkspace() {
     navigate('configurationHistory', filters)
   }
 
-  async function selectProject(id: string | undefined) {
-    if (id === state.project) return
-    dialog.value = null
-    error.value = ''
-    state.selectProject(id)
-    await refresh(true).catch(report)
-  }
-
   onMounted(() => void refresh().catch(report))
   watch(
-    [() => state.phase, () => state.project, () => state.permissionsReady, () => state.canReadSnapshot],
-    ([phase, project, permissionsReady, canReadSnapshot], _, cleanup) => {
+    [() => state.phase, () => state.account?.username, () => state.permissionsReady, () => state.canReadSnapshot],
+    ([phase, username, permissionsReady, canReadSnapshot], _, cleanup) => {
       if (phase !== 'ready' || !permissionsReady) return
       if (!canReadSnapshot) {
         const interval = setInterval(() => {
@@ -188,12 +189,12 @@ export function useConsoleWorkspace() {
         snapshotRevision: () => state.snapshotRevision,
         refreshReady: () => !busy.value && !pendingRefresh,
         current: () => {
-          if (state.phase !== 'ready' || state.project !== project || !state.canReadSnapshot) return
+          if (state.phase !== 'ready' || state.account?.username !== username || !state.canReadSnapshot) return
           state.status = { ...state.status }
           state.statusObservedAt = Date.now()
         },
         snapshot: snapshot => {
-          if (state.phase !== 'ready' || state.project !== project || !state.canReadSnapshot) return
+          if (state.phase !== 'ready' || state.account?.username !== username || !state.canReadSnapshot) return
           Object.assign(state, { status: snapshot.status, devices: snapshot.clients, mappings: snapshot.mappings, statusObservedAt: Date.now() })
         },
       })
@@ -233,15 +234,11 @@ export function useConsoleWorkspace() {
   }
 
   function submit() {
-    if (!canSubmitDialog.value) return
+    if (!canSubmitDialog.value || (dialog.value === 'mapping' && editingMapping.value && !dialogDirty.value)) return
     return perform(async () => {
       if (dialog.value === 'mapping') {
-        const nativeEntry = ingress.value === 'native'
         const payload = mappingSubmission(mapping, mappingTargetAddress, {
-          native: nativeEntry, allowedPorts: native.value?.ports, ingress: ingressProtocol.value,
-          protocol: mappingTargetProtocol.value, idleMs: mappingTargetIdleMs.value, adapter: mappingTargetAdapter.value,
-          udpPolicy: nativeEntry && mapping.kind === 'udp' && mappingTargetProtocol.value === 'udp' && udpMode.value === 'request'
-            ? udpPolicy : undefined,
+          ...mappingOptions.value, allowedPorts: native.value?.ports,
         })
         if (editingMapping.value && payload.enabled && editingRevision.value !== undefined) {
           const saved = await api<MappingConfigVersion>('/mapping-changes', 'POST', {
@@ -362,7 +359,7 @@ export function useConsoleWorkspace() {
     ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
     portHint, publicPort, editingMapping, originalNativeMapping,
     currentNativePort,
-    clientOptions, label, refresh, selectPanel, selectProject, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
+    clientOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
     openDevice, openMapping, retryMapping, toggle,
     mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
   }

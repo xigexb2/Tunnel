@@ -22,9 +22,8 @@ pub(super) fn register(document: &mut Value) {
         Some(reference("ConsoleAppearanceUpdate")),
         reference("ConsoleAppearance"),
     );
-    write["description"] = json!(
-        "仅个人空间的系统管理员可以修改全局外观。图片字段省略时保留现有图片，传入 null 时恢复默认。"
-    );
+    write["description"] =
+        json!("仅系统管理员可以修改全局外观。图片字段省略时保留现有图片，传入 null 时恢复默认。");
     write["responses"]["409"] = error("外观配置已被更新，请重新读取配置版本");
     write["responses"]["413"] = error("请求体超过 1,028,104 字节");
     write["responses"]["422"] = error("请求字段类型或图片格式枚举无效");

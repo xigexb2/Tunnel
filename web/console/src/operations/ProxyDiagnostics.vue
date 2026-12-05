@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { ApiError, type Client } from '../api'
+import { formatCount, formatLatency } from '../display/quantities'
 import { loadDiagnostics, type P2pProbeStage, type ProxyDiagnostic } from './api'
 import { describeRate, type DirectionRates, type ByteRate } from './bandwidth-fields'
 import LinkDiagnostics from './LinkDiagnostics.vue'
@@ -196,8 +197,8 @@ onUnmounted(() => { disposed = true })
       </vxe-column>
       <vxe-column title="活跃会话" min-width="100" align="right">
         <template #default="{ row }">
-          {{ row.active }}
-          <div v-if="row.p2p" class="hint">直连 {{ row.p2p.active }}</div>
+          {{ formatCount(row.active) }}
+          <div v-if="row.p2p" class="hint">直连 {{ formatCount(row.p2p.active) }}</div>
         </template>
       </vxe-column>
       <vxe-column title="操作" width="82" fixed="right">
@@ -232,11 +233,11 @@ onUnmounted(() => { disposed = true })
             <div v-if="provider.default_relay_protocol">默认工作中继 {{ relayLabels[provider.default_relay_protocol] }}</div>
             <div v-if="provider.certificate" class="hint">当前证书指纹 <code>{{ provider.certificate }}</code></div>
           </template>
-          <span v-else>{{ provider ? '离线' : '当前空间暂无设备状态' }}</span>
+          <span v-else>{{ provider ? '离线' : '暂无设备状态' }}</span>
         </a-descriptions-item>
-        <a-descriptions-item v-if="detail.visitor_count != null" label="启用的访问授权">{{ detail.visitor_count }} 个</a-descriptions-item>
+        <a-descriptions-item v-if="detail.visitor_count != null" label="启用的访问授权">{{ formatCount(detail.visitor_count) }} 个</a-descriptions-item>
         <a-descriptions-item label="中继 / 转发会话">
-          活跃 {{ detail.active }} · 已建立 {{ detail.established }} · 工作连接准备失败 {{ detail.failed }}
+          活跃 {{ formatCount(detail.active) }} · 已建立 {{ formatCount(detail.established) }} · 工作连接准备失败 {{ formatCount(detail.failed) }}
           <div class="hint">这些数据统计进入工作连接阶段的请求。证书、映射授权和来源安全组在接入阶段校验。</div>
         </a-descriptions-item>
         <a-descriptions-item v-if="bandwidth?.supported" label="网关转发限速">
@@ -252,21 +253,21 @@ onUnmounted(() => { disposed = true })
           <div v-if="!detail.p2p.enabled">服务端未启用 UDP 探测，直连请求使用中继。</div>
           <div v-else-if="!detail.p2p.provider_ready">提供端直连能力未就绪，符合条件的请求可使用中继。</div>
           <div v-else>两端都支持直连时会先尝试直连，失败后自动使用中继。</div>
-          <div class="hint">活跃 {{ detail.p2p.active }} · 已建立 {{ detail.p2p.established }} · 协商失败 {{ detail.p2p.failed }}</div>
+          <div class="hint">活跃 {{ formatCount(detail.p2p.active) }} · 已建立 {{ formatCount(detail.p2p.established) }} · 协商失败 {{ formatCount(detail.p2p.failed) }}</div>
           <div>最近成功路径：{{ detail.p2p.last_path ? p2pPaths[detail.p2p.last_path] : '暂无观测' }}</div>
           <template v-if="detail.p2p.last_failure">
             <div>
               最近协商失败：{{ p2pFailureText(detail.p2p) }}
-              <span v-if="detail.p2p.last_failure_ms != null"> · 耗时 {{ detail.p2p.last_failure_ms }} ms</span>
+              <span v-if="detail.p2p.last_failure_ms != null"> · 耗时 {{ formatLatency(detail.p2p.last_failure_ms) }}</span>
             </div>
             <div v-if="detail.p2p.last_failure_probe" class="hint">
               <div>访问端探测：{{ p2pProbeStages[detail.p2p.last_failure_probe.visitor] ?? '未知进度' }}</div>
               <div>提供端探测：{{ p2pProbeStages[detail.p2p.last_failure_probe.provider] ?? '未知进度' }}</div>
             </div>
           </template>
-          <div class="hint">中继回退 {{ detail.p2p.fallback }} · 直连转中继 {{ detail.p2p.direct_to_relay }} · 中继转直连 {{ detail.p2p.relay_to_direct }}</div>
+          <div class="hint">中继回退 {{ formatCount(detail.p2p.fallback) }} · 直连转中继 {{ formatCount(detail.p2p.direct_to_relay) }} · 中继转直连 {{ formatCount(detail.p2p.relay_to_direct) }}</div>
           <div v-if="detail.p2p.client_cooldown_relay != null || detail.p2p.client_retry_budget_relay != null" class="hint">
-            等待恢复探测期间走中继 {{ detail.p2p.client_cooldown_relay ?? '—' }} · 达到恢复探测上限后走中继 {{ detail.p2p.client_retry_budget_relay ?? '—' }}
+            等待恢复探测期间走中继 {{ formatCount(detail.p2p.client_cooldown_relay) }} · 达到恢复探测上限后走中继 {{ formatCount(detail.p2p.client_retry_budget_relay) }}
           </div>
         </a-descriptions-item>
         <a-descriptions-item label="访问遭拒时">

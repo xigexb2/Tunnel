@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDuration } from '../../display/quantities'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Checkbox, message, TabPane, Tabs } from 'ant-design-vue'
 import { ApiError } from '../../api'
@@ -104,7 +105,7 @@ onUnmounted(() => request.abort())
       <a-descriptions :column="{ xs: 1, sm: 2, lg: 3 }" size="small" bordered>
         <a-descriptions-item label="要求验证码的失败次数">{{ saved.captcha_after_failures }}</a-descriptions-item>
         <a-descriptions-item label="自动封禁的失败次数">{{ saved.lock_after_failures }}</a-descriptions-item>
-        <a-descriptions-item label="自动封禁时长">{{ saved.ip_lock_seconds }} 秒</a-descriptions-item>
+        <a-descriptions-item label="自动封禁时长">{{ formatDuration(saved.ip_lock_seconds * 1000) }}</a-descriptions-item>
         <a-descriptions-item label="最大封禁 IP 数">{{ saved.max_ip_locks }}</a-descriptions-item>
         <a-descriptions-item label="密码长度">{{ saved.password_min_bytes }}–{{ saved.password_max_bytes }} 字节</a-descriptions-item>
         <a-descriptions-item label="密码复杂度">{{ rules.filter(([key]) => saved?.[key]).map(([, label]) => label).join('、') || '—' }}</a-descriptions-item>

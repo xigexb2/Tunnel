@@ -13,7 +13,7 @@ pub(super) fn register(document: &mut Value) {
 
     let paths = &mut document["paths"];
     paths["/route-ingresses/ports"] = json!({
-        "get":Access::Read.operation("routeIngressPorts","读取本工作区已登记的 WS/WSS 入口端口",&[],None,object(
+        "get":Access::Read.operation("routeIngressPorts","读取当前账号可见的 WS/WSS 入口端口",&[],None,object(
             &["ws","wss"],json!({"ws":{"type":"array","items":port},"wss":{"type":"array","items":port}})
         ))
     });

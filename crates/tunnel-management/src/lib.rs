@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! 管理端点仅绑定本机，使用 HttpOnly 会话和写入来源隔离
+//! 组装管理 API 与控制台静态资源，管理授权使用 HttpOnly 会话
 
 use anyhow::Result;
 use axum::{
@@ -28,11 +28,8 @@ mod client_ip;
 mod client_registry;
 pub use client_registry::mqtt_profiles::{MqttProfile, MqttProfiles};
 mod console_static;
-pub use console_static::ConsoleAsset;
-mod credential_input;
 pub use client_ip::{AdminProxySocket, ClientIp};
-mod device_extensions;
-mod device_rotation;
+pub use console_static::ConsoleAsset;
 mod download_proxy;
 mod events;
 mod gateway_rotation;
@@ -59,7 +56,6 @@ mod mappings;
 mod native_backends;
 mod operations;
 mod private_access;
-mod projects;
 mod protocol_catalog;
 mod public_ingress;
 mod resources;
@@ -68,10 +64,13 @@ mod role_permissions;
 mod runtime_monitor;
 pub use role_permissions::RolePermissions;
 mod security_policy;
-mod ssh_grants;
 mod system_logs;
 pub use accounts::{AdminCookiePolicy, hash};
-use accounts::{accounts, auth, change_password, create_account, login, logout, profile};
+use accounts::{
+    accounts, auth, change_password, create_account, credential_input, login, logout, profile,
+    ssh_grants,
+};
+use client_registry::{extensions as device_extensions, rotation as device_rotation};
 pub use mappings::{VisitorGateway, lifecycle::run as run_mapping_changes};
 use mappings::{
     create_mapping, create_visitor_mapping, delete_mapping, mappings, toggle, update_mapping,
@@ -107,6 +106,7 @@ const CONSOLE_PATHS: &[&str] = &[
     "/console/mqtt-relays",
 ];
 
+/// 注册管理路由并挂载账号授权和请求观测，监听地址及来源识别由调用方配置
 pub fn router(
     state: Arc<State>,
     native: Arc<NativeIngress>,
@@ -182,7 +182,6 @@ pub fn router(
         .merge(operations::router())
         .merge(private_access::router())
         .merge(protocol_catalog::router())
-        .merge(projects::router())
         .merge(acme::router())
         .merge(public_ingress::router())
         .merge(operation_history::routes())
@@ -234,6 +233,7 @@ fn failure(error: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, "操作失败，检查输入或现有记录")
 }
 
+/// 要求控制台写请求声明自定义请求头，调用方还须检查会话及操作授权
 fn write_guard(headers: &HeaderMap) -> Result<(), ApiError> {
     if headers.get("x-xigexb-request").is_some_and(|v| v == "1") {
         return Ok(());

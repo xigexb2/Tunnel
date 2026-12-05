@@ -5,6 +5,7 @@ import { defaultLogSettings, logLevels, type LogSettings } from './log-api'
 
 const props = defineProps<{ settings: LogSettings; busy: boolean }>()
 const emit = defineEmits<{ apply: [settings: LogSettings] }>()
+const dirty = defineModel<boolean>('dirty', { required: true })
 const numberFields = [
   { key: 'sample_initial', label: '采样初始条数', min: 0, max: 10000 },
   { key: 'sample_every', label: '后续采样间隔', min: 1, max: 10000 },
@@ -15,6 +16,7 @@ type Draft = Omit<LogSettings, NumberField> & Record<NumberField, number | null>
 const draft = ref<Draft>({ ...props.settings })
 const changed = computed(() => JSON.stringify(draft.value) !== JSON.stringify(props.settings))
 const error = ref('')
+watch(changed, value => { dirty.value = value }, { immediate: true, flush: 'sync' })
 
 function submit() {
   if (props.busy || !changed.value) return
@@ -41,11 +43,9 @@ function reset() {
   error.value = ''
 }
 
-watch(() => props.settings, (value, previous) => {
-  if (!changed.value || JSON.stringify(value) !== JSON.stringify(previous)) {
-    draft.value = { ...value }
-    error.value = ''
-  }
+watch(() => props.settings, value => {
+  draft.value = { ...value }
+  error.value = ''
 })
 </script>
 
@@ -54,13 +54,13 @@ watch(() => props.settings, (value, previous) => {
     <form @submit.prevent="submit">
       <a-alert v-if="error" :message="error" type="error" show-icon />
       <div class="monitor-records__fields">
-        <label>最低级别 <a-select v-model:value="draft.level" aria-label="最低级别" :options="logLevels" /></label>
+        <label>最低级别 <a-select v-model:value="draft.level" aria-label="最低级别" :options="logLevels" :disabled="busy" /></label>
         <label v-for="field in numberFields" :key="field.key">{{ field.label }}
           <a-input-number :value="draft[field.key] ?? undefined" :min="field.min" :max="field.max" :precision="0"
-            aria-required="true" @change="draft[field.key] = typeof $event === 'number' ? $event : null" />
+            aria-required="true" :disabled="busy" @change="draft[field.key] = typeof $event === 'number' ? $event : null" />
         </label>
       </div>
-      <a-checkbox v-model:checked="draft.include_api_access">记录管理接口访问</a-checkbox>
+      <a-checkbox v-model:checked="draft.include_api_access" :disabled="busy">记录管理接口访问</a-checkbox>
       <p class="log-settings__hint">保存后立即生效。超时或超出容量的日志会自动清理。</p>
       <div class="monitor-records__actions">
         <a-button type="primary" html-type="submit" :loading="busy" :disabled="!changed">保存并应用</a-button>

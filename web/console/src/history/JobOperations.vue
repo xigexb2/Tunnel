@@ -2,11 +2,12 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Checkbox, message, TabPane, Tabs } from 'ant-design-vue'
 import { api, ApiError } from '../api'
+import { formatDuration } from '../display/quantities'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
-import { dateTime, jobName, jobRunStatus, jobRunTrigger, type Job, type JobRun } from './api'
+import { dateTime, jobName, jobRunElapsed, jobRunStatus, jobRunTrigger, type Job, type JobRun } from './api'
 import HistoryRecords from './HistoryRecords.vue'
 import HistoryTimestamp from './HistoryTimestamp.vue'
 import JobRunRecords from './JobRunRecords.vue'
@@ -25,6 +26,12 @@ const error = ref('')
 const formError = ref('')
 const preview = ref<number[]>()
 const draft = reactive({ enabled: false, cron: '', timezone: '' })
+const scheduleValues = computed(() => ({ cron: draft.cron.trim(), timezone: draft.timezone.trim() }))
+const dirty = computed(() => {
+  const job = editing.value
+  return Boolean(job && (draft.enabled !== Boolean(job.enabled) || scheduleValues.value.cron !== job.cron.trim()
+    || scheduleValues.value.timezone !== job.timezone.trim()))
+})
 const keyword = ref('')
 const scheduleStatus = ref<string>()
 const jobPage = useListPage(() => jobs.value.filter(row => {
@@ -66,8 +73,7 @@ function closeSchedule() {
 }
 
 function schedule() {
-  const cron = draft.cron.trim()
-  const timezone = draft.timezone.trim()
+  const { cron, timezone } = scheduleValues.value
   if (!cron || !timezone) {
     formError.value = !cron ? '请输入 Quartz 表达式' : '请输入 IANA 时区，例如 Asia/Shanghai'
     return
@@ -183,7 +189,7 @@ onMounted(() => perform(refresh))
       <JobRunRecords ref="runs" @detail="detail = $event" />
     </section>
     <BusinessDrawer v-if="editing" :title="jobName(editing.id)" description="任务计划" :busy="busy || testing"
-      :dirty="draft.enabled !== Boolean(editing.enabled) || draft.cron !== editing.cron || draft.timezone !== editing.timezone"
+      :dirty="dirty"
       @close="closeSchedule">
       <template #summary>
         <a-descriptions :column="1" size="small">
@@ -247,6 +253,7 @@ onMounted(() => perform(refresh))
             <a-descriptions-item label="计划触发"><HistoryTimestamp :value="detail.scheduled_at" /></a-descriptions-item>
             <a-descriptions-item label="开始"><HistoryTimestamp :value="detail.started_at" /></a-descriptions-item>
             <a-descriptions-item label="结束"><HistoryTimestamp :value="detail.finished_at" /></a-descriptions-item>
+            <a-descriptions-item label="耗时">{{ formatDuration(jobRunElapsed(detail)) }}</a-descriptions-item>
             <a-descriptions-item label="说明">{{ detail.result_text || '—' }}</a-descriptions-item>
           </a-descriptions>
         </TabPane>

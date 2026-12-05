@@ -1,4 +1,4 @@
-//! 描述个人空间管理员的登录安全策略和防护记录操作。
+//! 描述系统管理员的登录安全策略和防护记录操作。
 
 use super::{array, object, operation, parameter, reference};
 use serde_json::{Value, json};
@@ -117,7 +117,7 @@ fn required_object(properties: Value) -> Value {
 fn admin(id: &str, title: &str, params: &[&Value], body: Option<Value>, result: Value) -> Value {
     let mut result = operation(id, title, params, body, result);
     result["security"] = json!([{"sessionCookie":[]}]);
-    result["description"] = json!("只允许个人空间管理员操作。");
+    result["description"] = json!("只允许系统管理员操作。");
     result
 }
 

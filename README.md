@@ -59,7 +59,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 
 ## 功能
 
-- 使用设备证书与通信口令认证，在管理台集中配置设备、映射和项目权限。
+- 使用设备证书与通信口令认证，在管理台集中配置设备、映射和账号权限。
 - 支持 WSS 路径映射。默认工作中继在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS，在 `9654/UDP` 提供 KCP。
 - 通过受控 MQTT Broker 承载客户端控制和工作流。 [MQTT 接入](https://tunnel-projects.xigexb.top/docs/examples.html#native-mqtt)
 - 通过管理台查看设备状态、流量和日志，配置告警与 Prometheus 指标。服务端支持 SQLite、PostgreSQL 和 MySQL。 [功能说明](docs/zh-cn/features.md)

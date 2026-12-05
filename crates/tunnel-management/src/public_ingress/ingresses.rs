@@ -1,4 +1,4 @@
-//! 路由入口与 URL 路径按工作区写入，并复用公网监听和路由撤销机制。
+//! 路由入口与 URL 路径按账号归属写入，并复用公网监听和路由撤销机制。
 
 use super::{conflict, not_found};
 use crate::{
@@ -108,7 +108,7 @@ async fn ensure_owned_domain(
         .filter(|domain| domain.owner == owner)
         .ok_or(ApiError(
             StatusCode::FORBIDDEN,
-            "请选择本工作区的已登记域名",
+            "请选择当前账号下已登记的域名",
         ))?;
     if kind == PublicKind::Wss
         && domain

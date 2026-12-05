@@ -6,7 +6,7 @@ import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import {
-  inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationHours, rotationInterval,
+  inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationDuration, rotationInterval,
   rotationTime, secondsPerHour, stateColor, stateLabel,
   type GatewayOperation, type GatewayRotation, type RotationAction,
 } from './api'
@@ -16,7 +16,8 @@ import './gateway-rotation.css'
 const props = defineProps<{ canManage: boolean }>()
 
 type Change = 'renew' | 'rekey'
-type Dialog = { mode: 'policy'; confirming: boolean } | { mode: 'start'; action: Change; generation: string; key: string }
+type Dialog = { mode: 'policy'; confirming: boolean; initial: { enabled: boolean; seconds: number } }
+  | { mode: 'start'; action: Change; generation: string; key: string }
   | { mode: 'operation'; action: RotationAction; id: string; key: string }
 const panel = ref<GatewayRotation>()
 const operationSearch = ref('')
@@ -50,6 +51,9 @@ const base = '/gateway-rotation'
 const lastSuccess = computed(() => lastSuccessfulRotation(panel.value?.operations ?? []))
 const editingPolicy = computed(() => selected.value?.mode === 'policy' && !selected.value.confirming)
 const policyInterval = computed(() => rotationInterval(draft.interval, 12))
+const policyChanged = computed(() => selected.value?.mode === 'policy' && (
+  draft.enabled !== selected.value.initial.enabled || policyInterval.value !== selected.value.initial.seconds
+))
 const confirmDisabled = computed(() => Boolean(busy.value || error.value
   || (selected.value?.mode === 'policy' && policyInterval.value == null)))
 const title = computed(() => {
@@ -89,7 +93,7 @@ function open(action: Change | 'policy') {
   if (!props.canManage || !state || busy.value || error.value) return
   if (action === 'policy') {
     Object.assign(draft, { enabled: state.policy.enabled, interval: state.policy.interval_secs / secondsPerHour, version: state.policy.version })
-    selected.value = { mode: 'policy', confirming: false }
+    selected.value = { mode: 'policy', confirming: false, initial: { enabled: state.policy.enabled, seconds: state.policy.interval_secs } }
   } else {
     if (progress.value) return
     selected.value = { mode: 'start', action, generation: state.active.generation, key: newRequestId() }
@@ -189,7 +193,7 @@ onUnmounted(() => {
           <div><dt>证书主机名</dt><dd>{{ panel.active.host }}</dd></div>
           <div><dt>生效时间</dt><dd>{{ rotationTime(panel.active.not_before) }}</dd></div>
           <div><dt>到期时间</dt><dd>{{ rotationTime(panel.active.expires_at) }}</dd></div>
-          <div><dt>自动轮换</dt><dd>{{ panel.policy.enabled ? '每 ' + rotationHours(panel.policy.interval_secs) + '轮换一次' : '已关闭' }}</dd></div>
+          <div><dt>自动轮换</dt><dd>{{ panel.policy.enabled ? '每 ' + rotationDuration(panel.policy.interval_secs) + '轮换一次' : '已关闭' }}</dd></div>
           <div v-if="panel.policy.enabled"><dt>下次轮换</dt><dd>{{ rotationTime(panel.policy.next_at) }}</dd></div>
           <div><dt>上次轮换</dt><dd>{{ rotationTime(lastSuccess) }}</dd></div>
           <div class="rotation-fact-full"><dt>证书版本</dt><dd><code>{{ panel.active.generation }}</code></dd></div>
@@ -229,10 +233,8 @@ onUnmounted(() => {
       <ListPagination :page="operationPage.page.value" :page-size="operationPage.pageSize.value"
         :total="operationPage.total.value" @change="operationPage.setPage" />
     </section>
-    <a-modal :open="canManage && Boolean(selected)" :title="title" :ok-text="submitLabel" centered :confirm-loading="busy"
-      :ok-button-props="{ disabled: confirmDisabled,
-        danger: selected?.mode === 'operation' && selected.action === 'cancel' }"
-      :cancel-button-props="{ disabled: busy }" :closable="!busy" :keyboard="!busy" :mask-closable="false" @ok="submit" @cancel="close">
+    <BusinessDrawer v-if="canManage && selected" modal :title="title" :width="520" :busy="busy" :dirty="policyChanged"
+      @close="close">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <template v-if="selected?.mode === 'start'">
         <p>操作前的证书版本 <code>{{ selected.generation }}</code></p>
@@ -250,13 +252,18 @@ onUnmounted(() => {
           </a-form-item>
         </template>
         <template v-else-if="selected?.mode === 'policy'">
-          <p v-if="draft.enabled && policyInterval != null">启用后，每 {{ rotationHours(policyInterval) }}轮换一次。</p>
+          <p v-if="draft.enabled && policyInterval != null">启用后，每 {{ rotationDuration(policyInterval) }}轮换一次。</p>
           <p v-else>关闭后，可手动轮换网关证书。</p>
           <a-button type="link" :disabled="busy" @click="editPolicy">返回修改</a-button>
         </template>
         <button type="submit" hidden />
       </a-form>
-    </a-modal>
+      <template #footer="{ requestClose }">
+        <a-button :disabled="busy" @click="requestClose">取消</a-button>
+        <a-button type="primary" :loading="busy" :disabled="confirmDisabled"
+          :danger="selected.mode === 'operation' && selected.action === 'cancel'" @click="submit">{{ submitLabel }}</a-button>
+      </template>
+    </BusinessDrawer>
     <BusinessDrawer :open="Boolean(detail)" title="网关证书轮换详情" @close="selectedId = undefined">
       <template #summary><a-tag v-if="detail" :color="stateColor(detail.status)">{{ stateLabel(detail.status) }}</a-tag></template>
       <a-descriptions v-if="detail" :column="1" size="small" bordered>

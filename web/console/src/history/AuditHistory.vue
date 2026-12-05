@@ -34,8 +34,6 @@ const actionNames: Record<string, string> = {
   recovered: '数据库恢复',
   create: '新建', update: '更新', delete: '删除', renew: '续签', upload: '上传', schedule: '安排续签',
   clear: '清除', lock: '封禁', release: '解除封禁', reload: '重新加载网关证书',
-  create_project: '创建项目', set_project_member: '设置项目成员', remove_project_member: '移除项目成员',
-  create_project_service: '创建项目服务账号', revoke_project_service: '撤销项目服务账号',
   device_deleted: '删除客户端', device_extensions_saved: '保存客户端扩展配置',
   device_rotate: '轮换客户端证书', device_rotate_policy: '设置客户端证书轮换规则', device_revoked: '吊销客户端证书',
   visitor_access_saved: '保存访问授权', revoke_visitor_grant: '撤销访问授权',

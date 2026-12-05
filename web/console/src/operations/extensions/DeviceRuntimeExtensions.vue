@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError, api, type Client } from '../../api'
 import type { ConfigurationFilters } from '../../history/configuration/api'
@@ -7,7 +7,7 @@ import type { ConfigurationFilters } from '../../history/configuration/api'
 type Profile = { plugins: unknown[]; virtual_networks: unknown[] }
 type Snapshot = { revision: string; profile: Profile; applied_revision: string; applied: boolean }
 const props = defineProps<{ device: Client; canConfigure: boolean; canReadHistory: boolean; active: boolean }>()
-const emit = defineEmits<{ saving: [value: boolean]; history: [filters: ConfigurationFilters] }>()
+const emit = defineEmits<{ saving: [value: boolean]; dirty: [value: boolean]; history: [filters: ConfigurationFilters] }>()
 const request = new AbortController()
 const path = '/clients/' + encodeURIComponent(props.device.id) + '/runtime-extensions'
 const saved = ref<Snapshot>()
@@ -16,6 +16,7 @@ const busy = ref(false)
 const error = ref('')
 const conflict = ref(false)
 const draftChanged = computed(() => saved.value && contents.value !== JSON.stringify(saved.value.profile, null, 2))
+watch(() => props.canConfigure && Boolean(draftChanged.value), value => emit('dirty', value), { immediate: true })
 const progress = computed(() => {
   const current = saved.value
   if (!current || current.revision === '0') return { text: '尚未下发', color: undefined }

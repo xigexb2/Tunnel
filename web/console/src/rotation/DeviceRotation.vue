@@ -7,7 +7,7 @@ import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import {
-  brief, inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationHours, rotationInterval,
+  brief, inProgress, lastSuccessfulRotation, newRequestId, operationPath, rotationDuration, rotationInterval,
   rotationTime, secondsPerHour, stateColor, stateLabel,
   type DeviceOperation, type DeviceRotation, type RotationAction,
 } from './api'
@@ -46,8 +46,8 @@ const expired = computed(() => info.value?.expires_at != null && info.value.expi
 const automaticPolicy = computed(() => {
   const policy = info.value?.policy
   if (!policy?.enabled) return '仅手动轮换'
-  if (policy.interval_seconds != null) return '每 ' + rotationHours(policy.interval_seconds) + '轮换一次'
-  return '到期前 ' + rotationHours(policy.renew_before_seconds) + '轮换'
+  if (policy.interval_seconds != null) return '每 ' + rotationDuration(policy.interval_seconds) + '轮换一次'
+  return '到期前 ' + rotationDuration(policy.renew_before_seconds) + '轮换'
 })
 const busy = ref(false)
 const loading = ref(false)
@@ -59,13 +59,14 @@ const passwordField = 'device-rotation-password-' + useId()
 const draft = reactive({ enabled: true, lead: undefined as number | undefined, version: 0 })
 const renewalLead = computed(() => rotationInterval(draft.lead, 23))
 const renewalError = computed(() => renewalLead.value == null ? '请输入 1 至 23 小时的提前量。' : '')
-type Dialog = { mode: 'policy' } | { mode: 'revoke' } | { mode: 'start'; key: string; generation: number } | { mode: RotationAction; id: string }
+type Dialog = { mode: 'policy'; initial: { enabled: boolean; seconds: number } }
+  | { mode: 'revoke' } | { mode: 'start'; key: string; generation: number } | { mode: RotationAction; id: string }
 const dialog = ref<Dialog>()
 const dirty = computed(() => {
   if (dialog.value?.mode === 'revoke') return Boolean(revokePassword.value)
   if (dialog.value?.mode !== 'policy') return false
-  const policy = info.value?.policy
-  return Boolean(policy && (draft.enabled !== policy.enabled || renewalLead.value !== policy.renew_before_seconds))
+  const { initial } = dialog.value
+  return draft.enabled !== initial.enabled || renewalLead.value !== initial.seconds
 })
 const title = computed(() => dialog.value?.mode === 'policy' ? '设置客户端证书自动轮换'
   : dialog.value?.mode === 'cancel' ? '取消轮换？'
@@ -142,7 +143,7 @@ function open(mode: 'policy' | 'start' | 'revoke') {
   if (mode === 'policy') {
     const policy = info.value.policy
     Object.assign(draft, { enabled: policy.enabled, lead: policy.renew_before_seconds / secondsPerHour, version: policy.version })
-    dialog.value = { mode }
+    dialog.value = { mode, initial: { enabled: policy.enabled, seconds: policy.renew_before_seconds } }
   } else if (mode === 'start') {
     if (expired.value) return
     dialog.value = { mode, key: newRequestId(), generation: info.value.generation }

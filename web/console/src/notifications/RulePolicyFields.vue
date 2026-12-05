@@ -6,6 +6,7 @@ import { clockLabel, clockMinute, metricSetting, within } from './rule-policy'
 
 const props = defineProps<{ event: EventKind; fireAfter: number; recoverAfter: number }>()
 const policy = defineModel<RulePolicy>({ required: true })
+let previousQuietHours: RulePolicy['quiet_hours']
 const metric = computed(() => metricSetting(props.event))
 const recoveryMaximum = computed(() => Math.max(0, (policy.value.metric?.trigger ?? 1) - 1))
 const summary = computed(() => {
@@ -19,11 +20,16 @@ const summary = computed(() => {
 })
 
 function setQuiet(enabled: boolean) {
-  policy.value.quiet_hours = enabled ? {
+  if (!enabled) {
+    previousQuietHours = policy.value.quiet_hours
+    policy.value.quiet_hours = null
+    return
+  }
+  policy.value.quiet_hours = previousQuietHours ?? {
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
     start_minute: 1320,
     end_minute: 480,
-  } : null
+  }
 }
 </script>
 

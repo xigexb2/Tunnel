@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Switch } from 'ant-design-vue'
-import { reactive, watch } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import type { Schedule } from './api'
 
 const props = defineProps<{ settings: Schedule; busy: boolean; saving: boolean }>()
@@ -17,16 +17,21 @@ watch(() => props.settings, settings => {
   draft.retention = settings.retention_days
 }, { immediate: true })
 
-function save() {
-  if (!draft.time || !draft.retention || !draft.timezone.trim()) return
+const pending = computed<Schedule | undefined>(() => {
+  const timezone = draft.timezone.trim()
+  const retention = draft.retention
+  if (!/^\d{2}:\d{2}$/.test(draft.time) || retention === null || !Number.isInteger(retention)
+    || retention < 1 || retention > 365 || !timezone) return
   const [hour, minute] = draft.time.split(':').map(Number)
-  emit('save', {
-    enabled: draft.enabled,
-    hour,
-    minute,
-    timezone: draft.timezone.trim(),
-    retention_days: draft.retention,
-  })
+  if (hour > 23 || minute > 59) return
+  const saved = props.settings
+  if (draft.enabled === saved.enabled && hour === saved.hour && minute === saved.minute
+    && timezone === saved.timezone && retention === saved.retention_days) return
+  return { enabled: draft.enabled, hour, minute, timezone, retention_days: retention }
+})
+
+function save() {
+  if (!props.busy && !props.saving && pending.value) emit('save', pending.value)
 }
 </script>
 
@@ -51,7 +56,7 @@ function save() {
         </a-form-item>
       </div>
       <p v-if="draft.retention" class="backup-hint">保留最近 {{ draft.retention }} 天的备份。</p>
-      <a-button type="primary" html-type="submit" :loading="saving">保存备份策略</a-button>
+      <a-button type="primary" html-type="submit" :disabled="busy || !pending" :loading="saving">保存备份策略</a-button>
     </a-form>
   </section>
 </template>

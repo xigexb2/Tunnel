@@ -1,6 +1,6 @@
 //! 设备轮换管理接口，所有操作由所属账号按资源权限访问。
 
-use super::{Api, ApiError, failure, write_guard};
+use crate::{Api, ApiError, failure, write_guard};
 use crate::{
     accounts::{auth, session_account, verify},
     credential_input::{CredentialJson, Password},
@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 const REVOKE_PATH: &str = "/api/v1/clients/{id}/revoke";
 
-pub(super) fn router() -> Router<Arc<State>> {
+pub(crate) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/clients/{id}/rotation", get(inspect))
         .route("/api/v1/clients/{id}/rotate", post(start))
@@ -62,7 +62,7 @@ async fn revoke(
         if !valid {
             return Err(ApiError(StatusCode::FORBIDDEN, "当前密码不正确"));
         }
-        // 项目归属用于限定设备范围，密码确认和审计使用实际登录账号。
+        // 获取写锁后重新验证登录账号与操作权限，再按设备归属执行吊销。
         let _guard = state.mapping_gate.write().await;
         role_permissions::authorize(&permissions, &state, &headers, REVOKE_PATH, &Method::POST)
             .await?;

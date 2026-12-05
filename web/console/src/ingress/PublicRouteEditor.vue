@@ -11,7 +11,7 @@ import HttpHeaderRules from '../operations/mapping-editor/HttpHeaderRules.vue'
 import { validateHeaderRules } from '../operations/mapping-editor/http-header-rules'
 import PublicRouteListenerFields from './route/PublicRouteListenerFields.vue'
 import PublicRouteAuthentication from './route/PublicRouteAuthentication.vue'
-import { headerLines, healthSettings, validBasicUsername, validRoutePath } from './route/route-form'
+import { headerLines, healthDraftKey, healthSettings, validBasicUsername, validRoutePath } from './route/route-form'
 import { publicRouteKinds, type PublicBackend, type PublicDomain, type PublicEndpoints, type PublicHealthCheck,
   type PublicRoute, type PublicRouteConfig } from './public-api'
 
@@ -60,8 +60,6 @@ const draft = reactive({
 const validation = ref('')
 const errorSummary = ref<HTMLElement>()
 const formId = 'public-route-form-' + useId()
-const initialDraft = JSON.stringify(draft)
-const dirty = computed(() => JSON.stringify(draft) !== initialDraft)
 const formError = computed(() => validation.value || props.error)
 watch(formError, message => {
   if (message) errorSummary.value?.focus()
@@ -106,6 +104,34 @@ const healthOptions = computed(() => [
 watch(() => draft.kind, kind => {
   if (kind !== 'http' && draft.healthKind === 'http') draft.healthKind = 'tcp'
 })
+
+function headerDraft(rules: typeof draft.requestHeaders) {
+  return rules.map(({ name, source, value }) => ({
+    name: name.trim().toLowerCase(), source,
+    value: source === 'fixed' ? value ?? '' : source === 'request_header' ? value?.trim().toLowerCase() : undefined,
+  }))
+}
+
+function draftKey() {
+  const http = draft.kind === 'http'
+  const supportsUser = draft.kind !== 'https'
+  return JSON.stringify({
+    label: draft.label.trim(), host: draft.host, provider: draft.provider, target: draft.target,
+    backends: draft.backends.map(({ provider, target }) => [provider, target]), enabled: draft.enabled, kind: draft.kind,
+    port: supportsUser ? listenerPort.value : undefined,
+    webTls: http && draft.webTls, webHttp3: http && draft.webTls && draft.webHttp3,
+    redirectHttps: http && draft.webTls && draft.redirectHttps,
+    path: http ? draft.path.trim() || '/' : '/',
+    credentials: supportsUser ? [draft.username.trim(), draft.routeUser.trim(), draft.password] : undefined,
+    passthrough: isTcpmux.value && draft.passthrough, forwardSourceAddress: draft.forwardSourceAddress,
+    relayProtocol: draft.relayProtocol, relayCompression: draft.relayCompression,
+    requestHeaders: http ? headerDraft(draft.requestHeaders) : [], responseHeaders: http ? headerDraft(draft.responseHeaders) : [],
+    health: healthDraftKey(draft),
+  })
+}
+
+const initialDraft = draftKey()
+const dirty = computed(() => draftKey() !== initialDraft || Boolean(primaryTarget.value?.hasIncompleteTarget()))
 
 function configureDomain() {
   if (props.busy) return

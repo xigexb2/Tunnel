@@ -1,4 +1,4 @@
-//! 提供按账号与项目隔离的管理快照流。
+//! 提供按账号隔离的管理快照流。
 
 mod device_logs;
 
@@ -150,12 +150,11 @@ impl ConsoleStream {
         // 先核对本连接权限，再读取同一资源归属的快照缓存。
         let account = auth(&self.state, &self.headers, Permission::Read).await?;
         if account.username != self.subscription.scope.owner {
-            return Err(ApiError(StatusCode::FORBIDDEN, "管理空间授权已变更"));
+            return Err(ApiError(StatusCode::FORBIDDEN, "管理会话账号已变更"));
         }
-        let may_read =
-            can_read_header_values(&self.permissions, &self.state, &self.headers, &account).await?;
+        let may_read = can_read_header_values(&self.permissions, &account).await;
         let mut cache = self.subscription.scope.snapshot.lock().await;
-        // 同一项目的查看者与编辑者使用不同快照。
+        // 按请求头值的查看权限区分缓存，避免复用先前更高权限的快照。
         let entry = &mut cache.values[usize::from(may_read)];
         if let Some((sampled, data)) = entry
             && sampled.elapsed() < CACHE_LIFETIME

@@ -21,6 +21,7 @@ pub struct BootstrapBinding {
 }
 
 impl BootstrapBinding {
+    /// 验证数据库绑定号属于当前部署，成功时交还原始绑定记录
     pub(crate) fn verify_installation(self, expected: &str) -> Result<Self> {
         ensure!(
             self.installation_id == expected,

@@ -166,13 +166,6 @@ export type NativeIngressStatus = {
   ports: Array<[number, number]>
 }
 
-export type Project = {
-  id: string
-  name: string
-  owner: string
-  role: ("owner" | "editor" | "viewer")
-}
-
 export type RelayProtocol = ("tcp" | "kcp" | "quic" | "websocket" | "wss" | "mqtt")
 
 export type RouteMetrics = {

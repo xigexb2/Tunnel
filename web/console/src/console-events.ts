@@ -1,4 +1,4 @@
-import { ApiError, projectRequest, type ConsoleSnapshot } from './api'
+import { ApiError, consoleSessionSignal, type ConsoleSnapshot } from './api'
 
 type Updates = {
   snapshot: (value: ConsoleSnapshot) => void
@@ -12,7 +12,7 @@ type Updates = {
 const eventLimit = 1024 * 1024
 const lineLimit = eventLimit + 'data: \r'.length
 
-// 使用 Fetch 保留项目选择请求头，并在重连时携带同一项目的事件编号。
+// 重连时使用当前会话中最后应用的事件编号。
 export function followConsoleEvents(signal: AbortSignal, updates: Updates) {
   let cursor: string | undefined
   let retry = 1_000
@@ -91,9 +91,8 @@ export async function readEvents(
   signal: AbortSignal,
   event: (kind: string, id: string | undefined, data: string) => void,
 ) {
-  const project = projectRequest()
   const inactivity = new AbortController()
-  const active = AbortSignal.any([signal, project.signal, inactivity.signal])
+  const active = AbortSignal.any([signal, consoleSessionSignal(), inactivity.signal])
   let watchdog: ReturnType<typeof setTimeout> | undefined
   function renew() {
     clearTimeout(watchdog)
@@ -101,8 +100,7 @@ export async function readEvents(
   }
   renew()
   try {
-    const headers = new Headers(project.headers)
-    headers.set('Accept', 'text/event-stream')
+    const headers = new Headers({ Accept: 'text/event-stream' })
     if (cursor) headers.set('Last-Event-ID', cursor)
     const response = await fetch('/api/v1' + path, { mode: 'same-origin', headers, signal: active, cache: 'no-store' })
     if (!response.ok) throw new ApiError(response.status, '连接实时管理接口失败')

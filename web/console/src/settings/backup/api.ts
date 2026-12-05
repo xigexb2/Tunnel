@@ -1,4 +1,4 @@
-import { accountApi } from '../../api'
+import { api } from '../../api'
 import { credentialApi } from '../../accounts/credential-api'
 
 const base = '/system/backup'
@@ -62,7 +62,7 @@ export interface BackupState {
 }
 
 export function loadBackup(signal: AbortSignal) {
-  return accountApi<BackupState>(base, 'GET', undefined, signal)
+  return api<BackupState>(base, 'GET', undefined, signal)
 }
 
 export function saveBackup(input: BackupSettingsUpdate, signal: AbortSignal) {
@@ -74,7 +74,7 @@ export function testBackup(s3: S3Input, signal: AbortSignal) {
 }
 
 export function createBackup(signal: AbortSignal) {
-  return accountApi(base + '/records', 'POST', {}, signal)
+  return api(base + '/records', 'POST', {}, signal)
 }
 
 function recordPath(id: string) {
@@ -86,7 +86,7 @@ export function downloadBackup(id: string) {
 }
 
 export function deleteBackup(id: string, signal: AbortSignal) {
-  return accountApi(recordPath(id), 'DELETE', undefined, signal)
+  return api(recordPath(id), 'DELETE', undefined, signal)
 }
 
 export function restoreBackup(id: string, password: string, signal: AbortSignal) {

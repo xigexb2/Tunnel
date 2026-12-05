@@ -10,14 +10,33 @@ const secret = ref('')
 const draft = reactive<S3Input>({
   endpoint: '', region: '', bucket: '', prefix: '', access_key_id: '', path_style: false,
 })
-const reuseSecret = computed(() => {
+const s3Input = computed<S3Input>(() => ({
+  endpoint: draft.endpoint.trim(),
+  region: draft.region.trim(),
+  bucket: draft.bucket.trim(),
+  prefix: draft.prefix.trim(),
+  access_key_id: draft.access_key_id.trim(),
+  path_style: draft.path_style,
+  ...(secret.value ? { secret_access_key: secret.value } : {}),
+}))
+const sameDestination = computed(() => {
   const saved = props.settings.s3
-  return saved?.secret_configured === true
-    && saved.endpoint === draft.endpoint.trim()
-    && saved.region === draft.region.trim()
-    && saved.bucket === draft.bucket.trim()
-    && saved.access_key_id === draft.access_key_id.trim()
-    && saved.path_style === draft.path_style
+  const input = s3Input.value
+  return saved != null && saved.endpoint === input.endpoint && saved.region === input.region
+    && saved.bucket === input.bucket && saved.access_key_id === input.access_key_id && saved.path_style === input.path_style
+})
+const reuseSecret = computed(() => sameDestination.value && props.settings.s3?.secret_configured === true)
+const s3Ready = computed(() => {
+  const input = s3Input.value
+  return Boolean(input.endpoint && input.region && input.bucket && input.access_key_id && (reuseSecret.value || secret.value))
+})
+const pending = computed<StorageInput | undefined>(() => {
+  const saved = props.settings
+  if (storage.value === 'local') return saved.storage === 'local' ? undefined : { storage: 'local', s3: null }
+  if (!s3Ready.value) return
+  const input = s3Input.value
+  if (saved.storage === 's3' && sameDestination.value && saved.s3?.prefix === input.prefix && !secret.value) return
+  return { storage: 's3', s3: input }
 })
 
 function apply(value: S3View | null) {
@@ -37,24 +56,19 @@ watch(() => props.settings, settings => {
   apply(settings.s3)
 }, { immediate: true })
 
-function s3Input(): S3Input {
-  return {
-    endpoint: draft.endpoint.trim(),
-    region: draft.region.trim(),
-    bucket: draft.bucket.trim(),
-    prefix: draft.prefix.trim(),
-    access_key_id: draft.access_key_id.trim(),
-    path_style: draft.path_style,
-    ...(secret.value ? { secret_access_key: secret.value } : {}),
-  }
+function save() {
+  if (!props.busy && pending.value) emit('save', pending.value)
+}
+
+function test() {
+  if (!props.busy && storage.value === 's3' && s3Ready.value) emit('test', s3Input.value)
 }
 </script>
 
 <template>
   <section class="backup-card" aria-labelledby="backup-storage-title">
     <h2 id="backup-storage-title">存储配置</h2>
-    <a-form layout="vertical" :model="draft" :disabled="busy"
-      @finish="emit('save', { storage, s3: storage === 's3' ? s3Input() : null })">
+    <a-form layout="vertical" :model="draft" :disabled="busy" @finish="save">
       <a-form-item label="存储位置">
         <RadioGroup v-model:value="storage" aria-label="备份存储位置">
           <Radio value="local">本地存储</Radio>
@@ -93,11 +107,10 @@ function s3Input(): S3Input {
       </div>
       <p v-else class="backup-hint">将压缩归档写入服务端的本地备份目录。</p>
       <a-space wrap>
-        <a-button v-if="storage === 's3'" :loading="action === 'test'" :disabled="!reuseSecret && !secret"
-          @click="emit('test', s3Input())">
+        <a-button v-if="storage === 's3'" :loading="action === 'test'" :disabled="busy || !s3Ready" @click="test">
           测试连接
         </a-button>
-        <a-button type="primary" html-type="submit" :loading="action === 'storage'">保存存储配置</a-button>
+        <a-button type="primary" html-type="submit" :disabled="busy || !pending" :loading="action === 'storage'">保存存储配置</a-button>
       </a-space>
     </a-form>
   </section>

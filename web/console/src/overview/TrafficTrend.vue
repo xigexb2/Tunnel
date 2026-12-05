@@ -57,7 +57,7 @@ const window = computed<Window>(() => {
   return { from, until, period: 'day', step: (option.months && option.months > 1 ? 7 : 1) * day }
 })
 
-watch([window, () => store.project], async ([range], _, onCleanup) => {
+watch([window, () => store.account?.username], async ([range], _, onCleanup) => {
   const request = new AbortController()
   onCleanup(() => request.abort())
   const query: ReportQuery = {

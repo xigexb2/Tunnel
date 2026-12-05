@@ -2,8 +2,9 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { api, ApiError, type Mapping } from '../api'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import BandwidthRateField from './BandwidthRateField.vue'
-import { describeRate, rateDraft, readRate, type ByteRate, type BandwidthDirection, type DirectionRates, type RateDraft } from './bandwidth-fields'
+import { describeRate, rateChanged, rateDraft, readRate, type ByteRate, type BandwidthDirection, type DirectionRates, type RateDraft } from './bandwidth-fields'
 import './traffic-settings.css'
 
 type ConnectionDirection = 'connection_ingress' | 'connection_egress'
@@ -29,6 +30,9 @@ const saving = ref(false)
 const loadError = ref('')
 const formError = ref('')
 const lifetime = new AbortController()
+const dirty = computed(() => open.value && scopes.value.some(scope =>
+  scope.directions.some(key => rateChanged(draft[key], limits.value?.[key])),
+))
 
 function endpoint() {
   return '/mapping-bandwidth' + props.mapping.path.split('/').map(encodeURIComponent).join('/')
@@ -117,9 +121,8 @@ onUnmounted(() => lifetime.abort())
     </div>
   </section>
 
-  <a-modal :open="open" centered :title="`${mapping.label} · 限速`" :confirm-loading="saving" ok-text="保存限速" :width="600"
-    :closable="!saving" :keyboard="!saving" :mask-closable="false" :cancel-button-props="{ disabled: saving }"
-    @ok="save" @cancel="!saving && (open = false)">
+  <BusinessDrawer :open="open" modal :title="`${mapping.label} · 限速`" :width="600" :busy="saving" :dirty="dirty"
+    @close="open = false">
     <a-alert v-if="formError" :message="formError" type="error" show-icon class="traffic-settings-feedback" />
     <p class="traffic-settings-help">入向从访问方到内网目标，出向方向相反。共享和{{ connectionScope }}限速同时生效。未设置的{{ connectionScope }}方向继承提供端客户端的默认值。</p>
     <a-form v-if="open" :model="draft" class="bandwidth-scopes bandwidth-form" layout="vertical" @finish="save">
@@ -131,7 +134,11 @@ onUnmounted(() => lifetime.abort())
         </div>
       </fieldset>
     </a-form>
-  </a-modal>
+    <template #footer="{ requestClose }">
+      <a-button :disabled="saving" @click="requestClose">取消</a-button>
+      <a-button type="primary" :loading="saving" @click="save">保存限速</a-button>
+    </template>
+  </BusinessDrawer>
 </template>
 
 <style scoped>

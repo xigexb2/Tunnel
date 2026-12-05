@@ -50,8 +50,8 @@ function relayCreated(relay: MqttRelay) {
   attempt.value++
 }
 
-watch(() => state.project, () => { creating.value = false })
-watch([() => draft.value.type, attempt, () => state.project], async ([type], _, onCleanup) => {
+watch(() => state.account?.username, () => { creating.value = false })
+watch([() => draft.value.type, attempt, () => state.account?.username], async ([type], _, onCleanup) => {
   profiles.value = []
   loading.value = type === 'mqtt'
   error.value = ''

@@ -36,6 +36,7 @@ const ADMITTED: &str = concat!(
     admitted_device!("d.id"),
 );
 
+/// 设备启用状态和授权修订，修订号按字符串序列化
 #[derive(Serialize)]
 pub struct DeviceAccess {
     pub enabled: bool,
@@ -44,6 +45,7 @@ pub struct DeviceAccess {
     pub revoked: bool,
 }
 
+/// 带预期修订的设备状态变更，`now_ms` 为 Unix 毫秒
 pub struct DeviceAccessUpdate<'a> {
     pub actor: &'a str,
     pub expected_revision: i64,
@@ -61,7 +63,7 @@ impl Database {
         let lock = self.sql("UPDATE accounts SET role=role WHERE username=?");
         let lookup = self.sql(
             "SELECT a.username FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
-             WHERE a.username=? AND a.role IN ('admin','maintainer','operator','project') AND COALESCE(s.enabled,1)=1",
+             WHERE a.username=? AND a.role IN ('admin','maintainer','operator') AND COALESCE(s.enabled,1)=1",
         );
         let found = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*lock))
@@ -78,6 +80,7 @@ impl Database {
         Ok(())
     }
 
+    /// 检查设备或其所属账号是否已阻止准入
     pub async fn device_admission_blocked(&self, device: &str) -> Result<bool> {
         let query = self.sql(ADMITTED);
         let admitted = native_read!(self, pool, {
@@ -89,6 +92,7 @@ impl Database {
         Ok(admitted == 0)
     }
 
+    /// 在调用方事务的快照中检查设备准入状态
     pub(crate) async fn device_admission_blocked_in(
         &self,
         tx: &mut NativeTransaction,
@@ -104,6 +108,7 @@ impl Database {
         Ok(admitted == 0)
     }
 
+    /// 读取当前账号的设备授权，设备不存在或不归属时返回空值
     pub async fn device_access(&self, owner: &str, device: &str) -> Result<Option<DeviceAccess>> {
         let query = self.sql(
             "SELECT COALESCE(s.enabled,1),COALESCE(s.revision,0),
@@ -125,6 +130,7 @@ impl Database {
         }))
     }
 
+    /// 按预期修订更新授权与安全审计，拒绝被永久吊销的设备
     pub async fn set_device_access(
         &self,
         owner: &str,

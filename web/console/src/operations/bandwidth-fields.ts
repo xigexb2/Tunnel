@@ -8,17 +8,18 @@ export const maxRate = 2 ** 40
 export const minBurst = 65507
 export const maxBurst = 16 * 1024 * 1024
 
-const formatNumber = new Intl.NumberFormat('zh-CN')
-const rateUnits = [[2 ** 40, 'TiB/s'], [2 ** 30, 'GiB/s'], [2 ** 20, 'MiB/s'], [2 ** 10, 'KiB/s']] as const
-
 export function rateDraft(rate?: ByteRate | null): RateDraft {
   return { enabled: Boolean(rate), rate: rate?.bytes_per_second ?? 1024 * 1024, burst: rate?.burst_bytes ?? 64 * 1024 }
 }
 
+export function rateChanged(draft: RateDraft, saved?: ByteRate | null) {
+  if (!draft.enabled || !saved) return draft.enabled !== Boolean(saved)
+  return draft.rate !== saved.bytes_per_second || draft.burst !== saved.burst_bytes
+}
+
 export function describeRate(rate?: ByteRate | null, whenUnset = '不限速') {
   if (!rate) return whenUnset
-  const [size, unit] = rateUnits.find(([size]) => rate.bytes_per_second % size === 0) ?? [1, 'B/s']
-  return `${formatNumber.format(rate.bytes_per_second / size)} ${unit}（突发 ${formatNumber.format(rate.burst_bytes)} 字节）`
+  return `${formatByteRate(rate.bytes_per_second)}（突发 ${formatBytes(rate.burst_bytes)}）`
 }
 
 export function readRate({ enabled, rate, burst }: RateDraft, label: string): ByteRate | null {
@@ -33,3 +34,4 @@ export function readRate({ enabled, rate, burst }: RateDraft, label: string): By
   }
   return { bytes_per_second: rate, burst_bytes: burst }
 }
+import { formatByteRate, formatBytes } from '../display/quantities'

@@ -28,7 +28,7 @@ const domainOptions = computed(() => eligibleDomains.value.map(row => ({
 })))
 const eligiblePorts = computed(() => listeners.value?.[draft.kind] ?? [])
 const ports = computed(() => eligiblePorts.value.map(value => ({ value, label: String(value) })))
-const dirty = computed(() => draft.label !== (props.current?.label ?? '') || draft.host !== (props.current?.host ?? '')
+const dirty = computed(() => draft.label.trim() !== (props.current?.label ?? '') || draft.host !== (props.current?.host ?? '')
   || draft.kind !== (props.current?.kind ?? 'ws') || draft.port !== (props.current?.port ?? eligiblePorts.value[0]))
 
 watch([() => props.owner, reload], async ([owner], _, cleanup) => {

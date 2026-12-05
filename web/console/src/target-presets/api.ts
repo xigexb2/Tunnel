@@ -1,4 +1,4 @@
-import { accountApi, projectRequest } from '../api'
+import { api, consoleSessionSignal } from '../api'
 
 export type TargetPresetAddress = { label: string; host: string }
 export type TargetPresetPort = { label: string; port: number }
@@ -18,17 +18,17 @@ function remember(scope: AbortSignal, value: TargetPresets): TargetPresets {
 }
 
 export async function loadTargetPresets(signal?: AbortSignal): Promise<TargetPresets> {
-  const scope = projectRequest().signal
-  return remember(scope, await accountApi<TargetPresets>(path, 'GET', undefined, signal))
+  const scope = consoleSessionSignal()
+  return remember(scope, await api<TargetPresets>(path, 'GET', undefined, signal))
 }
 
 export async function saveTargetPresets(presets: TargetPresets, signal?: AbortSignal): Promise<TargetPresets> {
-  const scope = projectRequest().signal
-  return remember(scope, await accountApi<TargetPresets>(path, 'PUT', presets, signal))
+  const scope = consoleSessionSignal()
+  return remember(scope, await api<TargetPresets>(path, 'PUT', presets, signal))
 }
 
 export function targetPresetOptions(): Promise<TargetPresets> {
-  const scope = projectRequest().signal
+  const scope = consoleSessionSignal()
   const stored = snapshots.get(scope)
   if (stored && stored.expiresAt > Date.now()) return Promise.resolve(stored.value)
   const request = pending.get(scope)

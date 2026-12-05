@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import { normalizeSource, sourceHint } from '../../security/source-rules'
 import type { LoginBanRule, LoginBanRuleInput } from './ban-rules-api'
@@ -18,6 +18,7 @@ const units = [
 ] as const
 type Mode = (typeof modes)[number]['value']
 type Unit = (typeof units)[number]['value']
+const fixedUnitSeconds = { week: 604800, day: 86400, hour: 3600, minute: 60, second: 1 }
 const mode: Mode = !props.rule ? 'duration' : props.rule.expires_at === null ? 'permanent' : 'date'
 const expiresAt = new Date((props.rule?.expires_at ?? (Date.now() / 1000 + 30 * 86400)) * 1000)
 const localDate = new Date(expiresAt.getTime() - expiresAt.getTimezoneOffset() * 60_000)
@@ -25,13 +26,24 @@ const form = reactive({
   source: props.rule?.source ?? '', mode: mode as Mode, duration: 30 as number | null, unit: 'day' as Unit,
   expiresAt: localDate.toISOString().slice(0, 19),
 })
-const initial = JSON.stringify(form)
+const sourceRule = computed(() => normalizeSource(form.source))
+function draftSignature() {
+  const source = sourceRule.value ?? form.source.trim()
+  if (form.mode === 'permanent') return JSON.stringify({ source, permanent: true })
+  if (form.mode === 'date') return JSON.stringify({ source, expiresAt: new Date(form.expiresAt).getTime() })
+  const count = Number(form.duration)
+  const unit = form.unit
+  return JSON.stringify(unit === 'month' || unit === 'year'
+    ? { source, months: count * (unit === 'year' ? 12 : 1) }
+    : { source, seconds: count * fixedUnitSeconds[unit] })
+}
+const initial = draftSignature()
+const dirty = computed(() => draftSignature() !== initial)
 const fieldError = ref('')
 
 function endOfDuration(now: number, count: number, unit: Unit): number {
   if (unit !== 'month' && unit !== 'year') {
-    const seconds = { week: 604800, day: 86400, hour: 3600, minute: 60, second: 1 }
-    return now + count * seconds[unit] * 1000
+    return now + count * fixedUnitSeconds[unit] * 1000
   }
   // 月末顺延到目标月的最后一天，例如 1 月 31 日加一个月。
   const date = new Date(now)
@@ -46,7 +58,7 @@ function endOfDuration(now: number, count: number, unit: Unit): number {
 
 function submit() {
   fieldError.value = ''
-  const source = normalizeSource(form.source)
+  const source = sourceRule.value
   if (!source) {
     fieldError.value = '请输入有效的来源。' + sourceHint
     return
@@ -71,7 +83,7 @@ function submit() {
 </script>
 
 <template>
-  <BusinessDrawer :title="rule ? '编辑封禁规则' : '添加封禁规则'" :busy="busy" :dirty="initial !== JSON.stringify(form)"
+  <BusinessDrawer :title="rule ? '编辑封禁规则' : '添加封禁规则'" :busy="busy" :dirty="dirty"
     @close="emit('close')">
     <a-alert v-if="fieldError || error" :message="fieldError || error" type="error" show-icon />
     <a-form :model="form" layout="vertical" @finish="submit">

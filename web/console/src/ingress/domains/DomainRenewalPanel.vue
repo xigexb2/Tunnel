@@ -9,7 +9,7 @@ import {
 } from './certificate-renewal-api'
 
 const props = defineProps<{ host: string; active: boolean; canManage: boolean; certificateUploadedAt?: number }>()
-const emit = defineEmits<{ busy: [busy: boolean]; renewed: [] }>()
+const emit = defineEmits<{ busy: [busy: boolean]; dirty: [value: boolean]; renewed: [] }>()
 const scope = new AbortController()
 const view = ref<RenewalView>()
 const editing = ref<{ policy?: RenewalPolicy }>()
@@ -90,6 +90,9 @@ watch(() => props.active, active => {
   if (active) void load()
   else cancelRead()
 }, { immediate: true })
+watch([editing, () => props.canManage], ([editor, canManage]) => {
+  if (!editor || !canManage) emit('dirty', false)
+})
 
 watch([() => props.active, () => policy.value?.status, () => policy.value?.enabled, () => view.value?.available, writing],
   ([active, status, enabled, available, saving], _, cleanup) => {
@@ -177,7 +180,7 @@ function remove() {
     <template v-else>
       <a-alert v-if="!view.available" type="info" show-icon message="服务端尚未启用 DNS-01 签发" />
       <DomainRenewalEditor v-if="editing && canManage" :policy="editing.policy" :available="view.available" :busy="writing"
-        @save="save" @cancel="cancelEdit" />
+        @save="save" @cancel="cancelEdit" @dirty="emit('dirty', $event)" />
       <template v-else>
         <dl v-if="policy" class="compact-card__facts renewal-details" aria-live="polite">
           <div><dt>DNS 服务商</dt><dd>{{ Object.hasOwn(dnsProviders, policy.provider) ? dnsProviders[policy.provider].label : '未知服务商' }}</dd></div>

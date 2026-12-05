@@ -1,24 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Status } from './api'
+import { byteParts, formatCount } from './display/quantities'
 import MetricTile from './overview/MetricTile.vue'
 
 const props = defineProps<{ status: Status }>()
 
-const number = (count: string) => BigInt(count).toLocaleString('zh-CN')
-const byteUnits = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB']
-const byteNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
 function transfer(count: string) {
-  const bytes = BigInt(count)
-  let scale = 1n
-  let index = 0
-  while (index < byteUnits.length - 1 && bytes >= scale * 1024n) {
-    scale *= 1024n
-    index++
-  }
-  // 按整数舍入后再转为小数，完整字节数另行保留。
-  const hundredths = (bytes * 100n + scale / 2n) / scale
-  return { value: byteNumber.format(Number(hundredths) / 100), unit: byteUnits[index], exact: number(count) + ' B' }
+  const display = byteParts(count)
+  return { ...display, exact: display.unit ? formatCount(count) + ' B' : undefined }
 }
 const upload = computed(() => transfer(props.status.upload))
 const download = computed(() => transfer(props.status.download))
@@ -33,8 +23,8 @@ const download = computed(() => transfer(props.status.download))
     <slot />
     <template v-if="status.udp_active !== undefined && status.datagrams_up !== undefined && status.datagrams_down !== undefined">
       <MetricTile label="活跃 UDP 会话" :value="status.udp_active" icon="activity" />
-      <MetricTile label="入 UDP 数据报" :value="number(status.datagrams_up)" icon="package" tone="incoming" />
-      <MetricTile label="出 UDP 数据报" :value="number(status.datagrams_down)" icon="package" tone="outgoing" />
+      <MetricTile label="入 UDP 数据报" :value="formatCount(status.datagrams_up)" icon="package" tone="incoming" />
+      <MetricTile label="出 UDP 数据报" :value="formatCount(status.datagrams_down)" icon="package" tone="outgoing" />
     </template>
   </section>
 </template>

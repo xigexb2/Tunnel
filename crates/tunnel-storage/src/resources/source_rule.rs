@@ -1,4 +1,4 @@
-//! 安全组和登录封禁共用的来源匹配器。
+//! 安全组和登录封禁共用的来源地址、网段及地理规则匹配器
 
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -8,6 +8,7 @@ use std::{
 };
 use tunnel_geox::{GeoSelector, GeoSnapshot, active_snapshot};
 
+/// 经过规范化的单地址、网段或地理条件
 #[derive(Clone)]
 pub struct SourceRule(Source);
 
@@ -28,6 +29,7 @@ enum Source {
 }
 
 impl SourceRule {
+    /// 解析最多 64 字节的来源条件，网络格式或前缀非法时返回错误
     pub fn parse(value: &str) -> Result<Self> {
         let value = match value.trim() {
             "国内" | "中国" | "中国大陆" => "GEOIP,CN",
@@ -133,6 +135,7 @@ pub struct SourceLookup {
 }
 
 impl SourceLookup {
+    /// 以单个来源地址构造可在多条规则之间共享的查询上下文
     pub fn new(ip: IpAddr) -> Self {
         Self {
             ip: ip.to_canonical(),
@@ -141,6 +144,7 @@ impl SourceLookup {
         }
     }
 
+    /// 用同一来源查询匹配地址、网段或地理条件
     pub fn matches(&self, rule: &SourceRule) -> bool {
         match (&rule.0, self.ip) {
             (Source::Address(source), ip) => *source == ip,

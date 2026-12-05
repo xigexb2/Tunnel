@@ -2,7 +2,7 @@
 
 use crate::{
     Api, ApiError, ClientIp, LoginIpBans, SecurityPolicy, SecuritySettings, accounts, failure,
-    login_captcha::LoginCaptcha, projects, write_guard,
+    login_captcha::LoginCaptcha, write_guard,
 };
 use axum::{
     Extension, Json, Router,
@@ -36,9 +36,6 @@ pub(super) fn router() -> Router<Arc<State>> {
 async fn admin(state: &State, headers: &HeaderMap, write: bool) -> Result<Account, ApiError> {
     if write {
         write_guard(headers)?;
-    }
-    if projects::requested(headers)?.is_some() {
-        return Err(ApiError(StatusCode::FORBIDDEN, "请在个人空间管理登录安全"));
     }
     let account = accounts::session_account(state, headers).await?;
     accounts::check_permission(account, Permission::Accounts)

@@ -32,7 +32,7 @@ pub(super) fn register(document: &mut Value, write: &Value) {
     );
     challenge["security"] = json!([{"sessionCookie":[]}, {}]);
     challenge["description"] = json!(
-        "挑战保留 60 秒且仅可使用一次，绑定目标相对 URL、来源 IP、当前会话和项目空间。登录可在会话建立前申请，其他路径需有效会话。"
+        "挑战保留 60 秒且仅可使用一次，绑定目标相对 URL、来源 IP 和当前会话。登录可在会话建立前申请，其他路径需有效会话。"
     );
     challenge["responses"]["444"] = json!({"description":"登录来源 IP 已封禁，响应体为空"});
     paths["/credential-challenges"]["post"] = challenge;

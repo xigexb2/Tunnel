@@ -34,7 +34,7 @@ const ANONYMOUS_PER_SOURCE_CAPACITY: usize = 24;
 const MAX_WIRE_BYTES: usize = 8192;
 const MAX_CLEAR_BYTES: usize = 4096;
 
-pub(super) struct Challenges {
+pub(crate) struct Challenges {
     state: Arc<tunnel_session::State>,
     pending: Mutex<Pending>,
 }
@@ -68,20 +68,22 @@ struct ChallengeResponse {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Envelope {
+pub(crate) struct Envelope {
     challenge_id: Uuid,
     public_key: String,
     nonce: String,
     ciphertext: String,
 }
 
-pub(super) struct CredentialJson<T>(pub(super) T);
-pub(super) struct RotationJson<T>(pub(super) T, pub(super) bool);
+/// 请求体携带一次性加密信封，提取后交给处理器做业务授权和校验
+pub(crate) struct CredentialJson<T>(pub(crate) T);
+/// 轮换接口按输入类型接收普通或加密请求，布尔值表示是否使用加密信封
+pub(crate) struct RotationJson<T>(pub(crate) T, pub(crate) bool);
 
-pub(super) type Password = Zeroizing<String>;
+pub(crate) type Password = Zeroizing<String>;
 
 impl Challenges {
-    pub(super) fn new(state: Arc<tunnel_session::State>) -> Self {
+    pub(crate) fn new(state: Arc<tunnel_session::State>) -> Self {
         Self {
             state,
             pending: Mutex::default(),
@@ -114,7 +116,7 @@ fn release_source(counts: &mut HashMap<IpAddr, usize>, source: IpAddr) {
     }
 }
 
-pub(super) fn router<S: Clone + Send + Sync + 'static>(challenges: Arc<Challenges>) -> Router<S> {
+pub(crate) fn router<S: Clone + Send + Sync + 'static>(challenges: Arc<Challenges>) -> Router<S> {
     Router::new()
         .route("/api/v1/credential-challenges", post(issue))
         .layer(DefaultBodyLimit::max(1024))
@@ -180,7 +182,7 @@ async fn issue(
         (ANONYMOUS_CAPACITY, ANONYMOUS_PER_SOURCE_CAPACITY)
     } else {
         if input.path.starts_with("/system/backup/") {
-            crate::role_permissions::personal_admin(&challenges.state, &headers).await?;
+            crate::role_permissions::admin_session(&challenges.state, &headers).await?;
         } else {
             accounts::session_account(&challenges.state, &headers).await?;
         }
@@ -270,7 +272,8 @@ fn decrypt<T: DeserializeOwned>(parts: &Parts, envelope: Envelope) -> Result<T, 
     decrypt_bounded(parts, envelope, MAX_CLEAR_BYTES)
 }
 
-pub(super) fn decrypt_bounded<T: DeserializeOwned>(
+/// 消费一次性挑战并校验来源、请求路径与会话，随后在明文字节上限内解析表单
+pub(crate) fn decrypt_bounded<T: DeserializeOwned>(
     parts: &Parts,
     envelope: Envelope,
     max_clear_bytes: usize,
@@ -319,13 +322,10 @@ pub(super) fn decrypt_bounded<T: DeserializeOwned>(
 }
 
 fn scope(headers: &HeaderMap) -> digest::Digest {
-    let mut digest = digest::Context::new(&digest::SHA256);
-    digest.update(accounts::session(headers).unwrap_or_default().as_bytes());
-    digest.update(&[0]);
-    if let Some(project) = headers.get("x-xigexb-project") {
-        digest.update(project.as_bytes());
-    }
-    digest.finish()
+    digest::digest(
+        &digest::SHA256,
+        accounts::session(headers).unwrap_or_default().as_bytes(),
+    )
 }
 
 fn open(
@@ -368,7 +368,7 @@ fn open(
     Ok(bytes)
 }
 
-pub(super) fn invalid() -> ApiError {
+pub(crate) fn invalid() -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, "密码密文无效或已过期，请重新提交")
 }
 

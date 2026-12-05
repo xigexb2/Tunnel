@@ -1,12 +1,13 @@
 //! 当前安装一次创建所有业务表和索引。
 
 use crate::{
-    bandwidth,
-    database::{gateway, indexes, maintenance},
-    device_rotation, gateway_rotation, history, managed_bootstrap,
+    database::{gateway, indexes, maintenance, managed_bootstrap, schema},
+    device_rotation, gateway_rotation, history,
     mappings::{lifecycle::versions as mapping_versions, route_quota},
     material_rotation, native_backends, notifications, private_access, protocol_catalog,
-    public_ingress, resources, schema, visitor_operations,
+    public_ingress, resources,
+    resources::bandwidth,
+    visitor_operations,
 };
 
 pub(super) const TABLES: &[&str] = &[
@@ -28,7 +29,6 @@ pub(super) const TABLES: &[&str] = &[
     material_rotation::SCHEMA,
     private_access::grants::SCHEMA,
     route_quota::SCHEMA,
-    crate::projects::SCHEMA,
     crate::mappings::lifecycle::SCHEMA,
     crate::mappings::relay_protocol::SCHEMA,
     crate::native_backends::HEALTH_SCHEMA,

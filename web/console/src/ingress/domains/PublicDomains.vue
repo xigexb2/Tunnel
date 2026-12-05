@@ -2,15 +2,13 @@
 import { computed, ref, useId, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import type { Account } from '../../api'
-import { useConsole } from '../../store'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import PublicDomainList from './PublicDomainList.vue'
 import DomainCertificateDialog from './DomainCertificateDialog.vue'
 import { getPublicDomains, removePublicDomain, savePublicDomain, updatePublicDomain, type PublicDomain } from '../public-api'
 
 const props = defineProps<{ account: Account; accounts: Account[]; canConfigure: boolean }>()
-const workspace = useConsole()
-const canManageDomains = computed(() => props.canConfigure && props.account.role === 'admin' && !workspace.project)
+const canManageDomains = computed(() => props.canConfigure && props.account.role === 'admin')
 const domains = ref<PublicDomain[]>([])
 const busy = ref(false)
 const writing = ref(false)
@@ -22,10 +20,9 @@ const editor = ref<{ previous?: PublicDomain; host: string; owner: string }>()
 const certificateHost = ref<string>()
 const certificate = computed(() => domains.value.find(row => row.host === certificateHost.value))
 const owners = computed(() => [...new Set([props.account.username, ...props.accounts.map(item => item.username)])]
-  .map(username => ({ label: username, value: username }))
-  .concat(workspace.projects.map(project => ({ label: '项目 · ' + project.name, value: project.owner }))))
+  .map(username => ({ label: username, value: username })))
 
-watch([() => workspace.project, () => props.account.username, revision], async (_, __, cleanup) => {
+watch([() => props.account.username, revision], async (_, __, cleanup) => {
   const request = new AbortController()
   cleanup(() => request.abort())
   busy.value = true
@@ -106,7 +103,7 @@ function certificateChanged() {
     <PublicDomainList :domains="domains" :busy="busy || writing" :can-manage-domains="canManageDomains"
       @add="edit()" @edit="edit" @remove="remove" @refresh="revision += 1" @certificate="certificateHost = $event.host" />
     <BusinessDrawer v-if="canManageDomains && editor" :title="editor.previous ? '编辑域名' : '添加域名'"
-      :width="520" :busy="writing" :dirty="editor.host !== (editor.previous?.host ?? '') || editor.owner !== (editor.previous?.owner ?? account.username)"
+      :width="520" :busy="writing" :dirty="editor.host.trim().toLowerCase() !== (editor.previous?.host ?? '') || editor.owner !== (editor.previous?.owner ?? account.username)"
       @close="editor = undefined">
       <a-form :id="formId" layout="vertical" class="public-domain-form" @submit="save">
         <a-alert v-if="formError" type="error" show-icon :message="formError" />

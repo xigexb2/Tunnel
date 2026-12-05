@@ -1,7 +1,7 @@
 //! 首次部署登记使用原生读写连接和唯一键仲裁。
 
 use super::Repository;
-use crate::{Database, managed_bootstrap::BootstrapBinding, write_queue::Lane};
+use crate::{Database, database::managed_bootstrap::BootstrapBinding, write_queue::Lane};
 use anyhow::{Context, Result, ensure};
 use sqlx::Row;
 

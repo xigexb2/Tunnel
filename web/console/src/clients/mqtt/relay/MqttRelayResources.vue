@@ -30,7 +30,7 @@ function setPage(next: number, size: number) {
 }
 
 watch(search, () => { page.value = 1 })
-watch([search, page, pageSize, revision, () => state.project], ([keyword, current, size], previous, cleanup) => {
+watch([search, page, pageSize, revision, () => state.account?.username], ([keyword, current, size], previous, cleanup) => {
   const request = new AbortController()
   loading.value = true
   error.value = ''
@@ -54,7 +54,7 @@ watch([search, page, pageSize, revision, () => state.project], ([keyword, curren
   })
 }, { immediate: true })
 
-watch(() => state.project, () => {
+watch(() => state.account?.username, () => {
   editor.value = undefined
   rows.value = []
   total.value = 0

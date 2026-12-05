@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatLatency } from '../../display/quantities'
 import { computed } from 'vue'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import { proxyAddress, proxyCountry, proxyQuality, type DownloadProxy } from './api'
@@ -15,7 +16,7 @@ const passed = computed(() => checks.value.filter(check => check.ok).length)
       <a-descriptions-item label="代理">{{ row.name }}</a-descriptions-item>
       <a-descriptions-item label="地址"><code>{{ proxyAddress(row) }}</code></a-descriptions-item>
       <a-descriptions-item label="通过">{{ passed }} / {{ checks.length }}</a-descriptions-item>
-      <a-descriptions-item label="连接耗时">{{ row.latency_ms == null ? '—' : row.latency_ms + ' ms' }}</a-descriptions-item>
+      <a-descriptions-item label="连接耗时">{{ formatLatency(row.latency_ms) }}</a-descriptions-item>
       <a-descriptions-item v-if="row.report?.quality" label="等级">{{ proxyQuality(row.report.quality) }}</a-descriptions-item>
       <a-descriptions-item v-if="row.report?.exit_ip" label="出口 IP">{{ row.report.exit_ip }}</a-descriptions-item>
       <a-descriptions-item v-if="row.report?.country_code" label="出口地区">{{ proxyCountry(row.report.country_code) }}</a-descriptions-item>
@@ -26,7 +27,7 @@ const passed = computed(() => checks.value.filter(check => check.ok).length)
         <a-tag :color="check.ok ? 'green' : 'red'">{{ check.ok ? '通过' : '失败' }}</a-tag>
       </template></vxe-column>
       <vxe-column title="延迟" width="90"><template #default="{ row: check }">
-        {{ check.latency_ms == null ? '—' : check.latency_ms + ' ms' }}
+        {{ formatLatency(check.latency_ms) }}
       </template></vxe-column>
       <vxe-column field="message" title="说明" min-width="130" class-name="wrap-table-cell" />
     </business-table>

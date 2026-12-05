@@ -126,7 +126,7 @@ impl MqttDeploymentProfiles {
                     && tunnel_storage::valid_mqtt_identifier(&profile.owner)
                     && (1..=60).contains(&profile.label.trim().chars().count())
                     && !profile.label.chars().any(char::is_control),
-                "MQTT 中继标识、所属空间或名称无效"
+                "MQTT 中继标识、所属账号或名称无效"
             );
             ensure!(
                 valid_segment(&profile.namespace)
@@ -181,7 +181,7 @@ impl MqttDeploymentProfiles {
             *shared |= profile.allow_shared;
             ensure!(
                 !(*multiple_owners && *shared),
-                managed::InvalidProfile("MQTT 共用认证账号不能跨管理空间使用")
+                managed::InvalidProfile("MQTT 共用认证凭据仅限同一管理账号使用")
             );
         }
         MqttProfiles::new(catalog)

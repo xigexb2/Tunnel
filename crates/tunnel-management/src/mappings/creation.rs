@@ -69,7 +69,7 @@ pub(crate) async fn create_visitor_mapping(
     {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "请选择当前工作区的客户端",
+            "请选择当前账号下的客户端",
         ));
     }
     let listen: SocketAddr = input.listen.parse().map_err(|_| {

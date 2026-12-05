@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS account_target_presets (
 pub const MAX_PRESET_ENTRIES: usize = 100;
 pub const MAX_PRESET_LABEL: usize = 60;
 
+/// 按账号保存的目标地址和端口集合，以修订号检测并发覆盖
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TargetPresets {
@@ -30,6 +31,7 @@ pub struct TargetPresets {
     pub ports: Vec<TargetPortPreset>,
 }
 
+/// 带显示名称的目标主机名或 IP 地址
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TargetAddressPreset {
@@ -37,6 +39,7 @@ pub struct TargetAddressPreset {
     pub host: String,
 }
 
+/// 带显示名称的目标端口，端口必须非零
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TargetPortPreset {
@@ -71,6 +74,7 @@ impl Default for TargetPresets {
 }
 
 impl TargetPresets {
+    /// 校验并规范化名称、地址及端口，失败时不能保存该集合
     pub fn normalize(mut self) -> Result<Self, &'static str> {
         if self.addresses.len() > MAX_PRESET_ENTRIES || self.ports.len() > MAX_PRESET_ENTRIES {
             return Err("目的地址和服务端口各最多保存 100 条");
@@ -132,13 +136,13 @@ fn normalize_host(host: &str) -> Result<String, &'static str> {
 }
 
 impl Database {
-    /// 仅为新建个人空间写入初始预设，随账号事务一并提交。
+    /// 为新建账号写入初始预设，随账号事务一并提交。
     pub(super) async fn seed_target_presets(
         &self,
         transaction: &mut NativeTransaction,
         owner: &str,
     ) -> Result<()> {
-        let ports = serde_json::to_string(&service_ports::new_workspace_ports())?;
+        let ports = serde_json::to_string(&service_ports::default_ports())?;
         native_transaction!(transaction, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO account_target_presets(owner,revision,addresses,ports) VALUES(?,1,'[]',?)",
@@ -151,6 +155,7 @@ impl Database {
         Ok(())
     }
 
+    /// 读取账号目标预设，无个人记录时返回服务内置值
     pub async fn target_presets(&self, owner: &str) -> Result<TargetPresets> {
         let row: Option<(i64, String, String)> = native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(

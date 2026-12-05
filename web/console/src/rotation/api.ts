@@ -95,8 +95,7 @@ const date = new Intl.DateTimeFormat('zh-CN', {
 })
 export const rotationTime = (value?: number | null) => value ? date.format(value * 1000) : '—'
 export const secondsPerHour = 3600
-const hours = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 })
-export const rotationHours = (seconds: number) => hours.format(seconds / secondsPerHour) + ' 小时'
+export const rotationDuration = (seconds: number) => formatDuration(seconds * 1000)
 
 export function rotationInterval(value: number | null | undefined, maxHours: number) {
   if (value == null || !Number.isFinite(value) || value < 1 || value > maxHours) return undefined
@@ -117,3 +116,4 @@ export function newRequestId() {
   const raw = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')
   return [raw.slice(0, 8), raw.slice(8, 12), raw.slice(12, 16), raw.slice(16, 20), raw.slice(20)].join('-')
 }
+import { formatDuration } from '../display/quantities'

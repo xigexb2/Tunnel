@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { formatBytes, formatCount } from '../../display/quantities'
 import ListPagination from '../../lists/ListPagination.vue'
 import { downloadBackup, type BackupRecord, type BackupStatus } from './api'
 
@@ -18,7 +19,6 @@ const dateFormat = computed(() => new Intl.DateTimeFormat('zh-CN', {
   timeStyle: 'medium',
   timeZone: props.timezone,
 }))
-const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
 const sorted = computed(() => [...props.rows].sort((left, right) => right.created_at - left.created_at))
 const visible = computed(() => sorted.value.slice((page.value - 1) * size.value, page.value * size.value))
 
@@ -31,11 +31,6 @@ function setPage(nextPage: number, nextSize: number) {
   size.value = nextSize
 }
 
-function formatSize(bytes: number) {
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
-  const power = bytes > 0 ? Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1) : 0
-  return numberFormat.format(bytes / (1024 ** power)) + ' ' + units[power]
-}
 </script>
 
 <template>
@@ -70,7 +65,9 @@ function formatSize(bytes: number) {
               <p v-if="record.error" class="backup-error">{{ record.error }}</p>
             </td>
             <td><a-tag :color="statusView[record.status].color">{{ statusView[record.status].title }}</a-tag></td>
-            <td>{{ record.status === 'completed' ? formatSize(record.size) : '—' }}</td>
+            <td :title="record.status === 'completed' ? formatCount(record.size) + ' B' : undefined">
+              {{ record.status === 'completed' ? formatBytes(record.size) : '—' }}
+            </td>
             <td>{{ record.storage === 'local' ? '本地' : 'S3' }}</td>
             <td>{{ record.trigger === 'manual' ? '手动' : '定时' }}</td>
             <td>{{ dateFormat.format(new Date(record.created_at * 1000)) }}</td>

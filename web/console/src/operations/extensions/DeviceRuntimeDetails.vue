@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Client } from '../../api'
+import { formatDuration } from '../../display/quantities'
 import RecordTime from '../../lists/RecordTime.vue'
 import { relayLabels } from '../mapping-fields'
 
@@ -24,7 +25,7 @@ function featureName(key: string) {
         <RecordTime :seconds="device.last_connected_at == null ? null : device.last_connected_at / 1000" />
       </a-descriptions-item>
       <a-descriptions-item label="客户端心跳间隔">
-        {{ device.control_heartbeat_secs == null ? '—' : device.control_heartbeat_secs + ' 秒' }}
+        {{ formatDuration(device.control_heartbeat_secs == null ? null : device.control_heartbeat_secs * 1000) }}
       </a-descriptions-item>
       <a-descriptions-item label="证书指纹"><code class="runtime-value">{{ device.certificate || '—' }}</code></a-descriptions-item>
       <a-descriptions-item label="当前连接能力">

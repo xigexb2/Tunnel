@@ -18,7 +18,7 @@ Work relays default to TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, and 
 
 ## Mappings and access control
 
-- Assign devices, mappings, and public domains in the console. Use personal or team project spaces to manage resources and member permissions.
+- Assign devices, mappings, and public domains in the console. Control access through account roles and resource ownership.
 - Native connections authenticate with client certificates and a transport token. Download each client's certificate ZIP after adding it in the console. Grant private mapping access per device and use security groups to filter source CIDRs, protocols, and ports.
 - The mapping takes effect after the provider acknowledges it. View the active revision, listener status, and revision history in the mapping details.
 - Configure multiple backends for native-port mappings or public routes. Native TCP mappings and public routes support health checks. Use mapping-wide and per-connection limits to control bandwidth.
@@ -40,4 +40,4 @@ Open **System → System Settings** (系统 → 系统设置) and choose a tab.
 - **General** (常用) sets the theme to system, light, or dark. The browser saves this preference.
 - **Appearance** (外观) previews and edits the site name, light and dark logos, and favicon. You can also restore the defaults. Saved changes apply to the console and sign-in page.
 - **System Information** (系统信息) shows the site name and running version.
-- **Backup** (备份) lets system administrators in the personal workspace schedule local or S3-compatible archives, download them, and restore the database, data directory, and logs. The single gateway temporarily closes its listeners while creating or restoring an archive. [Operations and recovery](operations.md#backup-and-restore)
+- **Backup** (备份) lets system administrators schedule local or S3-compatible archives, download them, and restore the database, data directory, and logs. The single gateway temporarily closes its listeners while creating or restoring an archive. [Operations and recovery](operations.md#backup-and-restore)

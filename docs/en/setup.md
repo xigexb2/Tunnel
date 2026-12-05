@@ -50,7 +50,7 @@ For native deployment, run `server --config ./server.yml run --managed-pki-seed 
 
 Open `http://SERVER_ADDRESS:9650/` on a trusted network and use the frontend Nginx HTTPS address for public access. Sign in as `admin` with the initial password. Keep the existing database and data directory for subsequent starts. [HTTPS access](../../deploy/README.en.md#https-management-access) · [Certificate rotation](operations.md#certificate-rotation)
 
-On a single gateway, a system administrator can open **System → System Settings → Backup** in the personal workspace to configure the schedule or create the first archive. Scheduled backups run at midnight in `Asia/Shanghai` by default and stay in local storage for seven days. Allow maintenance time for backup and restore, which interrupt console and client connections. [Backup and restore](operations.md#backup-and-restore)
+On a single gateway, a system administrator can open **System → System Settings → Backup** to configure the schedule or create the first archive. Scheduled backups run at midnight in `Asia/Shanghai` by default and stay in local storage for seven days. Allow maintenance time for backup and restore, which interrupt console and client connections. [Backup and restore](operations.md#backup-and-restore)
 
 ## Add and start a client
 

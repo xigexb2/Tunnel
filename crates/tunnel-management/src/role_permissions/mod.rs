@@ -7,12 +7,12 @@ mod routes;
 pub(super) use config_access::mapping_plan_access;
 pub(crate) use config_access::{can_edit_config, recheck_config_write};
 
-use crate::{Api, ApiError, accounts, failure, projects, write_guard};
+use crate::{Api, ApiError, accounts::session_account, failure, write_guard};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Extension, Json, Router,
     extract::{MatchedPath, Path as RoutePath, Request, State as AppState},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::Response,
     routing::get,
@@ -50,6 +50,7 @@ struct Inner {
 }
 
 impl RolePermissions {
+    /// 校验持久化授权是否仍满足当前权限目录和角色上限，文件缺失时采用内置授权
     pub async fn open(data: &Path) -> Result<Self> {
         let path = data.join("console-role-permissions.json");
         let read = path.clone();
@@ -66,6 +67,7 @@ impl RolePermissions {
         })))
     }
 
+    /// 串行比较版本和落盘，持久化成功后才向后续请求发布新授权
     async fn commit(self, role: String, input: StoredGrant) -> Result<serde_json::Value, ApiError> {
         let _update = self.0.update.lock().await;
         let mut next = self.0.policy.read().await.clone();
@@ -130,11 +132,8 @@ fn allows(grants: &Grants, requirement: Required) -> bool {
     match requirement {
         Required::Baseline => true,
         Required::Any(items) => any(items),
-        Required::Personal(items) | Required::All(items) => {
-            items.iter().all(|item| grants.contains(*item))
-        }
+        Required::All(items) => items.iter().all(|item| grants.contains(*item)),
         Required::Snapshot => any(STATUS) && any(DEVICES) && any(MAPPINGS),
-        Required::ProjectOwner => grants.contains("projects.manage"),
         Required::Unknown => false,
     }
 }
@@ -143,85 +142,32 @@ fn denied() -> ApiError {
     ApiError(StatusCode::FORBIDDEN, "当前账号未获此功能授权")
 }
 
-async fn session(state: &State, headers: &HeaderMap) -> Result<Account, ApiError> {
-    if headers.contains_key(header::AUTHORIZATION) {
-        return Err(denied());
-    }
-    accounts::session_account(state, headers).await
-}
-
-pub(super) async fn personal_admin(
-    state: &State,
-    headers: &HeaderMap,
-) -> Result<Account, ApiError> {
-    let account = session(state, headers).await?;
-    if projects::requested(headers)?.is_some() || account.role != "admin" || account.must_change {
+pub(super) async fn admin_session(state: &State, headers: &HeaderMap) -> Result<Account, ApiError> {
+    let account = session_account(state, headers).await?;
+    if account.role != "admin" || account.must_change {
         return Err(denied());
     }
     Ok(account)
 }
 
-async fn effective(
-    permissions: &RolePermissions,
-    state: &State,
-    headers: &HeaderMap,
-    account: &Account,
-    personal: bool,
-) -> Result<Arc<Grants>, ApiError> {
+async fn effective(permissions: &RolePermissions, account: &Account) -> Arc<Grants> {
     if account.must_change {
-        return Ok(Arc::clone(&EMPTY_GRANTS));
+        return Arc::clone(&EMPTY_GRANTS);
     }
-    if !personal && let Some(project) = projects::requested(headers)? {
-        let scope = state
-            .db
-            .project_scope(&project, &account.username)
-            .await
-            .map_err(failure)?
-            .ok_or_else(denied)?;
-        let role = match scope.role.as_str() {
-            "owner" | "editor" => "operator",
-            "viewer" => "viewer",
-            _ => return Err(denied()),
-        };
-        let mut grants = default_grants(role).as_ref().clone();
-        for key in ["protocols.manage", "projects.create", "projects.manage"] {
-            grants.remove(key);
-        }
-        let personal = personal_grants(permissions, &account.role).await;
-        for key in ["page.targetPresets", "targetPresets.manage"] {
-            if personal.contains(key) {
-                grants.insert(key.into());
-            } else {
-                grants.remove(key);
-            }
-        }
-        for key in ["clients.delete", "clients.key"] {
-            if !personal.contains(key) {
-                grants.remove(key);
-            }
-        }
-        // 项目工作区保留成员角色的资源边界，项目创建始终检查个人角色授权。
-        if personal.contains("projects.create") {
-            grants.insert("projects.create".into());
-        }
-        if scope.role == "owner" && personal.contains("projects.manage") {
-            grants.insert("projects.manage".into());
-        }
-        if scope.role != "viewer" && personal.contains("mqttRelays.manage") {
-            grants.insert("mqttRelays.manage".into());
-        }
-        return Ok(Arc::new(grants));
-    }
-    Ok(personal_grants(permissions, &account.role).await)
+    permissions
+        .0
+        .policy
+        .read()
+        .await
+        .0
+        .get(&account.role)
+        .map_or_else(
+            || Arc::clone(default_grants(&account.role)),
+            |custom| Arc::clone(&custom.grants),
+        )
 }
 
-async fn personal_grants(permissions: &RolePermissions, role: &str) -> Arc<Grants> {
-    permissions.0.policy.read().await.0.get(role).map_or_else(
-        || Arc::clone(default_grants(role)),
-        |custom| Arc::clone(&custom.grants),
-    )
-}
-
+/// 按匹配的路由模板和 HTTP 方法查权限，基础路由的会话要求由处理器决定
 pub(super) async fn authorize(
     permissions: &RolePermissions,
     state: &State,
@@ -233,24 +179,8 @@ pub(super) async fn authorize(
     if matches!(requirement, Required::Baseline) {
         return Ok(());
     }
-    let personal_only = matches!(requirement, Required::Personal(_));
-    if personal_only
-        && (headers.contains_key(header::AUTHORIZATION) || projects::requested(headers)?.is_some())
-    {
-        return Err(denied());
-    }
-    if headers.contains_key(header::AUTHORIZATION) {
-        // 服务凭据进入原有项目授权链，拒绝同时携带可被处理器用于网页认证的会话。
-        if accounts::session(headers).is_some() || matches!(requirement, Required::Unknown) {
-            return Err(denied());
-        }
-        return Ok(());
-    }
-    let account = session(state, headers).await?;
-    let personal = personal_only
-        || matches!(requirement, Required::ProjectOwner)
-        || template == "/api/v1/projects";
-    let grants = effective(permissions, state, headers, &account, personal).await?;
+    let account = session_account(state, headers).await?;
+    let grants = effective(permissions, &account).await;
     if !allows(&grants, requirement) {
         return Err(denied());
     }
@@ -283,8 +213,8 @@ async fn current(
     Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
 ) -> Api {
-    let account = session(&state, &headers).await?;
-    let grants = effective(&permissions, &state, &headers, &account, false).await?;
+    let account = session_account(&state, &headers).await?;
+    let grants = effective(&permissions, &account).await;
     Ok(Json(json!({"role": account.role, "grants": grants})))
 }
 
@@ -293,7 +223,7 @@ async fn list(
     Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
 ) -> Api {
-    personal_admin(&state, &headers).await?;
+    admin_session(&state, &headers).await?;
     let policy = permissions.0.policy.read().await;
     let roles: Vec<_> = ROLES.iter().map(|role| describe(&policy, role)).collect();
     Ok(Json(json!({"roles": roles, "catalog": CATALOG})))
@@ -307,7 +237,7 @@ async fn update(
     Json(input): Json<StoredGrant>,
 ) -> Api {
     write_guard(&headers)?;
-    personal_admin(&state, &headers).await?;
+    admin_session(&state, &headers).await?;
     if !ROLES.contains(&role.as_str()) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "仅支持修改内置委派角色"));
     }
@@ -319,7 +249,7 @@ async fn update(
     })?;
     let row = tokio::spawn(async move {
         let _guard = state.mapping_gate.write().await;
-        let actor = personal_admin(&state, &headers).await?;
+        let actor = admin_session(&state, &headers).await?;
         let row = permissions.commit(role.clone(), input).await?;
         state
             .history

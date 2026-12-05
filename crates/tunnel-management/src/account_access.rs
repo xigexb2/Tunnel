@@ -149,7 +149,7 @@ async fn update_device(
         let actor = session_account(&state, &headers).await?;
         confirm_password(actor.password, input.password, None).await?;
         let _guard = state.mapping_gate.write().await;
-        // 密码校验时不占写锁，在锁内重验会话和项目权限再落库。
+        // 密码校验时不占写锁，在锁内重验会话、操作权限和设备归属再更新。
         role_permissions::authorize(
             &permissions,
             &state,
@@ -195,10 +195,6 @@ pub(super) async fn delete_device(
     use tunnel_storage::DeviceDeletion;
 
     write_guard(&headers)?;
-    // 删除仅允许管理会话，角色权限由统一路由授权检查。
-    if headers.contains_key(axum::http::header::AUTHORIZATION) {
-        return Err(ApiError(StatusCode::FORBIDDEN, "删除设备需要管理会话"));
-    }
     // 请求退出后也要终止已删除设备所持有的连接。
     tokio::spawn(async move {
         let _guard = state.mapping_gate.write().await;

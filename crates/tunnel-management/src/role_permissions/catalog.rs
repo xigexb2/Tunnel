@@ -105,14 +105,6 @@ pub(super) const CATALOG: &[Capability] = &[
     action!(security.manage, "管理安全组及绑定", "安全", Configure),
     page!(protocols, "协议目录", "资源", Read),
     action!(protocols.manage, "管理协议标签", "资源", Maintain),
-    page!(projects, "项目管理", "资源", Read),
-    action!(projects.create, "创建项目", "资源", Configure),
-    action!(
-        projects.manage,
-        "管理所属项目的成员及服务账号",
-        "资源",
-        Read
-    ),
     page!(notifications, "通知渠道与模板", "通知", Read),
     action!(
         notifications.manage,

@@ -59,7 +59,7 @@ Both binaries create `data/` and `logs/` beside the executable by default. Conta
 
 ## Features
 
-- Authenticate devices with certificates and transport tokens. Manage devices, mappings, and project permissions in the web console.
+- Authenticate devices with certificates and transport tokens. Manage devices, mappings, and account permissions in the web console.
 - Use WSS path mappings. The default work relay provides TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, plus KCP on `9654/UDP`.
 - Carry client control and work streams over a managed MQTT broker. [MQTT access](https://tunnel-projects.xigexb.top/en/docs/examples.html#native-mqtt)
 - View device status, traffic, and logs in the console. Configure alerts and Prometheus metrics. The server supports SQLite, PostgreSQL, and MySQL. [Features](docs/en/features.md)

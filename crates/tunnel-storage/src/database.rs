@@ -8,6 +8,8 @@ mod format;
 pub(crate) mod gateway;
 mod indexes;
 pub mod maintenance;
+pub(crate) mod managed_bootstrap;
+mod schema;
 
 use crate::{Backend, Database};
 use anyhow::{Context, Result, ensure};

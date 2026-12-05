@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { byteDisplayUnit, byteParts, formatCount, formatNumber } from '../display/quantities'
 
-type TrafficPoint = { label: string; value?: { in: bigint; out: bigint } }
+type Reading = bigint | number
+type TrafficPoint = { label: string; value?: { in: Reading; out: Reading } }
 const props = defineProps<{
   points: readonly TrafficPoint[]
   labels: readonly (string | undefined)[]
-  unit: string
+  unit: 'B' | 'B/s' | '次'
   status: string
   showLatest?: boolean
   seriesLabels?: { in: string; out: string }
@@ -16,8 +18,6 @@ const directions = [
   { key: 'in', label: '入 · 上行' },
   { key: 'out', label: '出 · 下行' },
 ] as const
-const number = new Intl.NumberFormat('zh-CN')
-const compact = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 })
 const viewWidth = 1000
 const viewHeight = 180
 const base = 176
@@ -45,7 +45,7 @@ const selection = computed(() => {
 })
 const hasSamples = computed(() => lastSampleIndex.value >= 0)
 const peak = computed(() => {
-  let maximum = 0n
+  let maximum: Reading = 0n
   for (const { value } of props.points) {
     if (!value) continue
     if (value.in > maximum) maximum = value.in
@@ -54,15 +54,29 @@ const peak = computed(() => {
   return maximum
 })
 
-const format = (value: bigint) => number.format(value) + ' ' + props.unit
+const byteUnit = computed(() => byteDisplayUnit(peak.value))
+const axisUnit = computed(() => props.unit === '次' ? '次' : byteUnit.value + (props.unit === 'B/s' ? '/s' : ''))
+function axisValue(value: Reading) {
+  return props.unit === '次' ? formatCount(value) : byteParts(value, byteUnit.value).value
+}
+const format = (value: Reading) => axisValue(value) + ' ' + axisUnit.value
+const exact = (value: Reading) => (typeof value === 'bigint' ? formatCount(value) : formatNumber(value, 6)) + ' ' + props.unit
 const xAt = (index: number) => props.points.length < 2 ? viewWidth / 2 : index * viewWidth / (props.points.length - 1)
-const yAt = (value: bigint) => peak.value ? base - Number(value * 10000n / peak.value) * plotHeight / 10000 : base
+function yAt(value: Reading) {
+  const maximum = peak.value
+  if (!maximum) return base
+  const ratio = typeof value === 'bigint' && typeof maximum === 'bigint'
+    ? Number(value * 10000n / maximum) / 10000 : Number(value) / Number(maximum)
+  return base - ratio * plotHeight
+}
 const axis = computed(() => {
   const maximum = peak.value
-  const values = maximum > 1n ? [maximum, maximum / 2n, 0n] : maximum ? [maximum, 0n] : [0n]
+  const middle = typeof maximum === 'bigint' ? maximum / 2n : maximum / 2
+  const values = middle > 0 && axisValue(middle) !== axisValue(maximum) ? [maximum, middle, 0n]
+    : maximum ? [maximum, 0n] : [0n]
   return values.map(value => ({ value, y: yAt(value) }))
 })
-const gridLines = computed(() => peak.value > 1n
+const gridLines = computed(() => axis.value.length === 3
   ? axis.value.map(tick => tick.y)
   : [base - plotHeight, base - plotHeight / 2, base])
 
@@ -121,14 +135,15 @@ function slide(event: Event) {
   <div class="traffic-chart" :data-tone="tone">
     <div class="traffic-legend" aria-label="图例">
       <span v-for="{ key, label } in directions" :key="key" class="traffic-series" :class="key">
-        {{ seriesLabels?.[key] ?? label }} <strong v-if="showLatest">{{ latest ? format(latest[key]) : '待采样' }}</strong>
+        {{ seriesLabels?.[key] ?? label }}
+        <strong v-if="showLatest" :title="latest ? exact(latest[key]) : undefined">{{ latest ? format(latest[key]) : '待采样' }}</strong>
       </span>
-      <span v-if="!showLatest">单位 {{ unit }}</span>
+      <span>单位 {{ axisUnit }}</span>
     </div>
     <div class="traffic-axes">
       <div class="traffic-scale" aria-hidden="true">
-        <span v-for="tick in axis" :key="tick.y" :title="format(tick.value)"
-          :style="{ insetBlockStart: tick.y / viewHeight * 100 + '%' }">{{ compact.format(tick.value) }}</span>
+        <span v-for="tick in axis" :key="tick.y" :title="exact(tick.value)"
+          :style="{ insetBlockStart: tick.y / viewHeight * 100 + '%' }">{{ axisValue(tick.value) }}</span>
       </div>
       <div class="traffic-plot" @pointermove="inspect" @pointerleave="hoveredIndex = undefined" @click="select">
         <svg :viewBox="'0 0 ' + viewWidth + ' ' + viewHeight" preserveAspectRatio="none" aria-hidden="true">

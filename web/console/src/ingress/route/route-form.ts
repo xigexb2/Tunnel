@@ -41,14 +41,28 @@ function parseHeaders(raw: string) {
   return headers
 }
 
-export function healthSettings(draft: {
+type HealthDraft = {
   healthKind: 'off' | PublicHealthCheck['kind']
   healthInterval: number | null
   healthTimeout: number | null
   healthThreshold: number | null
   healthPath: string
   healthHeaders: string
-}): PublicHealthCheck | null {
+}
+
+export function healthDraftKey(draft: HealthDraft): unknown {
+  try {
+    const settings = healthSettings(draft)
+    if (!settings?.headers) return settings
+    return { ...settings, headers: Object.entries(settings.headers).sort() }
+  } catch {
+    const { healthKind, healthInterval, healthTimeout, healthThreshold, healthPath, healthHeaders } = draft
+    return [healthKind, healthInterval, healthTimeout, healthThreshold,
+      ...(healthKind === 'http' ? [healthPath.trim(), healthHeaders.trim()] : [])]
+  }
+}
+
+export function healthSettings(draft: HealthDraft): PublicHealthCheck | null {
   const { healthKind, healthInterval, healthTimeout, healthThreshold } = draft
   if (healthKind === 'off') return null
   if (healthInterval == null || !Number.isInteger(healthInterval) || healthInterval < 1 || healthInterval > 3600) {

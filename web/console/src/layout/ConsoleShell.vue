@@ -79,7 +79,7 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
       </div>
     </aside>
 
-    <div class="workspace">
+    <div class="console-main">
       <header class="topbar">
         <div class="topbar-heading">
           <button v-if="visiblePanels.length" ref="navigationTrigger" type="button" class="shell-icon-button mobile-control"
@@ -89,7 +89,6 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
           </button>
           <h1>{{ title ?? '管理控制台' }}</h1>
         </div>
-        <div class="topbar-project"><slot name="project" /></div>
         <div class="topbar-actions">
           <button type="button" class="shell-icon-button mobile-control" :aria-label="themeLabel" @click="toggleTheme">
             <ConsoleIcon :name="isDark ? 'sun' : 'moon'" />
@@ -145,7 +144,7 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
   min-height: 100dvh;
 }
 .shell.sidebar-collapsed { grid-template-columns: 66px minmax(0, 1fr); }
-.workspace { min-width: 0; }
+.console-main { min-width: 0; }
 .console-sidebar {
   position: sticky;
   inset-block-start: 0;
@@ -203,7 +202,7 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
   inset-block-start: 0;
   z-index: 12;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 16px;
   min-height: var(--shell-header-height);
@@ -222,7 +221,6 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.topbar-project { min-width: 0; }
 .shell-icon-button, .account-trigger {
   display: inline-flex;
   flex: none;
@@ -302,13 +300,7 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
   .topbar-heading h1 { font-size: 17px; }
 }
 @media (max-width: 640px) {
-  .topbar { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px; }
-  .topbar-project {
-    grid-row: 2;
-    grid-column: 1 / -1;
-    padding-block: 3px 2px;
-    border-top: 1px solid var(--console-border);
-  }
+  .topbar { gap: 2px 6px; }
   .topbar-heading, .topbar-actions { gap: 2px; }
   .account-trigger { padding-inline: 6px; }
   .account-name, .account-chevron { display: none; }

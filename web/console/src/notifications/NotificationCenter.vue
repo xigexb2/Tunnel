@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatLatency } from '../display/quantities'
 import { ref } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import type { Client, Mapping } from '../api'
@@ -156,7 +157,7 @@ function retryDelivery(delivery: Delivery) {
           <vxe-column v-if="!compact" title="耗时 / 下次尝试" min-width="145">
             <template #default="{ row }">
               <RecordTime v-if="row.status === 'retry_wait'" :seconds="row.next_at" />
-              <span v-else>{{ row.elapsed_ms != null ? row.elapsed_ms + ' 毫秒' : '—' }}</span>
+              <span v-else>{{ formatLatency(row.elapsed_ms) }}</span>
             </template>
           </vxe-column>
           <vxe-column v-if="!compact" title="结果摘要" min-width="132" class-name="wrap-table-cell"><template #default="{ row }">{{ deliveryResultLabel(row.result_code) }}</template></vxe-column>

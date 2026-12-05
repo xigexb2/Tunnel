@@ -48,6 +48,7 @@ impl Phase {
     }
 }
 
+/// 受控恢复的编号、阶段与 Unix 秒时间戳，阶段未完成时限制正常数据库准入
 #[derive(Serialize)]
 pub struct RecoveryState {
     recovery_id: Uuid,
@@ -56,6 +57,7 @@ pub struct RecoveryState {
     updated_at: i64,
 }
 
+/// 恢复期间可检查的历史设备，归属可能已缺失，永久吊销状态独立保留
 #[derive(Serialize)]
 pub struct RecoveryDevice {
     id: String,
@@ -64,12 +66,14 @@ pub struct RecoveryDevice {
     administratively_revoked: bool,
 }
 
+/// 按设备标识排序的恢复分页，下一页游标为空表示已返回最后一页
 #[derive(Serialize)]
 pub struct RecoveryDevices {
     items: Vec<RecoveryDevice>,
     next_cursor: Option<String>,
 }
 
+/// 受控恢复签发的设备登记密钥，交付后由调用方按敏感数据保存
 pub struct RecoveryDeviceKey {
     pub device_key: String,
 }
@@ -84,10 +88,12 @@ impl RecoveryState {
     }
 }
 
+/// 拒绝在受控恢复处于活动阶段时使用正常业务连接
 pub(crate) async fn ensure_inactive(connection: &mut impl RuntimeConnection) -> Result<()> {
     connection.verify_recovery_idle().await
 }
 
+/// 在 SQLite 快照记入新的封存恢复编号，原业务数据库连接不参与此写入
 pub(super) async fn seal_snapshot(connection: &mut SqliteConnection) -> Result<RecoveryState> {
     let state = RecoveryState {
         recovery_id: Uuid::new_v4(),
@@ -103,6 +109,7 @@ pub(super) async fn seal_snapshot(connection: &mut SqliteConnection) -> Result<R
     Ok(state)
 }
 
+/// 读取数据库中现有的恢复记录，未启动恢复时返回空值
 pub(super) async fn read_state(
     connection: &mut MaintenanceConnection,
 ) -> Result<Option<RecoveryState>> {
@@ -120,10 +127,12 @@ pub(super) async fn read_state(
     .transpose()
 }
 
+/// 以只读预检取得当前恢复状态，未登记时返回空值
 pub async fn status(endpoint: Endpoint<'_>) -> Result<Option<RecoveryState>> {
     Ok(super::inspect(endpoint).await?.secure_recovery)
 }
 
+/// 按恢复编号查询设备，分页游标和归属状态来自同一恢复数据库
 pub async fn devices(
     endpoint: Endpoint<'_>,
     recovery_id: Uuid,
@@ -162,6 +171,7 @@ pub async fn devices(
     Ok(RecoveryDevices { items, next_cursor })
 }
 
+/// 验证恢复编号后在排他会话中执行安全材料重置
 pub async fn reset(
     endpoint: Endpoint<'_>,
     recovery_id: Uuid,
@@ -207,7 +217,7 @@ pub async fn issue_device_key(
         LEFT JOIN device_access_state z ON z.device=d.id LEFT JOIN device_revocations r ON r.device=d.id \
         WHERE d.id=? AND r.device IS NULL AND COALESCE(z.enabled,1)=1 \
         AND NOT EXISTS(SELECT 1 FROM certificates c WHERE c.device=d.id) \
-        AND a.role IN ('admin','maintainer','operator','project') AND COALESCE(s.enabled,1)=1"),
+        AND a.role IN ('admin','maintainer','operator') AND COALESCE(s.enabled,1)=1"),
         &[id.as_str().into()]).await?;
     ensure!(
         eligible.is_some(),
@@ -248,6 +258,7 @@ pub async fn issue_device_key(
     Ok(RecoveryDeviceKey { device_key })
 }
 
+/// 结束当前恢复阶段并更新持久标记，以便服务重新获得数据库准入
 pub async fn finish(endpoint: Endpoint<'_>, recovery_id: Uuid) -> Result<RecoveryState> {
     let backend = endpoint.backend;
     let (mut locked, state) = active(endpoint, recovery_id).await?;

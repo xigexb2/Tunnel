@@ -77,7 +77,7 @@ async fn save(
         {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
-                "请选择当前工作区内与目标客户端不同的来源客户端",
+                "请选择当前账号下与目标客户端不同的来源客户端",
             ));
         }
         let kind = managed_visitors::Kind::from_name(&mapping.kind)

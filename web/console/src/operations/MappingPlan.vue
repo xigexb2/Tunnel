@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { Checkbox } from 'ant-design-vue'
 import { api, type Mapping, type MappingInput } from '../api'
+import { formatCount } from '../display/quantities'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
@@ -152,7 +153,7 @@ function fields(entry: PlanEntry) {
           </vxe-column>
           <vxe-column title="影响" min-width="300">
             <template #default="{ row }">
-              <div>客户端能力 {{ capabilities[row.capabilities as PlanEntry['capabilities']] }} · 当前会话 {{ row.active_sessions }}<span v-if="row.closes_sessions"> · 应用后结束当前会话</span></div>
+              <div>客户端能力 {{ capabilities[row.capabilities as PlanEntry['capabilities']] }} · 当前会话 {{ formatCount(row.active_sessions) }}<span v-if="row.closes_sessions"> · 应用后结束当前会话</span></div>
               <div v-if="row.access_may_expand">访问范围可能改变<span v-if="row.protected"> · 已有安全组继续生效</span></div>
               <div v-for="detail in row.errors" :key="detail" class="plan-error">{{ detail }}</div>
             </template>

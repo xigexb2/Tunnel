@@ -11,10 +11,10 @@ import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 
 const props = defineProps<{ canConfigure: boolean; mapping: Mapping; devices: Client[]; mappings: Mapping[] }>()
-const workspace = useConsole()
+const consoleState = useConsole()
 const compact = useCompactContent()
-const canReadHistory = computed(() => workspace.can('page.configurationHistory'))
-const canConfigureTemporary = computed(() => props.canConfigure || workspace.can('mappings.configure'))
+const canReadHistory = computed(() => consoleState.can('page.configurationHistory'))
+const canConfigureTemporary = computed(() => props.canConfigure || consoleState.can('mappings.configure'))
 const emit = defineEmits<{ history: [filters: ConfigurationFilters] }>()
 const rows = ref<VisitorAccess[]>([])
 const listReady = ref(false)

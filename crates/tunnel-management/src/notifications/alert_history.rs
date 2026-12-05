@@ -1,8 +1,7 @@
 //! 运维告警历史仅允许使用管理会话读取所属账号的记录。
 
 use super::*;
-use crate::{accounts, projects};
-use axum::http::header;
+use crate::accounts;
 use tunnel_storage::notifications::AlertHistoryFilter;
 
 #[derive(Deserialize)]
@@ -21,12 +20,6 @@ pub(super) async fn list(
     headers: HeaderMap,
     Query(query): Query<EventQuery>,
 ) -> Api {
-    if headers.contains_key(header::AUTHORIZATION) || projects::requested(&headers)?.is_some() {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "请在个人工作区查看运维告警",
-        ));
-    }
     let account = accounts::check_permission(
         accounts::session_account(&state, &headers).await?,
         Permission::Read,

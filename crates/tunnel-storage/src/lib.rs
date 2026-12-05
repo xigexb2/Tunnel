@@ -3,7 +3,6 @@
 //! 存储接口统一领域操作，驱动与 SQL 方言由各数据库适配层负责
 
 mod accounts;
-mod bandwidth;
 pub mod configuration_history;
 pub mod device_extensions;
 mod device_key;
@@ -11,13 +10,11 @@ pub mod device_logs;
 pub mod device_rotation;
 pub mod gateway_rotation;
 pub mod history;
-mod managed_bootstrap;
 mod mappings;
 pub use gateway_rotation::material as material_rotation;
 mod native_backends;
 pub mod notifications;
 mod private_access;
-pub mod projects;
 pub use private_access::grants::{GrantTarget, PrivateGrant, PrivateGrantInput};
 pub mod protocol_catalog;
 mod public_ingress;
@@ -25,16 +22,14 @@ pub use private_access::authorize_private;
 mod repository;
 pub use repository::PortPoolFilter;
 mod resources;
-mod source_rule;
 pub use device_key::mqtt_access::{
     ClientMqttAccess, ClientMqttBinding, ClientMqttSummary, MqttAuthentication,
     MqttCredentialInUse, valid_mqtt_identifier,
 };
 pub use mappings::lifecycle::{ChangePhase, MappingAssignment, MappingChange};
 pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
-pub use source_rule::{SourceLookup, SourceRule};
+pub use resources::source_rule::{SourceLookup, SourceRule};
 mod database;
-mod schema;
 pub mod ssh_grants;
 mod visitor_operations;
 mod write_queue;
@@ -76,6 +71,7 @@ use tunnel_pki as pki;
 use tunnel_protocol as protocol;
 use write_queue::WriteQueue;
 
+/// 数据库连接驱动及 SQL 方言，初始化后随存储句柄固定
 #[derive(Clone, Copy)]
 pub enum Backend {
     Sqlite,
@@ -83,6 +79,8 @@ pub enum Backend {
     Mysql,
 }
 
+/// 业务数据库句柄，持有仓储连接池与 SQLite 运行锁
+/// 释放该句柄会释放本地运行锁，调用方应在业务生命周期内持有
 pub struct Database {
     sqlite_writer: Option<Arc<WriteQueue>>,
     sqlite_checkpoint: Option<database::maintenance::checkpoint::Checkpoint>,
@@ -121,10 +119,12 @@ impl Database {
         Cow::Owned(translated)
     }
 
+    /// 写入首次安装的管理员账号，`password` 为已计算的密码哈希
     pub async fn init_password(&self, password: &str) -> Result<()> {
         self.create_account("admin", "admin", password, false).await
     }
 
+    /// 切换账号下的映射开关并同事务记录版本，未找到映射时返回 `false`
     pub async fn toggle_mapping(&self, owner: &str, path: &str, enabled: bool) -> Result<bool> {
         let mut tx = self.begin_native_write().await?;
         let Some(mut mapping) = self.account_mapping_in(&mut tx, owner, path).await? else {
@@ -160,6 +160,7 @@ impl Database {
     }
 }
 
+/// 持久化客户端摘要，内部 MQTT 认证能力不进入通用序列化输出
 #[derive(Serialize, Clone)]
 pub struct Client {
     pub id: String,
@@ -169,6 +170,8 @@ pub struct Client {
     pub mqtt_access: Option<ClientMqttSummary>,
 }
 
+/// 归属账号下的映射期望配置，`port` 为空时由访问端提供监听入口
+/// 已应用版本仅用于运行状态，配置比较和序列化均忽略它
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Mapping {
@@ -199,6 +202,7 @@ pub struct Mapping {
 }
 
 impl Mapping {
+    /// 只为原生 TCP 入口到 TCP 目标启用原生后端健康检查
     pub fn supports_native_health(&self) -> bool {
         self.port.is_some()
             && self.kind == "tcp"
@@ -208,6 +212,7 @@ impl Mapping {
             )
     }
 
+    /// 组装协议层目标配置，目标适配设置由返回值持有
     pub fn target_settings(&self) -> protocol::target::TargetSettings {
         protocol::target::TargetSettings {
             target_protocol: self.target_protocol,
@@ -239,6 +244,7 @@ impl PartialEq for Mapping {
 
 impl Eq for Mapping {}
 
+/// 原生 UDP 映射的响应约束，最多 1024 个响应，超时单位为毫秒
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct UdpPolicy {
@@ -246,6 +252,7 @@ pub struct UdpPolicy {
     pub timeout_ms: u32,
 }
 
+/// 在同一事务写入账号映射与版本记录，私有映射返回一次性可见的访问密钥
 pub async fn create_mapping(db: &Database, owner: &str, row: &Mapping) -> Result<Option<String>> {
     validate_mapping(row)?;
     let mut tx = db.begin_native_write().await?;
@@ -283,7 +290,7 @@ impl Database {
                 .await?
                 .rows_affected()
         });
-        ensure!(result == 1, "提供端客户端不存在或不属于当前工作区");
+        ensure!(result == 1, "提供端客户端不存在或不属于当前账号");
         self.save_mapping_target(tx, owner, row).await?;
         self.store_relay_protocol(tx, owner, row).await?;
         let secret = if protocol::PrivateKind::from_name(&row.kind).is_some() {
@@ -295,6 +302,7 @@ impl Database {
     }
 }
 
+/// 校验映射路径、协议组合、目标和监听约束，失败时调用方不可持久化配置
 pub fn validate_mapping(row: &Mapping) -> Result<()> {
     protocol::validate_path(&row.path)?;
     let settings = row.target_settings();

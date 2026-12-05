@@ -50,7 +50,7 @@ pub(super) fn register(document: &mut Value) {
         "put":Access::Write.operation("updateAlertRule", "按版本修改告警规则，网关和数据库类规则需系统管理员", std::slice::from_ref(&id), Some(reference("AlertRuleUpdate")), reference("AlertRule")),
         "delete":success(Access::Write.operation("deleteAlertRule", "按版本删除告警规则", &[id.clone(),revision], None, json!({})), "204", "规则已删除")
     });
-    paths["/alerts"] = json!({"get":Access::Read.operation("listAlerts", "查询当前空间的告警实例", std::slice::from_ref(&limit), None, object(&["alerts"],json!({"alerts":array("AlertInstance")})))});
+    paths["/alerts"] = json!({"get":Access::Read.operation("listAlerts", "查询当前账号可见的告警实例", std::slice::from_ref(&limit), None, object(&["alerts"],json!({"alerts":array("AlertInstance")})))});
     paths["/notification-deliveries"] = json!({"get":Access::Read.operation("listDeliveries", "分页查询通知投递历史", &[
         parameter("limit","query",false,json!({"type":"integer","minimum":1,"maximum":500,"description":"未传 page_size 时使用的条数上限"})),
         parameter("channel_id","query",false,super::uuid_schema()),
@@ -64,7 +64,7 @@ pub(super) fn register(document: &mut Value) {
         "deliveries":array("NotificationDelivery"),"backlog":reference("NotificationBacklog"),"total":int,"page":int,"page_size":int
     })))});
     paths["/notification-deliveries/{id}/retry"] = json!({"post":success(Access::Write.operation("retryDelivery", "重新排队投递", &[id], None, reference("OperationId")), "202", "重试已入队")});
-    paths["/operations/alert-events"] = json!({"get":Access::Read.operation("operationsAlertEvents", "分页列出个人工作区的告警触发和恢复记录", &[
+    paths["/operations/alert-events"] = json!({"get":Access::Read.operation("operationsAlertEvents", "分页列出当前账号可见的告警触发和恢复记录", &[
         parameter("since", "query", false, json!({"type":"integer","format":"int64","description":"Unix 秒，默认过去 24 小时，最多查询 30 天"})),
         parameter("severity", "query", false, json!({"type":"string","enum":["info","warning","critical"]})),
         parameter("status", "query", false, json!({"type":"string","enum":["firing","resolved"]})),

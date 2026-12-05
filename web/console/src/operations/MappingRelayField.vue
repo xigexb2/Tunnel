@@ -41,7 +41,7 @@ const profileNames = computed(() => profileIds.value.map(id => profiles.value?.f
 const unavailableProfile = computed(() => profiles.value !== undefined
   && profileIds.value.some(id => !profiles.value?.some(profile => profile.id === id)))
 
-watch([() => state.project, canViewProfiles, () => profileIds.value.join(','), enrolling], async ([, allowed, linked, active], _, cleanup) => {
+watch([() => state.account?.username, canViewProfiles, () => profileIds.value.join(','), enrolling], async ([, allowed, linked, active], _, cleanup) => {
   profiles.value = undefined
   if (!allowed || !linked || active) return
   const request = new AbortController()
@@ -54,7 +54,7 @@ watch([() => state.project, canViewProfiles, () => profileIds.value.join(','), e
   }
 }, { immediate: true })
 
-watch(() => state.project, () => {
+watch(() => state.account?.username, () => {
   creating.value = false
   enrolling.value = false
   connecting.value = false

@@ -26,6 +26,15 @@ const selected = ref<LoginAttempt | LoginBan>()
 const dialogError = ref('')
 const form = reactive({ source: '', duration: 30 as number | null, unit: 86400, until: '', mode: 'duration' as 'duration' | 'date' })
 const initialForm = ref('')
+const sourceText = computed(() => form.source.trim())
+const fixedDuration = computed(() => Number(form.duration) * form.unit)
+const dateDeadline = computed(() => new Date(form.until).getTime())
+const draftSignature = () => JSON.stringify({
+  source: normalizeSource(sourceText.value) ?? sourceText.value,
+  mode: form.mode,
+  time: form.mode === 'date' ? dateDeadline.value : fixedDuration.value,
+})
+const dirty = computed(() => draftSignature() !== initialForm.value)
 const units = [{ value: 60, label: '分钟' }, { value: 3600, label: '小时' }, { value: 86400, label: '天' }]
 const request = new AbortController()
 const dates = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
@@ -66,7 +75,7 @@ function openEditor(row?: Pick<LoginBan, 'ip' | 'expires_at'>) {
   const date = new Date((row?.expires_at ?? Date.now() / 1000 + 30 * 86400) * 1000)
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 19)
   Object.assign(form, { source: row?.ip ?? '', duration: 30, unit: 86400, until: local, mode: row ? 'date' : 'duration' })
-  initialForm.value = JSON.stringify(form)
+  initialForm.value = draftSignature()
   dialogError.value = ''
   editor.value = row ? 'edit' : 'new'
 }
@@ -113,7 +122,7 @@ async function mutate(operation: () => Promise<unknown>, feedback: string, nextT
 
 function applyBan() {
   if (!editor.value) return
-  const source = form.source.trim()
+  const source = sourceText.value
   const singleAddress = validAddress(source)
   const rule = editor.value === 'new' && !singleAddress ? normalizeSource(source) : undefined
   if (!singleAddress && !rule) {
@@ -125,7 +134,7 @@ function applyBan() {
     dialogError.value = '请选择封禁到期时间。'
     return
   }
-  const duration = form.mode === 'date' ? Math.ceil((new Date(form.until).getTime() - Date.now()) / 1000) : Number(form.duration) * form.unit
+  const duration = form.mode === 'date' ? Math.ceil((dateDeadline.value - Date.now()) / 1000) : fixedDuration.value
   if (!Number.isSafeInteger(duration) || duration < 60 || duration > 31_536_000) {
     dialogError.value = form.mode === 'date' ? '到期时间须在当前时间之后 1 分钟至 365 天内。' : '封禁时长须为 1 分钟至 365 天。'
     return
@@ -214,7 +223,7 @@ onUnmounted(() => {
   </BusinessDrawer>
   <BusinessDrawer v-if="editor" :title="editor === 'edit' ? '修改封禁到期时间' : '手动封禁 IP'"
     :modal="editor === 'edit'" :description="editor === 'edit' ? selected?.ip : undefined"
-    :busy="mutating" :dirty="JSON.stringify(form) !== initialForm" @close="closeEditor">
+    :busy="mutating" :dirty="dirty" @close="closeEditor">
     <a-alert v-if="dialogError" :message="dialogError" type="error" show-icon />
     <a-form :model="form" layout="vertical" @finish="applyBan">
       <a-form-item :label="editor === 'edit' ? 'IP 地址' : '封禁来源'" html-for="login-ban-ip" required

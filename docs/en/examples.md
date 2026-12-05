@@ -61,7 +61,7 @@ The server and internal client connect to the same broker using MQTT 5 over TLS 
          password_file: secrets/mqtt-device-a
    ```
 
-   Set `owner` to the workspace account. Match `host` to the broker certificate SAN and `server_name` to the Tunnel certificate SAN. Resolve `ca_pem` and password paths relative to `mqtt-profiles.yml`. Restart the server after editing the file. If the broker requires mutual TLS, create the relay under **Resources → MQTT Relays** and enter the ML-DSA-65 client certificate chain and matching unencrypted PKCS #8 private key for the relevant credentials.
+   Set `owner` to the account that owns the relay. Match `host` to the broker certificate SAN and `server_name` to the Tunnel certificate SAN. Resolve `ca_pem` and password paths relative to `mqtt-profiles.yml`. Restart the server after editing the file. If the broker requires mutual TLS, create the relay under **Resources → MQTT Relays** and enter the ML-DSA-65 client certificate chain and matching unencrypted PKCS #8 private key for the relevant credentials.
 
 2. Add the client in the console, select **MQTT Bridge**, and choose the broker profile and authentication mode. With independent authentication, enter the client's credential reference from the catalogue. Shared authentication gives both endpoints the broker topic permissions granted to the shared account.
 3. Download the client certificate ZIP and use its `mqtt-topics.txt` to configure the broker ACL. Extract the ZIP on the internal device and restrict access to the private key and password. Put the matching `client` binary on your `PATH` and run `client --config app.yml run` from the extracted directory. [Get the client binary](setup.md#prepare-binaries-or-images)
@@ -85,7 +85,7 @@ Tunnel's built-in Let's Encrypt DNS-01 issuance is disabled. For public browser 
 
 ## Publish an internal application with Web Reverse Proxy
 
-1. In **Resources → Port Resources**, register and enable port `62500` and assign it to your workspace. Allow public access to `62500/TCP`.
+1. In **Resources → Port Resources**, register and enable port `62500` and grant access to the corresponding account or provider if needed. Allow public access to `62500/TCP`.
 2. Under **Resources → Domains and Certificates**, register and assign `app.example.com` and point DNS at the application ingress. Configure an ML-DSA-65 certificate when Tunnel terminates HTTPS.
 3. Create a route under **Mappings → Route Tunnels → Web Reverse Proxy**. Select `62500` from the port pool, choose the domain, and set path `/`. Select the target client, set the internal destination address to `127.0.0.1` and the port to `3000`. Turn on HTTPS, enable the route, and open `https://app.example.com:62500/`.
 
@@ -93,7 +93,7 @@ Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, 
 
 ## Share a TCP entry point with TCPMUX
 
-1. Under **Resources → Port Resources**, enable port `62510`, assign it to your workspace, and allow access to `62510/TCP` on the gateway.
+1. Under **Resources → Port Resources**, enable port `62510`, grant access to the corresponding account or provider if needed, and allow access to `62510/TCP` on the gateway.
 2. Register and assign `ssh.example.com` under **Domains and Certificates**. Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), create a TCPMUX route on `62510`. Select the registered name as the CONNECT target, choose the provider, and set its destination to `192.168.1.10:22`. For a raw SSH target, leave CONNECT forwarding off so the gateway handles the handshake.
 3. Enable the route. Configure an HTTP CONNECT client to request `ssh.example.com:22` through `api.tunnel.example.com:62510`. Additional routes can match a different target name or Basic username from `Proxy-Authorization`. The username selects the route. Enable route Basic authentication when you need to verify a password.
 

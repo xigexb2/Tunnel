@@ -11,7 +11,7 @@ const props = withDefaults(defineProps<{
   busy?: boolean
   modal?: boolean
   dirty?: boolean
-}>(), { open: true, width: 760, dirty: undefined })
+}>(), { open: true, width: 760 })
 const emit = defineEmits<{ close: []; afterOpenChange: [open: boolean] }>()
 const slots = useSlots()
 const compact = useCompactContent()
@@ -19,7 +19,6 @@ const parentOverlay = inject('business-overlay', false)
 provide('business-overlay', true)
 const asModal = computed(() => props.modal || parentOverlay)
 const panel = ref<HTMLElement>()
-const changedForm = ref(false)
 const confirming = ref(false)
 const dropdownEscapes = new WeakSet<KeyboardEvent>()
 let opener: HTMLElement | undefined
@@ -34,15 +33,9 @@ function restoreOpener() {
   void nextTick(() => target?.isConnected && target.focus({ preventScroll: true }))
 }
 
-function markEdited(event: Event) {
-  if (!(event.target instanceof HTMLElement) || !event.target.closest('form')) return
-  if (event.target instanceof HTMLInputElement && event.target.type === 'search') return
-  changedForm.value = true
-}
-
 function requestClose() {
   if (!props.open || props.busy || confirming.value) return
-  if (props.dirty ?? changedForm.value) {
+  if (props.dirty) {
     confirming.value = true
     return
   }
@@ -56,10 +49,7 @@ function discard() {
 
 watch(() => props.open, open => {
   if (open) rememberOpener()
-  else {
-    changedForm.value = false
-    confirming.value = false
-  }
+  else confirming.value = false
 }, { immediate: true })
 
 watchEffect(() => {
@@ -138,7 +128,7 @@ const layerProps = computed(() => asModal.value ? {
 <template>
   <component :is="asModal ? AModal : ADrawer" v-bind="layerProps" :open="open" :title="title"
     :closable="!busy" :mask-closable="false" :destroy-on-close="true">
-    <div ref="panel" @input.capture="markEdited" @change.capture="markEdited">
+    <div ref="panel">
       <div v-if="description || $slots.summary" class="business-drawer-summary">
         <p v-if="description">{{ description }}</p>
         <slot name="summary" />

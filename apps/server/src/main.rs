@@ -1,7 +1,8 @@
+//! Tunnel 服务端入口，负责解析启动参数、初始化运行时和分派运维命令
+
 #![forbid(unsafe_code)]
 
 mod acme;
-mod admin_cli;
 mod backup;
 mod config;
 mod database_maintenance;
@@ -95,8 +96,6 @@ enum Command {
     },
     /// 启动服务端和本机管理后台
     Run(Box<RunArgs>),
-    /// 使用项目服务凭据操作本机管理接口
-    Admin(admin_cli::Args),
     /// 输出管理 API 的 OpenAPI JSON 文档
     ExportOpenapi,
     /// 启动只接受授权反向 TCP 转发的 SSH 网关
@@ -116,6 +115,7 @@ enum PkiPhase {
     Retire,
 }
 
+/// 初始化进程日志并分派服务端命令，向调用端返回运行错误
 fn main() -> Result<()> {
     let Cli { log, command, .. } = config::parse()?;
     if matches!(&command, Command::ExportOpenapi) {
@@ -260,7 +260,6 @@ async fn execute(command: Command) -> Result<()> {
             Ok(())
         }
         Command::Run(_) => unreachable!("运行命令由生命周期监督器处理"),
-        Command::Admin(args) => admin_cli::execute(args).await,
         Command::ServeSshGateway(args) => ssh_gateway::serve(args).await,
         Command::InspectDatabase(args) => database_maintenance::inspect(args).await,
         Command::BackupSqlite(args) => database_maintenance::backup(args).await,

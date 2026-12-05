@@ -12,13 +12,18 @@ const state = useConsole()
 const draft = reactive<{ label: string; access: AccessDraft }>({
   label: '', access: { ...defaultAccess(), type: 'mqtt', profileId: props.profileId },
 })
-const initial = JSON.stringify(draft)
+function draftKey() {
+  const { type, profileId, authentication, credentialRef } = draft.access
+  return JSON.stringify([draft.label.trim(), type, ...(type === 'mqtt'
+    ? [profileId, authentication, ...(authentication === 'independent' ? [credentialRef.trim()] : [])] : [])])
+}
+const initial = draftKey()
 const busy = ref(false)
 const error = ref('')
 const registered = ref<{ id: string; label: string }>()
 const formId = 'mqtt-client-form-' + useId()
 const labelId = formId + '-label'
-const dirty = computed(() => !registered.value && initial !== JSON.stringify(draft))
+const dirty = computed(() => !registered.value && initial !== draftKey())
 const request = new AbortController()
 onBeforeUnmount(() => request.abort())
 

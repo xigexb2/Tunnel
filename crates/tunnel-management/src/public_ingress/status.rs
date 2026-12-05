@@ -20,13 +20,11 @@ pub(super) async fn routes(
     let account = auth(&state, &headers, Permission::Read).await?;
     let view_headers = can_edit_config(
         &permissions,
-        &state,
-        &headers,
         &account,
         "/api/v1/public-routes/{id}",
         &Method::PUT,
     )
-    .await?;
+    .await;
     let owner = &account.username;
     let routes = state.db.public_routes(owner).await.map_err(failure)?;
     let metrics: std::collections::HashMap<_, _> =

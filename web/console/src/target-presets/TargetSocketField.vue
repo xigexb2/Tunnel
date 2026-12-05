@@ -32,7 +32,11 @@ function validate() {
   return targetAuthority(address.value)
 }
 
-defineExpose({ validate })
+function hasIncompleteTarget() {
+  return !target.value && (Boolean(address.value.host.trim()) || address.value.port != null)
+}
+
+defineExpose({ validate, hasIncompleteTarget })
 </script>
 
 <template>

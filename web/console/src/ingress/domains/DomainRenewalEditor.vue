@@ -4,7 +4,7 @@ import { Switch as ASwitch } from 'ant-design-vue'
 import { dnsProviders, type DnsCredentials, type DnsProvider, type RenewalPolicy, type RenewalPolicyInput } from './certificate-renewal-api'
 
 const props = defineProps<{ policy?: RenewalPolicy; available: boolean; busy: boolean }>()
-const emit = defineEmits<{ save: [input: RenewalPolicyInput & { credentials?: DnsCredentials }]; cancel: [] }>()
+const emit = defineEmits<{ save: [input: RenewalPolicyInput & { credentials?: DnsCredentials }]; dirty: [value: boolean]; cancel: [] }>()
 const options = Object.entries(dnsProviders).map(([value, item]) => ({ value, label: item.label }))
 const draft = reactive<RenewalPolicyInput>({
   provider: props.policy?.provider ?? 'cloudflare',
@@ -17,6 +17,10 @@ const error = ref('')
 const fields = computed(() => dnsProviders[draft.provider].fields)
 const replacingCredentials = computed(() => Object.values(credentials.value).some(Boolean))
 const credentialRequired = computed(() => draft.provider !== props.policy?.provider || replacingCredentials.value)
+const initial = { ...draft }
+const dirty = computed(() => draft.provider !== initial.provider || draft.email.trim() !== initial.email
+  || (props.available && draft.enabled !== initial.enabled) || replacingCredentials.value)
+watch(dirty, value => emit('dirty', value), { immediate: true })
 
 watch(() => draft.provider, () => {
   credentials.value = {}

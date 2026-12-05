@@ -165,6 +165,7 @@ onUnmounted(() => request?.abort())
 <style scoped>
 .template-channel-bar {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 16px;
   margin-block-end: 16px;
@@ -173,7 +174,7 @@ onUnmounted(() => request?.abort())
   background: var(--console-surface-muted);
 }
 .template-channel-bar label { font-weight: 650; }
-.template-channel-controls { display: flex; gap: 10px; flex-wrap: wrap; }
+.template-channel-controls { display: flex; min-inline-size: 0; gap: 10px; flex-wrap: wrap; }
 .template-channel-controls :deep(.ant-select) { flex: 1 1 280px; max-width: 440px; min-width: 0; }
 .template-toolbar {
   display: grid;

@@ -14,12 +14,12 @@ use access::apply_access;
 const ACCOUNT: &str = "SELECT a.username,a.role,a.password,a.must_change, \
     COALESCE(s.enabled,1) AS access_enabled,COALESCE(s.revision,0) AS access_revision \
     FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
-    WHERE a.username=? AND a.role<>'project'";
+    WHERE a.username=?";
 const ACCOUNTS: &str = "SELECT a.username,a.role,a.password,a.must_change, \
     COALESCE(s.enabled,1) AS access_enabled,COALESCE(s.revision,0) AS access_revision \
     FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
-    WHERE a.role<>'project' ORDER BY a.username LIMIT 500";
-const LOCK: &str = "UPDATE accounts SET role=role WHERE username=? AND role<>'project'";
+    ORDER BY a.username LIMIT 500";
+const LOCK: &str = "UPDATE accounts SET role=role WHERE username=?";
 const UPDATE: &str = "UPDATE accounts SET role=?,password=?,must_change=? WHERE username=?";
 const CHANGE_PASSWORD: &str = "UPDATE accounts SET password=?,must_change=0 WHERE username=?";
 const DEVICES: &str = "SELECT client_id FROM client_owners WHERE owner=?";

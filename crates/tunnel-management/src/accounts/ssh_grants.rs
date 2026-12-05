@@ -16,9 +16,9 @@ use tunnel_session::State;
 use tunnel_storage::ssh_grants::{SshIdentityChange, SshIdentityInput};
 use uuid::Uuid;
 
-use super::{Api, ApiError, auth, failure, write_guard};
+use crate::{Api, ApiError, auth, failure, write_guard};
 
-pub(super) fn router() -> Router<Arc<State>> {
+pub(crate) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/ssh-gateway-identities", get(list))
         .route(

@@ -5,6 +5,7 @@ use crate::Backend;
 use crate::database::connection::{MaintenanceSession, RuntimeConnection};
 use anyhow::Result;
 
+/// 在调用方持有的维护事务中重置认证材料与相关恢复状态
 pub(super) async fn reset(
     tx: &mut MaintenanceSession<'_>,
     backend: Backend,
@@ -32,16 +33,11 @@ pub(super) async fn reset(
 
     // 保留资源主键、归属和历史，旧证书、旧令牌与待执行授权均失效。
     let statements = [
-        "UPDATE account_access_state SET enabled=CASE WHEN owner='admin' THEN 1 ELSE 0 END,revision=revision+1 \
-         WHERE owner IN (SELECT username FROM accounts WHERE role<>'project')",
+        "UPDATE account_access_state SET enabled=CASE WHEN owner='admin' THEN 1 ELSE 0 END,revision=revision+1",
         "INSERT INTO account_access_state(owner,enabled,revision) SELECT a.username,0,1 FROM accounts a \
          LEFT JOIN account_access_state s ON s.owner=a.username \
-         WHERE a.role NOT IN ('admin','project') AND s.owner IS NULL",
-        "UPDATE accounts SET password='-',must_change=1 WHERE role NOT IN ('admin','project')",
-        "UPDATE projects SET revision=revision+1",
-        "DELETE FROM project_members",
-        "INSERT INTO project_members(project,username,role) SELECT id,'admin','owner' FROM projects",
-        "UPDATE project_service_accounts SET revoked=1",
+         WHERE a.role<>'admin' AND s.owner IS NULL",
+        "UPDATE accounts SET password='-',must_change=1 WHERE role<>'admin'",
         "DELETE FROM ssh_gateway_ports",
         "DELETE FROM ssh_gateway_identities",
         "DELETE FROM client_certificate_bundles",

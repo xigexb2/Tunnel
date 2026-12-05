@@ -5,7 +5,7 @@ import { ApiError } from '../../../api'
 import BusinessDrawer from '../../../layout/BusinessDrawer.vue'
 import { saveMqttRelay, type MqttRelay, type MqttRelayCredential, type MqttRelayInput } from './api'
 import MqttTlsIdentityFields from './MqttTlsIdentityFields.vue'
-import { brokerTlsIdentity, newTlsIdentity } from './tls-identity'
+import { brokerTlsIdentity, newTlsIdentity, type TlsIdentityDraft } from './tls-identity'
 
 const props = defineProps<{ relay?: MqttRelay; readonly?: boolean }>()
 const emit = defineEmits<{ close: []; saved: [relay: MqttRelay] }>()
@@ -33,8 +33,22 @@ const draft = ref({
     key: nextCredentialKey++, ref: row.ref, username: row.username, password: '', tls: newTlsIdentity(),
   })) ?? [],
 })
-const initial = JSON.stringify(draft.value)
-const dirty = computed(() => !props.readonly && JSON.stringify(draft.value) !== initial)
+function tlsDraft({ mode, certificate, key }: TlsIdentityDraft) {
+  return mode === 'replace' ? [mode, certificate.trim(), key.trim()] : mode
+}
+
+function draftKey() {
+  const value = draft.value
+  return JSON.stringify({
+    label: value.label.trim(), host: value.host.trim().replace(/^\[(.+)\]$/, '$1'), port: value.port,
+    namespace: value.namespace.trim(), serverName: value.server_name.trim().replace(/^\[(.+)\]$/, '$1'),
+    enabled: value.enabled, allowShared: value.allow_shared, ca: value.caMode === 'custom' ? value.ca.trim() : '',
+    username: value.username.trim(), password: value.password, tls: tlsDraft(value.tls),
+    clients: value.clients.map(row => [row.ref.trim(), row.username.trim(), row.password, tlsDraft(row.tls)]),
+  })
+}
+const initial = draftKey()
+const dirty = computed(() => !props.readonly && draftKey() !== initial)
 const disabled = computed(() => Boolean(props.readonly || busy.value))
 const title = computed(() => props.readonly ? '查看 MQTT 中继' : relay ? '编辑 MQTT 中继' : '添加 MQTT 中继')
 const caOptions = [

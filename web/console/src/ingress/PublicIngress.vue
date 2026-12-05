@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Modal, Tooltip, message } from 'ant-design-vue'
 import { ApiError, type Account, type Client } from '../api'
+import { formatCount } from '../display/quantities'
 import { useConsole } from '../store'
 import type { ConfigurationFilters } from '../history/configuration/api'
 import { getSecurity, type SecurityGroup } from './api'
@@ -17,7 +18,7 @@ import {
 
 const props = defineProps<{ account: Account; devices: Client[]; canConfigure: boolean; createRevision: number }>()
 const emit = defineEmits<{ history: [filters: ConfigurationFilters]; domains: [] }>()
-const workspace = useConsole()
+const consoleState = useConsole()
 const domains = ref<PublicDomain[]>([])
 const routes = ref<PublicRouteInfo[]>([])
 const groups = ref<SecurityGroup[]>([])
@@ -36,7 +37,6 @@ const selectedGroup = ref('')
 const currentGroup = computed(() => current.value?.security_group_id ?? '')
 const groupChanged = computed(() => !!current.value && selectedGroup.value !== currentGroup.value)
 const unbindingGroup = computed(() => groupChanged.value && !selectedGroup.value)
-const activeProject = computed(() => workspace.projects.find(project => project.id === workspace.project))
 const devicesById = computed(() => new Map(props.devices.map(device => [device.id, device])))
 const healthRoute = computed(() => routes.value.find(row => row.route.id === healthRouteId.value))
 const healthMembers = computed(() => {
@@ -46,11 +46,8 @@ const healthMembers = computed(() => {
   const { provider, target } = row.route.config
   return [{ provider, target, online: devicesById.value.get(provider)?.online, health: row.health }]
 })
-const mine = computed(() => {
-  const owner = activeProject.value?.owner ?? props.account.username
-  return domains.value.filter(item => item.owner === owner)
-})
-const canCreateRoute = computed(() => mine.value.length > 0 && (props.devices.length > 0 || workspace.can('clients.create')))
+const mine = computed(() => domains.value.filter(item => item.owner === props.account.username))
+const canCreateRoute = computed(() => mine.value.length > 0 && (props.devices.length > 0 || consoleState.can('clients.create')))
 let handledCreateRevision = 0
 watch([() => props.createRevision, () => loaded.value && !busy.value], ([revision, ready]) => {
   if (!ready || revision === handledCreateRevision) return
@@ -86,7 +83,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => routes
       row.security_group_id ? groupLabels.value.get(row.security_group_id) : '未绑定',
       mappingRelayText({ ...row, relay_protocol: config.relay_protocol }, Boolean(config.backends?.length)),
       mappingCompressionText({ ...row, relay_compression: config.relay_compression }), healthLabel(row.health.status).title, routeStatus(row))
-}), () => [filter.value, kind.value, status.value, workspace.project])
+}), () => [filter.value, kind.value, status.value, props.account.username])
 const listenerNames: Record<keyof PublicEndpoints, string> = {
   http: 'WS 专用入口', https_terminate: 'WSS 专用入口', https: 'HTTPS 透传',
 }
@@ -130,7 +127,7 @@ function healthDetails(health: PublicHealth) {
   const details = [`最近检查 ${dateTime.format(health.checked_at_ms)}`]
   if (health.reason) {
     const reason = Object.hasOwn(healthReasons, health.reason) ? healthReasons[health.reason] : '未知探测失败原因'
-    details.push(reason, `连续失败 ${health.consecutive_failures} 次`)
+    details.push(reason, `连续失败 ${formatCount(health.consecutive_failures)} 次`)
   }
   if (health.http_status != null) details.push(`HTTP ${health.http_status}`)
   return details.join(' · ')
@@ -293,7 +290,7 @@ onMounted(() => void run(refresh))
           <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="show('route', row)">编辑</a-button>
           <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="show('group', row)">安全组</a-button>
           <a-button v-if="canConfigure" danger type="link" size="small" :disabled="busy" @click="deleteRoute(row)">删除</a-button>
-          <a-button v-if="workspace.can('page.configurationHistory')" type="link" size="small" @click="emit('history', { kind: 'public_route', resource: row.route.id })">配置记录</a-button>
+          <a-button v-if="consoleState.can('page.configurationHistory')" type="link" size="small" @click="emit('history', { kind: 'public_route', resource: row.route.id })">配置记录</a-button>
         </template></vxe-column>
       </business-table>
       <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />

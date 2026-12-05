@@ -49,7 +49,7 @@ impl LogStream {
         .await?;
         let owner = authorize(&self.state, &self.headers, &self.device).await?;
         if owner != self.subscription.scope.owner {
-            return Err(ApiError(StatusCode::FORBIDDEN, "管理空间授权已变更"));
+            return Err(ApiError(StatusCode::FORBIDDEN, "管理会话账号已变更"));
         }
         let result = self
             .state

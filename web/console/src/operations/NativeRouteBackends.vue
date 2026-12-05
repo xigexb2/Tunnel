@@ -3,9 +3,11 @@ import { computed, onMounted, onUnmounted, ref, shallowRef, useId } from 'vue'
 import { message } from 'ant-design-vue'
 import { api, type Client, type Mapping } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import { formatCount } from '../display/quantities'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import type { PublicHealth, PublicHealthCheck } from '../ingress/public-api'
+import { healthDraftKey } from '../ingress/route/route-form'
 import TargetSocketField from '../target-presets/TargetSocketField.vue'
 
 type Backend = { provider: string; target: string }
@@ -57,7 +59,8 @@ const changed = computed(() => {
   const saved = selection.value.backends
   return saved.length !== draft.value.length || draft.value.some((backend, i) =>
     backend.provider !== saved[i]?.provider || backend.target.trim() !== saved[i]?.target)
-    || JSON.stringify(health.value) !== JSON.stringify(healthForm(selection.value.health_check))
+    || (props.mapping.kind === 'tcp' && JSON.stringify(healthKey(health.value))
+      !== JSON.stringify(healthKey(healthForm(selection.value.health_check))))
 })
 
 function healthForm(check?: PublicHealthCheck | null) {
@@ -69,6 +72,11 @@ function healthForm(check?: PublicHealthCheck | null) {
     path: check?.path ?? '/',
     headers: Object.entries(check?.headers ?? {}).map(([name, value]) => `${name}: ${value}`).join('\n'),
   }
+}
+
+function healthKey({ kind, interval, timeout, threshold, path, headers }: ReturnType<typeof healthForm>) {
+  return healthDraftKey({ healthKind: kind, healthInterval: interval, healthTimeout: timeout,
+    healthThreshold: threshold, healthPath: path, healthHeaders: headers })
 }
 
 function validatedHealth(): PublicHealthCheck | null {
@@ -209,7 +217,7 @@ onUnmounted(() => lifetime.abort())
           </a-tag>
           <span v-else>—</span>
           <span v-if="row.health?.http_status"> HTTP {{ row.health.http_status }}</span>
-          <span v-if="row.health?.consecutive_failures"> 连续失败 {{ row.health.consecutive_failures }} 次</span>
+          <span v-if="row.health?.consecutive_failures"> 连续失败 {{ formatCount(row.health.consecutive_failures) }} 次</span>
         </template>
       </vxe-column>
     </business-table>

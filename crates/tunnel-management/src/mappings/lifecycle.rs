@@ -125,7 +125,7 @@ async fn status(
         .map_err(failure)?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "映射配置操作不存在"))?;
     let mut result = view(Some(&change));
-    if !can_read_header_values(&permissions, &state, &headers, &account).await? {
+    if !can_read_header_values(&permissions, &account).await {
         redact_desired_mapping_header_values(&mut result);
     }
     Ok(Json(result))

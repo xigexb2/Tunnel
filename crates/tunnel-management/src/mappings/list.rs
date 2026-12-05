@@ -18,20 +18,16 @@ pub(crate) async fn mappings(
 ) -> Api {
     let _guard = state.mapping_gate.read().await;
     let account = auth(&state, &headers, Permission::Read).await?;
-    let may_read = can_read_header_values(&permissions, &state, &headers, &account).await?;
+    let may_read = can_read_header_values(&permissions, &account).await;
     list_for_account(&state, &native, &account.username, may_read).await
 }
 
 pub(crate) async fn can_read_header_values(
     permissions: &RolePermissions,
-    state: &State,
-    headers: &HeaderMap,
     account: &Account,
-) -> Result<bool, crate::ApiError> {
+) -> bool {
     can_edit_config(
         permissions,
-        state,
-        headers,
         account,
         "/api/v1/mappings/{*path}",
         &Method::PUT,

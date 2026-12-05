@@ -1,3 +1,5 @@
+//! 管理下载代理的配置、导入和连通性检测，读取和写入均限系统管理员
+
 mod download;
 mod model;
 mod settings;
@@ -6,7 +8,7 @@ mod transport;
 
 pub use store::DownloadProxies;
 
-use crate::{Api, ApiError, accounts, projects, write_guard};
+use crate::{Api, ApiError, accounts, write_guard};
 use axum::extract::{DefaultBodyLimit, Path, State as AppState};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post, put};
@@ -41,9 +43,6 @@ async fn authorize(state: &State, headers: &HeaderMap, write: bool) -> Result<St
     if write {
         write_guard(headers)?;
     }
-    if projects::requested(headers)?.is_some() {
-        return Err(ApiError(StatusCode::FORBIDDEN, "请在个人空间配置系统代理"));
-    }
     let account = accounts::session_account(state, headers).await?;
     let account = accounts::check_permission(account, Permission::Accounts)?;
     Ok(account.username)
@@ -53,6 +52,7 @@ fn bad(message: &'static str) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, message)
 }
 
+/// 只返回预定义的业务错误，防止网络及存储错误中的连接细节进入响应
 fn write_error(issue: anyhow::Error) -> ApiError {
     let message = issue.to_string();
     let safe = match message.as_str() {

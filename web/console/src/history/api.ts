@@ -1,4 +1,4 @@
-import { api, ApiError, projectRequest, readApiError } from '../api'
+import { api, ApiError, consoleSessionSignal, readApiError } from '../api'
 
 export type Period = 'minute' | 'hour' | 'day' | 'month'
 export type ReportQuery = {
@@ -65,6 +65,10 @@ export type JobRun = {
   status: string
   result_text: string
 }
+export function jobRunElapsed(row: JobRun): number | null {
+  return row.finished_at > 0 && row.finished_at >= row.started_at ? row.finished_at - row.started_at : null
+}
+
 export type JobRunPage = { items: JobRun[]; total: number; page: number; page_size: number }
 export type JobRunFilters = {
   job_id?: string
@@ -106,8 +110,8 @@ export function loadReport(query: ReportQuery, limit: number, cursor: string | u
 }
 
 export async function exportReport(query: ReportQuery, signal: AbortSignal) {
-  const project = projectRequest()
-  const request = AbortSignal.any([signal, project.signal, AbortSignal.timeout(240_000)])
+  const session = consoleSessionSignal()
+  const request = AbortSignal.any([signal, session, AbortSignal.timeout(240_000)])
   const path = '/history/traffic/exports'
   type ExportReceipt = { id: string; status: 'pending' | 'ready' | 'failed'; error: string | null }
   let receipt = await api<ExportReceipt>(path, 'POST', query, request)
@@ -123,7 +127,6 @@ export async function exportReport(query: ReportQuery, signal: AbortSignal) {
     }
     const response = await fetch('/api/v1' + task + '/download', {
       mode: 'same-origin',
-      headers: project.headers,
       signal: request,
     })
     if (!response.ok) throw await readApiError(response, '下载失败，请重试')
@@ -136,7 +139,7 @@ export async function exportReport(query: ReportQuery, signal: AbortSignal) {
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   } finally {
-    if (!project.signal.aborted) void api<void>(task, 'DELETE').catch(() => {})
+    if (!session.aborted) void api<void>(task, 'DELETE').catch(() => {})
   }
 }
 

@@ -22,7 +22,7 @@ pub(super) fn register(document: &mut Value) {
         reference("BackupSettings"),
     ));
     save["description"] = json!(
-        "仅系统管理员的个人空间登录会话可以访问。指定 section 可单独保存存储或调度配置，省略 section 则保存整份配置。使用 storage 分区切换到本地存储时保留已配置的 S3 凭据。"
+        "仅系统管理员的登录会话可以访问。指定 section 可单独保存存储或调度配置，省略 section 则保存整份配置。使用 storage 分区切换到本地存储时保留已配置的 S3 凭据。"
     );
     paths["/system/backup/settings"]["post"] = save;
     paths["/system/backup/test"]["post"] = admin(Access::AdminWrite.operation(
@@ -70,7 +70,7 @@ pub(super) fn register(document: &mut Value) {
 }
 
 fn admin(mut operation: Value) -> Value {
-    operation["description"] = json!("仅系统管理员的个人空间登录会话可以访问。");
+    operation["description"] = json!("仅系统管理员的登录会话可以访问。");
     operation["responses"]["503"] = error("备份服务暂不可用");
     operation
 }

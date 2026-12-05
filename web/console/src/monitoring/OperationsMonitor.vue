@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { byteDisplayUnit, byteParts, formatBytes, formatDuration, formatLatency, formatNumber } from '../display/quantities'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import ConsoleIcon from '../layout/ConsoleIcon.vue'
 import TrafficChart from '../overview/TrafficChart.vue'
@@ -21,7 +22,6 @@ const refreshOptions = [
 ]
 const time = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 const chartTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' })
-const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
 let request: AbortController | undefined
 
 async function refresh() {
@@ -84,28 +84,20 @@ const throughputPoints = computed(() => (throughput.value?.trend ?? []).map(poin
   label: chartTime.format(point.at_ms),
   value: point.upload_bytes_per_second === null || point.download_bytes_per_second === null
     ? undefined
-    : { in: BigInt(Math.round(point.upload_bytes_per_second)), out: BigInt(Math.round(point.download_bytes_per_second)) },
+    : { in: point.upload_bytes_per_second, out: point.download_bytes_per_second },
 })))
 const health = computed(() => {
   if (error.value) return { text: '刷新失败', tone: 'danger' }
   if (!sample.value) return { text: '采样中', tone: 'waiting' }
   return sample.value.health === 'ready' ? { text: '就绪', tone: 'success' } : { text: '降级', tone: 'danger' }
 })
-const format = (value?: number | null, suffix = '') => value == null ? '—' : number.format(value) + suffix
-const bytes = (value?: number | null) => {
-  if (value == null) return '—'
-  if (value < 1024 ** 2) return format(value / 1024, ' KiB')
-  if (value < 1024 ** 3) return format(value / 1024 ** 2, ' MiB')
-  return format(value / 1024 ** 3, ' GiB')
+const format = (value?: number | null, suffix = '') => value == null ? '—' : formatNumber(value, 1) + suffix
+const uptime = computed(() => formatDuration(sample.value ? sample.value.uptime_seconds * 1000 : undefined))
+const memoryUnit = computed(() => byteDisplayUnit(Math.max(resources.value?.memory_used_bytes ?? 0, resources.value?.memory_total_bytes ?? 0)))
+function memory(value?: number | null) {
+  const result = byteParts(value, memoryUnit.value)
+  return result.unit ? result.value + ' ' + result.unit : result.value
 }
-const uptime = computed(() => {
-  const seconds = sample.value?.uptime_seconds
-  if (seconds === undefined) return '—'
-  const days = Math.floor(seconds / 86400)
-  const hours = Math.floor(seconds / 3600) % 24
-  const minutes = Math.floor(seconds / 60) % 60
-  return days ? `${days} 天 ${hours} 小时` : hours ? `${hours} 小时 ${minutes} 分钟` : minutes ? `${minutes} 分钟` : `${seconds} 秒`
-})
 const success = computed(() => requests.value?.total ? requests.value.success * 100 / requests.value.total : null)
 const entries = computed(() => requests.value?.trend ?? [])
 const chartLabels = computed(() => labelsFor(entries.value))
@@ -184,24 +176,24 @@ const errorDirections = { in: '客户端 4xx', out: '服务端 5xx' }
             <div class="monitor-note">HTTP 5xx</div>
           </article>
           <article class="monitor-tile">
-            <h3>平均请求时长</h3><strong class="monitor-value">{{ format(requests?.avg_ms, ' ms') }}</strong>
+            <h3>平均请求时长</h3><strong class="monitor-value">{{ formatLatency(requests?.avg_ms) }}</strong>
             <div class="monitor-note">管理 API 响应</div>
           </article>
           <article class="monitor-tile">
-            <h3>请求时长 P99</h3><strong class="monitor-value">{{ format(requests?.p99_ms, ' ms') }}</strong>
-            <div class="monitor-note">P50 {{ format(requests?.p50_ms, ' ms') }} · P95 {{ format(requests?.p95_ms, ' ms') }}</div>
-            <div class="monitor-note">最长 {{ format(requests?.peak_ms, ' ms') }}</div>
+            <h3>请求时长 P99</h3><strong class="monitor-value">{{ formatLatency(requests?.p99_ms) }}</strong>
+            <div class="monitor-note">P50 {{ formatLatency(requests?.p50_ms) }} · P95 {{ formatLatency(requests?.p95_ms) }}</div>
+            <div class="monitor-note">最长 {{ formatLatency(requests?.peak_ms) }}</div>
           </article>
         </div>
       </div>
       <div class="monitor-resources">
         <article class="monitor-tile"><h3>系统 CPU</h3><strong>{{ format(resources?.cpu_percent, '%') }}</strong></article>
         <article class="monitor-tile">
-          <h3>系统内存</h3><strong>{{ bytes(resources?.memory_used_bytes) }}</strong>
-          <div class="monitor-note">总量 {{ bytes(resources?.memory_total_bytes) }}</div>
+          <h3>系统内存</h3><strong>{{ memory(resources?.memory_used_bytes) }}</strong>
+          <div class="monitor-note">总量 {{ memory(resources?.memory_total_bytes) }}</div>
         </article>
         <article class="monitor-tile"><h3>Tunnel CPU</h3><strong>{{ format(resources?.process_cpu_percent, '%') }}</strong></article>
-        <article class="monitor-tile"><h3>Tunnel 常驻内存</h3><strong>{{ bytes(resources?.process_memory_bytes) }}</strong></article>
+        <article class="monitor-tile"><h3>Tunnel 常驻内存</h3><strong>{{ formatBytes(resources?.process_memory_bytes) }}</strong></article>
       </div>
     </section>
 

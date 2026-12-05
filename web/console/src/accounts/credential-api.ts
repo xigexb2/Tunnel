@@ -1,4 +1,4 @@
-import { api, apiAttachment, projectRequest } from '../api'
+import { api, apiAttachment, consoleSessionSignal } from '../api'
 import type { CredentialChallenge, CredentialEnvelope } from '../generated/openapi'
 
 const encoder = new TextEncoder()
@@ -32,8 +32,8 @@ export async function credentialAttachment(path: string, data: object, requestSi
 async function credentialRequest(path: string, data: object, requestSignal?: AbortSignal) {
   const browserCrypto = globalThis.crypto
   if (typeof browserCrypto?.getRandomValues !== 'function') throw new Error('当前浏览器无法生成安全随机数。')
-  const project = projectRequest()
-  const signal = requestSignal ? AbortSignal.any([requestSignal, project.signal]) : project.signal
+  const session = consoleSessionSignal()
+  const signal = requestSignal ? AbortSignal.any([requestSignal, session]) : session
   const { id, public_key } = await api<CredentialChallenge>('/credential-challenges', 'POST', { path }, signal)
   signal.throwIfAborted()
   const serverPublicKey = fromBase64Url(public_key)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatLatency } from '../display/quantities'
 import { computed } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
@@ -37,7 +38,7 @@ const severity = computed(() => severityOptions.find(option => option.value === 
         <dl class="facts">
           <div><dt>投递 ID</dt><dd>{{ delivery.id }}</dd></div>
           <div><dt>尝试次数</dt><dd>{{ delivery.attempts }} / {{ delivery.max_attempts }}</dd></div>
-          <div><dt>执行耗时</dt><dd>{{ delivery.elapsed_ms != null ? delivery.elapsed_ms + ' 毫秒' : '—' }}</dd></div>
+          <div><dt>执行耗时</dt><dd>{{ formatLatency(delivery.elapsed_ms) }}</dd></div>
           <div><dt>结果摘要</dt><dd>{{ deliveryResultLabel(delivery.result_code) }}</dd></div>
           <div v-if="delivery.result_code"><dt>结果代码</dt><dd><code>{{ delivery.result_code }}</code></dd></div>
         </dl>

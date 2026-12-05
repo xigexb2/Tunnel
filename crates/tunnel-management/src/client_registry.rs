@@ -1,6 +1,8 @@
-//! 客户端注册表的分页查询和管理快照。
+//! 按账号提供客户端注册表、管理快照、运行扩展和证书轮换
 
+pub(crate) mod extensions;
 pub(crate) mod mqtt_profiles;
+pub(crate) mod rotation;
 
 use axum::{
     Json,
@@ -111,6 +113,7 @@ fn matches(client: &Client, online: bool, keyword: &str, status: Option<&str>) -
             || client.label.to_lowercase().contains(keyword))
 }
 
+/// 查询当前账号的设备，再关联运行会话和最近观测状态，用于选择器与实时快照
 pub(crate) async fn options(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let rows = state.db.clients(&account.username).await.map_err(failure)?;

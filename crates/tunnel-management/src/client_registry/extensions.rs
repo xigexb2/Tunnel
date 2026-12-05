@@ -1,6 +1,6 @@
-//! 设备扩展配置遵循项目或个人空间的设备所有权
+//! 设备扩展配置由拥有设备的账号管理。
 
-use super::{Api, ApiError, accounts::auth, failure, write_guard};
+use crate::{Api, ApiError, accounts::auth, failure, write_guard};
 use axum::{
     Json, Router,
     extract::{Path, State as AppState},
@@ -22,7 +22,7 @@ struct Update {
     profile: Profile,
 }
 
-pub(super) fn router() -> Router<Arc<State>> {
+pub(crate) fn router() -> Router<Arc<State>> {
     Router::new().route(
         "/api/v1/clients/{id}/runtime-extensions",
         get(read).put(write),

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 const sourceSchemas = [
   'Account', 'AccountRole', 'ConsoleSnapshot', 'CredentialChallenge', 'CredentialEnvelope',
   'Client', 'ClientAccessInput', 'ClientKey', 'ClientPage', 'Error', 'Mapping', 'MqttProfileSummary',
-  'MappingConfigVersion', 'MappingInput', 'MappingRelay', 'Project', 'RelayProtocol',
+  'MappingConfigVersion', 'MappingInput', 'MappingRelay', 'RelayProtocol',
   'RouteMetrics', 'Status', 'VisitorMappingInput',
 ]
 const generatedDirectory = new URL('../src/generated/', import.meta.url)

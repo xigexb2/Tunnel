@@ -146,12 +146,8 @@ pub(in crate::operation_history::api) async fn create(
 }
 
 fn credential(headers: &HeaderMap) -> Result<[u8; 32], ApiError> {
-    let value = headers
-        .get(header::AUTHORIZATION)
-        .map(|value| value.as_bytes())
-        .or_else(|| session(headers).map(str::as_bytes))
-        .ok_or(ApiError(StatusCode::UNAUTHORIZED, "管理会话已失效"))?;
-    Ok(Sha256::digest(value).into())
+    let value = session(headers).ok_or(ApiError(StatusCode::UNAUTHORIZED, "管理会话已失效"))?;
+    Ok(Sha256::digest(value.as_bytes()).into())
 }
 
 fn authorized<'a>(

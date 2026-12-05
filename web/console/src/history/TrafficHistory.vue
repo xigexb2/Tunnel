@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatCount, formatDuration } from '../display/quantities'
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ApiError, type Account, type Client } from '../api'
 import ListCursorPagination from '../lists/ListCursorPagination.vue'
@@ -76,18 +77,16 @@ const tableMinWidth = computed(() => {
 const collection = computed(() => report.value?.collection)
 const filtersChanged = computed(() => Boolean(lastQuery.value)
   && JSON.stringify(query()) !== JSON.stringify(lastQuery.value))
-const number = new Intl.NumberFormat('zh-CN')
-const formatCount = (value: string | null) => value === null ? '未收到' : number.format(BigInt(value))
-const formatDuration = (ms: number) => ms < 1000 ? '不足 1 秒' : number.format(Math.floor(ms / 1000)) + ' 秒'
+const receivedCount = (value: string | null) => value === null ? '未收到' : formatCount(value)
 
 function reportingLabel(row: ReportRow) {
   if (row.reporting === 'endpoint_unreported' || row.bytes_up === null) return '缺少流量上报'
   if (row.reporting === 'endpoint_unsettled' || (row.unsettled && row.unsettled !== '0')) return '已上报，有未结算连接'
   if (row.provider_mismatched && row.provider_mismatched !== '0') {
-    return `${formatCount(row.provider_mismatched)} 条双端核对不一致`
+    return `${receivedCount(row.provider_mismatched)} 条双端核对不一致`
   }
   if (row.provider_matched && row.provider_matched !== '0') {
-    return `${formatCount(row.provider_matched)} 条双端核对一致`
+    return `${receivedCount(row.provider_matched)} 条双端核对一致`
   }
   return '已收到上报'
 }
@@ -273,16 +272,16 @@ onUnmounted(() => {
             <template #default="{ row }">{{ deviceLabels.get(row.device) ?? row.device }}</template>
           </vxe-column>
           <vxe-column v-if="attributeReport" field="resource" :title="attributeReport.label" min-width="200" />
-          <vxe-column title="上行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_up) }}</template></vxe-column>
-          <vxe-column title="下行字节" min-width="120" align="right"><template #default="{ row }">{{ formatCount(row.bytes_down) }}</template></vxe-column>
+          <vxe-column title="上行字节" min-width="120" align="right"><template #default="{ row }">{{ receivedCount(row.bytes_up) }}</template></vxe-column>
+          <vxe-column title="下行字节" min-width="120" align="right"><template #default="{ row }">{{ receivedCount(row.bytes_down) }}</template></vxe-column>
           <vxe-column v-if="directReport" title="未结算连接" min-width="110" align="right">
-            <template #default="{ row }">{{ formatCount(row.unsettled ?? null) }}</template>
+            <template #default="{ row }">{{ receivedCount(row.unsettled ?? null) }}</template>
           </vxe-column>
           <vxe-column v-if="directReport" title="上报状态" min-width="164">
             <template #default="{ row }">{{ reportingLabel(row) }}</template>
           </vxe-column>
-          <vxe-column v-if="!directReport" title="上行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_up) }}</template></vxe-column>
-          <vxe-column v-if="!directReport" title="下行报文" min-width="105" align="right"><template #default="{ row }">{{ formatCount(row.datagrams_down) }}</template></vxe-column>
+          <vxe-column v-if="!directReport" title="上行报文" min-width="105" align="right"><template #default="{ row }">{{ receivedCount(row.datagrams_up) }}</template></vxe-column>
+          <vxe-column v-if="!directReport" title="下行报文" min-width="105" align="right"><template #default="{ row }">{{ receivedCount(row.datagrams_down) }}</template></vxe-column>
         </business-table>
       </template>
       <template #record="{ row }">
@@ -291,15 +290,15 @@ onUnmounted(() => {
           <div><dt>账号</dt><dd>{{ row.owner }}</dd></div>
           <div v-if="lastQuery?.dimension === 'device'" class="history-record-full"><dt>客户端</dt><dd>{{ deviceLabels.get(row.device) ?? row.device }}</dd></div>
           <div v-if="attributeReport" class="history-record-full"><dt>{{ attributeReport.label }}</dt><dd>{{ row.resource || '—' }}</dd></div>
-          <div><dt>上行字节</dt><dd>{{ formatCount(row.bytes_up) }}</dd></div>
-          <div><dt>下行字节</dt><dd>{{ formatCount(row.bytes_down) }}</dd></div>
+          <div><dt>上行字节</dt><dd>{{ receivedCount(row.bytes_up) }}</dd></div>
+          <div><dt>下行字节</dt><dd>{{ receivedCount(row.bytes_down) }}</dd></div>
           <template v-if="directReport">
-            <div><dt>未结算连接</dt><dd>{{ formatCount(row.unsettled ?? null) }}</dd></div>
+            <div><dt>未结算连接</dt><dd>{{ receivedCount(row.unsettled ?? null) }}</dd></div>
             <div><dt>上报状态</dt><dd>{{ reportingLabel(row) }}</dd></div>
           </template>
           <template v-else>
-            <div><dt>上行报文</dt><dd>{{ formatCount(row.datagrams_up) }}</dd></div>
-            <div><dt>下行报文</dt><dd>{{ formatCount(row.datagrams_down) }}</dd></div>
+            <div><dt>上行报文</dt><dd>{{ receivedCount(row.datagrams_up) }}</dd></div>
+            <div><dt>下行报文</dt><dd>{{ receivedCount(row.datagrams_down) }}</dd></div>
           </template>
         </dl>
       </template>

@@ -12,7 +12,7 @@ import { removeRoutePath, routeEndpoint, routePaths, type RouteIngress, type Rou
 
 const props = defineProps<{ route: RouteIngress; clients: Client[] }>()
 const emit = defineEmits<{ close: [] }>()
-const workspace = useConsole()
+const consoleState = useConsole()
 const compact = useCompactContent()
 const tab = ref('paths')
 const keyword = ref('')
@@ -53,7 +53,7 @@ function targetText(row: RouteTarget) {
 }
 
 function confirmRemoval(row: RoutePath) {
-  if (!workspace.can('mappings.delete') || removing.value) return
+  if (!consoleState.can('mappings.delete') || removing.value) return
   Modal.confirm({
     centered: true, autoFocusButton: 'cancel', maskClosable: false,
     title: '删除路径 ' + row.path,
@@ -98,7 +98,7 @@ function saved() {
           <a-input-search v-model:value="keyword" aria-label="搜索 URL 路径" placeholder="搜索路径、名称、目标或客户端" allow-clear />
           <a-select v-model:value="status" aria-label="按路径状态筛选" placeholder="全部状态" :options="statuses" allow-clear />
           <a-button :loading="loading" @click="reload += 1">刷新</a-button>
-          <a-button v-if="workspace.can('mappings.create')" type="primary" @click="editor = {}">添加 URL 路径</a-button>
+          <a-button v-if="consoleState.can('mappings.create')" type="primary" @click="editor = {}">添加 URL 路径</a-button>
         </div>
         <business-table :data="visibleRows" :loading="loading" stripe empty-text="暂无 URL 路径" :first-row="(page - 1) * pageSize">
           <vxe-column :title="compact ? '路由路径' : '名称'" field="label" :min-width="compact ? 90 : 100" class-name="wrap-table-cell">
@@ -124,12 +124,12 @@ function saved() {
           <vxe-column v-if="!compact" title="状态" width="92"><template #default="{ row }">
             <a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
           </template></vxe-column>
-          <vxe-column v-if="workspace.can('mappings.edit') || workspace.can('mappings.delete')"
+          <vxe-column v-if="consoleState.can('mappings.edit') || consoleState.can('mappings.delete')"
             title="操作" :width="compact ? 66 : 130" fixed="right">
             <template #default="{ row }">
               <div class="route-path-actions">
-                <a-button v-if="workspace.can('mappings.edit')" size="small" type="link" @click="editor = { row }">编辑</a-button>
-                <a-button v-if="workspace.can('mappings.delete')" size="small" type="link" danger @click="confirmRemoval(row)">删除</a-button>
+                <a-button v-if="consoleState.can('mappings.edit')" size="small" type="link" @click="editor = { row }">编辑</a-button>
+                <a-button v-if="consoleState.can('mappings.delete')" size="small" type="link" danger @click="confirmRemoval(row)">删除</a-button>
               </div>
             </template>
           </vxe-column>
@@ -146,7 +146,7 @@ function saved() {
       </a-tab-pane>
     </a-tabs>
   </BusinessDrawer>
-  <RoutePathEditor v-if="editor && workspace.can(editor.row ? 'mappings.edit' : 'mappings.create')"
+  <RoutePathEditor v-if="editor && consoleState.can(editor.row ? 'mappings.edit' : 'mappings.create')"
     :key="editor.row?.id ?? 'new'" :route="route" :path="editor.row" :clients="clients"
     @changed="saved" @close="editor = undefined" />
 </template>

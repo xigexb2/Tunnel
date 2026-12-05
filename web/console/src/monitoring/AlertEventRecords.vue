@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDuration } from '../display/quantities'
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import { eventLabels, phaseLabels, severityOptions, when, type EventKind } from '../notifications/api'
@@ -32,10 +33,7 @@ const error = ref('')
 let request: AbortController | undefined
 
 function duration(seconds: number | null) {
-  if (seconds == null) return '—'
-  if (seconds < 60) return seconds + ' 秒'
-  if (seconds < 3600) return Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒'
-  return Math.floor(seconds / 3600) + ' 小时 ' + Math.floor(seconds % 3600 / 60) + ' 分'
+  return formatDuration(seconds == null ? null : seconds * 1000)
 }
 
 function severityLabel(value: AlertEventSeverity) {

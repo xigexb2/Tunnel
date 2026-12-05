@@ -65,7 +65,7 @@ Tunnel 托管 TLS 入口使用 ML-DSA-65 证书链和 `X25519MLKEM768`。公网�
 
 服务端每 45 秒自动实测一次端口池的绑定状态。「端口资源」中的行内「测试」可随时复测单个端口。
 
-首次部署时，「资源 → 常用目标 → 服务端口」会为管理员的个人空间初始化常见开源服务端口，例如 PostgreSQL `5432`、Redis / Valkey `6379` 和 MQTT `1883`。创建新账号时也会为其个人空间初始化预设。
+首次部署时，「资源 → 常用目标 → 服务端口」会为管理员账号初始化常见开源服务端口，例如 PostgreSQL `5432`、Redis / Valkey `6379` 和 MQTT `1883`。创建新账号时也会为该账号初始化预设。
 
 管理台新建原生映射和业务路由时，「转发来源地址」默认关闭。开启后通过 HAProxy PROXY v2 协议传递原始来源 IP 和端口。仅在目标服务能解析该二进制协议头时开启。
 
@@ -184,7 +184,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 
 ## 备份与恢复
 
-系统管理员在个人空间打开「系统 → 系统设置 → 备份」。完整备份和恢复要求单网关独占数据库，数据目录与日志目录须彼此独立。任务执行期间，网关会暂时关闭监听，控制台与客户端连接会中断。
+系统管理员打开「系统 → 系统设置 → 备份」。完整备份和恢复要求单网关独占数据库，数据目录与日志目录须彼此独立。任务执行期间，网关会暂时关闭监听，控制台与客户端连接会中断。
 
 - **存储与计划**可选本地或 S3 兼容对象存储。本地归档保存在数据目录下的 `.tunnel-backups/`。S3 需要服务地址、区域、存储桶和访问凭据，可选对象前缀和路径风格寻址。服务地址使用 HTTPS，回环 IP 可使用路径风格 HTTP。保存前可测试上传、读取和清理权限。切换目标只影响新归档，已有 S3 记录仍使用备份时的桶、前缀与凭据。定时备份默认启用，按 `Asia/Shanghai` 时区每天 00:00 执行。每次备份成功后检查过期记录，默认保留期为 7 天。
 - **计划延后**到点时如有备份或恢复任务，计划备份会在当天空闲后执行。服务启动或计划时间变更后从下一个到点时刻开始执行。夏令时跳过计划时刻时，当天延至第一个有效时刻。夏令时回拨时采用首次出现的计划时刻。
@@ -224,7 +224,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | `server init-pki-root --output DIR` | 离线生成 ML-DSA-65 根证书和私钥。 |
 | `server init-pki --pki DIR --offline-root OFFLINE_DIR` | 使用离线根签发首次在线 Tunnel CA。 |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | 离线签发后继 CA 并准备根轮换阶段。 |
-| `server init-admin` / `server export-openapi` / `server admin --help` | 初始化本机管理员、导出 API 定义或查看管理命令。 |
+| `server init-admin` / `server export-openapi` | 初始化本机管理员或导出 API 定义。 |
 | `server inspect-database` / `server backup-sqlite` | 核对数据库格式和结构，或在停机窗口生成 SQLite 快照。`schema_ready` 为 `null` 表示空库，为 `false` 表示当前结构尚未建成，为 `true` 表示当前结构可用。 |
 | `server secure-recovery --help` / `server rewrap-notification-keys --help` | 查看受控恢复和通知渠道存储密钥重加密命令。 |
 | `client --config client.yml verify` | 离线检查客户端密钥、中继配置和证书。已保存本机证书时，检查当前证书并输出其到期时间。 |
@@ -258,14 +258,12 @@ Broker 配置必须提供独立的 ML-DSA-65 CA，Broker 需支持 TLS 1.3 和 `
 
 ## 管理 API
 
-[管理 API 指南](management-api.md)包含契约导出、请求鉴权与项目范围的完整示例。
+[管理 API 指南](management-api.md)包含契约导出、登录会话与接口权限的完整示例。
 
-管理接口统一使用 `/api/v1` 前缀。`GET /api/v1/openapi.json` 提供 OpenAPI 定义，`server export-openapi` 可离线导出同一契约。浏览器登录会话 Cookie 的默认有效期为 24 小时，自动化可使用项目服务账号的 `Authorization: Bearer <token>`。浏览器的写请求须携带 `X-Xigexb-Request: 1`，可通过 `X-Xigexb-Project` 选择项目。
+管理接口统一使用 `/api/v1` 前缀。`GET /api/v1/openapi.json` 提供 OpenAPI 定义，`server export-openapi` 可离线导出同一契约。登录会话 Cookie 的默认有效期为 24 小时。需要写操作校验的请求须携带 `X-Xigexb-Request: 1`。
 
 提交控制台账号密码时，浏览器使用一次性加密挑战生成密文。公网或局域网部署须通过 HTTPS 访问控制台，服务端本机可使用回环地址。服务端使用独立随机盐和 Argon2id 保存密码哈希。默认连续五次密码验证失败后，登录需要输入验证码。
 
 系统管理员可在「安全 → 安全管理」调整密码强度规则、登录失败与验证码阈值、封禁时长及容量，查看或清除失败记录，并添加、调整或解除 IP 封禁。密码强度规则在设置新密码时应用。
 
-系统管理员可在「系统 → 账号与权限」为平台角色分配页面与操作权限。控制台根据当前权限显示菜单和按钮，管理 API 对操作独立校验。进入项目后，项目成员还受其项目角色和资源归属限制。
-
-本机可通过 `server admin --token-file project.token status` 查询项目状态，也可使用 `clients` 和 `mappings` 列出资源。管理 CLI 只能通过回环地址连接。使用 `--address` 可指定非默认的本机管理端口。
+系统管理员可在「系统 → 账号与权限」为平台角色分配页面与操作权限。控制台根据当前权限显示菜单和按钮，管理 API 对操作独立校验。账号访问设备、映射等资源时同时受资源归属限制。

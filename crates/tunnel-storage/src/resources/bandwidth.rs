@@ -9,7 +9,7 @@ use anyhow::Result;
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use tunnel_protocol::bandwidth::{BandwidthLimits, DeviceBandwidthLimits};
 
-pub(super) const SCHEMA: &str = r#"
+pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS mapping_bandwidth (
     owner VARCHAR(40) NOT NULL, path VARCHAR(128) NOT NULL, policy TEXT NOT NULL,
     PRIMARY KEY(owner,path), FOREIGN KEY(owner) REFERENCES accounts(username)
@@ -55,10 +55,12 @@ policy_rows!(PgRow, try_get);
 policy_rows!(MySqlRow, try_get_unchecked);
 
 impl Database {
+    /// 复核设备属于当前账号，供编辑设备限速前校验
     pub async fn owns_bandwidth_provider(&self, owner: &str, device: &str) -> Result<bool> {
         self.owns_client(owner, device).await
     }
 
+    /// 读取设备限速定义，未配置时返回默认限制
     pub async fn device_bandwidth(&self, device: &str) -> Result<DeviceBandwidthLimits> {
         let statement = self.sql("SELECT policy FROM device_bandwidth WHERE device=?");
         let policy = native_read!(self, pool, {
@@ -73,6 +75,7 @@ impl Database {
         }
     }
 
+    /// 在设备归属和策略合法性检查通过后保存设备限速
     pub async fn save_device_bandwidth(
         &self,
         device: &str,
@@ -130,6 +133,7 @@ impl Database {
             .collect()
     }
 
+    /// 读取该账号映射的限速，未设置时使用默认限制
     pub async fn mapping_bandwidth(&self, owner: &str, path: &str) -> Result<BandwidthLimits> {
         let statement = self.sql("SELECT policy FROM mapping_bandwidth WHERE owner=? AND path=?");
         let stored = native_read!(self, pool, {
@@ -145,6 +149,7 @@ impl Database {
         }
     }
 
+    /// 按账号和映射保存限速定义
     pub async fn save_mapping_bandwidth(
         &self,
         owner: &str,
@@ -210,6 +215,7 @@ impl Database {
             .collect()
     }
 
+    /// 在调用方事务中移除指定映射的限速记录
     pub(crate) async fn remove_mapping_bandwidth(
         &self,
         tx: &mut NativeTransaction,

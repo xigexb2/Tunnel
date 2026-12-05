@@ -1,4 +1,4 @@
-//! 按管理空间提供服务端 MQTT 接入配置。
+//! 按账号归属提供服务端 MQTT 接入配置。
 
 use std::{
     collections::BTreeMap,
@@ -33,7 +33,7 @@ impl MqttProfiles {
             ensure!(valid_mqtt_identifier(&profile.id), "MQTT 配置标识无效");
             ensure!(
                 (3..=40).contains(&profile.owner.len()) && valid_mqtt_identifier(&profile.owner),
-                "MQTT 配置所属空间无效"
+                "MQTT 配置所属账号无效"
             );
             ensure!(
                 (1..=60).contains(&profile.label.trim().chars().count())

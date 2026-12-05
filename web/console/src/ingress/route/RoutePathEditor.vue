@@ -25,8 +25,18 @@ const draft = reactive({
   enabled: props.path?.enabled ?? true,
   targets: props.path?.targets.map(newTarget) ?? [newTarget()],
 })
-const initialDraft = JSON.stringify(draft)
-const dirty = computed(() => JSON.stringify(draft) !== initialDraft)
+function draftKey() {
+  const targets = draft.targets.map(({ host, port, provider, protocol }) => {
+    try {
+      return [provider, protocol, targetAuthority({ host, port })]
+    } catch {
+      return [provider, protocol, host.trim(), port]
+    }
+  })
+  return JSON.stringify([draft.label.trim(), draft.path.trim(), draft.enabled, targets])
+}
+const initialDraft = draftKey()
+const dirty = computed(() => draftKey() !== initialDraft)
 const providers = computed(() => props.clients.map(device => ({
   label: device.label + (device.online ? '' : '（离线）'), value: device.id,
 })))

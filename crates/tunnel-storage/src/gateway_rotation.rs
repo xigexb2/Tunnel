@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS gateway_leaf_last_outcome (
 
 const DEFAULT_ROTATION_INTERVAL: i64 = 6 * 3600;
 
+/// 网关叶证书轮换开关、间隔秒数和并发更新版本
 #[derive(FromRow)]
 pub struct GatewayRotationPolicy {
     pub enabled: i64,
@@ -51,6 +52,7 @@ pub struct GatewayRotationPolicy {
     pub version: i64,
 }
 
+/// 一次网关叶证书轮换的代次、阶段与事件时间
 #[derive(Serialize)]
 pub struct GatewayRotationOperation {
     pub id: String,
@@ -80,6 +82,7 @@ async fn serialize(db: &Database) -> Result<NativeTransaction> {
 }
 
 impl Database {
+    /// 更新当前叶证书到期时间，时间使用 Unix 秒
     pub async fn publish_gateway_leaf_health(&self, expires_at: i64) -> Result<()> {
         let query = match self.backend {
             Backend::Mysql => {
@@ -117,6 +120,7 @@ impl Database {
         }))
     }
 
+    /// 仅在缺少策略时以六小时间隔初始化当前默认值
     pub async fn seed_gateway_rotation(&self) -> Result<()> {
         let query = match self.backend {
             Backend::Mysql => {
@@ -129,20 +133,14 @@ impl Database {
         native_write!(self, Lane::Management, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(query)))
                 .bind(DEFAULT_ROTATION_INTERVAL)
-                .execute(&mut *connection)
+                .execute(connection)
                 .await?;
-            // 版本为 1 的旧默认行尚未由用户保存，已有设置通过版本号保留。
-            sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "UPDATE gateway_rotation_policy SET interval_secs=?,version=version+1 WHERE id=1 AND enabled=1 AND interval_secs=43200 AND version=1",
-            )))
-            .bind(DEFAULT_ROTATION_INTERVAL)
-            .execute(connection)
-            .await?;
             Ok(())
         })?;
         Ok(())
     }
 
+    /// 读取当前网关叶证书轮换策略及版本
     pub async fn gateway_rotation_policy(&self) -> Result<GatewayRotationPolicy> {
         Ok(native_read!(self, pool, {
             sqlx::query_as(
@@ -153,6 +151,7 @@ impl Database {
         }))
     }
 
+    /// 按预期版本写入启停和间隔，版本发生变化时返回 `false`
     pub async fn set_gateway_rotation_policy(
         &self,
         enabled: bool,
@@ -165,6 +164,7 @@ impl Database {
         })? == 1)
     }
 
+    /// 返回最近的网关证书轮换历史
     pub async fn gateway_rotation_operations(&self) -> Result<Vec<GatewayRotationOperation>> {
         Ok(native_read!(self, pool, {
             sqlx::query_as(
@@ -175,6 +175,7 @@ impl Database {
         }))
     }
 
+    /// 按操作编号查询轮换状态，未找到时返回空值
     pub async fn gateway_rotation_operation(
         &self,
         id: &str,
@@ -189,6 +190,7 @@ impl Database {
         }))
     }
 
+    /// 查询占用唯一活动槽位的网关叶证书轮换
     pub async fn active_gateway_rotation(&self) -> Result<Option<GatewayRotationOperation>> {
         Ok(native_read!(self, pool, {
             sqlx::query_as(ACTIVE).fetch_optional(pool).await?
@@ -252,6 +254,7 @@ impl Database {
         Ok(Some(id))
     }
 
+    /// 按当前阶段推进轮换，并同步保存对外可见的进度
     pub async fn advance_gateway_rotation(
         &self,
         id: &str,

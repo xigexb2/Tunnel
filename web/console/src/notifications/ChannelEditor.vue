@@ -21,11 +21,32 @@ const draft = reactive({
   headerName: '', headerValue: '', responseField: '', responseCode: 0,
   mentions: '', mentionAll: false,
 })
-const initialDraft = JSON.stringify(draft)
-const dirty = computed(() => JSON.stringify(draft) !== initialDraft || editingConfig.value !== !current)
 const types = Object.entries(channelLabels).map(([value, label]) => ({ value, label }))
 const canSign = computed(() => ['webhook', 'dingtalk', 'feishu'].includes(draft.kind))
 const canMention = computed(() => draft.kind === 'dingtalk')
+const emailFields = computed(() => ({
+  host: draft.host.trim(), mode: draft.mode, sender: draft.sender.trim(),
+  recipients: draft.recipients.split(/[\s,，]+/).filter(Boolean),
+  sender_name: draft.senderName.trim() || undefined, reply_to: draft.replyTo.trim() || undefined,
+  username: draft.username || undefined, password: draft.password || undefined,
+}))
+const urlFields = computed(() => ({
+  url: draft.url.trim(), signing_secret: canSign.value ? draft.signature || undefined : undefined,
+  keyword: draft.kind === 'dingtalk' ? draft.keyword.trim() || undefined : undefined,
+  mentions: canMention.value ? draft.mentions.split(/[\s,，]+/).filter(Boolean) : undefined,
+  mention_all: canMention.value ? draft.mentionAll : undefined,
+  headerName: draft.kind === 'webhook' ? draft.headerName.trim() : undefined,
+  headerValue: draft.kind === 'webhook' ? draft.headerValue : undefined,
+  response_code_field: draft.kind === 'webhook' ? draft.responseField.trim() || undefined : undefined,
+  response_code_value: draft.kind === 'webhook' && draft.responseField.trim() ? draft.responseCode : undefined,
+}))
+const basic = computed(() => ({ name: draft.name.trim(), kind: draft.kind, enabled: draft.enabled }))
+const draftSignature = () => JSON.stringify({
+  ...basic.value,
+  config: editingConfig.value ? draft.kind === 'email' ? emailFields.value : urlFields.value : undefined,
+})
+const initialDraft = draftSignature()
+const dirty = computed(() => draftSignature() !== initialDraft)
 const urlHints: Partial<Record<ChannelKind, string>> = {
   dingtalk: '粘贴自定义机器人的 Webhook 地址，其中应包含 access_token。',
   wecom: '粘贴群机器人的 Webhook 地址，其中应包含 key。',
@@ -50,24 +71,22 @@ watch(editingConfig, replacing => {
 
 function configuration() {
   if (draft.kind === 'email') {
-    const recipients = draft.recipients.split(/[\s,，]+/).filter(Boolean)
-    if (!draft.host.trim()) throw new ChannelFormError('请输入 SMTP 主机，例如 smtp.example.com')
-    if (!validEmail(draft.sender.trim())) throw new ChannelFormError('请输入有效的发件邮箱')
-    if (draft.replyTo.trim() && !validEmail(draft.replyTo.trim())) throw new ChannelFormError('请输入有效的回复邮箱，或留空')
+    const fields = emailFields.value
+    const { recipients } = fields
+    if (!fields.host) throw new ChannelFormError('请输入 SMTP 主机，例如 smtp.example.com')
+    if (!validEmail(fields.sender)) throw new ChannelFormError('请输入有效的发件邮箱')
+    if (fields.reply_to && !validEmail(fields.reply_to)) throw new ChannelFormError('请输入有效的回复邮箱，或留空')
     if (recipients.length < 1 || recipients.length > 20) throw new ChannelFormError('请填写 1 至 20 个收件邮箱')
     if (!recipients.every(validEmail) || new Set(recipients.map(address => address.toLowerCase())).size !== recipients.length) {
       throw new ChannelFormError('请检查收件邮箱格式，并移除重复地址')
     }
-    if (Boolean(draft.username) !== Boolean(draft.password)) throw new ChannelFormError('请同时填写 SMTP 用户名与密码，或全部留空')
-    return {
-      host: draft.host.trim(), mode: draft.mode, sender: draft.sender.trim(), recipients,
-      sender_name: draft.senderName.trim() || undefined, reply_to: draft.replyTo.trim() || undefined,
-      username: draft.username || undefined, password: draft.password || undefined,
-    }
+    if (Boolean(fields.username) !== Boolean(fields.password)) throw new ChannelFormError('请同时填写 SMTP 用户名与密码，或全部留空')
+    return fields
   }
+  const { headerName, headerValue, ...fields } = urlFields.value
   let url: URL
   try {
-    url = new URL(draft.url.trim())
+    url = new URL(fields.url)
   } catch {
     throw new ChannelFormError('请输入有效的渠道 URL')
   }
@@ -77,24 +96,18 @@ function configuration() {
   if (url.username || url.password || url.hash || (url.protocol === 'https:' && url.port)) {
     throw new ChannelFormError('请使用 HTTPS 443 地址，不要添加用户名、密码或 URL 片段')
   }
-  if (draft.kind === 'webhook' && draft.headerValue && !draft.headerName.trim()) {
+  if (headerValue && !headerName) {
     throw new ChannelFormError('请输入自定义请求头名称')
   }
-  if (draft.kind === 'webhook' && draft.responseField.trim()) {
-    if (!/^[A-Za-z0-9_-]{1,64}$/u.test(draft.responseField.trim())) {
+  if (fields.response_code_field) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/u.test(fields.response_code_field)) {
       throw new ChannelFormError('响应业务码字段须填写 1 至 64 个英文字母、数字、下划线或短横线')
     }
-    if (!Number.isSafeInteger(draft.responseCode)) throw new ChannelFormError('请输入整数作为成功业务码')
+    if (!Number.isSafeInteger(fields.response_code_value)) throw new ChannelFormError('请输入整数作为成功业务码')
   }
   return {
-    url: draft.url.trim(),
-    signing_secret: canSign.value ? draft.signature || undefined : undefined,
-    keyword: draft.kind === 'dingtalk' ? draft.keyword.trim() || undefined : undefined,
-    mentions: canMention.value ? draft.mentions.split(/[\s,，]+/).filter(Boolean) : undefined,
-    mention_all: canMention.value ? draft.mentionAll : undefined,
-    headers: draft.kind === 'webhook' && draft.headerName.trim() ? { [draft.headerName.trim()]: draft.headerValue } : undefined,
-    response_code_field: draft.kind === 'webhook' ? draft.responseField.trim() || undefined : undefined,
-    response_code_value: draft.kind === 'webhook' && draft.responseField.trim() ? draft.responseCode : undefined,
+    ...fields,
+    headers: headerName ? { [headerName]: headerValue } : undefined,
   }
 }
 
@@ -103,11 +116,11 @@ async function save() {
   busy.value = true
   error.value = ''
   try {
-    if (!draft.name.trim()) {
+    if (!basic.value.name) {
       tab.value = 'basic'
       throw new ChannelFormError('请输入渠道名称')
     }
-    if (encoder.encode(draft.name.trim()).length > 120 || /\p{Cc}/u.test(draft.name.trim())) {
+    if (encoder.encode(basic.value.name).length > 120 || /\p{Cc}/u.test(basic.value.name)) {
       tab.value = 'basic'
       throw new ChannelFormError('请输入不超过 120 字节的单行渠道名称')
     }
@@ -123,8 +136,7 @@ async function save() {
     const path = '/notification-channels' + (current ? `/${encodeURIComponent(current.id)}` : '')
     const method = current ? 'PUT' : 'POST'
     const change = {
-      name: draft.name.trim(), kind: draft.kind, enabled: draft.enabled,
-      config, revision: current?.revision,
+      ...basic.value, config, revision: current?.revision,
     }
     if (config) await credentialApi(path, method, change)
     else await api(path, method, change)

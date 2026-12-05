@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { AutoComplete as AAutoComplete } from 'ant-design-vue'
-import { projectRequest } from '../../api'
+import { consoleSessionSignal } from '../../api'
 import { targetPresetOptions, type TargetPresets } from '../../target-presets/api'
 import { splitTarget, targetHost, validPort } from './mapping-target'
 
@@ -74,7 +74,7 @@ watch(port, value => {
 })
 
 onMounted(async () => {
-  const scope = projectRequest().signal
+  const scope = consoleSessionSignal()
   scope.addEventListener('abort', () => { presets.value = undefined }, { once: true, signal: lifetime.signal })
   try {
     const available = await targetPresetOptions()

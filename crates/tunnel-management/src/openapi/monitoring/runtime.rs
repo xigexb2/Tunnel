@@ -127,7 +127,7 @@ pub(crate) fn register(document: &mut Value) {
         reference("MonitorRuntime"),
     );
     operation["description"] = json!(
-        "仅限个人空间中具有运维监控权限的管理会话。采样保留于当前实例内存，最多 24 小时。管理 API 耗时统计排除运维查询和事件流，百分位为直方图区间估计值。"
+        "仅限具有运维监控权限的管理会话。采样保留于当前实例内存，最多 24 小时。管理 API 耗时统计排除运维查询和事件流，百分位为直方图区间估计值。"
     );
     document["paths"]["/monitoring/runtime"]["get"] = operation;
 }

@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, reactive, ref, useId, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { api, ApiError, type Mapping } from '../api'
+import { formatBytes, formatCount } from '../display/quantities'
 import './traffic-settings.css'
 
 type Direction = 'ingress' | 'egress'
@@ -109,8 +110,12 @@ watch(() => quota.value?.relay_after_ms, (deadline, _, cleanup) => {
       <dl v-if="quota" class="traffic-settings-grid traffic-settings-values">
         <div v-for="{ key, label } in directions" :key="key">
           <dt>{{ label }}</dt>
-          <dd>{{ quota[key] === null ? '不限额' : `${quota[key]} 字节` }}</dd>
-          <dd v-if="quota[key] !== null" class="quota-reserved">已预留 {{ quota[`${key}_reserved`] }} 字节</dd>
+          <dd :title="quota[key] === null ? undefined : `${formatCount(quota[key])} B`">
+            {{ quota[key] === null ? '不限额' : formatBytes(quota[key]) }}
+          </dd>
+          <dd v-if="quota[key] !== null" class="quota-reserved" :title="`${formatCount(quota[`${key}_reserved`])} B`">
+            已预留 {{ formatBytes(quota[`${key}_reserved`]) }}
+          </dd>
         </div>
       </dl>
       <p v-if="relayStart" class="quota-relay-status" role="status">中继将在 {{ relayStart }} 起受理访问</p>

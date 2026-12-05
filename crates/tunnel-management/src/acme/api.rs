@@ -1,7 +1,7 @@
 //! 仅在授权的域名范围内读写 DNS-01 策略并调度签发。
 
 use super::{Availability, Credentials, worker::RENEW_BEFORE_SECS};
-use crate::{Api, ApiError, auth, failure, projects, write_guard};
+use crate::{Api, ApiError, auth, failure, write_guard};
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State as AppState},
@@ -210,9 +210,6 @@ async fn schedule(
 
 async fn write_actor(state: &State, headers: &HeaderMap) -> Result<String, ApiError> {
     write_guard(headers)?;
-    if projects::requested(headers)?.is_some() {
-        return Err(ApiError(StatusCode::FORBIDDEN, "请在个人空间管理域名续签"));
-    }
     Ok(auth(state, headers, Permission::Accounts).await?.username)
 }
 
