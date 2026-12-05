@@ -1,5 +1,6 @@
 import { api } from '../../api'
 import { credentialApi } from '../../accounts/credential-api'
+import type { Verification } from '../../accounts/verification'
 
 const base = '/system/backup'
 
@@ -89,6 +90,6 @@ export function deleteBackup(id: string, signal: AbortSignal) {
   return api(recordPath(id), 'DELETE', undefined, signal)
 }
 
-export function restoreBackup(id: string, password: string, signal: AbortSignal) {
-  return credentialApi<BackupJob>(recordPath(id) + '/restore', 'POST', { password }, signal)
+export function restoreBackup(id: string, verification: Verification, signal: AbortSignal) {
+  return credentialApi<BackupJob>(recordPath(id) + '/restore', 'POST', verification, signal)
 }

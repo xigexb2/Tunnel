@@ -35,6 +35,8 @@ export class ApiError extends Error {
 const apiErrorMessages: Readonly<Partial<Record<string, string>>> = {
   invalid_request: '这次填写的内容未能保存，请检查表单中的提示',
   captcha_required: '请输入图形验证码',
+  two_factor_required: '请输入认证器中的 6 位双因素验证码',
+  two_factor_invalid: '双因素验证码错误或已使用，请输入有效验证码',
   authentication_required: '身份验证失败，请重新登录',
   forbidden: '没有权限执行此操作',
   not_found: '找不到请求的资源',

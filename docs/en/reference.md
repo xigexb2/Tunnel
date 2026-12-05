@@ -15,8 +15,8 @@ Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-en
 | `data_path`, `log_path` | [Data and log directories](#data-and-log-directories), shared by both binaries. |
 | `flow_journal` | Persist pending traffic statistics batches. Defaults to `false`. When enabled, pending batches are saved in `flow-journal/` under the data directory. Enable it with `--flow-journal` or `TUNNEL_FLOW_JOURNAL=true`. |
 | `managed_pki_seed` | PQC material to import on first installation. The directory contains `root.pem`, `issuer.pem`, and `issuer.key`. Set it with `--managed-pki-seed` or `TUNNEL_MANAGED_PKI_SEED`. [Offline issuance](setup.md#generate-a-root-ca) |
-| `admin_password` | Initial administrator password. Also available as `--admin-password` or `TUNNEL_INIT_ADMIN_PASSWORD`. |
-| `admin_password_file` | Optional initial administrator password file, read during administrator initialization. |
+| `admin_password` | Initial password used to create the built-in administrator account `admin`. Also available as `--admin-password` or `TUNNEL_INIT_ADMIN_PASSWORD`. |
+| `admin_password_file` | Optional initial password file. The server reads it only when it first initializes `admin`. |
 | `admin` | Defaults to `0.0.0.0:9650`. TCP serves the console and management API over cleartext HTTP. UDP serves device enrollment at the same address and port over PQC HTTP/3 with the gateway certificate. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
@@ -57,7 +57,7 @@ Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-en
 | `new_proxy_hook` / `close_proxy_hook` / `new_user_connection_hook` | `[]` | Lists of hook addresses for creating or changing mappings, closing mappings and admitting new application connections. |
 | `<hook>_timeout_ms` / `<hook>_max_inflight` | `1000` / `32` | Append these suffixes to any full hook key above. The corresponding hook is required. Each chain allows 25–5,000 ms and 1–256 in-flight calls. |
 
-The initial password is read in this order of precedence. Command-line options override environment variables, which override YAML or TOML. The direct settings are `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, and `admin_password`. The optional file settings are `--admin-password-file`, `TUNNEL_ADMIN_PASSWORD_FILE`, and `admin_password_file`. A direct value takes precedence over a file at the same level. Remove the temporary password setting after administrator initialization.
+When the server first initializes `admin`, command-line options override environment variables, which override YAML or TOML. The direct settings are `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, and `admin_password`. The optional file settings are `--admin-password-file`, `TUNNEL_ADMIN_PASSWORD_FILE`, and `admin_password_file`. A direct value takes precedence over a file at the same level. Later starts skip these settings and use the stored password hash for sign-in.
 
 The table lists binary defaults. With Docker bridge networking, publish listeners as needed for your deployment. [Nginx example](../../deploy/nginx-console.conf)
 
@@ -190,7 +190,7 @@ A system administrator can open **System → System Settings → Backup**. Full 
 - **Scheduled delays.** If a backup or restore is active at the scheduled time, the backup runs when the gateway becomes idle that same day. A service start or schedule change applies from the next scheduled time. If daylight saving time skips the scheduled time, the backup is due at the first valid time that day. When clocks turn back, the first occurrence of the scheduled time applies.
 - **Archive contents.** Each `.tar.gz` contains `database.sql` from the configured database engine, files from the data and log directories, and an integrity manifest. Archive creation skips backup storage, SQLite database and sidecar files, log locks, and temporary restore files. Limit read access to the archives. Back up startup configuration and explicitly configured online PKI outside these directories separately. Store the root private key offline.
 - **Backup catalog.** The server keeps an AES-256-GCM authenticated, encrypted catalog locally, including S3 locations and credentials. When backing up or restoring the entire data volume, preserve `.tunnel-backups/catalog.sealed` and `.tunnel-backups/catalog.key` as a pair and restrict access. If the backup directory contains only the plaintext `catalog.json` index, the current server rejects that index at startup.
-- **Create, download, and restore.** Select **Manual Backup** to submit a job and download the archive when the record completes. The server checks the size and SHA-256 digest of downloads and verifies the archive again before restoration. Select a completed record, review the overwrite scope, and confirm with your current administrator password. Restoration uses an archive from the same database engine and replaces the database, data, and logs, removing records and files created after the backup. When the gateway returns, check the restore result, client connections, and mappings.
+- **Create, download, and restore.** Select **Manual Backup** to submit a job and download the archive when the record completes. The server checks the size and SHA-256 digest of downloads and verifies the archive again before restoration. Select a completed record and review the overwrite scope. Confirm with the administrator's two-factor code, or with the current password if two-factor authentication is off. Restoration uses an archive from the same database engine and replaces the database, data, and logs, removing records and files created after the backup. When the gateway returns, check the restore result, client connections, and mappings.
 
 For native installations, make the tools for the selected database engine available on the server process's `PATH`. The repository's server images include SQLite, PostgreSQL, and MariaDB command-line tools. Include tools for your database engine when building a custom image.
 
@@ -202,7 +202,7 @@ For native installations, make the tools for the selected database engine availa
 
 With MariaDB native tools, the MySQL `REQUIRED`, `VERIFY_CA`, and `VERIFY_IDENTITY` modes all verify the server certificate. Configure a trusted database certificate and connect using a hostname it covers.
 
-Restoring an archive returns accounts, devices, and grants to the backup point. Review and reapply any suspensions and revocations made after that point before reopening the network endpoints. For recovery after a security incident, use controlled recovery in isolation. [Controlled recovery](operations.md#controlled-recovery)
+Restoring an archive returns accounts, two-factor authentication settings, devices, and grants to the backup point. Review and reapply any suspensions and revocations made after that point before reopening the network endpoints. For recovery after a security incident, use controlled recovery in isolation. [Controlled recovery](operations.md#controlled-recovery)
 
 ## Runtime status and metrics
 
@@ -266,4 +266,10 @@ The browser uses a single-use encryption challenge to encrypt console account pa
 
 Administrators can use Security → Security Management to set password rules, failure and CAPTCHA thresholds, and ban duration and capacity. They can review or clear login failures and add, edit, or remove IP bans. Password rules apply when a new password is set.
 
-Administrators can use System → Accounts and Permissions to assign page and action permissions to platform roles. The console uses the effective grants to display menus and controls, and the management API checks authorization on each operation. Access to devices, mappings, and other account resources also follows resource ownership.
+The built-in roles are Administrator (`admin`) and User (`user`). The first installation creates only the administrator account `admin`. The User role is disabled by default and starts with no grants. The administrator can open **System → Accounts and Permissions** to create users, grant page and action permissions, and enable the User role. The role switch and each account switch are independent. A user can sign in or use a session only while both are enabled. The management API authorizes each operation and enforces resource ownership for devices, mappings, and other account resources.
+
+After signing in, open **Two-Factor Authentication** from the account menu. Verify your current password, add the displayed secret to your authenticator, and enter the generated code to finish enrollment. Enter a code to turn two-factor authentication off. Codes follow RFC 6238, use six ASCII digits, and change every 30 seconds.
+
+Once enabled, sign-in requires both the account password and a two-factor code. Confirm sensitive operations such as password changes, user account changes, device access changes, device identity revocation, device certificate downloads, and backup restore with a two-factor code. Accounts without two-factor authentication use the current password. A successful verification consumes the code for that time step.
+
+Enrollment generates 10 single-use recovery codes and displays them at that point for offline storage. The server stores only digests. If your authenticator is unavailable, submit your password, then use one recovery code to sign in. If you choose to reset two-factor authentication, this consumes the code and removes the old enrollment, including its remaining recovery codes. Sign in to enroll a replacement authenticator. Recovery codes are for sign-in and emergency reset. An authenticator code is required for normal sensitive confirmations and to turn off an active enrollment. [Management API](management-api.md#two-factor-authentication)

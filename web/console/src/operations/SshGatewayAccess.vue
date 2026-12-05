@@ -34,7 +34,7 @@ const draft = reactive({ owner: undefined as string | undefined, publicKey: '', 
 const eligible = computed(() => {
   const assigned = new Set(identities.value.map(row => row.owner))
   return props.accounts
-    .filter(account => account.enabled && account.role !== 'viewer' && !account.must_change && !assigned.has(account.username))
+    .filter(account => account.enabled && !account.must_change && !assigned.has(account.username))
     .map(account => ({ label: account.username, value: account.username }))
 })
 

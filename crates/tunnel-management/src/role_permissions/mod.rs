@@ -1,4 +1,4 @@
-//! 管理会话的页面与操作授权，可即时保存委派角色的授权范围。
+//! 管理会话的页面与操作授权，可即时保存用户角色的授权范围。
 
 mod catalog;
 mod config_access;
@@ -17,12 +17,11 @@ use axum::{
     response::Response,
     routing::get,
 };
-use catalog::{CATALOG, EMPTY_GRANTS, Grants, ROLES, default_grants};
+use catalog::{CATALOG, EMPTY_GRANTS, Grants, USER_ROLE, grant_ceiling};
 use routes::{DEVICES, MAPPINGS, Required, STATUS, required};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -31,12 +30,17 @@ use tunnel_session::State;
 use tunnel_storage::Account;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
-struct Policy(BTreeMap<String, StoredGrant>);
+#[serde(deny_unknown_fields)]
+struct Policy {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<StoredGrant>,
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct StoredGrant {
     revision: u64,
+    enabled: bool,
     grants: Arc<Grants>,
 }
 
@@ -50,15 +54,14 @@ struct Inner {
 }
 
 impl RolePermissions {
-    /// 校验持久化授权是否仍满足当前权限目录和角色上限，文件缺失时采用内置授权
+    /// 校验用户角色的持久授权，缺少配置时按禁用和无权限处理
     pub async fn open(data: &Path) -> Result<Self> {
         let path = data.join("console-role-permissions.json");
         let read = path.clone();
         let policy = tokio::task::spawn_blocking(move || persistence::load(&read)).await??;
-        for (role, stored) in &policy.0 {
-            ensure!(ROLES.contains(&role.as_str()), "角色授权包含未知或保留角色");
+        if let Some(stored) = &policy.user {
             ensure!(stored.revision > 0, "角色授权版本无效");
-            validate(role, &stored.grants).with_context(|| format!("校验角色 {role} 的授权"))?;
+            validate(&stored.grants).context("校验用户角色权限")?;
         }
         Ok(Self(Arc::new(Inner {
             path,
@@ -67,11 +70,33 @@ impl RolePermissions {
         })))
     }
 
+    /// 登录签发持有映射读锁时检查用户角色启停
+    pub(crate) async fn sign_in_allowed(&self, account: &Account) -> bool {
+        match account.role.as_str() {
+            "admin" => account.username == "admin",
+            USER_ROLE if account.username != "admin" => self
+                .0
+                .policy
+                .read()
+                .await
+                .user
+                .as_ref()
+                .is_some_and(|entry| entry.enabled),
+            _ => false,
+        }
+    }
+
     /// 串行比较版本和落盘，持久化成功后才向后续请求发布新授权
-    async fn commit(self, role: String, input: StoredGrant) -> Result<serde_json::Value, ApiError> {
+    async fn commit(&self, input: StoredGrant) -> Result<serde_json::Value, ApiError> {
         let _update = self.0.update.lock().await;
-        let mut next = self.0.policy.read().await.clone();
-        let revision = next.0.get(&role).map_or(0, |stored| stored.revision);
+        let revision = self
+            .0
+            .policy
+            .read()
+            .await
+            .user
+            .as_ref()
+            .map_or(0, |stored| stored.revision);
         if revision != input.revision {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -81,27 +106,23 @@ impl RolePermissions {
         let revision = revision
             .checked_add(1)
             .ok_or_else(|| failure("角色授权版本溢出"))?;
-        next.0.insert(
-            role.clone(),
-            StoredGrant {
-                revision,
-                grants: input.grants,
-            },
-        );
+        let next = Policy {
+            user: Some(StoredGrant { revision, ..input }),
+        };
         let path = self.0.path.clone();
         let disk = next.clone();
         tokio::task::spawn_blocking(move || persistence::save(&path, &disk))
             .await
             .map_err(failure)?
             .map_err(failure)?;
-        let row = describe(&next, &role);
+        let row = describe(&next);
         *self.0.policy.write().await = next;
         Ok(row)
     }
 }
 
-fn validate(role: &str, grants: &Grants) -> Result<()> {
-    let allowed = default_grants(role);
+fn validate(grants: &Grants) -> Result<()> {
+    let allowed = grant_ceiling(USER_ROLE);
     ensure!(
         grants.is_subset(allowed),
         "授权包含未定义或超出该角色上限的权限"
@@ -115,14 +136,15 @@ fn validate(role: &str, grants: &Grants) -> Result<()> {
     Ok(())
 }
 
-fn describe(policy: &Policy, role: &str) -> serde_json::Value {
-    let defaults = default_grants(role);
-    let stored = policy.0.get(role);
+fn describe(policy: &Policy) -> serde_json::Value {
+    let stored = policy.user.as_ref();
     json!({
-        "role": role,
-        "grants": stored.map_or(defaults, |entry| &entry.grants),
-        "default_grants": defaults,
-        "max_grants": defaults,
+        "role": USER_ROLE,
+        "enabled": stored.is_some_and(|entry| entry.enabled),
+        "default_enabled": false,
+        "grants": stored.map_or(&*EMPTY_GRANTS, |entry| &entry.grants),
+        "default_grants": &*EMPTY_GRANTS,
+        "max_grants": grant_ceiling(USER_ROLE),
         "revision": stored.map_or(0, |entry| entry.revision)
     })
 }
@@ -144,7 +166,7 @@ fn denied() -> ApiError {
 
 pub(super) async fn admin_session(state: &State, headers: &HeaderMap) -> Result<Account, ApiError> {
     let account = session_account(state, headers).await?;
-    if account.role != "admin" || account.must_change {
+    if account.username != "admin" || account.role != "admin" || account.must_change {
         return Err(denied());
     }
     Ok(account)
@@ -154,17 +176,22 @@ async fn effective(permissions: &RolePermissions, account: &Account) -> Arc<Gran
     if account.must_change {
         return Arc::clone(&EMPTY_GRANTS);
     }
-    permissions
-        .0
-        .policy
-        .read()
-        .await
-        .0
-        .get(&account.role)
-        .map_or_else(
-            || Arc::clone(default_grants(&account.role)),
-            |custom| Arc::clone(&custom.grants),
-        )
+    match account.role.as_str() {
+        "admin" if account.username == "admin" => Arc::clone(grant_ceiling("admin")),
+        USER_ROLE if account.username != "admin" => permissions
+            .0
+            .policy
+            .read()
+            .await
+            .user
+            .as_ref()
+            .filter(|entry| entry.enabled)
+            .map_or_else(
+                || Arc::clone(&EMPTY_GRANTS),
+                |entry| Arc::clone(&entry.grants),
+            ),
+        _ => Arc::clone(&EMPTY_GRANTS),
+    }
 }
 
 /// 按匹配的路由模板和 HTTP 方法查权限，基础路由的会话要求由处理器决定
@@ -225,8 +252,9 @@ async fn list(
 ) -> Api {
     admin_session(&state, &headers).await?;
     let policy = permissions.0.policy.read().await;
-    let roles: Vec<_> = ROLES.iter().map(|role| describe(&policy, role)).collect();
-    Ok(Json(json!({"roles": roles, "catalog": CATALOG})))
+    Ok(Json(
+        json!({"roles": [describe(&policy)], "catalog": CATALOG}),
+    ))
 }
 
 async fn update(
@@ -238,10 +266,10 @@ async fn update(
 ) -> Api {
     write_guard(&headers)?;
     admin_session(&state, &headers).await?;
-    if !ROLES.contains(&role.as_str()) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "仅支持修改内置委派角色"));
+    if role != USER_ROLE {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "仅支持修改用户角色权限"));
     }
-    validate(&role, &input.grants).map_err(|_| {
+    validate(&input.grants).map_err(|_| {
         ApiError(
             StatusCode::BAD_REQUEST,
             "授权超出角色上限或缺少对应的页面权限",
@@ -250,7 +278,15 @@ async fn update(
     let row = tokio::spawn(async move {
         let _guard = state.mapping_gate.write().await;
         let actor = admin_session(&state, &headers).await?;
-        let row = permissions.commit(role.clone(), input).await?;
+        let enabled = input.enabled;
+        let row = permissions.commit(input).await?;
+        if !enabled {
+            state
+                .sessions
+                .lock()
+                .await
+                .retain(|_, session| session.username == "admin");
+        }
         state
             .history
             .operation(&actor.username, &role, "update_role_permissions", "success");

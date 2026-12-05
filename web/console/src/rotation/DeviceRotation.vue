@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import IdentityConfirmationDialog from '../accounts/IdentityConfirmationDialog.vue'
+import type { Verification } from '../accounts/verification'
 import { computed, onMounted, onUnmounted, reactive, ref, useId, watch } from 'vue'
 import { Switch, message } from 'ant-design-vue'
 import { api, ApiError, type Client } from '../api'
@@ -53,9 +55,7 @@ const busy = ref(false)
 const loading = ref(false)
 const issue = ref('')
 const formError = ref('')
-const revokePassword = ref('')
 const leadField = 'device-rotation-lead-' + useId()
-const passwordField = 'device-rotation-password-' + useId()
 const draft = reactive({ enabled: true, lead: undefined as number | undefined, version: 0 })
 const renewalLead = computed(() => rotationInterval(draft.lead, 23))
 const renewalError = computed(() => renewalLead.value == null ? '请输入 1 至 23 小时的提前量。' : '')
@@ -63,7 +63,6 @@ type Dialog = { mode: 'policy'; initial: { enabled: boolean; seconds: number } }
   | { mode: 'revoke' } | { mode: 'start'; key: string; generation: number } | { mode: RotationAction; id: string }
 const dialog = ref<Dialog>()
 const dirty = computed(() => {
-  if (dialog.value?.mode === 'revoke') return Boolean(revokePassword.value)
   if (dialog.value?.mode !== 'policy') return false
   const { initial } = dialog.value
   return draft.enabled !== initial.enabled || renewalLead.value !== initial.seconds
@@ -74,7 +73,6 @@ const title = computed(() => dialog.value?.mode === 'policy' ? '设置客户端�
       : dialog.value?.mode === 'revoke' ? '紧急吊销客户端证书和密钥' : '轮换客户端证书和私钥？')
 const submitDisabled = computed(() => Boolean(issue.value)
   || (dialog.value?.mode === 'policy' && renewalLead.value == null)
-  || (dialog.value?.mode === 'revoke' && !revokePassword.value)
   || (dialog.value?.mode === 'start' && expired.value))
 const writes = new AbortController()
 let timer: ReturnType<typeof setInterval> | undefined
@@ -134,7 +132,6 @@ watch(options, rows => {
 
 function closeDialog() {
   dialog.value = undefined
-  revokePassword.value = ''
 }
 
 function open(mode: 'policy' | 'start' | 'revoke') {
@@ -148,7 +145,6 @@ function open(mode: 'policy' | 'start' | 'revoke') {
     if (expired.value) return
     dialog.value = { mode, key: newRequestId(), generation: info.value.generation }
   } else {
-    revokePassword.value = ''
     dialog.value = { mode }
   }
   formError.value = ''
@@ -160,13 +156,11 @@ function openAction(mode: RotationAction, row: DeviceOperation) {
   dialog.value = { mode, id: row.id }
 }
 
-async function submit() {
+async function submit(verification?: Verification) {
   const selected = dialog.value
   const id = current.value
   if (!id || !selected || busy.value || issue.value || !props.canConfigure
     || (selected.mode === 'start' && expired.value)) return
-  const password = revokePassword.value
-  revokePassword.value = ''
   busy.value = true
   emit('saving', true)
   stopReading()
@@ -182,8 +176,8 @@ async function submit() {
       writes.signal.throwIfAborted()
       message.success('客户端证书自动轮换设置已保存')
     } else if (selected.mode === 'revoke') {
-      if (!password) throw new Error('请输入当前登录密码')
-      await credentialApi(path + '/revoke', 'POST', { password }, writes.signal)
+      if (!verification) return
+      await credentialApi(path + '/revoke', 'POST', verification, writes.signal)
       writes.signal.throwIfAborted()
       message.success('客户端证书和密钥已吊销')
     } else {
@@ -284,11 +278,16 @@ onUnmounted(() => {
       </business-table>
       <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     </section>
-    <BusinessDrawer v-if="canConfigure && dialog" :modal="fixedDevice || dialog.mode === 'revoke'"
+    <IdentityConfirmationDialog v-if="canConfigure && dialog?.mode === 'revoke'"
+      :title="title" confirm-text="吊销证书和密钥" :busy="busy" :error="formError" danger
+      @confirm="submit" @cancel="closeDialog()">
+      <p>将立即断开客户端「{{ picked?.label }}」的连接，并永久吊销全部证书和密钥。</p>
+    </IdentityConfirmationDialog>
+    <BusinessDrawer v-else-if="canConfigure && dialog" :modal="fixedDevice"
       :title="title" :description="picked?.label" :width="520" :busy="busy" :dirty="dirty"
       @close="closeDialog()">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
-      <a-form v-if="dialog?.mode === 'policy'" :model="draft" layout="vertical" @finish="submit">
+      <a-form v-if="dialog?.mode === 'policy'" :model="draft" layout="vertical" @finish="submit()">
         <a-form-item label="启用自动轮换" html-for="device-rotation-enabled">
           <Switch id="device-rotation-enabled" v-model:checked="draft.enabled" :disabled="busy" />
         </a-form-item>
@@ -300,19 +299,11 @@ onUnmounted(() => {
       </a-form>
       <p v-else-if="dialog?.mode === 'start'">客户端会生成新私钥并申请新证书，轮换时控制连接可能会重连。离线客户端需要在轮换期限内上线。</p>
       <p v-else-if="dialog?.mode === 'cancel'">将停止该轮换操作，当前证书保持有效。</p>
-      <a-form v-else-if="dialog?.mode === 'revoke'" :model="{ revokePassword }" layout="vertical" @finish="submit">
-        <p>将立即断开该客户端的连接，并永久吊销全部证书和密钥。</p>
-        <a-form-item label="当前登录密码" name="revokePassword" :html-for="passwordField" required>
-          <a-input-password :id="passwordField" v-model:value="revokePassword" autocomplete="current-password"
-            :maxlength="256" :disabled="busy" />
-        </a-form-item>
-        <button type="submit" hidden />
-      </a-form>
       <p v-else>服务端会核对当前证书版本和轮换期限，再重试。</p>
       <template #footer="{ requestClose }">
         <a-button :disabled="busy" @click="requestClose">取消</a-button>
-        <a-button type="primary" :danger="dialog.mode === 'revoke'" :disabled="submitDisabled" :loading="busy" @click="submit">
-          {{ dialog.mode === 'policy' ? '保存设置' : dialog.mode === 'revoke' ? '吊销证书和密钥' : '确认操作' }}
+        <a-button type="primary" :disabled="submitDisabled" :loading="busy" @click="submit()">
+          {{ dialog.mode === 'policy' ? '保存设置' : '确认操作' }}
         </a-button>
       </template>
     </BusinessDrawer>

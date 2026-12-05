@@ -25,7 +25,7 @@ macro_rules! admitted_device {
             "ON owner_account.username=owner_link.owner LEFT JOIN account_access_state s ",
             "ON s.owner=owner_account.username WHERE owner_link.client_id=",
             $device,
-            " AND (owner_account.role='viewer' OR s.enabled=0))",
+            " AND (owner_account.role NOT IN ('admin','user') OR s.enabled=0))",
         )
     };
 }
@@ -63,7 +63,7 @@ impl Database {
         let lock = self.sql("UPDATE accounts SET role=role WHERE username=?");
         let lookup = self.sql(
             "SELECT a.username FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
-             WHERE a.username=? AND a.role IN ('admin','maintainer','operator') AND COALESCE(s.enabled,1)=1",
+             WHERE a.username=? AND a.role IN ('admin','user') AND COALESCE(s.enabled,1)=1",
         );
         let found = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*lock))

@@ -52,10 +52,6 @@ fn verify_current(hash: &PasswordHash<'_>, supplied: &str) -> bool {
         .is_ok()
 }
 
-pub(crate) fn verify(hash: &str, supplied: &str) -> bool {
-    supplied.len() <= 256 && current_hash(hash).is_some_and(|hash| verify_current(&hash, supplied))
-}
-
 /// 不存在或已停用的账号同样完成有界的 Argon2id 计算。
 pub(super) async fn mask_missing_account(supplied: Password) -> Result<(), ApiError> {
     if supplied.len() > 256 {

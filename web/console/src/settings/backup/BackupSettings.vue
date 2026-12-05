@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { message } from 'ant-design-vue'
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
-import PasswordConfirmationDialog from '../../accounts/PasswordConfirmationDialog.vue'
+import IdentityConfirmationDialog from '../../accounts/IdentityConfirmationDialog.vue'
+import type { Verification } from '../../accounts/verification'
 import BackupHistory from './BackupHistory.vue'
 import BackupScheduleForm from './BackupScheduleForm.vue'
 import BackupStorageForm from './BackupStorageForm.vue'
@@ -142,10 +143,10 @@ function chooseDelete(record: BackupRecord) {
   deleteRecord.value = record
 }
 
-function confirmRestore(password: string) {
+function confirmRestore(verification: Verification) {
   const record = restoreRecord.value
   if (!record || !restoreConfirmed.value) return
-  return mutate('restore', () => restoreBackup(record.id, password, lifetime.signal), '已提交恢复任务', '无法启动恢复。', job => {
+  return mutate('restore', () => restoreBackup(record.id, verification, lifetime.signal), '已提交恢复任务', '无法启动恢复。', job => {
     if (state.value) state.value.restore = job
   })
 }
@@ -189,11 +190,11 @@ onScopeDispose(() => {
       <a-alert type="warning" show-icon message="备份之后新增的记录和文件将被删除，后续修改也会被覆盖。"
         description="恢复期间管理服务可能短时断开。" />
     </a-modal>
-    <PasswordConfirmationDialog v-else-if="restoreRecord" title="确认覆盖恢复" confirm-text="确认恢复" danger
+    <IdentityConfirmationDialog v-else-if="restoreRecord" title="确认覆盖恢复" confirm-text="确认恢复" danger
       :busy="action === 'restore'" :error="dialogError" @confirm="confirmRestore" @cancel="closeRestore">
-      <p>输入当前账号密码，确认用 <strong>{{ restoreRecord.filename }}</strong> 覆盖整个数据库和数据、日志目录。</p>
+      <p>验证身份后，将用 <strong>{{ restoreRecord.filename }}</strong> 覆盖整个数据库和数据、日志目录。</p>
       <p>备份之后新增的记录和文件将被删除。</p>
-    </PasswordConfirmationDialog>
+    </IdentityConfirmationDialog>
     <a-modal v-if="deleteRecord" :open="true" centered title="删除备份" ok-text="删除" cancel-text="取消"
       :closable="action !== 'delete'" :keyboard="action !== 'delete'" :confirm-loading="action === 'delete'"
       :ok-button-props="{ danger: true }" :cancel-button-props="{ disabled: action === 'delete' }"

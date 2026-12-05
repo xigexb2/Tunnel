@@ -29,12 +29,3 @@
 .login-theme svg { width: 18px; height: 18px; }
 .console-page-actions { justify-content: flex-end; }
 .create-symbol { margin-inline-end: 5px; font-size: 17px; font-weight: 400; line-height: 1; }
-.captcha-controls {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-}
-.captcha-image, .captcha-status { grid-column: 1 / -1; }
-.captcha-image { grid-row: 1; max-width: 100%; max-height: 64px; border-radius: 6px; }
-.captcha-status { overflow-wrap: anywhere; }

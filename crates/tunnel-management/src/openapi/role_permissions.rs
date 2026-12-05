@@ -8,18 +8,29 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         "role",
         "path",
         true,
-        json!({"enum":["viewer","operator","maintainer"]}),
+        json!({"type":"string","enum":["user"]}),
     );
     let grants = json!({"type":"array","items":{"type":"string"},"uniqueItems":true});
     let revision = json!({"type":"integer","minimum":0});
     let schemas = &mut document["components"]["schemas"];
     schemas["ConsolePermissions"] = object(
         &["role", "grants"],
-        json!({"role":{"type":"string"},"grants":grants}),
+        json!({"role":reference("AccountRole"),"grants":grants}),
     );
     schemas["ConsoleRoleGrant"] = object(
-        &["role", "grants", "default_grants", "max_grants", "revision"],
-        json!({"role":{"type":"string"},"grants":grants,"default_grants":grants,"max_grants":grants,"revision":revision}),
+        &[
+            "role",
+            "enabled",
+            "default_enabled",
+            "grants",
+            "default_grants",
+            "max_grants",
+            "revision",
+        ],
+        json!({
+            "role":{"type":"string","enum":["user"]},"enabled":{"type":"boolean"},"default_enabled":{"const":false},
+            "grants":grants,"default_grants":grants,"max_grants":grants,"revision":revision
+        }),
     );
     schemas["ConsoleCapability"] = object(
         &["key", "label", "group", "action"],
@@ -39,18 +50,18 @@ pub(super) fn register(document: &mut Value, write: &Value) {
     );
     paths["/role-permissions"]["get"] = operation(
         "listRolePermissions",
-        "读取委派角色授权及能力目录",
+        "读取用户角色授权及能力目录",
         &[],
         None,
         reference("ConsoleRolePermissions"),
     );
     paths["/role-permissions/{role}"]["put"] = operation(
         "updateRolePermissions",
-        "更新委派角色授权",
+        "更新用户角色启停和授权",
         &[&role, write],
         Some(object(
-            &["grants", "revision"],
-            json!({"grants":grants,"revision":revision}),
+            &["enabled", "grants", "revision"],
+            json!({"enabled":{"type":"boolean"},"grants":grants,"revision":revision}),
         )),
         reference("ConsoleRoleGrant"),
     );

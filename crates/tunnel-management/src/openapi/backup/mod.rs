@@ -1,5 +1,6 @@
 //! 系统备份设置、记录、下载与恢复契约。
 
+use super::credentials::verification;
 use super::{Access, array, error, object, path_uuid, reference, success, uuid_schema};
 use serde_json::{Value, json};
 
@@ -54,18 +55,15 @@ pub(super) fn register(document: &mut Value) {
     let mut restore = success(
         admin(Access::AdminWrite.operation(
             "restoreSystemBackup",
-            "确认密码后提交备份恢复",
+            "确认身份后提交备份恢复",
             std::slice::from_ref(&id),
-            Some(object(
-                &["password"],
-                json!({"password":{"type":"string","format":"password","writeOnly":true}}),
-            )),
+            Some(verification(object(&[], json!({})), "password")),
             reference("BackupJob"),
         )),
         "202",
         "恢复任务已受理，状态可从备份记录查询",
     );
-    restore["responses"]["429"] = error("密码校验请求过多，请稍后重试");
+    restore["responses"]["429"] = error("身份验证请求过多，请稍后重试");
     paths["/system/backup/records/{id}/restore"]["post"] = restore;
 }
 

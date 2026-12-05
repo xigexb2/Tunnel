@@ -2,8 +2,11 @@
 
 use crate::{Api, ApiError, failure, write_guard};
 use crate::{
-    accounts::{auth, session_account, verify},
-    credential_input::{CredentialJson, Password},
+    accounts::{
+        auth, session_account,
+        totp::{SensitiveProof, confirm_sensitive},
+    },
+    credential_input::CredentialJson,
     role_permissions::{self, RolePermissions},
 };
 use axum::{
@@ -34,18 +37,12 @@ pub(crate) fn router() -> Router<Arc<State>> {
         )
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Revoke {
-    password: Password,
-}
-
 async fn revoke(
     AppState(state): AppState<Arc<State>>,
     Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    CredentialJson(input): CredentialJson<Revoke>,
+    CredentialJson(input): CredentialJson<SensitiveProof>,
 ) -> Api {
     write_guard(&headers)?;
     let id = id.to_string();
@@ -56,12 +53,7 @@ async fn revoke(
             .try_acquire()
             .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "请稍后重试"))?;
         let actor = session_account(&state, &headers).await?;
-        let valid = tokio::task::spawn_blocking(move || verify(&actor.password, &input.password))
-            .await
-            .map_err(failure)?;
-        if !valid {
-            return Err(ApiError(StatusCode::FORBIDDEN, "当前密码不正确"));
-        }
+        confirm_sensitive(&state, &actor, input).await?;
         // 获取写锁后重新验证登录账号与操作权限，再按设备归属执行吊销。
         let _guard = state.mapping_gate.write().await;
         role_permissions::authorize(&permissions, &state, &headers, REVOKE_PATH, &Method::POST)
@@ -70,7 +62,7 @@ async fn revoke(
         if current.username != actor.username || current.revision != actor.revision {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "当前账号已更新，请重新确认密码",
+                "当前账号已更新，请重新验证身份",
             ));
         }
         let account = auth(&state, &headers, Permission::Configure).await?;

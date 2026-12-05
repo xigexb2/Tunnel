@@ -2,8 +2,9 @@
 
 use super::sql;
 use crate::Backend;
+use crate::accounts::{ACCOUNT_LAYOUT, accounts_need_admin};
 use crate::database::connection::{MaintenanceSession, RuntimeConnection};
-use anyhow::Result;
+use anyhow::{Result, ensure};
 
 /// 在调用方持有的维护事务中重置认证材料与相关恢复状态
 pub(super) async fn reset(
@@ -11,33 +12,29 @@ pub(super) async fn reset(
     backend: Backend,
     password_hash: &str,
 ) -> Result<()> {
+    let layout = tx.fetch_one(ACCOUNT_LAYOUT, &[]).await?;
+    ensure!(
+        !accounts_need_admin(
+            layout.required_number(0)?,
+            layout.required_number(1)?,
+            layout.required_number(2)?
+        )?,
+        "受控恢复需要已存在的内置管理员 admin"
+    );
     let admin = sql(
         backend,
         "UPDATE accounts SET password=?,must_change=0 WHERE username='admin' AND role='admin'",
     );
     tx.execute(&admin, &[password_hash.into()]).await?;
-    let exists: i64 = tx
-        .fetch_one(
-            "SELECT COUNT(*) FROM accounts WHERE username='admin' AND role='admin'",
-            &[],
-        )
-        .await?
-        .required_number(0)?;
-    if exists == 0 {
-        let insert = sql(
-            backend,
-            "INSERT INTO accounts(username,role,password,must_change) VALUES('admin','admin',?,0)",
-        );
-        tx.execute(&insert, &[password_hash.into()]).await?;
-    }
 
     // 保留资源主键、归属和历史，旧证书、旧令牌与待执行授权均失效。
     let statements = [
         "UPDATE account_access_state SET enabled=CASE WHEN owner='admin' THEN 1 ELSE 0 END,revision=revision+1",
         "INSERT INTO account_access_state(owner,enabled,revision) SELECT a.username,0,1 FROM accounts a \
          LEFT JOIN account_access_state s ON s.owner=a.username \
-         WHERE a.role<>'admin' AND s.owner IS NULL",
-        "UPDATE accounts SET password='-',must_change=1 WHERE role<>'admin'",
+         WHERE a.role='user' AND s.owner IS NULL",
+        "UPDATE accounts SET password='-',must_change=1 WHERE role='user'",
+        "DELETE FROM account_totp",
         "DELETE FROM ssh_gateway_ports",
         "DELETE FROM ssh_gateway_identities",
         "DELETE FROM client_certificate_bundles",

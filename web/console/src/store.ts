@@ -15,7 +15,7 @@ function emptyStatus(): Status {
   }
 }
 
-type AccountProfile = Account & { server_version?: string }
+type AccountProfile = Account & { server_version?: string; two_factor_enabled?: boolean }
 
 type EffectivePermissions = { grants: string[] }
 

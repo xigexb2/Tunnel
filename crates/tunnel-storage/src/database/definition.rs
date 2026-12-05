@@ -38,6 +38,8 @@ pub(super) const TABLES: &[&str] = &[
     crate::mappings::relay_compression::SCHEMA,
     crate::accounts::access::SCHEMA[0],
     crate::accounts::access::SCHEMA[1],
+    crate::accounts::totp::SCHEMA,
+    crate::accounts::totp::RECOVERY_SCHEMA,
     crate::visitor_operations::managed::SCHEMA,
     crate::device_extensions::SCHEMA,
     crate::configuration_history::SCHEMA,

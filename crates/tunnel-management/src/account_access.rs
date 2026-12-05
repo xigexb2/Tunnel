@@ -20,7 +20,10 @@ use uuid::Uuid;
 
 use super::{
     Api, ApiError, SecurityPolicy,
-    accounts::{auth, hash, session_account, verify},
+    accounts::{
+        auth, hash, session_account,
+        totp::{SensitiveProof, confirm_sensitive},
+    },
     credential_input::{CredentialJson, Password},
     failure,
     role_permissions::{self, RolePermissions},
@@ -41,9 +44,9 @@ pub(super) fn router() -> Router<Arc<State>> {
 #[serde(deny_unknown_fields)]
 struct AccountInput {
     expected_revision: String,
-    password: Password,
+    password: Option<Password>,
+    code: Option<Password>,
     enabled: Option<bool>,
-    role: Option<String>,
     reset_password: Option<Password>,
 }
 
@@ -63,15 +66,8 @@ async fn update_account(
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "账号名称无效"));
     }
-    if input.enabled.is_none() && input.role.is_none() && input.reset_password.is_none() {
+    if input.enabled.is_none() && input.reset_password.is_none() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择修改的账号属性"));
-    }
-    if input
-        .role
-        .as_deref()
-        .is_some_and(|role| !matches!(role, "maintainer" | "operator" | "viewer"))
-    {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "账号角色无效"));
     }
     // 即使请求中途断开，也要完成已提交状态的会话撤销。
     tokio::spawn(async move {
@@ -80,7 +76,25 @@ async fn update_account(
         if let Some(password) = input.reset_password.as_ref() {
             policy.validate_password(password).await?;
         }
-        let hash = confirm_password(actor.password, input.password, input.reset_password).await?;
+        confirm_sensitive(
+            &state,
+            &actor,
+            SensitiveProof {
+                password: input.password,
+                code: input.code,
+            },
+        )
+        .await?;
+        let hash = if let Some(reset) = input.reset_password {
+            Some(
+                tokio::task::spawn_blocking(move || hash(&reset))
+                    .await
+                    .map_err(failure)?
+                    .map_err(failure)?,
+            )
+        } else {
+            None
+        };
         let _guard = state.mapping_gate.write().await;
         let current = auth(&state, &headers, Permission::Accounts).await?;
         verify_actor_revision(&actor.username, actor.revision, &current)?;
@@ -92,7 +106,6 @@ async fn update_account(
                     actor: &actor.username,
                     expected_revision: revision,
                     enabled: input.enabled,
-                    role: input.role.as_deref(),
                     password_hash: hash.as_deref(),
                     now_ms: now_ms(),
                 },
@@ -131,7 +144,8 @@ async fn device_access(
 #[serde(deny_unknown_fields)]
 struct DeviceInput {
     expected_revision: String,
-    password: Password,
+    password: Option<Password>,
+    code: Option<Password>,
     enabled: bool,
 }
 
@@ -147,9 +161,17 @@ async fn update_device(
     tokio::spawn(async move {
         let _permit = state.login_gate.try_acquire().map_err(rate_limited)?;
         let actor = session_account(&state, &headers).await?;
-        confirm_password(actor.password, input.password, None).await?;
+        confirm_sensitive(
+            &state,
+            &actor,
+            SensitiveProof {
+                password: input.password,
+                code: input.code,
+            },
+        )
+        .await?;
         let _guard = state.mapping_gate.write().await;
-        // 密码校验时不占写锁，在锁内重验会话、操作权限和设备归属再更新。
+        // 二次验证时不占写锁，在锁内重验会话、操作权限和设备归属再更新
         role_permissions::authorize(
             &permissions,
             &state,
@@ -226,25 +248,6 @@ pub(super) async fn delete_device(
     .map_err(failure)?
 }
 
-async fn confirm_password(
-    snapshot: String,
-    supplied: Password,
-    reset: Option<Password>,
-) -> Result<Option<String>, ApiError> {
-    tokio::task::spawn_blocking(move || {
-        if !verify(&snapshot, &supplied) {
-            return Err(ApiError(StatusCode::FORBIDDEN, "当前密码不正确"));
-        }
-        reset
-            .as_deref()
-            .map(|value| hash(value))
-            .transpose()
-            .map_err(failure)
-    })
-    .await
-    .map_err(failure)?
-}
-
 fn parse_revision(raw: &str) -> Result<i64, ApiError> {
     raw.parse::<i64>()
         .ok()
@@ -258,7 +261,7 @@ fn verify_actor_revision(username: &str, revision: i64, current: &Account) -> Re
     }
     Err(ApiError(
         StatusCode::CONFLICT,
-        "当前账号已更新，请重新确认密码",
+        "当前账号已更新，请重新验证身份",
     ))
 }
 

@@ -9,9 +9,9 @@ import ConsoleIcon from './ConsoleIcon.vue'
 import ConsoleNavigation from './ConsoleNavigation.vue'
 
 const props = defineProps<{
-  panel?: ConsolePanel; title?: string; username?: string; visiblePanels: ConsolePanel[]; appearance?: ConsoleAppearance
+  panel?: ConsolePanel; title?: string; username?: string; visiblePanels: ConsolePanel[]; appearance?: ConsoleAppearance; twoFactorEnabled?: boolean
 }>()
-const emit = defineEmits<{ select: [panel: ConsolePanel]; password: []; logout: [] }>()
+const emit = defineEmits<{ select: [panel: ConsolePanel]; password: []; twoFactor: []; logout: [] }>()
 const drawer = ref<HTMLDialogElement>()
 const navigationTrigger = ref<HTMLButtonElement>()
 const navigationOpen = ref(false)
@@ -49,6 +49,7 @@ function select(panel: ConsolePanel) {
 function accountAction(key: string | number) {
   accountOpen.value = false
   if (key === 'password') emit('password')
+  if (key === 'two-factor') emit('twoFactor')
   if (key === 'logout') emit('logout')
 }
 
@@ -108,6 +109,10 @@ onUnmounted(() => mobileLayout.removeEventListener('change', switchLayout))
                 <MenuItem key="password">
                   <template #icon><ConsoleIcon name="lock" /></template>
                   修改密码
+                </MenuItem>
+                <MenuItem key="two-factor">
+                  <template #icon><ConsoleIcon name="lock" /></template>
+                  双因素认证 · {{ twoFactorEnabled ? '已启用' : '未启用' }}
                 </MenuItem>
                 <MenuItem key="logout" danger>
                   <template #icon><ConsoleIcon name="logout" /></template>

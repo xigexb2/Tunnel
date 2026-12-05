@@ -21,11 +21,11 @@
 
 1. 在「存储配置」选择本地或 S3 兼容对象存储。本地归档位于数据目录的 `.tunnel-backups/`。S3 配置包含端点、区域、桶和凭据，可按需设置前缀与路径风格寻址并测试连接。归档下载和恢复会核对大小及 SHA-256。保留 S3 历史归档时，确保记录对应的凭据仍能访问该对象。 [存储实现](../../apps/server/src/backup/service.rs) · [归档校验](../../apps/server/src/backup/archive/restore.rs)
 2. 在「定时备份」设置时间、时区与保留天数。默认启用，每天北京时间 00:00 执行，保留 7 天。若到点时同一天内已有任务，等网关空闲后补跑。启动或修改计划后从下一个有效时刻开始。点击「手动备份」提交，等待记录完成，再下载 `.tar.gz`。 [定时调度](../../apps/server/src/backup/schedule.rs)
-3. 恢复时选择已完成的记录，先确认覆盖范围，再验证当前管理员密码。恢复要求同一数据库引擎，将数据库、数据和日志恢复到归档时点，备份之后新增的数据与文件会被清除。网关重新上线后用恢复后的管理员凭据登录，检查最近一次恢复结果，核对客户端与业务映射。 [恢复流程](../../apps/server/src/backup/job.rs)
+3. 恢复时选择已完成的记录，先确认覆盖范围，再输入管理员的双因素动态码。未启用双因素认证的管理员输入当前密码。恢复要求同一数据库引擎，将数据库、数据和日志恢复到归档时点，备份之后新增的数据与文件会被清除。网关重新上线后用恢复后的管理员凭据登录，检查最近一次恢复结果，核对客户端与业务映射。 [恢复流程](../../apps/server/src/backup/job.rs)
 
 归档包含数据库逻辑导出的 `database.sql`、数据与日志目录中的文件和完整性清单。备份目录、SQLite 数据库及相关文件、日志锁、恢复暂存文件会被跳过。另行保管目录外的启动配置、在线 PKI 及外部引用文件。将部署根证书及其私钥存入离线签发环境。 [数据库工具和存储说明](reference.md#备份与恢复)
 
-恢复会将账号、设备及授权回到备份点。重新开放入口前，复核并重新执行备份之后发生的停用和撤权。安全事件后的恢复使用隔离环境和受控恢复流程。 [受控恢复](#受控恢复)
+恢复会将账号、双因素认证配置、设备及授权回到备份点。重新开放入口前，复核并重新执行备份之后发生的停用和撤权。安全事件后的恢复使用隔离环境和受控恢复流程。 [受控恢复](#受控恢复)
 
 ## 受控恢复
 
@@ -33,7 +33,7 @@
 
 1. 用 `server inspect-database --database sqlite --data-path ./restore` 核对隔离副本。以下 SQLite 命令均以 `server secure-recovery --database sqlite --data-path ./restore` 开头。外部库改用对应的 `--database` 值，通过 `TUNNEL_DATABASE_URL` 连接隔离实例。
 2. 用 `status` 查看恢复状态。确认旧网关和入口已隔离后，用 `enter --confirm-isolation` 打开恢复环节并记录返回的 `recovery_id`。托管部署执行 `verify --recovery-id <编号>` 核对数据库及材料绑定。
-3. 用 `devices --recovery-id <编号>` 列出待核验设备。执行 `reset --recovery-id <编号> --admin-password-file <文件>` 废止旧凭据与授权，暂停现有映射及通知渠道。对已完成核验、归属账号有权接入的设备，用 `issue-device-key --recovery-id <编号> --device <设备编号> --output <新文件>` 签发登记密钥，并通过可信渠道交付。
+3. 用 `devices --recovery-id <编号>` 列出待核验设备。执行 `reset --recovery-id <编号> --admin-password-file <文件>` 废止旧凭据与授权，清除双因素认证绑定，并暂停现有映射及通知渠道。对已完成核验、归属账号有权接入的设备，用 `issue-device-key --recovery-id <编号> --device <设备编号> --output <新文件>` 签发登记密钥，并通过可信渠道交付。
 4. 从 `enter` 记录的隔离时间起至少等待 30 秒，再运行 `finish --recovery-id <编号> --confirm-isolation`。在隔离网络中启动网关，按核验结果恢复成员与设备授权，重新领证，逐项验证映射和通知后开放入口。 [受控恢复实现](../../crates/tunnel-storage/src/database/maintenance/recovery.rs) · [CLI 参数](../../apps/server/src/database_maintenance/recovery.rs)
 
 客户端保留自身的数据目录、登记密钥、信任材料与连接配置。受控恢复重新签发登记密钥时，按核验后的客户端配置重新领证。 [客户端初始化](setup.md#添加并启动客户端)

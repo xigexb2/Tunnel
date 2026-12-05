@@ -40,7 +40,7 @@ openssl req -x509 -newkey ML-DSA-65 -noenc -days 3650 \
 
 使用 MySQL 或 PostgreSQL 时，创建专用空数据库并为服务账号授予建表权限。首次启动会建立完整的当前结构。服务端发现不支持的旧格式会拒绝启动。
 
-初始管理员密码为 12–256 字节。可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD`、配置项 `admin_password`，也可用 `admin_password_file` 指定密码文件。管理员初始化后可移除临时设置。 [服务端配置](reference.md#服务端配置)
+空库安装只创建管理员 `admin`。设置 12–256 字节的初始密码，可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD`、配置项 `admin_password`，也可用 `admin_password_file` 指定密码文件。初始化成功后即可移除这些设置。后续启动从数据库读取已保存的密码哈希，跳过初始密码设置。 [服务端配置](reference.md#服务端配置)
 
 首次启动时，服务端将离线签发的 Tunnel CA 导入数据目录的 `secrets/managed/`，并用它签发网关和客户端证书。网关证书默认每 6 小时轮换一次。
 
@@ -49,6 +49,8 @@ openssl req -x509 -newkey ML-DSA-65 -noenc -days 3650 \
 原生部署执行 `server --config ./server.yml run --managed-pki-seed ./pki`。Compose 将 `pki/` 的三个文件放入部署目录的 `cert/`，再执行 `docker compose up -d --pull never server`。
 
 在可信网络使用 `http://服务器地址:9650/`，对外通过前置 Nginx 的 HTTPS 入口访问。用 `admin` 和初始密码登录。后续启动需保留原数据库及数据目录。 [HTTPS 入口配置](../../deploy/README.md#https-管理入口) · [证书轮换](operations.md#证书轮换)
+
+需要开放普通用户登录时，在「系统 → 账号与权限」创建用户，并配置和启用 `user` 角色。该角色默认禁用，初始授权为空。 [账号与权限](reference.md#管理-api)
 
 单网关部署可由系统管理员打开「系统 → 系统设置 → 备份」，配置定时备份或创建首份备份。默认每天北京时间 00:00 执行，本地保留 7 天。备份归档和恢复期间会中断控制台与客户端连接，请为任务预留维护时间。 [备份与恢复](operations.md#备份与恢复)
 

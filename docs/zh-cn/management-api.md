@@ -19,14 +19,29 @@ Windows 可用 `./server.exe`。契约的 `servers[0].url` 为 `/api/v1`，因�
 | 使用场景 | 请求方式 |
 | --- | --- |
 | 管理控制台和 API | 登录后发送 `xigexb_session` Cookie。需要请求校验的写操作还须发送 `X-Xigexb-Request: 1`。 |
-| 系统管理 | 使用具有对应权限的登录会话。GeoX、系统下载代理与备份由系统管理员管理。 |
-| 敏感操作 | 按接口要求提交确认信息。需要二次密码校验的操作同时检查账号权限和资源归属。 |
+| 系统管理 | 管理员 `admin` 管理用户账号、用户角色授权、GeoX、系统下载代理和备份。 |
+| 敏感操作 | 启用双因素认证时用动态码确认。其他账号使用当前密码。接口继续检查账号权限和资源归属。 |
+
+管理员可用 `GET /api/v1/role-permissions` 读取用户角色配置。角色明细的 `default_enabled` 为 `false`，默认授权为空。用 `PUT /api/v1/role-permissions/user` 同时提交 `enabled`、`grants` 和读取时取得的 `revision`。角色停用期间，用户无法登录或使用已有会话。单个账号的启停独立管理。
 
 具有客户端查询权限的账号可以用已保存的登录会话查询其可访问的客户端。以下命令读取已保存的 Cookie 文件。请将该文件的读取权限限定为运行账号。
 
 ```sh
 curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/api/v1/clients'
 ```
+
+## 双因素认证 {#two-factor-authentication}
+
+账号双因素认证采用 RFC 6238 TOTP。动态码为 6 位 ASCII 数字，每 30 秒更新。启用后，服务端先验证密码，再验证动态码或一次性恢复码。两项均通过后服务端创建会话。
+
+| 请求 | 用途 |
+| --- | --- |
+| `GET /api/v1/two-factor` | 查询当前账号的绑定状态。 |
+| `POST /api/v1/two-factor/setup` | 验证当前密码并生成待确认的密钥。 |
+| `POST /api/v1/two-factor/enable` | 验证动态码、完成绑定并在本次响应的 `recovery_codes` 中返回 10 枚一次性恢复码。 |
+| `DELETE /api/v1/two-factor` | 验证动态码并解除绑定。 |
+
+`POST /api/v1/login` 可通过 `recovery_code` 使用一枚恢复码。可选的 `reset_two_factor` 为真时，同一次登录会消费该码并清除旧绑定及关联的其余恢复码。写请求使用一次性凭据挑战的加密信封。敏感操作按当前账号状态选择验证器动态码或当前密码，字段以各接口的 OpenAPI 契约为准。改密、管理用户账号、变更设备接入状态、撤销设备身份、下载证书和恢复备份均需要验证。仅未启用双因素认证的账号可以在同一登录会话内短时复用证书下载的密码确认。
 
 ## 响应与实时数据 {#responses-and-events}
 
@@ -36,4 +51,4 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 ## 备份任务
 
-备份接口要求系统管理员登录会话。`GET /api/v1/system/backup` 返回策略、归档记录和最近一次恢复状态。`POST /api/v1/system/backup/settings` 可提交完整设置，也可指定 `section` 单独更新 `schedule` 或 `storage`。创建或恢复任务返回 `202 Accepted`，随后从查询接口确认任务最终状态。恢复请求还需核对当前管理员密码。维护期间连接会中断，可等网关恢复后重新查询。 [管理台操作](operations.md#备份与恢复) · [备份接口契约](../../crates/tunnel-management/src/openapi/backup/mod.rs)
+备份接口要求系统管理员登录会话。`GET /api/v1/system/backup` 返回策略、归档记录和最近一次恢复状态。`POST /api/v1/system/backup/settings` 可提交完整设置，也可指定 `section` 单独更新 `schedule` 或 `storage`。创建或恢复任务返回 `202 Accepted`，随后从查询接口确认任务最终状态。恢复请求须验证管理员的双因素动态码。未启用双因素认证的管理员使用当前密码。维护期间连接会中断，可等网关恢复后重新查询。 [管理台操作](operations.md#备份与恢复) · [备份接口契约](../../crates/tunnel-management/src/openapi/backup/mod.rs)

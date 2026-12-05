@@ -217,7 +217,7 @@ pub async fn issue_device_key(
         LEFT JOIN device_access_state z ON z.device=d.id LEFT JOIN device_revocations r ON r.device=d.id \
         WHERE d.id=? AND r.device IS NULL AND COALESCE(z.enabled,1)=1 \
         AND NOT EXISTS(SELECT 1 FROM certificates c WHERE c.device=d.id) \
-        AND a.role IN ('admin','maintainer','operator') AND COALESCE(s.enabled,1)=1"),
+        AND a.role IN ('admin','user') AND COALESCE(s.enabled,1)=1"),
         &[id.as_str().into()]).await?;
     ensure!(
         eligible.is_some(),

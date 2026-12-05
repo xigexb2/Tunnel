@@ -127,6 +127,7 @@ pub fn router(
     let router = router
         .route("/api/v1/login", post(login))
         .merge(credential_input::router(Arc::clone(&credentials)))
+        .merge(accounts::totp::router())
         .route("/api/v1/logout", post(logout))
         .merge(login_captcha::router())
         .merge(login_security::router())
@@ -210,6 +211,9 @@ impl IntoResponse for ApiError {
             StatusCode::BAD_REQUEST => "invalid_request",
             StatusCode::UNAUTHORIZED if self.1 == login_captcha::REQUIRED_MESSAGE => {
                 "captcha_required"
+            }
+            StatusCode::UNAUTHORIZED if self.1 == login_captcha::TWO_FACTOR_MESSAGE => {
+                "two_factor_required"
             }
             StatusCode::UNAUTHORIZED => "authentication_required",
             StatusCode::FORBIDDEN => "forbidden",

@@ -36,7 +36,7 @@ security_opt:
 
 1. Compose 模板要求设置 `TUNNEL_HOST`。填写客户端实际连接的网关域名或 IP，网关证书的 SAN 使用这个值。程序也可通过 `--host` 或配置文件中的 `host` 读取该值，缺少时拒绝启动。默认使用 MySQL，连接串由 `TUNNEL_DATABASE_URL` 提供。选择 PostgreSQL 或 SQLite 时将 `TUNNEL_DATABASE` 设为 `postgres` 或 `sqlite`。使用 MySQL 或 PostgreSQL 时，创建专用空库并授予其账号建表和数据写入权限。首次启动直接建立完整的当前结构，遇到不支持的数据库格式会拒绝启动。
 2. 在离线环境生成 ML-DSA-65 根 CA 并签发 Tunnel CA。将生成的 `root.pem`、`issuer.pem` 和 `issuer.key` 放到服务端部署目录的 `cert/`。将 `issuer.key` 的属主设为容器用户 UID `10001`，权限设为 `0600`。确保 UID/GID `10001:10001` 能读取这三个文件并写入 `data/`、`logs/`。首次启动通过 `TUNNEL_MANAGED_PKI_SEED` 导入材料，根私钥留在离线环境。 [生成根 CA](../docs/zh-cn/setup.md#生成根-ca)
-3. 首次启动导出 12–256 字节的 `TUNNEL_INIT_ADMIN_PASSWORD`，再执行 `docker compose up -d --pull never server`。在服务端本机打开 `http://127.0.0.1:9650/`，远程浏览器使用配置好的 Nginx HTTPS 地址。用 `admin` 和初始密码登录，初始化后可移除临时密码。
+3. 首次启动导出 12–256 字节的 `TUNNEL_INIT_ADMIN_PASSWORD`，再执行 `docker compose up -d --pull never server`。空库安装只创建 `admin`。在服务端本机打开 `http://127.0.0.1:9650/`，远程浏览器使用配置好的 Nginx HTTPS 地址。用 `admin` 和初始密码登录。初始化成功后可移除环境变量，后续启动使用数据库保存的密码哈希。
 
 服务端默认监听下列端口。
 
@@ -133,7 +133,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 原生启动
 
-启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。首次启动还需设置 `admin_password`，也可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file`。在本机使用 `http://127.0.0.1:9650/`，远程使用管理站点的 HTTPS 地址。登录后添加客户端并获取登记密钥。客户端可用可信的公开根证书直连领证，也可下载预签发证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
+启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。空库安装需要为 `admin` 提供初始密码，可使用 `admin_password`、`--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file`。后续启动使用数据库保存的密码哈希。在本机使用 `http://127.0.0.1:9650/`，远程使用管理站点的 HTTPS 地址。登录后添加客户端并获取登记密钥。客户端可用可信的公开根证书直连领证，也可下载预签发证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
 
 ```sh
 ./server --config ./server.yml run --managed-pki-seed ./pki

@@ -8,7 +8,7 @@ export type Account = {
   username: string
 }
 
-export type AccountRole = ("admin" | "maintainer" | "operator" | "viewer")
+export type AccountRole = ("admin" | "user")
 
 export type Client = {
   access: ClientAccess

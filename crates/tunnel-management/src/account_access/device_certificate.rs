@@ -1,4 +1,4 @@
-//! 下载客户端部署证书前验证当前账号密码，并短时复用同一登录会话的验证。
+//! 下载客户端部署证书前二次验证，未配置双重验证的会话可短时复用密码验证
 
 use std::{
     sync::Arc,
@@ -11,7 +11,6 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde::Deserialize;
 use tokio::sync::Semaphore;
 use tunnel_authorization::Permission;
 use tunnel_pki::fingerprint;
@@ -19,11 +18,14 @@ use tunnel_session::State;
 use tunnel_storage::DeviceKeyCipher;
 use uuid::Uuid;
 
-use super::{confirm_password, rate_limited};
+use super::rate_limited;
 use crate::{
     ApiError, MqttDeploymentProfiles,
-    accounts::{auth, session, session_account},
-    credential_input::{Password, RotationJson, invalid},
+    accounts::{
+        auth, session, session_account,
+        totp::{SensitiveProof, confirm_sensitive},
+    },
+    credential_input::{RotationJson, invalid},
     failure,
     role_permissions::{self, RolePermissions},
     write_guard,
@@ -35,12 +37,6 @@ pub(super) const PATH: &str = "/api/v1/clients/{id}/certificate";
 const VERIFICATION_PERIOD: Duration = Duration::from_secs(5 * 60);
 static MQTT_EXPORT_GATE: Semaphore = Semaphore::const_new(8);
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Download {
-    password: Option<Password>,
-}
-
 pub(super) async fn download(
     AppState(state): AppState<Arc<State>>,
     Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
@@ -48,12 +44,18 @@ pub(super) async fn download(
     profiles: Option<Extension<MqttDeploymentProfiles>>,
     headers: HeaderMap,
     Path(device): Path<Uuid>,
-    RotationJson(input, encrypted): RotationJson<Download>,
+    RotationJson(input, encrypted): RotationJson<SensitiveProof>,
 ) -> Result<Response, ApiError> {
     write_guard(&headers)?;
     let session_id = fingerprint(session(&headers).ok_or_else(session_expired)?.as_bytes());
     let actor = session_account(&state, &headers).await?;
-    let verified = if let Some(password) = input.password {
+    let two_factor = state
+        .db
+        .account_totp(&actor.username)
+        .await
+        .map_err(failure)?
+        .is_some();
+    let verified = if input.password.is_some() || input.code.is_some() {
         if !encrypted {
             return Err(invalid());
         }
@@ -62,10 +64,11 @@ pub(super) async fn download(
             .clone()
             .try_acquire_owned()
             .map_err(rate_limited)?;
-        let password_hash = actor.password;
+        let verify_state = Arc::clone(&state);
+        let account = actor.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            confirm_password(password_hash, password, None).await
+            confirm_sensitive(&verify_state, &account, input).await
         })
         .await
         .map_err(failure)??;
@@ -73,7 +76,7 @@ pub(super) async fn download(
     } else {
         false
     };
-    // 验证密码期间不阻塞账号状态变更，发送证书前重新检查授权。
+    // 二次验证期间不阻塞账号状态变更，发送证书前复核授权和账号版本
     let _guard = state.mapping_gate.read().await;
     role_permissions::authorize(&permissions, &state, &headers, PATH, &Method::POST).await?;
     let owner = auth(&state, &headers, Permission::Configure).await?;
@@ -88,16 +91,18 @@ pub(super) async fn download(
                     && item.revision == actor.revision
             })
             .ok_or_else(session_expired)?;
-        if verified {
+        if verified && !two_factor {
             active.certificate_download_until =
                 Some((now + VERIFICATION_PERIOD).min(active.expires));
-        } else if active
-            .certificate_download_until
-            .is_none_or(|until| until <= now)
+        } else if !verified
+            && (two_factor
+                || active
+                    .certificate_download_until
+                    .is_none_or(|until| until <= now))
         {
             return Err(ApiError(
                 StatusCode::PRECONDITION_REQUIRED,
-                "请先验证当前账号密码",
+                "请先验证当前账号身份",
             ));
         }
     }

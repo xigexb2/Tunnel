@@ -13,7 +13,7 @@ pub(super) fn schemas() -> Value {
         })),
         "OperationId":object(&["operation_id"], json!({"operation_id":uuid_schema()})),
         "Ok":object(&["ok"], json!({"ok":{"type":"boolean"}})),
-        "AccountRole":{"type":"string","enum":["admin","maintainer","operator","viewer"]},
+        "AccountRole":{"type":"string","enum":["admin","user"]},
         "Account":object(&["username","role","must_change","enabled","revision"], json!({
             "username":{"type":"string"},"role":reference("AccountRole"),"must_change":{"type":"boolean"},
             "enabled":{"type":"boolean"},"revision":reference("Decimal")

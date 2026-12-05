@@ -9,7 +9,7 @@
 | Provider | The client that connects to the private target for a mapping. |
 | Visitor | A client authorized to use a private mapping through its own local listener. |
 | Mapping | Defines the entry point, provider, and private target. Native mappings use gateway TCP or UDP ports. Routed mappings use domains and paths. Visitor mappings open local listeners on authorized clients. |
-| Account | Signs in to the console and manages devices and mappings according to role grants and resource ownership. |
+| Account | The built-in administrator `admin` and users the administrator creates as needed. Users manage devices and mappings according to role grants and resource ownership. |
 
 A client can provide a service through one mapping and access another device's service through a different mapping. For visitor mappings, grant access per device under **Details → Access Authorization**.
 

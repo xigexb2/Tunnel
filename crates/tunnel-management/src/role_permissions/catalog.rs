@@ -13,7 +13,6 @@ pub(super) static EMPTY_GRANTS: LazyLock<Arc<Grants>> = LazyLock::new(Arc::defau
 pub(super) enum Level {
     Read,
     Configure,
-    Maintain,
     Admin,
 }
 
@@ -57,8 +56,8 @@ macro_rules! action {
 
 pub(super) const CATALOG: &[Capability] = &[
     page!(overview, "运行概览", "运行状态", Read),
-    page!(monitoring, "运维监控", "运行状态", Maintain),
-    action!(monitoring.logs, "查看系统日志", "运行状态", Maintain),
+    page!(monitoring, "运维监控", "运行状态", Admin),
+    action!(monitoring.logs, "查看系统日志", "运行状态", Admin),
     action!(
         monitoring.manageLogs,
         "配置及清理系统日志",
@@ -104,7 +103,7 @@ pub(super) const CATALOG: &[Capability] = &[
     page!(security, "安全组", "安全", Read),
     action!(security.manage, "管理安全组及绑定", "安全", Configure),
     page!(protocols, "协议目录", "资源", Read),
-    action!(protocols.manage, "管理协议标签", "资源", Maintain),
+    action!(protocols.manage, "管理协议标签", "资源", Admin),
     page!(notifications, "通知渠道与模板", "通知", Read),
     action!(
         notifications.manage,
@@ -118,8 +117,8 @@ pub(super) const CATALOG: &[Capability] = &[
     action!(traffic.export, "导出历史流量", "运行状态", Read),
     page!(audit, "审计记录", "系统", Read),
     page!(configurationHistory, "配置记录", "系统", Read),
-    page!(jobs, "任务调度", "系统", Maintain),
-    action!(jobs.manage, "修改及运行调度任务", "系统", Maintain),
+    page!(jobs, "任务调度", "系统", Admin),
+    action!(jobs.manage, "修改及运行调度任务", "系统", Admin),
     page!(securityManagement, "安全管理", "安全", Admin),
     action!(
         securityManagement.manage,
@@ -131,9 +130,9 @@ pub(super) const CATALOG: &[Capability] = &[
     action!(accounts.manage, "管理账号与角色授权", "系统", Admin),
 ];
 
-pub(super) const ROLES: [&str; 3] = ["viewer", "operator", "maintainer"];
+pub(super) const USER_ROLE: &str = "user";
 
-pub(super) fn default_grants(role: &str) -> &'static Arc<Grants> {
+pub(super) fn grant_ceiling(role: &str) -> &'static Arc<Grants> {
     fn build(maximum: Level) -> Arc<Grants> {
         Arc::new(
             CATALOG
@@ -145,14 +144,10 @@ pub(super) fn default_grants(role: &str) -> &'static Arc<Grants> {
     }
 
     // 默认角色授权固定，查询时共享构建好的权限集合。
-    static READ: LazyLock<Arc<Grants>> = LazyLock::new(|| build(Level::Read));
-    static CONFIGURE: LazyLock<Arc<Grants>> = LazyLock::new(|| build(Level::Configure));
-    static MAINTAIN: LazyLock<Arc<Grants>> = LazyLock::new(|| build(Level::Maintain));
+    static USER: LazyLock<Arc<Grants>> = LazyLock::new(|| build(Level::Configure));
     static ADMIN: LazyLock<Arc<Grants>> = LazyLock::new(|| build(Level::Admin));
     match role {
-        "viewer" => &READ,
-        "operator" => &CONFIGURE,
-        "maintainer" => &MAINTAIN,
+        USER_ROLE => &USER,
         "admin" => &ADMIN,
         _ => &EMPTY_GRANTS,
     }

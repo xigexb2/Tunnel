@@ -5,6 +5,7 @@ use super::{
     credential_input::{CredentialJson, Password},
     failure,
     login_captcha::{LoginCaptcha, LoginError, verify_ip},
+    role_permissions::RolePermissions,
     write_guard,
 };
 use anyhow::Result;
@@ -30,9 +31,9 @@ pub(crate) mod credential_input;
 mod password;
 pub(crate) mod ssh_grants;
 pub(super) mod target_presets;
-use authentication::{Login, authenticate};
+pub(crate) mod totp;
+use authentication::{Login, authenticate, check_login_role};
 pub use password::hash;
-pub(super) use password::verify;
 
 // 浏览器 Cookie 和服务端会话共享登录时起算的绝对有效期
 const ADMIN_SESSION_TTL_SECONDS: u32 = 24 * 60 * 60;
@@ -58,14 +59,16 @@ impl AdminCookiePolicy {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct NewAccount {
     username: String,
-    role: String,
     password: Password,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct PasswordChange {
-    current: Password,
+    current: Option<Password>,
+    code: Option<Password>,
     password: Password,
 }
 /// 借用请求头中的会话值，有效性由会话查询和账号版本复核决定
@@ -135,7 +138,10 @@ pub(super) async fn login(
     cookie_policy: Option<Extension<AdminCookiePolicy>>,
     Extension(protection): Extension<LoginCaptcha>,
     Extension(bans): Extension<LoginIpBans>,
-    Extension(policy): Extension<SecurityPolicy>,
+    (Extension(policy), Extension(permissions)): (
+        Extension<SecurityPolicy>,
+        Extension<RolePermissions>,
+    ),
     Extension(ClientIp(client_ip)): Extension<ClientIp>,
     CredentialJson(input): CredentialJson<Login>,
 ) -> Result<Response, LoginError> {
@@ -145,10 +151,24 @@ pub(super) async fn login(
         protection,
         bans,
         policy,
+        permissions.clone(),
         client_ip,
         input,
     )
     .await?;
+    // 角色停用与会话签发共用读写锁，确保停用后不会补发用户会话。
+    let _guard = state.mapping_gate.read().await;
+    let account = state
+        .db
+        .account(&account.username)
+        .await
+        .map_err(failure)?
+        .filter(|current| current.enabled && current.revision == account.revision)
+        .ok_or(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "账号状态已变化，请重新登录",
+        ))?;
+    check_login_role(&state, &permissions, &account, client_ip).await?;
     let mut sessions = state.sessions.lock().await;
     sessions.retain(|_, session| session.expires > Instant::now());
     if sessions.len() >= 1024
@@ -227,17 +247,19 @@ pub(super) async fn change_password(
     let permit = Arc::clone(&state.login_gate)
         .try_acquire_owned()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "请稍后重试"))?;
-    let check = account.password.clone();
-    let (permit, new) = tokio::task::spawn_blocking(move || {
-        let result = if verify(&check, &input.current) {
-            hash(&input.password).map_err(failure)
-        } else {
-            Err(ApiError(StatusCode::FORBIDDEN, "当前密码不正确"))
-        };
-        (permit, result)
-    })
-    .await
-    .map_err(failure)?;
+    totp::confirm_sensitive(
+        &state,
+        &account,
+        totp::SensitiveProof {
+            password: input.current,
+            code: input.code,
+        },
+    )
+    .await?;
+    let (permit, new) =
+        tokio::task::spawn_blocking(move || (permit, hash(&input.password).map_err(failure)))
+            .await
+            .map_err(failure)?;
     let new = new?;
     // 密码写入与会话清理一旦开始，就在连接断开后继续完成。
     tokio::spawn(async move {
@@ -263,6 +285,7 @@ pub(super) async fn change_password(
 pub(super) async fn profile(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     let account = auth(&state, &headers, Permission::Profile).await?;
     let mut profile = json!(account);
+    profile["two_factor_enabled"] = json!(totp::enabled(&state, &account).await?);
     if !account.must_change {
         profile["server_version"] = json!(env!("CARGO_PKG_VERSION"));
     }
@@ -286,13 +309,16 @@ pub(super) async fn create_account(
     let permit = Arc::clone(&state.login_gate)
         .try_acquire_owned()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "请稍后重试"))?;
-    if !matches!(input.role.as_str(), "maintainer" | "operator" | "viewer")
+    if input.username == "admin"
         || !(3..=40).contains(&input.username.len())
         || !input.username.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
     {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "账号名称或角色无效"));
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "账号名称无效或为内置保留名称",
+        ));
     }
     let (_permit, password) = tokio::task::spawn_blocking(move || (permit, hash(&input.password)))
         .await
@@ -301,12 +327,15 @@ pub(super) async fn create_account(
     // 耗时散列结束后重验会话，避免用失效授权创建账号。
     let _guard = state.mapping_gate.write().await;
     auth(&state, &headers, Permission::Accounts).await?;
-    state
+    let created = state
         .db
-        .create_account(&input.username, &input.role, &password, true)
+        .create_account(&input.username, &password)
         .await
         .map_err(failure)?;
+    if !created {
+        return Err(ApiError(StatusCode::CONFLICT, "账号名称已存在"));
+    }
     Ok(Json(
-        json!({"username": input.username,"role": input.role,"must_change": true,"enabled":true,"revision":"0"}),
+        json!({"username": input.username,"role":"user","must_change":true,"enabled":true,"revision":"0"}),
     ))
 }

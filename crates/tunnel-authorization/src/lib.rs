@@ -12,8 +12,11 @@ pub enum Permission {
     Accounts,
 }
 
-/// 根据已认证账号的角色和改密状态判断权限，未知角色仅可进入个人资料
+/// 根据已认证账号的内置角色和改密状态判断权限
 pub fn allows(role: &str, must_change: bool, permission: Permission) -> bool {
+    if !matches!(role, "admin" | "user") {
+        return false;
+    }
     // 强制改密期间仍须保留个人资料入口，使账号能完成改密
     if matches!(permission, Permission::Profile) {
         return true;
@@ -23,12 +26,7 @@ pub fn allows(role: &str, must_change: bool, permission: Permission) -> bool {
     }
     match role {
         "admin" => true,
-        "maintainer" => matches!(
-            permission,
-            Permission::Read | Permission::Configure | Permission::Maintenance
-        ),
-        "operator" => matches!(permission, Permission::Read | Permission::Configure),
-        "viewer" => matches!(permission, Permission::Read),
+        "user" => matches!(permission, Permission::Read | Permission::Configure),
         _ => false,
     }
 }

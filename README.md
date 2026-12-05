@@ -42,7 +42,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 以下步骤使用同一代码版本的服务端和客户端进行全新安装。首次启动时准备空数据库和独立的数据目录。
 
 1. 获取服务端和客户端。服务端内置 Web 管理台。启动前必须配置客户端实际连接的网关域名或 IP，并准备 CA 材料和初始管理员密码。 [部署指南](deploy/README.md) · [从源码编译](docs/zh-cn/build.md)
-2. 从可信网络打开 `http://服务器地址:9650/`，或通过前置 Nginx 的 HTTPS 入口访问管理台。在「客户端 → 列表」添加客户端。原生接入可用根 CA、客户端密钥和 HTTP/3 领证地址，也可使用部署 ZIP。MQTT 接入使用对应的部署 ZIP。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
+2. 首次安装只创建 `admin`。通过可信网络中的 `http://服务器地址:9650/` 或前置 Nginx 的 HTTPS 入口，用初始密码登录并在「客户端 → 列表」添加客户端。原生接入可用根 CA、客户端密钥和 HTTP/3 领证地址，也可使用部署 ZIP。MQTT 接入使用对应的部署 ZIP。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
 3. 在「资源 → 穿透映射」创建映射，通过配置的入口访问内网服务。 [使用示例](https://tunnel-projects.xigexb.top/docs/examples.html)
 
 两端默认在可执行文件旁创建 `data/` 和 `logs/`。容器内的默认位置为 `/app/data` 和 `/app/logs`。 [目录设置](deploy/README.md#数据和日志目录)

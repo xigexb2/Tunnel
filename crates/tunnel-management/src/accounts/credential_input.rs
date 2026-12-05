@@ -135,11 +135,13 @@ fn accepts(path: &str) -> bool {
             "",
             "login"
             | "password"
+            | "two-factor"
             | "accounts"
             | "notification-channels"
             | "download-proxies"
             | "mqtt-relays",
         ] => uri.query().is_none(),
+        ["", "two-factor", "setup" | "enable"] => uri.query().is_none(),
         ["", "accounts", username] => {
             (3..=40).contains(&username.len())
                 && username.bytes().all(|byte| {

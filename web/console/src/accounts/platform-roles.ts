@@ -1,12 +1,10 @@
+/** 内置角色在账号列表和权限设置中的显示名称。 */
 export const platformRoleLabels = {
-  admin: '管理员', maintainer: '运维人员', operator: '操作员', viewer: '只读',
+  admin: '管理员', user: '用户',
 }
 
-export type DelegatedPlatformRole = Exclude<keyof typeof platformRoleLabels, 'admin'>
-
-export const delegatedRoleOptions = (['maintainer', 'operator', 'viewer'] as const)
-  .map(value => ({ value, label: platformRoleLabels[value] }))
-
-export function canMaintainPlatform(role?: string) {
-  return role === 'admin' || role === 'maintainer'
+/** 映射管理 API 返回的角色值，无法识别时显示可读状态。 */
+export function platformRoleLabel(role: string) {
+  return Object.hasOwn(platformRoleLabels, role)
+    ? platformRoleLabels[role as keyof typeof platformRoleLabels] : '未识别的角色'
 }

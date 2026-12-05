@@ -34,6 +34,7 @@ pub mod ssh_grants;
 mod visitor_operations;
 mod write_queue;
 pub use accounts::target_presets;
+pub use accounts::totp::AccountTotp;
 pub use accounts::{
     AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
 };
@@ -117,11 +118,6 @@ impl Database {
             translated.push_str(piece);
         }
         Cow::Owned(translated)
-    }
-
-    /// 写入首次安装的管理员账号，`password` 为已计算的密码哈希
-    pub async fn init_password(&self, password: &str) -> Result<()> {
-        self.create_account("admin", "admin", password, false).await
     }
 
     /// 切换账号下的映射开关并同事务记录版本，未找到映射时返回 `false`

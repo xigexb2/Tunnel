@@ -1,8 +1,9 @@
 //! 系统管理员的备份接口及服务端存储边界。
 
 use crate::{
-    Api, ApiError, accounts,
-    credential_input::{CredentialJson, Password},
+    Api, ApiError,
+    accounts::totp::{SensitiveProof, confirm_sensitive},
+    credential_input::CredentialJson,
     role_permissions::admin_session,
     write_guard,
 };
@@ -242,33 +243,28 @@ async fn download(request: BackupRequest, Path(id): Path<Uuid>) -> Result<Respon
     Ok(response)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RestoreInput {
-    password: Password,
-}
-
 async fn restore(
     request: BackupRequest,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    CredentialJson(input): CredentialJson<RestoreInput>,
+    CredentialJson(input): CredentialJson<SensitiveProof>,
 ) -> Result<impl IntoResponse, ApiError> {
     let permit = Arc::clone(&request.state.login_gate)
         .try_acquire_owned()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "请稍后重试"))?;
-    let hash = request.account.password.clone();
-    let verified = tokio::task::spawn_blocking(move || {
+    let state = Arc::clone(&request.state);
+    let account = request.account.clone();
+    let verified = tokio::spawn(async move {
         let _permit = permit;
-        accounts::verify(&hash, &input.password)
+        confirm_sensitive(&state, &account, input).await
     })
     .await
     .map_err(|_| BackupError::Internal)?;
-    if !verified {
-        request.audit(&id.to_string(), "restore_backup", "password_mismatch");
-        return Err(ApiError(StatusCode::FORBIDDEN, "当前密码不正确"));
+    if let Err(error) = verified {
+        request.audit(&id.to_string(), "restore_backup", "verification_failed");
+        return Err(error);
     }
-    // 密码校验完成后复核会话版本，防止校验期间的改密使旧授权继续生效。
+    // 二次验证之后复核会话版本，密码或验证器变动后须重新授权
     request.revalidate(&headers).await?;
     let job = request.service.restore(id).await?;
     request.audit(&id.to_string(), "restore_backup", "accepted");

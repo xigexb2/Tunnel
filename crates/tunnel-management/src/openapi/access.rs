@@ -1,5 +1,6 @@
 //! 账号和设备授权接口的管理契约。
 
+use super::credentials::verification;
 use super::{Access, array, nullable, object, parameter, path_uuid, reference};
 use serde_json::{Value, json};
 
@@ -12,6 +13,26 @@ pub(super) fn register(document: &mut Value) {
         json!({"type":"string","pattern":"^[a-z0-9_-]{3,40}$"}),
     );
     let password = json!({"type":"string","format":"password","writeOnly":true});
+    let mut create_account = object(
+        &["username", "password"],
+        json!({
+            "username":{"type":"string","pattern":"^[a-z0-9_-]{3,40}$","not":{"const":"admin"}},
+            "password":password
+        }),
+    );
+    create_account["additionalProperties"] = json!(false);
+    let mut update_account = verification(
+        object(
+            &["expected_revision"],
+            json!({
+                "expected_revision":reference("Decimal"),
+                "enabled":nullable("boolean"),
+                "reset_password":{"type":["string","null"],"format":"password","writeOnly":true}
+            }),
+        ),
+        "password",
+    );
+    update_account["additionalProperties"] = json!(false);
     let paths = &mut document["paths"];
     let mut mqtt_profiles = Access::Read.operation(
         "listMqttProfiles",
@@ -27,24 +48,15 @@ pub(super) fn register(document: &mut Value) {
     mqtt_paths(paths, &device);
     paths["/accounts"] = json!({
         "get":Access::AdminRead.operation("listAccounts", "列出平台用户账号", &[], None, array("Account")),
-        "post":Access::AdminWrite.operation("createAccount", "创建平台账号并要求首次登录改密", &[], Some(object(
-            &["username","role","password"],json!({
-                "username":{"type":"string","pattern":"^[a-z0-9_-]{3,40}$"},
-                "role":{"type":"string","enum":["maintainer","operator","viewer"]},"password":password
-            })
-        )),reference("Account"))
+        "post":Access::AdminWrite.operation("createAccount", "创建普通用户并要求首次登录改密", &[], Some(create_account),reference("Account"))
     });
-    paths["/password"] = json!({"post":Access::AccountWrite.operation("changePassword", "修改当前登录账号密码并使旧会话失效", &[], Some(object(
-        &["current","password"],json!({"current":password,"password":password})
-    )),reference("Ok"))});
+    paths["/password"] = json!({"post":Access::AccountWrite.operation("changePassword", "修改当前登录账号密码并使旧会话失效", &[], Some(verification(object(
+        &["password"],json!({"password":password})
+    ), "current")),reference("Ok"))});
     paths["/password"]["post"]["description"] =
         json!("需要登录会话。首次登录待改密的账号也可调用。");
     paths["/accounts/{username}"] = json!({
-        "patch":Access::AdminWrite.operation("setAccountAccess", "按版本调整账号授权或重置密码", &[username], Some(object(
-            &["expected_revision","password"], json!({"expected_revision":reference("Decimal"),"password":password,
-                "enabled":nullable("boolean"),"role":{"enum":["maintainer","operator","viewer",null]},
-                "reset_password":{"type":["string","null"],"format":"password","writeOnly":true}})
-        )), reference("Account"))
+        "patch":Access::AdminWrite.operation("setAccountAccess", "按版本启停普通用户或重置其密码", &[username], Some(update_account), reference("Account"))
     });
     let mut deletion = Access::Write.operation(
         "deleteClient",
@@ -74,11 +86,11 @@ pub(super) fn register(document: &mut Value) {
         "downloadClientCertificate",
         "下载客户端证书",
         std::slice::from_ref(&device),
-        Some(object(&["password"], json!({"password": password}))),
+        Some(verification(object(&[], json!({})), "password")),
         json!({"type":"string","format":"binary"}),
     );
     download["description"] = json!(
-        "需要管理会话和 clients.key 权限。当前会话首次下载需要验证密码，验证后 5 分钟内可直接下载。ZIP 内含 client.pem、client.key 和 tunnel-ca.pem。成功下载时记录审计。"
+        "需要管理会话和 clients.key 权限。启用双重验证后每次下载均验证动态码。未启用时验证当前密码，当前会话可在 5 分钟内复用密码验证。ZIP 内含 client.pem、client.key 和 tunnel-ca.pem。"
     );
     download["responses"]["200"]["content"] =
         json!({"application/zip":{"schema":{"type":"string","format":"binary"}}});
@@ -87,13 +99,13 @@ pub(super) fn register(document: &mut Value) {
         "Content-Disposition":{"schema":{"type":"string"}}
     });
     download["responses"]["404"] = json!({"description":"当前账号没有该客户端的可下载证书", "content":{"application/json":{"schema":reference("Error")}}});
-    download["responses"]["428"] = json!({"description":"需要验证当前账号密码", "content":{"application/json":{"schema":reference("Error")}}});
+    download["responses"]["428"] = json!({"description":"需要验证当前账号身份", "content":{"application/json":{"schema":reference("Error")}}});
     paths["/clients/{id}/certificate"]["post"] = download;
     paths["/clients/{id}/access"] = json!({
         "get":Access::Read.operation("deviceAccess", "读取设备接入状态及授权版本", std::slice::from_ref(&device), None, reference("DeviceAccess")),
-        "patch":Access::SessionWrite.operation("setDeviceAccess", "暂停或恢复设备接入", &[device], Some(object(
-            &["expected_revision","password","enabled"], json!({"expected_revision":reference("Decimal"),"password":password,"enabled":{"type":"boolean"}})
-        )), reference("DeviceAccess"))
+        "patch":Access::SessionWrite.operation("setDeviceAccess", "暂停或恢复设备接入", &[device], Some(verification(object(
+            &["expected_revision","enabled"], json!({"expected_revision":reference("Decimal"),"enabled":{"type":"boolean"}})
+        ), "password")), reference("DeviceAccess"))
     });
     let schemas = &mut document["components"]["schemas"];
     mqtt_schemas(schemas);

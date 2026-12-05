@@ -65,7 +65,7 @@ impl Database {
              LEFT JOIN notification_rule_policies p ON p.rule_id=r.id
              JOIN accounts a ON a.username=r.owner LEFT JOIN account_access_state s ON s.owner=r.owner
              WHERE r.event_type=? AND r.id>? AND r.enabled=1
-               AND a.must_change=0 AND COALESCE(s.enabled,1)=1 AND (a.role='admin' OR (?=0 AND a.role IN ('maintainer','operator')))
+               AND a.must_change=0 AND COALESCE(s.enabled,1)=1 AND (a.role='admin' OR (?=0 AND a.role='user'))
              ORDER BY r.id LIMIT ?",
         ))
         .bind(event_type)

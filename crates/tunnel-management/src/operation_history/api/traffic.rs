@@ -286,7 +286,7 @@ async fn report_selection(
         resource: query.resource.clone(),
         keyword_pattern,
         direct,
-        observe_gateway: !direct && matches!(account.role.as_str(), "admin" | "maintainer"),
+        observe_gateway: !direct && account.role == "admin",
         order: query.order,
         principal: account.username,
         from: query.from,

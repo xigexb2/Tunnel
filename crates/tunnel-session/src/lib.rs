@@ -15,6 +15,7 @@ use tunnel_pki::Issuer;
 use tunnel_storage::Database;
 use uuid::Uuid;
 
+mod account_verification;
 mod bandwidth;
 mod client_protocols;
 mod control_health;
@@ -92,6 +93,7 @@ pub struct State {
     pending: std::sync::Mutex<HashMap<Uuid, Pending>>,
     pub sessions: Arc<Mutex<HashMap<String, LoginSession>>>,
     pub login_gate: Arc<tokio::sync::Semaphore>,
+    account_verification: Mutex<account_verification::Attempts>,
     pub account_traffic: RwLock<HashMap<String, Arc<Traffic>>>,
     /// 路由选择与变更共用读写门闩，授权检查和取消登记必须观察同一代配置
     pub mapping_gate: Arc<RwLock<()>>,
@@ -125,6 +127,7 @@ impl State {
             pending: std::sync::Mutex::default(),
             sessions: Arc::default(),
             login_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            account_verification: Mutex::default(),
             account_traffic: RwLock::default(),
             mapping_gate: Arc::default(),
             p2p_enabled: AtomicBool::default(),

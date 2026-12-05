@@ -205,7 +205,7 @@ impl Database {
                AND d.result_code='dispatch_pending' AND d.attempts<d.max_attempts
                AND c.enabled=1 AND c.revision=d.channel_revision
                AND account.must_change=0 AND COALESCE(access.enabled,1)=1
-               AND (account.role='admin' OR (?=0 AND account.role IN ('maintainer','operator')))
+               AND (account.role='admin' OR (?=0 AND account.role='user'))
                AND (d.alert_id IS NULL OR (a.revision=d.alert_revision AND r.revision=a.rule_revision AND r.enabled=1 AND r.mute_until<=?))",
         ))
         .bind(&lease.delivery.id).bind(&lease.attempt_id).bind(now)
@@ -341,7 +341,7 @@ impl Database {
              LEFT JOIN account_access_state access ON access.owner=a.owner
              WHERE a.id=? AND a.owner=? AND a.revision=? AND a.rule_revision=r.revision AND r.enabled=1 AND r.mute_until<=?
                 AND account.must_change=0 AND COALESCE(access.enabled,1)=1
-                AND (account.role='admin' OR (?=0 AND account.role IN ('maintainer','operator')))",
+                AND (account.role='admin' OR (?=0 AND account.role='user'))",
         ))
         .bind(id).bind(&delivery.owner).bind(revision).bind(now)
         .bind(i64::from(RulePolicy::is_admin_event(&delivery.event_type)))

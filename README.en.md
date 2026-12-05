@@ -42,7 +42,7 @@ Device control, work relays, and visitor sessions use mutual ML-DSA-65 certifica
 Install matching server and client builds into a fresh deployment. Start with an empty database and dedicated data directories.
 
 1. Get the server and client binaries or images. The server binary includes the web console. Before starting the server, set the gateway hostname or IP address that clients will use, and prepare the CA material and initial administrator password. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
-2. From a trusted network, open `http://SERVER_ADDRESS:9650/`, or use the frontend Nginx HTTPS address. Add a client under **Clients → List**. Native access can enroll with the root CA, client key, and HTTP/3 enrollment address, or use a deployment ZIP. MQTT access uses its own deployment ZIP. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
+2. The first installation creates only `admin`. Sign in with the initial password at `http://SERVER_ADDRESS:9650/` from a trusted network or through the frontend Nginx HTTPS address. Add a client under **Clients → List**. Native access can enroll with the root CA, client key, and HTTP/3 enrollment address, or use a deployment ZIP. MQTT access uses its own deployment ZIP. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
 3. Create a mapping under **Resources → Mappings** (资源 → 穿透映射) and reach the private service through the configured entry point. [Examples](https://tunnel-projects.xigexb.top/en/docs/examples.html)
 
 Both binaries create `data/` and `logs/` beside the executable by default. Containers use `/app/data` and `/app/logs`. [Directory settings](deploy/README.en.md#data-and-log-directories)

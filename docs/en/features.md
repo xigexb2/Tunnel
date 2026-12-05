@@ -29,7 +29,7 @@ From **Clients → List** (客户端 → 列表), open a client's details and se
 
 ## Monitoring
 
-Open **Management** (管理) in the client details to view its access state. Pausing or resuming access requires confirmation with the current account password. Select an event in **Client Logs** (客户端日志) to view its full details and original record, or download retained logs as JSONL. Open **Details** (详情) in **Configuration records** (配置记录) to view the selected record and the operation timeline.
+Open **Management** (管理) in the client details to view its access state. Confirm a pause or resume with your authenticator code or your current password if two-factor authentication is off. Select an event in **Client Logs** (客户端日志) to view its full details and original record, or download retained logs as JSONL. Open **Details** (详情) in **Configuration records** (配置记录) to view the selected record and the operation timeline.
 
 Operations monitoring, proxy diagnostics, and traffic history are under **Status** (运行状态). The server can expose Prometheus metrics and health endpoints. Alert rules can notify DingTalk, WeCom, Lark, webhooks, or SMTP recipients of events such as device disconnects and upcoming certificate expiry. [Configuration reference](reference.md)
 

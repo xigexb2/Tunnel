@@ -4,7 +4,8 @@ import { Switch, message } from 'ant-design-vue'
 import { ApiError, api, type Client } from '../api'
 import { useConsole } from '../store'
 import { credentialApi } from './credential-api'
-import PasswordConfirmationDialog from './PasswordConfirmationDialog.vue'
+import IdentityConfirmationDialog from './IdentityConfirmationDialog.vue'
+import type { Verification } from './verification'
 
 type Access = { enabled: boolean; revoked: boolean; revision: string }
 type AccessChange = Pick<Access, 'enabled' | 'revision'>
@@ -45,7 +46,7 @@ function closeConfirmation() {
   confirmError.value = ''
 }
 
-async function toggle(password: string) {
+async function toggle(verification: Verification) {
   const change = pending.value
   if (!change || !canConfigure.value || busy.value) return
   busy.value = true
@@ -53,7 +54,7 @@ async function toggle(password: string) {
   confirmError.value = ''
   try {
     const saved = await credentialApi<Access>(path, 'PATCH', {
-      enabled: change.enabled, expected_revision: change.revision, password,
+      enabled: change.enabled, expected_revision: change.revision, ...verification,
     }, request.signal)
     request.signal.throwIfAborted()
     access.value = saved
@@ -96,12 +97,12 @@ watch(canConfigure, allowed => { if (!allowed) closeConfirmation() })
         <a-button :disabled="busy || loading" @click="read">刷新</a-button>
       </div>
     </a-spin>
-    <PasswordConfirmationDialog v-if="pending" :title="pending.enabled ? '恢复客户端接入？' : '暂停客户端接入？'"
+    <IdentityConfirmationDialog v-if="pending" :title="pending.enabled ? '恢复客户端接入？' : '暂停客户端接入？'"
       :confirm-text="pending.enabled ? '确认恢复' : '确认暂停'" :danger="!pending.enabled" :busy="busy"
       :error="confirmError" @confirm="toggle" @cancel="closeConfirmation">
       <p v-if="pending.enabled">恢复后，客户端「{{ device.label }}」可重新连接网关。</p>
       <p v-else>暂停后，客户端「{{ device.label }}」的当前连接将断开，恢复接入前无法重连。</p>
-    </PasswordConfirmationDialog>
+    </IdentityConfirmationDialog>
   </section>
 </template>
 

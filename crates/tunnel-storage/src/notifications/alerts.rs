@@ -68,17 +68,17 @@ impl Database {
         }
         let current: Option<i64> = native_transaction!(tx, connection, {
             sqlx::query_scalar(sqlx::AssertSqlSafe(self.sql(
-            "SELECT r.revision FROM notification_rules r JOIN accounts a ON a.username=r.owner
+                "SELECT r.revision FROM notification_rules r JOIN accounts a ON a.username=r.owner
              LEFT JOIN account_access_state s ON s.owner=r.owner
              WHERE r.owner=? AND r.id=? AND r.revision=? AND r.enabled=1 AND a.must_change=0
-               AND COALESCE(s.enabled,1)=1 AND (a.role='admin' OR (?=0 AND a.role IN ('maintainer','operator')))",
-        )))
-        .bind(&rule.owner)
-        .bind(&rule.id)
-        .bind(rule.revision)
-        .bind(i64::from(RulePolicy::is_admin_event(&rule.event_type)))
-        .fetch_optional(connection)
-        .await?
+               AND COALESCE(s.enabled,1)=1 AND (a.role='admin' OR (?=0 AND a.role='user'))",
+            )))
+            .bind(&rule.owner)
+            .bind(&rule.id)
+            .bind(rule.revision)
+            .bind(i64::from(RulePolicy::is_admin_event(&rule.event_type)))
+            .fetch_optional(connection)
+            .await?
         });
         if current.is_none() {
             return Ok(());

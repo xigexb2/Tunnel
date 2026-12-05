@@ -7,8 +7,9 @@ import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
 import { credentialApi } from './credential-api'
-import PasswordConfirmationDialog from './PasswordConfirmationDialog.vue'
-import { delegatedRoleOptions, platformRoleLabels, type DelegatedPlatformRole } from './platform-roles'
+import IdentityConfirmationDialog from './IdentityConfirmationDialog.vue'
+import type { Verification } from './verification'
+import { platformRoleLabel, platformRoleLabels } from './platform-roles'
 
 const props = defineProps<{ accounts: Account[]; refreshing?: boolean }>()
 const emit = defineEmits<{ changed: []; refresh: [] }>()
@@ -19,33 +20,31 @@ const loginFilter = ref<string>()
 const accountRoles = Object.entries(platformRoleLabels).map(([value, label]) => ({ value, label }))
 const loginStatuses = ['已启用', '待首次改密', '已停用']
 const loginStatus = (account: Account) => account.enabled === false ? '已停用' : account.must_change ? '待首次改密' : '已启用'
-const roleLabel = (role: string) => Object.hasOwn(platformRoleLabels, role)
-  ? platformRoleLabels[role as keyof typeof platformRoleLabels] : '未识别的角色'
 const { page, pageSize, total, visibleRows, setPage } = useListPage(
   () => props.accounts.filter(account =>
     (!roleFilter.value || account.role === roleFilter.value)
     && (!loginFilter.value || loginStatus(account) === loginFilter.value)
-    && matchesKeyword(keyword.value, account.username, account.role, roleLabel(account.role), loginStatus(account))),
+    && matchesKeyword(keyword.value, account.username, account.role, platformRoleLabel(account.role), loginStatus(account))),
   () => [keyword.value, roleFilter.value, loginFilter.value],
 )
 const editing = ref<Account>()
-const form = reactive({ role: 'operator' as DelegatedPlatformRole, replacement: '' })
-type Confirmation = { settings: true } | { settings: false; enabled: boolean }
+const form = reactive({ replacement: '' })
+type Confirmation = { kind: 'password' } | { kind: 'login'; enabled: boolean }
 const confirmation = ref<Confirmation>()
 const busy = ref(false)
 const error = ref('')
 const confirmationError = ref('')
 const conflict = ref(false)
-const changed = computed(() => !!editing.value && (editing.value.role !== form.role || form.replacement.length > 0))
+const changed = computed(() => form.replacement.length > 0)
 const canChange = computed(() => state.can('accounts.manage') && !!editing.value && !busy.value && !conflict.value)
-const confirmText = computed(() => confirmation.value?.settings === false
+const confirmText = computed(() => confirmation.value?.kind === 'login'
   ? (confirmation.value.enabled ? '启用账号' : '停用账号')
-  : '保存账号设置')
+  : '重置密码')
 
 function open(account: Account) {
   if (!state.can('accounts.manage') || account.role === 'admin' || account.revision === undefined) return
   editing.value = { ...account }
-  Object.assign(form, { role: account.role, replacement: '' })
+  form.replacement = ''
   error.value = ''
   conflict.value = false
 }
@@ -61,14 +60,14 @@ function close() {
 
 function requestConfirmation(action: Confirmation) {
   if (!canChange.value || confirmation.value) return
-  if (action.settings ? !changed.value : action.enabled === (editing.value?.enabled !== false)) return
-  if (action.settings && form.replacement) {
+  if (action.kind === 'password') {
+    if (!changed.value) return
     const bytes = new TextEncoder().encode(form.replacement).length
     if (bytes < 12 || bytes > 256) {
       error.value = '新临时密码须为 12 至 256 个 UTF-8 字节，并符合登录安全策略。'
       return
     }
-  }
+  } else if (action.enabled === (editing.value?.enabled !== false)) return
   error.value = ''
   confirmationError.value = ''
   confirmation.value = action
@@ -80,19 +79,15 @@ function dismissConfirmation() {
   confirmationError.value = ''
 }
 
-async function save(password: string) {
+/** 验证管理员身份后更新用户的登录状态或临时密码，并按结果刷新账号版本。 */
+async function save(verification: Verification) {
   const account = editing.value
   const action = confirmation.value
-  if (!account || !action || !password || !canChange.value) return
-  const change = action.settings ? {
-    role: account.role === form.role ? undefined : form.role,
-    reset_password: form.replacement || undefined,
-  } : {
-    enabled: action.enabled,
-  }
+  if (!account || !action || !canChange.value) return
+  const change = action.kind === 'password' ? { reset_password: form.replacement } : { enabled: action.enabled }
   const patch = {
     expected_revision: account.revision,
-    password,
+    ...verification,
     ...change,
   }
   confirmationError.value = ''
@@ -101,8 +96,8 @@ async function save(password: string) {
     const updated = await credentialApi<Account>('/accounts/' + encodeURIComponent(account.username), 'PATCH', patch)
     busy.value = false
     dismissConfirmation()
-    if (action.settings) {
-      message.success('账号设置已更新')
+    if (action.kind === 'password') {
+      message.success('账号密码已重置')
       close()
     } else {
       editing.value = updated
@@ -127,13 +122,13 @@ async function save(password: string) {
   <div class="tools">
     <a-input-search v-model:value="keyword" allow-clear aria-label="搜索账号" placeholder="搜索账号、角色或状态" />
     <a-select v-model:value="roleFilter" :options="accountRoles" allow-clear aria-label="角色" placeholder="全部角色" />
-    <a-select v-model:value="loginFilter" :options="loginStatuses.map(value => ({ value }))" allow-clear aria-label="登录状态" placeholder="全部状态" />
+    <a-select v-model:value="loginFilter" :options="loginStatuses.map(value => ({ value }))" allow-clear aria-label="账号状态" placeholder="全部状态" />
     <a-button :loading="refreshing" @click="emit('refresh')">刷新</a-button>
   </div>
   <business-table :data="visibleRows" :loading="refreshing" empty-text="暂无匹配的账号" :row-config="{ keyField: 'username' }" :first-row="(page - 1) * pageSize">
     <vxe-column field="username" title="账号" min-width="140" />
-    <vxe-column title="角色" width="130"><template #default="{ row }">{{ roleLabel(row.role) }}</template></vxe-column>
-    <vxe-column title="登录状态" width="150"><template #default="{ row }">
+    <vxe-column title="角色" width="130"><template #default="{ row }">{{ platformRoleLabel(row.role) }}</template></vxe-column>
+    <vxe-column title="账号状态" width="150"><template #default="{ row }">
       <a-tag v-if="row.enabled === false" color="red">已停用</a-tag>
       <a-tag v-else :color="row.must_change ? 'orange' : 'green'">{{ row.must_change ? '待首次改密' : '已启用' }}</a-tag>
     </template></vxe-column>
@@ -146,21 +141,18 @@ async function save(password: string) {
     :dirty="changed" @close="close">
     <template #summary>
       <a-descriptions :column="1" size="small">
-        <a-descriptions-item label="当前角色">{{ roleLabel(editing.role) }}</a-descriptions-item>
-        <a-descriptions-item label="登录状态">{{ loginStatus(editing) }}</a-descriptions-item>
+        <a-descriptions-item label="角色">{{ platformRoleLabel(editing.role) }}</a-descriptions-item>
+        <a-descriptions-item label="账号状态">{{ loginStatus(editing) }}</a-descriptions-item>
       </a-descriptions>
     </template>
     <a-alert v-if="error" :message="error" type="error" show-icon />
-    <a-form :model="form" layout="vertical" @finish="requestConfirmation({ settings: true })">
+    <a-form :model="form" layout="vertical" @finish="requestConfirmation({ kind: 'password' })">
       <Tabs>
-        <TabPane key="access" tab="角色与接入">
-          <a-form-item label="角色" html-for="account-editor-role" required>
-            <a-select id="account-editor-role" v-model:value="form.role" :options="delegatedRoleOptions" :disabled="!canChange" />
-          </a-form-item>
-          <a-form-item label="允许登录" html-for="account-login-switch">
+        <TabPane key="access" tab="登录">
+          <a-form-item label="允许登录" html-for="account-login-switch" extra="用户角色启用后，此账号才可登录。">
             <Switch id="account-login-switch" aria-label="允许登录" :checked="editing.enabled !== false"
-              :disabled="!canChange" :loading="busy && confirmation?.settings === false"
-              @change="value => requestConfirmation({ settings: false, enabled: value === true })" />
+              :disabled="!canChange" :loading="busy && confirmation?.kind === 'login'"
+              @change="value => requestConfirmation({ kind: 'login', enabled: value === true })" />
           </a-form-item>
         </TabPane>
         <TabPane key="password" tab="重置密码">
@@ -174,16 +166,16 @@ async function save(password: string) {
     <template #footer="{ requestClose }">
       <a-space wrap>
         <a-button :disabled="busy" @click="requestClose">取消</a-button>
-        <a-button type="primary" :loading="busy && confirmation?.settings === true" :disabled="!canChange || !changed"
-          @click="requestConfirmation({ settings: true })">保存账号设置</a-button>
+        <a-button type="primary" :loading="busy && confirmation?.kind === 'password'" :disabled="!canChange || !changed"
+          @click="requestConfirmation({ kind: 'password' })">重置密码</a-button>
       </a-space>
     </template>
   </BusinessDrawer>
-  <PasswordConfirmationDialog v-if="editing && confirmation" :title="`确认${confirmText}`" :confirm-text="confirmText"
+  <IdentityConfirmationDialog v-if="editing && confirmation" :title="`确认${confirmText}`" :confirm-text="confirmText"
     password-label="当前管理员密码" :busy="busy" :error="confirmationError"
-    :danger="confirmation.settings === false && !confirmation.enabled" @confirm="save" @cancel="dismissConfirmation">
-    <p v-if="confirmation.settings">保存「{{ editing.username }}」的设置后，该账号的现有登录会话将失效。</p>
-    <p v-else-if="confirmation.enabled">启用后，「{{ editing.username }}」可以重新登录。</p>
+    :danger="confirmation.kind === 'login' && !confirmation.enabled" @confirm="save" @cancel="dismissConfirmation">
+    <p v-if="confirmation.kind === 'password'">重置「{{ editing.username }}」的密码后，该账号的现有登录会话将失效。</p>
+    <p v-else-if="confirmation.enabled">启用后，「{{ editing.username }}」可以在用户角色启用时登录。</p>
     <p v-else>停用后，「{{ editing.username }}」将无法登录，现有登录会话将失效。</p>
-  </PasswordConfirmationDialog>
+  </IdentityConfirmationDialog>
 </template>

@@ -59,7 +59,16 @@ pub fn openapi_document() -> Value {
         &[&write],
         Some(json!({
             "type":"object", "required":["username","password"],
-            "properties":{"username":{"type":"string"},"password":{"type":"string","format":"password"}}
+            "properties":{
+                "username":{"type":"string"},"password":{"type":"string","format":"password"},
+                "captcha":object(&["challenge_id","answer"], json!({
+                    "challenge_id":uuid_schema(),
+                    "answer":{"type":"string","pattern":"^[0-9]{6}$"}
+                })),
+                "code":credentials::totp_code(),
+                "recovery_code":{"type":"string","maxLength":80,"writeOnly":true},
+                "reset_two_factor":{"type":"boolean","description":"使用恢复码登录时同时清除旧验证器和剩余恢复码"}
+            }
         })),
         reference("Account"),
     );
@@ -71,7 +80,8 @@ pub fn openapi_document() -> Value {
         &[],
         None,
         json!({
-            "allOf": [reference("Account"), object(&[], json!({
+            "allOf": [reference("Account"), object(&["two_factor_enabled"], json!({
+                "two_factor_enabled":{"type":"boolean"},
                 "server_version": {"type":"string","description":"完成首次密码更新后返回的服务端运行版本"}
             }))]
         }),

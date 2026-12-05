@@ -1,11 +1,12 @@
-//! 串行校验登录密码，并在请求断开后完成已开始的失败记录。
+//! 依次校验登录密码与二次验证，并在请求断开后完成已开始的失败记录。
 
 use crate::{
-    ApiError, LoginIpBans, SecurityPolicy, SecuritySettings,
+    ApiError, LoginIpBans, RolePermissions, SecurityPolicy, SecuritySettings,
     credential_input::Password,
     failure,
     login_captcha::{
-        CaptchaAnswer, LoginCaptcha, LoginError, captcha_required, validate_username, verify_ip,
+        CaptchaAnswer, LoginCaptcha, LoginError, captcha_required, two_factor_required,
+        validate_username, verify_ip,
     },
 };
 use axum::http::StatusCode;
@@ -15,7 +16,10 @@ use tokio::sync::OwnedSemaphorePermit;
 use tunnel_session::State;
 use tunnel_storage::Account;
 
-use super::password::{mask_missing_account, verify_login};
+use super::{
+    password::{mask_missing_account, verify_login},
+    totp::{LoginCode, verify_login_code},
+};
 
 const FAILED_RESPONSE_DELAY: Duration = Duration::from_millis(350);
 
@@ -24,6 +28,10 @@ pub(crate) struct Login {
     #[serde(default = "default_username")]
     username: String,
     password: Password,
+    code: Option<Password>,
+    recovery_code: Option<Password>,
+    #[serde(default)]
+    reset_two_factor: bool,
     captcha: Option<CaptchaAnswer>,
 }
 
@@ -36,6 +44,7 @@ pub(super) async fn authenticate(
     protection: LoginCaptcha,
     bans: LoginIpBans,
     policy: SecurityPolicy,
+    permissions: RolePermissions,
     ip: IpAddr,
     input: Login,
 ) -> Result<(Account, OwnedSemaphorePermit), LoginError> {
@@ -50,15 +59,39 @@ pub(super) async fn authenticate(
     let result = tokio::spawn(async move {
         verify_ip(&bans, ip)?;
         let settings = policy.get().await?;
-        let account = authenticate_attempt(&state, &protection, &bans, settings, ip, input).await?;
+        let account = authenticate_attempt(
+            &state,
+            &protection,
+            &bans,
+            settings,
+            &permissions,
+            ip,
+            input,
+        )
+        .await?;
         Ok((account, permit))
     })
     .await
     .map_err(failure)?;
-    if matches!(result, Err(LoginError::InvalidPassword(_))) {
+    if matches!(result, Err(LoginError::InvalidCredential(_))) {
         tokio::time::sleep(FAILED_RESPONSE_DELAY).await;
     }
     result
+}
+
+pub(super) async fn check_login_role(
+    state: &State,
+    permissions: &RolePermissions,
+    account: &Account,
+    ip: IpAddr,
+) -> Result<(), LoginError> {
+    if permissions.sign_in_allowed(account).await {
+        return Ok(());
+    }
+    state
+        .history
+        .login(&account.username, &account.username, ip, "role_disabled");
+    Err(ApiError(StatusCode::FORBIDDEN, "用户角色已禁用").into())
 }
 
 async fn authenticate_attempt(
@@ -66,6 +99,7 @@ async fn authenticate_attempt(
     protection: &LoginCaptcha,
     bans: &LoginIpBans,
     settings: SecuritySettings,
+    permissions: &RolePermissions,
     ip: IpAddr,
     input: Login,
 ) -> Result<Account, LoginError> {
@@ -88,8 +122,40 @@ async fn authenticate_attempt(
     let owner = match account.filter(|account| account.enabled) {
         Some(account) => {
             if verify_login(&account, input.password).await? {
-                protection.clear_attempts(Some(ip))?;
-                return Ok(account);
+                check_login_role(state, permissions, &account, ip).await?;
+                match verify_login_code(
+                    state,
+                    &account,
+                    permissions,
+                    input.code,
+                    input.recovery_code,
+                    input.reset_two_factor,
+                )
+                .await?
+                {
+                    LoginCode::Accepted => {
+                        protection.clear_attempts(Some(ip))?;
+                        return Ok(account);
+                    }
+                    LoginCode::Required => return Err(two_factor_required().into()),
+                    LoginCode::Invalid => {}
+                    LoginCode::Reset => {
+                        // 重置撤销旧修订会话，本次登录只允许绑定到重置后刚提交的账号修订。
+                        let revision = account.revision.checked_add(1);
+                        let current = state
+                            .db
+                            .account(&account.username)
+                            .await
+                            .map_err(failure)?
+                            .filter(|row| row.enabled && Some(row.revision) == revision)
+                            .ok_or(ApiError(
+                                StatusCode::UNAUTHORIZED,
+                                "账号状态已变化，请重新登录",
+                            ))?;
+                        protection.clear_attempts(Some(ip))?;
+                        return Ok(current);
+                    }
+                }
             }
             account.username
         }
@@ -118,7 +184,7 @@ async fn authenticate_attempt(
     let error = if failures >= settings.captcha_after_failures {
         captcha_required()
     } else {
-        ApiError(StatusCode::UNAUTHORIZED, "账号或密码不正确")
+        ApiError(StatusCode::UNAUTHORIZED, "登录凭据不正确")
     };
-    Err(LoginError::InvalidPassword(error))
+    Err(LoginError::InvalidCredential(error))
 }

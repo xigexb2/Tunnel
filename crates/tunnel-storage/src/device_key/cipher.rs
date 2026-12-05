@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 
 mod acme;
 mod mqtt;
+mod totp;
 
 const NONCE_SIZE: usize = 12;
 const TAG_SIZE: usize = 16;
@@ -28,13 +29,14 @@ pub(crate) fn generate_client_key() -> Result<String> {
     Ok(encode_client_key(&key))
 }
 
-/// 分用途持有派生的 AEAD 密钥，封装设备与公网入口的私密材料
+/// 分用途持有派生的 AEAD 密钥，封装设备、账号与公网入口的私密材料
 pub struct DeviceKeyCipher {
     device: LessSafeKey,
     domain: LessSafeKey,
     domain_acme: LessSafeKey,
     client_certificate: LessSafeKey,
     mqtt_relay: LessSafeKey,
+    account_totp: LessSafeKey,
 }
 
 impl DeviceKeyCipher {
@@ -63,12 +65,17 @@ impl DeviceKeyCipher {
         let mqtt_relay = pseudorandom_key
             .expand(&purpose, &AES_256_GCM)
             .map_err(|_| anyhow!("无法派生 MQTT 中继凭据加密密钥"))?;
+        let purpose = [b"account TOTP seed at rest v1".as_slice()];
+        let account_totp = pseudorandom_key
+            .expand(&purpose, &AES_256_GCM)
+            .map_err(|_| anyhow!("无法派生动态验证码密钥保护材料"))?;
         Ok(Self {
             device: LessSafeKey::new(UnboundKey::from(device)),
             domain: LessSafeKey::new(UnboundKey::from(domain)),
             domain_acme: LessSafeKey::new(UnboundKey::from(domain_acme)),
             client_certificate: LessSafeKey::new(UnboundKey::from(client_certificate)),
             mqtt_relay: LessSafeKey::new(UnboundKey::from(mqtt_relay)),
+            account_totp: LessSafeKey::new(UnboundKey::from(account_totp)),
         })
     }
 

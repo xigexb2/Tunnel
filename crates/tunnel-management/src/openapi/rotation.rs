@@ -1,5 +1,6 @@
 //! 设备证书、网关证书与托管材料轮换契约。
 
+use super::credentials::verification;
 use super::{Access, array, nullable, object, path_uuid, reference, success, uuid_schema};
 use serde_json::{Value, json};
 
@@ -9,7 +10,6 @@ pub(super) fn register(document: &mut Value) {
     operations::register(document);
     let id = path_uuid("id");
     let int = json!({"type":"integer","format":"int64"});
-    let password = json!({"type":"string","format":"password","writeOnly":true});
     let idempotency = json!({"type":"string","pattern":"^[A-Za-z0-9_-]{8,80}$"});
     let generation = json!({"type":"string","minLength":43,"maxLength":43});
     let actions = json!({"type":"string","enum":["cancel","retry"]});
@@ -32,9 +32,10 @@ pub(super) fn register(document: &mut Value) {
     paths["/clients/{id}/rotation-policy"] = json!({"patch":Access::Write.operation("updateDeviceRotationPolicy", "更新设备自动轮换策略", std::slice::from_ref(&id), Some(object(
         &["enabled","renew_before_seconds","expected_version"], json!({"enabled":{"type":"boolean"},"renew_before_seconds":int,"expected_version":int})
     )), reference("DeviceRotationPolicy"))});
-    paths["/clients/{id}/revoke"] = json!({"post":Access::SessionWrite.operation("revokeDeviceIdentity", "使用当前账号密码紧急吊销客户端证书", std::slice::from_ref(&id), Some(object(
-        &["password"], json!({"password":password})
-    )), reference("DeviceRevocation"))});
+    paths["/clients/{id}/revoke"] = json!({"post":Access::SessionWrite.operation(
+        "revokeDeviceIdentity", "确认身份后紧急吊销客户端证书", std::slice::from_ref(&id),
+        Some(verification(object(&[], json!({})), "password")), reference("DeviceRevocation")
+    )});
     paths["/clients/{id}/rotation/{operation}/actions"] = json!({"post":Access::Write.operation("deviceRotationAction", "取消或重试设备轮换", &[id.clone(),path_uuid("operation")], Some(object(
         &["action"],json!({"action":actions})
     )), reference("DeviceRotationResult"))});

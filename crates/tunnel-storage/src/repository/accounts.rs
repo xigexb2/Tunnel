@@ -2,13 +2,16 @@
 
 use super::Repository;
 use crate::{
-    AccessChange, Account, AccountAccessUpdate, Database, accounts::ACCESS_AUDIT, write_queue::Lane,
+    AccessChange, Account, AccountAccessUpdate, Database,
+    accounts::{ACCESS_AUDIT, totp::TotpChange},
+    write_queue::Lane,
 };
 use anyhow::{Context, Result};
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use uuid::Uuid;
 
 mod access;
+mod totp;
 use access::apply_access;
 
 const ACCOUNT: &str = "SELECT a.username,a.role,a.password,a.must_change, \
@@ -20,13 +23,12 @@ const ACCOUNTS: &str = "SELECT a.username,a.role,a.password,a.must_change, \
     FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
     ORDER BY a.username LIMIT 500";
 const LOCK: &str = "UPDATE accounts SET role=role WHERE username=?";
-const UPDATE: &str = "UPDATE accounts SET role=?,password=?,must_change=? WHERE username=?";
+const UPDATE: &str = "UPDATE accounts SET password=?,must_change=? WHERE username=?";
 const CHANGE_PASSWORD: &str = "UPDATE accounts SET password=?,must_change=0 WHERE username=?";
 const DEVICES: &str = "SELECT client_id FROM client_owners WHERE owner=?";
 const UPDATE_ACCESS: &str = "UPDATE account_access_state SET enabled=?,revision=? WHERE owner=?";
 const INSERT_ACCESS: &str =
     "INSERT INTO account_access_state(owner,enabled,revision) VALUES(?,?,?)";
-
 macro_rules! account_row {
     ($row:ty, $text_method:ident) => {
         impl FromRow<'_, $row> for Account {
@@ -57,6 +59,11 @@ enum Write<'a> {
     Password {
         expected: &'a Account,
         password: &'a str,
+    },
+    Totp {
+        owner: &'a str,
+        expected_revision: i64,
+        change: TotpChange<'a>,
     },
 }
 
@@ -134,6 +141,28 @@ impl Repository {
             Outcome::Done
         ))
     }
+
+    /// 绑定状态与账号认证版本在同一个事务内写入
+    pub(crate) async fn change_totp(
+        &self,
+        database: &Database,
+        owner: &str,
+        expected_revision: i64,
+        change: TotpChange<'_>,
+    ) -> Result<bool> {
+        Ok(matches!(
+            self.write_account(
+                database,
+                Write::Totp {
+                    owner,
+                    expected_revision,
+                    change
+                }
+            )
+            .await?,
+            Outcome::Done
+        ))
+    }
 }
 
 macro_rules! lock_account {
@@ -189,7 +218,6 @@ macro_rules! write_account {
                     AccessChange::Missing => return Ok(Outcome::Access(AccessChange::Missing)),
                 };
                 sqlx::query(sqlx::AssertSqlSafe($db.sql(UPDATE)))
-                    .bind(&account.role)
                     .bind(&account.password)
                     .bind(i64::from(account.must_change))
                     .bind(owner)
@@ -215,7 +243,6 @@ macro_rules! write_account {
                             "account_disabled"
                         }
                     }),
-                    update.role.map(|_| "account_role_updated"),
                     update.password_hash.map(|_| "account_password_reset"),
                 ];
                 for action in actions.into_iter().flatten() {
@@ -245,6 +272,25 @@ macro_rules! write_account {
                     .bind(&expected.username)
                     .execute(&mut *tx)
                     .await?;
+                save_access!($db, tx, current);
+                Outcome::Done
+            }
+            Write::Totp {
+                owner,
+                expected_revision,
+                change,
+            } => {
+                let Some(current) = lock_account!($db, tx, owner) else {
+                    return Ok(Outcome::Rejected);
+                };
+                if !current.enabled || current.must_change || current.revision != expected_revision
+                {
+                    return Ok(Outcome::Rejected);
+                }
+                let affected = totp::apply_totp!($db, tx, owner, change);
+                if affected != 1 {
+                    return Ok(Outcome::Rejected);
+                }
                 save_access!($db, tx, current);
                 Outcome::Done
             }

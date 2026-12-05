@@ -29,7 +29,7 @@ pub(super) fn register(document: &mut Value, write: &Value) {
     challenge["responses"]["444"] = locked.clone();
     document["paths"]["/login-captcha"]["post"] = challenge;
     document["paths"]["/login"]["post"]["responses"]["401"] = error(
-        "密码错误或无法登录。需要验证码时错误代码为 captcha_required，请获取挑战并在加密登录正文中提交 captcha.challenge_id 和六位数字 captcha.answer。",
+        "认证失败时返回 401。代码 captcha_required 表示须获取图形挑战，在加密登录正文提交 captcha.challenge_id 和六位数字 captcha.answer。代码 two_factor_required 表示密码已通过，须同时提交验证器动态码或恢复码；图形挑战如有需要应重新获取。",
     );
     document["paths"]["/login"]["post"]["responses"]["444"] = locked;
 }

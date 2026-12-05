@@ -1,9 +1,9 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError, api, type Client, type Mapping, type MappingConfigVersion } from './api'
-import { canMaintainPlatform, type DelegatedPlatformRole } from './accounts/platform-roles'
 import { credentialApi } from './accounts/credential-api'
-import { useLoginCaptcha } from './accounts/useLoginCaptcha'
+import { useSignIn } from './accounts/useSignIn'
+import { verificationInput } from './accounts/verification'
 import { createClient, defaultAccess } from './clients/mqtt/access'
 import { followConsoleEvents } from './console-events'
 import type { ConfigurationFilters } from './history/configuration/api'
@@ -22,19 +22,16 @@ function preserveMappingDraft(reason: unknown): never {
 
 export function useConsoleState() {
   const state = useConsole()
-  const dialog = ref<'mapping' | 'device' | 'password' | 'account' | null>(null)
+  const dialog = ref<'mapping' | 'device' | 'password' | 'account' | 'twoFactor' | null>(null)
   const error = ref('')
   const busy = ref(false)
-  const loginForm = reactive({ username: 'admin', password: '' })
-  const loginCaptchaState = useLoginCaptcha(() => loginForm.username, () => state.phase === 'login')
-  const newAccount = reactive<{ username: string; password: string; role: DelegatedPlatformRole }>({
-    username: '', password: '', role: 'operator',
-  })
+  const signIn = useSignIn(() => state.phase === 'login', perform, refresh)
+  const newAccount = reactive({ username: '', password: '' })
   const createdClient = ref<Pick<Client, 'id' | 'label'>>()
   const newDevice = reactive({ label: '', access: defaultAccess() })
   const change = reactive({ current: '', password: '' })
+  const passwordVerification = computed(() => verificationInput(change.current, state.account?.two_factor_enabled === true))
   const isAdmin = computed(() => state.account?.role === 'admin')
-  const canMaintain = computed(() => canMaintainPlatform(state.account?.role))
   const { panel, visiblePanels, configurationFilters, rotationDevice, selectPanel, navigate, resetLocation } = useConsoleNavigation({
     ready: () => state.phase === 'ready' && state.permissionsReady,
     canOpen: panel => {
@@ -119,7 +116,7 @@ export function useConsoleState() {
   const dialogDirty = computed(() => {
     if (dialog.value === 'mapping') return mappingDraft() !== initialMappingDraft.value
     if (dialog.value === 'device') return Boolean(newDevice.label.trim() || newDevice.access.type !== 'direct')
-    if (dialog.value === 'account') return Boolean(newAccount.username.trim() || newAccount.password || newAccount.role !== 'operator')
+    if (dialog.value === 'account') return Boolean(newAccount.username.trim() || newAccount.password)
     return dialog.value === 'password' && Boolean(change.current || change.password)
   })
   const canSubmitDialog = computed(() => {
@@ -129,7 +126,7 @@ export function useConsoleState() {
     return dialog.value === 'password' || state.phase === 'change'
   })
   watch([dialog, () => state.phase, canSubmitDialog], ([active, phase, allowed]) => {
-    if (active !== 'account' || !allowed) Object.assign(newAccount, { username: '', password: '', role: 'operator' })
+    if (active !== 'account' || !allowed) Object.assign(newAccount, { username: '', password: '' })
     if (active !== 'password' && phase !== 'change') Object.assign(change, { current: '', password: '' })
   })
   const currentNativePort = computed(() => {
@@ -208,23 +205,6 @@ export function useConsoleState() {
     try { await action() } catch (reason) { report(reason) } finally { busy.value = false }
   }
 
-  function login() {
-    const { captchaLoading, captchaRequired, captchaSubmission, retryCaptcha } = loginCaptchaState
-    const captcha = captchaSubmission()
-    if (captchaLoading.value || (captchaRequired.value && (!captcha || !/^\d{6}$/.test(captcha.answer)))) return
-    return perform(async () => {
-      const { username, password } = loginForm
-      try {
-        await credentialApi('/login', 'POST', { username, password, captcha })
-      } catch (reason) {
-        if (username === loginForm.username) await retryCaptcha(reason, captcha !== undefined)
-        throw reason
-      }
-      loginForm.password = ''
-      await refresh()
-    })
-  }
-
   function logout() {
     return perform(async () => {
       await api('/logout', 'POST')
@@ -277,12 +257,17 @@ export function useConsoleState() {
           throw new FormInputError('账号须为 3 至 40 位小写英文字母、数字、短横线或下划线', 'new-account-name')
         }
         if (!newAccount.password) throw new FormInputError('请填写临时密码', 'new-account-password')
-        await credentialApi('/accounts', 'POST', { ...newAccount, username })
+        await credentialApi('/accounts', 'POST', { username, password: newAccount.password })
         message.success('账号已创建')
       } else if (dialog.value === 'password' || state.phase === 'change') {
-        if (!change.current) throw new FormInputError('请填写当前密码', 'change-current-password')
+        const verification = passwordVerification.value
+        if (!verification) throw new FormInputError(state.account?.two_factor_enabled ? '请输入 6 位双因素验证码' : '请填写当前密码', 'change-current-password')
         if (!change.password) throw new FormInputError('请填写新密码', 'change-new-password')
-        await credentialApi('/password', 'POST', change)
+        const payload = verification.code === undefined
+          ? { current: verification.password, password: change.password }
+          : { code: verification.code, password: change.password }
+        change.current = ''
+        await credentialApi('/password', 'POST', payload)
         state.clear()
         message.success('密码已更改，请重新登录')
       }
@@ -352,14 +337,14 @@ export function useConsoleState() {
   }
 
   return {
-    state, panel, visiblePanels, rotationDevice, dialog, dialogDirty, canSubmitDialog, error, busy, loginForm, newAccount, ...loginCaptchaState,
-    newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
+    state, panel, visiblePanels, rotationDevice, dialog, dialogDirty, canSubmitDialog, error, busy, newAccount, ...signIn,
+    newDevice, createdClient, change, passwordVerification, isAdmin, titles, mapping, mappingProvider,
     mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
     source, ingressProtocol, accessMode,
     ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
     portHint, publicPort, editingMapping, originalNativeMapping,
     currentNativePort,
-    clientOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
+    clientOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, logout, submit,
     openDevice, openMapping, retryMapping, toggle,
     mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
   }

@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import SignInForm from './accounts/SignInForm.vue'
+import VerificationField from './accounts/VerificationField.vue'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane, Modal } from 'ant-design-vue'
 import BusinessDrawer from './layout/BusinessDrawer.vue'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
-import { delegatedRoleOptions } from './accounts/platform-roles'
 import { useConsoleState } from './useConsoleState'
 import BrandLogo from './brand/BrandLogo.vue'
 import { useConsoleAppearance } from './brand/useConsoleAppearance'
@@ -47,6 +48,7 @@ const MappingPlan = defineAsyncComponent(() => import('./operations/MappingPlan.
 const SshGatewayAccess = defineAsyncComponent(() => import('./operations/SshGatewayAccess.vue'))
 const AccountAdministration = defineAsyncComponent(() => import('./accounts/AccountAdministration.vue'))
 const RolePermissions = defineAsyncComponent(() => import('./accounts/RolePermissions.vue'))
+const TwoFactorSettings = defineAsyncComponent(() => import('./accounts/TwoFactorSettings.vue'))
 const LoginSecurity = defineAsyncComponent(() => import('./accounts/security/LoginSecurity.vue'))
 const OperationsMonitor = defineAsyncComponent(() => import('./monitoring/OperationsMonitor.vue'))
 const AlertEventRecords = defineAsyncComponent(() => import('./monitoring/AlertEventRecords.vue'))
@@ -62,8 +64,8 @@ const ActivityOverview = defineAsyncComponent(() => import('./overview/ActivityO
 
 const {
   state, panel, visiblePanels, rotationDevice, dialog, dialogDirty, canSubmitDialog, error, busy, loginForm, newAccount,
-  loginCaptcha, captchaAnswer, captchaRequired, captchaLoading, captchaError, refreshLoginCaptcha,
-  newDevice, createdClient, change, isAdmin, canMaintain, titles, mapping, mappingProvider,
+  loginCaptcha, captchaAnswer, captchaRequired, captchaLoading, captchaError, refreshLoginCaptcha, requiresLoginCode,
+  newDevice, createdClient, change, passwordVerification, isAdmin, titles, mapping, mappingProvider,
   mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
   source, ingressProtocol, accessMode,
   ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
@@ -128,32 +130,15 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           </button>
         </div>
         <a-alert v-if="error" :message="error" type="error" show-icon />
-        <a-form v-if="state.phase === 'login'" name="login" :model="loginForm" layout="vertical" @finish="login">
-          <a-form-item label="账号" name="username" required>
-            <a-input v-model:value="loginForm.username" autocomplete="username" :disabled="busy" />
-          </a-form-item>
-          <a-form-item label="密码" name="password" required>
-            <a-input-password v-model:value="loginForm.password" autocomplete="current-password" autofocus />
-          </a-form-item>
-          <a-form-item v-if="captchaRequired || loginCaptcha" label="图形验证码" html-for="login-captcha-code" :required="captchaRequired">
-            <div class="captcha-controls" :aria-busy="captchaLoading">
-              <a-input id="login-captcha-code" v-model:value="captchaAnswer" inputmode="numeric" autocomplete="off" :maxlength="6"
-                :disabled="busy || captchaLoading || !loginCaptcha" />
-              <a-button html-type="button" :loading="captchaLoading" :disabled="busy" @click="refreshLoginCaptcha">换一张</a-button>
-              <img v-if="loginCaptcha" :src="loginCaptcha.image" alt="本次登录的图形验证码" class="captcha-image" />
-              <span v-else-if="captchaLoading" class="captcha-status" role="status">正在加载验证码</span>
-              <span v-if="captchaError" class="captcha-status" role="alert">{{ captchaError }}</span>
-            </div>
-          </a-form-item>
-          <a-button type="primary" html-type="submit" block :loading="busy"
-            :disabled="!loginForm.username || !loginForm.password || captchaLoading
-              || (captchaRequired && (!loginCaptcha || !/^\d{6}$/.test(captchaAnswer.trim())))">登录控制台</a-button>
-        </a-form>
+        <SignInForm v-if="state.phase === 'login'" v-model:captcha-answer="captchaAnswer" :form="loginForm" :busy="busy"
+          :requires-code="requiresLoginCode" :captcha="loginCaptcha" :captcha-required="captchaRequired"
+          :captcha-loading="captchaLoading" :captcha-error="captchaError" @sign-in="login" @refresh-captcha="refreshLoginCaptcha" />
         <a-form v-else-if="state.phase === 'change'" name="first-password" :model="change" layout="vertical" @finish="submit">
           <a-alert message="首次登录需要修改密码" type="info" show-icon />
-          <a-form-item label="当前密码" name="current" required><a-input-password id="change-current-password" v-model:value="change.current" autocomplete="current-password" /></a-form-item>
+          <VerificationField id="change-current-password" v-model="change.current" :use-code="state.account?.two_factor_enabled"
+            :busy="busy" password-label="当前密码" />
           <a-form-item label="新密码" name="password" required><a-input-password id="change-new-password" v-model:value="change.password" autocomplete="new-password" /></a-form-item>
-          <a-button type="primary" html-type="submit" block :loading="busy" :disabled="!change.current || !change.password">更新密码</a-button>
+          <a-button type="primary" html-type="submit" block :loading="busy" :disabled="!passwordVerification || !change.password">更新密码</a-button>
           <a-button type="link" block @click="logout">返回登录</a-button>
         </a-form>
         <a-spin v-else-if="state.phase === 'loading'" />
@@ -161,13 +146,14 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       </section>
     </main>
     <ConsoleShell v-else :panel="panel" :title="panel ? titles[panel] : undefined" :username="state.account?.username" :visible-panels="visiblePanels" :appearance="appearance"
-      @select="key => selectPanel({ key })" @password="dialog = 'password'" @logout="logout">
+      :two-factor-enabled="state.account?.two_factor_enabled"
+      @select="key => selectPanel({ key })" @password="dialog = 'password'" @two-factor="dialog = 'twoFactor'" @logout="logout">
         <div :key="state.account?.username" class="content">
           <div v-if="panel === 'mappings' && state.can('mappings.create')
               || panel === 'accounts' && state.can('accounts.manage')" class="page-title console-page-actions">
             <a-button type="primary" @click="panel === 'mappings' ? (chooseMappingType = true) : (dialog = 'account')">
               <template #icon><span aria-hidden="true" class="create-symbol">+</span></template>
-              {{ panel === 'mappings' ? '新建映射' : '新建账号' }}
+              {{ panel === 'mappings' ? '新建映射' : '新建用户' }}
             </a-button>
           </div>
           <a-alert v-if="error" :message="error" type="error" show-icon closable @close="error = ''" />
@@ -245,7 +231,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
             :devices="state.devices" :mappings="state.mappings" />
           <NotificationTemplates v-else-if="panel === 'notificationTemplates'" />
           <RotationCenter v-else-if="panel === 'rotation'" :key="rotationDevice ?? 'rotation'" :devices="state.devices"
-            :initial-device="rotationDevice" :can-configure="state.can('rotation.manage')" :can-view-gateway="canMaintain"
+            :initial-device="rotationDevice" :can-configure="state.can('rotation.manage')" :can-view-gateway="isAdmin"
             :can-manage-gateway="isAdmin && state.can('rotation.manage')" />
           <div v-else-if="panel === 'accounts'" class="account-settings">
             <section class="table-panel" aria-label="账号与 SSH 网关访问">
@@ -263,6 +249,8 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
             :server-version="state.account?.server_version" @updated="setAppearance" @reload="loadAppearance" />
         </div>
     </ConsoleShell>
+    <TwoFactorSettings v-if="state.phase === 'ready' && dialog === 'twoFactor'"
+      @close="dialog = null" @changed="perform(() => refresh(true, true))" />
     <MappingDetailsDrawer v-if="mappingDetail" :key="mappingDetail.path"
       :mapping="mappingDetail" :details-tab="mappingDetailTab" :detail-metrics="detailMetrics" :devices="state.devices" :busy="busy"
       :observed-at="state.statusObservedAt" :native="Boolean(native)" :public-port="publicPort"
@@ -278,7 +266,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       @select="startMapping" @close="chooseMappingType = false" />
     <ClientKeyDialog v-if="createdClient && state.can('clients.key')" :client="createdClient" @close="createdClient = undefined" />
     <BusinessDrawer v-if="dialog !== null && canSubmitDialog" :dirty="dialogDirty"
-      :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '添加客户端' : dialog === 'account' ? '新建账号' : '修改密码'"
+      :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '添加客户端' : dialog === 'account' ? '新建用户' : '修改密码'"
       :busy="busy" @close="dialog = null">
       <a-alert v-if="error" :message="error" type="error" show-icon />
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
@@ -344,11 +332,13 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">
         <a-form-item label="账号" html-for="new-account-name" required><a-input id="new-account-name" v-model:value="newAccount.username" placeholder="3 至 40 位小写字母、数字、短横线或下划线" /></a-form-item>
-        <a-form-item label="角色" html-for="new-account-role" required><a-select id="new-account-role" v-model:value="newAccount.role" :options="delegatedRoleOptions" /></a-form-item>
-        <a-form-item label="临时密码" html-for="new-account-password" required><a-input-password id="new-account-password" v-model:value="newAccount.password" autocomplete="new-password" /></a-form-item>
+        <a-form-item label="临时密码" html-for="new-account-password" extra="用户角色启用后，用户首次登录须修改临时密码。" required>
+          <a-input-password id="new-account-password" v-model:value="newAccount.password" autocomplete="new-password" />
+        </a-form-item>
       </a-form>
       <a-form v-else :model="change" layout="vertical" @finish="submit">
-        <a-form-item label="当前密码" html-for="change-current-password" required><a-input-password id="change-current-password" v-model:value="change.current" autocomplete="current-password" /></a-form-item>
+        <VerificationField id="change-current-password" v-model="change.current" :use-code="state.account?.two_factor_enabled"
+          :busy="busy" password-label="当前密码" />
         <a-form-item label="新密码" html-for="change-new-password" required><a-input-password id="change-new-password" v-model:value="change.password" autocomplete="new-password" /></a-form-item>
       </a-form>
       <template #footer="{ requestClose }">

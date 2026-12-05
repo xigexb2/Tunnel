@@ -1,4 +1,4 @@
-//! 按来源 IP 统计连续密码错误，并为当前账号签发一次性验证码。
+//! 按来源 IP 统计连续登录凭据错误，并为当前账号签发一次性图形验证码。
 
 mod image;
 
@@ -32,6 +32,7 @@ const ENTRY_LIMIT: usize = 32_768;
 const CHALLENGES_PER_IP: usize = 8;
 static IMAGE_WORKERS: Semaphore = Semaphore::const_new(4);
 pub(super) const REQUIRED_MESSAGE: &str = "请输入图形验证码";
+pub(super) const TWO_FACTOR_MESSAGE: &str = "请输入身份验证器的动态验证码";
 
 #[derive(Clone, Default)]
 pub(super) struct LoginCaptcha(Arc<Mutex<Attempts>>);
@@ -52,7 +53,7 @@ pub(super) struct FailureSnapshot {
 
 pub(super) enum LoginError {
     Api(ApiError),
-    InvalidPassword(ApiError),
+    InvalidCredential(ApiError),
     Blocked,
 }
 
@@ -65,7 +66,7 @@ impl From<ApiError> for LoginError {
 impl IntoResponse for LoginError {
     fn into_response(self) -> Response {
         match self {
-            Self::Api(error) | Self::InvalidPassword(error) => error.into_response(),
+            Self::Api(error) | Self::InvalidCredential(error) => error.into_response(),
             Self::Blocked => denied_response(),
         }
     }
@@ -297,4 +298,8 @@ impl LoginAttempt {
 
 pub(super) fn captcha_required() -> ApiError {
     ApiError(StatusCode::UNAUTHORIZED, REQUIRED_MESSAGE)
+}
+
+pub(super) fn two_factor_required() -> ApiError {
+    ApiError(StatusCode::UNAUTHORIZED, TWO_FACTOR_MESSAGE)
 }

@@ -35,7 +35,7 @@ const ACTIVE: &str = "SELECT k.owner,k.public_key,k.revision,g.port FROM ssh_gat
     LEFT JOIN account_access_state s ON s.owner=a.username
     JOIN ingress_port_pool p ON p.port=g.port
     JOIN ingress_port_groups b ON b.id=p.group_id
-    WHERE a.role IN ('admin','maintainer','operator') AND a.must_change=0 AND COALESCE(s.enabled,1)=1
+    WHERE a.role IN ('admin','user') AND a.must_change=0 AND COALESCE(s.enabled,1)=1
     AND p.enabled=1 AND b.enabled=1 AND (b.scope='global' OR (b.scope='account' AND b.assignee=k.owner))
     ORDER BY k.owner,g.port LIMIT 4097";
 
@@ -258,7 +258,7 @@ impl Database {
 async fn can_configure(tx: &mut NativeTransaction, db: &Database, owner: &str) -> Result<bool> {
     let statement = db.sql(
         "SELECT 1 FROM accounts a LEFT JOIN account_access_state s ON s.owner=a.username \
-         WHERE a.username=? AND a.role IN ('admin','maintainer','operator') \
+         WHERE a.username=? AND a.role IN ('admin','user') \
          AND a.must_change=0 AND COALESCE(s.enabled,1)=1",
     );
     Ok(native_transaction!(tx, connection, {

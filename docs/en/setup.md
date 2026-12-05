@@ -40,7 +40,7 @@ Set the required gateway hostname or IP address that clients will connect to. Us
 
 For MySQL or PostgreSQL, create a dedicated empty database and an account with schema permissions. The server creates the complete current schema on first startup and rejects unsupported database formats.
 
-Set a 12–256 byte initial administrator password with `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or the `admin_password` setting. You can also set `admin_password_file` to use a password file. Remove temporary settings after administrator initialization. [Server settings](reference.md#server-configuration)
+A fresh installation creates only the administrator account `admin`. Set its 12–256 byte initial password with `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password`. To use a password file, set `admin_password_file`. After initialization, you can remove these settings. Later starts use the stored password hash and skip the initial password settings. [Server settings](reference.md#server-configuration)
 
 On the first start, the server imports the offline-issued Tunnel CA into `secrets/managed/` under the data directory and uses it to sign gateway and client certificates. The gateway certificate rotates every six hours by default.
 
@@ -49,6 +49,8 @@ On the first start, the server imports the offline-issued Tunnel CA into `secret
 For native deployment, run `server --config ./server.yml run --managed-pki-seed ./pki`. With Compose, place the three files from `pki/` in the deployment directory's `cert/`, then run `docker compose up -d --pull never server`.
 
 Open `http://SERVER_ADDRESS:9650/` on a trusted network and use the frontend Nginx HTTPS address for public access. Sign in as `admin` with the initial password. Keep the existing database and data directory for subsequent starts. [HTTPS access](../../deploy/README.en.md#https-management-access) · [Certificate rotation](operations.md#certificate-rotation)
+
+To give other users access, open **System → Accounts and Permissions**, create their accounts, and configure and enable the `user` role. The role is disabled by default and starts with no grants. [Accounts and permissions](reference.md#management-api)
 
 On a single gateway, a system administrator can open **System → System Settings → Backup** to configure the schedule or create the first archive. Scheduled backups run at midnight in `Asia/Shanghai` by default and stay in local storage for seven days. Allow maintenance time for backup and restore, which interrupt console and client connections. [Backup and restore](operations.md#backup-and-restore)
 

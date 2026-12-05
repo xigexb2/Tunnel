@@ -6,7 +6,7 @@ mod device;
 pub(crate) use device::admitted_device;
 pub use device::{DeviceAccess, DeviceAccessUpdate};
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use serde::Serializer;
 
 use crate::{Account, Database};
@@ -35,7 +35,6 @@ pub struct AccountAccessUpdate<'a> {
     pub actor: &'a str,
     pub expected_revision: i64,
     pub enabled: Option<bool>,
-    pub role: Option<&'a str>,
     pub password_hash: Option<&'a str>,
     pub now_ms: i64,
 }
@@ -54,12 +53,6 @@ impl Database {
         owner: &str,
         update: AccountAccessUpdate<'_>,
     ) -> Result<AccessChange<(Account, Vec<String>)>> {
-        ensure!(
-            update
-                .role
-                .is_none_or(|role| matches!(role, "maintainer" | "operator" | "viewer")),
-            "账号角色无效"
-        );
         self.repository
             .set_account_access(self, owner, update)
             .await
