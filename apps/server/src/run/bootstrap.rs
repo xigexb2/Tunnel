@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 mod directory;
 mod password;
 use directory::{ManagedDirectory, Publisher};
-use password::InitialPassword;
+pub(crate) use password::InitialPassword;
 
 const EXTERNAL_INSTALLATION: &str = "external";
 const ROOT_CA_DIRECTORY: &str = "cert";
@@ -86,7 +86,12 @@ pub(super) struct BootstrapArgs {
     )]
     admin_password: Option<InitialPassword>,
     /// 首次启动的管理员密码文件，已有管理员时忽略
-    #[arg(long, env = "TUNNEL_ADMIN_PASSWORD_FILE", value_name = "FILE")]
+    #[arg(
+        long,
+        env = "TUNNEL_ADMIN_PASSWORD_FILE",
+        value_name = "FILE",
+        value_parser = clap::builder::OsStringValueParser::new().map(PathBuf::from)
+    )]
     admin_password_file: Option<PathBuf>,
     /// 设备 key 加密文件，默认在数据目录的 secrets 子目录中持久保存
     #[arg(long, env = "TUNNEL_DEVICE_KEY_SECRET_FILE", value_name = "FILE")]
@@ -109,14 +114,12 @@ impl BootstrapArgs {
     /// 解析当前启动的初始管理员密码来源
     pub(super) fn select_admin_password(
         &mut self,
-        configured: Option<Zeroizing<String>>,
+        configured: Option<InitialPassword>,
         prefer_file: bool,
     ) {
-        if prefer_file {
-            self.admin_password = None;
-        } else if let Some(value) = configured {
-            self.admin_password = Some(InitialPassword::from_config(value));
-        }
+        let file = self.admin_password_file.take().map(InitialPassword::File);
+        let direct = self.admin_password.take();
+        self.admin_password = configured.or(if prefer_file { file } else { direct.or(file) });
     }
 
     /// 在访问或生成密钥前验证部署选项组合
@@ -137,6 +140,13 @@ impl BootstrapArgs {
 
     /// 取得与数据库绑定的部署安全材料并完成管理员初始化
     pub(super) async fn load(self, database: &Database, data: &Path) -> Result<DeploymentSecurity> {
+        let admin_password = self.admin_password;
+        let initial_hash: Option<Zeroizing<String>> = if database.needs_admin_password().await? {
+            let source = admin_password.clone();
+            Some(tokio::task::spawn_blocking(move || password::initial_hash(source)).await??)
+        } else {
+            None
+        };
         let registered = database.bootstrap_binding().await?;
         let device_key_cipher = Arc::new(
             crate::device_key_secret::load(
@@ -146,18 +156,6 @@ impl BootstrapArgs {
             )
             .await?,
         );
-        let admin_password = self.admin_password;
-        let initial_hash = if database.needs_admin_password().await? {
-            let direct = admin_password.clone();
-            Some(
-                tokio::task::spawn_blocking(move || {
-                    password::initial_hash(direct, self.admin_password_file)
-                })
-                .await??,
-            )
-        } else {
-            None
-        };
         let (security, _directory) = if let Some(pki) = self.pki {
             ensure!(
                 registered

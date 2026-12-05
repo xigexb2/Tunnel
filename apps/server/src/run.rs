@@ -10,10 +10,9 @@ use std::{
 };
 use tunnel_protocol::relay_protocol::DEFAULT_KCP_RELAY_PORT;
 use tunnel_session as state;
-use zeroize::Zeroizing;
 
 mod bootstrap;
-pub(crate) use bootstrap::verify_recovery_material;
+pub(crate) use bootstrap::{InitialPassword, verify_recovery_material};
 mod enrollment;
 mod gateway_ha;
 mod generation;
@@ -131,7 +130,7 @@ impl RunArgs {
     /// 在异步运行开始前，按配置优先级选择初始管理员密码来源
     pub(crate) fn select_admin_password(
         &mut self,
-        configured: Option<Zeroizing<String>>,
+        configured: Option<InitialPassword>,
         prefer_file: bool,
     ) {
         self.bootstrap

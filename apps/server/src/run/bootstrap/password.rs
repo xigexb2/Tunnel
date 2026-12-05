@@ -12,11 +12,13 @@ use zeroize::{Zeroize, Zeroizing};
 
 const PASSWORD_BYTES: u64 = 256;
 
-/// 保存可清零的 UTF-8 初始密码，或延迟报告命令行编码错误
+/// 保存首次安装使用的密码来源，等确认空库后再检查输入
 #[derive(Clone)]
-pub(super) enum InitialPassword {
+pub(crate) enum InitialPassword {
     Utf8(Arc<Mutex<Zeroizing<String>>>),
+    File(PathBuf),
     InvalidEncoding,
+    InvalidConfig(&'static str),
 }
 
 impl InitialPassword {
@@ -29,7 +31,7 @@ impl InitialPassword {
     }
 
     /// 接管已从配置文件读取的密码缓冲区
-    pub(super) fn from_config(value: Zeroizing<String>) -> Self {
+    pub(crate) fn from_config(value: Zeroizing<String>) -> Self {
         Self::Utf8(Arc::new(Mutex::new(value)))
     }
 
@@ -45,19 +47,21 @@ impl InitialPassword {
 }
 
 /// 仅在需要初始化管理员时提取并哈希初始密码
-pub(super) fn initial_hash(
-    direct: Option<InitialPassword>,
-    path: Option<PathBuf>,
-) -> Result<Zeroizing<String>> {
-    let hash = match (direct, path) {
-        (Some(InitialPassword::Utf8(password)), _) => {
+pub(super) fn initial_hash(source: Option<InitialPassword>) -> Result<Zeroizing<String>> {
+    let hash = match source {
+        Some(InitialPassword::Utf8(password)) => {
             let value = password
                 .lock()
                 .map_err(|_| anyhow::anyhow!("初始管理员密码状态不可用"))?;
             tunnel_management::hash(&value)?
         }
-        (Some(InitialPassword::InvalidEncoding), _) => bail!("初始管理员密码必须使用 UTF-8"),
-        (None, Some(path)) => {
+        Some(InitialPassword::InvalidEncoding) => bail!("初始管理员密码必须使用 UTF-8"),
+        Some(InitialPassword::InvalidConfig(key)) => bail!("首次启动配置键 {key} 需要字符串"),
+        Some(InitialPassword::File(path)) => {
+            ensure!(
+                !path.as_os_str().is_empty(),
+                "初始管理员密码文件路径不能为空"
+            );
             ensure!(
                 path.metadata().context("检查初始管理员密码文件")?.is_file(),
                 "初始管理员密码必须使用普通文件"
@@ -74,7 +78,7 @@ pub(super) fn initial_hash(
                 .unwrap_or(&value);
             tunnel_management::hash(password)?
         }
-        (None, None) => bail!("首次启动需要设置初始管理员密码或密码文件"),
+        None => bail!("首次启动需要设置初始管理员密码或密码文件"),
     };
     Ok(Zeroizing::new(hash))
 }

@@ -1,6 +1,7 @@
 //! 以启动命令的参数定义校验服务端配置，保持配置、环境和命令行一致。
 
 use super::{Cli, Command};
+use crate::run::InitialPassword;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Arg, ArgAction, CommandFactory, FromArgMatches, error::ErrorKind, parser::ValueSource};
 use serde::Deserialize;
@@ -20,6 +21,7 @@ enum Value {
     Number(i64),
     Boolean(bool),
     List(Vec<Value>),
+    Unsupported(serde::de::IgnoredAny),
 }
 
 /// 合并启动文件、命令行参数和环境变量，并校验有效启动配置
@@ -80,22 +82,12 @@ pub(super) fn parse() -> Result<Cli> {
         let parent = path.parent().context("配置缺少父目录")?;
         let spec = command.find_subcommand("run").context("缺少服务启动定义")?;
         for (key, value) in settings {
-            // 配置中的密码直接交给初始化流程，避免复制到合成命令行。
-            if key == "admin_password" {
-                match value {
-                    Value::Text(value) => {
-                        let value = Zeroizing::new(value);
-                        if !explicit_password {
-                            configured_password = Some(value);
-                        }
-                    }
-                    _ if !explicit_password => bail!("服务端启动配置键 admin_password 需要字符串"),
-                    _ => {}
+            // 密码来源和类型错误都交给首次安装流程，敏感值不进入合成命令行
+            if matches!(key.as_str(), "admin_password" | "admin_password_file") {
+                let source = configured_initial_password(&key, value, parent);
+                if !explicit_password && configured_password.is_none() {
+                    configured_password = Some(source);
                 }
-                continue;
-            }
-            if key == "admin_password_file" && (explicit_password || configured_password.is_some())
-            {
                 continue;
             }
             let option = spec
@@ -127,6 +119,20 @@ pub(super) fn parse() -> Result<Cli> {
         run.select_admin_password(configured_password, password_file > direct_password);
     }
     Ok(cli)
+}
+
+fn configured_initial_password(key: &str, value: Value, parent: &Path) -> InitialPassword {
+    match (key, value) {
+        ("admin_password", Value::Text(password)) => {
+            InitialPassword::from_config(Zeroizing::new(password))
+        }
+        ("admin_password_file", Value::Text(path)) if !path.is_empty() => {
+            InitialPassword::File(parent.join(path))
+        }
+        ("admin_password_file", Value::Text(_)) => InitialPassword::File(PathBuf::new()),
+        ("admin_password", _) => InitialPassword::InvalidConfig("admin_password"),
+        _ => InitialPassword::InvalidConfig("admin_password_file"),
+    }
 }
 
 fn append(arguments: &mut Vec<OsString>, option: &Arg, value: Value, parent: &Path) -> Result<()> {
@@ -167,7 +173,7 @@ fn append_scalar(
         Value::Text(value) => value,
         Value::Number(value) => value.to_string(),
         Value::Boolean(value) => value.to_string(),
-        Value::List(_) => bail!("此参数要求单个值"),
+        Value::List(_) | Value::Unsupported(_) => bail!("此参数要求字符串、整数或布尔值"),
     };
     let mut argument = OsString::from(format!("--{name}="));
     if option.get_value_parser().type_id() == TypeId::of::<PathBuf>() {
