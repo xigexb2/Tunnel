@@ -1,19 +1,16 @@
 //! 管理端备份服务只返回公开状态与按记录授权的归档流。
 
 use super::{
-    Backup, Status,
+    Backup, Record, Status,
     catalog::{Catalog, Restore},
     s3,
 };
 use anyhow::{Result, anyhow, ensure};
 use axum::body::{Body, Bytes};
-use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::{ambient_authority, fs::Dir};
 use futures_util::{StreamExt, stream::try_unfold};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, sync::Arc};
-use tokio_util::io::ReaderStream;
+use std::sync::Arc;
 use tunnel_management::backup::{
     BackupDownload, BackupError, BackupFuture, BackupService, BackupSettingsUpdate, S3Settings,
 };
@@ -81,6 +78,7 @@ impl BackupService for Service {
                 .update(&self.state.db, |catalog| {
                     if super::schedule::configured(&catalog.settings)
                         != super::schedule::configured(&settings)
+                        || catalog.settings.can_archive() != settings.can_archive()
                     {
                         catalog.schedule_changed_at = Some(chrono::Utc::now());
                     }
@@ -113,6 +111,9 @@ impl BackupService for Service {
             if current.busy() {
                 return Err(BackupError::Conflict("已有备份或恢复任务正在运行"));
             }
+            if !current.settings.can_archive() {
+                return Err(BackupError::Invalid("请先配置 S3 对象存储"));
+            }
             let id = self
                 .backup
                 .enqueue_create(&self.state.db, None)
@@ -133,14 +134,13 @@ impl BackupService for Service {
             if current.busy() {
                 return Err(BackupError::Conflict("已有备份或恢复任务正在运行"));
             }
-            if current
+            let record = current
                 .records
                 .into_iter()
                 .find(|item| item.id == id)
-                .ok_or(BackupError::NotFound)?
-                .status
-                != Status::Completed
-            {
+                .ok_or(BackupError::NotFound)?;
+            require_object_storage(&record)?;
+            if record.status != Status::Completed {
                 return Err(BackupError::Conflict("请选择已完成的备份"));
             }
             self.backup
@@ -172,6 +172,7 @@ impl BackupService for Service {
                 .into_iter()
                 .find(|item| item.id == id)
                 .ok_or(BackupError::NotFound)?;
+            require_object_storage(&record)?;
             self.backup
                 .remove_artifact(&record)
                 .await
@@ -203,20 +204,15 @@ impl BackupService for Service {
                 return Err(BackupError::Unavailable("备份文件大小无效"));
             }
             let object = record.object();
+            let store = s3::Store::new(require_object_storage(&record)?)
+                .map_err(|_| BackupError::Internal)?;
             let checksum = record.sha256.ok_or(BackupError::Internal)?;
-            let body = if let Some(config) = &record.s3 {
-                // S3 删除若先完成，则由对象存储返回不存在，远程请求无需占用管理操作锁。
-                drop(guard);
-                s3::Store::new(config)
-                    .map_err(|_| BackupError::Internal)?
-                    .download(&object, record.size)
-                    .await
-                    .map_err(|_| BackupError::Unavailable("读取 S3 备份失败"))?
-            } else {
-                let file = open_local_backup(self.backup.root.clone(), object, record.size).await?;
-                drop(guard);
-                Body::from_stream(ReaderStream::new(file))
-            };
+            // 如果删除先完成，对象存储会直接返回不存在。
+            drop(guard);
+            let body = store
+                .download(&object, record.size)
+                .await
+                .map_err(|_| BackupError::Unavailable("读取 S3 备份失败"))?;
             Ok(BackupDownload {
                 filename: record.filename,
                 size: record.size,
@@ -232,32 +228,10 @@ async fn load(state: &State) -> Result<Catalog, BackupError> {
         .map_err(|_| BackupError::Internal)
 }
 
-async fn open_local_backup(
-    root: PathBuf,
-    object: String,
-    size: u64,
-) -> Result<tokio::fs::File, BackupError> {
-    let file = tokio::task::spawn_blocking(move || -> Result<_> {
-        let directory = Dir::open_ambient_dir(root, ambient_authority())?;
-        let mut options = cap_std::fs::OpenOptions::new();
-        options.read(true).follow(FollowSymlinks::No);
-        #[cfg(unix)]
-        {
-            use cap_std::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK);
-        }
-        let file = directory.open_with(object, &options)?;
-        let metadata = file.metadata()?;
-        ensure!(
-            metadata.is_file() && metadata.len() == size,
-            "备份文件类型或大小不匹配"
-        );
-        Ok(file.into_std())
-    })
-    .await
-    .map_err(|_| BackupError::Internal)?
-    .map_err(|_| BackupError::Unavailable("读取本地备份失败"))?;
-    Ok(tokio::fs::File::from_std(file))
+fn require_object_storage(record: &Record) -> Result<&s3::Config, BackupError> {
+    record
+        .object_storage()
+        .ok_or(BackupError::Conflict("历史本地备份记录仅可查看"))
 }
 
 fn verified_body(body: Body, size: u64, expected: String) -> Body {

@@ -88,6 +88,37 @@ impl Store {
         transfer::get(&self.client, &self.key(name)?, destination, expected_size).await
     }
 
+    /// 按完整对象键读取冷恢复归档，只使用下载接口。
+    pub(super) async fn get_restore_object(
+        &self,
+        key: &str,
+        destination: &Path,
+        expected_size: Option<u64>,
+        version: Option<&str>,
+    ) -> Result<u64> {
+        ensure!(
+            !key.starts_with('/') && !key.contains("//"),
+            "冷恢复对象键无效"
+        );
+        let (prefix, name) = key.rsplit_once('/').unwrap_or(("", key));
+        ensure!(
+            name.ends_with(".tar.gz") && valid_segment(name) && name.len() <= 256,
+            "冷恢复必须指定有效的 .tar.gz 对象键"
+        );
+        let prefix = parse_prefix(prefix)?;
+        if let Some(required) = &self.prefix {
+            ensure!(
+                prefix.as_ref() == Some(required),
+                "归档对象不在只读配置指定的前缀内"
+            );
+        }
+        let key = match prefix {
+            Some(prefix) => prefix.join(name),
+            None => Key::from(name),
+        };
+        transfer::get_cold(&self.client, &key, destination, expected_size, version).await
+    }
+
     /// 将合法归档对象作为流返回，并核对对象大小
     pub(super) async fn download(
         &self,

@@ -52,7 +52,7 @@ Open `http://SERVER_ADDRESS:9650/` on a trusted network and use the frontend Ngi
 
 To give other users access, open **System → Accounts and Permissions**, create their accounts, and configure and enable the `user` role. The role is disabled by default and starts with no grants. [Accounts and permissions](reference.md#management-api)
 
-On a single gateway, a system administrator can open **System → System Settings → Backup** to configure the schedule or create the first archive. Scheduled backups run at midnight in `Asia/Shanghai` by default and stay in local storage for seven days. Allow maintenance time for backup and restore, which interrupt console and client connections. [Backup and restore](operations.md#backup-and-restore)
+Configure object storage under **System → System Settings → Backup** before creating the first archive. By default, online backups run at midnight in `Asia/Shanghai` and archives remain in object storage for seven days. An in-place restore interrupts console and client connections. [Backup and restore](operations.md#backup-and-restore)
 
 ## Add and start a client
 

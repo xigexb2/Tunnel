@@ -2,8 +2,10 @@
 
 mod backup_catalog;
 pub(crate) mod checkpoint;
+mod cold_restore;
 pub mod recovery;
 pub use checkpoint::CheckpointSnapshot;
+pub use cold_restore::cold_restore_signature;
 
 use super::{
     connection::{MaintenanceConnection, RuntimeConnection},

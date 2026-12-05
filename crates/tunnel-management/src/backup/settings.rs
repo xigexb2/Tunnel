@@ -98,8 +98,8 @@ impl BackupSchedule {
 
 impl BackupDestination {
     fn validate(&self) -> Result<(), BackupError> {
-        if self.storage == BackupStorage::S3 && self.s3.is_none() {
-            return Err(BackupError::Invalid("选择 S3 存储时须提供存储配置"));
+        if self.storage != BackupStorage::S3 || self.s3.is_none() {
+            return Err(BackupError::Invalid("备份须配置 S3 对象存储"));
         }
         Ok(())
     }

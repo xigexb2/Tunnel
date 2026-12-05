@@ -1,6 +1,6 @@
 //! 固定基数的 Prometheus 文本指标
 
-use super::{Requests, process};
+use super::{BackupSnapshot, Requests, backup_snapshot, process};
 use std::{fmt::Write, time::Duration};
 use tunnel_session::RelayProtocol;
 use tunnel_session::metrics::{WORK_WAIT_BUCKETS_MS, WorkSnapshot};
@@ -8,10 +8,11 @@ use tunnel_storage::PublicKind;
 
 /// 将同一轮采集的网关状态和进程信息序列化为 Prometheus 抓取文本
 pub(super) async fn render(requests: &Requests) -> String {
-    let (metrics, native, process) = tokio::join!(
+    let (metrics, native, process, backup) = tokio::join!(
         requests.state.runtime_metrics(),
         requests.native.metrics(),
         tokio::time::timeout(Duration::from_secs(1), process::Snapshot::read()),
+        backup_snapshot(requests),
     );
     let process = process.unwrap_or_default();
     let runtime = tokio::runtime::Handle::current().metrics();
@@ -158,9 +159,57 @@ pub(super) async fn render(requests: &Requests) -> String {
     if let Some(checkpoint) = requests.state.db.sqlite_checkpoint_snapshot() {
         render_sqlite_checkpoint(&mut push, checkpoint);
     }
+    render_backup(&mut push, backup);
     render_work(&mut output, requests.state.work_metrics.snapshot());
     render_relay_work(&mut output, &requests.state);
     output
+}
+
+fn render_backup(push: &mut impl FnMut(&str, &str, &str, u64), backup: Option<BackupSnapshot>) {
+    push(
+        "backup_catalog_available",
+        "gauge",
+        "Whether the backup catalog was read successfully.",
+        u64::from(backup.is_some()),
+    );
+    let Some(backup) = backup else { return };
+    for (name, help, value) in [
+        (
+            "backup_schedule_enabled",
+            "Whether scheduled backups are enabled.",
+            u64::from(backup.scheduled),
+        ),
+        (
+            "backup_storage_configured",
+            "Whether the object storage destination for new backups is configured.",
+            u64::from(backup.storage_configured),
+        ),
+        (
+            "backup_running",
+            "Whether a backup is in progress.",
+            u64::from(backup.running),
+        ),
+        (
+            "backup_last_success_timestamp_seconds",
+            "Snapshot start time of the most recent successful backup, or zero.",
+            backup.last_success,
+        ),
+        (
+            "backup_last_attempt_failed",
+            "Whether the most recent finished backup failed.",
+            u64::from(backup.last_failed),
+        ),
+    ] {
+        push(name, "gauge", help, value);
+    }
+    if let Some(value) = backup.last_duration {
+        push(
+            "backup_last_attempt_duration_seconds",
+            "gauge",
+            "Duration of the most recent finished backup in this process.",
+            value,
+        );
+    }
 }
 
 fn render_sqlite_checkpoint(

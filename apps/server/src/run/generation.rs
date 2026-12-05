@@ -17,7 +17,7 @@ use tunnel_storage::GatewayDatabaseGuard;
 /// 单个网关代次退出后交给监督器处理的原因
 pub(super) enum Exit {
     Shutdown,
-    Backup(backup::Job),
+    Restore(uuid::Uuid),
     ReopenForMaterials(String),
 }
 
@@ -250,6 +250,7 @@ pub(super) async fn run(
         state.clone(),
         native.clone(),
         public_endpoints.clone(),
+        backup.clone(),
         metrics_shutdown,
     ));
     let mut metrics_finished = false;
@@ -261,7 +262,8 @@ pub(super) async fn run(
     ));
     let mut mqtt_finished = false;
     let mut exit = Exit::Shutdown;
-    // 让业务入口与维护请求共享退出边界，备份必须等监督器回收本代次后开始。
+    // 备份和业务共用运行代次，覆盖恢复交给监督器独占执行。
+    let online_backup = Box::pin(backup.run(&state.db));
     let result = tokio::select! {
         result = ingress.run(state.clone(), rx.clone(), p2p.clone(), token.clone(), hooks.clone()) => result,
         result = p2p.run(probe_socket) => result,
@@ -288,8 +290,8 @@ pub(super) async fn run(
         _ = geo.run(Arc::new(proxies)) => Ok(()),
         _ = acme.run(state.clone()) => Ok(()),
         _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &disk_path) => Ok(()),
-        job = backup.wait(&state.db) => {
-            exit = Exit::Backup(job);
+        id = online_backup => {
+            exit = Exit::Restore(id);
             Ok(())
         },
         result = shutdown.as_mut() => result,

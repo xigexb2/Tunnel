@@ -1,4 +1,4 @@
-//! 在备份、恢复和 CA 材料切换前回收业务运行时。
+//! 在恢复和 CA 材料切换前回收业务运行时。
 
 use super::{RunArgs, generation, signal};
 use crate::{Driver, backup::Backup};
@@ -62,10 +62,10 @@ pub(crate) fn supervise(args: RunArgs) -> Result<()> {
                 Err(error) => Err(anyhow::anyhow!("{error}")),
             }
         };
-        if let Some(job) = backup.interrupted_restore()? {
+        if let Some(id) = backup.interrupted_restore()? {
             // 在重新开放监听前续办恢复，旧登录会话不能跨越数据库替换。
             signals.block_on(sessions.lock()).clear();
-            signals.block_on(backup.process(job))?;
+            signals.block_on(backup.process_restore(id))?;
         }
         let result = run_generation(
             args.clone(),
@@ -79,14 +79,12 @@ pub(crate) fn supervise(args: RunArgs) -> Result<()> {
         }
         match result? {
             generation::Exit::Shutdown => return Ok(()),
-            generation::Exit::Backup(job) => {
+            generation::Exit::Restore(id) => {
                 if let Some(guard) = &database_guard {
                     guard.ensure_owned()?;
                 }
-                if matches!(job, crate::backup::Job::Restore(_)) {
-                    signals.block_on(sessions.lock()).clear();
-                }
-                signals.block_on(backup.process(job))?;
+                signals.block_on(sessions.lock()).clear();
+                signals.block_on(backup.process_restore(id))?;
             }
             generation::Exit::ReopenForMaterials(generation) => {
                 ensure!(

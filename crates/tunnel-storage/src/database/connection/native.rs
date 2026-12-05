@@ -43,6 +43,7 @@ macro_rules! dispatch {
 }
 
 mod query;
+pub(in crate::database) use query::Bind;
 
 impl MaintenanceConnection {
     /// 以指定驱动建立独立维护连接

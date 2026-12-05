@@ -28,12 +28,12 @@ export interface Schedule {
 }
 
 export interface StorageInput {
-  storage: BackupStorage
-  s3: S3Input | null
+  storage: 's3'
+  s3: S3Input
 }
 
 export interface BackupSettings extends Schedule {
-  storage: BackupStorage
+  storage: 's3'
   s3: S3View | null
 }
 

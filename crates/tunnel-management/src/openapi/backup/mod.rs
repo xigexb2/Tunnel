@@ -23,7 +23,7 @@ pub(super) fn register(document: &mut Value) {
         reference("BackupSettings"),
     ));
     save["description"] = json!(
-        "仅系统管理员的登录会话可以访问。指定 section 可单独保存存储或调度配置，省略 section 则保存整份配置。使用 storage 分区切换到本地存储时保留已配置的 S3 凭据。"
+        "仅系统管理员的登录会话可以访问。指定 section 可单独保存存储或调度配置，省略 section 则保存整份配置。归档保存到 S3 兼容对象存储。"
     );
     paths["/system/backup/settings"]["post"] = save;
     paths["/system/backup/test"]["post"] = admin(Access::AdminWrite.operation(
@@ -123,7 +123,7 @@ fn schemas(schemas: &mut Value) {
         "minute":{"type":"integer","minimum":0,"maximum":59,"default":0},
         "timezone":{"type":"string","default":"Asia/Shanghai","description":"IANA 时区名"},
         "retention_days":{"type":"integer","minimum":1,"maximum":365,"default":7},
-        "storage":{"type":"string","enum":["local","s3"],"default":"local"},
+        "storage":{"type":"string","const":"s3"},
         "s3":{"anyOf":[reference("BackupS3Settings"),{"type":"null"}]}
     });
     let mut required = vec![
@@ -135,7 +135,7 @@ fn schemas(schemas: &mut Value) {
         "storage",
     ];
     let mut input = settings.clone();
-    input["s3"] = json!({"anyOf":[reference("BackupS3Input"),{"type":"null"}]});
+    input["s3"] = reference("BackupS3Input");
     settings_input_schemas(schemas, &required, input);
     required.push("s3");
     schemas["BackupSettings"] = object(&required, settings);
@@ -189,7 +189,7 @@ fn settings_input_schemas(schemas: &mut Value, fields: &[&str], input: Value) {
     let mut schedule = object(&schedule_required, schedule);
     schedule["additionalProperties"] = json!(false);
     let mut storage = object(
-        &["section", "storage"],
+        &["section", "storage", "s3"],
         json!({"section":{"type":"string","const":"storage"},"storage":input["storage"],"s3":input["s3"]}),
     );
     storage["additionalProperties"] = json!(false);

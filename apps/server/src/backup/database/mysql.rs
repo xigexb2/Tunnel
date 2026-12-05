@@ -22,7 +22,13 @@ pub(super) async fn restore(dsn: &str, sql: &Path) -> Result<()> {
     let connection = Connection::parse(dsn)?;
     let client = ClientTool::interactive().await?;
     // DDL 会自动提交，恢复任务在进入此阶段前已持久化回退快照。
-    import(&connection, &client, sql).await
+    import(&connection, &client, sql, true).await
+}
+
+pub(super) async fn restore_empty(dsn: &str, sql: &Path) -> Result<()> {
+    let connection = Connection::parse(dsn)?;
+    let client = ClientTool::interactive().await?;
+    import(&connection, &client, sql, false).await
 }
 
 async fn export(connection: &Connection, tool: &ClientTool, output: File) -> Result<()> {
@@ -47,7 +53,12 @@ async fn export(connection: &Connection, tool: &ClientTool, output: File) -> Res
     run(&mut command, "导出 MySQL 数据库").await
 }
 
-async fn import(connection: &Connection, tool: &ClientTool, sql: &Path) -> Result<()> {
+async fn import(
+    connection: &Connection,
+    tool: &ClientTool,
+    sql: &Path,
+    replace: bool,
+) -> Result<()> {
     let mut source = tokio::fs::File::open(sql).await?;
     let mut child = import_command(connection, tool)?
         .stdin(Stdio::piped())
@@ -58,7 +69,7 @@ async fn import(connection: &Connection, tool: &ClientTool, sql: &Path) -> Resul
     let mut output = BufReader::new(child.stdout.take().context("MySQL 恢复工具缺少标准输出")?);
     timeout(TIMEOUT, async move {
         // 清单和导入共用一个持锁会话，防止异常退出后并发恢复使用过期清单。
-        let prefix = clear_prefix(&mut input, &mut output).await?;
+        let prefix = restore_prefix(&mut input, &mut output, replace).await?;
         let mut discard = io::sink();
         let ((), _, status) = tokio::try_join!(
             async move {
@@ -110,9 +121,10 @@ const DROP_STATEMENTS: &str = "
 
 const LOCK_RESTORE: &[u8] = b"SELECT GET_LOCK(CONCAT('xigexb-tunnel:b:',MD5(DATABASE())),5);\n";
 
-async fn clear_prefix(
+async fn restore_prefix(
     input: &mut ChildStdin,
     output: &mut BufReader<ChildStdout>,
+    replace: bool,
 ) -> Result<Vec<u8>> {
     timeout(Duration::from_secs(30), async {
         input.write_all(LOCK_RESTORE).await?;
@@ -123,6 +135,9 @@ async fn clear_prefix(
             line == b"1\n" || line == b"1\r\n",
             "无法获取 MySQL 原生恢复锁"
         );
+        if !replace {
+            return Ok(Vec::new());
+        }
         // 用随机结束标记区分多行标识符与清单结束，行数和总字节数均有限。
         let marker = Uuid::new_v4().simple().to_string();
         input.write_all(DROP_STATEMENTS.as_bytes()).await?;

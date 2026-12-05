@@ -1,0 +1,44 @@
+groups:
+  - name: tunnel
+    rules:
+      - alert: TunnelBackupCatalogUnavailable
+        expr: xigexb_tunnel_backup_catalog_available == 0
+        for: 5m
+        annotations:
+          summary: Tunnel 备份目录读取失败
+      - alert: TunnelBackupFailed
+        expr: xigexb_tunnel_backup_last_attempt_failed == 1
+        for: 2m
+        annotations:
+          summary: Tunnel 最近一次备份失败
+      - alert: TunnelBackupStorageUnconfigured
+        expr: (xigexb_tunnel_backup_storage_configured == 0) and (xigexb_tunnel_backup_schedule_enabled == 1)
+        for: 30m
+        annotations:
+          summary: Tunnel 已启用定时备份但尚未配置对象存储
+      - alert: TunnelBackupOverdue
+        # 27 小时适用于默认每日计划，首轮安装或自定义周期按实际恢复点目标调整。
+        expr: (time() - xigexb_tunnel_backup_last_success_timestamp_seconds > 27 * 60 * 60) and (xigexb_tunnel_backup_last_success_timestamp_seconds > 0) and (xigexb_tunnel_backup_schedule_enabled == 1) and (xigexb_tunnel_backup_storage_configured == 1)
+        for: 10m
+        annotations:
+          summary: Tunnel 最近的可用备份已超过恢复点目标
+      - alert: TunnelBackupMissing
+        expr: (xigexb_tunnel_backup_last_success_timestamp_seconds == 0) and (xigexb_tunnel_backup_schedule_enabled == 1) and (xigexb_tunnel_backup_storage_configured == 1)
+        for: 27h
+        annotations:
+          summary: Tunnel 启用定时备份后仍无成功记录
+      - alert: TunnelBackupSlow
+        expr: xigexb_tunnel_backup_last_attempt_duration_seconds > 900
+        for: 5m
+        annotations:
+          summary: Tunnel 最近一次备份耗时超过 15 分钟
+      - alert: TunnelMetricsUnavailable
+        expr: up{job="tunnel"} == 0
+        for: 3m
+        annotations:
+          summary: Tunnel 指标入口持续不可用
+      - alert: TunnelForwardingUnavailable
+        expr: (probe_success{job="tunnel-forwarding"} == 0) or (up{job="tunnel-forwarding"} == 0)
+        for: 3m
+        annotations:
+          summary: Tunnel 转发链路无法完成业务回包探测

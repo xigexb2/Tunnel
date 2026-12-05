@@ -1,25 +1,15 @@
-//! 数据库恢复预检与 SQLite 快照命令。
+//! 数据库恢复预检与受控恢复命令。
 
 mod recovery;
 pub(crate) use recovery::{RecoveryArgs, recover};
 
-use crate::{DataPath, DatabaseArgs, Driver};
+use crate::{DatabaseArgs, Driver};
 use anyhow::{Result, ensure};
 use std::path::PathBuf;
 use tunnel_storage::{
     Backend,
     maintenance::{self, Endpoint},
 };
-
-/// 从已有 SQLite 数据目录生成独立快照的命令参数
-#[derive(clap::Args)]
-pub(crate) struct BackupArgs {
-    #[command(flatten)]
-    data: DataPath,
-    /// 尚不存在的快照文件路径
-    #[arg(long)]
-    output: PathBuf,
-}
 
 /// 在启动检查锁下生成数据库和安全恢复状态报告
 pub(crate) async fn inspect(args: DatabaseArgs) -> Result<()> {
@@ -75,21 +65,5 @@ impl Location {
             backend: self.backend,
             sqlite_dir: self.sqlite_dir.as_deref(),
         }
-    }
-}
-
-/// 从已初始化的本地数据库创建一致快照并打印报告
-pub(crate) async fn backup(args: BackupArgs) -> Result<()> {
-    let (url, dir) = tunnel_storage_sqlite::existing_location(&args.data.resolve()?).await?;
-    let report = maintenance::backup_sqlite(sqlite_endpoint(&url, &dir), &args.output).await?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(())
-}
-
-fn sqlite_endpoint<'a>(url: &'a str, dir: &'a std::path::Path) -> Endpoint<'a> {
-    Endpoint {
-        url,
-        backend: Backend::Sqlite,
-        sqlite_dir: Some(dir),
     }
 }

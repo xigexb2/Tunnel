@@ -4,7 +4,7 @@ import { formatBytes, formatCount } from '../../display/quantities'
 import ListPagination from '../../lists/ListPagination.vue'
 import { downloadBackup, type BackupRecord, type BackupStatus } from './api'
 
-const props = defineProps<{ rows: BackupRecord[]; timezone: string; busy: boolean; refreshing: boolean; creating: boolean }>()
+const props = defineProps<{ rows: BackupRecord[]; timezone: string; busy: boolean; refreshing: boolean; creating: boolean; canCreate: boolean }>()
 const emit = defineEmits<{ refresh: []; create: []; restore: [record: BackupRecord]; remove: [record: BackupRecord] }>()
 const page = ref(1)
 const size = ref(10)
@@ -39,7 +39,7 @@ function setPage(nextPage: number, nextSize: number) {
       <h2 id="backup-history-title">备份记录</h2>
       <a-space wrap>
         <a-button :loading="refreshing" @click="emit('refresh')">刷新</a-button>
-        <a-button type="primary" :disabled="busy" :loading="creating" @click="emit('create')">
+        <a-button type="primary" :disabled="busy || !canCreate" :loading="creating" @click="emit('create')">
           手动备份
         </a-button>
       </a-space>
@@ -68,11 +68,11 @@ function setPage(nextPage: number, nextSize: number) {
             <td :title="record.status === 'completed' ? formatCount(record.size) + ' B' : undefined">
               {{ record.status === 'completed' ? formatBytes(record.size) : '—' }}
             </td>
-            <td>{{ record.storage === 'local' ? '本地' : 'S3' }}</td>
+            <td>{{ record.storage === 's3' ? 'OSS' : '旧本地记录' }}</td>
             <td>{{ record.trigger === 'manual' ? '手动' : '定时' }}</td>
             <td>{{ dateFormat.format(new Date(record.created_at * 1000)) }}</td>
             <td>
-              <a-space :size="2">
+              <a-space v-if="record.storage === 's3'" :size="2">
                 <a-button v-if="record.status === 'completed'" type="link" size="small"
                   :href="downloadBackup(record.id)" :download="record.filename" :aria-label="'下载 ' + record.filename">
                   下载
@@ -86,6 +86,7 @@ function setPage(nextPage: number, nextSize: number) {
                   删除
                 </a-button>
               </a-space>
+              <span v-else>—</span>
             </td>
           </tr>
         </tbody>

@@ -103,8 +103,8 @@ enum Command {
     ServeSshGateway(ssh_gateway::SshGatewayArgs),
     /// 仅读取当前数据库格式和恢复点状态
     InspectDatabase(DatabaseArgs),
-    /// 在停机窗口生成 SQLite 数据库快照
-    BackupSqlite(database_maintenance::BackupArgs),
+    /// 从 S3 归档恢复空数据库并进入受控恢复
+    RestoreFromS3(backup::cold_restore::Args),
     /// 在隔离恢复环境中核对设备身份并解除运行围栏
     SecureRecovery(database_maintenance::RecoveryArgs),
 }
@@ -258,7 +258,7 @@ async fn execute(command: Command) -> Result<()> {
         Command::Run(_) => unreachable!("运行命令由生命周期监督器处理"),
         Command::ServeSshGateway(args) => ssh_gateway::serve(args).await,
         Command::InspectDatabase(args) => database_maintenance::inspect(args).await,
-        Command::BackupSqlite(args) => database_maintenance::backup(args).await,
+        Command::RestoreFromS3(args) => backup::cold_restore::restore(args).await,
         Command::SecureRecovery(args) => database_maintenance::recover(args).await,
     }
 }

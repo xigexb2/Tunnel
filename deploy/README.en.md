@@ -76,7 +76,7 @@ If XTCP establishes a direct peer QUIC session, application traffic travels betw
 
 Register a port from `1–65535` under **Resources → Port Resources** before creating a native TCP or UDP mapping. Tunnel reserves its listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The gateway starts listening as each enabled mapping takes effect. Port pools and groups start empty.
 
-On a single gateway, open **System → System Settings → Backup** to create and restore database archives. For offline maintenance, use `server backup-sqlite` for SQLite or the database’s own backup tools for MySQL and PostgreSQL. Keep separate backups of the offline root CA, startup configuration, and explicitly configured external inputs. For a client, back up its local identity, registration key, and connection settings. [Backup and restore](../docs/en/reference.md#backup-and-restore)
+Configure object storage under **System → System Settings → Backup** to create archives online. On a new host, use `server restore-from-s3` to import an archive into an empty database of the same engine. Keep separate backups of the offline root CA, startup configuration, and explicitly configured external inputs. For a client, back up its local identity, registration key, and connection settings. [Backup and restore](../docs/en/operations.md#backup-and-restore)
 
 ### Client
 
@@ -98,7 +98,7 @@ Run `docker compose up -d --pull never client`. The container starts with its de
 2. Prepare images for the target host architectures and run `docker compose config --quiet` in the respective directories. Let any active backup or restore finish, then deploy the server before the clients. Use `docker compose up -d --pull never` for each role to apply the selected image and configuration. Connections are interrupted while services are recreated.
 3. Request `http://127.0.0.1:9650/api/v1/openapi.json` on the server host to verify the management listener. With Nginx, validate its configuration, request the same path through the deployed HTTPS host, and sign in to verify devices and mappings. The console and local client status should agree, with the client reporting `phase` as `online`. Test forwarding through an enabled mapping.
 
-If a dedicated metrics listener is configured, use `/healthz` to confirm the listener is up and `/readyz` to check database reachability. Maintenance tasks such as backup and restore may temporarily close the listener. [Monitoring endpoints](../docs/en/reference.md#runtime-status-and-metrics)
+If a dedicated metrics listener is configured, use `/healthz` to confirm the listener is up and `/readyz` to check database reachability. An in-place restore or other offline maintenance can temporarily close the listener. [Monitoring endpoints](../docs/en/reference.md#runtime-status-and-metrics) · [Prometheus and forwarding alerts](monitor/)
 
 ## Start with Docker
 

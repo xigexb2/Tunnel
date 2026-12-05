@@ -1,7 +1,7 @@
-//! 网关离线后执行数据库备份及覆盖恢复，并用外部日志恢复中断的任务。
+//! 网关离线后执行覆盖恢复，并用外部日志恢复中断的任务。
 
 use super::{
-    Backup, JOURNAL, Job, Record, Status, archive,
+    Backup, JOURNAL, Record, Status, archive,
     catalog::{Catalog, Restore},
     database, s3,
 };
@@ -16,7 +16,6 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 use tunnel_storage::{
     Backend,
@@ -42,18 +41,15 @@ struct Journal {
 
 impl Backup {
     /// 首次开启业务连接之前，续办外部日志中登记的回滚或清理工作。
-    pub(crate) fn interrupted_restore(&self) -> Result<Option<Job>> {
-        Ok(self.read_journal()?.map(|journal| Job::Restore(journal.id)))
+    pub(crate) fn interrupted_restore(&self) -> Result<Option<Uuid>> {
+        Ok(self.read_journal()?.map(|journal| journal.id))
     }
 
-    /// 在数据库独占维护锁下执行跨进程的备份或恢复。
-    pub(crate) async fn process(self: &Arc<Self>, job: Job) -> Result<()> {
+    /// 在数据库独占维护锁下执行恢复。
+    pub(crate) async fn process_restore(&self, id: Uuid) -> Result<()> {
         let _guard = self.io.lock().await;
         let mut database = self.lock_database().await?;
-        match job {
-            Job::Create(id) => self.run_create(id, &mut database).await,
-            Job::Restore(id) => self.run_restore(id, &mut database).await,
-        }
+        self.run_restore(id, &mut database).await
     }
 
     async fn lock_database(&self) -> Result<MaintenanceGuard> {
@@ -80,58 +76,6 @@ impl Backup {
         })
         .await
         .context("获取数据库独占维护锁")
-    }
-
-    async fn run_create(&self, id: Uuid, database: &mut MaintenanceGuard) -> Result<()> {
-        let mut catalog = Catalog::load_locked(database).await?;
-        let record = catalog.record_mut(id)?.clone();
-        ensure!(record.status == Status::Running, "备份任务未处于运行状态");
-        let sql = self.export_sql(id);
-        let path = self.root.join(record.object());
-        let result = async {
-            database::dump(&self.args, &sql).await?;
-            let (size, checksum) = tokio::task::spawn_blocking({
-                let engine = self.engine();
-                let path = path.clone();
-                let sql = sql.clone();
-                move || {
-                    archive::create(&path, &sql, engine)?;
-                    checksum(&path)
-                }
-            })
-            .await??;
-            self.remove_plain_sql(&sql)?;
-            if let Some(config) = &record.s3 {
-                s3::Store::new(config)?.put(&record.object(), &path).await?;
-            }
-            Ok::<_, anyhow::Error>((size, checksum))
-        }
-        .await;
-        match result {
-            Ok((size, checksum)) => {
-                let current = catalog.record_mut(id)?;
-                current.status = Status::Completed;
-                current.size = size;
-                current.sha256 = Some(checksum);
-                database.set_backup_catalog(&catalog.encode()?).await?;
-                if record.s3.is_some() {
-                    self.remove_plain_sql(&path)?;
-                }
-                if self.expire(&mut catalog).await {
-                    database.set_backup_catalog(&catalog.encode()?).await?;
-                }
-            }
-            Err(error) => {
-                tracing::warn!(backup = %id, %error, "创建备份失败");
-                self.remove_plain_sql(&sql)?;
-                if let Err(error) = self.remove_artifact(&record).await {
-                    tracing::warn!(backup = %id, %error, "清理失败的备份归档失败");
-                }
-                catalog.record_mut(id)?.fail("备份失败，请查看服务端日志");
-                database.set_backup_catalog(&catalog.encode()?).await?;
-            }
-        }
-        Ok(())
     }
 
     async fn run_restore(&self, id: Uuid, database: &mut MaintenanceGuard) -> Result<()> {
@@ -182,15 +126,11 @@ impl Backup {
     ) -> Result<()> {
         create_private_directory(stage)?;
         sync_directory(&self.root)?;
-        let archive_path = if let Some(config) = &record.s3 {
-            let path = stage.join("source.tar.gz");
-            s3::Store::new(config)?
-                .get(&record.object(), &path, record.size)
-                .await?;
-            path
-        } else {
-            self.root.join(record.object())
-        };
+        let config = record.object_storage().context("仅支持从 S3 恢复备份")?;
+        let archive_path = stage.join("source.tar.gz");
+        s3::Store::new(config)?
+            .get(&record.object(), &archive_path, record.size)
+            .await?;
         let digest = record.sha256.clone().context("备份归档缺少摘要")?;
         let size = record.size;
         let engine = self.engine();
@@ -307,21 +247,19 @@ impl Backup {
     }
 
     pub(super) async fn remove_artifact(&self, record: &Record) -> Result<()> {
-        let name = record.object();
-        self.remove_plain_sql(&self.root.join(&name))?;
-        if let Some(config) = &record.s3 {
-            s3::Store::new(config)?.delete(&name).await?;
-        }
-        Ok(())
+        let config = record
+            .object_storage()
+            .context("历史本地备份记录仅可查看")?;
+        s3::Store::new(config)?.delete(&record.object()).await
     }
 
-    async fn expire(&self, catalog: &mut Catalog) -> bool {
+    pub(super) async fn expire(&self, catalog: &mut Catalog) -> bool {
         let cutoff =
             chrono::Utc::now().timestamp() - i64::from(catalog.settings.retention_days) * 86_400;
         let mut removed = false;
         let mut keep = Vec::with_capacity(catalog.records.len());
         for record in std::mem::take(&mut catalog.records) {
-            if record.created_at < cutoff {
+            if record.created_at < cutoff && record.object_storage().is_some() {
                 match self.remove_artifact(&record).await {
                     Ok(()) => {
                         removed = true;
@@ -347,13 +285,4 @@ fn finish_restore(catalog: &mut Catalog, id: Uuid, success: bool) {
         },
         error: (!success).then(|| "恢复失败，请查看服务端日志".to_owned()),
     });
-}
-
-fn checksum(path: &Path) -> Result<(u64, String)> {
-    let metadata = fs::symlink_metadata(path)?;
-    ensure!(metadata.is_file(), "备份路径必须是普通文件");
-    let mut file = fs::File::open(path)?;
-    let mut hash = Sha256::new();
-    let size = io::copy(&mut file, &mut hash)?;
-    Ok((size, format!("{:x}", hash.finalize())))
 }

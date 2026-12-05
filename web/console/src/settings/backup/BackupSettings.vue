@@ -8,7 +8,7 @@ import BackupScheduleForm from './BackupScheduleForm.vue'
 import BackupStorageForm from './BackupStorageForm.vue'
 import {
   createBackup, deleteBackup, loadBackup, restoreBackup, saveBackup, testBackup,
-  type BackupRecord, type BackupSettings, type BackupSettingsUpdate, type BackupState, type Schedule, type S3Input, type StorageInput,
+  type BackupRecord, type BackupSettings, type BackupSettingsUpdate, type BackupState, type Schedule, type S3Input, type S3View, type StorageInput,
 } from './api'
 
 type SettingsSection = 'storage' | 'schedule'
@@ -16,7 +16,7 @@ type Action = SettingsSection | 'test' | 'create' | 'restore' | 'delete'
 
 const lifetime = new AbortController()
 const state = ref<BackupState>()
-const storage = ref<Pick<BackupSettings, 'storage' | 's3'>>()
+const storage = ref<S3View | null>()
 const schedule = ref<Schedule>()
 const action = ref<Action>()
 const refreshing = ref(false)
@@ -32,14 +32,15 @@ let request: AbortController | undefined
 const running = computed(() => backupAccepted.value || state.value?.restore?.status === 'running'
   || Boolean(state.value?.records.some(record => record.status === 'running')))
 const busy = computed(() => running.value || Boolean(action.value))
+const storageConfigured = computed(() => Boolean(state.value?.settings.s3?.secret_configured))
 
 function explain(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
 function syncSettings(settings: BackupSettings, section?: SettingsSection) {
-  if (!storage.value || section === 'storage') {
-    storage.value = { storage: settings.storage, s3: settings.s3 }
+  if (storage.value === undefined || section === 'storage') {
+    storage.value = settings.s3
   }
   if (!schedule.value || section === 'schedule') {
     schedule.value = persistedSchedule(settings)
@@ -122,6 +123,7 @@ function testStorage(value: S3Input) {
 }
 
 function startBackup() {
+  if (!storageConfigured.value) return
   return mutate('create', () => createBackup(lifetime.signal), '已提交备份任务', '无法创建备份。', () => {
     backupAccepted.value = true
   })
@@ -171,29 +173,31 @@ onScopeDispose(() => {
       <template #action><a-button size="small" :loading="refreshing" @click="refresh()">重试</a-button></template>
     </a-alert>
     <a-spin v-if="!state && !loadError" aria-label="正在读取备份配置" />
-    <template v-if="state && storage && schedule">
+    <template v-if="state && storage !== undefined && schedule">
       <a-alert v-if="state.restore?.status === 'running'" type="info" show-icon
         message="正在恢复数据库，管理服务可能短时断开。" />
       <a-alert v-else-if="state.restore?.status === 'failed'" type="error" show-icon
         message="备份恢复失败" :description="state.restore.error ?? undefined" />
       <a-alert v-else-if="state.restore?.status === 'completed'" type="success" show-icon message="最近一次恢复已完成" />
       <a-alert v-if="backupAccepted" type="info" show-icon message="备份任务已受理，正在读取任务状态。" />
+      <a-alert v-if="!storageConfigured" type="info" show-icon message="保存对象存储配置后可执行手动和定时备份。" />
       <BackupStorageForm :settings="storage" :busy="busy" :action="action" @save="storeLocation" @test="testStorage" />
       <BackupScheduleForm :settings="schedule" :busy="busy" :saving="action === 'schedule'" @save="storeSchedule" />
       <BackupHistory :rows="state.records" :timezone="state.settings.timezone" :busy="busy" :refreshing="refreshing"
-        :creating="action === 'create'" @refresh="refresh()" @create="startBackup" @restore="chooseRestore" @remove="chooseDelete" />
+        :creating="action === 'create'" :can-create="storageConfigured"
+        @refresh="refresh()" @create="startBackup" @restore="chooseRestore" @remove="chooseDelete" />
     </template>
     <a-modal v-if="restoreRecord && !restoreConfirmed" :open="true" centered title="覆盖恢复整套数据"
       ok-text="继续恢复" cancel-text="取消" :ok-button-props="{ danger: true }"
       @ok="restoreConfirmed = true" @cancel="closeRestore">
       <p>将用 <strong>{{ restoreRecord.filename }}</strong> 覆盖整个数据库，包括配置、密钥和设备状态。</p>
-      <a-alert type="warning" show-icon message="备份之后新增的记录和文件将被删除，后续修改也会被覆盖。"
+      <a-alert type="warning" show-icon message="备份之后新增的业务记录将被清除，后续修改也会被覆盖。"
         description="恢复期间管理服务可能短时断开。" />
     </a-modal>
     <IdentityConfirmationDialog v-else-if="restoreRecord" title="确认覆盖恢复" confirm-text="确认恢复" danger
       :busy="action === 'restore'" :error="dialogError" @confirm="confirmRestore" @cancel="closeRestore">
       <p>验证身份后，将用 <strong>{{ restoreRecord.filename }}</strong> 覆盖整个数据库。</p>
-      <p>备份之后新增的记录和文件将被删除。</p>
+      <p>备份之后新增的业务记录将被清除。</p>
     </IdentityConfirmationDialog>
     <a-modal v-if="deleteRecord" :open="true" centered title="删除备份" ok-text="删除" cancel-text="取消"
       :closable="action !== 'delete'" :keyboard="action !== 'delete'" :confirm-loading="action === 'delete'"
@@ -231,7 +235,6 @@ onScopeDispose(() => {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 16px;
 }
-.backup-settings :deep(.backup-hint) { margin: -2px 0 16px; color: var(--console-muted); }
 @media (max-width: 620px) {
   .backup-settings :deep(.backup-fields) { grid-template-columns: minmax(0, 1fr); }
 }

@@ -14,7 +14,11 @@ const FORMAT: &str = "SELECT signature FROM tunnel_schema WHERE id=1 AND ready=1
 pub(super) async fn dump(data: &Path, output: File) -> Result<()> {
     let path = database(data)?;
     let mut command = sqlite(&path)?;
-    command.arg("-readonly").arg(".dump").stdout(output);
+    // 固定同一 WAL 读取事务，确保逐表导出共享同一个逻辑时点。
+    command
+        .arg("-readonly")
+        .args(["BEGIN;", ".dump", "COMMIT;"])
+        .stdout(output);
     run(&mut command, "导出 SQLite 数据库").await
 }
 
@@ -62,6 +66,18 @@ pub(super) async fn restore(data: &Path, sql: &Path) -> Result<()> {
     )
     .await?;
     fs::OpenOptions::new().write(true).open(&path)?.sync_all()?;
+    Ok(())
+}
+
+pub(super) async fn restore_empty(data: &Path, sql: &Path) -> Result<()> {
+    let primary = data.join("state.db");
+    let mut command = sqlite(&primary)?;
+    command.stdin(File::open(sql)?);
+    run(&mut command, "冷恢复 SQLite 数据库").await?;
+    ensure!(
+        read_value(&primary, "PRAGMA quick_check; PRAGMA foreign_key_check;").await? == "ok",
+        "SQLite 备份完整性检查失败"
+    );
     Ok(())
 }
 

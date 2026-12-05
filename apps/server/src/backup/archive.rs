@@ -14,6 +14,7 @@ use std::{
     path::Path,
 };
 use tar::{Archive, Builder, EntryType, Header};
+use tokio_util::sync::CancellationToken;
 
 pub(super) const DATABASE: &str = "database.sql";
 const MANIFEST: &str = "manifest.json";
@@ -29,7 +30,12 @@ struct Manifest {
 }
 
 /// 按同引擎数据库格式生成归档。归档尚未登记时可由任务恢复逻辑清理
-pub(super) fn create(output: &Path, sql: &Path, engine: &str) -> Result<()> {
+pub(super) fn create(
+    output: &Path,
+    sql: &Path,
+    engine: &str,
+    stop: &CancellationToken,
+) -> Result<(u64, String)> {
     let mut source = open_input(sql)?;
     let size = source.metadata()?.len();
     let (directory, name) = split_path(output)?;
@@ -40,7 +46,10 @@ pub(super) fn create(output: &Path, sql: &Path, engine: &str) -> Result<()> {
     ));
     let mut digest = Sha256::new();
     let mut sql = HashRead {
-        inner: (&mut source).take(size),
+        inner: CancelRead {
+            inner: (&mut source).take(size),
+            stop,
+        },
         digest: &mut digest,
         count: 0,
     };
@@ -57,7 +66,14 @@ pub(super) fn create(output: &Path, sql: &Path, engine: &str) -> Result<()> {
         manifest.as_slice(),
     )?;
     tar.into_inner()?.finish()?.into_inner()?.sync_all()?;
-    crate::secret_storage::sync_directory(output.parent().context("缺少备份目录")?)
+    crate::secret_storage::sync_directory(output.parent().context("缺少备份目录")?)?;
+    let mut compressed = CancelRead {
+        inner: open_input(output)?,
+        stop,
+    };
+    let mut hash = Sha256::new();
+    let size = io::copy(&mut compressed, &mut hash)?;
+    Ok((size, format!("{:x}", hash.finalize())))
 }
 
 /// 校验归档长度、摘要和数据库驱动，仅解出固定名称的普通 SQL 文件
@@ -68,13 +84,38 @@ pub(super) fn extract(
     size: u64,
     digest: &str,
 ) -> Result<()> {
+    extract_inner(input, stage, engine, size, Some(digest)).map(|_| ())
+}
+
+/// 允许从可信对象存储直接恢复，仍验证清单的 SQL 摘要及归档读取前后一致性。
+pub(super) fn extract_cold(
+    input: &Path,
+    stage: &Path,
+    engine: &str,
+    size: u64,
+    digest: Option<&str>,
+) -> Result<String> {
+    extract_inner(input, stage, engine, size, digest)
+}
+
+fn extract_inner(
+    input: &Path,
+    stage: &Path,
+    engine: &str,
+    size: u64,
+    digest: Option<&str>,
+) -> Result<String> {
     let mut file = open_input(input)?.into_std();
     ensure!(file.metadata()?.len() == size, "备份归档长度不符");
     let limit = size.checked_add(1).context("备份归档大小无效")?;
     let mut first = Sha256::new();
     ensure!(
-        io::copy(&mut (&mut file).take(limit), &mut first)? == size
-            && format!("{:x}", first.finalize()) == digest,
+        io::copy(&mut (&mut file).take(limit), &mut first)? == size,
+        "备份归档读取长度不符"
+    );
+    let actual_digest = format!("{:x}", first.finalize());
+    ensure!(
+        digest.is_none_or(|expected| expected == actual_digest),
         "备份归档与已登记摘要不一致"
     );
     file.rewind()?;
@@ -88,10 +129,10 @@ pub(super) fn extract(
     };
     extract_members(GzDecoder::new(BufReader::new(compressed)), &stage, engine)?;
     ensure!(
-        format!("{:x}", decoded_digest.finalize()) == digest,
+        format!("{:x}", decoded_digest.finalize()) == actual_digest,
         "备份归档在校验后发生变化"
     );
-    Ok(())
+    Ok(actual_digest)
 }
 
 fn extract_members<R: Read>(
@@ -189,6 +230,21 @@ struct HashRead<'a, R> {
     inner: R,
     digest: &'a mut Sha256,
     count: u64,
+}
+
+/// 业务运行时退出时，在读取下一批数据前停止压缩或摘要计算。
+struct CancelRead<'a, R> {
+    inner: R,
+    stop: &'a CancellationToken,
+}
+
+impl<R: Read> Read for CancelRead<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.stop.is_cancelled() {
+            return Err(io::Error::other("备份任务已取消"));
+        }
+        self.inner.read(buffer)
+    }
 }
 
 impl<R: Read> Read for HashRead<'_, R> {

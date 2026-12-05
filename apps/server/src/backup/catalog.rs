@@ -113,16 +113,21 @@ impl Default for Settings {
             minute: 0,
             timezone: "Asia/Shanghai".into(),
             retention_days: 7,
-            storage: BackupStorage::Local,
+            storage: BackupStorage::S3,
             s3: None,
         }
     }
 }
 
 impl Settings {
+    /// 只有已配置的 S3 目标才能接收新归档。
+    pub(super) fn can_archive(&self) -> bool {
+        self.storage == BackupStorage::S3 && self.s3.is_some()
+    }
+
     /// 返回可向管理端展示的策略和凭据存在状态
     pub(super) fn public(&self) -> Value {
-        let s3 = self.s3.as_ref().map(|s3| {
+        let s3 = self.s3.as_ref().filter(|_| self.can_archive()).map(|s3| {
             json!({
                 "endpoint": s3.endpoint, "region": s3.region, "bucket": s3.bucket,
                 "prefix": s3.prefix, "access_key_id": s3.access_key_id, "path_style": s3.path_style,
@@ -132,7 +137,7 @@ impl Settings {
         json!({
             "enabled": self.enabled, "hour": self.hour, "minute": self.minute,
             "timezone": self.timezone, "retention_days": self.retention_days,
-            "storage": self.storage, "s3": s3,
+            "storage": BackupStorage::S3, "s3": s3,
         })
     }
 
@@ -145,12 +150,7 @@ impl Settings {
             }
             BackupSettingsUpdate::Schedule(schedule) => self.set_schedule(schedule),
             BackupSettingsUpdate::Storage(destination) => {
-                if destination.storage == BackupStorage::Local && destination.s3.is_none() {
-                    // 切换到本地存储时保留已保存的 S3 配置。
-                    self.storage = BackupStorage::Local;
-                } else {
-                    self.set_destination(destination)?;
-                }
+                self.set_destination(destination)?;
             }
         }
         Ok(())
@@ -166,8 +166,8 @@ impl Settings {
 
     fn set_destination(&mut self, destination: BackupDestination) -> Result<()> {
         ensure!(
-            destination.storage != BackupStorage::S3 || destination.s3.is_some(),
-            "请先配置 S3 存储"
+            destination.storage == BackupStorage::S3 && destination.s3.is_some(),
+            "备份仅支持已配置的 S3 对象存储"
         );
         self.s3 = destination
             .s3
@@ -212,6 +212,13 @@ pub(super) struct Record {
 }
 
 impl Record {
+    /// 历史记录只有使用 S3 的归档可由管理接口操作。
+    pub(super) fn object_storage(&self) -> Option<&s3::Config> {
+        self.s3
+            .as_ref()
+            .filter(|_| self.storage == BackupStorage::S3)
+    }
+
     /// 创建运行中的备份记录，并固定实际使用的存储配置
     pub(super) fn new(trigger: Trigger, settings: &Settings) -> Self {
         let id = Uuid::new_v4();

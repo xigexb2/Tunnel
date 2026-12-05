@@ -3,6 +3,7 @@
 mod exposition;
 mod process;
 
+use crate::backup::{Backup, telemetry::Snapshot as BackupSnapshot};
 use anyhow::{Context, Result, ensure};
 use http_body_util::Full;
 use hyper::{
@@ -40,6 +41,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const CONN_TIMEOUT: Duration = Duration::from_secs(10);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const DATABASE_PROBE_INTERVAL: Duration = Duration::from_secs(1);
+const BACKUP_PROBE_INTERVAL: Duration = Duration::from_secs(10);
 
 /// 指标抓取入口的监听与鉴权参数
 #[derive(clap::Args, Clone)]
@@ -99,6 +101,8 @@ struct Requests {
     native: Arc<NativeIngress>,
     public: PublicEndpoints,
     database_health: Mutex<Option<(Instant, bool)>>,
+    backup: Arc<Backup>,
+    backup_snapshot: Mutex<Option<(Instant, Option<BackupSnapshot>)>>,
     token: TransportToken,
 }
 
@@ -109,10 +113,11 @@ impl Listener {
         state: Arc<State>,
         native: Arc<NativeIngress>,
         public: PublicEndpoints,
+        backup: Arc<Backup>,
         shutdown: oneshot::Receiver<()>,
     ) -> Result<()> {
         match listener {
-            Some(listener) => listener.run(state, native, public, shutdown).await,
+            Some(listener) => listener.run(state, native, public, backup, shutdown).await,
             None => {
                 let _ = shutdown.await;
                 Ok(())
@@ -125,6 +130,7 @@ impl Listener {
         state: Arc<State>,
         native: Arc<NativeIngress>,
         public: PublicEndpoints,
+        backup: Arc<Backup>,
         mut shutdown: oneshot::Receiver<()>,
     ) -> Result<()> {
         let Self { socket, token, tls } = self;
@@ -133,6 +139,8 @@ impl Listener {
             native,
             public,
             database_health: Mutex::default(),
+            backup,
+            backup_snapshot: Mutex::default(),
             token,
         });
         tracing::info!(metrics = %socket.local_addr()?, tls = tls.is_some(), "指标入口已启动");
@@ -260,6 +268,25 @@ async fn database_ready(requests: &Requests) -> bool {
     let alive = matches!(timeout(DATABASE_PROBE_INTERVAL, probe).await, Ok(Ok(())));
     *last = Some((Instant::now(), alive));
     alive
+}
+
+/// 合并并发抓取请求，避免重复扫描备份目录。
+async fn backup_snapshot(requests: &Requests) -> Option<BackupSnapshot> {
+    let mut cache = requests.backup_snapshot.lock().await;
+    if let Some((observed, snapshot)) = *cache
+        && observed.elapsed() < BACKUP_PROBE_INTERVAL
+    {
+        return snapshot;
+    }
+    let snapshot = timeout(
+        DATABASE_PROBE_INTERVAL,
+        BackupSnapshot::read(&requests.state.db, &requests.backup.telemetry),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok);
+    *cache = Some((Instant::now(), snapshot));
+    snapshot
 }
 
 fn response(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {

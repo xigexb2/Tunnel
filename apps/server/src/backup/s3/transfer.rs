@@ -7,7 +7,10 @@ use futures_util::{
     StreamExt, TryStreamExt,
     stream::{FuturesUnordered, try_unfold},
 };
-use object_store::{MultipartUpload, ObjectStoreExt, aws::AmazonS3, path::Path as Key};
+use object_store::{
+    GetOptions, GetResult, MultipartUpload, ObjectStore, ObjectStoreExt, aws::AmazonS3,
+    path::Path as Key,
+};
 use std::{path::Path, time::Duration};
 use tokio::{
     fs,
@@ -133,7 +136,79 @@ pub(super) async fn get(
     destination: &Path,
     expected_size: u64,
 ) -> Result<()> {
-    let mut stream = std::pin::pin!(download(client, key, expected_size).await?);
+    write_download(destination, download(client, key, expected_size).await?).await
+}
+
+/// 读取明确版本或固定 ETag 的冷恢复对象，限制压缩体积和总下载时间。
+pub(super) async fn get_cold(
+    client: &AmazonS3,
+    key: &Key,
+    destination: &Path,
+    expected_size: Option<u64>,
+    version: Option<&str>,
+) -> Result<u64> {
+    let version = version.map(str::to_owned);
+    let metadata = request(
+        "查询归档",
+        REQUEST_TIMEOUT,
+        client.get_opts(
+            key,
+            GetOptions {
+                version: version.clone(),
+                head: true,
+                ..Default::default()
+            },
+        ),
+    )
+    .await?
+    .meta;
+    ensure!(
+        (1..=MAX_PART_SIZE * MAX_PARTS).contains(&metadata.size),
+        "S3 冷恢复对象大小超出限制"
+    );
+    ensure!(
+        expected_size.is_none_or(|expected| expected == metadata.size),
+        "S3 对象大小与指定归档不符"
+    );
+    let version = version.or_else(|| metadata.version.clone());
+    ensure!(
+        version.is_some() || metadata.e_tag.is_some(),
+        "S3 归档缺少可校验的版本和 ETag"
+    );
+    let result = request(
+        "下载归档",
+        REQUEST_TIMEOUT,
+        client.get_opts(
+            key,
+            GetOptions {
+                version: version.clone(),
+                if_match: metadata.e_tag.clone(),
+                ..Default::default()
+            },
+        ),
+    )
+    .await?;
+    ensure!(
+        version.is_none_or(|wanted| result.meta.version.as_ref() == Some(&wanted))
+            && metadata
+                .e_tag
+                .is_none_or(|wanted| result.meta.e_tag.as_ref() == Some(&wanted)),
+        "S3 对象在下载前发生变化"
+    );
+    tokio::time::timeout(
+        Duration::from_secs(3600),
+        write_download(destination, bounded_download(result, metadata.size)?),
+    )
+    .await
+    .context("冷恢复归档下载超过总时限")??;
+    Ok(metadata.size)
+}
+
+async fn write_download(
+    destination: &Path,
+    stream: impl StreamExt<Item = Result<Bytes>>,
+) -> Result<()> {
+    let mut stream = std::pin::pin!(stream);
     let mut file = fs::OpenOptions::new();
     file.write(true).create_new(true);
     #[cfg(unix)]
@@ -157,6 +232,13 @@ pub(super) async fn download(
     expected_size: u64,
 ) -> Result<impl StreamExt<Item = Result<Bytes>> + Send + use<>> {
     let result = request("下载", REQUEST_TIMEOUT, client.get(key)).await?;
+    bounded_download(result, expected_size)
+}
+
+fn bounded_download(
+    result: GetResult,
+    expected_size: u64,
+) -> Result<impl StreamExt<Item = Result<Bytes>> + Send + use<>> {
     ensure!(
         result.meta.size == expected_size,
         "S3 对象大小与备份记录不符"

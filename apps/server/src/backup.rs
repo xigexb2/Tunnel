@@ -2,11 +2,14 @@
 
 mod archive;
 mod catalog;
+pub(crate) mod cold_restore;
+mod create;
 mod database;
 mod job;
 mod s3;
 mod schedule;
 mod service;
+pub(crate) mod telemetry;
 
 use crate::{DatabaseArgs, Driver, secret_storage};
 use anyhow::{Context, Result, ensure};
@@ -28,6 +31,7 @@ const JOURNAL: &str = "restore.json";
 
 /// 外部归档锁由监督进程持有，业务数据库连接只属于当前运行代次。
 pub(crate) struct Backup {
+    pub(crate) telemetry: telemetry::Timing,
     started: DateTime<Utc>,
     changed: Notify,
     io: tokio::sync::Mutex<()>,
@@ -36,8 +40,7 @@ pub(crate) struct Backup {
     _lock: File,
 }
 
-/// 监督器在结束业务运行代次后执行的任务。
-pub(crate) enum Job {
+enum Job {
     Create(Uuid),
     Restore(Uuid),
 }
@@ -90,6 +93,7 @@ impl Backup {
         let lock = options.open(lock_path)?;
         lock.try_lock().context("备份归档目录已有进程使用")?;
         Ok(Arc::new(Self {
+            telemetry: telemetry::Timing::default(),
             started: Utc::now(),
             changed: Notify::new(),
             io: tokio::sync::Mutex::new(()),
@@ -105,15 +109,9 @@ impl Backup {
         let mut next = Catalog::load(database).await?;
         let mut changed = false;
         for record in &mut next.records {
-            if record.status == Status::Completed && record.s3.is_some() {
-                self.remove_plain_sql(&self.root.join(record.object()))?;
-            }
+            self.clear_capture(record.id)?;
             if record.status != Status::Running {
                 continue;
-            }
-            self.remove_plain_sql(&self.export_sql(record.id))?;
-            if let Err(error) = self.remove_artifact(record).await {
-                tracing::warn!(backup = %record.id, %error, "清理中断的备份归档失败");
             }
             record.fail("备份任务在服务退出时中断");
             changed = true;
@@ -162,6 +160,7 @@ impl Backup {
         let id = self
             .update(db, |catalog| {
                 ensure!(!catalog.busy(), "已有备份或恢复任务正在运行");
+                ensure!(catalog.settings.can_archive(), "请先配置 S3 对象存储");
                 let trigger = if day.is_some() {
                     Trigger::Scheduled
                 } else {
@@ -181,7 +180,7 @@ impl Backup {
     }
 
     /// 等待已登记的任务，或按当前生效时区登记每日备份。
-    pub(crate) async fn wait(&self, db: &Database) -> Job {
+    async fn wait(&self, db: &Database) -> Job {
         loop {
             let changed = self.changed.notified();
             match Self::pending(db).await {
@@ -218,7 +217,7 @@ impl Backup {
         let _guard = self.io.lock().await;
         let result = async {
             let current = Catalog::load(db).await?;
-            if !current.busy() {
+            if current.settings.can_archive() && !current.busy() {
                 let since = current
                     .schedule_changed_at
                     .map_or(self.started, |changed| changed.max(self.started));
@@ -234,10 +233,6 @@ impl Backup {
         if let Err(error) = result {
             tracing::warn!(%error, "登记定时备份失败");
         }
-    }
-
-    fn export_sql(&self, id: Uuid) -> PathBuf {
-        self.root.join(format!("{id}.sql"))
     }
 }
 

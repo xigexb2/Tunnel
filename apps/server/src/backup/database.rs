@@ -47,6 +47,21 @@ pub(super) async fn restore(args: &DatabaseArgs, sql: &Path) -> Result<()> {
     }
 }
 
+/// 将已核对的冷恢复 SQL 导入空库，调用方保持独占维护权。
+pub(super) async fn restore_empty(
+    args: &DatabaseArgs,
+    sqlite_dir: Option<&Path>,
+    sql: &Path,
+) -> Result<()> {
+    match args.database {
+        Driver::Sqlite => {
+            sqlite::restore_empty(sqlite_dir.context("缺少已锁定的 SQLite 数据目录")?, sql).await
+        }
+        Driver::Postgres => postgres::restore_empty(args.connection_url()?, sql).await,
+        Driver::Mysql => mysql::restore_empty(args.connection_url()?, sql).await,
+    }
+}
+
 fn tool(name: &str) -> Command {
     let mut command = Command::new(name);
     command.env_clear();

@@ -43,6 +43,36 @@ pub(super) async fn inspect(
         return Ok(Some(false));
     };
     let ready = check(&signature, ready)?;
+    validate_catalog(session, backend, &catalog, ready).await?;
+    Ok(Some(ready))
+}
+
+/// 当前格式签名用于校验冷恢复归档中的原生 SQL 导出记录。
+pub(super) fn cold_signature() -> &'static str {
+    SIGNATURE.as_str()
+}
+
+/// 导入只搬运结构与数据。此时任何可用的结构登记都属于意外输入。
+pub(super) async fn validate_cold_import(
+    connection: &mut MaintenanceConnection,
+    backend: Backend,
+) -> Result<()> {
+    let session = &mut connection.session();
+    let catalog = Catalog::read(session, backend).await?;
+    catalog.validate(DDL, true)?;
+    ensure!(
+        session.schema_format().await?.is_none(),
+        "冷恢复导入包含意外的数据库格式登记"
+    );
+    validate_catalog(session, backend, &catalog, true).await
+}
+
+async fn validate_catalog(
+    session: &mut MaintenanceSession<'_>,
+    backend: Backend,
+    catalog: &Catalog,
+    ready: bool,
+) -> Result<()> {
     let expected = tables()
         .map(|ddl| table_definition(ddl).map(|(name, _)| name))
         .collect::<Result<BTreeSet<_>>>()?;
@@ -60,7 +90,7 @@ pub(super) async fn inspect(
             indexes::validate(session, backend, ddl).await?;
         }
     }
-    Ok(Some(ready))
+    Ok(())
 }
 
 /// 业务连接准入时校验格式指纹和就绪位，拒绝在未完成结构上执行 SQL

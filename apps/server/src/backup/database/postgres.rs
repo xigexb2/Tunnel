@@ -39,6 +39,23 @@ pub(super) async fn dump(dsn: &str, output: File) -> Result<()> {
 
 /// 在同一 PostgreSQL 事务内获取恢复锁、清理当前库并导入快照
 pub(super) async fn restore(dsn: &str, sql: &Path) -> Result<()> {
+    let mut command = restore_command(dsn)?;
+    // 同一事务清理当前数据库的用户 schema，确保快照之后创建的对象也被清除。
+    import_sql(&mut command, CLEAR, Some(sql), "恢复 PostgreSQL 数据库").await
+}
+
+pub(super) async fn restore_empty(dsn: &str, sql: &Path) -> Result<()> {
+    let mut command = restore_command(dsn)?;
+    import_sql(
+        &mut command,
+        b"SELECT pg_catalog.pg_advisory_xact_lock(1414876750, 4);\n",
+        Some(sql),
+        "冷恢复 PostgreSQL 数据库",
+    )
+    .await
+}
+
+fn restore_command(dsn: &str) -> Result<Command> {
     let mut command = connect(dsn, "psql")?;
     command.args([
         "--no-password",
@@ -47,8 +64,7 @@ pub(super) async fn restore(dsn: &str, sql: &Path) -> Result<()> {
         "--single-transaction",
         "--file=-",
     ]);
-    // 同一事务清理当前数据库的用户 schema，确保快照之后创建的对象也被清除。
-    import_sql(&mut command, CLEAR, Some(sql), "恢复 PostgreSQL 数据库").await
+    Ok(command)
 }
 
 fn connect(dsn: &str, program: &str) -> Result<Command> {

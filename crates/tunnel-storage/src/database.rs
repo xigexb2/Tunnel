@@ -1,5 +1,6 @@
 //! 数据库入口在业务连接池开放前检查或初始化当前格式。
 
+mod backup_snapshot;
 mod catalog;
 pub(crate) mod connection;
 mod definition;

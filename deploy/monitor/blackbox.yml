@@ -1,0 +1,21 @@
+modules:
+  # 访问独立探测端部署的 HTTP 映射，校验业务端返回的固定内容。
+  tunnel_http:
+    prober: http
+    timeout: 8s
+    http:
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: false
+      valid_status_codes: [200]
+      follow_redirects: false
+      fail_if_body_not_matches_regexp: ['^tunnel-monitor\r?\n?$']
+  # 通过映射将一行探测数据发给专用 TCP 回显服务。
+  tunnel_tcp_echo:
+    prober: tcp
+    timeout: 8s
+    tcp:
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: false
+      query_response:
+        - send: tunnel-monitor
+        - expect: '^tunnel-monitor$'

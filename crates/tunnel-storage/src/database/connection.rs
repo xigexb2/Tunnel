@@ -1,7 +1,7 @@
 //! 管理连接和运行连接共用格式及会话锁校验。
 
 mod native;
-pub(super) use native::{MaintenanceConnection, MaintenanceSession, configure_maintenance};
+pub(super) use native::{Bind, MaintenanceConnection, MaintenanceSession, configure_maintenance};
 
 use super::{format, maintenance::recovery::BLOCKING_SLOT_SQL};
 use anyhow::Result;

@@ -5,6 +5,7 @@ mod reset;
 mod verification;
 
 pub use lifecycle::enter;
+pub(super) use lifecycle::seal_cold_import;
 pub use verification::verify_managed;
 
 use super::{Endpoint, LockedConnection, open};

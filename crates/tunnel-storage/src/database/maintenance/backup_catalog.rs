@@ -89,7 +89,7 @@ impl MaintenanceGuard {
         Ok(())
     }
 
-    async fn connect_sqlite(&self) -> Result<Option<MaintenanceConnection>> {
+    pub(super) async fn connect_sqlite(&self) -> Result<Option<MaintenanceConnection>> {
         match self.sqlite_url.as_deref() {
             Some(url) => Ok(Some(
                 MaintenanceConnection::connect(url, Backend::Sqlite).await?,
