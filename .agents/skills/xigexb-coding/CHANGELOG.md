@@ -2,6 +2,10 @@
 
 **English** | [简体中文](CHANGELOG.zh-CN.md) | [Standards index](references/translations.md)
 
+## 1.2.8 — 2026-12-05
+
+- Add bilingual UI rules for duration formatting, automatic unit scaling, and digits `0–9`.
+
 ## 1.2.7 — 2026-12-02
 
 - Add bilingual multi-agent guidance for task dependencies, write isolation, handoffs, and integration verification.
