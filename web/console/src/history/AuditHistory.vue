@@ -28,6 +28,7 @@ const actionNames: Record<string, string> = {
   account_role_updated: '修改账号角色', account_password_reset: '重置账号密码',
   device_enabled: '恢复客户端接入', device_disabled: '暂停客户端接入',
   device_key_revealed: '查看客户端密钥', device_key_issue: '使用客户端密钥申请证书',
+  device_key_updated: '修改客户端密钥', device_renamed: '修改客户端名称',
   client_certificate_downloaded: '下载客户端证书',
   client_certificate_recovery_downloaded: '下载设备证书恢复包',
   mapping_creation_delegate: '委托新建映射', mapping_creation_revoke: '撤销映射委托',

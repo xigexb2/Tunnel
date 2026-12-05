@@ -156,12 +156,16 @@ pub fn router(
             get(client_registry::mqtt_profiles::list),
         )
         .route(
-            "/api/v1/clients/{id}/key",
-            post(account_access::device_keys::reveal),
+            account_access::device_keys::KEY_PATH,
+            post(account_access::device_keys::reveal)
+                .put(account_access::device_keys::replace)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
-            "/api/v1/clients/{id}",
-            axum::routing::delete(account_access::delete_device),
+            account_access::device_keys::CLIENT_PATH,
+            axum::routing::delete(account_access::delete_device)
+                .patch(account_access::device_keys::rename)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .merge(device_rotation::router())
         .merge(device_extensions::router())

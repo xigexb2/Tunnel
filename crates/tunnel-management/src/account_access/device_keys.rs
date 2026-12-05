@@ -1,4 +1,4 @@
-//! 添加客户端并签发证书，按管理会话读取客户端密钥。
+//! 添加客户端、修改名称以及按管理会话读取或替换登记密钥。
 
 use std::sync::Arc;
 
@@ -10,21 +10,29 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 use tunnel_authorization::Permission;
+use tunnel_protocol::device_key::valid_client_key;
 use tunnel_session::State;
-use tunnel_storage::{ClientMqttBinding, DeviceKeyCipher, MqttAuthentication, MqttCredentialInUse};
+use tunnel_storage::{
+    ClientKeyUpdate, ClientMqttBinding, DeviceKeyCipher, MqttAuthentication, MqttCredentialInUse,
+};
 use uuid::Uuid;
 
-use super::device_certificate::issue_failure;
+use super::{device_certificate::issue_failure, rate_limited, verify_actor_revision};
 use crate::{
     Api, ApiError, MqttProfiles,
-    accounts::{auth, session_account},
+    accounts::{
+        auth, session_account,
+        totp::{SensitiveProof, confirm_sensitive},
+    },
+    credential_input::{CredentialJson, Password},
     failure,
     role_permissions::{self, RolePermissions},
     write_guard,
 };
 
 pub(crate) const CREATE_PATH: &str = "/api/v1/clients";
-const KEY_PATH: &str = "/api/v1/clients/{id}/key";
+pub(crate) const CLIENT_PATH: &str = "/api/v1/clients/{id}";
+pub(crate) const KEY_PATH: &str = "/api/v1/clients/{id}/key";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,4 +127,110 @@ pub(crate) async fn reveal(
         .ok_or(ApiError(StatusCode::NOT_FOUND, "客户端不存在"))?;
     session_account(&state, &headers).await?;
     Ok(Json(json!({"client_key": key})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClientNameInput {
+    label: String,
+}
+
+/// 修改当前账号所属客户端的显示名称
+pub(crate) async fn rename(
+    AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
+    headers: HeaderMap,
+    Path(device): Path<Uuid>,
+    Json(input): Json<ClientNameInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let label = input.label.trim();
+    if label.is_empty() || label.len() > 120 {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "客户端名称无效"));
+    }
+    let _guard = state.mapping_gate.read().await;
+    role_permissions::authorize(&permissions, &state, &headers, CLIENT_PATH, &Method::PATCH)
+        .await?;
+    let actor = session_account(&state, &headers).await?;
+    let owner = auth(&state, &headers, Permission::Configure).await?;
+    if !state
+        .db
+        .rename_client(&owner.username, &actor.username, device, label)
+        .await
+        .map_err(failure)?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在"));
+    }
+    Ok(Json(json!({"updated": true})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReplaceKeyInput {
+    client_key: Password,
+    password: Option<Password>,
+    code: Option<Password>,
+}
+
+/// 验证本次敏感操作后替换登记密钥，已签发证书仍按原授权生效
+pub(crate) async fn replace(
+    AppState(state): AppState<Arc<State>>,
+    Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
+    Extension(permissions): Extension<RolePermissions>,
+    headers: HeaderMap,
+    Path(device): Path<Uuid>,
+    CredentialJson(input): CredentialJson<ReplaceKeyInput>,
+) -> Api {
+    write_guard(&headers)?;
+    role_permissions::authorize(&permissions, &state, &headers, KEY_PATH, &Method::PUT).await?;
+    let key = input.client_key;
+    if !valid_client_key(&key) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "客户端密钥必须为 64 位小写十六进制字符",
+        ));
+    }
+    let actor = session_account(&state, &headers).await?;
+    {
+        let permit = state
+            .login_gate
+            .clone()
+            .try_acquire_owned()
+            .map_err(rate_limited)?;
+        let state = Arc::clone(&state);
+        let actor = actor.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            confirm_sensitive(
+                &state,
+                &actor,
+                SensitiveProof {
+                    password: input.password,
+                    code: input.code,
+                },
+            )
+            .await
+        })
+        .await
+        .map_err(failure)??;
+    }
+    let _guard = state.mapping_gate.write().await;
+    role_permissions::authorize(&permissions, &state, &headers, KEY_PATH, &Method::PUT).await?;
+    let owner = auth(&state, &headers, Permission::Configure).await?;
+    let current = session_account(&state, &headers).await?;
+    verify_actor_revision(&actor.username, actor.revision, &current)?;
+    match state
+        .db
+        .update_client_key(&cipher, &owner.username, &actor.username, device, &key)
+        .await
+        .map_err(failure)?
+    {
+        ClientKeyUpdate::Updated => Ok(Json(json!({"updated": true}))),
+        ClientKeyUpdate::Missing => Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在")),
+        ClientKeyUpdate::Unavailable => Err(ApiError(StatusCode::CONFLICT, "客户端密钥不可替换")),
+        ClientKeyUpdate::Conflict => Err(ApiError(
+            StatusCode::CONFLICT,
+            "客户端密钥与当前密钥相同或已被使用",
+        )),
+    }
 }

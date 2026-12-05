@@ -99,13 +99,15 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "mqtt-relays" | "mqtt-relays/{id}" => Any(&["mqttRelays.manage"]),
         "clients" if read => Any(&["page.clients"]),
         "clients" => Any(&["clients.create"]),
-        "clients/{id}/key" | "clients/{id}/certificate" if *method == Method::POST => {
+        "clients/{id}/key" if matches!(*method, Method::POST | Method::PUT) => {
             Any(&["clients.key"])
         }
+        "clients/{id}/certificate" if *method == Method::POST => Any(&["clients.key"]),
         "clients/{id}/certificate/recover" if *method == Method::POST => {
             All(&["clients.key", "rotation.manage"])
         }
         "clients/{id}" if *method == Method::DELETE => Any(&["clients.delete"]),
+        "clients/{id}" if *method == Method::PATCH => Any(&["clients.configure"]),
         "clients/{id}/access" | "clients/{id}/bandwidth" | "clients/{id}/runtime-extensions" => {
             match read {
                 true => Any(&["page.clients"]),

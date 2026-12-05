@@ -5,11 +5,15 @@ use crate::{
     login_captcha::{LoginError, verify_ip},
     write_guard,
 };
+mod paths;
+
+use paths::accepts;
+
 use axum::{
     Extension, Json, Router,
     body::{Bytes, to_bytes},
     extract::{DefaultBodyLimit, FromRequest, Request, State},
-    http::{HeaderMap, StatusCode, Uri, header, request::Parts},
+    http::{HeaderMap, StatusCode, header, request::Parts},
     routing::post,
 };
 use data_encoding::BASE64URL_NOPAD;
@@ -121,52 +125,6 @@ pub(crate) fn router<S: Clone + Send + Sync + 'static>(challenges: Arc<Challenge
         .route("/api/v1/credential-challenges", post(issue))
         .layer(DefaultBodyLimit::max(1024))
         .with_state(challenges)
-}
-
-fn accepts(path: &str) -> bool {
-    let Ok(uri) = path.parse::<Uri>() else {
-        return false;
-    };
-    if uri.scheme().is_some() || uri.authority().is_some() {
-        return false;
-    }
-    match uri.path().split('/').collect::<Vec<_>>().as_slice() {
-        [
-            "",
-            "login"
-            | "password"
-            | "two-factor"
-            | "accounts"
-            | "notification-channels"
-            | "download-proxies"
-            | "mqtt-relays",
-        ] => uri.query().is_none(),
-        ["", "two-factor", "setup" | "enable"] => uri.query().is_none(),
-        ["", "accounts", username] => {
-            (3..=40).contains(&username.len())
-                && username.bytes().all(|byte| {
-                    byte.is_ascii_lowercase()
-                        || byte.is_ascii_digit()
-                        || matches!(byte, b'-' | b'_')
-                })
-                && uri.query().is_none()
-        }
-        ["", "clients", id, "access" | "revoke" | "certificate"]
-        | ["", "clients", id, "certificate", "recover"] => {
-            Uuid::parse_str(id).is_ok() && uri.query().is_none()
-        }
-        ["", "system", "backup", "settings" | "test"] => uri.query().is_none(),
-        ["", "system", "backup", "records", id, "restore"] => {
-            Uuid::parse_str(id).is_ok() && uri.query().is_none()
-        }
-        ["", "download-proxies", "import"] => uri.query().is_none(),
-        [
-            "",
-            "download-proxies" | "notification-channels" | "mqtt-relays",
-            id,
-        ] => Uuid::parse_str(id).is_ok() && uri.query().is_none(),
-        _ => false,
-    }
 }
 
 async fn issue(

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { message } from 'ant-design-vue'
 import { api, ApiError, type Client } from '../api'
 import { formatCount } from '../display/quantities'
 import { useCompactContent } from '../layout/useCompactContent'
@@ -7,6 +8,7 @@ import ListPagination from '../lists/ListPagination.vue'
 import { useConsole } from '../store'
 import ClientDeleteDialog from './ClientDeleteDialog.vue'
 import ClientDetailsDrawer from './ClientDetailsDrawer.vue'
+import ClientNameEditor from './ClientNameEditor.vue'
 
 const props = defineProps<{ devices: Client[]; busy: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -14,7 +16,10 @@ const emit = defineEmits<{ changed: [] }>()
 const state = useConsole()
 const compact = useCompactContent()
 const selected = ref<Client>()
+const canEdit = computed(() => state.can('clients.configure'))
 const canDelete = computed(() => state.can('clients.delete'))
+const editing = ref<Client>()
+const actionWidth = computed(() => 70 + 46 * (Number(canEdit.value) + Number(canDelete.value)))
 const deletion = ref<{ clients: Client[]; batch: boolean }>()
 const checkedIds = ref(new Set<string>())
 type TableSelection = { getCheckboxRecords(): Client[]; clearCheckboxRow(): Promise<unknown> }
@@ -93,6 +98,18 @@ function reloadClients() {
   emit('changed')
 }
 
+/** 立即更新已显示的名称，再重新读取服务器分页和客户端选项。 */
+function renamed(label: string) {
+  const id = editing.value?.id
+  if (!id) return
+  rows.value = rows.value.map(row => row.id === id ? { ...row, label } : row)
+  state.devices = state.devices.map(device => device.id === id ? { ...device, label } : device)
+  if (selected.value?.id === id) selected.value = { ...selected.value, label }
+  editing.value = undefined
+  message.success('客户端名称已更新')
+  reloadClients()
+}
+
 function openDeletion(clients: Client[], batch = false) {
   if (!canDelete.value || props.busy || loading.value || !clients.length) return
   deletion.value = { clients, batch }
@@ -106,6 +123,7 @@ function deletionChanged(handledIds: string[]) {
 watch(() => state.account?.username, () => {
   clearChecked()
   selected.value = undefined
+  editing.value = undefined
   deletion.value = undefined
   rows.value = []
   total.value = 0
@@ -113,6 +131,7 @@ watch(() => state.account?.username, () => {
   page.value = 1
 })
 watch(canDelete, allowed => { if (!allowed) deletion.value = undefined })
+watch(canEdit, allowed => { if (!allowed) editing.value = undefined })
 </script>
 
 <template>
@@ -150,10 +169,12 @@ watch(canDelete, allowed => { if (!allowed) deletion.value = undefined })
         </template>
       </vxe-column>
       <vxe-column v-if="!compact" field="id" title="客户端 ID" min-width="220" class-name="wrap-table-cell" />
-      <vxe-column title="操作" :width="canDelete ? 116 : 70" fixed="right" align="center">
+      <vxe-column title="操作" :width="actionWidth" fixed="right" align="center">
         <template #default="{ row }">
           <div class="client-row-actions">
             <a-button size="small" type="text" @click="selected = row">详情</a-button>
+            <a-button v-if="canEdit" size="small" type="text" :disabled="busy || loading"
+              :aria-label="`编辑客户端 ${row.label}`" @click="editing = row">编辑</a-button>
             <a-button v-if="canDelete" size="small" type="text" danger :disabled="busy || loading"
               :aria-label="`删除客户端 ${row.label}`" @click="openDeletion([row])">删除</a-button>
           </div>
@@ -163,6 +184,7 @@ watch(canDelete, allowed => { if (!allowed) deletion.value = undefined })
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <ClientDetailsDrawer v-if="current" :key="current.id" :client="current" :busy="busy"
       @changed="reloadClients" @close="selected = undefined" />
+    <ClientNameEditor v-if="canEdit && editing" :client="editing" @saved="renamed" @close="editing = undefined" />
     <ClientDeleteDialog v-if="canDelete && deletion" :clients="deletion.clients" :batch="deletion.batch"
       @changed="deletionChanged" @deleted="deletion = undefined" @close="deletion = undefined" />
   </section>

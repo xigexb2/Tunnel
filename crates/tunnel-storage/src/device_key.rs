@@ -2,11 +2,13 @@
 
 mod certificate;
 mod cipher;
+mod edit;
 pub(crate) mod mqtt_access;
 pub(crate) use certificate::CERTIFICATE_BUNDLE_SCHEMA;
 pub use certificate::ClientCertificateBundle;
 pub use cipher::DeviceKeyCipher;
 pub(crate) use cipher::generate_client_key;
+pub use edit::ClientKeyUpdate;
 
 use crate::{
     Client, Database,

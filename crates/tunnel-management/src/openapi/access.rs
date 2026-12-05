@@ -69,7 +69,24 @@ pub(super) fn register(document: &mut Value) {
     deletion["description"] = json!(
         "需要管理会话和 clients.delete 权限。映射、公网路由或告警规则引用设备时返回 409。删除后设备凭据失效，已连接会话被关闭。"
     );
-    paths["/clients/{id}"] = json!({"delete":deletion});
+    let updated = object(&["updated"], json!({"updated":{"const":true}}));
+    let mut rename = Access::Write.operation(
+        "renameClient",
+        "修改客户端名称",
+        std::slice::from_ref(&device),
+        Some(object(
+            &["label"],
+            json!({"label":{
+                "type":"string","minLength":1,"maxLength":120,
+                "description":"去除首尾空白后最多 120 个 UTF-8 字节"
+            }}),
+        )),
+        updated.clone(),
+    );
+    rename["security"] = json!([{"sessionCookie":[]}]);
+    rename["description"] =
+        json!("需要管理会话和 clients.configure 权限，仅修改当前账号所属客户端的显示名称。");
+    paths["/clients/{id}"] = json!({"delete":deletion,"patch":rename});
     let mut reveal = Access::SessionWrite.operation(
         "revealClientKey",
         "查看完整设备 key",
@@ -82,6 +99,29 @@ pub(super) fn register(document: &mut Value) {
     reveal["responses"]["200"]["headers"]["Cache-Control"] =
         json!({"schema":{"type":"string","const":"no-store"}});
     paths["/clients/{id}/key"]["post"] = reveal;
+    let mut replace = Access::SessionWrite.operation(
+        "replaceClientKey",
+        "替换客户端登记密钥",
+        std::slice::from_ref(&device),
+        Some(verification(
+            object(
+                &["client_key"],
+                json!({"client_key":{
+                    "type":"string","pattern":"^[0-9a-f]{64}$","writeOnly":true
+                }}),
+            ),
+            "password",
+        )),
+        updated,
+    );
+    replace["description"] = json!(
+        "需要管理会话和 clients.key 权限，以及本次操作的当前密码或动态码。仅修改当前账号所属客户端的登记密钥。旧密钥停止用于登记，已签发证书和现有连接继续有效。"
+    );
+    replace["responses"]["409"] = json!({
+        "description":"密钥与当前值相同、已被其他客户端使用或该客户端的密钥不可替换",
+        "content":{"application/json":{"schema":reference("Error")}}
+    });
+    paths["/clients/{id}/key"]["put"] = replace;
     let mut download = Access::SessionWrite.operation(
         "downloadClientCertificate",
         "下载客户端证书",
@@ -124,7 +164,7 @@ pub(super) fn register(document: &mut Value) {
     mqtt_schemas(schemas);
     schemas["ClientKey"] = object(
         &["client_key"],
-        json!({"client_key":{"type":"string","readOnly":true,"description":"新签发客户端 key 为 64 个小写十六进制字符，已签发的客户端 key 长期有效"}}),
+        json!({"client_key":{"type":"string","readOnly":true,"description":"客户端登记密钥为 64 个小写十六进制字符，替换或撤销前持续有效"}}),
     );
     schemas["DeviceAccess"] = object(
         &["enabled", "revision", "revoked"],

@@ -41,7 +41,7 @@ pub use accounts::{
 pub use database::gateway_owner::GatewayDatabaseGuard;
 pub use database::maintenance;
 pub use device_key::{
-    ClientCertificateBundle, DeviceKeyCipher, Issued, authorize, authorize_control,
+    ClientCertificateBundle, ClientKeyUpdate, DeviceKeyCipher, Issued, authorize, authorize_control,
 };
 pub use device_rotation::{DeviceRotationError, RotationAction};
 pub use native_backends::{NativeBackend, normalize_native_health, validate_native_backends};

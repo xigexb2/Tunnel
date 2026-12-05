@@ -60,7 +60,7 @@ watch(() => props.busy, (busy, wasBusy) => {
     @ok="submit" @cancel="cancel">
     <slot />
     <a-alert v-if="error" class="password-confirmation-error" type="error" :message="error" show-icon />
-    <a-form layout="vertical" @finish="submit">
+    <a-form :model="{ response }" layout="vertical" @finish="submit">
       <VerificationField :id="fieldId" ref="field" v-model="response" :use-code="state.account?.two_factor_enabled"
         :password-label="passwordLabel" :busy="busy" />
       <button type="submit" hidden />
