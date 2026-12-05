@@ -138,7 +138,11 @@ pub(super) async fn work(
         }
         RelayWork::Udp { proxy } => {
             let address = timeout(Duration::from_secs(5), target.endpoint.address()).await??;
-            udp::provide(socket, address, proxy).await
+            let idle_ms = target
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.target_idle_ms);
+            udp::provide(socket, address, proxy, idle_ms).await
         }
     }
 }

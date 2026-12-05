@@ -2,11 +2,21 @@
 
 use super::VisitRoute;
 use anyhow::{Result, bail, ensure};
-use std::{collections::HashMap, io, net::SocketAddr, sync::Arc};
+use std::{
+    collections::HashMap,
+    io,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use tokio::{
     net::UdpSocket,
     sync::{mpsc, watch},
     task::{Id, JoinSet},
+    time::{Instant, sleep},
 };
 use tunnel_device_identity::ActiveIdentity;
 use tunnel_protocol::{
@@ -19,6 +29,7 @@ use tunnel_transport::{self as wire, Socket};
 const BUFFER_SIZE: usize = u16::MAX as usize;
 const MAX_PEERS: usize = 256;
 const QUEUE_DEPTH: usize = 16;
+const RELAY_UDP_IDLE: Duration = Duration::from_secs(60);
 
 fn payload(raw: &[u8]) -> Result<&[u8]> {
     let Frame::Datagram(bytes) = Frame::decode(raw)? else {
@@ -31,6 +42,7 @@ pub(super) async fn provide(
     socket: Socket,
     target: SocketAddr,
     proxy: Option<(SocketAddr, SocketAddr)>,
+    target_idle_ms: Option<u32>,
 ) -> Result<()> {
     let header = proxy
         .map(|(source, destination)| {
@@ -48,6 +60,15 @@ pub(super) async fn provide(
     wire::send(&mut socket, &Response::Ready).await?;
     let (mut out, mut input) = wire::split(socket);
     let mut buffer = vec![0; BUFFER_SIZE];
+    let started = Instant::now();
+    let last_activity_ms = AtomicU64::new(0);
+    let idle = target_idle_ms
+        .map(|value| Duration::from_millis(u64::from(value)))
+        .unwrap_or(RELAY_UDP_IDLE)
+        .max(RELAY_UDP_IDLE);
+    let mark_activity = || {
+        last_activity_ms.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+    };
 
     let send = async {
         let mut packet = Vec::new();
@@ -66,6 +87,7 @@ pub(super) async fn provide(
             } else {
                 udp.send(payload).await?;
             }
+            mark_activity();
         }
         Ok(())
     };
@@ -74,12 +96,26 @@ pub(super) async fn provide(
             let len = udp.recv(&mut buffer).await?;
             if len <= MAX_UDP {
                 wire::write_data(&mut out, Frame::Datagram(&buffer[..len]).encode()).await?;
+                mark_activity();
+            }
+        }
+    };
+    // 中继没有及时交付关闭信号时，提供端仍按双向业务活动回收套接字与工作槽。
+    let wait_for_idle = async {
+        let mut remaining = idle;
+        loop {
+            sleep(remaining).await;
+            let last_activity = Duration::from_millis(last_activity_ms.load(Ordering::Relaxed));
+            remaining = idle.saturating_sub(started.elapsed().saturating_sub(last_activity));
+            if remaining.is_zero() {
+                break;
             }
         }
     };
     tokio::select! {
         result = send => result,
         result = receive => result,
+        _ = wait_for_idle => Ok(()),
     }
 }
 
