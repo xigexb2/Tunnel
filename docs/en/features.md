@@ -29,11 +29,19 @@ From **Clients → List** (客户端 → 列表), open a client's details and se
 
 ## Monitoring
 
+Under **Tunnel Mappings → Active Links**, filter current connections by type, mapping path, or address. Inspect the source, devices, transport, duration, and traffic in both directions. With the relevant mapping permission, you can disconnect one link, apply extra inbound or outbound rate limits, or restore the default. Mapping and device limits still apply. An XTCP direct link represents the QUIC connection between two devices.
+
+In **Clients → List**, select **Edit** in the client's row to change its name. To replace the enrollment key, open **Client Key** in the client details, enter or generate a new key, and confirm with your current password or authenticator code. After saving, update `client_key` on the client for its next enrollment.
+
 Open **Management** (管理) in the client details to view its access state. Confirm a pause or resume with your authenticator code or your current password if two-factor authentication is off. Select an event in **Client Logs** (客户端日志) to view its full details and original record, or download retained logs as JSONL. Open **Details** (详情) in **Configuration records** (配置记录) to view the selected record and the operation timeline.
 
 **Resources → MQTT Relays** (资源 → 中继 MQTT) shows each relay's configuration state and live device counts for online, waiting, connecting, and retrying devices, along with recent connection and failure times. [MQTT relays](reference.md#geox-data-download-proxies-and-mqtt-relays)
 
 Operations monitoring, proxy diagnostics, and traffic history are under **Status** (运行状态). The server can expose Prometheus metrics and health endpoints. Alert rules can notify DingTalk, WeCom, Lark, webhooks, or SMTP recipients of events such as device disconnects and upcoming certificate expiry. [Configuration reference](reference.md)
+
+Select **Test** in the notification channel list to send a test notification with the saved channel configuration and view its delivery record.
+
+In **IP Bans → Ban Rules**, a system administrator can select **Test**, enter an IP address, and see the matching active rules and their expiration times. The check is read-only.
 
 ## System settings
 
