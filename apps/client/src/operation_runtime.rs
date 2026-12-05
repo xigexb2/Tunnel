@@ -182,7 +182,8 @@ pub(super) async fn run(
                 observed_identity,
             ));
             let (outcome, extension_finished) = {
-                let service = forward::serve_monitored_with_mqtt(
+                // 独立保存控制任务状态，避免中继握手和本机重载的 Future 同时推高主线程栈峰值。
+                let service = Box::pin(forward::serve_monitored_with_mqtt(
                     settings.config.clone(),
                     identity,
                     settings.relay.clone(),
@@ -194,7 +195,7 @@ pub(super) async fn run(
                     },
                     phase,
                     prepared.take(),
-                );
+                ));
                 tokio::select! {
                     switched = operation.next(&mut polling) => (Ok(Some(switched)), false),
                     result = service => (result.map(|()| None), false),
