@@ -64,12 +64,12 @@ The server and internal client connect to the same broker using MQTT 5 over TLS 
    Set `owner` to the workspace account. Match `host` to the broker certificate SAN and `server_name` to the Tunnel certificate SAN. Resolve `ca_pem` and password paths relative to `mqtt-profiles.yml`. Restart the server after editing the file. If the broker requires mutual TLS, create the relay under **Resources → MQTT Relays** and enter the ML-DSA-65 client certificate chain and matching unencrypted PKCS #8 private key for the relevant credentials.
 
 2. Add the client in the console, select **MQTT Bridge**, and choose the broker profile and authentication mode. With independent authentication, enter the client's credential reference from the catalogue. Shared authentication gives both endpoints the broker topic permissions granted to the shared account.
-3. Download the client certificate ZIP and use its `mqtt-topics.txt` to configure the broker ACL. Extract the ZIP on the internal device, restrict access to the private key and password, and run `xtc --config app.yml run` from the extracted directory.
+3. Download the client certificate ZIP and use its `mqtt-topics.txt` to configure the broker ACL. Extract the ZIP on the internal device and restrict access to the private key and password. Put the matching `client` binary on your `PATH` and run `client --config app.yml run` from the extracted directory. [Get the client binary](setup.md#prepare-binaries-or-images)
 4. Create a native mapping and set the ingress protocol, target protocol, and internal address. You can use a single MQTT client for multiple TCP, UDP, and cross-protocol mappings.
 
 After rotating the Tunnel CA, securely copy `issuer.pem` from the server's active PKI directory to the deployed MQTT client as `tunnel-ca.pem`. Reload or restart the client and keep its device certificate, private key, and data directory.
 
-For Docker Compose, mount the server catalogue and its supporting files read-only and point `TUNNEL_MQTT_PROFILES` at the catalogue inside the server container. Mount the extracted ZIP read-only in the client container and pass its `app.yml` to `xtc` with `--config`. Mount writable directories at `/app/data` and `/app/logs` in the client container. The image runs as UID 10001. [Compose example](../zh-cn/examples.md#通过-mqtt-broker-接入内网客户端)
+For Docker Compose, mount the server catalogue and its supporting files read-only and point `TUNNEL_MQTT_PROFILES` at the catalogue inside the server container. Mount the extracted ZIP read-only in the client container and pass its `app.yml` to `xtc` with `--config`. Create the host data and log directories before starting the client and mount them at `/app/data` and `/app/logs`. Container UID `10001` needs read access to the ZIP contents and write access to the data and log directories. [Compose example](../zh-cn/examples.md#通过-mqtt-broker-接入内网客户端)
 
 ## Forward a WebSocket path to TCP and UDP targets
 

@@ -17,7 +17,7 @@ Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-en
 | `managed_pki_seed` | PQC material to import on first installation. The directory contains `root.pem`, `issuer.pem`, and `issuer.key`. Set it with `--managed-pki-seed` or `TUNNEL_MANAGED_PKI_SEED`. [Offline issuance](setup.md#generate-a-root-ca) |
 | `admin_password` | Initial administrator password. Also available as `--admin-password` or `TUNNEL_INIT_ADMIN_PASSWORD`. |
 | `admin_password_file` | Optional initial administrator password file, read during administrator initialization. |
-| `admin` | Defaults to `0.0.0.0:9650`. TCP serves the console and management API over cleartext HTTP. UDP serves device enrollment over PQC HTTP/3 with the gateway certificate. |
+| `admin` | Defaults to `0.0.0.0:9650`. TCP serves the console and management API over cleartext HTTP. UDP serves device enrollment at the same address and port over PQC HTTP/3 with the gateway certificate. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
@@ -73,7 +73,7 @@ TCP/UDP mappings to an HTTP, HTTPS, WS, or WSS target can set custom request hea
 
 To create a visitor tunnel, select source client A and its listen address and port, then select destination client B and the target address and port. The source client must bind the socket before the mapping is saved. Select the ingress and target protocols separately. XTCP direct connections use TCP at both ends.
 
-Nginx terminates public HTTPS. It can forward management requests over HTTP to `9650/TCP` or through `/run/xigexb-tunnel/admin.sock` on the same host. The TCP listener uses the actual peer IP. In socket mode, Nginx overwrites `X-Real-IP` with `$remote_addr`. Tunnel validates the header and uses `X-Forwarded-Proto: https` to set secure session cookies. Device enrollment uses the separate PQC HTTP/3 listener on `9650/UDP`. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
+Nginx terminates public HTTPS. When proxying through `/run/xigexb-tunnel/admin.sock` on the same host, Nginx overwrites `X-Real-IP` with `$remote_addr`. Tunnel validates that header and uses `X-Forwarded-Proto: https` to set the `Secure` attribute on session cookies. With HTTP proxying to `9650/TCP`, Tunnel uses the actual TCP peer as the source and applies the cleartext HTTP cookie policy. Device enrollment connects directly to the PQC HTTP/3 listener, which defaults to `9650/UDP`. Changing `admin` changes the address and port for both TCP management and UDP enrollment. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
 
 ### Web Reverse Proxy
 
@@ -89,7 +89,7 @@ By default, the management listener bans a client IP for 30 days on its eleventh
 
 ## Binary tunnel protocols
 
-Tunnel servers and clients automatically use binary protocol `v1`.
+Tunnel servers and clients use MessagePack `v1` frames. The current connection protocol generation is `2`. The handshake requires both peers to declare the same generation. Deploy matching server and client builds. [Generation definition](../../crates/tunnel-protocol/src/lib.rs) · [Handshake validation](../../crates/tunnel-transport/src/protocol_version.rs)
 
 | Default port | Role and structured messages | Native ALPN | WSS subprotocol |
 | --- | --- | --- | --- |
@@ -130,7 +130,7 @@ The native client reads `app.yml` or `client.yml` from the current directory, in
 | `certificate` | Client certificate chain extracted from the ZIP downloaded in the console. The template uses `cert/client.pem`. |
 | `certificate_key` | Client PEM private key. The template uses `cert/client.key`. |
 | `tunnel_ca` | Tunnel CA certificate. The template uses `cert/tunnel-ca.pem`. |
-| `root` | Public ML-DSA-65 root CA PEM file for initial enrollment. Use `--root` or `TUNNEL_CLIENT_ROOT`. This mode uses `client_key` and the root CA with a locally generated private key. |
+| `root` | Public ML-DSA-65 root certificate PEM file. Also available as `--root` and `TUNNEL_CLIENT_ROOT`. This setting selects root-based enrollment for native connections. The client submits its registration key and generates its private key locally. MQTT connections use the PEM files from the deployment bundle. |
 | `data_path`, `log_path` | The data directory holds the client's local state and identity. See [Data and log directories](#data-and-log-directories). |
 | `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
 | `web_endpoint` | Gateway HTTPS origin for direct HTTP/3, such as `https://api.tunnel.example.com:9650`. Use the scheme, hostname, and optional port. The implicit port is `9650/UDP`. The client uses this origin to obtain the transport token and update certificate trust. You can also set it with `--web-endpoint` or `TUNNEL_CLIENT_WEB_ENDPOINT`. |
@@ -186,12 +186,13 @@ The program creates missing directories on startup. With only `data_path` set to
 
 A system administrator can open **System → System Settings → Backup** in the personal workspace. Full backup and restore require a single gateway with exclusive use of its database and separate data and log directories. The gateway temporarily closes its listeners during either operation, interrupting console and client connections.
 
-- **Storage and schedule.** Choose local or S3-compatible storage. Local archives are stored in `.tunnel-backups/` under the data directory. For S3, enter the endpoint, region, bucket, and access credentials. Set the object prefix and path-style addressing as needed, then test the connection. The backup catalog protects S3 credentials with AES-256-GCM. The server stores the catalog and its key in the private backup directory. Scheduled backups are enabled by default and run daily at midnight in `Asia/Shanghai`, with seven days of retention.
+- **Storage and schedule.** Choose local or S3-compatible storage. Local archives are stored in `.tunnel-backups/` under the data directory. S3 requires an endpoint, region, bucket, and access credentials, with optional prefix and path-style addressing. Use an HTTPS endpoint. A loopback IP can use HTTP with path-style addressing. Test upload, read, and cleanup access before saving. Changing the destination applies to new archives. Existing S3 records keep the bucket, prefix, and credentials used when they were created. Scheduled backups are enabled by default and run daily at midnight in `Asia/Shanghai`. Expiration is checked after each successful backup, with a default retention period of seven days.
 - **Scheduled delays.** If a backup or restore is active at the scheduled time, the backup runs when the gateway becomes idle that same day. A service start or schedule change applies from the next scheduled time. If daylight saving time skips the scheduled time, the backup is due at the first valid time that day. When clocks turn back, the first occurrence of the scheduled time applies.
-- **Archive contents.** Each `.tar.gz` contains `database.sql` from the configured database engine, files from the data and log directories, and an integrity manifest. Archive creation skips backup storage, SQLite database and sidecar files, log locks, and temporary restore files. Back up startup configuration and explicitly configured online PKI outside these directories separately. Store the root private key offline.
-- **Create, download, and restore.** Select **Manual Backup** to submit a job and download the archive when the record completes. To restore, select a completed record and review the overwrite scope, then confirm again with your current administrator password. Restoration replaces the database, data, and logs and requires the same database engine as the archive. When the gateway returns, check the restore result, client connections, and mappings.
+- **Archive contents.** Each `.tar.gz` contains `database.sql` from the configured database engine, files from the data and log directories, and an integrity manifest. Archive creation skips backup storage, SQLite database and sidecar files, log locks, and temporary restore files. Limit read access to the archives. Back up startup configuration and explicitly configured online PKI outside these directories separately. Store the root private key offline.
+- **Backup catalog.** The server keeps an AES-256-GCM authenticated, encrypted catalog locally, including S3 locations and credentials. When backing up or restoring the entire data volume, preserve `.tunnel-backups/catalog.sealed` and `.tunnel-backups/catalog.key` as a pair and restrict access. If the backup directory contains only the plaintext `catalog.json` index, the current server rejects that index at startup.
+- **Create, download, and restore.** Select **Manual Backup** to submit a job and download the archive when the record completes. The server checks the size and SHA-256 digest of downloads and verifies the archive again before restoration. Select a completed record, review the overwrite scope, and confirm with your current administrator password. Restoration uses an archive from the same database engine and replaces the database, data, and logs, removing records and files created after the backup. When the gateway returns, check the restore result, client connections, and mappings.
 
-For native installations, make the tools for the selected database engine available on the server process's `PATH`. In containers, provide the same tools inside the container.
+For native installations, make the tools for the selected database engine available on the server process's `PATH`. The repository's server images include SQLite, PostgreSQL, and MariaDB command-line tools. Include tools for your database engine when building a custom image.
 
 | Database | Backup and restore tools |
 | --- | --- |
@@ -201,7 +202,19 @@ For native installations, make the tools for the selected database engine availa
 
 With MariaDB native tools, the MySQL `REQUIRED`, `VERIFY_CA`, and `VERIFY_IDENTITY` modes all verify the server certificate. Configure a trusted database certificate and connect using a hostname it covers.
 
-Restoring an archive returns accounts, devices, and grants to the backup point. Review and reapply any suspensions and revocations made after that point before reopening the network endpoints. For recovery after a security incident, use controlled recovery in isolation. [Controlled recovery](https://tunnel-projects.xigexb.top/en/docs/operations.html#secure-recovery)
+Restoring an archive returns accounts, devices, and grants to the backup point. Review and reapply any suspensions and revocations made after that point before reopening the network endpoints. For recovery after a security incident, use controlled recovery in isolation. [Controlled recovery](operations.md#controlled-recovery)
+
+## Runtime status and metrics
+
+Configure `metrics` and `metrics_token_file` to enable these endpoints on a dedicated listener. A non-loopback listener requires a PQC-capable TLS certificate chain and private key.
+
+| Path | Check |
+| --- | --- |
+| `/healthz` | Returns `200` when the listener is up. Under HA it also checks the current gateway generation and returns `503` when the lease is lost. |
+| `/readyz` | Also checks database reachability and rechecks the HA lease before responding. Returns `503` when the database is unavailable. |
+| `/metrics` | Returns Prometheus text metrics after verifying the dedicated Bearer token. |
+
+All three endpoints support GET and HEAD. Health and readiness queries are available directly. In HA mode, health and readiness responses from an active gateway include `X-Xigexb-Gateway-Generation`. The metrics listener may close temporarily during maintenance or failover. [Metrics implementation](../../apps/server/src/metrics.rs)
 
 ## Common commands
 
@@ -213,6 +226,7 @@ Restoring an archive returns accounts, devices, and grants to the backup point. 
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | Issue a successor CA offline and prepare staged root rotation material. |
 | `server init-admin` / `server export-openapi` / `server admin --help` | Initialize the local administrator, export the API schema, or inspect supported management commands. |
 | `server inspect-database` / `server backup-sqlite` | Inspect the database format and schema or create a SQLite snapshot during downtime. In the inspection output, `schema_ready` is `null` for an empty database, `false` during initialization, and `true` when the current schema is ready. |
+| `server secure-recovery --help` / `server rewrap-notification-keys --help` | See the commands for controlled recovery and re-encrypting notification channel credentials. |
 | `client --config client.yml verify` | Check the client key, relay configuration, and certificate offline. If the client already has a local certificate, verify it and report its expiry time. |
 | `client --config client.yml run` | Connect to the gateway and run authorized mappings. |
 | `client --config client.yml status` / `reload` / `stop` | Query, reload, or stop the local instance for this data directory. |
@@ -254,4 +268,4 @@ Administrators can use Security → Security Management to set password rules, f
 
 Administrators can use System → Accounts and Permissions to assign page and action permissions to platform roles. The console uses the effective grants to display menus and controls, and the management API checks authorization on each operation. In a project, the project role and resource ownership also apply.
 
-Run `server admin --token-file project.token status` locally to query project status. Use `devices` and `mappings` to list those resources.
+Run `server admin --token-file project.token status` locally to query project status. Use `clients` and `mappings` to list those resources. The management CLI connects over loopback. Specify a nondefault local management port with `--address`.

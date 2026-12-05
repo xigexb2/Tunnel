@@ -21,3 +21,25 @@ Windows、Linux、macOS 的 x64 和 ARM64 原生构建与容器构建共用体�
 3. Windows 使用对应的 `.exe`。启动前必须配置服务端网关域名或 IP，客户端控制地址使用相同的主机。填好两端配置后，从各自的部署目录启动。 [原生启动与目录布局](../../deploy/README.md#原生启动)
 
 使用已有程序或容器镜像时，参见 [安装与上手](setup.md)。
+
+## 验证构建
+
+前端构建完成后，在仓库根目录运行格式检查、工作区静态检查和测试。 [传输与协议验收](../../deploy/smoke/README.md)
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+传输烟测使用同一提交的调试版服务端和客户端，以隔离 CA 与数据库验证领证、控制连接、转发、证书续期及撤权。验收报告记录输入产物的 SHA-256。 [协议验收流程](../../.github/workflows/protocol-smoke.yml)
+
+## 源码入口
+
+| 查找的实现 | 入口 |
+| --- | --- |
+| 服务端、客户端启动配置与命令 | [服务端](../../apps/server/src/main.rs) · [客户端](../../apps/client/src/main.rs) · [配置](../../crates/tunnel-config/) |
+| 网关监听、路由、设备工作流 | [网关](../../crates/tunnel-gateway/) · [客户端运行时](../../crates/tunnel-client-runtime/) · [会话](../../crates/tunnel-session/) |
+| 领证、证书与业务传输 | [设备身份](../../crates/tunnel-device-identity/) · [PKI](../../crates/tunnel-pki/) · [线协议](../../crates/tunnel-protocol/) · [传输](../../crates/tunnel-transport/) · [MQTT](../../crates/tunnel-mqtt/) |
+| 管理台、管理 API 和权限模型 | [Web 管理台](../../web/console/) · [管理 API](../../crates/tunnel-management/) · [授权](../../crates/tunnel-authorization/) |
+| 数据库、备份和运维扩展 | [存储](../../crates/tunnel-storage/) · [备份](../../apps/server/src/backup.rs) · [通知](../../crates/tunnel-notifications/) · [GeoX](../../crates/tunnel-geox/) · [日志](../../crates/tunnel-logging/) |

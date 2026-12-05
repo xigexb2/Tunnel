@@ -35,7 +35,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 | `9653/TCP+UDP` | 访问者通道，接入获授权的穿透映射。 |
 | `9654/UDP` | KCP 工作中继，默认监听 `0.0.0.0:9654`。 |
 
-当前源码使用 ML-DSA-65 作为内部证书体系的签名算法。受控的 TLS 1.3 和 QUIC 连接要求 `X25519MLKEM768`。 [配置参考](docs/zh-cn/reference.md) · [证书运维](https://tunnel-projects.xigexb.top/docs/operations.html#certificate-rotation)
+设备控制、工作中继和访问者会话采用 ML-DSA-65 双向证书认证、TLS 1.3 与 `X25519MLKEM768` 混合密钥交换。首次领证使用 PQC HTTP/3、设备登记密钥和 CSR 持钥证明。 [配置参考](docs/zh-cn/reference.md) · [证书轮换](docs/zh-cn/operations.md#证书轮换)
 
 ## 快速开始
 
@@ -63,5 +63,6 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 - 支持 WSS 路径映射。默认工作中继在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS，在 `9654/UDP` 提供 KCP。
 - 通过受控 MQTT Broker 承载客户端控制和工作流。 [MQTT 接入](https://tunnel-projects.xigexb.top/docs/examples.html#native-mqtt)
 - 通过管理台查看设备状态、流量和日志，配置告警与 Prometheus 指标。服务端支持 SQLite、PostgreSQL 和 MySQL。 [功能说明](docs/zh-cn/features.md)
+- 单网关可在控制台配置定时备份，使用本地或 S3 兼容存储，按备份时点恢复数据库、数据目录和日志。 [运行与恢复](docs/zh-cn/operations.md#备份与恢复)
 
 [仓库内文档](docs/zh-cn/README.md) · [配置参考](docs/zh-cn/reference.md) · [管理 API](docs/zh-cn/management-api.md) · [贡献指南](CONTRIBUTING.md) · [Apache-2.0 许可证](LICENSE)

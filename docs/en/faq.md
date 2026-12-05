@@ -20,4 +20,4 @@ If server hooks are configured, check registration or access decisions in the ga
 
 ## How do I back up and restore a deployment?
 
-Stop the gateway and back up its data directory, database at the same recovery point, configuration, and online PKI material. Store the root certificate and private key offline. Check file ownership and permissions before restarting the gateway and verify client connections and mappings. Back up each client’s data directory, registration key, trust material, and connection settings. [Deployment guide](../../deploy/README.en.md)
+On a single gateway, system administrators can open **System → System Settings → Backup** in the personal workspace. Routine restore overwrites the database, data directory, and logs. After a security incident, invalidate old credentials in an isolated environment and reverify devices and access before reopening endpoints. [Backup and restore](operations.md#backup-and-restore) · [Controlled recovery](operations.md#controlled-recovery)

@@ -12,7 +12,7 @@ For custom directories, `--data-path` and `--log-path` override `TUNNEL_DATA_PAT
 
 ## Start with Docker Compose
 
-Use independent deployment directories on the Linux server and each client. Copy the corresponding Compose files. Both images include `/app/app.yml`. Set `image` to the tag of the matching local build or loaded image. The files use relative bind mounts, and containers run as UID/GID `10001:10001` with `restart: always`. [Server files](server/) · [Client files](client/)
+Use independent deployment directories on the Linux server and each client. Copy the corresponding Compose files. Both images include `/app/app.yml`. Replace `RELEASE_TAG` in both templates with the tag for the same release. Run `docker compose pull server` or `docker compose pull client` in the respective deployment directory, or load the matching images from a local build. The files use relative bind mounts, and containers run as UID/GID `10001:10001` with `restart: always`. [Server files](server/) · [Client files](client/)
 
 Before the first start, prepare `cert/`, `data/`, and `logs/` in each deployment directory. The template requires these bind-mount sources to exist. Use these commands to create new data and log directories with private read and write access for the container user.
 
@@ -36,7 +36,7 @@ This example uses `network_mode: host`. With bridge networking, the deployer map
 
 1. The Compose template requires `TUNNEL_HOST`. Set it to the gateway hostname or IP address clients connect to. The gateway certificate includes this value in its SAN. The server also accepts `--host` or `host` in the configuration file and refuses to start without a value. MySQL is the default and reads its connection string from `TUNNEL_DATABASE_URL`. To use PostgreSQL or SQLite, set `TUNNEL_DATABASE` to `postgres` or `sqlite`. For MySQL or PostgreSQL, create a dedicated database and grant its account schema and write permissions. Startup creates the current schema in an empty database and rejects unsupported database formats.
 2. Generate the ML-DSA-65 root CA and issue the Tunnel CA in the offline environment. Place the resulting `root.pem`, `issuer.pem`, and `issuer.key` in `cert/` under the server deployment directory. Give `issuer.key` mode `0600` and assign it to the container's UID `10001`. Give UID/GID `10001:10001` read access to the three files and write access to `data/` and `logs/`. The server imports the files on first startup using `TUNNEL_MANAGED_PKI_SEED`. Keep the root private key offline. [Generate a root CA](../docs/en/setup.md#generate-a-root-ca)
-3. Export the 12–256 byte `TUNNEL_INIT_ADMIN_PASSWORD` for the first launch and run `docker compose up -d --pull never server`. Open `http://SERVER_ADDRESS:9650/` and sign in as `admin` with the initial password. Remove the temporary password after initialization.
+3. Export the 12–256 byte `TUNNEL_INIT_ADMIN_PASSWORD` for the first launch and run `docker compose up -d --pull never server`. Use `http://127.0.0.1:9650/` on the server host or the configured Nginx HTTPS site from a remote browser. Sign in as `admin` with the initial password, then remove the temporary password after initialization.
 
 Tunnel uses the following default listeners.
 
@@ -55,13 +55,13 @@ Control, work relay, and visitor sessions use separate v1 protocols and MessageP
 
 Run Nginx and Tunnel on the same Linux host. Configure the site hostname and certificate, and listen on `443/TCP`. Enable `443/UDP` if you use HTTP/3. With the runtime directory in place, Tunnel creates `/run/xigexb-tunnel/admin.sock` at startup. Use the `tunnel_admin` upstream from the Nginx example. Use the site hostname as `Host`, set `X-Forwarded-Proto` to `https`, and overwrite `X-Real-IP` with `$remote_addr`. Tunnel sets secure session cookies automatically for HTTPS sign-ins on this endpoint. [Nginx configuration](nginx-console.conf)
 
-For TCP proxying, set the backend address in `tunnel_admin` to Tunnel's `9650/TCP` listener. Tunnel uses the actual TCP peer as the client IP. Use the management socket configuration above to retain browser source addresses.
+For TCP proxying, set the backend in `tunnel_admin` to Tunnel's `9650/TCP` listener. Tunnel uses the actual TCP peer as the client IP and applies the cleartext HTTP session cookie policy. Use the management socket to preserve browser source addresses and let Tunnel issue cookies with the `Secure` attribute.
 
 For native deployments, create `/run/xigexb-tunnel` owned by the Tunnel service user, with a dedicated shared group the Nginx worker belongs to. Set the directory mode to `2750` so the `0660` socket inherits the directory's group. With Compose, create a `run/` directory with the same permissions in the deployment directory, owned by the container's UID `10001`. Mount `./run:/run/xigexb-tunnel:rw` in Tunnel. Mount the same host directory read-only at `/run/xigexb-tunnel` in an Nginx container on the same host. Make sure the socket group matches the Nginx worker's effective or supplementary group. [Server template](server/docker-compose.yml) · [Configuration reference](../docs/en/reference.md#server-configuration)
 
-Browsers can reach `9650/TCP` directly over HTTP. Nginx terminates public HTTPS with a site certificate such as one issued by Let’s Encrypt.
+Browsers can reach `9650/TCP` directly over HTTP. Nginx terminates public HTTPS with a site certificate such as one issued by Let’s Encrypt. Restrict the management TCP port to the host, reverse proxy, or trusted management network at the firewall. Allow the UDP port needed by devices.
 
-Device enrollment uses only the gateway's PQC HTTP/3 listener. Set `web_endpoint` to `https://GATEWAY_HOST:9650` and make the corresponding UDP port reachable from clients. The implicit port is `9650/UDP`. Specify the actual port for a custom listener. Clients verify the gateway with a trusted PQC CA, then use the registration key and device identity to obtain the transport token and applicable Tunnel CA certificate.
+Device enrollment uses the gateway's PQC HTTP/3 listener. Set `web_endpoint` to `https://GATEWAY_HOST:9650` and make the corresponding UDP port reachable from clients. The implicit port is `9650/UDP`. The server's `admin` setting determines both the TCP management and UDP enrollment listeners. Specify the reachable UDP port in the client for a custom listener. Clients first verify the gateway certificate. Initial root-based enrollment requires a registration key and proof of possession via the CSR. Later requests use the device identity to obtain a transport token and applicable Tunnel CA certificate.
 
 Business domains use a Web Reverse Proxy port selected from the pool. A port can serve several pages, APIs, and WebSocket services by domain and path. With Nginx, forward the business site to the selected business port and the management site to the management socket. [Business routing example](../docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy)
 
@@ -83,11 +83,19 @@ For direct enrollment, obtain the public root certificate through a trusted chan
 
 The client defaults to KCP on the control host at `9654/UDP`. Use `relay_endpoint` and `relay_endpoints`, or the corresponding `TUNNEL_CLIENT_RELAY_ENDPOINT` and `TUNNEL_CLIENT_RELAY_ENDPOINTS`, to configure other relays. A configured primary relay supplies the host for the automatic KCP address. An explicit KCP address overrides the automatic KCP address.
 
-Extract the ZIP from the console into `cert/` to obtain `client.pem`, `client.key`, and `tunnel-ca.pem`. Compose mounts `./cert` read-only at `/app/cert`, where the image loads all three files. Assign `client.key` to UID `10001` with mode `0600`. Give the container user read access to the other certificates and write access to `data/` and `logs/`. On first launch, the client verifies the gateway certificate with `tunnel-ca.pem` from the ZIP. To receive a new Tunnel CA issued by the same root automatically, place the deployment root CA's public certificate in the client's `cert/` and set `TUNNEL_CLIENT_WEB_CA` to its PEM path inside the container. With default trust, update the client's `tunnel-ca.pem` after rotation. [Tunnel CA rotation](../docs/en/setup.md#start-the-server-for-the-first-time)
+For pre-issued certificates, extract the ZIP from the console into `cert/` to obtain `client.pem`, `client.key`, and `tunnel-ca.pem`. Compose mounts `./cert` read-only at `/app/cert`, where the image loads all three files. Assign `client.key` to UID `10001` with mode `0600`. Give the container user read access to the other certificates and write access to `data/` and `logs/`. On first launch, the client verifies the gateway certificate with `tunnel-ca.pem` from the ZIP. To receive a new Tunnel CA issued by the same root automatically, place the deployment root CA's public certificate in the client's `cert/` and set `TUNNEL_CLIENT_WEB_CA` to its PEM path inside the container. With default trust, update the client's `tunnel-ca.pem` after rotation. MQTT connections use the PEM files and broker configuration from their own deployment bundle. [Tunnel CA rotation](../docs/en/setup.md#start-the-server-for-the-first-time)
 
 To use different paths, set `certificate`, `certificate_key`, and `tunnel_ca` in `app.yml` or use `TUNNEL_CLIENT_CERTIFICATE`, `TUNNEL_CLIENT_CERTIFICATE_KEY`, and `TUNNEL_CLIENT_TUNNEL_CA`. Use paths inside the container.
 
 Run `docker compose up -d --pull never client`. The container starts with its default command and reads `/app/app.yml`. Check the connection with `docker compose exec -T client /app/xtc status --config /app/app.yml`. [Client setup](../docs/en/setup.md#add-and-start-a-client)
+
+### Redeploy and verify
+
+1. Record the running images and configuration in the existing deployment directories. Back up the database, data, logs, and certificates. Preserve the bind paths, server key material, and client identities. Include the catalog and its key under `.tunnel-backups` in a full data volume backup. [Backup and restore](../docs/en/reference.md#backup-and-restore)
+2. Prepare images for the target host architectures and run `docker compose config --quiet` in the respective directories. Let any active backup or restore finish, then deploy the server before the clients. Use `docker compose up -d --pull never` for each role to apply the selected image and configuration. Connections are interrupted while services are recreated.
+3. Request `http://127.0.0.1:9650/api/v1/openapi.json` on the server host to verify the management listener. With Nginx, validate its configuration, request the same path through the deployed HTTPS host, and sign in to verify devices and mappings. The console and local client status should agree, with the client reporting `phase` as `online`. Test forwarding through an enabled mapping.
+
+If a dedicated metrics listener is configured, use its `/healthz` endpoint for service health and `/readyz` for database reachability and the gateway lease. The listener may be temporarily closed during maintenance or failover. [Monitoring endpoints](../docs/en/reference.md#runtime-status-and-metrics)
 
 ## Start with Docker
 
@@ -125,7 +133,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## Start native binaries
 
-Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. Before the first start, also set `admin_password`, `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password_file`. Open `http://SERVER_ADDRESS:9650/` and sign in to add clients and obtain registration keys. Clients can enroll directly with the trusted public root certificate or use a pre-issued certificate ZIP. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
+Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. Before the first start, also set `admin_password`, `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password_file`. Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign in to add clients and obtain registration keys. Clients can enroll directly with the trusted public root certificate or use a pre-issued certificate ZIP. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
 
 ```sh
 ./server --config ./server.yml run --managed-pki-seed ./pki
@@ -146,3 +154,5 @@ docker build -f deploy/Dockerfile --target client -t tunnel-local/client:dev .
 When packaging a prebuilt `client` binary with `deploy/Dockerfile.runtime`, include `deploy/client/app.yml` at that relative path in the build context. Include `deploy/server/app.yml` at that path when packaging the server. Each image includes its role’s template as `/app/app.yml`.
 
 If you build on another host, transfer matching architecture images with `docker image save` and `docker image load`. For native binaries, build from source and use the native startup commands. [Build instructions](../docs/en/build.md)
+
+The protocol workflow runs on pushes to `dev`, pushes of `v*` tags, pull requests targeting `dev`, and manual dispatch. It builds the console and both binaries, then runs the `v1_wire` format test and end-to-end protocol checks. Run the same checks locally using binaries from the same version, then use the SHA-256 hashes in the report to identify the artifacts. [CI workflow](../.github/workflows/protocol-smoke.yml) · [Protocol checks](smoke/README.md)

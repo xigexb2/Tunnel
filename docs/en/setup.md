@@ -5,7 +5,7 @@
 ## Prepare binaries or images
 
 - **Native binaries.** Select `server` and `client` binaries for the target operating system and architecture. The server binary includes the web console. Copy the configuration templates into the deployment directories. The commands below assume `server` and `client` are on your `PATH`. To run them from the current directory, use `./server` and `./client`, or `.\server.exe` and `.\client.exe` in Windows PowerShell. [Build from source](build.md)
-- **Docker images.** Use the Linux host-network Compose files. Enter the local image tags and set `TUNNEL_DATABASE_URL` under `environment` in the server file for the existing MySQL instance. [Compose deployment layout](../../deploy/README.en.md#start-with-docker-compose) · [Build both images](../../deploy/README.en.md#deploy-from-source)
+- **Docker images.** Use the Linux host-network Compose files. Enter the local image tags and set `TUNNEL_DATABASE_URL` under `environment` in the server file for a dedicated MySQL database. Before startup, create `cert/`, `data/`, and `logs/` in both deployment directories. Allow container UID `10001` to write to the data and log directories and read the required certificate material. [Compose deployment layout](../../deploy/README.en.md#start-with-docker-compose) · [Build both images](../../deploy/README.en.md#deploy-from-source)
 
 Build the server and client from the same source commit and use the matching deployment templates. [Build from source](build.md)
 
@@ -46,22 +46,18 @@ On the first start, the server imports the offline-issued Tunnel CA into `secret
 
 `managed_pki_seed` imports the initial PKI. The server loads active signing material from the data directory on subsequent starts.
 
-To rotate the Tunnel CA, run `server issue-pki-successor --offline-root ./offline-root --output ./pki-successor` in the offline environment. Deploy the prepared directory, point `TUNNEL_PKI_SUCCESSOR_DIR` to it, and activate the successor under **Resources → Certificate Rotation → Gateway and Keys**. [Compose template](../../deploy/server/docker-compose.yml)
-
-Direct clients can use the deployment root CA's public certificate as `web_ca` to receive a new Tunnel CA issued by the same root over HTTP/3 automatically. With the default Tunnel CA trust, distribute the new Tunnel CA public certificate through a trusted channel and replace `tunnel-ca.pem` on deployed clients. Keep the existing data directory, device certificate, and private key. When changing the deployment root CA, provision the new trust certificate on clients through a trusted channel after the administrator verifies it.
-
 For native deployment, run `server --config ./server.yml run --managed-pki-seed ./pki`. With Compose, place the three files from `pki/` in the deployment directory's `cert/`, then run `docker compose up -d --pull never server`.
 
-Open `http://SERVER_ADDRESS:9650/` in a browser and sign in as `admin` with the initial password. Keep the existing database and data directory for subsequent starts. [HTTPS access](../../deploy/README.en.md#https-management-access)
+Open `http://SERVER_ADDRESS:9650/` on a trusted network and use the frontend Nginx HTTPS address for public access. Sign in as `admin` with the initial password. Keep the existing database and data directory for subsequent starts. [HTTPS access](../../deploy/README.en.md#https-management-access) · [Certificate rotation](operations.md#certificate-rotation)
 
-On a single gateway, a system administrator can open **System → System Settings → Backup** in the personal workspace to configure the schedule or create the first archive. Scheduled backups run at midnight in `Asia/Shanghai` by default and stay in local storage for seven days. Allow maintenance time for backup and restore, which interrupt console and client connections. [Archive contents and restore](reference.md#backup-and-restore)
+On a single gateway, a system administrator can open **System → System Settings → Backup** in the personal workspace to configure the schedule or create the first archive. Scheduled backups run at midnight in `Asia/Shanghai` by default and stay in local storage for seven days. Allow maintenance time for backup and restore, which interrupt console and client connections. [Backup and restore](operations.md#backup-and-restore)
 
 ## Add and start a client
 
 Clients use direct HTTP/3 on the gateway to enroll and retrieve transport tokens. This listener uses an ML-DSA-65 server certificate and `X25519MLKEM768` hybrid key exchange. Allow access to the gateway's `9650/UDP` and set `web_endpoint`, for example to `https://api.tunnel.example.com:9650`. [Listener configuration](../../deploy/README.en.md#https-management-access) · [TLS 1.3 hybrid key exchange](https://www.rfc-editor.org/rfc/rfc10024.html)
 
 1. Open **Clients → List**, select **Add Client**, and enter a name. Copy the registration key shown under **Client Key**.
-2. Use a trusted channel to place the public deployment root certificate `root.pem` in the client's `cert/` directory. Set `root: cert/root.pem` in `client.yml`. Remove `certificate`, `certificate_key`, and `tunnel_ca` when using this method.
+2. Use a trusted channel to place the public deployment root certificate `root.pem` in the client's `cert/` directory. Set `root: cert/root.pem` in `client.yml`. Remove `certificate`, `certificate_key`, and `tunnel_ca` when using this method. With the Compose template, you can also set `TUNNEL_CLIENT_ROOT` to the mounted `/app/cert/root.pem`.
 3. Set the control `endpoint`, HTTP/3 `web_endpoint`, and registration `client_key` in `client.yml`. You can also provide the key through `TUNNEL_CLIENT_KEY`. Run `client --config ./client.yml run`.
 4. The client verifies the gateway with the provisioned root and generates its own ML-DSA-65 private key and CSR. It obtains its certificate and transport token over direct HTTP/3, then connects to the mutual TLS control listener on `9651/TCP`. Check that the client is online in the console. [Configuration reference](reference.md#client-configuration)
 

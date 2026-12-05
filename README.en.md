@@ -35,7 +35,7 @@ Run `server` on a reachable host and `client` on hosts that provide or access pr
 | `9653/TCP+UDP` | Visitor channel for authorized mappings. |
 | `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. |
 
-The current source uses ML-DSA-65 to sign internal certificates. Controlled TLS 1.3 and QUIC connections require `X25519MLKEM768`.  [Configuration reference](docs/en/reference.md) · [Certificate operations](https://tunnel-projects.xigexb.top/en/docs/operations.html#certificate-rotation)
+Device control, work relays, and visitor sessions use mutual ML-DSA-65 certificate authentication, TLS 1.3, and `X25519MLKEM768` hybrid key exchange. Initial enrollment uses PQC HTTP/3, a device registration key, and proof of possession in the CSR. [Configuration reference](docs/en/reference.md) · [Certificate rotation](docs/en/operations.md#certificate-rotation)
 
 ## Quick start
 
@@ -63,5 +63,6 @@ Both binaries create `data/` and `logs/` beside the executable by default. Conta
 - Use WSS path mappings. The default work relay provides TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, plus KCP on `9654/UDP`.
 - Carry client control and work streams over a managed MQTT broker. [MQTT access](https://tunnel-projects.xigexb.top/en/docs/examples.html#native-mqtt)
 - View device status, traffic, and logs in the console. Configure alerts and Prometheus metrics. The server supports SQLite, PostgreSQL, and MySQL. [Features](docs/en/features.md)
+- On a single gateway, schedule backups to local or S3-compatible storage and restore the database, data directory, and logs to a backup point. [Operations and recovery](docs/en/operations.md#backup-and-restore)
 
 [Repository documentation](docs/en/README.md) · [Configuration reference](docs/en/reference.md) · [Management API](docs/en/management-api.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 license](LICENSE)

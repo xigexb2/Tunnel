@@ -4,12 +4,10 @@
 
 This documentation follows the current source. For a public release, use its tagged archives, examples, and configuration. [Public releases](https://github.com/xigexb2/Tunnel/releases)
 
-1. [Overview](overview.md)
-2. [Concepts](concepts.md)
-3. [Setup](setup.md)
-4. [Examples](examples.md)
-5. [Features](features.md)
-6. [Configuration and command reference](reference.md)
-7. [Management API](management-api.md)
-8. [FAQ](faq.md)
-9. [Build from source](build.md)
+| Task | Documentation |
+| --- | --- |
+| Understand gateways, devices, and the three mapping types | [Overview](overview.md) · [Concepts](concepts.md) · [Features](features.md) |
+| Deploy a server and client and configure a first mapping | [Setup](setup.md) · [Examples](examples.md) · [Deployment templates](../../deploy/README.en.md) |
+| Check runtime state, rotate certificates, or restore a backup | [Operations and recovery](operations.md) · [FAQ](faq.md) |
+| Look up ports, settings, and the request contract | [Configuration and command reference](reference.md) · [Management API](management-api.md) |
+| Build locally, verify behavior, and locate source code | [Build from source](build.md) |

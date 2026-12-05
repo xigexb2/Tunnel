@@ -17,7 +17,7 @@ Tunnel 托管 TLS 入口使用 ML-DSA-65 证书链和 `X25519MLKEM768`。公网�
 | `managed_pki_seed` | 首次安装导入的 PQC 材料目录。包含 `root.pem`、`issuer.pem` 和 `issuer.key`。可用 `--managed-pki-seed` 或 `TUNNEL_MANAGED_PKI_SEED` 设置。 [离线签发](setup.md#生成根-ca) |
 | `admin_password` | 初始管理员密码。也可使用 `--admin-password` 或 `TUNNEL_INIT_ADMIN_PASSWORD`。 |
 | `admin_password_file` | 可选的初始管理员密码文件。服务端只在初始化管理员时读取。 |
-| `admin` | 默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP 管理台和管理 API。UDP 提供使用网关证书的 PQC HTTP/3 领证入口。 |
+| `admin` | 默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP 管理台和管理 API，UDP 在同一地址和端口上提供使用网关证书的 PQC HTTP/3 领证入口。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
 | `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
@@ -73,7 +73,7 @@ Tunnel 托管 TLS 入口使用 ML-DSA-65 证书链和 `X25519MLKEM768`。公网�
 
 新建访问者穿透时选择来源客户端 A 及其监听地址、端口，再选择目标客户端 B 及目的地址、端口。来源端实际绑定成功后才保存。入口协议和目标协议可分别选择，XTCP 直连使用 TCP 入口和 TCP 目标。
 
-前置 Nginx 负责终止公网 HTTPS。管理请求可通过 HTTP 回源到 `9650/TCP`，也可通过同机的 `/run/xigexb-tunnel/admin.sock` 转发。TCP 管理入口使用实际对端 IP。套接字模式下，Nginx 用 `$remote_addr` 覆盖 `X-Real-IP`，Tunnel 校验该头并用 `X-Forwarded-Proto: https` 设置安全会话 Cookie。设备领证使用独立的 `9650/UDP` PQC HTTP/3 入口。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
+前置 Nginx 负责终止公网 HTTPS。采用同机 `/run/xigexb-tunnel/admin.sock` 回源时，Nginx 用 `$remote_addr` 覆盖 `X-Real-IP`，Tunnel 校验该头并根据 `X-Forwarded-Proto: https` 设置带 `Secure` 属性的会话 Cookie。HTTP 回源到 `9650/TCP` 时，Tunnel 以实际 TCP 对端作为来源并使用明文 HTTP 的 Cookie 策略。设备领证直连默认的 `9650/UDP` PQC HTTP/3 入口。修改 `admin` 地址或端口会同时改变 TCP 管理和 UDP 领证监听。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
 
 ### Web 反向代理
 
@@ -89,7 +89,7 @@ Tunnel 托管 TLS 入口使用 ML-DSA-65 证书链和 `X25519MLKEM768`。公网�
 
 ## 二进制隧道协议
 
-Tunnel 服务端和客户端自动使用二进制协议 `v1`。
+Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代次为 `2`，握手要求两端声明同一代次。部署时使用配套的服务端和客户端构建。 [协议代次定义](../../crates/tunnel-protocol/src/lib.rs) · [握手校验](../../crates/tunnel-transport/src/protocol_version.rs)
 
 | 默认端口 | 用途与结构化消息 | 原生 ALPN | WSS 子协议 |
 | --- | --- | --- | --- |
@@ -130,7 +130,7 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 | `certificate` | 从管理台下载的 ZIP 中解压出的客户端证书链，模板路径为 `cert/client.pem`。 |
 | `certificate_key` | 客户端 PEM 私钥，模板路径为 `cert/client.key`。 |
 | `tunnel_ca` | Tunnel CA 证书，模板路径为 `cert/tunnel-ca.pem`。 |
-| `root` | 首次领证使用的公开 ML-DSA-65 根证书 PEM 文件。对应 `--root` 和 `TUNNEL_CLIENT_ROOT`。使用登记密钥和根证书领证，私钥在客户端本机生成。 |
+| `root` | 公开 ML-DSA-65 根证书 PEM 文件。对应 `--root` 和 `TUNNEL_CLIENT_ROOT`。有此设置时，原生接入选择根证书领证模式，客户端使用登记密钥申请证书并在本机生成私钥。MQTT 接入使用部署包中的 PEM。 |
 | `data_path`、`log_path` | 本机状态和身份保存在数据目录。见 [数据和日志目录](#数据和日志目录)。 |
 | `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
 | `web_endpoint` | 网关直连 HTTP/3 的 HTTPS 地址，例如 `https://api.tunnel.example.com:9650`。也可通过 `--web-endpoint` 或 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置。只填写协议、主机和可选端口。省略端口时使用 `9650/UDP`。客户端通过此地址获取传输口令和更新证书信任。 |
@@ -186,12 +186,13 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 
 系统管理员在个人空间打开「系统 → 系统设置 → 备份」。完整备份和恢复要求单网关独占数据库，数据目录与日志目录须彼此独立。任务执行期间，网关会暂时关闭监听，控制台与客户端连接会中断。
 
-- **存储与计划**可选本地或 S3 兼容对象存储。本地备份保存在数据目录下的 `.tunnel-backups/`。使用 S3 时，设置端点、区域、存储桶和访问凭据，按需填写对象前缀与路径风格寻址，再测试连接。备份索引中的 S3 凭据使用 AES-256-GCM 保护，索引和密钥都保存在服务端的私有备份目录中。定时备份默认启用，按 `Asia/Shanghai` 时区每天 00:00 执行，保留 7 天。
+- **存储与计划**可选本地或 S3 兼容对象存储。本地归档保存在数据目录下的 `.tunnel-backups/`。S3 需要服务地址、区域、存储桶和访问凭据，可选对象前缀和路径风格寻址。服务地址使用 HTTPS，回环 IP 可使用路径风格 HTTP。保存前可测试上传、读取和清理权限。切换目标只影响新归档，已有 S3 记录仍使用备份时的桶、前缀与凭据。定时备份默认启用，按 `Asia/Shanghai` 时区每天 00:00 执行。每次备份成功后检查过期记录，默认保留期为 7 天。
 - **计划延后**到点时如有备份或恢复任务，计划备份会在当天空闲后执行。服务启动或计划时间变更后从下一个到点时刻开始执行。夏令时跳过计划时刻时，当天延至第一个有效时刻。夏令时回拨时采用首次出现的计划时刻。
-- **归档内容**每份 `.tar.gz` 包含当前数据库引擎生成的 `database.sql`、数据和日志目录的文件以及完整性清单。归档跳过备份存储目录、SQLite 数据库及其附属文件，以及日志锁和恢复暂存文件。目录外的启动配置或显式引用的在线 PKI 需另行备份，根私钥在离线环境保管。
-- **创建、下载与恢复**点击「手动备份」提交任务，记录显示完成后可下载。恢复时选择一条已完成的记录，先确认覆盖范围，再输入当前管理员密码进行第二次确认。恢复会用归档完全覆盖数据库、数据和日志，删除备份后新增的记录与文件，要求使用归档对应的同一数据库引擎。网关重新可用后，在页面检查最近一次恢复结果并核对客户端和映射。
+- **归档内容**每份 `.tar.gz` 包含当前数据库引擎生成的 `database.sql`、数据和日志目录的文件以及完整性清单。归档跳过备份存储目录、SQLite 数据库及其附属文件，以及日志锁和恢复暂存文件。限制归档读取权限。目录外的启动配置或显式引用的在线 PKI 需另行备份，根私钥在离线环境保管。
+- **备份索引**索引始终保存在本机，包含 S3 位置和凭据，由 AES-256-GCM 认证加密。备份或恢复整个数据卷时，将 `.tunnel-backups/catalog.sealed` 和 `.tunnel-backups/catalog.key` 成对保留并限制访问。如果备份目录仅含明文 `catalog.json`，当前服务会在启动时拒绝该索引。
+- **创建、下载与恢复**点击「手动备份」提交任务，记录显示完成后可下载。服务端校验下载归档的大小和 SHA-256 摘要，恢复前再次验证归档。选择已完成的记录，先确认覆盖范围，再输入当前管理员密码。恢复会用同一数据库引擎的归档覆盖数据库、数据和日志，删除备份后新增的记录与文件。网关重新可用后，在页面检查恢复结果并核对客户端和映射。
 
-原生部署需在服务端进程的 `PATH` 提供当前数据库引擎的工具。容器运行时也须在容器内提供相同工具。
+原生部署需在服务端进程的 `PATH` 提供当前数据库引擎的工具。仓库服务端镜像内置 SQLite、PostgreSQL 和 MariaDB 命令行工具。自建镜像时也需为所选引擎提供工具。
 
 | 数据库 | 备份与恢复工具 |
 | --- | --- |
@@ -201,7 +202,19 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 
 使用 MariaDB 原生工具时，MySQL 连接配置中的 `REQUIRED`、`VERIFY_CA` 和 `VERIFY_IDENTITY` 均启用服务端证书校验。为数据库配置可验证的证书，并使用证书匹配的主机名连接。
 
-归档恢复会将账号、设备与授权恢复到备份时点。此后发生的停用和撤权须在重新开放网络入口前核对并重新落实。安全事件后的恢复应在隔离环境使用受控恢复流程。 [受控恢复](https://tunnel-projects.xigexb.top/docs/operations.html#secure-recovery)
+归档恢复会将账号、设备与授权恢复到备份时点。此后发生的停用和撤权须在重新开放网络入口前核对并重新落实。安全事件后的恢复应在隔离环境使用受控恢复流程。 [受控恢复](operations.md#受控恢复)
+
+## 运行状态与指标
+
+配置 `metrics` 与 `metrics_token_file` 后，服务端在独立监听上提供以下端点。绑定非回环地址时须配置支持 PQC 的 TLS 证书链和私钥。
+
+| 路径 | 检查内容 |
+| --- | --- |
+| `/healthz` | 监听可用时返回 `200`。采用 HA 租约时同时检查当前网关代次，失去租约时返回 `503`。 |
+| `/readyz` | 同时检查数据库。在 HA 模式下响应前再次检查租约。数据库不可用时返回 `503`。 |
+| `/metrics` | 通过独立 Bearer 口令验证后输出 Prometheus 文本指标。 |
+
+这三个端点支持 GET 和 HEAD，健康与就绪查询可直接访问。采用 HA 模式时，有效网关的健康及就绪响应包含 `X-Xigexb-Gateway-Generation`。维护或切换期间，指标监听可能暂时关闭。 [指标实现](../../apps/server/src/metrics.rs)
 
 ## 常用命令
 
@@ -213,6 +226,7 @@ Tunnel 服务端和客户端自动使用二进制协议 `v1`。
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | 离线签发后继 CA 并准备根轮换阶段。 |
 | `server init-admin` / `server export-openapi` / `server admin --help` | 初始化本机管理员、导出 API 定义或查看管理命令。 |
 | `server inspect-database` / `server backup-sqlite` | 核对数据库格式和结构，或在停机窗口生成 SQLite 快照。`schema_ready` 为 `null` 表示空库，为 `false` 表示当前结构尚未建成，为 `true` 表示当前结构可用。 |
+| `server secure-recovery --help` / `server rewrap-notification-keys --help` | 查看受控恢复和通知渠道存储密钥重加密命令。 |
 | `client --config client.yml verify` | 离线检查客户端密钥、中继配置和证书。已保存本机证书时，检查当前证书并输出其到期时间。 |
 | `client --config client.yml run` | 连接网关并运行已授权的映射。 |
 | `client --config client.yml status` / `reload` / `stop` | 查询、重载或停止对应数据目录的本机实例。 |
@@ -254,4 +268,4 @@ Broker 配置必须提供独立的 ML-DSA-65 CA，Broker 需支持 TLS 1.3 和 `
 
 系统管理员可在「系统 → 账号与权限」为平台角色分配页面与操作权限。控制台根据当前权限显示菜单和按钮，管理 API 对操作独立校验。进入项目后，项目成员还受其项目角色和资源归属限制。
 
-本机可通过 `server admin --token-file project.token status` 查询项目状态，也可使用 `devices` 和 `mappings` 列出资源。
+本机可通过 `server admin --token-file project.token status` 查询项目状态，也可使用 `clients` 和 `mappings` 列出资源。管理 CLI 只能通过回环地址连接。使用 `--address` 可指定非默认的本机管理端口。
