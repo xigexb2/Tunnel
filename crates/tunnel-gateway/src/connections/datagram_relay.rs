@@ -1,6 +1,6 @@
 //! 独立的 QUIC 和 KCP 监听仅允许提供端绑定一次性工作票据。
 
-use crate::{ServerHooks, Tls, WorkOrigin, WorkTransport};
+use crate::{ServerHooks, Tls, WorkOrigin, WorkTransport, device_stream, work::RelayStream};
 use anyhow::{Context, Result, ensure};
 use quinn::{Connection, Endpoint};
 use rustls::pki_types::CertificateDer;
@@ -18,14 +18,13 @@ use tunnel_storage as store;
 use tunnel_transport::{self as wire, KcpIo, QuicStream, RelayTransportTuning, TransportTokenGate};
 
 mod binding;
-mod slot;
 
 use binding::bind_stream;
-pub(super) use slot::RelayStream;
 
 const MAX_QUIC_CONNECTIONS: usize = 512;
 const MAX_RELAY_STREAMS: usize = 1024;
 
+/// 提供端工作中继的可选 QUIC 和 KCP 监听器
 pub struct RelayListeners {
     quic: Option<Endpoint>,
     kcp: Option<KcpListener>,
@@ -45,6 +44,7 @@ impl QuicTuning {
 }
 
 impl RelayListeners {
+    /// 使用默认传输参数绑定启用的入口，端口缺省时不绑定
     pub async fn bind(
         quic: Option<SocketAddr>,
         kcp: Option<SocketAddr>,
@@ -53,6 +53,7 @@ impl RelayListeners {
         Self::bind_with_tuning(quic, kcp, tls, RelayTransportTuning::default(), 256).await
     }
 
+    /// 校验传输参数并绑定入口，任一端口绑定失败时释放已创建的监听器
     pub async fn bind_with_tuning(
         quic: Option<SocketAddr>,
         kcp: Option<SocketAddr>,
@@ -89,6 +90,7 @@ impl RelayListeners {
         })
     }
 
+    /// 使用默认准入钩子运行已绑定的入口
     pub async fn run(
         self,
         state: Arc<State>,
@@ -99,7 +101,9 @@ impl RelayListeners {
             .await
     }
 
-    /// 将相同的工作准入配置用于 QUIC 和 KCP
+    /// 并行运行入口，QUIC 和 KCP 共用工作流名额
+    ///
+    /// 任一监听失败会结束其他监听，并取消等待握手或绑定的子任务
     pub async fn run_with_hooks(
         self,
         state: Arc<State>,
@@ -148,6 +152,7 @@ async fn run_quic(
                 endpoint.set_server_config(Some(tuning.server_config(&config)?));
                 expires = config.expires_at;
             }
+            // 持续接入时优先回收结束的任务，限制完成队列占用。
             Some(result) = tasks.join_next() => if let Err(error) = result {
                 tracing::error!(%error, "QUIC 中继任务异常退出");
             },
@@ -198,7 +203,7 @@ async fn quic_connection(
         .downcast::<Vec<CertificateDer<'static>>>()
         .map_err(|_| anyhow::anyhow!("QUIC 提供端证书类型无效"))?;
     let fingerprint = pki::fingerprint(certificates.first().context("QUIC 证书链为空")?.as_ref());
-    let device_use = super::device_stream::certificate_use(&state, &fingerprint, false).await?;
+    let device_use = device_stream::certificate_use(&state, &fingerprint, false).await?;
     let (_, device_expires) = store::authorize(&state.db, &fingerprint).await?;
     let expires = expires.min(device_expires);
     let remaining = u64::try_from(expires.saturating_sub(pki::now())).unwrap_or(0);
@@ -269,7 +274,7 @@ async fn run_kcp(
                         let peer = tls.get_ref().1.peer_certificates().and_then(|chain| chain.first())
                             .context("KCP 缺少提供端证书")?;
                         let fingerprint = pki::fingerprint(peer.as_ref());
-                        let device_use = super::device_stream::certificate_use(&state, &fingerprint, false).await?;
+                        let device_use = device_stream::certificate_use(&state, &fingerprint, false).await?;
                         let origin = WorkOrigin { hooks: &hooks, source, transport: WorkTransport::Kcp };
                         bind_stream(Box::new(RelayStream::new(tls, permit)), state, &fingerprint, config.expires_at, device_use, &token, origin).await
                     }.await;

@@ -13,7 +13,6 @@ use tunnel_transport as wire;
 
 mod connections;
 mod control;
-mod datagram_relay;
 mod device_key;
 mod device_stream;
 pub mod diagnostics;
@@ -32,8 +31,7 @@ mod visitors;
 mod work;
 mod work_mux;
 
-pub use connections::{QuicVisitor, WebHost};
-pub use datagram_relay::RelayListeners;
+pub use connections::{QuicVisitor, RelayListeners, WebHost};
 pub use device_key::DeviceEnrollment;
 pub use mqtt::{MqttBrokerConfig, MqttClientTlsIdentity, MqttPeer, MqttPeerTopics, run_mqtt};
 pub use native::{NativeConfig, NativeIngress, NativeMetrics, PortChange, PortError};
@@ -49,6 +47,7 @@ pub use stream_relay::StreamRelayListeners;
 pub use tunnel_transport::{ListenerProbe, TransportTokenStatus};
 use work::{WorkOrigin, bind, request_work_with_proxy};
 
+/// 限定监听器可接受的控制、工作和访问协议
 #[derive(Clone, Debug)]
 pub enum Role {
     Control,
@@ -68,6 +67,7 @@ impl Role {
     }
 }
 
+/// 同一证书代次按入口角色派生的双向 TLS 配置
 #[derive(Clone)]
 pub struct Tls {
     authenticated: Arc<ServerConfig>,
@@ -76,10 +76,12 @@ pub struct Tls {
     visitor: Arc<ServerConfig>,
     shared_web: Arc<ServerConfig>,
     mqtt: Arc<ServerConfig>,
+    /// 当前服务端证书的到期时间，单位为 Unix 秒
     pub expires_at: i64,
 }
 
 impl Tls {
+    /// 使用服务端身份和信任锚构造各入口配置，发布者可一次性替换完整代次
     pub fn new(root: &str, identity: &pki::Identity) -> Result<Self> {
         let authenticated = pki::server_tls(root, identity)?;
         let mut control = authenticated.clone();
@@ -137,6 +139,7 @@ impl Tls {
     }
 }
 
+/// 运行独立 TCP 入口，使用默认钩子且关闭 XTCP 探测
 pub async fn run(
     listener: TcpListener,
     state: Arc<State>,
@@ -148,6 +151,7 @@ pub async fn run(
     run_with_p2p(listener, state, tls, role, p2p, token).await
 }
 
+/// 使用调用方提供的 XTCP 探测状态运行 TCP 入口
 pub async fn run_with_p2p(
     listener: TcpListener,
     state: Arc<State>,
@@ -168,7 +172,9 @@ pub async fn run_with_p2p(
     .await
 }
 
-/// 启动独立入口并为控制会话应用服务端准入钩子
+/// 运行受角色和准入钩子约束的 TCP 入口
+///
+/// 每条连接读取证书快照。取消入口任务会同时取消其仍在运行的连接任务
 pub async fn run_with_hooks(
     listener: TcpListener,
     state: Arc<State>,

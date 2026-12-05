@@ -1,6 +1,6 @@
 //! 已认证的复用承载仍对每条工作流执行限额、撤权和票据校验。
 
-use super::{ServerHooks, WorkOrigin, WorkTransport, bind, datagram_relay::RelayStream};
+use super::{ServerHooks, WorkOrigin, WorkTransport, bind, work::RelayStream};
 use anyhow::{Context, Result, ensure};
 use std::{
     net::SocketAddr,

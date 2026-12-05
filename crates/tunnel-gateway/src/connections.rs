@@ -12,6 +12,7 @@ use tunnel_session::{DeviceUse, State};
 use tunnel_transport::{self as wire, Io, Socket};
 
 mod admission;
+mod datagram_relay;
 mod dispatch;
 mod http1;
 pub(crate) mod mqtt;
@@ -24,6 +25,7 @@ mod web_host;
 mod websocket;
 
 pub(super) use admission::ConnectionLimits;
+pub use datagram_relay::RelayListeners;
 pub use quic_visitor::QuicVisitor;
 pub use web_host::WebHost;
 

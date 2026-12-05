@@ -1,4 +1,4 @@
-//! 对 QUIC 和 KCP 的工作流完成认证，等待提供端绑定票据。
+//! 验证 QUIC 和 KCP 工作流的升级请求，将已认证的流交给票据绑定流程
 
 use crate::{
     WorkOrigin, WorkTransport, bind,

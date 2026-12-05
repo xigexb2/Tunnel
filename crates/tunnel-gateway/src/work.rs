@@ -16,7 +16,9 @@ use tunnel_transport as wire;
 use uuid::Uuid;
 
 mod binding;
+mod stream;
 pub(super) use binding::{WorkOrigin, bind};
+pub(crate) use stream::RelayStream;
 
 // TLS 建连和 WebSocket 升级各有独立期限，额外预留回执传输时间。
 const TARGET_READY_TIMEOUT: Duration = Duration::from_secs(15);

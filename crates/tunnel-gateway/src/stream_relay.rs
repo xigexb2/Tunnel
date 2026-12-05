@@ -1,9 +1,8 @@
 //! TCP/TLS 与 WS 内层 TLS 工作中继的分离监听及限额
 
 use super::{
-    ServerHooks, Tls, WorkOrigin, WorkTransport, bind,
-    datagram_relay::RelayStream,
-    device_stream,
+    ServerHooks, Tls, WorkOrigin, WorkTransport, bind, device_stream,
+    work::RelayStream,
     work_mux::{self, AuthorizedWork, WorkSession},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -33,12 +32,14 @@ use tunnel_transport::{self as wire, Io, Socket, TransportTokenGate, WsByteStrea
 const PREAUTH_LIMIT: usize = 128;
 const STREAM_LIMIT: usize = 1024;
 
+/// 专用 TCP/TLS 与 WebSocket 内层 TLS 中继监听器
 pub struct StreamRelayListeners {
     tcp_tls: Option<TcpListener>,
     ws_tls: Option<TcpListener>,
 }
 
 impl StreamRelayListeners {
+    /// 绑定存在配置的端口，绑定失败时释放已获取的监听套接字
     pub async fn bind(tcp_tls: Option<SocketAddr>, ws_tls: Option<SocketAddr>) -> Result<Self> {
         Ok(Self {
             tcp_tls: bind_listener(tcp_tls, "TCP/TLS 工作中继").await?,
@@ -46,6 +47,7 @@ impl StreamRelayListeners {
         })
     }
 
+    /// 运行已绑定的入口，证书更新只影响其后接受的新连接
     pub async fn run(
         self,
         state: Arc<State>,
