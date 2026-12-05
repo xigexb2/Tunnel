@@ -23,11 +23,13 @@ use tunnel_transport::{QuicStream, TransportTokenGate};
 
 const MAX_CONNECTIONS: usize = 512;
 
+/// 接受已认证访问者的 QUIC 监听器，与工作中继的 ALPN 独立
 pub struct QuicVisitor {
     endpoint: Endpoint,
 }
 
 impl QuicVisitor {
+    /// 绑定 UDP 地址，按配置与 XTCP 的地址探测共享套接字
     pub fn bind(address: SocketAddr, tls: &Tls, shared_probe: Option<&P2pIngress>) -> Result<Self> {
         let config = server_config(tls)?;
         let endpoint = if let Some(probe) = shared_probe {
@@ -47,6 +49,7 @@ impl QuicVisitor {
         Ok(Self { endpoint })
     }
 
+    /// 监听证书更新并有界接入，每条 QUIC 连接只允许一个业务流
     pub async fn run(
         self,
         state: Arc<State>,

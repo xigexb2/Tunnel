@@ -4,6 +4,7 @@ use super::Plugin;
 use anyhow::Result;
 use tunnel_client_runtime::plugins::{ReverseHttp, ReverseHttpTls, ReverseListenerTls};
 
+/// 把反向 HTTP 插件配置校验并转换为可启动的监听参数
 pub(super) fn prepare(plugin: &Plugin) -> Result<ReverseHttp> {
     let (upstream, origin_tls, listener_tls, host, headers) = match plugin {
         Plugin::Http2http {

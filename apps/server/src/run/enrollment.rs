@@ -20,6 +20,7 @@ struct Endpoint {
     enrollment: DeviceEnrollment,
 }
 
+/// 在独立 HTTP/3 入口挂载设备初始签发端点，应用传输令牌检查
 pub(super) fn router(state: Arc<tunnel_session::State>, token: TransportTokenGate) -> Router {
     Router::new()
         .route(device_key::PATH, post(enroll))

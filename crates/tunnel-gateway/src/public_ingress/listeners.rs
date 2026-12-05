@@ -19,6 +19,7 @@ pub use config::PublicListenerConfig;
 use managed::Managed;
 pub use managed::PublicListenerReservation;
 
+/// 管理端可查询的公网监听配置、运行状态和后端健康状态
 #[derive(Clone, Default)]
 pub struct PublicEndpoints {
     pub http: Option<SocketAddr>,
@@ -36,6 +37,7 @@ impl PublicEndpoints {
         self.http.is_some() || self.https.is_some() || self.https_terminate.is_some()
     }
 
+    /// 校验 WS 或 WSS 路由选择了对应协议配置的实际端口
     pub fn validate_socket_route(&self, config: &tunnel_storage::PublicRouteConfig) -> Result<()> {
         if config.kind.is_socket() {
             ensure!(
@@ -48,6 +50,7 @@ impl PublicEndpoints {
         Ok(())
     }
 
+    /// 返回 WS 或 WSS 的入口地址，其他协议与未配置入口返回 `None`
     pub fn socket_endpoint(&self, kind: PublicKind) -> Option<SocketAddr> {
         match kind {
             PublicKind::Ws => self.http,
@@ -64,6 +67,7 @@ impl PublicEndpoints {
         self.socket_ports.subscribe()
     }
 
+    /// 查询协议入口是否已启用，按需入口须存在活动监听
     pub fn listens(&self, kind: PublicKind) -> bool {
         if kind == PublicKind::Tcpmux {
             return self.web.upgrade().is_some_and(|web| web.listens_kind(kind));
@@ -150,6 +154,7 @@ impl PublicEndpoints {
     }
 }
 
+/// 持有公网监听及路由任务的运行资源，管理端索引只保留弱引用
 #[derive(Default)]
 pub struct PublicListeners {
     http: Option<TcpListener>,
@@ -163,6 +168,7 @@ pub struct PublicListeners {
 }
 
 impl PublicListeners {
+    /// 常驻模式立即绑定端口，按需模式延迟到启用路由时预留
     pub fn configure(config: PublicListenerConfig, always_on: bool) -> Result<Self> {
         if always_on {
             return Self::bind_config(config);
@@ -196,6 +202,7 @@ impl PublicListeners {
         })
     }
 
+    /// 初始化运行资源并尝试恢复已启用端口，单个入口恢复失败由维护任务重试
     pub async fn initialize(&mut self, state: Arc<State>, hooks: ServerHooks) -> Result<()> {
         if self.routing.is_some() {
             return Ok(());
@@ -223,11 +230,13 @@ impl PublicListeners {
         Ok(())
     }
 
+    /// 设定可信代理，应在初始化创建路由状态之前调用
     pub fn with_trusted_proxies(mut self, peers: TrustedProxyPeers) -> Self {
         self.trusted_proxies = peers;
         self
     }
 
+    /// 以默认准入钩子运行公网入口和后端健康检查
     pub async fn run(self, state: Arc<State>) -> Result<()> {
         self.run_with_hooks(state, ServerHooks::default()).await
     }

@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 
+/// 等待当前平台受支持的关闭信号并传播监听错误
 pub(crate) async fn shutdown() -> Result<()> {
     #[cfg(unix)]
     {

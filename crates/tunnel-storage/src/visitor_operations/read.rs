@@ -69,6 +69,7 @@ impl Database {
         }))
     }
 
+    /// 列出指定账号和映射允许管理的访问设备
     pub async fn visitor_access_list(&self, owner: &str, path: &str) -> Result<Vec<VisitorAccess>> {
         validate_path(path)?;
         let sql = self.sql(
@@ -91,6 +92,7 @@ impl Database {
         }))
     }
 
+    /// 读取指定账号的映射访问端授权数
     pub async fn visitor_access_counts(&self, owner: &str) -> Result<HashMap<String, usize>> {
         let statement = self.sql(match self.backend {
             Backend::Mysql => {

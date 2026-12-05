@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS client_certificate_bundles (
 
 static CERTIFICATE_ISSUE_GATE: Semaphore = Semaphore::const_new(8);
 
+/// 供授权交付的证书链和私钥，私钥缓冲区释放时清零
 pub struct ClientCertificateBundle {
     pub chain: String,
     pub key: Zeroizing<Vec<u8>>,
@@ -69,6 +70,7 @@ impl PreparedCertificate {
 type DownloadRecord = (String, String, String);
 
 impl Database {
+    /// 创建客户端并在同一业务操作中生成首张设备证书
     pub async fn create_client_with_certificate(
         &self,
         cipher: &DeviceKeyCipher,
@@ -80,6 +82,7 @@ impl Database {
             .await
     }
 
+    /// 创建客户端及首个凭据，可在同一事务绑定 MQTT 接入
     pub async fn create_client_with_access(
         &self,
         cipher: &DeviceKeyCipher,
@@ -133,6 +136,7 @@ impl Database {
         Ok(())
     }
 
+    /// 仅为当前账号可用设备解封下载材料，无匹配证书时返回空值
     pub async fn download_client_certificate(
         &self,
         cipher: &DeviceKeyCipher,

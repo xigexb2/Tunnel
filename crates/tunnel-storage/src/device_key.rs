@@ -18,6 +18,7 @@ use anyhow::{Result, ensure};
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use uuid::Uuid;
 
+/// 设备证书签发结果，携带证书链和到期时间
 pub struct Issued {
     pub chain: String,
     pub expires: i64,
@@ -106,7 +107,7 @@ impl Database {
         Ok(())
     }
 
-    /// 按工作区归属获取设备 key，成功查看前持久化审计。
+    /// 按账号归属获取设备密钥，返回密钥前持久化审计记录。
     pub async fn reveal_client_key(
         &self,
         cipher: &DeviceKeyCipher,
@@ -161,6 +162,7 @@ fn validate_client_label(label: &str) -> Result<()> {
     Ok(())
 }
 
+/// 根据证书指纹查找并验证当前可准入的客户端身份
 pub async fn authorize(db: &Database, fingerprint: &str) -> Result<(Client, i64)> {
     db.authorized_client(fingerprint)
         .await?

@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS mapping_config_changes (
 );
 "#;
 
+/// 映射操作的持久阶段，区分准备、提交、生效和失败
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChangePhase {
     Pending,
@@ -38,6 +39,7 @@ pub enum ChangePhase {
 }
 
 impl ChangePhase {
+    /// 返回持久化和回执接口共用的阶段标识
     pub fn name(self) -> &'static str {
         match self {
             Self::Pending => "pending",
@@ -47,11 +49,13 @@ impl ChangePhase {
         }
     }
 
+    /// 判断当前阶段是否仍由下发任务推进
     pub fn active(self) -> bool {
         matches!(self, Self::Pending | Self::Committed)
     }
 }
 
+/// 一条映射变更的期望配置、提交阶段与最近应用版本
 pub struct MappingChange {
     pub owner: String,
     pub version: Version,
@@ -97,6 +101,7 @@ mapping_change_row!(PgRow, PgRow::try_get::<String, _>);
 mapping_change_row!(MySqlRow, MySqlRow::try_get_unchecked::<String, _>);
 
 impl Database {
+    /// 读取已应用版本，无操作记录时基线为零
     pub async fn mapping_applied_revision(&self, owner: &str, path: &str) -> Result<i64> {
         Ok(native_read!(self, pool, {
             sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(self.sql(
@@ -110,6 +115,7 @@ impl Database {
         .unwrap_or_default())
     }
 
+    /// 按账号和路径读取以当前操作为准的映射状态
     pub async fn mapping_change(&self, owner: &str, path: &str) -> Result<Option<MappingChange>> {
         Ok(native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(GET)))
@@ -120,6 +126,7 @@ impl Database {
         }))
     }
 
+    /// 读取账号下仍存在映射实体的配置操作
     pub async fn mapping_changes(&self, owner: &str) -> Result<Vec<MappingChange>> {
         Ok(native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
@@ -134,6 +141,7 @@ impl Database {
         }))
     }
 
+    /// 按账号及唯一操作编号回查当前配置操作
     pub async fn mapping_change_by_id(
         &self,
         owner: &str,
@@ -165,6 +173,7 @@ impl Database {
         Ok(change)
     }
 
+    /// 读取到期的待推进操作，每轮最多交给工作任务八条
     pub async fn due_mapping_changes(&self) -> Result<Vec<MappingChange>> {
         Ok(native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
@@ -177,6 +186,7 @@ impl Database {
         }))
     }
 
+    /// 按操作编号和原阶段推进状态，将相应回执与状态修改一起提交
     pub async fn set_mapping_change_phase(
         &self,
         change: &MappingChange,
@@ -278,6 +288,7 @@ impl Database {
         Ok(())
     }
 
+    /// 在调用方事务中读取映射当前状态，以校验回执仍对应同一代次
     pub(crate) async fn mapping_change_in(
         &self,
         tx: &mut NativeTransaction,

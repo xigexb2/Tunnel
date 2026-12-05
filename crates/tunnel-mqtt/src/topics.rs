@@ -1,10 +1,15 @@
+//! 由设备作用域、连接角色和会话代次生成准确的 MQTT 主题
+
 use anyhow::{Result, ensure};
 use uuid::Uuid;
 
+/// 客户端和网关共同使用的主题命名范围
 #[derive(Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeerTopics {
+    /// 部署命名空间，对应 MQTT 主题中的单一级别
     pub namespace: String,
+    /// 命名空间内的设备标识，对应 MQTT 主题中的单一级别
     pub device: String,
 }
 
@@ -20,6 +25,7 @@ pub(crate) struct Topics {
 }
 
 impl PeerTopics {
+    /// 校验两个主题级别的 ASCII 长度和字符范围
     pub fn validate(&self) -> Result<()> {
         ensure!(
             valid_level(&self.namespace) && valid_level(&self.device),
@@ -28,6 +34,7 @@ impl PeerTopics {
         Ok(())
     }
 
+    /// 按角色确定收发方向，省略代次时生成引导主题
     pub(crate) fn pair(&self, role: Role, generation: Option<Uuid>) -> Topics {
         let level = match generation {
             Some(id) => format!("session/{}", id.simple()),

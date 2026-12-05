@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 const MAX_GROUPS: usize = 256;
 
+/// 端口组授权范围，分全局、账号或指定提供端
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PortScope {
@@ -45,6 +46,7 @@ impl PortScope {
     }
 }
 
+/// 端口组新增或更新参数，账号和设备范围需提供对应授权对象
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortGroupInput {
@@ -55,6 +57,7 @@ pub struct PortGroupInput {
     pub assignee: String,
 }
 
+/// 持久化端口组标识及可序列化授权参数
 #[derive(Serialize)]
 pub struct PortGroup {
     pub id: String,
@@ -85,6 +88,7 @@ pub enum PortGroupDeletion {
     InUse,
 }
 
+/// 端口资源记录，关联授权组及当前启用状态
 #[derive(Serialize)]
 pub struct PortPoolEntry {
     pub port: u16,
@@ -96,12 +100,14 @@ pub struct PortPoolEntry {
     pub udp_allocated: bool,
 }
 
+/// 账号和提供端上下文中可见的端口资源候选
 #[derive(Serialize)]
 pub struct PortAvailability {
     pub port: u16,
     pub group_name: String,
 }
 
+/// 可被端口组授权的客户端及归属信息
 #[derive(Serialize)]
 pub struct PortProvider {
     pub(crate) id: String,
@@ -110,6 +116,7 @@ pub struct PortProvider {
 }
 
 impl Database {
+    /// 列出用于端口授权的提供端资源与归属
     pub async fn port_providers(&self) -> Result<Vec<PortProvider>> {
         Ok(self
             .port_provider_rows()
@@ -119,6 +126,7 @@ impl Database {
             .collect())
     }
 
+    /// 读取已登记端口组及其授权约束
     pub async fn port_groups(&self) -> Result<Vec<PortGroup>> {
         self.repository.port_groups().await
     }
@@ -137,6 +145,7 @@ impl Database {
         Ok(())
     }
 
+    /// 验证作用域与授权对象后创建新的端口组
     pub async fn create_port_group(&self, input: PortGroupInput) -> Result<PortGroup> {
         self.validate_port_group(&input).await?;
         let id = Uuid::new_v4().to_string();
@@ -146,11 +155,13 @@ impl Database {
         Ok(PortGroup { id, config: input })
     }
 
+    /// 按编号修改归属约束和启用状态，缺少目标时返回 `false`
     pub async fn update_port_group(&self, id: &str, input: PortGroupInput) -> Result<bool> {
         self.validate_port_group(&input).await?;
         self.repository.edit_port_group(self, id, &input).await
     }
 
+    /// 仅删除未被端口资源引用的端口组
     pub async fn delete_port_group(&self, id: &str) -> Result<PortGroupDeletion> {
         match self.repository.remove_port_group(self, id).await {
             Ok(true) => Ok(PortGroupDeletion::Deleted),
@@ -167,7 +178,7 @@ impl Database {
         }
     }
 
-    /// 选择入口端口时按工作区判定；路径写入时再校验每一个目标客户端。
+    /// 选择入口端口时检查账号归属，写入路径时逐个校验目标客户端。
     pub async fn public_socket_port_available_to(&self, owner: &str, port: u16) -> Result<bool> {
         let Some((scope, assignee, true)) = self.port_access(port).await? else {
             return Ok(false);
@@ -199,6 +210,7 @@ impl Database {
             }))
     }
 
+    /// 根据当前资源登记判断映射主提供端是否获准监听
     pub async fn native_port_permitted(&self, owner: &str, mapping: &Mapping) -> Result<bool> {
         self.native_port_permitted_for(owner, mapping, &[]).await
     }

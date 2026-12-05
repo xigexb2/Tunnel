@@ -15,6 +15,7 @@ mod crypto;
 
 const MAX_RECORDS: usize = 2048;
 
+/// 当前卷的备份策略、归档索引和唯一恢复任务状态
 #[derive(Clone, Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Catalog {
@@ -25,6 +26,7 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
+    /// 加载当前卷的已加密目录，没有索引时初始化默认策略
     pub(super) fn load(root: &Path) -> Result<Self> {
         let Some(payload) = crypto::load(root)? else {
             return Ok(Self::default());
@@ -34,11 +36,13 @@ impl Catalog {
         Ok(catalog)
     }
 
+    /// 先持久化备份目录，调用端再交换进程内状态
     pub(super) fn save(&self, root: &Path) -> Result<()> {
         ensure!(self.records.len() <= MAX_RECORDS, "备份记录数量超过上限");
         crypto::save(root, zeroize::Zeroizing::new(serde_json::to_vec(self)?))
     }
 
+    /// 判断是否已有运行中的备份或恢复任务
     pub(super) fn busy(&self) -> bool {
         self.records
             .iter()
@@ -49,6 +53,7 @@ impl Catalog {
                 .is_some_and(|item| item.status == Status::Running)
     }
 
+    /// 生成面向管理端的目录视图，隐藏存储凭据
     pub(super) fn snapshot(&self) -> Value {
         json!({
             "settings": self.settings.public(),
@@ -57,6 +62,7 @@ impl Catalog {
         })
     }
 
+    /// 按任务标识定位归档记录，缺失时阻止更新
     pub(super) fn record_mut(&mut self, id: Uuid) -> Result<&mut Record> {
         self.records
             .iter_mut()
@@ -65,6 +71,7 @@ impl Catalog {
     }
 }
 
+/// 持久化定时调度与归档目标，历史任务另行固定存储配置
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
@@ -92,6 +99,7 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 返回可向管理端展示的策略和凭据存在状态
     pub(super) fn public(&self) -> Value {
         let s3 = self.s3.as_ref().map(|s3| {
             json!({
@@ -107,6 +115,7 @@ impl Settings {
         })
     }
 
+    /// 校验调度及保留策略并应用管理端设置
     pub(super) fn apply(&mut self, update: BackupSettingsUpdate) -> Result<()> {
         match update {
             BackupSettingsUpdate::Full(schedule, destination) => {
@@ -148,6 +157,7 @@ impl Settings {
     }
 }
 
+/// 维护任务在备份目录中的可持久化状态
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Status {
@@ -156,6 +166,7 @@ pub(super) enum Status {
     Failed,
 }
 
+/// 区分定时调度与人工触发，以便追踪任务来源
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Trigger {
@@ -163,6 +174,7 @@ pub(super) enum Trigger {
     Scheduled,
 }
 
+/// 一个归档任务的状态、固定存储目标和完整性元数据
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
@@ -179,6 +191,7 @@ pub(super) struct Record {
 }
 
 impl Record {
+    /// 创建运行中的备份记录，并固定实际使用的存储配置
     pub(super) fn new(trigger: Trigger, settings: &Settings) -> Self {
         let id = Uuid::new_v4();
         let now = Utc::now();
@@ -199,6 +212,7 @@ impl Record {
         }
     }
 
+    /// 生成可展示的归档记录，隐藏远端连接凭据
     pub(super) fn public(&self) -> Value {
         let mut value = json!({
             "id": self.id, "filename": self.filename, "created_at": self.created_at,
@@ -210,16 +224,19 @@ impl Record {
         value
     }
 
+    /// 将未完成归档登记为失败并记录可展示的错误
     pub(super) fn fail(&mut self, message: &str) {
         self.status = Status::Failed;
         self.error = Some(message.to_owned());
     }
 
+    /// 由任务标识派生归档名，避免接受来自请求的文件路径
     pub(super) fn object(&self) -> String {
         format!("{}.tar.gz", self.id)
     }
 }
 
+/// 与归档标识关联的当前恢复任务及可展示的结果
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Restore {
     pub id: Uuid,

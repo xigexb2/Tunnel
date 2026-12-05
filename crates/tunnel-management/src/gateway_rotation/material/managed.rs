@@ -22,7 +22,9 @@ pub trait ManagedMaterialPublisher: Send + Sync {
     fn installation_id(&self) -> &str;
     fn database_nonce(&self) -> &str;
     fn active_digest(&self) -> &str;
+    /// 查找轮换操作先前暂存的材料摘要，尚未完成暂存时返回 `None`
     fn resume(&self, operation: &str) -> Result<Option<String>>;
+    /// 写入并校验候选材料，返回用于数据库选择提交的摘要
     fn stage(&self, operation: &str, replacement: ManagedReplacement<'_>) -> Result<String>;
 }
 
@@ -40,6 +42,7 @@ pub(super) async fn recover_candidate(
     Ok(true)
 }
 
+/// 根据运行进程已加载的摘要提交完成状态，仍等待加载时返回目标摘要
 pub(super) async fn record_loaded(
     db: &Database,
     operation: &Operation,

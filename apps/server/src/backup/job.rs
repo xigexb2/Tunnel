@@ -16,6 +16,7 @@ use tunnel_storage::{
 use uuid::Uuid;
 
 impl Backup {
+    /// 在维护锁和文件日志暂停期间执行任务。回滚未完成时继续保持文件日志停用
     pub(crate) async fn process(self: &Arc<Self>, job: Job, log: &ProcessLog) -> Result<()> {
         let database = match self.lock_database().await {
             Ok(database) => database,
@@ -175,12 +176,14 @@ impl Backup {
             );
         }
         if regular_file_exists(&phases.join("finished"))? {
+            // 成功标记已经落盘，只收尾清理，不能再用回滚点覆盖恢复后的数据。
             self.resume_files(&stage)?.finish()?;
             self.finish_restore(id, true)?;
             self.clear_stage(&stage)?;
             return Ok(());
         }
         if regular_file_exists(&phases.join("applying"))? {
+            // 缺少成功标记时可能只完成了部分替换，从已有回滚点恢复旧状态。
             self.rollback(&stage).await?;
             self.finish_restore(id, false)?;
             self.clear_stage(&stage)?;
@@ -296,6 +299,7 @@ impl Backup {
         sync_directory(&self.root)
     }
 
+    /// 先移除本地或 S3 对象，再持久化删除对应任务记录
     pub(super) async fn delete_record(&self, record: &super::Record) -> Result<()> {
         if record.status == Status::Completed {
             if let Some(config) = &record.s3 {

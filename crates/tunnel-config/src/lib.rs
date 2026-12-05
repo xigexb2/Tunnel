@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! 服务端和客户端共用的有界启动配置读取。
+//! 服务端和客户端共用的启动配置选择、参数绑定与有界读取
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Arg, ArgAction};
@@ -30,6 +30,7 @@ pub fn default_log_path(data_path: &Path) -> PathBuf {
 }
 
 /// 为启动参数声明环境变量，保留显式名称并隐藏环境中的参数值。
+/// 列表默认以逗号分隔，布尔参数接受显式值和省略值的开关形式
 pub fn startup_arg(mut arg: Arg, prefix: &str) -> Arg {
     if arg.get_long().is_none() || matches!(arg.get_action(), ArgAction::Help | ArgAction::Version)
     {
@@ -70,6 +71,7 @@ pub fn select_startup(explicit: Option<PathBuf>, role_default: &str) -> Result<O
     }
 }
 
+/// 读取不超过 64 KiB 的 UTF-8 普通文件，按扩展名解析启动配置
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     ensure!(path.is_file(), "配置必须是普通文件 {}", path.display());
     let file = File::open(path).with_context(|| format!("无法打开配置 {}", path.display()))?;
@@ -83,7 +85,8 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     decode(path, &input)
 }
 
-/// 按文件扩展名解析 UTF-8 快照，调用方负责限制文件大小。
+/// 按扩展名解析 UTF-8 快照并返回拥有自身数据的配置，调用方负责限制输入大小
+/// YAML 支持值位置的环境变量展开，解析错误仅报告路径和位置
 pub fn decode<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
     let input = std::str::from_utf8(bytes).context("配置必须为 UTF-8")?;
     match path.extension().and_then(|extension| extension.to_str()) {

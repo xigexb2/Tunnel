@@ -5,6 +5,7 @@ use clap::Args;
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, time::Duration};
 use tunnel_gateway::{HookChain, ServerHooks};
 
+/// 监听探测和网关辅助服务参数
 #[derive(Args, Clone)]
 pub(super) struct HookArgs {
     /// 控制和访问入口的 OIDC 策略文件，绑定签发者、受众和设备主体
@@ -79,6 +80,7 @@ impl HookArgs {
         .collect()
     }
 
+    /// 校验并组装网关代次使用的辅助服务钩子
     pub(super) fn build(self) -> Result<ServerHooks> {
         let login = chain(
             self.device_login_hook,

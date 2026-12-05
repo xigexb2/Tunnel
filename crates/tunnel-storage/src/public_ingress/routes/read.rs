@@ -36,6 +36,7 @@ route_row!(PgRow, try_get);
 route_row!(MySqlRow, try_get_unchecked);
 
 impl Database {
+    /// 读取账号下当前保存的公网路由
     pub async fn public_routes(&self, owner: &str) -> Result<Vec<PublicRoute>> {
         let statement = self.sql(
             "SELECT id,owner,revision,settings,password_hash FROM public_routes \
@@ -49,6 +50,7 @@ impl Database {
         }))
     }
 
+    /// 按账号及编号读取一条公网路由
     pub async fn public_route(&self, owner: &str, id: &str) -> Result<Option<PublicRoute>> {
         let statement = self.sql(
             "SELECT id,owner,revision,settings,password_hash FROM public_routes WHERE owner=? AND id=?",
@@ -193,6 +195,7 @@ impl Database {
         }))
     }
 
+    /// 按 WebSocket 入口路由键查找实际连接使用的配置
     pub async fn public_socket_route(
         &self,
         host: &str,
@@ -216,6 +219,7 @@ impl Database {
         }))
     }
 
+    /// 查询拥有指定域名的账号，供路由归属验证
     pub async fn public_domain_owner(&self, host: &str) -> Result<Option<String>> {
         let statement = self.sql("SELECT owner FROM public_domains WHERE host=?");
         Ok(native_read!(self, pool, {

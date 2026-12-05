@@ -35,7 +35,7 @@ pub const CONTROL_WS_PROTOCOL: &str = "xigexb-tunnel.control.msgpack.v1";
 pub const RELAY_WS_PROTOCOL: &str = "xigexb-tunnel.relay.msgpack.v1";
 pub const VISITOR_WS_PROTOCOL: &str = "xigexb-tunnel.visitor.msgpack.v1";
 
-/// WebSocket 升级时按已选路由协商对应的协议。
+/// 根据已校验的路由选择 WebSocket 子协议，普通映射路径使用访问者协议
 pub fn websocket_subprotocol(path: &str) -> &'static str {
     match path {
         CONTROL => CONTROL_WS_PROTOCOL,
@@ -51,9 +51,12 @@ pub const UDP_SESSION_HEADER: &str = "x-xigexb-udp-session";
 pub const ROTATION_HEADER: &str = "x-xigexb-device-rotation";
 /// 访问令牌仅随设备的认证入口请求发送，区别于通信口令
 pub const OIDC_ACCESS_HEADER: &str = "x-xigexb-oidc-access";
+/// 控制消息及外层协议帧共用的字节上限
 pub const MAX_FRAME: usize = 70 * 1024;
+/// 协议读写使用的默认超时，单位为秒
 pub const IO_TIMEOUT_SECS: u64 = 10;
 
+/// 数据面承载类型，用于选择字节流或数据报
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -62,6 +65,7 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// 返回与线上枚举编码一致的固定名称
     pub const fn name(self) -> &'static str {
         match self {
             Self::Tcp => "tcp",
@@ -88,6 +92,7 @@ impl PrivateKind {
         }
     }
 
+    /// 仅识别协议规定的小写模式名称，未知名称返回 `None`
     pub const fn from_name(name: &str) -> Option<Self> {
         match name.as_bytes() {
             b"stcp" => Some(Self::Stcp),
@@ -97,6 +102,7 @@ impl PrivateKind {
         }
     }
 
+    /// 返回访问端对业务提供的承载类型，XTCP 对业务提供 TCP 字节流
     pub const fn transport(self) -> Kind {
         match self {
             Self::Stcp | Self::Xtcp => Kind::Tcp,
@@ -105,7 +111,7 @@ impl PrivateKind {
     }
 }
 
-/// 访问密钥由服务端生成，固定为无填充的 32 字节 Base64URL 编码。
+/// 检查 32 字节访问密钥对应的 Base64URL 长度与字符集，身份认证由调用方完成
 pub fn valid_private_secret(secret: &str) -> bool {
     secret.len() == 43
         && secret
@@ -113,6 +119,7 @@ pub fn valid_private_secret(secret: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
+/// 客户端发往网关的信令，路由角色、消息阶段与权限由连接处理程序验证
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -123,10 +130,12 @@ pub enum Request {
     Renew {
         csr: String,
     },
+    /// 以操作编号绑定续签申请，重试须提交该操作的同一候选公钥
     RenewIdentity {
         operation_id: Uuid,
         csr: String,
     },
+    /// 请求开启托管控制会话，服务端可在此确认候选设备证书
     ControlManaged,
     DeviceLogs {
         batch_id: Uuid,
@@ -151,6 +160,7 @@ pub enum Request {
         grant: Uuid,
         kind: managed_visitors::Kind,
     },
+    /// 访问者报告本地业务连接的来源地址，转发该地址须受映射策略允许
     VisitManagedSource {
         grant: Uuid,
         kind: managed_visitors::Kind,
@@ -164,6 +174,7 @@ pub enum Request {
     Bind {
         ticket: Uuid,
     },
+    /// 使用单次工作票据绑定明确的配置修订和设备会话
     BindVersioned {
         ticket: Uuid,
         revision: snapshot::WorkRevision,
@@ -186,6 +197,7 @@ pub enum Request {
         bytes_down: u64,
         final_sample: bool,
     },
+    /// 补报访问端样本，采样时间使用 Unix 毫秒
     P2pTrafficReplay {
         access_id: Uuid,
         sampled_at_ms: i64,
@@ -194,6 +206,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         checkpoint: bool,
     },
+    /// 补报提供端的样本或最终快照，采样时间使用 Unix 毫秒
     P2pProviderReplay {
         access_id: Uuid,
         sampled_at_ms: i64,
@@ -203,6 +216,7 @@ pub enum Request {
     },
 }
 
+/// 网关下发的控制结果、工作票据和会话状态通知
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
@@ -222,6 +236,7 @@ pub enum Response {
     ConfigSnapshot {
         message: snapshot::Command,
     },
+    /// 返回已签发的 PEM 证书链与 Unix 秒到期时间，由设备验证后保存
     Certificate {
         chain: String,
         expires_at: i64,
@@ -265,6 +280,7 @@ pub enum Response {
         work: relay_protocol::RelayWork,
         revision: snapshot::WorkRevision,
     },
+    /// 确认票据与配置修订的工作流绑定，可开始业务数据传输
     ChannelBound {
         ticket: Uuid,
         revision: snapshot::WorkRevision,
@@ -285,6 +301,7 @@ pub enum Response {
     P2pManagedPeer {
         peer: p2p::ManagedPeer,
     },
+    /// 告知直连授权的初始到期时间，单位为 Unix 秒
     P2pCommitted {
         expires_at: i64,
     },

@@ -62,7 +62,7 @@ async fn rotate(
     Ok(Json(json!({ "access_key": access_key })))
 }
 
-/// 在映射写锁内按当前的角色、项目成员或服务凭据重新授权。
+/// 在映射写锁内重新校验登录账号的角色授权和映射归属。
 async fn lock_change(
     state: &State,
     permissions: &RolePermissions,

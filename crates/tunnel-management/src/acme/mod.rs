@@ -15,6 +15,7 @@ pub struct Availability(pub bool);
 
 pub type IssueError = DomainAcmeFailure;
 
+/// 后台签发任务交付给 DNS 提供方的数据，任务持有凭据直到签发请求处理完毕
 pub struct IssueRequest {
     pub host: String,
     pub email: String,
@@ -22,11 +23,13 @@ pub struct IssueRequest {
     pub credentials: Credentials,
 }
 
+/// 签发成功后交回证书链和私钥，私钥字符串在释放时清理
 pub struct IssuedCertificate {
     pub certificate_pem: String,
     pub private_key_pem: Zeroizing<String>,
 }
 
+/// DNS-01 签发适配边界，并发和到期任务租约由调用方控制
 pub trait Issuer: Send + Sync {
     fn issue(
         &self,

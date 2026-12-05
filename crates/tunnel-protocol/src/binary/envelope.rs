@@ -9,9 +9,11 @@ const CONTROL_WORD: u8 = 0;
 const PAYLOAD_OFFSET: usize = 10;
 const CHECKSUM_BYTES: usize = 4;
 
+/// 帧头、元数据、校验和与帧尾的固定字节数
 pub const OVERHEAD: usize = PAYLOAD_OFFSET + CHECKSUM_BYTES + TAIL.len();
 pub const MAX_PAYLOAD: usize = crate::MAX_FRAME - OVERHEAD;
 
+/// 与当前连接用途绑定的协议标识，占版本组合字节的低四位
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Protocol {
@@ -20,7 +22,9 @@ pub enum Protocol {
     Visitor = 3,
 }
 
-/// CRC 覆盖版本与协议合并字节至载荷末尾，帧头和帧尾独立校验。
+/// CRC 覆盖版本与协议合并字节至载荷末尾，帧头和帧尾独立校验
+///
+/// 长度使用 24 位大端编码，CRC 用于检错，认证由底层安全连接承担
 pub fn encode(protocol: Protocol, sequence: u16, command: u8, payload: &[u8]) -> Result<Vec<u8>> {
     ensure!(payload.len() <= MAX_PAYLOAD, "隧道帧载荷过大");
     let mut envelope = Vec::with_capacity(OVERHEAD + payload.len());

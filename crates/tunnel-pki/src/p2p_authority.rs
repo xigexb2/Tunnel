@@ -16,6 +16,9 @@ impl Issuer {
         Ok(self.certificate_der.as_ref())
     }
 
+    /// 按已授权访问的参数签发绑定访问编号、设备和角色的 DER 叶证书
+    ///
+    /// `limit` 使用 Unix 秒，必须晚于当前时间并处于签发链有效期内
     pub fn issue_p2p(
         &self,
         request: &str,

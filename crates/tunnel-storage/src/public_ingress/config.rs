@@ -10,6 +10,7 @@ use tunnel_protocol::{http_headers, proxy_protocol, relay_protocol::RelayProtoco
 
 pub const MAX_PUBLIC_BACKENDS: usize = 8;
 
+/// 公网路由类型，区分 Web 转发、TLS 透传和 WebSocket 业务
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PublicKind {
@@ -40,6 +41,7 @@ impl PublicKind {
     }
 }
 
+/// 公网后端探测使用的连接或 HTTP 检查类型
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PublicHealthKind {
@@ -47,6 +49,7 @@ pub enum PublicHealthKind {
     Http,
 }
 
+/// 公网后端的周期探测阈值及时间约束
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicHealthCheck {
@@ -110,6 +113,7 @@ impl PublicHealthCheck {
     }
 }
 
+/// 公网路由的候选业务提供端与目标地址
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicBackend {
@@ -117,6 +121,7 @@ pub struct PublicBackend {
     pub target: String,
 }
 
+/// 公网域名下的入口、目标与可选负载均衡策略
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicRouteConfig {
@@ -179,6 +184,7 @@ use headers::normalize_headers;
 pub use socket::{PublicSocketProtocol, PublicSocketTarget};
 
 impl PublicRouteConfig {
+    /// 按调度顺序借用提供端和目标，WebSocket 路由使用专用目标列表
     pub fn members(&self) -> impl Iterator<Item = (&str, &str)> {
         self.members_except_socket().into_iter().flatten().chain(
             self.targets
@@ -197,6 +203,7 @@ impl PublicRouteConfig {
         })
     }
 
+    /// 按与调度顺序一致的零基索引读取提供端和目标，调用方须保证索引有效
     pub fn member(&self, index: usize) -> (&str, &str) {
         if self.kind.is_socket() {
             let member = &self.targets[index];

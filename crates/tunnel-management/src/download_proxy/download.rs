@@ -1,3 +1,5 @@
+//! 通过选定代理执行 GeoX 下载或连通性检测，备用链逐项重试并校验下载内容
+
 use super::model::{Check, Quality, Report, Row, now};
 use super::store::Endpoint;
 use super::{DownloadProxies, transport};
@@ -54,6 +56,7 @@ impl DownloadProxies {
         bail!("所选代理和备用代理均未完成下载")
     }
 
+    /// 并行探测内置数据源和代理出口，待写入的报告绑定检测前的配置
     pub(super) async fn run_check(
         &self,
         endpoint: Endpoint,
@@ -117,6 +120,7 @@ async fn measure<T>(
     operation: impl Future<Output = Result<T>>,
 ) -> (Check, Option<T>) {
     let start = Instant::now();
+    // 单项探测有独立超时，仅在连接成功时记录毫秒耗时
     let (result, message) = match timeout(CHECK_TIMEOUT, operation).await {
         Ok(Ok(result)) => (Some(result), "连接正常"),
         Ok(Err(_)) => (None, "代理无法完成连接，请检查代理地址、认证和网络"),

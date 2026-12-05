@@ -4,6 +4,7 @@ use super::Plugin;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
+/// 以设备目录为基准展开插件引用的相对素材路径
 pub(super) fn resolve_paths(plugin: &mut Plugin, base: &Path) {
     match plugin {
         Plugin::StaticFile {
@@ -54,6 +55,7 @@ pub(super) fn resolve_paths(plugin: &mut Plugin, base: &Path) {
     }
 }
 
+/// 把身份和插件素材路径统一规范化，拒绝素材覆盖受保护文件
 pub(super) fn protected_files(plugins: &[Plugin], protected: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut protected: Vec<PathBuf> = protected
         .iter()

@@ -57,6 +57,7 @@ impl<'a> Definition<'a> {
     }
 }
 
+/// 核对声明的索引在目标表上可用，并按声明顺序索引指定列
 pub(super) async fn validate(
     connection: &mut MaintenanceSession<'_>,
     backend: Backend,
@@ -87,6 +88,7 @@ pub(super) async fn validate(
     Ok(())
 }
 
+/// 以可重试方式创建内置索引，已存在时仍校验实际结构
 pub(super) async fn install(
     connection: &mut MaintenanceSession<'_>,
     backend: Backend,

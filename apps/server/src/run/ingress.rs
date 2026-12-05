@@ -19,6 +19,7 @@ use tunnel_gateway as gateway;
 use tunnel_session as state;
 use tunnel_transport::TransportTokenGate;
 
+/// 所有已绑定的业务和设备控制入口，随活动代次拥有和回收
 pub(super) struct IngressListeners {
     visitor: TcpListener,
     control: TcpListener,
@@ -27,6 +28,7 @@ pub(super) struct IngressListeners {
 }
 
 impl IngressListeners {
+    /// 校验并绑定配置的入口，失败时回收本轮已打开的套接字
     pub(super) async fn bind(
         visitor: SocketAddr,
         control: SocketAddr,
@@ -45,10 +47,12 @@ impl IngressListeners {
         })
     }
 
+    /// 返回设备访问入口实际绑定的本地地址
     pub(super) fn visitor_addr(&self) -> Result<SocketAddr> {
         Ok(self.visitor.local_addr()?)
     }
 
+    /// 记录当前网关代次对外提供的各监听端点
     pub(super) fn report(&self, admin: SocketAddr) -> Result<()> {
         tracing::info!(
             gateway = %self.visitor_addr()?,
@@ -60,6 +64,7 @@ impl IngressListeners {
         Ok(())
     }
 
+    /// 接管已绑定的监听和 TLS 更新订阅，直到入口失败或本代次被取消
     pub(super) async fn run(
         self,
         state: Arc<state::State>,
@@ -134,6 +139,7 @@ fn dedicated_ports(endpoints: &[(&str, Option<SocketAddr>)]) -> Result<Vec<u16>>
     Ok(reserved.into_keys().collect())
 }
 
+/// 收集应保留的静态监听端点，供业务配置校验
 pub(super) fn reserved_ports(
     tcp: &[(&str, Option<SocketAddr>)],
     udp: &[(&str, Option<SocketAddr>)],
@@ -145,6 +151,7 @@ pub(super) fn reserved_ports(
     Ok(ports)
 }
 
+/// 解析与监听地址同族的探测端点，解析失败时保留工作中继回退
 pub(super) async fn bind_probe(
     gateway_listener: SocketAddr,
     dedicated: Option<SocketAddr>,
@@ -179,6 +186,7 @@ pub(super) async fn bind_probe(
     ))
 }
 
+/// 汇总原生入口与公开地址，供管理查询和运行状态使用
 pub(super) fn native_ingress(
     address: IpAddr,
     reserved: &[u16],

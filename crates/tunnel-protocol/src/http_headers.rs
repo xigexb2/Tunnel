@@ -10,6 +10,7 @@ pub mod hooks;
 const MAX_RESOLVED_HEADERS: usize = 96;
 const MAX_RESOLVED_HEADER_BYTES: usize = 32 * 1024;
 
+/// 头值取自固定文本、原始请求或实际业务接入的源地址
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
@@ -19,6 +20,7 @@ pub enum Source {
     SourcePort,
 }
 
+/// 自定义头改写规则，调试输出省略可能含敏感信息的值
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
@@ -38,6 +40,7 @@ impl fmt::Debug for Rule {
     }
 }
 
+/// 应用规则的转发方向，决定允许设置和引用的头
 #[derive(Clone, Copy)]
 pub enum Destination {
     TargetRequest,
@@ -97,6 +100,7 @@ fn validate_host(value: &HeaderValue) -> Result<()> {
     Ok(())
 }
 
+/// 写入配置前校验每个方向的规则数量、字段权限、值格式和重复名称
 pub fn validate(rules: &[Rule], destination: Destination) -> Result<()> {
     ensure!(rules.len() <= 24, "每个方向最多配置 24 个 HTTP 头");
     let mut names = HashSet::with_capacity(rules.len());
@@ -134,7 +138,9 @@ pub fn validate(rules: &[Rule], destination: Destination) -> Result<()> {
     Ok(())
 }
 
-/// 按原始请求一次求值，防止规则互相引用改写后的值。
+/// 按原始请求一次求值，防止规则互相引用改写后的值
+///
+/// 需要来源地址的规则缺少地址时返回错误，每个输出值都计入总量限制
 pub fn resolve(
     rules: &[Rule],
     original: &HeaderMap,

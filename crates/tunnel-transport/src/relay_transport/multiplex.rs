@@ -205,12 +205,14 @@ pub(super) async fn run_client(
     Ok(())
 }
 
+/// 驱动已认证的工作中继承载并限制每条承载累计接受的子流数
 pub struct MultiplexServer {
     connection: Carrier,
     opened: u8,
 }
 
 impl MultiplexServer {
+    /// 接管已完成复用协商的套接字，无法切换到字节流时返回错误
     pub fn new(socket: Socket) -> Result<Self> {
         Ok(Self {
             connection: carrier(
@@ -222,6 +224,7 @@ impl MultiplexServer {
         })
     }
 
+    /// 接受下一条数据流，继续轮询以驱动已接受的流，承载关闭时返回 `None`
     pub async fn accept(&mut self) -> Result<Option<Box<dyn Io>>> {
         loop {
             let Some(stream) = poll_fn(|cx| self.connection.poll_next_inbound(cx))

@@ -20,6 +20,7 @@ use crate::{DatabaseArgs, Driver};
 
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
+/// 调用相应数据库原生工具写入私有 SQL 快照。导出失败时回收临时明文
 pub(super) async fn dump(args: &DatabaseArgs, path: &Path) -> Result<()> {
     let mut temporary = TemporaryFile::new(path)?;
     let output = temporary.file()?;
@@ -33,6 +34,7 @@ pub(super) async fn dump(args: &DatabaseArgs, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 校验 SQL 输入并调用对应数据库导入路径，调用方须持有维护锁
 pub(super) async fn restore(args: &DatabaseArgs, sql: &Path) -> Result<()> {
     ensure!(
         std::fs::symlink_metadata(sql)?.is_file() && std::fs::metadata(sql)?.len() > 0,

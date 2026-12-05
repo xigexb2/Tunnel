@@ -3,7 +3,9 @@
 use crate::{Request, Response, control_auth, relay_auth, visitor_auth};
 use serde::{Serialize, de::DeserializeOwned};
 
+/// 可由信令帧承载的消息，接收端应核对命令字和解出的消息类型
 pub trait WireMessage: Serialize + DeserializeOwned {
+    /// 返回消息在当前协议代次内固定的线上编号
     fn command(&self) -> u8;
 }
 

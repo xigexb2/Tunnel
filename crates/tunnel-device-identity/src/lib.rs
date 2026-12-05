@@ -26,19 +26,26 @@ pub struct ActiveIdentity {
     pub trust: Arc<str>,
 }
 
+/// 决定首次身份来自预置 PEM 文件还是已钉扎部署根的在线领证
 #[derive(Clone, PartialEq, Eq)]
 pub enum IdentitySource {
     Deployment(DeploymentFiles),
     EnrollmentRoot(String),
 }
 
+/// 设备身份初始化、控制连接和换证共用的配置
 #[derive(Clone)]
 pub struct Config {
+    /// 向网关发起控制连接与续签请求的地址
     pub endpoint: String,
+    /// 首次领证和口令刷新的直连 HTTP/3 地址
     pub web_endpoint: String,
+    /// 永久客户端凭据，原生接入领取或刷新身份时使用
     pub client_key: String,
     pub source: IdentitySource,
+    /// 单独配置时覆盖默认的 HTTP/3 领证入口信任锚
     pub web_ca: Option<String>,
+    /// 落盘身份、候选申请和卷锁的共同目录
     pub directory: PathBuf,
     pub dial: DialConfig,
     pub control_heartbeat_secs: u16,
@@ -90,6 +97,7 @@ impl Config {
         Ok((tls, Arc::from(trust)))
     }
 
+    /// 用当前身份新建认证连接并提交候选证书，服务端的激活确认发生在重连时
     pub async fn rotate(
         &self,
         old: &ActiveIdentity,
@@ -115,6 +123,7 @@ impl Config {
         socket: Option<wire::Socket>,
     ) -> Result<ActiveIdentity> {
         let store = IdentityStore::lock(&self.directory)?;
+        // 锁跨请求持有，确保同一身份目录内只有一份待提交的候选私钥
         let mut stored = IdentityStore::current(&self.directory)?.context("设备身份文件已丢失")?;
         if socket.is_some() {
             // MQTT 换证沿用已协商的网关信任，包括本机刚切换的 Tunnel CA。

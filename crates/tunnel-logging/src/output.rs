@@ -9,6 +9,7 @@ use std::{
 use tracing::{Level, Metadata};
 use tracing_subscriber::fmt::MakeWriter;
 
+/// 可在运行时切换文件输出的共享句柄
 #[derive(Clone)]
 pub(crate) struct FileOutput(Arc<State>);
 
@@ -19,6 +20,7 @@ struct State {
 }
 
 impl FileOutput {
+    /// 配置进程日志目标，可选择以暂停状态初始化
     pub(crate) fn open(path: PathBuf, paused: bool) -> io::Result<Self> {
         let writer = (!paused).then(|| open_writer(&path)).transpose()?;
         Ok(Self(Arc::new(State {
@@ -28,6 +30,7 @@ impl FileOutput {
         })))
     }
 
+    /// 停止文件输出并释放文件与归档句柄
     pub(crate) fn suspend(&self) -> io::Result<()> {
         let _transition = self.0.transition.lock().map_err(poisoned)?;
         // 先等待正在写入的记录结束，再将新记录切换到终端。
@@ -36,6 +39,7 @@ impl FileOutput {
         writer.map_or(Ok(()), |writer| writer.shutdown())
     }
 
+    /// 以原配置重新打开文件日志，失败时继续使用控制台
     pub(crate) fn resume(&self) -> io::Result<()> {
         let _transition = self.0.transition.lock().map_err(poisoned)?;
         if self.0.writer.read().map_err(poisoned)?.is_none() {
@@ -79,6 +83,7 @@ impl<'a> MakeWriter<'a> for FileOutput {
     }
 }
 
+/// 为单次格式化事件选择文件或终端的输出句柄
 pub(crate) struct Writer<'a> {
     file: Option<RwLockReadGuard<'a, Option<RollingFile>>>,
     fallback: bool,

@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS notification_templates (
 );
 "#;
 
+/// 账号所属的渠道模板及变量内容
 #[derive(Clone)]
 pub struct ChannelTemplate {
     pub event_type: String,
@@ -32,6 +33,7 @@ native_rows!(ChannelTemplate {
 });
 
 impl Database {
+    /// 列出账号中已保存的通知模板
     pub async fn notification_templates(
         &self,
         channel: &NotificationChannel,
@@ -45,6 +47,7 @@ impl Database {
         }))
     }
 
+    /// 按账号和渠道读取可用的模板
     pub async fn notification_template(
         &self,
         channel: &NotificationChannel,
@@ -60,6 +63,7 @@ impl Database {
         }))
     }
 
+    /// 验证渠道归属后保存对应模板
     pub async fn save_notification_template(
         &self,
         channel: &NotificationChannel,

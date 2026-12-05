@@ -6,6 +6,7 @@ use std::{net::SocketAddr, time::Duration};
 use tunnel_session::{RelayProtocol, State};
 use tunnel_transport::RelayTransportTuning;
 
+/// 适用于工作中继的网关传输开关和容量参数
 #[derive(Args, Clone)]
 pub(super) struct ServerTuningArgs {
     /// 专用中继握手期限（毫秒）
@@ -34,6 +35,7 @@ pub(super) struct ServerTuningArgs {
     relay_kcp_idle_timeout_secs: u16,
 }
 
+/// 按监听可用性登记可供客户端选择的工作中继协议
 pub(super) fn enable_protocols(
     state: &mut State,
     configured: [Option<SocketAddr>; 4],
@@ -52,6 +54,7 @@ pub(super) fn enable_protocols(
 }
 
 impl ServerTuningArgs {
+    /// 将启动参数注入本代次的转发状态
     pub(super) fn apply(&self, state: &mut State) {
         state.relay_tcp_keepalive_secs = self.relay_tcp_keepalive_secs;
         state.relay_handshake_timeout =
@@ -59,6 +62,7 @@ impl ServerTuningArgs {
         state.relay_ticket_timeout = Duration::from_millis(u64::from(self.relay_ticket_timeout_ms));
     }
 
+    /// 从启动参数构造中继传输调优配置
     pub(super) fn transport(&self) -> RelayTransportTuning {
         RelayTransportTuning {
             tcp_keepalive_secs: self.relay_tcp_keepalive_secs,

@@ -7,11 +7,13 @@ use std::collections::BTreeSet;
 const MAX_BATCH: usize = 2048;
 
 impl Database {
+    /// 批量登记指定授权组的端口资源，冲突由事务和唯一约束处理
     pub async fn add_port_pool(&self, group_id: &str, ports: &[u16]) -> Result<()> {
         self.change_port_pool(batch_ports(ports)?, PoolChange::Add(group_id))
             .await
     }
 
+    /// 批量修改指定端口的授权组或启停状态
     pub async fn update_port_pool(
         &self,
         ports: &[u16],
@@ -29,6 +31,7 @@ impl Database {
         .await
     }
 
+    /// 批量移除端口资源
     pub async fn delete_port_pool(&self, ports: &[u16]) -> Result<()> {
         self.change_port_pool(batch_ports(ports)?, PoolChange::Delete)
             .await

@@ -45,6 +45,7 @@ const HISTORY_SQL: &str = "
     LEFT JOIN page_rows p ON 1=1 ORDER BY p.log_cursor DESC
 ";
 
+/// 账号范围内的设备日志历史页，含用于连续读取的游标
 #[derive(Serialize)]
 pub struct DeviceLogHistory {
     pub items: Vec<DeviceLog>,
@@ -55,6 +56,7 @@ pub struct DeviceLogHistory {
 }
 
 impl Database {
+    /// 读取当前账号下的日志历史，设备过滤仍受账号归属约束
     pub async fn device_log_history(
         &self,
         device: &str,

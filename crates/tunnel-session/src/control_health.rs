@@ -31,6 +31,7 @@ impl Default for RecentDisconnects {
     }
 }
 
+/// 当前进程观测出的在线状态，状态携带的记录时间采用 Unix 秒
 pub enum DevicePresence {
     Connected(i64),
     Waiting,
@@ -88,11 +89,12 @@ impl ControlHeartbeat {
         }
     }
 
+    /// 返回本代连接下一次有效心跳的单调时钟截止时刻
     pub fn read_deadline(&self) -> Instant {
         self.times().read_deadline.instant
     }
 
-    /// 确认本代收到的心跳并刷新连续缺失的截止时刻
+    /// 在截止前确认心跳并刷新期限，逾期心跳返回 `false`，连接需重建
     pub fn receive(&self) -> bool {
         let mut times = self.times();
         if Instant::now() >= times.read_deadline.instant {
@@ -146,6 +148,7 @@ impl State {
         Ok(heartbeat)
     }
 
+    /// 关闭匹配代次并保留告警确认期限，迟到的关闭不得移除新会话
     pub async fn close_control(&self, device: &str, generation: Uuid) {
         let mut controls = self.controls.lock().await;
         let Some(control) = controls

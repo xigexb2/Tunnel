@@ -29,6 +29,7 @@ macro_rules! load_extensions {
 }
 
 impl Database {
+    /// 按设备读取扩展快照，无记录时返回空值
     pub async fn device_extensions(&self, device: &str) -> Result<Extensions> {
         let statement = self.sql(PROFILE);
         native_read!(self, pool, {
@@ -36,6 +37,7 @@ impl Database {
         })
     }
 
+    /// 校验设备归属后读取扩展快照
     pub async fn owned_device_extensions(
         &self,
         owner: &str,

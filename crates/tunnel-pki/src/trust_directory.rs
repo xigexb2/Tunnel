@@ -17,13 +17,18 @@ pub use root_ca::{
     IssuedIntermediate, RootCaFiles, generate_root, issue_intermediate, issue_successor,
 };
 
+/// 依次发布受信根、切换签发者和撤除旧信任的轮换阶段
 #[derive(Clone, Copy)]
 pub enum TrustStage {
+    /// 将后继根加入信任包，继续使用当前 Tunnel CA
     Trust,
+    /// 将签发者切换到已获得信任的后继 Tunnel CA
     Activate,
+    /// 启用后继签发者后，从重叠信任包移除旧根
     Retire,
 }
 
+/// 已验证签发材料的公开指纹，根列表保持信任包中的顺序
 #[derive(Serialize)]
 pub struct TrustStageResult {
     pub issuer: String,
@@ -251,6 +256,7 @@ fn write_material(output: &Path, materials: &[(&str, &[u8])]) -> Result<()> {
         .context("输出目录名称无效")?;
     let staging = output.with_file_name(format!(".{output_name}.{}", super::random_secret()));
     fs::create_dir(&staging).context("创建暂存签发目录")?;
+    // 先同步完整暂存目录再原子发布，减小运行时读取到半成品的窗口
     let result = (|| {
         for (name, contents) in materials {
             write_new(&staging.join(name), contents)?;

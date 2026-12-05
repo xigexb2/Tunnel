@@ -9,6 +9,7 @@ use crate::{
 use anyhow::Result;
 use serde::Serialize;
 
+/// 运维定时任务的持久调度定义和乐观锁修订
 #[derive(Serialize)]
 pub struct OperationJob {
     pub id: String,
@@ -19,6 +20,7 @@ pub struct OperationJob {
     pub revision: i64,
 }
 
+/// 一次作业触发与完成状态，按固定运行编号关联
 #[derive(Serialize)]
 pub struct JobRun {
     pub id: String,
@@ -31,6 +33,7 @@ pub struct JobRun {
     pub result_text: String,
 }
 
+/// 借用作业历史列表的过滤和分页参数
 pub struct JobRunFilter<'a> {
     pub job_id: Option<&'a str>,
     pub trigger_type: Option<&'a str>,
@@ -39,6 +42,7 @@ pub struct JobRunFilter<'a> {
     pub keyword_codes: &'a [&'a str],
 }
 
+/// 作业运行历史页和当前过滤条件下的总数
 #[derive(Serialize)]
 pub struct JobRunPage {
     pub items: Vec<JobRun>,
@@ -67,6 +71,7 @@ native_rows!(JobRun {
 });
 
 impl Database {
+    /// 按内置作业编号补齐缺少的调度定义
     pub async fn seed_job(&self, job: &OperationJob) -> Result<()> {
         let sql = match self.backend {
             Backend::Mysql => {
@@ -91,6 +96,7 @@ impl Database {
         })
     }
 
+    /// 读取持久化的运维作业调度定义
     pub async fn jobs(&self) -> Result<Vec<OperationJob>> {
         Ok(native_read!(self, pool, {
             sqlx::query_as("SELECT * FROM operation_jobs ORDER BY id")
@@ -99,6 +105,7 @@ impl Database {
         }))
     }
 
+    /// 按编号读取一个运维作业，未登记时返回空值
     pub async fn job(&self, id: &str) -> Result<Option<OperationJob>> {
         Ok(native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(
@@ -110,6 +117,7 @@ impl Database {
         }))
     }
 
+    /// 按预期修订更新调度，修订不同或作业不存在时返回 `false`
     pub async fn update_job(&self, job: &OperationJob) -> Result<bool> {
         let statement = self.sql("UPDATE operation_jobs SET cron=?,timezone=?,enabled=?,next_at=?,revision=revision+1 WHERE id=? AND revision=?");
         native_write!(self, Lane::Management, connection, {
@@ -127,6 +135,7 @@ impl Database {
         })
     }
 
+    /// 原子登记一次执行，受作业编号、触发类别和计划时间的唯一约束
     pub async fn start_job(
         &self,
         job: &OperationJob,
@@ -151,6 +160,7 @@ impl Database {
         Ok(true)
     }
 
+    /// 持久化作业终态并以同一事务登记对应事件
     pub async fn finish_job(&self, run: &JobRun) -> Result<()> {
         let mut tx = self.begin_native_traffic_write().await?;
         self.store_job_outcome(
@@ -166,6 +176,7 @@ impl Database {
         Ok(())
     }
 
+    /// 重新标记服务异常结束时遗留的运行中记录
     pub async fn recover_jobs(&self, now: i64) -> Result<()> {
         loop {
             let mut tx = self.begin_native_write().await?;
@@ -221,6 +232,7 @@ impl Database {
         Ok(())
     }
 
+    /// 按筛选条件读取作业运行历史和分页边界
     pub async fn job_runs(
         &self,
         filter: JobRunFilter<'_>,

@@ -7,12 +7,14 @@ use tunnel_protocol::relay_protocol::{DEFAULT_KCP_RELAY_PORT, RelayProtocol, Rel
 
 const DEFAULT_STREAM_RELAY_PORT: u16 = 9652;
 
+/// 拨号前已确认传输方案的主、中继和探测地址
 pub struct RelayEndpoints {
     pub primary: String,
     pub additional: Vec<String>,
     pub automatic_fallback: Option<String>,
 }
 
+/// 解析原生中继相关地址，拒绝协议或端点冲突
 pub fn resolve_relay_endpoints(
     dial: &DialConfig,
     control: &str,

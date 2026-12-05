@@ -7,12 +7,15 @@ use tunnel_storage::Client;
 use tunnel_transport::Socket;
 use uuid::Uuid;
 
+/// 由一个已认证设备控制任务持有的命令通道和协商能力
 pub struct Control {
     pub peer_generation: u8,
     pub profile: Option<std::sync::Arc<tunnel_protocol::device_profile::DeviceProfile>>,
+    /// 每次控制连接新建的运行代次，用于隔离旧票据和迟到确认
     pub generation: Uuid,
     /// 本代认证控制连接的建立时间，用于连续在线确认。
     pub connected_at: i64,
+    /// 协商的主动心跳间隔，单位为秒，无值时未协商此能力
     pub heartbeat_secs: Option<u16>,
     pub heartbeat: Option<std::sync::Arc<crate::ControlHeartbeat>>,
     pub managed: bool,
@@ -21,6 +24,7 @@ pub struct Control {
     pub commands: mpsc::Sender<Response>,
     pub work_latency: std::sync::Arc<crate::metrics::ProviderLatency>,
     pub certificate: String,
+    /// 持久签发代次，可跨同一张证书的多次控制连接保持一致
     pub identity_generation: i64,
     pub udp_session: bool,
     pub proxy_protocol: bool,
@@ -35,6 +39,7 @@ pub struct Control {
     pub relay_compression: Option<bool>,
 }
 
+/// 尚未领取的一次性工作票据，绑定提供端和当前控制代次
 pub struct Pending {
     pub device: String,
     pub path: String,
@@ -45,13 +50,16 @@ pub struct Pending {
     pub ready: oneshot::Sender<Bound>,
 }
 
+/// 已绑定并移交转发任务的提供端数据流及认证有效期
 pub struct Bound {
     pub socket: Socket,
+    /// 认证有效期的 Unix 秒值，使用方应同时监听设备吊销信号
     pub expires: i64,
     pub device_use: DeviceUse,
     pub identity_generation: i64,
 }
 
+/// 仅允许票据登记的设备通过原控制代次领取数据流
 pub fn matches_provider(ticket: &Pending, device: &Client, generation: Option<Uuid>) -> bool {
     ticket.device == device.id && generation == Some(ticket.control_generation)
 }

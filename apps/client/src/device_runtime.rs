@@ -48,6 +48,7 @@ impl Running {
     }
 }
 
+/// 只在控制连接下发的租约内运行扩展。通道关闭或租约过期时回收监听和 TUN 接口
 pub(crate) async fn serve(
     mut configs: watch::Receiver<Option<ExtensionConfig>>,
     receipts: mpsc::Sender<(uuid::Uuid, String, bool)>,

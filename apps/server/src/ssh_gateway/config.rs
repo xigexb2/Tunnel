@@ -64,12 +64,14 @@ fn read_file(path: &Path, limit: u64, private: bool, bytes: &mut Vec<u8>) -> Res
     Ok(())
 }
 
+/// 以有界方式读取本地 SSH 授权策略文件
 pub(super) fn read_policy_file(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     read_file(path, MAX_CONFIG_BYTES, false, &mut bytes)?;
     Ok(bytes)
 }
 
+/// 解析本地授权策略并验证主机密钥、用户和监听冲突
 pub(super) fn parse(
     path: &Path,
     bind: SocketAddr,
@@ -121,6 +123,7 @@ pub(super) fn parse(
     Ok((key, users))
 }
 
+/// 读取 SSH 主机私钥，并传播解析或文件错误
 pub(super) fn read_host_key(path: &Path) -> Result<PrivateKey> {
     let mut key_bytes = Zeroizing::new(Vec::new());
     read_file(path, MAX_KEY_BYTES, true, &mut key_bytes)?;
@@ -132,6 +135,7 @@ pub(super) fn read_host_key(path: &Path) -> Result<PrivateKey> {
     Ok(key)
 }
 
+/// 将平台下发的 SSH 用户授权转换为运行时策略
 pub(super) fn managed_user(public_key: &str, endpoints: HashSet<SocketAddr>) -> Result<UserConfig> {
     let key = PublicKey::from_openssh(public_key).context("解析平台 SSH 公钥")?;
     let key = key
@@ -184,6 +188,7 @@ fn validate_user(file: UserFile) -> Result<(String, UserConfig)> {
     Ok((file.username, UserConfig { endpoints, keys }))
 }
 
+/// 判断同一传输入口的绑定地址是否发生冲突
 pub(super) fn conflicts(left: SocketAddr, right: SocketAddr) -> bool {
     left.port() == right.port()
         && (left.ip() == right.ip()
@@ -192,6 +197,7 @@ pub(super) fn conflicts(left: SocketAddr, right: SocketAddr) -> bool {
             || (right.is_ipv6() && right.ip().is_unspecified()))
 }
 
+/// 检查授权目标地址是否符合 SSH TCP 转发约束
 pub(super) fn valid_endpoint(endpoint: SocketAddr) -> bool {
     endpoint.port() != 0
         && match endpoint {

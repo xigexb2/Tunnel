@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS mapping_device_assignments (
 );
 "#;
 
+/// 配置回执对应的资源类别
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceKind {
@@ -71,6 +72,7 @@ impl ResourceKind {
     }
 }
 
+/// 配置从持久化、下发到生效的独立回执阶段
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -113,6 +115,7 @@ impl Phase {
     }
 }
 
+/// 借用的一次配置操作身份，用于关联各阶段回执
 pub struct Operation<'a> {
     pub id: &'a str,
     pub owner: &'a str,
@@ -123,6 +126,7 @@ pub struct Operation<'a> {
     pub revision: i64,
 }
 
+/// 一条有持久顺序的配置回执，携带操作、会话和结果信息
 #[derive(Debug, Serialize)]
 pub struct ConfigurationEvent {
     pub operation_id: String,
@@ -139,6 +143,7 @@ pub struct ConfigurationEvent {
 }
 
 impl ConfigurationEvent {
+    /// 借用当前事件的操作标识和版本，便于为后续阶段追加回执
     pub fn operation(&self) -> Operation<'_> {
         Operation {
             id: &self.operation_id,
@@ -236,6 +241,7 @@ impl Database {
         Ok(())
     }
 
+    /// 按账号和操作编号返回首条持久化阶段回执，缺失时返回空值
     pub async fn configuration_operation(
         &self,
         owner: &str,
@@ -254,6 +260,7 @@ impl Database {
         }))
     }
 
+    /// 在现有驱动事务内查询指定资源、设备和版本最近的持久化回执
     pub(crate) async fn configuration_revision_native(
         &self,
         tx: &mut NativeTransaction,

@@ -1,3 +1,5 @@
+//! 管理持久化代理快照，密码加密保存，写入串行提交
+
 use super::model::{Document, Input, MAX_PROXIES, Report, Row, now};
 use anyhow::{Context, Result, anyhow, ensure};
 use data_encoding::BASE64URL_NOPAD;
@@ -89,6 +91,7 @@ impl DownloadProxies {
         self.0.document.read().await.clone()
     }
 
+    /// 与 GeoX 设置变更共用锁，保护引用校验与代理删除的先后关系
     pub(crate) fn reference_lock(&self) -> Arc<Mutex<()>> {
         self.0.references.clone()
     }
@@ -194,6 +197,7 @@ impl DownloadProxies {
         Ok(endpoints)
     }
 
+    /// 查询期间若配置已变更，拒绝将旧连接结果记入新配置
     pub(super) async fn save_report(&self, checked: Row, report: Report) -> Result<Row> {
         self.change(move |_, document| {
             let row = document

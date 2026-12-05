@@ -12,6 +12,7 @@ use sqlx::{FromRow, QueryBuilder, Row};
 const DAY_MS: i64 = 86_400_000;
 const RETENTION_BATCH: i64 = 500;
 
+/// 当前清理批次的删除量和后续清理提示
 #[derive(Default)]
 pub struct Cleanup {
     pub removed: u64,
@@ -25,6 +26,7 @@ impl Cleanup {
     }
 }
 
+/// 各时间桶粒度的持久保留水位，时间单位为 Unix 毫秒
 #[derive(Default, FromRow)]
 pub(super) struct Cutoffs {
     minute_before: i64,
@@ -52,6 +54,7 @@ impl Cutoffs {
         ]
     }
 
+    /// 按当前水位过滤写入时间桶，禁止重放产生已过保存期的细粒度数据
     pub(super) fn retained(&self, buckets: &[(&'static str, i64)]) -> Vec<(&'static str, i64)> {
         buckets
             .iter()
@@ -74,6 +77,7 @@ impl Database {
         .unwrap_or_default())
     }
 
+    /// 在缺少记录时创建单行流量保留水位
     pub async fn initialize_flow_retention(&self) -> Result<()> {
         let sql = match self.backend {
             Backend::Mysql => {
@@ -89,6 +93,7 @@ impl Database {
         })
     }
 
+    /// 检查是否仍有上次未清理完的历史条目
     pub async fn history_cleanup_pending(&self) -> Result<bool> {
         let pending: i64 = native_read!(self, pool, {
             sqlx::query_scalar("SELECT pending FROM flow_retention WHERE slot=1")
@@ -120,11 +125,13 @@ impl Database {
         })
     }
 
+    /// 先持久推进保留水位，再分批处理过期历史
     pub async fn clean_history(&self, now: i64) -> Result<Cleanup> {
         let cutoffs = self.advance_retention(now).await?;
         self.clean_history_page(&cutoffs).await
     }
 
+    /// 按照已持久水位继续清理，无需重新计算保留边界
     pub async fn continue_history_cleanup(&self) -> Result<Cleanup> {
         let cutoffs = native_read!(self, pool, {
             sqlx::query_as(

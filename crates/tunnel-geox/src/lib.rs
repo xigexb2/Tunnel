@@ -26,9 +26,12 @@ use tokio::{
     sync::{Mutex, Notify},
 };
 
+/// 验证完整下载内容的回调。成功时调用端才会进入写入阶段
 pub type ValidateDownload = fn(&[u8]) -> Result<()>;
 
+/// 通过指定下载配置取得数据，文件传输时遵守调用端的大小限制
 pub trait Fetcher: Send + Sync {
+    /// 下载指定地址的数据，按字节限制接收内容并应用格式校验
     fn fetch<'a>(
         &'a self,
         url: &'a str,
@@ -40,6 +43,7 @@ pub trait Fetcher: Send + Sync {
 
 static ACTIVE: RwLock<Weak<Inner>> = RwLock::new(Weak::new());
 
+/// 持有 GeoX 的持久设置、更新调度与不可变运行快照
 #[derive(Clone)]
 pub struct GeoX(Arc<Inner>);
 
@@ -58,15 +62,22 @@ struct Runtime {
     status: Status,
 }
 
+/// 管理端可展示的数据加载与更新状态
 #[derive(Clone, Default, Serialize)]
 pub struct Status {
+    /// 已登记或正在执行一次更新
     pub updating: bool,
+    /// 最近一次成功安装的 Unix 时间戳，单位为秒
     pub last_success_at: Option<u64>,
+    /// 最近一次尝试更新的 Unix 时间戳，单位为秒
     pub last_attempt_at: Option<u64>,
+    /// 可直接展示的最后一次更新错误
     pub error: Option<&'static str>,
+    /// 当前卷已加载可查询的数据批次
     pub ready: bool,
 }
 
+/// 供管理端一次读取的 GeoX 策略与状态
 #[derive(Serialize)]
 pub struct View {
     pub settings: Settings,
@@ -75,6 +86,7 @@ pub struct View {
 }
 
 impl GeoX {
+    /// 加载当前卷已发布的数据与设置，随后发布运行快照
     pub async fn open(data: &Path) -> Result<Self> {
         let dir = data.join("geox");
         let path = dir.clone();
@@ -101,15 +113,18 @@ impl GeoX {
         Ok(Self(inner))
     }
 
+    /// 捕获当前不可变查询视图，调用端可在后续更新期间继续使用
     pub fn snapshot(&self) -> GeoSnapshot {
         let state = self.read();
         GeoSnapshot::new(state.settings.enabled, state.data.clone())
     }
 
+    /// 按当前快照匹配规则，数据无法支持判断时返回空值
     pub fn matches(&self, selector: &GeoSelector, ip: IpAddr) -> Option<bool> {
         self.snapshot().matches(selector, ip)
     }
 
+    /// 读取管理界面需要的当前配置和状态
     pub fn view(&self) -> View {
         let state = self.read();
         View {
@@ -119,6 +134,7 @@ impl GeoX {
         }
     }
 
+    /// 在独立任务中串行提交配置，发布状态前先持久化。调用方取消等待时，已启动的提交可以继续
     pub async fn save(&self, settings: Settings) -> Result<()> {
         settings.validate()?;
         let inner = Arc::clone(&self.0);
@@ -151,6 +167,7 @@ impl GeoX {
         .await?
     }
 
+    /// 满足当前启用条件时登记一次手动更新，已在更新时返回否定结果
     pub fn request_update(&self) -> bool {
         let mut state = self.write();
         if !state.settings.enabled || state.status.updating {
@@ -163,6 +180,7 @@ impl GeoX {
         true
     }
 
+    /// 监听手动更新和自动调度信号，通过提供的下载器更新整批数据
     pub async fn run(&self, fetcher: Arc<dyn Fetcher>) {
         loop {
             if let Some((settings, revision)) = self.next_update() {
@@ -272,6 +290,7 @@ fn unix_seconds() -> u64 {
         .as_secs()
 }
 
+/// 取得已发布的进程级查询视图，初始化前返回空快照
 pub fn active_snapshot() -> GeoSnapshot {
     ACTIVE
         .read()

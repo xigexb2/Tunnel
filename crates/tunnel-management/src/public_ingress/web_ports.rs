@@ -1,4 +1,4 @@
-//! 管理端按工作区、保留端口和证书资格校验 Web 监听。
+//! 管理端按账号归属、保留端口和证书资格校验 Web 监听。
 
 use crate::{
     Api, ApiError, auth, failure,

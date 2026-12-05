@@ -1,3 +1,5 @@
+//! 串行归档已封存的日志文件，并维护退出排空与过期清理
+
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::fs::{self, OpenOptions};
@@ -23,6 +25,7 @@ const TICK: Duration = Duration::from_secs(5);
 const ARCHIVE_RETRY: Duration = Duration::from_secs(30);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// 共享归档终止及排空信号
 #[derive(Default)]
 pub(crate) struct Control {
     abandon: AtomicBool,
@@ -30,6 +33,7 @@ pub(crate) struct Control {
 }
 
 impl Control {
+    /// 报告当前归档线程是否已进入排空阶段
     pub(crate) fn draining(&self) -> bool {
         self.deadline.get().is_some()
     }
@@ -49,11 +53,13 @@ impl Control {
     }
 }
 
+/// 持有日志归档线程的等待句柄
 pub(crate) struct Worker {
     thread: Mutex<Option<JoinHandle<io::Result<()>>>>,
 }
 
 impl Worker {
+    /// 启动与当前日志写入器配对的独立归档线程
     pub(crate) fn spawn(shared: Arc<Shared>, signals: Receiver<()>) -> io::Result<Self> {
         let thread = thread::Builder::new()
             .name("tunnel-log-archive".into())
@@ -63,6 +69,7 @@ impl Worker {
         })
     }
 
+    /// 发出排空信号并等待归档线程完成关闭
     pub(crate) fn shutdown(&self, shared: &Shared) -> io::Result<()> {
         // 与正常写入串行，确保停止信号发出后不再产生新的待归档文件。
         let active = shared.lock()?;
@@ -75,6 +82,7 @@ impl Worker {
         self.join()
     }
 
+    /// 通知归档线程放弃排空并等待退出
     pub(crate) fn cancel(&self, shared: &Shared) {
         shared.control.abandon.store(true, Ordering::Relaxed);
         shared.notify_worker();

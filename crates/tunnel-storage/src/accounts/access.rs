@@ -22,6 +22,7 @@ pub(crate) const SCHEMA: &[&str] = &[
     )",
 ];
 
+/// 区分已提交、目标缺失、修订冲突及不可变更等授权修改结果
 pub enum AccessChange<T> {
     Applied(T),
     Missing,
@@ -29,6 +30,7 @@ pub enum AccessChange<T> {
     Protected,
 }
 
+/// 账号权限更新请求，未填写的属性保持现值，时间使用 Unix 毫秒
 pub struct AccountAccessUpdate<'a> {
     pub actor: &'a str,
     pub expected_revision: i64,
@@ -63,6 +65,7 @@ impl Database {
             .await
     }
 
+    /// 按账号快照更新密码哈希，认证状态已变化时返回 `false`
     pub async fn change_password(&self, account: &Account, new: &str) -> Result<bool> {
         self.repository.write_password(self, account, new).await
     }

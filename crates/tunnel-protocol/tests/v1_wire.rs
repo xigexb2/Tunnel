@@ -1,4 +1,4 @@
-//! 用已部署的 V1 报文验证当前编码和解码。
+//! 用独立保存的 V1 线上字节验证编解码和固定握手标识
 
 use anyhow::{Context, Result};
 use tunnel_protocol::{

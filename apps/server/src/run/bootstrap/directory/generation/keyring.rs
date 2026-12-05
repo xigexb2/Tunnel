@@ -22,6 +22,7 @@ impl Drop for Keyring {
     }
 }
 
+/// 为候选代次生成新通知密钥，并带入既有密钥以继续解封历史配置
 pub(super) fn generate(current: &Path, candidate: &Path, generation: &str) -> Result<()> {
     let contents = super::read_regular(current, 4096)?;
     let previous = NotificationCipher::from_keyring(current)?;

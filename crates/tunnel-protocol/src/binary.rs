@@ -9,6 +9,7 @@ pub mod message;
 
 const MAX_DEPTH: usize = 32;
 
+/// 将一条消息编码为拥有独立缓冲区的 MessagePack，结果超过帧上限时返回错误
 pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
     let mut payload = Vec::new();
     // 命名字段支持带标签枚举与可省略字段，地址类型统一采用规范串值。
@@ -23,6 +24,7 @@ pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
     Ok(payload)
 }
 
+/// 从有限字节和嵌套深度的载荷解出一条完整消息，拒绝尾随数据
 pub fn decode<T: DeserializeOwned>(payload: &[u8]) -> Result<T> {
     ensure!(payload.len() <= crate::MAX_FRAME, "隧道消息过大");
     let mut decoder = rmp_serde::Deserializer::new(payload).with_human_readable();

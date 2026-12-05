@@ -18,6 +18,7 @@ struct KeyIssueState {
 }
 
 impl Database {
+    /// 验证客户端登记密钥及证书请求，在设备授权和代次允许时交付证书
     pub async fn issue_device_key(
         &self,
         issuer: &Arc<pki::Issuer>,

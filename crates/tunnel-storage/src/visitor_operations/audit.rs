@@ -24,12 +24,14 @@ CREATE TABLE IF NOT EXISTS visitor_config_head (
 );
 "#;
 
+/// 管理写入返回的操作编号及访问配置版本
 #[derive(Serialize)]
 pub struct VisitorConfigWrite {
     pub operation_id: String,
     pub revision: i64,
 }
 
+/// 已保存的访问设备配置操作，记录当前下发会话和应用状态
 pub struct VisitorConfigOperation {
     pub operation_id: String,
     pub path: String,
@@ -61,6 +63,7 @@ visitor_operation_row!(PgRow);
 visitor_operation_row!(MySqlRow);
 
 impl VisitorConfigOperation {
+    /// 当前会话代次尚未下发该操作时返回真
     pub fn needs_dispatch(&self, session: &str) -> bool {
         self.dispatch_session != session
     }
@@ -84,6 +87,7 @@ impl VisitorConfigOperation {
 }
 
 impl Database {
+    /// 在授权变更事务中推进访问配置版本并生成新操作编号
     pub(super) async fn save_visitor_operation(
         &self,
         tx: &mut NativeTransaction,
@@ -313,6 +317,7 @@ impl Database {
     }
 }
 
+/// 访问端下发或应用回执的持久状态结果
 #[derive(Clone, Copy)]
 pub enum VisitorDispatchOutcome {
     Applied,

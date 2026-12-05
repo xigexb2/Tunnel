@@ -11,6 +11,7 @@ const REPLY_LINE: usize = 512;
 const REPLY_LINES: usize = 32;
 const STEP: Duration = Duration::from_secs(2);
 
+/// 在连接内复用受限的回复缓冲区，命令和回复始终串行处理
 pub(super) struct Connection<S> {
     stream: BufReader<S>,
     line: Vec<u8>,
@@ -72,6 +73,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         Ok(self.stream.into_inner())
     }
 
+    /// 在同一个步骤期限内读取完整的多行回复
     pub(super) async fn reply(&mut self) -> Result<Reply, SendResult> {
         timeout(STEP, self.read_reply())
             .await
@@ -125,6 +127,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         self.reply().await
     }
 
+    /// 正文写入或回复异常时保留未知状态，避免重试已经送达的邮件
     pub(super) async fn submit(&mut self, data: &[u8]) -> Result<Reply, SendResult> {
         timeout(STEP, self.write(data))
             .await

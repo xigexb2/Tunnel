@@ -9,6 +9,7 @@ use super::{config, policy::Policy};
 
 const RELOAD_INTERVAL: Duration = Duration::from_secs(2);
 
+/// 轮询本地授权文件，校验成功后为后续认证发布新快照
 pub(super) async fn run(
     path: PathBuf,
     bind: SocketAddr,

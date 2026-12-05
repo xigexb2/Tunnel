@@ -2,6 +2,7 @@
 
 use super::*;
 
+/// 设备永久吊销记录，保存操作人、原因和 Unix 秒时间
 #[derive(Serialize)]
 pub struct DeviceRevocation {
     pub actor: String,
@@ -38,6 +39,7 @@ impl Database {
         .is_some())
     }
 
+    /// 读取设备的永久吊销记录，未吊销时返回空值
     pub(super) async fn device_revocation(
         &self,
         tx: &mut NativeTransaction,
@@ -53,6 +55,7 @@ impl Database {
         }))
     }
 
+    /// 在当前事务中拒绝不可准入的设备
     pub(crate) async fn ensure_device_usable(
         &self,
         tx: &mut NativeTransaction,
@@ -65,6 +68,7 @@ impl Database {
         Ok(())
     }
 
+    /// 确认当前账号具备设备归属且目标仍允许管理
     pub(super) async fn ensure_manageable(
         &self,
         tx: &mut NativeTransaction,

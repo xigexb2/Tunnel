@@ -25,6 +25,7 @@ const RECAPTURED: &str = "files-incoming-recaptured";
 const REVERTED: &str = "files-reverted";
 const FINISHED: &str = "files-finished";
 
+/// 标记当前目录下不参与文件替换的暂存槽、日志锁和 SQLite 文件
 pub(super) fn reserved_entry(name: &str, logs: bool) -> bool {
     let name = name.to_ascii_lowercase();
     name.starts_with(SLOT_PREFIX)
@@ -53,12 +54,14 @@ struct RootPlan {
     incoming: Vec<String>,
 }
 
+/// 数据和日志两侧可恢复的文件替换计划，包含暂存路径和旧文件位置
 pub(super) struct Files {
     stage: PathBuf,
     plan: Plan,
 }
 
 impl Files {
+    /// 在修改现场目录前准备两侧暂存内容，并持久化文件替换计划
     pub(super) fn prepare(
         data: &Path,
         logs: &Path,
@@ -91,6 +94,7 @@ impl Files {
         Ok(files)
     }
 
+    /// 从已持久化的计划恢复两侧路径，供崩溃后继续收尾或回滚
     pub(super) fn resume(
         data: &Path,
         logs: &Path,
@@ -147,6 +151,7 @@ impl Files {
         Ok(())
     }
 
+    /// 逐侧移动旧内容并发布快照；中途失败由持久化计划驱动回滚
     pub(super) fn apply(&self) -> Result<()> {
         ensure!(
             self.has(READY)? && !self.has(REVERTING)? && !self.has(FINISHED)?,
@@ -168,6 +173,7 @@ impl Files {
         self.mark(APPLIED)
     }
 
+    /// 根据进度回退两侧变更，允许异常重启后再次执行
     pub(super) fn rollback(&self) -> Result<()> {
         if self.has(REVERTED)? {
             return Ok(());
@@ -191,6 +197,7 @@ impl Files {
         self.mark(REVERTED)
     }
 
+    /// 已确认完成或回滚后，释放此次恢复使用的暂存目录
     pub(super) fn finish(&self) -> Result<()> {
         ensure!(
             self.has(REVERTED)? || (self.has(APPLIED)? && !self.has(REVERTING)?),

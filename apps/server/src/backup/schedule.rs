@@ -4,6 +4,7 @@ use super::catalog::Settings;
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use chrono_tz::{GapInfo, Tz};
 
+/// 提取决定定时备份生效时刻的设置字段
 pub(super) fn configured(settings: &Settings) -> (bool, u8, u8, &str) {
     (
         settings.enabled,
@@ -13,6 +14,7 @@ pub(super) fn configured(settings: &Settings) -> (bool, u8, u8, &str) {
     )
 }
 
+/// 计算当前应登记的本地自然日，同一天已登记时返回空值
 pub(super) fn due_day(
     settings: &Settings,
     last_scheduled: Option<NaiveDate>,

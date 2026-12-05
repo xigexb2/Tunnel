@@ -13,10 +13,12 @@ const ADVANCE_JOURNAL: &str =
     "UPDATE flow_journal_sources SET last_batch=? WHERE id=? AND last_batch<>?";
 
 impl Database {
+    /// 在流量写事务中累计聚合样本与归属样本，相同批次不重复入账
     pub async fn save_flow_batch(&self, batch: &FlowBatch) -> Result<()> {
         self.save_collected_flow(batch, None).await
     }
 
+    /// 以日志身份和游标登记重放进度，并同事务累计尚保留的时间桶
     pub async fn save_journaled_flow(&self, source: Uuid, batch: &FlowBatch) -> Result<()> {
         self.save_collected_flow(batch, Some(source)).await
     }
@@ -138,7 +140,7 @@ where
     let mut query = QueryBuilder::new(
         "INSERT INTO flow_history(period,owner,device,bucket,bytes_up,bytes_down,datagrams_up,datagrams_down) ",
     );
-    // 一个批次最多 30 行乘四个时间桶和八列，兼容旧 SQLite 的绑定上限。
+    // 一个批次最多 30 行乘四个时间桶和八列，将 SQL 参数数量限制在 960 个
     query.push_values(
         rows.iter()
             .flat_map(|row| buckets.iter().map(move |bucket| (row, bucket))),

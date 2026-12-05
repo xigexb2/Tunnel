@@ -22,6 +22,7 @@ const ARTIFACT_NAMES: [&str; 4] = [
 const MAX_CERTIFICATE: u64 = 64 * 1024;
 const MAX_PRIVATE_KEY: u64 = 16 * 1024;
 
+/// 同时保护 ACME 持久账户状态和签发过程产生的临时文件
 pub(super) struct Workspace {
     path: PathBuf,
     output: PathBuf,
@@ -29,6 +30,7 @@ pub(super) struct Workspace {
 }
 
 impl Workspace {
+    /// 按签发域名锁定账户工作区，并清理上次留下的临时材料
     pub(super) fn open(base: &Path, host: &str) -> Result<Self, IssueError> {
         let path = base.join(format!("{:x}", Sha256::digest(host.as_bytes())));
         private_dir(&path).map_err(|_| IssueError::Unavailable)?;
@@ -62,10 +64,12 @@ impl Workspace {
         Ok(workspace)
     }
 
+    /// 返回子进程使用的 ACME 工作目录路径
     pub(super) fn path(&self) -> &Path {
         &self.path
     }
 
+    /// 按各自大小上限读取签发后的证书链和对应私钥
     pub(super) async fn read_certificate(&self) -> Result<IssuedCertificate, IssueError> {
         let certificate_pem =
             read_pem(&self.output.join(CERTIFICATE_FILE), MAX_CERTIFICATE).await?;
@@ -97,6 +101,7 @@ impl Drop for Workspace {
     }
 }
 
+/// 准备私有目录，并校验已有目录类型和权限
 pub(super) fn private_dir(path: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();
     builder.recursive(true);

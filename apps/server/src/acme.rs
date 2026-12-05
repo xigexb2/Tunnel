@@ -7,9 +7,11 @@ use std::{future::pending, path::PathBuf, sync::Arc};
 use tunnel_management::acme::{Availability, Issuer};
 use tunnel_session::State;
 
+/// 持有可选的本地 ACME 签发器，生命周期与网关代次一致
 pub(crate) struct Renewal(Option<Arc<dyn Issuer>>);
 
 impl Renewal {
+    /// 配置指定的 ACME 程序。缺省时关闭 DNS-01 自动签发
     pub(crate) fn load(
         executable: Option<PathBuf>,
         directory: PathBuf,
@@ -28,10 +30,12 @@ impl Renewal {
         Ok(Self(Some(Arc::new(issuer))))
     }
 
+    /// 向管理面报告当前进程可用的签发能力
     pub(crate) fn availability(&self) -> Availability {
         Availability(self.0.is_some())
     }
 
+    /// 监督当前运行代次的 DNS-01 签发任务。取消时回收子进程
     pub(crate) async fn run(&self, state: Arc<State>) {
         let Some(issuer) = &self.0 else {
             return pending().await;

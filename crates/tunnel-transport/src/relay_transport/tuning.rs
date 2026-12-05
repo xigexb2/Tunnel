@@ -7,13 +7,19 @@ use socket2::{SockRef, TcpKeepalive};
 use std::time::Duration;
 use tokio::net::TcpStream;
 
+/// 中继角色共用的 TCP、QUIC 和 KCP 传输参数
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RelayTransportTuning {
+    /// TCP 保活启动前的空闲秒数，零表示禁用
     pub tcp_keepalive_secs: u16,
+    /// QUIC 本端无网络活动的截止时间，单位为秒
     pub quic_idle_timeout_secs: u16,
+    /// QUIC 保活间隔的秒数，零表示禁用，缺省时采用各角色默认值
     pub quic_keepalive_secs: Option<u16>,
+    /// KCP 最大传输单元，单位为字节
     pub kcp_mtu: u16,
+    /// KCP 会话空闲回收时间，单位为秒
     pub kcp_idle_timeout_secs: u16,
 }
 
@@ -30,6 +36,7 @@ impl Default for RelayTransportTuning {
 }
 
 impl RelayTransportTuning {
+    /// 校验协议参数范围，并确保启用的 QUIC 保活早于空闲期限
     pub fn validate(self) -> Result<()> {
         ensure!(
             self.tcp_keepalive_secs == 0 || (5..=600).contains(&self.tcp_keepalive_secs),
@@ -67,12 +74,17 @@ impl RelayTransportTuning {
     }
 }
 
+/// 提供端工作中继的拨号、预热及复用上限
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RelayClientTuning {
+    /// 单次建立或重用中继的整体拨号期限，单位为毫秒
     pub dial_timeout_ms: u32,
+    /// 预热连接保留在池内的空闲上限，单位为毫秒
     pub pool_idle_ms: u16,
+    /// 连接池后台补充检查间隔，单位为毫秒
     pub pool_refill_ms: u16,
+    /// 每条 Yamux 承载允许提交的最大工作流数量
     pub yamux_max_streams: u8,
     pub transport: RelayTransportTuning,
 }
@@ -113,6 +125,7 @@ impl RelayClientTuning {
     }
 }
 
+/// 设置低延迟和可选 TCP 保活，平台拒绝设置时继续使用连接
 pub fn tune_relay_tcp(tcp: &TcpStream, keepalive_secs: u16) {
     crate::tune_tcp(tcp);
     if keepalive_secs != 0 {

@@ -8,6 +8,7 @@ pub const DEFAULT_IDLE_MS: u32 = 30_000;
 pub const MIN_IDLE_MS: u32 = 1_000;
 pub const MAX_IDLE_MS: u32 = 300_000;
 
+/// 网关或提供端连接业务目标时使用的协议
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetProtocol {
@@ -19,6 +20,7 @@ pub enum TargetProtocol {
     Wss,
 }
 
+/// 将原生业务负载转换为 HTTP 或 WebSocket 请求时使用的数据格式
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetEncoding {
@@ -29,6 +31,7 @@ pub enum TargetEncoding {
     Multipart,
 }
 
+/// HTTP 与 WebSocket 目标使用的路径、请求方式、数据编码及头规则
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TargetAdapter {
@@ -41,6 +44,7 @@ pub struct TargetAdapter {
     pub request_headers: Vec<http_headers::Rule>,
 }
 
+/// 可省略的目标覆盖项，缺省时沿用原生入口协议和默认空闲超时
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TargetSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,16 +56,19 @@ pub struct TargetSettings {
 }
 
 impl TargetSettings {
+    /// 所有覆盖项均缺省时返回真
     pub fn is_empty(&self) -> bool {
         self.target_protocol.is_none()
             && self.target_idle_ms.is_none()
             && self.target_adapter.is_none()
     }
 
+    /// 返回生效的业务目标空闲超时，单位为毫秒
     pub fn idle_ms(&self) -> u32 {
         self.target_idle_ms.unwrap_or(DEFAULT_IDLE_MS)
     }
 
+    /// 从显式覆盖或入口类型取得连接下游的实际协议
     pub fn protocol(&self, ingress: crate::Kind) -> TargetProtocol {
         self.target_protocol.unwrap_or(match ingress {
             crate::Kind::Tcp => TargetProtocol::Tcp,
@@ -69,6 +76,7 @@ impl TargetSettings {
         })
     }
 
+    /// 校验超时范围和目标协议是否允许下发请求格式
     pub fn validate(&self, ingress: crate::Kind) -> Result<()> {
         let protocol = self.protocol(ingress);
         ensure!(
@@ -91,6 +99,7 @@ impl TargetSettings {
 }
 
 impl TargetAdapter {
+    /// 判断构造下游请求是否需要保留原生业务源地址
     pub fn uses_source(&self) -> bool {
         self.request_headers.iter().any(|header| {
             matches!(

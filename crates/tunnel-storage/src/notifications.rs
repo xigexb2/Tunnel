@@ -53,6 +53,7 @@ const MAX_ATTEMPTS: i64 = 6;
 const DELIVERY_TTL: i64 = 3600;
 const RETENTION_SECS: i64 = 30 * 86_400;
 
+/// 通知写入错误，区分资源缺失、并发冲突和配置约束未满足
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationStoreError {
     NotFound,
@@ -97,6 +98,7 @@ native_rows!(NotificationChannel {
     revision: integer,
 });
 
+/// 告警规则配置，保存账号作用域、触发条件及关联渠道
 #[derive(Clone, Serialize)]
 pub struct AlertRule {
     pub id: String,
@@ -115,11 +117,13 @@ pub struct AlertRule {
 }
 
 impl AlertRule {
+    /// 按给定时间检查临时静默或周期静默是否生效
     pub fn muted_at(&self, at: i64) -> bool {
         at < self.mute_until || self.policy.in_quiet_hours(at)
     }
 }
 
+/// 一次指标观测及规则判断所需的资源、时间与测量数据
 pub struct AlertObservation {
     pub owner: String,
     pub resource: String,
@@ -133,6 +137,7 @@ pub struct AlertObservation {
     pub body: String,
 }
 
+/// 规则与资源对应的持久告警实例，记录当前状态和时间
 #[derive(Serialize)]
 pub struct AlertInstance {
     pub id: String,
@@ -162,6 +167,7 @@ native_rows!(AlertInstance {
     suppressed: integer,
 });
 
+/// 通知投递的持久状态和下一次尝试条件
 #[derive(Serialize)]
 pub struct NotificationDelivery {
     pub id: String,
@@ -205,6 +211,7 @@ native_rows!(NotificationDelivery {
     parent_id: text,
 });
 
+/// 供投递执行器渲染的结构化事件字段
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NotificationMessage {
@@ -245,6 +252,7 @@ impl NotificationMessage {
     }
 }
 
+/// 已被执行器领取的投递及该次尝试需要的参数
 pub struct ClaimedDelivery {
     pub delivery: NotificationDelivery,
     pub attempt_id: String,
@@ -265,6 +273,7 @@ native_rows!(SmtpProgress {
     refused: integer
 });
 
+/// 执行器报告的投递结果，区分成功、可重试和终止状态
 pub enum DeliveryOutcome {
     Succeeded,
     Retry { at: i64, code: &'static str },
@@ -274,6 +283,7 @@ pub enum DeliveryOutcome {
 }
 
 impl Database {
+    /// 启动时登记通知业务需要的默认定义
     pub(super) async fn seed_notifications(&self) -> Result<()> {
         let statement = if matches!(self.backend, Backend::Mysql) {
             "INSERT INTO notification_gate (id,epoch) VALUES(1,0),(2,0) ON DUPLICATE KEY UPDATE id=id"

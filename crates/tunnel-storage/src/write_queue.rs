@@ -14,12 +14,14 @@ const QUEUE_LIMITS: [usize; 2] = [64, 16];
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
 const OBSERVATION_THRESHOLD: Duration = Duration::from_millis(20);
 
+/// SQLite 写入排队类别，管理和流量分别保留有界等待量
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Lane {
     Management,
     Traffic,
 }
 
+/// 本进程 SQLite 写入准入队列，一次只发放一个写许可
 #[derive(Default)]
 pub(super) struct WriteQueue {
     inner: Mutex<Queue>,
@@ -33,6 +35,7 @@ struct Queue {
 }
 
 impl WriteQueue {
+    /// 无等待直接尝试获得许可，供可在繁忙时跳过的后台维护使用
     pub(super) fn try_idle(self: &Arc<Self>) -> Option<Permit> {
         let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         if state.busy {
@@ -92,6 +95,7 @@ impl WriteQueue {
     }
 }
 
+/// 写入许可，释放后把执行机会交给下一个有效等待者
 pub(super) struct Permit {
     queue: Option<Arc<WriteQueue>>,
     acquired: Instant,
@@ -119,6 +123,8 @@ impl Drop for Permit {
 }
 
 impl Database {
+    /// SQLite 在 5 秒内取得写许可并完成传入的准入操作，超时返回连接池超时
+    /// 返回许可的持有者负责保证后续写入生命周期被覆盖，外部数据库不分配此许可
     pub(super) async fn admit<T>(
         &self,
         lane: Lane,

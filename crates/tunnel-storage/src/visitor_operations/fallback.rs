@@ -36,6 +36,7 @@ impl Database {
         }))
     }
 
+    /// 在访问授权事务内保存或移除 XTCP 的 STCP 回退路径
     pub(super) async fn save_xtcp_fallback(
         &self,
         tx: &mut NativeTransaction,

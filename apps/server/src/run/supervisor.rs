@@ -10,6 +10,7 @@ use tokio::{
 };
 use tunnel_logging::ProcessLog;
 
+/// 监督器为下一个代次指定的安全材料恢复要求
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Recovery {
     Disabled,
@@ -22,6 +23,7 @@ enum Outcome {
     LeaseExpired,
 }
 
+/// 处理每次网关代次退出，确保释放资源后再执行备份、恢复或重新启动
 pub(crate) fn supervise(args: RunArgs, logs: &Path, log: &ProcessLog) -> Result<()> {
     let backup = Backup::open(
         args.database.clone(),
@@ -60,6 +62,7 @@ pub(crate) fn supervise(args: RunArgs, logs: &Path, log: &ProcessLog) -> Result<
             }
         };
         if let Some(job) = backup.interrupted_restore() {
+            // 在重新打开监听前续办恢复，旧登录会话不能跨越数据库替换。
             signals.block_on(sessions.lock()).clear();
             signals.block_on(backup.process(job, log))?;
         }

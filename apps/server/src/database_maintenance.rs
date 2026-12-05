@@ -11,6 +11,7 @@ use tunnel_storage::{
     maintenance::{self, Endpoint},
 };
 
+/// 从已有 SQLite 数据目录生成独立快照的命令参数
 #[derive(clap::Args)]
 pub(crate) struct BackupArgs {
     #[command(flatten)]
@@ -20,6 +21,7 @@ pub(crate) struct BackupArgs {
     output: PathBuf,
 }
 
+/// 在启动检查锁下生成数据库和安全恢复状态报告
 pub(crate) async fn inspect(args: DatabaseArgs) -> Result<()> {
     let location = Location::resolve(args, false).await?;
     let report = maintenance::inspect(location.endpoint()).await?;
@@ -76,6 +78,7 @@ impl Location {
     }
 }
 
+/// 从已初始化的本地数据库创建一致快照并打印报告
 pub(crate) async fn backup(args: BackupArgs) -> Result<()> {
     let (url, dir) = tunnel_storage_sqlite::existing_location(&args.data.resolve()?).await?;
     let report = maintenance::backup_sqlite(sqlite_endpoint(&url, &dir), &args.output).await?;

@@ -17,6 +17,7 @@ const CHANNEL_LIMIT: usize = 8;
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const PROBE_DEADLINE: Duration = Duration::from_secs(3);
 const REFRESH_DEADLINE: Duration = Duration::from_secs(5);
+// 数据库不可读期间只短期沿用最近一次验证通过的管理员渠道配置
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 const SEND_DEADLINE: Duration = Duration::from_secs(6);
 
@@ -27,6 +28,7 @@ struct Target {
     recovery_template: Option<ChannelTemplate>,
 }
 
+/// 单个探测任务持有快照、连续故障与恢复时钟以及每渠道的尝试记录
 #[derive(Default)]
 struct Monitor {
     config: Vec<Target>,
@@ -55,6 +57,7 @@ pub(super) async fn run(worker: Arc<NotificationWorker>, state: Arc<State>) {
 }
 
 impl Monitor {
+    // 恢复后重新校验当前规则，再将故障期间的尽力尝试记入审计
     async fn recover(&mut self, worker: &NotificationWorker, db: &Database) {
         let now = *self.ready_at.get_or_insert_with(Instant::now);
         let refresh = self
@@ -166,6 +169,7 @@ async fn read_targets(worker: &NotificationWorker, db: &Database) -> Result<Vec<
     Ok(result)
 }
 
+// 数据库故障路径无法租赁持久化队列，只进行一次限时投递尝试
 async fn direct(worker: &NotificationWorker, target: &Target, active: bool) -> String {
     let id = Uuid::new_v4().to_string();
     let title = if active {

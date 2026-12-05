@@ -41,6 +41,7 @@ pub use quic::{quic_server_config, quic_server_config_with_tuning};
 pub use quic_stream::QuicStream;
 pub use tuning::{RelayClientTuning, RelayTransportTuning, tune_relay_tcp};
 
+/// 按设备证书代次保存中继协议、拨号预算和可复用的承载
 pub struct RelayConnector {
     endpoint: String,
     tls: ClientConnector,
@@ -59,10 +60,12 @@ enum RelayMode {
 }
 
 impl RelayConnector {
+    /// 使用默认中继能力和拨号参数创建连接器
     pub fn new(endpoint: &str, tls: &ClientConnector) -> Result<Self> {
         Self::with_features(endpoint, tls, RelayFeatures::default())
     }
 
+    /// 应用指定中继能力，连接预算使用默认值
     pub fn with_features(
         endpoint: &str,
         tls: &ClientConnector,
@@ -71,6 +74,9 @@ impl RelayConnector {
         Self::with_tuning(endpoint, tls, features, RelayClientTuning::default())
     }
 
+    /// 按地址选择中继协议，解析和校验均在拨号前完成
+    ///
+    /// QUIC 使用原生子流，其他协议可按协商启用 Yamux
     pub fn with_tuning(
         endpoint: &str,
         tls: &ClientConnector,
@@ -114,6 +120,9 @@ impl RelayConnector {
         })
     }
 
+    /// 在配置的整体拨号期限内建立或复用承载并交付工作流
+    ///
+    /// 调用方继续负责上传工作票据并等待网关确认，成功返回表示承载就绪
     pub async fn connect(&self) -> Result<Socket> {
         let budget = Duration::from_millis(u64::from(self.tuning.dial_timeout_ms));
         timeout(budget, async {
@@ -190,10 +199,12 @@ async fn dial_kcp(
     Err(error.unwrap_or_else(|| anyhow::anyhow!("中继地址解析为空")))
 }
 
+/// 在指定 UDP 地址使用默认传输参数监听 KCP
 pub async fn kcp_listener(address: SocketAddr) -> Result<KcpListener> {
     kcp_listener_with_tuning(address, RelayTransportTuning::default()).await
 }
 
+/// 校验传输参数并绑定 UDP 套接字，再移交 KCP 监听器
 pub async fn kcp_listener_with_tuning(
     address: SocketAddr,
     tuning: RelayTransportTuning,
@@ -204,6 +215,7 @@ pub async fn kcp_listener_with_tuning(
     Ok(KcpListener::from_socket(kcp_config_with_tuning(tuning), socket).await?)
 }
 
+/// 返回 KCP 默认传输参数，用于沿用中继监听与拨号设置
 pub fn kcp_config() -> KcpConfig {
     kcp_config_with_tuning(RelayTransportTuning::default())
 }

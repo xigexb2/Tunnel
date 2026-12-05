@@ -11,6 +11,7 @@ use url::Url;
 
 const MAX_PAYLOAD_BYTES: usize = 8192;
 
+/// 按渠道构造报文，签名使用本次发送的时间与对应平台约定
 pub(super) fn render(
     kind: &str,
     config: &Settings,
@@ -126,6 +127,7 @@ fn markdown_title(value: &str) -> String {
     result
 }
 
+/// 对时间戳、固定投递标识和实际请求正文签名，接收方可据此验签和去重
 pub(super) fn sign_webhook(
     headers: &mut HeaderMap,
     settings: &Settings,

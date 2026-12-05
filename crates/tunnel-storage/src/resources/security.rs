@@ -19,6 +19,7 @@ const MAX_RULES: usize = 128;
 const MAX_REMARK_BYTES: usize = 120;
 const MAX_RULES_JSON_BYTES: usize = 65_535;
 
+/// 安全组规则匹配后的放行或拒绝决定
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessAction {
@@ -88,6 +89,7 @@ impl From<PublicKind> for SecurityProtocol {
     }
 }
 
+/// 单条来源条件及其访问动作
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecurityRule {
@@ -105,6 +107,7 @@ pub struct SecurityRule {
     pub remark: Option<String>,
 }
 
+/// 安全组写入使用的默认动作、规则顺序和启用状态
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecurityGroupInput {
@@ -117,6 +120,7 @@ pub struct SecurityGroupInput {
     pub rules: Vec<SecurityRule>,
 }
 
+/// 账号自有的已持久化安全组
 #[derive(Serialize)]
 pub struct SecurityGroup {
     pub id: String,
@@ -237,6 +241,7 @@ impl CompiledRule {
     }
 }
 
+/// 预编译的访问控制策略，可按实际来源和协议反复判断
 #[derive(Clone)]
 pub struct AccessPolicy {
     rules: Vec<CompiledRule>,
@@ -253,6 +258,7 @@ impl AccessPolicy {
                 .all(|rule| rule.action == AccessAction::Deny)
     }
 
+    /// 构造默认拒绝全部请求的访问策略
     pub fn deny_all() -> Self {
         Self {
             rules: Vec::new(),
@@ -260,6 +266,7 @@ impl AccessPolicy {
         }
     }
 
+    /// 一次编译安全组规则，规则校验失败时返回错误
     pub fn compile(config: &SecurityGroupInput) -> Result<Self> {
         ensure!(
             !config.name.trim().is_empty() && config.name.len() <= 120,
@@ -301,6 +308,7 @@ impl AccessPolicy {
             .map_or((self.default, None), |rule| (rule.action, Some(rule.index)))
     }
 
+    /// 按来源、协议和本地端口求值，未匹配时使用安全组默认动作
     pub fn allows_for(
         &self,
         ip: IpAddr,

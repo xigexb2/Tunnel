@@ -2,6 +2,7 @@
 
 use serde_json::json;
 
+/// 支持的告警和测试场景，每项包含事件类型、显示标题和故障处置提示
 pub const SCENARIOS: &[(&str, &str, &str)] = &[
     (
         "device_offline",
@@ -102,6 +103,7 @@ pub const SCENARIOS: &[(&str, &str, &str)] = &[
     ("channel_test", "通知渠道测试", ""),
 ];
 
+/// 按已登记的事件类型读取场景标题
 pub fn scenario_title(event_type: &str) -> Option<&'static str> {
     SCENARIOS
         .iter()
@@ -109,6 +111,7 @@ pub fn scenario_title(event_type: &str) -> Option<&'static str> {
         .map(|(_, title, _)| *title)
 }
 
+/// 为支持的渠道、事件和阶段返回内置标题及正文模板
 pub fn built_in_template(kind: &str, event_type: &str, phase: &str) -> Option<(String, String)> {
     let (_, title, action) = SCENARIOS
         .iter()

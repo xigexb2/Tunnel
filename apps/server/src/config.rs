@@ -22,6 +22,7 @@ enum Value {
     List(Vec<Value>),
 }
 
+/// 合并启动文件、命令行参数和环境变量，并校验有效启动配置
 pub(super) fn parse() -> Result<Cli> {
     let mut arguments: Vec<_> = env::args_os().collect();
     let command = Cli::command().mut_args(|arg| {

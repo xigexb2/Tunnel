@@ -71,6 +71,7 @@ pub(super) struct SessionHandler {
 }
 
 impl SessionHandler {
+    /// 接管当前 SSH 会话的授权来源和通道监督资源
     pub(super) fn new(
         policy: Arc<Policy>,
         auth: oneshot::Sender<Grant>,

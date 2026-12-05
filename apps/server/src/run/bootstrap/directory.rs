@@ -32,12 +32,14 @@ const FINGERPRINT_FILES: [(&str, u64); 5] = [
     ("notification-keys.json", 4096),
 ];
 
+/// 已经通过数据库与磁盘绑定校验的一代持久安全材料
 pub(super) struct ManagedMaterials {
     pub(super) path: PathBuf,
     pub(super) digest: String,
 }
 
 impl ManagedMaterials {
+    /// 从当前材料目录读取控制传输令牌
     pub(super) fn transport_token(&self) -> Result<tunnel_transport::TransportTokenGate> {
         let active = read_regular(&self.path.join("transport.token"), 46)?;
         let ring = read_regular(&self.path.join(TRANSPORT_RING), TRANSPORT_RING_LIMIT)?;
@@ -45,12 +47,14 @@ impl ManagedMaterials {
     }
 }
 
+/// 持有数据卷安装身份以及托管目录路径
 pub(super) struct ManagedDirectory {
     path: PathBuf,
     installation_id: String,
     _lock: File,
 }
 
+/// 确认恢复数据卷的安装标识、数据库绑定和材料摘要一致
 pub(super) fn verify_recovery(
     path: &Path,
     installation: &str,
@@ -120,10 +124,12 @@ impl ManagedDirectory {
         })
     }
 
+    /// 返回持久化安装标识，供数据库绑定检查使用
     pub(super) fn installation_id(&self) -> &str {
         &self.installation_id
     }
 
+    /// 返回当前托管目录中安全材料的基准路径
     pub(super) fn material_path(&self) -> PathBuf {
         self.path.join(MATERIALS)
     }

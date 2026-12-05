@@ -15,6 +15,7 @@ use sqlx::Connection;
 use std::{fs, path::Path};
 use uuid::Uuid;
 
+/// 数据库预检结果，未登记结构时 `schema_ready` 为空，日志模式仅适用于 SQLite
 #[derive(Serialize)]
 pub struct Inspection {
     backend: &'static str,
@@ -24,6 +25,7 @@ pub struct Inspection {
     secure_recovery: Option<recovery::RecoveryState>,
 }
 
+/// 维护命令使用的借用连接参数，SQLite 必须提供数据目录，外部数据库仅使用连接串
 pub struct Endpoint<'a> {
     pub url: &'a str,
     pub backend: Backend,
@@ -36,6 +38,8 @@ pub struct MaintenanceGuard {
     _sqlite_locks: Option<fence::SqliteLocks>,
 }
 
+/// 取得维护期准入锁，并确认同库无业务会话或未结束的导入
+/// 调用方须在导出、恢复或回滚结束前持有返回的守卫
 pub async fn exclusive(endpoint: Endpoint<'_>) -> Result<MaintenanceGuard> {
     let (connection, sqlite_locks) = match (endpoint.backend, endpoint.sqlite_dir) {
         (Backend::Sqlite, Some(dir)) => {

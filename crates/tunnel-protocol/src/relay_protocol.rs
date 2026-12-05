@@ -10,6 +10,7 @@ pub const DEFAULT_KCP_RELAY_PORT: u16 = 9654;
 pub const RELAY_PROTOCOLS_HEADER: &str = "x-xigexb-relay-protocols";
 pub const COMPRESSION_POLICY_HEADER: &str = "x-xigexb-relay-compression-policy";
 
+/// 网关和提供端共同协商的工作连接承载方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelayProtocol {
@@ -31,6 +32,7 @@ impl RelayProtocol {
         Self::Mqtt,
     ];
 
+    /// 返回用于能力声明的固定名称
     pub const fn name(self) -> &'static str {
         match self {
             Self::Tcp => "tcp",
@@ -42,6 +44,7 @@ impl RelayProtocol {
         }
     }
 
+    /// 从直连端点的协议头确定中继类型，仍需由连接器验证地址
     pub fn from_endpoint(endpoint: &str) -> Result<Self, InvalidRelayProtocols> {
         match endpoint.split_once("://").map(|(scheme, _)| scheme) {
             Some("tls") => Ok(Self::Tcp),
@@ -69,6 +72,7 @@ impl FromStr for RelayProtocol {
     }
 }
 
+/// 提供端声明的一组中继协议，包含唯一确定的默认协议
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RelayProtocols {
     default: RelayProtocol,
@@ -76,6 +80,7 @@ pub struct RelayProtocols {
 }
 
 impl RelayProtocols {
+    /// 新集合初始仅包含默认协议
     pub fn new(default: RelayProtocol) -> Self {
         Self {
             default,
@@ -83,6 +88,7 @@ impl RelayProtocols {
         }
     }
 
+    /// 添加一种非重复协议，保持已有默认协议
     pub fn insert(&mut self, protocol: RelayProtocol) -> Result<(), InvalidRelayProtocols> {
         if self.contains(protocol) {
             return Err(InvalidRelayProtocols);
@@ -99,6 +105,7 @@ impl RelayProtocols {
         self.mask & protocol.mask() != 0
     }
 
+    /// 先返回默认值，其余按协议定义顺序迭代
     pub fn iter(self) -> impl Iterator<Item = RelayProtocol> {
         std::iter::once(self.default).chain(
             RelayProtocol::ALL
@@ -131,6 +138,7 @@ impl fmt::Display for RelayProtocols {
     }
 }
 
+/// 能力声明中出现未知协议、空项或重复项
 #[derive(Debug)]
 pub struct InvalidRelayProtocols;
 
@@ -142,6 +150,7 @@ impl fmt::Display for InvalidRelayProtocols {
 
 impl std::error::Error for InvalidRelayProtocols {}
 
+/// 网关签发的单次工作描述，由提供端校验目标与承载模式后执行
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelayWork {
@@ -158,6 +167,7 @@ pub struct RelayWork {
     pub compression: Option<bool>,
 }
 
+/// 工作连接的业务数据类型及可选的 PROXY 协议地址信息
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RelayWorkMode {

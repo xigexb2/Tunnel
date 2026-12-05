@@ -42,6 +42,7 @@ const CONN_TIMEOUT: Duration = Duration::from_secs(10);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const DATABASE_PROBE_INTERVAL: Duration = Duration::from_secs(1);
 
+/// 指标抓取入口的监听与鉴权参数
 #[derive(clap::Args, Clone)]
 #[group(id = "MetricsArgs")]
 pub(crate) struct Args {
@@ -60,6 +61,7 @@ pub(crate) struct Args {
 }
 
 impl Args {
+    /// 返回已配置的指标监听地址，供启动时检查冲突
     pub(crate) fn address(&self) -> Option<SocketAddr> {
         self.metrics
     }
@@ -94,6 +96,7 @@ impl Args {
     }
 }
 
+/// 持有当前网关代次的指标套接字及鉴权密钥
 pub(crate) struct Listener {
     socket: TcpListener,
     token: TransportToken,
@@ -111,6 +114,7 @@ struct Requests {
 }
 
 impl Listener {
+    /// 启用时服务独立抓取连接，否则等待代次关闭
     pub(crate) async fn run_optional(
         listener: Option<Self>,
         state: Arc<State>,

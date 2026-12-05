@@ -23,7 +23,7 @@ pub fn validate_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// 目标由管理员选择，并由 provider 的本地精确许可列表再次限制
+/// 检查非零端口并排除未指定地址和组播，提供端还须核对本地目标许可列表
 pub fn validate_target(target: SocketAddr) -> Result<()> {
     ensure!(
         target.port() != 0 && !target.ip().is_unspecified() && !target.ip().is_multicast(),

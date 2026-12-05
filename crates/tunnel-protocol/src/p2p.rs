@@ -34,6 +34,7 @@ pub const PATH_SELECTION_TIMEOUT: Duration = Duration::from_secs(2);
 pub const LEASE_SECONDS: i64 = 30;
 pub const SESSION_SECONDS: i64 = 3600;
 
+/// 访问端直接使用回落中继时上报的限额原因
 #[derive(Clone, Copy, Debug)]
 pub enum BackoffReason {
     Cooldown,
@@ -41,6 +42,7 @@ pub enum BackoffReason {
 }
 
 impl BackoffReason {
+    /// 返回用于协商标头和诊断的稳定代码
     pub const fn code(self) -> &'static str {
         match self {
             Self::Cooldown => "cooldown",
@@ -48,6 +50,7 @@ impl BackoffReason {
         }
     }
 
+    /// 只解析已定义的标头值，未知原因返回 `None`
     pub fn from_header(value: &[u8]) -> Option<Self> {
         match value {
             b"cooldown" => Some(Self::Cooldown),
@@ -73,6 +76,7 @@ pub struct ManagedPeer {
     pub signed_lease: Box<lease::Offer>,
 }
 
+/// 绑定具体映射的直连限速配置
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct BandwidthPolicy {
     pub mapping: String,
@@ -116,6 +120,7 @@ pub fn usable_alternate(address: SocketAddr) -> bool {
 
 const MAGIC: &[u8; 4] = b"XP01";
 
+/// 编码四字节标识、探测票据和挑战值，不分配堆缓冲区
 pub fn probe_packet(ticket: Uuid, challenge: Uuid) -> [u8; PROBE_LEN] {
     let mut packet = [0; PROBE_LEN];
     packet[..4].copy_from_slice(MAGIC);
@@ -124,6 +129,7 @@ pub fn probe_packet(ticket: Uuid, challenge: Uuid) -> [u8; PROBE_LEN] {
     packet
 }
 
+/// 解析固定长度探测包，调用方须核对票据、挑战与会话
 pub fn parse_probe(packet: &[u8]) -> Option<(Uuid, Uuid)> {
     if packet.len() != PROBE_LEN || &packet[..4] != MAGIC {
         return None;

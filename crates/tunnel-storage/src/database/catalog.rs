@@ -28,6 +28,7 @@ const MYSQL: &str = "SELECT c.TABLE_NAME AS table_name,c.COLUMN_NAME AS column_n
     AND p.COLUMN_NAME=c.COLUMN_NAME AND p.CONSTRAINT_NAME='PRIMARY' WHERE c.TABLE_SCHEMA=DATABASE() \
     ORDER BY c.TABLE_NAME,c.ORDINAL_POSITION LIMIT 8193";
 
+/// 由数据库目录查询重建的表和列定义，用于核对当前安装结构
 #[derive(Default)]
 pub(super) struct Catalog(BTreeMap<String, Table>);
 
@@ -96,6 +97,7 @@ impl Catalog {
         self.0.keys().map(String::as_str)
     }
 
+    /// 比对列顺序、类型、主键次序和非空声明，按就绪状态决定表是否必须存在
     pub(super) fn validate(&self, ddl: &str, required: bool) -> Result<()> {
         let (name, fields) = table_definition(ddl)?;
         let Some(table) = self.0.get(name) else {
@@ -165,6 +167,7 @@ impl Catalog {
     }
 }
 
+/// 从内置建表语句提取受限表名与字段段落，仅消费仓库自己的 DDL
 pub(super) fn table_definition(ddl: &str) -> Result<(&str, &str)> {
     let (prefix, fields) = ddl.split_once('(').context("内置建表语句缺少字段")?;
     let table = prefix

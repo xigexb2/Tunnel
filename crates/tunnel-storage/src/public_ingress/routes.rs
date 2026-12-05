@@ -17,6 +17,7 @@ const MAX_ROUTES_PER_OWNER: i64 = 500;
 const MAX_ROUTES_PER_DOMAIN: i64 = 128;
 
 impl Database {
+    /// 按账号写入公网路由和同事务的配置回执
     pub async fn create_public_route(
         &self,
         owner: &str,
@@ -77,6 +78,7 @@ impl Database {
         Ok(change)
     }
 
+    /// 验证归属和版本后修改路由，返回供运行层重新发布的配置
     pub async fn update_public_route(
         &self,
         previous: &PublicRoute,
@@ -154,6 +156,7 @@ impl Database {
         Ok(Some(change))
     }
 
+    /// 删除账号范围内的路由及相应配置关联
     pub async fn delete_public_route(
         &self,
         route: PublicRoute,

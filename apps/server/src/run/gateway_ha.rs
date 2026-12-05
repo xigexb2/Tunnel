@@ -20,6 +20,7 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 // 从请求发出时计时，留出数据库和本机时钟误差及进程退出的余量
 const LOCAL_LEASE: Duration = GATEWAY_LEASE_DURATION.saturating_sub(Duration::from_secs(3));
 
+/// 同一业务数据库的活动网关租约及节点配置
 #[derive(clap::Args, Clone)]
 #[group(id = "GatewayHaArgs")]
 pub(super) struct Args {
@@ -28,6 +29,7 @@ pub(super) struct Args {
     gateway_node_id: Option<String>,
 }
 
+/// 持有当前网关代次的租约续订和失效观察句柄
 pub(crate) struct LeaseGuard {
     renewal: JoinHandle<()>,
     watchdog: Watchdog,
@@ -35,22 +37,26 @@ pub(crate) struct LeaseGuard {
     lease: GatewayLease,
 }
 
+/// 用于查询本代次租约有效性和对外就绪状态
 pub(crate) struct Readiness {
     watchdog: watchdog::Handle,
     generation: i64,
 }
 
 impl Readiness {
+    /// 仅在当前网关可服务时返回活动代次编号
     pub(crate) fn active_generation(&self) -> Option<i64> {
         self.watchdog.is_ready().then_some(self.generation)
     }
 }
 
 impl Args {
+    /// 返回启用高可用时的节点标识
     pub(super) fn node(&self) -> Option<&str> {
         self.gateway_node_id.as_deref()
     }
 
+    /// 取得活动租约后才开放数据库供本代次承接业务
     pub(super) async fn open(
         self,
         config: DatabaseArgs,
@@ -130,6 +136,7 @@ impl Args {
 }
 
 impl LeaseGuard {
+    /// 创建供监听和指标消费的租约就绪视图
     pub(super) fn readiness(&self) -> Readiness {
         Readiness {
             watchdog: self.watchdog.handle(),
@@ -137,10 +144,12 @@ impl LeaseGuard {
         }
     }
 
+    /// 撤销当前网关就绪状态，进入受控排空
     pub(super) fn start_draining(&self) {
         self.watchdog.handle().start_draining();
     }
 
+    /// 终止租约续订，并按退出原因决定是否主动释放数据库租约
     pub(super) fn retire(self, release: bool) {
         self.watchdog.retire();
         if !release {

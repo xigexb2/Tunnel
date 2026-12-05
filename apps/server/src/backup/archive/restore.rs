@@ -17,6 +17,7 @@ use std::{
 };
 use tar::Archive;
 
+/// 校验期望大小、摘要和数据库类型，在独立暂存目录中解压普通文件及目录
 pub(in crate::backup) fn extract(
     archive: &Path,
     stage: &Path,

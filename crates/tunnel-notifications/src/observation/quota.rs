@@ -15,6 +15,7 @@ pub(super) async fn observe(state: &State, cursor: &mut Cursor, now: i64) -> Res
             .await?;
         let count = observations.len() as i64;
         for row in observations {
+            // 触发和恢复使用不同的预留比例，减少临界值附近的频繁翻转
             let threshold = if row.status == "firing" { 85 } else { 90 };
             let active = row.enabled == 1
                 && (reached(row.ingress_reserved, row.ingress_limit, threshold)

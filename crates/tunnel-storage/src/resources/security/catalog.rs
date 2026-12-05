@@ -17,6 +17,7 @@ const SELECT_PATHS: &str = "SELECT path FROM ingress_security_bindings
     WHERE owner=? AND group_id=? ORDER BY path";
 const LOCK_OWNER: &str = "UPDATE accounts SET must_change=must_change WHERE username=?";
 
+/// 安全组变更所涉及的绑定范围及相关配置回执
 #[derive(Serialize)]
 pub struct SecurityGroupImpact {
     pub paths: Vec<String>,
@@ -24,6 +25,7 @@ pub struct SecurityGroupImpact {
     pub revision: String,
 }
 
+/// 安全组写入结果及影响信息，供运行层更新对应入口
 pub enum SecurityChange<T = Vec<String>> {
     Missing,
     Conflict(SecurityGroupImpact),
@@ -39,6 +41,7 @@ pub(super) fn impact(group: &SecurityGroup, paths: Vec<String>) -> Result<Securi
 }
 
 impl Database {
+    /// 读取当前账号作用域内的安全组
     pub async fn security_groups(&self, owner: &str) -> Result<Vec<SecurityGroup>> {
         let statement = self.sql(
             "SELECT id,name,description,enabled,default_action,rules
@@ -52,6 +55,7 @@ impl Database {
         }))
     }
 
+    /// 按账号和安全组编号读取一条记录
     pub async fn security_group(&self, owner: &str, id: &str) -> Result<Option<SecurityGroup>> {
         let statement = self.sql(SELECT_GROUP);
         Ok(native_read!(self, pool, {
@@ -79,6 +83,7 @@ impl Database {
         }))
     }
 
+    /// 读取安全组及它影响的入口，供提交前确认
     pub async fn security_group_impact(
         &self,
         owner: &str,
@@ -120,6 +125,7 @@ impl Database {
         }))
     }
 
+    /// 校验规则和默认动作后创建账号所属安全组
     pub async fn create_security_group(
         &self,
         owner: &str,
@@ -159,6 +165,7 @@ impl Database {
         Ok(SecurityGroup { id, config })
     }
 
+    /// 修改规则并返回需要同步运行态的绑定范围
     pub async fn update_security_group(
         &self,
         owner: &str,
@@ -208,6 +215,7 @@ impl Database {
         Ok(SecurityChange::Applied(paths))
     }
 
+    /// 停用该账号的安全组并返回受影响入口
     pub async fn disable_security_group(
         &self,
         owner: &str,
@@ -241,6 +249,7 @@ impl Database {
         Ok(SecurityChange::Applied(current.paths))
     }
 
+    /// 删除账号对应的安全组，按绑定约束决定是否允许
     pub async fn delete_security_group(&self, owner: &str, id: &str) -> Result<SecurityChange> {
         let mut tx = self.begin_native_security_write(owner).await?;
         let Some(group) = self.read_security_group(&mut tx, owner, id).await? else {

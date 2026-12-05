@@ -14,6 +14,7 @@ fn root_dir(path: &Path) -> Result<Dir> {
     Ok(Dir::open_ambient_dir(canonical, ambient_authority())?)
 }
 
+/// 复制已经过清单校验的条目并同步目标目录
 pub(super) fn copy_staged(source: &Path, target: &Path, names: &[String]) -> Result<()> {
     let source = root_dir(source)?;
     let directory = Dir::open_ambient_dir(target, ambient_authority())?;
@@ -23,6 +24,7 @@ pub(super) fn copy_staged(source: &Path, target: &Path, names: &[String]) -> Res
     Ok(())
 }
 
+/// 移动同一文件系统的目录条目，并同步源、目标目录
 pub(super) fn move_entries(source: &Path, target: &Path, names: &[String]) -> Result<()> {
     for name in names {
         let from = source.join(name);
@@ -39,6 +41,7 @@ pub(super) fn move_entries(source: &Path, target: &Path, names: &[String]) -> Re
     sync_directory(target)
 }
 
+/// 移除可回收的恢复阶段目录，路径存在但类型异常时返回错误
 pub(super) fn remove_slot(path: &Path) -> Result<()> {
     if exists(path)? {
         ensure_private_directory(path)?;
@@ -47,6 +50,7 @@ pub(super) fn remove_slot(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 删除可选恢复标记，不存在视为已完成
 pub(super) fn remove_file_if_present(path: &Path) -> Result<()> {
     if exists(path)? {
         fs::remove_file(path)?;

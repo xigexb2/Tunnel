@@ -8,6 +8,7 @@ use rustls::{
 use tunnel_pki::{pqc_provider, validate_pqc_chain};
 use zeroize::Zeroizing;
 
+/// 注入 Broker TLS 客户端配置的成对 PEM 材料，私钥缓冲区释放时清零
 #[derive(PartialEq, Eq)]
 pub struct ClientTlsIdentity {
     certificate: Vec<u8>,
@@ -15,6 +16,7 @@ pub struct ClientTlsIdentity {
 }
 
 impl ClientTlsIdentity {
+    /// 校验证书链算法以及证书与私钥配对情况
     pub fn new(certificate: Vec<u8>, private_key: Zeroizing<Vec<u8>>) -> Result<Self> {
         let (chain, key) = parse(&certificate, &private_key)?;
         let key = pqc_provider().key_provider.load_private_key(key)?;
@@ -25,10 +27,12 @@ impl ClientTlsIdentity {
         })
     }
 
+    /// 借用原始证书 PEM
     pub fn certificate(&self) -> &[u8] {
         &self.certificate
     }
 
+    /// 借用私钥 PEM，调用方应限制借用范围并避免将内容写入日志
     pub fn private_key(&self) -> &[u8] {
         &self.private_key
     }

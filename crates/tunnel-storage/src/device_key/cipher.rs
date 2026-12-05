@@ -19,6 +19,7 @@ const TAG_SIZE: usize = 16;
 const MAX_CLIENT_PRIVATE_KEY: usize = 8 * 1024;
 pub(crate) const MAX_DOMAIN_PRIVATE_KEY: usize = 16 * 1024;
 
+/// 生成高熵客户端登记密钥
 pub(crate) fn generate_client_key() -> Result<String> {
     let mut key = [0; CLIENT_KEY_BYTES];
     SystemRandom::new()
@@ -27,6 +28,7 @@ pub(crate) fn generate_client_key() -> Result<String> {
     Ok(encode_client_key(&key))
 }
 
+/// 分用途持有派生的 AEAD 密钥，封装设备与公网入口的私密材料
 pub struct DeviceKeyCipher {
     device: LessSafeKey,
     domain: LessSafeKey,
@@ -70,6 +72,7 @@ impl DeviceKeyCipher {
         })
     }
 
+    /// 加密客户端证书私钥，并将密文上下文绑定到客户端与证书指纹
     pub(super) fn seal_client_certificate(
         &self,
         device: &str,
@@ -84,6 +87,7 @@ impl DeviceKeyCipher {
         seal_scoped(&self.client_certificate, aad.as_bytes(), key.as_bytes())
     }
 
+    /// 验证设备和证书绑定后解密私钥，解密结果由清零缓冲区持有
     pub(super) fn open_client_certificate(
         &self,
         device: &str,
@@ -138,6 +142,7 @@ impl DeviceKeyCipher {
         Ok(encode_client_key(raw))
     }
 
+    /// 封装特定公网证书的私钥，绑定账号、域名与指纹
     pub fn seal_domain_key(
         &self,
         owner: &str,
@@ -153,6 +158,7 @@ impl DeviceKeyCipher {
         seal_scoped(&self.domain, aad.as_bytes(), key.as_bytes())
     }
 
+    /// 按账号、域名和指纹认证并解封私钥，绑定不一致时返回错误
     pub fn open_domain_key(
         &self,
         owner: &str,

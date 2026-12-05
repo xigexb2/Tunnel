@@ -1,3 +1,5 @@
+//! Tunnel 客户端入口，负责合并配置、初始化日志并分派身份与运行命令
+
 #![forbid(unsafe_code)]
 
 use tunnel_client_runtime as forward;
@@ -166,6 +168,7 @@ impl RelayConfig {
     }
 }
 
+/// 解析设备运行和本机运维命令，并在退出前封存进程日志
 #[tokio::main]
 async fn main() -> Result<()> {
     let matches = config::command().get_matches();

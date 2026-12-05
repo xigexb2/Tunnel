@@ -2,6 +2,7 @@
 
 use anyhow::{Result, ensure};
 
+/// 校验标签白名单和嵌套关系，允许的标签均不带属性
 pub(super) fn validate_html(value: &str) -> Result<()> {
     let mut rest = value;
     let mut open = Vec::new();
@@ -43,6 +44,7 @@ pub(super) fn html_char(ch: char) -> Option<&'static str> {
     }
 }
 
+/// 返回单个业务字符的 Markdown 转义片段及输出字节数
 pub(super) fn markdown_char(ch: char, original: &str) -> (&str, &str, usize) {
     match ch {
         '<' => ("", "＜", 3),

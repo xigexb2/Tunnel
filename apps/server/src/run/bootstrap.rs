@@ -40,6 +40,7 @@ pub(crate) async fn verify_recovery_material(
     Ok(())
 }
 
+/// 用于初始化部署身份和管理员的安全材料来源
 #[derive(Args, Clone)]
 pub(super) struct BootstrapArgs {
     /// 外部签发 CA 目录，使用时须同时提供外部通信口令
@@ -92,6 +93,7 @@ pub(super) struct BootstrapArgs {
     device_key_secret_file: Option<PathBuf>,
 }
 
+/// 同一网关代次使用的签发器、传输令牌与数据密钥
 pub(super) struct DeploymentSecurity {
     pub(super) pki_path: PathBuf,
     pub(super) issuer: Arc<pki::Issuer>,
@@ -104,6 +106,7 @@ pub(super) struct DeploymentSecurity {
 }
 
 impl BootstrapArgs {
+    /// 解析当前启动的初始管理员密码来源
     pub(super) fn select_admin_password(
         &mut self,
         configured: Option<Zeroizing<String>>,
@@ -116,6 +119,7 @@ impl BootstrapArgs {
         }
     }
 
+    /// 在访问或生成密钥前验证部署选项组合
     pub(super) fn validate(&self) -> Result<()> {
         if self.pki.is_some() {
             ensure!(
@@ -131,6 +135,7 @@ impl BootstrapArgs {
         Ok(())
     }
 
+    /// 取得与数据库绑定的部署安全材料并完成管理员初始化
     pub(super) async fn load(self, database: &Database, data: &Path) -> Result<DeploymentSecurity> {
         let registered = database.bootstrap_binding().await?;
         let device_key_cipher = Arc::new(

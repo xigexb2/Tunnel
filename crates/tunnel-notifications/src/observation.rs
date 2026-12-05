@@ -19,6 +19,7 @@ mod runtime;
 const BATCH: i64 = 32;
 const CERT_WARNING_SECS: i64 = 6 * 3600;
 
+/// 每轮并行推进各类告警，慢采样期间跳过错过的时点
 pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>, data: &Path) {
     let mut timer = interval(Duration::from_secs(5));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -78,6 +79,7 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>, data: &Pa
 }
 
 #[derive(Default)]
+/// 在规则和资源两个层级记录进度，失败后继续处理未完成的规则
 struct Cursor {
     after_rule: Option<String>,
     unfinished: Option<AlertRule>,

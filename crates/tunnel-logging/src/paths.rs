@@ -1,3 +1,5 @@
+//! 约束活动日志与归档的命名、写入权限及进程互斥
+
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
@@ -5,12 +7,14 @@ use std::path::{Path, PathBuf};
 
 use time::{Date, Month};
 
+/// 由 UTC 日期与单调递增的序号标识一个日志归档
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct ArchiveId {
     pub(crate) sequence: u64,
     pub(crate) date: Date,
 }
 
+/// 日志文件在待归档、压缩暂存和已完成阶段的后缀类型
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArchiveKind {
     Pending,
@@ -28,6 +32,7 @@ impl ArchiveKind {
     }
 }
 
+/// 从活动日志路径派生受控的归档和锁文件路径
 pub(crate) struct LogPaths {
     directory: PathBuf,
     active: PathBuf,
@@ -35,6 +40,7 @@ pub(crate) struct LogPaths {
 }
 
 impl LogPaths {
+    /// 验证日志文件名并建立同目录归档命名空间
     pub(crate) fn new(path: &Path) -> io::Result<Self> {
         let name = path
             .file_name()
@@ -55,14 +61,17 @@ impl LogPaths {
         })
     }
 
+    /// 返回活动日志文件路径
     pub(crate) fn active(&self) -> &Path {
         &self.active
     }
 
+    /// 返回活动日志所在的归档目录
     pub(crate) fn directory(&self) -> &Path {
         &self.directory
     }
 
+    /// 持有日志文件的进程级独占锁，句柄释放时解除
     pub(crate) fn claim(&self) -> io::Result<File> {
         let path = self.with_suffix("lock");
         let file = open_regular(&path, private_file().read(true).write(true).create(true))?;
@@ -76,6 +85,7 @@ impl LogPaths {
         Ok(file)
     }
 
+    /// 按归档标识和归档阶段生成完整本地路径
     pub(crate) fn archive(&self, id: ArchiveId, kind: ArchiveKind) -> PathBuf {
         self.with_suffix(&format!(
             "{}.{:020}.{}",
@@ -85,6 +95,7 @@ impl LogPaths {
         ))
     }
 
+    /// 仅解析当前活动日志命名空间内符合格式的归档名
     pub(crate) fn parse(&self, name: &OsStr) -> Option<(ArchiveId, ArchiveKind)> {
         let (prefix, suffix) = name
             .as_encoded_bytes()
@@ -137,6 +148,7 @@ fn is_digits(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// 配置仅日志拥有者可访问的文件打开方式
 pub(crate) fn private_file() -> OpenOptions {
     let options = OpenOptions::new();
     #[cfg(unix)]
@@ -150,6 +162,7 @@ pub(crate) fn private_file() -> OpenOptions {
     options
 }
 
+/// 拒绝特殊文件与符号链接，并打开已验证的普通日志文件
 pub(crate) fn open_regular(path: &Path, options: &OpenOptions) -> io::Result<File> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if !metadata.is_file() => return Err(non_regular(path)),

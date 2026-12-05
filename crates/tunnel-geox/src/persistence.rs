@@ -20,6 +20,7 @@ struct Manifest {
     updated: u64,
 }
 
+/// 读取当前卷的设置和已发布数据批次，未安装数据时返回空批次
 pub(crate) fn open(dir: &Path) -> Result<(Settings, Option<Data>, Option<u64>)> {
     fs::create_dir_all(dir)?;
     let settings = json::<Settings>(&dir.join(SETTINGS))?.unwrap_or_default();
@@ -36,10 +37,12 @@ pub(crate) fn open(dir: &Path) -> Result<(Settings, Option<Data>, Option<u64>)> 
     }
 }
 
+/// 原子持久化通过校验的设置文件
 pub(crate) fn save_settings(dir: &Path, settings: &Settings) -> Result<()> {
     write_json(&dir.join(SETTINGS), settings)
 }
 
+/// 独立更新暂存目录，未发布即销毁时清理其中的文件
 pub(crate) struct Stage {
     id: Uuid,
     path: PathBuf,
@@ -47,6 +50,7 @@ pub(crate) struct Stage {
 }
 
 impl Stage {
+    /// 分配更新专用的私有暂存目录
     pub(crate) fn new(dir: &Path) -> Result<Self> {
         let id = Uuid::new_v4();
         let path = dir.join(id.to_string());
@@ -58,10 +62,12 @@ impl Stage {
         })
     }
 
+    /// 返回下载器可写入的新批次路径
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
+    /// 将已校验的批次搬入数据目录并发布其索引
     pub(crate) fn install(mut self, dir: &Path, updated: u64) -> Result<()> {
         let manifest = dir.join(MANIFEST);
         let previous = json::<Manifest>(&manifest)?;
@@ -97,6 +103,7 @@ fn remove_generation(dir: &Path) {
     let _ = fs::remove_dir(dir);
 }
 
+/// 按指定字节上限读取规则文件，拒绝过大的输入
 pub(crate) fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     let file = File::open(path)?;

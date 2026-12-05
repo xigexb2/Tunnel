@@ -12,10 +12,12 @@ const V2_SIGNATURE: &[u8; 12] = b"\r\n\r\n\0\r\nQUIT\n";
 const V2_LIMIT: usize = 512;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// 可信上游的规范化 IP 集合，克隆共享不可变地址列表
 #[derive(Clone, Default)]
 pub struct TrustedProxyPeers(Arc<[IpAddr]>);
 
 impl TrustedProxyPeers {
+    /// 规范化、去重并校验最多 64 个具体单播地址
     pub fn new(peers: Vec<IpAddr>) -> Result<Self> {
         ensure!(peers.len() <= 64, "每种业务最多可信任 64 个代理地址");
         let mut peers: Vec<_> = peers.into_iter().map(|ip| ip.to_canonical()).collect();
@@ -30,10 +32,14 @@ impl TrustedProxyPeers {
         Ok(Self(peers.into()))
     }
 
+    /// 用套接字对端的实际 IP 判定是否接受其声明的来源和目的地
     pub fn contains(&self, ip: IpAddr) -> bool {
         self.0.binary_search(&ip.to_canonical()).is_ok()
     }
 
+    /// 可信对端须在三秒内提交 PROXY v2 头，`LOCAL` 保留原套接字地址
+    ///
+    /// 解析失败可能已消费部分头部，调用方应关闭连接
     pub(crate) async fn connection_addresses(
         &self,
         stream: &mut TcpStream,

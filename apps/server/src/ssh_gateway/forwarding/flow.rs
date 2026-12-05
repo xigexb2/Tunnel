@@ -32,6 +32,7 @@ pub(in crate::ssh_gateway) struct PendingFlow {
 }
 
 impl PendingFlow {
+    /// 为 SSH 通道和目标 TCP 连接构造独立的双向数据流
     pub(super) fn new(
         socket: TcpStream,
         peer: SocketAddr,
@@ -48,6 +49,7 @@ impl PendingFlow {
         }
     }
 
+    /// 运行反向 TCP 转发并处理半关闭，在授权撤销或通道异常时回收连接
     pub(in crate::ssh_gateway) async fn run(self, handle: server::Handle, abort: Arc<Notify>) {
         let Self {
             socket,

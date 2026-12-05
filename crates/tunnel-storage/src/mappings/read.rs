@@ -72,6 +72,7 @@ impl Database {
         }))
     }
 
+    /// 读取指定账号拥有的全部客户端记录
     pub async fn clients(&self, owner: &str) -> Result<Vec<Client>> {
         let query = format!("{DEVICES} ORDER BY d.label,d.id LIMIT 500");
         let statement = self.adapt_sql(&query);
@@ -83,6 +84,7 @@ impl Database {
         }))
     }
 
+    /// 从标签与客户端编号组成的游标之后按稳定顺序读取一批客户端
     pub async fn client_batch(
         &self,
         owner: &str,
@@ -105,6 +107,7 @@ impl Database {
         }))
     }
 
+    /// 按账号和路径读取映射，可返回访问端映射或原生监听映射
     pub async fn mapping(&self, owner: &str, path: &str) -> Result<Option<Mapping>> {
         let query = format!("{}{MAPPING_FILTER}", relay_protocol::NATIVE_SELECT);
         let statement = self.adapt_sql(&query);
@@ -121,6 +124,7 @@ impl Database {
         }
     }
 
+    /// 读取指定账号下由访问端监听的映射
     pub(crate) async fn account_mapping(&self, owner: &str, path: &str) -> Result<Option<Mapping>> {
         let query = format!("{}{MAPPING_FILTER}", relay_protocol::ACCOUNT_SELECT);
         let statement = self.adapt_sql(&query);
@@ -133,6 +137,7 @@ impl Database {
         }))
     }
 
+    /// 读取当前账号配置的映射集合
     pub async fn mappings(&self, owner: &str) -> Result<Vec<Mapping>> {
         let query = format!(
             "{} WHERE r.owner=? ORDER BY r.path LIMIT 500",
@@ -147,6 +152,7 @@ impl Database {
         }))
     }
 
+    /// 读取指定账号下的原生监听映射
     pub async fn native_mappings(&self, owner: &str) -> Result<Vec<Mapping>> {
         let query = format!(
             "{} WHERE r.owner=? ORDER BY r.path LIMIT 500",
@@ -162,6 +168,7 @@ impl Database {
         Ok(rows.into_iter().map(|NativeMapping(row, _)| row).collect())
     }
 
+    /// 分批读取全库已启用的原生监听映射，供网关恢复
     pub async fn enabled_native_mappings(&self, offset: i64) -> Result<Vec<(Mapping, String)>> {
         let query = format!(
             "{} WHERE r.enabled=1 ORDER BY r.kind,r.port LIMIT 256 OFFSET ?",
@@ -180,6 +187,7 @@ impl Database {
             .collect())
     }
 
+    /// 按客户端与映射路径查找其可提供的目标
     pub async fn find_mapping(
         &self,
         path: &str,
@@ -201,6 +209,7 @@ impl Database {
         Ok(row.map(|VisitorMapping(mapping, owner, expiry)| (mapping, owner, expiry)))
     }
 
+    /// 校验指定客户端是否归属当前账号
     pub async fn owns_client(&self, owner: &str, client: &str) -> Result<bool> {
         let statement = self.sql(CLIENT_FILTER);
         Ok(native_read!(self, pool, {
@@ -213,6 +222,7 @@ impl Database {
         }))
     }
 
+    /// 检查同协议服务端监听端口能否分配给指定映射
     pub async fn native_port_available(&self, owner: &str, row: &Mapping) -> Result<bool> {
         if !row.enabled {
             return Ok(true);

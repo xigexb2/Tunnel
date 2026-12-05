@@ -22,6 +22,7 @@ const PRODUCTION_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directo
 const STAGING_DIRECTORY: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
 const ISSUE_TIMEOUT: Duration = Duration::from_secs(7 * 60);
 
+/// 持有签发程序路径与 ACME 账户工作目录
 pub(super) struct Lego {
     executable: PathBuf,
     state_dir: PathBuf,
@@ -32,6 +33,7 @@ impl Lego {
     // 内置签发仅面向 Let's Encrypt，这两个目录只支持传统证书算法。
     pub(super) const SUPPORTS_PQC: bool = false;
 
+    /// 建立指定账户工作空间并保存签发环境配置
     pub(super) fn new(executable: PathBuf, state_dir: PathBuf, staging: bool) -> Result<Self> {
         let executable = absolute(executable).context("无法解析 ACME lego 程序路径")?;
         ensure!(executable.is_file(), "ACME lego 程序文件不存在");

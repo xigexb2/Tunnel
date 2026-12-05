@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, net::SocketAddr};
 use uuid::Uuid;
 
+/// 控制会话未续期时，访问入口配置的默认存续时间，单位为秒
 pub const LEASE_SECONDS: u8 = 12;
 pub const MAX_ROUTES: usize = 128;
 pub const XTCP_RETRY_HEADER: &str = "x-xigexb-xtcp-retry";
@@ -16,6 +17,7 @@ pub fn valid_listener(listen: SocketAddr) -> bool {
         && !matches!(listen.ip(), std::net::IpAddr::V4(ip) if ip.is_broadcast())
 }
 
+/// 由访问端事先尝试绑定的本地监听，结果使用相同预留编号回传
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListenerReservation {
@@ -25,6 +27,7 @@ pub struct ListenerReservation {
     pub kind: crate::Kind,
 }
 
+/// 区分成功预留、地址已占用和其他无法绑定的结果
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ListenerStatus {
@@ -53,6 +56,7 @@ impl Default for XtcpRetryPolicy {
 }
 
 impl XtcpRetryPolicy {
+    /// 校验直连等待时间、秒级重试间隔和每小时重试次数的范围
     pub fn valid(self) -> bool {
         (100..=crate::p2p::NEGOTIATION_BUDGET.as_millis() as u16).contains(&self.direct_timeout_ms)
             && (1..=3600).contains(&self.min_retry_interval_seconds)
@@ -60,6 +64,7 @@ impl XtcpRetryPolicy {
     }
 }
 
+/// 托管访问入口的业务模式，用于选择本地监听和远端访问路径
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -71,6 +76,7 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// 解析固定的小写业务模式名称，未定义名称返回 `None`
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "tcp" => Some(Self::Tcp),
@@ -91,6 +97,7 @@ impl Kind {
     }
 }
 
+/// 一条网关映射路径及其访问端本地监听和策略
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
@@ -115,6 +122,7 @@ impl Route {
     }
 }
 
+/// 与短期访问授权及修订绑定的访问入口配置
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {

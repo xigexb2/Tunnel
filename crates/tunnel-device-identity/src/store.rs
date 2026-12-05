@@ -15,6 +15,7 @@ const CURRENT: &str = "current.json";
 const PENDING: &str = "pending.json";
 const MAX_DOCUMENT: u64 = 128 * 1024;
 
+/// 绑定身份目录与独占文件锁，释放实例时由操作系统归还锁
 pub(super) struct IdentityStore<'a> {
     dir: &'a Path,
     _lock: File,
@@ -49,6 +50,7 @@ impl<'a> IdentityStore<'a> {
         read_json(&dir.join(CURRENT)).context("读取已提交设备身份")
     }
 
+    /// 只复用匹配旧证书与申请操作的候选密钥，避免重试变成另一份申请
     pub(super) fn pending(&self, old: &Identity, operation_id: Option<Uuid>) -> Result<Pending> {
         let previous = Some(pki::fingerprint(old.chain.as_bytes()));
         if let Some(saved) = read_json::<Pending>(&self.dir.join(PENDING))?
@@ -112,6 +114,7 @@ impl<'a> IdentityStore<'a> {
         Ok(())
     }
 
+    /// 原子更新当前身份文件，保留可能仍在等待确认的换证请求
     pub(super) fn replace_current(&self, identity: &StoredIdentity) -> Result<()> {
         self.write(CURRENT, identity)
     }
@@ -140,6 +143,7 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
         .transpose()
 }
 
+/// 有界读取普通文件，Unix 上要求私钥文件仅对所有者开放
 pub(super) fn read_identity_file(
     path: &Path,
     limit: u64,

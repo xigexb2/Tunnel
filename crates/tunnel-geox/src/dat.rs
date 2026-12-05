@@ -4,6 +4,7 @@ use crate::selector::valid_code;
 use anyhow::{Result, bail, ensure};
 use std::{collections::HashMap, net::IpAddr, str};
 
+/// 已排序的 IPv4 和 IPv6 网络集合，供运行时地址匹配
 #[derive(Default)]
 pub(crate) struct Networks {
     v4: Vec<(u128, u128)>,
@@ -12,6 +13,7 @@ pub(crate) struct Networks {
 }
 
 impl Networks {
+    /// 按地址族在已归并的区间内查询单个地址
     pub(crate) fn contains(&self, addr: IpAddr) -> bool {
         let (ranges, value) = match addr {
             IpAddr::V4(ip) => (&self.v4, u32::from(ip).into()),
@@ -60,6 +62,7 @@ impl Networks {
     }
 }
 
+/// 解析并核验 Mihomo GeoIP 数据，按规则代码建立可查询网络集
 pub(crate) fn geoip(bytes: &[u8]) -> Result<HashMap<String, Networks>> {
     let mut list = Fields(bytes);
     let mut groups = HashMap::new();
@@ -101,6 +104,7 @@ pub(crate) fn geoip(bytes: &[u8]) -> Result<HashMap<String, Networks>> {
     Ok(groups)
 }
 
+/// 验证兼容的 GeoSite 数据结构，验证失败时阻止安装本次更新
 pub(crate) fn geosite(bytes: &[u8]) -> Result<()> {
     let mut list = Fields(bytes);
     let mut count = 0;

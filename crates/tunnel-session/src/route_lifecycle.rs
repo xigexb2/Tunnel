@@ -7,12 +7,16 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
+/// 同一代路由用于新业务准入与已建立连接的撤销订阅
 #[derive(Clone)]
 pub struct RouteUse {
+    /// 已建立转发收到变更后终止
     pub revoked: watch::Receiver<()>,
+    /// 尚未完成建立的转发收到变更后停止接入
     pub admission: watch::Receiver<()>,
 }
 
+/// 将当前映射代次和访问设备的授权生命周期绑定
 #[derive(Clone)]
 pub struct VisitorRoute {
     route: RouteUse,
@@ -27,10 +31,12 @@ impl VisitorRoute {
             .all(|watch| matches!(watch.has_changed(), Ok(false)))
     }
 
+    /// 获取建连阶段监听停止接入的接收者，克隆保留观察进度
     pub fn admission(&self) -> watch::Receiver<()> {
         self.route.admission.clone()
     }
 
+    /// 等待整条映射或本设备被撤权，关闭发送端亦结束等待
     pub async fn cancelled(&mut self) {
         tokio::select! {
             _ = self.route.revoked.changed() => (),
@@ -144,6 +150,7 @@ impl State {
         }
     }
 
+    /// 立即停止新接入并关闭该映射所有代次的已建立连接
     pub async fn stop_route(&self, owner: &str, path: &str) {
         self.stop_routes(owner, [path]).await;
     }
@@ -189,6 +196,7 @@ impl State {
         route.drain_until(now)
     }
 
+    /// 查询仍有连接的排空代次的最晚 Unix 秒期限
     pub async fn drain_until(&self, owner: &str, path: &str) -> Option<i64> {
         self.routes
             .lock()

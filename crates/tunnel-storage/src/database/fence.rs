@@ -12,12 +12,14 @@ use crate::Backend;
 
 const MYSQL_SLOTS: i64 = 32;
 
+/// 持有本地数据卷的启动检查锁与运行锁句柄
 pub(super) struct SqliteLocks {
     _gate: File,
     runtime: File,
 }
 
 impl SqliteLocks {
+    /// 打开数据卷锁文件并等待启动检查锁，超过等待上限时返回错误
     pub(super) async fn open(dir: &Path) -> Result<Self> {
         let gate = dir.join("state.db.upgrade.lock");
         let runtime = dir.join("state.db.runtime.lock");
@@ -43,6 +45,7 @@ impl SqliteLocks {
         }
     }
 
+    /// 按启动检查结果将本地运行锁转换为共享持有
     pub(super) fn enter_runtime(&self, exclusive: bool) -> Result<()> {
         if exclusive {
             self.runtime.unlock().context("释放 SQLite 维护锁失败")?;
@@ -53,6 +56,7 @@ impl SqliteLocks {
             .context("获取 SQLite 运行锁失败")
     }
 
+    /// 转移运行锁句柄，释放已完成检查的启动锁
     pub(super) fn into_runtime(self) -> File {
         self.runtime
     }
@@ -90,6 +94,7 @@ const MYSQL_GATE: &str =
 const MYSQL_RELEASE_GATE: &str =
     "SELECT CAST(RELEASE_LOCK(CONCAT('xigexb-tunnel:g:',MD5(DATABASE()))) AS SIGNED)";
 
+/// 检查原生导入锁，前一次导入未结束时拒绝继续恢复
 pub(super) async fn wait_for_backup_import(
     connection: &mut impl RuntimeConnection,
     backend: Backend,
@@ -118,6 +123,7 @@ pub(super) async fn wait_for_backup_import(
     anyhow::bail!("前一次数据库导入仍在执行")
 }
 
+/// 取得外部数据库中串行化启动检查的会话锁
 pub(super) async fn lock_startup(
     connection: &mut impl RuntimeConnection,
     backend: Backend,
@@ -141,6 +147,7 @@ pub(super) async fn lock_startup(
     }
 }
 
+/// 确认数据库无运行会话，并取得驱动支持的维护期排他锁
 pub(super) async fn lock_exclusive(
     connection: &mut impl RuntimeConnection,
     backend: Backend,
@@ -177,6 +184,7 @@ pub(super) async fn lock_exclusive(
     Ok(())
 }
 
+/// 配置外部业务会话超时并校验当前格式，随后登记运行期锁
 pub(crate) async fn enter_runtime(
     connection: &mut impl RuntimeConnection,
     backend: Backend,

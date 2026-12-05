@@ -11,6 +11,7 @@ use std::{env, path::Path};
 
 const MAX_EXPANDED_BYTES: usize = 1024 * 1024;
 
+/// 映射键保留原始 YAML 语义，所有待展开的值共用 1 MiB 字节预算
 pub(super) fn decode<T: DeserializeOwned>(value: Value, path: &Path) -> Result<T> {
     let mut budget = MAX_EXPANDED_BYTES;
     let node = Node::prepare(value, &mut budget)
@@ -64,6 +65,7 @@ fn expand(input: &str, budget: &mut usize) -> Result<Node> {
         let (expression, suffix) = expression
             .split_once('}')
             .context("环境变量占位符缺少结束大括号")?;
+        // 仅整个值恰好为单个占位符时，才允许反序列化为数字或布尔值
         complete = remaining.len() == input.len() && offset == 0 && suffix.is_empty();
         let (name, fallback) = match expression.split_once(":-") {
             Some((name, fallback)) => (name, Some(fallback)),

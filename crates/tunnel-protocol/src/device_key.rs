@@ -6,6 +6,7 @@ pub const PATH: &str = "/_xigexb/device-key";
 pub const CLIENT_KEY_BYTES: usize = 32;
 pub const CLIENT_KEY_LENGTH: usize = CLIENT_KEY_BYTES * 2;
 
+/// 将永久客户端凭据编码为 64 个小写十六进制字符
 pub fn encode_client_key(key: &[u8; CLIENT_KEY_BYTES]) -> String {
     const HEX: &[u8] = b"0123456789abcdef";
     let mut result = String::with_capacity(CLIENT_KEY_LENGTH);
@@ -16,6 +17,7 @@ pub fn encode_client_key(key: &[u8; CLIENT_KEY_BYTES]) -> String {
     result
 }
 
+/// 只接受固定长度的小写十六进制文本，格式错误返回 `None`
 pub fn decode_client_key(encoded: &str) -> Option<[u8; CLIENT_KEY_BYTES]> {
     fn nibble(byte: u8) -> Option<u8> {
         match byte {
@@ -36,14 +38,17 @@ pub fn decode_client_key(encoded: &str) -> Option<[u8; CLIENT_KEY_BYTES]> {
     Some(key)
 }
 
+/// 判断客户端凭据格式，实际登记与吊销状态由服务端验证
 pub fn valid_client_key(value: &str) -> bool {
     decode_client_key(value).is_some()
 }
 
+/// HTTP/3 领证请求正文的字节上限
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 // ML-DSA-65 的公钥和签名编码为 PEM 后需要超过 4 KiB。
 pub const MAX_CSR_BYTES: usize = 12 * 1024;
 
+/// 使用永久客户端凭据和持钥签名领取或刷新设备身份
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
@@ -57,6 +62,7 @@ pub struct Request {
     pub include_tunnel_ca: bool,
 }
 
+/// 已认证服务端返回的签发结果，证书到期时间使用 Unix 秒
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {

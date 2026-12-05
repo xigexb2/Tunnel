@@ -26,6 +26,7 @@ const SOCKET_DIRECTORY: &str = "/run/xigexb-tunnel";
 const SOCKET_MODE: u32 = 0o660;
 const MAX_CONNECTIONS: usize = 1024;
 
+/// 持有为外部可信代理接入的本地管理套接字及其清理状态
 pub(super) struct Listener {
     socket: UnixListener,
     _path: SocketPath,
@@ -38,6 +39,7 @@ struct SocketPath {
 }
 
 impl Listener {
+    /// 仅在受控代理端点已配置时开启本地监听
     pub(super) async fn bind_if_provisioned() -> Result<Option<Self>> {
         let parent = Path::new(SOCKET_DIRECTORY);
         let metadata = match fs::symlink_metadata(parent) {
@@ -75,6 +77,7 @@ impl Listener {
         }))
     }
 
+    /// 在本地可信代理套接字上提供管理路由
     pub(super) async fn run(self, router: Router) -> Result<()> {
         let mut http = Builder::new(TokioExecutor::new());
         http.http1()

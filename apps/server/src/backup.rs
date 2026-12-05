@@ -22,6 +22,7 @@ use std::{
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+/// 同一数据卷的备份目录、任务索引和维护调度入口，持有索引的进程级排他锁
 pub(crate) struct Backup {
     catalog: Mutex<Catalog>,
     schedule_since: Mutex<DateTime<Utc>>,
@@ -35,16 +36,19 @@ pub(crate) struct Backup {
     _lock: File,
 }
 
+/// 以真实文件状态判断是否还存在首次启动前必须处理的恢复阶段
 pub(crate) fn has_restore_stage(data: &Path) -> Result<bool> {
     crate::secret_storage::exists(&data.join(".tunnel-backups/restore"))
 }
 
+/// 监督器需要在网关代次退出后处理的维护任务
 pub(crate) enum Job {
     Create(Uuid),
     Restore(Uuid),
 }
 
 impl Backup {
+    /// 锁定当前卷并载入备份目录。发现异常退出时保留尚待处理的恢复阶段
     pub(crate) fn open(args: DatabaseArgs, logs: &Path, clustered: bool) -> Result<Arc<Self>> {
         let schedule_since = Utc::now();
         let data = args.data.resolve()?;
@@ -170,6 +174,7 @@ impl Backup {
         Ok(id)
     }
 
+    /// 等待任务登记或调度检查。收到任务后短暂等待，以便管理接口返回受理结果
     pub(crate) async fn wait(&self) -> Job {
         loop {
             let changed = self.changed.notified();
@@ -187,6 +192,7 @@ impl Backup {
         }
     }
 
+    /// 识别启动监听前必须续办的恢复或阶段清理任务
     pub(crate) fn interrupted_restore(&self) -> Option<Job> {
         let catalog = self.state();
         catalog

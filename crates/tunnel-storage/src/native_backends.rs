@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS native_route_health (
 );
 "#;
 
+/// 原生映射额外提供端的目标及调度参数
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeBackend {
@@ -106,6 +107,7 @@ pub fn validate_native_backends(mapping: &Mapping, backends: &[NativeBackend]) -
     Ok(())
 }
 
+/// 校验并规范原生后端健康检查配置
 pub fn normalize_native_health(mapping: &Mapping, health: &mut PublicHealthCheck) -> Result<()> {
     ensure!(
         mapping.supports_native_health(),
@@ -115,6 +117,7 @@ pub fn normalize_native_health(mapping: &Mapping, health: &mut PublicHealthCheck
 }
 
 impl Database {
+    /// 读取指定账号原生映射的额外后端及调度次序
     pub async fn native_route_backends(
         &self,
         owner: &str,
@@ -133,6 +136,7 @@ impl Database {
         }))
     }
 
+    /// 读取该原生映射配置的健康检查参数
     pub async fn native_route_health(
         &self,
         owner: &str,

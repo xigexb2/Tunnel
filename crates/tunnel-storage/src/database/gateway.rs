@@ -63,6 +63,7 @@ impl Database {
 }
 
 impl GatewayLease {
+    /// 返回数据库选举产生的单调租约代次，供运行会话比对
     pub fn generation(&self) -> i64 {
         self.generation
     }

@@ -43,10 +43,14 @@ pub use trust_directory::{
     issue_intermediate, issue_successor, prepare_trust_stage, renewal_signer, verify_p2p_anchor,
 };
 
+/// 可用于握手的叶证书身份，包含必须在受保护位置保存的私钥
 #[derive(Deserialize, Serialize)]
 pub struct Identity {
+    /// PEM 证书链，按叶证书到签发者排列
     pub chain: String,
+    /// 与叶证书公钥对应的 PKCS #8 PEM 私钥
     pub key: String,
+    /// 叶证书的到期时间，使用 Unix 秒
     pub expires_at: i64,
 }
 
@@ -54,6 +58,7 @@ pub struct Identity {
 pub struct DeviceCsr(pqc::CsrPublicKey);
 
 impl DeviceCsr {
+    /// 校验 ML-DSA-65 申请的边界与持钥签名，保留签发所需的公钥
     pub fn parse(pem: &str) -> Result<Self> {
         Ok(Self(pqc::csr_public_key(pem)?))
     }
@@ -71,6 +76,7 @@ pub struct IssuedDevice {
     pub fingerprint: String,
 }
 
+/// 持有经验证的 Tunnel CA 私钥和签发链有效期，用于签发网关及设备叶证书
 pub struct Issuer {
     signing: rcgen::Issuer<'static, pqc::CertificateKey>,
     chain: String,
@@ -81,14 +87,17 @@ pub struct Issuer {
     fingerprint: String,
 }
 
+/// 生成 32 字节随机值，并用无填充 Base64URL 编码
 pub fn random_secret() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }
 
+/// 计算输入字节的 SHA-256 摘要，并用无填充 Base64URL 编码
 pub fn fingerprint(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
 }
 
+/// 读取当前 UTC 时间，单位为 Unix 秒
 pub fn now() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
@@ -124,6 +133,7 @@ fn issuer_params(key: &pqc::CertificateKey) -> CertificateParams {
     issuer
 }
 
+/// 按 PEM 中的次序提取证书块，证书用法、算法和信任路径由调用方另行验证
 pub fn certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
     let certs = rustls_pemfile::certs(&mut BufReader::new(pem.as_bytes()))
         .collect::<std::io::Result<Vec<_>>>()?;
@@ -148,6 +158,7 @@ impl Issuer {
         self.expires_at
     }
 
+    /// 从部署目录加载一个中间 CA 和一至两个根，验证签名链与中间 CA 的私钥
     pub fn load(dir: &Path) -> Result<Self> {
         trust_directory::read(dir)?.into_issuer()
     }
@@ -185,6 +196,7 @@ impl Issuer {
         Ok(params)
     }
 
+    /// 为指定 DNS 名称或 IP 地址生成新私钥并签发服务端叶证书
     pub fn server(&self, host: &str) -> Result<Identity> {
         self.server_with_key(host, None)
     }
@@ -205,6 +217,7 @@ impl Issuer {
         })
     }
 
+    /// 使用已验证的申请公钥为指定设备签发客户端证书，由调用方确认设备授权
     pub fn device(&self, device: &str, csr: DeviceCsr) -> Result<IssuedDevice> {
         self.sign_device(device, csr.0)
     }
@@ -238,6 +251,7 @@ impl Issuer {
     }
 }
 
+/// 复用给定私钥或生成新钥，返回 PKCS #8 私钥与对应 CSR 的 PEM 文本
 pub fn make_csr(key_pem: Option<&str>) -> Result<(String, String)> {
     let key = pqc::CertificateKey::new(key_pem)?;
     let csr = named("device", 1).serialize_request(&key)?;

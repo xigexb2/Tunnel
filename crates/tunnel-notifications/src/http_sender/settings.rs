@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, net::SocketAddr};
 use url::Url;
 
+/// 解密后校验的渠道参数，端点和自定义头按渠道类型限制
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
@@ -83,6 +84,7 @@ impl Settings {
         Ok(settings)
     }
 
+    /// 验证官方机器人端点或自定义 Webhook 的端口及凭据位置
     pub(super) fn url(&self, kind: &str) -> Result<Url> {
         let raw = self.url.as_str();
         ensure!(
@@ -154,6 +156,7 @@ impl Settings {
         Ok(url)
     }
 
+    /// 构造授权的自定义头，保留传输控制及投递签名字段给发送端
     pub(super) fn header_map(&self) -> Result<HeaderMap> {
         let mut result = HeaderMap::new();
         for (name, value) in &self.headers {

@@ -1,17 +1,19 @@
 #![forbid(unsafe_code)]
 
-//! 建立数据库连接并初始化对应后端
+//! 提供 SQLite 数据卷路径、业务连接和网关进程互斥入口
 
 use anyhow::{Context, Result};
 use std::{fs, path::Path};
 use tunnel_storage::Database;
 
+/// 打开数据卷中的 `state.db`，按需创建目录和当前格式的空数据库
 pub async fn open(dir: &Path) -> Result<Database> {
     let (url, dir) = location(dir).await?;
     Database::open_sqlite(&url, &dir).await
 }
 
-/// 单个 SQLite 数据卷只允许一个网关监听，其他兼容管理命令仍可连接。
+/// 单个 SQLite 数据卷只允许一个网关监听，管理命令可独立连接数据库
+/// 调用方须在网关运行期间持有返回的文件句柄，释放句柄即释放锁
 pub async fn lock_gateway(dir: &Path) -> Result<fs::File> {
     tokio::fs::create_dir_all(dir).await?;
     let path = dir.join("state.db.gateway.lock");
@@ -32,7 +34,7 @@ pub async fn lock_gateway(dir: &Path) -> Result<fs::File> {
     .await?
 }
 
-/// 生成 SQLite 文件的规范目录和连接地址
+/// 返回读写创建模式的连接地址和规范数据目录，缺少目录时创建目录
 pub async fn location(dir: &std::path::Path) -> Result<(String, std::path::PathBuf)> {
     tokio::fs::create_dir_all(dir).await?;
     database_location(dir, "rwc").await

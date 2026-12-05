@@ -48,6 +48,7 @@ pub fn pqc_provider() -> Arc<CryptoProvider> {
     PQC_PROVIDER.clone()
 }
 
+/// 构造仅允许 TLS 1.3 的服务端配置，要求客户端提供由信任锚验证的证书
 pub fn server_tls(root: &str, identity: &Identity) -> Result<ServerConfig> {
     let provider = pqc_provider();
     let verifier =
@@ -57,10 +58,12 @@ pub fn server_tls(root: &str, identity: &Identity) -> Result<ServerConfig> {
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(verifier)
         .with_single_cert(pqc_certificates(&identity.chain)?, key(&identity.key)?)?;
+    // 关闭会话票据，确保后续连接重新执行证书认证
     config.send_tls13_tickets = 0;
     Ok(config)
 }
 
+/// 从已配置信任锚构造客户端配置，首次 HTTP/3 领证时可省略客户端证书
 pub fn client_tls(root: &str, identity: Option<&Identity>) -> Result<ClientConfig> {
     let builder = ClientConfig::builder_with_provider(pqc_provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?

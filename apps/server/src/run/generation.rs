@@ -15,12 +15,14 @@ use tunnel_gateway as gateway;
 use tunnel_management as admin;
 use tunnel_session as state;
 
+/// 单个网关代次退出后交给监督器处理的原因
 pub(super) enum Exit {
     Shutdown,
     Backup(backup::Job),
     ReopenForMaterials(String),
 }
 
+/// 运行一个持有安全材料和监听的网关代次，退出前释放监听与任务
 pub(super) async fn run(
     args: RunArgs,
     gateway_lease: &mut Option<LeaseGuard>,
@@ -298,6 +300,7 @@ pub(super) async fn run(
     ));
     let mut mqtt_finished = false;
     let mut exit = Exit::Shutdown;
+    // 让业务入口与维护请求共享退出边界，备份必须等监督器回收本代次后开始。
     let result = tokio::select! {
         result = ingress.run(state.clone(), rx.clone(), p2p.clone(), token.clone(), hooks.clone()) => result,
         result = p2p.run(probe_socket) => result,
@@ -339,6 +342,7 @@ pub(super) async fn run(
         lease.start_draining();
     }
     let _ = stop_metrics.send(());
+    // 取消可重建的入口，只为 MQTT、历史和指标收尾保留各自的结束路径。
     let drain_metrics = async {
         if !metrics_finished && let Err(error) = metrics.await {
             tracing::warn!(%error, "关闭指标入口失败");

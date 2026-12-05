@@ -11,10 +11,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// 每类托管扩展允许的最大条目数
 pub const MAX_ENTRIES: usize = 16;
+/// 托管扩展配置存储使用的 JSON 字节上限
 pub const MAX_CONFIG_BYTES: usize = 24 * 1024;
 pub const LEASE_SECONDS: u64 = 18;
 
+/// 设备本地运行的提供端插件和虚拟网络配置
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
@@ -22,6 +25,7 @@ pub struct Profile {
     pub virtual_networks: Vec<VirtualNetwork>,
 }
 
+/// 控制会话按修订下发的扩展配置，租期使用秒，访问授权可以缺省
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -33,6 +37,7 @@ pub struct Config {
     pub profile: Profile,
 }
 
+/// 提供端监听本机地址，访问端通过已授权的网关路径接入
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "role", deny_unknown_fields)]
 pub enum VirtualNetwork {
@@ -51,6 +56,7 @@ pub enum VirtualNetwork {
 }
 
 impl Profile {
+    /// 校验数量、回环监听、素材路径与网络地址，拒绝重复绑定和指回本扩展的上游
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.plugins.len() <= MAX_ENTRIES && self.virtual_networks.len() <= MAX_ENTRIES,
@@ -114,6 +120,7 @@ impl Profile {
     }
 }
 
+/// 拒绝绝对路径、空分量和父目录跳转，素材实际访问仍须限定在设备根目录内
 pub fn validate_asset(path: &Path) -> Result<()> {
     let text = path.to_str().unwrap_or_default();
     ensure!(

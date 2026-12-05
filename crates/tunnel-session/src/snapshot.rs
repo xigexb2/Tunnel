@@ -6,11 +6,13 @@ use tokio::{sync::oneshot, time::timeout};
 use tunnel_protocol::snapshot::{Ack, Command, Stage};
 use uuid::Uuid;
 
+/// 交给当前设备控制任务的配置命令和一次性确认通道
 pub struct SnapshotExchange {
     pub command: Command,
     pub reply: oneshot::Sender<Ack>,
 }
 
+/// 区分设备离线、能力拒绝、会话替换与命令执行结果未确认
 #[derive(Debug)]
 pub enum SnapshotError {
     Offline,
@@ -21,6 +23,7 @@ pub enum SnapshotError {
 }
 
 impl State {
+    /// 通知当前控制任务重新检查待发布映射，设备离线时由后续上线流程扫描
     pub async fn wake_mapping_provider(&self, provider: &str) {
         if let Some(updates) = self
             .controls
@@ -33,6 +36,7 @@ impl State {
         }
     }
 
+    /// 返回支持配置快照的当前控制代次
     pub async fn snapshot_generation(&self, provider: &str) -> Result<Uuid, SnapshotError> {
         let controls = self.controls.lock().await;
         let control = controls.get(provider).ok_or(SnapshotError::Offline)?;
@@ -42,6 +46,7 @@ impl State {
         Ok(control.generation)
     }
 
+    /// 在写入确认结果前核对提供端控制代次仍然有效
     pub async fn verify_snapshot_generation(&self, provider: &str, generation: Uuid) -> bool {
         self.controls
             .lock()
@@ -50,6 +55,9 @@ impl State {
             .is_some_and(|control| control.generation == generation)
     }
 
+    /// 发送命令并等候当前代次确认，队列等待与回执共用五秒期限
+    ///
+    /// 指定代次时必须在发送和收到确认后都匹配。超时返回未确认，设备侧结果可能已生效
     pub async fn exchange_snapshot(
         &self,
         provider: &str,

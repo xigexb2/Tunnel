@@ -8,6 +8,7 @@ pub const PROFILE_HEADER: &str = "x-xigexb-device-profile";
 pub const PROFILE_MAX_BYTES: usize = 2048;
 pub const PROFILE_MAX_ENCODED: usize = 2731;
 
+/// 正式控制会话可按设备配置启停的协议能力
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FeatureGate {
@@ -27,6 +28,7 @@ pub struct DeviceProfile {
 }
 
 impl DeviceProfile {
+    /// 校验每组条目数、键值字符范围及两组内容的合计字节数
     pub fn validate(&self) -> Result<()> {
         let mut total = 0;
         for entries in [&self.metadata, &self.annotations] {

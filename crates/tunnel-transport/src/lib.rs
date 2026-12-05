@@ -113,11 +113,13 @@ pub use relay_transport::{
 pub use socket::Socket;
 pub use ws_byte_stream::WsByteStream;
 
+/// 可在线程间移交且无需固定地址的异步双工承载
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 pub type Out = SplitSink<Socket, Message>;
 pub type In = SplitStream<Socket>;
 
+/// 使 WebSocket 帧和消息共用协议大小上限，并限制写入缓冲
 pub fn limits() -> WebSocketConfig {
     WebSocketConfig::default()
         .read_buffer_size(16 * 1024)
@@ -148,6 +150,7 @@ pub fn tune_tcp(tcp: &TcpStream) {
     }
 }
 
+/// 对已绑定协议的消息分配帧序号，在单次协议 I/O 期限内提交并刷新
 pub async fn send<T: WireMessage>(socket: &mut Socket, value: &T) -> Result<()> {
     let payload = binary::encode(value)?;
     let protocol = socket.protocol.context("套接字未绑定隧道协议")?;
@@ -162,6 +165,7 @@ pub async fn send<T: WireMessage>(socket: &mut Socket, value: &T) -> Result<()> 
     Ok(())
 }
 
+/// 在单次协议 I/O 期限内读取控制消息，关闭、超时或线协议不符时返回错误
 pub async fn receive<T: WireMessage>(socket: &mut Socket) -> Result<T> {
     timeout(Duration::from_secs(IO_TIMEOUT_SECS), control_value(socket))
         .await

@@ -3,6 +3,7 @@
 use super::*;
 
 impl Database {
+    /// 读取账号范围的通知渠道
     pub async fn notification_channels(&self, owner: &str) -> Result<Vec<NotificationChannel>> {
         Ok(native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
@@ -14,6 +15,7 @@ impl Database {
         }))
     }
 
+    /// 按账号和渠道编号读取渠道定义
     pub async fn notification_channel(
         &self,
         owner: &str,
@@ -30,6 +32,7 @@ impl Database {
         }))
     }
 
+    /// 持久化账号所属渠道及经过加密的凭据字段
     pub async fn create_notification_channel(&self, channel: &NotificationChannel) -> Result<()> {
         validate_channel(channel)?;
         let mut tx = self.lock_native_notifications().await?;
@@ -59,6 +62,7 @@ impl Database {
         Ok(())
     }
 
+    /// 按修订修改渠道配置，避免覆盖并发修改
     pub async fn update_notification_channel(&self, channel: &NotificationChannel) -> Result<bool> {
         validate_channel(channel)?;
         let mut tx = self.lock_native_notifications().await?;
@@ -82,6 +86,7 @@ impl Database {
         Ok(changed)
     }
 
+    /// 删除指定账号渠道，仍被规则依赖时按存储约束处理
     pub async fn delete_notification_channel(
         &self,
         owner: &str,

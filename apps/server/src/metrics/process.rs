@@ -1,5 +1,6 @@
 //! 在 Linux 上读取本进程的实际资源使用量
 
+/// 一次采样取得的进程资源计数，保留缺失或平台不支持的状态
 #[derive(Default)]
 pub(super) struct Snapshot {
     pub(super) resident_bytes: Option<u64>,
@@ -8,6 +9,7 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    /// 读取当前进程资源采样，无法取得的值保留为空
     pub(super) async fn read() -> Self {
         #[cfg(target_os = "linux")]
         {

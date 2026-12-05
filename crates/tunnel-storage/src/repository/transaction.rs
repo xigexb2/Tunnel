@@ -7,11 +7,13 @@ use crate::{
 };
 use sqlx::{MySql, Postgres, Sqlite, Transaction};
 
+/// 统一持有单个驱动事务及可选 SQLite 写许可，许可与事务同寿命
 pub(crate) struct NativeTransaction {
     driver: DriverTransaction,
     _permit: Option<Permit>,
 }
 
+/// 用于在具体连接类型上执行参数化 SQL 的驱动事务
 pub(crate) enum DriverTransaction {
     Sqlite(Transaction<'static, Sqlite>),
     Postgres(Transaction<'static, Postgres>),
@@ -19,10 +21,12 @@ pub(crate) enum DriverTransaction {
 }
 
 impl NativeTransaction {
+    /// 在调用方持有独占借用期间提供具体驱动事务
     pub(crate) fn driver_mut(&mut self) -> &mut DriverTransaction {
         &mut self.driver
     }
 
+    /// 消费事务并提交，提交结果由调用方处理
     pub(crate) async fn commit(self) -> sqlx::Result<()> {
         match self.driver {
             DriverTransaction::Sqlite(tx) => tx.commit().await,
@@ -55,6 +59,7 @@ macro_rules! native_transaction {
 pub(crate) use native_transaction;
 
 impl Database {
+    /// 开启一致读事务，多条查询共享一份快照
     pub(crate) async fn begin_native_read(&self) -> sqlx::Result<NativeTransaction> {
         let driver = match self.repository.read() {
             NativePool::Sqlite(pool) => DriverTransaction::Sqlite(pool.begin().await?),
@@ -73,10 +78,12 @@ impl Database {
         })
     }
 
+    /// 开启管理写事务，SQLite 在管理队列中获得写许可
     pub(crate) async fn begin_native_write(&self) -> sqlx::Result<NativeTransaction> {
         self.begin_native_in_lane(Lane::Management).await
     }
 
+    /// 开启流量写事务，SQLite 使用独立的有界流量队列
     pub(crate) async fn begin_native_traffic_write(&self) -> sqlx::Result<NativeTransaction> {
         self.begin_native_in_lane(Lane::Traffic).await
     }

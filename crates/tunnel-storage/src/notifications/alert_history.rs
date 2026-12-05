@@ -28,6 +28,7 @@ const EVENT_FILTER: &str = "FROM notification_alert_events WHERE owner=? AND occ
         OR CASE severity WHEN 'info' THEN '提示' WHEN 'warning' THEN '警告' WHEN 'critical' THEN '严重' END LIKE ? ESCAPE '!'
         OR CASE status WHEN 'firing' THEN '已触发' WHEN 'resolved' THEN '已恢复' END LIKE ? ESCAPE '!')";
 
+/// 记录告警生命周期中一次状态或处理结果的事件
 #[derive(Serialize)]
 pub struct AlertHistoryEvent {
     pub id: String,
@@ -59,6 +60,7 @@ native_rows!(AlertHistoryEvent {
     duration_secs: integer,
 });
 
+/// 按范围和游标读取告警历史的筛选条件
 pub struct AlertHistoryFilter<'a> {
     pub since: i64,
     pub severity: &'a str,
@@ -70,6 +72,7 @@ pub struct AlertHistoryFilter<'a> {
 }
 
 impl Database {
+    /// 读取当前账号告警历史并应用筛选条件
     pub async fn alert_history(
         &self,
         owner: &str,
@@ -164,6 +167,7 @@ impl Database {
         }))
     }
 
+    /// 在调用方事务中登记告警历史事件
     pub(super) async fn record_alert_history(
         &self,
         tx: &mut NativeTransaction,

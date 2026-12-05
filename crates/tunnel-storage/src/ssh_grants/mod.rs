@@ -39,6 +39,7 @@ const ACTIVE: &str = "SELECT k.owner,k.public_key,k.revision,g.port FROM ssh_gat
     AND p.enabled=1 AND b.enabled=1 AND (b.scope='global' OR (b.scope='account' AND b.assignee=k.owner))
     ORDER BY k.owner,g.port LIMIT 4097";
 
+/// 账号的 SSH 反向监听公钥、允许端口和授权版本
 #[derive(Serialize)]
 pub struct SshIdentity {
     pub owner: String,
@@ -47,6 +48,7 @@ pub struct SshIdentity {
     pub ports: Vec<u16>,
 }
 
+/// 保存 SSH 反向监听授权的管理参数
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SshIdentityInput {
@@ -55,6 +57,7 @@ pub struct SshIdentityInput {
     pub expected_revision: Option<Uuid>,
 }
 
+/// 保存 SSH 授权后的结果，区分版本冲突、账号限制和端口限制
 pub enum SshIdentityChange {
     Applied(SshIdentity),
     Conflict,
@@ -114,6 +117,7 @@ impl Database {
         Ok(identities)
     }
 
+    /// 校验账号、公钥、端口以及期望版本后保存授权
     pub async fn set_ssh_gateway_identity(
         &self,
         owner: &str,

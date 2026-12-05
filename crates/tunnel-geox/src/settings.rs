@@ -6,6 +6,7 @@ use url::Url;
 
 pub const MIN_INTERVAL_MINUTES: u32 = 30;
 
+/// 管理 GeoX 的启用状态、更新间隔、下载地址和可选代理
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -29,6 +30,7 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 验证更新间隔、代理标识及不带认证信息的 HTTPS 下载地址
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.update_interval_minutes >= MIN_INTERVAL_MINUTES,
@@ -53,6 +55,7 @@ impl Settings {
     }
 }
 
+/// 一个完整 GeoX 更新批次所需的四个下载地址
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Urls {
@@ -70,6 +73,7 @@ pub(crate) const FILES: [(&str, usize); 4] = [
 ];
 
 impl Urls {
+    /// 逐项产生本地文件名、下载地址与最大字节数
     pub(crate) fn files(&self) -> impl Iterator<Item = (&'static str, &str, usize)> {
         FILES
             .into_iter()

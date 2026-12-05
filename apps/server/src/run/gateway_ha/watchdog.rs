@@ -9,8 +9,10 @@ use tokio::sync::oneshot;
 
 const RECOVERY_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// 持有独立线程监督的当前网关租约时钟
 pub(super) struct Watchdog(Handle);
 
+/// 共享租约时钟及其停止通知，供入口和续租任务使用
 #[derive(Clone)]
 pub(super) struct Handle(Arc<Clock>);
 
@@ -29,6 +31,7 @@ struct State {
 }
 
 impl Watchdog {
+    /// 以单调期限启动独立线程，期限到达后触发取消
     pub(super) fn start(deadline: Instant, cancel: Option<oneshot::Sender<()>>) -> Result<Self> {
         let grace = if cancel.is_some() {
             RECOVERY_GRACE
@@ -54,10 +57,12 @@ impl Watchdog {
         Ok(Self(handle))
     }
 
+    /// 取得同一租约时钟的共享句柄
     pub(super) fn handle(&self) -> Handle {
         self.0.clone()
     }
 
+    /// 终止本代次的独立租约监督
     pub(super) fn retire(&self) {
         let mut state = self
             .0
@@ -77,6 +82,7 @@ impl Drop for Watchdog {
 }
 
 impl Handle {
+    /// 检查租约有效且当前未进入排空
     pub(super) fn is_ready(&self) -> bool {
         let state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.renewal_confirmed
@@ -85,16 +91,19 @@ impl Handle {
             && state.deadline > Instant::now()
     }
 
+    /// 将未获确认的续租标为未就绪，继续由监督线程执行现有到期时间
     pub(super) fn renewal_lost(&self) {
         let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.renewal_confirmed = false;
     }
 
+    /// 立即撤销对外就绪许可
     pub(super) fn start_draining(&self) {
         let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.draining = true;
     }
 
+    /// 续租成功时更新本地单调截止时间
     pub(super) fn advance(&self, deadline: Instant) {
         let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
         // 到达本地截止点后，迟到的查询结果不能重新打开入口
@@ -106,6 +115,7 @@ impl Handle {
         }
     }
 
+    /// 使当前租约失效并通知代次取消
     pub(super) fn invalidate(&self) {
         let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.renewal_confirmed = false;

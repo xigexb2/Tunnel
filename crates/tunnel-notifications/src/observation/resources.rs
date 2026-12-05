@@ -3,6 +3,7 @@
 use std::path::Path;
 
 #[derive(Default)]
+/// CPU、主机内存及数据盘使用率，缺少有效样本的项为空
 pub(super) struct Resources {
     cpu: Option<u64>,
     memory: Option<u64>,
@@ -16,6 +17,7 @@ impl Resources {
 }
 
 #[derive(Default)]
+/// 保留 CPU 上一计数与至多一个未完成的磁盘查询
 pub(super) struct Sampler {
     #[cfg(target_os = "linux")]
     previous_cpu: Option<CpuTime>,
@@ -31,6 +33,7 @@ impl Sampler {
         }
     }
 
+    /// 只采样启用的指标，CPU 需要两次连续样本才能计算增量
     pub(super) async fn sample(&mut self, data: &Path, enabled: [bool; 3]) -> Resources {
         #[cfg(target_os = "linux")]
         {

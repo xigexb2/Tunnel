@@ -15,6 +15,7 @@ use tunnel_management::backup::{
 };
 use uuid::Uuid;
 
+/// 校验远端存储设置，只在同一远端配置下沿用已保存的凭据
 pub(super) fn s3_config(input: S3Settings, saved: Option<&s3::Config>) -> Result<s3::Config> {
     let secret = input
         .secret_access_key

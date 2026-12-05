@@ -23,8 +23,10 @@ pub struct DeviceEnrollment {
 }
 
 impl DeviceEnrollment {
+    /// 管理 HTTP/3 入口接收申请体的期限
     pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+    /// 创建签发准入器，其克隆共用接收和签名名额
     pub fn new(token: TransportTokenGate) -> Self {
         Self {
             limits: Arc::new(Limits::default()),
@@ -32,6 +34,7 @@ impl DeviceEnrollment {
         }
     }
 
+    /// 申请入口接收名额，满载时立即失败，名额随返回的令牌释放
     pub fn acquire(&self) -> Result<OwnedSemaphorePermit> {
         self.limits
             .connections
@@ -40,6 +43,7 @@ impl DeviceEnrollment {
             .context("客户端签发连接已达上限")
     }
 
+    /// 签发或刷新设备证书，凭据验证和签发成功后才附带当前通信口令
     pub async fn respond(&self, state: &State, request: Request) -> Response {
         let include_tunnel_ca = request.include_tunnel_ca && request.refresh_only;
         match issue(state, &self.limits.signatures, request).await {

@@ -15,6 +15,7 @@ const MAX_KEYS: usize = 8;
 const MAX_PLAINTEXT: usize = 8192;
 const MAX_KEY_ID: usize = 32;
 
+/// 通知凭据加密与认证的密钥集合，支持按密文代次选择读密钥
 pub struct NotificationCipher {
     active: String,
     keys: BTreeMap<String, LessSafeKey>,
@@ -29,6 +30,7 @@ struct KeyRing {
 }
 
 impl NotificationCipher {
+    /// 从环境读取通知密钥配置，解析或密钥校验失败时返回错误
     pub fn from_env() -> Result<Option<Self>> {
         env::var_os("TUNNEL_NOTIFICATION_KEYRING_FILE")
             .map(|path| Self::from_keyring(Path::new(&path)))
@@ -99,10 +101,12 @@ impl NotificationCipher {
         &self.active
     }
 
+    /// 返回当前可解密的密钥数量
     pub fn key_count(&self) -> usize {
         self.keys.len()
     }
 
+    /// 使用当前写密钥认证加密通知敏感字段
     pub fn seal(&self, channel: &NotificationChannel, config: &Value) -> Result<String> {
         let mut raw = serde_json::to_vec(config)?;
         ensure!(raw.len() <= MAX_PLAINTEXT, "通知渠道配置超过 8 KiB");
@@ -128,6 +132,7 @@ impl NotificationCipher {
         Ok(URL_SAFE_NO_PAD.encode(envelope))
     }
 
+    /// 依据密文代次选择密钥并验证完整性，认证失败不返回明文
     pub fn open(&self, channel: &NotificationChannel) -> Result<Value> {
         let mut envelope = decode_envelope(channel)?;
         let (header, id) = envelope_header(&envelope)?;

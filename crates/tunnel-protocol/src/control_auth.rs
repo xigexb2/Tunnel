@@ -21,10 +21,12 @@ pub const HEARTBEAT_MAX_SECS: u16 = 300;
 pub const HEARTBEAT_MISSES_PER_CYCLE: u64 = 6;
 pub const HEARTBEAT_OFFLINE_CYCLES: u64 = 2;
 
+/// 由已协商的心跳间隔计算离线判定窗口，输入和输出均使用秒
 pub fn heartbeat_timeout_secs(interval_secs: u16) -> u64 {
     u64::from(interval_secs) * HEARTBEAT_MISSES_PER_CYCLE * HEARTBEAT_OFFLINE_CYCLES
 }
 
+/// 仅接受 1 至 300 秒的控制连接心跳间隔
 pub fn valid_heartbeat_secs(value: u16) -> bool {
     (1..=HEARTBEAT_MAX_SECS).contains(&value)
 }
@@ -44,6 +46,7 @@ pub struct Capabilities {
     pub relay_protocols: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relay_compression: Option<bool>,
+    /// 客户端声明的心跳间隔，单位为秒
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heartbeat_secs: Option<u16>,
 }
@@ -69,6 +72,7 @@ pub struct Hello {
 #[serde(deny_unknown_fields)]
 pub struct Ready {
     pub generation: u8,
+    /// 网关确认的心跳间隔，单位为秒
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heartbeat_secs: Option<u16>,
 }

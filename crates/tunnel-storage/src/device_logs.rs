@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS device_log_batches (
 );
 "#;
 
+/// 客户端日志行，服务端接收时间为 Unix 毫秒，设备记录的发生时间为 Unix 秒
 #[derive(Serialize)]
 pub struct DeviceLog {
     pub cursor: i64,
@@ -48,6 +49,7 @@ pub struct DeviceLog {
     pub dropped: i64,
 }
 
+/// 按客户端日志游标切分的结果，携带当前保留范围
 #[derive(Serialize)]
 pub struct DeviceLogsPage {
     pub items: Vec<DeviceLog>,
@@ -59,6 +61,7 @@ pub struct DeviceLogsPage {
 }
 
 impl Database {
+    /// 追加单台客户端的日志批次，以批次编号识别重传，在同一事务推进持久游标
     pub async fn append_device_logs(
         &self,
         device: &str,
@@ -193,6 +196,7 @@ impl Database {
         })
     }
 
+    /// 按游标及上限读取单台设备日志，页游标反映当前保留范围
     pub async fn device_logs_page(
         &self,
         device: &str,

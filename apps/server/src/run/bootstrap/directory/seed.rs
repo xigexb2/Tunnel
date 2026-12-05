@@ -11,6 +11,7 @@ const ISSUER: &str = "issuer.pem";
 const KEY: &str = "issuer.key";
 const ROOT_LIMIT: u64 = 64 * 1024;
 
+/// 首次安装所需的签发、密钥和传输认证素材
 pub(in crate::run::bootstrap) struct Seed {
     root: Zeroizing<Vec<u8>>,
     issuer: Zeroizing<Vec<u8>>,
@@ -18,6 +19,7 @@ pub(in crate::run::bootstrap) struct Seed {
 }
 
 impl ManagedDirectory {
+    /// 从既有签发材料或首次安装选项构造待发布素材
     pub(in crate::run::bootstrap) fn prepare_seed(
         &self,
         expected_digest: Option<&str>,
@@ -77,6 +79,7 @@ impl Seed {
         Ok(())
     }
 
+    /// 把首次安装素材写入已经准备好的私有候选目录
     pub(super) fn write(&self, directory: &Path) -> Result<()> {
         pki::write_new(&directory.join(ROOT), &self.root)?;
         pki::write_new(&directory.join(ISSUER), &self.issuer)?;

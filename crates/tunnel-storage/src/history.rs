@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS operation_job_runs (
 );
 "#;
 
+/// 双向流量增量，`up` 和 `down` 为字节数，数据报字段为包数
 #[derive(Default, Clone, Copy, Deserialize, Serialize)]
 pub struct Sample {
     pub up: i64,
@@ -70,10 +71,12 @@ pub struct Sample {
 }
 
 impl Sample {
+    /// 两方向的字节和数据报增量均为零时返回真
     pub fn is_empty(self) -> bool {
         self.up == 0 && self.down == 0 && self.datagrams_up == 0 && self.datagrams_down == 0
     }
 
+    /// 以饱和加法合并计数，防止长期累计溢出
     pub fn add(&mut self, rhs: Self) {
         self.up = self.up.saturating_add(rhs.up);
         self.down = self.down.saturating_add(rhs.down);
@@ -82,8 +85,10 @@ impl Sample {
     }
 }
 
+/// 账号、映射路径和对应流量增量
 pub type TrafficSample = (String, String, Sample);
 
+/// 以批次编号去重的流量写入，携带目标时间桶与归属明细
 pub struct FlowBatch {
     pub id: Uuid,
     pub at: i64,
@@ -92,6 +97,7 @@ pub struct FlowBatch {
     pub attributed: Vec<AttributedSample>,
 }
 
+/// 保留在运维历史中的审计事件，包含归属、来源和操作结果
 #[derive(FromRow, Serialize, Clone)]
 pub struct AuditRow {
     pub happened_at: i64,

@@ -15,6 +15,7 @@ pub struct WorkRevision {
     pub generation: Uuid,
 }
 
+/// 单次票据及可选的版本约束，提供端须在转发前完成绑定
 #[derive(Clone, Copy)]
 pub struct WorkBinding {
     pub ticket: Uuid,
@@ -22,6 +23,7 @@ pub struct WorkBinding {
 }
 
 impl WorkBinding {
+    /// 仅从两种绑定请求提取票据及版本，其他请求返回 `None`
     pub fn from_request(request: crate::Request) -> Option<Self> {
         match request {
             crate::Request::Bind { ticket } => Some(Self {
@@ -36,6 +38,7 @@ impl WorkBinding {
         }
     }
 
+    /// 按是否携带配置修订选择线上请求类型
     pub fn request(self) -> crate::Request {
         match self.revision {
             Some(revision) => crate::Request::BindVersioned {
@@ -49,6 +52,7 @@ impl WorkBinding {
     }
 }
 
+/// 用操作编号与配置修订关联网关命令和设备确认
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Version {
@@ -56,6 +60,7 @@ pub struct Version {
     pub revision: i64,
 }
 
+/// 配置准备、提交和当前快照安装三类下发命令
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -74,6 +79,7 @@ pub enum Command {
 }
 
 impl Command {
+    /// 取得确认消息应原样回传的版本
     pub fn version(&self) -> Version {
         match self {
             Self::Prepare { version, .. }
@@ -82,6 +88,7 @@ impl Command {
         }
     }
 
+    /// 返回命令成功执行所对应的确认阶段
     pub fn expected_stage(&self) -> Stage {
         match self {
             Self::Prepare { .. } => Stage::Prepared,
@@ -90,6 +97,7 @@ impl Command {
     }
 }
 
+/// 客户端报告已准备、已生效或拒绝，准备成功不代表已经切换
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
@@ -98,6 +106,7 @@ pub enum Stage {
     Rejected,
 }
 
+/// 设备对指定修订的处理结果
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ack {

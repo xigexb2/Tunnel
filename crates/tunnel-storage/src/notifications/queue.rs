@@ -7,6 +7,7 @@ use super::{
 };
 use uuid::Uuid;
 
+/// 借用账号、渠道、告警及事件去重参数的通知请求
 pub(super) struct QueueRequest<'a> {
     pub channel: &'a NotificationChannel,
     pub alert: Option<(&'a str, i64)>,
@@ -18,6 +19,7 @@ pub(super) struct QueueRequest<'a> {
 }
 
 impl Database {
+    /// 为当前账号已有渠道登记一次测试投递
     pub async fn queue_notification_test(
         &self,
         owner: &str,
@@ -57,6 +59,7 @@ impl Database {
         Ok(id)
     }
 
+    /// 为符合状态约束的历史投递安排重试
     pub async fn retry_notification(
         &self,
         owner: &str,
@@ -157,6 +160,7 @@ impl Database {
         .ok_or_else(|| NotificationStoreError::NotFound.into())
     }
 
+    /// 将通知和去重键持久化，由异步执行器负责实际发送
     pub(super) async fn queue_notification(
         &self,
         tx: &mut NativeTransaction,

@@ -15,6 +15,7 @@ pub(super) async fn observe(
     let mut remaining = BATCH;
     for rule in rules {
         cursor.unfinished = Some(rule.clone());
+        // 在同一配置读锁下取得路由配置与探测结果，发布告警前释放锁
         let observations = {
             let _guard = state.mapping_gate.read().await;
             let routes = state
@@ -38,6 +39,7 @@ pub(super) async fn observe(
                     {
                         Some(false)
                     } else {
+                        // 探测未形成可信结果时保留上一告警状态
                         None
                     }
                 };

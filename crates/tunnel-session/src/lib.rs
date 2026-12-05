@@ -71,6 +71,7 @@ impl Route {
     }
 }
 
+/// 共享已认证设备、管理会话与映射运行状态，持久记录由数据库管理
 pub struct State {
     pub db: Database,
     pub issuer: Arc<Issuer>,
@@ -78,8 +79,11 @@ pub struct State {
     pub domain_certificates_changed: watch::Sender<()>,
     pub relay_protocols: RelayProtocols,
     pub mqtt_profiles: Arc<std::sync::RwLock<HashSet<String>>>,
+    /// 专用 TCP 中继的空闲保活时间，单位为秒，零禁用保活
     pub relay_tcp_keepalive_secs: u16,
+    /// 专用中继的接入或承载握手期限
     pub relay_handshake_timeout: std::time::Duration,
+    /// 网关发出命令后等待提供端领取工作票据的期限
     pub relay_ticket_timeout: std::time::Duration,
     pub work_metrics: metrics::WorkMetrics,
     pub controls: Mutex<HashMap<String, Control>>,
@@ -89,6 +93,7 @@ pub struct State {
     pub sessions: Arc<Mutex<HashMap<String, LoginSession>>>,
     pub login_gate: Arc<tokio::sync::Semaphore>,
     pub account_traffic: RwLock<HashMap<String, Arc<Traffic>>>,
+    /// 路由选择与变更共用读写门闩，授权检查和取消登记必须观察同一代配置
     pub mapping_gate: Arc<RwLock<()>>,
     pub p2p_enabled: AtomicBool,
     pub history: history::History,
@@ -101,6 +106,7 @@ pub struct State {
 }
 
 impl State {
+    /// 使用给定数据库和签发机构初始化空的运行状态
     pub fn new(db: Database, issuer: Arc<Issuer>) -> Self {
         Self {
             db,
@@ -203,13 +209,16 @@ pub struct RouteMetrics {
     pub bandwidth: tunnel_protocol::bandwidth::BandwidthLimits,
 }
 
+/// 绑定账号修订号和单调时钟期限的管理会话
 pub struct LoginSession {
     pub username: String,
     pub revision: i64,
     pub expires: Instant,
+    /// 二次验证签发的证书下载窗口，无值时须重新验证
     pub certificate_download_until: Option<Instant>,
 }
 
+/// 进程内累计数据面计数，按数据流共享，读数可来自不同时刻
 #[derive(Default)]
 pub struct Traffic {
     pub bytes_up: AtomicU64,
@@ -224,12 +233,14 @@ pub struct Traffic {
 }
 
 impl Traffic {
+    /// 记录已建立连接，并在返回的守卫释放时减少活跃计数
     pub fn track_session(&self) -> ActiveSession<'_> {
         self.established.fetch_add(1, Ordering::Relaxed);
         self.active.fetch_add(1, Ordering::Relaxed);
         ActiveSession(&self.active)
     }
 
+    /// 登记活动 UDP 会话，其守卫与通用连接守卫各维护自己的计数
     pub fn track_udp(&self) -> ActiveSession<'_> {
         self.udp_active.fetch_add(1, Ordering::Relaxed);
         ActiveSession(&self.udp_active)

@@ -21,10 +21,12 @@ enum Role {
     },
 }
 
+/// 已经核对设备密钥和访客授权、尚未分配接口的虚拟网络
 #[derive(Default)]
 pub struct Prepared(Vec<(Network, Role)>);
 
 impl Prepared {
+    /// 校验虚拟端点和网关下发的路由授权，并有界加载密钥
     pub async fn load(
         config: &[VirtualNetwork],
         routes: &[Route],
@@ -107,12 +109,14 @@ impl Prepared {
     }
 }
 
+/// 持有已分配的 TUN 接口及其控制授权，丢弃时释放接口
 pub struct Bound {
     providers: Vec<virtual_net::Provider>,
     visitors: Vec<(virtual_net::Visitor, String)>,
 }
 
 impl Bound {
+    /// 将已绑定的接口和身份订阅交给扩展监督任务
     pub fn spawn(
         self,
         control: Config,

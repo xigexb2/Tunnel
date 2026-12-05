@@ -16,12 +16,14 @@ const V2_SIGNATURE: &[u8; 12] = b"\r\n\r\n\0\r\nQUIT\n";
 /// 主动探测没有外部来源，使用专用标记生成 LOCAL 帧。
 pub const LOCAL_PROBE: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0));
 
+/// 当前线格式只允许 PROXY v2
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Version {
     V2,
 }
 
+/// 固定栈缓冲区内编码完成的头，切片只暴露实际使用的字节
 pub struct Header {
     bytes: [u8; MAX_UDP_HEADER_LEN],
     len: usize,
@@ -33,7 +35,9 @@ impl AsRef<[u8]> for Header {
     }
 }
 
-/// 使用实际接入的地址编码 TCP 或 UDP 的 PROXY v2 头。
+/// 使用实际接入地址编码 TCP 或 UDP 的 PROXY v2 头
+///
+/// 非探测请求要求源与目的地址属于同一地址族
 pub fn encode(
     Version::V2: Version,
     kind: Kind,

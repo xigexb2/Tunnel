@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
+/// 设备端可启动的插件类型，文件字段引用本机素材目录
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", tag = "type", deny_unknown_fields)]
 pub enum Plugin {
@@ -80,6 +81,7 @@ pub enum Plugin {
     },
 }
 
+/// 将路径分别锚定到普通文件、敏感材料或 Unix 套接字目录
 #[derive(Clone, Copy)]
 pub enum AssetArea {
     Public,
@@ -88,6 +90,7 @@ pub enum AssetArea {
 }
 
 impl AssetArea {
+    /// 返回对应的本机素材子目录名
     pub fn directory(self) -> &'static str {
         match self {
             Self::Public => "files",
@@ -98,6 +101,7 @@ impl AssetArea {
 }
 
 impl Plugin {
+    /// 借用插件配置中的全部素材路径及其所属目录，跳过缺省项
     pub fn assets(&self) -> impl Iterator<Item = (AssetArea, &PathBuf)> {
         use AssetArea::{Public, Secret, Socket};
         let entries = match self {
@@ -148,6 +152,7 @@ impl Plugin {
         entries.into_iter().flatten()
     }
 
+    /// 借用各项素材路径供本机解析器原位替换，每个路径只产出一次
     pub fn assets_mut(&mut self) -> impl Iterator<Item = (AssetArea, &mut PathBuf)> {
         use AssetArea::{Public, Secret, Socket};
         let entries = match self {
@@ -198,6 +203,7 @@ impl Plugin {
         entries.into_iter().flatten()
     }
 
+    /// 返回各插件统一使用的本机绑定地址
     pub fn listen(&self) -> SocketAddr {
         match self {
             Self::StaticFile { listen, .. }
@@ -212,6 +218,7 @@ impl Plugin {
         }
     }
 
+    /// 枚举显式上游和代理许可列表中的目标，并将映射地址规范为 IPv4
     pub fn upstreams(&self) -> impl Iterator<Item = SocketAddr> + '_ {
         let single = match self {
             Self::Http2http { upstream, .. }

@@ -18,12 +18,14 @@ use uuid::Uuid;
 const MAX_PENDING: usize = 256;
 const ARCHIVE_QUEUE: usize = 256;
 
+/// 共享有界事件队列，控制面确认与本地归档独立推进
 #[derive(Clone)]
 pub struct DeviceLogCapture {
     journal: Arc<Mutex<Journal>>,
     archive: mpsc::Sender<Record>,
 }
 
+/// 设备事件归档的结束句柄，写入任务独立持有文件锁
 pub struct DeviceLogArchive(JoinHandle<std::io::Result<()>>);
 
 #[derive(Default)]
@@ -103,6 +105,7 @@ impl DeviceLogCapture {
 }
 
 impl DeviceLogArchive {
+    /// 释放所有事件捕获句柄后等待归档写完并同步活动文件
     pub async fn finish(self) {
         if self.0.await.is_err() {
             tracing::warn!("设备事件日志任务异常退出");

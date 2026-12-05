@@ -13,6 +13,7 @@ pub(super) async fn reserve(
     recheck_reservation(state, native, owner, row, None).await
 }
 
+/// 复查提供端归属和分配资格，消费可选的已有预留并返回后续提交所需的端口变更
 pub(super) async fn recheck_reservation(
     state: &State,
     native: &NativeIngress,

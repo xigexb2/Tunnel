@@ -6,6 +6,7 @@ use tunnel_session::RelayProtocol;
 use tunnel_session::metrics::{WORK_WAIT_BUCKETS_MS, WorkSnapshot};
 use tunnel_storage::PublicKind;
 
+/// 将同一轮采集的网关状态和进程信息序列化为 Prometheus 抓取文本
 pub(super) async fn render(requests: &Requests) -> String {
     let (metrics, native, process) = tokio::join!(
         requests.state.runtime_metrics(),

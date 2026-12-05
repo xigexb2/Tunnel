@@ -15,6 +15,7 @@ use tunnel_logging::LogArgs;
 
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// 同一运行代次的连接配置与已验证设备身份
 pub(super) struct Settings {
     config: identity::Config,
     relay: Option<forward::RelayOptions>,
@@ -24,6 +25,7 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    /// 按启动或重载权限加载身份。重载仅验证现有材料，启动可发起签发
     pub(super) async fn load(
         mut config: identity::Config,
         relay: RelayConfig,
@@ -72,6 +74,7 @@ enum Switch {
     Reload(Request, Box<(Settings, Option<forward::PreparedControl>)>),
 }
 
+/// 监督本机运维请求和连接代次。旧扩展退出后才接管新代次或确认停机
 pub(super) async fn run(mut settings: Settings, matches: &ArgMatches, log: &LogArgs) -> Result<()> {
     let host = OperationsHost::acquire(&settings.config.directory)?;
     let (logs, archive) = forward::DeviceLogCapture::open(settings.log_path.clone());
@@ -129,6 +132,7 @@ pub(super) async fn run(mut settings: Settings, matches: &ArgMatches, log: &LogA
                 }
             };
             if !extension_finished {
+                // 连接任务退出后配置发布端被释放，扩展完成监听回收后才能切换代次。
                 extension.await.context("设备扩展任务退出失败")??;
             }
             match outcome? {

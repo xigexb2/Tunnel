@@ -5,6 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, net::SocketAddr};
 
+/// 公网 WebSocket 入口可分流到的业务协议
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PublicSocketProtocol {
@@ -12,6 +13,7 @@ pub enum PublicSocketProtocol {
     Udp,
 }
 
+/// 绑定 WebSocket 路径或子协议的业务目标
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicSocketTarget {
@@ -21,6 +23,7 @@ pub struct PublicSocketTarget {
 }
 
 impl PublicRouteConfig {
+    /// 为指定 WebSocket 分流协议取得路由路径
     pub fn socket_path(
         label: String,
         host: String,
@@ -63,6 +66,7 @@ impl PublicRouteConfig {
         Ok(config)
     }
 
+    /// 校验 WebSocket 入口的路径、协议和提供端目标组合
     pub(super) fn normalize_socket(&mut self) -> Result<()> {
         ensure!(
             self.port.is_some_and(|port| port != 0) && !self.host.starts_with("*."),

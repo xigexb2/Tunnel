@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS public_domain_certificates (
 );
 "#;
 
+/// 公网域名的 TLS 证书摘要和有效期
 #[derive(Clone, Serialize)]
 pub struct DomainCertificate {
     pub resource_id: String,
@@ -29,16 +30,19 @@ pub struct DomainCertificate {
 }
 
 impl DomainCertificate {
+    /// 返回证书资源的稳定管理标识
     pub fn resource_id(host: &str) -> String {
         tunnel_pki::fingerprint(host.as_bytes())
     }
 }
 
+/// 提供给已授权操作的证书链与关联私钥
 pub struct DomainCertificateMaterial {
     pub certificate_pem: String,
     pub sealed_key: String,
 }
 
+/// 用于评估公网证书健康状态的域名及有效期信息
 pub struct DomainCertificateObservation {
     pub resource_id: String,
     pub host: Option<String>,
@@ -73,6 +77,7 @@ rows!(PgRow, try_get);
 rows!(MySqlRow, try_get_unchecked);
 
 impl Database {
+    /// 在校验域名归属后新增或更新证书材料
     pub async fn put_domain_certificate(
         &self,
         host: &str,
@@ -101,6 +106,7 @@ impl Database {
         Ok(changed)
     }
 
+    /// 按预期状态替换公网证书，避免并发覆盖
     pub(super) async fn replace_domain_certificate(
         &self,
         tx: &mut NativeTransaction,
@@ -137,6 +143,7 @@ impl Database {
         Ok(changed)
     }
 
+    /// 移除域名绑定的证书材料
     pub async fn delete_domain_certificate(&self, host: &str, owner: &str) -> Result<bool> {
         let mut tx = self.begin_native_write().await?;
         if !self.lock_acme_domain(&mut tx, host, owner).await? {

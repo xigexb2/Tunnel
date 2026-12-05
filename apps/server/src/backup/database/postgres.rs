@@ -21,6 +21,7 @@ $tunnel_backup$;
 CREATE SCHEMA public;
 "#;
 
+/// 使用原生一致快照导出当前库结构与数据
 pub(super) async fn dump(dsn: &str, output: File) -> Result<()> {
     let mut command = connect(dsn, "pg_dump")?;
     command
@@ -36,6 +37,7 @@ pub(super) async fn dump(dsn: &str, output: File) -> Result<()> {
     run(&mut command, "导出 PostgreSQL 数据库").await
 }
 
+/// 在同一 PostgreSQL 事务内获取恢复锁、清理当前库并导入快照
 pub(super) async fn restore(dsn: &str, sql: &Path) -> Result<()> {
     let mut command = connect(dsn, "psql")?;
     command.args([

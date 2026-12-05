@@ -35,6 +35,7 @@ impl Drop for WorkCounter {
     }
 }
 
+/// 承载控制序号和数据帧状态的独占收发端
 pub struct Socket {
     carrier: Carrier,
     pub(super) protocol: Option<Protocol>,
@@ -47,6 +48,7 @@ pub struct Socket {
 }
 
 impl Socket {
+    /// 接管已经完成升级的 WebSocket，由调用方选择隧道协议
     pub fn websocket(stream: WebSocketStream<Box<dyn Io>>) -> Self {
         Self::new(Carrier::WebSocket(Box::new(stream)))
     }
@@ -73,6 +75,7 @@ impl Socket {
         }
     }
 
+    /// 按入口绑定控制帧协议，调用方须在首次控制消息收发前完成绑定
     pub fn with_protocol(mut self, protocol: Protocol) -> Self {
         self.protocol = Some(protocol);
         self
@@ -83,7 +86,7 @@ impl Socket {
         self
     }
 
-    /// 网关认证握手确认的主动心跳间隔。
+    /// 网关认证握手确认的主动心跳间隔，单位为秒，未协商时返回 `None`
     pub fn control_heartbeat_secs(&self) -> Option<u16> {
         self.control_heartbeat_secs
     }
@@ -105,6 +108,7 @@ impl Socket {
         self
     }
 
+    /// 配置已经协商的中继压缩状态，须在工作数据收发前设置
     pub fn with_relay_compression(mut self, enabled: bool) -> Self {
         self.relay_compression = enabled;
         self
@@ -114,7 +118,7 @@ impl Socket {
         self.relay_compression
     }
 
-    /// 将已经认证的承载切换为复用字节流。
+    /// 将已认证承载移交给复用驱动，原生承载还有未处理数据时拒绝切换
     pub fn into_relay_carrier(self) -> AnyResult<Box<dyn Io>> {
         match self.carrier {
             Carrier::WebSocket(stream) => Ok(Box::new(WsByteStream::new(*stream))),

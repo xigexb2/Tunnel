@@ -11,7 +11,9 @@ pub use catalog::{SCENARIOS, built_in_template, scenario_title};
 pub use email_layout::MAX_RENDERED_BYTES as MAX_EMAIL_MESSAGE_BYTES;
 use tunnel_storage::notifications::{ChannelTemplate, NotificationMessage};
 
+/// 单行标题的 UTF-8 字节上限
 pub const TITLE_BYTES: usize = 192;
+/// 管理端公开的允许变量及其说明，业务正文变量只用于正文
 pub const VARIABLES: &[(&str, &str)] = &[
     ("title", "场景标题"),
     ("body", "事件摘要（仅正文）"),
@@ -22,6 +24,7 @@ pub const VARIABLES: &[(&str, &str)] = &[
     ("delivery_id", "投递标识"),
 ];
 
+/// 返回渠道要求的模板正文格式
 pub fn body_format(kind: &str) -> &'static str {
     match kind {
         "email" => "html",
@@ -30,6 +33,7 @@ pub fn body_format(kind: &str) -> &'static str {
     }
 }
 
+/// 返回渠道模板正文的 UTF-8 字节上限
 pub fn body_bytes(kind: &str) -> usize {
     match kind {
         "dingtalk" | "wecom" => 1024,
@@ -38,6 +42,7 @@ pub fn body_bytes(kind: &str) -> usize {
     }
 }
 
+/// 用固定投递标识和给定场景数据执行真实渲染，供预览和保存校验使用
 pub fn render_sample(
     kind: &str,
     title: &str,
@@ -72,6 +77,7 @@ pub fn render_sample(
     )
 }
 
+/// 优先采用自定义模板，再按场景选择内置模板或通用模板
 pub(super) fn render_notice(
     kind: &str,
     phase: &str,

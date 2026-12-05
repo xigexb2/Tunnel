@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 const STREAM_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// MQTT 接入的 Broker、独占主题和隧道服务端证书名称
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MqttOptions {
@@ -25,10 +26,12 @@ pub struct MqttOptions {
 }
 
 impl MqttOptions {
+    /// 将 Broker 配置中的相对文件路径基于主配置目录解析
     pub fn resolve_paths(&mut self, directory: &Path) {
         self.broker.resolve_paths(directory);
     }
 
+    /// 在连接前验证 Broker、主题和证书名称
     pub fn validate(&self) -> Result<()> {
         self.broker.validate()?;
         self.topics.validate()?;
@@ -40,6 +43,9 @@ impl MqttOptions {
         ServerName::try_from(self.server_name.clone()).context("MQTT 隧道服务端证书名称无效")
     }
 
+    /// 建立双向认证的 MQTT 承载，首条子流用于设备控制
+    ///
+    /// 返回的承载驱动需要与控制会话共同持有。释放驱动会取消该承载上的子流
     pub(super) async fn connect(
         &self,
         id: &ActiveIdentity,

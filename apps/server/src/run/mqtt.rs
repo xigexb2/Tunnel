@@ -9,6 +9,7 @@ use tunnel_gateway::MqttPeer;
 use tunnel_management::MqttDeploymentProfiles;
 use tunnel_storage::Database;
 
+/// 把数据库中的当前 MQTT 配置与运行态会话同步，随网关代次结束
 pub(super) async fn watch(
     profiles: &MqttDeploymentProfiles,
     database: &Database,

@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS material_rotation_requests (
 );
 "#;
 
+/// 网关安全材料轮换的持久状态及相应代次
 #[derive(Serialize)]
 pub struct Operation {
     pub id: String,
@@ -50,6 +51,7 @@ pub struct Operation {
     pub result_code: Option<String>,
 }
 
+/// 安全材料轮换请求，借用当前代次与请求者等上下文
 pub struct Request<'a> {
     pub resource: &'static str,
     pub action: &'static str,
@@ -59,6 +61,7 @@ pub struct Request<'a> {
     pub expected_generation: &'a str,
 }
 
+/// 操作状态变更，携带可选目标代次和错误详情
 pub struct Progress<'a> {
     pub status: &'static str,
     pub target: Option<&'a str>,
@@ -69,6 +72,7 @@ pub struct Progress<'a> {
 }
 
 impl Progress<'_> {
+    /// 创建只包含状态和可选结果码的进度，其他字段保持缺省
     pub fn state(status: &'static str, code: Option<&'static str>) -> Self {
         Self {
             status,
@@ -222,6 +226,7 @@ impl Database {
         Ok(())
     }
 
+    /// 按时间读取最近的安全材料轮换历史
     pub async fn material_rotations(&self) -> Result<Vec<Operation>> {
         Ok(native_read!(self, pool, {
             sqlx::query_as(
@@ -232,6 +237,7 @@ impl Database {
         }))
     }
 
+    /// 查询操作编号对应的安全材料轮换
     pub async fn material_rotation(&self, id: &str) -> Result<Option<Operation>> {
         Ok(native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(
@@ -265,6 +271,7 @@ impl Database {
         Ok(changed == 1)
     }
 
+    /// 返回指定材料当前仍需处理的轮换
     pub async fn current_material_rotation(&self, resource: &str) -> Result<Option<Operation>> {
         let operation: Option<Operation> = native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(

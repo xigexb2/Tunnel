@@ -11,7 +11,9 @@ pub struct ByteRate {
     pub burst_bytes: NonZeroU64,
 }
 
-/// 入向从公网访问端到目标服务，出向从目标服务到公网访问端。
+/// 入向从公网访问端到目标服务，出向从目标服务到公网访问端
+///
+/// 每项独立生效，缺省项由调用方按设备默认值或无限额规则处理
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BandwidthLimits {

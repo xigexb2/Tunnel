@@ -9,6 +9,7 @@ const MAX_ALERTS_PER_RULE: i64 = 1000;
 mod suppression;
 
 impl Database {
+    /// 读取账号范围的告警状态列表
     pub async fn alert_instances(&self, owner: &str, limit: i64) -> Result<Vec<AlertInstance>> {
         Ok(native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql("SELECT * FROM notification_alerts WHERE owner=? ORDER BY changed_at DESC,id DESC LIMIT ?")))
@@ -16,6 +17,7 @@ impl Database {
         }))
     }
 
+    /// 按规则评估一次告警观测，状态与对应通知在事务中推进
     pub async fn observe_alert(
         &self,
         rule: &AlertRule,
@@ -24,6 +26,7 @@ impl Database {
         self.apply_alert(rule, observation, None).await
     }
 
+    /// 读取当前规则后处理指标观测
     pub async fn observe_metric_alert(
         &self,
         rule: &AlertRule,
@@ -46,6 +49,7 @@ impl Database {
         Ok(())
     }
 
+    /// 在调用方事务中比较并推进告警实例状态
     pub(super) async fn apply_alert_tx(
         &self,
         tx: &mut NativeTransaction,

@@ -13,6 +13,7 @@ use std::{
 use tunnel_storage::maintenance::recovery;
 use zeroize::Zeroizing;
 
+/// 指定恢复数据卷、数据库及相应恢复操作的命令行参数
 #[derive(Args)]
 pub(crate) struct RecoveryArgs {
     #[command(flatten)]
@@ -69,6 +70,7 @@ enum Command {
     },
 }
 
+/// 按操作选择只读或写入入口，执行受控恢复并打印结果
 pub(crate) async fn recover(args: RecoveryArgs) -> Result<()> {
     let writable = !matches!(
         args.command,

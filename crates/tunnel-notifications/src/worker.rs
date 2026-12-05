@@ -51,6 +51,7 @@ pub struct NotificationWorker {
 }
 
 impl NotificationWorker {
+    /// 加载进程级出站策略及凭据解密器，策略配置无效时拒绝创建
     pub fn load(cipher: Arc<NotificationCipher>) -> Result<Self> {
         Ok(Self {
             destination: Destination::load()?,
@@ -58,6 +59,7 @@ impl NotificationWorker {
         })
     }
 
+    /// 有投递实例时同时运行出站调度与采样；仅采样模式仍推进告警和清理历史
     pub async fn run_optional(
         worker: Option<Self>,
         state: Arc<State>,
@@ -80,6 +82,7 @@ impl NotificationWorker {
         );
     }
 
+    // 单个调度器仅在有空余槽位时领取租约，取消时 JoinSet 会停止子任务
     async fn schedule(self: Arc<Self>, state: Arc<State>) {
         let mut jobs = JoinSet::new();
         let mut next_poll = Instant::now();
@@ -146,6 +149,7 @@ impl NotificationWorker {
         Ok(())
     }
 
+    // 读取模板与出站发送共用一次尝试的预算，避免模板读取耗尽租约后仍出站
     async fn send(
         &self,
         db: &Database,
@@ -237,6 +241,7 @@ impl NotificationWorker {
     }
 }
 
+// 合并带抖动的退避与服务器建议等待时间，再应用消息有效期和最大尝试次数
 fn classify(lease: &ClaimedDelivery, result: SendResult, now: i64) -> DeliveryOutcome {
     match result {
         SendResult::Success => DeliveryOutcome::Succeeded,

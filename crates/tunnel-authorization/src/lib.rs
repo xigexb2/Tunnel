@@ -2,6 +2,7 @@
 
 //! 权限策略集中在此，资源关系由存储查询校验。
 
+/// 账号层面的操作权限，资源所有权和授权关系由调用方校验
 #[derive(Clone, Copy)]
 pub enum Permission {
     Profile,
@@ -11,8 +12,9 @@ pub enum Permission {
     Accounts,
 }
 
-/// 账号角色和当前账号属性必须同时允许操作。
+/// 根据已认证账号的角色和改密状态判断权限，未知角色仅可进入个人资料
 pub fn allows(role: &str, must_change: bool, permission: Permission) -> bool {
+    // 强制改密期间仍须保留个人资料入口，使账号能完成改密
     if matches!(permission, Permission::Profile) {
         return true;
     }

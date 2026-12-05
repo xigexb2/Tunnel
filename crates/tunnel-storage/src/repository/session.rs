@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::Result;
 
+/// 在业务连接获准使用前确认数据库格式与运行租约
 pub(super) async fn check(
     connection: &mut impl RuntimeConnection,
     backend: Backend,

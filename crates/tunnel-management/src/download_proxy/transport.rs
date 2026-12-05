@@ -1,3 +1,5 @@
+//! 建立受限的直连或代理 HTTPS 会话，逐跳校验目标并限制响应大小
+
 use super::model::Protocol;
 use super::store::Endpoint;
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -48,6 +50,7 @@ enum Target<'a> {
     OfficialHost(&'a str),
 }
 
+/// 请求提前返回或取消时一并关闭 Hyper 连接驱动
 struct Driver(JoinHandle<()>);
 
 impl Drop for Driver {
@@ -280,6 +283,7 @@ async fn secure<T: Stream + 'static>(host: &str, stream: T) -> Result<Wire> {
     ))
 }
 
+/// 只返回已校验的公网套接字地址，后续连接使用该结果以避免二次解析
 async fn public_targets(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
     let mut addresses = Vec::new();
     for address in timeout(DIAL_TIMEOUT, lookup_host((host, port))).await?? {

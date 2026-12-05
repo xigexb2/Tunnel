@@ -10,6 +10,7 @@ use crate::{
     repository::{NativeTransaction, native_transaction},
 };
 
+/// 设备删除结果，仍被配置引用时返回可供管理面显示的原因
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeviceDeletion {
     Deleted,
@@ -66,7 +67,7 @@ const REMOVE: &[&str] = &[
 ];
 
 impl Database {
-    /// 按当前工作区删除设备，和同账号的公网配置及同设备的证书签发串行
+    /// 按账号归属删除设备，与同账号的公网配置及同设备的证书签发串行。
     pub async fn delete_device(
         &self,
         owner: &str,

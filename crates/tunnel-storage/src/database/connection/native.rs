@@ -11,18 +11,21 @@ use std::time::Duration;
 
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// 按驱动封装的专用维护连接，不借用业务连接池
 pub(in crate::database) enum MaintenanceConnection {
     Sqlite(SqliteConnection),
     Postgres(PgConnection),
     Mysql(MySqlConnection),
 }
 
+/// 借用维护连接或事务的统一查询执行接口
 pub(in crate::database) enum MaintenanceSession<'a> {
     Sqlite(&'a mut SqliteConnection),
     Postgres(&'a mut PgConnection),
     Mysql(&'a mut MySqlConnection),
 }
 
+/// 由维护连接开启的单次数据库事务
 pub(in crate::database) enum MaintenanceTransaction<'a> {
     Sqlite(Transaction<'a, Sqlite>),
     Postgres(Transaction<'a, Postgres>),
@@ -42,6 +45,7 @@ macro_rules! dispatch {
 mod query;
 
 impl MaintenanceConnection {
+    /// 以指定驱动建立独立维护连接
     pub(in crate::database) async fn connect(url: &str, backend: Backend) -> Result<Self> {
         let mut connection = tokio::time::timeout(CONNECTION_TIMEOUT, async {
             let connection = match backend {
@@ -85,6 +89,7 @@ impl MaintenanceConnection {
         }
     }
 
+    /// 开启维护事务，SQLite 可为写入提前取得保留锁
     pub(in crate::database) async fn begin(
         &mut self,
         sqlite_immediate: bool,
@@ -105,6 +110,7 @@ impl MaintenanceConnection {
         })
     }
 
+    /// 显式关闭专用连接，释放该会话持有的数据库锁
     pub(in crate::database) async fn close(self) -> Result<(), sqlx::Error> {
         dispatch!(Self, self, connection => connection.close().await)
     }
@@ -196,6 +202,7 @@ impl RuntimeConnection for MaintenanceConnection {
     }
 }
 
+/// 按数据库驱动设置维护会话的安全参数
 pub(in crate::database) async fn configure_maintenance(
     connection: &mut MaintenanceConnection,
     backend: Backend,

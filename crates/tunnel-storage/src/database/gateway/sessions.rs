@@ -21,6 +21,7 @@ const MYSQL_SLOT: &str = "SELECT CAST(GET_LOCK(\
 // 留出已经关闭但服务器尚未回收的会话槽位
 const MYSQL_SLOTS: i64 = 2 * EXTERNAL_CONNECTIONS as i64;
 
+/// 按当前锁和租约条件检查候选是否可接管数据库业务
 pub(super) async fn can_take_over(
     connection: &mut impl RuntimeConnection,
     backend: Backend,
@@ -42,6 +43,7 @@ pub(super) async fn can_take_over(
     }
 }
 
+/// 在会话准入时绑定选举租约，拒绝失效或已被替换的运行实例
 pub(crate) async fn enter(
     connection: &mut impl RuntimeConnection,
     backend: Backend,

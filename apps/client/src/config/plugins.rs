@@ -20,6 +20,7 @@ const MAX_PLUGINS: usize = 16;
 
 pub use tunnel_protocol::device_extensions::Plugin;
 
+/// 已加载凭据和参数、待绑定本地监听的提供端插件
 pub enum PreparedPlugin {
     StaticFile(StaticFile),
     UnixDomainSocket(UnixDomainSocket),
@@ -42,10 +43,12 @@ impl PreparedPlugin {
     }
 }
 
+/// 尚未接管套接字的一组提供端插件与监听地址
 #[derive(Default)]
 pub struct Plugins(Vec<(SocketAddr, PreparedPlugin)>);
 
 impl Plugins {
+    /// 先校验所有插件地址和受保护素材，再允许接管套接字
     pub async fn prepare(
         plugins: &mut [Plugin],
         base: &Path,
@@ -182,6 +185,7 @@ impl Plugins {
         Ok(bound)
     }
 
+    /// 将已绑定的监听转交扩展监督任务，退出时随任务集回收
     pub fn spawn(bound: Vec<(TcpListener, PreparedPlugin)>, jobs: &mut JoinSet<Result<()>>) {
         for (listener, file) in bound {
             jobs.spawn(file.serve(listener));

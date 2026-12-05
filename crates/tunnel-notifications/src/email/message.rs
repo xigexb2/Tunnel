@@ -4,6 +4,7 @@ use super::{Notice, SendResult, Settings};
 use crate::templates::MAX_EMAIL_MESSAGE_BYTES;
 use base64::{Engine, engine::general_purpose::STANDARD};
 
+/// 为本轮已接受的收件人生成带固定 Message-ID 的完整 SMTP DATA 内容
 pub(super) fn render(
     config: &Settings,
     notice: &Notice<'_>,
@@ -52,6 +53,7 @@ pub(super) fn render(
     Ok(result)
 }
 
+// 按 UTF-8 字符边界分段，确保每个 RFC 2047 编码字长不超过 75 字符
 fn encoded_header(value: &str) -> String {
     let mut words = Vec::new();
     let mut offset = 0;

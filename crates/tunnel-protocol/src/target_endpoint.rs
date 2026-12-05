@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use std::net::SocketAddr;
 
+/// 校验 IP 或 ASCII DNS 域名与非零端口，域名解析及目标授权留给提供端
 pub fn validate_target_endpoint(authority: &str) -> Result<()> {
     if let Ok(address) = authority.parse::<SocketAddr>() {
         return super::validate_target(address);

@@ -5,6 +5,7 @@ use anyhow::{Context, Result, ensure};
 use maxminddb::{Reader, geoip2};
 use std::{collections::HashMap, net::IpAddr, path::Path, sync::Arc};
 
+/// 同一批次加载的地理网络、国家与自治系统数据
 pub(crate) struct Data {
     ip: HashMap<String, dat::Networks>,
     country: Reader<Vec<u8>>,
@@ -12,6 +13,7 @@ pub(crate) struct Data {
 }
 
 impl Data {
+    /// 加载并校验一个数据批次中的全部必需文件
     pub(crate) fn load(dir: &Path) -> Result<Self> {
         let read = |item: usize| {
             let (name, limit) = FILES[item];
@@ -69,6 +71,7 @@ pub(crate) const VALIDATORS: [crate::ValidateDownload; 4] = [
     |bytes| Ok(asn_reader(bytes)?.verify()?),
 ];
 
+/// 对一个不可变数据批次的共享视图，更新期间可继续查询旧批次
 #[derive(Clone, Default)]
 pub struct GeoSnapshot {
     enabled: bool,
@@ -76,10 +79,12 @@ pub struct GeoSnapshot {
 }
 
 impl GeoSnapshot {
+    /// 将启用状态和数据批次合并为可共享快照
     pub(crate) fn new(enabled: bool, data: Option<Arc<Data>>) -> Self {
         Self { enabled, data }
     }
 
+    /// 查询 IP 对应的国家代码，数据未启用、缺失或没有记录时返回空值
     pub fn country_code(&self, address: IpAddr) -> Option<&str> {
         if !self.enabled {
             return None;
@@ -87,6 +92,7 @@ impl GeoSnapshot {
         self.data.as_ref()?.country(address.to_canonical())
     }
 
+    /// 查询 IP 对应的自治系统编号，数据未就绪或没有记录时返回空值
     pub fn autonomous_system_number(&self, address: IpAddr) -> Option<u32> {
         if !self.enabled {
             return None;
@@ -102,6 +108,7 @@ impl GeoSnapshot {
         result.autonomous_system_number
     }
 
+    /// 判断地址是否匹配，无法得出结果时返回空值。启用状态下，局域网规则可独立于数据批次匹配
     pub fn matches(&self, selector: &GeoSelector, address: IpAddr) -> Option<bool> {
         if !self.enabled {
             return None;

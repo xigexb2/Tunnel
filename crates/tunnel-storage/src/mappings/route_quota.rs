@@ -73,6 +73,7 @@ quota_row!(PgRow, try_get);
 quota_row!(MySqlRow, try_get_unchecked);
 
 impl Database {
+    /// 读取账号与映射对应的持久额度设置，缺少记录时返回空值
     pub async fn route_quota(&self, owner: &str, path: &str) -> Result<Option<RouteQuotaRow>> {
         let statement = self.sql(SELECT);
         Ok(native_read!(self, pool, {

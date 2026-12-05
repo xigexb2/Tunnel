@@ -8,6 +8,7 @@ use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use tunnel_protocol::snapshot::Version;
 use uuid::Uuid;
 
+/// 下发给指定设备的映射分配快照，版本用于拒绝过期回执
 pub struct MappingAssignment {
     pub version: Version,
     pub path: String,
@@ -62,6 +63,7 @@ fn decode(error: impl std::error::Error + Send + Sync + 'static) -> sqlx::Error 
 }
 
 impl Database {
+    /// 验证设备和目标配置版本仍匹配当前映射
     pub async fn is_mapping_assignment_current(
         &self,
         assignment: &MappingAssignment,
@@ -78,6 +80,7 @@ impl Database {
         Ok(revision == Some(assignment.version.revision))
     }
 
+    /// 在映射写入事务中登记指定设备的配置分配过程
     pub(super) async fn write_mapping_assignment(
         &self,
         tx: &mut NativeTransaction,
@@ -165,6 +168,7 @@ impl Database {
         }))
     }
 
+    /// 读取指定设备仍需下发或确认的分配
     pub async fn mapping_assignment_pending(
         &self,
         device: &str,
@@ -189,6 +193,7 @@ impl Database {
         .is_some())
     }
 
+    /// 记录指定配置版本的设备回执，忽略已失效的分配
     pub async fn mapping_assignment_receipt(
         &self,
         assignment: &MappingAssignment,
@@ -236,6 +241,7 @@ impl Database {
         Ok(true)
     }
 
+    /// 在当前会话代次登记一次配置分配的下发
     pub async fn mapping_assignment_dispatched(
         &self,
         owner: &str,

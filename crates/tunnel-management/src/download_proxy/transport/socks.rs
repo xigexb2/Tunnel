@@ -1,3 +1,5 @@
+//! 在已连接的代理上完成 SOCKS5 协商，成功后交回可用于目标 TLS 握手的流
+
 use super::Target;
 use anyhow::{Result, bail, ensure};
 use std::net::{IpAddr, SocketAddr};
@@ -52,6 +54,7 @@ pub(super) async fn connect(
         _ => bail!("SOCKS5 代理返回了无效地址"),
     };
     ensure!(length != 0, "SOCKS5 代理返回了空地址");
+    // 读完代理返回的绑定地址和端口，再交还字节流
     let mut discard = [0; 257];
     stream.read_exact(&mut discard[..length + 2]).await?;
     Ok(())

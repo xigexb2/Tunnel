@@ -7,6 +7,7 @@ use tunnel_session::State;
 
 const BACKLOG_MS: i64 = 30_000;
 
+/// 按规则分页，用最早未确认批次的墙钟时间判断积压
 pub(super) async fn observe(state: &State, cursor: &mut Option<String>, now: i64) -> Result<()> {
     let rules = state
         .db

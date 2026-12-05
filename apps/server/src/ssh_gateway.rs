@@ -65,11 +65,13 @@ pub(crate) struct SshGatewayArgs {
 }
 
 impl SshGatewayArgs {
+    /// 确定 SSH 网关用于托管授权及日志的本地数据目录
     pub(crate) fn data_path(&self) -> Result<PathBuf> {
         self.database.data.resolve()
     }
 }
 
+/// 加载当前 SSH 主机密钥和授权策略，并监督监听与连接任务
 pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
     ensure!(args.listen.port() != 0, "SSH 认证入口须使用固定端口");
     let (key, users, source) = managed::open_policy(&args).await?;

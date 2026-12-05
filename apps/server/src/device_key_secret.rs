@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 const FILENAME: &str = "device-key.secret";
 const ENCODED_LENGTH: usize = 43;
 
+/// 从指定文件读取设备密钥封装器，允许初始化时按需生成默认密钥
 pub(crate) async fn load(
     data: &Path,
     configured: Option<PathBuf>,

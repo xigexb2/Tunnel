@@ -7,6 +7,7 @@ pub const HEADER: &str = "x-xigexb-p2p-signed-lease";
 pub const PUBLIC_KEY_BYTES: usize = 1952;
 pub const SIGNATURE_BYTES: usize = 3309;
 
+/// 租约的预期接收方，角色参与签名且对应固定端点位置
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Audience {
@@ -15,6 +16,7 @@ pub enum Audience {
 }
 
 impl Audience {
+    /// 返回端点在签名载荷中的固定顺序
     pub fn index(self) -> usize {
         match self {
             Self::Visitor => 0,
@@ -23,6 +25,7 @@ impl Audience {
     }
 }
 
+/// 将设备、当前控制会话和本次直连身份绑定为一个租约端点
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Endpoint {
@@ -32,6 +35,7 @@ pub struct Endpoint {
     pub direct_certificate: String,
 }
 
+/// 签名的业务范围，包括签发者、映射版本和双方证书
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
@@ -44,6 +48,7 @@ pub struct Scope {
     pub peers: [Endpoint; 2],
 }
 
+/// 由网关通过已认证信令发布的签名验证公钥及其作用范围
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Offer {
@@ -53,6 +58,7 @@ pub struct Offer {
     pub key: Vec<u8>,
 }
 
+/// 带序号和 Unix 秒有效窗口的租约，顺序、防重放与签名由接收端校验
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lease {

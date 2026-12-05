@@ -69,6 +69,7 @@ const MAX_SAMPLE_AGE: Duration = Duration::from_secs(315);
 const MAX_SAMPLE_GAP: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
+/// 保留有界样本、规则游标与缺样时点，用于判断连续有效时间窗
 pub(super) struct Windows {
     cursors: [Option<String>; EVENTS.len()],
     samples: VecDeque<Sample>,
@@ -87,6 +88,7 @@ struct Sample {
 }
 
 impl Windows {
+    /// 为当前启用的规则共享一次采样，并推进对应的告警状态
     pub(super) async fn observe(&mut self, state: &State, data: &Path, now: i64) -> Result<()> {
         let mut pages = Vec::with_capacity(EVENTS.len());
         let mut sample_resources = [false; 3];
@@ -200,6 +202,7 @@ impl Windows {
         }
     }
 
+    // 用窗口开始前最近的样本作为基准，基准过旧时拒绝产出指标
     fn value(&self, event: &str, policy: &MetricThreshold) -> Option<u64> {
         let current = self.samples.back()?;
         let duration = Duration::from_secs(u64::from(policy.window_secs));

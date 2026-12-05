@@ -15,6 +15,7 @@ const MAX_INCLUDE_DEPTH: usize = 8;
 
 macro_rules! settings {
     ($($(#[$meta:meta])* $field:ident: $value:ty),+ $(,)?) => {
+        /// 启动文件中可充当命令行默认值的客户端配置
         #[derive(Default, Deserialize)]
         #[serde(deny_unknown_fields)]
         pub(super) struct Settings {
@@ -72,6 +73,7 @@ settings! {
     relay_kcp_idle_timeout_secs: u16,
 }
 
+/// 解除可由启动文件提供的命令行必填项，合并后再校验
 pub(super) fn command() -> clap::Command {
     let startup_arg = |arg| tunnel_config::startup_arg(arg, "TUNNEL_CLIENT_");
     Cli::command()
@@ -87,6 +89,7 @@ fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     T::deserialize(deserializer).map(Some)
 }
 
+/// 读取完整启动文件，文件不存在时交由调用端决定是否使用默认设置
 pub(super) fn load(path: &Path) -> Result<Settings> {
     let mut result = Settings::default();
     read(path, 0, &mut HashSet::new(), &mut result)?;
@@ -142,6 +145,7 @@ fn read(
 }
 
 impl Settings {
+    /// 保留显式命令行参数和环境变量，仅用启动文件填充其余字段
     pub(super) fn apply(self, cli: &mut Cli, matches: &ArgMatches) -> Result<()> {
         macro_rules! option {
             ($target:expr, $matches:expr, $field:ident) => {
@@ -250,6 +254,7 @@ fn explicit(matches: &ArgMatches, key: &str) -> bool {
     )
 }
 
+/// 仅在显式指定一种身份来源时清除另一来源的文件默认值
 pub(super) fn select_identity_source(cli: &mut Cli, matches: &ArgMatches) {
     if cli.root.is_none() {
         return;

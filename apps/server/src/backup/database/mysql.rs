@@ -11,11 +11,13 @@ use tokio::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+/// 通过匹配数据库客户端导出当前库的 InnoDB 一致快照
 pub(super) async fn dump(dsn: &str, output: File) -> Result<()> {
     let connection = Connection::parse(dsn)?;
     export(&connection, &ClientTool::dump().await?, output).await
 }
 
+/// 在同一 MySQL 会话中锁定、清空和导入当前库，失败由上层回滚快照恢复
 pub(super) async fn restore(dsn: &str, sql: &Path) -> Result<()> {
     let connection = Connection::parse(dsn)?;
     let client = ClientTool::interactive().await?;

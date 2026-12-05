@@ -16,6 +16,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 /// 校验已解密的渠道配置，错误不含受保护的输入
+/// 只校验当前渠道支持的字段和端点格式，不发起网络连接
 pub fn validate_channel(kind: &str, config: &Value) -> Result<()> {
     match kind {
         "webhook" | "dingtalk" | "wecom" | "feishu" => {
@@ -43,9 +44,13 @@ fn is_email(kind: &str) -> bool {
     kind == "email"
 }
 
+/// 渠道返回给投递调度器的分类，原因码可写入历史记录
 enum SendResult {
     Success,
+    /// 暂时失败，可带渠道提供的最低等待时长
     Retry(&'static str, Option<Duration>),
+    /// 永久失败，或当前渠道配置无效
     Failed(&'static str),
+    /// 请求可能已被接收，自动重试可能引起重复投递
     Uncertain(&'static str),
 }

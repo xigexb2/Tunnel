@@ -9,6 +9,7 @@ use std::{
 use tracing::Level;
 use tracing_subscriber::{Layer, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt};
 
+/// 管理日志输出路径、等级和结构化格式的启动参数
 #[derive(Args, Eq, PartialEq)]
 pub struct LogArgs {
     /// 日志目录，默认使用数据目录同级的 logs
@@ -38,6 +39,7 @@ impl LogLevel {
     }
 }
 
+/// 持有当前进程的可选文件日志输出
 pub struct ProcessLog(Option<FileOutput>);
 
 impl LogArgs {
@@ -59,10 +61,12 @@ impl LogArgs {
         Ok(())
     }
 
+    /// 返回显式路径或调用端提供的默认日志路径
     pub fn path<'a>(&'a self, default: &'a Path) -> &'a Path {
         self.log_path.as_deref().unwrap_or(default)
     }
 
+    /// 注册当前进程的日志订阅器，并按配置启用文件输出
     pub fn init(
         &self,
         active_name: &str,
@@ -133,6 +137,7 @@ impl ProcessLog {
         self.0.as_ref().map_or(Ok(()), FileOutput::resume)
     }
 
+    /// 收尾文件日志，保留调用端原有的业务执行结果
     pub fn finish<T, E>(self, result: Result<T, E>) -> Result<T, E> {
         if result.is_err() {
             // 命令行仍报告详细错误，避免把配置内容或凭据写入长期保存的日志。

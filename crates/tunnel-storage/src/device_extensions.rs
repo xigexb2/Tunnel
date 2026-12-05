@@ -20,6 +20,7 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS device_runtime_exten
     applied BIGINT NOT NULL DEFAULT 0,
     FOREIGN KEY(device) REFERENCES clients(id))";
 
+/// 客户端扩展配置快照，分别记录期望版本和客户端应用版本
 #[derive(Serialize)]
 pub struct Extensions {
     pub revision: String,
@@ -29,6 +30,7 @@ pub struct Extensions {
     pub operation_id: Option<String>,
 }
 
+/// 扩展配置写入结果，版本冲突时保留现有配置
 pub enum ExtensionUpdate {
     Saved(Extensions),
     Conflict,
@@ -37,6 +39,7 @@ pub enum ExtensionUpdate {
 
 const CLIENT: &str = "SELECT 1 FROM client_owners WHERE owner=? AND client_id=?";
 impl Database {
+    /// 按期望版本写入扩展配置，在同一事务登记待下发回执
     pub async fn set_device_extensions(
         &self,
         owner: &str,
@@ -124,6 +127,7 @@ impl Database {
         }))
     }
 
+    /// 登记当前扩展版本向指定会话代次下发的情况
     pub async fn dispatch_device_extensions(
         &self,
         owner: &str,
@@ -163,6 +167,7 @@ impl Database {
         Ok(true)
     }
 
+    /// 仅为当前扩展版本接纳对应会话的应用结果
     pub async fn ack_device_extensions(
         &self,
         owner: &str,

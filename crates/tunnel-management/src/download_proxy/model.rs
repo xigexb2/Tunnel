@@ -1,3 +1,5 @@
+//! 定义代理配置、检测结果及脱敏视图，规范化外部输入后再交给存储层
+
 use anyhow::{Context, Result, ensure};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -227,6 +229,7 @@ impl Row {
         self.report.as_ref()?.checks.first()?.latency_ms
     }
 
+    /// 当前时间使用 Unix 秒。启用且未过期时才采用最近一次检测结果
     pub(super) fn status(&self, now: u64) -> &'static str {
         if !self.config.enabled {
             "disabled"
@@ -261,6 +264,7 @@ impl Row {
         })
     }
 
+    /// 导出重建代理所需的配置，省略密码及临时检测结果
     pub(super) fn export(&self) -> Value {
         let config = &self.config;
         json!({

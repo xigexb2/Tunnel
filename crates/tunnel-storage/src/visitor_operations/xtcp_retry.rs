@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS managed_visitor_xtcp_retry (
 );
 "#;
 
+/// 从访问端配置读取持久化的 XTCP 重试参数
 pub(super) fn read_policy<R: Row>(row: &R) -> sqlx::Result<Option<XtcpRetryPolicy>>
 where
     for<'r> &'r str: ColumnIndex<R>,
@@ -48,6 +49,7 @@ where
 }
 
 impl Database {
+    /// 在调用方事务中保存或移除访问端的 XTCP 重试参数
     pub(super) async fn save_xtcp_retry(
         &self,
         tx: &mut NativeTransaction,

@@ -2,9 +2,12 @@
 
 use anyhow::{Result, bail, ensure};
 
+/// 单个 TCP 帧的最大业务字节数
 pub const MAX_TCP: usize = 16 * 1024;
+/// 单个 UDP 帧的最大业务字节数
 pub const MAX_UDP: usize = 65_507;
 
+/// 借用业务缓冲区表示字节流、单向关闭或独立数据报，允许空 UDP 负载
 #[derive(Debug, PartialEq, Eq)]
 pub enum Frame<'a> {
     Tcp(&'a [u8]),
@@ -13,6 +16,7 @@ pub enum Frame<'a> {
 }
 
 impl Frame<'_> {
+    /// 分配并编码完整消息，调用方须保证负载符合相应帧类型的长度约束
     pub fn encode(&self) -> Vec<u8> {
         let (tag, bytes) = match self {
             Self::Tcp(bytes) => (1, *bytes),
@@ -25,6 +29,7 @@ impl Frame<'_> {
         message
     }
 
+    /// 校验类型和负载长度后借用输入切片，半关闭帧不能携带数据
     pub fn decode(bytes: &[u8]) -> Result<Frame<'_>> {
         let Some((tag, body)) = bytes.split_first() else {
             bail!("空数据帧");

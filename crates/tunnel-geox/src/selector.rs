@@ -3,6 +3,7 @@
 use anyhow::{Result, ensure};
 use std::{fmt, str::FromStr};
 
+/// 已解析的 IP 地理选择条件，支持国家或规则代码与自治系统编号
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GeoSelector {
     GeoIp {
@@ -91,6 +92,7 @@ fn is_country_code(code: &str) -> bool {
     code.len() == 2 && CODES.split_ascii_whitespace().any(|entry| entry == code)
 }
 
+/// 验证 GeoIP 代码的字符范围和长度
 pub(crate) fn valid_code(code: &str) -> bool {
     !code.is_empty()
         && code.len() <= 64

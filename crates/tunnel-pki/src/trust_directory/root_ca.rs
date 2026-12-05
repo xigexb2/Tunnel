@@ -20,19 +20,23 @@ pub struct RootCaFiles {
 }
 
 impl RootCaFiles {
+    /// 保存文件路径，读取与校验延迟到签发或轮换预检
     pub fn new(pem: PathBuf, key: PathBuf) -> Self {
         Self { pem, key }
     }
 
+    /// 读取离线根证书与私钥，签发新的 Tunnel CA 并返回内存材料
     pub fn issue(&self) -> Result<IssuedIntermediate> {
         let root = self.read_certificate()?;
         self.sign(&root)
     }
 
+    /// 仅用公开证书核对指定根指纹，无需加载离线根私钥
     pub fn check_signing_root(&self, expected: &str) -> Result<()> {
         check_signing_root(&self.read_certificate()?, expected)
     }
 
+    /// 核对当前签发根后生成同根后继，并将完整材料发布到新目录
     pub fn issue_successor(&self, output: &Path, expected: &str) -> Result<TrustStageResult> {
         let root = self.read_certificate()?;
         check_signing_root(&root, expected)?;
@@ -81,6 +85,7 @@ fn read_pem_file(
         );
     }
     let mut content = Zeroizing::new(String::new());
+    // 读取时保留一个探测字节，增长中的文件也不能突破内存上限
     file.take(limit + 1).read_to_string(&mut content)?;
     ensure!(content.len() as u64 <= limit, "PKI 材料过大");
     let begin = format!("-----BEGIN {label}-----");
@@ -155,6 +160,7 @@ pub fn issue_successor(root_dir: &Path, output: &Path) -> Result<TrustStageResul
 pub struct IssuedIntermediate {
     pub root: String,
     pub certificate: String,
+    /// Tunnel CA 私钥在内存材料释放时清零
     pub key: Zeroizing<String>,
     trust: TrustStageResult,
 }

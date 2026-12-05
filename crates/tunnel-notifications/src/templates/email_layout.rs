@@ -1,7 +1,9 @@
 //! 邮件外壳采用流式表格和关键内联样式，正文仍经过模板渲染器验证。
 
+/// 包含 HTML 外壳和渲染正文的 UTF-8 字节上限
 pub const MAX_RENDERED_BYTES: usize = 12_288;
 
+/// 组合已验证的正文片段与按阶段选择的显示样式
 pub(super) fn render(body: &str, phase: &str, severity: &str) -> String {
     let (status, accent, badge) = match (phase, severity) {
         ("recovery", _) => ("已恢复", "#08765b", "#e0f5ea"),

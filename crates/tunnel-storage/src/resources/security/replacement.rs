@@ -7,6 +7,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use uuid::Uuid;
 
 impl Database {
+    /// 在同一事务替换指定安全组的绑定集合并生成相应变更记录
     pub async fn replace_security_bindings(
         &self,
         owner: &str,

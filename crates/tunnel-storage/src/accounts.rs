@@ -14,6 +14,7 @@ pub(crate) const ACCESS_AUDIT: &str = "INSERT INTO operation_audit( \
     happened_at,id,category,owner,subject,source_addr,action,reason,generation,protocol_version) \
     VALUES(?,?,'operation',?,?,'',?,'success','','')";
 
+/// 认证账号和权限修订，密码哈希仅供服务端校验并从序列化输出省略
 #[derive(Serialize)]
 pub struct Account {
     pub username: String,
@@ -27,14 +28,17 @@ pub struct Account {
 }
 
 impl Database {
+    /// 按用户名读取账号和当前认证修订，账号不存在时返回空值
     pub async fn account(&self, username: &str) -> Result<Option<Account>> {
         self.repository.account(self, username).await
     }
 
+    /// 读取管理面账号列表，返回结果携带认证修订
     pub async fn accounts(&self) -> Result<Vec<Account>> {
         self.repository.accounts().await
     }
 
+    /// 新增账号，调用方须先完成用户名和角色校验并传入密码哈希
     pub async fn create_account(
         &self,
         username: &str,

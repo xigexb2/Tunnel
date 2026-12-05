@@ -38,6 +38,7 @@ impl Drop for Previous {
     }
 }
 
+/// 在首次启动的候选目录中生成传输令牌
 pub(in crate::run::bootstrap::directory) fn initialize(candidate: &Path) -> Result<()> {
     write_ring(
         candidate,
@@ -49,6 +50,7 @@ pub(in crate::run::bootstrap::directory) fn initialize(candidate: &Path) -> Resu
     )
 }
 
+/// 将当前或轮换后的令牌写入候选代次目录
 pub(super) fn stage(current: &Path, candidate: &Path, retire: bool) -> Result<()> {
     let active = read_regular(&current.join(ACTIVE), 46)?;
     let active_text = std::str::from_utf8(&active)?;

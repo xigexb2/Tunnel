@@ -6,6 +6,7 @@ use crate::repository::native_read;
 use anyhow::Result;
 use serde::Serialize;
 
+/// 配置回执查询的账号范围、过滤条件及分页选项
 #[derive(Default)]
 pub struct HistoryFilter<'a> {
     pub owner: Option<&'a str>,
@@ -18,6 +19,7 @@ pub struct HistoryFilter<'a> {
     pub phase: Option<Phase>,
 }
 
+/// 按过滤条件切分的配置回执与总数信息
 #[derive(Serialize)]
 pub struct HistoryPage {
     pub items: Vec<ConfigurationEvent>,
@@ -27,6 +29,7 @@ pub struct HistoryPage {
 }
 
 impl Database {
+    /// 查询当前账号可见的配置回执，按稳定顺序分页
     pub async fn configuration_history(
         &self,
         filter: HistoryFilter<'_>,

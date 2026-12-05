@@ -21,6 +21,7 @@ const MAX_PARTS: u64 = 10_000;
 const PART_CONCURRENCY: usize = 2;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// 上传本地归档，失败时取消未提交的分段上传
 pub(super) async fn put(client: &AmazonS3, key: &Key, source: &Path) -> Result<()> {
     ensure!(
         fs::symlink_metadata(source).await?.is_file(),
@@ -125,6 +126,7 @@ impl Drop for Upload {
     }
 }
 
+/// 检查远端大小后写入私有目标，失败时清理暂存文件
 pub(super) async fn get(
     client: &AmazonS3,
     key: &Key,
@@ -148,6 +150,7 @@ pub(super) async fn get(
     Ok(())
 }
 
+/// 读取远端归档并返回受大小约束的下载流
 pub(super) async fn download(
     client: &AmazonS3,
     key: &Key,

@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
 use tunnel_pki::{self as pki, Identity};
 
+/// 预部署的 PEM 文件路径，首次加载要求三项齐备并属于同一签发链
 #[derive(Clone, PartialEq, Eq)]
 pub struct DeploymentFiles {
     pub certificate: Option<PathBuf>,
@@ -52,6 +53,7 @@ impl DeploymentFiles {
         Ok((identity, tunnel_ca))
     }
 
+    /// 读取用于更新网关信任的 Tunnel CA，未配置或文件不存在时返回 `None`
     pub(super) fn configured_tunnel_ca(&self) -> Result<Option<String>> {
         let Some(path) = &self.tunnel_ca else {
             return Ok(None);
@@ -86,6 +88,7 @@ fn read_pem(path: &Path, label: &str, count: usize, private: bool) -> Result<Opt
         .map_err(|_| anyhow::anyhow!("客户端部署文件必须采用 UTF-8 {}", path.display()))?;
     let begin = format!("-----BEGIN {label}-----");
     let end = format!("-----END {label}-----");
+    // 拒绝额外 PEM 块及其余非空文本，确保读取方只使用约定的部署材料
     let mut lines = pem.lines().map(str::trim).filter(|line| !line.is_empty());
     for _ in 0..count {
         ensure!(

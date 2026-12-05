@@ -9,6 +9,7 @@ use anyhow::Result;
 use serde::Serialize;
 use sqlx::Row;
 
+/// 账号映射路径与安全组编号的关联
 #[derive(Serialize)]
 pub struct SecurityBinding {
     pub path: String,
@@ -17,6 +18,7 @@ pub struct SecurityBinding {
 
 const DELETE_BINDING: &str = "DELETE FROM ingress_security_bindings WHERE owner=? AND path=?";
 
+/// 区分绑定已变更及关联资源不可用等结果
 pub enum BindingChange {
     GroupMissing,
     GroupDisabled,
@@ -26,6 +28,7 @@ pub enum BindingChange {
 }
 
 impl Database {
+    /// 列出账号下现有的映射安全组绑定
     pub async fn security_bindings(&self, owner: &str) -> Result<Vec<SecurityBinding>> {
         let statement = self
             .sql("SELECT path,group_id FROM ingress_security_bindings WHERE owner=? ORDER BY path");
@@ -45,6 +48,7 @@ impl Database {
         }))
     }
 
+    /// 在同事务校验账号归属并保存新的映射安全组绑定
     pub async fn update_security_binding(
         &self,
         owner: &str,
@@ -124,6 +128,7 @@ impl Database {
         Ok(BindingChange::Applied(access))
     }
 
+    /// 删除账号内指定映射的安全组绑定并记录变更
     pub(crate) async fn remove_security_binding(
         &self,
         tx: &mut NativeTransaction,
@@ -141,6 +146,7 @@ impl Database {
         Ok(())
     }
 
+    /// 为指定映射读取当前访问控制策略，供新连接准入使用
     pub async fn route_access(&self, owner: &str, path: &str) -> Result<Option<AccessPolicy>> {
         // 保留缺少组记录的绑定，使数据不完整时读取失败并拒绝接入。
         let statement = self.sql(

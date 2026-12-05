@@ -79,6 +79,7 @@ fn next_due(expression: &str, zone: &str, after: i64) -> Result<i64> {
         .unwrap_or(0))
 }
 
+/// 在启动期恢复任务及未确认的流量批次，配置了流量日志时返回共享句柄
 pub async fn initialize(
     state: &State,
     path: Option<PathBuf>,
@@ -123,6 +124,7 @@ pub async fn initialize(
     Ok(journal)
 }
 
+/// 每秒刷新审计并调度到期任务，失败保留在日志中，循环由调用方终止
 pub async fn run(state: Arc<State>, journal: Option<Arc<Journal>>) {
     let mut timer = interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -148,6 +150,7 @@ pub async fn run(state: Arc<State>, journal: Option<Arc<Journal>>) {
     }
 }
 
+/// 主动提交剩余审计和流量，失败写入日志供停机诊断
 pub async fn flush(state: &State, journal: Option<&Arc<Journal>>) {
     let (audit, flow) = tokio::join!(flush_audit(state), collect(state, journal));
     match audit.and(flow) {

@@ -14,6 +14,7 @@ const INTERVAL: Duration = Duration::from_secs(60);
 const WARN_BACKLOG_PAGES: u64 = 4096;
 const WARN_BACKLOG_AGE: Duration = Duration::from_secs(180);
 
+/// SQLite 后台 WAL 检查点连接及采样状态
 pub(crate) struct Checkpoint {
     wal: PathBuf,
     observation: Mutex<Observation>,
@@ -39,6 +40,7 @@ pub struct CheckpointSnapshot {
     pub failed: u64,
 }
 
+/// 一次 WAL 检查点返回的忙状态和页数
 #[derive(Clone, Copy)]
 pub struct CheckpointSample {
     pub log_pages: u64,
@@ -47,6 +49,7 @@ pub struct CheckpointSample {
 }
 
 impl CheckpointSample {
+    /// 按采样页数计算尚未完成检查点的页数
     pub fn pending_pages(self) -> u64 {
         self.log_pages.saturating_sub(self.checkpointed_pages)
     }
@@ -132,6 +135,7 @@ enum Sweep {
 }
 
 impl Database {
+    /// 返回本地 SQLite 最近的 WAL 检查点采样，外部库无此数据
     pub fn sqlite_checkpoint_snapshot(&self) -> Option<CheckpointSnapshot> {
         self.sqlite_checkpoint.as_ref().map(Checkpoint::snapshot)
     }

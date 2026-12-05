@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use sqlx::{Encode, FromRow, QueryBuilder, Type};
 
+/// 选择账号、客户端或映射作为流量报表统计维度
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ReportDimension {
     Account,
@@ -33,6 +34,7 @@ impl ReportDimension {
     }
 }
 
+/// 流量报表查询使用的稳定排序方式
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ReportOrder {
@@ -50,6 +52,7 @@ impl ReportOrder {
     }
 }
 
+/// 一次聚合统计，按时间桶保存已计量字节、数据报及未结算状态
 #[derive(FromRow)]
 pub struct ReportRow {
     #[sqlx(rename = "report_owner")]
@@ -76,11 +79,13 @@ struct DirectReportRow {
 }
 
 impl ReportRow {
+    /// 判断未结算直连统计是否已有可报告的字节计数
     pub fn has_recorded_bytes(&self, direct: bool) -> bool {
         !direct || self.unsettled == 0 || self.bytes_up != 0 || self.bytes_down != 0
     }
 }
 
+/// 借用流量查询的维度、时间窗口、资源作用域及分页参数
 pub struct ReportFilter<'a> {
     pub period: &'a str,
     pub scope: Option<&'a str>,
@@ -99,6 +104,7 @@ pub struct ReportFilter<'a> {
     pub limit: u32,
 }
 
+/// 用于继续读取同一排序下的报表边界
 pub struct ReportPosition<'a> {
     pub bucket: i64,
     pub owner: &'a str,
@@ -106,6 +112,7 @@ pub struct ReportPosition<'a> {
 }
 
 impl Database {
+    /// 核对历史中某客户端的流量归属，供账号范围报表校验
     pub async fn owns_flow_history(&self, owner: &str, device: &str) -> Result<bool> {
         let query = self.sql(
             "SELECT 1 FROM flow_history WHERE period='month' AND owner=? AND device=? UNION ALL SELECT 1 FROM flow_direct_history WHERE period='month' AND owner=? AND device=? LIMIT 1",
@@ -129,6 +136,7 @@ impl Database {
         })
     }
 
+    /// 按账号作用域和查询维度汇总时间桶，支持带位置的分页读取
     pub async fn flow_report(&self, input: ReportFilter<'_>) -> Result<Vec<ReportRow>> {
         macro_rules! fetch {
             ($pool:expr, $driver:ty) => {{

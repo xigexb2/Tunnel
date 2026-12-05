@@ -17,6 +17,7 @@ const FORMAT: &[u8] = b"tunnel-backup-catalog-v1";
 const LIMIT: usize = 16 * 1024 * 1024;
 const OVERHEAD: usize = FORMAT.len() + 12 + 16;
 
+/// 验证备份目录的持久化索引并返回需要自动清零的明文数据
 pub(super) fn load(root: &Path) -> Result<Option<Zeroizing<Vec<u8>>>> {
     if !exists(&root.join(CATALOG))? {
         ensure!(
@@ -46,6 +47,7 @@ pub(super) fn load(root: &Path) -> Result<Option<Zeroizing<Vec<u8>>>> {
     Ok(Some(envelope))
 }
 
+/// 以卷内密钥加密并原子发布备份索引，落盘失败时保留原索引
 pub(super) fn save(root: &Path, mut payload: Zeroizing<Vec<u8>>) -> Result<()> {
     ensure!(payload.len() <= LIMIT, "备份目录索引超过上限");
     let directory = Dir::open_ambient_dir(root, ambient_authority())?;

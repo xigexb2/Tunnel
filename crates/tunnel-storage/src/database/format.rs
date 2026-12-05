@@ -20,6 +20,7 @@ static SIGNATURE: LazyLock<String> = LazyLock::new(|| {
     tunnel_pki::fingerprint(definitions.join(",\n").as_bytes())
 });
 
+/// 返回空库、初始化未完成或当前格式完成三种状态，拒绝外部或不受支持的结构
 pub(super) async fn inspect(
     connection: &mut MaintenanceConnection,
     backend: Backend,
@@ -62,6 +63,7 @@ pub(super) async fn inspect(
     Ok(Some(ready))
 }
 
+/// 业务连接准入时校验格式指纹和就绪位，拒绝在未完成结构上执行 SQL
 pub(super) async fn require_current(connection: &mut impl RuntimeConnection) -> Result<()> {
     let (signature, ready) = connection
         .schema_format()
@@ -79,6 +81,7 @@ fn check(signature: &str, ready: i64) -> Result<bool> {
     Ok(ready == 1)
 }
 
+/// 安装当前结构并登记就绪，SQLite 与 PostgreSQL 使用事务，MySQL 通过就绪位重入
 pub(super) async fn initialize(
     connection: &mut MaintenanceConnection,
     backend: Backend,

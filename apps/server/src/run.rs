@@ -27,6 +27,7 @@ mod supervisor;
 use ingress::DeviceWebArgs;
 pub(crate) use supervisor::supervise;
 
+/// 从启动配置解析出的网关运行参数，由监督器按代次使用
 #[derive(Args, Clone)]
 pub(crate) struct RunArgs {
     #[command(flatten)]
@@ -122,10 +123,12 @@ pub(crate) struct RunArgs {
 }
 
 impl RunArgs {
+    /// 解析当前部署的数据根目录
     pub(crate) fn data_path(&self) -> Result<PathBuf> {
         self.database.data.resolve()
     }
 
+    /// 在异步运行开始前，按配置优先级选择初始管理员密码来源
     pub(crate) fn select_admin_password(
         &mut self,
         configured: Option<Zeroizing<String>>,

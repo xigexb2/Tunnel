@@ -11,9 +11,11 @@ use tunnel_management::AdminCookiePolicy;
 #[cfg(unix)]
 mod proxy_socket;
 
+/// 标识直接由设备领证 HTTP/3 监听接收的请求
 #[derive(Clone, Copy)]
 pub(in crate::run) struct DirectAdminHttp3;
 
+/// 同代次管理 Web TCP 与设备签发 QUIC 监听
 pub(in crate::run) struct ManagementListeners {
     tcp: TcpListener,
     http3: AdminHttp3,
@@ -22,6 +24,7 @@ pub(in crate::run) struct ManagementListeners {
 }
 
 impl ManagementListeners {
+    /// 按配置同时准备浏览器入口与原生设备签发入口
     pub(in crate::run) async fn bind(
         address: SocketAddr,
         certificate: watch::Receiver<Tls>,
@@ -40,10 +43,12 @@ impl ManagementListeners {
         })
     }
 
+    /// 取得管理 Web TCP 套接字实际绑定地址
     pub(in crate::run) fn local_addr(&self) -> Result<SocketAddr> {
         Ok(self.tcp.local_addr()?)
     }
 
+    /// 将各监听交给对应路由，任一入口返回错误时取消其余入口
     pub(in crate::run) async fn run(self, router: Router, enrollment: Router) -> Result<()> {
         #[cfg(unix)]
         let proxy = {

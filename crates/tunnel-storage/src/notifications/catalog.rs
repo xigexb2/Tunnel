@@ -10,6 +10,7 @@ mod rows;
 pub(super) use rows::{AlertRuleRow, optional_policy};
 
 impl Database {
+    /// 读取账号范围内的告警规则及关联渠道
     pub async fn alert_rules(&self, owner: &str) -> Result<Vec<AlertRule>> {
         let rows =
             native_read!(self, pool, {
@@ -27,6 +28,7 @@ impl Database {
         load_alert_rules(rows)
     }
 
+    /// 按账号与编号读取单条告警规则
     pub async fn alert_rule(&self, owner: &str, id: &str) -> Result<Option<AlertRule>> {
         let rows =
             native_read!(self, pool, {
@@ -45,6 +47,7 @@ impl Database {
         Ok(load_alert_rules(rows)?.pop())
     }
 
+    /// 校验规则和渠道归属后持久登记
     pub async fn create_alert_rule(&self, rule: &AlertRule) -> Result<()> {
         validate_rule(rule)?;
         let mut tx = self.lock_native_notifications().await?;
@@ -77,6 +80,7 @@ impl Database {
         Ok(())
     }
 
+    /// 校验预期修订及关联渠道后更新规则
     pub async fn update_alert_rule(&self, rule: &AlertRule) -> Result<bool> {
         validate_rule(rule)?;
         let mut tx = self.lock_native_notifications().await?;
@@ -112,6 +116,7 @@ impl Database {
         Ok(changed)
     }
 
+    /// 按账号和修订删除告警规则，拒绝并发覆盖
     pub async fn delete_alert_rule(&self, owner: &str, id: &str, revision: i64) -> Result<bool> {
         let mut tx = self.lock_native_notifications().await?;
         let matches: Option<i64> = native_transaction!(tx, connection, {
@@ -188,6 +193,7 @@ impl Database {
         Ok(())
     }
 
+    /// 查询账号作用域的通知相关审计记录
     pub(super) async fn notification_audit(
         &self,
         tx: &mut NativeTransaction,

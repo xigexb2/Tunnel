@@ -4,10 +4,12 @@ use super::{Encoding, Notice, interpolate};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
+/// 保留对象结构及非字符串值，在序列化后按实际字节预算控制字符串展开
 pub(super) fn render(body: &str, notice: &Notice<'_>, limit: usize) -> Result<String> {
     let mut document: Value = serde_json::from_str(body)
         .map_err(|_| anyhow::anyhow!("Webhook 模板须为合法 JSON 对象"))?;
     ensure!(document.is_object(), "Webhook 模板须为合法 JSON 对象");
+    // 先渲染无变量内容的骨架，预算扣除固定 JSON 编码开销
     let mut skeleton = document.clone();
     visit(&mut skeleton, notice, &mut 0)?;
     let fixed = serde_json::to_vec(&skeleton)?.len();

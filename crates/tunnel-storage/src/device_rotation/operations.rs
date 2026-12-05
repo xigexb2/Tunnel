@@ -3,6 +3,7 @@
 use super::*;
 use anyhow::ensure;
 
+/// 对已保存的设备轮换发起取消或重试
 #[derive(Clone, Copy)]
 pub enum RotationAction {
     Cancel,
@@ -253,6 +254,7 @@ impl Database {
         Ok(op.with_actions(identity.as_ref(), now))
     }
 
+    /// 在当前事务内读取设备对应的轮换操作
     pub(super) async fn rotation_by_id(
         &self,
         tx: &mut NativeTransaction,
@@ -270,6 +272,7 @@ impl Database {
         }))
     }
 
+    /// 按请求编号查找已登记操作，用于相同管理请求重入
     pub(super) async fn rotation_for_request(
         &self,
         tx: &mut NativeTransaction,
@@ -285,6 +288,7 @@ impl Database {
         }))
     }
 
+    /// 在轮换事务中登记请求编号与操作的关联
     pub(super) async fn remember_rotation_request(
         &self,
         tx: &mut NativeTransaction,
@@ -301,6 +305,7 @@ impl Database {
         Ok(())
     }
 
+    /// 在校验当前身份状态后登记新的候选轮换操作
     pub(super) async fn new_rotation(
         &self,
         tx: &mut NativeTransaction,

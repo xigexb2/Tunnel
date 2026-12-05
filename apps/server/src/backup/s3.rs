@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// 备份记录使用的 S3 目标、对象前缀及连接凭据
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Config {
@@ -31,6 +32,7 @@ pub(super) struct Config {
     pub path_style: bool,
 }
 
+/// 面向已校验的桶和对象前缀的归档对象存储
 #[derive(Clone)]
 pub(super) struct Store {
     client: AmazonS3,
@@ -38,6 +40,7 @@ pub(super) struct Store {
 }
 
 impl Store {
+    /// 校验 S3 配置并构造只访问所选服务端点的连接
     pub(super) fn new(config: &Config) -> Result<Self> {
         let (endpoint, allow_http) = config.endpoint()?;
         validate_token(&config.access_key_id, 128, "S3 Access Key ID")?;
@@ -70,10 +73,12 @@ impl Store {
         Ok(Self { client, prefix })
     }
 
+    /// 流式上传一个本地归档文件
     pub(super) async fn put(&self, name: &str, source: &Path) -> Result<()> {
         transfer::put(&self.client, &self.key(name)?, source).await
     }
 
+    /// 按索引中记录的大小，将远端归档写入受控暂存文件
     pub(super) async fn get(
         &self,
         name: &str,
@@ -83,6 +88,7 @@ impl Store {
         transfer::get(&self.client, &self.key(name)?, destination, expected_size).await
     }
 
+    /// 将合法归档对象作为流返回，并核对对象大小
     pub(super) async fn download(
         &self,
         name: &str,
@@ -92,6 +98,7 @@ impl Store {
         Ok(axum::body::Body::from_stream(stream))
     }
 
+    /// 按受控前缀移除归档对象
     pub(super) async fn delete(&self, name: &str) -> Result<()> {
         let deleted = tokio::time::timeout(REQUEST_TIMEOUT, self.client.delete(&self.key(name)?))
             .await
@@ -102,6 +109,7 @@ impl Store {
         }
     }
 
+    /// 以临时对象检查写入、读取和清理权限
     pub(super) async fn test(&self) -> Result<()> {
         const PAYLOAD: &[u8] = b"tunnel backup storage probe";
         let name = format!(".tunnel-probe-{}", tunnel_pki::random_secret());

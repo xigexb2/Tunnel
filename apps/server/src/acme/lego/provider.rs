@@ -4,6 +4,7 @@ use tokio::process::Command;
 use tunnel_management::acme::{Credentials, IssueError};
 use tunnel_storage::DomainAcmeProvider;
 
+/// 把 DNS 服务商配置映射到签发子进程，证书操作所需密钥不进入命令参数
 pub(super) fn configure(
     command: &mut Command,
     provider: DomainAcmeProvider,

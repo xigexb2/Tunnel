@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS managed_visitor_endpoints (
 "#;
 
 impl Database {
+    /// 读取应下发给指定客户端的访问端监听和目标配置
     pub async fn managed_visitor_routes(
         &self,
         owner: &str,

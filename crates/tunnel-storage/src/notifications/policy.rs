@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::NotificationStoreError;
 
+/// 控制告警触发阈值、周期静默及通知合并规则
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RulePolicy {
@@ -17,6 +18,7 @@ pub struct RulePolicy {
     pub skip_unsent_recovery: bool,
 }
 
+/// 指标阈值，比较方式及单位由规则指标确定
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetricThreshold {
@@ -26,6 +28,7 @@ pub struct MetricThreshold {
     pub min_samples: u32,
 }
 
+/// 按配置时区和时段表计算周期静默
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuietHours {
@@ -34,6 +37,7 @@ pub struct QuietHours {
     pub end_minute: u16,
 }
 
+/// 告警聚合和抑制参数
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AlertGroup {
@@ -43,6 +47,7 @@ pub enum AlertGroup {
 }
 
 impl RulePolicy {
+    /// 校验指标、静默时段及分组字段是否适配事件类型
     pub fn validate(&self, event: &str) -> Result<()> {
         let quiet_ok = self.quiet_hours.as_ref().is_none_or(|hours| {
             hours.timezone.len() <= 64
@@ -97,6 +102,7 @@ impl RulePolicy {
             )
     }
 
+    /// 在策略时区解释给定时间并判断静默窗口
     pub fn in_quiet_hours(&self, at: i64) -> bool {
         let Some(hours) = &self.quiet_hours else {
             return false;

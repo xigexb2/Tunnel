@@ -19,10 +19,12 @@ const CAPACITY: usize = 5_000;
 
 static LOGS: OnceLock<RuntimeLogs> = OnceLock::new();
 
+/// 返回进程内共享的管理运行日志
 pub fn global() -> &'static RuntimeLogs {
     LOGS.get_or_init(RuntimeLogs::default)
 }
 
+/// 供控制台筛选和运行时存储使用的日志等级
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -43,13 +45,19 @@ impl Level {
     }
 }
 
+/// 运行日志采集开关、采样和保留时限设置
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// 进入缓冲区的最低日志等级
     pub level: Level,
+    /// 开始抽样前全量保留的记录条数
     pub sample_initial: u32,
+    /// 全量采集结束后，每隔多少条保留一次
     pub sample_every: u32,
+    /// 按加入缓冲区计算的日志保留小时数
     pub retention_hours: u32,
+    /// 是否采集 API 的响应状态码
     pub include_api_access: bool,
 }
 
@@ -66,6 +74,7 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 快速检查采集设置是否满足运行日志范围要求
     pub fn is_valid(self) -> bool {
         self.validation_error().is_none()
     }
@@ -85,9 +94,12 @@ impl Settings {
     }
 }
 
+/// 约束运行日志查询和清理的筛选条件
 #[derive(Clone, Default)]
 pub struct Filter {
+    /// 可选起始时间，单位为 Unix 秒，包含边界值
     pub from: Option<i64>,
+    /// 可选结束时间，单位为 Unix 秒，包含边界值
     pub to: Option<i64>,
     pub level: Option<Level>,
     pub component: Option<String>,
@@ -95,6 +107,7 @@ pub struct Filter {
 }
 
 impl Filter {
+    /// 校验分页和清理操作之前使用的筛选条件
     pub fn is_valid(&self) -> bool {
         self.from.is_none_or(|from| from >= 0)
             && self.to.is_none_or(|to| to >= 0)
@@ -109,6 +122,7 @@ impl Filter {
                 .is_none_or(|value| !value.trim().is_empty() && value.len() <= 160)
     }
 
+    /// 判断是否至少设置一项筛选条件
     pub fn is_filtered(&self) -> bool {
         self.from.is_some()
             || self.to.is_some()
@@ -129,6 +143,7 @@ struct Entry {
     recorded: Instant,
 }
 
+/// 从同一次运行日志快照取出的分页记录和匹配总数
 #[derive(Serialize)]
 pub struct Page {
     items: Vec<Entry>,
@@ -147,6 +162,7 @@ struct Stats {
     dropped: u64,
 }
 
+/// 进程内有界运行日志，采集与查询共享同一个缓冲区
 #[derive(Default)]
 pub struct RuntimeLogs {
     state: Mutex<LogBuffer>,
@@ -169,6 +185,7 @@ impl RuntimeLogs {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// 校验并替换采集设置，必要时裁剪现存记录
     pub fn configure(&self, settings: Settings) -> bool {
         if !settings.is_valid() {
             return false;
@@ -182,6 +199,7 @@ impl RuntimeLogs {
         true
     }
 
+    /// 在一致的缓冲区视图上筛选并分页
     pub fn page(&self, filter: &Filter, page: usize, page_size: usize) -> Page {
         let mut buffer = self.lock();
         buffer.prune();
@@ -210,6 +228,7 @@ impl RuntimeLogs {
         }
     }
 
+    /// 删除满足筛选条件的记录，返回删除行数
     pub fn clear(&self, filter: &Filter) -> usize {
         let mut buffer = self.lock();
         buffer.prune();

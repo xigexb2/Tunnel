@@ -18,6 +18,7 @@ fn sendable_in_window(policy: Option<Option<String>>, now: i64) -> Result<bool> 
     }
 }
 
+/// 执行器读取的投递内容和渠道信息
 pub(super) struct DeliveryData {
     pub delivery: NotificationDelivery,
     pub channel_revision: i64,
@@ -45,6 +46,7 @@ delivery_data!(sqlx::postgres::PgRow);
 delivery_data!(sqlx::mysql::MySqlRow);
 
 impl Database {
+    /// 读取当前账号范围内可展示的投递记录
     pub async fn notification_deliveries(
         &self,
         owner: &str,
@@ -59,6 +61,7 @@ impl Database {
         }))
     }
 
+    /// 原子认领一条到期投递，为完成回执分配本次执行身份
     pub async fn claim_notification(&self, lease_secs: i64) -> Result<Option<ClaimedDelivery>> {
         // 空队列轮询无需与配置、统计争用数据库写入窗口。
         let due: Option<i64> = native_read!(self, pool, {
@@ -225,6 +228,7 @@ impl Database {
         Ok(sendable)
     }
 
+    /// 按本次认领信息提交投递结果，过期认领无法覆盖当前状态
     pub async fn finish_notification(
         &self,
         lease: &ClaimedDelivery,
@@ -318,6 +322,7 @@ impl Database {
         Ok(changed)
     }
 
+    /// 复核关联告警的当前状态是否仍允许发送
     pub(super) async fn alert_allows_delivery(
         &self,
         tx: &mut NativeTransaction,

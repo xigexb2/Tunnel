@@ -194,6 +194,7 @@ pub fn validate_pqc_chain(chain: &[CertificateDer<'_>]) -> Result<()> {
     chain.iter().try_for_each(validate_pqc_certificate)
 }
 
+/// 验证签发者名称与 ML-DSA-65 签名，由调用方判断有效期、用途及信任关系
 pub fn verify_pqc_certificate_signature(
     child: &CertificateDer<'_>,
     issuer: &CertificateDer<'_>,
@@ -204,6 +205,7 @@ pub fn verify_pqc_certificate_signature(
     )
 }
 
+/// 按输入顺序提取证书，并逐张验证 ML-DSA-65 公钥与签名编码
 pub fn pqc_certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
     let chain = certificates(pem)?;
     validate_pqc_chain(&chain)?;

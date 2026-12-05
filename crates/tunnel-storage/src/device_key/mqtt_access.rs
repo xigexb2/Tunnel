@@ -16,6 +16,7 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS client_mqtt_access (
     UNIQUE(profile_id, credential_ref), FOREIGN KEY(client_id) REFERENCES clients(id) ON DELETE CASCADE
 );";
 
+/// 客户端 MQTT 接入模式，按独立凭据或共享凭据区分
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MqttAuthentication {
@@ -40,6 +41,7 @@ impl MqttAuthentication {
     }
 }
 
+/// 登记客户端时关联的 MQTT 配置、认证模式及凭据引用
 #[derive(Clone, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ClientMqttBinding {
@@ -69,6 +71,7 @@ pub fn valid_mqtt_identifier(value: &str) -> bool {
         })
 }
 
+/// 用于运行时 MQTT 准入的客户端归属与认证绑定
 #[derive(Clone, Eq, PartialEq)]
 pub struct ClientMqttAccess {
     pub client_id: String,
@@ -76,6 +79,7 @@ pub struct ClientMqttAccess {
     pub binding: ClientMqttBinding,
 }
 
+/// 用于客户端管理列表的 MQTT 关联摘要
 #[derive(Clone)]
 pub struct ClientMqttSummary {
     pub profile_id: String,
@@ -116,6 +120,7 @@ macro_rules! access_row {
 }
 
 impl Database {
+    /// 检查指定 MQTT 配置是否仍由客户端引用
     pub async fn mqtt_profile_in_use(&self, profile: &str) -> Result<bool> {
         native_read!(self, pool, {
             Ok(sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(
@@ -128,6 +133,7 @@ impl Database {
         })
     }
 
+    /// 仅为指定账号的客户端查询 MQTT 接入模式
     pub async fn client_mqtt_mode(&self, owner: &str, client_id: &str) -> Result<Option<bool>> {
         native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
@@ -147,6 +153,7 @@ impl Database {
         })
     }
 
+    /// 读取指定客户端的 MQTT 绑定，供准入端核对归属和模式
     pub async fn client_mqtt_access(&self, client_id: &str) -> Result<Option<ClientMqttAccess>> {
         let query = format!("{ACCESS_SELECT} WHERE a.client_id=?");
         let sql = self.adapt_sql(&query);

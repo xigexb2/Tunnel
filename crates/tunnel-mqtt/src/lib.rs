@@ -22,12 +22,17 @@ use topics::Role;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 首次切换到会话主题后交给调用方的字节流与端到端 TLS 对端信息
 pub struct Bridge {
+    /// 应用持有的双工流，释放后由会话任务回收底层 MQTT 连接
     pub stream: DuplexStream,
+    /// 握手校验通过的对端证书链，叶证书在首位
     pub peer_certificates: Vec<CertificateDer<'static>>,
+    /// TLS 协商选中的应用协议，未协商时为空
     pub alpn_protocol: Option<Vec<u8>>,
 }
 
+/// 建立设备侧会话，握手和首次主题切换成功后交付应用流
 pub async fn connect(
     config: &BrokerConfig,
     peer: &PeerTopics,
@@ -48,6 +53,7 @@ pub async fn connect(
     finish(tls.into(), link, peer.clone(), Role::Client).await
 }
 
+/// 等待设备接入并完成双向 TLS 验证，适用于无需额外业务授权的调用方
 pub async fn accept(
     config: &BrokerConfig,
     peer: &PeerTopics,
@@ -113,6 +119,7 @@ async fn finish(
     })
 }
 
+// 在处理会话帧前确认端到端协商结果满足隧道要求
 fn peer_certificates(tls: &TlsStream<DuplexStream>) -> Result<Vec<CertificateDer<'static>>> {
     let (_, state) = tls.get_ref();
     ensure!(

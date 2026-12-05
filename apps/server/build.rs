@@ -1,8 +1,11 @@
+//! 嵌入控制台资源，并配置 Windows 服务端的栈空间或调试记录
+
 use std::env;
 
 #[path = "build/console.rs"]
 mod console;
 
+/// 先准备控制台资源，再为相应 Windows 工具链传递链接参数
 fn main() -> std::io::Result<()> {
     console::embed()?;
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

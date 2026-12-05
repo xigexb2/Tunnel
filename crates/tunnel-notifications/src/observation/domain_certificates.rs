@@ -6,6 +6,7 @@ use tunnel_session::State;
 
 const WARNING_SECS: i64 = 14 * 86_400;
 
+/// 按规则和域名游标采样，证书移除同样会解除到期状态
 pub(super) async fn observe(state: &State, cursor: &mut Cursor, now: i64) -> Result<()> {
     let rules = cursor
         .rules(state, "public_domain_certificate_expiry")

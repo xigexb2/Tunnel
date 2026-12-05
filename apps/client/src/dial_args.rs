@@ -7,6 +7,7 @@ use tunnel_device_identity::{DialConfig, UpstreamProxy};
 
 const MAX_PROXY_FILE_BYTES: u64 = 2050;
 
+/// 合并拨号参数并读取代理身份凭据，向调用端返回文件读取或校验失败
 pub async fn load(cli: &Cli) -> Result<DialConfig> {
     let upstream_proxy = if let Some(path) = &cli.upstream_proxy_file {
         ensure!(

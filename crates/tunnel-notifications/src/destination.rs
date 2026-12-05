@@ -13,6 +13,7 @@ use tokio::{net::TcpStream, time::timeout};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use url::Host;
 
+/// 通知渠道共用的出站 TLS 信任根、私网批准表及本地测试端点
 pub(super) struct Destination {
     tls: TlsConnector,
     private_addresses: HashMap<String, Vec<IpAddr>>,
@@ -58,6 +59,7 @@ impl Destination {
         })
     }
 
+    /// 解析并校验全部候选地址，只向已校验的具体地址建立连接
     pub(super) async fn tcp(
         &self,
         host: &str,
@@ -87,6 +89,7 @@ impl Destination {
         if addresses.is_empty() {
             return Err(ConnectError::Network);
         }
+        // 直接使用已检查的地址连接，避免再次解析时出现不同结果
         for address in addresses {
             if let Ok(Ok(socket)) =
                 timeout(Duration::from_secs(2), TcpStream::connect(address)).await
@@ -98,6 +101,7 @@ impl Destination {
         Err(ConnectError::Network)
     }
 
+    /// 在已校验的连接上按原始服务名验证证书，继续使用同一 TCP 套接字
     pub(super) async fn secure(
         &self,
         host: &str,
@@ -115,6 +119,7 @@ impl Destination {
     }
 }
 
+/// 仅保留可用于投递决策的分类，避免将底层端点信息写入通知历史
 pub(super) enum ConnectError {
     Network,
     Policy,

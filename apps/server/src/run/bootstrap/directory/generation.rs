@@ -19,6 +19,7 @@ pub(super) use transport_token::initialize as initialize_transport_ring;
 
 const GENERATIONS: &str = "generations";
 
+/// 从材料摘要解析并校验已经发布的安全材料代次路径
 pub(super) fn published_generation(volume: &Path, digest: &str) -> Result<Option<PathBuf>> {
     ensure!(valid_digest(digest.as_bytes()), "数据库登记的材料代次无效");
     let generations = volume.join(GENERATIONS);
@@ -30,6 +31,7 @@ pub(super) fn published_generation(volume: &Path, digest: &str) -> Result<Option
     Ok(exists(&path)?.then_some(path))
 }
 
+/// 协调数据库与私有安全目录的代次发布
 pub(in crate::run) struct Publisher {
     volume: PathBuf,
     installation: String,
@@ -38,6 +40,7 @@ pub(in crate::run) struct Publisher {
 }
 
 impl Publisher {
+    /// 构造指定安装、数据库和代次所需的材料发布器
     pub(in crate::run) fn new(
         directory: &ManagedDirectory,
         database_nonce: String,
@@ -80,6 +83,7 @@ impl ManagedMaterialPublisher for Publisher {
 }
 
 impl ManagedDirectory {
+    /// 在当前发布器对应卷中查找指定材料代次
     pub(super) fn published_generation(&self, digest: &str) -> Result<Option<PathBuf>> {
         published_generation(&self.path, digest)
     }

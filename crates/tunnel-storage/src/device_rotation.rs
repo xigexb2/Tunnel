@@ -62,6 +62,7 @@ struct Identity {
     expires_at: i64,
 }
 
+/// 客户端证书轮换配置，轮换间隔及到期提前量均以秒为单位
 #[derive(FromRow, Serialize)]
 pub struct DeviceRotationPolicy {
     #[serde(serialize_with = "serialize_flag")]
@@ -96,6 +97,7 @@ fn serialize_flag<S: serde::Serializer>(value: &i64, serializer: S) -> Result<S:
     serializer.serialize_bool(*value != 0)
 }
 
+/// 单次设备证书轮换及进度，状态相关的操作按钮由当前证书代次推导
 #[derive(Serialize)]
 pub struct DeviceRotation {
     pub id: String,
@@ -118,6 +120,7 @@ pub struct DeviceRotation {
 }
 
 impl DeviceRotation {
+    /// 判断该轮换是否仍占用设备的活动操作位
     pub fn pending(&self) -> bool {
         matches!(
             self.status.as_str(),
@@ -135,6 +138,7 @@ impl DeviceRotation {
     }
 }
 
+/// 当前证书代次、有效期、轮换策略、近期操作及永久吊销状态
 #[derive(Serialize)]
 pub struct DeviceRotationView {
     pub generation: i64,
@@ -146,6 +150,7 @@ pub struct DeviceRotationView {
     pub revocation: Option<DeviceRevocation>,
 }
 
+/// 区分资源不存在、当前状态禁止操作和底层持久化失败
 #[derive(Debug)]
 pub enum DeviceRotationError {
     Missing,

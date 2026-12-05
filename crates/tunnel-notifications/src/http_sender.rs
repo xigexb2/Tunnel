@@ -18,6 +18,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 const MAX_RESPONSE: usize = 32 * 1024;
 
+/// 生成平台请求并使用出站策略直连，连接和响应处理受调用方投递时限约束
 pub(super) async fn send(
     destination: &Destination,
     kind: &str,
@@ -71,6 +72,7 @@ pub(super) async fn send(
     }
 }
 
+// HTTP 状态与渠道业务确认分别判断，并限制响应头缓冲区和回包正文
 async fn exchange(
     stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     request: Request<Full<Bytes>>,
@@ -83,6 +85,7 @@ async fn exchange(
         return SendResult::Retry("http_connect_failed", None);
     };
     let _connection = AbortOnDrop(tokio::spawn(connection).abort_handle());
+    // HTTP 回包丢失时可以重试，Webhook 接收方可按固定投递标识去重
     let Ok(response) = sender.send_request(request).await else {
         return SendResult::Retry("http_response_missing", None);
     };

@@ -18,6 +18,7 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_FORWARD_PORTS: usize = 4096;
 
+/// 标识授权策略来自本地文件还是管理侧动态配置
 pub(super) enum Source {
     File {
         path: PathBuf,
@@ -31,6 +32,7 @@ pub(super) enum Source {
     },
 }
 
+/// 按启动参数打开本地或托管的 SSH 策略并读取主机私钥
 pub(super) async fn open_policy(
     args: &SshGatewayArgs,
 ) -> Result<(PrivateKey, UsersConfig, Source)> {
@@ -91,6 +93,7 @@ pub(super) async fn open_policy(
 }
 
 impl Source {
+    /// 观察当前策略来源的变更并发布已校验的授权配置
     pub(super) async fn watch(self, policy: Arc<Policy>) -> Result<()> {
         match self {
             Self::File {

@@ -23,6 +23,7 @@ use tokio::{
 // 管理 SSE 每 12 秒产生保活帧，为应用调度保留余量。
 const RESPONSE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 提供设备领证与管理 API 的 PQC HTTP/3 监听器
 pub struct AdminHttp3 {
     endpoint: Endpoint,
     socket: Arc<ReleasableSocket>,
@@ -30,6 +31,7 @@ pub struct AdminHttp3 {
 }
 
 impl AdminHttp3 {
+    /// 绑定 UDP 地址并载入当前网关证书，用于尚未取得证书的设备请求
     pub fn bind(address: SocketAddr, mut certificate: watch::Receiver<Tls>) -> Result<Self> {
         let tls = admin_tls(&certificate.borrow_and_update())?;
         let (endpoint, socket) = bind_endpoint(address, &tls).context("绑定管理 HTTP/3 入口")?;
@@ -41,6 +43,9 @@ impl AdminHttp3 {
         })
     }
 
+    /// 应用连接和请求限额，将请求和实际来源交给上层服务认证
+    ///
+    /// 证书更新只影响新握手，取消监听任务会关闭 QUIC 并释放 UDP 端口
     pub async fn run<F, Fut, B>(mut self, service: F) -> Result<()>
     where
         F: Fn(Request<RequestBody>, SocketAddr) -> Fut + Clone + Send + Sync + 'static,

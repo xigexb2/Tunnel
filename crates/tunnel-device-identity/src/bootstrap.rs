@@ -11,7 +11,7 @@ use tunnel_protocol::device_key::{Request, Response, valid_client_key};
 use tunnel_transport as wire;
 
 impl Config {
-    /// 离线验证签发材料。首次启动前，本机可以暂无身份文件。
+    /// 离线检查已保存的身份或首次签发材料，未初始化时返回 `None`
     pub async fn verify(&self) -> Result<Option<ActiveIdentity>> {
         check_client_key(&self.client_key)?;
         match IdentityStore::current(&self.directory)? {
@@ -33,7 +33,9 @@ impl Config {
         }
     }
 
-    /// 恢复已提交身份，或通过 HTTP/3 领取首次设备身份和传输口令。
+    /// 恢复已提交身份，或通过 HTTP/3 领取首次设备身份和传输口令
+    ///
+    /// 领证失败或中断时保留已写入的候选私钥，以便重试同一个申请
     pub async fn ensure_identity(&self) -> Result<ActiveIdentity> {
         check_client_key(&self.client_key)?;
         let fingerprint = pki::fingerprint(self.client_key.as_bytes());
@@ -164,7 +166,9 @@ impl Config {
         }
     }
 
-    /// 凭当前证书的本机私钥取回传输口令，保留证书代次及待确认的换证申请。
+    /// 凭当前证书的本机私钥取回传输口令，保留证书代次及待确认的换证申请
+    ///
+    /// 当前连接器的口令和信任均未变化时返回 `None`
     pub async fn refresh_transport_token(
         &self,
         active: &ActiveIdentity,
@@ -245,6 +249,7 @@ impl Config {
             expires_at == stored.identity.expires_at,
             "传输口令响应与本机证书不匹配"
         );
+        // 同一证书链允许不同的 PEM 排版，按 DER 比较消除文本格式差异
         if chain != stored.identity.chain {
             ensure!(
                 pki::certificates(&chain)? == pki::certificates(&stored.identity.chain)?,

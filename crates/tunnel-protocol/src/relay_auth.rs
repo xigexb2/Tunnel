@@ -15,6 +15,7 @@ pub struct RelayFeatures {
 }
 
 impl RelayFeatures {
+    /// 未启用任何可选功能时省略整个功能字段
     pub fn is_empty(&self) -> bool {
         !self.multiplex && !self.compression
     }

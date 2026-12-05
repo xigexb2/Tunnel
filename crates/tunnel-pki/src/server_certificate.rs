@@ -14,9 +14,12 @@ use std::{sync::Arc, time::Duration};
 /// 已按信任链和主机名验证的网关叶证书元数据
 #[derive(Clone, Serialize)]
 pub struct ServerCertificate {
+    /// 服务端叶证书 DER 的 SHA-256 指纹
     pub generation: String,
     pub host: String,
+    /// 证书生效时间，使用 Unix 秒
     pub not_before: i64,
+    /// 证书到期时间，使用 Unix 秒
     pub expires_at: i64,
 }
 
@@ -43,11 +46,13 @@ pub fn validate_server_leaf(leaf: &CertificateDer<'_>) -> Result<i64> {
 }
 
 /// 验证服务端用途、主机名、信任链和有效期，返回由证书计算的代次和时间
+///
+/// 安装握手身份时还需由 TLS 配置核对私钥与叶证书的对应关系
 pub fn verify_server(root: &str, host: &str, identity: &Identity) -> Result<ServerCertificate> {
     verify_server_at(root, host, identity, now())
 }
 
-/// 仅用于审查已到期的磁盘代次，监听器仍须拒绝使用过期证书
+/// 在指定 Unix 秒验证磁盘证书代次，监听器安装证书时仍需校验当前有效期
 pub fn verify_server_at(
     root: &str,
     host: &str,

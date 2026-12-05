@@ -10,6 +10,7 @@ use serde::Serialize;
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use std::net::Ipv4Addr;
 
+/// 账号已登记的公网域名及其证书信息
 #[derive(Serialize)]
 pub struct PublicDomain {
     pub host: String,
@@ -68,6 +69,7 @@ pub fn normalize_public_domain(domain: &str) -> Result<String> {
 }
 
 impl Database {
+    /// 列出可匹配实际主机名的域名登记候选
     pub async fn public_domain_candidates(&self, hosts: &[String]) -> Result<Vec<PublicDomain>> {
         ensure!(!hosts.is_empty() && hosts.len() <= 32, "域名候选数量无效");
         let args = vec!["?"; hosts.len()].join(",");
@@ -82,11 +84,13 @@ impl Database {
         }))
     }
 
+    /// 精确查询已登记域名及绑定状态
     pub async fn public_domain(&self, host: &str) -> Result<Option<PublicDomain>> {
         let host = normalize_public_domain(host)?;
         Ok(self.public_domain_candidates(&[host]).await?.pop())
     }
 
+    /// 查询指定账号持有的公网域名
     pub async fn public_domains(&self, owner: Option<&str>) -> Result<Vec<PublicDomain>> {
         let statement = if owner.is_some() {
             format!("{DOMAIN_SELECT} WHERE d.owner=? ORDER BY d.host LIMIT 500")
@@ -115,6 +119,7 @@ impl Database {
         }))
     }
 
+    /// 校验并登记公网域名，所有权以数据库唯一约束为准
     pub async fn create_public_domain(&self, host: &str, owner: &str) -> Result<PublicDomain> {
         let host = normalize_public_domain(host)?;
         let mut tx = self.begin_native_security_write(owner).await?;
@@ -228,6 +233,7 @@ impl Database {
         Ok(deleted)
     }
 
+    /// 检查指定域名是否仍被公网配置使用
     pub async fn public_domain_in_use(&self, host: &str) -> Result<bool> {
         let sql = self.sql(
             "SELECT host FROM public_domains WHERE host=?

@@ -21,6 +21,7 @@ use std::{
 };
 use tar::{Builder, EntryType, Header};
 
+/// 按当前格式流式打包 SQL、数据和日志，并通过临时归档发布完整文件
 pub(in crate::backup) fn create(
     output: &Path,
     sql: &Path,
@@ -179,6 +180,7 @@ fn mode(_: &Metadata) -> u32 {
     0o600
 }
 
+/// 打开源根目录句柄，限制递归遍历始终在当前目录树内
 pub(super) fn open_root(path: &Path) -> Result<Dir> {
     let (parent, name) = split_path(path)?;
     let directory = parent.open_dir_nofollow(name)?;
@@ -195,6 +197,7 @@ fn split_path(path: &Path) -> Result<(Dir, &std::ffi::OsStr)> {
     Ok((Dir::open_ambient_dir(parent, ambient_authority())?, name))
 }
 
+/// 以不跟随最终符号链接的方式打开普通源文件
 pub(super) fn open_input(path: &Path) -> Result<File> {
     let (directory, name) = split_path(path)?;
     open_file(&directory, name)
@@ -206,6 +209,7 @@ fn open_file(directory: &Dir, name: &std::ffi::OsStr) -> Result<File> {
     Ok(file)
 }
 
+/// 提供私有权限和禁止跟随符号链接的打开选项，由调用端选择读写和创建方式
 pub(super) fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.follow(FollowSymlinks::No);

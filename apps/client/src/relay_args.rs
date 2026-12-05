@@ -3,6 +3,7 @@
 use clap::Args;
 use tunnel_client_runtime::{RelayClientTuning, RelayTransportTuning};
 
+/// 客户端的公网和工作中继参数，运行前转换为连接配置
 #[derive(Args)]
 pub(super) struct ClientTuningArgs {
     /// 认证工作中继的总拨号预算（毫秒）

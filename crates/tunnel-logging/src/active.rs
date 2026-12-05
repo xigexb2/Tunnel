@@ -1,3 +1,5 @@
+//! 管理当前日志文件及按日期或大小触发的轮转
+
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::time::{Duration, Instant};
@@ -9,6 +11,7 @@ use crate::paths::{ArchiveId, ArchiveKind, LogPaths, open_regular, private_file}
 const MAX_BYTES: u64 = 100 * 1024 * 1024;
 const ROTATION_RETRY: Duration = Duration::from_secs(5);
 
+/// 当前写入文件及下一归档文件序号的轮转状态
 pub(crate) struct Active {
     file: Option<ActiveFile>,
     sequence: u64,
@@ -16,6 +19,7 @@ pub(crate) struct Active {
 }
 
 impl Active {
+    /// 打开或创建当前日志文件，并从已有归档推导轮转状态
     pub(crate) fn open(paths: &LogPaths) -> io::Result<Self> {
         let file = ActiveFile::open(paths, today())?;
         let mut sequence = 0;
@@ -32,6 +36,7 @@ impl Active {
         })
     }
 
+    /// 返回可写的活动文件，轮转移走旧文件后按需重开
     pub(crate) fn file(&mut self, paths: &LogPaths, now: Date) -> io::Result<&mut ActiveFile> {
         match &mut self.file {
             Some(_) => {}
@@ -42,6 +47,7 @@ impl Active {
             .ok_or_else(|| io::Error::other("活动日志尚未打开"))
     }
 
+    /// 按 UTC 日期、写入大小及重试期限判断是否将活动文件移入待归档位置
     pub(crate) fn rotate_due(
         &mut self,
         paths: &LogPaths,
@@ -98,6 +104,7 @@ impl Active {
     }
 }
 
+/// 持有当前日志句柄、已写入字节数和日期
 pub(crate) struct ActiveFile {
     file: File,
     date: Date,
@@ -117,6 +124,7 @@ impl ActiveFile {
         Ok(Self { file, date, len })
     }
 
+    /// 写入日志片段并记录实际已写入的字节数
     pub(crate) fn write(&mut self, buffer: &[u8], now: Date) -> io::Result<usize> {
         let written = self.file.write(buffer)?;
         if self.len == 0 && written > 0 {
@@ -126,6 +134,7 @@ impl ActiveFile {
         Ok(written)
     }
 
+    /// 循环写入完整日志记录，空写入会报告错误
     pub(crate) fn write_all(&mut self, mut buffer: &[u8], now: Date) -> io::Result<()> {
         while !buffer.is_empty() {
             match self.write(buffer, now) {
@@ -138,11 +147,13 @@ impl ActiveFile {
         Ok(())
     }
 
+    /// 刷新当前普通文件的写入接口，不要求同步磁盘
     pub(crate) fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
     }
 }
 
+/// 取得日志轮转使用的 UTC 日期
 pub(crate) fn today() -> Date {
     OffsetDateTime::now_utc().date()
 }

@@ -1,3 +1,5 @@
+//! 解析管理员的代理设置，含有凭据的写入和批量导入使用加密请求
+
 use super::model::{Input, MAX_IMPORT, MAX_PROXIES, Protocol, Row, now};
 use super::{DownloadProxies, audit, authorize, bad, id, write_error};
 use crate::credential_input::{CredentialJson, Envelope, decrypt_bounded};
@@ -202,6 +204,7 @@ pub(super) struct Import {
 }
 
 const MAX_IMPORT_CLEAR_BYTES: usize = 256 * 1024;
+/// HTTP 加密封装的字节上限，解密后的明文单独限额
 pub(super) const MAX_IMPORT_WIRE_BYTES: usize = 384 * 1024;
 
 pub(super) struct ImportEnvelope(Import);

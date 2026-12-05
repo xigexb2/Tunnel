@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS private_access_grants (
 const MAX_DURATION: i64 = 7 * 24 * 3600;
 const MAX_DELAY: i64 = 30 * 24 * 3600;
 
+/// 限定时段授权的映射路径及访问设备
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrantTarget {
@@ -31,6 +32,7 @@ pub struct GrantTarget {
     pub device: String,
 }
 
+/// 签发定时授权的请求，开始和到期均以 Unix 秒表示
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrivateGrantInput {
@@ -39,6 +41,7 @@ pub struct PrivateGrantInput {
     pub expires_at: i64,
 }
 
+/// 持久化的定时授权窗口及撤销状态，过期后继续保留其限制
 #[derive(Serialize)]
 pub struct PrivateGrant {
     pub device: String,
@@ -48,6 +51,7 @@ pub struct PrivateGrant {
 }
 
 impl PrivateGrant {
+    /// 按给定 Unix 秒计算当前阶段，同一比较中优先处理撤销状态
     pub fn status(&self, now: i64) -> &'static str {
         if self.revoked != 0 {
             "revoked"
@@ -62,6 +66,7 @@ impl PrivateGrant {
 }
 
 impl Database {
+    /// 在账号及映射范围内读取定时授权，按设备排序并限制返回数量
     pub async fn private_grants(&self, owner: &str, path: &str) -> Result<Vec<PrivateGrant>> {
         validate_path(path)?;
         let sql = self.sql(
@@ -146,6 +151,7 @@ impl Database {
         Ok(true)
     }
 
+    /// 标记仍可撤销的授权，调用方须在提交后结束相关连接
     pub async fn revoke_private_grant(&self, owner: &str, target: &GrantTarget) -> Result<bool> {
         validate_path(&target.path)?;
         let sql = self.sql(

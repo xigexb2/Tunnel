@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 pub const HEADER_PREFIX: &str = "x-tunnel-hook-";
 const MAX_HEADERS_PER_DIRECTION: usize = 8;
 
+/// 受信钩子允许写入的双向头注解，只能使用保留前缀
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookHeaders {
@@ -18,16 +19,19 @@ pub struct HookHeaders {
 }
 
 impl HookHeaders {
+    /// 两个方向均无注解时返回真
     pub fn is_empty(&self) -> bool {
         self.request.is_empty() && self.response.is_empty()
     }
 
+    /// 合并前后两份注解，同名采用后一份，合并校验失败时调用方须丢弃结果
     pub fn extend(&mut self, later: Self) -> Result<()> {
         self.request.extend(later.request);
         self.response.extend(later.response);
         self.validate()
     }
 
+    /// 校验两个方向各自的字段数量和名称、内容边界
     pub fn validate(&self) -> Result<()> {
         for headers in [&self.request, &self.response] {
             ensure!(
@@ -51,10 +55,12 @@ impl HookHeaders {
         Ok(())
     }
 
+    /// 将已校验的请求注解写入转发请求，同名字段被替换
     pub fn apply_request(&self, target: &mut HeaderMap) -> Result<()> {
         insert(target, &self.request)
     }
 
+    /// 将已校验的响应注解写入转发响应，同名字段被替换
     pub fn apply_response(&self, target: &mut HeaderMap) -> Result<()> {
         insert(target, &self.response)
     }

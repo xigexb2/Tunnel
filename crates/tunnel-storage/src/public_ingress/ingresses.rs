@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS route_ingress_paths (
 );
 "#;
 
+/// 已登记的协议入口、端口及配置修订
 #[derive(Clone, Serialize)]
 pub struct RouteIngress {
     pub id: String,
@@ -63,6 +64,7 @@ ingress_row!(PgRow, try_get);
 ingress_row!(MySqlRow, try_get_unchecked);
 
 impl RouteIngress {
+    /// 校验并规范域名、入口协议和端口组合
     pub fn normalized(label: String, host: &str, kind: PublicKind, port: u16) -> Result<Self> {
         let label = label.trim();
         ensure!(
@@ -85,6 +87,7 @@ impl RouteIngress {
 }
 
 impl Database {
+    /// 读取当前账号名下的入口定义
     pub async fn route_ingresses(&self, owner: &str) -> Result<Vec<RouteIngress>> {
         let statement = self.sql("SELECT id,label,host,kind,port,revision FROM route_ingresses WHERE owner=? ORDER BY label,id LIMIT 500");
         Ok(native_read!(self, pool, {
@@ -95,6 +98,7 @@ impl Database {
         }))
     }
 
+    /// 按账号和编号读取入口配置，未找到时返回空值
     pub async fn route_ingress(&self, owner: &str, id: Uuid) -> Result<Option<RouteIngress>> {
         let statement = self.sql(
             "SELECT id,label,host,kind,port,revision FROM route_ingresses WHERE owner=? AND id=?",
@@ -108,6 +112,7 @@ impl Database {
         }))
     }
 
+    /// 新增指定域名、入口协议和端口组成的公网入口
     pub async fn create_route_ingress(&self, owner: &str, row: &RouteIngress) -> Result<()> {
         let mut tx = self.begin_native_security_write(owner).await?;
         let count = self.native_count_sql("FROM route_ingresses WHERE owner=?");
@@ -132,6 +137,7 @@ impl Database {
         Ok(())
     }
 
+    /// 保留归属约束并按修订更新入口配置
     pub async fn update_route_ingress(
         &self,
         owner: &str,
@@ -164,6 +170,7 @@ impl Database {
         Ok(changed)
     }
 
+    /// 按账号删除入口，处理已关联路径的限制
     pub async fn delete_route_ingress(&self, owner: &str, id: Uuid, revision: i64) -> Result<bool> {
         let mut tx = self.begin_native_security_write(owner).await?;
         let statement = self.sql(
@@ -186,6 +193,7 @@ impl Database {
         Ok(deleted)
     }
 
+    /// 在指定入口下增加业务路径
     pub(super) async fn add_route_ingress_path(
         &self,
         tx: &mut NativeTransaction,

@@ -17,6 +17,7 @@ use tokio::{net::TcpStream, time::timeout};
 use tokio_rustls::client::TlsStream;
 use tunnel_storage::notifications::SmtpProgress;
 
+/// 邮件传输配置，账号密码成对提供，收件人顺序用于标记重试进度
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
@@ -118,6 +119,7 @@ fn mailbox(address: &str) -> bool {
         })
 }
 
+/// 在共享投递预算内完成 SMTP 会话，正文开始提交后超时则记录结果未知
 pub(super) async fn send(
     destination: &Destination,
     config: &Settings,
@@ -165,6 +167,7 @@ async fn send_mail(
         .await?
         .expect(250, "smtp_sender_rejected")?;
     let mut accepted = Vec::with_capacity(config.recipients.len());
+    // 本轮的 RCPT 成功只表示准许接收，收到正文确认后才持久化为已接收
     let mut accepted_now = 0_i64;
     let all = (1_i64 << config.recipients.len()) - 1;
     for (position, address) in config.recipients.iter().enumerate() {
@@ -233,6 +236,7 @@ async fn connect(
         .reply()
         .await?
         .expect(220, "smtp_greeting_rejected")?;
+    // 明文阶段只探测 STARTTLS，身份凭据只在校验证书后的会话中发送
     let ehlo: Reply = connection.command(b"EHLO tunnel.invalid\r\n").await?;
     ehlo.expect(250, "smtp_ehlo_rejected")?;
     if !ehlo.supports_starttls() {

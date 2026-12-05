@@ -8,6 +8,7 @@ use crate::Backend;
 use anyhow::{Context, Result, ensure};
 use sqlx::{Acquire, MySqlPool, PgPool};
 
+/// 与业务池隔离的选举连接，候选尚未获得业务租约时也可使用
 #[derive(Clone)]
 pub(crate) enum ElectionPool {
     Postgres(PgPool),
@@ -24,6 +25,7 @@ macro_rules! dispatch {
 }
 
 impl ElectionPool {
+    /// 检查选举连接可用并返回驱动类型
     pub(super) async fn initialize(&self) -> Result<Backend> {
         match self {
             Self::Postgres(pool) => {

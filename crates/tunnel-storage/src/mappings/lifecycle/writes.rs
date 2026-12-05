@@ -66,6 +66,7 @@ impl Database {
             .await
     }
 
+    /// 将映射、指定访问设备的授权和相应配置操作在同一事务创建
     pub async fn create_managed_mapping_with_visitor(
         &self,
         owner: &str,
@@ -101,6 +102,7 @@ impl Database {
         Ok(secret)
     }
 
+    /// 先保存待发布的映射和关联设置，等待后续确认后开放入口
     pub(in crate::mappings) async fn insert_unpublished_mapping(
         &self,
         tx: &mut NativeTransaction,
@@ -117,6 +119,7 @@ impl Database {
         }
     }
 
+    /// 登记映射启用期望配置，提交此操作后由下发任务继续推进
     pub async fn queue_mapping_activation(
         &self,
         owner: &str,

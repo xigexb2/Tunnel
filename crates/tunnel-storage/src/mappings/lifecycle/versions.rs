@@ -23,6 +23,7 @@ const SELECT: &str = "SELECT v.revision,v.operation_id,v.action,v.saved_at,v.map
       WHERE d.owner=v.owner AND d.path=v.path AND d.action='delete'),0)";
 const ROLLBACK: &str = "rollback";
 
+/// 已保存的映射配置版本，关联原始操作及变更动作
 #[derive(Serialize)]
 pub struct MappingVersion {
     pub revision: String,
@@ -58,6 +59,7 @@ mapping_version_row!(PgRow, PgRow::try_get::<String, _>);
 mapping_version_row!(MySqlRow, MySqlRow::try_get_unchecked::<String, _>);
 
 impl Database {
+    /// 读取同账号和路径的映射版本历史
     pub async fn mapping_versions(&self, owner: &str, path: &str) -> Result<Vec<MappingVersion>> {
         let query = format!("{SELECT} ORDER BY v.revision DESC LIMIT 64");
         Ok(native_read!(self, pool, {
@@ -69,6 +71,7 @@ impl Database {
         }))
     }
 
+    /// 读取同账号和路径的指定版本，缺失时返回空值
     pub async fn mapping_version(
         &self,
         owner: &str,
@@ -86,6 +89,7 @@ impl Database {
         }))
     }
 
+    /// 比较当前记录与回滚基准版本，避免覆盖并发变更
     pub async fn mapping_rollback_matches(
         &self,
         change: &MappingChange,
@@ -131,6 +135,7 @@ impl Database {
         Ok(Some(change))
     }
 
+    /// 在应用回执的事务中保存可追溯的映射版本
     pub(super) async fn save_applied_mapping_version(
         &self,
         tx: &mut NativeTransaction,

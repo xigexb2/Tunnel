@@ -7,6 +7,7 @@ use tracing::{
 };
 use tracing_subscriber::{Layer, layer::Context};
 
+/// 把允许的服务端 tracing 事件写入运行日志
 pub(crate) struct RuntimeLayer;
 
 impl<S: Subscriber> Layer<S> for RuntimeLayer {
@@ -42,6 +43,7 @@ impl<S: Subscriber> Layer<S> for RuntimeLayer {
     }
 }
 
+/// 判断事件元数据是否适合进入管理运行日志
 pub(crate) fn enabled(metadata: &Metadata<'_>) -> bool {
     metadata.is_event()
         && component(metadata.target()).is_some()

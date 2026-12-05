@@ -59,6 +59,9 @@ pub async fn prepare_control(
     prepare_control_with_mqtt(config, id, relay, None).await
 }
 
+/// 建立直连或 MQTT 控制会话，收到网关就绪确认后交付给运行任务
+///
+/// MQTT 与直连工作中继互斥。自动回落重选协议时，先关闭旧控制连接再重新认证
 pub async fn prepare_control_with_mqtt(
     config: &Config,
     id: &ActiveIdentity,
@@ -164,7 +167,9 @@ pub async fn serve_monitored(
     serve_monitored_with_mqtt(config, identity, relay, None, extensions, phase, prepared).await
 }
 
-/// 启动受监控的 MQTT 或直连接入。
+/// 运行 MQTT 或直连控制会话并发布连接阶段
+///
+/// 身份仍有效时按有界退避持续重连，持久换证成功后发布新身份并重建控制连接
 pub async fn serve_monitored_with_mqtt(
     config: Config,
     identity: watch::Sender<Arc<ActiveIdentity>>,

@@ -10,6 +10,7 @@ use tokio::{process::Command, time::timeout};
 
 const FORMAT: &str = "SELECT signature FROM tunnel_schema WHERE id=1 AND ready=1;";
 
+/// 以只读命令导出 SQLite 主库的逻辑快照
 pub(super) async fn dump(data: &Path, output: File) -> Result<()> {
     let path = database(data)?;
     let mut command = sqlite(&path)?;
@@ -17,6 +18,7 @@ pub(super) async fn dump(data: &Path, output: File) -> Result<()> {
     run(&mut command, "导出 SQLite 数据库").await
 }
 
+/// 在恢复暂存目录导入并校验快照，关闭旧 WAL 后原子替换主文件
 pub(super) async fn restore(data: &Path, sql: &Path) -> Result<()> {
     let path = database(data)?;
     let expected = read_value(&path, FORMAT).await?;
