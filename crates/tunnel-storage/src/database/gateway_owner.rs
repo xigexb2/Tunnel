@@ -62,9 +62,14 @@ const MYSQL_GATE: &str =
 /// MySQL 完成业务会话登记后开放连接准入。
 const MYSQL_UNGATE: &str =
     "SELECT CAST(RELEASE_LOCK(CONCAT('xigexb-tunnel:gw:g:',MD5(DATABASE()))) AS SIGNED)";
-/// MySQL 启动时必须确认上一网关没有未退出的数据库会话。
-const MYSQL_FREE: &str =
-    "SELECT CAST(IS_FREE_LOCK(CONCAT('xigexb-tunnel:gw:r:',MD5(DATABASE()),':',?)) AS SIGNED)";
+/// 在一次查询中检查全部 MySQL 会话槽位，锁状态未知时视为未排空。
+const MYSQL_DRAINED: &str = "
+    WITH RECURSIVE slots(slot) AS (
+        SELECT 0 UNION ALL SELECT slot+1 FROM slots WHERE slot+1 < ?
+    )
+    SELECT CAST(MIN(COALESCE(
+        IS_FREE_LOCK(CONCAT('xigexb-tunnel:gw:r:',MD5(DATABASE()),':',slot)),0
+    )) AS SIGNED) FROM slots";
 /// MySQL 业务物理连接在退出前持有唯一的运行槽位。
 const MYSQL_RUNTIME: &str =
     "SELECT CAST(GET_LOCK(CONCAT('xigexb-tunnel:gw:r:',MD5(DATABASE()),':',?),0) AS SIGNED)";
@@ -331,12 +336,7 @@ async fn claim(
 
 /// 在 MySQL 准入锁的保护下检查上一进程的全部网关连接槽位。
 async fn mysql_drained(connection: &mut MaintenanceConnection) -> Result<bool> {
-    for slot in 0..MYSQL_SLOTS {
-        if !connection.flag(MYSQL_FREE, Some(slot)).await? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(connection.flag(MYSQL_DRAINED, Some(MYSQL_SLOTS)).await?)
 }
 
 /// 定期验证同一数据库会话仍持锁，任何一次失败都要求退出当前服务。
