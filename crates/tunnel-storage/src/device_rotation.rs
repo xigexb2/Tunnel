@@ -5,7 +5,7 @@ mod operations;
 mod revocation;
 mod rows;
 mod runtime;
-pub use key_issue::InitialCandidateExpired;
+pub use key_issue::{InitialCandidateExpired, is_device_key_unavailable};
 pub use operations::RotationAction;
 pub use revocation::DeviceRevocation;
 

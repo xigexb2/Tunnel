@@ -51,7 +51,7 @@ struct Cli {
     /// Tunnel CA 的 PEM 证书。
     #[arg(long)]
     tunnel_ca: Option<PathBuf>,
-    /// 验证 HTTP/3 网关证书的可选 CA，默认使用 Tunnel CA。
+    /// 验证 HTTP/3 网关证书的可选 CA，默认沿用部署根或 Tunnel CA。
     #[arg(long, env = "TUNNEL_CLIENT_WEB_CA")]
     web_ca: Option<PathBuf>,
     /// 本机数据目录，默认使用程序同级的 data。
@@ -321,9 +321,7 @@ async fn execute(
             }))
         }
         Command::Run(relay) => {
-            let settings =
-                operation_runtime::Settings::load(config, relay, cli.mqtt, log_path, true).await?;
-            operation_runtime::run(settings, matches, &cli.log).await
+            operation_runtime::run(config, relay, cli.mqtt, log_path, matches, &cli.log).await
         }
         Command::Status | Command::Reload | Command::Stop => anyhow::bail!("缺少本机运维入口"),
     }

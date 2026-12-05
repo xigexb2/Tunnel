@@ -18,10 +18,37 @@ use tunnel_transport::{self as wire, Socket};
 use super::relay_pool::RelayConnectors;
 
 const CONTROL_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
-const CONTROL_RETRY_INITIAL: Duration = Duration::from_secs(1);
-const CONTROL_RETRY_MAX: Duration = Duration::from_secs(30);
 const CONTROL_STABLE_AFTER: Duration = Duration::from_secs(15);
 const TOKEN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
+/// 首次签发与控制重连共用的有界指数退避。
+pub struct RetryBackoff {
+    base: Duration,
+    random: SystemRandom,
+}
+
+impl Default for RetryBackoff {
+    /// 以一秒为首次重试的基准间隔。
+    fn default() -> Self {
+        Self {
+            base: Duration::from_secs(1),
+            random: SystemRandom::new(),
+        }
+    }
+}
+
+impl RetryBackoff {
+    /// 返回本次等待时长，按百分之二十五以内的随机量缩短间隔，基准最多三十秒。
+    pub fn next_delay(&mut self) -> Duration {
+        let mut sample = [0; 2];
+        let _ = self.random.fill(&mut sample);
+        let range = (self.base / 4).as_millis() as u64 + 1;
+        let jitter = Duration::from_millis(u64::from(u16::from_le_bytes(sample)) % range);
+        let delay = self.base - jitter;
+        self.base = (self.base * 2).min(Duration::from_secs(30));
+        delay
+    }
+}
 
 /// 候选设置下已经通过网关认证并收到就绪确认的控制连接。
 pub struct PreparedControl {
@@ -184,8 +211,7 @@ pub async fn serve_monitored_with_mqtt(
         .is_none()
         .then(|| crate::p2p::report_queue::start(config.clone(), identity.subscribe()));
     let slots = Arc::new(Semaphore::new(256));
-    let random = SystemRandom::new();
-    let mut retry = CONTROL_RETRY_INITIAL;
+    let mut retry = RetryBackoff::default();
     let mut refresh_after = Instant::now();
     loop {
         let old = identity.borrow().clone();
@@ -209,7 +235,7 @@ pub async fn serve_monitored_with_mqtt(
                 )
                 .await;
                 if online_since.elapsed() >= CONTROL_STABLE_AFTER {
-                    retry = CONTROL_RETRY_INITIAL;
+                    retry = RetryBackoff::default();
                 }
                 result
             }
@@ -221,21 +247,11 @@ pub async fn serve_monitored_with_mqtt(
             Ok(new) => {
                 extensions.logs.record(Event::IdentityRotated);
                 identity.send_replace(Arc::new(new));
-                retry = CONTROL_RETRY_INITIAL;
+                retry = RetryBackoff::default();
                 continue;
             }
             Err(error) => {
                 extensions.logs.record(Event::ControlDisconnected);
-                let mut sample = [0; 2];
-                let _ = random.fill(&mut sample);
-                let range = (retry / 4).as_millis() as u64 + 1;
-                let jitter = Duration::from_millis(u64::from(u16::from_le_bytes(sample)) % range);
-                let delay = retry - jitter;
-                tracing::warn!(
-                    error = %format_args!("{error:#}"),
-                    retry_delay_ms = delay.as_millis() as u64,
-                    "控制连接异常，将按退避间隔重连"
-                );
                 ensure!(
                     identity.borrow().identity.expires_at > tunnel_pki::now(),
                     "设备身份已过期"
@@ -245,7 +261,7 @@ pub async fn serve_monitored_with_mqtt(
                     match config.refresh_transport_token(&old).await {
                         Ok(Some(updated)) => {
                             identity.send_replace(Arc::new(updated));
-                            retry = CONTROL_RETRY_INITIAL;
+                            retry = RetryBackoff::default();
                             tracing::info!("已更新设备传输口令");
                             continue;
                         }
@@ -253,8 +269,13 @@ pub async fn serve_monitored_with_mqtt(
                         Err(error) => tracing::debug!(%error, "未能更新设备传输口令"),
                     }
                 }
+                let delay = retry.next_delay();
+                tracing::warn!(
+                    error = %format_args!("{error:#}"),
+                    retry_delay_ms = delay.as_millis() as u64,
+                    "控制连接异常，将按退避间隔重连"
+                );
                 sleep(delay).await;
-                retry = (retry * 2).min(CONTROL_RETRY_MAX);
             }
         }
     }

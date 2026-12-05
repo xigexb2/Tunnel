@@ -3,13 +3,32 @@
 use super::*;
 use crate::Issued;
 use anyhow::ensure;
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 use tokio::{sync::OwnedSemaphorePermit, task::JoinSet};
 use tunnel_protocol::device_key::{MAX_CSR_BYTES, valid_client_key};
 
 mod candidate;
 mod expiry;
 pub use expiry::InitialCandidateExpired;
+
+/// 仅标记签发任务内部故障，设备请求校验失败仍按拒绝处理。
+#[derive(Debug)]
+struct DeviceKeyUnavailable;
+
+impl fmt::Display for DeviceKeyUnavailable {
+    /// 为内部签发故障提供上下文。
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output.write_str("设备证书签发服务暂不可用")
+    }
+}
+
+/// 判断签发是否因数据库或签名服务故障暂不可用。
+pub fn is_device_key_unavailable(error: &anyhow::Error) -> bool {
+    error.is::<DeviceKeyUnavailable>()
+        || error
+            .downcast_ref::<sqlx::Error>()
+            .is_some_and(|error| !matches!(error, sqlx::Error::RowNotFound))
+}
 
 struct KeyIssueState {
     candidate: Option<String>,
@@ -60,9 +79,12 @@ impl Database {
 
         let issuer = issuer.clone();
         let subject = device.clone();
-        let (issued, _signing_permit) =
-            run_key_issue_blocking(signing_permit, move || issuer.device(&subject, request))
-                .await?;
+        let (issued, _signing_permit) = run_key_issue_blocking(signing_permit, move || {
+            issuer
+                .device(&subject, request)
+                .context(DeviceKeyUnavailable)
+        })
+        .await?;
         let pki::IssuedDevice {
             chain,
             expires_at: expires,
@@ -229,5 +251,6 @@ async fn run_key_issue_blocking<T: Send + 'static>(
         .join_next()
         .await
         .context("设备证书签发任务不存在")?
-        .context("设备证书签发任务异常退出")?
+        .context("设备证书签发任务异常退出")
+        .context(DeviceKeyUnavailable)?
 }

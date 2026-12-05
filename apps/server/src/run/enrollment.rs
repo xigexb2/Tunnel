@@ -51,8 +51,10 @@ async fn enroll(State(endpoint): State<Endpoint>, request: Request) -> Response 
         Ok(Err(rejection)) => return respond(rejection.status(), ResultBody::Rejected),
         Err(_) => return respond(StatusCode::REQUEST_TIMEOUT, ResultBody::Rejected),
     };
-    let response = endpoint.enrollment.respond(&endpoint.state, body).await;
-    respond(StatusCode::OK, response)
+    match endpoint.enrollment.respond(&endpoint.state, body).await {
+        Some(response) => respond(StatusCode::OK, response),
+        None => respond(StatusCode::SERVICE_UNAVAILABLE, ResultBody::Rejected),
+    }
 }
 
 fn respond(status: StatusCode, body: ResultBody) -> Response {

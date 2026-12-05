@@ -32,7 +32,7 @@ pub use device_logs::{DeviceLogArchive, DeviceLogCapture};
 pub use mqtt::{MqttBrokerConfig, MqttOptions, MqttPeerTopics};
 pub use relay_pool::{MAX_RELAY_POOL_SIZE, RelayOptions};
 pub use service::{
-    PreparedControl, prepare_control, prepare_control_with_mqtt, serve_monitored,
+    PreparedControl, RetryBackoff, prepare_control, prepare_control_with_mqtt, serve_monitored,
     serve_monitored_with_mqtt, service, validate_relay,
 };
 pub use tunnel_transport::{RelayClientTuning, RelayFeatures, RelayTransportTuning};

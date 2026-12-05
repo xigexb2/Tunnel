@@ -75,6 +75,8 @@ impl Config {
         previous_key: Option<&str>,
     ) -> Result<ActiveIdentity> {
         let mut pending = store.pending_enrollment(&fingerprint, previous_key)?;
+        // 单独配置的网关 CA 只用于 HTTP/3，收到的设备证书仍按部署根验证。
+        let gateway_root = self.web_ca.as_deref().unwrap_or(root);
         let mut replaced = false;
         let (response, key) = loop {
             let request = Request {
@@ -83,9 +85,13 @@ impl Config {
                 refresh_only: false,
                 include_tunnel_ca: false,
             };
-            let response =
-                wire::device_key::issue(&self.web_endpoint, Some(root), &self.dial, &request)
-                    .await?;
+            let response = wire::device_key::issue(
+                &self.web_endpoint,
+                Some(gateway_root),
+                &self.dial,
+                &request,
+            )
+            .await?;
             if replaced || !matches!(response, Response::InitialCandidateExpired) {
                 break (response, pending.key);
             }

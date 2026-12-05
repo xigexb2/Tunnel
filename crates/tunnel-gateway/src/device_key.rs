@@ -3,12 +3,12 @@
 use anyhow::{Context, Result, ensure};
 use std::{sync::Arc, time::Duration};
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore},
-    time::timeout,
+    sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError},
+    time::{error::Elapsed, timeout},
 };
 use tunnel_protocol::device_key::{MAX_CSR_BYTES, Request, Response, valid_client_key};
 use tunnel_session::State;
-use tunnel_storage::device_rotation::InitialCandidateExpired;
+use tunnel_storage::device_rotation::{InitialCandidateExpired, is_device_key_unavailable};
 use tunnel_transport::TransportTokenGate;
 
 const CONNECTIONS: usize = 64;
@@ -43,10 +43,11 @@ impl DeviceEnrollment {
             .context("客户端签发连接已达上限")
     }
 
-    /// 签发或刷新设备证书，凭据验证和签发成功后才附带当前通信口令
-    pub async fn respond(&self, state: &State, request: Request) -> Response {
+    /// 签发或刷新设备证书，成功后附带当前通信口令。
+    /// 签发容量或存储暂不可用时返回 `None`，由 HTTP 入口通知客户端重试。
+    pub async fn respond(&self, state: &State, request: Request) -> Option<Response> {
         let include_tunnel_ca = request.include_tunnel_ca && request.refresh_only;
-        match issue(state, &self.limits.signatures, request).await {
+        let response = match issue(state, &self.limits.signatures, request).await {
             Ok(cert) => Response::Issued {
                 chain: cert.chain,
                 expires_at: cert.expires,
@@ -56,8 +57,16 @@ impl DeviceEnrollment {
             Err(error) if error.is::<InitialCandidateExpired>() => {
                 Response::InitialCandidateExpired
             }
+            Err(error)
+                if error.is::<TryAcquireError>()
+                    || error.is::<Elapsed>()
+                    || is_device_key_unavailable(&error) =>
+            {
+                return None;
+            }
             Err(_) => Response::Rejected,
-        }
+        };
+        Some(response)
     }
 }
 

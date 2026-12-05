@@ -11,7 +11,7 @@ use quinn::{
 };
 use rustls::pki_types::ServerName;
 use std::{
-    net::{Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
@@ -21,6 +21,11 @@ use tunnel_protocol::{
     device_key::{MAX_REQUEST_BYTES, PATH, Request, Response},
 };
 
+mod retry;
+
+pub use retry::is_retryable_enrollment_error;
+use retry::{RetryableEnrollment, classify_io_error, connected_error};
+
 const DEFAULT_PORT: u16 = 9650;
 const ALPN: &[u8] = b"h3";
 const MAX_FIELD_SECTION_SIZE: u64 = 32 * 1024;
@@ -28,6 +33,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const ADDRESS_FALLBACK_DELAY: Duration = Duration::from_millis(250);
 const MAX_PARALLEL_HANDSHAKES: usize = 2;
 
+/// 使用校验过的 HTTPS 地址申请证书或传输口令，临时 I/O 故障可重试。
 pub async fn issue(
     endpoint: &str,
     gateway_root: Option<&str>,
@@ -40,7 +46,9 @@ pub async fn issue(
         issue_web(&authority, gateway_root, dial, request),
     )
     .await
-    .context("HTTP/3 设备签发超时")?
+    .context("HTTP/3 设备签发超时")
+    .context(RetryableEnrollment)?
+    .map_err(classify_io_error)
 }
 
 /// 校验客户端配置后，签发连接沿用相同的 HTTPS 地址规则。
@@ -99,9 +107,10 @@ async fn issue_web(
     let (_endpoint, quic) = connect(&dialer, host, port, tls_config(gateway_root)?).await?;
     let (mut connection, mut sender) = h3::client::builder()
         .max_field_section_size(MAX_FIELD_SECTION_SIZE)
-        .build(h3_quinn::Connection::new(quic))
+        .build(h3_quinn::Connection::new(quic.clone()))
         .await
-        .context("初始化 HTTP/3 设备签发连接")?;
+        .context("初始化 HTTP/3 设备签发连接")
+        .map_err(|error| connected_error(error, &quic))?;
     let uri = Uri::builder()
         .scheme("https")
         .authority(authority.clone())
@@ -118,6 +127,7 @@ async fn issue_web(
         response = receive_response(&mut sender, request, body) => response,
         error = connection.wait_idle() => Err(error).context("HTTP/3 设备签发连接提前结束"),
     }
+    .map_err(|error| connected_error(error, &quic))
 }
 
 fn tls_config(gateway_root: Option<&str>) -> Result<quinn::ClientConfig> {
@@ -140,7 +150,13 @@ async fn connect(
     port: u16,
     config: quinn::ClientConfig,
 ) -> Result<(Endpoint, Connection)> {
-    let mut addresses = dialer.resolve(host, port).await?;
+    let mut addresses = match dialer.resolve(host, port).await {
+        // 固定地址与源地址族不匹配需要更正配置。DNS 记录和解析服务可以自行恢复。
+        Err(error) if host.parse::<IpAddr>().is_err() => {
+            return Err(error.context(RetryableEnrollment));
+        }
+        result => result?,
+    };
     let preferred_family_is_ipv4 = addresses[0].is_ipv4();
     if let Some(other_family) = addresses
         .iter()
@@ -236,11 +252,22 @@ async fn receive_response(
     while response.status().is_informational() {
         response = stream.recv_response().await.context("读取设备签发响应")?;
     }
-    ensure!(
-        response.status() == StatusCode::OK,
-        "HTTP/3 设备签发入口返回 HTTP {}",
-        response.status()
-    );
+    let status = response.status();
+    if status != StatusCode::OK {
+        let error = anyhow!("HTTP/3 设备签发入口返回 HTTP {status}");
+        if matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT
+                | StatusCode::TOO_MANY_REQUESTS
+                | StatusCode::INTERNAL_SERVER_ERROR
+                | StatusCode::BAD_GATEWAY
+                | StatusCode::SERVICE_UNAVAILABLE
+                | StatusCode::GATEWAY_TIMEOUT
+        ) {
+            return Err(error.context(RetryableEnrollment));
+        }
+        return Err(error);
+    }
     let length = response_length(response.headers())?;
 
     let limit = length.unwrap_or(MAX_FRAME);
