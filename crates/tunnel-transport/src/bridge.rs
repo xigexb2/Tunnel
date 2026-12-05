@@ -2,6 +2,7 @@
 
 use crate::{Socket, bandwidth, read_data, split, write_data};
 use anyhow::{Context, Result, anyhow, bail};
+use futures_util::SinkExt;
 use std::{future::Future, io, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -10,6 +11,8 @@ use tokio::{
     time::timeout,
 };
 use tunnel_protocol::{IO_TIMEOUT_SECS, frame::Frame};
+
+const CLOSE_SIGNAL_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// TCP 半关闭由专用帧表示，两个方向独立转发。
 pub async fn tcp_bridge(socket: Socket, tcp: TcpStream) -> Result<()> {
@@ -35,9 +38,15 @@ pub async fn stream_bridge_metered(
     uploaded: impl Fn(usize) + Send + Sync,
     downloaded: impl Fn(usize) + Send + Sync,
 ) -> Result<()> {
-    stream_bridge(socket, rd, wr, uploaded, downloaded, None, |_, _| {
-        std::future::ready(Ok(()))
-    })
+    stream_bridge(
+        socket,
+        rd,
+        wr,
+        uploaded,
+        downloaded,
+        None,
+        (|_, _| std::future::ready(Ok(())), std::future::pending()),
+    )
     .await
 }
 
@@ -49,6 +58,7 @@ pub async fn stream_bridge_limited(
     bandwidth: bandwidth::ConnectionBandwidth<'_>,
     uploaded: impl Fn(usize) + Send + Sync,
     downloaded: impl Fn(usize) + Send + Sync,
+    stop: impl Future<Output = bool> + Send,
 ) -> Result<()> {
     stream_bridge(
         socket,
@@ -57,7 +67,7 @@ pub async fn stream_bridge_limited(
         uploaded,
         downloaded,
         Some(bandwidth),
-        |_, _| std::future::ready(Ok(())),
+        (|_, _| std::future::ready(Ok(())), stop),
     )
     .await
 }
@@ -82,7 +92,7 @@ where
         uploaded,
         downloaded,
         Some(bandwidth),
-        before_write,
+        (before_write, std::future::pending()),
     )
     .await
 }
@@ -99,7 +109,10 @@ async fn stream_bridge<F>(
     uploaded: impl Fn(usize) + Send + Sync,
     downloaded: impl Fn(usize) + Send + Sync,
     bandwidth: Option<bandwidth::ConnectionBandwidth<'_>>,
-    before_write: impl Fn(usize, bool) -> F + Send + Sync,
+    (before_write, stop): (
+        impl Fn(usize, bool) -> F + Send + Sync,
+        impl Future<Output = bool> + Send,
+    ),
 ) -> Result<()>
 where
     F: Future<Output = Result<()>> + Send,
@@ -111,77 +124,89 @@ where
         Some(bandwidth) => (Some(bandwidth.ingress), Some(bandwidth.egress)),
         None => (None, None),
     };
-    let upload = async {
-        let mut buffer = [0; tunnel_protocol::frame::MAX_TCP];
-        loop {
-            let len = rd.read(&mut buffer).await.context("读取本地 TCP")?;
-            let frame = if len == 0 {
-                Frame::HalfClose
-            } else {
-                if let Some(ingress) = &mut ingress {
-                    ingress.acquire(len as u64).await?;
-                }
-                before_write(len, true).await?;
-                Frame::Tcp(&buffer[..len])
-            };
-            write_data(&mut out, frame.encode()).await?;
-            if len == 0 {
-                return Ok::<_, anyhow::Error>(());
-            }
-            uploaded(len);
-        }
-    };
-    let download = async {
-        loop {
-            let bytes = read_data(&mut input).await?.ok_or_else(|| {
-                anyhow!(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "未收到半关闭帧"
-                ))
-            })?;
-            match Frame::decode(&bytes)? {
-                Frame::Tcp(bytes) => {
-                    if let Some(egress) = &mut egress {
-                        egress.acquire(bytes.len() as u64).await?;
+    let forwarding = async {
+        let upload = async {
+            let mut buffer = [0; tunnel_protocol::frame::MAX_TCP];
+            loop {
+                let len = rd.read(&mut buffer).await.context("读取本地 TCP")?;
+                let frame = if len == 0 {
+                    Frame::HalfClose
+                } else {
+                    if let Some(ingress) = &mut ingress {
+                        ingress.acquire(len as u64).await?;
                     }
-                    before_write(bytes.len(), false).await?;
-                    timeout(Duration::from_secs(IO_TIMEOUT_SECS), wr.write_all(bytes))
-                        .await?
-                        .context("写入本地 TCP")?;
-                    if half_close_idle.is_some() && !bytes.is_empty() {
-                        download_activity.notify_one();
-                    }
-                    downloaded(bytes.len());
-                }
-                Frame::HalfClose => {
-                    wr.shutdown().await.context("关闭本地 TCP 写侧")?;
+                    before_write(len, true).await?;
+                    Frame::Tcp(&buffer[..len])
+                };
+                write_data(&mut out, frame.encode()).await?;
+                if len == 0 {
                     return Ok::<_, anyhow::Error>(());
                 }
-                Frame::Datagram(_) => bail!("TCP 连接不能接收 UDP 帧"),
+                uploaded(len);
+            }
+        };
+        let download = async {
+            loop {
+                let bytes = read_data(&mut input).await?.ok_or_else(|| {
+                    anyhow!(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "未收到半关闭帧"
+                    ))
+                })?;
+                match Frame::decode(&bytes)? {
+                    Frame::Tcp(bytes) => {
+                        if let Some(egress) = &mut egress {
+                            egress.acquire(bytes.len() as u64).await?;
+                        }
+                        before_write(bytes.len(), false).await?;
+                        timeout(Duration::from_secs(IO_TIMEOUT_SECS), wr.write_all(bytes))
+                            .await?
+                            .context("写入本地 TCP")?;
+                        if half_close_idle.is_some() && !bytes.is_empty() {
+                            download_activity.notify_one();
+                        }
+                        downloaded(bytes.len());
+                    }
+                    Frame::HalfClose => {
+                        wr.shutdown().await.context("关闭本地 TCP 写侧")?;
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    Frame::Datagram(_) => bail!("TCP 连接不能接收 UDP 帧"),
+                }
+            }
+        };
+        let Some(idle) = half_close_idle else {
+            tokio::try_join!(upload, download)?;
+            return Ok(());
+        };
+        tokio::pin!(upload, download);
+        tokio::select! {
+            result = &mut download => {
+                result?;
+                upload.await
+            }
+            result = &mut upload => {
+                result?;
+                // KCP 拨号端可能收不到对端退出信号。本地读到 EOF 后，仍继续转发下行数据。
+                let drain = async {
+                    while timeout(idle, download_activity.notified()).await.is_ok() {}
+                };
+                tokio::select! {
+                    biased;
+                    result = &mut download => result,
+                    _ = drain => bail!("TCP 半关闭后等待下行数据空闲超时"),
+                }
             }
         }
     };
-    let Some(idle) = half_close_idle else {
-        tokio::try_join!(upload, download)?;
-        return Ok(());
+    let notify_peer = tokio::select! {
+        biased;
+        notify_peer = stop => notify_peer,
+        result = forwarding => return result,
     };
-    tokio::pin!(upload, download);
-    tokio::select! {
-        result = &mut download => {
-            result?;
-            upload.await
-        }
-        result = &mut upload => {
-            result?;
-            // KCP 拨号端可能收不到对端退出信号。本地读到 EOF 后，仍继续转发下行数据。
-            let drain = async {
-                while timeout(idle, download_activity.notified()).await.is_ok() {}
-            };
-            tokio::select! {
-                biased;
-                result = &mut download => result,
-                _ = drain => bail!("TCP 半关闭后等待下行数据空闲超时"),
-            }
-        }
+    if notify_peer {
+        // 工作转发已取消，KCP 通过既有承载关闭帧通知对端释放本地目标。
+        timeout(CLOSE_SIGNAL_TIMEOUT, out.close()).await??;
     }
+    Ok(())
 }

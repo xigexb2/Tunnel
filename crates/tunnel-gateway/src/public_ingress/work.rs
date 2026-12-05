@@ -19,9 +19,9 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex, split},
     sync::{oneshot, watch},
     task::JoinHandle,
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, sleep, timeout_at},
 };
-use tunnel_protocol::Kind;
+use tunnel_protocol::{Kind, relay_protocol::RelayProtocol};
 use tunnel_session::{ActiveLink, ActiveLinkKind, ActiveLinkMetadata, Bound};
 use tunnel_storage::{Mapping, PublicRoute};
 use tunnel_transport::{self as wire, bandwidth::BandwidthLimiter};
@@ -110,7 +110,8 @@ impl PublicIngress {
         });
         let (stream, bridge) = duplex(PIPE_CAPACITY);
         let (read, write) = split(bridge);
-        let (complete, mut completion) = oneshot::channel();
+        let (complete, completion) = oneshot::channel();
+        let close_peer = bound.protocol == RelayProtocol::Kcp;
         let ingress_revocation = PublicRevocation {
             route: revoked.clone(),
             link: link.as_ref().map(ActiveLink::subscribe_close),
@@ -123,26 +124,30 @@ impl PublicIngress {
             let limiter = BandwidthLimiter::default();
             let bandwidth =
                 limiter.connection_with_override(None, link.as_ref().map(ActiveLink::bandwidth));
-            let result = tokio::select! {
-                biased;
-                _ = ActiveLink::wait_closed(link.as_ref()) => return,
-                _ = revoked.changed() => return,
-                _ = bound.device_use.cancelled() => return,
-                result = timeout(lifetime(bound.expires), async {
-                    let bridge = wire::stream_bridge_limited(
-                        bound.socket, read, write, bandwidth, |len| metrics.record(len, false, true),
-                        |len| metrics.record(len, false, false),
-                    );
-                    tokio::pin!(bridge);
-                    tokio::select! {
-                        result = &mut bridge => result,
-                        Ok(()) = &mut completion => timeout(HTTP_CLOSE_GRACE, bridge).await?,
-                    }
-                }) => result,
+            let stop = async {
+                tokio::select! {
+                    _ = ActiveLink::wait_closed(link.as_ref()) => {}
+                    _ = revoked.changed() => {}
+                    _ = bound.device_use.cancelled() => {}
+                    _ = sleep(lifetime(bound.expires)) => {}
+                    _ = async {
+                        if let Ok(WorkEnd::Drain) = completion.await {
+                            sleep(HTTP_CLOSE_GRACE).await;
+                        }
+                    } => {}
+                }
+                close_peer
             };
-            if let Err(error) = result
-                .map_err(anyhow::Error::from)
-                .and_then(|result| result)
+            if let Err(error) = wire::stream_bridge_limited(
+                bound.socket,
+                read,
+                write,
+                bandwidth,
+                |len| metrics.record(len, false, true),
+                |len| metrics.record(len, false, false),
+                stop,
+            )
+            .await
             {
                 tracing::debug!(%error, "公共业务中继已结束");
             }
@@ -152,6 +157,7 @@ impl PublicIngress {
             task: Some(PublicWorkTask {
                 task,
                 complete: Some(complete),
+                close_peer,
             }),
             revoked: ingress_revocation,
             hook_headers,
@@ -276,22 +282,32 @@ impl PublicRevocation {
 
 pub(super) struct PublicWorkTask {
     task: JoinHandle<()>,
-    complete: Option<oneshot::Sender<()>>,
+    complete: Option<oneshot::Sender<WorkEnd>>,
+    close_peer: bool,
+}
+
+enum WorkEnd {
+    Drain,
+    Abort,
 }
 
 impl PublicWorkTask {
     /// 响应结束后允许工作桥发送半关闭帧，并按固定期限释放。
     pub(super) fn finish(mut self) {
         if let Some(complete) = self.complete.take() {
-            let _ = complete.send(());
+            let _ = complete.send(WorkEnd::Drain);
         }
     }
 }
 
 impl Drop for PublicWorkTask {
     fn drop(&mut self) {
-        if self.complete.is_some() {
-            self.task.abort();
+        if let Some(complete) = self.complete.take() {
+            if self.close_peer {
+                let _ = complete.send(WorkEnd::Abort);
+            } else {
+                self.task.abort();
+            }
         }
     }
 }
