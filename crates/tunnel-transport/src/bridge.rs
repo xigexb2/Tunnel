@@ -6,6 +6,7 @@ use std::{future::Future, io, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
+    sync::Notify,
     time::timeout,
 };
 use tunnel_protocol::{IO_TIMEOUT_SECS, frame::Frame};
@@ -103,6 +104,8 @@ async fn stream_bridge<F>(
 where
     F: Future<Output = Result<()>> + Send,
 {
+    let half_close_idle = socket.half_close_idle;
+    let download_activity = Notify::new();
     let (mut out, mut input) = split(socket);
     let (mut ingress, mut egress) = match bandwidth {
         Some(bandwidth) => (Some(bandwidth.ingress), Some(bandwidth.egress)),
@@ -145,6 +148,9 @@ where
                     timeout(Duration::from_secs(IO_TIMEOUT_SECS), wr.write_all(bytes))
                         .await?
                         .context("写入本地 TCP")?;
+                    if half_close_idle.is_some() && !bytes.is_empty() {
+                        download_activity.notify_one();
+                    }
                     downloaded(bytes.len());
                 }
                 Frame::HalfClose => {
@@ -155,6 +161,27 @@ where
             }
         }
     };
-    tokio::try_join!(upload, download)?;
-    Ok(())
+    let Some(idle) = half_close_idle else {
+        tokio::try_join!(upload, download)?;
+        return Ok(());
+    };
+    tokio::pin!(upload, download);
+    tokio::select! {
+        result = &mut download => {
+            result?;
+            upload.await
+        }
+        result = &mut upload => {
+            result?;
+            // KCP 拨号端可能收不到对端退出信号。本地读到 EOF 后，仍继续转发下行数据。
+            let drain = async {
+                while timeout(idle, download_activity.notified()).await.is_ok() {}
+            };
+            tokio::select! {
+                biased;
+                result = &mut download => result,
+                _ = drain => bail!("TCP 半关闭后等待下行数据空闲超时"),
+            }
+        }
+    }
 }

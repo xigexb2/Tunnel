@@ -11,6 +11,7 @@ use std::{
         atomic::{AtomicUsize, Ordering::Relaxed},
     },
     task::{Context, Poll},
+    time::Duration,
 };
 use tokio_tungstenite::{
     WebSocketStream,
@@ -45,6 +46,7 @@ pub struct Socket {
     work_counter: Option<WorkCounter>,
     control_heartbeat_secs: Option<u16>,
     p2p_traffic_checkpoint: bool,
+    pub(super) half_close_idle: Option<Duration>,
 }
 
 impl Socket {
@@ -72,12 +74,19 @@ impl Socket {
             work_counter: None,
             control_heartbeat_secs: None,
             p2p_traffic_checkpoint: false,
+            half_close_idle: None,
         }
     }
 
     /// 按入口绑定控制帧协议，调用方须在首次控制消息收发前完成绑定
     pub fn with_protocol(mut self, protocol: Protocol) -> Self {
         self.protocol = Some(protocol);
+        self
+    }
+
+    /// 为无法感知对端退出的承载设置本地读到 EOF 后的空闲期限。
+    pub(super) fn with_half_close_idle(mut self, idle: Duration) -> Self {
+        self.half_close_idle = Some(idle);
         self
     }
 

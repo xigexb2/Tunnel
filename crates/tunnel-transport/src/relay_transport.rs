@@ -164,7 +164,13 @@ impl RelayConnector {
             RelayMode::Quic(dialer) => Box::new(dialer.stream(&self.tls, hostname, port).await?),
             RelayMode::Wss | RelayMode::TcpTls | RelayMode::WsTls => unreachable!(),
         };
-        upgrade_client(&ws, stream, &self.tls.token, self.features).await
+        let socket = upgrade_client(&ws, stream, &self.tls.token, self.features).await?;
+        if matches!(self.mode, RelayMode::Kcp) {
+            return Ok(socket.with_half_close_idle(Duration::from_secs(u64::from(
+                self.tuning.transport.kcp_idle_timeout_secs,
+            ))));
+        }
+        Ok(socket)
     }
 }
 
