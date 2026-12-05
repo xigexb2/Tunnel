@@ -118,6 +118,10 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "clients/{client}/logs.jsonl"
         | "clients/{client}/logs/events" => Any(&["clients.logs"]),
         "mappings" if read => Any(MAPPINGS),
+        "active-links" | "active-links/{id}" if read => Any(&["page.mappings"]),
+        "active-links/{id}" | "active-links/{id}/bandwidth" => {
+            Any(&["mappings.edit", "public.manage"])
+        }
         "route-ingresses/ports" if read => Any(&["page.mappings", "page.public"]),
         "route-ingresses"
         | "route-ingresses/{id}"

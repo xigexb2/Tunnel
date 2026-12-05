@@ -214,6 +214,10 @@ pub enum Request {
         bytes_down: u64,
         final_sample: bool,
     },
+    /// 确认本条已认证直连的提供端已应用链路限速。
+    P2pLinkBandwidthApplied {
+        sequence: u64,
+    },
 }
 
 /// 网关下发的控制结果、工作票据和会话状态通知
@@ -322,6 +326,11 @@ pub enum Response {
     },
     P2pSignedLease {
         lease: p2p::lease::Lease,
+    },
+    /// 设置当前直连 QUIC 链路的双向总限速，空值恢复继承策略。
+    P2pLinkBandwidth {
+        sequence: u64,
+        limits: bandwidth::DeviceBandwidthLimits,
     },
     P2pTrafficRecorded,
     P2pTrafficReplayExpired,

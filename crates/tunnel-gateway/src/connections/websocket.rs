@@ -140,6 +140,9 @@ pub(super) async fn negotiate(
         capabilities.p2p_reuse = has_flag(req.headers(), tunnel_protocol::p2p::REUSE_HEADER);
         capabilities.p2p_signed_lease = capabilities.p2p_managed
             && has_flag(req.headers(), tunnel_protocol::p2p::lease::HEADER);
+        capabilities.p2p_link_bandwidth = request_path == CONTROL
+            && capabilities.p2p_signed_lease
+            && has_flag(req.headers(), tunnel_protocol::p2p::LINK_BANDWIDTH_HEADER);
         capabilities.p2p_prewarm = capabilities.p2p_reuse
             && capabilities.p2p_traffic_replay
             && has_flag(req.headers(), tunnel_protocol::p2p::PREWARM_HEADER);

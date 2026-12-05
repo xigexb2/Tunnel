@@ -36,12 +36,13 @@ pub(in crate::p2p) async fn provide(
     tracing::info!(%access_id, "XTCP 已使用 QUIC 直连");
     let guard = lease.guard();
     let counters = Arc::new(traffic::Counts::default());
+    let link = Arc::new(bandwidth::LinkRate::default());
     let mut tasks = JoinSet::new();
     let normal = tokio::select! {
         biased;
-        _ = traffic::signal(&mut control, &mut lease, None) => false,
+        _ = traffic::signal(&mut control, &mut lease, None, Some(&link)) => false,
         () = reporting::checkpoint(report.as_ref(), &counters) => unreachable!(),
-        result = accept_applications(&connection, target, counters.clone(), bandwidth, &guard, &mut tasks) => {
+        result = accept_applications(&connection, target, counters.clone(), (bandwidth, link.clone()), &guard, &mut tasks) => {
             matches!(result, quinn::ConnectionError::ApplicationClosed(close) if close.error_code == NORMAL_CLOSE.into())
         },
     };
@@ -59,7 +60,10 @@ async fn accept_applications(
     connection: &Connection,
     target: SocketAddr,
     counters: Arc<traffic::Counts>,
-    policy: Option<tunnel_protocol::p2p::BandwidthPolicy>,
+    (policy, link): (
+        Option<tunnel_protocol::p2p::BandwidthPolicy>,
+        Arc<bandwidth::LinkRate>,
+    ),
     guard: &lease::Guard,
     tasks: &mut JoinSet<Result<()>>,
 ) -> quinn::ConnectionError {
@@ -74,6 +78,7 @@ async fn accept_applications(
                 };
                 let counters = counters.clone();
                 let policy = policy.clone();
+                let link = link.clone();
                 let guard = (*guard).clone();
                 tasks.spawn(async move {
                     let mut tcp = timeout(OPEN_BUDGET, async {
@@ -92,6 +97,7 @@ async fn accept_applications(
                         &mut traffic::Meter::new(&mut guard.wrap(&mut tcp), &counters.up),
                         &mut traffic::Meter::new(&mut guard.wrap(&mut stream), &counters.down),
                         policy,
+                        Some(&link),
                     ).await?;
                     let _ = timeout(OPEN_BUDGET, acknowledged).await??;
                     Ok(())

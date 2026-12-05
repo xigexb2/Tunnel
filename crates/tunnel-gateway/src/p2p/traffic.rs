@@ -1,10 +1,12 @@
 //! 在已提交的访问端控制连接上接收累计字节和结算状态
 
+mod bandwidth;
+
 use super::{
     RENEW_AFTER, lease, managed,
     signal::{ControlIdentity, SIGNAL_TIMEOUT, authorize_lease, send},
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until, timeout};
 use tunnel_pki as pki;
@@ -13,7 +15,7 @@ use tunnel_protocol::{
     bandwidth::BandwidthLimits,
     p2p::{TRAFFIC_INTERVAL, TRAFFIC_MAX_BYTES},
 };
-use tunnel_session::{State, history::now_ms};
+use tunnel_session::{ActiveLink, State, history::now_ms};
 use tunnel_storage::history::{DirectReportGrant, DirectTransfer};
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
@@ -71,7 +73,12 @@ impl<'a> Report<'a> {
         Ok(())
     }
 
-    async fn record(&mut self, state: &State, request: Request) -> Result<Recorded> {
+    async fn record(
+        &mut self,
+        state: &State,
+        request: Request,
+        active: Option<&ActiveLink>,
+    ) -> Result<Recorded> {
         let Request::P2pTraffic {
             bytes_up,
             bytes_down,
@@ -96,6 +103,9 @@ impl<'a> Report<'a> {
             bytes_up <= TRAFFIC_MAX_BYTES && bytes_down <= TRAFFIC_MAX_BYTES,
             "单条直连流量超出范围"
         );
+        if let Some(active) = active {
+            active.record_totals(bytes_up, bytes_down);
+        }
         let persisted = async {
             self.open(state, None).await?;
             timeout(
@@ -158,7 +168,13 @@ pub(super) async fn run(
     (limit, mut expires_at, mut lease): (i64, i64, lease::Session<'_>),
     mut report: Report<'_>,
     (replay_traffic, provider_audit, provider_replay): (bool, bool, bool),
+    (active, can_limit): (Option<ActiveLink>, bool),
 ) -> Result<()> {
+    let mut updates = active
+        .as_ref()
+        .filter(|_| can_limit)
+        .map(bandwidth::Updates::new);
+    let read_provider = provider_audit || updates.is_some();
     let replay_until = (replay_traffic || provider_replay)
         .then(|| pki::now().saturating_add(super::replay::RETENTION_SECS));
     let opening = report
@@ -199,6 +215,7 @@ pub(super) async fn run(
     loop {
         tokio::select! {
             biased;
+            () = ActiveLink::wait_closed(active.as_ref()) => return Ok(()),
             _ = sleep_until(renew_at) => {
                 if provider_closed || visitor_closed { return Ok(()); }
                 let limits = managed::limits(state, report.transfer.owner, report.path, report.transfer.provider).await;
@@ -215,7 +232,7 @@ pub(super) async fn run(
                 if let Some(request) = request? {
                     ensure!(report.supported, "未协商直连流量上报");
                     ensure!(expires_at > pki::now(), "直连授权已结束");
-                    match report.record(state, request).await? {
+                    match report.record(state, request, active.as_ref()).await? {
                         Recorded::Partial => continue,
                         Recorded::Finished => {
                             let _ = send(visitor, &Response::P2pTrafficRecorded).await;
@@ -228,7 +245,7 @@ pub(super) async fn run(
                 renew_at = Instant::now() + FINISH_GRACE;
             }
             request = async {
-                if provider_audit {
+                if read_provider {
                     return wire::control_value::<Request>(provider).await;
                 }
                 while wire::control_peer(provider).await? {}
@@ -236,6 +253,11 @@ pub(super) async fn run(
             }, if !provider_closed => {
                 if let Some(request) = request? {
                     ensure!(expires_at > pki::now(), "直连核对授权已结束");
+                    if let Request::P2pLinkBandwidthApplied { sequence } = request {
+                        updates.as_mut().context("未协商 XTCP 链路限速")?.confirm(sequence)?;
+                        continue;
+                    }
+                    ensure!(provider_audit, "未协商 XTCP 提供端流量核对");
                     match report.audit_provider(state, request).await {
                         Ok(()) => { let _ = send(provider, &Response::P2pTrafficRecorded).await; }
                         Err(error) => {
@@ -246,6 +268,12 @@ pub(super) async fn run(
                 if visitor_closed || !report.supported { return Ok(()); }
                 provider_closed = true;
                 renew_at = Instant::now() + FINISH_GRACE;
+            }
+            limits = bandwidth::Updates::next(updates.as_mut()), if !provider_closed => {
+                let limits = limits?;
+                if let Some(updates) = &mut updates {
+                    updates.send(provider, limits).await?;
+                }
             }
         }
     }

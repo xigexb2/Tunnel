@@ -88,6 +88,7 @@ impl Tls {
         control.alpn_protocols = vec![
             control_auth::EXTENSIONS_TLS_ALPN.to_vec(),
             control_auth::LIVENESS_TLS_ALPN.to_vec(),
+            control_auth::P2P_LINK_TLS_ALPN.to_vec(),
             control_auth::XTCP_RETRY_TLS_ALPN.to_vec(),
             control_auth::MAPPING_ASSIGNMENT_TLS_ALPN.to_vec(),
             control_auth::DEVICE_LOG_TLS_ALPN.to_vec(),
@@ -114,6 +115,7 @@ impl Tls {
             wire::http_stream::ALPN.to_vec(),
             control_auth::EXTENSIONS_TLS_ALPN.to_vec(),
             control_auth::LIVENESS_TLS_ALPN.to_vec(),
+            control_auth::P2P_LINK_TLS_ALPN.to_vec(),
             control_auth::XTCP_RETRY_TLS_ALPN.to_vec(),
             control_auth::MAPPING_ASSIGNMENT_TLS_ALPN.to_vec(),
             control_auth::DEVICE_LOG_TLS_ALPN.to_vec(),

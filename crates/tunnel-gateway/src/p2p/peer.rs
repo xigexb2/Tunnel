@@ -18,6 +18,7 @@ pub(crate) struct Peer {
     pub(crate) replay: bool,
     pub(crate) reuse: bool,
     pub(crate) signed_lease: bool,
+    pub(crate) link_bandwidth: bool,
 }
 
 impl Peer {
@@ -41,6 +42,7 @@ impl Peer {
             replay: capabilities.p2p_provider_replay,
             reuse: capabilities.p2p_reuse,
             signed_lease: capabilities.p2p_signed_lease,
+            link_bandwidth: capabilities.p2p_link_bandwidth,
         }
     }
 }

@@ -1,0 +1,93 @@
+//! 描述活动链路的类型、元数据和管理查询契约
+
+use serde::Serialize;
+use std::net::SocketAddr;
+use tunnel_transport::bandwidth::DeviceBandwidthLimits;
+use uuid::Uuid;
+
+use crate::RelayProtocol;
+
+/// 网关或已授权设备实际承载的业务链路类型
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveLinkKind {
+    NativeTcp,
+    NativeUdp,
+    PublicHttp,
+    PublicHttps,
+    PublicTls,
+    PublicWs,
+    PublicWss,
+    Stcp,
+    Sudp,
+    XtcpRelay,
+    XtcpDirect,
+    TcpMux,
+    Ssh,
+}
+
+/// 建立连接后由已授权的业务入口登记的元数据
+pub struct ActiveLinkMetadata {
+    pub owner: String,
+    pub path: String,
+    pub kind: ActiveLinkKind,
+    pub transport: Option<RelayProtocol>,
+    pub peer: Option<SocketAddr>,
+    pub provider: Option<String>,
+    pub visitor: Option<String>,
+    pub can_limit: bool,
+    pub public_route: bool,
+}
+
+/// 一次观测的连接信息，速率为手动叠加的单链路额度
+#[derive(Serialize)]
+pub struct ActiveLinkSnapshot {
+    pub id: Uuid,
+    pub path: String,
+    pub kind: ActiveLinkKind,
+    pub transport: Option<RelayProtocol>,
+    pub peer: Option<SocketAddr>,
+    pub provider: Option<String>,
+    pub visitor: Option<String>,
+    pub started_at_ms: i64,
+    pub last_activity_at_ms: i64,
+    pub bytes_up: u64,
+    pub bytes_down: u64,
+    pub bandwidth: DeviceBandwidthLimits,
+    pub can_limit: bool,
+    pub public_route: bool,
+    pub closing: bool,
+}
+
+/// 先按账号隔离，再按页面选定的映射路径、类型和搜索词过滤
+pub struct ActiveLinkFilter<'a> {
+    pub path: Option<&'a str>,
+    pub kind: Option<ActiveLinkKind>,
+    pub keyword: &'a str,
+    pub include_public: bool,
+    pub include_mappings: bool,
+}
+
+impl Default for ActiveLinkFilter<'_> {
+    fn default() -> Self {
+        Self {
+            path: None,
+            kind: None,
+            keyword: "",
+            include_public: true,
+            include_mappings: true,
+        }
+    }
+}
+
+pub struct ActiveLinkPage {
+    pub items: Vec<ActiveLinkSnapshot>,
+    pub total: usize,
+}
+
+pub enum ActiveLinkUpdate {
+    Updated(ActiveLinkSnapshot),
+    Missing,
+    Closing,
+    Unsupported,
+}

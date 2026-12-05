@@ -1,7 +1,9 @@
 //! WebSocket 升级后的字节流和多目标业务转发。
 
 use super::{HEAD_TIMEOUT, ProxyResponse, body::AbortDriver, error_response};
-use crate::public_ingress::{PublicIngress, ResolvedRoute, socket_route::SocketSession};
+use crate::public_ingress::{
+    PublicIngress, ResolvedRoute, socket_route::SocketSession, work::PublicRevocation,
+};
 use anyhow::{Context, Result, ensure};
 use futures_util::{SinkExt, StreamExt};
 use hyper::{
@@ -11,17 +13,15 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use std::{sync::Mutex, time::Duration};
-use tokio::{
-    io::copy_bidirectional,
-    sync::{mpsc, watch},
-    task::JoinSet,
-    time::timeout,
-};
+use tokio::{io::copy_bidirectional, sync::mpsc, task::JoinSet, time::timeout};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{Message, protocol::Role},
 };
 use tunnel_protocol::frame::MAX_UDP;
+use tunnel_session::{ActiveLink, ActiveLinkKind, ActiveLinkMetadata};
+use tunnel_storage::PublicKind;
+use tunnel_transport::bandwidth::BandwidthLimiter;
 
 const QUEUE_DEPTH: usize = 4;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,7 +36,7 @@ pub(super) enum Switched {
         frontend: OnUpgrade,
         backend: OnUpgrade,
         _driver: AbortDriver,
-        revoked: watch::Receiver<()>,
+        revoked: PublicRevocation,
     },
     Socket {
         frontend: OnUpgrade,
@@ -128,7 +128,35 @@ where
         mut permissions,
         route,
         state,
+        peer,
     } = session;
+    let transport = targets
+        .first()
+        .map(|target| target.bound.protocol)
+        .filter(|protocol| {
+            targets
+                .iter()
+                .all(|target| target.bound.protocol == *protocol)
+        });
+    let provider = (targets.len() == 1).then(|| targets[0].provider.clone());
+    let link = state.active_links.register(ActiveLinkMetadata {
+        owner: route.owner.clone(),
+        path: route.runtime_path(),
+        kind: if route.config.kind == PublicKind::Wss {
+            ActiveLinkKind::PublicWss
+        } else {
+            ActiveLinkKind::PublicWs
+        },
+        transport,
+        peer: Some(peer),
+        provider,
+        visitor: None,
+        public_route: true,
+        can_limit: true,
+    });
+    let limiter = BandwidthLimiter::default();
+    let mut bandwidth =
+        limiter.connection_with_override(None, link.as_ref().map(ActiveLink::bandwidth));
     let capacity = targets.len() * QUEUE_DEPTH;
     let (replies, mut output) = mpsc::channel(capacity);
     let mut inputs = Vec::with_capacity(targets.len());
@@ -157,6 +185,7 @@ where
                 }
                 Message::Pong(_) | Message::Frame(_) => continue,
             };
+            bandwidth.ingress.acquire(payload.len() as u64).await?;
             // 先取得全部队列名额，避免部分目标接收同一条消息。
             let pending =
                 futures_util::future::try_join_all(inputs.iter().map(|input| input.reserve()));
@@ -165,6 +194,9 @@ where
                 .context("有业务目标已断开")?
             {
                 permit.send(payload.clone());
+            }
+            if let Some(link) = &link {
+                link.record(payload.len(), true);
             }
         }
         Ok::<_, anyhow::Error>(())
@@ -176,7 +208,12 @@ where
                 Some(()) = control.recv() => timeout(WRITE_TIMEOUT, sender.flush()).await??,
                 response = output.recv() => {
                     let Some(response) = response else { return Ok(()); };
+                    let size = response.len();
+                    bandwidth.egress.acquire(size as u64).await?;
                     timeout(WRITE_TIMEOUT, sender.send(Message::Binary(response))).await??;
+                    if let Some(link) = &link {
+                        link.record(size, false);
+                    }
                 }
             }
         }
@@ -195,6 +232,7 @@ where
     };
     let result = tokio::select! {
         biased;
+        _ = ActiveLink::wait_closed(link.as_ref()) => Ok(()),
         _ = revoked.changed() => Ok(()),
         result = watch_permissions => result,
         result = receive => result,

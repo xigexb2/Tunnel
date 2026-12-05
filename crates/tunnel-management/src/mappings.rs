@@ -16,6 +16,7 @@ use tunnel_session::State;
 use tunnel_storage::{self as store, Mapping};
 
 mod activation;
+mod activity;
 pub(crate) mod batch;
 mod creation;
 mod deletion;
@@ -30,6 +31,7 @@ mod rollback;
 mod validation;
 
 pub(super) use activation::toggle;
+pub(super) use activity::router as active_links;
 pub use creation::VisitorGateway;
 pub(super) use creation::{create_mapping, create_visitor_mapping};
 pub(super) use deletion::delete_mapping;

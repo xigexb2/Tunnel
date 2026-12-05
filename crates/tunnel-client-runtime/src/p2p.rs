@@ -292,6 +292,7 @@ impl Direct {
         let guard = lease.guard();
         let counters = traffic::Counts::default();
         let sending = (report && !provider).then_some(&counters);
+        let link = provider.then(bandwidth::LinkRate::default);
         let result = async {
             if select_path {
                 // 此时当前连接已经选择直连，确认过程超时也不会开启中继。
@@ -313,7 +314,7 @@ impl Direct {
                     )
                 });
             }
-            let signal = traffic::signal(&mut control, &mut lease, sending);
+            let signal = traffic::signal(&mut control, &mut lease, sending, link.as_ref());
             tokio::pin!(signal);
             tokio::select! {
                 biased;
@@ -337,6 +338,7 @@ impl Direct {
                             &mut traffic::Meter::new(&mut tcp, &counters.up),
                             &mut traffic::Meter::new(&mut stream, &counters.down),
                             bandwidth,
+                            link.as_ref(),
                         ).await?;
                     } else if report {
                         copy_bidirectional(
@@ -344,7 +346,7 @@ impl Direct {
                             &mut traffic::Meter::new(&mut stream, &counters.up),
                         ).await?;
                     } else {
-                        bandwidth::bridge(&mut tcp, &mut stream, bandwidth).await?;
+                        bandwidth::bridge(&mut tcp, &mut stream, bandwidth, link.as_ref()).await?;
                     }
                     // 等待对端确认本方向的 FIN，避免关闭端点时丢弃尚在途的数据。
                     let _ = timeout(Duration::from_secs(2), stopped).await?;

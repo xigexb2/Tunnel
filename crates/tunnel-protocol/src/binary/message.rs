@@ -51,6 +51,7 @@ impl WireMessage for Request {
             Self::P2pProviderReplay { .. } => 0x23,
             Self::VisitorListenerReserved { .. } => 0x24,
             Self::VisitManagedSource { .. } => 0x25,
+            Self::P2pLinkBandwidthApplied { .. } => 0x26,
         }
     }
 }
@@ -91,6 +92,7 @@ impl WireMessage for Response {
             Self::P2pTrafficReplayExpired => 0x5f,
             Self::Error { .. } => 0x60,
             Self::ReserveVisitorListener { .. } => 0x61,
+            Self::P2pLinkBandwidth { .. } => 0x62,
         }
     }
 }

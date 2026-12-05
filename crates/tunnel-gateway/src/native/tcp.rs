@@ -11,6 +11,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tunnel_protocol::Kind;
+use tunnel_session::{ActiveLink, ActiveLinkKind, ActiveLinkMetadata};
 use tunnel_storage::SecurityProtocol;
 use tunnel_transport as wire;
 
@@ -84,7 +85,7 @@ async fn forward(
         _ = stopped.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
         _ = revoked.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
         result = async {
-            let (bound, member, quota) = tokio::select! {
+            let (bound, member, quota, source) = tokio::select! {
                 biased;
                 _ = admission.changed() => return Ok(()),
                 result = async {
@@ -101,18 +102,33 @@ async fn forward(
                     let addresses = Some((source, destination));
                     let (bound, member) = route.backends.dial(&route, Kind::Tcp, addresses, None).await
                         .inspect_err(|_| route.traffic.record_failed_attempt())?;
-                    Ok(Some((bound, member, quota)))
+                    Ok(Some((bound, member, quota, source)))
                 } => match result? { Some(accepted) => accepted, None => return Ok(()) },
             };
             let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
             let provider = route.backends.provider(&route, member);
             let attribution = route.relay_traffic(member, bound.identity_generation).await;
             let defaults = route.state.provider_bandwidth(provider).await;
-            let bandwidth = route.bandwidth.connection_with_defaults(Some(&defaults));
-            let metrics = route.metrics(&attribution);
+            let link = route.state.active_links.register(ActiveLinkMetadata {
+                owner: route.owner.to_string(),
+                path: route.mapping.path.clone(),
+                kind: ActiveLinkKind::NativeTcp,
+                transport: Some(bound.protocol),
+                peer: Some(source),
+                provider: Some(provider.into()),
+                visitor: None,
+                public_route: false,
+                can_limit: true,
+            });
+            let bandwidth = route.bandwidth.connection_with_override(
+                Some(&defaults),
+                link.as_ref().map(ActiveLink::bandwidth),
+            );
+            let metrics = route.metrics(&attribution).with_link(link.as_ref());
             let _active = metrics.route.track_session();
             tokio::select! {
                 biased;
+                _ = ActiveLink::wait_closed(link.as_ref()) => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
                 _ = bound.device_use.cancelled() => Ok(()),
                 result = timeout(
                     lifetime(bound.expires),

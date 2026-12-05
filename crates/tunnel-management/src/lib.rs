@@ -176,6 +176,7 @@ pub fn router(
             patch(toggle).put(update_mapping).delete(delete_mapping),
         )
         .merge(mappings::plan::router())
+        .merge(mappings::active_links())
         .merge(mappings::lifecycle::router())
         .merge(bandwidth::router())
         .merge(mappings::quota::router())

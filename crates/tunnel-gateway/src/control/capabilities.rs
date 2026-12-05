@@ -22,6 +22,7 @@ pub(crate) struct ControlCapabilities {
     pub(crate) p2p_provider_replay: bool,
     pub(crate) p2p_reuse: bool,
     pub(crate) p2p_signed_lease: bool,
+    pub(crate) p2p_link_bandwidth: bool,
     pub(crate) p2p_prewarm: bool,
     pub(crate) p2p_traffic: bool,
     pub(crate) p2p_traffic_replay: bool,

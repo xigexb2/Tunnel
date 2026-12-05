@@ -1,0 +1,44 @@
+/** 活动业务链路查询、限速和断开的管理接口。 */
+
+import { api } from '../../api'
+import type { DirectionRates } from '../bandwidth-fields'
+
+export type ActiveLink = {
+  id: string
+  path: string
+  kind: string
+  transport: string | null
+  peer: string | null
+  provider: string | null
+  visitor: string | null
+  started_at_ms: number
+  last_activity_at_ms: number
+  bytes_up: number | string
+  bytes_down: number | string
+  bandwidth: DirectionRates
+  closing: boolean
+  can_limit?: boolean
+  public_route?: boolean
+}
+
+export type ActiveLinkFilters = { page: number; page_size: number; keyword?: string; kind?: string }
+export type ActiveLinkPage = { items: ActiveLink[]; total: number; page: number; page_size: number; sampled_at: number }
+
+const resource = '/active-links'
+const linkPath = (id: string) => resource + '/' + encodeURIComponent(id)
+
+export function listActiveLinks(filters: ActiveLinkFilters, signal: AbortSignal) {
+  const query = new URLSearchParams({ page: String(filters.page), page_size: String(filters.page_size) })
+  if (filters.keyword) query.set('keyword', filters.keyword)
+  if (filters.kind) query.set('kind', filters.kind)
+  return api<ActiveLinkPage>(resource + '?' + query, 'GET', undefined, signal)
+}
+
+export const getActiveLink = (id: string, signal: AbortSignal) =>
+  api<ActiveLink>(linkPath(id), 'GET', undefined, signal)
+
+export const limitActiveLink = (id: string, rates: DirectionRates, signal: AbortSignal) =>
+  api<ActiveLink>(linkPath(id) + '/bandwidth', 'PUT', rates, signal)
+
+export const closeActiveLink = (id: string, signal: AbortSignal) =>
+  api<{ closed: boolean }>(linkPath(id), 'DELETE', undefined, signal)

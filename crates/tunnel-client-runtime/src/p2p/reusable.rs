@@ -195,7 +195,7 @@ async fn run_client(direct: Direct, link: Arc<Link>, config: Config, replay: Opt
     });
     let idle_result = tokio::select! {
         biased;
-        _ = traffic::signal(&mut control, &mut lease, Some(&link.counters)) => false,
+        _ = traffic::signal(&mut control, &mut lease, Some(&link.counters), None) => false,
         _ = link.connection.closed() => false,
         () = wait_idle(&link) => true,
         () = super::reporting::checkpoint(local_report.as_ref(), &link.counters) => unreachable!(),

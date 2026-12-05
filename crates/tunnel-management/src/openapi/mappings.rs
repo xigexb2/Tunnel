@@ -4,7 +4,10 @@ use super::{Access, array, error, nullable, object, parameter, path_uuid, refere
 use serde_json::{Value, json};
 use tunnel_protocol::frame::MAX_UDP;
 
+mod activity;
+
 pub(super) fn register(document: &mut Value) {
+    activity::register(document);
     let path = [parameter(
         "path",
         "path",

@@ -53,6 +53,8 @@ pub struct Pending {
 /// 已绑定并移交转发任务的提供端数据流及认证有效期
 pub struct Bound {
     pub socket: Socket,
+    /// 提供端实际使用的工作中继协议
+    pub protocol: crate::RelayProtocol,
     /// 认证有效期的 Unix 秒值，使用方应同时监听设备吊销信号
     pub expires: i64,
     pub device_use: DeviceUse,

@@ -164,7 +164,7 @@ pub(super) async fn admin_session(state: &State, headers: &HeaderMap) -> Result<
     Ok(account)
 }
 
-async fn effective(permissions: &RolePermissions, account: &Account) -> Arc<Grants> {
+pub(super) async fn effective(permissions: &RolePermissions, account: &Account) -> Arc<Grants> {
     if account.must_change {
         return Arc::clone(&EMPTY_GRANTS);
     }

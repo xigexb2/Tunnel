@@ -130,7 +130,9 @@ async fn update(
     .map_err(failure)?
 }
 
-fn validate_rates(rates: impl IntoIterator<Item = Option<ByteRate>>) -> Result<(), ApiError> {
+pub(super) fn validate_rates(
+    rates: impl IntoIterator<Item = Option<ByteRate>>,
+) -> Result<(), ApiError> {
     for rate in rates.into_iter().flatten() {
         if rate.bytes_per_second.get() > MAX_BYTES_PER_SECOND
             || !(MAX_UDP as u64..=MAX_BURST_BYTES).contains(&rate.burst_bytes.get())

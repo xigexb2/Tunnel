@@ -1,7 +1,7 @@
 //! 流式传递数据帧，并在响应取消时关闭配套的工作连接驱动
 
 use super::{ProxyBody, ProxyError};
-use crate::relay::Activity;
+use crate::{public_ingress::work::PublicRevocation, relay::Activity};
 use http_body_util::BodyExt;
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 use std::{
@@ -13,7 +13,6 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::watch,
     task::JoinHandle,
     time::{Instant, Sleep, sleep_until},
 };
@@ -21,7 +20,7 @@ use tokio::{
 pub(super) const BODY_IDLE_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
-pub(in crate::public_ingress) struct RouteAccess(pub(super) watch::Receiver<()>);
+pub(in crate::public_ingress) struct RouteAccess(pub(super) PublicRevocation);
 
 impl RouteAccess {
     pub(in crate::public_ingress) async fn revoked(mut self) {

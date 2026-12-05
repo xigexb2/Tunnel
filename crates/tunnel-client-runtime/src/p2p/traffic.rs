@@ -1,7 +1,7 @@
 //! 两端分别采集成功写入对侧的应用字节，提供端的末次样本用于核对。
 
-use super::lease::LeaseState;
-use anyhow::{Context, Result, bail};
+use super::{bandwidth::LinkRate, lease::LeaseState};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     io,
     pin::Pin,
@@ -80,12 +80,14 @@ pub(super) async fn signal(
     control: &mut Socket,
     lease: &mut LeaseState,
     counters: Option<&Counts>,
+    link: Option<&LinkRate>,
 ) -> Result<()> {
     let guard = lease.guard();
     let mut wall_clock = interval(CLOCK_CHECK);
     let mut sample = interval_at(Instant::now() + TRAFFIC_INTERVAL, TRAFFIC_INTERVAL);
     sample.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last = (0, 0);
+    let mut applied = 0_u64;
     loop {
         tokio::select! {
             biased;
@@ -94,7 +96,19 @@ pub(super) async fn signal(
                 guard.check()?;
             }
             message = wire::control_value(control) => {
-                lease.update(message?)?;
+                match message? {
+                    Some(Response::P2pLinkBandwidth { sequence, limits }) => {
+                        guard.check()?;
+                        let link = link.context("仅 XTCP 提供端可接收链路限速")?;
+                        ensure!(applied.checked_add(1) == Some(sequence), "XTCP 链路限速序号无效");
+                        link.replace(limits);
+                        applied = sequence;
+                        timeout(Duration::from_secs(1), wire::send(
+                            control, &Request::P2pLinkBandwidthApplied { sequence }
+                        )).await??;
+                    }
+                    message => lease.update(message)?,
+                }
             }
             _ = sample.tick(), if counters.is_some() => {
                 let current = counters.map_or(last, Counts::snapshot);
@@ -113,6 +127,7 @@ pub(super) async fn finish(control: &mut Socket, counts: (u64, u64)) -> Result<(
         loop {
             match wire::control_value(control).await? {
                 Some(Response::P2pSignedLease { .. }) => (),
+                Some(Response::P2pLinkBandwidth { .. }) => (),
                 Some(Response::P2pTrafficRecorded) => return Ok(()),
                 _ => bail!("服务端未确认 XTCP 流量入库"),
             }

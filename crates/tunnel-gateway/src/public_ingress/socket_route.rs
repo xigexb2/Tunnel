@@ -4,7 +4,7 @@ use super::{IngressPeer, PublicIngress, ResolvedRoute, work::tcp_mapping};
 use crate::{relay::FlowMetrics, request_work_with_proxy};
 use anyhow::{Context, Result, ensure};
 use futures_util::future::try_join_all;
-use std::{sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     sync::{OwnedSemaphorePermit, watch},
     time::timeout,
@@ -22,11 +22,13 @@ pub(super) struct SocketSession {
     pub(super) permissions: watch::Receiver<()>,
     pub(super) route: PublicRoute,
     pub(super) state: Arc<tunnel_session::State>,
+    pub(super) peer: SocketAddr,
 }
 
 pub(super) struct SocketTarget {
     pub(super) bound: Bound,
     pub(super) protocol: Kind,
+    pub(super) provider: String,
     pub(super) account: Arc<Traffic>,
     pub(super) route: Arc<Traffic>,
     pub(super) attribution: Arc<Traffic>,
@@ -128,6 +130,7 @@ impl PublicIngress {
                 Ok::<_, anyhow::Error>(SocketTarget {
                     bound,
                     protocol,
+                    provider: target.provider.clone(),
                     account,
                     route: traffic,
                     attribution,
@@ -146,6 +149,7 @@ impl PublicIngress {
             permissions,
             route: persisted,
             state: self.state.clone(),
+            peer: route.peer.source,
         })
     }
 }

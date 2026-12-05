@@ -8,6 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
+    future::pending,
     io,
     net::SocketAddr,
     pin::Pin,
@@ -21,9 +22,9 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 use tunnel_protocol::Kind;
-use tunnel_session::Bound;
+use tunnel_session::{ActiveLink, ActiveLinkKind, ActiveLinkMetadata, Bound};
 use tunnel_storage::{Mapping, PublicRoute};
-use tunnel_transport as wire;
+use tunnel_transport::{self as wire, bandwidth::BandwidthLimiter};
 
 const PIPE_CAPACITY: usize = 16 * 1024;
 const GROUP_DIAL_BUDGET: Duration = Duration::from_secs(8);
@@ -31,7 +32,11 @@ const GROUP_ATTEMPT_CAP: Duration = Duration::from_secs(2);
 
 impl PublicIngress {
     /// 等到已认证提供端确认目标可用，再把字节流交给公共入口
-    pub(super) async fn open_tcp(&self, route: &ResolvedRoute) -> Result<PublicStream> {
+    pub(super) async fn open_tcp(
+        &self,
+        route: &ResolvedRoute,
+        kind: ActiveLinkKind,
+    ) -> Result<PublicStream> {
         let slot = self
             .work_slots
             .clone()
@@ -85,29 +90,44 @@ impl PublicIngress {
                 result.inspect_err(|_| traffic.record_failed_attempt())?
             }
         };
+        let provider = persisted.config.member(index).0;
         let attribution = self
             .state
             .history
-            .relay_traffic(
-                &route.owner,
-                persisted.config.member(index).0,
-                bound.identity_generation,
-                &path,
-            )
+            .relay_traffic(&route.owner, provider, bound.identity_generation, &path)
             .await;
+        let link = self.state.active_links.register(ActiveLinkMetadata {
+            owner: route.owner.clone(),
+            path,
+            kind,
+            transport: Some(bound.protocol),
+            peer: Some(route.peer.source),
+            provider: Some(provider.into()),
+            visitor: None,
+            public_route: true,
+            can_limit: true,
+        });
         let (stream, bridge) = duplex(PIPE_CAPACITY);
         let (read, write) = split(bridge);
-        let ingress_revocation = revoked.clone();
+        let ingress_revocation = PublicRevocation {
+            route: revoked.clone(),
+            link: link.as_ref().map(ActiveLink::subscribe_close),
+        };
         let task = tokio::spawn(async move {
             let _slot = slot;
             let _active = traffic.track_session();
-            let metrics = FlowMetrics::new(&account, &traffic, &attribution);
+            let metrics =
+                FlowMetrics::new(&account, &traffic, &attribution).with_link(link.as_ref());
+            let limiter = BandwidthLimiter::default();
+            let bandwidth =
+                limiter.connection_with_override(None, link.as_ref().map(ActiveLink::bandwidth));
             let result = tokio::select! {
                 biased;
+                _ = ActiveLink::wait_closed(link.as_ref()) => return,
                 _ = revoked.changed() => return,
                 _ = bound.device_use.cancelled() => return,
-                result = timeout(lifetime(bound.expires), wire::stream_bridge_metered(
-                    bound.socket, read, write, |len| metrics.record(len, false, true),
+                result = timeout(lifetime(bound.expires), wire::stream_bridge_limited(
+                    bound.socket, read, write, bandwidth, |len| metrics.record(len, false, true),
                     |len| metrics.record(len, false, false),
                 )) => result,
             };
@@ -197,7 +217,7 @@ pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, &str))
 pub struct PublicStream {
     stream: DuplexStream,
     task: JoinHandle<()>,
-    revoked: watch::Receiver<()>,
+    revoked: PublicRevocation,
     hook_headers: HookHeaders,
 }
 
@@ -208,8 +228,32 @@ impl PublicStream {
     }
 
     /// 同一授权代次同时控制工作流和接入套接字，撤权时释放两端资源。
-    pub(super) fn revocation(&self) -> watch::Receiver<()> {
+    pub(super) fn revocation(&self) -> PublicRevocation {
         self.revoked.clone()
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct PublicRevocation {
+    route: watch::Receiver<()>,
+    link: Option<watch::Receiver<bool>>,
+}
+
+impl PublicRevocation {
+    /// 将路由撤权或单链路断开通知传递给持有前端套接字的任务
+    pub(super) async fn changed(&mut self) {
+        tokio::select! {
+            _ = self.route.changed() => {}
+            _ = async {
+                if let Some(link) = &mut self.link {
+                    if link.wait_for(|closed| *closed).await.is_err() {
+                        pending::<()>().await;
+                    }
+                } else {
+                    pending::<()>().await;
+                }
+            } => {}
+        }
     }
 }
 

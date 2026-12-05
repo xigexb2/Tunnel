@@ -45,6 +45,7 @@ const RotationCenter = defineAsyncComponent(() => import('./rotation/RotationCen
 const NotificationCenter = defineAsyncComponent(() => import('./notifications/NotificationCenter.vue'))
 const NotificationTemplates = defineAsyncComponent(() => import('./notifications/NotificationTemplates.vue'))
 const MappingPlan = defineAsyncComponent(() => import('./operations/MappingPlan.vue'))
+const ActiveLinks = defineAsyncComponent(() => import('./operations/active-links/ActiveLinks.vue'))
 const SshGatewayAccess = defineAsyncComponent(() => import('./operations/SshGatewayAccess.vue'))
 const AccountAdministration = defineAsyncComponent(() => import('./accounts/AccountAdministration.vue'))
 const RolePermissions = defineAsyncComponent(() => import('./accounts/RolePermissions.vue'))
@@ -75,7 +76,7 @@ const {
   openDevice, openMapping, retryMapping, toggle,
   mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
 } = useConsoleState()
-const mappingTab = ref<MappingType>('native')
+const mappingTab = ref<MappingType | 'activeLinks'>('native')
 const routeTab = ref('http')
 const chooseMappingType = ref(false)
 const routeCreateRevision = ref(0)
@@ -208,6 +209,9 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
                 </template>
               </MappingTable>
             </a-tab-pane>
+            <a-tab-pane v-if="state.can('page.mappings')" key="activeLinks" tab="活动链路">
+              <ActiveLinks v-if="mappingTab === 'activeLinks'" :mappings="state.mappings" :device-label="label" />
+            </a-tab-pane>
           </a-tabs>
           <ClientList v-else-if="panel === 'clients'" :devices="state.devices" :busy="busy"
             @changed="perform(() => refresh(true))">
@@ -261,7 +265,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       @close="disablingMappingPath = undefined" @changed="perform(() => refresh(true))" />
     <MappingVersionDialog v-if="versionMapping" :key="versionMapping.path" :mapping="versionMapping" :can-configure="state.can('mappings.rollback')"
       @close="mappingVersionsPath = undefined" @changed="perform(() => refresh(true))" />
-    <MappingTypePicker v-if="chooseMappingType && state.can('mappings.create')" :initial="mappingTab" :native-available="Boolean(native)"
+    <MappingTypePicker v-if="chooseMappingType && state.can('mappings.create')" :initial="mappingTab === 'activeLinks' ? 'native' : mappingTab" :native-available="Boolean(native)"
       :visitor-available="state.can('mappings.configureVisitors')"
       @select="startMapping" @close="chooseMappingType = false" />
     <ClientKeyDialog v-if="createdClient && state.can('clients.key')" :client="createdClient" @close="createdClient = undefined" />

@@ -49,6 +49,7 @@ pub(super) async fn connect(
         };
         let mut config = (**connector.tls.config()).clone();
         let mut protocols = vec![
+            control_auth::P2P_LINK_TLS_ALPN.to_vec(),
             control_auth::XTCP_RETRY_TLS_ALPN.to_vec(),
             control_auth::MAPPING_ASSIGNMENT_TLS_ALPN.to_vec(),
             control_auth::DEVICE_LOG_TLS_ALPN.to_vec(),
@@ -82,6 +83,7 @@ pub(super) async fn connect(
         let policy_capable = [
             control_auth::EXTENSIONS_TLS_ALPN,
             control_auth::LIVENESS_TLS_ALPN,
+            control_auth::P2P_LINK_TLS_ALPN,
             control_auth::XTCP_RETRY_TLS_ALPN,
             control_auth::MAPPING_ASSIGNMENT_TLS_ALPN,
             control_auth::DEVICE_LOG_TLS_ALPN,

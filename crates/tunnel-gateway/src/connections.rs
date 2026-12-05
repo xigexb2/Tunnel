@@ -86,6 +86,7 @@ pub(super) async fn accept(
         device_logs,
         mapping_assignment,
         xtcp_retry,
+        p2p_link_bandwidth,
         control_extensions,
         control_liveness,
         outer_path,
@@ -166,6 +167,7 @@ pub(super) async fn accept(
         capabilities.p2p_provider_replay = p2p_managed;
         capabilities.p2p_reuse = p2p_managed;
         capabilities.p2p_signed_lease = p2p_managed;
+        capabilities.p2p_link_bandwidth = p2p_link_bandwidth;
         capabilities.device_logs = device_logs;
         capabilities.mapping_assignment = mapping_assignment && capabilities.config_snapshot;
         capabilities.xtcp_retry = xtcp_retry;

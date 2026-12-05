@@ -11,13 +11,14 @@ use std::{
 };
 use tokio::{
     sync::{Mutex as AsyncMutex, watch},
-    time::{Instant, sleep},
+    time::Instant,
 };
 pub use tunnel_protocol::bandwidth::{BandwidthLimits, ByteRate, DeviceBandwidthLimits};
 
+mod connection;
 mod provider;
+pub use connection::{ConnectionBandwidth, ConnectionBucket};
 pub use provider::ProviderBandwidth;
-use provider::{ProviderRate, RatePolicy};
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 const MAX_SLEEP: Duration = Duration::from_secs(3_600);
@@ -60,9 +61,26 @@ impl BandwidthLimiter {
         &'a self,
         defaults: Option<&'a ProviderBandwidth>,
     ) -> ConnectionBandwidth<'a> {
+        self.connection_with_override(defaults, None)
+    }
+
+    /// 单链路限额在现有映射和设备预算之上继续收紧
+    pub fn connection_with_override<'a>(
+        &'a self,
+        defaults: Option<&'a ProviderBandwidth>,
+        limit: Option<&'a ProviderBandwidth>,
+    ) -> ConnectionBandwidth<'a> {
         ConnectionBandwidth {
-            ingress: ConnectionBucket::new(&self.ingress, defaults.map(|value| &value.ingress)),
-            egress: ConnectionBucket::new(&self.egress, defaults.map(|value| &value.egress)),
+            ingress: ConnectionBucket::new(
+                &self.ingress,
+                defaults.map(|value| &value.ingress),
+                limit.map(|value| &value.ingress),
+            ),
+            egress: ConnectionBucket::new(
+                &self.egress,
+                defaults.map(|value| &value.egress),
+                limit.map(|value| &value.egress),
+            ),
         }
     }
 }
@@ -149,137 +167,6 @@ impl MappingBucket {
 
     fn state(&self) -> MutexGuard<'_, DirectionState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// 两个独立方向可分别由相反方向的转发任务持有
-pub struct ConnectionBandwidth<'a> {
-    pub ingress: ConnectionBucket<'a>,
-    pub egress: ConnectionBucket<'a>,
-}
-
-/// 连接在单个方向使用的独享预算和映射总预算
-pub struct ConnectionBucket<'a> {
-    mapping: &'a MappingBucket,
-    defaults: Option<&'a ProviderRate>,
-    credit: Option<RateState>,
-}
-
-impl<'a> ConnectionBucket<'a> {
-    fn new(mapping: &'a MappingBucket, defaults: Option<&'a ProviderRate>) -> Self {
-        Self {
-            mapping,
-            defaults,
-            credit: None,
-        }
-    }
-
-    /// 申请完整数据报的两级预算，任一级不足时均不扣减
-    pub fn try_acquire(&mut self, bytes: u64) -> bool {
-        bytes == 0 || self.flags() == 0 || matches!(self.reserve(bytes), Ok(Reservation::Ready))
-    }
-
-    /// 流式转发按映射排队，逐连接等待不占用其他连接的发送次序
-    pub async fn acquire(&mut self, bytes: u64) -> Result<(), ExceedsBurst> {
-        if bytes == 0 || self.flags() == 0 {
-            return Ok(());
-        }
-        let mut changed = self.mapping.changed.subscribe();
-        let mut default_changed = self.defaults.map(ProviderRate::subscribe);
-        loop {
-            let flags = self.flags();
-            let turn = if flags & MAPPING_LIMITED != 0 {
-                if flags & CONNECTION_LIMITED != 0 {
-                    let local_wait = {
-                        let state = self.mapping.state();
-                        self.connection_wait(bytes, &state, Instant::now())?
-                    };
-                    if let Some(delay) = local_wait {
-                        // 同步锁在等待前释放，避免慢连接占用映射队列
-                        wait(&mut changed, &mut default_changed, delay).await;
-                        continue;
-                    }
-                }
-                Some(self.mapping.turn.lock().await)
-            } else {
-                None
-            };
-            loop {
-                match self.reserve(bytes)? {
-                    Reservation::Ready => return Ok(()),
-                    Reservation::ConnectionWait(delay) => {
-                        // 排队时策略可能收紧，释放发送次序后再等连接额度。
-                        drop(turn);
-                        wait(&mut changed, &mut default_changed, delay).await;
-                        break;
-                    }
-                    Reservation::MappingWait(delay) if turn.is_some() => {
-                        wait(&mut changed, &mut default_changed, delay).await;
-                    }
-                    Reservation::MappingWait(_) => break,
-                }
-            }
-        }
-    }
-
-    fn flags(&self) -> u8 {
-        let flags = self.mapping.limited.load(Ordering::Acquire);
-        if flags & CONNECTION_LIMITED == 0 && self.defaults.is_some_and(ProviderRate::active) {
-            flags | CONNECTION_LIMITED
-        } else {
-            flags
-        }
-    }
-
-    fn connection_wait(
-        &mut self,
-        bytes: u64,
-        state: &DirectionState,
-        now: Instant,
-    ) -> Result<Option<Duration>, ExceedsBurst> {
-        let (rate, changed_at) = match (state.connection_rate, self.defaults) {
-            (None, Some(defaults)) => {
-                let (rate, updated_at) = defaults.current();
-                (rate, state.connection_changed_at.max(updated_at))
-            }
-            (rate, _) => (rate, state.connection_changed_at),
-        };
-        RateState::replace(&mut self.credit, rate, changed_at);
-        match &mut self.credit {
-            Some(credit) => credit.delay(bytes, now),
-            None => Ok(None),
-        }
-    }
-
-    fn reserve(&mut self, bytes: u64) -> Result<Reservation, ExceedsBurst> {
-        let mut state = self.mapping.state();
-        let now = Instant::now();
-        if let Some(delay) = self.connection_wait(bytes, &state, now)? {
-            return Ok(Reservation::ConnectionWait(delay));
-        }
-        let cost = scaled_bytes(bytes);
-        if let Some(shared) = &mut state.credit {
-            if let Some(delay) = shared.delay(bytes, now)? {
-                return Ok(Reservation::MappingWait(delay));
-            }
-            shared.credit -= cost;
-        }
-        if let Some(connection) = &mut self.credit {
-            connection.credit -= cost;
-        }
-        Ok(Reservation::Ready)
-    }
-}
-
-async fn wait(
-    changed: &mut watch::Receiver<()>,
-    default_changed: &mut Option<watch::Receiver<RatePolicy>>,
-    delay: Duration,
-) {
-    tokio::select! {
-        _ = changed.changed() => (),
-        _ = provider::changed(default_changed) => (),
-        _ = sleep(delay) => (),
     }
 }
 

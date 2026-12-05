@@ -8,7 +8,7 @@ use std::{
 use tokio::time::{Instant, sleep, timeout};
 use tunnel_pki as pki;
 use tunnel_protocol::frame::Frame;
-use tunnel_session::{RouteQuota, Traffic};
+use tunnel_session::{ActiveLink, RouteQuota, Traffic};
 use tunnel_storage::{Database, QuotaDirection};
 use tunnel_transport::{
     self as wire, Socket,
@@ -70,6 +70,7 @@ pub(super) struct FlowMetrics<'a> {
     pub account: &'a Traffic,
     pub route: &'a Traffic,
     attribution: &'a Traffic,
+    link: Option<&'a ActiveLink>,
 }
 
 #[derive(Clone, Copy)]
@@ -108,10 +109,20 @@ impl<'a> FlowMetrics<'a> {
             account,
             route,
             attribution,
+            link: None,
         }
     }
 
+    /// 将成功转发的业务量同步计入当前链路
+    pub(super) fn with_link(mut self, link: Option<&'a ActiveLink>) -> Self {
+        self.link = link;
+        self
+    }
+
     pub(super) fn record(self, len: usize, udp: bool, upload: bool) {
+        if let Some(link) = self.link {
+            link.record(len, upload);
+        }
         for traffic in [self.account, self.route, self.attribution] {
             let (bytes, datagrams) = if upload {
                 (&traffic.bytes_up, &traffic.datagrams_up)

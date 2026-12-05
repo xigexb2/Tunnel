@@ -16,6 +16,7 @@ use tunnel_storage::Database;
 use uuid::Uuid;
 
 mod account_verification;
+mod active_links;
 mod bandwidth;
 mod client_protocols;
 mod control_health;
@@ -32,6 +33,10 @@ mod route_lifecycle;
 mod route_quota;
 mod snapshot;
 mod work;
+pub use active_links::{
+    ActiveLink, ActiveLinkFilter, ActiveLinkKind, ActiveLinkMetadata, ActiveLinkPage,
+    ActiveLinkSnapshot, ActiveLinkUpdate, ActiveLinks,
+};
 pub use client_protocols::{ClientProtocol, ClientProtocols};
 pub use control_health::{ControlHeartbeat, DevicePresence};
 pub use device_uses::DeviceUse;
@@ -97,6 +102,7 @@ pub struct State {
     pub login_gate: Arc<tokio::sync::Semaphore>,
     account_verification: Mutex<account_verification::Attempts>,
     pub account_traffic: RwLock<HashMap<String, Arc<Traffic>>>,
+    pub active_links: ActiveLinks,
     /// 路由选择与变更共用读写门闩，授权检查和取消登记必须观察同一代配置
     pub mapping_gate: Arc<RwLock<()>>,
     pub p2p_enabled: AtomicBool,
@@ -132,6 +138,7 @@ impl State {
             login_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             account_verification: Mutex::default(),
             account_traffic: RwLock::default(),
+            active_links: ActiveLinks::default(),
             mapping_gate: Arc::default(),
             p2p_enabled: AtomicBool::default(),
             history: history::History::default(),

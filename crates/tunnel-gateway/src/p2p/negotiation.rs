@@ -12,8 +12,9 @@ use tunnel_pki as pki;
 use tunnel_protocol::{
     Response,
     p2p::{NEGOTIATION_BUDGET, SESSION_SECONDS},
+    relay_protocol::RelayProtocol,
 };
-use tunnel_session::{P2pFailure, State};
+use tunnel_session::{ActiveLinkKind, ActiveLinkMetadata, P2pFailure, State};
 use tunnel_storage::Mapping;
 use uuid::Uuid;
 
@@ -74,7 +75,7 @@ impl P2pIngress {
                 .context("提供端控制队列繁忙")?;
             (wait, visitor_identity, provider_identity)
         };
-        let (mut provider, bandwidth, limit, mut lease) = timeout(NEGOTIATION_BUDGET, async {
+        let (mut provider, bandwidth, limit, mut lease, peer_address) = timeout(NEGOTIATION_BUDGET, async {
             negotiation.phase = P2pFailure::ProbeSignal;
             let mut visitor_probe = self.probes.issue(visitor.source);
             candidates::request(&mut visitor, endpoint, visitor_probe.id).await?;
@@ -164,7 +165,7 @@ impl P2pIngress {
                 lease_scope,
             )
             .await?;
-            Ok::<_, anyhow::Error>((provider, bandwidth, limit, lease))
+            Ok::<_, anyhow::Error>((provider, bandwidth, limit, lease, visitor_addr))
         })
         .await??;
         let peers = [visitor_identity, provider_identity];
@@ -195,6 +196,17 @@ impl P2pIngress {
             negotiation.report_traffic,
             (&mapping.path, bandwidth),
         );
+        let active = state.active_links.register(ActiveLinkMetadata {
+            owner: negotiation.owner.to_owned(),
+            path: mapping.path.clone(),
+            kind: ActiveLinkKind::XtcpDirect,
+            transport: Some(RelayProtocol::Quic),
+            peer: Some(peer_address),
+            provider: Some(mapping.provider.clone()),
+            visitor: Some(peers[0].device.clone()),
+            can_limit: provider.link_bandwidth,
+            public_route: false,
+        });
         tracing::info!(access_id = %id, "XTCP 直连已提交");
         traffic::run(
             state,
@@ -204,6 +216,7 @@ impl P2pIngress {
             (limit, expires_at, lease),
             reporting,
             (negotiation.replay_traffic, provider.audit, provider.replay),
+            (active, provider.link_bandwidth),
         )
         .await
     }

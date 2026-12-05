@@ -7,7 +7,9 @@ use super::{P2pIngress, ServerHooks, work::request_work_with_proxy};
 use anyhow::Result;
 use std::{net::IpAddr, sync::Arc};
 use tunnel_protocol::{Kind, Response, p2p::BackoffReason};
-use tunnel_session::{DeviceUse, State, VisitorRoute};
+use tunnel_session::{
+    ActiveLink, ActiveLinkKind, ActiveLinkMetadata, DeviceUse, State, VisitorRoute,
+};
 use tunnel_storage::{Client, Mapping};
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
@@ -199,7 +201,26 @@ pub(super) async fn visit(
                 } => result?,
             };
             let Some((provider, mode, attribution)) = prepared else { return Ok(()) };
-            let metrics = FlowMetrics::new(&account, &traffic, &attribution);
+            let link_path = primary_mapping.as_ref().map_or(selected_path, |primary| &primary.path);
+            let link_kind = match request.kind {
+                tunnel_protocol::managed_visitors::Kind::Xtcp => ActiveLinkKind::XtcpRelay,
+                tunnel_protocol::managed_visitors::Kind::Sudp => ActiveLinkKind::Sudp,
+                tunnel_protocol::managed_visitors::Kind::Stcp => ActiveLinkKind::Stcp,
+                tunnel_protocol::managed_visitors::Kind::Udp => ActiveLinkKind::NativeUdp,
+                tunnel_protocol::managed_visitors::Kind::Tcp => ActiveLinkKind::NativeTcp,
+            };
+            let link = state.active_links.register(ActiveLinkMetadata {
+                owner: owner.clone(),
+                path: link_path.clone(),
+                kind: link_kind,
+                transport: Some(provider.protocol),
+                peer: business_addresses.map(|(remote, _)| remote).or(request.peer),
+                provider: Some(mapping.provider.clone()),
+                visitor: Some(device.id.clone()),
+                public_route: false,
+                can_limit: true,
+            });
+            let metrics = FlowMetrics::new(&account, &traffic, &attribution).with_link(link.as_ref());
             if let Some((p2p, attempt, fingerprint)) = fallback {
                 p2p.relay_ready(attempt, &owner, path, &device.id, fingerprint);
             }
@@ -208,10 +229,14 @@ pub(super) async fn visit(
             }
             tokio::select! {
                 biased;
+                _ = ActiveLink::wait_closed(link.as_ref()) => Ok(()),
                 _ = provider.device_use.cancelled() => Ok(()),
                 result = relay(
                     metrics, quota, socket, provider.socket, mode, expires.min(provider.expires),
-                    bandwidth.connection_with_defaults(bandwidth_defaults.as_deref()),
+                    bandwidth.connection_with_override(
+                        bandwidth_defaults.as_deref(),
+                        link.as_ref().map(ActiveLink::bandwidth),
+                    ),
                 ) => result,
             }
         } => result,

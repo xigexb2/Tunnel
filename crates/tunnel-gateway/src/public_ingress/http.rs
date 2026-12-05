@@ -260,7 +260,14 @@ where
             return bad_request();
         }
     };
-    let work = match routing.open_tcp(&route).await {
+    use tunnel_session::ActiveLinkKind;
+    let kind = match (frontend_upgrade.is_some(), tls_host.is_some()) {
+        (true, true) => ActiveLinkKind::PublicWss,
+        (true, false) => ActiveLinkKind::PublicWs,
+        (false, true) => ActiveLinkKind::PublicHttps,
+        (false, false) => ActiveLinkKind::PublicHttp,
+    };
+    let work = match routing.open_tcp(&route, kind).await {
         Ok(work) => work,
         Err(error) => {
             if let Some(rejection) = error.downcast_ref::<AccessRejection>() {

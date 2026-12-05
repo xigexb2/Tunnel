@@ -2,14 +2,14 @@
 
 //! WebSocket 负责封装，TLS 负责双向身份与传输保护
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
 };
-use std::{io, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncWrite},
     net::TcpStream,
     time::timeout,
 };
@@ -18,6 +18,11 @@ use tokio_tungstenite::tungstenite::{Bytes, Message, protocol::WebSocketConfig};
 use tunnel_pki::{self as pki, Identity};
 
 pub mod bandwidth;
+mod bridge;
+pub use bridge::{
+    reset_tcp_on_drop, stream_bridge_limited, stream_bridge_metered, tcp_bridge,
+    tcp_bridge_limited, tcp_bridge_metered,
+};
 mod client_websocket;
 pub mod device_key;
 mod dialer;
@@ -97,7 +102,6 @@ impl ClientConnector {
 use tunnel_protocol::{
     IO_TIMEOUT_SECS, MAX_FRAME,
     binary::{self, envelope, message::WireMessage},
-    frame::Frame,
 };
 
 mod relay_transport;
@@ -237,133 +241,5 @@ pub async fn write_data(output: &mut Out, data: impl Into<Bytes>) -> Result<()> 
         output.send(Message::Binary(data)),
     )
     .await??;
-    Ok(())
-}
-
-/// TCP 半关闭由专用帧表示，两个方向独立转发。
-pub async fn tcp_bridge(socket: Socket, tcp: TcpStream) -> Result<()> {
-    tcp_bridge_metered(socket, tcp, |_| {}, |_| {}).await
-}
-
-/// 只统计已经成功交给另一侧的字节，不含隧道帧头。
-pub async fn tcp_bridge_metered(
-    socket: Socket,
-    tcp: TcpStream,
-    uploaded: impl Fn(usize) + Send + Sync,
-    downloaded: impl Fn(usize) + Send + Sync,
-) -> Result<()> {
-    let (rd, wr) = tcp.into_split();
-    stream_bridge_metered(socket, rd, wr, uploaded, downloaded).await
-}
-
-/// 将流的读写两侧映射为 TCP 数据帧和半关闭帧
-pub async fn stream_bridge_metered(
-    socket: Socket,
-    rd: impl AsyncRead + Unpin + Send,
-    wr: impl AsyncWrite + Unpin + Send,
-    uploaded: impl Fn(usize) + Send + Sync,
-    downloaded: impl Fn(usize) + Send + Sync,
-) -> Result<()> {
-    stream_bridge(socket, rd, wr, uploaded, downloaded, None, |_, _| {
-        std::future::ready(Ok(()))
-    })
-    .await
-}
-
-/// 原生 TCP 桥接同时应用映射总限速和逐连接限速
-pub async fn tcp_bridge_limited<F>(
-    socket: Socket,
-    tcp: &mut TcpStream,
-    bandwidth: bandwidth::ConnectionBandwidth<'_>,
-    uploaded: impl Fn(usize) + Send + Sync,
-    downloaded: impl Fn(usize) + Send + Sync,
-    before_write: impl Fn(usize, bool) -> F + Send + Sync,
-) -> Result<()>
-where
-    F: Future<Output = Result<()>> + Send,
-{
-    let (rd, wr) = tcp.split();
-    stream_bridge(
-        socket,
-        rd,
-        wr,
-        uploaded,
-        downloaded,
-        Some(bandwidth),
-        before_write,
-    )
-    .await
-}
-
-/// 网关主动撤销连接时立即释放套接字，避免残留业务流占用已释放的端口。
-pub fn reset_tcp_on_drop(tcp: &TcpStream) -> std::io::Result<()> {
-    socket2::SockRef::from(tcp).set_linger(Some(std::time::Duration::ZERO))
-}
-
-async fn stream_bridge<F>(
-    socket: Socket,
-    mut rd: impl AsyncRead + Unpin + Send,
-    mut wr: impl AsyncWrite + Unpin + Send,
-    uploaded: impl Fn(usize) + Send + Sync,
-    downloaded: impl Fn(usize) + Send + Sync,
-    bandwidth: Option<bandwidth::ConnectionBandwidth<'_>>,
-    before_write: impl Fn(usize, bool) -> F + Send + Sync,
-) -> Result<()>
-where
-    F: Future<Output = Result<()>> + Send,
-{
-    let (mut out, mut input) = split(socket);
-    let (mut ingress, mut egress) = match bandwidth {
-        Some(bandwidth) => (Some(bandwidth.ingress), Some(bandwidth.egress)),
-        None => (None, None),
-    };
-    let upload = async {
-        let mut buffer = [0; tunnel_protocol::frame::MAX_TCP];
-        loop {
-            let len = rd.read(&mut buffer).await.context("读取本地 TCP")?;
-            let frame = if len == 0 {
-                Frame::HalfClose
-            } else {
-                if let Some(ingress) = &mut ingress {
-                    ingress.acquire(len as u64).await?;
-                }
-                before_write(len, true).await?;
-                Frame::Tcp(&buffer[..len])
-            };
-            write_data(&mut out, frame.encode()).await?;
-            if len == 0 {
-                return Ok::<_, anyhow::Error>(());
-            }
-            uploaded(len);
-        }
-    };
-    let download = async {
-        loop {
-            let bytes = read_data(&mut input).await?.ok_or_else(|| {
-                anyhow!(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "未收到半关闭帧"
-                ))
-            })?;
-            match Frame::decode(&bytes)? {
-                Frame::Tcp(bytes) => {
-                    if let Some(egress) = &mut egress {
-                        egress.acquire(bytes.len() as u64).await?;
-                    }
-                    before_write(bytes.len(), false).await?;
-                    timeout(Duration::from_secs(IO_TIMEOUT_SECS), wr.write_all(bytes))
-                        .await?
-                        .context("写入本地 TCP")?;
-                    downloaded(bytes.len());
-                }
-                Frame::HalfClose => {
-                    wr.shutdown().await.context("关闭本地 TCP 写侧")?;
-                    return Ok::<_, anyhow::Error>(());
-                }
-                Frame::Datagram(_) => bail!("TCP 连接不能接收 UDP 帧"),
-            }
-        }
-    };
-    tokio::try_join!(upload, download)?;
     Ok(())
 }

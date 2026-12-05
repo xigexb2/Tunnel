@@ -114,6 +114,7 @@ pub(crate) async fn bind(
                 .work_metrics
                 .relay
                 .bind(origin.transport.protocol(), socket),
+            protocol: origin.transport.protocol(),
             expires,
             device_use,
             identity_generation,

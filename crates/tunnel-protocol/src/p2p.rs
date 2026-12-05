@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, time::Duration};
 use uuid::Uuid;
 
+/// 为直接使用 WebSocket 控制信令的提供端声明链路限速能力。
+pub const LINK_BANDWIDTH_HEADER: &str = "x-xigexb-p2p-link-bandwidth";
+
 pub mod lease;
 
 pub const CAPABILITY_HEADER: &str = "x-xigexb-p2p";
