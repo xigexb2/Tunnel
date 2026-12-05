@@ -107,6 +107,7 @@ pub(super) async fn open_outer(
         .header(HOST, authority)
         .header(CONNECTION, "upgrade")
         .header(UPGRADE, H1_OUTER_UPGRADE)
+        .header(PEER_GENERATION_HEADER, generation_header())
         .body(Empty::<Bytes>::new())?;
     let mut response = sender.send_request(request).await?;
     ensure!(
@@ -117,6 +118,7 @@ pub(super) async fn open_outer(
                 .is_some_and(|value| value == H1_OUTER_UPGRADE),
         "网关拒绝 HTTP 内层 TLS 承载升级"
     );
+    peer_generation(response.headers())?;
     let io = hyper::upgrade::on(&mut response).await?;
     Ok(Box::new(TokioIo::new(io)))
 }
