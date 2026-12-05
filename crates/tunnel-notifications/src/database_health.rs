@@ -3,7 +3,10 @@
 use crate::{Notice, NotificationWorker, SendResult};
 use anyhow::Result;
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use tokio::{
+    task::JoinSet,
+    time::{Instant, MissedTickBehavior, interval, timeout},
+};
 use tunnel_session::State;
 use tunnel_storage::{
     Database,
@@ -30,8 +33,8 @@ struct Target {
 
 /// 单个探测任务持有快照、连续故障与恢复时钟以及每渠道的尝试记录
 #[derive(Default)]
-struct Monitor {
-    config: Vec<Target>,
+pub(super) struct Monitor {
+    config: Vec<Arc<Target>>,
     checked_at: Option<Instant>,
     failed_at: Option<Instant>,
     ready_at: Option<Instant>,
@@ -41,7 +44,6 @@ struct Monitor {
 pub(super) async fn run(worker: Arc<NotificationWorker>, state: Arc<State>) {
     let mut timer = interval(HEARTBEAT);
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut monitor = Monitor::default();
     loop {
         timer.tick().await;
         let alive = matches!(
@@ -49,9 +51,14 @@ pub(super) async fn run(worker: Arc<NotificationWorker>, state: Arc<State>) {
             Ok(Ok(()))
         );
         if alive {
-            monitor.recover(&worker, &state.db).await;
+            worker
+                .database_health
+                .lock()
+                .await
+                .recover(&worker, &state.db)
+                .await;
         } else {
-            monitor.fail(&worker).await;
+            worker.send_database_fault().await;
         }
     }
 }
@@ -93,7 +100,7 @@ impl Monitor {
             }
             self.attempted.remove(&target.channel.id);
             if !target.rule.muted_at(at) {
-                direct(worker, target, false).await;
+                direct(worker, target, false, &Uuid::new_v4().to_string()).await;
             }
         }
         if !pending {
@@ -103,7 +110,7 @@ impl Monitor {
         }
     }
 
-    async fn fail(&mut self, worker: &NotificationWorker) {
+    pub(super) async fn fail(&mut self, worker: &Arc<NotificationWorker>) {
         self.ready_at = None;
         let now = tunnel_pki::now();
         let first = *self.failed_at.get_or_insert_with(|| {
@@ -116,21 +123,31 @@ impl Monitor {
         {
             return;
         }
+        let mut sends = JoinSet::new();
         for target in &self.config {
             if first.elapsed() >= seconds(target.rule.fire_after_secs)
                 && !target.rule.muted_at(now)
                 && !self.attempted.contains_key(&target.channel.id)
             {
-                let event_id = direct(worker, target, true).await;
-                self.attempted.insert(target.channel.id.clone(), event_id);
+                let event_id = Uuid::new_v4().to_string();
+                self.attempted
+                    .insert(target.channel.id.clone(), event_id.clone());
+                let target = target.clone();
+                let worker = worker.clone();
+                sends.spawn(async move { direct(&worker, &target, true, &event_id).await });
             }
         }
+        // 所有渠道共享故障退出窗口，超时后由 JoinSet 取消剩余发送。
+        let _ = timeout(SEND_DEADLINE, async {
+            while sends.join_next().await.is_some() {}
+        })
+        .await;
     }
 }
 
-async fn read_targets(worker: &NotificationWorker, db: &Database) -> Result<Vec<Target>> {
+async fn read_targets(worker: &NotificationWorker, db: &Database) -> Result<Vec<Arc<Target>>> {
     let rules = db.notification_rules_for_kind(KIND, None, 32).await?;
-    let mut result: Vec<Target> = Vec::with_capacity(CHANNEL_LIMIT);
+    let mut result: Vec<Arc<Target>> = Vec::with_capacity(CHANNEL_LIMIT);
     for candidate in rules {
         if !db.notification_is_security_admin(&candidate.owner).await? {
             continue;
@@ -154,12 +171,12 @@ async fn read_targets(worker: &NotificationWorker, db: &Database) -> Result<Vec<
                     db.notification_template(&channel, KIND, "fault"),
                     db.notification_template(&channel, KIND, "recovery"),
                 )?;
-                result.push(Target {
+                result.push(Arc::new(Target {
                     rule: rule.clone(),
                     channel,
                     fault_template,
                     recovery_template,
-                });
+                }));
                 if result.len() == CHANNEL_LIMIT {
                     return Ok(result);
                 }
@@ -170,15 +187,14 @@ async fn read_targets(worker: &NotificationWorker, db: &Database) -> Result<Vec<
 }
 
 // 数据库故障路径无法租赁持久化队列，只进行一次限时投递尝试
-async fn direct(worker: &NotificationWorker, target: &Target, active: bool) -> String {
-    let id = Uuid::new_v4().to_string();
+async fn direct(worker: &NotificationWorker, target: &Target, active: bool, id: &str) {
     let title = if active {
         "数据库连接异常"
     } else {
         "数据库连接恢复"
     };
     let notice = Notice {
-        id: &id,
+        id,
         title,
         body: "本通知由服务端健康监视器尽力发送，无持久化投递记录。",
         resource: "database",
@@ -206,7 +222,6 @@ async fn direct(worker: &NotificationWorker, target: &Target, active: bool) -> S
     ) {
         tracing::warn!("数据库健康通知未确认收到");
     }
-    id
 }
 
 fn seconds(value: i64) -> Duration {

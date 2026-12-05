@@ -7,6 +7,7 @@ use crate::{
 use anyhow::Result;
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::{
+    sync::Mutex,
     task::JoinSet,
     time::{Instant, MissedTickBehavior, interval_at, timeout},
 };
@@ -48,6 +49,7 @@ async fn prune_history(state: Arc<State>) {
 pub struct NotificationWorker {
     destination: Destination,
     cipher: Arc<NotificationCipher>,
+    pub(super) database_health: Mutex<database_health::Monitor>,
 }
 
 impl NotificationWorker {
@@ -56,12 +58,13 @@ impl NotificationWorker {
         Ok(Self {
             destination: Destination::load()?,
             cipher,
+            database_health: Mutex::default(),
         })
     }
 
     /// 有投递实例时同时运行出站调度与采样；仅采样模式仍推进告警和清理历史
     pub async fn run_optional(
-        worker: Option<Self>,
+        worker: Option<Arc<Self>>,
         state: Arc<State>,
         native: Arc<NativeIngress>,
         data: &Path,
@@ -73,13 +76,17 @@ impl NotificationWorker {
             );
             return;
         };
-        let worker = Arc::new(worker);
         tokio::join!(
             worker.clone().schedule(state.clone()),
             database_health::run(worker, state.clone()),
             observation::run(state.clone(), native, data),
             prune_history(state),
         );
+    }
+
+    /// 数据库探测失败时，使用进程内最近验证的配置进行尽力投递。
+    pub async fn send_database_fault(self: &Arc<Self>) {
+        self.database_health.lock().await.fail(self).await;
     }
 
     // 单个调度器仅在有空余槽位时领取租约，取消时 JoinSet 会停止子任务

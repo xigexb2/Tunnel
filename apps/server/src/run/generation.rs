@@ -11,6 +11,7 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 use tunnel_gateway as gateway;
 use tunnel_management as admin;
+use tunnel_notifications::NotificationWorker;
 use tunnel_session as state;
 use tunnel_storage::GatewayDatabaseGuard;
 
@@ -28,6 +29,7 @@ pub(super) async fn run(
     mut shutdown: Pin<&mut impl Future<Output = Result<()>>>,
     backup: Arc<backup::Backup>,
     sessions: Arc<tokio::sync::Mutex<std::collections::HashMap<String, state::LoginSession>>>,
+    shutdown_notifications: &mut Option<Arc<NotificationWorker>>,
 ) -> Result<Exit> {
     let RunArgs {
         database,
@@ -116,8 +118,10 @@ pub(super) async fn run(
     } = bootstrap.load(&db).await?;
     let notification_worker = notification_cipher
         .clone()
-        .map(tunnel_notifications::NotificationWorker::load)
-        .transpose()?;
+        .map(NotificationWorker::load)
+        .transpose()?
+        .map(Arc::new);
+    shutdown_notifications.clone_from(&notification_worker);
 
     let material_rotation = admin::MaterialRotation::load(
         Some(trust),
@@ -289,7 +293,7 @@ pub(super) async fn run(
         _ = admin::run_mapping_changes(state.clone(), native.clone()) => Ok(()),
         _ = geo.run(Arc::new(proxies)) => Ok(()),
         _ = acme.run(state.clone()) => Ok(()),
-        _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &disk_path) => Ok(()),
+        _ = NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &disk_path) => Ok(()),
         id = online_backup => {
             exit = Exit::Restore(id);
             Ok(())

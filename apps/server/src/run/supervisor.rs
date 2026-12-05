@@ -8,6 +8,7 @@ use tokio::{
     runtime,
     sync::{Mutex, watch},
 };
+use tunnel_notifications::NotificationWorker;
 use tunnel_session::LoginSession;
 use tunnel_storage::{Backend, GatewayDatabaseGuard};
 
@@ -67,15 +68,27 @@ pub(crate) fn supervise(args: RunArgs) -> Result<()> {
             signals.block_on(sessions.lock()).clear();
             signals.block_on(backup.process_restore(id))?;
         }
+        let mut shutdown_notifications = None;
         let result = run_generation(
             args.clone(),
             shutdown,
             database_guard.as_ref(),
             backup.clone(),
             sessions.clone(),
+            &mut shutdown_notifications,
         );
         if let Some(guard) = &database_guard {
-            signals.block_on(guard.drain_database())?;
+            signals.block_on(async {
+                let drained = guard.drain_database().await;
+                // 业务运行时已销毁。独立检查避免将仍可连接的数据库误报为不可用。
+                if let Some(notifications) = shutdown_notifications
+                    && guard.ensure_owned().is_err()
+                    && !guard.database_reachable().await
+                {
+                    notifications.send_database_fault().await;
+                }
+                drained
+            })?;
         }
         match result? {
             generation::Exit::Shutdown => return Ok(()),
@@ -105,6 +118,7 @@ fn run_generation(
     database_guard: Option<&GatewayDatabaseGuard>,
     backup: Arc<Backup>,
     sessions: Arc<Mutex<HashMap<String, LoginSession>>>,
+    shutdown_notifications: &mut Option<Arc<NotificationWorker>>,
 ) -> Result<generation::Exit> {
     let runtime = runtime::Builder::new_multi_thread()
         .enable_all()
@@ -124,7 +138,7 @@ fn run_generation(
                 result?;
                 anyhow::bail!("外部数据库单实例锁监视已结束")
             }
-            result = generation::run(args, database_guard, shutdown.as_mut(), backup, sessions) => result,
+            result = generation::run(args, database_guard, shutdown.as_mut(), backup, sessions, shutdown_notifications) => result,
         }
     })
 }

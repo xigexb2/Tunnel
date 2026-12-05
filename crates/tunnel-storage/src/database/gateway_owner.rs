@@ -16,6 +16,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod health;
+
 /// 锁检查和首次取得运行权的最长查询等待时间。
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 /// 持锁连接的检查间隔，数据库连接中断时停止当前服务。
