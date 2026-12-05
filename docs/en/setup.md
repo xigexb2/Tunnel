@@ -44,7 +44,7 @@ The two built-in roles are Administrator (`admin`) and User (`user`). A fresh in
 
 On the first start, the server imports the offline-issued Tunnel CA into the database and uses it to sign gateway and client certificates. The gateway certificate rotates every six hours by default.
 
-`managed_pki_seed` imports the initial PKI. The server loads active signing material from the data directory on subsequent starts.
+`managed_pki_seed` imports the initial PKI. The server loads active signing material from the database on subsequent starts.
 
 For native deployment, run `server --config ./server.yml run --managed-pki-seed ./pki`. With Compose, place the three files from `pki/` in the deployment directory's `cert/`, then run `docker compose up -d --pull never server`.
 

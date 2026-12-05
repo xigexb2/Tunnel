@@ -31,6 +31,8 @@ From **Clients → List** (客户端 → 列表), open a client's details and se
 
 Open **Management** (管理) in the client details to view its access state. Confirm a pause or resume with your authenticator code or your current password if two-factor authentication is off. Select an event in **Client Logs** (客户端日志) to view its full details and original record, or download retained logs as JSONL. Open **Details** (详情) in **Configuration records** (配置记录) to view the selected record and the operation timeline.
 
+**Resources → MQTT Relays** (资源 → 中继 MQTT) shows each relay's configuration state and live device counts for online, waiting, connecting, and retrying devices, along with recent connection and failure times. [MQTT relays](reference.md#geox-data-download-proxies-and-mqtt-relays)
+
 Operations monitoring, proxy diagnostics, and traffic history are under **Status** (运行状态). The server can expose Prometheus metrics and health endpoints. Alert rules can notify DingTalk, WeCom, Lark, webhooks, or SMTP recipients of events such as device disconnects and upcoming certificate expiry. [Configuration reference](reference.md)
 
 ## System settings
@@ -40,4 +42,4 @@ Open **System → System Settings** (系统 → 系统设置) and choose a tab.
 - **General** (常用) sets the theme to system, light, or dark. The browser saves this preference.
 - **Appearance** (外观) previews and edits the site name, light and dark logos, and favicon. You can also restore the defaults. Saved changes apply to the console and sign-in page.
 - **System Information** (系统信息) shows the site name and running version.
-- **Backup** (备份) lets system administrators schedule local or S3-compatible archives, download them, and restore the complete database. The single gateway temporarily closes its listeners while creating or restoring an archive. [Operations and recovery](operations.md#backup-and-restore)
+- **Backup** (备份) lets system administrators configure S3-compatible object storage and schedule online backups. Administrators can download the archives and restore the complete database. The gateway temporarily closes its listeners during an in-place restore. [Operations and recovery](operations.md#backup-and-restore)

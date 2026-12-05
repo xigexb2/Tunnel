@@ -52,3 +52,11 @@ Query runtime status with `GET /api/v1/status`. Subscribe to console snapshots w
 ## Backup jobs
 
 The backup API requires a signed-in system administrator. `GET /api/v1/system/backup` returns the policy, archive records, and the latest restore status. `POST /api/v1/system/backup/settings` can save the full configuration or update `schedule` or `storage` separately using `section`. Create and restore requests return `202 Accepted`. Query the backup API to confirm the final job state. Restore verifies the administrator's two-factor code, or the current password if two-factor authentication is off. If a maintenance job interrupts the connection, query again once the gateway returns. [Console workflow](operations.md#backup-and-restore) · [Backup API contract](../../crates/tunnel-management/src/openapi/backup/mod.rs)
+
+## Recover an expired device certificate
+
+`POST /api/v1/clients/{id}/certificate/recover` issues a recovery ZIP for a device owned by the signed-in account that is still allowed to connect. Its active certificate must have expired. The request requires `clients.key` and `rotation.manage`. Submit a new credential challenge with the authenticator code or current password for each request. The successful response is `application/zip`. The certificate becomes active after mutual authentication by the original device. A missing device or one owned by another account returns `404`. A still-valid certificate, blocked access, or a changed certificate generation returns `409`. [Certificate recovery steps](operations.md#certificate-rotation) · [API contract](../../crates/tunnel-management/src/openapi/access.rs)
+
+## MQTT relay activity
+
+`GET /api/v1/mqtt-relays` returns a paginated list of relays visible to the signed-in account. `enabled` is the configuration state. For an enabled relay, `activity` contains `online_devices`, `waiting_devices`, `connecting_devices`, `retrying_devices`, `observed_at`, `last_connected_at`, and `last_failure`. Disabled relays return `activity: null`. Timestamps use Unix seconds, and a failure contains `stage` and `at`. Timestamps and the last failure can be null. [MQTT API contract](../../crates/tunnel-management/src/openapi/access.rs)

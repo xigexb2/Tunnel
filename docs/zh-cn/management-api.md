@@ -52,3 +52,11 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 ## 备份任务
 
 备份接口要求系统管理员登录会话。`GET /api/v1/system/backup` 返回策略、归档记录和最近一次恢复状态。`POST /api/v1/system/backup/settings` 可提交完整设置，也可指定 `section` 单独更新 `schedule` 或 `storage`。创建或恢复任务返回 `202 Accepted`，随后从查询接口确认任务最终状态。恢复请求须验证管理员的双因素动态码。未启用双因素认证的管理员使用当前密码。维护期间连接会中断，可等网关恢复后重新查询。 [管理台操作](operations.md#备份与恢复) · [备份接口契约](../../crates/tunnel-management/src/openapi/backup/mod.rs)
+
+## 恢复过期设备证书
+
+`POST /api/v1/clients/{id}/certificate/recover` 为当前账号所属且仍可接入的设备签发恢复 ZIP。设备的活动证书须已过期。请求要求 `clients.key` 和 `rotation.manage` 权限，每次操作都需通过凭据挑战提交本次双因素动态码或当前密码。成功响应为 `application/zip`，恢复证书在原设备完成双向认证后生效。设备不存在或不属于当前账号时返回 `404`。证书仍有效、设备禁止接入或证书代次变化时返回 `409`。 [证书恢复步骤](operations.md#证书轮换) · [接口契约](../../crates/tunnel-management/src/openapi/access.rs)
+
+## MQTT 中继状态
+
+`GET /api/v1/mqtt-relays` 返回当前账号可见的分页中继列表。`enabled` 表示配置状态。已启用中继的 `activity` 返回 `online_devices`、`waiting_devices`、`connecting_devices`、`retrying_devices`，以及 `observed_at`、`last_connected_at` 和 `last_failure`。停用时 `activity` 为 `null`。时间字段采用 Unix 秒，异常包含 `stage` 和 `at`。各时间和最近异常允许为空。 [MQTT 接口契约](../../crates/tunnel-management/src/openapi/access.rs)

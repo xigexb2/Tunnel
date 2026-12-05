@@ -8,7 +8,7 @@ The server binary includes the web console. Use binaries or images built from th
 
 The server database holds runtime state, including accounts, roles, managed certificates and keys, and state snapshots. SQLite keeps `state.db` and auxiliary files in `data/`, or `/app/data` in a container. MySQL and PostgreSQL servers use a dedicated database. Clients keep their identities locally in `data/`.
 
-Set `--data-path` and `--log-path` to change the directories, or use `TUNNEL_DATA_PATH` and `TUNNEL_LOG_PATH` or the corresponding configuration keys. Files in `logs/` are disposable operational logs. Place SQLite server file logs outside the data directory. If the log path resolves to that directory or a subdirectory, the server logs to the console only. The server uses a separate `backups/` directory, or `/app/backups` in a container. Set `TUNNEL_BACKUP_DIR` to override it. The binaries read certificate and configuration files from their respective paths. [Configuration reference](../docs/en/reference.md#data-and-log-directories)
+Set `--data-path` and `--log-path` to change the directories, or use `TUNNEL_DATA_PATH` and `TUNNEL_LOG_PATH` or the corresponding configuration keys. Files in `logs/` are disposable operational logs. Place SQLite server file logs outside the data directory. If the log path resolves to that directory or a subdirectory, the server logs to the console only. The separate `backups/` directory holds temporary job files and restore checkpoints. The container uses `/app/backups`, which `TUNNEL_BACKUP_DIR` overrides. Completed database archives live in S3-compatible object storage. The binaries read certificate and configuration files from their respective paths. [Configuration reference](../docs/en/reference.md#data-and-log-directories)
 
 ## Start with Docker Compose
 
@@ -94,11 +94,13 @@ Run `docker compose up -d --pull never client`. The container starts with its de
 
 ### Redeploy and verify
 
-1. Record the deployed images and startup configuration. Back up the dedicated database, separate backup directory, and explicitly configured external inputs. Retain each client’s local identity and connection settings. [Backup and restore](../docs/en/reference.md#backup-and-restore)
-2. Prepare images for the target host architectures and run `docker compose config --quiet` in the respective directories. Let any active backup or restore finish, then deploy the server before the clients. Use `docker compose up -d --pull never` for each role to apply the selected image and configuration. Connections are interrupted while services are recreated.
+1. Record the deployed images and startup configuration. Confirm that object storage contains a readable archive of the current database. Keep a separate copy of explicitly configured external inputs and retain each client's local identity and connection settings. [Backup and restore](../docs/en/reference.md#backup-and-restore)
+2. Prepare images built from the same source commit for the target host architectures, then run `docker compose config --quiet` in the respective deployment directories. Let active backup or restore jobs finish. Run `docker compose up -d --pull never --force-recreate server` first, then `docker compose up -d --pull never --force-recreate client` for each client. Connections are interrupted while services are recreated.
 3. Request `http://127.0.0.1:9650/api/v1/openapi.json` on the server host to verify the management listener. With Nginx, validate its configuration, request the same path through the deployed HTTPS host, and sign in to verify devices and mappings. The console and local client status should agree, with the client reporting `phase` as `online`. Test forwarding through an enabled mapping.
 
 If a dedicated metrics listener is configured, use `/healthz` to confirm the listener is up and `/readyz` to check database reachability. An in-place restore or other offline maintenance can temporarily close the listener. [Monitoring endpoints](../docs/en/reference.md#runtime-status-and-metrics) · [Prometheus and forwarding alerts](monitor/)
+
+Reuse the existing database instance when its format matches. If the server reports an unsupported format, preserve the original database and check the image version. When a rollback spans database formats, use a recovery point that matches the earlier server, clients, and startup configuration. For a fresh installation, use a dedicated empty database. [Setup](../docs/en/setup.md) · [Restore workflow](../docs/en/operations.md#backup-and-restore)
 
 ## Start with Docker
 

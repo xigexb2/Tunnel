@@ -40,7 +40,7 @@
 
 服务端和内网客户端分别连接同一个 Broker。Broker 须支持 MQTT 5、TLS 1.3、ML-DSA-65 证书和 `X25519MLKEM768`，两端显式信任 Broker CA。Tunnel 的控制、心跳、映射和业务数据在 Broker 内再经过独立的端到端双向 TLS 1.3，会话使用 Tunnel 设备证书认证。
 
-1. 在隧道服务端的 `server.yml` 设置 `mqtt_profiles: mqtt-profiles.yml`。在同一目录保存以下示例配置，并将账号和地址替换为实际值。
+1. 在「资源 → 中继 MQTT」创建中继。若要在空库首次启动时导入中继，也可以在服务端的 `server.yml` 设置 `mqtt_profiles: mqtt-profiles.yml`，在同一目录保存以下示例配置，并将账号和地址替换为实际值。
 
    ```yaml
    production:
@@ -61,13 +61,13 @@
          password_file: secrets/mqtt-device-a
    ```
 
-   `owner` 是中继所属的管理账号，`server_name` 匹配 Tunnel 服务端证书的 SAN，`host` 匹配 Broker 证书的 SAN。`ca_pem` 指向 ML-DSA-65 Broker CA 的 PEM 文件。在 Broker 创建账号，将至少 20 字节的随机密码分别写入对应密码文件。Broker CA 和密码路径以 `mqtt-profiles.yml` 所在目录为基准。修改文件后重启服务端。如果 Broker 要求双向 TLS，通过「资源 → 中继 MQTT」添加中继，为对应凭据填写 ML-DSA-65 客户端证书链和匹配的未加密 PKCS #8 私钥。
+   `owner` 是中继所属的管理账号，`server_name` 匹配 Tunnel 服务端证书的 SAN，`host` 匹配 Broker 证书的 SAN。`ca_pem` 指向 ML-DSA-65 Broker CA 的 PEM 文件。在 Broker 创建账号，将至少 20 字节的随机密码分别写入对应密码文件。Broker CA 和密码路径以 `mqtt-profiles.yml` 所在目录为基准。数据库初始化后，请在「资源 → 中继 MQTT」修改中继。如果 Broker 要求双向 TLS，为对应凭据填写 ML-DSA-65 客户端证书链和匹配的未加密 PKCS #8 私钥。
 
 2. 在管理台添加客户端，接入方式选择「MQTT 桥接」，选择「生产 MQTT」及认证方式。独立认证时填入已配置的凭据引用，例如 `device-a`。两端需要共用账号时，将 `allow_shared` 设为 `true`，创建客户端时选择「共用认证」。共用账号时，两端共享 Broker 为该账号授予的主题权限。
 3. 下载客户端证书 ZIP。在 Broker 上按其中的 `mqtt-topics.txt` 给两端账号配置主题 ACL。固定主题用于建立会话。认证后使用会话主题，控制和业务主题每小时轮换。解压到内网设备，限制私钥和口令文件的读取权限。将同一版本的 `client` 放入 `PATH`，在解压目录执行 `client --config app.yml run`。 [获取客户端](setup.md#准备安装包或镜像)
 4. 新建原生穿透映射。分别填写入口协议和目标协议，选择该客户端及内网目标地址。比如 `8989/TCP` 转发到 `192.168.1.10:22/TCP`。同一客户端可同时启用多条 TCP、UDP 和跨协议映射。
 
-轮换 Tunnel CA 后，将服务端当前签发目录中的公开证书 `issuer.pem` 安全复制到已部署的 MQTT 客户端，替换其 `tunnel-ca.pem`，然后重新加载客户端配置或重启客户端。保留客户端的证书、私钥和数据目录。
+轮换 Tunnel CA 后，从已启用的签发链材料获取新公开证书 `issuer.pem`，通过可信渠道分发给已部署的 MQTT 客户端，替换其 `tunnel-ca.pem`，然后重新加载客户端配置或重启客户端。保留客户端的证书、私钥和数据目录。 [证书轮换](operations.md#证书轮换)
 
 用 Docker Compose 部署时，将服务端接入配置、Broker CA 和密码文件放在 `./mqtt`，在现有服务端模板增加只读挂载 `./mqtt:/app/mqtt:ro`，并增加环境变量 `TUNNEL_MQTT_PROFILES: /app/mqtt/mqtt-profiles.yml`。
 

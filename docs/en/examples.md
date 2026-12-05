@@ -40,7 +40,7 @@ Create a **Native Tunnel**, select TCP or UDP ingress, and choose an available p
 
 The server and internal client connect to the same broker using MQTT 5 over TLS 1.3. The broker must present an ML-DSA-65 certificate, support `X25519MLKEM768`, and have its CA explicitly trusted on both sides. Tunnel authenticates devices and protects control and business traffic with a separate end-to-end mutual TLS 1.3 session carried over the broker. Bootstrap uses fixed topics. The session topics rotate every hour.
 
-1. Set `mqtt_profiles: mqtt-profiles.yml` in `server.yml` and create the following file beside it. Replace the example addresses and accounts. Write a randomly generated password of at least 20 bytes to each broker credential file.
+1. Create a relay under **Resources → MQTT Relays**. To import a relay when starting with an empty database, set `mqtt_profiles: mqtt-profiles.yml` in `server.yml` and create the following file beside it. Replace the example addresses and accounts. Write a randomly generated password of at least 20 bytes to each broker credential file.
 
    ```yaml
    production:
@@ -61,13 +61,13 @@ The server and internal client connect to the same broker using MQTT 5 over TLS 
          password_file: secrets/mqtt-device-a
    ```
 
-   Set `owner` to the account that owns the relay. Match `host` to the broker certificate SAN and `server_name` to the Tunnel certificate SAN. Resolve `ca_pem` and password paths relative to `mqtt-profiles.yml`. Restart the server after editing the file. If the broker requires mutual TLS, create the relay under **Resources → MQTT Relays** and enter the ML-DSA-65 client certificate chain and matching unencrypted PKCS #8 private key for the relevant credentials.
+   Set `owner` to the account that owns the relay. Match `host` to the broker certificate SAN and `server_name` to the Tunnel certificate SAN. Resolve `ca_pem` and password paths relative to `mqtt-profiles.yml`. Once the database is initialized, edit the relay under **Resources → MQTT Relays**. If the broker requires mutual TLS, enter the ML-DSA-65 client certificate chain and matching unencrypted PKCS #8 private key for the relevant credentials.
 
 2. Add the client in the console, select **MQTT Bridge**, and choose the broker profile and authentication mode. With independent authentication, enter the client's credential reference from the catalogue. Shared authentication gives both endpoints the broker topic permissions granted to the shared account.
 3. Download the client certificate ZIP and use its `mqtt-topics.txt` to configure the broker ACL. Extract the ZIP on the internal device and restrict access to the private key and password. Put the matching `client` binary on your `PATH` and run `client --config app.yml run` from the extracted directory. [Get the client binary](setup.md#prepare-binaries-or-images)
 4. Create a native mapping and set the ingress protocol, target protocol, and internal address. You can use a single MQTT client for multiple TCP, UDP, and cross-protocol mappings.
 
-After rotating the Tunnel CA, securely copy `issuer.pem` from the server's active PKI directory to the deployed MQTT client as `tunnel-ca.pem`. Reload or restart the client and keep its device certificate, private key, and data directory.
+After rotating the Tunnel CA, distribute the new public `issuer.pem` from the activated signing material over a trusted channel and replace `tunnel-ca.pem` on the deployed MQTT client. Reload or restart the client and keep its device certificate, private key, and data directory. [Certificate rotation](operations.md#certificate-rotation)
 
 For Docker Compose, mount the server catalogue and its supporting files read-only and point `TUNNEL_MQTT_PROFILES` at the catalogue inside the server container. Mount the extracted ZIP read-only in the client container and pass its `app.yml` to `xtc` with `--config`. Create the host data and log directories before starting the client and mount them at `/app/data` and `/app/logs`. Container UID `10001` needs read access to the ZIP contents and write access to the data and log directories. [Compose example](../zh-cn/examples.md#通过-mqtt-broker-接入内网客户端)
 

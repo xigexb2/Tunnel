@@ -8,7 +8,7 @@
 
 服务端运行状态保存在数据库，包括账号、角色、托管证书、密钥和运行时快照。SQLite 将 `state.db` 及其附属文件放入 `data/`，容器内为 `/app/data`。MySQL 和 PostgreSQL 部署连接专用数据库。客户端仍在本机 `data/` 保存身份。
 
-通过 `--data-path`、`--log-path`、`TUNNEL_DATA_PATH`、`TUNNEL_LOG_PATH` 或配置文件自定义目录。`logs/` 保存可清理的运行日志。SQLite 服务端的文件日志应位于其数据目录之外，否则服务端仅输出控制台日志。服务端使用独立的 `backups/` 目录，容器内为 `/app/backups`，可用 `TUNNEL_BACKUP_DIR` 覆盖。证书和配置文件继续使用各自的配置路径。 [配置参考](../docs/zh-cn/reference.md#数据和日志目录)
+通过 `--data-path`、`--log-path`、`TUNNEL_DATA_PATH`、`TUNNEL_LOG_PATH` 或配置文件自定义目录。`logs/` 保存可清理的运行日志。SQLite 服务端的文件日志应位于其数据目录之外，否则服务端仅输出控制台日志。独立的 `backups/` 目录用于任务暂存和恢复检查点，容器内为 `/app/backups`，可用 `TUNNEL_BACKUP_DIR` 覆盖。完成的数据库归档保存在 S3 兼容对象存储。证书和配置文件使用各自的配置路径。 [配置参考](../docs/zh-cn/reference.md#数据和日志目录)
 
 ## Docker Compose 启动
 
@@ -94,11 +94,13 @@ XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到�
 
 ### 重新部署与验收
 
-1. 记录当前镜像和启动配置。备份专用数据库、独立备份目录和显式配置的外部材料。客户端保留本机身份及连接配置。 [备份与恢复](../docs/zh-cn/reference.md#备份与恢复)
-2. 准备与目标主机架构匹配的镜像，在各自的部署目录运行 `docker compose config --quiet`。待计划中的备份或恢复完成后，先部署服务端，再部署客户端。使用对应角色的 `docker compose up -d --pull never` 命令应用镜像和配置，服务重建期间连接会中断。
+1. 记录当前镜像和启动配置。确认 OSS 中有可读取的当前数据库归档，另行保管显式引用的外部材料。客户端保留本机身份及连接配置。 [备份与恢复](../docs/zh-cn/reference.md#备份与恢复)
+2. 准备由同一源码提交构建且与目标主机架构匹配的镜像，在各自的部署目录运行 `docker compose config --quiet`。等正在运行的备份或恢复任务结束后，先部署服务端，再部署客户端。使用 `docker compose up -d --pull never --force-recreate server` 和 `docker compose up -d --pull never --force-recreate client` 重建服务，重建期间连接会中断。
 3. 在服务端主机请求 `http://127.0.0.1:9650/api/v1/openapi.json`，确认管理监听响应。使用 Nginx 时，检查配置并通过上线域名访问同一路径，再登录控制台核对设备与映射。控制台和客户端状态应一致，客户端命令返回的 `phase` 为 `online`。最后通过一条已启用的映射核对实际业务转发。
 
 配置了独立指标监听时，可在该监听上用 `/healthz` 检查服务状态，用 `/readyz` 检查数据库可达性。覆盖恢复等停机维护可能暂时关闭指标监听。 [监控端点](../docs/zh-cn/reference.md#运行状态与指标) · [Prometheus 和业务回包告警示例](monitor/)
+
+数据库格式相同时可继续使用现有实例。遇到不受支持的格式时，保留原始数据库并检查镜像版本。回退涉及不同数据库格式时，使用与旧版服务端、客户端及启动配置匹配的数据库恢复点。全新安装使用专用空库。 [安装与上手](../docs/zh-cn/setup.md) · [恢复流程](../docs/zh-cn/operations.md#备份与恢复)
 
 ## Docker 启动
 

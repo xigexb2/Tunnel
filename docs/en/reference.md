@@ -182,7 +182,7 @@ For a SQLite server, `data_path` holds only `state.db` and its WAL, SHM, and loc
 
 ## Backup and restore
 
-A system administrator can open **System → System Settings → Backup**. Full backup and restore require a single gateway with exclusive use of its database and a separate writable backup directory. Ordinary backups run online. An in-place restore temporarily closes gateway listeners.
+A system administrator can open **System → System Settings → Backup**. Full backup and restore require a single gateway with exclusive use of its database and a separate writable backup working directory. Ordinary backups run online. An in-place restore temporarily closes gateway listeners.
 
 - **Storage and schedule.** Store archives in S3-compatible object storage. Configure the endpoint, region, bucket, and credentials. Prefix and path-style addressing are optional. Use an HTTPS endpoint. A loopback IP can use path-style HTTP. Test upload, read, and cleanup access before saving. After configuring storage, scheduled backups run daily at midnight in `Asia/Shanghai` by default. Expiration is checked after each successful backup, with a default retention period of seven days.
 - **Scheduled delays.** If a backup or restore is active at the scheduled time, the backup runs when the gateway becomes idle that same day. A service start or schedule change applies from the next scheduled time. If daylight saving time skips the scheduled time, the backup is due at the first valid time that day. When clocks turn back, the first occurrence of the scheduled time applies.
@@ -202,6 +202,10 @@ With MariaDB native tools, the MySQL `REQUIRED`, `VERIFY_CA`, and `VERIFY_IDENTI
 
 Restoring an archive returns accounts, two-factor authentication settings, devices, and grants to the backup point. Review and reapply any suspensions and revocations made after that point before reopening the network endpoints. For recovery after a security incident, use controlled recovery in isolation. [Controlled recovery](operations.md#controlled-recovery)
 
+## Choosing a time zone
+
+Scheduled backups, job schedules, and daily notification quiet hours use the same searchable dropdown. It includes a fixed catalog of 419 IANA time zone identifiers. Search for an identifier such as `Asia/Singapore` or `America/New_York`, or use the Chinese display name for commonly selected cities. Search filters the list, and the form saves the selected item. [Time zone catalog](../../web/console/src/display/time-zone-ids.ts)
+
 ## Runtime status and metrics
 
 Configure `metrics` and `metrics_token_file` to enable these endpoints on a dedicated listener. A non-loopback listener requires a PQC-capable TLS certificate chain and private key.
@@ -218,7 +222,7 @@ All three endpoints support GET and HEAD. Health and readiness queries are avail
 
 | Command | Purpose |
 | --- | --- |
-| `server run --config server.yml` | Start the gateway, console, and configured listeners. |
+| `server --config server.yml run` | Start the gateway, console, and configured listeners. |
 | `server init-pki-root --output DIR` | Generate the ML-DSA-65 root certificate and private key in the offline directory. |
 | `server init-pki --pki DIR --offline-root OFFLINE_DIR` | Sign the initial online Tunnel CA from an offline root. |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | Issue a successor CA offline and prepare staged root rotation material. |
@@ -243,6 +247,8 @@ Under **System → Proxy Configuration**, register an HTTP, HTTPS, SOCKS5, or SO
 Under **Resources → MQTT Relays**, register each broker with its address, authentication, topic namespace, and TLS configuration. Bind an MQTT relay when enrolling an MQTT client, then apply the new client configuration. Supply a client certificate and private key when the broker requires mutual TLS. Mappings can select MQTT as the work relay for that target. The mapping editor also provides access to the relay configuration.
 
 Supply a dedicated ML-DSA-65 CA for the broker. The broker must support TLS 1.3 and `X25519MLKEM768`. When the broker requires client authentication, provide the ML-DSA-65 certificate and private key together. The inner MQTT tunnel uses the device certificate and Tunnel CA from the ZIP.
+
+Check the configuration and runtime columns in the relay list. An enabled relay shows device counts for online, waiting, connecting, and retrying devices and timestamps for the latest successful connection, failure, and observation. When a device keeps retrying, use the last failure stage to check the broker connection, topic subscription, device TLS, authorization, or control stream. [MQTT activity endpoint](management-api.md#mqtt-relay-activity)
 
 ### MQTT file fields
 

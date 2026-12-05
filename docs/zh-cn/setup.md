@@ -44,7 +44,7 @@ openssl req -x509 -newkey ML-DSA-65 -noenc -days 3650 \
 
 首次启动时，服务端将离线签发的 Tunnel CA 导入数据库，并用它签发网关和客户端证书。网关证书默认每 6 小时轮换一次。
 
-`managed_pki_seed` 仅用于首次导入。服务端启动后从数据目录加载当前签发材料。
+`managed_pki_seed` 仅用于首次导入。之后启动时，服务端从数据库加载当前签发材料。
 
 原生部署执行 `server --config ./server.yml run --managed-pki-seed ./pki`。Compose 将 `pki/` 的三个文件放入部署目录的 `cert/`，再执行 `docker compose up -d --pull never server`。
 
