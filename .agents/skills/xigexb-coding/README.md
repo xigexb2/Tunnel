@@ -95,6 +95,8 @@ Each topic applies the shared standards alongside the language's own tooling, ru
 | Mobile | [Kotlin](references/languages/kotlin.md), [Swift](references/languages/swift.md) |
 | Data | [SQL](references/languages/sql.md) |
 
+The full index covers comment conventions, frameworks, and common libraries across 22 language and technology entries. [Language documentation and ecosystems](references/languages/documentation.md)
+
 ## UI, UX, and application design
 
 | Task | Project guide |

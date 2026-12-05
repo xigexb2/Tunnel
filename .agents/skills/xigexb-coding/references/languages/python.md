@@ -53,3 +53,8 @@ python -m unittest discover -s tests
 - Verify syntax/dependency matrices against minimum supported versions
 
 See [sources](../sources.md): Python documentation, PEP 8/257, typing, asyncio.
+
+## Comments and ecosystem libraries
+
+- Use module docstrings for file headers and function docstrings for parameters, results, exceptions and side effects. Keep shebang and encoding declarations in their required positions. Document module and class constants and explain resource or coroutine ownership nearby. [Shared documentation rules](documentation.md)
+- For FastAPI, Django or Flask, describe request scope and sync/async boundaries. For SQLAlchemy, document session and transaction ownership. Use repository type checking, Ruff and pytest as configured. [python-pro](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/python-pro/SKILL.md) · [python-code-style](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/plugins/python-development/skills/python-code-style/SKILL.md) · [django-expert](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/django-expert/SKILL.md)

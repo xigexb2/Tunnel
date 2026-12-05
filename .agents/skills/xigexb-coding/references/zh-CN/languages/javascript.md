@@ -2,6 +2,8 @@
 
 [English](../../languages/javascript.md) | **简体中文** | [规范索引](../translations.md)
 
+文件头与代码注释见[前端注释与接口文档](frontend-comments.md)。
+
 所有包/目录直接同类源码最多 20 个，测试、声明与第一方生成文件合并计数；设计时按职责划分子包，遵守 [统一目录规范](../directory-structure.md)
 
 - 先确认浏览器、Node.js、模块类型、打包器与最低运行环境；`.js` 文件最多 360 行
@@ -23,3 +25,8 @@
 - 使用已有 ESLint、格式工具和行为测试；运行正式构建与真实页面验证，不能只做语法检查
 
 权威依据见 [来源索引](../sources.md)：ECMAScript、MDN、Node.js 官方文档。
+
+## 注释与生态库
+
+- 命名函数和方法使用 JSDoc。按需写明回调时机、Promise 何时完成或拒绝、取消传播、原地修改和监听器回收。 [共同注释要求](documentation.md) · [专项注释](frontend-comments.md)
+- 核对 Node.js 与浏览器目标、ESM 或 CommonJS 及现有 npm 或 pnpm 工具链。Fetch、Express 或 Fastify 接口写清请求体归属、超时和错误映射，运行现有 lint 与测试。 [javascript-pro](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/javascript-pro/SKILL.md)

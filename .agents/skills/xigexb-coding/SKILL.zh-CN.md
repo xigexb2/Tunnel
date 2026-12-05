@@ -3,7 +3,7 @@ name: xigexb-coding
 description: 按 xigexb 的编码习惯与语言官方约定设计、实现、重构和审查软件；覆盖 Java、Go、Rust、C、C++、Python、JavaScript、TypeScript、Vue，以及架构、算法、系统底层、数据库、协议、Web 与移动端体验、性能和交付验证。用于实际研发任务，按语言和任务加载参考规范
 license: MIT
 metadata:
-  version: "1.2.8"
+  version: "1.2.10"
 ---
 
 # xigexb Coding
@@ -66,7 +66,7 @@ metadata:
 | iOS、Android、跨端与小程序 | [移动端与平台设计](references/zh-CN/product/mobile.md) |
 | Java | [Java](references/zh-CN/languages/java.md) |
 | Go | [Go](references/zh-CN/languages/go.md) |
-| Rust | [Rust](references/zh-CN/languages/rust.md) |
+| Rust | [Rust](references/zh-CN/languages/rust.md), [Rust 工程实践](references/zh-CN/languages/rust-engineering.md), [Rust 注释与 API 文档](references/zh-CN/languages/rust-comments.md) |
 | C | [C](references/zh-CN/languages/c.md) |
 | C++ | [C++](references/zh-CN/languages/cpp.md) |
 | Python | [Python](references/zh-CN/languages/python.md) |
@@ -77,6 +77,8 @@ metadata:
 | PWA、浏览器 AI、WebMCP、WASM | [进阶 Web](references/zh-CN/web/advanced.md) |
 | 浏览器扩展、Manifest V3 与应用商店 | [浏览器扩展](references/zh-CN/web/extensions.md) |
 | 具体现代 Web 或扩展专题 | [固定版本上游索引](references/zh-CN/web/catalog.md) |
+| 多语言源码注释、框架与生态库 | [跨语言注释与生态入口](references/zh-CN/languages/documentation.md) |
+| 前端源码文件头、函数、静态成员与关键逻辑注释 | [前端注释与接口文档](references/zh-CN/languages/frontend-comments.md) |
 | JavaScript / TypeScript | [JavaScript](references/zh-CN/languages/javascript.md)、[TypeScript](references/zh-CN/languages/typescript.md) |
 | SQL / HTML / CSS | [SQL](references/zh-CN/languages/sql.md)、[HTML 与 CSS](references/zh-CN/languages/html-css.md) |
 | Vue / Web / Uni-app | [Vue](references/zh-CN/languages/vue.md)，并读 UI 与平台规则 |

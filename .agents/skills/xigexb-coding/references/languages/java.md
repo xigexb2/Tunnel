@@ -63,3 +63,8 @@ Applies to the actual target JDK; evaluate Java 25 for new projects. Inspect pom
 - Locate allocation, GC, locks, blocking, connection waits, N+1 before optimizing
 
 See [sources](../sources.md): JLS, JDK API, JEP 491/505, official framework documentation.
+
+## Comments and ecosystem libraries
+
+- Use Javadoc on types, fields, constructors and methods. Describe nullability, units, ownership, thread safety and actual exceptions where relevant. Keep argument names in sync with `@param` and use `@return` for value-returning methods. [Shared documentation rules](documentation.md)
+- For Spring Boot and JPA, document transaction ownership, lazy loading and proxy boundaries. For Netty, document buffer ownership and event-loop constraints. Follow the repository's Maven or Gradle verification process. [java-architect](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/java-architect/SKILL.md) · [spring-boot-engineer](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/spring-boot-engineer/SKILL.md)

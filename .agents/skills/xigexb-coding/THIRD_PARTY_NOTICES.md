@@ -85,3 +85,22 @@ The bilingual guidance adapts the following approaches to delegation, workspace 
 - [obra/superpowers · MIT](https://github.com/obra/superpowers/blob/22f0b463e7a5e579904dd6211a520321035526f7/LICENSE)
 - [dsifry/metaswarm · MIT](https://github.com/dsifry/metaswarm/blob/1ca18ad49e9c056e44694ff7570a2f6baded26bc/LICENSE)
 - [awslabs/cli-agent-orchestrator · Apache-2.0](https://github.com/awslabs/cli-agent-orchestrator/blob/13a73beb7b3f5372f98ede3bacc5da4730b44aba/LICENSE)
+
+## Rust engineering sources
+
+The bilingual engineering guide incorporates practices from these sources. [Rust engineering practices](references/languages/rust-engineering.md)
+
+- [apollographql/skills · MIT](https://github.com/apollographql/skills/blob/02e1fc572a830921a7109d34b566289d05117389/LICENSE)
+- [rewrite-rs/skills · BSD-3-Clause](https://github.com/rewrite-rs/skills/blob/3401e9684565e101c8da6c196f66c01160f77c9a/LICENSE)
+- [Jeffallan/claude-skills · MIT](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/LICENSE)
+- [wshobson/agents · MIT](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/LICENSE)
+- [actionbook/rust-skills · no repository license file found](https://github.com/actionbook/rust-skills/blob/5c40d3ad785193231b7d0dbfb8e1eb447e5edd94/skills/coding-guidelines/SKILL.md)
+
+## Language documentation and ecosystem sources
+
+The language chapters summarize reviewed upstream practices in original wording. Pinned links appear in the individual entries. [Language documentation and ecosystems](references/languages/documentation.md)
+
+- [Jeffallan/claude-skills · MIT](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/LICENSE)
+- [wshobson/agents · MIT](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/LICENSE)
+- [antfu/skills](https://github.com/antfu/skills/tree/891e3274dce6202665d6ad8bf5c5e629c102f31f)
+- [GoogleChrome/modern-web-guidance](https://github.com/GoogleChrome/modern-web-guidance/tree/9eb7c2884b645e85d6da1731fcaa96f5146f01a6)

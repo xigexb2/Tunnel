@@ -4,6 +4,8 @@
 
 Each package/directory directly owns at most 20 same-family source files, including tests, declarations, and first-party generated files. Design cohesive subpackages according to the [shared directory standards](../directory-structure.md).
 
+See [Rust comments and API documentation](rust-comments.md) for comment forms, API contracts, and unsafe justifications.
+
 ## R01 Types and ownership
 
 - Inspect edition, MSRV, features, targets, lockfile policy; each file at most 360 lines
@@ -43,6 +45,8 @@ Each package/directory directly owns at most 20 same-family source files, includ
 - Review select! cancellation, starvation, duplicate execution beyond happy paths
 
 ## R05 Verification
+
+See [Rust engineering practices](rust-engineering.md) for workspace lints, feature matrices, specialized tests, async shutdown, and dependency review.
 
 ```text
 cargo fmt --check
@@ -101,3 +105,8 @@ The [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html
 [Cargo clean](https://doc.rust-lang.org/cargo/commands/cargo-clean.html) · [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html)
 
 See [sources](../sources.md): Rust Reference, Rustonomicon, API Guidelines, Cargo.
+
+## Comments and ecosystem libraries
+
+- Use the dedicated rustdoc rules for file headers, every function and static item, and key logic. For async APIs, document cancellation and partial progress. For unsafe code, state the caller contract and local safety justification. [Shared documentation rules](documentation.md) · [Detailed comment rules](rust-comments.md)
+- For Tokio, Axum, Actix, Serde or tracing, document task ownership, request lifetimes, serialized compatibility, and sensitive field handling as applicable. Use the existing feature and target matrix. [rust-async-patterns](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/plugins/systems-programming/skills/rust-async-patterns/SKILL.md)

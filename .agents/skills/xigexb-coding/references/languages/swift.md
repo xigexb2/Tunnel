@@ -19,3 +19,8 @@ Each package/directory directly owns at most 20 same-family source files, includ
 - Verify actual targets, dark mode, Dynamic Type, VoiceOver, background recovery, denied permissions
 
 Combine [mobile](../product/mobile.md), Apple HIG, official Swift concurrency guidance.
+
+## Comments and ecosystem libraries
+
+- Use `///` and the project's DocC conventions for functions and static properties. State ownership, actor isolation, cancellation, errors and availability as needed. [Shared documentation rules](documentation.md)
+- For SwiftUI describe state ownership and task lifetime. For UIKit clarify main-thread requirements. Check the effective deployment target before choosing APIs and use existing SwiftPM or Xcode checks. [swift-expert](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/swift-expert/SKILL.md)

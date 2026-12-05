@@ -62,3 +62,8 @@ go test -race ./...
 - 支持平台与构建标签相关文件不能只在本机平台验证
 
 权威依据见 [来源索引](../sources.md)：Go Specification、Memory Model、Effective Go、官方工具文档。
+
+## 注释与生态库
+
+- 文件头和 Go 文档使用 `//`。导出条目注释以标识符开头，包文档以 `Package <name>` 开头。每个函数、方法和静态项都写注释，包括包级变量与常量。按需说明零值、并发、context 取消和 channel 关闭归属。 [共同注释要求](documentation.md)
+- net/http、Gin、Echo 或 Fiber 的接口写清请求生命周期和回收。gRPC 写清截止时间传播和流归属。用 gofmt 格式化，行为变更用单元测试复验，涉及并发时按需跑竞态检查。 [golang-pro](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/golang-pro/SKILL.md) · [go-concurrency-patterns](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/plugins/systems-programming/skills/go-concurrency-patterns/SKILL.md)

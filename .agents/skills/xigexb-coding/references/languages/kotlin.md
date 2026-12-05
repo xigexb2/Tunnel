@@ -19,3 +19,8 @@ Each package/directory directly owns at most 20 same-family source files, includ
 - Verify types, cancellation, recovery, platform builds; reuse ktlint/detekt settings
 
 Combine [mobile](../product/mobile.md), [concurrency](../engineering/concurrency-performance.md), official Kotlin guidance.
+
+## Comments and ecosystem libraries
+
+- Use KDoc for function, property and companion-object contracts. State nullability semantics, coroutine scope, cancellation, dispatcher needs and exceptions where relevant. [Shared documentation rules](documentation.md)
+- For Compose, document state and side-effect ownership. For Flow, state hot or cold behavior and buffering. For Ktor and KMP, verify the applicable Gradle target and platform contracts. [kotlin-specialist](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/kotlin-specialist/SKILL.md)

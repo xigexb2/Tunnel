@@ -2,6 +2,8 @@
 
 **English** | [简体中文](../zh-CN/languages/html-css.md) | [Standards index](../translations.md)
 
+See [Frontend comments and API documentation](frontend-comments.md) for file headers and code comments.
+
 Each package/directory directly owns at most 20 same-family source files, including tests, declarations, and first-party generated files. Design cohesive subpackages according to the [shared directory standards](../directory-structure.md).
 
 - Use semantic HTML and native controls for actions, navigation and labels; follow [modern web foundations](../web/foundations.md) and [interaction](../web/interaction.md)
@@ -19,3 +21,8 @@ Each package/directory directly owns at most 20 same-family source files, includ
 - Use repository formatting and at most 380 maintained source lines; split large pages along stable component boundaries
 
 Combine [UI/interaction](../product/ui-ux.md), [design systems](../product/design-systems.md), MDN, WCAG.
+
+## Comments and ecosystem libraries
+
+- Use `<!-- ... -->` for HTML file headers and comments on significant structure or template conditions. For HTML documents, preserve the doctype and parser directives. Use `/* ... */` for stylesheet headers and explain non-obvious cascade, layering, tokens and breakpoints. [Shared documentation rules](documentation.md) · [Detailed comment rules](frontend-comments.md)
+- Check native browser support and fallbacks before adding polyfills. For component or utility CSS, follow the existing design system and verify focus, layout and responsive behavior in supported browsers. [modern-web-guidance](https://github.com/GoogleChrome/modern-web-guidance/blob/9eb7c2884b645e85d6da1731fcaa96f5146f01a6/skills/modern-web-guidance/SKILL.md)

@@ -3,7 +3,7 @@ name: xigexb-coding
 description: Design, implement, refactor, and review software using xigexb conventions and official language contracts. Apply task-specific references for architecture, concurrency, performance, security, databases, protocols, UI, mobile, systems, embedded, and hardware engineering.
 license: MIT
 metadata:
-  version: "1.2.8"
+  version: "1.2.10"
 ---
 
 # xigexb Coding
@@ -66,7 +66,7 @@ English is the default. When Chinese is requested, use [the Chinese entry](SKILL
 | iOS, Android, cross-platform, mini-programs | [Mobile](references/product/mobile.md) |
 | Java | [Java](references/languages/java.md) |
 | Go | [Go](references/languages/go.md) |
-| Rust | [Rust](references/languages/rust.md) |
+| Rust | [Rust](references/languages/rust.md), [Rust engineering practices](references/languages/rust-engineering.md), [Rust comments and API documentation](references/languages/rust-comments.md) |
 | C | [C](references/languages/c.md) |
 | C++ | [C++](references/languages/cpp.md) |
 | Python | [Python](references/languages/python.md) |
@@ -77,6 +77,8 @@ English is the default. When Chinese is requested, use [the Chinese entry](SKILL
 | PWA, browser AI, WebMCP, WASM | [Advanced web](references/web/advanced.md) |
 | Browser extensions, Manifest V3, web store | [Extensions](references/web/extensions.md) |
 | Specific modern web or extension topic | [Pinned upstream catalog](references/web/catalog.md) |
+| Source documentation, frameworks, and libraries by language | [Language documentation and ecosystems](references/languages/documentation.md) |
+| Frontend file headers, functions, static members, and key code comments | [Frontend comments and API documentation](references/languages/frontend-comments.md) |
 | JavaScript / TypeScript | [JavaScript](references/languages/javascript.md), [TypeScript](references/languages/typescript.md) |
 | SQL / HTML / CSS | [SQL](references/languages/sql.md), [HTML/CSS](references/languages/html-css.md) |
 | Vue / Web / Uni-app | [Vue](references/languages/vue.md) plus UI/platform rules |

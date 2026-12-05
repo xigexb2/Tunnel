@@ -2,6 +2,8 @@
 
 **English** | [简体中文](../zh-CN/languages/javascript.md) | [Standards index](../translations.md)
 
+See [Frontend comments and API documentation](frontend-comments.md) for file headers and code comments.
+
 Each package/directory directly owns at most 20 same-family source files, including tests, declarations, and first-party generated files. Design cohesive subpackages according to the [shared directory standards](../directory-structure.md).
 
 - Identify browsers, Node.js, module type, bundler, minimum runtime; .js files at most 360 lines
@@ -23,3 +25,8 @@ Each package/directory directly owns at most 20 same-family source files, includ
 - Run existing lint, formatting, behavior tests, production builds, real-page verification beyond syntax alone
 
 See [sources](../sources.md): ECMAScript, MDN, Node.js.
+
+## Comments and ecosystem libraries
+
+- Use JSDoc for named functions and methods. Document callback timing, Promise completion and rejection, abort propagation, mutation and event listener cleanup where relevant. [Shared documentation rules](documentation.md) · [Detailed comment rules](frontend-comments.md)
+- Check the project's Node.js and browser targets, ESM or CommonJS, and existing npm or pnpm toolchain. For Fetch, Express or Fastify, document body ownership, timeouts and error mapping. Run existing lint and tests. [javascript-pro](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/javascript-pro/SKILL.md)

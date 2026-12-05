@@ -62,3 +62,8 @@ go test -race ./...
 - Verify supported platforms/build tags beyond the local machine
 
 See [sources](../sources.md): Go Specification, Memory Model, Effective Go, official tools.
+
+## Comments and ecosystem libraries
+
+- Use `//` for file headers and Go doc comments. Start an exported declaration's comment with its identifier and package documentation with `Package <name>`. Document every function, method and static item, including package variables and constants. Explain zero values, concurrency, context cancellation and channel closing ownership where applicable. [Shared documentation rules](documentation.md)
+- For net/http, Gin, Echo or Fiber, document request lifetime and cleanup. For gRPC, describe deadline propagation and stream ownership. Use gofmt and verify behavior with unit tests and the race detector where relevant. [golang-pro](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/golang-pro/SKILL.md) · [go-concurrency-patterns](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/plugins/systems-programming/skills/go-concurrency-patterns/SKILL.md)

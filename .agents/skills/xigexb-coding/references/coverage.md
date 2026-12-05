@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Requirements/architecture | Invariants, contracts, domains, patterns, modules, evolution | engineering/architecture.md, engineering/backend.md |
 | Backend | Enterprise/consumer, APIs, transactions, jobs, instances, frameworks | engineering/backend.md, engineering/frameworks.md |
-| Languages | Java, Go, Rust, C, C++, Python, JS, TS, Vue, Kotlin, Swift, SQL, HTML/CSS | languages/ |
+| Languages | 22 language and technology entries covering native comments, frameworks, and libraries | [Language documentation and ecosystems](languages/documentation.md) |
 | Product/UI | Information architecture, colors, type, forms, tables, states, accessibility | product/ui-ux.md, product/design-systems.md |
 | Platforms | Web, native, hybrid, cross-platform, mini-programs, weak networks, upgrades | product/mobile.md, engineering/frameworks.md |
 | Algorithms/performance | Complexity, structures, numbers, concurrency, backpressure, measurement | engineering/algorithms.md, engineering/concurrency-performance.md |

@@ -53,3 +53,8 @@ python -m unittest discover -s tests
 - 运行与最低支持版本相容的语法和依赖矩阵
 
 权威依据见 [来源索引](../sources.md)：Python 文档、PEP 8/257、typing 和 asyncio 文档。
+
+## 注释与生态库
+
+- 模块 docstring 写文件头，函数 docstring 按需说明参数、结果、异常与副作用。shebang 和编码声明保留所需位置。模块和类常量写清用途，在相关实现旁说明资源或协程归属。 [共同注释要求](documentation.md)
+- FastAPI、Django 或 Flask 写清请求作用域与同步异步边界。SQLAlchemy 写清 session 和事务归属。类型检查、Ruff 与 pytest 沿用项目配置。 [python-pro](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/python-pro/SKILL.md) · [python-code-style](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/plugins/python-development/skills/python-code-style/SKILL.md) · [django-expert](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/django-expert/SKILL.md)

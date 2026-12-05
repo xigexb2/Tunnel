@@ -50,3 +50,8 @@
 - C++ Core Guidelines 是工程指南，不能冒充 ISO C++ 语言标准
 
 权威依据见 [来源索引](../sources.md)：ISO C++、C++ Core Guidelines、SEI CERT C++、编译器文档。
+
+## 注释与生态库
+
+- 文件头、函数、方法、静态成员和常量使用项目的 Doxygen 或原生文档约定。公开契约写在声明处。按需说明所有权转移、引用或视图失效、模板约束、异常和线程安全。 [共同注释要求](documentation.md)
+- 使用 STL 或 Boost 时核对迭代器、视图和分配器的生命周期。Qt 注明对象归属与线程亲和性。沿用项目的 CMake 预设或构建系统，目标支持时按需运行 Sanitizer。 [cpp-pro](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/cpp-pro/SKILL.md) · [memory-safety-patterns](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/plugins/systems-programming/skills/memory-safety-patterns/SKILL.md)

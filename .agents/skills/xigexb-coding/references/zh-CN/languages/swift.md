@@ -19,3 +19,8 @@
 - 验证真实部署目标、深色主题、Dynamic Type、VoiceOver、后台恢复和权限拒绝
 
 结合 [移动端](../product/mobile.md)、Apple HIG 与 Swift 官方并发文档执行。
+
+## 注释与生态库
+
+- 函数和静态属性使用 `///` 及项目 DocC 约定。按需说明所有权、actor 隔离、取消、错误与平台可用性。 [共同注释要求](documentation.md)
+- SwiftUI 写清状态归属和任务生命周期，UIKit 写清主线程要求。选 API 前核对部署目标，沿用 SwiftPM 或 Xcode 验证。 [swift-expert](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/swift-expert/SKILL.md)

@@ -2,6 +2,8 @@
 
 **English** | [简体中文](../zh-CN/languages/vue.md) | [Standards index](../translations.md)
 
+See [Frontend comments and API documentation](frontend-comments.md) for file headers and code comments.
+
 Each package/directory directly owns at most 20 same-family source files, including tests, declarations, and first-party generated files. Design cohesive subpackages according to the [shared directory standards](../directory-structure.md).
 
 ## V01 Versions and responsibilities
@@ -50,3 +52,8 @@ Each package/directory directly owns at most 20 same-family source files, includ
 - Check reordered requests, quick navigation, repeated clicks, permission changes, post-unmount callbacks
 
 See [sources](../sources.md): Vue, Pinia, Vue Router, Vite, Nuxt, DCloud.
+
+## Comments and ecosystem libraries
+
+- Document props, emits, slots and exposed methods with observable behavior. Explain watcher cleanup, stale requests and composable ownership next to the relevant code. [Shared documentation rules](documentation.md) · [Detailed comment rules](frontend-comments.md)
+- For Pinia document store ownership and reset behavior. Check Vite configuration and environment handling and use Vitest only where the project uses it. Verify the rendered interaction when contract changes affect the UI. [vue-expert](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/vue-expert/SKILL.md) · [vue](https://github.com/antfu/skills/blob/891e3274dce6202665d6ad8bf5c5e629c102f31f/skills/vue/SKILL.md) · [pinia](https://github.com/antfu/skills/blob/891e3274dce6202665d6ad8bf5c5e629c102f31f/skills/pinia/SKILL.md) · [vite](https://github.com/antfu/skills/blob/891e3274dce6202665d6ad8bf5c5e629c102f31f/skills/vite/SKILL.md) · [vitest](https://github.com/antfu/skills/blob/891e3274dce6202665d6ad8bf5c5e629c102f31f/skills/vitest/SKILL.md)

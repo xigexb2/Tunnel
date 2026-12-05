@@ -32,15 +32,28 @@ Read only the language and task references you need. Request Chinese when invoki
 | Communication engineering, protocol stacks, and signal algorithms | [English](hardware/communications.md) | [简体中文](zh-CN/hardware/communications.md) |
 | Circuits, schematics, PCB, and hardware delivery | [English](hardware/electronics-pcb.md) | [简体中文](zh-CN/hardware/electronics-pcb.md) |
 | Embedded systems, firmware, and RTOS | [English](hardware/embedded.md) | [简体中文](zh-CN/hardware/embedded.md) |
+| Language documentation and ecosystems | [English](languages/documentation.md) | [简体中文](zh-CN/languages/documentation.md) |
+| C# | [English](languages/csharp.md) | [简体中文](zh-CN/languages/csharp.md) |
+| PHP | [English](languages/php.md) | [简体中文](zh-CN/languages/php.md) |
+| Ruby | [English](languages/ruby.md) | [简体中文](zh-CN/languages/ruby.md) |
+| Shell / Bash | [English](languages/shell.md) | [简体中文](zh-CN/languages/shell.md) |
+| PowerShell | [English](languages/powershell.md) | [简体中文](zh-CN/languages/powershell.md) |
+| Dart | [English](languages/dart.md) | [简体中文](zh-CN/languages/dart.md) |
+| Scala | [English](languages/scala.md) | [简体中文](zh-CN/languages/scala.md) |
+| Lua | [English](languages/lua.md) | [简体中文](zh-CN/languages/lua.md) |
+| Zig | [English](languages/zig.md) | [简体中文](zh-CN/languages/zig.md) |
 | C | [English](languages/c.md) | [简体中文](zh-CN/languages/c.md) |
 | C++ | [English](languages/cpp.md) | [简体中文](zh-CN/languages/cpp.md) |
 | Go | [English](languages/go.md) | [简体中文](zh-CN/languages/go.md) |
 | HTML, CSS, and browser layout | [English](languages/html-css.md) | [简体中文](zh-CN/languages/html-css.md) |
 | Java | [English](languages/java.md) | [简体中文](zh-CN/languages/java.md) |
+| Frontend comments and API documentation | [English](languages/frontend-comments.md) | [简体中文](zh-CN/languages/frontend-comments.md) |
 | JavaScript | [English](languages/javascript.md) | [简体中文](zh-CN/languages/javascript.md) |
 | Kotlin | [English](languages/kotlin.md) | [简体中文](zh-CN/languages/kotlin.md) |
 | Python | [English](languages/python.md) | [简体中文](zh-CN/languages/python.md) |
 | Rust | [English](languages/rust.md) | [简体中文](zh-CN/languages/rust.md) |
+| Rust comments and API documentation | [English](languages/rust-comments.md) | [简体中文](zh-CN/languages/rust-comments.md) |
+| Rust engineering practices | [English](languages/rust-engineering.md) | [简体中文](zh-CN/languages/rust-engineering.md) |
 | SQL and database dialects | [English](languages/sql.md) | [简体中文](zh-CN/languages/sql.md) |
 | Swift | [English](languages/swift.md) | [简体中文](zh-CN/languages/swift.md) |
 | TypeScript | [English](languages/typescript.md) | [简体中文](zh-CN/languages/typescript.md) |

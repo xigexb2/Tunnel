@@ -2,6 +2,8 @@
 
 [English](../../languages/typescript.md) | **简体中文** | [规范索引](../translations.md)
 
+文件头与代码注释见[前端注释与接口文档](frontend-comments.md)。
+
 所有包/目录直接同类源码最多 20 个，测试、声明与第一方生成文件合并计数；设计时按职责划分子包，遵守 [统一目录规范](../directory-structure.md)
 
 先应用 [JavaScript](javascript.md) 的运行时规则；类型系统不能改变网络与浏览器运行语义。
@@ -21,3 +23,8 @@
 - bundler 可打包不等于类型检查通过；类型检查通过不等于外部数据有效
 
 权威依据见 [来源索引](../sources.md)：TypeScript Handbook、TSConfig Reference。
+
+## 注释与生态库
+
+- 用 JSDoc 或项目支持的 TSDoc 说明语义、不变量、错误与取消行为。泛型约束无法独立表达用途时，补充类型参数的含义。 [共同注释要求](documentation.md) · [专项注释](frontend-comments.md)
+- React、Angular 或 RPC 客户端写清生命周期与数据边界上的运行时校验。用仓库已有类型检查和构建命令复验变更。 [typescript-pro](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/typescript-pro/SKILL.md) · [react-expert](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/react-expert/SKILL.md) · [angular-architect](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/angular-architect/SKILL.md)

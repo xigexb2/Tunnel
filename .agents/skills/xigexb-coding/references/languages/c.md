@@ -44,3 +44,8 @@ Each package/directory directly owns at most 20 same-family source files, includ
 - Compilation/simulation do not replace peripheral, timing, power, RF, board validation
 
 See [sources](../sources.md): WG14, POSIX, SEI CERT C, compiler/platform documentation.
+
+## Comments and ecosystem libraries
+
+- Use `/* ... */` for portable file headers and the project's documentation syntax for declarations. Document every function, file-scope object and local static. Put the public contract at the header declaration. State buffer length and units, ownership, alignment, permitted nulls, error status, and interrupt or thread constraints where applicable. [Shared documentation rules](documentation.md)
+- Match libc or the target SDK to hosted or freestanding builds. For POSIX, RTOS or HAL calls, record blocking, ownership and legal calling context. Verify with the target compiler and relevant host or board checks. [memory-safety-patterns](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/plugins/systems-programming/skills/memory-safety-patterns/SKILL.md)

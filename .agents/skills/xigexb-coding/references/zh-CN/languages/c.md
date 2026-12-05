@@ -44,3 +44,8 @@
 - 编译和仿真通过不能替代实际外设、时序、电源、射频与板级验证
 
 权威依据见 [来源索引](../sources.md)：WG14、POSIX、SEI CERT C、编译器与平台文档。
+
+## 注释与生态库
+
+- 文件头用可移植的 `/* ... */`，条目沿用项目文档语法。每个函数、文件作用域对象和局部静态项都写注释，公开契约写在头文件声明处。按需说明缓冲区长度和单位、所有权、对齐、允许为空的条件、错误状态以及中断或线程约束。 [共同注释要求](documentation.md)
+- 按宿主或裸机环境选用 libc 或目标 SDK。POSIX、RTOS 或 HAL 接口写清阻塞、所有权与允许的调用上下文。用目标编译器以及适用的主机或板级检查验证。 [memory-safety-patterns](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/plugins/systems-programming/skills/memory-safety-patterns/SKILL.md)

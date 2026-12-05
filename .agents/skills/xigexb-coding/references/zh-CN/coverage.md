@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 需求与架构 | 不变量、契约、领域、模式、模块、演进 | engineering/architecture.md、engineering/backend.md |
 | 后端 | ToB/ToC、API、事务、任务、多实例、框架 | engineering/backend.md、engineering/frameworks.md |
-| 语言 | Java、Go、Rust、C、C++、Python、JS、TS、Vue、Kotlin、Swift、SQL、HTML/CSS | languages/ |
+| 语言 | 22 个语言或技术条目，涵盖原生注释、框架与生态库 | [跨语言注释与生态入口](languages/documentation.md) |
 | 产品与 UI | 信息架构、配色、排版、表单、表格、状态、无障碍 | product/ui-ux.md、product/design-systems.md |
 | 平台 | Web、原生、混合、跨端、小程序、弱网、升级 | product/mobile.md、engineering/frameworks.md |
 | 算法与性能 | 复杂度、数据结构、数值、并发、背压、测量 | engineering/algorithms.md、engineering/concurrency-performance.md |

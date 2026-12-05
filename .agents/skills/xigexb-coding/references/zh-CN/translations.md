@@ -32,15 +32,28 @@
 | 通信工程、协议栈与信号算法 | [English](../hardware/communications.md) | [简体中文](hardware/communications.md) |
 | 电路、原理图、PCB 与硬件交付 | [English](../hardware/electronics-pcb.md) | [简体中文](hardware/electronics-pcb.md) |
 | 嵌入式、固件与 RTOS | [English](../hardware/embedded.md) | [简体中文](hardware/embedded.md) |
+| 跨语言注释与生态入口 | [English](../languages/documentation.md) | [简体中文](languages/documentation.md) |
+| C# | [English](../languages/csharp.md) | [简体中文](languages/csharp.md) |
+| PHP | [English](../languages/php.md) | [简体中文](languages/php.md) |
+| Ruby | [English](../languages/ruby.md) | [简体中文](languages/ruby.md) |
+| Shell / Bash | [English](../languages/shell.md) | [简体中文](languages/shell.md) |
+| PowerShell | [English](../languages/powershell.md) | [简体中文](languages/powershell.md) |
+| Dart | [English](../languages/dart.md) | [简体中文](languages/dart.md) |
+| Scala | [English](../languages/scala.md) | [简体中文](languages/scala.md) |
+| Lua | [English](../languages/lua.md) | [简体中文](languages/lua.md) |
+| Zig | [English](../languages/zig.md) | [简体中文](languages/zig.md) |
 | C | [English](../languages/c.md) | [简体中文](languages/c.md) |
 | C++ | [English](../languages/cpp.md) | [简体中文](languages/cpp.md) |
 | Go | [English](../languages/go.md) | [简体中文](languages/go.md) |
 | HTML、CSS 与浏览器布局 | [English](../languages/html-css.md) | [简体中文](languages/html-css.md) |
 | Java | [English](../languages/java.md) | [简体中文](languages/java.md) |
+| 前端注释与接口文档 | [English](../languages/frontend-comments.md) | [简体中文](languages/frontend-comments.md) |
 | JavaScript | [English](../languages/javascript.md) | [简体中文](languages/javascript.md) |
 | Kotlin | [English](../languages/kotlin.md) | [简体中文](languages/kotlin.md) |
 | Python | [English](../languages/python.md) | [简体中文](languages/python.md) |
 | Rust | [English](../languages/rust.md) | [简体中文](languages/rust.md) |
+| Rust 注释与 API 文档 | [English](../languages/rust-comments.md) | [简体中文](languages/rust-comments.md) |
+| Rust 工程实践 | [English](../languages/rust-engineering.md) | [简体中文](languages/rust-engineering.md) |
 | SQL 与数据库方言 | [English](../languages/sql.md) | [简体中文](languages/sql.md) |
 | Swift | [English](../languages/swift.md) | [简体中文](languages/swift.md) |
 | TypeScript | [English](../languages/typescript.md) | [简体中文](languages/typescript.md) |

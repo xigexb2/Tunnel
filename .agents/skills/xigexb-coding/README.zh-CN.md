@@ -94,6 +94,8 @@ Skill 先加载核心约定，再按任务涉及的语言和工程领域选择�
 | 移动开发 | [Kotlin](references/zh-CN/languages/kotlin.md)、[Swift](references/zh-CN/languages/swift.md) |
 | 数据开发 | [SQL](references/zh-CN/languages/sql.md) |
 
+完整索引包含 22 个语言或技术条目，涵盖代码注释、框架与常用库。 [跨语言注释与生态入口](references/zh-CN/languages/documentation.md)
+
 ## UI、交互与应用设计
 
 | 任务 | 项目指南 |

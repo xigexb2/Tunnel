@@ -23,3 +23,8 @@ SQL is declarative; correctness depends on models, NULL, transactions, dialects.
 - Follow actual database documentation for transactional DDL, implicit commits, online indexes, locks
 
 The skill does not automatically create .sql files; formal migrations needing them follow the explicitly authorized exception in the personal conventions.
+
+## Comments and ecosystem libraries
+
+- Use the dialect's `-- ` or block comments for maintained file headers, routines and key statements. State expected scope, inputs and results, transaction boundaries, and why locking or index assumptions matter. Document migration recovery where applicable. [Shared documentation rules](documentation.md)
+- Validate PostgreSQL, MySQL, SQL Server or SQLite semantics against the actual engine. Review query plans, parameters and affected rows using representative data and authorized environments. [sql-pro](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/sql-pro/SKILL.md) · [sql-optimization-patterns](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/plugins/developer-essentials/skills/sql-optimization-patterns/SKILL.md)

@@ -2,6 +2,8 @@
 
 [English](../../languages/vue.md) | **简体中文** | [规范索引](../translations.md)
 
+文件头与代码注释见[前端注释与接口文档](frontend-comments.md)。
+
 所有包/目录直接同类源码最多 20 个，测试、声明与第一方生成文件合并计数；设计时按职责划分子包，遵守 [统一目录规范](../directory-structure.md)
 
 ## V01 版本与职责
@@ -50,3 +52,8 @@
 - 验证请求乱序、快速切页、重复点击、权限变化和卸载后的回调
 
 权威依据见 [来源索引](../sources.md)：Vue、Pinia、Vue Router、Vite、Nuxt、DCloud 文档。
+
+## 注释与生态库
+
+- props、emits、slots 和公开方法写清实际可观察行为。watcher 清理、过期请求与 composable 的资源归属就近说明。 [共同注释要求](documentation.md) · [专项注释](frontend-comments.md)
+- Pinia 写明 store 归属和重置行为。核对 Vite 配置与环境变量，Vitest 沿用项目现有配置。契约影响界面时复验实际交互。 [vue-expert](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/vue-expert/SKILL.md) · [vue](https://github.com/antfu/skills/blob/891e3274dce6202665d6ad8bf5c5e629c102f31f/skills/vue/SKILL.md) · [pinia](https://github.com/antfu/skills/blob/891e3274dce6202665d6ad8bf5c5e629c102f31f/skills/pinia/SKILL.md) · [vite](https://github.com/antfu/skills/blob/891e3274dce6202665d6ad8bf5c5e629c102f31f/skills/vite/SKILL.md) · [vitest](https://github.com/antfu/skills/blob/891e3274dce6202665d6ad8bf5c5e629c102f31f/skills/vitest/SKILL.md)

@@ -4,6 +4,8 @@
 
 所有包/目录直接同类源码最多 20 个，测试、声明与第一方生成文件合并计数；设计时按职责划分子包，遵守 [统一目录规范](../directory-structure.md)
 
+代码注释、调用契约及 unsafe 安全说明见 [Rust 注释与 API 文档](rust-comments.md)。
+
 ## R01 类型与所有权
 
 - 读取 edition、MSRV、features、目标三元组和锁文件策略，单文件最多 360 行
@@ -43,6 +45,8 @@
 - `select!` 等组合检查分支取消、饥饿与重复执行，不能仅证明 happy path
 
 ## R05 验证
+
+工作区 lint、特性矩阵、专项测试、异步关闭及依赖审查见 [Rust 工程实践](rust-engineering.md)。
 
 ```text
 cargo fmt --check
@@ -101,3 +105,8 @@ cargo test --locked
 [Cargo clean 文档](https://doc.rust-lang.org/cargo/commands/cargo-clean.html) · [Cargo metadata 文档](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html)
 
 权威依据见 [来源索引](../sources.md)：Rust Reference、Rustonomicon、API Guidelines、Cargo 文档。
+
+## 注释与生态库
+
+- 文件头、所有函数和静态项、关键逻辑均遵循 Rust 注释专项。异步接口写清取消与部分进度。unsafe 接口与实现分别写清调用方义务和本地安全依据。 [共同注释要求](documentation.md) · [专项注释](rust-comments.md)
+- Tokio、Axum、Actix、Serde 或 tracing 按需记录任务归属、请求生命周期、序列化兼容性和敏感字段处理。验证沿用项目现有特性与目标矩阵。 [rust-async-patterns](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/plugins/systems-programming/skills/rust-async-patterns/SKILL.md)

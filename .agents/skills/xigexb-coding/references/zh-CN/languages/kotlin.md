@@ -19,3 +19,8 @@
 - 验证类型、协程取消、状态恢复与实际平台构建，复用 ktlint/detekt 等已有配置
 
 结合 [移动端](../product/mobile.md)、[并发](../engineering/concurrency-performance.md) 与 Kotlin 官方文档执行。
+
+## 注释与生态库
+
+- 函数、属性和伴生对象契约使用 KDoc。按需说明可空语义、协程作用域、取消、dispatcher 要求和异常。 [共同注释要求](documentation.md)
+- Compose 写清状态和副作用归属。Flow 写清冷热流和缓冲语义。Ktor 与 KMP 按实际 Gradle 目标和平台契约验证。 [kotlin-specialist](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/kotlin-specialist/SKILL.md)

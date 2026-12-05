@@ -50,3 +50,8 @@ Each package/directory directly owns at most 20 same-family source files, includ
 - C++ Core Guidelines are engineering guidance rather than the ISO language standard
 
 See [sources](../sources.md): ISO C++, C++ Core Guidelines, SEI CERT C++, compiler documentation.
+
+## Comments and ecosystem libraries
+
+- Use the project's Doxygen or native doc-comment convention for headers, functions, methods, static members and constants. Keep the public contract at the declaration. Document ownership transfer, reference or view invalidation, template requirements, exceptions and thread safety when applicable. [Shared documentation rules](documentation.md)
+- For STL and Boost, check actual iterator, view and allocator lifetimes. For Qt, document object ownership and thread affinity. Use the project's CMake presets or build system and run sanitizer checks where supported. [cpp-pro](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/cpp-pro/SKILL.md) · [memory-safety-patterns](https://github.com/wshobson/agents/blob/e66c24f24d475dff3d34cc3042038b4003ced44e/plugins/systems-programming/skills/memory-safety-patterns/SKILL.md)

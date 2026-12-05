@@ -63,3 +63,8 @@
 - 优先定位分配、GC、锁、线程阻塞、连接等待和 N+1，再决定优化
 
 权威依据见 [来源索引](../sources.md)：JLS、JDK API、JEP 491/505、框架官方文档。
+
+## 注释与生态库
+
+- 类、字段、构造器和方法使用 Javadoc。按需说明可空性、单位、所有权、线程安全及实际异常。`@param` 与签名对应，有返回值的方法使用 `@return`。 [共同注释要求](documentation.md)
+- Spring Boot 与 JPA 注明事务归属、延迟加载和代理边界，Netty 注明缓冲区所有权和事件循环约束。沿用仓库的 Maven 或 Gradle 验证流程。 [java-architect](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/java-architect/SKILL.md) · [spring-boot-engineer](https://github.com/Jeffallan/claude-skills/blob/e03fbee5ab93d4172dedad0019211b9ca9af5ed2/plugin/skills/spring-boot-engineer/SKILL.md)
