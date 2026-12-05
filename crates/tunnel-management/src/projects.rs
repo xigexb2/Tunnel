@@ -3,12 +3,14 @@
 use crate::{
     Api, ApiError,
     accounts::{check_permission, session_account},
-    failure, write_guard,
+    failure,
+    role_permissions::{self, RolePermissions},
+    write_guard,
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, State as AppState},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     routing::get,
 };
 use serde::Deserialize;
@@ -22,21 +24,17 @@ use tunnel_storage::{
 };
 use uuid::Uuid;
 
+const PROJECTS: &str = "/api/v1/projects";
+const MEMBERS: &str = "/api/v1/projects/{project}/members";
+const SERVICES: &str = "/api/v1/projects/{project}/services";
+const SERVICE: &str = "/api/v1/projects/{project}/services/{service}";
+
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
-        .route("/api/v1/projects", get(list).post(create))
-        .route(
-            "/api/v1/projects/{project}/members",
-            get(members).put(set_member),
-        )
-        .route(
-            "/api/v1/projects/{project}/services",
-            get(services).post(create_service),
-        )
-        .route(
-            "/api/v1/projects/{project}/services/{service}",
-            axum::routing::delete(revoke_service),
-        )
+        .route(PROJECTS, get(list).post(create))
+        .route(MEMBERS, get(members).put(set_member))
+        .route(SERVICES, get(services).post(create_service))
+        .route(SERVICE, axum::routing::delete(revoke_service))
 }
 
 pub(super) fn requested(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
@@ -221,11 +219,13 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
 
 async fn create(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Json(input): Json<Name>,
 ) -> Api {
     write_guard(&headers)?;
     let _guard = state.mapping_gate.write().await;
+    role_permissions::authorize(&permissions, &state, &headers, PROJECTS, &Method::POST).await?;
     let actor = human(&state, &headers, Permission::Configure).await?;
     let project_name = name(
         &input.name,
@@ -259,12 +259,14 @@ async fn members(
 
 async fn set_member(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
     Path(project): Path<Uuid>,
     headers: HeaderMap,
     Json(input): Json<Member>,
 ) -> Api {
     write_guard(&headers)?;
     let _guard = state.mapping_gate.write().await;
+    role_permissions::authorize(&permissions, &state, &headers, MEMBERS, &Method::PUT).await?;
     let (actor, scope) = owner(&state, &headers, project).await?;
     let username = input.username.trim();
     if username.is_empty() {
@@ -319,12 +321,14 @@ async fn services(
 
 async fn create_service(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
     Path(project): Path<Uuid>,
     headers: HeaderMap,
     Json(input): Json<Service>,
 ) -> Api {
     write_guard(&headers)?;
     let _guard = state.mapping_gate.write().await;
+    role_permissions::authorize(&permissions, &state, &headers, SERVICES, &Method::POST).await?;
     let (actor, scope) = owner(&state, &headers, project).await?;
     let service_name = name(
         &input.name,
@@ -349,11 +353,13 @@ async fn create_service(
 
 async fn revoke_service(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
     Path((project, service)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
 ) -> Api {
     write_guard(&headers)?;
     let _guard = state.mapping_gate.write().await;
+    role_permissions::authorize(&permissions, &state, &headers, SERVICE, &Method::DELETE).await?;
     let (actor, scope) = owner(&state, &headers, project).await?;
     let service = service.to_string();
     if !state

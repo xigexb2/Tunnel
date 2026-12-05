@@ -83,12 +83,12 @@ export function deliveryEventLabel(delivery: Delivery) {
 export const when = (seconds: number) => seconds > 0 ? new Date(seconds * 1000).toLocaleString('zh-CN') : '—'
 export const channels = (signal?: AbortSignal) =>
   api<{ enabled: boolean; channels: Channel[] }>('/notification-channels', 'GET', undefined, signal)
-export const rules = () => api<{ rules: Rule[] }>('/alert-rules')
-export const alertInstances = () => api<{ alerts: Alert[] }>('/alerts')
+export const rules = (signal?: AbortSignal) => api<{ rules: Rule[] }>('/alert-rules', 'GET', undefined, signal)
+export const alertInstances = (signal?: AbortSignal) => api<{ alerts: Alert[] }>('/alerts', 'GET', undefined, signal)
 export type DeliveryPage = { deliveries: Delivery[]; backlog: NotificationBacklog; total: number; page: number; page_size: number }
 export const listDeliveries = (query: URLSearchParams, signal: AbortSignal) =>
   api<DeliveryPage>('/notification-deliveries?' + query, 'GET', undefined, signal)
-export const enqueue = (path: string) => api<{ operation_id: string }>(path, 'POST')
+export const enqueue = (path: string, signal: AbortSignal) => api<{ operation_id: string }>(path, 'POST', undefined, signal)
 export const channelDetails = (id: string, signal: AbortSignal) =>
   api<ChannelDetails>('/notification-channels/' + encodeURIComponent(id), 'GET', undefined, signal)
 export const previewRule = (input: RulePreviewInput, signal: AbortSignal) =>

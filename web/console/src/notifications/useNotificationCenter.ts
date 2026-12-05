@@ -72,12 +72,14 @@ export function useNotificationCenter(props: { devices: Client[] }) {
     .filter(([value]) => !['pending', 'firing', 'resolved', 'active'].includes(value))
     .map(([value, label]) => ({ value, label }))
   const pendingStates = new Set(['queued', 'sending', 'retry_wait'])
-  let disposed = false
+  const lifetime = new AbortController()
   let timer: number | undefined
   let deliveryTimer: number | undefined
   let deliveryRequest: AbortController | undefined
+  let catalogRequest: AbortController | undefined
 
   async function loadDeliveries(page = deliveryPage.page, size = deliveryPage.pageSize, silent = false) {
+    if (lifetime.signal.aborted) return
     window.clearTimeout(deliveryTimer)
     deliveryTimer = undefined
     deliveryRequest?.abort()
@@ -133,11 +135,15 @@ export function useNotificationCenter(props: { devices: Client[] }) {
   }
 
   async function load(silent = false) {
-    if (loading.value) return
+    if (lifetime.signal.aborted) return
+    catalogRequest?.abort()
+    const request = new AbortController()
+    catalogRequest = request
+    const { signal } = request
     loading.value = true
     try {
-      const [catalog, configured, observed] = await Promise.all([channels(), rules(), alertInstances()])
-      if (disposed) return
+      const [catalog, configured, observed] = await Promise.all([channels(signal), rules(signal), alertInstances(signal)])
+      if (signal.aborted) return
       channelRows.value = catalog.channels
       ruleRows.value = configured.rules
       alerts.value = observed.alerts
@@ -146,9 +152,12 @@ export function useNotificationCenter(props: { devices: Client[] }) {
       error.value = ''
       if (tab.value === 'deliveries') await loadDeliveries(deliveryPage.page, deliveryPage.pageSize, silent)
     } catch (reason) {
-      if (!disposed && !silent) error.value = reason instanceof ApiError ? reason.message : '无法加载通知中心'
+      if (!signal.aborted && !silent) error.value = reason instanceof ApiError ? reason.message : '无法加载通知中心'
     } finally {
-      loading.value = false
+      if (catalogRequest === request) {
+        catalogRequest = undefined
+        loading.value = false
+      }
     }
   }
 
@@ -164,26 +173,27 @@ export function useNotificationCenter(props: { devices: Client[] }) {
       okType: 'danger',
       cancelText: '取消',
       async onOk() {
-        if (!canConfigure.value) return
+        if (!canConfigure.value || lifetime.signal.aborted) return
         try {
-          await api('/alert-rules/' + encodeURIComponent(row.id) + '?revision=' + row.revision, 'DELETE')
+          await api('/alert-rules/' + encodeURIComponent(row.id) + '?revision=' + row.revision, 'DELETE', undefined, lifetime.signal)
           await load()
         } catch (reason) {
-          error.value = reason instanceof ApiError ? reason.message : '删除失败'
+          if (!lifetime.signal.aborted) error.value = reason instanceof ApiError ? reason.message : '删除失败'
         }
       },
     })
   }
 
   async function submit(id: string, retry: boolean) {
-    if (!canConfigure.value || actionKey.value) return
+    if (!canConfigure.value || actionKey.value || lifetime.signal.aborted) return
     actionKey.value = id
     error.value = ''
     accepted.value = ''
     try {
       const path = retry ? '/notification-deliveries/' + encodeURIComponent(id) + '/retry'
         : '/notification-channels/' + encodeURIComponent(id) + '/test'
-      const result = await enqueue(path)
+      const result = await enqueue(path, lifetime.signal)
+      if (lifetime.signal.aborted) return
       highlight.value = result.operation_id
       selectedChannel.value = undefined
       selectedStatus.value = undefined
@@ -195,7 +205,7 @@ export function useNotificationCenter(props: { devices: Client[] }) {
       await nextTick()
       await loadDeliveries()
     } catch (reason) {
-      error.value = reason instanceof ApiError ? reason.message : '无法提交投递'
+      if (!lifetime.signal.aborted) error.value = reason instanceof ApiError ? reason.message : '无法提交投递'
     } finally {
       actionKey.value = ''
     }
@@ -262,9 +272,10 @@ export function useNotificationCenter(props: { devices: Client[] }) {
   })
 
   onUnmounted(() => {
-    disposed = true
+    lifetime.abort()
     window.clearTimeout(deliveryTimer)
     deliveryRequest?.abort()
+    catalogRequest?.abort()
     if (timer !== undefined) window.clearInterval(timer)
   })
 

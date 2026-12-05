@@ -63,10 +63,10 @@ async fn save(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    let owner = &account.username;
     let device = device.to_string();
     input.validate(&path).map_err(failure)?;
     let reserved = if let Some(listen) = input.listen.filter(|_| input.enabled) {
+        let owner = &account.username;
         let mapping = listener_mapping(&state, owner, &path).await?;
         if mapping.provider == device
             || !state
@@ -90,7 +90,8 @@ async fn save(
     } else {
         None
     };
-    let _guard = state.mapping_gate.write().await;
+    let guard = Arc::clone(&state.mapping_gate).write_owned().await;
+    let owner = &account.username;
     recheck_config_write(
         &permissions,
         &state,
@@ -109,22 +110,29 @@ async fn save(
             ));
         }
     }
-    let Some(operation) = state
-        .db
-        .save_visitor_access(owner, &path, &device, &input)
-        .await
-        .map_err(failure)?
-    else {
-        return Err(ApiError(StatusCode::NOT_FOUND, "访问者映射不存在"));
-    };
-    if !input.enabled || input.listen.is_none() {
-        state.stop_visitor_route(owner, &path, &device).await;
-    }
-    state
-        .history
-        .operation(owner, &path, "visitor_access_saved", "success");
+    let enabled = input.enabled;
+    // 持久化后立即撤销运行连接，管理端断开时也完成操作。
+    let operation = tokio::spawn(async move {
+        let _guard = guard;
+        let owner = &account.username;
+        let operation = state
+            .db
+            .save_visitor_access(owner, &path, &device, &input)
+            .await
+            .map_err(failure)?
+            .ok_or(ApiError(StatusCode::NOT_FOUND, "访问者映射不存在"))?;
+        if !input.enabled || input.listen.is_none() {
+            state.stop_visitor_route(owner, &path, &device).await;
+        }
+        state
+            .history
+            .operation(owner, &path, "visitor_access_saved", "success");
+        Ok::<_, ApiError>(operation)
+    })
+    .await
+    .map_err(failure)??;
     Ok(Json(json!({
-        "enabled": input.enabled,
+        "enabled": enabled,
         "operation_id": operation.operation_id,
         "revision": operation.revision.to_string(),
     })))
@@ -169,7 +177,7 @@ async fn remove(
     Path((path, device)): Path<(String, Uuid)>,
 ) -> Api {
     write_guard(&headers)?;
-    let _guard = state.mapping_gate.write().await;
+    let guard = Arc::clone(&state.mapping_gate).write_owned().await;
     crate::role_permissions::authorize(
         &permissions,
         &state,
@@ -179,20 +187,24 @@ async fn remove(
     )
     .await?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    let owner = &account.username;
     let device = device.to_string();
-    let Some(operation) = state
-        .db
-        .remove_visitor_access(owner, &path, &device)
-        .await
-        .map_err(failure)?
-    else {
-        return Err(ApiError(StatusCode::NOT_FOUND, "访问授权不存在"));
-    };
-    state.stop_visitor_route(owner, &path, &device).await;
-    state
-        .history
-        .operation(owner, &path, "revoke_visitor_grant", "success");
+    let operation = tokio::spawn(async move {
+        let _guard = guard;
+        let owner = &account.username;
+        let operation = state
+            .db
+            .remove_visitor_access(owner, &path, &device)
+            .await
+            .map_err(failure)?
+            .ok_or(ApiError(StatusCode::NOT_FOUND, "访问授权不存在"))?;
+        state.stop_visitor_route(owner, &path, &device).await;
+        state
+            .history
+            .operation(owner, &path, "revoke_visitor_grant", "success");
+        Ok::<_, ApiError>(operation)
+    })
+    .await
+    .map_err(failure)??;
     Ok(Json(json!({
         "deleted": true,
         "operation_id": operation.operation_id,

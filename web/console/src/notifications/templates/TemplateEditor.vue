@@ -13,7 +13,7 @@ import {
 import { templateEventLabel, templateFormatLabels, templateFormats, templateStateLabel } from './presentation'
 
 const props = defineProps<{ channel: Channel; template: ChannelTemplate; catalog: ChannelTemplateCatalog }>()
-const emit = defineEmits<{ close: []; updated: [template: ChannelTemplate] }>()
+const emit = defineEmits<{ close: []; updated: [channelId: string, template: ChannelTemplate] }>()
 const catalog = shallowRef(props.catalog)
 const tab = ref('preview')
 const editing = shallowRef(props.template)
@@ -59,10 +59,11 @@ function close() {
 
 async function reviewLatest() {
   const current = editing.value
+  const channelId = props.channel.id
   if (action.value) return
   action.value = 'review'
   try {
-    const latest = await channelTemplates(props.channel.id, lifetime.signal)
+    const latest = await channelTemplates(channelId, lifetime.signal)
     if (lifetime.signal.aborted) return
     const row = latest.items.find(item => item.event_type === current.event_type && item.phase === current.phase)
     if (!row) {
@@ -71,7 +72,7 @@ async function reviewLatest() {
     }
     catalog.value = latest
     editing.value = row
-    emit('updated', row)
+    emit('updated', channelId, row)
     conflict.value = false
     error.value = ''
   } catch (reason) {
@@ -83,6 +84,7 @@ async function reviewLatest() {
 
 async function apply(next: 'preview' | 'default' | 'save' | 'reset') {
   const row = editing.value
+  const channelId = props.channel.id
   const renders = next === 'preview' || next === 'default'
   const content = next === 'default' ? row.default_content : { ...draft.value }
   if (action.value || !content || (conflict.value && !renders)
@@ -91,20 +93,20 @@ async function apply(next: 'preview' | 'default' | 'save' | 'reset') {
   error.value = ''
   try {
     if (renders) {
-      const result = await previewTemplate(props.channel.id, row, content, lifetime.signal)
+      const result = await previewTemplate(channelId, row, content, lifetime.signal)
       if (!lifetime.signal.aborted) {
         if (next === 'default') defaultPreview.value = result
         else preview.value = result
       }
     } else {
       const updated = next === 'save'
-        ? await saveTemplate(props.channel.id, row, content, lifetime.signal)
-        : await resetTemplate(props.channel.id, row, lifetime.signal)
+        ? await saveTemplate(channelId, row, content, lifetime.signal)
+        : await resetTemplate(channelId, row, lifetime.signal)
       if (lifetime.signal.aborted) return
       editing.value = updated
       tab.value = 'content'
       draft.value = { title: updated.title, body: updated.body }
-      emit('updated', updated)
+      emit('updated', channelId, updated)
       confirmation.value = undefined
       message.success(next === 'save' ? '模板已保存' : '已恢复渠道默认模板')
     }

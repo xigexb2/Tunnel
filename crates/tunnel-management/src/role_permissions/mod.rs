@@ -53,22 +53,7 @@ impl RolePermissions {
     pub async fn open(data: &Path) -> Result<Self> {
         let path = data.join("console-role-permissions.json");
         let read = path.clone();
-        let mut policy = tokio::task::spawn_blocking(move || persistence::load(&read)).await??;
-        for stored in policy.0.values_mut() {
-            let grants = Arc::make_mut(&mut stored.grants);
-            *grants = std::mem::take(grants)
-                .into_iter()
-                .map(|grant| {
-                    if grant == "page.devices" {
-                        "page.clients".to_owned()
-                    } else if let Some(action) = grant.strip_prefix("devices.") {
-                        format!("clients.{action}")
-                    } else {
-                        grant
-                    }
-                })
-                .collect();
-        }
+        let policy = tokio::task::spawn_blocking(move || persistence::load(&read)).await??;
         for (role, stored) in &policy.0 {
             ensure!(ROLES.contains(&role.as_str()), "角色授权包含未知或保留角色");
             ensure!(stored.revision > 0, "角色授权版本无效");

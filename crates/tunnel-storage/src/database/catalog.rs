@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 const SQLITE: &str = "SELECT m.name AS table_name, c.name AS column_name, c.type AS column_type, \
     m.type AS table_kind, '' AS table_collation, CAST(c.pk AS BIGINT) AS primary_position, \
     CAST(c.\"notnull\" AS BIGINT) AS required FROM sqlite_master m, pragma_table_xinfo(m.name) c \
-    WHERE m.type IN ('table','view') AND m.name NOT LIKE 'sqlite_%' ORDER BY m.name,c.cid LIMIT 8193";
+    WHERE m.type IN ('table','view') AND m.name NOT GLOB 'sqlite_*' ORDER BY m.name,c.cid LIMIT 8193";
 const POSTGRES: &str = "SELECT CAST(r.relname AS text) AS table_name, COALESCE(CAST(a.attname AS text),'') AS column_name, \
     COALESCE(format_type(a.atttypid,a.atttypmod),'') AS column_type, CAST(r.relkind AS text) AS table_kind, '' AS table_collation, \
     CAST(COALESCE(array_position(p.conkey,a.attnum),0) AS bigint) AS primary_position, \

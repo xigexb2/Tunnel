@@ -59,11 +59,10 @@ async function load(refreshChannels = false) {
     if (refreshChannels) {
       const result = await channels(signal)
       if (signal.aborted) return
+      const previous = selectedChannel.value
       channelList.value = result.channels
-      if (!selectedChannel.value) {
-        channelId.value = result.channels[0]?.id
-        catalog.value = undefined
-      }
+      if (!selectedChannel.value) setChannel(result.channels[0]?.id)
+      else if (previous?.kind !== selectedChannel.value.kind) setChannel(selectedChannel.value.id)
     }
     if (channelId.value) {
       const result = await channelTemplates(channelId.value, signal)
@@ -79,19 +78,24 @@ async function load(refreshChannels = false) {
   }
 }
 
-function selectChannel(id: string) {
-  if (channelId.value === id) return
+function setChannel(id: string | undefined) {
   editing.value = undefined
   channelId.value = id
   catalog.value = undefined
+}
+
+function selectChannel(id: string) {
+  if (channelId.value === id) return
+  setChannel(id)
   void load()
 }
 
-function updateTemplate(updated: ChannelTemplate) {
+function updateTemplate(sourceChannelId: string, updated: ChannelTemplate) {
   const current = catalog.value
-  if (!current) return
+  if (!current || !editing.value || sourceChannelId !== channelId.value) return
   const items = current.items.map(row => row.event_type === updated.event_type && row.phase === updated.phase ? updated : row)
   catalog.value = { ...current, items }
+  if (request) void load(true)
 }
 
 watch(canManage, allowed => {
@@ -99,9 +103,7 @@ watch(canManage, allowed => {
   else {
     request?.abort()
     channelList.value = []
-    channelId.value = undefined
-    catalog.value = undefined
-    editing.value = undefined
+    setChannel(undefined)
   }
 }, { immediate: true })
 onUnmounted(() => request?.abort())
@@ -154,7 +156,8 @@ onUnmounted(() => request?.abort())
       <div v-else class="template-loading" />
     </a-spin>
     <ListPagination v-if="total" :page="page" :page-size="pageSize" :total="total" :disabled="loading" @change="setPage" />
-    <TemplateEditor v-if="editing && selectedChannel && catalog" :channel="selectedChannel" :template="editing"
+    <TemplateEditor v-if="editing && selectedChannel && catalog" :key="selectedChannel.id"
+      :channel="selectedChannel" :template="editing"
       :catalog="catalog" @close="editing = undefined" @updated="updateTemplate" />
   </section>
 </template>

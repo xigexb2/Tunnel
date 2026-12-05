@@ -1,10 +1,13 @@
 //! 管理临时私有访问窗口，并在持久变更后切断相应设备的存量访问
 
-use crate::{Api, ApiError, accounts::auth, failure, write_guard};
+use super::lock_change;
+use crate::{
+    Api, ApiError, accounts::auth, failure, role_permissions::RolePermissions, write_guard,
+};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Query, State as AppState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     routing::{get, post},
 };
 use serde::Deserialize;
@@ -14,10 +17,13 @@ use tunnel_authorization::Permission;
 use tunnel_session::State;
 use tunnel_storage::{GrantTarget, PrivateGrantInput};
 
+const GRANTS: &str = "/api/v1/private-access/grants";
+const REVOKE: &str = "/api/v1/private-access/grants/revoke";
+
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
-        .route("/api/v1/private-access/grants", get(list).put(save))
-        .route("/api/v1/private-access/grants/revoke", post(revoke))
+        .route(GRANTS, get(list).put(save))
+        .route(REVOKE, post(revoke))
 }
 
 #[derive(Deserialize)]
@@ -54,46 +60,57 @@ async fn list(
 
 async fn save(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Json(input): Json<PrivateGrantInput>,
 ) -> Api {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let _guard = state.mapping_gate.write().await;
-    let owner = &account.username;
-    if !state
-        .db
-        .save_private_grant(owner, &input, tunnel_pki::now())
-        .await
-        .map_err(failure)?
-    {
-        return Err(ApiError(StatusCode::NOT_FOUND, "私有映射或访问设备不可用"));
-    }
-    stop_access(&state, owner, &input.target, "save_private_grant").await;
+    let (guard, owner) = lock_change(&state, &permissions, &headers, GRANTS, &Method::PUT).await?;
+    // 提交授权和撤销旧连接持有同一把锁，并在请求断开后继续执行。
+    tokio::spawn(async move {
+        let _guard = guard;
+        if !state
+            .db
+            .save_private_grant(&owner, &input, tunnel_pki::now())
+            .await
+            .map_err(failure)?
+        {
+            return Err(ApiError(StatusCode::NOT_FOUND, "私有映射或访问设备不可用"));
+        }
+        stop_access(&state, &owner, &input.target, "save_private_grant").await;
+        Ok(())
+    })
+    .await
+    .map_err(failure)??;
     Ok(Json(json!({"updated": true})))
 }
 
 async fn revoke(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Json(target): Json<GrantTarget>,
 ) -> Api {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let _guard = state.mapping_gate.write().await;
-    let owner = &account.username;
-    if !state
-        .db
-        .revoke_private_grant(owner, &target)
-        .await
-        .map_err(failure)?
-    {
-        return Err(ApiError(
-            StatusCode::NOT_FOUND,
-            "未找到可撤销的私有访问授权",
-        ));
-    }
-    stop_access(&state, owner, &target, "revoke_private_grant").await;
+    let (guard, owner) = lock_change(&state, &permissions, &headers, REVOKE, &Method::POST).await?;
+    tokio::spawn(async move {
+        let _guard = guard;
+        if !state
+            .db
+            .revoke_private_grant(&owner, &target)
+            .await
+            .map_err(failure)?
+        {
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "未找到可撤销的私有访问授权",
+            ));
+        }
+        stop_access(&state, &owner, &target, "revoke_private_grant").await;
+        Ok(())
+    })
+    .await
+    .map_err(failure)??;
     Ok(Json(json!({"updated": true})))
 }
 
