@@ -2,6 +2,7 @@
 
 mod key_issue;
 mod operations;
+mod recovery;
 mod revocation;
 mod rows;
 mod runtime;

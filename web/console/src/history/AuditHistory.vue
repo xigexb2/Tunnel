@@ -29,6 +29,7 @@ const actionNames: Record<string, string> = {
   device_enabled: '恢复客户端接入', device_disabled: '暂停客户端接入',
   device_key_revealed: '查看客户端密钥', device_key_issue: '使用客户端密钥申请证书',
   client_certificate_downloaded: '下载客户端证书',
+  client_certificate_recovery_downloaded: '下载设备证书恢复包',
   mapping_creation_delegate: '委托新建映射', mapping_creation_revoke: '撤销映射委托',
   mapping_delegate: '委托映射配置', mapping_reclaim: '收回映射配置', mapping_local_publish: '提供端发布映射',
   recovered: '数据库恢复',

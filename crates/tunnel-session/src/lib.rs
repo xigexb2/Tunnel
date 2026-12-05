@@ -23,6 +23,7 @@ mod device_uses;
 pub mod history;
 mod managed_visitors;
 pub mod metrics;
+pub mod mqtt_runtime;
 pub mod notification_metrics;
 mod visitor_ports;
 pub use managed_visitors::{VisitorLease, VisitorLife};
@@ -80,6 +81,7 @@ pub struct State {
     pub domain_certificates_changed: watch::Sender<()>,
     pub relay_protocols: RelayProtocols,
     pub mqtt_profiles: Arc<std::sync::RwLock<HashSet<String>>>,
+    pub mqtt_runtime: mqtt_runtime::MqttRuntime,
     /// 专用 TCP 中继的空闲保活时间，单位为秒，零禁用保活
     pub relay_tcp_keepalive_secs: u16,
     /// 专用中继的接入或承载握手期限
@@ -117,6 +119,7 @@ impl State {
             domain_certificates_changed: watch::Sender::new(()),
             relay_protocols: RelayProtocols::new(RelayProtocol::Wss),
             mqtt_profiles: Arc::default(),
+            mqtt_runtime: mqtt_runtime::MqttRuntime::default(),
             relay_tcp_keepalive_secs: 0,
             relay_handshake_timeout: std::time::Duration::from_secs(5),
             relay_ticket_timeout: std::time::Duration::from_secs(8),

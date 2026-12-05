@@ -32,6 +32,16 @@ pub struct Bridge {
     pub alpn_protocol: Option<Vec<u8>>,
 }
 
+/// Broker 确认连接之后的各 MQTT 隧道接入阶段。
+#[derive(Clone, Copy)]
+pub enum AcceptStage {
+    BootstrapSubscription,
+    WaitingForPeer,
+    DeviceTls,
+    DeviceAuthorization,
+    SessionTopics,
+}
+
 /// 建立设备侧会话，握手和首次主题切换成功后交付应用流
 pub async fn connect(
     config: &BrokerConfig,
@@ -42,7 +52,7 @@ pub async fn connect(
     let mut tls = (*tls).clone();
     tls.enable_early_data = false;
     tls.resumption = rustls::client::Resumption::disabled();
-    let link = raw::Link::open(config, peer, Role::Client).await?;
+    let link = raw::Link::open(config, peer, Role::Client, || {}).await?;
     let (stream, link) = link.into_stream();
     let tls = timeout(
         HANDSHAKE_TIMEOUT,
@@ -73,13 +83,33 @@ pub async fn accept_authorized<T, F>(
 where
     F: Future<Output = Result<T>>,
 {
+    accept_authorized_observed(config, peer, tls, authorize, |_| {}).await
+}
+
+/// 执行设备授权并报告实际到达的接入阶段，以定位中断位置。
+pub async fn accept_authorized_observed<T, F>(
+    config: &BrokerConfig,
+    peer: &PeerTopics,
+    tls: Arc<ServerConfig>,
+    authorize: impl FnOnce(&CertificateDer<'static>) -> F,
+    observe: impl Fn(AcceptStage) + Clone + Send + 'static,
+) -> Result<(Bridge, T)>
+where
+    F: Future<Output = Result<T>>,
+{
     let mut tls = (*tls).clone();
     tls.max_early_data_size = 0;
     tls.send_half_rtt_data = false;
     tls.send_tls13_tickets = 0;
-    let mut link = raw::Link::open(config, peer, Role::Server).await?;
+    let broker_ready = observe.clone();
+    let mut link = raw::Link::open(config, peer, Role::Server, move || {
+        broker_ready(AcceptStage::BootstrapSubscription);
+    })
+    .await?;
+    observe(AcceptStage::WaitingForPeer);
     link.wait_for_peer().await?;
     let (stream, link) = link.into_stream();
+    observe(AcceptStage::DeviceTls);
     let tls = timeout(
         HANDSHAKE_TIMEOUT,
         TlsAcceptor::from(Arc::new(tls)).accept(stream),
@@ -88,10 +118,12 @@ where
     .context("MQTT 隧道客户端认证超时")??;
     let tls = tls.into();
     let certificates = peer_certificates(&tls)?;
+    observe(AcceptStage::DeviceAuthorization);
     let authorized = timeout(HANDSHAKE_TIMEOUT, authorize(&certificates[0]))
         .await
         .context("确认 MQTT 隧道设备授权超时")??;
     let alpn_protocol = tls.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+    observe(AcceptStage::SessionTopics);
     let stream = session::start(tls, link, peer.clone(), Role::Server).await?;
     Ok((
         Bridge {

@@ -3,6 +3,16 @@ import { credentialApi } from '../../../accounts/credential-api'
 
 export type MqttRelayCredential = { username: string; has_password: boolean; has_tls_identity: boolean }
 
+export type MqttRelayActivity = {
+  online_devices: number
+  waiting_devices: number
+  connecting_devices: number
+  retrying_devices: number
+  observed_at: number | null
+  last_connected_at: number | null
+  last_failure: { stage: string; at: number } | null
+}
+
 export type MqttRelay = {
   id: string
   label: string
@@ -16,6 +26,7 @@ export type MqttRelay = {
   server: MqttRelayCredential
   clients: (MqttRelayCredential & { ref: string })[]
   source: 'managed' | 'deployment'
+  activity?: MqttRelayActivity | null
 }
 
 export type BrokerTlsIdentity = { cert_pem: string; key_pem: string }

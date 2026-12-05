@@ -37,6 +37,10 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route("/api/v1/accounts/{username}", patch(update_account))
         .route(DEVICE_ACCESS_PATH, get(device_access).patch(update_device))
         .route(device_certificate::PATH, post(device_certificate::download))
+        .route(
+            device_certificate::RECOVER_PATH,
+            post(device_certificate::recover),
+        )
         .layer(DefaultBodyLimit::max(4096))
 }
 

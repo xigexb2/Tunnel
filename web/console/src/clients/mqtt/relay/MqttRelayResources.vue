@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { ApiError } from '../../../api'
 import { useCompactContent } from '../../../layout/useCompactContent'
 import ListPagination from '../../../lists/ListPagination.vue'
 import { useConsole } from '../../../store'
 import { brokerAddress, deleteMqttRelay, mqttRelays, type MqttRelay } from './api'
+import MqttRelayActivityCell from './MqttRelayActivityCell.vue'
 import MqttRelayEditor from './MqttRelayEditor.vue'
 
 const state = useConsole()
@@ -20,9 +21,19 @@ const loading = ref(false)
 const error = ref('')
 const action = ref('')
 const revision = ref(0)
+const backgroundRevision = ref(0)
 const editor = ref<{ relay?: MqttRelay; readonly: boolean }>()
 const lifetime = new AbortController()
-onBeforeUnmount(() => lifetime.abort())
+let refreshTimer: number | undefined
+onMounted(() => {
+  refreshTimer = window.setInterval(() => {
+    if (!document.hidden && !editor.value && !loading.value && !action.value) backgroundRevision.value++
+  }, 15_000)
+})
+onBeforeUnmount(() => {
+  window.clearInterval(refreshTimer)
+  lifetime.abort()
+})
 
 function setPage(next: number, size: number) {
   page.value = size === pageSize.value ? next : 1
@@ -30,9 +41,11 @@ function setPage(next: number, size: number) {
 }
 
 watch(search, () => { page.value = 1 })
-watch([search, page, pageSize, revision, () => state.account?.username], ([keyword, current, size], previous, cleanup) => {
+watch([search, page, pageSize, revision, () => state.account?.username, backgroundRevision], (currentQuery, previous, cleanup) => {
+  const [keyword, current, size] = currentQuery
+  const background = previous?.[5] !== currentQuery[5] && currentQuery.slice(0, 5).every((value, index) => value === previous?.[index])
   const request = new AbortController()
-  loading.value = true
+  loading.value = !background
   error.value = ''
   const timer = window.setTimeout(async () => {
     try {
@@ -117,10 +130,13 @@ function confirmDelete(relay: MqttRelay) {
       <vxe-column v-if="!compact" title="认证" width="130">
         <template #default="{ row }">{{ row.allow_shared ? '允许共用' : '独立认证' }}</template>
       </vxe-column>
-      <vxe-column title="状态" width="84">
+      <vxe-column v-if="!compact" title="配置状态" width="96">
         <template #default="{ row }">
           <a-tag :color="row.enabled ? 'success' : undefined">{{ row.enabled ? '启用' : '停用' }}</a-tag>
         </template>
+      </vxe-column>
+      <vxe-column title="运行状态" :min-width="compact ? 198 : 255" class-name="wrap-table-cell">
+        <template #default="{ row }"><MqttRelayActivityCell :relay="row" /></template>
       </vxe-column>
       <vxe-column title="操作" :width="canManage ? 136 : 76" fixed="right" align="center">
         <template #default="{ row }">

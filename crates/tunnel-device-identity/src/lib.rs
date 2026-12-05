@@ -17,8 +17,10 @@ pub use wire::{DialConfig, TransportToken, UpstreamProxy};
 
 mod bootstrap;
 mod deployment;
+mod replacement;
 mod store;
 pub use deployment::DeploymentFiles;
+pub use replacement::ReplacementIdentity;
 use store::IdentityStore;
 
 /// 绑定证书、私钥和本代的共享 TLS 配置。

@@ -90,10 +90,15 @@ impl Drop for AbortOnDrop {
 }
 
 impl Link {
-    pub async fn open(config: &BrokerConfig, peer: &PeerTopics, role: Role) -> Result<Self> {
+    pub async fn open(
+        config: &BrokerConfig,
+        peer: &PeerTopics,
+        role: Role,
+        connected: impl FnOnce() + Send + 'static,
+    ) -> Result<Self> {
         peer.validate()?;
         let topics = peer.pair(role, None);
-        let (mut routing, client, incoming, events) = broker::open(config).await?;
+        let (mut routing, client, incoming, events) = broker::open(config, connected).await?;
         let (outgoing, route) = watch::channel(topics.outgoing);
         let (allowed, accepted_topics) = watch::channel(InboundTopics {
             current: topics.incoming.clone(),

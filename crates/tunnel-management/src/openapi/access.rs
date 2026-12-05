@@ -100,7 +100,20 @@ pub(super) fn register(document: &mut Value) {
     });
     download["responses"]["404"] = json!({"description":"当前账号没有该客户端的可下载证书", "content":{"application/json":{"schema":reference("Error")}}});
     download["responses"]["428"] = json!({"description":"需要验证当前账号身份", "content":{"application/json":{"schema":reference("Error")}}});
+    let mut recover = download.clone();
+    recover["operationId"] = json!("recoverClientCertificate");
+    recover["summary"] = json!("签发并下载过期设备证书恢复包");
+    recover["description"] = json!(
+        "需要管理会话、clients.key 与 rotation.manage 权限，并提交本次操作的密码或动态码。仅为当前账号所属、仍允许接入且活动证书已过期的设备签发。设备用恢复证书完成双向认证后启用下一代证书。"
+    );
+    recover["responses"]["404"]["description"] = json!("设备不存在或不属于当前账号");
+    recover["responses"]["409"]["description"] =
+        json!("设备证书未过期、设备无法接入或证书代次已更新");
+    if let Some(responses) = recover["responses"].as_object_mut() {
+        responses.remove("428");
+    }
     paths["/clients/{id}/certificate"]["post"] = download;
+    paths["/clients/{id}/certificate/recover"]["post"] = recover;
     paths["/clients/{id}/access"] = json!({
         "get":Access::Read.operation("deviceAccess", "读取设备接入状态及授权版本", std::slice::from_ref(&device), None, reference("DeviceAccess")),
         "patch":Access::SessionWrite.operation("setDeviceAccess", "暂停或恢复设备接入", &[device], Some(verification(object(
@@ -183,9 +196,14 @@ fn mqtt_schemas(schemas: &mut Value) {
     relay["source"] = json!({"type":"string","enum":["managed","deployment"]});
     relay["has_ca"] =
         json!({"type":"boolean","description":"是否已配置可用的 ML-DSA-65 Broker CA"});
+    relay["activity"] = json!({
+        "oneOf": [reference("MqttRelayActivity"), {"type":"null"}],
+        "description":"列表中的当前进程观测，停用返回 null"
+    });
     let mut output_required = required.to_vec();
     output_required.extend(["id", "source", "has_ca", "clients"]);
     schemas["MqttRelay"] = object(&output_required, relay);
+    mqtt_activity_schema(schemas);
     schemas["MqttRelayPage"] = object(
         &["items", "total", "page", "page_size"],
         json!({
@@ -215,6 +233,34 @@ fn mqtt_schemas(schemas: &mut Value) {
         }),
     );
     schemas["MqttRelayInput"] = object(&required, input);
+}
+
+fn mqtt_activity_schema(schemas: &mut Value) {
+    let count = json!({"type":"integer","minimum":0});
+    let timestamp = json!({"type":["integer","null"],"description":"Unix 纪元秒"});
+    let failure = object(
+        &["stage", "at"],
+        json!({
+            "stage":{"type":"string","enum":["broker_connection","bootstrap_subscription",
+                "waiting_for_peer","device_tls","device_authorization","session_topics","control_handshake","disconnected"]},
+            "at":{"type":"integer","description":"Unix 纪元秒"}
+        }),
+    );
+    schemas["MqttRelayActivity"] = object(
+        &[
+            "online_devices",
+            "waiting_devices",
+            "connecting_devices",
+            "retrying_devices",
+            "observed_at",
+            "last_connected_at",
+            "last_failure",
+        ],
+        json!({
+            "online_devices":count,"waiting_devices":count,"connecting_devices":count,"retrying_devices":count,
+            "observed_at":timestamp,"last_connected_at":timestamp,"last_failure":{"oneOf":[failure,{"type":"null"}]}
+        }),
+    );
 }
 
 fn mqtt_paths(paths: &mut Value, id: &Value) {

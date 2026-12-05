@@ -151,7 +151,8 @@ fn accepts(path: &str) -> bool {
                 })
                 && uri.query().is_none()
         }
-        ["", "clients", id, "access" | "revoke" | "certificate"] => {
+        ["", "clients", id, "access" | "revoke" | "certificate"]
+        | ["", "clients", id, "certificate", "recover"] => {
             Uuid::parse_str(id).is_ok() && uri.query().is_none()
         }
         ["", "system", "backup", "settings" | "test"] => uri.query().is_none(),

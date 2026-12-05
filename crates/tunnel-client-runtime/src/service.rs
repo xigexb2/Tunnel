@@ -17,6 +17,8 @@ use tunnel_transport::{self as wire, Socket};
 
 use super::relay_pool::RelayConnectors;
 
+mod identity_recovery;
+
 const CONTROL_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const CONTROL_STABLE_AFTER: Duration = Duration::from_secs(15);
 const TOKEN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
@@ -95,6 +97,7 @@ pub async fn prepare_control_with_mqtt(
     relay: Option<&RelayOptions>,
     mqtt: Option<&MqttOptions>,
 ) -> Result<PreparedControl> {
+    ensure!(id.identity.expires_at > tunnel_pki::now(), "设备证书已过期");
     if let Some(mqtt) = mqtt {
         ensure!(relay.is_none(), "MQTT 接入不能同时配置直连工作中继");
         let (socket, bridge) = timeout(CONTROL_CONNECT_TIMEOUT, async {
@@ -207,7 +210,7 @@ pub async fn serve_monitored_with_mqtt(
     mut prepared: Option<PreparedControl>,
 ) -> Result<()> {
     let mut jobs = JoinSet::new();
-    let _reports = mqtt
+    let mut reports = mqtt
         .is_none()
         .then(|| crate::p2p::report_queue::start(config.clone(), identity.subscribe()));
     let slots = Arc::new(Semaphore::new(256));
@@ -215,6 +218,20 @@ pub async fn serve_monitored_with_mqtt(
     let mut refresh_after = Instant::now();
     loop {
         let old = identity.borrow().clone();
+        if old.identity.expires_at <= tunnel_pki::now() {
+            prepared = None;
+            jobs.shutdown().await;
+            if let Some(mut workers) = reports.take() {
+                workers.shutdown().await;
+            }
+            identity_recovery::recover(&config, &identity, mqtt.is_some(), &phase).await;
+            reports = Some(crate::p2p::report_queue::start(
+                config.clone(),
+                identity.subscribe(),
+            ));
+            retry = RetryBackoff::default();
+            continue;
+        }
         let connection = match prepared.take() {
             Some(connection) => Ok(connection),
             None => prepare_control_with_mqtt(&config, &old, relay.as_ref(), mqtt.as_ref()).await,
@@ -224,16 +241,21 @@ pub async fn serve_monitored_with_mqtt(
             Ok(connection) => {
                 phase.send_replace(ConnectionPhase::Online);
                 let online_since = Instant::now();
-                let result = control(
-                    &config,
-                    &old,
-                    &slots,
-                    &mut jobs,
-                    connection,
-                    &mut extensions,
-                    identity.subscribe(),
+                let remaining = old.identity.expires_at.saturating_sub(tunnel_pki::now());
+                let result = timeout(
+                    Duration::from_secs(remaining.max(0) as u64),
+                    control(
+                        &config,
+                        &old,
+                        &slots,
+                        &mut jobs,
+                        connection,
+                        &mut extensions,
+                        identity.subscribe(),
+                    ),
                 )
-                .await;
+                .await
+                .unwrap_or_else(|error| Err(error).context("当前控制连接的设备证书已过期"));
                 if online_since.elapsed() >= CONTROL_STABLE_AFTER {
                     retry = RetryBackoff::default();
                 }
@@ -252,10 +274,9 @@ pub async fn serve_monitored_with_mqtt(
             }
             Err(error) => {
                 extensions.logs.record(Event::ControlDisconnected);
-                ensure!(
-                    identity.borrow().identity.expires_at > tunnel_pki::now(),
-                    "设备身份已过期"
-                );
+                if old.identity.expires_at <= tunnel_pki::now() {
+                    continue;
+                }
                 if mqtt.is_none() && connection_failed && Instant::now() >= refresh_after {
                     refresh_after = Instant::now() + TOKEN_REFRESH_INTERVAL;
                     match config.refresh_transport_token(&old).await {

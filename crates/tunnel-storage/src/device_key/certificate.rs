@@ -14,6 +14,8 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+mod recover;
+
 pub(crate) const CERTIFICATE_BUNDLE_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS client_certificate_bundles (
     client_id VARCHAR(36) PRIMARY KEY, fingerprint VARCHAR(64) NOT NULL, sealed_key TEXT NOT NULL,
@@ -150,7 +152,7 @@ impl Database {
         self.lock_device(&mut tx, &device).await?;
         let mut now = pki::now();
         let mut record = self
-            .read_client_certificate(&mut tx, owner, &device, now)
+            .read_client_certificate(&mut tx, owner, &device, now, false)
             .await?;
         if record.is_none() {
             let Some(previous) = self
@@ -166,7 +168,7 @@ impl Database {
             self.lock_device(&mut tx, &device).await?;
             now = pki::now();
             record = self
-                .read_client_certificate(&mut tx, owner, &device, now)
+                .read_client_certificate(&mut tx, owner, &device, now, false)
                 .await?;
             if record.is_none()
                 && self
@@ -184,7 +186,31 @@ impl Database {
         let Some((fingerprint, sealed_key, chain)) = record else {
             return Ok(None);
         };
-        let key = cipher.open_client_certificate(&device, &fingerprint, &sealed_key)?;
+        let bundle = self
+            .finish_certificate_download(
+                &mut tx,
+                cipher,
+                &device,
+                actor,
+                (fingerprint, sealed_key, chain),
+                "client_certificate_downloaded",
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(Some(bundle))
+    }
+
+    /// 解封 ZIP 私钥并在同一事务记录授权交付，不记录凭据内容。
+    async fn finish_certificate_download(
+        &self,
+        tx: &mut NativeTransaction,
+        cipher: &DeviceKeyCipher,
+        device: &str,
+        actor: &str,
+        (fingerprint, sealed_key, chain): DownloadRecord,
+        action: &str,
+    ) -> Result<ClientCertificateBundle> {
+        let key = cipher.open_client_certificate(device, &fingerprint, &sealed_key)?;
         // 签发链由客户端叶证书和 Tunnel CA 组成，根 CA 只留在服务端。
         let (_, issuer) = chain
             .split_once("-----END CERTIFICATE-----")
@@ -195,22 +221,21 @@ impl Database {
             "客户端证书链的 Tunnel CA 数量无效"
         );
         let tunnel_ca = issuer.to_owned();
-        native_transaction!(&mut tx, connection, {
+        native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(ACCESS_AUDIT)))
-                .bind(now * 1000)
+                .bind(pki::now() * 1000)
                 .bind(Uuid::new_v4().to_string())
                 .bind(actor)
-                .bind(&device)
-                .bind("client_certificate_downloaded")
+                .bind(device)
+                .bind(action)
                 .execute(connection)
                 .await?;
         });
-        tx.commit().await?;
-        Ok(Some(ClientCertificateBundle {
+        Ok(ClientCertificateBundle {
             chain,
             key,
             tunnel_ca,
-        }))
+        })
     }
 
     async fn read_client_certificate(
@@ -219,6 +244,7 @@ impl Database {
         owner: &str,
         device: &str,
         now: i64,
+        recovery: bool,
     ) -> Result<Option<DownloadRecord>> {
         let record = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(concat!(
@@ -228,14 +254,15 @@ impl Database {
                 "LEFT JOIN device_identities i ON i.device=b.client_id ",
                 "WHERE b.client_id=? AND o.owner=? AND c.expires>? ",
                 "AND NOT EXISTS(SELECT 1 FROM device_revocations r WHERE r.device=b.client_id) ",
-                "AND (i.fingerprint=c.fingerprint OR EXISTS(SELECT 1 FROM device_rotation_operations op ",
+                "AND (i.fingerprint=c.fingerprint OR ((i.device IS NULL OR ?=1) AND EXISTS(SELECT 1 FROM device_rotation_operations op ",
                 "WHERE op.device=b.client_id AND op.candidate_fingerprint=c.fingerprint ",
                 "AND op.expected_generation=COALESCE(i.generation,0) AND op.deadline>? ",
-                "AND op.status IN ('verifying','needs_attention')))",
+                "AND op.status IN ('verifying','needs_attention'))))",
             ))))
             .bind(device)
             .bind(owner)
             .bind(now)
+            .bind(i64::from(recovery))
             .bind(now)
             .fetch_optional(connection)
             .await?

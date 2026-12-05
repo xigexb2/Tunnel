@@ -84,7 +84,8 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
           :active="tab === 'extensions'" @saving="saving = $event" @dirty="extensionsDirty = $event" @history="showHistory" />
       </a-tab-pane>
       <a-tab-pane v-if="canRotate || canViewKey" key="certificate" tab="证书" :disabled="saving && tab !== 'certificate'">
-        <ClientCertificateDownload v-if="tab === 'certificate' && canViewKey" class="certificate-action" :client="client" />
+        <ClientCertificateDownload v-if="tab === 'certificate' && canViewKey" class="certificate-action" :client="client"
+          :can-recover="!client.online && state.can('rotation.manage')" />
         <DeviceRotation v-if="tab === 'certificate' && canRotate" :devices="[client]" :initial-device="client.id" fixed-device
           :can-configure="state.can('rotation.manage')" @saving="saving = $event" />
       </a-tab-pane>

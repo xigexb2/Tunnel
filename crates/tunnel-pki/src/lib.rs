@@ -309,6 +309,15 @@ pub fn device_certificate_expires_at(pem: &str) -> Result<i64> {
     Ok(certificate.validity().not_after.timestamp())
 }
 
+/// 比较两张设备叶证书的主体。调用方须独立验证候选证书链和网关授权。
+pub fn same_device_certificate_subject(previous: &str, candidate: &str) -> Result<bool> {
+    let previous = pqc_certificates(previous)?;
+    let candidate = pqc_certificates(candidate)?;
+    let old = parse_certificate(previous.first().context("缺少已保存设备叶证书")?.as_ref())?;
+    let new = parse_certificate(candidate.first().context("缺少候选设备叶证书")?.as_ref())?;
+    Ok(old.subject().as_raw() == new.subject().as_raw())
+}
+
 /// 使用新文件写入并同步，调用者负责将完整文件原子重命名为正式代次
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut options = fs::OpenOptions::new();

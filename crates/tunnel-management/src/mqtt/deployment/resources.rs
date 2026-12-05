@@ -88,7 +88,22 @@ async fn list(
         .iter()
         .skip(offset)
         .take(page_size as usize)
-        .map(|(id, profile)| describe(id, profile))
+        .map(|(id, profile)| {
+            let mut row = describe(id, profile);
+            let activity = profile.enabled.then(|| state.mqtt_runtime.relay_activity(id));
+            row["activity"] = activity.map_or(Value::Null, |summary| {
+                json!({
+                    "online_devices": summary.online_devices,
+                    "waiting_devices": summary.waiting_devices,
+                    "connecting_devices": summary.connecting_devices,
+                    "retrying_devices": summary.retrying_devices,
+                    "observed_at": summary.observed_at,
+                    "last_connected_at": summary.last_connected_at,
+                    "last_failure": summary.last_failure.map(|(stage, at)| json!({ "stage": stage.as_str(), "at": at })),
+                })
+            });
+            row
+        })
         .collect();
     Ok(Json(
         json!({ "items": items, "total": visible.len(), "page": page, "page_size": page_size }),

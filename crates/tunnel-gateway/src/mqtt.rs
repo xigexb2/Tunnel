@@ -14,7 +14,10 @@ pub use tunnel_mqtt::{
 };
 use tunnel_pki as pki;
 use tunnel_protocol::control_auth::EXTENSIONS_TLS_ALPN;
-use tunnel_session::State;
+use tunnel_session::{
+    State,
+    mqtt_runtime::{MqttPeerActivity, MqttPeerRegistration, MqttStage},
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct MqttPeer {
@@ -28,6 +31,7 @@ struct Task {
     peer: MqttPeer,
     stop: watch::Sender<bool>,
     job: JoinHandle<()>,
+    _registration: MqttPeerRegistration,
 }
 
 impl Drop for Task {
@@ -70,14 +74,23 @@ pub async fn run_mqtt(
         for (id, peer) in incoming {
             tasks.entry(id).or_insert_with(|| {
                 let (stop, stopped) = watch::channel(false);
+                let registration = state
+                    .mqtt_runtime
+                    .register(&peer.profile_id, &peer.device_id);
                 let job = tokio::spawn(serve_peer(
                     peer.clone(),
                     state.clone(),
                     tls.clone(),
                     hooks.clone(),
                     stopped,
+                    registration.activity(),
                 ));
-                Task { peer, stop, job }
+                Task {
+                    peer,
+                    stop,
+                    job,
+                    _registration: registration,
+                }
             });
         }
         if registrations.changed().await.is_err() {
@@ -106,6 +119,7 @@ async fn serve_peer(
     mut tls: watch::Receiver<Tls>,
     hooks: ServerHooks,
     mut stop: watch::Receiver<bool>,
+    activity: MqttPeerActivity,
 ) {
     let mut delay = Duration::from_secs(1);
     loop {
@@ -113,6 +127,8 @@ async fn serve_peer(
             break;
         }
         let configuration = tls.borrow_and_update().clone();
+        activity.advance(MqttStage::BrokerConnection);
+        let observed = activity.clone();
         let bridge = tokio::select! {
             _ = stop.changed() => break,
             changed = tls.changed() => {
@@ -121,7 +137,7 @@ async fn serve_peer(
                 }
                 continue;
             }
-            result = tunnel_mqtt::accept_authorized(
+            result = tunnel_mqtt::accept_authorized_observed(
                 &peer.broker,
                 &peer.topics,
                 configuration.mqtt,
@@ -132,10 +148,18 @@ async fn serve_peer(
                     &peer.profile_id,
                     configuration.expires_at,
                 ),
+                move |stage| observed.advance(match stage {
+                    tunnel_mqtt::AcceptStage::BootstrapSubscription => MqttStage::BootstrapSubscription,
+                    tunnel_mqtt::AcceptStage::WaitingForPeer => MqttStage::WaitingForPeer,
+                    tunnel_mqtt::AcceptStage::DeviceTls => MqttStage::DeviceTls,
+                    tunnel_mqtt::AcceptStage::DeviceAuthorization => MqttStage::DeviceAuthorization,
+                    tunnel_mqtt::AcceptStage::SessionTopics => MqttStage::SessionTopics,
+                }),
             ) => result,
         };
         let outcome = match bridge {
             Ok((bridge, authorized)) => {
+                activity.advance(MqttStage::ControlHandshake);
                 let started = Instant::now();
                 let (cancel, request) = oneshot::channel();
                 let target_headers = bridge.alpn_protocol.as_deref() == Some(EXTENSIONS_TLS_ALPN);
@@ -146,6 +170,7 @@ async fn serve_peer(
                     hooks.clone(),
                     request,
                     target_headers,
+                    activity.clone(),
                 );
                 tokio::pin!(session);
                 let outcome = tokio::select! {
@@ -166,6 +191,7 @@ async fn serve_peer(
         if let Err(error) = outcome {
             tracing::debug!(%error, client_id = %peer.device_id, "MQTT 桥接会话已结束");
         }
+        activity.retry();
         let spread = (delay / 4).as_millis() as u64 + 1;
         let jitter = (uuid::Uuid::new_v4().as_u128() as u64) % spread;
         tokio::select! {

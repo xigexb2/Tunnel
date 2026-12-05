@@ -260,14 +260,18 @@ enum Ack {
 }
 
 /// 返回订阅句柄、发布句柄、入站队列与需持续驱动的 MQTT 事件循环
-pub(crate) async fn open(
+pub(crate) async fn open<F>(
     config: &BrokerConfig,
+    connected: F,
 ) -> Result<(
     Routing,
     AsyncClient,
     mpsc::Receiver<Publish>,
-    impl Future<Output = Result<()>> + use<>,
-)> {
+    impl Future<Output = Result<()>> + use<F>,
+)>
+where
+    F: FnOnce() + Send + 'static,
+{
     let options = config.options().await?;
     let (client, events) = AsyncClient::builder(options)
         .capacity(MQTT_QUEUE)
@@ -282,7 +286,7 @@ pub(crate) async fn open(
         routing,
         client,
         payload_rx,
-        poll_events(events, payload_tx, confirmed_tx),
+        poll_events(events, payload_tx, confirmed_tx, Some(connected)),
     ))
 }
 
@@ -319,9 +323,15 @@ async fn poll_events(
     mut events: EventLoop,
     payload: mpsc::Sender<Publish>,
     confirmed: mpsc::Sender<Ack>,
+    mut connected: Option<impl FnOnce() + Send + 'static>,
 ) -> Result<()> {
     loop {
         match events.poll().await.context("MQTT Broker 连接失败")? {
+            Event::Incoming(Packet::ConnAck(_)) => {
+                if let Some(connected) = connected.take() {
+                    connected();
+                }
+            }
             Event::Incoming(Packet::Publish(packet)) if !packet.retain => {
                 timeout(IO_TIMEOUT, payload.send(packet))
                     .await

@@ -9,80 +9,14 @@ use forward::operations::{
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, watch},
-    time::{Interval, MissedTickBehavior, interval, sleep, timeout},
+    time::{Interval, MissedTickBehavior, interval, timeout},
 };
 use tunnel_logging::LogArgs;
 
+mod settings;
+use settings::Settings;
+
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// 同一运行代次的连接配置与已验证设备身份
-struct Settings {
-    config: identity::Config,
-    relay: Option<forward::RelayOptions>,
-    mqtt: Option<forward::MqttOptions>,
-    active: Arc<identity::ActiveIdentity>,
-    log_path: PathBuf,
-}
-
-impl Settings {
-    /// 按启动或重载权限加载身份。重载仅验证现有材料，启动可发起签发
-    async fn load(
-        config: identity::Config,
-        relay: Option<forward::RelayOptions>,
-        mqtt: Option<forward::MqttOptions>,
-        log_path: PathBuf,
-        allow_issue: bool,
-    ) -> Result<Self> {
-        let active = match (mqtt.is_some(), allow_issue) {
-            (true, true) => config.ensure_mqtt_identity()?,
-            (true, false) => config
-                .verify_mqtt_identity()?
-                .context("设备身份尚未初始化")?,
-            (false, true) => ensure_identity(&config).await?,
-            (false, false) => config.verify().await?.context("设备身份尚未签发")?,
-        };
-        let active = Arc::new(active);
-        forward::validate_relay(&active, relay.as_ref())?;
-        Ok(Self {
-            config,
-            relay,
-            mqtt,
-            active,
-            log_path,
-        })
-    }
-
-    fn same_configuration(&self, other: &Self) -> bool {
-        self.config.endpoint == other.config.endpoint
-            && self.config.source == other.config.source
-            && self.config.web_ca == other.config.web_ca
-            && self.config.client_key == other.config.client_key
-            && self.config.web_endpoint == other.config.web_endpoint
-            && self.config.dial == other.config.dial
-            && self.config.control_heartbeat_secs == other.config.control_heartbeat_secs
-            && self.relay == other.relay
-            && self.mqtt == other.mqtt
-    }
-}
-
-/// 复用同一份已落盘的候选申请，等待服务端恢复首次签发或取回传输口令。
-async fn ensure_identity(config: &identity::Config) -> Result<identity::ActiveIdentity> {
-    let mut backoff = forward::RetryBackoff::default();
-    loop {
-        match config.ensure_identity().await {
-            Err(error) if identity::is_retryable_enrollment_error(&error) => {
-                let delay = backoff.next_delay();
-                tracing::warn!(
-                    error = %format_args!("{error:#}"),
-                    retry_delay_ms = delay.as_millis() as u64,
-                    "设备身份初始化暂未完成，将按退避间隔重试"
-                );
-                sleep(delay).await;
-            }
-            result => return result,
-        }
-    }
-}
 
 /// 签发期间发布启动状态，并保持本机停止命令可用。
 async fn startup_operations(
@@ -114,7 +48,13 @@ async fn startup_operations(
 
 enum Switch {
     Stop(Request),
-    Reload(Request, Box<(Settings, Option<forward::PreparedControl>)>),
+    Reload(Request, Box<ReloadCandidate>),
+}
+
+struct ReloadCandidate {
+    settings: Settings,
+    control: Option<forward::PreparedControl>,
+    replacement: Option<identity::ReplacementIdentity>,
 }
 
 /// 监督本机运维请求和连接代次。旧扩展退出后才接管新代次或确认停机
@@ -145,16 +85,15 @@ pub(super) async fn run(
     tokio::pin!(shutdown);
     let mut polling = interval(Duration::from_millis(200));
     polling.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut settings = tokio::select! {
+    let (mut settings, mut prepared) = tokio::select! {
         result = &mut shutdown => return result,
         request = startup_operations(&host, &mut polling, relay_configured) => {
             return host.respond(request, Ok(ClientStatus::stopped()));
         }
-        result = Settings::load(config, relay, mqtt, log_path, true) => result?,
+        result = Box::pin(Settings::start(config, relay, mqtt, log_path)) => result?,
     };
     let (logs, archive) = forward::DeviceLogCapture::open(settings.log_path.clone());
     let mut generation = 1;
-    let mut prepared = None;
     let result = async {
         loop {
             let initial = if prepared.is_some() {
@@ -179,7 +118,7 @@ pub(super) async fn run(
                 observed_runtime,
                 applied,
                 settings.config.clone(),
-                observed_identity,
+                observed_identity.clone(),
             ));
             let (outcome, extension_finished) = {
                 // 独立保存控制任务状态，避免中继握手和本机重载的 Future 同时推高主线程栈峰值。
@@ -209,10 +148,25 @@ pub(super) async fn run(
             }
             match outcome? {
                 Some(Switch::Reload(request, next)) => {
-                    let (candidate, connection) = *next;
+                    let ReloadCandidate {
+                        settings: candidate,
+                        control,
+                        replacement,
+                    } = *next;
+                    if let Some(replacement) = replacement
+                        && let Err(error) = candidate.config.commit_replacement(replacement)
+                    {
+                        // 旧控制任务已退出，已在后台成功切换的身份仍可用于下一次连接。
+                        settings.active = observed_identity.borrow().clone();
+                        tracing::warn!(%error, "网关已确认候选连接，但未能提交本机替换证书");
+                        if host.respond(request, Err(OperationError::IdentityChanged)).is_err() {
+                            tracing::debug!("无法发布本机运维应答");
+                        }
+                        continue;
+                    }
                     settings = candidate;
                     generation += 1;
-                    prepared = connection;
+                    prepared = control;
                     let phase = if prepared.is_some() {
                         ConnectionPhase::Online
                     } else {
@@ -289,24 +243,40 @@ impl LocalOperations<'_> {
         }
     }
 
-    async fn reload(
-        &self,
-    ) -> std::result::Result<Option<(Settings, Option<forward::PreparedControl>)>, OperationError>
-    {
-        let (candidate, log) = timeout(RELOAD_TIMEOUT, self.load_candidate())
-            .await
-            .map_err(|_| OperationError::ConfigurationRejected)?
-            .map_err(|_| OperationError::ConfigurationRejected)?;
+    async fn reload(&self) -> std::result::Result<Option<ReloadCandidate>, OperationError> {
+        let previous = self.active.borrow().clone();
+        let expired = matches!(
+            *self.phase.borrow(),
+            ConnectionPhase::IdentityExpired | ConnectionPhase::RecoveringIdentity
+        );
+        let candidate_error = if expired {
+            OperationError::ReplacementIdentityRequired
+        } else {
+            OperationError::ConfigurationRejected
+        };
+        let (candidate, log, replacement) = timeout(
+            RELOAD_TIMEOUT,
+            Box::pin(self.load_candidate(expired.then_some(previous.as_ref()))),
+        )
+        .await
+        .map_err(|_| candidate_error)?
+        .map_err(|error| {
+            tracing::debug!(%error, "客户端重载候选配置校验失败");
+            candidate_error
+        })?;
         if &log != self.log || candidate.log_path != self.current.log_path {
             return Err(OperationError::LoggingRestartRequired);
         }
-        let previous = self.active.borrow().clone();
-        if candidate.active.identity.chain != previous.identity.chain {
+        if replacement.is_none() && candidate.active.identity.chain != previous.identity.chain {
             return Err(OperationError::IdentityChanged);
         }
-        if candidate.mqtt.is_some() {
+        if candidate.mqtt.is_some() && replacement.is_none() {
             // Broker 同一客户端标识只接受一个活跃连接。先释放旧连接，再使用候选配置重连。
-            return Ok(Some((candidate, None)));
+            return Ok(Some(ReloadCandidate {
+                settings: candidate,
+                control: None,
+                replacement: None,
+            }));
         }
         if self.current.same_configuration(&candidate)
             && *self.phase.borrow() == ConnectionPhase::Online
@@ -325,10 +295,17 @@ impl LocalOperations<'_> {
         .await
         .map_err(|_| OperationError::GatewayUnavailable)?
         .map_err(|_| OperationError::GatewayUnavailable)?;
-        Ok(Some((candidate, Some(connection))))
+        Ok(Some(ReloadCandidate {
+            settings: candidate,
+            control: Some(connection),
+            replacement,
+        }))
     }
 
-    async fn load_candidate(&self) -> Result<(Settings, LogArgs)> {
+    async fn load_candidate(
+        &self,
+        expired: Option<&identity::ActiveIdentity>,
+    ) -> Result<(Settings, LogArgs, Option<identity::ReplacementIdentity>)> {
         let matches = self.matches.clone();
         let cli = tokio::task::spawn_blocking(move || resolve_cli(&matches)).await??;
         let data_path = cli.data_directory()?;
@@ -346,8 +323,20 @@ impl LocalOperations<'_> {
             config.directory == self.current.config.directory && self.generation < u64::MAX,
             "重载不能修改客户端数据目录"
         );
+        if let Some(expired) = expired {
+            ensure!(
+                cli.mqtt.is_some() == self.current.mqtt.is_some(),
+                "替换过期身份时不能修改接入方式"
+            );
+            let replacement = config
+                .prepare_replacement(Some(expired), cli.mqtt.is_some())
+                .await?;
+            let candidate =
+                Settings::with_identity(config, relay, cli.mqtt, log_path, replacement.active())?;
+            return Ok((candidate, cli.log, Some(replacement)));
+        }
         let candidate = Settings::load(config, relay, cli.mqtt, log_path, false).await?;
-        Ok((candidate, cli.log))
+        Ok((candidate, cli.log, None))
     }
 }
 

@@ -163,7 +163,7 @@ impl Config {
         self.activate(stored)
     }
 
-    fn deployment_files(&self) -> Result<&DeploymentFiles> {
+    pub(super) fn deployment_files(&self) -> Result<&DeploymentFiles> {
         match &self.source {
             IdentitySource::Deployment(files) => Ok(files),
             IdentitySource::EnrollmentRoot(_) => {
@@ -225,7 +225,7 @@ impl Config {
         }
     }
 
-    async fn refresh_stored(&self, stored: &mut StoredIdentity) -> Result<bool> {
+    pub(super) async fn refresh_stored(&self, stored: &mut StoredIdentity) -> Result<bool> {
         let (_, csr) = pki::make_csr(Some(&stored.identity.key))?;
         let include_tunnel_ca = stored.identity_ca.is_some();
         let request = Request {

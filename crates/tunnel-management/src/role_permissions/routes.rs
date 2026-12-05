@@ -102,6 +102,9 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "clients/{id}/key" | "clients/{id}/certificate" if *method == Method::POST => {
             Any(&["clients.key"])
         }
+        "clients/{id}/certificate/recover" if *method == Method::POST => {
+            All(&["clients.key", "rotation.manage"])
+        }
         "clients/{id}" if *method == Method::DELETE => Any(&["clients.delete"]),
         "clients/{id}/access" | "clients/{id}/bandwidth" | "clients/{id}/runtime-extensions" => {
             match read {

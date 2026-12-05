@@ -28,6 +28,8 @@ pub enum ConnectionPhase {
     Connecting,
     Online,
     Reconnecting,
+    RecoveringIdentity,
+    IdentityExpired,
     Stopped,
 }
 
@@ -191,6 +193,7 @@ pub enum OperationError {
     ConfigurationRejected,
     GatewayUnavailable,
     IdentityChanged,
+    ReplacementIdentityRequired,
     LoggingRestartRequired,
 }
 
@@ -200,6 +203,9 @@ impl std::fmt::Display for OperationError {
             Self::ConfigurationRejected => "启动配置校验失败，未切换配置",
             Self::GatewayUnavailable => "新配置的网关预检失败，未切换配置",
             Self::IdentityChanged => "设备身份在重载时发生变化，未切换配置",
+            Self::ReplacementIdentityRequired => {
+                "设备证书已过期，请配置管理员授权的同一设备的新证书、私钥和 Tunnel CA 后重载"
+            }
             Self::LoggingRestartRequired => "日志级别或日志目录已变更，请重启客户端生效",
         })
     }

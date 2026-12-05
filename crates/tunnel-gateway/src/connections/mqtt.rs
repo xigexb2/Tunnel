@@ -12,7 +12,7 @@ use tokio::{
 };
 use tunnel_pki as pki;
 use tunnel_protocol::{Request, binary::envelope::Protocol, snapshot::WorkBinding};
-use tunnel_session::{DeviceUse, State};
+use tunnel_session::{DeviceUse, State, mqtt_runtime::MqttPeerActivity};
 use tunnel_storage::{self as store, Client};
 use tunnel_transport::{self as wire, BridgeServer, BridgeStreamKind, Io, Socket};
 
@@ -74,6 +74,7 @@ pub(crate) async fn serve(
     hooks: ServerHooks,
     mut cancel: tokio::sync::oneshot::Receiver<()>,
     target_headers: bool,
+    activity: MqttPeerActivity,
 ) -> Result<()> {
     let mut server = BridgeServer::new(Box::new(device_stream::DeviceStream::new(
         stream,
@@ -98,7 +99,9 @@ pub(crate) async fn serve(
             }
         };
         let (state, hooks, peer) = (state_ref.clone(), hooks_ref.clone(), peer_ref.clone());
-        primary.spawn(async move { serve_control(state, first, peer, hooks, target_headers).await });
+        primary.spawn(async move {
+            serve_control(state, first, peer, hooks, target_headers, activity).await
+        });
         loop {
             tokio::select! {
                 biased;
@@ -158,6 +161,7 @@ async fn serve_control(
     peer: Peer,
     hooks: ServerHooks,
     target_headers: bool,
+    activity: MqttPeerActivity,
 ) -> Result<()> {
     ensure!(
         matches!(
@@ -189,6 +193,7 @@ async fn serve_control(
     let access_token = access_token.as_ref().and_then(|token| token.to_str().ok());
     let oidc_expiry = hooks.oidc_expires(access_token, &peer.device.id)?;
     capabilities.mqtt = true;
+    capabilities.mqtt_activity = Some(activity);
     capabilities.work_revision = true;
     capabilities.mapping_assignment = capabilities.config_snapshot;
     capabilities.device_logs = true;
