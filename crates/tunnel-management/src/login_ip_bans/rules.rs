@@ -46,6 +46,13 @@ struct Entry {
     source: SourceRule,
 }
 
+impl Entry {
+    /// 登录判定与管理台测试共用有效期和来源匹配逻辑。
+    fn matches(&self, lookup: &SourceLookup, time: u64) -> bool {
+        self.rule.active(time) && lookup.matches(&self.source)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Rules(Arc<Store>);
 
@@ -87,9 +94,21 @@ impl Rules {
         let lookup = SourceLookup::new(ip);
         self.read()
             .iter()
-            .filter(|entry| entry.rule.active(time) && lookup.matches(&entry.source))
+            .filter(|entry| entry.matches(&lookup, time))
             .map(|entry| entry.rule.expires_at.unwrap_or(u64::MAX))
             .max()
+    }
+
+    /// 读取当前快照中命中的规则，按规则列表顺序返回。
+    pub(super) fn matching(&self, ip: IpAddr) -> Vec<BanRule> {
+        let time = now();
+        let lookup = SourceLookup::new(ip);
+        self.read()
+            .iter()
+            .rev()
+            .filter(|entry| entry.matches(&lookup, time))
+            .map(|entry| entry.rule.clone())
+            .collect()
     }
 
     pub(super) fn page(&self, keyword: &str, offset: usize, limit: usize) -> (Vec<BanRule>, usize) {

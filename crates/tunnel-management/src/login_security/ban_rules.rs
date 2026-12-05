@@ -13,7 +13,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::Arc;
+use std::{net::IpAddr, sync::Arc};
 use tunnel_session::State;
 use tunnel_storage::{SourceLookup, SourceRule};
 use uuid::Uuid;
@@ -21,7 +21,36 @@ use uuid::Uuid;
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/ban-rules", get(list).post(create))
+        .route("/ban-rules/test", get(test_match))
         .route("/ban-rules/{id}", put(update).delete(remove))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TestQuery {
+    ip: String,
+}
+
+/// 使用已生效的规则快照查询指定地址，保留原有封禁与失败记录。
+async fn test_match(
+    AppState(state): AppState<Arc<State>>,
+    Extension(bans): Extension<LoginIpBans>,
+    headers: HeaderMap,
+    Query(query): Query<TestQuery>,
+) -> Api {
+    admin(&state, &headers, false).await?;
+    let ip = query
+        .ip
+        .trim()
+        .parse::<IpAddr>()
+        .map_err(|_| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                "请输入一个有效的 IPv4 或 IPv6 地址",
+            )
+        })?
+        .to_canonical();
+    Ok(Json(json!({"ip":ip, "matches":bans.matching_rules(ip)})))
 }
 
 #[derive(Deserialize)]

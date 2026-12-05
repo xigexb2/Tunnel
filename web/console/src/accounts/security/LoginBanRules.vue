@@ -4,10 +4,12 @@ import { message } from 'ant-design-vue'
 import ListPagination from '../../lists/ListPagination.vue'
 import { listPageSizes } from '../../lists/useListPage'
 import LoginBanRuleEditor from './LoginBanRuleEditor.vue'
+import LoginBanRuleTest from './LoginBanRuleTest.vue'
 import { listBanRules, removeBanRule, saveBanRule, type LoginBanRule, type LoginBanRuleInput, type LoginBanRulesPage } from './ban-rules-api'
 
 const result = ref<LoginBanRulesPage>()
 const editing = ref<{ rule?: LoginBanRule }>()
+const testing = ref(false)
 const deletion = ref<LoginBanRule>()
 const keyword = ref('')
 const activeKeyword = ref('')
@@ -107,6 +109,7 @@ onUnmounted(() => {
       </form>
       <a-space wrap>
         <a-button :loading="loading" :disabled="saving" @click="load()">刷新</a-button>
+        <a-button @click="testing = true">测试</a-button>
         <a-button type="primary" :disabled="saving" @click="open()">添加规则</a-button>
       </a-space>
     </div>
@@ -125,6 +128,7 @@ onUnmounted(() => {
       :disabled="loading || saving" @change="load" />
   </section>
   <LoginBanRuleEditor v-if="editing" :rule="editing.rule" :busy="saving" :error="formError" @close="editing = undefined" @save="save" />
+  <LoginBanRuleTest v-if="testing" :date-text="dateText" @close="testing = false" />
   <a-modal :open="!!deletion" title="解除封禁规则" :confirm-loading="saving" :closable="!saving" :mask-closable="false"
     ok-text="解封" cancel-text="取消" :cancel-button-props="{ disabled: saving }" :ok-button-props="{ danger: true }"
     @cancel="!saving && (deletion = undefined)" @ok="remove">

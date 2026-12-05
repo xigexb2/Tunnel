@@ -58,6 +58,19 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         "get":admin("getLoginBanRules", "查询有效的管理入口封禁规则", &[&rule_keyword,&page,&page_size], None, paginated("LoginBanRule")),
         "post":admin("createLoginBanRule", "新增管理入口封禁规则", &[write], Some(reference("LoginBanRuleInput")), reference("LoginBanRule"))
     });
+    let test_address = parameter("ip", "query", true, address.clone());
+    let mut test = admin(
+        "testLoginBanRules",
+        "检查指定 IP 命中的有效封禁规则",
+        &[&test_address],
+        None,
+        object(
+            &["ip", "matches"],
+            json!({"ip":address.clone(),"matches":array("LoginBanRule")}),
+        ),
+    );
+    test["description"] = json!("只允许系统管理员查询。使用与实际封禁一致的规则匹配和有效期判断。");
+    active["/login-security/ban-rules/test"] = json!({"get":test});
     active["/login-security/ban-rules/{id}"] = json!({
         "put":admin("updateLoginBanRule", "修改管理入口封禁规则", &[write,&rule_id], Some(reference("LoginBanRuleInput")), reference("LoginBanRule")),
         "delete":admin("removeLoginBanRule", "解除指定的管理入口封禁规则", &[write,&rule_id], None,

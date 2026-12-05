@@ -129,6 +129,11 @@ impl LoginIpBans {
         self.0.rules.change(change).await
     }
 
+    /// 查询规则命中情况，独立于单个地址的封禁记录。
+    pub(super) fn matching_rules(&self, ip: IpAddr) -> Vec<BanRule> {
+        self.0.rules.matching(ip)
+    }
+
     pub fn list(&self) -> Vec<LoginIpBan> {
         self.read().active(now()).rev().collect()
     }
