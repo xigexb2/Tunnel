@@ -9,6 +9,6 @@ CREATE TABLE IF NOT EXISTS account_route_ownership (
     receipt VARCHAR(64) NOT NULL,
     PRIMARY KEY(owner,path),
     FOREIGN KEY(owner,path) REFERENCES account_routes(owner,path) ON DELETE CASCADE,
-    FOREIGN KEY(provider) REFERENCES devices(id)
+    FOREIGN KEY(provider) REFERENCES clients(id)
 );
 "#;

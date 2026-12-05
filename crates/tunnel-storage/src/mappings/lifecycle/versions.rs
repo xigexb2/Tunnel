@@ -1,8 +1,8 @@
 //! 保存映射实际配置与删除边界，为回滚提供历史版本。
 
 use super::{Database, Mapping, MappingChange};
+use crate::Backend;
 use crate::repository::{NativeTransaction, native_read, native_transaction};
-use crate::{Backend, configuration_history::ResourceKind};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
@@ -22,18 +22,6 @@ const SELECT: &str = "SELECT v.revision,v.operation_id,v.action,v.saved_at,v.map
     AND v.revision>COALESCE((SELECT MAX(d.revision) FROM mapping_config_versions d \
       WHERE d.owner=v.owner AND d.path=v.path AND d.action='delete'),0)";
 const ROLLBACK: &str = "rollback";
-pub(crate) const UPGRADE_VERSION: i64 = 21;
-
-// 只回填有实际路由的已应用版本，重试时保留已写入的快照。
-pub(crate) const BACKFILL: &str = "INSERT INTO mapping_config_versions(owner,path,revision,operation_id,action,saved_at,mapping) \
-    SELECT c.owner,c.path,c.desired_revision,c.operation_id,'baseline', \
-      (SELECT started_at FROM tunnel_schema_versions WHERE version=21),c.desired \
-    FROM mapping_config_changes c \
-    WHERE c.phase='applied' AND c.desired_revision=c.applied_revision AND c.applied_revision>0 \
-    AND (EXISTS(SELECT 1 FROM native_routes n WHERE n.owner=c.owner AND n.path=c.path AND n.enabled=1) \
-      OR EXISTS(SELECT 1 FROM account_routes a WHERE a.owner=c.owner AND a.path=c.path AND a.enabled=1)) \
-    AND NOT EXISTS(SELECT 1 FROM mapping_config_versions v \
-      WHERE v.owner=c.owner AND v.path=c.path AND v.revision=c.applied_revision)";
 
 #[derive(Serialize)]
 pub struct MappingVersion {
@@ -57,7 +45,7 @@ macro_rules! mapping_version_row {
                         .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
                     action: $text(value, "action")?,
                     saved_at: value.try_get("saved_at")?,
-                    mapping: crate::decode_persisted_route(&$text(value, "mapping")?)
+                    mapping: serde_json::from_str(&$text(value, "mapping")?)
                         .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
                 })
             }
@@ -141,54 +129,6 @@ impl Database {
         ensure!(affected == 1, "回滚来源记录缺失");
         tx.commit().await?;
         Ok(Some(change))
-    }
-
-    /// 在首次升级后的生效事务中保留已存在的实际版本。
-    pub(super) async fn save_mapping_baseline(
-        &self,
-        tx: &mut NativeTransaction,
-        change: &MappingChange,
-        previous: &Mapping,
-    ) -> Result<()> {
-        if !previous.enabled || change.applied_revision <= 0 {
-            return Ok(());
-        }
-        let statement = self.sql(
-            "SELECT revision FROM mapping_config_versions WHERE owner=? AND path=? AND revision=?",
-        );
-        let recorded = native_transaction!(tx, connection, {
-            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*statement))
-                .bind(&change.owner)
-                .bind(&previous.path)
-                .bind(change.applied_revision)
-                .fetch_optional(connection)
-                .await?
-        });
-        if recorded.is_some() {
-            return Ok(());
-        }
-        let event = self
-            .configuration_revision_native(
-                tx,
-                &change.owner,
-                ResourceKind::Mapping,
-                &previous.path,
-                &previous.provider,
-                change.applied_revision,
-            )
-            .await?;
-        let (operation, action) = event.as_ref().map_or(("", "baseline"), |event| {
-            (event.operation_id.as_str(), event.action.as_str())
-        });
-        self.save_mapping_version(
-            tx,
-            &change.owner,
-            previous,
-            change.applied_revision,
-            operation,
-            action,
-        )
-        .await
     }
 
     pub(super) async fn save_applied_mapping_version(

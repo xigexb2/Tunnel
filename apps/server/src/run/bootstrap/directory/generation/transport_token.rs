@@ -1,6 +1,6 @@
 //! 通信口令的分发文件和认证口令环作为同一托管代次落盘。
 
-use super::{TRANSPORT_RING, TRANSPORT_RING_LIMIT, exists, read_regular};
+use super::{TRANSPORT_RING, TRANSPORT_RING_LIMIT, read_regular};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -38,6 +38,17 @@ impl Drop for Previous {
     }
 }
 
+pub(in crate::run::bootstrap::directory) fn initialize(candidate: &Path) -> Result<()> {
+    write_ring(
+        candidate,
+        &Ring {
+            revision: 1,
+            active: pki::random_secret(),
+            previous: None,
+        },
+    )
+}
+
 pub(super) fn stage(current: &Path, candidate: &Path, retire: bool) -> Result<()> {
     let active = read_regular(&current.join(ACTIVE), 46)?;
     let active_text = std::str::from_utf8(&active)?;
@@ -45,22 +56,14 @@ pub(super) fn stage(current: &Path, candidate: &Path, retire: bool) -> Result<()
         .strip_suffix("\r\n")
         .or_else(|| active_text.strip_suffix('\n'))
         .unwrap_or(active_text);
-    let ring_path = current.join(TRANSPORT_RING);
-    let current_ring = if exists(&ring_path)? {
-        let bytes = read_regular(&ring_path, TRANSPORT_RING_LIMIT)?;
-        TransportTokenGate::from_managed_ring(&active, &bytes)?;
-        Some(serde_json::from_slice::<Ring>(&bytes)?)
-    } else {
-        None
-    };
+    let bytes = read_regular(&current.join(TRANSPORT_RING), TRANSPORT_RING_LIMIT)?;
+    TransportTokenGate::from_managed_ring(&active, &bytes)?;
+    let current_ring: Ring = serde_json::from_slice(&bytes)?;
     let revision = current_ring
-        .as_ref()
-        .map_or(0, |ring| ring.revision)
+        .revision
         .checked_add(1)
         .context("通信口令代次耗尽")?;
-    let previous = current_ring
-        .as_ref()
-        .and_then(|ring| ring.previous.as_ref());
+    let previous = current_ring.previous.as_ref();
     let now = pki::now();
     let ring = if retire {
         ensure!(previous.is_some(), "当前通信口令代次没有旧口令可撤下");
@@ -72,7 +75,7 @@ pub(super) fn stage(current: &Path, candidate: &Path, retire: bool) -> Result<()
     } else {
         ensure!(
             previous.is_none_or(|old| old.expires_at <= now),
-            "上一代通信口令仍在兼容期，请先完成迁移"
+            "上一代通信口令仍在轮换宽限期，请先撤下"
         );
         Ring {
             revision,
@@ -83,7 +86,11 @@ pub(super) fn stage(current: &Path, candidate: &Path, retire: bool) -> Result<()
             }),
         }
     };
-    let payload = Zeroizing::new(serde_json::to_vec(&ring)?);
+    write_ring(candidate, &ring)
+}
+
+fn write_ring(candidate: &Path, ring: &Ring) -> Result<()> {
+    let payload = Zeroizing::new(serde_json::to_vec(ring)?);
     TransportTokenGate::from_managed_ring(ring.active.as_bytes(), &payload)?;
     pki::write_new(&candidate.join(ACTIVE), ring.active.as_bytes())?;
     pki::write_new(&candidate.join(TRANSPORT_RING), &payload)

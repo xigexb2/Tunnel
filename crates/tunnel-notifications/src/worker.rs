@@ -164,16 +164,7 @@ impl NotificationWorker {
             event_type: &lease.message.event_type,
             severity: &lease.message.severity,
         };
-        let phase = match lease
-            .message
-            .phase
-            .as_deref()
-            .unwrap_or(&lease.delivery.source)
-        {
-            "recovery" => "recovery",
-            _ if notice.event_type == "channel_test" => "test",
-            _ => "fault",
-        };
+        let phase = &lease.message.phase;
         let start = Instant::now();
         let Ok(Ok(custom)) = timeout(
             budget,

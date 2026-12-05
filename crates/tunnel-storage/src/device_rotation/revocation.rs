@@ -114,14 +114,6 @@ impl Database {
             .await?;
         });
         native_transaction!(&mut tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(
-                self.sql("UPDATE clients SET rotate=0 WHERE id=?"),
-            ))
-            .bind(device)
-            .execute(connection)
-            .await?;
-        });
-        native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
             "UPDATE device_rotation_operations SET status='failed',updated_at=?,error='设备已紧急吊销' \
              WHERE device=? AND status IN ('waiting_client','verifying','draining','needs_attention')",

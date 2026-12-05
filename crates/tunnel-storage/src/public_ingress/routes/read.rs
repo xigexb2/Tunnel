@@ -64,8 +64,8 @@ impl Database {
 
     /// 查询当前需要公网专用监听的业务类型。
     pub async fn enabled_public_kinds(&self) -> Result<Vec<PublicKind>> {
-        let statement = "SELECT DISTINCT r.kind FROM public_routes r WHERE r.enabled=1
-             AND NOT EXISTS(SELECT 1 FROM public_web_ports p WHERE p.route_id=r.id)
+        let statement = "SELECT DISTINCT r.kind FROM public_routes r
+             WHERE r.enabled=1 AND r.kind IN ('https','ws','wss')
              ORDER BY r.kind";
         let kinds: Vec<String> = native_read!(self, pool, {
             sqlx::query(statement)
@@ -78,9 +78,7 @@ impl Database {
         kinds
             .iter()
             .map(|kind| match kind.as_str() {
-                "http" => Ok(PublicKind::Http),
                 "https" => Ok(PublicKind::Https),
-                "tcpmux" => Ok(PublicKind::Tcpmux),
                 "ws" => Ok(PublicKind::Ws),
                 "wss" => Ok(PublicKind::Wss),
                 _ => anyhow::bail!("未知的公网业务类型 {kind}"),

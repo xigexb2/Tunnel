@@ -45,10 +45,8 @@ pub fn websocket_subprotocol(path: &str) -> &'static str {
 }
 /// 二进制设备协议的握手标头。
 pub const PEER_GENERATION_HEADER: &str = "x-xigexb-binary-generation";
-pub const PEER_WINDOW_HEADER: &str = "x-xigexb-binary-generations";
 /// 线上协议代次独立于应用版本，由连接握手确认。
-pub const PEER_GENERATION: u8 = 1;
-pub const PEER_GENERATION_MIN: u8 = PEER_GENERATION;
+pub const PEER_GENERATION: u8 = 2;
 pub const UDP_SESSION_HEADER: &str = "x-xigexb-udp-session";
 pub const ROTATION_HEADER: &str = "x-xigexb-device-rotation";
 /// 访问令牌仅随设备的认证入口请求发送，区别于通信口令
@@ -136,7 +134,6 @@ pub enum Request {
         dropped: u32,
     },
     DeviceRuntimeApplied {
-        #[serde(default, skip_serializing_if = "Uuid::is_nil")]
         session: Uuid,
         revision: String,
         applied: bool,
@@ -245,7 +242,6 @@ pub enum Response {
     OpenProxyTcp {
         ticket: Uuid,
         target: SocketAddr,
-        #[serde(deserialize_with = "proxy_protocol::deserialize_wire_version")]
         version: proxy_protocol::Version,
         source: SocketAddr,
         destination: SocketAddr,
@@ -306,9 +302,6 @@ pub enum Response {
     },
     P2pReportGrant {
         replay_until: Option<i64>,
-    },
-    P2pLease {
-        expires_at: i64,
     },
     P2pSignedLease {
         lease: p2p::lease::Lease,

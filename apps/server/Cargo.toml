@@ -10,10 +10,19 @@ repository.workspace = true
 anyhow.workspace = true
 axum = { workspace = true, features = ["http2"] }
 base64.workspace = true
+cap-fs-ext = "3.4.5"
+cap-std = "3.4.5"
+chrono = "0.4"
+chrono-tz = "0.10"
 clap.workspace = true
+flate2 = "1"
+futures-util.workspace = true
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["server-auto", "tokio"] }
+object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
+percent-encoding.workspace = true
+reqwest = { version = "0.13", default-features = false }
 rpassword.workspace = true
 russh = { version = "0.65.4", default-features = false, features = ["ring"] }
 rustls.workspace = true
@@ -23,6 +32,8 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tokio-rustls.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
+tar = "0.4"
 tower = { version = "0.5", features = ["util"] }
 tracing.workspace = true
 tunnel-config = { path = "../../crates/tunnel-config" }
@@ -39,7 +50,12 @@ tunnel-storage = { path = "../../crates/tunnel-storage" }
 tunnel-storage-postgres = { path = "../../crates/tunnel-storage-postgres" }
 tunnel-storage-mysql = { path = "../../crates/tunnel-storage-mysql" }
 tunnel-transport = { path = "../../crates/tunnel-transport" }
-zeroize = "1"
+url = "2"
+uuid.workspace = true
+zeroize = { version = "1", features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 base64.workspace = true

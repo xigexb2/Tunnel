@@ -69,11 +69,6 @@ impl TargetSettings {
         })
     }
 
-    pub fn requires_datagrams(&self) -> bool {
-        self.target_protocol
-            .is_some_and(|protocol| protocol != TargetProtocol::Udp)
-    }
-
     pub fn validate(&self, ingress: crate::Kind) -> Result<()> {
         let protocol = self.protocol(ingress);
         ensure!(

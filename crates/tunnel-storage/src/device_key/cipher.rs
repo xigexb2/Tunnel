@@ -8,9 +8,7 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 
-use tunnel_protocol::device_key::{
-    CLIENT_KEY_BYTES, decode_client_key, encode_client_key, valid_legacy_client_key,
-};
+use tunnel_protocol::device_key::{CLIENT_KEY_BYTES, decode_client_key, encode_client_key};
 use zeroize::Zeroizing;
 
 mod acme;
@@ -18,7 +16,6 @@ mod mqtt;
 
 const NONCE_SIZE: usize = 12;
 const TAG_SIZE: usize = 16;
-const LEGACY_KEY_SIZE: usize = 43;
 const MAX_CLIENT_PRIVATE_KEY: usize = 8 * 1024;
 pub(crate) const MAX_DOMAIN_PRIVATE_KEY: usize = 16 * 1024;
 
@@ -123,16 +120,13 @@ impl DeviceKeyCipher {
     }
 
     pub(crate) fn open(&self, device: &str, sealed: &str) -> Result<String> {
-        ensure!(sealed.len() <= 96, "客户端 key 密文过长");
+        const SEALED_BYTES: usize = NONCE_SIZE + CLIENT_KEY_BYTES + TAG_SIZE;
+        const ENCODED_BYTES: usize = (SEALED_BYTES * 4).div_ceil(3);
+        ensure!(sealed.len() == ENCODED_BYTES, "客户端 key 密文长度无效");
         let mut envelope = URL_SAFE_NO_PAD
             .decode(sealed)
             .map_err(|_| anyhow!("客户端 key 密文编码无效"))?;
-        ensure!(
-            [CLIENT_KEY_BYTES, LEGACY_KEY_SIZE]
-                .iter()
-                .any(|size| envelope.len() == NONCE_SIZE + size + TAG_SIZE),
-            "客户端 key 密文长度无效"
-        );
+        ensure!(envelope.len() == SEALED_BYTES, "客户端 key 密文长度无效");
         let (nonce, ciphertext) = envelope.split_at_mut(NONCE_SIZE);
         let nonce = Nonce::try_assume_unique_for_key(nonce)
             .map_err(|_| anyhow!("客户端 key 密文格式无效"))?;
@@ -140,12 +134,8 @@ impl DeviceKeyCipher {
             .device
             .open_in_place(nonce, Aad::from(device.as_bytes()), ciphertext)
             .map_err(|_| anyhow!("客户端 key 解密失败"))?;
-        if let Ok(raw) = <&[u8; CLIENT_KEY_BYTES]>::try_from(&*key) {
-            return Ok(encode_client_key(raw));
-        }
-        let legacy = std::str::from_utf8(key)?;
-        ensure!(valid_legacy_client_key(legacy), "已有客户端 key 格式无效");
-        Ok(legacy.to_owned())
+        let raw = <&[u8; CLIENT_KEY_BYTES]>::try_from(&*key)?;
+        Ok(encode_client_key(raw))
     }
 
     pub fn seal_domain_key(

@@ -2,28 +2,20 @@
 
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
-use tunnel_protocol::http_headers::{self, Destination};
+use tunnel_protocol::http_headers::{self, Destination, Source};
 
-use super::{PublicRouteConfig, normalize_public_host};
+use super::PublicRouteConfig;
 
 impl PublicRouteConfig {
+    /// 探测请求没有原始请求或访问者地址，只能复用固定的 Host。
+    pub fn fixed_request_host(&self) -> Option<&str> {
+        self.request_header_rules
+            .iter()
+            .find(|rule| rule.source == Source::Fixed && rule.name.eq_ignore_ascii_case("host"))
+            .map(|rule| rule.value.as_str())
+    }
+
     pub(super) fn normalize_route_headers(&mut self) -> Result<()> {
-        if let Some(host) = &mut self.rewrite_host {
-            let authority: http::uri::Authority = host.parse().context("改写的 Host 无效")?;
-            let dns = normalize_public_host(authority.host())?;
-            *host = if let Some(port) = authority.port_u16() {
-                ensure!(port > 0, "改写的 Host 需要有效端口");
-                format!("{dns}:{port}")
-            } else {
-                ensure!(
-                    authority.as_str() == authority.host(),
-                    "改写的 Host 端口无效"
-                );
-                dns
-            };
-        }
-        normalize_headers(&mut self.request_headers)?;
-        normalize_headers(&mut self.response_headers)?;
         http_headers::validate(&self.request_header_rules, Destination::ProxyRequest)?;
         http_headers::validate(&self.response_header_rules, Destination::ProxyResponse)
     }

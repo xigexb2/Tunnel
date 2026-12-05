@@ -22,8 +22,7 @@ pub(super) fn encode(config: &PublicRouteConfig) -> Result<String> {
 }
 
 pub(crate) fn decode(settings: &str) -> Result<PublicRouteConfig> {
-    // 旧路由沿用直接反序列化，并继续支持历史 PROXY 协议字段。
-    let original = match crate::decode_persisted_route(settings) {
+    let original = match serde_json::from_str(settings) {
         Ok(config) => return Ok(config),
         Err(error) => error,
     };

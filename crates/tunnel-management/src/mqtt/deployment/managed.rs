@@ -38,7 +38,7 @@ impl std::fmt::Display for InvalidProfile {
 impl std::error::Error for InvalidProfile {}
 
 pub(super) struct Store {
-    legacy: Arc<Profiles>,
+    file_profiles: Arc<Profiles>,
     cipher: Arc<DeviceKeyCipher>,
     path: PathBuf,
     document: Mutex<Document>,
@@ -100,24 +100,24 @@ fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 impl MqttDeploymentProfiles {
     pub async fn open(
         data: &Path,
-        legacy: Option<&Path>,
+        profiles_file: Option<&Path>,
         cipher: Arc<DeviceKeyCipher>,
     ) -> Result<Self> {
-        let legacy = legacy.map(Path::to_path_buf);
+        let profiles_file = profiles_file.map(Path::to_path_buf);
         let path = data.join("mqtt-relays.json");
         tokio::task::spawn_blocking(move || {
-            let mut profiles = legacy
+            let mut profiles = profiles_file
                 .as_deref()
                 .map(Self::load)
                 .transpose()?
                 .unwrap_or_default();
             let document = store_io::read(&path)?;
-            let legacy = profiles.snapshot();
-            let active = materialize(&legacy, &document, &cipher, None)?;
+            let file_profiles = profiles.snapshot();
+            let active = materialize(&file_profiles, &document, &cipher)?;
             let catalog = Self::catalog_for(&active)?;
             profiles.publish(active, catalog);
             profiles.managed = Some(Arc::new(Store {
-                legacy,
+                file_profiles,
                 cipher,
                 path,
                 document: Mutex::new(document),
@@ -149,11 +149,10 @@ impl MqttDeploymentProfiles {
                 next.remove(&id);
             }
             let path = store.path.clone();
-            let legacy = store.legacy.clone();
+            let file_profiles = store.file_profiles.clone();
             let cipher = store.cipher.clone();
-            let edited = id.clone();
             let (next, active, catalog) = tokio::task::spawn_blocking(move || {
-                let active = materialize(&legacy, &next, &cipher, Some(&edited))?;
+                let active = materialize(&file_profiles, &next, &cipher)?;
                 let catalog = Self::catalog_for(&active)?;
                 store_io::write(&path, &next)?;
                 Ok::<_, anyhow::Error>((next, active, catalog))

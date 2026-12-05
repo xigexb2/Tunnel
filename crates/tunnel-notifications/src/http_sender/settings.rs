@@ -18,21 +18,10 @@ pub(crate) struct Settings {
     pub(super) mentions: Vec<String>,
     #[serde(default)]
     pub(super) mention_all: bool,
-    // 旧配置仍可反序列化，发送格式由渠道类型决定。
-    #[serde(default, rename = "format")]
-    _format: Format,
     #[serde(default)]
     headers: BTreeMap<String, String>,
     pub(super) response_code_field: Option<String>,
     pub(super) response_code_value: Option<i64>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Format {
-    #[default]
-    Text,
-    Markdown,
 }
 
 impl Settings {

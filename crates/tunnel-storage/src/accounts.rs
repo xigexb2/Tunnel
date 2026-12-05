@@ -42,18 +42,6 @@ impl Database {
         password: &str,
         must_change: bool,
     ) -> Result<()> {
-        self.create_account_in_workspace(username, role, password, must_change, true)
-            .await
-    }
-
-    async fn create_account_in_workspace(
-        &self,
-        username: &str,
-        role: &str,
-        password: &str,
-        must_change: bool,
-        seed_ports: bool,
-    ) -> Result<()> {
         let mut transaction = self.begin_native_write().await?;
         native_transaction!(&mut transaction, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
@@ -66,33 +54,22 @@ impl Database {
             .execute(connection)
             .await?;
         });
-        if seed_ports {
-            self.seed_target_presets(&mut transaction, username).await?;
-        }
+        self.seed_target_presets(&mut transaction, username).await?;
         transaction.commit().await?;
         Ok(())
     }
 
-    async fn legacy_admin_password(&self) -> Result<Option<String>> {
-        self.repository.legacy_admin_password().await
-    }
-
-    /// 既有密码始终保留，只有首次且无法导入旧密码时才读取管理员密码输入
+    /// 仅在管理员账号尚未创建时读取初始密码。
     pub async fn needs_admin_password(&self) -> Result<bool> {
-        Ok(self.account("admin").await?.is_none() && self.legacy_admin_password().await?.is_none())
+        Ok(self.account("admin").await?.is_none())
     }
 
-    /// 把单管理员时代的密码和资产迁入 admin 的独立空间
+    /// 初始化管理员账号及其目标预设。
     pub async fn bootstrap_admin(&self, initial_hash: Option<&str>) -> Result<()> {
         if self.account("admin").await?.is_none() {
-            let legacy = self.legacy_admin_password().await?;
-            let password = legacy
-                .as_deref()
-                .or(initial_hash)
-                .ok_or_else(|| anyhow::anyhow!("首次启动需要初始管理员密码"))?;
-            if let Err(error) = self
-                .create_account_in_workspace("admin", "admin", password, false, legacy.is_none())
-                .await
+            let password =
+                initial_hash.ok_or_else(|| anyhow::anyhow!("首次启动需要初始管理员密码"))?;
+            if let Err(error) = self.create_account("admin", "admin", password, false).await
                 && !error
                     .downcast_ref::<sqlx::Error>()
                     .and_then(sqlx::Error::as_database_error)
@@ -101,6 +78,6 @@ impl Database {
                 return Err(error);
             }
         }
-        self.repository.import_admin_assets(self).await
+        Ok(())
     }
 }

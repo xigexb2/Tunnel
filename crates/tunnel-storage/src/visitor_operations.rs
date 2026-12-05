@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS visitor_access (
     listen_addr VARCHAR(80) NOT NULL DEFAULT '',
     PRIMARY KEY(owner,path,visitor),
     FOREIGN KEY(owner,path) REFERENCES account_routes(owner,path) ON DELETE CASCADE,
-    FOREIGN KEY(visitor) REFERENCES devices(id)
+    FOREIGN KEY(visitor) REFERENCES clients(id)
 );
 "#;
 

@@ -16,7 +16,7 @@ const selected = computed({
   get: (): Selection => compression.value == null ? 'inherit' : compression.value ? 'enabled' : 'disabled',
   set: (value: Selection) => { compression.value = value === 'inherit' ? undefined : value === 'enabled' },
 })
-const legacy = computed(() => props.providers.some(provider =>
+const lacksCompressionPolicy = computed(() => props.providers.some(provider =>
   provider?.online && provider.default_relay_compression == null,
 ))
 const inherited = computed(() => {
@@ -28,14 +28,14 @@ const inherited = computed(() => {
 })
 const options = computed(() => [
   { label: inherited.value, value: 'inherit' },
-  { label: '开启', value: 'enabled', disabled: legacy.value },
-  { label: '关闭', value: 'disabled', disabled: legacy.value },
+  { label: '开启', value: 'enabled', disabled: lacksCompressionPolicy.value },
+  { label: '关闭', value: 'disabled', disabled: lacksCompressionPolicy.value },
 ])
 </script>
 
 <template>
   <a-form-item label="中继压缩" :html-for="fieldId"
-    :extra="legacy ? '在线提供端需要升级后才能指定压缩策略。' : undefined">
+    :extra="lacksCompressionPolicy ? '指定压缩策略需要所有在线提供端上报默认压缩设置。' : undefined">
     <a-select :id="fieldId" v-model:value="selected" :options="options" :disabled="disabled || !providers[0]" />
   </a-form-item>
 </template>

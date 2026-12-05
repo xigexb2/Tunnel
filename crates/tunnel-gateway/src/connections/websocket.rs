@@ -177,10 +177,6 @@ pub(super) async fn negotiate(
                 req.headers(),
                 tunnel_protocol::device_logs::CAPABILITY_HEADER,
             );
-            capabilities.runtime_session = has_flag(
-                req.headers(),
-                tunnel_protocol::device_extensions::SESSION_HEADER,
-            );
             capabilities.profile = profile::negotiate(req.headers(), &mut res)?;
             capabilities.relay_protocols = relay_protocols(req)?;
             capabilities.relay_compression =

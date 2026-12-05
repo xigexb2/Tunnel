@@ -2,9 +2,7 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/reference.md) · [Installation and startup](setup.md)
 
-This reference describes strict PQC configuration at `b880c5f`. For historical `v0.0.1` deployments, use the documentation for that tag. When migrating from classical certificates, switch the binaries and CA material on both peers in the same maintenance window. [Current server parameters](https://github.com/xigexb2/Tunnel/blob/b880c5f/apps/server/src/run.rs) · [Historical v0.0.1](https://github.com/xigexb2/Tunnel/tree/v0.0.1)
-
-Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-end Nginx holds the public certificate for the management web interface. With business HTTPS passthrough, the target service completes the handshake. MQTT brokers, business HTTPS upstreams, and metrics scrapers have their own trust and algorithm requirements. [TLS implementation](https://github.com/xigexb2/Tunnel/blob/b880c5f/crates/tunnel-pki/src/tls.rs)
+Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-end Nginx holds the public certificate for the management web interface. With business HTTPS passthrough, the target service completes the handshake. MQTT brokers, business HTTPS upstreams, and metrics scrapers have their own trust and algorithm requirements. [TLS implementation](../../crates/tunnel-pki/src/tls.rs)
 
 ## Server configuration
 
@@ -13,7 +11,7 @@ Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-en
 | Key | Purpose and default |
 | --- | --- |
 | `host` | Required gateway hostname or IP address that clients connect to. The gateway certificate includes it as a subject alternative name (SAN). The server reads `--host` first, then `TUNNEL_HOST`, then `host` from the configuration file. Startup fails if none supplies a value. |
-| `database` | Defaults to `sqlite`. Select `postgres` or `mysql` and set the connection string through `TUNNEL_DATABASE_URL`. |
+| `database` | Defaults to `sqlite`. For `postgres` or `mysql`, set `TUNNEL_DATABASE_URL`. Startup creates the complete current schema in an empty database. The server rejects unsupported database formats. |
 | `data_path`, `log_path` | [Data and log directories](#data-and-log-directories), shared by both binaries. |
 | `flow_journal` | Persist pending traffic statistics batches. Defaults to `false`. When enabled, pending batches are saved in `flow-journal/` under the data directory. Enable it with `--flow-journal` or `TUNNEL_FLOW_JOURNAL=true`. |
 | `managed_pki_seed` | PQC material to import on first installation. The directory contains `root.pem`, `issuer.pem`, and `issuer.key`. Set it with `--managed-pki-seed` or `TUNNEL_MANAGED_PKI_SEED`. [Offline issuance](setup.md#generate-a-root-ca) |
@@ -25,7 +23,6 @@ Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-en
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
 | `kcp_relay` | KCP work relay on `0.0.0.0:9654` (UDP) by default. Set this key to override the listen address or port. |
 | `p2p_probe` | Optional dedicated XTCP probe listener. XTCP shares the gateway UDP listener by default. Clients use the address resolved from the gateway hostname and the probe listener's port. |
-| `acme_lego`, `acme_staging` | Accepted for existing configurations. Tunnel's built-in Let's Encrypt DNS-01 issuance is disabled. Import externally issued ML-DSA-65 certificates for Tunnel TLS listeners, or manage public browser certificates in Nginx. |
 | `ssh_gateway_listen` | When the separate SSH gateway runs on the same host, set the same `TUNNEL_SSH_GATEWAY_LISTEN` for both processes. The main server reserves that port number. SSH clients must support `mlkem768x25519-sha256`. Check with `ssh -Q kex`. The gateway uses OpenSSH Ed25519 keys for host and user authentication. |
 
 ### Other server configuration keys
@@ -35,12 +32,11 @@ Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-en
 | `database_url` | — | PostgreSQL or MySQL connection string. You can also provide it through `TUNNEL_DATABASE_URL`. |
 | `gateway_node_id` | — | Wait for a lease as an HA candidate with PostgreSQL or MySQL. Use 1–64 ASCII letters, digits, dots, underscores or hyphens. Environment variable `TUNNEL_GATEWAY_NODE_ID`. |
 | `pki` | — | External PKI directory. Supply either a fixed transport token or a token ring. |
-| `root_ca_pem_path` / `root_ca_key_path` | `cert/root.pem` / `cert/root.key` | Managed startup or rotation with a directly configured signing root. Set `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH`. For offline signing import `managed_pki_seed` and use `TUNNEL_PKI_SUCCESSOR_DIR` for successors. |
 | `device_key_secret_file` | — | Server-side secret file used to protect client key records. The default is `data/secrets/device-key.secret`. Environment variable `TUNNEL_DEVICE_KEY_SECRET_FILE`. |
 | `transport_token_file` | — | Fixed transport token file for external PKI. |
 | `transport_token_ring_file` | — | Rotatable transport token ring for external PKI. Mutually exclusive with the fixed token. |
 | `flow_batch_devices` | `256` | Number of device, credential and mapping combinations scanned per batch, 1–1024. |
-| `mqtt_profiles` | — | Optional deployment file for MQTT broker profiles. Set with `--mqtt-profiles` or `TUNNEL_MQTT_PROFILES`. Restart the server after editing the file. You can also manage relays under **Resources → MQTT Relays**. [Server MQTT settings](#geox-data-download-proxies-and-mqtt-relays) |
+| `mqtt_profiles` | — | Optional MQTT relay configuration file. Set with `--mqtt-profiles` or `TUNNEL_MQTT_PROFILES` and restart the server after edits. Enabled relays require an ML-DSA-65 broker CA. Relays with `enabled: false` can omit the CA. You can also manage relays under **Resources → MQTT Relays**. [Server MQTT settings](#geox-data-download-proxies-and-mqtt-relays) |
 | `device_web` / `device_web_host` | — | Shared mutual-TLS web listener for control, relay and access, paired with its one allowed DNS name or IP. Set both fields together. |
 | `quic_relay` | Same as `relay` | Override the QUIC relay UDP address. |
 | `tcp_relay` / `ws_tls_relay` | — | Dedicated TCP/TLS work relay, or WebSocket work relay with mutual TLS inside. |
@@ -69,11 +65,11 @@ New installations start with an empty port pool and no port groups. Under **Reso
 
 The server probes port binding in the pool every 45 seconds. Select **Test** on a row in **Port Resources** to check that port immediately.
 
-On a new installation, **Resources → Common Targets → Service Ports** starts with presets for common open-source services in the administrator's personal workspace, such as PostgreSQL `5432`, Redis / Valkey `6379`, and MQTT `1883`. New accounts also receive presets in their personal workspaces. Upgrades preserve saved presets and keep the previous service port list for existing accounts.
+On a new installation, **Resources → Common Targets → Service Ports** starts with presets for common open-source services in the administrator's personal workspace, such as PostgreSQL `5432`, Redis / Valkey `6379`, and MQTT `1883`. New accounts also receive presets in their personal workspaces.
 
 Source address forwarding defaults to off for new native mappings and business routes. When enabled, Tunnel uses the HAProxy PROXY protocol v2 to send the original source IP address and port. Enable it only if the target service can parse the binary header.
 
-TCP/UDP mappings to an HTTP, HTTPS, WS, or WSS target can set custom request headers to fixed values or the actual source IP address or port. Web reverse-proxy routes can also copy headers from the original incoming request into the forwarded request or response. If the referenced header is absent, the destination header keeps its existing value.
+TCP/UDP mappings to an HTTP, HTTPS, WS, or WSS target can set custom request headers to fixed values or the actual source IP address or port. Web reverse proxies use `request_header_rules` and `response_header_rules`. Rules can reference the original request headers received by the gateway. If a referenced header is absent, the destination header retains its value. To set a fixed upstream Host, provide `name: host`, `source: fixed`, and the desired value.
 
 To create a visitor tunnel, select source client A and its listen address and port, then select destination client B and the target address and port. The source client must bind the socket before the mapping is saved. Select the ingress and target protocols separately. XTCP direct connections use TCP at both ends.
 
@@ -81,13 +77,13 @@ Nginx terminates public HTTPS. It can forward management requests over HTTP to `
 
 ### Web Reverse Proxy
 
-Set the route's `listen_port` to an enabled and assigned port from the pool. Multiple domains and paths can share the TCP listener. Enable `web_tls` for HTTPS/WSS and configure the business certificate under **Domains and Certificates**. Set `web_http3` to listen on UDP on the same port. HTTP/3 requires TLS and the UDP port must be available for routing. When Nginx terminates TLS, forward requests to the business TCP listener and retain the `Host` and WebSocket upgrade headers. [Routing examples](examples.md)
+Set the route's `listen_port` to an enabled and assigned port from the pool. Multiple domains and paths can share the TCP listener. Enable `web_tls` for HTTPS/WSS and configure the business certificate under **Domains and Certificates**. Set `web_http3` to listen on UDP on the same port. HTTP/3 requires TLS and the UDP port must be available for routing. Using `force_https` requires `web_tls` on that port. When Nginx terminates TLS, forward requests to the business TCP listener and retain the `Host` and WebSocket upgrade headers. [Routing examples](examples.md)
 
 ### Fixed business listeners
 
-Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), select TCPMUX and choose an enabled, assigned TCP port from the pool. Multiple TCPMUX routes on the same port match by CONNECT target name and optional username. After upgrading, edit existing TCPMUX routes without a port and choose one before enabling them. Remove the former `tcpmux_proxy` startup setting before upgrading. [TCPMUX example](examples.md#share-a-tcp-entry-point-with-tcpmux)
+Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), select TCPMUX and choose an enabled, assigned TCP port from the pool. Multiple TCPMUX routes on the same port match by CONNECT target name and optional username. [TCPMUX example](examples.md#share-a-tcp-entry-point-with-tcpmux)
 
-Existing web routes without a selected port use `http_proxy` (HTTP/WS), `https_terminate` (HTTPS/WSS), and `https_http3` (HTTP/3) from the startup configuration. When Tunnel terminates TLS, upload each business domain's ML-DSA-65 certificate chain and private key under **Domains and Certificates**. Peers need support for `X25519MLKEM768`. HTTPS passthrough uses `https_proxy`. The gateway selects a route by SNI and the target service completes the TLS handshake. Dedicated WebSocket TCP/UDP routes also require the listener port to be registered. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup.
+Fixed business listeners use `http_proxy` for dedicated WS, `https_terminate` for dedicated WSS, and `https_proxy` for HTTPS SNI passthrough. Dedicated WebSocket TCP/UDP routes also require a registered listener port. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup. When Tunnel terminates TLS, upload each domain’s ML-DSA-65 certificate chain and private key under **Domains and Certificates**. Peers need support for `X25519MLKEM768`. With HTTPS passthrough, the target service completes the TLS handshake.
 
 By default, the management listener bans a client IP for 30 days on its eleventh consecutive failed password verification and keeps up to 10,000 active bans. These limits can be changed under **Security → Security Management**. Bans are saved in the local data directory and survive a restart. When the list fills up, the listener evicts the oldest ban. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
 
@@ -107,16 +103,6 @@ Control, work relay, and visitor sessions use separate v1 protocols and MessageP
 
 - **Version and capabilities.** Verify the role and protocol generation at connection setup. Enable optional capabilities after negotiation. Send future optional fields or messages only to peers that advertise the corresponding capability. Changes that break the wire contract require a new protocol generation.
 - **Authentication and compression.** Device sessions use TLS 1.3 with mutual ML-DSA-65 certificate authentication and `X25519MLKEM768` key exchange. Work relays negotiate DEFLATE separately for business frames. Compression is used on frames where it reduces the payload size, and decoding enforces a decompressed-size limit. Control and authentication frames are sent directly after protocol encoding.
-
-### Release compatibility
-
-Starting with binary protocol v1, verify connections between older and newer servers and clients in the same application major when they share the same certificate and handshake policy. Features supported by both peers continue to work. New features depend on the negotiated capabilities.
-
-Application and wire protocol versions are independent. Peers negotiate the application protocol after the TLS handshake. For upgrades within the same trust policy, upgrade the server first and confirm that existing clients reconnect and their mappings work before upgrading clients in batches.
-
-The cutover from classical certificates to strict PQC changes both the trust material and available handshake algorithms. Strict PQC endpoints reject classical certificates and peers that only support classical key exchange during TLS negotiation. Provision the new identities before switching both peers in the same maintenance window. To roll back, restore matching previous versions of both peers and their pre-cutover backups. [Generate PQC deployment material](setup.md#generate-a-root-ca) · [Release checks](../../deploy/compat/README.md#严格-pqc)
-
-Client details show the last successful protocol generation and handshake time. When a server supports multiple generations, check clients and connections on each node before retiring the older generation. Confirm the status of offline clients without a recorded handshake. [Release checks](../../deploy/compat/README.md)
 
 ### Structured message frames
 
@@ -196,6 +182,24 @@ Use `server run --help`, `client --help`, and `client run --help` from the same 
 
 The program creates missing directories on startup. With only `data_path` set to `/srv/tunnel/state`, logs go to `/srv/tunnel/logs`. If you use custom paths inside a container, mount writable directories at those paths. The program reads startup configuration and external certificates from their respective configured paths.
 
+## Backup and restore
+
+A system administrator can open **System → System Settings → Backup** in the personal workspace. Full backup and restore require a single gateway with exclusive use of its database and separate data and log directories. The gateway temporarily closes its listeners during either operation, interrupting console and client connections.
+
+- **Storage and schedule.** Choose local or S3-compatible storage. Local archives are stored in `.tunnel-backups/` under the data directory. For S3, enter the endpoint, region, bucket, and access credentials. Set the object prefix and path-style addressing as needed, then test the connection. Scheduled backups are enabled by default and run daily at midnight in `Asia/Shanghai`, with seven days of retention.
+- **Archive contents.** Each `.tar.gz` contains `database.sql` from the configured database engine, files from the data and log directories, and an integrity manifest. Archive creation skips backup storage, SQLite database and sidecar files, log locks, and temporary restore files. Back up startup configuration and explicitly configured online PKI outside these directories separately. Store the root private key offline.
+- **Create, download, and restore.** Select **Manual Backup** to submit a job and download the archive when the record completes. To restore, select a completed record and review the overwrite scope, then confirm again with your current administrator password. Restoration replaces the database, data, and logs and requires the same database engine as the archive. When the gateway returns, check the restore result, client connections, and mappings.
+
+For native installations, make the tools for the selected database engine available on the server process's `PATH`. In containers, provide the same tools inside the container.
+
+| Database | Backup and restore tools |
+| --- | --- |
+| SQLite | `sqlite3` |
+| MySQL | `mysqldump` and `mysql`, with `mariadb-dump` and `mariadb` as fallbacks. |
+| PostgreSQL | `pg_dump` and `psql`. |
+
+Restoring an archive returns accounts, devices, and grants to the backup point. Review and reapply any suspensions and revocations made after that point before reopening the network endpoints. For recovery after a security incident, use controlled recovery in isolation. [Controlled recovery](https://tunnel-projects.xigexb.top/en/docs/operations.html#secure-recovery)
+
 ## Common commands
 
 | Command | Purpose |
@@ -204,9 +208,8 @@ The program creates missing directories on startup. With only `data_path` set to
 | `server init-pki-root --output DIR` | Generate the ML-DSA-65 root certificate and private key in the offline directory. |
 | `server init-pki --pki DIR --offline-root OFFLINE_DIR` | Sign the initial online Tunnel CA from an offline root. |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | Issue a successor CA offline and prepare staged root rotation material. |
-| `server migrate-managed-pki --candidate DIR --host HOST` | Import a prepared PQC CA into the existing managed deployment while the service is stopped. |
 | `server init-admin` / `server export-openapi` / `server admin --help` | Initialize the local administrator, export the API schema, or inspect supported management commands. |
-| `server inspect-database` / `server backup-sqlite` | Inspect database version and migration status or create a SQLite snapshot during downtime. |
+| `server inspect-database` / `server backup-sqlite` | Inspect the database format and schema or create a SQLite snapshot during downtime. In the inspection output, `schema_ready` is `null` for an empty database, `false` during initialization, and `true` when the current schema is ready. |
 | `client --config client.yml verify` | Check the client key, relay configuration, and certificate offline. If the client already has a local certificate, verify it and report its expiry time. |
 | `client --config client.yml run` | Connect to the gateway and run authorized mappings. |
 | `client --config client.yml status` / `reload` / `stop` | Query, reload, or stop the local instance for this data directory. |

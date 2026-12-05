@@ -25,7 +25,6 @@ pub use private_access::authorize_private;
 mod repository;
 pub use repository::PortPoolFilter;
 mod resources;
-mod rotation_authorization;
 mod source_rule;
 pub use device_key::mqtt_access::{
     ClientMqttAccess, ClientMqttBinding, ClientMqttSummary, MqttAuthentication,
@@ -34,15 +33,17 @@ pub use device_key::mqtt_access::{
 pub use mappings::lifecycle::{ChangePhase, MappingAssignment, MappingChange};
 pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
 pub use source_rule::{SourceLookup, SourceRule};
+mod database;
 mod schema;
 pub mod ssh_grants;
-mod upgrade;
 mod visitor_operations;
 mod write_queue;
 pub use accounts::target_presets;
 pub use accounts::{
     AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
 };
+pub use database::gateway::{GATEWAY_LEASE_DURATION, GatewayElection, GatewayLease};
+pub use database::maintenance;
 pub use device_key::{
     ClientCertificateBundle, DeviceKeyCipher, Issued, authorize, authorize_control,
 };
@@ -63,16 +64,13 @@ pub use resources::{
     PortGroupInput, PortPoolEntry, PortScope, SecurityChange, SecurityGroup, SecurityGroupImpact,
     SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
-pub use upgrade::gateway::{GATEWAY_LEASE_DURATION, GatewayElection, GatewayLease};
-pub use upgrade::maintenance;
-pub use upgrade::transfer;
 pub use visitor_operations::{
     VisitorAccess, VisitorConfigOperation, VisitorConfigWrite, VisitorDispatchOutcome, VisitorInput,
 };
 
 use anyhow::{Result, ensure};
 use repository::{NativeTransaction, native_transaction};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, sync::Arc};
 use tunnel_pki as pki;
 use tunnel_protocol as protocol;
@@ -87,7 +85,7 @@ pub enum Backend {
 
 pub struct Database {
     sqlite_writer: Option<Arc<WriteQueue>>,
-    sqlite_checkpoint: Option<upgrade::maintenance::checkpoint::Checkpoint>,
+    sqlite_checkpoint: Option<database::maintenance::checkpoint::Checkpoint>,
     backend: Backend,
     repository: repository::Repository,
     _sqlite_runtime_lock: Option<std::fs::File>,
@@ -277,7 +275,7 @@ impl Database {
                 .bind(&row.label)
                 .bind(&row.kind)
                 .bind(&row.provider)
-                .bind(mappings::target::legacy_authority(&row.target))
+                .bind(&row.target)
                 .bind(i64::from(row.enabled))
                 .bind(&row.provider)
                 .bind(owner)
@@ -308,8 +306,8 @@ pub fn validate_mapping(row: &Mapping) -> Result<()> {
     let target = settings.protocol(ingress);
     if row.port.is_some() {
         ensure!(
-            !settings.requires_datagrams() || row.udp_policy.is_none(),
-            "跨协议 UDP 映射需要会话模式"
+            row.udp_policy.is_none() || target == protocol::target::TargetProtocol::Udp,
+            "UDP 响应预算仅适用于 UDP 业务目标"
         );
         ensure!(
             row.proxy_protocol.is_none()
@@ -353,19 +351,4 @@ pub fn validate_mapping(row: &Mapping) -> Result<()> {
         "PROXY v2 仅支持原生 TCP 或 UDP 映射"
     );
     Ok(())
-}
-
-/// 读取历史数据库快照时规范化旧版本字段，管理 API 继续严格校验新输入。
-fn decode_persisted_route<T: DeserializeOwned>(settings: &str) -> serde_json::Result<T> {
-    serde_json::from_str(settings).or_else(|original| {
-        let mut row: serde_json::Value = serde_json::from_str(settings)?;
-        let Some(version) = row
-            .get_mut("proxy_protocol")
-            .filter(|value| value.as_str() == Some("v1"))
-        else {
-            return Err(original);
-        };
-        *version = serde_json::Value::String("v2".to_owned());
-        serde_json::from_value(row)
-    })
 }

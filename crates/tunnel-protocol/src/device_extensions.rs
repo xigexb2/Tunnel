@@ -14,7 +14,6 @@ use std::{
 pub const MAX_ENTRIES: usize = 16;
 pub const MAX_CONFIG_BYTES: usize = 24 * 1024;
 pub const LEASE_SECONDS: u64 = 18;
-pub const SESSION_HEADER: &str = "x-xigexb-device-runtime-session";
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -26,7 +25,6 @@ pub struct Profile {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    #[serde(default, skip_serializing_if = "uuid::Uuid::is_nil")]
     pub session: uuid::Uuid,
     pub revision: String,
     pub lease_seconds: u64,

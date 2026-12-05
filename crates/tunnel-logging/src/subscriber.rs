@@ -1,6 +1,6 @@
 //! 为两个进程统一配置控制台与文件日志。
 
-use crate::RollingFile;
+use crate::output::FileOutput;
 use clap::{Args, ValueEnum};
 use std::{
     io,
@@ -38,7 +38,7 @@ impl LogLevel {
     }
 }
 
-pub struct ProcessLog(Option<RollingFile>);
+pub struct ProcessLog(Option<FileOutput>);
 
 impl LogArgs {
     /// 启动配置作为命令行与环境变量之后的默认值。
@@ -69,19 +69,22 @@ impl LogArgs {
         long_running: bool,
         default_log_path: Option<&Path>,
     ) -> io::Result<ProcessLog> {
+        self.init_with_file_paused(active_name, long_running, default_log_path, false)
+    }
+
+    /// 恢复中断时延后打开活动文件，避免在文件事务内创建新条目。
+    pub fn init_with_file_paused(
+        &self,
+        active_name: &str,
+        long_running: bool,
+        default_log_path: Option<&Path>,
+        paused: bool,
+    ) -> io::Result<ProcessLog> {
         let file = self
             .log_path
             .as_deref()
             .or(default_log_path)
-            .map(|directory| {
-                let path = directory.join(active_name);
-                RollingFile::open(&path).map_err(|error| {
-                    io::Error::new(
-                        error.kind(),
-                        format!("打开日志 {} 失败：{error}", path.display()),
-                    )
-                })
-            })
+            .map(|directory| FileOutput::open(directory.join(active_name), paused))
             .transpose()?;
         let level = self.log_level.unwrap_or(LogLevel::Info).as_tracing();
         let writes_file = file.is_some();
@@ -120,6 +123,16 @@ impl LogArgs {
 }
 
 impl ProcessLog {
+    /// 停止文件归档，释放活动文件与日志锁。暂停期间输出到终端。
+    pub fn suspend_file(&self) -> io::Result<()> {
+        self.0.as_ref().map_or(Ok(()), FileOutput::suspend)
+    }
+
+    /// 重新打开当前路径中的日志文件并启动归档线程。
+    pub fn resume_file(&self) -> io::Result<()> {
+        self.0.as_ref().map_or(Ok(()), FileOutput::resume)
+    }
+
     pub fn finish<T, E>(self, result: Result<T, E>) -> Result<T, E> {
         if result.is_err() {
             // 命令行仍报告详细错误，避免把配置内容或凭据写入长期保存的日志。
@@ -131,9 +144,7 @@ impl ProcessLog {
 
 impl Drop for ProcessLog {
     fn drop(&mut self) {
-        if let Some(writer) = self.0.take()
-            && let Err(error) = writer.shutdown()
-        {
+        if let Err(error) = self.suspend_file() {
             eprintln!("关闭文件日志失败：{error}");
         }
     }

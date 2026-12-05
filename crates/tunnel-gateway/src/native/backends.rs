@@ -62,22 +62,13 @@ impl Backends {
         addresses: Option<(SocketAddr, SocketAddr)>,
         preferred: Option<usize>,
     ) -> Result<(Bound, usize)> {
-        let datagrams = kind == Kind::Udp;
         let dial = |index| async move {
             let mapping = if index == 0 {
                 Cow::Borrowed(&route.mapping)
             } else {
                 Cow::Owned(self.mapping(route, index))
             };
-            request_work_with_proxy(
-                &route.state,
-                &mapping,
-                kind,
-                datagrams,
-                datagrams,
-                addresses,
-            )
-            .await
+            request_work_with_proxy(&route.state, &mapping, kind, addresses).await
         };
         if self.extra.is_empty() && self.health.is_none() {
             return Ok((dial(0).await?.0, 0));

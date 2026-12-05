@@ -9,7 +9,6 @@ use crate::Notice;
 use anyhow::{Result, bail, ensure};
 pub use catalog::{SCENARIOS, built_in_template, scenario_title};
 pub use email_layout::MAX_RENDERED_BYTES as MAX_EMAIL_MESSAGE_BYTES;
-use std::borrow::Cow;
 use tunnel_storage::notifications::{ChannelTemplate, NotificationMessage};
 
 pub const TITLE_BYTES: usize = 192;
@@ -25,7 +24,7 @@ pub const VARIABLES: &[(&str, &str)] = &[
 
 pub fn body_format(kind: &str) -> &'static str {
     match kind {
-        "email" | "smtp" => "html",
+        "email" => "html",
         "webhook" => "json",
         _ => "markdown",
     }
@@ -34,22 +33,8 @@ pub fn body_format(kind: &str) -> &'static str {
 pub fn body_bytes(kind: &str) -> usize {
     match kind {
         "dingtalk" | "wecom" => 1024,
-        "email" | "smtp" | "webhook" => 8192,
+        "email" | "webhook" => 8192,
         _ => 4096,
-    }
-}
-
-/// 将旧版的文本正文展示为可编辑的渠道格式，保留原模板的变量。
-pub fn editable_body<'a>(kind: &str, title: &str, body: &'a str) -> Cow<'a, str> {
-    match body_format(kind) {
-        "json" if !webhook::is_object(body) => Cow::Owned(webhook::from_text(title, body)),
-        "html" if !body.trim_start().starts_with('<') || markup::validate_html(body).is_err() => {
-            Cow::Owned(format!(
-                "<pre>{}</pre>",
-                markup::escape_html(body, usize::MAX)
-            ))
-        }
-        _ => Cow::Borrowed(body),
     }
 }
 
@@ -71,16 +56,11 @@ pub fn render_sample(
             .any(|ch| disallowed(ch) && !matches!(ch, '\n' | '\t')),
         "模板正文包含不支持的字符"
     );
-    let body = if body_format(kind) == "html" && !body.trim_start().starts_with('<') {
-        editable_body(kind, title, body)
-    } else {
-        Cow::Borrowed(body)
-    };
     render_selected(
         kind,
-        message.phase.as_deref().unwrap_or("fault"),
+        &message.phase,
         title,
-        &body,
+        body,
         &Notice {
             id: "00000000-0000-4000-8000-000000000000",
             title: &message.title,
@@ -99,34 +79,26 @@ pub(super) fn render_notice(
     custom: Option<&ChannelTemplate>,
 ) -> Result<(String, String)> {
     if let Some(template) = custom {
-        let body = editable_body(kind, &template.title, &template.body);
-        if body_format(kind) == "html"
-            && body.len() > body_bytes(kind)
-            && matches!(body, Cow::Owned(_))
-        {
-            // 旧版文本经实体转义后可能增长，保留已有模板并在格式化时限制输出。
-            let title = render_title(&template.title, notice)?;
-            let text = bounded(
-                &template.body,
-                notice,
-                body_bytes(kind),
-                false,
-                Encoding::Text,
-            )?;
-            let text =
-                markup::escape_html(&text, body_bytes(kind).saturating_sub("<pre></pre>".len()));
-            return Ok((
-                title,
-                email_layout::render(&format!("<pre>{text}</pre>"), phase, notice.severity),
-            ));
-        }
-        return render_selected(kind, phase, &template.title, &body, notice);
+        return render_selected(kind, phase, &template.title, &template.body, notice);
     }
     if let Some((title, body)) = built_in_template(kind, notice.event_type, phase) {
         return render_selected(kind, phase, &title, &body, notice);
     }
-    let body = editable_body(kind, "{{title}}", "{{body}}");
-    render_selected(kind, phase, "{{title}}", &body, notice)
+    let body = match kind {
+        "email" => "<pre>{{body}}</pre>",
+        "webhook" => {
+            r#"{
+            "delivery_id":"{{delivery_id}}",
+            "title":"{{title}}",
+            "body":"{{body}}",
+            "resource":"{{resource}}",
+            "event_type":"{{event_type}}",
+            "severity":"{{severity}}"
+        }"#
+        }
+        _ => "{{body}}",
+    };
+    render_selected(kind, phase, "{{title}}", body, notice)
 }
 
 fn render_selected(
@@ -141,6 +113,10 @@ fn render_selected(
     let body = match body_format(kind) {
         "json" => webhook::render(body, notice, limit)?,
         "html" => {
+            ensure!(
+                body.trim_start().starts_with('<'),
+                "邮件模板须使用 HTML 正文"
+            );
             markup::validate_html(body)?;
             let fragment = bounded(body, notice, limit, false, Encoding::Html)?;
             email_layout::render(&fragment, phase, notice.severity)

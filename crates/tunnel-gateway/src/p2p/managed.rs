@@ -91,7 +91,7 @@ pub(super) async fn pair<'a>(
         peer_fingerprint: provider_cert.fingerprint,
         policy: None,
         reuse,
-        signed_lease: Some(Box::new(lease.offer(Audience::Visitor))),
+        signed_lease: Box::new(lease.offer(Audience::Visitor)),
     };
     let provider_profile = ManagedPeer {
         access_id,
@@ -102,7 +102,7 @@ pub(super) async fn pair<'a>(
         peer_fingerprint: visitor_cert.fingerprint,
         policy: bandwidth,
         reuse,
-        signed_lease: Some(Box::new(lease.offer(Audience::Provider))),
+        signed_lease: Box::new(lease.offer(Audience::Provider)),
     };
     tokio::try_join!(
         ready(visitor, visitor_profile),

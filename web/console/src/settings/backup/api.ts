@@ -1,0 +1,86 @@
+import { accountApi } from '../../api'
+import { credentialApi } from '../../accounts/credential-api'
+
+const base = '/system/backup'
+
+export type BackupStorage = 'local' | 's3'
+export type BackupStatus = 'running' | 'completed' | 'failed'
+
+export interface S3Location {
+  endpoint: string
+  region: string
+  bucket: string
+  prefix: string
+  access_key_id: string
+  path_style: boolean
+}
+
+export type S3View = S3Location & { secret_configured: boolean }
+export type S3Input = S3Location & { secret_access_key?: string }
+
+export interface Schedule {
+  enabled: boolean
+  hour: number
+  minute: number
+  timezone: string
+  retention_days: number
+}
+
+export interface StorageInput {
+  storage: BackupStorage
+  s3: S3Input | null
+}
+
+export interface BackupSettings extends Schedule {
+  storage: BackupStorage
+  s3: S3View | null
+}
+
+export interface BackupRecord {
+  id: string
+  filename: string
+  created_at: number
+  size: number
+  storage: BackupStorage
+  trigger: 'manual' | 'scheduled'
+  status: BackupStatus
+  error?: string | null
+}
+
+export interface BackupState {
+  settings: BackupSettings
+  records: BackupRecord[]
+  restore: { id: string; status: BackupStatus; error?: string | null } | null
+}
+
+export function loadBackup(signal: AbortSignal) {
+  return accountApi<BackupState>(base, 'GET', undefined, signal)
+}
+
+export function saveBackup(input: Schedule & StorageInput, signal: AbortSignal) {
+  return credentialApi(base + '/settings', 'POST', input, signal)
+}
+
+export function testBackup(s3: S3Input, signal: AbortSignal) {
+  return credentialApi(base + '/test', 'POST', { s3 }, signal, 190_000)
+}
+
+export function createBackup(signal: AbortSignal) {
+  return accountApi(base + '/records', 'POST', {}, signal)
+}
+
+function recordPath(id: string) {
+  return base + '/records/' + encodeURIComponent(id)
+}
+
+export function downloadBackup(id: string) {
+  return '/api/v1' + recordPath(id) + '/download'
+}
+
+export function deleteBackup(id: string, signal: AbortSignal) {
+  return accountApi(recordPath(id), 'DELETE', undefined, signal)
+}
+
+export function restoreBackup(id: string, password: string, signal: AbortSignal) {
+  return credentialApi(recordPath(id) + '/restore', 'POST', { password }, signal)
+}

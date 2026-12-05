@@ -2,8 +2,8 @@
 
 use anyhow::{Context, Result};
 use tunnel_protocol::{
-    CONTROL_WS_PROTOCOL, RELAY_WS_PROTOCOL, Request, Response, VISIT_OUTER_WS_PROTOCOL,
-    VISITOR_WS_PROTOCOL,
+    CONTROL_WS_PROTOCOL, PEER_GENERATION, RELAY_WS_PROTOCOL, Request, Response,
+    VISIT_OUTER_WS_PROTOCOL, VISITOR_WS_PROTOCOL,
     binary::{
         self,
         envelope::{self, Protocol},
@@ -26,22 +26,25 @@ const V1_FIXTURES: &str = include_str!("fixtures/v1.hex");
 
 #[test]
 fn forwards_proxy_headers_only_as_v2() -> Result<()> {
-    let legacy = binary::encode(&std::collections::BTreeMap::from([
-        ("op", "open_proxy_tcp"),
-        ("ticket", "00112233-4455-6677-8899-aabbccddeeff"),
-        ("target", "127.0.0.1:80"),
-        ("version", "v1"),
-        ("source", "192.0.2.1:1234"),
-        ("destination", "198.51.100.2:443"),
-    ]))?;
+    let fields = |version| {
+        std::collections::BTreeMap::from([
+            ("op", "open_proxy_tcp"),
+            ("ticket", "00112233-4455-6677-8899-aabbccddeeff"),
+            ("target", "127.0.0.1:80"),
+            ("version", version),
+            ("source", "192.0.2.1:1234"),
+            ("destination", "198.51.100.2:443"),
+        ])
+    };
+    assert!(binary::decode::<Response>(&binary::encode(&fields("v1"))?).is_err());
     let Response::OpenProxyTcp {
         version,
         source,
         destination,
         ..
-    } = binary::decode(&legacy)?
+    } = binary::decode(&binary::encode(&fields("v2"))?)?
     else {
-        anyhow::bail!("旧网关命令未识别");
+        anyhow::bail!("PROXY v2 工作命令未识别");
     };
     assert_eq!(version, proxy_protocol::Version::V2);
     assert!(binary::decode::<proxy_protocol::Version>(&binary::encode(&"v1")?).is_err());
@@ -145,7 +148,7 @@ fn decodes_and_encodes_v1_handshakes() -> Result<()> {
         Protocol::Control,
         0,
         control_auth::Hello {
-            generation: 1,
+            generation: PEER_GENERATION,
             authorization: TEST_AUTHORIZATION.into(),
             oidc_access: None,
             capabilities: control_auth::Capabilities {
@@ -165,7 +168,7 @@ fn decodes_and_encodes_v1_handshakes() -> Result<()> {
         Protocol::Control,
         0,
         control_auth::Ready {
-            generation: 1,
+            generation: PEER_GENERATION,
             heartbeat_secs: Some(10),
         },
     )?;
@@ -174,7 +177,7 @@ fn decodes_and_encodes_v1_handshakes() -> Result<()> {
         Protocol::Relay,
         0,
         relay_auth::Hello {
-            generation: 1,
+            generation: PEER_GENERATION,
             authorization: TEST_AUTHORIZATION.into(),
             features: relay_auth::RelayFeatures {
                 multiplex: true,
@@ -187,7 +190,7 @@ fn decodes_and_encodes_v1_handshakes() -> Result<()> {
         Protocol::Relay,
         0,
         relay_auth::Ready {
-            generation: 1,
+            generation: PEER_GENERATION,
             features: Default::default(),
         },
     )?;
@@ -196,7 +199,7 @@ fn decodes_and_encodes_v1_handshakes() -> Result<()> {
         Protocol::Visitor,
         0,
         visitor_auth::Hello {
-            generation: 1,
+            generation: PEER_GENERATION,
             path: "fixture".into(),
             authorization: TEST_AUTHORIZATION.into(),
             oidc_access: None,
@@ -212,7 +215,7 @@ fn decodes_and_encodes_v1_handshakes() -> Result<()> {
         Protocol::Visitor,
         0,
         visitor_auth::Ready {
-            generation: 1,
+            generation: PEER_GENERATION,
             p2p_traffic: true,
             p2p_prewarm: false,
         },

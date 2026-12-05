@@ -22,17 +22,10 @@ const ACCOUNTS: &str = "SELECT a.username,a.role,a.password,a.must_change, \
 const LOCK: &str = "UPDATE accounts SET role=role WHERE username=? AND role<>'project'";
 const UPDATE: &str = "UPDATE accounts SET role=?,password=?,must_change=? WHERE username=?";
 const CHANGE_PASSWORD: &str = "UPDATE accounts SET password=?,must_change=0 WHERE username=?";
-const REHASH_PASSWORD: &str = "UPDATE accounts SET password=? WHERE username=?";
 const DEVICES: &str = "SELECT client_id FROM client_owners WHERE owner=?";
 const UPDATE_ACCESS: &str = "UPDATE account_access_state SET enabled=?,revision=? WHERE owner=?";
 const INSERT_ACCESS: &str =
     "INSERT INTO account_access_state(owner,enabled,revision) VALUES(?,?,?)";
-const LEGACY_PASSWORD: &str = "SELECT password FROM admin WHERE id=1";
-const IMPORT_DEVICES: &str = "INSERT INTO client_owners(client_id,owner) SELECT id,'admin' FROM clients d \
-    WHERE NOT EXISTS(SELECT 1 FROM client_owners o WHERE o.client_id=d.id)";
-const IMPORT_ROUTES: &str = "INSERT INTO account_routes(owner,path,label,kind,provider,target,enabled) \
-    SELECT 'admin',m.path,m.label,m.kind,m.provider,m.target,m.enabled FROM mappings m \
-    WHERE NOT EXISTS(SELECT 1 FROM account_routes a WHERE a.owner='admin' AND a.path=m.path)";
 
 macro_rules! account_row {
     ($row:ty, $text_method:ident) => {
@@ -64,9 +57,7 @@ enum Write<'a> {
     Password {
         expected: &'a Account,
         password: &'a str,
-        reset: bool,
     },
-    Import,
 }
 
 enum Outcome {
@@ -116,31 +107,6 @@ impl Repository {
         })
     }
 
-    pub(crate) async fn legacy_admin_password(&self) -> Result<Option<String>> {
-        Ok(match self {
-            Self::Sqlite(repository) => {
-                sqlx::query_scalar(LEGACY_PASSWORD)
-                    .fetch_optional(&repository.read)
-                    .await?
-            }
-            Self::Postgres(repository) => {
-                sqlx::query_scalar(LEGACY_PASSWORD)
-                    .fetch_optional(&repository.pool)
-                    .await?
-            }
-            Self::Mysql(repository) => sqlx::query(LEGACY_PASSWORD)
-                .fetch_optional(&repository.pool)
-                .await?
-                .map(|row| row.try_get_unchecked(0))
-                .transpose()?,
-        })
-    }
-
-    pub(crate) async fn import_admin_assets(&self, database: &Database) -> Result<()> {
-        self.write_account(database, Write::Import).await?;
-        Ok(())
-    }
-
     pub(crate) async fn set_account_access(
         &self,
         database: &Database,
@@ -161,18 +127,10 @@ impl Repository {
         database: &Database,
         expected: &Account,
         password: &str,
-        reset: bool,
     ) -> Result<bool> {
         Ok(matches!(
-            self.write_account(
-                database,
-                Write::Password {
-                    expected,
-                    password,
-                    reset
-                }
-            )
-            .await?,
+            self.write_account(database, Write::Password { expected, password })
+                .await?,
             Outcome::Done
         ))
     }
@@ -220,11 +178,6 @@ macro_rules! write_account {
         let _permit = admitted.1;
         let mut tx = admitted.0;
         let outcome = match $operation {
-            Write::Import => {
-                sqlx::query(IMPORT_DEVICES).execute(&mut *tx).await?;
-                sqlx::query(IMPORT_ROUTES).execute(&mut *tx).await?;
-                Outcome::Done
-            }
             Write::Access { owner, update } => {
                 let Some(account) = lock_account!($db, tx, owner) else {
                     return Ok(Outcome::Access(AccessChange::Missing));
@@ -277,11 +230,7 @@ macro_rules! write_account {
                 }
                 Outcome::Access(AccessChange::Applied((account, devices)))
             }
-            Write::Password {
-                expected,
-                password,
-                reset,
-            } => {
+            Write::Password { expected, password } => {
                 let Some(current) = lock_account!($db, tx, &expected.username) else {
                     return Ok(Outcome::Rejected);
                 };
@@ -291,19 +240,12 @@ macro_rules! write_account {
                 {
                     return Ok(Outcome::Rejected);
                 }
-                let statement = if reset {
-                    CHANGE_PASSWORD
-                } else {
-                    REHASH_PASSWORD
-                };
-                sqlx::query(sqlx::AssertSqlSafe($db.sql(statement)))
+                sqlx::query(sqlx::AssertSqlSafe($db.sql(CHANGE_PASSWORD)))
                     .bind(password)
                     .bind(&expected.username)
                     .execute(&mut *tx)
                     .await?;
-                if reset {
-                    save_access!($db, tx, current);
-                }
+                save_access!($db, tx, current);
                 Outcome::Done
             }
         };

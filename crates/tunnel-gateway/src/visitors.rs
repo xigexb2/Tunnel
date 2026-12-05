@@ -6,7 +6,7 @@ use super::work::UdpSessionRequired;
 use super::{P2pIngress, ServerHooks, work::request_work_with_proxy};
 use anyhow::Result;
 use std::{net::IpAddr, sync::Arc};
-use tunnel_protocol::{Response, managed_visitors, p2p::BackoffReason};
+use tunnel_protocol::{Kind, Response, p2p::BackoffReason};
 use tunnel_session::{DeviceUse, State, VisitorRoute};
 use tunnel_storage::{Client, Mapping};
 use tunnel_transport::{self as wire, Socket};
@@ -118,8 +118,8 @@ pub(super) async fn visit(
     let primary_mapping = primary_watch
         .as_ref()
         .map(|(access, _)| access.mapping.clone());
-    let require_udp_session = request.kind == managed_visitors::Kind::Sudp;
-    if require_udp_session && !udp_session {
+    let kind = request.transport();
+    if kind == Kind::Udp && !udp_session {
         drop(guard);
         return wire::send(
             &mut socket,
@@ -129,7 +129,6 @@ pub(super) async fn visit(
         )
         .await;
     }
-    let kind = request.transport();
     let (mut route, traffic) = state
         .watch_visitor_route(&owner, selected_path, &device.id)
         .await;
@@ -181,7 +180,7 @@ pub(super) async fn visit(
                         return Ok(None);
                     }
                     let (provider, mode) = match request_work_with_proxy(
-                        &state, &mapping, kind, udp_session, require_udp_session, business_addresses,
+                        &state, &mapping, kind, business_addresses,
                     ).await {
                         Ok(value) => value,
                         Err(error) => {

@@ -233,19 +233,8 @@ async fn control(
             Response::Open {
                 ticket,
                 target,
-                kind,
-            } => (
-                ticket,
-                target,
-                match kind {
-                    Kind::Tcp => RelayWork::Tcp(None),
-                    Kind::Udp => RelayWork::Udp {
-                        session: false,
-                        proxy: None,
-                    },
-                },
-                (None, None),
-            ),
+                kind: Kind::Tcp,
+            } => (ticket, target, RelayWork::Tcp(None), (None, None)),
             Response::OpenProxyTcp {
                 ticket,
                 target,
@@ -262,15 +251,9 @@ async fn control(
                 })),
                 (None, None),
             ),
-            Response::OpenDatagrams { ticket, target } => (
-                ticket,
-                target,
-                RelayWork::Udp {
-                    session: true,
-                    proxy: None,
-                },
-                (None, None),
-            ),
+            Response::OpenDatagrams { ticket, target } => {
+                (ticket, target, RelayWork::Udp { proxy: None }, (None, None))
+            }
             Response::OpenProxyUdp {
                 ticket,
                 target,
@@ -280,7 +263,6 @@ async fn control(
                 ticket,
                 target,
                 RelayWork::Udp {
-                    session: true,
                     proxy: Some((source, destination)),
                 },
                 (None, None),

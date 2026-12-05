@@ -7,7 +7,7 @@
 - **Native binaries.** Select `server` and `client` binaries for the target operating system and architecture. The server binary includes the web console. Copy the configuration templates into the deployment directories. The commands below assume `server` and `client` are on your `PATH`. To run them from the current directory, use `./server` and `./client`, or `.\server.exe` and `.\client.exe` in Windows PowerShell. [Build from source](build.md)
 - **Docker images.** Use the Linux host-network Compose files. Enter the local image tags and set `TUNNEL_DATABASE_URL` under `environment` in the server file for the existing MySQL instance. [Compose deployment layout](../../deploy/README.en.md#start-with-docker-compose) · [Build both images](../../deploy/README.en.md#deploy-from-source)
 
-The steps below use binaries built from the current `dev` branch. The published `v0.0.1` release uses its own console assets, Compose template, and device enrollment procedure. [v0.0.1 setup](https://github.com/xigexb2/Tunnel/blob/v0.0.1/docs/en/setup.md) · [Public releases](https://github.com/xigexb2/Tunnel/releases)
+Build the server and client from the same source commit and use the matching deployment templates. [Build from source](build.md)
 
 Both binaries create `data/` and `logs/` beside the executable by default. In containers, the defaults are `/app/data` and `/app/logs`. Set `data_path` or `log_path` to use custom locations. [Data and log directories](reference.md#data-and-log-directories)
 
@@ -38,11 +38,13 @@ Deploy the public root certificate `root.pem`, Tunnel CA certificate `issuer.pem
 
 Set the required gateway hostname or IP address that clients will connect to. Use `--host`, `TUNNEL_HOST`, or `host` in the configuration file. The server requires this value at startup and includes it in the gateway certificate's SAN. The Compose template requires `TUNNEL_HOST`. [Server configuration](reference.md#server-configuration) · [Server configuration template](../../deploy/server.yml)
 
-For MySQL or PostgreSQL, first create a dedicated database and an account with schema permissions. Supply a 12–256 byte initial administrator password with `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password`. Command-line options take precedence over the environment and configuration file. You can also specify a password file. Remove the temporary setting after initialization. [Password settings](reference.md#server-configuration)
+For MySQL or PostgreSQL, create a dedicated empty database and an account with schema permissions. The server creates the complete current schema on first startup and rejects unsupported database formats.
+
+Set a 12–256 byte initial administrator password with `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or the `admin_password` setting. You can also set `admin_password_file` to use a password file. Remove temporary settings after administrator initialization. [Server settings](reference.md#server-configuration)
 
 On the first start, the server imports the offline-issued Tunnel CA into `secrets/managed/` under the data directory and uses it to sign gateway and client certificates. The gateway certificate rotates every six hours by default.
 
-`managed_pki_seed` imports material on first installation. Existing deployments use the migration procedure to update their persisted PKI. [Migrate an existing deployment](#migrate-an-existing-deployment)
+`managed_pki_seed` imports the initial PKI. The server loads active signing material from the data directory on subsequent starts.
 
 To rotate the Tunnel CA, run `server issue-pki-successor --offline-root ./offline-root --output ./pki-successor` in the offline environment. Deploy the prepared directory, point `TUNNEL_PKI_SUCCESSOR_DIR` to it, and activate the successor under **Resources → Certificate Rotation → Gateway and Keys**. [Compose template](../../deploy/server/docker-compose.yml)
 
@@ -51,6 +53,8 @@ Direct clients can use the deployment root CA's public certificate as `web_ca` t
 For native deployment, run `server --config ./server.yml run --managed-pki-seed ./pki`. With Compose, place the three files from `pki/` in the deployment directory's `cert/`, then run `docker compose up -d --pull never server`.
 
 Open `http://SERVER_ADDRESS:9650/` in a browser and sign in as `admin` with the initial password. Keep the existing database and data directory for subsequent starts. [HTTPS access](../../deploy/README.en.md#https-management-access)
+
+On a single gateway, a system administrator can open **System → System Settings → Backup** in the personal workspace to configure the schedule or create the first archive. Scheduled backups run at midnight in `Asia/Shanghai` by default and stay in local storage for seven days. Allow maintenance time for backup and restore, which interrupt console and client connections. [Archive contents and restore](reference.md#backup-and-restore)
 
 ## Add and start a client
 
@@ -63,24 +67,10 @@ Clients use direct HTTP/3 on the gateway to enroll and retrieve transport tokens
 
 You can also download the pre-issued certificate ZIP from the client's **Certificate** tab and extract `client.pem`, `client.key`, and `tunnel-ca.pem` into `cert/` for PEM deployment. The certificate is valid for up to 24 hours from issuance. Give `client.key` mode `0600` on Linux and make it readable by UID `10001` in containers. MQTT clients use this PEM deployment method. [Container deployment](../../deploy/README.en.md#client)
 
-By default, client certificates rotate every six hours when the client is online. A saved client policy rotates before expiry at the configured lead time. Keep the client's data directory, key, and connection settings for upgrades or moves within the same PQC trust domain.
+By default, client certificates rotate every six hours when the client is online. A saved client policy rotates before expiry at the configured lead time.
 
 The default KCP relay uses the control host at `9654/UDP`. Allow access to that UDP port from client hosts. [Work relay settings](reference.md#client-configuration)
 
 Register the external port under **Resources → Port Resources** before creating a native TCP or UDP mapping. You can register ports `1–65535` except for Tunnel service listeners. TCP and UDP can use the same business port number independently. [Native port mapping example](examples.md#reach-an-internal-ssh-server-over-tcp)
 
 Configure TCPMUX under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由). Select an assigned TCP port from the pool before enabling the route. [TCPMUX example](examples.md#share-a-tcp-entry-point-with-tcpmux)
-
-## Migrate an existing deployment
-
-Switch the server and client certificates and binaries in the same maintenance window. Stop the service and back up the database, data directory, client identities, and offline root CA. Back up SQLite with the data directory. Use the respective database backup tools for MySQL or PostgreSQL. [Release compatibility](reference.md#release-compatibility)
-
-For an existing managed deployment, use the new server binary to import the offline-issued online PKI into the original data volume.
-
-```sh
-server migrate-managed-pki --data-path ./data --candidate ./pki --host api.tunnel.example.com
-```
-
-For MySQL or PostgreSQL, add `--database mysql` or `--database postgres` and provide the original connection string through `TUNNEL_DATABASE_URL`. The command verifies the database and volume binding, retains the transport token and notification keys, and publishes a new PKI generation. For deployments using explicit `--pki`, stop the service, point it to the newly issued online directory, and keep the existing transport token file or ring.
-
-The owner of an active client with a classical certificate authorizes its migration through `POST /api/v1/clients/{id}/rotate`, with `pqc_migration: true` and the current `expected_generation`. A native client installs the new public root through a trusted channel and enrolls over HTTP/3 on `9650/UDP` using the original registration key and a separate data directory. An MQTT client downloads a new certificate ZIP after console reauthentication and configures the broker’s PQC CA. The server switches the active certificate when the client authenticates with the new one and keeps the client ID and mappings. [Client configuration template](../../deploy/client.yml) · [Examples](examples.md)

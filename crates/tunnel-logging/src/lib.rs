@@ -2,11 +2,12 @@
 
 mod active;
 mod archive;
+mod output;
 mod paths;
 pub mod runtime;
 mod subscriber;
 
-pub use subscriber::LogArgs;
+pub use subscriber::{LogArgs, ProcessLog};
 
 use std::fs::File;
 use std::io::{self, Write};

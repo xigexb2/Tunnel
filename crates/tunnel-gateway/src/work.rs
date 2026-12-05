@@ -26,7 +26,7 @@ pub(super) struct UdpSessionRequired;
 
 impl std::fmt::Display for UdpSessionRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SUDP 要求提供端和访问端均支持 UDP 会话")
+        f.write_str("UDP 转发要求双方支持 UDP 会话")
     }
 }
 
@@ -36,19 +36,9 @@ pub(super) async fn request_work_with_proxy(
     state: &State,
     mapping: &Mapping,
     kind: Kind,
-    requested_udp_session: bool,
-    require_udp_session: bool,
     addresses: Option<(SocketAddr, SocketAddr)>,
 ) -> Result<(Bound, Mode)> {
-    let opened = open_work(
-        state,
-        mapping,
-        kind,
-        requested_udp_session,
-        require_udp_session,
-        addresses,
-    )
-    .await;
+    let opened = open_work(state, mapping, kind, addresses).await;
     let (bound, mode) = match opened {
         Ok(work) => work,
         Err(error) => {
@@ -71,7 +61,7 @@ pub(super) async fn probe_work(
     mapping: &Mapping,
     addresses: Option<(SocketAddr, SocketAddr)>,
 ) -> Result<(Bound, Mode)> {
-    let (bound, mode) = open_work(state, mapping, Kind::Tcp, false, false, addresses).await?;
+    let (bound, mode) = open_work(state, mapping, Kind::Tcp, addresses).await?;
     confirm_target(bound, mode).await
 }
 
@@ -94,8 +84,6 @@ pub(super) async fn open_work(
     state: &State,
     mapping: &Mapping,
     kind: Kind,
-    requested_udp_session: bool,
-    require_udp_session: bool,
     addresses: Option<(SocketAddr, SocketAddr)>,
 ) -> Result<(Bound, Mode)> {
     let ticket = Uuid::new_v4();
@@ -129,17 +117,11 @@ pub(super) async fn open_work(
             !custom_headers || provider.target_headers,
             "提供端客户端尚不支持自定义目标请求头"
         );
-        let adapted_udp = kind == Kind::Udp && target_settings.requires_datagrams();
         mode = match kind {
             Kind::Tcp => Mode::Tcp,
-            Kind::Udp if (requested_udp_session || adapted_udp) && provider.udp_session => {
-                Mode::UdpSession
-            }
-            Kind::Udp => Mode::UdpSingle,
+            Kind::Udp if provider.udp_session => Mode::UdpSession,
+            Kind::Udp => return Err(UdpSessionRequired.into()),
         };
-        if (require_udp_session || adapted_udp) && mode != Mode::UdpSession {
-            return Err(UdpSessionRequired.into());
-        }
         let preferred_protocol = provider
             .relay_protocols
             .map(|supported| supported.default_protocol());
@@ -244,8 +226,7 @@ pub(super) async fn open_work(
                         destination,
                     },
                     Response::OpenDatagrams { .. } => RelayWorkMode::Datagrams,
-                    _ if kind == Kind::Tcp => RelayWorkMode::Tcp,
-                    _ => RelayWorkMode::Udp,
+                    _ => RelayWorkMode::Tcp,
                 },
             };
             match revision {

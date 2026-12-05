@@ -25,21 +25,6 @@ fn directory(data: &Path, create: bool) -> Result<PathBuf> {
 }
 
 pub(crate) fn default_path(data: &Path, name: &str, create: bool) -> Result<PathBuf> {
-    let previous = data.join(name);
-    if exists(&previous)? {
-        let current = data.join("secrets").join(name);
-        ensure!(
-            !exists(&current)?,
-            "新旧安全材料同时存在 {} 和 {}，请核对原材料后保留一个副本",
-            previous.display(),
-            current.display()
-        );
-        anyhow::bail!(
-            "安全材料仍在原位置 {}，请移至 {}",
-            previous.display(),
-            current.display()
-        );
-    }
     Ok(directory(data, create)?.join(name))
 }
 

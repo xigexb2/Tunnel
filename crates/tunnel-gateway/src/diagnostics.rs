@@ -33,7 +33,7 @@ pub async fn tcp_target(
 async fn probe(state: &State, mapping: &Mapping) -> TcpProbe {
     let Ok(Ok((mut bound, _))) = timeout(
         Duration::from_secs(4),
-        open_work(state, mapping, Kind::Tcp, false, false, None),
+        open_work(state, mapping, Kind::Tcp, None),
     )
     .await
     else {

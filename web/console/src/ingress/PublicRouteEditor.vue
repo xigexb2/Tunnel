@@ -8,7 +8,7 @@ import MappingCompressionField from '../operations/MappingCompressionField.vue'
 import TargetSocketField from '../target-presets/TargetSocketField.vue'
 import { validPort } from '../operations/mapping-editor/mapping-target'
 import HttpHeaderRules from '../operations/mapping-editor/HttpHeaderRules.vue'
-import { restoreHeaderRules, validateHeaderRules } from '../operations/mapping-editor/http-header-rules'
+import { validateHeaderRules } from '../operations/mapping-editor/http-header-rules'
 import PublicRouteListenerFields from './route/PublicRouteListenerFields.vue'
 import PublicRouteAuthentication from './route/PublicRouteAuthentication.vue'
 import { headerLines, healthSettings, validBasicUsername, validRoutePath } from './route/route-form'
@@ -38,17 +38,18 @@ const draft = reactive({
   provider: original?.provider ?? '', target: original?.target ?? '',
   backends: (original?.backends ?? []).map(backend => ({ ...backend, id: ++nextBackendId })),
   kind: original?.kind ?? 'http', enabled: original?.enabled ?? true,
-  listenPort: original?.kind === 'http' ? original.listen_port ?? undefined : undefined,
-  tcpmuxPort: original?.kind === 'tcpmux' ? original.listen_port ?? undefined : undefined,
+  listenPort: original?.kind === 'http' ? original.listen_port : undefined,
+  tcpmuxPort: original?.kind === 'tcpmux' ? original.listen_port : undefined,
   webTls: original?.web_tls ?? false, webHttp3: original?.web_http3 ?? false,
+  redirectHttps: original?.force_https ?? false,
   path: original?.path ?? '/', username: original?.username ?? '', routeUser: original?.route_user ?? '',
   password: '',
-  forceHttps: original?.force_https ?? false, passthrough: original?.connect_passthrough ?? false,
+  passthrough: original?.connect_passthrough ?? false,
   forwardSourceAddress: original?.proxy_protocol === 'v2',
   relayProtocol: original?.relay_protocol ?? undefined as RelayProtocol | undefined,
   relayCompression: original?.relay_compression ?? undefined as boolean | undefined,
-  requestHeaders: restoreHeaderRules(original?.request_header_rules, original?.request_headers, original?.rewrite_host),
-  responseHeaders: restoreHeaderRules(original?.response_header_rules, original?.response_headers),
+  requestHeaders: (original?.request_header_rules ?? []).map(rule => ({ ...rule })),
+  responseHeaders: (original?.response_header_rules ?? []).map(rule => ({ ...rule })),
   healthKind: original?.health_check?.kind ?? 'off' as 'off' | PublicHealthCheck['kind'],
   healthInterval: original?.health_check?.interval_seconds ?? 10 as number | null,
   healthTimeout: original?.health_check?.timeout_seconds ?? 3 as number | null,
@@ -65,7 +66,6 @@ const formError = computed(() => validation.value || props.error)
 watch(formError, message => {
   if (message) errorSummary.value?.focus()
 }, { flush: 'post' })
-const legacyWebEntry = original?.kind === 'http' && original.listen_port == null
 const isTcpmux = computed(() => draft.kind === 'tcpmux')
 const kindHelp = computed(() => ({
   http: '网关处理 HTTP、WebSocket 和 HTTPS/WSS 握手，可按路径匹配并设置请求头。',
@@ -97,10 +97,7 @@ const relayProviders = computed(() => {
 })
 const proxyChangeDisconnects = computed(() => original?.enabled
   && (original.proxy_protocol === 'v2') !== draft.forwardSourceAddress)
-const missingFixedListener = computed(() => draft.kind === 'https'
-  ? !props.endpoints.https
-  : draft.kind === 'http' && legacyWebEntry && draft.listenPort == null
-    && !props.endpoints.http && !props.endpoints.https_terminate && !props.endpoints.https_http3)
+const missingHttpsListener = computed(() => draft.kind === 'https' && !props.endpoints.https)
 const healthOptions = computed(() => [
   { label: '不启用', value: 'off' },
   { label: 'TCP 连接', value: 'tcp' },
@@ -163,7 +160,7 @@ function save() {
       throw new Error('路由名称最多 120 字节，请删除控制字符')
     }
     if (!draft.host) throw new Error(isTcpmux.value ? '请选择 CONNECT 目标名称' : '请选择业务域名')
-    if ((isTcpmux.value || (http && !(legacyWebEntry && draft.listenPort == null))) && !validPort(listenerPort.value)) {
+    if ((http || isTcpmux.value) && !validPort(listenerPort.value)) {
       throw new Error('请选择业务监听端口')
     }
     if (!draft.provider) throw new Error('请选择目标客户端')
@@ -181,14 +178,17 @@ function save() {
     if (routeUser && username && routeUser !== username) throw new Error('请让匹配的 Basic 用户名与认证用户名一致')
     const listener = {
       ...(http || isTcpmux.value ? { listen_port: listenerPort.value } : {}),
-      ...(http && draft.listenPort != null ? { web_tls: draft.webTls, web_http3: draft.webTls && draft.webHttp3 } : {}),
+      ...(http ? {
+        web_tls: draft.webTls,
+        web_http3: draft.webTls && draft.webHttp3,
+        force_https: draft.webTls && draft.redirectHttps,
+      } : {}),
     }
     emit('save', {
       label, target, host: draft.host, provider: draft.provider,
       enabled: draft.enabled, kind: draft.kind, path,
       username, route_user: routeUser,
       ...listener,
-      force_https: http && draft.listenPort == null && draft.forceHttps,
       connect_passthrough: draft.kind === 'tcpmux' && draft.passthrough,
       request_header_rules: http ? validateHeaderRules(draft.requestHeaders) : [],
       response_header_rules: http ? validateHeaderRules(draft.responseHeaders) : [],
@@ -209,8 +209,8 @@ function save() {
     <div v-if="formError" ref="errorSummary" class="route-error" tabindex="-1">
       <a-alert :message="formError" type="error" show-icon />
     </div>
-    <a-alert v-if="missingFixedListener"
-      message="请在服务端配置此类业务监听端口后保存路由。"
+    <a-alert v-if="missingHttpsListener"
+      message="请在服务端配置 HTTPS 透传监听后保存路由。"
       type="warning" show-icon />
     <a-form :id="formId" :model="draft" layout="vertical" class="public-route-form" :disabled="busy" @finish="save">
       <div class="form-pair">
@@ -222,8 +222,8 @@ function save() {
         </a-form-item>
       </div>
       <PublicRouteListenerFields v-if="draft.kind === 'http' || draft.kind === 'tcpmux'" v-model:port="listenerPort"
-        v-model:tls="draft.webTls" v-model:http3="draft.webHttp3" :busy="busy" :kind="draft.kind"
-        :legacy="draft.kind === 'http' && legacyWebEntry" />
+        v-model:tls="draft.webTls" v-model:http3="draft.webHttp3" v-model:redirect="draft.redirectHttps"
+        :busy="busy" :kind="draft.kind" />
       <a-form-item :label="isTcpmux ? 'CONNECT 目标名称' : '业务域名'" html-for="public-host" required>
         <a-select id="public-host" v-model:value="draft.host" :options="domainOptions" show-search option-filter-prop="label" />
         <template v-if="draft.kind === 'http'" #extra>
@@ -268,11 +268,6 @@ function save() {
       <template v-if="draft.kind === 'http'">
         <HttpHeaderRules v-model="draft.requestHeaders" title="转发请求头" original-request :disabled="busy" />
         <HttpHeaderRules v-model="draft.responseHeaders" title="转发响应头" original-request :disabled="busy" />
-        <a-form-item v-if="legacyWebEntry && draft.listenPort == null">
-          <Checkbox v-model:checked="draft.forceHttps" :disabled="!endpoints.https_terminate && !draft.forceHttps">
-            将 HTTP 重定向到 HTTPS 终止入口
-          </Checkbox>
-        </a-form-item>
       </template>
       <a-form-item v-if="draft.kind === 'tcpmux'">
         <Checkbox v-model:checked="draft.passthrough">向目标转发 CONNECT 握手</Checkbox>

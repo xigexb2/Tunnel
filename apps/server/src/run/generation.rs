@@ -7,7 +7,7 @@ use super::{
     mqtt, relay_args,
     supervisor::Recovery,
 };
-use crate::{acme, metrics, secret_storage};
+use crate::{acme, backup, metrics, secret_storage};
 use anyhow::{Context, Result};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use tokio::sync::oneshot;
@@ -17,6 +17,7 @@ use tunnel_session as state;
 
 pub(super) enum Exit {
     Shutdown,
+    Backup(backup::Job),
     ReopenForMaterials(String),
 }
 
@@ -26,6 +27,8 @@ pub(super) async fn run(
     mut shutdown: Pin<&mut impl Future<Output = Result<()>>>,
     recovery: Recovery,
     cancellation: &mut Option<oneshot::Sender<()>>,
+    backup: Arc<backup::Backup>,
+    sessions: Arc<tokio::sync::Mutex<std::collections::HashMap<String, state::LoginSession>>>,
 ) -> Result<Exit> {
     let RunArgs {
         database,
@@ -47,7 +50,6 @@ pub(super) async fn run(
         http_proxy,
         https_proxy,
         https_terminate,
-        https_http3,
         public_listen_always,
         public_trusted_proxy_ip,
         native_trusted_proxy_ip,
@@ -55,7 +57,6 @@ pub(super) async fn run(
         ssh_gateway_listen,
         native_max_ports_per_provider,
         admin: admin_addr,
-        _rotation_auth_file: _,
         acme_lego,
         acme_staging,
         metrics,
@@ -92,7 +93,6 @@ pub(super) async fn run(
             ("访问者 QUIC", Some(gateway_addr)),
             ("独立 P2P 探测", p2p_probe),
             ("管理 HTTP/3", Some(admin_addr)),
-            ("业务 HTTP/3", https_http3),
         ],
     )?;
     let hooks = hooks.build()?;
@@ -167,7 +167,6 @@ pub(super) async fn run(
         http: http_proxy,
         https: https_proxy,
         termination: https_terminate,
-        http3: https_http3,
     };
     let mut public = gateway::PublicListeners::configure(public_config, public_listen_always)?
         .with_trusted_proxies(public_trusted_proxies);
@@ -190,6 +189,7 @@ pub(super) async fn run(
         (p2p_probe.is_none() && p2p.enabled()).then_some(p2p.as_ref()),
     )?;
     let mut state = state::State::new(db, issuer.clone());
+    state.sessions = sessions;
     state.client_protocols = state::ClientProtocols::open(data.join("client-protocols"));
     state.domain_key_cipher = Some(device_key_cipher.clone());
     state.history.set_gateway_node(history_node);
@@ -238,6 +238,9 @@ pub(super) async fn run(
     let port_probe = admin::PortPoolProbe::default();
     let management_router =
         admin::router(state.clone(), native.clone(), crate::console_assets::ASSETS)
+            .layer(axum::Extension(admin::backup::BackupExtension(
+                backup.clone(),
+            )))
             .layer(axum::Extension(visitor_gateway))
             .layer(axum::Extension(geo.clone()))
             .layer(axum::Extension(proxies.clone()))
@@ -294,7 +297,7 @@ pub(super) async fn run(
         hooks.clone()
     ));
     let mut mqtt_finished = false;
-    let mut reopen = None;
+    let mut exit = Exit::Shutdown;
     let result = tokio::select! {
         result = ingress.run(state.clone(), rx.clone(), p2p.clone(), token.clone(), hooks.clone()) => result,
         result = p2p.run(probe_socket) => result,
@@ -321,10 +324,14 @@ pub(super) async fn run(
         _ = geo.run(Arc::new(proxies)) => Ok(()),
         _ = acme.run(state.clone()) => Ok(()),
         _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &data) => Ok(()),
+        job = backup.wait() => {
+            exit = Exit::Backup(job);
+            Ok(())
+        },
         result = shutdown.as_mut() => result,
         _ = rotation.clone().run(&state.db) => Ok(()),
         generation = material_rotation.run(&state.db) => {
-            reopen = Some(generation);
+            exit = Exit::ReopenForMaterials(generation);
             Ok(())
         },
     };
@@ -352,5 +359,5 @@ pub(super) async fn run(
     };
     tokio::join!(drain_metrics, drain_mqtt_and_history);
     result?;
-    Ok(reopen.map_or(Exit::Shutdown, Exit::ReopenForMaterials))
+    Ok(exit)
 }

@@ -19,8 +19,6 @@ pub struct NotificationCipher {
     active: String,
     keys: BTreeMap<String, LessSafeKey>,
     key_fingerprints: BTreeMap<String, String>,
-    legacy: Option<String>,
-    versioned: bool,
 }
 
 #[derive(Deserialize)]
@@ -28,35 +26,16 @@ pub struct NotificationCipher {
 struct KeyRing {
     active: String,
     keys: BTreeMap<String, String>,
-    legacy: Option<String>,
 }
 
 impl NotificationCipher {
     pub fn from_env() -> Result<Option<Self>> {
-        let ring = env::var_os("TUNNEL_NOTIFICATION_KEYRING_FILE");
-        let legacy = env::var_os("TUNNEL_NOTIFICATION_KEY_FILE");
-        ensure!(
-            ring.is_none() || legacy.is_none(),
-            "通知密钥环与单密钥文件只能配置一种"
-        );
-        if let Some(path) = ring {
-            return Self::from_keyring(Path::new(&path)).map(Some);
-        }
-        let Some(path) = legacy else {
-            return Ok(None);
-        };
-        let active = "legacy".to_owned();
-        let (key, fingerprint) = decode_key(&read_key_file(Path::new(&path), 128)?)?;
-        Ok(Some(Self {
-            keys: BTreeMap::from([(active.clone(), key)]),
-            key_fingerprints: BTreeMap::from([(active.clone(), fingerprint)]),
-            legacy: Some(active.clone()),
-            active,
-            versioned: false,
-        }))
+        env::var_os("TUNNEL_NOTIFICATION_KEYRING_FILE")
+            .map(|path| Self::from_keyring(Path::new(&path)))
+            .transpose()
     }
 
-    /// 加载部署时发布的双读单写密钥配置，旧密文只使用明确定义的兼容密钥
+    /// 加载单写多读的密钥环。
     pub fn from_keyring(path: &Path) -> Result<Self> {
         Self::from_keyring_snapshot(path).map(|(cipher, _)| cipher)
     }
@@ -72,12 +51,8 @@ impl NotificationCipher {
             "通知密钥环需要一至八个密钥"
         );
         ensure!(
-            ring.keys.contains_key(&ring.active)
-                && ring
-                    .legacy
-                    .as_ref()
-                    .is_none_or(|id| ring.keys.contains_key(id)),
-            "生效或兼容密钥编号不在通知密钥环中"
+            ring.keys.contains_key(&ring.active),
+            "生效密钥编号不在通知密钥环中"
         );
         let mut keys = BTreeMap::new();
         let mut key_fingerprints = BTreeMap::new();
@@ -92,8 +67,6 @@ impl NotificationCipher {
                 active: ring.active,
                 keys,
                 key_fingerprints,
-                legacy: ring.legacy,
-                versioned: true,
             },
             snapshot,
         ))
@@ -101,10 +74,6 @@ impl NotificationCipher {
 
     /// 新写入代次保留现有读密钥。撤旧时写入代次固定，执行器另行核对存量密文
     pub fn check_successor(&self, candidate: &Self) -> Result<bool> {
-        ensure!(
-            self.versioned && candidate.versioned,
-            "后继密钥环必须支持版本化"
-        );
         let retirement = self.active == candidate.active;
         let (subset, superset) = if retirement {
             (&candidate.key_fingerprints, &self.key_fingerprints)
@@ -119,12 +88,8 @@ impl NotificationCipher {
             "后继密钥环改变了仍在使用的密钥"
         );
         ensure!(
-            if retirement {
-                candidate.legacy.is_none() || candidate.legacy == self.legacy
-            } else {
-                !self.keys.contains_key(&candidate.active) && candidate.legacy == self.legacy
-            },
-            "后继密钥环的生效代次或兼容密钥无效"
+            retirement || !self.keys.contains_key(&candidate.active),
+            "后继密钥环须启用新的写入密钥"
         );
         Ok(retirement)
     }
@@ -134,8 +99,8 @@ impl NotificationCipher {
         &self.active
     }
 
-    pub fn versioned_key_count(&self) -> Option<usize> {
-        self.versioned.then_some(self.keys.len())
+    pub fn key_count(&self) -> usize {
+        self.keys.len()
     }
 
     pub fn seal(&self, channel: &NotificationChannel, config: &Value) -> Result<String> {
@@ -145,13 +110,8 @@ impl NotificationCipher {
         SystemRandom::new()
             .fill(&mut nonce)
             .map_err(|_| anyhow!("无法生成通知加密随机数"))?;
-        let header = if self.versioned {
-            let mut header = vec![2, self.active.len().try_into()?];
-            header.extend(self.active.as_bytes());
-            header
-        } else {
-            vec![1]
-        };
+        let mut header = vec![2, self.active.len().try_into()?];
+        header.extend(self.active.as_bytes());
         let aad = associated_data(channel, &header);
         self.keys
             .get(&self.active)
@@ -171,10 +131,7 @@ impl NotificationCipher {
     pub fn open(&self, channel: &NotificationChannel) -> Result<Value> {
         let mut envelope = decode_envelope(channel)?;
         let (header, id) = envelope_header(&envelope)?;
-        let key = id
-            .or(self.legacy.as_deref())
-            .and_then(|id| self.keys.get(id))
-            .context("通知渠道密文引用未配置的密钥")?;
+        let key = self.keys.get(id).context("通知渠道密文引用未配置的密钥")?;
         let (header, data) = envelope.split_at_mut(header);
         let (nonce, ciphertext) = data.split_at_mut(12);
         let nonce =
@@ -194,7 +151,7 @@ impl NotificationCipher {
         let envelope = decode_envelope(channel)?;
         let (_, id) = envelope_header(&envelope)?;
         let config = self.open(channel)?;
-        if id == Some(&self.active) {
+        if id == self.active {
             return Ok(None);
         }
         self.seal(channel, &config).map(Some)
@@ -207,10 +164,8 @@ fn associated_data(channel: &NotificationChannel, header: &[u8]) -> Vec<u8> {
         channel.owner, channel.id, channel.kind
     )
     .into_bytes();
-    if header[0] == 2 {
-        aad.push(0);
-        aad.extend_from_slice(header);
-    }
+    aad.push(0);
+    aad.extend_from_slice(header);
     aad
 }
 
@@ -224,17 +179,14 @@ fn decode_envelope(channel: &NotificationChannel) -> Result<Vec<u8>> {
         .map_err(|_| anyhow!("通知渠道密文格式无效"))
 }
 
-fn envelope_header(envelope: &[u8]) -> Result<(usize, Option<&str>)> {
-    let (header, id) = match envelope {
-        [1, ..] => (1, None),
-        [2, length, rest @ ..] => {
-            let length = usize::from(*length);
-            let id = std::str::from_utf8(rest.get(..length).context("通知密文密钥编号不完整")?)?;
-            ensure!(valid_id(id), "通知密文密钥编号无效");
-            (2 + length, Some(id))
-        }
-        _ => return Err(anyhow!("不支持的通知渠道密文")),
+fn envelope_header(envelope: &[u8]) -> Result<(usize, &str)> {
+    let [2, length, rest @ ..] = envelope else {
+        return Err(anyhow!("不支持的通知渠道密文"));
     };
+    let length = usize::from(*length);
+    let id = std::str::from_utf8(rest.get(..length).context("通知密文密钥编号不完整")?)?;
+    ensure!(valid_id(id), "通知密文密钥编号无效");
+    let header = 2 + length;
     ensure!(
         (28..=28 + MAX_PLAINTEXT).contains(&(envelope.len() - header)),
         "通知密文长度不合法"

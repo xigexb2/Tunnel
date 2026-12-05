@@ -57,6 +57,14 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "permissions"
         | "role-permissions"
         | "role-permissions/{role}" => Baseline,
+        // 备份接口的请求提取器统一校验个人空间管理员。
+        "system/backup"
+        | "system/backup/settings"
+        | "system/backup/test"
+        | "system/backup/records"
+        | "system/backup/records/{id}"
+        | "system/backup/records/{id}/download"
+        | "system/backup/records/{id}/restore" => Baseline,
         "status" => Any(STATUS),
         "target-presets" if read => Personal(&["page.targetPresets"]),
         "target-presets" => Personal(&["targetPresets.manage"]),

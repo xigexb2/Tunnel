@@ -14,7 +14,7 @@ pub(crate) use transaction::{DriverTransaction, NativeTransaction, native_transa
 
 use crate::{
     Backend, GatewayLease,
-    upgrade::{VERIFY_SQLITE_SESSION, gateway::ElectionPool},
+    database::{VERIFY_SQLITE_SESSION, gateway::ElectionPool},
 };
 use anyhow::{Context, Result};
 use sqlx::{

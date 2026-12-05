@@ -57,7 +57,7 @@ struct Profile {
     allow_shared: bool,
     #[serde(default)]
     clients: BTreeMap<String, Credential>,
-    #[serde(skip, default = "default_enabled")]
+    #[serde(default = "default_enabled")]
     enabled: bool,
     #[serde(skip)]
     managed: bool,
@@ -89,12 +89,16 @@ impl MqttDeploymentProfiles {
         let path = path.canonicalize().context("查找 MQTT 接入配置")?;
         let directory = path.parent().context("MQTT 配置缺少父目录")?;
         let mut profiles: BTreeMap<String, Profile> = tunnel_config::read(&path)?;
-        for profile in profiles.values_mut() {
+        for (id, profile) in &mut profiles {
             profile.ca_pem = profile.ca_pem.as_ref().map(|ca| directory.join(ca));
-            profile.enabled = profile
-                .ca_pem
-                .as_deref()
-                .is_some_and(|ca| export::read_ca(ca).is_ok());
+            if let Some(ca) = profile.ca_pem.as_deref() {
+                export::read_ca(ca).with_context(|| format!("MQTT 中继 {id} 的 Broker CA 无效"))?;
+            } else {
+                ensure!(
+                    !profile.enabled,
+                    "启用 MQTT 中继 {id} 须配置 ML-DSA-65 Broker CA"
+                );
+            }
             profile.server.resolve(directory)?;
             for credential in profile.clients.values_mut() {
                 credential.resolve(directory)?;

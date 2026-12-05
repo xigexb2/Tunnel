@@ -37,7 +37,7 @@ const results: Record<string, string> = {
   stale_session: '会话已经更新', version_conflict: '配置版本已变化', superseded: '已被新版本取代',
   prepare_rejected: '客户端准备失败', apply_failed: '客户端应用失败', dispatch_failed: '下发失败',
   saved: '已保存', sent: '已发送', prepare: '已通知客户端准备', recovered: '恢复配置准备', resumed: '恢复处理已保存的配置',
-  newer_revision: '存在更新版本', newer_operation: '存在更新操作', migrated_existing: '导入已有配置',
+  newer_revision: '存在更新版本', newer_operation: '存在更新操作',
   listener_applied: '监听已应用', listener_rejected: '客户端拒绝监听配置', listener_activation_failed: '监听启用失败',
   lease_active: '访问授权已生效',
   send_failed: '发送失败', ack_failed: '读取客户端确认结果失败', ack_timeout: '等待客户端确认超时',

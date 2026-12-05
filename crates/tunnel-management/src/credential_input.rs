@@ -150,6 +150,10 @@ fn accepts(path: &str) -> bool {
         ["", "clients", id, "access" | "revoke" | "certificate"] => {
             Uuid::parse_str(id).is_ok() && uri.query().is_none()
         }
+        ["", "system", "backup", "settings" | "test"] => uri.query().is_none(),
+        ["", "system", "backup", "records", id, "restore"] => {
+            Uuid::parse_str(id).is_ok() && uri.query().is_none()
+        }
         ["", "download-proxies", "import"] => uri.query().is_none(),
         [
             "",
@@ -175,7 +179,11 @@ async fn issue(
         verify_ip(&bans, source)?;
         (ANONYMOUS_CAPACITY, ANONYMOUS_PER_SOURCE_CAPACITY)
     } else {
-        accounts::session_account(&challenges.state, &headers).await?;
+        if input.path.starts_with("/system/backup/") {
+            crate::role_permissions::personal_admin(&challenges.state, &headers).await?;
+        } else {
+            accounts::session_account(&challenges.state, &headers).await?;
+        }
         (CAPACITY, PER_SOURCE_CAPACITY)
     };
     let now = Instant::now();

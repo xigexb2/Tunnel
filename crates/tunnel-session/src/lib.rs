@@ -86,7 +86,7 @@ pub struct State {
     pub client_protocols: ClientProtocols,
     control_health: std::sync::Mutex<control_health::RecentDisconnects>,
     pending: std::sync::Mutex<HashMap<Uuid, Pending>>,
-    pub sessions: Mutex<HashMap<String, LoginSession>>,
+    pub sessions: Arc<Mutex<HashMap<String, LoginSession>>>,
     pub login_gate: Arc<tokio::sync::Semaphore>,
     pub account_traffic: RwLock<HashMap<String, Arc<Traffic>>>,
     pub mapping_gate: Arc<RwLock<()>>,
@@ -117,7 +117,7 @@ impl State {
             client_protocols: ClientProtocols::default(),
             control_health: std::sync::Mutex::default(),
             pending: std::sync::Mutex::default(),
-            sessions: Mutex::default(),
+            sessions: Arc::default(),
             login_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             account_traffic: RwLock::default(),
             mapping_gate: Arc::default(),
@@ -140,16 +140,7 @@ impl State {
 
     /// 调用方登记后须读取持久吊销状态。
     pub fn register_device_use(&self, device: &str) -> DeviceUse {
-        self.device_uses.register(device, "")
-    }
-
-    /// 按证书登记连接，设备迁移时只终止旧证书上的流量。
-    pub fn register_certificate_use(&self, device: &str, certificate: &str) -> DeviceUse {
-        self.device_uses.register(device, certificate)
-    }
-
-    pub fn stop_certificate(&self, device: &str, certificate: &str) {
-        self.device_uses.revoke_certificate(device, certificate);
+        self.device_uses.register(device)
     }
 
     /// 持久提交吊销后终止同设备的控制连接及未领取票据。

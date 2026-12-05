@@ -26,7 +26,7 @@ fn unsigned<T: TryFrom<i64, Error = std::num::TryFromIntError>>(
 }
 
 macro_rules! mapping_fields {
-    ($row:ident, $text:expr, $target:expr, $settings:expr, $port:expr, $udp:expr, $proxy:expr) => {
+    ($row:ident, $text:expr, $settings:expr, $port:expr, $udp:expr, $proxy:expr) => {
         Mapping {
             path: $text($row, "path")?,
             label: $text($row, "label")?,
@@ -41,7 +41,7 @@ macro_rules! mapping_fields {
             relay_protocol: relay_protocol::decode(&$text($row, "relay_protocol")?)?,
             relay_compression: relay_compression::decode($row.try_get("relay_compression")?)?,
             applied_revision: Some($row.try_get("runtime_revision")?),
-            target: $target,
+            target: $text($row, "target")?,
             enabled: $row.try_get::<i64, _>("enabled")? != 0,
         }
     };
@@ -52,15 +52,7 @@ macro_rules! account_mapping_row {
         impl FromRow<'_, $driver_row> for Mapping {
             fn from_row(row: &$driver_row) -> sqlx::Result<Self> {
                 let settings = target::decode(&$text(row, "target_settings")?)?;
-                Ok(mapping_fields!(
-                    row,
-                    $text,
-                    $text(row, "target_authority")?,
-                    settings,
-                    None,
-                    None,
-                    None
-                ))
+                Ok(mapping_fields!(row, $text, settings, None, None, None))
             }
         }
     };
@@ -87,7 +79,7 @@ macro_rules! native_mapping_rows {
                 Ok(Self {
                     id: $text(row, "id")?,
                     label: $text(row, "label")?,
-                    rotate: row.try_get("rotate")?,
+                    rotate: row.try_get::<Option<i64>, _>("rotate")?.unwrap_or_default(),
                     mqtt_access,
                 })
             }
@@ -108,8 +100,7 @@ macro_rules! native_mapping_rows {
                 };
                 let proxy_protocol = match row.try_get("proxy_version")? {
                     0_i64 => None,
-                    // 现有启用来源地址转发的映射统一使用二进制头。
-                    1 | 2 => Some(Version::V2),
+                    2 => Some(Version::V2),
                     _ => {
                         return Err(sqlx::Error::Protocol(
                             "原生映射的 PROXY 协议版本无效".into(),
@@ -118,15 +109,7 @@ macro_rules! native_mapping_rows {
                 };
                 let settings = target::decode(&$text(row, "target_settings")?)?;
                 Ok(Self(
-                    mapping_fields!(
-                        row,
-                        $text,
-                        $text(row, "target_authority")?,
-                        settings,
-                        Some(port),
-                        udp_policy,
-                        proxy_protocol
-                    ),
+                    mapping_fields!(row, $text, settings, Some(port), udp_policy, proxy_protocol),
                     $text(row, "owner")?,
                 ))
             }

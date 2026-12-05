@@ -14,7 +14,7 @@ use row::{BackendRow, NativeMapping, VisitorMapping};
 const MAPPING_FILTER: &str = " WHERE r.owner=? AND r.path=?";
 const CLIENT_FILTER: &str = "SELECT 1 FROM client_owners WHERE owner=? AND client_id=?";
 const DEVICES: &str = "SELECT d.id,d.label,
-    COALESCE(NULLIF(d.rotate,0),(SELECT r.updated_at FROM device_rotation_operations r
+    COALESCE((SELECT r.updated_at FROM device_rotation_operations r
         WHERE r.device=d.id AND r.status IN ('waiting_client','verifying','needs_attention') LIMIT 1),0) AS rotate,
     COALESCE(a.profile_id,'') AS mqtt_profile, COALESCE(a.authentication,'') AS mqtt_authentication
     FROM clients d JOIN client_owners o ON o.client_id=d.id
@@ -22,7 +22,7 @@ const DEVICES: &str = "SELECT d.id,d.label,
 const VISITOR_MAPPING: &str =
     "SELECT r.*,g.expires_at AS grant_expiry,COALESCE(t.protocol,'') AS relay_protocol,
     COALESCE(c.enabled,-1) AS relay_compression,COALESCE(m.applied_revision,0) AS runtime_revision,
-    COALESCE(x.authority,r.target) AS target_authority,COALESCE(x.settings,'{}') AS target_settings
+    COALESCE(x.settings,'{}') AS target_settings
     FROM client_owners o
     INNER JOIN account_routes r ON r.owner=o.owner
     LEFT JOIN account_route_targets x ON x.owner=r.owner AND x.path=r.path

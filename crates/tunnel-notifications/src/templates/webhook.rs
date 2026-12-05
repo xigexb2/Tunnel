@@ -2,23 +2,7 @@
 
 use super::{Encoding, Notice, interpolate};
 use anyhow::{Result, ensure};
-use serde_json::{Value, json};
-
-pub(super) fn is_object(body: &str) -> bool {
-    serde_json::from_str::<Value>(body).is_ok_and(|value| value.is_object())
-}
-
-pub(super) fn from_text(title: &str, body: &str) -> String {
-    json!({
-        "delivery_id": "{{delivery_id}}",
-        "title": title,
-        "body": body,
-        "resource": "{{resource}}",
-        "event_type": "{{event_type}}",
-        "severity": "{{severity}}"
-    })
-    .to_string()
-}
+use serde_json::Value;
 
 pub(super) fn render(body: &str, notice: &Notice<'_>, limit: usize) -> Result<String> {
     let mut document: Value = serde_json::from_str(body)

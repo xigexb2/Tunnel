@@ -206,9 +206,9 @@ native_rows!(NotificationDelivery {
 });
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct NotificationMessage {
-    #[serde(default)]
-    pub phase: Option<String>,
+    pub phase: String,
     pub title: String,
     pub body: String,
     pub resource: String,
@@ -217,9 +217,17 @@ pub struct NotificationMessage {
 }
 
 impl NotificationMessage {
+    fn parse(value: &str) -> Result<Self> {
+        let message: Self =
+            serde_json::from_str(value).map_err(|_| NotificationStoreError::Invalid)?;
+        message.validate()?;
+        Ok(message)
+    }
+
     fn validate(&self) -> Result<()> {
         ensure!(
-            valid_code(&self.event_type, 40)
+            matches!(self.phase.as_str(), "fault" | "recovery" | "test")
+                && valid_code(&self.event_type, 40)
                 && matches!(self.severity.as_str(), "info" | "warning" | "critical")
                 && !self.title.trim().is_empty()
                 && self.title.len() <= 160

@@ -109,19 +109,16 @@ pub(super) async fn routes(
         "routes": rows,
         "listener_mode": if endpoints.on_demand() { "on_demand" } else { "always_on" },
         "endpoints": {"http": endpoints.http, "https": endpoints.https,
-            "https_terminate": endpoints.https_terminate, "https_http3": endpoints.https_http3},
+            "https_terminate": endpoints.https_terminate},
         "bound_endpoints": {
-            "http": endpoints.http.filter(|_| endpoints.listens(PublicKind::Http)),
+            "http": endpoints.http.filter(|_| endpoints.listens(PublicKind::Ws)),
             "https": endpoints.https.filter(|_| endpoints.listens(PublicKind::Https)),
-            "https_terminate": endpoints.https_terminate.filter(|_| endpoints.listens(PublicKind::Http)),
-            "https_http3": endpoints.https_http3.filter(|_| endpoints.listens(PublicKind::Http)),
+            "https_terminate": endpoints.https_terminate.filter(|_| endpoints.listens(PublicKind::Wss)),
         }
     })))
 }
 
 fn hide_fixed_headers(config: &mut tunnel_storage::PublicRouteConfig) {
-    config.request_headers.values_mut().for_each(String::clear);
-    config.response_headers.values_mut().for_each(String::clear);
     if let Some(check) = &mut config.health_check {
         check.headers.values_mut().for_each(String::clear);
     }

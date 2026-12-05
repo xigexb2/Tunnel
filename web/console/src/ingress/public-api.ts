@@ -37,17 +37,14 @@ export type PublicRouteConfig = {
   backends?: PublicBackend[]
   enabled: boolean
   path?: string
-  listen_port?: number | null
+  listen_port?: number
   web_tls?: boolean
   web_http3?: boolean
+  force_https?: boolean
   username?: string | null
   route_user?: string | null
-  rewrite_host?: string | null
-  request_headers?: Record<string, string>
-  response_headers?: Record<string, string>
   request_header_rules?: HttpHeaderRule[]
   response_header_rules?: HttpHeaderRule[]
-  force_https?: boolean
   connect_passthrough?: boolean
   proxy_protocol?: 'v2' | null
   relay_protocol?: RelayProtocol | null
@@ -69,7 +66,7 @@ export type PublicRouteInfo = Omit<MappingRelay, 'relay_protocol' | 'relay_compr
   members?: PublicMember[]
   metrics: { active: number; established: string; failed: string; upload: string; download: string }
 }
-export type PublicEndpoints = Record<'http' | 'https' | 'https_terminate' | 'https_http3', string | null>
+export type PublicEndpoints = Record<'http' | 'https' | 'https_terminate', string | null>
 export type PublicRoutePort = { port: number; http: boolean; https: boolean; http3: boolean; tcpmux: boolean }
 export type PublicSnapshot = {
   routes: PublicRouteInfo[]

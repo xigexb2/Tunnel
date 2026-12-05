@@ -1,6 +1,6 @@
 //! 显式绑定每种公共监听，停机时一并取消所有入口任务
 
-use super::{HealthSnapshot, PublicIngress, health::HealthChecks, http, http3, https};
+use super::{HealthSnapshot, PublicIngress, health::HealthChecks, http, https};
 use crate::{ServerHooks, TrustedProxyPeers};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -24,7 +24,6 @@ pub struct PublicEndpoints {
     pub http: Option<SocketAddr>,
     pub https: Option<SocketAddr>,
     pub https_terminate: Option<SocketAddr>,
-    pub https_http3: Option<SocketAddr>,
     health: Arc<HealthChecks>,
     socket_ports: Arc<tokio::sync::watch::Sender<()>>,
     managed: Option<Weak<Managed>>,
@@ -34,10 +33,7 @@ pub struct PublicEndpoints {
 
 impl PublicEndpoints {
     pub(super) fn any_configured(&self) -> bool {
-        self.http.is_some()
-            || self.https.is_some()
-            || self.https_terminate.is_some()
-            || self.https_http3.is_some()
+        self.http.is_some() || self.https.is_some() || self.https_terminate.is_some()
     }
 
     pub fn validate_socket_route(&self, config: &tunnel_storage::PublicRouteConfig) -> Result<()> {
@@ -86,9 +82,7 @@ impl PublicEndpoints {
 
     fn configures(&self, kind: PublicKind) -> bool {
         match kind {
-            PublicKind::Http => {
-                self.http.is_some() || self.https_terminate.is_some() || self.https_http3.is_some()
-            }
+            PublicKind::Http => self.http.is_some() || self.https_terminate.is_some(),
             PublicKind::Https => self.https.is_some(),
             PublicKind::Tcpmux => false,
             PublicKind::Ws => self.http.is_some(),
@@ -161,7 +155,6 @@ pub struct PublicListeners {
     http: Option<TcpListener>,
     https: Option<TcpListener>,
     termination: Option<TcpListener>,
-    http3: Option<http3::Listener>,
     trusted_proxies: TrustedProxyPeers,
     managed: Option<Arc<Managed>>,
     web: Option<Arc<web::Web>>,
@@ -188,19 +181,16 @@ impl PublicListeners {
         let (http, http_addr) = bind(config.http, "绑定 HTTP 域名入口")?;
         let (https, https_addr) = bind(config.https, "绑定 HTTPS 透传入口")?;
         let (termination, termination_addr) = bind(config.termination, "绑定 HTTPS 终止入口")?;
-        let http3 = config.http3.map(http3::Listener::bind).transpose()?;
         let endpoints = PublicEndpoints {
             http: http_addr,
             https: https_addr,
             https_terminate: termination_addr,
-            https_http3: http3.as_ref().map(http3::Listener::address),
             ..PublicEndpoints::default()
         };
         Ok(Self {
             http,
             https,
             termination,
-            http3,
             endpoints,
             ..Self::default()
         })
@@ -264,12 +254,6 @@ impl PublicListeners {
     async fn run_bound(self) -> Result<()> {
         let routing = self.routing.context("公网入口未初始化")?;
         tokio::try_join!(
-            async {
-                match self.http3 {
-                    Some(listener) => listener.run(routing.clone()).await,
-                    None => pending().await,
-                }
-            },
             async {
                 match self.http {
                     Some(listener) => http::run(listener, routing.clone()).await,

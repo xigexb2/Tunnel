@@ -22,6 +22,7 @@ mod accounts;
 pub mod acme;
 mod appearance;
 pub use appearance::Appearance;
+pub mod backup;
 mod bandwidth;
 mod client_ip;
 mod client_registry;
@@ -130,6 +131,7 @@ pub fn router(
         .merge(login_captcha::router())
         .merge(login_security::router())
         .merge(appearance::router())
+        .merge(backup::router())
         .merge(geox::router())
         .merge(download_proxy::router())
         .merge(mqtt_deployment::resources::router())

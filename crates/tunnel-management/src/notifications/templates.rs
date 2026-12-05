@@ -167,7 +167,7 @@ pub(super) fn sample(event_type: &str, phase: &str) -> Result<NotificationMessag
         resource: resource.into(),
         event_type: event_type.into(),
         severity: severity.into(),
-        phase: Some(phase.into()),
+        phase: phase.into(),
     })
 }
 
@@ -177,14 +177,10 @@ fn summary(kind: &str, event: &str, phase: &str, custom: Option<&ChannelTemplate
         .as_ref()
         .map(|(title, body)| json!({ "title": title, "body": body }));
     let (title, body) = match custom {
-        Some(row) => (
-            row.title.as_str(),
-            templates::editable_body(kind, &row.title, &row.body),
-        ),
-        None => built_in.as_ref().map_or_else(
-            || ("", "".into()),
-            |(title, body)| (title.as_str(), body.as_str().into()),
-        ),
+        Some(row) => (row.title.as_str(), row.body.as_str()),
+        None => built_in
+            .as_ref()
+            .map_or_else(|| ("", ""), |(title, body)| (title.as_str(), body.as_str())),
     };
     json!({
         "event_type": event, "phase": phase, "title": title, "body": body, "customized": custom.is_some(),
@@ -203,6 +199,7 @@ fn render_error(reason: anyhow::Error) -> ApiError {
         "模板标题不能使用正文变量" => "模板标题不能使用正文变量",
         "模板含未知变量" => "模板含未知变量",
         "模板渲染后的标题为空" => "模板渲染后的标题为空",
+        "邮件模板须使用 HTML 正文" => "邮件模板须使用 HTML 正文",
         "邮件模板包含不完整的 HTML 标签" => "邮件模板包含不完整的 HTML 标签",
         "邮件模板的 HTML 标签未正确闭合" => "邮件模板的 HTML 标签未正确闭合",
         "邮件模板仅支持无属性的安全 HTML 排版标签" => {

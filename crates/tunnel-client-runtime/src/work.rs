@@ -95,10 +95,7 @@ pub(super) async fn work(
         ) {
             let input = match action {
                 RelayWork::Tcp(None) => messages::InputKind::Tcp,
-                RelayWork::Udp {
-                    session: true,
-                    proxy: None,
-                } => messages::InputKind::Udp,
+                RelayWork::Udp { proxy: None } => messages::InputKind::Udp,
                 _ => anyhow::bail!("跨协议映射要求无 PROXY 头的 TCP 或会话式 UDP"),
             };
             let result = adapter::forward(
@@ -139,9 +136,9 @@ pub(super) async fn work(
             wire::send(&mut socket, &Response::Ready).await?;
             wire::tcp_bridge(socket, tcp).await
         }
-        RelayWork::Udp { session, proxy } => {
+        RelayWork::Udp { proxy } => {
             let address = timeout(Duration::from_secs(5), target.endpoint.address()).await??;
-            udp::provide(socket, address, session, proxy).await
+            udp::provide(socket, address, proxy).await
         }
     }
 }
@@ -188,7 +185,6 @@ async fn open_tcp_target(target: &Endpoint, proxy: Option<ProxyTcp>) -> Result<T
 pub(super) enum RelayWork {
     Tcp(Option<ProxyTcp>),
     Udp {
-        session: bool,
         proxy: Option<(SocketAddr, SocketAddr)>,
     },
 }
@@ -197,14 +193,7 @@ impl From<RelayWorkMode> for RelayWork {
     fn from(mode: RelayWorkMode) -> Self {
         match mode {
             RelayWorkMode::Tcp => Self::Tcp(None),
-            RelayWorkMode::Udp => Self::Udp {
-                session: false,
-                proxy: None,
-            },
-            RelayWorkMode::Datagrams => Self::Udp {
-                session: true,
-                proxy: None,
-            },
+            RelayWorkMode::Datagrams => Self::Udp { proxy: None },
             RelayWorkMode::ProxyTcp {
                 version,
                 source,
@@ -218,7 +207,6 @@ impl From<RelayWorkMode> for RelayWork {
                 source,
                 destination,
             } => Self::Udp {
-                session: true,
                 proxy: Some((source, destination)),
             },
         }

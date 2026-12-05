@@ -35,11 +35,11 @@ Run `server` on a reachable host and `client` on hosts that provide or access pr
 | `9653/TCP+UDP` | Visitor channel for authorized mappings. |
 | `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. |
 
-The current source uses ML-DSA-65 to sign internal certificates. Controlled TLS 1.3 and QUIC connections require `X25519MLKEM768`. When upgrading from a classical PKI, check server and client certificates and trust configuration against the migration guide. [Configuration and compatibility](docs/en/reference.md) · [Certificate operations](https://tunnel-projects.xigexb.top/en/docs/operations.html#certificate-rotation)
+The current source uses ML-DSA-65 to sign internal certificates. Controlled TLS 1.3 and QUIC connections require `X25519MLKEM768`.  [Configuration reference](docs/en/reference.md) · [Certificate operations](https://tunnel-projects.xigexb.top/en/docs/operations.html#certificate-rotation)
 
 ## Quick start
 
-These steps follow the current `dev` source. For the public `v0.0.1` release, use the deployment guide and examples at the release tag. [v0.0.1 deployment guide](https://github.com/xigexb2/Tunnel/blob/v0.0.1/deploy/README.en.md) · [Public releases](https://github.com/xigexb2/Tunnel/releases)
+Install matching server and client builds into a fresh deployment. Start with an empty database and dedicated data directories.
 
 1. Get the server and client binaries or images. The server binary includes the web console. Before starting the server, set the gateway hostname or IP address that clients will use, and prepare the CA material and initial administrator password. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
 2. From a trusted network, open `http://SERVER_ADDRESS:9650/`, or use the frontend Nginx HTTPS address. Add a client under **Clients → List**. Native access can enroll with the root CA, client key, and HTTP/3 enrollment address, or use a deployment ZIP. MQTT access uses its own deployment ZIP. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)

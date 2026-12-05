@@ -21,7 +21,6 @@ CREATE TABLE IF NOT EXISTS flow_retention (
 CREATE INDEX flow_history_time ON flow_history(period,bucket,owner,device);
 CREATE INDEX flow_direct_history_time ON flow_direct_history(period,bucket,owner,device);
 CREATE INDEX flow_attributed_history_time ON flow_attributed_history(period,bucket,owner,dimension,resource);
-CREATE INDEX flow_batches_sampled ON flow_batches(sampled_at,id);
 "#;
 
 pub type AttributedSample = (String, String, String, Sample);

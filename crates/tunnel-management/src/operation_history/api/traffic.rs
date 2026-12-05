@@ -74,19 +74,13 @@ impl ReportQuery {
         if cursor.len() > 288 {
             return Err(invalid());
         }
-        let cursor = if let Some(versioned) = cursor.strip_prefix("v2.") {
-            let (context, position) = versioned.split_once('.').ok_or_else(invalid)?;
-            if context != selection.cursor_context() {
-                return Err(invalid());
-            }
-            position
-        } else {
-            // 旧版游标使用固定时间倒序，滚动升级时仍可完成原查询。
-            if selection.order != ReportOrder::Newest {
-                return Err(invalid());
-            }
-            cursor
-        };
+        let (context, cursor) = cursor
+            .strip_prefix("v2.")
+            .and_then(|versioned| versioned.split_once('.'))
+            .ok_or_else(invalid)?;
+        if context != selection.cursor_context() {
+            return Err(invalid());
+        }
         let dimension = selection.dimension;
         let (bucket, owner, device) = if let Some(name) = dimension.attributed() {
             let (prefix, cursor) = cursor.split_once(':').ok_or_else(invalid)?;

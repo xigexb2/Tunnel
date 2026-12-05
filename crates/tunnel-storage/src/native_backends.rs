@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS native_route_backends (
     provider VARCHAR(36) NOT NULL, target VARCHAR(80) NOT NULL,
     PRIMARY KEY(owner,path,member_order), UNIQUE(owner,path,provider,target),
     FOREIGN KEY(owner,path) REFERENCES native_routes(owner,path) ON DELETE CASCADE,
-    FOREIGN KEY(provider) REFERENCES devices(id)
+    FOREIGN KEY(provider) REFERENCES clients(id)
 );
 "#;
 

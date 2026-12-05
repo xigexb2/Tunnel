@@ -67,9 +67,11 @@ impl StoredIdentity {
         cipher: &DeviceKeyCipher,
         profile: &str,
         credential: &str,
-    ) -> Result<Option<MqttClientTlsIdentity>> {
+    ) -> Result<MqttClientTlsIdentity> {
         let key = cipher.open_mqtt_private_key(profile, credential, &self.sealed_key_pem)?;
-        Ok(MqttClientTlsIdentity::new(self.cert_pem.as_bytes().to_vec(), key).ok())
+        MqttClientTlsIdentity::new(self.cert_pem.as_bytes().to_vec(), key).map_err(|_| {
+            InvalidProfile("MQTT Broker 客户端须提供匹配的 ML-DSA-65 证书及私钥").into()
+        })
     }
 }
 

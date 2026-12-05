@@ -147,7 +147,7 @@ fn public_schemas(schemas: &mut Value) {
             "label":{"type":"string"},"host":{"type":"string"},"kind":{"enum":["http","https","tcpmux","ws","wss"]},
             "provider":uuid_schema(),"target":{"type":"string"},"enabled":{"type":"boolean"},
             "port":{"type":"integer","minimum":1,"maximum":65535},
-            "listen_port":{"type":["integer","null"],"minimum":1,"maximum":65535,"description":"Web 反向代理和 TCPMUX 从端口池选择的业务监听端口。新增或启用 TCPMUX 路由时必填。"},
+            "listen_port":{"type":"integer","minimum":1,"maximum":65535,"description":"Web 反向代理和 TCPMUX 必须从端口池选择业务监听端口。"},
             "web_tls":{"type":"boolean","default":false,"description":"启用 HTTPS/WSS，需要有效业务证书"},
             "web_http3":{"type":"boolean","default":false,"description":"HTTPS 路由同时使用同号 UDP 监听 HTTP/3"},
             "targets":{"type":"array","minItems":1,"maxItems":8,"items":object(
@@ -155,7 +155,6 @@ fn public_schemas(schemas: &mut Value) {
                 json!({"provider":uuid_schema(),"target":{"type":"string"},"protocol":{"enum":["tcp","udp"]}})
             )},
             "path":{"type":"string","default":"/"},"username":nullable("string"),"route_user":nullable("string"),
-            "rewrite_host":nullable("string"),"request_headers":headers,"response_headers":headers,
             "request_header_rules":{"type":"array","items":reference("HttpHeaderRule"),"maxItems":24},
             "response_header_rules":{"type":"array","items":reference("HttpHeaderRule"),"maxItems":24},
             "force_https":{"type":"boolean","default":false},"connect_passthrough":{"type":"boolean","default":false},
@@ -164,6 +163,11 @@ fn public_schemas(schemas: &mut Value) {
             "backends":{"type":"array","items":reference("RouteBackend"),"maxItems":7}
         }),
     );
+    schemas["PublicRouteConfig"]["if"] = json!({
+        "properties":{"kind":{"enum":["http","tcpmux"]}},
+        "required":["kind"]
+    });
+    schemas["PublicRouteConfig"]["then"] = json!({"required":["listen_port"]});
     schemas["PublicWebPort"] = object(
         &["port", "http", "https", "http3", "tcpmux"],
         json!({"port":{"type":"integer","minimum":1,"maximum":65535},"http":{"type":"boolean"},
@@ -201,10 +205,10 @@ fn public_schemas(schemas: &mut Value) {
         }),
     );
     schemas["PublicListeners"] = object(
-        &["http", "https", "https_terminate", "https_http3"],
+        &["http", "https", "https_terminate"],
         json!({
             "http":nullable("string"),"https":nullable("string"),
-            "https_terminate":nullable("string"),"https_http3":nullable("string")
+            "https_terminate":nullable("string")
         }),
     );
     schemas["PublicRoutes"] = object(

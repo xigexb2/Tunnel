@@ -111,18 +111,10 @@ impl PublicIngress {
                     PublicSocketProtocol::Tcp => Kind::Tcp,
                     PublicSocketProtocol::Udp => Kind::Udp,
                 };
-                let datagrams = protocol == Kind::Udp;
                 let mut mapping = tcp_mapping(persisted, (&target.provider, &target.target));
                 mapping.kind = protocol.name().into();
-                let (bound, _) = request_work_with_proxy(
-                    &self.state,
-                    &mapping,
-                    protocol,
-                    datagrams,
-                    datagrams,
-                    None,
-                )
-                .await?;
+                let (bound, _) =
+                    request_work_with_proxy(&self.state, &mapping, protocol, None).await?;
                 let attribution = self
                     .state
                     .history

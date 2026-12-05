@@ -3,19 +3,18 @@
 use super::Capabilities;
 use crate::relay_transport::{read_relay_features, write_relay_features};
 use crate::{Io, Socket, TransportToken, generation_header, limits, peer_generation};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use tokio_tungstenite::{
     client_async_with_config,
     tungstenite::{
-        Error,
         client::IntoClientRequest,
-        http::{HeaderValue, StatusCode, Uri, header::AUTHORIZATION},
+        http::{HeaderValue, Uri, header::AUTHORIZATION},
     },
 };
 use tunnel_protocol::{
-    CONTROL, PEER_GENERATION, PEER_GENERATION_HEADER, PEER_WINDOW_HEADER, UDP_SESSION_HEADER,
-    binary, control_auth, websocket_subprotocol,
+    CONTROL, PEER_GENERATION_HEADER, UDP_SESSION_HEADER, binary, control_auth,
+    websocket_subprotocol,
 };
 
 pub(super) async fn upgrade_with_capabilities(
@@ -80,10 +79,6 @@ pub(super) async fn upgrade_with_capabilities(
         );
         request.headers_mut().insert(
             tunnel_protocol::device_logs::CAPABILITY_HEADER,
-            HeaderValue::from_static("1"),
-        );
-        request.headers_mut().insert(
-            tunnel_protocol::device_extensions::SESSION_HEADER,
             HeaderValue::from_static("1"),
         );
         request.headers_mut().insert(
@@ -198,19 +193,7 @@ pub(super) async fn upgrade_with_capabilities(
         );
     }
     write_relay_features(request.headers_mut(), caps.relay_features);
-    let (ws, response) = match client_async_with_config(request, stream, Some(limits())).await {
-        Err(Error::Http(response)) if response.status() == StatusCode::CONFLICT => {
-            if let Some(window) = response
-                .headers()
-                .get(PEER_WINDOW_HEADER)
-                .and_then(|value| value.to_str().ok())
-            {
-                bail!("本客户端兼容代次 {PEER_GENERATION} 不在网关支持范围 {window}");
-            }
-            return Err(Error::Http(response).into());
-        }
-        result => result?,
-    };
+    let (ws, response) = client_async_with_config(request, stream, Some(limits())).await?;
     ensure!(
         response
             .headers()
@@ -228,7 +211,7 @@ pub(super) async fn upgrade_with_capabilities(
         "网关未确认 XTCP 预热能力"
     );
     if uri.path() == CONTROL && caps.udp_session {
-        tracing::info!(peer_generation = generation, "已协商网关兼容代次");
+        tracing::info!(peer_generation = generation, "已确认网关协议代次");
     }
     let p2p_traffic = caps.p2p_traffic
         && response

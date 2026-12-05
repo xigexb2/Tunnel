@@ -3,6 +3,7 @@
 mod access;
 mod acme;
 mod appearance;
+mod backup;
 mod core;
 mod credentials;
 mod download_proxy;
@@ -134,7 +135,7 @@ pub fn openapi_document() -> Value {
     }});
     let mut document = json!({
         "openapi":"3.1.0",
-        "info":{"title":"xigexb-tunnel 管理 API","version":"v1","description":"管理会话、项目授权、业务入口、映射、安全组、流量和任务、告警通知、证书材料轮换及实时推送。数据库预检、备份与迁移由 server CLI 提供。"},
+        "info":{"title":"xigexb-tunnel 管理 API","version":"v1","description":"管理会话、项目授权、业务入口、映射、安全组、流量和任务、告警通知、证书材料轮换、系统备份及实时推送。数据库检查与 SQLite 快照由 server CLI 提供。"},
         "servers":[{"url":"/api/v1"}],
         "security":[{"sessionCookie":[]},{"serviceToken":[]}],
         "paths":{
@@ -190,6 +191,7 @@ pub fn openapi_document() -> Value {
     history::register(&mut document);
     notifications::register(&mut document);
     rotation::register(&mut document);
+    backup::register(&mut document);
     credentials::register(&mut document, &write);
     login_captcha::register(&mut document, &write);
     login_security::register(&mut document, &write);

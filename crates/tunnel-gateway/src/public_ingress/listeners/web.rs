@@ -1,6 +1,7 @@
 //! 按端口资源共享 Web 和 TCPMUX 监听，数据库提交后启用新入口。
 
-use super::{PublicEndpoints, PublicIngress, PublicListenerReservation, http3};
+use super::super::http3;
+use super::{PublicEndpoints, PublicIngress, PublicListenerReservation};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashMap,
@@ -292,7 +293,10 @@ impl PublicEndpoints {
                 .web
                 .upgrade()
                 .is_some_and(|web| web.listening(&listener_entry(config, port))),
-            None => config.kind != PublicKind::Tcpmux && self.listens(config.kind),
+            None => {
+                !matches!(config.kind, PublicKind::Http | PublicKind::Tcpmux)
+                    && self.listens(config.kind)
+            }
         }
     }
 
@@ -321,6 +325,7 @@ impl PublicEndpoints {
         config: &PublicRouteConfig,
         reserve: bool,
     ) -> Result<PublicListenerReservation> {
+        config.validate_listener_port()?;
         let Some(port) = config.listen_port else {
             return self.reserve(config.kind, reserve).await;
         };

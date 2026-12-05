@@ -12,7 +12,7 @@ use hyper::{
     },
     http::uri::Authority,
 };
-use std::{collections::BTreeMap, net::SocketAddr};
+use std::net::SocketAddr;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tunnel_protocol::http_headers;
 use tunnel_storage::{PublicRouteConfig, normalize_public_host};
@@ -209,7 +209,7 @@ pub(super) fn prepare_request(
     strip_hook_headers(&mut request_rules);
     let response_rules =
         http_headers::resolve(&config.response_header_rules, headers, Some(source))?;
-    headers.insert("x-forwarded-host", original_host.clone());
+    headers.insert("x-forwarded-host", original_host);
     headers.insert(
         "x-forwarded-for",
         HeaderValue::from_str(&source.ip().to_string())?,
@@ -218,16 +218,6 @@ pub(super) fn prepare_request(
         "x-forwarded-proto",
         HeaderValue::from_static(if secure { "https" } else { "http" }),
     );
-    headers.insert(
-        HOST,
-        config
-            .rewrite_host
-            .as_ref()
-            .map(|host| HeaderValue::from_str(host))
-            .transpose()?
-            .unwrap_or(original_host),
-    );
-    apply_overrides(headers, &config.request_headers)?;
     http_headers::apply(headers, request_rules);
     if websocket {
         set_upgrade(headers);
@@ -239,7 +229,6 @@ pub(super) fn prepare_request(
 
 pub(super) fn prepare_response(
     headers: &mut HeaderMap,
-    config: &PublicRouteConfig,
     websocket: bool,
     mut rules: HeaderMap,
 ) -> Result<()> {
@@ -247,7 +236,6 @@ pub(super) fn prepare_response(
     strip_connection_headers(headers)?;
     strip_hook_headers(headers);
     strip_hook_headers(&mut rules);
-    apply_overrides(headers, &config.response_headers)?;
     http_headers::apply(headers, rules);
     if websocket {
         headers.remove(CONTENT_LENGTH);
@@ -327,36 +315,4 @@ fn websocket_header(name: &HeaderName) -> bool {
 fn set_upgrade(headers: &mut HeaderMap) {
     headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
     headers.insert(UPGRADE, HeaderValue::from_static("websocket"));
-}
-
-/// 帧边界和真实来源不能被运行态改写，包括数据库中已有的旧配置
-fn apply_overrides(headers: &mut HeaderMap, overrides: &BTreeMap<String, String>) -> Result<()> {
-    for (name, value) in overrides {
-        let name = HeaderName::from_bytes(name.as_bytes())?;
-        if hook_header(&name) {
-            // 历史规则可以继续转发，保留字段由可信钩子独占。
-            continue;
-        }
-        ensure!(
-            !matches!(
-                name,
-                AUTHORIZATION
-                    | CONNECTION
-                    | CONTENT_LENGTH
-                    | EXPECT
-                    | HOST
-                    | PROXY_AUTHENTICATE
-                    | PROXY_AUTHORIZATION
-                    | TE
-                    | TRAILER
-                    | TRANSFER_ENCODING
-                    | UPGRADE
-            ) && !matches!(name.as_str(), "keep-alive" | "proxy-connection")
-                && !forwarding_header(&name)
-                && !websocket_header(&name),
-            "禁止改写保留的 HTTP 字段"
-        );
-        headers.insert(name, HeaderValue::from_str(value)?);
-    }
-    Ok(())
 }

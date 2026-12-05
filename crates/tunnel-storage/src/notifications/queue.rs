@@ -112,19 +112,7 @@ impl Database {
                     && old.result_code.as_deref() != Some("smtp_partial_acceptance")),
             NotificationStoreError::Conflict
         );
-        let mut message: NotificationMessage = serde_json::from_str(&message)?;
-        if message.phase.is_none() {
-            message.phase = Some(
-                if old.event_type == "channel_test" {
-                    "test"
-                } else if old.source == "recovery" {
-                    "recovery"
-                } else {
-                    "fault"
-                }
-                .into(),
-            );
-        }
+        let message = NotificationMessage::parse(&message)?;
         let id = self
             .queue_notification(
                 &mut tx,

@@ -126,7 +126,18 @@ impl Database {
             tx.commit().await?;
             return Ok(None);
         }
-        let message = serde_json::from_str(&message)?;
+        let Ok(message) = NotificationMessage::parse(&message) else {
+            // 无法读取的记录结束投递，避免阻塞同一工作队列。
+            native_transaction!(tx, connection, {
+                sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                    "UPDATE notification_deliveries SET status='failed',finished_at=?,result_code='invalid_message',
+                     attempt_id=NULL,lease_until=NULL WHERE id=?",
+                )))
+                .bind(now).bind(&delivery.id).execute(connection).await?;
+            });
+            tx.commit().await?;
+            return Ok(None);
+        };
         let smtp = native_transaction!(tx, connection, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
                 "SELECT accepted,refused FROM notification_smtp_progress WHERE delivery_id=?",

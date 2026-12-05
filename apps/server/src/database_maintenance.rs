@@ -1,14 +1,15 @@
 //! 数据库恢复预检与 SQLite 快照命令。
 
-mod managed_pki;
 mod recovery;
-pub(crate) use managed_pki::{ManagedPkiArgs, migrate_managed_pki};
 pub(crate) use recovery::{RecoveryArgs, recover};
 
 use crate::{DataPath, DatabaseArgs, Driver};
 use anyhow::{Result, ensure};
 use std::path::PathBuf;
-use tunnel_storage::{Backend, maintenance, transfer::Endpoint};
+use tunnel_storage::{
+    Backend,
+    maintenance::{self, Endpoint},
+};
 
 #[derive(clap::Args)]
 pub(crate) struct BackupArgs {

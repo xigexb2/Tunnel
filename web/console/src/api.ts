@@ -91,8 +91,8 @@ async function readJson<T>(response: Response): Promise<T> {
   return await response.json() as T
 }
 
-export function api<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
-  return request(path, method, data, signal, readJson<T>)
+export function api<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
+  return request(path, method, data, signal, readJson<T>, true, timeoutMs)
 }
 
 export function accountApi<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
@@ -115,8 +115,9 @@ async function request<T>(
   signal: AbortSignal | undefined,
   read: (response: Response) => Promise<T>,
   includeProject = true,
+  timeoutMs = 12_000,
 ): Promise<T> {
-  const timeout = AbortSignal.timeout(12_000)
+  const timeout = AbortSignal.timeout(timeoutMs)
   const project = projectRequest()
   const active = AbortSignal.any(signal ? [signal, timeout, project.signal] : [timeout, project.signal])
   try {

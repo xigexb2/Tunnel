@@ -2,7 +2,7 @@
 
 use crate::{
     Backend, GatewayLease,
-    upgrade::{connection::RuntimeConnection, fence, gateway::sessions},
+    database::{connection::RuntimeConnection, fence, gateway::sessions},
 };
 use anyhow::Result;
 
@@ -22,7 +22,6 @@ async fn enter(
     lease: Option<&GatewayLease>,
 ) -> Result<()> {
     fence::enter_runtime(connection, backend).await?;
-    connection.verify_cutover().await?;
     connection.verify_recovery_idle().await?;
     if let Some(lease) = lease {
         sessions::enter(connection, backend, lease).await?;

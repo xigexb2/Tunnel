@@ -8,7 +8,6 @@ use uuid::Uuid;
 
 const CLAIM_DIGEST: &str =
     "INSERT INTO flow_batch_digests(id,digest,journal_source,sampled_at) VALUES(?,?,?,?)";
-const CLAIM_BATCH: &str = "INSERT INTO flow_batches(id,sampled_at) VALUES(?,?)";
 const CHECK_JOURNAL: &str = "SELECT last_batch FROM flow_journal_sources WHERE id=?";
 const ADVANCE_JOURNAL: &str =
     "UPDATE flow_journal_sources SET last_batch=? WHERE id=? AND last_batch<>?";
@@ -47,12 +46,7 @@ impl Database {
         let payload =
             serde_json::to_vec(&(batch.at, &batch.buckets, &batch.data, &batch.attributed))?;
         let digest = tunnel_pki::fingerprint(&payload);
-        let digest_claim = self
-            .adapt_sql(&claim_sql(self.backend, CLAIM_DIGEST))
-            .into_owned();
-        let batch_claim = self
-            .adapt_sql(&claim_sql(self.backend, CLAIM_BATCH))
-            .into_owned();
+        let digest_claim = self.adapt_sql(&claim_digest_sql(self.backend)).into_owned();
         let digest_query = self.sql("SELECT digest FROM flow_batch_digests WHERE id=?");
         let journal_query = self.sql(CHECK_JOURNAL);
         let journal_update = self.sql(ADVANCE_JOURNAL);
@@ -75,15 +69,7 @@ impl Database {
                 ensure!(stored == digest, "流量批次编号重复且内容不同");
                 return Ok(());
             }
-            let claimed = sqlx::query(sqlx::AssertSqlSafe(&*batch_claim))
-                .bind(&id)
-                .bind(batch.at)
-                .execute(&mut **tx)
-                .await?;
-            if claimed.rows_affected() == 0 {
-                return Ok(());
-            }
-            // 兼容旧日志的最后一个确认批次，摘要、时间桶和水位同事务提交。
+            // 摘要、时间桶和日志水位同事务提交，重放不会重复累计。
             if let Some(source) = &source {
                 let updated = sqlx::query(sqlx::AssertSqlSafe(&*journal_update))
                     .bind(&id)
@@ -133,10 +119,10 @@ impl Database {
     }
 }
 
-fn claim_sql(backend: Backend, insert: &str) -> String {
+fn claim_digest_sql(backend: Backend) -> String {
     match backend {
-        Backend::Mysql => insert.replacen("INSERT INTO", "INSERT IGNORE INTO", 1),
-        _ => format!("{insert} ON CONFLICT(id) DO NOTHING"),
+        Backend::Mysql => CLAIM_DIGEST.replacen("INSERT INTO", "INSERT IGNORE INTO", 1),
+        _ => format!("{CLAIM_DIGEST} ON CONFLICT(id) DO NOTHING"),
     }
 }
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 import { Radio, RadioGroup, TabPane, Tabs } from 'ant-design-vue'
 import AppearanceSettings from '../appearance/AppearanceSettings.vue'
 import type { ConsoleAppearance } from '../appearance/types'
@@ -11,6 +11,7 @@ const emit = defineEmits<{ updated: [value: ConsoleAppearance]; reload: [] }>()
 const { mode } = useConsoleAppearance()
 const tab = ref('general')
 const info = computed(() => props.appearance ?? defaultBrand)
+const BackupSettings = defineAsyncComponent(() => import('./backup/BackupSettings.vue'))
 </script>
 
 <template>
@@ -41,6 +42,9 @@ const info = computed(() => props.appearance ?? defaultBrand)
           <div v-if="serverVersion"><dt>运行版本</dt><dd class="system-version">v{{ serverVersion }}</dd></div>
         </dl>
       </section>
+    </TabPane>
+    <TabPane key="backup" tab="备份">
+      <BackupSettings v-if="tab === 'backup'" />
     </TabPane>
   </Tabs>
 </template>

@@ -98,7 +98,7 @@ onUnmounted(() => lifetime.abort())
       <h2>映射限速</h2>
       <a-button v-if="limits && canConfigure && !loading && !loadError" @click="edit">配置限速</a-button>
     </header>
-    <p v-if="mapping.kind === 'xtcp'" class="traffic-settings-help">直连限速由支持策略的提供端执行，旧版客户端使用中继。</p>
+    <p v-if="mapping.kind === 'xtcp'" class="traffic-settings-help">提供端支持限速策略时可在直连上执行，其他连接由网关中继并限速。</p>
     <span v-if="loading" role="status">正在读取限速</span>
     <template v-else-if="loadError">
       <a-alert :message="loadError" type="error" show-icon class="traffic-settings-feedback" />

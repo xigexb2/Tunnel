@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS native_route_relay_protocols (
 
 pub(crate) const ACCOUNT_SELECT: &str = "SELECT r.*,COALESCE(p.protocol,'') AS relay_protocol, \
     COALESCE(c.enabled,-1) AS relay_compression, COALESCE(m.applied_revision,0) AS runtime_revision, \
-    COALESCE(x.authority,r.target) AS target_authority, COALESCE(x.settings,'{}') AS target_settings FROM account_routes r \
+    COALESCE(x.settings,'{}') AS target_settings FROM account_routes r \
     LEFT JOIN account_route_targets x ON x.owner=r.owner AND x.path=r.path \
     LEFT JOIN account_route_relay_protocols p ON p.owner=r.owner AND p.path=r.path \
     LEFT JOIN account_route_relay_compression c ON c.owner=r.owner AND c.path=r.path \
@@ -28,7 +28,7 @@ pub(crate) const ACCOUNT_SELECT: &str = "SELECT r.*,COALESCE(p.protocol,'') AS r
 pub(crate) const NATIVE_SELECT: &str = "SELECT r.*,COALESCE(p.version,0) AS proxy_version, \
     COALESCE(t.protocol,'') AS relay_protocol, COALESCE(c.enabled,-1) AS relay_compression \
     ,COALESCE(m.applied_revision,0) AS runtime_revision, \
-    COALESCE(x.authority,r.target) AS target_authority, COALESCE(x.settings,'{}') AS target_settings \
+    COALESCE(x.settings,'{}') AS target_settings \
     FROM native_routes r \
     LEFT JOIN native_route_targets x ON x.owner=r.owner AND x.path=r.path \
     LEFT JOIN native_route_proxy_protocol p ON p.owner=r.owner AND p.path=r.path \

@@ -153,8 +153,6 @@ impl Database {
         let (audit, runs) = self.clean_operations(cutoffs.hour_before).await?;
         result.add(audit);
         result.add(runs);
-        // 可回收有独立摘要的旧索引项。摘要和没有摘要的旧 ID 继续阻止历史重放重复累计。
-        result.add(self.clean_batch_index(cutoffs.minute_before).await?);
         if !result.pending {
             native_write!(self, Lane::Traffic, connection, {
                 sqlx::query("UPDATE flow_retention SET pending=0 WHERE slot=1")
@@ -264,14 +262,6 @@ impl Database {
             cutoff,
         ).await?;
         Ok((audit, runs))
-    }
-
-    async fn clean_batch_index(&self, cutoff: i64) -> Result<u64> {
-        self.clean_ids(
-            "DELETE FROM flow_batches WHERE id IN (",
-            "SELECT b.id FROM flow_batches b INNER JOIN flow_batch_digests d ON d.id=b.id WHERE b.sampled_at<? ORDER BY b.sampled_at,b.id LIMIT ?",
-            cutoff,
-        ).await
     }
 
     pub(super) async fn clean_ids(

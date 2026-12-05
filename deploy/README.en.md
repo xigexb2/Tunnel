@@ -2,15 +2,13 @@
 
 [简体中文](README.md) · [GitHub Releases](https://github.com/xigexb2/Tunnel/releases)
 
-This guide covers the current `dev` branch. The server binary includes the console. Build both binaries or images from the same commit. The published `v0.0.1` release uses the deployment templates, device enrollment workflow, and ports from that tag. [Build both images](#deploy-from-source) · [v0.0.1 deployment guide](https://github.com/xigexb2/Tunnel/blob/v0.0.1/deploy/README.en.md)
+The server binary includes the web console. Use binaries or images built from the same source commit and the matching templates. [Build both images](#deploy-from-source)
 
 ## Data and log directories
 
 The server and client create `data/` and `logs/` beside the executable by default. Containers use `/app/data` and `/app/logs`. The Compose examples mount the host directories `./data` and `./logs` there.
 
 For custom directories, `--data-path` and `--log-path` override `TUNNEL_DATA_PATH` and `TUNNEL_LOG_PATH`, which override `data_path` and `log_path` in the configuration file. With only the data path set, logs go to `logs/` beside that directory. For example, a data path of `/srv/tunnel/state` gives `/srv/tunnel/logs`. The program creates missing directories. For custom paths in a container, update the writable mounts to match. The binaries read certificate and configuration files from their respective configured paths. [Configuration reference](../docs/en/reference.md#data-and-log-directories)
-
-When upgrading within the same trust policy, keep the existing data directory, database, certificates, and keys. In older YAML, rename server `data` and client `identity` to `data_path`, and rename `log_dir` to `log_path` on both roles. For a classical-to-PQC cutover, follow the offline migration steps to prepare new trust material and client identities. [PQC migration](../docs/en/setup.md#migrate-an-existing-deployment)
 
 ## Start with Docker Compose
 
@@ -27,9 +25,9 @@ security_opt:
 
 ### Server
 
-This example uses `network_mode: host`. With bridge networking, the deployer maps the required TCP and UDP ports through Docker’s `ports` setting. Keep the existing database, data volumes, and client identity directories when upgrading both roles to this port layout.
+This example uses `network_mode: host`. With bridge networking, the deployer maps the required TCP and UDP ports through Docker’s `ports` setting.
 
-1. The Compose template requires `TUNNEL_HOST`. Set it to the gateway hostname or IP address clients connect to. The gateway certificate includes this value in its SAN. The server also accepts `--host` or `host` in the configuration file and refuses to start without a value. MySQL is the default and reads its connection string from `TUNNEL_DATABASE_URL`. To use PostgreSQL or SQLite, set `TUNNEL_DATABASE` to `postgres` or `sqlite`. For MySQL or PostgreSQL, create a dedicated database and grant its account schema and write permissions.
+1. The Compose template requires `TUNNEL_HOST`. Set it to the gateway hostname or IP address clients connect to. The gateway certificate includes this value in its SAN. The server also accepts `--host` or `host` in the configuration file and refuses to start without a value. MySQL is the default and reads its connection string from `TUNNEL_DATABASE_URL`. To use PostgreSQL or SQLite, set `TUNNEL_DATABASE` to `postgres` or `sqlite`. For MySQL or PostgreSQL, create a dedicated database and grant its account schema and write permissions. Startup creates the current schema in an empty database and rejects unsupported database formats.
 2. Generate the ML-DSA-65 root CA and issue the Tunnel CA in the offline environment. Place the resulting `root.pem`, `issuer.pem`, and `issuer.key` in `cert/` under the server deployment directory. Give `issuer.key` mode `0600` and assign it to the container's UID `10001`. Give UID/GID `10001:10001` read access to the three files and write access to `data/` and `logs/`. The server imports the files on first startup using `TUNNEL_MANAGED_PKI_SEED`. Keep the root private key offline. [Generate a root CA](../docs/en/setup.md#generate-a-root-ca)
 3. Export the 12–256 byte `TUNNEL_INIT_ADMIN_PASSWORD` for the first launch and run `docker compose up -d --pull never server`. Open `http://SERVER_ADDRESS:9650/` and sign in as `admin` with the initial password. Remove the temporary password after initialization.
 
@@ -44,7 +42,7 @@ Tunnel uses the following default listeners.
 | `9653/TCP`, `9653/UDP` | Visitor protocol (MessagePack). TCP carries WSS and TCP/TLS. UDP carries QUIC and XTCP probing. Application traffic requires a device certificate, transport token, and mapping grant. |
 | `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. Allow UDP from other hosts. |
 
-Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. Tunnel-controlled TLS 1.3 and QUIC listeners use ML-DSA-65 certificates and `X25519MLKEM768` key exchange. The management API and device enrollment exchange HTTP JSON. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols) · [Release compatibility](../docs/en/reference.md#release-compatibility)
+Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. Tunnel-controlled TLS 1.3 and QUIC listeners use ML-DSA-65 certificates and `X25519MLKEM768` key exchange. The management API and device enrollment exchange HTTP JSON. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols)
 
 ### HTTPS management access
 
@@ -60,7 +58,7 @@ Device enrollment uses only the gateway's PQC HTTP/3 listener. Set `web_endpoint
 
 Business domains use a Web Reverse Proxy port selected from the pool. A port can serve several pages, APIs, and WebSocket services by domain and path. With Nginx, forward the business site to the selected business port and the management site to the management socket. [Business routing example](../docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy)
 
-Create TCPMUX routes under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由) and select a listener port from the pool. Select a port for any existing TCPMUX route before enabling it. Remove `tcpmux_proxy` from the server startup configuration before upgrading. [TCPMUX example](../docs/en/examples.md#share-a-tcp-entry-point-with-tcpmux)
+Create TCPMUX routes under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由) and select a listener port from the pool. [TCPMUX example](../docs/en/examples.md#share-a-tcp-entry-point-with-tcpmux)
 
 Disk persistence for pending traffic statistics batches is disabled by default. To enable it, set `TUNNEL_FLOW_JOURNAL: "true"` in the server service's Compose `environment` section. The service stores pending batches in `flow-journal/` under its data directory. With the default mount, the host path is `./data/flow-journal/`. [Server configuration](../docs/en/reference.md#server-configuration)
 
@@ -68,7 +66,7 @@ If XTCP establishes a direct peer QUIC session, application traffic travels betw
 
 Register a port from `1–65535` under **Resources → Port Resources** before creating a native TCP or UDP mapping. Tunnel reserves its listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The gateway starts listening as each enabled mapping takes effect. Port pools and groups start empty.
 
-To back up or move an installation, stop the server and copy its data directory and matching database. The default SQLite database is copied with the data directory. Back up MySQL or PostgreSQL using its database tools. Keep the root CA certificate and private key in an offline backup. Restore ownership and permissions for the service account before starting it. For client moves within the same PQC trust domain, keep the data directory, key, and connection settings.
+To back up an installation, stop the server and copy its data directory and matching database. The default SQLite database is copied with the data directory. Back up MySQL or PostgreSQL using its database tools. Keep the root CA certificate and private key in an offline backup. Restore ownership and permissions for the service account before starting it. Back up the client data directory, registration key, and connection settings.
 
 ### Client
 
@@ -76,15 +74,11 @@ Set `TUNNEL_CLIENT_ENDPOINT` to the control address using the configured gateway
 
 For direct enrollment, obtain the public root certificate through a trusted channel and place it in `./cert/root.pem`. Set `root: /app/cert/root.pem` in the mounted `app.yml` and omit `certificate`, `certificate_key`, and `tunnel_ca`. The client generates its private key locally. Initial enrollment applies to native clients that have yet to come online. [Client setup](../docs/en/setup.md#add-and-start-a-client)
 
-When upgrading a client, rename `client_key_endpoint` to `web_endpoint`, `--client-key-endpoint` to `--web-endpoint`, and `TUNNEL_CLIENT_KEY_ENDPOINT` to `TUNNEL_CLIENT_WEB_ENDPOINT`. If the previous value used an Nginx address, change it to the direct gateway address, such as `https://api.tunnel.example.com:9650`. If `web_ca` was set for Nginx, clear it to use the Tunnel CA or replace it with the gateway certificate's CA.
-
 The client defaults to KCP on the control host at `9654/UDP`. Use `relay_endpoint` and `relay_endpoints`, or the corresponding `TUNNEL_CLIENT_RELAY_ENDPOINT` and `TUNNEL_CLIENT_RELAY_ENDPOINTS`, to configure other relays. A configured primary relay supplies the host for the automatic KCP address. An explicit KCP address overrides the automatic KCP address.
 
 Extract the ZIP from the console into `cert/` to obtain `client.pem`, `client.key`, and `tunnel-ca.pem`. Compose mounts `./cert` read-only at `/app/cert`, where the image loads all three files. Assign `client.key` to UID `10001` with mode `0600`. Give the container user read access to the other certificates and write access to `data/` and `logs/`. On first launch, the client verifies the gateway certificate with `tunnel-ca.pem` from the ZIP. To receive a new Tunnel CA issued by the same root automatically, place the deployment root CA's public certificate in the client's `cert/` and set `TUNNEL_CLIENT_WEB_CA` to its PEM path inside the container. With default trust, update the client's `tunnel-ca.pem` after rotation. [Tunnel CA rotation](../docs/en/setup.md#start-the-server-for-the-first-time)
 
 To use different paths, set `certificate`, `certificate_key`, and `tunnel_ca` in `app.yml` or use `TUNNEL_CLIENT_CERTIFICATE`, `TUNNEL_CLIENT_CERTIFICATE_KEY`, and `TUNNEL_CLIENT_TUNNEL_CA`. Use paths inside the container.
-
-For upgrades in the same PQC trust domain, clients configured with `root` can keep their data directory and ML-DSA-65 root certificate. For a migration from classical certificates, first provision the new PQC root and device identity through a trusted channel.
 
 Run `docker compose up -d --pull never client`. The container starts with its default command and reads `/app/app.yml`. Check the connection with `docker compose exec -T client /app/xtc status --config /app/app.yml`. [Client setup](../docs/en/setup.md#add-and-start-a-client)
 

@@ -144,12 +144,6 @@ pub struct PublicRouteConfig {
     pub username: Option<String>,
     #[serde(default)]
     pub route_user: Option<String>,
-    #[serde(default)]
-    pub rewrite_host: Option<String>,
-    #[serde(default)]
-    pub request_headers: BTreeMap<String, String>,
-    #[serde(default)]
-    pub response_headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub request_header_rules: Vec<http_headers::Rule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -218,16 +212,12 @@ impl PublicRouteConfig {
     /// 校验固定目标、业务组合及入站转发边界；调用后字段可安全参与路由键计算
     pub fn normalize(&mut self) -> Result<()> {
         self.host = super::normalize_public_domain(&self.host)?;
+        self.validate_listener_port()?;
         ensure!(
-            self.listen_port.is_none_or(
-                |port| port != 0 && matches!(self.kind, PublicKind::Http | PublicKind::Tcpmux)
-            ) && (!self.web_tls || (self.kind == PublicKind::Http && self.listen_port.is_some()))
-                && (!self.web_http3 || self.web_tls),
-            "仅 Web 反向代理和 TCPMUX 可选择业务监听端口，HTTP/3 需要启用 HTTPS"
-        );
-        ensure!(
-            self.listen_port.is_none() || !self.force_https || self.web_tls,
-            "业务端口必须启用 HTTPS 才能设置 HTTPS 跳转"
+            (!self.web_tls || self.kind == PublicKind::Http)
+                && (!self.web_http3 || self.web_tls)
+                && (!self.force_https || self.web_tls),
+            "HTTPS 仅适用于 Web 反向代理，HTTP/3 和 HTTPS 跳转需要启用 HTTPS"
         );
         self.label = self.label.trim().to_owned();
         ensure!(
@@ -274,10 +264,7 @@ impl PublicRouteConfig {
         {
             ensure!(user == username, "路由用户名必须和认证用户名一致");
         }
-        let has_http_options = self.rewrite_host.is_some()
-            || !self.request_headers.is_empty()
-            || !self.response_headers.is_empty()
-            || !self.request_header_rules.is_empty()
+        let has_http_options = !self.request_header_rules.is_empty()
             || !self.response_header_rules.is_empty()
             || self.force_https
             || (self.path != "/" && !self.kind.is_socket());
@@ -302,6 +289,18 @@ impl PublicRouteConfig {
         self.normalize_route_headers()?;
         if let Some(check) = &mut self.health_check {
             check.normalize(self.kind)?;
+        }
+        Ok(())
+    }
+
+    /// Web 反向代理和 TCPMUX 必须指定端口池中的监听端口。
+    pub fn validate_listener_port(&self) -> Result<()> {
+        match self.kind {
+            PublicKind::Http | PublicKind::Tcpmux => ensure!(
+                self.listen_port.is_some_and(|port| port != 0),
+                "请从端口池选择 Web 或 TCPMUX 业务监听端口"
+            ),
+            _ => ensure!(self.listen_port.is_none(), "该协议未使用共享业务监听端口"),
         }
         Ok(())
     }

@@ -168,8 +168,7 @@ impl PublicIngress {
         let mut mapping = tcp_mapping(route, route.config.member(index));
         mapping.proxy_protocol = route.config.proxy_protocol;
         let (bound, _) =
-            request_work_with_proxy(&self.state, &mapping, Kind::Tcp, false, false, addresses)
-                .await?;
+            request_work_with_proxy(&self.state, &mapping, Kind::Tcp, addresses).await?;
         Ok(bound)
     }
 }

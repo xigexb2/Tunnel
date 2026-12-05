@@ -51,7 +51,7 @@ const states: Record<string, { label: string; color: string; next: string }> = {
   },
   provider_unsupported: {
     label: '提供端能力不足', color: 'orange',
-    next: '检查提供端版本并升级到支持 UDP 多报文会话的版本。',
+    next: '检查提供端控制连接是否支持 UDP 多报文会话。',
   },
   visitor_required: {
     label: '缺少访问授权', color: 'orange',

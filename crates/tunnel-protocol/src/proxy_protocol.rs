@@ -22,21 +22,6 @@ pub enum Version {
     V2,
 }
 
-/// 兼容旧网关在二进制控制消息中发送的版本标记，实际头部始终使用二进制。
-pub(crate) fn deserialize_wire_version<'de, D>(input: D) -> Result<Version, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(rename_all = "lowercase")]
-    enum WireVersion {
-        V1,
-        V2,
-    }
-
-    WireVersion::deserialize(input).map(|_| Version::V2)
-}
-
 pub struct Header {
     bytes: [u8; MAX_UDP_HEADER_LEN],
     len: usize,

@@ -19,7 +19,7 @@ impl Database {
             "UPDATE notification_deliveries SET status='uncertain',finished_at=?,result_code='lease_expired',attempt_id=NULL,lease_until=NULL
              WHERE status='sending' AND lease_until<=? AND COALESCE(result_code,'')<>'dispatch_pending'
                AND (expires_at<=? OR attempts>=max_attempts
-               OR EXISTS (SELECT 1 FROM notification_channels c WHERE c.id=notification_deliveries.channel_id AND c.owner=notification_deliveries.owner AND c.kind IN ('email','smtp')))",
+               OR EXISTS (SELECT 1 FROM notification_channels c WHERE c.id=notification_deliveries.channel_id AND c.owner=notification_deliveries.owner AND c.kind='email'))",
         )))
             .bind(now).bind(now).bind(now).execute(connection).await?;
         });
@@ -45,19 +45,16 @@ impl Database {
     pub async fn prune_notifications(&self, now: i64) -> Result<u64> {
         let mut tx = self.lock_native_notifications().await?;
         let until = now.saturating_sub(RETENTION_SECS);
-        // 旧版恢复取消的投递没有完成时间，从原投递过期时间起计算保留期。
         let statement = format!(
             "SELECT id FROM notification_deliveries WHERE status IN {TERMINAL}
-             AND (finished_at<? OR (finished_at IS NULL AND status='cancelled'
-                  AND result_code='secure_recovery' AND expires_at<?))
-             ORDER BY COALESCE(finished_at,expires_at),id LIMIT 128"
+             AND finished_at<? ORDER BY finished_at,id LIMIT 128"
         );
         let mut removed = prune_ids(
             self,
             &mut tx,
             &statement,
             "DELETE FROM notification_deliveries WHERE id=?",
-            &[until, until],
+            &[until],
         )
         .await?;
         removed += prune_ids(self, &mut tx, "SELECT id FROM notification_audit WHERE happened_at<? ORDER BY happened_at,id LIMIT 128", "DELETE FROM notification_audit WHERE id=?", &[until]).await?;

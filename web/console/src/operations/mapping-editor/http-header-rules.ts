@@ -20,15 +20,3 @@ export function validateHeaderRules(rules: HttpHeaderRule[] = []): HttpHeaderRul
     return { name, source: rule.source }
   })
 }
-
-export function restoreHeaderRules(
-  rules: HttpHeaderRule[] = [], legacy: Record<string, string> = {}, host?: string | null,
-): HttpHeaderRule[] {
-  const combined = new Map<string, HttpHeaderRule>()
-  if (host) combined.set('host', { name: 'host', source: 'fixed', value: host })
-  for (const [name, value] of Object.entries(legacy)) {
-    combined.set(name.toLowerCase(), { name, source: 'fixed', value })
-  }
-  for (const rule of rules) combined.set(rule.name.toLowerCase(), { ...rule })
-  return [...combined.values()]
-}

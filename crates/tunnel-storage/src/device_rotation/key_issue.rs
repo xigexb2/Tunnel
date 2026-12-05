@@ -12,16 +12,9 @@ mod expiry;
 pub use expiry::InitialCandidateExpired;
 
 struct KeyIssueState {
-    identity: Option<Identity>,
     candidate: Option<String>,
     operation: Option<DeviceRotation>,
     actor: String,
-}
-
-impl KeyIssueState {
-    fn generation(&self) -> i64 {
-        self.identity.as_ref().map_or(0, |id| id.generation)
-    }
 }
 
 impl Database {
@@ -83,32 +76,14 @@ impl Database {
             return Ok(existing);
         }
         ensure!(
-            initial.generation() == state.generation()
-                && initial.candidate == state.candidate
+            initial.candidate == state.candidate
                 && initial.operation.as_ref().map(|op| &op.id)
                     == state.operation.as_ref().map(|op| &op.id),
             "设备已有更新的证书申请"
         );
         let issued = Issued { chain, expires };
-        if let Some(identity) = &state.identity {
-            let operation = state
-                .operation
-                .as_ref()
-                .filter(|op| op.permits_pqc_migration(identity, pki::now()))
-                .context("当前代次的 PQC 迁移授权已失效")?;
-            self.store_pqc_migration_candidate(
-                &mut tx,
-                operation,
-                &device,
-                &fingerprint,
-                &key_digest,
-                &issued,
-            )
+        self.store_key_candidate(&mut tx, &device, &state, &fingerprint, &key_digest, &issued)
             .await?;
-        } else {
-            self.store_key_candidate(&mut tx, &device, &state, &fingerprint, &key_digest, &issued)
-                .await?;
-        }
         tx.commit().await?;
         Ok(issued)
     }
@@ -156,7 +131,7 @@ impl Database {
         let active = operation.as_ref().filter(|op| {
             matches!(op.status.as_str(), "verifying" | "needs_attention")
                 && op.expected_generation == identity.as_ref().map_or(0, |id| id.generation)
-                && (op.source != DEVICE_KEY_SOURCE || op.deadline > now)
+                && (op.source != DEVICE_KEY_SOURCE || (identity.is_none() && op.deadline > now))
         });
         let stored: Option<(String, Issued)> = native_transaction!(tx, connection, {
             let row = sqlx::query(sqlx::AssertSqlSafe(self.sql(
@@ -196,21 +171,11 @@ impl Database {
             None
         };
         if !refresh_only && issued.is_none() {
-            if let Some(identity) = &identity {
-                ensure!(
-                    operation
-                        .as_ref()
-                        .is_some_and(|op| op.permits_pqc_migration(identity, now)),
-                    "已上线客户端须使用活动证书续签或取得当前代次的 PQC 迁移授权"
-                );
-                self.ensure_pqc_migration_uses_native(tx, device).await?;
-            } else {
-                self.allow_first_native_issue(tx, device, operation.as_ref())
-                    .await?;
-            }
+            ensure!(identity.is_none(), "已上线客户端须使用活动证书续签");
+            self.allow_first_native_issue(tx, device, operation.as_ref())
+                .await?;
         }
         let state = KeyIssueState {
-            identity,
             candidate: active
                 .filter(|op| op.source == DEVICE_KEY_SOURCE)
                 .and_then(|op| op.candidate_fingerprint.clone()),

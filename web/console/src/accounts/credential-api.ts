@@ -16,9 +16,12 @@ function toBase64Url(value: ArrayBuffer | Uint8Array) {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-export async function credentialApi<T>(path: string, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', data: object, requestSignal?: AbortSignal) {
+export async function credentialApi<T>(
+  path: string, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', data: object,
+  requestSignal?: AbortSignal, timeoutMs?: number,
+) {
   const { envelope, signal } = await credentialRequest(path, data, requestSignal)
-  return api<T>(path, method, envelope, signal)
+  return api<T>(path, method, envelope, signal, timeoutMs)
 }
 
 export async function credentialAttachment(path: string, data: object, requestSignal: AbortSignal) {

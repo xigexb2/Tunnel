@@ -106,7 +106,7 @@ pub(super) fn register(document: &mut Value) {
         false,
         json!({"type":"integer","minimum":1,"maximum":200,"description":"指定后启用游标分页"}),
     ));
-    filters.push(parameter("cursor", "query", false, json!({"type":"string","description":"保持查询筛选、排序和授权范围，传入上一页的 next_cursor 并同时指定 limit"})));
+    filters.push(parameter("cursor", "query", false, json!({"type":"string","description":"传入上一页返回的 v2 next_cursor，并同时指定 limit。保持查询筛选、排序和授权范围"})));
     let paths = &mut document["paths"];
     paths["/history/traffic"] = json!({"get":Access::Read.operation("trafficHistory", "按时间窗口及资源维度查询流量", &filters, None, reference("TrafficReport"))});
     paths["/history/traffic.csv"] = json!({"get":export});

@@ -125,7 +125,7 @@ pub fn built_in_template(kind: &str, event_type: &str, phase: &str) -> Option<(S
             format!("Tunnel · {headline}"),
             markdown(kind, &headline, instruction, phase),
         ),
-        "email" | "smtp" => (
+        "email" => (
             format!("[Tunnel] {headline}"),
             html(title, instruction, phase),
         ),

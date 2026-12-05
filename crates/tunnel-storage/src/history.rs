@@ -26,7 +26,6 @@ use native::native_traffic_transaction;
 pub use report::{ReportDimension, ReportFilter, ReportOrder, ReportPosition, ReportRow};
 
 pub(crate) const HISTORY_SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS flow_batches (id VARCHAR(36) PRIMARY KEY, sampled_at BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS flow_history (
     period VARCHAR(8) NOT NULL, owner VARCHAR(40) NOT NULL, device VARCHAR(36) NOT NULL,
     bucket BIGINT NOT NULL, bytes_up BIGINT NOT NULL, bytes_down BIGINT NOT NULL,
@@ -47,7 +46,7 @@ CREATE TABLE IF NOT EXISTS flow_direct_history (
 CREATE TABLE IF NOT EXISTS operation_audit (
     happened_at BIGINT NOT NULL, id VARCHAR(36) NOT NULL, category VARCHAR(16) NOT NULL,
     owner VARCHAR(40) NOT NULL, subject VARCHAR(96) NOT NULL, source_addr VARCHAR(80) NOT NULL,
-    action VARCHAR(20) NOT NULL, reason VARCHAR(48) NOT NULL, generation VARCHAR(36) NOT NULL,
+    action VARCHAR(64) NOT NULL, reason VARCHAR(48) NOT NULL, generation VARCHAR(36) NOT NULL,
     protocol_version VARCHAR(32) NOT NULL, PRIMARY KEY(happened_at,id)
 );
 CREATE TABLE IF NOT EXISTS operation_jobs (

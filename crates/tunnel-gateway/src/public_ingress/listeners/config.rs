@@ -9,7 +9,6 @@ pub struct PublicListenerConfig {
     pub http: Option<SocketAddr>,
     pub https: Option<SocketAddr>,
     pub termination: Option<SocketAddr>,
-    pub http3: Option<SocketAddr>,
 }
 
 impl PublicListenerConfig {
@@ -18,16 +17,13 @@ impl PublicListenerConfig {
             http: self.http,
             https: self.https,
             https_terminate: self.termination,
-            https_http3: self.http3,
             ..PublicEndpoints::default()
         }
     }
 
     pub(super) fn configures(&self, kind: PublicKind) -> bool {
         match kind {
-            PublicKind::Http => {
-                self.http.is_some() || self.termination.is_some() || self.http3.is_some()
-            }
+            PublicKind::Http => self.http.is_some() || self.termination.is_some(),
             PublicKind::Https => self.https.is_some(),
             PublicKind::Tcpmux => false,
             PublicKind::Ws => self.http.is_some(),
@@ -40,7 +36,6 @@ impl PublicListenerConfig {
             PublicKind::Http | PublicKind::Ws | PublicKind::Wss => Self {
                 http: self.http,
                 termination: self.termination,
-                http3: self.http3,
                 ..Self::default()
             },
             PublicKind::Https => Self {

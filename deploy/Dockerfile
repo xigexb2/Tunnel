@@ -53,7 +53,11 @@ COPY --from=runtime-dirs /runtime/ /app/
 WORKDIR /app
 USER 10001:10001
 
-FROM runtime AS server
+FROM alpine:3.23 AS server
+RUN apk add --no-cache sqlite postgresql18-client mariadb-client
+COPY --from=runtime-dirs /runtime/ /app/
+WORKDIR /app
+USER 10001:10001
 COPY --from=server-build --chmod=0755 /build/target/container/server /app/xts
 COPY --chmod=0644 deploy/server/app.yml /app/app.yml
 COPY --from=acme --chmod=0755 /lego /app/lego

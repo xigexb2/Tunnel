@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS mapping_device_assignments (
     owner VARCHAR(64) NOT NULL,
     action VARCHAR(32) NOT NULL,
     revision BIGINT NOT NULL,
-    target VARCHAR(80) NOT NULL,
+    target TEXT NOT NULL,
     PRIMARY KEY(device,resource)
 );
 "#;

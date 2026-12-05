@@ -15,7 +15,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tunnel_session::State;
 use tunnel_storage::Account;
 
-use super::password::{mask_missing_account, verify_and_upgrade};
+use super::password::{mask_missing_account, verify_login};
 
 const FAILED_RESPONSE_DELAY: Duration = Duration::from_millis(350);
 
@@ -87,7 +87,7 @@ async fn authenticate_attempt(
     let account = state.db.account(&input.username).await.map_err(failure)?;
     let owner = match account.filter(|account| account.enabled) {
         Some(account) => {
-            if verify_and_upgrade(&state.db, &account, input.password).await? {
+            if verify_login(&account, input.password).await? {
                 protection.clear_attempts(Some(ip))?;
                 return Ok(account);
             }

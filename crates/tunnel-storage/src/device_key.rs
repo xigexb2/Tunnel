@@ -179,14 +179,17 @@ async fn certificate_device(
     fingerprint: &str,
     allow_candidate: bool,
 ) -> Result<Option<(Client, i64)>> {
+    // 轮换状态由设备目录单独读取。
     let statement = db.sql(concat!(
-        "SELECT d.id,d.label,d.rotate,c.expires,COALESCE(m.profile_id,'') AS mqtt_profile, ",
+        "SELECT d.id,d.label,NULL AS rotate,c.expires,COALESCE(m.profile_id,'') AS mqtt_profile, ",
         "COALESCE(m.authentication,'') AS mqtt_authentication FROM clients d ",
         "JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id ",
         "LEFT JOIN client_mqtt_access m ON m.client_id=d.id WHERE c.fingerprint=? AND c.expires>? ",
         "AND (i.fingerprint=c.fingerprint OR (?=1 AND EXISTS(SELECT 1 FROM device_rotation_operations o ",
         "WHERE o.device=d.id AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=COALESCE(i.generation,0) ",
-        "AND o.status IN ('verifying','needs_attention') AND (o.source<>'device_key' OR o.deadline>?)))) ",
+        "AND o.status IN ('verifying','needs_attention') ",
+        "AND ((o.source='device_key' AND i.generation IS NULL AND o.deadline>?) ",
+        "OR (o.source<>'device_key' AND i.generation IS NOT NULL))))) ",
         "AND ",
         admitted_device!("d.id"),
     ));

@@ -1,4 +1,4 @@
-//! 在服务账号的托管卷内生成新写入密钥，保留原密钥供迁移读取。
+//! 在托管卷内轮换通知包装密钥，保留当前密文需要的读密钥。
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,6 @@ use zeroize::{Zeroize, Zeroizing};
 struct Keyring {
     active: String,
     keys: BTreeMap<String, String>,
-    legacy: Option<String>,
 }
 
 impl Drop for Keyring {
@@ -27,7 +26,7 @@ pub(super) fn generate(current: &Path, candidate: &Path, generation: &str) -> Re
     let contents = super::read_regular(current, 4096)?;
     let previous = NotificationCipher::from_keyring(current)?;
     let mut ring: Keyring = serde_json::from_slice(&contents)?;
-    ensure!(ring.keys.len() < 8, "包装密钥环需先迁移并撤下旧读密钥");
+    ensure!(ring.keys.len() < 8, "请重新包装通知凭据并撤下闲置读密钥");
     ensure!(!ring.keys.contains_key(generation), "新包装密钥代次已存在");
     ring.keys
         .insert(generation.to_owned(), pki::random_secret());

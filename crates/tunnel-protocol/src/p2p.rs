@@ -70,8 +70,7 @@ pub struct ManagedPeer {
     pub policy: Option<BandwidthPolicy>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reuse: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signed_lease: Option<Box<lease::Offer>>,
+    pub signed_lease: Box<lease::Offer>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

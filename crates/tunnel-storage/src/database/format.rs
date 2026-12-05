@@ -1,0 +1,164 @@
+//! 空库一次初始化当前结构，业务连接只接受已完成的当前格式。
+
+use super::{
+    catalog::{Catalog, table_definition},
+    connection::{MaintenanceConnection, MaintenanceSession, RuntimeConnection},
+    definition, indexes,
+};
+use crate::Backend;
+use anyhow::{Context, Result, ensure};
+use std::{borrow::Cow, collections::BTreeSet, sync::LazyLock};
+
+const TABLE: &str = "tunnel_schema";
+const DDL: &str = "CREATE TABLE IF NOT EXISTS tunnel_schema (
+    id BIGINT PRIMARY KEY CHECK(id=1), signature VARCHAR(64) NOT NULL,
+    ready BIGINT NOT NULL CHECK(ready IN (0,1)))";
+pub(super) const SELECT: &str = "SELECT signature,ready FROM tunnel_schema WHERE id=1";
+
+static SIGNATURE: LazyLock<String> = LazyLock::new(|| {
+    let definitions = [definition::TABLES, definition::INDEXES, &[DDL]].concat();
+    tunnel_pki::fingerprint(definitions.join(",\n").as_bytes())
+});
+
+pub(super) async fn inspect(
+    connection: &mut MaintenanceConnection,
+    backend: Backend,
+) -> Result<Option<bool>> {
+    let session = &mut connection.session();
+    let catalog = Catalog::read(session, backend).await?;
+    if !catalog.contains(TABLE) {
+        ensure!(
+            catalog.tables().next().is_none(),
+            "发现旧版或其他数据库结构，请使用空数据库安装当前版本"
+        );
+        return Ok(None);
+    }
+    catalog.validate(DDL, true)?;
+    let Some((signature, ready)) = session.schema_format().await? else {
+        ensure!(
+            catalog.tables().eq([TABLE]),
+            "数据库缺少有效格式登记，请核对数据库或恢复备份"
+        );
+        return Ok(Some(false));
+    };
+    let ready = check(&signature, ready)?;
+    let expected = tables()
+        .map(|ddl| table_definition(ddl).map(|(name, _)| name))
+        .collect::<Result<BTreeSet<_>>>()?;
+    for name in catalog.tables() {
+        ensure!(
+            name == TABLE || expected.contains(name),
+            "数据库存在不属于当前格式的表 {name}"
+        );
+    }
+    for ddl in tables() {
+        catalog.validate(ddl, ready)?;
+    }
+    if ready {
+        for ddl in index_statements() {
+            indexes::validate(session, backend, ddl).await?;
+        }
+    }
+    Ok(Some(ready))
+}
+
+pub(super) async fn require_current(connection: &mut impl RuntimeConnection) -> Result<()> {
+    let (signature, ready) = connection
+        .schema_format()
+        .await?
+        .context("当前数据库没有有效格式登记")?;
+    ensure!(check(&signature, ready)?, "数据库初始化尚未完成");
+    Ok(())
+}
+
+fn check(signature: &str, ready: i64) -> Result<bool> {
+    ensure!(
+        signature == SIGNATURE.as_str() && matches!(ready, 0 | 1),
+        "数据库格式与当前版本不匹配，请使用当前版本的备份或空数据库"
+    );
+    Ok(ready == 1)
+}
+
+pub(super) async fn initialize(
+    connection: &mut MaintenanceConnection,
+    backend: Backend,
+) -> Result<()> {
+    if matches!(backend, Backend::Mysql) {
+        // MySQL 的 DDL 隐式提交。先登记本版格式，重启时只接续属于本版的创建操作。
+        install(&mut connection.session(), backend).await?;
+    } else {
+        let mut transaction = connection.begin(true).await?;
+        install(&mut transaction.session(), backend).await?;
+        transaction.commit().await?;
+    }
+    Ok(())
+}
+
+async fn install(connection: &mut MaintenanceSession<'_>, backend: Backend) -> Result<()> {
+    connection.statement(&dialect_ddl(backend, DDL)).await?;
+    if connection.schema_format().await?.is_none() {
+        let insert = match backend {
+            Backend::Postgres => "INSERT INTO tunnel_schema(id,signature,ready) VALUES(1,$1,0)",
+            Backend::Sqlite | Backend::Mysql => {
+                "INSERT INTO tunnel_schema(id,signature,ready) VALUES(1,?,0)"
+            }
+        };
+        connection
+            .execute(insert, &[SIGNATURE.as_str().into()])
+            .await?;
+    }
+    for ddl in tables() {
+        connection
+            .statement(&dialect_ddl(backend, ddl))
+            .await
+            .with_context(|| {
+                format!(
+                    "创建数据库表 {} 失败",
+                    table_definition(ddl).map_or("?", |(name, _)| name)
+                )
+            })?;
+    }
+    for ddl in index_statements() {
+        indexes::install(connection, backend, ddl).await?;
+    }
+    let catalog = Catalog::read(connection, backend).await?;
+    for ddl in tables() {
+        catalog.validate(ddl, true)?;
+    }
+    let changed = connection
+        .execute(
+            "UPDATE tunnel_schema SET ready=1 WHERE id=1 AND ready=0",
+            &[],
+        )
+        .await?;
+    ensure!(changed == 1, "数据库初始化状态已变化");
+    Ok(())
+}
+
+fn tables() -> impl Iterator<Item = &'static str> {
+    statements(definition::TABLES).filter(|ddl| !ddl.starts_with(indexes::PREFIX))
+}
+
+fn index_statements() -> impl Iterator<Item = &'static str> {
+    statements(definition::TABLES)
+        .chain(statements(definition::INDEXES))
+        .filter(|ddl| ddl.starts_with(indexes::PREFIX))
+}
+
+fn statements(definitions: &'static [&'static str]) -> impl Iterator<Item = &'static str> {
+    definitions
+        .iter()
+        .flat_map(|ddl| ddl.split(';'))
+        .map(str::trim)
+        .filter(|ddl| !ddl.is_empty())
+}
+
+fn dialect_ddl(backend: Backend, statement: &str) -> Cow<'_, str> {
+    if matches!(backend, Backend::Mysql) {
+        Cow::Owned(format!(
+            "{statement} ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        ))
+    } else {
+        Cow::Borrowed(statement)
+    }
+}

@@ -94,7 +94,7 @@ impl MaterialRotation {
 
     fn versioned_cipher(&self) -> Option<(&NotificationCipher, usize)> {
         let cipher = self.cipher.as_deref()?;
-        Some((cipher, cipher.versioned_key_count()?))
+        Some((cipher, cipher.key_count()))
     }
 
     /// 用进程已加载的材料确认资源代次。

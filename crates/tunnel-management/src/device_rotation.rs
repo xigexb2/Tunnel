@@ -106,8 +106,6 @@ async fn inspect(
 pub(crate) struct Start {
     pub(crate) expected_generation: Option<i64>,
     pub(crate) idempotency_key: Option<Uuid>,
-    #[serde(default)]
-    pub(crate) pqc_migration: bool,
 }
 
 pub(crate) async fn start(
@@ -120,27 +118,16 @@ pub(crate) async fn start(
     let account = auth(&state, &headers, Permission::Configure).await?;
     let input = input.map(|Json(input)| input).unwrap_or_default();
     let id = id.to_string();
-    let operation = if input.pqc_migration {
-        let expected = input.expected_generation.ok_or(ApiError(
-            StatusCode::BAD_REQUEST,
-            "PQC 迁移须提供活动证书代次",
-        ))?;
-        state
-            .db
-            .start_pqc_device_migration(&account.username, &id, expected, input.idempotency_key)
-            .await
-    } else {
-        state
-            .db
-            .start_device_rotation(
-                &account.username,
-                &id,
-                input.expected_generation,
-                input.idempotency_key,
-            )
-            .await
-    }
-    .map_err(error)?;
+    let operation = state
+        .db
+        .start_device_rotation(
+            &account.username,
+            &id,
+            input.expected_generation,
+            input.idempotency_key,
+        )
+        .await
+        .map_err(error)?;
     Ok(Json(
         json!({"pending":operation.pending(), "operation":operation}),
     ))

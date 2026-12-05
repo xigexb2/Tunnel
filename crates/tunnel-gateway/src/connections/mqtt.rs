@@ -53,7 +53,7 @@ pub(crate) async fn authorize(
                 .contains(profile_id),
         "客户端未绑定当前启用的 MQTT 中继"
     );
-    let device_use = device_stream::register_use(state, &device.id, &fingerprint)
+    let device_use = device_stream::register_use(state, &device.id)
         .await
         .context("确认 MQTT 客户端接入权限")?;
     let expires = expires.min(server_expires);

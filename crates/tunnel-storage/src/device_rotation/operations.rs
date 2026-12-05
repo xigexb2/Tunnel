@@ -151,7 +151,7 @@ impl Database {
             && let Some(existing) = self.rotation_for_request(&mut tx, device, key).await?
         {
             if expected.is_some_and(|expected| existing.expected_generation != expected)
-                || existing.is_pqc_migration()
+                || existing.source == DEVICE_KEY_SOURCE
             {
                 return Err(DeviceRotationError::Conflict(
                     "相同幂等键绑定了其他证书代次或轮换方式",

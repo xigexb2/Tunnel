@@ -31,19 +31,6 @@ pub(super) fn validate_html(value: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn escape_html(value: &str, limit: usize) -> String {
-    let mut output = String::with_capacity(value.len().min(limit));
-    for ch in value.chars() {
-        let mut buffer = [0; 4];
-        let text = html_char(ch).unwrap_or_else(|| ch.encode_utf8(&mut buffer));
-        if output.len() + text.len() > limit {
-            break;
-        }
-        output.push_str(text);
-    }
-    output
-}
-
 pub(super) fn html_char(ch: char) -> Option<&'static str> {
     match ch {
         '&' => Some("&amp;"),

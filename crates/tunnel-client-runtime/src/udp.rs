@@ -1,13 +1,12 @@
 //! UDP 提供端保留目标套接字，访问端按本地源地址复用转发会话。
 
 use super::VisitRoute;
-use anyhow::{Context, Result, bail, ensure};
-use std::{collections::HashMap, io, net::SocketAddr, sync::Arc, time::Duration};
+use anyhow::{Result, bail, ensure};
+use std::{collections::HashMap, io, net::SocketAddr, sync::Arc};
 use tokio::{
     net::UdpSocket,
     sync::{mpsc, watch},
     task::{Id, JoinSet},
-    time::timeout,
 };
 use tunnel_device_identity::ActiveIdentity;
 use tunnel_protocol::{
@@ -20,8 +19,6 @@ use tunnel_transport::{self as wire, Socket};
 const BUFFER_SIZE: usize = u16::MAX as usize;
 const MAX_PEERS: usize = 256;
 const QUEUE_DEPTH: usize = 16;
-const LEGACY_REPLY: Duration = Duration::from_secs(8);
-const LEGACY_PEER_IDLE: Duration = Duration::from_secs(60);
 
 fn payload(raw: &[u8]) -> Result<&[u8]> {
     let Frame::Datagram(bytes) = Frame::decode(raw)? else {
@@ -33,7 +30,6 @@ fn payload(raw: &[u8]) -> Result<&[u8]> {
 pub(super) async fn provide(
     socket: Socket,
     target: SocketAddr,
-    session: bool,
     proxy: Option<(SocketAddr, SocketAddr)>,
 ) -> Result<()> {
     let header = proxy
@@ -52,16 +48,6 @@ pub(super) async fn provide(
     wire::send(&mut socket, &Response::Ready).await?;
     let (mut out, mut input) = wire::split(socket);
     let mut buffer = vec![0; BUFFER_SIZE];
-
-    if !session {
-        let raw = timeout(LEGACY_REPLY, wire::read_data(&mut input))
-            .await??
-            .context("等待数据报时通道关闭")?;
-        udp.send(payload(&raw)?).await?;
-        let len = timeout(LEGACY_REPLY, udp.recv(&mut buffer)).await??;
-        ensure!(len <= MAX_UDP, "目标数据报超长");
-        return wire::write_data(&mut out, Frame::Datagram(&buffer[..len]).encode()).await;
-    }
 
     let send = async {
         let mut packet = Vec::new();
@@ -192,50 +178,35 @@ async fn forward(
     route: &VisitRoute,
     listener: &UdpSocket,
     peer: SocketAddr,
-    mut datagram: Vec<u8>,
+    datagram: Vec<u8>,
     mut queue: mpsc::Receiver<Vec<u8>>,
 ) -> Result<()> {
-    loop {
-        let id = identity.borrow().clone();
-        let request = route.request(peer);
-        let mut socket =
-            wire::connect_visitor(&route.endpoint, &route.path, &id.tls, true, &request).await?;
-        wire::send(&mut socket, &request).await?;
-        let session = match wire::receive(&mut socket).await? {
-            Response::ReadyDatagrams => true,
-            Response::Ready => false,
-            Response::Error { message } => bail!("{message}"),
-            _ => bail!("服务端未确认 UDP 映射就绪"),
-        };
-        let (mut out, mut input) = wire::split(socket);
-        wire::write_data(&mut out, datagram).await?;
-        if session {
-            let upload = async {
-                while let Some(next) = queue.recv().await {
-                    wire::write_data(&mut out, next).await?;
-                }
-                Ok(())
-            };
-            let download = async {
-                while let Some(raw) = wire::read_data(&mut input).await? {
-                    listener.send_to(payload(&raw)?, peer).await?;
-                }
-                Ok(())
-            };
-            return tokio::select! {
-                result = upload => result,
-                result = download => result,
-            };
+    let id = identity.borrow().clone();
+    let request = route.request(peer);
+    let mut socket =
+        wire::connect_visitor(&route.endpoint, &route.path, &id.tls, true, &request).await?;
+    wire::send(&mut socket, &request).await?;
+    match wire::receive(&mut socket).await? {
+        Response::ReadyDatagrams => {}
+        Response::Error { message } => bail!("{message}"),
+        _ => bail!("服务端未确认 UDP 会话就绪"),
+    }
+    let (mut out, mut input) = wire::split(socket);
+    wire::write_data(&mut out, datagram).await?;
+    let upload = async {
+        while let Some(next) = queue.recv().await {
+            wire::write_data(&mut out, next).await?;
         }
-        let raw = timeout(LEGACY_REPLY, wire::read_data(&mut input))
-            .await??
-            .context("未收到响应数据报")?;
-        listener.send_to(payload(&raw)?, peer).await?;
-        // 旧端仅支持一次往返。保留来源队列，避免回包与下一次入队竞争。
-        match timeout(LEGACY_PEER_IDLE, queue.recv()).await {
-            Ok(Some(next)) => datagram = next,
-            Err(_) => return Ok(()),
-            Ok(None) => return Ok(()),
+        Ok(())
+    };
+    let download = async {
+        while let Some(raw) = wire::read_data(&mut input).await? {
+            listener.send_to(payload(&raw)?, peer).await?;
         }
+        Ok(())
+    };
+    tokio::select! {
+        result = upload => result,
+        result = download => result,
     }
 }

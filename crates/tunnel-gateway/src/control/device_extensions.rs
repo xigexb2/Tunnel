@@ -15,7 +15,6 @@ pub(super) struct RuntimeControl<'a> {
     owner: &'a str,
     device: &'a Client,
     generation: Uuid,
-    wire_session: Uuid,
     session: String,
     dispatched: Option<i64>,
     acknowledged: Option<(i64, bool)>,
@@ -29,17 +28,11 @@ impl<'a> RuntimeControl<'a> {
         device: &'a Client,
         generation: Uuid,
         logs_enabled: bool,
-        runtime_session: bool,
     ) -> Self {
         Self {
             owner,
             device,
             generation,
-            wire_session: if runtime_session {
-                generation
-            } else {
-                Uuid::nil()
-            },
             session: generation.to_string(),
             dispatched: None,
             acknowledged: None,
@@ -77,7 +70,7 @@ impl<'a> RuntimeControl<'a> {
             _ => (None, Vec::new()),
         };
         let config = Config {
-            session: self.wire_session,
+            session: self.generation,
             revision: extensions.revision,
             lease_seconds: LEASE_SECONDS,
             visitor_grant: grant,
@@ -145,7 +138,7 @@ impl<'a> RuntimeControl<'a> {
     ) -> Result<()> {
         ensure!(revision.len() <= 19, "设备扩展回执格式无效");
         let revision = revision.parse::<i64>()?;
-        if session != self.wire_session
+        if session != self.generation
             || self.dispatched != Some(revision)
             || self.acknowledged == Some((revision, applied))
         {

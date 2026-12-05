@@ -38,16 +38,10 @@ pub(super) struct ManagedMaterials {
 }
 
 impl ManagedMaterials {
-    pub(super) async fn transport_token(&self) -> Result<tunnel_transport::TransportTokenGate> {
-        let active_path = self.path.join("transport.token");
-        let ring_path = self.path.join(TRANSPORT_RING);
-        if exists(&ring_path)? {
-            let active = read_regular(&active_path, 46)?;
-            let ring = read_regular(&ring_path, TRANSPORT_RING_LIMIT)?;
-            return tunnel_transport::TransportTokenGate::from_managed_ring(&active, &ring);
-        }
-        let token = tunnel_transport::TransportToken::load(&active_path).await?;
-        Ok(tunnel_transport::TransportTokenGate::fixed(token))
+    pub(super) fn transport_token(&self) -> Result<tunnel_transport::TransportTokenGate> {
+        let active = read_regular(&self.path.join("transport.token"), 46)?;
+        let ring = read_regular(&self.path.join(TRANSPORT_RING), TRANSPORT_RING_LIMIT)?;
+        tunnel_transport::TransportTokenGate::from_managed_ring(&active, &ring)
     }
 }
 
@@ -198,8 +192,7 @@ impl ManagedDirectory {
         let online = stage.join("pki");
         create_private_directory(&online)?;
         seed.write(&online)?;
-        let token = Zeroizing::new(pki::random_secret());
-        pki::write_new(&stage.join("transport.token"), token.as_bytes())?;
+        generation::initialize_transport_ring(&stage)?;
         let notification_key = Zeroizing::new(pki::random_secret());
         let ring = Zeroizing::new(format!(
             r#"{{"active":"initial","keys":{{"initial":"{}"}}}}"#,
@@ -262,13 +255,8 @@ fn read_materials(path: &Path) -> Result<ManagedMaterials> {
         let bytes = read_regular(&path.join(name), limit)?;
         digests.push_str(&pki::fingerprint(&bytes));
     }
-    let ring_path = path.join(TRANSPORT_RING);
-    if exists(&ring_path)? {
-        let bytes = read_regular(&ring_path, TRANSPORT_RING_LIMIT)?;
-        // 历史卷没有口令环，保留既有指纹，新增代次绑定整份口令环配置。
-        digests.push_str(&pki::fingerprint(b"managed-transport-ring"));
-        digests.push_str(&pki::fingerprint(&bytes));
-    }
+    let ring = read_regular(&path.join(TRANSPORT_RING), TRANSPORT_RING_LIMIT)?;
+    digests.push_str(&pki::fingerprint(&ring));
     Ok(ManagedMaterials {
         path: path.to_owned(),
         digest: pki::fingerprint(digests.as_bytes()),

@@ -13,7 +13,7 @@ use tunnel_session as state;
 use zeroize::Zeroizing;
 
 mod bootstrap;
-pub(crate) use bootstrap::{publish_migrated_pki, verify_recovery_material};
+pub(crate) use bootstrap::verify_recovery_material;
 mod enrollment;
 mod gateway_ha;
 mod generation;
@@ -71,18 +71,15 @@ pub(crate) struct RunArgs {
     /// 覆盖 XTCP 探测监听地址，默认与访问者 QUIC 共用 UDP
     #[arg(long)]
     p2p_probe: Option<SocketAddr>,
-    /// HTTP 域名代理监听地址
+    /// 专用 WS 业务监听地址
     #[arg(long)]
     http_proxy: Option<SocketAddr>,
     /// 按 SNI 路由的 HTTPS 透传监听地址
     #[arg(long)]
     https_proxy: Option<SocketAddr>,
-    /// HTTPS 终止监听地址，解密后使用 HTTP 域名路由
+    /// 专用 WSS 业务监听地址
     #[arg(long)]
     https_terminate: Option<SocketAddr>,
-    /// 使用 QUIC 终止 HTTP/3 的 UDP 监听，可与 TCP HTTPS 同端口号
-    #[arg(long)]
-    https_http3: Option<SocketAddr>,
     /// 预先绑定公网专用入口，允许无启用的公网路由时继续监听
     #[arg(long)]
     public_listen_always: bool,
@@ -104,9 +101,6 @@ pub(crate) struct RunArgs {
     /// 管理台与管理 API 的 TCP HTTP 和 UDP HTTP/3 共用地址
     #[arg(long, default_value = "0.0.0.0:9650")]
     admin: SocketAddr,
-    /// 兼容旧的启动参数，使用管理员会话授权轮换
-    #[arg(long = "rotation-auth-file", hide = true)]
-    _rotation_auth_file: Option<PathBuf>,
     /// 用于 DNS-01 证书签发及续签的 lego 可执行文件。
     #[arg(long, env = "TUNNEL_ACME_LEGO")]
     acme_lego: Option<PathBuf>,
@@ -142,7 +136,7 @@ impl RunArgs {
     }
 }
 
-pub(crate) fn gateway_host(value: &str) -> Result<String, &'static str> {
+fn gateway_host(value: &str) -> Result<String, &'static str> {
     if ServerName::try_from(value).is_err()
         || value.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified())
     {

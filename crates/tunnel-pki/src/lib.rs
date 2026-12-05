@@ -294,17 +294,6 @@ pub fn device_certificate_expires_at(pem: &str) -> Result<i64> {
     Ok(certificate.validity().not_after.timestamp())
 }
 
-/// 只识别旧版本为设备生成的传统 EC 公钥，供显式迁移授权使用。
-pub fn legacy_device_certificate(pem: &str) -> Result<bool> {
-    let leaf = certificates(pem)?
-        .into_iter()
-        .next()
-        .context("缺少客户端叶证书")?;
-    let certificate = parse_certificate(leaf.as_ref()).context("客户端叶证书无效")?;
-    let public_key = &certificate.public_key().algorithm;
-    Ok(public_key.algorithm == x509_parser::oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY)
-}
-
 /// 使用新文件写入并同步，调用者负责将完整文件原子重命名为正式代次
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut options = fs::OpenOptions::new();

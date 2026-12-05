@@ -18,7 +18,7 @@ pub(crate) const SCHEMA: &[&str] = &[
     )",
     "CREATE TABLE IF NOT EXISTS device_access_state (
         device VARCHAR(36) NOT NULL PRIMARY KEY, enabled BIGINT NOT NULL, revision BIGINT NOT NULL,
-        FOREIGN KEY(device) REFERENCES devices(id)
+        FOREIGN KEY(device) REFERENCES clients(id)
     )",
 ];
 
@@ -64,15 +64,6 @@ impl Database {
     }
 
     pub async fn change_password(&self, account: &Account, new: &str) -> Result<bool> {
-        self.repository
-            .write_password(self, account, new, true)
-            .await
-    }
-
-    /// 只替换仍匹配原密码和权限版本的密码散列，保留会话版本和首次改密标记
-    pub async fn rehash_password(&self, account: &Account, new: &str) -> Result<bool> {
-        self.repository
-            .write_password(self, account, new, false)
-            .await
+        self.repository.write_password(self, account, new).await
     }
 }

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_gateway::{CloseMapping, HookRoute, PublicEndpoints, ServerHooks};
 use tunnel_session::State;
-use tunnel_storage::{PublicKind, PublicRoute, PublicRouteConfig};
+use tunnel_storage::{PublicRoute, PublicRouteConfig};
 
 pub(crate) mod configuration;
 mod domains;
@@ -22,7 +22,7 @@ pub(crate) use domains::prepare_certificate;
 mod ingresses;
 mod status;
 pub(super) mod web_ports;
-use configuration::{register_route, require_tcpmux_port};
+use configuration::{register_route, require_listener_port};
 use status::routes;
 
 pub(super) fn router() -> Router<Arc<State>> {
@@ -91,7 +91,7 @@ async fn create_route(
     write_guard(&headers)?;
     reject_grouped_config(&input.config)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    require_tcpmux_port(&input.config)?;
+    require_listener_port(&input.config)?;
     let password = password_hash(input.password).await?;
     register_route(&state, &hooks, &account.username, &mut input.config).await?;
     let guard = state.mapping_gate.clone().write_owned().await;
@@ -154,12 +154,7 @@ async fn update_route(
     if old.revision != input.revision {
         return Err(conflict());
     }
-    if input.config.enabled
-        || old.config.kind != PublicKind::Tcpmux
-        || old.config.listen_port.is_some()
-    {
-        require_tcpmux_port(&input.config)?;
-    }
+    require_listener_port(&input.config)?;
     let password = password_hash(input.password).await?;
     let password = match (&input.config.username, password) {
         (Some(username), None) if Some(username) == old.config.username.as_ref() => {

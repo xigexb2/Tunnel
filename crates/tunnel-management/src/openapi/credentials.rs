@@ -48,6 +48,9 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         ("/notification-channels/{id}", "put"),
         ("/mqtt-relays", "post"),
         ("/mqtt-relays/{id}", "put"),
+        ("/system/backup/settings", "post"),
+        ("/system/backup/test", "post"),
+        ("/system/backup/records/{id}/restore", "post"),
     ] {
         let operation = &mut paths[path][method];
         let request = &mut operation["requestBody"]["content"]["application/json"];

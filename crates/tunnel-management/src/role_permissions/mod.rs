@@ -165,7 +165,10 @@ async fn session(state: &State, headers: &HeaderMap) -> Result<Account, ApiError
     accounts::session_account(state, headers).await
 }
 
-async fn personal_admin(state: &State, headers: &HeaderMap) -> Result<Account, ApiError> {
+pub(super) async fn personal_admin(
+    state: &State,
+    headers: &HeaderMap,
+) -> Result<Account, ApiError> {
     let account = session(state, headers).await?;
     if projects::requested(headers)?.is_some() || account.role != "admin" || account.must_change {
         return Err(denied());

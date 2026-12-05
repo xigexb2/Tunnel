@@ -190,7 +190,7 @@ pub(super) async fn test(
     validate_id(&id)?;
     cipher(cipher_extension)?;
     let message = NotificationMessage {
-        phase: Some("test".into()),
+        phase: "test".into(),
         title: "通知渠道测试".into(),
         body: "xigexb-tunnel 已通过当前渠道发送测试通知。".into(),
         event_type: "channel_test".into(),

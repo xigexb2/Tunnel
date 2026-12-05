@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS private_access_grants (
     revoked BIGINT NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
     PRIMARY KEY(owner,path,visitor),
     FOREIGN KEY(owner,path) REFERENCES account_routes(owner,path) ON DELETE CASCADE,
-    FOREIGN KEY(visitor) REFERENCES devices(id)
+    FOREIGN KEY(visitor) REFERENCES clients(id)
 );
 "#;
 

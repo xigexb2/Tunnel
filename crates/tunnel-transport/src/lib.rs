@@ -19,7 +19,6 @@ use tunnel_pki::{self as pki, Identity};
 
 pub mod bandwidth;
 mod client_websocket;
-mod compatibility;
 pub mod device_key;
 mod dialer;
 pub mod http_stream;
@@ -63,8 +62,9 @@ pub use client_websocket::{
     connect, connect_control, connect_p2p_backoff, connect_p2p_fallback, connect_p2p_prewarm,
     connect_p2p_visit, connect_with_udp, negotiate_bridge_control,
 };
-pub use compatibility::{
-    PeerGenerationError, check_generation, generation_header, peer_generation, version_window,
+mod protocol_version;
+pub use protocol_version::{
+    PeerGenerationError, check_generation, generation_header, peer_generation,
 };
 mod token;
 pub use dialer::{DialConfig, UpstreamProxy};

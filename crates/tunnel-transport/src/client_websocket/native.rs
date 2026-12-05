@@ -173,7 +173,7 @@ pub(super) async fn negotiate(
         "网关控制心跳间隔无效"
     );
     if report_generation {
-        tracing::info!(peer_generation = generation, "已协商网关兼容代次");
+        tracing::info!(peer_generation = generation, "已确认网关协议代次");
     }
     Ok(socket.with_control_heartbeat(ready.heartbeat_secs))
 }

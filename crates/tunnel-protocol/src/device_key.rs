@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 pub const PATH: &str = "/_xigexb/device-key";
 pub const CLIENT_KEY_BYTES: usize = 32;
 pub const CLIENT_KEY_LENGTH: usize = CLIENT_KEY_BYTES * 2;
-const LEGACY_FINAL: &[u8] = b"AEIMQUYcgkosw048";
 
 pub fn encode_client_key(key: &[u8; CLIENT_KEY_BYTES]) -> String {
     const HEX: &[u8] = b"0123456789abcdef";
@@ -38,16 +37,7 @@ pub fn decode_client_key(encoded: &str) -> Option<[u8; CLIENT_KEY_BYTES]> {
 }
 
 pub fn valid_client_key(value: &str) -> bool {
-    decode_client_key(value).is_some() || valid_legacy_client_key(value)
-}
-
-pub fn valid_legacy_client_key(value: &str) -> bool {
-    // 32 字节 Base64URL 编码的末字符只有高四位有效。
-    super::valid_private_secret(value)
-        && value
-            .as_bytes()
-            .last()
-            .is_some_and(|byte| LEGACY_FINAL.contains(byte))
+    decode_client_key(value).is_some()
 }
 
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;

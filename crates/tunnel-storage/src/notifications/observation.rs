@@ -91,7 +91,7 @@ impl Database {
             query_for(
                 pool,
                 &self.sql(
-                    "SELECT d.* FROM clients d JOIN client_owners o ON o.client_id=d.id
+                    "SELECT d.id,d.label FROM clients d JOIN client_owners o ON o.client_id=d.id
              WHERE o.owner=? AND d.id>? AND (?='' OR d.id=?) ORDER BY d.id LIMIT ?",
                 ),
             )
@@ -104,7 +104,7 @@ impl Database {
                 Ok(Client {
                     id: text(&row, "id")?,
                     label: text(&row, "label")?,
-                    rotate: row.try_get("rotate")?,
+                    rotate: 0,
                     mqtt_access: None,
                 })
             })

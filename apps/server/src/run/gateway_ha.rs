@@ -86,7 +86,7 @@ impl Args {
             let outcome = attempt.and_then(|result| result);
             match outcome {
                 Ok(Some(lease)) => break (lease, started + LOCAL_LEASE),
-                Ok(None) if node.is_none() => anyhow::bail!("数据库已有运行网关或仍在迁移运行权"),
+                Ok(None) if node.is_none() => anyhow::bail!("数据库已有运行网关"),
                 Err(error) if node.is_none() => return Err(error),
                 result if !waiting => {
                     if let Err(error) = result {

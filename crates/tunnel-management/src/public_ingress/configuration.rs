@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tunnel_gateway::{PublicEndpoints, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{
-    PublicKind, PublicRoute, PublicRouteChange, PublicRouteConfig,
+    PublicRoute, PublicRouteChange, PublicRouteConfig,
     configuration_history::{Operation, Phase},
 };
 
@@ -16,14 +16,13 @@ pub(super) async fn complete(operation: impl Future<Output = Api> + Send + 'stat
     tokio::spawn(operation).await.map_err(failure)?
 }
 
-pub(super) fn require_tcpmux_port(config: &PublicRouteConfig) -> Result<(), ApiError> {
-    if config.kind == PublicKind::Tcpmux && config.listen_port.is_none() {
-        return Err(ApiError(
+pub(super) fn require_listener_port(config: &PublicRouteConfig) -> Result<(), ApiError> {
+    config.validate_listener_port().map_err(|_| {
+        ApiError(
             StatusCode::BAD_REQUEST,
-            "请从端口池选择 TCPMUX 业务端口",
-        ));
-    }
-    Ok(())
+            "Web 反向代理和 TCPMUX 须选择端口池端口，其他协议使用专用入口",
+        )
+    })
 }
 
 pub(super) fn listen_error(error: anyhow::Error) -> ApiError {

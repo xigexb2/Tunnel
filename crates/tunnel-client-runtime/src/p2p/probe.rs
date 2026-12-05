@@ -174,9 +174,8 @@ pub(super) async fn exchange(
                 ensure!(peer.peer_fingerprint.len() == 43, "XTCP 对端指纹格式无效");
                 ensure!(peer.root.len() <= TRUST_MAX, "XTCP 信任锚超出信令上限");
                 tunnel_pki::verify_p2p_anchor(root, &peer.root)?;
-                let offer = peer.signed_lease.context("缺少 XTCP 签名租约")?;
                 let lease = super::lease::Verifier::bind(
-                    *offer,
+                    *peer.signed_lease,
                     local,
                     peer.access_id,
                     expected_path,

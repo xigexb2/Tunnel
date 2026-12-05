@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS mapping_bandwidth (
 );
 CREATE TABLE IF NOT EXISTS device_bandwidth (
     device VARCHAR(36) PRIMARY KEY, policy TEXT NOT NULL,
-    FOREIGN KEY(device) REFERENCES devices(id) ON DELETE CASCADE
+    FOREIGN KEY(device) REFERENCES clients(id) ON DELETE CASCADE
 );
 "#;
 

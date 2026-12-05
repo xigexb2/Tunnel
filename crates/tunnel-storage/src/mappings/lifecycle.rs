@@ -83,7 +83,7 @@ macro_rules! mapping_change_row {
                     },
                     applied_revision: value.try_get("applied_revision")?,
                     phase,
-                    desired: crate::decode_persisted_route(&$text(value, "desired")?)
+                    desired: serde_json::from_str(&$text(value, "desired")?)
                         .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
                     detail: $text(value, "detail")?,
                 })
@@ -250,8 +250,6 @@ impl Database {
                 .rows_affected()
         });
         ensure!(changed == 1, "映射配置操作已变化");
-        self.save_mapping_baseline(&mut tx, change, previous)
-            .await?;
         if previous != desired {
             if desired.port.is_some() {
                 self.replace_native_mapping(&mut tx, &change.owner, desired)

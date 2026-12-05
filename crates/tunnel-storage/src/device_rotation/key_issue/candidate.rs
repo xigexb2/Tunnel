@@ -24,7 +24,6 @@ impl Database {
         operation: Option<DeviceRotation>,
     ) -> Result<()> {
         let state = KeyIssueState {
-            identity: None,
             candidate: None,
             operation,
             actor: String::new(),
@@ -96,30 +95,13 @@ impl Database {
     ) -> Result<()> {
         let now = pki::now();
         ensure!(issued.expires > now, "设备证书已经过期");
-        let generation = state.generation();
-        let target = generation.checked_add(1).context("证书代次已达上限")?;
         native_transaction!(tx, connection, {
             if let Some(operation) = &state.operation {
-                let (status, drain_until, error) = if operation.status == "draining" {
-                    ("succeeded", Some(now), operation.error.as_deref())
-                } else {
-                    (
-                        "cancelled",
-                        operation.drain_until,
-                        Some(if state.actor.is_empty() {
-                            "旧部署证书已替换"
-                        } else {
-                            "设备 key 已发起迁移"
-                        }),
-                    )
-                };
                 sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                    "UPDATE device_rotation_operations SET status=?,updated_at=?,drain_until=?,error=? WHERE id=?",
+                    "UPDATE device_rotation_operations SET status='cancelled',updated_at=?,error=? WHERE id=?",
                 )))
-                .bind(status)
                 .bind(now)
-                .bind(drain_until)
-                .bind(error)
+                .bind("首次部署证书已替换")
                 .bind(&operation.id)
                 .execute(&mut *connection)
                 .await?;
@@ -137,14 +119,11 @@ impl Database {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "INSERT INTO device_rotation_operations
                  (id,device,status,source,actor,expected_generation,target_generation,old_fingerprint,candidate_fingerprint,
-                 candidate_expires,created_at,updated_at,deadline) VALUES (?,?,'verifying','device_key',?,?,?,?,?,?,?,?,?)",
+                 candidate_expires,created_at,updated_at,deadline) VALUES (?,?,'verifying','device_key',?,0,1,'',?,?,?,?,?)",
             )))
             .bind(Uuid::new_v4().to_string())
             .bind(device)
             .bind(&state.actor)
-            .bind(generation)
-            .bind(target)
-            .bind(state.identity.as_ref().map_or("", |id| id.fingerprint.as_str()))
             .bind(fingerprint)
             .bind(issued.expires)
             .bind(now)
@@ -153,7 +132,7 @@ impl Database {
             .execute(connection)
             .await?;
         });
-        self.audit_rotation(tx, device, target, "device_key_issue", "certificate_issued")
+        self.audit_rotation(tx, device, 1, "device_key_issue", "certificate_issued")
             .await
     }
 }

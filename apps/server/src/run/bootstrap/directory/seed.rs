@@ -47,7 +47,7 @@ impl Seed {
         Ok(seed)
     }
 
-    pub(super) fn load(path: &Path) -> Result<Self> {
+    fn load(path: &Path) -> Result<Self> {
         ensure!(
             fs::symlink_metadata(path)?.is_dir(),
             "PKI 材料路径必须为普通目录"
@@ -64,7 +64,7 @@ impl Seed {
         Ok(seed)
     }
 
-    fn validate(&self) -> Result<pki::Issuer> {
+    fn validate(&self) -> Result<()> {
         let issuer = pki::Issuer::from_pem(
             std::str::from_utf8(&self.root)?,
             std::str::from_utf8(&self.issuer)?.to_owned(),
@@ -74,27 +74,7 @@ impl Seed {
             issuer.expires_at() >= pki::now() + 3600,
             "中间 CA 剩余有效期不足一小时"
         );
-        Ok(issuer)
-    }
-
-    pub(super) fn verify_gateway(&self, host: &str) -> Result<()> {
-        let issuer = self.validate()?;
-        let root = std::str::from_utf8(&self.root)?;
-        pki::verify_server(root, host, &issuer.server(host)?)?;
         Ok(())
-    }
-
-    pub(super) fn matches(&self, directory: &Path) -> Result<bool> {
-        Ok(
-            read_regular(&directory.join(ROOT), ROOT_LIMIT)?.as_slice() == self.root.as_slice()
-                && read_regular(&directory.join(ISSUER), 32 * 1024)?.as_slice()
-                    == self.issuer.as_slice()
-                && read_regular(&directory.join(KEY), 8 * 1024)?.as_slice() == self.key.as_slice(),
-        )
-    }
-
-    pub(super) fn trust_fingerprint(&self) -> (String, String) {
-        (pki::fingerprint(&self.root), pki::fingerprint(&self.issuer))
     }
 
     pub(super) fn write(&self, directory: &Path) -> Result<()> {

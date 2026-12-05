@@ -45,7 +45,7 @@ impl Database {
                 .bind(&row.label)
                 .bind(&row.kind)
                 .bind(&row.provider)
-                .bind(target::legacy_authority(&row.target))
+                .bind(&row.target)
                 .bind(i64::from(row.enabled))
                 .bind(i64::from(port))
                 .bind(
@@ -106,7 +106,7 @@ impl Database {
                 .bind(&row.label)
                 .bind(&row.kind)
                 .bind(&row.provider)
-                .bind(target::legacy_authority(&row.target))
+                .bind(&row.target)
                 .bind(i64::from(row.enabled))
                 .bind(i64::from(port))
                 .bind(
@@ -220,7 +220,7 @@ impl Database {
             .bind(&row.label)
             .bind(&row.kind)
             .bind(&row.provider)
-            .bind(target::legacy_authority(&row.target))
+            .bind(&row.target)
             .bind(i64::from(row.enabled))
             .bind(owner)
             .bind(&row.path)

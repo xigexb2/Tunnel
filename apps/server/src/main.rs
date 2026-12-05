@@ -2,6 +2,7 @@
 
 mod acme;
 mod admin_cli;
+mod backup;
 mod config;
 mod database_maintenance;
 mod device_key_secret;
@@ -9,7 +10,6 @@ mod metrics;
 mod run;
 mod secret_storage;
 mod ssh_gateway;
-mod transfer;
 
 mod console_assets {
     include!(concat!(env!("OUT_DIR"), "/console_assets.rs"));
@@ -73,8 +73,6 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
     },
-    /// 停机导入离线签发的 PQC 材料并更新托管 PKI 代次
-    MigrateManagedPki(database_maintenance::ManagedPkiArgs),
     /// 分批重加密通知渠道并预检旧包装密钥是否可撤下
     RewrapNotificationKeys {
         #[command(flatten)]
@@ -103,9 +101,7 @@ enum Command {
     ExportOpenapi,
     /// 启动只接受授权反向 TCP 转发的 SSH 网关
     ServeSshGateway(ssh_gateway::SshGatewayArgs),
-    /// 在停写窗口把业务数据迁移到不同的数据库引擎
-    MigrateDatabase(transfer::Args),
-    /// 仅读取数据库版本、结构和恢复点状态
+    /// 仅读取当前数据库格式和恢复点状态
     InspectDatabase(DatabaseArgs),
     /// 在停机窗口生成 SQLite 数据库快照
     BackupSqlite(database_maintenance::BackupArgs),
@@ -136,13 +132,25 @@ fn main() -> Result<()> {
         ),
         _ => ("server.log", None),
     };
-    let log = log.init(
+    let resolved_log_path = default_log_path
+        .as_deref()
+        .map(|default| log.path(default).to_owned());
+    let paused = match &command {
+        Command::Run(args) => backup::has_restore_stage(&args.data_path()?)?,
+        _ => false,
+    };
+    let log = log.init_with_file_paused(
         log_name,
         default_log_path.is_some(),
         default_log_path.as_deref(),
+        paused,
     )?;
     let command = match command {
-        Command::Run(args) => return log.finish(run::supervise(*args)),
+        Command::Run(args) => {
+            let path = resolved_log_path.context("解析服务端日志目录")?;
+            let result = run::supervise(*args, &path, &log);
+            return log.finish(result);
+        }
         other => other,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -206,7 +214,6 @@ async fn execute(command: Command) -> Result<()> {
             );
             Ok(())
         }
-        Command::MigrateManagedPki(args) => database_maintenance::migrate_managed_pki(args).await,
         Command::RewrapNotificationKeys {
             database,
             keyring,
@@ -255,7 +262,6 @@ async fn execute(command: Command) -> Result<()> {
         Command::Run(_) => unreachable!("运行命令由生命周期监督器处理"),
         Command::Admin(args) => admin_cli::execute(args).await,
         Command::ServeSshGateway(args) => ssh_gateway::serve(args).await,
-        Command::MigrateDatabase(args) => transfer::run(args).await,
         Command::InspectDatabase(args) => database_maintenance::inspect(args).await,
         Command::BackupSqlite(args) => database_maintenance::backup(args).await,
         Command::SecureRecovery(args) => database_maintenance::recover(args).await,

@@ -66,35 +66,11 @@ impl Listener {
         })
     }
 
-    pub(super) fn address(&self) -> SocketAddr {
-        self.local
-    }
-
-    pub(super) async fn run(self, routing: Arc<PublicIngress>) -> Result<()> {
-        let registry = CertificateRegistry::new()?;
-        tokio::try_join!(
-            registry.refresh(&routing.state),
-            self.accept(routing.clone(), &registry, Arc::default(), None),
-        )?;
-        Ok(())
-    }
-
     pub(super) async fn run_web(
         self,
         routing: Arc<PublicIngress>,
         registry: Arc<CertificateRegistry>,
         limits: Arc<Limits>,
-    ) -> Result<()> {
-        self.accept(routing, &registry, limits, Some(WebTransport::Http3))
-            .await
-    }
-
-    async fn accept(
-        &self,
-        routing: Arc<PublicIngress>,
-        registry: &CertificateRegistry,
-        limits: Arc<Limits>,
-        web: Option<WebTransport>,
     ) -> Result<()> {
         let mut tasks = JoinSet::new();
         loop {
@@ -138,7 +114,7 @@ impl Listener {
                             let connection = timeout(HANDSHAKE_TIMEOUT, connecting).await??;
                             let snapshot = current.snapshot.clone();
                             drop(current);
-                            serve(connection, local, snapshot, routing, requests, web).await
+                            serve(connection, local, snapshot, routing, requests).await
                         }.await;
                         if let Err(error) = result {
                             tracing::debug!(%error, "HTTP/3 业务连接已结束");
@@ -202,7 +178,6 @@ async fn serve(
     snapshot: Arc<certificates::Snapshot>,
     routing: Arc<PublicIngress>,
     limits: Arc<Semaphore>,
-    web: Option<WebTransport>,
 ) -> Result<()> {
     let handshake = connection
         .handshake_data()
@@ -223,7 +198,7 @@ async fn serve(
         destination: SocketAddr::new(connection.local_ip().unwrap_or(local.ip()), local.port()),
         actual_local_port: local.port(),
         protocol: SecurityProtocol::Https,
-        web,
+        web: Some(WebTransport::Http3),
     };
     serve_requests(connection, peer.source, expires, limits, move |incoming| {
         let routing = routing.clone();

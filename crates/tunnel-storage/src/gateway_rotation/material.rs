@@ -15,11 +15,11 @@ pub const MANAGED_CA_RELOAD_REQUIRED: &str = "managed_ca_reload_required";
 pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS material_rotations (
     id VARCHAR(36) PRIMARY KEY, resource VARCHAR(24) NOT NULL, action VARCHAR(16) NOT NULL,
-    actor VARCHAR(40) NOT NULL, request_key VARCHAR(80) NOT NULL, source VARCHAR(12) NOT NULL,
+    actor VARCHAR(40) NOT NULL, source VARCHAR(12) NOT NULL,
     expected_generation VARCHAR(64) NOT NULL, target_generation VARCHAR(64),
     status VARCHAR(24) NOT NULL, revision BIGINT NOT NULL, updated_at BIGINT NOT NULL,
     cursor_id VARCHAR(64), scanned BIGINT NOT NULL, changed BIGINT NOT NULL,
-    result_code VARCHAR(64), UNIQUE(resource,actor,request_key)
+    result_code VARCHAR(64)
 );
 "#;
 
@@ -171,11 +171,11 @@ impl Database {
         native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
             "INSERT INTO material_rotations \
-             (id,resource,action,actor,request_key,source,expected_generation,status,revision,updated_at,scanned,changed) \
-             VALUES(?,?,?,?,?,?,?,'queued',1,?,0,0)",
+             (id,resource,action,actor,source,expected_generation,status,revision,updated_at,scanned,changed) \
+             VALUES(?,?,?,?,?,?,'queued',1,?,0,0)",
         )))
         .bind(&id).bind(request.resource).bind(request.action).bind(request.actor)
-        .bind(request.request_key).bind(request.source).bind(request.expected_generation)
+        .bind(request.source).bind(request.expected_generation)
         .bind(tunnel_pki::now()).execute(connection).await?;
         });
         self.bind_material_request(&mut tx, &request, &id).await?;
@@ -188,24 +188,10 @@ impl Database {
         tx: &mut NativeTransaction,
         request: &Request<'_>,
     ) -> Result<Option<Operation>> {
-        let operation = native_transaction!(tx, connection, {
+        Ok(native_transaction!(tx, connection, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
                 "SELECT o.* FROM material_rotation_requests r JOIN material_rotations o \
              ON o.id=r.operation_id WHERE r.resource=? AND r.actor=? AND r.request_key=?",
-            )))
-            .bind(request.resource)
-            .bind(request.actor)
-            .bind(request.request_key)
-            .fetch_optional(connection)
-            .await?
-        });
-        if operation.is_some() {
-            return Ok(operation);
-        }
-        // 升级前的原始请求键仍绑定历史操作，兼容恢复的旧记录。
-        Ok(native_transaction!(tx, connection, {
-            sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
-                "SELECT * FROM material_rotations WHERE resource=? AND actor=? AND request_key=?",
             )))
             .bind(request.resource)
             .bind(request.actor)

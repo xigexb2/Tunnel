@@ -21,7 +21,6 @@ const TCP_IDLE: Duration = Duration::from_secs(300);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Tcp,
-    UdpSingle,
     UdpSession,
 }
 
@@ -144,13 +143,13 @@ pub(super) async fn relay(
     let (mut provider_out, mut provider_in) = wire::split(provider);
     let _active = metrics.route.track_session();
     let _udp_session = (mode != Mode::Tcp).then(|| metrics.account.track_udp());
-    let activity = (mode != Mode::UdpSingle).then(Activity::new);
+    let activity = Activity::new();
     let flow = RelayFlow { metrics, quota };
     let upload = pump(
         &mut visitor_in,
         &mut provider_out,
         mode,
-        activity.as_ref(),
+        &activity,
         flow,
         true,
         bandwidth.ingress,
@@ -159,24 +158,23 @@ pub(super) async fn relay(
         &mut provider_in,
         &mut visitor_out,
         mode,
-        activity.as_ref(),
+        &activity,
         flow,
         false,
         bandwidth.egress,
     );
     timeout(lifetime(expires), async {
-        match (mode, activity.as_ref()) {
+        match mode {
             // TCP 两端共享空闲计时，单向传输期间继续保留连接。
-            (Mode::Tcp, Some(activity)) => tokio::select! {
+            Mode::Tcp => tokio::select! {
                 result = async { tokio::try_join!(upload, download).map(|_| ()) } => result,
                 _ = activity.idle_at_least(TCP_IDLE) => Ok(()),
             },
-            (Mode::UdpSession, Some(activity)) => tokio::select! {
+            Mode::UdpSession => tokio::select! {
                 result = upload => result,
                 result = download => result,
                 _ = activity.idle() => Ok(()),
             },
-            _ => tokio::try_join!(upload, download).map(|_| ()),
         }
     })
     .await??;
@@ -187,17 +185,13 @@ async fn pump(
     input: &mut wire::In,
     output: &mut wire::Out,
     mode: Mode,
-    activity: Option<&Activity>,
+    activity: &Activity,
     flow: RelayFlow<'_>,
     upload: bool,
     mut bandwidth: ConnectionBucket<'_>,
 ) -> Result<()> {
     loop {
-        let raw = if mode == Mode::UdpSingle {
-            timeout(TCP_IDLE, wire::read_data(input)).await??
-        } else {
-            wire::read_data(input).await?
-        };
+        let raw = wire::read_data(input).await?;
         let Some(raw) = raw else {
             if mode != Mode::Tcp {
                 return Ok(());
@@ -206,13 +200,12 @@ async fn pump(
         };
         let frame = Frame::decode(&raw)?;
         let len = match (mode, frame) {
-            (Mode::Tcp, Frame::Tcp(bytes))
-            | (Mode::UdpSingle | Mode::UdpSession, Frame::Datagram(bytes)) => bytes.len(),
+            (Mode::Tcp, Frame::Tcp(bytes)) | (Mode::UdpSession, Frame::Datagram(bytes)) => {
+                bytes.len()
+            }
             (Mode::Tcp, Frame::HalfClose) => {
                 wire::write_data(output, raw).await?;
-                if let Some(activity) = activity {
-                    activity.mark();
-                }
+                activity.mark();
                 return Ok(());
             }
             _ => bail!("数据帧与映射类型不匹配"),
@@ -220,19 +213,11 @@ async fn pump(
         match mode {
             Mode::Tcp => bandwidth.acquire(len as u64).await?,
             Mode::UdpSession if !bandwidth.try_acquire(len as u64) => continue,
-            Mode::UdpSingle if !bandwidth.try_acquire(len as u64) => {
-                bail!("单报文中继超过限速预算");
-            }
             _ => {}
         }
         flow.quota.take(len, upload).await?;
         wire::write_data(output, raw).await?;
         flow.metrics.record(len, mode != Mode::Tcp, upload);
-        if let Some(activity) = activity {
-            activity.mark();
-        }
-        if mode == Mode::UdpSingle {
-            return Ok(());
-        }
+        activity.mark();
     }
 }

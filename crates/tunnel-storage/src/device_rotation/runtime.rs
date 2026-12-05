@@ -11,7 +11,7 @@ impl Database {
         &self,
         device: &str,
         certificate: &str,
-    ) -> Result<(i64, Option<String>, i64)> {
+    ) -> Result<(i64, i64)> {
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.ensure_device_usable(&mut tx, device).await?;
@@ -24,7 +24,7 @@ impl Database {
                 .certificate_issued_at(&mut tx, device, certificate)
                 .await?;
             tx.commit().await?;
-            return Ok((current.generation, None, issued_at));
+            return Ok((current.generation, issued_at));
         }
         let op = self
             .active_rotation(&mut tx, device)
@@ -35,7 +35,7 @@ impl Database {
             matches!(op.status.as_str(), "verifying" | "needs_attention")
                 && op.candidate_fingerprint.as_deref() == Some(certificate)
                 && op.expected_generation == current.as_ref().map_or(0, |id| id.generation)
-                && (op.source != DEVICE_KEY_SOURCE || op.deadline > now)
+                && (op.source != DEVICE_KEY_SOURCE || (current.is_none() && op.deadline > now))
                 && expires > now,
             "候选证书已失效或代次不匹配"
         );
@@ -57,10 +57,9 @@ impl Database {
                     .bind(device).bind(op.target_generation).bind(certificate).bind(expires).execute(connection).await?;
             }
         });
-        let drain_until = current
-            .as_ref()
-            .filter(|_| op.source != DEVICE_KEY_SOURCE)
-            .map_or(now, |current| (now + DRAIN_SECONDS).min(current.expires_at));
+        let drain_until = current.map_or(now, |identity| {
+            (now + DRAIN_SECONDS).min(identity.expires_at)
+        });
         let status = if drain_until > now {
             "draining"
         } else {
@@ -79,10 +78,7 @@ impl Database {
         )
         .await?;
         tx.commit().await?;
-        let retired = current
-            .filter(|_| op.source == DEVICE_KEY_SOURCE)
-            .map(|identity| identity.fingerprint);
-        Ok((op.target_generation, retired, issued_at))
+        Ok((op.target_generation, issued_at))
     }
 
     /// 健康心跳只读，轮换到期、可领取或排空结束时再开启写事务。
@@ -93,9 +89,9 @@ impl Database {
         issued_at: i64,
     ) -> Result<Option<Uuid>> {
         let now = pki::now();
-        let (fingerprint, expires, policy, legacy, requested) = native_read!(self, pool, {
+        let (fingerprint, expires, policy, requested) = native_read!(self, pool, {
             let row = sqlx::query(sqlx::AssertSqlSafe(self.sql(
-            "SELECT i.fingerprint,i.expires_at,p.enabled,p.renew_before_seconds,p.version,d.rotate,\
+            "SELECT i.fingerprint,i.expires_at,p.enabled,p.renew_before_seconds,p.version,\
              COALESCE((SELECT o.updated_at FROM device_rotation_operations o WHERE o.device=i.device \
              AND o.status IN ('waiting_client','verifying','draining','needs_attention') \
              AND (o.status<>'draining' OR o.drain_until<=?) LIMIT 1),0) \
@@ -116,17 +112,13 @@ impl Database {
                 row.try_get::<i64, _>(1)?,
                 policy,
                 row.try_get::<i64, _>(5)?,
-                row.try_get::<i64, _>(6)?,
             )
         });
         ensure!(
             fingerprint == certificate && expires > now,
             "控制证书已退出活动代次"
         );
-        if requested == 0
-            && legacy == 0
-            && (policy.enabled == 0 || now < policy.next_at(issued_at, expires))
-        {
+        if requested == 0 && (policy.enabled == 0 || now < policy.next_at(issued_at, expires)) {
             return Ok(None);
         }
         let mut tx = self.begin_native_write().await?;
@@ -144,31 +136,7 @@ impl Database {
         self.refresh_rotation(&mut tx, device, now).await?;
         let active = self.active_rotation(&mut tx, device).await?;
         let policy = self.policy(&mut tx, device).await?;
-        let legacy = native_transaction!(&mut tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(
-                self.sql("UPDATE clients SET rotate=0 WHERE id=? AND rotate=1"),
-            ))
-            .bind(device)
-            .execute(connection)
-            .await?
-            .rows_affected()
-        }) == 1;
         let active = match active {
-            None if legacy => {
-                let owner: String = native_transaction!(&mut tx, connection, {
-                    sqlx::query(sqlx::AssertSqlSafe(
-                        self.sql("SELECT owner FROM client_owners WHERE client_id=?"),
-                    ))
-                    .bind(device)
-                    .fetch_one(connection)
-                    .await?
-                    .try_get_unchecked(0)?
-                });
-                Some(
-                    self.new_rotation(&mut tx, device, &identity, Some(&owner), now)
-                        .await?,
-                )
-            }
             None if policy.enabled != 0
                 && now >= policy.next_at(issued_at, identity.expires_at) =>
             {

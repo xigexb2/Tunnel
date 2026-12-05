@@ -104,16 +104,10 @@ where
     }
     // 只发布由当前网关监听的 HTTP/3 入口。
     response.headers_mut().remove(ALT_SVC);
-    let advertised_port = match peer.web {
-        Some(_) => response
-            .extensions_mut()
-            .remove::<WebHttp3>()
-            .map(|port| port.0),
-        None => routing
-            .endpoints
-            .https_http3
-            .map(|endpoint| endpoint.port()),
-    };
+    let advertised_port = response
+        .extensions_mut()
+        .remove::<WebHttp3>()
+        .map(|port| port.0);
     if tls_host.is_some()
         && version != Version::HTTP_3
         && let Some(port) = advertised_port
@@ -189,11 +183,7 @@ where
         }
     };
     if route.config.force_https && tls_host.is_none() {
-        let Some(port) = route
-            .config
-            .listen_port
-            .or_else(|| routing.https_redirect_port())
-        else {
+        let Some(port) = route.config.listen_port else {
             return unavailable();
         };
         return redirect_https(&host, port, request.uri(), &path);

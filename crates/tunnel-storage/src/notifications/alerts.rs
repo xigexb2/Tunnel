@@ -232,7 +232,7 @@ impl Database {
         .bind(&rule.id).bind(&rule.owner).fetch_all(connection).await?
         });
         let message = NotificationMessage {
-            phase: Some(source.into()),
+            phase: source.into(),
             title: observation.title.clone(),
             body: observation.body.clone(),
             resource: observation.resource.clone(),

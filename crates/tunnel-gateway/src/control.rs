@@ -68,13 +68,10 @@ pub(super) async fn control(
         visitor_source: capabilities.visitor_listener && capabilities.target_headers,
         active: false,
     });
-    let (identity_generation, retired_certificate, certificate_issued_at) = state
+    let (identity_generation, certificate_issued_at) = state
         .db
         .confirm_device_identity(&device.id, &fingerprint)
         .await?;
-    if let Some(retired) = retired_certificate {
-        state.stop_certificate(&device.id, &retired);
-    }
     let mut end_reason = "peer_closed";
     let heartbeat_state = state
         .register_control(
@@ -126,7 +123,6 @@ pub(super) async fn control(
         &device,
         generation,
         capabilities.device_logs,
-        capabilities.runtime_session,
     ));
     let liveness = liveness::Liveness::new(heartbeat_state);
     let result = async {
@@ -138,7 +134,7 @@ pub(super) async fn control(
         tracing::info!(
             device = %device.id,
             peer_generation = capabilities.peer_generation,
-            "已协商设备控制兼容代次"
+            "已确认设备控制协议代次"
         );
         let mut tick = interval(Duration::from_secs(3));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

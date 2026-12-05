@@ -18,7 +18,7 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS device_runtime_exten
     profile TEXT NOT NULL,
     applied_revision BIGINT NOT NULL DEFAULT 0,
     applied BIGINT NOT NULL DEFAULT 0,
-    FOREIGN KEY(device) REFERENCES devices(id))";
+    FOREIGN KEY(device) REFERENCES clients(id))";
 
 #[derive(Serialize)]
 pub struct Extensions {
@@ -147,38 +147,18 @@ impl Database {
         if updated == 0 && !self.current_extension(&mut tx, device, revision).await? {
             return Ok(false);
         }
-        if let Some(event) = self
+        let event = self
             .extension_operation(&mut tx, owner, device, revision)
             .await?
-        {
-            self.append_configuration_event_native(
-                &mut tx,
-                &event.operation(),
-                Phase::Dispatched,
-                session,
-                "sent",
-            )
-            .await?;
-        } else {
-            let id = Uuid::new_v4().to_string();
-            let operation = extension_operation(&id, owner, device, revision);
-            self.append_configuration_event_native(
-                &mut tx,
-                &operation,
-                Phase::Persisted,
-                "",
-                "migrated_existing",
-            )
-            .await?;
-            self.append_configuration_event_native(
-                &mut tx,
-                &operation,
-                Phase::Dispatched,
-                session,
-                "sent",
-            )
-            .await?;
-        }
+            .context("设备扩展缺少配置操作记录")?;
+        self.append_configuration_event_native(
+            &mut tx,
+            &event.operation(),
+            Phase::Dispatched,
+            session,
+            "sent",
+        )
+        .await?;
         tx.commit().await?;
         Ok(true)
     }

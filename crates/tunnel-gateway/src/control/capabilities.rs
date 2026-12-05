@@ -32,7 +32,6 @@ pub(crate) struct ControlCapabilities {
     pub(crate) mapping_assignment: bool,
     pub(crate) work_revision: bool,
     pub(crate) device_logs: bool,
-    pub(crate) runtime_session: bool,
     pub(crate) xtcp_retry: bool,
     pub(crate) visitor_listener: bool,
     pub(crate) target_headers: bool,

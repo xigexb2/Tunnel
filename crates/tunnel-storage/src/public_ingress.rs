@@ -34,6 +34,6 @@ CREATE TABLE IF NOT EXISTS public_routes (
     enabled BIGINT NOT NULL, revision BIGINT NOT NULL, route_key VARCHAR(64) NOT NULL,
     password_hash VARCHAR(256) NOT NULL, settings TEXT NOT NULL,
     UNIQUE(host,owner,kind,route_key),
-    FOREIGN KEY(host,owner) REFERENCES public_domains(host,owner), FOREIGN KEY(provider) REFERENCES devices(id)
+    FOREIGN KEY(host,owner) REFERENCES public_domains(host,owner), FOREIGN KEY(provider) REFERENCES clients(id)
 );
 "#;

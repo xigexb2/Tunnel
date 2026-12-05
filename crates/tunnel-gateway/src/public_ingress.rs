@@ -65,7 +65,7 @@ enum WebTransport {
 impl IngressPeer {
     fn matches_web_route(self, config: &tunnel_storage::PublicRouteConfig) -> bool {
         match self.web {
-            None => config.listen_port.is_none(),
+            None => false,
             Some(transport) => {
                 config.listen_port == Some(self.actual_local_port)
                     && match transport {
@@ -102,10 +102,6 @@ impl PublicIngress {
         })
     }
 
-    fn https_redirect_port(&self) -> Option<u16> {
-        self.endpoints.https_terminate.map(|addr| addr.port())
-    }
-
     async fn resolve_http(
         &self,
         host: &str,
@@ -113,6 +109,9 @@ impl PublicIngress {
         user: Option<&str>,
         peer: IngressPeer,
     ) -> Result<Option<ResolvedRoute>> {
+        if peer.web.is_none() {
+            return Ok(None);
+        }
         self.resolve(PublicKind::Http, host, path, user, peer).await
     }
 
@@ -199,7 +198,7 @@ impl PublicIngress {
                 break;
             }
             let database = &self.state.db;
-            let routes = if kind == PublicKind::Tcpmux || peer.web.is_some() {
+            let routes = if matches!(kind, PublicKind::Http | PublicKind::Tcpmux) {
                 database
                     .public_routes_for_listener(&host, kind, peer.actual_local_port)
                     .await?

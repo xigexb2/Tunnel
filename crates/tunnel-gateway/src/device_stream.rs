@@ -23,15 +23,11 @@ pub(super) async fn certificate_use(
         state.db.client_mqtt_access(&device).await?.is_some() == mqtt,
         "当前入口与客户端登记的接入方式不一致"
     );
-    register_use(state, &device, fingerprint).await
+    register_use(state, &device).await
 }
 
-pub(super) async fn register_use(
-    state: &State,
-    device: &str,
-    fingerprint: &str,
-) -> Result<DeviceUse> {
-    let device_use = state.register_certificate_use(device, fingerprint);
+pub(super) async fn register_use(state: &State, device: &str) -> Result<DeviceUse> {
+    let device_use = state.register_device_use(device);
     ensure!(
         !state.db.device_admission_blocked(device).await? && !device_use.is_revoked(),
         "设备已吊销"

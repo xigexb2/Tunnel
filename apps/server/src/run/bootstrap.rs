@@ -14,10 +14,8 @@ use tunnel_transport::{TransportToken, TransportTokenGate};
 use zeroize::Zeroizing;
 
 mod directory;
-mod migration;
 mod password;
 use directory::{ManagedDirectory, Publisher};
-pub(crate) use migration::publish_migrated_pki;
 use password::InitialPassword;
 
 const EXTERNAL_INSTALLATION: &str = "external";
@@ -36,7 +34,7 @@ pub(crate) async fn verify_recovery_material(
         directory::verify_recovery(&path, &installation_id, &database_nonce, &digest)
     })
     .await??;
-    let _ = materials.transport_token().await?;
+    let _ = materials.transport_token()?;
     NotificationCipher::from_keyring(&materials.path.join("notification-keys.json"))?;
     let _ = load_pki(&materials.path.join("pki"))?;
     Ok(())
@@ -126,8 +124,7 @@ impl BootstrapArgs {
             );
         } else {
             ensure!(
-                env::var_os("TUNNEL_NOTIFICATION_KEY_FILE").is_none()
-                    && env::var_os("TUNNEL_NOTIFICATION_KEYRING_FILE").is_none(),
+                env::var_os("TUNNEL_NOTIFICATION_KEYRING_FILE").is_none(),
                 "外部通知密钥须与外部 PKI 和通信口令一起配置"
             );
         }
@@ -221,7 +218,7 @@ impl BootstrapArgs {
             })
             .await??;
             let material_path = &materials.path;
-            let token = materials.transport_token().await?;
+            let token = materials.transport_token()?;
             let cipher =
                 NotificationCipher::from_keyring(&material_path.join("notification-keys.json"))?;
             let mut security = DeploymentSecurity::load(

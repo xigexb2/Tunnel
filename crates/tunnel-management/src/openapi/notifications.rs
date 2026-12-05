@@ -17,7 +17,7 @@ pub(super) fn register(document: &mut Value) {
         json!({"type":"integer","format":"int64","default":100,"description":"服务端将结果上限收敛至 1 到 500"}),
     );
     let channel_fields = json!({"name":{"type":"string"},"kind":reference("NotificationChannelKind"),"enabled":{"type":"boolean"},
-        "config":{"type":["object","null"],"writeOnly":true,"description":"渠道配置随渠道类型校验，详情见运行指南"},"revision":int});
+        "config":{"type":["object","null"],"writeOnly":true,"description":"渠道配置随渠道类型校验，正文格式由渠道类型决定"},"revision":int});
     let paths = &mut document["paths"];
     paths["/notification-channels"] = json!({
         "get":Access::Read.operation("listNotificationChannels", "列出脱敏通知渠道和投递可用状态", &[], None, object(

@@ -84,7 +84,6 @@ impl WireMessage for Response {
             Self::P2pSelectDirect { .. } => 0x59,
             Self::P2pSelectDirectWithReport { .. } => 0x5a,
             Self::P2pReportGrant { .. } => 0x5b,
-            Self::P2pLease { .. } => 0x5c,
             Self::P2pSignedLease { .. } => 0x5d,
             Self::P2pTrafficRecorded => 0x5e,
             Self::P2pTrafficReplayExpired => 0x5f,

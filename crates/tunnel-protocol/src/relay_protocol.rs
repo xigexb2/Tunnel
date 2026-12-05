@@ -162,10 +162,8 @@ pub struct RelayWork {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RelayWorkMode {
     Tcp,
-    Udp,
     Datagrams,
     ProxyTcp {
-        #[serde(deserialize_with = "crate::proxy_protocol::deserialize_wire_version")]
         version: crate::proxy_protocol::Version,
         source: SocketAddr,
         destination: SocketAddr,

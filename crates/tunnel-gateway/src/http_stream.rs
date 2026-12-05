@@ -15,8 +15,8 @@ use tokio_tungstenite::tungstenite::{
     http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Version},
 };
 use tunnel_protocol::{
-    OIDC_ACCESS_HEADER, PEER_GENERATION_HEADER, PEER_WINDOW_HEADER, Request as WireRequest,
-    binary::envelope::Protocol, managed_visitors::Kind,
+    OIDC_ACCESS_HEADER, PEER_GENERATION_HEADER, Request as WireRequest, binary::envelope::Protocol,
+    managed_visitors::Kind,
 };
 use tunnel_session::{DeviceUse, State};
 use tunnel_storage::{self as store, Client};
@@ -333,11 +333,6 @@ fn one<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a HeaderValue> {
 fn respond(response: &mut SendResponse<Bytes>, status: StatusCode) -> Result<()> {
     let mut message = Response::new(());
     *message.status_mut() = status;
-    if status == StatusCode::CONFLICT {
-        message
-            .headers_mut()
-            .insert(PEER_WINDOW_HEADER, wire::version_window().parse()?);
-    }
     response.send_response(message, true)?;
     Ok(())
 }

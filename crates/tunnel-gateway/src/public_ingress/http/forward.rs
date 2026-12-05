@@ -68,7 +68,7 @@ where
             accept.next().is_some_and(|value| value == &expected) && accept.next().is_none(),
             "目标未确认 WebSocket 握手"
         );
-        headers::prepare_response(response.headers_mut(), config, true, response_headers)?;
+        headers::prepare_response(response.headers_mut(), true, response_headers)?;
         config
             .registered_hook_headers
             .apply_response(response.headers_mut())?;
@@ -85,7 +85,7 @@ where
         });
         return Ok(response.map(|_| empty()));
     }
-    headers::prepare_response(response.headers_mut(), config, false, response_headers)?;
+    headers::prepare_response(response.headers_mut(), false, response_headers)?;
     config
         .registered_hook_headers
         .apply_response(response.headers_mut())?;

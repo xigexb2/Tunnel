@@ -2,7 +2,6 @@
 
 mod key_issue;
 mod operations;
-mod pqc_migration;
 mod revocation;
 mod rows;
 mod runtime;
@@ -23,12 +22,12 @@ pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS device_identities (
     device VARCHAR(36) PRIMARY KEY, generation BIGINT NOT NULL,
     fingerprint VARCHAR(64) NOT NULL, expires_at BIGINT NOT NULL,
-    FOREIGN KEY(device) REFERENCES devices(id)
+    FOREIGN KEY(device) REFERENCES clients(id)
 );
 CREATE TABLE IF NOT EXISTS device_rotation_policies (
     device VARCHAR(36) PRIMARY KEY, enabled BIGINT NOT NULL,
     renew_before_seconds BIGINT NOT NULL, version BIGINT NOT NULL,
-    FOREIGN KEY(device) REFERENCES devices(id)
+    FOREIGN KEY(device) REFERENCES clients(id)
 );
 CREATE TABLE IF NOT EXISTS device_rotation_operations (
     id VARCHAR(36) NOT NULL UNIQUE, device VARCHAR(36) NOT NULL,
@@ -37,7 +36,7 @@ CREATE TABLE IF NOT EXISTS device_rotation_operations (
     old_fingerprint VARCHAR(64) NOT NULL, candidate_fingerprint VARCHAR(64),
     candidate_expires BIGINT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL,
     deadline BIGINT NOT NULL, drain_until BIGINT, error VARCHAR(160),
-    PRIMARY KEY(device,id), FOREIGN KEY(device) REFERENCES devices(id)
+    PRIMARY KEY(device,id), FOREIGN KEY(device) REFERENCES clients(id)
 );
 CREATE TABLE IF NOT EXISTS device_rotation_requests (
     device VARCHAR(36) NOT NULL, request_key VARCHAR(36) NOT NULL, operation_id VARCHAR(36) NOT NULL,
@@ -47,7 +46,7 @@ CREATE TABLE IF NOT EXISTS device_rotation_requests (
 CREATE TABLE IF NOT EXISTS device_revocations (
     device VARCHAR(36) PRIMARY KEY, actor VARCHAR(40) NOT NULL, revoked_at BIGINT NOT NULL,
     generation BIGINT NOT NULL, fingerprint VARCHAR(64),
-    FOREIGN KEY(device) REFERENCES devices(id), FOREIGN KEY(actor) REFERENCES accounts(username)
+    FOREIGN KEY(device) REFERENCES clients(id), FOREIGN KEY(actor) REFERENCES accounts(username)
 );
 "#;
 
@@ -173,7 +172,7 @@ impl Database {
     pub(crate) async fn lock_device(&self, tx: &mut NativeTransaction, device: &str) -> Result<()> {
         native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(
-                self.sql("UPDATE clients SET rotate=rotate WHERE id=?"),
+                self.sql("UPDATE clients SET label=label WHERE id=?"),
             ))
             .bind(device)
             .execute(connection)

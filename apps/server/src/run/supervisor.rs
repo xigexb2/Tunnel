@@ -1,12 +1,14 @@
 //! 监督每代网关运行时，在旧代彻底回收后重新竞选。
 
 use super::{RunArgs, gateway_ha::LeaseGuard, generation, signal};
+use crate::backup::Backup;
 use anyhow::{Context, Result, ensure};
-use std::future::Future;
+use std::{future::Future, path::Path, sync::Arc};
 use tokio::{
     runtime,
     sync::{oneshot, watch},
 };
+use tunnel_logging::ProcessLog;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Recovery {
@@ -20,7 +22,12 @@ enum Outcome {
     LeaseExpired,
 }
 
-pub(crate) fn supervise(args: RunArgs) -> Result<()> {
+pub(crate) fn supervise(args: RunArgs, logs: &Path, log: &ProcessLog) -> Result<()> {
+    let backup = Backup::open(
+        args.database.clone(),
+        logs,
+        args.gateway_ha.node().is_some(),
+    )?;
     // 信号订阅保持独立于业务运行时，避免代次切换期间丢失退出信号。
     let signals = runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -39,6 +46,7 @@ pub(crate) fn supervise(args: RunArgs) -> Result<()> {
         Recovery::Disabled
     };
     let mut previous_materials = None;
+    let sessions = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
     loop {
         let mut signal = stopped.clone();
         let shutdown = async move {
@@ -51,9 +59,25 @@ pub(crate) fn supervise(args: RunArgs) -> Result<()> {
                 Err(error) => Err(anyhow::anyhow!("{error}")),
             }
         };
-        match run_generation(args.clone(), shutdown, recovery)? {
+        if let Some(job) = backup.interrupted_restore() {
+            signals.block_on(sessions.lock()).clear();
+            signals.block_on(backup.process(job, log))?;
+        }
+        match run_generation(
+            args.clone(),
+            shutdown,
+            recovery,
+            backup.clone(),
+            sessions.clone(),
+        )? {
             Outcome::Finished(result) => match result? {
                 generation::Exit::Shutdown => return Ok(()),
+                generation::Exit::Backup(job) => {
+                    if matches!(job, crate::backup::Job::Restore(_)) {
+                        signals.block_on(sessions.lock()).clear();
+                    }
+                    signals.block_on(backup.process(job, log))?;
+                }
                 generation::Exit::ReopenForMaterials(generation) => {
                     ensure!(
                         previous_materials.as_ref() != Some(&generation),
@@ -84,6 +108,10 @@ fn run_generation(
     args: RunArgs,
     shutdown: impl Future<Output = Result<()>>,
     recovery: Recovery,
+    backup: Arc<Backup>,
+    sessions: Arc<
+        tokio::sync::Mutex<std::collections::HashMap<String, tunnel_session::LoginSession>>,
+    >,
 ) -> Result<Outcome> {
     let runtime = runtime::Builder::new_multi_thread()
         .enable_all()
@@ -96,14 +124,14 @@ fn run_generation(
         let mut shutdown = std::pin::pin!(shutdown);
         if recovery == Recovery::Disabled {
             return Outcome::Finished(
-                generation::run(args, &mut lease, shutdown.as_mut(), recovery, &mut cancellation)
+                generation::run(args, &mut lease, shutdown.as_mut(), recovery, &mut cancellation, backup, sessions)
                     .await,
             );
         }
         tokio::select! {
             biased;
             Ok(()) = expired => Outcome::LeaseExpired,
-            result = generation::run(args, &mut lease, shutdown.as_mut(), recovery, &mut cancellation) => {
+            result = generation::run(args, &mut lease, shutdown.as_mut(), recovery, &mut cancellation, backup, sessions) => {
                 Outcome::Finished(result)
             }
         }

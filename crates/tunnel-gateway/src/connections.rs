@@ -169,8 +169,6 @@ pub(super) async fn accept(
         capabilities.xtcp_retry = xtcp_retry;
         capabilities.visitor_listener = control_extensions;
         capabilities.target_headers = control_extensions;
-        // 本代原生控制 ALPN 同时支持设备扩展会话回执。
-        capabilities.runtime_session = device_logs;
     }
     // 握手任务仅保留分发句柄，避免把各协议的异步状态嵌进同一任务。
     Box::pin(serve_negotiated(

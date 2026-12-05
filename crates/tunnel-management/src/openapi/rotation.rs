@@ -22,8 +22,7 @@ pub(super) fn register(document: &mut Value) {
         Some(object(
             &[],
             json!({
-                "expected_generation":int,"idempotency_key":uuid_schema(),
-                "pqc_migration":{"type":"boolean","default":false,"description":"授权旧证书设备迁移到 PQC，须提供活动证书代次。原生设备凭登记 key 领证，MQTT 设备通过现有证书下载接口领证"}
+                "expected_generation":int,"idempotency_key":uuid_schema()
             }),
         )),
         reference("DeviceRotationResult"),

@@ -99,7 +99,7 @@ impl HealthChecks {
                         let outcome = tokio::select! {
                             biased;
                             _ = &mut cancelled => return,
-                            result = timeout(deadline, probe(&routing.state, &mapping, &check, route.config.rewrite_host.as_deref())) => {
+                            result = timeout(deadline, probe(&routing.state, &mapping, &check, route.config.fixed_request_host())) => {
                                 result.unwrap_or(Err(ProbeError::Timeout))
                             }
                         };

@@ -21,7 +21,7 @@ pub fn validate_channel(kind: &str, config: &Value) -> Result<()> {
         "webhook" | "dingtalk" | "wecom" | "feishu" => {
             http_sender::Settings::parse(kind, config)?;
         }
-        "email" | "smtp" => {
+        "email" => {
             email::Settings::parse(config)?;
         }
         _ => bail!("不支持的通知渠道"),
@@ -40,7 +40,7 @@ struct Notice<'a> {
 }
 
 fn is_email(kind: &str) -> bool {
-    matches!(kind, "email" | "smtp")
+    kind == "email"
 }
 
 enum SendResult {

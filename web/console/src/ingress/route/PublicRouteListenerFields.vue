@@ -3,10 +3,11 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Checkbox } from 'ant-design-vue'
 import { getPublicRoutePorts, type PublicRoutePort } from '../public-api'
 
-const props = defineProps<{ busy: boolean; legacy: boolean; kind: 'http' | 'tcpmux' }>()
+const props = defineProps<{ busy: boolean; kind: 'http' | 'tcpmux' }>()
 const port = defineModel<number | undefined>('port')
 const tls = defineModel<boolean>('tls', { required: true })
 const http3 = defineModel<boolean>('http3', { required: true })
+const redirect = defineModel<boolean>('redirect', { required: true })
 const available = ref<PublicRoutePort[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -56,20 +57,25 @@ onUnmounted(() => lifetime.abort())
       <template #action><a-button size="small" :disabled="busy || loading" @click="refresh">重试</a-button></template>
     </a-alert>
     <div class="web-listener-inputs" :class="{ 'tcp-only': kind === 'tcpmux' }">
-      <a-form-item label="监听端口" html-for="public-listen-port" :required="!legacy"
+      <a-form-item label="监听端口" html-for="public-listen-port" required
         :validate-status="currentUnavailable ? 'warning' : undefined"
         :help="currentUnavailable ? '所选端口当前不可用，请检查端口资源。' : undefined">
-        <a-select id="public-listen-port" v-model:value="port" :options="ports" :allow-clear="legacy"
-          :loading="loading" :disabled="busy" :placeholder="legacy ? '沿用服务端固定入口' : '选择端口资源'"
+        <a-select id="public-listen-port" v-model:value="port" :options="ports"
+          :loading="loading" :disabled="busy" placeholder="选择端口资源"
           not-found-content="没有可用的业务端口" show-search option-filter-prop="label" />
       </a-form-item>
       <a-form-item v-if="kind === 'http'" label="接入方式" html-for="public-web-mode" :required="port != null">
         <a-select id="public-web-mode" v-model:value="mode" :options="modes" :disabled="busy || port == null" />
       </a-form-item>
     </div>
-    <a-form-item v-if="kind === 'http' && tls && port != null" :extra="canHttp3 ? undefined : '启用 HTTP/3 需要同号 UDP 端口可用。'">
-      <Checkbox v-model:checked="http3" :disabled="busy || loading || (!canHttp3 && !http3)">启用 HTTP/3</Checkbox>
-    </a-form-item>
+    <div v-if="kind === 'http' && tls && port != null" class="web-listener-inputs">
+      <a-form-item>
+        <Checkbox v-model:checked="redirect" :disabled="busy">将同端口的 HTTP 请求重定向至 HTTPS</Checkbox>
+      </a-form-item>
+      <a-form-item :extra="canHttp3 ? undefined : '启用 HTTP/3 需要同号 UDP 端口可用。'">
+        <Checkbox v-model:checked="http3" :disabled="busy || loading || (!canHttp3 && !http3)">启用 HTTP/3</Checkbox>
+      </a-form-item>
+    </div>
   </div>
 </template>
 
