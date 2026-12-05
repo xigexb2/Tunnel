@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { closeSync, createReadStream, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { admin, ok, waitFor } from './admin.mjs'
-import { createAuthorities, deployIdentity } from './identity.mjs'
+import { createAuthorities, deployBundle, deployIdentity } from './identity.mjs'
 import { allocatePorts, host, listen, loopback, reverseProxy, udpListen } from './network.mjs'
 
 const environment = Object.fromEntries(Object.entries(process.env)
@@ -68,6 +68,7 @@ function certificateFingerprint(chain) {
 
 export async function fixture(work, {
   server: serverBinary, client: clientBinary, discardProbes = false, automaticRelay = false,
+  startupTimeout = 60_000,
 }) {
   const password = 'Smoke$9a-' + randomBytes(18).toString('base64url')
   const authorities = createAuthorities(work, serverBinary.file)
@@ -90,7 +91,7 @@ export async function fixture(work, {
   const clients = []
   const enrollments = []
 
-  async function startServer() {
+  async function startServer(overrides = {}, environmentOverrides = {}) {
     assert(!server, '上一个服务端已退出')
     const useSocket = process.platform !== 'win32'
     const path = join(work, 'server.yml')
@@ -103,15 +104,16 @@ export async function fixture(work, {
       // 将直连探测指向由测试进程接收并丢弃报文的 UDP 端口。
       ...(discardProbes && { p2p_probe: '127.0.0.2:' + probe }),
       data_path: join(work, 'data'), log_path: join(work, 'server-logs'),
+      ...overrides,
     }
     writeConfig(path, settings)
     adminTarget = useSocket ? { socketPath: adminSocket } : { host, port: web }
     server = launch(serverBinary, path, join(work, 'server.log'),
-      { TUNNEL_INIT_ADMIN_PASSWORD: password }, work)
+      { TUNNEL_BACKUP_DIR: join(work, 'backups'), ...environmentOverrides, TUNNEL_INIT_ADMIN_PASSWORD: password }, work)
     await waitFor(async () => {
       server.healthy()
       return (await session.request('/openapi.json').catch(() => null))?.status === 200
-    }, '服务端管理入口未就绪')
+    }, '服务端管理入口未就绪', startupTimeout)
     await session.login(password)
   }
 
@@ -169,6 +171,27 @@ export async function fixture(work, {
     return id
   }
 
+  async function prepareMqttClient(label, access) {
+    const { id } = ok(await session.request('/clients', 'POST', { label, access }), '登记 MQTT 客户端')
+    const directory = join(work, label)
+    const path = join(directory, 'app.yml')
+    const identity = join(directory, 'identity')
+    const bundle = await deployBundle(session, id, password, directory, [
+      'client.pem', 'client.key', 'tunnel-ca.pem', 'app.yml', 'mqtt-ca.pem', 'mqtt-password', 'mqtt-topics.txt',
+    ])
+    const config = JSON.parse(bundle['app.yml'])
+    writeConfig(path, { ...config, data_path: identity, log_path: join(directory, 'logs') })
+    return {
+      id,
+      topics: bundle['mqtt-topics.txt'].split('\n').filter(line => line.startsWith('xigexb/')),
+      async start() {
+        const process = launch(clientBinary, path, join(work, label + '.log'), {}, directory)
+        clients.push({ id, identity, process })
+        await waitClients()
+      },
+    }
+  }
+
   async function verifyEnrollmentTransport() {
     const path = '/_xigexb/device-key'
     const tcp = admin('http://' + loopback(web))
@@ -210,6 +233,6 @@ export async function fixture(work, {
     await Promise.all([stopServer(), ...clients.map(client => client.process.stop())])
   }
 
-  return { session, gateway, startServer, startClient,
+  return { session, gateway, password, startServer, stopServer, startClient, prepareMqttClient,
     waitClients, renewClient, revokeClient, verifyEnrollmentTransport, enrollments, close }
 }

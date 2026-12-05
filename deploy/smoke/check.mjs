@@ -92,6 +92,11 @@ try {
     await run.renewClient(provider)
     await verifyTraffic(run, relayPort, '证书续期后现有映射未恢复')
     console.log('  PASS 客户端证书续期、本地身份提交及 TCP/UDP 回包')
+    await run.stopServer()
+    await assert.rejects(echo(relayPort, 3_000), '网关停止时业务中继应断开')
+    await run.startServer()
+    await verifyTraffic(run, relayPort, '网关重启后原客户端未恢复')
+    console.log('  PASS 网关重启后原客户端自动重连并恢复 TCP/UDP')
   })
 
   for (const path of ['direct', 'relay']) {

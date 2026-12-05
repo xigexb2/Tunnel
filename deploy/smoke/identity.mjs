@@ -23,7 +23,8 @@ export function createAuthorities(work, pqcServer) {
   const req = ['req', '-config', options, '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes']
   const offline = join(work, 'offline-root')
   const pkiSeed = join(work, 'pki-seed')
-  const run = args => execFileSync(pqcServer, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+  const run = typeof pqcServer === 'function' ? pqcServer : args =>
+    execFileSync(pqcServer, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
   run(['init-pki-root', '--output', offline])
   run(['init-pki', '--pki', pkiSeed, '--offline-root', offline])
   ssl([...req, '-x509', '-days', '3650', '-subj', '/CN=Web smoke root', '-addext',
@@ -36,7 +37,7 @@ export function createAuthorities(work, pqcServer) {
     front: { cert: readFileSync(webCert), key: readFileSync(webLeafKey) } }
 }
 
-export async function deployIdentity(session, id, password, rootFile, directory) {
+export async function deployBundle(session, id, password, directory, entries) {
   const path = '/clients/' + id + '/certificate'
   const archive = ok(await session.credential(path, { password }), '下载测试设备证书')
   assert(Buffer.isBuffer(archive), '管理 API 返回设备证书 ZIP')
@@ -48,11 +49,18 @@ export async function deployIdentity(session, id, password, rootFile, directory)
     '    assert all(archive.namelist().count(name) == 1 for name in names)',
     '    print(json.dumps({name: archive.read(name).decode() for name in names}))',
   ].join('\n')
-  // 固定读取证书文件名，ZIP 中其余文件不写入磁盘。
-  const unpacked = spawnSync(process.env.TUNNEL_SMOKE_PYTHON ?? 'python', ['-c', script, ...names],
+  // 仅读取明确允许的文件，避免由 ZIP 决定写入路径。
+  const unpacked = spawnSync(process.env.TUNNEL_SMOKE_PYTHON ?? 'python', ['-c', script, ...entries],
     { input: archive, encoding: 'utf8', windowsHide: true })
   assert(!unpacked.error && unpacked.status === 0, '解析测试设备证书 ZIP')
   const bundle = JSON.parse(unpacked.stdout)
+  mkdirSync(directory, { mode: 0o700, recursive: true })
+  for (const name of entries) writeFileSync(join(directory, name), bundle[name], { mode: 0o600 })
+  return bundle
+}
+
+export async function deployIdentity(session, id, password, rootFile, directory) {
+  const bundle = await deployBundle(session, id, password, directory, names)
   const [root] = chain(readFileSync(rootFile))
   const [issuer] = chain(bundle['tunnel-ca.pem'])
   const [leaf] = chain(bundle['client.pem'])
@@ -60,7 +68,5 @@ export async function deployIdentity(session, id, password, rootFile, directory)
   const publicKey = key => key.export({ type: 'spki', format: 'der' })
   assert(publicKey(createPublicKey(createPrivateKey(bundle['client.key']))).equals(publicKey(leaf.publicKey)),
     '证书公钥与私钥对应')
-  mkdirSync(directory, { mode: 0o700 })
-  for (const name of names) writeFileSync(join(directory, name), bundle[name], { mode: 0o600 })
   return leaf.fingerprint256
 }

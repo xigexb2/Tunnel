@@ -33,17 +33,69 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
       - name: Build server and client
-        run: cargo build --locked -p server -p client
+        run: |
+          cargo fmt --all -- --check
+          cargo build --locked -p server -p client
       - name: Check the current wire format
         run: cargo test --locked -p tunnel-protocol --test v1_wire
       - name: Check PQC enrollment and forwarding
+        env:
+          TUNNEL_SMOKE_PYTHON: python3
         run: |
           sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /run/xigexb-tunnel
           node deploy/smoke/check.mjs target/debug/server target/debug/client
+          node deploy/smoke/certificate-recovery.mjs target/debug/server target/debug/client
+      - name: Check online backup and database recovery
+        env:
+          TUNNEL_SMOKE_PYTHON: python3
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sqlite3 postgresql-client mysql-client
+          node deploy/smoke/online-backup.mjs target/debug/server target/debug/client
+          node deploy/smoke/backup-restore.mjs target/debug/server target/debug/client
+          bash deploy/smoke/database-containers.sh target/debug/server target/debug/client
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: protocol-smoke
+          path: |
+            .ignore/tunnel-smoke-*/report.json
+            .ignore/backup-restore-smoke-*/report.json
+            .ignore/online-backup-*/report.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  windows-protocol-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: web/console/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/console/pnpm-lock.yaml
+      - name: Build server and client
+        run: |
+          pnpm --dir web/console install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --dir web/console build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p server -p client
+      - name: Check enrollment, forwarding and reconnection on the default stack
+        shell: bash
+        run: |
+          node deploy/smoke/check.mjs target/debug/server.exe target/debug/client.exe
+          node deploy/smoke/certificate-recovery.mjs target/debug/server.exe target/debug/client.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: windows-protocol-smoke
           path: .ignore/tunnel-smoke-*/report.json
           include-hidden-files: true
           if-no-files-found: ignore

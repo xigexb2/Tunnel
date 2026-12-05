@@ -52,7 +52,8 @@ export function admin(origin, ca) {
     const url = origin + path
     const options = { method, headers, body: payload, signal: AbortSignal.timeout(30_000) }
     const response = ca ? await requestTls(url, options, ca) : await fetch(url, options)
-    const archive = (response.headers.get('content-type') ?? '').startsWith('application/zip')
+    const mediaType = response.headers.get('content-type')?.split(';')[0]
+    const archive = ['application/zip', 'application/gzip'].includes(mediaType)
     const data = archive
       ? Buffer.from(await response.arrayBuffer())
       : await response.json().catch(() => null)
@@ -82,9 +83,9 @@ export function admin(origin, ca) {
     })
   }
 
-  async function login(password) {
+  async function login(password, factor = {}) {
     cookie = undefined
-    const result = await credential('/login', { username: 'admin', password })
+    const result = await credential('/login', { username: 'admin', password, ...factor })
     ok(result, '登录测试管理 API')
     assert(result.cookie?.includes('xigexb_session='), '接收管理会话')
     cookie = result.cookie.split(';')[0]
@@ -95,5 +96,11 @@ export function admin(origin, ca) {
     return rows.find(row => row.path === path)?.p2p
   }
 
-  return { request, raw, credential, login, p2p }
+  async function archive(path) {
+    const bytes = ok(await request(path), '下载归档')
+    assert(Buffer.isBuffer(bytes), '管理 API 应返回归档内容')
+    return bytes
+  }
+
+  return { request, raw, credential, login, p2p, archive }
 }
