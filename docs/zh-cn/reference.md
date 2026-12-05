@@ -89,7 +89,7 @@ Tunnel 托管 TLS 入口使用 ML-DSA-65 证书链和 `X25519MLKEM768`。公网�
 
 ## 二进制隧道协议
 
-Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代次为 `2`，握手要求两端声明同一代次。部署时使用配套的服务端和客户端构建。 [协议代次定义](../../crates/tunnel-protocol/src/lib.rs) · [握手校验](../../crates/tunnel-transport/src/protocol_version.rs)
+Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代次为 `1`，握手要求两端声明同一代次。部署时使用配套的服务端和客户端构建。 [协议代次定义](../../crates/tunnel-protocol/src/lib.rs) · [握手校验](../../crates/tunnel-transport/src/protocol_version.rs)
 
 | 默认端口 | 用途与结构化消息 | 原生 ALPN | WSS 子协议 |
 | --- | --- | --- | --- |

@@ -46,7 +46,7 @@ pub fn websocket_subprotocol(path: &str) -> &'static str {
 /// 二进制设备协议的握手标头。
 pub const PEER_GENERATION_HEADER: &str = "x-xigexb-binary-generation";
 /// 线上协议代次独立于应用版本，由连接握手确认。
-pub const PEER_GENERATION: u8 = 2;
+pub const PEER_GENERATION: u8 = 1;
 pub const UDP_SESSION_HEADER: &str = "x-xigexb-udp-session";
 pub const ROTATION_HEADER: &str = "x-xigexb-device-rotation";
 /// 访问令牌仅随设备的认证入口请求发送，区别于通信口令

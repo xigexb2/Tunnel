@@ -89,7 +89,7 @@ By default, the management listener bans a client IP for 30 days on its eleventh
 
 ## Binary tunnel protocols
 
-Tunnel servers and clients use MessagePack `v1` frames. The current connection protocol generation is `2`. The handshake requires both peers to declare the same generation. Deploy matching server and client builds. [Generation definition](../../crates/tunnel-protocol/src/lib.rs) · [Handshake validation](../../crates/tunnel-transport/src/protocol_version.rs)
+Tunnel servers and clients use MessagePack `v1` frames. The current connection protocol generation is `1`. The handshake requires both peers to declare the same generation. Deploy matching server and client builds. [Generation definition](../../crates/tunnel-protocol/src/lib.rs) · [Handshake validation](../../crates/tunnel-transport/src/protocol_version.rs)
 
 | Default port | Role and structured messages | Native ALPN | WSS subprotocol |
 | --- | --- | --- | --- |
