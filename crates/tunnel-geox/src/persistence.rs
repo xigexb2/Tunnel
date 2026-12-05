@@ -1,153 +1,241 @@
-//! 先验证四个文件，再用一个小型清单发布完整代次。
+//! 将配置和两代完整数据存入同一运行时数据库命名空间。
 
-use crate::{Settings, data::Data, settings::FILES};
-use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{ErrorKind, Read, Write},
-    path::{Path, PathBuf},
+use crate::{
+    Settings,
+    data::{Data, GenerationData},
+    settings::FILES,
 };
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{future::Future, pin::Pin};
 use uuid::Uuid;
 
-const SETTINGS: &str = "settings.json";
-const MANIFEST: &str = "current.json";
-const MAX_JSON: usize = 16 * 1024;
+const SETTINGS: &str = "settings";
+const ACTIVE: &str = "active";
+const PREVIOUS: &str = "previous";
+// 逐块绑定 SQL 参数，单次报文与分配大小均与全文件大小无关。
+const CHUNK_SIZE: usize = 256 * 1024;
+
+/// 由数据库实现提供的异步操作。
+pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+/// 惰性产生一次事务中的写入和删除，空值表示删除对应键。
+pub type StoreChanges<'a> = Box<dyn Iterator<Item = Result<(String, Option<Vec<u8>>)>> + Send + 'a>;
+
+/// GeoX 专用数据库命名空间，事务必须完整提交或回滚。
+pub trait Store: Send + Sync {
+    /// 读取单个持久值，记录缺失返回空值。
+    fn get<'a>(&'a self, key: &'a str) -> StoreFuture<'a, Option<Vec<u8>>>;
+
+    /// 在同一事务中依次消费变更，失败时保留调用前的数据库状态。
+    fn apply<'a>(&'a self, changes: StoreChanges<'a>) -> StoreFuture<'a, ()>;
+}
 
 #[derive(Deserialize, Serialize)]
-struct Manifest {
-    active: Uuid,
-    updated: u64,
+struct FileMeta {
+    length: usize,
+    digest: [u8; 32],
 }
 
-/// 读取当前卷的设置和已发布数据批次，未安装数据时返回空批次
-pub(crate) fn open(dir: &Path) -> Result<(Settings, Option<Data>, Option<u64>)> {
-    fs::create_dir_all(dir)?;
-    let settings = json::<Settings>(&dir.join(SETTINGS))?.unwrap_or_default();
-    settings.validate().context("读取 GeoX 设置")?;
-    let Some(manifest) = json::<Manifest>(&dir.join(MANIFEST))? else {
-        return Ok((settings, None, None));
-    };
-    match Data::load(&dir.join(manifest.active.to_string())) {
-        Ok(data) => Ok((settings, Some(data), Some(manifest.updated))),
-        Err(error) => {
-            tracing::warn!(%error, "已保存的 GeoX 数据暂不可用");
-            Ok((settings, None, None))
-        }
-    }
-}
-
-/// 原子持久化通过校验的设置文件
-pub(crate) fn save_settings(dir: &Path, settings: &Settings) -> Result<()> {
-    write_json(&dir.join(SETTINGS), settings)
-}
-
-/// 独立更新暂存目录，未发布即销毁时清理其中的文件
-pub(crate) struct Stage {
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Generation {
     id: Uuid,
-    path: PathBuf,
-    installed: bool,
+    updated: u64,
+    files: [FileMeta; FILES.len()],
 }
 
-impl Stage {
-    /// 分配更新专用的私有暂存目录
-    pub(crate) fn new(dir: &Path) -> Result<Self> {
-        let id = Uuid::new_v4();
-        let path = dir.join(id.to_string());
-        fs::create_dir(&path)?;
-        Ok(Self {
-            id,
-            path,
-            installed: false,
-        })
-    }
-
-    /// 返回下载器可写入的新批次路径
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// 将已校验的批次搬入数据目录并发布其索引
-    pub(crate) fn install(mut self, dir: &Path, updated: u64) -> Result<()> {
-        let manifest = dir.join(MANIFEST);
-        let previous = json::<Manifest>(&manifest)?;
-        #[cfg(unix)]
-        File::open(&self.path)?.sync_all()?;
-        write_json(
-            &manifest,
-            &Manifest {
-                active: self.id,
-                updated,
-            },
-        )?;
-        self.installed = true;
-        if let Some(previous) = previous {
-            remove_generation(&dir.join(previous.active.to_string()));
+impl Generation {
+    pub(crate) fn new(data: &GenerationData, updated: u64) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            updated,
+            files: data.files().map(|bytes| FileMeta {
+                length: bytes.len(),
+                digest: Sha256::digest(bytes).into(),
+            }),
         }
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.files
+                .iter()
+                .zip(FILES)
+                .all(|(meta, (_, limit))| (1..=limit).contains(&meta.length)),
+            "GeoX 批次声明的文件大小无效"
+        );
+        Ok(())
+    }
+
+    fn keys(&self) -> impl Iterator<Item = String> + '_ {
+        self.files
+            .iter()
+            .enumerate()
+            .flat_map(move |(index, meta)| {
+                (0..meta.length.div_ceil(CHUNK_SIZE))
+                    .map(move |part| chunk_key(self.id, index, part))
+            })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Inventory {
+    active: Option<Generation>,
+    previous: Option<Generation>,
+    pub(crate) using_previous: bool,
+}
+
+/// 加载当前有效批次，活动数据损坏时依次检查保留的上一批次。
+pub(crate) async fn open(store: &dyn Store) -> Result<(Settings, Inventory, Option<(Data, u64)>)> {
+    let settings = store
+        .get(SETTINGS)
+        .await?
+        .map(|bytes| serde_json::from_slice::<Settings>(&bytes).context("读取 GeoX 设置"))
+        .transpose()?
+        .unwrap_or_default();
+    settings.validate().context("校验 GeoX 设置")?;
+    let mut inventory = Inventory {
+        active: read_manifest(store, ACTIVE).await?,
+        previous: read_manifest(store, PREVIOUS).await?,
+        using_previous: false,
+    };
+    if let Some(active) = &inventory.active
+        && let Some(data) = load_generation(store, active).await?
+    {
+        let updated = active.updated;
+        return Ok((settings, inventory, Some((data, updated))));
+    }
+    if let Some(previous) = &inventory.previous
+        && let Some(data) = load_generation(store, previous).await?
+    {
+        let updated = previous.updated;
+        inventory.using_previous = true;
+        return Ok((settings, inventory, Some((data, updated))));
+    }
+    Ok((settings, inventory, None))
+}
+
+/// 仅在设置信息验证通过后提交数据库变更。
+pub(crate) async fn save_settings(store: &dyn Store, settings: &Settings) -> Result<()> {
+    let json = serde_json::to_vec(settings)?;
+    store
+        .apply(Box::new(std::iter::once(Ok((SETTINGS.into(), Some(json))))))
+        .await
+}
+
+impl Inventory {
+    /// 同时写入数据块、发布索引并清理被替换的旧代次。
+    pub(crate) async fn install(
+        &mut self,
+        store: &dyn Store,
+        next: Generation,
+        data: &GenerationData,
+        ready: bool,
+    ) -> Result<()> {
+        let (retained, obsolete) = if self.using_previous {
+            (&self.previous, &self.active)
+        } else {
+            (&self.active, &self.previous)
+        };
+        let previous = retained.as_ref().filter(|_| ready);
+        let manifest = serde_json::to_vec(&next)?;
+        let previous_manifest = previous.map(serde_json::to_vec).transpose()?;
+        let writes = data
+            .files()
+            .into_iter()
+            .enumerate()
+            .flat_map(|(index, bytes)| {
+                bytes
+                    .chunks(CHUNK_SIZE)
+                    .enumerate()
+                    .map(move |(part, chunk)| {
+                        Ok((chunk_key(next.id, index, part), Some(chunk.to_vec())))
+                    })
+            });
+        let removes = obsolete
+            .iter()
+            .chain(retained.iter().filter(|_| !ready))
+            .filter(|old| previous.is_none_or(|keep| keep.id != old.id))
+            .flat_map(Generation::keys)
+            .map(|key| Ok((key, None)));
+        let pointers = [
+            Ok((ACTIVE.into(), Some(manifest))),
+            Ok((PREVIOUS.into(), previous_manifest)),
+        ];
+        store
+            .apply(Box::new(writes.chain(removes).chain(pointers)))
+            .await?;
+        let previous = if !ready {
+            None
+        } else if self.using_previous {
+            self.previous.take()
+        } else {
+            self.active.take()
+        };
+        self.active = Some(next);
+        self.previous = previous;
+        self.using_previous = false;
         Ok(())
     }
 }
 
-impl Drop for Stage {
-    fn drop(&mut self) {
-        if !self.installed {
-            remove_generation(&self.path);
-        }
-    }
-}
-
-fn remove_generation(dir: &Path) {
-    for (name, _) in FILES {
-        let _ = fs::remove_file(dir.join(name));
-    }
-    let _ = fs::remove_dir(dir);
-}
-
-/// 按指定字节上限读取规则文件，拒绝过大的输入
-pub(crate) fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    let mut output = Vec::new();
-    let file = File::open(path)?;
-    ensure!(file.metadata()?.is_file(), "GeoX 数据须为普通文件");
-    file.take(limit as u64 + 1).read_to_end(&mut output)?;
-    ensure!(output.len() <= limit, "GeoX 数据超过大小上限");
-    Ok(output)
-}
-
-fn json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    match read_limited(path, MAX_JSON) {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|io| io.kind() == ErrorKind::NotFound) =>
-        {
+async fn read_manifest(store: &dyn Store, key: &str) -> Result<Option<Generation>> {
+    let Some(bytes) = store.get(key).await? else {
+        return Ok(None);
+    };
+    let parsed = (|| -> Result<Generation> {
+        let manifest = serde_json::from_slice::<Generation>(&bytes)?;
+        manifest.validate()?;
+        Ok(manifest)
+    })();
+    match parsed {
+        Ok(manifest) => Ok(Some(manifest)),
+        Err(error) => {
+            tracing::warn!(key, %error, "GeoX 数据批次索引无效");
             Ok(None)
         }
-        Err(error) => Err(error),
     }
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
-    let result = (|| -> Result<()> {
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp)?;
-        serde_json::to_writer(&mut file, value)?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
+async fn load_generation(store: &dyn Store, generation: &Generation) -> Result<Option<Data>> {
+    let mut files = std::array::from_fn(|_| Vec::new());
+    for (index, (file, meta)) in files.iter_mut().zip(&generation.files).enumerate() {
+        file.try_reserve_exact(meta.length)?;
+        for part in 0..meta.length.div_ceil(CHUNK_SIZE) {
+            let key = chunk_key(generation.id, index, part);
+            let expected = CHUNK_SIZE.min(meta.length - file.len());
+            let Some(chunk) = store
+                .get(&key)
+                .await?
+                .filter(|bytes| bytes.len() == expected)
+            else {
+                tracing::warn!(%key, "GeoX 批次缺少有效的数据块");
+                return Ok(None);
+            };
+            file.extend_from_slice(&chunk);
+        }
     }
-    result?;
-    #[cfg(unix)]
-    if let Some(parent) = path.parent() {
-        let _ = File::open(parent).and_then(|file| file.sync_all());
+    let digests = generation.files.each_ref().map(|meta| meta.digest);
+    match tokio::task::spawn_blocking(move || {
+        for (file, digest) in files.iter().zip(digests) {
+            ensure!(
+                <[u8; 32]>::from(Sha256::digest(file)) == digest,
+                "GeoX 数据文件摘要无效"
+            );
+        }
+        Ok::<_, anyhow::Error>(GenerationData::decode(files)?.data)
+    })
+    .await?
+    {
+        Ok(data) => Ok(Some(data)),
+        Err(error) => {
+            tracing::warn!(generation = %generation.id, %error, "GeoX 数据批次无法加载");
+            Ok(None)
+        }
     }
-    Ok(())
+}
+
+fn chunk_key(id: Uuid, file: usize, part: usize) -> String {
+    format!("generation/{id}/{file}/{part}")
 }

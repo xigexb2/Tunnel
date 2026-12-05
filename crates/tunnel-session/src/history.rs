@@ -29,7 +29,6 @@ struct FlowKey {
 #[derive(Default)]
 pub struct History {
     counters: RwLock<BTreeMap<FlowKey, Arc<Traffic>>>,
-    gateway_node: Option<String>,
     events: Mutex<VecDeque<AuditRow>>,
     pub jobs: tokio::sync::Mutex<()>,
     pub flow: tokio::sync::Mutex<FlowCollection>,
@@ -42,10 +41,6 @@ pub struct History {
 }
 
 impl History {
-    pub fn set_gateway_node(&mut self, node: Option<String>) {
-        self.gateway_node = node;
-    }
-
     /// 使用本次工作连接已经认证的凭据代次，存量连接继续归入原凭据。
     pub async fn relay_traffic(
         &self,

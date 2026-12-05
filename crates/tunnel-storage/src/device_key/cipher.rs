@@ -12,6 +12,7 @@ use tunnel_protocol::device_key::{CLIENT_KEY_BYTES, decode_client_key, encode_cl
 use zeroize::Zeroizing;
 
 mod acme;
+mod download_proxy;
 mod mqtt;
 mod totp;
 
@@ -37,6 +38,7 @@ pub struct DeviceKeyCipher {
     client_certificate: LessSafeKey,
     mqtt_relay: LessSafeKey,
     account_totp: LessSafeKey,
+    download_proxy: LessSafeKey,
 }
 
 impl DeviceKeyCipher {
@@ -69,6 +71,10 @@ impl DeviceKeyCipher {
         let account_totp = pseudorandom_key
             .expand(&purpose, &AES_256_GCM)
             .map_err(|_| anyhow!("无法派生动态验证码密钥保护材料"))?;
+        let purpose = [b"download proxy credentials at rest v1".as_slice()];
+        let download_proxy = pseudorandom_key
+            .expand(&purpose, &AES_256_GCM)
+            .map_err(|_| anyhow!("无法派生下载代理凭据加密密钥"))?;
         Ok(Self {
             device: LessSafeKey::new(UnboundKey::from(device)),
             domain: LessSafeKey::new(UnboundKey::from(domain)),
@@ -76,6 +82,7 @@ impl DeviceKeyCipher {
             client_certificate: LessSafeKey::new(UnboundKey::from(client_certificate)),
             mqtt_relay: LessSafeKey::new(UnboundKey::from(mqtt_relay)),
             account_totp: LessSafeKey::new(UnboundKey::from(account_totp)),
+            download_proxy: LessSafeKey::new(UnboundKey::from(download_proxy)),
         })
     }
 

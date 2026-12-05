@@ -6,7 +6,6 @@ use super::{
 };
 use anyhow::Result;
 use serde::Serialize;
-use std::sync::Arc;
 use tunnel_storage::{Database, material_rotation::Progress};
 
 #[derive(Serialize)]
@@ -69,12 +68,13 @@ impl MaterialRotation {
         if managed::recover_candidate(db, &operation, publisher).await? {
             return Ok(());
         }
-        let staged = Arc::clone(publisher);
-        let id = operation.id.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            staged.stage(&id, ManagedReplacement::TransportToken { retire })
-        })
-        .await?;
+        let result = publisher
+            .stage(
+                db,
+                &operation.id,
+                ManagedReplacement::TransportToken { retire },
+            )
+            .await;
         let Ok(digest) = result else {
             db.record_material_progress(
                 &operation,

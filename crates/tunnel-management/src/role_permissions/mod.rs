@@ -21,10 +21,7 @@ use catalog::{CATALOG, EMPTY_GRANTS, Grants, USER_ROLE, grant_ceiling};
 use routes::{DEVICES, MAPPINGS, Required, STATUS, required};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tunnel_session::State;
 use tunnel_storage::Account;
@@ -48,23 +45,21 @@ struct StoredGrant {
 pub struct RolePermissions(Arc<Inner>);
 
 struct Inner {
-    path: PathBuf,
+    state: Arc<State>,
     policy: RwLock<Policy>,
     update: Mutex<()>,
 }
 
 impl RolePermissions {
     /// 校验用户角色的持久授权，缺少配置时按禁用和无权限处理
-    pub async fn open(data: &Path) -> Result<Self> {
-        let path = data.join("console-role-permissions.json");
-        let read = path.clone();
-        let policy = tokio::task::spawn_blocking(move || persistence::load(&read)).await??;
+    pub async fn open(state: &Arc<State>) -> Result<Self> {
+        let policy = persistence::load(&state.db).await?;
         if let Some(stored) = &policy.user {
             ensure!(stored.revision > 0, "角色授权版本无效");
             validate(&stored.grants).context("校验用户角色权限")?;
         }
         Ok(Self(Arc::new(Inner {
-            path,
+            state: state.clone(),
             policy: RwLock::new(policy),
             update: Mutex::new(()),
         })))
@@ -86,7 +81,7 @@ impl RolePermissions {
         }
     }
 
-    /// 串行比较版本和落盘，持久化成功后才向后续请求发布新授权
+    /// 串行比较版本，数据库提交后才向后续请求发布新授权
     async fn commit(&self, input: StoredGrant) -> Result<serde_json::Value, ApiError> {
         let _update = self.0.update.lock().await;
         let revision = self
@@ -109,11 +104,8 @@ impl RolePermissions {
         let next = Policy {
             user: Some(StoredGrant { revision, ..input }),
         };
-        let path = self.0.path.clone();
-        let disk = next.clone();
-        tokio::task::spawn_blocking(move || persistence::save(&path, &disk))
+        persistence::save(&self.0.state.db, &next)
             .await
-            .map_err(failure)?
             .map_err(failure)?;
         let row = describe(&next);
         *self.0.policy.write().await = next;

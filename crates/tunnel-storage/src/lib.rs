@@ -20,7 +20,7 @@ pub mod protocol_catalog;
 mod public_ingress;
 pub use private_access::authorize_private;
 mod repository;
-pub use repository::PortPoolFilter;
+pub use repository::{DEVICE_KEY_SECRET, MANAGED_MATERIAL_NAMESPACE, PortPoolFilter};
 mod resources;
 pub use device_key::mqtt_access::{
     ClientMqttAccess, ClientMqttBinding, ClientMqttSummary, MqttAuthentication,
@@ -38,7 +38,7 @@ pub use accounts::totp::AccountTotp;
 pub use accounts::{
     AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
 };
-pub use database::gateway::{GATEWAY_LEASE_DURATION, GatewayElection, GatewayLease};
+pub use database::gateway_owner::GatewayDatabaseGuard;
 pub use database::maintenance;
 pub use device_key::{
     ClientCertificateBundle, DeviceKeyCipher, Issued, authorize, authorize_control,

@@ -5,11 +5,11 @@
 ## 准备安装包或镜像
 
 - **原生程序**选择与目标系统和架构匹配的 `server` 和 `client`。服务端二进制内置 Web 管理台。将配置模板复制到各自的部署目录。下文以 `server`、`client` 表示已在 `PATH` 中的命令，直接从当前目录运行时用 `./server`、`./client`，Windows PowerShell 用 `.\server.exe`、`.\client.exe`。 [从源码编译](build.md)
-- **Docker 镜像**在 Linux 上使用对应的宿主机网络 Compose 文件。在文件内填写本地镜像标签，服务端还需在 `environment` 设置 `TUNNEL_DATABASE_URL`，连接已准备的 MySQL 专用库。启动前在两端的部署目录创建 `cert/`、`data/` 和 `logs/`，使容器 UID `10001` 可写入数据和日志目录，并可读取所需证书材料。 [Compose 部署布局](../../deploy/README.md#docker-compose-启动) · [构建两端镜像](../../deploy/README.md#从源码部署)
+- **Docker 镜像**在 Linux 上使用对应的宿主机网络 Compose 文件。在文件内填写本地镜像标签，服务端还需在 `environment` 设置 `TUNNEL_DATABASE_URL`，连接已准备的 MySQL 专用库。启动前准备服务端证书和独立备份目录，使用 SQLite 时还需准备数据库目录。客户端使用独立的证书、数据和日志目录。确保容器 UID `10001` 具有所需读写权限。 [Compose 部署布局](../../deploy/README.md#docker-compose-启动) · [构建两端镜像](../../deploy/README.md#从源码部署)
 
 从同一源码提交构建服务端和客户端，使用本页对应的部署模板。 [从源码编译](build.md)
 
-两端默认在可执行文件旁创建 `data/` 和 `logs/`，容器默认使用 `/app/data` 和 `/app/logs`。自定义目录使用 `data_path`、`log_path`。 [数据和日志目录](reference.md#数据和日志目录)
+服务端的 SQLite 数据库默认位于 `data/state.db`，Docker 中位于 `/app/data/state.db`。MySQL 和 PostgreSQL 直接保存服务端运行状态。客户端仍在本机 `data/` 保存身份。 [数据和日志目录](reference.md#数据和日志目录)
 
 ## 生成根 CA
 
@@ -40,15 +40,15 @@ openssl req -x509 -newkey ML-DSA-65 -noenc -days 3650 \
 
 使用 MySQL 或 PostgreSQL 时，创建专用空数据库并为服务账号授予建表权限。首次启动会建立完整的当前结构。服务端发现不支持的旧格式会拒绝启动。
 
-空库安装只创建管理员 `admin`。设置 12–256 字节的初始密码，可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD`、配置项 `admin_password`，也可用 `admin_password_file` 指定密码文件。初始化成功后即可移除这些设置。后续启动从数据库读取已保存的密码哈希，跳过初始密码设置。 [服务端配置](reference.md#服务端配置)
+系统内置两个角色，管理员（`admin`）和用户（`user`）。空库安装只创建管理员账号 `admin`。设置 12–256 字节的初始密码，可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD`、配置项 `admin_password`，也可用 `admin_password_file` 指定密码文件。初始化成功后即可移除这些设置。后续启动从数据库读取已保存的密码哈希，跳过初始密码设置。 [服务端配置](reference.md#服务端配置)
 
-首次启动时，服务端将离线签发的 Tunnel CA 导入数据目录的 `secrets/managed/`，并用它签发网关和客户端证书。网关证书默认每 6 小时轮换一次。
+首次启动时，服务端将离线签发的 Tunnel CA 导入数据库，并用它签发网关和客户端证书。网关证书默认每 6 小时轮换一次。
 
 `managed_pki_seed` 仅用于首次导入。服务端启动后从数据目录加载当前签发材料。
 
 原生部署执行 `server --config ./server.yml run --managed-pki-seed ./pki`。Compose 将 `pki/` 的三个文件放入部署目录的 `cert/`，再执行 `docker compose up -d --pull never server`。
 
-在可信网络使用 `http://服务器地址:9650/`，对外通过前置 Nginx 的 HTTPS 入口访问。用 `admin` 和初始密码登录。后续启动需保留原数据库及数据目录。 [HTTPS 入口配置](../../deploy/README.md#https-管理入口) · [证书轮换](operations.md#证书轮换)
+在可信网络使用 `http://服务器地址:9650/`，对外通过前置 Nginx 的 HTTPS 入口访问。用 `admin` 和初始密码登录。后续启动沿用原数据库和启动配置。 [HTTPS 入口配置](../../deploy/README.md#https-管理入口) · [证书轮换](operations.md#证书轮换)
 
 需要开放普通用户登录时，在「系统 → 账号与权限」创建用户，并配置和启用 `user` 角色。该角色默认禁用，初始授权为空。 [账号与权限](reference.md#管理-api)
 

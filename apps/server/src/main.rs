@@ -122,33 +122,21 @@ fn main() -> Result<()> {
         return export_openapi();
     }
     let (log_name, default_log_path) = match &command {
-        Command::Run(args) => (
-            "server.log",
-            Some(tunnel_config::default_log_path(&args.data_path()?)),
-        ),
+        Command::Run(args) => ("server.log", Some(args.default_log_path()?)),
         Command::ServeSshGateway(args) => (
             "ssh-gateway.log",
             Some(tunnel_config::default_log_path(&args.data_path()?)),
         ),
         _ => ("server.log", None),
     };
-    let resolved_log_path = default_log_path
-        .as_deref()
-        .map(|default| log.path(default).to_owned());
-    let paused = match &command {
-        Command::Run(args) => backup::has_restore_stage(&args.data_path()?)?,
-        _ => false,
-    };
-    let log = log.init_with_file_paused(
+    let log = log.init_best_effort(
         log_name,
         default_log_path.is_some(),
         default_log_path.as_deref(),
-        paused,
     )?;
     let command = match command {
         Command::Run(args) => {
-            let path = resolved_log_path.context("解析服务端日志目录")?;
-            let result = run::supervise(*args, &path, &log);
+            let result = run::supervise(*args);
             return log.finish(result);
         }
         other => other,

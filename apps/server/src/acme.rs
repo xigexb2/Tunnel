@@ -12,11 +12,7 @@ pub(crate) struct Renewal(Option<Arc<dyn Issuer>>);
 
 impl Renewal {
     /// 配置指定的 ACME 程序。缺省时关闭 DNS-01 自动签发
-    pub(crate) fn load(
-        executable: Option<PathBuf>,
-        directory: PathBuf,
-        staging: bool,
-    ) -> Result<Self> {
+    pub(crate) fn load(executable: Option<PathBuf>, staging: bool) -> Result<Self> {
         let Some(executable) = executable else {
             return Ok(Self(None));
         };
@@ -26,6 +22,7 @@ impl Renewal {
             );
             return Ok(Self(None));
         }
+        let directory = std::env::temp_dir().join(format!("tunnel-acme-{}", std::process::id()));
         let issuer = lego::Lego::new(executable, directory, staging)?;
         Ok(Self(Some(Arc::new(issuer))))
     }

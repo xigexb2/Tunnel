@@ -48,7 +48,7 @@ pub(super) async fn restore(dsn: &str, sql: &Path) -> Result<()> {
         "--file=-",
     ]);
     // 同一事务清理当前数据库的用户 schema，确保快照之后创建的对象也被清除。
-    import_sql(&mut command, CLEAR, sql, "恢复 PostgreSQL 数据库").await
+    import_sql(&mut command, CLEAR, Some(sql), "恢复 PostgreSQL 数据库").await
 }
 
 fn connect(dsn: &str, program: &str) -> Result<Command> {

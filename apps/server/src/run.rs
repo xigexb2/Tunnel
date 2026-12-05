@@ -14,14 +14,12 @@ use tunnel_session as state;
 mod bootstrap;
 pub(crate) use bootstrap::{InitialPassword, verify_recovery_material};
 mod enrollment;
-mod gateway_ha;
 mod generation;
 mod hooks;
 mod ingress;
 mod mqtt;
 mod relay_args;
 pub(crate) mod signal;
-pub(crate) use gateway_ha::Readiness as GatewayReadiness;
 mod supervisor;
 use ingress::DeviceWebArgs;
 pub(crate) use supervisor::supervise;
@@ -31,8 +29,6 @@ pub(crate) use supervisor::supervise;
 pub(crate) struct RunArgs {
     #[command(flatten)]
     database: DatabaseArgs,
-    #[command(flatten)]
-    gateway_ha: gateway_ha::Args,
     #[command(flatten)]
     bootstrap: bootstrap::BootstrapArgs,
     /// 必填。填写客户端连接的网关域名或 IP，用于网关证书和 XTCP 探测地址。
@@ -109,9 +105,6 @@ pub(crate) struct RunArgs {
     acme_staging: bool,
     #[command(flatten)]
     metrics: metrics::Args,
-    /// 在数据目录下持久化待确认的流量统计批次
-    #[arg(long, env = "TUNNEL_FLOW_JOURNAL")]
-    flow_journal: bool,
     /// 单个统计批次扫描的设备、凭据和映射组合数量
     #[arg(
         long,
@@ -122,9 +115,13 @@ pub(crate) struct RunArgs {
 }
 
 impl RunArgs {
-    /// 解析当前部署的数据根目录
-    pub(crate) fn data_path(&self) -> Result<PathBuf> {
-        self.database.data.resolve()
+    /// SQLite 日志默认与数据目录同级，外部库部署默认取程序同级目录。
+    pub(crate) fn default_log_path(&self) -> Result<PathBuf> {
+        let data = match self.database.database {
+            crate::Driver::Sqlite => self.database.data.resolve()?,
+            _ => tunnel_config::default_data_path()?,
+        };
+        Ok(tunnel_config::default_log_path(&data))
     }
 
     /// 在异步运行开始前，按配置优先级选择初始管理员密码来源

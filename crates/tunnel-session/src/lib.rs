@@ -74,7 +74,7 @@ impl Route {
 
 /// 共享已认证设备、管理会话与映射运行状态，持久记录由数据库管理
 pub struct State {
-    pub db: Database,
+    pub db: Arc<Database>,
     pub issuer: Arc<Issuer>,
     pub domain_key_cipher: Option<Arc<tunnel_storage::DeviceKeyCipher>>,
     pub domain_certificates_changed: watch::Sender<()>,
@@ -111,7 +111,7 @@ impl State {
     /// 使用给定数据库和签发机构初始化空的运行状态
     pub fn new(db: Database, issuer: Arc<Issuer>) -> Self {
         Self {
-            db,
+            db: Arc::new(db),
             issuer,
             domain_key_cipher: None,
             domain_certificates_changed: watch::Sender::new(()),

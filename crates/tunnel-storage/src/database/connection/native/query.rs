@@ -14,6 +14,7 @@ use sqlx::{
 pub(in crate::database) enum Bind<'a> {
     Number(Option<i64>),
     Text(Option<&'a str>),
+    Binary(&'a [u8]),
 }
 
 impl From<i64> for Bind<'_> {
@@ -55,6 +56,11 @@ impl MaintenanceRow {
     pub(in crate::database) fn required_text(&self, index: usize) -> sqlx::Result<String> {
         self.text(index)?.ok_or_else(|| null_column(index))
     }
+
+    /// 按原生二进制类型读取恢复点状态值。
+    pub(in crate::database) fn required_bytes(&self, index: usize) -> sqlx::Result<Vec<u8>> {
+        dispatch!(Self, self, row => row.try_get(index))
+    }
 }
 
 fn null_column(index: usize) -> sqlx::Error {
@@ -72,6 +78,7 @@ macro_rules! query_for {
                 query = match value {
                     Bind::Number(value) => query.bind(*value),
                     Bind::Text(value) => query.bind(*value),
+                    Bind::Binary(value) => query.bind(*value),
                 };
             }
             query
@@ -84,6 +91,28 @@ query_for!(postgres_query, Postgres, PgArguments);
 query_for!(mysql_query, MySql, MySqlArguments);
 
 impl MaintenanceSession<'_> {
+    /// 通过当前已加维护锁的连接读取服务端持久材料。
+    pub(in crate::database) async fn runtime_bytes(
+        &mut self,
+        namespace: &str,
+        key: &str,
+    ) -> sqlx::Result<Vec<u8>> {
+        let query = if matches!(self, Self::Postgres(_)) {
+            "SELECT state_value FROM runtime_state WHERE namespace=$1 AND state_key=$2"
+        } else {
+            "SELECT state_value FROM runtime_state WHERE namespace=? AND state_key=?"
+        };
+        self.fetch_one(
+            query,
+            &[
+                Bind::Binary(namespace.as_bytes()),
+                Bind::Binary(key.as_bytes()),
+            ],
+        )
+        .await?
+        .required_bytes(0)
+    }
+
     pub(in crate::database) async fn execute(
         &mut self,
         sql: &str,

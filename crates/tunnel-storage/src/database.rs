@@ -5,21 +5,23 @@ pub(crate) mod connection;
 mod definition;
 pub(crate) mod fence;
 mod format;
-pub(crate) mod gateway;
+pub(crate) mod gateway_owner;
 mod indexes;
 pub mod maintenance;
 pub(crate) mod managed_bootstrap;
+mod runtime_state;
 mod schema;
 
 use crate::{Backend, Database};
 use anyhow::{Context, Result, ensure};
 use connection::{MaintenanceConnection, configure_maintenance};
+use gateway_owner::GatewayOwner;
 use std::path::Path;
 
 impl Database {
     /// 打开 SQLite，管理命令可与同版本服务共享数据卷。
     pub async fn open_sqlite(url: &str, dir: &Path) -> Result<Self> {
-        Self::open_versioned(url, Backend::Sqlite, Some(dir)).await
+        Self::open_versioned(url, Backend::Sqlite, Some(dir), None).await
     }
 
     /// 打开 PostgreSQL 或 MySQL，外部会话各自持有运行期数据库锁。
@@ -28,16 +30,25 @@ impl Database {
             !matches!(backend, Backend::Sqlite),
             "必须提供 SQLite 数据目录"
         );
-        Self::open_versioned(url, backend, None).await
+        Self::open_versioned(url, backend, None, None).await
     }
 
-    async fn open_versioned(url: &str, backend: Backend, dir: Option<&Path>) -> Result<Self> {
+    /// 校验或创建数据库结构，并按调用方身份配置业务连接池。
+    async fn open_versioned(
+        url: &str,
+        backend: Backend,
+        dir: Option<&Path>,
+        owner: Option<GatewayOwner>,
+    ) -> Result<Self> {
         let sqlite = match dir {
             Some(dir) => Some(fence::SqliteLocks::open(dir).await?),
             None => None,
         };
         let mut connection = MaintenanceConnection::connect(url, backend).await?;
         fence::lock_startup(&mut connection, backend).await?;
+        if let Some(owner) = &owner {
+            owner.verify(&mut connection, backend).await?;
+        }
         let initialize = format::inspect(&mut connection, backend).await? != Some(true);
         if !initialize {
             maintenance::recovery::ensure_inactive(&mut connection).await?;
@@ -63,7 +74,7 @@ impl Database {
         }
         // 关闭启动会话即释放外部数据库的会话锁，业务会话检查当前格式。
         connection.close().await.context("关闭数据库启动会话失败")?;
-        let repository = crate::repository::Repository::open(url, backend)?;
+        let repository = crate::repository::Repository::open(url, backend, owner)?;
         repository
             .verify_write_session()
             .await

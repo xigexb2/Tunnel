@@ -2,7 +2,7 @@
 
 use super::{
     MqttDeploymentProfiles, Profile,
-    managed::{Form, InvalidProfile},
+    managed::{Form, InvalidProfile, PersistenceError},
 };
 use crate::{
     Api, ApiError, accounts,
@@ -105,7 +105,7 @@ async fn create(
     let owner = write_owner(&state, &headers).await?;
     let id = Uuid::new_v4().to_string();
     let created = profiles
-        .save(id.clone(), owner, Some(form), gate)
+        .save(state, id.clone(), owner, Some(form), gate)
         .await
         .map_err(save_error)?
         .ok_or_else(missing)?;
@@ -132,7 +132,7 @@ async fn update(
         ));
     }
     let updated = profiles
-        .save(id.clone(), owner, Some(form), gate)
+        .save(state, id.clone(), owner, Some(form), gate)
         .await
         .map_err(save_error)?
         .ok_or_else(missing)?;
@@ -156,7 +156,7 @@ async fn remove(
         ));
     }
     profiles
-        .save(id, owner, None, gate)
+        .save(state, id, owner, None, gate)
         .await
         .map_err(save_error)?;
     Ok(Json(json!({ "ok": true })))
@@ -209,16 +209,24 @@ fn missing() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "MQTT 中继不存在")
 }
 
+/// 区分数据库冲突、暂时不可写与用户可修正的配置错误。
 fn save_error(error: anyhow::Error) -> ApiError {
     if let Some(invalid) = error.downcast_ref::<InvalidProfile>() {
         return ApiError(StatusCode::BAD_REQUEST, invalid.0);
     }
-    if error.chain().any(|cause| cause.is::<std::io::Error>()) {
-        tracing::warn!(%error, "保存 MQTT 中继配置失败");
-        return ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "保存 MQTT 中继配置失败，请稍后重试",
-        );
+    if let Some(persistence) = error.downcast_ref::<PersistenceError>() {
+        return match persistence {
+            PersistenceError::Conflict => {
+                ApiError(StatusCode::CONFLICT, "MQTT 中继配置已变化，请刷新后重试")
+            }
+            PersistenceError::Unavailable => {
+                tracing::warn!(%error, "保存 MQTT 中继配置失败");
+                ApiError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "保存 MQTT 中继配置失败，请稍后重试",
+                )
+            }
+        };
     }
     failure(error)
 }

@@ -1,4 +1,4 @@
-//! GeoX 数据目录、更新调度和运行时匹配接口。
+//! GeoX 数据库持久化、更新调度和运行时匹配接口。
 
 mod dat;
 mod data;
@@ -7,24 +7,22 @@ mod selector;
 mod settings;
 
 pub use data::GeoSnapshot;
+pub use persistence::{Store, StoreChanges, StoreFuture};
 pub use selector::GeoSelector;
 pub use settings::{MIN_INTERVAL_MINUTES, Settings, Urls};
 
 use anyhow::{Context, Result, ensure};
-use data::Data;
+use data::{Data, GenerationData};
+use persistence::{Generation, Inventory};
 use serde::Serialize;
 use std::{
     future::Future,
     net::IpAddr,
-    path::{Path, PathBuf},
     pin::Pin,
     sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{
-    io::AsyncWriteExt,
-    sync::{Mutex, Notify},
-};
+use tokio::sync::{Mutex, Notify};
 
 /// 验证完整下载内容的回调。成功时调用端才会进入写入阶段
 pub type ValidateDownload = fn(&[u8]) -> Result<()>;
@@ -48,8 +46,8 @@ static ACTIVE: RwLock<Weak<Inner>> = RwLock::new(Weak::new());
 pub struct GeoX(Arc<Inner>);
 
 struct Inner {
-    dir: PathBuf,
-    change: Mutex<()>,
+    store: Box<dyn Store>,
+    change: Mutex<Inventory>,
     ready: Notify,
     state: RwLock<Runtime>,
 }
@@ -73,7 +71,7 @@ pub struct Status {
     pub last_attempt_at: Option<u64>,
     /// 可直接展示的最后一次更新错误
     pub error: Option<&'static str>,
-    /// 当前卷已加载可查询的数据批次
+    /// 当前已加载可查询的数据批次
     pub ready: bool,
 }
 
@@ -86,25 +84,28 @@ pub struct View {
 }
 
 impl GeoX {
-    /// 加载当前卷已发布的数据与设置，随后发布运行快照
-    pub async fn open(data: &Path) -> Result<Self> {
-        let dir = data.join("geox");
-        let path = dir.clone();
-        let (settings, data, last_success_at) =
-            tokio::task::spawn_blocking(move || persistence::open(&path)).await??;
+    /// 从数据库加载已发布的数据与设置，随后发布运行快照。
+    pub async fn open(store: impl Store + 'static) -> Result<Self> {
+        let (settings, inventory, active) = persistence::open(&store).await?;
+        let (data, last_success_at) = active.map_or((None, None), |(data, updated)| {
+            (Some(Arc::new(data)), Some(updated))
+        });
         let status = Status {
             last_success_at,
             ready: data.is_some(),
+            error: inventory
+                .using_previous
+                .then_some("当前 GeoX 数据批次不可用，正在使用上一份有效数据"),
             ..Status::default()
         };
         let inner = Arc::new(Inner {
-            dir,
-            change: Mutex::new(()),
+            store: Box::new(store),
+            change: Mutex::new(inventory),
             ready: Notify::new(),
             state: RwLock::new(Runtime {
                 settings,
                 settings_revision: 0,
-                data: data.map(Arc::new),
+                data,
                 queued: false,
                 status,
             }),
@@ -140,10 +141,7 @@ impl GeoX {
         let inner = Arc::clone(&self.0);
         tokio::spawn(async move {
             let _commit = inner.change.lock().await;
-            let path = inner.dir.clone();
-            let saved = settings.clone();
-            tokio::task::spawn_blocking(move || persistence::save_settings(&path, &saved))
-                .await??;
+            persistence::save_settings(inner.store.as_ref(), &settings).await?;
             {
                 let mut state = inner.state.write().unwrap_or_else(PoisonError::into_inner);
                 let source_changed = state.settings.urls != settings.urls
@@ -233,10 +231,14 @@ impl GeoX {
         revision: u64,
         fetcher: &dyn Fetcher,
     ) -> Result<()> {
-        let stage = persistence::Stage::new(&self.0.dir)?;
-        for ((name, url, limit), validate) in settings.urls.files().zip(data::VALIDATORS) {
+        let mut files = std::array::from_fn(|_| Vec::new());
+        for ((slot, (name, url, limit)), validate) in files
+            .iter_mut()
+            .zip(settings.urls.files())
+            .zip(data::VALIDATORS)
+        {
             let mut download = fetcher.fetch(url, settings.proxy_id.as_deref(), limit, validate);
-            // 配置切换时停止等待旧数据源，文件写入和数据发布仍保持顺序。
+            // 配置切换后放弃旧来源，已生效的运行快照继续提供查询。
             let bytes = loop {
                 if self.read().settings_revision != revision {
                     return Ok(());
@@ -250,24 +252,25 @@ impl GeoX {
                 !bytes.is_empty() && bytes.len() <= limit,
                 "GeoX 文件大小无效"
             );
-            let mut file = tokio::fs::File::create(stage.path().join(name)).await?;
-            file.write_all(&bytes).await?;
-            file.sync_all().await?;
+            *slot = bytes;
         }
-        let (stage, data) = tokio::task::spawn_blocking(move || {
-            let data = Data::load(stage.path())?;
-            Ok::<_, anyhow::Error>((stage, data))
+        let updated = unix_seconds();
+        let (generation, data) = tokio::task::spawn_blocking(move || {
+            let data = GenerationData::decode(files)?;
+            let generation = Generation::new(&data, updated);
+            Ok::<_, anyhow::Error>((generation, data))
         })
         .await??;
-        let _commit = self.0.change.lock().await;
+        let mut inventory = self.0.change.lock().await;
         if self.read().settings_revision != revision {
             return Ok(());
         }
-        let dir = self.0.dir.clone();
-        let updated = unix_seconds();
-        tokio::task::spawn_blocking(move || stage.install(&dir, updated)).await??;
+        let ready = self.read().data.is_some();
+        inventory
+            .install(self.0.store.as_ref(), generation, &data, ready)
+            .await?;
         let mut state = self.write();
-        state.data = Some(Arc::new(data));
+        state.data = Some(Arc::new(data.data));
         state.status.last_success_at = Some(updated);
         state.status.error = None;
         state.status.ready = true;

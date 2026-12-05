@@ -1,19 +1,18 @@
 //! 管理入口的有界 IP 封禁，可在同一节点重启后恢复。
 
-mod journal;
+mod automatic;
 mod rules;
 
 pub(super) use rules::{BanRule, BanRuleChange, RuleConflict};
 
 use anyhow::{Context, Result, ensure};
-use journal::Journal;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, Ipv6Addr},
-    path::Path,
     sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
+use tunnel_session::State;
 
 pub const DEFAULT_LOGIN_BAN_CAPACITY: usize = 10_000;
 pub const MAX_LOGIN_BAN_CAPACITY: usize = 100_000;
@@ -31,7 +30,6 @@ struct Entry {
     ban: LoginIpBan,
 }
 
-#[derive(Clone)]
 struct Entries {
     by_ip: HashMap<IpAddr, Entry>,
     by_order: BTreeMap<u64, LoginIpBan>,
@@ -51,15 +49,6 @@ impl Entries {
         }
     }
 
-    fn purge(&mut self, now: u64) {
-        while let Some((until, ip)) = self.by_expiry.first().copied() {
-            if until > now {
-                break;
-            }
-            self.remove(ip);
-        }
-    }
-
     fn remove(&mut self, ip: IpAddr) -> Option<Entry> {
         let entry = self.by_ip.remove(&ip)?;
         self.by_order.remove(&entry.order);
@@ -76,19 +65,12 @@ impl Entries {
         }
     }
 
-    fn insert(&mut self, ban: LoginIpBan) {
-        let order = self.remove(ban.ip).map_or_else(
-            || {
-                let order = self.next_order;
-                self.next_order += 1;
-                order
-            },
-            |entry| entry.order,
-        );
+    fn insert(&mut self, ban: LoginIpBan, order: u64) {
+        self.remove(ban.ip);
         self.by_ip.insert(ban.ip, Entry { order, ban });
         self.by_order.insert(order, ban);
         self.by_expiry.insert((ban.expires_at, ban.ip));
-        self.trim();
+        self.next_order = self.next_order.max(order + 1);
     }
 
     fn active(&self, now: u64) -> impl DoubleEndedIterator<Item = LoginIpBan> + '_ {
@@ -99,35 +81,30 @@ impl Entries {
     }
 }
 
-/// 进程内共享状态。查询使用短临界区，文件写入由阻塞工作线程串行执行。
+/// 进程内共享封禁索引，以数据库事务持久化当前记录。
 #[derive(Clone)]
 pub struct LoginIpBans(Arc<Store>);
 
 struct Store {
     entries: RwLock<Entries>,
-    journal: Arc<tokio::sync::Mutex<Journal>>,
+    state: Arc<State>,
+    // 串行提交临时封禁，并记录失败后是否要对照数据库清理旧条目。
+    writes: tokio::sync::Mutex<bool>,
     rules: rules::Rules,
 }
 
 impl LoginIpBans {
-    pub async fn open(data: &Path, capacity: usize) -> Result<Self> {
+    /// 从数据库加载封禁索引，启动时清理失效或超限的记录。
+    pub async fn open(state: &Arc<State>, capacity: usize) -> Result<Self> {
         validate_capacity(capacity)?;
-        let data = data.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let (mut journal, mut entries) = Journal::open(&data, capacity)?;
-            entries.purge(now());
-            if journal.needs_compaction(capacity) {
-                journal.replace(entries.by_order.values().copied())?;
-            }
-            let rules = rules::Rules::open(&data)?;
-            Ok(Self(Arc::new(Store {
-                entries: RwLock::new(entries),
-                journal: Arc::new(tokio::sync::Mutex::new(journal)),
-                rules,
-            })))
-        })
-        .await
-        .context("读取管理入口 IP 封禁记录")?
+        let entries = automatic::load(&state.db, capacity).await?;
+        let rules = rules::Rules::open(state).await?;
+        Ok(Self(Arc::new(Store {
+            entries: RwLock::new(entries),
+            state: state.clone(),
+            writes: tokio::sync::Mutex::new(false),
+            rules,
+        })))
     }
 
     pub fn locked_until(&self, ip: IpAddr) -> Option<u64> {
@@ -200,100 +177,6 @@ impl LoginIpBans {
         let total = entries.by_ip.len() - expired;
         let rows = entries.active(now).rev().skip(offset).take(limit).collect();
         (rows, total)
-    }
-
-    pub async fn lock_with_duration(&self, ip: IpAddr, duration: u64) -> Result<u64> {
-        let ip = ip.to_canonical();
-        self.persist(move |store, journal| {
-            if let Some(until) = store.locked_until(ip) {
-                return Ok(until);
-            }
-            let now = now();
-            let ban = make_ban(ip, now, duration)?;
-            let persisted = store.append(journal, ban);
-            let mut entries = store.write();
-            // 磁盘写入失败时，当前进程仍立即拦截此 IP。
-            entries.purge(now);
-            entries.insert(ban);
-            persisted.map(|()| ban.expires_at)
-        })
-        .await
-    }
-
-    pub async fn put(&self, ip: IpAddr, duration: u64) -> Result<u64> {
-        self.replace(move |entries, now| {
-            let ip = ip.to_canonical();
-            let mut ban = make_ban(ip, now, duration)?;
-            if let Some(previous) = entries.by_ip.get(&ip) {
-                ban.locked_at = previous.ban.locked_at;
-            }
-            entries.insert(ban);
-            Ok(ban.expires_at)
-        })
-        .await
-    }
-
-    pub async fn remove(&self, ip: IpAddr) -> Result<bool> {
-        self.replace(move |entries, _| Ok(entries.remove(ip.to_canonical()).is_some()))
-            .await
-    }
-
-    pub async fn clear(&self) -> Result<()> {
-        self.replace(|entries, _| {
-            *entries = Entries::new(entries.capacity);
-            Ok(())
-        })
-        .await
-    }
-
-    pub async fn set_capacity(&self, capacity: usize) -> Result<()> {
-        validate_capacity(capacity)?;
-        self.replace(move |entries, _| {
-            entries.capacity = capacity;
-            entries.trim();
-            Ok(())
-        })
-        .await
-    }
-
-    async fn replace<T: Send + 'static>(
-        &self,
-        change: impl FnOnce(&mut Entries, u64) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        self.persist(move |store, journal| {
-            let mut candidate = store.read().clone();
-            let now = now();
-            candidate.purge(now);
-            let result = change(&mut candidate, now)?;
-            journal.replace(candidate.by_order.values().copied())?;
-            *store.write() = candidate;
-            Ok(result)
-        })
-        .await
-    }
-
-    async fn persist<T: Send + 'static>(
-        &self,
-        operation: impl FnOnce(&Self, &mut Journal) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let store = self.clone();
-        let mut journal = self.0.journal.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || {
-            // 请求取消后仍完成已进入持久化的操作，再释放写入许可。
-            operation(&store, &mut journal)
-        })
-        .await
-        .context("提交管理入口 IP 封禁操作")?
-    }
-
-    fn append(&self, journal: &mut Journal, ban: LoginIpBan) -> Result<()> {
-        let entries = self.read();
-        if journal.needs_compaction(entries.capacity) {
-            let active = entries.active(ban.locked_at).collect::<Vec<_>>();
-            drop(entries);
-            journal.replace(active.into_iter())?;
-        }
-        journal.append(ban)
     }
 
     fn read(&self) -> RwLockReadGuard<'_, Entries> {

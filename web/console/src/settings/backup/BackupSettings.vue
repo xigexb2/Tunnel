@@ -173,7 +173,7 @@ onScopeDispose(() => {
     <a-spin v-if="!state && !loadError" aria-label="正在读取备份配置" />
     <template v-if="state && storage && schedule">
       <a-alert v-if="state.restore?.status === 'running'" type="info" show-icon
-        message="正在恢复数据库、数据和日志，管理服务可能短时断开。" />
+        message="正在恢复数据库，管理服务可能短时断开。" />
       <a-alert v-else-if="state.restore?.status === 'failed'" type="error" show-icon
         message="备份恢复失败" :description="state.restore.error ?? undefined" />
       <a-alert v-else-if="state.restore?.status === 'completed'" type="success" show-icon message="最近一次恢复已完成" />
@@ -186,13 +186,13 @@ onScopeDispose(() => {
     <a-modal v-if="restoreRecord && !restoreConfirmed" :open="true" centered title="覆盖恢复整套数据"
       ok-text="继续恢复" cancel-text="取消" :ok-button-props="{ danger: true }"
       @ok="restoreConfirmed = true" @cancel="closeRestore">
-      <p>将用 <strong>{{ restoreRecord.filename }}</strong> 整体覆盖当前数据库、数据目录和日志目录。</p>
+      <p>将用 <strong>{{ restoreRecord.filename }}</strong> 覆盖整个数据库，包括配置、密钥和设备状态。</p>
       <a-alert type="warning" show-icon message="备份之后新增的记录和文件将被删除，后续修改也会被覆盖。"
         description="恢复期间管理服务可能短时断开。" />
     </a-modal>
     <IdentityConfirmationDialog v-else-if="restoreRecord" title="确认覆盖恢复" confirm-text="确认恢复" danger
       :busy="action === 'restore'" :error="dialogError" @confirm="confirmRestore" @cancel="closeRestore">
-      <p>验证身份后，将用 <strong>{{ restoreRecord.filename }}</strong> 覆盖整个数据库和数据、日志目录。</p>
+      <p>验证身份后，将用 <strong>{{ restoreRecord.filename }}</strong> 覆盖整个数据库。</p>
       <p>备份之后新增的记录和文件将被删除。</p>
     </IdentityConfirmationDialog>
     <a-modal v-if="deleteRecord" :open="true" centered title="删除备份" ok-text="删除" cancel-text="取消"

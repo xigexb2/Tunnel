@@ -3,7 +3,6 @@
 mod exposition;
 mod process;
 
-use crate::run::GatewayReadiness;
 use anyhow::{Context, Result, ensure};
 use http_body_util::Full;
 use hyper::{
@@ -67,10 +66,7 @@ impl Args {
     }
 
     /// 在其他服务启动前校验证书、私钥、口令及监听地址
-    pub(crate) async fn bind(
-        self,
-        readiness: Option<GatewayReadiness>,
-    ) -> Result<Option<Listener>> {
+    pub(crate) async fn bind(self) -> Result<Option<Listener>> {
         let Some(address) = self.metrics else {
             return Ok(None);
         };
@@ -87,21 +83,15 @@ impl Args {
             .await
             .context("加载指标口令文件")?;
         let socket = TcpListener::bind(address).await.context("绑定指标入口")?;
-        Ok(Some(Listener {
-            socket,
-            token,
-            tls,
-            readiness,
-        }))
+        Ok(Some(Listener { socket, token, tls }))
     }
 }
 
-/// 持有当前网关代次的指标套接字及鉴权密钥
+/// 持有独立指标套接字、可选 TLS 配置和抓取凭据
 pub(crate) struct Listener {
     socket: TcpListener,
     token: TransportToken,
     tls: Option<TlsAcceptor>,
-    readiness: Option<GatewayReadiness>,
 }
 
 struct Requests {
@@ -110,11 +100,10 @@ struct Requests {
     public: PublicEndpoints,
     database_health: Mutex<Option<(Instant, bool)>>,
     token: TransportToken,
-    readiness: Option<GatewayReadiness>,
 }
 
 impl Listener {
-    /// 启用时服务独立抓取连接，否则等待代次关闭
+    /// 启用时服务独立抓取连接，否则等待关闭信号
     pub(crate) async fn run_optional(
         listener: Option<Self>,
         state: Arc<State>,
@@ -138,19 +127,13 @@ impl Listener {
         public: PublicEndpoints,
         mut shutdown: oneshot::Receiver<()>,
     ) -> Result<()> {
-        let Self {
-            socket,
-            token,
-            tls,
-            readiness,
-        } = self;
+        let Self { socket, token, tls } = self;
         let requests = Arc::new(Requests {
             state,
             native,
             public,
             database_health: Mutex::default(),
             token,
-            readiness,
         });
         tracing::info!(metrics = %socket.local_addr()?, tls = tls.is_some(), "指标入口已启动");
         let mut tasks = JoinSet::new();
@@ -228,7 +211,7 @@ async fn dispatch(request: Request<Incoming>, requests: &Requests) -> Response<F
         return response;
     }
     if path == "/healthz" {
-        return health(requests.readiness.as_ref());
+        return response(StatusCode::OK, Bytes::from_static(b"ok\n"));
     }
     if path == "/readyz" {
         return ready(requests).await;
@@ -254,35 +237,15 @@ async fn dispatch(request: Request<Incoming>, requests: &Requests) -> Response<F
     response
 }
 
-fn health(readiness: Option<&GatewayReadiness>) -> Response<Full<Bytes>> {
-    let mut result = response(StatusCode::OK, Bytes::from_static(b"ok\n"));
-    if let Some(lease) = readiness {
-        let Some(generation) = lease.active_generation() else {
-            return response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                Bytes::from_static(b"unavailable\n"),
-            );
-        };
-        result
-            .headers_mut()
-            .insert("x-xigexb-gateway-generation", HeaderValue::from(generation));
-    }
-    result
-}
-
+/// 返回业务数据库能否在探测期限内完成查询
 async fn ready(requests: &Requests) -> Response<Full<Bytes>> {
-    let initial = health(requests.readiness.as_ref());
-    if !initial.status().is_success() {
-        return initial;
+    if database_ready(requests).await {
+        return response(StatusCode::OK, Bytes::from_static(b"ok\n"));
     }
-    if !database_ready(requests).await {
-        return response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Bytes::from_static(b"unavailable\n"),
-        );
-    }
-    // 查询期间可能丢失运行租约，返回前再次读取围栏。
-    health(requests.readiness.as_ref())
+    response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Bytes::from_static(b"unavailable\n"),
+    )
 }
 
 async fn database_ready(requests: &Requests) -> bool {

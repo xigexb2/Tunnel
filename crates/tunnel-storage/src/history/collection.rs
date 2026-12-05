@@ -1,29 +1,15 @@
-//! 中继流量的批次去重、日志水位和时间桶更新。
+//! 中继流量的批次去重和时间桶更新。
 
 use super::{FlowBatch, native_traffic_transaction, retention::Cutoffs};
 use crate::{Backend, Database};
 use anyhow::{Result, ensure};
 use sqlx::{Encode, QueryBuilder, Type};
-use uuid::Uuid;
 
-const CLAIM_DIGEST: &str =
-    "INSERT INTO flow_batch_digests(id,digest,journal_source,sampled_at) VALUES(?,?,?,?)";
-const CHECK_JOURNAL: &str = "SELECT last_batch FROM flow_journal_sources WHERE id=?";
-const ADVANCE_JOURNAL: &str =
-    "UPDATE flow_journal_sources SET last_batch=? WHERE id=? AND last_batch<>?";
+const CLAIM_DIGEST: &str = "INSERT INTO flow_batch_digests(id,digest,sampled_at) VALUES(?,?,?)";
 
 impl Database {
     /// 在流量写事务中累计聚合样本与归属样本，相同批次不重复入账
     pub async fn save_flow_batch(&self, batch: &FlowBatch) -> Result<()> {
-        self.save_collected_flow(batch, None).await
-    }
-
-    /// 以日志身份和游标登记重放进度，并同事务累计尚保留的时间桶
-    pub async fn save_journaled_flow(&self, source: Uuid, batch: &FlowBatch) -> Result<()> {
-        self.save_collected_flow(batch, Some(source)).await
-    }
-
-    async fn save_collected_flow(&self, batch: &FlowBatch, source: Option<Uuid>) -> Result<()> {
         if batch.data.is_empty() && batch.attributed.is_empty() {
             return Ok(());
         }
@@ -44,25 +30,21 @@ impl Database {
             "流量批次包含负计数"
         );
         let id = batch.id.to_string();
-        let source = source.map(|source| source.to_string());
         let payload =
             serde_json::to_vec(&(batch.at, &batch.buckets, &batch.data, &batch.attributed))?;
         let digest = tunnel_pki::fingerprint(&payload);
         let digest_claim = self.adapt_sql(&claim_digest_sql(self.backend)).into_owned();
         let digest_query = self.sql("SELECT digest FROM flow_batch_digests WHERE id=?");
-        let journal_query = self.sql(CHECK_JOURNAL);
-        let journal_update = self.sql(ADVANCE_JOURNAL);
         let cutoff_query = Cutoffs::query(self.backend);
         native_traffic_transaction!(self, tx, Driver, {
             let claimed = sqlx::query(sqlx::AssertSqlSafe(&*digest_claim))
                 .bind(&id)
                 .bind(&digest)
-                .bind(source.as_deref().unwrap_or_default())
                 .bind(batch.at)
                 .execute(&mut **tx)
                 .await?;
             if claimed.rows_affected() == 0 {
-                // 摘要与水位是 ASCII 文本。按字节解码，兼容 MySQL 的二进制排序规则。
+                // 摘要是 ASCII 文本。按字节解码，适配 MySQL 的二进制排序规则。
                 let row = sqlx::query(sqlx::AssertSqlSafe(&*digest_query))
                     .bind(&id)
                     .fetch_one(&mut **tx)
@@ -71,24 +53,7 @@ impl Database {
                 ensure!(stored == digest, "流量批次编号重复且内容不同");
                 return Ok(());
             }
-            // 摘要、时间桶和日志水位同事务提交，重放不会重复累计。
-            if let Some(source) = &source {
-                let updated = sqlx::query(sqlx::AssertSqlSafe(&*journal_update))
-                    .bind(&id)
-                    .bind(source)
-                    .bind(&id)
-                    .execute(&mut **tx)
-                    .await?;
-                if updated.rows_affected() == 0 {
-                    let row = sqlx::query(sqlx::AssertSqlSafe(&*journal_query))
-                        .bind(source)
-                        .fetch_one(&mut **tx)
-                        .await?;
-                    let last: String = sqlx::Row::try_get_unchecked(&row, 0)?;
-                    ensure!(last == id, "统计日志确认水位与批次不一致");
-                    return Ok(());
-                }
-            }
+            // 摘要和时间桶同事务提交，重放不会重复累计。
             let cutoffs: Cutoffs = sqlx::query_as(cutoff_query)
                 .fetch_optional(&mut **tx)
                 .await?

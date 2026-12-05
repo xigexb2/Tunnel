@@ -2,9 +2,10 @@
 # 必填。取消下一行注释并填写客户端实际连接的网关域名或 IP，也可设置 TUNNEL_HOST 或使用 --host。
 # host: api.tunnel.example.com
 database: sqlite
-# 数据目录默认是服务端程序同级的 data，日志默认写到数据目录同级的 logs。
+# SQLite 数据库文件默认在服务端程序同级的 data，外部数据库不使用该目录。
 # data_path: /srv/tunnel/data
 # log_path: /srv/tunnel/logs
+# 用 TUNNEL_BACKUP_DIR 自定义独立备份归档目录。
 # 空库安装仅在创建 admin 时使用此密码，也可用 TUNNEL_INIT_ADMIN_PASSWORD 或 admin_password_file。
 # 后续启动跳过初始密码设置，按数据库中保存的密码哈希验证登录。
 # admin_password: ""

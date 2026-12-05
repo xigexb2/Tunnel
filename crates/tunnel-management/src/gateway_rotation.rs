@@ -1,16 +1,16 @@
-//! 网关叶证书的本地身份保存与统一轮换执行器
+//! 使用数据库协调网关叶证书轮换，并将已提交身份发布给运行时
 
 mod api;
 mod authorization;
 mod material;
 mod operations;
 pub use material::{ManagedMaterialPublisher, ManagedReplacement, MaterialRotation};
-mod identity_file;
+mod identity_store;
 pub(super) use api::router;
 
 use anyhow::Result;
-use identity_file::Candidate;
-use std::{fs::File, path::PathBuf, sync::Arc, time::Duration};
+use identity_store::Candidate;
+use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::{Notify, RwLock, watch},
     time::{Instant, MissedTickBehavior},
@@ -30,13 +30,11 @@ struct Published {
     certificate: ServerCertificate,
 }
 
-/// 单个服务进程拥有一套本地网关身份，运行锁随进程退出释放
+/// 持有当前运行时的 TLS 快照，数据库按服务名协调叶证书发布
 pub struct GatewayRotation {
     host: String,
     root: String,
-    dir: PathBuf,
     issuer: Arc<Issuer>,
-    _directory_lock: File,
     active: RwLock<Published>,
     tls: watch::Sender<Tls>,
     wake: Notify,
@@ -44,27 +42,21 @@ pub struct GatewayRotation {
 
 impl GatewayRotation {
     pub async fn load(
-        dir: PathBuf,
+        db: &Database,
         host: String,
         root: String,
         issuer: Arc<Issuer>,
     ) -> Result<Arc<Self>> {
-        tokio::task::spawn_blocking(move || {
-            let (file, Candidate { published, tls }) =
-                identity_file::load(&dir, &root, &host, &issuer)?;
-            let (tls, _) = watch::channel(tls);
-            Ok(Arc::new(Self {
-                host,
-                root,
-                dir,
-                issuer,
-                _directory_lock: file,
-                active: RwLock::new(published),
-                tls,
-                wake: Notify::new(),
-            }))
-        })
-        .await?
+        let Candidate { published, tls } = identity_store::load(db, &host, &root, &issuer).await?;
+        let (tls, _) = watch::channel(tls);
+        Ok(Arc::new(Self {
+            host,
+            root,
+            issuer,
+            active: RwLock::new(published),
+            tls,
+            wake: Notify::new(),
+        }))
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Tls> {
@@ -102,6 +94,9 @@ impl GatewayRotation {
 
     async fn step(self: &Arc<Self>, db: &Database) -> Result<()> {
         if let Some(op) = db.active_gateway_rotation().await? {
+            if op.status == "activating" {
+                self.refresh_identity(db).await?;
+            }
             return self.process(db, op).await;
         }
         let policy = db.gateway_rotation_policy().await?;
@@ -160,7 +155,7 @@ impl GatewayRotation {
             .await?;
             return Ok(());
         }
-        // 重启时仅活动身份已经落盘才算完成，早于该步骤的准备过程可重做
+        // 重启或提交结果未知时，先核对数据库选择的身份再确认完成。
         if op.status == "activating" {
             db.advance_gateway_rotation(
                 &op.id,
@@ -241,23 +236,46 @@ impl GatewayRotation {
         {
             return Ok(());
         }
-        let context = self.clone();
-        let installed =
-            tokio::task::spawn_blocking(move || candidate.install(&context.dir)).await?;
-        let Candidate { published, tls } = match installed {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                return finish_failure(db, id, "activating", "identity_write_failed", error).await;
-            }
-        };
+        let previous = self.active.read().await.identity.clone();
+        if !identity_store::compare_install(
+            db,
+            &self.host,
+            &previous,
+            &candidate.published.identity,
+        )
+        .await?
+        {
+            db.advance_gateway_rotation(
+                id,
+                "activating",
+                "needs_attention",
+                None,
+                Some("generation_changed"),
+            )
+            .await?;
+            return Ok(());
+        }
+        self.publish_identity(candidate).await;
+        db.advance_gateway_rotation(id, "activating", "succeeded", None, None)
+            .await?;
+        Ok(())
+    }
+
+    async fn refresh_identity(&self, db: &Database) -> Result<()> {
+        let active = self.active.read().await.identity.clone();
+        if let Some(candidate) =
+            identity_store::refresh(db, &self.host, &self.root, &self.issuer, &active).await?
+        {
+            self.publish_identity(candidate).await;
+        }
+        Ok(())
+    }
+
+    async fn publish_identity(&self, Candidate { published, tls }: Candidate) {
         // 发布与 API 代次查询共享同步边界，已有连接继续持有自己的 TLS 快照
         let mut active = self.active.write().await;
         self.tls.send_replace(tls);
         *active = published;
-        drop(active);
-        db.advance_gateway_rotation(id, "activating", "succeeded", None, None)
-            .await?;
-        Ok(())
     }
 }
 

@@ -6,18 +6,23 @@ The server binary includes the web console. Use binaries or images built from th
 
 ## Data and log directories
 
-The server and client create `data/` and `logs/` beside the executable by default. Containers use `/app/data` and `/app/logs`. The Compose examples mount the host directories `./data` and `./logs` there.
+The server database holds runtime state, including accounts, roles, managed certificates and keys, and state snapshots. SQLite keeps `state.db` and auxiliary files in `data/`, or `/app/data` in a container. MySQL and PostgreSQL servers use a dedicated database. Clients keep their identities locally in `data/`.
 
-For custom directories, `--data-path` and `--log-path` override `TUNNEL_DATA_PATH` and `TUNNEL_LOG_PATH`, which override `data_path` and `log_path` in the configuration file. With only the data path set, logs go to `logs/` beside that directory. For example, a data path of `/srv/tunnel/state` gives `/srv/tunnel/logs`. The program creates missing directories where it has write access. For custom paths in a container, update the writable mounts to match. The binaries read certificate and configuration files from their respective configured paths. [Configuration reference](../docs/en/reference.md#data-and-log-directories)
+Set `--data-path` and `--log-path` to change the directories, or use `TUNNEL_DATA_PATH` and `TUNNEL_LOG_PATH` or the corresponding configuration keys. Files in `logs/` are disposable operational logs. The server uses a separate `backups/` directory, or `/app/backups` in a container. Set `TUNNEL_BACKUP_DIR` to override it. The binaries read certificate and configuration files from their respective paths. [Configuration reference](../docs/en/reference.md#data-and-log-directories)
 
 ## Start with Docker Compose
 
-Use independent deployment directories on the Linux server and each client. Copy the corresponding Compose files. Both images include `/app/app.yml`. Replace `RELEASE_TAG` in both templates with the tag for the same release. Run `docker compose pull server` or `docker compose pull client` in the respective deployment directory, or load the matching images from a local build. The files use relative bind mounts, and containers run as UID/GID `10001:10001` with `restart: always`. [Server files](server/) · [Client files](client/)
+Run one gateway instance on Linux. Use separate deployment directories for the gateway and each client, then copy the corresponding Compose files. Both images include `/app/app.yml`. Replace `RELEASE_TAG` in both templates with the tag for the same release. Run `docker compose pull server` or `docker compose pull client` in the respective deployment directory, or load the matching images from a local build. The files use relative bind mounts, and containers run as UID/GID `10001:10001` with `restart: always`. [Server files](server/) · [Client files](client/)
 
-Before the first start, prepare `cert/`, `data/`, and `logs/` in each deployment directory. The template requires these bind-mount sources to exist. Use these commands to create new data and log directories with private read and write access for the container user.
+Prepare the bind sources for each service. For a MySQL or PostgreSQL server, create `cert/` and `backups/`. A SQLite server also needs a separate `data/` directory mounted at `/app/data`. For a client, create `cert/`, `data/`, and `logs/` and grant the container user access.
 
 ```sh
 mkdir -p cert
+# 服务端部署目录。
+sudo install -d -m 0700 -o 10001 -g 10001 backups
+# SQLite 服务端另外创建 data 并启用模板中的对应挂载。
+sudo install -d -m 0700 -o 10001 -g 10001 data
+# 客户端部署目录。
 sudo install -d -m 0700 -o 10001 -g 10001 data logs
 ```
 
@@ -35,7 +40,7 @@ security_opt:
 This example uses `network_mode: host`. With bridge networking, the deployer maps the required TCP and UDP ports through Docker’s `ports` setting.
 
 1. The Compose template requires `TUNNEL_HOST`. Set it to the gateway hostname or IP address clients connect to. The gateway certificate includes this value in its SAN. The server also accepts `--host` or `host` in the configuration file and refuses to start without a value. MySQL is the default and reads its connection string from `TUNNEL_DATABASE_URL`. To use PostgreSQL or SQLite, set `TUNNEL_DATABASE` to `postgres` or `sqlite`. For MySQL or PostgreSQL, create a dedicated database and grant its account schema and write permissions. Startup creates the current schema in an empty database and rejects unsupported database formats.
-2. Generate the ML-DSA-65 root CA and issue the Tunnel CA in the offline environment. Place the resulting `root.pem`, `issuer.pem`, and `issuer.key` in `cert/` under the server deployment directory. Give `issuer.key` mode `0600` and assign it to the container's UID `10001`. Give UID/GID `10001:10001` read access to the three files and write access to `data/` and `logs/`. The server imports the files on first startup using `TUNNEL_MANAGED_PKI_SEED`. Keep the root private key offline. [Generate a root CA](../docs/en/setup.md#generate-a-root-ca)
+2. Generate the ML-DSA-65 root CA and issue the Tunnel CA in the offline environment. Place the resulting `root.pem`, `issuer.pem`, and `issuer.key` in `cert/` under the server deployment directory. Give `issuer.key` mode `0600` and assign it to the container's UID `10001`. Give UID/GID `10001:10001` read access to the three files and write access to the backup directory. SQLite deployments also need a writable database directory. The server imports the files on first startup using `TUNNEL_MANAGED_PKI_SEED`. Keep the root private key offline. [Generate a root CA](../docs/en/setup.md#generate-a-root-ca)
 3. Export the 12–256 byte `TUNNEL_INIT_ADMIN_PASSWORD` for the first launch and run `docker compose up -d --pull never server`. A fresh installation creates only `admin`. Use `http://127.0.0.1:9650/` on the server host or the configured Nginx HTTPS site from a remote browser. Sign in as `admin` with the initial password. After initialization, you can remove the environment variable. Later starts use the stored password hash.
 
 Tunnel uses the following default listeners.
@@ -67,13 +72,11 @@ Business domains use a Web Reverse Proxy port selected from the pool. A port can
 
 Create TCPMUX routes under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由) and select a listener port from the pool. [TCPMUX example](../docs/en/examples.md#share-a-tcp-entry-point-with-tcpmux)
 
-Disk persistence for pending traffic statistics batches is disabled by default. To enable it, set `TUNNEL_FLOW_JOURNAL: "true"` in the server service's Compose `environment` section. The service stores pending batches in `flow-journal/` under its data directory. With the default mount, the host path is `./data/flow-journal/`. [Server configuration](../docs/en/reference.md#server-configuration)
-
 If XTCP establishes a direct peer QUIC session, application traffic travels between the clients. When direct negotiation times out, the visitor connects to `9653`, and the gateway bridges traffic through the provider’s work relay. The probe address is derived from the gateway hostname. With bridge networking, expose the same UDP port as the probe listener to clients.
 
 Register a port from `1–65535` under **Resources → Port Resources** before creating a native TCP or UDP mapping. Tunnel reserves its listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The gateway starts listening as each enabled mapping takes effect. Port pools and groups start empty.
 
-On a single gateway, use **System → System Settings → Backup** in the console to create and restore server archives. For an offline file backup, stop the server before copying the data and log directories. The default SQLite database is copied with the data directory. Back up MySQL or PostgreSQL with its database tools. Keep the root CA certificate and private key in an offline backup. Restore ownership and permissions for the service account before starting it. Back up the client data directory, registration key, and connection settings. [Backup and restore](../docs/en/reference.md#backup-and-restore)
+On a single gateway, open **System → System Settings → Backup** to create and restore database archives. For offline maintenance, use `server backup-sqlite` for SQLite or the database’s own backup tools for MySQL and PostgreSQL. Keep separate backups of the offline root CA, startup configuration, and explicitly configured external inputs. For a client, back up its local identity, registration key, and connection settings. [Backup and restore](../docs/en/reference.md#backup-and-restore)
 
 ### Client
 
@@ -91,27 +94,26 @@ Run `docker compose up -d --pull never client`. The container starts with its de
 
 ### Redeploy and verify
 
-1. Record the running images and configuration in the existing deployment directories. Back up the database, data, logs, and certificates. Preserve the bind paths, server key material, and client identities. Include the catalog and its key under `.tunnel-backups` in a full data volume backup. [Backup and restore](../docs/en/reference.md#backup-and-restore)
+1. Record the deployed images and startup configuration. Back up the dedicated database, separate backup directory, and explicitly configured external inputs. Retain each client’s local identity and connection settings. [Backup and restore](../docs/en/reference.md#backup-and-restore)
 2. Prepare images for the target host architectures and run `docker compose config --quiet` in the respective directories. Let any active backup or restore finish, then deploy the server before the clients. Use `docker compose up -d --pull never` for each role to apply the selected image and configuration. Connections are interrupted while services are recreated.
 3. Request `http://127.0.0.1:9650/api/v1/openapi.json` on the server host to verify the management listener. With Nginx, validate its configuration, request the same path through the deployed HTTPS host, and sign in to verify devices and mappings. The console and local client status should agree, with the client reporting `phase` as `online`. Test forwarding through an enabled mapping.
 
-If a dedicated metrics listener is configured, use its `/healthz` endpoint for service health and `/readyz` for database reachability and the gateway lease. The listener may be temporarily closed during maintenance or failover. [Monitoring endpoints](../docs/en/reference.md#runtime-status-and-metrics)
+If a dedicated metrics listener is configured, use `/healthz` to confirm the listener is up and `/readyz` to check database reachability. Maintenance tasks such as backup and restore may temporarily close the listener. [Monitoring endpoints](../docs/en/reference.md#runtime-status-and-metrics)
 
 ## Start with Docker
 
-Prepare the same server and client directories and bind-mounted files. The commands below use the local images built on this page. Export `TUNNEL_HOST` and `TUNNEL_DATABASE_URL` as described above before starting the server. On first boot, also export `TUNNEL_INIT_ADMIN_PASSWORD`.
+Prepare the same server and client directories and bind sources. Before starting the server, export `TUNNEL_HOST` and `TUNNEL_DATABASE_URL` in the current shell. For first startup, export `TUNNEL_INIT_ADMIN_PASSWORD` as well. This example uses an external database. For SQLite, mount `./data` at `/app/data`.
 
 ```sh
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -e TUNNEL_HOST -e TUNNEL_DATABASE -e TUNNEL_DATABASE_URL \
   -e TUNNEL_DATA_PATH -e TUNNEL_LOG_PATH \
-  -e TUNNEL_FLOW_JOURNAL \
+  -e TUNNEL_BACKUP_DIR=/app/backups \
   -e TUNNEL_INIT_ADMIN_PASSWORD \
   -e TUNNEL_MANAGED_PKI_SEED=/app/cert \
   --mount "type=bind,src=$PWD/cert,dst=/app/cert,readonly" \
-  --mount "type=bind,src=$PWD/data,dst=/app/data" \
-  --mount "type=bind,src=$PWD/logs,dst=/app/logs" \
+  --mount "type=bind,src=$PWD/backups,dst=/app/backups" \
   tunnel-local/server:dev
 ```
 
@@ -139,8 +141,6 @@ Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gatewa
 ./server --config ./server.yml run --managed-pki-seed ./pki
 ./client --config ./client.yml run
 ```
-
-To persist pending traffic statistics batches, set `flow_journal: true` in the server configuration or run `./server --config ./server.yml run --flow-journal`.
 
 ## Deploy from source
 

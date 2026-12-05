@@ -5,11 +5,12 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, PoisonError},
 };
 use tokio::sync::{Mutex, OwnedRwLockWriteGuard};
-use tunnel_storage::DeviceKeyCipher;
+use tunnel_session::State;
+use tunnel_storage::{Database, DeviceKeyCipher};
 use zeroize::Zeroizing;
 
 #[path = "managed/identity.rs"]
@@ -21,7 +22,7 @@ mod store_io;
 
 use identity::{IdentityForm, StoredIdentity};
 use materialize::materialize;
-use store_io::{Document, StoredCredential, StoredProfile};
+use store_io::{Document, StoredCredential, StoredEntry, StoredProfile};
 
 const MAX_PROFILES: usize = 128;
 const MAX_CLIENTS: usize = 32;
@@ -37,10 +38,27 @@ impl std::fmt::Display for InvalidProfile {
 
 impl std::error::Error for InvalidProfile {}
 
+/// 将数据库冲突和暂时不可写与输入校验错误区分。
+#[derive(Debug)]
+pub(super) enum PersistenceError {
+    Conflict,
+    Unavailable,
+}
+
+impl std::fmt::Display for PersistenceError {
+    /// 提供不含配置凭据的错误摘要。
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Conflict => "MQTT 中继配置已变化",
+            Self::Unavailable => "数据库中的 MQTT 中继配置暂时不可写",
+        })
+    }
+}
+
+impl std::error::Error for PersistenceError {}
+
 pub(super) struct Store {
-    file_profiles: Arc<Profiles>,
     cipher: Arc<DeviceKeyCipher>,
-    path: PathBuf,
     document: Mutex<Document>,
 }
 
@@ -98,28 +116,20 @@ fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 impl MqttDeploymentProfiles {
+    /// 在数据库持有期间恢复中继快照，首次启动可使用部署配置作为初始输入。
     pub async fn open(
-        data: &Path,
+        db: &Database,
         profiles_file: Option<&Path>,
         cipher: Arc<DeviceKeyCipher>,
     ) -> Result<Self> {
-        let profiles_file = profiles_file.map(Path::to_path_buf);
-        let path = data.join("mqtt-relays.json");
+        let document = store_io::open(db, profiles_file, cipher.clone()).await?;
         tokio::task::spawn_blocking(move || {
-            let mut profiles = profiles_file
-                .as_deref()
-                .map(Self::load)
-                .transpose()?
-                .unwrap_or_default();
-            let document = store_io::read(&path)?;
-            let file_profiles = profiles.snapshot();
-            let active = materialize(&file_profiles, &document, &cipher)?;
+            let mut profiles = Self::default();
+            let active = materialize(&document, &cipher)?;
             let catalog = Self::catalog_for(&active)?;
             profiles.publish(active, catalog);
             profiles.managed = Some(Arc::new(Store {
-                file_profiles,
                 cipher,
-                path,
                 document: Mutex::new(document),
             }));
             Ok(profiles)
@@ -127,37 +137,58 @@ impl MqttDeploymentProfiles {
         .await?
     }
 
+    /// 串行校验和提交中继编辑，数据库确认后才发布运行快照。
+    ///
+    /// # Cancel safety
+    ///
+    /// 开始处理后独立任务持有映射写锁直到提交并发布完成。
     pub(super) async fn save(
         &self,
+        state: Arc<State>,
         id: String,
         owner: String,
         form: Option<Form>,
         gate: OwnedRwLockWriteGuard<()>,
     ) -> Result<Option<Arc<Profile>>> {
-        let store = self.managed.clone().context("MQTT 中继配置目录未启用")?;
+        let store = self.managed.clone().context("MQTT 中继配置存储未启用")?;
         let current = self.clone();
         // 发起持久化后持续完成内存发布，HTTP 请求断开不会中止已开始的更新。
         tokio::spawn(async move {
             let _gate = gate;
             let mut lock = store.document.lock().await;
+            let previous = lock.get(&id).cloned();
+            ensure!(
+                previous
+                    .as_ref()
+                    .is_none_or(|entry| entry.profile.managed && entry.profile.owner == owner),
+                PersistenceError::Conflict
+            );
             let mut next = lock.clone();
-            if let Some(form) = form {
-                let old = next.get(&id);
-                let profile = profile_from_form(&id, &owner, form, old, &store.cipher)?;
-                next.insert(id.clone(), profile);
-            } else {
-                next.remove(&id);
-            }
-            let path = store.path.clone();
-            let file_profiles = store.file_profiles.clone();
+            let edit_id = id.clone();
             let cipher = store.cipher.clone();
             let (next, active, catalog) = tokio::task::spawn_blocking(move || {
-                let active = materialize(&file_profiles, &next, &cipher)?;
+                if let Some(form) = form {
+                    let old = next.get(&edit_id).map(|entry| &entry.profile);
+                    let profile = profile_from_form(&edit_id, &owner, form, old, &cipher)?;
+                    next.insert(edit_id, StoredEntry::encode(profile)?);
+                } else {
+                    next.remove(&edit_id);
+                }
+                store_io::check_size(&next)?;
+                let active = materialize(&next, &cipher)?;
                 let catalog = Self::catalog_for(&active)?;
-                store_io::write(&path, &next)?;
                 Ok::<_, anyhow::Error>((next, active, catalog))
             })
             .await??;
+            let changed = store_io::write(
+                &state.db,
+                &id,
+                previous.as_deref(),
+                next.get(&id).map(Arc::as_ref),
+            )
+            .await
+            .context(PersistenceError::Unavailable)?;
+            ensure!(changed, PersistenceError::Conflict);
             let profile = active.get(&id).cloned();
             current.publish(active, catalog);
             *lock = next;
@@ -253,6 +284,7 @@ fn profile_from_form(
         server_name,
         enabled: form.enabled,
         allow_shared: form.allow_shared,
+        managed: true,
         ca_pem,
         clients,
         server: store_credential(

@@ -86,8 +86,16 @@ async fn run(command: &mut Command, action: &str) -> Result<()> {
     Ok(())
 }
 
-async fn import_sql(command: &mut Command, prefix: &[u8], path: &Path, action: &str) -> Result<()> {
-    let mut file = tokio::fs::File::open(path).await?;
+async fn import_sql(
+    command: &mut Command,
+    prefix: &[u8],
+    path: Option<&Path>,
+    action: &str,
+) -> Result<()> {
+    let file = match path {
+        Some(path) => Some(tokio::fs::File::open(path).await?),
+        None => None,
+    };
     let mut child = command
         .stdin(Stdio::piped())
         .spawn()
@@ -96,7 +104,9 @@ async fn import_sql(command: &mut Command, prefix: &[u8], path: &Path, action: &
     timeout(TIMEOUT, async move {
         let result = async {
             input.write_all(prefix).await?;
-            tokio::io::copy(&mut file, &mut input).await?;
+            if let Some(mut file) = file {
+                tokio::io::copy(&mut file, &mut input).await?;
+            }
             input.shutdown().await
         }
         .await;

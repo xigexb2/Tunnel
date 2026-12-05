@@ -17,6 +17,7 @@ use serde::Serialize;
 use sqlx::SqliteConnection;
 use tunnel_pki as pki;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS secure_recovery (
     slot BIGINT PRIMARY KEY CHECK(slot=1), recovery_id VARCHAR(36) NOT NULL,
@@ -200,7 +201,6 @@ pub async fn issue_device_key(
     endpoint: Endpoint<'_>,
     recovery_id: Uuid,
     device: Uuid,
-    cipher: &DeviceKeyCipher,
 ) -> Result<RecoveryDeviceKey> {
     let backend = endpoint.backend;
     let (mut locked, state) = active(endpoint, recovery_id).await?;
@@ -208,6 +208,15 @@ pub async fn issue_device_key(
         matches!(state.phase, Phase::Reenrollment | Phase::Completed),
         "完成安全授权重置后才能签发设备 key"
     );
+    let (namespace, key) = crate::DEVICE_KEY_SECRET;
+    let key = Zeroizing::new(
+        locked
+            .connection
+            .session()
+            .runtime_bytes(namespace, key)
+            .await?,
+    );
+    let cipher = DeviceKeyCipher::new(&key)?;
     let id = device.to_string();
     let mut tx = locked.connection.begin(false).await?;
     let session = &mut tx.session();

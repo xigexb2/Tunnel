@@ -39,8 +39,9 @@ pub use server_certificate::{
 };
 pub use tls::{client_tls, pqc_provider, server_tls};
 pub use trust_directory::{
-    IssuedIntermediate, RootCaFiles, TrustStage, TrustStageResult, describe_trust, generate_root,
-    issue_intermediate, issue_successor, prepare_trust_stage, renewal_signer, verify_p2p_anchor,
+    IssuedIntermediate, RootCaFiles, TrustMaterial, TrustStage, TrustStageResult, describe_trust,
+    generate_root, issue_intermediate, issue_successor, prepare_trust_material,
+    prepare_trust_stage, renewal_signer, verify_p2p_anchor,
 };
 
 /// 可用于握手的叶证书身份，包含必须在受保护位置保存的私钥

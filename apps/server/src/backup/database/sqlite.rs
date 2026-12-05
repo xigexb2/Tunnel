@@ -1,6 +1,6 @@
-//! SQLite 导出读取一致事务，恢复验证完成后再替换当前文件。
+//! SQLite 导出一致逻辑快照，并用备份 API 将已验证的暂存库覆盖到主库。
 
-use super::{TIMEOUT, TemporaryFile, run, tool};
+use super::{TIMEOUT, TemporaryFile, import_sql, run, tool};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
@@ -18,7 +18,7 @@ pub(super) async fn dump(data: &Path, output: File) -> Result<()> {
     run(&mut command, "导出 SQLite 数据库").await
 }
 
-/// 在恢复暂存目录导入并校验快照，关闭旧 WAL 后原子替换主文件
+/// 先在备份目录验证快照，再用 SQLite 自身事务覆盖主库，支持独立挂载的目录
 pub(super) async fn restore(data: &Path, sql: &Path) -> Result<()> {
     let path = database(data)?;
     let expected = read_value(&path, FORMAT).await?;
@@ -45,13 +45,23 @@ pub(super) async fn restore(data: &Path, sql: &Path) -> Result<()> {
     clear_sidecars(&pending).await?;
     staged.verify()?;
     clear_sidecars(&path).await?;
-    fs::rename(&pending, &path).context("原子发布 SQLite 恢复文件失败")?;
-    #[cfg(unix)]
-    {
-        let dir = path.parent().context("缺少 SQLite 数据目录")?;
-        File::open(dir)?.sync_all()?;
-        File::open(staging)?.sync_all()?;
-    }
+    let pending = pending.to_str().context("SQLite 恢复路径必须为 UTF-8")?;
+    #[cfg(windows)]
+    let pending = pending.strip_prefix(r"\\?\").unwrap_or(pending);
+    ensure!(!pending.contains(['\r', '\n']), "SQLite 恢复路径含换行符");
+    let pending = pending.replace('\\', "\\\\").replace('"', "\\\"");
+    // 非安全模式只执行这里构造的固定命令，归档 SQL 始终在安全模式的暂存库中运行。
+    let mut command = sqlite_shell(&path, false)?;
+    // Windows 上部分 SQLite 工具按本地代码页解析参数，UTF-8 标准输入保留原始路径。
+    let script = format!(".restore \"{pending}\"\n");
+    import_sql(
+        &mut command,
+        script.as_bytes(),
+        None,
+        "覆盖 SQLite 主数据库",
+    )
+    .await?;
+    fs::OpenOptions::new().write(true).open(&path)?.sync_all()?;
     Ok(())
 }
 
@@ -65,12 +75,19 @@ fn database(data: &Path) -> Result<PathBuf> {
 }
 
 fn sqlite(path: &Path) -> Result<Command> {
+    sqlite_shell(path, true)
+}
+
+fn sqlite_shell(path: &Path, safe: bool) -> Result<Command> {
     let directory = path.parent().context("缺少 SQLite 数据目录")?;
     let name = path.file_name().context("缺少 SQLite 文件名")?;
     let mut command = tool("sqlite3");
+    command.current_dir(directory).args(["-batch", "-bail"]);
+    if safe {
+        command.arg("-safe");
+    }
     command
-        .current_dir(directory)
-        .args(["-batch", "-bail", "-safe", "-init"])
+        .arg("-init")
         .arg(if cfg!(windows) { "NUL" } else { "/dev/null" })
         .args(["-cmd", ".timeout 5000"])
         // 路径由操作系统设置，避免旧 Windows 工具错误解释非 ASCII 参数。

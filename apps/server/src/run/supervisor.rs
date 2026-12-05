@@ -1,38 +1,19 @@
-//! 监督每代网关运行时，在旧代彻底回收后重新竞选。
+//! 在备份、恢复和 CA 材料切换前回收业务运行时。
 
-use super::{RunArgs, gateway_ha::LeaseGuard, generation, signal};
-use crate::backup::Backup;
+use super::{RunArgs, generation, signal};
+use crate::{Driver, backup::Backup};
 use anyhow::{Context, Result, ensure};
-use std::{future::Future, path::Path, sync::Arc};
+use std::{collections::HashMap, future::Future, sync::Arc};
 use tokio::{
     runtime,
-    sync::{oneshot, watch},
+    sync::{Mutex, watch},
 };
-use tunnel_logging::ProcessLog;
+use tunnel_session::LoginSession;
+use tunnel_storage::{Backend, GatewayDatabaseGuard};
 
-/// 监督器为下一个代次指定的安全材料恢复要求
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Recovery {
-    Disabled,
-    Candidate,
-    Reopen,
-}
-
-enum Outcome {
-    Finished(Result<generation::Exit>),
-    LeaseExpired,
-}
-
-/// 处理每次网关代次退出，确保释放资源后再执行备份、恢复或重新启动
-pub(crate) fn supervise(args: RunArgs, logs: &Path, log: &ProcessLog) -> Result<()> {
-    let clustered = args.gateway_ha.node().is_some();
-    let backup = if clustered {
-        Backup::ensure_cluster_ready(&args.database)?;
-        None
-    } else {
-        Some(Backup::open(args.database.clone(), logs)?)
-    };
-    // 信号订阅保持独立于业务运行时，避免代次切换期间丢失退出信号。
+/// 处理本机退出信号及维护任务，运行权覆盖整个进程的业务与维护窗口
+pub(crate) fn supervise(args: RunArgs) -> Result<()> {
+    // 独立运行时在业务运行时回收期间继续接收退出信号并监视数据库锁。
     let signals = runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -44,14 +25,32 @@ pub(crate) fn supervise(args: RunArgs, logs: &Path, log: &ProcessLog) -> Result<
             signal::shutdown().await.map_err(|error| error.to_string()),
         ));
     });
-    let mut recovery = if clustered {
-        Recovery::Candidate
+    // 在维护回收业务连接时继续挡住使用同一 SQLite 数据卷的第二个网关。
+    let _sqlite_gateway = if matches!(args.database.database, Driver::Sqlite) {
+        Some(signals.block_on(tunnel_storage_sqlite::lock_gateway(
+            &args.database.data.resolve()?,
+        ))?)
     } else {
-        Recovery::Disabled
+        None
     };
+    let database_guard = match args.database.database {
+        Driver::Sqlite => None,
+        Driver::Postgres => Some(signals.block_on(GatewayDatabaseGuard::acquire(
+            args.database.connection_url()?,
+            Backend::Postgres,
+        ))?),
+        Driver::Mysql => Some(signals.block_on(GatewayDatabaseGuard::acquire(
+            args.database.connection_url()?,
+            Backend::Mysql,
+        ))?),
+    };
+    let backup = Backup::open(args.database.clone())?;
     let mut previous_materials = None;
-    let sessions = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
+    let sessions = Arc::new(Mutex::new(HashMap::new()));
     loop {
+        if let Some(guard) = &database_guard {
+            guard.ensure_owned()?;
+        }
         let mut signal = stopped.clone();
         let shutdown = async move {
             let result = signal
@@ -63,96 +62,71 @@ pub(crate) fn supervise(args: RunArgs, logs: &Path, log: &ProcessLog) -> Result<
                 Err(error) => Err(anyhow::anyhow!("{error}")),
             }
         };
-        if let Some(backup) = &backup
-            && let Some(job) = backup.interrupted_restore()
-        {
-            // 在重新打开监听前续办恢复，旧登录会话不能跨越数据库替换。
+        if let Some(job) = backup.interrupted_restore()? {
+            // 在重新开放监听前续办恢复，旧登录会话不能跨越数据库替换。
             signals.block_on(sessions.lock()).clear();
-            signals.block_on(backup.process(job, log))?;
+            signals.block_on(backup.process(job))?;
         }
-        match run_generation(
+        let result = run_generation(
             args.clone(),
             shutdown,
-            recovery,
+            database_guard.as_ref(),
             backup.clone(),
             sessions.clone(),
-        )? {
-            Outcome::Finished(result) => match result? {
-                generation::Exit::Shutdown => return Ok(()),
-                generation::Exit::Backup(job) => {
-                    let backup = backup.as_ref().context("备份服务未启用")?;
-                    if matches!(job, crate::backup::Job::Restore(_)) {
-                        signals.block_on(sessions.lock()).clear();
-                    }
-                    signals.block_on(backup.process(job, log))?;
-                }
-                generation::Exit::ReopenForMaterials(generation) => {
-                    ensure!(
-                        previous_materials.as_ref() != Some(&generation),
-                        "网关重复请求加载同一 CA 材料代次"
-                    );
-                    tracing::info!(material_generation = %generation, "旧网关运行代次已回收，重新打开监听并加载 CA 材料");
-                    previous_materials = Some(generation);
-                    if recovery != Recovery::Disabled {
-                        recovery = Recovery::Reopen;
-                    }
-                }
-            },
-            Outcome::LeaseExpired => {
-                if let Some(result) = stopped.borrow().as_ref() {
-                    return result
-                        .as_ref()
-                        .map(|_| ())
-                        .map_err(|error| anyhow::anyhow!("{error}"));
-                }
-                recovery = Recovery::Reopen;
-                tracing::warn!("旧网关代次已全部回收，等待数据库恢复并重新竞选");
-            }
+        );
+        if let Some(guard) = &database_guard {
+            signals.block_on(guard.drain_database())?;
         }
-        // 主备重新竞选前清除旧会话，避免回切时复用此前活动代次签发的授权
-        if recovery != Recovery::Disabled {
-            signals.block_on(sessions.lock()).clear();
+        match result? {
+            generation::Exit::Shutdown => return Ok(()),
+            generation::Exit::Backup(job) => {
+                if let Some(guard) = &database_guard {
+                    guard.ensure_owned()?;
+                }
+                if matches!(job, crate::backup::Job::Restore(_)) {
+                    signals.block_on(sessions.lock()).clear();
+                }
+                signals.block_on(backup.process(job))?;
+            }
+            generation::Exit::ReopenForMaterials(generation) => {
+                ensure!(
+                    previous_materials.as_ref() != Some(&generation),
+                    "网关重复请求加载同一 CA 材料代次"
+                );
+                tracing::info!(material_generation = %generation, "旧网关运行时已回收，重新打开监听并加载 CA 材料");
+                previous_materials = Some(generation);
+            }
         }
     }
 }
 
+/// 本次监听关闭后销毁整个业务运行时，确保每次维护前回收所有分离任务
 fn run_generation(
     args: RunArgs,
     shutdown: impl Future<Output = Result<()>>,
-    recovery: Recovery,
-    backup: Option<Arc<Backup>>,
-    sessions: Arc<
-        tokio::sync::Mutex<std::collections::HashMap<String, tunnel_session::LoginSession>>,
-    >,
-) -> Result<Outcome> {
+    database_guard: Option<&GatewayDatabaseGuard>,
+    backup: Arc<Backup>,
+    sessions: Arc<Mutex<HashMap<String, LoginSession>>>,
+) -> Result<generation::Exit> {
     let runtime = runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("启动网关运行时失败")?;
-    let mut lease = None::<LeaseGuard>;
-    let (expire, expired) = oneshot::channel();
-    let mut cancellation = (recovery != Recovery::Disabled).then_some(expire);
-    let outcome = runtime.block_on(async {
+    runtime.block_on(async {
+        let wait_lost = async {
+            match database_guard {
+                Some(guard) => guard.wait_lost().await,
+                None => std::future::pending().await,
+            }
+        };
         let mut shutdown = std::pin::pin!(shutdown);
-        if recovery == Recovery::Disabled {
-            return Outcome::Finished(
-                generation::run(args, &mut lease, shutdown.as_mut(), recovery, &mut cancellation, backup, sessions)
-                    .await,
-            );
-        }
         tokio::select! {
             biased;
-            Ok(()) = expired => Outcome::LeaseExpired,
-            result = generation::run(args, &mut lease, shutdown.as_mut(), recovery, &mut cancellation, backup, sessions) => {
-                Outcome::Finished(result)
+            result = wait_lost => {
+                result?;
+                anyhow::bail!("外部数据库单实例锁监视已结束")
             }
+            result = generation::run(args, database_guard, shutdown.as_mut(), backup, sessions) => result,
         }
-    });
-
-    // 丢弃整代运行时以回收分离任务和套接字，独立看门狗同时守住硬截止。
-    drop(runtime);
-    if let Some(lease) = lease {
-        lease.retire(matches!(outcome, Outcome::Finished(_)));
-    }
-    Ok(outcome)
+    })
 }

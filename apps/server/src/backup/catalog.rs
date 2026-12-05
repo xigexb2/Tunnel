@@ -1,17 +1,19 @@
-//! 独立于被备份数据库持久化策略、执行记录与完整性摘要。
+//! 在数据库运行状态中持久化备份策略、归档索引与完整性摘要。
 
 use super::s3;
 use anyhow::{Context, Result, ensure};
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::Path;
 use tunnel_management::backup::{
     BackupDestination, BackupSchedule, BackupSettingsUpdate, BackupStorage,
 };
+use tunnel_storage::Database;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
-mod crypto;
+pub(super) const NAMESPACE: &str = "backup";
+pub(super) const KEY: &str = "catalog";
 
 const MAX_RECORDS: usize = 2048;
 
@@ -23,23 +25,42 @@ pub(super) struct Catalog {
     pub records: Vec<Record>,
     pub restore: Option<Restore>,
     pub last_scheduled: Option<NaiveDate>,
+    pub schedule_changed_at: Option<chrono::DateTime<Utc>>,
 }
 
 impl Catalog {
-    /// 加载当前卷的已加密目录，没有索引时初始化默认策略
-    pub(super) fn load(root: &Path) -> Result<Self> {
-        let Some(payload) = crypto::load(root)? else {
+    /// 解码数据库中的索引，尚未设置时使用默认策略。
+    pub(super) fn decode(payload: Option<&[u8]>) -> Result<Self> {
+        let Some(payload) = payload else {
             return Ok(Self::default());
         };
-        let catalog: Self = serde_json::from_slice(&payload)?;
+        let catalog: Self = serde_json::from_slice(payload)?;
         ensure!(catalog.records.len() <= MAX_RECORDS, "备份记录数量超过上限");
         Ok(catalog)
     }
 
-    /// 先持久化备份目录，调用端再交换进程内状态
-    pub(super) fn save(&self, root: &Path) -> Result<()> {
+    /// 直接读取数据库索引，HTTP 请求取消后仍可观察已提交的变更。
+    pub(super) async fn load(db: &Database) -> Result<Self> {
+        let payload = db.runtime_value(NAMESPACE, KEY).await?.map(Zeroizing::new);
+        Self::decode(payload.as_deref().map(Vec::as_slice))
+    }
+
+    /// 使用维护连接读取当前数据库实际包含的索引。
+    pub(super) async fn load_locked(
+        db: &mut tunnel_storage::maintenance::MaintenanceGuard,
+    ) -> Result<Self> {
+        let payload = db.backup_catalog().await?.map(Zeroizing::new);
+        Self::decode(payload.as_deref().map(Vec::as_slice))
+    }
+
+    pub(super) fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
         ensure!(self.records.len() <= MAX_RECORDS, "备份记录数量超过上限");
-        crypto::save(root, zeroize::Zeroizing::new(serde_json::to_vec(self)?))
+        Ok(Zeroizing::new(serde_json::to_vec(self)?))
+    }
+
+    /// 提交数据库索引，提交期间临时序列化凭据随缓冲区清零。
+    pub(super) async fn save(&self, db: &Database) -> Result<()> {
+        db.set_runtime_value(NAMESPACE, KEY, &self.encode()?).await
     }
 
     /// 判断是否已有运行中的备份或恢复任务

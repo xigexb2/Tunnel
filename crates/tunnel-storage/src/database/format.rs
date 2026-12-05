@@ -3,7 +3,7 @@
 use super::{
     catalog::{Catalog, table_definition},
     connection::{MaintenanceConnection, MaintenanceSession, RuntimeConnection},
-    definition, indexes,
+    definition, indexes, runtime_state,
 };
 use crate::Backend;
 use anyhow::{Context, Result, ensure};
@@ -53,7 +53,7 @@ pub(super) async fn inspect(
         );
     }
     for ddl in tables() {
-        catalog.validate(ddl, ready)?;
+        catalog.validate(&runtime_state::table_ddl(backend, ddl), ready)?;
     }
     if ready {
         for ddl in index_statements() {
@@ -126,7 +126,7 @@ async fn install(connection: &mut MaintenanceSession<'_>, backend: Backend) -> R
     }
     let catalog = Catalog::read(connection, backend).await?;
     for ddl in tables() {
-        catalog.validate(ddl, true)?;
+        catalog.validate(&runtime_state::table_ddl(backend, ddl), true)?;
     }
     let changed = connection
         .execute(
@@ -162,6 +162,6 @@ fn dialect_ddl(backend: Backend, statement: &str) -> Cow<'_, str> {
             "{statement} ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
         ))
     } else {
-        Cow::Borrowed(statement)
+        runtime_state::table_ddl(backend, statement)
     }
 }

@@ -86,7 +86,7 @@ impl Progress<'_> {
 }
 
 impl Database {
-    /// 同一事务提交指针和操作状态，失败时目录只是尚未选中的候选
+    /// 同一事务验证候选回执并提交材料指针及轮换状态
     pub async fn publish_managed_rotation(
         &self,
         operation: &Operation,
@@ -97,6 +97,12 @@ impl Database {
         reopen: bool,
     ) -> Result<bool> {
         let mut tx = self.lock_native_notifications().await?;
+        if !self
+            .managed_candidate_ready(&mut tx, current_digest, &operation.id, candidate_digest)
+            .await?
+        {
+            return Ok(false);
+        }
         let selected = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
                 "UPDATE managed_bootstrap SET material_digest=? WHERE id=1 AND installation_id=? \

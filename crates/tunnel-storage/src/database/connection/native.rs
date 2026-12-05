@@ -157,15 +157,6 @@ impl RuntimeConnection for MaintenanceSession<'_> {
         dispatch!(Self, self, connection => connection.flag(sql, argument).await)
     }
 
-    async fn active_lease(
-        &mut self,
-        sql: &str,
-        instance: &str,
-        generation: i64,
-    ) -> sqlx::Result<bool> {
-        dispatch!(Self, self, connection => connection.active_lease(sql, instance, generation).await)
-    }
-
     async fn schema_format(&mut self) -> Result<Option<(String, i64)>> {
         dispatch!(Self, self, connection => connection.schema_format().await)
     }
@@ -182,15 +173,6 @@ impl RuntimeConnection for MaintenanceConnection {
 
     async fn flag(&mut self, sql: &str, argument: Option<i64>) -> sqlx::Result<bool> {
         self.session().flag(sql, argument).await
-    }
-
-    async fn active_lease(
-        &mut self,
-        sql: &str,
-        instance: &str,
-        generation: i64,
-    ) -> sqlx::Result<bool> {
-        self.session().active_lease(sql, instance, generation).await
     }
 
     async fn schema_format(&mut self) -> Result<Option<(String, i64)>> {

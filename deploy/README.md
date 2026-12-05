@@ -6,18 +6,23 @@
 
 ## 数据和日志目录
 
-服务端和客户端启动时默认在可执行文件旁创建 `data/` 和 `logs/`。容器默认使用 `/app/data` 和 `/app/logs`，Compose 示例把宿主目录 `./data` 和 `./logs` 分别挂载到这两个位置。
+服务端运行状态保存在数据库，包括账号、角色、托管证书、密钥和运行时快照。SQLite 将 `state.db` 及其附属文件放入 `data/`，容器内为 `/app/data`。MySQL 和 PostgreSQL 部署连接专用数据库。客户端仍在本机 `data/` 保存身份。
 
-自定义目录时，命令行的 `--data-path`、`--log-path` 优先于环境变量 `TUNNEL_DATA_PATH`、`TUNNEL_LOG_PATH`，再到配置文件的 `data_path`、`log_path`。只设置数据目录时，日志写到该目录同级的 `logs/`。例如 `/srv/tunnel/state` 对应 `/srv/tunnel/logs`。程序会在有权限的位置创建缺失的目录。容器使用自定义路径时，一并调整相应的可写挂载。证书和配置文件继续按各自的配置路径读取。 [配置参考](../docs/zh-cn/reference.md#数据和日志目录)
+通过 `--data-path`、`--log-path`、`TUNNEL_DATA_PATH`、`TUNNEL_LOG_PATH` 或配置文件自定义目录。`logs/` 保存可清理的运行日志。服务端使用独立的 `backups/` 目录，容器内为 `/app/backups`，可用 `TUNNEL_BACKUP_DIR` 覆盖。证书和配置文件继续使用各自的配置路径。 [配置参考](../docs/zh-cn/reference.md#数据和日志目录)
 
 ## Docker Compose 启动
 
-在 Linux 服务端和各客户端分别建部署目录，复制各自的 Compose 文件。两端镜像均内置 `/app/app.yml`。将模板中的 `RELEASE_TAG` 替换为同一版本的实际镜像标签。在各自的部署目录运行 `docker compose pull server` 或 `docker compose pull client`，也可加载已构建的对应镜像。绑定挂载使用相对路径，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
+在 Linux 部署一个网关实例，并在网关和各客户端分别建部署目录，复制各自的 Compose 文件。两端镜像均内置 `/app/app.yml`。将模板中的 `RELEASE_TAG` 替换为同一版本的实际镜像标签。在各自的部署目录运行 `docker compose pull server` 或 `docker compose pull client`，也可加载已构建的对应镜像。绑定挂载使用相对路径，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
 
-首次启动前，在各自部署目录准备 `cert/`、`data/` 和 `logs/`。模板要求挂载源目录已存在。用以下命令创建新的数据和日志目录，并将私有读写权限授予容器用户。
+首次启动前分别创建所需挂载。MySQL 或 PostgreSQL 服务端准备 `cert/` 和 `backups/`。SQLite 服务端额外准备独立的 `data/` 并挂载到 `/app/data`。客户端准备 `cert/`、`data/` 和 `logs/`。
 
 ```sh
 mkdir -p cert
+# 服务端部署目录。
+sudo install -d -m 0700 -o 10001 -g 10001 backups
+# SQLite 服务端另外创建 data 并启用模板中的对应挂载。
+sudo install -d -m 0700 -o 10001 -g 10001 data
+# 客户端部署目录。
 sudo install -d -m 0700 -o 10001 -g 10001 data logs
 ```
 
@@ -35,7 +40,7 @@ security_opt:
 此示例使用 `network_mode: host`。使用桥接网络时，由部署方通过 Docker 的 `ports` 映射所需的 TCP 和 UDP 端口。
 
 1. Compose 模板要求设置 `TUNNEL_HOST`。填写客户端实际连接的网关域名或 IP，网关证书的 SAN 使用这个值。程序也可通过 `--host` 或配置文件中的 `host` 读取该值，缺少时拒绝启动。默认使用 MySQL，连接串由 `TUNNEL_DATABASE_URL` 提供。选择 PostgreSQL 或 SQLite 时将 `TUNNEL_DATABASE` 设为 `postgres` 或 `sqlite`。使用 MySQL 或 PostgreSQL 时，创建专用空库并授予其账号建表和数据写入权限。首次启动直接建立完整的当前结构，遇到不支持的数据库格式会拒绝启动。
-2. 在离线环境生成 ML-DSA-65 根 CA 并签发 Tunnel CA。将生成的 `root.pem`、`issuer.pem` 和 `issuer.key` 放到服务端部署目录的 `cert/`。将 `issuer.key` 的属主设为容器用户 UID `10001`，权限设为 `0600`。确保 UID/GID `10001:10001` 能读取这三个文件并写入 `data/`、`logs/`。首次启动通过 `TUNNEL_MANAGED_PKI_SEED` 导入材料，根私钥留在离线环境。 [生成根 CA](../docs/zh-cn/setup.md#生成根-ca)
+2. 在离线环境生成 ML-DSA-65 根 CA 并签发 Tunnel CA。将生成的 `root.pem`、`issuer.pem` 和 `issuer.key` 放到服务端部署目录的 `cert/`。将 `issuer.key` 的属主设为容器用户 UID `10001`，权限设为 `0600`。确保 UID/GID `10001:10001` 能读取这三个文件和写入备份目录。SQLite 部署还需可写的数据库目录。首次启动通过 `TUNNEL_MANAGED_PKI_SEED` 导入材料，根私钥留在离线环境。 [生成根 CA](../docs/zh-cn/setup.md#生成根-ca)
 3. 首次启动导出 12–256 字节的 `TUNNEL_INIT_ADMIN_PASSWORD`，再执行 `docker compose up -d --pull never server`。空库安装只创建 `admin`。在服务端本机打开 `http://127.0.0.1:9650/`，远程浏览器使用配置好的 Nginx HTTPS 地址。用 `admin` 和初始密码登录。初始化成功后可移除环境变量，后续启动使用数据库保存的密码哈希。
 
 服务端默认监听下列端口。
@@ -67,13 +72,11 @@ security_opt:
 
 TCPMUX 在管理台的「穿透映射 → 路由穿透 → 业务路由」中创建，从端口池选择监听端口。 [TCPMUX 示例](../docs/zh-cn/examples.md#用-tcpmux-共享-tcp-入口)
 
-流量统计的待确认批次默认关闭磁盘持久化。需要时，在服务端 Compose 的 `environment` 中设置 `TUNNEL_FLOW_JOURNAL: "true"`。待确认批次保存在数据目录的 `flow-journal/`，使用默认挂载时在宿主机 `./data/flow-journal/` 下。 [服务端配置](../docs/zh-cn/reference.md#服务端配置)
-
 XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到提供端所用的工作中继。探测地址按网关主机名解析。容器使用桥接网络时，向客户端开放与探测监听相同的 UDP 端口。
 
 在「资源 → 端口资源」登记 `1–65535` 范围内的业务端口后，才能创建原生 TCP 或 UDP 映射。TCP 和 UDP 可分别使用同一业务端口号，网关在各映射启用并生效后按需监听。服务端自身的监听端口号保留给服务端。端口池和端口组初始为空。
 
-单网关部署可在管理台「系统 → 系统设置 → 备份」创建并恢复服务端归档。使用停机文件备份时，停止服务端后复制数据目录和日志目录，SQLite 默认随数据目录复制，MySQL 或 PostgreSQL 使用数据库工具备份。离线备份根 CA 证书和根私钥。恢复后设置服务账号所需的属主与权限，再启动服务。客户端备份包含数据目录、登记密钥和连接配置。 [备份与恢复](../docs/zh-cn/reference.md#备份与恢复)
+单网关部署可在管理台「系统 → 系统设置 → 备份」创建并恢复数据库归档。停机备份 SQLite 可用 `server backup-sqlite`。MySQL 或 PostgreSQL 使用对应数据库工具。另行备份离线根 CA、启动配置和显式设置的外部材料。客户端备份保留本机身份、登记密钥和连接配置。 [备份与恢复](../docs/zh-cn/reference.md#备份与恢复)
 
 ### 客户端
 
@@ -91,27 +94,26 @@ XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到�
 
 ### 重新部署与验收
 
-1. 在现有部署目录记录当前镜像和配置，备份数据库、数据目录、日志及证书。保留挂载路径、服务端密钥和客户端身份。完整数据卷备份也应保留 `.tunnel-backups` 中的索引与密钥。 [备份与恢复](../docs/zh-cn/reference.md#备份与恢复)
+1. 记录当前镜像和启动配置。备份专用数据库、独立备份目录和显式配置的外部材料。客户端保留本机身份及连接配置。 [备份与恢复](../docs/zh-cn/reference.md#备份与恢复)
 2. 准备与目标主机架构匹配的镜像，在各自的部署目录运行 `docker compose config --quiet`。待计划中的备份或恢复完成后，先部署服务端，再部署客户端。使用对应角色的 `docker compose up -d --pull never` 命令应用镜像和配置，服务重建期间连接会中断。
 3. 在服务端主机请求 `http://127.0.0.1:9650/api/v1/openapi.json`，确认管理监听响应。使用 Nginx 时，检查配置并通过上线域名访问同一路径，再登录控制台核对设备与映射。控制台和客户端状态应一致，客户端命令返回的 `phase` 为 `online`。最后通过一条已启用的映射核对实际业务转发。
 
-配置了独立指标监听时，可在该监听上用 `/healthz` 检查服务状态，用 `/readyz` 检查数据库可达性与网关租约。维护或切换期间，监听可能暂时关闭。 [监控端点](../docs/zh-cn/reference.md#运行状态与指标)
+配置了独立指标监听时，可在该监听上用 `/healthz` 检查服务状态，用 `/readyz` 检查数据库可达性。备份、恢复等维护任务可能暂时关闭指标监听。 [监控端点](../docs/zh-cn/reference.md#运行状态与指标)
 
 ## Docker 启动
 
-使用相同的服务端和客户端目录并准备挂载文件。下列命令使用本页构建的两个本地镜像。启动服务端前在当前 shell 中导出上一节所述的 `TUNNEL_HOST` 和 `TUNNEL_DATABASE_URL`，首次启动还需导出 `TUNNEL_INIT_ADMIN_PASSWORD`。
+使用相同的服务端和客户端目录并准备挂载文件。下列命令使用本页构建的两个本地镜像。启动服务端前在当前 shell 中导出上一节所述的 `TUNNEL_HOST` 和 `TUNNEL_DATABASE_URL`，首次启动还需导出 `TUNNEL_INIT_ADMIN_PASSWORD`。示例服务端使用外部数据库，SQLite 部署还需挂载 `./data` 到 `/app/data`。
 
 ```sh
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -e TUNNEL_HOST -e TUNNEL_DATABASE -e TUNNEL_DATABASE_URL \
   -e TUNNEL_DATA_PATH -e TUNNEL_LOG_PATH \
-  -e TUNNEL_FLOW_JOURNAL \
+  -e TUNNEL_BACKUP_DIR=/app/backups \
   -e TUNNEL_INIT_ADMIN_PASSWORD \
   -e TUNNEL_MANAGED_PKI_SEED=/app/cert \
   --mount "type=bind,src=$PWD/cert,dst=/app/cert,readonly" \
-  --mount "type=bind,src=$PWD/data,dst=/app/data" \
-  --mount "type=bind,src=$PWD/logs,dst=/app/logs" \
+  --mount "type=bind,src=$PWD/backups,dst=/app/backups" \
   tunnel-local/server:dev
 ```
 
@@ -139,8 +141,6 @@ docker run -d --restart always --name tunnel-client --network host \
 ./server --config ./server.yml run --managed-pki-seed ./pki
 ./client --config ./client.yml run
 ```
-
-需要持久化待确认的流量统计时，在服务端配置中设置 `flow_journal: true`，或执行 `./server --config ./server.yml run --flow-journal`。
 
 ## 从源码部署
 

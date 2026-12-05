@@ -18,13 +18,6 @@ pub(crate) trait RuntimeConnection: Send {
         argument: Option<i64>,
     ) -> impl Future<Output = sqlx::Result<bool>> + Send;
 
-    fn active_lease(
-        &mut self,
-        sql: &str,
-        instance: &str,
-        generation: i64,
-    ) -> impl Future<Output = sqlx::Result<bool>> + Send;
-
     fn schema_format(&mut self) -> impl Future<Output = Result<Option<(String, i64)>>> + Send;
 
     fn verify_recovery_idle(&mut self) -> impl Future<Output = Result<()>> + Send;
@@ -45,20 +38,6 @@ macro_rules! statement_and_flags {
                 query = query.bind(argument);
             }
             Ok(query.fetch_one(self).await? == Some(1))
-        }
-
-        async fn active_lease(
-            &mut self,
-            sql: &str,
-            instance: &str,
-            generation: i64,
-        ) -> sqlx::Result<bool> {
-            Ok(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-                .bind(instance)
-                .bind(generation)
-                .fetch_optional(self)
-                .await?
-                .is_some())
         }
 
         async fn verify_recovery_idle(&mut self) -> Result<()> {

@@ -16,7 +16,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tunnel_authorization::Permission;
 use tunnel_session::State;
@@ -79,17 +79,16 @@ impl Document {
 pub struct Appearance(Arc<Inner>);
 
 struct Inner {
-    path: PathBuf,
+    state: Arc<State>,
     document: RwLock<Document>,
     writing: Mutex<()>,
 }
 
 impl Appearance {
-    pub async fn open(data: &std::path::Path) -> Result<Self> {
-        let path = data.join("console-appearance.json");
-        let read = path.clone();
+    /// 从数据库加载并校验外观快照。
+    pub async fn open(state: &Arc<State>) -> Result<Self> {
+        let document = persistence::load(&state.db).await?;
         let document = tokio::task::spawn_blocking(move || {
-            let document = persistence::load(&read)?;
             document
                 .validate()
                 .map_err(|error| anyhow::anyhow!(error.1))?;
@@ -98,7 +97,7 @@ impl Appearance {
         .await
         .context("读取管理台外观设置任务失败")??;
         Ok(Self(Arc::new(Inner {
-            path,
+            state: state.clone(),
             document: RwLock::new(document),
             writing: Mutex::new(()),
         })))
@@ -117,14 +116,16 @@ impl Appearance {
                 "外观设置已更新，请刷新后重试",
             ));
         }
-        let path = self.0.path.clone();
-        let next = tokio::task::spawn_blocking(move || {
+        let (next, encoded) = tokio::task::spawn_blocking(move || {
             change.apply(&mut next)?;
-            persistence::save(&path, &next).map_err(unavailable)?;
-            Ok::<_, ApiError>(next)
+            let encoded = serde_json::to_vec(&next).map_err(unavailable)?;
+            Ok::<_, ApiError>((next, encoded))
         })
         .await
         .map_err(unavailable)??;
+        persistence::save(&self.0.state.db, &encoded)
+            .await
+            .map_err(unavailable)?;
         let result = next.describe();
         *self.0.document.write().await = next;
         Ok(result)
@@ -229,7 +230,7 @@ async fn update(
     let Json(change) = Json::<Change>::from_request(request, &state)
         .await
         .map_err(|error| ApiError(error.status(), "外观设置格式或大小无效"))?;
-    // 保存一旦开始，请求断开后仍须完成磁盘替换和内存更新。
+    // 保存一旦开始，请求断开后仍须完成数据库提交和内存更新。
     tokio::spawn(async move {
         let result = appearance.commit(change).await?;
         state.history.operation(

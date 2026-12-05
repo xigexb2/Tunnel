@@ -13,7 +13,6 @@ Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-en
 | `host` | Required gateway hostname or IP address that clients connect to. The gateway certificate includes it as a subject alternative name (SAN). The server reads `--host` first, then `TUNNEL_HOST`, then `host` from the configuration file. Startup fails if none supplies a value. |
 | `database` | Defaults to `sqlite`. For `postgres` or `mysql`, set `TUNNEL_DATABASE_URL`. Startup creates the complete current schema in an empty database. The server rejects unsupported database formats. |
 | `data_path`, `log_path` | [Data and log directories](#data-and-log-directories), shared by both binaries. |
-| `flow_journal` | Persist pending traffic statistics batches. Defaults to `false`. When enabled, pending batches are saved in `flow-journal/` under the data directory. Enable it with `--flow-journal` or `TUNNEL_FLOW_JOURNAL=true`. |
 | `managed_pki_seed` | PQC material to import on first installation. The directory contains `root.pem`, `issuer.pem`, and `issuer.key`. Set it with `--managed-pki-seed` or `TUNNEL_MANAGED_PKI_SEED`. [Offline issuance](setup.md#generate-a-root-ca) |
 | `admin_password` | Initial password used to create the built-in administrator account `admin`. Also available as `--admin-password` or `TUNNEL_INIT_ADMIN_PASSWORD`. |
 | `admin_password_file` | Optional initial password file. The server reads it only when it first initializes `admin`. |
@@ -30,13 +29,12 @@ Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-en
 | Key | Default | Purpose |
 | --- | --- | --- |
 | `database_url` | — | PostgreSQL or MySQL connection string. You can also provide it through `TUNNEL_DATABASE_URL`. |
-| `gateway_node_id` | — | Wait for a lease as an HA candidate with PostgreSQL or MySQL. Use 1–64 ASCII letters, digits, dots, underscores or hyphens. Environment variable `TUNNEL_GATEWAY_NODE_ID`. Candidates in the same group use a shared database and persistent data directory so the next active gateway reads the current role settings and associated keys. Sign in to the console again after a new election. |
-| `pki` | — | External PKI directory. Supply either a fixed transport token or a token ring. |
-| `device_key_secret_file` | — | Server-side secret file used to protect client key records. The default is `data/secrets/device-key.secret`. Environment variable `TUNNEL_DEVICE_KEY_SECRET_FILE`. |
-| `transport_token_file` | — | Fixed transport token file for external PKI. |
-| `transport_token_ring_file` | — | Rotatable transport token ring for external PKI. Mutually exclusive with the fixed token. |
+| `pki` | — | External PKI directory to import at first installation. Supply an initial transport token or token ring. Subsequent starts use database materials. |
+| `device_key_secret_file` | — | Optional device wrapping key file for first installation. The server generates the key if omitted and uses the database copy thereafter. Environment variable `TUNNEL_DEVICE_KEY_SECRET_FILE`. |
+| `transport_token_file` | — | Initial fixed transport token file for importing external PKI. |
+| `transport_token_ring_file` | — | Initial transport token ring for importing external PKI. Mutually exclusive with the fixed token. |
 | `flow_batch_devices` | `256` | Number of device, credential and mapping combinations scanned per batch, 1–1024. |
-| `mqtt_profiles` | — | Optional MQTT relay configuration file. Set with `--mqtt-profiles` or `TUNNEL_MQTT_PROFILES` and restart the server after edits. Enabled relays require an ML-DSA-65 broker CA. Relays with `enabled: false` can omit the CA. You can also manage relays under **Resources → MQTT Relays**. [Server MQTT settings](#geox-data-download-proxies-and-mqtt-relays) |
+| `mqtt_profiles` | — | Optional initial MQTT relay configuration file. Set with `--mqtt-profiles` or `TUNNEL_MQTT_PROFILES`. Tunnel imports the file when it initializes MQTT settings and loads the database on later starts. Enabled relays require an ML-DSA-65 broker CA. Relays with `enabled: false` can omit the CA. Create or manage console-controlled relays under **Resources → MQTT Relays**. [Server MQTT settings](#geox-data-download-proxies-and-mqtt-relays) |
 | `device_web` / `device_web_host` | — | Shared mutual-TLS web listener for control, relay and access, paired with its one allowed DNS name or IP. Set both fields together. |
 | `quic_relay` | Same as `relay` | Override the QUIC relay UDP address. |
 | `tcp_relay` / `ws_tls_relay` | — | Dedicated TCP/TLS work relay, or WebSocket work relay with mutual TLS inside. |
@@ -85,7 +83,7 @@ Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路�
 
 Fixed business listeners use `http_proxy` for dedicated WS, `https_terminate` for dedicated WSS, and `https_proxy` for HTTPS SNI passthrough. Dedicated WebSocket TCP/UDP routes also require a registered listener port. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup. When Tunnel terminates TLS, upload each domain’s ML-DSA-65 certificate chain and private key under **Domains and Certificates**. Peers need support for `X25519MLKEM768`. With HTTPS passthrough, the target service completes the TLS handshake.
 
-By default, the management listener bans a client IP for 30 days on its eleventh consecutive failed password verification and keeps up to 10,000 active bans. These limits can be changed under **Security → Security Management**. Bans are saved in the local data directory and survive a restart. When the list fills up, the listener evicts the oldest ban. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
+By default, the management listener bans a client IP for 30 days on its eleventh consecutive failed password verification and keeps up to 10,000 active bans. These limits can be changed under **Security → Security Management**. Bans are saved in the database and survive a restart. When the list fills up, the listener evicts the oldest ban. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
 
 ## Binary tunnel protocols
 
@@ -180,17 +178,17 @@ Use `server run --help`, `client --help`, and `client run --help` from the same 
 | `data_path` | `--data-path` | `TUNNEL_DATA_PATH` | `data/` beside the executable, or `/app/data` in Docker. |
 | `log_path` | `--log-path` | `TUNNEL_LOG_PATH` | `logs/` beside the data directory, or `/app/logs` in Docker with the default data path. |
 
-The program creates missing directories on startup. With only `data_path` set to `/srv/tunnel/state`, logs go to `/srv/tunnel/logs`. If you use custom paths inside a container, mount writable directories at those paths. The program reads startup configuration and external certificates from their respective configured paths.
+For a SQLite server, `data_path` holds only `state.db` and its WAL, SHM, and lock files. The database stores runtime settings, accounts and permissions, managed certificates and keys, traffic data, and state snapshots. MySQL and PostgreSQL deployments use a dedicated database. Clients keep their identity and local state in their own data directory. Files in `logs/` are disposable operational logs. Startup configuration and explicitly referenced external inputs use their configured paths.
 
 ## Backup and restore
 
-A system administrator can open **System → System Settings → Backup**. Full backup and restore require a single gateway with exclusive use of its database and separate data and log directories. The gateway temporarily closes its listeners during either operation, interrupting console and client connections.
+A system administrator can open **System → System Settings → Backup**. Full backup and restore require a single gateway with exclusive use of its database and a separate writable backup directory. The gateway temporarily closes its listeners during either operation, interrupting console and client connections.
 
-- **Storage and schedule.** Choose local or S3-compatible storage. Local archives are stored in `.tunnel-backups/` under the data directory. S3 requires an endpoint, region, bucket, and access credentials, with optional prefix and path-style addressing. Use an HTTPS endpoint. A loopback IP can use HTTP with path-style addressing. Test upload, read, and cleanup access before saving. Changing the destination applies to new archives. Existing S3 records keep the bucket, prefix, and credentials used when they were created. Scheduled backups are enabled by default and run daily at midnight in `Asia/Shanghai`. Expiration is checked after each successful backup, with a default retention period of seven days.
+- **Storage and schedule.** Choose local or S3-compatible storage. Local archives are stored in the separate backup directory. The Docker default is `/app/backups`. Set `TUNNEL_BACKUP_DIR` to use a different location. S3 requires an endpoint, region, bucket, and access credentials, with optional prefix and path-style addressing. Use an HTTPS endpoint. A loopback IP can use HTTP with path-style addressing. Test upload, read, and cleanup access before saving. Changing the destination applies to new archives. Existing S3 records keep the bucket, prefix, and credentials used when they were created. Scheduled backups are enabled by default and run daily at midnight in `Asia/Shanghai`. Expiration is checked after each successful backup, with a default retention period of seven days.
 - **Scheduled delays.** If a backup or restore is active at the scheduled time, the backup runs when the gateway becomes idle that same day. A service start or schedule change applies from the next scheduled time. If daylight saving time skips the scheduled time, the backup is due at the first valid time that day. When clocks turn back, the first occurrence of the scheduled time applies.
-- **Archive contents.** Each `.tar.gz` contains `database.sql` from the configured database engine, files from the data and log directories, and an integrity manifest. Archive creation skips backup storage, SQLite database and sidecar files, log locks, and temporary restore files. Limit read access to the archives. Back up startup configuration and explicitly configured online PKI outside these directories separately. Store the root private key offline.
-- **Backup catalog.** The server keeps an AES-256-GCM authenticated, encrypted catalog locally, including S3 locations and credentials. When backing up or restoring the entire data volume, preserve `.tunnel-backups/catalog.sealed` and `.tunnel-backups/catalog.key` as a pair and restrict access. If the backup directory contains only the plaintext `catalog.json` index, the current server rejects that index at startup.
-- **Create, download, and restore.** Select **Manual Backup** to submit a job and download the archive when the record completes. The server checks the size and SHA-256 digest of downloads and verifies the archive again before restoration. Select a completed record and review the overwrite scope. Confirm with the administrator's two-factor code, or with the current password if two-factor authentication is off. Restoration uses an archive from the same database engine and replaces the database, data, and logs, removing records and files created after the backup. When the gateway returns, check the restore result, client connections, and mappings.
+- **Archive contents.** Each `.tar.gz` contains `database.sql`, a complete logical dump of the dedicated database, and an integrity manifest. SQLite storage files, logs, and the backup directory are separate from the archive. Restrict read access because the database contains managed certificates and keys. Keep separate backups of startup configuration and explicitly referenced external inputs. Store the root private key offline.
+- **Backup catalog.** The database holds the backup settings and archive catalog. Restore reverts the backup settings and retains the current archive records. The separate backup directory holds local archives, temporary files, and restore checkpoints. S3 storage also uses this directory.
+- **Create, download, and restore.** Select **Manual Backup** to submit a job and download the archive when the record completes. The server checks the size and SHA-256 digest of downloads and verifies the archive again before restoration. Select a completed record and review the overwrite scope. Confirm with the administrator's two-factor code, or with the current password if two-factor authentication is off. Restoration uses an archive from the same database engine and replaces the entire database, removing records created after the backup. When the gateway returns, check the restore result, client connections, and mappings.
 
 For native installations, make the tools for the selected database engine available on the server process's `PATH`. The repository's server images include SQLite, PostgreSQL, and MariaDB command-line tools. Include tools for your database engine when building a custom image.
 
@@ -210,11 +208,11 @@ Configure `metrics` and `metrics_token_file` to enable these endpoints on a dedi
 
 | Path | Check |
 | --- | --- |
-| `/healthz` | Returns `200` when the listener is up. Under HA it also checks the current gateway generation and returns `503` when the lease is lost. |
-| `/readyz` | Also checks database reachability and rechecks the HA lease before responding. Returns `503` when the database is unavailable. |
+| `/healthz` | Returns `200` when the metrics listener is up. |
+| `/readyz` | Checks the gateway's database connection. Returns `200` when the connection is available and `503` when the database is unavailable. |
 | `/metrics` | Returns Prometheus text metrics after verifying the dedicated Bearer token. |
 
-All three endpoints support GET and HEAD. Health and readiness queries are available directly. In HA mode, health and readiness responses from an active gateway include `X-Xigexb-Gateway-Generation`. The metrics listener may close temporarily during maintenance or failover. [Metrics implementation](../../apps/server/src/metrics.rs)
+All three endpoints support GET and HEAD. Health and readiness queries are available directly. Maintenance tasks such as backup and restore may temporarily close the metrics listener. [Metrics implementation](../../apps/server/src/metrics.rs)
 
 ## Common commands
 

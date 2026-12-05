@@ -7,20 +7,21 @@ use std::{collections::BTreeMap, sync::Arc};
 use tunnel_storage::DeviceKeyCipher;
 use uuid::Uuid;
 
-pub(super) fn materialize(
-    file_profiles: &Profiles,
-    saved: &Document,
-    cipher: &DeviceKeyCipher,
-) -> Result<Profiles> {
+/// 恢复内存中可连接和导出的中继配置，并保留部署记录的只读来源标记。
+pub(super) fn materialize(saved: &Document, cipher: &DeviceKeyCipher) -> Result<Profiles> {
     ensure!(
-        saved.len() <= MAX_PROFILES,
+        saved.values().filter(|entry| entry.profile.managed).count() <= MAX_PROFILES,
         InvalidProfile("MQTT 中继最多保存 128 个")
     );
-    let mut profiles = file_profiles.clone();
-    for (id, profile) in saved {
-        ensure!(Uuid::parse_str(id).is_ok(), "MQTT 中继标识无效");
+    let mut profiles = Profiles::new();
+    for (id, entry) in saved {
+        let profile = &entry.profile;
         ensure!(
-            profile.clients.len() <= MAX_CLIENTS,
+            !profile.managed || Uuid::parse_str(id).is_ok(),
+            "MQTT 中继标识无效"
+        );
+        ensure!(
+            !profile.managed || profile.clients.len() <= MAX_CLIENTS,
             "每个中继最多配置 32 个独立客户端账号"
         );
         let ca_inline = profile
@@ -68,12 +69,9 @@ pub(super) fn materialize(
             ca_inline,
             server,
             clients,
-            managed: true,
+            managed: profile.managed,
         };
-        ensure!(
-            profiles.insert(id.clone(), Arc::new(profile)).is_none(),
-            "MQTT 中继标识已被部署配置占用"
-        );
+        profiles.insert(id.clone(), Arc::new(profile));
     }
     Ok(profiles)
 }

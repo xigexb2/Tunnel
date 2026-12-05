@@ -293,10 +293,10 @@ onUnmounted(() => {
           <span v-if="row.result_code === 'managed_ca_reload_required'">{{ outcomeLabel(row.result_code) }}</span>
           <span v-else-if="row.result_code === 'managed_restart_required'">
             新配置已保存，重启后可在这里核对生效版本。
-            <template v-if="row.resource === 'pki_trust'">根 CA 证书文件 <code>{{ 'secrets/managed/generations/' + row.target_generation + '/pki/root.pem' }}</code></template>
-            <template v-if="row.resource === 'transport_token' && row.action === 'rotate'">请安全分发口令文件 <code>{{ 'secrets/managed/generations/' + row.target_generation + '/transport.token' }}</code>。</template>
+            <template v-if="row.resource === 'pki_trust'">先向客户端分发新根 CA 的公开证书，再启用新签发材料。</template>
+            <template v-if="row.resource === 'transport_token' && row.action === 'rotate'">确认客户端已刷新通信口令，再退役旧口令。</template>
           </span>
-          <span v-else-if="row.status === 'waiting_external'">请部署数据目录下 <code>{{ 'secrets/rotation-stages/pki/' + row.id }}</code> 中的证书文件，重启后在这里查看结果。</span>
+          <span v-else-if="row.status === 'waiting_external'">请完成外部证书部署，然后在这里查看轮换状态。</span>
           <span v-else-if="row.resource === 'wrapping_key'">已检查 {{ row.scanned }} 条，更新 {{ row.changed }} 条。<template v-if="row.result_code">{{ outcomeLabel(row.result_code) }}</template></span>
           <span v-else>{{ outcomeLabel(row.result_code) }}</span>
         </template>

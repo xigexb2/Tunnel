@@ -10,6 +10,7 @@ use ring::{
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, env, fs::File, io::Read, path::Path};
+use zeroize::{Zeroize, Zeroizing};
 
 const MAX_KEYS: usize = 8;
 const MAX_PLAINTEXT: usize = 8192;
@@ -29,6 +30,12 @@ struct KeyRing {
     keys: BTreeMap<String, String>,
 }
 
+impl Drop for KeyRing {
+    fn drop(&mut self) {
+        self.keys.values_mut().for_each(Zeroize::zeroize);
+    }
+}
+
 impl NotificationCipher {
     /// 从环境读取通知密钥配置，解析或密钥校验失败时返回错误
     pub fn from_env() -> Result<Option<Self>> {
@@ -45,9 +52,15 @@ impl NotificationCipher {
     /// 返回已解析密钥环与其文件指纹，发布前用同一个指纹绑定精确内容
     pub fn from_keyring_snapshot(path: &Path) -> Result<(Self, String)> {
         let contents = read_key_file(path, 4096)?;
-        let snapshot = tunnel_pki::fingerprint(contents.as_bytes());
+        Self::from_keyring_bytes(contents.as_bytes())
+            .map(|cipher| (cipher, tunnel_pki::fingerprint(contents.as_bytes())))
+    }
+
+    /// 读取受限长度的内存密钥环，供数据库材料加载与轮换使用
+    pub fn from_keyring_bytes(contents: &[u8]) -> Result<Self> {
+        ensure!(contents.len() <= 4096, "通知密钥环超出长度上限");
         let ring: KeyRing =
-            serde_json::from_str(&contents).map_err(|_| anyhow!("通知密钥环 JSON 无效"))?;
+            serde_json::from_slice(contents).map_err(|_| anyhow!("通知密钥环 JSON 无效"))?;
         ensure!(
             (1..=MAX_KEYS).contains(&ring.keys.len()),
             "通知密钥环需要一至八个密钥"
@@ -58,20 +71,17 @@ impl NotificationCipher {
         );
         let mut keys = BTreeMap::new();
         let mut key_fingerprints = BTreeMap::new();
-        for (id, secret) in ring.keys {
-            ensure!(valid_id(&id), "通知密钥编号无效");
-            let (key, fingerprint) = decode_key(&secret)?;
+        for (id, secret) in &ring.keys {
+            ensure!(valid_id(id), "通知密钥编号无效");
+            let (key, fingerprint) = decode_key(secret)?;
             key_fingerprints.insert(id.clone(), fingerprint);
-            keys.insert(id, key);
+            keys.insert(id.clone(), key);
         }
-        Ok((
-            Self {
-                active: ring.active,
-                keys,
-                key_fingerprints,
-            },
-            snapshot,
-        ))
+        Ok(Self {
+            active: ring.active.clone(),
+            keys,
+            key_fingerprints,
+        })
     }
 
     /// 新写入代次保留现有读密钥。撤旧时写入代次固定，执行器另行核对存量密文
@@ -206,7 +216,7 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn read_key_file(path: &Path, max: u64) -> Result<String> {
+fn read_key_file(path: &Path, max: u64) -> Result<Zeroizing<String>> {
     let file = File::open(path).context("无法读取通知加密密钥文件")?;
     let metadata = file.metadata()?;
     ensure!(metadata.is_file(), "通知密钥路径必须指向普通文件");
@@ -218,16 +228,18 @@ fn read_key_file(path: &Path, max: u64) -> Result<String> {
             "通知密钥文件不能允许组或其他用户访问"
         );
     }
-    let mut contents = String::new();
+    let mut contents = Zeroizing::new(String::new());
     file.take(max + 1).read_to_string(&mut contents)?;
     ensure!(contents.len() as u64 <= max, "通知密钥文件过大");
     Ok(contents)
 }
 
 fn decode_key(encoded: &str) -> Result<(LessSafeKey, String)> {
-    let raw = URL_SAFE_NO_PAD
-        .decode(encoded.trim())
-        .map_err(|_| anyhow!("通知密钥必须使用无填充 Base64 URL 安全编码"))?;
+    let raw = Zeroizing::new(
+        URL_SAFE_NO_PAD
+            .decode(encoded.trim())
+            .map_err(|_| anyhow!("通知密钥必须使用无填充 Base64 URL 安全编码"))?,
+    );
     let key =
         UnboundKey::new(&AES_256_GCM, &raw).map_err(|_| anyhow!("通知密钥解码后须为 32 字节"))?;
     Ok((LessSafeKey::new(key), tunnel_pki::fingerprint(&raw)))

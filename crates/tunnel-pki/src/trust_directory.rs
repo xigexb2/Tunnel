@@ -1,18 +1,20 @@
 //! PKI 轮换通过独立目录准备完整签发材料，服务端按指定目录启动
 
 use super::{
-    Issuer, certificates, fingerprint, now, parse_certificate, pqc, pqc_certificates,
-    verify_server, write_new,
+    Issuer, certificates, fingerprint, parse_certificate, pqc, pqc_certificates, write_new,
 };
 use anyhow::{Context, Result, ensure};
 use rcgen::PublicKeyData;
 use rustls::pki_types::CertificateDer;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 use x509_parser::prelude::X509Certificate;
 use zeroize::Zeroizing;
 
+mod material;
 mod root_ca;
+use material::prepare_material;
+pub use material::{TrustMaterial, prepare_trust_material};
 pub use root_ca::{
     IssuedIntermediate, RootCaFiles, generate_root, issue_intermediate, issue_successor,
 };
@@ -29,13 +31,14 @@ pub enum TrustStage {
 }
 
 /// 已验证签发材料的公开指纹，根列表保持信任包中的顺序
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct TrustStageResult {
     pub issuer: String,
     pub signing_root: String,
     pub trusted_roots: Vec<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct Material {
     issuer_cert: String,
     issuer_key: Zeroizing<String>,
@@ -137,7 +140,10 @@ impl Material {
 
 /// 返回通过签发链校验的公共代次信息，用于确认加载的 CA 与根信任
 pub fn describe_trust(directory: &Path) -> Result<TrustStageResult> {
-    let material = read(directory)?;
+    describe_material(read(directory)?)
+}
+
+fn describe_material(material: Material) -> Result<TrustStageResult> {
     let trusted_roots = material
         .roots
         .iter()
@@ -174,65 +180,20 @@ pub fn prepare_trust_stage(
     host: &str,
     phase: TrustStage,
 ) -> Result<TrustStageResult> {
-    let mut material = read(current)?;
-    let current_root = material.signing_root()?.clone();
-    let current_issuer = material.issuer_cert.clone();
-    match phase {
-        TrustStage::Trust | TrustStage::Activate => {
-            let successor = read(successor.context("本阶段必须提供后继签发目录")?)?;
-            ensure!(successor.roots.len() == 1, "后继签发目录必须只包含其签发根");
-            let new_root = successor.signing_root()?.clone();
-            if matches!(phase, TrustStage::Trust) {
-                ensure!(
-                    material.roots.len() == 1,
-                    "当前已有重叠信任包，请先完成现有轮换"
-                );
-                if new_root != current_root {
-                    material.roots.push(new_root);
-                }
-                successor.into_issuer()?.server(host)?;
-            } else {
-                ensure!(
-                    material.roots.contains(&new_root),
-                    "部署包含后继根的重叠信任包后才能启用签发"
-                );
-                ensure!(
-                    certificates(&current_issuer)? != certificates(&successor.issuer_cert)?,
-                    "后继中间 CA 必须使用新证书"
-                );
-                material.issuer_cert = successor.issuer_cert;
-                material.issuer_key = successor.issuer_key;
-            }
-        }
-        TrustStage::Retire => {
-            ensure!(successor.is_none(), "撤旧阶段只接受当前签发目录");
-            ensure!(
-                material.roots.len() == 2 && material.roots.last() == Some(&current_root),
-                "只能从已启用后继签发的重叠信任包撤旧"
-            );
-            material.roots = vec![current_root];
-        }
-    }
-    let trusted_roots = material
-        .roots
-        .iter()
-        .map(|root| fingerprint(root.as_ref()))
-        .collect();
+    let material = prepare_material(
+        read(current)?,
+        successor.map(read).transpose()?,
+        host,
+        phase,
+    )?;
     let root_pem = material.roots.iter().map(pem_cert).collect::<String>();
-    let issuer_cert = material.issuer_cert.clone();
-    let issuer_key = material.issuer_key.clone();
-    let (issuer, signing_root) = material.into_issuer_with_root()?;
-    ensure!(
-        issuer.expires_at >= now() + 3600,
-        "签发材料剩余有效期不足一小时"
-    );
-    verify_server(&root_pem, host, &issuer.server(host)?)?;
-    write_stage(output, &root_pem, &issuer_cert, &issuer_key)?;
-    Ok(TrustStageResult {
-        issuer: issuer.fingerprint().to_owned(),
-        signing_root,
-        trusted_roots,
-    })
+    write_stage(
+        output,
+        &root_pem,
+        &material.issuer_cert,
+        &material.issuer_key,
+    )?;
+    describe_material(material)
 }
 
 fn write_stage(output: &Path, roots: &str, issuer_cert: &str, issuer_key: &str) -> Result<()> {

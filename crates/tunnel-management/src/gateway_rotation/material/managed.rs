@@ -1,8 +1,9 @@
-//! 托管代次先由同卷发布，再提交一致的数据库状态
+//! 托管候选写入数据库后，才提交代次选择与轮换进度
 
 use super::{MaterialRotation, REWRAP_BATCH};
 use anyhow::{Context, Result};
-use std::{path::Path, sync::Arc};
+use std::{future::Future, path::Path, pin::Pin, sync::Arc};
+use tunnel_pki::TrustMaterial;
 use tunnel_storage::{
     Database,
     material_rotation::{Operation, Progress},
@@ -11,21 +12,40 @@ use tunnel_storage::{
 
 #[derive(Clone, Copy)]
 pub enum ManagedReplacement<'a> {
-    Trust { path: &'a Path, generation: &'a str },
-    Keyring { path: &'a Path, digest: &'a str },
-    GeneratedKeyring { generation: &'a str },
-    TransportToken { retire: bool },
+    Trust {
+        material: &'a TrustMaterial,
+        generation: &'a str,
+    },
+    Keyring {
+        path: &'a Path,
+        digest: &'a str,
+    },
+    GeneratedKeyring {
+        generation: &'a str,
+    },
+    TransportToken {
+        retire: bool,
+    },
 }
 
-/// 启动时选定的卷绑定和材料代次，负责隔离文件读写，数据库提交由执行器负责
+/// 启动时选定的材料代次，负责保存与复读数据库中的候选材料
 pub trait ManagedMaterialPublisher: Send + Sync {
     fn installation_id(&self) -> &str;
     fn database_nonce(&self) -> &str;
     fn active_digest(&self) -> &str;
     /// 查找轮换操作先前暂存的材料摘要，尚未完成暂存时返回 `None`
-    fn resume(&self, operation: &str) -> Result<Option<String>>;
+    fn resume<'a>(
+        &'a self,
+        db: &'a Database,
+        operation: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send + 'a>>;
     /// 写入并校验候选材料，返回用于数据库选择提交的摘要
-    fn stage(&self, operation: &str, replacement: ManagedReplacement<'_>) -> Result<String>;
+    fn stage<'a>(
+        &'a self,
+        db: &'a Database,
+        operation: &'a str,
+        replacement: ManagedReplacement<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>>;
 }
 
 pub(super) async fn recover_candidate(
@@ -33,9 +53,7 @@ pub(super) async fn recover_candidate(
     operation: &Operation,
     publisher: &Arc<dyn ManagedMaterialPublisher>,
 ) -> Result<bool> {
-    let reader = Arc::clone(publisher);
-    let id = operation.id.clone();
-    let Some(digest) = tokio::task::spawn_blocking(move || reader.resume(&id)).await?? else {
+    let Some(digest) = publisher.resume(db, &operation.id).await? else {
         return Ok(false);
     };
     publish_candidate(db, operation, publisher.as_ref(), &digest, false).await?;
@@ -173,18 +191,16 @@ impl MaterialRotation {
         if retire && !verify_retirement(db, operation, &candidate, &candidate_digest).await? {
             return Ok(());
         }
-        let staged = Arc::clone(publisher);
-        let id = operation.id.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            staged.stage(
-                &id,
+        let result = publisher
+            .stage(
+                db,
+                &operation.id,
                 ManagedReplacement::Keyring {
                     path: &path,
                     digest: &candidate_digest,
                 },
             )
-        })
-        .await?;
+            .await;
         let Ok(digest) = result else {
             db.record_material_progress(
                 operation,
@@ -202,17 +218,17 @@ impl MaterialRotation {
         operation: &Operation,
         publisher: &Arc<dyn ManagedMaterialPublisher>,
     ) -> Result<()> {
-        let staged = Arc::clone(publisher);
         let id = uuid::Uuid::parse_str(&operation.id)?;
-        let result = tokio::task::spawn_blocking(move || {
-            staged.stage(
-                &id.to_string(),
+        let generation = id.simple().to_string();
+        let result = publisher
+            .stage(
+                db,
+                &operation.id,
                 ManagedReplacement::GeneratedKeyring {
-                    generation: &id.simple().to_string(),
+                    generation: &generation,
                 },
             )
-        })
-        .await?;
+            .await;
         let Ok(digest) = result else {
             db.record_material_progress(
                 operation,

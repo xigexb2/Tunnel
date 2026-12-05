@@ -2,6 +2,7 @@
 
 mod accounts;
 mod bootstrap;
+pub use bootstrap::{DEVICE_KEY_SECRET, MANAGED_MATERIAL_NAMESPACE};
 mod native;
 mod port_groups;
 pub(crate) mod port_pool;
@@ -13,8 +14,8 @@ pub(super) use native::{native_read, native_write, native_write_transaction};
 pub(crate) use transaction::{DriverTransaction, NativeTransaction, native_transaction};
 
 use crate::{
-    Backend, GatewayLease,
-    database::{VERIFY_SQLITE_SESSION, gateway::ElectionPool},
+    Backend,
+    database::{VERIFY_SQLITE_SESSION, gateway_owner::GatewayOwner},
 };
 use anyhow::{Context, Result};
 use sqlx::{
@@ -61,12 +62,10 @@ pub(super) struct SqliteRepository {
 }
 
 pub(super) struct PostgresRepository {
-    options: PgConnectOptions,
     pool: PgPool,
 }
 
 pub(super) struct MySqlRepository {
-    options: MySqlConnectOptions,
     pool: MySqlPool,
 }
 
@@ -86,7 +85,8 @@ impl Repository {
         }
     }
 
-    pub(super) fn open(url: &str, backend: Backend) -> Result<Self> {
+    /// 配置仓储物理连接的准入检查，网关连接还须校验初始运行权。
+    pub(super) fn open(url: &str, backend: Backend, owner: Option<GatewayOwner>) -> Result<Self> {
         match backend {
             Backend::Sqlite => {
                 let options = url
@@ -104,50 +104,14 @@ impl Repository {
             }
             Backend::Postgres => {
                 let options = url.parse().context("PostgreSQL 仓储连接参数无效")?;
-                let pool = postgres_pool(&options, None, EXTERNAL_CONNECTIONS);
-                Ok(Self::Postgres(PostgresRepository { options, pool }))
+                let pool = postgres_pool(options, owner);
+                Ok(Self::Postgres(PostgresRepository { pool }))
             }
             Backend::Mysql => {
                 let options = url.parse().context("MySQL 仓储连接参数无效")?;
-                let pool = mysql_pool(&options, None, EXTERNAL_CONNECTIONS);
-                Ok(Self::Mysql(MySqlRepository { options, pool }))
+                let pool = mysql_pool(options, owner);
+                Ok(Self::Mysql(MySqlRepository { pool }))
             }
-        }
-    }
-
-    pub(super) fn enter_gateway(&mut self, lease: &GatewayLease) {
-        match self {
-            Self::Sqlite(_) => {}
-            Self::Postgres(repository) => {
-                repository.pool = postgres_pool(
-                    &repository.options,
-                    Some(lease.clone()),
-                    EXTERNAL_CONNECTIONS,
-                );
-            }
-            Self::Mysql(repository) => {
-                repository.pool = mysql_pool(
-                    &repository.options,
-                    Some(lease.clone()),
-                    EXTERNAL_CONNECTIONS,
-                );
-            }
-        }
-    }
-
-    pub(super) fn election_pool(&self) -> Option<ElectionPool> {
-        match self {
-            Self::Sqlite(_) => None,
-            Self::Postgres(repository) => Some(ElectionPool::Postgres(postgres_pool(
-                &repository.options,
-                None,
-                1,
-            ))),
-            Self::Mysql(repository) => Some(ElectionPool::Mysql(mysql_pool(
-                &repository.options,
-                None,
-                1,
-            ))),
         }
     }
 
@@ -180,48 +144,32 @@ fn sqlite_pool(max_connections: u32, options: SqliteConnectOptions) -> SqlitePoo
         .connect_lazy_with(options)
 }
 
-fn postgres_pool(
-    options: &PgConnectOptions,
-    lease: Option<GatewayLease>,
-    max_connections: u32,
-) -> PgPool {
-    let timeout = external_timeout(&lease);
+/// PostgreSQL 物理连接加入维护栅栏，网关连接同时登记到运行权守卫。
+fn postgres_pool(options: PgConnectOptions, owner: Option<GatewayOwner>) -> PgPool {
     PgPoolOptions::new()
-        .max_connections(max_connections)
-        .acquire_timeout(timeout)
+        .max_connections(EXTERNAL_CONNECTIONS)
+        .acquire_timeout(ACQUIRE_TIMEOUT)
         .idle_timeout(RUNTIME_IDLE_TIMEOUT)
         .after_connect(move |connection, _| {
-            let lease = lease.clone();
+            let owner = owner.clone();
             Box::pin(
-                async move { session::check(connection, Backend::Postgres, lease.as_ref()).await },
+                async move { session::check(connection, Backend::Postgres, owner.as_ref()).await },
             )
         })
-        .connect_lazy_with(options.clone())
+        .connect_lazy_with(options)
 }
 
-fn mysql_pool(
-    options: &MySqlConnectOptions,
-    lease: Option<GatewayLease>,
-    max_connections: u32,
-) -> MySqlPool {
-    let timeout = external_timeout(&lease);
+/// MySQL 物理连接加入维护栅栏，网关连接同时登记到运行权守卫。
+fn mysql_pool(options: MySqlConnectOptions, owner: Option<GatewayOwner>) -> MySqlPool {
     MySqlPoolOptions::new()
-        .max_connections(max_connections)
-        .acquire_timeout(timeout)
+        .max_connections(EXTERNAL_CONNECTIONS)
+        .acquire_timeout(ACQUIRE_TIMEOUT)
         .idle_timeout(RUNTIME_IDLE_TIMEOUT)
         .after_connect(move |connection, _| {
-            let lease = lease.clone();
+            let owner = owner.clone();
             Box::pin(
-                async move { session::check(connection, Backend::Mysql, lease.as_ref()).await },
+                async move { session::check(connection, Backend::Mysql, owner.as_ref()).await },
             )
         })
-        .connect_lazy_with(options.clone())
-}
-
-fn external_timeout(lease: &Option<GatewayLease>) -> Duration {
-    if lease.is_some() {
-        Duration::from_secs(4)
-    } else {
-        ACQUIRE_TIMEOUT
-    }
+        .connect_lazy_with(options)
 }

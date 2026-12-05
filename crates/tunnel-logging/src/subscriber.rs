@@ -84,12 +84,38 @@ impl LogArgs {
         default_log_path: Option<&Path>,
         paused: bool,
     ) -> io::Result<ProcessLog> {
-        let file = self
+        self.init_output(active_name, long_running, default_log_path, paused, false)
+    }
+
+    /// 文件输出不可用时继续使用终端，业务启动不依赖日志目录。
+    pub fn init_best_effort(
+        &self,
+        active_name: &str,
+        long_running: bool,
+        default_log_path: Option<&Path>,
+    ) -> io::Result<ProcessLog> {
+        self.init_output(active_name, long_running, default_log_path, false, true)
+    }
+
+    fn init_output(
+        &self,
+        active_name: &str,
+        long_running: bool,
+        default_log_path: Option<&Path>,
+        paused: bool,
+        best_effort: bool,
+    ) -> io::Result<ProcessLog> {
+        let output = self
             .log_path
             .as_deref()
             .or(default_log_path)
             .map(|directory| FileOutput::open(directory.join(active_name), paused))
-            .transpose()?;
+            .transpose();
+        let (file, file_error) = match output {
+            Ok(file) => (file, None),
+            Err(error) if best_effort => (None, Some(error)),
+            Err(error) => return Err(error),
+        };
         let level = self.log_level.unwrap_or(LogLevel::Info).as_tracing();
         let writes_file = file.is_some();
         let output_enabled = move |metadata: &tracing::Metadata<'_>| {
@@ -118,6 +144,9 @@ impl LogArgs {
             .with(runtime)
             .try_init()
             .map_err(io::Error::other)?;
+        if let Some(error) = file_error {
+            tracing::warn!(%error, "文件日志不可用，继续输出到控制台");
+        }
         if long_running || writes_file {
             tracing::debug!(runtime_event = "logging.configured", "日志设置已生效");
             tracing::info!(runtime_event = "server.started", "命令已启动");

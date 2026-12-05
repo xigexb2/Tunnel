@@ -1,6 +1,10 @@
 //! 管理端备份服务只返回公开状态与按记录授权的归档流。
 
-use super::{Backup, Status, catalog::Restore, s3};
+use super::{
+    Backup, Status,
+    catalog::{Catalog, Restore},
+    s3,
+};
 use anyhow::{Result, anyhow, ensure};
 use axum::body::{Body, Bytes};
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
@@ -8,11 +12,12 @@ use cap_std::{ambient_authority, fs::Dir};
 use futures_util::{StreamExt, stream::try_unfold};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use tokio_util::io::ReaderStream;
 use tunnel_management::backup::{
     BackupDownload, BackupError, BackupFuture, BackupService, BackupSettingsUpdate, S3Settings,
 };
+use tunnel_session::State;
 use uuid::Uuid;
 
 /// 校验远端存储设置，只在同一远端配置下沿用已保存的凭据
@@ -45,29 +50,52 @@ pub(super) fn s3_config(input: S3Settings, saved: Option<&s3::Config>) -> Result
     Ok(config)
 }
 
-impl BackupService for Backup {
+/// 管理接口只在业务代次内持有数据库，索引读取已提交的记录。
+pub(super) struct Service {
+    backup: Arc<Backup>,
+    state: Arc<State>,
+}
+
+impl Backup {
+    pub(crate) fn service(self: &Arc<Self>, state: Arc<State>) -> Arc<dyn BackupService> {
+        Arc::new(Service {
+            backup: self.clone(),
+            state,
+        })
+    }
+}
+
+impl BackupService for Service {
     fn snapshot(&self) -> BackupFuture<'_, Value> {
-        Box::pin(async { Ok(self.state().snapshot()) })
+        Box::pin(async { Ok(load(&self.state).await?.snapshot()) })
     }
 
     fn save(&self, update: BackupSettingsUpdate) -> BackupFuture<'_, Value> {
         Box::pin(async move {
-            let _guard = self.io.lock().await;
-            let mut settings = self.state().settings.clone();
+            let _guard = self.backup.io.lock().await;
+            let mut settings = load(&self.state).await?.settings;
             settings
                 .apply(update)
                 .map_err(|_| BackupError::Invalid("备份存储配置无效，请检查 S3 参数和访问密钥"))?;
-            self.update(|catalog| {
-                catalog.settings = settings;
-                Ok(catalog.settings.public())
-            })
-            .map_err(|_| BackupError::Internal)
+            self.backup
+                .update(&self.state.db, |catalog| {
+                    if super::schedule::configured(&catalog.settings)
+                        != super::schedule::configured(&settings)
+                    {
+                        catalog.schedule_changed_at = Some(chrono::Utc::now());
+                    }
+                    catalog.settings = settings;
+                    Ok(catalog.settings.public())
+                })
+                .await
+                .map_err(|_| BackupError::Internal)
         })
     }
 
     fn test(&self, input: S3Settings) -> BackupFuture<'_, Value> {
         Box::pin(async move {
-            let config = s3_config(input, self.state().settings.s3.as_ref())
+            let current = load(&self.state).await?;
+            let config = s3_config(input, current.settings.s3.as_ref())
                 .map_err(|_| BackupError::Invalid("S3 存储配置无效"))?;
             let store = s3::Store::new(&config).map_err(|_| BackupError::Internal)?;
             store
@@ -80,63 +108,94 @@ impl BackupService for Backup {
 
     fn create(&self) -> BackupFuture<'_, Value> {
         Box::pin(async {
-            check(self)?;
-            let _guard = self.io.lock().await;
-            if self.state().busy() {
+            let _guard = self.backup.io.lock().await;
+            let current = load(&self.state).await?;
+            if current.busy() {
                 return Err(BackupError::Conflict("已有备份或恢复任务正在运行"));
             }
-            let id = self.enqueue_create().map_err(|_| BackupError::Internal)?;
+            let id = self
+                .backup
+                .enqueue_create(&self.state.db, None)
+                .await
+                .map_err(|_| BackupError::Internal)?;
             Ok(json!({"id": id, "status": "running"}))
         })
     }
 
     fn restore(&self, id: Uuid) -> BackupFuture<'_, Value> {
         Box::pin(async move {
-            check(self)?;
             // 管理接口已重新校验密码和会话，锁被占用时立即返回以避免延后受理。
-            let _guard = self
-                .io
-                .try_lock()
-                .map_err(|_| BackupError::Conflict("备份存储正在处理其他操作，请重新确认恢复"))?;
-            if self.state().busy() {
+            let _guard =
+                self.backup.io.try_lock().map_err(|_| {
+                    BackupError::Conflict("备份存储正在处理其他操作，请重新确认恢复")
+                })?;
+            let current = load(&self.state).await?;
+            if current.busy() {
                 return Err(BackupError::Conflict("已有备份或恢复任务正在运行"));
             }
-            if self.find(id).ok_or(BackupError::NotFound)?.status != Status::Completed {
+            if current
+                .records
+                .into_iter()
+                .find(|item| item.id == id)
+                .ok_or(BackupError::NotFound)?
+                .status
+                != Status::Completed
+            {
                 return Err(BackupError::Conflict("请选择已完成的备份"));
             }
-            self.update(|catalog| {
-                ensure!(!catalog.busy(), "已有备份或恢复任务正在运行");
-                catalog.restore = Some(Restore {
-                    id,
-                    status: Status::Running,
-                    error: None,
-                });
-                Ok(())
-            })
-            .map_err(|_| BackupError::Conflict("已有备份或恢复任务正在运行"))?;
-            self.changed.notify_one();
+            self.backup
+                .update(&self.state.db, |catalog| {
+                    ensure!(!catalog.busy(), "已有备份或恢复任务正在运行");
+                    catalog.restore = Some(Restore {
+                        id,
+                        status: Status::Running,
+                        error: None,
+                    });
+                    Ok(())
+                })
+                .await
+                .map_err(|_| BackupError::Conflict("已有备份或恢复任务正在运行"))?;
+            self.backup.changed.notify_one();
             Ok(json!({"id": id, "status": "running"}))
         })
     }
 
     fn remove(&self, id: Uuid) -> BackupFuture<'_, Value> {
         Box::pin(async move {
-            let _guard = self.io.lock().await;
-            if self.state().busy() {
+            let _guard = self.backup.io.lock().await;
+            let current = load(&self.state).await?;
+            if current.busy() {
                 return Err(BackupError::Conflict("任务运行时无法删除备份"));
             }
-            let record = self.find(id).ok_or(BackupError::NotFound)?;
-            self.delete_record(&record)
+            let record = current
+                .records
+                .into_iter()
+                .find(|item| item.id == id)
+                .ok_or(BackupError::NotFound)?;
+            self.backup
+                .remove_artifact(&record)
                 .await
                 .map_err(|_| BackupError::Unavailable("删除备份失败"))?;
+            self.backup
+                .update(&self.state.db, |catalog| {
+                    catalog.records.retain(|item| item.id != id);
+                    Ok(())
+                })
+                .await
+                .map_err(|_| BackupError::Internal)?;
             Ok(json!({"ok": true}))
         })
     }
 
     fn download(&self, id: Uuid) -> BackupFuture<'_, BackupDownload> {
         Box::pin(async move {
-            let guard = self.io.lock().await;
-            let record = self.find(id).ok_or(BackupError::NotFound)?;
+            let guard = self.backup.io.lock().await;
+            let current = load(&self.state).await?;
+            let record = current
+                .records
+                .into_iter()
+                .find(|item| item.id == id)
+                .ok_or(BackupError::NotFound)?;
             if record.status != Status::Completed {
                 return Err(BackupError::Conflict("请选择已完成的备份"));
             }
@@ -154,7 +213,7 @@ impl BackupService for Backup {
                     .await
                     .map_err(|_| BackupError::Unavailable("读取 S3 备份失败"))?
             } else {
-                let file = open_local_backup(self.root.clone(), object, record.size).await?;
+                let file = open_local_backup(self.backup.root.clone(), object, record.size).await?;
                 drop(guard);
                 Body::from_stream(ReaderStream::new(file))
             };
@@ -165,6 +224,12 @@ impl BackupService for Backup {
             })
         })
     }
+}
+
+async fn load(state: &State) -> Result<Catalog, BackupError> {
+    Catalog::load(&state.db)
+        .await
+        .map_err(|_| BackupError::Internal)
 }
 
 async fn open_local_backup(
@@ -226,10 +291,4 @@ fn verified_body(body: Body, size: u64, expected: String) -> Body {
             Err::<Option<(Bytes, _)>, _>(anyhow!("下载的备份不完整"))
         },
     ))
-}
-
-fn check(backup: &Backup) -> Result<(), BackupError> {
-    backup
-        .ensure_available()
-        .map_err(|_| BackupError::Unavailable("完整备份与恢复需要单网关及独立的数据、日志目录"))
 }

@@ -3,30 +3,49 @@
 use crate::{GeoSelector, dat, settings::FILES};
 use anyhow::{Context, Result, ensure};
 use maxminddb::{Reader, geoip2};
-use std::{collections::HashMap, net::IpAddr, path::Path, sync::Arc};
+use std::{collections::HashMap, net::IpAddr, sync::Arc};
 
 /// 同一批次加载的地理网络、国家与自治系统数据
 pub(crate) struct Data {
     ip: HashMap<String, dat::Networks>,
-    country: Reader<Vec<u8>>,
-    asn: Reader<Vec<u8>>,
+    country: Reader<DatabaseBytes>,
+    asn: Reader<DatabaseBytes>,
+}
+
+#[derive(Clone)]
+struct DatabaseBytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for DatabaseBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+/// 待发布的原始文件与解析结果共享 MMDB 缓冲区。
+pub(crate) struct GenerationData {
+    files: [DatabaseBytes; FILES.len()],
+    pub(crate) data: Data,
+}
+
+impl GenerationData {
+    pub(crate) fn decode(files: [Vec<u8>; FILES.len()]) -> Result<Self> {
+        let files = files.map(|bytes| DatabaseBytes(Arc::new(bytes)));
+        let ip = dat::geoip(files[0].as_ref()).context("校验 GeoIP 数据")?;
+        dat::geosite(files[1].as_ref()).context("校验 GeoSite 数据")?;
+        let country = country_reader(files[2].clone()).context("校验国家和地区数据库")?;
+        let asn = asn_reader(files[3].clone()).context("校验 ASN 数据库")?;
+        Ok(Self {
+            files,
+            data: Data { ip, country, asn },
+        })
+    }
+
+    pub(crate) fn files(&self) -> [&[u8]; FILES.len()] {
+        self.files.each_ref().map(AsRef::as_ref)
+    }
 }
 
 impl Data {
-    /// 加载并校验一个数据批次中的全部必需文件
-    pub(crate) fn load(dir: &Path) -> Result<Self> {
-        let read = |item: usize| {
-            let (name, limit) = FILES[item];
-            crate::persistence::read_limited(&dir.join(name), limit)
-                .with_context(|| format!("读取 {name}"))
-        };
-        let ip = dat::geoip(&read(0)?).context("校验 GeoIP 数据")?;
-        dat::geosite(&read(1)?).context("校验 GeoSite 数据")?;
-        let country = country_reader(read(2)?).context("校验国家和地区数据库")?;
-        let asn = asn_reader(read(3)?).context("校验 ASN 数据库")?;
-        Ok(Self { ip, country, asn })
-    }
-
     fn country(&self, ip: IpAddr) -> Option<&str> {
         let result = self
             .country

@@ -27,7 +27,7 @@ RUN cargo build --profile container --locked --package client
 
 FROM --platform=$BUILDPLATFORM busybox:1.37.0 AS runtime-dirs
 RUN install -d -m 0755 /runtime/cert && \
-    install -d -m 0700 -o 10001 -g 10001 /runtime/data /runtime/data/secrets /runtime/logs
+    install -d -m 0700 -o 10001 -g 10001 /runtime/data /runtime/logs
 
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd AS acme
 ARG TARGETOS
@@ -54,7 +54,8 @@ WORKDIR /app
 USER 10001:10001
 
 FROM alpine:3.23 AS server
-RUN apk add --no-cache sqlite postgresql18-client mariadb-client
+RUN apk add --no-cache sqlite postgresql18-client mariadb-client mariadb-connector-c && \
+    install -d -m 0700 -o 10001 -g 10001 /app/backups
 COPY --from=runtime-dirs /runtime/ /app/
 WORKDIR /app
 USER 10001:10001

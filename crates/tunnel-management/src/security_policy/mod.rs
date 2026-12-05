@@ -6,14 +6,12 @@ use crate::{
     ApiError, LoginIpBans,
     login_ip_bans::{DEFAULT_LOGIN_BAN_CAPACITY, MAX_LOGIN_BAN_CAPACITY},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
+use tunnel_session::State;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct SecuritySettings {
@@ -127,21 +125,18 @@ mod revision_text {
 pub struct SecurityPolicy(Arc<Inner>);
 
 struct Inner {
-    path: PathBuf,
+    state: Arc<State>,
     document: RwLock<SecurityPolicyDocument>,
     update: Mutex<()>,
 }
 
 impl SecurityPolicy {
-    pub async fn open(data: &Path) -> Result<Self> {
-        let path = data.join("login-security.json");
-        let read_path = path.clone();
-        let document = tokio::task::spawn_blocking(move || persistence::load(&read_path))
-            .await
-            .context("读取管理入口安全策略任务失败")??;
+    /// 从数据库加载并检查管理入口的安全策略。
+    pub async fn open(state: &Arc<State>) -> Result<Self> {
+        let document = persistence::load(&state.db).await?;
         document.settings.validate()?;
         Ok(Self(Arc::new(Inner {
-            path,
+            state: state.clone(),
             document: RwLock::new(document),
             update: Mutex::new(()),
         })))
@@ -205,32 +200,30 @@ impl SecurityPolicy {
                 .ok_or(ApiError(StatusCode::CONFLICT, "安全策略版本已达上限"))?,
             settings,
         };
-        self.save(document).await?;
-        if current.settings.max_ip_locks != settings.max_ip_locks
-            && let Err(error) = bans.set_capacity(settings.max_ip_locks as usize).await
-        {
-            tracing::error!(%error, "管理入口封禁容量应用失败");
-            // 封禁记录替换失败时恢复旧策略，避免持久化与运行状态分离
-            if self.save(current).await.is_err() {
-                *self.0.document.write().await = document;
-            }
-            return Err(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "封禁容量应用失败，请刷新后重试",
-            ));
+        let encoded = persistence::encode(document).map_err(unavailable)?;
+        let setting = (
+            persistence::NAMESPACE,
+            persistence::POLICY,
+            encoded.as_slice(),
+        );
+        if current.settings.max_ip_locks != settings.max_ip_locks {
+            bans.set_capacity(settings.max_ip_locks as usize, setting)
+                .await
+                .map_err(unavailable)?;
+        } else {
+            self.0
+                .state
+                .db
+                .set_runtime_value(setting.0, setting.1, setting.2)
+                .await
+                .map_err(unavailable)?;
         }
         *self.0.document.write().await = document;
         Ok(document)
     }
+}
 
-    async fn save(&self, document: SecurityPolicyDocument) -> Result<(), ApiError> {
-        let path = self.0.path.clone();
-        tokio::task::spawn_blocking(move || persistence::save(&path, document))
-            .await
-            .map_err(crate::failure)?
-            .map_err(|error| {
-                tracing::error!(%error, "管理入口安全策略写入失败");
-                ApiError(StatusCode::SERVICE_UNAVAILABLE, "暂时无法保存安全策略")
-            })
-    }
+fn unavailable(error: anyhow::Error) -> ApiError {
+    tracing::error!(%error, "管理入口安全策略写入失败");
+    ApiError(StatusCode::SERVICE_UNAVAILABLE, "暂时无法保存安全策略")
 }

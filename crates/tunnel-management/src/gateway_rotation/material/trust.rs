@@ -1,27 +1,30 @@
-//! CA 阶段生成完整目录，运行期只以实际加载的签发链确认为准
+//! CA 轮换以数据库暂存候选，运行期只以实际加载的签发链确认为准
 
 use super::{
     TRUST,
     managed::{self, ManagedMaterialPublisher, ManagedReplacement},
 };
 use anyhow::{Context, Result};
-use std::{fs, path::PathBuf, sync::Arc};
-use tunnel_pki::{RootCaFiles, TrustStage, TrustStageResult};
+use std::sync::Arc;
+use tunnel_pki::{
+    RootCaFiles, TrustMaterial, TrustStage, TrustStageResult, prepare_trust_material,
+};
 use tunnel_storage::{
     Database,
     material_rotation::{MANAGED_CA_RELOAD_REQUIRED, Operation, Progress},
 };
 
 mod schedule;
+mod stage;
 mod successor;
+use stage::Stage;
 use successor::Successor;
 
 pub(super) struct TrustRotation {
-    current: PathBuf,
+    current: Arc<TrustMaterial>,
     pub(super) successor: Option<Successor>,
     pub(super) signer_rejected: bool,
     pub(super) same_root_successor: bool,
-    stages: PathBuf,
     host: String,
     pub(super) active: Arc<TrustStageResult>,
     pub(super) generation: String,
@@ -31,24 +34,14 @@ pub(super) struct TrustRotation {
 
 impl TrustRotation {
     pub(super) fn load(
-        current: PathBuf,
-        stages: PathBuf,
+        current: Arc<TrustMaterial>,
         host: String,
-        issuer: &str,
-        roots: &str,
         rotation_root: Option<RootCaFiles>,
+        managed: bool,
     ) -> Result<Self> {
-        let active = Arc::new(tunnel_pki::describe_trust(&current)?);
-        let runtime_roots = tunnel_pki::certificates(roots)?
-            .iter()
-            .map(|root| tunnel_pki::fingerprint(root.as_ref()))
-            .collect::<Vec<_>>();
-        anyhow::ensure!(
-            active.issuer == issuer && active.trusted_roots == runtime_roots,
-            "签发材料在加载期间发生变化"
-        );
+        let active = Arc::new(current.describe()?);
         let generation = active.generation();
-        let mut successor = Successor::load(rotation_root);
+        let mut successor = Successor::load(rotation_root, managed);
         let signer_rejected = if let Some(Successor::AuthorizedSigner(root)) = &successor
             && let Err(error) = root.check_signing_root(&active.signing_root)
         {
@@ -74,7 +67,6 @@ impl TrustRotation {
             successor,
             signer_rejected,
             same_root_successor,
-            stages,
             host,
             active,
             generation,
@@ -95,6 +87,7 @@ impl TrustRotation {
             return Ok(None);
         };
         if operation.status == "waiting_external" {
+            Stage::discard(db, &operation.id).await?;
             if let Some(publisher) = managed {
                 let pending = managed::record_loaded(
                     db,
@@ -121,6 +114,7 @@ impl TrustRotation {
             return Ok(None);
         }
         if operation.expected_generation != self.generation {
+            Stage::discard(db, &operation.id).await?;
             db.record_material_progress(
                 &operation,
                 Progress::state("failed", Some("trust_generation_changed")),
@@ -135,68 +129,46 @@ impl TrustRotation {
             _ => anyhow::bail!("无效的信任轮换阶段"),
         };
         let operation_id = uuid::Uuid::parse_str(&operation.id)?;
-        let output = self.stages.join(operation_id.to_string());
         if matches!(stage, TrustStage::Retire) && operation.status == "verifying" {
             return self
-                .verify_remaining_devices(db, &operation, output, managed)
+                .verify_remaining_devices(db, &operation, managed)
                 .await
                 .map(|()| None);
         }
-        let current = self.current.clone();
-        let successor = self.successor.clone();
-        let active = self.active.clone();
-        let host = self.host.clone();
-        let expected = self.generation.clone();
         let automatic = operation.source == "automatic";
-        let staged_path = output.clone();
-        let prepared = tokio::task::spawn_blocking(move || -> Result<_> {
-            anyhow::ensure!(
-                tunnel_pki::describe_trust(&current)?.generation() == expected,
-                "运行目录中的 CA 材料发生变化"
-            );
-            fs::create_dir_all(output.parent().context("无效的信任材料目录")?)?;
-            if output.is_dir() {
-                // 操作标识固定，重新执行时验证前一次已发布的完整目录
-                if let Some(source) = &successor
-                    && matches!(stage, TrustStage::Activate)
-                {
-                    source.verify_stage(&current, &output, &active, automatic)
-                } else {
-                    tunnel_pki::describe_trust(&output)
+        // 数据库已将任务从排队推进到准备中，取消请求不能再删除该候选的归属。
+        let staged = match Stage::read(db, &operation.id).await? {
+            Some(staged) => staged,
+            None => match self
+                .prepare_stage(stage, automatic, managed.is_some())
+                .await?
+            {
+                Ok(staged) => staged.reserve(db, &operation.id).await?,
+                Err(error) => {
+                    tracing::warn!(%operation_id, %error, "信任材料预检未通过");
+                    db.record_material_progress(
+                        &operation,
+                        Progress::state("failed", Some("pki_preparation_failed")),
+                    )
+                    .await?;
+                    return Ok(None);
                 }
-            } else if matches!(stage, TrustStage::Retire) {
-                tunnel_pki::prepare_trust_stage(&current, None, &output, &host, stage)
-            } else {
-                successor
-                    .context("本阶段须配置后继中间 CA 来源")?
-                    .prepare(&current, &output, &host, stage, &active, automatic)
-            }
-        })
-        .await?;
-        let summary = match prepared {
-            Ok(summary) => summary,
-            Err(error) => {
-                tracing::warn!(%operation_id, %error, "信任材料预检未通过");
-                db.record_material_progress(
-                    &operation,
-                    Progress::state("failed", Some("pki_preparation_failed")),
-                )
-                .await?;
-                return Ok(None);
-            }
+            },
         };
+        let summary = &staged.summary;
         let generation = summary.generation();
         if automatic
             && !self
                 .schedule
                 .as_ref()
-                .is_some_and(|schedule| schedule.approves(&summary, &self.active))
+                .is_some_and(|schedule| schedule.approves(summary, &self.active))
         {
             db.record_material_progress(
                 &operation,
                 Progress::state("failed", Some("automatic_successor_changed")),
             )
             .await?;
+            Stage::discard(db, &operation.id).await?;
             return Ok(None);
         }
         if !matches!(stage, TrustStage::Retire)
@@ -206,7 +178,7 @@ impl TrustRotation {
             let reopen = matches!(stage, TrustStage::Activate)
                 && summary.signing_root == self.active.signing_root
                 && summary.trusted_roots == self.active.trusted_roots;
-            Self::publish_trust(db, &operation, publisher, staged_path, generation, reopen).await?;
+            Self::publish_trust(db, &operation, publisher, &staged, reopen).await?;
             return Ok(None);
         }
         let mut progress = if matches!(stage, TrustStage::Retire) {
@@ -217,58 +189,81 @@ impl TrustRotation {
             Progress::state("waiting_external", Some("pki_deployment_required"))
         };
         progress.target = Some(&generation);
-        db.record_material_progress(&operation, progress).await?;
+        if db.record_material_progress(&operation, progress).await?
+            && !matches!(stage, TrustStage::Retire)
+        {
+            Stage::discard(db, &operation.id).await?;
+        }
         Ok(None)
+    }
+
+    async fn prepare_stage(
+        &self,
+        stage: TrustStage,
+        automatic: bool,
+        managed: bool,
+    ) -> Result<Result<Stage>> {
+        let current = self.current.clone();
+        let successor = self.successor.clone();
+        let active = self.active.clone();
+        let host = self.host.clone();
+        Ok(tokio::task::spawn_blocking(move || {
+            let material = if matches!(stage, TrustStage::Retire) {
+                prepare_trust_material(&current, None, &host, stage)?
+            } else {
+                successor
+                    .context("本阶段须配置后继中间 CA 来源")?
+                    .prepare(&current, &host, stage, &active, automatic)?
+            };
+            Stage::new(&material, managed)
+        })
+        .await?)
     }
 
     async fn verify_remaining_devices(
         &self,
         db: &Database,
         operation: &Operation,
-        path: PathBuf,
         managed: Option<&Arc<dyn ManagedMaterialPublisher>>,
     ) -> Result<()> {
         let devices = db
             .active_certificate_chains(operation.cursor_id.as_deref().unwrap_or_default())
             .await?;
-        let expected = operation.target_generation.clone();
-        let staged_path = path.clone();
-        let proof =
-            tokio::task::spawn_blocking(move || -> Result<Option<(i64, Option<String>)>> {
-                let staged = tunnel_pki::describe_trust(&path)?;
-                anyhow::ensure!(
-                    staged.trusted_roots.len() == 1
-                        && expected.as_deref() == Some(staged.generation().as_str()),
-                    "撤旧目录与已预检的签发代次不一致"
-                );
-                let root = fs::read_to_string(path.join("root.pem"))?;
-                for (_, chain) in &devices {
-                    if tunnel_pki::verify_registered_device(&root, chain).is_err() {
-                        return Ok(None);
-                    }
-                }
-                let cursor = (devices.len() == 64).then(|| devices.last().unwrap().0.clone());
-                Ok(Some((devices.len() as i64, cursor)))
-            })
+        let staged = Stage::read(db, &operation.id).await?.filter(|staged| {
+            staged.summary.trusted_roots.len() == 1
+                && operation.target_generation.as_deref()
+                    == Some(staged.summary.generation().as_str())
+        });
+        let Some(staged) = staged else {
+            db.record_material_progress(
+                operation,
+                Progress::state("failed", Some("pki_preparation_failed")),
+            )
             .await?;
+            Stage::discard(db, &operation.id).await?;
+            return Ok(());
+        };
+        let root = staged.root.clone();
+        let proof = tokio::task::spawn_blocking(move || {
+            if devices
+                .iter()
+                .any(|(_, chain)| tunnel_pki::verify_registered_device(&root, chain).is_err())
+            {
+                return None;
+            }
+            let cursor = devices
+                .last()
+                .filter(|_| devices.len() == 64)
+                .map(|(id, _)| id.clone());
+            Some((devices.len() as i64, cursor))
+        })
+        .await?;
         let progress = match proof {
-            Ok(Some((scanned, cursor))) => {
+            Some((scanned, cursor)) => {
                 if cursor.is_none()
                     && let Some(publisher) = managed
                 {
-                    let generation = operation
-                        .target_generation
-                        .clone()
-                        .context("撤旧材料缺少预检代次")?;
-                    return Self::publish_trust(
-                        db,
-                        operation,
-                        publisher,
-                        staged_path,
-                        generation,
-                        false,
-                    )
-                    .await;
+                    return Self::publish_trust(db, operation, publisher, &staged, false).await;
                 }
                 let status = if cursor.is_some() {
                     "verifying"
@@ -290,10 +285,10 @@ impl TrustRotation {
                 .await?;
                 return Ok(());
             }
-            Ok(None) => Progress::state("failed", Some("active_devices_require_old_root")),
-            Err(_) => Progress::state("failed", Some("pki_preparation_failed")),
+            None => Progress::state("failed", Some("active_devices_require_old_root")),
         };
         db.record_material_progress(operation, progress).await?;
+        Stage::discard(db, &operation.id).await?;
         Ok(())
     }
 
@@ -301,30 +296,31 @@ impl TrustRotation {
         db: &Database,
         operation: &Operation,
         publisher: &Arc<dyn ManagedMaterialPublisher>,
-        path: PathBuf,
-        generation: String,
+        staged: &Stage,
         reopen: bool,
     ) -> Result<()> {
-        let staged = Arc::clone(publisher);
-        let id = operation.id.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            staged.stage(
-                &id,
+        let generation = staged.summary.generation();
+        let material = staged.material()?;
+        let result = publisher
+            .stage(
+                db,
+                &operation.id,
                 ManagedReplacement::Trust {
-                    path: &path,
+                    material: &material,
                     generation: &generation,
                 },
             )
-        })
-        .await?;
+            .await;
         let Ok(digest) = result else {
             db.record_material_progress(
                 operation,
                 Progress::state("failed", Some("managed_stage_failed")),
             )
             .await?;
+            Stage::discard(db, &operation.id).await?;
             return Ok(());
         };
-        managed::publish_candidate(db, operation, publisher.as_ref(), &digest, reopen).await
+        managed::publish_candidate(db, operation, publisher.as_ref(), &digest, reopen).await?;
+        Stage::discard(db, &operation.id).await
     }
 }

@@ -106,7 +106,6 @@ impl FlowCollection {
         if !collected.is_empty() {
             let mut samples = BTreeMap::<(String, String), Sample>::new();
             let mut attributed = BTreeMap::<(String, String, String), Sample>::new();
-            let node = history.gateway_node.as_deref().unwrap_or("local");
             for (key, sample) in collected {
                 samples
                     .entry((key.owner.clone(), String::new()))
@@ -119,7 +118,7 @@ impl FlowCollection {
                 for (dimension, resource) in [
                     ("credential", format!("{}/{}", key.device, key.credential)),
                     ("mapping", key.mapping),
-                    ("node", node.to_owned()),
+                    ("node", "local".to_owned()),
                 ] {
                     attributed
                         .entry((key.owner.clone(), dimension.to_owned(), resource))

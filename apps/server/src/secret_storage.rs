@@ -1,33 +1,13 @@
-//! 持久化安全材料统一保存在数据目录的 secrets 子目录。
+//! 维护归档和临时文件时使用的私有目录与持久化操作。
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 #[cfg(unix)]
 use std::fs::File;
 use std::{
     fs::{self, DirBuilder},
     io::ErrorKind,
-    path::{Path, PathBuf},
+    path::Path,
 };
-
-fn directory(data: &Path, create: bool) -> Result<PathBuf> {
-    let directory = data.join("secrets");
-    if create && !exists(&directory)? {
-        fs::create_dir_all(data).context("创建数据目录")?;
-        match create_private_directory(&directory) {
-            Ok(()) => sync_directory(data)?,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error).context("创建密钥目录"),
-        }
-    }
-    ensure_private_directory(&directory)
-        .with_context(|| format!("打开密钥目录 {}", directory.display()))?;
-    Ok(directory)
-}
-
-/// 返回数据卷的私有 secrets 子路径，可按需创建父目录
-pub(crate) fn default_path(data: &Path, name: &str, create: bool) -> Result<PathBuf> {
-    Ok(directory(data, create)?.join(name))
-}
 
 /// 检查文件系统目录项是否存在，仅把路径缺失作为否定结果
 pub(crate) fn exists(path: &Path) -> Result<bool> {

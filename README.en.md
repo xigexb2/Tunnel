@@ -39,13 +39,13 @@ Device control, work relays, and visitor sessions use mutual ML-DSA-65 certifica
 
 ## Quick start
 
-Install matching server and client builds into a fresh deployment. Start with an empty database and dedicated data directories.
+Install matching server and client builds into a fresh deployment. Run one gateway instance with a dedicated empty database and a separate backup directory.
 
 1. Get the server and client binaries or images. The server binary includes the web console. Before starting the server, set the gateway hostname or IP address that clients will use, and prepare the CA material and initial administrator password. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
 2. The first installation creates only `admin`. Sign in with the initial password at `http://SERVER_ADDRESS:9650/` from a trusted network or through the frontend Nginx HTTPS address. Add a client under **Clients → List**. Native access can enroll with the root CA, client key, and HTTP/3 enrollment address, or use a deployment ZIP. MQTT access uses its own deployment ZIP. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
 3. Create a mapping under **Resources → Mappings** (资源 → 穿透映射) and reach the private service through the configured entry point. [Examples](https://tunnel-projects.xigexb.top/en/docs/examples.html)
 
-Both binaries create `data/` and `logs/` beside the executable by default. Containers use `/app/data` and `/app/logs`. [Directory settings](deploy/README.en.md#data-and-log-directories)
+With SQLite, the server stores its database files in `data/`. MySQL and PostgreSQL deployments keep server runtime state in the dedicated database. The client keeps its local identity in `data/`. [Directory settings](deploy/README.en.md#data-and-log-directories)
 
 ## Use cases
 
@@ -63,6 +63,6 @@ Both binaries create `data/` and `logs/` beside the executable by default. Conta
 - Use WSS path mappings. The default work relay provides TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, plus KCP on `9654/UDP`.
 - Carry client control and work streams over a managed MQTT broker. [MQTT access](https://tunnel-projects.xigexb.top/en/docs/examples.html#native-mqtt)
 - View device status, traffic, and logs in the console. Configure alerts and Prometheus metrics. The server supports SQLite, PostgreSQL, and MySQL. [Features](docs/en/features.md)
-- On a single gateway, schedule backups to local or S3-compatible storage and restore the database, data directory, and logs to a backup point. [Operations and recovery](docs/en/operations.md#backup-and-restore)
+- On a single gateway, schedule backups to local or S3-compatible storage and restore the complete database to a backup point. [Operations and recovery](docs/en/operations.md#backup-and-restore)
 
 [Repository documentation](docs/en/README.md) · [Configuration reference](docs/en/reference.md) · [Management API](docs/en/management-api.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 license](LICENSE)

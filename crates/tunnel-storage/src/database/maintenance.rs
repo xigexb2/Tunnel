@@ -1,5 +1,6 @@
 //! 数据库结构预检、SQLite 停机快照与后台 WAL 维护。
 
+mod backup_catalog;
 pub(crate) mod checkpoint;
 pub mod recovery;
 pub use checkpoint::CheckpointSnapshot;
@@ -34,8 +35,9 @@ pub struct Endpoint<'a> {
 
 /// 在整个备份或恢复任务中阻止 Tunnel 打开同一数据库。
 pub struct MaintenanceGuard {
-    _connection: Option<MaintenanceConnection>,
+    connection: Option<MaintenanceConnection>,
     _sqlite_locks: Option<fence::SqliteLocks>,
+    sqlite_url: Option<String>,
 }
 
 /// 取得维护期准入锁，并确认同库无业务会话或未结束的导入
@@ -65,8 +67,9 @@ pub async fn exclusive(endpoint: Endpoint<'_>) -> Result<MaintenanceGuard> {
         _ => anyhow::bail!("数据库类型与本地数据目录不匹配"),
     };
     Ok(MaintenanceGuard {
-        _connection: connection,
+        connection,
         _sqlite_locks: sqlite_locks,
+        sqlite_url: endpoint.sqlite_dir.map(|_| endpoint.url.to_owned()),
     })
 }
 

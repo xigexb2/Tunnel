@@ -58,8 +58,6 @@ enum Command {
         device: String,
         #[arg(long)]
         output: PathBuf,
-        #[arg(long, env = "TUNNEL_DEVICE_KEY_SECRET_FILE", value_name = "FILE")]
-        device_key_secret_file: Option<PathBuf>,
     },
     /// 确认恢复点和隔离状态，完成恢复并允许正常启动
     Finish {
@@ -76,26 +74,14 @@ pub(crate) async fn recover(args: RecoveryArgs) -> Result<()> {
         args.command,
         Command::Status | Command::Verify { .. } | Command::Devices { .. }
     );
-    let data = args.database.data.resolve()?;
     let location = Location::resolve(args.database, writable).await?;
     let database = location.endpoint();
     let value = match args.command {
         Command::Status => json!(recovery::status(database).await?),
         Command::Verify { recovery_id } => {
             let recovery_id = recovery_id.parse().context("恢复编号无效")?;
-            recovery::verify_managed(database, recovery_id, |binding| async {
-                let digest = binding
-                    .material_digest
-                    .context("恢复点未完成托管材料登记")?;
-                crate::run::verify_recovery_material(
-                    &data,
-                    binding.installation_id,
-                    binding.database_nonce,
-                    digest,
-                )
-                .await
-            })
-            .await?;
+            recovery::verify_managed(database, recovery_id, crate::run::verify_recovery_material)
+                .await?;
             json!({"recovery_id": recovery_id, "verified": true, "materials": "managed"})
         }
         Command::Enter { confirm_isolation } => {
@@ -134,16 +120,12 @@ pub(crate) async fn recover(args: RecoveryArgs) -> Result<()> {
             recovery_id,
             device,
             output,
-            device_key_secret_file,
         } => {
-            let cipher =
-                crate::device_key_secret::load(&data, device_key_secret_file, false).await?;
             let mut file = create_key_file(&output)?;
             let issued = recovery::issue_device_key(
                 database,
                 recovery_id.parse().context("恢复编号无效")?,
                 device.parse().context("设备编号无效")?,
-                &cipher,
             )
             .await?;
             file.write(Zeroizing::new(issued.device_key).as_bytes())?;

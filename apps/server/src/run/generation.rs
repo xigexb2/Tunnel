@@ -1,19 +1,18 @@
-//! 按活动网关代次创建并回收所有监听、业务任务和持久化状态。
+//! 创建单节点业务运行时，按维护需要回收监听与后台任务。
 
 use super::{
     RunArgs, bootstrap,
-    gateway_ha::LeaseGuard,
     ingress::{self, IngressListeners, ManagementListeners},
     mqtt, relay_args,
-    supervisor::Recovery,
 };
-use crate::{acme, backup, metrics, secret_storage};
+use crate::{acme, backup, metrics};
 use anyhow::{Context, Result};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 use tunnel_gateway as gateway;
 use tunnel_management as admin;
 use tunnel_session as state;
+use tunnel_storage::GatewayDatabaseGuard;
 
 /// 单个网关代次退出后交给监督器处理的原因
 pub(super) enum Exit {
@@ -25,16 +24,13 @@ pub(super) enum Exit {
 /// 运行一个持有安全材料和监听的网关代次，退出前释放监听与任务
 pub(super) async fn run(
     args: RunArgs,
-    gateway_lease: &mut Option<LeaseGuard>,
+    database_guard: Option<&GatewayDatabaseGuard>,
     mut shutdown: Pin<&mut impl Future<Output = Result<()>>>,
-    recovery: Recovery,
-    cancellation: &mut Option<oneshot::Sender<()>>,
-    backup: Option<Arc<backup::Backup>>,
+    backup: Arc<backup::Backup>,
     sessions: Arc<tokio::sync::Mutex<std::collections::HashMap<String, state::LoginSession>>>,
 ) -> Result<Exit> {
     let RunArgs {
         database,
-        gateway_ha,
         bootstrap,
         host,
         gateway: gateway_addr,
@@ -62,7 +58,6 @@ pub(super) async fn run(
         acme_lego,
         acme_staging,
         metrics,
-        flow_journal,
         flow_batch_devices,
     } = args;
     let relay_transport = relay_tuning.transport();
@@ -99,42 +94,18 @@ pub(super) async fn run(
     )?;
     let hooks = hooks.build()?;
     bootstrap.validate()?;
-    let data = database.data.resolve()?;
-    tokio::fs::create_dir_all(&data)
-        .await
-        .with_context(|| format!("创建服务端数据目录 {}", data.display()))?;
-    let (acme_dir, gateway_dir, trust_stages) = tokio::task::spawn_blocking({
-        let data = data.clone();
-        move || {
-            Ok::<_, anyhow::Error>((
-                secret_storage::default_path(&data, "acme", true)?,
-                secret_storage::default_path(&data, "gateway", true)?,
-                secret_storage::default_path(&data, "rotation-stages", true)?.join("pki"),
-            ))
-        }
-    })
-    .await??;
-    let acme = acme::Renewal::load(acme_lego, acme_dir, acme_staging)?;
-    let _sqlite_gateway = if matches!(database.database, crate::Driver::Sqlite) {
-        Some(tunnel_storage_sqlite::lock_gateway(&data).await?)
-    } else {
-        None
+    let acme = acme::Renewal::load(acme_lego, acme_staging)?;
+    let disk_path = match database.database {
+        crate::Driver::Sqlite => database.data.resolve()?,
+        _ => std::env::current_dir().context("读取服务端工作目录")?,
     };
-    let history_node = gateway_ha.node().map(str::to_owned);
-    let Some(db) = gateway_ha
-        .open(
-            database,
-            gateway_lease,
-            shutdown.as_mut(),
-            recovery,
-            cancellation,
-        )
-        .await?
-    else {
-        return Ok(Exit::Shutdown);
+    let db = match database_guard {
+        Some(guard) => guard.open_database().await?,
+        None => database.open().await?,
     };
+    backup.load(&db).await?;
     let bootstrap::DeploymentSecurity {
-        pki_path,
+        trust,
         issuer,
         root,
         token,
@@ -142,26 +113,22 @@ pub(super) async fn run(
         device_key_cipher,
         managed,
         rotation_root,
-    } = bootstrap.load(&db, &data).await?;
+    } = bootstrap.load(&db).await?;
     let notification_worker = notification_cipher
         .clone()
         .map(tunnel_notifications::NotificationWorker::load)
         .transpose()?;
 
     let material_rotation = admin::MaterialRotation::load(
-        Some((&pki_path, issuer.fingerprint(), root.as_str())),
-        trust_stages,
+        Some(trust),
         host.clone(),
         notification_cipher.clone(),
         managed,
         token.status(),
         rotation_root,
     )?;
-    let rotation =
-        admin::GatewayRotation::load(gateway_dir, host.clone(), root, issuer.clone()).await?;
-    let metrics = metrics
-        .bind(gateway_lease.as_ref().map(LeaseGuard::readiness))
-        .await?;
+    let rotation = admin::GatewayRotation::load(&db, host.clone(), root, issuer.clone()).await?;
+    let metrics = metrics.bind().await?;
     let ingress = IngressListeners::bind(gateway_addr, control, relay, device_web).await?;
     let gateway_addr = ingress.visitor_addr()?;
     let management = ManagementListeners::bind(admin_addr, rotation.subscribe()).await?;
@@ -192,16 +159,14 @@ pub(super) async fn run(
     )?;
     let mut state = state::State::new(db, issuer.clone());
     state.sessions = sessions;
-    state.client_protocols = state::ClientProtocols::open(data.join("client-protocols"));
     state.domain_key_cipher = Some(device_key_cipher.clone());
-    state.history.set_gateway_node(history_node);
     relay_tuning.apply(&mut state);
     relay_args::enable_protocols(
         &mut state,
         [Some(relay), Some(kcp_relay), Some(quic_relay), Some(relay)],
     )?;
     let mqtt = admin::MqttDeploymentProfiles::open(
-        &data,
+        &state.db,
         mqtt_profiles.as_deref(),
         device_key_cipher.clone(),
     )
@@ -209,12 +174,12 @@ pub(super) async fn run(
     mqtt.bind_state(&mut state);
     let mqtt_peers = mqtt.peers(&state.db).await?;
     state.relay_protocols.insert(state::RelayProtocol::Mqtt)?;
-    let geo = tunnel_geox::GeoX::open(&data).await?;
-    let proxies = admin::DownloadProxies::open(&data).await?;
+    let geo = tunnel_geox::GeoX::open(state.db.geox_store()).await?;
     let (mqtt_updates, mqtt_registrations) = tokio::sync::watch::channel(mqtt_peers);
     let state = Arc::new(state);
-    let flow_journal = flow_journal.then(|| data.join("flow-journal"));
-    let journal = admin::initialize_history(&state, flow_journal, flow_batch_devices).await?;
+    state.client_protocols.start(&state);
+    let proxies = admin::DownloadProxies::open(&state, device_key_cipher.clone()).await?;
+    admin::initialize_history(&state, flow_batch_devices).await?;
     state.restore_route_bandwidth().await?;
     state
         .p2p_enabled
@@ -240,6 +205,9 @@ pub(super) async fn run(
     let port_probe = admin::PortPoolProbe::default();
     let management_router =
         admin::router(state.clone(), native.clone(), crate::console_assets::ASSETS)
+            .layer(axum::Extension(admin::backup::BackupExtension(
+                backup.service(state.clone()),
+            )))
             .layer(axum::Extension(visitor_gateway))
             .layer(axum::Extension(geo.clone()))
             .layer(axum::Extension(proxies.clone()))
@@ -254,30 +222,20 @@ pub(super) async fn run(
             .layer(axum::Extension(public_endpoints.clone()))
             .layer(axum::Extension(token.status()))
             .layer(axum::Extension(material_rotation.clone()));
-    let management_router = match &backup {
-        Some(backup) => management_router.layer(axum::Extension(admin::backup::BackupExtension(
-            backup.clone(),
-        ))),
-        None => management_router,
-    };
     let enrollment_router = super::enrollment::router(state.clone(), token.clone());
-    let management_router = match &journal {
-        Some(journal) => management_router.layer(axum::Extension(journal.clone())),
-        None => management_router,
-    };
-    let security_policy = admin::SecurityPolicy::open(&data)
+    let security_policy = admin::SecurityPolicy::open(&state)
         .await
         .context("加载管理入口安全策略")?;
     let login_ip_bans = admin::LoginIpBans::open(
-        &data,
+        &state,
         security_policy.settings().await.max_ip_locks as usize,
     )
     .await
     .context("加载管理入口 IP 封禁记录")?;
-    let role_permissions = admin::RolePermissions::open(&data)
+    let role_permissions = admin::RolePermissions::open(&state)
         .await
         .context("加载管理台角色授权")?;
-    let appearance = admin::Appearance::open(&data)
+    let appearance = admin::Appearance::open(&state)
         .await
         .context("加载管理台外观设置")?;
     let management_router = admin::ClientIp::attach(management_router)
@@ -323,14 +281,14 @@ pub(super) async fn run(
             result
         },
         result = management.run(management_router, enrollment_router) => result,
-        _ = admin::run_history(state.clone(), journal.clone()) => Ok(()),
+        _ = admin::run_history(state.clone()) => Ok(()),
         _ = port_probe.run(&state, &native, &public_endpoints) => Ok(()),
         _ = state.db.run_sqlite_checkpoint() => Ok(()),
         _ = admin::run_mapping_changes(state.clone(), native.clone()) => Ok(()),
         _ = geo.run(Arc::new(proxies)) => Ok(()),
         _ = acme.run(state.clone()) => Ok(()),
-        _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &data) => Ok(()),
-        job = backup::Backup::wait_optional(backup.as_deref()) => {
+        _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &disk_path) => Ok(()),
+        job = backup.wait(&state.db) => {
             exit = Exit::Backup(job);
             Ok(())
         },
@@ -341,9 +299,6 @@ pub(super) async fn run(
             Ok(())
         },
     };
-    if let Some(lease) = gateway_lease.as_ref() {
-        lease.start_draining();
-    }
     let _ = stop_metrics.send(());
     // 取消可重建的入口，只为 MQTT、历史和指标收尾保留各自的结束路径。
     let drain_metrics = async {
@@ -356,11 +311,7 @@ pub(super) async fn run(
             let _ = tokio::time::timeout(Duration::from_secs(9), &mut mqtt_bridge).await;
         }
         let _ = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                admin::flush_history(&state, journal.as_ref()),
-                state.client_protocols.flush()
-            )
-            .0
+            tokio::join!(admin::flush_history(&state), state.client_protocols.flush()).0
         })
         .await;
     };

@@ -9,7 +9,6 @@ mod audit;
 mod collection;
 mod direct;
 mod jobs;
-mod journal;
 mod native;
 mod report;
 mod retention;
@@ -21,7 +20,6 @@ pub(crate) use direct::{
     FLOW_DIRECT_REPORT_SCHEMA,
 };
 pub use jobs::{JobRun, JobRunFilter, JobRunPage, OperationJob};
-pub(crate) use journal::FLOW_JOURNAL_SCHEMA;
 use native::native_traffic_transaction;
 pub use report::{ReportDimension, ReportFilter, ReportOrder, ReportPosition, ReportRow};
 
@@ -85,7 +83,7 @@ impl Sample {
     }
 }
 
-/// 账号、映射路径和对应流量增量
+/// 账号、设备编号和对应流量增量，空设备编号表示账号汇总
 pub type TrafficSample = (String, String, Sample);
 
 /// 以批次编号去重的流量写入，携带目标时间桶与归属明细

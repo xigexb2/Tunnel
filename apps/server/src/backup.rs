@@ -1,155 +1,153 @@
-//! 调度同版本备份与恢复，执行前由网关监督器回收业务运行代次。
+//! 管理数据库备份的调度、外部归档目录和数据库内的任务索引。
 
 mod archive;
 mod catalog;
 mod database;
 mod job;
-mod restore_files;
 mod s3;
 mod schedule;
 mod service;
 
-use crate::{DatabaseArgs, Driver};
+use crate::{DatabaseArgs, Driver, secret_storage};
 use anyhow::{Context, Result, ensure};
 use catalog::{Catalog, Record, Status, Trigger};
 use chrono::{DateTime, NaiveDate, Utc};
 use std::{
     fs::{self, File, OpenOptions},
+    io::ErrorKind,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::Arc,
     time::Duration,
 };
 use tokio::sync::Notify;
+use tunnel_storage::Database;
 use uuid::Uuid;
 
-/// 同一数据卷的备份目录、任务索引和维护调度入口，持有索引的进程级排他锁
+const ARCHIVE_DIR_ENV: &str = "TUNNEL_BACKUP_DIR";
+const JOURNAL: &str = "restore.json";
+
+/// 外部归档锁由监督进程持有，业务数据库连接只属于当前运行代次。
 pub(crate) struct Backup {
-    catalog: Mutex<Catalog>,
-    schedule_since: Mutex<DateTime<Utc>>,
+    started: DateTime<Utc>,
     changed: Notify,
     io: tokio::sync::Mutex<()>,
     args: DatabaseArgs,
-    data: PathBuf,
-    logs: PathBuf,
     root: PathBuf,
     _lock: File,
 }
 
-/// 以真实文件状态判断是否还存在首次启动前必须处理的恢复阶段
-pub(crate) fn has_restore_stage(data: &Path) -> Result<bool> {
-    crate::secret_storage::exists(&data.join(".tunnel-backups/restore"))
-}
-
-/// 监督器需要在网关代次退出后处理的维护任务
+/// 监督器在结束业务运行代次后执行的任务。
 pub(crate) enum Job {
     Create(Uuid),
     Restore(Uuid),
 }
 
 impl Backup {
-    /// 主备共用数据卷，候选进程既不打开备份目录排他锁，也不续办单网关恢复。
-    pub(crate) fn ensure_cluster_ready(args: &DatabaseArgs) -> Result<()> {
-        let data = args.data.resolve()?;
-        let root = data.join(".tunnel-backups");
-        ensure!(
-            !has_restore_stage(&data)?
-                && !Catalog::load(&root)?
-                    .restore
-                    .is_some_and(|item| item.status == Status::Running),
-            "备份恢复尚未结束，请先以单网关模式完成恢复"
-        );
-        Ok(())
-    }
-
-    /// 锁定当前卷并载入备份目录。发现异常退出时保留尚待处理的恢复阶段
-    pub(crate) fn open(args: DatabaseArgs, logs: &Path) -> Result<Arc<Self>> {
-        let schedule_since = Utc::now();
-        let data = args.data.resolve()?;
-        fs::create_dir_all(&data)?;
-        fs::create_dir_all(logs)?;
-        let data = data.canonicalize()?;
-        let logs = logs.canonicalize()?;
-        let root = data.join(".tunnel-backups");
-        if !crate::secret_storage::exists(&root)? {
-            crate::secret_storage::create_private_directory(&root)?;
-            crate::secret_storage::sync_directory(&data)?;
+    /// 打开独立的归档空间并取得进程锁。恢复期间不需要保留运行连接。
+    pub(crate) fn open(args: DatabaseArgs) -> Result<Arc<Self>> {
+        let requested = archive_path(&args)?;
+        if let Driver::Sqlite = args.database {
+            let data = normalize_path(&args.data.resolve()?)?;
+            let root = normalize_path(&requested)?;
+            ensure!(
+                !root.starts_with(&data) && !data.starts_with(&root),
+                "备份归档目录与 SQLite 数据目录须彼此独立"
+            );
         }
-        crate::secret_storage::ensure_private_directory(&root)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join("catalog.lock"))?;
-        lock.try_lock().context("备份目录已有进程使用")?;
-        let mut catalog = Catalog::load(&root)?;
-        for record in &mut catalog.records {
-            if record.status == Status::Running {
-                for name in [format!("{}.sql", record.id), record.object()] {
-                    let interrupted = root.join(name);
-                    if crate::secret_storage::exists(&interrupted)? {
-                        fs::remove_file(interrupted)?;
+        if !secret_storage::exists(&requested)? {
+            let parent = requested
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty());
+            if let Some(parent) = parent {
+                fs::create_dir_all(parent).context("创建备份归档父目录")?;
+            }
+            match secret_storage::create_private_directory(&requested) {
+                Ok(()) => {
+                    if let Some(parent) = parent {
+                        secret_storage::sync_directory(parent)?;
                     }
                 }
-                record.fail("备份任务在服务退出时中断");
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error).context("创建备份归档目录"),
             }
         }
-        ensure!(
-            catalog.restore.is_some() || !has_restore_stage(&data)?,
-            "发现未登记的恢复目录，请检查备份索引"
-        );
-        catalog.save(&root)?;
+        secret_storage::ensure_private_directory(&requested)?;
+        let root = requested.canonicalize()?;
+        let lock_path = root.join("catalog.lock");
+        if secret_storage::exists(&lock_path)? {
+            ensure!(
+                fs::symlink_metadata(&lock_path)?.is_file(),
+                "备份归档锁必须为普通文件"
+            );
+        }
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options.open(lock_path)?;
+        lock.try_lock().context("备份归档目录已有进程使用")?;
         Ok(Arc::new(Self {
-            catalog: Mutex::new(catalog),
-            schedule_since: Mutex::new(schedule_since),
+            started: Utc::now(),
             changed: Notify::new(),
             io: tokio::sync::Mutex::new(()),
             args,
-            data,
-            logs,
             root,
             _lock: lock,
         }))
     }
 
-    fn state(&self) -> MutexGuard<'_, Catalog> {
-        self.catalog
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+    /// 启用管理入口前刷新数据库索引，并回收硬中断的导出临时文件。
+    pub(crate) async fn load(&self, database: &Database) -> Result<()> {
+        let _guard = self.io.lock().await;
+        let mut next = Catalog::load(database).await?;
+        let mut changed = false;
+        for record in &mut next.records {
+            if record.status == Status::Completed && record.s3.is_some() {
+                self.remove_plain_sql(&self.root.join(record.object()))?;
+            }
+            if record.status != Status::Running {
+                continue;
+            }
+            self.remove_plain_sql(&self.export_sql(record.id))?;
+            if let Err(error) = self.remove_artifact(record).await {
+                tracing::warn!(backup = %record.id, %error, "清理中断的备份归档失败");
+            }
+            record.fail("备份任务在服务退出时中断");
+            changed = true;
+        }
+        if changed {
+            next.save(database).await?;
+        }
+        Ok(())
     }
 
-    fn update<T>(&self, operation: impl FnOnce(&mut Catalog) -> Result<T>) -> Result<T> {
-        let mut current = self.state();
-        self.update_locked(&mut current, operation)
-    }
-
-    fn update_locked<T>(
+    // 调用端持有 io 锁，并以数据库比较更新拒绝在已取消请求之后覆盖较新的数据。
+    async fn update<T>(
         &self,
-        current: &mut Catalog,
+        db: &Database,
         operation: impl FnOnce(&mut Catalog) -> Result<T>,
     ) -> Result<T> {
-        let mut next = current.clone();
+        let previous = db
+            .runtime_value(catalog::NAMESPACE, catalog::KEY)
+            .await?
+            .map(zeroize::Zeroizing::new);
+        let expected = previous.as_deref().map(Vec::as_slice);
+        let mut next = Catalog::decode(expected)?;
         let result = operation(&mut next)?;
-        next.save(&self.root)?;
-        if schedule::configured(&current.settings) != schedule::configured(&next.settings) {
-            *self.schedule_since() = Utc::now();
-        }
-        *current = next;
-        Ok(result)
-    }
-
-    fn schedule_since(&self) -> MutexGuard<'_, DateTime<Utc>> {
-        self.schedule_since
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-    }
-
-    fn ensure_available(&self) -> Result<()> {
         ensure!(
-            !self.logs.starts_with(&self.data) && !self.data.starts_with(&self.logs),
-            "数据与日志目录须彼此独立"
+            db.compare_runtime_value(
+                catalog::NAMESPACE,
+                catalog::KEY,
+                expected,
+                Some(&next.encode()?)
+            )
+            .await?,
+            "备份索引已变化"
         );
-        Ok(())
+        Ok(result)
     }
 
     fn engine(&self) -> &'static str {
@@ -160,108 +158,113 @@ impl Backup {
         }
     }
 
-    fn enqueue_create(&self) -> Result<Uuid> {
-        self.ensure_available()?;
-        self.enqueue_create_locked(&mut self.state(), None)
-    }
-
-    fn enqueue_create_locked(&self, current: &mut Catalog, day: Option<NaiveDate>) -> Result<Uuid> {
-        let id = self.update_locked(current, |catalog| {
-            ensure!(!catalog.busy(), "已有备份或恢复任务正在运行");
-            let trigger = if day.is_some() {
-                Trigger::Scheduled
-            } else {
-                Trigger::Manual
-            };
-            let record = Record::new(trigger, &catalog.settings);
-            let id = record.id;
-            catalog.records.push(record);
-            if let Some(day) = day {
-                catalog.last_scheduled = Some(day);
-            }
-            Ok(id)
-        })?;
+    async fn enqueue_create(&self, db: &Database, day: Option<NaiveDate>) -> Result<Uuid> {
+        let id = self
+            .update(db, |catalog| {
+                ensure!(!catalog.busy(), "已有备份或恢复任务正在运行");
+                let trigger = if day.is_some() {
+                    Trigger::Scheduled
+                } else {
+                    Trigger::Manual
+                };
+                let record = Record::new(trigger, &catalog.settings);
+                let id = record.id;
+                catalog.records.push(record);
+                if let Some(day) = day {
+                    catalog.last_scheduled = Some(day);
+                }
+                Ok(id)
+            })
+            .await?;
         self.changed.notify_one();
         Ok(id)
     }
 
-    /// 单网关等待备份任务，主备模式持续等待且不参与备份调度。
-    pub(crate) async fn wait_optional(backup: Option<&Self>) -> Job {
-        match backup {
-            Some(backup) => backup.wait().await,
-            None => std::future::pending().await,
-        }
-    }
-
-    /// 等待任务登记或调度检查。收到任务后短暂等待，以便管理接口返回受理结果
-    async fn wait(&self) -> Job {
+    /// 等待已登记的任务，或按当前生效时区登记每日备份。
+    pub(crate) async fn wait(&self, db: &Database) -> Job {
         loop {
             let changed = self.changed.notified();
-            if let Some(job) = self.pending() {
-                // 给管理接口留出发送任务受理响应的时间。
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                return job;
+            match Self::pending(db).await {
+                Ok(Some(job)) => {
+                    // 给管理接口留出发送任务受理响应的时间。
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    return job;
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, "读取待处理备份任务失败"),
             }
             tokio::select! {
                 _ = changed => {}
-                _ = tokio::time::sleep(Duration::from_secs(15)) => {
-                    self.schedule();
-                }
+                _ = tokio::time::sleep(Duration::from_secs(15)) => self.schedule(db).await,
             }
         }
     }
 
-    /// 识别启动监听前必须续办的恢复或阶段清理任务
-    pub(crate) fn interrupted_restore(&self) -> Option<Job> {
-        let catalog = self.state();
-        catalog
-            .restore
-            .as_ref()
-            .filter(|item| item.status == Status::Running || self.restore_stage().exists())
-            .map(|item| Job::Restore(item.id))
-    }
-
-    fn pending(&self) -> Option<Job> {
-        let catalog = self.state();
+    async fn pending(db: &Database) -> Result<Option<Job>> {
+        let catalog = Catalog::load(db).await?;
         if let Some(restore) = &catalog.restore
             && restore.status == Status::Running
         {
-            return Some(Job::Restore(restore.id));
+            return Ok(Some(Job::Restore(restore.id)));
         }
-        catalog
+        Ok(catalog
             .records
             .iter()
             .find(|item| item.status == Status::Running)
-            .map(|item| Job::Create(item.id))
+            .map(|item| Job::Create(item.id)))
     }
 
-    fn schedule(&self) {
-        if self.ensure_available().is_err() {
-            return;
+    async fn schedule(&self, db: &Database) {
+        let _guard = self.io.lock().await;
+        let result = async {
+            let current = Catalog::load(db).await?;
+            if !current.busy() {
+                let since = current
+                    .schedule_changed_at
+                    .map_or(self.started, |changed| changed.max(self.started));
+                let due =
+                    schedule::due_day(&current.settings, current.last_scheduled, since, Utc::now());
+                if let Some(day) = due {
+                    self.enqueue_create(db, Some(day)).await?;
+                }
+            }
+            Ok::<(), anyhow::Error>(())
         }
-        // 设置生效时间与索引始终按相同顺序持锁，到点判断和登记共享同一份设置。
-        let mut current = self.state();
-        if current.busy() {
-            return;
-        }
-        let since = *self.schedule_since();
-        let due = schedule::due_day(&current.settings, current.last_scheduled, since, Utc::now());
-        if let Some(day) = due
-            && let Err(error) = self.enqueue_create_locked(&mut current, Some(day))
-        {
+        .await;
+        if let Err(error) = result {
             tracing::warn!(%error, "登记定时备份失败");
         }
     }
 
-    fn restore_stage(&self) -> PathBuf {
-        self.root.join("restore")
+    fn export_sql(&self, id: Uuid) -> PathBuf {
+        self.root.join(format!("{id}.sql"))
     }
+}
 
-    fn find(&self, id: Uuid) -> Option<Record> {
-        self.state()
-            .records
-            .iter()
-            .find(|item| item.id == id)
-            .cloned()
+fn archive_path(args: &DatabaseArgs) -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os(ARCHIVE_DIR_ENV) {
+        ensure!(!path.is_empty(), "备份归档目录不能为空");
+        return Ok(PathBuf::from(path));
     }
+    let sibling = match args.database {
+        Driver::Sqlite => args.data.resolve()?,
+        _ => tunnel_config::default_data_path()?,
+    };
+    let parent = sibling.parent().context("无法定位默认备份归档目录")?;
+    Ok(parent.join("backups"))
+}
+
+// 父路径使用真实目录，目标尚不存在时仍能检查数据卷的包含关系。
+fn normalize_path(path: &Path) -> Result<PathBuf> {
+    if let Some(parent) = path.parent()
+        && !secret_storage::exists(path)?
+    {
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        return Ok(normalize_path(parent)?.join(path.file_name().context("目录缺少名称")?));
+    }
+    Ok(path.canonicalize()?)
 }

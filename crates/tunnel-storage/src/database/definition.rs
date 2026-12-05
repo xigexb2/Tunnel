@@ -1,7 +1,7 @@
 //! 当前安装一次创建所有业务表和索引。
 
 use crate::{
-    database::{gateway, indexes, maintenance, managed_bootstrap, schema},
+    database::{indexes, maintenance, managed_bootstrap, runtime_state, schema},
     device_rotation, gateway_rotation, history,
     mappings::{lifecycle::versions as mapping_versions, route_quota},
     material_rotation, native_backends, notifications, private_access, protocol_catalog,
@@ -17,7 +17,6 @@ pub(super) const TABLES: &[&str] = &[
     device_rotation::SCHEMA,
     gateway_rotation::GATEWAY_ROTATION_SCHEMA,
     history::HISTORY_SCHEMA,
-    history::FLOW_JOURNAL_SCHEMA,
     resources::RESOURCE_SCHEMA,
     visitor_operations::VISITOR_SCHEMA,
     private_access::PRIVATE_SCHEMA,
@@ -25,7 +24,6 @@ pub(super) const TABLES: &[&str] = &[
     public_ingress::PUBLIC_SCHEMA,
     notifications::SCHEMA,
     managed_bootstrap::SCHEMA,
-    gateway::SCHEMA,
     material_rotation::SCHEMA,
     private_access::grants::SCHEMA,
     route_quota::SCHEMA,
@@ -67,6 +65,7 @@ pub(super) const TABLES: &[&str] = &[
     crate::device_key::mqtt_access::SCHEMA,
     crate::target_presets::SCHEMA,
     public_ingress::web_ports::SCHEMA,
+    runtime_state::SCHEMA,
 ];
 
 pub(super) const INDEXES: &[&str] = &[indexes::HISTORY, indexes::DEVICE_ROTATION];

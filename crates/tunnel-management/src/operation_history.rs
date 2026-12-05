@@ -14,7 +14,6 @@ use croner::{
     parser::{CronParser, Seconds, Year},
 };
 use std::{
-    path::PathBuf,
     sync::{Arc, atomic::Ordering::Relaxed},
     time::Duration,
 };
@@ -24,7 +23,6 @@ use tunnel_storage::history::{FlowBatch, JobRun, OperationJob};
 use uuid::Uuid;
 
 pub(super) use api::routes;
-pub use journal::Journal;
 
 const REPORT_ZONE: &str = "Asia/Shanghai";
 const FLOW_BATCHES_PER_RUN: usize = 16;
@@ -79,12 +77,8 @@ fn next_due(expression: &str, zone: &str, after: i64) -> Result<i64> {
         .unwrap_or(0))
 }
 
-/// 在启动期恢复任务及未确认的流量批次，配置了流量日志时返回共享句柄
-pub async fn initialize(
-    state: &State,
-    path: Option<PathBuf>,
-    batch_devices: u16,
-) -> Result<Option<Arc<Journal>>> {
+/// 在启动期从业务数据库恢复任务和未确认的流量批次
+pub async fn initialize(state: &State, batch_devices: u16) -> Result<()> {
     state.db.initialize_flow_retention().await?;
     state
         .history
@@ -96,16 +90,10 @@ pub async fn initialize(
         .lock()
         .await
         .set_batch_devices(batch_devices);
-    let journal = if let Some(path) = path {
-        let (journal, recovered) = Journal::open(path, &state.db).await?;
-        if let Some(batch) = recovered {
-            tracing::info!(batch = %batch.id, "重放未确认的流量统计批次");
-            save_flow(state, Some(&journal), batch).await?;
-        }
-        Some(journal)
-    } else {
-        None
-    };
+    if let Some(batch) = journal::recover(&state.db).await? {
+        tracing::info!(batch = %batch.id, "重放未确认的流量统计批次");
+        save_flow(state, batch).await?;
+    }
     let now = now_ms();
     state.db.recover_jobs(now).await?;
     for (id, cron) in DEFINITIONS {
@@ -121,11 +109,11 @@ pub async fn initialize(
             })
             .await?;
     }
-    Ok(journal)
+    Ok(())
 }
 
 /// 每秒刷新审计并调度到期任务，失败保留在日志中，循环由调用方终止
-pub async fn run(state: Arc<State>, journal: Option<Arc<Journal>>) {
+pub async fn run(state: Arc<State>) {
     let mut timer = interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -144,15 +132,15 @@ pub async fn run(state: Arc<State>, journal: Option<Arc<Journal>>) {
                 "审计队列达到容量上限"
             );
         }
-        if let Err(error) = run_due(&state, journal.as_ref()).await {
+        if let Err(error) = run_due(&state).await {
             tracing::warn!(runtime_event = "jobs.schedule_failed", %error, "无法调度后台任务");
         }
     }
 }
 
 /// 主动提交剩余审计和流量，失败写入日志供停机诊断
-pub async fn flush(state: &State, journal: Option<&Arc<Journal>>) {
-    let (audit, flow) = tokio::join!(flush_audit(state), collect(state, journal));
+pub async fn flush(state: &State) {
+    let (audit, flow) = tokio::join!(flush_audit(state), collect(state));
     match audit.and(flow) {
         Ok(true) => tracing::warn!("关机时设备采样未扫描完本轮窗口"),
         Ok(false) => (),
@@ -172,7 +160,7 @@ async fn flush_audit(state: &State) -> Result<()> {
     Ok(())
 }
 
-async fn collect(state: &State, journal: Option<&Arc<Journal>>) -> Result<bool> {
+async fn collect(state: &State) -> Result<bool> {
     let mut flow = state.history.flow.lock().await;
     if state.history.flow_scan_started_at_ms.load(Relaxed) == 0 {
         state
@@ -181,7 +169,7 @@ async fn collect(state: &State, journal: Option<&Arc<Journal>>) -> Result<bool> 
             .store(now_ms(), Relaxed);
     }
     if let Some(batch) = flow.pending.clone() {
-        save_flow(state, journal, batch).await?;
+        save_flow(state, batch).await?;
         flow.pending = None;
     }
     flow.begin(&state.history).await;
@@ -191,7 +179,7 @@ async fn collect(state: &State, journal: Option<&Arc<Journal>>) -> Result<bool> 
         }
         flow.stage_next(&state.history).await?;
         if let Some(batch) = flow.pending.clone() {
-            save_flow(state, journal, batch).await?;
+            save_flow(state, batch).await?;
             flow.pending = None;
         }
     }
@@ -206,27 +194,14 @@ async fn collect(state: &State, journal: Option<&Arc<Journal>>) -> Result<bool> 
     Ok(remaining)
 }
 
-async fn save_flow(
-    state: &State,
-    journal: Option<&Arc<Journal>>,
-    batch: Arc<FlowBatch>,
-) -> Result<()> {
+async fn save_flow(state: &State, batch: Arc<FlowBatch>) -> Result<()> {
     state.history.flow_pending_at_ms.store(batch.at, Relaxed);
-    if let Some(journal) = journal {
-        journal.persist(batch.clone()).await?;
-        state
-            .db
-            .save_journaled_flow(journal.source(), &batch)
-            .await?;
-        journal.acknowledge(batch.id).await?;
-    } else {
-        state.db.save_flow_batch(&batch).await?;
-    }
+    journal::save(&state.db, &batch).await?;
     state.history.flow_pending_at_ms.store(0, Relaxed);
     Ok(())
 }
 
-async fn run_due(state: &State, journal: Option<&Arc<Journal>>) -> Result<()> {
+async fn run_due(state: &State) -> Result<()> {
     let Ok(_guard) = state.history.jobs.try_lock() else {
         return Ok(());
     };
@@ -241,7 +216,7 @@ async fn run_due(state: &State, journal: Option<&Arc<Journal>>) -> Result<()> {
     {
         // 停机期间错过的时间点合并执行一次，下一次从当前时刻计算。
         let next = next_due(&job.cron, &job.timezone, now)?;
-        execute(state, &job, Some(next), journal).await?;
+        execute(state, &job, Some(next)).await?;
     }
     if cleanup_enabled && state.history.retention_pending.load(Relaxed) {
         let cleanup = state.db.continue_history_cleanup().await?;
@@ -253,12 +228,7 @@ async fn run_due(state: &State, journal: Option<&Arc<Journal>>) -> Result<()> {
     Ok(())
 }
 
-async fn execute(
-    state: &State,
-    job: &OperationJob,
-    next: Option<i64>,
-    journal: Option<&Arc<Journal>>,
-) -> Result<Option<JobRun>> {
+async fn execute(state: &State, job: &OperationJob, next: Option<i64>) -> Result<Option<JobRun>> {
     let now = now_ms();
     let id = Uuid::new_v4().to_string();
     let mut run = JobRun {
@@ -280,7 +250,7 @@ async fn execute(
         return Ok(None);
     }
     let result = match job.id.as_str() {
-        "collect" => collect(state, journal).await.map(|remaining| {
+        "collect" => collect(state).await.map(|remaining| {
             if remaining {
                 "本轮已提交部分批次，下次任务继续采样".to_owned()
             } else {

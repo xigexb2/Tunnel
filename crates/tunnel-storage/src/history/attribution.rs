@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS flow_attributed_history (
 );
 CREATE TABLE IF NOT EXISTS flow_batch_digests (
     id VARCHAR(36) PRIMARY KEY, digest VARCHAR(64) NOT NULL,
-    journal_source VARCHAR(36) NOT NULL, sampled_at BIGINT NOT NULL
+    sampled_at BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS flow_retention (
     slot BIGINT PRIMARY KEY, minute_before BIGINT NOT NULL,

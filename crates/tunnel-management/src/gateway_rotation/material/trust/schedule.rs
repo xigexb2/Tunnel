@@ -2,8 +2,8 @@
 
 use super::{Successor, TRUST};
 use anyhow::{Context, Result, ensure};
-use std::{env, path::Path};
-use tunnel_pki::{self as pki, Issuer, TrustStageResult};
+use std::env;
+use tunnel_pki::{self as pki, TrustMaterial, TrustStageResult};
 use tunnel_storage::{Database, material_rotation::Request};
 
 const BEFORE_EXPIRY: &str = "TUNNEL_PKI_AUTO_ADVANCE_BEFORE_SECS";
@@ -16,7 +16,7 @@ pub(in crate::gateway_rotation::material) struct Schedule {
 
 impl Schedule {
     pub(super) fn load(
-        current: &Path,
+        current: &TrustMaterial,
         active: &TrustStageResult,
         successor: Option<&Successor>,
     ) -> Result<Option<Self>> {
@@ -36,7 +36,7 @@ impl Schedule {
             "自动 CA 轮换提前量须在一小时至三十天之间"
         );
         let successor = successor.context("自动 CA 轮换须配置后继中间 CA 来源")?;
-        let active_expiry = Issuer::load(current)?.expires_at();
+        let active_expiry = current.issuer()?.expires_at();
         let due_at = active_expiry.saturating_sub(seconds);
         if active.trusted_roots.len() != 1 {
             // 根信任切换依赖客户端已安装的信任包，不能按日历推断已完成。
@@ -48,14 +48,15 @@ impl Schedule {
                 successor_issuer: None,
             }));
         };
-        let candidate = pki::describe_trust(directory).context("预检自动 CA 轮换候选")?;
+        let material = TrustMaterial::load(directory).context("读取自动 CA 轮换候选")?;
+        let candidate = material.describe().context("预检自动 CA 轮换候选")?;
         if candidate.issuer == active.issuer {
             return Ok(None);
         }
         if candidate.trusted_roots.as_slice() != [active.signing_root.as_str()] {
             return Ok(None);
         }
-        let candidate_issuer = Issuer::load(directory)?;
+        let candidate_issuer = material.issuer()?;
         ensure!(
             candidate_issuer.fingerprint() == candidate.issuer,
             "自动 CA 候选在预检期间发生变化"

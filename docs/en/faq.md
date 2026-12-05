@@ -20,4 +20,4 @@ If server hooks are configured, check registration or access decisions in the ga
 
 ## How do I back up and restore a deployment?
 
-On a single gateway, system administrators can open **System → System Settings → Backup**. Routine restore overwrites the database, data directory, and logs. After a security incident, invalidate old credentials in an isolated environment and reverify devices and access before reopening endpoints. [Backup and restore](operations.md#backup-and-restore) · [Controlled recovery](operations.md#controlled-recovery)
+On a single gateway, system administrators can open **System → System Settings → Backup**. Routine restore replaces the entire database with its state at the backup point. After a security incident, invalidate old credentials in an isolated environment and reverify devices and access before reopening endpoints. [Backup and restore](operations.md#backup-and-restore) · [Controlled recovery](operations.md#controlled-recovery)
