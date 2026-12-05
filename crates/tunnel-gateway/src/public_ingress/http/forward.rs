@@ -35,16 +35,20 @@ where
         .apply_request(request.headers_mut())?;
     hook_headers.apply_request(request.headers_mut())?;
     let mut revoked = work.revocation();
+    let work_task = work.take_work_task();
     let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
         .max_buf_size(MAX_BUFFER)
         .max_headers(MAX_HEADERS)
         .handshake(TokioIo::new(work))
         .await?;
-    let driver = AbortDriver(tokio::spawn(async move {
-        if let Err(error) = connection.with_upgrades().await {
-            tracing::debug!(%error, "HTTP 目标连接已结束");
-        }
-    }));
+    let driver = AbortDriver(
+        tokio::spawn(async move {
+            if let Err(error) = connection.with_upgrades().await {
+                tracing::debug!(%error, "HTTP 目标连接已结束");
+            }
+        }),
+        work_task,
+    );
     // 活跃上传可持续转发，只有等待响应首部期间长时间无业务数据才释放中继。
     let activity = Arc::new(Activity::new());
     let request = request.map(|body| ProxyStream::new(body).with_upload(activity.clone()));

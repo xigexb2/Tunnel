@@ -1,7 +1,10 @@
 //! 流式传递数据帧，并在响应取消时关闭配套的工作连接驱动
 
 use super::{ProxyBody, ProxyError};
-use crate::{public_ingress::work::PublicRevocation, relay::Activity};
+use crate::{
+    public_ingress::work::{PublicRevocation, PublicWorkTask},
+    relay::Activity,
+};
 use http_body_util::BodyExt;
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 use std::{
@@ -28,7 +31,15 @@ impl RouteAccess {
     }
 }
 
-pub(super) struct AbortDriver(pub(super) JoinHandle<()>);
+pub(super) struct AbortDriver(pub(super) JoinHandle<()>, pub(super) Option<PublicWorkTask>);
+
+impl AbortDriver {
+    fn complete_response(&mut self) {
+        if let Some(task) = self.1.take() {
+            task.finish();
+        }
+    }
+}
 
 impl Drop for AbortDriver {
     fn drop(&mut self) {
@@ -64,6 +75,9 @@ impl ProxyStream {
     pub(super) fn with_response(mut self, driver: AbortDriver, access: RouteAccess) -> Self {
         self.driver = Some(driver);
         self.revoked = Some(Box::pin(access.revoked()));
+        if self.body.is_end_stream() {
+            self.complete_response();
+        }
         self
     }
 
@@ -78,6 +92,12 @@ impl ProxyStream {
         self.revoked.take();
         self.idle.take();
         self.upload.take();
+    }
+
+    fn complete_response(&mut self) {
+        if let Some(driver) = &mut self.driver {
+            driver.complete_response();
+        }
     }
 }
 
@@ -114,10 +134,16 @@ impl Body for ProxyStream {
                         idle.as_mut().reset(Instant::now() + BODY_IDLE_LIMIT);
                     }
                     if !frame.is_trailers() {
+                        if self.body.is_end_stream() {
+                            self.complete_response();
+                        }
                         return Poll::Ready(Some(Ok(frame)));
                     }
                 }
                 Poll::Ready(terminal) => {
+                    if terminal.is_none() {
+                        self.complete_response();
+                    }
                     self.finish();
                     return Poll::Ready(terminal);
                 }

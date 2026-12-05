@@ -17,7 +17,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex, split},
-    sync::watch,
+    sync::{oneshot, watch},
     task::JoinHandle,
     time::{Instant, timeout, timeout_at},
 };
@@ -29,6 +29,7 @@ use tunnel_transport::{self as wire, bandwidth::BandwidthLimiter};
 const PIPE_CAPACITY: usize = 16 * 1024;
 const GROUP_DIAL_BUDGET: Duration = Duration::from_secs(8);
 const GROUP_ATTEMPT_CAP: Duration = Duration::from_secs(2);
+const HTTP_CLOSE_GRACE: Duration = Duration::from_secs(2);
 
 impl PublicIngress {
     /// 等到已认证提供端确认目标可用，再把字节流交给公共入口
@@ -109,6 +110,7 @@ impl PublicIngress {
         });
         let (stream, bridge) = duplex(PIPE_CAPACITY);
         let (read, write) = split(bridge);
+        let (complete, mut completion) = oneshot::channel();
         let ingress_revocation = PublicRevocation {
             route: revoked.clone(),
             link: link.as_ref().map(ActiveLink::subscribe_close),
@@ -126,10 +128,17 @@ impl PublicIngress {
                 _ = ActiveLink::wait_closed(link.as_ref()) => return,
                 _ = revoked.changed() => return,
                 _ = bound.device_use.cancelled() => return,
-                result = timeout(lifetime(bound.expires), wire::stream_bridge_limited(
-                    bound.socket, read, write, bandwidth, |len| metrics.record(len, false, true),
-                    |len| metrics.record(len, false, false),
-                )) => result,
+                result = timeout(lifetime(bound.expires), async {
+                    let bridge = wire::stream_bridge_limited(
+                        bound.socket, read, write, bandwidth, |len| metrics.record(len, false, true),
+                        |len| metrics.record(len, false, false),
+                    );
+                    tokio::pin!(bridge);
+                    tokio::select! {
+                        result = &mut bridge => result,
+                        Ok(()) = &mut completion => timeout(HTTP_CLOSE_GRACE, bridge).await?,
+                    }
+                }) => result,
             };
             if let Err(error) = result
                 .map_err(anyhow::Error::from)
@@ -140,7 +149,10 @@ impl PublicIngress {
         });
         Ok(PublicStream {
             stream,
-            task,
+            task: Some(PublicWorkTask {
+                task,
+                complete: Some(complete),
+            }),
             revoked: ingress_revocation,
             hook_headers,
         })
@@ -216,12 +228,17 @@ pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, &str))
 
 pub struct PublicStream {
     stream: DuplexStream,
-    task: JoinHandle<()>,
+    task: Option<PublicWorkTask>,
     revoked: PublicRevocation,
     hook_headers: HookHeaders,
 }
 
 impl PublicStream {
+    /// 由 HTTP 响应持有工作桥，避免 Hyper 提前释放 I/O 时取消半关闭帧。
+    pub(super) fn take_work_task(&mut self) -> Option<PublicWorkTask> {
+        self.task.take()
+    }
+
     /// 将注解交给当前 HTTP 转发任务。
     pub(super) fn take_hook_headers(&mut self) -> HookHeaders {
         std::mem::take(&mut self.hook_headers)
@@ -257,9 +274,31 @@ impl PublicRevocation {
     }
 }
 
+pub(super) struct PublicWorkTask {
+    task: JoinHandle<()>,
+    complete: Option<oneshot::Sender<()>>,
+}
+
+impl PublicWorkTask {
+    /// 响应结束后允许工作桥发送半关闭帧，并按固定期限释放。
+    pub(super) fn finish(mut self) {
+        if let Some(complete) = self.complete.take() {
+            let _ = complete.send(());
+        }
+    }
+}
+
+impl Drop for PublicWorkTask {
+    fn drop(&mut self) {
+        if self.complete.is_some() {
+            self.task.abort();
+        }
+    }
+}
+
 impl Drop for PublicStream {
     fn drop(&mut self) {
-        self.task.abort();
+        drop(self.task.take());
     }
 }
 
