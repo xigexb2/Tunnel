@@ -148,6 +148,9 @@ async fn run_quic(
                 endpoint.set_server_config(Some(tuning.server_config(&config)?));
                 expires = config.expires_at;
             }
+            Some(result) = tasks.join_next() => if let Err(error) = result {
+                tracing::error!(%error, "QUIC 中继任务异常退出");
+            },
             incoming = endpoint.accept() => {
                 let incoming = incoming.context("QUIC 中继入口已关闭")?;
                 // 验证回程地址后再分配握手和连接资源。
@@ -177,9 +180,6 @@ async fn run_quic(
                     }
                 });
             }
-            Some(result) = tasks.join_next() => if let Err(error) = result {
-                tracing::error!(%error, "QUIC 中继任务异常退出");
-            },
         }
     }
 }
@@ -217,6 +217,9 @@ async fn quic_connection(
                 connection.close(0_u8.into(), "设备已吊销".as_bytes());
                 return Ok(());
             }
+            Some(result) = tasks.join_next() => if let Err(error) = result {
+                tracing::error!(%error, "QUIC 工作流任务异常退出");
+            },
             stream = connection.accept_bi() => {
                 let (send, recv) = stream?;
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
@@ -233,9 +236,6 @@ async fn quic_connection(
                         tracing::debug!(%error, "QUIC 工作流已结束");
                     }
                 });
-            }
-            Some(result) = tasks.join_next() => if let Err(error) = result {
-                tracing::error!(%error, "QUIC 工作流任务异常退出");
             }
         }
     }

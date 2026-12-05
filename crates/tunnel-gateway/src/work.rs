@@ -71,8 +71,9 @@ async fn confirm_target(mut bound: Bound, mode: Mode) -> Result<(Bound, Mode)> {
     let response: Response = tokio::select! {
         biased;
         _ = bound.device_use.cancelled() => bail!("工作连接的设备认证已撤销"),
-        result = timeout(wait, wire::receive(&mut bound.socket)) => {
+        result = timeout(wait, wire::control_value(&mut bound.socket)) => {
             result.context("等待业务目标连接确认超时")??
+                .context("提供端在确认业务目标前关闭工作连接")?
         }
     };
     ensure!(matches!(response, Response::Ready), "目标连接失败");

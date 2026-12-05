@@ -70,7 +70,11 @@ impl<'a> IdentityStore<'a> {
         Ok(pending)
     }
 
-    pub(super) fn pending_enrollment(&self, fingerprint: &str) -> Result<Pending> {
+    pub(super) fn pending_enrollment(
+        &self,
+        fingerprint: &str,
+        previous_key: Option<&str>,
+    ) -> Result<Pending> {
         if let Some(saved) = read_json::<Pending>(&self.dir.join(PENDING))? {
             ensure!(
                 saved.enrollment_key_fingerprint.as_deref() == Some(fingerprint),
@@ -78,11 +82,16 @@ impl<'a> IdentityStore<'a> {
             );
             return Ok(saved);
         }
-        self.new_pending_enrollment(fingerprint)
+        // 已落盘的私钥可直接证明持有原申请，只有新密钥才需要写入待确认文件。
+        self.enrollment_request(fingerprint, previous_key)
     }
 
     pub(super) fn new_pending_enrollment(&self, fingerprint: &str) -> Result<Pending> {
-        let (key, csr) = pki::make_csr(None)?;
+        self.enrollment_request(fingerprint, None)
+    }
+
+    fn enrollment_request(&self, fingerprint: &str, previous_key: Option<&str>) -> Result<Pending> {
+        let (key, csr) = pki::make_csr(previous_key)?;
         let pending = Pending {
             key,
             csr,
@@ -90,7 +99,9 @@ impl<'a> IdentityStore<'a> {
             operation_id: None,
             previous: None,
         };
-        self.write(PENDING, &pending)?;
+        if previous_key.is_none() {
+            self.write(PENDING, &pending)?;
+        }
         Ok(pending)
     }
 

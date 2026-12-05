@@ -38,13 +38,20 @@ impl Config {
         check_client_key(&self.client_key)?;
         let fingerprint = pki::fingerprint(self.client_key.as_bytes());
         let store = IdentityStore::lock(&self.directory)?;
-        let current = IdentityStore::current(&self.directory)?;
-        if let Some(stored) = current {
+        if let Some(stored) = IdentityStore::current(&self.directory)? {
             verify_key(&stored, &fingerprint)?;
+            if let IdentitySource::EnrollmentRoot(root) = &self.source
+                && stored.identity.expires_at <= pki::now()
+            {
+                // 首次领证可能已落盘，但控制连接在证书到期前始终未能确认。
+                return self
+                    .enroll_with_root(&store, root, fingerprint, Some(&stored.identity.key))
+                    .await;
+            }
             return self.activate(stored);
         }
         if let IdentitySource::EnrollmentRoot(root) = &self.source {
-            return self.enroll_with_root(&store, root, fingerprint).await;
+            return self.enroll_with_root(&store, root, fingerprint, None).await;
         }
         let (identity, tunnel_ca) = self.deployment_files()?.load()?;
         let mut stored = StoredIdentity {
@@ -63,8 +70,9 @@ impl Config {
         store: &IdentityStore<'_>,
         root: &str,
         fingerprint: String,
+        previous_key: Option<&str>,
     ) -> Result<ActiveIdentity> {
-        let mut pending = store.pending_enrollment(&fingerprint)?;
+        let mut pending = store.pending_enrollment(&fingerprint, previous_key)?;
         let mut replaced = false;
         let (response, key) = loop {
             let request = Request {
