@@ -26,7 +26,20 @@ services:
       # - ./app.yml:/app/app.yml:ro
       # 使用管理反代套接字时，先准备共享目录，再启用此挂载。
       # - ./run:/run/xigexb-tunnel:rw
-      - ./cert:/app/cert:ro
+      - type: bind
+        source: ./cert
+        target: /app/cert
+        read_only: true
+        bind:
+          create_host_path: false
       # - ./pki-successor:/app/pki-successor:ro
-      - ./data:/app/data
-      - ./logs:/app/logs
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./logs
+        target: /app/logs
+        bind:
+          create_host_path: false

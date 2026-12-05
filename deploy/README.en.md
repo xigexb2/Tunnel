@@ -8,11 +8,18 @@ The server binary includes the web console. Use binaries or images built from th
 
 The server and client create `data/` and `logs/` beside the executable by default. Containers use `/app/data` and `/app/logs`. The Compose examples mount the host directories `./data` and `./logs` there.
 
-For custom directories, `--data-path` and `--log-path` override `TUNNEL_DATA_PATH` and `TUNNEL_LOG_PATH`, which override `data_path` and `log_path` in the configuration file. With only the data path set, logs go to `logs/` beside that directory. For example, a data path of `/srv/tunnel/state` gives `/srv/tunnel/logs`. The program creates missing directories. For custom paths in a container, update the writable mounts to match. The binaries read certificate and configuration files from their respective configured paths. [Configuration reference](../docs/en/reference.md#data-and-log-directories)
+For custom directories, `--data-path` and `--log-path` override `TUNNEL_DATA_PATH` and `TUNNEL_LOG_PATH`, which override `data_path` and `log_path` in the configuration file. With only the data path set, logs go to `logs/` beside that directory. For example, a data path of `/srv/tunnel/state` gives `/srv/tunnel/logs`. The program creates missing directories where it has write access. For custom paths in a container, update the writable mounts to match. The binaries read certificate and configuration files from their respective configured paths. [Configuration reference](../docs/en/reference.md#data-and-log-directories)
 
 ## Start with Docker Compose
 
 Use independent deployment directories on the Linux server and each client. Copy the corresponding Compose files. Both images include `/app/app.yml`. Set `image` to the tag of the matching local build or loaded image. The files use relative bind mounts, and containers run as UID/GID `10001:10001` with `restart: always`. [Server files](server/) · [Client files](client/)
+
+Before the first start, prepare `cert/`, `data/`, and `logs/` in each deployment directory. The template requires these bind-mount sources to exist. Use these commands to create new data and log directories with private read and write access for the container user.
+
+```sh
+mkdir -p cert
+sudo install -d -m 0700 -o 10001 -g 10001 data logs
+```
 
 Both roles set container privileges using block lists in their Compose service definitions.
 
@@ -66,13 +73,13 @@ If XTCP establishes a direct peer QUIC session, application traffic travels betw
 
 Register a port from `1–65535` under **Resources → Port Resources** before creating a native TCP or UDP mapping. Tunnel reserves its listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The gateway starts listening as each enabled mapping takes effect. Port pools and groups start empty.
 
-To back up an installation, stop the server and copy its data directory and matching database. The default SQLite database is copied with the data directory. Back up MySQL or PostgreSQL using its database tools. Keep the root CA certificate and private key in an offline backup. Restore ownership and permissions for the service account before starting it. Back up the client data directory, registration key, and connection settings.
+On a single gateway, use **System → System Settings → Backup** in the console to create and restore server archives. For an offline file backup, stop the server before copying the data and log directories. The default SQLite database is copied with the data directory. Back up MySQL or PostgreSQL with its database tools. Keep the root CA certificate and private key in an offline backup. Restore ownership and permissions for the service account before starting it. Back up the client data directory, registration key, and connection settings. [Backup and restore](../docs/en/reference.md#backup-and-restore)
 
 ### Client
 
 Set `TUNNEL_CLIENT_ENDPOINT` to the control address using the configured gateway hostname or IP address. Set the gateway's direct HTTP/3 HTTPS address with `TUNNEL_CLIENT_WEB_ENDPOINT` and the console-issued key with `TUNNEL_CLIENT_KEY`. To configure these in YAML, set `endpoint`, `web_endpoint`, and `client_key` in `app.yml` and enable the `./app.yml:/app/app.yml:ro` mount in Compose.
 
-For direct enrollment, obtain the public root certificate through a trusted channel and place it in `./cert/root.pem`. Set `root: /app/cert/root.pem` in the mounted `app.yml` and omit `certificate`, `certificate_key`, and `tunnel_ca`. The client generates its private key locally. Initial enrollment applies to native clients that have yet to come online. [Client setup](../docs/en/setup.md#add-and-start-a-client)
+For direct enrollment, obtain the public root certificate through a trusted channel, place it in `./cert/root.pem`, and set `TUNNEL_CLIENT_ROOT=/app/cert/root.pem`. With a custom `app.yml`, you can set `root: /app/cert/root.pem`. The client generates its private key locally. Initial enrollment applies to clients that have yet to come online. [Client setup](../docs/en/setup.md#add-and-start-a-client)
 
 The client defaults to KCP on the control host at `9654/UDP`. Use `relay_endpoint` and `relay_endpoints`, or the corresponding `TUNNEL_CLIENT_RELAY_ENDPOINT` and `TUNNEL_CLIENT_RELAY_ENDPOINTS`, to configure other relays. A configured primary relay supplies the host for the automatic KCP address. An explicit KCP address overrides the automatic KCP address.
 
@@ -94,8 +101,9 @@ docker run -d --restart always --name tunnel-server --network host \
   -e TUNNEL_FLOW_JOURNAL \
   -e TUNNEL_INIT_ADMIN_PASSWORD \
   -e TUNNEL_MANAGED_PKI_SEED=/app/cert \
-  -v "$PWD/cert:/app/cert:ro" \
-  -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \
+  --mount "type=bind,src=$PWD/cert,dst=/app/cert,readonly" \
+  --mount "type=bind,src=$PWD/data,dst=/app/data" \
+  --mount "type=bind,src=$PWD/logs,dst=/app/logs" \
   tunnel-local/server:dev
 ```
 
@@ -109,7 +117,9 @@ docker run -d --restart always --name tunnel-client --network host \
   -e TUNNEL_CLIENT_CERTIFICATE -e TUNNEL_CLIENT_CERTIFICATE_KEY -e TUNNEL_CLIENT_TUNNEL_CA \
   -e TUNNEL_CLIENT_ROOT -e TUNNEL_CLIENT_WEB_CA \
   -e TUNNEL_CLIENT_RELAY_ENDPOINT -e TUNNEL_CLIENT_RELAY_ENDPOINTS \
-  -v "$PWD/cert:/app/cert:ro" -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \
+  --mount "type=bind,src=$PWD/cert,dst=/app/cert,readonly" \
+  --mount "type=bind,src=$PWD/data,dst=/app/data" \
+  --mount "type=bind,src=$PWD/logs,dst=/app/logs" \
   tunnel-local/client:dev
 ```
 

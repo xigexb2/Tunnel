@@ -8,11 +8,18 @@
 
 服务端和客户端启动时默认在可执行文件旁创建 `data/` 和 `logs/`。容器默认使用 `/app/data` 和 `/app/logs`，Compose 示例把宿主目录 `./data` 和 `./logs` 分别挂载到这两个位置。
 
-自定义目录时，命令行的 `--data-path`、`--log-path` 优先于环境变量 `TUNNEL_DATA_PATH`、`TUNNEL_LOG_PATH`，再到配置文件的 `data_path`、`log_path`。只设置数据目录时，日志写到该目录同级的 `logs/`。例如 `/srv/tunnel/state` 对应 `/srv/tunnel/logs`。程序会创建缺失的目录。容器使用自定义路径时，一并调整相应的可写挂载。证书和配置文件继续按各自的配置路径读取。 [配置参考](../docs/zh-cn/reference.md#数据和日志目录)
+自定义目录时，命令行的 `--data-path`、`--log-path` 优先于环境变量 `TUNNEL_DATA_PATH`、`TUNNEL_LOG_PATH`，再到配置文件的 `data_path`、`log_path`。只设置数据目录时，日志写到该目录同级的 `logs/`。例如 `/srv/tunnel/state` 对应 `/srv/tunnel/logs`。程序会在有权限的位置创建缺失的目录。容器使用自定义路径时，一并调整相应的可写挂载。证书和配置文件继续按各自的配置路径读取。 [配置参考](../docs/zh-cn/reference.md#数据和日志目录)
 
 ## Docker Compose 启动
 
 在 Linux 服务端和各客户端分别建部署目录，复制各自的 Compose 文件。两端镜像均内置 `/app/app.yml`。将 `image` 改为已构建或已加载的同版本镜像标签。绑定挂载使用相对路径，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
+
+首次启动前，在各自部署目录准备 `cert/`、`data/` 和 `logs/`。模板要求挂载源目录已存在。用以下命令创建新的数据和日志目录，并将私有读写权限授予容器用户。
+
+```sh
+mkdir -p cert
+sudo install -d -m 0700 -o 10001 -g 10001 data logs
+```
 
 两个角色在 Compose 的服务定义中使用逐行列表设置容器权限。
 
@@ -66,13 +73,13 @@ XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到�
 
 在「资源 → 端口资源」登记 `1–65535` 范围内的业务端口后，才能创建原生 TCP 或 UDP 映射。TCP 和 UDP 可分别使用同一业务端口号，网关在各映射启用并生效后按需监听。服务端自身的监听端口号保留给服务端。端口池和端口组初始为空。
 
-备份时，停止服务端，复制数据目录和对应数据库。默认的 SQLite 数据库随数据目录复制，MySQL 或 PostgreSQL 使用数据库备份。离线备份根 CA 证书和根私钥。恢复后设置服务账号所需的属主与权限，再启动服务。客户端备份包含数据目录、登记密钥和连接配置。
+单网关部署可在管理台「系统 → 系统设置 → 备份」创建并恢复服务端归档。使用停机文件备份时，停止服务端后复制数据目录和日志目录，SQLite 默认随数据目录复制，MySQL 或 PostgreSQL 使用数据库工具备份。离线备份根 CA 证书和根私钥。恢复后设置服务账号所需的属主与权限，再启动服务。客户端备份包含数据目录、登记密钥和连接配置。 [备份与恢复](../docs/zh-cn/reference.md#备份与恢复)
 
 ### 客户端
 
 设置控制地址 `TUNNEL_CLIENT_ENDPOINT`，主机部分须与服务端配置的网关域名或 IP 一致。用 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置网关直连 HTTP/3 的 HTTPS 地址，用 `TUNNEL_CLIENT_KEY` 设置管理台显示的客户端密钥。也可在 `app.yml` 填写 `endpoint`、`web_endpoint`、`client_key`，再启用 Compose 中的 `./app.yml:/app/app.yml:ro` 挂载。
 
-通过根证书直接领证时，将通过受信渠道取得的公开根证书放到 `./cert/root.pem`。在挂载的 `app.yml` 中设置 `root: /app/cert/root.pem`，并省略 `certificate`、`certificate_key` 和 `tunnel_ca`。客户端会在本机生成设备私钥。首次领证用于尚未上线的原生客户端。 [添加并启动客户端](../docs/zh-cn/setup.md#添加并启动客户端)
+通过根证书直接领证时，将通过受信渠道取得的公开根证书放到 `./cert/root.pem`，设置 `TUNNEL_CLIENT_ROOT=/app/cert/root.pem`。使用自定义 `app.yml` 时可设置 `root: /app/cert/root.pem`。客户端会在本机生成设备私钥。首次领证用于尚未上线的客户端。 [添加并启动客户端](../docs/zh-cn/setup.md#添加并启动客户端)
 
 客户端默认通过控制地址的主机连接 `9654/UDP` KCP 中继。可用 `relay_endpoint`、`relay_endpoints` 或对应的 `TUNNEL_CLIENT_RELAY_ENDPOINT`、`TUNNEL_CLIENT_RELAY_ENDPOINTS` 配置其他中继。指定主中继后，客户端用该主机补充默认 KCP 地址。显式 KCP 地址优先于自动地址。
 
@@ -94,8 +101,9 @@ docker run -d --restart always --name tunnel-server --network host \
   -e TUNNEL_FLOW_JOURNAL \
   -e TUNNEL_INIT_ADMIN_PASSWORD \
   -e TUNNEL_MANAGED_PKI_SEED=/app/cert \
-  -v "$PWD/cert:/app/cert:ro" \
-  -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \
+  --mount "type=bind,src=$PWD/cert,dst=/app/cert,readonly" \
+  --mount "type=bind,src=$PWD/data,dst=/app/data" \
+  --mount "type=bind,src=$PWD/logs,dst=/app/logs" \
   tunnel-local/server:dev
 ```
 
@@ -109,7 +117,9 @@ docker run -d --restart always --name tunnel-client --network host \
   -e TUNNEL_CLIENT_CERTIFICATE -e TUNNEL_CLIENT_CERTIFICATE_KEY -e TUNNEL_CLIENT_TUNNEL_CA \
   -e TUNNEL_CLIENT_ROOT -e TUNNEL_CLIENT_WEB_CA \
   -e TUNNEL_CLIENT_RELAY_ENDPOINT -e TUNNEL_CLIENT_RELAY_ENDPOINTS \
-  -v "$PWD/cert:/app/cert:ro" -v "$PWD/data:/app/data" -v "$PWD/logs:/app/logs" \
+  --mount "type=bind,src=$PWD/cert,dst=/app/cert,readonly" \
+  --mount "type=bind,src=$PWD/data,dst=/app/data" \
+  --mount "type=bind,src=$PWD/logs,dst=/app/logs" \
   tunnel-local/client:dev
 ```
 
