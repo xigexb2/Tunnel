@@ -119,7 +119,9 @@ impl FromRequestParts<Arc<State>> for BackupRequest {
             .extensions
             .get::<BackupExtension>()
             .map(|extension| Arc::clone(&extension.0))
-            .ok_or(BackupError::Unavailable("备份服务暂不可用"))?;
+            .ok_or(BackupError::Unavailable(
+                "完整备份与恢复需要独占网关和数据库",
+            ))?;
         Ok(Self {
             state: Arc::clone(state),
             account,

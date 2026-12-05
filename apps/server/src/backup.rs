@@ -32,7 +32,6 @@ pub(crate) struct Backup {
     data: PathBuf,
     logs: PathBuf,
     root: PathBuf,
-    clustered: bool,
     _lock: File,
 }
 
@@ -48,8 +47,22 @@ pub(crate) enum Job {
 }
 
 impl Backup {
+    /// 主备共用数据卷，候选进程既不打开备份目录排他锁，也不续办单网关恢复。
+    pub(crate) fn ensure_cluster_ready(args: &DatabaseArgs) -> Result<()> {
+        let data = args.data.resolve()?;
+        let root = data.join(".tunnel-backups");
+        ensure!(
+            !has_restore_stage(&data)?
+                && !Catalog::load(&root)?
+                    .restore
+                    .is_some_and(|item| item.status == Status::Running),
+            "备份恢复尚未结束，请先以单网关模式完成恢复"
+        );
+        Ok(())
+    }
+
     /// 锁定当前卷并载入备份目录。发现异常退出时保留尚待处理的恢复阶段
-    pub(crate) fn open(args: DatabaseArgs, logs: &Path, clustered: bool) -> Result<Arc<Self>> {
+    pub(crate) fn open(args: DatabaseArgs, logs: &Path) -> Result<Arc<Self>> {
         let schedule_since = Utc::now();
         let data = args.data.resolve()?;
         fs::create_dir_all(&data)?;
@@ -95,7 +108,6 @@ impl Backup {
             data,
             logs,
             root,
-            clustered,
             _lock: lock,
         }))
     }
@@ -133,7 +145,6 @@ impl Backup {
     }
 
     fn ensure_available(&self) -> Result<()> {
-        ensure!(!self.clustered, "完整备份与恢复需要独占网关和数据库");
         ensure!(
             !self.logs.starts_with(&self.data) && !self.data.starts_with(&self.logs),
             "数据与日志目录须彼此独立"
@@ -174,8 +185,16 @@ impl Backup {
         Ok(id)
     }
 
+    /// 单网关等待备份任务，主备模式持续等待且不参与备份调度。
+    pub(crate) async fn wait_optional(backup: Option<&Self>) -> Job {
+        match backup {
+            Some(backup) => backup.wait().await,
+            None => std::future::pending().await,
+        }
+    }
+
     /// 等待任务登记或调度检查。收到任务后短暂等待，以便管理接口返回受理结果
-    pub(crate) async fn wait(&self) -> Job {
+    async fn wait(&self) -> Job {
         loop {
             let changed = self.changed.notified();
             if let Some(job) = self.pending() {

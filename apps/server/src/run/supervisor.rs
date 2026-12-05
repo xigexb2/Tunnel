@@ -25,11 +25,13 @@ enum Outcome {
 
 /// 处理每次网关代次退出，确保释放资源后再执行备份、恢复或重新启动
 pub(crate) fn supervise(args: RunArgs, logs: &Path, log: &ProcessLog) -> Result<()> {
-    let backup = Backup::open(
-        args.database.clone(),
-        logs,
-        args.gateway_ha.node().is_some(),
-    )?;
+    let clustered = args.gateway_ha.node().is_some();
+    let backup = if clustered {
+        Backup::ensure_cluster_ready(&args.database)?;
+        None
+    } else {
+        Some(Backup::open(args.database.clone(), logs)?)
+    };
     // 信号订阅保持独立于业务运行时，避免代次切换期间丢失退出信号。
     let signals = runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -42,7 +44,7 @@ pub(crate) fn supervise(args: RunArgs, logs: &Path, log: &ProcessLog) -> Result<
             signal::shutdown().await.map_err(|error| error.to_string()),
         ));
     });
-    let mut recovery = if args.gateway_ha.node().is_some() {
+    let mut recovery = if clustered {
         Recovery::Candidate
     } else {
         Recovery::Disabled
@@ -61,7 +63,9 @@ pub(crate) fn supervise(args: RunArgs, logs: &Path, log: &ProcessLog) -> Result<
                 Err(error) => Err(anyhow::anyhow!("{error}")),
             }
         };
-        if let Some(job) = backup.interrupted_restore() {
+        if let Some(backup) = &backup
+            && let Some(job) = backup.interrupted_restore()
+        {
             // 在重新打开监听前续办恢复，旧登录会话不能跨越数据库替换。
             signals.block_on(sessions.lock()).clear();
             signals.block_on(backup.process(job, log))?;
@@ -76,6 +80,7 @@ pub(crate) fn supervise(args: RunArgs, logs: &Path, log: &ProcessLog) -> Result<
             Outcome::Finished(result) => match result? {
                 generation::Exit::Shutdown => return Ok(()),
                 generation::Exit::Backup(job) => {
+                    let backup = backup.as_ref().context("备份服务未启用")?;
                     if matches!(job, crate::backup::Job::Restore(_)) {
                         signals.block_on(sessions.lock()).clear();
                     }
@@ -104,6 +109,10 @@ pub(crate) fn supervise(args: RunArgs, logs: &Path, log: &ProcessLog) -> Result<
                 tracing::warn!("旧网关代次已全部回收，等待数据库恢复并重新竞选");
             }
         }
+        // 主备重新竞选前清除旧会话，避免回切时复用此前活动代次签发的授权
+        if recovery != Recovery::Disabled {
+            signals.block_on(sessions.lock()).clear();
+        }
     }
 }
 
@@ -111,7 +120,7 @@ fn run_generation(
     args: RunArgs,
     shutdown: impl Future<Output = Result<()>>,
     recovery: Recovery,
-    backup: Arc<Backup>,
+    backup: Option<Arc<Backup>>,
     sessions: Arc<
         tokio::sync::Mutex<std::collections::HashMap<String, tunnel_session::LoginSession>>,
     >,

@@ -30,7 +30,7 @@ Tunnel 托管 TLS 入口使用 ML-DSA-65 证书链和 `X25519MLKEM768`。公网�
 | 配置键 | 默认值 | 用途 |
 | --- | --- | --- |
 | `database_url` | — | PostgreSQL 或 MySQL 的连接串。也可通过 `TUNNEL_DATABASE_URL` 提供。 |
-| `gateway_node_id` | — | 设置后以候选网关身份等待租约，仅支持 PostgreSQL 或 MySQL。1–64 位 ASCII 字母、数字、点、下划线或连字符。环境变量 `TUNNEL_GATEWAY_NODE_ID`。 |
+| `gateway_node_id` | — | 设置后以候选网关身份等待租约，仅支持 PostgreSQL 或 MySQL。1–64 位 ASCII 字母、数字、点、下划线或连字符。环境变量 `TUNNEL_GATEWAY_NODE_ID`。同一组候选网关使用共享数据库和共享持久数据目录，使切换后的网关读取当前角色配置及关联密钥。网关重新竞选后须重新登录管理台。 |
 | `pki` | — | 外部 PKI 材料目录。必须同时选择固定通信口令或口令环。 |
 | `device_key_secret_file` | — | 保存保护客户端密钥记录所用的服务端密钥，默认是 `data/secrets/device-key.secret`。环境变量 `TUNNEL_DEVICE_KEY_SECRET_FILE`。 |
 | `transport_token_file` | — | 外部 PKI 的固定通信口令文件。 |

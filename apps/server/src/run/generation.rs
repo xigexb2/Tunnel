@@ -29,7 +29,7 @@ pub(super) async fn run(
     mut shutdown: Pin<&mut impl Future<Output = Result<()>>>,
     recovery: Recovery,
     cancellation: &mut Option<oneshot::Sender<()>>,
-    backup: Arc<backup::Backup>,
+    backup: Option<Arc<backup::Backup>>,
     sessions: Arc<tokio::sync::Mutex<std::collections::HashMap<String, state::LoginSession>>>,
 ) -> Result<Exit> {
     let RunArgs {
@@ -240,9 +240,6 @@ pub(super) async fn run(
     let port_probe = admin::PortPoolProbe::default();
     let management_router =
         admin::router(state.clone(), native.clone(), crate::console_assets::ASSETS)
-            .layer(axum::Extension(admin::backup::BackupExtension(
-                backup.clone(),
-            )))
             .layer(axum::Extension(visitor_gateway))
             .layer(axum::Extension(geo.clone()))
             .layer(axum::Extension(proxies.clone()))
@@ -257,6 +254,12 @@ pub(super) async fn run(
             .layer(axum::Extension(public_endpoints.clone()))
             .layer(axum::Extension(token.status()))
             .layer(axum::Extension(material_rotation.clone()));
+    let management_router = match &backup {
+        Some(backup) => management_router.layer(axum::Extension(admin::backup::BackupExtension(
+            backup.clone(),
+        ))),
+        None => management_router,
+    };
     let enrollment_router = super::enrollment::router(state.clone(), token.clone());
     let management_router = match &journal {
         Some(journal) => management_router.layer(axum::Extension(journal.clone())),
@@ -327,7 +330,7 @@ pub(super) async fn run(
         _ = geo.run(Arc::new(proxies)) => Ok(()),
         _ = acme.run(state.clone()) => Ok(()),
         _ = tunnel_notifications::NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &data) => Ok(()),
-        job = backup.wait() => {
+        job = backup::Backup::wait_optional(backup.as_deref()) => {
             exit = Exit::Backup(job);
             Ok(())
         },

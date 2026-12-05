@@ -30,7 +30,7 @@ Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-en
 | Key | Default | Purpose |
 | --- | --- | --- |
 | `database_url` | — | PostgreSQL or MySQL connection string. You can also provide it through `TUNNEL_DATABASE_URL`. |
-| `gateway_node_id` | — | Wait for a lease as an HA candidate with PostgreSQL or MySQL. Use 1–64 ASCII letters, digits, dots, underscores or hyphens. Environment variable `TUNNEL_GATEWAY_NODE_ID`. |
+| `gateway_node_id` | — | Wait for a lease as an HA candidate with PostgreSQL or MySQL. Use 1–64 ASCII letters, digits, dots, underscores or hyphens. Environment variable `TUNNEL_GATEWAY_NODE_ID`. Candidates in the same group use a shared database and persistent data directory so the next active gateway reads the current role settings and associated keys. Sign in to the console again after a new election. |
 | `pki` | — | External PKI directory. Supply either a fixed transport token or a token ring. |
 | `device_key_secret_file` | — | Server-side secret file used to protect client key records. The default is `data/secrets/device-key.secret`. Environment variable `TUNNEL_DEVICE_KEY_SECRET_FILE`. |
 | `transport_token_file` | — | Fixed transport token file for external PKI. |
