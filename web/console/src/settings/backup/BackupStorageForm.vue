@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Radio, RadioGroup, Switch } from 'ant-design-vue'
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import type { BackupSettings, BackupStorage, S3Input, S3View, StorageInput } from './api'
 
 const props = defineProps<{ settings: Pick<BackupSettings, 'storage' | 's3'>; busy: boolean; action?: string }>()
@@ -9,6 +9,15 @@ const storage = ref<BackupStorage>('local')
 const secret = ref('')
 const draft = reactive<S3Input>({
   endpoint: '', region: '', bucket: '', prefix: '', access_key_id: '', path_style: false,
+})
+const reuseSecret = computed(() => {
+  const saved = props.settings.s3
+  return saved?.secret_configured === true
+    && saved.endpoint === draft.endpoint.trim()
+    && saved.region === draft.region.trim()
+    && saved.bucket === draft.bucket.trim()
+    && saved.access_key_id === draft.access_key_id.trim()
+    && saved.path_style === draft.path_style
 })
 
 function apply(value: S3View | null) {
@@ -73,10 +82,10 @@ function s3Input(): S3Input {
           <a-input id="backup-access-key" v-model:value="draft.access_key_id"
             autocomplete="off" :maxlength="256" required />
         </a-form-item>
-        <a-form-item label="Secret Access Key" html-for="backup-secret-key" :required="!settings.s3?.secret_configured">
+        <a-form-item label="Secret Access Key" html-for="backup-secret-key" :required="!reuseSecret">
           <a-input-password id="backup-secret-key" v-model:value="secret" autocomplete="new-password"
-            :placeholder="settings.s3?.secret_configured ? '已配置，留空继续使用' : undefined"
-            :maxlength="256" :required="!settings.s3?.secret_configured" />
+            :placeholder="reuseSecret ? '已配置，留空继续使用' : undefined"
+            :maxlength="256" :required="!reuseSecret" />
         </a-form-item>
         <a-form-item label="路径风格寻址" html-for="backup-path-style">
           <Switch id="backup-path-style" v-model:checked="draft.path_style" />
@@ -84,7 +93,8 @@ function s3Input(): S3Input {
       </div>
       <p v-else class="backup-hint">将压缩归档写入服务端的本地备份目录。</p>
       <a-space wrap>
-        <a-button v-if="storage === 's3'" :loading="action === 'test'" @click="emit('test', s3Input())">
+        <a-button v-if="storage === 's3'" :loading="action === 'test'" :disabled="!reuseSecret && !secret"
+          @click="emit('test', s3Input())">
           测试连接
         </a-button>
         <a-button type="primary" html-type="submit" :loading="action === 'storage'">保存存储配置</a-button>

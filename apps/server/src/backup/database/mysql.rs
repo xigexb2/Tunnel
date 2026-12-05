@@ -1,9 +1,14 @@
 //! MySQL 使用 InnoDB 一致快照和当前数据库的全量覆盖恢复。
 
-use super::{decoded, import_sql, parse_url, run, tool};
+use super::{TIMEOUT, decoded, parse_url, run, tool};
 use anyhow::{Context, Result, ensure};
-use std::{ffi::OsStr, fs::File, io::ErrorKind, path::Path, time::Duration};
-use tokio::{process::Command, time::timeout};
+use std::{ffi::OsStr, fs::File, io::ErrorKind, path::Path, process::Stdio, time::Duration};
+use tokio::{
+    io::{self, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{ChildStdin, ChildStdout, Command},
+    time::timeout,
+};
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub(super) async fn dump(dsn: &str, output: File) -> Result<()> {
@@ -41,9 +46,32 @@ async fn export(connection: &Connection, tool: &ClientTool, output: File) -> Res
 }
 
 async fn import(connection: &Connection, tool: &ClientTool, sql: &Path) -> Result<()> {
-    let mut command = import_command(connection, tool)?;
-    let prefix = clear_prefix(connection, tool).await?;
-    import_sql(&mut command, &prefix, sql, "导入 MySQL 数据库").await
+    let mut source = tokio::fs::File::open(sql).await?;
+    let mut child = import_command(connection, tool)?
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("无法启动 MySQL 恢复工具")?;
+    let mut input = child.stdin.take().context("MySQL 恢复工具缺少标准输入")?;
+    let mut output = BufReader::new(child.stdout.take().context("MySQL 恢复工具缺少标准输出")?);
+    timeout(TIMEOUT, async move {
+        // 清单和导入共用一个持锁会话，防止异常退出后并发恢复使用过期清单。
+        let prefix = clear_prefix(&mut input, &mut output).await?;
+        let mut discard = io::sink();
+        let ((), _, status) = tokio::try_join!(
+            async move {
+                input.write_all(&prefix).await?;
+                io::copy(&mut source, &mut input).await?;
+                input.shutdown().await
+            },
+            io::copy(&mut output, &mut discard),
+            child.wait(),
+        )?;
+        ensure!(status.success(), "导入 MySQL 数据库失败，退出状态 {status}");
+        Ok(())
+    })
+    .await
+    .context("导入 MySQL 数据库超时")?
 }
 
 fn import_command(connection: &Connection, tool: &ClientTool) -> Result<Command> {
@@ -51,6 +79,9 @@ fn import_command(connection: &Connection, tool: &ClientTool) -> Result<Command>
     command.args([
         "--binary-mode",
         "--batch",
+        "--raw",
+        "--skip-column-names",
+        "--unbuffered",
         "--skip-reconnect",
         "--connect-timeout=10",
         "--local-infile=0",
@@ -75,26 +106,44 @@ const DROP_STATEMENTS: &str = "
     LIMIT 8193
 ";
 
-async fn clear_prefix(connection: &Connection, tool: &ClientTool) -> Result<Vec<u8>> {
-    // 标识符由当前数据库目录提供，生成语句时转义反引号且不限定其他数据库。
-    let output = timeout(
-        Duration::from_secs(15),
-        import_command(connection, tool)?
-            .args(["--skip-column-names", "--raw", "-e", DROP_STATEMENTS])
-            .output(),
-    )
+const LOCK_RESTORE: &[u8] = b"SELECT GET_LOCK(CONCAT('xigexb-tunnel:b:',MD5(DATABASE())),5);\n";
+
+async fn clear_prefix(
+    input: &mut ChildStdin,
+    output: &mut BufReader<ChildStdout>,
+) -> Result<Vec<u8>> {
+    timeout(Duration::from_secs(30), async {
+        input.write_all(LOCK_RESTORE).await?;
+        let mut output = output.take(3_000_000);
+        let mut line = Vec::new();
+        output.read_until(b'\n', &mut line).await?;
+        ensure!(
+            line == b"1\n" || line == b"1\r\n",
+            "无法获取 MySQL 原生恢复锁"
+        );
+        // 用随机结束标记区分多行标识符与清单结束，行数和总字节数均有限。
+        let marker = Uuid::new_v4().simple().to_string();
+        input.write_all(DROP_STATEMENTS.as_bytes()).await?;
+        input
+            .write_all(format!(";\nSELECT '{marker}';\n").as_bytes())
+            .await?;
+        let mut commands = b"SET SESSION FOREIGN_KEY_CHECKS=0;\n".to_vec();
+        for _ in 0..8193 {
+            line.clear();
+            ensure!(
+                output.read_until(b'\n', &mut line).await? != 0,
+                "无法读取 MySQL 恢复清单"
+            );
+            let value = line.strip_suffix(b"\n").unwrap_or(&line);
+            if value.strip_suffix(b"\r").unwrap_or(value) == marker.as_bytes() {
+                return Ok(commands);
+            }
+            commands.extend_from_slice(&line);
+        }
+        anyhow::bail!("MySQL 恢复对象数量超出限制")
+    })
     .await
     .context("查询 MySQL 恢复对象超时")?
-    .context("查询 MySQL 恢复对象失败")?;
-    ensure!(
-        output.status.success()
-            && output.stdout.iter().filter(|byte| **byte == b'\n').count() < 8193,
-        "MySQL 恢复对象不可读或数量超出限制"
-    );
-    let mut commands = b"SET SESSION FOREIGN_KEY_CHECKS=0;\n".to_vec();
-    commands.extend(output.stdout);
-    commands.push(b'\n');
-    Ok(commands)
 }
 
 struct ClientTool {
@@ -151,11 +200,11 @@ impl Connection {
     fn parse(dsn: &str) -> Result<Self> {
         let url = parse_url(dsn, &["mysql"])?;
         let mut connection = Self {
-            host: decoded(
-                url.host_str()
-                    .unwrap_or("localhost")
-                    .trim_matches(['[', ']']),
-            )?,
+            host: url
+                .host_str()
+                .unwrap_or("localhost")
+                .trim_matches(['[', ']'])
+                .to_owned(),
             port: url.port().unwrap_or(3306),
             database: decoded(url.path().trim_start_matches('/'))?,
             username: decoded(url.username())?,
@@ -168,6 +217,7 @@ impl Connection {
             !connection.database.is_empty(),
             "备份连接串必须指定 MySQL 数据库"
         );
+        ensure!(connection.port != 0, "MySQL 备份连接端口无效");
         if connection.username.is_empty() {
             connection.username = "root".to_owned();
         }
@@ -226,11 +276,10 @@ impl Connection {
         }
         if client.maria {
             match self.ssl_mode.as_str() {
-                "DISABLED" => command.arg("--skip-ssl"),
-                "PREFERRED" | "REQUIRED" => {
-                    command.args(["--ssl", "--skip-ssl-verify-server-cert"])
-                }
-                "VERIFY_CA" | "VERIFY_IDENTITY" => {
+                "DISABLED" => command.args(["--skip-ssl", "--skip-ssl-verify-server-cert"]),
+                "PREFERRED" => command.args(["--ssl", "--skip-ssl-verify-server-cert"]),
+                // MariaDB 客户端在关闭证书校验时允许回落到明文，强制 TLS 必须启用校验。
+                "REQUIRED" | "VERIFY_CA" | "VERIFY_IDENTITY" => {
                     command.args(["--ssl", "--ssl-verify-server-cert"])
                 }
                 _ => anyhow::bail!("MySQL TLS 模式无效"),
@@ -238,8 +287,10 @@ impl Connection {
         } else {
             command.arg(option("ssl-mode", &self.ssl_mode));
         }
-        for (name, value) in &self.ssl_options {
-            command.arg(option(name, value));
+        if self.ssl_mode != "DISABLED" {
+            for (name, value) in &self.ssl_options {
+                command.arg(option(name, value));
+            }
         }
         Ok(command)
     }

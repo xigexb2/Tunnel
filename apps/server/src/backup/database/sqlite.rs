@@ -3,7 +3,7 @@
 use super::{TIMEOUT, TemporaryFile, run, tool};
 use anyhow::{Context, Result, ensure};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     path::{Path, PathBuf},
 };
 use tokio::{process::Command, time::timeout};
@@ -19,12 +19,15 @@ pub(super) async fn dump(data: &Path, output: File) -> Result<()> {
 
 pub(super) async fn restore(data: &Path, sql: &Path) -> Result<()> {
     let path = database(data)?;
-    let dir = path.parent().context("缺少 SQLite 数据目录")?;
-    let _locks = restore_locks(dir)?;
     let expected = read_value(&path, FORMAT).await?;
     ensure!(!expected.is_empty(), "SQLite 当前数据库未完成初始化");
 
-    let pending = dir.join(format!(".restore-{}.db", tunnel_pki::random_secret()));
+    // 暂存库随恢复阶段回收，硬中断时也不会被下一次备份归档。
+    let staging = sql
+        .parent()
+        .context("缺少 SQLite 恢复暂存目录")?
+        .canonicalize()?;
+    let pending = staging.join(format!(".restore-{}.db", tunnel_pki::random_secret()));
     let staged = TemporaryFile::new(&pending)?;
     let mut command = sqlite(&pending)?;
     command.stdin(File::open(sql)?);
@@ -37,11 +40,16 @@ pub(super) async fn restore(data: &Path, sql: &Path) -> Result<()> {
         read_value(&pending, FORMAT).await? == expected,
         "SQLite 备份格式与当前数据库不匹配"
     );
+    clear_sidecars(&pending).await?;
     staged.verify()?;
     clear_sidecars(&path).await?;
     fs::rename(&pending, &path).context("原子发布 SQLite 恢复文件失败")?;
     #[cfg(unix)]
-    File::open(dir)?.sync_all()?;
+    {
+        let dir = path.parent().context("缺少 SQLite 数据目录")?;
+        File::open(dir)?.sync_all()?;
+        File::open(staging)?.sync_all()?;
+    }
     Ok(())
 }
 
@@ -92,25 +100,4 @@ async fn clear_sidecars(path: &Path) -> Result<()> {
         "SQLite 原数据库仍被其他会话使用"
     );
     Ok(())
-}
-
-fn restore_locks(dir: &Path) -> Result<[File; 3]> {
-    let lock = |name: &str| -> Result<File> {
-        let guard = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .read(true)
-            .open(dir.join(name))?;
-        guard
-            .try_lock()
-            .map_err(std::io::Error::from)
-            .context("必须在 SQLite 网关退出后恢复数据库")?;
-        Ok(guard)
-    };
-    Ok([
-        lock("state.db.gateway.lock")?,
-        lock("state.db.upgrade.lock")?,
-        lock("state.db.runtime.lock")?,
-    ])
 }

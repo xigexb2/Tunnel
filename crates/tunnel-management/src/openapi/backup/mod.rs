@@ -14,13 +14,17 @@ pub(super) fn register(document: &mut Value) {
         None,
         reference("SystemBackup"),
     ));
-    paths["/system/backup/settings"]["post"] = admin(Access::AdminWrite.operation(
+    let mut save = admin(Access::AdminWrite.operation(
         "saveSystemBackupSettings",
         "保存备份时间、保留天数和存储配置",
         &[],
         Some(reference("BackupSettingsInput")),
         reference("BackupSettings"),
     ));
+    save["description"] = json!(
+        "仅系统管理员的个人空间登录会话可以访问。指定 section 可单独保存存储或调度配置，省略 section 则保存整份配置。使用 storage 分区切换到本地存储时保留已配置的 S3 凭据。"
+    );
+    paths["/system/backup/settings"]["post"] = save;
     paths["/system/backup/test"]["post"] = admin(Access::AdminWrite.operation(
         "testSystemBackupStorage",
         "测试 S3 备份存储的访问权限",
@@ -134,7 +138,7 @@ fn schemas(schemas: &mut Value) {
     ];
     let mut input = settings.clone();
     input["s3"] = json!({"anyOf":[reference("BackupS3Input"),{"type":"null"}]});
-    schemas["BackupSettingsInput"] = object(&required, input);
+    settings_input_schemas(schemas, &required, input);
     required.push("s3");
     schemas["BackupSettings"] = object(&required, settings);
     let status = json!({"type":"string","enum":["running","completed","failed"]});
@@ -173,4 +177,23 @@ fn schemas(schemas: &mut Value) {
             "restore":{"anyOf":[reference("BackupRestore"),{"type":"null"}]}
         }),
     );
+}
+
+fn settings_input_schemas(schemas: &mut Value, fields: &[&str], input: Value) {
+    let mut full = object(fields, input.clone());
+    full["additionalProperties"] = json!(false);
+    let mut schedule = json!({"section":{"type":"string","const":"schedule"}});
+    let mut schedule_required = vec!["section"];
+    for &field in fields.iter().filter(|&&field| field != "storage") {
+        schedule[field] = input[field].clone();
+        schedule_required.push(field);
+    }
+    let mut schedule = object(&schedule_required, schedule);
+    schedule["additionalProperties"] = json!(false);
+    let mut storage = object(
+        &["section", "storage"],
+        json!({"section":{"type":"string","const":"storage"},"storage":input["storage"],"s3":input["s3"]}),
+    );
+    storage["additionalProperties"] = json!(false);
+    schemas["BackupSettingsInput"] = json!({"oneOf":[full, schedule, storage]});
 }

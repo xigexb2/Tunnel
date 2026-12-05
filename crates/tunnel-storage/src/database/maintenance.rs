@@ -4,7 +4,10 @@ pub(crate) mod checkpoint;
 pub mod recovery;
 pub use checkpoint::CheckpointSnapshot;
 
-use super::{connection::MaintenanceConnection, fence, format};
+use super::{
+    connection::{MaintenanceConnection, RuntimeConnection},
+    fence, format,
+};
 use crate::Backend;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -25,6 +28,42 @@ pub struct Endpoint<'a> {
     pub url: &'a str,
     pub backend: Backend,
     pub sqlite_dir: Option<&'a Path>,
+}
+
+/// 在整个备份或恢复任务中阻止 Tunnel 打开同一数据库。
+pub struct MaintenanceGuard {
+    _connection: Option<MaintenanceConnection>,
+    _sqlite_locks: Option<fence::SqliteLocks>,
+}
+
+pub async fn exclusive(endpoint: Endpoint<'_>) -> Result<MaintenanceGuard> {
+    let (connection, sqlite_locks) = match (endpoint.backend, endpoint.sqlite_dir) {
+        (Backend::Sqlite, Some(dir)) => {
+            // SQLite 恢复会替换数据库文件，维护锁不能持有数据库本身的句柄。
+            let locks = fence::SqliteLocks::open(dir).await?;
+            locks.lock_runtime_exclusive()?;
+            (None, Some(locks))
+        }
+        (backend @ (Backend::Postgres | Backend::Mysql), None) => {
+            let mut connection = MaintenanceConnection::connect(endpoint.url, backend).await?;
+            if matches!(backend, Backend::Mysql) {
+                // 保持准入锁跨越原生导出、文件操作和回滚。
+                connection
+                    .session()
+                    .statement("SET SESSION wait_timeout=14400")
+                    .await?;
+            }
+            fence::lock_startup(&mut connection, backend).await?;
+            fence::lock_exclusive(&mut connection, backend, None).await?;
+            fence::wait_for_backup_import(&mut connection, backend).await?;
+            (Some(connection), None)
+        }
+        _ => anyhow::bail!("数据库类型与本地数据目录不匹配"),
+    };
+    Ok(MaintenanceGuard {
+        _connection: connection,
+        _sqlite_locks: sqlite_locks,
+    })
 }
 
 /// 持启动检查锁只读核对数据库结构。

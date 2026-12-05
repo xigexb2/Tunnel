@@ -7,7 +7,7 @@ import BackupScheduleForm from './BackupScheduleForm.vue'
 import BackupStorageForm from './BackupStorageForm.vue'
 import {
   createBackup, deleteBackup, loadBackup, restoreBackup, saveBackup, testBackup,
-  type BackupRecord, type BackupSettings, type BackupState, type Schedule, type S3Input, type StorageInput,
+  type BackupRecord, type BackupSettings, type BackupSettingsUpdate, type BackupState, type Schedule, type S3Input, type StorageInput,
 } from './api'
 
 type SettingsSection = 'storage' | 'schedule'
@@ -20,6 +20,7 @@ const schedule = ref<Schedule>()
 const action = ref<Action>()
 const refreshing = ref(false)
 const loadError = ref('')
+const backupAccepted = ref(false)
 const restoreRecord = ref<BackupRecord>()
 const restoreConfirmed = ref(false)
 const deleteRecord = ref<BackupRecord>()
@@ -27,7 +28,7 @@ const dialogError = ref('')
 let refreshTimer: number | undefined
 let request: AbortController | undefined
 
-const running = computed(() => state.value?.restore?.status === 'running'
+const running = computed(() => backupAccepted.value || state.value?.restore?.status === 'running'
   || Boolean(state.value?.records.some(record => record.status === 'running')))
 const busy = computed(() => running.value || Boolean(action.value))
 
@@ -40,12 +41,11 @@ function syncSettings(settings: BackupSettings, section?: SettingsSection) {
     storage.value = { storage: settings.storage, s3: settings.s3 }
   }
   if (!schedule.value || section === 'schedule') {
-    const { enabled, hour, minute, timezone, retention_days } = settings
-    schedule.value = { enabled, hour, minute, timezone, retention_days }
+    schedule.value = persistedSchedule(settings)
   }
 }
 
-async function refresh(section?: SettingsSection) {
+async function refresh() {
   if (lifetime.signal.aborted) return
   window.clearTimeout(refreshTimer)
   request?.abort()
@@ -56,7 +56,8 @@ async function refresh(section?: SettingsSection) {
     const next = await loadBackup(pending.signal)
     if (pending.signal.aborted) return
     state.value = next
-    syncSettings(next.settings, section)
+    backupAccepted.value = false
+    syncSettings(next.settings)
     loadError.value = ''
   } catch (error) {
     if (!pending.signal.aborted) loadError.value = explain(error, '无法加载备份信息，请刷新重试。')
@@ -67,18 +68,14 @@ async function refresh(section?: SettingsSection) {
   }
 }
 
-function persistedStorage(settings: BackupSettings): StorageInput {
-  if (!settings.s3) return { storage: settings.storage, s3: null }
-  const { endpoint, region, bucket, prefix, access_key_id, path_style } = settings.s3
-  return { storage: settings.storage, s3: { endpoint, region, bucket, prefix, access_key_id, path_style } }
-}
-
 function persistedSchedule(settings: BackupSettings): Schedule {
   const { enabled, hour, minute, timezone, retention_days } = settings
   return { enabled, hour, minute, timezone, retention_days }
 }
 
-async function mutate(kind: Action, run: () => Promise<unknown>, success: string, failure: string) {
+async function mutate<T>(
+  kind: Action, run: () => Promise<T>, success: string, failure: string, apply?: (result: T) => void,
+) {
   if (action.value) return
   if (running.value) {
     dialogError.value = '已有备份或恢复任务正在运行，请稍后重试。'
@@ -87,12 +84,13 @@ async function mutate(kind: Action, run: () => Promise<unknown>, success: string
   action.value = kind
   dialogError.value = ''
   try {
-    await run()
+    const result = await run()
     if (lifetime.signal.aborted) return
+    apply?.(result)
     if (kind === 'restore') closeRestore()
     if (kind === 'delete') deleteRecord.value = undefined
     message.success(success)
-    if (kind !== 'test') await refresh(kind === 'storage' || kind === 'schedule' ? kind : undefined)
+    if (kind !== 'test') await refresh()
   } catch (error) {
     if (lifetime.signal.aborted) return
     const description = explain(error, failure)
@@ -103,20 +101,19 @@ async function mutate(kind: Action, run: () => Promise<unknown>, success: string
   }
 }
 
+function saveSettings(input: BackupSettingsUpdate, success: string, failure: string) {
+  return mutate(input.section, () => saveBackup(input, lifetime.signal), success, failure, settings => {
+    if (state.value) state.value.settings = settings
+    syncSettings(settings, input.section)
+  })
+}
+
 function storeLocation(value: StorageInput) {
-  if (!state.value) return
-  const input = {
-    ...persistedSchedule(state.value.settings),
-    storage: value.storage,
-    s3: value.s3 ?? persistedStorage(state.value.settings).s3,
-  }
-  return mutate('storage', () => saveBackup(input, lifetime.signal), '存储配置已保存', '无法保存存储配置。')
+  return saveSettings({ section: 'storage', ...value }, '存储配置已保存', '无法保存存储配置。')
 }
 
 function storeSchedule(value: Schedule) {
-  if (!state.value) return
-  const input = { ...persistedStorage(state.value.settings), ...value }
-  return mutate('schedule', () => saveBackup(input, lifetime.signal), '备份策略已保存', '无法保存备份策略。')
+  return saveSettings({ section: 'schedule', ...value }, '备份策略已保存', '无法保存备份策略。')
 }
 
 function testStorage(value: S3Input) {
@@ -124,7 +121,9 @@ function testStorage(value: S3Input) {
 }
 
 function startBackup() {
-  return mutate('create', () => createBackup(lifetime.signal), '已提交备份任务', '无法创建备份。')
+  return mutate('create', () => createBackup(lifetime.signal), '已提交备份任务', '无法创建备份。', () => {
+    backupAccepted.value = true
+  })
 }
 
 function chooseRestore(record: BackupRecord) {
@@ -145,8 +144,10 @@ function chooseDelete(record: BackupRecord) {
 
 function confirmRestore(password: string) {
   const record = restoreRecord.value
-  if (!record) return
-  return mutate('restore', () => restoreBackup(record.id, password, lifetime.signal), '已提交恢复任务', '无法启动恢复。')
+  if (!record || !restoreConfirmed.value) return
+  return mutate('restore', () => restoreBackup(record.id, password, lifetime.signal), '已提交恢复任务', '无法启动恢复。', job => {
+    if (state.value) state.value.restore = job
+  })
 }
 
 function confirmDelete() {
@@ -175,6 +176,7 @@ onScopeDispose(() => {
       <a-alert v-else-if="state.restore?.status === 'failed'" type="error" show-icon
         message="备份恢复失败" :description="state.restore.error ?? undefined" />
       <a-alert v-else-if="state.restore?.status === 'completed'" type="success" show-icon message="最近一次恢复已完成" />
+      <a-alert v-if="backupAccepted" type="info" show-icon message="备份任务已受理，正在读取任务状态。" />
       <BackupStorageForm :settings="storage" :busy="busy" :action="action" @save="storeLocation" @test="testStorage" />
       <BackupScheduleForm :settings="schedule" :busy="busy" :saving="action === 'schedule'" @save="storeSchedule" />
       <BackupHistory :rows="state.records" :timezone="state.settings.timezone" :busy="busy" :refreshing="refreshing"

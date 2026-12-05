@@ -6,13 +6,13 @@ mod database;
 mod job;
 mod restore_files;
 mod s3;
+mod schedule;
 mod service;
 
 use crate::{DatabaseArgs, Driver};
 use anyhow::{Context, Result, ensure};
 use catalog::{Catalog, Record, Status, Trigger};
-use chrono::{Timelike, Utc};
-use chrono_tz::Tz;
+use chrono::{DateTime, NaiveDate, Utc};
 use std::{
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 pub(crate) struct Backup {
     catalog: Mutex<Catalog>,
+    schedule_since: Mutex<DateTime<Utc>>,
     changed: Notify,
     io: tokio::sync::Mutex<()>,
     args: DatabaseArgs,
@@ -45,6 +46,7 @@ pub(crate) enum Job {
 
 impl Backup {
     pub(crate) fn open(args: DatabaseArgs, logs: &Path, clustered: bool) -> Result<Arc<Self>> {
+        let schedule_since = Utc::now();
         let data = args.data.resolve()?;
         fs::create_dir_all(&data)?;
         fs::create_dir_all(logs)?;
@@ -53,6 +55,7 @@ impl Backup {
         let root = data.join(".tunnel-backups");
         if !crate::secret_storage::exists(&root)? {
             crate::secret_storage::create_private_directory(&root)?;
+            crate::secret_storage::sync_directory(&data)?;
         }
         crate::secret_storage::ensure_private_directory(&root)?;
         let lock = OpenOptions::new()
@@ -81,6 +84,7 @@ impl Backup {
         catalog.save(&root)?;
         Ok(Arc::new(Self {
             catalog: Mutex::new(catalog),
+            schedule_since: Mutex::new(schedule_since),
             changed: Notify::new(),
             io: tokio::sync::Mutex::new(()),
             args,
@@ -100,11 +104,28 @@ impl Backup {
 
     fn update<T>(&self, operation: impl FnOnce(&mut Catalog) -> Result<T>) -> Result<T> {
         let mut current = self.state();
+        self.update_locked(&mut current, operation)
+    }
+
+    fn update_locked<T>(
+        &self,
+        current: &mut Catalog,
+        operation: impl FnOnce(&mut Catalog) -> Result<T>,
+    ) -> Result<T> {
         let mut next = current.clone();
         let result = operation(&mut next)?;
         next.save(&self.root)?;
+        if schedule::configured(&current.settings) != schedule::configured(&next.settings) {
+            *self.schedule_since() = Utc::now();
+        }
         *current = next;
         Ok(result)
+    }
+
+    fn schedule_since(&self) -> MutexGuard<'_, DateTime<Utc>> {
+        self.schedule_since
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     fn ensure_available(&self) -> Result<()> {
@@ -124,16 +145,24 @@ impl Backup {
         }
     }
 
-    fn enqueue_create(&self, trigger: Trigger) -> Result<Uuid> {
+    fn enqueue_create(&self) -> Result<Uuid> {
         self.ensure_available()?;
-        let id = self.update(|catalog| {
+        self.enqueue_create_locked(&mut self.state(), None)
+    }
+
+    fn enqueue_create_locked(&self, current: &mut Catalog, day: Option<NaiveDate>) -> Result<Uuid> {
+        let id = self.update_locked(current, |catalog| {
             ensure!(!catalog.busy(), "已有备份或恢复任务正在运行");
+            let trigger = if day.is_some() {
+                Trigger::Scheduled
+            } else {
+                Trigger::Manual
+            };
             let record = Record::new(trigger, &catalog.settings);
             let id = record.id;
             catalog.records.push(record);
-            if trigger == Trigger::Scheduled {
-                let timezone: Tz = catalog.settings.timezone.parse().context("时区无效")?;
-                catalog.last_scheduled = Some(Utc::now().with_timezone(&timezone).date_naive());
+            if let Some(day) = day {
+                catalog.last_scheduled = Some(day);
             }
             Ok(id)
         })?;
@@ -182,23 +211,19 @@ impl Backup {
     }
 
     fn schedule(&self) {
-        if self.clustered || self.logs.starts_with(&self.data) || self.data.starts_with(&self.logs)
-        {
+        if self.ensure_available().is_err() {
             return;
         }
-        let due = {
-            let catalog = self.state();
-            let Some(timezone) = catalog.settings.timezone.parse::<Tz>().ok() else {
-                return;
-            };
-            let now = Utc::now().with_timezone(&timezone);
-            catalog.settings.enabled
-                && !catalog.busy()
-                && catalog.last_scheduled != Some(now.date_naive())
-                && now.hour() == u32::from(catalog.settings.hour)
-                && now.minute() == u32::from(catalog.settings.minute)
-        };
-        if due && let Err(error) = self.enqueue_create(Trigger::Scheduled) {
+        // 设置生效时间与索引始终按相同顺序持锁，到点判断和登记共享同一份设置。
+        let mut current = self.state();
+        if current.busy() {
+            return;
+        }
+        let since = *self.schedule_since();
+        let due = schedule::due_day(&current.settings, current.last_scheduled, since, Utc::now());
+        if let Some(day) = due
+            && let Err(error) = self.enqueue_create_locked(&mut current, Some(day))
+        {
             tracing::warn!(%error, "登记定时备份失败");
         }
     }

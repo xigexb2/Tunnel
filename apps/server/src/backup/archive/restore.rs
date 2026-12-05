@@ -11,17 +11,48 @@ use cap_std::fs::{Dir, DirBuilder};
 use flate2::bufread::GzDecoder;
 use sha2::{Digest, Sha256};
 use std::{
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Seek},
     path::Path,
     time::{Duration, UNIX_EPOCH},
 };
 use tar::Archive;
 
-pub(in crate::backup) fn extract(archive: &Path, stage: &Path, engine: &str) -> Result<()> {
+pub(in crate::backup) fn extract(
+    archive: &Path,
+    stage: &Path,
+    engine: &str,
+    expected_size: u64,
+    expected_digest: &str,
+) -> Result<()> {
     let stage = source::open_root(stage).context("打开恢复暂存目录")?;
     ensure!(stage.entries()?.next().is_none(), "恢复暂存目录须为空");
-    let input = source::open_input(archive)?.into_std();
-    let mut archive = Archive::new(GzDecoder::new(BufReader::new(input)));
+    let mut input = source::open_input(archive)?.into_std();
+    ensure!(input.metadata()?.len() == expected_size, "备份归档长度不符");
+    let mut initial = Sha256::new();
+    let input_limit = expected_size.checked_add(1).context("备份归档大小无效")?;
+    ensure!(
+        io::copy(&mut (&mut input).take(input_limit), &mut initial)? == expected_size
+            && format!("{:x}", initial.finalize()) == expected_digest,
+        "备份归档与已登记摘要不一致"
+    );
+    input.rewind()?;
+    // 解析时再次计算压缩流摘要，确保实际解码的数据与登记一致。
+    let mut compressed = Sha256::new();
+    let reader = HashRead::new(input.take(input_limit), &mut compressed);
+    extract_members(GzDecoder::new(BufReader::new(reader)), &stage, engine)?;
+    ensure!(
+        format!("{:x}", compressed.finalize()) == expected_digest,
+        "备份归档在校验后发生变化"
+    );
+    Ok(())
+}
+
+fn extract_members<R: Read>(
+    decoder: GzDecoder<BufReader<R>>,
+    stage: &Dir,
+    engine: &str,
+) -> Result<()> {
+    let mut archive = Archive::new(decoder);
     let mut digest = Sha256::new();
     let mut manifest = None::<Manifest>;
     let mut long_name = None::<String>;
@@ -103,7 +134,7 @@ pub(in crate::backup) fn extract(archive: &Path, stage: &Path, engine: &str) -> 
             "备份成员的权限或大小无效"
         );
         begin_member(&mut digest, path, directory, size, mode, mtime);
-        let (parent, name) = destination(&stage, path)?;
+        let (parent, name) = destination(stage, path)?;
         if directory {
             create_directory(&parent, name)?;
         } else {

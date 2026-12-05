@@ -22,6 +22,11 @@ use tunnel_storage::Account;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+mod settings;
+
+use settings::SettingsInput;
+pub use settings::{BackupDestination, BackupSchedule, BackupSettingsUpdate};
+
 pub type BackupFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BackupError>> + Send + 'a>>;
 
 pub enum BackupError {
@@ -53,18 +58,6 @@ pub enum BackupStorage {
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BackupSettings {
-    pub enabled: bool,
-    pub hour: u8,
-    pub minute: u8,
-    pub timezone: String,
-    pub retention_days: u16,
-    pub storage: BackupStorage,
-    pub s3: Option<S3Settings>,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct S3Settings {
     pub endpoint: String,
     pub region: String,
@@ -84,7 +77,7 @@ pub struct BackupDownload {
 /// 调度层负责作业队列、备份文件及存储凭据，HTTP 层负责鉴权和响应。
 pub trait BackupService: Send + Sync {
     fn snapshot(&self) -> BackupFuture<'_, Value>;
-    fn save(&self, input: BackupSettings) -> BackupFuture<'_, Value>;
+    fn save(&self, update: BackupSettingsUpdate) -> BackupFuture<'_, Value>;
     fn test(&self, s3: S3Settings) -> BackupFuture<'_, Value>;
     fn create(&self) -> BackupFuture<'_, Value>;
     fn remove(&self, id: Uuid) -> BackupFuture<'_, Value>;
@@ -126,6 +119,14 @@ impl FromRequestParts<Arc<State>> for BackupRequest {
 }
 
 impl BackupRequest {
+    async fn revalidate(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        let current = personal_admin(&self.state, headers).await?;
+        if current.username != self.account.username || current.revision != self.account.revision {
+            return Err(ApiError(StatusCode::CONFLICT, "登录会话已变化，请重新确认"));
+        }
+        Ok(())
+    }
+
     fn audit(&self, subject: &str, action: &'static str, reason: &'static str) {
         self.state
             .history
@@ -153,19 +154,12 @@ async fn snapshot(request: BackupRequest) -> Api {
 
 async fn save(
     request: BackupRequest,
-    CredentialJson(input): CredentialJson<BackupSettings>,
+    headers: HeaderMap,
+    CredentialJson(input): CredentialJson<SettingsInput>,
 ) -> Api {
-    if input.hour > 23
-        || input.minute > 59
-        || !(1..=365).contains(&input.retention_days)
-        || input.timezone.parse::<chrono_tz::Tz>().is_err()
-    {
-        return Err(BackupError::Invalid("备份时间、时区或保留天数无效").into());
-    }
-    if input.storage == BackupStorage::S3 && input.s3.is_none() {
-        return Err(BackupError::Invalid("选择 S3 存储时须提供存储配置").into());
-    }
-    let settings = request.service.save(input).await?;
+    let update = input.validate()?;
+    request.revalidate(&headers).await?;
+    let settings = request.service.save(update).await?;
     request.audit("system_backup", "save_backup_settings", "success");
     Ok(Json(settings))
 }
@@ -176,7 +170,12 @@ struct TestInput {
     s3: S3Settings,
 }
 
-async fn test(request: BackupRequest, CredentialJson(input): CredentialJson<TestInput>) -> Api {
+async fn test(
+    request: BackupRequest,
+    headers: HeaderMap,
+    CredentialJson(input): CredentialJson<TestInput>,
+) -> Api {
+    request.revalidate(&headers).await?;
     let result = request.service.test(input.s3).await?;
     request.audit("system_backup", "test_backup_storage", "success");
     Ok(Json(result))
@@ -188,8 +187,10 @@ struct CreateInput {}
 
 async fn create(
     request: BackupRequest,
+    headers: HeaderMap,
     Json(_): Json<CreateInput>,
 ) -> Result<impl IntoResponse, ApiError> {
+    request.revalidate(&headers).await?;
     let job = request.service.create().await?;
     request.audit("system_backup", "create_backup", "accepted");
     Ok((StatusCode::ACCEPTED, Json(job)))
@@ -255,14 +256,11 @@ async fn restore(
     .await
     .map_err(|_| BackupError::Internal)?;
     if !verified {
+        request.audit(&id.to_string(), "restore_backup", "password_mismatch");
         return Err(ApiError(StatusCode::FORBIDDEN, "当前密码不正确"));
     }
     // 密码校验完成后复核会话版本，防止校验期间的改密使旧授权继续生效。
-    let current = personal_admin(&request.state, &headers).await?;
-    if current.username != request.account.username || current.revision != request.account.revision
-    {
-        return Err(ApiError(StatusCode::CONFLICT, "登录会话已变化，请重新确认"));
-    }
+    request.revalidate(&headers).await?;
     let job = request.service.restore(id).await?;
     request.audit(&id.to_string(), "restore_backup", "accepted");
     Ok((StatusCode::ACCEPTED, Json(job)))

@@ -56,6 +56,13 @@ impl SqliteLocks {
     pub(super) fn into_runtime(self) -> File {
         self.runtime
     }
+
+    pub(super) fn lock_runtime_exclusive(&self) -> Result<()> {
+        self.runtime
+            .try_lock()
+            .map_err(lock_error)
+            .context("SQLite 仍有存活的运行实例，请先停止并排空该数据库的服务")
+    }
 }
 
 fn lock_file(path: &Path) -> Result<File> {
@@ -82,6 +89,34 @@ const MYSQL_GATE: &str =
     "SELECT CAST(GET_LOCK(CONCAT('xigexb-tunnel:g:',MD5(DATABASE())),5) AS SIGNED)";
 const MYSQL_RELEASE_GATE: &str =
     "SELECT CAST(RELEASE_LOCK(CONCAT('xigexb-tunnel:g:',MD5(DATABASE()))) AS SIGNED)";
+
+pub(super) async fn wait_for_backup_import(
+    connection: &mut impl RuntimeConnection,
+    backend: Backend,
+) -> Result<()> {
+    let (lock, unlock) = match backend {
+        Backend::Postgres => (
+            "SELECT CASE WHEN pg_try_advisory_lock(1414876750,4) THEN 1::bigint ELSE 0::bigint END",
+            "SELECT CASE WHEN pg_advisory_unlock(1414876750,4) THEN 1::bigint ELSE 0::bigint END",
+        ),
+        Backend::Mysql => (
+            "SELECT CAST(GET_LOCK(CONCAT('xigexb-tunnel:b:',MD5(DATABASE())),5) AS SIGNED)",
+            "SELECT CAST(RELEASE_LOCK(CONCAT('xigexb-tunnel:b:',MD5(DATABASE()))) AS SIGNED)",
+        ),
+        Backend::Sqlite => return Ok(()),
+    };
+    for attempt in 0..50 {
+        if connection.flag(lock, None).await? {
+            ensure!(connection.flag(unlock, None).await?, "释放备份导入锁失败");
+            return Ok(());
+        }
+        if !matches!(backend, Backend::Postgres) || attempt == 49 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    anyhow::bail!("前一次数据库导入仍在执行")
+}
 
 pub(super) async fn lock_startup(
     connection: &mut impl RuntimeConnection,
@@ -115,10 +150,7 @@ pub(super) async fn lock_exclusive(
         Backend::Sqlite => {
             sqlite
                 .context("缺少 SQLite 数据卷锁")?
-                .runtime
-                .try_lock()
-                .map_err(lock_error)
-                .context("SQLite 仍有存活的运行实例，请先停止并排空该数据库的服务")?;
+                .lock_runtime_exclusive()?;
             true
         }
         Backend::Postgres => connection.flag(POSTGRES_EXCLUSIVE, None).await?,

@@ -36,6 +36,8 @@ export interface BackupSettings extends Schedule {
   s3: S3View | null
 }
 
+export type BackupSettingsUpdate = ({ section: 'schedule' } & Schedule) | ({ section: 'storage' } & StorageInput)
+
 export interface BackupRecord {
   id: string
   filename: string
@@ -47,18 +49,24 @@ export interface BackupRecord {
   error?: string | null
 }
 
+interface BackupJob {
+  id: string
+  status: BackupStatus
+  error?: string | null
+}
+
 export interface BackupState {
   settings: BackupSettings
   records: BackupRecord[]
-  restore: { id: string; status: BackupStatus; error?: string | null } | null
+  restore: BackupJob | null
 }
 
 export function loadBackup(signal: AbortSignal) {
   return accountApi<BackupState>(base, 'GET', undefined, signal)
 }
 
-export function saveBackup(input: Schedule & StorageInput, signal: AbortSignal) {
-  return credentialApi(base + '/settings', 'POST', input, signal)
+export function saveBackup(input: BackupSettingsUpdate, signal: AbortSignal) {
+  return credentialApi<BackupSettings>(base + '/settings', 'POST', input, signal)
 }
 
 export function testBackup(s3: S3Input, signal: AbortSignal) {
@@ -82,5 +90,5 @@ export function deleteBackup(id: string, signal: AbortSignal) {
 }
 
 export function restoreBackup(id: string, password: string, signal: AbortSignal) {
-  return credentialApi(recordPath(id) + '/restore', 'POST', { password }, signal)
+  return credentialApi<BackupJob>(recordPath(id) + '/restore', 'POST', { password }, signal)
 }

@@ -5,13 +5,15 @@ use anyhow::{Context, Result, ensure};
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
-use tunnel_management::backup::{BackupSettings, BackupStorage};
+use std::path::Path;
+use tunnel_management::backup::{
+    BackupDestination, BackupSchedule, BackupSettingsUpdate, BackupStorage,
+};
 use uuid::Uuid;
-use zeroize::Zeroizing;
+
+mod crypto;
 
 const MAX_RECORDS: usize = 2048;
-const CATALOG_LIMIT: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -24,32 +26,17 @@ pub(super) struct Catalog {
 
 impl Catalog {
     pub(super) fn load(root: &Path) -> Result<Self> {
-        let path = root.join("catalog.json");
-        if !crate::secret_storage::exists(&path)? {
+        let Some(payload) = crypto::load(root)? else {
             return Ok(Self::default());
-        }
-        let info = fs::symlink_metadata(&path)?;
-        ensure!(
-            info.is_file() && info.len() <= CATALOG_LIMIT,
-            "备份目录索引格式无效"
-        );
-        Ok(serde_json::from_slice(&Zeroizing::new(fs::read(path)?))?)
+        };
+        let catalog: Self = serde_json::from_slice(&payload)?;
+        ensure!(catalog.records.len() <= MAX_RECORDS, "备份记录数量超过上限");
+        Ok(catalog)
     }
 
     pub(super) fn save(&self, root: &Path) -> Result<()> {
         ensure!(self.records.len() <= MAX_RECORDS, "备份记录数量超过上限");
-        let payload = Zeroizing::new(serde_json::to_vec(self)?);
-        ensure!(
-            payload.len() as u64 <= CATALOG_LIMIT,
-            "备份目录索引超过上限"
-        );
-        let staged = root.join(".catalog.tmp");
-        if crate::secret_storage::exists(&staged)? {
-            fs::remove_file(&staged)?;
-        }
-        tunnel_pki::write_new(&staged, &payload)?;
-        fs::rename(staged, root.join("catalog.json"))?;
-        crate::secret_storage::sync_directory(root)
+        crypto::save(root, zeroize::Zeroizing::new(serde_json::to_vec(self)?))
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -120,24 +107,44 @@ impl Settings {
         })
     }
 
-    pub(super) fn from_input(input: BackupSettings, saved: Option<&s3::Config>) -> Result<Self> {
-        let s3 = input
-            .s3
-            .map(|input| super::service::s3_config(input, saved))
-            .transpose()?;
+    pub(super) fn apply(&mut self, update: BackupSettingsUpdate) -> Result<()> {
+        match update {
+            BackupSettingsUpdate::Full(schedule, destination) => {
+                self.set_destination(destination)?;
+                self.set_schedule(schedule);
+            }
+            BackupSettingsUpdate::Schedule(schedule) => self.set_schedule(schedule),
+            BackupSettingsUpdate::Storage(destination) => {
+                if destination.storage == BackupStorage::Local && destination.s3.is_none() {
+                    // 切换到本地存储时保留已保存的 S3 配置。
+                    self.storage = BackupStorage::Local;
+                } else {
+                    self.set_destination(destination)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn set_schedule(&mut self, schedule: BackupSchedule) {
+        self.enabled = schedule.enabled;
+        self.hour = schedule.hour;
+        self.minute = schedule.minute;
+        self.timezone = schedule.timezone;
+        self.retention_days = schedule.retention_days;
+    }
+
+    fn set_destination(&mut self, destination: BackupDestination) -> Result<()> {
         ensure!(
-            input.storage != BackupStorage::S3 || s3.is_some(),
+            destination.storage != BackupStorage::S3 || destination.s3.is_some(),
             "请先配置 S3 存储"
         );
-        Ok(Self {
-            enabled: input.enabled,
-            hour: input.hour,
-            minute: input.minute,
-            timezone: input.timezone,
-            retention_days: input.retention_days,
-            storage: input.storage,
-            s3,
-        })
+        self.s3 = destination
+            .s3
+            .map(|input| super::service::s3_config(input, self.s3.as_ref()))
+            .transpose()?;
+        self.storage = destination.storage;
+        Ok(())
     }
 }
 

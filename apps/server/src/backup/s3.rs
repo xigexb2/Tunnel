@@ -13,6 +13,7 @@ use object_store::{
 use serde::{Deserialize, Serialize};
 use std::{future::Future, net::IpAddr, path::Path, time::Duration};
 use url::Url;
+use zeroize::Zeroizing;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -25,7 +26,7 @@ pub(super) struct Config {
     #[serde(default)]
     pub prefix: String,
     pub access_key_id: String,
-    pub secret_access_key: String,
+    pub secret_access_key: Zeroizing<String>,
     #[serde(default)]
     pub path_style: bool,
 }
@@ -55,7 +56,7 @@ impl Store {
             .with_bucket_name(&config.bucket)
             .with_endpoint(endpoint)
             .with_access_key_id(&config.access_key_id)
-            .with_secret_access_key(&config.secret_access_key)
+            .with_secret_access_key(config.secret_access_key.as_str())
             .with_virtual_hosted_style_request(!config.path_style)
             .with_allow_http(allow_http)
             .with_http_connector(DirectConnector { allow_http })
@@ -105,15 +106,22 @@ impl Store {
         const PAYLOAD: &[u8] = b"tunnel backup storage probe";
         let name = format!(".tunnel-probe-{}", tunnel_pki::random_secret());
         let key = self.key(&name)?;
-        request(
+        let mut probe = Probe {
+            store: self.clone(),
+            name: Some(name),
+        };
+        let uploaded = request(
             "测试上传",
             REQUEST_TIMEOUT,
             self.client.put(&key, PAYLOAD.into()),
         )
-        .await?;
-        let read = self.test_read(&key, PAYLOAD).await;
-        let deleted = self.delete(&name).await;
-        read.and(deleted)
+        .await;
+        let result = match uploaded {
+            Ok(_) => self.test_read(&key, PAYLOAD).await,
+            Err(error) => Err(error),
+        };
+        let deleted = probe.cleanup().await;
+        result.and(deleted)
     }
 
     async fn test_read(&self, key: &Key, expected: &[u8]) -> Result<()> {
@@ -146,6 +154,35 @@ impl Store {
             Some(prefix) => prefix.clone().join(name),
             None => Key::from(name),
         })
+    }
+}
+
+struct Probe {
+    store: Store,
+    name: Option<String>,
+}
+
+impl Probe {
+    async fn cleanup(&mut self) -> Result<()> {
+        let Some(name) = self.name.as_deref() else {
+            return Ok(());
+        };
+        let result = self.store.delete(name).await;
+        self.name.take();
+        result
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        if let Some(name) = self.name.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let store = self.store.clone();
+            runtime.spawn(async move {
+                let _ = store.delete(&name).await;
+            });
+        }
     }
 }
 

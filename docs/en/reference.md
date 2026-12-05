@@ -102,7 +102,7 @@ WebSocket carriers with inner TLS use the role-specific subprotocols `xigexb-tun
 Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The management API exchanges JSON over cleartext HTTP. Device enrollment exchanges JSON over direct PQC HTTP/3.
 
 - **Version and capabilities.** Verify the role and protocol generation at connection setup. Enable optional capabilities after negotiation. Send future optional fields or messages only to peers that advertise the corresponding capability. Changes that break the wire contract require a new protocol generation.
-- **Authentication and compression.** Device sessions use TLS 1.3 with mutual ML-DSA-65 certificate authentication and `X25519MLKEM768` key exchange. Work relays negotiate DEFLATE separately for business frames. Compression is used on frames where it reduces the payload size, and decoding enforces a decompressed-size limit. Control and authentication frames are sent directly after protocol encoding.
+- **Authentication, encryption, and compression.** Device sessions use TLS 1.3 with mutual ML-DSA-65 certificate authentication and `X25519MLKEM768` key exchange. The peers derive session keys per connection and protect control and business data with the negotiated AEAD suite. Work relays negotiate DEFLATE separately for business frames. Compression is used on frames where it reduces the payload size, and decoding enforces a decompressed-size limit. Control and authentication frames use the established encrypted connection after protocol encoding.
 
 ### Structured message frames
 
@@ -186,7 +186,8 @@ The program creates missing directories on startup. With only `data_path` set to
 
 A system administrator can open **System → System Settings → Backup** in the personal workspace. Full backup and restore require a single gateway with exclusive use of its database and separate data and log directories. The gateway temporarily closes its listeners during either operation, interrupting console and client connections.
 
-- **Storage and schedule.** Choose local or S3-compatible storage. Local archives are stored in `.tunnel-backups/` under the data directory. For S3, enter the endpoint, region, bucket, and access credentials. Set the object prefix and path-style addressing as needed, then test the connection. Scheduled backups are enabled by default and run daily at midnight in `Asia/Shanghai`, with seven days of retention.
+- **Storage and schedule.** Choose local or S3-compatible storage. Local archives are stored in `.tunnel-backups/` under the data directory. For S3, enter the endpoint, region, bucket, and access credentials. Set the object prefix and path-style addressing as needed, then test the connection. The backup catalog protects S3 credentials with AES-256-GCM. The server stores the catalog and its key in the private backup directory. Scheduled backups are enabled by default and run daily at midnight in `Asia/Shanghai`, with seven days of retention.
+- **Scheduled delays.** If a backup or restore is active at the scheduled time, the backup runs when the gateway becomes idle that same day. A service start or schedule change applies from the next scheduled time. If daylight saving time skips the scheduled time, the backup is due at the first valid time that day. When clocks turn back, the first occurrence of the scheduled time applies.
 - **Archive contents.** Each `.tar.gz` contains `database.sql` from the configured database engine, files from the data and log directories, and an integrity manifest. Archive creation skips backup storage, SQLite database and sidecar files, log locks, and temporary restore files. Back up startup configuration and explicitly configured online PKI outside these directories separately. Store the root private key offline.
 - **Create, download, and restore.** Select **Manual Backup** to submit a job and download the archive when the record completes. To restore, select a completed record and review the overwrite scope, then confirm again with your current administrator password. Restoration replaces the database, data, and logs and requires the same database engine as the archive. When the gateway returns, check the restore result, client connections, and mappings.
 
@@ -197,6 +198,8 @@ For native installations, make the tools for the selected database engine availa
 | SQLite | `sqlite3` |
 | MySQL | `mysqldump` and `mysql`, with `mariadb-dump` and `mariadb` as fallbacks. |
 | PostgreSQL | `pg_dump` and `psql`. |
+
+With MariaDB native tools, the MySQL `REQUIRED`, `VERIFY_CA`, and `VERIFY_IDENTITY` modes all verify the server certificate. Configure a trusted database certificate and connect using a hostname it covers.
 
 Restoring an archive returns accounts, devices, and grants to the backup point. Review and reapply any suspensions and revocations made after that point before reopening the network endpoints. For recovery after a security incident, use controlled recovery in isolation. [Controlled recovery](https://tunnel-projects.xigexb.top/en/docs/operations.html#secure-recovery)
 
